@@ -510,11 +510,12 @@ __global__ void k_argmax_b(const float *logits, int *tok, int *out, float *margi
     if (threadIdx.x == 0) {
         for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]);
         int *sb = st + b * 256;
+        if (sb[3]) return;                                   // a held slot (engine/serve.cu): nothing is written, the position stays
         const int step = sb[1];
         tok[b] = t.i; out[(size_t)b * ctx + step] = t.i; margin[(size_t)b * ctx + step] = t.v - t.s; sb[1] = step + 1; sb[0] += 1;
     }
 }
-__global__ void k_advance_b(int *st) { st[blockIdx.x * 256] += 1; }
+__global__ void k_advance_b(int *st) { int *sb = st + blockIdx.x * 256; if (!sb[3]) sb[0] += 1; }
 // The same pick from the per-set candidates of k_mmq<.., .., 1>.
 __global__ void k_argmax_t(const Top *top, int nset, int *tok, int *out, float *margin, int *st, int ctx) {
     __shared__ Top red[32];
@@ -531,6 +532,7 @@ __global__ void k_argmax_t(const Top *top, int nset, int *tok, int *out, float *
     if (threadIdx.x == 0) {
         for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]);
         int *sb = st + b * 256;
+        if (sb[3]) return;                                   // a held slot (engine/serve.cu): nothing is written, the position stays
         const int step = sb[1];
         tok[b] = t.i; out[(size_t)b * ctx + step] = t.i; margin[(size_t)b * ctx + step] = t.v - t.s; sb[1] = step + 1; sb[0] += 1;
     }
@@ -920,6 +922,17 @@ struct Batch {
         QATTR(2, 4) QATTR(2, 8) QATTR(3, 4) QATTR(3, 8) QATTR(4, 4) QATTR(4, 8)
 #undef QATTR
     }
+    // Layouts and stream octets per decode for b streams, the defaults main() picks (engine/serve.cu changes the
+    // number of streams between steps; the buffers are allocated for the largest count).
+    void configure(int b) {
+        static const int dflt[6][2] = {{4, 8}, {4, 8}, {2, 8}, {4, 4}, {2, 16}, {8, 2}}, big[6][2] = {{8, 4}, {8, 4}, {4, 4}, {8, 4}, {2, 16}, {16, 2}},
+                         few9[6][2] = {{2, 8}, {2, 8}, {2, 8}, {2, 8}, {2, 16}, {8, 2}},
+                         q2[6][2] = {{2, 2}, {4, 4}, {1, 4}, {2, 2}, {2, 6}, {4, 1}}, q9[6][2] = {{2, 2}, {8, 2}, {4, 4}, {4, 1}, {4, 4}, {16, 1}};
+        B = Ba = b;
+        const bool qmany = qmode && B >= 64 && B % 32 == 0;
+        memcpy(lay, qmany ? (H > 2048 ? q9 : q2) : B >= 64 || (H > 2048 && B >= 16) ? big : H > 2048 ? few9 : dflt, sizeof lay);
+        for (int &v : no) v = qmany ? 4 : B % 16 ? 1 : 2;
+    }
     void mm(const QMat &m, int K, int N, float *y, int ystride, int rnd, const int *lo) {
         if (skip & (N == V ? 16 : 2)) return;
         const int RW = lo[0], SL = lo[1], nsg = B / 16, grid = (N + RW * 16 - 1) / (RW * 16) * nsg;
@@ -1044,6 +1057,7 @@ struct Batch {
     }
 };
 
+#ifndef V2_NO_MAIN                    // engine/serve.cu includes this file for the batch engine
 int main(int argc, char **argv) {
     if (argc < 5) { fprintf(stderr, "usage: v2 <weights dir> <new tokens> <streams> <id> [id ...]\n"); return 2; }
     const int n_new = atoi(argv[2]), Ba = atoi(argv[3]), B = (Ba + 7) / 8 * 8;     // the products run in octets; the rest per active stream
@@ -1176,3 +1190,4 @@ int main(int argc, char **argv) {
            ms(t0, t1), prompt.size(), ms(t1, t2), n_new - 1, ms(t2, t3), step_us, 1e6 / step_us, Ba * 1e6 / step_us);
     return 0;
 }
+#endif
