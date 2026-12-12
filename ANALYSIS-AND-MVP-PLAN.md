@@ -640,3 +640,30 @@ track C item 3 and track A item 5.
 ### Order
 A2–A4 first (9B gives a second measurement point for everything else), in parallel with E. Then B1–B3, D1–D2, C1. F begins when B
 and D have stable kernels, since the server otherwise has to be rewritten.
+
+## 19. Qwen3.5-9B in Slipstream (2026-12-12)
+
+The same source now builds for 2B and 9B. The dimensions are compile-time constants (`M_H`, `M_LAYERS`, `M_INTER`,
+`M_KH`, `M_VH`, `M_QH`, `M_KVH`, `M_UNTIED_HEAD`; default = 2B). `engine/pack.py` writes the flags to `dims.txt`.
+
+Differences from 2B besides the size: (1) DeltaNet has 16 key heads but 32 value heads – the q and k of every key
+head serve two consecutive value heads; (2) the output head is a matrix of its own (`lm_head`), not the embedding;
+(3) the MLP input (12,288 values) does not fit in static shared memory and is taken as dynamic.
+
+Correctness (reference = the numpy implementation, `ref/comparison-9b.json`, 6 prompts × 48 tokens):
+
+| Engine | Result |
+|---|---|
+| v1, 9B | 288 of 288; `compare.py`: 0 tie, 0 unstable, 0 REAL |
+| v2, 9B, 8 and 16 streams | 273 of 288 in all streams; the only divergence is where the reference margin is 0.014 (`engine/compare_v2.py`) |
+| v1, 2B | bit-identical margins against the build before the change; `compare.py` 288 of 288 |
+| v2, 2B | bit-identical margins at 16 and 64 streams |
+
+Speed: v1 on 9B gives 3,152–3,188 µs/step = 314–317 tok/s for a single stream (two measurements, one of them on a
+shared GPU). v2 on 9B has not been measured on an idle GPU yet. TensorFold on the same MLX file has not been
+measured yet; its numbers for 9B in FITQ (another weight format, without MTP) are 131 tok/s in the stock build and
+167 tok/s with local changes.
+
+Known untuned parts for 9B: the weight prefetch works on whole matrices (one gate+up matrix is 56 MB), DeltaNet
+computes the same q/k twice per key head, the v2 layouts are those of 2B, and the output head is 13 % of the weight
+traffic.

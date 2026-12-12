@@ -21,8 +21,9 @@ the two columns are not yet measured with the same client.
 
 Time to first token for a 32-token prompt: 4.1 ms in the prompt-ingestion prototype (TensorFold: 17 ms over HTTP).
 
-Qwen3.5-9B (MLX 4-bit) builds from the same source in the single-stream engine and reproduces the reference
-tokens (288 of 288); the many-stream engine is not ported to it yet and its speed numbers are still to be confirmed.
+Qwen3.5-9B (MLX 4-bit) builds from the same source in both engines and reproduces the reference tokens (single
+stream: 288 of 288; many streams: identical up to one near-tie). Single stream runs at about 315 tok/s; the
+many-stream numbers and the TensorFold comparison on the same file are still to be measured.
 
 Tokens are checked against a numpy reference implementation (`ref/qwen35_ref.py`) and against TensorFold's output.
 
@@ -33,7 +34,7 @@ Tokens are checked against a numpy reference implementation (`ref/qwen35_ref.py`
 | `engine/v1.cu` | Single-stream engine: one token per step, weights read as 4-bit codes straight from the packed file |
 | `engine/v2.cu` | Many streams per step: shared-weight matrix product on bf16 tensor cores, tile-contiguous weight format, prompt-ingestion prototype |
 | `engine/pack.py` | Packs an MLX 4-bit checkpoint into the engine's weight stream |
-| `engine/compare.py` | Runs an engine binary on the reference prompts and classifies every divergence |
+| `engine/compare.py`, `engine/compare_v2.py` | Run an engine binary on the reference prompts and classify every divergence |
 | `ref/` | Numpy reference of the model, reference token files |
 | `bench/` | Microbenchmarks behind the design decisions, results in `bench/results/` |
 | `tools/` | Offline analysis (weight entropy, output-head statistics) |

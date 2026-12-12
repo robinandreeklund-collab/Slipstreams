@@ -162,11 +162,11 @@ __device__ __forceinline__ void emit_x(const float *xs, uint16_t *xb, float *gs)
 }
 
 // Input stages, one block per stream. All per-stream buffers are [streams][stride].
-// Residual + RMS norm, the arithmetic of v1's MODE 1 with 512 threads (one float4 each): v = add ? bf16(x + r) : x,
+// Residual + RMS norm, the arithmetic of v1's MODE 1 with H / 4 threads (one float4 each): v = add ? bf16(x + r) : x,
 // input = bf16(w * v * rsqrt(mean(v^2) + eps)) with the fp32-pair norm; v goes to h_out when add is set.
 __global__ void k_prep_norm(const float *x, const float *r, const float *w, float *h_out, int add, uint16_t *xb, float *gs) {
     __shared__ __align__(16) float xs[H];
-    __shared__ float aux[32], auxl[32];
+    __shared__ float aux[H / 128], auxl[H / 128];
     const int b = blockIdx.x, t = threadIdx.x, lane = t & 31, warp = t >> 5;
     float4 v = ((const float4 *)(x + (size_t)b * H))[t];
     const float4 ww = ((const float4 *)w)[t];
@@ -181,7 +181,7 @@ __global__ void k_prep_norm(const float *x, const float *r, const float *w, floa
     __syncthreads();
     if (t == 0) {
         float th = 0, tl = 0;
-        for (int i = 0; i < 16; ++i) two_sum(th, tl, aux[i], auxl[i]);
+        for (int i = 0; i < H / 128; ++i) two_sum(th, tl, aux[i], auxl[i]);
         inv_rms(th, tl, 1.0f / H, aux[0], aux[1]);
     }
     __syncthreads();
@@ -200,7 +200,7 @@ __global__ void k_prep_copy(const float *x, uint16_t *xb, float *gs) {
     emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
 }
 // Gated DeltaNet output (v1's MODE 3): per-head RMS norm of y, times silu(z) and the norm weight (128 wide).
-// 512 threads: warp = head, a lane holds four values.
+// LH * 32 threads: warp = value head, a lane holds four values.
 __global__ void k_prep_gdn(const float *yv, const float *sz, const float *w, uint16_t *xb, float *gs) {
     __shared__ float xs[H];
     const int b = blockIdx.x, hd = threadIdx.x >> 5, lane = threadIdx.x & 31;
@@ -215,8 +215,13 @@ __global__ void k_prep_gdn(const float *yv, const float *sz, const float *w, uin
     emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
 }
 // MLP activation: input = bf16(silu(gate) * up); the rows of gate+up come interleaved (gate, up) and bf16-rounded.
+constexpr size_t ACT_DYN = INTER * 4 > 48 * 1024 ? (size_t)INTER * 4 : 0;   // above the static limit: dynamic shared memory
 __global__ void k_prep_act(const float *gu, uint16_t *xb, float *gs) {
+#if M_INTER * 4 > 48 * 1024
+    extern __shared__ float xs[];
+#else
     __shared__ float xs[INTER];
+#endif
     const int b = blockIdx.x;
     for (int i = threadIdx.x; i < INTER; i += blockDim.x) {
         const float2 p = ((const float2 *)(gu + (size_t)b * N_GU))[i];
@@ -259,7 +264,7 @@ __global__ void k_argmax_b(const float *logits, int *tok, int *out, float *margi
 }
 __global__ void k_advance_b(int *st) { st[blockIdx.x * 256] += 1; }
 
-// Gated DeltaNet for many streams: k_gdn4 with NR state rows per warp. With 64 streams a layer is 8192 blocks of
+// Gated DeltaNet for many streams: k_gdn4 with NR state rows per warp. With 64 streams a 2B layer is 8192 blocks of
 // k_gdn4; an SM holds one such block at a time and each waits a memory round trip for its 16 rows, which is what
 // the kernel costs (halving its traffic changed nothing, bench/results/gdn-deferred-write.txt). Here a warp
 // issues the loads of NR rows together, so a block brings in 16 * NR rows per round trip. Same arithmetic per row.
@@ -277,11 +282,11 @@ __global__ void k_gdn6(const float *proj, const float4 *convw, float4 *ring, con
     #pragma unroll
     for (int r = 0; r < NR; ++r) rv[r] = row[r * (LD / 4)];
     const int pos = st[0];
-    const float sp = proj[8192 + h] + dt_bias[h], al = a_log[h], bp = proj[8208 + h];
-    const int cv = (2 * LH + h) * LD + d0;
+    const float sp = proj[OFF_A + h] + dt_bias[h], al = a_log[h], bp = proj[OFF_B + h];
+    const int cv = (2 * KH + h) * LD + d0;
     #pragma unroll
     for (int r = 0; r < NR; ++r) { curv[r] = proj[cv + r]; rgv[r] = ring[cv + r]; cwv[r] = convw[cv + r]; }
-    const int cq = ((w & 1) * LH + h) * LD + lane * 4;
+    const int cq = ((w & 1) * KH + h / VPK) * LD + lane * 4;   // q and k of the key head that serves value head h
     float4 pq = make_float4(0.f, 0.f, 0.f, 0.f), rg[4], cw[4];
     if (w < 2) {
         pq = *(const float4 *)(proj + cq);
@@ -301,7 +306,7 @@ __global__ void k_gdn6(const float *proj, const float4 *convw, float4 *ring, con
         #pragma unroll
         for (int j = 0; j < 4; ++j) {
             v[j] = gdn_conv(rg[j], cw[j], cur[j], pos);
-            if (qd == 0) ((float *)ring)[(cq + j) * 4 + (pos & 3)] = cur[j];
+            if (qd == 0 && h % VPK == 0) ((float *)ring)[(cq + j) * 4 + (pos & 3)] = cur[j];
         }
         float ss = v[0] * v[0];
         ss = fmaf(v[1], v[1], ss); ss = fmaf(v[2], v[2], ss); ss = fmaf(v[3], v[3], ss);
@@ -370,11 +375,11 @@ __global__ void k_gdn7(const float *proj, const float4 *convw, float4 *ring, con
     const float cl = lane < GR ? mr[2 + lane] : 0.0f;       // c_j, zero for the free slots
     #pragma unroll
     for (int r = 0; r < NR; ++r) cd[r] = lane < GR ? cl * Dh[((size_t)h * LD + d0 + r) * GR + lane] : 0.0f;   // c_j * delta_j[d]
-    const float sp = proj[8192 + h] + dt_bias[h], al = a_log[h], bp = proj[8208 + h];
-    const int cv = (2 * LH + h) * LD + d0;
+    const float sp = proj[OFF_A + h] + dt_bias[h], al = a_log[h], bp = proj[OFF_B + h];
+    const int cv = (2 * KH + h) * LD + d0;
     #pragma unroll
     for (int r = 0; r < NR; ++r) { curv[r] = proj[cv + r]; rgv[r] = ring[cv + r]; cwv[r] = convw[cv + r]; }
-    const int cq = ((w & 1) * LH + h) * LD + lane * 4;
+    const int cq = ((w & 1) * KH + h / VPK) * LD + lane * 4;   // q and k of the key head that serves value head h
     float4 pq = make_float4(0.f, 0.f, 0.f, 0.f), rg[4], cw[4];
     if (w < 2) {
         pq = *(const float4 *)(proj + cq);
@@ -394,7 +399,7 @@ __global__ void k_gdn7(const float *proj, const float4 *convw, float4 *ring, con
         #pragma unroll
         for (int j = 0; j < 4; ++j) {
             v[j] = gdn_conv(rg[j], cw[j], cur[j], pos);
-            if (qd == 0) ((float *)ring)[(cq + j) * 4 + (pos & 3)] = cur[j];
+            if (qd == 0 && h % VPK == 0) ((float *)ring)[(cq + j) * 4 + (pos & 3)] = cur[j];
         }
         float ss = v[0] * v[0];
         ss = fmaf(v[1], v[1], ss); ss = fmaf(v[2], v[2], ss); ss = fmaf(v[3], v[3], ss);
@@ -498,7 +503,7 @@ struct Batch {
     }
     void make_all_tiles() {
         for (Layer &l : base.L) { make_tiles(l.in, l.delta ? N_IN : N_QKV, H); make_tiles(l.out, H, H); make_tiles(l.gu, N_GU, H); make_tiles(l.down, H, INTER); }
-        make_tiles(base.embed, V, H);
+        make_tiles(base.headm, V, H);
     }
     int gdn_rows = 4;                  // state rows per warp in the DeltaNet kernel (V2_GDN_ROWS; 1 = k_gdn4)
     bool gdn_defer = true;             // deferred state write, k_gdn7 (V2_GDN_DEFER=0: k_gdn6)
@@ -508,6 +513,7 @@ struct Batch {
     void init(const char *dir, int ctx, int streams) {
         B = streams;
         base.load(dir, ctx);
+        if (ACT_DYN) CK(cudaFuncSetAttribute((const void *)k_prep_act, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)ACT_DYN));
         Engine &e = base;
         h = e.zalloc<float>((size_t)B * H); h2 = e.zalloc<float>((size_t)B * H); r = e.zalloc<float>((size_t)B * H);
         proj = e.zalloc<float>((size_t)B * N_IN); mix = e.zalloc<float>((size_t)B * H); gu = e.zalloc<float>((size_t)B * N_GU);
@@ -550,7 +556,7 @@ struct Batch {
         for (int i = 0; i < LAYERS; ++i) {
             const Layer &l = base.L[i];
             const int add = i != 0;
-            if (!(skip & 1)) k_prep_norm<<<B, 512, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs); e.tick(1);
+            if (!(skip & 1)) k_prep_norm<<<B, H / 4, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs); e.tick(1);
             if (add) std::swap(hc, hn);
             mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]); e.tick(2);
             if (l.delta) { if (skip & 4) {} else if (gdn_rows == 1) e.go(k_gdn4, B * LH * GDB, 32 * LD / GDB, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st);
@@ -563,19 +569,19 @@ struct Batch {
                 else e.go(k_attn_x<2>, B * (QH / 2) * (ctx / CH), 512, proj, l.q_norm, l.k_norm, e.cs, e.sn, l.K16, l.V16, mpart, lpart, opart, mix, st, ctx);
                 e.go(k_attn_c, B * QH * CDP, 512, proj, mpart, lpart, opart, mix, st, ctx); e.tick(4);
             }
-            if (skip & 1) {} else if (l.delta) k_prep_gdn<<<B, 512, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs);
+            if (skip & 1) {} else if (l.delta) k_prep_gdn<<<B, LH * 32, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs);
             else k_prep_copy<<<B, 512, 0, s>>>(mix, xb, gs);
             e.tick(1);
             mm(l.out, H, H, r, H, 1, lay[2]); e.tick(5);
-            if (!(skip & 1)) k_prep_norm<<<B, 512, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs); e.tick(1);
+            if (!(skip & 1)) k_prep_norm<<<B, H / 4, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs); e.tick(1);
             std::swap(hc, hn);
             mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]); e.tick(6);
-            if (!(skip & 1)) k_prep_act<<<B, 512, 0, s>>>(gu, xb, gs); e.tick(1);
+            if (!(skip & 1)) k_prep_act<<<B, 512, ACT_DYN, s>>>(gu, xb, gs); e.tick(1);
             mm(l.down, INTER, H, r, H, 1, lay[4]); e.tick(7);
         }
         if (!head) { k_advance_b<<<B, 1, 0, s>>>(st); return; }
         k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs); e.tick(1);
-        mm(base.embed, H, V, logits, V, 0, lay[5]); e.tick(8);
+        mm(base.headm, H, V, logits, V, 0, lay[5]); e.tick(8);
         k_argmax_b<<<B, 1024, 0, s>>>(logits, tok, out, margin, st, ctx); e.tick(9);
     }
     // Prompt ingestion (prototype, V2_PREFILL=1): the columns are n consecutive positions of ONE sequence. All matrix
@@ -591,7 +597,7 @@ struct Batch {
         for (int i = 0; i < LAYERS; ++i) {
             const Layer &l = base.L[i];
             const int add = i != 0;
-            k_prep_norm<<<B, 512, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs);
+            k_prep_norm<<<B, H / 4, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs);
             if (add) std::swap(hc, hn);
             mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]);
             for (int b = 0; b < n; ++b) {
@@ -601,20 +607,20 @@ struct Batch {
                     e.go(k_attn_c, QH * CDP, 512, proj + (size_t)b * N_IN, mpart, lpart, opart, mix + (size_t)b * H, st + b * 256, ctx);
                 }
             }
-            if (l.delta) k_prep_gdn<<<B, 512, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs);
+            if (l.delta) k_prep_gdn<<<B, LH * 32, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs);
             else k_prep_copy<<<B, 512, 0, s>>>(mix, xb, gs);
             mm(l.out, H, H, r, H, 1, lay[2]);
-            k_prep_norm<<<B, 512, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs);
+            k_prep_norm<<<B, H / 4, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs);
             std::swap(hc, hn);
             mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]);
-            k_prep_act<<<B, 512, 0, s>>>(gu, xb, gs);
+            k_prep_act<<<B, 512, ACT_DYN, s>>>(gu, xb, gs);
             mm(l.down, INTER, H, r, H, 1, lay[4]);
         }
         if (!head) return;
         k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs);
         const int c = n - 1, gq = c / 16, RW = lay[5][0], SL = lay[5][1], grid = (V + RW * 16 - 1) / (RW * 16);
         const uint16_t *xq = xb + (size_t)gq * 16 * H; const float *gq_s = gs + (size_t)gq * 16 * (H / 64); float *lq = logits + (size_t)gq * 16 * V;
-        k_mmt<0><<<grid, RW * SL * 32, (size_t)RW * SL * 256 * 4, s>>>(tiles.at(base.embed.W), xq, gq_s, lq, V, H, 1, RW, SL, V, 0);
+        k_mmt<0><<<grid, RW * SL * 32, (size_t)RW * SL * 256 * 4, s>>>(tiles.at(base.headm.W), xq, gq_s, lq, V, H, 1, RW, SL, V, 0);
         k_argmax_b<<<1, 1024, 0, s>>>(logits + (size_t)c * V, tok + c, out, margin, st + c * 256, ctx);
     }
     cudaGraphExec_t capture(bool head) {
