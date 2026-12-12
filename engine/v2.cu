@@ -1058,7 +1058,7 @@ int main(int argc, char **argv) {
         bt.init(argv[1], ctx, Bp);
         if (getenv("V2_LAYOUT")) sscanf(getenv("V2_LAYOUT"), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &bt.lay[0][0], &bt.lay[0][1], &bt.lay[1][0], &bt.lay[1][1],
                                         &bt.lay[2][0], &bt.lay[2][1], &bt.lay[3][0], &bt.lay[3][1], &bt.lay[4][0], &bt.lay[4][1], &bt.lay[5][0], &bt.lay[5][1]);
-        bt.setup_q(argv[1]); bt.make_all_tiles();
+        bt.setup_q(argv[1]); if (!bt.qmode) bt.make_all_tiles();   // V2_Q never reads the tile copy of the 4-bit matrices
         struct Ch { int p0, n; bool head; cudaGraphExec_t g; };
         std::vector<Ch> chunks;
         for (int p0 = 0; p0 < T; p0 += Bp) chunks.push_back({p0, std::min(Bp, T - p0), p0 + Bp >= T, nullptr});
@@ -1121,7 +1121,7 @@ int main(int argc, char **argv) {
     if (getenv("V2_NO")) sscanf(getenv("V2_NO"), "%d,%d,%d,%d,%d,%d", &bt.no[0], &bt.no[1], &bt.no[2], &bt.no[3], &bt.no[4], &bt.no[5]);
     for (int v : bt.no) if (B % (8 * v)) { fprintf(stderr, "streams must be a multiple of 8 x octets per warp\n"); return 2; }
     bt.setup_q(argv[1]);
-    bt.make_all_tiles();
+    if (!bt.qmode) bt.make_all_tiles();   // V2_Q never reads the tile copy of the 4-bit matrices
     if (getenv("V2_GDN_ROWS")) bt.gdn_rows = atoi(getenv("V2_GDN_ROWS"));
     if (getenv("V2_GDN_DEFER")) bt.gdn_defer = atoi(getenv("V2_GDN_DEFER")) != 0;
     if (getenv("ENGINE_ALIAS")) bt.base.alias_layers();     // experiment: every layer reads the same weights, so they stay in L2
