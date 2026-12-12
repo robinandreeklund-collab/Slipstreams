@@ -61,7 +61,10 @@ first token:
 | Slipstream 9B, MLX 4-bit | 198 / 22.7 ms | 1,679 / 29.1 ms | 4,235 / 44.7 ms | 5,065 / 65.8 ms | |
 | TensorRT-LLM, 9B, bf16 | 94 / 27.7 ms | 688 / 55.2 ms | 2,543 / 73.1 ms | 4,610 / 115.1 ms | did not run |
 
-Greedy decoding only so far. Details in sections 24-28 of the plan.
+Decoding is greedy or sampled (temperature, top_p, top_k, seed); a seeded request repeats exactly, whatever else
+is in the batch. Prompts are ingested in chunks of up to 64 tokens, so the time to first token for a 900-token
+prompt is 38 ms on 2B and 110 ms on 9B (979 ms and 3,236 ms with one token per step). Details in sections 24-29 of
+the plan.
 
 ## Layout
 

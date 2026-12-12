@@ -1017,3 +1017,71 @@ divergence with a reference margin above 0.25) and runs at the speed of `t3p5`.
 **Open.** Sampling (temperature, top-p) in the pick kernel; time to first token through chunked prompt ingestion
 (section 22) instead of one prompt token per step; from 64 to 128 streams the engine still gains only 11-15 %; 256
 streams on 9B needs the MLX buffer released in own-format mode; a 2B baseline for TensorRT-LLM.
+
+## 29. Sampling, and prompts in chunks: time to first token no longer grows with one step per token (2026-12-12)
+
+**Sampling.** `k_sample_b` (`engine/v2.cu`) picks from the logits with temperature, top-p, top-k and a seed.
+- Token i gets the integer weight floor(exp((l_i - max) / T) * 2^40); the pick is where a uniform integer below the
+  sum of the kept weights falls. All sums are integers and the random number is splitmix64 of (seed, position), so
+  the pick is a function of the logits, the seed and the position only. With the own weight format the logits do
+  not depend on the batch either: a seeded request gives the same tokens whatever else is running
+  (`engine/compare_sample.py`: 12 of 12 sampled requests identical between two different batches, 2B and 9B).
+- top-p and top-k cut at a bin of the scaled logit found with two histograms (512 bins over 27, then 512 bins
+  inside the cut bin: 0.0001 wide).
+- Checked against the exact distribution on synthetic logits (`V2_SAMPLE_TEST`): 18 million independent draws at
+  T = 0.7 within one standard error on the most probable tokens; with top-k 20 / 40 and top-p 0.9 exactly the
+  reference set is hit.
+- A step in which some slot samples uses a graph where the head writes logits and `k_sample_b` picks (a greedy slot
+  in it gets the token of the fused pick); all-greedy steps keep the fused pick.
+- Cost, 2B, own format, microseconds per step in the server (idle GPU):
+
+| Streams | Greedy | Temperature | Temperature, top-p, top-k |
+|---|---|---|---|
+| 1 | 1,222 | 1,365 | 1,350 |
+| 8 | 1,333 | 1,557 | 1,575 |
+| 64 | 2,397 | 2,686 | 2,720 |
+
+  The profile puts it in the pick kernel (256 us against 29 us for the argmax over the logits; the head itself is
+  the same): one block per stream computes 248,320 exponentials on a single SM. Spreading the vocabulary over
+  several blocks per stream is the next change there.
+
+**Prompts in chunks.** Until here a prompt went in one token per step, so a 900-token prompt took 900 steps before
+the first token. Now a chunk is up to 64 consecutive positions of one slot, laid out as the columns of a batch:
+- The matrix products and the input stages run once for all columns, exactly as in a step.
+- DeltaNet: `k_gdn_cpre` does everything per (column, head) in parallel (the conv takes its three earlier inputs
+  from the neighbouring columns, or from the slot's history before the chunk). `k_gdn_chunk` then walks the columns
+  with the state rows in fp32 registers: one launch per layer for the whole chunk instead of one per position, the
+  state read once and written once.
+- Attention: `k_attn_kv` writes the keys and values of all columns to the slot's cache; then every column attends
+  to the positions before its own in parallel (`k_attn_x<1, 1>`).
+- In the server a request with at least 16 prompt tokens before its last (`SERVE_PREFILL`) is held while its chunks
+  run, one chunk per launch in front of the step of the others; the last prompt token goes through a step.
+
+Correctness: the engine alone with `V2_CHUNK` against the reference tokens: MLX file 288 of 288 positions (steps:
+280), own format on 2B and 9B no divergence with a reference margin above 0.25, also when chunks follow 1 to 20
+ordinary steps. In the server, with prompts of 17 to 300 tokens (`LONG=1`): 118 staggered requests on 2B and 58 on
+9B give exactly the tokens of the same prompt alone; sampled requests repeat with their seed. The chunk width follows
+the slot count (16 slots: chunks of 16), and the state is rounded to half precision at chunk ends instead of every 8
+positions, so a server with another slot count can fall the other way at a near-tie; a given server is exact.
+
+Time to first token through HTTP (`bench/ttft.py`, median of 5, idle GPU, own format), milliseconds:
+
+| Prompt tokens | 2B, chunks | 2B, steps | 9B 4.0 bits, chunks | 9B, steps | 2B with 32 other streams, chunks | steps |
+|---|---|---|---|---|---|---|
+| 8 | 10.8 | 9.5 | 29.6 | 30.0 | 22.8 | 23.1 |
+| 32 | 3.6 | 34.7 | 9.8 | 115 | 7.9 | 81 |
+| 64 | 3.9 | 69.0 | 10.7 | 229 | 8.5 | 148 |
+| 128 | 5.8 | 137 | 16.9 | 457 | 12.7 | 307 |
+| 256 | 9.9 | 276 | 29.0 | 915 | 22.1 | 595 |
+| 512 | 19.1 | 553 | 55.3 | 1,833 | 40.8 | 1,197 |
+| 900 | 37.6 | 979 | 109.6 | 3,236 | 77.8 | 2,103 |
+
+A 900-token prompt: 26 times sooner on 2B, 30 times on 9B. In the engine alone a chunk of 16, 32 or 64 columns
+takes the same 2.6 ms on 2B (512 tokens: 82, 40 and 21 ms), so the chunk is bound by its per-layer latency, not by
+its width.
+
+**Open, in this order.** (1) Wider chunks (128, 256 columns): the time per chunk does not grow with the width yet.
+(2) Prompts shorter than 16 tokens still go by steps (an 8-token prompt has a later first token than a 32-token
+one); a lower limit is free on an idle server but stalls the others when many requests arrive at once, so it wants
+chunks that carry columns of several slots. (3) The sampling kernel over several blocks. (4) What a chunk costs the
+streams that are generating (one chunk is about two steps of delay for them) is not measured as throughput yet.

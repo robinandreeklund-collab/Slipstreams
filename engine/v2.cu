@@ -541,6 +541,14 @@ __device__ __forceinline__ bool samp_w(float l, float mx, float inv, unsigned lo
     bin = min(SBINS * SBINS - 1, (int)(-z * (SBINS * SBINS / SRANGE)));   // fine bin; the coarse one is bin / SBINS
     return true;
 }
+// The tokens of thread t of k_sample_b (t, t + 1024, ...), eight loads issued together: v8[j] is the logit of token i8
+// (-inf past the end). One load per iteration would wait a memory round trip 242 times per pass.
+#define SAMP_ROWS(...) \
+    for (int n8 = t; n8 < V; n8 += 8 * 1024) { \
+        float v8[8]; \
+        for (int j = 0; j < 8; ++j) v8[j] = n8 + j * 1024 < V ? lg[n8 + j * 1024] : -INFINITY; \
+        for (int j = 0; j < 8; ++j) { const int i8 = n8 + j * 1024; __VA_ARGS__ } \
+    }
 __global__ void k_sample_b(const float *logits, const Samp *samp, int *tok, int *out, float *margin, int *st, int ctx) {
     __shared__ Top red[32];
     __shared__ unsigned long long hm[SBINS], part[1024], pick_r;
@@ -550,7 +558,7 @@ __global__ void k_sample_b(const float *logits, const Samp *samp, int *tok, int 
     const float *lg = logits + (size_t)b * V;
     int *sb = st + b * 256;
     Top tp = {-INFINITY, 0x7fffffff, -INFINITY};
-    for (int n = t; n < V; n += 1024) { const Top one = {lg[n], n, -INFINITY}; top_merge(tp, one); }
+    SAMP_ROWS({ const Top one = {v8[j], i8, -INFINITY}; if (i8 < V) top_merge(tp, one); })
     for (int o = 16; o > 0; o >>= 1) {
         Top u = {__shfl_xor_sync(0xffffffffu, tp.v, o), __shfl_xor_sync(0xffffffffu, tp.i, o), __shfl_xor_sync(0xffffffffu, tp.s, o)};
         top_merge(tp, u);
@@ -569,10 +577,10 @@ __global__ void k_sample_b(const float *logits, const Samp *samp, int *tok, int 
         return;
     }
     const float inv = 1.0f / sp.temp;
-    for (int n = t; n < V; n += 1024) {
+    SAMP_ROWS({
         unsigned long long w; int bin;
-        if (samp_w(lg[n], best.v, inv, w, bin)) { atomicAdd(&hm[bin / SBINS], w); atomicAdd(&hc[bin / SBINS], 1); }
-    }
+        if (samp_w(v8[j], best.v, inv, w, bin)) { atomicAdd(&hm[bin / SBINS], w); atomicAdd(&hc[bin / SBINS], 1); }
+    })
     __syncthreads();
     const bool cut = sp.top_p < 1.0f || sp.top_k > 0;
     if (t == 0) {
@@ -590,10 +598,10 @@ __global__ void k_sample_b(const float *logits, const Samp *samp, int *tok, int 
         const int c = cutbin;
         if (t < SBINS) { hm[t] = 0; hc[t] = 0; }
         __syncthreads();
-        for (int n = t; n < V; n += 1024) {
+        SAMP_ROWS({
             unsigned long long w; int bin;
-            if (samp_w(lg[n], best.v, inv, w, bin) && bin / SBINS == c) { atomicAdd(&hm[bin % SBINS], w); atomicAdd(&hc[bin % SBINS], 1); }
-        }
+            if (samp_w(v8[j], best.v, inv, w, bin) && bin / SBINS == c) { atomicAdd(&hm[bin % SBINS], w); atomicAdd(&hc[bin % SBINS], 1); }
+        })
         __syncthreads();
         if (t == 0) {
             unsigned long long cum = 0; int cnt = 0, f = SBINS - 1;
@@ -604,29 +612,54 @@ __global__ void k_sample_b(const float *logits, const Samp *samp, int *tok, int 
     __syncthreads();
     const int cb = cutbin;
     unsigned long long sum = 0;
-    for (int n = t; n < V; n += 1024) {
+    SAMP_ROWS({
         unsigned long long w; int bin;
-        if (samp_w(lg[n], best.v, inv, w, bin) && bin <= cb) sum += w;
-    }
-    part[t] = sum;
+        if (samp_w(v8[j], best.v, inv, w, bin) && bin <= cb) sum += w;
+    })
+    // Where r falls: among the 32 warp sums (thread 0), then among the lanes of that warp, then among the 242 tokens
+    // of that thread, which the 32 lanes of the warp share out again (8 each). Every level is a prefix sum by
+    // shuffles; nothing walks 1024 partial sums or 242 tokens alone.
+    const int lane = t & 31, wp = t >> 5;
+    unsigned long long ws = sum;
+    for (int o = 16; o > 0; o >>= 1) ws += __shfl_xor_sync(0xffffffffu, ws, o);
+    if (lane == 0) part[wp] = ws;
     __syncthreads();
     if (t == 0) {
         unsigned long long kept = 0;
-        for (int i = 0; i < 1024; ++i) kept += part[i];
+        for (int i = 0; i < 32; ++i) kept += part[i];
         unsigned long long r = __umul64hi(mix64((unsigned long long)sp.seed << 32 | (unsigned)pos), kept), cum = 0;
         int i = 0;
-        for (; i < 1023 && cum + part[i] <= r; ++i) cum += part[i];
+        for (; i < 31 && cum + part[i] <= r; ++i) cum += part[i];
         pick_t = i; pick_r = r - cum;
     }
     __syncthreads();
-    if (t != pick_t) return;
-    int pick = best.i; unsigned long long cum = 0;           // the maximum, should the rounding leave nothing (cannot happen: its weight is 2^40)
-    for (int n = t; n < V; n += 1024) {
-        unsigned long long w; int bin;
-        if (samp_w(lg[n], best.v, inv, w, bin) && bin <= cb) { cum += w; if (cum > pick_r) { pick = n; break; } }
+    if (wp != pick_t) return;
+    unsigned long long inc = sum;                            // inclusive prefix over the lanes
+    for (int o = 1; o < 32; o <<= 1) { const unsigned long long u = __shfl_up_sync(0xffffffffu, inc, o); if (lane >= o) inc += u; }
+    const unsigned long long r1 = pick_r;
+    const unsigned hit = __ballot_sync(0xffffffffu, inc > r1);
+    const int sel = hit ? __ffs(hit) - 1 : 31;               // the first lane whose prefix passes r
+    const unsigned long long r2 = r1 - __shfl_sync(0xffffffffu, inc - sum, sel);
+    const int tsel = wp * 32 + sel;                          // its tokens: tsel + 1024 k; lane l takes k = 8 l .. 8 l + 7
+    unsigned long long w8[8], s8 = 0;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const int n = tsel + 1024 * (lane * 8 + j); int bin;
+        w8[j] = 0;
+        if (n < V) { unsigned long long w; if (samp_w(lg[n], best.v, inv, w, bin) && bin <= cb) w8[j] = w; }
+        s8 += w8[j];
     }
+    unsigned long long inc2 = s8;
+    for (int o = 1; o < 32; o <<= 1) { const unsigned long long u = __shfl_up_sync(0xffffffffu, inc2, o); if (lane >= o) inc2 += u; }
+    const unsigned hit2 = __ballot_sync(0xffffffffu, inc2 > r2);
+    if (!hit2) { if (lane == 0) { tok[b] = best.i; out[(size_t)b * ctx + step] = best.i; margin[(size_t)b * ctx + step] = best.v - best.s; sb[1] = step + 1; sb[0] += 1; } return; }   // cannot happen
+    if (lane != __ffs(hit2) - 1) return;
+    unsigned long long cum = inc2 - s8; int pick = tsel + 1024 * (lane * 8);
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) { cum += w8[j]; if (cum > r2) { pick = tsel + 1024 * (lane * 8 + j); break; } }
     tok[b] = pick; out[(size_t)b * ctx + step] = pick; margin[(size_t)b * ctx + step] = best.v - best.s; sb[1] = step + 1; sb[0] += 1;
 }
+#undef SAMP_ROWS
 // The same pick from the per-set candidates of k_mmq<.., .., 1>.
 __global__ void k_argmax_t(const Top *top, int nset, int *tok, int *out, float *margin, int *st, int ctx) {
     __shared__ Top red[32];
