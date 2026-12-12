@@ -767,6 +767,10 @@ struct Batch {
     int attn_hpb = 1;
     int qthreads = 512;                // V2_QT: threads per block of k_mmq
     int qmode = 0;                     // V2_Q: trellis-coded weights through k_mmq
+    // V2_DUMP=<file> (with V2_Q): for calibration. Every step appends, per layer product in the order in, out,
+    // gate+up, down: float scale, then K int8 in fragment order (inside every 64 columns, column 32 f + 16 h + 4 t + e
+    // is byte 16 t + 8 f + 4 h + e). Stream 0 only; x~ = scale * int8 is the rotated input H diag(sign) x.
+    FILE *dump = nullptr; std::vector<char> dump_host;
     int qfuse = 0;                     // the greedy pick inside the head product (V2_NOFUSE=1: logits and k_argmax_b)
     Top *tops = nullptr;               // [streams][sets of 16 rows] candidates of the fused pick
     struct QT { unsigned char *T; float *srow, *sign; int code; };   // code: 2 = t3, 3 = t3p5, 4 = t4
@@ -922,6 +926,12 @@ struct Batch {
         {
             const int NO = no[(int)(lo - lay[0]) / 2], ng = B / (8 * NO), gr = (N + RW * 16 - 1) / (RW * 16) * ng;
             const size_t sm = (size_t)RW * SL * 32 * 4 * NO * 4;
+            if (qmode && dump) {                             // V2_DUMP: the int8 input of stream 0 as the product reads it
+                CK(cudaStreamSynchronize(base.s));
+                dump_host.resize(K + 8);
+                CK(cudaMemcpy(dump_host.data(), gs, 8, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(dump_host.data() + 8, xb, K, cudaMemcpyDeviceToHost));
+                fwrite(dump_host.data() + 4, 1, 4, dump); fwrite(dump_host.data() + 8, 1, K, dump);
+            }
             if (qmode) { const int nq = B % (8 * NO) ? 1 : NO; qgo(qt.at(m.W), (const signed char *)xb, gs, y, N, K, nq, B / (8 * nq), RW, SL, ystride, rnd); return; }
             const unsigned char *T = tiles.at(m.W);
             if (tall[(int)(lo - lay[0]) / 2] && NO <= 2) {
@@ -1115,7 +1125,8 @@ int main(int argc, char **argv) {
     if (getenv("V2_GDN_ROWS")) bt.gdn_rows = atoi(getenv("V2_GDN_ROWS"));
     if (getenv("V2_GDN_DEFER")) bt.gdn_defer = atoi(getenv("V2_GDN_DEFER")) != 0;
     if (getenv("ENGINE_ALIAS")) bt.base.alias_layers();     // experiment: every layer reads the same weights, so they stay in L2
-    const bool eager = getenv("ENGINE_EAGER") != nullptr;
+    if (getenv("V2_DUMP") && bt.qmode) { bt.dump = fopen(getenv("V2_DUMP"), "wb"); if (!bt.dump) { fprintf(stderr, "cannot write V2_DUMP\n"); return 2; } }
+    const bool eager = (getenv("ENGINE_EAGER") != nullptr) || bt.dump;
     cudaGraphExec_t g_head[2] = {}, g_nohead[2] = {};
     CK(cudaDeviceSynchronize());
     if (!eager) for (int v = 0; v < 2; ++v) { bt.attn_hpb = v + 1; g_nohead[v] = bt.capture(false); g_head[v] = bt.capture(true); }
@@ -1133,6 +1144,7 @@ int main(int argc, char **argv) {
         launch(i + 1 == prompt.size());
     }
     CK(cudaStreamSynchronize(bt.base.s));
+    if (bt.dump) { fclose(bt.dump); bt.dump = nullptr; printf("DUMP: %zu prompt positions written\n", prompt.size()); }
     auto t2 = clk::now();
     for (int k = 1; k < n_new; ++k) launch(true);
     CK(cudaStreamSynchronize(bt.base.s));
