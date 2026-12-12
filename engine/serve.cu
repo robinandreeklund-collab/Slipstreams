@@ -10,9 +10,12 @@
 // as B ints. Two steps are kept in flight: step k + 1 is launched before the picks of step k are read, so the GPU
 // never waits for the host; what the host needs for the next launch (prompt tokens, token budgets) it knows ahead,
 // and only an end-of-sequence token is seen one step late (that slot runs one unused step).
-// Both copies are nodes of the step's graph, against one of two pinned mailboxes (steps alternate, so the two steps
-// in flight never share one): a step is a single submission to the driver. A step in which no slot needs a forced
-// token or a flag change takes a graph without the control part.
+// Control and picks live in two pinned mailboxes that the device addresses directly (steps alternate, so the two
+// steps in flight never share one): the step's graph reads the control array and writes the picks and a step number
+// with its own kernels, and the host sees the number change. A step is therefore one graph of kernels and no other
+// call; in steady state it costs what the engine alone costs (8 streams 1,385 against 1,379 us, 64 streams 2,697
+// against 2,678, same session). With copy nodes instead (SERVE_MAPPED=0) a step is about 60 us longer. A step in
+// which no slot needs a forced token or a flag change takes a graph without the control part.
 //
 // Threads. The main thread owns the GPU and the slots. One network thread owns all sockets: it accepts, reads and
 // tokenizes requests, and writes what the main thread posts (already framed as HTTP chunks). Greedy decoding only.
@@ -27,6 +30,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <ctime>
+#include <immintrin.h>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -53,6 +57,16 @@ __global__ void k_slot_reset(const ResetTab *tab, const Ctl *ctl, int B, int par
             for (uint32_t i = lo + threadIdx.x; i < hi; i += blockDim.x) p[i] = 0;
         }
     }
+}
+
+// Mailboxes in pinned host memory that the device addresses directly: the control array is read and
+// the picks are written by these two kernels, and the host sees a step finish as a new number in the mailbox, so a
+// step is nothing but kernels and the host makes no call to learn that it is done.
+__global__ void k_mail_in(const Ctl *mail, Ctl *ctl) { ctl[threadIdx.x] = mail[threadIdx.x]; }
+__global__ void k_mail_out(const int *tok, int *mail, int n, int *counter) {
+    if ((int)threadIdx.x < n) mail[16 + threadIdx.x] = tok[threadIdx.x];
+    __syncthreads();
+    if (threadIdx.x == 0) { const int c = *counter + 1; *counter = c; mail[0] = c; }
 }
 
 // ---------------------------------------------------------------- JSON (requests are small; a plain recursive parser)
@@ -295,21 +309,23 @@ struct Run {                                                 // a request in a s
     Utf8Stream u8; std::string text; std::vector<int> ids; clk::time_point t0;
 };
 struct Slot { std::shared_ptr<Run> run; int fed = 0, pos = 0; };
-struct StepRec { int n = 0; bool head = false; const int *tok = nullptr; cudaEvent_t ev = nullptr; std::vector<std::shared_ptr<Run>> emit; };
+struct StepRec { int n = 0; bool head = false; const int *tok = nullptr; volatile int *seq = nullptr; int want = 0; cudaEvent_t ev = nullptr; std::vector<std::shared_ptr<Run>> emit; };
 struct Scripted { int step; std::shared_ptr<Job> job; };
 
 struct Server {
-    static constexpr int DEPTH = 2;                          // steps in flight
+    static constexpr int MAXD = 8; int DEPTH = 2;            // steps in flight (SERVE_DEPTH)
     Batch bt; Tok tok; Shared sh; int Bmax = 0, ctx = 0;
     std::vector<int> sizes;                                  // active stream counts a step can have
     std::map<int, cudaGraphExec_t> graphs;                   // by key(); captured at start for the common cases, else on first use
     cudaStream_t cap = nullptr;                              // capture happens on its own stream, steps may be in flight
     Ctl *ctl_dev = nullptr; ResetTab *tab_dev = nullptr; int n_delta = 0;
-    Ctl *mail_ctl[2] = {}; int *mail_tok[2] = {};            // pinned mailboxes of even and odd steps
+    Ctl *mail_ctl[MAXD] = {}; int *mail_tok[MAXD] = {};      // pinned mailboxes, one per step in flight (step number modulo DEPTH)
     std::vector<Ctl> last_ctl;                               // what the device has: flags per slot
+    bool mapped = true; int *counter_dev = nullptr;          // the device reads and writes the mailboxes itself (SERVE_MAPPED=0: copy nodes)
     std::vector<Slot> slots; std::deque<std::shared_ptr<Job>> waiting;
-    StepRec ring[DEPTH + 2]; std::deque<StepRec *> inflight; long long nsteps = 0, ntok = 0;
+    StepRec ring[MAXD + 2]; std::deque<StepRec *> inflight; long long nsteps = 0, ntok = 0;
     std::deque<Scripted> script; bool scripted = false;
+    clk::time_point t_warm; long long done = 0;              // script mode: the time after the first 32 finished steps
     std::vector<Outgoing> pend;
 
     void init(const char *dir, int slots_, int ctx_) {
@@ -334,16 +350,23 @@ struct Server {
         n_delta = (int)tab.size();
         CK(cudaMalloc(&tab_dev, tab.size() * sizeof(ResetTab))); CK(cudaMemcpy(tab_dev, tab.data(), tab.size() * sizeof(ResetTab), cudaMemcpyHostToDevice));
         for (StepRec &r : ring) { CK(cudaEventCreateWithFlags(&r.ev, cudaEventDisableTiming)); r.emit.resize(Bmax); }
-        for (int k = 0; k < 2; ++k) { CK(cudaHostAlloc(&mail_ctl[k], Bmax * sizeof(Ctl), cudaHostAllocDefault)); CK(cudaHostAlloc(&mail_tok[k], Bmax * sizeof(int), cudaHostAllocDefault)); }
+        if (getenv("SERVE_DEPTH")) DEPTH = std::max(1, std::min((int)MAXD, atoi(getenv("SERVE_DEPTH"))));
+        if (getenv("SERVE_MAPPED")) mapped = atoi(getenv("SERVE_MAPPED")) != 0;
+        const unsigned hf = mapped ? cudaHostAllocMapped : cudaHostAllocDefault;
+        for (int k = 0; k < DEPTH; ++k) {                    // picks: [0] the step counter (mapped mode), [16..] one int per slot
+            CK(cudaHostAlloc(&mail_ctl[k], Bmax * sizeof(Ctl), hf)); CK(cudaHostAlloc(&mail_tok[k], (16 + Bmax) * sizeof(int), hf));
+            memset(mail_tok[k], 0, (16 + Bmax) * sizeof(int));
+        }
+        CK(cudaMalloc(&counter_dev, sizeof(int))); CK(cudaMemset(counter_dev, 0, sizeof(int)));
         CK(cudaStreamCreate(&cap));
         // Every slot starts held, so the first graphs leave the unused ones alone.
         last_ctl.assign(Bmax, Ctl{0, 2});
         CK(cudaMemcpy(ctl_dev, last_ctl.data(), Bmax * sizeof(Ctl), cudaMemcpyHostToDevice));
         k_slot_ctl<<<1, Bmax, 0, bt.base.s>>>(ctl_dev, bt.tok, bt.st);
         CK(cudaDeviceSynchronize());
-        for (int n : sizes) for (int head = 0; head < 2; ++head) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < 2; ++par) graph(n, 1, head != 0, ctl != 0, par);
+        for (int n : sizes) for (int head = 0; head < 2; ++head) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, head != 0, ctl != 0, par);
     }
-    static int key(int n, int hpb, bool head, bool ctl, int par) { return (((n * 2 + hpb - 1) * 2 + head) * 2 + ctl) * 2 + par; }
+    static int key(int n, int hpb, bool head, bool ctl, int par) { return (((n * 2 + hpb - 1) * 2 + head) * 2 + ctl) * MAXD + par; }
     // The graph of one step for the first n slots: [control up, clear new slots, apply control,] the step, [picks down].
     cudaGraphExec_t graph(int n, int hpb, bool head, bool ctl, int par) {
         const int k = key(n, hpb, head, ctl, par);
@@ -353,12 +376,14 @@ struct Server {
         cudaGraph_t g; cudaGraphExec_t ge;
         CK(cudaStreamBeginCapture(cap, cudaStreamCaptureModeGlobal));
         if (ctl) {
-            CK(cudaMemcpyAsync(ctl_dev, mail_ctl[par], n * sizeof(Ctl), cudaMemcpyHostToDevice, cap));
+            if (mapped) { Ctl *d; CK(cudaHostGetDevicePointer(&d, mail_ctl[par], 0)); k_mail_in<<<1, n, 0, cap>>>(d, ctl_dev); }
+            else CK(cudaMemcpyAsync(ctl_dev, mail_ctl[par], n * sizeof(Ctl), cudaMemcpyHostToDevice, cap));
             k_slot_reset<<<n_delta * 32, 256, 0, cap>>>(tab_dev, ctl_dev, n, 32);
             k_slot_ctl<<<1, n, 0, cap>>>(ctl_dev, bt.tok, bt.st);
         }
         bt.step(head);
-        if (head) CK(cudaMemcpyAsync(mail_tok[par], bt.tok, n * sizeof(int), cudaMemcpyDeviceToHost, cap));
+        if (mapped) { int *d; CK(cudaHostGetDevicePointer(&d, mail_tok[par], 0)); k_mail_out<<<1, std::max(n, 32), 0, cap>>>(bt.tok, d, head ? n : 0, counter_dev); }
+        else if (head) CK(cudaMemcpyAsync(mail_tok[par] + 16, bt.tok, n * sizeof(int), cudaMemcpyDeviceToHost, cap));
         CK(cudaStreamEndCapture(cap, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         bt.base.s = keep;
         return graphs[k] = ge;
@@ -449,9 +474,9 @@ struct Server {
         }
         if (hi < 0) return false;
         int n = Bmax; for (int v : sizes) if (v > hi) { n = v; break; }
-        const int par = (int)(nsteps & 1);
-        StepRec &rec = ring[nsteps % (DEPTH + 2)];
-        rec.n = n; rec.head = false; rec.tok = mail_tok[par];
+        const int par = (int)(nsteps % DEPTH);
+        StepRec &rec = ring[nsteps % (MAXD + 2)];
+        rec.n = n; rec.head = false; rec.tok = mail_tok[par] + 16; rec.seq = mail_tok[par]; rec.want = (int)nsteps + 1;
         Ctl *ctl = mail_ctl[par];
         bool need = false; int maxpos = 0;
         for (int b = 0; b < n; ++b) {
@@ -472,7 +497,7 @@ struct Server {
         }
         const int hpb = maxpos >= bt.base.attn_switch ? 2 : 1;
         CK(cudaGraphLaunch(graph(n, hpb, rec.head, need, par), bt.base.s));
-        CK(cudaEventRecord(rec.ev, bt.base.s));
+        if (!mapped) CK(cudaEventRecord(rec.ev, bt.base.s));
         inflight.push_back(&rec); ++nsteps;
         return true;
     }
@@ -486,7 +511,14 @@ struct Server {
             if ((int)inflight.size() < DEPTH && launch()) continue;
             if (!inflight.empty()) {
                 StepRec *r = inflight.front(); inflight.pop_front();
-                CK(cudaEventSynchronize(r->ev)); process(*r);
+                if (mapped) {                                // the step is done when its number is in the mailbox
+                    for (long long spins = 0; *r->seq != r->want; ++spins) {
+                        _mm_pause();
+                        if ((spins & 0xfffff) == 0xfffff) CK(cudaStreamQuery(bt.base.s) == cudaErrorNotReady ? cudaSuccess : cudaGetLastError());
+                    }
+                } else CK(cudaEventSynchronize(r->ev));
+                process(*r);
+                if (++done == 32) t_warm = clk::now();
                 if (!scripted && ms(last, clk::now()) > 5000) {
                     const double dt = ms(last, clk::now()) / 1e3;
                     fprintf(stderr, "[serve] %.0f tok/s, %.0f steps/s, %d streams in the last step\n", (ntok - tok0) / dt, (nsteps - steps0) / dt, r->n);
@@ -529,8 +561,10 @@ int main(int argc, char **argv) {
             if (!j->prompt.empty()) sv.script.push_back(Scripted{step, j});
         }
         fclose(f);
-        sv.scripted = true; sv.run();
-        fprintf(stderr, "[serve] script done: %lld steps, %lld tokens\n", sv.nsteps, sv.ntok);
+        sv.scripted = true; const auto a = clk::now(); sv.run();
+        fprintf(stderr, "[serve] script done: %lld steps, %lld tokens, %.1f us/step", sv.nsteps, sv.ntok, ms(a, clk::now()) * 1e3 / sv.nsteps);
+        if (sv.done > 64) fprintf(stderr, ", %.1f us/step after the first 32", ms(sv.t_warm, clk::now()) * 1e3 / (sv.done - 32));
+        fprintf(stderr, "\n");
         return 0;
     }
     const int port = argc > 3 ? atoi(argv[3]) : 8212;
