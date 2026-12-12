@@ -44,10 +44,24 @@ on 288 positions, and speed at 64 streams:
 | Own format, 3.5 bits | 3.48 GB | 0.130 | 89.2 % | 9,053 tok/s | 10,238 tok/s |
 | Own format, 4.0 bits | 3.98 GB | 0.058 | 93.8 % | 8,860 tok/s | 9,944 tok/s |
 
-On Qwen3.5-2B the same format gives 25,120 tok/s at 64 streams and 28,866 at 128 (17,324 and 19,621 with the MLX
-file). For reference, TensorRT-LLM 1.3.0 serving the unquantized 9B model on the same card reaches 94 / 680 / 2,520 /
-4,558 tok/s at 1 / 8 / 32 / 64 concurrent requests (measured through its HTTP server, so not yet the same
-measurement). Details in sections 24-27 of the plan.
+The table is timed inside the process, before the DeltaNet step was split in two kernels (5-8 % faster since).
+
+### Server (`engine/serve.cu`)
+
+An OpenAI-compatible HTTP server on the many-stream engine: own tokenizer, continuous batching (requests join and
+leave between steps), streaming. With the own weight format every request returns exactly the tokens it gives when
+run alone, whatever else is in the batch. Measured with the same client (`bench/loadgen.cpp`) against TensorRT-LLM
+1.3.0 serving the unquantized 9B model on the same card; 256 tokens per request, greedy, tokens per second / time to
+first token:
+
+| Concurrent requests | 1 | 8 | 32 | 64 | 128 |
+|---|---|---|---|---|---|
+| Slipstream 2B, own format 3.5 bits | 805 / 5.8 ms | 5,848 / 8.7 ms | 16,859 / 11.5 ms | 25,621 / 17.6 ms | 29,361 / 26.4 ms |
+| Slipstream 9B, own format 4.0 bits | 254 / 18.7 ms | 1,874 / 25.9 ms | 5,330 / 36.1 ms | 8,619 / 42.1 ms | 9,526 / 71.3 ms |
+| Slipstream 9B, MLX 4-bit | 198 / 22.7 ms | 1,679 / 29.1 ms | 4,235 / 44.7 ms | 5,065 / 65.8 ms | |
+| TensorRT-LLM, 9B, bf16 | 94 / 27.7 ms | 688 / 55.2 ms | 2,543 / 73.1 ms | 4,610 / 115.1 ms | did not run |
+
+Greedy decoding only so far. Details in sections 24-28 of the plan.
 
 ## Layout
 
@@ -58,7 +72,8 @@ measurement). Details in sections 24-27 of the plan.
 | `engine/pack.py` | Packs an MLX 4-bit checkpoint into the engine's weight stream |
 | `engine/compare.py`, `engine/compare_v2.py` | Run an engine binary on the reference prompts and classify every divergence |
 | `ref/` | Numpy reference of the model, reference token files |
-| `bench/` | Microbenchmarks behind the design decisions, results in `bench/results/` |
+| `engine/serve.cu`, `engine/tok.h` | HTTP server on `v2.cu` (slots, step graphs, continuous batching) and the tokenizer |
+| `bench/` | Microbenchmarks behind the design decisions, the load generator (`loadgen.cpp`, `serve-bench.ps1`), results in `bench/results/` |
 | `tools/` | Offline analysis (weight entropy, output-head statistics) |
 | `report/` | A status snapshot as an image |
 
@@ -73,6 +88,10 @@ nvcc -O3 -std=c++17 -arch=sm_120 -I engine -o engine\v2.exe engine\v2.cu
 python engine\pack.py <MLX 4-bit model dir> <packed dir>      (writes dims.txt: the -D flags for that model)
 engine\v1.exe <packed dir> <new tokens> <prompt token ids...>
 engine\v2.exe <packed dir> <new tokens> <streams, multiple of 8> <prompt token ids...>
+
+nvcc -O3 -std=c++17 -arch=sm_120 -I engine -o engine\serve.exe engine\serve.cu
+python tools\make_tok.py <model dir with tokenizer.json> <packed dir>      (writes tok.bin)
+engine\serve.exe <packed dir> <slots> [port, default 8212]
 ```
 
 The model dimensions are compile-time constants (`M_H`, `M_LAYERS`, `M_INTER`, `M_KH`, `M_VH`, `M_QH`, `M_KVH`,

@@ -757,6 +757,128 @@ __global__ void k_gdn7(const float *proj, const float4 *convw, float4 *ring, con
     } else if (qd == 0 && w == 0 && lane < GR + 2) mw[lane] = lane == 0 ? 1.0f : 0.0f;
 }
 
+// The same step in two kernels (V2_GDN_SPLIT=<rows per warp>,<warps per block>). k_gdn7 needs 125 registers per
+// thread, so a block of 512 threads fills an SM's register file and the SM has the rows of one block in flight at a
+// time. Here everything that is per head (q and k, the gates, the conv of the value channels, the products with
+// the pending k) is done once by k_gdn_pre and left in a small record; k_gdn_rows then has no barrier and no shared
+// memory, each warp only reads its rows, the record and the pending deltas, so blocks are small and several fit an
+// SM. Same arithmetic, expression for expression.
+// Record per stream and head: k[LD], q[LD], vd[LD], gram k[GR], gram q[GR], k.q, g, beta.
+constexpr int PRE = 3 * LD + 2 * GR + 8;
+__global__ void k_gdn_pre(const float *proj, const float4 *convw, float4 *ring, const float *a_log, const float *dt_bias,
+                          float *Kh, float *meta, float *pre, float *sz, const int *st) {
+    __shared__ float qk[2][LD], gb[2];
+    const int sb = blockIdx.x / LH, h = blockIdx.x % LH, t = threadIdx.x, w = t >> 5, lane = t & 31;
+    proj += (size_t)sb * N_IN; ring += (size_t)sb * CONV; sz += (size_t)sb * H; st += (size_t)sb * 256;
+    Kh += (size_t)sb * LH * GR * LD; meta += (size_t)sb * 2 * LH * (GR + 2); pre += ((size_t)sb * LH + h) * PRE;
+    const int pos = st[0];
+    const float *mr = meta + ((size_t)(pos & 1) * LH + h) * (GR + 2);
+    float *mw = meta + ((size_t)((pos + 1) & 1) * LH + h) * (GR + 2);
+    const float Gp = mr[0]; const int n = (int)mr[1];
+    float4 khv = make_float4(0.f, 0.f, 0.f, 0.f);
+    if (w < GR) khv = *(const float4 *)(Kh + ((size_t)h * GR + w) * LD + lane * 4);
+    if (w < 2) {                                             // q (warp 0) and k (warp 1) of the key head that serves value head h
+        const int cq = (w * KH + h / VPK) * LD + lane * 4;
+        const float4 pq = *(const float4 *)(proj + cq);
+        const float cur[4] = {pq.x, pq.y, pq.z, pq.w};
+        float v[4];
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            v[j] = gdn_conv(ring[cq + j], convw[cq + j], cur[j], pos);
+            if (h % VPK == 0) ((float *)ring)[(cq + j) * 4 + (pos & 3)] = cur[j];
+        }
+        float ss = v[0] * v[0];
+        ss = fmaf(v[1], v[1], ss); ss = fmaf(v[2], v[2], ss); ss = fmaf(v[3], v[3], ss);
+        ss = warp_sum(ss);
+        const float inv = 1.0f / sqrtf(ss / LD + 1e-6f / LD);
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const float x = w == 0 ? bf16r(v[j] * inv * (1.0f / LD)) : bf16r(v[j] * inv * 0.08838834764831845f);
+            qk[w][lane * 4 + j] = x; pre[(w == 0 ? LD : 0) + lane * 4 + j] = x;
+        }
+    } else if (w == 2) {
+        const float sp = proj[OFF_A + h] + dt_bias[h], al = a_log[h], bp = proj[OFF_B + h];
+        const float gv = expf(-expf(al) * (fmaxf(sp, 0.0f) + log1pf(expf(-fabsf(sp)))));
+        const float bv = bf16r(sigm(bp));
+        if (lane == 0) { gb[0] = gv; gb[1] = bv; pre[3 * LD + 2 * GR + 1] = gv; pre[3 * LD + 2 * GR + 2] = bv; }
+    } else if (w >= 4 && w < 8) {                            // the conv of the value channels, one row each
+        const int d = t - 128, cv = (2 * KH + h) * LD + d;
+        const float cur = proj[cv];
+        pre[2 * LD + d] = bf16r(gdn_conv(ring[cv], convw[cv], cur, pos));
+        ((float *)ring)[cv * 4 + (pos & 3)] = cur;
+    } else if (w >= 8 && w < 12) sz[h * LD + t - 256] = silu(proj[CONV + h * LD + t - 256]);
+    __syncthreads();
+    const float g = gb[0];
+    const float *q4 = qk[0] + lane * 4, *k4 = qk[1] + lane * 4;
+    if (w < GR) {                                            // pending k_j against this step's k and q
+        float kk = khv.x * k4[0], kq = khv.x * q4[0];
+        kk = fmaf(khv.y, k4[1], kk); kk = fmaf(khv.z, k4[2], kk); kk = fmaf(khv.w, k4[3], kk);
+        kq = fmaf(khv.y, q4[1], kq); kq = fmaf(khv.z, q4[2], kq); kq = fmaf(khv.w, q4[3], kq);
+        kk = warp_sum(kk); kq = warp_sum(kq);
+        if (lane == 0) { pre[3 * LD + w] = kk; pre[3 * LD + GR + w] = kq; }
+    } else if (w == GR) {
+        float kq = k4[0] * q4[0];
+        kq = fmaf(k4[1], q4[1], kq); kq = fmaf(k4[2], q4[2], kq); kq = fmaf(k4[3], q4[3], kq);
+        kq = warp_sum(kq);
+        if (lane == 0) pre[3 * LD + 2 * GR] = kq;
+    }
+    const bool fold = n + 1 >= GR;
+    if (!fold) {
+        if (w == 1) *(float4 *)(Kh + ((size_t)h * GR + n) * LD + lane * 4) = make_float4(k4[0], k4[1], k4[2], k4[3]);
+        if (w == 0 && lane < GR + 2)
+            mw[lane] = lane == 0 ? g * Gp : lane == 1 ? (float)(n + 1) : lane - 2 < n ? g * mr[lane] : lane - 2 == n ? 1.0f : 0.0f;
+    } else if (w == 0 && lane < GR + 2) mw[lane] = lane == 0 ? 1.0f : 0.0f;
+}
+template <int NR, int WB>
+__global__ void k_gdn_rows(const float *pre, float *S, const float *Kh, float *Dh, const float *meta, float *y, const int *st) {
+    constexpr int NB = LD / (WB * NR);
+    const int sb = blockIdx.x / (LH * NB), bx = blockIdx.x % (LH * NB);
+    const int h = bx / NB, t = threadIdx.x, w = t >> 5, lane = t & 31, d0 = (bx % NB * WB + w) * NR;
+    pre += ((size_t)sb * LH + h) * PRE; y += (size_t)sb * H; st += (size_t)sb * 256;
+    Kh += (size_t)sb * LH * GR * LD; Dh += (size_t)sb * LH * LD * GR; meta += (size_t)sb * 2 * LH * (GR + 2);
+    float *rowp = (float *)((char *)S + ((((size_t)sb * LH + h) * LD + d0) * LD + lane * 4) * 2);   // [stream][head][row][LD] halves
+    float4 rv[NR]; float cd[NR], vd[NR];
+    #pragma unroll
+    for (int r = 0; r < NR; ++r) rv[r] = ld_h4(rowp + r * (LD / 2));
+    const int pos = st[0];
+    const float *mr = meta + ((size_t)(pos & 1) * LH + h) * (GR + 2);
+    const float Gp = mr[0]; const int n = (int)mr[1];
+    const float cl = lane < GR ? mr[2 + lane] : 0.0f;
+    #pragma unroll
+    for (int r = 0; r < NR; ++r) { cd[r] = lane < GR ? cl * Dh[((size_t)h * LD + d0 + r) * GR + lane] : 0.0f; vd[r] = pre[2 * LD + d0 + r]; }
+    const float4 kv = *(const float4 *)(pre + lane * 4), qv = *(const float4 *)(pre + LD + lane * 4);
+    const float k4[4] = {kv.x, kv.y, kv.z, kv.w}, q4[4] = {qv.x, qv.y, qv.z, qv.w};
+    const float gk = lane < GR ? pre[3 * LD + lane] : 0.0f, gq = lane < GR ? pre[3 * LD + GR + lane] : 0.0f;
+    const float kqt = pre[3 * LD + 2 * GR], g = pre[3 * LD + 2 * GR + 1], beta = pre[3 * LD + 2 * GR + 2];
+    const bool fold = n + 1 >= GR;
+    #pragma unroll
+    for (int r = 0; r < NR; ++r) {
+        float4 x = rv[r];
+        float a = x.x * k4[0], b = x.x * q4[0];
+        a = fmaf(x.y, k4[1], a); a = fmaf(x.z, k4[2], a); a = fmaf(x.w, k4[3], a);
+        b = fmaf(x.y, q4[1], b); b = fmaf(x.z, q4[2], b); b = fmaf(x.w, q4[3], b);
+        a = warp_sum(a); b = warp_sum(b);
+        const float ea = warp_sum(cd[r] * gk), eb = warp_sum(cd[r] * gq);
+        const float av = fmaf(Gp, a, ea), bv = fmaf(Gp, b, eb);   // S[d] . k and S[d] . q before this step
+        const float delta = (vd[r] - g * av) * beta;
+        const float yv = fmaf(delta, kqt, g * bv);
+        if (lane == 0) y[h * LD + d0 + r] = bf16r(yv);
+        if (!fold) { if (lane == 0) Dh[((size_t)h * LD + d0 + r) * GR + n] = delta; }
+        else {                                               // fold everything into the row and write it
+            const float gG = g * Gp;
+            x.x *= gG; x.y *= gG; x.z *= gG; x.w *= gG;
+            #pragma unroll
+            for (int j = 0; j < GR - 1; ++j) {
+                const float f = g * __shfl_sync(0xffffffffu, cd[r], j);
+                const float4 kj = *(const float4 *)(Kh + ((size_t)h * GR + j) * LD + lane * 4);
+                x.x = fmaf(f, kj.x, x.x); x.y = fmaf(f, kj.y, x.y); x.z = fmaf(f, kj.z, x.z); x.w = fmaf(f, kj.w, x.w);
+            }
+            x.x = fmaf(k4[0], delta, x.x); x.y = fmaf(k4[1], delta, x.y); x.z = fmaf(k4[2], delta, x.z); x.w = fmaf(k4[3], delta, x.w);
+            st_h4(rowp + r * (LD / 2), x);
+        }
+    }
+}
+
 struct Batch {
     Engine base;                       // weights, tables, the CUDA stream; its state buffers are replaced by [streams][...] ones
     int B = 16;                        // streams of the matrix products (a multiple of 8)
@@ -866,6 +988,9 @@ struct Batch {
     bool gdn_half = true;              // DeltaNet state stored in half precision (k_gdn7 only); V2_GDN_HALF=0: fp32
     bool gdn_defer = true;             // deferred state write, k_gdn7 (V2_GDN_DEFER=0: k_gdn6)
     float *gKh[LAYERS] = {}, *gDh[LAYERS] = {}, *gMeta[LAYERS] = {};
+    // k_gdn_pre + k_gdn_rows<rows per warp, warps per block> from split_min streams (V2_GDN_SPLIT=<rows>,<warps>, 0 = k_gdn7 always).
+    // Measured (bench/results/v2-gdn-split.txt): 1 stream +1 %, 8 streams -1..-3 %, 64 streams -5 % (9B) and -8 % (2B).
+    int split_nr = 4, split_wb = 4, split_min = 8; float *gpre = nullptr;
     int skip = 0;                      // ablation (timing only): 1 input stages, 2 layer products, 4 DeltaNet, 8 attention, 16 head
 
     void init(const char *dir, int ctx, int streams) {
@@ -880,6 +1005,7 @@ struct Batch {
         ybuf = e.zalloc<float>((size_t)B * H); szbuf = e.zalloc<float>((size_t)B * H); logits = e.zalloc<float>((size_t)B * V);
         gs = e.zalloc<float>((size_t)B * (INTER / 64)); xb = e.zalloc<uint16_t>((size_t)B * INTER);
         tok = e.zalloc<int>(B); out = e.zalloc<int>((size_t)B * ctx); margin = e.zalloc<float>((size_t)B * ctx); st = e.zalloc<int>((size_t)B * 256);
+        gpre = e.zalloc<float>((size_t)B * LH * PRE);
         mpart = e.zalloc<float>((size_t)B * QH * (ctx / CH)); lpart = e.zalloc<float>((size_t)B * QH * (ctx / CH)); opart = e.zalloc<float>((size_t)B * QH * (ctx / CH) * HD);
         for (int i = 0; i < LAYERS; ++i) {
             Layer &l = e.L[i];
@@ -977,6 +1103,13 @@ struct Batch {
             if (!(skip & 1)) k_prep_norm<<<Ba, H / 4, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs, qsg(l.in)); e.tick(1);
             if (add) std::swap(hc, hn);
             mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]); e.tick(2);
+            if (l.delta && split_nr && Ba >= split_min && gdn_half && gdn_defer && gdn_rows == 4 && !(skip & 4)) {
+                e.go(k_gdn_pre, Ba * LH, 384, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, gKh[i], gMeta[i], gpre, szbuf, st);
+#define ROWS(N, W) if (split_nr == N && split_wb == W) e.go(k_gdn_rows<N, W>, Ba * LH * (LD / (N * W)), W * 32, gpre, l.S, gKh[i], gDh[i], gMeta[i], ybuf, st);
+                ROWS(2, 16) ROWS(4, 16) ROWS(4, 8) ROWS(4, 4) ROWS(8, 16) ROWS(8, 8) ROWS(8, 4) ROWS(8, 2) ROWS(16, 8) ROWS(16, 4) ROWS(16, 2)
+#undef ROWS
+                e.tick(3);
+            } else
             if (l.delta) { if (skip & 4) {} else if (gdn_rows == 1) e.go(k_gdn4, Ba * LH * GDB, 32 * LD / GDB, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st);
                            else if (gdn_defer && gdn_rows == 2) e.go(gdn_half ? k_gdn7<2, 1> : k_gdn7<2, 0>, Ba * LH * 4, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i], ybuf, szbuf, st);
                            else if (gdn_defer) e.go(gdn_half ? k_gdn7<4, 1> : k_gdn7<4, 0>, Ba * LH * 2, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i], ybuf, szbuf, st);
@@ -1137,6 +1270,13 @@ int main(int argc, char **argv) {
     bt.setup_q(argv[1]);
     if (!bt.qmode) bt.make_all_tiles();   // V2_Q never reads the tile copy of the 4-bit matrices
     if (getenv("V2_GDN_ROWS")) bt.gdn_rows = atoi(getenv("V2_GDN_ROWS"));
+    if (getenv("V2_GDN_SPLIT")) {
+        bt.split_nr = bt.split_wb = 0; bt.split_min = 1;
+        sscanf(getenv("V2_GDN_SPLIT"), "%d,%d", &bt.split_nr, &bt.split_wb);
+        const int ok[12][2] = {{0, 0}, {2, 16}, {4, 16}, {4, 8}, {4, 4}, {8, 16}, {8, 8}, {8, 4}, {8, 2}, {16, 8}, {16, 4}, {16, 2}};
+        bool found = false; for (const int *c : ok) found = found || (c[0] == bt.split_nr && c[1] == bt.split_wb);
+        if (!found || !bt.gdn_half) { fprintf(stderr, "V2_GDN_SPLIT: unknown combination\n"); return 2; }
+    }
     if (getenv("V2_GDN_DEFER")) bt.gdn_defer = atoi(getenv("V2_GDN_DEFER")) != 0;
     if (getenv("ENGINE_ALIAS")) bt.base.alias_layers();     // experiment: every layer reads the same weights, so they stay in L2
     if (getenv("V2_DUMP") && bt.qmode) { bt.dump = fopen(getenv("V2_DUMP"), "wb"); if (!bt.dump) { fprintf(stderr, "cannot write V2_DUMP\n"); return 2; } }

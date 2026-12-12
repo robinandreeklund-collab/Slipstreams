@@ -156,7 +156,8 @@ int main(int argc, char **argv) {
         for (int run = -1; run < runs; ++run) {                   // run -1 is the warm-up
             if (run >= 0) std::this_thread::sleep_for(std::chrono::seconds(1));
             std::string gpu = gpu_state();
-            for (int tries = 0; run >= 0 && tries < 5 && atoi(gpu.c_str()) > 10; ++tries) {   // another process may be timing something
+            // Another process may be timing something. LOADGEN_NOWAIT=1 skips the wait (a server that polls shows load when idle).
+            for (int tries = 0; run >= 0 && !getenv("LOADGEN_NOWAIT") && tries < 5 && atoi(gpu.c_str()) > 10; ++tries) {
                 fprintf(stderr, "[loadgen] GPU at %s before the run, waiting 60 s\n", gpu.c_str());
                 std::this_thread::sleep_for(std::chrono::seconds(60)); gpu = gpu_state();
             }
@@ -180,7 +181,12 @@ int main(int argc, char **argv) {
                 if (x.ttft >= 0) { tt.push_back(x.ttft); sum += x.ttft; r.ttft_max = tt.size() == 1 ? x.ttft : std::max(r.ttft_max, x.ttft); }
             }
             r.tps = r.total / r.wall; r.ttft_med = median(tt); r.ttft_mean = tt.empty() ? -1 : sum / tt.size(); if (tt.empty()) r.ttft_max = -1;
-            r.sample = res[0].head;
+            r.sample = res[0].head;                          // still JSON-escaped; the cut at 80 bytes may have split an escape or a character
+            { std::string &t = r.sample;
+              size_t u = t.rfind("\\u"); if (u != std::string::npos && t.size() - u < 6) t.erase(u);
+              size_t b = 0; while (b < t.size() && t[t.size() - 1 - b] == '\\') ++b; if (b & 1) t.pop_back();
+              size_t k = t.size(); while (k > 0 && ((unsigned char)t[k - 1] & 0xC0) == 0x80) --k;
+              if (k > 0 && (unsigned char)t[k - 1] >= 0xC0) { const unsigned char c = t[k - 1]; if (t.size() - k + 1 < (c >= 0xF0 ? 4u : c >= 0xE0 ? 3u : 2u)) t.erase(k - 1); } }
             if (run >= 0) rs.push_back(r);
         }
         std::vector<double> a, b, c; for (const Run &r : rs) { a.push_back(r.tps); b.push_back(r.ttft_med); c.push_back(r.wall); }

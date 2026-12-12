@@ -940,3 +940,80 @@ streams Slipstream still gains only 12-15 %: the step is then dominated by per-s
 input stages, attention), which is the next target, together with layouts for 8-32 streams (not swept yet) and the
 single-stream path, where v1 on the MLX file (776 us on 2B, 3,132 us on 9B) is still faster than v2 on the own
 format.
+
+## 28. A server on the engine: tokenizer, continuous batching, the same client for both engines (2026-12-12)
+
+Until here every Slipstream number was timed inside the process. `engine/serve.cu` puts the many-stream engine behind
+an OpenAI-compatible HTTP interface, so that it can be measured the way any other server is.
+
+**Pieces.**
+- *Tokenizer in C++* (`engine/tok.h`, table built by `tools/make_tok.py`): byte-level BPE with the model's
+  pre-tokenizer written by hand, NFC normalization and added tokens. Checked against the Hugging Face `tokenizers`
+  library on 8,612 strings (401,452 tokens): no mismatch.
+- *Slots and step graphs.* A slot is one row of the batch. One CUDA graph per active batch size (1, 2, 4, 8, 16, 24,
+  ..., 64, 96, ..., 256) and per head variant, captured at start (88 graphs, about 0.9 s). Each graph is: read the
+  mailbox, reset the state of slots that got a new request, force prompt tokens or hold finished slots, one engine
+  step, write the picked tokens to the mailbox.
+- *Continuous batching.* A request takes the lowest free slot between two steps and leaves when it is done; prompts
+  are fed token by token through the same step as generation. Two steps are kept in flight; the host thread spins on
+  the step counter in a mapped mailbox (no copy nodes in the graph, they cost 60 us per step).
+- *HTTP.* One thread with `WSAPoll`: `/v1/completions`, `/v1/chat/completions` (ChatML), streaming with whole UTF-8
+  characters per event, usage, `/health`, `/v1/models`. Greedy decoding only so far; it listens on 127.0.0.1.
+
+**Correctness.** `engine/compare_serve.py` sends staggered requests (up to 168, joining and leaving at different
+steps) and compares every answer with the same prompt run alone in `v2.exe`. With the own weight format: 0 requests
+differ, for 8 to 128 slots, 2B and 9B. That is a property of the format, not of the test: the matrix products are
+integer sums, so a stream's result does not depend on the batch around it. On the MLX file the sums are bf16 and
+depend on the layout chosen for the batch size; the engine alone already picks a different token at near-ties
+(margin 0.0015) between 8 and 64 streams, and the server inherits exactly that and nothing more.
+
+**Overhead.** The step in the server against the engine alone, steady state: 1,385 against 1,379 us at 8 streams,
+2,697 against 2,678 at 64. Through HTTP the client sees within 0.5 % of the tokens per second the engine counts.
+
+**The same client for every server.** The Python client used in section 26 saturates near 17,000 events per second
+and reported 16,900 tok/s where the server counted 23,150. `bench/loadgen.cpp` (one thread per request, keep-alive,
+chunked SSE parsing) replaces it and is run unchanged against TensorRT-LLM in WSL. Same prompts, 256 tokens per
+request, EOS ignored, greedy, median of 3 runs, idle GPU (`bench/results/serve/`, script `bench/serve-bench.ps1`).
+Tokens per second / median time to first token in ms:
+
+| Concurrent requests | 1 | 8 | 32 | 64 | 128 |
+|---|---|---|---|---|---|
+| Slipstream 2B, own format 3.5 bits calibrated (`s3p5`) | 805 / 5.8 | 5,848 / 8.7 | 16,859 / 11.5 | 25,621 / 17.6 | 29,361 / 26.4 |
+| Slipstream 2B, own format, allocated bits (`s3p5a`) | 798 / 5.8 | 5,808 / 8.7 | 16,740 / 11.9 | 25,460 / 17.0 | |
+| Slipstream 2B, MLX 4-bit | 664 / 6.8 | 4,923 / 10.1 | 13,429 / 13.8 | 16,808 / 23.9 | |
+| Slipstream 9B, own format 4.0 bits (`t4`) | 254 / 18.7 | 1,874 / 25.9 | 5,330 / 36.1 | 8,619 / 42.1 | 9,526 / 71.3 |
+| Slipstream 9B, own format 3.5 bits calibrated (`s3p5`) | 274 / 16.9 | 2,006 / 26.2 | 5,454 / 35.2 | 8,815 / 41.2 | 9,771 / 78.5 |
+| Slipstream 9B, own format 3.5 bits (`t3p5`) | 274 / 17.3 | 2,009 / 24.2 | 5,455 / 35.1 | 8,821 / 41.2 | 9,794 / 68.9 |
+| Slipstream 9B, MLX 4-bit | 198 / 22.7 | 1,679 / 29.1 | 4,235 / 44.7 | 5,065 / 65.8 | |
+| TensorRT-LLM 1.3.0, 9B, bf16 | 94 / 27.7 | 688 / 55.2 | 2,543 / 73.1 | 4,610 / 115.1 | failed |
+
+TensorRT-LLM with the fast client gives the same numbers as with the Python client (it was never client-bound). At
+`--max_batch_size 128` it first refused to start (state cache quota), and with a larger cache it stopped with a CUDA
+illegal memory access under load, so there is no 128 column for it. Slipstream at 4.0 bits against TensorRT-LLM:
+2.7 times at one request, 1.9 times at 64, with 0.36 times the time to first token at 64. The weights differ (coded
+against unquantized); section 24 has what the coding costs in quality.
+
+**DeltaNet step as two kernels.** `k_gdn7` needs 125 registers per thread, so a 512-thread block fills an SM. The step
+is now `k_gdn_pre` (everything per head: q, k, gates, value conv, products with the pending keys; 38 registers) and
+`k_gdn_rows` (per state row, no barrier, no shared memory; 64 registers at 4 rows per warp, 4 warps per block). Same
+arithmetic, margins bit-identical. Microseconds per step, own format, before and after
+(`bench/results/v2-gdn-split.txt`):
+
+| Streams | 2B before | 2B after | 9B before | 9B after |
+|---|---|---|---|---|
+| 8 | 1,354 | 1,316 | 3,855 | 3,800 |
+| 16 | 1,570 | 1,488 | 4,436 | 4,338 |
+| 32 | 1,932 | 1,810 | 5,704 | 5,525 |
+| 64 | 2,538 | 2,325 | 7,086 | 6,706 |
+| 128 | 4,441 | 3,993 | 12,517 | 11,969 |
+
+At one stream it is 1 % slower, so it is used from 8 streams. The numbers in the HTTP table include it.
+
+**Calibrated coding in the engine** (the coding itself is described in the format study): the 9B file coded at 3.5
+bits with error feedback (`s3p5`, KL 0.089 to the float original against 0.130 without feedback, 0.141 for MLX 4-bit
+and 0.058 for uncalibrated 4.0 bits) passes the engine check (203 of 288 positions equal to its reference, no
+divergence with a reference margin above 0.25) and runs at the speed of `t3p5`.
+
+**Open.** Sampling (temperature, top-p) in the pick kernel; time to first token through chunked prompt ingestion
+(section 22) instead of one prompt token per step; from 64 to 128 streams the engine still gains only 11-15 %; 256
+streams on 9B needs the MLX buffer released in own-format mode; a 2B baseline for TensorRT-LLM.
