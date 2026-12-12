@@ -32,7 +32,8 @@ def provider(variant, mlx_dir, float_dir, packed_dir):
     if variant == "float":
         import pack_q
         fl = pack_q.Float(float_dir)
-        return lambda name, pre: fl.get(("lm_head" if pre == HEAD_PRE else pack_q.PRE + name) + ".weight")
+        head = "lm_head" if "lm_head.weight" in fl.h else pack_q.PRE + "embed_tokens"      # tied head: the embedding
+        return lambda name, pre: fl.get((head if pre == HEAD_PRE else pack_q.PRE + name) + ".weight")
     import qformat as qf
     q = qf.QFile(packed_dir, variant)
     ck = Checkpoint(mlx_dir)

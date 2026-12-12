@@ -852,3 +852,22 @@ input stages; (3) per-matrix bit allocation from the format study (the attention
 sensitive per byte than the rest) and a two-stage head (1-bit coarse pass over all rows, exact rescoring of rows near
 the top: 24 % of the head bytes with the same top-1 in 1,600 of 1,600 measured states); (4) 2B coded from its float
 original; (5) an external baseline on the same card and model (TensorRT-LLM or vLLM, in WSL).
+
+## 25. Keeping the residual stream rotated: does not work for this model (2026-12-12)
+
+Idea: half of the run-time rotations feed matrices that read the residual stream (in / qkv, gate+up, head). An RMS
+norm commutes with an orthonormal rotation R once its weight g is folded into the matrix behind it, so the stream
+could be kept as R h, readers stored as W diag(g) R^T (no rotation at run time) and writers as R W (rotated when
+packed, free). Built in the packer, the reader and the engine, and coded for 2B at 3.5 bits.
+
+Result: the weight error is the same 1.02 % and the file decodes consistently, but the engine's output is garbage.
+The reason is the model, not the code. The norm weights span four orders of magnitude (2B, layer 0: 0.00004 to 1.0):
+they exist to switch off a few residual dimensions that carry very large values. With g folded into the matrix and
+the stream rotated, those dimensions are spread over every coordinate of R h, the wanted signal is a small part of
+the vector, and the matrix has to cancel the rest exactly; a 1 % weight error on a vector dominated by the unwanted
+part is far larger than the signal. (Seen directly: decoded back and divided by g, the reader matrices differ from
+the plain coding by 0.6-5.7 times their own norm.) The norm weight has to be applied before the rotation, so the
+rotation stays in the input stages. The code was removed again.
+
+What remains from the attempt: `tools/q_eval.py` handles a tied head for the float variant, and 2B is now coded from
+its float original (`q-f3p5`, `q-f4`; same weight error as from the MLX file, as expected, quality run pending).
