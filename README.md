@@ -38,14 +38,16 @@ Weights coded from the float original into trellis-coded tiles that the kernel m
 (`engine/pack_q.py`, `engine/qformat.py`, `k_mmq` in `engine/v2.cu`). Qwen3.5-9B, quality against the float original
 on 288 positions, and speed at 64 streams:
 
-| Weights | File | KL to the original | Same top-1 | 64 streams |
-|---|---|---|---|---|
-| MLX 4-bit (4.5 bits per weight) | 5.04 GB | 0.141 | 87.8 % | 5,328 tok/s |
-| Own format, 3.5 bits | 3.48 GB | 0.130 | 89.2 % | 6,982 tok/s |
-| Own format, 4.0 bits | 3.98 GB | 0.058 | 93.8 % | 7,122 tok/s |
+| Weights | File | KL to the original | Same top-1 | 64 streams | 128 streams |
+|---|---|---|---|---|---|
+| MLX 4-bit (4.5 bits per weight) | 5.04 GB | 0.141 | 87.8 % | 5,369 tok/s | 5,753 tok/s |
+| Own format, 3.5 bits | 3.48 GB | 0.130 | 89.2 % | 9,053 tok/s | 10,238 tok/s |
+| Own format, 4.0 bits | 3.98 GB | 0.058 | 93.8 % | 8,860 tok/s | 9,944 tok/s |
 
-On Qwen3.5-2B the same format gives 21,207 tok/s at 64 streams (17,239 with the MLX file). Details in section 24 of
-the plan.
+On Qwen3.5-2B the same format gives 25,120 tok/s at 64 streams and 28,866 at 128 (17,324 and 19,621 with the MLX
+file). For reference, TensorRT-LLM 1.3.0 serving the unquantized 9B model on the same card reaches 94 / 680 / 2,520 /
+4,558 tok/s at 1 / 8 / 32 / 64 concurrent requests (measured through its HTTP server, so not yet the same
+measurement). Details in sections 24-27 of the plan.
 
 ## Layout
 

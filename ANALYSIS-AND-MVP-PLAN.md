@@ -903,3 +903,40 @@ streams, so at 64 streams the whole model is read four times; letting one decode
 7,655 tok/s at 64 and 8,736 at 128, and 64 streams per decode is slower with the present layouts (too few blocks).
 Many-stream throughput is therefore the next target: layouts for 4 and 8 octets per decode, then the DeltaNet
 state traffic.
+
+## 27. Many streams: one decode per 32 streams, layouts, pick inside the head (2026-12-12)
+
+Three changes to the own-format path, all with identical tokens and margins (the sums are integers):
+
+- `k_mmq` takes 4 or 8 stream octets per warp (`V2_NO`), so the weights are decoded once per 32 or 64 streams
+  instead of once per 16.
+- Layout sweep per matrix type at 64 streams (`bench/results/v2-q-layouts-*.txt`). With 4 octets the best layouts
+  are, as (row sets, slices) for in, in (attention), out, gate+up, down, head: 2B (2,2) (4,4) (1,4) (2,2) (2,6)
+  (4,1); 9B (2,2) (8,2) (4,4) (4,1) (4,4) (16,1). 8 octets per decode is slower than 4 on 2B even with its best
+  layout (2,900 against 2,526 us). These are now the defaults from 64 streams when the count is a multiple of 32.
+- The greedy pick runs inside the head product (`k_mmq<.., .., 1>` and `k_argmax_t`): each set of 16 rows writes its
+  best row, value and runner-up per stream; the logits (1 MB per stream) are never written or read back.
+
+Microseconds per step (total tokens per second), 100 tokens, best of 3, idle GPU
+(`bench/results/v2-own-format-2.txt`); 2B coded from its float original:
+
+| Model, streams | MLX 4-bit | Own format, 4.0 bits | Own format, 3.5 bits |
+|---|---|---|---|
+| 2B, 1 | 1,449 (690) | 1,241 (806) | 1,197 (836) |
+| 2B, 8 | 1,577 (5,075) | 1,383 (5,786) | 1,336 (5,989) |
+| 2B, 16 | 1,740 (9,196) | 1,598 (10,013) | 1,550 (10,320) |
+| 2B, 32 | 2,359 (13,566) | 1,954 (16,381) | 1,901 (16,831) |
+| 2B, 64 | 3,694 (17,324) | 2,548 (25,120) | 2,502 (25,585) |
+| 2B, 128 | 6,524 (19,621) | 4,434 (28,866) | 4,375 (29,258) |
+| 9B, 1 | 4,903 (204) | 3,810 (262) | 3,518 (284) |
+| 9B, 8 | 4,583 (1,746) | 4,130 (1,937) | 3,851 (2,078) |
+| 9B, 16 | 5,402 (2,962) | 4,710 (3,397) | 4,438 (3,606) |
+| 9B, 32 | 7,202 (4,443) | 5,797 (5,520) | 5,693 (5,621) |
+| 9B, 64 | 11,920 (5,369) | 7,224 (8,860) | 7,070 (9,053) |
+| 9B, 128 | 22,248 (5,753) | 12,872 (9,944) | 12,502 (10,238) |
+
+Against TensorRT-LLM's 4,558 tok/s at 64 streams (section 26) the 4.0-bit file is now at 1.9 times. From 64 to 128
+streams Slipstream still gains only 12-15 %: the step is then dominated by per-stream work (DeltaNet state traffic,
+input stages, attention), which is the next target, together with layouts for 8-32 streams (not swept yet) and the
+single-stream path, where v1 on the MLX file (776 us on 2B, 3,132 us on 9B) is still faster than v2 on the own
+format.

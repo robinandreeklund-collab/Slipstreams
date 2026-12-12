@@ -906,6 +906,11 @@ struct Batch {
         else load_q(dir, tag);
         if (getenv("V2_QT")) qthreads = atoi(getenv("V2_QT"));
         qfuse = !getenv("V2_NOFUSE");
+        if (B >= 64 && B % 32 == 0) {                       // many streams: one decode feeds 32 of them (bench/results/v2-q-layouts-*.txt)
+            const int q2[6][2] = {{2, 2}, {4, 4}, {1, 4}, {2, 2}, {2, 6}, {4, 1}}, q9[6][2] = {{2, 2}, {8, 2}, {4, 4}, {4, 1}, {4, 4}, {16, 1}};
+            if (!getenv("V2_NO")) for (int &v : no) v = 4;
+            if (!getenv("V2_LAYOUT")) memcpy(lay, H > 2048 ? q9 : q2, sizeof lay);
+        }
         CK(cudaMalloc(&tops, (size_t)B * (V / 16 + 64) * sizeof(Top)));
 #define QATTR(C, O) CK(cudaFuncSetAttribute((const void *)k_mmq<C, O, 0>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024)); CK(cudaFuncSetAttribute((const void *)k_mmq<C, O, 1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));
         QATTR(2, 4) QATTR(2, 8) QATTR(3, 4) QATTR(3, 8) QATTR(4, 4) QATTR(4, 8)
