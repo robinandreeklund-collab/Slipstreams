@@ -714,3 +714,26 @@ MLX 4-bit and FITQ all exist for it.
 fixed cost of v2 on 9B (input stages, DeltaNet with q/k shared per key head, layouts); (3) our own format at 3.5–4
 bits on 9B, encoded from the original, with a token check against the reference; (4) the DeltaNet state and TTFT
 as in §18.
+
+## 21. The 128-row form in the engine: worse (2026-12-12)
+
+The benchmark of the weight-format study predicted a matrix product about 21 % faster at 64 streams if a warp owns
+128 rows and loads x once for all eight row sets. Built in v2 as `k_mmtall` (switch `V2_TALL`), bit-identical to
+`k_mmt` with the same number of slices on 2B and 9B. Measured in the engine (`bench/results/v2-tall-form.txt`, 2B,
+µs/step):
+
+| | 16 streams | 64 streams |
+|---|---|---|
+| Default (`k_mmt`) | 1,829 | 4,006 |
+| 128 rows everywhere, 16 streams per warp, 8 / 11 slices | 5,095 / 4,448 | 8,674 / 7,730 |
+| 128 rows everywhere, 8 streams per warp, 8 / 16 / 23 slices | 3,448 / 3,047 / 3,266 | 5,546 / 6,256 / 6,846 |
+| 128 rows for the output head only | 1,878 | 4,177 |
+
+Cause: the benchmark measured a matrix of 262,144 rows. The engine's matrices have 2,048–12,352 rows, so with 128
+rows per warp there are too few warps for 170 SMs, and the partial sums through shared memory (256 bytes per
+thread) limit the slices per block to 11. Even for the output head (248,320 rows) the form is 3–4 % slower.
+Conclusion: the 21,100 tok/s forecast does not hold; kernel forms are chosen only by measurement in the engine (the
+same lesson as §15.1). The code stays behind the switch because a format with 128-row decode tiles (FITQ style)
+needs the same frame.
+
+Fixed at the same time: `V2_LAYOUT` was ignored at 64 streams since the default layout for 64 was introduced.

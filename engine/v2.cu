@@ -146,6 +146,78 @@ __global__ void k_mmtn(const unsigned char *T, const uint16_t *xb, const float *
     }
 }
 
+// Tall form of k_mmtn (from bench/fmtdecode.cu, k_tall): a warp owns 128 rows (8 row sets) x a slice of K and loads
+// every x fragment and group sum once for all 8 row sets. One block = 128 rows x SL slices (SL warps). The sums per
+// (row, stream) are formed in the same order as in k_mmt with the same SL, so the results are bit-identical.
+// part: [SL][32 lanes][8 row sets][4 * NO].
+template <int NO>
+__global__ void k_mmtall(const unsigned char *T, const uint16_t *xb, const float *gs, float *y, int N, int K, int nsg, int SL,
+                         int ystride, int rnd) {
+    extern __shared__ float part[];
+    const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, sl = threadIdx.x >> 5;
+    const int rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, G = K / 64, s0 = sg * 8 * NO, nrs = N / 16;
+    float tot[8][NO][4] = {};
+    for (int grp = sl * G / SL; grp < (sl + 1) * G / SL; ++grp) {
+        uint2 xf[4][NO]; float g0[NO], g1[NO];
+        #pragma unroll
+        for (int o = 0; o < NO; ++o) {
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) xf[j][o] = *(const uint2 *)(xb + (size_t)(s0 + o * 8 + g) * K + grp * 64 + j * 16 + 4 * t);
+            const size_t i0 = (size_t)(s0 + o * 8 + 2 * t) * G + grp;
+            g0[o] = gs[i0]; g1[o] = gs[i0 + G];
+        }
+        #pragma unroll
+        for (int rsj = 0; rsj < 8; ++rsj) {
+            const int rs = rb * 8 + rsj;
+            if (rs < nrs) {
+                const unsigned char *blk = T + ((size_t)rs * G + grp) * 576;
+                const uint4 cw = *(const uint4 *)(blk + lane * 16);
+                const uint2 sbv = *(const uint2 *)(blk + 512 + g * 8);
+                const uint32_t wd[4] = {cw.x, cw.y, cw.z, cw.w};
+                float c[NO][4] = {};
+                #pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const uint32_t a0 = fragb(wd[j] & 255u), a1 = fragb((wd[j] >> 8) & 255u), a2 = fragb((wd[j] >> 16) & 255u), a3 = fragb(wd[j] >> 24);
+                    #pragma unroll
+                    for (int o = 0; o < NO; ++o) mma_bf16(c[o], a0, a1, a2, a3, xf[j][o].x, xf[j][o].y);
+                }
+                const float sa = bf16v((uint16_t)sbv.x), ba = bf16v((uint16_t)(sbv.x >> 16)), sc = bf16v((uint16_t)sbv.y), bc = bf16v((uint16_t)(sbv.y >> 16));
+                #pragma unroll
+                for (int o = 0; o < NO; ++o) {
+                    tot[rsj][o][0] = fmaf(ba, g0[o], fmaf(sa, c[o][0] - 16.0f * g0[o], tot[rsj][o][0]));
+                    tot[rsj][o][1] = fmaf(ba, g1[o], fmaf(sa, c[o][1] - 16.0f * g1[o], tot[rsj][o][1]));
+                    tot[rsj][o][2] = fmaf(bc, g0[o], fmaf(sc, c[o][2] - 16.0f * g0[o], tot[rsj][o][2]));
+                    tot[rsj][o][3] = fmaf(bc, g1[o], fmaf(sc, c[o][3] - 16.0f * g1[o], tot[rsj][o][3]));
+                }
+            }
+        }
+    }
+    float *mine = part + ((size_t)sl * 32 + lane) * 32 * NO;
+    #pragma unroll
+    for (int i = 0; i < 32 * NO; ++i) mine[i] = tot[i / (4 * NO)][(i / 4) % NO][i & 3];
+    __syncthreads();
+    if (sl == 0) {
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            const int rs = rb * 8 + j;
+            if (rs < nrs) {
+                #pragma unroll
+                for (int o = 0; o < NO; ++o) {
+                    float v0 = 0, v1 = 0, v2 = 0, v3 = 0;
+                    for (int q = 0; q < SL; ++q) {
+                        const float *pq = part + ((size_t)q * 32 + lane) * 32 * NO + (j * NO + o) * 4;
+                        v0 += pq[0]; v1 += pq[1]; v2 += pq[2]; v3 += pq[3];
+                    }
+                    if (rnd & 1) { v0 = bf16r(v0); v1 = bf16r(v1); v2 = bf16r(v2); v3 = bf16r(v3); }
+                    const int r0 = rs * 16 + g, r1 = r0 + 8;
+                    float *ys = y + (size_t)(s0 + o * 8 + 2 * t) * ystride;
+                    ys[r0] = v0; ys[ystride + r0] = v1; ys[r1] = v2; ys[ystride + r1] = v3;
+                }
+            }
+        }
+    }
+}
+
 // Tail of every input stage: xs (shared, K bf16-valued floats) -> bf16 bits and the 64-wide group sums.
 template <int K>
 __device__ __forceinline__ void emit_x(const float *xs, uint16_t *xb, float *gs) {
@@ -476,6 +548,7 @@ struct Batch {
     int no[6] = {2, 2, 2, 2, 2, 2};    // stream octets per warp, per shape (V2_NO); 2 = k_mmt
     int lay[6][2] = {{4, 8}, {4, 8}, {2, 8}, {4, 4}, {2, 16}, {8, 2}};   // (row sets, slices): in, in (attention), out, gate+up, down, head
     int attn_hpb = 1;
+    int tall[6] = {};                  // V2_TALL: per shape, 1 = k_mmtall (a warp owns 128 rows); slices from lay[][1]
     std::map<const uint32_t *, unsigned char *> tiles;      // tile-format copy of a matrix, by its W pointer (V2_TILE)
     // Host-side repack of one matrix into the tile format read by k_mmt. N must be a multiple of 16.
     void make_tiles(const QMat &m, int N, int K) {
@@ -514,6 +587,8 @@ struct Batch {
         B = streams;
         base.load(dir, ctx);
         if (ACT_DYN) CK(cudaFuncSetAttribute((const void *)k_prep_act, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)ACT_DYN));
+        CK(cudaFuncSetAttribute((const void *)k_mmtall<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));   // up to 23 slices
+        CK(cudaFuncSetAttribute((const void *)k_mmtall<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));   // up to 11 slices
         Engine &e = base;
         h = e.zalloc<float>((size_t)B * H); h2 = e.zalloc<float>((size_t)B * H); r = e.zalloc<float>((size_t)B * H);
         proj = e.zalloc<float>((size_t)B * N_IN); mix = e.zalloc<float>((size_t)B * H); gu = e.zalloc<float>((size_t)B * N_GU);
@@ -535,6 +610,12 @@ struct Batch {
             const int NO = no[(int)(lo - lay[0]) / 2], ng = B / (8 * NO), gr = (N + RW * 16 - 1) / (RW * 16) * ng;
             const size_t sm = (size_t)RW * SL * 32 * 4 * NO * 4;
             const unsigned char *T = tiles.at(m.W);
+            if (tall[(int)(lo - lay[0]) / 2] && NO <= 2) {
+                const int gt = (N + 127) / 128 * ng; const size_t st_ = (size_t)SL * 32 * 32 * NO * 4;
+                if (NO == 1) k_mmtall<1><<<gt, SL * 32, st_, base.s>>>(T, xb, gs, y, N, K, ng, SL, ystride, rnd);
+                else k_mmtall<2><<<gt, SL * 32, st_, base.s>>>(T, xb, gs, y, N, K, ng, SL, ystride, rnd);
+                return;
+            }
             if (NO == 1) k_mmtn<1><<<gr, RW * SL * 32, sm, base.s>>>(T, xb, gs, y, N, K, ng, RW, SL, ystride, rnd);
             else if (NO == 2) {
                 const int fl = rnd | (N == V ? (mmflags & 8) >> 2 | (mmflags & 4) : mmflags & 6), X = mmflags & 48;
@@ -693,12 +774,13 @@ int main(int argc, char **argv) {
     Batch bt;
     auto t0 = clk::now();
     bt.init(argv[1], getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 1024, B);
+    if (B >= 64) { const int big[6][2] = {{8, 4}, {8, 4}, {4, 4}, {8, 4}, {2, 16}, {16, 2}}; memcpy(bt.lay, big, sizeof big); }   // bench/results/v2-octets-sweep.txt
     if (getenv("V2_LAYOUT")) sscanf(getenv("V2_LAYOUT"), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &bt.lay[0][0], &bt.lay[0][1], &bt.lay[1][0], &bt.lay[1][1],
                                     &bt.lay[2][0], &bt.lay[2][1], &bt.lay[3][0], &bt.lay[3][1], &bt.lay[4][0], &bt.lay[4][1], &bt.lay[5][0], &bt.lay[5][1]);
     if (getenv("V2_SKIP")) bt.skip = atoi(getenv("V2_SKIP"));
     if (getenv("V2_MMFLAGS")) bt.mmflags = atoi(getenv("V2_MMFLAGS"));
+    if (getenv("V2_TALL")) sscanf(getenv("V2_TALL"), "%d,%d,%d,%d,%d,%d", &bt.tall[0], &bt.tall[1], &bt.tall[2], &bt.tall[3], &bt.tall[4], &bt.tall[5]);
     if (B % 16) for (int &v : bt.no) v = 1;
-    if (B >= 64) { const int big[6][2] = {{8, 4}, {8, 4}, {4, 4}, {8, 4}, {2, 16}, {16, 2}}; memcpy(bt.lay, big, sizeof big); }   // bench/results/v2-octets-sweep.txt
     if (getenv("V2_NO")) sscanf(getenv("V2_NO"), "%d,%d,%d,%d,%d,%d", &bt.no[0], &bt.no[1], &bt.no[2], &bt.no[3], &bt.no[4], &bt.no[5]);
     for (int v : bt.no) if (B % (8 * v)) { fprintf(stderr, "streams must be a multiple of 8 x octets per warp\n"); return 2; }
     bt.make_all_tiles();
