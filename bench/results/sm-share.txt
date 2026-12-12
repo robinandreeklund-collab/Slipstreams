@@ -1,0 +1,12 @@
+B = 170 blocks x 256 threads
+  A threads   32:  nA0=39  nA16=39  nA32=38  nA64=39  nA128=38  nA169=39  nA170=39  nA171=39  nA340=39  nA680=39  (us)
+  A threads  256:  nA0=38  nA16=39  nA32=41  nA64=40  nA128=39  nA169=38  nA170=39  nA171=39  nA340=41  nA680=40  (us)
+B = 340 blocks x 256 threads
+  A threads   32:  nA0=45  nA16=49  nA32=49  nA64=48  nA128=49  nA169=49  nA170=48  nA171=49  nA340=51  nA680=49  (us)
+  A threads  256:  nA0=44  nA16=55  nA32=57  nA64=55  nA128=51  nA169=49  nA170=49  nA171=55  nA340=51  nA680=51  (us)
+B = 170 blocks x 1024 threads
+  A threads   32:  nA0=74  nA16=80  nA32=82  nA64=82  nA128=81  nA169=82  nA170=82  nA171=80  nA340=80  nA680=80  (us)
+  A threads  256:  nA0=72  nA16=90  nA32=91  nA64=91  nA128=82  nA169=80  nA170=80  nA171=88  nA340=81  nA680=332  (us)
+B = 340 blocks x 1024 threads
+  A threads   32:  nA0=138  nA16=153  nA32=153  nA64=153  nA128=155  nA169=155  nA170=153  nA171=155  nA340=155  nA680=153  (us)
+  A threads  256:  nA0=137  nA16=172  nA32=174  nA64=174  nA128=159  nA169=151  nA170=153  nA171=167  nA340=153  nA680=588  (us)

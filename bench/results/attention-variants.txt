@@ -1,0 +1,6 @@
+ 250 tokens (min / median of 7, us/step): single-kernel 858,0/858,5   128x4 heads 850,6/855,1   128x2 heads 841,1/843,8   128x1 head 837,4/840,4   32x4 heads + merge 840,6/842,8
+1000 tokens (min / median of 7, us/step): single-kernel 972,4/973,1   128x4 heads 867,6/868,9   128x2 heads 852,4/853,4   128x1 head 853,1/854,2   32x4 heads + merge 853,5/854,3
+4000 tokens (min / median of 7, us/step): single-kernel 1 404,0/1 405,2   128x4 heads 890,3/891,5   128x2 heads 873,6/875,1   128x1 head 875,8/877,6   32x4 heads + merge 877,9/878,4
+ 250 tokens (min / median of 7, us/step): previous 128x2 heads 842,1/845,5   previous 128x1 head 838,3/839,8   final (1 head, 2 from position 512, wide merge) 839,6/840,6
+1000 tokens (min / median of 7, us/step): previous 128x2 heads 852,8/853,7   previous 128x1 head 853,1/853,8   final (1 head, 2 from position 512, wide merge) 852,8/853,7
+4000 tokens (min / median of 7, us/step): previous 128x2 heads 874,2/875,3   previous 128x1 head 875,8/877,3   final (1 head, 2 from position 512, wide merge) 873,1/874,8

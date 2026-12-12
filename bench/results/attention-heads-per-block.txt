@@ -1,0 +1,7 @@
+steps    0-  64:   hpb4   822   hpb2   822   hpb1   824
+steps   64- 128:   hpb4   847   hpb2   839   hpb1   831
+steps  128- 250:   hpb4   862   hpb2   847   hpb1   840
+steps  250- 512:   hpb4   867   hpb2   847   hpb1   845
+steps  512-1024:   hpb4   869   hpb2   859   hpb1   860
+steps 1024-2048:   hpb4   887   hpb2   872   hpb1   875
+steps 2048-4000:   hpb4   901   hpb2   884   hpb1   887

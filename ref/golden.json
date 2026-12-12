@@ -1,0 +1,98 @@
+[
+ {
+  "prompt": "The capital of France is",
+  "text": " Paris.\n\nThe capital of the United States is Washington, D.C.\n\nThe capital of the United Kingdom is London.\n\nThe capital of Canada is Ottawa.\n\nThe capital of Australia is Canberra.\n\nThe capital of New Zealand is",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 5,
+   "completion_tokens": 48,
+   "total_tokens": 53,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "def fibonacci(n):\n    \"\"\"Return the n-th Fibonacci number.\"\"\"\n",
+  "text": "    if n <= 0:\n        return 0\n    elif n == 1:\n        return 1\n    else:\n        return fibonacci(n - 1) + fibonacci(n - 2)\n\n# Test",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 15,
+   "completion_tokens": 48,
+   "total_tokens": 63,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "Once upon a time, in a small village by the sea, there lived",
+  "text": " a curious little boy named Tom. Tom loved to explore the world around him, especially the things that happened in the ocean.\n\nOne day, Tom went to the beach and saw a big, strange-looking rock. It was like a big",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 15,
+   "completion_tokens": 48,
+   "total_tokens": 63,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "The three laws of thermodynamics state that",
+  "text": ":\n\nA. Energy cannot be created or destroyed\nB. Energy can be created or destroyed\nC. Energy can be created but not destroyed\nD. Energy can be destroyed but not created\n\n<think>\nThe user is asking for the",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 8,
+   "completion_tokens": 48,
+   "total_tokens": 56,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "import numpy as np\n\ndef softmax(x):\n",
+  "text": "    \"\"\"\n    计算Softmax函数\n    \"\"\"\n    x = np.atleast_2d(x)\n    x = x - np.max(x, axis=0)\n    return np.exp(x) / np.sum",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 10,
+   "completion_tokens": 48,
+   "total_tokens": 58,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "Stockholm är huvudstad i Sverige och ligger",
+  "text": " i norra delen av landet. Stockholm ligger i Skåne. Stockholm ligger 100 km från Stockholm. Stockholm ligger 100 km från Stockholm. Stockholm ligger 100 km från Stockholm.",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 11,
+   "completion_tokens": 48,
+   "total_tokens": 59,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ }
+]

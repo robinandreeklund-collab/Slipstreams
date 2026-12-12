@@ -1,0 +1,21 @@
+train 2800 states, test 1600 states, |x| mean 153.4
+  energy of test inputs outside the top   32 directions: mean 62.09 %, worst 96.16 %
+  energy of test inputs outside the top   64 directions: mean 56.83 %, worst 91.20 %
+  energy of test inputs outside the top  128 directions: mean 50.97 %, worst 85.75 %
+  energy of test inputs outside the top  256 directions: mean 43.30 %, worst 78.88 %
+  energy of test inputs outside the top  512 directions: mean 33.00 %, worst 64.04 %
+  energy of test inputs outside the top 1024 directions: mean 18.85 %, worst 40.98 %
+rotation done in 1 s
+exact logits: top mean 23.4, top-2 gap median 5.28, 99.9th percentile of all logits below top by 14.5
+  r   64,  1 bound band(s): candidates median  248320, 90th pct  248320, max  248320  (of 248320)
+  r   64,  4 bound band(s): candidates median  248320, 90th pct  248320, max  248320  (of 248320)
+  r   64, 16 bound band(s): candidates median  248320, 90th pct  248320, max  248320  (of 248320)
+  r  128,  1 bound band(s): candidates median  248320, 90th pct  248320, max  248320  (of 248320)
+  r  128,  4 bound band(s): candidates median  248320, 90th pct  248320, max  248320  (of 248320)
+  r  128, 16 bound band(s): candidates median  248320, 90th pct  248320, max  248320  (of 248320)
+  r  256,  1 bound band(s): candidates median  248320, 90th pct  248320, max  248320  (of 248320)
+  r  256,  4 bound band(s): candidates median  248320, 90th pct  248320, max  248320  (of 248320)
+  r  256, 16 bound band(s): candidates median  248320, 90th pct  248320, max  248320  (of 248320)
+  r  512,  1 bound band(s): candidates median  248320, 90th pct  248320, max  248320  (of 248320)
+  r  512,  4 bound band(s): candidates median  248320, 90th pct  248320, max  248320  (of 248320)
+  r  512, 16 bound band(s): candidates median  248320, 90th pct  248320, max  248320  (of 248320)

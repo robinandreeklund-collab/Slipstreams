@@ -1,0 +1,4 @@
+nibble order low nibble first: 0 of 64 results differ (C[0][0] 2354, expected 2354)
+nibble order high nibble first: 0 of 64 results differ (C[0][0] 2354, expected 2354)
+170 blocks, warps/SM            1          4          8         16         32   (1e12 4-bit products per second)
+m8n8k32 u4 x u4               7.9       31.3       58.0       98.8      113.3

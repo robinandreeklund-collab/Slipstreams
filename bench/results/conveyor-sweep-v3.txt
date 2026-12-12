@@ -1,0 +1,273 @@
+U=8 blocks=32 lead=3: 838,3
+U=8 blocks=32 lead=4: 839,1
+U=8 blocks=32 lead=6: 840,4
+U=8 blocks=32 lead=8: 840,5
+U=8 blocks=48 lead=4: 852,7
+U=8 blocks=64 lead=4: 855,3
+U=8 blocks=48 lead=3: 856,3
+U=8 blocks=64 lead=3: 867,6
+U=8 blocks=96 lead=4: 878,1
+U=8 blocks=24 lead=8: 879
+U=8 blocks=24 lead=6: 879,2
+U=8 blocks=24 lead=4: 880,4
+U=8 blocks=24 lead=3: 881,7
+U=16 blocks=32 lead=6: 886,6
+U=16 blocks=32 lead=8: 887
+U=16 blocks=32 lead=4: 887,2
+U=16 blocks=32 lead=3: 887,9
+U=16 blocks=24 lead=6: 892,8
+U=16 blocks=48 lead=4: 894
+U=16 blocks=64 lead=4: 894,9
+U=8 blocks=48 lead=6: 895,4
+U=16 blocks=24 lead=3: 896,2
+U=16 blocks=24 lead=8: 896,9
+U=16 blocks=24 lead=4: 898,2
+U=16 blocks=64 lead=3: 904,4
+U=16 blocks=48 lead=3: 905,4
+U=8 blocks=96 lead=3: 906,9
+U=16 blocks=64 lead=6: 916,2
+U=8 blocks=64 lead=6: 919,4
+U=16 blocks=48 lead=6: 919,9
+U=16 blocks=96 lead=4: 921,7
+U=16 blocks=96 lead=3: 923,8
+U=8 blocks=96 lead=6: 983,3
+U=16 blocks=96 lead=6: 1008,3
+U=16 blocks=48 lead=8: 1058,4
+U=16 blocks=64 lead=8: 1067,2
+U=8 blocks=48 lead=8: 1083,4
+U=8 blocks=64 lead=8: 1099,2
+U=16 blocks=96 lead=8: 1248
+U=8 blocks=96 lead=8: 1258,2
+one word per sector: U=4 blocks=32 threads=256: 813,8
+one word per sector: U=4 blocks=48 threads=128: 831,5
+one word per sector: U=8 blocks=48 threads=128: 836,4
+one word per sector: U=4 blocks=48 threads=256: 843,2
+one word per sector: U=16 blocks=48 threads=256: 862,8
+one word per sector: U=8 blocks=32 threads=256: 863,2
+one word per sector: U=8 blocks=48 threads=64: 865,5
+one word per sector: U=16 blocks=32 threads=256: 868,6
+one word per sector: U=4 blocks=24 threads=256: 870,5
+one word per sector: U=8 blocks=32 threads=128: 871,1
+one word per sector: U=16 blocks=48 threads=128: 882,4
+one word per sector: U=8 blocks=24 threads=256: 893,9
+one word per sector: U=16 blocks=32 threads=128: 897,8
+one word per sector: U=8 blocks=48 threads=256: 900,7
+one word per sector: U=8 blocks=24 threads=128: 902,6
+one word per sector: U=16 blocks=24 threads=256: 910,3
+one word per sector: U=4 blocks=32 threads=128: 916
+one word per sector: U=8 blocks=32 threads=64: 935,6
+one word per sector: U=16 blocks=24 threads=128: 943
+one word per sector: U=4 blocks=48 threads=64: 945,3
+one word per sector: U=16 blocks=48 threads=64: 947,2
+one word per sector: U=4 blocks=16 threads=256: 947,7
+one word per sector: U=4 blocks=24 threads=128: 953
+one word per sector: U=16 blocks=16 threads=256: 953,2
+one word per sector: U=8 blocks=16 threads=256: 970,2
+one word per sector: U=8 blocks=24 threads=64: 976,3
+one word per sector: U=8 blocks=16 threads=128: 981,5
+one word per sector: U=16 blocks=32 threads=64: 991,3
+one word per sector: U=4 blocks=32 threads=64: 994,2
+one word per sector: U=4 blocks=16 threads=128: 998,5
+one word per sector: U=16 blocks=24 threads=64: 998,6
+one word per sector: U=16 blocks=16 threads=128: 1003,5
+one word per sector: U=8 blocks=16 threads=64: 1012,7
+one word per sector: U=4 blocks=24 threads=64: 1018,6
+one word per sector: U=4 blocks=8 threads=256: 1039,6
+one word per sector: U=16 blocks=8 threads=256: 1042
+one word per sector: U=8 blocks=8 threads=128: 1046,4
+one word per sector: U=16 blocks=16 threads=64: 1049,6
+one word per sector: U=8 blocks=8 threads=256: 1063,6
+one word per sector: U=16 blocks=8 threads=128: 1066,1
+one word per sector: U=4 blocks=16 threads=64: 1075
+one word per sector: U=4 blocks=8 threads=128: 1080,2
+one word per sector: U=8 blocks=8 threads=64: 1085,5
+one word per sector: U=16 blocks=8 threads=64: 1163,2
+one word per sector: U=4 blocks=8 threads=64: 1196,3
+one word per sector, fine sweep: U=4 blocks=40 threads=256: 797,1
+one word per sector, fine sweep: U=4 blocks=36 threads=256: 798,5
+one word per sector, fine sweep: U=6 blocks=32 threads=192: 805,3
+one word per sector, fine sweep: U=3 blocks=32 threads=512: 807,3
+one word per sector, fine sweep: U=4 32x256 lead=6: 811,1
+one word per sector, fine sweep: U=4 blocks=32 threads=320: 811,7
+one word per sector, fine sweep: U=4 32x256 lead=2: 812,9
+one word per sector, fine sweep: U=4 blocks=32 threads=256: 813,6
+one word per sector, fine sweep: U=4 32x256 lead=5: 814,7
+one word per sector, fine sweep: U=4 32x256 lead=3: 814,9
+one word per sector, fine sweep: U=4 32x256 head MB=36: 815,3
+one word per sector, fine sweep: U=4 32x256 lead=8: 815,3
+one word per sector, fine sweep: U=4 32x256 head MB=12: 816,9
+one word per sector, fine sweep: U=4 32x256 head MB=48: 818,5
+one word per sector, fine sweep: U=4 32x256 head MB=0: 821
+one word per sector, fine sweep: U=6 blocks=40 threads=256: 823,1
+one word per sector, fine sweep: U=6 blocks=36 threads=256: 824,3
+one word per sector, fine sweep: U=4 blocks=32 threads=384: 829,6
+one word per sector, fine sweep: U=6 blocks=32 threads=256: 832,1
+one word per sector, fine sweep: U=4 blocks=32 threads=192: 834,5
+one word per sector, fine sweep: U=6 blocks=28 threads=256: 840,4
+one word per sector, fine sweep: U=2 blocks=40 threads=256: 844,8
+one word per sector, fine sweep: U=3 blocks=32 threads=384: 852,2
+one word per sector, fine sweep: U=4 blocks=28 threads=256: 852,9
+one word per sector, fine sweep: U=6 blocks=32 threads=320: 855,1
+one word per sector, fine sweep: U=4 blocks=32 threads=512: 863
+one word per sector, fine sweep: U=2 blocks=36 threads=256: 867,9
+one word per sector, fine sweep: U=6 blocks=32 threads=384: 868,2
+one word per sector, fine sweep: U=6 blocks=32 threads=512: 883,3
+one word per sector, fine sweep: U=3 blocks=40 threads=256: 892,5
+one word per sector, fine sweep: U=2 blocks=32 threads=256: 896,7
+one word per sector, fine sweep: U=3 blocks=32 threads=320: 900,9
+one word per sector, fine sweep: U=3 blocks=36 threads=256: 903,9
+one word per sector, fine sweep: U=2 blocks=28 threads=256: 908,1
+one word per sector, fine sweep: U=3 blocks=32 threads=256: 913,3
+one word per sector, fine sweep: U=3 blocks=28 threads=256: 933,3
+one word per sector, fine sweep: U=3 blocks=32 threads=192: 951,3
+one word per sector, finer sweep: U=4 blocks=40 threads=224: 794
+one word per sector, finer sweep: U=4 blocks=40 threads=256: 798,5
+one word per sector, finer sweep: U=4 blocks=36 threads=256: 799,3
+one word per sector, finer sweep: U=4 blocks=38 threads=256: 800,6
+one word per sector, finer sweep: U=4 blocks=40 threads=192: 804,6
+one word per sector, finer sweep: U=4 blocks=40 threads=288: 807,4
+one word per sector, finer sweep: U=4 blocks=34 threads=256: 808,5
+one word per sector, finer sweep: U=4 blocks=42 threads=256: 809,4
+one word per sector, finer sweep: U=4 blocks=40 threads=320: 809,8
+one word per sector, finer sweep: U=6 blocks=40 threads=256: 824,7
+one word per sector, finer sweep: U=6 blocks=38 threads=256: 825
+one word per sector, finer sweep: U=6 blocks=36 threads=256: 825,2
+one word per sector, finer sweep: U=4 blocks=44 threads=256: 828,7
+one word per sector, finer sweep: U=6 blocks=34 threads=256: 829,6
+one word per sector, finer sweep: U=6 blocks=42 threads=256: 842,1
+one word per sector, finer sweep: U=6 blocks=44 threads=256: 863,2
+one word per sector, finer sweep: U=3 blocks=44 threads=256: 876,7
+one word per sector, finer sweep: U=3 blocks=42 threads=256: 884
+one word per sector, finer sweep: U=3 blocks=40 threads=256: 893,7
+one word per sector, finer sweep: U=3 blocks=38 threads=256: 898,5
+one word per sector, finer sweep: U=3 blocks=36 threads=256: 904,6
+one word per sector, finer sweep: U=3 blocks=34 threads=256: 904,7
+prefetcher on its own SMs: own SMs (carve 100): 40 x 256, U=4: 796,2
+prefetcher on its own SMs: own SMs (carve 100): 32 x 1024, U=8: 816,5
+prefetcher on its own SMs: own SMs (carve 100): 32 x 256, U=4: 816,7
+prefetcher on its own SMs: own SMs (carve 100): 24 x 1024, U=8: 823,1
+prefetcher on its own SMs: own SMs (carve 100): 40 x 1024, U=8: 825,6
+prefetcher on its own SMs: own SMs (carve 100): 40 x 512, U=8: 849,2
+prefetcher on its own SMs: own SMs (carve 100): 40 x 256, U=8: 853,9
+prefetcher on its own SMs: own SMs (carve 0): 32 x 1024, U=8: 862,1
+prefetcher on its own SMs: own SMs (carve 100): 16 x 1024, U=8: 866,6
+prefetcher on its own SMs: own SMs (carve 100): 32 x 256, U=8: 867,3
+prefetcher on its own SMs: own SMs (carve 100): 24 x 256, U=4: 871,1
+prefetcher on its own SMs: own SMs (carve 0): 40 x 1024, U=8: 878,3
+prefetcher on its own SMs: own SMs (carve 100): 32 x 512, U=8: 881
+prefetcher on its own SMs: own SMs (carve 0): 24 x 1024, U=8: 886,6
+prefetcher on its own SMs: own SMs (carve 100): 24 x 256, U=8: 894,3
+prefetcher on its own SMs: own SMs (carve 100): 24 x 512, U=8: 924,5
+prefetcher on its own SMs: own SMs (carve 100): 16 x 256, U=4: 950
+prefetcher on its own SMs: own SMs (carve 100): 16 x 256, U=8: 968,7
+prefetcher on its own SMs: own SMs (carve 0): 40 x 512, U=8: 976,6
+prefetcher on its own SMs: own SMs (carve 100): 16 x 512, U=8: 983,7
+prefetcher on its own SMs: own SMs (carve 0): 16 x 1024, U=8: 1005,6
+prefetcher on its own SMs: own SMs (carve 0): 32 x 512, U=8: 1041,1
+prefetcher on its own SMs: own SMs (carve 0): 32 x 256, U=8: 1058,1
+prefetcher on its own SMs: own SMs (carve 0): 40 x 256, U=4: 1059,5
+prefetcher on its own SMs: own SMs (carve 0): 24 x 256, U=8: 1062,4
+prefetcher on its own SMs: own SMs (carve 0): 40 x 256, U=8: 1065,1
+prefetcher on its own SMs: own SMs (carve 0): 32 x 256, U=4: 1068,5
+prefetcher on its own SMs: own SMs (carve 0): 16 x 256, U=8: 1072,7
+prefetcher on its own SMs: own SMs (carve 0): 24 x 512, U=8: 1122,7
+prefetcher on its own SMs: own SMs (carve 0): 16 x 256, U=4: 1152,3
+prefetcher on its own SMs: own SMs (carve 0): 24 x 256, U=4: 1155,5
+prefetcher on its own SMs: own SMs (carve 0): 16 x 512, U=8: 1228
+byte budget: budget 48 MB, head 24 MB: 794
+byte budget: budget 32 MB, head 24 MB: 794,9
+byte budget: budget 64 MB, head 24 MB: 797,2
+byte budget: budget 80 MB, head 24 MB: 797,6
+byte budget: budget 32 MB, head 48 MB: 798,1
+byte budget: budget 48 MB, head 48 MB: 800,3
+byte budget: budget 80 MB, head 48 MB: 800,6
+byte budget: budget 96 MB, head 24 MB: 800,7
+byte budget: budget 64 MB, head 48 MB: 800,9
+byte budget: budget 96 MB, head 48 MB: 803,5
+byte budget: budget 48 MB, head 72 MB: 827,1
+byte budget: budget 32 MB, head 72 MB: 827,4
+byte budget: budget 64 MB, head 72 MB: 828,9
+byte budget: budget 80 MB, head 72 MB: 829,1
+byte budget: budget 96 MB, head 72 MB: 830,4
+byte budget: budget 32 MB, head 96 MB: 831,5
+byte budget: budget 48 MB, head 96 MB: 832,9
+byte budget: budget 64 MB, head 96 MB: 836,3
+byte budget: budget 80 MB, head 96 MB: 840,3
+byte budget: budget 24 MB, head 24 MB: 842,2
+byte budget: budget 96 MB, head 96 MB: 842,5
+byte budget: budget 24 MB, head 48 MB: 851,5
+byte budget: budget 24 MB, head 72 MB: 884,4
+byte budget: budget 24 MB, head 96 MB: 891
+own SMs=no  40 x  224 U=4  budget 48 head 24:  798,8 us/step   waited    14  late   589
+own SMs=yes 24 x  256 U=8  budget 48 head 24:  881,3 us/step   waited     6  late   868
+own SMs=yes 24 x  256 U=8  budget 72 head 48:  905,0 us/step   waited    13  late   895
+own SMs=yes 24 x  256 U=8  budget 88 head 72:  938,9 us/step   waited    84  late   891
+own SMs=yes 24 x  512 U=8  budget 48 head 24:  875,2 us/step   waited  1492  late   588
+own SMs=yes 24 x  512 U=8  budget 72 head 48: 1 032,4 us/step   waited  1719  late   590
+own SMs=yes 24 x  512 U=8  budget 88 head 72: 1 088,9 us/step   waited  2244  late   593
+own SMs=yes 32 x  256 U=8  budget 48 head 24:  831,0 us/step   waited     6  late   610
+own SMs=yes 32 x  256 U=8  budget 72 head 48:  849,1 us/step   waited    10  late   619
+own SMs=yes 32 x  256 U=8  budget 88 head 72:  885,0 us/step   waited    72  late   454
+own SMs=yes 32 x  512 U=8  budget 48 head 24:  838,3 us/step   waited  2556  late   582
+own SMs=yes 32 x  512 U=8  budget 72 head 48: 1 012,1 us/step   waited  2312  late   587
+own SMs=yes 32 x  512 U=8  budget 88 head 72: 1 053,1 us/step   waited  3318  late   552
+own SMs=yes 40 x  256 U=8  budget 48 head 24:  819,1 us/step   waited   449  late   583
+own SMs=yes 40 x  256 U=8  budget 72 head 48:  824,0 us/step   waited    45  late   634
+own SMs=yes 40 x  256 U=8  budget 88 head 72:  849,9 us/step   waited    86  late   531
+own SMs=yes 40 x  512 U=8  budget 48 head 24:  843,0 us/step   waited  4149  late   595
+own SMs=yes 40 x  512 U=8  budget 72 head 48: 1 036,0 us/step   waited  2856  late   572
+own SMs=yes 40 x  512 U=8  budget 88 head 72: 1 048,8 us/step   waited  3979  late   566
+sleep     0 ns  own SMs=no  40 x  224 U=4  budget 48 head 24:  796,3 us/step   waited    11  late   553  expired 0
+sleep     0 ns  own SMs=no  64 x  224 U=4  budget 48 head 24:  834,3 us/step   waited  6210  late   607  expired 0
+sleep     0 ns  own SMs=no  64 x  224 U=4  budget 72 head 48: 1 056,3 us/step   waited  3710  late   578  expired 0
+sleep     0 ns  own SMs=yes 32 x  512 U=8  budget 72 head 48: 1 030,7 us/step   waited  2326  late   570  expired 0
+sleep   200 ns  own SMs=no  40 x  224 U=4  budget 48 head 24:  798,2 us/step   waited    16  late   623  expired 0
+sleep   200 ns  own SMs=no  64 x  224 U=4  budget 48 head 24:  835,0 us/step   waited  6256  late   596  expired 0
+sleep   200 ns  own SMs=no  64 x  224 U=4  budget 72 head 48: 1 035,6 us/step   waited  3307  late   695  expired 0
+sleep   200 ns  own SMs=yes 32 x  512 U=8  budget 72 head 48: 1 080,3 us/step   waited  2858  late   590  expired 0
+sleep   500 ns  own SMs=no  40 x  224 U=4  budget 48 head 24:  795,9 us/step   waited    11  late   620  expired 0
+sleep   500 ns  own SMs=no  64 x  224 U=4  budget 48 head 24:  836,8 us/step   waited  5703  late   571  expired 0
+sleep   500 ns  own SMs=no  64 x  224 U=4  budget 72 head 48: 1 040,1 us/step   waited  3522  late   637  expired 0
+sleep   500 ns  own SMs=yes 32 x  512 U=8  budget 72 head 48: 1 061,0 us/step   waited  2661  late   580  expired 0
+sleep  1000 ns  own SMs=no  40 x  224 U=4  budget 48 head 24:  795,1 us/step   waited    10  late   585  expired 0
+sleep  1000 ns  own SMs=no  64 x  224 U=4  budget 48 head 24:  841,0 us/step   waited  5921  late   621  expired 0
+sleep  1000 ns  own SMs=no  64 x  224 U=4  budget 72 head 48: 1 044,3 us/step   waited  3615  late   573  expired 0
+sleep  1000 ns  own SMs=yes 32 x  512 U=8  budget 72 head 48: 1 039,4 us/step   waited  2462  late   573  expired 0
+sleep  2000 ns  own SMs=no  40 x  224 U=4  budget 48 head 24:  796,9 us/step   waited    19  late   558  expired 0
+sleep  2000 ns  own SMs=no  64 x  224 U=4  budget 48 head 24:  843,5 us/step   waited  5437  late   610  expired 0
+sleep  2000 ns  own SMs=no  64 x  224 U=4  budget 72 head 48: 1 043,0 us/step   waited  3613  late   605  expired 0
+sleep  2000 ns  own SMs=yes 32 x  512 U=8  budget 72 head 48: 1 069,0 us/step   waited  2956  late   561  expired 0
+48 x  224 U=4  budget 10 head  8: 1 027,1 us/step   waited 13044  late 18359
+48 x  224 U=4  budget 16 head  8:  934,4 us/step   waited  9138  late  5455
+48 x  224 U=4  budget 16 head 16:  927,2 us/step   waited  8709  late  5466
+48 x  224 U=4  budget 24 head  8:  862,8 us/step   waited  4851  late  1306
+48 x  224 U=4  budget 24 head 16:  857,2 us/step   waited  5027  late  1281
+48 x  224 U=4  budget 24 head 24:  856,3 us/step   waited  5004  late  1331
+48 x  224 U=4  budget 32 head  8:  843,1 us/step   waited  4377  late   672
+48 x  224 U=4  budget 32 head 16:  834,0 us/step   waited  4061  late   686
+48 x  224 U=4  budget 32 head 24:  835,1 us/step   waited  4032  late   751
+48 x  224 U=4  budget 40 head  8:  842,0 us/step   waited  3299  late   691
+48 x  224 U=4  budget 40 head 16:  838,9 us/step   waited  3415  late   674
+48 x  224 U=4  budget 40 head 24:  835,1 us/step   waited  3109  late   742
+64 x  224 U=4  budget 10 head  8: 1 025,7 us/step   waited 13025  late 18359
+64 x  224 U=4  budget 16 head  8:  949,8 us/step   waited 10414  late  5457
+64 x  224 U=4  budget 16 head 16:  949,5 us/step   waited 10400  late  5456
+64 x  224 U=4  budget 24 head  8:  872,7 us/step   waited  5570  late   559
+64 x  224 U=4  budget 24 head 16:  867,1 us/step   waited  5720  late   604
+64 x  224 U=4  budget 24 head 24:  864,4 us/step   waited  5742  late   592
+64 x  224 U=4  budget 32 head  8:  855,7 us/step   waited  6604  late   608
+64 x  224 U=4  budget 32 head 16:  851,3 us/step   waited  6717  late   631
+64 x  224 U=4  budget 32 head 24:  847,7 us/step   waited  6902  late   628
+64 x  224 U=4  budget 40 head  8:  856,6 us/step   waited  4805  late   577
+64 x  224 U=4  budget 40 head 16:  854,1 us/step   waited  5029  late   578
+64 x  224 U=4  budget 40 head 24:  853,9 us/step   waited  4829  late   629
+wrap-around, first layer fetched from head group  0: 837,5
+wrap-around, first layer fetched from head group  8: 831,4
+wrap-around, first layer fetched from head group 14: 833,6
+wrap-around, first layer fetched from head group 18: 836,2
+wrap-around, first layer fetched from head group 20: 833,4
+wrap-around, first layer fetched from head group 22: 828,3
+wrap-around, first layer fetched from head group 24: 825,4
+wrap-around, first layer fetched from head group 26: 823,9
+wrap-around, first layer fetched from head group 28: 822,5
+wrap-around, first layer fetched from head group 30: 822,7

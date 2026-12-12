@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Slipstream vs TensorFold</title>
+<style>
+  :root {
+    --surface: #ffffff; --panel: #f6f7f9; --text: #191919; --text2: #666666; --rule: #e3e5e8;
+    --ours: #257de0; --theirs: #a9aeb6; --warn: #b25e00;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface); color: var(--text); font-family: "Segoe UI", system-ui, sans-serif; }
+  .page { width: 1600px; padding: 56px 64px 48px; }
+  h1 { font-size: 44px; margin: 0; font-weight: 650; letter-spacing: -0.5px; }
+  .sub { color: var(--text2); font-size: 20px; margin-top: 10px; }
+  .hero { display: flex; align-items: baseline; gap: 28px; margin: 40px 0 36px; padding: 28px 32px; background: var(--panel); border-radius: 14px; }
+  .hero .big { font-size: 104px; font-weight: 700; color: var(--text); line-height: 1; letter-spacing: -2px; }
+  .hero .txt { font-size: 26px; line-height: 1.35; }
+  .hero .txt span { color: var(--text2); font-size: 20px; display: block; margin-top: 6px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 28px 40px; }
+  .card { border: 1px solid var(--rule); border-radius: 14px; padding: 24px 28px 22px; }
+  .card h2 { font-size: 23px; margin: 0; font-weight: 650; }
+  .card .hint { color: var(--text2); font-size: 16px; margin: 4px 0 18px; }
+  .row { display: grid; grid-template-columns: 250px 1fr; align-items: center; margin: 9px 0; }
+  .row .name { font-size: 17px; }
+  .row .name small { display: block; color: var(--text2); font-size: 14px; }
+  .track { position: relative; height: 30px; }
+  .bar { position: absolute; left: 0; top: 0; height: 30px; border-radius: 0 4px 4px 0; }
+  .bar.ours { background: var(--ours); } .bar.theirs { background: var(--theirs); }
+  .val { position: absolute; top: 2px; font-size: 19px; font-weight: 650; padding-left: 10px; white-space: nowrap; }
+  .legend { display: flex; gap: 28px; font-size: 17px; margin: 0 0 22px; color: var(--text); }
+  .sw { display: inline-block; width: 14px; height: 14px; border-radius: 3px; margin-right: 8px; vertical-align: -1px; }
+  .open { margin-top: 30px; border: 1px solid var(--rule); border-left: 5px solid var(--warn); border-radius: 10px; padding: 20px 28px; }
+  .open h2 { font-size: 22px; margin: 0 0 10px; }
+  .open ul { margin: 0; padding-left: 22px; font-size: 18px; line-height: 1.55; }
+  .note { color: var(--text2); font-size: 15px; line-height: 1.5; margin-top: 26px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Slipstream vs TensorFold</h1>
+  <div class="sub">Single-stream status, 12 December 2026 &nbsp;·&nbsp; RTX 5090 &nbsp;·&nbsp; Qwen3.5-2B, MLX 4-bit weights &nbsp;·&nbsp; greedy decoding</div>
+
+  <div class="hero">
+    <div class="big">1.8×</div>
+    <div class="txt">faster token generation in a single stream
+      <span>1,279 tokens/s against TensorFold's best 712 tokens/s on the same card and the same model file</span></div>
+  </div>
+
+  <div class="legend">
+    <div><span class="sw" style="background:var(--ours)"></span>Slipstream</div>
+    <div><span class="sw" style="background:var(--theirs)"></span>TensorFold 1.4.2 (stock build)</div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Decode speed</h2>
+      <div class="hint">tokens per second, one stream · higher is better</div>
+      <div class="row"><div class="name">Slipstream</div><div class="track"><div class="bar ours" style="width:80%"></div><div class="val" style="left:80%">1,279</div></div></div>
+      <div class="row"><div class="name">TensorFold<small>code prompt, drafting on</small></div><div class="track"><div class="bar theirs" style="width:44.5%"></div><div class="val" style="left:44.5%">712</div></div></div>
+      <div class="row"><div class="name">TensorFold<small>drafting off</small></div><div class="track"><div class="bar theirs" style="width:41.7%"></div><div class="val" style="left:41.7%">667</div></div></div>
+      <div class="row"><div class="name">TensorFold<small>chat prompt, drafting on</small></div><div class="track"><div class="bar theirs" style="width:41%"></div><div class="val" style="left:41%">655</div></div></div>
+    </div>
+
+    <div class="card">
+      <h2>Time per token</h2>
+      <div class="hint">microseconds per generated token · lower is better</div>
+      <div class="row"><div class="name">Slipstream</div><div class="track"><div class="bar ours" style="width:41.7%"></div><div class="val" style="left:41.7%">782 µs</div></div></div>
+      <div class="row"><div class="name">TensorFold<small>code prompt, drafting on</small></div><div class="track"><div class="bar theirs" style="width:74.9%"></div><div class="val" style="left:74.9%">1,404 µs</div></div></div>
+      <div class="row"><div class="name">TensorFold<small>drafting off</small></div><div class="track"><div class="bar theirs" style="width:80%"></div><div class="val" style="left:80%">1,499 µs</div></div></div>
+      <div class="row"><div class="name">Slipstream<small>at 4,000 tokens of context</small></div><div class="track"><div class="bar ours" style="width:43.7%"></div><div class="val" style="left:43.7%">820 µs</div></div></div>
+    </div>
+
+    <div class="card">
+      <h2>How close to the hardware limit</h2>
+      <div class="hint">share of the memory-bandwidth ceiling (1,591 tokens/s for this model on this card)</div>
+      <div class="row"><div class="name">Slipstream</div><div class="track"><div class="bar ours" style="width:64.3%"></div><div class="val" style="left:64.3%">80 %</div></div></div>
+      <div class="row"><div class="name">TensorFold<small>code prompt, drafting on</small></div><div class="track"><div class="bar theirs" style="width:35.8%"></div><div class="val" style="left:35.8%">45 %</div></div></div>
+      <div class="row"><div class="name">TensorFold<small>drafting off</small></div><div class="track"><div class="bar theirs" style="width:33.5%"></div><div class="val" style="left:33.5%">42 %</div></div></div>
+    </div>
+
+    <div class="card">
+      <h2>Agreement with the reference model</h2>
+      <div class="hint">greedy tokens identical to the float reference, small golden set of 288 tokens</div>
+      <div class="row"><div class="name">Slipstream</div><div class="track"><div class="bar ours" style="width:66%"></div><div class="val" style="left:66%">288 of 288</div></div></div>
+      <div class="row"><div class="name">TensorFold</div><div class="track"><div class="bar theirs" style="width:56.4%"></div><div class="val" style="left:56.4%">246 of 288</div></div></div>
+      <div class="hint" style="margin:14px 0 0">A sequence counts as different from its first diverging token onward. On the wide set (3,642 tokens) Slipstream has no divergence that survives a rerun with another summation order.</div>
+    </div>
+  </div>
+
+  <div class="open">
+    <h2>Where Slipstream is not ahead yet</h2>
+    <ul>
+      <li><b>Time to first token.</b> Slipstream reads the prompt one token at a time: 21.7 ms for a 32-token prompt, 42.9 ms for 64. TensorFold answers in 17 ms on its benchmark prompts.</li>
+      <li><b>Parallel streams.</b> Not built yet. TensorFold reaches 3,585 tokens/s in total at 8 streams, 5,928 at 32 and 6,060 at 64. This is the next phase.</li>
+    </ul>
+  </div>
+
+  <div class="note">
+    How it was measured. TensorFold: stock 1.4.2 build, 256 tokens per answer, median of 5 rounds, timed at the HTTP client with an otherwise idle GPU.
+    Slipstream: timed inside the engine process (it has no HTTP server yet), median over the golden traces; 782 µs is the minimum of 5 runs of 250 tokens.
+    The two are therefore not measured at the same point; the HTTP layer is still to be added on the Slipstream side.
+    The ceiling is 1,059 MB of weights read per token at the card's measured 1,685 GB/s.
+  </div>
+</div>
+</body>
+</html>

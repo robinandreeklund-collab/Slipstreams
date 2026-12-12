@@ -1,0 +1,642 @@
+# Slipstream – a custom inference engine for the RTX 5090: analysis, architecture proposal and MVP plan
+
+*Translated from the Swedish working document; measurements and dates are unchanged.*
+
+Date: 2026-12-11. Everything below that is a measured value comes from sources (linked at the end) – nothing has yet been measured on your machine. Targets and ceiling values are my own calculations and are marked as such.
+
+## 0. Goal and working rule
+
+**Goal:** the world's fastest inference engine – highest speed and lowest latency, first on an RTX 5090.
+
+**Rule (applies to all code and all phases):**
+
+1. **Performance comes before effort.** That a solution requires more work is never a reason to choose a slower one. The amount of work is reported as information, not as an objection.
+2. **Every line is reviewed for maximum performance.** No code in the hot path is approved unless we know what it costs: every kernel, every memory read, every sync point and every host call has a measured cost in microseconds.
+3. **Everything is measured before and after.** A change is kept only if the measurement shows that it is faster or equally fast. Even 1 ms or a few microseconds count. Measurements are made with the GPU free, median of several runs, and raw data is saved.
+4. **Phase by phase with a clear target.** Every phase has a measurable target and is done only when the target has been measured, not when the code has been written.
+5. **We measure against the floor, not just against the competitor.** Every sub-step is compared with its theoretical limit (memory bandwidth, the capacity of the tensor cores, the launch floor). The distance to the floor is the list of what remains.
+6. **No assumptions about what is fastest.** Alternatives (megakernel versus PDL chain, FP4 versus nibbles, layout variants) are built and measured against each other; the measurement decides.
+7. **Correctness is fixed.** The output must match the reference; a faster engine that produces different tokens does not count.
+
+## 1. Starting point
+
+**Your machine:** RTX 5090 (32 GB, compute capability 12.0 = sm_120), driver 610.88, CUDA Toolkit 13.5 with nvcc, Ryzen 9 9950X3D, 126 GB RAM, Python 3.12, WSL is available. Missing: MSVC (cl), CMake, Ninja, Zig, Rust.
+
+**Already in place (found in another local project and in a local TensorFold installation):**
+
+- TensorFold 1.4.2 built for Windows with `-Dsm=120` in three variants: `inst142-orig` (the stock 1.4.2 build + FITQ loading only), `inst-1.4.2` (with our own patch) and `inst-main`. Source clones exist in `tf142`, `tf142-orig`, `tf-main`.
+- Zig 0.17 (`%LOCALAPPDATA%\zig`) and MSVC 2022 Build Tools are present, just not in PATH. WSL build scripts exist (`wsl-*.sh`), but no TensorFold binary was found in PATH in Ubuntu-24.04.
+- Downloaded model: Qwen3.5-9B in FITQ 5 bit (7.8 GB). Qwen3.5-2B is not downloaded.
+- Another model server that normally occupies the GPU is currently running `inst-1.4.2` on port 1234 with the 9B model and occupies about 28.9 of 32 GB VRAM.
+- Our own measurements on this 5090 (Dec 10, 9B FITQ): stock 1.4.2 gives 131 tok/s without MTP and 185 with; the patched build gives 167 and 216 respectively; first token 249 ms versus 179 ms. PDL gave nothing measurable for 9B, and splitting across the card's 170 SMs gave nothing measurable.
+
+Consequence for the plan: 9B is closer to bandwidth-bound, so the gain per launch is smaller there. 2B is the right model for proving the latency gain, and the same model family means the engine can then be scaled to the 9B model used by the other model server.
+
+**Interpretation of "integrated directly against tensor":** the engine talks directly to the CUDA driver and the MMA instructions of the tensor cores – no PyTorch, cuBLAS or other framework in the hot path.
+
+## 2. How TensorFold does it (source code studied, v1.4.2 from Dec 9)
+
+Canonical repo: `ashhart/TensorFold`, Apache-2.0, Zig binary + hand-written CUDA kernels.
+
+| Area | Their solution | Weakness we can exploit |
+|---|---|---|
+| Decode step | Many small kernels: about 11 launches per DeltaNet layer, 14–15 per attention layer, plus head. About 300 launches per token for Qwen3.5-2B (my estimate from their code) | Launch and sync cost dominates for small models on a fast GPU |
+| Quantized matmul | MLX affine 4-bit, group 64. `mma.sync` directly on raw nibbles as bf16, affine correction in an fp32 epilogue. cp.async pipeline, split-K via clusters | Generic templates with M/N/K as runtime arguments – nothing is specialized for the model's exact shapes |
+| Compilation | nvcc ahead of time, template instances per tile shape, per SM architecture | No runtime specialization, no megakernel |
+| CUDA Graphs / PDL | Graph replay exists, PDL is opt-in | Graph removes host cost but not the start/stop of the kernels |
+| Sampling | Greedy argmax on the GPU | How the host reads back the token per step was not found |
+| Concurrency | `--parallel N`, "lanes" are shared between rounds | Their own documentation: 8 streams give 0.72–0.85× vLLM (27B model). Community measurement: 16 parallel 62 versus vLLM 253 tok/s |
+| The speed gain | Mainly speculative decoding (drafter/MTP) with bit-exact verification + prefix reuse | Not a faster base step – they guess several tokens per step |
+| Windows | From source only (Zig 0.17 + MSVC + CUDA 13). `tensorfold benchmark` is not supported on Windows | We must have our own neutral measurement client |
+
+**Published figure for our model:** Qwen3.5-2B about 340 tok/s for one stream and about 1,500 tok/s across eight on an RTX 4090. No measurement exists for 2B on sm_120/5090.
+
+## 3. Where the time goes for small models (the key insight)
+
+- A small model on a 5090 is **not** memory-bandwidth-bound but launch- and sync-bound. H100 reaches 27% of its theoretical floor at batch 1; L4 reaches 81%.
+- vLLM on a 0.6B model: 25 ms/token eager (466 launches), 2.11 ms with CUDA Graphs, floor 1.26 ms.
+- A megakernel for Qwen3-0.6B on a 5090 reaches about 1,033 tok/s against a ceiling of about 1,404. There the LM head is 18% of the step and the per-step token readback is the serialization point.
+- Counter-evidence to keep in mind: one study rebuilt megakernels as separate kernels with Programmatic Dependent Launch and got equally good or better results (5.7% lower step latency in one case). So: megakernel versus PDL chain must be measured, not assumed.
+- The weakness of megakernels is concurrency: batch and context are locked at compile time. Mirage lost about 44% utilization when a ninth sequence joined eight. Cohere pauses decode during prefill.
+
+**Conclusion:** the single-stream megakernel has already been done. The open field is getting megakernel latency *and* vLLM concurrency in the same engine, plus attacking what megakernels leave behind (head, readback, weight layout).
+
+## 4. Blackwell / 5090 – what drives the design
+
+- 1,792 GB/s theoretical memory bandwidth, 1,674 GB/s measured. 170 SMs. L2 88–96 MB (sources disagree).
+- Tensor cores: FP4, FP6, FP8 via `mma.sync … mxf8f6f4.block_scale` at warp level. Not `tcgen05`, no TMEM, 99 KB shared memory per SM. Kernels built for sm_100 do not load.
+- NVFP4: 4-bit values in blocks of 16 with an FP8 scale per block.
+- CUDA Graph replay: about 2.5 µs + 1 ns per node. Eager launch: 5–10 µs CPU per kernel.
+- Windows: WDDM adds launch cost; WSL2 was historically up to 10× slower on small sequential kernels. No current µs figures exist – we have to measure that ourselves. An engine with few launches is less sensitive to this, which speaks for our direction.
+
+## 5. Model choice: Qwen3.5-2B
+
+- Supported by TensorFold on CUDA with the checkpoint `mlx-community/Qwen3.5-2B-MLX-4bit`. The same weight file in both engines gives a fair comparison and lets us require identical greedy tokens.
+- Qwen3.5-0.8B and Qwen3-0.6B were not found in TensorFold's model list, so they cannot be compared there.
+- Architecture: 24 layers, hidden 2048, FFN 6144, vocabulary 248,320, tied embeddings. Hybrid: three Gated DeltaNet layers followed by one attention layer, so only 6 of 24 layers have a KV cache. The other 18 have constant cost per token regardless of context length.
+- We run only the text path in the MVP (the vision tower is skipped).
+- **Theoretical ceiling (my calculation):** about 1.07 GB of 4-bit weights per step / 1,674 GB/s ≈ 0.64 ms ≈ 1,560 tok/s in one stream. TensorFold was at about 40% of the corresponding ceiling on a 4090.
+- The LM head is 248,320 × 2048 ≈ 254 MB in 4-bit, i.e. about 24% of the entire weight stream per token.
+
+## 6. Architecture proposal ("the graph engine")
+
+**A. Own graph IR with shape-baked code generation.** The model is read into a graph. Fusion passes merge norm + projection + activation + residual into one kernel per layer. The code generator bakes in all shapes as constants (2048, 6144, number of heads, batch size) and compiles for sm_120 at model load, with a cache on disk. TensorFold has generic templates; we generate code for exactly this model on exactly this card.
+
+**B. GPU-resident decode loop.** The sampled token goes directly into the next step's embedding on the GPU. The host never blocks the GPU, but reads tokens asynchronously from a ring buffer. Steps are queued ahead in chunks; surplus steps after EOS are discarded. This removes the serialization point that the megakernel measurement pointed out.
+
+**C. Two execution variants measured against each other.** (1) CUDA Graph of fused layer kernels with PDL. (2) A persistent megakernel with scheduling inside the kernel. The same IR feeds both; the winner is decided by measurement per batch size.
+
+**D. Two-stage head.** The first pass computes coarse logits in low precision or against cluster centroids; the second pass computes exactly only on the candidates, with a bound that guarantees the same argmax. The goal is to remove most of the 24% that the head costs.
+
+**E. Weight stream in consumption order.** The weights are repacked offline into a single linear stream in exactly the order the kernels read them, striped per SM, so that every byte is read once, sequentially.
+
+**F. "The step train" for parallel requests.** A continuous step clock where every step takes all active sequences as rows. New requests board at the next step (waiting time at most one step, about 1 ms). Prefill rows and decode rows share the same step so that prefill never pauses decode. Precompiled variants per batch bucket (1, 2, 4, 8, 16, 32, 64) with slot masking, so that joining does not require recompilation. Since the weights are read once per step regardless of the number of rows, total throughput should scale close to linearly until compute becomes the limit.
+
+**G. Blackwell track (after the MVP).** Our own NVFP4 weights with true FP4 tensor cores, FP8 KV cache, the MTP head for self-drafting, multiple GPUs.
+
+**H. Measurement infrastructure from day one.** GPU timestamps per step and a µs budget per sub-step. No optimization is approved without measurement before and after.
+
+## 7. MVP plan
+
+Goal: prove on your 5090 that we beat TensorFold on the same model and the same weight file.
+
+| Phase | Content | Done when |
+|---|---|---|
+| 0. Baseline | Use the ready-made stock 1.4.2 build `inst142-orig` (no new build needed) on its own port. Download Qwen3.5-2B MLX 4-bit. Own HTTP measurement client with their definition: (tokens − 1) / (last − first delivery). Measure 1, 8, 32 streams and TTFT. Microbenchmarks: launch cost under WDDM and WSL2, graph replay, actual bandwidth | We have TensorFold's numbers and the real floor on your machine |
+| 1. Reference | Load the MLX 4-bit checkpoint, reference implementation of the text path, golden token traces | Greedy tokens match the reference |
+| 2. Engine v0 | Graph IR, loader, simple correct kernels, GPU argmax | Correct output from our own engine, speed unimportant |
+| 3. Latency | Fused shape-baked layer kernels, GPU-resident loop, A/B between Graph+PDL and megakernel, two-stage head, weight stream | Single stream beats TensorFold |
+| 4. Parallel | The step train, slots 1–64, mixed prefill and decode, OpenAI-compatible endpoint | 8 and 32 streams beat TensorFold |
+| 5. Report | Same prompts, same client, median of five runs, all raw data saved | Reproducible comparison |
+
+**Target values** are in section 8, set after the measured baseline.
+
+**Known risks:** TensorFold's Windows build has no reproduced measurement receipts and lacks a receipt for 2B on sm_120 – the fallback plan is their Linux binary in WSL2. The Gated DeltaNet layers are more work than a pure transformer. Bit-exactness against TensorFold requires the same summation order; if that costs speed we report top-1 agreement instead.
+
+**What remains before phase 0:** downloading Qwen3.5-2B (MLX 4-bit and the original for reference). MSVC and Zig are already present. The measurement requires that the other model server that normally occupies the GPU (port 1234) is shut down in the meantime, otherwise the engines share the GPU and the numbers become misleading.
+
+## 8. Measured baseline (phase 0, first measurement 2026-12-11)
+
+TensorFold 1.4.2 stock build (`inst142-orig`, sm_120), Qwen3.5-2B MLX 4-bit (pinned revision `93760be4`), greedy, 256 tokens per response, median of 5 rounds (3 for 32 streams), measured at the HTTP client with `bench/bench.py`. Raw data in `bench/results/`.
+
+The numbers below are the re-measurement with a free GPU (the other model server shut down, 1.6 GB occupied by desktop apps, the files `*-free-gpu.json`). A first measurement with the other model server still in memory gave 1–4% lower values (the files `*-shared-gpu.json`).
+
+| Streams | Prompt | Per stream (tok/s) | Total (tok/s) | TTFT (ms) |
+|---:|---|---:|---:|---:|
+| 1 | code | 712 | 712 | 17.0 |
+| 1 | chat | 655 | 655 | 16.9 |
+| 1, without drafting | code | 667 | 667 | 17.2 |
+| 1, without drafting | chat | 666 | 666 | 16.9 |
+| 8 | code | 498 | 3,585 | 75 |
+| 8 | chat | 477 | 3,453 | 74 |
+| 32 | code | 227 | 5,928 | 274 |
+| 32 | chat | 221 | 5,797 | 275 |
+| 64 | code | 118 | 6,060 | 542 |
+| 64 | chat | 116 | 5,964 | 543 |
+
+TensorFold thus saturates at about 6,000 tok/s total: from 32 to 64 streams the throughput increases 2% while TTFT doubles.
+
+**The floor, calculated from the model file:** the text layers are 773 MB and embedding/head 286 MB, i.e. 1,059 MB of weight stream per decode step (the vision tower of 663 MB is not read). At the measured bandwidth of 1,674 GB/s that gives 0.633 ms per step, i.e. 1,580 tok/s.
+
+**What the baseline says:**
+
+- TensorFold's base step (without drafting) is at about 42% of the bandwidth floor. The rest is launch, sync and scheduling cost – that is our room in one stream.
+- The head is 27% of the weight stream. The two-stage head moves the floor itself: with the head almost gone the floor becomes about 2,160 tok/s.
+- At 32 streams each stream drops to 216 tok/s and TTFT rises to 280 ms. 5,676 tok/s corresponds to roughly 20 TFLOP/s, far below what the card's tensor cores can handle. Concurrency and TTFT under load are where the largest distance is.
+
+**Targets per phase (measurable, against the same client and the same model file):**
+
+| Phase | Target |
+|---|---|
+| 3a. Base step | Over 712 tok/s in one stream without drafting; then at least 1,180 tok/s (75% of the floor) |
+| 3b. Move the floor | Two-stage head and self-drafting: at least 1,424 tok/s (2× TensorFold), then over 1,580 |
+| 3c. TTFT | At most 8 ms for a short prompt in one stream (TensorFold: 17 ms) |
+| 4a. 8 streams | Over 3,585 tok/s total and TTFT under 20 ms |
+| 4b. 32 streams | Over 11,856 tok/s total (2× TensorFold) and TTFT under 30 ms |
+| 4c. 64 streams | Over 12,120 tok/s total (2× TensorFold) and TTFT under 40 ms |
+| All | Identical greedy tokens against the reference |
+
+The targets are tightened as soon as one is reached; the final target is zero distance to the floor, and then to move the floor.
+
+### Micro-measurement on the machine (Windows, free GPU, `bench/launch.cu`, raw data in `bench/results/launch-windows.txt`)
+
+| Measurement | Result |
+|---|---:|
+| One kernel launch with sync afterwards | 10 µs |
+| One kernel launch without sync (host cost) | 6.2 µs |
+| 300 launches in a row + one sync (one step without graph) | 1,870 µs |
+| CUDA Graph with 300 kernels, replay + sync | 238 µs (0.79 µs per kernel) |
+| CUDA Graph with 24 kernels, replay + sync | 26 µs (1.07 µs per kernel) |
+| 16 queued steps of 24 kernels without waiting in between | 20 µs per step |
+| Memory read, contiguous within the warp | 1,685 GB/s |
+| Memory read, each thread its own stream | 560 GB/s |
+
+What this means for the design:
+
+- Without graph, 300 launches alone would be 1.87 ms, more than TensorFold's entire step of 1.5 ms. So they run with graph, and then the launch part costs about 0.24 ms per step, roughly 16% of the step.
+- With one fused kernel per layer (24 kernels) the launch part becomes 26 µs, and 20 µs when the steps are queued without the host waiting. That is 1–2% of a step. A megakernel can at most gain these 20 µs over the graph variant; the rest of the distance to the floor lies inside the kernels.
+- The bandwidth floor is confirmed: 1,685 GB/s measured, i.e. 0.628 ms per step and 1,591 tok/s for 1,059 MB of weights.
+- The read pattern decides: the wrong pattern gives a third of the bandwidth. The weight layout (item E in the architecture) is thereby the single largest lever in one stream.
+- Budget for TensorFold's step of about 1,500 µs: about 630 µs is unavoidable weight reading, about 240 µs is launch cost, and the remaining about 630 µs is what their kernels lose against the floor.
+
+## 9. Phase 1 done: reference and golden traces (2026-12-11)
+
+- `ref/qwen35_ref.py`: reference implementation of the text path in numpy (dequantization of MLX 4-bit, Gated DeltaNet layers, attention layers with rotation and output gate, MLP, tied embedding/head). About 165 ms per token; it is the reference, not an engine.
+- `ref/golden.json`: greedy continuations of 48 tokens for six raw prompts from TensorFold 1.4.2 (without drafting).
+- `ref/comparison.json`: 5 of 6 prompts give exactly the same 48 tokens. The sixth ("The capital of France is") deviates at token 7, where the reference's two best logits differ by 0.066. That points to a different summation order in the matrix products, not to an error in the math, but it is not proven.
+- The checkpoint contains no MTP weights. Self-drafting in phase 3b therefore requires the MTP layer from the original model or another drafting method.
+
+**Open before phase 2:** decide whether the engine should follow TensorFold's summation order (bit-exact against them) or its own, faster order with the reference as the reference and a margin check at nearly equal logits.
+
+## 10. Language choice and phase 2 done: engine v0 (2026-12-12)
+
+**Language:** CUDA C++ (with embedded PTX where needed) for the kernels, C++ for the host side, Python for tools that run ahead of time (weight packer, code generator, comparisons).
+
+**What v0 is:**
+
+- `engine/pack.py` packs the checkpoint into a weight stream of 1,060 MB in consumption order. Projections that share input are merged into one matrix (qkv+z+a+b, q+k+v, gate+up), and the matrices are stored transposed so that a warp reads adjacent addresses.
+- `engine/v0.cu` is a loader, eight kernels with baked-in shapes and a decode loop that lives on the GPU: argmax writes the next token directly to the embed kernel's input, the host queues all steps and reads tokens only after the last step.
+- `engine/compare.py` runs the engine on the golden prompts.
+
+**Correctness (the target for phase 2):** 5 of 6 prompts give exactly the same 48 tokens as TensorFold, including the one where the numpy reference deviated. That confirms that the reference's deviation came from it rounding the head weights to bf16; the engine computes the head on the codes like TensorFold. The sixth prompt (Swedish) follows TensorFold for 18 tokens and then chooses a different continuation; the reference makes the same choice as TensorFold there. The cause has not been investigated yet – probably a nearly even logit, but that must be proven with a margin measurement before phase 3 builds further.
+
+**Speed (not the target for v0):** 94.5 tok/s, 10.6 ms per step, versus TensorFold's 667. The kernels are straightforward: one thread per output row with a chain of 2,048 dependent FMAs and nibble extractions, without tensor cores. It is the compute that limits, not the memory.
+
+**Phase 3 begins with:**
+
+1. Margin measurement on the deviating prompt and a broader set of golden traces (more prompts, longer responses).
+2. Time profile per kernel in v0, so that every microsecond in the step has an owner.
+3. The quantized matrix product on tensor cores (`mma.sync`), since it accounts for almost the entire step.
+
+## 11. Phase 3a: engine v1 – 1,030 tok/s in one stream (2026-12-12)
+
+Target 3a (part 1): beat TensorFold's best single stream (712 tok/s, with drafting) without drafting. **Achieved: 1,019–1,039 tok/s**, i.e. 1.45× TensorFold's best and 1.55× TensorFold without drafting (667). Target 3a (part 2), ≥ 1,180 tok/s, remains.
+
+Code: `engine/v1.cu` (builds to `engine/v1.exe`). Check: `engine/compare.py`.
+
+| Step | µs/step | tok/s | What changed |
+|---|---|---|---|
+| v0 | 10,600 | 94 | one thread per output row, unfused |
+| Split K across threads + graph replay | 1,971 | 507 | the matrix product fills the whole GPU; position counter on the GPU |
+| Norm/activation into the matrix product's prologue, parallel DeltaNet | 1,582 | 632 | 5 small kernels per layer disappeared |
+| Contiguous DeltaNet (warp per state row), wider attention, argmax in the output head | 1,327 | 753 | beats TensorFold (712) |
+| Prologue rewritten (16-byte reads, group sums in the main loop, norm without a serial warp) | 1,127 | 887 | without prefetcher |
+| **Weight prefetcher ("conveyor")** | 1,000 | 1,000 | see below |
+| Thread layout re-swept in the real engine | 965 | 1,035 | `bench/results/layout-sweep-v1.txt` |
+
+### New measurement findings (all in `bench/results/`)
+
+1. **The L2 cache is 4× faster than the graphics memory** (`l2-vs-dram.txt`): 1,560 GB/s from DRAM, 5,000–7,000 GB/s when the data is in L2 (up to about 96 MB), 26,000 GB/s under 16 MB. This moves the floor: DRAM must stream 1,059 MB per step (628 µs), but the *compute chain* does not have to wait for DRAM if the weights are already in L2.
+2. **The weight prefetcher**: one persistent kernel per step on its own stream reads the weights in consumption order into L2, a few matrix products ahead of the compute, controlled by a counter on the GPU (atomics, bounded wait). DRAM then works even while the compute kernels are doing prologue work. Gain 13% (1,127 → 1,000 µs). Few threads (32 blocks) with 8 reads in flight each; more threads steal SM time from the compute and become *slower*. A lead of 2–4 matrices is best, 8 is worse.
+3. **Fixed cost per kernel** (`fixed-cost.txt`, `prologue-breakdown.txt`): empty kernel in a graph 0.57 µs; the prologue (reading x into shared memory, group sums, norm) cost 2–4.6 µs per matrix product = a quarter of the step. After the rewrite about 1 µs.
+4. **The streaming is at the floor**: the output head takes 188 µs against the DRAM floor of 183 µs with plain scalar FMA. Tensor cores are therefore not needed for batch 1 – the bottleneck is memory bandwidth and fixed costs, not compute power. (The tensor cores become relevant in phase 4, when several streams share the same weight read.)
+5. **PDL** (`pdl.txt`): −0.39 µs per kernel in a microtest, but in the real engine neutral without the prefetcher and −5% with it. Turned off, the code remains behind `ENGINE_PDL=1`.
+6. **fp64 is very expensive on the 5090**: norm in double precision cost 180 µs/step. Solved with error-free fp32 arithmetic (TwoSum + FMA remainders) that gives the same result as the reference's float64 norm; one sqrt and one division per block in fp64.
+
+### Where the time goes now (≈ 965 µs/step)
+
+Without the prefetcher, measured by removing one kernel class at a time: in-projection 225 µs (DRAM floor 132), gate+up 285 (218), down 184 (109), out-projection 109 (37), output head 188 (183), DeltaNet 79, attention 74. The remaining excess is thus about 3 µs of fixed cost per matrix product (96 of them), 4.4 µs per DeltaNet kernel (18 of them) and 12 µs per attention layer (6 of them).
+
+### Correctness
+
+Logits are bf16 values, so the best and second-best tokens are often one bf16 step apart or exactly equal. Any change of summation order in fp32 can flip such a position – that also applies to TensorFold, which deviates from the reference on 1 of 6 prompts. `compare.py` therefore classifies each deviation with the engine's own top-2 margin: "tie" (margin ≤ 0.25 = one bf16 step) is numerical noise, anything larger is a real deviation and fails the run.
+
+Status: 251/288 tokens identical to the reference, **0 real deviations**, 1 exactly tied position (margin 0.0000, the softmax prompt token 11). With the slower layout `ENGINE_CFG=0,4,0,2 ENGINE_LEAD=0` it becomes 288/288. The Stockholm deviation from phase 2 was the same thing: an exact tie (margin 0.0000).
+
+### Next steps toward 1,180 and 1,424 tok/s
+
+1. **The output head (19% of the step, DRAM-bound)**: two-stage head with a provable error bound – coarse selection in a rotated basis where the activation's energy is concentrated, exact recomputation of the candidates.
+2. **State in the prefetcher**: the DeltaNet state (1 MB per layer) and the KV cache fall out of L2 every step; put them in the prefetcher's list.
+3. **Attention**: 12 µs per layer is almost purely fixed cost at short sequences; merge preparation and attention.
+4. **Broader golden traces**: more prompts and longer responses, with the margin saved from the reference, so that the share of tied positions becomes a measured number.
+
+## 12. Phase 3b: the output head investigated – three measurements (2026-12-12)
+
+The output head reads 286 MB per step and takes 188 of 960 µs. Three ways of avoiding it were tried. Tools in `tools/`, raw data in `bench/results/`. Basis: 4,400 states from 22 prompts (14 for training, 8 others for test), collected with `ENGINE_DUMP`.
+
+1. **Exact two-stage head with a provable error bound: does not work.** (`head-two-stage-analysis.txt`) In the PCA basis, 43% of the input's energy lies outside the 256 strongest directions and 19% outside the 1,024 strongest. The Cauchy–Schwarz bound for the remainder then becomes so wide that not a single one of the 248,320 rows can be pruned, regardless of 64–512 coarse dimensions and 1–16 bands. The same reason rules out cluster trees and interval bounds on the 4-bit codes.
+2. **Hot vocabulary: the right token is almost always in a small part.** (`hot-vocab-analysis.txt`) With 65,536 rows (26%) chosen from the training prompts, the test prompts' correct token is inside in 99.7–99.8% of the steps; with 32,768 rows 96–97%. The basis is small, so the numbers are rough.
+3. **Speculative head with full verification in the background: no gain.** (`hot-head-experiment.txt`) The hot head alone gives 836–842 µs/step (≈ 1,190 tok/s). But when the full output head verifies the same step in the background during the next step's layers it becomes 968–982 µs, i.e. equal to or worse than the starting point of 958, regardless of throttling (64–384 blocks). The work cannot be hidden: the verification's 286 MB pushes the prefetcher's weights out of L2 and shares DRAM with the layers.
+
+**Conclusion:** exactly the same tokens as the reference requires that all 1,059 MB are read every step. The ceiling for an exact single stream on this card is the DRAM floor, 628 µs = 1,590 tok/s. We are at 960 µs (71% of the DRAM capacity). What remains up to the ceiling is fixed costs in the layers, not the output head.
+
+**Revised targets for single stream:**
+- 3a part 2 (≥ 1,180 tok/s exact): remains, but the path is fixed costs (merged attention, the DeltaNet kernel, fewer kernel boundaries), not the output head.
+- 3b (≥ 1,424 tok/s exact): judged not reachable with exact output; requires 89% DRAM utilization with zero fixed costs.
+- Possible option, off by default: hot head without verification (`ENGINE_HOT=<list>`), ≈ 1,190 tok/s, but 0.2–3% of the steps can give a different token. That is a quality trade-off for the owner to decide.
+
+**Where the big multiples are now:** phase 4. With several streams the weights are read once per step for all streams, so 1,059 MB is shared across 8–64 tokens. TensorFold saturates at 6,000 tok/s; the DRAM floor in principle allows 1,590 steps/s × the number of streams until compute power takes over, and that is where the tensor cores come in.
+
+## Sources
+
+- TensorFold: https://github.com/ashhart/TensorFold · https://tensorfold.dev/ · https://huggingface.co/TensorFold · docs/WINDOWS.md, docs/recipes/cuda.md, docs/community-benchmarks.md in the repo
+- https://www.contextstudios.ai/blog/tensorfold-the-engine-that-makes-local-llms-2-3-faster-without-a-single (third party)
+- 5090 megakernel work: https://blog.alpindale.net/posts/5090_decode_optimization/ · https://emre570.bearblog.dev/megakernel-decode/ · https://cohere.com/blog/megakernels
+- Papers: https://arxiv.org/html/2601.09527 · https://arxiv.org/html/2605.00519 · https://arxiv.org/abs/2605.30571 · https://arxiv.org/html/2512.22219v1 · https://arxiv.org/html/2609.12379v1 · https://arxiv.org/abs/2611.00495 · https://arxiv.org/html/2503.19779v2 · https://arxiv.org/html/2605.11581v1
+- NVIDIA: https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/ · https://developer.nvidia.com/blog/constant-time-launch-for-straight-line-cuda-graphs-and-other-performance-enhancements · https://developer.nvidia.com/blog/leveling-up-cuda-performance-on-wsl2-with-new-enhancements · https://developer.nvidia.com/blog/cuda-graphs/ · CUTLASS blackwell_functionality.md
+- SM120 kernels: https://github.com/lna-lab/blackwell-geforce-nvfp4-gemm · https://github.com/yatesdr/b12x
+- Models: https://huggingface.co/Qwen/Qwen3.5-2B · https://huggingface.co/Qwen/Qwen3.5-0.8B · https://qwen.readthedocs.io/en/latest/getting_started/speed_benchmark.html
+- Comparisons: https://computingforgeeks.com/tensorrt-llm-vs-vllm/ · https://nvidia.github.io/TensorRT-LLM/architecture/core-concepts.html
+
+## 13. Phase 3a part 2: single stream, fixed costs
+
+Status 2026-12-12: **1,162 tok/s** (860 µs/step, 256 tokens, short context), bit-identical output against the previous
+version in every step. TensorFold on the same card: 667–712 tok/s.
+
+| Action | µs/step | Comment |
+|---|---|---|
+| Starting point (§11) | 965–975 | |
+| Attention in one kernel (prep + attention) | −6 | bit-identical; faster block reductions |
+| fp64 removed from the norm (`inv_rms`, fp32 pair + Newton) | −16 | bit-identical; fp64 sqrt+div cost 0.6–2.2 µs per kernel |
+| 4 rows per thread in the matrix product (in, gate+up) | −75 | bit-identical; 16-byte reads, x and group sums shared by 4 rows |
+| SiLU at the end of the gate+up kernel (interleaved rows) | −28 | bit-identical; the activation once per element instead of per block |
+| Nibbles in place in the mantissa + SiLU(z) in the DeltaNet kernel | −11 | bit-identical; no integer→float conversion |
+
+Measurements that steer the rest (all in `bench/results/`):
+
+- **The chain is compute-/fixed-cost-bound, not memory-bound.** With all layer weights in L2 (`ENGINE_ALIAS=1`)
+  the layer chain took 824 µs, almost the same as with real weights and the conveyor. The conveyor is thus
+  already doing its job; what remains lies in the kernels.
+- `alu-ceiling.txt`: the card's ceiling for extract+convert+fma is 10.5·10¹² weights/s, fma alone 34·10¹².
+  The integer→float conversion is the expensive instruction; the mantissa trick gives 13.2·10¹².
+- `mvcore-*.txt`: the kernel's pure compute time is already at the ceiling (1.45 µs for 8224×2048). The rest of a kernel is
+  launch (0.6 µs), copying x to shared memory + final stage (0.8 µs), input transform (0.8–1.7 µs) and
+  memory latency (~1 µs).
+- `mma4.txt`: the tensor cores' 4-bit mode (WMMA m8n8k32 u4×u4) exists on sm_120 and computes exactly, but gives only
+  ~14·10¹² weights/s for a single stream. Interesting for phase 4 (several streams fill the columns).
+- `sm-share.txt` + carveout: kernels with different L1/shared-memory splits cannot share an SM. All kernels now get
+  the same carveout (50). More than 32 prefetcher blocks is slower anyway.
+- Tried without gain: group sums in the prologue (+125 µs), weights requested before the input stage, norm without a serial
+  section (+5 µs), evenly spread prefetching (170×32).
+
+Correctness: the reference corrected (the output head multiplies with unrounded weights; logits are not rounded).
+The small traces: 288/288 against the reference. The wide traces (30 prompts × 128 tokens, `ref/comparison-wide.json`):
+0 REAL, 7 "tie", 1 "unstable" (the margin swings 0.07–0.66 with summation order; TensorFold and the engine
+choose the same token there, the reference a different one). `engine/compare.py` reruns deviations with other layouts.
+
+Remaining for single stream: attention at long context (≈0.2 µs per context token and step, only 8 SMs are used),
+the DeltaNet kernel (3.6 µs × 18), the output head (≈140–190 µs, DRAM-bound).
+
+## 14. Phase 3a part 3: single stream fully optimized – 1,279 tok/s (2026-12-12)
+
+Final status: **782 µs/step = 1,279 tok/s** at short context (median over the comparison traces 1,279 tok/s),
+798 µs at 1,000 tokens of context and 820 µs at 4,000. TensorFold on the same card: 667–712 tok/s (**1.8×**).
+
+| Action since §13 | µs/step | Comment |
+|---|---|---|
+| Starting point (§13) | 858–860 | 972 at 1,000 tokens of context, 1,404 at 4,000 |
+| Attention parallel across the context | −20 (short), −120 (1,000), −530 (4,000) | cache as bf16 bits, the context in chunks of 128 positions, one block per (head, chunk); `k_attn_c` merges the chunks. Bit-identical up to 128 tokens of context, after that within normal rounding variation |
+| The input stage from registers (x, r, norm weights) | ±0 in the full step, −41 in the warm chain | bit-identical; showed that memory delivery was the bottleneck |
+| The conveyor touches one word per 32-byte sector | −26 | L2 fetches whole sectors; half the number of reads, same DRAM rate |
+| The conveyor re-swept (40 blocks × 224 threads, 4 reads in flight) | −18 | sharp optimum: 32 blocks 814, 40 blocks 794, 48 blocks 831 |
+| The DeltaNet kernel: all reads first, one barrier instead of three | −7 | bit-identical; the convolution history is stored [column][4 slots] so that no read address depends on the position (`gdn-breakdown.txt`) |
+| gate+up with 128 blocks × 384 threads (24 row quartets × 16 slices) | −9 | at most one block per SM; different summation order, hence the comparison was rerun (`layout-sweep-v3.txt`) |
+
+Measurements that determine that this is the ceiling for this architecture (all in `bench/results/`):
+
+- **Two floors.** DRAM delivers at most 1.52–1.69 TB/s; 1,059 MB of weights per step gives 630–680 µs. The warm chain
+  (all layer weights in L2, no output head) takes 624 µs, and the output head alone 191 µs cold. The sum
+  624 + 191 = 815 µs is already *higher* than the measured step: the conveyor delivers the layers at close to
+  L2 rate and 24 MB of the output head in advance.
+- `hot-chain-ablation.txt`: warm chain per kernel – in 5.7 µs, DeltaNet 3.3, attention 8.4, out 2.9, gate+up 9.0,
+  down 5.1. An empty kernel costs 0.6 µs and one read round against L2 about 0.9 µs; those are the two fixed costs
+  that every kernel pays.
+- `l2-size.txt`: L2 holds about 100 MB (repeated reading runs at 5 TB/s up to 96 MB, at 1.5 TB/s from 112 MB).
+- `touch-stride.txt`: one 4-byte word per 32 bytes pulls everything in from DRAM as fast as reading every byte.
+- `conveyor-sweep-v3.txt`: the conveyor is now throttled by a byte budget (48 MB ahead of the compute) instead of a number of
+  kernels; same speed but understandable control. `ENGINE_PF_STATS=1` shows that the only pieces the conveyor arrives too
+  late for are the step's first layer (it starts at the same time as the conveyor).
+- Tried without gain, all measured: larger prefetching of the output head (48/72/96 MB: 800/827/844 µs –
+  pushes layer weights out of L2), the prefetcher on its own SMs (best 796), more or fewer blocks (see above), a pause
+  between reads (0–2,000 ns: no difference), the first layer fetched at the end of the previous step
+  (822–837 versus 821: the output head already saturates DRAM then), weights requested earlier in the kernels (all shapes
+  slower, `early-weights.txt`), PDL with the conveyor (912 versus 836), attention with 32-position chunks
+  (equal), attention in three kernels (33 µs slower), layouts with exactly one block per SM but an odd
+  block size (13, 14, 19, 20 rows × 32 slices: 12–95 µs slower).
+
+Correctness on the final build: the small traces 288/288 against the reference, 246/288 against TensorFold, 0 "tie", 0 "unstable",
+**0 REAL**. The wide traces (30 prompts × 128 tokens): 3082/3642 against the reference, 2587/3642 against TensorFold,
+6 "tie", 1 "unstable", **0 REAL**, median 1282.8 tok/s.
+
+What would be required to get further in a single stream: fewer bytes per step (a different weight format – changes
+the model, not the engine) or fewer kernels per step (150 kernels × ~0.6 µs launch is 86 µs of the 624). Neither of
+them fits as an adjustment of the current engine. The next phase is parallel streams (phase 4), where the same weight read
+is shared by many streams and each stream thereby becomes almost free in memory bandwidth.
+
+## 15. Phase 4 started: parallel streams – the foundation measured (2026-12-12)
+
+From now on the engine is called **Slipstream**. Comparison report against TensorFold: `report/slipstream-vs-tensorfold.png`.
+
+Finding during the report: **time to first token is worse than TensorFold's** for normal prompts (21.7 ms for 32
+prompt tokens, 42.9 ms for 64; TensorFold 17 ms), because the prompt is ingested one token per step. That is solved in
+phase 4 with the same kernels: prompt tokens are just more columns in the shared matrix product.
+
+Baseline measurements (`bench/batchcore.cu`, `bench/matmat.cu`, results in `bench/results/batchcore.txt`, `matmat.txt`):
+
+- **The tensor cores compute the quantized weights correctly without conversion.** The bf16 word `0x4180 | n << 3` is
+  exactly 16 + n, so the A fragment is built directly from the packed nibbles with shift and mask. One tile gives
+  16·Σx + Σn·x, and the group sum Σx (which is needed for the bias anyway) removes the first term. Error against float64:
+  1–2·10⁻⁶ at values around 10, the same level as an ordinary fp32 loop.
+- Raw rate with warm weights: 51·10¹² stream-weights/s with tensor cores (16 streams per block), versus 28·10¹² with
+  the engine's FMA arithmetic. The target of 12,120 tok/s at 64 streams requires 25.7·10¹².
+- A warp that goes through all of K in one chain takes 23 µs regardless of matrix size; K must be split into slices across
+  warps here too. With slices: the matrix products in a full step take 1.5 ms for 16 streams, 2.2 ms for 32
+  and 3.5 ms for 64, i.e. ceilings of 10,600, 14,600 and 18,200 tok/s (TensorFold: 5,928 at 32, 6,060 at 64).
+  The output head is DRAM-bound (242 µs for 16 streams) and is to be read once for all streams.
+- Shared memory holds x for at most 16 streams (64 KB; 128 KB is refused), so x is read directly from global memory.
+
+Plan for engine v2 (`engine/v2.cu`), step by step with measurement after each:
+
+1. Correctness first: per stream the same kernels as v1 for DeltaNet, attention and embedding; new shared
+   kernels for the input stage (residual + norm → bf16 bits + group sums) and the shared matrix product.
+   Target: the same tokens per stream as v1.
+2. Give the DeltaNet, attention and argmax kernels a stream dimension in the grid (one launch per layer, not per stream).
+3. Tune the matrix product (layout per shape, prefetching, reads ahead) and the output head.
+4. Prompt ingestion as columns (TTFT), slot management for streams and an OpenAI-compatible HTTP endpoint.
+5. Measure against TensorFold at 8/32/64 with the same client (`bench/bench.py`).
+
+### 15.1 Engine v2 runs: correct tokens in all streams (2026-12-12)
+
+`engine/v2.cu` (builds on v1's kernels via `#include "v1.cu"`): all streams take their step at the same time and share
+one read of the weights. The input stages (residual + norm, activation, DeltaNet norm) are one block per stream and
+leave x as bf16 bits + group sums; all matrix products go in `k_mm` on the tensor cores; embedding,
+DeltaNet and attention are v1's kernels with a stream dimension in the grid (v1 unchanged: same margins, 784 µs).
+
+Correctness: the same prompt in all streams gives exactly v1's 48 tokens in all 16 streams. Different prompts per stream
+(32 streams, 64 tokens): 6 of 7 checked streams identical to v1 all the way, the seventh differs at
+token 28 where v1's margin is 0.0043 (within rounding; the summation order in the tensor core is a different one).
+Remaining: a full run through `compare.py` against the reference (requirement: 0 REAL).
+
+Speed in-process (100 tokens, graph per step, no prefetch conveyor):
+
+| Streams | µs/step | tok/s per stream | tok/s total | TensorFold (HTTP) | My target |
+|---|---|---|---|---|---|
+| 16 | 2,263 | 442 | 7,070 | 3,585 at 8 | – |
+| 32 | 3,384 | 296 | 9,456 | 5,928 | 11,856 |
+| 64 | 6,216 | 161 | 10,296 | 6,060 | 12,120 |
+
+So already 1.6–1.7 times TensorFold at 32 and 64, but below my own targets (2 times). The comparison is
+not yet like for like: TensorFold is measured via HTTP, Slipstream in-process, and v2 still ingests
+the prompt one token per step (TTFT 15 ms for 5 tokens).
+
+Where the time goes (ablation in graph mode, µs per step):
+
+| Part | 16 | 32 | 64 |
+|---|---|---|---|
+| Matrix products in the layers | 1,150 | 1,645 | 3,040 |
+| DeltaNet | 500 | 917 | 1,770 |
+| The output head + argmax | 240 | 390 | 746 |
+| Input stages | 170 | 145 | 97 |
+| Attention | 50 | 57 | 77 |
+
+Findings that steer the rest of the phase:
+
+- **DeltaNet is DRAM-bound on its own state.** Each stream has 1 MB of state per layer that is read and
+  written every step: 2.4 GB per step at 64 streams. Action: defer the write (the state changes with
+  rank 1 per step, so S = G·S0 + Σ δ_j k_jᵀ can be kept as a base + a few vectors and written every eighth step).
+  Calculated: −37% of the DeltaNet time. At the start of a sequence S is moreover exactly low-rank and does not need to be
+  read at all.
+- **The tensor cores' ceiling is 128·10¹² multiplications/s** (`bench/mmaraw.cu`), independent of the number of accumulators.
+  `k_mm` reaches 35–45·10¹². Without weight reads and with x in L1 the same kernel reaches 85·10¹² – it is the memory traffic into
+  the SMs that costs, not the arithmetic.
+- **The temperature of the weights does not matter in v2**: with all layers pointed at the same weights (warm in L2) the step is
+  just as long (6,219 versus 6,216 µs at 64). A prefetch conveyor as in v1 therefore gives nothing here.
+- **The bench with warm weights lies about kernel shapes.** The shape with x in registers (`k_mm3`) is 20–30% faster in
+  `bench/matmat.cu` but 30–100% slower in the engine (`bench/results/v2-hot-vs-cold.txt`). Kernel shapes are from now on
+  chosen only on measurement in the engine.
+- Tried without gain: sharing weight fragments across 32/64 streams per warp, x in shared memory per block, shorter
+  K chains per warp (16 and 32 slices), group results via shared memory (1.7 times slower).
+
+Next steps in phase 4, in order: (1) deferred state write in DeltaNet, (2) argmax in the output head's kernel
+(logits are today written to DRAM, 64 MB at 64 streams), (3) continued work on the matrix product, measured in the engine,
+(4) a path for 8 streams (today multiples of 16), (5) prompt as columns (TTFT), (6) `compare.py` per stream,
+(7) HTTP endpoint and measurement with the same client as TensorFold.
+
+### 15.2 DeltaNet for many streams (2026-12-12)
+
+Two changes in v2's DeltaNet kernel, measured separately and together (µs per step, 100 tokens):
+
+| Streams | k_gdn4 | 4 rows per warp (k_gdn6) | + deferred write (k_gdn7) | tok/s total |
+|---|---|---|---|---|
+| 16 | 2,283 | 2,188 | 2,186 (2,150 with 2 rows) | 7,319 |
+| 32 | 3,387 | 3,195 | 3,132 | 10,217 |
+| 64 | 6,188 | 5,858 | 5,627 | 11,373 |
+
+- The deferred write alone gave **nothing** (`bench/results/gdn-deferred-write.txt`): the kernel was not bound by
+  traffic but by the fact that an SM only holds one block of 512 threads that waits one memory round trip for 16 rows.
+- Several rows per warp (all reads in flight at the same time) is bit-identical to k_gdn4 and gave −5%.
+  8 rows per warp does not launch (too many registers).
+- Only after that does the deferred write give something (−4% at 64). Tokens identical to the direct kernel
+  in 300 of 300 steps; the arithmetic is the same except for rounding.
+
+Status against the targets: 10,217 at 32 (target 11,856), 11,373 at 64 (target 12,120). The matrix products in the layers are now the
+completely dominant item (about 3.0 of 5.6 ms at 64) and the next piece of work.
+
+## 16. Choice of path before we build further: bytes, kernels, weight format and TTFT (2026-12-12)
+
+The question: does the next step require fewer bytes per step (a different weight format) or fewer kernels per step, i.e. a different
+architecture? Four measurements, all in the engine or on the real weights.
+
+**1. Fewer bytes with the same model: closed path.** (`tools/weight_entropy.py`, `bench/results/weight-entropy.txt`)
+The codes have 3.69 bits of entropy out of 4. Ideal lossless recoding saves at most 7% (1,058 → 984 MB) and would
+require entropy decoding in the hot path. Distribution per step: gate+up 32%, the output head 27%, in 16%, down 16%,
+other 9%; the scale and bias tables are 11% of everything. Fewer bytes for real requires a different model (3-bit
+quantization) – then we are no longer comparing the same model as TensorFold. That is a decision for you, not an optimization.
+
+**2. Fewer kernels: small gain for a single stream, moderate for few streams.** (`bench/results/kernel-count-cost.txt`)
+Single stream: the layers with warm weights take 600 µs for 773 MB, i.e. 1.3–1.5 TB/s even from L2. Everything that has to go into
+an SM goes at roughly the same rate as DRAM. The step (781 µs) is thereby 15% above the floor for its bytes (660 µs);
+that is all a megakernel without launch gaps can recover. In v2 the 97 small input stages cost 260 µs per step
+(12% at 16 streams, 5% at 64) – worth merging with the neighboring kernels, but not a new architecture.
+
+**3. A different weight format with the same bits: yes, that is a real lever.** Tile format in v2: the codes for a
+(16 rows × 64 columns) group are stored as 576 contiguous bytes in exactly the order the tensor core's fragments want
+them, so a warp reads a group with one 16-byte read per thread instead of 16 reads of 4 bytes in 16
+places. Bit-identical margins, all layouts faster:
+
+| Streams | Engine format µs/step | Tile format µs/step | tok/s total | TensorFold | Target |
+|---|---|---|---|---|---|
+| 16 | 2,168 | 2,022 | 7,913 | 3,585 (at 8) | – |
+| 32 | 3,120 | 2,780 | 11,510 | 5,928 | 11,856 |
+| 64 | 5,631 | 4,956 | 12,914 | 6,060 | 12,120 |
+
+The target at 64 is reached in-process, at 32 we are at 97%. Cost: 1 GB of extra VRAM and a few seconds of repacking
+at load (to be moved to the prepackaged format on disk).
+
+**4. TTFT: the prompt as columns.** Prototype in v2 (`V2_PREFILL=1`): all matrix products in a layer are run once
+for the whole prompt; only the DeltaNet state and attention go position by position.
+
+| Prompt tokens | v1 (one token per step) | Prototype | TensorFold |
+|---|---|---|---|
+| 5 | 3.5 ms | 2.0 ms | |
+| 16 | 10.4 ms | 2.7 ms | |
+| 32 | 21.2 ms | 4.1 ms | 17 ms (via HTTP) |
+| 64 | 41.8 ms | 7.6 ms | |
+| 128 | 83.8 ms | 15.3 ms | |
+
+Continued decoding from the ingested state gives v1's 48 tokens exactly in four of five cases; the case with 64 tokens
+differs at a margin of 0.0036 (within rounding, to be run through `compare.py`). Remaining before it is a product:
+the graph is today recorded per prompt length (needs kernels that skip empty columns, or a graph cache), and
+the sequential parts are 30 kernel launches per prompt token – a DeltaNet kernel that walks through the positions with
+the state in registers should remove most of them.
+
+**Conclusion – the way forward.**
+
+- Single stream is close to its floor (15% left) as long as the model is the same. We put no more work there now.
+- Parallel streams and TTFT are where the architecture decides, and the right architecture is the one we just measured: shared
+  matrix product on the tensor cores + weight format laid out in fragment order + the prompt as columns. The floor at 64
+  streams according to the same memory model is 1.5–2 ms per step; we are at 5.0. So there is 2–3 times left, and it
+  sits in the matrix product (the weights are today pulled four times at 64 streams, once per 16 streams).
+- Order: (1) the tile format on disk and as the only format in v2, (2) share the weight read across 32/64 streams per
+  warp in the tile format, (3) merge the input stages with the neighboring kernels, (4) prompt ingestion finished (sequential
+  DeltaNet kernel, any length), (5) 8-stream mode, `compare.py` per stream, HTTP endpoint and measurement with the same client.
+
+## 17. No ceiling: what limits v2 after the format change (2026-12-12)
+
+Rule from now on: a reached sub-target is a measurement point, not a stop. Every section states the distance to the floor.
+
+**More streams per warp (the weight read once per 32/64 streams): worse.** `k_mmtn<NO>` (8·NO streams per
+warp) gives identical margins for NO = 1, 2, but NO = 4 is 10–20% slower and NO = 8 up to 90%
+slower (`bench/results/v2-octets-sweep.txt`). NO = 1 is used for 8 streams.
+
+**Why: the kernel is not memory-bound and not tensor-core-bound.** Ablation in the engine
+(`bench/results/v2-product-ablation.txt`): without weight reads −15%, without tensor products −17%, without both
+60% of the time remains. What remains is ordinary instructions: conversion of codes to bf16 fragments, x reads
+and epilogue. Block order per stream group and x always in L1 gave nothing.
+
+**Action: fewer instructions per tile.** (1) Code byte → two bf16 with one multiplication and one mask
+(`(b * 0x8008) & 0x00780078`) instead of two shifts and two masks. (2) x is stored in fragment order, so a thread's
+two B registers for a tile are one 8-byte read instead of two 4-byte reads. The margins are bit-identical
+to the previous build. The engine format's kernels (`k_mm`, `k_mm3`) have been removed from v2; the tile format is the only format.
+
+| Streams | Before (µs/step) | After | tok/s total | TensorFold |
+|---|---|---|---|---|
+| 8 (new mode) | – | 1,616 | 4,950 | 3,585 |
+| 16 | 2,022 | 1,802 | 8,878 | – |
+| 32 | 2,780 | 2,521 | 12,691 | 5,928 |
+| 64 | 4,956 | 3,948 | 16,211 | 6,060 |
+
+Check: different prompt per stream, 96 tokens – 8 of 8 streams (the 8 mode) and 10 of 10 checked streams
+(the 64 mode) identical to v1.
+
+**Where the time sits now** (`bench/results/v2-ablation-after.txt`, µs per step):
+
+| Part | 8 | 16 | 32 | 64 |
+|---|---|---|---|---|
+| Layer products | 826 | 837 | 1,166 | 1,758 |
+| DeltaNet | 254 | 383 | 674 | 1,197 |
+| Output head | 167 | 190 | 261 | 424 |
+| Input stages (97 small kernels) | 204 | 207 | 197 | 155 |
+| Attention | 29 | 48 | 80 | 101 |
+
+**Next levers, in order of size:**
+1. DeltaNet at many streams: the state is 18.9 MB per stream and step (1.2 GB at 64) and is read every step.
+   It is now 30% of the step at 64. Try state in half precision (halves the traffic; must pass the token check)
+   and reading directly in the order the kernel uses.
+2. The layer products: still instruction-bound. Prepackage the codes as finished bf16 fragments for the small
+   matrices (double the bytes but zero conversion) and measure; move the epilogue's scale/bias to a shared table.
+3. The input stages: 200 µs of fixed cost = 13% at 8 streams. The norm requires the whole vector, so it cannot go into
+   the product kernel's epilogue as is; the solution is that the product kernel writes bf16 + group sums directly where no norm
+   is needed, and that the norm stages are merged with the DeltaNet/attention kernel that touches the whole vector anyway.
+4. Single stream: the tile format and the cheaper conversion have not yet been tried in v1's kernels.
+
+## 18. Continued plan: optimization in the phases we are in now (2026-12-12)
+
+Principle: no ceiling. Every track has a measured floor, and the track is not done until we are at the floor or have
+moved it. Every step is measured in the engine, tokens are checked against v1/the reference, and the result is written in here.
+
+### Starting point
+
+| | Now | Floor according to measurement | TensorFold |
+|---|---|---|---|
+| 2B, single stream | 781 µs/step (1,279 tok/s) | about 660 µs with today's bytes | 712 tok/s |
+| 2B, 8 streams | 4,950 tok/s | – | 3,585 |
+| 2B, 32 streams | 12,691 tok/s | – | 5,928 |
+| 2B, 64 streams | 16,211 tok/s (3.95 ms/step) | 1.5–2 ms/step | 6,060 |
+| 2B, TTFT 32 prompt tokens | 4.1 ms (prototype) | not determined | 17 ms |
+| 9B | does not run yet | estimated about 300 tok/s single stream | 131 / 167 tok/s (FITQ, without MTP) |
+
+### Track A – more models (in progress)
+Goal: the same source code builds for 2B and 9B, with the dimensions as compile-time constants.
+1. Reference and packing model-independent – done; 9B packed (4.5 GB) from the local MLX 4-bit file.
+2. v1 for 9B, verified against the numpy reference – in progress.
+3. v2 for 9B (shared matrix product, DeltaNet with 16 key/32 value heads).
+4. Measurement: 9B in Slipstream against TensorFold with the same file and the same client. The other model server that normally occupies the GPU must be shut down during measurement.
+5. The FITQ file (5 bits) as a third comparison is decided by the format investigation in track E.
+
+### Track B – parallel streams (phase 4)
+Goal: from 3.95 ms toward 2 ms per step at 64 streams. Order by size of the gain:
+1. DeltaNet (30% at 64): the state is read in its entirety every step. Try half precision on the stored state
+   (halves the traffic), reading in the kernel's order, and fewer blocks per head. Requirement: tokens identical in spot checks.
+2. Layer products (45%): instruction-bound. Try finished bf16 fragments on disk for small matrices, a shared
+   scale/bias table in the epilogue, and measure per matrix shape in the engine.
+3. The output head (11%): argmax into the product kernel so that logits are never written to memory.
+4. The input stages (13% at 8 streams): 97 small kernels are merged with the neighboring kernels.
+5. Modes for 1–7 streams in v2, so that a single stream can go the same path and be compared with v1.
+
+### Track C – single stream
+Goal: from 781 toward 660 µs, then move the floor.
+1. The tile format and the cheaper conversion into v1's kernels.
+2. Megakernel for a whole layer (no launch gaps between kernels).
+3. The floor is moved only with fewer bytes: see track E.
+
+### Track D – time to first token
+Goal: the prototype's 4.1 ms for 32 tokens down toward the cost of a single matrix product per layer.
+1. DeltaNet kernel that walks through the positions itself (today 30 kernel launches per prompt token).
+2. One graph for all prompt lengths (the kernels skip empty columns).
+3. The case with 64 prompt tokens through `compare.py`.
+4. Measurement via HTTP against TensorFold with the same client.
+
+### Track E – own weight format (investigated in a separate session)
+The question: does an own format according to the FITQ principle, built only for our engine, pay off? The investigation measures size,
+quality against the original weights for 9B and decoding cost, and writes `VIKTFORMAT-UTREDNING.md`. The outcome steers
+track C item 3 and track A item 5.
+
+### Track F – the product end (phase 5)
+1. OpenAI-compatible HTTP server with streaming responses and scheduling of incoming streams.
+2. The same measurement client for Slipstream and TensorFold, so that the numbers are directly comparable.
+3. Sampling beyond greedy decoding (temperature, top-p) in the kernel.
+
+### Order
+A2–A4 first (9B gives a second measurement point for everything else), in parallel with E. Then B1–B3, D1–D2, C1. F begins when B
+and D have stable kernels, since the server otherwise has to be rewritten.

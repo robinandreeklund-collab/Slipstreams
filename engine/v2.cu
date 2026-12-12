@@ -1,0 +1,750 @@
+// Slipstream, engine v2: parallel streams. All streams take their step together and share one read of the weights:
+// every matrix product is y[stream] = W x[stream] on the bf16 tensor cores (k_mm). The input stages (residual +
+// norm, activation, DeltaNet output norm) are one block per stream and leave x as bf16 bits plus its group sums.
+// Embedding, DeltaNet and attention are v1's kernels with a stream dimension in the grid.
+// v2.exe <weights dir> <new tokens> <streams, multiple of 16> <prompt id> ...
+#define SLIPSTREAM_NO_MAIN
+#include "v1.cu"
+
+__device__ __forceinline__ void mma_bf16(float *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
+    float d0, d1, d2, d3;
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%11,%12,%13};"
+                 : "=f"(d0), "=f"(d1), "=f"(d2), "=f"(d3)
+                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1), "f"(c[0]), "f"(c[1]), "f"(c[2]), "f"(c[3]));
+    c[0] = d0; c[1] = d1; c[2] = d2; c[3] = d3;
+}
+// The same product on a tile-contiguous weight format (default; bit-identical, 8-11 % faster steps). In the engine's [K/8][N] layout a
+// warp's 16 rows x 64 columns come from 16 places N words apart, four loads of 4 bytes per lane and tile. Here
+// the codes a lane needs for one group (4 tiles x 4 fragment bytes) are 16 consecutive bytes, and the block of a
+// (row set, group) is 576 consecutive bytes: [32 lanes][16] codes, then [8][S, B of row g, S, B of row g + 8].
+// A warp reads a group with one 16-byte load per lane, and its whole slice is one contiguous stream.
+// One code byte (two nibbles) -> two bf16 values 16 + n: 0x4180 is 16.0 and the nibble goes to mantissa bits 3..6.
+// b * 0x8008 puts the byte at bit 3 and at bit 15; the mask keeps the low nibble of the first copy and the high
+// nibble of the second. The kernels are bound by these plain instructions, not by memory or the tensor cores
+// (bench/results/v2-product-ablation.txt), so every instruction per tile counts.
+__device__ __forceinline__ uint32_t fragb(uint32_t b) { return 0x41804180u | ((b * 0x8008u) & 0x00780078u); }
+template <int X>                                            // X: timing experiments, 16 = no weight loads, 32 = no tensor products
+__global__ void k_mmt(const unsigned char *T, const uint16_t *xb, const float *gs, float *y, int N, int K, int nsg, int RW, int SL,
+                      int ystride, int rnd) {
+    extern __shared__ float part[];                          // [RW][SL][32 lanes][8]
+    const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
+    // rnd: bit 0 = round to bf16; bit 1 = grid ordered by stream group first (an SM then tends to keep the same
+    // group's x in L1 from block to block); bit 2 = timing experiment, every group reads group 0's x.
+    const int nrb = gridDim.x / nsg, G = K / 64;
+    const int rw = warp / SL, sl = warp % SL, rb = (rnd & 2) ? blockIdx.x % nrb : blockIdx.x / nsg, sg = (rnd & 2) ? blockIdx.x / nrb : blockIdx.x % nsg;
+    const int rs = rb * RW + rw, row0 = rs * 16;
+    const bool live = row0 < N;
+    xb += (size_t)((rnd & 4) ? 0 : sg) * 16 * K; gs += (size_t)sg * 16 * G; y += (size_t)sg * 16 * ystride;
+    const unsigned char *blk = T + ((size_t)rs * G + sl * G / SL) * 576;
+    float tot[2][4] = {};
+    if (live) for (int grp = sl * G / SL; grp < (sl + 1) * G / SL; ++grp, blk += 576) {
+        const uint4 cw = (X & 16) ? make_uint4(grp * 0x01010101u + lane, 0x12345678u, 0x9abcdef0u, lane * 0x11111111u) : *(const uint4 *)(blk + lane * 16);
+        const uint2 sbv = (X & 16) ? make_uint2(0x3c003a00u, 0x3c003a00u) : *(const uint2 *)(blk + 512 + g * 8);
+        const uint32_t wd[4] = {cw.x, cw.y, cw.z, cw.w};
+        float c[2][4] = {};
+        #pragma unroll
+        for (int tile = 0; tile < 4; ++tile) {
+            const uint2 x0 = *(const uint2 *)(xb + (size_t)g * K + grp * 64 + tile * 16 + 4 * t), x1 = *(const uint2 *)(xb + (size_t)(g + 8) * K + grp * 64 + tile * 16 + 4 * t);
+            const uint32_t a0 = fragb(wd[tile] & 255u), a1 = fragb((wd[tile] >> 8) & 255u), a2 = fragb((wd[tile] >> 16) & 255u), a3 = fragb(wd[tile] >> 24);
+            if (X & 32) { c[0][0] += (float)(a0 ^ a1 ^ x0.x ^ x0.y); c[1][0] += (float)(a2 ^ a3 ^ x1.x ^ x1.y); }
+            else {
+                mma_bf16(c[0], a0, a1, a2, a3, x0.x, x0.y);
+                mma_bf16(c[1], a0, a1, a2, a3, x1.x, x1.y);
+            }
+        }
+        const float sa = bf16v((uint16_t)sbv.x), ba = bf16v((uint16_t)(sbv.x >> 16)), sc = bf16v((uint16_t)sbv.y), bc = bf16v((uint16_t)(sbv.y >> 16));
+        #pragma unroll
+        for (int s = 0; s < 2; ++s) {
+            const float g0 = gs[(s * 8 + 2 * t) * G + grp], g1 = gs[(s * 8 + 2 * t + 1) * G + grp];
+            tot[s][0] = fmaf(ba, g0, fmaf(sa, c[s][0] - 16.0f * g0, tot[s][0]));
+            tot[s][1] = fmaf(ba, g1, fmaf(sa, c[s][1] - 16.0f * g1, tot[s][1]));
+            tot[s][2] = fmaf(bc, g0, fmaf(sc, c[s][2] - 16.0f * g0, tot[s][2]));
+            tot[s][3] = fmaf(bc, g1, fmaf(sc, c[s][3] - 16.0f * g1, tot[s][3]));
+        }
+    }
+    float *mine = part + ((size_t)(rw * SL + sl) * 32 + lane) * 8;
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) mine[i] = tot[i >> 2][i & 3];
+    __syncthreads();
+    if (sl == 0 && live) {
+        float sum[8] = {};
+        for (int q = 0; q < SL; ++q) {
+            const float *o = part + ((size_t)(rw * SL + q) * 32 + lane) * 8;
+            #pragma unroll
+            for (int i = 0; i < 8; ++i) sum[i] += o[i];
+        }
+        if (rnd & 1) {
+            #pragma unroll
+            for (int i = 0; i < 8; ++i) sum[i] = bf16r(sum[i]);
+        }
+        const int r0 = row0 + g, r1 = r0 + 8;
+        #pragma unroll
+        for (int s = 0; s < 2; ++s) {
+            float *ys = y + (size_t)(s * 8 + 2 * t) * ystride;
+            ys[r0] = sum[s * 4]; ys[ystride + r0] = sum[s * 4 + 1];
+            ys[r1] = sum[s * 4 + 2]; ys[ystride + r1] = sum[s * 4 + 3];
+        }
+    }
+}
+
+// k_mmt with NO octets of streams per warp: the codes of a group are read and converted once and used for 8 * NO
+// streams, so with NO = B / 8 the weights are pulled into an SM once per step instead of once per 16 streams.
+// Grid: (row blocks) x (stream groups of 8 * NO). part: [RW][SL][32 lanes][4 * NO].
+template <int NO>
+__global__ void k_mmtn(const unsigned char *T, const uint16_t *xb, const float *gs, float *y, int N, int K, int nsg, int RW, int SL,
+                       int ystride, int rnd) {
+    extern __shared__ float part[];
+    const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
+    const int rw = warp / SL, sl = warp % SL, rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, G = K / 64;
+    const int rs = rb * RW + rw, row0 = rs * 16;
+    const bool live = row0 < N;
+    xb += (size_t)sg * 8 * NO * K; gs += (size_t)sg * 8 * NO * G; y += (size_t)sg * 8 * NO * ystride;
+    const unsigned char *blk = T + ((size_t)rs * G + sl * G / SL) * 576;
+    float tot[NO][4] = {};
+    if (live) for (int grp = sl * G / SL; grp < (sl + 1) * G / SL; ++grp, blk += 576) {
+        const uint4 cw = *(const uint4 *)(blk + lane * 16);
+        const uint2 sbv = *(const uint2 *)(blk + 512 + g * 8);
+        const uint32_t wd[4] = {cw.x, cw.y, cw.z, cw.w};
+        float c[NO][4] = {};
+        #pragma unroll
+        for (int tile = 0; tile < 4; ++tile) {
+            const uint16_t *x0 = xb + (size_t)g * K + grp * 64 + tile * 16 + 4 * t;
+            const uint32_t a0 = fragb(wd[tile] & 255u), a1 = fragb((wd[tile] >> 8) & 255u), a2 = fragb((wd[tile] >> 16) & 255u), a3 = fragb(wd[tile] >> 24);
+            #pragma unroll
+            for (int o = 0; o < NO; ++o) {
+                const uint2 xo = *(const uint2 *)(x0 + (size_t)o * 8 * K);
+                mma_bf16(c[o], a0, a1, a2, a3, xo.x, xo.y);
+            }
+        }
+        const float sa = bf16v((uint16_t)sbv.x), ba = bf16v((uint16_t)(sbv.x >> 16)), sc = bf16v((uint16_t)sbv.y), bc = bf16v((uint16_t)(sbv.y >> 16));
+        #pragma unroll
+        for (int o = 0; o < NO; ++o) {
+            const float g0 = gs[(o * 8 + 2 * t) * G + grp], g1 = gs[(o * 8 + 2 * t + 1) * G + grp];
+            tot[o][0] = fmaf(ba, g0, fmaf(sa, c[o][0] - 16.0f * g0, tot[o][0]));
+            tot[o][1] = fmaf(ba, g1, fmaf(sa, c[o][1] - 16.0f * g1, tot[o][1]));
+            tot[o][2] = fmaf(bc, g0, fmaf(sc, c[o][2] - 16.0f * g0, tot[o][2]));
+            tot[o][3] = fmaf(bc, g1, fmaf(sc, c[o][3] - 16.0f * g1, tot[o][3]));
+        }
+    }
+    float *mine = part + ((size_t)(rw * SL + sl) * 32 + lane) * 4 * NO;
+    #pragma unroll
+    for (int i = 0; i < 4 * NO; ++i) mine[i] = tot[i >> 2][i & 3];
+    __syncthreads();
+    if (sl == 0 && live) {
+        const int r0 = row0 + g, r1 = r0 + 8;
+        #pragma unroll
+        for (int o = 0; o < NO; ++o) {
+            float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+            for (int q = 0; q < SL; ++q) {
+                const float *pq = part + ((size_t)(rw * SL + q) * 32 + lane) * 4 * NO + o * 4;
+                s0 += pq[0]; s1 += pq[1]; s2 += pq[2]; s3 += pq[3];
+            }
+            if (rnd) { s0 = bf16r(s0); s1 = bf16r(s1); s2 = bf16r(s2); s3 = bf16r(s3); }
+            float *ys = y + (size_t)(o * 8 + 2 * t) * ystride;
+            ys[r0] = s0; ys[ystride + r0] = s1; ys[r1] = s2; ys[ystride + r1] = s3;
+        }
+    }
+}
+
+// Tail of every input stage: xs (shared, K bf16-valued floats) -> bf16 bits and the 64-wide group sums.
+template <int K>
+__device__ __forceinline__ void emit_x(const float *xs, uint16_t *xb, float *gs) {
+    // Fragment order inside every 16 columns: lane t of the product reads columns 2t, 2t+1, 2t+8, 2t+9 as one 8-byte load.
+    for (int i = threadIdx.x; i < K; i += blockDim.x) {
+        const int j = i & 15, q = ((j & 6) << 1) | ((j & 8) >> 2) | (j & 1);
+        xb[(i & ~15) + q] = (uint16_t)(__float_as_uint(xs[i]) >> 16);
+    }
+    for (int g = threadIdx.x; g < K / 64; g += blockDim.x) {
+        float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        for (int i = 0; i < 64; i += 4) { s0 += xs[g * 64 + i]; s1 += xs[g * 64 + i + 1]; s2 += xs[g * 64 + i + 2]; s3 += xs[g * 64 + i + 3]; }
+        gs[g] = (s0 + s1) + (s2 + s3);
+    }
+}
+
+// Input stages, one block per stream. All per-stream buffers are [streams][stride].
+// Residual + RMS norm, the arithmetic of v1's MODE 1 with 512 threads (one float4 each): v = add ? bf16(x + r) : x,
+// input = bf16(w * v * rsqrt(mean(v^2) + eps)) with the fp32-pair norm; v goes to h_out when add is set.
+__global__ void k_prep_norm(const float *x, const float *r, const float *w, float *h_out, int add, uint16_t *xb, float *gs) {
+    __shared__ __align__(16) float xs[H];
+    __shared__ float aux[32], auxl[32];
+    const int b = blockIdx.x, t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    float4 v = ((const float4 *)(x + (size_t)b * H))[t];
+    const float4 ww = ((const float4 *)w)[t];
+    if (add) {
+        const float4 q = ((const float4 *)(r + (size_t)b * H))[t];
+        v.x = bf16r(v.x + q.x); v.y = bf16r(v.y + q.y); v.z = bf16r(v.z + q.z); v.w = bf16r(v.w + q.w);
+    }
+    float hi = 0, lo = 0;
+    two_sum(hi, lo, v.x * v.x, 0.0f); two_sum(hi, lo, v.y * v.y, 0.0f); two_sum(hi, lo, v.z * v.z, 0.0f); two_sum(hi, lo, v.w * v.w, 0.0f);
+    for (int o = 16; o > 0; o >>= 1) two_sum(hi, lo, __shfl_xor_sync(0xffffffffu, hi, o), __shfl_xor_sync(0xffffffffu, lo, o));
+    if (lane == 0) { aux[warp] = hi; auxl[warp] = lo; }
+    __syncthreads();
+    if (t == 0) {
+        float th = 0, tl = 0;
+        for (int i = 0; i < 16; ++i) two_sum(th, tl, aux[i], auxl[i]);
+        inv_rms(th, tl, 1.0f / H, aux[0], aux[1]);
+    }
+    __syncthreads();
+    const float ih = aux[0], il = aux[1];
+    if (add) ((float4 *)(h_out + (size_t)b * H))[t] = v;
+    ((float4 *)xs)[t] = make_float4(norm_mul(ww.x, v.x, ih, il), norm_mul(ww.y, v.y, ih, il), norm_mul(ww.z, v.z, ih, il), norm_mul(ww.w, v.w, ih, il));
+    __syncthreads();
+    emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
+}
+// x as given (attention output).
+__global__ void k_prep_copy(const float *x, uint16_t *xb, float *gs) {
+    __shared__ float xs[H];
+    const int b = blockIdx.x;
+    for (int i = threadIdx.x; i < H; i += blockDim.x) xs[i] = x[(size_t)b * H + i];
+    __syncthreads();
+    emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
+}
+// Gated DeltaNet output (v1's MODE 3): per-head RMS norm of y, times silu(z) and the norm weight (128 wide).
+// 512 threads: warp = head, a lane holds four values.
+__global__ void k_prep_gdn(const float *yv, const float *sz, const float *w, uint16_t *xb, float *gs) {
+    __shared__ float xs[H];
+    const int b = blockIdx.x, hd = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const float *v = yv + (size_t)b * H + hd * LD + lane * 4, *z = sz + (size_t)b * H + hd * LD + lane * 4, *wq = w + lane * 4;
+    float ss = v[0] * v[0];
+    ss = fmaf(v[1], v[1], ss); ss = fmaf(v[2], v[2], ss); ss = fmaf(v[3], v[3], ss);
+    ss = warp_sum(ss);
+    const float a = 1.0f / sqrtf(ss / LD + EPS);
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) xs[hd * LD + lane * 4 + i] = bf16r(z[i] * (wq[i] * (v[i] * a)));
+    __syncthreads();
+    emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
+}
+// MLP activation: input = bf16(silu(gate) * up); the rows of gate+up come interleaved (gate, up) and bf16-rounded.
+__global__ void k_prep_act(const float *gu, uint16_t *xb, float *gs) {
+    __shared__ float xs[INTER];
+    const int b = blockIdx.x;
+    for (int i = threadIdx.x; i < INTER; i += blockDim.x) {
+        const float2 p = ((const float2 *)(gu + (size_t)b * N_GU))[i];
+        xs[i] = bf16r(silu(p.x) * p.y);
+    }
+    __syncthreads();
+    emit_x<INTER>(xs, xb + (size_t)b * INTER, gs + (size_t)b * (INTER / 64));
+}
+// Final norm before the output layer, the arithmetic of v1's k_head (256 threads).
+__global__ void k_prep_head(const float *h, const float *r, const float *w, uint16_t *xb, float *gs) {
+    __shared__ float xs[H];
+    __shared__ float red[256];
+    const int b = blockIdx.x;
+    float ss = 0;
+    for (int i = threadIdx.x; i < H; i += 256) { const float v = bf16r(h[(size_t)b * H + i] + r[(size_t)b * H + i]); xs[i] = v; ss = fmaf(v, v, ss); }
+    const float inv = 1.0f / sqrtf(block_sum(ss, red) / H + EPS);
+    for (int i = threadIdx.x; i < H; i += 256) xs[i] = bf16r(w[i] * (xs[i] * inv));
+    __syncthreads();
+    emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
+}
+// Greedy pick per stream: best logit (lowest index on ties), margin to the second best; advances the stream.
+__global__ void k_argmax_b(const float *logits, int *tok, int *out, float *margin, int *st, int ctx) {
+    __shared__ Top red[32];
+    const int b = blockIdx.x;
+    const float *lg = logits + (size_t)b * V;
+    Top t = {-INFINITY, 0x7fffffff, -INFINITY};
+    for (int n = threadIdx.x; n < V; n += blockDim.x) { const Top one = {lg[n], n, -INFINITY}; top_merge(t, one); }
+    for (int o = 16; o > 0; o >>= 1) {
+        Top u = {__shfl_xor_sync(0xffffffffu, t.v, o), __shfl_xor_sync(0xffffffffu, t.i, o), __shfl_xor_sync(0xffffffffu, t.s, o)};
+        top_merge(t, u);
+    }
+    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = t;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]);
+        int *sb = st + b * 256;
+        const int step = sb[1];
+        tok[b] = t.i; out[(size_t)b * ctx + step] = t.i; margin[(size_t)b * ctx + step] = t.v - t.s; sb[1] = step + 1; sb[0] += 1;
+    }
+}
+__global__ void k_advance_b(int *st) { st[blockIdx.x * 256] += 1; }
+
+// Gated DeltaNet for many streams: k_gdn4 with NR state rows per warp. With 64 streams a layer is 8192 blocks of
+// k_gdn4; an SM holds one such block at a time and each waits a memory round trip for its 16 rows, which is what
+// the kernel costs (halving its traffic changed nothing, bench/results/gdn-deferred-write.txt). Here a warp
+// issues the loads of NR rows together, so a block brings in 16 * NR rows per round trip. Same arithmetic per row.
+template <int NR>
+__global__ void k_gdn6(const float *proj, const float4 *convw, float4 *ring, const float *a_log, const float *dt_bias,
+                       float *S, float *y, float *sz, const int *st) {
+    constexpr int NB = LD / (16 * NR);                       // blocks per head
+    __shared__ float qk[2][LD], gb[2];
+    const int sb = blockIdx.x / (LH * NB), bx = blockIdx.x % (LH * NB);
+    proj += (size_t)sb * N_IN; ring += (size_t)sb * CONV; S += (size_t)sb * LH * LD * LD; y += (size_t)sb * H; sz += (size_t)sb * H; st += (size_t)sb * 256;
+    const int h = bx / NB, qd = bx % NB, t = threadIdx.x, w = t >> 5, lane = t & 31;
+    const int d0 = (qd * 16 + w) * NR;
+    float4 *row = (float4 *)(S + ((size_t)h * LD + d0) * LD) + lane;   // rows are LD floats = 32 float4 apart
+    float4 rv[NR]; float curv[NR]; float4 rgv[NR], cwv[NR];
+    #pragma unroll
+    for (int r = 0; r < NR; ++r) rv[r] = row[r * (LD / 4)];
+    const int pos = st[0];
+    const float sp = proj[8192 + h] + dt_bias[h], al = a_log[h], bp = proj[8208 + h];
+    const int cv = (2 * LH + h) * LD + d0;
+    #pragma unroll
+    for (int r = 0; r < NR; ++r) { curv[r] = proj[cv + r]; rgv[r] = ring[cv + r]; cwv[r] = convw[cv + r]; }
+    const int cq = ((w & 1) * LH + h) * LD + lane * 4;
+    float4 pq = make_float4(0.f, 0.f, 0.f, 0.f), rg[4], cw[4];
+    if (w < 2) {
+        pq = *(const float4 *)(proj + cq);
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) { rg[j] = ring[cq + j]; cw[j] = convw[cq + j]; }
+    }
+    if (qd == 0 && t >= 3 * LD && t < 4 * LD) sz[h * LD + t - 3 * LD] = silu(proj[CONV + h * LD + t - 3 * LD]);
+    float vd[NR];
+    #pragma unroll
+    for (int r = 0; r < NR; ++r) {
+        vd[r] = bf16r(gdn_conv(rgv[r], cwv[r], curv[r], pos));
+        if (lane == 0) ((float *)ring)[(cv + r) * 4 + (pos & 3)] = curv[r];
+    }
+    if (w < 2) {
+        const float cur[4] = {pq.x, pq.y, pq.z, pq.w};
+        float v[4];
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            v[j] = gdn_conv(rg[j], cw[j], cur[j], pos);
+            if (qd == 0) ((float *)ring)[(cq + j) * 4 + (pos & 3)] = cur[j];
+        }
+        float ss = v[0] * v[0];
+        ss = fmaf(v[1], v[1], ss); ss = fmaf(v[2], v[2], ss); ss = fmaf(v[3], v[3], ss);
+        ss = warp_sum(ss);
+        const float inv = 1.0f / sqrtf(ss / LD + 1e-6f / LD);
+        #pragma unroll
+        for (int j = 0; j < 4; ++j)
+            qk[w][lane * 4 + j] = w == 0 ? bf16r(v[j] * inv * (1.0f / LD)) : bf16r(v[j] * inv * 0.08838834764831845f);
+    }
+    if (w == 2) {
+        const float gv = expf(-expf(al) * (fmaxf(sp, 0.0f) + log1pf(expf(-fabsf(sp)))));
+        const float bv = bf16r(sigm(bp));
+        if (lane == 0) { gb[0] = gv; gb[1] = bv; }
+    }
+    __syncthreads();
+    const float g = gb[0], beta = gb[1];
+    const float *q4 = qk[0] + lane * 4, *k4 = qk[1] + lane * 4;
+    #pragma unroll
+    for (int r = 0; r < NR; ++r) {
+        float4 x = rv[r];
+        x.x *= g; x.y *= g; x.z *= g; x.w *= g;
+        float kv = x.x * k4[0];
+        kv = fmaf(x.y, k4[1], kv); kv = fmaf(x.z, k4[2], kv); kv = fmaf(x.w, k4[3], kv);
+        kv = warp_sum(kv);
+        const float delta = (vd[r] - kv) * beta;
+        x.x = fmaf(k4[0], delta, x.x); x.y = fmaf(k4[1], delta, x.y); x.z = fmaf(k4[2], delta, x.z); x.w = fmaf(k4[3], delta, x.w);
+        row[r * (LD / 4)] = x;
+        float yv = x.x * q4[0];
+        yv = fmaf(x.y, q4[1], yv); yv = fmaf(x.z, q4[2], yv); yv = fmaf(x.w, q4[3], yv);
+        yv = warp_sum(yv);
+        if (lane == 0) y[h * LD + d0 + r] = bf16r(yv);
+    }
+}
+
+// k_gdn6 with the state write deferred. Once several rows per warp are in flight the kernel is bound by DRAM
+// traffic: 1 MB of state per stream and layer, read and written every step. A step changes the state by rank
+// one, S <- g S + delta k^T, so between writes it is kept as
+//     S = G * S0 + sum_j c_j * delta_j k_j^T      (S0 in memory, up to GR - 1 pending terms)
+// and both products the step needs come from one read of S0 plus the small pending terms:
+//     S[d] . k = G * (S0[d] . k) + sum_j c_j delta_j[d] (k_j . k).
+// Every GR-th step the rows are written back with all terms folded in. Same arithmetic up to rounding.
+// Kh [LH][GR][LD] pending k, Dh [LH][LD][GR] pending delta per row, meta [2 (step parity)][LH][GR + 2] = G, n, c[GR]
+// (read from this step's parity and written to the next, since the blocks of a head run concurrently).
+constexpr int GR = 8;
+template <int NR>
+__global__ void k_gdn7(const float *proj, const float4 *convw, float4 *ring, const float *a_log, const float *dt_bias,
+                       float *S, float *Kh, float *Dh, float *meta, float *y, float *sz, const int *st) {
+    constexpr int NB = LD / (16 * NR);
+    __shared__ float qk[2][LD], gb[2], gram[2][GR], kqs[1];
+    __shared__ __align__(16) float kh[GR][LD];
+    const int sb = blockIdx.x / (LH * NB), bx = blockIdx.x % (LH * NB);
+    proj += (size_t)sb * N_IN; ring += (size_t)sb * CONV; S += (size_t)sb * LH * LD * LD; y += (size_t)sb * H; sz += (size_t)sb * H; st += (size_t)sb * 256;
+    Kh += (size_t)sb * LH * GR * LD; Dh += (size_t)sb * LH * LD * GR; meta += (size_t)sb * 2 * LH * (GR + 2);
+    const int h = bx / NB, qd = bx % NB, t = threadIdx.x, w = t >> 5, lane = t & 31;
+    const int d0 = (qd * 16 + w) * NR;
+    float4 *row = (float4 *)(S + ((size_t)h * LD + d0) * LD) + lane;
+    float4 rv[NR]; float curv[NR], cd[NR]; float4 rgv[NR], cwv[NR];
+    #pragma unroll
+    for (int r = 0; r < NR; ++r) rv[r] = row[r * (LD / 4)];
+    const int pos = st[0];
+    const float *mr = meta + ((size_t)(pos & 1) * LH + h) * (GR + 2);
+    float *mw = meta + ((size_t)((pos + 1) & 1) * LH + h) * (GR + 2);
+    const float Gp = mr[0]; const int n = (int)mr[1];
+    float4 khv = make_float4(0.f, 0.f, 0.f, 0.f);
+    if (w < GR) khv = *(const float4 *)(Kh + ((size_t)h * GR + w) * LD + lane * 4);
+    const float cl = lane < GR ? mr[2 + lane] : 0.0f;       // c_j, zero for the free slots
+    #pragma unroll
+    for (int r = 0; r < NR; ++r) cd[r] = lane < GR ? cl * Dh[((size_t)h * LD + d0 + r) * GR + lane] : 0.0f;   // c_j * delta_j[d]
+    const float sp = proj[8192 + h] + dt_bias[h], al = a_log[h], bp = proj[8208 + h];
+    const int cv = (2 * LH + h) * LD + d0;
+    #pragma unroll
+    for (int r = 0; r < NR; ++r) { curv[r] = proj[cv + r]; rgv[r] = ring[cv + r]; cwv[r] = convw[cv + r]; }
+    const int cq = ((w & 1) * LH + h) * LD + lane * 4;
+    float4 pq = make_float4(0.f, 0.f, 0.f, 0.f), rg[4], cw[4];
+    if (w < 2) {
+        pq = *(const float4 *)(proj + cq);
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) { rg[j] = ring[cq + j]; cw[j] = convw[cq + j]; }
+    }
+    if (qd == 0 && t >= 3 * LD && t < 4 * LD) sz[h * LD + t - 3 * LD] = silu(proj[CONV + h * LD + t - 3 * LD]);
+    float vd[NR];
+    #pragma unroll
+    for (int r = 0; r < NR; ++r) {
+        vd[r] = bf16r(gdn_conv(rgv[r], cwv[r], curv[r], pos));
+        if (lane == 0) ((float *)ring)[(cv + r) * 4 + (pos & 3)] = curv[r];
+    }
+    if (w < 2) {
+        const float cur[4] = {pq.x, pq.y, pq.z, pq.w};
+        float v[4];
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            v[j] = gdn_conv(rg[j], cw[j], cur[j], pos);
+            if (qd == 0) ((float *)ring)[(cq + j) * 4 + (pos & 3)] = cur[j];
+        }
+        float ss = v[0] * v[0];
+        ss = fmaf(v[1], v[1], ss); ss = fmaf(v[2], v[2], ss); ss = fmaf(v[3], v[3], ss);
+        ss = warp_sum(ss);
+        const float inv = 1.0f / sqrtf(ss / LD + 1e-6f / LD);
+        #pragma unroll
+        for (int j = 0; j < 4; ++j)
+            qk[w][lane * 4 + j] = w == 0 ? bf16r(v[j] * inv * (1.0f / LD)) : bf16r(v[j] * inv * 0.08838834764831845f);
+    }
+    if (w == 2) {
+        const float gv = expf(-expf(al) * (fmaxf(sp, 0.0f) + log1pf(expf(-fabsf(sp)))));
+        const float bv = bf16r(sigm(bp));
+        if (lane == 0) { gb[0] = gv; gb[1] = bv; }
+    }
+    __syncthreads();
+    const float g = gb[0], beta = gb[1];
+    const float *q4 = qk[0] + lane * 4, *k4 = qk[1] + lane * 4;
+    // Pending terms against this step's k and q, and k . q for the output.
+    if (w < GR) {
+        float kk = khv.x * k4[0], kq = khv.x * q4[0];
+        kk = fmaf(khv.y, k4[1], kk); kk = fmaf(khv.z, k4[2], kk); kk = fmaf(khv.w, k4[3], kk);
+        kq = fmaf(khv.y, q4[1], kq); kq = fmaf(khv.z, q4[2], kq); kq = fmaf(khv.w, q4[3], kq);
+        kk = warp_sum(kk); kq = warp_sum(kq);
+        if (lane == 0) { gram[0][w] = kk; gram[1][w] = kq; }
+        *(float4 *)(kh[w] + lane * 4) = khv;
+    } else if (w == GR) {
+        float kq = k4[0] * q4[0];
+        kq = fmaf(k4[1], q4[1], kq); kq = fmaf(k4[2], q4[2], kq); kq = fmaf(k4[3], q4[3], kq);
+        kq = warp_sum(kq);
+        if (lane == 0) kqs[0] = kq;
+    }
+    __syncthreads();
+    const float gk = lane < GR ? gram[0][lane] : 0.0f, gq = lane < GR ? gram[1][lane] : 0.0f, kqt = kqs[0];
+    const bool fold = n + 1 >= GR;
+    #pragma unroll
+    for (int r = 0; r < NR; ++r) {
+        float4 x = rv[r];
+        float a = x.x * k4[0], b = x.x * q4[0];
+        a = fmaf(x.y, k4[1], a); a = fmaf(x.z, k4[2], a); a = fmaf(x.w, k4[3], a);
+        b = fmaf(x.y, q4[1], b); b = fmaf(x.z, q4[2], b); b = fmaf(x.w, q4[3], b);
+        a = warp_sum(a); b = warp_sum(b);
+        const float ea = warp_sum(cd[r] * gk), eb = warp_sum(cd[r] * gq);
+        const float av = fmaf(Gp, a, ea), bv = fmaf(Gp, b, eb);   // S[d] . k and S[d] . q before this step
+        const float delta = (vd[r] - g * av) * beta;
+        const float yv = fmaf(delta, kqt, g * bv);
+        if (lane == 0) y[h * LD + d0 + r] = bf16r(yv);
+        if (!fold) { if (lane == 0) Dh[((size_t)h * LD + d0 + r) * GR + n] = delta; }
+        else {                                               // fold everything into the row and write it
+            const float gG = g * Gp;
+            x.x *= gG; x.y *= gG; x.z *= gG; x.w *= gG;
+            #pragma unroll
+            for (int j = 0; j < GR - 1; ++j) {
+                const float f = g * __shfl_sync(0xffffffffu, cd[r], j);
+                const float4 kj = *(const float4 *)(kh[j] + lane * 4);
+                x.x = fmaf(f, kj.x, x.x); x.y = fmaf(f, kj.y, x.y); x.z = fmaf(f, kj.z, x.z); x.w = fmaf(f, kj.w, x.w);
+            }
+            x.x = fmaf(k4[0], delta, x.x); x.y = fmaf(k4[1], delta, x.y); x.z = fmaf(k4[2], delta, x.z); x.w = fmaf(k4[3], delta, x.w);
+            row[r * (LD / 4)] = x;
+        }
+    }
+    if (!fold) {
+        if (qd == 0 && w == 1) *(float4 *)(Kh + ((size_t)h * GR + n) * LD + lane * 4) = make_float4(k4[0], k4[1], k4[2], k4[3]);
+        if (qd == 0 && w == 0 && lane < GR + 2)
+            mw[lane] = lane == 0 ? g * Gp : lane == 1 ? (float)(n + 1) : lane - 2 < n ? g * mr[lane] : lane - 2 == n ? 1.0f : 0.0f;
+    } else if (qd == 0 && w == 0 && lane < GR + 2) mw[lane] = lane == 0 ? 1.0f : 0.0f;
+}
+
+struct Batch {
+    Engine base;                       // weights, tables, the CUDA stream; its state buffers are replaced by [streams][...] ones
+    int B = 16;
+    float *h, *h2, *r, *proj, *mix, *gu, *ybuf, *szbuf, *logits, *gs, *margin, *mpart, *lpart, *opart;
+    uint16_t *xb; int *tok, *out, *st;
+    int mmflags = 0;                   // V2_MMFLAGS: 2 = stream-group-major grid for the layer products, 4 = x experiment
+    int no[6] = {2, 2, 2, 2, 2, 2};    // stream octets per warp, per shape (V2_NO); 2 = k_mmt
+    int lay[6][2] = {{4, 8}, {4, 8}, {2, 8}, {4, 4}, {2, 16}, {8, 2}};   // (row sets, slices): in, in (attention), out, gate+up, down, head
+    int attn_hpb = 1;
+    std::map<const uint32_t *, unsigned char *> tiles;      // tile-format copy of a matrix, by its W pointer (V2_TILE)
+    // Host-side repack of one matrix into the tile format read by k_mmt. N must be a multiple of 16.
+    void make_tiles(const QMat &m, int N, int K) {
+        const int G = K / 64;
+        std::vector<uint32_t> w((size_t)(K / 8) * N); std::vector<uint16_t> sv((size_t)G * N), bv((size_t)G * N);
+        CK(cudaMemcpy(w.data(), m.W, w.size() * 4, cudaMemcpyDeviceToHost));
+        CK(cudaMemcpy(sv.data(), m.S, sv.size() * 2, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(bv.data(), m.B, bv.size() * 2, cudaMemcpyDeviceToHost));
+        std::vector<unsigned char> out((size_t)(N / 16) * G * 576);
+        for (int rs = 0; rs < N / 16; ++rs) for (int grp = 0; grp < G; ++grp) {
+            unsigned char *blk = out.data() + ((size_t)rs * G + grp) * 576;
+            for (int g = 0; g < 8; ++g) {
+                const int ra = rs * 16 + g, rc = ra + 8;
+                for (int t = 0; t < 4; ++t) for (int tile = 0; tile < 4; ++tile) {
+                    const size_t j = (size_t)(grp * 8 + tile * 2) * N;
+                    unsigned char *q = blk + (g * 4 + t) * 16 + tile * 4;
+                    q[0] = (unsigned char)(w[j + ra] >> (8 * t)); q[1] = (unsigned char)(w[j + rc] >> (8 * t));
+                    q[2] = (unsigned char)(w[j + N + ra] >> (8 * t)); q[3] = (unsigned char)(w[j + N + rc] >> (8 * t));
+                }
+                uint16_t *q = (uint16_t *)(blk + 512 + g * 8);
+                q[0] = sv[(size_t)grp * N + ra]; q[1] = bv[(size_t)grp * N + ra]; q[2] = sv[(size_t)grp * N + rc]; q[3] = bv[(size_t)grp * N + rc];
+            }
+        }
+        unsigned char *d; CK(cudaMalloc(&d, out.size())); CK(cudaMemcpy(d, out.data(), out.size(), cudaMemcpyHostToDevice));
+        tiles[m.W] = d;
+    }
+    void make_all_tiles() {
+        for (Layer &l : base.L) { make_tiles(l.in, l.delta ? N_IN : N_QKV, H); make_tiles(l.out, H, H); make_tiles(l.gu, N_GU, H); make_tiles(l.down, H, INTER); }
+        make_tiles(base.embed, V, H);
+    }
+    int gdn_rows = 4;                  // state rows per warp in the DeltaNet kernel (V2_GDN_ROWS; 1 = k_gdn4)
+    bool gdn_defer = true;             // deferred state write, k_gdn7 (V2_GDN_DEFER=0: k_gdn6)
+    float *gKh[LAYERS] = {}, *gDh[LAYERS] = {}, *gMeta[LAYERS] = {};
+    int skip = 0;                      // ablation (timing only): 1 input stages, 2 layer products, 4 DeltaNet, 8 attention, 16 head
+
+    void init(const char *dir, int ctx, int streams) {
+        B = streams;
+        base.load(dir, ctx);
+        Engine &e = base;
+        h = e.zalloc<float>((size_t)B * H); h2 = e.zalloc<float>((size_t)B * H); r = e.zalloc<float>((size_t)B * H);
+        proj = e.zalloc<float>((size_t)B * N_IN); mix = e.zalloc<float>((size_t)B * H); gu = e.zalloc<float>((size_t)B * N_GU);
+        ybuf = e.zalloc<float>((size_t)B * H); szbuf = e.zalloc<float>((size_t)B * H); logits = e.zalloc<float>((size_t)B * V);
+        gs = e.zalloc<float>((size_t)B * (INTER / 64)); xb = e.zalloc<uint16_t>((size_t)B * INTER);
+        tok = e.zalloc<int>(B); out = e.zalloc<int>((size_t)B * ctx); margin = e.zalloc<float>((size_t)B * ctx); st = e.zalloc<int>((size_t)B * 256);
+        mpart = e.zalloc<float>((size_t)B * QH * (ctx / CH)); lpart = e.zalloc<float>((size_t)B * QH * (ctx / CH)); opart = e.zalloc<float>((size_t)B * QH * (ctx / CH) * HD);
+        for (int i = 0; i < LAYERS; ++i) {
+            Layer &l = e.L[i];
+            if (l.delta) { l.saved = e.zalloc<float>((size_t)B * 4 * CONV); l.S = e.zalloc<float>((size_t)B * LH * LD * LD);
+                           gKh[i] = e.zalloc<float>((size_t)B * LH * GR * LD); gDh[i] = e.zalloc<float>((size_t)B * LH * LD * GR); gMeta[i] = e.zalloc<float>((size_t)B * 2 * LH * (GR + 2)); }
+            else { l.K16 = e.zalloc<uint16_t>((size_t)B * KVH * ctx * HD); l.V16 = e.zalloc<uint16_t>((size_t)B * KVH * ctx * HD); }
+        }
+    }
+    void mm(const QMat &m, int K, int N, float *y, int ystride, int rnd, const int *lo) {
+        if (skip & (N == V ? 16 : 2)) return;
+        const int RW = lo[0], SL = lo[1], nsg = B / 16, grid = (N + RW * 16 - 1) / (RW * 16) * nsg;
+        {
+            const int NO = no[(int)(lo - lay[0]) / 2], ng = B / (8 * NO), gr = (N + RW * 16 - 1) / (RW * 16) * ng;
+            const size_t sm = (size_t)RW * SL * 32 * 4 * NO * 4;
+            const unsigned char *T = tiles.at(m.W);
+            if (NO == 1) k_mmtn<1><<<gr, RW * SL * 32, sm, base.s>>>(T, xb, gs, y, N, K, ng, RW, SL, ystride, rnd);
+            else if (NO == 2) {
+                const int fl = rnd | (N == V ? (mmflags & 8) >> 2 | (mmflags & 4) : mmflags & 6), X = mmflags & 48;
+                if (X == 0) k_mmt<0><<<grid, RW * SL * 32, sm, base.s>>>(T, xb, gs, y, N, K, nsg, RW, SL, ystride, fl);
+                else if (X == 16) k_mmt<16><<<grid, RW * SL * 32, sm, base.s>>>(T, xb, gs, y, N, K, nsg, RW, SL, ystride, fl);
+                else if (X == 32) k_mmt<32><<<grid, RW * SL * 32, sm, base.s>>>(T, xb, gs, y, N, K, nsg, RW, SL, ystride, fl);
+                else k_mmt<48><<<grid, RW * SL * 32, sm, base.s>>>(T, xb, gs, y, N, K, nsg, RW, SL, ystride, fl);
+            }
+            else if (NO == 4) k_mmtn<4><<<gr, RW * SL * 32, sm, base.s>>>(T, xb, gs, y, N, K, ng, RW, SL, ystride, rnd);
+            else k_mmtn<8><<<gr, RW * SL * 32, sm, base.s>>>(T, xb, gs, y, N, K, ng, RW, SL, ystride, rnd);
+        }
+    }
+    void step(bool head) {
+        cudaStream_t s = base.s;
+        const int ctx = base.ctx;
+        float *hc = h, *hn = h2;
+        Engine &e = base;
+        e.go(k_embed, B, 256, e.embed.W, e.embed.S, e.embed.B, tok, h); e.tick(0);
+        for (int i = 0; i < LAYERS; ++i) {
+            const Layer &l = base.L[i];
+            const int add = i != 0;
+            if (!(skip & 1)) k_prep_norm<<<B, 512, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs); e.tick(1);
+            if (add) std::swap(hc, hn);
+            mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]); e.tick(2);
+            if (l.delta) { if (skip & 4) {} else if (gdn_rows == 1) e.go(k_gdn4, B * LH * GDB, 32 * LD / GDB, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st);
+                           else if (gdn_defer && gdn_rows == 2) e.go(k_gdn7<2>, B * LH * 4, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i], ybuf, szbuf, st);
+                           else if (gdn_defer) e.go(k_gdn7<4>, B * LH * 2, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i], ybuf, szbuf, st);
+                           else if (gdn_rows == 2) e.go(k_gdn6<2>, B * LH * 4, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st);
+                           else e.go(k_gdn6<4>, B * LH * 2, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st); e.tick(3); }
+            else if (!(skip & 8)) {
+                if (attn_hpb == 1) e.go(k_attn_x<1>, B * QH * (ctx / CH), 512, proj, l.q_norm, l.k_norm, e.cs, e.sn, l.K16, l.V16, mpart, lpart, opart, mix, st, ctx);
+                else e.go(k_attn_x<2>, B * (QH / 2) * (ctx / CH), 512, proj, l.q_norm, l.k_norm, e.cs, e.sn, l.K16, l.V16, mpart, lpart, opart, mix, st, ctx);
+                e.go(k_attn_c, B * QH * CDP, 512, proj, mpart, lpart, opart, mix, st, ctx); e.tick(4);
+            }
+            if (skip & 1) {} else if (l.delta) k_prep_gdn<<<B, 512, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs);
+            else k_prep_copy<<<B, 512, 0, s>>>(mix, xb, gs);
+            e.tick(1);
+            mm(l.out, H, H, r, H, 1, lay[2]); e.tick(5);
+            if (!(skip & 1)) k_prep_norm<<<B, 512, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs); e.tick(1);
+            std::swap(hc, hn);
+            mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]); e.tick(6);
+            if (!(skip & 1)) k_prep_act<<<B, 512, 0, s>>>(gu, xb, gs); e.tick(1);
+            mm(l.down, INTER, H, r, H, 1, lay[4]); e.tick(7);
+        }
+        if (!head) { k_advance_b<<<B, 1, 0, s>>>(st); return; }
+        k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs); e.tick(1);
+        mm(base.embed, H, V, logits, V, 0, lay[5]); e.tick(8);
+        k_argmax_b<<<B, 1024, 0, s>>>(logits, tok, out, margin, st, ctx); e.tick(9);
+    }
+    // Prompt ingestion (prototype, V2_PREFILL=1): the columns are n consecutive positions of ONE sequence. All matrix
+    // products of a layer run once for the whole chunk; only the sequential parts (DeltaNet state, attention with its
+    // growing cache) run per position, as v1's single-stream kernels on that column, against the state of stream 0.
+    // st[b * 256] holds the position of column b. With head, the last column's logits give the first new token.
+    void prefill(int n, bool head) {
+        cudaStream_t s = base.s;
+        const int ctx = base.ctx;
+        Engine &e = base;
+        float *hc = h, *hn = h2;
+        e.go(k_embed, B, 256, e.embed.W, e.embed.S, e.embed.B, tok, h);
+        for (int i = 0; i < LAYERS; ++i) {
+            const Layer &l = base.L[i];
+            const int add = i != 0;
+            k_prep_norm<<<B, 512, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs);
+            if (add) std::swap(hc, hn);
+            mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]);
+            for (int b = 0; b < n; ++b) {
+                if (l.delta) e.go(k_gdn4, LH * GDB, 32 * LD / GDB, proj + (size_t)b * N_IN, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf + (size_t)b * H, szbuf + (size_t)b * H, st + b * 256);
+                else {
+                    e.go(k_attn_x<1>, QH * (ctx / CH), 512, proj + (size_t)b * N_IN, l.q_norm, l.k_norm, e.cs, e.sn, l.K16, l.V16, mpart, lpart, opart, mix + (size_t)b * H, st + b * 256, ctx);
+                    e.go(k_attn_c, QH * CDP, 512, proj + (size_t)b * N_IN, mpart, lpart, opart, mix + (size_t)b * H, st + b * 256, ctx);
+                }
+            }
+            if (l.delta) k_prep_gdn<<<B, 512, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs);
+            else k_prep_copy<<<B, 512, 0, s>>>(mix, xb, gs);
+            mm(l.out, H, H, r, H, 1, lay[2]);
+            k_prep_norm<<<B, 512, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs);
+            std::swap(hc, hn);
+            mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]);
+            k_prep_act<<<B, 512, 0, s>>>(gu, xb, gs);
+            mm(l.down, INTER, H, r, H, 1, lay[4]);
+        }
+        if (!head) return;
+        k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs);
+        const int c = n - 1, gq = c / 16, RW = lay[5][0], SL = lay[5][1], grid = (V + RW * 16 - 1) / (RW * 16);
+        const uint16_t *xq = xb + (size_t)gq * 16 * H; const float *gq_s = gs + (size_t)gq * 16 * (H / 64); float *lq = logits + (size_t)gq * 16 * V;
+        k_mmt<0><<<grid, RW * SL * 32, (size_t)RW * SL * 256 * 4, s>>>(tiles.at(base.embed.W), xq, gq_s, lq, V, H, 1, RW, SL, V, 0);
+        k_argmax_b<<<1, 1024, 0, s>>>(logits + (size_t)c * V, tok + c, out, margin, st + c * 256, ctx);
+    }
+    cudaGraphExec_t capture(bool head) {
+        cudaGraph_t g; cudaGraphExec_t ge;
+        CK(cudaStreamBeginCapture(base.s, cudaStreamCaptureModeGlobal));
+        step(head);
+        CK(cudaStreamEndCapture(base.s, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        return ge;
+    }
+};
+
+int main(int argc, char **argv) {
+    if (argc < 5) { fprintf(stderr, "usage: v2 <weights dir> <new tokens> <streams> <id> [id ...]\n"); return 2; }
+    const int n_new = atoi(argv[2]), B = atoi(argv[3]);
+    if (B < 8 || B % 8) { fprintf(stderr, "streams must be a multiple of 8\n"); return 2; }
+    std::vector<int> prompt;
+    for (int i = 4; i < argc; ++i) prompt.push_back(atoi(argv[i]));
+    if (getenv("V2_PREFILL")) {
+        // v2 <dir> <new tokens> <ignored> <prompt ...>: ingest the prompt in chunks of up to 64 columns, report the
+        // time to the first token, then continue with v1's single-stream step (eager, for the token check only).
+        const int T = (int)prompt.size(), Bp = std::min(64, (T + 15) / 16 * 16), ctx = getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 1024;
+        Batch bt;
+        bt.init(argv[1], ctx, Bp);
+        if (getenv("V2_LAYOUT")) sscanf(getenv("V2_LAYOUT"), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &bt.lay[0][0], &bt.lay[0][1], &bt.lay[1][0], &bt.lay[1][1],
+                                        &bt.lay[2][0], &bt.lay[2][1], &bt.lay[3][0], &bt.lay[3][1], &bt.lay[4][0], &bt.lay[4][1], &bt.lay[5][0], &bt.lay[5][1]);
+        bt.make_all_tiles();
+        struct Ch { int p0, n; bool head; cudaGraphExec_t g; };
+        std::vector<Ch> chunks;
+        for (int p0 = 0; p0 < T; p0 += Bp) chunks.push_back({p0, std::min(Bp, T - p0), p0 + Bp >= T, nullptr});
+        CK(cudaDeviceSynchronize());
+        for (Ch &c : chunks) {
+            for (const Ch &d : chunks) if (d.g && d.n == c.n && d.head == c.head) c.g = d.g;
+            if (c.g) continue;
+            cudaGraph_t g;
+            CK(cudaStreamBeginCapture(bt.base.s, cudaStreamCaptureModeGlobal));
+            bt.prefill(c.n, c.head);
+            CK(cudaStreamEndCapture(bt.base.s, &g)); CK(cudaGraphInstantiate(&c.g, g, 0)); CK(cudaGraphDestroy(g));
+        }
+        std::vector<int> stH((size_t)Bp * 256), tokH(Bp);
+        int first = -1; std::vector<double> times;
+        for (int rep = 0; rep < 6; ++rep) {                  // the first run warms up; state is cleared before every run
+            bt.base.reset(); CK(cudaStreamSynchronize(bt.base.s));
+            const auto a = clk::now();
+            for (const Ch &c : chunks) {
+                std::fill(stH.begin(), stH.end(), 0); std::fill(tokH.begin(), tokH.end(), 0);
+                for (int b = 0; b < Bp; ++b) { stH[(size_t)b * 256] = c.p0 + std::min(b, c.n - 1); if (b < c.n) tokH[b] = prompt[c.p0 + b]; }
+                CK(cudaMemcpyAsync(bt.st, stH.data(), stH.size() * sizeof(int), cudaMemcpyHostToDevice, bt.base.s));
+                CK(cudaMemcpyAsync(bt.tok, tokH.data(), Bp * sizeof(int), cudaMemcpyHostToDevice, bt.base.s));
+                CK(cudaGraphLaunch(c.g, bt.base.s));
+            }
+            CK(cudaMemcpyAsync(&first, bt.tok + (chunks.back().n - 1), sizeof(int), cudaMemcpyDeviceToHost, bt.base.s));
+            CK(cudaStreamSynchronize(bt.base.s));
+            if (rep) times.push_back(ms(a, clk::now()));
+        }
+        std::sort(times.begin(), times.end());
+        // Continue from the ingested state with v1's step.
+        Engine &e = bt.base;
+        const int stv[2] = {T, 1};
+        CK(cudaMemcpy(e.st, stv, sizeof stv, cudaMemcpyHostToDevice)); CK(cudaMemcpy(e.tok, &first, sizeof(int), cudaMemcpyHostToDevice));
+        CK(cudaMemcpy(e.out, &first, sizeof(int), cudaMemcpyHostToDevice));
+        e.lead = 0;
+        for (int k = 1; k < n_new; ++k) e.step(true);
+        CK(cudaStreamSynchronize(e.s));
+        std::vector<int> o(n_new); CK(cudaMemcpy(o.data(), e.out, n_new * sizeof(int), cudaMemcpyDeviceToHost));
+        printf("TOKENS:"); for (int v : o) printf(" %d", v); printf("\n");
+        printf("TTFT: prompt %d tokens in %zu chunk(s) of up to %d columns: %.2f ms (median of 5; min %.2f)\n", T, chunks.size(), Bp, times[2], times[0]);
+        return 0;
+    }
+    const bool vary = getenv("V2_VARY") != nullptr;          // stream b gets the prompt with its first token + b
+    Batch bt;
+    auto t0 = clk::now();
+    bt.init(argv[1], getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 1024, B);
+    if (getenv("V2_LAYOUT")) sscanf(getenv("V2_LAYOUT"), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &bt.lay[0][0], &bt.lay[0][1], &bt.lay[1][0], &bt.lay[1][1],
+                                    &bt.lay[2][0], &bt.lay[2][1], &bt.lay[3][0], &bt.lay[3][1], &bt.lay[4][0], &bt.lay[4][1], &bt.lay[5][0], &bt.lay[5][1]);
+    if (getenv("V2_SKIP")) bt.skip = atoi(getenv("V2_SKIP"));
+    if (getenv("V2_MMFLAGS")) bt.mmflags = atoi(getenv("V2_MMFLAGS"));
+    if (B % 16) for (int &v : bt.no) v = 1;
+    if (B >= 64) { const int big[6][2] = {{8, 4}, {8, 4}, {4, 4}, {8, 4}, {2, 16}, {16, 2}}; memcpy(bt.lay, big, sizeof big); }   // bench/results/v2-octets-sweep.txt
+    if (getenv("V2_NO")) sscanf(getenv("V2_NO"), "%d,%d,%d,%d,%d,%d", &bt.no[0], &bt.no[1], &bt.no[2], &bt.no[3], &bt.no[4], &bt.no[5]);
+    for (int v : bt.no) if (B % (8 * v)) { fprintf(stderr, "streams must be a multiple of 8 x octets per warp\n"); return 2; }
+    bt.make_all_tiles();
+    if (getenv("V2_GDN_ROWS")) bt.gdn_rows = atoi(getenv("V2_GDN_ROWS"));
+    if (getenv("V2_GDN_DEFER")) bt.gdn_defer = atoi(getenv("V2_GDN_DEFER")) != 0;
+    if (getenv("ENGINE_ALIAS")) bt.base.alias_layers();     // experiment: every layer reads the same weights, so they stay in L2
+    const bool eager = getenv("ENGINE_EAGER") != nullptr;
+    cudaGraphExec_t g_head[2] = {}, g_nohead[2] = {};
+    CK(cudaDeviceSynchronize());
+    if (!eager) for (int v = 0; v < 2; ++v) { bt.attn_hpb = v + 1; g_nohead[v] = bt.capture(false); g_head[v] = bt.capture(true); }
+    int at = 0;
+    auto launch = [&](bool head) {
+        const int v = at++ >= bt.base.attn_switch;
+        if (eager) { bt.attn_hpb = v + 1; bt.step(head); }
+        else CK(cudaGraphLaunch(head ? g_head[v] : g_nohead[v], bt.base.s));
+    };
+    auto t1 = clk::now();
+    std::vector<std::vector<int>> feed(prompt.size(), std::vector<int>(B));
+    for (size_t i = 0; i < prompt.size(); ++i) {
+        for (int b = 0; b < B; ++b) feed[i][b] = prompt[i] + (vary && i == 0 ? b : 0);
+        CK(cudaMemcpyAsync(bt.tok, feed[i].data(), B * sizeof(int), cudaMemcpyHostToDevice, bt.base.s));
+        launch(i + 1 == prompt.size());
+    }
+    CK(cudaStreamSynchronize(bt.base.s));
+    auto t2 = clk::now();
+    for (int k = 1; k < n_new; ++k) launch(true);
+    CK(cudaStreamSynchronize(bt.base.s));
+    auto t3 = clk::now();
+    if (getenv("ENGINE_PROFILE")) {
+        // Profile pass: decode steps with a sync after every kernel class. Timings include the sync cost.
+        const int steps = 16; bt.base.profile = true; bt.base.last = clk::now();
+        for (int k = 0; k < steps; ++k) bt.step(true);
+        const char *names[10] = {"embed", "input stages", "mm in", "gdn", "attention", "mm out", "mm gate+up", "mm down", "mm head", "argmax"};
+        double total = 0; for (double v : bt.base.prof) total += v;
+        for (int i = 0; i < 10; ++i) printf("PROFILE: %-14s %9.1f us/step  %5.1f %%\n", names[i], bt.base.prof[i] / steps, 100 * bt.base.prof[i] / total);
+        printf("PROFILE: %-14s %9.1f us/step\n", "total", total / steps);
+        bt.base.profile = false;
+    }
+    const int ctx = bt.base.ctx;
+    std::vector<int> out((size_t)B * ctx); std::vector<float> mg((size_t)B * ctx);
+    CK(cudaMemcpy(out.data(), bt.out, out.size() * sizeof(int), cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(mg.data(), bt.margin, mg.size() * sizeof(float), cudaMemcpyDeviceToHost));
+    int same = 0;
+    for (int b = 0; b < B; ++b) same += std::equal(out.begin(), out.begin() + n_new, out.begin() + (size_t)b * ctx);
+    const int show = getenv("V2_SHOW") ? atoi(getenv("V2_SHOW")) : 1;
+    for (int b = 0; b < std::min(show, B); ++b) {
+        printf("MARGINS %d:", b); for (int k = 0; k < n_new; ++k) printf(" %.4f", mg[(size_t)b * ctx + k]); printf("\n");
+        printf("TOKENS %d:", b); for (int k = 0; k < n_new; ++k) printf(" %d", out[(size_t)b * ctx + k]); printf("\n");
+    }
+    printf("STREAMS: %d, identical to stream 0: %d\n", B, same);
+    const double step_us = ms(t2, t3) / (n_new - 1) * 1e3;
+    printf("TIME: load %.0f ms, prompt %zu tokens %.2f ms (TTFT), decode %d steps %.2f ms = %.1f us/step, %.1f tok/s per stream, %.0f tok/s in total\n",
+           ms(t0, t1), prompt.size(), ms(t1, t2), n_new - 1, ms(t2, t3), step_us, 1e6 / step_us, B * 1e6 / step_us);
+    return 0;
+}
