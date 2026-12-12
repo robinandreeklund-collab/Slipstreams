@@ -1024,46 +1024,55 @@ __global__ void k_gdn_rows(const float *pre, float *S, const float *Kh, float *D
 }
 
 // ---------------------------------------------------------------- prompt ingestion in chunks
-// A chunk is n consecutive positions of ONE sequence, laid out as the columns of a batch. The matrix products and
-// the input stages run once for all columns, as in a step. What is sequential in the position is done here without
-// one launch per position:
+// A chunk is a batch whose columns are consecutive positions of sequences: up to PFS segments, each n consecutive
+// positions of one slot (a slot is in at most one segment of a chunk). The matrix products and the input stages run
+// once for all columns, as in a step. What is sequential in the position is done here without one launch per
+// position, and the segments run side by side:
 // - DeltaNet: k_gdn_cpre does everything per (column, head) in parallel (the conv takes its three earlier inputs
 //   from the neighbouring columns, or from the slot's history before the chunk); k_gdn_chunk then walks the columns
 //   with the state rows in registers: one launch per layer, the state is read once and written once.
 // - Attention: k_attn_kv writes the keys and values of all columns to the slot's cache, then every column attends
 //   to the positions before its own in parallel (k_attn_x<1, 1>).
-// pf: {slot, first position, columns in use}; the columns past n are padding and touch no state.
-struct Pf { int slot, pos0, n, pad; };
-__global__ void k_pf_setup(const Pf *pf, int *st2) {         // the position of every column (padding: the last one) and the slot, for the attention kernels
-    const Pf p = *pf; const int c = threadIdx.x;
-    st2[c * 256] = p.pos0 + min(c, p.n - 1); st2[c * 256 + 4] = p.slot;
+// The columns no segment covers are padding and touch no state.
+constexpr int PFS = 32;
+struct Pf { int slot, pos0, n, col0, first, r0, r1, r2; };   // n columns from col0: positions pos0.. of slot; first: the slot's first chunk (the server clears its state then)
+struct PfTab { int nseg, r[7]; Pf seg[PFS]; };
+// Per column, for the kernels that work by column: [0] position, [4] slot, [5] segment, [6] column within it (-1: padding; it then
+// carries the position and slot of segment 0, whose cache it may read but never writes).
+__global__ void k_pf_setup(const PfTab *pf, int *st2) {
+    const int c = threadIdx.x, ns = pf->nseg; int *sc = st2 + c * 256;
+    sc[0] = pf->seg[0].pos0; sc[4] = pf->seg[0].slot; sc[5] = -1;
+    for (int i = 0; i < ns; ++i) {
+        const Pf p = pf->seg[i];
+        if (c >= p.col0 && c < p.col0 + p.n) { sc[0] = p.pos0 + c - p.col0; sc[4] = p.slot; sc[5] = i; sc[6] = c - p.col0; }
+    }
 }
-__global__ void k_pf_done(const Pf *pf, int *st) { st[pf->slot * 256] = pf->pos0 + pf->n; }
-// The conv history of channel ch for the column at position pos (column c of the chunk).
-__device__ __forceinline__ float4 pf_hist(const float *proj, const float4 *ring, int ch, int c, int pos) {
+__global__ void k_pf_done(const PfTab *pf, int *st) { if ((int)threadIdx.x < pf->nseg) { const Pf p = pf->seg[threadIdx.x]; st[p.slot * 256] = p.pos0 + p.n; } }
+// The conv history of channel ch for the column at position pos (column c of the chunk, the cl-th of its segment).
+__device__ __forceinline__ float4 pf_hist(const float *proj, const float4 *ring, int ch, int c, int cl, int pos) {
     const float4 r = ring[ch];
     float a[4] = {r.x, r.y, r.z, r.w};
     #pragma unroll
-    for (int j = 1; j <= 3; ++j) if (c - j >= 0) a[(pos - j) & 3] = proj[(size_t)(c - j) * N_IN + ch];
+    for (int j = 1; j <= 3; ++j) if (cl - j >= 0) a[(pos - j) & 3] = proj[(size_t)(c - j) * N_IN + ch];
     return make_float4(a[0], a[1], a[2], a[3]);
 }
 // k_gdn_pre for a column of a chunk: the same record (k, q, value conv, k.q, g, beta), no pending-term products.
 __global__ void k_gdn_cpre(const float *proj, const float4 *convw, const float4 *ring, const float *a_log, const float *dt_bias,
-                           float *pre, float *sz, const Pf *pf) {
+                           float *pre, float *sz, const int *st2) {
     __shared__ float qk[2][LD], gb[2];
-    const Pf p = *pf;
     const int c = blockIdx.x / LH, h = blockIdx.x % LH, t = threadIdx.x, w = t >> 5, lane = t & 31;
-    if (c >= p.n) return;
+    const int *sc = st2 + c * 256;
+    if (sc[5] < 0) return;
     const float *pc = proj + (size_t)c * N_IN;
-    ring += (size_t)p.slot * CONV; sz += (size_t)c * H; pre += ((size_t)c * LH + h) * PRE;
-    const int pos = p.pos0 + c;
+    ring += (size_t)sc[4] * CONV; sz += (size_t)c * H; pre += ((size_t)c * LH + h) * PRE;
+    const int pos = sc[0], cl = sc[6];
     if (w < 2) {
         const int cq = (w * KH + h / VPK) * LD + lane * 4;
         const float4 pq = *(const float4 *)(pc + cq);
         const float cur[4] = {pq.x, pq.y, pq.z, pq.w};
         float v[4];
         #pragma unroll
-        for (int j = 0; j < 4; ++j) v[j] = gdn_conv(pf_hist(proj, ring, cq + j, c, pos), convw[cq + j], cur[j], pos);
+        for (int j = 0; j < 4; ++j) v[j] = gdn_conv(pf_hist(proj, ring, cq + j, c, cl, pos), convw[cq + j], cur[j], pos);
         float ss = v[0] * v[0];
         ss = fmaf(v[1], v[1], ss); ss = fmaf(v[2], v[2], ss); ss = fmaf(v[3], v[3], ss);
         ss = warp_sum(ss);
@@ -1080,7 +1089,7 @@ __global__ void k_gdn_cpre(const float *proj, const float4 *convw, const float4 
         if (lane == 0) { pre[3 * LD + 2 * GR + 1] = gv; pre[3 * LD + 2 * GR + 2] = bv; }
     } else if (w >= 4 && w < 8) {
         const int d = t - 128, cv = (2 * KH + h) * LD + d;
-        pre[2 * LD + d] = bf16r(gdn_conv(pf_hist(proj, ring, cv, c, pos), convw[cv], pc[cv], pos));
+        pre[2 * LD + d] = bf16r(gdn_conv(pf_hist(proj, ring, cv, c, cl, pos), convw[cv], pc[cv], pos));
     } else if (w >= 8 && w < 12) sz[h * LD + t - 256] = silu(pc[CONV + h * LD + t - 256]);
     __syncthreads();
     if (w == GR) {
@@ -1091,15 +1100,18 @@ __global__ void k_gdn_cpre(const float *proj, const float4 *convw, const float4 
         if (lane == 0) pre[3 * LD + 2 * GR] = kq;
     }
 }
-// The recurrence over the columns of a chunk for NR state rows per warp. The pending terms of the slot are folded
+// The recurrence over the columns of a segment for NR state rows per warp (grid: segments * LH * NB blocks). The pending terms of the slot are folded
 // into the rows first; the rows then stay in fp32 registers for the whole chunk (a step rounds them to half every
 // GR positions) and are written back once. Per position, as in a step: delta = (v - g S.k) beta,
 // y = g S.q + delta k.q, S = g S + delta k^T. The record of the next column is loaded while this one is computed.
 template <int NR, int WB>
-__global__ void k_gdn_chunk(const float *pre, float *S, const float *Kh, const float *Dh, const float *meta, float *y, const Pf *pf) {
+__global__ void k_gdn_chunk(const float *pre, float *S, const float *Kh, const float *Dh, const float *meta, float *y, const PfTab *pf) {
     constexpr int NB = LD / (WB * NR);
-    const Pf p = *pf;
-    const int h = blockIdx.x / NB, t = threadIdx.x, w = t >> 5, lane = t & 31, d0 = (blockIdx.x % NB * WB + w) * NR;
+    const int sg = blockIdx.x / (LH * NB), bh = blockIdx.x % (LH * NB);
+    if (sg >= pf->nseg) return;
+    const Pf p = pf->seg[sg];
+    const int h = bh / NB, t = threadIdx.x, w = t >> 5, lane = t & 31, d0 = (bh % NB * WB + w) * NR;
+    pre += (size_t)p.col0 * LH * PRE; y += (size_t)p.col0 * H;
     Kh += (size_t)p.slot * LH * GR * LD; Dh += (size_t)p.slot * LH * LD * GR; meta += (size_t)p.slot * 2 * LH * (GR + 2);
     float *rowp = (float *)((char *)S + ((((size_t)p.slot * LH + h) * LD + d0) * LD + lane * 4) * 2);
     const float *mr = meta + ((size_t)(p.pos0 & 1) * LH + h) * (GR + 2);
@@ -1147,24 +1159,28 @@ __global__ void k_gdn_chunk(const float *pre, float *S, const float *Kh, const f
     for (int r = 0; r < NR; ++r) st_h4(rowp + r * (LD / 2), x[r]);
 }
 // After the chunk: the conv history of the slot holds the last inputs, and nothing is pending (G = 1, n = 0).
-__global__ void k_gdn_fin(const float *proj, float4 *ring, float *meta, const Pf *pf) {
-    const Pf p = *pf; const int ch = blockIdx.x * blockDim.x + threadIdx.x;
+__global__ void k_gdn_fin(const float *proj, float4 *ring, float *meta, const PfTab *pf) {
+    constexpr int NBF = (CONV + 255) / 256;
+    const int sg = blockIdx.x / NBF;
+    if (sg >= pf->nseg) return;
+    const Pf p = pf->seg[sg]; const int ch = blockIdx.x % NBF * 256 + threadIdx.x;
     if (ch < CONV) {
         float *r = (float *)(ring + (size_t)p.slot * CONV + ch);
-        for (int c = max(0, p.n - 4); c < p.n; ++c) r[(p.pos0 + c) & 3] = proj[(size_t)c * N_IN + ch];
+        for (int c = max(0, p.n - 4); c < p.n; ++c) r[(p.pos0 + c) & 3] = proj[(size_t)(p.col0 + c) * N_IN + ch];
     }
     if (ch < 2 * LH * (GR + 2)) meta[(size_t)p.slot * 2 * LH * (GR + 2) + ch] = ch % (GR + 2) == 0 ? 1.0f : 0.0f;
 }
 // Key and value of every column into the slot's cache, with the arithmetic of k_attn_x (norm in its summation
 // order, weight, rotation, bf16). Grid: columns * KVH blocks of HD threads.
 __global__ void k_attn_kv(const float *proj, const float *knw, const float *cs_all, const float *sn_all, uint16_t *K16, uint16_t *V16,
-                          const Pf *pf, int ctx) {
+                          const int *st2, int ctx) {
     __shared__ float red[HD], res;
-    const Pf p = *pf; const int c = blockIdx.x / KVH, kvh = blockIdx.x % KVH, d = threadIdx.x;
-    if (c >= p.n) return;
-    const int pos = p.pos0 + c;
+    const int c = blockIdx.x / KVH, kvh = blockIdx.x % KVH, d = threadIdx.x;
+    const int *sc = st2 + c * 256;
+    if (sc[5] < 0) return;
+    const int pos = sc[0], slot = sc[4];
     const float *pk = proj + (size_t)c * N_IN + QH * 512 + kvh * HD, *pv = pk + KVH * HD;
-    const size_t row = ((size_t)(p.slot * KVH + kvh) * ctx + pos) * HD;
+    const size_t row = ((size_t)(slot * KVH + kvh) * ctx + pos) * HD;
     const int dp = d < ROT / 2 ? d + ROT / 2 : d - ROT / 2;
     const float x = pk[d], xp = d < ROT ? pk[dp] : 0.0f;
     red[d] = x * x;
@@ -1207,7 +1223,8 @@ struct Batch {
     // is byte 16 t + 8 f + 4 h + e). Stream 0 only; x~ = scale * int8 is the rotated input H diag(sign) x.
     FILE *dump = nullptr; std::vector<char> dump_host;
     int qfuse = 0;                     // the greedy pick inside the head product (V2_NOFUSE=1: logits and k_argmax_b)
-    Pf *pf = nullptr; int *ptok = nullptr, *st2 = nullptr;       // chunked prompt ingestion: the chunk, its tokens, its per-column positions
+    int pf_segs = 1;                   // the segments the chunk kernels are launched for (1..PFS)
+    PfTab *pf = nullptr; int *ptok = nullptr, *st2 = nullptr;       // chunked prompt ingestion: the chunk, its tokens, its per-column positions
     bool sample = false; Samp *samp = nullptr;   // sample: the head writes logits and k_sample_b picks with samp[stream] (zero = greedy)
     Top *tops = nullptr;               // [streams][sets of 16 rows] candidates of the fused pick
     struct QT { unsigned char *T; float *srow, *sign; int code; };   // code: 2 = t3, 3 = t3p5, 4 = t4
@@ -1306,21 +1323,23 @@ struct Batch {
     int split_nr = 4, split_wb = 4, split_min = 8; float *gpre = nullptr;
     int skip = 0;                      // ablation (timing only): 1 input stages, 2 layer products, 4 DeltaNet, 8 attention, 16 head
 
-    void init(const char *dir, int ctx, int streams) {
+    // cols: columns for prompt chunks, if more than the streams (the per-column buffers are sized for the larger).
+    void init(const char *dir, int ctx, int streams, int cols = 0) {
         B = streams; Ba = streams;
+        const size_t C = std::max(streams, cols);
         base.load(dir, ctx);
         if (ACT_DYN) CK(cudaFuncSetAttribute((const void *)k_prep_act, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)ACT_DYN));
         CK(cudaFuncSetAttribute((const void *)k_mmtall<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));   // up to 23 slices
         CK(cudaFuncSetAttribute((const void *)k_mmtall<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));   // up to 11 slices
         Engine &e = base;
-        h = e.zalloc<float>((size_t)B * H); h2 = e.zalloc<float>((size_t)B * H); r = e.zalloc<float>((size_t)B * H);
-        proj = e.zalloc<float>((size_t)B * N_IN); mix = e.zalloc<float>((size_t)B * H); gu = e.zalloc<float>((size_t)B * N_GU);
-        ybuf = e.zalloc<float>((size_t)B * H); szbuf = e.zalloc<float>((size_t)B * H); logits = e.zalloc<float>((size_t)B * V); samp = e.zalloc<Samp>(B);
-        pf = e.zalloc<Pf>(1); ptok = e.zalloc<int>(B); st2 = e.zalloc<int>((size_t)B * 256);
-        gs = e.zalloc<float>((size_t)B * (INTER / 64)); xb = e.zalloc<uint16_t>((size_t)B * INTER);
+        h = e.zalloc<float>(C * H); h2 = e.zalloc<float>(C * H); r = e.zalloc<float>(C * H);
+        proj = e.zalloc<float>(C * N_IN); mix = e.zalloc<float>(C * H); gu = e.zalloc<float>(C * N_GU);
+        ybuf = e.zalloc<float>(C * H); szbuf = e.zalloc<float>(C * H); logits = e.zalloc<float>((size_t)B * V); samp = e.zalloc<Samp>(B);
+        pf = e.zalloc<PfTab>(1); ptok = e.zalloc<int>(C); st2 = e.zalloc<int>(C * 256);
+        gs = e.zalloc<float>(C * (INTER / 64)); xb = e.zalloc<uint16_t>(C * INTER);
         tok = e.zalloc<int>(B); out = e.zalloc<int>((size_t)B * ctx); margin = e.zalloc<float>((size_t)B * ctx); st = e.zalloc<int>((size_t)B * 256);
-        gpre = e.zalloc<float>((size_t)B * LH * PRE);
-        mpart = e.zalloc<float>((size_t)B * QH * (ctx / CH)); lpart = e.zalloc<float>((size_t)B * QH * (ctx / CH)); opart = e.zalloc<float>((size_t)B * QH * (ctx / CH) * HD);
+        gpre = e.zalloc<float>(C * LH * PRE);
+        mpart = e.zalloc<float>(C * QH * (ctx / CH)); lpart = e.zalloc<float>(C * QH * (ctx / CH)); opart = e.zalloc<float>(C * QH * (ctx / CH) * HD);
         for (int i = 0; i < LAYERS; ++i) {
             Layer &l = e.L[i];
             if (l.delta) { l.saved = e.zalloc<float>((size_t)B * 4 * CONV); l.S = e.zalloc<float>((size_t)B * LH * LD * LD);
@@ -1497,8 +1516,8 @@ struct Batch {
         else k_mmt<0><<<grid, RW * SL * 32, (size_t)RW * SL * 256 * 4, s>>>(tiles.at(base.headm.W), xq, gq_s, lq, V, H, 1, RW, SL, V, 0);
         k_argmax_b<<<1, 1024, 0, s>>>(logits + (size_t)c * V, tok + c, out, margin, st + c * 256, ctx);
     }
-    // One chunk of a prompt for the slot in pf (see the kernels above): B columns, pf->n of them in use, tokens in
-    // ptok. Needs the half-precision state with deferred terms (the default). Advances the slot's position.
+    // One chunk of prompts for the segments in pf (see the kernels above; at most pf_segs of them): B columns, tokens
+    // in ptok. Needs the half-precision state with deferred terms (the default). Advances the slots' positions.
     void prefill_chunk() {
         cudaStream_t s = base.s;
         const int ctx = base.ctx;
@@ -1513,12 +1532,12 @@ struct Batch {
             if (add) std::swap(hc, hn);
             mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]);
             if (l.delta) {
-                k_gdn_cpre<<<B * LH, 384, 0, s>>>(proj, (const float4 *)l.convw, (const float4 *)l.saved, l.a_log, l.dt_bias, gpre, szbuf, pf);
-                k_gdn_chunk<4, 4><<<LH * (LD / 16), 128, 0, s>>>(gpre, l.S, gKh[i], gDh[i], gMeta[i], ybuf, pf);
-                k_gdn_fin<<<(CONV + 255) / 256, 256, 0, s>>>(proj, (float4 *)l.saved, gMeta[i], pf);
+                k_gdn_cpre<<<B * LH, 384, 0, s>>>(proj, (const float4 *)l.convw, (const float4 *)l.saved, l.a_log, l.dt_bias, gpre, szbuf, st2);
+                k_gdn_chunk<4, 4><<<pf_segs * LH * (LD / 16), 128, 0, s>>>(gpre, l.S, gKh[i], gDh[i], gMeta[i], ybuf, pf);
+                k_gdn_fin<<<pf_segs * ((CONV + 255) / 256), 256, 0, s>>>(proj, (float4 *)l.saved, gMeta[i], pf);
                 k_prep_gdn<<<B, LH * 32, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs, qsg(l.out));
             } else {
-                k_attn_kv<<<B * KVH, HD, 0, s>>>(proj, l.k_norm, e.cs, e.sn, l.K16, l.V16, pf, ctx);
+                k_attn_kv<<<B * KVH, HD, 0, s>>>(proj, l.k_norm, e.cs, e.sn, l.K16, l.V16, st2, ctx);
                 k_attn_x<1, 1><<<B * QH * (ctx / CH), 512, 0, s>>>(proj, l.q_norm, l.k_norm, e.cs, e.sn, l.K16, l.V16, mpart, lpart, opart, mix, st2, ctx);
                 k_attn_c<<<B * QH * CDP, 512, 0, s>>>(proj, mpart, lpart, opart, mix, st2, ctx);
                 k_prep_copy<<<B, 512, 0, s>>>(mix, xb, gs, qsg(l.out));
@@ -1530,7 +1549,7 @@ struct Batch {
             k_prep_act<<<B, qmode ? 768 : 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down));
             mm(l.down, INTER, H, r, H, 1, lay[4]);
         }
-        k_pf_done<<<1, 1, 0, s>>>(pf, st);
+        k_pf_done<<<1, PFS, 0, s>>>(pf, st);
     }
     cudaGraphExec_t capture(bool head) {
         cudaGraph_t g; cudaGraphExec_t ge;
@@ -1693,7 +1712,7 @@ int main(int argc, char **argv) {
     std::vector<std::vector<int>> feed(prompt.size(), std::vector<int>(B));
     size_t fed = 0;
     if (getenv("V2_CHUNK") && prompt.size() > 1) {
-        // All but the last prompt token in chunks of up to V2_CHUNK columns (16, 32 or 64), slot by slot, eagerly; the
+        // All but the last prompt token in chunks of V2_CHUNK columns (a multiple of 16), eagerly; the
         // last token and the generation go through the steps as usual. For the token check and a first timing.
         // V2_CHUNK_SKIP=<k>: the first k tokens go through steps, so the first chunk starts with terms pending.
         // V2_CHUNK_MIN=<m>: a chunk only while at least m tokens are left before the last (the server's rule); the rest by steps.
@@ -1704,23 +1723,32 @@ int main(int argc, char **argv) {
             launch(false);
         }
         CK(cudaStreamSynchronize(bt.base.s));
-        if ((chunk != 16 && chunk != 32 && chunk != 64) || chunk > B) { fprintf(stderr, "V2_CHUNK: 16, 32 or 64, at most the stream count\n"); return 2; }
+        if (chunk < 16 || chunk % 16 || chunk > B) { fprintf(stderr, "V2_CHUNK: a multiple of 16, at most the stream count\n"); return 2; }
         int lay0[6][2], no0[6]; memcpy(lay0, bt.lay, sizeof lay0); memcpy(no0, bt.no, sizeof no0); const int B0 = bt.B, Ba0 = bt.Ba;
         bt.configure(chunk);
-        std::vector<int> pt(chunk); double slot0 = 0; int upto = k0;
         const int cmin = getenv("V2_CHUNK_MIN") ? std::max(1, atoi(getenv("V2_CHUNK_MIN"))) : 1;
-        for (int b = 0; b < Ba0; ++b) {
-            CK(cudaStreamSynchronize(bt.base.s)); const auto a = clk::now();
-            for (int p0 = k0; T1 - p0 >= cmin; p0 += chunk) {
-                const Pf pf{b, p0, std::min(chunk, T1 - p0), 0}; upto = p0 + pf.n;
-                for (int i = 0; i < chunk; ++i) pt[i] = i < pf.n ? prompt[p0 + i] + (vary && p0 + i == 0 ? b : 0) : 0;
-                CK(cudaMemcpy(bt.pf, &pf, sizeof pf, cudaMemcpyHostToDevice)); CK(cudaMemcpy(bt.ptok, pt.data(), chunk * sizeof(int), cudaMemcpyHostToDevice));
-                bt.prefill_chunk();
+        // V2_CHUNK_SEG=<s>: segments of s positions, so that a chunk carries chunk / s slots (default: one slot per chunk).
+        const int seg = getenv("V2_CHUNK_SEG") ? atoi(getenv("V2_CHUNK_SEG")) : chunk;
+        if (seg < 1 || seg > chunk || chunk / seg > PFS) { fprintf(stderr, "V2_CHUNK_SEG: 1..V2_CHUNK, at most %d segments per chunk\n", PFS); return 2; }
+        const int per = chunk / seg; bt.pf_segs = per;
+        std::vector<int> pt(chunk); double slot0 = 0; int upto = k0;
+        CK(cudaStreamSynchronize(bt.base.s)); const auto a = clk::now(); int launches = 0;
+        for (int b0 = 0; b0 < Ba0; b0 += per) {              // the slots b0 .. b0 + per - 1 share the chunks
+            for (int p0 = k0; T1 - p0 >= cmin; p0 += seg) {
+                PfTab tb{}; const int n = std::min(seg, T1 - p0); upto = p0 + n;
+                std::fill(pt.begin(), pt.end(), 0);
+                for (int b = b0; b < std::min(Ba0, b0 + per); ++b) {
+                    const int col0 = (b - b0) * seg;
+                    tb.seg[tb.nseg++] = Pf{b, p0, n, col0, 0, 0, 0, 0};
+                    for (int i = 0; i < n; ++i) pt[col0 + i] = prompt[p0 + i] + (vary && p0 + i == 0 ? b : 0);
+                }
+                CK(cudaMemcpy(bt.pf, &tb, sizeof tb, cudaMemcpyHostToDevice)); CK(cudaMemcpy(bt.ptok, pt.data(), chunk * sizeof(int), cudaMemcpyHostToDevice));
+                bt.prefill_chunk(); ++launches;
             }
-            CK(cudaStreamSynchronize(bt.base.s)); if (b == Ba0 - 1) slot0 = ms(a, clk::now());
         }
+        CK(cudaStreamSynchronize(bt.base.s)); slot0 = ms(a, clk::now());
         bt.B = B0; bt.Ba = Ba0; memcpy(bt.lay, lay0, sizeof lay0); memcpy(bt.no, no0, sizeof no0);
-        printf("CHUNK: %d prompt tokens per slot in chunks of %d, %.2f ms for the last slot (eager launches)\n", upto - k0, chunk, slot0);
+        printf("CHUNK: %d prompt tokens per slot, %d slots, chunks of %d columns with %d slot(s) each: %d launches, %.2f ms in all, %.3f ms per launch (eager)\n", upto - k0, Ba0, chunk, per, launches, slot0, slot0 / std::max(1, launches));
         fed = upto; at = upto;
     }
     for (size_t i = fed; i < prompt.size(); ++i) {

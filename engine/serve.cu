@@ -62,16 +62,18 @@ __global__ void k_slot_reset(const ResetTab *tab, const Ctl *ctl, int B, int par
     }
 }
 
-// The same for the one slot whose first chunk this is (pf->pad), in the chunk graph.
-__global__ void k_pf_reset(const ResetTab *tab, const Pf *pf, int *st, int parts) {
-    const Pf p = *pf; if (!p.pad) return;
-    const ResetTab t = tab[blockIdx.x / parts]; const int part = blockIdx.x % parts;
-    for (int k = 0; k < 5; ++k) {
-        const uint32_t w = t.words[k], lo = (uint32_t)((uint64_t)w * part / parts), hi = (uint32_t)((uint64_t)w * (part + 1) / parts);
-        uint32_t *q = t.p[k] + (size_t)p.slot * w;
-        for (uint32_t i = lo + threadIdx.x; i < hi; i += blockDim.x) q[i] = 0;
+// The same for the slots whose first chunk this is (the segments marked first), in the chunk graph.
+__global__ void k_pf_reset(const ResetTab *tab, const PfTab *pf, int *st, int parts) {
+    const ResetTab t = tab[blockIdx.x / parts]; const int part = blockIdx.x % parts, ns = pf->nseg;
+    for (int sg = 0; sg < ns; ++sg) {
+        const Pf p = pf->seg[sg]; if (!p.first) continue;
+        for (int k = 0; k < 5; ++k) {
+            const uint32_t w = t.words[k], lo = (uint32_t)((uint64_t)w * part / parts), hi = (uint32_t)((uint64_t)w * (part + 1) / parts);
+            uint32_t *q = t.p[k] + (size_t)p.slot * w;
+            for (uint32_t i = lo + threadIdx.x; i < hi; i += blockDim.x) q[i] = 0;
+        }
+        if (blockIdx.x == 0 && threadIdx.x == 0) st[p.slot * 256 + 1] = 0;
     }
-    if (blockIdx.x == 0 && threadIdx.x == 0) st[p.slot * 256 + 1] = 0;
 }
 
 // Mailboxes in pinned host memory that the device addresses directly: the control array is read and
@@ -346,18 +348,23 @@ struct Server {
     bool mapped = true; int *counter_dev = nullptr;          // the device reads and writes the mailboxes itself (SERVE_MAPPED=0: copy nodes)
     std::vector<Slot> slots; std::deque<std::shared_ptr<Job>> waiting;
     StepRec ring[MAXD + 2]; std::deque<StepRec *> inflight; long long nsteps = 0, ntok = 0;
-    // Prompt ingestion in chunks (SERVE_PREFILL=<fewest tokens worth a chunk>, 0 = off): one chunk of up to 64 prompt
-    // tokens of one slot per launch(), in front of the step. Every chunk in flight has its own pinned staging entry.
-    static constexpr int PFR = 8;
-    struct PfMail { Pf pf; int tok[64]; };
-    int pf_min = 16; std::map<int, cudaGraphExec_t> pf_graphs; PfMail *pf_mail[PFR] = {}; cudaEvent_t pf_ev[PFR] = {}; long long nchunks = 0, chunk_tokens = 0;
+    // Prompt ingestion in chunks (SERVE_PREFILL=<fewest tokens worth a chunk>, 0 = off): one chunk per launch(), in
+    // front of the step. A chunk has up to pf_cols columns (SERVE_PREFILL_COLS: 64, 128 or 256) and carries segments of up to PF_SEG
+    // prompt tokens of the slots that have waited longest. A slot's segments depend on its prompt only (PF_SEG tokens
+    // while that many are left, then the rest if it is at least pf_min), never on what else is waiting, so its tokens
+    // do not depend on the load. Every chunk in flight has its own pinned staging entry.
+    static constexpr int PFR = 8, PF_SEG = 64, PF_COLS = 256;
+    struct PfMail { PfTab tab; int tok[PF_COLS]; };
+    int pf_min = 16, pf_cols = 64; std::map<int, cudaGraphExec_t> pf_graphs; PfMail *pf_mail[PFR] = {}; cudaEvent_t pf_ev[PFR] = {}; long long nchunks = 0, chunk_tokens = 0;
     std::deque<Scripted> script; bool scripted = false;
     clk::time_point t_warm; long long done = 0;              // script mode: the time after the first 32 finished steps
     std::vector<Outgoing> pend;
 
     void init(const char *dir, int slots_, int ctx_) {
         Bmax = slots_; ctx = ctx_;
-        bt.init(dir, ctx, Bmax);
+        if (getenv("SERVE_PREFILL")) pf_min = atoi(getenv("SERVE_PREFILL"));
+        if (pf_min > 0) { pf_min = std::max(pf_min, 4); pf_cols = getenv("SERVE_PREFILL_COLS") ? std::max(64, std::min((int)PF_COLS, atoi(getenv("SERVE_PREFILL_COLS")) / 64 * 64)) : 64; }
+        bt.init(dir, ctx, Bmax, pf_min > 0 ? pf_cols : 0);
         bt.setup_q(dir); if (!bt.qmode) bt.make_all_tiles();
         for (int b : {1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 96, 128, 160, 192, 224, 256}) if (b <= Bmax) sizes.push_back(b);
         if (Bmax < 8 || sizes.back() != Bmax) { fprintf(stderr, "slots must be one of 8..64 in steps of 8, or 96..256 in steps of 32\n"); exit(2); }
@@ -391,20 +398,19 @@ struct Server {
         CK(cudaMemcpy(ctl_dev, last_ctl.data(), Bmax * sizeof(Ctl), cudaMemcpyHostToDevice));
         k_slot_ctl<<<1, Bmax, 0, bt.base.s>>>(ctl_dev, bt.tok, bt.st, bt.samp);
         CK(cudaDeviceSynchronize());
-        if (getenv("SERVE_PREFILL")) pf_min = atoi(getenv("SERVE_PREFILL"));
-        if (Bmax < 16 || !bt.gdn_half || !bt.gdn_defer) pf_min = 0;
+        if (!bt.gdn_half || !bt.gdn_defer) pf_min = 0;
         if (pf_min > 0) {
-            pf_min = std::max(pf_min, 4);
             for (int k = 0; k < PFR; ++k) { CK(cudaHostAlloc(&pf_mail[k], sizeof(PfMail), cudaHostAllocDefault)); CK(cudaEventCreateWithFlags(&pf_ev[k], cudaEventDisableTiming)); CK(cudaEventRecord(pf_ev[k], bt.base.s)); }
-            for (int n : {16, 32, 64}) if (n <= Bmax) pf_graph(n);
+            for (int n : {16, 32, 64, 128, 256}) if (n <= pf_cols) pf_graph(n);
         }
         for (int n : sizes) for (int head = 0; head < 2; ++head) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, head != 0, ctl != 0, par);
         for (int n : sizes) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, true, ctl != 0, par, true);
     }
-    // The graph of one chunk of n columns: clear the slot if this is its first chunk, then the chunk (bt.pf, bt.ptok).
+    static int pf_segcap(int cols, int pf_min) { return std::max(1, std::min((int)PFS, cols / pf_min)); }
+    // The graph of one chunk of n columns: clear the slots whose first chunk this is, then the chunk (bt.pf, bt.ptok).
     cudaGraphExec_t pf_graph(int n) {
         const auto it = pf_graphs.find(n); if (it != pf_graphs.end()) return it->second;
-        bt.configure(n);
+        bt.configure(n); bt.pf_segs = pf_segcap(n, pf_min);
         const cudaStream_t keep = bt.base.s; bt.base.s = cap;
         cudaGraph_t g; cudaGraphExec_t ge;
         CK(cudaStreamBeginCapture(cap, cudaStreamCaptureModeGlobal));
@@ -414,28 +420,41 @@ struct Server {
         bt.base.s = keep;
         return pf_graphs[n] = ge;
     }
-    // One chunk for the slot that has waited longest, if any slot has at least pf_min prompt tokens left before its last.
+    // One chunk with the next segment of the slots that have at least pf_min prompt tokens left before their last, the
+    // longest-waiting first, as many as fit in the columns.
     bool launch_chunk() {
         if (pf_min <= 0) return false;
-        int pick = -1;
+        int cand[256], nc = 0;
         for (int b = 0; b < Bmax; ++b) {
             const Slot &s = slots[b];
             if (!s.run || s.run->finished || s.run->job->cancelled) continue;
             if ((int)s.run->job->prompt.size() - 1 - s.fed < pf_min) continue;
-            if (pick < 0 || s.run->t0 < slots[pick].run->t0) pick = b;
+            cand[nc++] = b;
         }
-        if (pick < 0) return false;
-        Slot &s = slots[pick]; const std::vector<int> &pr = s.run->job->prompt;
-        const int n = std::min(std::min(64, Bmax / 16 * 16), (int)pr.size() - 1 - s.fed), cols = n <= 16 ? 16 : n <= 32 ? 32 : 64, e = (int)(nchunks % PFR);
+        if (!nc) return false;
+        std::sort(cand, cand + nc, [&](int x, int y) { return slots[x].run->t0 != slots[y].run->t0 ? slots[x].run->t0 < slots[y].run->t0 : x < y; });
+        const int e = (int)(nchunks % PFR);
         CK(cudaEventSynchronize(pf_ev[e]));                  // the chunk that used this entry PFR chunks ago is done
         PfMail &m = *pf_mail[e];
-        m.pf = Pf{pick, s.pos, n, s.fed == 0};
-        for (int i = 0; i < 64; ++i) m.tok[i] = i < n ? pr[s.fed + i] : 0;
-        CK(cudaMemcpyAsync(bt.pf, &m.pf, sizeof(Pf), cudaMemcpyHostToDevice, bt.base.s));
+        const int seg = PF_SEG, cap = pf_segcap(pf_cols, pf_min);
+        int used = 0; m.tab.nseg = 0;
+        for (int i = 0; i < nc && m.tab.nseg < cap; ++i) {
+            Slot &s = slots[cand[i]]; const std::vector<int> &pr = s.run->job->prompt;
+            const int n = std::min(seg, (int)pr.size() - 1 - s.fed);
+            if (used + n > pf_cols) continue;
+            m.tab.seg[m.tab.nseg++] = Pf{cand[i], s.pos, n, used, s.fed == 0, 0, 0, 0};
+            for (int k = 0; k < n; ++k) m.tok[used + k] = pr[s.fed + k];
+            used += n; s.fed += n; s.pos += n; s.chunked = true; chunk_tokens += n;
+        }
+        int cols = 16; while (cols < used) cols *= 2;
+        for (int k = used; k < cols; ++k) m.tok[k] = 0;
+        // The segment count of the graph is its column count's cap; a wider graph than needed takes more segments.
+        while (pf_segcap(cols, pf_min) < m.tab.nseg) cols *= 2;
+        CK(cudaMemcpyAsync(bt.pf, &m.tab, sizeof(PfTab), cudaMemcpyHostToDevice, bt.base.s));
         CK(cudaMemcpyAsync(bt.ptok, m.tok, cols * sizeof(int), cudaMemcpyHostToDevice, bt.base.s));
         CK(cudaGraphLaunch(pf_graph(cols), bt.base.s));
         CK(cudaEventRecord(pf_ev[e], bt.base.s));
-        s.fed += n; s.pos += n; s.chunked = true; ++nchunks; chunk_tokens += n;
+        ++nchunks;
         return true;
     }
     static int key(int n, int hpb, bool head, bool ctl, int par, bool samp) { return ((((n * 2 + hpb - 1) * 2 + head) * 2 + ctl) * 2 + samp) * MAXD + par; }
