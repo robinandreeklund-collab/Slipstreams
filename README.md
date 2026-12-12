@@ -21,9 +21,14 @@ the two columns are not yet measured with the same client.
 
 Time to first token for a 32-token prompt: 4.1 ms in the prompt-ingestion prototype (TensorFold: 17 ms over HTTP).
 
-Qwen3.5-9B (MLX 4-bit) builds from the same source in both engines and reproduces the reference tokens (single
-stream: 288 of 288; many streams: identical up to one near-tie). Single stream runs at about 315 tok/s; the
-many-stream numbers and the TensorFold comparison on the same file are still to be measured.
+Qwen3.5-9B, MLX 4-bit, the same file in both engines (the 9B path is ported but not tuned yet):
+
+| Streams | Slipstream | TensorFold |
+|---|---|---|
+| 1 | 319 tok/s | 251-260 tok/s |
+| 8 | 1,595 tok/s | 1,348-1,401 tok/s |
+| 32 | 4,027 tok/s | 2,465-2,493 tok/s |
+| 64 | 5,011 tok/s | 2,464-2,470 tok/s |
 
 Tokens are checked against a numpy reference implementation (`ref/qwen35_ref.py`) and against TensorFold's output.
 

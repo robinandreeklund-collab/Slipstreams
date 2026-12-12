@@ -667,3 +667,50 @@ measured yet; its numbers for 9B in FITQ (another weight format, without MTP) ar
 Known untuned parts for 9B: the weight prefetch works on whole matrices (one gate+up matrix is 56 MB), DeltaNet
 computes the same q/k twice per key head, the v2 layouts are those of 2B, and the output head is 13 % of the weight
 traffic.
+
+## 20. 9B against TensorFold on the same file, and the weight-format study (2026-12-12)
+
+**Measurement.** Qwen3.5-9B, MLX 4-bit, the same file in both engines, idle GPU. Slipstream in-process (100 tokens,
+best of 3), TensorFold 1.4.2 stock build over HTTP (256 tokens, median of 3, two prompt types).
+Raw data: `bench/results/slipstream-2b-9b.txt`, `bench/results/tf142-stock-qwen9b-*.json`.
+
+| Streams | Slipstream | TensorFold | Ratio |
+|---|---|---|---|
+| 1 | 319 tok/s (3,132 µs/step) | 251–260 tok/s | 1.2 |
+| 8 | 1,595 tok/s | 1,348–1,401 tok/s | 1.2 |
+| 32 | 4,027 tok/s | 2,465–2,493 tok/s | 1.6 |
+| 64 | 5,011 tok/s | 2,464–2,470 tok/s (4096 window; 8192 does not fit) | 2.0 |
+
+TensorFold's time to first token for 9B: 40 ms at one stream, 179 ms at 8, 659 ms at 32, 1,296 ms at 64.
+2B re-measured at the same time: 1,289 tok/s single stream; 4,880 / 8,712 / 12,759 / 16,007 tok/s at 8 / 16 / 32 / 64.
+
+Reading: the lead on 9B is smaller than on 2B (1.2 against 1.8 for a single stream). 9B is closer to pure memory
+bandwidth (4.5 GB of weights per step; 3,132 µs corresponds to 1.4 TB/s), and v2 for 9B is only scaled, not tuned:
+8 streams cost 5.0 ms against 3.1 ms for one, so the fixed cost in v2 is 60 % higher than the whole v1 step.
+
+**Prompt ingestion** has been checked on eight random prompts of 48–200 tokens: 8 of 8 give exactly v1's 48 tokens.
+
+**The weight-format study** (run as a separate investigation; tools in `tools/fmt_*`, `bench/fmtdecode.cu`, raw data
+in `bench/results/fmt-*.txt`). Its conclusions, with its own caveats:
+- Weight error against the float original of 9B: today's MLX 4-bit (4.5 bits/weight) 0.88 %; FITQ code t4 (4.0 bits)
+  0.51 %; t3p5 (3.5) 1.02 %; t3 (3.0) 2.04 %; t2 (2.0) 7.77 %. The same error per code on 2B.
+- FITQ's codes are the cheapest to decode of the variants tried in the benchmark (1.2 instructions per weight
+  against 5.0 today). Recommendation: do not invent a code of our own; what should be ours is the container and the
+  tile order, at about 3.5 bits on average, encoded from the float original. The output head and the embedding
+  tolerate 6–7 times more error and can run at 3 bits.
+- Forecasts from the benchmark (not engine measurements): single stream 2B about 1,400 tok/s at 4.0 bits, 1,640 at
+  3.5, 1,930 at 3.0. At 64 streams a kernel where the warp owns 128 rows with integer tensor cores gives about
+  21,100 tok/s on today's weights (against 16,000), and about 23,800 with 3 bits.
+- Not settled: the effect on the logits of re-encoding from the original is derived, not measured; FITQ's
+  calibrating encoder at 3.0–3.5 bits has not been tried; the float original of 2B is not available locally, but
+  for 9B everything is.
+
+Assessment: benchmark forecasts have pointed the wrong way about kernel forms in the engine before (§15.1), so the
+128-row form has to be measured in the engine before it counts as a gain. The quality numbers, however, are
+measured on real weights and make the path clear: 9B is the right model to build the format on, since the original,
+MLX 4-bit and FITQ all exist for it.
+
+**Updated order:** (1) the 128-row kernel in v2 on today's weights, measured in the engine on 2B and 9B; (2) the
+fixed cost of v2 on 9B (input stages, DeltaNet with q/k shared per key head, layouts); (3) our own format at 3.5–4
+bits on 9B, encoded from the original, with a token check against the reference; (4) the DeltaNet state and TTFT
+as in §18.
