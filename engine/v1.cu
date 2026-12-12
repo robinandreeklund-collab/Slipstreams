@@ -475,7 +475,9 @@ constexpr int CDP = 4;                                       // k_attn_c blocks 
 // proj: [q/gate QH x 512 | k KVH x 256 | v KVH x 256]. HPB = query heads per block (1, 2 or 4): fewer heads per block
 // spread the arithmetic of a chunk over more SMs, more heads per block read each cached row fewer times.
 // Grid: QH / HPB * (ctx / CH) blocks of 512 threads.
-template <int HPB>
+// PF = 1 (prompt ingestion in chunks, engine v2): the columns are positions of one sequence. The cache is that of
+// slot st[4], its keys and values for the whole chunk are already there (k_attn_kv), and nothing is written to it.
+template <int HPB, int PF = 0>
 __global__ void k_attn_x(const float *proj, const float *qnw, const float *knw, const float *cs_all, const float *sn_all,
                          uint16_t *K16, uint16_t *V16, float *mpart, float *lpart, float *opart, float *mix,
                          const int *st, int ctx) {
@@ -485,9 +487,11 @@ __global__ void k_attn_x(const float *proj, const float *qnw, const float *knw, 
     // Stream dimension (engine v2): the grid may hold the blocks of several streams, each with its own buffers
     // laid out [stream][...]. With one stream sb is 0 and nothing changes.
     const int per = (QH / HPB) * (ctx / CH), sb = blockIdx.x / per, bx = blockIdx.x % per;
-    proj += (size_t)sb * N_IN; K16 += (size_t)sb * KVH * ctx * HD; V16 += (size_t)sb * KVH * ctx * HD;
+    st += (size_t)sb * 256;
+    const int csb = PF ? st[4] : sb;
+    proj += (size_t)sb * N_IN; K16 += (size_t)csb * KVH * ctx * HD; V16 += (size_t)csb * KVH * ctx * HD;
     mpart += (size_t)sb * QH * (ctx / CH); lpart += (size_t)sb * QH * (ctx / CH); opart += (size_t)sb * QH * (ctx / CH) * HD;
-    mix += (size_t)sb * H; st += (size_t)sb * 256;
+    mix += (size_t)sb * H;
     const int nch = ctx / CH, hb = bx / nch, chunk = bx % nch, t = threadIdx.x;
     const int h0 = hb * HPB, kvh = h0 / QPK;                 // first query head of the block, its key/value head
     const int pos = st[0], T = pos + 1;
@@ -513,7 +517,7 @@ __global__ void k_attn_x(const float *proj, const float *qnw, const float *knw, 
     if (d < ROT) { wqp = qnw[dp]; wkp = knw[dp]; csd = cs_all[(size_t)pos * 32 + (d & 31)]; snd = sn_all[(size_t)pos * 32 + (d & 31)]; }
     PDL_SYNC
     const bool here = chunk == pos / CH;                     // this block holds the current position
-    const bool writer = here && h0 % QPK == 0;               // ... and stores its key and value in the cache
+    const bool writer = !PF && here && h0 % QPK == 0;        // ... and stores its key and value in the cache
     const bool single = pos < CH;                            // one chunk: finish here
     const float *pk = proj + QH * 512 + kvh * HD, *pv = proj + QH * 512 + KVH * HD + kvh * HD;
     float x[NE], y[NE];
