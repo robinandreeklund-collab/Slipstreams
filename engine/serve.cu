@@ -18,7 +18,8 @@
 // which no slot needs a forced token or a flag change takes a graph without the control part.
 //
 // Threads. The main thread owns the GPU and the slots. One network thread owns all sockets: it accepts, reads and
-// tokenizes requests, and writes what the main thread posts (already framed as HTTP chunks). Greedy decoding only.
+// tokenizes requests, and writes what the main thread posts (already framed as HTTP chunks).
+// Decoding: greedy (temperature 0) or sampling with temperature, top_p, top_k and seed (k_sample_b in v2.cu).
 #define V2_NO_MAIN
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -34,14 +35,15 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <thread>
 
 // ---------------------------------------------------------------- slot control on the device
-struct Ctl { int force, flags; };                            // flags: 1 = new sequence, 2 = held (empty slot)
-__global__ void k_slot_ctl(const Ctl *ctl, int *tok, int *st) {
+struct Ctl { int force, flags; Samp sp; };                   // flags: 1 = new sequence (sp: how it picks), 2 = held (empty slot)
+__global__ void k_slot_ctl(const Ctl *ctl, int *tok, int *st, Samp *samp) {
     const int b = threadIdx.x; const Ctl c = ctl[b]; int *sb = st + b * 256;
     if (c.force >= 0) tok[b] = c.force;
-    if (c.flags & 1) { sb[0] = 0; sb[1] = 0; }
+    if (c.flags & 1) { sb[0] = 0; sb[1] = 0; samp[b] = c.sp; }
     sb[3] = c.flags >> 1 & 1;
 }
 // Clears the per-slot DeltaNet state of the slots that start a new sequence: conv history, state rows, pending terms.
@@ -73,7 +75,7 @@ __global__ void k_mail_out(const int *tok, int *mail, int n, int *counter) {
 struct JVal {
     enum T { Null, Bool, Num, Str, Arr, Obj } t = Null;
     bool b = false; double n = 0; std::string s; std::vector<JVal> a; std::vector<std::pair<std::string, JVal>> o;
-    const JVal *get(const char *k) const { for (const auto &kv : o) if (kv.first == k) return &kv.second; return nullptr; }
+    const JVal *get(const char *k) const { const JVal *r = nullptr; for (const auto &kv : o) if (kv.first == k) r = &kv.second; return r; }   // a repeated key: the last one counts
 };
 struct JParse {
     const char *p, *e; bool ok = true;
@@ -139,6 +141,7 @@ static void jesc(const std::string &s, std::string &o) {
 struct Job {
     int conn = -1; uint32_t gen = 0;
     std::vector<int> prompt; int max_tokens = 256;
+    Samp sp{1.0f, 1.0f, 0, 0};                               // the API's defaults: temperature 1, no cut; temperature 0 = greedy
     bool stream = false, ignore_eos = false, usage = false, chat = false;
     std::atomic<bool> cancelled{false};
     std::string id; long long created = 0;
@@ -157,7 +160,7 @@ static const char *MODEL = "slipstream";
 struct Net {
     struct Conn { SOCKET s = INVALID_SOCKET; uint32_t gen = 0; std::string in, out; std::shared_ptr<Job> job; bool busy = false, close_after = false; };
     Shared &sh; Tok &tok; int ctx; SOCKET ls = INVALID_SOCKET, wake_rx = INVALID_SOCKET;
-    std::vector<Conn> conns; long long seq = 0;
+    std::vector<Conn> conns; long long seq = 0; std::mt19937 rng{std::random_device{}()};
     Net(Shared &s, Tok &t, int c) : sh(s), tok(t), ctx(c) {}
 
     bool open(int port) {
@@ -222,6 +225,12 @@ struct Net {
         job->max_tokens = mt && mt->t == JVal::Num ? (int)mt->n : 256;
         if (job->max_tokens < 1) return fail(c, 400, "Bad Request", "max_tokens must be at least 1");
         job->max_tokens = std::min(job->max_tokens, ctx - (int)job->prompt.size() + 1);
+        if (const JVal *v = j.get("temperature")) if (v->t == JVal::Num) job->sp.temp = (float)std::max(0.0, std::min(100.0, v->n));
+        if (const JVal *v = j.get("top_p")) if (v->t == JVal::Num) job->sp.top_p = (float)v->n;
+        if (const JVal *v = j.get("top_k")) if (v->t == JVal::Num) job->sp.top_k = (int)std::max(0.0, std::min(1e9, v->n));
+        if (!(job->sp.top_p > 0.0f)) job->sp.temp = 0.0f;       // nothing but the most probable token
+        const JVal *sd = j.get("seed");
+        job->sp.seed = sd && sd->t == JVal::Num ? (unsigned)(long long)sd->n : (unsigned)(rng() ^ rng() << 16);
         if (const JVal *v = j.get("stream")) job->stream = v->t == JVal::Bool && v->b;
         if (const JVal *v = j.get("ignore_eos")) job->ignore_eos = v->t == JVal::Bool && v->b;
         if (const JVal *v = j.get("stream_options")) if (const JVal *u = v->get("include_usage")) job->usage = u->t == JVal::Bool && u->b;
@@ -360,16 +369,18 @@ struct Server {
         CK(cudaMalloc(&counter_dev, sizeof(int))); CK(cudaMemset(counter_dev, 0, sizeof(int)));
         CK(cudaStreamCreate(&cap));
         // Every slot starts held, so the first graphs leave the unused ones alone.
-        last_ctl.assign(Bmax, Ctl{0, 2});
+        last_ctl.assign(Bmax, Ctl{0, 2, {}});
         CK(cudaMemcpy(ctl_dev, last_ctl.data(), Bmax * sizeof(Ctl), cudaMemcpyHostToDevice));
-        k_slot_ctl<<<1, Bmax, 0, bt.base.s>>>(ctl_dev, bt.tok, bt.st);
+        k_slot_ctl<<<1, Bmax, 0, bt.base.s>>>(ctl_dev, bt.tok, bt.st, bt.samp);
         CK(cudaDeviceSynchronize());
         for (int n : sizes) for (int head = 0; head < 2; ++head) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, head != 0, ctl != 0, par);
+        for (int n : sizes) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, true, ctl != 0, par, true);
     }
-    static int key(int n, int hpb, bool head, bool ctl, int par) { return (((n * 2 + hpb - 1) * 2 + head) * 2 + ctl) * MAXD + par; }
+    static int key(int n, int hpb, bool head, bool ctl, int par, bool samp) { return ((((n * 2 + hpb - 1) * 2 + head) * 2 + ctl) * 2 + samp) * MAXD + par; }
     // The graph of one step for the first n slots: [control up, clear new slots, apply control,] the step, [picks down].
-    cudaGraphExec_t graph(int n, int hpb, bool head, bool ctl, int par) {
-        const int k = key(n, hpb, head, ctl, par);
+    // samp: a slot of this step samples, so the head writes logits and k_sample_b picks (greedy slots: the same token as the fused pick).
+    cudaGraphExec_t graph(int n, int hpb, bool head, bool ctl, int par, bool samp = false) {
+        const int k = key(n, hpb, head, ctl, par, samp);
         const auto it = graphs.find(k); if (it != graphs.end()) return it->second;
         bt.configure(n < 8 ? 8 : n); bt.Ba = n; bt.attn_hpb = hpb;
         const cudaStream_t keep = bt.base.s; bt.base.s = cap;
@@ -379,9 +390,9 @@ struct Server {
             if (mapped) { Ctl *d; CK(cudaHostGetDevicePointer(&d, mail_ctl[par], 0)); k_mail_in<<<1, n, 0, cap>>>(d, ctl_dev); }
             else CK(cudaMemcpyAsync(ctl_dev, mail_ctl[par], n * sizeof(Ctl), cudaMemcpyHostToDevice, cap));
             k_slot_reset<<<n_delta * 32, 256, 0, cap>>>(tab_dev, ctl_dev, n, 32);
-            k_slot_ctl<<<1, n, 0, cap>>>(ctl_dev, bt.tok, bt.st);
+            k_slot_ctl<<<1, n, 0, cap>>>(ctl_dev, bt.tok, bt.st, bt.samp);
         }
-        bt.step(head);
+        bt.sample = samp; bt.step(head); bt.sample = false;
         if (mapped) { int *d; CK(cudaHostGetDevicePointer(&d, mail_tok[par], 0)); k_mail_out<<<1, std::max(n, 32), 0, cap>>>(bt.tok, d, head ? n : 0, counter_dev); }
         else if (head) CK(cudaMemcpyAsync(mail_tok[par] + 16, bt.tok, n * sizeof(int), cudaMemcpyDeviceToHost, cap));
         CK(cudaStreamEndCapture(cap, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
@@ -478,17 +489,17 @@ struct Server {
         StepRec &rec = ring[nsteps % (MAXD + 2)];
         rec.n = n; rec.head = false; rec.tok = mail_tok[par] + 16; rec.seq = mail_tok[par]; rec.want = (int)nsteps + 1;
         Ctl *ctl = mail_ctl[par];
-        bool need = false; int maxpos = 0;
+        bool need = false, samp = false; int maxpos = 0;
         for (int b = 0; b < n; ++b) {
             Slot &s = slots[b]; rec.emit[b].reset();
-            Ctl c{-1, 0};
-            if (!s.run) c = Ctl{0, 2};
+            Ctl c{-1, 0, {}};
+            if (!s.run) c = Ctl{0, 2, {}};
             else {
                 Run &r = *s.run; const int np = (int)r.job->prompt.size();
                 bool emit = true;
-                if (s.fed < np) { c.force = r.job->prompt[s.fed]; if (s.fed == 0) c.flags = 1; emit = ++s.fed == np; }
+                if (s.fed < np) { c.force = r.job->prompt[s.fed]; if (s.fed == 0) { c.flags = 1; c.sp = r.job->sp; } emit = ++s.fed == np; }
                 maxpos = std::max(maxpos, s.pos); ++s.pos;
-                if (emit) { ++r.scheduled; rec.emit[b] = s.run; rec.head = true; }
+                if (emit) { ++r.scheduled; rec.emit[b] = s.run; rec.head = true; if (r.job->sp.temp > 0.0f) samp = true; }
                 if (r.scheduled == r.job->max_tokens || s.pos == ctx) { r.closing = true; s.run.reset(); }   // free from the next step
             }
             // The control part is needed for a forced token, a new sequence, or a hold flag that changes.
@@ -496,7 +507,7 @@ struct Server {
             ctl[b] = c; last_ctl[b].flags = c.flags & 2;
         }
         const int hpb = maxpos >= bt.base.attn_switch ? 2 : 1;
-        CK(cudaGraphLaunch(graph(n, hpb, rec.head, need, par), bt.base.s));
+        CK(cudaGraphLaunch(graph(n, hpb, rec.head, need, par, samp), bt.base.s));
         if (!mapped) CK(cudaEventRecord(rec.ev, bt.base.s));
         inflight.push_back(&rec); ++nsteps;
         return true;
@@ -551,12 +562,18 @@ int main(int argc, char **argv) {
     sv.init(argv[1], slots, ctx);
     fprintf(stderr, "[serve] ready in %.1f s: %d slots, context %d, %zu graphs%s\n", ms(t0, clk::now()) / 1e3, slots, ctx, sv.graphs.size(), sv.bt.qmode ? ", own weight format" : "");
     if (argc > 4 && !strcmp(argv[3], "--script")) {
-        // Lines: <first step at which the request may start> <max tokens> <prompt id> ...
+        // Lines: <first step at which the request may start> <max tokens> [t=.. p=.. k=.. s=..] <prompt id> ...   (greedy without t=)
         FILE *f = fopen(argv[4], "r"); if (!f) { fprintf(stderr, "cannot open %s\n", argv[4]); return 1; }
         char line[65536]; int n = 0;
         while (fgets(line, sizeof line, f)) {
             char *p = line; const int step = (int)strtol(p, &p, 10), mt = (int)strtol(p, &p, 10);
-            auto j = std::make_shared<Job>(); j->max_tokens = mt; j->ignore_eos = true; j->id = std::to_string(n++);
+            auto j = std::make_shared<Job>(); j->max_tokens = mt; j->ignore_eos = true; j->id = std::to_string(n++); j->sp = Samp{0.0f, 1.0f, 0, (unsigned)n};
+            for (;;) {                                       // optional t=<temperature> p=<top_p> k=<top_k> s=<seed>
+                while (*p == ' ') ++p;
+                if (!*p || p[1] != '=') break;
+                const char w = *p; const double v = strtod(p + 2, &p);
+                if (w == 't') j->sp.temp = (float)v; else if (w == 'p') j->sp.top_p = (float)v; else if (w == 'k') j->sp.top_k = (int)v; else if (w == 's') j->sp.seed = (unsigned)v;
+            }
             for (;;) { char *q; const long v = strtol(p, &q, 10); if (q == p) break; j->prompt.push_back((int)v); p = q; }
             if (!j->prompt.empty()) sv.script.push_back(Scripted{step, j});
         }
