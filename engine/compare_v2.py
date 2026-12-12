@@ -1,6 +1,6 @@
 """Checks a v2 engine binary against the reference tokens: every golden prompt in all streams.
 
-  python engine/compare_v2.py <v2 exe> <packed dir> <comparison json> [streams]
+  python engine/compare_v2.py <v2 exe> <packed dir> <comparison json> [streams] [model dir]
 """
 import json, os, re, subprocess, sys
 exe, weights, gold = sys.argv[1], sys.argv[2], json.load(open(sys.argv[3], encoding="utf-8"))
@@ -9,9 +9,10 @@ env = dict(os.environ); env["V2_SHOW"] = str(B)
 total = same = 0; bad = 0
 for g in gold:
     ids = g.get("prompt_ids")
-    if ids is None:
+    if ids is None:                                    # older comparison files: tokenize with the model's tokenizer
+        if len(sys.argv) < 6: sys.exit("comparison file has no prompt_ids: pass the model dir as the fifth argument")
         from tokenizers import Tokenizer
-        sys.exit("comparison file has no prompt_ids")
+        ids = Tokenizer.from_file(os.path.join(sys.argv[5], "tokenizer.json")).encode(g["prompt"], add_special_tokens=False).ids
     want = g["ref_ids"]
     r = subprocess.run([exe, weights, str(len(want)), str(B)] + [str(i) for i in ids], capture_output=True, text=True, env=env)
     rows = re.findall(r"^TOKENS (\d+):(.*)$", r.stdout, re.M)

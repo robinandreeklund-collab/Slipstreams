@@ -737,3 +737,26 @@ same lesson as §15.1). The code stays behind the switch because a format with 1
 needs the same frame.
 
 Fixed at the same time: `V2_LAYOUT` was ignored at 64 streams since the default layout for 64 was introduced.
+
+## 22. DeltaNet state in half precision; v2 on 9B is memory-bound (2026-12-12)
+
+**Ablation of v2 on 9B** (`bench/results/v2-9b-ablation.txt`): the layer products take 3.4 ms of 5.0 at 8 streams
+and 7.5 of 12.7 at 64; DeltaNet 0.6 and 3.1 ms. 3.4 ms for 4.5 GB of weights is 1.3 TB/s, the rate of memory: on
+9B the bytes decide from 8 streams on. Sharing the weight read across 32/64 streams per warp is still slower
+(`bench/results/v2-9b-octets-layouts.txt`), exactly as on 2B.
+
+**Half precision.** The DeltaNet state (1 MB per stream and layer in fp32, read in full every step) is now stored
+as fp16 in `k_gdn7`; the rows are rounded when they are written back every eighth step. Not bit-identical, so
+checked: 9B 288 of 288 against the reference; 2B the same class of divergences as fp32 against the wide set (2,725
+against 2,707 of 3,642 tokens in the common prefix); long runs with 16 different prompts: 2B 16 of 16 streams
+identical to fp32 over 600 tokens, 9B 14 of 16 over 400 tokens (divergences at margins 0.004 and 0.108).
+`V2_GDN_HALF=0` selects fp32.
+
+| Streams | 2B before | 2B now | 9B before | 9B now | TensorFold 9B |
+|---|---|---|---|---|---|
+| 8 | 4,880 | 5,021 | 1,595 | 1,728 | 1,348–1,401 |
+| 16 | 8,712 | 9,058 | 2,742 | 2,908 | – |
+| 32 | 12,759 | 13,377 | 4,027 | 4,380 | 2,465–2,493 |
+| 64 | 16,007 | 17,103 | 5,011 | 5,313 | 2,464–2,470 |
+
+(tok/s in total; the 9B numbers also include default layouts of their own for 9B.)

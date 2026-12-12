@@ -14,10 +14,10 @@ the two columns are not yet measured with the same client.
 
 | Streams | Slipstream | TensorFold |
 |---|---|---|
-| 1 | 1,279 tok/s | 712 tok/s |
-| 8 | 4,950 tok/s | 3,585 tok/s |
-| 32 | 12,691 tok/s | 5,928 tok/s |
-| 64 | 16,211 tok/s | 6,060 tok/s |
+| 1 | 1,289 tok/s | 712 tok/s |
+| 8 | 5,021 tok/s | 3,585 tok/s |
+| 32 | 13,377 tok/s | 5,928 tok/s |
+| 64 | 17,103 tok/s | 6,060 tok/s |
 
 Time to first token for a 32-token prompt: 4.1 ms in the prompt-ingestion prototype (TensorFold: 17 ms over HTTP).
 
@@ -26,9 +26,9 @@ Qwen3.5-9B, MLX 4-bit, the same file in both engines (the 9B path is ported but 
 | Streams | Slipstream | TensorFold |
 |---|---|---|
 | 1 | 319 tok/s | 251-260 tok/s |
-| 8 | 1,595 tok/s | 1,348-1,401 tok/s |
-| 32 | 4,027 tok/s | 2,465-2,493 tok/s |
-| 64 | 5,011 tok/s | 2,464-2,470 tok/s |
+| 8 | 1,728 tok/s | 1,348-1,401 tok/s |
+| 32 | 4,380 tok/s | 2,465-2,493 tok/s |
+| 64 | 5,313 tok/s | 2,464-2,470 tok/s |
 
 Tokens are checked against a numpy reference implementation (`ref/qwen35_ref.py`) and against TensorFold's output.
 

@@ -5,6 +5,7 @@
 // v2.exe <weights dir> <new tokens> <streams, multiple of 16> <prompt id> ...
 #define SLIPSTREAM_NO_MAIN
 #include "v1.cu"
+#include <cuda_fp16.h>
 
 __device__ __forceinline__ void mma_bf16(float *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
     float d0, d1, d2, d3;
@@ -423,7 +424,20 @@ __global__ void k_gdn6(const float *proj, const float4 *convw, float4 *ring, con
 // Kh [LH][GR][LD] pending k, Dh [LH][LD][GR] pending delta per row, meta [2 (step parity)][LH][GR + 2] = G, n, c[GR]
 // (read from this step's parity and written to the next, since the blocks of a head run concurrently).
 constexpr int GR = 8;
-template <int NR>
+// State rows in half precision (HALF = 1): four values of a row as two __half2. The state is 1 MB per stream and
+// layer in fp32 and is read in full every step, so this halves the traffic of the kernel. Not bit-identical: a row
+// is rounded to 11 bits of mantissa each time it is written back (every GR-th step); the outputs are rounded to
+// bf16 (8 bits) every step anyway. Checked against the reference tokens, not assumed.
+__device__ __forceinline__ float4 ld_h4(const float *p) {
+    const __half2 *hp = (const __half2 *)p;
+    const float2 a = __half22float2(hp[0]), b = __half22float2(hp[1]);
+    return make_float4(a.x, a.y, b.x, b.y);
+}
+__device__ __forceinline__ void st_h4(float *p, float4 x) {
+    __half2 *hp = (__half2 *)p;
+    hp[0] = __floats2half2_rn(x.x, x.y); hp[1] = __floats2half2_rn(x.z, x.w);
+}
+template <int NR, int HALF>
 __global__ void k_gdn7(const float *proj, const float4 *convw, float4 *ring, const float *a_log, const float *dt_bias,
                        float *S, float *Kh, float *Dh, float *meta, float *y, float *sz, const int *st) {
     constexpr int NB = LD / (16 * NR);
@@ -434,10 +448,13 @@ __global__ void k_gdn7(const float *proj, const float4 *convw, float4 *ring, con
     Kh += (size_t)sb * LH * GR * LD; Dh += (size_t)sb * LH * LD * GR; meta += (size_t)sb * 2 * LH * (GR + 2);
     const int h = bx / NB, qd = bx % NB, t = threadIdx.x, w = t >> 5, lane = t & 31;
     const int d0 = (qd * 16 + w) * NR;
-    float4 *row = (float4 *)(S + ((size_t)h * LD + d0) * LD) + lane;
+    // fp32: rows are LD floats apart. Half: the same buffer holds [stream][head][row][LD] halves (half the bytes).
+    if (HALF) S = (float *)((char *)S - (size_t)sb * LH * LD * LD * 2);
+    float *rowp = HALF ? (float *)((char *)S + (((size_t)h * LD + d0) * LD + lane * 4) * 2) : S + ((size_t)h * LD + d0) * LD + lane * 4;
+    constexpr int RSTEP = HALF ? LD / 2 : LD;                 // floats between consecutive rows at rowp
     float4 rv[NR]; float curv[NR], cd[NR]; float4 rgv[NR], cwv[NR];
     #pragma unroll
-    for (int r = 0; r < NR; ++r) rv[r] = row[r * (LD / 4)];
+    for (int r = 0; r < NR; ++r) rv[r] = HALF ? ld_h4(rowp + r * RSTEP) : *(const float4 *)(rowp + r * RSTEP);
     const int pos = st[0];
     const float *mr = meta + ((size_t)(pos & 1) * LH + h) * (GR + 2);
     float *mw = meta + ((size_t)((pos + 1) & 1) * LH + h) * (GR + 2);
@@ -529,7 +546,7 @@ __global__ void k_gdn7(const float *proj, const float4 *convw, float4 *ring, con
                 x.x = fmaf(f, kj.x, x.x); x.y = fmaf(f, kj.y, x.y); x.z = fmaf(f, kj.z, x.z); x.w = fmaf(f, kj.w, x.w);
             }
             x.x = fmaf(k4[0], delta, x.x); x.y = fmaf(k4[1], delta, x.y); x.z = fmaf(k4[2], delta, x.z); x.w = fmaf(k4[3], delta, x.w);
-            row[r * (LD / 4)] = x;
+            if (HALF) st_h4(rowp + r * RSTEP, x); else *(float4 *)(rowp + r * RSTEP) = x;
         }
     }
     if (!fold) {
@@ -579,6 +596,7 @@ struct Batch {
         make_tiles(base.headm, V, H);
     }
     int gdn_rows = 4;                  // state rows per warp in the DeltaNet kernel (V2_GDN_ROWS; 1 = k_gdn4)
+    bool gdn_half = true;              // DeltaNet state stored in half precision (k_gdn7 only); V2_GDN_HALF=0: fp32
     bool gdn_defer = true;             // deferred state write, k_gdn7 (V2_GDN_DEFER=0: k_gdn6)
     float *gKh[LAYERS] = {}, *gDh[LAYERS] = {}, *gMeta[LAYERS] = {};
     int skip = 0;                      // ablation (timing only): 1 input stages, 2 layer products, 4 DeltaNet, 8 attention, 16 head
@@ -641,8 +659,8 @@ struct Batch {
             if (add) std::swap(hc, hn);
             mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]); e.tick(2);
             if (l.delta) { if (skip & 4) {} else if (gdn_rows == 1) e.go(k_gdn4, B * LH * GDB, 32 * LD / GDB, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st);
-                           else if (gdn_defer && gdn_rows == 2) e.go(k_gdn7<2>, B * LH * 4, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i], ybuf, szbuf, st);
-                           else if (gdn_defer) e.go(k_gdn7<4>, B * LH * 2, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i], ybuf, szbuf, st);
+                           else if (gdn_defer && gdn_rows == 2) e.go(gdn_half ? k_gdn7<2, 1> : k_gdn7<2, 0>, B * LH * 4, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i], ybuf, szbuf, st);
+                           else if (gdn_defer) e.go(gdn_half ? k_gdn7<4, 1> : k_gdn7<4, 0>, B * LH * 2, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i], ybuf, szbuf, st);
                            else if (gdn_rows == 2) e.go(k_gdn6<2>, B * LH * 4, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st);
                            else e.go(k_gdn6<4>, B * LH * 2, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st); e.tick(3); }
             else if (!(skip & 8)) {
@@ -774,11 +792,16 @@ int main(int argc, char **argv) {
     Batch bt;
     auto t0 = clk::now();
     bt.init(argv[1], getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 1024, B);
-    if (B >= 64) { const int big[6][2] = {{8, 4}, {8, 4}, {4, 4}, {8, 4}, {2, 16}, {16, 2}}; memcpy(bt.lay, big, sizeof big); }   // bench/results/v2-octets-sweep.txt
+    {   // Layout defaults by measurement in the engine (bench/results/v2-octets-sweep.txt, v2-9b-octets-layouts.txt).
+        const int big[6][2] = {{8, 4}, {8, 4}, {4, 4}, {8, 4}, {2, 16}, {16, 2}}, few9[6][2] = {{2, 8}, {2, 8}, {2, 8}, {2, 8}, {2, 16}, {8, 2}};
+        if (B >= 64 || (H > 2048 && B >= 16)) memcpy(bt.lay, big, sizeof big);
+        else if (H > 2048) memcpy(bt.lay, few9, sizeof few9);
+    }
     if (getenv("V2_LAYOUT")) sscanf(getenv("V2_LAYOUT"), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &bt.lay[0][0], &bt.lay[0][1], &bt.lay[1][0], &bt.lay[1][1],
                                     &bt.lay[2][0], &bt.lay[2][1], &bt.lay[3][0], &bt.lay[3][1], &bt.lay[4][0], &bt.lay[4][1], &bt.lay[5][0], &bt.lay[5][1]);
     if (getenv("V2_SKIP")) bt.skip = atoi(getenv("V2_SKIP"));
     if (getenv("V2_MMFLAGS")) bt.mmflags = atoi(getenv("V2_MMFLAGS"));
+    if (getenv("V2_GDN_HALF")) bt.gdn_half = atoi(getenv("V2_GDN_HALF")) != 0;
     if (getenv("V2_TALL")) sscanf(getenv("V2_TALL"), "%d,%d,%d,%d,%d,%d", &bt.tall[0], &bt.tall[1], &bt.tall[2], &bt.tall[3], &bt.tall[4], &bt.tall[5]);
     if (B % 16) for (int &v : bt.no) v = 1;
     if (getenv("V2_NO")) sscanf(getenv("V2_NO"), "%d,%d,%d,%d,%d,%d", &bt.no[0], &bt.no[1], &bt.no[2], &bt.no[3], &bt.no[4], &bt.no[5]);
