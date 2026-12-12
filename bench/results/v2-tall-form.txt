@@ -40,3 +40,11 @@ Second round (V2_LAYOUT now also applies at 64 streams). GPU load:
    default form, 8 streams per warp: 5467.8
    tall only for shape 3 (3 = gate+up, 5 = head), 8 streams per warp, 16 slices: 4145.8
    tall only for shape 5 (3 = gate+up, 5 = head), 8 streams per warp, 16 slices: 4177.2
+
+Third round: the 8 row sets reduced by 8 warps in parallel. us/step, 60 tokens, best of 2
+2B 8 streams: default 1593.6 | tall NO=1 SL=8: 3095.7 | tall NO=1 SL=16: 2267.4
+2B 16 streams: default 1764.1 | tall NO=1 SL=8: 3286.1 | tall NO=2 SL=8: 4796.7 | tall NO=1 SL=16: 2700.5 | tall NO=2 SL=16: FAIL
+2B 64 streams: default 3726.5 | tall NO=1 SL=8: 5102.9 | tall NO=2 SL=8: 7986.8 | tall NO=1 SL=16: 5350.6 | tall NO=2 SL=16: FAIL
+9B 8 streams: default 4614.3 | tall NO=1 SL=8: 7723 | tall NO=1 SL=16: 6098.4
+9B 16 streams: default 5490.1 | tall NO=1 SL=8: 8166.4 | tall NO=2 SL=8: 13173.3 | tall NO=1 SL=16: 7143.5 | tall NO=2 SL=16: FAIL
+9B 64 streams: default 11968.8 | tall NO=1 SL=8: 14706.6 | tall NO=2 SL=8: 23673.2 | tall NO=1 SL=16: 17202 | tall NO=2 SL=16: FAIL

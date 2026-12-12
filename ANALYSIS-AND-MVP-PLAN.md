@@ -760,3 +760,31 @@ identical to fp32 over 600 tokens, 9B 14 of 16 over 400 tokens (divergences at m
 | 64 | 16,007 | 17,103 | 5,011 | 5,313 | 2,464–2,470 |
 
 (tok/s in total; the 9B numbers also include default layouts of their own for 9B.)
+
+## 23. Own weight format in the engine: the speed holds (random weights, 2026-12-12)
+
+The 128-row form failed (§21), but the FITQ code does not need it. A tile is 256 weights that one thread decodes
+from its own bit stream; which 256 weights is up to the container. In `k_mmq` (v2) a warp owns 16 rows x a slice of
+K as before, and a thread's tile is its 256 weights across 512 columns (rows g and g + 8, 128 columns each) =
+exactly the 16 registers x 4 it feeds the integer tensor core `m16n8k32 u8 x s8` with. Decode per step (4 weights):
+one `funnelshift`, one multiply, mask/shift/add, fine bits with shift + mask. The activations are rotated
+(Hadamard, blocks of at most 4,096, radix 4 through shared memory) and rounded to int8 with one scale per vector in
+the tail of the input stages. All partial sums are integers, so the result does not depend on the slicing.
+
+Timing in the engine with **random** tiles (time only, no text), without the rotation, idle GPU, µs/step
+(`bench/results/v2-trellis-timing.txt`):
+
+| Streams | 2B today | 2B t4 (4.0 b) | 2B t3p5 (3.5 b) | 9B today | 9B t4 | 9B t3p5 |
+|---|---|---|---|---|---|---|
+| 8 | 1,597 | 1,311 | 1,267 | 4,628 | 3,798 | 3,511 |
+| 16 | 1,768 | 1,542 | 1,522 | 5,474 | 4,396 | 4,164 |
+| 32 | 2,417 | 1,899 | 1,905 | 7,255 | 5,516 | 5,480 |
+| 64 | 3,719 | 2,872 | 2,959 | 11,951 | 8,546 | 8,829 |
+
+The steps get 13–29 % shorter with untuned layouts: at 64 streams 22,300 tok/s on 2B and 7,500 on 9B. With few
+streams fewer bytes win (t3p5 ahead of t4), at 64 fewer instructions win (t4 ahead of t3p5).
+
+Built for real weights: `engine/qformat.py` (the container), `engine/pack_q.py` (encodes from the float original
+with `tools/trellis_enc.exe`, beam 64: 9B t3p5 in about 40 min, weight error 1.02 %), loading in v2
+(`V2_Q=t4|t3p5`), `tools/q_eval.py` (quality against the original with the numpy reference). Token and quality
+checks: §24.

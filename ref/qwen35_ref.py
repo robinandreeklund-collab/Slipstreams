@@ -99,33 +99,39 @@ class Checkpoint:
 
 
 class Model:
-    def __init__(self, path):
+    def __init__(self, path, linear=None):
+        """linear(name, pre) may return another weight for a matrix (float original, another format); None = the file's."""
         ck = Checkpoint(path)
+        file_linear = ck.linear
+
+        def lin(name, pre=PRE):
+            w = linear(name, pre) if linear else None
+            return file_linear(name, pre) if w is None else np.ascontiguousarray(w, dtype=np.float32)
         self.d = d = Dims(path)
-        emb = ck.linear("embed_tokens")                           # [V, H] dequantized
+        emb = lin("embed_tokens")                           # [V, H] dequantized
         self.embed = bf16(emb)                                    # embedding rows are bf16 activations
         # The output head is tied with the embedding (2B) or a matrix of its own (9B: language_model.lm_head).
-        self.head = ck.linear("lm_head", HEAD_PRE) if (HEAD_PRE + "lm_head.weight") in ck.h else emb
+        self.head = lin("lm_head", HEAD_PRE) if (HEAD_PRE + "lm_head.weight") in ck.h else emb
         self.norm = ck.raw("norm.weight")
         self.layers = []
         for i in range(d.LAYERS):
             p = f"layers.{i}."
             L = {"in_norm": ck.raw(p + "input_layernorm.weight"),
                  "post_norm": ck.raw(p + "post_attention_layernorm.weight"),
-                 "gate": ck.linear(p + "mlp.gate_proj"), "up": ck.linear(p + "mlp.up_proj"),
-                 "down": ck.linear(p + "mlp.down_proj")}
+                 "gate": lin(p + "mlp.gate_proj"), "up": lin(p + "mlp.up_proj"),
+                 "down": lin(p + "mlp.down_proj")}
             if (PRE + p + "linear_attn.A_log") in ck.h:
                 a = p + "linear_attn."
-                L.update(kind="delta", qkv=ck.linear(a + "in_proj_qkv"), z=ck.linear(a + "in_proj_z"),
-                         a=ck.linear(a + "in_proj_a"), b=ck.linear(a + "in_proj_b"),
-                         out=ck.linear(a + "out_proj"), a_log=ck.raw(a + "A_log").astype(np.float64),
+                L.update(kind="delta", qkv=lin(a + "in_proj_qkv"), z=lin(a + "in_proj_z"),
+                         a=lin(a + "in_proj_a"), b=lin(a + "in_proj_b"),
+                         out=lin(a + "out_proj"), a_log=ck.raw(a + "A_log").astype(np.float64),
                          dt_bias=ck.raw(a + "dt_bias").astype(np.float64),
                          conv=ck.raw(a + "conv1d.weight").reshape(d.CONV, CONV_TAPS).astype(np.float64),
                          gnorm=ck.raw(a + "norm.weight").astype(np.float64))
             else:
                 a = p + "self_attn."
-                L.update(kind="attn", q=ck.linear(a + "q_proj"), k=ck.linear(a + "k_proj"),
-                         v=ck.linear(a + "v_proj"), o=ck.linear(a + "o_proj"),
+                L.update(kind="attn", q=lin(a + "q_proj"), k=lin(a + "k_proj"),
+                         v=lin(a + "v_proj"), o=lin(a + "o_proj"),
                          q_norm=ck.raw(a + "q_norm.weight").astype(np.float64),
                          k_norm=ck.raw(a + "k_norm.weight").astype(np.float64))
             self.layers.append(L)
