@@ -39,11 +39,12 @@
 #include <thread>
 
 // ---------------------------------------------------------------- slot control on the device
-struct Ctl { int force, flags; Samp sp; };                   // flags: 1 = new sequence (sp: how it picks), 2 = held (empty slot)
+struct Ctl { int force, flags; Samp sp; };                   // flags: 1 = new sequence, 2 = held (empty, or its prompt is being ingested in chunks), 4 = take sp; 1 takes it too
 __global__ void k_slot_ctl(const Ctl *ctl, int *tok, int *st, Samp *samp) {
     const int b = threadIdx.x; const Ctl c = ctl[b]; int *sb = st + b * 256;
     if (c.force >= 0) tok[b] = c.force;
-    if (c.flags & 1) { sb[0] = 0; sb[1] = 0; samp[b] = c.sp; }
+    if (c.flags & 1) { sb[0] = 0; sb[1] = 0; }
+    if (c.flags & 5) samp[b] = c.sp;
     sb[3] = c.flags >> 1 & 1;
 }
 // Clears the per-slot DeltaNet state of the slots that start a new sequence: conv history, state rows, pending terms.
@@ -59,6 +60,18 @@ __global__ void k_slot_reset(const ResetTab *tab, const Ctl *ctl, int B, int par
             for (uint32_t i = lo + threadIdx.x; i < hi; i += blockDim.x) p[i] = 0;
         }
     }
+}
+
+// The same for the one slot whose first chunk this is (pf->pad), in the chunk graph.
+__global__ void k_pf_reset(const ResetTab *tab, const Pf *pf, int *st, int parts) {
+    const Pf p = *pf; if (!p.pad) return;
+    const ResetTab t = tab[blockIdx.x / parts]; const int part = blockIdx.x % parts;
+    for (int k = 0; k < 5; ++k) {
+        const uint32_t w = t.words[k], lo = (uint32_t)((uint64_t)w * part / parts), hi = (uint32_t)((uint64_t)w * (part + 1) / parts);
+        uint32_t *q = t.p[k] + (size_t)p.slot * w;
+        for (uint32_t i = lo + threadIdx.x; i < hi; i += blockDim.x) q[i] = 0;
+    }
+    if (blockIdx.x == 0 && threadIdx.x == 0) st[p.slot * 256 + 1] = 0;
 }
 
 // Mailboxes in pinned host memory that the device addresses directly: the control array is read and
@@ -317,7 +330,7 @@ struct Run {                                                 // a request in a s
     std::shared_ptr<Job> job; int slot = 0, produced = 0, scheduled = 0; bool closing = false, finished = false;
     Utf8Stream u8; std::string text; std::vector<int> ids; clk::time_point t0;
 };
-struct Slot { std::shared_ptr<Run> run; int fed = 0, pos = 0; };
+struct Slot { std::shared_ptr<Run> run; int fed = 0, pos = 0; bool chunked = false; };   // chunked: the prompt went in by chunks, so the first step still has to deliver the sampling parameters
 struct StepRec { int n = 0; bool head = false; const int *tok = nullptr; volatile int *seq = nullptr; int want = 0; cudaEvent_t ev = nullptr; std::vector<std::shared_ptr<Run>> emit; };
 struct Scripted { int step; std::shared_ptr<Job> job; };
 
@@ -333,6 +346,11 @@ struct Server {
     bool mapped = true; int *counter_dev = nullptr;          // the device reads and writes the mailboxes itself (SERVE_MAPPED=0: copy nodes)
     std::vector<Slot> slots; std::deque<std::shared_ptr<Job>> waiting;
     StepRec ring[MAXD + 2]; std::deque<StepRec *> inflight; long long nsteps = 0, ntok = 0;
+    // Prompt ingestion in chunks (SERVE_PREFILL=<fewest tokens worth a chunk>, 0 = off): one chunk of up to 64 prompt
+    // tokens of one slot per launch(), in front of the step. Every chunk in flight has its own pinned staging entry.
+    static constexpr int PFR = 8;
+    struct PfMail { Pf pf; int tok[64]; };
+    int pf_min = 16; std::map<int, cudaGraphExec_t> pf_graphs; PfMail *pf_mail[PFR] = {}; cudaEvent_t pf_ev[PFR] = {}; long long nchunks = 0, chunk_tokens = 0;
     std::deque<Scripted> script; bool scripted = false;
     clk::time_point t_warm; long long done = 0;              // script mode: the time after the first 32 finished steps
     std::vector<Outgoing> pend;
@@ -373,8 +391,52 @@ struct Server {
         CK(cudaMemcpy(ctl_dev, last_ctl.data(), Bmax * sizeof(Ctl), cudaMemcpyHostToDevice));
         k_slot_ctl<<<1, Bmax, 0, bt.base.s>>>(ctl_dev, bt.tok, bt.st, bt.samp);
         CK(cudaDeviceSynchronize());
+        if (getenv("SERVE_PREFILL")) pf_min = atoi(getenv("SERVE_PREFILL"));
+        if (Bmax < 16 || !bt.gdn_half || !bt.gdn_defer) pf_min = 0;
+        if (pf_min > 0) {
+            pf_min = std::max(pf_min, 4);
+            for (int k = 0; k < PFR; ++k) { CK(cudaHostAlloc(&pf_mail[k], sizeof(PfMail), cudaHostAllocDefault)); CK(cudaEventCreateWithFlags(&pf_ev[k], cudaEventDisableTiming)); CK(cudaEventRecord(pf_ev[k], bt.base.s)); }
+            for (int n : {16, 32, 64}) if (n <= Bmax) pf_graph(n);
+        }
         for (int n : sizes) for (int head = 0; head < 2; ++head) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, head != 0, ctl != 0, par);
         for (int n : sizes) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, true, ctl != 0, par, true);
+    }
+    // The graph of one chunk of n columns: clear the slot if this is its first chunk, then the chunk (bt.pf, bt.ptok).
+    cudaGraphExec_t pf_graph(int n) {
+        const auto it = pf_graphs.find(n); if (it != pf_graphs.end()) return it->second;
+        bt.configure(n);
+        const cudaStream_t keep = bt.base.s; bt.base.s = cap;
+        cudaGraph_t g; cudaGraphExec_t ge;
+        CK(cudaStreamBeginCapture(cap, cudaStreamCaptureModeGlobal));
+        k_pf_reset<<<n_delta * 32, 256, 0, cap>>>(tab_dev, bt.pf, bt.st, 32);
+        bt.prefill_chunk();
+        CK(cudaStreamEndCapture(cap, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        bt.base.s = keep;
+        return pf_graphs[n] = ge;
+    }
+    // One chunk for the slot that has waited longest, if any slot has at least pf_min prompt tokens left before its last.
+    bool launch_chunk() {
+        if (pf_min <= 0) return false;
+        int pick = -1;
+        for (int b = 0; b < Bmax; ++b) {
+            const Slot &s = slots[b];
+            if (!s.run || s.run->finished || s.run->job->cancelled) continue;
+            if ((int)s.run->job->prompt.size() - 1 - s.fed < pf_min) continue;
+            if (pick < 0 || s.run->t0 < slots[pick].run->t0) pick = b;
+        }
+        if (pick < 0) return false;
+        Slot &s = slots[pick]; const std::vector<int> &pr = s.run->job->prompt;
+        const int n = std::min(std::min(64, Bmax / 16 * 16), (int)pr.size() - 1 - s.fed), cols = n <= 16 ? 16 : n <= 32 ? 32 : 64, e = (int)(nchunks % PFR);
+        CK(cudaEventSynchronize(pf_ev[e]));                  // the chunk that used this entry PFR chunks ago is done
+        PfMail &m = *pf_mail[e];
+        m.pf = Pf{pick, s.pos, n, s.fed == 0};
+        for (int i = 0; i < 64; ++i) m.tok[i] = i < n ? pr[s.fed + i] : 0;
+        CK(cudaMemcpyAsync(bt.pf, &m.pf, sizeof(Pf), cudaMemcpyHostToDevice, bt.base.s));
+        CK(cudaMemcpyAsync(bt.ptok, m.tok, cols * sizeof(int), cudaMemcpyHostToDevice, bt.base.s));
+        CK(cudaGraphLaunch(pf_graph(cols), bt.base.s));
+        CK(cudaEventRecord(pf_ev[e], bt.base.s));
+        s.fed += n; s.pos += n; s.chunked = true; ++nchunks; chunk_tokens += n;
+        return true;
     }
     static int key(int n, int hpb, bool head, bool ctl, int par, bool samp) { return ((((n * 2 + hpb - 1) * 2 + head) * 2 + ctl) * 2 + samp) * MAXD + par; }
     // The graph of one step for the first n slots: [control up, clear new slots, apply control,] the step, [picks down].
@@ -475,15 +537,20 @@ struct Server {
             std::shared_ptr<Job> j = waiting.front(); waiting.pop_front();
             if (j->cancelled) { --b; continue; }
             auto r = std::make_shared<Run>(); r->job = j; r->slot = b; r->t0 = clk::now();
-            slots[b].run = r; slots[b].fed = 0; slots[b].pos = 0;
+            slots[b].run = r; slots[b].fed = 0; slots[b].pos = 0; slots[b].chunked = false;
         }
-        int hi = -1;
+        int hi = -1; bool work = false;
         for (int b = 0; b < Bmax; ++b) {
             Slot &s = slots[b];
             if (s.run && (s.run->finished || s.run->job->cancelled)) s.run.reset();
-            if (s.run) hi = b;
         }
-        if (hi < 0) return false;
+        const bool chunk = launch_chunk();
+        auto ingesting = [&](const Slot &s) { return pf_min > 0 && (int)s.run->job->prompt.size() - 1 - s.fed >= pf_min; };
+        for (int b = 0; b < Bmax; ++b) {
+            const Slot &s = slots[b];
+            if (s.run) { hi = b; if (!ingesting(s)) work = true; }
+        }
+        if (!work) return chunk;                             // nothing for a step: only chunks (or nothing at all)
         int n = Bmax; for (int v : sizes) if (v > hi) { n = v; break; }
         const int par = (int)(nsteps % DEPTH);
         StepRec &rec = ring[nsteps % (MAXD + 2)];
@@ -493,11 +560,15 @@ struct Server {
         for (int b = 0; b < n; ++b) {
             Slot &s = slots[b]; rec.emit[b].reset();
             Ctl c{-1, 0, {}};
-            if (!s.run) c = Ctl{0, 2, {}};
+            if (!s.run || ingesting(s)) c = Ctl{0, 2, {}};
             else {
                 Run &r = *s.run; const int np = (int)r.job->prompt.size();
                 bool emit = true;
-                if (s.fed < np) { c.force = r.job->prompt[s.fed]; if (s.fed == 0) { c.flags = 1; c.sp = r.job->sp; } emit = ++s.fed == np; }
+                if (s.fed < np) {
+                    c.force = r.job->prompt[s.fed];
+                    if (s.fed == 0) { c.flags = 1; c.sp = r.job->sp; } else if (s.chunked) { c.flags = 4; c.sp = r.job->sp; s.chunked = false; }
+                    emit = ++s.fed == np;
+                }
                 maxpos = std::max(maxpos, s.pos); ++s.pos;
                 if (emit) { ++r.scheduled; rec.emit[b] = s.run; rec.head = true; if (r.job->sp.temp > 0.0f) samp = true; }
                 if (r.scheduled == r.job->max_tokens || s.pos == ctx) { r.closing = true; s.run.reset(); }   // free from the next step
@@ -542,6 +613,7 @@ struct Server {
                 waiting.push_back(script.front().job); script.pop_front();        // nothing running: the next one starts now
                 continue;
             }
+            if (!scripted && nchunks) { fprintf(stderr, "[serve] %lld prompt tokens went in as %lld chunks so far\n", chunk_tokens, nchunks); }
             if (ntok > btok0) {                              // going idle: what the busy period did, as the engine saw it
                 const double dt = ms(busy0, clk::now()) / 1e3;
                 fprintf(stderr, "[serve] busy %.3f s: %lld steps, %lld tokens, %.0f tok/s, %.0f us/step\n", dt, nsteps - bsteps0, ntok - btok0, (ntok - btok0) / dt, dt * 1e6 / (nsteps - bsteps0));

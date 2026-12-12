@@ -5,14 +5,18 @@ the stream count, so a near-tie can fall the other way; a difference counts as a
 the run alone is above 0.25.
 
     python engine/compare_serve.py <serve exe> <v2 exe> <packed dir> <greedy json with prompt_ids> [slots]
-Set V2_Q as for the engines.
+Set V2_Q as for the engines. LONG=1: long prompts (chunked ingestion), BURST=<n>: n more requests at once.
 """
 import json, os, subprocess, sys, tempfile
 
 serve, v2, packed, ref = sys.argv[1:5]
 slots = sys.argv[5] if len(sys.argv) > 5 else "16"
 env = dict(os.environ); env["PATH"] = env["CUDA_PATH"] + r"\bin\x64;" + env["PATH"]
-prompts = [g["prompt_ids"] for g in json.load(open(ref))]
+gold = json.load(open(ref, encoding="utf-8"))
+prompts = [g["prompt_ids"] for g in gold]
+if os.environ.get("LONG"):                                   # LONG=1: prompts of 17 to 300 tokens, so that they are ingested in chunks
+    ids = [t for g in gold for t in g["prompt_ids"] + g["ref_ids"]]
+    prompts = [ids[o:o + n] for o, n in ((0, 17), (20, 41), (3, 66), (50, 130), (7, 200), (11, 300))]
 # (first step, max tokens, prompt): staggered starts, more requests than 8 so the stream count grows and shrinks,
 # short ones so slots are reused while others run.
 plan = [(0, 40, 0), (0, 12, 1), (3, 30, 2), (9, 8, 3), (9, 25, 4), (9, 60, 5), (10, 16, 0), (10, 16, 1), (10, 9, 2), (11, 33, 3),
@@ -32,7 +36,12 @@ for l in out.stdout.splitlines():
 alone = {}
 for pi in sorted({p for _, _, p in plan}):
     n = max(mt for _, mt, p in plan if p == pi)
-    o = subprocess.run([os.path.abspath(v2), packed, str(n), "8"] + [str(i) for i in prompts[pi]], capture_output=True, text=True, env=env).stdout
+    # The server ingests a prompt in chunks of up to 64 tokens when at least SERVE_PREFILL (default 16) of them come
+    # before the last; the run alone does the same (V2_CHUNK), so the arithmetic is the same.
+    e2 = dict(env); pf = int(os.environ.get("SERVE_PREFILL", "16")); chunked = pf > 0 and int(slots) >= 16 and len(prompts[pi]) - 1 >= max(pf, 4)
+    cols = str(min(64, int(slots) // 16 * 16))
+    if chunked: e2["V2_CHUNK"] = cols; e2["V2_CHUNK_MIN"] = str(max(pf, 4))
+    o = subprocess.run([os.path.abspath(v2), packed, str(n), cols if chunked else "8"] + [str(i) for i in prompts[pi]], capture_output=True, text=True, env=e2).stdout
     alone[pi] = ([int(x) for x in next(l for l in o.splitlines() if l.startswith("TOKENS 0:")).split()[2:]],
                  [float(x) for x in next(l for l in o.splitlines() if l.startswith("MARGINS 0:")).split()[2:]])
 bad = ties = 0

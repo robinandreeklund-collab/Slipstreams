@@ -1663,6 +1663,7 @@ int main(int argc, char **argv) {
         // All but the last prompt token in chunks of up to V2_CHUNK columns (16, 32 or 64), slot by slot, eagerly; the
         // last token and the generation go through the steps as usual. For the token check and a first timing.
         // V2_CHUNK_SKIP=<k>: the first k tokens go through steps, so the first chunk starts with terms pending.
+        // V2_CHUNK_MIN=<m>: a chunk only while at least m tokens are left before the last (the server's rule); the rest by steps.
         const int chunk = atoi(getenv("V2_CHUNK")), T1 = (int)prompt.size() - 1, k0 = std::min(T1, getenv("V2_CHUNK_SKIP") ? atoi(getenv("V2_CHUNK_SKIP")) : 0);
         for (int i = 0; i < k0; ++i) {
             for (int b = 0; b < B; ++b) feed[i][b] = prompt[i] + (vary && i == 0 ? b : 0);
@@ -1673,11 +1674,12 @@ int main(int argc, char **argv) {
         if ((chunk != 16 && chunk != 32 && chunk != 64) || chunk > B) { fprintf(stderr, "V2_CHUNK: 16, 32 or 64, at most the stream count\n"); return 2; }
         int lay0[6][2], no0[6]; memcpy(lay0, bt.lay, sizeof lay0); memcpy(no0, bt.no, sizeof no0); const int B0 = bt.B, Ba0 = bt.Ba;
         bt.configure(chunk);
-        std::vector<int> pt(chunk); double slot0 = 0;
+        std::vector<int> pt(chunk); double slot0 = 0; int upto = k0;
+        const int cmin = getenv("V2_CHUNK_MIN") ? std::max(1, atoi(getenv("V2_CHUNK_MIN"))) : 1;
         for (int b = 0; b < Ba0; ++b) {
             CK(cudaStreamSynchronize(bt.base.s)); const auto a = clk::now();
-            for (int p0 = k0; p0 < T1; p0 += chunk) {
-                const Pf pf{b, p0, std::min(chunk, T1 - p0), 0};
+            for (int p0 = k0; T1 - p0 >= cmin; p0 += chunk) {
+                const Pf pf{b, p0, std::min(chunk, T1 - p0), 0}; upto = p0 + pf.n;
                 for (int i = 0; i < chunk; ++i) pt[i] = i < pf.n ? prompt[p0 + i] + (vary && p0 + i == 0 ? b : 0) : 0;
                 CK(cudaMemcpy(bt.pf, &pf, sizeof pf, cudaMemcpyHostToDevice)); CK(cudaMemcpy(bt.ptok, pt.data(), chunk * sizeof(int), cudaMemcpyHostToDevice));
                 bt.prefill_chunk();
@@ -1685,8 +1687,8 @@ int main(int argc, char **argv) {
             CK(cudaStreamSynchronize(bt.base.s)); if (b == Ba0 - 1) slot0 = ms(a, clk::now());
         }
         bt.B = B0; bt.Ba = Ba0; memcpy(bt.lay, lay0, sizeof lay0); memcpy(bt.no, no0, sizeof no0);
-        printf("CHUNK: %d prompt tokens per slot in chunks of %d, %.2f ms for the last slot (eager launches)\n", T1, chunk, slot0);
-        fed = T1; at = T1;
+        printf("CHUNK: %d prompt tokens per slot in chunks of %d, %.2f ms for the last slot (eager launches)\n", upto - k0, chunk, slot0);
+        fed = upto; at = upto;
     }
     for (size_t i = fed; i < prompt.size(); ++i) {
         for (int b = 0; b < B; ++b) feed[i][b] = prompt[i] + (vary && i == 0 ? b : 0);
