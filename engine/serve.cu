@@ -19,7 +19,7 @@
 //
 // Threads. The main thread owns the GPU and the slots. One network thread owns all sockets: it accepts, reads and
 // tokenizes requests, and writes what the main thread posts (already framed as HTTP chunks).
-// Decoding: greedy (temperature 0) or sampling with temperature, top_p, top_k and seed (k_sample_b in v2.cu).
+// Decoding: greedy (temperature 0) or sampling with temperature, top_p, top_k and seed (the k_samp_* kernels in v2.cu).
 #define V2_NO_MAIN
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -459,7 +459,7 @@ struct Server {
     }
     static int key(int n, int hpb, bool head, bool ctl, int par, bool samp) { return ((((n * 2 + hpb - 1) * 2 + head) * 2 + ctl) * 2 + samp) * MAXD + par; }
     // The graph of one step for the first n slots: [control up, clear new slots, apply control,] the step, [picks down].
-    // samp: a slot of this step samples, so the head writes logits and k_sample_b picks (greedy slots: the same token as the fused pick).
+    // samp: a slot of this step samples, so the head writes logits and the k_samp_* kernels pick (greedy slots: the same token as the fused pick).
     cudaGraphExec_t graph(int n, int hpb, bool head, bool ctl, int par, bool samp = false) {
         const int k = key(n, hpb, head, ctl, par, samp);
         const auto it = graphs.find(k); if (it != graphs.end()) return it->second;
