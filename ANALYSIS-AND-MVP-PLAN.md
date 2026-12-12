@@ -871,3 +871,35 @@ rotation stays in the input stages. The code was removed again.
 
 What remains from the attempt: `tools/q_eval.py` handles a tied head for the float variant, and 2B is now coded from
 its float original (`q-f3p5`, `q-f4`; same weight error as from the MLX file, as expected, quality run pending).
+
+## 26. External baseline: TensorRT-LLM on the same card and model (2026-12-12)
+
+TensorRT-LLM 1.3.0 (PyTorch backend, its own Qwen3.5 model class with Gated DeltaNet kernels) installed in WSL on
+the same machine, serving the Qwen3.5-9B float original in bf16 through `trtllm-serve`
+(`--max_batch_size 64 --max_seq_len 4096 --free_gpu_memory_fraction 0.3`). Client: N concurrent streaming requests
+to `/v1/completions`, greedy, exactly 256 new tokens each, one warm-up and three timed runs, median. The GPU was
+idle before every run. The server holds about 23.6 GB of the card.
+
+| Concurrent | TensorRT-LLM, bf16 | Slipstream, MLX 4-bit | Slipstream, own format 4.0 bits |
+|---|---|---|---|
+| 1 | 94 tok/s, first token 33 ms | 319 tok/s | (v2: 252) |
+| 8 | 680 tok/s, 67 ms | 1,717 tok/s | 1,874 tok/s |
+| 32 | 2,520 tok/s, 94 ms | 4,380 tok/s | 5,406 tok/s |
+| 64 | 4,558 tok/s, 138 ms | 5,328 tok/s | 7,122 tok/s |
+
+Not the same measurement on both sides: TensorRT-LLM is timed through HTTP by a Python client and runs unquantized
+weights; Slipstream is timed in-process and runs 4-bit weights (the 4.0-bit file has KL 0.058 to the original,
+section 24). The comparison becomes exact when Slipstream has its server (section 18) and the same client.
+
+What the table says: Slipstream is 3.4 times faster for one stream and 2.5 times at 8, but only 1.2-1.6 times at
+64, and TensorRT-LLM still scales almost linearly there (x1.8 from 32 to 64) while Slipstream does not (x1.3). At
+128 streams Slipstream reaches 7,868 tok/s (4.0 bits); TensorRT-LLM was not run above 64 yet and would probably
+pass it somewhere between 128 and 256. The 2B model could not be loaded by TensorRT-LLM (its directory lacks the
+preprocessor files this model class asks for).
+
+Where Slipstream's step goes at 64 streams (9B, 3.5 bits, 8,316 us): layer products 3,907 us, DeltaNet 2,355,
+input stages 385, head 380, attention 227, the rest about 1,060. The products decode the weights once per 16
+streams, so at 64 streams the whole model is read four times; letting one decode feed 32 streams (`V2_NO=4`) gives
+7,655 tok/s at 64 and 8,736 at 128, and 64 streams per decode is slower with the present layouts (too few blocks).
+Many-stream throughput is therefore the next target: layouts for 4 and 8 octets per decode, then the DeltaNet
+state traffic.

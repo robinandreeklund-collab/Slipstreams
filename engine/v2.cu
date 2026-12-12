@@ -230,11 +230,14 @@ __global__ void k_mmtall(const unsigned char *T, const uint16_t *xb, const float
 // value = c + 4 f (FORMAT.md 6.3 of the FITQ toolkit); weight = (value - centre) * unit * row scale.
 // x8: int8 activations in fragment order [stream][K]; xt: [stream][2] = {sum of x8, scale}. srow: [N] row scale
 // with the unit folded in. All sums are integers, so the result does not depend on the slicing.
+// TOP = 1 (the output layer with a greedy pick): instead of the values, every set of 16 rows writes its best row,
+// that value and the runner-up per stream: y is Top [stream][sets], ystride = sets. k_argmax_t merges them, so the
+// logits (1 MB per stream) are never written or read.
 __device__ __forceinline__ void mma_u8s8(int *d, const uint32_t *a, uint32_t b0, uint32_t b1) {
     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
                  : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
-template <int CODE, int NO>
+template <int CODE, int NO, int TOP = 0>
 __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, int N, int K, int nsg,
                       int RW, int SL, int ystride, int rnd) {
     extern __shared__ int ipart[];                           // [RW][SL][32 lanes][4 * NO]
@@ -244,6 +247,7 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
     const int rw = warp / SL, sl = warp % SL, rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, KT = K / 512;
     const int rs = rb * RW + rw, row0 = rs * 16;
     const bool live = row0 < N;
+    Top *top = (Top *)y + (size_t)sg * 8 * NO * ystride;
     x8 += (size_t)sg * 8 * NO * K; xt += (size_t)sg * 8 * NO * 2; y += (size_t)sg * 8 * NO * ystride;
     int acc[NO][4] = {};
     if (live) for (int kt = sl * KT / SL; kt < (sl + 1) * KT / SL; ++kt) {
@@ -285,9 +289,9 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
     #pragma unroll
     for (int i = 0; i < 4 * NO; ++i) mine[i] = acc[i >> 2][i & 3];
     __syncthreads();
-    if (sl == 0 && live) {
+    if (sl == 0 && (live || TOP)) {
         const int r0 = row0 + g, r1 = r0 + 8;
-        const float sr0 = srow[r0], sr1 = srow[r1];
+        const float sr0 = live ? srow[r0] : 0.0f, sr1 = live ? srow[r1] : 0.0f;
         #pragma unroll
         for (int o = 0; o < NO; ++o) {
             int s0 = 0, s1 = 0, s2 = 0, s3 = 0;
@@ -300,6 +304,21 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
             float v0 = ((float)s0 - c0) * (xq.y * sr0), v1 = ((float)s1 - c1) * (xq.w * sr0);
             float v2 = ((float)s2 - c0) * (xq.y * sr1), v3 = ((float)s3 - c1) * (xq.w * sr1);
             if (rnd) { v0 = bf16r(v0); v1 = bf16r(v1); v2 = bf16r(v2); v3 = bf16r(v3); }
+            if (TOP) {
+                #pragma unroll
+                for (int j = 0; j < 2; ++j) {                // streams 2t and 2t + 1 of this octet
+                    Top tp = {live ? (j ? v1 : v0) : -INFINITY, live ? r0 : 0x7fffffff, -INFINITY};
+                    const Top lo = {live ? (j ? v3 : v2) : -INFINITY, live ? r1 : 0x7fffffff, -INFINITY};
+                    top_merge(tp, lo);
+                    #pragma unroll
+                    for (int d = 4; d < 32; d <<= 1) {
+                        const Top u = {__shfl_xor_sync(0xffffffffu, tp.v, d), __shfl_xor_sync(0xffffffffu, tp.i, d), __shfl_xor_sync(0xffffffffu, tp.s, d)};
+                        top_merge(tp, u);
+                    }
+                    if (g == 0) top[(size_t)(o * 8 + 2 * t + j) * ystride + rs] = tp;
+                }
+                continue;
+            }
             float *ys = y + (size_t)(o * 8 + 2 * t) * ystride;
             ys[r0] = v0; ys[ystride + r0] = v1; ys[r1] = v2; ys[ystride + r1] = v3;
         }
@@ -496,6 +515,26 @@ __global__ void k_argmax_b(const float *logits, int *tok, int *out, float *margi
     }
 }
 __global__ void k_advance_b(int *st) { st[blockIdx.x * 256] += 1; }
+// The same pick from the per-set candidates of k_mmq<.., .., 1>.
+__global__ void k_argmax_t(const Top *top, int nset, int *tok, int *out, float *margin, int *st, int ctx) {
+    __shared__ Top red[32];
+    const int b = blockIdx.x;
+    const Top *tp = top + (size_t)b * nset;
+    Top t = {-INFINITY, 0x7fffffff, -INFINITY};
+    for (int n = threadIdx.x; n < nset; n += blockDim.x) top_merge(t, tp[n]);
+    for (int o = 16; o > 0; o >>= 1) {
+        Top u = {__shfl_xor_sync(0xffffffffu, t.v, o), __shfl_xor_sync(0xffffffffu, t.i, o), __shfl_xor_sync(0xffffffffu, t.s, o)};
+        top_merge(t, u);
+    }
+    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = t;
+    __syncthreads();
+    if (threadIdx.x == 0) {
+        for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]);
+        int *sb = st + b * 256;
+        const int step = sb[1];
+        tok[b] = t.i; out[(size_t)b * ctx + step] = t.i; margin[(size_t)b * ctx + step] = t.v - t.s; sb[1] = step + 1; sb[0] += 1;
+    }
+}
 
 // Gated DeltaNet for many streams: k_gdn4 with NR state rows per warp. With 64 streams a 2B layer is 8192 blocks of
 // k_gdn4; an SM holds one such block at a time and each waits a memory round trip for its 16 rows, which is what
@@ -728,6 +767,8 @@ struct Batch {
     int attn_hpb = 1;
     int qthreads = 512;                // V2_QT: threads per block of k_mmq
     int qmode = 0;                     // V2_Q: trellis-coded weights through k_mmq
+    int qfuse = 0;                     // the greedy pick inside the head product (V2_NOFUSE=1: logits and k_argmax_b)
+    Top *tops = nullptr;               // [streams][sets of 16 rows] candidates of the fused pick
     struct QT { unsigned char *T; float *srow, *sign; int code; };   // code: 2 = t3, 3 = t3p5, 4 = t4
     std::map<const uint32_t *, QT> qt;                      // trellis tiles, row scales and signs of a matrix
     const float *qsg(const QMat &m) const { return qmode ? qt.at(m.W).sign : nullptr; }
@@ -843,14 +884,19 @@ struct Batch {
     }
     // k_mmq for ngq groups of 8 * nq streams; (RW, SL) is the layout of the bf16 kernels, reshaped so that the slices
     // are whole tiles of 512 columns.
-    void qgo(const QT &Q, const signed char *x8, const float *xt, float *y, int N, int K, int nq, int ngq, int RW, int SL, int ystride, int rnd) {
+    // top: the greedy-pick form; y is then Top [streams][sets] and the number of sets is returned.
+    int qgo(const QT &Q, const signed char *x8, const float *xt, float *y, int N, int K, int nq, int ngq, int RW, int SL, int ystride, int rnd, int top = 0) {
         const int KT = K / 512, SLq = SL < KT ? SL : KT, RWq = std::max(1, std::min(RW * SL / SLq, qthreads / 32 / SLq));
         const int gq = (N + RWq * 16 - 1) / (RWq * 16) * ngq; const size_t smq = (size_t)RWq * SLq * 32 * 4 * nq * 4;
-#define QGO(C, O) k_mmq<C, O><<<gq, RWq * SLq * 32, smq, base.s>>>(Q.T, x8, xt, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd)
-        if (Q.code == 2) { if (nq == 1) QGO(2, 1); else QGO(2, 2); }
-        else if (Q.code == 3) { if (nq == 1) QGO(3, 1); else QGO(3, 2); }
-        else { if (nq == 1) QGO(4, 1); else QGO(4, 2); }
+        const int nset = gq / ngq * RWq;
+        if (top) ystride = nset;
+#define QGO(C, O) if (top) k_mmq<C, O, 1><<<gq, RWq * SLq * 32, smq, base.s>>>(Q.T, x8, xt, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd); \
+                  else k_mmq<C, O, 0><<<gq, RWq * SLq * 32, smq, base.s>>>(Q.T, x8, xt, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd)
+#define QGOC(C) if (nq == 1) QGO(C, 1); else if (nq == 2) QGO(C, 2); else if (nq == 4) QGO(C, 4); else QGO(C, 8);
+        if (Q.code == 2) { QGOC(2) } else if (Q.code == 3) { QGOC(3) } else { QGOC(4) }
+#undef QGOC
 #undef QGO
+        return nset;
     }
     void setup_q(const char *dir) {                         // V2_Q: trellis-coded weights, the tag of engine/pack_q.py (q-<tag>.bin)
         const char *tag = getenv("V2_Q");
@@ -859,6 +905,11 @@ struct Batch {
         if (getenv("V2_QRAND")) { qmode = !strcmp(tag, "t4") ? 4 : !strcmp(tag, "t3p5") ? 3 : 2; make_all_qrand(); }   // random tiles, timing only
         else load_q(dir, tag);
         if (getenv("V2_QT")) qthreads = atoi(getenv("V2_QT"));
+        qfuse = !getenv("V2_NOFUSE");
+        CK(cudaMalloc(&tops, (size_t)B * (V / 16 + 64) * sizeof(Top)));
+#define QATTR(C, O) CK(cudaFuncSetAttribute((const void *)k_mmq<C, O, 0>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024)); CK(cudaFuncSetAttribute((const void *)k_mmq<C, O, 1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));
+        QATTR(2, 4) QATTR(2, 8) QATTR(3, 4) QATTR(3, 8) QATTR(4, 4) QATTR(4, 8)
+#undef QATTR
     }
     void mm(const QMat &m, int K, int N, float *y, int ystride, int rnd, const int *lo) {
         if (skip & (N == V ? 16 : 2)) return;
@@ -866,7 +917,7 @@ struct Batch {
         {
             const int NO = no[(int)(lo - lay[0]) / 2], ng = B / (8 * NO), gr = (N + RW * 16 - 1) / (RW * 16) * ng;
             const size_t sm = (size_t)RW * SL * 32 * 4 * NO * 4;
-            if (qmode) { qgo(qt.at(m.W), (const signed char *)xb, gs, y, N, K, NO < 2 ? 1 : 2, B / (8 * (NO < 2 ? 1 : 2)), RW, SL, ystride, rnd); return; }
+            if (qmode) { const int nq = B % (8 * NO) ? 1 : NO; qgo(qt.at(m.W), (const signed char *)xb, gs, y, N, K, nq, B / (8 * nq), RW, SL, ystride, rnd); return; }
             const unsigned char *T = tiles.at(m.W);
             if (tall[(int)(lo - lay[0]) / 2] && NO <= 2) {
                 const int gt = (N + 127) / 128 * ng; const size_t st_ = (size_t)SL * 32 * 32 * NO * 4;
@@ -920,6 +971,12 @@ struct Batch {
         }
         if (!head) { k_advance_b<<<Ba, 1, 0, s>>>(st); return; }
         k_prep_head<<<Ba, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm)); e.tick(1);
+        if (qmode && qfuse) {
+            const int nq = B % (8 * no[5]) ? 1 : no[5];
+            const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1); e.tick(8);
+            k_argmax_t<<<Ba, 1024, 0, s>>>(tops, nset, tok, out, margin, st, ctx); e.tick(9);
+            return;
+        }
         mm(base.headm, H, V, logits, V, 0, lay[5]); e.tick(8);
         k_argmax_b<<<Ba, 1024, 0, s>>>(logits, tok, out, margin, st, ctx); e.tick(9);
     }
