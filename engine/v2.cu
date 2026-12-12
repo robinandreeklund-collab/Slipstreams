@@ -221,7 +221,7 @@ __global__ void k_mmtall(const unsigned char *T, const uint16_t *xb, const float
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Trellis-coded weights (the "own format" experiment, V2_Q): FITQ's t3p5 / t4 codes read straight into integer
+// Trellis-coded weights (the "own format", V2_Q): FITQ's t3 / t3p5 / t4 codes (CODE 2 / 3 / 4) read straight into integer
 // tensor cores (m16n8k32, u8 x s8). Same frame as k_mmtn: a warp owns 16 rows x a slice of K. A lane's tile is its
 // 256 weights of 512 columns (rows g and g + 8, 128 columns each): 64 steps of 4 weights = 16 mma registers x 4.
 // Tile data per lane: CW coarse words (64 chunks of KS bits; chunk st at bit (63 - st) * KS, so the L-bit window
@@ -238,7 +238,8 @@ template <int CODE, int NO>
 __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, int N, int K, int nsg,
                       int RW, int SL, int ystride, int rnd) {
     extern __shared__ int ipart[];                           // [RW][SL][32 lanes][4 * NO]
-    constexpr int W = CODE == 3 ? 28 : 32, KS = CODE == 3 ? 6 : 8, CW = CODE == 3 ? 12 : 16, C2 = CODE == 3 ? 42 : 57;   // C2 = 2 * centre
+    constexpr int W = CODE == 2 ? 24 : CODE == 3 ? 28 : 32, KS = CODE == 2 ? 12 : CODE == 3 ? 6 : 8, CW = CODE == 2 ? 24 : CODE == 3 ? 12 : 16;
+    constexpr float CEN = CODE == 2 ? 32347.0f / 256.0f : CODE == 3 ? 21.0f : 28.5f;
     const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
     const int rw = warp / SL, sl = warp % SL, rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, KT = K / 512;
     const int rs = rb * RW + rw, row0 = rs * 16;
@@ -263,6 +264,11 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
                 for (int i = 0; i < 4; ++i) {
                     const int bit = (63 - (m * 4 + i)) * KS, i0 = bit >> 5, r = bit & 31;
                     uint32_t x = r ? __funnelshift_r(w[i0], w[(i0 + 1) % CW], r) : w[i0];
+                    if (CODE == 2) {                         // t3: the whole step is trellis coded
+                        const uint32_t r1 = x * (i == 0 ? 0x229C08B7u : i == 1 ? 0x1721C301u : i == 2 ? 0x1CBE79B1u : 0xEF93FDEDu);
+                        a[i] = (r1 & 0x87878787u) * 0x11u + r1;
+                        continue;
+                    }
                     if (CODE == 3) x &= 0x00FFFFFFu;
                     const uint32_t A = x * (i == 0 ? 0xA4B0A0D3u : i == 1 ? 0x56A38BFBu : i == 2 ? 0x67BC822Du : 0xED744423u);
                     uint32_t c = (A & 0x0F0F0F0Fu) + ((A >> 4) & 0x0F0F0F0Fu);
@@ -281,7 +287,7 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
     __syncthreads();
     if (sl == 0 && live) {
         const int r0 = row0 + g, r1 = r0 + 8;
-        const float sr0 = 0.5f * srow[r0], sr1 = 0.5f * srow[r1];
+        const float sr0 = srow[r0], sr1 = srow[r1];
         #pragma unroll
         for (int o = 0; o < NO; ++o) {
             int s0 = 0, s1 = 0, s2 = 0, s3 = 0;
@@ -290,9 +296,9 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
                 s0 += pq[0]; s1 += pq[1]; s2 += pq[2]; s3 += pq[3];
             }
             const float4 xq = *(const float4 *)(xt + (size_t)(o * 8 + 2 * t) * 2);   // {sum, scale} of streams 2t and 2t + 1
-            const int c0 = C2 * (int)xq.x, c1 = C2 * (int)xq.z;
-            float v0 = (float)(2 * s0 - c0) * (xq.y * sr0), v1 = (float)(2 * s1 - c1) * (xq.w * sr0);
-            float v2 = (float)(2 * s2 - c0) * (xq.y * sr1), v3 = (float)(2 * s3 - c1) * (xq.w * sr1);
+            const float c0 = CEN * (float)__float_as_int(xq.x), c1 = CEN * (float)__float_as_int(xq.z);   // the sums are exact integers; one rounding each from here on
+            float v0 = ((float)s0 - c0) * (xq.y * sr0), v1 = ((float)s1 - c1) * (xq.w * sr0);
+            float v2 = ((float)s2 - c0) * (xq.y * sr1), v3 = ((float)s3 - c1) * (xq.w * sr1);
             if (rnd) { v0 = bf16r(v0); v1 = bf16r(v1); v2 = bf16r(v2); v3 = bf16r(v3); }
             float *ys = y + (size_t)(o * 8 + 2 * t) * ystride;
             ys[r0] = v0; ys[ystride + r0] = v1; ys[r1] = v2; ys[ystride + r1] = v3;
@@ -300,61 +306,76 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
     }
 }
 
-// Tail of an input stage for k_mmq: xs (shared, K floats) is rotated in place, x~ = H diag(sign) x with H the
-// Hadamard transform of blocks of QB columns (unnormalized: 1 / sqrt(QB) is folded into the row scales), and then
-// rounded to int8 with one scale per vector (max |x~| -> 127), in the fragment order of the integer product:
-// inside every 64 columns, column 32 f + 16 h + 4 t + e is byte 16 t + 8 f + 4 h + e.
-// The transform runs radix 4 through shared memory: two levels per barrier.
+// Tail of an input stage for k_mmq: xs (shared, K floats) is rotated, x~ = H diag(sign) x with H the Hadamard
+// transform of blocks of QB columns (unnormalized: 1 / sqrt(QB) is folded into the row scales), and rounded to int8
+// with one scale per vector (max |x~| -> 127), in the fragment order of the integer product: inside every 64
+// columns, column 32 f + 16 h + 4 t + e is byte 16 t + 8 f + 4 h + e.
+// A thread owns E consecutive values (blockDim = K / E). The levels inside its E values run in registers, the next
+// five by shuffles inside the warp, and only the levels across warps go through shared memory, radix 4, the last
+// of them without a write-back. Maximum and sum are reduced with atomics (integers: independent of the order).
+// xt: {int sum of x8, float scale} per stream.
 __host__ __device__ constexpr int qblock(int k) { int b = 1; while (k % (2 * b) == 0 && 2 * b <= 4096) b *= 2; return b; }
-template <int K>
+template <int K, int E>
 __device__ __forceinline__ void emit_q(float *xs, const float *sg, signed char *x8, float *xt) {
-    __shared__ float qred[33];
-    constexpr int QB = qblock(K);
-    const int t = threadIdx.x, lane = t & 31, warp = t >> 5, nw = blockDim.x >> 5, bd = blockDim.x;
-    int h = 1;
-    if (QB & 0x2AAAAAAA) {                                   // odd number of levels: one radix-2 level, with the signs
-        for (int i = t; i < K / 2; i += bd) {
-            const float u = xs[2 * i] * sg[2 * i], v = xs[2 * i + 1] * sg[2 * i + 1];
-            xs[2 * i] = u + v; xs[2 * i + 1] = u - v;
-        }
-        h = 2;
-    } else for (int i = t; i < K; i += bd) xs[i] *= sg[i];
-    __syncthreads();
-    for (; h < QB; h <<= 2) {
-        for (int i = t; i < K / 4; i += bd) {
-            const int a = ((i & ~(h - 1)) << 2) | (i & (h - 1));
-            const float u0 = xs[a], u1 = xs[a + h], u2 = xs[a + 2 * h], u3 = xs[a + 3 * h];
-            const float p = u0 + u1, q = u0 - u1, r = u2 + u3, w = u2 - u3;
-            xs[a] = p + r; xs[a + h] = q + w; xs[a + 2 * h] = p - r; xs[a + 3 * h] = q - w;
-        }
+    __shared__ int qmax;
+    constexpr int QB = qblock(K), WD = 32 * E;               // WD: values per warp
+    const int t = threadIdx.x, lane = t & 31, i0 = t * E;
+    if (t == 0) { qmax = 0; *(int *)xt = 0; }
+    float v[E];
+    #pragma unroll
+    for (int e = 0; e < E; e += 4) {
+        const float4 a = *(const float4 *)(xs + i0 + e), g = *(const float4 *)(sg + i0 + e);
+        v[e] = a.x * g.x; v[e + 1] = a.y * g.y; v[e + 2] = a.z * g.z; v[e + 3] = a.w * g.w;
+    }
+    #pragma unroll
+    for (int h = 1; h < E; h <<= 1)
+        #pragma unroll
+        for (int e = 0; e < E; ++e) if (!(e & h)) { const float u = v[e], w = v[e + h]; v[e] = u + w; v[e + h] = u - w; }
+    #pragma unroll
+    for (int d = 1; d < 32; d <<= 1)
+        #pragma unroll
+        for (int e = 0; e < E; ++e) { const float o = __shfl_xor_sync(0xffffffffu, v[e], d); v[e] = (lane & d) ? o - v[e] : v[e] + o; }
+    #pragma unroll
+    for (int D = WD; D < QB; ) {                             // levels across warps
+        #pragma unroll
+        for (int e = 0; e < E; e += 4) *(float4 *)(xs + i0 + e) = make_float4(v[e], v[e + 1], v[e + 2], v[e + 3]);
         __syncthreads();
+        if (D * 4 <= QB) {
+            const int j = (i0 / D) & 3; const float *base = xs + i0 - j * D;
+            #pragma unroll
+            for (int e = 0; e < E; ++e) {
+                const float u0 = base[e], u1 = base[e + D], u2 = base[e + 2 * D], u3 = base[e + 3 * D];
+                const float p = (j & 1) ? u0 - u1 : u0 + u1, q = (j & 1) ? u2 - u3 : u2 + u3;
+                v[e] = (j & 2) ? p - q : p + q;
+            }
+            D *= 4;
+        } else {
+            const int j = (i0 / D) & 1; const float *base = xs + i0 - j * D;
+            #pragma unroll
+            for (int e = 0; e < E; ++e) v[e] = j ? base[e] - base[e + D] : base[e] + base[e + D];
+            D *= 2;
+        }
+        if (D < QB) __syncthreads();                         // everyone has read before the next write-back
     }
     float m = 0;
-    for (int i = t; i < K; i += bd) m = fmaxf(m, fabsf(xs[i]));
+    #pragma unroll
+    for (int e = 0; e < E; ++e) m = fmaxf(m, fabsf(v[e]));
     for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
-    if (lane == 0) qred[warp] = m;
+    if (lane == 0) atomicMax(&qmax, __float_as_int(m));      // non-negative floats order like their bits
     __syncthreads();
-    if (warp == 0) {
-        float v = lane < nw ? qred[lane] : 0.0f;
-        for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o));
-        if (lane == 0) qred[32] = v;
-    }
-    __syncthreads();
-    const float mx = qred[32], inv = mx > 0.0f ? 127.0f / mx : 0.0f;
+    const float mx = __int_as_float(qmax), inv = mx > 0.0f ? 127.0f / mx : 0.0f;
     int sum = 0;
-    for (int i = t; i < K; i += bd) {
-        const int c = i & 63, q = (int)rintf(xs[i] * inv);
-        x8[(i & ~63) + ((c >> 2) & 3) * 16 + (c >> 5) * 8 + ((c >> 4) & 1) * 4 + (c & 3)] = (signed char)q;
-        sum += q;
+    #pragma unroll
+    for (int e = 0; e < E; e += 4) {
+        const int c = (i0 + e) & 63;
+        const int q0 = (int)rintf(v[e] * inv), q1 = (int)rintf(v[e + 1] * inv), q2 = (int)rintf(v[e + 2] * inv), q3 = (int)rintf(v[e + 3] * inv);
+        *(uint32_t *)(x8 + ((i0 + e) & ~63) + ((c >> 2) & 3) * 16 + (c >> 5) * 8 + ((c >> 4) & 1) * 4) =
+            (uint32_t)(q0 & 255) | (uint32_t)(q1 & 255) << 8 | (uint32_t)(q2 & 255) << 16 | (uint32_t)(q3 & 255) << 24;
+        sum += q0 + q1 + q2 + q3;
     }
     for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
-    if (lane == 0) qred[warp] = (float)sum;                  // exact: |sum| < 2^24
-    __syncthreads();
-    if (warp == 0) {
-        float v = lane < nw ? qred[lane] : 0.0f;
-        for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
-        if (lane == 0) { xt[0] = v; xt[1] = mx * (1.0f / 127.0f); }
-    }
+    if (lane == 0) atomicAdd((int *)xt, sum);
+    if (t == 0) xt[1] = mx * (1.0f / 127.0f);
 }
 
 // Tail of every input stage: xs (shared, K bf16-valued floats) -> bf16 bits and the 64-wide group sums.
@@ -400,7 +421,7 @@ __global__ void k_prep_norm(const float *x, const float *r, const float *w, floa
     if (add) ((float4 *)(h_out + (size_t)b * H))[t] = v;
     ((float4 *)xs)[t] = make_float4(norm_mul(ww.x, v.x, ih, il), norm_mul(ww.y, v.y, ih, il), norm_mul(ww.z, v.z, ih, il), norm_mul(ww.w, v.w, ih, il));
     __syncthreads();
-    if (qs) emit_q<H>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
+    if (qs) emit_q<H, 4>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
 }
 // x as given (attention output).
 __global__ void k_prep_copy(const float *x, uint16_t *xb, float *gs, const float *qs) {
@@ -408,7 +429,7 @@ __global__ void k_prep_copy(const float *x, uint16_t *xb, float *gs, const float
     const int b = blockIdx.x;
     for (int i = threadIdx.x; i < H; i += blockDim.x) xs[i] = x[(size_t)b * H + i];
     __syncthreads();
-    if (qs) emit_q<H>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
+    if (qs) emit_q<H, H / 512>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
 }
 // Gated DeltaNet output (v1's MODE 3): per-head RMS norm of y, times silu(z) and the norm weight (128 wide).
 // LH * 32 threads: warp = value head, a lane holds four values.
@@ -423,9 +444,10 @@ __global__ void k_prep_gdn(const float *yv, const float *sz, const float *w, uin
     #pragma unroll
     for (int i = 0; i < 4; ++i) xs[hd * LD + lane * 4 + i] = bf16r(z[i] * (wq[i] * (v[i] * a)));
     __syncthreads();
-    if (qs) emit_q<H>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
+    if (qs) emit_q<H, 4>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
 }
 // MLP activation: input = bf16(silu(gate) * up); the rows of gate+up come interleaved (gate, up) and bf16-rounded.
+constexpr int QE_ACT = INTER / 768;                        // values per thread of k_prep_act with the int8 tail (768 threads)
 constexpr size_t ACT_DYN = INTER * 4 + 256 > 48 * 1024 ? (size_t)INTER * 4 : 0;   // above the static limit: dynamic shared memory
 __global__ void k_prep_act(const float *gu, uint16_t *xb, float *gs, const float *qs) {
 #if M_INTER * 4 + 256 > 48 * 1024
@@ -439,7 +461,7 @@ __global__ void k_prep_act(const float *gu, uint16_t *xb, float *gs, const float
         xs[i] = bf16r(silu(p.x) * p.y);
     }
     __syncthreads();
-    if (qs) emit_q<INTER>(xs, qs, (signed char *)xb + (size_t)b * INTER, gs + (size_t)b * 2); else emit_x<INTER>(xs, xb + (size_t)b * INTER, gs + (size_t)b * (INTER / 64));
+    if (qs) emit_q<INTER, QE_ACT>(xs, qs, (signed char *)xb + (size_t)b * INTER, gs + (size_t)b * 2); else emit_x<INTER>(xs, xb + (size_t)b * INTER, gs + (size_t)b * (INTER / 64));
 }
 // Final norm before the output layer, the arithmetic of v1's k_head (256 threads).
 __global__ void k_prep_head(const float *h, const float *r, const float *w, uint16_t *xb, float *gs, const float *qs) {
@@ -451,7 +473,7 @@ __global__ void k_prep_head(const float *h, const float *r, const float *w, uint
     const float inv = 1.0f / sqrtf(block_sum(ss, red) / H + EPS);
     for (int i = threadIdx.x; i < H; i += 256) xs[i] = bf16r(w[i] * (xs[i] * inv));
     __syncthreads();
-    if (qs) emit_q<H>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
+    if (qs) emit_q<H, H / 256>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
 }
 // Greedy pick per stream: best logit (lowest index on ties), margin to the second best; advances the stream.
 __global__ void k_argmax_b(const float *logits, int *tok, int *out, float *margin, int *st, int ctx) {
@@ -696,7 +718,8 @@ __global__ void k_gdn7(const float *proj, const float4 *convw, float4 *ring, con
 
 struct Batch {
     Engine base;                       // weights, tables, the CUDA stream; its state buffers are replaced by [streams][...] ones
-    int B = 16;
+    int B = 16;                        // streams of the matrix products (a multiple of 8)
+    int Ba = 16;                       // active streams: the per-stream kernels run only for these
     float *h, *h2, *r, *proj, *mix, *gu, *ybuf, *szbuf, *logits, *gs, *margin, *mpart, *lpart, *opart;
     uint16_t *xb; int *tok, *out, *st;
     int mmflags = 0;                   // V2_MMFLAGS: 2 = stream-group-major grid for the layer products, 4 = x experiment
@@ -704,8 +727,8 @@ struct Batch {
     int lay[6][2] = {{4, 8}, {4, 8}, {2, 8}, {4, 4}, {2, 16}, {8, 2}};   // (row sets, slices): in, in (attention), out, gate+up, down, head
     int attn_hpb = 1;
     int qthreads = 512;                // V2_QT: threads per block of k_mmq
-    int qmode = 0;                     // V2_Q: 3 = t3p5, 4 = t4 trellis codes through k_mmq (timing experiment: random weights)
-    struct QT { unsigned char *T; float *srow, *sign; };
+    int qmode = 0;                     // V2_Q: trellis-coded weights through k_mmq
+    struct QT { unsigned char *T; float *srow, *sign; int code; };   // code: 2 = t3, 3 = t3p5, 4 = t4
     std::map<const uint32_t *, QT> qt;                      // trellis tiles, row scales and signs of a matrix
     const float *qsg(const QMat &m) const { return qmode ? qt.at(m.W).sign : nullptr; }
     template <class Fn> void each_matrix(Fn fn) {           // (matrix, name in the packed directory, N, K)
@@ -719,11 +742,11 @@ struct Batch {
     // Random tiles: timing only.
     void make_all_qrand() {
         each_matrix([&](const QMat &m, const std::string &, int N, int K) {
-            const size_t nb = (size_t)(N / 16) * (K / 512) * (qmode == 3 ? 7 : 8) * 512;
+            const size_t nb = (size_t)(N / 16) * (K / 512) * (qmode + 4) * 512;
             std::vector<uint64_t> buf(nb / 8);
             uint64_t x = 0x9E3779B97F4A7C15ull ^ (uint64_t)N * 1315423911ull ^ (uint64_t)K;
             for (uint64_t &v : buf) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; v = x; }
-            QT q; CK(cudaMalloc(&q.T, nb)); CK(cudaMemcpy(q.T, buf.data(), nb, cudaMemcpyHostToDevice));
+            QT q; q.code = qmode; CK(cudaMalloc(&q.T, nb)); CK(cudaMemcpy(q.T, buf.data(), nb, cudaMemcpyHostToDevice));
             std::vector<float> sr(N, 0.1455f / sqrtf((float)K)), sg(K, 1.0f);
             CK(cudaMalloc(&q.srow, (size_t)N * 4)); CK(cudaMemcpy(q.srow, sr.data(), (size_t)N * 4, cudaMemcpyHostToDevice));
             CK(cudaMalloc(&q.sign, (size_t)K * 4)); CK(cudaMemcpy(q.sign, sg.data(), (size_t)K * 4, cudaMemcpyHostToDevice));
@@ -751,7 +774,12 @@ struct Batch {
         };
         each_matrix([&](const QMat &m, const std::string &n, int N, int K) {
             QT q;
-            q.T = (unsigned char *)up(n + ".Q", (size_t)(N / 16) * (K / 512) * (qmode == 3 ? 7 : 8) * 512);
+            const auto it = t.find(n + ".Q");
+            if (it == t.end()) { fprintf(stderr, "%s.Q missing in %s\n", n.c_str(), mf.c_str()); exit(1); }
+            const size_t per = (size_t)(N / 16) * (K / 512) * 512;        // bytes per four words of every tile
+            q.code = (int)(it->second.second / per) - 4;                  // 6, 7, 8 chunks of four words = t3, t3p5, t4
+            if (q.code < 2 || q.code > 4 || it->second.second % per) { fprintf(stderr, "%s.Q: unknown code\n", n.c_str()); exit(1); }
+            q.T = (unsigned char *)up(n + ".Q", per * (q.code + 4));
             q.srow = (float *)up(n + ".R", (size_t)N * 4); q.sign = (float *)up(n + ".G", (size_t)K * 4);
             qt[m.W] = q;
         });
@@ -794,7 +822,7 @@ struct Batch {
     int skip = 0;                      // ablation (timing only): 1 input stages, 2 layer products, 4 DeltaNet, 8 attention, 16 head
 
     void init(const char *dir, int ctx, int streams) {
-        B = streams;
+        B = streams; Ba = streams;
         base.load(dir, ctx);
         if (ACT_DYN) CK(cudaFuncSetAttribute((const void *)k_prep_act, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)ACT_DYN));
         CK(cudaFuncSetAttribute((const void *)k_mmtall<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));   // up to 23 slices
@@ -813,22 +841,32 @@ struct Batch {
             else { l.K16 = e.zalloc<uint16_t>((size_t)B * KVH * ctx * HD); l.V16 = e.zalloc<uint16_t>((size_t)B * KVH * ctx * HD); }
         }
     }
+    // k_mmq for ngq groups of 8 * nq streams; (RW, SL) is the layout of the bf16 kernels, reshaped so that the slices
+    // are whole tiles of 512 columns.
+    void qgo(const QT &Q, const signed char *x8, const float *xt, float *y, int N, int K, int nq, int ngq, int RW, int SL, int ystride, int rnd) {
+        const int KT = K / 512, SLq = SL < KT ? SL : KT, RWq = std::max(1, std::min(RW * SL / SLq, qthreads / 32 / SLq));
+        const int gq = (N + RWq * 16 - 1) / (RWq * 16) * ngq; const size_t smq = (size_t)RWq * SLq * 32 * 4 * nq * 4;
+#define QGO(C, O) k_mmq<C, O><<<gq, RWq * SLq * 32, smq, base.s>>>(Q.T, x8, xt, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd)
+        if (Q.code == 2) { if (nq == 1) QGO(2, 1); else QGO(2, 2); }
+        else if (Q.code == 3) { if (nq == 1) QGO(3, 1); else QGO(3, 2); }
+        else { if (nq == 1) QGO(4, 1); else QGO(4, 2); }
+#undef QGO
+    }
+    void setup_q(const char *dir) {                         // V2_Q: trellis-coded weights, the tag of engine/pack_q.py (q-<tag>.bin)
+        const char *tag = getenv("V2_Q");
+        if (!tag) return;
+        qmode = 1;
+        if (getenv("V2_QRAND")) { qmode = !strcmp(tag, "t4") ? 4 : !strcmp(tag, "t3p5") ? 3 : 2; make_all_qrand(); }   // random tiles, timing only
+        else load_q(dir, tag);
+        if (getenv("V2_QT")) qthreads = atoi(getenv("V2_QT"));
+    }
     void mm(const QMat &m, int K, int N, float *y, int ystride, int rnd, const int *lo) {
         if (skip & (N == V ? 16 : 2)) return;
         const int RW = lo[0], SL = lo[1], nsg = B / 16, grid = (N + RW * 16 - 1) / (RW * 16) * nsg;
         {
             const int NO = no[(int)(lo - lay[0]) / 2], ng = B / (8 * NO), gr = (N + RW * 16 - 1) / (RW * 16) * ng;
             const size_t sm = (size_t)RW * SL * 32 * 4 * NO * 4;
-            if (qmode) {                                     // slices are whole tiles of 512 columns
-                const int KT = K / 512, SLq = SL < KT ? SL : KT, RWq = std::max(1, std::min(RW * SL / SLq, qthreads / 32 / SLq)), nq = NO < 2 ? 1 : 2, ngq = B / (8 * nq);
-                const int gq = (N + RWq * 16 - 1) / (RWq * 16) * ngq; const size_t smq = (size_t)RWq * SLq * 32 * 4 * nq * 4;
-                const QT &Q = qt.at(m.W); const signed char *x8 = (const signed char *)xb;
-                if (qmode == 3 && nq == 1) k_mmq<3, 1><<<gq, RWq * SLq * 32, smq, base.s>>>(Q.T, x8, gs, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd);
-                else if (qmode == 3) k_mmq<3, 2><<<gq, RWq * SLq * 32, smq, base.s>>>(Q.T, x8, gs, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd);
-                else if (nq == 1) k_mmq<4, 1><<<gq, RWq * SLq * 32, smq, base.s>>>(Q.T, x8, gs, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd);
-                else k_mmq<4, 2><<<gq, RWq * SLq * 32, smq, base.s>>>(Q.T, x8, gs, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd);
-                return;
-            }
+            if (qmode) { qgo(qt.at(m.W), (const signed char *)xb, gs, y, N, K, NO < 2 ? 1 : 2, B / (8 * (NO < 2 ? 1 : 2)), RW, SL, ystride, rnd); return; }
             const unsigned char *T = tiles.at(m.W);
             if (tall[(int)(lo - lay[0]) / 2] && NO <= 2) {
                 const int gt = (N + 127) / 128 * ng; const size_t st_ = (size_t)SL * 32 * 32 * NO * 4;
@@ -853,37 +891,37 @@ struct Batch {
         const int ctx = base.ctx;
         float *hc = h, *hn = h2;
         Engine &e = base;
-        e.go(k_embed, B, 256, e.embed.W, e.embed.S, e.embed.B, tok, h); e.tick(0);
+        e.go(k_embed, Ba, 256, e.embed.W, e.embed.S, e.embed.B, tok, h); e.tick(0);
         for (int i = 0; i < LAYERS; ++i) {
             const Layer &l = base.L[i];
             const int add = i != 0;
-            if (!(skip & 1)) k_prep_norm<<<B, H / 4, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs, qsg(l.in)); e.tick(1);
+            if (!(skip & 1)) k_prep_norm<<<Ba, H / 4, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs, qsg(l.in)); e.tick(1);
             if (add) std::swap(hc, hn);
             mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]); e.tick(2);
-            if (l.delta) { if (skip & 4) {} else if (gdn_rows == 1) e.go(k_gdn4, B * LH * GDB, 32 * LD / GDB, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st);
-                           else if (gdn_defer && gdn_rows == 2) e.go(gdn_half ? k_gdn7<2, 1> : k_gdn7<2, 0>, B * LH * 4, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i], ybuf, szbuf, st);
-                           else if (gdn_defer) e.go(gdn_half ? k_gdn7<4, 1> : k_gdn7<4, 0>, B * LH * 2, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i], ybuf, szbuf, st);
-                           else if (gdn_rows == 2) e.go(k_gdn6<2>, B * LH * 4, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st);
-                           else e.go(k_gdn6<4>, B * LH * 2, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st); e.tick(3); }
+            if (l.delta) { if (skip & 4) {} else if (gdn_rows == 1) e.go(k_gdn4, Ba * LH * GDB, 32 * LD / GDB, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st);
+                           else if (gdn_defer && gdn_rows == 2) e.go(gdn_half ? k_gdn7<2, 1> : k_gdn7<2, 0>, Ba * LH * 4, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i], ybuf, szbuf, st);
+                           else if (gdn_defer) e.go(gdn_half ? k_gdn7<4, 1> : k_gdn7<4, 0>, Ba * LH * 2, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i], ybuf, szbuf, st);
+                           else if (gdn_rows == 2) e.go(k_gdn6<2>, Ba * LH * 4, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st);
+                           else e.go(k_gdn6<4>, Ba * LH * 2, 512, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, ybuf, szbuf, st); e.tick(3); }
             else if (!(skip & 8)) {
-                if (attn_hpb == 1) e.go(k_attn_x<1>, B * QH * (ctx / CH), 512, proj, l.q_norm, l.k_norm, e.cs, e.sn, l.K16, l.V16, mpart, lpart, opart, mix, st, ctx);
-                else e.go(k_attn_x<2>, B * (QH / 2) * (ctx / CH), 512, proj, l.q_norm, l.k_norm, e.cs, e.sn, l.K16, l.V16, mpart, lpart, opart, mix, st, ctx);
-                e.go(k_attn_c, B * QH * CDP, 512, proj, mpart, lpart, opart, mix, st, ctx); e.tick(4);
+                if (attn_hpb == 1) e.go(k_attn_x<1>, Ba * QH * (ctx / CH), 512, proj, l.q_norm, l.k_norm, e.cs, e.sn, l.K16, l.V16, mpart, lpart, opart, mix, st, ctx);
+                else e.go(k_attn_x<2>, Ba * (QH / 2) * (ctx / CH), 512, proj, l.q_norm, l.k_norm, e.cs, e.sn, l.K16, l.V16, mpart, lpart, opart, mix, st, ctx);
+                e.go(k_attn_c, Ba * QH * CDP, 512, proj, mpart, lpart, opart, mix, st, ctx); e.tick(4);
             }
-            if (skip & 1) {} else if (l.delta) k_prep_gdn<<<B, LH * 32, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs, qsg(l.out));
-            else k_prep_copy<<<B, 512, 0, s>>>(mix, xb, gs, qsg(l.out));
+            if (skip & 1) {} else if (l.delta) k_prep_gdn<<<Ba, LH * 32, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs, qsg(l.out));
+            else k_prep_copy<<<Ba, 512, 0, s>>>(mix, xb, gs, qsg(l.out));
             e.tick(1);
             mm(l.out, H, H, r, H, 1, lay[2]); e.tick(5);
-            if (!(skip & 1)) k_prep_norm<<<B, H / 4, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs, qsg(l.gu)); e.tick(1);
+            if (!(skip & 1)) k_prep_norm<<<Ba, H / 4, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs, qsg(l.gu)); e.tick(1);
             std::swap(hc, hn);
             mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]); e.tick(6);
-            if (!(skip & 1)) k_prep_act<<<B, 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down)); e.tick(1);
+            if (!(skip & 1)) k_prep_act<<<Ba, qmode ? 768 : 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down)); e.tick(1);
             mm(l.down, INTER, H, r, H, 1, lay[4]); e.tick(7);
         }
-        if (!head) { k_advance_b<<<B, 1, 0, s>>>(st); return; }
-        k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm)); e.tick(1);
+        if (!head) { k_advance_b<<<Ba, 1, 0, s>>>(st); return; }
+        k_prep_head<<<Ba, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm)); e.tick(1);
         mm(base.headm, H, V, logits, V, 0, lay[5]); e.tick(8);
-        k_argmax_b<<<B, 1024, 0, s>>>(logits, tok, out, margin, st, ctx); e.tick(9);
+        k_argmax_b<<<Ba, 1024, 0, s>>>(logits, tok, out, margin, st, ctx); e.tick(9);
     }
     // Prompt ingestion (prototype, V2_PREFILL=1): the columns are n consecutive positions of ONE sequence. All matrix
     // products of a layer run once for the whole chunk; only the sequential parts (DeltaNet state, attention with its
@@ -914,14 +952,15 @@ struct Batch {
             k_prep_norm<<<B, H / 4, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs, qsg(l.gu));
             std::swap(hc, hn);
             mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]);
-            k_prep_act<<<B, 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down));
+            k_prep_act<<<B, qmode ? 768 : 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down));
             mm(l.down, INTER, H, r, H, 1, lay[4]);
         }
         if (!head) return;
         k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm));
         const int c = n - 1, gq = c / 16, RW = lay[5][0], SL = lay[5][1], grid = (V + RW * 16 - 1) / (RW * 16);
         const uint16_t *xq = xb + (size_t)gq * 16 * H; const float *gq_s = gs + (size_t)gq * 16 * (H / 64); float *lq = logits + (size_t)gq * 16 * V;
-        k_mmt<0><<<grid, RW * SL * 32, (size_t)RW * SL * 256 * 4, s>>>(tiles.at(base.headm.W), xq, gq_s, lq, V, H, 1, RW, SL, V, 0);
+        if (qmode) { const int o8 = c / 8; qgo(qt.at(base.headm.W), (const signed char *)xb + (size_t)o8 * 8 * H, gs + (size_t)o8 * 16, logits + (size_t)o8 * 8 * V, V, H, 1, 1, RW, SL, V, 0); }
+        else k_mmt<0><<<grid, RW * SL * 32, (size_t)RW * SL * 256 * 4, s>>>(tiles.at(base.headm.W), xq, gq_s, lq, V, H, 1, RW, SL, V, 0);
         k_argmax_b<<<1, 1024, 0, s>>>(logits + (size_t)c * V, tok + c, out, margin, st + c * 256, ctx);
     }
     cudaGraphExec_t capture(bool head) {
@@ -935,8 +974,8 @@ struct Batch {
 
 int main(int argc, char **argv) {
     if (argc < 5) { fprintf(stderr, "usage: v2 <weights dir> <new tokens> <streams> <id> [id ...]\n"); return 2; }
-    const int n_new = atoi(argv[2]), B = atoi(argv[3]);
-    if (B < 8 || B % 8) { fprintf(stderr, "streams must be a multiple of 8\n"); return 2; }
+    const int n_new = atoi(argv[2]), Ba = atoi(argv[3]), B = (Ba + 7) / 8 * 8;     // the products run in octets; the rest per active stream
+    if (Ba < 1) { fprintf(stderr, "streams must be at least 1\n"); return 2; }
     std::vector<int> prompt;
     for (int i = 4; i < argc; ++i) prompt.push_back(atoi(argv[i]));
     if (getenv("V2_PREFILL")) {
@@ -947,7 +986,7 @@ int main(int argc, char **argv) {
         bt.init(argv[1], ctx, Bp);
         if (getenv("V2_LAYOUT")) sscanf(getenv("V2_LAYOUT"), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &bt.lay[0][0], &bt.lay[0][1], &bt.lay[1][0], &bt.lay[1][1],
                                         &bt.lay[2][0], &bt.lay[2][1], &bt.lay[3][0], &bt.lay[3][1], &bt.lay[4][0], &bt.lay[4][1], &bt.lay[5][0], &bt.lay[5][1]);
-        bt.make_all_tiles();
+        bt.setup_q(argv[1]); bt.make_all_tiles();
         struct Ch { int p0, n; bool head; cudaGraphExec_t g; };
         std::vector<Ch> chunks;
         for (int p0 = 0; p0 < T; p0 += Bp) chunks.push_back({p0, std::min(Bp, T - p0), p0 + Bp >= T, nullptr});
@@ -994,6 +1033,7 @@ int main(int argc, char **argv) {
     Batch bt;
     auto t0 = clk::now();
     bt.init(argv[1], getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 1024, B);
+    bt.Ba = Ba;
     {   // Layout defaults by measurement in the engine (bench/results/v2-octets-sweep.txt, v2-9b-octets-layouts.txt).
         const int big[6][2] = {{8, 4}, {8, 4}, {4, 4}, {8, 4}, {2, 16}, {16, 2}}, few9[6][2] = {{2, 8}, {2, 8}, {2, 8}, {2, 8}, {2, 16}, {8, 2}};
         if (B >= 64 || (H > 2048 && B >= 16)) memcpy(bt.lay, big, sizeof big);
@@ -1008,13 +1048,7 @@ int main(int argc, char **argv) {
     if (B % 16) for (int &v : bt.no) v = 1;
     if (getenv("V2_NO")) sscanf(getenv("V2_NO"), "%d,%d,%d,%d,%d,%d", &bt.no[0], &bt.no[1], &bt.no[2], &bt.no[3], &bt.no[4], &bt.no[5]);
     for (int v : bt.no) if (B % (8 * v)) { fprintf(stderr, "streams must be a multiple of 8 x octets per warp\n"); return 2; }
-    if (getenv("V2_QT")) bt.qthreads = atoi(getenv("V2_QT"));
-    if (getenv("V2_Q")) {                                    // t4 or t3p5: trellis-coded weights (engine/pack_q.py); V2_QRAND=1: random tiles, timing only
-        const char *code = getenv("V2_Q");
-        bt.qmode = !strcmp(code, "t4") ? 4 : !strcmp(code, "t3p5") ? 3 : 0;
-        if (!bt.qmode) { fprintf(stderr, "V2_Q must be t4 or t3p5\n"); return 2; }
-        if (getenv("V2_QRAND")) bt.make_all_qrand(); else bt.load_q(argv[1], code);
-    }
+    bt.setup_q(argv[1]);
     bt.make_all_tiles();
     if (getenv("V2_GDN_ROWS")) bt.gdn_rows = atoi(getenv("V2_GDN_ROWS"));
     if (getenv("V2_GDN_DEFER")) bt.gdn_defer = atoi(getenv("V2_GDN_DEFER")) != 0;
@@ -1056,15 +1090,15 @@ int main(int argc, char **argv) {
     CK(cudaMemcpy(out.data(), bt.out, out.size() * sizeof(int), cudaMemcpyDeviceToHost));
     CK(cudaMemcpy(mg.data(), bt.margin, mg.size() * sizeof(float), cudaMemcpyDeviceToHost));
     int same = 0;
-    for (int b = 0; b < B; ++b) same += std::equal(out.begin(), out.begin() + n_new, out.begin() + (size_t)b * ctx);
+    for (int b = 0; b < Ba; ++b) same += std::equal(out.begin(), out.begin() + n_new, out.begin() + (size_t)b * ctx);
     const int show = getenv("V2_SHOW") ? atoi(getenv("V2_SHOW")) : 1;
-    for (int b = 0; b < std::min(show, B); ++b) {
+    for (int b = 0; b < std::min(show, Ba); ++b) {
         printf("MARGINS %d:", b); for (int k = 0; k < n_new; ++k) printf(" %.4f", mg[(size_t)b * ctx + k]); printf("\n");
         printf("TOKENS %d:", b); for (int k = 0; k < n_new; ++k) printf(" %d", out[(size_t)b * ctx + k]); printf("\n");
     }
-    printf("STREAMS: %d, identical to stream 0: %d\n", B, same);
+    printf("STREAMS: %d, identical to stream 0: %d\n", Ba, same);
     const double step_us = ms(t2, t3) / (n_new - 1) * 1e3;
     printf("TIME: load %.0f ms, prompt %zu tokens %.2f ms (TTFT), decode %d steps %.2f ms = %.1f us/step, %.1f tok/s per stream, %.0f tok/s in total\n",
-           ms(t0, t1), prompt.size(), ms(t1, t2), n_new - 1, ms(t2, t3), step_us, 1e6 / step_us, B * 1e6 / step_us);
+           ms(t0, t1), prompt.size(), ms(t1, t2), n_new - 1, ms(t2, t3), step_us, 1e6 / step_us, Ba * 1e6 / step_us);
     return 0;
 }

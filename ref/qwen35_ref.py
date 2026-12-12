@@ -111,7 +111,10 @@ class Model:
         emb = lin("embed_tokens")                           # [V, H] dequantized
         self.embed = bf16(emb)                                    # embedding rows are bf16 activations
         # The output head is tied with the embedding (2B) or a matrix of its own (9B: language_model.lm_head).
-        self.head = lin("lm_head", HEAD_PRE) if (HEAD_PRE + "lm_head.weight") in ck.h else emb
+        head = lin("lm_head", HEAD_PRE) if (HEAD_PRE + "lm_head.weight") in ck.h else None
+        if head is None and linear:                               # tied in the file, but the caller may have a head of its own
+            head = linear("lm_head", HEAD_PRE)
+        self.head = emb if head is None else np.ascontiguousarray(head, dtype=np.float32)
         self.norm = ck.raw("norm.weight")
         self.layers = []
         for i in range(d.LAYERS):

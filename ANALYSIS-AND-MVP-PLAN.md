@@ -788,3 +788,67 @@ Built for real weights: `engine/qformat.py` (the container), `engine/pack_q.py` 
 with `tools/trellis_enc.exe`, beam 64: 9B t3p5 in about 40 min, weight error 1.02 %), loading in v2
 (`V2_Q=t4|t3p5`), `tools/q_eval.py` (quality against the original with the numpy reference). Token and quality
 checks: §24.
+
+## 24. Own weight format on real weights: correct, better than MLX 4-bit, faster (2026-12-12)
+
+The whole chain now runs on real weights: `engine/pack_q.py` codes a model from its float original (rotation by signs
+and a blockwise Hadamard transform on the input side, one scale per row, trellis search in `tools/trellis_enc.exe`),
+`engine/qformat.py` defines the container, `k_mmq` in `engine/v2.cu` multiplies straight from it with integer tensor
+cores, and `tools/q_eval.py` measures quality against the float original with the numpy reference.
+
+**Files.** 9B from the float original: 3.5 bits 3.48 GB (weight error 1.023 % of the energy, 38 min), 4.0 bits
+3.98 GB (0.509 %, 54 min); today's MLX 4-bit file is 5.04 GB. 2B: 828 MB and 945 MB against 1.2 GB.
+
+**Correctness.** Engine against the numpy reference decoding the same file, 6 prompts x 48 tokens, 8 streams:
+9B 3.5 bits 207/288, 9B 4.0 bits 262/288, 2B 3.5 bits 243/288, 2B 4.0 bits 247/288, in every case 0 divergences where
+the reference margin is above 0.25 (the splits are near-ties: int8 activations against float in the reference).
+Prompt ingestion (`V2_PREFILL`) uses the same kernel for its head product and agrees with stepwise decoding except
+at one near-tie (margin 0.0014).
+
+**Quality against the float original (9B, 288 positions of the original's greedy continuations, 220 firm).**
+
+| Weights | Bits per weight | KL mean | KL median | KL p95 | Same top-1 | Same top-1, firm |
+|---|---|---|---|---|---|---|
+| MLX 4-bit (today) | 4.5 | 0.1411 | 0.0194 | 0.876 | 87.8 % | 94.5 % |
+| Own format, 3.5 bits | 3.5 | 0.1302 | 0.0143 | 0.649 | 89.2 % | 95.0 % |
+| Own format, 4.0 bits | 4.0 | 0.0577 | 0.0052 | 0.236 | 93.8 % | 98.2 % |
+
+Without any calibration the 3.5-bit file is already slightly closer to the original than the 4.5-bit file it
+replaces, and the 4.0-bit file has 2.4 times lower KL. (The reference uses float activations; the engine's int8
+activations are covered by the token check above, not by this table.)
+
+**Speed with real weights and the rotation, microseconds per step (total tokens per second), 100 tokens, best of 3**
+(`bench/results/v2-own-format.txt`; two CPU-heavy jobs were running on the machine, the GPU was idle):
+
+| Model, streams | Today (bf16 tiles) | 4.0 bits | 3.5 bits |
+|---|---|---|---|
+| 2B, 1 | 1,463 (684) | 1,385 (722) | 1,343 (745) |
+| 2B, 8 | 1,605 (4,984) | 1,510 (5,297) | 1,460 (5,480) |
+| 2B, 16 | 1,746 (9,166) | 1,720 (9,304) | 1,687 (9,483) |
+| 2B, 32 | 2,424 (13,204) | 2,066 (15,487) | 2,062 (15,517) |
+| 2B, 64 | 3,713 (17,239) | 3,018 (21,207) | 3,083 (20,760) |
+| 9B, 1 | 4,898 (204) | 3,969 (252) | 3,658 (273) |
+| 9B, 8 | 4,660 (1,717) | 4,269 (1,874) | 3,979 (2,011) |
+| 9B, 16 | 5,485 (2,917) | 4,832 (3,312) | 4,573 (3,499) |
+| 9B, 32 | 7,306 (4,380) | 5,919 (5,406) | 5,871 (5,450) |
+| 9B, 64 | 12,012 (5,328) | 8,986 (7,122) | 9,167 (6,982) |
+
+The gain is 3-34 %, largest where the step is memory-bound (9B, many streams). It is smaller than with random tiles
+in section 23 because the rotation is now paid: on 2B the input stages cost 435 us of a 1,469 us step at 8 streams
+against 219 us today.
+
+**Rotation rewritten.** The first version ran every Hadamard level through shared memory. Now a thread owns 4-16
+consecutive values: the levels inside them run in registers, the next five by shuffles inside the warp, and only the
+levels across warps touch shared memory (radix 4, no write-back after the last). Maximum and sum are reduced with
+integer atomics. Same tokens (243/288 and 207/288). 2B, 3.5 bits, us per step: 8 streams 1,469 -> 1,357, 16 streams
+1,703 -> 1,585, 64 streams 3,093 -> 2,990. The input stages are still 320 us at 8 streams (100 us above the bf16
+path), so merging them with their producers remains the next item for few streams.
+
+**Single stream.** v2 with one active stream is slower than v1 (2B 1,343 us against 776; 9B 3,658 against 3,132):
+v2's kernels are laid out for groups of 8. The own format belongs in the single-stream path too.
+
+**Next.** (1) Re-time on an idle machine after the rotation rewrite and tune `k_mmq` layouts per matrix; (2) merge
+input stages; (3) per-matrix bit allocation from the format study (the attention output matrices are 4-7 times more
+sensitive per byte than the rest) and a two-stage head (1-bit coarse pass over all rows, exact rescoring of rows near
+the top: 24 % of the head bytes with the same top-1 in 1,600 of 1,600 measured states); (4) 2B coded from its float
+original; (5) an external baseline on the same card and model (TensorRT-LLM or vLLM, in WSL).

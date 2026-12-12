@@ -15,12 +15,21 @@ import numpy as np
 
 K0 = np.array([0xA4B0A0D3, 0x56A38BFB, 0x67BC822D, 0xED744423], np.uint32)
 K1 = np.array([0xCA260199, 0xE0A3BAE7, 0x30541CA5, 0x6764AA37], np.uint32)
+K_SYAV = np.array([0x229C08B7, 0x1721C301, 0x1CBE79B1, 0xEF93FDED], np.uint32)
 # name: encoder mode, coarse bits per step (kS), window bits (L), coarse words per tile, centre, unit (in row rms)
-CODES = {"t3p5": (3, 6, 24, 12, 21.0, 0.14546477794647217), "t4": (4, 8, 32, 16, 28.5, 0.12019883841276169)}
+# t3: the whole step is trellis coded (value = byte of the code word, no fine bits). t3p5, t4: value = c + 4 f.
+CODES = {"t3": (2, 12, 32, 24, 32347 / 256, 0.02089974470436573),
+         "t3p5": (3, 6, 24, 12, 21.0, 0.14546477794647217), "t4": (4, 8, 32, 16, 28.5, 0.12019883841276169)}
+FINE = {"t3": 0, "t3p5": 2, "t4": 2}                              # uncoded fine bits per weight
 
 
 def words_per_tile(code):
-    return CODES[code][3] + 16
+    return CODES[code][3] + (16 if FINE[code] else 0)
+
+
+def code_of_size(nbytes, n, k):
+    """The code of a matrix from the size of its tile data."""
+    return {words_per_tile(c): c for c in CODES}[nbytes * 64 // (n * k)]
 
 
 def block_of(k):
@@ -62,6 +71,9 @@ def coarse_values(code, ch):
         win |= np.roll(ch, j, axis=1).astype(np.uint64) << np.uint64(ks * j)
     x = (win & np.uint64((1 << L) - 1)).astype(np.uint32)
     ph = np.arange(64) & 3
+    if mode <= 2:
+        r1 = x * K_SYAV[ph][None, :]
+        return np.ascontiguousarray((r1 & np.uint32(0x87878787)) * np.uint32(0x11) + r1).view(np.uint8).reshape(len(ch), 64, 4)
     a = x * K0[ph][None, :]
     c = (a & np.uint32(0x0F0F0F0F)) + ((a >> np.uint32(4)) & np.uint32(0x0F0F0F0F))
     if mode >= 4:
@@ -82,6 +94,8 @@ def pack_words(code, ch, f):
     else:
         bits = ((rev[:, :, None] >> np.arange(ks, dtype=np.uint16)) & 1).astype(np.uint8).reshape(n, 64 * ks)
         coarse = np.packbits(bits, axis=1, bitorder="little").view(np.uint32)
+    if not FINE[code]:
+        return np.ascontiguousarray(coarse)
     sh = (8 * np.arange(4, dtype=np.uint32)[None, :] + 2 * np.arange(4, dtype=np.uint32)[:, None])      # [i, v]
     fine = (f.reshape(n, 16, 4, 4).astype(np.uint32) << sh[None, None]).sum(axis=(2, 3), dtype=np.uint32)
     return np.concatenate([coarse, fine], axis=1)
@@ -98,6 +112,8 @@ def unpack_words(code, w):
         bits = np.unpackbits(cb, axis=1, bitorder="little").reshape(n, 64, ks)
         rev = (bits.astype(np.uint16) << np.arange(ks, dtype=np.uint16)).sum(axis=2, dtype=np.uint16)
     ch = np.ascontiguousarray(rev[:, ::-1])
+    if not FINE[code]:
+        return coarse_values(code, ch).astype(np.float32)
     sh = (8 * np.arange(4, dtype=np.uint32)[None, :] + 2 * np.arange(4, dtype=np.uint32)[:, None])
     f = ((w[:, cw:, None, None] >> sh[None, None]) & np.uint32(3)).reshape(n, 64, 4)
     return coarse_values(code, ch).astype(np.float32) + 4.0 * f.astype(np.float32)
@@ -118,9 +134,9 @@ def tile_words(raw, code):
 class QFile:
     """Reader of q-<code>.bin / .txt: decoded matrices in the original basis, for the reference implementation."""
 
-    def __init__(self, packed_dir, code):
+    def __init__(self, packed_dir, tag):
         import os
-        self.code = code
+        code = tag
         self.f = open(os.path.join(packed_dir, f"q-{code}.bin"), "rb")
         self.t = {}
         for line in open(os.path.join(packed_dir, f"q-{code}.txt")):
@@ -134,10 +150,10 @@ class QFile:
 
     def matrix(self, name):
         """The engine's matrix `name` ([N, K], engine row order), decoded and rotated back."""
-        centre, unit = CODES[self.code][4:6]
         r = np.frombuffer(self.raw(name + ".R"), np.float32)             # row scale, unit and 1 / sqrt(block) folded in
         sg = np.frombuffer(self.raw(name + ".G"), np.float32)
         n, k = len(r), len(sg)
-        q = from_steps(unpack_words(self.code, tile_words(self.raw(name + ".Q"), self.code)), n, k)
-        wt = np.ascontiguousarray((q - np.float32(centre)) * r[:, None])
+        code = code_of_size(self.t[name + ".Q"][1], n, k)
+        q = from_steps(unpack_words(code, tile_words(self.raw(name + ".Q"), code)), n, k)
+        wt = np.ascontiguousarray((q - np.float32(CODES[code][4])) * r[:, None])
         return fwht(wt, block_of(k)) * sg[None, :]                       # W = W~ H diag(sign) / sqrt(b)

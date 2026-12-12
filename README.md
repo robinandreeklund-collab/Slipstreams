@@ -32,6 +32,21 @@ Qwen3.5-9B, MLX 4-bit, the same file in both engines (the 9B path is ported but 
 
 Tokens are checked against a numpy reference implementation (`ref/qwen35_ref.py`) and against TensorFold's output.
 
+### Own weight format (experimental, `V2_Q`)
+
+Weights coded from the float original into trellis-coded tiles that the kernel multiplies with integer tensor cores
+(`engine/pack_q.py`, `engine/qformat.py`, `k_mmq` in `engine/v2.cu`). Qwen3.5-9B, quality against the float original
+on 288 positions, and speed at 64 streams:
+
+| Weights | File | KL to the original | Same top-1 | 64 streams |
+|---|---|---|---|---|
+| MLX 4-bit (4.5 bits per weight) | 5.04 GB | 0.141 | 87.8 % | 5,328 tok/s |
+| Own format, 3.5 bits | 3.48 GB | 0.130 | 89.2 % | 6,982 tok/s |
+| Own format, 4.0 bits | 3.98 GB | 0.058 | 93.8 % | 7,122 tok/s |
+
+On Qwen3.5-2B the same format gives 21,207 tok/s at 64 streams (17,239 with the MLX file). Details in section 24 of
+the plan.
+
 ## Layout
 
 | Path | What |

@@ -1,9 +1,11 @@
 """Encodes the matrices of a float (bf16 / fp32 safetensors) Qwen3.5 model into trellis-coded tiles (engine/qformat.py)
 next to an existing packed directory. Everything else (norms, embedding, convolution) stays as engine/pack.py wrote it.
 
-  python engine/pack_q.py <float model dir> <packed dir> <t4|t3p5> [beam] [first n matrices]
+  python engine/pack_q.py <float model dir> <packed dir> <tag> [beam] [first n matrices] [codes]
 
-Writes <packed dir>/q-<code>.bin and q-<code>.txt: per matrix <name>.Q (tiles), <name>.R (row scales, f32 [N], unit and
+<tag> names the result; codes is e.g. "t3p5,head=t3" (default code, then exceptions by matrix name or name suffix);
+without it the tag itself is the code (t3, t3p5, t4).
+Writes <packed dir>/q-<tag>.bin and q-<tag>.txt: per matrix <name>.Q (tiles), <name>.R (row scales, f32 [N], unit and
 1 / sqrt(block) folded in) and <name>.G (signs, f32 [K]). Rows are in the engine's order (gate and up interleaved).
 The encoder is tools/trellis_enc.exe (beam search per tile on the GPU); no calibration data is used: every weight is
 rounded towards the original (minimum weight error).
@@ -52,6 +54,30 @@ class Float:
         return np.frombuffer(buf, {"F32": np.float32, "F16": np.float16}[e["dtype"]]).reshape(e["shape"]).astype(np.float32)
 
 
+class Mlx:
+    """An MLX 4-bit model read as if it were the float original (a second quantization on top of the first: only for
+    models whose float original is not at hand). Keys are translated to the float file's names."""
+
+    def __init__(self, path):
+        sys.path.insert(0, os.path.join(HERE, "..", "ref"))
+        from qwen35_ref import HEAD_PRE, PRE as MPRE, Checkpoint
+        self.ck, self.h, self.src = Checkpoint(path), {}, {}
+        for k in self.ck.h:
+            if k.startswith(MPRE):
+                self.h[PRE + k[len(MPRE):]] = self.src[PRE + k[len(MPRE):]] = (k[len(MPRE):], MPRE)
+            elif k.startswith(HEAD_PRE):
+                self.h[k[len(HEAD_PRE):]] = self.src[k[len(HEAD_PRE):]] = (k[len(HEAD_PRE):], HEAD_PRE)
+
+    def get(self, key):
+        name, pre = self.src[key]
+        return self.ck.linear(name[:-len(".weight")], pre)
+
+
+def source(path):
+    fl = Float(path)
+    return Mlx(path) if any(k.endswith(".scales") for k in fl.h) else fl
+
+
 def matrices(fl):
     """(engine name, [keys of the parts], interleave) in the order the engine reads them."""
     out = []
@@ -89,12 +115,20 @@ def encode(code, tg, beam, tmp):
 
 
 def main():
-    fdir, out_dir, code = sys.argv[1:4]
+    fdir, out_dir, tag = sys.argv[1:4]
     beam = int(sys.argv[4]) if len(sys.argv) > 4 else 64
     limit = int(sys.argv[5]) if len(sys.argv) > 5 else 1 << 30
-    centre, unit = qf.CODES[code][4:6]
-    fl = Float(fdir)
-    blob = open(os.path.join(out_dir, f"q-{code}.bin"), "wb")
+    spec = (sys.argv[6] if len(sys.argv) > 6 else tag).split(",")
+    special = dict(e.split("=") for e in spec[1:])
+
+    def code_for(name):
+        for key, c in special.items():
+            if name == key or name.endswith("." + key):
+                return c
+        return spec[0]
+
+    fl = source(fdir)
+    blob = open(os.path.join(out_dir, f"q-{tag}.bin"), "wb")
     manifest = []
 
     def put(name, arr):
@@ -112,6 +146,8 @@ def main():
                 half = len(w) // 2
                 w = np.ascontiguousarray(np.stack([w[:half], w[half:]], axis=1).reshape(w.shape))     # row 2j = gate j, 2j + 1 = up j
             n, k = w.shape
+            code = code_for(name)
+            centre, unit = qf.CODES[code][4:6]
             assert n % 16 == 0 and k % 512 == 0, (name, n, k)
             block = qf.block_of(k)
             sg = np.random.default_rng(zlib.crc32(name.encode())).choice(np.array([-1.0, 1.0], np.float32), k)
@@ -125,7 +161,7 @@ def main():
                 tg = qf.to_steps(wt / (s[:, None] * np.float32(unit)) + np.float32(centre))
                 ch = encode(code, tg, beam, tmp)
                 c = qf.coarse_values(code, ch).astype(np.float32)
-                f = np.clip(np.rint((tg - c) / 4.0), 0, 3)
+                f = np.clip(np.rint((tg - c) / 4.0), 0, 3) if qf.FINE[code] else np.zeros_like(c)
                 wd = qf.pack_words(code, ch, f.astype(np.uint8))
                 q = qf.unpack_words(code, wd)                             # what the engine will see
                 assert np.array_equal(q, c + 4.0 * f), name
@@ -139,13 +175,13 @@ def main():
             put(name + ".G", sg)
             tot_e += err
             tot_w += en
-            print(f"{name:<10} [{n:>6} x {k:>5}] error {100 * err / en:.3f} %   {time.time() - t0:7.0f} s", flush=True)
+            print(f"{name:<10} {code:<5} [{n:>6} x {k:>5}] error {100 * err / en:.3f} %   {time.time() - t0:7.0f} s", flush=True)
     total = blob.tell()
     blob.close()
-    with open(os.path.join(out_dir, f"q-{code}.txt"), "w") as f:
+    with open(os.path.join(out_dir, f"q-{tag}.txt"), "w") as f:
         for name, off, size in manifest:
             f.write(f"{name} {off} {size}\n")
-    print(f"{code}, beam {beam}: {len(manifest) // 3} matrices, {total / 1e6:.1f} MB, weight error {100 * tot_e / tot_w:.3f} % of the energy")
+    print(f"{tag} ({','.join(spec)}), beam {beam}: {len(manifest) // 3} matrices, {total / 1e6:.1f} MB, weight error {100 * tot_e / tot_w:.3f} % of the energy")
 
 
 if __name__ == "__main__":
