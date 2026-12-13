@@ -214,7 +214,7 @@ struct Server4 {
             if (r.job->usage) frame(o, head_json(r) + ",\"choices\":[]" + usage(r) + "}");
             o += "e\r\ndata: [DONE]\n\n\r\n0\r\n\r\n";
         } else {
-            for (std::string &s : r.acc) while (!s.empty() && strchr(" \n\r\t", s.back())) s.pop_back();
+            if (r.job->chat) for (std::string &s : r.acc) while (!s.empty() && strchr(" \n\r\t", s.back())) s.pop_back();   // a chat reply ends without white space; a text completion is returned as it is
             std::string c = ",\"choices\":[{\"index\":0,";
             if (!r.job->chat) { c += "\"text\":\""; jesc(r.acc[1], c); c += "\""; }
             else {
