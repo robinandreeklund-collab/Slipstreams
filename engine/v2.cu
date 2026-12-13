@@ -1502,6 +1502,7 @@ struct Batch {
     int qthreads = 512;                // V2_QT: threads per block of k_mmq
     int pf1 = 1, pf1_blocks = 48, pf1_threads = 64, pf1_u = 32; int pf1_maxb = getenv("V2_PF1_MAXB") ? atoi(getenv("V2_PF1_MAXB")) : 32;   // largest batch the conveyor runs for (64 streams: no gain)   // V2_PF1=lead[,blocks,threads,loads in flight]: weight conveyor for one stream, lead in products; -1 = off
     cudaStream_t s2 = nullptr; std::vector<cudaEvent_t> evs; size_t evn = 0; unsigned *pfsink = nullptr;
+    int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : V;   // tokens the draft head picks among
     bool mtp_on = false; Layer M; QMat mfc; const float *m_ne = nullptr, *m_nh = nullptr, *m_norm = nullptr;   // the draft head (load_mtp)
     float *mh = nullptr, *mh2 = nullptr, *hfin = nullptr, *memb = nullptr; int *mst = nullptr, *mpick = nullptr, *mtok = nullptr, *mforce = nullptr; char *mtp_base = nullptr;
     int pair = 0; int *ppick = nullptr;   // pair: 1 = the pick goes to ppick and the host keeps the positions; 2 = also: stream 1 is the next position of stream 0's sequence
@@ -1808,7 +1809,9 @@ struct Batch {
         mm(M.down, INTER, H, r, H, 1, lay[4]);
         k_prep_head<<<Ba, 256, 0, s>>>(mh2, r, m_norm, xb, gs, qsg(base.headm), nullptr);
         const int nq = B % (8 * no[5]) ? 1 : no[5];
-        const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
+        // A draft only has to be right often: the head's pick is taken among the first mtp_rows tokens of the vocabulary
+        // (the output layer is 222 MB on 2B, most of a draft's cost; frequent tokens have low ids).
+        const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, std::min(V, mtp_rows), H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
         k_pick_cols<<<Ba, 1024, 0, s>>>(tops, nset, mpick);
     }
     // The conveyor's launch for product j of the step (4 per layer: in, out, gate+up, down): it may start when

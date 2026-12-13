@@ -1737,3 +1737,23 @@ The drafter's own cost is not in those numbers. Two more facts about it from the
 earlier positions the head is right 65 % of the time instead of 80 %, and with a context that only starts where the
 answer starts it loses 3 to 8 points, so the head has to run over every position, the prompt included. And its
 weights follow the float file's convention (norm weights stored minus one), so the packer adds the one back.
+
+**The head in the engine** (`V2_MTP=1`, `tools/pack_mtp.py`, numbers in `bench/results/v2-pair-mtp.txt`). The head's
+five matrices are packed as 4-bit tiles (34 MB) and run with the engine's existing kernels after every pass: the
+embedding of the pick, the two norms, `fc`, the attention layer with a cache of its own, the MLP, the norm and the
+shared output layer. On 2B, one sequence, greedy:
+
+| Text | Drafts held | Tokens per pass | us per pass | tok/s | Plain decoding |
+|---|---|---|---|---|---|
+| chat prompt, 700 tokens | 94.7 % | 1.93 | 1,465 | 1,314 | 983 |
+| free running from one token, 700 tokens | 88.1 % | 1.83 | 1,459 | 1,251 | 983 |
+
+The tokens equal plain decoding in every run. The head costs about 265 us per pass, half of it the second trip
+through the 222 MB output layer. Letting the draft be picked among the first 65,536 tokens only saves 107 us and
+loses 2 to 6 points of held drafts: 1,355 and 1,325 tok/s.
+
+Left to do, with what each is worth: the server (a pass yields one or two tokens; the acceptance has to be decided
+on the device because the server launches several steps ahead); the head over the prompt as well (3 to 8 points);
+drafts at folding positions (4 %); both columns' DeltaNet step in one kernel (70 us per pass); the output layer's
+first 90 MB fetched while the head's layer runs (50 us); then the same for Qwen4, where a step is 5 ms and the head
+is one layer of forty.
