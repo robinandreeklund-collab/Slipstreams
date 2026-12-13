@@ -60,9 +60,9 @@ with the MLX 4-bit file. Tokens per second at 1 / 8 / 32 / 64 concurrent request
 
 What the table does and does not say:
 
-- **Client.** Slipstream is measured with `bench/loadgen.cpp`, TensorFold with `bench/bench.py`. A lead of 1.35
-  to 1.4 times at one request is more than another client changes (the two clients differ by a few per cent on the
-  same server); the lead at 32 and 64 is far outside it.
+- **Client.** Slipstream is measured with `bench/loadgen.cpp`, TensorFold with `bench/bench.py`. The two
+  clients have not been compared on the same server, so read the lead at one request (1.35 to 1.4 times) with that
+  in mind; the lead at 32 and 64 is far outside what a client can change.
 - **Size.** Everything the engine reads: the coded matrices (0.83 GB and 3.48 GB) plus the embedding table, which
   is still taken from the MLX file (0.29 GB and 0.57 GB). On 2B the output layer shares the embedding in the MLX
   file and is coded separately in the own format, which is why the own format is not smaller there.
