@@ -1376,3 +1376,53 @@ Design decisions taken:
 Next: the float ground truth on the real model against transformers, the 4-bit pack of the real weights (hours of
 encoder time), the same layer-by-layer check there, then the speed work: one captured graph per step, fused stages,
 the experts of many streams grouped per expert.
+
+## 37. Qwen4: the first step times, and what they say (2026-12-13)
+
+Float ground truth on the real checkpoint: `tools/q4_ref.py` against transformers on Qwen4-35B-A3B itself gives the
+same 24 tokens ("The capital of Sweden is Stockholm."), residual norms within 1.3e-6 over 58 positions
+(`bench/results/q4-truth.txt`). The 4-bit pack of the real weights is running (about 3 minutes per layer when the
+encoder has the GPU alone); until it is done the engine is timed with random weights in the real sizes
+(`q4.exe random t4`), which times the kernels and nothing else. Numbers in `bench/results/q4-step.txt`.
+
+| One stream | us per step |
+|---|---|
+| every stage a kernel launched from the host | 97,900 |
+| the step as one captured graph, tokens and positions on the device, the two slow kernels over many blocks | 6,880 |
+| attention's preparation a block per vector | 6,000 |
+| router and shared expert as a side branch of the graph | 5,500 |
+| a warp per tile of K where a product has few rows | 5,000 |
+| smaller changes | 4,930 (203 tokens/s) |
+
+| Streams (each its own prompt) | us per step | tokens/s |
+|---|---|---|
+| 8 | 8,863 | 903 |
+| 32 | 13,324 | 2,402 |
+| 64 | 23,052 | 2,776 |
+| 128 | 39,252 | 3,261 |
+
+What was learned:
+- A kernel as a graph node costs 0.78 us (`bench/gridsync.cu`); a barrier inside one cooperative kernel costs the
+  same. So the 900 kernels of a step are not a launch problem: the step is the sum of their latencies, 2 to 10 us
+  each, and a kernel that is one block per stream runs on one multiprocessor of 170. One stream gets faster by
+  spreading each stage over blocks and by running independent stages beside each other, not by fusing kernels.
+- A stage's cost is measured by leaving it out of the graph (`Q4_SKIP`). Timing repeated launches with a
+  synchronization in between measures the driver, not the kernel.
+- The residual gates are the largest part for one stream (norm, down product, up projection, rounding: 81 times
+  per token, about 2.2 ms of 6.9), then the DeltaNet stages.
+- For many streams the cost is memory traffic that is per stream: the gate's up projection (4 MB of bf16 per
+  gate) and the router (2 MB per layer) were read once per stream; they are now read once per eight streams
+  (64 streams: 29.2 to 23.1 ms together with the grouping below). The DeltaNet state is 63 MB per stream in
+  float32, read and written every token: 8 GB per step at 64 streams, and the reason 256 streams do not fit.
+- Expert choices are grouped on the device (`k4_group`): one job per expert and up to eight streams that chose it.
+  With random routing 64 streams choose about 220 different experts per layer, so the saving is small there; a
+  real router's choices have to be measured on the real weights.
+
+The floor for one stream: per token about 1.65 GB of 4-bit weights, 0.9 ms at the card's memory bandwidth; the head
+alone (508 million weights) takes 168 us, which is that rate. The step is at 4.9 ms, 5.4 times the floor.
+
+Next, in order: (1) the real weights in the engine and the layer-by-layer check against the packed reference;
+(2) the gate: its norm in two blocks with a second small rounding kernel, its rounding beside the router; the
+DeltaNet state in half precision (memory and traffic halved, to be checked against the reference); (3) the
+gate's up projection as tiles, so that it runs on the tensor cores and is shared by all streams; (4) the server
+(chat protocol, per-stream positions, arrivals while others run); (5) TensorFold 1.4.2 on the same model.
