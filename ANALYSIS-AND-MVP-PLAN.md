@@ -1426,3 +1426,49 @@ Next, in order: (1) the real weights in the engine and the layer-by-layer check 
 DeltaNet state in half precision (memory and traffic halved, to be checked against the reference); (3) the
 gate's up projection as tiles, so that it runs on the tensor cores and is shared by all streams; (4) the server
 (chat protocol, per-stream positions, arrivals while others run); (5) TensorFold 1.4.2 on the same model.
+
+## 38. Qwen4 on the real weights: check, server, first comparison (2026-12-13)
+
+**Packed.** `pack_q4.py` at 4 bits: 17.3 GB of coded matrices, squared weight error 0.51 % per matrix, 3 h 24 min
+(shared GPU). No calibration yet.
+
+**Checked.** The engine answers the test prompt with the float model's tokens up to the end-of-sequence token.
+Layer by layer against the packed reference (46 positions, 40 layers): median 2.15e-7, 39.6 % over 1e-5, max 8.8e-2.
+The pattern is the one seen on the random model in real widths: a layer is at 1e-7 until an int8 rounding of its
+input falls the other way at one position, and at 1e-3 after that, because the DeltaNet state keeps the trace.
+
+**The n-gram table no longer costs the start.** Reading 41 GB into pinned memory took 110 of the 132 seconds of
+loading, and the allocation failed from 64 streams on. The table now stays in its files (mapped), and the host looks
+up the 16 rows of each stream's next token into a small pinned mailbox that the device reads. Load 20 s, same tokens,
+same step time, 64 and 128 streams run. The price: the host must know each stream's token before the step, so one
+step is in flight at a time (it was already so). `Q4_PIN_TABLE=1` keeps the old mode.
+
+**Server** (`engine/serve_q4.cu`, network thread shared with `serve.cu` through `engine/net.h`). Slots, one graph
+per prepared stream count with and without the control part, control and picks through pinned mailboxes, a reset
+kernel for the DeltaNet state and the conv histories of a new sequence. Chat through the model's own protocol
+(`chat_q4.h`); the reply is split into reasoning, content and tool calls. Scheduler check: 12 scripted requests
+through 8 slots with arrivals at different steps and reused slots give the tokens of the engine alone.
+
+**Numbers** (tok/s in total, `bench/bench.py`, 256 tokens):
+
+| Concurrent | Slipstream t4 through HTTP | Engine alone | TensorFold 1.4.2, TFQ-4.05 |
+|---|---|---|---|
+| 1 | 174 | 199 | 20-21 (29-31 with drafts) |
+| 4 | 512-516 | | 44 |
+| 8 | 953 | 909 | does not load |
+| 32 | 2,680-2,693 | 2,433 | does not load |
+
+(The engine-alone column gives every stream a different prompt of 35 tokens; the HTTP column runs two prompts, so
+more streams share experts. They are not the same load.)
+
+**What is not shown.** Quality: TensorFold states KL 0.035 for its file; ours is unmeasured and uncalibrated.
+Until that number exists the comparison is speed at an unknown quality difference.
+
+**Next.**
+1. KL of the packed Qwen4 against the float model (the reference exists; needs the logits of both on held-out text).
+2. One request through HTTP costs 174 against 199 in the engine: prompt tokens go in one per step (TTFT 255 ms for
+   50 tokens). Chunked ingestion as in `serve.cu`.
+3. The single-stream step in `serve.cu` for 2B/9B: a lone request runs the 8-stream kernels (805 against 1,289
+   tok/s). Give it the single-stream slicing.
+4. Drafting: verify guessed tokens through the chunk path (copies from the context, the MTP head for Qwen4).
+5. Sampling in the Qwen4 server, per-expert codes from routed-token counts, calibration.

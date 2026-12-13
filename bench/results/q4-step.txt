@@ -35,3 +35,28 @@ Many streams, every stream its own prompt (--vary), us per step and tokens per s
       256            -             out of memory (DeltaNet state: 63 MB per stream in float32)
 Check: 40 streams with different prompts give 40 different outputs, and a stream's tokens equal those of a run
 alone with its prompt (5 of 5 compared, tools: --vary / --variant).
+
+Real weights (2026-12-13, packad t4, 17.3 GB coded; prompt of 35 tokens, 40 generated, every stream its own prompt)
+  streams   us/step mean   best     tok/s
+  1         5,173          5,043    193-199   tokens equal to the float reference up to the end-of-sequence token
+  8         8,805          8,558    909
+  32        13,152         12,674   2,433
+  64        23,429         22,519   2,732
+  128       40,238         39,355   3,181
+  load: 20 s with the n-gram table mapped from its files (rows looked up by the host); 132 s with the table read
+  into pinned memory (Q4_PIN_TABLE=1), which also failed to allocate from 64 streams on. Same tokens in both modes.
+
+Layer by layer against tools/q4_ref.py --q --force on the real weights (46 positions x 40 layers): median 2.15e-07,
+share over 1e-5 39.6 %, max 8.8e-02; layers are either at 1e-7 or, once an int8 rounding of the input has fallen the
+other way at some position, at 1e-3 for the positions after it (the DeltaNet state keeps the trace). The packed
+reference generates the same tokens as the engine.
+
+Through HTTP (engine/serve_q4.cu, 32 slots, context 2048; bench/bench.py, 256 tokens, 3 repeats), tok/s in total:
+  concurrent   Slipstream t4      TensorFold 1.4.2 TFQ-4.05 (context 8192)
+  1            174                20-21 (29-31 on a first request, with MTP drafts)
+  4            512-516            44
+  8            953                does not load (admission 30.0 GB of 28.3 GB; 28.9 GB at context 2048)
+  32           2,680-2,693        does not load (62.6 GB)
+  TensorFold during its run: 85 % GPU utilization, 220 W, 23.9 GB.
+  Scheduler check: 12 scripted requests through 8 slots (arrivals at different steps, slots reused) give the tokens
+  of the engine alone, 0 of 12 differ.

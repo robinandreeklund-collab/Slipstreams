@@ -1,0 +1,361 @@
+// Slipstream server for Qwen4: engine q4 behind an OpenAI-compatible HTTP interface, with requests that come and go.
+//
+//   serve-q4.exe <packed dir> <tag> <slots> [port]              POST /v1/completions, /v1/chat/completions; GET /health, /v1/models
+//   serve-q4.exe <packed dir> <tag> <slots> --script <file>     scheduler check without a network
+//
+// Scheduler. The engine is loaded with <slots> streams; a request takes the lowest free slot. Every step runs the first
+// n slots, n being the smallest prepared stream count that covers the occupied ones, as one captured graph per n.
+// Control goes up in a pinned mailbox that the device addresses directly: per slot a forced token (the prompt, one
+// token per step) or -1 (the slot feeds itself its own pick on the device), a new-sequence flag and a hold flag for
+// empty slots. The picks come back in a second mailbox with a step number, and the host sees the number change, so a
+// step is one graph of kernels and no other call. A step in which no slot's control differs from what the device
+// already has takes a graph without the control part. One step is in flight at a time: an end-of-sequence token is
+// seen before the next step is launched.
+//
+// Chat requests are encoded by the model's own protocol (chat_q4.h); the reply is split into reasoning_content,
+// content and tool_calls. Decoding is greedy: temperature, top_p and top_k are accepted and not yet applied.
+// Threads: the main thread owns the GPU and the slots, one network thread owns all sockets (net.h).
+#define Q4_NO_MAIN
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+#include "q4.cu"
+#include "tok.h"
+#include "json.h"
+#include "chat_q4.h"
+#include "net.h"
+#include <immintrin.h>
+#include <thread>
+
+// ---------------------------------------------------------------- slot control on the device
+struct C4 { int force, flags; };                             // flags: 1 = new sequence, 2 = held (empty slot)
+__global__ void k4s_mail_in(const C4 *mail, C4 *c) { c[threadIdx.x] = mail[threadIdx.x]; }
+// A new or a held slot starts at position 0 (a held one keeps running there, so it never leaves its buffers).
+__global__ void k4s_apply(const C4 *c, int *ctl, int *hold, int *posd, int *hist) {
+    const int b = threadIdx.x; const C4 x = c[b];
+    ctl[b] = x.force; hold[b] = x.flags >> 1 & 1;
+    if (x.flags & 3) { posd[b] = 0; hist[2 * b] = q4::tEOS; hist[2 * b + 1] = q4::tEOS; }
+}
+// Clears the state a new sequence must not inherit: per DeltaNet layer the conv history and the state, and the conv
+// history of the n-gram gate. The attention caches need nothing: they are read only below the slot's position.
+struct Reset4 { float *p[2]; uint32_t words[2]; };
+__global__ void k4s_reset(const Reset4 *tab, const C4 *c, int B, int parts) {
+    const Reset4 t = tab[blockIdx.x / parts]; const int part = blockIdx.x % parts;
+    for (int b = 0; b < B; ++b) {
+        if (!(c[b].flags & 1)) continue;
+        for (int k = 0; k < 2; ++k) {
+            const uint32_t w = t.words[k], lo = (uint32_t)((uint64_t)w * part / parts), hi = (uint32_t)((uint64_t)w * (part + 1) / parts);
+            float *p = t.p[k] + (size_t)b * w;
+            for (uint32_t i = lo + threadIdx.x; i < hi; i += blockDim.x) p[i] = 0.0f;
+        }
+    }
+}
+__global__ void k4s_mail_out(const int *pick, int *mail, int n, int *counter) {
+    if ((int)threadIdx.x < n) mail[16 + threadIdx.x] = pick[threadIdx.x];
+    __syncthreads();
+    if (threadIdx.x == 0) { const int c = *counter + 1; *counter = c; mail[0] = c; }
+}
+
+// ---------------------------------------------------------------- engine thread
+struct Run4 {                                                // a request in a slot
+    std::shared_ptr<Job> job; int slot = 0, produced = 0, scheduled = 0; bool closing = false, finished = false, first = true;
+    int phase = 1; bool started[2] = {false, false};         // phase: 0 reasoning, 1 content, 2 inside tool calls (held back until the end)
+    Utf8Stream u8; std::string acc[2]; std::vector<int> ids; clk::time_point t0;
+};
+struct Slot4 { std::shared_ptr<Run4> run; int fed = 0, pos = 0; };
+struct Scripted4 { int step; std::shared_ptr<Job> job; };
+
+struct Server4 {
+    q4::Engine4 e; Tok tok; Shared sh; int Bmax = 0, ctx = 0;
+    std::vector<int> sizes; std::map<int, cudaGraphExec_t> graphs;
+    C4 *ctl_dev = nullptr, *mail_ctl = nullptr; int *mail_tok = nullptr, *counter_dev = nullptr; Reset4 *tab_dev = nullptr; int n_reset = 0;
+    std::vector<C4> dev;                                     // what the device has per slot: the forced token and the hold flag
+    std::vector<Slot4> slots; std::deque<std::shared_ptr<Job>> waiting; std::vector<std::shared_ptr<Run4>> emit;
+    int TC = -1, CO = -1, END = -1;
+    long long nsteps = 0, ntok = 0, ncalls = 0; int cur_n = 0;
+    std::deque<Scripted4> script; bool scripted = false;
+    std::vector<Outgoing> pend;
+
+    void init(const char *dir, const char *tag, int slots_, int ctx_) {
+        using namespace q4;
+        Bmax = slots_; ctx = ctx_;
+        e.load(dir, tag, Bmax, ctx); ctx = e.ctx;
+        for (int b : {1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128}) if (b < Bmax) sizes.push_back(b);
+        sizes.push_back(Bmax);
+        slots.resize(Bmax); emit.resize(Bmax);
+        TC = tok.encode("</think>")[0]; CO = tok.encode("<tool_call>")[0]; END = tok.encode("<|im_end|>")[0];
+        std::vector<Reset4> tab;
+        for (int i = 0; i < nL; ++i) { const Lay &l = e.L[i]; if (l.delta) tab.push_back(Reset4{{l.ring, l.S}, {(uint32_t)(gCONV * 3), (uint32_t)(gVH * gLD * gLD)}}); }
+        tab.push_back(Reset4{{e.pring, e.pring}, {(uint32_t)(K4 * pRING), 0}});
+        n_reset = (int)tab.size();
+        CK(cudaMalloc(&tab_dev, tab.size() * sizeof(Reset4))); CK(cudaMemcpy(tab_dev, tab.data(), tab.size() * sizeof(Reset4), cudaMemcpyHostToDevice));
+        CK(cudaMalloc(&ctl_dev, Bmax * sizeof(C4)));
+        CK(cudaHostAlloc(&mail_ctl, Bmax * sizeof(C4), cudaHostAllocMapped)); CK(cudaHostAlloc(&mail_tok, (16 + Bmax) * sizeof(int), cudaHostAllocMapped));
+        memset(mail_tok, 0, (16 + Bmax) * sizeof(int));
+        CK(cudaMalloc(&counter_dev, sizeof(int))); CK(cudaMemset(counter_dev, 0, sizeof(int)));
+        dev.assign(Bmax, C4{tEOS, 2});                       // every slot starts held
+        CK(cudaMemcpy(ctl_dev, dev.data(), Bmax * sizeof(C4), cudaMemcpyHostToDevice));
+        k4s_apply<<<1, Bmax, 0, e.s>>>(ctl_dev, e.ctl, e.hold, e.posd, e.hist);
+        CK(cudaDeviceSynchronize());
+        for (int n : sizes) for (int c = 0; c < 2; ++c) graph(n, c != 0);
+    }
+    // The graph of one step for the first n slots: [control up, clear new slots, apply control,] the step, picks down.
+    cudaGraphExec_t graph(int n, bool ctl) {
+        const int k = n * 2 + ctl;
+        const auto it = graphs.find(k); if (it != graphs.end()) return it->second;
+        e.configure(n);
+        C4 *mc; int *mt; CK(cudaHostGetDevicePointer(&mc, mail_ctl, 0)); CK(cudaHostGetDevicePointer(&mt, mail_tok, 0));
+        cudaGraph_t g; cudaGraphExec_t ge;
+        CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
+        if (ctl) {
+            k4s_mail_in<<<1, n, 0, e.s>>>(mc, ctl_dev);
+            k4s_reset<<<n_reset * 32, 256, 0, e.s>>>(tab_dev, ctl_dev, n, 32);
+            k4s_apply<<<1, n, 0, e.s>>>(ctl_dev, e.ctl, e.hold, e.posd, e.hist);
+        }
+        e.step([](int) {});
+        k4s_mail_out<<<1, std::max(n, 32), 0, e.s>>>(e.pick, mt, n, counter_dev);
+        CK(cudaStreamEndCapture(e.s, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        return graphs[k] = ge;
+    }
+
+    // ---- replies
+    void post(const Run4 &r, std::string bytes, bool end) { pend.push_back(Outgoing{r.job->conn, r.job->gen, std::move(bytes), end}); }
+    static void frame(std::string &o, const std::string &json) {                     // one server-sent event as an HTTP chunk
+        char h[16]; snprintf(h, sizeof h, "%zx\r\n", json.size() + 8); o += h; o += "data: "; o += json; o += "\n\n\r\n";
+    }
+    std::string head_json(const Run4 &r) const {
+        return "{\"id\":\"" + r.job->id + "\",\"object\":\"" + (r.job->chat ? (r.job->stream ? "chat.completion.chunk" : "chat.completion") : "text_completion")
+               + "\",\"created\":" + std::to_string(r.job->created) + ",\"model\":\"" + MODEL + "\"";
+    }
+    static std::string finish_json(const char *why) { std::string o = ",\"finish_reason\":"; if (why) { o += "\""; o += why; o += "\""; } else o += "null"; return o; }
+    std::string calls_json(const std::vector<ChatQ4::Call> &calls, bool stream) {
+        std::string o = "\"tool_calls\":[";
+        for (size_t i = 0; i < calls.size(); ++i) {
+            if (i) o += ",";
+            o += "{"; if (stream) o += "\"index\":" + std::to_string(i) + ",";
+            o += "\"id\":\"call_" + std::to_string(++ncalls) + "\",\"type\":\"function\",\"function\":{\"name\":\""; jesc(calls[i].name, o);
+            o += "\",\"arguments\":\""; jesc(calls[i].arguments, o); o += "\"}}";
+        }
+        return o + "]";
+    }
+    // One streamed piece of text on a channel (0 reasoning, 1 content).
+    std::string delta_json(Run4 &r, int ch, const std::string &piece) {
+        std::string o = ",\"choices\":[{\"index\":0,";
+        if (!r.job->chat) { o += "\"text\":\""; jesc(piece, o); o += "\""; }
+        else {
+            o += "\"delta\":{"; if (r.first) o += "\"role\":\"assistant\",";
+            o += ch == 0 ? "\"reasoning_content\":\"" : "\"content\":\""; jesc(piece, o); o += "\"}";
+        }
+        r.first = false;
+        return o + finish_json(nullptr) + "}]";
+    }
+    std::string usage(const Run4 &r) const {
+        const int p = (int)r.job->prompt.size();
+        return ",\"usage\":{\"prompt_tokens\":" + std::to_string(p) + ",\"completion_tokens\":" + std::to_string(r.produced) + ",\"total_tokens\":" + std::to_string(p + r.produced) + "}";
+    }
+    // The leading white space of a channel is dropped (the model opens its reasoning and its answer with line ends).
+    void text(Run4 &r, int ch, std::string piece) {
+        if (!r.started[ch]) { size_t a = 0; while (a < piece.size() && strchr(" \n\r\t", piece[a])) ++a; piece.erase(0, a); if (piece.empty()) return; r.started[ch] = true; }
+        if (piece.empty()) return;
+        if (r.job->conn < 0) return;
+        if (r.job->stream) { std::string o; frame(o, head_json(r) + delta_json(r, ch, piece) + "}"); post(r, std::move(o), false); }
+        else r.acc[ch] += piece;
+    }
+    void flush(Run4 &r) { std::string piece; r.u8.push("", piece, true); if (r.phase < 2) text(r, r.phase, piece); r.u8 = Utf8Stream(); }
+    void finish(Run4 &r, const char *why) {
+        flush(r); r.finished = true;
+        if (r.job->conn < 0) {                               // scripted request: print the ids
+            printf("REQ %s:", r.job->id.c_str()); for (int v : r.ids) printf(" %d", v); printf("\n");
+            return;
+        }
+        std::vector<ChatQ4::Call> calls;
+        if (r.job->chat && std::find(r.ids.begin(), r.ids.end(), CO) != r.ids.end()) {
+            ChatQ4 cq(tok); ChatQ4::Reply rep;
+            if (cq.parse(r.job->prefix, r.ids, rep)) calls = rep.calls;
+            if (!calls.empty() && !strcmp(why, "stop")) why = "tool_calls";
+        }
+        std::string o;
+        if (r.job->stream) {
+            std::string c = ",\"choices\":[{\"index\":0,";
+            if (!r.job->chat) c += "\"text\":\"\"";
+            else { c += "\"delta\":{"; if (r.first) c += "\"role\":\"assistant\""; if (!calls.empty()) { if (r.first) c += ","; c += calls_json(calls, true); } c += "}"; }
+            frame(o, head_json(r) + c + finish_json(why) + "}]}");
+            if (r.job->usage) frame(o, head_json(r) + ",\"choices\":[]" + usage(r) + "}");
+            o += "e\r\ndata: [DONE]\n\n\r\n0\r\n\r\n";
+        } else {
+            for (std::string &s : r.acc) while (!s.empty() && strchr(" \n\r\t", s.back())) s.pop_back();
+            std::string c = ",\"choices\":[{\"index\":0,";
+            if (!r.job->chat) { c += "\"text\":\""; jesc(r.acc[1], c); c += "\""; }
+            else {
+                c += "\"message\":{\"role\":\"assistant\",\"content\":\""; jesc(r.acc[1], c); c += "\"";
+                if (!r.acc[0].empty()) { c += ",\"reasoning_content\":\""; jesc(r.acc[0], c); c += "\""; }
+                if (!calls.empty()) c += "," + calls_json(calls, false);
+                c += "}";
+            }
+            const std::string body = head_json(r) + c + finish_json(why) + "}]" + usage(r) + "}";
+            char h[160]; snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: keep-alive\r\n\r\n", body.size());
+            o = h; o += body;
+        }
+        post(r, std::move(o), true);
+    }
+
+    // The picks of the finished step.
+    void process() {
+        std::string tb, piece;
+        for (int b = 0; b < cur_n; ++b) {
+            std::shared_ptr<Run4> rp; rp.swap(emit[b]);
+            if (!rp) continue;
+            Run4 &r = *rp;
+            if (r.finished) continue;
+            if (r.job->cancelled) { r.finished = true; if (slots[r.slot].run == rp) slots[r.slot].run.reset(); continue; }
+            const int t = mail_tok[16 + b];
+            ++r.produced; ++ntok; r.ids.push_back(t);
+            const bool eos = !r.job->ignore_eos && (tok.is_eos(t) || t == END);
+            if (!eos) {
+                if (r.job->chat && (t == TC || t == CO)) { flush(r); r.phase = t == TC ? 1 : 2; }
+                else if (r.phase < 2) {
+                    tb.clear(); piece.clear();
+                    if (!tok.is_special(t)) tok.bytes(t, tb);
+                    r.u8.push(tb, piece);
+                    text(r, r.phase, piece);
+                }
+            }
+            const char *why = eos ? "stop" : r.closing && r.produced == r.scheduled ? "length" : nullptr;
+            if (why) { finish(r, why); if (slots[r.slot].run == rp) slots[r.slot].run.reset(); }
+        }
+        if (!pend.empty()) {
+            { std::lock_guard<std::mutex> g(sh.mx); for (Outgoing &o : pend) sh.out.push_back(std::move(o)); }
+            pend.clear(); sh.wake();
+        }
+    }
+
+    // Launches one step for the occupied slots. Returns false if there is nothing to run.
+    bool launch() {
+        for (int b = 0; b < Bmax; ++b) { Slot4 &s = slots[b]; if (s.run && (s.run->finished || s.run->job->cancelled)) s.run.reset(); }
+        for (int b = 0; b < Bmax && !waiting.empty(); ++b) {
+            if (slots[b].run) continue;
+            std::shared_ptr<Job> j = waiting.front(); waiting.pop_front();
+            if (j->cancelled) { --b; continue; }
+            auto r = std::make_shared<Run4>(); r->job = j; r->slot = b; r->t0 = clk::now();
+            // A chat reply starts as reasoning when the prompt ends inside an open think block.
+            if (j->chat) r->phase = !j->prefix.empty() && j->prefix.back() != TC ? 0 : 1; else r->started[1] = true;
+            slots[b].run = r; slots[b].fed = 0; slots[b].pos = 0;
+        }
+        int hi = -1;
+        for (int b = 0; b < Bmax; ++b) if (slots[b].run) hi = b;
+        if (hi < 0) return false;
+        int n = Bmax; for (int v : sizes) if (v > hi) { n = v; break; }
+        bool need = false;
+        for (int b = 0; b < n; ++b) {
+            Slot4 &s = slots[b]; emit[b].reset();
+            C4 c{q4::tEOS, 2};
+            if (s.run) {
+                Run4 &r = *s.run; const int np = (int)r.job->prompt.size();
+                c = C4{-1, 0};
+                bool out = true;
+                if (s.fed < np) { c.force = r.job->prompt[s.fed]; if (s.fed == 0) c.flags = 1; out = ++s.fed == np; }
+                ++s.pos;
+                if (out) { ++r.scheduled; emit[b] = s.run; }
+                if (r.scheduled == r.job->max_tokens || s.pos == ctx) { r.closing = true; s.run.reset(); }   // free from the next step
+            }
+            if (e.hostrows && !(c.flags & 2 && dev[b].flags)) {                       // the rows of this step's token (a slot that stays held keeps its rows)
+                if (c.flags & 3) e.rows_reset(b);
+                e.rows(b, c.force >= 0 ? c.force : mail_tok[16 + b]);
+            }
+            if ((c.flags & 1) || c.force != dev[b].force || (c.flags & 2) != dev[b].flags) need = true;
+            mail_ctl[b] = c; dev[b] = C4{c.force, c.flags & 2};
+        }
+        cur_n = n;
+        CK(cudaGraphLaunch(graph(n, need), e.s));
+        ++nsteps;
+        return true;
+    }
+
+    void run() {
+        auto last = clk::now(), busy0 = last; long long tok0 = 0, steps0 = 0, btok0 = 0, bsteps0 = 0;
+        for (;;) {
+            {   std::lock_guard<std::mutex> g(sh.mx);
+                while (!sh.jobs.empty()) { waiting.push_back(std::move(sh.jobs.front())); sh.jobs.pop_front(); } }
+            while (!script.empty() && script.front().step <= nsteps) { waiting.push_back(script.front().job); script.pop_front(); }
+            if (launch()) {
+                const int want = (int)nsteps;                // the step is done when its number is in the mailbox
+                volatile int *seq = mail_tok;
+                for (long long spins = 0; *seq != want; ++spins) {
+                    _mm_pause();
+                    if ((spins & 0xfffff) == 0xfffff) CK(cudaStreamQuery(e.s) == cudaErrorNotReady ? cudaSuccess : cudaGetLastError());
+                }
+                process();
+                if (!scripted && ms(last, clk::now()) > 5000) {
+                    const double dt = ms(last, clk::now()) / 1e3;
+                    fprintf(stderr, "[serve] %.0f tok/s, %.0f steps/s, %d streams in the last step\n", (ntok - tok0) / dt, (nsteps - steps0) / dt, cur_n);
+                    last = clk::now(); tok0 = ntok; steps0 = nsteps;
+                }
+                continue;
+            }
+            if (scripted) {
+                if (script.empty()) return;
+                waiting.push_back(script.front().job); script.pop_front();            // nothing running: the next one starts now
+                continue;
+            }
+            if (ntok > btok0) {                              // going idle: what the busy period did, as the engine saw it
+                const double dt = ms(busy0, clk::now()) / 1e3;
+                fprintf(stderr, "[serve] busy %.3f s: %lld steps, %lld tokens, %.0f tok/s, %.0f us/step\n", dt, nsteps - bsteps0, ntok - btok0, (ntok - btok0) / dt, dt * 1e6 / (nsteps - bsteps0));
+            }
+            std::unique_lock<std::mutex> g(sh.mx);
+            sh.cv.wait(g, [&] { return !sh.jobs.empty(); });
+            last = busy0 = clk::now(); tok0 = btok0 = ntok; steps0 = bsteps0 = nsteps;
+        }
+    }
+};
+
+int main(int argc, char **argv) {
+    if (argc < 4) { fprintf(stderr, "usage: serve-q4 <packed dir> <tag> <slots> [port | --script <file>]\n"); return 2; }
+    const int slots = atoi(argv[3]), ctx = getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 2048;
+    if (slots < 1 || slots > 256) { fprintf(stderr, "slots must be 1..256\n"); return 2; }
+    static Server4 sv;
+    if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin\n", argv[1]); return 1; }
+    const auto t0 = clk::now();
+    sv.init(argv[1], argv[2], slots, ctx);
+    fprintf(stderr, "[serve] ready in %.1f s: %d slots, context %d, %zu graphs\n", ms(t0, clk::now()) / 1e3, slots, sv.ctx, sv.graphs.size());
+    if (argc > 5 && !strcmp(argv[4], "--script")) {
+        // Lines: <first step at which the request may start> <max tokens> <prompt id> ...
+        FILE *f = fopen(argv[5], "r"); if (!f) { fprintf(stderr, "cannot open %s\n", argv[5]); return 1; }
+        static char line[1 << 20]; int n = 0;
+        while (fgets(line, sizeof line, f)) {
+            char *p = line; const int step = (int)strtol(p, &p, 10), mt = (int)strtol(p, &p, 10);
+            auto j = std::make_shared<Job>(); j->max_tokens = mt; j->ignore_eos = true; j->id = std::to_string(n++);
+            for (;;) { char *q; const long v = strtol(p, &q, 10); if (q == p) break; j->prompt.push_back((int)v); p = q; }
+            if (!j->prompt.empty()) sv.script.push_back(Scripted4{step, j});
+        }
+        fclose(f);
+        sv.scripted = true; const auto a = clk::now(); sv.run();
+        fprintf(stderr, "[serve] script done: %lld steps, %lld tokens, %.1f us/step\n", sv.nsteps, sv.ntok, ms(a, clk::now()) * 1e3 / sv.nsteps);
+        return 0;
+    }
+    const int port = argc > 4 ? atoi(argv[4]) : 8212;
+    if (port == 1234 || port < 1 || port > 65535) { fprintf(stderr, "refusing port %d\n", port); return 2; }
+    static Net net(sv.sh, sv.tok, sv.ctx); net.vocab = q4::nV;
+    // The chat protocol of the model: messages, tools and the thinking controls to ids (chat_q4.h).
+    net.chat_fn = [](const JVal &j, Job &job, std::string &err) {
+        const JVal *m = j.get("messages");
+        if (!m || m->t != JVal::Arr || m->a.empty()) { err = "messages must be a non-empty array"; return false; }
+        const JVal *think = j.get("enable_thinking");
+        if (!think) if (const JVal *k = j.get("chat_template_kwargs")) think = k->get("enable_thinking");
+        // OpenAI's effort names, mapped onto the model's four: none -> off, minimal -> low, medium -> high.
+        JVal effort; const JVal *ef = j.get("reasoning_effort");
+        if (ef && ef->t == JVal::Str) { effort = *ef; if (effort.s == "none") effort.s = "off"; else if (effort.s == "minimal") effort.s = "low"; else if (effort.s == "medium") effort.s = "high"; ef = &effort; }
+        ChatQ4 cq(sv.tok); std::string eff;
+        if (!cq.encode(*m, j.get("tools"), think, ef, j.get("preserve_thinking"), eff)) { err = cq.err; return false; }
+        job.prompt = cq.ids;
+        const int TO = sv.tok.encode("<think>")[0];
+        job.prefix.push_back(TO); if (eff == "off") job.prefix.push_back(sv.TC);
+        return true;
+    };
+    if (!net.open(port)) { fprintf(stderr, "cannot listen on 127.0.0.1:%d (error %d)\n", port, WSAGetLastError()); return 1; }
+    fprintf(stderr, "[serve] listening on http://127.0.0.1:%d/v1\n", port);
+    std::thread([] { net.run(); }).detach();
+    sv.run();
+    return 0;
+}

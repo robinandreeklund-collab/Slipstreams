@@ -37,9 +37,10 @@ once, measured against other engines on the same model and the same machine.
 |---|---|---|---|---|
 | Qwen3.5-2B | done | done | done | TensorFold 1.4.2 |
 | Qwen3.5-9B | done | done | done | TensorFold 1.4.2, TensorRT-LLM 1.3.0 |
-| Qwen4-35B-A3B | forward pass on the GPU, checked layer by layer | packer done, real weights being packed | not yet | not yet |
+| Qwen4-35B-A3B | done for text, checked on the real weights | packed at 4 bits; quality not yet measured | done (greedy decoding) | TensorFold 1.4.2 |
 
-Still missing for Qwen4: the server path, images and video, drafting with the MTP head, and long context.
+Still missing for Qwen4: sampling in the server, prompt ingestion in chunks, images and video, drafting with the
+MTP head, long context, and a quality measurement of the packed weights.
 
 ## Results
 
@@ -111,21 +112,44 @@ progress) brings the 3.5-bit file to KL 0.089 and the 4.0-bit file to 0.038.
 Sampling (temperature, top_p, top_k, seed) costs 3 to 8 % per step, and a seeded request repeats exactly whatever
 else is in the batch.
 
-### Qwen4-35B-A3B, first numbers
+### Qwen4-35B-A3B
 
-Timed with random weights in the real sizes while the real weights are being packed. This times the kernels and
-says nothing about quality. Details in `bench/results/q4-step.txt`.
+The real weights in the own format at 4 bits (17.3 GB of coded matrices), answering through HTTP. Both servers
+measured with `bench/bench.py`, 256 tokens per request, greedy. TensorFold runs its own file of the same model,
+`TFQ-4.05` (4.05 bits). Tokens per second in total:
+
+| Concurrent requests | Slipstream, own format 4 bits | TensorFold 1.4.2, TFQ-4.05 |
+|---|---|---|
+| 1 | 174 | 20-21 |
+| 4 | 512-516 | 44 |
+| 8 | 953 | does not load |
+| 32 | 2,680-2,693 | does not load |
+
+What the table does and does not say:
+
+- **Quality is not compared yet.** TensorFold states a KL of 0.035 to the float model for its file. The Slipstream
+  file has a squared weight error of 0.51 % per matrix and gives the float model's answer on the test prompt, but
+  its KL has not been measured, and it was packed without calibration.
+- **TensorFold's drafting.** Its first request of a prompt runs with drafts from the MTP head and reaches 29-31
+  tok/s; repeated requests resume from its prompt cache and decode without drafts, which is what the table shows.
+  Slipstream does not draft yet.
+- **TensorFold at 8 and 32** refuses to start on this card: it asks for 30.0 GB (8 requests, context 8192; 28.9 GB
+  at context 2048) and 62.6 GB against 28.3 GB available. Slipstream ran 32 slots at context 2048.
+- The card was at 85 % utilization and 220 W during the TensorFold run, so it is not a fallback path.
+
+The engine alone, without HTTP (`bench/results/q4-step.txt`):
 
 | Streams | Per step | Throughput |
 |---|---|---|
-| 1 | 4.9 ms | 203 tok/s |
-| 8 | 8.9 ms | 903 tok/s |
-| 32 | 13.3 ms | 2,402 tok/s |
-| 64 | 23.1 ms | 2,776 tok/s |
-| 128 | 39.3 ms | 3,261 tok/s |
+| 1 | 5.0 ms | 199 tok/s |
+| 8 | 8.6 ms | 909 tok/s |
+| 32 | 12.7 ms | 2,433 tok/s |
+| 64 | 22.5 ms | 2,732 tok/s |
+| 128 | 39.4 ms | 3,181 tok/s |
 
 The floor for one stream is about 0.9 ms per token (1.65 GB of weights read per token at the card's memory
-bandwidth), so the step is 5.4 times above it.
+bandwidth), so the step is 5.5 times above it. The model is ready 20 seconds after start: the n-gram table of 41 GB
+stays in its files and the host looks up the 16 rows a token needs.
 
 ## How it works
 
@@ -275,6 +299,8 @@ defaults are Qwen3.5-2B.
 | `engine/v1.cu` | Single-stream engine for Qwen3.5 |
 | `engine/v2.cu` | Many-stream engine for Qwen3.5: the product kernels, the own format, prompt ingestion |
 | `engine/serve.cu` | The HTTP server on `v2.cu` |
+| `engine/serve_q4.cu` | The HTTP server on `q4.cu`: slots, the model's chat protocol, reasoning and tool calls in the reply |
+| `engine/net.h` | The network thread both servers share |
 | `engine/q4.cu` | The Qwen4 forward pass |
 | `engine/tok.h`, `engine/chat_q4.h`, `engine/json.h` | Tokenizer, Qwen4 chat protocol, JSON |
 | `engine/pack.py`, `engine/pack_q.py`, `engine/pack_q4.py` | Packers: MLX 4-bit, own format for Qwen3.5, own format for Qwen4 |

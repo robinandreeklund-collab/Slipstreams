@@ -15,6 +15,13 @@
 // a job names an expert and the streams it serves. The n-gram table stays in host memory that the device addresses
 // directly (bench/ngramprobe.cu: 16 rows cost 3 us more than from device memory).
 #define V2_NO_MAIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>                                         // file mappings for the n-gram table
 #include "v2.cu"
 
 #include <set>
@@ -147,7 +154,7 @@ __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float
 // ---------------------------------------------------------------- stages, one block per stream unless noted
 // Start of a step: a stream's token is the forced one (a prompt token) or its own last pick. End: the next position.
 __global__ void k4_begin(const int *ctl, const int *pick, int *tok, int n) { const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b < n) tok[b] = ctl[b] >= 0 ? ctl[b] : pick[b]; }
-__global__ void k4_advance(int *posd, int n) { const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b < n) posd[b] += 1; }
+__global__ void k4_advance(int *posd, const int *hold, int n) { const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b < n && !hold[b]) posd[b] += 1; }   // a held stream (an empty server slot) stays where it is
 __global__ void k4_embed(const uint16_t *embed, const int *tok, float *hs) {
     const int b = blockIdx.x; const uint16_t *e = embed + (size_t)tok[b] * nH;
     for (int i = threadIdx.x; i < nH; i += blockDim.x) { const float v = bf16v(e[i]); for (int s = 0; s < nHC; ++s) hs[(size_t)b * K4 + s * nH + i] = v; }
@@ -444,6 +451,17 @@ __global__ void k4_ple_rows(const int *tok, int *hist, const long long *mult, co
     if (threadIdx.x == 0) { hist[2 * b + 1] = hist[2 * b]; hist[2 * b] = t0; }
     emit_q<nH, 4>(xs, sign, x8 + (size_t)b * nH, xt + (size_t)b * 2);
 }
+// The same input from rows the host looked up: mail holds, per stream, the 16 rows one after the other.
+__global__ void k4_ple_mail(const void *mail, int f32tab, const float *sign, signed char *x8, float *xt) {
+    __shared__ __align__(16) float xs[nH];
+    const int b = blockIdx.x;
+    for (int e = 0; e < 4; ++e) {
+        const int i = threadIdx.x * 4 + e; const size_t at = (size_t)b * nH + i;
+        xs[i] = f32tab ? ((const float *)mail)[at] : bf16v(((const uint16_t *)mail)[at]);
+    }
+    __syncthreads();
+    emit_q<nH, 4>(xs, sign, x8 + (size_t)b * nH, xt + (size_t)b * 2);
+}
 // key (per stream) against the normalized residual streams gates the value; plus a causal convolution with taps
 // three tokens apart on the normalized gated value. Added to all four streams. K4 / EQ(K4) threads.
 __global__ void k4_ple_fin(const float *ykv, float *hs, const float *nkey, const float *nquery, const float *nconv, const float *convw, float *ring, const int *posd) {
@@ -563,9 +581,32 @@ struct Engine4 {
     Lay L[nL]; Hyper mixer; QT head, plekv;
     uint16_t *embed; float *pnkey, *pnquery, *pnconv, *pconvw, *pring; long long *pmult, *psizes, *poffs;
     void *table = nullptr, *table_dev = nullptr; int f32tab = 0, rnd = 0;
+    // The n-gram table stays in the files (mapped, so the system's file cache holds what is used) and the host looks
+    // up each step's rows into a small pinned mailbox that the device reads: nothing of the table's size is read or
+    // locked at start. The host must then know every stream's token before it launches the step (rows()).
+    // Q4_PIN_TABLE=1: the whole table in pinned memory, addressed by the device itself, no host in the step.
+    struct Shard { const char *base; size_t row0, rows; };
+    bool hostrows = false; std::vector<Shard> shards; void *mail = nullptr, *mail_dev = nullptr; int elem = 2;
+    std::vector<long long> h_mult, h_sizes, h_offs; std::vector<int> hh;   // hh: per stream the two tokens before this one, on the host
+    void rows_reset(int b) { hh[2 * b] = hh[2 * b + 1] = tEOS; }
+    // The rows of stream b's next step, whose token is t0.
+    void rows(int b, int t0) {
+        const int p1 = hh[2 * b], p2 = p1 == tEOS ? tEOS : hh[2 * b + 1];
+        char *dst = (char *)mail + (size_t)b * nH * elem;
+        for (int head = 0; head < pROWS; ++head) {
+            unsigned long long m = (unsigned long long)t0 * (unsigned long long)h_mult[0] ^ (unsigned long long)p1 * (unsigned long long)h_mult[1];
+            if (head >= pHEADS) m ^= (unsigned long long)p2 * (unsigned long long)h_mult[2];
+            long long r = (long long)m % h_sizes[head];
+            if (r < 0) r += h_sizes[head];
+            const size_t row = (size_t)(r + h_offs[head]);
+            size_t k = 0; while (k + 1 < shards.size() && row >= shards[k + 1].row0) ++k;
+            memcpy(dst + (size_t)head * pD * elem, shards[k].base + (row - shards[k].row0) * pD * elem, (size_t)pD * elem);
+        }
+        hh[2 * b + 1] = hh[2 * b]; hh[2 * b] = t0;
+    }
     float *invf;
     // per step
-    int *tok, *pick, *hist, *sel, *ctl, *posd; float *rl; float *hs, *hn, *xf, *inj, *xt, *ymix, *proj, *yout, *ysgu, *ysh, *ykv, *logits, *xts, *xte, *yg, *yd, *wsel, *sgw;
+    int *tok, *pick, *hist, *sel, *ctl, *posd, *hold; float *rl; float *hs, *hn, *xf, *inj, *xt, *ymix, *proj, *yout, *ysgu, *ysh, *ykv, *logits, *xts, *xte, *yg, *yd, *wsel, *sgw;
     float *qkv, *meta, *gout, *qn, *iqb, *score, *asc, *aout; unsigned char *keep; signed char *x8, *x8s, *x8e; XJob *j1, *j2; int *loc, *njobs, *lst; bool grouped = false;
     cudaStream_t s = nullptr;
     // --profile: every stage is launched PROF times in a row between two synchronizations and its time is the mean.
@@ -626,20 +667,23 @@ struct Engine4 {
         std::vector<float> fr(aROT / 2);
         for (int j = 0; j < aROT / 2; ++j) fr[j] = 1.0f / powf((float)Q4_THETA, (float)(2 * j) / (float)aROT);
         invf = z<float>(aROT / 2); CK(cudaMemcpy(invf, fr.data(), fr.size() * 4, cudaMemcpyHostToDevice));
-        ctl = z<int>(B8); posd = z<int>(B8); rl = z<float>((size_t)B8 * (mE + 1));
+        ctl = z<int>(B8); posd = z<int>(B8); hold = z<int>(B8); rl = z<float>((size_t)B8 * (mE + 1));
         tok = z<int>(B8); pick = z<int>(B8); hist = z<int>(2 * B8); sel = z<int>(J);
         hs = z<float>((size_t)B8 * K4); hn = z<float>((size_t)B8 * K4); xf = z<float>((size_t)B8 * nH); inj = z<float>(B8 * nHC); xt = z<float>(B8 * 2);
         const int kmax = std::max(std::max(K4, gOUT), aOUT), pmax = std::max(gNIN, aNQKV);
         x8 = z<signed char>((size_t)B8 * kmax); ymix = z<float>((size_t)B8 * MIXN); proj = z<float>((size_t)B8 * pmax); yout = z<float>((size_t)B8 * nH);
         ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); ykv = z<float>((size_t)B8 * 5 * nH); logits = z<float>((size_t)B8 * nV);
         x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); x8e = z<signed char>((size_t)J * 8 * mI); xte = z<float>(J * 8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8);
-        grouped = B > 1 && !getenv("Q4_NOGROUP");
+        configure(B);
         yg = z<float>((size_t)J * 8 * 2 * mI); yd = z<float>((size_t)J * 8 * nH); wsel = z<float>(J); sgw = z<float>(B8); j1 = z<XJob>(J); j2 = z<XJob>(J);
         qkv = z<float>((size_t)B * gCONV); meta = z<float>((size_t)B * 2 * gVH); gout = z<float>((size_t)B8 * gOUT);
         qn = z<float>((size_t)B * aQH * aHD); iqb = z<float>((size_t)B * aIH * aID); score = z<float>((size_t)B * (ctx / aRATIO)); keep = z<unsigned char>((size_t)B * (ctx / aRATIO));
         asc = z<float>((size_t)B * aQH * ctx); aout = z<float>((size_t)B8 * aOUT);
         std::vector<int> h0(2 * B8, tEOS); CK(cudaMemcpy(hist, h0.data(), h0.size() * 4, cudaMemcpyHostToDevice));
     }
+    // The first n of the loaded streams take part in the steps launched (or captured) from here on. Every buffer is
+    // indexed by stream with a stride that does not depend on the count, so a smaller count uses a prefix.
+    void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
     void load_table(const std::string &dir) {
         if (rnd) {                                           // the sizes the random hash parameters address
@@ -661,7 +705,22 @@ struct Engine4 {
         }
         fclose(f);
         if (rows != (size_t)Q4_NGRAM_ROWS) { fprintf(stderr, "ngram.txt: %zu rows, built for %d\n", rows, Q4_NGRAM_ROWS); exit(1); }
-        f32tab = elem == 4;
+        f32tab = elem == 4; this->elem = elem;
+        if (!getenv("Q4_PIN_TABLE")) {
+            hostrows = true; size_t row0 = 0;
+            for (const Sh &x : sh) {
+                const HANDLE fh = CreateFileA(x.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
+                const HANDLE mh = fh == INVALID_HANDLE_VALUE ? nullptr : CreateFileMappingA(fh, nullptr, PAGE_READONLY, 0, 0, nullptr);
+                const char *v = mh ? (const char *)MapViewOfFile(mh, FILE_MAP_READ, 0, 0, 0) : nullptr;
+                if (!v) { fprintf(stderr, "cannot map %s\n", x.path.c_str()); exit(1); }
+                shards.push_back({v + x.off, row0, (size_t)x.rows}); row0 += x.rows;
+            }
+            const size_t n = (size_t)B8 * nH * elem;
+            CK(cudaHostAlloc(&mail, n, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&mail_dev, mail, 0)); memset(mail, 0, n);
+            h_mult.resize(3); h_sizes.resize(pROWS); h_offs.resize(pROWS); hh.assign(2 * B8, tEOS);
+            CK(cudaMemcpy(h_mult.data(), pmult, 3 * 8, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(h_sizes.data(), psizes, pROWS * 8, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(h_offs.data(), poffs, pROWS * 8, cudaMemcpyDeviceToHost));
+            return;
+        }
         CK(cudaHostAlloc(&table, rows * pD * elem, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&table_dev, table, 0));
         char *dst = (char *)table;
         for (const Sh &x : sh) {
@@ -733,7 +792,8 @@ struct Engine4 {
         for (int i = 0; i < nL; ++i) {
             Lay &l = L[i];
             if (i == pLAYER) {
-                run("n-gram: rows", [&] { k4_ple_rows<<<B, nH / 4, 0, s>>>(tok, hist, pmult, psizes, poffs, table_dev, f32tab, plekv.sign, x8, xt); });
+                run("n-gram: rows", [&] { if (hostrows) k4_ple_mail<<<B, nH / 4, 0, s>>>(mail_dev, f32tab, plekv.sign, x8, xt);
+                    else k4_ple_rows<<<B, nH / 4, 0, s>>>(tok, hist, pmult, psizes, poffs, table_dev, f32tab, plekv.sign, x8, xt); });
                 run("n-gram: product", [&] { mm(plekv, x8, xt, ykv, 5 * nH); });
                 run("n-gram: gate", [&] { k4_ple_fin<<<B, K4 / EQ(K4), 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pconvw, pring, pos); });
             }
@@ -771,11 +831,12 @@ struct Engine4 {
         gate(mixer, head.sign, false);
         run("head product", [&] { mm(head, x8, xt, logits, nV); });
         run("argmax", [&] { k4_argmax<<<B, 1024, 0, s>>>(logits, pick); });
-        k4_advance<<<(B + 255) / 256, 256, 0, s>>>(posd, B);
+        k4_advance<<<(B + 255) / 256, 256, 0, s>>>(posd, hold, B);
     }
 };
 }  // namespace q4
 
+#ifndef Q4_NO_MAIN
 int main(int argc, char **argv) {
     using namespace q4;
     if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile] [--vary] [--variant v]\n"); return 1; }
@@ -811,6 +872,7 @@ int main(int argc, char **argv) {
         // --vary: stream b reads the prompt shifted by 7 * (b + variant), so the streams differ (and choose different
         // experts); --variant v alone gives every stream the prompt of stream v of such a run.
         if (n == 0 || n <= (int)prompt.size()) { for (int b = 0; b < e.B; ++b) tk[b] = forced < 0 ? -1 : (forced + 7 * ((vary ? b : 0) + variant)) % nV; CK(cudaMemcpy(e.ctl, tk.data(), e.B8 * 4, cudaMemcpyHostToDevice)); }
+        if (e.hostrows) for (int b = 0; b < e.B; ++b) e.rows(b, forced < 0 ? pk[b] : (forced + 7 * ((vary ? b : 0) + variant)) % nV);
         if (df) fprintf(df, "%s{\"pos\": %d, \"token\": %d, \"layers\": [", n ? ",\n" : "", n, tok);
         const auto a = std::chrono::steady_clock::now();
         e.pcur.clear();
@@ -858,3 +920,4 @@ int main(int argc, char **argv) {
     if (gen_n && !e.prof) printf("%.1f us/step mean, %.1f best, over %d generated tokens (%d streams, %.1f tokens/s at the mean)%s\n", gen_us / gen_n, best_us, gen_n, e.B, e.B * 1e6 / (gen_us / gen_n), e.graph ? "" : " [no graph]");
     return 0;
 }
+#endif
