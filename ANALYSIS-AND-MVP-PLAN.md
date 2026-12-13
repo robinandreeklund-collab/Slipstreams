@@ -1285,3 +1285,38 @@ requests repeat 12/12.
 measured (loads from shared memory with nothing staged) is 5 % of the step at 128 streams and 11 % at 256, before
 the cost of staging. 192 streams on 9B is 1 % slower than before (between the two rules). Then, as in section 32:
 the DeltaNet tables in half precision, the input stages, separate arrivals of short prompts.
+
+## 34. Qwen4-35B-A3B: what it takes (2026-12-13)
+
+The first open model of the Qwen4 series (released 2026-12-04, Apache 2.0); TensorFold has served it since 1.3.10
+and ships its own CUDA kernels for it in 1.4.2. The BF16 checkpoint (114 GB) is the source for our pack. Read from
+`config.json` and the reference implementation (`transformers`, `models/qwen4_moe/modeling_qwen4_moe.py`):
+
+| Part | Qwen4-35B-A3B | In Slipstream today |
+|---|---|---|
+| Layers | 40: ten times (3 Gated DeltaNet, 1 sparse attention), hidden 2048 | same pattern, 3 : 1 |
+| Gated DeltaNet | 16 key heads, 32 value heads, dimension 128, conv kernel 4 | same kernel family, other sizes |
+| Residual | 4 streams of 2048 (8192 values). Per sublayer: RMSNorm per stream, a rank-256 mixer (8192 to 256 to 8192, SiLU, sigmoid) gives the 2048-wide input as the mean of the gated streams; the output is written back to every stream times 2 sigmoid(8192 to 4) | one stream |
+| MLP | 256 experts (2048 to 2 x 512 to 2048), router 2048 to 256, softmax, top 8; plus a shared expert of 512 with a sigmoid gate | one dense MLP |
+| Attention | 16 query heads, 2 key/value heads, dimension 256, rotary on a quarter of it, output gate. An indexer (4 query heads, 1 key head, dimension 128) scores blocks of 4 tokens by their mean key and keeps the best 512 blocks plus the unfinished block: at most 2,051 keys per query | full attention |
+| N-gram embedding | before layer 2: 16 hashed lookups per token (8 over the last two tokens, 8 over the last three; multiply, xor, modulo a prime near 10,000,000) of 128 values each, projected to a value and a key per stream, gated, plus a dilated depthwise convolution | none |
+| Head, vocabulary | 248,320, untied | same |
+| MTP head, vision tower | one extra layer for drafting; a 27-layer ViT | not needed for text generation |
+
+**Arithmetic per token** (multiply-adds, millions): experts 9 x 3.15 x 40 = 1,130, DeltaNet projections 1,000,
+attention 280, residual mixers 340, head 510: about 3.3 billion, 40 % of 9B's. **Weights:** 32 billion in the
+experts, 14 GB at 3.5 bits and 16 GB at 4. The n-gram table is 20.5 billion values (41 GB in BF16): it stays in host
+memory (126 GB here); a token needs 16 rows of 128 values from it, looked up on the CPU.
+
+**What is new for the engine.** (1) Streams pick different experts, so one decode no longer feeds 32 streams: with
+B streams an expert sees B / 32 of them on average. The streams of a step have to be sorted by expert per layer and
+the product run per expert over the streams that picked it. (2) From about 64 streams every expert of a layer is
+touched each step, so the whole 14 GB of expert weights is read once per step: at 1,700 GB/s that is 8 ms, a floor
+on the step whatever the stream count, so this model wants many streams (256 and more) where 9B saturates at 128.
+(3) The residual mixers are dense 8192-wide products twice per layer. (4) Top-512 selection of key blocks per query.
+
+**Order.** (1) A reference forward pass of our own in one stream, checked against the reference implementation on
+a few prompts: residual streams, router and experts, indexer, n-gram lookup. (2) Pack: the expert tensors as 256
+matrices per layer in the own format; the format session's tools need the 3-D tensors. (3) The batched step with
+streams grouped per expert; then the same work against the ceilings as for 9B. (4) Measure against TensorFold 1.4.2
+on the same model, same GPU.
