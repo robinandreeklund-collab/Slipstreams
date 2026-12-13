@@ -1792,3 +1792,36 @@ On Qwen4 their file is the better one, by 6.4 points. Our Qwen4 pack has had no 
 first thing to try here. The control run also found that `serve-q4` returned an empty string for a one-token
 completion of white space (a chat reply's trailing white space was stripped from text completions too): fixed, and
 the control then reproduced the engine's own 88.3 % exactly.
+
+## 45. The plan split by what it costs the machine (2026-12-13)
+
+The fan is the constraint: work that keeps a core busy for minutes, or several cores at once, waits for the night
+run. GPU work is quiet (a build of under a minute, a server on one core, short runs), so it goes on now. The phases
+of section 41 are unchanged; this is only the order they can be done in.
+
+**Now, GPU and quiet.**
+
+1. The draft head over the prompt's chunks in the 2B server, so the head has a context from the first generated
+   token. Worth 3 to 8 points of held drafts, which is 86.5 % against the engine's 94.7 % today.
+2. Two smaller wins inside the pass: both columns' DeltaNet step in one kernel (70 us) and the output layer's first
+   90 MB fetched while the head's layer runs (50 us), out of 1,460 us per pass.
+3. Passes for two to four requests at once, the acceptance decided on the device, so the server launches ahead as it
+   does now.
+4. Phase B for Qwen4: several positions per pass, measured as time to first token (255 ms for 50 prompt tokens).
+5. Phase C for Qwen4: the same draft head there, where a step is 5 ms and the head is one layer of forty.
+6. Phase F, the floor: the step is 2.8 times the bandwidth floor on 2B and 5.5 times on Qwen4.
+
+Checks in this stretch run through the server's script mode (one core for a few seconds), not the HTTP load client.
+
+**Night run, heavy or long.**
+
+- Phase A for Qwen4: the calibrated pack. `stream_calib4.py` over a few thousand positions is hours of CPU at
+  about 2 s per token, then the pack itself on the GPU. This is what the 88.3 % against the stock build's 94.7 %
+  calls for (section 44's table is 2B; the Qwen4 figures are in `bench/results/q4-top1-servers.txt`).
+- The 9B repack that the weight-format session has paused, and the 9B held-out quality, one variant at a time
+  (about 40 GB of RAM each).
+- The remaining float documents of the Qwen4 eval corpus.
+- Every HTTP measurement: the whole sweep from 1 to 128 requests, the comparison against TensorFold, and the two
+  load clients against the same server. The server thread and the load client each hold a core at 100 %.
+- The 9B draft head, if it is wanted: it needs the 9B float checkpoint, which is not on disk (about 18 to 19 GB to
+  download, the user's call).
