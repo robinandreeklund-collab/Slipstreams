@@ -1878,3 +1878,35 @@ skipped is 161 us for about 520 of them), and it is not the product tiling (ever
 tried lands between 998 and 1,088 us). It is the product kernel itself: with one column it is pure memory, and it
 does not keep enough loads in flight to read at the rate a bare pull reaches. That is the next piece of work, and
 if a product read at 1,270 GB/s the step would be about 700 us instead of 1,000 - a pass about 950 us, 1,950 tok/s.
+
+## 48. One request on 2B is at the structure's limit, and where the 2.1 times that is left sits (2026-12-14)
+
+`bench/results/v2-step-profile.txt` has the numbers, from Nsight Systems with `--cuda-graph-trace=node` (the
+performance counters are refused to a non-administrator here, and `RmProfilingAdminOnly=0` under HKLM did not change
+it, reboot included; the timeline needs no counters).
+
+A step's 1,011 us is fully accounted for by its kernels' durations, so the graph has no gaps. The products read
+their 0.61 GB at 1.27 TB/s and the output layer its 222 MB at 1.63 TB/s - the floor a bare pull reaches. 46 % of a
+pass is input stages: the activation rotation 170 us, the norms 170, the DeltaNet state 126, attention 73. Each is
+one or two blocks of 512 to 768 threads, so it is latency - 5.5 us to move 72 KB through a single SM - with the rest
+of the card idle.
+
+Every way of removing them that the engine already has was measured and none pays:
+  * Fusing a stage into the product after it is a win per kernel (a fused product is 4.7 to 5.3 us against 4.0, and
+    saves a stage of 2.4 to 5.4) but nothing in a pass: a step is max(the main stream's kernels, the conveyor's
+    pull), 1,011 against 657 to 811, so a shorter main stream only moves the bound. Every V2_FUSE1 combination lands
+    between 1,305 and 1,328 tok/s.
+  * The norm fusion was in fact never running: mm1's shape check refuses it for `in` and `gu` with the 2B layout. A
+    layout that lets it through costs 27 tok/s by itself, and the fusion then gives nothing back, because 32 blocks
+    each redo the same norm.
+  * The output layer in the conveyor's schedule: 1,188 us against 1,002. 222 MB do not stay in L2.
+  * The output layer's shape, the conveyor's width and lead, the product tiling, V2_TALL, V2_NO: the defaults are
+    the best of everything tried.
+
+What is left, and it is honest to say it plainly: 707 us a token against a physical floor of 335 us (1.11 GB at
+1.79 TB/s, 1.85 tokens a pass). The 2.1 times between them is the stages' latency, and shortening it needs the
+products and the stages inside one kernel - no launch and no drain between every one of them - which is a large
+build with an uncertain payoff. The levers with a clear payoff are elsewhere: fewer bytes a token (the pack's bits)
+and more tokens a pass (a better draft head). A third column in a pass costs only about 100 us, the products being
+shared and a stage taking one more block at the same cost, so a second draft that held 85 % would be worth 31 % -
+but a second draft from the head itself would hold about 42 % and cost 105 us, which is 3 %, not worth it yet.

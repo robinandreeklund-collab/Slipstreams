@@ -43,3 +43,26 @@ What this says:
 One thing tried and discarded: putting the output layer in the conveyor's schedule (it was outside it, being the
 largest single read of a step). It made the step 1,188 us against 1,002 - 222 MB do not stay in L2, so the pull
 fetches bytes that are evicted before the product reads them, and the traffic is paid twice.
+
+Follow-up, same day: the fusion is dead at one stream, measured, not reasoned.
+  * The shape check in mm1 refuses the norm for `in` and `gu` with the 2B layout (it wants 4 values per thread; the
+    layout gives 16), which is why V2_FUSE1 bit 1 did nothing. A layout that lets it through (in and gu as 4,4) costs
+    27 tok/s on its own, and turning the fused norm on then gives 1,296 against 1,297 without it: every block of the
+    product redoes the norm - 32 blocks reading the same 8 KB - and that adds as much to the product's critical path
+    as the stage it removes.
+  * The output layer's shape: 4,1 (the default) is best; 1,1 / 2,1 / 8,1 / 16,1 / 4,2 / 2,2 / 1,4 / 1,2 all land
+    between 1,302 and 1,312 tok/s against 1,324.
+  * Every V2_FUSE1 combination crossed with every conveyor width: the default pair is the best of all of them.
+
+So one request on 2B is at its structural limit with this arrangement: 707 us a token (1,415 tok/s in the engine,
+1,502 over HTTP). The physical floor is 1.11 GB a token at 1.79 TB/s = 620 us for plain decoding, and 335 us a token
+with 1.85 tokens a pass, so there is 2.1 times left on paper. All of it sits in the input stages: 586 us of a pass,
+each stage one or two blocks whose cost is four or five dependent round trips through L2 and shared memory, and the
+rest of the card idle while they run. Shortening that needs a different execution structure, not a parameter - the
+products and the stages inside one kernel, without a launch and a drain between every one of them.
+
+A third column in a pass is cheap by this accounting: the products are shared and the stages take one more block at
+the same cost, so only the DeltaNet and attention columns are added, about 100 us. A second draft that held 85 %
+would be worth 31 %. The draft is the obstacle, not the column: the head cannot draft twice without running again on
+its own output (about 105 us with a short output layer), and at the 42 % such a second draft would hold, that is
+1,512 us for 2.21 tokens - 3 % better than today, which is not worth the complexity yet.
