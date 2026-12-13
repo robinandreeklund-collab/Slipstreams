@@ -1320,3 +1320,24 @@ a few prompts: residual streams, router and experts, indexer, n-gram lookup. (2)
 matrices per layer in the own format; the format session's tools need the 3-D tensors. (3) The batched step with
 streams grouped per expert; then the same work against the ceilings as for 9B. (4) Measure against TensorFold 1.4.2
 on the same model, same GPU.
+
+## 35. Qwen4-35B-A3B in full: the phases (2026-12-13)
+
+The goal for the engine is everything the model does (text, images, video, a million tokens of context, drafting
+with the MTP head, thinking mode and tool calls through the chat template), measured against TensorFold 1.4.2 on the
+same model and GPU. Each phase is checked against the reference implementation before the next starts.
+
+| Phase | Content | Done when |
+|---|---|---|
+| 1. Ground truth | The reference implementation on the CPU writes tokens and intermediate values for fixed text, image and video prompts | the reference outputs exist |
+| 2. Text, one stream | Own forward pass: four residual streams, router and experts, sparse attention with its indexer, n-gram lookup, tokenizer and chat template | the same tokens as the reference |
+| 3. Own weight format | Experts packed as 256 matrices per layer; the n-gram table in host memory | quality measured against the original (KL), as for 9B |
+| 4. Many streams | Streams grouped per expert in every layer; the server, chunked prompts, sampling | the same answer whatever the load, as today |
+| 5. Images and video | The vision tower (27 layers, width 1152, patches of 16, 2 x 2 merge, frame pairs) as its own kernel chain; three-axis rotary positions | the reference's answers on image and video prompts |
+| 6. MTP drafting | The draft head proposes 3 tokens per step, verified by the main model | the same tokens as without drafting, more per second |
+| 7. Long context | Key blocks and top-512 selection up to a million tokens, compressed key/value cache | memory holds and answers match on long prompts |
+| 8. Measurement | Against TensorFold 1.4.2: one stream, many streams, time to first token, images | report |
+
+Text against TensorFold can be measured after phase 4; images, drafting and long context come on top.
+Risks seen now: memory at long context (weights 14 to 16 GB plus state per stream), the grouping per expert (decides
+the throughput and has no counterpart in the engine), and a slow ground truth (114 GB of model in 126 GB of memory).
