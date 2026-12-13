@@ -1472,3 +1472,53 @@ Until that number exists the comparison is speed at an unknown quality differenc
    tok/s). Give it the single-stream slicing.
 4. Drafting: verify guessed tokens through the chunk path (copies from the context, the MTP head for Qwen4).
 5. Sampling in the Qwen4 server, per-expert codes from routed-token counts, calibration.
+
+## 39. One request through HTTP: where the time goes (2026-12-13)
+
+The question: through HTTP one request on 2B gives 805 tok/s (own format 3.5 bits) against TensorFold's 712, while
+the engine has shown 1,289 tok/s for one stream. Why is HTTP so far from that, and how do we get far ahead?
+
+**HTTP is not the cost.** Same session, 2B, 200 tokens, one stream:
+
+| Path | Per step | tok/s |
+|---|---|---|
+| `v1`, single-stream kernels, MLX file | 812 us | 1,232 |
+| `v2` batch kernels with one stream, MLX file | 1,469 us | 681 |
+| `v2` batch kernels with one stream, own format s3p5 | 1,225 us | 816 |
+| `v2` batch kernels with eight streams, own format s3p5 | 1,340 us | 5,969 in total |
+| server, one request, own format s3p5 | | 805 |
+
+The server runs the batch kernels (a lone request is a batch of eight with one active stream), and the batch engine
+alone gives the same number as the server. The 1,289 was the single-stream engine on the MLX file; the own format
+has no single-stream path at all.
+
+**What a one-stream step of 1,225 us is made of** (stages left out of the graph, `V2_SKIP`):
+
+| Stage | us | Kernels | Per kernel |
+|---|---|---|---|
+| layer products (in, out, gate+up, down) | 554 | 96 | 5.8 |
+| rounding and normalization in front of each product | 340 | 96 | 3.5 |
+| DeltaNet | 85 | | |
+| attention | 41 | | |
+| everything else (embedding, head, sampling, control) | 162 | | |
+
+The weights are 0.77 GB, 0.43 ms at the card's bandwidth, so the step is 2.8 times above the floor and what it
+waits for is about 290 kernels in a row. Threads per block (`V2_QT` 128 to 1024) change nothing (1,198 to 1,244 us);
+every warp already owns one tile.
+
+**Eight streams cost 9 % more than one.** The width is free; one stream cannot use it today.
+
+**Ways ahead, in the order of what they give:**
+1. *Verify guessed tokens in the free width.* A chunk of consecutive positions already goes through the engine in
+   one pass (prompt ingestion). With the head on every column, a pass over [the known next token, k guessed tokens]
+   yields between 1 and k + 1 correct tokens. State: checkpoint the DeltaNet state and conv histories before the
+   pass (megabytes, microseconds), restore on a wrong guess and put the accepted tokens first in the next pass; the
+   attention caches are simply overwritten. Result equals plain decoding up to the rounding differences chunks
+   already have. Guessers: copies from the context (code, edits, quoted text), the MTP head for Qwen4. The gain
+   depends on the text and must be reported per workload.
+2. *Fold the rounding into the product that reads it* for one stream: 96 kernels fewer, up to 340 us, where the
+   block that owns the residual stream writes it once.
+3. *Shorter products.* 5.8 us for a kernel whose warps each decode one tile; `bench/fmtdecode` is the place to find
+   out what the remaining 4 us are.
+
+Qwen4 has the same shape: 5.0 ms for about 900 kernels, floor 0.9 ms.
