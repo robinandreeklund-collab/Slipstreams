@@ -75,8 +75,12 @@ index, a hashed n-gram embedding of 160 million rows. What exists (plan section 
 checked against transformers on tiny random models (`tools/q4_ref.py`), the model's tokenizer and chat protocol
 (`engine/tok.h`, `engine/chat_q4.h`; 0 mismatches against the originals), a packer into the engine's tile format
 (`engine/pack_q4.py`) and the whole forward pass on the GPU (`engine/q4.cu`), which matches the reference layer by
-layer on a tiny model (median relative difference 6e-8). Not measured for speed yet: this first version runs every
-stage as its own kernel.
+layer on a tiny model (median relative difference 6e-8). The reference matches transformers on the real checkpoint
+(the same tokens, norms within 1.3e-6).
+
+First step times, with random weights in the real sizes while the real weights are being packed (plan section 37,
+`bench/results/q4-step.txt`): one stream 4.9 ms per token (203 tokens/s), 64 streams 2,776 tokens/s, 128 streams
+3,261 tokens/s. The floor for one stream is about 0.9 ms (1.65 GB of weights read per token).
 
 ## Layout
 

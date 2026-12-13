@@ -410,6 +410,8 @@ class QModel(Model):
             per = qf.words_per_tile(code) * 4 * 32 * (k // 512)           # bytes per set of 16 rows
             off = self.qt[name + ".Q"][0]
             raw = self.qb[off + r0 // 16 * per:off + r1 // 16 * per].tobytes()
+            if len(self.qcache) > 6000:                                   # the real model: 3 MB per expert used, do not keep them all
+                for kk in [kk for kk in self.qcache if isinstance(kk, tuple) and kk[2] - kk[1] < 4096]: del self.qcache[kk]
             self.qcache[key] = qf.from_steps(qf.unpack_words(code, qf.tile_words(raw, code)), r1 - r0, k).astype(np.uint8)
         q = self.qcache[key]
         xr = qf.fwht(np.ascontiguousarray((x.numpy() * sg)[None, :], np.float32), qf.block_of(k))[0]
