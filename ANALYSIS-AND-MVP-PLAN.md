@@ -1341,3 +1341,38 @@ same model and GPU. Each phase is checked against the reference implementation b
 Text against TensorFold can be measured after phase 4; images, drafting and long context come on top.
 Risks seen now: memory at long context (weights 14 to 16 GB plus state per stream), the grouping per expert (decides
 the throughput and has no counterpart in the engine), and a slow ground truth (114 GB of model in 126 GB of memory).
+
+## 36. Qwen4: what runs after the first day (2026-12-13)
+
+Built while the 114 GB of weights were downloading, each piece checked against an independent implementation.
+
+| Piece | File | Check | Result |
+|---|---|---|---|
+| Reference forward pass (float, one token per step, explicit state) | `tools/q4_ref.py` | against transformers' `Qwen4MoeForConditionalGeneration` on tiny random models (`tools/q4_tiny.py`, `tools/q4_truth.py`), prompts with end-of-sequence tokens inside and longer than the attention budget | tokens equal, logits within 6e-6, layer norms within 8e-7 |
+| Tokenizer (the model's tiktoken encoding: no NFC, whole-piece hit first, lowest-rank merge) | `engine/tok.h`, `tools/make_tok.py` | against tiktoken built from the model's `tiktoken.model`, 9,518 strings | 455,240 tokens, 0 mismatches (and 0 on the Qwen3.5 table) |
+| Chat protocol: reasoning effort, tools, tool calls and results, reasoning history, reply parsing | `engine/chat_q4.h`, `engine/json.h` | against the Jinja template and response template the model ships, rendered and parsed by transformers; the README's example id by id | 3,000 conversations (500,983 tokens) and 1,000 parsed replies, 0 mismatches |
+| N-gram table in host memory | `bench/ngramprobe.cu` | 41 GB pinned and mapped, 16 rows per stream read by a kernel | 3 us over device memory for one stream, 100 us for 256 streams, no host work per step |
+| Packer: every product as trellis tiles for `k_mmq`, experts as one matrix per layer | `engine/pack_q4.py` | decoded tiles against the float matrices on the tiny model | 0.51 % squared weight error at 4 bits, every product within 7 % on random weights |
+| The engine's arithmetic in the reference (rotate, int8, exact integer sums) | `tools/q4_ref.py --q` | is the ground truth for the GPU path | |
+| The forward pass on the GPU, every stage a kernel, experts dispatched on the device (`k_mmx`) | `engine/q4.cu` | `tools/q4_ref.py --q --force`: the reference takes over the engine's residual streams after every layer, so each layer is compared on the same input | 69 positions x 8 layers: median relative difference 6e-8, 30 of 30 generated tokens equal, 1, 8 and 16 streams agree |
+
+What a free-running comparison shows instead: about once per token one int8 value of some product's input rounds
+the other way (the two sides differ by 1e-7 before rounding), which moves that product by 1e-3; a random tiny model
+amplifies that until a near-tie falls the other way. Hence the layer-by-layer check.
+
+Design decisions taken:
+- Projections that share an input are one matrix (DeltaNet qkv+z+a+b; attention q+k+v+indexer; a residual gate's
+  down projection with its four inject rows). Matrices that read the same vector share the sign vector of the
+  rotation, so the vector is rotated and rounded once: the shared expert and all 256 experts of a layer read one
+  int8 vector.
+- The experts of a layer are one tile array; a job table written by the router kernel names (expert, streams). The
+  host never sees a choice, so the step stays one chain of kernels.
+- Per token the model reads about 3.3 billion weights (70 million per layer, 508 million in the head), 1.65 GB at
+  4 bits; the tiles of all experts are 16 GB, the whole model about 18.5 GB of device memory plus 41 GB of host
+  memory for the n-gram table.
+- Kept as floats for now, each a measured question for later: the router (256 x 2048 per layer), the gate's up
+  projection (8192 x 256 in bf16: 256 columns are half a tile), the embedding, the n-gram rows.
+
+Next: the float ground truth on the real model against transformers, the 4-bit pack of the real weights (hours of
+encoder time), the same layer-by-layer check there, then the speed work: one captured graph per step, fused stages,
+the experts of many streams grouped per expert.

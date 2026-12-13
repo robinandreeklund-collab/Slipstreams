@@ -3,6 +3,7 @@
 // value against the reference (tools/compare_q4.py) and is the base the fused and batched graph is measured against.
 //
 //   q4.exe <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin]
+//   q4.exe random t4 --tokens ...        random weights in the built sizes (t3, t3p5 or t4 tiles): timing only
 //
 // --dump: per position the residual norm after every layer, the chosen experts and the top logits (stream 0).
 // --hs: the residual streams of stream 0 after every layer as raw floats, [position][layer][4 H], which
@@ -400,6 +401,10 @@ struct Files {
     std::map<std::string, std::pair<unsigned long long, unsigned long long>> q, d;
     FILE *qf = nullptr, *df = nullptr;
     std::vector<char> host;
+    int rnd = 0;                                             // random weights of this tile code (timing only)
+    uint64_t seed = 0x9E3779B97F4A7C15ull;
+    uint64_t next() { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return seed; }
+    void *put(size_t n) { void *p; CK(cudaMalloc(&p, n)); CK(cudaMemcpy(p, host.data(), n, cudaMemcpyHostToDevice)); return p; }
     static void table(const std::string &path, std::map<std::string, std::pair<unsigned long long, unsigned long long>> &t) {
         FILE *f = fopen(path.c_str(), "r"); if (!f) { fprintf(stderr, "cannot open %s (run engine/pack_q4.py)\n", path.c_str()); exit(1); }
         char name[128]; unsigned long long o, sz;
@@ -407,6 +412,7 @@ struct Files {
         fclose(f);
     }
     void open(const std::string &dir, const std::string &tag) {
+        if (dir == "random") { rnd = tag == "t3" ? 2 : tag == "t3p5" ? 3 : 4; return; }
         table(dir + "/q-" + tag + ".txt", q); table(dir + "/q4-dense.txt", d);
         qf = fopen((dir + "/q-" + tag + ".bin").c_str(), "rb"); df = fopen((dir + "/q4-dense.bin").c_str(), "rb");
         if (!qf || !df) { fprintf(stderr, "cannot open the weight files in %s\n", dir.c_str()); exit(1); }
@@ -427,6 +433,16 @@ struct Files {
     }
     QT mat(const std::string &name, int N, int K) {
         QT m; m.N = N; m.K = K;
+        if (rnd) {
+            m.code = rnd;
+            const size_t nb = (size_t)(N / 16) * (K / 512) * 512 * (rnd + 4);
+            host.resize(nb); for (size_t i = 0; i < nb; i += 8) { const uint64_t v = next(); memcpy(host.data() + i, &v, 8); }
+            m.T = (unsigned char *)put(nb);
+            std::vector<float> sr(N, 0.12f / sqrtf((float)K) / sqrtf((float)K)), sg(K, 1.0f);
+            host.assign((char *)sr.data(), (char *)sr.data() + (size_t)N * 4); m.srow = (float *)put((size_t)N * 4);
+            host.assign((char *)sg.data(), (char *)sg.data() + (size_t)K * 4); m.sign = (float *)put((size_t)K * 4);
+            return m;
+        }
         const auto it = q.find(name + ".Q");
         if (it == q.end()) { fprintf(stderr, "%s.Q missing\n", name.c_str()); exit(1); }
         const size_t per = (size_t)(N / 16) * (K / 512) * 512;
@@ -436,7 +452,17 @@ struct Files {
         m.srow = (float *)up(true, name + ".R", (size_t)N * 4); m.sign = (float *)up(true, name + ".G", (size_t)K * 4);
         return m;
     }
-    template <class T> T *dense(const std::string &name, size_t count) { return (T *)up(false, name, count * sizeof(T)); }
+    template <class T> T *dense(const std::string &name, size_t count) {
+        if (!rnd) return (T *)up(false, name, count * sizeof(T));
+        host.resize(count * sizeof(T));
+        for (size_t i = 0; i < count; ++i) {
+            const float v = (float)(next() >> 40) * (1.0f / 16777216.0f) * 0.1f - 0.03f;   // small, mostly positive
+            if (sizeof(T) == 4) memcpy(host.data() + i * 4, &v, 4);
+            else if (sizeof(T) == 2) { uint32_t u; memcpy(&u, &v, 4); const uint16_t h = (uint16_t)(u >> 16); memcpy(host.data() + i * 2, &h, 2); }
+            else { const long long w = name == "ple.mult" ? (long long)(next() | 1) : name == "ple.sizes" ? 1000 : (long long)i * 1000; memcpy(host.data() + i * 8, &w, 8); }
+        }
+        return (T *)put(count * sizeof(T));
+    }
 };
 struct Hyper { QT mix; float *hcn; uint16_t *mixu; };
 struct Lay {
@@ -450,12 +476,25 @@ struct Engine4 {
     int B = 1, B8 = 8, ctx = 256, J = 0;
     Lay L[nL]; Hyper mixer; QT head, plekv;
     uint16_t *embed; float *pnkey, *pnquery, *pnconv, *pconvw, *pring; long long *pmult, *psizes, *poffs;
-    void *table = nullptr, *table_dev = nullptr; int f32tab = 0;
+    void *table = nullptr, *table_dev = nullptr; int f32tab = 0, rnd = 0;
     float *invf;
     // per step
     int *tok, *pick, *hist, *sel; float *hs, *hn, *xf, *inj, *xt, *ymix, *proj, *yout, *ysgu, *ysh, *ykv, *logits, *xts, *xte, *yg, *yd, *wsel, *sgw;
     float *qkv, *meta, *gout, *qn, *iqb, *score, *asc, *aout; unsigned char *keep; signed char *x8, *x8s, *x8e; XJob *j1, *j2;
     cudaStream_t s = nullptr;
+    // --profile: every stage is launched PROF times in a row between two synchronizations and its time is the mean.
+    // (A synchronization costs more than most stages here, so timing single launches says nothing.) The state is
+    // advanced PROF times too: the tokens of such a run mean nothing.
+    static constexpr int PROF = 32;
+    bool prof = false; std::map<std::string, double> pt;
+    template <class Fn> void run(const char *name, Fn fn) {
+        if (!prof) { fn(); return; }
+        CK(cudaStreamSynchronize(s));
+        const auto a = std::chrono::steady_clock::now();
+        for (int i = 0; i < PROF; ++i) fn();
+        CK(cudaStreamSynchronize(s));
+        pt[name] += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count() / PROF;
+    }
     template <class T> T *z(size_t n) { T *p; CK(cudaMalloc(&p, n * sizeof(T))); CK(cudaMemset(p, 0, n * sizeof(T))); return p; }
 
     Hyper hyper(Files &f, const std::string &n, bool inject) {
@@ -486,6 +525,7 @@ struct Engine4 {
             l.sgu = f.mat(n + ".sgu", 2 * mSI, nH); l.sdown = f.mat(n + ".sdown", nH, mSI);
             l.egu = f.mat(n + ".egu", mE * 2 * mI, nH); l.edown = f.mat(n + ".edown", mE * nH, mI);
         }
+        rnd = f.rnd;
         mixer = hyper(f, "mixer", false); head = f.mat("head", nV, nH); plekv = f.mat("ple.kv", 5 * nH, nH);
         pnkey = f.dense<float>("ple.nkey", K4); pnquery = f.dense<float>("ple.nquery", K4); pnconv = f.dense<float>("ple.nconv", K4); pconvw = f.dense<float>("ple.convw", (size_t)K4 * 4);
         pmult = f.dense<long long>("ple.mult", 3); psizes = f.dense<long long>("ple.sizes", pROWS); poffs = f.dense<long long>("ple.offs", pROWS);
@@ -508,6 +548,12 @@ struct Engine4 {
     }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
     void load_table(const std::string &dir) {
+        if (rnd) {                                           // the sizes the random hash parameters address
+            const size_t n = (size_t)pROWS * 1000 * pD * 2;
+            CK(cudaHostAlloc(&table, n, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&table_dev, table, 0));
+            for (size_t i = 0; i < n / 2; ++i) ((uint16_t *)table)[i] = (uint16_t)(0x3C00 + (i * 2654435761u >> 22));
+            return;
+        }
         FILE *f = fopen((dir + "/ngram.txt").c_str(), "r"); if (!f) { fprintf(stderr, "cannot open ngram.txt\n"); exit(1); }
         struct Sh { std::string path; unsigned long long off, rows; }; std::vector<Sh> sh;
         char line[2048]; size_t rows = 0; int elem = 0;
@@ -551,55 +597,56 @@ struct Engine4 {
     }
     // The residual gate `h` on hs: x (floats in xf, rounded in x8 with the signs of the product that reads it) and inject.
     void gate(const Hyper &h, const float *next_sign, bool inject) {
-        k4_mix_in<<<B, K4 / EQ(K4), 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xt);
-        mm(h.mix, x8, xt, ymix, MIXN);
-        k4_mix_mid<<<B, nH / 4, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, next_sign, x8, xt);
+        run("gate: norm", [&] { k4_mix_in<<<B, K4 / EQ(K4), 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xt); });
+        run("gate: down product", [&] { mm(h.mix, x8, xt, ymix, MIXN); });
+        run("gate: up and mix", [&] { k4_mix_mid<<<B, nH / 4, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, next_sign, x8, xt); });
     }
     template <class Fn> void step(int pos, Fn after_layer) {
-        k4_embed<<<B, 256, 0, s>>>(embed, tok, hs);
+        run("embed", [&] { k4_embed<<<B, 256, 0, s>>>(embed, tok, hs); });
         for (int i = 0; i < nL; ++i) {
             Lay &l = L[i];
             if (i == pLAYER) {
-                k4_ple_rows<<<B, nH / 4, 0, s>>>(tok, hist, pmult, psizes, poffs, table_dev, f32tab, plekv.sign, x8, xt);
-                mm(plekv, x8, xt, ykv, 5 * nH);
-                k4_ple_fin<<<B, K4 / EQ(K4), 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pconvw, pring, pos);
+                run("n-gram: rows", [&] { k4_ple_rows<<<B, nH / 4, 0, s>>>(tok, hist, pmult, psizes, poffs, table_dev, f32tab, plekv.sign, x8, xt); });
+                run("n-gram: product", [&] { mm(plekv, x8, xt, ykv, 5 * nH); });
+                run("n-gram: gate", [&] { k4_ple_fin<<<B, K4 / EQ(K4), 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pconvw, pring, pos); });
             }
             gate(l.a, l.in.sign, true);
             if (l.delta) {
-                mm(l.in, x8, xt, proj, gNIN);
-                k4_gdn_conv<<<B, 256, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos);
-                k4_gdn_state<<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout);
-                k4_emit<gOUT><<<B, gOUT / EQ(gOUT), 0, s>>>(gout, gOUT, l.out.sign, x8, xt);
+                run("deltanet: in product", [&] { mm(l.in, x8, xt, proj, gNIN); });
+                run("deltanet: conv", [&] { k4_gdn_conv<<<B, 256, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos); });
+                run("deltanet: state", [&] { k4_gdn_state<<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout); });
+                run("out: round", [&] { k4_emit<gOUT><<<B, gOUT / EQ(gOUT), 0, s>>>(gout, gOUT, l.out.sign, x8, xt); });
             } else {
-                mm(l.in, x8, xt, proj, aNQKV);
-                k4_attn_prep<<<B, 64, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx);
-                k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, ctx);
-                k4_attn_soft<<<B * aQH, aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, proj, aNQKV, asc, aout, pos, ctx);
-                k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt);
+                run("attention: in product", [&] { mm(l.in, x8, xt, proj, aNQKV); });
+                run("attention: prepare", [&] { k4_attn_prep<<<B, 64, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx); });
+                run("attention: select", [&] { k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, ctx); });
+                run("attention: softmax", [&] { k4_attn_soft<<<B * aQH, aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, proj, aNQKV, asc, aout, pos, ctx); });
+                run("out: round", [&] { k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt); });
             }
-            mm(l.out, x8, xt, yout, nH);
-            k4_write<<<B, 256, 0, s>>>(hs, inj, yout, nH);
+            run("out product", [&] { mm(l.out, x8, xt, yout, nH); });
+            run("write back", [&] { k4_write<<<B, 256, 0, s>>>(hs, inj, yout, nH); });
             gate(l.m, l.sgu.sign, true);
-            k4_router<<<B, 256, 0, s>>>(xf, l.router, l.sgate, j1, j2, wsel, sgw, sel);
-            mm(l.sgu, x8, xt, ysgu, 2 * mSI);
-            mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI);
-            k4_act<mSI><<<B, mSI / 4, 0, s>>>(ysgu, 2 * mSI, l.sdown.sign, x8s, xts);
-            k4_act<mI><<<J, mI / 4, 0, s>>>(yg, 8 * 2 * mI, l.edown.sign, x8e, xte);
-            mm(l.sdown, x8s, xts, ysh, nH);
-            mx(l.edown, nH, x8e, xte, yd, j2, nH);
-            k4_moe_fin<<<B, 256, 0, s>>>(yd, wsel, ysh, sgw, inj, hs);
+            run("router", [&] { k4_router<<<B, 256, 0, s>>>(xf, l.router, l.sgate, j1, j2, wsel, sgw, sel); });
+            run("shared: gate+up product", [&] { mm(l.sgu, x8, xt, ysgu, 2 * mSI); });
+            run("experts: gate+up product", [&] { mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
+            run("shared: activation", [&] { k4_act<mSI><<<B, mSI / 4, 0, s>>>(ysgu, 2 * mSI, l.sdown.sign, x8s, xts); });
+            run("experts: activation", [&] { k4_act<mI><<<J, mI / 4, 0, s>>>(yg, 8 * 2 * mI, l.edown.sign, x8e, xte); });
+            run("shared: down product", [&] { mm(l.sdown, x8s, xts, ysh, nH); });
+            run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH); });
+            run("experts: sum and write back", [&] { k4_moe_fin<<<B, 256, 0, s>>>(yd, wsel, ysh, sgw, inj, hs); });
             after_layer(i);
         }
         gate(mixer, head.sign, false);
-        mm(head, x8, xt, logits, nV);
-        k4_argmax<<<B, 1024, 0, s>>>(logits, pick);
+        run("head product", [&] { mm(head, x8, xt, logits, nV); });
+        run("argmax", [&] { k4_argmax<<<B, 1024, 0, s>>>(logits, pick); });
     }
 };
 }  // namespace q4
 
 int main(int argc, char **argv) {
     using namespace q4;
-    if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin]\n"); return 1; }
+    if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile]\n"); return 1; }
+    static Engine4 e;
     std::vector<int> prompt; int n_new = 8, streams = 1, ctx = 256; const char *dump = nullptr, *hsdump = nullptr;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
@@ -609,11 +656,11 @@ int main(int argc, char **argv) {
         else if (a == "--ctx" && i + 1 < argc) ctx = atoi(argv[++i]);
         else if (a == "--dump" && i + 1 < argc) dump = argv[++i];
         else if (a == "--hs" && i + 1 < argc) hsdump = argv[++i];
+        else if (a == "--profile") e.prof = true;
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
     }
     const int total = (int)prompt.size() + n_new - 1;
     if (prompt.empty() || total > ctx) { fprintf(stderr, "need --tokens, and prompt + new tokens within --ctx\n"); return 1; }
-    static Engine4 e;
     const auto t0 = std::chrono::steady_clock::now();
     e.load(argv[1], argv[2], streams, ctx);
     fprintf(stderr, "[q4] loaded in %.1f s, %d streams\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), streams);
@@ -628,6 +675,7 @@ int main(int argc, char **argv) {
         CK(cudaMemcpy(e.tok, tk.data(), e.B8 * 4, cudaMemcpyHostToDevice));
         if (df) fprintf(df, "%s{\"pos\": %d, \"token\": %d, \"layers\": [", n ? ",\n" : "", n, tok);
         const auto a = std::chrono::steady_clock::now();
+        if (n < (int)prompt.size()) e.pt.clear();             // profile the generated tokens only
         e.step(n, [&](int i) {
             if (!df && !hf) return;
             CK(cudaStreamSynchronize(e.s));
@@ -657,6 +705,13 @@ int main(int argc, char **argv) {
     if (df) { fprintf(df, "\n], \"generated\": ["); for (size_t i = 0; i < out.size(); ++i) fprintf(df, "%s%d", i ? ", " : "", out[i]); fprintf(df, "]}\n"); fclose(df); }
     if (hf) fclose(hf);
     printf("generated:"); for (int t : out) printf(" %d", t); printf("\n");
+    if (e.prof && gen_n) {
+        std::vector<std::pair<double, std::string>> v; double sum = 0;
+        for (const auto &kv : e.pt) { v.push_back({kv.second / gen_n, kv.first}); sum += kv.second / gen_n; }
+        std::sort(v.rbegin(), v.rend());
+        for (const auto &x : v) printf("  %-28s %9.1f us  %5.1f %%\n", x.second.c_str(), x.first, 100 * x.first / sum);
+        printf("  %-28s %9.1f us per step (each stage timed alone, launch included)\n", "sum", sum);
+    }
     if (e.B > 1) printf("streams that disagree with stream 0: %d\n", disagree);
     if (gen_n) printf("%.1f us/step over %d generated tokens (%d streams, %.1f tokens/s)\n", gen_us / gen_n, gen_n, e.B, e.B * 1e6 / (gen_us / gen_n));
     return 0;

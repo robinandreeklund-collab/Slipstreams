@@ -68,6 +68,16 @@ carry several requests at once: the time to first token for a 900-token prompt i
 126 ms on 2B (215 ms by steps). The engine saturates from 128 streams: 34,800 tokens per second on 2B and 11,800 on
 9B alone at 256 streams, 31,000 and 10,500 through HTTP. Details in sections 24-33 of the plan.
 
+### Qwen4-35B-A3B (in progress)
+
+The target model: 40 layers of four residual streams, 256 routed experts per layer, sparse attention with a learned
+index, a hashed n-gram embedding of 160 million rows. What exists (plan section 36): a reference forward pass
+checked against transformers on tiny random models (`tools/q4_ref.py`), the model's tokenizer and chat protocol
+(`engine/tok.h`, `engine/chat_q4.h`; 0 mismatches against the originals), a packer into the engine's tile format
+(`engine/pack_q4.py`) and the whole forward pass on the GPU (`engine/q4.cu`), which matches the reference layer by
+layer on a tiny model (median relative difference 6e-8). Not measured for speed yet: this first version runs every
+stage as its own kernel.
+
 ## Layout
 
 | Path | What |
