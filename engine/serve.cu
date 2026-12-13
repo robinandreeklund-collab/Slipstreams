@@ -82,6 +82,19 @@ __global__ void k_pf_reset(const ResetTab *tab, const PfTab *pf, int *st, int pa
 // the picks are written by these two kernels, and the host sees a step finish as a new number in the mailbox, so a
 // step is nothing but kernels and the host makes no call to learn that it is done.
 __global__ void k_mail_in(const Ctl *mail, Ctl *ctl) { ctl[threadIdx.x] = mail[threadIdx.x]; }
+// The pass of a lone request: in and out through one mapped mailbox, so the host spins instead of waiting on the
+// stream (the same trick the step graphs use; a blocking wait costs more than the pass's own slack).
+struct PairBox { int tok[2], pos[2], force[2], pick[2], draft[2], seq, pad[3]; };
+__global__ void k_pair_in(const PairBox *m, int *tok, int *st, int *mst, int *force) {
+    const int c = threadIdx.x;
+    tok[c] = m->tok[c]; st[c * 256] = m->pos[c]; mst[c * 256] = m->pos[c]; force[c] = m->force[c];
+}
+__global__ void k_pair_out(const int *pick, const int *draft, PairBox *m, int want) {
+    const int c = threadIdx.x;
+    m->pick[c] = pick[c]; m->draft[c] = draft[c];
+    __threadfence_system();
+    if (c == 0) m->seq = want;
+}
 __global__ void k_mail_out(const int *tok, int *mail, int n, int *counter) {
     if ((int)threadIdx.x < n) mail[16 + threadIdx.x] = tok[threadIdx.x];
     __syncthreads();
@@ -116,7 +129,7 @@ struct Server {
     // slot's arithmetic depends on its prompt only, never on how its tokens were packed or on what else is waiting.
     // Every chunk in flight has its own pinned staging entry.
     static constexpr int PFR = 8, PF_COLS = 256;
-    struct PfMail { PfTab tab; int tok[PF_COLS]; };
+    struct PfMail { PfTab tab; int tok[PF_COLS], mtok[PF_COLS]; };   // mtok: the token after each column's, for the draft head
     int pf_min = 4, pf_cols = 256; std::map<int, cudaGraphExec_t> pf_graphs; PfMail *pf_mail[PFR] = {}; cudaEvent_t pf_ev[PFR] = {}; long long nchunks = 0, chunk_tokens = 0;
     std::deque<Scripted> script; bool scripted = false;
     clk::time_point t_warm; long long done = 0;              // script mode: the time after the first 32 finished steps
@@ -125,23 +138,19 @@ struct Server {
     // engine thread decodes it by passes over [the known token, the draft head's guess of the next], one or two
     // tokens per pass, with the host in the loop (Batch::pair, Batch::mtp_step). The arithmetic per position is that
     // of the step graphs, so the tokens do not depend on whether or when this mode is used.
-    struct PairMail { int tok[2], pos[2], force[2], mpos[2], pick[2], draft[2]; };
-    bool pair_on = false; PairMail *pmail = nullptr; cudaGraphExec_t pgraph[2][2] = {}; StepRec prec;
+    bool pair_on = false; PairBox *pmail = nullptr, *pmail_dev = nullptr; cudaGraphExec_t pgraph[2][2] = {}; StepRec prec;
     long long npass = 0, npair = 0, nheld = 0, pass_steps = 0;
+    int pair_seq = 0;                                    // the graphs are captured with 1..4 as their sequence number; a pass then waits for its own
     cudaGraphExec_t pair_graph(int two, int hpb) {
         cudaGraphExec_t &ge = pgraph[two][hpb - 1]; if (ge) return ge;
         bt.configure(8); bt.Ba = two + 1; bt.pair = two + 1; bt.attn_hpb = hpb;
         const cudaStream_t keep = bt.base.s; bt.base.s = cap;
         cudaGraph_t g;
         CK(cudaStreamBeginCapture(cap, cudaStreamCaptureModeGlobal));
-        CK(cudaMemcpyAsync(bt.tok, pmail->tok, 2 * sizeof(int), cudaMemcpyHostToDevice, cap));
-        CK(cudaMemcpyAsync(bt.st, &pmail->pos[0], sizeof(int), cudaMemcpyHostToDevice, cap)); CK(cudaMemcpyAsync(bt.st + 256, &pmail->pos[1], sizeof(int), cudaMemcpyHostToDevice, cap));
-        CK(cudaMemcpyAsync(bt.mst, &pmail->mpos[0], sizeof(int), cudaMemcpyHostToDevice, cap)); CK(cudaMemcpyAsync(bt.mst + 256, &pmail->mpos[1], sizeof(int), cudaMemcpyHostToDevice, cap));
-        CK(cudaMemcpyAsync(bt.mforce, pmail->force, 2 * sizeof(int), cudaMemcpyHostToDevice, cap));
+        k_pair_in<<<1, 2, 0, cap>>>(pmail_dev, bt.tok, bt.st, bt.mst, bt.mforce);
         bt.step(true);
         k_mtp_tok<<<1, 2, 0, cap>>>(bt.ppick, bt.mforce, bt.mtok); bt.mtp_step();
-        CK(cudaMemcpyAsync(pmail->draft, bt.mpick, 2 * sizeof(int), cudaMemcpyDeviceToHost, cap));
-        CK(cudaMemcpyAsync(pmail->pick, bt.ppick, 2 * sizeof(int), cudaMemcpyDeviceToHost, cap));
+        k_pair_out<<<1, 2, 0, cap>>>(bt.ppick, bt.mpick, pmail_dev, ++pair_seq);
         CK(cudaStreamEndCapture(cap, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         bt.base.s = keep; bt.pair = 0;
         return ge;
@@ -163,7 +172,7 @@ struct Server {
         float meta[2];                                       // pending terms of the DeltaNet state at this position (all layers and heads alike)
         CK(cudaStreamSynchronize(bt.base.s));
         CK(cudaMemcpy(meta, bt.gMeta[li] + (size_t)(s.pos & 1) * LH * (GR + 2), sizeof meta, cudaMemcpyDeviceToHost));
-        int x = r.ids.back(), p = s.pos, mp = 0, nd = -1, n = (int)meta[1], made = 0;
+        int x = r.ids.back(), p = s.pos, nd = -1, n = (int)meta[1], made = 0;
         pmail->force[0] = pmail->force[1] = -1; prec.n = 1;
         for (;;) {
             { std::lock_guard<std::mutex> g(sh.mx); if (!sh.jobs.empty()) break; }
@@ -171,8 +180,15 @@ struct Server {
             if (r.job->cancelled || r.finished || r.closing || p + 4 >= ctx) break;
             const int n0 = n + 1 >= GR ? 0 : n + 1;         // pending terms after column 0's step; column 1 may not fold
             const bool two = nd >= 0 && n0 + 1 < GR && r.scheduled + 2 <= r.job->max_tokens;
-            pmail->tok[0] = x; pmail->tok[1] = two ? nd : 0; pmail->pos[0] = p; pmail->pos[1] = p + 1; pmail->mpos[0] = mp; pmail->mpos[1] = mp + 1;
-            CK(cudaGraphLaunch(pair_graph(two, p + 1 >= bt.base.attn_switch ? 2 : 1), bt.base.s)); CK(cudaStreamSynchronize(bt.base.s));
+            pmail->tok[0] = x; pmail->tok[1] = two ? nd : 0; pmail->pos[0] = p; pmail->pos[1] = p + 1;
+            const int two_i = two ? 1 : 0, hpb = p + 1 >= bt.base.attn_switch ? 2 : 1;
+            const int want = 1 + two_i * 2 + (hpb - 1);       // the sequence number baked into that graph
+            volatile int *seq = &pmail->seq; *seq = 0;
+            CK(cudaGraphLaunch(pair_graph(two_i, hpb), bt.base.s));
+            for (long long spins = 0; *seq != want; ++spins) {
+                _mm_pause();
+                if ((spins & 0xfffff) == 0xfffff) CK(cudaStreamQuery(bt.base.s) == cudaErrorNotReady ? cudaSuccess : cudaGetLastError());
+            }
             ++npass; ++pass_steps; ++made; npair += two;
             const bool acc = two && pmail->pick[0] == nd; nheld += acc;
             const int got = acc ? 2 : 1;
@@ -181,7 +197,7 @@ struct Server {
                 if (r.scheduled == r.job->max_tokens || s.pos == ctx) r.closing = true;
                 prec.emit[0] = rp; prec.tok = &pmail->pick[i]; process(prec);
             }
-            p += got; mp += got; n = acc ? n0 + 1 : n0; x = pmail->pick[got - 1]; nd = pmail->draft[got - 1];
+            p += got; n = acc ? n0 + 1 : n0; x = pmail->pick[got - 1]; nd = pmail->draft[got - 1];
         }
         if (!r.finished) {                                   // back to the step graphs: the device's token and position
             pmail->tok[0] = x; pmail->pos[0] = p;
@@ -217,7 +233,8 @@ struct Server {
         for (StepRec &r : ring) { CK(cudaEventCreateWithFlags(&r.ev, cudaEventDisableTiming)); r.emit.resize(Bmax); }
         prec.emit.resize(Bmax);
         if (bt.qmode && bt.qfuse && bt.gdn_half && bt.gdn_defer && bt.gdn_rows == 4 && !(getenv("SERVE_PAIR") && atoi(getenv("SERVE_PAIR")) == 0) && bt.load_mtp(dir)) {
-            pair_on = true; CK(cudaHostAlloc(&pmail, sizeof(PairMail), cudaHostAllocDefault)); memset(pmail, 0, sizeof(PairMail));
+            pair_on = true; CK(cudaHostAlloc(&pmail, sizeof(PairBox), cudaHostAllocMapped)); memset(pmail, 0, sizeof(PairBox));
+            CK(cudaHostGetDevicePointer(&pmail_dev, pmail, 0));
         }
         if (getenv("SERVE_DEPTH")) DEPTH = std::max(1, std::min((int)MAXD, atoi(getenv("SERVE_DEPTH"))));
         if (getenv("SERVE_MAPPED")) mapped = atoi(getenv("SERVE_MAPPED")) != 0;
@@ -252,6 +269,7 @@ struct Server {
         CK(cudaStreamBeginCapture(cap, cudaStreamCaptureModeGlobal));
         k_pf_reset<<<n_delta * 32, 256, 0, cap>>>(tab_dev, bt.pf, bt.st, 32);
         bt.prefill_chunk();
+        if (pair_on) bt.mtp_prefill();
         CK(cudaStreamEndCapture(cap, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         bt.base.s = keep;
         return pf_graphs[n] = ge;
@@ -283,15 +301,16 @@ struct Server {
             const int n = all <= room ? all : room / PFB * PFB;
             if (n <= 0) continue;
             m.tab.seg[m.tab.nseg++] = Pf{cand[i], s.pos, n, used, s.fed == 0, 0, 0, 0};
-            for (int k = 0; k < n; ++k) m.tok[used + k] = pr[s.fed + k];
+            for (int k = 0; k < n; ++k) { m.tok[used + k] = pr[s.fed + k]; m.mtok[used + k] = pr[s.fed + k + 1]; }   // + 1 is inside the prompt: a chunk never carries its last token
             used += n; s.fed += n; s.pos += n; s.chunked = true; chunk_tokens += n;
         }
         int cols = 16; while (cols < used) cols *= 2;
-        for (int k = used; k < cols; ++k) m.tok[k] = 0;
+        for (int k = used; k < cols; ++k) m.tok[k] = m.mtok[k] = 0;
         // The segment count of the graph is its column count's cap; a wider graph than needed takes more segments.
         while (pf_segcap(cols, pf_min) < m.tab.nseg) cols *= 2;
         CK(cudaMemcpyAsync(bt.pf, &m.tab, sizeof(PfTab), cudaMemcpyHostToDevice, bt.base.s));
         CK(cudaMemcpyAsync(bt.ptok, m.tok, cols * sizeof(int), cudaMemcpyHostToDevice, bt.base.s));
+        if (pair_on) CK(cudaMemcpyAsync(bt.mptok, m.mtok, cols * sizeof(int), cudaMemcpyHostToDevice, bt.base.s));
         CK(cudaGraphLaunch(pf_graph(cols), bt.base.s));
         CK(cudaEventRecord(pf_ev[e], bt.base.s));
         ++nchunks;

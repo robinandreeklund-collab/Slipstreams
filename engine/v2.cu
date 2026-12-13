@@ -1502,9 +1502,13 @@ struct Batch {
     int qthreads = 512;                // V2_QT: threads per block of k_mmq
     int pf1 = 1, pf1_blocks = 48, pf1_threads = 64, pf1_u = 32; int pf1_maxb = getenv("V2_PF1_MAXB") ? atoi(getenv("V2_PF1_MAXB")) : 32;   // largest batch the conveyor runs for (64 streams: no gain)   // V2_PF1=lead[,blocks,threads,loads in flight]: weight conveyor for one stream, lead in products; -1 = off
     cudaStream_t s2 = nullptr; std::vector<cudaEvent_t> evs; size_t evn = 0; unsigned *pfsink = nullptr;
-    int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : V;   // tokens the draft head picks among
+    // Tokens the draft head picks its draft among (V2_MTP_ROWS). A draft only has to be right often, and the output
+    // layer is the larger half of a draft's cost, so the default reads the first 98,304 rows of it: that is 4 %
+    // more tokens per second than the whole vocabulary on 2B, and 3 points fewer drafts held.
+    int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : 98304;
     bool mtp_on = false; Layer M; QMat mfc; const float *m_ne = nullptr, *m_nh = nullptr, *m_norm = nullptr;   // the draft head (load_mtp)
     float *mh = nullptr, *mh2 = nullptr, *hfin = nullptr, *memb = nullptr; int *mst = nullptr, *mpick = nullptr, *mtok = nullptr, *mforce = nullptr; char *mtp_base = nullptr;
+    int cmax = 0;                                        // the widest launch: buffers per column are allocated for this many
     int pair = 0; int *ppick = nullptr;   // pair: 1 = the pick goes to ppick and the host keeps the positions; 2 = also: stream 1 is the next position of stream 0's sequence
     int qdp = 0;                       // V2_DP=1: k_mmq1 with byte dot products instead of the tensor core
     int qfuse1 = 6;                    // V2_FUSE1: one active stream, the input stage inside the product (k_mmq1); bit pre - 1 per stage kind
@@ -1519,7 +1523,7 @@ struct Batch {
     int qfuse = 0;                     // the greedy pick inside the head product (V2_NOFUSE=1: logits and k_argmax_b)
     int pf_segs = 1;                   // the segments the chunk kernels are launched for (1..PFS)
     int *cpick = nullptr;              // the pick of every column of a chunk run with the head
-    PfTab *pf = nullptr; int *ptok = nullptr, *st2 = nullptr;       // chunked prompt ingestion: the chunk, its tokens, its per-column positions
+    PfTab *pf = nullptr; int *ptok = nullptr, *st2 = nullptr, *mptok = nullptr;   // chunked prompt ingestion: the chunk, its tokens, the token after each (draft head), its per-column positions
     bool sample = false; Samp *samp = nullptr;   // sample: the head writes logits and the k_samp_* kernels pick with samp[stream] (zero = greedy)
     Top *stop = nullptr; unsigned long long *shm = nullptr, *ssum = nullptr, *stot = nullptr; int *shc = nullptr, *scut = nullptr;   // what the k_samp_* kernels pass on
     Top *tops = nullptr;               // [streams][sets of 16 rows] candidates of the fused pick
@@ -1623,6 +1627,7 @@ struct Batch {
     void init(const char *dir, int ctx, int streams, int cols = 0) {
         B = streams; Ba = streams;
         const size_t C = std::max(streams, cols);
+        cmax = (int)C;                                   // columns a launch can have: streams, or a prompt chunk's columns
         if (getenv("V2_GDN_HALF")) gdn_half = atoi(getenv("V2_GDN_HALF")) != 0;   // before the state is allocated: half precision takes half the bytes
         base.load(dir, ctx);
         if (ACT_DYN) CK(cudaFuncSetAttribute((const void *)k_prep_act, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)ACT_DYN));
@@ -1634,7 +1639,7 @@ struct Batch {
         ybuf = e.zalloc<float>(C * H); szbuf = e.zalloc<float>(C * H); logits = e.zalloc<float>((size_t)B * V); samp = e.zalloc<Samp>(B);
         stop = e.zalloc<Top>((size_t)B * SNS); shm = e.zalloc<unsigned long long>((size_t)B * 2 * SBINS); shc = e.zalloc<int>((size_t)B * 2 * SBINS);
         ssum = e.zalloc<unsigned long long>((size_t)B * SNS); stot = e.zalloc<unsigned long long>((size_t)B * SNS); scut = e.zalloc<int>((size_t)B * 4);
-        pf = e.zalloc<PfTab>(1); ptok = e.zalloc<int>(C); st2 = e.zalloc<int>(C * 256); cpick = e.zalloc<int>(C);
+        pf = e.zalloc<PfTab>(1); ptok = e.zalloc<int>(C); mptok = e.zalloc<int>(C); st2 = e.zalloc<int>(C * 256); cpick = e.zalloc<int>(C);
         gs = e.zalloc<float>(C * (INTER / 64)); xb = e.zalloc<uint16_t>(C * INTER);
         tok = e.zalloc<int>(B); out = e.zalloc<int>((size_t)B * ctx); margin = e.zalloc<float>((size_t)B * ctx); st = e.zalloc<int>((size_t)B * 256);
         gpre = e.zalloc<float>(C * LH * PRE);
@@ -1779,9 +1784,9 @@ struct Batch {
         M.in_norm = p("M.in_norm"); M.post_norm = p("M.post_norm"); M.q_norm = p("M.q_norm"); M.k_norm = p("M.k_norm");
         m_ne = p("M.ne"); m_nh = p("M.nh"); m_norm = p("M.norm");
         make_tiles(mfc, H, 2 * H); make_tiles(M.in, N_QKV, H); make_tiles(M.out, H, H); make_tiles(M.gu, N_GU, H); make_tiles(M.down, H, INTER);
-        const size_t C = B;
+        const size_t C = B, W = std::max(cmax, B);        // the cache is per slot; the rest is per column of the widest launch
         M.K16 = e.zalloc<uint16_t>(C * KVH * e.ctx * HD); M.V16 = e.zalloc<uint16_t>(C * KVH * e.ctx * HD);
-        mh = e.zalloc<float>(C * H); mh2 = e.zalloc<float>(C * H); hfin = e.zalloc<float>(C * H); memb = e.zalloc<float>(C * H);
+        mh = e.zalloc<float>(W * H); mh2 = e.zalloc<float>(W * H); hfin = e.zalloc<float>(W * H); memb = e.zalloc<float>(W * H);
         mst = e.zalloc<int>(C * 256); mpick = e.zalloc<int>(C); mtok = e.zalloc<int>(C); mforce = e.zalloc<int>(32);
         return mtp_on = true;
     }
@@ -1993,13 +1998,29 @@ struct Batch {
             k_prep_act<<<B, qmode ? 768 : 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down)); e.tick(1);
             mm(l.down, INTER, H, r, H, 1, lay[4]); e.tick(7);
         }
+        if (head || mtp_on) {
+            k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm), mtp_on ? hfin : nullptr);
+        }
         if (head) {
-            k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm), nullptr);
             const int nq = B % (8 * no[5]) ? 1 : no[5];
             const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
             k_pick_cols<<<B, 1024, 0, s>>>(tops, nset, cpick);
         }
         k_pf_done<<<1, PFS, 0, s>>>(pf, st);
+    }
+    // The draft head over a chunk's columns: only its key and value cache is wanted here, so the chain stops at
+    // k_attn_kv - the head's MLP and its own output feed nothing across positions. Column c holds position p of a
+    // slot; the head's entry for p is conditioned on the token at p + 1 (mptok, from the prompt) and on the
+    // final-normed hidden state of p (hfin, written by prefill_chunk). The last prompt position has no token after
+    // it yet; the first pass writes that entry.
+    void mtp_prefill() {
+        cudaStream_t s = base.s; Engine &e = base;
+        e.go(k_embed, B, 256, e.embed.W, e.embed.S, e.embed.B, mptok, memb);
+        k_prep_mtp<<<B, 256, 0, s>>>(memb, hfin, m_ne, m_nh, xb, gs);
+        mm(mfc, 2 * H, H, mh, H, 1, lay[4]);
+        k_prep_norm<<<B, H / 4, 0, s>>>(mh, r, M.in_norm, mh2, 0, xb, gs, nullptr);
+        mm(M.in, H, N_QKV, proj, N_IN, 1, lay[1]);
+        k_attn_kv<<<B * KVH, HD, 0, s>>>(proj, M.k_norm, e.cs, e.sn, M.K16, M.V16, st2, base.ctx);
     }
     // The sampling pick for the first n streams from logits (see k_samp_max).
     void sample_pick(int n, int *stp) {
