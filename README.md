@@ -53,8 +53,8 @@ with the MLX 4-bit file. Tokens per second at 1 / 8 / 32 / 64 concurrent request
 
 | Model | Engine and weights | Loaded from disk | KL to the float original | 1 | 8 | 32 | 64 |
 |---|---|---|---|---|---|---|---|
-| Qwen3.5-2B | Slipstream, own format 3.5 bits | 1.11 GB | 0.053 (see note) | 805 | 5,848 | 16,859 | 25,621 |
-| | TensorFold, MLX 4-bit | 1.06 GB | 0.077 | 712 | 3,585 | 5,928 | 6,060 |
+| Qwen3.5-2B | Slipstream, own format 3.5 bits | 1.11 GB | 0.097 | 805 | 5,823 | 16,952 | 25,799 |
+| | TensorFold, MLX 4-bit | 1.06 GB | 0.178 | 712 | 3,585 | 5,928 | 6,060 |
 | Qwen3.5-9B | Slipstream, own format 3.5 bits | 4.07 GB | 0.089 (see note) | 274 | 2,006 | 5,454 | 8,815 |
 | | TensorFold, MLX 4-bit | 5.04 GB | 0.141 | 251-260 | 1,348-1,401 | 2,465-2,493 | 2,464-2,470 |
 
@@ -65,10 +65,11 @@ What the table does and does not say:
 - **Size.** Everything the engine reads: the coded matrices (0.83 GB and 3.48 GB) plus the embedding table, which
   is still taken from the MLX file (0.29 GB and 0.57 GB). On 2B the output layer shares the embedding in the MLX
   file and is coded separately in the own format, which is why the own format is not smaller there.
-- **Quality.** KL on 288 positions. The own-format files here were packed with calibration data that includes
-  those positions, so the figures are optimistic: without calibration the 9B file measures 0.130, and a first
-  evaluation of 2B on 5,120 unseen positions gives clearly higher values for this pack. A held-out comparison of
-  both sides is in progress and will replace this column.
+- **Quality.** 2B: KL on 5,120 positions of text that neither pack has seen (160 documents); the next token agrees
+  with the float model's on 86.0 % of the positions for the own format and 81.3 % for MLX 4-bit, and the paired
+  difference in KL is 0.081 +- 0.007. The own-format file is the pack calibrated on 39,445 positions
+  (`s3p5h`). 9B: still the figure from 288 positions that the calibration had seen, so it is optimistic (without
+  calibration that file measures 0.130); the held-out measurement is running and will replace it.
 
 The same MLX 4-bit file in both engines, Slipstream through HTTP as well: at one request TensorFold is faster
 (2B: 664 against 712 tok/s, 9B: 198 against 251-260), from 8 requests Slipstream is (9B: 1,679 / 4,235 / 5,065
