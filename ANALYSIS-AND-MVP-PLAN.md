@@ -1239,3 +1239,49 @@ the activation loads added one at a time; then the block shape that keeps the ac
 slice over many rows, or the activations of a slice in shared memory). Closing that gap is worth up to a quarter of
 a 9B step. (2) DeltaNet traffic: the pending-term tables in half precision. (3) The input stages fused into their
 neighbours. (4) Separate arrivals of short prompts under load; sampling inside the fused head.
+
+## 33. The loads in the integer product; layouts for many groups; two row sets per warp (2026-12-13)
+
+**What the loads cost.** `k_mmq` built without its loads (the same loop on values made in registers), 9B, 3.5 bits,
+microseconds per step:
+
+| Streams | As is | No weight loads | No activation loads | Neither |
+|---|---|---|---|---|
+| 64 | 6,726 | 5,832 | 6,032 | 5,065 |
+| 128 | 11,920 | 10,276 | 9,936 | 9,199 |
+
+Without loads the products run at the tensor-core ceiling of section 32; the loads are 23 % of the step. What does
+not help, all measured at 128 streams: loading the next tile's weights or the next activations one iteration ahead
+(no gain: it is not latency), a layout in which a warp's activation load is one contiguous 512 bytes (no gain), a
+lower register limit for more warps per SM (slower: spills). What does: the activations close to the SM that
+multiplies. Activations from a 16 KB buffer save 0.5 to 0.7 ms; `bench/loadprobe.cu` shows that loads from a buffer
+that stays in the first-level cache, or from shared memory, cost the loop under 7 %. In the engine the activations
+of a group of 32 streams are 131 to 393 KB, every block of rows reads them again, and an SM holds blocks of
+different groups, so with four or eight groups they keep falling out of its cache.
+
+**Two changes from that, both exact** (the sums are the same integers; the tokens equal the previous binary's on 2B
+and 9B, 3.5 and 4 bits, 128 and 256 streams):
+
+- Layouts chosen by the number of groups. The layouts of the own format were tuned at 64 streams (two groups). From
+  128 streams 9B now uses (row sets, slices) = in (4,1), out (4,2), down (8,2) instead of (2,2), (4,4), (4,4).
+- `k_mmq<.., NR>`: a warp owns NR sets of 16 rows that share every activation fragment, so a fragment is loaded once
+  per NR tensor-core operations. NR = 2 uses 138 registers against 82, so the blocks are 8 warps. On from 128
+  streams on 2B and from 256 on 9B (`V2_QR=<sets>[,<from streams>]`). The fine words of a tile are also read when
+  they are used instead of with the tile.
+
+| Streams | 9B before | 9B after | 2B before | 2B after |
+|---|---|---|---|---|
+| 64 | 6,642 | 6,591 | 2,284 | 2,266 |
+| 128 | 11,808 | 11,383 | 3,925 | 3,920 |
+| 192 | 17,918 | 18,114 | 5,955 | 5,749 |
+| 256 | 23,482 | 21,757 | 7,674 | 7,359 |
+
+9B at 256 streams: 11,785 tokens per second alone (10,900 before), 2B 34,800 (33,200). Through HTTP: 9B 3.5 bits
+10,281 / 10,523 at 128 / 256 concurrent (9,959 / 9,954), 9B 4 bits 10,042 / 10,350, 2B 29,357 / 30,991 (29,552 /
+30,275). Checked: 520 server requests on 64 to 256 slots, 2B and 9B, equal to the same prompt alone; sampled
+requests repeat 12/12.
+
+**Still open in the products.** The activations in shared memory, staged once per block and tile: the upper bound
+measured (loads from shared memory with nothing staged) is 5 % of the step at 128 streams and 11 % at 256, before
+the cost of staging. 192 streams on 9B is 1 % slower than before (between the two rules). Then, as in section 32:
+the DeltaNet tables in half precision, the input stages, separate arrivals of short prompts.

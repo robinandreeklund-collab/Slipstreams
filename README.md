@@ -65,8 +65,8 @@ Decoding is greedy or sampled (temperature, top_p, top_k, seed); a seeded reques
 is in the batch, and sampling costs 3 to 8 % per step. Prompts are ingested in chunks of up to 256 columns that
 carry several requests at once: the time to first token for a 900-token prompt is 33 ms on 2B and 95 ms on 9B
 (965 ms and 3,177 ms with one token per step), and when 64 requests of 100 tokens arrive together the median is
-126 ms on 2B (215 ms by steps). The engine saturates at 128 streams: 33,000 tokens per second on 2B and 10,900 on
-9B alone, 30,300 and 9,960 through HTTP; 9B runs up to 256 streams. Details in sections 24-31 of the plan.
+126 ms on 2B (215 ms by steps). The engine saturates from 128 streams: 34,800 tokens per second on 2B and 11,800 on
+9B alone at 256 streams, 31,000 and 10,500 through HTTP. Details in sections 24-33 of the plan.
 
 ## Layout
 
