@@ -1,9 +1,21 @@
-"""Check engine/tok.h against the reference tokenizer: python tools/check_tok.py <model dir> <packed dir> <tok_test exe>."""
-import glob, os, random, struct, subprocess, sys, tempfile, unicodedata
-from tokenizers import Tokenizer
+"""Check engine/tok.h against the reference tokenizer: python tools/check_tok.py <model dir> <packed dir> <tok_test exe>.
+
+With a tiktoken.model in the model directory (Qwen4) the reference is tiktoken, built the way the model's own
+tokenizer builds it, and both encodings are checked: data (control tokens not matched) and scaffolding (matched)."""
+import base64, glob, json, os, random, struct, subprocess, sys, tempfile, unicodedata
 
 model, packed, exe = sys.argv[1:4]
-ref = Tokenizer.from_file(model + "/tokenizer.json")
+native = os.path.exists(model + "/tiktoken.model")
+if native:
+    import tiktoken
+    ranks = {base64.b64decode(t): int(r) for t, r in (l.split() for l in open(model + "/tiktoken.model", "rb").read().splitlines() if l)}
+    known = {int(i): t["content"] for i, t in json.load(open(model + "/tokenizer_config.json", encoding="utf-8"))["added_tokens_decoder"].items()}
+    n_ids = json.load(open(model + "/config.json"))["text_config"]["vocab_size"]
+    pat = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+    enc = tiktoken.Encoding(name="qwen4", pat_str=pat, mergeable_ranks=ranks, special_tokens={known.get(i, f"<|reserved_token_{i}|>"): i for i in range(len(ranks), n_ids)})
+else:
+    from tokenizers import Tokenizer
+    ref = Tokenizer.from_file(model + "/tokenizer.json")
 rnd = random.Random(1)
 cases = ["", " ", "  ", "\n", " \n", "\n\n ", "a", "The capital of France is", "don't I'LL they'Ve it'S x'd 'Tis", "  leading and trailing  ",
          "tabs\tand\r\nnewlines\n\n\nend ", "1234567890 3.14 1e-5", "x = y**2 + (a[i] - b) // 7;  # comment\n", "<|im_start|>user\nHej!<|im_end|>\n<|im_start|>assistant\n",
@@ -30,18 +42,24 @@ with open(d + "/in.bin", "wb") as f:
     f.write(struct.pack("<I", len(cases)))
     for c in cases:
         b = c.encode("utf-8"); f.write(struct.pack("<I", len(b)) + b)
-subprocess.run([exe, packed + "/tok.bin", d + "/in.bin", d + "/out.bin"], check=True)
-raw = open(d + "/out.bin", "rb").read(); p = 0; bad = 0; total = 0
-for c in cases:
-    n = struct.unpack_from("<I", raw, p)[0]; p += 4
-    ids = list(struct.unpack_from("<%dI" % n, raw, p)); p += 4 * n
-    want = ref.encode(c, add_special_tokens=False).ids
-    total += len(want)
-    if ids != want:
-        bad += 1
-        if bad <= 8:
-            k = next((i for i, (a, b) in enumerate(zip(ids, want)) if a != b), min(len(ids), len(want)))
-            print("MISMATCH", ascii(c[:80]), "at", k, "got", ids[max(0, k - 2):k + 4], "want", want[max(0, k - 2):k + 4],
-                  [ascii(ref.decode([x], skip_special_tokens=False)) for x in want[max(0, k - 2):k + 4]])
-print(f"{len(cases)} strings, {total} tokens, {bad} mismatches")
-sys.exit(1 if bad else 0)
+bad_all = 0
+for mode in (["plain", "special"] if native else ["special"]):
+    subprocess.run([exe, packed + "/tok.bin", d + "/in.bin", d + "/out.bin"] + (["plain"] if mode == "plain" else []), check=True)
+    raw = open(d + "/out.bin", "rb").read(); p = 0; bad = 0; total = 0
+    for c in cases:
+        n = struct.unpack_from("<I", raw, p)[0]; p += 4
+        ids = list(struct.unpack_from("<%dI" % n, raw, p)); p += 4 * n
+        if native:
+            want = enc.encode(c, disallowed_special=()) if mode == "plain" else enc.encode(c, allowed_special="all")
+        else:
+            want = ref.encode(c, add_special_tokens=False).ids
+        total += len(want)
+        if ids != want:
+            bad += 1
+            if bad <= 8:
+                k = next((i for i, (a, b) in enumerate(zip(ids, want)) if a != b), min(len(ids), len(want)))
+                show = (lambda x: ascii(enc.decode_single_token_bytes(x))) if native else (lambda x: ascii(ref.decode([x], skip_special_tokens=False)))
+                print("MISMATCH", ascii(c[:80]), "at", k, "got", ids[max(0, k - 2):k + 4], "want", want[max(0, k - 2):k + 4], [show(x) for x in want[max(0, k - 2):k + 4]])
+    print(f"{mode}: {len(cases)} strings, {total} tokens, {bad} mismatches")
+    bad_all += bad
+sys.exit(1 if bad_all else 0)

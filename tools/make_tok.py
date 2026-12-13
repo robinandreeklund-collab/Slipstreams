@@ -1,13 +1,17 @@
 """Tokenizer tables for engine/serve.cu: <packed dir>/tok.bin from a model's tokenizer.json.
 
     python tools/make_tok.py <model dir with tokenizer.json> <packed dir>
+    python tools/make_tok.py <model dir with tiktoken.model and tokenizer_config.json> <packed dir>     (Qwen4)
+
+From a tiktoken vocabulary the table follows that library (version 2, flags 2): the id of a token is its rank,
+every way to split a token into two tokens is a merge whose rank is the id of the result, and nothing is normalized.
 
 The file holds what a byte-level BPE tokenizer of the Qwen family needs, with nothing to parse at load time:
 token bytes per id, the merges in rank order as id triples, the added (special) tokens, Unicode classes for the
 pre-tokenizer's pattern (letter, mark, number, white space) and the tables of NFC normalization.
 
 Layout (little-endian u32 unless noted):
-    magic 'SLTK', version 1
+    magic 'SLTK', version 1, or version 2 followed by flags (1 = NFC-normalize, 2 = tiktoken merging; version 1 is flags 1)
     n_ids, offsets[n_ids + 1], blob bytes (padded to 4)       token bytes per id (empty for unused ids)
     flags[n_ids] as u8 (padded to 4)                          1 = added token, 2 = special (skipped when decoding)
     byte_id[256]                                              id of the one-byte token
@@ -19,7 +23,9 @@ Layout (little-endian u32 unless noted):
     n_dec, (code point, offset, length)[n_dec], n_seq, seq[]  full canonical decompositions
     n_comp, (first, second, composed)[n_comp]                 primary composites, sorted by (first, second)
 """
+import base64
 import json
+import os
 import struct
 import sys
 import unicodedata
@@ -37,9 +43,43 @@ def bytes_to_unicode():
     return {chr(c): b for b, c in zip(bs, cs)}
 
 
+def from_tiktoken(model):
+    """Token bytes, flags, byte ids, merges and added tokens of a tiktoken vocabulary with the specials after it."""
+    ranks = {}
+    for line in open(model + "/tiktoken.model", "rb").read().splitlines():
+        if line:
+            t, r = line.split()
+            ranks[base64.b64decode(t)] = int(r)
+    assert sorted(ranks.values()) == list(range(len(ranks))) and all(bytes([b]) in ranks for b in range(256))
+    known = {int(i): t for i, t in json.load(open(model + "/tokenizer_config.json", encoding="utf-8"))["added_tokens_decoder"].items()}
+    n_ids = json.load(open(model + "/config.json"))["text_config"]["vocab_size"]
+    tok = [b""] * n_ids
+    flags = bytearray(n_ids)
+    for t, r in ranks.items():
+        tok[r] = t
+    for i in range(len(ranks), n_ids):
+        tok[i] = (known[i]["content"] if i in known else f"<|reserved_token_{i}|>").encode("utf-8")
+        flags[i] = 3
+    merges = sorted((ranks[t[:k]], ranks[t[k:]], r) for t, r in ranks.items() for k in range(1, len(t)) if t[:k] in ranks and t[k:] in ranks)
+    merges.sort(key=lambda m: m[2])
+    added = [{"id": i, "content": known[i]["content"]} for i in sorted(known)]
+    return tok, flags, [ranks[bytes([b])] for b in range(256)], merges, added
+
+
 def main():
     model, packed = sys.argv[1], sys.argv[2]
-    tj = json.load(open(model + "/tokenizer.json", encoding="utf-8"))
+    native = os.path.exists(model + "/tiktoken.model")
+    if native:
+        tok, flags, byte_id, merges, added = from_tiktoken(model)
+        n_ids = len(tok)
+    tj = {} if native else json.load(open(model + "/tokenizer.json", encoding="utf-8"))
+    if not native:
+        main_json(tj, locals_ := {})
+        tok, flags, byte_id, merges, added, n_ids = (locals_[k] for k in ("tok", "flags", "byte_id", "merges", "added", "n_ids"))
+    write(packed, native, tok, flags, byte_id, merges, added, n_ids)
+
+
+def main_json(tj, res):
     assert tj["model"]["type"] == "BPE" and tj["normalizer"] == {"type": "NFC"}, "unexpected tokenizer"
     pat = tj["pre_tokenizer"]["pretokenizers"][0]["pattern"]["Regex"]
     want = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
@@ -61,6 +101,10 @@ def main():
     for m in tj["model"]["merges"]:
         a, b = m if isinstance(m, list) else m.split(" ")
         merges.append((vocab[a], vocab[b], vocab[a + b]))
+    res.update(tok=tok, flags=flags, byte_id=byte_id, merges=merges, added=added, n_ids=n_ids)
+
+
+def write(packed, native, tok, flags, byte_id, merges, added, n_ids):
     eos = [a["id"] for a in added if a["content"] in ("<|im_end|>", "<|endoftext|>")]
 
     # Unicode classes of the pattern. White space is the Unicode White_Space property, as the regex engine reads \s.
@@ -91,7 +135,7 @@ def main():
             comp.append((parts[0], parts[1], cp))
     comp.sort()
 
-    out = bytearray(b"SLTK") + struct.pack("<I", 1)
+    out = bytearray(b"SLTK") + (struct.pack("<II", 2, 2) if native else struct.pack("<I", 1))
     def u32s(v): out.extend(struct.pack("<%dI" % len(v), *v))
     def pad():
         while len(out) % 4: out.append(0)
@@ -108,6 +152,7 @@ def main():
     u32s([len(ccc)]); u32s([x for r in ccc for x in r])
     u32s([len(dec)]); u32s([x for r in dec for x in r]); u32s([len(seq)]); u32s(seq)
     u32s([len(comp)]); u32s([x for r in comp for x in r])
+    os.makedirs(packed, exist_ok=True)
     open(packed + "/tok.bin", "wb").write(out)
     print(f"{packed}/tok.bin: {len(out) / 1e6:.1f} MB, {n_ids} ids, {len(merges)} merges, {len(added)} added tokens, "
           f"{len(ranges)} class ranges, {len(dec)} decompositions, {len(comp)} composites, eos {eos}")

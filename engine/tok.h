@@ -4,6 +4,10 @@
 //   (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
 // (hand-written below, alternative by alternative, with the backtracking the pattern implies), and every piece is
 // merged pair by pair in rank order. Checked against the reference tokenizer by tools/check_tok.py.
+// A table made from a tiktoken vocabulary (Qwen4) follows that library instead: no normalization, a piece that is a
+// token by itself is taken whole, and otherwise the adjacent pair whose concatenation has the lowest id is merged,
+// one occurrence at a time. Its chat protocol encodes message data with encode(text, false), so that text which
+// looks like a control token stays text.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -26,6 +30,8 @@ struct Tok {
     std::unordered_map<uint32_t, Dec> dec; std::vector<uint32_t> seq;
     std::unordered_map<uint64_t, uint32_t> comp;
     std::unordered_map<std::string, std::vector<int>> cache; // piece -> ids (encode is single-threaded)
+    std::unordered_map<std::string, int> whole;              // tiktoken tables: token bytes -> id
+    bool norm = true, tik = false;
 
     bool load(const char *path) {
         FILE *f = fopen(path, "rb"); if (!f) return false;
@@ -35,14 +41,15 @@ struct Tok {
         size_t p = 4;
         auto u = [&]() { uint32_t v; memcpy(&v, d.data() + p, 4); p += 4; return v; };
         auto pad = [&]() { p = (p + 3) & ~(size_t)3; };
-        if (u() != 1) return false;
+        const uint32_t ver = u(); if (ver != 1 && ver != 2) return false;
+        if (ver == 2) { const uint32_t fl = u(); norm = fl & 1; tik = fl & 2; }
         const uint32_t n_ids = u();
         offs.resize(n_ids + 1); for (uint32_t &v : offs) v = u();
         blob.assign(d.begin() + p, d.begin() + p + offs[n_ids]); p += offs[n_ids]; pad();
         flags.assign(d.begin() + p, d.begin() + p + n_ids); p += n_ids; pad();
         for (uint32_t &v : byte_id) v = u();
         const uint32_t nm = u(); merge.reserve(nm * 2);
-        for (uint32_t r = 0; r < nm; ++r) { const uint64_t a = u(), b = u(); const uint32_t m = u(); merge.emplace(a << 32 | b, Merge{r, m}); }
+        for (uint32_t r = 0; r < nm; ++r) { const uint64_t a = u(), b = u(); const uint32_t m = u(); merge.emplace(a << 32 | b, Merge{tik ? m : r, m}); }
         added.resize(u()); for (uint32_t &v : added) v = u();
         eos.resize(u()); for (uint32_t &v : eos) v = u();
         ranges.resize(u()); for (Range &r : ranges) { r.lo = u(); r.hi = u(); r.c = u(); }
@@ -52,6 +59,10 @@ struct Tok {
         const uint32_t nk = u(); for (uint32_t i = 0; i < nk; ++i) { const uint64_t a = u(), b = u(); comp[a << 32 | b] = u(); }
         // Longest added token first, so that a scan takes the longest match at a position.
         std::sort(added.begin(), added.end(), [&](uint32_t a, uint32_t b) { return offs[a + 1] - offs[a] > offs[b + 1] - offs[b]; });
+        if (tik) {
+            whole.reserve(n_ids * 2);
+            for (uint32_t i = 0; i < n_ids; ++i) if (!flags[i] && offs[i + 1] > offs[i]) whole.emplace(std::string((const char *)blob.data() + offs[i], offs[i + 1] - offs[i]), (int)i);
+        }
         return p == (size_t)n;
     }
     int n_ids() const { return (int)offs.size() - 1; }
@@ -160,15 +171,17 @@ struct Tok {
     void bpe(const std::string &w, std::vector<int> &out) {
         const auto hit = cache.find(w);
         if (hit != cache.end()) { out.insert(out.end(), hit->second.begin(), hit->second.end()); return; }
+        if (tik) { const auto wh = whole.find(w); if (wh != whole.end()) { out.push_back(wh->second); return; } }
         std::vector<int> ids(w.size());
         for (size_t i = 0; i < w.size(); ++i) ids[i] = (int)byte_id[(unsigned char)w[i]];
         while (ids.size() > 1) {
-            uint32_t best = 0xffffffffu, id = 0; int a = 0, b = 0;
+            uint32_t best = 0xffffffffu, id = 0; int a = 0, b = 0; size_t at = 0;
             for (size_t i = 0; i + 1 < ids.size(); ++i) {
                 const auto it = merge.find((uint64_t)(uint32_t)ids[i] << 32 | (uint32_t)ids[i + 1]);
-                if (it != merge.end() && it->second.rank < best) { best = it->second.rank; id = it->second.id; a = ids[i]; b = ids[i + 1]; }
+                if (it != merge.end() && it->second.rank < best) { best = it->second.rank; id = it->second.id; a = ids[i]; b = ids[i + 1]; at = i; }
             }
             if (best == 0xffffffffu) break;
+            if (tik) { ids[at] = (int)id; ids.erase(ids.begin() + at + 1); continue; }
             size_t o = 0;
             for (size_t i = 0; i < ids.size(); ++i) {
                 if (i + 1 < ids.size() && ids[i] == a && ids[i + 1] == b) { ids[o++] = (int)id; ++i; } else ids[o++] = ids[i];
@@ -181,7 +194,7 @@ struct Tok {
 
     void encode_plain(const char *s, size_t n, std::vector<int> &out) {
         if (!n) return;
-        std::vector<uint32_t> t; utf8_decode(s, n, t); nfc(t);
+        std::vector<uint32_t> t; utf8_decode(s, n, t); if (norm) nfc(t);
         std::string w;
         for (size_t i = 0; i < t.size();) {
             const size_t e = piece(t, i);
@@ -189,9 +202,10 @@ struct Tok {
             bpe(w, out); i = e;
         }
     }
-    // Text -> ids, with the added tokens (<|im_start|> and so on) matched in the raw text.
-    std::vector<int> encode(const std::string &text) {
+    // Text -> ids, with the added tokens (<|im_start|> and so on) matched in the raw text unless special is false.
+    std::vector<int> encode(const std::string &text, bool special = true) {
         std::vector<int> out;
+        if (!special) { encode_plain(text.data(), text.size(), out); return out; }
         size_t from = 0;
         for (size_t i = 0; i < text.size();) {
             int found = -1; size_t len = 0;
