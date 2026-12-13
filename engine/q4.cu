@@ -17,6 +17,7 @@
 #define V2_NO_MAIN
 #include "v2.cu"
 
+#include <set>
 namespace q4 {
 constexpr int nH = Q4_H, nHC = Q4_HC, nR = Q4_R, nL = Q4_LAYERS, nV = Q4_V, tEOS = Q4_EOS, K4 = nHC * nH;
 constexpr int gKH = Q4_KH, gVH = Q4_VH, gLD = Q4_LD, gCONV = (2 * gKH + gVH) * gLD, gNIN = gCONV + gVH * gLD + 2 * gVH, gOUT = gVH * gLD;
@@ -26,11 +27,26 @@ constexpr int mE = Q4_E, mTOPK = Q4_TOPK, mI = Q4_I, mSI = Q4_SI;
 constexpr int pLAYER = Q4_PLE_LAYER, pHEADS = Q4_HEADS, pROWS = (Q4_NGRAM - 1) * pHEADS, pD = nH / pROWS, pRING = (Q4_PLE_K - 1) * Q4_NGRAM;
 constexpr int MIXN = (nR + nHC + 15) / 16 * 16;             // rows of a residual gate's product: down, inject, padding
 constexpr float eps = (float)Q4_EPS;
-__host__ __device__ constexpr int EQ(int k) { return k >= 8192 ? 8 : 4; }       // values per thread of emit_q, so that a block holds the vector
+#ifndef Q4_EQB
+#define Q4_EQB 8
+#endif
+#ifndef Q4_EQS
+#define Q4_EQS 4
+#endif
+#ifndef Q4_UPT
+#define Q4_UPT 2
+#endif
+#ifndef Q4_GS
+#define Q4_GS 4
+#endif
+#ifndef Q4_SLMAX
+#define Q4_SLMAX 16
+#endif
+__host__ __device__ constexpr int EQ(int k) { return k >= 8192 ? Q4_EQB : Q4_EQS; }       // values per thread of emit_q, so that a block holds the vector
 static_assert(Q4_NGRAM == 3 && Q4_PLE_K == 4 && nHC == 4, "n-gram context of three tokens, convolution of four taps, four residual streams");
-static_assert(nH % 512 == 0 && K4 % 512 == 0 && gOUT % 512 == 0 && aOUT % 512 == 0 && mI % 512 == 0 && mSI % 512 == 0, "columns in tiles of 512");
+static_assert(nHC * 64 == 256 && nR % 8 == 0 && nH % 512 == 0 && K4 % 512 == 0 && gOUT % 512 == 0 && aOUT % 512 == 0 && mI % 512 == 0 && mSI % 512 == 0, "columns in tiles of 512");
 static_assert(gNIN % 16 == 0 && aNQKV % 16 == 0 && nR % 16 == 0 && nV % 16 == 0 && nH % pROWS == 0, "rows in sets of 16");
-static_assert((gLD & (gLD - 1)) == 0 && (aHD & (aHD - 1)) == 0 && aROT <= aID && mE <= 1024 && mTOPK <= 32, "block reductions");
+static_assert((gLD & (gLD - 1)) == 0 && (aHD & (aHD - 1)) == 0 && (aID & (aID - 1)) == 0 && aROT <= aID && mE <= 1024 && mE % 8 == 0 && mTOPK <= 32, "block reductions");
 static_assert(K4 / EQ(K4) <= 1024 && (K4 / EQ(K4) / 32) % 4 == 0, "a residual gate's vector in one block, its four streams in whole warps");
 
 // ---------------------------------------------------------------- small pieces
@@ -127,6 +143,9 @@ __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float
 }
 
 // ---------------------------------------------------------------- stages, one block per stream unless noted
+// Start of a step: a stream's token is the forced one (a prompt token) or its own last pick. End: the next position.
+__global__ void k4_begin(const int *ctl, const int *pick, int *tok, int n) { const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b < n) tok[b] = ctl[b] >= 0 ? ctl[b] : pick[b]; }
+__global__ void k4_advance(int *posd, int n) { const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b < n) posd[b] += 1; }
 __global__ void k4_embed(const uint16_t *embed, const int *tok, float *hs) {
     const int b = blockIdx.x; const uint16_t *e = embed + (size_t)tok[b] * nH;
     for (int i = threadIdx.x; i < nH; i += blockDim.x) { const float v = bf16v(e[i]); for (int s = 0; s < nHC; ++s) hs[(size_t)b * K4 + s * nH + i] = v; }
@@ -155,27 +174,29 @@ __global__ void k4_mix_in(const float *hs, const float *hcn, float *hn, const fl
     emit_q<K4, E>(xs, sign, x8 + (size_t)b * K4, xt + (size_t)b * 2);
 }
 // Residual gate, second half: m = sigmoid(up * silu(down / 4)), x = mean over streams of m * hn, inject = 2 sigmoid(. / 4).
-// x is kept as floats (the router reads it) and rounded for the next product. nH / 4 threads.
-__global__ void k4_mix_mid(const float *ymix, const float *hn, const uint16_t *mixu, float *xf, float *inj, const float *sign, signed char *x8, float *xt) {
-    __shared__ __align__(16) float xs[nH];
-    __shared__ float a[nR];
-    const int b = blockIdx.x;
+// One block per (stream, 64 values of x), 256 threads: a thread takes one row of the up projection (bf16, R values).
+// x is kept as floats (the router reads it); k4_emit rounds it for the next product.
+__global__ void k4_mix_up(const float *ymix, const float *hn, const uint16_t *mixu, float *xf, float *inj) {
+    __shared__ float a[nR], part[nHC * 64 * Q4_UPT];
+    const int t = threadIdx.x & 255, seg = threadIdx.x >> 8;                 // Q4_UPT threads share a row's dot product
+    const int b = blockIdx.x / (nH / 64), j = blockIdx.x % (nH / 64) * 64 + (t & 63), st = t >> 6;
     for (int r = threadIdx.x; r < nR; r += blockDim.x) a[r] = silu(ymix[(size_t)b * MIXN + r] * (1.0f / nHC));
-    if (inj && threadIdx.x < nHC) inj[b * nHC + threadIdx.x] = 2.0f * sigm(ymix[(size_t)b * MIXN + nR + threadIdx.x] * (1.0f / nHC));
+    if (inj && blockIdx.x % (nH / 64) == 0 && threadIdx.x < nHC) inj[b * nHC + threadIdx.x] = 2.0f * sigm(ymix[(size_t)b * MIXN + nR + threadIdx.x] * (1.0f / nHC));
     __syncthreads();
-    for (int e = 0; e < 4; ++e) {
-        const int j = threadIdx.x * 4 + e;
-        float acc = 0;
-        for (int s = 0; s < nHC; ++s) {
-            const uint16_t *row = mixu + (size_t)(s * nH + j) * nR;
-            float d0 = 0, d1 = 0, d2 = 0, d3 = 0;
-            for (int r = 0; r < nR; r += 4) { d0 = fmaf(bf16v(row[r]), a[r], d0); d1 = fmaf(bf16v(row[r + 1]), a[r + 1], d1); d2 = fmaf(bf16v(row[r + 2]), a[r + 2], d2); d3 = fmaf(bf16v(row[r + 3]), a[r + 3], d3); }
-            acc += sigm((d0 + d1) + (d2 + d3)) * hn[(size_t)b * K4 + s * nH + j];
-        }
-        xs[j] = acc * (1.0f / nHC); xf[(size_t)b * nH + j] = xs[j];
+    const uint16_t *row = mixu + (size_t)(st * nH + j) * nR;
+    float d0 = 0, d1 = 0, d2 = 0, d3 = 0;
+    for (int r = seg * (nR / Q4_UPT); r < (seg + 1) * (nR / Q4_UPT); r += 4) { const uint2 w = *(const uint2 *)(row + r); d0 = fmaf(bf16v((uint16_t)w.x), a[r], d0); d1 = fmaf(bf16v((uint16_t)(w.x >> 16)), a[r + 1], d1); d2 = fmaf(bf16v((uint16_t)w.y), a[r + 2], d2); d3 = fmaf(bf16v((uint16_t)(w.y >> 16)), a[r + 3], d3); }
+    float d = (d0 + d1) + (d2 + d3);
+    if (Q4_UPT > 1) {
+        part[threadIdx.x] = d;
+        __syncthreads();
+        if (seg) return;
+        d = 0; for (int q = 0; q < Q4_UPT; ++q) d += part[q * 256 + t];
+        __syncthreads();
     }
+    part[t] = sigm(d) * hn[(size_t)b * K4 + st * nH + j];
     __syncthreads();
-    emit_q<nH, 4>(xs, sign, x8 + (size_t)b * nH, xt + (size_t)b * 2);
+    if (st == 0) { float acc = 0; for (int q = 0; q < nHC; ++q) acc += part[q * 64 + t]; xf[(size_t)b * nH + j] = acc * (1.0f / nHC); }
 }
 // hs[stream s] += inject[s] * y.
 __global__ void k4_write(float *hs, const float *inj, const float *y, int ystride) {
@@ -184,8 +205,8 @@ __global__ void k4_write(float *hs, const float *inj, const float *y, int ystrid
 }
 
 // Gated DeltaNet. First the causal convolution (four taps) and SiLU on q, k, v, and the decay and beta of every head.
-__global__ void k4_gdn_conv(const float *proj, int stride, const float *convw, float *ring, const float *a_log, const float *dt_bias, float *qkv, float *meta, int pos) {
-    const int b = blockIdx.x; const float *p = proj + (size_t)b * stride;
+__global__ void k4_gdn_conv(const float *proj, int stride, const float *convw, float *ring, const float *a_log, const float *dt_bias, float *qkv, float *meta, const int *posd) {
+    const int b = blockIdx.x, pos = posd[b]; const float *p = proj + (size_t)b * stride;
     for (int c = threadIdx.x; c < gCONV; c += blockDim.x) {
         float *rg = ring + ((size_t)b * gCONV + c) * 3; const float *w = convw + (size_t)c * 4;
         const float cur = p[c];
@@ -208,41 +229,60 @@ __global__ void k4_gdn_state(const float *qkv, const float *meta, const float *p
     __syncthreads();
     const float dec = meta[(size_t)b * 2 * gVH + h], beta = meta[(size_t)b * 2 * gVH + gVH + h];
     float *S = Sg + ((size_t)b * gVH + h) * gLD * gLD;       // [key][value column]
-    float sk = 0;
-    for (int kk = 0; kk < gLD; ++kk) sk = fmaf(S[kk * gLD + d] * dec, ks[kk], sk);
+    // Q4_GS partial sums per dot product, so that the additions of a column do not wait for each other.
+    float ska[Q4_GS] = {}, oa[Q4_GS] = {};
+    for (int kk = 0; kk < gLD; kk += Q4_GS)
+        #pragma unroll
+        for (int u = 0; u < Q4_GS; ++u) ska[u] = fmaf(S[(kk + u) * gLD + d] * dec, ks[kk + u], ska[u]);
+    float sk = 0; for (int u = 0; u < Q4_GS; ++u) sk += ska[u];
     const float delta = (v - sk) * beta;
-    float o = 0;
-    for (int kk = 0; kk < gLD; ++kk) { const float sn = S[kk * gLD + d] * dec + ks[kk] * delta; S[kk * gLD + d] = sn; o = fmaf(sn, qs[kk], o); }
+    for (int kk = 0; kk < gLD; kk += Q4_GS)
+        #pragma unroll
+        for (int u = 0; u < Q4_GS; ++u) { const float sn = S[(kk + u) * gLD + d] * dec + ks[kk + u] * delta; S[(kk + u) * gLD + d] = sn; oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
+    float o = 0; for (int u = 0; u < Q4_GS; ++u) o += oa[u];
     const float on = block_sum(o * o, red);
     out[(size_t)b * gOUT + h * gLD + d] = gnorm[d] * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(proj[(size_t)b * stride + gCONV + h * gLD + d]);
 }
 
-// Attention, per stream: queries (normalized, rotated), this token's keys and values into the cache, the indexer's
-// queries and raw key, and the key of a block of aRATIO tokens when this token completes it. A thread takes a vector.
+// Attention: queries (normalized, rotated), this token's keys and values into the cache, the indexer's queries and
+// raw key, and the key of a block of aRATIO tokens when this token completes it. One block per (stream, vector), one
+// thread per value.
+constexpr int aVEC = aQH + 2 * aKVH + aIH + 1, aTH = aHD > aID ? aHD : aID;
 __global__ void k4_attn_prep(const float *proj, int stride, const float *q_norm, const float *k_norm, const float *iq_norm, const float *ik_norm,
-                             const float *invf, float *qn, float *Kc, float *Vc, float *iqb, float *IKraw, float *IG, int pos, int ctx) {
-    const int b = blockIdx.x; const float *p = proj + (size_t)b * stride;
-    for (int vid = threadIdx.x; vid < aQH + 2 * aKVH + aIH + 1; vid += blockDim.x) {
-        if (vid < aQH) norm_rot(p + vid * 2 * aHD, aHD, q_norm, pos, invf, qn + ((size_t)b * aQH + vid) * aHD);
-        else if (vid < aQH + aKVH) { const int kv = vid - aQH; norm_rot(p + aQH * 2 * aHD + kv * aHD, aHD, k_norm, pos, invf, Kc + (((size_t)b * ctx + pos) * aKVH + kv) * aHD); }
-        else if (vid < aQH + 2 * aKVH) {
-            const int kv = vid - aQH - aKVH; float *dst = Vc + (((size_t)b * ctx + pos) * aKVH + kv) * aHD;
-            for (int d = 0; d < aHD; ++d) dst[d] = p[aQH * 2 * aHD + aKVH * aHD + kv * aHD + d];
-        } else if (vid < aQH + 2 * aKVH + aIH) { const int ih = vid - aQH - 2 * aKVH; norm_rot(p + aIDX + ih * aID, aID, iq_norm, pos, invf, iqb + ((size_t)b * aIH + ih) * aID); }
-        else {
-            float *raw = IKraw + ((size_t)b * ctx + pos) * aID;
-            for (int d = 0; d < aID; ++d) raw[d] = p[aIDX + aIH * aID + d];
-            if ((pos + 1) % aRATIO == 0) {
-                float m[aID];
-                for (int d = 0; d < aID; ++d) { float s = 0; for (int r = 0; r < aRATIO; ++r) s += raw[d - r * aID]; m[d] = s / aRATIO; }   // newest first
-                norm_rot(m, aID, ik_norm, pos + 1 - aRATIO, invf, IG + ((size_t)b * (ctx / aRATIO) + (pos + 1) / aRATIO - 1) * aID);
-            }
-        }
+                             const float *invf, float *qn, float *Kc, float *Vc, float *iqb, float *IKraw, float *IG, const int *posd, int ctx) {
+    __shared__ float red[aTH], sv[aTH];
+    const int b = blockIdx.x / aVEC, vid = blockIdx.x % aVEC, d = threadIdx.x, pos = posd[b]; const float *p = proj + (size_t)b * stride;
+    const float *src, *w; float *dst; int n = aHD, rp = pos;
+    if (vid < aQH) { src = p + vid * 2 * aHD; w = q_norm; dst = qn + ((size_t)b * aQH + vid) * aHD; }
+    else if (vid < aQH + aKVH) { const int kv = vid - aQH; src = p + aQH * 2 * aHD + kv * aHD; w = k_norm; dst = Kc + (((size_t)b * ctx + pos) * aKVH + kv) * aHD; }
+    else if (vid < aQH + 2 * aKVH) {
+        const int kv = vid - aQH - aKVH;
+        if (d < aHD) Vc[(((size_t)b * ctx + pos) * aKVH + kv) * aHD + d] = p[aQH * 2 * aHD + aKVH * aHD + kv * aHD + d];
+        return;
+    } else if (vid < aQH + 2 * aKVH + aIH) { const int ih = vid - aQH - 2 * aKVH; n = aID; src = p + aIDX + ih * aID; w = iq_norm; dst = iqb + ((size_t)b * aIH + ih) * aID; }
+    else { n = aID; src = nullptr; w = ik_norm; rp = pos + 1 - aRATIO; dst = IG + ((size_t)b * (ctx / aRATIO) + (pos + 1) / aRATIO - 1) * aID; }
+    float x = 0;
+    if (src) { if (d < n) x = src[d]; }
+    else {
+        float *raw = IKraw + ((size_t)b * ctx + pos) * aID;
+        const float cur = d < n ? p[aIDX + aIH * aID + d] : 0.0f;
+        if (d < n) raw[d] = cur;
+        if ((pos + 1) % aRATIO != 0) return;
+        if (d < n) { float m = cur; for (int r = 1; r < aRATIO; ++r) m += raw[d - r * aID]; x = m / aRATIO; }   // newest first
     }
+    const float inv = 1.0f / sqrtf(block_sum(x * x, red) / n + eps);
+    sv[d] = d < n ? x * inv * w[d] : 0.0f;
+    __syncthreads();
+    if (d >= n) return;
+    if (d < aROT) {                                          // the first aROT values are rotated by the position
+        const int j = d < aROT / 2 ? d : d - aROT / 2;
+        const float f = (float)rp * invf[j], c = cosf(f), sn = sinf(f);
+        dst[d] = d < aROT / 2 ? sv[d] * c - sv[d + aROT / 2] * sn : sv[d] * c + sv[j] * sn;
+    } else dst[d] = sv[d];
 }
 // Which finished blocks are attended: all while they fit the budget, else the best aBUDGET / aRATIO by indexer score.
-__global__ void k4_attn_sel(const float *iqb, const float *IG, float *score, unsigned char *keep, int pos, int ctx) {
-    const int b = blockIdx.x, done = (pos + 1) / aRATIO, cap = aBUDGET / aRATIO, nb = ctx / aRATIO;
+__global__ void k4_attn_sel(const float *iqb, const float *IG, float *score, unsigned char *keep, const int *posd, int ctx) {
+    const int b = blockIdx.x, pos = posd[b], done = (pos + 1) / aRATIO, cap = aBUDGET / aRATIO, nb = ctx / aRATIO;
     for (int blk = threadIdx.x; blk < done; blk += blockDim.x) {
         const float *g = IG + ((size_t)b * nb + blk) * aID;
         float sc = 0;
@@ -258,8 +298,9 @@ __global__ void k4_attn_sel(const float *iqb, const float *IG, float *score, uns
 }
 // One block per (stream, query head), aHD threads: softmax over the attended tokens, the output times sigmoid(gate).
 __global__ void k4_attn_soft(const float *qn, const float *Kc, const float *Vc, const unsigned char *keep, const float *proj, int stride,
-                             float *sc, float *out, int pos, int ctx) {
+                             float *sc, float *out, const int *posd, int ctx) {
     __shared__ float qsh[aHD], red[aHD];
+    const int pos = posd[blockIdx.x / aQH];
     const int b = blockIdx.x / aQH, hq = blockIdx.x % aQH, kv = hq / (aQH / aKVH), d = threadIdx.x, n = pos + 1, done = n / aRATIO;
     qsh[d] = qn[((size_t)b * aQH + hq) * aHD + d];
     __syncthreads();
@@ -285,22 +326,25 @@ __global__ void k4_attn_soft(const float *qn, const float *Kc, const float *Vc, 
     out[(size_t)b * aOUT + hq * aHD + d] = acc / sum * sigm(proj[(size_t)b * stride + hq * 2 * aHD + aHD + d]);
 }
 
-// Router: softmax over the experts, the best mTOPK renormalized, as job tables for the two expert products; and the
-// gate of the shared expert. 256 threads.
-__global__ void k4_router(const float *xf, const float *router, const float *sgate, XJob *j1, XJob *j2, float *wsel, float *sgw, int *sel) {
+// Router logits: one block per (stream, 8 experts), a warp per expert. Row mE of the output is the shared expert's gate.
+__global__ void k4_rlog(const float *xf, const float *router, const float *sgate, float *rl) {
+    const int b = blockIdx.x / (mE / 8 + 1), blk = blockIdx.x % (mE / 8 + 1), e = blk * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    if (e > mE) return;
+    const float *x = xf + (size_t)b * nH, *r = e < mE ? router + (size_t)e * nH : sgate;
+    float a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+    for (int k = lane * 4; k < nH; k += 128) { const float4 w = *(const float4 *)(r + k), v = *(const float4 *)(x + k); a0 = fmaf(w.x, v.x, a0); a1 = fmaf(w.y, v.y, a1); a2 = fmaf(w.z, v.z, a2); a3 = fmaf(w.w, v.w, a3); }
+    float acc = (a0 + a1) + (a2 + a3);
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    if (lane == 0) rl[(size_t)b * (mE + 1) + e] = acc;
+}
+// Softmax over the experts, the best mTOPK renormalized, as job tables for the two expert products; and the gate of
+// the shared expert. 256 threads.
+__global__ void k4_router(const float *rl, XJob *j1, XJob *j2, float *wsel, float *sgw, int *sel) {
     __shared__ float lg[mE], red[256], ws[mTOPK];
     __shared__ int se[mTOPK];
-    const int b = blockIdx.x; const float *x = xf + (size_t)b * nH;
+    const int b = blockIdx.x;
     float mx = -INFINITY;
-    for (int e = threadIdx.x; e < mE; e += 256) {
-        const float *r = router + (size_t)e * nH;
-        float a0 = 0, a1 = 0, a2 = 0, a3 = 0;
-        for (int k = 0; k < nH; k += 4) { a0 = fmaf(r[k], x[k], a0); a1 = fmaf(r[k + 1], x[k + 1], a1); a2 = fmaf(r[k + 2], x[k + 2], a2); a3 = fmaf(r[k + 3], x[k + 3], a3); }
-        lg[e] = (a0 + a1) + (a2 + a3); mx = fmaxf(mx, lg[e]);
-    }
-    float part = 0;
-    for (int k = threadIdx.x; k < nH; k += 256) part = fmaf(sgate[k], x[k], part);
-    const float sg = block_sum(part, red);
+    for (int e = threadIdx.x; e < mE; e += 256) { const float v = rl[(size_t)b * (mE + 1) + e]; lg[e] = v == v ? v : -INFINITY; mx = fmaxf(mx, lg[e]); }   // not-a-number never wins: the index addresses memory
     mx = block_max(mx, red);
     for (int e = threadIdx.x; e < mE; e += 256) {
         int rank = 0;
@@ -316,7 +360,7 @@ __global__ void k4_router(const float *xf, const float *router, const float *sga
             XJob a = {se[r], {b, -1, -1, -1, -1, -1, -1, -1}, {}}, c = {se[r], {job, -1, -1, -1, -1, -1, -1, -1}, {}};
             j1[job] = a; j2[job] = c; wsel[job] = ws[r] / sum; sel[job] = se[r];
         }
-        sgw[b] = sigm(sg);
+        sgw[b] = sigm(rl[(size_t)b * (mE + 1) + mE]);
     }
 }
 // gate/up rows (woven) -> silu(gate) * up, rotated and rounded for the down product. One block per vector, I / 4 threads.
@@ -360,10 +404,10 @@ __global__ void k4_ple_rows(const int *tok, int *hist, const long long *mult, co
 }
 // key (per stream) against the normalized residual streams gates the value; plus a causal convolution with taps
 // three tokens apart on the normalized gated value. Added to all four streams. K4 / EQ(K4) threads.
-__global__ void k4_ple_fin(const float *ykv, float *hs, const float *nkey, const float *nquery, const float *nconv, const float *convw, float *ring, int pos) {
+__global__ void k4_ple_fin(const float *ykv, float *hs, const float *nkey, const float *nquery, const float *nconv, const float *convw, float *ring, const int *posd) {
     __shared__ float wsum[32];
     constexpr int E = EQ(K4);
-    const int b = blockIdx.x, i0 = threadIdx.x * E;
+    const int b = blockIdx.x, i0 = threadIdx.x * E, pos = posd[b];
     float key[E], qv[E], ssk = 0, ssq = 0;
     for (int e = 0; e < E; ++e) { key[e] = ykv[(size_t)b * 5 * nH + i0 + e]; qv[e] = hs[(size_t)b * K4 + i0 + e]; ssk = fmaf(key[e], key[e], ssk); ssq = fmaf(qv[e], qv[e], ssq); }
     const float ik = 1.0f / sqrtf(quarter_sum(ssk, wsum) / nH + eps), iq = 1.0f / sqrtf(quarter_sum(ssq, wsum) / nH + eps);
@@ -479,21 +523,27 @@ struct Engine4 {
     void *table = nullptr, *table_dev = nullptr; int f32tab = 0, rnd = 0;
     float *invf;
     // per step
-    int *tok, *pick, *hist, *sel; float *hs, *hn, *xf, *inj, *xt, *ymix, *proj, *yout, *ysgu, *ysh, *ykv, *logits, *xts, *xte, *yg, *yd, *wsel, *sgw;
+    int *tok, *pick, *hist, *sel, *ctl, *posd; float *rl; float *hs, *hn, *xf, *inj, *xt, *ymix, *proj, *yout, *ysgu, *ysh, *ykv, *logits, *xts, *xte, *yg, *yd, *wsel, *sgw;
     float *qkv, *meta, *gout, *qn, *iqb, *score, *asc, *aout; unsigned char *keep; signed char *x8, *x8s, *x8e; XJob *j1, *j2;
     cudaStream_t s = nullptr;
     // --profile: every stage is launched PROF times in a row between two synchronizations and its time is the mean.
     // (A synchronization costs more than most stages here, so timing single launches says nothing.) The state is
     // advanced PROF times too: the tokens of such a run mean nothing.
     static constexpr int PROF = 32;
-    bool prof = false; std::map<std::string, double> pt;
+    const char *skip = getenv("Q4_SKIP"); std::set<std::string> names;
+    bool prof = false; std::map<std::string, double> pt, pcur;   // pt: per stage, the best step's total
+    void prof_step() { for (const auto &kv : pcur) { auto it = pt.find(kv.first); if (it == pt.end() || kv.second < it->second) pt[kv.first] = kv.second; } pcur.clear(); }
     template <class Fn> void run(const char *name, Fn fn) {
+        // Q4_SKIP=<stage>: leave one stage out of the step. The step time with and without it is that stage's cost
+        // inside the captured graph (the tokens are then meaningless); Q4_SKIP=? lists the stage names.
+        if (skip) { if (names.insert(name).second && skip[0] == '?') printf("stage: %s\n", name); if (!strcmp(skip, name)) return; }
         if (!prof) { fn(); return; }
         CK(cudaStreamSynchronize(s));
         const auto a = std::chrono::steady_clock::now();
         for (int i = 0; i < PROF; ++i) fn();
         CK(cudaStreamSynchronize(s));
-        pt[name] += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count() / PROF;
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count() / PROF;
+        pcur[name] += us;
     }
     template <class T> T *z(size_t n) { T *p; CK(cudaMalloc(&p, n * sizeof(T))); CK(cudaMemset(p, 0, n * sizeof(T))); return p; }
 
@@ -504,7 +554,7 @@ struct Engine4 {
     void load(const std::string &dir, const std::string &tag, int streams, int context) {
         B = streams; B8 = (B + 7) / 8 * 8; ctx = context / aRATIO * aRATIO; J = B * mTOPK;
         CK(cudaSetDeviceFlags(cudaDeviceMapHost));
-        CK(cudaStreamCreate(&s));
+        CK(cudaStreamCreate(&s)); s0 = s2 = s; if (!prof && !skip && !getenv("Q4_NOFORK")) CK(cudaStreamCreate(&s2));
         Files f; f.open(dir, tag);
         embed = f.dense<uint16_t>("embed", (size_t)nV * nH);
         for (int i = 0; i < nL; ++i) {
@@ -534,6 +584,7 @@ struct Engine4 {
         std::vector<float> fr(aROT / 2);
         for (int j = 0; j < aROT / 2; ++j) fr[j] = 1.0f / powf((float)Q4_THETA, (float)(2 * j) / (float)aROT);
         invf = z<float>(aROT / 2); CK(cudaMemcpy(invf, fr.data(), fr.size() * 4, cudaMemcpyHostToDevice));
+        ctl = z<int>(B8); posd = z<int>(B8); rl = z<float>((size_t)B8 * (mE + 1));
         tok = z<int>(B8); pick = z<int>(B8); hist = z<int>(2 * B8); sel = z<int>(J);
         hs = z<float>((size_t)B8 * K4); hn = z<float>((size_t)B8 * K4); xf = z<float>((size_t)B8 * nH); inj = z<float>(B8 * nHC); xt = z<float>(B8 * 2);
         const int kmax = std::max(std::max(K4, gOUT), aOUT), pmax = std::max(gNIN, aNQKV);
@@ -581,7 +632,7 @@ struct Engine4 {
 
     // y[stream][ystride] = M x for the B8 streams of x8.
     void mm(const QT &M, const signed char *x, const float *xtp, float *y, int ystride) {
-        const int KT = M.K / 512, SL = std::min(KT, 4), RW = 16 / SL, grid = (M.N + RW * 16 - 1) / (RW * 16) * (B8 / 8);
+        const int KT = M.K / 512, SL = std::min(KT, Q4_SLMAX), RW = 16 / SL, grid = (M.N + RW * 16 - 1) / (RW * 16) * (B8 / 8);   // SL: slices of K, a warp each
         const size_t sm = (size_t)RW * SL * 32 * 16;
 #define Q4MM(C) k_mmq<C, 1, 0><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, M.N, M.K, B8 / 8, RW, SL, ystride, 0)
         if (M.code == 2) Q4MM(2); else if (M.code == 3) Q4MM(3); else Q4MM(4);
@@ -596,12 +647,43 @@ struct Engine4 {
 #undef Q4MX
     }
     // The residual gate `h` on hs: x (floats in xf, rounded in x8 with the signs of the product that reads it) and inject.
-    void gate(const Hyper &h, const float *next_sign, bool inject) {
+    cudaEvent_t routed = nullptr;
+    void gate(const Hyper &h, const float *next_sign, bool inject, const Lay *route = nullptr) {
         run("gate: norm", [&] { k4_mix_in<<<B, K4 / EQ(K4), 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xt); });
         run("gate: down product", [&] { mm(h.mix, x8, xt, ymix, MIXN); });
-        run("gate: up and mix", [&] { k4_mix_mid<<<B, nH / 4, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, next_sign, x8, xt); });
+        run("gate: up and mix", [&] { k4_mix_up<<<B * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr); });
+        if (route) {
+            side_after_main();
+            side([&] {
+                run("router: logits", [&] { k4_rlog<<<B * (mE / 8 + 1), 256, 0, s>>>(xf, route->router, route->sgate, rl); });
+                run("router: choice", [&] { k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel); });
+            });
+            routed = side_mark();
+        }
+        run("gate: round", [&] { k4_emit<nH><<<B, nH / EQ(nH), 0, s>>>(xf, nH, next_sign, x8, xt); });
     }
-    template <class Fn> void step(int pos, Fn after_layer) {
+    // One token for every stream. The positions and the tokens live on the device, so the step is the same chain of
+    // kernels every time and is captured as a graph.
+    cudaGraphExec_t graph = nullptr;
+    // A second stream carries the stages that do not feed the next one on the main chain (the router beside the
+    // rounding of x, the shared expert beside the routed ones); events order the two. Captured, they become
+    // branches of the graph.
+    cudaStream_t s0 = nullptr, s2 = nullptr; std::vector<cudaEvent_t> evs; size_t evn = 0;
+    cudaEvent_t mark(cudaStream_t on) { if (evn == evs.size()) { cudaEvent_t e; CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming)); evs.push_back(e); } CK(cudaEventRecord(evs[evn], on)); return evs[evn++]; }
+    bool forked() const { return s2 != s0; }
+    void side_after_main() { if (forked()) CK(cudaStreamWaitEvent(s2, mark(s0))); }
+    void main_after(cudaEvent_t e) { if (forked()) CK(cudaStreamWaitEvent(s0, e)); }
+    cudaEvent_t side_mark() { return forked() ? mark(s2) : nullptr; }
+    template <class Fn> void side(Fn fn) { s = s2; fn(); s = s0; }
+    void capture() {
+        cudaGraph_t g;
+        CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+        step([](int) {});
+        CK(cudaStreamEndCapture(s, &g)); CK(cudaGraphInstantiate(&graph, g, 0)); CK(cudaGraphDestroy(g));
+    }
+    template <class Fn> void step(Fn after_layer) {
+        const int *pos = posd; evn = 0;
+        k4_begin<<<(B + 255) / 256, 256, 0, s>>>(ctl, pick, tok, B);
         run("embed", [&] { k4_embed<<<B, 256, 0, s>>>(embed, tok, hs); });
         for (int i = 0; i < nL; ++i) {
             Lay &l = L[i];
@@ -613,32 +695,38 @@ struct Engine4 {
             gate(l.a, l.in.sign, true);
             if (l.delta) {
                 run("deltanet: in product", [&] { mm(l.in, x8, xt, proj, gNIN); });
-                run("deltanet: conv", [&] { k4_gdn_conv<<<B, 256, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos); });
+                run("deltanet: conv", [&] { k4_gdn_conv<<<B, 1024, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos); });
                 run("deltanet: state", [&] { k4_gdn_state<<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout); });
                 run("out: round", [&] { k4_emit<gOUT><<<B, gOUT / EQ(gOUT), 0, s>>>(gout, gOUT, l.out.sign, x8, xt); });
             } else {
                 run("attention: in product", [&] { mm(l.in, x8, xt, proj, aNQKV); });
-                run("attention: prepare", [&] { k4_attn_prep<<<B, 64, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx); });
+                run("attention: prepare", [&] { k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx); });
                 run("attention: select", [&] { k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, ctx); });
                 run("attention: softmax", [&] { k4_attn_soft<<<B * aQH, aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, proj, aNQKV, asc, aout, pos, ctx); });
                 run("out: round", [&] { k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt); });
             }
             run("out product", [&] { mm(l.out, x8, xt, yout, nH); });
             run("write back", [&] { k4_write<<<B, 256, 0, s>>>(hs, inj, yout, nH); });
-            gate(l.m, l.sgu.sign, true);
-            run("router", [&] { k4_router<<<B, 256, 0, s>>>(xf, l.router, l.sgate, j1, j2, wsel, sgw, sel); });
-            run("shared: gate+up product", [&] { mm(l.sgu, x8, xt, ysgu, 2 * mSI); });
+            gate(l.m, l.sgu.sign, true, &l);
+            side_after_main();
+            side([&] {
+                run("shared: gate+up product", [&] { mm(l.sgu, x8, xt, ysgu, 2 * mSI); });
+                run("shared: activation", [&] { k4_act<mSI><<<B, mSI / 4, 0, s>>>(ysgu, 2 * mSI, l.sdown.sign, x8s, xts); });
+                run("shared: down product", [&] { mm(l.sdown, x8s, xts, ysh, nH); });
+            });
+            const cudaEvent_t shared_done = side_mark();
+            main_after(routed);
             run("experts: gate+up product", [&] { mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
-            run("shared: activation", [&] { k4_act<mSI><<<B, mSI / 4, 0, s>>>(ysgu, 2 * mSI, l.sdown.sign, x8s, xts); });
             run("experts: activation", [&] { k4_act<mI><<<J, mI / 4, 0, s>>>(yg, 8 * 2 * mI, l.edown.sign, x8e, xte); });
-            run("shared: down product", [&] { mm(l.sdown, x8s, xts, ysh, nH); });
             run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH); });
+            main_after(shared_done);
             run("experts: sum and write back", [&] { k4_moe_fin<<<B, 256, 0, s>>>(yd, wsel, ysh, sgw, inj, hs); });
             after_layer(i);
         }
         gate(mixer, head.sign, false);
         run("head product", [&] { mm(head, x8, xt, logits, nV); });
         run("argmax", [&] { k4_argmax<<<B, 1024, 0, s>>>(logits, pick); });
+        k4_advance<<<(B + 255) / 256, 256, 0, s>>>(posd, B);
     }
 };
 }  // namespace q4
@@ -665,18 +753,20 @@ int main(int argc, char **argv) {
     e.load(argv[1], argv[2], streams, ctx);
     fprintf(stderr, "[q4] loaded in %.1f s, %d streams\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), streams);
     FILE *df = dump ? fopen(dump, "w") : nullptr, *hf = hsdump ? fopen(hsdump, "wb") : nullptr;
+    if (!df && !hf && !e.prof && !getenv("Q4_NOGRAPH")) e.capture();
     if (df) { fprintf(df, "{\"prompt\": ["); for (size_t i = 0; i < prompt.size(); ++i) fprintf(df, "%s%d", i ? ", " : "", prompt[i]); fprintf(df, "], \"steps\": [\n"); }
     std::vector<int> out, tk(e.B8, 0), pk(e.B8), sel(e.J);
     std::vector<float> hsv(K4), lg(nV);
-    double gen_us = 0; int gen_n = 0, disagree = 0;
+    double gen_us = 0, best_us = 1e30; int gen_n = 0, disagree = 0;
     for (int n = 0; n < total; ++n) {
         const int tok = n < (int)prompt.size() ? prompt[n] : out.back();
-        for (int b = 0; b < e.B; ++b) tk[b] = tok;
-        CK(cudaMemcpy(e.tok, tk.data(), e.B8 * 4, cudaMemcpyHostToDevice));
+        const int forced = n < (int)prompt.size() ? tok : -1;
+        if (n == 0 || forced != tk[0]) { for (int b = 0; b < e.B; ++b) tk[b] = forced; CK(cudaMemcpy(e.ctl, tk.data(), e.B8 * 4, cudaMemcpyHostToDevice)); }
         if (df) fprintf(df, "%s{\"pos\": %d, \"token\": %d, \"layers\": [", n ? ",\n" : "", n, tok);
         const auto a = std::chrono::steady_clock::now();
-        if (n < (int)prompt.size()) e.pt.clear();             // profile the generated tokens only
-        e.step(n, [&](int i) {
+        e.pcur.clear();
+        if (e.graph) CK(cudaGraphLaunch(e.graph, e.s));
+        else e.step([&](int i) {
             if (!df && !hf) return;
             CK(cudaStreamSynchronize(e.s));
             CK(cudaMemcpy(hsv.data(), e.hs, K4 * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(sel.data(), e.sel, e.J * 4, cudaMemcpyDeviceToHost));
@@ -688,11 +778,12 @@ int main(int argc, char **argv) {
             fprintf(df, "]}");
         });
         CK(cudaStreamSynchronize(e.s));
+        if (n >= (int)prompt.size()) e.prof_step();
         const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count();
         CK(cudaMemcpy(pk.data(), e.pick, e.B8 * 4, cudaMemcpyDeviceToHost));
         for (int b = 1; b < e.B; ++b) disagree += pk[b] != pk[0];
         if (n >= (int)prompt.size() - 1) out.push_back(pk[0]);
-        if (n >= (int)prompt.size() && !df && !hf) { gen_us += us; ++gen_n; }
+        if (n >= (int)prompt.size() && !df && !hf) { gen_us += us; ++gen_n; best_us = std::min(best_us, us); }
         if (df) {
             CK(cudaMemcpy(lg.data(), e.logits, (size_t)nV * 4, cudaMemcpyDeviceToHost));
             std::vector<int> idx(nV); for (int i = 0; i < nV; ++i) idx[i] = i;
@@ -707,12 +798,12 @@ int main(int argc, char **argv) {
     printf("generated:"); for (int t : out) printf(" %d", t); printf("\n");
     if (e.prof && gen_n) {
         std::vector<std::pair<double, std::string>> v; double sum = 0;
-        for (const auto &kv : e.pt) { v.push_back({kv.second / gen_n, kv.first}); sum += kv.second / gen_n; }
+        for (const auto &kv : e.pt) { v.push_back({kv.second, kv.first}); sum += kv.second; }
         std::sort(v.rbegin(), v.rend());
         for (const auto &x : v) printf("  %-28s %9.1f us  %5.1f %%\n", x.second.c_str(), x.first, 100 * x.first / sum);
-        printf("  %-28s %9.1f us per step (each stage timed alone, launch included)\n", "sum", sum);
+        printf("  %-28s %9.1f us per step (each stage alone, mean of 32 launches, best step)\n", "sum", sum);
     }
     if (e.B > 1) printf("streams that disagree with stream 0: %d\n", disagree);
-    if (gen_n) printf("%.1f us/step over %d generated tokens (%d streams, %.1f tokens/s)\n", gen_us / gen_n, gen_n, e.B, e.B * 1e6 / (gen_us / gen_n));
+    if (gen_n && !e.prof) printf("%.1f us/step mean, %.1f best, over %d generated tokens (%d streams, %.1f tokens/s at the mean)%s\n", gen_us / gen_n, best_us, gen_n, e.B, e.B * 1e6 / (gen_us / gen_n), e.graph ? "" : " [no graph]");
     return 0;
 }
