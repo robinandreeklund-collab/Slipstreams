@@ -1845,3 +1845,36 @@ reader sees choices, not jobs. About 1 MB per position and stream; three short d
 The check that matters: with `--calib` the engine runs without its graph, so the logits of the same run must not
 move. They are bit-equal. Collecting the statistics for a few thousand positions is now minutes of GPU and no CPU
 to speak of.
+
+## 47. One request: 961 to 1,502 tok/s, and what now bounds it (2026-12-13)
+
+Numbers in `bench/results/v2-one-stream.txt`. Three things were worth having, in the order they were found.
+
+**The draft head over the prompt's chunk columns.** The server ingests a prompt in chunks, where the head did not
+run, so its attention had no context from the prompt; in the engine's own test, where the prompt goes in by steps,
+drafts held 94.7 % against the server's 86.5 %. The head now runs over a chunk's columns too, and only as far as
+`k_attn_kv`: for a prompt position nothing but the head's key and value entry is wanted, since the head is one
+layer and its output feeds nothing across positions. Finding the first bug this exposed took a while - the head's
+per-column buffers were sized for the slot count, not for a chunk's 256 columns, so they were written past their
+end. Held drafts: 86.5 % to 88.5 %. Not the 94.7 % of the engine test, and the reason is now measured: with the
+prompt ingested by steps instead (`SERVE_PREFILL=0`) the same server holds 92.2 %. A chunked prompt leaves the
+hidden states slightly different - the engine rounds the DeltaNet state at every PFB-th position - and the draft
+head is more sensitive to that than the model's own next token is.
+
+**The pass through a mapped mailbox.** A pass wrote its picks out with copy nodes and the host waited on the
+stream; the step graphs have long gone in and out through one mapped mailbox with the host spinning on a sequence
+number. The same for passes: 160 us of waiting per pass became 70.
+
+**A shorter output layer for the draft.** A draft only has to be right often, and on 2B the output layer is 222 MB,
+the larger half of a draft's cost. The head now picks among the first 98,304 tokens (frequent tokens have low ids):
+3 points fewer drafts held, 84 us less per pass, 4 % more tokens per second.
+
+Together: 1,502 tok/s through HTTP against 961 without drafts, and 712 for the stock build - 2.1 times.
+
+**What bounds it now.** The step moves its weights at about 830 GB/s while the products compute. A bare pull of the
+same 0.83 GB reaches 1,270 GB/s, but only when the SMs are otherwise idle: widening the conveyor from 48 blocks to
+96 makes the pull 150 us faster and the step 200 us slower. It is not the launches (a step whose stages are all
+skipped is 161 us for about 520 of them), and it is not the product tiling (every V2_LAYOUT, V2_TALL and V2_NO
+tried lands between 998 and 1,088 us). It is the product kernel itself: with one column it is pure memory, and it
+does not keep enough loads in flight to read at the rate a bare pull reaches. That is the next piece of work, and
+if a product read at 1,270 GB/s the step would be about 700 us instead of 1,000 - a pass about 950 us, 1,950 tok/s.
