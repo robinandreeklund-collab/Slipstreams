@@ -1811,13 +1811,16 @@ of section 41 are unchanged; this is only the order they can be done in.
 5. Phase C for Qwen4: the same draft head there, where a step is 5 ms and the head is one layer of forty.
 6. Phase F, the floor: the step is 2.8 times the bandwidth floor on 2B and 5.5 times on Qwen4.
 
+Added after the split was written: collecting the Qwen4 calibration statistics is now quiet work too (section 46),
+so it goes first of all - it is worth 6.4 points of top-1 and needs only the GPU.
+
 Checks in this stretch run through the server's script mode (one core for a few seconds), not the HTTP load client.
 
 **Night run, heavy or long.**
 
-- Phase A for Qwen4: the calibrated pack. `stream_calib4.py` over a few thousand positions is hours of CPU at
-  about 2 s per token, then the pack itself on the GPU. This is what the 88.3 % against the stock build's 94.7 %
-  calls for (section 44's table is 2B; the Qwen4 figures are in `bench/results/q4-top1-servers.txt`).
+- Phase A for Qwen4: the pack itself, once the statistics are in. The statistics no longer need the float reference:
+  `q4.exe --calib` (section 46) writes the integer inputs every product reads, which is hours of CPU turned into
+  minutes of GPU, so collecting them belongs in the quiet list above. The pack runs at four threads.
 - The 9B repack that the weight-format session has paused, and the 9B held-out quality, one variant at a time
   (about 40 GB of RAM each).
 - The remaining float documents of the Qwen4 eval corpus.
@@ -1825,3 +1828,20 @@ Checks in this stretch run through the server's script mode (one core for a few 
   load clients against the same server. The server thread and the load client each hold a core at 100 %.
 - The 9B draft head, if it is wanted: it needs the 9B float checkpoint, which is not on disk (about 18 to 19 GB to
   download, the user's call).
+
+## 46. Statistics for a pack, from the engine instead of the reference (2026-12-13)
+
+Calibrating the Qwen4 pack the way 2B was calibrated meant running the float reference over about ten thousand
+positions: five to six hours of CPU, which is exactly the load the machine's owner does not want to hear. The
+engine already computes what the tiles need, though - the rotated int8 input of every product, as `emit_q` leaves
+it - so `q4.exe --calib <file>` writes it out beside `--logits`, position by position, for every document of
+`--docs`.
+
+Per step it writes a position record, then for every layer the two mixer inputs, the attention or DeltaNet input,
+the out input, the MoE input (which `sgu` and `egu` share), the shared expert's down input, and for each of a
+stream's eight choices its expert and its down input - the router's job numbering resolved on the host, so the
+reader sees choices, not jobs. About 1 MB per position and stream; three short documents took 0.48 s.
+
+The check that matters: with `--calib` the engine runs without its graph, so the logits of the same run must not
+move. They are bit-equal. Collecting the statistics for a few thousand positions is now minutes of GPU and no CPU
+to speak of.
