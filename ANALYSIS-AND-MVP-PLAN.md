@@ -1522,3 +1522,30 @@ every warp already owns one tile.
    out what the remaining 4 us are.
 
 Qwen4 has the same shape: 5.0 ms for about 900 kernels, floor 0.9 ms.
+
+## 40. Verifying guessed tokens: first experiment (2026-12-13)
+
+`V2_DRAFT` in `engine/v2.cu` decodes one sequence by passes: a chunk over [tokens known to be right but not yet in
+the state, k guesses], the head on every column (`prefill_chunk(true)`, `k_pick_cols`), a table-driven copy that
+saves the DeltaNet state before the pass and restores it after a wrong guess (`k_copy_tab`). 2B, own format, 16
+columns, the GPU shared with a packing job (so the times are upper bounds):
+
+- **A pass costs 1.7 to 1.9 ms** including the host round trip, against 1.5 ms for a 16-stream step in the same
+  session. With per-token acceptance a and 7 guesses a pass yields 1 + a + a^2 + ... tokens: 2.0 at a = 0.5, 4.2 at
+  0.8, 5.7 at 0.9, so roughly 1,100 / 2,300 / 3,100 tok/s where plain decoding gives about 800.
+- **The tokens are not those of plain decoding at near ties.** Passes without any guess leave the step path's tokens
+  at generated token 30 of 200, passes with guesses at token 7 or 20; the margins there are 0.085, 0.099 and 0.036
+  (median margin 1.9, eight of 200 under 0.1). A chunk folds the pending DeltaNet terms at other positions than
+  steps do, an int8 rounding of an input falls the other way, and a logit moves by a few hundredths. The same
+  holds between chunk sizes, so the output depends on which guesses held. Prompt ingestion avoided this with fixed
+  blocks of 64 positions; guesses need the same kind of rule (fold at fixed positions) before this can ship.
+- **Guesser.** Copies from the text: on a free-text prompt only 56 guesses in 200 tokens, 20 % of them right. The
+  spoiled-reference guesser of the experiment is useless after the first near tie, for the reason above.
+
+What follows from it:
+1. For 2B and 9B there is no general guesser (no MTP head), so the single-stream gain there has to come from the
+   step itself: fold the rounding into the products, shorten the products (section 39, points 2 and 3). Copies help
+   code edits and quoting and can be added on top.
+2. For Qwen4 the MTP head is the guesser, and the engine needs the chunk path anyway (prompt ingestion: TTFT is
+   255 ms for 50 tokens today). Build the chunk path in `q4.cu` with a fold rule that does not depend on the chunk
+   boundaries, then passes with MTP guesses.

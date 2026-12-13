@@ -1126,6 +1126,28 @@ __global__ void k_gdn_rows(const float *pre, float *S, const float *Kh, float *D
 }
 
 // ---------------------------------------------------------------- prompt ingestion in chunks
+// The greedy pick of every column of a chunk, from the candidates of the fused head (k_argmax_t without a stream's
+// bookkeeping), and a table-driven copy: both for chunks that verify guessed tokens.
+__global__ void k_pick_cols(const Top *top, int nset, int *pick) {
+    __shared__ Top red[32];
+    const int b = blockIdx.x;
+    const Top *tp = top + (size_t)b * nset;
+    Top t = {-INFINITY, 0x7fffffff, -INFINITY};
+    for (int n = threadIdx.x; n < nset; n += blockDim.x) top_merge(t, tp[n]);
+    for (int o = 16; o > 0; o >>= 1) {
+        Top u = {__shfl_xor_sync(0xffffffffu, t.v, o), __shfl_xor_sync(0xffffffffu, t.i, o), __shfl_xor_sync(0xffffffffu, t.s, o)};
+        top_merge(t, u);
+    }
+    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = t;
+    __syncthreads();
+    if (threadIdx.x == 0) { for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]); pick[b] = t.i; }
+}
+struct CopyTab { uint32_t *src, *dst; uint32_t words, pad; };
+__global__ void k_copy_tab(const CopyTab *tab, int parts) {
+    const CopyTab t = tab[blockIdx.x / parts]; const int part = blockIdx.x % parts;
+    const uint32_t lo = (uint32_t)((uint64_t)t.words * part / parts), hi = (uint32_t)((uint64_t)t.words * (part + 1) / parts);
+    for (uint32_t i = lo + threadIdx.x; i < hi; i += blockDim.x) t.dst[i] = t.src[i];
+}
 // A chunk is a batch whose columns are consecutive positions of sequences: up to PFS segments, each n consecutive
 // positions of one slot (a slot is in at most one segment of a chunk). The matrix products and the input stages run
 // once for all columns, as in a step. What is sequential in the position is done here without one launch per
@@ -1335,6 +1357,7 @@ struct Batch {
     FILE *dump = nullptr; std::vector<char> dump_host;
     int qfuse = 0;                     // the greedy pick inside the head product (V2_NOFUSE=1: logits and k_argmax_b)
     int pf_segs = 1;                   // the segments the chunk kernels are launched for (1..PFS)
+    int *cpick = nullptr;              // the pick of every column of a chunk run with the head
     PfTab *pf = nullptr; int *ptok = nullptr, *st2 = nullptr;       // chunked prompt ingestion: the chunk, its tokens, its per-column positions
     bool sample = false; Samp *samp = nullptr;   // sample: the head writes logits and the k_samp_* kernels pick with samp[stream] (zero = greedy)
     Top *stop = nullptr; unsigned long long *shm = nullptr, *ssum = nullptr, *stot = nullptr; int *shc = nullptr, *scut = nullptr;   // what the k_samp_* kernels pass on
@@ -1450,7 +1473,7 @@ struct Batch {
         ybuf = e.zalloc<float>(C * H); szbuf = e.zalloc<float>(C * H); logits = e.zalloc<float>((size_t)B * V); samp = e.zalloc<Samp>(B);
         stop = e.zalloc<Top>((size_t)B * SNS); shm = e.zalloc<unsigned long long>((size_t)B * 2 * SBINS); shc = e.zalloc<int>((size_t)B * 2 * SBINS);
         ssum = e.zalloc<unsigned long long>((size_t)B * SNS); stot = e.zalloc<unsigned long long>((size_t)B * SNS); scut = e.zalloc<int>((size_t)B * 4);
-        pf = e.zalloc<PfTab>(1); ptok = e.zalloc<int>(C); st2 = e.zalloc<int>(C * 256);
+        pf = e.zalloc<PfTab>(1); ptok = e.zalloc<int>(C); st2 = e.zalloc<int>(C * 256); cpick = e.zalloc<int>(C);
         gs = e.zalloc<float>(C * (INTER / 64)); xb = e.zalloc<uint16_t>(C * INTER);
         tok = e.zalloc<int>(B); out = e.zalloc<int>((size_t)B * ctx); margin = e.zalloc<float>((size_t)B * ctx); st = e.zalloc<int>((size_t)B * 256);
         gpre = e.zalloc<float>(C * LH * PRE);
@@ -1645,7 +1668,8 @@ struct Batch {
     }
     // One chunk of prompts for the segments in pf (see the kernels above; at most pf_segs of them): B columns, tokens
     // in ptok. Needs the half-precision state with deferred terms (the default). Advances the slots' positions.
-    void prefill_chunk() {
+    // head: the greedy pick after every column goes to cpick (own format with the fused head only).
+    void prefill_chunk(bool head = false) {
         cudaStream_t s = base.s;
         const int ctx = base.ctx;
         Engine &e = base;
@@ -1677,6 +1701,12 @@ struct Batch {
             mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]); e.tick(6);
             k_prep_act<<<B, qmode ? 768 : 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down)); e.tick(1);
             mm(l.down, INTER, H, r, H, 1, lay[4]); e.tick(7);
+        }
+        if (head) {
+            k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm));
+            const int nq = B % (8 * no[5]) ? 1 : no[5];
+            const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
+            k_pick_cols<<<B, 1024, 0, s>>>(tops, nset, cpick);
         }
         k_pf_done<<<1, PFS, 0, s>>>(pf, st);
     }
@@ -1938,6 +1968,85 @@ int main(int argc, char **argv) {
     const double step_us = ms(t2, t3) / (n_new - 1) * 1e3;
     printf("TIME: load %.0f ms, prompt %zu tokens %.2f ms (TTFT), decode %d steps %.2f ms = %.1f us/step, %.1f tok/s per stream, %.0f tok/s in total\n",
            ms(t0, t1), prompt.size(), ms(t1, t2), n_new - 1, ms(t2, t3), step_us, 1e6 / step_us, Ba * 1e6 / step_us);
+    if (getenv("V2_DRAFT")) {
+        // Experiment: one sequence decoded by passes that verify guessed tokens. A pass is a chunk over [the tokens known
+        // to be right but not yet in the state, k guesses] with the head on every column; the picks say how many guesses
+        // hold and what the next token is. All hold: the state stands. Else the state of before the pass is restored and
+        // the next pass starts with everything now known. V2_DRAFT=<most guesses per pass>, V2_DRAFT_COLS=<columns, 16>.
+        // Guesses: V2_DRAFT_ACC=<q> takes the reference continuation and spoils each token with probability 1 - q;
+        // V2_DRAFT_COPY=<n> looks for the last n tokens earlier in the text and proposes what followed them.
+        if (!bt.qmode || !bt.qfuse || !bt.gdn_half || !bt.gdn_defer) { fprintf(stderr, "V2_DRAFT needs the own format with the default state layout\n"); return 2; }
+        const int C = getenv("V2_DRAFT_COLS") ? atoi(getenv("V2_DRAFT_COLS")) : 16, kmax = std::min(atoi(getenv("V2_DRAFT")), C - 1);
+        if (C < 16 || C % 16 || C > B) { fprintf(stderr, "V2_DRAFT_COLS: a multiple of 16, at most the stream count\n"); return 2; }
+        const double q = getenv("V2_DRAFT_ACC") ? atof(getenv("V2_DRAFT_ACC")) : 1.0; const int copy_n = getenv("V2_DRAFT_COPY") ? atoi(getenv("V2_DRAFT_COPY")) : 0;
+        const std::vector<int> R(out.begin(), out.begin() + n_new);
+        std::vector<CopyTab> save, back;
+        for (int i = 0; i < LAYERS; ++i) {
+            const Layer &l = bt.base.L[i]; if (!l.delta) continue;
+            uint32_t *ptr[5] = {(uint32_t *)l.saved, (uint32_t *)l.S, (uint32_t *)bt.gKh[i], (uint32_t *)bt.gDh[i], (uint32_t *)bt.gMeta[i]};
+            const uint32_t words[5] = {4 * CONV, LH * LD * LD / 2, LH * GR * LD, LH * LD * GR, 2 * LH * (GR + 2)};
+            for (int k = 0; k < 5; ++k) {
+                CK(cudaMemset(ptr[k], 0, (size_t)B * words[k] * 4));          // a new sequence in every slot
+                uint32_t *keep; CK(cudaMalloc(&keep, (size_t)words[k] * 4));
+                save.push_back(CopyTab{ptr[k], keep, words[k], 0}); back.push_back(CopyTab{keep, ptr[k], words[k], 0});
+            }
+        }
+        CK(cudaMemset(bt.st, 0, (size_t)B * 256 * sizeof(int)));
+        CopyTab *save_dev, *back_dev; const int nt = (int)save.size();
+        CK(cudaMalloc(&save_dev, nt * sizeof(CopyTab))); CK(cudaMalloc(&back_dev, nt * sizeof(CopyTab)));
+        CK(cudaMemcpy(save_dev, save.data(), nt * sizeof(CopyTab), cudaMemcpyHostToDevice)); CK(cudaMemcpy(back_dev, back.data(), nt * sizeof(CopyTab), cudaMemcpyHostToDevice));
+        bt.configure(C); bt.pf_segs = 1;
+        struct Mail { PfTab tab; int tok[256]; int pick[256]; }; Mail *mail; CK(cudaHostAlloc(&mail, sizeof(Mail), cudaHostAllocDefault));
+        const cudaStream_t s = bt.base.s;
+        cudaGraph_t g; cudaGraphExec_t pass;
+        CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+        CK(cudaMemcpyAsync(bt.pf, &mail->tab, sizeof(PfTab), cudaMemcpyHostToDevice, s)); CK(cudaMemcpyAsync(bt.ptok, mail->tok, C * sizeof(int), cudaMemcpyHostToDevice, s));
+        k_copy_tab<<<nt * 8, 256, 0, s>>>(save_dev, 8);
+        bt.prefill_chunk(true);
+        CK(cudaMemcpyAsync(mail->pick, bt.cpick, C * sizeof(int), cudaMemcpyDeviceToHost, s));
+        CK(cudaStreamEndCapture(s, &g)); CK(cudaGraphInstantiate(&pass, g, 0)); CK(cudaGraphDestroy(g));
+        std::vector<int> known(prompt), G, all(prompt);       // G: the tokens found; all: prompt + G, what a copy guess searches
+        int p = 0, passes = 0, restores = 0, guessed = 0, held = 0, passes0 = 0; size_t g0 = 0; unsigned long long rng = 88172645463325252ull;
+        auto ta = clk::now();
+        while ((int)G.size() < n_new && p + C < ctx) {
+            const int j = std::min((int)known.size(), C), k = (int)known.size() > C ? 0 : std::min(kmax, C - j);
+            std::vector<int> d;
+            for (int i = 0; i < k; ++i) {
+                const size_t at = G.size() + i; int t = -1;
+                if (copy_n > 0) {
+                    // the text so far followed by the guesses already made: find its last copy_n tokens earlier on
+                    std::vector<int> txt(all); txt.insert(txt.end(), d.begin(), d.end());
+                    const int n = (int)txt.size();
+                    for (int e = n - 2; e >= copy_n - 1 && t < 0; --e) if (std::equal(txt.end() - copy_n, txt.end(), txt.begin() + e - copy_n + 1)) t = txt[e + 1];
+                    if (t < 0) break;
+                } else {
+                    if (at >= R.size()) break;
+                    rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+                    t = (double)(rng >> 11) / 9007199254740992.0 < q ? R[at] : (R[at] + 1) % V;
+                }
+                d.push_back(t);
+            }
+            const int kd = (int)d.size(), n = j + kd;
+            mail->tab = PfTab{}; mail->tab.nseg = 1; mail->tab.seg[0] = Pf{0, p, n, 0, 0, 0, 0, 0};
+            for (int i = 0; i < C; ++i) mail->tok[i] = i < j ? known[i] : i < n ? d[i - j] : 0;
+            CK(cudaGraphLaunch(pass, s)); CK(cudaStreamSynchronize(s)); ++passes;
+            if ((int)known.size() > C) { known.erase(known.begin(), known.begin() + C); p += C; continue; }   // only part of what is known went in
+            int m = 0; while (m < kd && d[m] == mail->pick[j - 1 + m]) ++m;
+            guessed += kd; held += m;
+            for (int i = 0; i <= m; ++i) { G.push_back(mail->pick[j - 1 + i]); all.push_back(mail->pick[j - 1 + i]); }
+            if (m == kd) { p += n; known.assign(1, mail->pick[j - 1 + m]); }
+            else { k_copy_tab<<<nt * 8, 256, 0, s>>>(back_dev, 8); ++restores; for (int i = 0; i <= m; ++i) known.push_back(mail->pick[j - 1 + i]); }
+            if (g0 == 0) { g0 = G.size(); passes0 = passes; CK(cudaStreamSynchronize(s)); ta = clk::now(); }   // the clock starts after the pass that took the prompt in
+        }
+        CK(cudaStreamSynchronize(s));
+        const double tms = ms(ta, clk::now()); const int made = (int)G.size() - (int)g0;
+        int differ = -1; for (int i = 0; i < std::min((int)G.size(), n_new); ++i) if (G[i] != R[i]) { differ = i; break; }
+        printf("DRAFT: up to %d guesses per pass of %d columns (%s): %d tokens in %d passes, %.2f ms = %.1f tok/s, %.1f us/pass, %.2f tokens per pass; guesses %d, held %d (%.1f %%), restores %d; %s\n",
+               kmax, C, copy_n > 0 ? "copies from the text" : "spoiled reference", made, passes - passes0, tms, made / tms * 1e3, tms * 1e3 / std::max(1, passes - passes0),
+               (double)made / std::max(1, passes - passes0), guessed, held, guessed ? 100.0 * held / guessed : 0.0, restores,
+               differ < 0 ? "tokens equal to plain decoding" : "tokens DIFFER from plain decoding");
+        if (differ >= 0) printf("DRAFT: first difference at generated token %d (%d against %d)\n", differ, G[differ], R[differ]);
+    }
     return 0;
 }
 #endif
