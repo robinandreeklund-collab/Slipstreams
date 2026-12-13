@@ -1,0 +1,45 @@
+Where a step and a pass go, kernel by kernel. 2B, own format s3p5h, one request, 2026-12-14.
+
+Nsight Compute cannot be used here (ERR_NVGPUCTRPERM: the driver refuses the performance counters to a
+non-administrator, and setting RmProfilingAdminOnly=0 under HKLM did not change it, reboot included). Nsight Systems
+needs no counters, and with --cuda-graph-trace=node it times every kernel inside the captured graphs, which is what
+was wanted: durations and the gaps between them.
+
+  nsys profile --trace=cuda --cuda-graph-trace=node --sample=none --cpuctxsw=none -o <out> engine\v2.exe <dir> 120 1 <ids>
+  nsys stats --report cuda_gpu_kern_sum --format csv <out>.nsys-rep
+
+A plain step (1,011 us measured, 120 steps traced). Avg is per launch; the total is per step:
+
+  kernel                     launches   avg us   per step
+  k_mmq (products)              80.4     4.25     342 us    0.61 GB of coded matrices
+  k_mmq (output layer)           1.0   136.4      136 us    222 MB = 1.63 TB/s
+  k_prep_act                    26.8     5.48     147 us
+  k_prep_norm                   53.6     2.66     143 us
+  k_gdn7 (DeltaNet state)       20.1     4.31      87 us
+  k_mmq1 (product + stage)      20.1     5.29     106 us
+  k_mmq1 (product + stage)       6.7     4.71      32 us
+  k_attn_x, k_attn_c             13.4    ~2.5      35 us
+  k_prep_head, k_argmax, embed    3.1    ~5.7      17 us
+  sum                                             1,045 us  <- the measured step, so the graph has no gaps
+  k_pf1 (the conveyor)         107.2     6.80     729 us    on the second stream, concurrent
+
+A pass with the draft head (1,307 us, 172 passes traced): products 408, the two output layers 192 (the main one and
+the head's 98,304 rows), k_prep_act 170, k_prep_norm 170, k_gdn7 126, k_mmq1 84, attention 73, the rest about 50.
+
+What this says:
+  * The products already read at 1.27 TB/s, and the output layer at 1.63 TB/s. There is nothing left there: a bare
+    pull of the same bytes reaches 1.27 TB/s (see v2-one-stream.txt), so the products are at the floor.
+  * 46 % of a pass is input stages - the activation rotation, the norms, the DeltaNet state. Each runs as one or two
+    blocks of 512 to 768 threads, so a stage is latency, not bandwidth: 5.5 us to move 72 KB through one SM.
+  * The stages cannot simply be removed, because a step is max(the main stream's kernels, the conveyor's pull), and
+    the pull is 657 to 811 us against the main stream's 1,011. Fusing a stage into the product that follows it is
+    measured as a win per kernel (a fused product is 4.7 to 5.3 us against 4.0, and saves a stage of 2.4 to 5.4),
+    but sweeping every V2_FUSE1 combination in pass mode gives 1,305 to 1,328 tok/s - 1.8 % between the worst and
+    the best, the default among the best. The main stream shortens and the pull becomes the bound.
+  * So the two have to be done together: fuse every norm and activation into its product (the current mm1 covers
+    some shapes), and then widen the conveyor, which today costs more than it gives. The ceiling of that pair is the
+    pull: a step of about 750 us instead of 1,011, a pass of about 1,050, which is 1,900 tok/s in the engine.
+
+One thing tried and discarded: putting the output layer in the conveyor's schedule (it was outside it, being the
+largest single read of a step). It made the step 1,188 us against 1,002 - 222 MB do not stay in L2, so the pull
+fetches bytes that are evicted before the product reads them, and the traffic is paid twice.
