@@ -1775,3 +1775,20 @@ The server's head starts at the first generated token (the prompt goes in by chu
 yet), which is why 86.5 % hold here against 94.7 % in the engine test. Next: the head over the chunks' columns,
 passes for two to four requests at once (acceptance decided on the device), and the 9B head, which needs the 9B
 float checkpoint for its `mtp.*` weights.
+
+**Qwen4, both files measured the same way** (`bench/results/q4-top1-servers.txt`). The stock build's server returns
+no logprobs on this machine (`logprobs are not supported by this model or backend` for `echo`, `prompt_logprobs`
+and chat `top_logprobs` alike), so KL cannot be asked of it. What can is teacher-forced top-1: the same 1,056
+positions, the first p + 1 tokens as the prompt, one token at temperature 0, against the argmax of the float
+model's logits.
+
+| Server | Top-1 same as float |
+|---|---|
+| Slipstream, own format 4 bits (t4) | 88.3 % +- 1.2 |
+| TensorFold 1.4.2, its own Qwen4 file | 94.7 % +- 0.8 |
+
+On Qwen4 their file is the better one, by 6.4 points. Our Qwen4 pack has had no calibration; on 2B calibration on
+39,445 positions moved the own format from below MLX 4-bit to above it (86.0 % against 81.3 %), so that is the
+first thing to try here. The control run also found that `serve-q4` returned an empty string for a one-token
+completion of white space (a chat reply's trailing white space was stripped from text completions too): fixed, and
+the control then reproduced the engine's own 88.3 % exactly.

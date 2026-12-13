@@ -37,7 +37,7 @@ once, measured against other engines on the same model and the same machine.
 |---|---|---|---|---|
 | Qwen3.5-2B | done | done | done | TensorFold 1.4.2 |
 | Qwen3.5-9B | done | done | done | TensorFold 1.4.2, TensorRT-LLM 1.3.0 |
-| Qwen4-35B-A3B | done for text, checked on the real weights | packed at 4 bits; quality not yet measured | done (greedy decoding) | TensorFold 1.4.2 |
+| Qwen4-35B-A3B | done for text, checked on the real weights | packed at 4 bits, uncalibrated: top-1 against float 88.3 % against the stock build's 94.7 % on the same positions | done (greedy decoding) | TensorFold 1.4.2 |
 
 Still missing for Qwen4: sampling in the server, images and video, drafting with the MTP head, long context, and a
 quality measurement of the packed weights.
