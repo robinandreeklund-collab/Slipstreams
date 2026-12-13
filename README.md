@@ -301,6 +301,7 @@ nvcc -O3 -std=c++17 -arch=sm_120 <flags from dims.txt> -I engine -o engine\q4.ex
 engine\q4.exe <packed dir> t4 --tokens a,b,c --new 32 [--streams n]
 engine\q4.exe random t4 --tokens a,b,c --new 32 [--streams n]        (random weights, for timing)
 engine\q4.exe <packed dir> t4 --docs docs.txt --logits out.bin         (float32 logits after every position; one document per line)
+engine\v2.exe <weights dir> 1 <streams> --docs docs.txt --logits out.bin   (the same for 2B and 9B; streams at least the document count)
 ```
 
 Model dimensions are compile-time constants. `dims.txt` in a packed directory holds the flags for that model; the

@@ -2043,11 +2043,17 @@ struct Batch {
 
 #ifndef V2_NO_MAIN                    // engine/serve.cu includes this file for the batch engine
 int main(int argc, char **argv) {
-    if (argc < 5) { fprintf(stderr, "usage: v2 <weights dir> <new tokens> <streams> <id> [id ...]\n"); return 2; }
+    if (argc < 5) { fprintf(stderr, "usage: v2 <weights dir> <new tokens> <streams> <id> [id ...] [--docs <file> --logits <file>]\n"); return 2; }
     const int n_new = atoi(argv[2]), Ba = atoi(argv[3]), B = (Ba + 7) / 8 * 8;     // the products run in octets; the rest per active stream
     if (Ba < 1) { fprintf(stderr, "streams must be at least 1\n"); return 2; }
     std::vector<int> prompt;
-    for (int i = 4; i < argc; ++i) prompt.push_back(atoi(argv[i]));
+    const char *docsf = nullptr, *logitsf = nullptr;
+    for (int i = 4; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--docs" && i + 1 < argc) docsf = argv[++i];
+        else if (a == "--logits" && i + 1 < argc) logitsf = argv[++i];
+        else prompt.push_back(atoi(argv[i]));
+    }
     if (getenv("V2_PREFILL")) {
         // v2 <dir> <new tokens> <ignored> <prompt ...>: ingest the prompt in chunks of up to 64 columns, report the
         // time to the first token, then continue with v1's single-stream step (eager, for the token check only).
@@ -2174,6 +2180,57 @@ int main(int argc, char **argv) {
         if (getenv("V2_SAMPLE_SHOW")) for (int i = 0; i < std::min(nk, 24); ++i) printf("  token %6d logit %8.4f expected %.6f observed %.6f (%+.2f se)\n", ord[i], lg[ord[i]], pr[ord[i]] / kept, (double)hits[ord[i]] / done, ((double)hits[ord[i]] / done - pr[ord[i]] / kept) / sqrt(pr[ord[i]] / kept / done));
         printf("SAMPLE TEST temp %.2f top_p %.2f top_k %d: %lld draws, reference keeps %d tokens, sampler hit %d; total variation %.5f, mass outside the reference set %.5f, worst of the top 20 in standard errors %.2f\n",
                cfg.temp, cfg.top_p, cfg.top_k, done, nk, nseen, tv, outside, worst);
+        return 0;
+    }
+    if (logitsf) {
+        // --logits <file> [--docs <file>]: float32 logits after every position of every document, as
+        // [document][position][vocabulary]. The documents run side by side, one stream each, by steps, so a document
+        // is as cheap as a decoded token; a finished document idles on token 0 and its rows are not written. One
+        // document is the ids on the command line, or each line of --docs (ids separated by commas or spaces). This
+        // is what the pack's quality checks read: the same figures used to come from a reference model on the
+        // processor, two hours a variant. Streams must be at least the number of documents.
+        std::vector<std::vector<int>> docs;
+        if (docsf) {
+            FILE *f = fopen(docsf, "r"); if (!f) { fprintf(stderr, "cannot open %s\n", docsf); return 2; }
+            char line[1 << 16];
+            while (fgets(line, sizeof line, f)) {
+                std::vector<int> d; for (char *t = strtok(line, " ,\t\r\n"); t; t = strtok(nullptr, " ,\t\r\n")) d.push_back(atoi(t));
+                if (!d.empty()) docs.push_back(d);
+            }
+            fclose(f);
+        } else if (!prompt.empty()) docs.push_back(prompt);
+        size_t T = 0; std::vector<long long> first(docs.size() + 1, 0);
+        for (size_t d = 0; d < docs.size(); ++d) { T = std::max(T, docs[d].size()); first[d + 1] = first[d] + (long long)docs[d].size(); }
+        const int D = (int)docs.size();
+        if (!D || D > Ba || (int)T > bt.base.ctx) {
+            fprintf(stderr, "--logits: need --tokens or --docs, documents at most the stream count (%d), every document within the context (%d)\n", Ba, bt.base.ctx);
+            return 2;
+        }
+        bt.qfuse = false;                                   // the fast path writes only the top of the vocabulary; here the whole vector is wanted
+        FILE *lf = fopen(logitsf, "wb"); if (!lf) { fprintf(stderr, "cannot write %s\n", logitsf); return 2; }
+        std::vector<int> tk(B, 0), pk(B); std::vector<float> lg((size_t)B * V);
+        long long rows = 0, off = 0; const auto a0 = clk::now();
+        for (size_t n = 0; n < T; ++n) {
+            for (int b = 0; b < D; ++b) tk[b] = n < docs[b].size() ? docs[b][n] : 0;
+            CK(cudaMemcpy(bt.tok, tk.data(), B * sizeof(int), cudaMemcpyHostToDevice));
+            bt.attn_hpb = (int)n >= bt.base.attn_switch ? 2 : 1;
+            bt.step(true);
+            CK(cudaStreamSynchronize(bt.base.s));
+            CK(cudaMemcpy(lg.data(), bt.logits, (size_t)B * V * sizeof(float), cudaMemcpyDeviceToHost));
+            CK(cudaMemcpy(pk.data(), bt.tok, B * sizeof(int), cudaMemcpyDeviceToHost));
+            for (int b = 0; b < D; ++b) {
+                if (n >= docs[b].size()) continue;
+                const float *r = lg.data() + (size_t)b * V; int top = 0;
+                for (int v = 1; v < V; ++v) if (r[v] > r[top]) top = v;
+                off += top != pk[b];
+                _fseeki64(lf, (first[b] + (long long)n) * (long long)V * 4, SEEK_SET);
+                if (fwrite(r, 4, V, lf) != (size_t)V) { fprintf(stderr, "write failed\n"); return 2; }
+                ++rows;
+            }
+        }
+        fclose(lf);
+        printf("logits: %d documents, %lld rows of %d float32 to %s in %.2f s; rows whose largest logit is not the engine's pick: %lld\n",
+               D, rows, V, logitsf, ms(a0, clk::now()) / 1e3, off);
         return 0;
     }
     if (getenv("ENGINE_ALIAS")) bt.base.alias_layers();     // experiment: every layer reads the same weights, so they stay in L2
