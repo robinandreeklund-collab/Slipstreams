@@ -28,6 +28,7 @@
 #pragma comment(lib, "ws2_32.lib")
 #include "v2.cu"
 #include "tok.h"
+#include "json.h"
 #include <atomic>
 #include <condition_variable>
 #include <ctime>
@@ -84,72 +85,6 @@ __global__ void k_mail_out(const int *tok, int *mail, int n, int *counter) {
     if ((int)threadIdx.x < n) mail[16 + threadIdx.x] = tok[threadIdx.x];
     __syncthreads();
     if (threadIdx.x == 0) { const int c = *counter + 1; *counter = c; mail[0] = c; }
-}
-
-// ---------------------------------------------------------------- JSON (requests are small; a plain recursive parser)
-struct JVal {
-    enum T { Null, Bool, Num, Str, Arr, Obj } t = Null;
-    bool b = false; double n = 0; std::string s; std::vector<JVal> a; std::vector<std::pair<std::string, JVal>> o;
-    const JVal *get(const char *k) const { const JVal *r = nullptr; for (const auto &kv : o) if (kv.first == k) r = &kv.second; return r; }   // a repeated key: the last one counts
-};
-struct JParse {
-    const char *p, *e; bool ok = true;
-    void ws() { while (p < e && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) ++p; }
-    bool lit(const char *w) { const size_t n = strlen(w); if ((size_t)(e - p) >= n && !memcmp(p, w, n)) { p += n; return true; } return false; }
-    unsigned hex4() { unsigned v = 0; for (int i = 0; i < 4; ++i) { if (p >= e) { ok = false; return 0; } const char c = *p++; v = v << 4 | (unsigned)(c <= '9' ? c - '0' : (c | 32) - 'a' + 10); } return v; }
-    std::string str() {
-        std::string o; ++p;
-        while (p < e && *p != '"') {
-            if (*p != '\\') { o += *p++; continue; }
-            if (++p >= e) break;
-            const char c = *p++;
-            if (c == 'n') o += '\n'; else if (c == 't') o += '\t'; else if (c == 'r') o += '\r'; else if (c == 'b') o += '\b'; else if (c == 'f') o += '\f';
-            else if (c == 'u') {
-                unsigned cp = hex4();
-                if (cp >= 0xD800 && cp < 0xDC00 && e - p >= 6 && p[0] == '\\' && p[1] == 'u') { p += 2; const unsigned lo = hex4(); cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00); }
-                Tok::utf8_put(cp, o);
-            } else o += c;
-        }
-        if (p >= e) ok = false; else ++p;
-        return o;
-    }
-    JVal val(int depth = 0) {
-        JVal v; ws();
-        if (p >= e || depth > 32) { ok = false; return v; }
-        if (*p == '"') { v.t = JVal::Str; v.s = str(); }
-        else if (*p == '{') {
-            v.t = JVal::Obj; ++p; ws();
-            if (p < e && *p == '}') { ++p; return v; }
-            while (ok) {
-                ws(); if (p >= e || *p != '"') { ok = false; break; }
-                std::string k = str(); ws(); if (p >= e || *p++ != ':') { ok = false; break; }
-                v.o.emplace_back(std::move(k), val(depth + 1)); ws();
-                if (p < e && *p == ',') { ++p; continue; }
-                if (p < e && *p == '}') { ++p; break; }
-                ok = false;
-            }
-        } else if (*p == '[') {
-            v.t = JVal::Arr; ++p; ws();
-            if (p < e && *p == ']') { ++p; return v; }
-            while (ok) {
-                v.a.push_back(val(depth + 1)); ws();
-                if (p < e && *p == ',') { ++p; continue; }
-                if (p < e && *p == ']') { ++p; break; }
-                ok = false;
-            }
-        } else if (lit("true")) { v.t = JVal::Bool; v.b = true; }
-        else if (lit("false")) { v.t = JVal::Bool; }
-        else if (lit("null")) {}
-        else { char *q; v.t = JVal::Num; v.n = strtod(p, &q); if (q == p || q > e) ok = false; else p = q; }
-        return v;
-    }
-};
-static void jesc(const std::string &s, std::string &o) {
-    static const char *hx = "0123456789abcdef";
-    for (const unsigned char c : s) {
-        if (c == '"') o += "\\\""; else if (c == '\\') o += "\\\\"; else if (c == '\n') o += "\\n"; else if (c == '\r') o += "\\r"; else if (c == '\t') o += "\\t";
-        else if (c < 0x20) { o += "\\u00"; o += hx[c >> 4]; o += hx[c & 15]; } else o += (char)c;
-    }
 }
 
 // ---------------------------------------------------------------- shared between the two threads
