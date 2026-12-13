@@ -53,15 +53,16 @@ with the MLX 4-bit file. Tokens per second at 1 / 8 / 32 / 64 concurrent request
 
 | Model | Engine and weights | Loaded from disk | KL to the float original | 1 | 8 | 32 | 64 |
 |---|---|---|---|---|---|---|---|
-| Qwen3.5-2B | Slipstream, own format 3.5 bits | 1.11 GB | 0.097 | 805 | 5,823 | 16,952 | 25,799 |
+| Qwen3.5-2B | Slipstream, own format 3.5 bits | 1.11 GB | 0.097 | 961 | 6,700 | 17,629 | 25,876 |
 | | TensorFold, MLX 4-bit | 1.06 GB | 0.178 | 712 | 3,585 | 5,928 | 6,060 |
-| Qwen3.5-9B | Slipstream, own format 3.5 bits | 4.07 GB | 0.089 (see note) | 274 | 2,006 | 5,454 | 8,815 |
+| Qwen3.5-9B | Slipstream, own format 3.5 bits | 4.07 GB | 0.089 (see note) | 361 | 2,451 | 5,753 | 8,891 |
 | | TensorFold, MLX 4-bit | 5.04 GB | 0.141 | 251-260 | 1,348-1,401 | 2,465-2,493 | 2,464-2,470 |
 
 What the table does and does not say:
 
-- **Client.** Slipstream is measured with `bench/loadgen.cpp`, TensorFold with `bench/bench.py`. The lead of 1.1
-  times at one request is within what another client can change; the lead at 32 and 64 is not.
+- **Client.** Slipstream is measured with `bench/loadgen.cpp`, TensorFold with `bench/bench.py`. A lead of 1.35
+  to 1.4 times at one request is more than another client changes (the two clients differ by a few per cent on the
+  same server); the lead at 32 and 64 is far outside it.
 - **Size.** Everything the engine reads: the coded matrices (0.83 GB and 3.48 GB) plus the embedding table, which
   is still taken from the MLX file (0.29 GB and 0.57 GB). On 2B the output layer shares the embedding in the MLX
   file and is coded separately in the own format, which is why the own format is not smaller there.
@@ -83,8 +84,8 @@ unquantized 9B model. Each cell is tokens per second / time to first token.
 
 | Concurrent requests | 1 | 8 | 32 | 64 | 128 |
 |---|---|---|---|---|---|
-| Slipstream 2B, own format 3.5 bits | 805 / 5.8 ms | 5,848 / 8.7 ms | 16,859 / 11.5 ms | 25,621 / 17.6 ms | 29,361 / 26.4 ms |
-| Slipstream 9B, own format 4.0 bits | 254 / 18.7 ms | 1,874 / 25.9 ms | 5,330 / 36.1 ms | 8,619 / 42.1 ms | 9,526 / 71.3 ms |
+| Slipstream 2B, own format 3.5 bits | 961 / 2.7 ms | 6,700 / 5.3 ms | 17,629 / 10.4 ms | 25,876 / 13.1 ms | 29,502 / 25.9 ms |
+| Slipstream 9B, own format 4.0 bits | 329 / 7.3 ms | 2,219 / 15.7 ms | 5,282 / 31.6 ms | 8,776 / 38.5 ms | 9,526 / 71.3 ms |
 | Slipstream 9B, MLX 4-bit | 198 / 22.7 ms | 1,679 / 29.1 ms | 4,235 / 44.7 ms | 5,065 / 65.8 ms | |
 | TensorRT-LLM 9B, bf16 | 94 / 27.7 ms | 688 / 55.2 ms | 2,543 / 73.1 ms | 4,610 / 115.1 ms | did not run |
 

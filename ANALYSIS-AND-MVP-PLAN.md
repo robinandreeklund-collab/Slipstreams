@@ -1640,3 +1640,49 @@ honest number for throughput and should replace it.
 Next: phase A when the CPU may be loaded again (quality of the Qwen4 pack); phase C: pack the MTP head, check it
 against the reference, checkpoint and restore of a slot's state, passes with drafts in the server; a load client
 with distinct prompts.
+
+## 43. Few streams on 2B and 9B: the memory was idle a third of the step (2026-12-13)
+
+Phase D of section 41. Raw numbers in `bench/results/v2-conveyor.txt`.
+
+**Folding the input stage into the product is not where the time is.** `k_mmq1` runs the stage (norm, rotation,
+rounding to int8) inside every block of the product that reads it, with the arithmetic of the separate kernels, so
+the tokens and margins are the same. Per kind of stage: norm 0 us, copy -1.7 us each, DeltaNet output -1 us each, MLP
+activation +10 us each (every block reads and activates 6,144 values). A stage costs its 3.5 us wherever it runs:
+it is a chain of dependent steps (reduction, rotation levels, maximum, rounding), not a launch. The same kernel with
+byte dot products (`dp4a`) instead of the tensor core gives the same sums and the same time, so the tensor core is
+not what a one-stream product waits for either.
+
+**What the step did waste: memory time.** The products read their weights from DRAM, and during the input stages,
+DeltaNet and attention (466 of 1,219 us on 2B) nothing was read at all. A conveyor (`k_pf1`) now runs beside the
+main chain: one small kernel per matrix on a second stream of the graph, ordered by events, touching one word per
+32-byte sector so that the matrix is in the L2 cache when its product starts. It may start when the product before
+the previous one has finished (a lead of one product; 0, 2, 4 and 8 are worse).
+
+| us per step in the engine | before | now |
+|---|---|---|
+| 2B, 1 stream | 1,219 | 1,019 |
+| 2B, 8 streams | 1,341 | 1,154 |
+| 2B, 16 / 32 / 64 streams | 1,527 / 1,863 / 2,456 | 1,367 / 1,795 / 2,455 |
+| 9B, 1 stream | 3,572 | 2,792 |
+| 9B, 8 / 16 streams | 3,876 / 4,393 | 3,247 / 3,988 |
+
+Through HTTP: 2B 815 to 961 tok/s for one request (TensorFold 712) and 5,921 to 6,700 for eight; 9B at 3.5 bits
+274 to 361 (TensorFold 251-260) and 2,006 to 2,451. On for up to 32 streams on 2B and 16 on 9B; at 32 streams on 9B
+it makes the step slower (5,428 to 5,887 us), at 64 on 2B it changes nothing.
+
+What was learned about the conveyor: its rate follows the number of multiprocessors that read, about 30 MB/ms each,
+not the threads or the loads in flight per thread; alone it moves the 0.6 GB of 2B's layers in 490 us with 170
+blocks and 740 us with 32. But from about 48 blocks the main chain gets slower faster than the weights arrive
+sooner. So the step is now bounded by the chain itself, about 1,020 us on 2B: products with warm weights about 400,
+input stages about 300, DeltaNet and attention 126, embedding, head and pick 162.
+
+**Where one request on 2B stands.** 1,019 us against the 430 us it takes to read the weights once. What is left is
+not memory: 96 input stages of about 3 us, 96 products whose decoding costs about 4 us warm, and the head's 222 MB.
+Shortening those is worth a few per cent each. The step that changes the order of magnitude is to get more than one
+token out of a pass: the float file of 2B carries the model's own draft head (`mtp.*`, one attention layer and one
+MLP, 60 M weights), as Qwen4's does, and the width of a pass is free (eight streams cost 13 % more than one).
+
+Next: phase C on both models. Draft head in the engine (bf16 or coded), a pass over [known token, draft], the
+DeltaNet state of the draft column kept apart so a rejected draft costs nothing to undo, exact arithmetic per
+position (Qwen4's chunk path already has it; 2B's chunk path does not, section 40).

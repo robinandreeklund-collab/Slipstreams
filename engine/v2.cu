@@ -514,6 +514,141 @@ __global__ void k_prep_head(const float *h, const float *r, const float *w, uint
     __syncthreads();
     if (qs) emit_q<H, H / 256>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
 }
+
+// One active stream (a lone request) with the own format: the input stage runs inside every block of the product
+// that reads it, so it is not a kernel of its own between two products. Each block builds the rotated int8 vector
+// of stream 0 in shared memory with the arithmetic of the k_prep_* kernels (the same butterflies in the same order,
+// the same reductions), then runs k_mmq's loop for that one stream. Block 0 writes what the stage leaves behind
+// (the residual stream). PRE: 1 norm (k_prep_norm), 2 copy, 3 DeltaNet output, 4 MLP activation.
+// K / E threads; PRE 1 to 3 need E == 4 (a float4 per thread, a warp per DeltaNet head).
+// Weight conveyor for one stream: touch one word per 32-byte sector of a matrix's tiles, so that the product that
+// reads them a few kernels later finds them in the L2 cache. Runs beside the input stages, DeltaNet and attention,
+// during which the memory would otherwise be idle (v1's k_prefetch, here one launch per matrix, ordered by events).
+template <int U>                                            // U loads in flight per thread
+__global__ void k_pf1(const unsigned *p, size_t n32, unsigned *sink) {
+    const size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x, total = (size_t)gridDim.x * blockDim.x;
+    unsigned acc = 0;
+    for (size_t i = tid; i < n32; i += U * total) {
+        unsigned v[U];
+        #pragma unroll
+        for (int u = 0; u < U; ++u) v[u] = i + u * total < n32 ? p[(i + u * total) * 8] : 0u;
+        #pragma unroll
+        for (int u = 0; u < U; ++u) acc ^= v[u];
+    }
+    if (acc == 0x9E3779B9u && threadIdx.x == 0) sink[blockIdx.x & 31] = acc;   // keeps the loads alive
+}
+// DP = 1: no tensor core. One stream fills one of the 8 columns of an integer tensor-core product; four byte dot
+// products (dp4a) per lane give the same integer sums from the same registers: a lane's four weight words are rows
+// g and g + 8 at columns 4t .. 4t + 3 and 16 + 4t .. 16 + 4t + 3 of a slab of 32, and its two activation words are
+// those columns. The lanes of a row (t = 0 .. 3) are added up at the end.
+struct Pre1 { const float *a, *b, *w, *qs; float *hout; int add; };
+__device__ __forceinline__ int dp4a_us(int c, uint32_t a, uint32_t b) {
+    asm volatile("dp4a.u32.s32 %0, %1, %2, %0;" : "+r"(c) : "r"(a), "r"(b));
+    return c;
+}
+template <int CODE, int PRE, int E, int DP>
+__global__ void k_mmq1(const unsigned char *T, Pre1 p, const float *srow, float *y, int N, int RW, int SL, int rnd) {
+    constexpr int K = PRE == 4 ? INTER : H;
+    constexpr int W = CODE == 2 ? 24 : CODE == 3 ? 28 : 32, KS = CODE == 2 ? 12 : CODE == 3 ? 6 : 8, CW = CODE == 2 ? 24 : CODE == 3 ? 12 : 16;
+    constexpr float CEN = CODE == 2 ? 32347.0f / 256.0f : CODE == 3 ? 21.0f : 28.5f;
+    extern __shared__ __align__(16) float sm1[];             // xs [K] | x8 [K bytes] | {sum, scale} | sums [threads][4]
+    __shared__ float aux[H / 128], auxl[H / 128];
+    float *xs = sm1, *xt = sm1 + K + K / 4;
+    signed char *x8 = (signed char *)(sm1 + K);
+    int *ipart = (int *)(sm1 + K + K / 4 + 4);
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    if (PRE == 1) {
+        float4 v = ((const float4 *)p.a)[tid];
+        const float4 ww = ((const float4 *)p.w)[tid];
+        if (p.add) {
+            const float4 q = ((const float4 *)p.b)[tid];
+            v.x = bf16r(v.x + q.x); v.y = bf16r(v.y + q.y); v.z = bf16r(v.z + q.z); v.w = bf16r(v.w + q.w);
+        }
+        float hi = 0, lo = 0;
+        two_sum(hi, lo, v.x * v.x, 0.0f); two_sum(hi, lo, v.y * v.y, 0.0f); two_sum(hi, lo, v.z * v.z, 0.0f); two_sum(hi, lo, v.w * v.w, 0.0f);
+        for (int o = 16; o > 0; o >>= 1) two_sum(hi, lo, __shfl_xor_sync(0xffffffffu, hi, o), __shfl_xor_sync(0xffffffffu, lo, o));
+        if (lane == 0) { aux[warp] = hi; auxl[warp] = lo; }
+        __syncthreads();
+        if (tid == 0) {
+            float th = 0, tl = 0;
+            for (int i = 0; i < H / 128; ++i) two_sum(th, tl, aux[i], auxl[i]);
+            inv_rms(th, tl, 1.0f / H, aux[0], aux[1]);
+        }
+        __syncthreads();
+        const float ih = aux[0], il = aux[1];
+        if (p.add && blockIdx.x == 0) ((float4 *)p.hout)[tid] = v;
+        ((float4 *)xs)[tid] = make_float4(norm_mul(ww.x, v.x, ih, il), norm_mul(ww.y, v.y, ih, il), norm_mul(ww.z, v.z, ih, il), norm_mul(ww.w, v.w, ih, il));
+    } else if (PRE == 2) {
+        ((float4 *)xs)[tid] = ((const float4 *)p.a)[tid];
+    } else if (PRE == 3) {
+        const float *v = p.a + warp * LD + lane * 4, *z = p.b + warp * LD + lane * 4, *wq = p.w + lane * 4;
+        float ss = v[0] * v[0];
+        ss = fmaf(v[1], v[1], ss); ss = fmaf(v[2], v[2], ss); ss = fmaf(v[3], v[3], ss);
+        ss = warp_sum(ss);
+        const float a = 1.0f / sqrtf(ss / LD + EPS);
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) xs[warp * LD + lane * 4 + i] = bf16r(z[i] * (wq[i] * (v[i] * a)));
+    } else {
+        #pragma unroll
+        for (int e = 0; e < E; ++e) { const float2 q = ((const float2 *)p.a)[tid * E + e]; xs[tid * E + e] = bf16r(silu(q.x) * q.y); }
+    }
+    __syncthreads();
+    emit_q<K, E>(xs, p.qs, x8, xt);
+    __syncthreads();
+    const int g = lane >> 2, t = lane & 3, rw = warp / SL, sl = warp % SL, KT = K / 512, rs = blockIdx.x * RW + rw;
+    int acc[4] = {};
+    if (rs * 16 < N) for (int kt = sl * KT / SL; kt < (sl + 1) * KT / SL; ++kt) {
+        uint32_t w[CW], fwv[4];
+        const uint4 *pt = (const uint4 *)(T + ((size_t)rs * KT + kt) * (W / 4) * 512) + lane;
+        #pragma unroll
+        for (int c = 0; c < CW / 4; ++c) { const uint4 v = pt[c * 32]; w[4 * c] = v.x; w[4 * c + 1] = v.y; w[4 * c + 2] = v.z; w[4 * c + 3] = v.w; }
+        #pragma unroll
+        for (int q = 0; q < 8; ++q) {
+            if (CODE != 2 && !(q & 1)) { const uint4 v = pt[(CW / 4 + q / 2) * 32]; fwv[0] = v.x; fwv[1] = v.y; fwv[2] = v.z; fwv[3] = v.w; }
+            // stream 0 is column 0 of the 8: the lanes of the other columns hold zeros
+            const uint4 xv = DP || g == 0 ? *(const uint4 *)(x8 + kt * 512 + q * 64 + 16 * t) : make_uint4(0, 0, 0, 0);
+            #pragma unroll
+            for (int f = 0; f < 2; ++f) {
+                const int m = q * 2 + f;
+                uint32_t a[4];
+                #pragma unroll
+                for (int i = 0; i < 4; ++i) {
+                    const int bit = (63 - (m * 4 + i)) * KS, i0 = bit >> 5, sh = bit & 31;
+                    uint32_t x = sh ? __funnelshift_r(w[i0], w[(i0 + 1) % CW], sh) : w[i0];
+                    if (CODE == 2) {
+                        const uint32_t r1 = x * (i == 0 ? 0x229C08B7u : i == 1 ? 0x1721C301u : i == 2 ? 0x1CBE79B1u : 0xEF93FDEDu);
+                        a[i] = (r1 & 0x87878787u) * 0x11u + r1;
+                        continue;
+                    }
+                    if (CODE == 3) x &= 0x00FFFFFFu;
+                    const uint32_t A = x * (i == 0 ? 0xA4B0A0D3u : i == 1 ? 0x56A38BFBu : i == 2 ? 0x67BC822Du : 0xED744423u);
+                    uint32_t c = (A & 0x0F0F0F0Fu) + ((A >> 4) & 0x0F0F0F0Fu);
+                    if (CODE == 4) c += (x * (i == 0 ? 0xCA260199u : i == 1 ? 0xE0A3BAE7u : i == 2 ? 0x30541CA5u : 0x6764AA37u)) & 0x0F0F0F0Fu;
+                    const uint32_t fw = fwv[m & 3];
+                    a[i] = c + ((i == 0 ? fw << 2 : i == 1 ? fw : fw >> (2 * i - 2)) & 0x0C0C0C0Cu);
+                }
+                const uint32_t b0 = f ? xv.z : xv.x, b1 = f ? xv.w : xv.y;
+                if (DP) { acc[0] = dp4a_us(dp4a_us(acc[0], a[0], b0), a[2], b1); acc[2] = dp4a_us(dp4a_us(acc[2], a[1], b0), a[3], b1); }
+                else mma_u8s8(acc, a, b0, b1);
+            }
+        }
+    }
+    if (DP) {                                                // a row's four lanes hold its sum in four parts
+        acc[0] += __shfl_xor_sync(0xffffffffu, acc[0], 1); acc[0] += __shfl_xor_sync(0xffffffffu, acc[0], 2);
+        acc[2] += __shfl_xor_sync(0xffffffffu, acc[2], 1); acc[2] += __shfl_xor_sync(0xffffffffu, acc[2], 2);
+    }
+    if (t == 0) { ipart[(warp * 8 + g) * 2] = acc[0]; ipart[(warp * 8 + g) * 2 + 1] = acc[2]; }   // column 0: rows g and g + 8
+    __syncthreads();
+    if (sl == 0 && t == 0 && rs * 16 < N) {
+        int s0 = 0, s2 = 0;
+        for (int q = 0; q < SL; ++q) { const int *pq = ipart + ((rw * SL + q) * 8 + g) * 2; s0 += pq[0]; s2 += pq[1]; }
+        const int r0 = rs * 16 + g, r1 = r0 + 8;
+        const float c0 = CEN * (float)__float_as_int(xt[0]);
+        float v0 = ((float)s0 - c0) * (xt[1] * srow[r0]), v2 = ((float)s2 - c0) * (xt[1] * srow[r1]);
+        if (rnd) { v0 = bf16r(v0); v2 = bf16r(v2); }
+        y[r0] = v0; y[r1] = v2;
+    }
+}
 // Greedy pick per stream: best logit (lowest index on ties), margin to the second best; advances the stream.
 __global__ void k_argmax_b(const float *logits, int *tok, int *out, float *margin, int *st, int ctx) {
     __shared__ Top red[32];
@@ -1347,6 +1482,10 @@ struct Batch {
     int lay[6][2] = {{4, 8}, {4, 8}, {2, 8}, {4, 4}, {2, 16}, {8, 2}};   // (row sets, slices): in, in (attention), out, gate+up, down, head
     int attn_hpb = 1;
     int qthreads = 512;                // V2_QT: threads per block of k_mmq
+    int pf1 = 1, pf1_blocks = 48, pf1_threads = 64, pf1_u = 32; int pf1_maxb = getenv("V2_PF1_MAXB") ? atoi(getenv("V2_PF1_MAXB")) : 32;   // largest batch the conveyor runs for (64 streams: no gain)   // V2_PF1=lead[,blocks,threads,loads in flight]: weight conveyor for one stream, lead in products; -1 = off
+    cudaStream_t s2 = nullptr; std::vector<cudaEvent_t> evs; size_t evn = 0; unsigned *pfsink = nullptr;
+    int qdp = 0;                       // V2_DP=1: k_mmq1 with byte dot products instead of the tensor core
+    int qfuse1 = 6;                    // V2_FUSE1: one active stream, the input stage inside the product (k_mmq1); bit pre - 1 per stage kind
     int qnr = 2, qnr_min = H > 2048 ? 256 : 128;   // measured: 2B gains from 128 streams, 9B from 256
     // V2_QR=<sets per warp>[,<from this many streams>]: row sets that share the activation loads in k_mmq
     bool lay_env = false;              // V2_LAYOUT given: configure() leaves the layout alone
@@ -1515,6 +1654,11 @@ struct Batch {
         if (getenv("V2_QT")) qthreads = atoi(getenv("V2_QT"));
         if (getenv("V2_QR")) { sscanf(getenv("V2_QR"), "%d,%d", &qnr, &qnr_min); if (qnr != 1 && qnr != 2 && qnr != 4) qnr = 1; }
         qfuse = !getenv("V2_NOFUSE");
+        if (getenv("V2_FUSE1")) qfuse1 = atoi(getenv("V2_FUSE1"));
+        if (getenv("V2_DP")) qdp = atoi(getenv("V2_DP"));
+        if (H > 2048) { pf1_blocks = 96; if (!getenv("V2_PF1_MAXB")) pf1_maxb = 16; }   // 9B: larger matrices, and no gain from 32 streams (bench/results/v2-conveyor.txt)
+        if (getenv("V2_PF1")) sscanf(getenv("V2_PF1"), "%d,%d,%d,%d", &pf1, &pf1_blocks, &pf1_threads, &pf1_u);
+        CK(cudaStreamCreate(&s2)); CK(cudaMalloc(&pfsink, 32 * sizeof(unsigned)));
         lay_env = getenv("V2_LAYOUT") != nullptr;
         if (B >= 64 && B % 32 == 0) {                       // many streams: one decode feeds 32 of them (bench/results/v2-q-layouts-*.txt)
             const int q2[6][2] = {{2, 2}, {4, 4}, {1, 4}, {2, 2}, {2, 6}, {4, 1}}, q9[6][2] = {{2, 2}, {8, 2}, {4, 4}, {4, 1}, {4, 4}, {16, 1}},
@@ -1528,6 +1672,9 @@ struct Batch {
 #undef QATTR
 #define QATTR(C, O) CK(cudaFuncSetAttribute((const void *)k_mmq<C, O, 0, 2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024)); CK(cudaFuncSetAttribute((const void *)k_mmq<C, O, 0, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));
         QATTR(2, 4) QATTR(2, 8) QATTR(3, 4) QATTR(3, 8) QATTR(4, 4) QATTR(4, 8)
+#undef QATTR
+#define QATTR(C, E) CK(cudaFuncSetAttribute((const void *)k_mmq1<C, 4, E, 0>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024)); CK(cudaFuncSetAttribute((const void *)k_mmq1<C, 4, E, 1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));
+        QATTR(2, 8) QATTR(2, 16) QATTR(3, 8) QATTR(3, 16) QATTR(4, 8) QATTR(4, 16)
 #undef QATTR
     }
     // Layouts and stream octets per decode for b streams, the defaults main() picks (engine/serve.cu changes the
@@ -1574,18 +1721,56 @@ struct Batch {
             else k_mmtn<8><<<gr, RW * SL * 32, sm, base.s>>>(T, xb, gs, y, N, K, ng, RW, SL, ystride, rnd);
         }
     }
+    // One active stream with the own format: product m with its input stage (pre, see k_mmq1) inside every block.
+    // Returns false where that form does not apply; the caller then runs the stage and the product as two kernels.
+    bool mm1(const QMat &m, int pre, Pre1 p, int N, float *y, const int *lo) {
+        if (!qmode || !(qfuse1 >> (pre - 1) & 1) || Ba != 1 || dump || skip) return false;
+        const QT &Q = qt.at(m.W);
+        const int K = pre == 4 ? INTER : H, KT = K / 512, SL = lo[1] < KT ? lo[1] : KT;
+        const int RW = std::max(1, std::min(lo[0] * lo[1] / SL, qthreads / 32 / SL)), th = RW * SL * 32, E = K / th;
+        if (th * E != K || (pre == 4 ? E != 8 && E != 16 : E != 4) || (pre == 3 && th != LH * 32)) return false;
+        p.qs = Q.sign;
+        const int grid = (N + RW * 16 - 1) / (RW * 16); const size_t sm = (size_t)K * 5 + 16 + (size_t)th * 2;
+#define Q1(C, P, EE) if (qdp) k_mmq1<C, P, EE, 1><<<grid, th, sm, base.s>>>(Q.T, p, Q.srow, y, N, RW, SL, 1); else k_mmq1<C, P, EE, 0><<<grid, th, sm, base.s>>>(Q.T, p, Q.srow, y, N, RW, SL, 1)
+#define Q1C(C) if (pre == 1) { Q1(C, 1, 4); } else if (pre == 2) { Q1(C, 2, 4); } else if (pre == 3) { Q1(C, 3, 4); } else if (E == 8) { Q1(C, 4, 8); } else { Q1(C, 4, 16); }
+        if (Q.code == 2) { Q1C(2) } else if (Q.code == 3) { Q1C(3) } else { Q1C(4) }
+#undef Q1C
+#undef Q1
+        return true;
+    }
+    // The conveyor's launch for product j of the step (4 per layer: in, out, gate+up, down): it may start when
+    // everything launched on the main stream so far has finished.
+    void pf_go(int j) {
+        if (j >= 4 * LAYERS) return;
+        const Layer &l = base.L[j / 4]; const int w = j % 4;
+        const QMat &m = w == 0 ? l.in : w == 1 ? l.out : w == 2 ? l.gu : l.down;
+        const size_t N = w == 0 ? (l.delta ? N_IN : N_QKV) : w == 2 ? N_GU : H, K = w == 3 ? INTER : H;
+        const QT &Q = qt.at(m.W);
+        const size_t bytes = (N + 15) / 16 * (K / 512) * (Q.code == 2 ? 6 : Q.code == 3 ? 7 : 8) * 512;
+        if (evn == evs.size()) { cudaEvent_t ev; CK(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming)); evs.push_back(ev); }
+        CK(cudaEventRecord(evs[evn], base.s)); CK(cudaStreamWaitEvent(s2, evs[evn], 0)); ++evn;
+        if (pf1_u >= 32) k_pf1<32><<<pf1_blocks, pf1_threads, 0, s2>>>((const unsigned *)Q.T, bytes / 32, pfsink);
+        else if (pf1_u >= 16) k_pf1<16><<<pf1_blocks, pf1_threads, 0, s2>>>((const unsigned *)Q.T, bytes / 32, pfsink);
+        else k_pf1<8><<<pf1_blocks, pf1_threads, 0, s2>>>((const unsigned *)Q.T, bytes / 32, pfsink);
+    }
     void step(bool head) {
         cudaStream_t s = base.s;
         const int ctx = base.ctx;
         float *hc = h, *hn = h2;
         Engine &e = base;
+        const bool pf = qmode && pf1 >= 0 && B <= pf1_maxb && !dump;
+        evn = 0;
+        if (pf) for (int j = 0; j < pf1; ++j) pf_go(j);
         e.go(k_embed, Ba, 256, e.embed.W, e.embed.S, e.embed.B, tok, h); e.tick(0);
         for (int i = 0; i < LAYERS; ++i) {
             const Layer &l = base.L[i];
             const int add = i != 0;
-            if (!(skip & 1)) k_prep_norm<<<Ba, H / 4, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs, qsg(l.in)); e.tick(1);
+            if (pf) pf_go(4 * i + pf1);
+            const bool f_in = mm1(l.in, 1, Pre1{hc, r, l.in_norm, nullptr, hn, add}, l.delta ? N_IN : N_QKV, proj, lay[l.delta ? 0 : 1]);
+            if (!f_in && !(skip & 1)) k_prep_norm<<<Ba, H / 4, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs, qsg(l.in)); e.tick(1);
             if (add) std::swap(hc, hn);
-            mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]); e.tick(2);
+            if (!f_in) mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]); e.tick(2);
+            if (pf) pf_go(4 * i + 1 + pf1);
             if (l.delta && split_nr && Ba >= split_min && gdn_half && gdn_defer && gdn_rows == 4 && !(skip & 4)) {
                 e.go(k_gdn_pre, Ba * LH, 384, proj, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, gKh[i], gMeta[i], gpre, szbuf, st);
 #define ROWS(N, W) if (split_nr == N && split_wb == W) e.go(k_gdn_rows<N, W>, Ba * LH * (LD / (N * W)), W * 32, gpre, l.S, gKh[i], gDh[i], gMeta[i], ybuf, st);
@@ -1603,15 +1788,25 @@ struct Batch {
                 else e.go(k_attn_x<2>, Ba * (QH / 2) * (ctx / CH), 512, proj, l.q_norm, l.k_norm, e.cs, e.sn, l.K16, l.V16, mpart, lpart, opart, mix, st, ctx);
                 e.go(k_attn_c, Ba * QH * CDP, 512, proj, mpart, lpart, opart, mix, st, ctx); e.tick(4);
             }
-            if (skip & 1) {} else if (l.delta) k_prep_gdn<<<Ba, LH * 32, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs, qsg(l.out));
+            const bool f_out = l.delta ? mm1(l.out, 3, Pre1{ybuf, szbuf, l.gnorm, nullptr, nullptr, 0}, H, r, lay[2])
+                                       : mm1(l.out, 2, Pre1{mix, nullptr, nullptr, nullptr, nullptr, 0}, H, r, lay[2]);
+            if (f_out || (skip & 1)) {} else if (l.delta) k_prep_gdn<<<Ba, LH * 32, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs, qsg(l.out));
             else k_prep_copy<<<Ba, 512, 0, s>>>(mix, xb, gs, qsg(l.out));
             e.tick(1);
-            mm(l.out, H, H, r, H, 1, lay[2]); e.tick(5);
-            if (!(skip & 1)) k_prep_norm<<<Ba, H / 4, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs, qsg(l.gu)); e.tick(1);
+            if (!f_out) mm(l.out, H, H, r, H, 1, lay[2]); e.tick(5);
+            if (pf) pf_go(4 * i + 2 + pf1);
+            const bool f_gu = mm1(l.gu, 1, Pre1{hc, r, l.post_norm, nullptr, hn, 1}, N_GU, gu, lay[3]);
+            if (!f_gu && !(skip & 1)) k_prep_norm<<<Ba, H / 4, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs, qsg(l.gu)); e.tick(1);
             std::swap(hc, hn);
-            mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]); e.tick(6);
-            if (!(skip & 1)) k_prep_act<<<Ba, qmode ? 768 : 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down)); e.tick(1);
-            mm(l.down, INTER, H, r, H, 1, lay[4]); e.tick(7);
+            if (!f_gu) mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]); e.tick(6);
+            if (pf) pf_go(4 * i + 3 + pf1);
+            const bool f_dn = mm1(l.down, 4, Pre1{gu, nullptr, nullptr, nullptr, nullptr, 0}, H, r, lay[4]);
+            if (!f_dn && !(skip & 1)) k_prep_act<<<Ba, qmode ? 768 : 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down)); e.tick(1);
+            if (!f_dn) mm(l.down, INTER, H, r, H, 1, lay[4]); e.tick(7);
+        }
+        if (pf && evn) {                                    // the conveyor joins the main stream again
+            if (evn == evs.size()) { cudaEvent_t ev; CK(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming)); evs.push_back(ev); }
+            CK(cudaEventRecord(evs[evn], s2)); CK(cudaStreamWaitEvent(s, evs[evn], 0)); ++evn;
         }
         if (!head) { k_advance_b<<<Ba, 1, 0, s>>>(st); return; }
         k_prep_head<<<Ba, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm)); e.tick(1);
