@@ -1686,3 +1686,34 @@ MLP, 60 M weights), as Qwen4's does, and the width of a pass is free (eight stre
 Next: phase C on both models. Draft head in the engine (bf16 or coded), a pass over [known token, draft], the
 DeltaNet state of the draft column kept apart so a rejected draft costs nothing to undo, exact arithmetic per
 position (Qwen4's chunk path already has it; 2B's chunk path does not, section 40).
+
+## 44. The draft head of Qwen3.5: its forward, found by what predicts (2026-12-13)
+
+The float checkpoint of 2B carries `mtp.*` (15 tensors: `fc` 2048 x 4096, two input norms, one attention layer with
+its MLP, a final norm; 60 M weights). transformers ignores those keys, so there is no reference forward.
+`tools/mtp_probe.py` runs the float model on 215 tokens (a prompt and the engine's own 200-token answer), builds the
+head's input in each plausible way, runs the layer with the library's own decoder-layer code and counts how often
+the pick equals the token two positions ahead:
+
+| Hidden state | `fc` input | Final norm | Right about token t+2 |
+|---|---|---|---|
+| after the model's final norm | [embedding of token t+1, hidden] | the head's | **79.8 %** |
+| after the model's final norm | [embedding, hidden] | the model's | 79.3 % |
+| before the final norm | [embedding, hidden] | the head's | 74.2 % |
+| either | [hidden, embedding] | either | 0 % (it then repeats token t+1 at 70 %) |
+
+So: `x = fc([norm_e(emb(token t+1)), norm_h(final_norm(h_t))])`, one causal attention layer over the head's own
+inputs, the head's norm, the tied output layer. The model itself picks the next token of this text at 86.9 %, so one
+draft is accepted about four times out of five here. A second draft from the head's own output (its layer output in
+place of the hidden state) is right 40 to 43 % of the time given that the first was: two drafts in a row hold 30 %.
+
+What a pass over [known token, one draft] is worth on 2B: 1.8 tokens for one step of two columns (1,049 us) plus the
+head's layer (about 30 us warm) plus a second pass through the output layer for the draft's pick (222 MB, about
+120 us): roughly 1,200 us for 1.8 tokens, 1,500 tok/s where one request gives 981 today. The text decides the
+acceptance, so this must be reported per workload.
+
+What it needs in the engine, in order: (1) two consecutive positions of one sequence in one launch with the
+arithmetic of two steps (the DeltaNet kernels read the state of column 0 for column 1; attention reads column 0's
+key and value); (2) the draft column's state changes kept undoable (the pending-term counters and conv history are
+small; the state matrix only changes on a folding step); (3) the head: pack `mtp.*`, its own key/value cache;
+(4) the server: a pass yields one or two tokens.
