@@ -1202,3 +1202,40 @@ the largest kernel class first. (2) Separate arrivals of short prompts under loa
 the generating streams, and hold a chunk back for the next step boundary if that is cheaper. (3) Sampling inside the
 fused head. (4) The fixed part of a chunk (the input stages are about a fifth of a 64-column chunk and a tenth of a
 256-column one once the profile's own synchronisation is taken out, not the third section 30 says).
+
+## 32. Where a saturated step goes, and the hardware ceilings to measure against (2026-12-13)
+
+Profile of one step at 128 streams (own format, a synchronisation after every kernel class, so the small classes
+are overstated), microseconds:
+
+| Class | 2B | 9B 3.5 bits | 9B 4.0 bits |
+|---|---|---|---|
+| Matrix products (in, out, gate+up, down, head) | 2,745 | 7,333 | 7,588 |
+| DeltaNet | 1,511 | 4,182 | 4,195 |
+| Input stages | 1,157 | 2,038 | 2,051 |
+| Attention | 250 | 537 | 554 |
+| Step without the profile's synchronisation | 3,978 | 11,963 | 12,256 |
+
+From 64 to 128 streams DeltaNet doubles (2,044 to 4,182 on 9B) while the products grow by half.
+
+**DeltaNet is near the memory.** Every step reads the whole state: about 1 MB per layer and stream on 9B, plus the
+pending-term tables: about 4.6 GB per step at 128 streams. `bench/membw.cu` measures 1,700 GB/s of read bandwidth
+on this GPU with the state's access shape (the block shape does not matter); the DeltaNet kernels move about
+1,100 GB/s, 65 % of it. Every shape of the row kernel (rows per warp 2 to 16, warps per block 2 to 16) is within
+1 % at 128 streams, which fits a kernel waiting for memory. What is left there is at most a third of the class, and
+only by reading less (the pending-term tables in half precision, a narrower state), not by a faster kernel.
+
+**The products are at half of the tensor cores.** `bench/mmaprobe.cu` runs the integer tensor-core operation of
+`k_mmq` (m16n8k32, u8 x s8) with nothing else in the loop: 5.0e14 multiply-adds per second on the whole GPU; with
+the 3.5-bit decode in front of every 4 operations 3.6e14, of every 8 operations 4.0e14. The engine's products do
+about 1.9e14 at 128 streams on 9B: 52 % of the ceiling with its own decode. Decoding once per 64 streams instead of
+32 changes nothing at 128 streams (and gives 3 % at 256), so neither the decode nor the weight traffic is what holds
+them. Left in the loop are the loads: per operation 224 bytes of weights and 256 bytes of activations, the
+activations read again by every block of rows (131 to 393 KB per group of 32 streams, more than a first-level cache
+holds).
+
+**Open, in this order.** (1) Find what holds the products at half the ceiling: the probe with the weight loads and
+the activation loads added one at a time; then the block shape that keeps the activations close (a block per K
+slice over many rows, or the activations of a slice in shared memory). Closing that gap is worth up to a quarter of
+a 9B step. (2) DeltaNet traffic: the pending-term tables in half precision. (3) The input stages fused into their
+neighbours. (4) Separate arrivals of short prompts under load; sampling inside the fused head.
