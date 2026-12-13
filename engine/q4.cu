@@ -741,6 +741,55 @@ struct Engine4 {
     static constexpr int PROF = 32;
     const char *skip = getenv("Q4_SKIP"); std::set<std::string> names;
     bool prof = false; std::map<std::string, double> pt, pcur;   // pt: per stage, the best step's total
+    // --calib <file>: the integer inputs the products actually read, position by position, for the calibration of a
+    // pack (tools/stream_calib4.py). A record is: u16 name length, the name, u8 kind, u32 rows, u32 cols, payload;
+    // kind 0 is rows * cols signed bytes followed by rows pairs of float (what emit_q put in xt), kind 1 is rows
+    // int32. A row's pair is what emit_q wrote: the first float carries the int32 sum of the row's bytes as a bit
+    // pattern (read it as an int, not a float), the second is the scale. The bytes are rotated and in the
+    // fragment order the product reads, the same as V2_DUMP of engine/v2.cu.
+    // Before every step comes a record "@pos" of kind 1: the position and the number of streams. Row b of a
+    // kind-0 record is stream b; for the experts the rows are the choices (stream b's r-th choice is row
+    // b * TOPK + r) and the record "L<i>.expert" gives each choice's expert.
+    FILE *calf = nullptr; std::vector<char> calb; std::vector<int> cali;
+    void cal_read(void *dst, const void *src, size_t n) { CK(cudaStreamSynchronize(s)); CK(cudaMemcpy(dst, src, n, cudaMemcpyDeviceToHost)); }
+    void cal_head(const char *name, int kind, int rows, int cols) {
+        const unsigned short nl = (unsigned short)strlen(name); const unsigned char k = (unsigned char)kind;
+        const unsigned r = (unsigned)rows, c = (unsigned)cols;
+        fwrite(&nl, 2, 1, calf); fwrite(name, 1, nl, calf); fwrite(&k, 1, 1, calf); fwrite(&r, 4, 1, calf); fwrite(&c, 4, 1, calf);
+    }
+    void cal_x(const char *name, const signed char *x, const float *xtp, int rows, int cols) {
+        if (!calf) return;
+        calb.resize((size_t)rows * cols + (size_t)rows * 8);
+        cal_read(calb.data(), x, (size_t)rows * cols);
+        cal_read(calb.data() + (size_t)rows * cols, xtp, (size_t)rows * 8);
+        cal_head(name, 0, rows, cols); fwrite(calb.data(), 1, calb.size(), calf);
+    }
+    void cal_ints(const char *name, const int *p, int rows) {
+        if (!calf) return;
+        cali.resize(rows); cal_read(cali.data(), p, (size_t)rows * 4);
+        cal_head(name, 1, rows, 1); fwrite(cali.data(), 4, rows, calf);
+    }
+    void cal_pos(int pos) { if (!calf) return; const int v[2] = {pos, B}; cal_head("@pos", 1, 2, 1); fwrite(v, 4, 2, calf); }
+    // The expert rows in the order of the choices: stream b's r-th choice is row b * mTOPK + r, whatever job the
+    // router put it in (loc), with its expert in "<pre>.expert".
+    void cal_experts(const char *pre, int cols) {
+        if (!calf) return;
+        const int nch = B * mTOPK;
+        std::vector<int> loch(nch), selh(nch);
+        cal_read(loch.data(), loc, (size_t)nch * 4); cal_read(selh.data(), sel, (size_t)nch * 4);
+        std::vector<char> all((size_t)J * 8 * cols); std::vector<float> allt((size_t)J * 8 * 2);
+        cal_read(all.data(), x8e, all.size()); cal_read(allt.data(), xte, allt.size() * 4);
+        calb.resize((size_t)nch * cols + (size_t)nch * 8);
+        for (int ch = 0; ch < nch; ++ch) {
+            const size_t row = (size_t)loch[ch];
+            memcpy(calb.data() + (size_t)ch * cols, all.data() + row * cols, cols);
+            memcpy(calb.data() + (size_t)nch * cols + (size_t)ch * 8, &allt[row * 2], 8);
+        }
+        char nm[64]; snprintf(nm, sizeof nm, "%s.act", pre);
+        cal_head(nm, 0, nch, cols); fwrite(calb.data(), 1, calb.size(), calf);
+        snprintf(nm, sizeof nm, "%s.expert", pre);
+        cal_head(nm, 1, nch, 1); fwrite(selh.data(), 4, nch, calf);
+    }
     void prof_step() { for (const auto &kv : pcur) { auto it = pt.find(kv.first); if (it == pt.end() || kv.second < it->second) pt[kv.first] = kv.second; } pcur.clear(); }
     template <class Fn> void run(const char *name, Fn fn) {
         // Q4_SKIP=<stage>: leave one stage out of the step. The step time with and without it is that stage's cost
@@ -881,8 +930,9 @@ struct Engine4 {
     }
     // The residual gate `h` on hs: x (floats in xf, rounded in x8 with the signs of the product that reads it) and inject.
     cudaEvent_t routed = nullptr;
-    void gate(const Hyper &h, const float *next_sign, bool inject, const Lay *route = nullptr) {
+    void gate(const Hyper &h, const float *next_sign, bool inject, const Lay *route = nullptr, const char *n_mix = nullptr, const char *n_x = nullptr) {
         run("gate: norm", [&] { k4_mix_in<<<B, K4 / EQ(K4), 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xt); });
+        if (calf && n_mix) cal_x(n_mix, x8, xt, B, h.mix.K);
         run("gate: down product", [&] { mm(h.mix, x8, xt, ymix, MIXN); });
         run("gate: up and mix", [&] { if (B == 1) k4_mix_up<1><<<nH / 64, 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B);
             else k4_mix_up<8><<<B8 / 8 * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B); });
@@ -896,6 +946,7 @@ struct Engine4 {
             routed = side_mark();
         }
         run("gate: round", [&] { k4_emit<nH><<<B, nH / EQ(nH), 0, s>>>(xf, nH, next_sign, x8, xt); });
+        if (calf && n_x) cal_x(n_x, x8, xt, B, nH);
     }
     // One token for every stream. The positions and the tokens live on the device, so the step is the same chain of
     // kernels every time and is captured as a graph.
@@ -955,6 +1006,7 @@ struct Engine4 {
             if (i == pLAYER) {
                 run("n-gram: rows", [&] { if (hostrows) k4_ple_mail<<<B, nH / 4, 0, s>>>(mail_dev, f32tab, plekv.sign, x8, xt);
                     else k4_ple_rows<<<B, nH / 4, 0, s>>>(tok, hist, pmult, psizes, poffs, table_dev, f32tab, plekv.sign, x8, xt, cc); });
+                        if (calf) cal_x("ple.kv", x8, xt, B, nH);
                 run("n-gram: product", [&] { mm(plekv, x8, xt, ykv, 5 * nH); });
                 if (!cc) run("n-gram: gate", [&] { k4_ple_fin<<<B, K4 / EQ(K4), 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pconvw, pring, pos); });
                 else run("n-gram: gate", [&] {
@@ -962,7 +1014,11 @@ struct Engine4 {
                     k4_ple_fin_b<<<B, 1024, 0, s>>>(pgv, pgn, hs, pconvw, pring, cc);
                     k4_ple_ring<<<B, 1024, 0, s>>>(pgn, pring, cc); });
             }
-            gate(l.a, l.in.sign, true);
+            char cn[6][64];                                  // the names of this layer's records
+            if (calf) { const char *k = l.delta ? "in" : "qkv", *o = l.delta ? "out" : "o";
+                snprintf(cn[0], 64, "L%d.a.mix", i); snprintf(cn[1], 64, "L%d.%s", i, k); snprintf(cn[2], 64, "L%d.%s", i, o);
+                snprintf(cn[3], 64, "L%d.m.mix", i); snprintf(cn[4], 64, "L%d.gu", i); snprintf(cn[5], 64, "L%d", i); }
+            gate(l.a, l.in.sign, true, nullptr, calf ? cn[0] : nullptr, calf ? cn[1] : nullptr);
             if (l.delta) {
                 run("deltanet: in product", [&] { mm(l.in, x8, xt, proj, gNIN); });
                 run("deltanet: conv", [&] { k4_gdn_conv<<<B, 1024, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc);
@@ -970,6 +1026,7 @@ struct Engine4 {
                 run("deltanet: state", [&] { if (cc) { k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); k4_gdn_seq<<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg); k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }
                     else k4_gdn_state<<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout); });
                 run("out: round", [&] { k4_emit<gOUT><<<B, gOUT / EQ(gOUT), 0, s>>>(gout, gOUT, l.out.sign, x8, xt); });
+                if (calf) cal_x(cn[2], x8, xt, B, gOUT);
             } else {
                 run("attention: in product", [&] { mm(l.in, x8, xt, proj, aNQKV); });
                 run("attention: prepare", [&] { k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx, cc, 0, aVEC, cc ? 1 : 0);
@@ -977,26 +1034,29 @@ struct Engine4 {
                 run("attention: select", [&] { k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, ctx, cc); });
                 run("attention: softmax", [&] { k4_attn_soft<<<B * aQH, aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, proj, aNQKV, asc, aout, pos, ctx, cc); });
                 run("out: round", [&] { k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt); });
+                if (calf) cal_x(cn[2], x8, xt, B, aOUT);
             }
             run("out product", [&] { mm(l.out, x8, xt, yout, nH); });
             run("write back", [&] { k4_write<<<B, 256, 0, s>>>(hs, inj, yout, nH); });
-            gate(l.m, l.sgu.sign, true, &l);
+            gate(l.m, l.sgu.sign, true, &l, calf ? cn[3] : nullptr, calf ? cn[4] : nullptr);
             side_after_main();
             side([&] {
                 run("shared: gate+up product", [&] { mm(l.sgu, x8, xt, ysgu, 2 * mSI); });
                 run("shared: activation", [&] { k4_act<mSI><<<B, mSI / 4, 0, s>>>(ysgu, 2 * mSI, l.sdown.sign, x8s, xts, nullptr, nullptr); });
+                if (calf) { char nm[64]; snprintf(nm, 64, "L%d.sdown", i); cal_x(nm, x8s, xts, B, mSI); }
                 run("shared: down product", [&] { mm(l.sdown, x8s, xts, ysh, nH); });
             });
             const cudaEvent_t shared_done = side_mark();
             main_after(routed);
             run("experts: gate+up product", [&] { mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
             run("experts: activation", [&] { k4_act<mI><<<J * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs); });
+            if (calf) cal_experts(cn[5], mI);
             run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH); });
             main_after(shared_done);
             run("experts: sum and write back", [&] { k4_moe_fin<<<B, 256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); });
             after_layer(i);
         }
-        gate(mixer, head.sign, false);
+        gate(mixer, head.sign, false, nullptr, calf ? "mixer.mix" : nullptr, calf ? "head" : nullptr);
     }
 };
 }  // namespace q4
@@ -1004,9 +1064,9 @@ struct Engine4 {
 #ifndef Q4_NO_MAIN
 int main(int argc, char **argv) {
     using namespace q4;
-    if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile] [--vary] [--variant v] [--chunk columns [--seg positions]] [--logits out.bin [--docs file]] [--verify columns]\n"); return 1; }
+    if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile] [--vary] [--variant v] [--chunk columns [--seg positions]] [--logits out.bin [--docs file] [--calib out.cal]] [--verify columns]\n"); return 1; }
     static Engine4 e;
-    std::vector<int> prompt; int n_new = 8, streams = 1, ctx = 256, variant = 0, chunk = 0, seg = 0, verify = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr, *docsf = nullptr, *logitsf = nullptr;
+    std::vector<int> prompt; int n_new = 8, streams = 1, ctx = 256, variant = 0, chunk = 0, seg = 0, verify = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr, *docsf = nullptr, *logitsf = nullptr, *calibf = nullptr;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--tokens" && i + 1 < argc) { for (char *p = strtok(argv[++i], ","); p; p = strtok(nullptr, ",")) prompt.push_back(atoi(p)); }
@@ -1023,6 +1083,7 @@ int main(int argc, char **argv) {
         else if (a == "--verify" && i + 1 < argc) verify = atoi(argv[++i]);
         else if (a == "--docs" && i + 1 < argc) docsf = argv[++i];
         else if (a == "--logits" && i + 1 < argc) logitsf = argv[++i];
+        else if (a == "--calib" && i + 1 < argc) calibf = argv[++i];
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
     }
     if (logitsf) {
@@ -1046,7 +1107,10 @@ int main(int argc, char **argv) {
         if (docs.empty() || (int)T > ctx) { fprintf(stderr, "--logits: need --tokens or --docs, every document within --ctx\n"); return 1; }
         const int D = (int)docs.size();
         e.load(argv[1], argv[2], D, ctx, 0); e.configure(D);
-        if (!getenv("Q4_NOGRAPH")) e.capture();
+        if (calibf) {                                    // the integer inputs of every product, read back per step: no graph
+            e.calf = fopen(calibf, "wb"); if (!e.calf) { fprintf(stderr, "cannot write %s\n", calibf); return 1; }
+            fwrite("Q4CALIB1", 1, 8, e.calf);
+        } else if (!getenv("Q4_NOGRAPH")) e.capture();
         FILE *lf = fopen(logitsf, "wb"); if (!lf) { fprintf(stderr, "cannot write %s\n", logitsf); return 1; }
         std::vector<int> tk(e.B8, 0), pk(e.B8); std::vector<float> lg((size_t)D * nV);
         long long rows = 0, off = 0; const auto a = std::chrono::steady_clock::now();
@@ -1054,6 +1118,7 @@ int main(int argc, char **argv) {
             for (int b = 0; b < D; ++b) tk[b] = n < docs[b].size() ? docs[b][n] : 0;     // a finished document idles on token 0
             CK(cudaMemcpy(e.ctl, tk.data(), e.B8 * 4, cudaMemcpyHostToDevice));
             if (e.hostrows) for (int b = 0; b < D; ++b) e.rows(b, tk[b]);
+            e.cal_pos((int)n);
             if (e.graph) CK(cudaGraphLaunch(e.graph, e.s)); else e.step([](int) {});
             CK(cudaStreamSynchronize(e.s));
             CK(cudaMemcpy(lg.data(), e.logits, (size_t)D * nV * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(pk.data(), e.pick, e.B8 * 4, cudaMemcpyDeviceToHost));
@@ -1068,6 +1133,7 @@ int main(int argc, char **argv) {
             }
         }
         fclose(lf);
+        if (e.calf) { fclose(e.calf); e.calf = nullptr; printf("calib: written to %s\n", calibf); }
         printf("logits: %d documents, %lld rows of %d float32 to %s in %.2f s; rows whose largest logit is not the engine's pick: %lld\n",
                D, rows, nV, logitsf, std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count(), off);
         return 0;
