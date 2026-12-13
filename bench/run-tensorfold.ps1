@@ -7,7 +7,8 @@ param(
     [string[]]$Extra = @(),
     [int]$Repeats = 5,
     [string]$ModelDir = "",          # MLX model directory; default: the 2B model in the cache
-    [string]$Name = "qwen2b"         # served model name, also used in the result label and file name
+    [string]$Name = "qwen2b",        # served model name, also used in the result label and file name
+    [int]$StartWait = 60             # seconds to wait for the server to answer (large models load slowly)
 )
 $ErrorActionPreference = "Stop"
 # TENSORFOLD_EXE: full path of the stock tensorfold-native.exe to benchmark against.
@@ -35,7 +36,7 @@ $srvArgs = @("serve", $ModelDir, "--name", $Name, "--host", "127.0.0.1", "--port
 $p = Start-Process -FilePath $exe -ArgumentList $srvArgs -RedirectStandardError $log -RedirectStandardOutput "$log.out" -PassThru -WindowStyle Hidden
 try {
     $ok = $false
-    foreach ($i in 1..60) {
+    foreach ($i in 1..$StartWait) {
         if ($p.HasExited) { break }
         try { Invoke-WebRequest "http://127.0.0.1:8090/v1/models" -TimeoutSec 2 -UseBasicParsing | Out-Null; $ok = $true; break }
         catch { Start-Sleep -Milliseconds 1000 }
