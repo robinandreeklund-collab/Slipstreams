@@ -39,8 +39,8 @@ once, measured against other engines on the same model and the same machine.
 | Qwen3.5-9B | done | done | done | TensorFold 1.4.2, TensorRT-LLM 1.3.0 |
 | Qwen4-35B-A3B | done for text, checked on the real weights | packed at 4 bits; quality not yet measured | done (greedy decoding) | TensorFold 1.4.2 |
 
-Still missing for Qwen4: sampling in the server, prompt ingestion in chunks, images and video, drafting with the
-MTP head, long context, and a quality measurement of the packed weights.
+Still missing for Qwen4: sampling in the server, images and video, drafting with the MTP head, long context, and a
+quality measurement of the packed weights.
 
 ## Results
 
@@ -117,14 +117,14 @@ else is in the batch.
 
 The real weights in the own format at 4 bits (17.3 GB of coded matrices), answering through HTTP. Both servers
 measured with `bench/bench.py`, 256 tokens per request, greedy. TensorFold runs its own file of the same model,
-`TFQ-4.05` (4.05 bits). Tokens per second in total:
+`TFQ-4.05` (4.05 bits). Tokens per second in total / time to first token:
 
 | Concurrent requests | Slipstream, own format 4 bits | TensorFold 1.4.2, TFQ-4.05 |
 |---|---|---|
-| 1 | 174 | 20-21 |
-| 4 | 512-516 | 44 |
-| 8 | 953 | does not load |
-| 32 | 2,680-2,693 | does not load |
+| 1 | 188 / 32 ms | 20-21 / 286 ms |
+| 4 | 566 / 54-63 ms | 44 / 691-700 ms |
+| 8 | 1,048 / 105-113 ms | does not load |
+| 32 | 2,901-2,903 / 321-332 ms | does not load |
 
 What the table does and does not say:
 
@@ -137,6 +137,13 @@ What the table does and does not say:
 - **TensorFold at 8 and 32** refuses to start on this card: it asks for 30.0 GB (8 requests, context 8192; 28.9 GB
   at context 2048) and 62.6 GB against 28.3 GB available. Slipstream ran 32 slots at context 2048.
 - The card was at 85 % utilization and 220 W during the TensorFold run, so it is not a fallback path.
+- **Same prompt in every request.** The client sends one prompt to all concurrent requests, so with greedy decoding
+  they choose the same experts and Slipstream reads each expert once for eight of them. With different prompts the
+  engine alone runs 32 streams at 2,433 tok/s (table below) where this run shows 2,900.
+- **Prompts.** A prompt goes in beside the decoding: a launch carries one column per decoding request and up to 128
+  consecutive prompt positions of the requests that are starting, with the same arithmetic as one token per step
+  (the tokens are identical). Fed one token per step, the same server measures 174 / 516 / 1,020 / 2,865 tok/s and
+  255 / 358 / 374-382 / 515-526 ms.
 
 The engine alone, without HTTP (`bench/results/q4-step.txt`):
 

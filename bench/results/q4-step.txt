@@ -60,3 +60,37 @@ Through HTTP (engine/serve_q4.cu, 32 slots, context 2048; bench/bench.py, 256 to
   TensorFold during its run: 85 % GPU utilization, 220 W, 23.9 GB.
   Scheduler check: 12 scripted requests through 8 slots (arrivals at different steps, slots reused) give the tokens
   of the engine alone, 0 of 12 differ.
+
+Several positions per launch (chunks), 2026-12-13. engine/q4.cu --chunk / --verify; the columns of a launch are
+consecutive positions of a sequence, same arithmetic as steps.
+  Checks: tiny, wide and real model: prompt by chunks of 8 / 16 / 48 columns, segments of 5 and 7, 8 varied streams with
+  two sequences per chunk: the generated tokens equal those of steps in every case. --verify (head on every column,
+  teacher-forced over prompt + generated text in a fresh sequence): every pick equals the step's token (40 of 40 tiny
+  and wide, 24 of 24 and 16 of 16 real).
+  Real weights, one sequence, per launch (a step is 5.05 ms):
+    columns   no head     per position     with head
+    16        12.3 ms     0.77 ms          12.9 ms
+    32        18.5 ms     0.58 ms          18.2 ms (of 32)
+    40        21.3 ms     0.63 ms (34 used)
+    64        30.3 ms     0.47 ms
+    128       46.6 ms     0.36 ms
+    192       78.2 ms     0.41 ms (189 used)
+  The walk over a sequence's DeltaNet state was first one kernel with barriers per position, then three kernels with a
+  barrier-free walk: the same times within 1 %, so the cost per column is elsewhere (each column reads its own eight
+  experts per layer: 12.6 MB x 40 layers per position).
+
+Through HTTP with prompts beside the decoding (engine/serve_q4.cu, 32 slots, context 2048, ENGINE_CHUNK default 128;
+bench/bench.py, 256 tokens, 3 repeats; bench/results/slipstream-qwen4-chunk-c*.json). tok/s decode / tok/s wall / TTFT:
+  concurrent   prompts beside the decoding      one prompt token per step (ENGINE_CHUNK=0, same binary)
+  1            188 / 184 / 32 ms                174 / 149 / 255 ms   (earlier run)
+  4            566 / 550-552 / 54-63 ms         516 / 438 / 358 ms   (earlier run)
+  8            1,048 / 994-998 / 105-113 ms     1,020 / 862-865 / 374-382 ms
+  32           2,901-2,903 / 2,608-2,614 / 321-332 ms     2,865 / 2,436-2,444 / 515-526 ms
+  Variants that were worse and why: (a) whole prompts in launches of their own while the steps wait (32 columns):
+  TTFT 38 ms at 1 but 882-901 ms at 32, 2,204 tok/s; (b) prompts beside the decoding, first come first served, 64
+  columns: requests that arrive together leave step with each other, 2,088 tok/s decode at 32; (c) even shares of 64
+  columns: 2,259-2,291 decode, TTFT 479-484 ms; (d) 128 columns: 2,409-2,449 decode, TTFT 386-396 ms; (e) plus
+  taking requests that arrive within 0.5 ms of each other as one group from idle: the row above.
+  Scheduler check: 14 scripted requests (prompts of 1 to 120 tokens, arriving in groups) through 8 and through 3 slots,
+  ENGINE_CHUNK 8 / 16 / 64 / 128, and the earlier 12-request script: the tokens of one token per step, 0 differ.
+

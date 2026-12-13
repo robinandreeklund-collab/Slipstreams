@@ -12,6 +12,11 @@
 // already has takes a graph without the control part. One step is in flight at a time: an end-of-sequence token is
 // seen before the next step is launched.
 //
+// Prompts go in beside the decoding (q4.cu, chunks): while a request has prompt tokens left, a launch carries one column
+// per decoding slot and, next to them, up to ENGINE_CHUNK consecutive prompt positions (default 128; 0 = one prompt
+// token per step, as before) of the requests that are starting. The head runs on the decoding columns only. Such a
+// launch gets its tokens and positions from the host; when no prompt is left the plain step graphs take over.
+//
 // Chat requests are encoded by the model's own protocol (chat_q4.h); the reply is split into reasoning_content,
 // content and tool_calls. Decoding is greedy: temperature, top_p and top_k are accepted and not yet applied.
 // Threads: the main thread owns the GPU and the slots, one network thread owns all sockets (net.h).
@@ -64,7 +69,7 @@ struct Run4 {                                                // a request in a s
     int phase = 1; bool started[2] = {false, false};         // phase: 0 reasoning, 1 content, 2 inside tool calls (held back until the end)
     Utf8Stream u8; std::string acc[2]; std::vector<int> ids; clk::time_point t0;
 };
-struct Slot4 { std::shared_ptr<Run4> run; int fed = 0, pos = 0; };
+struct Slot4 { std::shared_ptr<Run4> run; int fed = 0, pos = 0, p1 = 0, p2 = 0; bool stepwise = false; };   // p1, p2: the last two tokens fed
 struct Scripted4 { int step; std::shared_ptr<Job> job; };
 
 struct Server4 {
@@ -77,11 +82,14 @@ struct Server4 {
     long long nsteps = 0, ntok = 0, ncalls = 0; int cur_n = 0;
     std::deque<Scripted4> script; bool scripted = false;
     std::vector<Outgoing> pend;
+    int CH = 0; std::vector<int> hsizes, isizes; std::map<int, cudaGraphExec_t> mgraphs; C4 *rst_dev = nullptr; long long nmixed = 0, nprompt = 0;
+    std::vector<int> lastpick, cur;                          // per slot its last pick; the slots of the launch in flight, in column order
 
     void init(const char *dir, const char *tag, int slots_, int ctx_) {
         using namespace q4;
         Bmax = slots_; ctx = ctx_;
-        e.load(dir, tag, Bmax, ctx); ctx = e.ctx;
+        CH = getenv("ENGINE_CHUNK") ? std::max(0, atoi(getenv("ENGINE_CHUNK"))) / 8 * 8 : 128;
+        e.load(dir, tag, Bmax, ctx, CH ? (Bmax + 7) / 8 * 8 + CH : 0); ctx = e.ctx; lastpick.assign(Bmax, tEOS);
         for (int b : {1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128}) if (b < Bmax) sizes.push_back(b);
         sizes.push_back(Bmax);
         slots.resize(Bmax); emit.resize(Bmax);
@@ -92,14 +100,21 @@ struct Server4 {
         n_reset = (int)tab.size();
         CK(cudaMalloc(&tab_dev, tab.size() * sizeof(Reset4))); CK(cudaMemcpy(tab_dev, tab.data(), tab.size() * sizeof(Reset4), cudaMemcpyHostToDevice));
         CK(cudaMalloc(&ctl_dev, Bmax * sizeof(C4)));
-        CK(cudaHostAlloc(&mail_ctl, Bmax * sizeof(C4), cudaHostAllocMapped)); CK(cudaHostAlloc(&mail_tok, (16 + Bmax) * sizeof(int), cudaHostAllocMapped));
-        memset(mail_tok, 0, (16 + Bmax) * sizeof(int));
+        CK(cudaHostAlloc(&mail_ctl, Bmax * sizeof(C4), cudaHostAllocMapped)); CK(cudaHostAlloc(&mail_tok, (32 + Bmax) * sizeof(int), cudaHostAllocMapped));   // picks from [16]; a launch's head covers up to 7 columns more than there are slots
+        memset(mail_tok, 0, (32 + Bmax) * sizeof(int));
         CK(cudaMalloc(&counter_dev, sizeof(int))); CK(cudaMemset(counter_dev, 0, sizeof(int)));
         dev.assign(Bmax, C4{tEOS, 2});                       // every slot starts held
         CK(cudaMemcpy(ctl_dev, dev.data(), Bmax * sizeof(C4), cudaMemcpyHostToDevice));
         k4s_apply<<<1, Bmax, 0, e.s>>>(ctl_dev, e.ctl, e.hold, e.posd, e.hist);
         CK(cudaDeviceSynchronize());
         for (int n : sizes) for (int c = 0; c < 2; ++c) graph(n, c != 0);
+        CK(cudaMalloc(&rst_dev, Bmax * sizeof(C4)));
+        if (CH) {
+            const int top = (Bmax + 7) / 8 * 8;
+            hsizes.push_back(0); for (int v : {8, 16, 24, 32, 48, 64, 96, 128, 192}) if (v < top) hsizes.push_back(v); hsizes.push_back(top);
+            for (int v : {8, 16, 32, 64, 128}) if (v < CH) isizes.push_back(v); isizes.push_back(CH);
+            for (int h : hsizes) for (int i : isizes) mgraph(h, h + i);
+        }
     }
     // The graph of one step for the first n slots: [control up, clear new slots, apply control,] the step, picks down.
     cudaGraphExec_t graph(int n, bool ctl) {
@@ -118,6 +133,20 @@ struct Server4 {
         k4s_mail_out<<<1, std::max(n, 32), 0, e.s>>>(e.pick, mt, n, counter_dev);
         CK(cudaStreamEndCapture(e.s, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         return graphs[k] = ge;
+    }
+
+    // The graph of a launch with T columns, the head on the first H: [tables up,] the chunk, picks down.
+    cudaGraphExec_t mgraph(int H, int T) {
+        const int k = H * 4096 + T;
+        const auto it = mgraphs.find(k); if (it != mgraphs.end()) return it->second;
+        e.configure(T); e.csegs = T;
+        int *mt; CK(cudaHostGetDevicePointer(&mt, mail_tok, 0));
+        cudaGraph_t g; cudaGraphExec_t ge;
+        CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
+        e.chunk(H);
+        k4s_mail_out<<<1, std::max(H, 32), 0, e.s>>>(e.cpick, mt, H, counter_dev);
+        CK(cudaStreamEndCapture(e.s, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        return mgraphs[k] = ge;
     }
 
     // ---- replies
@@ -204,13 +233,13 @@ struct Server4 {
     // The picks of the finished step.
     void process() {
         std::string tb, piece;
-        for (int b = 0; b < cur_n; ++b) {
+        for (int j = 0; j < (int)cur.size(); ++j) {
+            const int b = cur[j], t = mail_tok[16 + j]; lastpick[b] = t;
             std::shared_ptr<Run4> rp; rp.swap(emit[b]);
             if (!rp) continue;
             Run4 &r = *rp;
             if (r.finished) continue;
             if (r.job->cancelled) { r.finished = true; if (slots[r.slot].run == rp) slots[r.slot].run.reset(); continue; }
-            const int t = mail_tok[16 + b];
             ++r.produced; ++ntok; r.ids.push_back(t);
             const bool eos = !r.job->ignore_eos && (tok.is_eos(t) || t == END);
             if (!eos) {
@@ -231,6 +260,57 @@ struct Server4 {
         }
     }
 
+    bool pending(const Slot4 &s) const { return s.run && !s.stepwise && s.fed < (int)s.run->job->prompt.size() - 1; }
+    // What a slot's next column feeds, and the bookkeeping of the pick that comes back.
+    int feed(int b) {
+        Slot4 &s = slots[b]; Run4 &r = *s.run; const int np = (int)r.job->prompt.size();
+        int t = lastpick[b]; bool out = true;
+        if (s.fed < np) { t = r.job->prompt[s.fed]; out = ++s.fed == np; }
+        ++s.pos;
+        if (out) { ++r.scheduled; emit[b] = s.run; }
+        if (r.scheduled == r.job->max_tokens || s.pos == ctx) { r.closing = true; s.run.reset(); }   // free from the next launch
+        return t;
+    }
+    // A launch while prompts are going in: one column per slot that decodes (or is fed one token at a time), then
+    // prompt positions of the starting requests, as many as the prepared widths take. The starting requests share
+    // those columns evenly, so requests that arrive together also reach their first token together and then decode
+    // in step with each other; what one of them does not need goes to the others.
+    void launch_mixed() {
+        std::vector<int> dec, rst, pen; int want = 0;
+        for (int b = 0; b < Bmax; ++b) { const Slot4 &s = slots[b]; if (!s.run) continue; if (pending(s)) { want += (int)s.run->job->prompt.size() - 1 - s.fed; pen.push_back(b); } else dec.push_back(b); }
+        const int nd = (int)dec.size();
+        int H = hsizes.back(); for (int v : hsizes) if (v >= nd) { H = v; break; }
+        int I = isizes.back(); for (int v : isizes) if (H - nd + v >= want) { I = v; break; }
+        const int T = H + I;
+        e.chunk_clear(); cur.clear();
+        for (int j = 0; j < nd; ++j) {
+            const int b = dec[j]; Slot4 &s = slots[b]; emit[b].reset();
+            if (s.pos == 0) rst.push_back(b);
+            const int pos = s.pos, t = feed(b);
+            e.chunk_seg(j, b, pos, &t, 1, j, s.p1, s.p2, 1);
+            s.p2 = s.p1; s.p1 = t; cur.push_back(b);
+        }
+        int col = nd, seg = nd, spare = T - nd; const int per = std::max(1, (T - nd) / (int)pen.size());
+        std::vector<int> take(pen.size());
+        for (size_t k = 0; k < pen.size(); ++k) { const Slot4 &s = slots[pen[k]]; take[k] = std::min({(int)s.run->job->prompt.size() - 1 - s.fed, per, spare}); spare -= take[k]; }
+        for (size_t k = 0; k < pen.size() && spare > 0; ++k) { const Slot4 &s = slots[pen[k]]; const int more = std::min((int)s.run->job->prompt.size() - 1 - s.fed - take[k], spare); take[k] += more; spare -= more; }
+        for (size_t k = 0; k < pen.size(); ++k) {
+            const int b = pen[k], n = take[k]; if (n <= 0) continue;
+            Slot4 &s = slots[b]; const std::vector<int> &p = s.run->job->prompt;
+            if (s.pos == 0) rst.push_back(b);
+            e.chunk_seg(seg++, b, s.pos, p.data() + s.fed, n, col, s.p1, s.p2, 0);
+            for (int i = 0; i < n; ++i) { s.p2 = s.p1; s.p1 = p[s.fed + i]; }
+            s.fed += n; s.pos += n; col += n; nprompt += n;
+        }
+        if (!rst.empty()) {                                  // the state a new sequence must not inherit
+            std::vector<C4> rc(Bmax, C4{0, 0}); for (int b : rst) rc[b].flags = 1;
+            CK(cudaMemcpy(rst_dev, rc.data(), Bmax * sizeof(C4), cudaMemcpyHostToDevice));
+            k4s_reset<<<n_reset * 32, 256, 0, e.s>>>(tab_dev, rst_dev, Bmax, 32);
+        }
+        cur_n = nd;
+        CK(cudaGraphLaunch(mgraph(H, T), e.s));
+        ++nsteps; ++nmixed;
+    }
     // Launches one step for the occupied slots. Returns false if there is nothing to run.
     bool launch() {
         for (int b = 0; b < Bmax; ++b) { Slot4 &s = slots[b]; if (s.run && (s.run->finished || s.run->job->cancelled)) s.run.reset(); }
@@ -241,28 +321,28 @@ struct Server4 {
             auto r = std::make_shared<Run4>(); r->job = j; r->slot = b; r->t0 = clk::now();
             // A chat reply starts as reasoning when the prompt ends inside an open think block.
             if (j->chat) r->phase = !j->prefix.empty() && j->prefix.back() != TC ? 0 : 1; else r->started[1] = true;
-            slots[b].run = r; slots[b].fed = 0; slots[b].pos = 0;
+            slots[b].run = r; slots[b].fed = 0; slots[b].pos = 0; slots[b].p1 = slots[b].p2 = q4::tEOS;
+            slots[b].stepwise = !CH || (int)j->prompt.size() >= ctx;
         }
-        int hi = -1;
-        for (int b = 0; b < Bmax; ++b) if (slots[b].run) hi = b;
+        int hi = -1; bool mixed = false;
+        for (int b = 0; b < Bmax; ++b) if (slots[b].run) { hi = b; mixed = mixed || pending(slots[b]); }
         if (hi < 0) return false;
+        if (mixed) { launch_mixed(); return true; }
         int n = Bmax; for (int v : sizes) if (v > hi) { n = v; break; }
-        bool need = false;
+        bool need = false; cur.clear();
         for (int b = 0; b < n; ++b) {
-            Slot4 &s = slots[b]; emit[b].reset();
+            Slot4 &s = slots[b]; emit[b].reset(); cur.push_back(b);
             C4 c{q4::tEOS, 2};
             if (s.run) {
-                Run4 &r = *s.run; const int np = (int)r.job->prompt.size();
-                c = C4{-1, 0};
-                bool out = true;
-                if (s.fed < np) { c.force = r.job->prompt[s.fed]; if (s.fed == 0) c.flags = 1; out = ++s.fed == np; }
-                ++s.pos;
-                if (out) { ++r.scheduled; emit[b] = s.run; }
-                if (r.scheduled == r.job->max_tokens || s.pos == ctx) { r.closing = true; s.run.reset(); }   // free from the next step
+                const bool forced = s.fed < (int)s.run->job->prompt.size();
+                c = C4{-1, s.pos == 0 ? 1 : 0};
+                const int t = feed(b);
+                if (forced) c.force = t;
+                s.p2 = s.p1; s.p1 = t;
             }
             if (e.hostrows && !(c.flags & 2 && dev[b].flags)) {                       // the rows of this step's token (a slot that stays held keeps its rows)
                 if (c.flags & 3) e.rows_reset(b);
-                e.rows(b, c.force >= 0 ? c.force : mail_tok[16 + b]);
+                e.rows(b, c.force >= 0 ? c.force : lastpick[b]);
             }
             if ((c.flags & 1) || c.force != dev[b].force || (c.flags & 2) != dev[b].flags) need = true;
             mail_ctl[b] = c; dev[b] = C4{c.force, c.flags & 2};
@@ -301,10 +381,17 @@ struct Server4 {
             }
             if (ntok > btok0) {                              // going idle: what the busy period did, as the engine saw it
                 const double dt = ms(busy0, clk::now()) / 1e3;
-                fprintf(stderr, "[serve] busy %.3f s: %lld steps, %lld tokens, %.0f tok/s, %.0f us/step\n", dt, nsteps - bsteps0, ntok - btok0, (ntok - btok0) / dt, dt * 1e6 / (nsteps - bsteps0));
+                fprintf(stderr, "[serve] busy %.3f s: %lld steps, %lld tokens, %.0f tok/s, %.0f us/step; %lld prompt tokens beside the decoding in %lld launches so far\n", dt, nsteps - bsteps0, ntok - btok0, (ntok - btok0) / dt, dt * 1e6 / (nsteps - bsteps0), nprompt, nmixed);
             }
             std::unique_lock<std::mutex> g(sh.mx);
             sh.cv.wait(g, [&] { return !sh.jobs.empty(); });
+            // Requests sent together arrive a few hundred microseconds apart. From idle, wait until none has come for
+            // half a millisecond (at most 4 ms), so that they start together and stay in step with each other.
+            for (const auto w0 = clk::now(); ms(w0, clk::now()) < 4.0;) {
+                const size_t n0 = sh.jobs.size(); g.unlock();
+                for (const auto q0 = clk::now(); ms(q0, clk::now()) < 0.5;) _mm_pause();
+                g.lock(); if (sh.jobs.size() == n0) break;
+            }
             last = busy0 = clk::now(); tok0 = btok0 = ntok; steps0 = bsteps0 = nsteps;
         }
     }
@@ -318,7 +405,7 @@ int main(int argc, char **argv) {
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin\n", argv[1]); return 1; }
     const auto t0 = clk::now();
     sv.init(argv[1], argv[2], slots, ctx);
-    fprintf(stderr, "[serve] ready in %.1f s: %d slots, context %d, %zu graphs\n", ms(t0, clk::now()) / 1e3, slots, sv.ctx, sv.graphs.size());
+    fprintf(stderr, "[serve] ready in %.1f s: %d slots, context %d, %zu + %zu graphs, up to %d prompt positions per launch\n", ms(t0, clk::now()) / 1e3, slots, sv.ctx, sv.graphs.size(), sv.mgraphs.size(), sv.CH);
     if (argc > 5 && !strcmp(argv[4], "--script")) {
         // Lines: <first step at which the request may start> <max tokens> <prompt id> ...
         FILE *f = fopen(argv[5], "r"); if (!f) { fprintf(stderr, "cannot open %s\n", argv[5]); return 1; }

@@ -1587,3 +1587,56 @@ F. *Floor work.* The step is 5.5 times above the bandwidth floor on Qwen4 and 2.
 
 G. *Published numbers.* README and site carry held-out quality for every row, the same client on both sides where
    possible, and the caveats next to the tables.
+
+## 42. Qwen4: several positions per launch, and prompts beside the decoding (2026-12-13)
+
+Phase B of section 41. Measured numbers are in `bench/results/q4-step.txt`.
+
+**Engine.** A launch's columns can be consecutive positions of sequences (`Col`, `Seg` in `engine/q4.cu`). Every
+stage that is per stream in a step is per column, unchanged. Four stages carry state across positions and read the
+earlier columns instead: the DeltaNet convolution (taps from the columns before, the ring written afterwards), the
+DeltaNet state (one block per sequence and value head walks the columns in order), the attention block keys (raw
+keys first, block keys in a second launch) and the n-gram gate's convolution. The DeltaNet state of this model is in
+float32 and updated in place, so there is no folding of pending terms as in the 2B engine, and the arithmetic of a
+column is that of a step: the tokens are identical for every chunking tried, on the tiny, the wide and the real
+model. The state is kept per sequence, the scratch buffers per column, so columns cost 3 MB each and not 160 MB.
+
+**What a column costs.** One step is 5.05 ms. A launch of 16 columns is 12.3 ms, 64 columns 30.3 ms, 128 columns
+46.6 ms: about 5 ms per launch and 0.33 to 0.45 ms per column. The column cost is the experts: eight of 256 per
+layer and column, 12.6 MB each time, 0.5 GB per position over the 40 layers. Positions of one text choose different
+experts, so nothing is shared; that is the bandwidth floor of this model per position, and wider launches do not get
+under it.
+
+**Server.** Three designs were measured. Whole prompts in launches of their own gave 38 ms to the first token for a
+lone request and made 32 simultaneous ones worse (901 ms against 544): 32 streams fed one token per step are
+already a wide launch. Prompts beside the decoding, first come first served, kept the steps going but let requests
+that arrive together fall out of step with each other. The design kept: a launch carries one column per decoding
+slot and up to 128 prompt positions, shared evenly among the starting requests, with the head on the decoding
+columns only; from idle, requests arriving within 0.5 ms of each other start as one group. When no prompt is left
+the plain step graphs take over. Against one prompt token per step in the same binary:
+
+| Concurrent | tok/s (decode) | tok/s (wall) | First token |
+|---|---|---|---|
+| 1 | 174 -> 188 | 149 -> 184 | 255 -> 32 ms |
+| 4 | 516 -> 566 | 438 -> 551 | 358 -> 54-63 ms |
+| 8 | 1,020 -> 1,048 | 864 -> 996 | 378 -> 105-113 ms |
+| 32 | 2,865 -> 2,902 | 2,440 -> 2,611 | 520 -> 321-332 ms |
+
+TensorFold on the same model: 286 ms to the first token at one request, 691-700 ms at four.
+
+**For phase C (drafts).** A pass over 16 columns with the head on all of them costs 12.9 ms, 2.6 steps; 8 columns
+about 8.7 ms. With k guesses and a per-token acceptance a, a pass yields (1 - a^(k+1)) / (1 - a) tokens: at a = 0.8
+and 7 guesses 4.2 tokens in 8.7 ms, 480 tok/s against 198; at a = 0.5 and 3 guesses 1.9 tokens in 6.8 ms, 275
+tok/s. The fixed 5 ms per launch is what makes even modest acceptance pay. What is missing is the guesser: the
+model's MTP head is not in the pack yet, and a rejected pass needs the state of before it (DeltaNet state and
+rings; the caches are overwritten).
+
+**Benchmark caveat found on the way.** `bench/bench.py` sends the same prompt to every concurrent request. With
+greedy decoding they choose the same experts, and Slipstream reads each expert once for eight streams, so 32
+requests measure 2,900 tok/s through HTTP where 32 different prompts measure 2,433 in the engine alone. Both
+engines are measured the same way; the README says so now. A client with different prompts per request is the
+honest number for throughput and should replace it.
+
+Next: phase A when the CPU may be loaded again (quality of the Qwen4 pack); phase C: pack the MTP head, check it
+against the reference, checkpoint and restore of a slot's state, passes with drafts in the server; a load client
+with distinct prompts.
