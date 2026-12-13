@@ -1717,3 +1717,23 @@ arithmetic of two steps (the DeltaNet kernels read the state of column 0 for col
 key and value); (2) the draft column's state changes kept undoable (the pending-term counters and conv history are
 small; the state matrix only changes on a folding step); (3) the head: pack `mtp.*`, its own key/value cache;
 (4) the server: a pass yields one or two tokens.
+
+**The pass itself is built and exact** (`V2_PAIR` in `engine/v2.cu`). Column 1 runs the DeltaNet and attention
+kernels of a step with its own inputs and position on the state column 0 leaves; everything else of the step runs
+for two streams at once. No undo is needed for a rejected draft: a step never reads what the next step writes
+outside the state rows (the ring slot, the pending slot and the meta parity a step writes are exactly the ones the
+step after it overwrites), and a draft is not sent to the one position in eight where the kernel folds its pending
+terms into the rows. 2B, 400 tokens, drafts taken from the reference and spoiled at a set rate, the host in the loop:
+
+| Drafts right | Tokens per pass | us per pass | tok/s | Tokens |
+|---|---|---|---|---|
+| plain decoding | 1 | 1,018 | 983 | |
+| 0 % | 1.00 | 1,196 | 836 | equal |
+| 50 % | 1.43 | 1,192 | 1,203 | equal |
+| 80 % | 1.71 | 1,194 | 1,430 | equal |
+| 100 % | 2.00 | 1,209 | 1,650 | equal |
+
+The drafter's own cost is not in those numbers. Two more facts about it from the probe: without its attention over
+earlier positions the head is right 65 % of the time instead of 80 %, and with a context that only starts where the
+answer starts it loses 3 to 8 points, so the head has to run over every position, the prompt included. And its
+weights follow the float file's convention (norm weights stored minus one), so the packer adds the one back.

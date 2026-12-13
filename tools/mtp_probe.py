@@ -78,3 +78,15 @@ with torch.no_grad():
         ok2 = p2[:-2] == ids[0, 2:-1]; ok3 = p3[:-1] == ids[0, 3:]
         print(f"second draft, input {name}: equals the text's token t+3 {ok3.float().mean():.3f}; both drafts right {(ok2 & ok3).float().mean():.3f}"
               f"; second right given first right {(ok2 & ok3).float().sum() / ok2.float().sum():.3f}")
+
+# How much of the head's accuracy comes from its attention over earlier positions? Without any (each position alone:
+# the attention then passes its own value through), and with the context starting at a later position (a head that
+# is only run from where the answer starts).
+with torch.no_grad():
+    x1 = torch.cat([ne(emb_next), nh(cap["post"][0, :-1])], -1) @ fc.T
+    alone = (mtp(inputs_embeds=x1[:, None, :]).last_hidden_state[:, 0] @ E.T).argmax(-1)
+    print(f"no context (each position alone): equals the text's token t+2 {(alone[:-1] == ids[0, 2:]).float().mean():.3f}")
+    for start in (15, 60):
+        late = (mtp(inputs_embeds=x1[None, start:]).last_hidden_state[0] @ E.T).argmax(-1)
+        full = (mtp(inputs_embeds=x1[None]).last_hidden_state[0] @ E.T).argmax(-1)
+        print(f"context from position {start}: {(late[:-1] == ids[0, start + 2:]).float().mean():.3f} (full context on the same positions: {(full[start:-1] == ids[0, start + 2:]).float().mean():.3f})")
