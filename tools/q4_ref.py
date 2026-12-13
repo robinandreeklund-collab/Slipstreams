@@ -10,6 +10,11 @@ the n-gram table).
     python tools/q4_ref.py <model dir> --prompt "text" [--new 8]      (tokenizer-compat/tokenizer.json)
     python tools/q4_ref.py <model dir> --q <packed dir> <tag> ...     the arithmetic of the engine on packed weights
 
+--force <file> (with --q): the residual streams engine/q4.exe --hs wrote. After every layer the difference to the
+engine's is recorded and the engine's values are taken over, so every layer is compared on the same input and a
+difference cannot grow from layer to layer. (One int8 value of an input that rounds the other way changes a layer's
+output by about 1e-3; that happens about once per token and is what an unforced comparison amplifies.)
+
 --q reads the matrices engine/pack_q4.py wrote and computes every product the way the kernel k_mmq does: the input
 is rotated (signs, Hadamard), rounded to int8 with one scale, multiplied with the integer tile values, and the row
 scale is applied to the exact integer sum. What is left between this and the engine is float rounding.
@@ -114,6 +119,7 @@ class Model:
         self.idx_k = {i: [] for i in self.att_k}          # raw indexer keys per token
         self.idx_g = {i: [] for i in self.att_k}          # finished block keys (mean, norm, rotary of the block's first position)
         self.ple_conv = None
+        self.forced = []
 
     def rope(self, pos):
         f = pos * self.inv_freq
@@ -342,7 +348,7 @@ class Model:
         return gv + F.silu((taps * self.w(pre + "conv1d.weight")[:, 0, :]).sum(1))
 
     # ---- one token in, logits out --------------------------------------------------------------------------------
-    def step(self, tok, trace=None):
+    def step(self, tok, trace=None, force=None):
         self.tokens.append(tok)
         hs = self.p_embed(tok).repeat(self.HC)
         ple_layers = [v - 1 for v in self.cfg["ple_layer_ids"]]
@@ -354,6 +360,9 @@ class Model:
             hs = self.write(hs, y, inj)
             x, inj = self.mix(hs, f"L{i}.m")
             hs = self.write(hs, self.moe(i, x), inj)
+            if force is not None:
+                self.forced.append((self.pos, i, float((hs - force[i]).norm() / force[i].norm())))
+                hs = force[i].clone()
             if trace is not None:
                 trace.append({"layer": i, "norm": float(hs.norm()), "head": [float(v) for v in hs[:4]], "experts": self.last_experts})
         x = self.mix(hs, "mixer", combine=False)
@@ -473,6 +482,7 @@ def main():
     ap.add_argument("--new", type=int, default=8)
     ap.add_argument("--dump")
     ap.add_argument("--q", nargs=2, metavar=("PACKED", "TAG"))
+    ap.add_argument("--force")
     a = ap.parse_args()
     if a.tokens:
         toks = [int(t) for t in a.tokens.split(",")]
@@ -482,10 +492,11 @@ def main():
     m = QModel(a.dir, *a.q) if a.q else Model(a.dir)
     print("prompt tokens:", toks, flush=True)
     out, dump = [], []
-    for n in range(len(toks) + a.new - 1):
+    force = torch.from_numpy(np.fromfile(a.force, np.float32).reshape(-1, m.L, m.HC * m.H)) if a.force else None
+    for n in range(len(toks) + a.new - 1 if force is None else len(force)):
         tok = toks[n] if n < len(toks) else out[-1]
         trace = [] if a.dump else None
-        logits = m.step(tok, trace)
+        logits = m.step(tok, trace, None if force is None else force[n])
         top = logits.topk(5)
         if n >= len(toks) - 1:
             out.append(int(top.indices[0]))
@@ -493,6 +504,13 @@ def main():
         if a.dump:
             dump.append({"pos": n, "token": tok, "top": [(int(i), float(v)) for v, i in zip(top.values, top.indices)], "layers": trace})
     print("generated:", out)
+    if force is not None:
+        d = np.array([v for _, _, v in m.forced]).reshape(-1, m.L)
+        print("per layer, relative difference of the residual streams on the same input (positions x layers):")
+        for i in range(m.L):
+            c = d[:, i]
+            print(f"  layer {i:2d} ({m.types[i][:6]}): median {np.median(c):.1e}, max {c.max():.1e} at pos {int(c.argmax())}, over 1e-5: {int((c > 1e-5).sum())}, over 1e-2: {int((c > 1e-2).sum())}")
+        print(f"all: median {np.median(d):.2e}, share over 1e-5 {100 * (d > 1e-5).mean():.1f} %, max {d.max():.2e}")
     if a.dump:
         json.dump({"prompt": toks, "generated": out, "steps": dump}, open(a.dump, "w"))
 
