@@ -1757,3 +1757,21 @@ on the device because the server launches several steps ahead); the head over th
 drafts at folding positions (4 %); both columns' DeltaNet step in one kernel (70 us per pass); the output layer's
 first 90 MB fetched while the head's layer runs (50 us); then the same for Qwen4, where a step is 5 ms and the head
 is one layer of forty.
+
+**The passes in the server** (`engine/serve.cu`, on when `<dir>/mtp.bin` exists; `SERVE_PAIR=0` turns it off). A lone
+greedy request past its prompt is decoded by the engine thread with the host in the loop: one pass, read pick and
+draft, next pass. As soon as another request arrives the slot goes back to the step graphs; the arithmetic per
+position is the same either way. Checks: a script of five requests (a lone one, one joining it mid-way, a sampling
+one, a one-token prompt) gives the same tokens with and without passes. Measured on 2B, own format:
+
+| | Without passes | With passes |
+|---|---|---|
+| Engine thread, one request of 700 tokens (chat prompt) | 733 ms | 559 ms, 86.5 % of the drafts held |
+| Engine thread, one request of 700 tokens (one-token prompt) | 730 ms | 559 ms, 86.7 % held |
+| HTTP, one request, 256 tokens | 961 tok/s | 1,315 tok/s |
+| HTTP, 8 and 32 requests | 6,700 / 17,629 | 6,699 / 17,604 (no passes run) |
+
+The server's head starts at the first generated token (the prompt goes in by chunks, where the head does not run
+yet), which is why 86.5 % hold here against 94.7 % in the engine test. Next: the head over the chunks' columns,
+passes for two to four requests at once (acceptance decided on the device), and the 9B head, which needs the 9B
+float checkpoint for its `mtp.*` weights.

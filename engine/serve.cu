@@ -121,6 +121,75 @@ struct Server {
     std::deque<Scripted> script; bool scripted = false;
     clk::time_point t_warm; long long done = 0;              // script mode: the time after the first 32 finished steps
     std::vector<Outgoing> pend;
+    // A lone greedy request (SERVE_PAIR=0: off; needs <dir>/mtp.bin from tools/pack_mtp.py): once its prompt is in, the
+    // engine thread decodes it by passes over [the known token, the draft head's guess of the next], one or two
+    // tokens per pass, with the host in the loop (Batch::pair, Batch::mtp_step). The arithmetic per position is that
+    // of the step graphs, so the tokens do not depend on whether or when this mode is used.
+    struct PairMail { int tok[2], pos[2], force[2], mpos[2], pick[2], draft[2]; };
+    bool pair_on = false; PairMail *pmail = nullptr; cudaGraphExec_t pgraph[2][2] = {}; StepRec prec;
+    long long npass = 0, npair = 0, nheld = 0, pass_steps = 0;
+    cudaGraphExec_t pair_graph(int two, int hpb) {
+        cudaGraphExec_t &ge = pgraph[two][hpb - 1]; if (ge) return ge;
+        bt.configure(8); bt.Ba = two + 1; bt.pair = two + 1; bt.attn_hpb = hpb;
+        const cudaStream_t keep = bt.base.s; bt.base.s = cap;
+        cudaGraph_t g;
+        CK(cudaStreamBeginCapture(cap, cudaStreamCaptureModeGlobal));
+        CK(cudaMemcpyAsync(bt.tok, pmail->tok, 2 * sizeof(int), cudaMemcpyHostToDevice, cap));
+        CK(cudaMemcpyAsync(bt.st, &pmail->pos[0], sizeof(int), cudaMemcpyHostToDevice, cap)); CK(cudaMemcpyAsync(bt.st + 256, &pmail->pos[1], sizeof(int), cudaMemcpyHostToDevice, cap));
+        CK(cudaMemcpyAsync(bt.mst, &pmail->mpos[0], sizeof(int), cudaMemcpyHostToDevice, cap)); CK(cudaMemcpyAsync(bt.mst + 256, &pmail->mpos[1], sizeof(int), cudaMemcpyHostToDevice, cap));
+        CK(cudaMemcpyAsync(bt.mforce, pmail->force, 2 * sizeof(int), cudaMemcpyHostToDevice, cap));
+        bt.step(true);
+        k_mtp_tok<<<1, 2, 0, cap>>>(bt.ppick, bt.mforce, bt.mtok); bt.mtp_step();
+        CK(cudaMemcpyAsync(pmail->draft, bt.mpick, 2 * sizeof(int), cudaMemcpyDeviceToHost, cap));
+        CK(cudaMemcpyAsync(pmail->pick, bt.ppick, 2 * sizeof(int), cudaMemcpyDeviceToHost, cap));
+        CK(cudaStreamEndCapture(cap, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        bt.base.s = keep; bt.pair = 0;
+        return ge;
+    }
+    // The one running request, if passes are the way to decode it from here.
+    bool pair_want() const {
+        if (!pair_on || !waiting.empty()) return false;
+        for (int b = 1; b < Bmax; ++b) if (slots[b].run) return false;
+        const Slot &s = slots[0];
+        if (!s.run) return false;
+        const Run &r = *s.run;
+        return !r.finished && !r.closing && !r.job->cancelled && s.fed == (int)r.job->prompt.size() && r.job->sp.temp <= 0.0f && s.pos + 4 < ctx && r.scheduled + 1 < r.job->max_tokens;
+    }
+    // Passes until the request ends or another one arrives. Nothing is in flight. False: no pass was made.
+    bool pair_run() {
+        Slot &s = slots[0]; const std::shared_ptr<Run> rp = s.run; Run &r = *rp;
+        if (r.ids.empty()) return false;
+        int li = 0; while (!bt.base.L[li].delta) ++li;
+        float meta[2];                                       // pending terms of the DeltaNet state at this position (all layers and heads alike)
+        CK(cudaStreamSynchronize(bt.base.s));
+        CK(cudaMemcpy(meta, bt.gMeta[li] + (size_t)(s.pos & 1) * LH * (GR + 2), sizeof meta, cudaMemcpyDeviceToHost));
+        int x = r.ids.back(), p = s.pos, mp = 0, nd = -1, n = (int)meta[1], made = 0;
+        pmail->force[0] = pmail->force[1] = -1; prec.n = 1;
+        for (;;) {
+            { std::lock_guard<std::mutex> g(sh.mx); if (!sh.jobs.empty()) break; }
+            if (!script.empty() && script.front().step <= nsteps + pass_steps) break;
+            if (r.job->cancelled || r.finished || r.closing || p + 4 >= ctx) break;
+            const int n0 = n + 1 >= GR ? 0 : n + 1;         // pending terms after column 0's step; column 1 may not fold
+            const bool two = nd >= 0 && n0 + 1 < GR && r.scheduled + 2 <= r.job->max_tokens;
+            pmail->tok[0] = x; pmail->tok[1] = two ? nd : 0; pmail->pos[0] = p; pmail->pos[1] = p + 1; pmail->mpos[0] = mp; pmail->mpos[1] = mp + 1;
+            CK(cudaGraphLaunch(pair_graph(two, p + 1 >= bt.base.attn_switch ? 2 : 1), bt.base.s)); CK(cudaStreamSynchronize(bt.base.s));
+            ++npass; ++pass_steps; ++made; npair += two;
+            const bool acc = two && pmail->pick[0] == nd; nheld += acc;
+            const int got = acc ? 2 : 1;
+            for (int i = 0; i < got && !r.finished; ++i) {
+                ++r.scheduled; ++s.pos;
+                if (r.scheduled == r.job->max_tokens || s.pos == ctx) r.closing = true;
+                prec.emit[0] = rp; prec.tok = &pmail->pick[i]; process(prec);
+            }
+            p += got; mp += got; n = acc ? n0 + 1 : n0; x = pmail->pick[got - 1]; nd = pmail->draft[got - 1];
+        }
+        if (!r.finished) {                                   // back to the step graphs: the device's token and position
+            pmail->tok[0] = x; pmail->pos[0] = p;
+            CK(cudaMemcpyAsync(bt.tok, pmail->tok, sizeof(int), cudaMemcpyHostToDevice, bt.base.s)); CK(cudaMemcpyAsync(bt.st, &pmail->pos[0], sizeof(int), cudaMemcpyHostToDevice, bt.base.s));
+            CK(cudaStreamSynchronize(bt.base.s));
+        }
+        return made > 0;
+    }
 
     void init(const char *dir, int slots_, int ctx_) {
         Bmax = slots_; ctx = ctx_;
@@ -146,6 +215,10 @@ struct Server {
         n_delta = (int)tab.size();
         CK(cudaMalloc(&tab_dev, tab.size() * sizeof(ResetTab))); CK(cudaMemcpy(tab_dev, tab.data(), tab.size() * sizeof(ResetTab), cudaMemcpyHostToDevice));
         for (StepRec &r : ring) { CK(cudaEventCreateWithFlags(&r.ev, cudaEventDisableTiming)); r.emit.resize(Bmax); }
+        prec.emit.resize(Bmax);
+        if (bt.qmode && bt.qfuse && bt.gdn_half && bt.gdn_defer && bt.gdn_rows == 4 && !(getenv("SERVE_PAIR") && atoi(getenv("SERVE_PAIR")) == 0) && bt.load_mtp(dir)) {
+            pair_on = true; CK(cudaHostAlloc(&pmail, sizeof(PairMail), cudaHostAllocDefault)); memset(pmail, 0, sizeof(PairMail));
+        }
         if (getenv("SERVE_DEPTH")) DEPTH = std::max(1, std::min((int)MAXD, atoi(getenv("SERVE_DEPTH"))));
         if (getenv("SERVE_MAPPED")) mapped = atoi(getenv("SERVE_MAPPED")) != 0;
         const unsigned hf = mapped ? cudaHostAllocMapped : cudaHostAllocDefault;
@@ -167,6 +240,7 @@ struct Server {
         }
         for (int n : sizes) for (int head = 0; head < 2; ++head) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, head != 0, ctl != 0, par);
         for (int n : sizes) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, true, ctl != 0, par, true);
+        if (pair_on) for (int two = 0; two < 2; ++two) for (int hpb = 1; hpb <= 2; ++hpb) pair_graph(two, hpb);
     }
     static int pf_segcap(int cols, int pf_min) { return std::max(1, std::min((int)PFS, cols / pf_min)); }
     // The graph of one chunk of n columns: clear the slots whose first chunk this is, then the chunk (bt.pf, bt.ptok).
@@ -374,8 +448,10 @@ struct Server {
         for (;;) {
             {   std::lock_guard<std::mutex> g(sh.mx);
                 while (!sh.jobs.empty()) { waiting.push_back(std::move(sh.jobs.front())); sh.jobs.pop_front(); } }
-            while (!script.empty() && script.front().step <= nsteps) { waiting.push_back(script.front().job); script.pop_front(); }
-            if ((int)inflight.size() < DEPTH && launch()) continue;
+            while (!script.empty() && script.front().step <= nsteps + pass_steps) { waiting.push_back(script.front().job); script.pop_front(); }
+            bool hold = false;                               // a lone greedy request past its prompt: no more steps, passes once the last step is in
+            if (pair_want()) { if (!inflight.empty()) hold = true; else if (pair_run()) continue; }
+            if (!hold && (int)inflight.size() < DEPTH && launch()) continue;
             if (!inflight.empty()) {
                 StepRec *r = inflight.front(); inflight.pop_front();
                 if (mapped) {                                // the step is done when its number is in the mailbox
@@ -401,11 +477,12 @@ struct Server {
             if (!scripted && nchunks) { fprintf(stderr, "[serve] %lld prompt tokens went in as %lld chunks so far\n", chunk_tokens, nchunks); }
             if (ntok > btok0) {                              // going idle: what the busy period did, as the engine saw it
                 const double dt = ms(busy0, clk::now()) / 1e3;
-                fprintf(stderr, "[serve] busy %.3f s: %lld steps, %lld tokens, %.0f tok/s, %.0f us/step\n", dt, nsteps - bsteps0, ntok - btok0, (ntok - btok0) / dt, dt * 1e6 / (nsteps - bsteps0));
+                fprintf(stderr, "[serve] busy %.3f s: %lld steps, %lld tokens, %.0f tok/s, %.0f us/step\n", dt, nsteps + pass_steps - bsteps0, ntok - btok0, (ntok - btok0) / dt, dt * 1e6 / (nsteps + pass_steps - bsteps0));
+                if (npass) fprintf(stderr, "[serve] passes so far: %lld, %lld with a draft, %lld drafts held\n", npass, npair, nheld);
             }
             std::unique_lock<std::mutex> g(sh.mx);
             sh.cv.wait(g, [&] { return !sh.jobs.empty(); });
-            last = busy0 = clk::now(); tok0 = btok0 = ntok; steps0 = bsteps0 = nsteps;
+            last = busy0 = clk::now(); tok0 = btok0 = ntok; steps0 = nsteps; bsteps0 = nsteps + pass_steps;
         }
     }
 };
@@ -437,6 +514,7 @@ int main(int argc, char **argv) {
         fclose(f);
         sv.scripted = true; const auto a = clk::now(); sv.run();
         fprintf(stderr, "[serve] script done: %lld steps, %lld tokens, %.1f us/step", sv.nsteps, sv.ntok, ms(a, clk::now()) * 1e3 / sv.nsteps);
+        if (sv.npass) fprintf(stderr, ", and %lld passes (%lld with a draft, %lld drafts held), %.1f ms in all", sv.npass, sv.npair, sv.nheld, ms(a, clk::now()));
         if (sv.done > 64) fprintf(stderr, ", %.1f us/step after the first 32", ms(sv.t_warm, clk::now()) * 1e3 / (sv.done - 32));
         fprintf(stderr, "\n");
         return 0;
