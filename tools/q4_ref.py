@@ -8,6 +8,11 @@ the n-gram table).
 
     python tools/q4_ref.py <model dir> --tokens 1,2,3 [--new 8] [--dump out.json]
     python tools/q4_ref.py <model dir> --prompt "text" [--new 8]      (tokenizer-compat/tokenizer.json)
+    python tools/q4_ref.py <model dir> --q <packed dir> <tag> ...     the arithmetic of the engine on packed weights
+
+--q reads the matrices engine/pack_q4.py wrote and computes every product the way the kernel k_mmq does: the input
+is rotated (signs, Hadamard), rounded to int8 with one scale, multiplied with the integer tile values, and the row
+scale is applied to the exact integer sum. What is left between this and the engine is float rounding.
 
 --dump writes, per position, the hidden state after every layer (norm and first values) and the top logits, for
 comparison with another implementation.
@@ -122,16 +127,72 @@ class Model:
         half = torch.cat((-a[..., n // 2 :], a[..., : n // 2]), dim=-1)
         return torch.cat((a * cos + half * sin, rest), dim=-1)
 
+    # ---- the matrix products, by the engine's matrix names (QModel replaces these) ---------------------------------
+    @staticmethod
+    def hpre(name):
+        """Engine name of a residual gate ("L3.a", "L3.m", "mixer") -> prefix in the checkpoint."""
+        if name == "mixer":
+            return "hyper_connection_mixer."
+        i, side = name[1:].split(".")
+        return f"layers.{i}." + ("attn" if side == "a" else "mlp") + "_hyper_connection."
+
+    def p_mix(self, name, hn):
+        pre = self.hpre(name)
+        inj = self.w(pre + "block_inject_weight.weight") @ hn / self.HC if name != "mixer" else None
+        return self.w(pre + "input_mix_weight_down.weight") @ hn / self.HC, inj
+
+    def p_mixu(self, name, a):
+        return self.w(self.hpre(name) + "input_mix_weight_up.weight") @ a
+
+    def p_gdn_in(self, i, x):
+        pre = f"layers.{i}.linear_attn.in_proj_"
+        return [self.w(pre + part + ".weight") @ x for part in ("qkv", "z", "a", "b")]
+
+    def p_gdn_out(self, i, v):
+        return self.w(f"layers.{i}.linear_attn.out_proj.weight") @ v
+
+    def p_attn_in(self, i, x):
+        pre = f"layers.{i}.self_attn."
+        return [self.w(pre + part + ".weight") @ x for part in ("q_proj", "k_proj", "v_proj", "indexer.index_qk_proj")]
+
+    def p_attn_out(self, i, v):
+        return self.w(f"layers.{i}.self_attn.o_proj.weight") @ v
+
+    def p_shared(self, i, x):
+        pre = f"layers.{i}.mlp.shared_expert."
+        return self.w(pre + "gate_proj.weight") @ x, self.w(pre + "up_proj.weight") @ x
+
+    def p_sdown(self, i, a):
+        return self.w(f"layers.{i}.mlp.shared_expert.down_proj.weight") @ a
+
+    def p_egu(self, i, e, x):
+        h = self.ck.raw(self.P + f"layers.{i}.mlp.experts.gate_up_proj")[e].float() @ x
+        inter = self.cfg["moe_intermediate_size"]
+        return h[:inter], h[inter:]
+
+    def p_edown(self, i, e, a):
+        return self.ck.raw(self.P + f"layers.{i}.mlp.experts.down_proj")[e].float() @ a
+
+    def p_ple(self, i, emb):
+        return self.w(f"layers.{i}.ple.key_proj.weight") @ emb, self.w(f"layers.{i}.ple.value_proj.weight") @ emb
+
+    def p_head(self, x):
+        if "lm_head" not in self.cache:
+            self.cache["lm_head"] = self.ck.f32("lm_head.weight")
+        return self.cache["lm_head"] @ x
+
+    def p_embed(self, tok):
+        return self.ck.raw(self.P + "embed_tokens.weight")[tok].float()
+
     # ---- the gated residual around every sublayer: 4 streams in, one mixed input, write-back weights -------------
-    def mix(self, hs, pre, combine=True):
-        hn = rms(hs, self.w(pre + "hc_norm.weight"), self.eps, self.H)
-        m = F.silu(self.w(pre + "input_mix_weight_down.weight") @ hn / self.HC)
-        m = torch.sigmoid(self.w(pre + "input_mix_weight_up.weight") @ m)
+    def mix(self, hs, name, combine=True):
+        hn = rms(hs, self.w(self.hpre(name) + "hc_norm.weight"), self.eps, self.H)
+        d, inj = self.p_mix(name, hn)
+        m = torch.sigmoid(self.p_mixu(name, F.silu(d)))
         x = (m * hn).reshape(self.HC, self.H).mean(0)
         if not combine:
             return x
-        inj = 2 * torch.sigmoid(self.w(pre + "block_inject_weight.weight") @ hn / self.HC)
-        return x, inj
+        return x, 2 * torch.sigmoid(inj)
 
     def write(self, hs, y, inj):
         return hs + (inj[:, None] * y[None, :]).reshape(-1)
@@ -140,10 +201,10 @@ class Model:
     def gdn(self, i, x):
         c, pre = self.cfg, f"layers.{i}.linear_attn."
         nk, nv, dk, dv = c["linear_num_key_heads"], c["linear_num_value_heads"], c["linear_key_head_dim"], c["linear_value_head_dim"]
-        qkv = self.w(pre + "in_proj_qkv.weight") @ x
-        z = (self.w(pre + "in_proj_z.weight") @ x).reshape(nv, dv)
-        beta = torch.sigmoid(self.w(pre + "in_proj_b.weight") @ x)
-        g = -self.w(pre + "A_log").exp() * F.softplus(self.w(pre + "in_proj_a.weight") @ x + self.w(pre + "dt_bias"))
+        qkv, z, pa, pb = self.p_gdn_in(i, x)
+        z = z.reshape(nv, dv)
+        beta = torch.sigmoid(pb)
+        g = -self.w(pre + "A_log").exp() * F.softplus(pa + self.w(pre + "dt_bias"))
         win = torch.cat((self.gdn_conv[i], qkv[:, None]), dim=1)              # [channels][kernel]
         self.gdn_conv[i] = win[:, 1:].clone()
         qkv = F.silu((win * self.w(pre + "conv1d.weight")[:, 0, :]).sum(1))
@@ -158,25 +219,25 @@ class Model:
         o = (S * q[:, :, None]).sum(1)                                        # [value heads][dv]
         o = self.w(pre + "norm.weight") * (o * torch.rsqrt(o.pow(2).mean(-1, keepdim=True) + self.eps))
         act = torch.sigmoid if (c.get("output_gate_type") or c["hidden_act"]) == "sigmoid" else F.silu
-        return self.w(pre + "out_proj.weight") @ (o * act(z)).reshape(-1)
+        return self.p_gdn_out(i, (o * act(z)).reshape(-1))
 
     # ---- sparse attention, one token -----------------------------------------------------------------------------
     def attn(self, i, x):
         c, pre = self.cfg, f"layers.{i}.self_attn."
         nh, nkv, hd = c["num_attention_heads"], c["num_key_value_heads"], c["head_dim"]
         cos, sin = self.rope(self.pos)
-        qg = (self.w(pre + "q_proj.weight") @ x).reshape(nh, 2 * hd)
+        qg, pk, pv, qk = self.p_attn_in(i, x)
+        qg = qg.reshape(nh, 2 * hd)
         q, gate = qg[:, :hd], qg[:, hd:]
         q = self.rot(rms(q, self.w(pre + "q_norm.weight"), self.eps), cos, sin)
-        k = self.rot(rms((self.w(pre + "k_proj.weight") @ x).reshape(nkv, hd), self.w(pre + "k_norm.weight"), self.eps), cos, sin)
-        v = (self.w(pre + "v_proj.weight") @ x).reshape(nkv, hd)
+        k = self.rot(rms(pk.reshape(nkv, hd), self.w(pre + "k_norm.weight"), self.eps), cos, sin)
+        v = pv.reshape(nkv, hd)
         self.att_k[i].append(k)
         self.att_v[i].append(v)
         # Indexer: blocks of `ratio` tokens, scored by the mean of their keys; the best budget / ratio finished blocks
         # and the unfinished block (which holds this token) are attended.
         ih, ikh, idim, ratio = c["indexer_n_heads"], c["indexer_kv_heads"], c["indexer_head_dim"], c["indexer_compress_ratio"]
         assert ikh == 1
-        qk = self.w(pre + "indexer.index_qk_proj.weight") @ x
         iq = self.rot(rms(qk[: ih * idim].reshape(ih, idim), self.w(pre + "indexer.q_layernorm.weight"), self.eps), cos, sin)
         self.idx_k[i].append(qk[ih * idim :])
         n = self.pos + 1
@@ -195,7 +256,7 @@ class Model:
         K, V = K.repeat_interleave(rep, dim=1), V.repeat_interleave(rep, dim=1)                              # [T][heads][hd]
         p = torch.softmax((K * q[None]).sum(-1) * hd ** -0.5, dim=0)                                         # [T][heads]
         o = (p[:, :, None] * V).sum(0)
-        return self.w(pre + "o_proj.weight") @ (o * torch.sigmoid(gate)).reshape(-1)
+        return self.p_attn_out(i, (o * torch.sigmoid(gate)).reshape(-1))
 
     # ---- routed experts plus the shared one ----------------------------------------------------------------------
     def moe(self, i, x):
@@ -203,13 +264,12 @@ class Model:
         probs = torch.softmax(self.w(pre + "gate.weight") @ x, dim=-1)
         val, idx = probs.topk(c["num_experts_per_tok"])
         val = val / val.sum()                                                 # norm_topk_prob
-        gu, dn = self.ck.raw(self.P + pre + "experts.gate_up_proj"), self.ck.raw(self.P + pre + "experts.down_proj")
-        inter = c["moe_intermediate_size"]
         out = torch.zeros(self.H)
         for e, wgt in zip(idx.tolist(), val.tolist()):
-            h = gu[e].float() @ x
-            out += wgt * (dn[e].float() @ (F.silu(h[:inter]) * h[inter:]))
-        sh = self.w(pre + "shared_expert.down_proj.weight") @ (F.silu(self.w(pre + "shared_expert.gate_proj.weight") @ x) * (self.w(pre + "shared_expert.up_proj.weight") @ x))
+            g, u = self.p_egu(i, e, x)
+            out += wgt * self.p_edown(i, e, F.silu(g) * u)
+        g, u = self.p_shared(i, x)
+        sh = self.p_sdown(i, F.silu(g) * u)
         self.last_experts = idx.tolist()
         return out + torch.sigmoid(self.w(pre + "shared_expert_gate.weight") @ x) * sh
 
@@ -266,8 +326,8 @@ class Model:
     def ple(self, i, hs):
         c, pre = self.cfg, f"layers.{i}.ple."
         emb = self.ngram_embed(i)
-        key = rms(self.w(pre + "key_proj.weight") @ emb, self.w(pre + "norm_key.weight"), self.eps, self.H).reshape(self.HC, self.H)
-        value = self.w(pre + "value_proj.weight") @ emb
+        key, value = self.p_ple(i, emb)
+        key = rms(key, self.w(pre + "norm_key.weight"), self.eps, self.H).reshape(self.HC, self.H)
         query = rms(hs, self.w(pre + "norm_query.weight"), self.eps, self.H).reshape(self.HC, self.H)
         gate = (key * query).sum(-1, keepdim=True) / math.sqrt(self.H)
         gate = gate.abs().clamp_min(1e-6).sqrt() * gate.sign()
@@ -284,23 +344,125 @@ class Model:
     # ---- one token in, logits out --------------------------------------------------------------------------------
     def step(self, tok, trace=None):
         self.tokens.append(tok)
-        hs = self.ck.raw(self.P + "embed_tokens.weight")[tok].float().repeat(self.HC)
+        hs = self.p_embed(tok).repeat(self.HC)
         ple_layers = [v - 1 for v in self.cfg["ple_layer_ids"]]
         for i in range(self.L):
             if i in ple_layers:
                 hs = hs + self.ple(i, hs)
-            x, inj = self.mix(hs, f"layers.{i}.attn_hyper_connection.")
+            x, inj = self.mix(hs, f"L{i}.a")
             y = self.gdn(i, x) if self.types[i] == "linear_attention" else self.attn(i, x)
             hs = self.write(hs, y, inj)
-            x, inj = self.mix(hs, f"layers.{i}.mlp_hyper_connection.")
+            x, inj = self.mix(hs, f"L{i}.m")
             hs = self.write(hs, self.moe(i, x), inj)
             if trace is not None:
                 trace.append({"layer": i, "norm": float(hs.norm()), "head": [float(v) for v in hs[:4]], "experts": self.last_experts})
-        x = self.mix(hs, "hyper_connection_mixer.", combine=False)
+        x = self.mix(hs, "mixer", combine=False)
         self.pos += 1
-        if "lm_head" not in self.cache:
-            self.cache["lm_head"] = self.ck.f32("lm_head.weight")
-        return self.cache["lm_head"] @ x
+        return self.p_head(x)
+
+
+class QModel(Model):
+    """The same forward pass on the weights engine/pack_q4.py wrote, every product computed as k_mmq computes it."""
+
+    def __init__(self, d, packed, tag):
+        super().__init__(d)
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "engine"))
+        import qformat
+        self.qf = qformat
+        self.qt, self.dt = {}, {}
+        for tab, fn in ((self.qt, f"q-{tag}.txt"), (self.dt, "q4-dense.txt")):
+            for line in open(os.path.join(packed, fn)):
+                name, off, size = line.split()
+                tab[name] = (int(off), int(size))
+        self.qb = np.memmap(os.path.join(packed, f"q-{tag}.bin"), dtype=np.uint8, mode="r")
+        self.db = np.memmap(os.path.join(packed, "q4-dense.bin"), dtype=np.uint8, mode="r")
+        self.qcache = {}
+
+    def part(self, tab, blob, name, dtype):
+        off, size = tab[name]
+        return blob[off:off + size].view(dtype)
+
+    def bf16(self, name, cols):
+        if name not in self.qcache:
+            bits = np.asarray(self.part(self.dt, self.db, name, np.uint16)).astype(np.uint32) << 16
+            self.qcache[name] = torch.from_numpy(bits.view(np.float32).reshape(-1, cols).copy())
+        return self.qcache[name]
+
+    def qlin(self, name, x, r0=0, r1=None):
+        """Rows r0 .. r1 (multiples of 16) of the packed matrix `name` times x."""
+        qf = self.qf
+        rs = self.part(self.qt, self.qb, name + ".R", np.float32)
+        sg = self.part(self.qt, self.qb, name + ".G", np.float32)
+        n, k = len(rs), len(sg)
+        r1 = n if r1 is None else r1
+        code = qf.code_of_size(self.qt[name + ".Q"][1], n, k)
+        key = (name, r0, r1)
+        if key not in self.qcache:                                        # the integer tile values, [rows][K]
+            per = qf.words_per_tile(code) * 4 * 32 * (k // 512)           # bytes per set of 16 rows
+            off = self.qt[name + ".Q"][0]
+            raw = self.qb[off + r0 // 16 * per:off + r1 // 16 * per].tobytes()
+            self.qcache[key] = qf.from_steps(qf.unpack_words(code, qf.tile_words(raw, code)), r1 - r0, k).astype(np.uint8)
+        q = self.qcache[key]
+        xr = qf.fwht(np.ascontiguousarray((x.numpy() * sg)[None, :], np.float32), qf.block_of(k))[0]
+        mx = np.float32(np.abs(xr).max())
+        inv = np.float32(127.0) / mx if mx > 0 else np.float32(0)
+        x8 = np.rint(xr * inv)
+        exact = np.float64 if k * 63 * 127 >= 1 << 24 else np.float32   # the sums are integers: keep them exact
+        s = (q.astype(exact) @ x8.astype(exact)).astype(np.int64).astype(np.float32)
+        c0 = np.float32(qf.CODES[code][4]) * np.float32(x8.sum())
+        return torch.from_numpy((s - c0) * ((mx * np.float32(1.0 / 127.0)) * rs[r0:r1]))
+
+    def p_mix(self, name, hn):
+        y = self.qlin(name + ".mix", hn) / self.HC
+        R = self.cfg["hc_lowrank"]
+        return y[:R], (y[R:R + self.HC] if name != "mixer" else None)
+
+    def p_mixu(self, name, a):
+        return self.bf16(name + ".mixu", self.cfg["hc_lowrank"]) @ a
+
+    def p_gdn_in(self, i, x):
+        c = self.cfg
+        nq = 2 * c["linear_num_key_heads"] * c["linear_key_head_dim"] + c["linear_num_value_heads"] * c["linear_value_head_dim"]
+        nz, nv = c["linear_num_value_heads"] * c["linear_value_head_dim"], c["linear_num_value_heads"]
+        y = self.qlin(f"L{i}.in", x)
+        return y[:nq], y[nq:nq + nz], y[nq + nz:nq + nz + nv], y[nq + nz + nv:]
+
+    def p_gdn_out(self, i, v):
+        return self.qlin(f"L{i}.out", v)
+
+    def p_attn_in(self, i, x):
+        c = self.cfg
+        a, b = c["num_attention_heads"] * 2 * c["head_dim"], c["num_key_value_heads"] * c["head_dim"]
+        y = self.qlin(f"L{i}.qkv", x)
+        return y[:a], y[a:a + b], y[a + b:a + 2 * b], y[a + 2 * b:]
+
+    def p_attn_out(self, i, v):
+        return self.qlin(f"L{i}.o", v)
+
+    def p_shared(self, i, x):
+        y = self.qlin(f"L{i}.sgu", x)
+        return y[0::2], y[1::2]
+
+    def p_sdown(self, i, a):
+        return self.qlin(f"L{i}.sdown", a)
+
+    def p_egu(self, i, e, x):
+        n = 2 * self.cfg["moe_intermediate_size"]
+        y = self.qlin(f"L{i}.egu", x, e * n, (e + 1) * n)
+        return y[0::2], y[1::2]
+
+    def p_edown(self, i, e, a):
+        return self.qlin(f"L{i}.edown", a, e * self.H, (e + 1) * self.H)
+
+    def p_ple(self, i, emb):
+        y = self.qlin("ple.kv", emb)
+        return y[:self.HC * self.H], y[self.HC * self.H:]
+
+    def p_head(self, x):
+        return self.qlin("head", x)
+
+    def p_embed(self, tok):
+        return self.bf16("embed", self.H)[tok]
 
 
 def main():
@@ -310,13 +472,14 @@ def main():
     ap.add_argument("--prompt")
     ap.add_argument("--new", type=int, default=8)
     ap.add_argument("--dump")
+    ap.add_argument("--q", nargs=2, metavar=("PACKED", "TAG"))
     a = ap.parse_args()
     if a.tokens:
         toks = [int(t) for t in a.tokens.split(",")]
     else:
         from tokenizers import Tokenizer
         toks = Tokenizer.from_file(os.path.join(a.dir, "tokenizer-compat", "tokenizer.json")).encode(a.prompt).ids
-    m = Model(a.dir)
+    m = QModel(a.dir, *a.q) if a.q else Model(a.dir)
     print("prompt tokens:", toks, flush=True)
     out, dump = [], []
     for n in range(len(toks) + a.new - 1):
