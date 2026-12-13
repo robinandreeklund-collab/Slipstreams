@@ -1549,3 +1549,41 @@ What follows from it:
 2. For Qwen4 the MTP head is the guesser, and the engine needs the chunk path anyway (prompt ingestion: TTFT is
    255 ms for 50 tokens today). Build the chunk path in `q4.cu` with a fold rule that does not depend on the chunk
    boundaries, then passes with MTP guesses.
+
+## 41. After the hang: operating rules and the plan from here (2026-12-13)
+
+**What happened.** The machine hung at about 21:28 and was restarted. The system log shows "out of virtual memory"
+30 seconds before; no driver, hardware or bugcheck entry. The page file is 8 GB, so about 134 GB can be committed in
+all. Running then: a 9B repack on the GPU and two CPU-only quality measurements, one of them the Qwen4 float
+reference (the float model is 113 GB on disk). The engine's own runs had ended half an hour earlier.
+
+**Rules.**
+1. A job that can take more than 16 GB of RAM states its expected peak in the shared log before it starts; all jobs
+   together stay under 80 GB; one RAM-heavy job at a time.
+2. CPU-only jobs run with a thread cap, and only when the user has allowed CPU load.
+3. The GPU log covers RAM and CPU as well.
+
+**Plan, in order.** Each phase ends with a measured number and a check, as before.
+
+A. *Qwen4 quality.* KL and top-1 of the packed weights against the float model on held-out text, with a reference
+   that streams one layer at a time (memory bounded and stated). Then the calibrated pack if the number calls for
+   it. Done when the README row has size, KL and speed for both engines.
+
+B. *Qwen4: several positions per pass.* The chunk path in `q4.cu` (DeltaNet over consecutive positions, attention
+   over the growing cache) with a fold rule that depends on the position only. Check: same tokens as steps, for any
+   chunking. Measure: time to first token (255 ms for 50 prompt tokens today).
+
+C. *Qwen4: MTP drafts through passes.* The model's own drafting head proposes, a pass verifies (section 40). Check:
+   tokens equal to plain decoding. Measure: tok/s for one request against 174 today and TensorFold's 29-31 with
+   drafts.
+
+D. *2B and 9B, one request.* Fold the rounding into the products, shorten the products (section 39). Goal: from
+   1.23 ms to 0.8 ms per token on 2B, measured through HTTP against TensorFold's 712 tok/s.
+
+E. *Qwen4 server, complete.* Sampling, prompt ingestion in chunks (from B), images and video, long context.
+
+F. *Floor work.* The step is 5.5 times above the bandwidth floor on Qwen4 and 2.8 times on 2B: gate normalization,
+   DeltaNet state traffic in half precision with pending terms, fewer kernels per layer.
+
+G. *Published numbers.* README and site carry held-out quality for every row, the same client on both sides where
+   possible, and the caveats next to the tables.
