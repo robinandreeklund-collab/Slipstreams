@@ -66,3 +66,9 @@ the same cost, so only the DeltaNet and attention columns are added, about 100 u
 would be worth 31 %. The draft is the obstacle, not the column: the head cannot draft twice without running again on
 its own output (about 105 us with a short output layer), and at the 42 % such a second draft would hold, that is
 1,512 us for 2.21 tokens - 3 % better than today, which is not worth the complexity yet.
+
+And one more, so nobody repeats it: in the fused product the input stage runs before the weight loads, and a stage is
+dependent round trips through shared memory, so asking for the first tile's coarse words at the top of the kernel -
+before the stage, since they do not depend on it - should hide the stage under a load that has to happen anyway. It
+changes nothing: 1,325 tok/s against 1,325. The block has sixteen warps, and their latency is already hidden by each
+other, not by the order of the instructions. Reverted.
