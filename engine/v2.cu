@@ -543,11 +543,13 @@ __device__ __forceinline__ bool samp_w(float l, float mx, float inv, unsigned lo
 }
 // The pick runs as five kernels over SNS slices of the vocabulary per stream (grid: streams * SNS blocks of 1024
 // threads), so that a stream's 248,320 logits are spread over SNS SMs instead of one: maxima per slice (k_samp_max),
-// the two histograms (k_samp_h1, k_samp_h2; their blocks return at once for a stream without top-p / top-k), the
+// the histograms (k_samp_h1 for the bins near the maximum, k_samp_h1b for the rest when the cut is not among
+// those, k_samp_h2 inside the cut bin; their blocks return at once for a stream without top-p / top-k), the
 // kept weight per slice (k_samp_sum), and the pick in the slice where the random number falls (k_samp_pick).
 // Between the kernels the stream's values live in: top [SNS], hm / hc [2][SBINS] (both histogram levels),
-// sum [SNS], cut [4] = {fine cut bin, position, step}.
+// tot [SNS] (all weight), sum [SNS] (kept weight), cut [4] = {fine cut bin, position, step}.
 constexpr int SNS = 8, SVS = ((V + SNS - 1) / SNS + 1023) / 1024 * 1024, SVK = SVS / 1024;
+constexpr int SNEAR = 160;                                   // coarse bins counted by k_samp_h1: within 8.4 of the maximum in scaled logit
 static_assert(SVK <= 32 && 2 * SBINS == 1024, "k_samp_pick shares a thread's tokens over one warp; slice 0 clears both histogram levels with 1024 threads");
 // The tokens of thread t in its slice (n0, n0 + 1024, ...), eight loads issued together: v8[j] is the logit of token
 // i8, ok8 whether it exists (-inf otherwise). One load per iteration would wait a memory round trip each time.
@@ -558,17 +560,26 @@ static_assert(SVK <= 32 && 2 * SBINS == 1024, "k_samp_pick shares a thread's tok
         for (int j = 0; j < 8; ++j) { const int i8 = n0 + (k8 + j) * 1024; const bool ok8 = k8 + j < SVK && i8 < V; __VA_ARGS__ } \
     }
 __device__ __forceinline__ Top samp_best(const Top *top) { Top t = top[0]; for (int i = 1; i < SNS; ++i) top_merge(t, top[i]); return t; }
-// The coarse bin where the cumulative mass reaches top_p or the count reaches top_k, and what that bin still has to supply.
-__device__ __forceinline__ int samp_cut1(const Samp sp, const unsigned long long *hm, const int *hc, unsigned long long &want_m, int &want_c) {
-    unsigned long long total = 0, cum = 0; int cnt = 0, c = SBINS - 1;
-    for (int i = 0; i < SBINS; ++i) total += hm[i];
+// The coarse bin where the cumulative mass reaches top_p or the count reaches top_k, and what that bin still has to
+// supply. total: the weight of all tokens. upto: the bins that are filled in; SBINS if the cut is not among them.
+__device__ __forceinline__ int samp_cut1(const Samp sp, const unsigned long long *hm, const int *hc, unsigned long long total, int upto,
+                                         unsigned long long &want_m, int &want_c) {
+    unsigned long long cum = 0; int cnt = 0, c = SBINS;
     const unsigned long long want = sp.top_p < 1.0f ? (unsigned long long)((double)total * (double)sp.top_p) : total;
-    for (int i = 0; i < SBINS; ++i) {
+    for (int i = 0; i < upto; ++i) {
         if (cum + hm[i] >= want || (sp.top_k > 0 && cnt + hc[i] >= sp.top_k)) { c = i; break; }
         cum += hm[i]; cnt += hc[i];
     }
+    if (c == SBINS && upto == SBINS) c = SBINS - 1;
     want_m = want - cum; want_c = sp.top_k > 0 ? sp.top_k - cnt : 0x7fffffff;
     return c;
+}
+__device__ __forceinline__ unsigned long long samp_total(const unsigned long long *tot) { unsigned long long a = 0; for (int i = 0; i < SNS; ++i) a += tot[i]; return a; }
+// The coarse cut bin from what k_samp_h1 (and k_samp_h1b, when it ran) left: first among the near bins, else among all.
+__device__ __forceinline__ int samp_cut(const Samp sp, const unsigned long long *hm, const int *hc, const unsigned long long *tot, unsigned long long &want_m, int &want_c) {
+    const unsigned long long total = samp_total(tot);
+    const int c = samp_cut1(sp, hm, hc, total, SNEAR, want_m, want_c);
+    return c < SBINS ? c : samp_cut1(sp, hm, hc, total, SBINS, want_m, want_c);
 }
 __global__ void k_samp_max(const float *logits, Top *top, unsigned long long *hm, int *hc, int *cut, const int *st) {
     __shared__ Top red[32];
@@ -589,19 +600,44 @@ __global__ void k_samp_max(const float *logits, Top *top, unsigned long long *hm
         if (sl == 0) { cut[b * 4 + 1] = st[b * 256]; cut[b * 4 + 2] = st[b * 256 + 1]; }   // position and step, read by every block of the pick
     }
 }
-__global__ void k_samp_h1(const float *logits, const Samp *samp, const Top *top, unsigned long long *hm, int *hc, const int *st) {
+// The weight of the slice (to tot) and the histogram of its tokens in the first SNEAR coarse bins: an atomic add per
+// token near the maximum only (a few hundred of 248,320 for a peaked distribution), not per token.
+__global__ void k_samp_h1(const float *logits, const Samp *samp, const Top *top, unsigned long long *hm, int *hc, unsigned long long *tot, const int *st) {
+    __shared__ unsigned long long part[32];
     const int b = blockIdx.x / SNS, sl = blockIdx.x % SNS, t = threadIdx.x, n0 = sl * SVS + t;
     const Samp sp = samp[b];
     if (st[b * 256 + 3] || !(sp.temp > 0.0f) || !(sp.top_p < 1.0f || sp.top_k > 0)) return;
     const float *lg = logits + (size_t)b * V;
     const Top best = samp_best(top + b * SNS); const float inv = 1.0f / sp.temp;
     hm += (size_t)b * 2 * SBINS; hc += (size_t)b * 2 * SBINS;
+    unsigned long long acc = 0;
     SAMP_ROWS({
         unsigned long long w; int bin;
-        if (samp_w(v8[j], best.v, inv, w, bin)) { atomicAdd(&hm[bin / SBINS], w); atomicAdd(&hc[bin / SBINS], 1); }
+        if (samp_w(v8[j], best.v, inv, w, bin)) { acc += w; if (bin < SNEAR * SBINS) { atomicAdd(&hm[bin / SBINS], w); atomicAdd(&hc[bin / SBINS], 1); } }
+    })
+    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+    if ((t & 31) == 0) part[t >> 5] = acc;
+    __syncthreads();
+    if (t == 0) { unsigned long long a = 0; for (int i = 0; i < 32; ++i) a += part[i]; tot[b * SNS + sl] = a; }
+}
+// The remaining coarse bins, only for a stream whose cut is not among the near ones (top_p close to 1, or a flat distribution).
+__global__ void k_samp_h1b(const float *logits, const Samp *samp, const Top *top, unsigned long long *hm, int *hc, const unsigned long long *tot, const int *st) {
+    __shared__ int need;
+    const int b = blockIdx.x / SNS, sl = blockIdx.x % SNS, t = threadIdx.x, n0 = sl * SVS + t;
+    const Samp sp = samp[b];
+    if (st[b * 256 + 3] || !(sp.temp > 0.0f) || !(sp.top_p < 1.0f || sp.top_k > 0)) return;
+    hm += (size_t)b * 2 * SBINS; hc += (size_t)b * 2 * SBINS;
+    if (t == 0) { unsigned long long wm; int wc; need = samp_cut1(sp, hm, hc, samp_total(tot + b * SNS), SNEAR, wm, wc) == SBINS; }
+    __syncthreads();
+    if (!need) return;
+    const float *lg = logits + (size_t)b * V;
+    const Top best = samp_best(top + b * SNS); const float inv = 1.0f / sp.temp;
+    SAMP_ROWS({
+        unsigned long long w; int bin;
+        if (samp_w(v8[j], best.v, inv, w, bin) && bin >= SNEAR * SBINS) { atomicAdd(&hm[bin / SBINS], w); atomicAdd(&hc[bin / SBINS], 1); }
     })
 }
-__global__ void k_samp_h2(const float *logits, const Samp *samp, const Top *top, unsigned long long *hm, int *hc, const int *st) {
+__global__ void k_samp_h2(const float *logits, const Samp *samp, const Top *top, unsigned long long *hm, int *hc, const unsigned long long *tot, const int *st) {
     __shared__ int cutbin;
     const int b = blockIdx.x / SNS, sl = blockIdx.x % SNS, t = threadIdx.x, n0 = sl * SVS + t;
     const Samp sp = samp[b];
@@ -609,7 +645,7 @@ __global__ void k_samp_h2(const float *logits, const Samp *samp, const Top *top,
     const float *lg = logits + (size_t)b * V;
     const Top best = samp_best(top + b * SNS); const float inv = 1.0f / sp.temp;
     hm += (size_t)b * 2 * SBINS; hc += (size_t)b * 2 * SBINS;
-    if (t == 0) { unsigned long long wm; int wc; cutbin = samp_cut1(sp, hm, hc, wm, wc); }
+    if (t == 0) { unsigned long long wm; int wc; cutbin = samp_cut(sp, hm, hc, tot + b * SNS, wm, wc); }
     __syncthreads();
     const int c = cutbin;
     SAMP_ROWS({
@@ -617,8 +653,8 @@ __global__ void k_samp_h2(const float *logits, const Samp *samp, const Top *top,
         if (samp_w(v8[j], best.v, inv, w, bin) && bin / SBINS == c) { atomicAdd(&hm[SBINS + bin % SBINS], w); atomicAdd(&hc[SBINS + bin % SBINS], 1); }
     })
 }
-__global__ void k_samp_sum(const float *logits, const Samp *samp, const Top *top, const unsigned long long *hm, const int *hc, unsigned long long *sum,
-                           int *cut, const int *st) {
+__global__ void k_samp_sum(const float *logits, const Samp *samp, const Top *top, const unsigned long long *hm, const int *hc, const unsigned long long *tot,
+                           unsigned long long *sum, int *cut, const int *st) {
     __shared__ unsigned long long part[32];
     __shared__ int cutbin;
     const int b = blockIdx.x / SNS, sl = blockIdx.x % SNS, t = threadIdx.x, n0 = sl * SVS + t;
@@ -631,7 +667,7 @@ __global__ void k_samp_sum(const float *logits, const Samp *samp, const Top *top
         if (sp.top_p < 1.0f || sp.top_k > 0) {               // the same cut inside the coarse cut bin
             hm += (size_t)b * 2 * SBINS; hc += (size_t)b * 2 * SBINS;
             unsigned long long want_m, cum = 0; int want_c, cnt = 0, f = SBINS - 1;
-            const int c = samp_cut1(sp, hm, hc, want_m, want_c);
+            const int c = samp_cut(sp, hm, hc, tot + b * SNS, want_m, want_c);
             for (int i = 0; i < SBINS; ++i) { cum += hm[SBINS + i]; cnt += hc[SBINS + i]; if (cum >= want_m || cnt >= want_c) { f = i; break; } }
             cb = c * SBINS + f;
         }
@@ -1081,7 +1117,7 @@ __global__ void k_gdn_rows(const float *pre, float *S, const float *Kh, float *D
 // - Attention: k_attn_kv writes the keys and values of all columns to the slot's cache, then every column attends
 //   to the positions before its own in parallel (k_attn_x<1, 1>).
 // The columns no segment covers are padding and touch no state.
-constexpr int PFS = 32;
+constexpr int PFS = 32, PFB = 64;                            // segments per chunk; the state is rounded to half precision after every PFB-th position
 struct Pf { int slot, pos0, n, col0, first, r0, r1, r2; };   // n columns from col0: positions pos0.. of slot; first: the slot's first chunk (the server clears its state then)
 struct PfTab { int nseg, r[7]; Pf seg[PFS]; };
 // Per column, for the kernels that work by column: [0] position, [4] slot, [5] segment, [6] column within it (-1: padding; it then
@@ -1201,6 +1237,12 @@ __global__ void k_gdn_chunk(const float *pre, float *S, const float *Kh, const f
         kv = kn; qv = qn; kq = kqn; g = gn; beta = betan;
         #pragma unroll
         for (int r = 0; r < NR; ++r) vd[r] = vn[r];
+        // A segment may span several blocks of PFB positions; the rows go through half precision where a chunk of
+        // PFB positions would have stored them, so the arithmetic does not depend on how the positions are packed.
+        if (((p.pos0 + c + 1) & (PFB - 1)) == 0 && c + 1 < p.n) {
+            #pragma unroll
+            for (int r = 0; r < NR; ++r) { st_h4(rowp + r * (LD / 2), x[r]); x[r] = ld_h4(rowp + r * (LD / 2)); }
+        }
     }
     #pragma unroll
     for (int r = 0; r < NR; ++r) st_h4(rowp + r * (LD / 2), x[r]);
@@ -1273,7 +1315,7 @@ struct Batch {
     int pf_segs = 1;                   // the segments the chunk kernels are launched for (1..PFS)
     PfTab *pf = nullptr; int *ptok = nullptr, *st2 = nullptr;       // chunked prompt ingestion: the chunk, its tokens, its per-column positions
     bool sample = false; Samp *samp = nullptr;   // sample: the head writes logits and the k_samp_* kernels pick with samp[stream] (zero = greedy)
-    Top *stop = nullptr; unsigned long long *shm = nullptr, *ssum = nullptr; int *shc = nullptr, *scut = nullptr;   // what the k_samp_* kernels pass on
+    Top *stop = nullptr; unsigned long long *shm = nullptr, *ssum = nullptr, *stot = nullptr; int *shc = nullptr, *scut = nullptr;   // what the k_samp_* kernels pass on
     Top *tops = nullptr;               // [streams][sets of 16 rows] candidates of the fused pick
     struct QT { unsigned char *T; float *srow, *sign; int code; };   // code: 2 = t3, 3 = t3p5, 4 = t4
     std::map<const uint32_t *, QT> qt;                      // trellis tiles, row scales and signs of a matrix
@@ -1384,7 +1426,7 @@ struct Batch {
         proj = e.zalloc<float>(C * N_IN); mix = e.zalloc<float>(C * H); gu = e.zalloc<float>(C * N_GU);
         ybuf = e.zalloc<float>(C * H); szbuf = e.zalloc<float>(C * H); logits = e.zalloc<float>((size_t)B * V); samp = e.zalloc<Samp>(B);
         stop = e.zalloc<Top>((size_t)B * SNS); shm = e.zalloc<unsigned long long>((size_t)B * 2 * SBINS); shc = e.zalloc<int>((size_t)B * 2 * SBINS);
-        ssum = e.zalloc<unsigned long long>((size_t)B * SNS); scut = e.zalloc<int>((size_t)B * 4);
+        ssum = e.zalloc<unsigned long long>((size_t)B * SNS); stot = e.zalloc<unsigned long long>((size_t)B * SNS); scut = e.zalloc<int>((size_t)B * 4);
         pf = e.zalloc<PfTab>(1); ptok = e.zalloc<int>(C); st2 = e.zalloc<int>(C * 256);
         gs = e.zalloc<float>(C * (INTER / 64)); xb = e.zalloc<uint16_t>(C * INTER);
         tok = e.zalloc<int>(B); out = e.zalloc<int>((size_t)B * ctx); margin = e.zalloc<float>((size_t)B * ctx); st = e.zalloc<int>((size_t)B * 256);
@@ -1607,9 +1649,10 @@ struct Batch {
     void sample_pick(int n, int *stp) {
         cudaStream_t s = base.s;
         k_samp_max<<<n * SNS, 1024, 0, s>>>(logits, stop, shm, shc, scut, stp);
-        k_samp_h1<<<n * SNS, 1024, 0, s>>>(logits, samp, stop, shm, shc, stp);
-        k_samp_h2<<<n * SNS, 1024, 0, s>>>(logits, samp, stop, shm, shc, stp);
-        k_samp_sum<<<n * SNS, 1024, 0, s>>>(logits, samp, stop, shm, shc, ssum, scut, stp);
+        k_samp_h1<<<n * SNS, 1024, 0, s>>>(logits, samp, stop, shm, shc, stot, stp);
+        k_samp_h1b<<<n * SNS, 1024, 0, s>>>(logits, samp, stop, shm, shc, stot, stp);
+        k_samp_h2<<<n * SNS, 1024, 0, s>>>(logits, samp, stop, shm, shc, stot, stp);
+        k_samp_sum<<<n * SNS, 1024, 0, s>>>(logits, samp, stop, shm, shc, stot, ssum, scut, stp);
         k_samp_pick<<<n * SNS, 1024, 0, s>>>(logits, samp, stop, ssum, scut, tok, out, margin, stp, base.ctx);
     }
     cudaGraphExec_t capture(bool head) {

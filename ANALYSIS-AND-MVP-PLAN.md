@@ -1085,3 +1085,76 @@ its width.
 one); a lower limit is free on an idle server but stalls the others when many requests arrive at once, so it wants
 chunks that carry columns of several slots. (3) The sampling kernel over several blocks. (4) What a chunk costs the
 streams that are generating (one chunk is about two steps of delay for them) is not measured as throughput yet.
+
+## 30. Chunks of 256 columns carrying several slots; the sampling pick over eight slices (2026-12-13)
+
+Section 29's open points 1 to 3, measured on an idle GPU.
+
+**What a chunk costs.** A chunk costs what its matrix products cost, per column the same as a step:
+
+| | 64 columns | 128 | 256 | step, 64 streams | step, 128 |
+|---|---|---|---|---|---|
+| 2B, ms per chunk | 2.64 | 3.87 | 6.62 | 2.29 | 3.96 |
+| 2B, prompt tokens per second | 24,200 | 33,000 | 38,700 | 27,900 | 32,400 |
+| 9B (4.0 bits), ms per chunk | 6.81 | 11.03 | | 6.82 | 12.24 |
+| 9B, prompt tokens per second | 9,400 | 11,600 | | 9,400 | 10,500 |
+
+So a chunk of 64 columns is no faster per token than a step of 64 streams. Chunks win by being wide when few
+requests are being ingested (a step then carries one token per request), and they are served first come first
+served instead of all finishing together. Decoding 64 instead of 32 streams per weight decode (`V2_CHUNK_NO=8`)
+gives +1.7 % at 256 columns and loses at 64 and 128: not taken.
+
+**Segments.** A chunk now holds up to 32 segments (`PfTab`), each consecutive positions of one slot; the recurrence
+kernel runs one group of blocks per segment, so the segments run side by side. The per-column buffers are sized
+for the chunk (256 columns) whatever the slot count. A slot gives whole blocks of 64 tokens, as many as fit, and
+then the rest of its prompt if that is at least 16 tokens. The recurrence rounds its state rows to half precision
+after every 64th position of the sequence, which is where a chunk of 64 would have stored them, so the arithmetic of
+a request does not depend on how its tokens were packed, on the chunk width or on the slot count. Checked: servers of
+8, 64 and 256 slots, 118 staggered requests with prompts of 17 to 300 tokens, all equal to the same prompt alone in
+chunks of 64 (9B: 58 requests); sampled requests repeat with their seed.
+
+Time to first token through HTTP, 64 slots, own format, median / worst in milliseconds when the requests arrive at
+once (`bench/ttft_burst.py`):
+
+| Requests x prompt tokens | 2B, steps | 2B, chunks of 64 columns | 2B, 256 columns (default) | 9B, steps | 9B, 256 columns |
+|---|---|---|---|---|---|
+| 1 x 900 | 965 | 37.3 | 32.7 | 3,177 | 95.4 |
+| 4 x 300 | 338 / 339 | 37 / 63 | 25 / 37 | | |
+| 16 x 100 | 135 / 135 | 56 / 106 | 32 / 56 | 437 / 437 | 101 / 181 |
+| 64 x 30 | 68 / 72 | 67 / 128 | 37 / 65 | | |
+| 64 x 100 | 215 / 219 | 267 / 528 | 126 / 245 | 659 / 666 | 410 / 793 |
+| 64 x 300 | 669 / 672 | 729 / 1,445 | 362 / 709 | | |
+
+With 64 columns a full burst was slower than steps (one segment per chunk, and a step between the chunks); with 256
+the median is about half of the steps' and the worst request about equal. A single prompt alone, by length (2B / 9B):
+128 tokens 5.4 / 14.7 ms, 256: 8.6 / 24.8, 512: 16.3 / 47.0, 900: 32.7 / 95.4; with 32 other streams generating
+(2B): 9.8, 13.1, 23.3 and 48.2 ms.
+
+**Sampling.** The pick was one block of 1024 threads per stream: 248,320 exponentials per pass on a single SM, and
+an atomic add per token for the histogram. Now it is a sequence of kernels over eight slices of the vocabulary per
+stream (`k_samp_max`, `k_samp_h1`, `k_samp_h1b`, `k_samp_h2`, `k_samp_sum`, `k_samp_pick`); the coarse histogram is
+filled only for the bins within 8.4 of the maximum, and for the rest only when the cut is not found there (top-p
+close to 1, or a flat distribution). Same integer weights and the same cut rule; the distribution test (4 million
+draws per setting, both histogram paths) and the seed check pass. Microseconds per step in the server, 2B:
+
+| Streams | Greedy | Temperature (before) | Temperature, top-p, top-k (before) |
+|---|---|---|---|
+| 1 | 1,222 | 1,242 (1,365) | 1,273 (1,350) |
+| 8 | 1,335 | 1,355 (1,557) | 1,409 (1,575) |
+| 32 | 1,852 | 1,923 | 1,994 |
+| 64 | 2,403 | 2,485 (2,686) | 2,589 (2,720) |
+
+Sampling costs 3.4 % per step at 64 streams with temperature and 7.7 % with top-p and top-k (12 % and 13 % before).
+What is left is the head writing all logits (about 50 us) and the two histogram passes.
+
+**9B at 4.0 bits with calibration (`s4`).** KL against the float model 0.038 (uncalibrated 0.058, the MLX file
+0.141). Engine check: no divergence with a reference margin above 0.25; the server gives the tokens of the same
+prompt alone. Through HTTP, 256 tokens, median of 3: 254 / 1,876 / 5,352 / 8,628 / 9,566 tokens per second at
+1 / 8 / 32 / 64 / 128 concurrent, the speed of the uncalibrated file.
+
+**Open, in this order.** (1) Prompts under 16 tokens still go by steps (8 tokens: 9.2 ms on 2B, later than a
+32-token prompt at 3.4 ms); with segments of several slots the limit can come down, measured against what a chunk
+costs the streams that are generating. (2) A chunk's fixed part: at 64 columns about a third of the chunk is launch
+latency of the input stages (about 100 small kernels), which fusing them into the neighbouring kernels removes.
+(3) 256 columns on 9B in the engine alone (the server has them; the stand-alone test allocates 256 full streams).
+(4) Sampling: the pick inside the fused head, so that sampled steps do not write the logits.

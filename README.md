@@ -62,9 +62,10 @@ first token:
 | TensorRT-LLM, 9B, bf16 | 94 / 27.7 ms | 688 / 55.2 ms | 2,543 / 73.1 ms | 4,610 / 115.1 ms | did not run |
 
 Decoding is greedy or sampled (temperature, top_p, top_k, seed); a seeded request repeats exactly, whatever else
-is in the batch. Prompts are ingested in chunks of up to 64 tokens, so the time to first token for a 900-token
-prompt is 38 ms on 2B and 110 ms on 9B (979 ms and 3,236 ms with one token per step). Details in sections 24-29 of
-the plan.
+is in the batch, and sampling costs 3 to 8 % per step. Prompts are ingested in chunks of up to 256 columns that
+carry several requests at once: the time to first token for a 900-token prompt is 33 ms on 2B and 95 ms on 9B
+(965 ms and 3,177 ms with one token per step), and when 64 requests of 100 tokens arrive together the median is
+126 ms on 2B (215 ms by steps). Details in sections 24-30 of the plan.
 
 ## Layout
 

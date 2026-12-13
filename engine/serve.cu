@@ -349,13 +349,14 @@ struct Server {
     std::vector<Slot> slots; std::deque<std::shared_ptr<Job>> waiting;
     StepRec ring[MAXD + 2]; std::deque<StepRec *> inflight; long long nsteps = 0, ntok = 0;
     // Prompt ingestion in chunks (SERVE_PREFILL=<fewest tokens worth a chunk>, 0 = off): one chunk per launch(), in
-    // front of the step. A chunk has up to pf_cols columns (SERVE_PREFILL_COLS: 64, 128 or 256) and carries segments of up to PF_SEG
-    // prompt tokens of the slots that have waited longest. A slot's segments depend on its prompt only (PF_SEG tokens
-    // while that many are left, then the rest if it is at least pf_min), never on what else is waiting, so its tokens
-    // do not depend on the load. Every chunk in flight has its own pinned staging entry.
-    static constexpr int PFR = 8, PF_SEG = 64, PF_COLS = 256;
+    // front of the step. A chunk has up to pf_cols columns (SERVE_PREFILL_COLS: 64, 128 or 256, default 256) and carries
+    // prompt tokens of the slots that have waited longest: per slot whole blocks of PFB tokens, as many as fit, or the
+    // rest of its prompt if that is at least pf_min. The engine rounds the state at every PFB-th position, so a
+    // slot's arithmetic depends on its prompt only, never on how its tokens were packed or on what else is waiting.
+    // Every chunk in flight has its own pinned staging entry.
+    static constexpr int PFR = 8, PF_COLS = 256;
     struct PfMail { PfTab tab; int tok[PF_COLS]; };
-    int pf_min = 16, pf_cols = 64; std::map<int, cudaGraphExec_t> pf_graphs; PfMail *pf_mail[PFR] = {}; cudaEvent_t pf_ev[PFR] = {}; long long nchunks = 0, chunk_tokens = 0;
+    int pf_min = 16, pf_cols = 256; std::map<int, cudaGraphExec_t> pf_graphs; PfMail *pf_mail[PFR] = {}; cudaEvent_t pf_ev[PFR] = {}; long long nchunks = 0, chunk_tokens = 0;
     std::deque<Scripted> script; bool scripted = false;
     clk::time_point t_warm; long long done = 0;              // script mode: the time after the first 32 finished steps
     std::vector<Outgoing> pend;
@@ -363,7 +364,7 @@ struct Server {
     void init(const char *dir, int slots_, int ctx_) {
         Bmax = slots_; ctx = ctx_;
         if (getenv("SERVE_PREFILL")) pf_min = atoi(getenv("SERVE_PREFILL"));
-        if (pf_min > 0) { pf_min = std::max(pf_min, 4); pf_cols = getenv("SERVE_PREFILL_COLS") ? std::max(64, std::min((int)PF_COLS, atoi(getenv("SERVE_PREFILL_COLS")) / 64 * 64)) : 64; }
+        if (pf_min > 0) { pf_min = std::max(pf_min, 4); pf_cols = getenv("SERVE_PREFILL_COLS") ? std::max(64, std::min((int)PF_COLS, atoi(getenv("SERVE_PREFILL_COLS")) / 64 * 64)) : PF_COLS; }
         bt.init(dir, ctx, Bmax, pf_min > 0 ? pf_cols : 0);
         bt.setup_q(dir); if (!bt.qmode) bt.make_all_tiles();
         for (int b : {1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 96, 128, 160, 192, 224, 256}) if (b <= Bmax) sizes.push_back(b);
@@ -436,12 +437,16 @@ struct Server {
         const int e = (int)(nchunks % PFR);
         CK(cudaEventSynchronize(pf_ev[e]));                  // the chunk that used this entry PFR chunks ago is done
         PfMail &m = *pf_mail[e];
-        const int seg = PF_SEG, cap = pf_segcap(pf_cols, pf_min);
+        const int cap = pf_segcap(pf_cols, pf_min);
         int used = 0; m.tab.nseg = 0;
         for (int i = 0; i < nc && m.tab.nseg < cap; ++i) {
             Slot &s = slots[cand[i]]; const std::vector<int> &pr = s.run->job->prompt;
-            const int n = std::min(seg, (int)pr.size() - 1 - s.fed);
-            if (used + n > pf_cols) continue;
+            const int left = (int)pr.size() - 1 - s.fed, room = pf_cols - used;
+            // Whole blocks of PFB, and the rest after them if it is worth a chunk of its own (else it goes by steps):
+            // exactly the positions that chunks of PFB columns would take. s.fed is a multiple of PFB here.
+            const int tail = left % PFB, all = left - tail + (tail >= pf_min ? tail : 0);
+            const int n = all <= room ? all : room / PFB * PFB;
+            if (n <= 0) continue;
             m.tab.seg[m.tab.nseg++] = Pf{cand[i], s.pos, n, used, s.fed == 0, 0, 0, 0};
             for (int k = 0; k < n; ++k) m.tok[used + k] = pr[s.fed + k];
             used += n; s.fed += n; s.pos += n; s.chunked = true; chunk_tokens += n;
