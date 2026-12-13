@@ -356,7 +356,7 @@ struct Server {
     // Every chunk in flight has its own pinned staging entry.
     static constexpr int PFR = 8, PF_COLS = 256;
     struct PfMail { PfTab tab; int tok[PF_COLS]; };
-    int pf_min = 16, pf_cols = 256; std::map<int, cudaGraphExec_t> pf_graphs; PfMail *pf_mail[PFR] = {}; cudaEvent_t pf_ev[PFR] = {}; long long nchunks = 0, chunk_tokens = 0;
+    int pf_min = 4, pf_cols = 256; std::map<int, cudaGraphExec_t> pf_graphs; PfMail *pf_mail[PFR] = {}; cudaEvent_t pf_ev[PFR] = {}; long long nchunks = 0, chunk_tokens = 0;
     std::deque<Scripted> script; bool scripted = false;
     clk::time_point t_warm; long long done = 0;              // script mode: the time after the first 32 finished steps
     std::vector<Outgoing> pend;

@@ -1158,3 +1158,47 @@ costs the streams that are generating. (2) A chunk's fixed part: at 64 columns a
 latency of the input stages (about 100 small kernels), which fusing them into the neighbouring kernels removes.
 (3) 256 columns on 9B in the engine alone (the server has them; the stand-alone test allocates 256 full streams).
 (4) Sampling: the pick inside the fused head, so that sampled steps do not write the logits.
+
+## 31. Saturation at 128 streams, 256 streams on 9B, short prompts in chunks (2026-12-13)
+
+**256 streams on 9B.** The DeltaNet state is stored in half precision, but its buffer was sized for fp32: 25 MB per
+slot too much on 9B. With the buffer at the stored size 9B runs 256 streams inside the GPU's 32 GB (before, it
+spilled into shared memory and a step took 51 ms).
+
+**Where the engine saturates** (idle GPU, engine alone, own format, tokens per second):
+
+| Streams | 2B 3.5 bits | 9B 3.5 bits | 9B 4.0 bits calibrated |
+|---|---|---|---|
+| 64 | 28,126 | 9,636 | 9,438 |
+| 128 | 32,672 | 10,819 | 10,531 |
+| 192 | 32,992 | 10,669 | 10,367 |
+| 256 | 33,226 | 10,900 | 10,618 |
+
+Through HTTP: 9B 8,946 / 9,959 / 9,954 at 64 / 128 / 256 concurrent, 2B 29,552 / 30,275 at 128 / 256. From 128
+streams the step time is proportional to the stream count: 30 us per token on 2B and 92 us on 9B, with every SM
+busy. More streams no longer buy throughput, only latency; what moves these numbers from here is the cost per token
+of the kernels at saturation, not scheduling. The floor to measure against is the weight traffic: one decode of the
+3.5-bit file per 32 streams.
+
+**Short prompts.** The limit below which a prompt went by steps was 16 tokens before its last. With chunks that
+carry several slots it is now 4 (`SERVE_PREFILL`). Time to first token on 2B, milliseconds, limit 16 against 4:
+
+| | Limit 16 | Limit 4 |
+|---|---|---|
+| 8-token prompt alone | 9.1 | 3.1 |
+| 8-token prompt, 32 streams generating | 22.4 | 7.5 |
+| 16 requests of 8 tokens at once, median / worst | 13.4 / 13.8 | 8.4 / 8.7 |
+| 64 requests of 8 tokens at once | 22.4 / 26.9 | 14.8 / 20.8 |
+| 64 requests of 12 tokens at once | 30.6 / 33.8 | 18.3 / 26.6 |
+
+Throughput with the load generator (64 concurrent, 256 tokens each) is unchanged: 25,610 against 25,639 tokens per
+second, time to first token 14.6 against 16.8 ms. The load generator's requests arrive together, so their chunks
+merge; a steady stream of separate arrivals, each costing the generating streams one narrow chunk, is not measured
+yet. Checked with the limit at 4: 168 staggered short requests on 2B (8 and 64 slots) and 58 on 9B, 118 long ones
+on 2B and 58 on 9B, all equal to the same prompt alone; sampled requests repeat.
+
+**Open, in this order.** (1) The cost per token at saturation: profile a 128-stream step on both models and take
+the largest kernel class first. (2) Separate arrivals of short prompts under load: measure what a narrow chunk costs
+the generating streams, and hold a chunk back for the next step boundary if that is cheaper. (3) Sampling inside the
+fused head. (4) The fixed part of a chunk (the input stages are about a fifth of a 64-column chunk and a tenth of a
+256-column one once the profile's own synchronisation is taken out, not the third section 30 says).

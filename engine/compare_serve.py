@@ -36,9 +36,9 @@ for l in out.stdout.splitlines():
 alone = {}
 for pi in sorted({p for _, _, p in plan}):
     n = max(mt for _, mt, p in plan if p == pi)
-    # The server ingests a prompt in chunks of up to 64 tokens when at least SERVE_PREFILL (default 16) of them come
+    # The server ingests a prompt in chunks of up to 64 tokens when at least SERVE_PREFILL (default 4) of them come
     # before the last; the run alone does the same (V2_CHUNK), so the arithmetic is the same.
-    e2 = dict(env); pf = int(os.environ.get("SERVE_PREFILL", "16")); chunked = pf > 0 and len(prompts[pi]) - 1 >= max(pf, 4)
+    e2 = dict(env); pf = int(os.environ.get("SERVE_PREFILL", "4")); chunked = pf > 0 and len(prompts[pi]) - 1 >= max(pf, 4)
     cols = "64"                                            # the server's segment length, whatever its slot count
     if chunked: e2["V2_CHUNK"] = cols; e2["V2_CHUNK_MIN"] = str(max(pf, 4))
     o = subprocess.run([os.path.abspath(v2), packed, str(n), cols if chunked else "8"] + [str(i) for i in prompts[pi]], capture_output=True, text=True, env=e2).stdout
