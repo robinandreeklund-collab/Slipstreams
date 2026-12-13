@@ -1,42 +1,81 @@
 # Slipstream
 
-An LLM inference engine written from scratch for one GPU generation: hand-written CUDA kernels, no framework in the
-hot path, one CUDA graph per decode step. The goal is the fastest inference we can reach on an RTX 5090 (sm_120),
-measured against TensorFold on the same model and the same machine.
+An LLM inference engine written from scratch for one GPU generation. Hand-written CUDA kernels, no framework in the
+hot path, one captured CUDA graph per decode step, and its own weight format that the tensor cores multiply directly.
 
-Status: research code. Greedy decoding only, no server yet. Everything in here is measured; the full log of
-measurements, dead ends and decisions is in [ANALYSIS-AND-MVP-PLAN.md](ANALYSIS-AND-MVP-PLAN.md).
+The goal is the fastest inference we can reach on a single RTX 5090 (sm_120), for one request and for hundreds at
+once, measured against other engines on the same model and the same machine.
 
-## Where it stands (2026-12-12)
+> Research code. Everything stated here is measured; the full log of measurements, dead ends and decisions is in
+> [ANALYSIS-AND-MVP-PLAN.md](ANALYSIS-AND-MVP-PLAN.md).
 
-Qwen3.5-2B, MLX 4-bit, RTX 5090. Slipstream is timed in-process, TensorFold 1.4.2 (stock) through its HTTP API, so
-the two columns are not yet measured with the same client.
+## Contents
 
-| Streams | Slipstream | TensorFold |
-|---|---|---|
-| 1 | 1,289 tok/s | 712 tok/s |
-| 8 | 5,021 tok/s | 3,585 tok/s |
-| 32 | 13,377 tok/s | 5,928 tok/s |
-| 64 | 17,103 tok/s | 6,060 tok/s |
+- [What it is](#what-it-is)
+- [Status](#status)
+- [Results](#results)
+- [How it works](#how-it-works)
+- [The weight format](#the-weight-format)
+- [How correctness is checked](#how-correctness-is-checked)
+- [Build and run](#build-and-run)
+- [Repository layout](#repository-layout)
 
-Time to first token for a 32-token prompt: 4.1 ms in the prompt-ingestion prototype (TensorFold: 17 ms over HTTP).
+## What it is
 
-Qwen3.5-9B, MLX 4-bit, the same file in both engines (the 9B path is ported but not tuned yet):
+| | |
+|---|---|
+| **Hardware** | One NVIDIA RTX 5090, 32 GB. The kernels are written for sm_120 and nothing else. |
+| **Models** | Qwen3.5-2B and Qwen3.5-9B (complete), Qwen4-35B-A3B (the target, in progress). |
+| **Engine** | A decode step is a fixed chain of kernels captured as one CUDA graph. All streams take their step together and share one read of the weights. |
+| **Weights** | Either an MLX 4-bit checkpoint read as is, or Slipstream's own format: 3 to 4 bits per weight, coded from the float original. |
+| **Server** | OpenAI-compatible HTTP, own tokenizer, continuous batching, streaming, greedy or seeded sampling. |
+| **Method** | Every piece is checked against an independent implementation before it is timed, and every design decision has a microbenchmark behind it in `bench/`. |
 
-| Streams | Slipstream | TensorFold |
-|---|---|---|
-| 1 | 319 tok/s | 251-260 tok/s |
-| 8 | 1,728 tok/s | 1,348-1,401 tok/s |
-| 32 | 4,380 tok/s | 2,465-2,493 tok/s |
-| 64 | 5,313 tok/s | 2,464-2,470 tok/s |
+## Status
 
-Tokens are checked against a numpy reference implementation (`ref/qwen35_ref.py`) and against TensorFold's output.
+| Model | Engine | Own format | Server | Compared against |
+|---|---|---|---|---|
+| Qwen3.5-2B | done | done | done | TensorFold 1.4.2 |
+| Qwen3.5-9B | done | done | done | TensorFold 1.4.2, TensorRT-LLM 1.3.0 |
+| Qwen4-35B-A3B | forward pass on the GPU, checked layer by layer | packer done, real weights being packed | not yet | not yet |
 
-### Own weight format (experimental, `V2_Q`)
+Still missing for Qwen4: the server path, images and video, drafting with the MTP head, and long context.
 
-Weights coded from the float original into trellis-coded tiles that the kernel multiplies with integer tensor cores
-(`engine/pack_q.py`, `engine/qformat.py`, `k_mmq` in `engine/v2.cu`). Qwen3.5-9B, quality against the float original
-on 288 positions, and speed at 64 streams:
+## Results
+
+All numbers are from one RTX 5090 under Windows 11, greedy decoding unless stated.
+
+### Against TensorFold 1.4.2
+
+The same MLX 4-bit file in both engines. Slipstream is timed inside the process and TensorFold through its HTTP API,
+so the two columns are not measured with the same client.
+
+| Model | Streams | Slipstream | TensorFold |
+|---|---|---|---|
+| Qwen3.5-2B | 1 | 1,289 tok/s | 712 tok/s |
+| | 8 | 5,021 tok/s | 3,585 tok/s |
+| | 32 | 13,377 tok/s | 5,928 tok/s |
+| | 64 | 17,103 tok/s | 6,060 tok/s |
+| Qwen3.5-9B | 1 | 319 tok/s | 251-260 tok/s |
+| | 8 | 1,728 tok/s | 1,348-1,401 tok/s |
+| | 32 | 4,380 tok/s | 2,465-2,493 tok/s |
+| | 64 | 5,313 tok/s | 2,464-2,470 tok/s |
+
+### Against TensorRT-LLM 1.3.0, through HTTP
+
+Both servers measured with the same client (`bench/loadgen.cpp`), 256 tokens per request. TensorRT-LLM serves the
+unquantized 9B model. Each cell is tokens per second / time to first token.
+
+| Concurrent requests | 1 | 8 | 32 | 64 | 128 |
+|---|---|---|---|---|---|
+| Slipstream 2B, own format 3.5 bits | 805 / 5.8 ms | 5,848 / 8.7 ms | 16,859 / 11.5 ms | 25,621 / 17.6 ms | 29,361 / 26.4 ms |
+| Slipstream 9B, own format 4.0 bits | 254 / 18.7 ms | 1,874 / 25.9 ms | 5,330 / 36.1 ms | 8,619 / 42.1 ms | 9,526 / 71.3 ms |
+| Slipstream 9B, MLX 4-bit | 198 / 22.7 ms | 1,679 / 29.1 ms | 4,235 / 44.7 ms | 5,065 / 65.8 ms | |
+| TensorRT-LLM 9B, bf16 | 94 / 27.7 ms | 688 / 55.2 ms | 2,543 / 73.1 ms | 4,610 / 115.1 ms | did not run |
+
+### Own format against MLX 4-bit
+
+Qwen3.5-9B. Quality is measured against the float original on 288 positions; speed is inside the process.
 
 | Weights | File | KL to the original | Same top-1 | 64 streams | 128 streams |
 |---|---|---|---|---|---|
@@ -44,76 +83,190 @@ on 288 positions, and speed at 64 streams:
 | Own format, 3.5 bits | 3.48 GB | 0.130 | 89.2 % | 9,053 tok/s | 10,238 tok/s |
 | Own format, 4.0 bits | 3.98 GB | 0.058 | 93.8 % | 8,860 tok/s | 9,944 tok/s |
 
-The table is timed inside the process, before the DeltaNet step was split in two kernels (5-8 % faster since).
+Smaller, closer to the original, and about 1.7 times faster at 64 streams. Packing with calibration data (work in
+progress) brings the 3.5-bit file to KL 0.089 and the 4.0-bit file to 0.038.
 
-### Server (`engine/serve.cu`)
+### Latency and saturation
 
-An OpenAI-compatible HTTP server on the many-stream engine: own tokenizer, continuous batching (requests join and
-leave between steps), streaming. With the own weight format every request returns exactly the tokens it gives when
-run alone, whatever else is in the batch. Measured with the same client (`bench/loadgen.cpp`) against TensorRT-LLM
-1.3.0 serving the unquantized 9B model on the same card; 256 tokens per request, greedy, tokens per second / time to
-first token:
+| | Qwen3.5-2B | Qwen3.5-9B |
+|---|---|---|
+| Time to first token, 900-token prompt | 33 ms | 95 ms |
+| The same prompt fed one token per step | 965 ms | 3,177 ms |
+| Peak throughput, 256 streams, in process | 34,800 tok/s | 11,800 tok/s |
+| Peak throughput, 256 streams, through HTTP | 31,000 tok/s | 10,500 tok/s |
 
-| Concurrent requests | 1 | 8 | 32 | 64 | 128 |
-|---|---|---|---|---|---|
-| Slipstream 2B, own format 3.5 bits | 805 / 5.8 ms | 5,848 / 8.7 ms | 16,859 / 11.5 ms | 25,621 / 17.6 ms | 29,361 / 26.4 ms |
-| Slipstream 9B, own format 4.0 bits | 254 / 18.7 ms | 1,874 / 25.9 ms | 5,330 / 36.1 ms | 8,619 / 42.1 ms | 9,526 / 71.3 ms |
-| Slipstream 9B, MLX 4-bit | 198 / 22.7 ms | 1,679 / 29.1 ms | 4,235 / 44.7 ms | 5,065 / 65.8 ms | |
-| TensorRT-LLM, 9B, bf16 | 94 / 27.7 ms | 688 / 55.2 ms | 2,543 / 73.1 ms | 4,610 / 115.1 ms | did not run |
+Sampling (temperature, top_p, top_k, seed) costs 3 to 8 % per step, and a seeded request repeats exactly whatever
+else is in the batch.
 
-Decoding is greedy or sampled (temperature, top_p, top_k, seed); a seeded request repeats exactly, whatever else
-is in the batch, and sampling costs 3 to 8 % per step. Prompts are ingested in chunks of up to 256 columns that
-carry several requests at once: the time to first token for a 900-token prompt is 33 ms on 2B and 95 ms on 9B
-(965 ms and 3,177 ms with one token per step), and when 64 requests of 100 tokens arrive together the median is
-126 ms on 2B (215 ms by steps). The engine saturates from 128 streams: 34,800 tokens per second on 2B and 11,800 on
-9B alone at 256 streams, 31,000 and 10,500 through HTTP. Details in sections 24-33 of the plan.
+### Qwen4-35B-A3B, first numbers
 
-### Qwen4-35B-A3B (in progress)
+Timed with random weights in the real sizes while the real weights are being packed. This times the kernels and
+says nothing about quality. Details in `bench/results/q4-step.txt`.
 
-The target model: 40 layers of four residual streams, 256 routed experts per layer, sparse attention with a learned
-index, a hashed n-gram embedding of 160 million rows. What exists (plan section 36): a reference forward pass
-checked against transformers on tiny random models (`tools/q4_ref.py`), the model's tokenizer and chat protocol
-(`engine/tok.h`, `engine/chat_q4.h`; 0 mismatches against the originals), a packer into the engine's tile format
-(`engine/pack_q4.py`) and the whole forward pass on the GPU (`engine/q4.cu`), which matches the reference layer by
-layer on a tiny model (median relative difference 6e-8). The reference matches transformers on the real checkpoint
-(the same tokens, norms within 1.3e-6).
+| Streams | Per step | Throughput |
+|---|---|---|
+| 1 | 4.9 ms | 203 tok/s |
+| 8 | 8.9 ms | 903 tok/s |
+| 32 | 13.3 ms | 2,402 tok/s |
+| 64 | 23.1 ms | 2,776 tok/s |
+| 128 | 39.3 ms | 3,261 tok/s |
 
-First step times, with random weights in the real sizes while the real weights are being packed (plan section 37,
-`bench/results/q4-step.txt`): one stream 4.9 ms per token (203 tokens/s), 64 streams 2,776 tokens/s, 128 streams
-3,261 tokens/s. The floor for one stream is about 0.9 ms (1.65 GB of weights read per token).
+The floor for one stream is about 0.9 ms per token (1.65 GB of weights read per token at the card's memory
+bandwidth), so the step is 5.4 times above it.
 
-## Layout
+## How it works
 
-| Path | What |
+**One graph per step.** Tokens, positions and all state live on the device, so a decode step is the same chain of
+kernels every time. It is captured once as a CUDA graph and launched once per token. A kernel inside the graph costs
+0.8 microseconds to start (`bench/gridsync.cu`), so the step time is the kernels' own latency.
+
+**All streams share one read of the weights.** A matrix product is `y[stream] = W x[stream]` for every stream in the
+batch at once, so the weights cross the memory bus once per step regardless of how many requests are running.
+
+**Integer tensor cores.** Activations are rotated, scaled so that the largest is 127 and rounded to int8. Weights
+are decoded from their codes into unsigned bytes inside the kernel and multiplied with `mma` (u8 x s8, 32 columns per
+instruction). Sums are exact integers, so a request gets the same tokens whether it runs alone or in a batch of 256.
+
+**Continuous batching.** The server keeps a fixed number of slots. Requests join and leave between steps, prompts
+are ingested in chunks of up to 256 columns that carry several requests at once.
+
+**Qwen4 specifics.** Four residual streams with learned gates between layers, 256 routed experts per layer with
+eight chosen per token, sparse attention with a learned index, and a hashed n-gram embedding of 160 million rows.
+The router runs on the device and writes a job table, so the host never sees a choice; streams that chose the same
+expert share one read of it. The n-gram table (41 GB) stays in host memory, mapped for the device.
+
+## The weight format
+
+Slipstream codes weights from the float original into tiles that the product kernel reads directly. There is no
+decompression step and no intermediate float matrix: the bytes in the file are the bytes the kernel multiplies.
+
+### The idea
+
+| Step | What | Why |
+|---|---|---|
+| 1. Rotate | Columns are multiplied by a fixed vector of signs and passed through a Walsh-Hadamard transform in blocks of up to 4,096 columns | Spreads outliers, so every weight of a row has about the same size |
+| 2. Scale | Each row gets one float scale | The rotated row then fits a fixed integer grid |
+| 3. Code | The scaled weights are coded with a trellis code at 3, 3.5 or 4 bits per weight | A trellis code spends its bits on the sequence, not on each weight alone, and reaches a lower error than rounding at the same size |
+
+At run time the input vector takes the same rotation (once per vector, shared by every matrix that reads it), is
+rounded to int8, and the product is an integer sum:
+
+```
+y[row] = (sum(code[row][k] * x8[k]) - centre * sum(x8)) * x_scale * row_scale[row]
+```
+
+### Codes
+
+| Name | Bits per weight | Bytes per tile | Squared weight error |
+|---|---|---|---|
+| `t3` | 3.0 | 3,072 | |
+| `t3p5` | 3.5 | 3,584 | |
+| `t4` | 4.0 | 4,096 | 0.51 % |
+
+### Tiles
+
+A tile is 16 rows by 512 columns, laid out for one warp: each of the 32 lanes owns 256 weights (two rows, 128
+columns each) as 16-byte words, a few coarse words that hold the trellis path and fine words that hold two more bits
+per weight. A lane decodes four weights with a few multiplications and masks, so decoding costs little more than
+reading.
+
+```
+matrix [N rows][K columns]  ->  [N / 16][K / 512] tiles  ->  [words][32 lanes][16 bytes]
+```
+
+Rows are padded to a multiple of 16 and columns to a multiple of 512.
+
+### Files
+
+A packed model is a directory:
+
+| File | Content |
 |---|---|
-| `engine/v1.cu` | Single-stream engine: one token per step, weights read as 4-bit codes straight from the packed file |
-| `engine/v2.cu` | Many streams per step: shared-weight matrix product on bf16 tensor cores, tile-contiguous weight format, prompt-ingestion prototype |
-| `engine/pack.py` | Packs an MLX 4-bit checkpoint into the engine's weight stream |
-| `engine/compare.py`, `engine/compare_v2.py` | Run an engine binary on the reference prompts and classify every divergence |
-| `ref/` | Numpy reference of the model, reference token files |
-| `engine/serve.cu`, `engine/tok.h` | HTTP server on `v2.cu` (slots, step graphs, continuous batching) and the tokenizer |
-| `bench/` | Microbenchmarks behind the design decisions, the load generator (`loadgen.cpp`, `serve-bench.ps1`), results in `bench/results/` |
-| `tools/` | Offline analysis (weight entropy, output-head statistics) |
-| `report/` | A status snapshot as an image |
+| `q-<tag>.bin` | Every coded matrix, one after the other |
+| `q-<tag>.txt` | Manifest: `name offset size` per entry |
+| `q4-dense.bin`, `q4-dense.txt` | What stays as floats: embeddings, norm weights, small tables (Qwen4) |
+| `dims.txt` | The model's dimensions as compiler flags; the engine is built for one model |
+| `tok.bin` | The tokenizer table |
+
+Each matrix has three manifest entries:
+
+| Entry | Type | Content |
+|---|---|---|
+| `<name>.Q` | bytes | The tiles. The code is read from the size |
+| `<name>.R` | float32 `[N]` | Row scales, with the code's unit folded in |
+| `<name>.G` | float32 `[K]` | The sign vector of the rotation |
+
+Matrices that read the same vector share their sign vector, so the vector is rotated and rounded once. In Qwen4 the
+256 experts of a layer are one matrix, expert `e` being a range of rows.
+
+### Packing a model
+
+```
+python engine\pack_q.py  <float model dir> <packed dir> <tag>          Qwen3.5
+python engine\pack_q4.py <float model dir> <packed dir> <tag>          Qwen4 (resumable)
+```
+
+The encoder (`tools/trellis_enc.cu`) runs on the GPU. `engine/qformat.py` is the format in plain Python: it codes,
+decodes and is what the reference implementations use.
+
+## How correctness is checked
+
+Nothing is timed before it matches an independent implementation.
+
+| What | Against | Result |
+|---|---|---|
+| Qwen3.5 engines | A numpy reference (`ref/qwen35_ref.py`) and TensorFold's output | Same tokens on the reference prompts |
+| Server under load | Each request run alone | Identical tokens, whatever else is in the batch |
+| Qwen4 reference (`tools/q4_ref.py`) | transformers, on the real checkpoint | Same tokens, residual norms within 1.3e-6 |
+| Qwen4 tokenizer | The model's own tiktoken encoding, 9,518 strings | 455,240 tokens, 0 mismatches |
+| Qwen4 chat protocol | The model's chat template, 3,000 conversations | 500,983 tokens, 0 mismatches |
+| Qwen4 engine (`engine/q4.cu`) | The reference with the engine's integer arithmetic, layer by layer on the same input | Median relative difference 6e-8, all generated tokens equal |
+| Qwen4 batching | 40 streams with different prompts against runs alone | Identical tokens |
 
 ## Build and run
 
-Windows, MSVC 2022 build tools, CUDA 13.5:
+Windows, MSVC 2022 build tools, CUDA 13.5.
+
+**Qwen3.5 from an MLX 4-bit checkpoint**
 
 ```
-nvcc -O3 -std=c++17 -arch=sm_120 -I engine -o engine\v1.exe engine\v1.cu
 nvcc -O3 -std=c++17 -arch=sm_120 -I engine -o engine\v2.exe engine\v2.cu
-
-python engine\pack.py <MLX 4-bit model dir> <packed dir>      (writes dims.txt: the -D flags for that model)
-engine\v1.exe <packed dir> <new tokens> <prompt token ids...>
+python engine\pack.py <MLX 4-bit model dir> <packed dir>
 engine\v2.exe <packed dir> <new tokens> <streams, multiple of 8> <prompt token ids...>
+```
 
+**The server**
+
+```
 nvcc -O3 -std=c++17 -arch=sm_120 -I engine -o engine\serve.exe engine\serve.cu
-python tools\make_tok.py <model dir with tokenizer.json> <packed dir>      (writes tok.bin)
+python tools\make_tok.py <model dir with tokenizer.json> <packed dir>
 engine\serve.exe <packed dir> <slots> [port, default 8212]
 ```
 
-The model dimensions are compile-time constants (`M_H`, `M_LAYERS`, `M_INTER`, `M_KH`, `M_VH`, `M_QH`, `M_KVH`,
-`M_UNTIED_HEAD`); the defaults are Qwen3.5-2B, and `dims.txt` in a packed directory holds the flags for that model.
+**Qwen4**
 
-Both engines print the generated token ids, the top-2 margin of every position and the time per step.
+```
+python engine\pack_q4.py <model dir> <packed dir> t4
+nvcc -O3 -std=c++17 -arch=sm_120 <flags from dims.txt> -I engine -o engine\q4.exe engine\q4.cu
+engine\q4.exe <packed dir> t4 --tokens a,b,c --new 32 [--streams n]
+engine\q4.exe random t4 --tokens a,b,c --new 32 [--streams n]        (random weights, for timing)
+```
+
+Model dimensions are compile-time constants. `dims.txt` in a packed directory holds the flags for that model; the
+defaults are Qwen3.5-2B.
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `engine/v1.cu` | Single-stream engine for Qwen3.5 |
+| `engine/v2.cu` | Many-stream engine for Qwen3.5: the product kernels, the own format, prompt ingestion |
+| `engine/serve.cu` | The HTTP server on `v2.cu` |
+| `engine/q4.cu` | The Qwen4 forward pass |
+| `engine/tok.h`, `engine/chat_q4.h`, `engine/json.h` | Tokenizer, Qwen4 chat protocol, JSON |
+| `engine/pack.py`, `engine/pack_q.py`, `engine/pack_q4.py` | Packers: MLX 4-bit, own format for Qwen3.5, own format for Qwen4 |
+| `engine/qformat.py` | The weight format in Python |
+| `ref/` | Numpy reference of Qwen3.5 and reference token files |
+| `tools/` | Reference and checks for Qwen4 (`q4_ref.py`, `q4_truth.py`, `check_chat.py`), quality evaluation, the trellis encoder |
+| `bench/` | Microbenchmarks behind the design decisions, the load generator, results in `bench/results/` |
+| `ANALYSIS-AND-MVP-PLAN.md` | The full log: every measurement, decision and dead end, in order |
