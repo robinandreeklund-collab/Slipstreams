@@ -1004,9 +1004,9 @@ struct Engine4 {
 #ifndef Q4_NO_MAIN
 int main(int argc, char **argv) {
     using namespace q4;
-    if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile] [--vary] [--variant v] [--chunk columns [--seg positions]] [--verify columns]\n"); return 1; }
+    if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile] [--vary] [--variant v] [--chunk columns [--seg positions]] [--logits out.bin [--docs file]] [--verify columns]\n"); return 1; }
     static Engine4 e;
-    std::vector<int> prompt; int n_new = 8, streams = 1, ctx = 256, variant = 0, chunk = 0, seg = 0, verify = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr;
+    std::vector<int> prompt; int n_new = 8, streams = 1, ctx = 256, variant = 0, chunk = 0, seg = 0, verify = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr, *docsf = nullptr, *logitsf = nullptr;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--tokens" && i + 1 < argc) { for (char *p = strtok(argv[++i], ","); p; p = strtok(nullptr, ",")) prompt.push_back(atoi(p)); }
@@ -1021,7 +1021,56 @@ int main(int argc, char **argv) {
         else if (a == "--chunk" && i + 1 < argc) chunk = atoi(argv[++i]);
         else if (a == "--seg" && i + 1 < argc) seg = atoi(argv[++i]);
         else if (a == "--verify" && i + 1 < argc) verify = atoi(argv[++i]);
+        else if (a == "--docs" && i + 1 < argc) docsf = argv[++i];
+        else if (a == "--logits" && i + 1 < argc) logitsf = argv[++i];
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
+    }
+    if (logitsf) {
+        // --logits <file> [--docs <file>]: the logits after every position of every document, as float32 [vocabulary]
+        // rows: document after document, position after position (row p of a document predicts its token p + 1). A
+        // document is --tokens, or each line of --docs (token ids separated by commas or spaces). The documents run
+        // side by side, one stream each, by steps; nothing is generated.
+        std::vector<std::vector<int>> docs;
+        if (docsf) {
+            FILE *f = fopen(docsf, "r"); if (!f) { fprintf(stderr, "cannot open %s\n", docsf); return 1; }
+            std::vector<char> line(1 << 20);
+            while (fgets(line.data(), (int)line.size(), f)) {
+                std::vector<int> d; char *p = line.data();
+                for (;;) { while (*p == ',' || *p == ' ' || *p == '\t') ++p; char *q; const long v = strtol(p, &q, 10); if (q == p) break; d.push_back((int)v); p = q; }
+                if (!d.empty()) docs.push_back(d);
+            }
+            fclose(f);
+        } else if (!prompt.empty()) docs.push_back(prompt);
+        size_t T = 0; std::vector<long long> first(docs.size() + 1, 0);
+        for (size_t d = 0; d < docs.size(); ++d) { T = std::max(T, docs[d].size()); first[d + 1] = first[d] + (long long)docs[d].size(); }
+        if (docs.empty() || (int)T > ctx) { fprintf(stderr, "--logits: need --tokens or --docs, every document within --ctx\n"); return 1; }
+        const int D = (int)docs.size();
+        e.load(argv[1], argv[2], D, ctx, 0); e.configure(D);
+        if (!getenv("Q4_NOGRAPH")) e.capture();
+        FILE *lf = fopen(logitsf, "wb"); if (!lf) { fprintf(stderr, "cannot write %s\n", logitsf); return 1; }
+        std::vector<int> tk(e.B8, 0), pk(e.B8); std::vector<float> lg((size_t)D * nV);
+        long long rows = 0, off = 0; const auto a = std::chrono::steady_clock::now();
+        for (size_t n = 0; n < T; ++n) {
+            for (int b = 0; b < D; ++b) tk[b] = n < docs[b].size() ? docs[b][n] : 0;     // a finished document idles on token 0
+            CK(cudaMemcpy(e.ctl, tk.data(), e.B8 * 4, cudaMemcpyHostToDevice));
+            if (e.hostrows) for (int b = 0; b < D; ++b) e.rows(b, tk[b]);
+            if (e.graph) CK(cudaGraphLaunch(e.graph, e.s)); else e.step([](int) {});
+            CK(cudaStreamSynchronize(e.s));
+            CK(cudaMemcpy(lg.data(), e.logits, (size_t)D * nV * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(pk.data(), e.pick, e.B8 * 4, cudaMemcpyDeviceToHost));
+            for (int b = 0; b < D; ++b) {
+                if (n >= docs[b].size()) continue;
+                const float *r = lg.data() + (size_t)b * nV; int top = 0;
+                for (int v = 1; v < nV; ++v) if (r[v] > r[top]) top = v;
+                off += top != pk[b];
+                _fseeki64(lf, (first[b] + (long long)n) * (long long)nV * 4, SEEK_SET);
+                if (fwrite(r, 4, nV, lf) != (size_t)nV) { fprintf(stderr, "write failed\n"); return 1; }
+                ++rows;
+            }
+        }
+        fclose(lf);
+        printf("logits: %d documents, %lld rows of %d float32 to %s in %.2f s; rows whose largest logit is not the engine's pick: %lld\n",
+               D, rows, nV, logitsf, std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count(), off);
+        return 0;
     }
     const int total = (int)prompt.size() + n_new - 1;
     if (prompt.empty() || total > ctx) { fprintf(stderr, "need --tokens, and prompt + new tokens within --ctx\n"); return 1; }
