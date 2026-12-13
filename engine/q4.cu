@@ -78,15 +78,17 @@ __device__ void norm_rot(const float *src, int n, const float *w, int pos, const
 // ---------------------------------------------------------------- the product for a matrix chosen per job
 // T holds the tiles of mE matrices of N rows one after the other; a job is an expert and up to eight streams that
 // read it (-1: unused). x8 / xt are indexed by stream, y by job: y[job * 8 + slot][ystride]. Otherwise k_mmq.
+// Streams that chose the same expert share a job, so its weights are read once for up to eight of them.
 struct XJob { int expert, stream[8], pad[7]; };
 template <int CODE>
 __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, const XJob *jobs,
-                      int N, int K, int njobs, int RW, int SL, int ystride) {
+                      int N, int K, int njobs, int RW, int SL, int ystride, const int *live) {
     extern __shared__ int ipart[];                           // [RW][SL][32 lanes][4]
     constexpr int W = CODE == 2 ? 24 : CODE == 3 ? 28 : 32, KS = CODE == 2 ? 12 : CODE == 3 ? 6 : 8, CW = CODE == 2 ? 24 : CODE == 3 ? 12 : 16;
     constexpr float CEN = CODE == 2 ? 32347.0f / 256.0f : CODE == 3 ? 21.0f : 28.5f;
     const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
     const int rw = warp / SL, sl = warp % SL, rb = blockIdx.x / njobs, jb = blockIdx.x % njobs, KT = K / 512;
+    if (jb >= *live) return;                                // the grid is laid out for the most jobs a step can have
     const XJob J = jobs[jb];
     const int rs = rb * RW + rw;
     T += (size_t)J.expert * (N / 16) * KT * (W / 4) * 512; srow += (size_t)J.expert * N;
@@ -174,29 +176,40 @@ __global__ void k4_mix_in(const float *hs, const float *hcn, float *hn, const fl
     emit_q<K4, E>(xs, sign, x8 + (size_t)b * K4, xt + (size_t)b * 2);
 }
 // Residual gate, second half: m = sigmoid(up * silu(down / 4)), x = mean over streams of m * hn, inject = 2 sigmoid(. / 4).
-// One block per (stream, 64 values of x), 256 threads: a thread takes one row of the up projection (bf16, R values).
-// x is kept as floats (the router reads it); k4_emit rounds it for the next product.
-__global__ void k4_mix_up(const float *ymix, const float *hn, const uint16_t *mixu, float *xf, float *inj) {
-    __shared__ float a[nR], part[nHC * 64 * Q4_UPT];
-    const int t = threadIdx.x & 255, seg = threadIdx.x >> 8;                 // Q4_UPT threads share a row's dot product
-    const int b = blockIdx.x / (nH / 64), j = blockIdx.x % (nH / 64) * 64 + (t & 63), st = t >> 6;
-    for (int r = threadIdx.x; r < nR; r += blockDim.x) a[r] = silu(ymix[(size_t)b * MIXN + r] * (1.0f / nHC));
-    if (inj && blockIdx.x % (nH / 64) == 0 && threadIdx.x < nHC) inj[b * nHC + threadIdx.x] = 2.0f * sigm(ymix[(size_t)b * MIXN + nR + threadIdx.x] * (1.0f / nHC));
+// One block per (eight streams, 64 values of x): a thread takes one row of the up projection (bf16, R values; Q4_UPT
+// threads share a row) and reads it once for the eight streams. x is kept as floats (the router reads it); k4_emit
+// rounds it for the next product.
+template <int NO>                                            // NO: streams per block (1 or 8), all loops over them unrolled
+__global__ void k4_mix_up(const float *ymix, const float *hn, const uint16_t *mixu, float *xf, float *inj, int B) {
+    __shared__ float a[NO][nR], part[Q4_UPT][NO][256];
+    const int t = threadIdx.x & 255, seg = threadIdx.x >> 8;
+    const int b0 = blockIdx.x / (nH / 64) * NO, jb = blockIdx.x % (nH / 64), j = jb * 64 + (t & 63), st = t >> 6, no = min(NO, B - b0);
+    for (int i = threadIdx.x; i < no * nR; i += blockDim.x) a[i / nR][i % nR] = silu(ymix[(size_t)(b0 + i / nR) * MIXN + i % nR] * (1.0f / nHC));
+    if (inj && jb == 0 && threadIdx.x < no * nHC) inj[(b0 + threadIdx.x / nHC) * nHC + threadIdx.x % nHC] = 2.0f * sigm(ymix[(size_t)(b0 + threadIdx.x / nHC) * MIXN + nR + threadIdx.x % nHC] * (1.0f / nHC));
     __syncthreads();
     const uint16_t *row = mixu + (size_t)(st * nH + j) * nR;
-    float d0 = 0, d1 = 0, d2 = 0, d3 = 0;
-    for (int r = seg * (nR / Q4_UPT); r < (seg + 1) * (nR / Q4_UPT); r += 4) { const uint2 w = *(const uint2 *)(row + r); d0 = fmaf(bf16v((uint16_t)w.x), a[r], d0); d1 = fmaf(bf16v((uint16_t)(w.x >> 16)), a[r + 1], d1); d2 = fmaf(bf16v((uint16_t)w.y), a[r + 2], d2); d3 = fmaf(bf16v((uint16_t)(w.y >> 16)), a[r + 3], d3); }
-    float d = (d0 + d1) + (d2 + d3);
+    float d4[NO][4] = {}, d[NO];                               // four partial sums per stream, as the reference sums in pairs
+    for (int r = seg * (nR / Q4_UPT); r < (seg + 1) * (nR / Q4_UPT); r += 4) {
+        const uint2 w = *(const uint2 *)(row + r);
+        const float w0 = bf16v((uint16_t)w.x), w1 = bf16v((uint16_t)(w.x >> 16)), w2 = bf16v((uint16_t)w.y), w3 = bf16v((uint16_t)(w.y >> 16));
+        #pragma unroll
+        for (int o = 0; o < NO; ++o) if (o < no) { d4[o][0] = fmaf(w0, a[o][r], d4[o][0]); d4[o][1] = fmaf(w1, a[o][r + 1], d4[o][1]); d4[o][2] = fmaf(w2, a[o][r + 2], d4[o][2]); d4[o][3] = fmaf(w3, a[o][r + 3], d4[o][3]); }
+    }
+    #pragma unroll
+    for (int o = 0; o < NO; ++o) d[o] = (d4[o][0] + d4[o][1]) + (d4[o][2] + d4[o][3]);
     if (Q4_UPT > 1) {
-        part[threadIdx.x] = d;
+        #pragma unroll
+        for (int o = 0; o < NO; ++o) part[seg][o][t] = d[o];
         __syncthreads();
         if (seg) return;
-        d = 0; for (int q = 0; q < Q4_UPT; ++q) d += part[q * 256 + t];
+        #pragma unroll
+        for (int o = 0; o < NO; ++o) { float v = 0; for (int q = 0; q < Q4_UPT; ++q) v += part[q][o][t]; d[o] = v; }
         __syncthreads();
     }
-    part[t] = sigm(d) * hn[(size_t)b * K4 + st * nH + j];
+    #pragma unroll
+    for (int o = 0; o < NO; ++o) if (o < no) part[0][o][t] = sigm(d[o]) * hn[(size_t)(b0 + o) * K4 + st * nH + j];
     __syncthreads();
-    if (st == 0) { float acc = 0; for (int q = 0; q < nHC; ++q) acc += part[q * 64 + t]; xf[(size_t)b * nH + j] = acc * (1.0f / nHC); }
+    if (st == 0) for (int o = 0; o < no; ++o) { float acc = 0; for (int q = 0; q < nHC; ++q) acc += part[0][o][q * 64 + t]; xf[(size_t)(b0 + o) * nH + j] = acc * (1.0f / nHC); }
 }
 // hs[stream s] += inject[s] * y.
 __global__ void k4_write(float *hs, const float *inj, const float *y, int ystride) {
@@ -326,20 +339,29 @@ __global__ void k4_attn_soft(const float *qn, const float *Kc, const float *Vc, 
     out[(size_t)b * aOUT + hq * aHD + d] = acc / sum * sigm(proj[(size_t)b * stride + hq * 2 * aHD + aHD + d]);
 }
 
-// Router logits: one block per (stream, 8 experts), a warp per expert. Row mE of the output is the shared expert's gate.
-__global__ void k4_rlog(const float *xf, const float *router, const float *sgate, float *rl) {
-    const int b = blockIdx.x / (mE / 8 + 1), blk = blockIdx.x % (mE / 8 + 1), e = blk * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+// Router logits: one block per (eight streams, 8 experts), a warp per expert: a row of the router is read once for
+// the eight streams. Row mE of the output is the shared expert's gate.
+template <int NO>
+__global__ void k4_rlog(const float *xf, const float *router, const float *sgate, float *rl, int B) {
+    const int b0 = blockIdx.x / (mE / 8 + 1) * NO, blk = blockIdx.x % (mE / 8 + 1), e = blk * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31, no = min(NO, B - b0);
     if (e > mE) return;
-    const float *x = xf + (size_t)b * nH, *r = e < mE ? router + (size_t)e * nH : sgate;
-    float a0 = 0, a1 = 0, a2 = 0, a3 = 0;
-    for (int k = lane * 4; k < nH; k += 128) { const float4 w = *(const float4 *)(r + k), v = *(const float4 *)(x + k); a0 = fmaf(w.x, v.x, a0); a1 = fmaf(w.y, v.y, a1); a2 = fmaf(w.z, v.z, a2); a3 = fmaf(w.w, v.w, a3); }
-    float acc = (a0 + a1) + (a2 + a3);
-    for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
-    if (lane == 0) rl[(size_t)b * (mE + 1) + e] = acc;
+    const float *r = e < mE ? router + (size_t)e * nH : sgate;
+    float a4[NO][4] = {};
+    for (int k = lane * 4; k < nH; k += 128) {
+        const float4 w = *(const float4 *)(r + k);
+        #pragma unroll
+        for (int o = 0; o < NO; ++o) if (o < no) { const float4 v = *(const float4 *)(xf + (size_t)(b0 + o) * nH + k); a4[o][0] = fmaf(w.x, v.x, a4[o][0]); a4[o][1] = fmaf(w.y, v.y, a4[o][1]); a4[o][2] = fmaf(w.z, v.z, a4[o][2]); a4[o][3] = fmaf(w.w, v.w, a4[o][3]); }
+    }
+    #pragma unroll
+    for (int o = 0; o < NO; ++o) if (o < no) {
+        float v = (a4[o][0] + a4[o][1]) + (a4[o][2] + a4[o][3]);
+        for (int q = 16; q > 0; q >>= 1) v += __shfl_xor_sync(0xffffffffu, v, q);
+        if (lane == 0) rl[(size_t)(b0 + o) * (mE + 1) + e] = v;
+    }
 }
 // Softmax over the experts, the best mTOPK renormalized, as job tables for the two expert products; and the gate of
 // the shared expert. 256 threads.
-__global__ void k4_router(const float *rl, XJob *j1, XJob *j2, float *wsel, float *sgw, int *sel) {
+__global__ void k4_router(const float *rl, XJob *j1, XJob *j2, float *wsel, float *sgw, int *sel, int *loc, int *njobs) {
     __shared__ float lg[mE], red[256], ws[mTOPK];
     __shared__ int se[mTOPK];
     const int b = blockIdx.x;
@@ -357,27 +379,47 @@ __global__ void k4_router(const float *rl, XJob *j1, XJob *j2, float *wsel, floa
         for (int r = 0; r < mTOPK; ++r) sum += ws[r];
         for (int r = 0; r < mTOPK; ++r) {
             const int job = b * mTOPK + r;
-            XJob a = {se[r], {b, -1, -1, -1, -1, -1, -1, -1}, {}}, c = {se[r], {job, -1, -1, -1, -1, -1, -1, -1}, {}};
-            j1[job] = a; j2[job] = c; wsel[job] = ws[r] / sum; sel[job] = se[r];
+            XJob a = {se[r], {b, -1, -1, -1, -1, -1, -1, -1}, {}}, c = {se[r], {job * 8, -1, -1, -1, -1, -1, -1, -1}, {}};
+            j1[job] = a; j2[job] = c; wsel[job] = ws[r] / sum; sel[job] = se[r]; loc[job] = job * 8;
         }
         sgw[b] = sigm(rl[(size_t)b * (mE + 1) + mE]);
+        if (b == 0) *njobs = gridDim.x * mTOPK;
     }
+}
+// Many streams: the choices grouped per expert. One block, a thread per expert: it collects the choices that named
+// it (lst: [mE][streams]) and makes a job of every eight. j1 reads x of the streams, j2 the activations of the job's
+// own slots; loc[choice] = job * 8 + slot is where k4_moe_fin finds that choice's output.
+__global__ void k4_group(const int *sel, int nsel, int *lst, int nstreams, XJob *j1, XJob *j2, int *loc, int *njobs) {
+    __shared__ int cnt[mE];
+    const int e = threadIdx.x; int *mine = lst + (size_t)e * nstreams, n = 0;
+    for (int i = 0; i < nsel; ++i) if (sel[i] == e) mine[n++] = i;
+    cnt[e] = (n + 7) / 8;
+    __syncthreads();
+    int base = 0;
+    for (int o = 0; o < e; ++o) base += cnt[o];
+    for (int k = 0; k < (n + 7) / 8; ++k) {
+        XJob a = {e, {-1, -1, -1, -1, -1, -1, -1, -1}, {}}, c = a;
+        for (int g = 0; g < 8 && k * 8 + g < n; ++g) { const int ch = mine[k * 8 + g]; a.stream[g] = ch / mTOPK; c.stream[g] = (base + k) * 8 + g; loc[ch] = (base + k) * 8 + g; }
+        j1[base + k] = a; j2[base + k] = c;
+    }
+    if (e == mE - 1) *njobs = base + cnt[e];
 }
 // gate/up rows (woven) -> silu(gate) * up, rotated and rounded for the down product. One block per vector, I / 4 threads.
 template <int I>
-__global__ void k4_act(const float *gu, int stride, const float *sign, signed char *x8, float *xt) {
+__global__ void k4_act(const float *gu, int stride, const float *sign, signed char *x8, float *xt, const XJob *jobs, const int *njobs) {
     __shared__ __align__(16) float xs[I];
+    if (jobs && ((int)blockIdx.x / 8 >= *njobs || jobs[blockIdx.x / 8].stream[blockIdx.x % 8] < 0)) return;   // with jobs: a block per (job, slot)
     const float2 *p = (const float2 *)(gu + (size_t)blockIdx.x * stride);
     for (int e = 0; e < 4; ++e) { const float2 v = p[threadIdx.x * 4 + e]; xs[threadIdx.x * 4 + e] = silu(v.x) * v.y; }
     __syncthreads();
     emit_q<I, 4>(xs, sign, x8 + (size_t)blockIdx.x * I, xt + (size_t)blockIdx.x * 2);
 }
 // The MLP's output: the chosen experts weighted, plus the gated shared expert; written back through the inject weights.
-__global__ void k4_moe_fin(const float *yd, const float *wsel, const float *ysh, const float *sgw, const float *inj, float *hs) {
+__global__ void k4_moe_fin(const float *yd, const float *wsel, const int *loc, const float *ysh, const float *sgw, const float *inj, float *hs) {
     const int b = blockIdx.x;
     for (int j = threadIdx.x; j < nH; j += blockDim.x) {
         float acc = 0;
-        for (int r = 0; r < mTOPK; ++r) acc += wsel[b * mTOPK + r] * yd[((size_t)(b * mTOPK + r) * 8) * nH + j];
+        for (int r = 0; r < mTOPK; ++r) acc += wsel[b * mTOPK + r] * yd[(size_t)loc[b * mTOPK + r] * nH + j];
         acc += sgw[b] * ysh[(size_t)b * nH + j];
         for (int s = 0; s < nHC; ++s) hs[(size_t)b * K4 + s * nH + j] += inj[b * nHC + s] * acc;
     }
@@ -524,7 +566,7 @@ struct Engine4 {
     float *invf;
     // per step
     int *tok, *pick, *hist, *sel, *ctl, *posd; float *rl; float *hs, *hn, *xf, *inj, *xt, *ymix, *proj, *yout, *ysgu, *ysh, *ykv, *logits, *xts, *xte, *yg, *yd, *wsel, *sgw;
-    float *qkv, *meta, *gout, *qn, *iqb, *score, *asc, *aout; unsigned char *keep; signed char *x8, *x8s, *x8e; XJob *j1, *j2;
+    float *qkv, *meta, *gout, *qn, *iqb, *score, *asc, *aout; unsigned char *keep; signed char *x8, *x8s, *x8e; XJob *j1, *j2; int *loc, *njobs, *lst; bool grouped = false;
     cudaStream_t s = nullptr;
     // --profile: every stage is launched PROF times in a row between two synchronizations and its time is the mean.
     // (A synchronization costs more than most stages here, so timing single launches says nothing.) The state is
@@ -590,7 +632,8 @@ struct Engine4 {
         const int kmax = std::max(std::max(K4, gOUT), aOUT), pmax = std::max(gNIN, aNQKV);
         x8 = z<signed char>((size_t)B8 * kmax); ymix = z<float>((size_t)B8 * MIXN); proj = z<float>((size_t)B8 * pmax); yout = z<float>((size_t)B8 * nH);
         ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); ykv = z<float>((size_t)B8 * 5 * nH); logits = z<float>((size_t)B8 * nV);
-        x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); x8e = z<signed char>((size_t)J * mI); xte = z<float>(J * 2);
+        x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); x8e = z<signed char>((size_t)J * 8 * mI); xte = z<float>(J * 8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8);
+        grouped = B > 1 && !getenv("Q4_NOGROUP");
         yg = z<float>((size_t)J * 8 * 2 * mI); yd = z<float>((size_t)J * 8 * nH); wsel = z<float>(J); sgw = z<float>(B8); j1 = z<XJob>(J); j2 = z<XJob>(J);
         qkv = z<float>((size_t)B * gCONV); meta = z<float>((size_t)B * 2 * gVH); gout = z<float>((size_t)B8 * gOUT);
         qn = z<float>((size_t)B * aQH * aHD); iqb = z<float>((size_t)B * aIH * aID); score = z<float>((size_t)B * (ctx / aRATIO)); keep = z<unsigned char>((size_t)B * (ctx / aRATIO));
@@ -642,7 +685,7 @@ struct Engine4 {
     void mx(const QT &M, int N, const signed char *x, const float *xtp, float *y, const XJob *jobs, int ystride) {
         const int KT = M.K / 512, SL = std::min(KT, 4), RW = 16 / SL, grid = (N + RW * 16 - 1) / (RW * 16) * J;
         const size_t sm = (size_t)RW * SL * 32 * 16;
-#define Q4MX(C) k_mmx<C><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, jobs, N, M.K, J, RW, SL, ystride)
+#define Q4MX(C) k_mmx<C><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, jobs, N, M.K, J, RW, SL, ystride, njobs)
         if (M.code == 2) Q4MX(2); else if (M.code == 3) Q4MX(3); else Q4MX(4);
 #undef Q4MX
     }
@@ -651,12 +694,14 @@ struct Engine4 {
     void gate(const Hyper &h, const float *next_sign, bool inject, const Lay *route = nullptr) {
         run("gate: norm", [&] { k4_mix_in<<<B, K4 / EQ(K4), 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xt); });
         run("gate: down product", [&] { mm(h.mix, x8, xt, ymix, MIXN); });
-        run("gate: up and mix", [&] { k4_mix_up<<<B * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr); });
+        run("gate: up and mix", [&] { if (B == 1) k4_mix_up<1><<<nH / 64, 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B);
+            else k4_mix_up<8><<<B8 / 8 * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B); });
         if (route) {
             side_after_main();
             side([&] {
-                run("router: logits", [&] { k4_rlog<<<B * (mE / 8 + 1), 256, 0, s>>>(xf, route->router, route->sgate, rl); });
-                run("router: choice", [&] { k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel); });
+                run("router: logits", [&] { if (B == 1) k4_rlog<1><<<mE / 8 + 1, 256, 0, s>>>(xf, route->router, route->sgate, rl, B); else k4_rlog<8><<<B8 / 8 * (mE / 8 + 1), 256, 0, s>>>(xf, route->router, route->sgate, rl, B); });
+                run("router: choice", [&] { k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel, loc, njobs); });
+                if (grouped) run("router: group", [&] { k4_group<<<1, mE, 0, s>>>(sel, J, lst, B, j1, j2, loc, njobs); });
             });
             routed = side_mark();
         }
@@ -711,16 +756,16 @@ struct Engine4 {
             side_after_main();
             side([&] {
                 run("shared: gate+up product", [&] { mm(l.sgu, x8, xt, ysgu, 2 * mSI); });
-                run("shared: activation", [&] { k4_act<mSI><<<B, mSI / 4, 0, s>>>(ysgu, 2 * mSI, l.sdown.sign, x8s, xts); });
+                run("shared: activation", [&] { k4_act<mSI><<<B, mSI / 4, 0, s>>>(ysgu, 2 * mSI, l.sdown.sign, x8s, xts, nullptr, nullptr); });
                 run("shared: down product", [&] { mm(l.sdown, x8s, xts, ysh, nH); });
             });
             const cudaEvent_t shared_done = side_mark();
             main_after(routed);
             run("experts: gate+up product", [&] { mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
-            run("experts: activation", [&] { k4_act<mI><<<J, mI / 4, 0, s>>>(yg, 8 * 2 * mI, l.edown.sign, x8e, xte); });
+            run("experts: activation", [&] { k4_act<mI><<<J * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs); });
             run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH); });
             main_after(shared_done);
-            run("experts: sum and write back", [&] { k4_moe_fin<<<B, 256, 0, s>>>(yd, wsel, ysh, sgw, inj, hs); });
+            run("experts: sum and write back", [&] { k4_moe_fin<<<B, 256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); });
             after_layer(i);
         }
         gate(mixer, head.sign, false);
@@ -733,9 +778,9 @@ struct Engine4 {
 
 int main(int argc, char **argv) {
     using namespace q4;
-    if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile]\n"); return 1; }
+    if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile] [--vary] [--variant v]\n"); return 1; }
     static Engine4 e;
-    std::vector<int> prompt; int n_new = 8, streams = 1, ctx = 256; const char *dump = nullptr, *hsdump = nullptr;
+    std::vector<int> prompt; int n_new = 8, streams = 1, ctx = 256, variant = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--tokens" && i + 1 < argc) { for (char *p = strtok(argv[++i], ","); p; p = strtok(nullptr, ",")) prompt.push_back(atoi(p)); }
@@ -745,6 +790,8 @@ int main(int argc, char **argv) {
         else if (a == "--dump" && i + 1 < argc) dump = argv[++i];
         else if (a == "--hs" && i + 1 < argc) hsdump = argv[++i];
         else if (a == "--profile") e.prof = true;
+        else if (a == "--vary") vary = true;
+        else if (a == "--variant" && i + 1 < argc) variant = atoi(argv[++i]);
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
     }
     const int total = (int)prompt.size() + n_new - 1;
@@ -757,11 +804,13 @@ int main(int argc, char **argv) {
     if (df) { fprintf(df, "{\"prompt\": ["); for (size_t i = 0; i < prompt.size(); ++i) fprintf(df, "%s%d", i ? ", " : "", prompt[i]); fprintf(df, "], \"steps\": [\n"); }
     std::vector<int> out, tk(e.B8, 0), pk(e.B8), sel(e.J);
     std::vector<float> hsv(K4), lg(nV);
-    double gen_us = 0, best_us = 1e30; int gen_n = 0, disagree = 0;
+    double gen_us = 0, best_us = 1e30; int gen_n = 0, disagree = 0; std::vector<unsigned> sig(e.B8, 0);   // sig: a hash of a stream's generated tokens
     for (int n = 0; n < total; ++n) {
         const int tok = n < (int)prompt.size() ? prompt[n] : out.back();
         const int forced = n < (int)prompt.size() ? tok : -1;
-        if (n == 0 || forced != tk[0]) { for (int b = 0; b < e.B; ++b) tk[b] = forced; CK(cudaMemcpy(e.ctl, tk.data(), e.B8 * 4, cudaMemcpyHostToDevice)); }
+        // --vary: stream b reads the prompt shifted by 7 * (b + variant), so the streams differ (and choose different
+        // experts); --variant v alone gives every stream the prompt of stream v of such a run.
+        if (n == 0 || n <= (int)prompt.size()) { for (int b = 0; b < e.B; ++b) tk[b] = forced < 0 ? -1 : (forced + 7 * ((vary ? b : 0) + variant)) % nV; CK(cudaMemcpy(e.ctl, tk.data(), e.B8 * 4, cudaMemcpyHostToDevice)); }
         if (df) fprintf(df, "%s{\"pos\": %d, \"token\": %d, \"layers\": [", n ? ",\n" : "", n, tok);
         const auto a = std::chrono::steady_clock::now();
         e.pcur.clear();
@@ -782,6 +831,7 @@ int main(int argc, char **argv) {
         const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count();
         CK(cudaMemcpy(pk.data(), e.pick, e.B8 * 4, cudaMemcpyDeviceToHost));
         for (int b = 1; b < e.B; ++b) disagree += pk[b] != pk[0];
+        if (n >= (int)prompt.size() - 1) for (int b = 0; b < e.B; ++b) sig[b] = sig[b] * 1000003u + (unsigned)pk[b];
         if (n >= (int)prompt.size() - 1) out.push_back(pk[0]);
         if (n >= (int)prompt.size() && !df && !hf) { gen_us += us; ++gen_n; best_us = std::min(best_us, us); }
         if (df) {
@@ -796,6 +846,7 @@ int main(int argc, char **argv) {
     if (df) { fprintf(df, "\n], \"generated\": ["); for (size_t i = 0; i < out.size(); ++i) fprintf(df, "%s%d", i ? ", " : "", out[i]); fprintf(df, "]}\n"); fclose(df); }
     if (hf) fclose(hf);
     printf("generated:"); for (int t : out) printf(" %d", t); printf("\n");
+    { printf("signatures:"); for (int b = 0; b < e.B; ++b) printf(" %08x", sig[b]); printf("\n"); }
     if (e.prof && gen_n) {
         std::vector<std::pair<double, std::string>> v; double sum = 0;
         for (const auto &kv : e.pt) { v.push_back({kv.second, kv.first}); sum += kv.second; }

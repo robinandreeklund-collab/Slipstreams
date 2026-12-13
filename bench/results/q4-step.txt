@@ -1,0 +1,37 @@
+Qwen4-35B-A3B in the engine, step time with random weights in the real sizes (40 layers, 256 experts, vocabulary
+248,320; t4 tiles), RTX 5090, 2026-12-13. engine/q4.exe random t4 --tokens <16> --new 24 [--streams n --vary].
+Best step of a run, best of 2 to 4 runs. Random weights time the kernels; they say nothing about quality.
+
+One stream, in the order the changes were made
+  every stage one kernel, launched from the host, synchronized per step     97,900 us
+  + the gate's up projection and the router logits over many blocks,
+    tokens and positions on the device, the step captured as a graph         6,880 us
+  + attention's preparation a block per vector, DeltaNet convolution
+    on 1,024 threads                                                         6,000 us
+  + router and shared expert on a second stream (branches of the graph)      5,500 us
+  + a warp per tile of K in products with few rows (the gate's 272 x 8192)   5,000 us
+  + two threads per row in the gate's up projection, four partial sums
+    in the DeltaNet state                                                    4,930 us   203 tokens/s
+
+Cost of a stage inside the graph (step time with the stage left out, Q4_SKIP), at the 6,880 us version, us per step:
+  gate: down product 740, gate: norm 682, gate: up and mix 627, attention: prepare 488, deltanet: conv 468,
+  deltanet: state 357, experts: gate+up product 303, router: choice 302, deltanet: in product 298,
+  experts: down product 247, out product 233, gate: round 185, attention: select 175, head product 168,
+  shared: down product 160, out: round 156, shared: gate+up product 142, attention: softmax 133, write back 133,
+  shared: activation 86, experts: activation 83, attention: in product 60, n-gram: gate 49, argmax 31,
+  n-gram: product 24, n-gram: rows 13
+A step is about 900 kernels of 2 to 10 us each. bench/gridsync.exe: an empty kernel as a graph node costs 0.78 us
+(170 blocks), a grid-wide barrier inside one kernel 0.73 us, a barrier on an atomic counter 0.49 us. So the time is
+in the kernels (one block on one multiprocessor is slow), not in their launches.
+
+Many streams, every stream its own prompt (--vary), us per step and tokens per second
+  streams   a job per choice   choices grouped per expert,
+                               gate and router weights read once per 8 streams
+        1        4,945              4,931      203
+        8        7,721              8,863      903
+       32       15,450             13,324    2,402
+       64       29,167             23,052    2,776
+      128            -             39,252    3,261
+      256            -             out of memory (DeltaNet state: 63 MB per stream in float32)
+Check: 40 streams with different prompts give 40 different outputs, and a stream's tokens equal those of a run
+alone with its prompt (5 of 5 compared, tools: --vary / --variant).
