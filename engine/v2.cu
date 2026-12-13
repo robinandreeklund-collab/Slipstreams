@@ -503,14 +503,14 @@ __global__ void k_prep_act(const float *gu, uint16_t *xb, float *gs, const float
     if (qs) emit_q<INTER, QE_ACT>(xs, qs, (signed char *)xb + (size_t)b * INTER, gs + (size_t)b * 2); else emit_x<INTER>(xs, xb + (size_t)b * INTER, gs + (size_t)b * (INTER / 64));
 }
 // Final norm before the output layer, the arithmetic of v1's k_head (256 threads).
-__global__ void k_prep_head(const float *h, const float *r, const float *w, uint16_t *xb, float *gs, const float *qs) {
+__global__ void k_prep_head(const float *h, const float *r, const float *w, uint16_t *xb, float *gs, const float *qs, float *xn) {   // xn: the normalized vector, for the draft head (or null)
     __shared__ float xs[H];
     __shared__ float red[256];
     const int b = blockIdx.x;
     float ss = 0;
     for (int i = threadIdx.x; i < H; i += 256) { const float v = bf16r(h[(size_t)b * H + i] + r[(size_t)b * H + i]); xs[i] = v; ss = fmaf(v, v, ss); }
     const float inv = 1.0f / sqrtf(block_sum(ss, red) / H + EPS);
-    for (int i = threadIdx.x; i < H; i += 256) xs[i] = bf16r(w[i] * (xs[i] * inv));
+    for (int i = threadIdx.x; i < H; i += 256) { xs[i] = bf16r(w[i] * (xs[i] * inv)); if (xn) xn[(size_t)b * H + i] = xs[i]; }
     __syncthreads();
     if (qs) emit_q<H, H / 256>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
 }
@@ -537,6 +537,24 @@ __global__ void k_pf1(const unsigned *p, size_t n32, unsigned *sink) {
     }
     if (acc == 0x9E3779B9u && threadIdx.x == 0) sink[blockIdx.x & 31] = acc;   // keeps the loads alive
 }
+// The draft head (mtp.* of the checkpoint, tools/pack_mtp.py): its input is fc([norm_e(embedding of the token just
+// picked), norm_h(the model's final-normed hidden state)]). This stage writes that concatenation (2 H wide) as the
+// input of the fc product; the head's matrices are 4-bit tiles read with bf16 activations.
+__global__ void k_prep_mtp(const float *emb, const float *hf, const float *ne, const float *nh, uint16_t *xb, float *gs) {
+    __shared__ float xs[2 * H];
+    __shared__ float red[256];
+    const int b = blockIdx.x;
+    emb += (size_t)b * H; hf += (size_t)b * H;
+    float sa = 0, sh = 0;
+    for (int i = threadIdx.x; i < H; i += 256) { sa = fmaf(emb[i], emb[i], sa); sh = fmaf(hf[i], hf[i], sh); }
+    const float ia = 1.0f / sqrtf(block_sum(sa, red) / H + EPS);
+    const float ih = 1.0f / sqrtf(block_sum(sh, red) / H + EPS);
+    for (int i = threadIdx.x; i < H; i += 256) { xs[i] = bf16r(ne[i] * (emb[i] * ia)); xs[H + i] = bf16r(nh[i] * (hf[i] * ih)); }
+    __syncthreads();
+    emit_x<2 * H>(xs, xb + (size_t)b * 2 * H, gs + (size_t)b * (2 * H / 64));
+}
+// The token a column's draft is conditioned on: the one the caller forces (inside a prompt) or the pick just made.
+__global__ void k_mtp_tok(const int *pick, const int *force, int *mtok) { const int c = threadIdx.x; mtok[c] = force[c] >= 0 ? force[c] : pick[c]; }
 // DP = 1: no tensor core. One stream fills one of the 8 columns of an integer tensor-core product; four byte dot
 // products (dp4a) per lane give the same integer sums from the same registers: a lane's four weight words are rows
 // g and g + 8 at columns 4t .. 4t + 3 and 16 + 4t .. 16 + 4t + 3 of a slab of 32, and its two activation words are
@@ -1484,6 +1502,8 @@ struct Batch {
     int qthreads = 512;                // V2_QT: threads per block of k_mmq
     int pf1 = 1, pf1_blocks = 48, pf1_threads = 64, pf1_u = 32; int pf1_maxb = getenv("V2_PF1_MAXB") ? atoi(getenv("V2_PF1_MAXB")) : 32;   // largest batch the conveyor runs for (64 streams: no gain)   // V2_PF1=lead[,blocks,threads,loads in flight]: weight conveyor for one stream, lead in products; -1 = off
     cudaStream_t s2 = nullptr; std::vector<cudaEvent_t> evs; size_t evn = 0; unsigned *pfsink = nullptr;
+    bool mtp_on = false; Layer M; QMat mfc; const float *m_ne = nullptr, *m_nh = nullptr, *m_norm = nullptr;   // the draft head (load_mtp)
+    float *mh = nullptr, *mh2 = nullptr, *hfin = nullptr, *memb = nullptr; int *mst = nullptr, *mpick = nullptr, *mtok = nullptr, *mforce = nullptr; char *mtp_base = nullptr;
     int pair = 0; int *ppick = nullptr;   // pair: 1 = the pick goes to ppick and the host keeps the positions; 2 = also: stream 1 is the next position of stream 0's sequence
     int qdp = 0;                       // V2_DP=1: k_mmq1 with byte dot products instead of the tensor core
     int qfuse1 = 6;                    // V2_FUSE1: one active stream, the input stage inside the product (k_mmq1); bit pre - 1 per stage kind
@@ -1504,7 +1524,7 @@ struct Batch {
     Top *tops = nullptr;               // [streams][sets of 16 rows] candidates of the fused pick
     struct QT { unsigned char *T; float *srow, *sign; int code; };   // code: 2 = t3, 3 = t3p5, 4 = t4
     std::map<const uint32_t *, QT> qt;                      // trellis tiles, row scales and signs of a matrix
-    const float *qsg(const QMat &m) const { return qmode ? qt.at(m.W).sign : nullptr; }
+    const float *qsg(const QMat &m) const { return qmode && qt.count(m.W) ? qt.at(m.W).sign : nullptr; }
     template <class Fn> void each_matrix(Fn fn) {           // (matrix, name in the packed directory, N, K)
         for (int i = 0; i < LAYERS; ++i) {
             Layer &l = base.L[i]; const std::string n = "L" + std::to_string(i) + ".";
@@ -1702,7 +1722,7 @@ struct Batch {
                 CK(cudaMemcpy(dump_host.data(), gs, 8, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(dump_host.data() + 8, xb, K, cudaMemcpyDeviceToHost));
                 fwrite(dump_host.data() + 4, 1, 4, dump); fwrite(dump_host.data() + 8, 1, K, dump);
             }
-            if (qmode) { const int nq = B % (8 * NO) ? 1 : NO; qgo(qt.at(m.W), (const signed char *)xb, gs, y, N, K, nq, B / (8 * nq), RW, SL, ystride, rnd); return; }
+            if (qmode && qt.count(m.W)) { const int nq = B % (8 * NO) ? 1 : NO; qgo(qt.at(m.W), (const signed char *)xb, gs, y, N, K, nq, B / (8 * nq), RW, SL, ystride, rnd); return; }
             const unsigned char *T = tiles.at(m.W);
             if (tall[(int)(lo - lay[0]) / 2] && NO <= 2) {
                 const int gt = (N + 127) / 128 * ng; const size_t st_ = (size_t)SL * 32 * 32 * NO * 4;
@@ -1738,6 +1758,58 @@ struct Batch {
 #undef Q1C
 #undef Q1
         return true;
+    }
+    // The draft head from <dir>/mtp.bin (tools/pack_mtp.py). After the buffers are allocated.
+    bool load_mtp(const char *dir) {
+        const std::string mn = std::string(dir) + "/mtp.txt", wn = std::string(dir) + "/mtp.bin";
+        FILE *f = fopen(mn.c_str(), "r"); if (!f) return false;
+        std::map<std::string, size_t> off; char name[128]; unsigned long long o, sz; size_t total = 0;
+        while (fscanf(f, "%127s %llu %llu", name, &o, &sz) == 3) { off[name] = o; total = o + sz; }
+        fclose(f);
+        std::vector<char> host(total);
+        f = fopen(wn.c_str(), "rb"); if (!f || fread(host.data(), 1, total, f) != total) { fprintf(stderr, "cannot read %s\n", wn.c_str()); exit(1); }
+        fclose(f);
+        CK(cudaMalloc(&mtp_base, total)); CK(cudaMemcpy(mtp_base, host.data(), total, cudaMemcpyHostToDevice));
+        auto q = [&](const char *n) { const std::string a = n; return QMat{(const uint32_t *)(mtp_base + off.at(a + ".W")), (const uint16_t *)(mtp_base + off.at(a + ".S")), (const uint16_t *)(mtp_base + off.at(a + ".B"))}; };
+        auto p = [&](const char *n) { return (const float *)(mtp_base + off.at(n)); };
+        Engine &e = base;
+        M = Layer{}; M.delta = false;
+        mfc = q("M.fc"); M.in = q("M.qkv"); M.out = q("M.o"); M.gu = q("M.gu"); M.down = q("M.down");
+        M.in_norm = p("M.in_norm"); M.post_norm = p("M.post_norm"); M.q_norm = p("M.q_norm"); M.k_norm = p("M.k_norm");
+        m_ne = p("M.ne"); m_nh = p("M.nh"); m_norm = p("M.norm");
+        make_tiles(mfc, H, 2 * H); make_tiles(M.in, N_QKV, H); make_tiles(M.out, H, H); make_tiles(M.gu, N_GU, H); make_tiles(M.down, H, INTER);
+        const size_t C = B;
+        M.K16 = e.zalloc<uint16_t>(C * KVH * e.ctx * HD); M.V16 = e.zalloc<uint16_t>(C * KVH * e.ctx * HD);
+        mh = e.zalloc<float>(C * H); mh2 = e.zalloc<float>(C * H); hfin = e.zalloc<float>(C * H); memb = e.zalloc<float>(C * H);
+        mst = e.zalloc<int>(C * 256); mpick = e.zalloc<int>(C); mtok = e.zalloc<int>(C); mforce = e.zalloc<int>(32);
+        return mtp_on = true;
+    }
+    // The draft head for the Ba columns of the step just made: column c is conditioned on mtok[c] and the hidden state
+    // of column c, at position mst[c * 256]; its pick (the draft of the token after mtok[c]) goes to mpick[c]. With
+    // pair == 2 column 1 is the next position of column 0's sequence and attends through column 0's cache.
+    void mtp_step() {
+        cudaStream_t s = base.s; Engine &e = base; const int ctx = base.ctx;
+        e.go(k_embed, Ba, 256, e.embed.W, e.embed.S, e.embed.B, mtok, memb);
+        k_prep_mtp<<<Ba, 256, 0, s>>>(memb, hfin, m_ne, m_nh, xb, gs);
+        mm(mfc, 2 * H, H, mh, H, 1, lay[4]);
+        k_prep_norm<<<Ba, H / 4, 0, s>>>(mh, r, M.in_norm, mh2, 0, xb, gs, nullptr);
+        mm(M.in, H, N_QKV, proj, N_IN, 1, lay[1]);
+        const size_t np = (size_t)QH * (ctx / CH);
+        for (int c = 0; c < (pair == 2 ? 2 : 1); ++c) {
+            const int nb = pair == 2 ? 1 : Ba;
+            e.go(k_attn_x<1>, nb * QH * (ctx / CH), 512, proj + (size_t)c * N_IN, M.q_norm, M.k_norm, e.cs, e.sn, M.K16, M.V16, mpart + c * np, lpart + c * np, opart + c * np * HD, mix + (size_t)c * H, mst + c * 256, ctx);
+            e.go(k_attn_c, nb * QH * CDP, 512, proj + (size_t)c * N_IN, mpart + c * np, lpart + c * np, opart + c * np * HD, mix + (size_t)c * H, mst + c * 256, ctx);
+        }
+        k_prep_copy<<<Ba, 512, 0, s>>>(mix, xb, gs, nullptr);
+        mm(M.out, H, H, r, H, 1, lay[2]);
+        k_prep_norm<<<Ba, H / 4, 0, s>>>(mh, r, M.post_norm, mh2, 1, xb, gs, nullptr);
+        mm(M.gu, H, N_GU, gu, N_GU, 1, lay[3]);
+        k_prep_act<<<Ba, 512, ACT_DYN, s>>>(gu, xb, gs, nullptr);
+        mm(M.down, INTER, H, r, H, 1, lay[4]);
+        k_prep_head<<<Ba, 256, 0, s>>>(mh2, r, m_norm, xb, gs, qsg(base.headm), nullptr);
+        const int nq = B % (8 * no[5]) ? 1 : no[5];
+        const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
+        k_pick_cols<<<Ba, 1024, 0, s>>>(tops, nset, mpick);
     }
     // The conveyor's launch for product j of the step (4 per layer: in, out, gate+up, down): it may start when
     // everything launched on the main stream so far has finished.
@@ -1828,7 +1900,7 @@ struct Batch {
             CK(cudaEventRecord(evs[evn], s2)); CK(cudaStreamWaitEvent(s, evs[evn], 0)); ++evn;
         }
         if (!head) { k_advance_b<<<Ba, 1, 0, s>>>(st); return; }
-        k_prep_head<<<Ba, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm)); e.tick(1);
+        k_prep_head<<<Ba, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm), mtp_on ? hfin : nullptr); e.tick(1);
         if (qmode && qfuse && !sample) {
             const int nq = B % (8 * no[5]) ? 1 : no[5];
             const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1); e.tick(8);
@@ -1875,7 +1947,7 @@ struct Batch {
             mm(l.down, INTER, H, r, H, 1, lay[4]);
         }
         if (!head) return;
-        k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm));
+        k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm), nullptr);
         const int c = n - 1, gq = c / 16, RW = lay[5][0], SL = lay[5][1], grid = (V + RW * 16 - 1) / (RW * 16);
         const uint16_t *xq = xb + (size_t)gq * 16 * H; const float *gq_s = gs + (size_t)gq * 16 * (H / 64); float *lq = logits + (size_t)gq * 16 * V;
         if (qmode) { const int o8 = c / 8; qgo(qt.at(base.headm.W), (const signed char *)xb + (size_t)o8 * 8 * H, gs + (size_t)o8 * 16, logits + (size_t)o8 * 8 * V, V, H, 1, 1, RW, SL, V, 0); }
@@ -1919,7 +1991,7 @@ struct Batch {
             mm(l.down, INTER, H, r, H, 1, lay[4]); e.tick(7);
         }
         if (head) {
-            k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm));
+            k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm), nullptr);
             const int nq = B % (8 * no[5]) ? 1 : no[5];
             const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
             k_pick_cols<<<B, 1024, 0, s>>>(tops, nset, cpick);
@@ -2199,7 +2271,8 @@ int main(int argc, char **argv) {
             CK(cudaMemset(bt.gKh[i], 0, (size_t)B * LH * GR * LD * 4)); CK(cudaMemset(bt.gDh[i], 0, (size_t)B * LH * LD * GR * 4)); CK(cudaMemset(bt.gMeta[i], 0, (size_t)B * 2 * LH * (GR + 2) * 4));
         }
         CK(cudaMemset(bt.st, 0, (size_t)B * 256 * sizeof(int)));
-        struct Mail { int tok[2], pos[2], pick[2]; }; Mail *mail; CK(cudaHostAlloc(&mail, sizeof(Mail), cudaHostAllocDefault));
+        const bool mtp = getenv("V2_MTP") && bt.load_mtp(argv[1]);   // V2_MTP=1: the drafts come from the model's draft head
+        struct Mail { int tok[2], pos[2], pick[2], force[2], draft[2]; }; Mail *mail; CK(cudaHostAlloc(&mail, sizeof(Mail), cudaHostAllocDefault));
         const cudaStream_t s = bt.base.s;
         cudaGraphExec_t pass[2];
         for (int c = 0; c < 2; ++c) {
@@ -2208,30 +2281,36 @@ int main(int argc, char **argv) {
             CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
             CK(cudaMemcpyAsync(bt.tok, mail->tok, 2 * sizeof(int), cudaMemcpyHostToDevice, s));
             CK(cudaMemcpyAsync(bt.st, &mail->pos[0], sizeof(int), cudaMemcpyHostToDevice, s)); CK(cudaMemcpyAsync(bt.st + 256, &mail->pos[1], sizeof(int), cudaMemcpyHostToDevice, s));
+            if (mtp) { CK(cudaMemcpyAsync(bt.mst, &mail->pos[0], sizeof(int), cudaMemcpyHostToDevice, s)); CK(cudaMemcpyAsync(bt.mst + 256, &mail->pos[1], sizeof(int), cudaMemcpyHostToDevice, s));
+                       CK(cudaMemcpyAsync(bt.mforce, mail->force, 2 * sizeof(int), cudaMemcpyHostToDevice, s)); }
             bt.step(true);
+            if (mtp) { k_mtp_tok<<<1, 2, 0, s>>>(bt.ppick, bt.mforce, bt.mtok); bt.mtp_step(); CK(cudaMemcpyAsync(mail->draft, bt.mpick, 2 * sizeof(int), cudaMemcpyDeviceToHost, s)); }
             CK(cudaMemcpyAsync(mail->pick, bt.ppick, 2 * sizeof(int), cudaMemcpyDeviceToHost, s));
             CK(cudaStreamEndCapture(s, &g)); CK(cudaGraphInstantiate(&pass[c], g, 0)); CK(cudaGraphDestroy(g));
         }
         std::vector<int> G;
         int p = 0, x = prompt[0], passes = 0, pairs = 0, held = 0; unsigned long long rng = 88172645463325252ull;
         for (; p + 1 < (int)prompt.size(); ++p) {                // the prompt, a position per pass
-            mail->tok[0] = prompt[p]; mail->tok[1] = 0; mail->pos[0] = p; mail->pos[1] = p + 1;
+            mail->tok[0] = prompt[p]; mail->tok[1] = 0; mail->pos[0] = p; mail->pos[1] = p + 1; mail->force[0] = prompt[p + 1]; mail->force[1] = -1;
             CK(cudaGraphLaunch(pass[0], s)); CK(cudaStreamSynchronize(s));
         }
-        x = prompt.back();
+        x = prompt.back(); mail->force[0] = mail->force[1] = -1;
+        int nd = -1, drafted = 0;                                // the head's draft of the token after x (none yet)
         const auto ta = clk::now();
         while ((int)G.size() < n_new && p + 2 < ctx) {
             const size_t at = G.size();
-            const bool two = (p + 1) % GR != GR - 1 && at < R.size();
+            const bool two = (p + 1) % GR != GR - 1 && at < R.size() && (!mtp || nd >= 0);
             int d = 0;
-            if (two) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; d = (double)(rng >> 11) / 9007199254740992.0 < q ? R[at] : (R[at] + 1) % V; }
+            if (two && mtp) { d = nd; ++drafted; }
+            else if (two) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; d = (double)(rng >> 11) / 9007199254740992.0 < q ? R[at] : (R[at] + 1) % V; }
             mail->tok[0] = x; mail->tok[1] = d; mail->pos[0] = p; mail->pos[1] = p + 1;
             CK(cudaGraphLaunch(pass[two], s)); CK(cudaStreamSynchronize(s)); ++passes; pairs += two;
-            G.push_back(mail->pick[0]); x = mail->pick[0]; ++p;
-            if (two && mail->pick[0] == d) { G.push_back(mail->pick[1]); x = mail->pick[1]; ++p; ++held; }
+            G.push_back(mail->pick[0]); x = mail->pick[0]; ++p; nd = mtp ? mail->draft[0] : -1;
+            if (two && mail->pick[0] == d) { G.push_back(mail->pick[1]); x = mail->pick[1]; ++p; ++held; nd = mtp ? mail->draft[1] : -1; }
         }
         const double tms = ms(ta, clk::now());
         int differ = -1; for (int i = 0; i < std::min((int)G.size(), n_new); ++i) if (G[i] != R[i]) { differ = i; break; }
+        if (mtp) printf("PAIR: drafts from the draft head: %d sent, %d held (%.1f %%)\n", drafted, held, drafted ? 100.0 * held / drafted : 0.0);
         printf("PAIR: drafts right with probability %.2f: %d tokens in %d passes (%d with a draft, %d held), %.2f ms = %.1f tok/s, %.1f us/pass, %.2f tokens per pass; %s\n",
                q, (int)G.size(), passes, pairs, held, tms, G.size() / tms * 1e3, tms * 1e3 / std::max(1, passes), (double)G.size() / std::max(1, passes),
                differ < 0 ? "tokens equal to plain decoding" : "tokens DIFFER from plain decoding");
