@@ -1417,6 +1417,7 @@ struct Batch {
     void init(const char *dir, int ctx, int streams, int cols = 0) {
         B = streams; Ba = streams;
         const size_t C = std::max(streams, cols);
+        if (getenv("V2_GDN_HALF")) gdn_half = atoi(getenv("V2_GDN_HALF")) != 0;   // before the state is allocated: half precision takes half the bytes
         base.load(dir, ctx);
         if (ACT_DYN) CK(cudaFuncSetAttribute((const void *)k_prep_act, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)ACT_DYN));
         CK(cudaFuncSetAttribute((const void *)k_mmtall<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));   // up to 23 slices
@@ -1434,7 +1435,7 @@ struct Batch {
         mpart = e.zalloc<float>(C * QH * (ctx / CH)); lpart = e.zalloc<float>(C * QH * (ctx / CH)); opart = e.zalloc<float>(C * QH * (ctx / CH) * HD);
         for (int i = 0; i < LAYERS; ++i) {
             Layer &l = e.L[i];
-            if (l.delta) { l.saved = e.zalloc<float>((size_t)B * 4 * CONV); l.S = e.zalloc<float>((size_t)B * LH * LD * LD);
+            if (l.delta) { l.saved = e.zalloc<float>((size_t)B * 4 * CONV); l.S = e.zalloc<float>((size_t)B * LH * LD * LD / (gdn_half ? 2 : 1));
                            gKh[i] = e.zalloc<float>((size_t)B * LH * GR * LD); gDh[i] = e.zalloc<float>((size_t)B * LH * LD * GR); gMeta[i] = e.zalloc<float>((size_t)B * 2 * LH * (GR + 2)); }
             else { l.K16 = e.zalloc<uint16_t>((size_t)B * KVH * ctx * HD); l.V16 = e.zalloc<uint16_t>((size_t)B * KVH * ctx * HD); }
         }
@@ -1736,7 +1737,6 @@ int main(int argc, char **argv) {
                                     &bt.lay[2][0], &bt.lay[2][1], &bt.lay[3][0], &bt.lay[3][1], &bt.lay[4][0], &bt.lay[4][1], &bt.lay[5][0], &bt.lay[5][1]);
     if (getenv("V2_SKIP")) bt.skip = atoi(getenv("V2_SKIP"));
     if (getenv("V2_MMFLAGS")) bt.mmflags = atoi(getenv("V2_MMFLAGS"));
-    if (getenv("V2_GDN_HALF")) bt.gdn_half = atoi(getenv("V2_GDN_HALF")) != 0;
     if (getenv("V2_TALL")) sscanf(getenv("V2_TALL"), "%d,%d,%d,%d,%d,%d", &bt.tall[0], &bt.tall[1], &bt.tall[2], &bt.tall[3], &bt.tall[4], &bt.tall[5]);
     if (B % 16) for (int &v : bt.no) v = 1;
     if (getenv("V2_NO")) sscanf(getenv("V2_NO"), "%d,%d,%d,%d,%d,%d", &bt.no[0], &bt.no[1], &bt.no[2], &bt.no[3], &bt.no[4], &bt.no[5]);
