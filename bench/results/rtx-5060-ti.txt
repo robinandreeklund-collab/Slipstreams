@@ -271,3 +271,56 @@ HTTP, 65a6a03: c1 538.7, c8 2,565.3, c32 5,562.6, c64 7,920.4 tok/s (JSON: serve
    One limitation matters for the server: V2_LAYOUT is one layout for every batch size (configure() leaves the
    layout alone once it is set), so the server cannot use these three as they are. That would take a table by
    batch size in configure(), and a 36-SM card wants different entries from the 5090's.
+
+==================================================================================================================
+Round 4 at dfb7ad0: the list in bench/results/next-on-the-second-card.txt
+==================================================================================================================
+Merged main up to dfb7ad0 (V2_MTP_ROWS back to 98,304; V2_MTP_ROWS2 for the chained call, default 4,096; mm_bar
+reads the SM count). Rebuilt. The card was somewhat noisier this round: the default one-stream step came out at
+2,563 us against 2,478 before. Every comparison below is interleaved, so the conclusions hold.
+
+3. Correctness (done first): logits SHA-256 FBA0FC301283F65516A712893784F23C2EB357487EAA5DFDB0C84CC5034BBA5D,
+   0 rows off, token line equal - with the default and the tuned layout.
+
+1. HTTP c=1: the regression is gone, and 65,536 rows beats 98,304 on that prompt in every round
+   three rounds, alternating, serve-bench c=1, 256 tokens, median of 3:
+     V2_MTP_ROWS=98304 (default)   576.7 / 591.3 / 595.2 tok/s   3,237-3,311 us a pass
+     V2_MTP_ROWS=65536             597.0 / 614.7 / 618.6 tok/s   3,155-3,206 us a pass   (+3.5 to +4.0 %)
+
+2. The third column with V2_MTP_ROWS2 (pass mode, one stream, best of 3 interleaved rounds; all "tokens equal")
+                               2 col 98,304   2 col 65,536   3 col 98,304   3 col 65,536   3 col, ROWS2=32,768
+   France, 256    tok/s          592.4          606.4          602.1          611.8          652.5
+                  us/pass        3,337          3,260          3,617          3,560          3,716
+                  tok/pass        1.98           1.98           2.18           2.18           2.42
+   t1 chat, 300   tok/s          510.2          518.3          477.3          476.3          470.5
+                  tok/pass        1.70           1.69           1.78           1.76           1.78
+   t2 free, 300   tok/s          500.7          515.5          503.0          502.0          499.8
+                  tok/pass        1.68           1.68           1.88           1.84           1.89
+   Japan, 256     tok/s          525.3          532.4          522.1          524.8          519.2
+                  tok/pass        1.78           1.74           1.90           1.89           1.98
+   sum of tok/s                2,128.6        2,172.6        2,104.5        2,115.5        2,142.0
+   What it says:
+   * V2_MTP_ROWS2=4,096 does what it should to the time. The third column now costs ~280 us a pass over two
+     columns (3,617 against 3,337), against ~435 us before. That is 8 % of a pass instead of 12-16 %.
+   * But 4,096 rows loses chained drafts on the loadgen prompts: France 2.18 against 2.42 tokens a pass at 32,768,
+     Japan 1.90 against 1.98. On t1 and t2 it costs nothing. This is the 32,768 story again: 4,096 was judged on
+     300 tokens of one text.
+   * Net, the third column is still not a default: summed over the four texts every three-column configuration is
+     below two columns at 65,536 (2,104-2,142 against 2,173). It wins only France with ROWS2=32,768 (652 tok/s,
+     +7.6 % over the best two-column), and loses 6-9 % on the chat text whichever rows it reads.
+   * V2_MTP_ROWS=65,536 against 98,304, two columns: higher on all four texts (+1.4 to +3.0 %), +2.1 % summed. With
+     the HTTP result above, it holds and should be the default.
+
+4. mm_bar on 36 SMs
+   mm_bar is only reached at V2_BAR=1 (the default is 4), so the default layout sweep cannot change. The limit is
+   also now STRICTER on this card - a grid of at most 36 blocks instead of 170 - so no shape was opened.
+   V2_BAR=1 against the default, one stream, 4 interleaved rounds (min / median):
+     default                                   2,563 / 2,641
+     V2_BAR=1                                  2,849 / 2,959   DIFF
+     tuned layout                              2,492 / 2,533
+     tuned layout, V2_BAR=1                    2,838 / 2,949   DIFF
+     tuned layout, V2_BAR=2                    2,582 / 2,586   DIFF
+     16,1,16,1,8,2,16,1,2,6,8,1, V2_BAR=1      3,078 / 3,089   DIFF   (larger row sets, to keep grids <= 36)
+     8,2,8,2,4,4,8,2,2,6,8,1, V2_BAR=1         2,941 / 2,949   DIFF
+   -> V2_BAR=1 loses 280-350 us whatever the layout. DIFF is expected: modes 1 and 2 join the activation's scale
+      across groups, where 4 keeps one a group. Nothing to keep.

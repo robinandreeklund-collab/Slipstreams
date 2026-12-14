@@ -15,12 +15,34 @@ what was done, what came out, and what is still open.
 | `bench/ab-interleave.sh` | the round-robin A/B script every keep/drop decision was taken with (`STREAMS=n` for many streams; flags token-line changes) |
 | `bench/pair-interleave.sh` | the same for pass mode (`V2_PAIR...`): tok/s, us/pass, tokens/pass, "tokens equal" |
 
-The engine code is unchanged. The measurements came in three rounds:
+The engine code is unchanged. The measurements came in four rounds:
 1. `b6fb3ac`: sweeps, profile, the tables further down.
 2. `cc6a00c`: everything re-run against `b6fb3ac` binaries, run interleaved.
-3. **`65a6a03`, the latest `main`** (merged into this branch): the open items of the first two rounds.
+3. `65a6a03`: the open items of the first two rounds.
+4. **`dfb7ad0`, the latest `main`** (merged into this branch): the list in `next-on-the-second-card.txt`.
 
 Each round is a section of `rtx-5060-ti.txt`. The short version follows, newest first.
+
+## Round 4 at `dfb7ad0`: the list from `next-on-the-second-card.txt`
+
+- **Correctness**: the logits hash is still `FBA0FC30…4BBA5D`, the token line equal, with both layouts.
+- **The HTTP regression is gone, and 65,536 rows should be the default.** HTTP c=1, three alternating rounds:
+  98,304 gives 577-595 tok/s, 65,536 gives 597-619 (+3.5 to +4.0 % every round). In pass mode over the four
+  texts, 65,536 is higher on every one (+1.4 to +3.0 %), +2.1 % summed (2,173 against 2,129).
+- **`V2_MTP_ROWS2=4096` cuts the third column's cost but not its verdict.**
+  - The cost over two columns falls to ~280 us a pass (8 %), from ~435.
+  - But 4,096 rows loses chained drafts on the loadgen prompts. France: 2.18 tokens a pass, against 2.42 at
+    32,768. Japan: 1.90 against 1.98.
+  - Summed over four texts, every three-column configuration (2,105-2,142) is below two columns at 65,536
+    (2,173).
+  - It wins only France with `V2_MTP_ROWS2=32768`: 652 tok/s, +7.6 %. It loses 6-9 % on the chat text whatever
+    it reads.
+  - 4,096 was judged on one text, the same trap as 32,768 was.
+- **`mm_bar`**: no shape opened.
+  - It is only reached at `V2_BAR=1`, and the new limit is stricter here (36 blocks, not 170).
+  - `V2_BAR=1` loses 280-350 us at every layout tried, and changes the tokens (joined activation scales, by
+    design).
+  - The default one-stream layout sweep is unaffected, so it was not repeated.
 
 ## Round 3 at `65a6a03`: the open items, measured
 
@@ -160,11 +182,11 @@ interleaved run that holds on a re-run.
 
 ## Open: decisions and code, no measurement left on this card
 
-Everything the first two rounds left open has been measured (round 3). What remains needs a decision or code:
-- **`V2_MTP_ROWS` default**: 65,536 or 98,304 instead of 32,768 (the sums above). Neither the card nor the
-  measurement is in doubt; the choice of texts that judge it is.
-- **The third column**: off as a default. If kept, gate it on the recent hit rate of the chained drafts. A
-  separate row count for the chained call needs a knob before it can be measured.
+Everything left open has been measured (rounds 3 and 4). What remains needs a decision or code:
+- **`V2_MTP_ROWS` default**: 65,536 (round 4: ahead of 98,304 on HTTP c=1 and on all four texts).
+- **`V2_MTP_ROWS2` default**: 4,096 loses chained drafts on both loadgen prompts. Judge it over more than one
+  text before keeping it; 32,768 was the better value on this card's four.
+- **The third column**: off as a default. Gate it on the recent hit rate of the chained drafts if it is kept.
 - **The conveyor**: ~200 us a step (8 %) if it can stay off the SMs while the latency-bound stages run.
 - **Layouts by batch size and SM count** in `configure()`: 1/8 streams `4,8,4,8,2,8,2,4,2,6,8,1`, 32
   `16,1,4,8,2,8,4,2,4,3,8,2`, 64 `2,2,4,4,8,2,8,1,4,3,4,1` on 36 SMs (-2.7 to -5.4 %). Today one `V2_LAYOUT`
