@@ -460,3 +460,34 @@ What it says
     512 stays. That is the opposite of a latency stage that wants small blocks: with 36 SMs and the conveyor
     holding them, the norm needs every thread it gets. (The 5090 numbers differ; nothing here says they should
     match.)
+
+==================================================================================================================
+Round 8 at 3f49cb5: the coarse head across batch sizes (asked for by the main session)
+==================================================================================================================
+Merged main up to 3f49cb5 (two bits a weight is the default; V2_CHEAD=0 gives the exact head). Rebuilt.
+Correctness: logits SHA-256 FBA0FC30...4BBA5D (the --logits path keeps the exact head), token line equal.
+
+Step time in us, default layout and conveyor for each batch size, 4 interleaved rounds (min / median). No
+configuration changed the token line of the run (200 tokens a stream).
+
+  streams  exact (V2_CHEAD=0)  two bits (default)        one bit (V2_CHEAD=2)
+     1     2,420 / 2,423       2,164 / 2,175  -10.6 %    2,023 / 2,042  -16.4 %
+     8     2,887 / 2,897       2,752 / 2,753   -4.7 %    2,600 / 2,602   -9.9 %
+    16     3,538 / 3,538       3,506 / 3,506   -0.9 %    3,392 / 3,395   -4.1 %
+           (second round: exact 3,537, two bits 3,506)
+    24     4,424 / 4,425       4,563 / 4,564   +3.1 %    4,564 / 4,566   +3.2 %
+    32     4,799 / 4,805       5,035 / 5,036   +4.9 %    5,019 / 5,020   +4.6 %
+    64     7,823 / 7,823       8,500 / 8,505   +8.7 %    8,499 / 8,548   +8.6 %
+
+What it says
+  * The saving does not scale with the batch. The coarse head's 95 MB saving is per step, but its cost grows with
+    the columns: each column's coarse pass runs over every row, and the exact rows of each column's 64 best sets
+    are read on top. At one stream that costs nothing next to the bytes saved; by 24 streams it costs more than
+    them.
+  * On this card the break lies between 16 and 24 streams. Two bits still wins at 16 (-31 us, both rounds) and
+    loses at 24 (+139 us). One bit wins a little longer at 16 (-146 us), then matches two bits from 24 up, so above
+    the break the cost is the coarse machinery, not its bit width.
+  -> The coarse head wants a batch cut-off the way the conveyor got one: on up to 16 streams, exact from 24, on
+     this card. Whether that cut-off scales with the SM count the way the conveyor's did is not measured: the
+     coarse pass is arithmetic over every row, so a bigger card should carry it to a larger batch, but that needs
+     the 5090's own sweep.
