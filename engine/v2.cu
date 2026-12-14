@@ -2687,7 +2687,16 @@ struct Batch {
         cudaGraph_t g; cudaGraphExec_t ge;
         CK(cudaStreamBeginCapture(base.s, cudaStreamCaptureModeGlobal));
         step(head);
-        CK(cudaStreamEndCapture(base.s, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(base.s, &g));
+        if (getenv("ENGINE_PROFILE")) {                       // a step's launches, which is part of what fixed time is
+            size_t n = 0; CK(cudaGraphGetNodes(g, nullptr, &n));
+            std::vector<cudaGraphNode_t> nd(n); CK(cudaGraphGetNodes(g, nd.data(), &n));
+            int kern = 0, cpy = 0, other = 0;
+            for (size_t i = 0; i < n; ++i) { cudaGraphNodeType t; CK(cudaGraphNodeGetType(nd[i], &t));
+                if (t == cudaGraphNodeTypeKernel) ++kern; else if (t == cudaGraphNodeTypeMemcpy || t == cudaGraphNodeTypeMemset) ++cpy; else ++other; }
+            printf("GRAPH: a step is %zu nodes - %d kernels, %d copies, %d other; %.1f a layer\n", n, kern, cpy, other, (double)kern / LAYERS);
+        }
+        CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         return ge;
     }
 };

@@ -50,3 +50,19 @@ What it measured that this card cannot yet
 - Per-batch layouts: -2.7 % at 8 streams, -5.4 % at 32 and -4.6 % at 64, each with its own V2_LAYOUT. The server
   cannot use them, because one layout applies to every batch size - so a layout per batch size is a change worth
   making.
+
+Where the fixed time might be: 297 launches a step
+--------------------------------------------------
+ENGINE_PROFILE now prints the decode graph's node count, which needs no quiet card: a step is 297 nodes, every one
+of them a kernel, 12.4 a layer. Nothing in it is a copy or an event, which is as it should be.
+
+A graph node still costs something to issue - a few tenths of a microsecond each on this architecture, so roughly a
+hundred to a hundred and fifty microseconds of a step at 297 of them. Against the 460 us of fixed time the two-card
+fit gives, that is a third of it, in a place that no amount of bandwidth tuning touches. The rest sits in the
+stages that are latency-bound rather than byte-bound, which the profile already names.
+
+The 12.4 a layer is the number to attack, and the way to attack it is fusion: a layer runs a norm, an input
+product, the DeltaNet kernels, an output product, a second norm, the gate and up product, the activation and the
+down product, each as its own launch, with the small ones costing more in issue than in work. The two already
+fused - the norm into the product's prologue (V2_FUSE1) and the activation into the down product's epilogue - are
+the pattern for the rest.
