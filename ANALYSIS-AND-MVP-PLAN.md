@@ -2111,3 +2111,9 @@ epilogue and takes the best of 15,520 sets: argmax 14.8 -> 5.7 us, no megabyte a
 The drafter rounds with the wide rotation and takes its candidates from the head's sets; proposing 0.88 -> 0.84 ms.
 HTTP with the drafter 375 to 838 tok/s. The second column of a launch costs 0.25 ms more than the third because
 with two columns the experts fill the card and the shared expert's stages stop running beside them for free.
+
+**Programmatic launch.** Every captured graph's kernel-to-kernel edges are programmatic; every kernel waits for
+the one before it and, when its grid is at most one block a multiprocessor, releases the next one at once, so the
+gap between kernels is spent while work still runs. The same bits. A step 2.95 -> 2.66 ms, eight columns 5.44 ->
+5.20 ms. Over HTTP 353 to 367 tok/s undrafted, 396 to 872 drafted. The drafter's round queued behind the target's
+launch (+1 %); a smaller drafter vocabulary lost more guesses than it saved time (off).

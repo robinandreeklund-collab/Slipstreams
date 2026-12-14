@@ -31,7 +31,7 @@ static constexpr int dWIN = 2048, dMAXC = 8192;                 // the sliding w
 static constexpr int dKV = dKVH * dHD, dQKV = dH + 2 * dKV, dCW = 2 * 2 * (dH / dCG);
 
 // RMSNorm of one position's hidden, times a weight.
-__global__ void d_norm(const float *x, const float *w, float *y, int n) {
+__global__ void d_norm(const float *x, const float *w, float *y, int n) { PDL_WAIT();
     __shared__ float sh[32];
     const int b = blockIdx.x; const float *p = x + (size_t)b * dH;
     float a = 0;
@@ -50,13 +50,13 @@ __global__ void d_norm(const float *x, const float *w, float *y, int n) {
 }
 
 // The shared embedding of the block's tokens (the target's table, bf16, the same width).
-__global__ void d_embed(const uint16_t *embed, const int *tok, float *hd) {
+__global__ void d_embed(const uint16_t *embed, const int *tok, float *hd) { PDL_WAIT();
     const int b = blockIdx.x; const uint16_t *e = embed + (size_t)tok[b] * dH;
     for (int i = threadIdx.x; i < dH; i += blockDim.x) hd[(size_t)b * dH + i] = bf16v(e[i]);
 }
 
 // Per-head RMSNorm of q and k, then the rotation. qkv is [block][dQKV]: q, then k, then v.
-__global__ void d_rope(float *qkv, const float *qn, const float *kn, const int *pos0, int blk, int rotp) {
+__global__ void d_rope(float *qkv, const float *qn, const float *kn, const int *pos0, int blk, int rotp) { PDL_WAIT();
     const int b = blockIdx.x / (dQH + dKVH), h = blockIdx.x % (dQH + dKVH);
     const bool isq = h < dQH;
     float *v = qkv + (size_t)b * dQKV + (isq ? (size_t)h * dHD : (size_t)dH + (size_t)(h - dQH) * dHD);
@@ -87,7 +87,7 @@ __global__ void d_rope(float *qkv, const float *qn, const float *kn, const int *
 
 // One context position a column: the key (normed a head, rotated to its position) and the value of one layer,
 // from the target's fused taps. This is the drafter's whole view of the text - it reads no token but the anchor.
-__global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, const int *ctl) {
+__global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, const int *ctl) { PDL_WAIT();
     const int pos0 = ctl[0], ncols = ctl[1];
     const int b = blockIdx.x / dKVH, h = blockIdx.x % dKVH, i = threadIdx.x;   // blockDim == dHD
     if (b >= ncols) return;
@@ -116,7 +116,7 @@ __global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, con
 // W: [block position][key head][blocks of keys][query head of it][dHD]; MS: the same down to the query head, {max, sum}.
 static constexpr int dAK = 32, dANC = dWIN / dAK, dAHK = dQH / dKVH;
 static_assert(dHD == 128 && dAHK == 8 && dBLOCK <= dAK, "a lane holds four values of a key and lanes 0..7 the eight query heads");
-__global__ void d_attn_part(const float *qkv, const float *K, const float *V, float *W, float *MS, const int *nctxp) {
+__global__ void d_attn_part(const float *qkv, const float *K, const float *V, float *W, float *MS, const int *nctxp) { PDL_WAIT();
     __shared__ float sco[dAHK][dAK];
     const int nctx = *nctxp, c0 = nctx > dWIN ? nctx - dWIN : 0, nc = nctx - c0;
     const int b = blockIdx.x / (dKVH * (dANC + 1)), kvh = blockIdx.x / (dANC + 1) % dKVH, c = blockIdx.x % (dANC + 1);
@@ -195,7 +195,7 @@ __global__ void d_attn_part(const float *qkv, const float *K, const float *V, fl
     #pragma unroll
     for (int h = 0; h < dAHK; ++h) wp[(size_t)h * dHD] = acc[h];
 }
-__global__ void d_attn_comb(const float *W, const float *MS, float *out, const int *nctxp) {
+__global__ void d_attn_comb(const float *W, const float *MS, float *out, const int *nctxp) { PDL_WAIT();
     __shared__ float wsh[dANC + 1], red[dHD / 32];
     const int nctx = *nctxp, nc = nctx > dWIN ? dWIN : nctx, nb = (nc + dAK - 1) / dAK;   // blocks of context keys in use
     const int b = blockIdx.x / dQH, hq = blockIdx.x % dQH, kvh = hq / dAHK, h = hq % dAHK, d = threadIdx.x, lane = d & 31;
@@ -228,7 +228,7 @@ __global__ void d_attn_comb(const float *W, const float *MS, float *out, const i
     out[(size_t)b * dH + (size_t)hq * dHD + d] = acc / sum;
 }
 // Causal: block position b reads the context (the last dWIN positions) and the block up to itself.
-__global__ void d_attn(const float *qkv, const float *K, const float *V, float *out, const int *nctxp) {
+__global__ void d_attn(const float *qkv, const float *K, const float *V, float *out, const int *nctxp) { PDL_WAIT();
     const int nctx = *nctxp;
     const int b = blockIdx.x / dQH, h = blockIdx.x % dQH, kvh = h / (dQH / dKVH), t = threadIdx.x;   // blockDim == dHD
     const float *q = qkv + (size_t)b * dQKV + (size_t)h * dHD;
@@ -260,7 +260,7 @@ __global__ void d_attn(const float *qkv, const float *K, const float *V, float *
 
 // Conv(x)_p = k[0] . x_p + k[1] . x_{p-1}, the kernel being the base plus one correction a group of channels.
 // Position 0 has no predecessor inside the block; it is given zero, which the description leaves open.
-__global__ void d_conv(const float *x, const float *base, const float *corr, float *y, int place) {
+__global__ void d_conv(const float *x, const float *base, const float *corr, float *y, int place) { PDL_WAIT();
     const int b = blockIdx.x;                                  // written to its own buffer: positions share no block
     const float *bk = base + (size_t)place * 2 * dH;
     for (int i = threadIdx.x; i < dH; i += blockDim.x) {
@@ -277,7 +277,7 @@ __global__ void d_conv(const float *x, const float *base, const float *corr, flo
 // are already at or above it). Then everything at or above the floor - a few dozen values - is gathered and ranked.
 // Ties are broken by the lower token, as an argmax a candidate would.
 static constexpr int dGATH = 512;
-__global__ void d_topk(const float *logits, int *cand, float *una) {
+__global__ void d_topk(const float *logits, int *cand, float *una) { PDL_WAIT();
     const int b = blockIdx.x, t = threadIdx.x, nt = blockDim.x; const float *p = logits + (size_t)b * nV;
     __shared__ float mx[1024]; __shared__ float gv[dGATH]; __shared__ int gi[dGATH]; __shared__ int cnt; __shared__ float floorv;
     float m = -3.0e38f;
@@ -305,8 +305,8 @@ __global__ void d_topk(const float *logits, int *cand, float *una) {
 // The same from the head's TOP epilogue: the best row of every set of sixteen rows, so 15,520 values a position and
 // not 248,320, and no logit written. A candidate that shares its set with a better one is not seen (the set keeps
 // one row); the best is always there. A proposal is a guess either way - the target decides what is kept.
-__global__ void d_topk_t(const Top *tops, int nset, int *cand, float *una) {
-    const int b = blockIdx.x, t = threadIdx.x, nt = blockDim.x; const Top *p = tops + (size_t)b * nset;
+__global__ void d_topk_t(const Top *tops, int stride, int *cand, float *una, int nset) { PDL_WAIT();
+    const int b = blockIdx.x, t = threadIdx.x, nt = blockDim.x; const Top *p = tops + (size_t)b * stride;
     __shared__ float mx[1024]; __shared__ float gv[dGATH]; __shared__ int gi[dGATH]; __shared__ int cnt; __shared__ float floorv;
     float m = -3.0e38f;
     for (int i = t; i < nset; i += nt) m = fmaxf(m, p[i].v);
@@ -330,11 +330,22 @@ __global__ void d_topk_t(const Top *tops, int nset, int *cand, float *una) {
     }
 }
 
+// THE ROUND WITHOUT THE HOST IN IT. What the target accepted is decided where its picks are: a guess holds while the
+// pick before it is that guess, the first pick after is the target's own and the next block's anchor, and the block
+// sits behind the accepted positions. The host reads the same picks afterwards and counts the same way.
+// ctl: [0] the launch's first position, [1] its columns, [2] how many guesses may hold, [3..] the columns' tokens.
+__global__ void d_accept(const int *cpick, const int *ctl, int *tok, int *posd) { PDL_WAIT();
+    if (threadIdx.x) return;
+    int k = 0; while (k < ctl[2] && cpick[k] == ctl[3 + 1 + k]) ++k;
+    tok[0] = cpick[k]; for (int i = 1; i < dBLOCK; ++i) tok[i] = D_MASK;
+    posd[0] = ctl[0] + k + 1;
+}
+
 // The selector's walk. A candidate's score is its logit plus how well it follows the token chosen before it:
 // sum over the rank of predecessor[prev] * hidden * successor[candidate]. Greedy, a position after the other, which
 // is what makes the block a sentence instead of eight separate best guesses. One block of dR threads.
 __global__ void d_walk(const int *cand, const float *una, const float *hp, const uint16_t *pred, const uint16_t *succ,
-                       const int *tok, int *pick, float *conf, int blk) {
+                       const int *tok, int *pick, float *conf, int blk) { PDL_WAIT();
     __shared__ float part[dTOPK][dR / 32]; __shared__ int prev;
     const int t = threadIdx.x;
     if (t == 0) { prev = tok[0]; pick[0] = tok[0]; }
@@ -364,7 +375,7 @@ __global__ void d_walk(const int *cand, const float *una, const float *hp, const
 
 // silu(gate) * up of the woven gate/up rows, rotated and rounded for the down product. Eight values a thread: dI / 4
 // threads would be more than a block may hold, and a launch that asks for them does not run and does not say so.
-__global__ void d_act(const float *gu, const float *sign, signed char *x8, float *xt) {
+__global__ void d_act(const float *gu, const float *sign, signed char *x8, float *xt) { PDL_WAIT();
     __shared__ __align__(16) float xs[dI];
     const float2 *p = (const float2 *)(gu + (size_t)blockIdx.x * 2 * dI);
     for (int e = 0; e < 8; ++e) { const float2 v = p[threadIdx.x * 8 + e]; xs[threadIdx.x * 8 + e] = silu(v.x) * v.y; }
@@ -373,7 +384,7 @@ __global__ void d_act(const float *gu, const float *sign, signed char *x8, float
 }
 static_assert(dI / 8 <= 1024 && dI % 256 == 0, "the activation's vector in one block of whole warps");
 
-__global__ void d_add(float *dst, const float *src, int n) {
+__global__ void d_add(float *dst, const float *src, int n) { PDL_WAIT();
     const int b = blockIdx.x;
     for (int i = threadIdx.x; i < dH; i += blockDim.x) dst[(size_t)b * dH + i] += src[(size_t)b * dH + i];
 }
@@ -399,6 +410,10 @@ struct Drafter {
     // wide rotation (k4_emit_w), four blocks of four warps a position and a scale a piece of 512. A proposal has
     // some twenty-seven of these roundings. It changes the drafter's floats, never the reply: the target decides.
     float *xtw = nullptr; bool wrot = !getenv("D_WROT") || atoi(getenv("D_WROT"));
+    // D_VOC: the drafter proposes only among the head's first D_VOC rows (rounded to 16). The tokenizer numbers its
+    // pieces in the order they were merged, which is roughly how common they are, so the first rows are the words a
+    // proposal mostly needs; a guess outside them is never made, and the target decides as always.
+    int voc = getenv("D_VOC") ? (std::min(atoi(getenv("D_VOC")), nV) + 15) / 16 * 16 : 0;
     Top *tops = nullptr; bool toph_want = !getenv("D_TOPH") || atoi(getenv("D_TOPH"));   // D_TOPH=0: the head writes its logits and the candidates are picked from them
     signed char *a8 = nullptr; float *at = nullptr;
     int *tokd = nullptr, *posd = nullptr, *pickd = nullptr;
@@ -444,7 +459,7 @@ struct Drafter {
         candd = z<int>(dBLOCK * dTOPK); unad = z<float>(dBLOCK * dTOPK); hproj = z<float>((size_t)dBLOCK * dR);
         tokd = z<int>(dBLOCK); posd = z<int>(1); pickd = z<int>(dBLOCK);
         CK(cudaHostAlloc(&hpick, dBLOCK * sizeof(int), cudaHostAllocDefault)); CK(cudaHostAlloc(&hconf, dBLOCK * sizeof(float), cudaHostAllocDefault));
-        CK(cudaHostAlloc(&hin, 16 * sizeof(int), cudaHostAllocDefault)); actl = z<int>(2);
+        CK(cudaHostAlloc(&hin, 32 * sizeof(int), cudaHostAllocDefault)); actl = z<int>(16);
         for (int i = 0; i < dBLOCK; ++i) { hpick[i] = 0; hconf[i] = 1.0f; }
         printf("drafter: %d layers, block %d, taps %d, tiles and codebooks loaded\n", dL, dBLOCK, dTAPN);
     }
@@ -471,7 +486,7 @@ struct Drafter {
                 cudaGraph_t cg; CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
                 CK(cudaMemcpyAsync(actl, hin + 9, 2 * sizeof(int), cudaMemcpyHostToDevice, s));
                 absorb_body(B, 0);
-                CK(cudaStreamEndCapture(s, &cg)); CK(cudaGraphInstantiate(&g, cg, 0)); CK(cudaGraphDestroy(cg));
+                CK(cudaStreamEndCapture(s, &cg)); pdl_edges(cg, 2); CK(cudaGraphInstantiate(&g, cg, 0)); CK(cudaGraphDestroy(cg));
             }
             CK(cudaGraphLaunch(g, s));
         } else {
@@ -483,6 +498,33 @@ struct Drafter {
         CK(cudaGetLastError());
         if (dumpdir) { char n[64]; snprintf(n, 64, "taps_%d_%d_%d.bin", pos0, ncols, B); dump(n, e->dtap, (size_t)dTAPN * B * dH);
                        snprintf(n, 64, "ht_%d.bin", pos0); dump(n, ht, (size_t)dBLOCK * dH); }
+    }
+    // The rest of a round, queued behind the target's launch and not waited for: every column of the launch becomes
+    // context (the rows past the accepted ones sit above the context's end and the next launch writes over them),
+    // the device counts what held, and the next block is proposed from the pick after it. One wait a round, not
+    // three, and the host is back with the tokens and the next guesses together. After it the caller sets nctx to
+    // pos0 + accepted + 1. False: not this time (a dump, a timed run, the context full) - absorb and propose as before.
+    std::map<int, cudaGraphExec_t> tg; bool tails = !getenv("D_TAIL") || atoi(getenv("D_TAIL"));
+    bool tail(int n, int B, int pos0, const int *col, int kmax) {
+        if (!tails || !graphs || dumpdir || timed || n > dBLOCK || pos0 + n > dMAXC) return false;
+        cudaStream_t s = e->s;
+        hin[9] = pos0; hin[10] = n; hin[11] = kmax; for (int i = 0; i < n; ++i) hin[12 + i] = col[i];
+        cudaGraphExec_t &g = tail_graph(B);
+        CK(cudaGraphLaunch(g, s));
+        return true;
+    }
+    cudaGraphExec_t &tail_graph(int B) {                     // captured once a width; prepare them before a timed run
+        cudaStream_t s = e->s;
+        cudaGraphExec_t &g = tg[B];
+        if (!g) {
+            cudaGraph_t cg; CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+            CK(cudaMemcpyAsync(actl, hin + 9, 11 * sizeof(int), cudaMemcpyHostToDevice, s));
+            absorb_body(B, 0);
+            d_accept<<<1, 32, 0, s>>>(e->cpick, actl, tokd, posd);
+            run(dBLOCK);
+            CK(cudaStreamEndCapture(s, &cg)); pdl_edges(cg, 2); CK(cudaGraphInstantiate(&g, cg, 0)); CK(cudaGraphDestroy(cg));
+        }
+        return g;
     }
     void absorb_body(int B, int c0) {
         cudaStream_t s = e->s;
@@ -521,7 +563,7 @@ struct Drafter {
                 CK(cudaMemcpyAsync(tokd, hin, dBLOCK * sizeof(int), cudaMemcpyHostToDevice, s));
                 CK(cudaMemcpyAsync(posd, hin + 8, sizeof(int), cudaMemcpyHostToDevice, s));
                 run(dBLOCK);
-                CK(cudaStreamEndCapture(s, &cg)); CK(cudaGraphInstantiate(&pg, cg, 0)); CK(cudaGraphDestroy(cg));
+                CK(cudaStreamEndCapture(s, &cg)); pdl_edges(cg, 2); CK(cudaGraphInstantiate(&pg, cg, 0)); CK(cudaGraphDestroy(cg));
             }
             CK(cudaGraphLaunch(pg, s));
             return;
@@ -554,7 +596,9 @@ struct Drafter {
         if (selector) { e->bench1("d: selector product", [&] { e->mmg(sel, x8, xtw, hproj, dR, dH / 512, XTW, 8); });
                         e->bench1("d: top candidates (logits)", [&] { d_topk<<<dBLOCK, 1024, 0, s>>>(logits, candd, unad); }, 40);
                         e->bench1("d: head product (sets)", [&] { e->head_top(x8, xtw, tops, 8); }, 40);
-                        e->bench1("d: top candidates (sets)", [&] { d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad); }, 40);
+                        e->bench1("d: top candidates (sets)", [&] { d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad, nV / 16); }, 40);
+                        if (voc) { e->bench1("d: head product (vocabulary)", [&] { e->head_top(x8, xtw, tops, 8, voc); }, 40);
+                                   e->bench1("d: top candidates (vocabulary)", [&] { d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad, voc / 16); }, 40); }
                         e->bench1("d: walk", [&] { d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk); }); }
         e->bench1("d: embed", [&] { d_embed<<<dBLOCK, 256, 0, s>>>(e->embed, tokd, hd); });
     }
@@ -600,12 +644,12 @@ struct Drafter {
         d_norm<<<dBLOCK, 512, 0, s>>>(hd, outn, hn, dH);
         if (dm) dump("final.bin", hn, (size_t)dBLOCK * dH);
         const bool toph = wrot && toph_want && !dm;
-        if (toph) { k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, 8); }
+        if (toph) { k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, 8, voc); }
         else prod(e->head, hn, blk, logits, nV);            // the target's own head, shared
         tick(3);
         if (selector) {                                     // top candidates a position, then the walk through them
             prod(sel, hn, blk, hproj, dR);
-            if (toph) d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad);
+            if (toph) d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad, voc ? voc / 16 : nV / 16);
             else d_topk<<<dBLOCK, 1024, 0, s>>>(logits, candd, unad);
             d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk);
             CK(cudaMemcpyAsync(hconf, confd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
@@ -628,6 +672,7 @@ struct Drafter {
     void load(const std::string &, const std::string &) {
         fprintf(stderr, "--drafter: this binary was built without the drafter (add the -D flags of the drafter pack's dims.txt)\n"); exit(1); }
     int nctx = 0;
+    bool tail(int, int, int, const int *, int) { return false; }
     void absorb(int, int, int, int = 0) {}
     void propose(int) {}
 };

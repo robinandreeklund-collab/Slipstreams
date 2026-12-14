@@ -950,3 +950,43 @@ bandwidth, which is the third column's price. The second pays 0.25 ms more, and 
 grouping, block shapes, the lean chunk). With one column the shared expert's three stages run beside the routed
 experts on the second stream, on multiprocessors the experts leave idle; with two columns the experts fill the
 card and the shared path waits its turn - 5.8 us a layer, 0.23 ms. It is work that was hidden, not a slow kernel.
+
+PROGRAMMATIC LAUNCH: THE GAP BETWEEN KERNELS SPENT WHILE THERE IS STILL WORK
+
+A step is some 800 kernels. Every captured graph now turns its kernel-to-kernel edges programmatic, and every
+kernel begins with griddepcontrol.wait (the kernel before it done, its writes seen) and then, if its grid is at
+most one block a multiprocessor, launch_dependents: the next kernel's blocks are placed while this one runs and
+wait at their own start. Nothing is read before the wait, so the arithmetic is the same to the bit (signature
+11e0b3e2; chunks of 1 to 128 columns, 0 picks differ; draft == no draft over 416 tokens).
+
+  variant                                              step      8 columns   drafted (CLI)
+  ordinary edges                                       2.95 ms   5.44 ms     524 tok/s
+  programmatic, released at block exit                 2.85      5.33        533
+  released before the wait (kernels placed deep)       2.78      6.01        502
+  released after the wait, every grid                  2.77      5.78        506
+  released after the wait, grids <= one a multiproc.   2.66      5.20        550
+  + a product's first weights read before the wait     no gain: the registers cost more than the head start
+
+A wide grid gains nothing from blocks that only wait and they took room from its work: the chunk's products are
+many columns wide. Q4_PDL / Q4_PDLC / D_PDL = 0 restore ordinary edges in step, chunk and drafter graphs.
+
+The drafter's round, measured on the way (CLI, width 8, 900 tokens):
+  absorb + accept + next proposal queued behind the target's launch, one wait a round (D_TAIL)   +1 %
+  candidates only among the head's first rows (D_VOC = 16k / 32k / 64k rows; off by default)
+      propose 0.81 -> 0.65 ms, but confirmed 53.4 -> 47.0 / 47.7 / 51.3 %: 504 / 508 / 521 against 524 tok/s
+  The 4-bit n-gram table (format session): KL s4n minus s4e -0.0045 +- 0.0041, no measurable cost.
+
+ONE STREAM OVER HTTP:
+
+  reply                                   no drafter   drafter    before (no drafter / drafter)
+  a short story                             366.3       395.7      326.0 / 375.3
+  a Python function                         361.5       741.8      326.1 / 722.0
+  how a transformer picks a token           365.9       512.7      326.2 / 485.7
+  a table (198 tokens)                      352.5       537.2      318.6 / 508.1
+  'The capital of France is'                362.6       597.0      324.2 / 559.9
+  'Once upon a time'                        367.0       431.7      330.9 / 408.8
+  'def quicksort(arr):'                     354.8       871.5      322.7 / 838.1
+  thinking on, code                         365.2       640.9      324.6 / 608.4
+
+The same eight hashes with and without the drafter, no differences between runs.
+Floor 1,215 tok/s: 3.3 x away undrafted, 1.4 to 3.1 x drafted.

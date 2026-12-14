@@ -27,7 +27,7 @@ __device__ __forceinline__ void mma_bf16(float *c, uint32_t a0, uint32_t a1, uin
 __device__ __forceinline__ uint32_t fragb(uint32_t b) { return 0x41804180u | ((b * 0x8008u) & 0x00780078u); }
 template <int X>                                            // X: timing experiments, 16 = no weight loads, 32 = no tensor products
 __global__ void k_mmt(const unsigned char *T, const uint16_t *xb, const float *gs, float *y, int N, int K, int nsg, int RW, int SL,
-                      int ystride, int rnd) {
+                      int ystride, int rnd) { PDL_WAIT();
     extern __shared__ float part[];                          // [RW][SL][32 lanes][8]
     const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
     // rnd: bit 0 = round to bf16; bit 1 = grid ordered by stream group first (an SM then tends to keep the same
@@ -94,7 +94,7 @@ __global__ void k_mmt(const unsigned char *T, const uint16_t *xb, const float *g
 // Grid: (row blocks) x (stream groups of 8 * NO). part: [RW][SL][32 lanes][4 * NO].
 template <int NO>
 __global__ void k_mmtn(const unsigned char *T, const uint16_t *xb, const float *gs, float *y, int N, int K, int nsg, int RW, int SL,
-                       int ystride, int rnd) {
+                       int ystride, int rnd) { PDL_WAIT();
     extern __shared__ float part[];
     const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
     const int rw = warp / SL, sl = warp % SL, rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, G = K / 64;
@@ -154,7 +154,7 @@ __global__ void k_mmtn(const unsigned char *T, const uint16_t *xb, const float *
 // part: [SL][32 lanes][8 row sets][4 * NO].
 template <int NO>
 __global__ void k_mmtall(const unsigned char *T, const uint16_t *xb, const float *gs, float *y, int N, int K, int nsg, int SL,
-                         int ystride, int rnd) {
+                         int ystride, int rnd) { PDL_WAIT();
     extern __shared__ float part[];
     const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, sl = threadIdx.x >> 5;
     const int rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, G = K / 64, s0 = sg * 8 * NO, nrs = N / 16;
@@ -247,10 +247,13 @@ template <int K, int E> __device__ __forceinline__ void emit_q(float *xs, const 
 // it saved. A slot holds the step in which its stage was written; g_step is bumped once a step, so a waiting block
 // can tell this step's value from the last one, which is what a captured graph cannot carry in an argument.
 __device__ unsigned g_step = 0, g_bar[64] = {};
-__global__ void k_gen() { ++g_step; }
+__global__ void k_gen() { PDL_WAIT(); ++g_step; }
 // V2_GSELF: with a scale a slice, the warp scales its own integers (see gself below). The same values as the
 // loop over the groups, added in the same order, but the compiler may fuse a multiply into an add differently, so
 // it is on only where the including file asks: the replies of the engines that do not ask stay bit for bit.
+#ifndef V2_PDLW
+#define V2_PDLW 0                                            // q4.cu: a product's first weights before the wait
+#endif
 #ifndef V2_GSELF
 #define V2_GSELF 0
 #endif
@@ -275,19 +278,23 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
     const int gl = glist ? glist[rs] : rs;
     const bool dead = gl < 0;                                // a slot the list does not use: nothing is written for it
     const int rsg = dead ? 0 : gl;
-    uint32_t w0[PRE ? CW : 1];
+    uint32_t w0[PRE || V2_PDLW ? CW : 1];
     const int kt00 = sl * (K / 512) / SL;
+    // The first tile's coarse words do not depend on any stage: they are asked for before the wait for the kernel
+    // before (V2_PDLW, a programmatic launch) or for block 0's activation (PRE), and are in flight meanwhile.
+    const bool early = (PRE ? blockIdx.x != 0 : V2_PDLW && !glist) && NR == 1 && rsg * 16 < N;
+    if (early) {
+        const uint4 *q0 = (const uint4 *)(T + ((size_t)rsg * (K / 512) + kt00) * (W / 4) * 512) + lane;
+        #pragma unroll
+        for (int c = 0; c < CW / 4; ++c) { const uint4 v = q0[c * 32]; w0[4 * c] = v.x; w0[4 * c + 1] = v.y; w0[4 * c + 2] = v.z; w0[4 * c + 3] = v.w; }
+    }
+    PDL_WAIT();
     if (PRE == 4 || PRE == 8) {                              // the activation of the gate and up product, for every column
         constexpr int E4 = PRE == 8 ? 8 : 16;                // values a thread: the block has K / E4 threads
         float *xs = (float *)ipart;
         const unsigned gen = *(volatile unsigned *)&g_step;
-        // Every block that is going to wait asks for its first tile's coarse words first. They do not depend on the
-        // stage, so they are in flight while block 0 computes it: that is the whole point of the arrangement.
-        if (blockIdx.x != 0 && rsg * 16 < N) {
-            const uint4 *q0 = (const uint4 *)(T + ((size_t)rsg * (K / 512) + kt00) * (W / 4) * 512) + lane;
-            #pragma unroll
-            for (int c = 0; c < CW / 4; ++c) { const uint4 v = q0[c * 32]; w0[4 * c] = v.x; w0[4 * c + 1] = v.y; w0[4 * c + 2] = v.z; w0[4 * c + 3] = v.w; }
-        }
+        // Every block that is going to wait asked for its first tile's coarse words above (early): they are in
+        // flight while block 0 computes the stage, which is the whole point of the arrangement.
         if (blockIdx.x == 0) {
             for (int b = 0; b < nact; ++b) {
                 for (int i = threadIdx.x; i < K; i += blockDim.x) {
@@ -326,7 +333,7 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
         for (int r = 0; r < NR; ++r) {
             const bool lv = (rsg + r) * 16 < N;              // a set past the last row repeats the first one and is never written
             p[r] = (const uint4 *)(T + ((size_t)(lv ? rsg + r : rsg) * KT + kt) * (W / 4) * 512) + lane;
-            if (PRE && NR == 1 && kt == kt00 && blockIdx.x != 0) {
+            if ((PRE || V2_PDLW) && NR == 1 && kt == kt00 && early) {
                 #pragma unroll
                 for (int i = 0; i < CW; ++i) w[0][i] = w0[i];   // asked for before the wait
                 continue;
@@ -468,7 +475,7 @@ template <int NO, int WR = 0, int BITS = 2>
 __global__ void k_chead(const uint32_t *__restrict__ C, const float *__restrict__ srow, uint32_t lvl,
                         const signed char *__restrict__ x8, const float *__restrict__ xt, Top *top,
                         int N, int K, int nsg, int ystride, float *lg = nullptr, int lgstride = 0,
-                        const int *__restrict__ glist = nullptr) {
+                        const int *__restrict__ glist = nullptr) { PDL_WAIT();
     const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
     const int rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, rw = rb * (int)(blockDim.x >> 5) + warp;
     const int gl = glist ? glist[rw] : rw;                   // the set this warp reads; negative is a dead slot
@@ -532,7 +539,7 @@ __global__ void k_chead(const uint32_t *__restrict__ C, const float *__restrict_
 }
 // V2_CHEAD_CHECK=1: the same step decided twice, by the two stages and by the exact head over every row, so the
 // disagreements are counted where they happen instead of being guessed from a token sequence that diverges once.
-__global__ void k_argmax_only(const Top *top, int nset, int *tok, float *val = nullptr) {   // the pick and its value
+__global__ void k_argmax_only(const Top *top, int nset, int *tok, float *val = nullptr) { PDL_WAIT();   // the pick and its value
     __shared__ Top red[32];
     const Top *tp = top + (size_t)blockIdx.x * nset;
     Top t = {-INFINITY, 0x7fffffff, -INFINITY};
@@ -551,7 +558,7 @@ __global__ void k_argmax_only(const Top *top, int nset, int *tok, float *val = n
 }
 // Both picks carry an exact logit - the two-stage one is recomputed from the exact head - so what a disagreement
 // costs is the gap between them, in logits, and that is the number that says whether it matters at all.
-__global__ void k_cmp_tok(const int *a, const int *b, int n, unsigned *cnt, const float *va, const float *vb, float *gap) {
+__global__ void k_cmp_tok(const int *a, const int *b, int n, unsigned *cnt, const float *va, const float *vb, float *gap) { PDL_WAIT();
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) {
         atomicAdd(cnt + 1, 1u);
@@ -566,7 +573,7 @@ __global__ void k_cmp_tok(const int *a, const int *b, int n, unsigned *cnt, cons
 // Where the set holding the exact best row lies in the coarse order, as a histogram over the steps: this is the one
 // number the size of the list has to cover, and it is measured on the states the engine actually visits. One block a
 // column; bin b counts a rank below 1 << b.
-__global__ void k_chead_rank(const Top *ctop, const Top *xtop, int nset, unsigned *hist) {
+__global__ void k_chead_rank(const Top *ctop, const Top *xtop, int nset, unsigned *hist) { PDL_WAIT();
     __shared__ int red[32], besti;
     const int tid = threadIdx.x, c = blockIdx.x;
     const Top *cp = ctop + (size_t)c * nset, *xp = xtop + (size_t)c * nset;
@@ -606,7 +613,7 @@ __global__ void k_chead_rank(const Top *ctop, const Top *xtop, int nset, unsigne
 constexpr int CPB = 32;                                      // bins of the cut
 constexpr float CPR = 16.0f;                                 // over this many logits below the best
 constexpr int CPC = 64;                                      // columns it can reserve a slot for
-__global__ void k_cpick(const Top *ctop, int nset, int ns, int ngl, int k, int *glist, int *cnt) {
+__global__ void k_cpick(const Top *ctop, int nset, int ns, int ngl, int k, int *glist, int *cnt) { PDL_WAIT();
     extern __shared__ unsigned char mark[];
     __shared__ int hist[CPB], cut, red[32], redi[32], res[CPC];
     __shared__ float bestv[CPC];
@@ -777,7 +784,7 @@ __device__ __forceinline__ void emit_x(const float *xs, uint16_t *xb, float *gs)
 // warp, and the rotation is latency - dependent round trips through shared memory - so this is the same lever that
 // the activation stage gained from (V2_NORM_TH names the thread count; H / E4 threads).
 template <int E4 = 4>
-__global__ void k_prep_norm(const float *x, const float *r, const float *w, float *h_out, int add, uint16_t *xb, float *gs, const float *qs) {
+__global__ void k_prep_norm(const float *x, const float *r, const float *w, float *h_out, int add, uint16_t *xb, float *gs, const float *qs) { PDL_WAIT();
     __shared__ __align__(16) float xs[H];
     __shared__ float aux[H / 128], auxl[H / 128];
     constexpr int NV = E4 / 4;                               // float4s a thread
@@ -820,7 +827,7 @@ __global__ void k_prep_norm(const float *x, const float *r, const float *w, floa
     if (qs) emit_q<H, E4>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
 }
 // x as given (attention output).
-__global__ void k_prep_copy(const float *x, uint16_t *xb, float *gs, const float *qs) {
+__global__ void k_prep_copy(const float *x, uint16_t *xb, float *gs, const float *qs) { PDL_WAIT();
     __shared__ float xs[H];
     const int b = blockIdx.x;
     for (int i = threadIdx.x; i < H; i += blockDim.x) xs[i] = x[(size_t)b * H + i];
@@ -829,7 +836,7 @@ __global__ void k_prep_copy(const float *x, uint16_t *xb, float *gs, const float
 }
 // Gated DeltaNet output (v1's MODE 3): per-head RMS norm of y, times silu(z) and the norm weight (128 wide).
 // LH * 32 threads: warp = value head, a lane holds four values.
-__global__ void k_prep_gdn(const float *yv, const float *sz, const float *w, uint16_t *xb, float *gs, const float *qs) {
+__global__ void k_prep_gdn(const float *yv, const float *sz, const float *w, uint16_t *xb, float *gs, const float *qs) { PDL_WAIT();
     __shared__ float xs[H];
     const int b = blockIdx.x, hd = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const float *v = yv + (size_t)b * H + hd * LD + lane * 4, *z = sz + (size_t)b * H + hd * LD + lane * 4, *wq = w + lane * 4;
@@ -846,7 +853,7 @@ __global__ void k_prep_gdn(const float *yv, const float *sz, const float *w, uin
 constexpr int QE_ACT = INTER / 768;                        // values per thread of k_prep_act with the int8 tail (768 threads)
 constexpr int ACT_GR = INTER / qblock(INTER);     // rotation groups of the activation: one block each in k_prep_act_g
 constexpr size_t ACT_DYN = INTER * 4 + 256 > 48 * 1024 ? (size_t)INTER * 4 : 0;   // above the static limit: dynamic shared memory
-__global__ void k_prep_act(const float *gu, uint16_t *xb, float *gs, const float *qs) {
+__global__ void k_prep_act(const float *gu, uint16_t *xb, float *gs, const float *qs) { PDL_WAIT();
 #if M_INTER * 4 + 256 > 48 * 1024
     extern __shared__ float xs[];
 #else
@@ -868,7 +875,7 @@ __global__ void k_prep_act(const float *gu, uint16_t *xb, float *gs, const float
 __device__ unsigned g_actc[4096];                        // one count a (layer, column)
 __device__ int g_actv[32768];                            // and eight maxima a count: one a rotation group
 template <int TH>
-__global__ void k_prep_act_g(const float *gu, const float *sg, signed char *x8, float *xt, int slot, int ngr, int xts = 2) {
+__global__ void k_prep_act_g(const float *gu, const float *sg, signed char *x8, float *xt, int slot, int ngr, int xts = 2) { PDL_WAIT();
     constexpr int QB = qblock(INTER), E = QB / TH, WD = 32 * E;
     __shared__ float xs[QB];
     const int b = blockIdx.x / ACT_GR, gr = blockIdx.x % ACT_GR;   // the launch always covers every group; ngr says how many join their scale
@@ -958,7 +965,7 @@ __global__ void k_prep_act_g(const float *gu, const float *sg, signed char *x8, 
     if ((own || gr == 0) && t == 0) xt[1] = mx * (1.0f / 127.0f);
 }
 // Final norm before the output layer, the arithmetic of v1's k_head (256 threads).
-__global__ void k_prep_head(const float *h, const float *r, const float *w, uint16_t *xb, float *gs, const float *qs, float *xn) {   // xn: the normalized vector, for the draft head (or null)
+__global__ void k_prep_head(const float *h, const float *r, const float *w, uint16_t *xb, float *gs, const float *qs, float *xn) { PDL_WAIT();   // xn: the normalized vector, for the draft head (or null)
     __shared__ float xs[H];
     __shared__ float red[256];
     const int b = blockIdx.x;
@@ -988,7 +995,7 @@ static int envi(const char *name, int def) {
 // reads them a few kernels later finds them in the L2 cache. Runs beside the input stages, DeltaNet and attention,
 // during which the memory would otherwise be idle (v1's k_prefetch, here one launch per matrix, ordered by events).
 template <int U>                                            // U loads in flight per thread
-__global__ void k_pf1(const unsigned *p, size_t n32, unsigned *sink) {
+__global__ void k_pf1(const unsigned *p, size_t n32, unsigned *sink) { PDL_WAIT();
     const size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x, total = (size_t)gridDim.x * blockDim.x;
     unsigned acc = 0;
     for (size_t i = tid; i < n32; i += U * total) {
@@ -1003,7 +1010,7 @@ __global__ void k_pf1(const unsigned *p, size_t n32, unsigned *sink) {
 // The draft head (mtp.* of the checkpoint, tools/pack_mtp.py): its input is fc([norm_e(embedding of the token just
 // picked), norm_h(the model's final-normed hidden state)]). This stage writes that concatenation (2 H wide) as the
 // input of the fc product; the head's matrices are 4-bit tiles read with bf16 activations.
-__global__ void k_prep_mtp(const float *emb, const float *hf, const float *ne, const float *nh, uint16_t *xb, float *gs) {
+__global__ void k_prep_mtp(const float *emb, const float *hf, const float *ne, const float *nh, uint16_t *xb, float *gs) { PDL_WAIT();
     __shared__ float xs[2 * H];
     __shared__ float red[256];
     const int b = blockIdx.x;
@@ -1020,15 +1027,15 @@ __global__ void k_prep_mtp(const float *emb, const float *hf, const float *ne, c
 // One tap of the convolution window, saved and put back. A pass of three columns writes the window of positions
 // p, p + 1 and p + 2, and (p + 2) & 3 is the slot of p - 2 - the oldest tap a restart at p + 1 still reads. So
 // before such a pass that one slot of every channel is kept, and if the first draft is rejected it goes back.
-__global__ void k_tap_save(const float *ring, float *snap, int n, const int *slot) {
+__global__ void k_tap_save(const float *ring, float *snap, int n, const int *slot) { PDL_WAIT();
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) snap[i] = ring[(size_t)i * 4 + *slot];
 }
-__global__ void k_tap_back(float *ring, const float *snap, int n, const int *slot) {
+__global__ void k_tap_back(float *ring, const float *snap, int n, const int *slot) { PDL_WAIT();
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) ring[(size_t)i * 4 + *slot] = snap[i];
 }
-__global__ void k_mtp_tok(const int *pick, const int *force, int *mtok) { const int c = threadIdx.x; mtok[c] = force[c] >= 0 ? force[c] : pick[c]; }
+__global__ void k_mtp_tok(const int *pick, const int *force, int *mtok) { PDL_WAIT(); const int c = threadIdx.x; mtok[c] = force[c] >= 0 ? force[c] : pick[c]; }
 // DP = 1: no tensor core. One stream fills one of the 8 columns of an integer tensor-core product; four byte dot
 // products (dp4a) per lane give the same integer sums from the same registers: a lane's four weight words are rows
 // g and g + 8 at columns 4t .. 4t + 3 and 16 + 4t .. 16 + 4t + 3 of a slab of 32, and its two activation words are
@@ -1038,7 +1045,7 @@ __device__ __forceinline__ int dp4a_us(int c, uint32_t a, uint32_t b) {
     return c;
 }
 template <int CODE, int PRE, int E, int DP>
-__global__ void k_mmq1(const unsigned char *T, Pre1 p, const float *srow, float *y, int N, int RW, int SL, int rnd) {
+__global__ void k_mmq1(const unsigned char *T, Pre1 p, const float *srow, float *y, int N, int RW, int SL, int rnd) { PDL_WAIT();
     constexpr int K = PRE == 4 ? INTER : H;
     constexpr int W = CODE == 2 ? 24 : CODE == 3 ? 28 : 32, KS = CODE == 2 ? 12 : CODE == 3 ? 6 : 8, CW = CODE == 2 ? 24 : CODE == 3 ? 12 : 16;
     constexpr float CEN = CODE == 2 ? 32347.0f / 256.0f : CODE == 3 ? 21.0f : 28.5f;
@@ -1141,7 +1148,7 @@ __global__ void k_mmq1(const unsigned char *T, Pre1 p, const float *srow, float 
     }
 }
 // Greedy pick per stream: best logit (lowest index on ties), margin to the second best; advances the stream.
-__global__ void k_argmax_b(const float *logits, int *tok, int *out, float *margin, int *st, int ctx) {
+__global__ void k_argmax_b(const float *logits, int *tok, int *out, float *margin, int *st, int ctx) { PDL_WAIT();
     __shared__ Top red[32];
     const int b = blockIdx.x;
     const float *lg = logits + (size_t)b * V;
@@ -1161,7 +1168,7 @@ __global__ void k_argmax_b(const float *logits, int *tok, int *out, float *margi
         tok[b] = t.i; out[(size_t)b * ctx + step] = t.i; margin[(size_t)b * ctx + step] = t.v - t.s; sb[1] = step + 1; sb[0] += 1;
     }
 }
-__global__ void k_advance_b(int *st) { int *sb = st + blockIdx.x * 256; if (!sb[3]) sb[0] += 1; }
+__global__ void k_advance_b(int *st) { PDL_WAIT(); int *sb = st + blockIdx.x * 256; if (!sb[3]) sb[0] += 1; }
 
 // Sampling pick per stream from the logits: temperature, top-p, top-k. temp = 0 is the greedy pick of k_argmax_b,
 // value for value. Otherwise token i gets the integer weight w_i = floor(exp((l_i - max) / temp) * 2^40) (tokens more
@@ -1226,7 +1233,7 @@ __device__ __forceinline__ int samp_cut(const Samp sp, const unsigned long long 
     const int c = samp_cut1(sp, hm, hc, total, SNEAR, want_m, want_c);
     return c < SBINS ? c : samp_cut1(sp, hm, hc, total, SBINS, want_m, want_c);
 }
-__global__ void k_samp_max(const float *logits, Top *top, unsigned long long *hm, int *hc, int *cut, const int *st) {
+__global__ void k_samp_max(const float *logits, Top *top, unsigned long long *hm, int *hc, int *cut, const int *st) { PDL_WAIT();
     __shared__ Top red[32];
     const int b = blockIdx.x / SNS, sl = blockIdx.x % SNS, t = threadIdx.x, n0 = sl * SVS + t;
     const float *lg = logits + (size_t)b * V;
@@ -1247,7 +1254,7 @@ __global__ void k_samp_max(const float *logits, Top *top, unsigned long long *hm
 }
 // The weight of the slice (to tot) and the histogram of its tokens in the first SNEAR coarse bins: an atomic add per
 // token near the maximum only (a few hundred of 248,320 for a peaked distribution), not per token.
-__global__ void k_samp_h1(const float *logits, const Samp *samp, const Top *top, unsigned long long *hm, int *hc, unsigned long long *tot, const int *st) {
+__global__ void k_samp_h1(const float *logits, const Samp *samp, const Top *top, unsigned long long *hm, int *hc, unsigned long long *tot, const int *st) { PDL_WAIT();
     __shared__ unsigned long long part[32];
     const int b = blockIdx.x / SNS, sl = blockIdx.x % SNS, t = threadIdx.x, n0 = sl * SVS + t;
     const Samp sp = samp[b];
@@ -1266,7 +1273,7 @@ __global__ void k_samp_h1(const float *logits, const Samp *samp, const Top *top,
     if (t == 0) { unsigned long long a = 0; for (int i = 0; i < 32; ++i) a += part[i]; tot[b * SNS + sl] = a; }
 }
 // The remaining coarse bins, only for a stream whose cut is not among the near ones (top_p close to 1, or a flat distribution).
-__global__ void k_samp_h1b(const float *logits, const Samp *samp, const Top *top, unsigned long long *hm, int *hc, const unsigned long long *tot, const int *st) {
+__global__ void k_samp_h1b(const float *logits, const Samp *samp, const Top *top, unsigned long long *hm, int *hc, const unsigned long long *tot, const int *st) { PDL_WAIT();
     __shared__ int need;
     const int b = blockIdx.x / SNS, sl = blockIdx.x % SNS, t = threadIdx.x, n0 = sl * SVS + t;
     const Samp sp = samp[b];
@@ -1282,7 +1289,7 @@ __global__ void k_samp_h1b(const float *logits, const Samp *samp, const Top *top
         if (samp_w(v8[j], best.v, inv, w, bin) && bin >= SNEAR * SBINS) { atomicAdd(&hm[bin / SBINS], w); atomicAdd(&hc[bin / SBINS], 1); }
     })
 }
-__global__ void k_samp_h2(const float *logits, const Samp *samp, const Top *top, unsigned long long *hm, int *hc, const unsigned long long *tot, const int *st) {
+__global__ void k_samp_h2(const float *logits, const Samp *samp, const Top *top, unsigned long long *hm, int *hc, const unsigned long long *tot, const int *st) { PDL_WAIT();
     __shared__ int cutbin;
     const int b = blockIdx.x / SNS, sl = blockIdx.x % SNS, t = threadIdx.x, n0 = sl * SVS + t;
     const Samp sp = samp[b];
@@ -1299,7 +1306,7 @@ __global__ void k_samp_h2(const float *logits, const Samp *samp, const Top *top,
     })
 }
 __global__ void k_samp_sum(const float *logits, const Samp *samp, const Top *top, const unsigned long long *hm, const int *hc, const unsigned long long *tot,
-                           unsigned long long *sum, int *cut, const int *st) {
+                           unsigned long long *sum, int *cut, const int *st) { PDL_WAIT();
     __shared__ unsigned long long part[32];
     __shared__ int cutbin;
     const int b = blockIdx.x / SNS, sl = blockIdx.x % SNS, t = threadIdx.x, n0 = sl * SVS + t;
@@ -1334,7 +1341,7 @@ __global__ void k_samp_sum(const float *logits, const Samp *samp, const Top *top
 // that slice among the 32 warp sums, among the lanes of that warp, and among the SVK tokens of that thread, which
 // the lanes of the warp take one each. Every level below the slice is a prefix sum by shuffles.
 __global__ void k_samp_pick(const float *logits, const Samp *samp, const Top *top, const unsigned long long *sum, const int *cut,
-                            int *tok, int *out, float *margin, int *st, int ctx) {
+                            int *tok, int *out, float *margin, int *st, int ctx) { PDL_WAIT();
     __shared__ unsigned long long part[32], pick_r;
     __shared__ int pick_t;
     const int b = blockIdx.x / SNS, sl = blockIdx.x % SNS, t = threadIdx.x, n0 = sl * SVS + t, lane = t & 31, wp = t >> 5;
@@ -1389,7 +1396,7 @@ __global__ void k_samp_pick(const float *logits, const Samp *samp, const Top *to
 }
 #undef SAMP_ROWS
 // The same pick from the per-set candidates of k_mmq<.., .., 1>.
-__global__ void k_argmax_t(const Top *top, int nset, int *tok, int *out, float *margin, int *st, int ctx) {
+__global__ void k_argmax_t(const Top *top, int nset, int *tok, int *out, float *margin, int *st, int ctx) { PDL_WAIT();
     __shared__ Top red[32];
     const int b = blockIdx.x;
     const Top *tp = top + (size_t)b * nset;
@@ -1416,7 +1423,7 @@ __global__ void k_argmax_t(const Top *top, int nset, int *tok, int *out, float *
 // issues the loads of NR rows together, so a block brings in 16 * NR rows per round trip. Same arithmetic per row.
 template <int NR>
 __global__ void k_gdn6(const float *proj, const float4 *convw, float4 *ring, const float *a_log, const float *dt_bias,
-                       float *S, float *y, float *sz, const int *st) {
+                       float *S, float *y, float *sz, const int *st) { PDL_WAIT();
     constexpr int NB = LD / (16 * NR);                       // blocks per head
     __shared__ float qk[2][LD], gb[2];
     const int sb = blockIdx.x / (LH * NB), bx = blockIdx.x % (LH * NB);
@@ -1517,7 +1524,7 @@ __device__ __forceinline__ void st_h4(float *p, float4 x) {
 }
 template <int NR, int HALF>
 __global__ void k_gdn7(const float *proj, const float4 *convw, float4 *ring, const float *a_log, const float *dt_bias,
-                       float *S, float *Kh, float *Dh, float *meta, float *y, float *sz, const int *st) {
+                       float *S, float *Kh, float *Dh, float *meta, float *y, float *sz, const int *st) { PDL_WAIT();
     constexpr int NB = LD / (16 * NR);
     __shared__ float qk[2][LD], gb[2], gram[2][GR], kqs[1];
     __shared__ __align__(16) float kh[GR][LD];
@@ -1643,7 +1650,7 @@ __global__ void k_gdn7(const float *proj, const float4 *convw, float4 *ring, con
 // Record per stream and head: k[LD], q[LD], vd[LD], gram k[GR], gram q[GR], k.q, g, beta.
 constexpr int PRE = 3 * LD + 2 * GR + 8;
 __global__ void k_gdn_pre(const float *proj, const float4 *convw, float4 *ring, const float *a_log, const float *dt_bias,
-                          float *Kh, float *meta, float *pre, float *sz, const int *st) {
+                          float *Kh, float *meta, float *pre, float *sz, const int *st) { PDL_WAIT();
     __shared__ float qk[2][LD], gb[2];
     const int sb = blockIdx.x / LH, h = blockIdx.x % LH, t = threadIdx.x, w = t >> 5, lane = t & 31;
     proj += (size_t)sb * N_IN; ring += (size_t)sb * CONV; sz += (size_t)sb * H; st += (size_t)sb * 256;
@@ -1707,7 +1714,7 @@ __global__ void k_gdn_pre(const float *proj, const float4 *convw, float4 *ring, 
     } else if (w == 0 && lane < GR + 2) mw[lane] = lane == 0 ? 1.0f : 0.0f;
 }
 template <int NR, int WB>
-__global__ void k_gdn_rows(const float *pre, float *S, const float *Kh, float *Dh, const float *meta, float *y, const int *st) {
+__global__ void k_gdn_rows(const float *pre, float *S, const float *Kh, float *Dh, const float *meta, float *y, const int *st) { PDL_WAIT();
     constexpr int NB = LD / (WB * NR);
     const int sb = blockIdx.x / (LH * NB), bx = blockIdx.x % (LH * NB);
     const int h = bx / NB, t = threadIdx.x, w = t >> 5, lane = t & 31, d0 = (bx % NB * WB + w) * NR;
@@ -1759,7 +1766,7 @@ __global__ void k_gdn_rows(const float *pre, float *S, const float *Kh, float *D
 // ---------------------------------------------------------------- prompt ingestion in chunks
 // The greedy pick of every column of a chunk, from the candidates of the fused head (k_argmax_t without a stream's
 // bookkeeping), and a table-driven copy: both for chunks that verify guessed tokens.
-__global__ void k_pick_cols(const Top *top, int nset, int *pick) {
+__global__ void k_pick_cols(const Top *top, int nset, int *pick) { PDL_WAIT();
     __shared__ Top red[32];
     const int b = blockIdx.x;
     const Top *tp = top + (size_t)b * nset;
@@ -1774,7 +1781,7 @@ __global__ void k_pick_cols(const Top *top, int nset, int *pick) {
     if (threadIdx.x == 0) { for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]); pick[b] = t.i; }
 }
 struct CopyTab { uint32_t *src, *dst; uint32_t words, pad; };
-__global__ void k_copy_tab(const CopyTab *tab, int parts) {
+__global__ void k_copy_tab(const CopyTab *tab, int parts) { PDL_WAIT();
     const CopyTab t = tab[blockIdx.x / parts]; const int part = blockIdx.x % parts;
     const uint32_t lo = (uint32_t)((uint64_t)t.words * part / parts), hi = (uint32_t)((uint64_t)t.words * (part + 1) / parts);
     for (uint32_t i = lo + threadIdx.x; i < hi; i += blockDim.x) t.dst[i] = t.src[i];
@@ -1794,7 +1801,7 @@ struct Pf { int slot, pos0, n, col0, first, r0, r1, r2; };   // n columns from c
 struct PfTab { int nseg, r[7]; Pf seg[PFS]; };
 // Per column, for the kernels that work by column: [0] position, [4] slot, [5] segment, [6] column within it (-1: padding; it then
 // carries the position and slot of segment 0, whose cache it may read but never writes).
-__global__ void k_pf_setup(const PfTab *pf, int *st2) {
+__global__ void k_pf_setup(const PfTab *pf, int *st2) { PDL_WAIT();
     const int c = threadIdx.x, ns = pf->nseg; int *sc = st2 + c * 256;
     sc[0] = pf->seg[0].pos0; sc[4] = pf->seg[0].slot; sc[5] = -1;
     for (int i = 0; i < ns; ++i) {
@@ -1802,7 +1809,7 @@ __global__ void k_pf_setup(const PfTab *pf, int *st2) {
         if (c >= p.col0 && c < p.col0 + p.n) { sc[0] = p.pos0 + c - p.col0; sc[4] = p.slot; sc[5] = i; sc[6] = c - p.col0; }
     }
 }
-__global__ void k_pf_done(const PfTab *pf, int *st) { if ((int)threadIdx.x < pf->nseg) { const Pf p = pf->seg[threadIdx.x]; st[p.slot * 256] = p.pos0 + p.n; } }
+__global__ void k_pf_done(const PfTab *pf, int *st) { PDL_WAIT(); if ((int)threadIdx.x < pf->nseg) { const Pf p = pf->seg[threadIdx.x]; st[p.slot * 256] = p.pos0 + p.n; } }
 // The conv history of channel ch for the column at position pos (column c of the chunk, the cl-th of its segment).
 __device__ __forceinline__ float4 pf_hist(const float *proj, const float4 *ring, int ch, int c, int cl, int pos) {
     const float4 r = ring[ch];
@@ -1813,7 +1820,7 @@ __device__ __forceinline__ float4 pf_hist(const float *proj, const float4 *ring,
 }
 // k_gdn_pre for a column of a chunk: the same record (k, q, value conv, k.q, g, beta), no pending-term products.
 __global__ void k_gdn_cpre(const float *proj, const float4 *convw, const float4 *ring, const float *a_log, const float *dt_bias,
-                           float *pre, float *sz, const int *st2) {
+                           float *pre, float *sz, const int *st2) { PDL_WAIT();
     __shared__ float qk[2][LD], gb[2];
     const int c = blockIdx.x / LH, h = blockIdx.x % LH, t = threadIdx.x, w = t >> 5, lane = t & 31;
     const int *sc = st2 + c * 256;
@@ -1860,7 +1867,7 @@ __global__ void k_gdn_cpre(const float *proj, const float4 *convw, const float4 
 // GR positions) and are written back once. Per position, as in a step: delta = (v - g S.k) beta,
 // y = g S.q + delta k.q, S = g S + delta k^T. The record of the next column is loaded while this one is computed.
 template <int NR, int WB>
-__global__ void k_gdn_chunk(const float *pre, float *S, const float *Kh, const float *Dh, const float *meta, float *y, const PfTab *pf) {
+__global__ void k_gdn_chunk(const float *pre, float *S, const float *Kh, const float *Dh, const float *meta, float *y, const PfTab *pf) { PDL_WAIT();
     constexpr int NB = LD / (WB * NR);
     const int sg = blockIdx.x / (LH * NB), bh = blockIdx.x % (LH * NB);
     if (sg >= pf->nseg) return;
@@ -1920,7 +1927,7 @@ __global__ void k_gdn_chunk(const float *pre, float *S, const float *Kh, const f
     for (int r = 0; r < NR; ++r) st_h4(rowp + r * (LD / 2), x[r]);
 }
 // After the chunk: the conv history of the slot holds the last inputs, and nothing is pending (G = 1, n = 0).
-__global__ void k_gdn_fin(const float *proj, float4 *ring, float *meta, const PfTab *pf) {
+__global__ void k_gdn_fin(const float *proj, float4 *ring, float *meta, const PfTab *pf) { PDL_WAIT();
     constexpr int NBF = (CONV + 255) / 256;
     const int sg = blockIdx.x / NBF;
     if (sg >= pf->nseg) return;
@@ -1934,7 +1941,7 @@ __global__ void k_gdn_fin(const float *proj, float4 *ring, float *meta, const Pf
 // Key and value of every column into the slot's cache, with the arithmetic of k_attn_x (norm in its summation
 // order, weight, rotation, bf16). Grid: columns * KVH blocks of HD threads.
 __global__ void k_attn_kv(const float *proj, const float *knw, const float *cs_all, const float *sn_all, uint16_t *K16, uint16_t *V16,
-                          const int *st2, int ctx) {
+                          const int *st2, int ctx) { PDL_WAIT();
     __shared__ float red[HD], res;
     const int c = blockIdx.x / KVH, kvh = blockIdx.x % KVH, d = threadIdx.x;
     const int *sc = st2 + c * 256;

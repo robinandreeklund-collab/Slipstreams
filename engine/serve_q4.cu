@@ -36,9 +36,9 @@
 
 // ---------------------------------------------------------------- slot control on the device
 struct C4 { int force, flags; };                             // flags: 1 = new sequence, 2 = held (empty slot)
-__global__ void k4s_mail_in(const C4 *mail, C4 *c) { c[threadIdx.x] = mail[threadIdx.x]; }
+__global__ void k4s_mail_in(const C4 *mail, C4 *c) { PDL_WAIT(); c[threadIdx.x] = mail[threadIdx.x]; }
 // A new or a held slot starts at position 0 (a held one keeps running there, so it never leaves its buffers).
-__global__ void k4s_apply(const C4 *c, int *ctl, int *hold, int *posd, int *hist) {
+__global__ void k4s_apply(const C4 *c, int *ctl, int *hold, int *posd, int *hist) { PDL_WAIT();
     const int b = threadIdx.x; const C4 x = c[b];
     ctl[b] = x.force; hold[b] = x.flags >> 1 & 1;
     if (x.flags & 3) { posd[b] = 0; hist[2 * b] = q4::tEOS; hist[2 * b + 1] = q4::tEOS; }
@@ -46,7 +46,7 @@ __global__ void k4s_apply(const C4 *c, int *ctl, int *hold, int *posd, int *hist
 // Clears the state a new sequence must not inherit: per DeltaNet layer the conv history and the state, and the conv
 // history of the n-gram gate. The attention caches need nothing: they are read only below the slot's position.
 struct Reset4 { float *p[2]; uint32_t words[2]; };
-__global__ void k4s_reset(const Reset4 *tab, const C4 *c, int B, int parts) {
+__global__ void k4s_reset(const Reset4 *tab, const C4 *c, int B, int parts) { PDL_WAIT();
     const Reset4 t = tab[blockIdx.x / parts]; const int part = blockIdx.x % parts;
     for (int b = 0; b < B; ++b) {
         if (!(c[b].flags & 1)) continue;
@@ -57,7 +57,7 @@ __global__ void k4s_reset(const Reset4 *tab, const C4 *c, int B, int parts) {
         }
     }
 }
-__global__ void k4s_mail_out(const int *pick, int *mail, int n, int *counter) {
+__global__ void k4s_mail_out(const int *pick, int *mail, int n, int *counter) { PDL_WAIT();
     if ((int)threadIdx.x < n) mail[16 + threadIdx.x] = pick[threadIdx.x];
     __syncthreads();
     if (threadIdx.x == 0) { const int c = *counter + 1; *counter = c; mail[0] = c; }
@@ -87,7 +87,7 @@ struct Server4 {
     // its launches are blocks the drafter proposed, verified exactly; see solo_round.
     q4::Drafter dr; bool drafting = false; int DW = 8, solo = -1, held = 0; std::vector<int> swid; std::map<int, cudaGraphExec_t> sgraphs;
     long long nsolo = 0, sguess = 0, sconf = 0, sblocks = 0;
-    bool giveup = false; int wfail = 0, wrounds = 0; double wtok = 0, wms = 0, stepms = getenv("ENGINE_STEPMS") ? atof(getenv("ENGINE_STEPMS")) : 4.3; long long ngiveup = 0;
+    bool giveup = false, tailed = false; int wfail = 0, wrounds = 0; double wtok = 0, wms = 0, stepms = getenv("ENGINE_STEPMS") ? atof(getenv("ENGINE_STEPMS")) : 4.3; long long ngiveup = 0;
     float dthr = getenv("ENGINE_DTHR") ? (float)atof(getenv("ENGINE_DTHR")) : 0.2f;
     FILE *dlog = getenv("ENGINE_DRAFTLOG") ? fopen(getenv("ENGINE_DRAFTLOG"), "w") : nullptr;   // a block a line: columns that held, then each guess's share
     std::vector<int> lastpick, cur;                          // per slot its last pick; the slots of the launch in flight, in column order
@@ -148,7 +148,7 @@ struct Server4 {
         }
         e.step([](int) {});
         k4s_mail_out<<<1, std::max(n, 32), 0, e.s>>>(e.pick, mt, n, counter_dev);
-        CK(cudaStreamEndCapture(e.s, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         return graphs[k] = ge;
     }
 
@@ -162,7 +162,7 @@ struct Server4 {
         CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
         e.chunk(H);
         k4s_mail_out<<<1, std::max(H, 32), 0, e.s>>>(e.cpick, mt, H, counter_dev);
-        CK(cudaStreamEndCapture(e.s, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         return mgraphs[k] = ge;
     }
 
@@ -175,7 +175,7 @@ struct Server4 {
         cudaGraph_t g; cudaGraphExec_t ge;
         CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
         e.chunk(head ? T : 0);
-        CK(cudaStreamEndCapture(e.s, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         e.ntap = 0;
         return sgraphs[k] = ge;
     }
@@ -319,7 +319,7 @@ struct Server4 {
             std::vector<C4> rc(Bmax, C4{0, 0}); rc[b].flags = 1;
             CK(cudaMemcpy(rst_dev, rc.data(), Bmax * sizeof(C4), cudaMemcpyHostToDevice));
             k4s_reset<<<n_reset * 32, 256, 0, e.s>>>(tab_dev, rst_dev, Bmax, 32);
-            held = 0; dr.nctx = 0; giveup = false; wfail = 0; wrounds = 0; wtok = 0; wms = 0;
+            held = 0; dr.nctx = 0; tailed = false; giveup = false; wfail = 0; wrounds = 0; wtok = 0; wms = 0;
         }
         // A launch reads its columns, segments and rows from host memory WHEN IT RUNS, not when it is queued, and a
         // prompt launch is queued without being waited for - the first one behind the reset above, which takes a
@@ -333,7 +333,7 @@ struct Server4 {
             const int n = std::min(left, T);
             e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
             CK(cudaGraphLaunch(sgraph(T, false), e.s));
-            dr.absorb(n, T, s.pos);
+            dr.absorb(n, T, s.pos); tailed = false;
             for (int i = 0; i < n; ++i) { s.p2 = s.p1; s.p1 = p[s.fed + i]; }
             s.fed += n; s.pos += n; nprompt += n;
             if (leave) { CK(cudaStreamSynchronize(e.s)); solo = -1; }   // a prompt launch commits: nothing to hand over
@@ -343,16 +343,21 @@ struct Server4 {
         col[0] = s.fed < np ? p[s.fed] : lastpick[b];
         const int room = std::min(ctx - s.pos - 1, r.job->max_tokens - r.produced - 1);   // columns after the first that could still count
         if (!leave && room > 0) {
-            dr.propose(col[0]); CK(cudaStreamSynchronize(e.s));
+            if (!tailed) { dr.propose(col[0]); CK(cudaStreamSynchronize(e.s)); }   // else the last round's tail proposed from this token
             float sure = 1.0f;                               // as wide as the guesses are sure: a column costs, a launch costs more
             for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[i]) < dthr) break; col[ng + 1] = dr.hpick[i], ++ng; }
         }
         const int T = 1 + ng;
         e.chunk_seg(0, b, s.pos, col, 1 + ng, 0, s.p1, s.p2, 1);
         e.chunk_draft(0, held, ng == 0);                     // nothing guessed: every column is certain, so commit
-        CK(cudaGraphLaunch(sgraph(T, true), e.s)); CK(cudaStreamSynchronize(e.s));
+        CK(cudaGraphLaunch(sgraph(T, true), e.s));
+        // The rest of the round behind the launch, one wait for both: every column absorbed, what held counted on
+        // the device, the next block proposed from the pick after it (Drafter::tail).
+        tailed = !leave && dr.tail(T, T, s.pos, col, ng);
+        CK(cudaStreamSynchronize(e.s));
         int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;
-        if (ng) { dr.absorb(k + 1, T, s.pos); held = k + 1; sguess += ng; sconf += k; }
+        if (tailed) { dr.nctx = s.pos + k + 1; held = ng ? k + 1 : 0; sguess += ng; sconf += k; }
+        else if (ng) { dr.absorb(k + 1, T, s.pos); held = k + 1; sguess += ng; sconf += k; }
         else { if (!leave) dr.absorb(1, T, s.pos); held = 0; }
         if (!leave) ++sblocks;
         if (ng && dlog) { fprintf(dlog, "%d", k); for (int i = 1; i <= ng; ++i) fprintf(dlog, " %.4f", dr.hconf[i]); fprintf(dlog, "\n"); fflush(dlog); }
