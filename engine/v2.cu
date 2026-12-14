@@ -1984,6 +1984,7 @@ struct Batch {
     // the padded number, which is how the first version of this gate came to do nothing on this card.
     int chead_maxb = envi("V2_CHEAD_MAXB", 0);
     int chead_want = -1;                                  // -1: the default or V2_CHEAD; 0: off, whatever they say
+    size_t free_at_start = 0;                             // what the card had free before this process allocated anything
     size_t l2 = 0;                                        // the card's L2, read from the driver: what the conveyor can hold
     int sms = 170;                                        // the card's multiprocessors: 170 was this one's, read at init
     int pair = 0; int *ppick = nullptr;   // pair: 1 = the pick goes to ppick and the host keeps the positions; 2 = also: stream 1 is the next position of stream 0's sequence
@@ -2142,6 +2143,7 @@ struct Batch {
     // cols: columns for prompt chunks, if more than the streams (the per-column buffers are sized for the larger).
     void init(const char *dir, int ctx, int streams, int cols = 0) {
         B = streams; Ba = streams;
+        { size_t fr = 0, tt = 0; if (cudaMemGetInfo(&fr, &tt) == cudaSuccess) free_at_start = fr; }
         { cudaDeviceProp pr; int dev = 0; CK(cudaGetDevice(&dev)); CK(cudaGetDeviceProperties(&pr, dev));
           sms = pr.multiProcessorCount; l2 = (size_t)pr.l2CacheSize;
           // V2_L2_MB pretends the card has a smaller L2, so the rule below can be tested on a card that does not
@@ -2443,6 +2445,15 @@ struct Batch {
         {
             size_t fr = 0, tot = 0;
             if (cudaMemGetInfo(&fr, &tot) == cudaSuccess) {
+                // What this configuration holds, measured as the card's free memory before this process allocated
+                // anything minus what is free now. Taken this way rather than from nvidia-smi's total because that
+                // number counts every process: measuring against a fixed idle reading gave 2.44 GB and 3.98 GB for
+                // the same configuration an hour apart, the difference being a model pack that had the card in
+                // between. A difference of two readings of our own taken around our own allocations cannot drift
+                // that way. V2_MEM=0 silences the line.
+                if (free_at_start > fr && envi("V2_MEM", 1))
+                    fprintf(stderr, "[memory] %.2f GB on the card: %d tokens of context x %d streams\n",
+                            (free_at_start - fr) / 1073741824.0, base.ctx, B);
                 const size_t margin = (size_t)envi("V2_FREE_MB", 512) * 1048576;
                 if (margin && fr < margin) {
                     fprintf(stderr,

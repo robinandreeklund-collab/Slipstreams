@@ -12,8 +12,9 @@ WHAT YOU NEED
     Turing and older cannot run this engine at all: it is built on tensor-core instructions and bf16 that
     arrived with Ampere.
   - About 3 GB of free memory on the card for the 2B model at the context start.bat asks for, and 2.1 GB
-    on disk for its files. start.bat sets a 4,096-token context because the engine's own default of 1,024
-    is too small for a model that reasons before it answers; lower it there if memory is short.
+    on disk for its files. start.bat sets a 4,096-token context explicitly, which is also what the server
+    now defaults to: 1,024 is too small for a model that reasons before it answers, and this binary was
+    built before that default moved. Lower it in start.bat if memory is short.
   - The packed weights. This build serves the 2B model:
 
         hf download raess1/Slipstream-Qwen3.5-2B --local-dir weights
@@ -52,31 +53,27 @@ WHICH CARDS THIS BINARY WAS BUILT FOR, AND WHICH IT WAS RUN ON
 
 IF AN ANSWER NEVER ARRIVES
 
-  This is the most likely thing to go wrong, so read it before you judge the engine by it.
-
-  The model reasons before it answers, and sometimes it does not stop reasoning. You see a long "Thinking" block
-  and no answer at all. It happens in two different ways, both measured here:
-
-    - It repeats itself. Asked to name an SI base unit "in three words", it produced 605 lines of reasoning of
-      which 49 were distinct, one of them 237 times, and hit the reply limit without answering.
-    - It deliberates without committing. Asked what a CUDA graph is, two runs spent 2,400 and 3,800 tokens
-      drafting the answer twice inside the reasoning block and never closing it. 35 lines, 34 of them distinct,
-      so nothing was repeating - it simply never decided to answer.
-
-  The context this package asks for, 4,096 tokens, removes a hard floor: at the engine's older default of 1,024
-  the reply limit arrived while the reasoning was still open every time. It does not remove the behaviour above,
-  and a larger context makes that failure dearer rather than rarer, which is why this package does not ask for
-  more.
+  The model reasons before it answers, and sometimes it does not stop. You see a long "Thinking" block and no
+  answer. It is the model doing this, not the engine, and the engine has no repetition penalty to damp it.
 
   What works, in order:
 
-    1. Turn reasoning off in the page's settings. This is reliable. The question that looped for 8,155 tokens
-       was answered in four with it off; the one that deliberated for 3,800 was answered in 31.
-    2. Press stop and ask again, or rephrase. It is not deterministic, so a second try often lands.
+    1. Turn reasoning off in the page's settings. This is first because it is the one that always works. The
+       same question that ran to 8,155 tokens with reasoning on was answered in four with it off, and another
+       that produced nothing in 3,800 was answered in 31.
+    2. Press the stop button and ask again, or rephrase. It is not deterministic, so a second try often lands.
 
-  It is the model doing this, not the engine - but the engine cannot damp it either: the sampler has
-  temperature, top_p and top_k and no repetition penalty. Whether to add one is an open question in the
-  repository, because a penalty costs time on the hot path and nobody has measured how much.
+  Two different failures look the same from the page and are not, both measured rather than guessed:
+
+    repeating itself                asked for an SI base unit "in three words": 605 lines of reasoning, 49 of
+                                    them distinct, one repeated 237 times, no answer in 8,155 tokens.
+    reasoning without deciding      asked "In one sentence, what is a CUDA graph?": 35 lines, 34 of them
+                                    distinct, the answer drafted twice inside the block and never committed to,
+                                    nothing repeated at all, no answer in 3,800 tokens.
+
+  A bigger context does not fix either one. It only makes the failure dearer: the same question has been
+  answered at 4,096 tokens of context in 1,699 and has twice produced nothing at all at that same size. What a
+  context of 1,024 does is make an answer impossible, which is why start.bat does not use it.
 
 
 ABOUT THE SPEED YOU WILL SEE

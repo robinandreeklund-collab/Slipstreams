@@ -141,6 +141,14 @@ What the table does and does not say:
 - **Quality is not compared yet.** TensorFold states a KL of 0.035 to the float model for its file. The Slipstream
   file has a squared weight error of 0.51 % per matrix and gives the float model's answer on the test prompt, but
   its KL has not been measured, and it was packed without calibration.
+- **Context.** Every figure in the table was taken at a 1,024-token context, which `bench/serve-bench.ps1` now pins
+  rather than inherits. The server's own default is **4,096**, because a reasoning model cannot answer inside 1,024:
+  asked for one sentence about CUDA graphs, the 2B spent all 1,005 tokens the smaller context leaves and produced
+  nothing after its thinking block. 4,096 costs 0.33 GB more at eight slots, measured, and removes that
+  floor - though not reliably: the same question has been answered in 1,699 tokens and has twice here run to 2,400
+  and 3,800 without closing its thinking block at all, with nothing repeated. `enable_thinking: false` answers it in
+  31. So the shipped default and the measured configuration differ on purpose, the table says which it is, and a
+  reasoning model's token budget is the model's property rather than this engine's.
 - **Drafting, and it is not symmetric.** Slipstream's figures are with its draft head: on this prompt it leaves
   1.958 tokens per pass, so 1,621 tok/s is a 1,208 microsecond step emitting almost two tokens. With the head off
   (`SERVE_PAIR=0`) the same request is 961. TensorFold's first request of a prompt runs with drafts from its MTP head

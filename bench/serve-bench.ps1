@@ -2,12 +2,15 @@
 #   pwsh bench\serve-bench.ps1 -Exe engine\serve.exe -Dir <packed dir> -Q <own-format tag or ""> -Slots 64 -Levels 1,8,32,64 -Tag <name>
 # Results: bench\results\serve\<Tag>_c<N>.json and one summary line per level on stdout.
 param([string]$Exe = "engine\serve.exe", [string]$Dir, [string]$Q = "", [int]$Slots = 64, [string]$Levels = "1,8,32,64",
-      [string]$Tag = "slipstream", [int]$Port = 8212, [int]$MaxTokens = 256, [int]$Runs = 3, [string]$Ctx = "")
+      [string]$Tag = "slipstream", [int]$Port = 8212, [int]$MaxTokens = 256, [int]$Runs = 3, [string]$Ctx = "1024")
 $ErrorActionPreference = "Stop"
 if ($Port -eq 1234) { throw "port 1234 is reserved on this machine" }
 $env:PATH = "$env:CUDA_PATH\bin\x64;" + $env:PATH
 $out = "bench\results\serve"; New-Item -ItemType Directory -Force $out | Out-Null
 $log = Join-Path $env:TEMP "serve-$Tag.log"
+# The context is pinned, not inherited: the server's own default is 4,096 so that a chat can answer, and every
+# published figure in README.md was taken at 1,024. A benchmark that reads a default measures whatever the default
+# happened to be on the day, which is how a figure and the thing it describes come apart.
 $env:V2_Q = if ($Q) { $Q } else { $null }; $env:ENGINE_CTX = if ($Ctx) { $Ctx } else { $null }
 $p = Start-Process $Exe -ArgumentList "`"$Dir`"", $Slots, $Port -RedirectStandardError $log -RedirectStandardOutput "$log.out" -WindowStyle Hidden -PassThru
 $env:V2_Q = $null; $env:ENGINE_CTX = $null
