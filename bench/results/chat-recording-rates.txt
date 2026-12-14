@@ -130,3 +130,46 @@ against 1.208. Between half a per cent and one and a half. That is the wrong dir
 too small to explain anything, but it is unexplained, and rounding it to "the same" would be tidying the one
 number in this file that nobody predicted. Most likely it is the commit boundary above or the difference between
 timing a step at the socket and timing it inside the engine.
+
+
+THE ONE NUMBER NOBODY PREDICTED, EXPLAINED: THE STEP IS NOT A CONSTANT
+======================================================================
+The interface session left one result standing because it did not fit: the step period during the pack reads half to
+one and a half per cent FASTER than the quiet bench run, 1.191 to 1.201 ms against 1,208 us - the wrong direction for
+a card that was supposed to be busy, far too small to matter, and unexplained. Leaving it there rather than rounding
+it into agreement is what made it findable.
+
+It is not noise. Put all four measurements in the order of how much they accept:
+
+  take 0   1.711 tokens a pass   1.191 ms a pass
+  take 1   1.720                 1.198
+  take 2   1.836                 1.201
+  bench    1.954                 1.208
+
+Monotonic, and a straight line through the four sits within 3 microseconds of every point:
+
+  a pass costs 1.096 ms, plus 57 microseconds for every token it accepts
+
+So the step period is not a property of the card to be compared across runs - it is a function of acceptance. A pass
+that accepts two tokens does the second token's DeltaNet and attention columns; a pass whose draft is rejected does
+not. v2-step-profile.txt measured the third column's marginal cost independently at about 100 microseconds, the same
+order as the 57 this fit gives for the second, from four measurements none of which were taken to answer this.
+
+The anomaly was therefore the mechanism: the chat answers step faster than the benchmark because they accept less,
+and the benchmark steps slowest of all because it accepts most. The card was never the variable.
+
+WHAT THE FIT IS WORTH BEYOND EXPLAINING AN ODDITY
+Throughput is (tokens a pass) / (1.096 ms + 0.057 ms x tokens a pass), which reproduces 1,437, 1,440, 1,529 and 1,618
+tok/s. Because the fixed 1.096 ms dominates, acceptance is the cheapest thing left to buy:
+
+  accept 1.95 (today, on predictable text)   1,618 tok/s
+  accept 2.00 (this draft head's ceiling)    1,653
+  accept 2.50                                2,027
+  accept 3.00                                2,368
+
+A third accepted token is worth 46 % at one stream, against the 2.1 times the whole structure has left (plan section
+48). That is the case for a second draft, and plan section 48 priced one at 3 % because it assumed the draft head
+must run again on its own output. The fit says what the prize is if it does not have to.
+
+Fitted here from the interface session's separation of the arrival times; the 1,208 us and 1.954 are the HTTP bench
+run's own engine-side report in serve/today_c1.json and 0afc1d0.
