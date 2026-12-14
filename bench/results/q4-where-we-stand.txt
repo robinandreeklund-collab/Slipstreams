@@ -1,0 +1,72 @@
+QWEN4-35B-A3B ON ONE STREAM: WHERE THE ENGINE STANDS AND WHERE THE FLOOR IS
+===========================================================================
+RTX 5090, the calibrated s4 pack (16.12 GB), real weights, quiet card, best step of four runs each.
+The comparison that matters is against the card, not against another engine.
+
+THE FLOOR, COMPUTED FROM THE PACK'S OWN BYTES
+969 tensors in q-s4.txt, grouped and summed rather than estimated:
+
+  egu.Q   10.000 GB   the 256 experts' gate+up, all 40 layers
+  edown.Q  5.000      the 256 experts' down
+  the rest 1.003      attention, the residual gate, the shared expert, the head, the per-layer inputs
+  scales   0.117      egu.R and edown.R
+
+A token routes to 8 of 256 experts, so the expert bytes a step must read are 15.117 x 8/256 = 0.472 GB, and
+everything else is read in full: 1.003 GB. So one decoded token moves
+
+  1.475 GB      at 1,792 GB/s  ->  823 us a step  ->  1,215 tokens a second
+
+That is the floor for plain autoregressive decode on this card and this pack. Drafting reads the same weights for
+several tokens a pass, so it moves the ceiling above the floor rather than toward it: at 2.0 accepted tokens a pass
+the same bytes would serve 2,430 tokens a second.
+
+WHERE WE ARE
+
+                                                    us/step   tok/s   x the floor
+  the floor                                             823   1,215       1.0
+  Slipstream, 15-token prompt                         4,957     202       6.0
+  Slipstream, 1,024-token context                     7,000     143       8.5
+
+So the engine is six times the floor, and the card is not the limit: at 202 tokens a second it is moving 1.475 GB in
+4.96 ms, which is 297 GB/s - 17 % of the card's bandwidth. This model is nothing like the 2B and the 9B, which are
+bandwidth-bound at 46 % and 79 %. Here the time is in the kernels.
+
+Context costs 41 % on its own: 4,957 us at a 15-token prompt against 7,000 at 1,024 tokens. That is attention and the
+DeltaNet state scaling with position, and it is a second problem, separately measurable.
+
+WHERE THE TIME GOES (--profile, each stage alone, mean of 32 launches, best step; the stages overlap in the graph,
+so these sum to 8,097 us against a real 4,957 - the shares are a map, not a budget)
+
+  the residual gate      2,876 us   35.5 %   norm 889, up and mix 803, down product 622, round 562
+  the experts            1,315      16.2 %   sum and write back 367, gate+up 337, down 336, activation 275
+  the shared expert        876      10.8 %
+  DeltaNet                 821      10.1 %   state 307, in product 264, conv 250
+  the router               662       8.2 %   logits 332, choice 330
+  out and write back       935      11.5 %
+  attention                381       4.7 %
+  the head                 160       2.0 %
+  the n-gram table          48       0.6 %
+
+The residual gate is a third of the map and the single largest stage in it is a norm - which is the signature of a
+kernel that is not using the card rather than one doing work. Two of the gate's four stages launch as <<<B, ...>>>:
+at one stream that is ONE BLOCK on one of 170 multiprocessors, and a static_assert in q4.cu states the design
+plainly - "a residual gate's vector in one block, its four streams in quarters". K4 is 8,192 values, four
+independent RMS norms of 2,048, and they are computed one block at a time.
+
+Q4_SKIP IS NOT A VALID COST MEASURE ON THIS MODEL
+Leaving a stage out of the graph and timing the difference works on a dense model. Here it gave negative costs -
+removing 'gate: round' made the step 322 us FASTER, removing 'gate: down product' 215 us faster - which is not a
+measurement error but the method failing: a skipped stage changes the values, the values change which 8 of 256
+experts each token routes to, and the work per step changes with them. On a mixture of experts the step is a
+function of its own output. Stage costs here have to come from the profile, and the only honest test of a change is
+the whole step time before and after it.
+
+WHAT ANOTHER ENGINE GETS, FOR CONTEXT AND NOT AS A TARGET
+TensorFold on the same card and the same model, published 2026-12-13: 637.1 tokens a second at a 256-token response,
+335.7 at 40K of context, 477.8 total for two users at 40K; prefill 9,776 tokens a second at 1K and 17,262 at 80K.
+Without a drafter the same engine is reported at about 226. So our 202 is 89 % of their undrafted decode, and their
+drafted figure is 3.2 times ours - while their best is itself 52 % of the floor computed above. The author's own
+words about 637 are "I'm still disappointed with the decode speeds".
+
+Nobody is near the card on this model. That is the measurement that sets the target, and it is 1,215 a second
+undrafted before anything is drafted at all.
