@@ -764,7 +764,7 @@ __global__ void k4_ple_fin(const float *ykv, float *hs, const float *nkey, const
         float *rg = ring + ((size_t)b * K4 + i) * P; const float *w = convw + (size_t)i * 4;
         const float gvn = gv[e] * ig * nconv[i];
         const float acc = w[0] * rg[(pos + 3 * P - 9) % P] + w[1] * rg[(pos + 3 * P - 6) % P] + w[2] * rg[(pos + 3 * P - 3) % P] + w[3] * gvn;
-        rg[pos % pRING] = gvn;
+        rg[pos % P] = gvn;                                   // P, not pRING: a longer ring (a draft's) is still read at P
         hs[(size_t)b * K4 + i] = qv[e] + (gv[e] + silu(acc));
     }
 }

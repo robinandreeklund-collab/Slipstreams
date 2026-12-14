@@ -87,6 +87,7 @@ struct Server4 {
     // its launches are blocks the drafter proposed, verified exactly; see solo_round.
     q4::Drafter dr; bool drafting = false; int DW = 8, solo = -1, held = 0; std::vector<int> swid; std::map<int, cudaGraphExec_t> sgraphs;
     long long nsolo = 0, sguess = 0, sconf = 0, sblocks = 0;
+    bool giveup = false; int wfail = 0, wrounds = 0; double wtok = 0, wms = 0, stepms = getenv("ENGINE_STEPMS") ? atof(getenv("ENGINE_STEPMS")) : 4.6; long long ngiveup = 0;
     float dthr = getenv("ENGINE_DTHR") ? (float)atof(getenv("ENGINE_DTHR")) : 0.2f;
     FILE *dlog = getenv("ENGINE_DRAFTLOG") ? fopen(getenv("ENGINE_DRAFTLOG"), "w") : nullptr;   // a block a line: columns that held, then each guess's share
     std::vector<int> lastpick, cur;                          // per slot its last pick; the slots of the launch in flight, in column order
@@ -305,12 +306,20 @@ struct Server4 {
     void solo_round(bool leave) {
         using namespace q4;
         const int b = solo; Slot4 &s = slots[b]; const std::shared_ptr<Run4> rp = s.run; Run4 &r = *rp;
+        // A text the drafter cannot call costs more drafted than plain: a round is a proposal and a launch, about one and
+        // a half steps, for one token and a guess that fails. Every 32 rounds the tokens they gave are held against
+        // what steps would have given in the same time (ENGINE_STEPMS a token); behind that twice in a row, the request leaves the
+        // drafter for the rest of its reply. It never comes back: the steps do not feed the drafter's context.
+        if (wrounds >= 32) { wfail = wtok * stepms < wms ? wfail + 1 : 0; if (wfail >= 2) giveup = true; wrounds = 0; wtok = 0; wms = 0; }
+        if (giveup && s.fed >= (int)r.job->prompt.size() - 1) { leave = true; ++ngiveup; }
+        const auto w0 = clk::now(); const long long tok0 = ntok;
+        struct Tally { Server4 *sv; clk::time_point a; long long t0; bool on; ~Tally() { if (!on) return; sv->wms += ms(a, clk::now()); sv->wtok += (double)(sv->ntok - t0); ++sv->wrounds; } } tally{this, w0, tok0, s.fed >= (int)r.job->prompt.size() - 1};
         const std::vector<int> &p = r.job->prompt; const int np = (int)p.size();
         if (s.pos == 0) {                                    // the state a new sequence must not inherit
             std::vector<C4> rc(Bmax, C4{0, 0}); rc[b].flags = 1;
             CK(cudaMemcpy(rst_dev, rc.data(), Bmax * sizeof(C4), cudaMemcpyHostToDevice));
             k4s_reset<<<n_reset * 32, 256, 0, e.s>>>(tab_dev, rst_dev, Bmax, 32);
-            held = 0; dr.nctx = 0;
+            held = 0; dr.nctx = 0; giveup = false; wfail = 0; wrounds = 0; wtok = 0; wms = 0;
         }
         e.chunk_clear(); ++nsolo;
         if (s.fed < np - 1) {
@@ -338,9 +347,9 @@ struct Server4 {
         CK(cudaGraphLaunch(sgraph(T, true), e.s)); CK(cudaStreamSynchronize(e.s));
         int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;
         if (ng) { dr.absorb(k + 1, T, s.pos); held = k + 1; sguess += ng; sconf += k; }
+        else { if (!leave) dr.absorb(1, T, s.pos); held = 0; }
         if (!leave) ++sblocks;
         if (ng && dlog) { fprintf(dlog, "%d", k); for (int i = 1; i <= ng; ++i) fprintf(dlog, " %.4f", dr.hconf[i]); fprintf(dlog, "\n"); fflush(dlog); }
-        else { if (!leave) dr.absorb(1, T, s.pos); held = 0; }
         s.fed = np;
         for (int i = 0; i <= k; ++i) {
             const int t = i < k ? col[1 + i] : e.hpick[k];
@@ -483,7 +492,7 @@ struct Server4 {
             if (ntok > btok0) {                              // going idle: what the busy period did, as the engine saw it
                 const double dt = ms(busy0, clk::now()) / 1e3;
                 fprintf(stderr, "[serve] busy %.3f s: %lld steps, %lld tokens, %.0f tok/s, %.0f us/step; %lld prompt tokens beside the decoding in %lld launches so far\n", dt, nsteps - bsteps0, ntok - btok0, (ntok - btok0) / dt, dt * 1e6 / (nsteps - bsteps0), nprompt, nmixed);
-                if (sblocks) fprintf(stderr, "[serve] drafter: %lld blocks, %lld guessed, %lld confirmed (%.1f %%), %.2f tokens a block\n", sblocks, sguess, sconf, 100.0 * sconf / std::max(1LL, sguess), (double)(sconf + sblocks) / sblocks);
+                if (sblocks) fprintf(stderr, "[serve] drafter: %lld blocks, %lld guessed, %lld confirmed (%.1f %%), %.2f tokens a block; %lld requests left it for plain steps\n", sblocks, sguess, sconf, 100.0 * sconf / std::max(1LL, sguess), (double)(sconf + sblocks) / sblocks, ngiveup);
             }
             std::unique_lock<std::mutex> g(sh.mx);
             sh.cv.wait(g, [&] { return !sh.jobs.empty(); });
