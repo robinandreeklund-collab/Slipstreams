@@ -15,15 +15,27 @@ what was done, what came out, and what is still open.
 | `bench/ab-interleave.sh` | the round-robin A/B script every keep/drop decision was taken with (`STREAMS=n` for many streams; flags token-line changes) |
 | `bench/pair-interleave.sh` | the same for pass mode (`V2_PAIR...`): tok/s, us/pass, tokens/pass, "tokens equal" |
 
-The engine code is unchanged. The measurements came in six rounds:
+The engine code is unchanged. The measurements came in seven rounds:
 1. `b6fb3ac`: sweeps, profile, the tables further down.
 2. `cc6a00c`: everything re-run against `b6fb3ac` binaries, run interleaved.
 3. `65a6a03`: the open items of the first two rounds.
 4. `dfb7ad0`: the list in `next-on-the-second-card.txt`.
 5. `711a833`: the conveyor as a curve over its block count.
-6. **`085ff02`, the latest `main`** (merged into this branch): the conveyor across batch sizes.
+6. `085ff02`: the conveyor across batch sizes.
+7. **`9e2344e`, the latest `main`** (merged into this branch): the coarse output layer and the norm threads.
 
 Each round is a section of `rtx-5060-ti.txt`. The short version follows, newest first.
+
+## Round 7 at `9e2344e`: the coarse output layer and the norm threads
+
+- **Correctness**: the hash is unchanged, and the token line is equal.
+- **The coarse head is a clean win.** One stream, 8 interleaved rounds: exact 2,441 us, `V2_CHEAD=4` (two bits)
+  2,179 (-10.7 %), `V2_CHEAD=2` (one bit) 2,042 (-16.4 %). The time saved is ~2.5-2.8 us per MB, close to
+  the card's bandwidth, so the saving is almost all bytes.
+- **Same tokens**: 1,000 tokens each from four prompts at 1 and 8 streams. Both coarse heads match the exact head
+  in all eight cases.
+- **`V2_NORM_TH`: keep 512.** 256 is +229 us and 128 is +261 us, also on top of the coarse head (+275).
+  `head-and-norm.ps1` pairs the coarse head with 128 threads, which is the worst choice on this card.
 
 ## Round 6 at `085ff02`: the conveyor across batch sizes
 
@@ -214,7 +226,7 @@ interleaved run that holds on a re-run.
 
 ## Open: decisions and code, no measurement left on this card
 
-Everything left open has been measured (rounds 3-6). What remains needs a decision or code:
+Everything left open has been measured (rounds 3-7). What remains needs a decision or code:
 - **`V2_MTP_ROWS` default**: 65,536 (round 4: ahead of 98,304 on HTTP c=1 and on all four texts).
 - **`V2_MTP_ROWS2` default**: 4,096 loses chained drafts on both loadgen prompts. Judge it over more than one
   text before keeping it; 32,768 was the better value on this card's four.
