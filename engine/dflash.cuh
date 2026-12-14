@@ -109,6 +109,124 @@ __global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, con
     V[o + i] = v[i];
 }
 
+// The same attention in blocks of keys (the target's k4_attn_part and k4_attn_comb, for the same reason: d_attn
+// below reads the context one key at a time in every thread, so a proposal grew with the position). A block takes
+// dAK context keys of one key head, or the block's own keys (block dANC), with the eight query heads that read them:
+// scores, a softmax around the block's own maximum, its share of the value sum. d_attn_comb adds the blocks.
+// W: [block position][key head][blocks of keys][query head of it][dHD]; MS: the same down to the query head, {max, sum}.
+static constexpr int dAK = 32, dANC = dWIN / dAK, dAHK = dQH / dKVH;
+static_assert(dHD == 128 && dAHK == 8 && dBLOCK <= dAK, "a lane holds four values of a key and lanes 0..7 the eight query heads");
+__global__ void d_attn_part(const float *qkv, const float *K, const float *V, float *W, float *MS, const int *nctxp) {
+    __shared__ float sco[dAHK][dAK];
+    const int nctx = *nctxp, c0 = nctx > dWIN ? nctx - dWIN : 0, nc = nctx - c0;
+    const int b = blockIdx.x / (dKVH * (dANC + 1)), kvh = blockIdx.x / (dANC + 1) % dKVH, c = blockIdx.x % (dANC + 1);
+    const bool own = c == dANC;
+    const int nk = own ? b + 1 : nc - c * dAK;               // keys of this block that exist
+    if (nk <= 0) return;
+    const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, d = threadIdx.x;
+    float q[dAHK][4];
+    #pragma unroll
+    for (int h = 0; h < dAHK; ++h) {
+        const float4 a = *(const float4 *)(qkv + (size_t)b * dQKV + (size_t)(kvh * dAHK + h) * dHD + 4 * lane);
+        q[h][0] = a.x; q[h][1] = a.y; q[h][2] = a.z; q[h][3] = a.w;
+    }
+    float4 kk[8];                                            // the eight keys of this warp, all loads out before any is used
+    #pragma unroll
+    for (int g = 0; g < 8; ++g) {
+        const int j = w + 4 * g;
+        const float *k = own ? qkv + (size_t)min(j, dBLOCK - 1) * dQKV + dH + (size_t)kvh * dHD
+                             : K + (size_t)(c0 + c * dAK + j) * dKV + (size_t)kvh * dHD;
+        kk[g] = *(const float4 *)(k + 4 * lane);
+    }
+    const float scale = rsqrtf((float)dHD);
+    #pragma unroll
+    for (int g = 0; g < 8; ++g) {
+        float mine = 0;
+        #pragma unroll
+        for (int h = 0; h < dAHK; ++h) {
+            float v = kk[g].x * q[h][0];
+            v = fmaf(kk[g].y, q[h][1], v); v = fmaf(kk[g].z, q[h][2], v); v = fmaf(kk[g].w, q[h][3], v);
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+            if (lane == h) mine = v;
+        }
+        if (lane < dAHK) sco[lane][w + 4 * g] = w + 4 * g < nk ? mine * scale : -INFINITY;
+    }
+    __syncthreads();
+    if (w == 0) {
+        float mxs[dAHK], sms[dAHK];
+        #pragma unroll
+        for (int h = 0; h < dAHK; ++h) {
+            const float sv = sco[h][lane];
+            float mx = sv;
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+            const float pr = sv == -INFINITY ? 0.0f : __expf(sv - mx);
+            float sm = pr;
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) sm += __shfl_xor_sync(0xffffffffu, sm, o);
+            sco[h][lane] = pr; mxs[h] = mx; sms[h] = sm;
+        }
+        if (lane < dAHK) {
+            float *ms = MS + ((((size_t)b * dKVH + kvh) * (dANC + 1) + c) * dAHK + lane) * 2;
+            float m = mxs[0], z = sms[0];
+            #pragma unroll
+            for (int h = 1; h < dAHK; ++h) if (lane == h) { m = mxs[h]; z = sms[h]; }
+            ms[0] = m; ms[1] = z;
+        }
+    }
+    __syncthreads();
+    float acc[dAHK] = {};
+    #pragma unroll
+    for (int j0 = 0; j0 < dAK; j0 += 8) {
+        float v[8];
+        #pragma unroll
+        for (int u = 0; u < 8; ++u) {
+            const int j = j0 + u;
+            v[u] = own ? qkv[(size_t)min(j, dBLOCK - 1) * dQKV + dH + dKV + (size_t)kvh * dHD + d]
+                       : V[(size_t)(c0 + c * dAK + j) * dKV + (size_t)kvh * dHD + d];
+        }
+        #pragma unroll
+        for (int u = 0; u < 8; ++u)
+            #pragma unroll
+            for (int h = 0; h < dAHK; ++h) acc[h] = fmaf(sco[h][j0 + u], v[u], acc[h]);
+    }
+    float *wp = W + ((((size_t)b * dKVH + kvh) * (dANC + 1) + c) * dAHK) * dHD + d;
+    #pragma unroll
+    for (int h = 0; h < dAHK; ++h) wp[(size_t)h * dHD] = acc[h];
+}
+__global__ void d_attn_comb(const float *W, const float *MS, float *out, const int *nctxp) {
+    __shared__ float wsh[dANC + 1], red[dHD / 32];
+    const int nctx = *nctxp, nc = nctx > dWIN ? dWIN : nctx, nb = (nc + dAK - 1) / dAK;   // blocks of context keys in use
+    const int b = blockIdx.x / dQH, hq = blockIdx.x % dQH, kvh = hq / dAHK, h = hq % dAHK, d = threadIdx.x, lane = d & 31;
+    const float *ms = MS + ((((size_t)b * dKVH + kvh) * (dANC + 1)) * dAHK + h) * 2;
+    const float *wv = W + ((((size_t)b * dKVH + kvh) * (dANC + 1)) * dAHK + h) * dHD + d;
+    // thread i takes block i of the context; thread dHD - 1 the block's own keys (dANC + 1 <= dHD)
+    const int mine = d < nb ? d : d == dHD - 1 ? dANC : -1;
+    float mx = mine >= 0 ? ms[(size_t)mine * dAHK * 2] : -INFINITY;
+    const float m0 = mx;
+    #pragma unroll
+    for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+    if (lane == 0) red[d >> 5] = mx;
+    __syncthreads();
+    mx = red[0];
+    #pragma unroll
+    for (int i = 1; i < dHD / 32; ++i) mx = fmaxf(mx, red[i]);
+    __syncthreads();
+    float part = 0;
+    if (mine >= 0) { const float wgt = __expf(m0 - mx); wsh[mine] = wgt; part = wgt * ms[(size_t)mine * dAHK * 2 + 1]; }
+    #pragma unroll
+    for (int o = 16; o > 0; o >>= 1) part += __shfl_xor_sync(0xffffffffu, part, o);
+    if (lane == 0) red[d >> 5] = part;
+    __syncthreads();
+    float sum = 0;
+    #pragma unroll
+    for (int i = 0; i < dHD / 32; ++i) sum += red[i];
+    float acc = wsh[dANC] * wv[(size_t)dANC * dAHK * dHD];
+    #pragma unroll 8
+    for (int c = 0; c < nb; ++c) acc = fmaf(wsh[c], wv[(size_t)c * dAHK * dHD], acc);
+    out[(size_t)b * dH + (size_t)hq * dHD + d] = acc / sum;
+}
 // Causal: block position b reads the context (the last dWIN positions) and the block up to itself.
 __global__ void d_attn(const float *qkv, const float *K, const float *V, float *out, const int *nctxp) {
     const int nctx = *nctxp;
@@ -244,6 +362,7 @@ struct Drafter {
     float *hidden_norm = nullptr, *outn = nullptr;
     uint16_t *pred = nullptr, *succ = nullptr;
     int conv = getenv("D_CONV_OFF") ? 0 : 1, rotp = getenv("D_ROPE_PAIRS") ? 1 : 0;
+    float *aW = nullptr, *aMS = nullptr; bool attn_old = getenv("D_ATTN_OLD") != nullptr;   // attention in blocks of keys; D_ATTN_OLD: a key at a time
     float *hd = nullptr, *hn = nullptr, *qkvb = nullptr, *att = nullptr, *tmp = nullptr, *gub = nullptr;
     float *ht = nullptr, *cw = nullptr, *logits = nullptr;
     float *ctxK[dL], *ctxV[dL]; int nctx = 0;               // a layer's context keys and values, a position each
@@ -280,6 +399,7 @@ struct Drafter {
         size_t got = 0;
         pred = (uint16_t *)f.up(false, "pred", 0, &got); succ = (uint16_t *)f.up(false, "succ", 0, &got);
         hd = z<float>((size_t)dBLOCK * dH); hn = z<float>((size_t)dBLOCK * dH); tmp = z<float>((size_t)dBLOCK * dH);
+        aW = z<float>((size_t)dBLOCK * dKVH * (dANC + 1) * dAHK * dHD); aMS = z<float>((size_t)dBLOCK * dKVH * (dANC + 1) * dAHK * 2);
         att = z<float>((size_t)dBLOCK * dH); qkvb = z<float>((size_t)dBLOCK * dQKV); gub = z<float>((size_t)dBLOCK * 2 * dI);
         cw = z<float>((size_t)dBLOCK * dCW);
         ht = z<float>((size_t)dBLOCK * dH);
@@ -393,7 +513,9 @@ struct Drafter {
             if (dm) { char n[32]; snprintf(n, 32, "ain_%d.bin", i); dump(n, ain, (size_t)dBLOCK * dH); }
             prod(l.qkv, ain, blk, qkvb, dQKV);
             d_rope<<<dBLOCK * (dQH + dKVH), 128, 0, s>>>(qkvb, l.q_norm, l.k_norm, posd, blk, rotp);
-            d_attn<<<dBLOCK * dQH, dHD, 0, s>>>(qkvb, ctxK[i], ctxV[i], att, posd);
+            if (attn_old) d_attn<<<dBLOCK * dQH, dHD, 0, s>>>(qkvb, ctxK[i], ctxV[i], att, posd);
+            else { d_attn_part<<<dBLOCK * dKVH * (dANC + 1), dHD, 0, s>>>(qkvb, ctxK[i], ctxV[i], aW, aMS, posd);
+                   d_attn_comb<<<dBLOCK * dQH, dHD, 0, s>>>(aW, aMS, att, posd); }
             if (dm) { char n[32]; snprintf(n, 32, "att_%d.bin", i); dump(n, att, (size_t)dBLOCK * dH); }
             prod(l.o, att, blk, tmp, dH);
             if (dm) { char n[32]; snprintf(n, 32, "o_%d.bin", i); dump(n, tmp, (size_t)dBLOCK * dH); }

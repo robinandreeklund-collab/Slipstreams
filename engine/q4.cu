@@ -254,6 +254,66 @@ __global__ void k4_mix_in(const float *hs, const float *hcn, float *hn, const fl
     __syncthreads();
     emit_q<K4, E>(xs, sign, x8 + (size_t)b * K4, xt + (size_t)b * 2);
 }
+// The norm and the rounding as one kernel with a block a rotation group. K4 is two groups of 4,096 (qblock), each two
+// residual streams, and the format rotates inside a group; only the scale spanned the vector, which is why the split
+// norm above still needed a second kernel on one block. With a scale a group (the product's GRP form: a warp's slice
+// of K lies inside one group) nothing spans the groups, so the two halves run side by side and the second kernel -
+// one stage latency a gate, eighty a step - is gone. xtg: [stream][group]{sum, scale}.
+static_assert(qblock(K4) * 2 == K4 && nHC == 4, "two rotation groups of two residual streams");
+// WB: what is owed to the residual streams is paid here instead of in a kernel of its own, which every gate but the
+// first used to wait for. 1: the mixer's output y. 2: the MLP's - the chosen experts weighted, plus the gated shared
+// expert (k4_moe_fin's sum, in its order). Both go in through the inject weights of the gate before, which this
+// gate's own up projection replaces only later. Each block owns two of the four streams, so nothing is written twice.
+template <int WB>
+__global__ void k4_mix_in_g(float *hs, const float *hcn, float *hn, const float *sign, signed char *x8, float *xtg,
+                            const float *inj, const float *y, const float *wsel, const int *loc, const float *ysh, const float *sgw) {
+    constexpr int G = K4 / 2, E = 8, WQ = nH / (32 * E);       // WQ: warps a residual stream
+    __shared__ __align__(16) float xs[G];
+    __shared__ float wsum[G / E / 32];
+    const int b = blockIdx.x / 2, gq = blockIdx.x % 2, i0 = threadIdx.x * E, warp = threadIdx.x >> 5;
+    const size_t base = (size_t)b * K4 + (size_t)gq * G;
+    float v[E], ss = 0;
+    #pragma unroll
+    for (int e = 0; e < E; e += 4) {
+        float4 a = *(const float4 *)(hs + base + i0 + e);
+        if (WB) {
+            const int j = (i0 + e) % nH;
+            float4 add;
+            if (WB == 1) add = *(const float4 *)(y + (size_t)b * nH + j);
+            else {
+                add = make_float4(0, 0, 0, 0);
+                #pragma unroll
+                for (int r = 0; r < mTOPK; ++r) {
+                    const float w = wsel[b * mTOPK + r]; const float4 d = *(const float4 *)(y + (size_t)loc[b * mTOPK + r] * nH + j);
+                    add.x += w * d.x; add.y += w * d.y; add.z += w * d.z; add.w += w * d.w;
+                }
+                const float w = sgw[b]; const float4 d = *(const float4 *)(ysh + (size_t)b * nH + j);
+                add.x += w * d.x; add.y += w * d.y; add.z += w * d.z; add.w += w * d.w;
+            }
+            const float in = inj[b * nHC + gq * 2 + i0 / nH];
+            a.x += in * add.x; a.y += in * add.y; a.z += in * add.z; a.w += in * add.w;
+            *(float4 *)(hs + base + i0 + e) = a;
+        }
+        v[e] = a.x; v[e + 1] = a.y; v[e + 2] = a.z; v[e + 3] = a.w;
+        ss = fmaf(a.x, a.x, ss); ss = fmaf(a.y, a.y, ss); ss = fmaf(a.z, a.z, ss); ss = fmaf(a.w, a.w, ss);
+    }
+    #pragma unroll
+    for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
+    if ((threadIdx.x & 31) == 0) wsum[warp] = ss;
+    __syncthreads();
+    float tot = 0;
+    #pragma unroll
+    for (int i = 0; i < WQ; ++i) tot += wsum[warp / WQ * WQ + i];
+    const float inv = 1.0f / sqrtf(tot / nH + eps);
+    #pragma unroll
+    for (int e = 0; e < E; e += 4) {
+        const float4 c = *(const float4 *)(hcn + (size_t)gq * G + i0 + e);
+        const float4 o = make_float4(v[e] * inv * c.x, v[e + 1] * inv * c.y, v[e + 2] * inv * c.z, v[e + 3] * inv * c.w);
+        *(float4 *)(xs + i0 + e) = o; *(float4 *)(hn + base + i0 + e) = o;
+    }
+    __syncthreads();
+    emit_q<G, E>(xs, sign + (size_t)gq * G, x8 + base, xtg + ((size_t)b * 2 + gq) * 2);
+}
 // The same work as one block per stream, split so the four residual norms run on four multiprocessors instead of
 // sharing one. The gate is 35.5 % of this model's step profile and its largest single stage is this norm - 889 us
 // over 40 layers, 22 us a launch for 32 KB of reading, which is what a kernel on 1 of 170 multiprocessors looks
@@ -1201,12 +1261,20 @@ struct Engine4 {
         qkv = z<float>((size_t)B * gCONV); meta = z<float>((size_t)B * 2 * gVH); gout = z<float>((size_t)B8 * gOUT);
         qn = z<float>((size_t)B * aQH * aHD); iqb = z<float>((size_t)B * aIH * aID); score = z<float>((size_t)B * (ctx / aRATIO)); keep = z<unsigned char>((size_t)B * (ctx / aRATIO));
         asc = z<float>((size_t)B * aQH * ctx); aout = z<float>((size_t)B8 * aOUT);
+        xtg = z<float>((size_t)B8 * 4);
         aW = z<float>((size_t)B * aKVH * (ctx / aCK) * aHK * aHD); aMS = z<float>((size_t)B * aKVH * (ctx / aCK) * aHK * 2);
         configure(NS);
         std::vector<int> h0(2 * B8, tEOS); CK(cudaMemcpy(hist, h0.data(), h0.size() * 4, cudaMemcpyHostToDevice));
     }
     // The first n of the loaded streams take part in the steps launched (or captured) from here on. Every buffer is
     // indexed by stream with a stride that does not depend on the count, so a smaller count uses a prefix.
+    // Q4_FUSE: the two write-backs of a layer done by the gate that follows them, eighty kernels fewer a step. Built,
+    // measured and left off: 3,945 us against 3,951 - the write-backs were already wide and cheap, and their loads
+    // (nine rows a value for the MLP's sum) lengthen the norm by what the two launches cost. Never on where something
+    // reads the residual streams between layers (a dump, the calibration, the profile).
+    bool nofuse = getenv("Q4_FUSE") == nullptr, fuse = false;
+    bool gate_grp = !getenv("Q4_GATE_GRP") || atoi(getenv("Q4_GATE_GRP"));     // a scale a rotation group into the gate's down product; 0: one scale
+    float *xtg = nullptr;
     bool wide_norm = !getenv("Q4_WIDE_NORM") || atoi(getenv("Q4_WIDE_NORM"));   // the split norm; 0 restores one block
     bool wide = !getenv("Q4_WIDE") || atoi(getenv("Q4_WIDE"));                 // the element-wise stages over several blocks
     // Slots of the recurrent state and of the convolution ring, both indexed by position. One state slot and three
@@ -1286,6 +1354,15 @@ struct Engine4 {
         if (M.code == 2) Q4MM(2); else if (M.code == 3) Q4MM(3); else Q4MM(4);
 #undef Q4MM
     }
+    // The same product for an input with a scale a rotation group (two groups; xtg: [stream][2]{sum, scale}).
+    void mmg(const QT &M, const signed char *x, const float *xtp, float *y, int ystride) {
+        const int KT = M.K / 512, SL = std::min(KT, Q4_SLMAX), RW = 16 / SL, grid = (M.N + RW * 16 - 1) / (RW * 16) * (B8 / 8);
+        const size_t sm = (size_t)RW * SL * 32 * 16;
+        if (SL % 2) { fprintf(stderr, "mmg: needs an even number of slices\n"); exit(1); }
+#define Q4MG(C) k_mmq<C, 1, 0, 1, 0, 1><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, M.N, M.K, B8 / 8, RW, SL, ystride, 0, Pre1{}, 0, 0, 2, 4)
+        if (M.code == 2) Q4MG(2); else if (M.code == 3) Q4MG(3); else Q4MG(4);
+#undef Q4MG
+    }
     // y[job * 8 + slot][ystride] = (matrix jobs[job].expert of M, N rows each) x.
     // Q4_RW: the rows a block takes. The default 16 / SL leaves the expert products short of blocks - the down product
     // is 72 blocks of a 170-multiprocessor card, so 58 % of it is idle while the step waits. RW is already a runtime
@@ -1302,13 +1379,17 @@ struct Engine4 {
     }
     // The residual gate `h` on hs: x (floats in xf, rounded in x8 with the signs of the product that reads it) and inject.
     cudaEvent_t routed = nullptr;
-    void gate(const Hyper &h, const float *next_sign, bool inject, const Lay *route = nullptr, const char *n_mix = nullptr, const char *n_x = nullptr) {
+    void gate(const Hyper &h, const float *next_sign, bool inject, const Lay *route = nullptr, const char *n_mix = nullptr, const char *n_x = nullptr, int wb = 0) {
+        const bool grp = gate_grp && !calf;
         run("gate: norm", [&] {
-            if (wide_norm) { k4_mix_norm<<<B * nHC, nH / 4, 0, s>>>(hs, h.hcn, hn);
+            if (grp && wb == 1) k4_mix_in_g<1><<<B * 2, K4 / 16, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtg, inj, yout, nullptr, nullptr, nullptr, nullptr);
+            else if (grp && wb == 2) k4_mix_in_g<2><<<B * 2, K4 / 16, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtg, inj, yd, wsel, loc, ysh, sgw);
+            else if (grp) k4_mix_in_g<0><<<B * 2, K4 / 16, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtg, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+            else if (wide_norm) { k4_mix_norm<<<B * nHC, nH / 4, 0, s>>>(hs, h.hcn, hn);
                              k4_mix_emit<<<B, K4 / EQ(K4), 0, s>>>(hn, h.mix.sign, x8, xt); }
             else k4_mix_in<<<B, K4 / EQ(K4), 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xt); });
         if (calf && n_mix) cal_x(n_mix, x8, xt, B, h.mix.K);
-        run("gate: down product", [&] { mm(h.mix, x8, xt, ymix, MIXN); });
+        run("gate: down product", [&] { if (grp) mmg(h.mix, x8, xtg, ymix, MIXN); else mm(h.mix, x8, xt, ymix, MIXN); });
         // A few columns: a set of blocks a column, as a step has. Eight columns in one block is eight times the work in
         // the same threads, and the stage is waited for, not computed: 827 us of a step's profile, 1,538 of a chunk's.
         run("gate: up and mix", [&] { if (B <= few) k4_mix_up<1><<<B * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B);
@@ -1360,6 +1441,10 @@ struct Engine4 {
         const size_t per = (size_t)(N / 16) * (M.K / 512) * (M.code + 4) * 512;
         k4_warm_x<<<J * warmx, 256, 0, s3>>>(M.T, jobs, njobs, per, warmx, wsink);
     }
+    // Q4_WARMH: the next layer's two residual gates as well - a megabyte of tiles and four of bf16 rows each.
+    // Measured and off: 4,135 us without, 4,265 with. The gate's stages wait on their own chain, not on these bytes.
+    int warmh = getenv("Q4_WARMH") ? atoi(getenv("Q4_WARMH")) : 0;
+    void warm_raw(const void *p, size_t bytes) { if (p) k4_warm<<<warm, 256, 0, s3>>>((const uint4 *)p, bytes / 16, wsink); }
     void warm_one(const QT &M) {
         if (!M.T) return;
         const size_t bytes = (size_t)(M.N / 16) * (M.K / 512) * 512 * (M.code + 4);
@@ -1434,11 +1519,14 @@ struct Engine4 {
         // measured, a chunk of eight columns goes 9.878 -> 10.242 ms with it on. A step has the card half idle.
         const bool warming = (warm > 0 || warmx > 0 || warmg > 0) && s3 != s0 && (!cc || B <= warmc);
         if (warming) CK(cudaStreamWaitEvent(s3, mark(s0)));
+        fuse = gate_grp && !calf && !prof && !nofuse;
+        bool owed = false;                                   // the MLP's write-back is still to be done, by the next gate
         run("embed", [&] { k4_embed<<<B, 256, 0, s>>>(embed, tok, hs); });
         for (int i = 0; i < nLuse; ++i) {
             if (warm > 0 && warming && i + warmn < nLuse) {  // the next layer's weights, while this one computes
                 Lay &w = L[i + warmn];
                 warm_one(w.in); warm_one(w.out); warm_one(w.sgu); warm_one(w.sdown);
+                if (warmh) { warm_one(w.a.mix); warm_raw(w.a.mixu, (size_t)K4 * nR * 2); warm_one(w.m.mix); warm_raw(w.m.mixu, (size_t)K4 * nR * 2); }
             }
             if (warmg > 0 && warming && jsnap && i + 1 < nLuse) {   // and its experts, guessed from the token before
                 Lay &w = L[i + 1];
@@ -1464,7 +1552,7 @@ struct Engine4 {
             if (calf) { const char *k = l.delta ? "in" : "qkv", *o = l.delta ? "out" : "o";
                 snprintf(cn[0], 64, "L%d.a.mix", i); snprintf(cn[1], 64, "L%d.%s", i, k); snprintf(cn[2], 64, "L%d.%s", i, o);
                 snprintf(cn[3], 64, "L%d.m.mix", i); snprintf(cn[4], 64, "L%d.gu", i); snprintf(cn[5], 64, "L%d", i); }
-            gate(l.a, l.in.sign, true, nullptr, calf ? cn[0] : nullptr, calf ? cn[1] : nullptr);
+            gate(l.a, l.in.sign, true, nullptr, calf ? cn[0] : nullptr, calf ? cn[1] : nullptr, owed ? 2 : 0);
             // The drafter reads the target here: "the hidden state after layer t" of a model whose residual is four
             // streams wide is the mixed, nH-wide vector ENTERING layer t + 1 - what its attention side is given.
             for (int t = 0; t < ntap; ++t)
@@ -1492,9 +1580,9 @@ struct Engine4 {
                 if (calf) cal_x(cn[2], x8, xt, B, aOUT);
             }
             run("out product", [&] { mm(l.out, x8, xt, yout, nH); });
-            run("write back", [&] { if (wide) k4_write<8><<<B * 8, 256, 0, s>>>(hs, inj, yout, nH);
-                                    else      k4_write<1><<<B,     256, 0, s>>>(hs, inj, yout, nH); });
-            gate(l.m, l.sgu.sign, true, &l, calf ? cn[3] : nullptr, calf ? cn[4] : nullptr);
+            if (!fuse) run("write back", [&] { if (wide) k4_write<8><<<B * 8, 256, 0, s>>>(hs, inj, yout, nH);
+                                               else      k4_write<1><<<B,     256, 0, s>>>(hs, inj, yout, nH); });
+            gate(l.m, l.sgu.sign, true, &l, calf ? cn[3] : nullptr, calf ? cn[4] : nullptr, fuse ? 1 : 0);
             side_after_main();
             side([&] {
                 run("shared: gate+up product", [&] { mm(l.sgu, x8, xt, ysgu, 2 * mSI); });
@@ -1515,13 +1603,14 @@ struct Engine4 {
             if (calf) cal_experts(cn[5], mI);
             run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH); });
             main_after(shared_done);
-            run("experts: sum and write back", [&] {
+            owed = fuse && i + 1 != pLAYER;                  // the n-gram stage reads the streams before its layer's gate
+            if (!owed) run("experts: sum and write back", [&] {
                 if (wide) k4_moe_fin<8><<<B * 8, 256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs);
                 else      k4_moe_fin<1><<<B,     256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); });
             after_layer(i);
         }
         if (warming) CK(cudaStreamWaitEvent(s0, mark(s3)));   // joined once, so the capture closes
-        gate(mixer, head.sign, false, nullptr, calf ? "mixer.mix" : nullptr, calf ? "head" : nullptr);
+        gate(mixer, head.sign, false, nullptr, calf ? "mixer.mix" : nullptr, calf ? "head" : nullptr, owed ? 2 : 0);
     }
 };
 }  // namespace q4
@@ -1623,6 +1712,7 @@ int main(int argc, char **argv) {
     e.configure(streams);
     fprintf(stderr, "[q4] loaded in %.1f s, %d streams\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), streams);
     FILE *df = dump ? fopen(dump, "w") : nullptr, *hf = hsdump ? fopen(hsdump, "wb") : nullptr;
+    if (df || hf) e.nofuse = true;                           // a dump reads the residual streams after every layer
     if (df) { fprintf(df, "{\"prompt\": ["); for (size_t i = 0; i < prompt.size(); ++i) fprintf(df, "%s%d", i ? ", " : "", prompt[i]); fprintf(df, "], \"steps\": [\n"); }
     std::vector<int> out, tk(e.B8, 0), pk(e.B8), sel(e.J);
     std::vector<float> hsv(K4), lg(nV);

@@ -627,3 +627,49 @@ One stream over HTTP, best of three, thinking off, 512 tokens; every reply the s
 52.9 % of 11,192 guesses held, 2.90 tokens a block. The reference engine publishes about 226 without a drafter and
 462 to 637 with one: the plain path is ahead of it over HTTP now, code is inside its drafted range and above it on a
 continuation, prose is below. Floor 1,215: 5.2 x away undrafted, 2.1 x on code, 4.4 x on the story.
+
+
+THE GATE'S NORM, A BLOCK A ROTATION GROUP; THE DRAFTER'S ATTENTION IN BLOCKS (2026-12-14, night)
+================================================================================================
+
+The residual gate is 40 % of a step, and its norm was two kernels: four blocks for the four norms, then one block of
+1,024 threads for the rotation and the rounding, because one scale spanned the 8,192 values. The format rotates
+inside groups of 4,096, two residual streams each. k4_mix_in_g gives a group a block and a scale of its own, and the
+gate's down product reads a scale a group (the GRP form the 2B products already have: a warp's slice lies inside one
+group). One stage latency a gate is gone, eighty a step.
+
+  the step:  4,139 -> 3,945 us   (signature 2c3ef9db; Q4_GATE_GRP=0 puts one scale back)
+  against the float model, 1,056 held-out positions:  KL 0.0649 +- 0.0116, 90.1 % top-1
+      (one scale, blocks of keys: 0.0687 +- 0.0134, 90.9 %; one scale, a key at a time: 0.0712 +- 0.0132, 90.8 %)
+
+The drafter's attention had the fault the target's had - a key at a time over the whole context, five layers - and
+has the same cure (d_attn_part, d_attn_comb): a proposal over a 339-token reply 1.03 -> 0.89 ms, the same guesses.
+
+  command line, standard prompt, drafted: best ms a launch by width 1..8:  4.53 4.92 5.20 5.49 5.68 6.08 6.15 6.55
+  (before the two changes of today: 5.61 5.56 5.71 6.05 6.49 6.75 7.03 7.37); verify 8: 0 of 256 differ, 6.41 ms
+  draft against no draft: identical over 322 tokens
+
+One stream over HTTP, best of three, thinking off, 512 tokens asked; all eight replies the same with and without:
+
+                                   no drafter   drafter
+  a short story                       246.1      303.0
+  a Python function                   245.4      556.8
+  how a transformer picks a token     244.7      416.1
+  the planets table (170 tokens)      237.5      508.6
+  "def quicksort(arr):" continued     245.7      706.1
+  "The capital of France is"          241.8      441.5
+  "Once upon a time"                  247.7      358.7
+  the Python function, thinking on    245.9      471.6
+
+(The replies are other texts than in the section above - the rounding changed - so a row is not the same reply
+measured twice.) 53.4 % of 10,515 guesses held, 2.91 tokens a block. Floor 1,215: 4.9 x away undrafted, 1.7 to 4.0 x
+drafted. Reference engine: about 226 undrafted, 462 to 637 drafted.
+
+Measured and closed:
+- The two write-backs of a layer done inside the gate's norm that follows them (Q4_FUSE=1), eighty kernels fewer:
+  3,945 us against 3,951. They were already wide and cheap; their loads lengthen the norm by what they cost.
+- The next layer's gate weights pulled into L2 ahead (Q4_WARMH=1): 4,265 us against 4,135. The gate's stages wait
+  on their own chain, not on those bytes.
+- A sibling column for the drafter's second candidate: not built. An extra column is 0.25 ms, at the bandwidth of
+  its eight experts, and pays when it yields a token more than one time in ten; a second candidate at the first
+  unsure position does so about 9 % of the time.
