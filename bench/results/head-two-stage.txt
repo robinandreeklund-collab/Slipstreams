@@ -88,3 +88,35 @@ the figure holds whatever the card is doing.
 
 Checked after the change: plain decoding's logits hash is unchanged, and the two-stage head still decided 1,000
 picks exactly as the exact head did, at one column.
+
+Timed at last, on a quiet card: the coarse head is a tenth of the step
+---------------------------------------------------------------------
+The one measurement that was never possible here, because this card has not been quiet in days, was made on the
+other one. Minimum of eight interleaved rounds, one stream:
+
+   the exact head         2,441 us a step
+   two bits a weight      2,179      -262 us, -10.7 %
+   one bit a weight       2,042      -400 us, -16.4 %
+
+In tokens a second at one stream that is 405 exact, 459 with two bits, 490 with one. And the saving tracks the bytes
+almost exactly - 2.8 us a megabyte for two bits against the 2.4 that card's measured 427 GB/s gives - so the step
+keeps about three quarters of peak bandwidth with the head made small, which was the thing worth checking: a smaller
+read that the card cannot stream as well would have given the bytes back.
+
+Two things it settled besides. The tuned layout adds nothing once the head is small (2,196 against 2,179), which
+makes sense - part of what the layout relieved was the head. And the tokens: 8,000 of them from four prompts, at one
+stream and at eight, came out identical to the exact head's with both two bits and one. The 0.05 % one-bit
+difference measured here was not hit on those texts.
+
+So two bits a weight is the default now where the files are packed, and one bit stays a knob. Two bits is the
+defensible default rather than the fastest: it has never differed from the exact head at one column in any run,
+while one bit differs on a twentieth of a per cent of picks and gives up 0.67 logits when it does - and at eight
+columns 0.84 %. Verified here after the change: 400 tokens at one stream identical to the exact head, and the
+portable check's logits unchanged, because the logits path keeps the exact head whatever the default says. The
+logits of a document are what the packs are judged by and what the check compares across cards; the coarse head is
+exact in the token it picks, not in the logits of the rows it never reads.
+
+The norm stage went the other way, and that is a card's answer rather than a bug: 512 threads 2,421 us, 256 2,670,
+128 2,683, with or without the coarse head. Fewer threads are clearly worse there, so the default of 512 stands. The
+sweep script had 128 written into its last line as "best norm", which was this card's guess and that card's worst;
+it now picks the best thread count from the three it just measured.
