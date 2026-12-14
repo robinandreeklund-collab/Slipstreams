@@ -160,8 +160,13 @@ No block count between 8 and 64 rescues it at 16 streams or above, so it is not 
 the one the width curve already gave: more streams mean more arithmetic for every byte read, so the multiprocessors
 the conveyor holds are worth more than the prefetch it buys - and on a card with a fifth of the multiprocessors that
 crossing arrives at a fifth of the batch size. The cut-off now scales with the card, 32 x multiprocessors / 170
-rounded down to octets with a floor of eight: unchanged at 32 here, eight there. Streams below 16 only come in
-eights, so the true crossing on that card lies somewhere between 9 and 15 and nobody has measured it.
+rounded down to octets with a floor of eight: unchanged at 32 here, eight there.
+
+There is no crossing between 8 and 16 to find, which took a correction to see. The test is made on the padded batch
+- v2 rounds streams up to octets, and the server only builds step graphs for 1, 2, 4, 8, 16, 24 and so on, calling
+configure(n < 8 ? 8 : n) - so 9 to 15 active streams all run the 16-stream graph and the decision only ever sees 8
+or 16. The one thing the scaled cut-off has to get right on a card is which side of that octet boundary it falls,
+and round six measured both sides of it: on at 8, off at 16.
 
 That is three defaults in two days that were a constant where they should have been a function of the card: the
 block limit of mm_bar, the conveyor's width, and now its batch cut-off. Each was measured on this card and written
