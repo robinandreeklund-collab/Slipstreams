@@ -374,3 +374,56 @@ WHERE THE 35B STANDS
   exactness                signature unchanged, 128 of 128 picks, chunk against steps 0 differ
 TensorFold on this card and this model publishes about 226 a second without a drafter and about 637 with one. The
 drafter-free path is now ahead of theirs; the drafted path is built and exact and waits for a drafter worth having.
+
+
+==================================================================================================================
+THE DRAFTER EXISTS, IT IS OFFICIAL, AND IT IS NOW PACKED
+==================================================================================================================
+The write-up above said drafting needed something that models the next token and that no such thing shipped with
+this model. The first half was right and the second was wrong. The model's drafter is not inside the checkpoint at
+all - it is a separate 790 MB file, which is why the pack's 969 tensors held no prediction module and why looking
+inside the pack found nothing.
+
+  RadixArk/Qwen4-35B-A3B-Dflash2, Apache 2.0, 81 tensors, 395.2 M parameters, one safetensors file of 790.3 MB.
+  sha256 50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d
+  It is the drafter behind the 637 a second that TensorFold publishes for this model on this card.
+
+WHAT IT IS, AND WHY IT CHANGES THE ARITHMETIC
+Five causal GQA layers, hidden 2,048, inner 6,144, 16 query and 2 key/value heads of 128, sliding window 2,048. It
+has no embedding of its own: it shares the target's embedding, head and tokenizer, and the vocabulary matches
+exactly (248,320).
+
+Two things make it a different animal from the context drafter that failed:
+
+  It reads the target.  fc [2048 x 10240] takes the target's hidden states at layers 19, 23, 27, 31 and 35,
+                        concatenated, down to one hidden. The guesses are conditioned on what the big model is
+                        already thinking, not on what the text has said.
+  It is NOT autoregressive.  block_size 8 and mask_token_id 248077: a block is fed as the settled token followed by
+                        seven <|MASK|>, and ONE pass predicts all eight positions. So a round of speculation costs
+                        one small forward pass, not one a guessed token. That was the thing the earlier arithmetic
+                        got wrong - seven passes of a drafter would never have paid, and one does.
+
+And the selector is cheaper than it looks. candidate_selector scores ADJACENT PAIRS: the score of a going to b is
+<pred[a], succ[b]> through two [248320 x 256] codebooks, and a short walk picks one coherent path through eight
+positions of sixteen candidates. The walk therefore reads 128 rows of 256 values, not the 127 MB the table weighs.
+The candidates themselves come from the rank-256 projection against the successor table, which is 127 MB read once a
+round rather than a 2,048-wide head over 248,320 tokens, which would be 1 GB.
+
+PACKED
+tools/pack_dflash.py, the engine's own trellis tiles so the drafter's products use the engine's matrix kernel:
+
+  32 matrices, 134.7 MB, relative squared weight error 0.509 % - the same code and the same error as the target
+  254.7 MB exact: the two codebooks in bf16, the norms, the convolutions' base kernels
+  389 MB in all, against 790 MB in bf16 and the 522 MB of TensorFold's own 8-bit quantization of it
+
+Cost of a round, read: 134.7 MB of tiles plus 127 MB of codebook = 262 MB = 146 us at this card's bandwidth, against
+8.69 ms for the width-8 verify that is already built and already exact. Under 2 % overhead. If the block's seven
+proposals hold at the rate its tuners report - 0.478 before tuning, 0.657 after - a round yields four to six tokens
+instead of one, which is 500 to 600 a second against today's 230.
+
+WHAT IS LEFT
+The weights are on the card's terms; the forward pass is not written. It needs five GQA layers with a sliding
+window, the two data-dependent two-tap convolutions a layer (base_kernel plus a per-token kernel_projection), the
+selector and its walk, and the target's hidden states tapped at five layers and carried out of the step. The half
+that verifies a block exactly is finished and measured. This is the next phase, and it is the one that moves the
+number.
