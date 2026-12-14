@@ -1960,6 +1960,7 @@ struct Batch {
     float *mh = nullptr, *mh2 = nullptr, *hfin = nullptr, *memb = nullptr; int *mst = nullptr, *mpick = nullptr, *mtok = nullptr, *mforce = nullptr; char *mtp_base = nullptr;
     int cmax = 0;                                        // the widest launch: buffers per column are allocated for this many
     float *tapsnap = nullptr; int *tapslot = nullptr;     // the kept tap of every delta layer, and which slot it is
+    int chead_want = -1;                                  // -1: the default or V2_CHEAD; 0: off, whatever they say
     int sms = 170;                                        // the card's multiprocessors: 170 was this one's, read at init
     int pair = 0; int *ppick = nullptr;   // pair: 1 = the pick goes to ppick and the host keeps the positions; 2 = also: stream 1 is the next position of stream 0's sequence
     int qdp = 0;                       // V2_DP=1: k_mmq1 with byte dot products instead of the tensor core
@@ -2300,7 +2301,15 @@ struct Batch {
             if (!getenv("V2_LAYOUT")) memcpy(lay, H > 2048 ? (B >= 128 ? q9m : q9) : q2, sizeof lay);
         }
         CK(cudaMalloc(&tops, (size_t)B * (V / 16 + 64) * sizeof(Top)));
-        if (getenv("V2_CHEAD") && V % 16 == 0 && H % 64 == 0 && load_chead(dir, atoi(getenv("V2_CHEAD")))) {
+        // Two bits a weight is the default where the files are packed. On a quiet card, at one stream, it takes
+        // 2,179 us a step against the exact head's 2,441 - a tenth off the whole step - and the saving tracks the
+        // bytes almost exactly, 2.8 us a megabyte against the 2.4 the card's measured bandwidth gives. It is not an
+        // approximation at one column: over 5,000 decisions here and 8,000 tokens from four prompts on the other
+        // card, at one stream and at eight, it picked what the exact head picked every time. One bit (V2_CHEAD=2)
+        // is faster still, 2,042 us, and differs on 0.05 % of picks at one column, giving up 0.67 logits when it
+        // does - a knob, not a default. V2_CHEAD=0 turns it off.
+        const int chead_bits_want = chead_want >= 0 ? chead_want : (getenv("V2_CHEAD") ? atoi(getenv("V2_CHEAD")) : 4);
+        if (chead_bits_want && V % 16 == 0 && H % 64 == 0 && load_chead(dir, chead_bits_want)) {
             // Sets of 16 rows recomputed exactly, per column (V2_CHEAD_K) and in all (V2_CHEAD_NG). The rank of
             // the set holding the exact best row stays under 64 in every decision measured, with one bit a weight or
             // two, so 64 a column covers it; 64 sets are 918 KB against the exact head's 222 MB.
@@ -2782,6 +2791,10 @@ int main(int argc, char **argv) {
     }
     const bool vary = getenv("V2_VARY") != nullptr;          // stream b gets the prompt with its first token + b
     Batch bt;
+    // The logits of a document are what the packs are judged by, and what the portable check compares across cards
+    // and versions. The coarse head would change them - it is exact in the token it picks, not in the logits of the
+    // rows it never reads - so the exact head is used here whatever the default says, unless V2_CHEAD asks for it.
+    if (logitsf && !getenv("V2_CHEAD")) bt.chead_want = 0;
     auto t0 = clk::now();
     bt.init(argv[1], getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 1024, B);
     bt.Ba = Ba;

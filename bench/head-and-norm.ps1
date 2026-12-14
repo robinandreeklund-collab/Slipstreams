@@ -18,14 +18,17 @@ function Step([hashtable]$envs) {
     return $best
 }
 "-- the output layer, one stream (minimum of $Runs runs of $Steps steps)"
-"  exact head           {0,7:N0} us/step" -f (Step @{V2_CHEAD = $null})
+"  exact head           {0,7:N0} us/step" -f (Step @{V2_CHEAD = "0"})
 "  two bits a weight    {0,7:N0} us/step" -f (Step @{V2_CHEAD = "4"})
 "  one bit a weight     {0,7:N0} us/step" -f (Step @{V2_CHEAD = "2"})
 "-- the norm stage, with the exact head"
-foreach ($th in 512, 256, 128) { "  {0,3} threads          {1,7:N0} us/step" -f $th, (Step @{V2_CHEAD = $null; V2_NORM_TH = "$th"}) }
+$bestTh = 512; $bestV = [double]::MaxValue
+foreach ($th in 512, 256, 128) { $v = Step @{V2_CHEAD = "0"; V2_NORM_TH = "$th"}
+    "  {0,3} threads          {1,7:N0} us/step" -f $th, $v
+    if ($v -lt $bestV) { $bestV = $v; $bestTh = $th } }
 Remove-Item Env:V2_NORM_TH -ErrorAction SilentlyContinue
 "-- and both together"
-"  two bits + best norm {0,7:N0} us/step" -f (Step @{V2_CHEAD = "4"; V2_NORM_TH = "128"})
+"  two bits + $bestTh threads {0,7:N0} us/step" -f (Step @{V2_CHEAD = "4"; V2_NORM_TH = "$bestTh"})
 Remove-Item Env:V2_CHEAD, Env:V2_NORM_TH -ErrorAction SilentlyContinue
 "-- over HTTP, one request (the server has to be built from the same source)"
 "  run: pwsh bench\serve-bench.ps1 -Exe $Serve -Dir $Dir -Q s3p5h -Slots 8 -Levels 1 -Tag head2 -MaxTokens 256 -Runs 3"
