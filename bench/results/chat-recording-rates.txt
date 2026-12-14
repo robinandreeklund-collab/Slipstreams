@@ -1,0 +1,46 @@
+What a recorded chat answer runs at, and a prediction registered before the measurement
+=======================================================================================
+Registered 2026-12-14, before the quiet re-record. Written down first on purpose: once the number is in, either
+answer is easy to read as confirmation of whatever one expected.
+
+THE QUESTION
+Three answers were captured through the chat page while this machine was packing a model. Their rates:
+
+  take 0   426 tokens   1,436 tok/s   2.6 ms to the first token
+  take 1   564 tokens   1,435 tok/s   2.5 ms
+  take 2   547 tokens   1,528 tok/s   6.3 ms
+
+The engine's own one-request figure at the same commit is 1,620.9 tok/s (bench/results/serve/today_c1.json, three
+runs, median). So the recorded answers sit 6 to 11 % below it, and there are two candidate explanations:
+
+  (a) the card was busy. A model pack was running on it, and that is exactly the contamination that cost us the
+      launch-cost figure the same morning.
+  (b) an answer's rate depends on what it is answering, and the engine's figure is measured on a different kind of
+      work: 256 tokens, a short prompt, greedy with EOS ignored, through bench/loadgen.cpp.
+
+THE PREDICTION
+(b) is the larger part, and the quiet re-record will come back within about 2 % of the rates above - roughly 1,410
+to 1,560 for the same three prompts - rather than at 1,621.
+
+The reason is the spread, not the level. Four rounds of take 0 taken while the pack was running came in between
+1,430 and 1,436 tok/s: four tenths of a per cent. A card contended by another process does not hold a rate that
+steady; it produces the 603 tok/s outlier that one unwarmed attempt gave. Steadiness at a lower level is what a
+different kind of work looks like, not what interference looks like.
+
+Two mechanisms are available for (b) and they pull in opposite directions, which is itself worth testing. A longer
+answer should be slower, because attention over the context grows with position - 564 tokens against the engine's
+256. But take 2 is both shorter than take 1 and faster, 547 tokens at 1,528 against 564 at 1,435, so length is not
+doing the work. What is left is the draft head: its hit rate depends on the text, and at 1.7 to 1.95 tokens a pass
+the difference between a well-drafted answer and a badly-drafted one is several per cent of the rate.
+
+WHAT WOULD FALSIFY IT
+A quiet re-record at or above 1,600 on the same three prompts. That would mean the packing cost about 12 % after
+all, the four-round steadiness was luck, and every figure taken on this machine while anything else ran needs
+re-taking rather than merely marking - including the ones already marked.
+
+Either outcome is publishable and only one of them is a defect. If the prediction holds, the chat page should pace
+each take at its own measured rate and say that an answer's rate depends on what it is answering, with the engine's
+one-request figure named beside it - which is what the interface session proposed, and it is better than quoting
+either number alone.
+
+Raised by the chat-interface session, which read chat-recording-README.md more carefully than I read my own note.
