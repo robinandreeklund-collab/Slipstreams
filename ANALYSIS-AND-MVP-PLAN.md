@@ -2097,3 +2097,10 @@ hash comparisons passed because a new prompt's rows are slow to fetch, which hid
 **One stream over HTTP:** 313 to 326 tok/s undrafted (was 276 to 285), 360 to 799 drafted. Floor 1,215 tok/s: 3.7 x
 undrafted, 1.5 to 3.4 x drafted. Next: the argmax (14.9 us on one block), the head (158 us, a coarse first stage),
 the gate's down product (sixteen warps a block because its slices share a reduce), and the drafter's own kernels.
+
+**Later the same evening: the wide launch.** `--widthmap` (every stage left out at 1 to 8 columns, in one process)
+showed the router's logits at 0.92 to 1.05 ms a launch above five columns: a kernel that loaded, used and loaded
+again, eight streams a block. With the loads issued ahead and about 130 blocks at every width it is 0.3. A chunk's
+DeltaNet layer lost two kernels (q and k are normalized in the convolution's own blocks; the ring is written
+there in a draft launch). Launch of 1 / 4 / 8 columns: 3.22 / 4.48 / 5.82 -> 3.15 / 4.28 / 5.46 ms, floats
+unchanged. HTTP with the drafter: 368 to 800 tok/s (story 368, explanation 496, code 700).

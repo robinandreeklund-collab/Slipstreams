@@ -864,3 +864,45 @@ scales change the arithmetic (quality above). The table reply is 198 tokens now 
 comparable across the two columns.
 Floor 1,215 tok/s: 3.7 x away undrafted, 1.5 to 3.4 x drafted. Reference engine: about 226 undrafted, 462 to 637
 drafted.
+
+A WIDE LAUNCH: THE ROUTER'S LOGITS AT SIX TO EIGHT COLUMNS, AND TWO KERNELS OUT OF A CHUNK'S DELTANET LAYER
+
+--widthmap is the skip map in one process: every stage left out in turn at 1, 2, 3, 4, 6 and 8 columns (the old
+one loaded the model once a stage and a width, an hour for what this does in a minute). Its sharpest line:
+
+  router: logits, ms a launch      1: 0.170   2: 0.169   3: 0.244   4: 0.367   6: 0.924   8: 1.047
+
+Above five columns the stage used the kernel with eight streams a block, where a thread loads a weight, then
+eight values, uses them, and loads again - 144 waits in a row for two megabytes. Now the row's sixteen loads go out
+together and then each stream's sixteen, and the grid is about 130 blocks of four warps at every width (1, 2 or 4
+streams a block). The same sums in the same order.
+
+A launch of one column cost 0.38 ms more than a step, most of it three extra kernels a DeltaNet layer. A block of
+the convolution is exactly one head's q or k, so it normalizes that vector itself (the kernel k4_gdn_qk is gone
+from a chunk), and each column writes its own ring slot there when the ring is three slots longer than the launch
+(k4_gdn_ring is gone from a draft launch). The output's norm sums with one barrier instead of nine.
+Blocks of sixteen outputs in the gate's up-and-mix only up to three columns; wider blocks beyond.
+
+  launch, ms by columns     1      2      3      4      5      6      7      8
+  this afternoon           3.78   4.10   4.53   4.88   5.05   5.46   5.64   6.03
+  after the wide rotation  3.22   3.89   4.08   4.48   4.91   5.08   5.67   5.82
+  now                      3.15   3.80   3.99   4.28   4.57   4.76   5.33   5.46
+
+All of it keeps the floats (signature 11e0b3e2). Chunks of 1 / 8 / 16 / 32 / 64 / 128 columns: 0 picks differ.
+Draft against no draft identical over 416 tokens; CLI drafted 512 tok/s (490 before).
+
+ONE STREAM OVER HTTP, as above, every run's reply compared:
+
+  reply                                   no drafter   drafter    before these three (drafter)
+  a short story                             326.1       368.3      359.8
+  a Python function                         322.0       700.5      666.7
+  how a transformer picks a token           324.3       495.7      477.2
+  a table (198 tokens)                      311.3       520.0      509.0
+  'The capital of France is'                319.9       584.1      556.2
+  'Once upon a time'                        319.3       400.6      397.2
+  'def quicksort(arr):'                     321.4       799.9      799.3
+  thinking on, code                         323.0       606.4      582.5
+
+The same eight hashes with and without the drafter, and the same as before these three changes.
+Floor 1,215 tok/s: 3.7 x away undrafted, 1.5 to 3.3 x drafted.
+
