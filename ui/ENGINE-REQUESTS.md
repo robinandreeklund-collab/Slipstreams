@@ -90,6 +90,23 @@ Not urgent, and not mine to size: a penalty touches the sampler kernel on the ho
 point is that nothing unnecessary happens there. If it costs a measurable amount per step it may not be worth it,
 and that is a measurement rather than an opinion.
 
+### Tool calling on the 2B and 9B servers
+
+`serve_q4.cu` and `chat_q4.h` have the whole thing already: a `tools` array in the request, a `# Tools` block
+encoded into the prompt, `<tool_call>` parsed back out of the stream, `tool_calls` in the response and a
+`finish_reason` of `tool_calls`. `serve.cu` has none of it, so a chat that lets the model read a folder is a
+Qwen4-only feature, and switching to the 2B or 9B would take the capability away mid-conversation.
+
+This matters because the interface design puts a workspace folder at the centre of what the chat is for, and
+everything above the engine — the tool host, the boundary, the approvals, the diffs — is page work that needs no
+engine change at all. The protocol is the only missing piece, and it exists; it is on the other server.
+
+I do not know how much of `chat_q4.h` transfers to the older chat path, and I am not going to guess at the cost:
+the encode happens once per request, not per token, so my expectation is that it costs nothing in the decode loop,
+but that is exactly the kind of expectation this project checks rather than assumes. If it is cheap, the chat gets
+its largest feature on every model. If the two chat paths are too different for it to be worth it, say so and the
+design will mark the folder as a Qwen4 feature rather than a missing one.
+
 ## Standing notes: fine as they are, not to be changed by accident
 
 - The chat path ends every prompt with `<think>\n` unless `enable_thinking` is false, so a reply begins inside a
