@@ -275,7 +275,9 @@ Nothing is timed before it matches an independent implementation.
 
 ## Build and run
 
-Windows, MSVC 2022 build tools, CUDA 13.5. For another card - what to install, how to prove the engine computes the
+Windows, MSVC 2022 build tools, CUDA 13.5. The 2B weights in this format are published at
+[raess1/Slipstream-Qwen3.5-2B](https://huggingface.co/raess1/Slipstream-Qwen3.5-2B) (2.0 GB), so a machine can run
+the engine without packing anything itself. For another card - what to install, how to prove the engine computes the
 right thing there, what to measure and which knobs to sweep - see
 [RUNNING-ON-ANOTHER-CARD.md](RUNNING-ON-ANOTHER-CARD.md). Note that the products are Ampere instructions: sm_80 or
 newer is required, and Turing (sm_75) cannot build the engine at all.

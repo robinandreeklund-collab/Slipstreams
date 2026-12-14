@@ -44,8 +44,15 @@ What to do on that machine instead:
 
 ## Getting a packed weight directory
 
-The engine reads a directory of its own format, not a Hugging Face checkpoint. The quickest path by far is to
-**copy one that already exists** - the format is machine-independent, so the files below work unchanged:
+The engine reads a directory of its own format, not a checkpoint of anyone else's. The 2B weights are published in
+that format, so the machine only has to download them:
+
+```
+hf download raess1/Slipstream-Qwen3.5-2B --local-dir packed-2b
+```
+
+2.0 GB, and nothing else is needed to run. The format is machine-independent, so these are the same bytes every
+number in `bench/results/` was measured on:
 
 | file | what it is | 2B size |
 |---|---|---|
@@ -56,8 +63,8 @@ The engine reads a directory of its own format, not a Hugging Face checkpoint. T
 | `mtp.bin` + `mtp.txt` | the draft head (optional, `V2_PAIR`) | 34 MB |
 | `dims.txt` | the compile flags of a model that is not the 2B (the 2B uses the defaults) | - |
 
-About 1.9 GB for a usable 2B directory. Building one from scratch instead needs both the MLX 4-bit checkpoint and
-the float checkpoint of the model, and takes GPU time for the encoder:
+Building a directory from scratch instead - for a model that is not published, or to change the encoding - needs
+both the MLX 4-bit checkpoint and the float checkpoint of the model, and GPU time for the encoder:
 
 ```
 python engine/pack.py <MLX 4-bit model dir> <packed dir>          # weights.bin + manifest.txt
