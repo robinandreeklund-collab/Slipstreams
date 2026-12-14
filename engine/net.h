@@ -37,6 +37,10 @@ struct Net {
     // A model with its own chat protocol builds the prompt of a chat request itself (false: err goes back as a 400).
     std::function<bool(const JVal &, Job &, std::string &)> chat_fn;
     std::vector<Conn> conns; long long seq = 0; std::mt19937 rng{std::random_device{}()};
+    // The interface the engine ships with, held in memory. A request never names a file: the three paths below map
+    // to three fixed names, read once at start, so there is no path from the network to the file system at all and
+    // nothing to traverse. The engine thread never sees any of this - the network thread answers from a string.
+    std::string ui_html, ui_css, ui_js, info;
     Net(Shared &s, Tok &t, int c) : sh(s), tok(t), ctx(c) {}
 
     bool open(int port) {
@@ -132,7 +136,11 @@ struct Net {
             c.in.erase(0, he + 4 + clen);
             const size_t sp1 = line.find(' '), sp2 = line.find(' ', sp1 + 1);
             const std::string method = line.substr(0, sp1), path = sp2 == std::string::npos ? "" : line.substr(sp1 + 1, sp2 - sp1 - 1);
-            if (method == "GET" && path == "/health") reply(c, 200, "OK", "ok", "text/plain");
+            if (method == "GET" && (path == "/" || path == "/index.html") && !ui_html.empty()) reply(c, 200, "OK", ui_html, "text/html; charset=utf-8");
+            else if (method == "GET" && path == "/app.css" && !ui_css.empty()) reply(c, 200, "OK", ui_css, "text/css; charset=utf-8");
+            else if (method == "GET" && path == "/app.js" && !ui_js.empty()) reply(c, 200, "OK", ui_js, "text/javascript; charset=utf-8");
+            else if (method == "GET" && path == "/v1/info" && !info.empty()) reply(c, 200, "OK", info);
+            else if (method == "GET" && path == "/health") reply(c, 200, "OK", "ok", "text/plain");
             else if (method == "GET" && path == "/v1/models") reply(c, 200, "OK", std::string("{\"object\":\"list\",\"data\":[{\"id\":\"") + MODEL + "\",\"object\":\"model\",\"owned_by\":\"slipstream\"}]}");
             else if (method == "POST" && path == "/v1/completions") post_job(c, ci, body, false);
             else if (method == "POST" && path == "/v1/chat/completions") post_job(c, ci, body, true);

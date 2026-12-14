@@ -120,3 +120,29 @@ The norm stage went the other way, and that is a card's answer rather than a bug
 128 2,683, with or without the coarse head. Fewer threads are clearly worse there, so the default of 512 stands. The
 sweep script had 128 written into its last line as "best norm", which was this card's guess and that card's worst;
 it now picks the best thread count from the three it just measured.
+
+And it needs a batch cut-off, for the same reason the conveyor does
+------------------------------------------------------------------
+The head's 95 MB are saved once a step, but the coarse pass runs over every row for every column and each column
+keeps its own sixty-four best sets - so the cost grows with the batch while the saving does not. On 36
+multiprocessors, minimum of four interleaved rounds, each batch size with its own layout and conveyor:
+
+   streams      exact      two bits            one bit
+         1      2,420      2,164  -10.6 %      2,023  -16.4 %
+         8      2,887      2,752   -4.7 %      2,600   -9.9 %
+        16      3,538      3,506   -0.9 %      3,392   -4.1 %
+        24      4,424      4,563   +3.1 %      4,564   +3.2 %
+        32      4,799      5,035   +4.9 %      5,019   +4.6 %
+        64      7,823      8,500   +8.7 %      8,499   +8.6 %
+
+From twenty-four streams up one bit and two bits cost the same, which says the loss is the coarse machinery itself
+rather than the bytes of the coarse copy. No token line changed at any batch size.
+
+So the coarse head is gated on the batch (V2_CHEAD_MAXB, 16), and the server gets the right choice for each stream
+count because it captures a graph per count. Without the gate it would have run the coarse head at a 5 to 9 % loss
+at 32 and 64 concurrent requests - the one place a byte saving turns into a cost.
+
+Verified here, without a quiet card, by counting the graph: at one stream the head graph goes from 299 nodes to 301
+with the coarse head, and at thirty-two streams it is 341 either way. Sixteen is that card's boundary. This card's
+is unmeasured, and the coarse pass is arithmetic rather than bytes, so a card with five times the multiprocessors
+may well carry it further - which is a sweep to run here the moment the card is free.

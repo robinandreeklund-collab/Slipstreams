@@ -1960,6 +1960,14 @@ struct Batch {
     float *mh = nullptr, *mh2 = nullptr, *hfin = nullptr, *memb = nullptr; int *mst = nullptr, *mpick = nullptr, *mtok = nullptr, *mforce = nullptr; char *mtp_base = nullptr;
     int cmax = 0;                                        // the widest launch: buffers per column are allocated for this many
     float *tapsnap = nullptr; int *tapslot = nullptr;     // the kept tap of every delta layer, and which slot it is
+    // The head's 95 MB are saved once a step, but the coarse pass runs over every row for every column and each
+    // column keeps its own sixty-four best sets, so the cost grows with the batch while the saving does not. On 36
+    // multiprocessors: -10.6 % at one stream, -4.7 % at eight, -0.9 % at sixteen, then +3.1 % at twenty-four, +4.9 %
+    // at thirty-two and +8.7 % at sixty-four - and from twenty-four up one bit and two bits cost the same, which
+    // says the loss is the coarse machinery rather than its bytes. So it is gated on the batch, and the server, which
+    // captures a graph per stream count, gets the right choice for each. Sixteen is that card's boundary; this one's
+    // is unmeasured, and the coarse pass is arithmetic, so a larger card may well carry it further.
+    int chead_maxb = getenv("V2_CHEAD_MAXB") ? atoi(getenv("V2_CHEAD_MAXB")) : 16;
     int chead_want = -1;                                  // -1: the default or V2_CHEAD; 0: off, whatever they say
     int sms = 170;                                        // the card's multiprocessors: 170 was this one's, read at init
     int pair = 0; int *ppick = nullptr;   // pair: 1 = the pick goes to ppick and the host keeps the positions; 2 = also: stream 1 is the next position of stream 0's sequence
@@ -2577,7 +2585,7 @@ struct Batch {
         if (qmode && qfuse && !sample) {
             const int nq = B % (8 * no[5]) ? 1 : no[5], ngq = B / (8 * nq);
             // Two stages: the coarse copy over every row, the sets it ranks highest from the exact head.
-            const int nset = chead_ng ? chead_pass(nq, ngq) :
+            const int nset = chead_ng && B <= chead_maxb ? chead_pass(nq, ngq) :
                 qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, ngq, lay[5][0], lay[5][1], 0, 0, 1); e.tick(8);
             if (pair) k_pick_cols<<<Ba, 1024, 0, s>>>(tops, nset, ppick);
             else k_argmax_t<<<Ba, 1024, 0, s>>>(tops, nset, tok, out, margin, st, ctx);
