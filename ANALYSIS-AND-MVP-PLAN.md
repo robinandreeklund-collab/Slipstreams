@@ -2104,3 +2104,10 @@ again, eight streams a block. With the loads issued ahead and about 130 blocks a
 DeltaNet layer lost two kernels (q and k are normalized in the convolution's own blocks; the ring is written
 there in a draft launch). Launch of 1 / 4 / 8 columns: 3.22 / 4.48 / 5.82 -> 3.15 / 4.28 / 5.46 ms, floats
 unchanged. HTTP with the drafter: 368 to 800 tok/s (story 368, explanation 496, code 700).
+
+**The head without its logits.** A greedy pick keeps the best row of every set of sixteen in the head's own
+epilogue and takes the best of 15,520 sets: argmax 14.8 -> 5.7 us, no megabyte a column written, the same pick.
+`--bench` with a drafter times a proposal's stages: five layers are 270 us hot, the head and the candidates 220.
+The drafter rounds with the wide rotation and takes its candidates from the head's sets; proposing 0.88 -> 0.84 ms.
+HTTP with the drafter 375 to 838 tok/s. The second column of a launch costs 0.25 ms more than the third because
+with two columns the experts fill the card and the shared expert's stages stop running beside them for free.

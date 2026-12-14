@@ -906,3 +906,47 @@ ONE STREAM OVER HTTP, as above, every run's reply compared:
 The same eight hashes with and without the drafter, and the same as before these three changes.
 Floor 1,215 tok/s: 3.7 x away undrafted, 1.5 to 3.3 x drafted.
 
+THE HEAD WITHOUT ITS LOGITS, AND THE DRAFTER'S STAGES ONE BY ONE
+
+A greedy pick needs the largest logit, not the 248,320 of them. Every set of sixteen rows of the head's product now
+keeps its best row (the product's own epilogue) and the pick is the best of 15,520 sets: a megabyte a column is
+neither written nor read back. Head 157.6 -> 154.5 us, argmax 14.8 -> 5.7 us, the same comparisons and the lowest
+row on a tie, so the same pick (signature 11e0b3e2; chunks of 8 to 128 columns, 0 picks differ). --logits and
+--dump keep the logits; Q4_TOPH=0 too.
+
+--bench with a drafter times each stage of a proposal alone (us a launch, hot; a proposal has five layers):
+
+  norm 1.85   round 2.06 (one block) / 1.42 (wide)   conv product 2.08   conv 2.12   qkv product 2.58   rope 1.68
+  attention 4.36 + 1.68   o product 2.45   add 1.93   gate+up product 4.39   activation 5.39   down product 3.73
+  head product 157.9   selector product 2.15   top candidates 44.3   walk 14.6
+
+A layer is about 54 us of stages, five layers 270; the head and the candidates are 220 more. The drafter now rounds
+with the wide rotation (27 roundings a proposal) and picks its candidates from the head's sets (44.3 -> 25.5 us; a
+candidate that shares a set of sixteen rows with a better one is not seen - the best always is). These change what
+the drafter proposes, never the reply. Proposing 0.88 -> 0.84 ms; confirmed guesses 53.4 % before and after.
+What the stages say about the rest: the drafter's head is 254 MB a proposal, read a second time by the target's
+launch, and nothing else in a proposal is a tenth of it.
+
+ONE STREAM OVER HTTP, as above:
+
+  reply                                   no drafter   drafter    before (drafter)
+  a short story                             326.0       375.3      368.3
+  a Python function                         326.1       722.0      700.5
+  how a transformer picks a token           326.2       485.7      495.7
+  a table (198 tokens)                      318.6       508.1      520.0
+  'The capital of France is'                324.2       559.9      584.1
+  'Once upon a time'                        330.9       408.8      400.6
+  'def quicksort(arr):'                     322.7       838.1      799.9
+  thinking on, code                         324.6       608.4      606.4
+
+The drafted column moves both ways because the drafter's guesses are not the same guesses any more; the sum of the
+eight is 1 % up. The same eight hashes with and without the drafter, and the same as before.
+Floor 1,215 tok/s: 3.7 x away undrafted, 1.4 to 3.2 x drafted.
+
+WHY THE SECOND COLUMN OF A LAUNCH COSTS MORE THAN THE THIRD
+
+One column 3.25 ms, two 3.78, three 4.10. A column's eight experts are 12.6 MB a layer, 0.28 ms at the card's
+bandwidth, which is the third column's price. The second pays 0.25 ms more, and no switch moves it (warm stream,
+grouping, block shapes, the lean chunk). With one column the shared expert's three stages run beside the routed
+experts on the second stream, on multiprocessors the experts leave idle; with two columns the experts fill the
+card and the shared path waits its turn - 5.8 us a layer, 0.23 ms. It is work that was hidden, not a slow kernel.

@@ -302,6 +302,34 @@ __global__ void d_topk(const float *logits, int *cand, float *una) {
     }
 }
 
+// The same from the head's TOP epilogue: the best row of every set of sixteen rows, so 15,520 values a position and
+// not 248,320, and no logit written. A candidate that shares its set with a better one is not seen (the set keeps
+// one row); the best is always there. A proposal is a guess either way - the target decides what is kept.
+__global__ void d_topk_t(const Top *tops, int nset, int *cand, float *una) {
+    const int b = blockIdx.x, t = threadIdx.x, nt = blockDim.x; const Top *p = tops + (size_t)b * nset;
+    __shared__ float mx[1024]; __shared__ float gv[dGATH]; __shared__ int gi[dGATH]; __shared__ int cnt; __shared__ float floorv;
+    float m = -3.0e38f;
+    for (int i = t; i < nset; i += nt) m = fmaxf(m, p[i].v);
+    mx[t] = m; if (t == 0) cnt = 0;
+    __syncthreads();
+    int above = 0;
+    for (int i = 0; i < nt; ++i) above += (mx[i] > m) || (mx[i] == m && i < t);
+    if (above == dTOPK - 1) floorv = m;                       // exactly one thread has this rank
+    __syncthreads();
+    const float f = floorv;
+    for (int i = t; i < nset; i += nt) {
+        const Top e = p[i];
+        if (e.v >= f) { const int at = atomicAdd(&cnt, 1); if (at < dGATH) { gv[at] = e.v; gi[at] = e.i; } }
+    }
+    __syncthreads();
+    const int n = min(cnt, dGATH);
+    for (int j = t; j < n; j += nt) {
+        int r = 0;
+        for (int i = 0; i < n; ++i) r += (gv[i] > gv[j]) || (gv[i] == gv[j] && gi[i] < gi[j]);
+        if (r < dTOPK) { cand[b * dTOPK + r] = gi[j]; una[b * dTOPK + r] = gv[j]; }
+    }
+}
+
 // The selector's walk. A candidate's score is its logit plus how well it follows the token chosen before it:
 // sum over the rank of predecessor[prev] * hidden * successor[candidate]. Greedy, a position after the other, which
 // is what makes the block a sentence instead of eight separate best guesses. One block of dR threads.
@@ -367,6 +395,11 @@ struct Drafter {
     float *ht = nullptr, *cw = nullptr, *logits = nullptr;
     float *ctxK[dL], *ctxV[dL]; int nctx = 0;               // a layer's context keys and values, a position each
     signed char *x8 = nullptr; float *xt = nullptr;
+    // D_WROT=0: the rounding before a product in one block of sixteen warps a position again. Default: the target's
+    // wide rotation (k4_emit_w), four blocks of four warps a position and a scale a piece of 512. A proposal has
+    // some twenty-seven of these roundings. It changes the drafter's floats, never the reply: the target decides.
+    float *xtw = nullptr; bool wrot = !getenv("D_WROT") || atoi(getenv("D_WROT"));
+    Top *tops = nullptr; bool toph_want = !getenv("D_TOPH") || atoi(getenv("D_TOPH"));   // D_TOPH=0: the head writes its logits and the candidates are picked from them
     signed char *a8 = nullptr; float *at = nullptr;
     int *tokd = nullptr, *posd = nullptr, *pickd = nullptr;
     float *confd = nullptr, *hconf = nullptr;               // a guess's share among its candidates
@@ -404,8 +437,8 @@ struct Drafter {
         cw = z<float>((size_t)dBLOCK * dCW);
         ht = z<float>((size_t)dBLOCK * dH);
         for (int i = 0; i < dL; ++i) { ctxK[i] = z<float>((size_t)dMAXC * dKV); ctxV[i] = z<float>((size_t)dMAXC * dKV); }
-        logits = z<float>((size_t)dBLOCK * (size_t)nV);
-        x8 = z<signed char>((size_t)dBLOCK * dH); xt = z<float>((size_t)dBLOCK * 2);
+        logits = z<float>((size_t)dBLOCK * (size_t)nV); tops = z<Top>((size_t)dBLOCK * (nV / 16));
+        x8 = z<signed char>((size_t)dBLOCK * dH); xt = z<float>((size_t)dBLOCK * 2); xtw = z<float>((size_t)dBLOCK * XTW);
         a8 = z<signed char>((size_t)dBLOCK * dI); at = z<float>((size_t)dBLOCK * 2);
         confd = z<float>(dBLOCK);
         candd = z<int>(dBLOCK * dTOPK); unad = z<float>(dBLOCK * dTOPK); hproj = z<float>((size_t)dBLOCK * dR);
@@ -418,8 +451,11 @@ struct Drafter {
 
     // x [block][dH] -> rounded into x8/xt with the sign vector of M, then y = M x.
     void prod(const QT &M, const float *x, int n, float *y, int ystride) {
-        k4_emit<dH><<<dBLOCK, dH / EQ(dH), 0, e->s>>>(x, dH, M.sign, x8, xt);
-        e->mm(M, x8, xt, y, ystride, 8);
+        round_mm(M, x, y, ystride);
+    }
+    void round_mm(const QT &M, const float *x, float *y, int ystride) {
+        if (wrot) { k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, e->s>>>(x, dH, M.sign, x8, xtw); e->mmg(M, x8, xtw, y, ystride, dH / 512, XTW, 8); }
+        else { k4_emit<dH><<<dBLOCK, dH / EQ(dH), 0, e->s>>>(x, dH, M.sign, x8, xt); e->mm(M, x8, xt, y, ystride, 8); }
     }
 
     // Columns 0..ncols-1 of the target's last launch (B columns wide) sat at positions pos0.. and read right tokens:
@@ -452,8 +488,7 @@ struct Drafter {
         cudaStream_t s = e->s;
         CK(cudaMemsetAsync(ht, 0, (size_t)dBLOCK * dH * sizeof(float), s));
         for (int t = 0; t < dTAPN; ++t) {
-            k4_emit<dH><<<dBLOCK, dH / EQ(dH), 0, s>>>(e->dtap + ((size_t)t * B + c0) * dH, dH, fc[t].sign, x8, xt);
-            e->mm(fc[t], x8, xt, tmp, dH, 8);
+            round_mm(fc[t], e->dtap + ((size_t)t * B + c0) * dH, tmp, dH);
             d_add<<<dBLOCK, 256, 0, s>>>(ht, tmp, dH);
         }
         d_norm<<<dBLOCK, 512, 0, s>>>(ht, hidden_norm, ht, dH);
@@ -496,6 +531,33 @@ struct Drafter {
         run(dBLOCK);
     }
 
+    // --bench with a drafter: each stage of a proposal alone, launched 400 times in a captured graph on hot caches
+    // (the engine's bench1), on whatever the last proposal left in the buffers.
+    void bench() {
+        cudaStream_t s = e->s; DLay &l = L[dL / 2]; const int blk = dBLOCK;
+        printf("drafter, a stage alone (a proposal has %d layers):\n", dL);
+        e->bench1("d: norm", [&] { d_norm<<<dBLOCK, 512, 0, s>>>(hd, l.in_norm, hn, dH); });
+        e->bench1("d: round (wide)", [&] { k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, dH, l.qkv.sign, x8, xtw); });
+        e->bench1("d: round (one block)", [&] { k4_emit<dH><<<dBLOCK, dH / EQ(dH), 0, s>>>(hn, dH, l.qkv.sign, x8, xt); });
+        if (conv) { e->bench1("d: conv product", [&] { e->mmg(l.ac, x8, xtw, cw, dCW, dH / 512, XTW, 8); });
+                    e->bench1("d: conv", [&] { d_conv<<<dBLOCK, 256, 0, s>>>(hn, l.ac_base, cw, tmp, 0); }); }
+        e->bench1("d: qkv product", [&] { e->mmg(l.qkv, x8, xtw, qkvb, dQKV, dH / 512, XTW, 8); });
+        e->bench1("d: rope", [&] { d_rope<<<dBLOCK * (dQH + dKVH), 128, 0, s>>>(qkvb, l.q_norm, l.k_norm, posd, blk, rotp); });
+        e->bench1("d: attention, parts", [&] { d_attn_part<<<dBLOCK * dKVH * (dANC + 1), dHD, 0, s>>>(qkvb, ctxK[dL / 2], ctxV[dL / 2], aW, aMS, posd); });
+        e->bench1("d: attention, combine", [&] { d_attn_comb<<<dBLOCK * dQH, dHD, 0, s>>>(aW, aMS, att, posd); });
+        e->bench1("d: o product", [&] { e->mmg(l.o, x8, xtw, tmp, dH, dH / 512, XTW, 8); });
+        e->bench1("d: add", [&] { d_add<<<dBLOCK, 256, 0, s>>>(hd, tmp, dH); });
+        e->bench1("d: gate+up product", [&] { e->mmg(l.gu, x8, xtw, gub, 2 * dI, dH / 512, XTW, 8); });
+        e->bench1("d: activation", [&] { d_act<<<dBLOCK, dI / 8, 0, s>>>(gub, l.down.sign, a8, at); });
+        e->bench1("d: down product", [&] { e->mm(l.down, a8, at, tmp, dH, 8); });
+        e->bench1("d: head product", [&] { e->mmg(e->head, x8, xtw, logits, nV, dH / 512, XTW, 8); }, 40);
+        if (selector) { e->bench1("d: selector product", [&] { e->mmg(sel, x8, xtw, hproj, dR, dH / 512, XTW, 8); });
+                        e->bench1("d: top candidates (logits)", [&] { d_topk<<<dBLOCK, 1024, 0, s>>>(logits, candd, unad); }, 40);
+                        e->bench1("d: head product (sets)", [&] { e->head_top(x8, xtw, tops, 8); }, 40);
+                        e->bench1("d: top candidates (sets)", [&] { d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad); }, 40);
+                        e->bench1("d: walk", [&] { d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk); }); }
+        e->bench1("d: embed", [&] { d_embed<<<dBLOCK, 256, 0, s>>>(e->embed, tokd, hd); });
+    }
     void run(int blk) {
         cudaStream_t s = e->s;
         d_embed<<<dBLOCK, 256, 0, s>>>(e->embed, tokd, hd);
@@ -537,14 +599,18 @@ struct Drafter {
         }
         d_norm<<<dBLOCK, 512, 0, s>>>(hd, outn, hn, dH);
         if (dm) dump("final.bin", hn, (size_t)dBLOCK * dH);
-        prod(e->head, hn, blk, logits, nV);                 // the target's own head, shared
+        const bool toph = wrot && toph_want && !dm;
+        if (toph) { k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, 8); }
+        else prod(e->head, hn, blk, logits, nV);            // the target's own head, shared
         tick(3);
         if (selector) {                                     // top candidates a position, then the walk through them
             prod(sel, hn, blk, hproj, dR);
-            d_topk<<<dBLOCK, 1024, 0, s>>>(logits, candd, unad);
+            if (toph) d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad);
+            else d_topk<<<dBLOCK, 1024, 0, s>>>(logits, candd, unad);
             d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk);
             CK(cudaMemcpyAsync(hconf, confd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
-        } else k4_argmax<<<dBLOCK, 1024, 0, s>>>(logits, pickd);
+        } else if (toph) k_argmax_only<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, pickd);
+        else k4_argmax<<<dBLOCK, 1024, 0, s>>>(logits, pickd);
         CK(cudaMemcpyAsync(hpick, pickd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
         tick(4);
         CK(cudaGetLastError());                             // a launch that could not start says so only here

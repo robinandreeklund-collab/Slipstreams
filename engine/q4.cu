@@ -418,6 +418,7 @@ __global__ void k4_mix_in_w(const float *hs, const float *hcn, float *hn, const 
     }
     rot512_round(v, xs, &qmax, x8 + base + j * 512, xtw + (size_t)b * XTW + (gq * M + j) * 2);
 }
+static_assert(nV % 16 == 0, "the head's rows in whole sets of sixteen");
 static_assert(K4 / 512 * 2 <= XTW && gOUT / 512 * 2 <= XTW && aOUT / 512 * 2 <= XTW && (K4 / 2) % nH == 0 && nH / 512 == 4, "the group scales of a column fit; a rotation group of the gate is whole residual streams");
 template <int WB>
 __global__ void k4_mix_in_g(float *hs, const float *hcn, float *hn, const float *sign, signed char *x8, float *xtg,
@@ -1559,7 +1560,7 @@ struct Engine4 {
         hs = z<float>((size_t)B8 * K4); hn = z<float>((size_t)B8 * K4); xf = z<float>((size_t)B8 * nH); inj = z<float>(B8 * nHC); xt = z<float>(B8 * 2);
         const int kmax = std::max(std::max(K4, gOUT), aOUT), pmax = std::max(gNIN, aNQKV);
         x8 = z<signed char>((size_t)B8 * kmax); ymix = z<float>((size_t)B8 * MIXN); proj = z<float>((size_t)B8 * pmax); yout = z<float>((size_t)B8 * nH);
-        ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); ykv = z<float>((size_t)B8 * 5 * nH); logits = z<float>((size_t)B8 * nV);
+        ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); ykv = z<float>((size_t)B8 * 5 * nH); logits = z<float>((size_t)B8 * nV); tops = z<Top>((size_t)B8 * (nV / 16));
         x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); x8e = z<signed char>((size_t)J * 8 * mI); xte = z<float>(J * 8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8);
         ccol = z<Col>(cap); cseg = z<Seg>(cap); cpick = z<int>(cap); pgv = z<float>((size_t)cap * K4); pgn = z<float>((size_t)cap * K4); qkn = z<float>((size_t)cap * 2 * gKH * gLD);
         CK(cudaHostAlloc(&hpend, std::max(cap, 1) * sizeof(Pend), cudaHostAllocDefault)); pendd = z<Pend>(std::max(cap, 1));
@@ -1585,7 +1586,7 @@ struct Engine4 {
     bool wrot_want = !getenv("Q4_WROT") || atoi(getenv("Q4_WROT"));
     bool wrot() const { return wrot_want && gate_grp && !calf && !fuse; }
     bool gate_grp = !getenv("Q4_GATE_GRP") || atoi(getenv("Q4_GATE_GRP"));     // a scale a rotation group into the gate's down product; 0: one scale
-    float *xtg = nullptr, *xtw = nullptr;
+    float *xtg = nullptr, *xtw = nullptr; Top *tops = nullptr;
     bool wide_norm = !getenv("Q4_WIDE_NORM") || atoi(getenv("Q4_WIDE_NORM"));   // the split norm; 0 restores one block
     bool wide = !getenv("Q4_WIDE") || atoi(getenv("Q4_WIDE"));                 // the element-wise stages over several blocks
     // Slots of the recurrent state and of the convolution ring, both indexed by position. One state slot and three
@@ -1675,6 +1676,22 @@ struct Engine4 {
 #define Q4MG(C) k_mmq<C, 1, 0, 1, 0, 1><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, M.N, M.K, B8 / 8, RW, SL, ystride, 0, Pre1{}, 0, 0, ng, xts)
         if (M.code == 2) Q4MG(2); else if (M.code == 3) Q4MG(3); else Q4MG(4);
 #undef Q4MG
+    }
+    // THE HEAD WITHOUT ITS LOGITS. A greedy pick needs the largest logit, not the 248,320 of them: every set of
+    // sixteen rows of the head's product keeps its best row (k_mmq's TOP epilogue) and the pick is the best of the
+    // 15,520 sets. A megabyte a column is then neither written nor read back by one block of 1,024 threads, which
+    // was 14.9 us a step for the argmax alone. The same comparisons, lowest row on a tie, so the same pick.
+    // Q4_TOPH=0, or anything that reads the logits (--logits, --dump), keeps them.
+    bool toph_want = !getenv("Q4_TOPH") || atoi(getenv("Q4_TOPH")), need_logits = false;
+    bool toph() const { return toph_want && !need_logits && wrot() && !prof; }
+    void head_top(const signed char *x, const float *xtp, Top *top, int B8 = 0) {
+        if (!B8) B8 = this->B8;
+        const QT &M = head; const int ng = M.K / 512;
+        const int KT = M.K / 512, SL = std::min(KT, Q4_SLMAX), RW = std::max(1, (B8 > 8 ? 16 : mmw) / SL), grid = (M.N + RW * 16 - 1) / (RW * 16) * (B8 / 8);
+        const size_t sm = (size_t)RW * SL * 32 * 16;
+#define Q4MT(C) k_mmq<C, 1, 1, 1, 0, 1><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, (float *)top, M.N, M.K, B8 / 8, RW, SL, nV / 16, 0, Pre1{}, 0, 0, ng, XTW)
+        if (M.code == 2) Q4MT(2); else if (M.code == 3) Q4MT(3); else Q4MT(4);
+#undef Q4MT
     }
     // The product of what the last rounding left in x8: with the wide rotation a scale a piece of 512 (xtw), else
     // the one scale of xt.
@@ -1828,8 +1845,8 @@ struct Engine4 {
         evn = 0;
         k4_begin<<<(B + 255) / 256, 256, 0, s>>>(ctl, pick, tok, B);
         layers(after_layer, nullptr);
-        run("head product", [&] { pm(head, logits, nV); });
-        run("argmax", [&] { k4_argmax<<<B, 1024, 0, s>>>(logits, pick); });
+        run("head product", [&] { if (toph()) head_top(x8, xtw, tops); else pm(head, logits, nV); });
+        run("argmax", [&] { if (toph()) k_argmax_only<<<B, 1024, 0, s>>>(tops, nV / 16, pick); else k4_argmax<<<B, 1024, 0, s>>>(logits, pick); });
         k4_advance<<<(B + 255) / 256, 256, 0, s>>>(posd, hold, B);
     }
     // One chunk: the columns and segments of hcol / hseg (chunk_clear, chunk_seg), for the count of configure().
@@ -1843,8 +1860,8 @@ struct Engine4 {
         k4_cbegin<<<(B + 255) / 256, 256, 0, s>>>(ccol, tok, B);
         layers([](int) {}, ccol);
         if (with_head) {
-            run("head product", [&] { pm(head, logits, nV, (heads + 7) / 8 * 8); });
-            run("argmax", [&] { k4_argmax<<<heads, 1024, 0, s>>>(logits, cpick); });
+            run("head product", [&] { if (toph()) head_top(x8, xtw, tops, (heads + 7) / 8 * 8); else pm(head, logits, nV, (heads + 7) / 8 * 8); });
+            run("argmax", [&] { if (toph()) k_argmax_only<<<heads, 1024, 0, s>>>(tops, nV / 16, cpick); else k4_argmax<<<heads, 1024, 0, s>>>(logits, cpick); });
             CK(cudaMemcpyAsync(hpick, cpick, heads * sizeof(int), cudaMemcpyDeviceToHost, s));
         }
         k4_cdone<<<1, csegs, 0, s>>>(cseg, ccol, cpick, pick, posd, hist, heads);
@@ -2017,8 +2034,10 @@ struct Engine4 {
         bench1("experts: activation", [&] { k4_act<mI><<<J * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs); });
         bench1("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH); });
         bench1("experts: sum (to hn)", [&] { k4_moe_fin<16><<<B * 16, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hn); });
-        bench1("head product", [&] { pm(head, logits, nV); }, 40);
-        bench1("argmax", [&] { k4_argmax<<<B, 1024, 0, s>>>(logits, pick); }, 40);
+        bench1("head product (logits)", [&] { pm(head, logits, nV); }, 40);
+        bench1("argmax (logits)", [&] { k4_argmax<<<B, 1024, 0, s>>>(logits, pick); }, 40);
+        if (wrot()) { bench1("head product", [&] { head_top(x8, xtw, tops); }, 40);
+                      bench1("argmax", [&] { k_argmax_only<<<B, 1024, 0, s>>>(tops, nV / 16, pick); }, 40); }
     }
 };
 }  // namespace q4
@@ -2055,6 +2074,7 @@ int main(int argc, char **argv) {
         else if (a == "--calib" && i + 1 < argc) calibf = argv[++i];
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
     }
+    if (logitsf || dump) e.need_logits = true;                // they read the logits; a greedy run never writes them
     if (logitsf) {
         // --logits <file> [--docs <file>]: the logits after every position of every document, as float32 [vocabulary]
         // rows: document after document, position after position (row p of a document predicts its token p + 1). A
@@ -2308,6 +2328,7 @@ int main(int argc, char **argv) {
         if (getenv("Q4_DFTIME")) for (int w = 1; w <= draft; ++w) if (nw[w]) printf("  width %d: %lld launches, %.2f ms mean, %.2f best\n", w, nw[w], msw[w] / nw[w], minw[w]);
         if (dfdir) printf("drafter: %.2f ms a launch in the target, %.2f proposing, %.2f absorbing%s\n", msd / launches, dms / launches, ams / launches, dftime ? "" : " (not timed apart)");
         printf("generated:"); for (int t : out) printf(" %d", t); printf("\n");
+        if (benchm) { CK(cudaStreamSynchronize(e.s)); dr.bench(); }
         return 0;
     }
     if (!df && !hf && !e.prof && !getenv("Q4_NOGRAPH") && !e.graph) e.capture();
