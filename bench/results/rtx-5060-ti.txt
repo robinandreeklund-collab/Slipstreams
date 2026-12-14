@@ -181,3 +181,93 @@ HTTP: c=1 is 8.6 % SLOWER, and the cause is the new V2_MTP_ROWS default
   faster than the old default and 12 % faster than the new one.
   c=8/32/64 over HTTP at cc6a00c: 2,571.6 / 5,503.4 / 7,893.3 tok/s, the same as before within noise.
   JSON: bench/results/serve/rtx5060ti-cc6a00c_c{1,8,32,64}.json
+
+==================================================================================================================
+Third round at 65a6a03 (the third column), same card, same day: the open items of the handover, measured
+==================================================================================================================
+Rebuilt at 65a6a03 (merged into this branch).
+
+Correctness: unchanged, passes exactly
+  logits SHA-256 FBA0FC30...4BBA5D, 0 rows off, token line equal - with the default and the tuned layout.
+Plain decode: unchanged. 1 stream, 8 interleaved rounds: default 2,491 us | tuned layout 2,401 us.
+  8 / 32 / 64 streams, min of 3: 2,981 / 5,646 / 7,791 us.
+HTTP, 65a6a03: c1 538.7, c8 2,565.3, c32 5,562.6, c64 7,920.4 tok/s (JSON: serve/rtx5060ti-65a6a03_c*.json).
+  The c=1 figure was a cold run. The cc6a00c and 65a6a03 servers, three alternating rounds: 555.4-556.1 against
+  554.8-556.4 tok/s, 3,044-3,053 us a pass. They are identical.
+
+1. The third column against two, one stream (the measurement draft-width.txt asks for)
+   engine/v2.exe in pass mode (V2_PAIR=1 V2_MTP=1; three columns add V2_MTP2=1 V2_PAIR3=1), best of 3 interleaved
+   rounds. Tokens a pass are deterministic, because the engine is bit-identical, so only the time is noisy.
+   Every run printed "tokens equal to plain decoding".
+                                     2 columns                  2 columns + chained head    3 columns
+   text, tokens        rows      tok/s  us/pass tok/pass     tok/s  us/pass tok/pass      tok/s  us/pass tok/pass
+   t1 chat, 300       32,768     523.7  3,229   1.69         474.3  3,487   1.65          474.9  3,664   1.74
+                      65,536     514.7  3,285   1.69                                      437.6  4,023   1.76
+                      98,304     512.0  3,322   1.70                                      460.0  3,895   1.79
+   t2 free (248045)   32,768     515.9  3,224   1.66                                      517.1  3,604   1.86
+                      65,536     512.3  3,283   1.68
+                      98,304     498.3  3,375   1.68                                      477.2  3,954   1.89
+   loadgen "The capital of France is", 256
+                      32,768     513.3  3,325   1.71                                      581.0  3,611   2.10
+                      65,536     599.9  3,295   1.98
+                      98,304     587.0  3,368   1.98                                      650.9  3,894   2.53
+   loadgen "The most famous dish from Japan is", 256
+                      32,768     455.4  3,581   1.63                                      499.3  3,689   1.84
+                      65,536     486.8  3,577   1.74
+                      98,304     524.2  3,392   1.78                                      500.4  3,951   1.98
+   (the prompt ids are from engine/tok.h, as the server encodes them: 760 6511 314 9338 369 and
+    760 1379 10919 11659 494 6124 369)
+   What it says:
+   * The chained second run of the draft head costs ~260 us a pass on this card (8 %), and the third column
+     ~180 us more. A three-column pass is 12-16 % longer than a two-column one.
+   * Against that, the third column adds 0.05 (t1) to 0.55 (France, 98,304 rows) tokens a pass. Net: -9 % on t1,
+     a tie on t2, -5 % on the Japan text, and +8.5 % on France, where it is the best configuration of all
+     (651 tok/s, 2.53 tokens a pass).
+   * As a default on this card it does not pay. It wins only on highly predictable text. A rule that uses the
+     third column only when recent chained drafts are held would capture France without losing t1.
+   * V2_MTP_ROWS is text-dependent too. 32,768 = 98,304 on t1 and t2 (as draft-width.txt found), but on both
+     loadgen prompts 32,768 drops a lot of tokens a pass (1.71 against 1.98, and 1.63 against 1.78).
+     Summed over the four texts (two columns): 32,768 2,008, 65,536 2,114, 98,304 2,121 tok/s. 32,768 wins 2-3 %
+     where its shorter pass is all that differs (t1, t2) and loses 12-15 % on the loadgen prompts. 65,536 and 98,304
+     are within 0.3 % of each other overall: either is a better default than 32,768.
+   * The guide's suggestion - a smaller row count for the chained call alone - has no knob: V2_MTP_ROWS sets both
+     calls. Not tested.
+
+2. The conveyor's share of the SMs (the hypothesis from the first round): confirmed
+   Nsight in the graph, defaults, us a step, with the conveyor on (default) and off (V2_PF1=-1):
+                         on       off      5090
+     k_prep_norm        244      127       143
+     k_gdn7             153       99        87
+     k_prep_act_g        92       60
+     k_mmq products     678    1,164           (no L2 prefetch without the conveyor)
+     k_mmq other        310      422
+   With the conveyor off, the latency-bound stages fall to 5090 times. The conveyor costs them ~200 us a step,
+   and the excess the first round found is exactly that. It still wins net (+237 us a step without it), because
+   the products need its prefetch. The prize - ~200 us, 8 % of a step - is in keeping the conveyor off the SMs
+   while a stage runs, not in a knob: every block count tried (12-72) was a plateau or worse.
+
+3. V2_NO and V2_LAYOUT at 8, 32 and 64 streams (1 stream was done in the first round)
+   V2_NO, uniform, min of 3 interleaved:
+     32 streams: default (2) 5,595 | 1: 6,346 | 4: 5,949 DIFF
+     64 streams: default (4) 7,838 | 1: 9,731 DIFF | 2: 8,242 DIFF | 8: 7,935
+   -> keep the defaults. DIFF is the dn_groups rule again: the activation keeps its group scales only at NO <= 2,
+      so moving across 2 changes the int8 activation and the tokens.
+   V2_LAYOUT, each shape alone (2 interleaved rounds),
+   then the combinations, 5 interleaved rounds, min / median:
+     8 streams   default 4,8,4,8,2,8,4,4,2,16,8,2       2,975 / 2,978
+                 4,8,4,8,2,8,2,4,2,6,8,1                2,893 / 2,897   -82 us, -2.7 %  <- the one-stream layout
+                 (1,4 or 4,2 for gate+up, 2,4 for head: all within 7 us of it)
+     32 streams  default 4,8,4,8,2,8,4,4,2,16,8,2       5,572 / 5,573
+                 down 4,3                               5,365 / 5,369
+                 down 2,6                               5,420 / 5,421
+                 + gate+up 4,2                          5,312 / 5,312
+                 16,1,4,8,2,8,4,2,4,3,8,2               5,270 / 5,270   -302 us, -5.4 %
+     64 streams  default (q2) 2,2,4,4,1,4,2,2,2,6,4,1   7,787 / 7,792
+                 gate+up 8,1                            7,585 / 7,593
+                 + down 4,3                             7,508 / 7,513
+                 2,2,4,4,8,2,8,1,4,3,4,1                7,429 / 7,435   -358 us, -4.6 %
+                 + head 8,1                             7,378 / 7,444   (min only: dropped)
+   No layout at 8, 32 or 64 streams changed the token line.
+   One limitation matters for the server: V2_LAYOUT is one layout for every batch size (configure() leaves the
+   layout alone once it is set), so the server cannot use these three as they are. That would take a table by
+   batch size in configure(), and a 36-SM card wants different entries from the 5090's.

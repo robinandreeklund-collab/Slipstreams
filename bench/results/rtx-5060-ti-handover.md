@@ -11,13 +11,54 @@ what was done, what came out, and what is still open.
 | `bench/results/rtx-5060-ti-handover.md` | this file |
 | `bench/results/serve/rtx5060ti_c{1,8,32,64}.json` | loadgen output from `serve-bench.ps1` at `b6fb3ac` |
 | `bench/results/serve/rtx5060ti-cc6a00c_c{1,8,32,64}.json` | the same at `cc6a00c` |
-| `bench/ab-interleave.sh` | the round-robin A/B script every keep/drop decision was taken with |
+| `bench/results/serve/rtx5060ti-65a6a03_c{1,8,32,64}.json` | the same at `65a6a03` |
+| `bench/ab-interleave.sh` | the round-robin A/B script every keep/drop decision was taken with (`STREAMS=n` for many streams; flags token-line changes) |
+| `bench/pair-interleave.sh` | the same for pass mode (`V2_PAIR...`): tok/s, us/pass, tokens/pass, "tokens equal" |
 
-The engine code is unchanged. The first run (sweeps, profile, all tables below) was at `b6fb3ac`. **Everything was
-then re-run at `cc6a00c`, the latest `main`**, against `b6fb3ac` binaries run interleaved. The results are the
-last section of `rtx-5060-ti.txt`, and the short version follows here.
+The engine code is unchanged. The measurements came in three rounds:
+1. `b6fb3ac`: sweeps, profile, the tables further down.
+2. `cc6a00c`: everything re-run against `b6fb3ac` binaries, run interleaved.
+3. **`65a6a03`, the latest `main`** (merged into this branch): the open items of the first two rounds.
 
-## Re-run at `cc6a00c`: one regression, with its cause
+Each round is a section of `rtx-5060-ti.txt`. The short version follows, newest first.
+
+## Round 3 at `65a6a03`: the open items, measured
+
+- **Correctness**: still bit-identical (`FBA0FC30…4BBA5D`, token line equal). Plain decode and HTTP are unchanged
+  against `cc6a00c`: 555-556 tok/s at c=1 for both servers, alternating.
+- **The third column (`V2_PAIR3`) does not pay as a default on this card.** The chained head costs ~260 us a pass
+  (8 %) and the third column ~180 us more: a three-column pass is 12-16 % longer. It adds 0.05-0.55 tokens a pass,
+  depending on the text:
+
+  | text | best two-column | three columns, best | |
+  |---|---|---|---|
+  | t1 chat, 300 tokens | 524 tok/s (32,768 rows) | 475 | -9 % |
+  | t2 free run, 300 | 516 | 517 | tie |
+  | loadgen "The capital of France is", 256 | 600 (65,536) | **651 (98,304), 2.53 tok/pass** | +8.5 % |
+  | loadgen "…dish from Japan is", 256 | 524 (98,304) | 500 | -5 % |
+
+  It wins only on predictable text. Suggest a rule that turns the third column on only while recent chained drafts
+  are held. The "smaller row count for the chained call alone" from `draft-width.txt` has no knob
+  (`V2_MTP_ROWS` sets both calls), so it was not tested.
+- **`V2_MTP_ROWS` over four texts, two columns, summed tok/s: 32,768 2,008, 65,536 2,114, 98,304 2,121.**
+  32,768 wins 2-3 % on t1/t2 (a shorter pass) and loses 13-15 % on both loadgen prompts. 65,536 and 98,304
+  are a tie overall; either is a better default than 32,768.
+- **The conveyor hypothesis is confirmed.** With `V2_PF1=-1` the stages fall to 5090 times: norm 244 → 127 us
+  (5090: 143), gdn 153 → 99 (87), activation 92 → 60. The products then lose the L2 prefetch (678 → 1,164 us), so
+  the conveyor still wins net (237 us). The prize is ~200 us a step (8 %): keep the conveyor off the SMs while a
+  stage runs. That is a code change; no block count does it.
+- **Many-stream layouts win 3-5 %.** No token line changes. `V2_NO` defaults stay.
+
+  | streams | default → best | `V2_LAYOUT` |
+  |---|---|---|
+  | 8 | 2,975 → 2,893 us (-2.7 %) | `4,8,4,8,2,8,2,4,2,6,8,1` (the one-stream layout) |
+  | 32 | 5,572 → 5,270 us (-5.4 %) | `16,1,4,8,2,8,4,2,4,3,8,2` |
+  | 64 | 7,787 → 7,429 us (-4.6 %) | `2,2,4,4,8,2,8,1,4,3,4,1` |
+
+  `V2_LAYOUT` is one layout for all batch sizes, so the server cannot use these as they are. That would take a
+  table by batch size (and SM count) in `configure()`.
+
+## Round 2 at `cc6a00c`: one regression, with its cause
 
 - **Correctness**: still bit-identical (`FBA0FC30…4BBA5D`, token line equal), with the default and the tuned layout.
 - **Plain decode**: unchanged. Old against new binary, interleaved: 1 stream 2,493 / 2,494 us, 64 streams
@@ -117,12 +158,14 @@ interleaved run that holds on a re-run.
 4. `serve-bench.ps1` runs under Windows PowerShell 5.1 (`pwsh` 7 was not installed). `bench/loadgen.exe` has to be
    built first (`cl /O2 /EHsc /std:c++17`).
 
-## Open, suggested next
+## Open: decisions and code, no measurement left on this card
 
-- Decide `V2_MTP_ROWS`. 65,536 won on the loadgen workload; check it on the texts in `draft-width.txt` too before
-  changing the default.
-- Test the conveyor hypothesis: with `V2_SKIP` / `nsys`, time the stages with the conveyor off against on. If the
-  stages shrink toward 5090 times, the cost is the conveyor's share of the SMs.
-- Many streams were measured with the 5090 defaults only; `V2_NO` and `V2_LAYOUT` sweeps at 8/32/64 are not done.
-- Decide whether the tuned layout becomes a default for small-SM cards (the engine could pick it from
-  `multiProcessorCount`).
+Everything the first two rounds left open has been measured (round 3). What remains needs a decision or code:
+- **`V2_MTP_ROWS` default**: 65,536 or 98,304 instead of 32,768 (the sums above). Neither the card nor the
+  measurement is in doubt; the choice of texts that judge it is.
+- **The third column**: off as a default. If kept, gate it on the recent hit rate of the chained drafts. A
+  separate row count for the chained call needs a knob before it can be measured.
+- **The conveyor**: ~200 us a step (8 %) if it can stay off the SMs while the latency-bound stages run.
+- **Layouts by batch size and SM count** in `configure()`: 1/8 streams `4,8,4,8,2,8,2,4,2,6,8,1`, 32
+  `16,1,4,8,2,8,4,2,4,3,8,2`, 64 `2,2,4,4,8,2,8,1,4,3,4,1` on 36 SMs (-2.7 to -5.4 %). Today one `V2_LAYOUT`
+  applies to every batch size, so the server cannot use them.
