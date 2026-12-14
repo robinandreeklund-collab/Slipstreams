@@ -321,6 +321,12 @@ struct Server4 {
             k4s_reset<<<n_reset * 32, 256, 0, e.s>>>(tab_dev, rst_dev, Bmax, 32);
             held = 0; dr.nctx = 0; giveup = false; wfail = 0; wrounds = 0; wtok = 0; wms = 0;
         }
+        // A launch reads its columns, segments and rows from host memory WHEN IT RUNS, not when it is queued, and a
+        // prompt launch is queued without being waited for - the first one behind the reset above, which takes a
+        // while. Rewriting those lists for the next launch before it had run gave it cleared columns: the prompt's
+        // first launch did nothing and the reply was the model's without its prompt. It showed only on a prompt seen
+        // before - the first time, fetching its rows from the mapped table is slow enough to hide it.
+        CK(cudaStreamSynchronize(e.s));
         e.chunk_clear(); ++nsolo;
         if (s.fed < np - 1) {
             const int left = np - 1 - s.fed; int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }

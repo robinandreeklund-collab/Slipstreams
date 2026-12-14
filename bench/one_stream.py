@@ -18,7 +18,7 @@ ap.add_argument("--think", action="store_true", help="leave the model's reasonin
 ap.add_argument("--show", type=int, default=0, help="print this many characters of the reply")
 a = ap.parse_args()
 
-best = None
+best = None; seen = set()
 for run in range(a.runs):
     body = {"model": "x", "max_tokens": a.max_tokens, "temperature": 0, "stream": True, "stream_options": {"include_usage": True}}
     if a.chat:
@@ -51,5 +51,8 @@ for run in range(a.runs):
     print("  run %d: %4s tokens in %7.1f ms = %6.1f tok/s (first text after %6.1f ms), reply %s" %
           (run, n, (t1 - t0) * 1e3, rate, ((first or t1) - t0) * 1e3, h))
     if best is None or rate > best[0]: best = (rate, n, h)
+    seen.add(h)
     if a.show and run == 0: print("  " + s[:a.show].replace("\n", "\\n"))
-print("best of %d: %.1f tok/s, %s tokens, reply %s" % (a.runs, best[0], best[1], best[2]))
+# The same request must give the same reply every run: a server that answers a repeated prompt differently has lost
+# state between requests (it happened: a prompt seen before was dropped), and one hash would not show it.
+print("best of %d: %.1f tok/s, %s tokens, reply %s%s" % (a.runs, best[0], best[1], best[2], "" if len(seen) == 1 else "  THE REPLIES DIFFER BETWEEN RUNS: " + " ".join(sorted(seen))))

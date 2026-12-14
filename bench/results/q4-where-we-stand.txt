@@ -785,3 +785,82 @@ ONE STREAM OVER HTTP, 512 tokens asked, greedy, best of three, port 8241:
 All eight replies carry the same hash with and without the drafter, and the same as this morning.
 Floor 1,215 tok/s: 4.3 x away undrafted, 1.6 to 3.5 x drafted. Reference engine: about 226 undrafted, 462 to 637
 drafted.
+
+FOUR WARPS A BLOCK, AND THE ROTATION SPREAD OVER THE CARD (2026-12-14, evening)
+
+A new instrument first: --bench launches each stage of a layer 400 times in a captured graph on hot caches, which
+gives the stage's own latency with no memory in it. An empty kernel is 0.53 us. The stages of a layer sum to about
+64 us of the 85 a layer takes in the step: three quarters of the step is the latency of its stages, not bandwidth.
+
+What the numbers showed, stage after stage: a multiprocessor moves about four warps at a time. A stage that puts 8
+to 32 warps on a few multiprocessors while the rest of the card idles is slow, and the same work in blocks of four
+warps (128 threads) on many multiprocessors is up to twice as fast.
+
+  stage (us a launch, hot)        before    after    what changed
+  gate: up and mix                 5.13      2.71    16 outputs a block of 128 threads (was 64 a block of 512)
+  deltanet: in product             5.27      4.37    products at four warps a block for a step and small chunks
+  shared: gate+up / down           3.1       2.2 / 2.1
+  experts: down product            4.0       3.1-3.6
+  deltanet: conv                   2.02      1.50    128 threads a block
+  router: logits                   2.07      1.68    four experts a block of 128
+  deltanet: state                  4.88      4.41    27 barriers to 3, the same float sums (signature unchanged)
+  router: choice                   2.71      2.58    the maximum by shuffles
+  gate: norm                       3.99      1.81    the rotation over 16 blocks (below)
+  gate: round                      1.96      1.30    4 blocks of 128 threads
+  out: round                       3.34      1.68    8 blocks of 128 threads
+  gate: down product               3.40      3.22
+  out product                      2.96      2.96
+
+The rotation over many multiprocessors. Rounding a vector for a product rotates it (a Hadamard transform over
+2,048 to 8,192 values) and scales it by its largest value, and both reach across the whole vector, so the kernel
+was one block of 16 or 32 warps. But the transform is a product, H(K) = H(K / 512) x H(512), and the upper factor
+can be taken first, straight from the input that every block can read: block j adds the K / 512 pieces of the input
+with the signs of row j and then rotates its own 512 values in four warps. The scale becomes one a piece of 512,
+which the products apply to each piece's integers before adding them (each warp of a product is one piece, so it
+scales its own sum and the block adds floats). This is not the same arithmetic: the additions come in another order
+and the scales are finer. Quality on the held-out set, 1,056 positions against the float model:
+
+                                   KL mean   std error   top-1 same
+  one scale a rotation group        0.0649     0.0116      90.1 %
+  a scale a piece of 512            0.0656     0.0116      91.0 %
+
+Step, one stream, 128 tokens, mean us:  3,418 (committed this afternoon)  ->  3,186 (everything above that keeps
+the floats: signature 2c3ef9db)  ->  2,977 with the wide rotation (best 2,881; new signature 11e0b3e2).
+Q4_WROT=0 brings the one-block rotation back.
+
+Checks on this build: chunks of 8 / 16 / 32 / 64 / 128 columns, 0 picks differ at each (5.96 / 8.13 / 10.99 /
+16.51 / 25.93 ms a launch); launch ms by width 1..8: 3.22 3.89 4.08 4.48 4.91 5.08 5.67 5.82; draft against no
+draft identical over 416 tokens.
+
+A BUG FOUND ON THE WAY: A PROMPT SEEN BEFORE WAS DROPPED BY THE DRAFTING SERVER
+
+The same completion asked twice of the server with the drafter gave two different replies; the second was fluent
+and ignored the prompt. It was in the committed server too, not in today's kernels. A launch reads its column and
+segment lists from pinned host memory when it RUNS, not when it is queued. The drafting path queues a prompt launch
+without waiting, and its next round began by clearing those lists - while the first prompt launch still sat behind
+the state reset. The launch then ran with cleared columns and did nothing: the model answered without the prompt's
+first launch (up to 128 tokens of it). It hid on a prompt seen for the first time, because fetching new rows from
+the memory-mapped table is slow enough for the reset to finish before the launch is queued; that is why every
+earlier hash comparison passed (the rows were new, or the best of three was the first run). Fixed with one
+synchronization before the lists are rewritten - the round waited for the stream a few lines later anyway, so it
+costs nothing. bench/one_stream.py now compares the reply of every run and says so when they differ.
+After the fix: prompts A A B A B give A's reply three times and B's twice, each equal to the server without the
+drafter.
+
+ONE STREAM OVER HTTP, 512 tokens asked, greedy, best of three, port 8241, every run's reply compared:
+
+  reply                                   no drafter   drafter    this afternoon (no / with)
+  a short story                             324.7       359.8      282.4 / 343.7
+  a Python function                         323.2       666.7      284.2 / 585.2
+  how a transformer picks a token           325.5       477.2      282.1 / 454.5
+  a table (198 tokens)                      312.8       509.0      276.0 / 553.2
+  'The capital of France is'                323.7       556.2      284.5 / 489.1
+  'Once upon a time'                        324.0       397.2      281.6 / 396.3
+  'def quicksort(arr):'                     317.6       799.3      279.3 / 763.3
+  thinking on, code                         323.8       582.5      284.2 / 519.0
+
+All eight replies carry the same hash with and without the drafter. They are not this afternoon's hashes: the finer
+scales change the arithmetic (quality above). The table reply is 198 tokens now and 170 before, so its rate is not
+comparable across the two columns.
+Floor 1,215 tok/s: 3.7 x away undrafted, 1.5 to 3.4 x drafted. Reference engine: about 226 undrafted, 462 to 637
+drafted.

@@ -248,6 +248,12 @@ template <int K, int E> __device__ __forceinline__ void emit_q(float *xs, const 
 // can tell this step's value from the last one, which is what a captured graph cannot carry in an argument.
 __device__ unsigned g_step = 0, g_bar[64] = {};
 __global__ void k_gen() { ++g_step; }
+// V2_GSELF: with a scale a slice, the warp scales its own integers (see gself below). The same values as the
+// loop over the groups, added in the same order, but the compiler may fuse a multiply into an add differently, so
+// it is on only where the including file asks: the replies of the engines that do not ask stay bit for bit.
+#ifndef V2_GSELF
+#define V2_GSELF 0
+#endif
 template <int CODE, int NO, int TOP = 0, int NR = 1, int PRE = 0, int GRP = 0>
 __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, int N, int K, int nsg,
                       int RW, int SL, int ystride, int rnd, Pre1 p = Pre1{}, int slot = 0, int nact = 0, int ng = 1, int xts = 2,
@@ -302,6 +308,15 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
     Top *top = (Top *)y + (size_t)sg * 8 * NO * ystride;
     x8 += (size_t)sg * 8 * NO * K; xt += (size_t)sg * 8 * NO * xts; y += (size_t)sg * 8 * NO * ystride;   // xts: floats a column in xt, 2 or 2 a rotation group
     int acc[NR][NO][4] = {};
+    // GRP with a slice a group (ng == SL): the warp's integers all belong to one group, so the warp scales them
+    // itself and what the block adds afterwards are floats. The group's {sum, scale} is asked for here, with the
+    // first weights, instead of in a loop over the groups at the end that every lane waited through.
+    const bool gself = GRP && V2_GSELF && ng == SL;
+    float2 gqa[GRP ? NO : 1], gqb[GRP ? NO : 1];
+    if (gself) {
+        #pragma unroll
+        for (int o = 0; o < NO; ++o) { gqa[o] = *(const float2 *)(xt + (size_t)(o * 8 + 2 * t) * xts + sl * 2); gqb[o] = *(const float2 *)(xt + (size_t)(o * 8 + 2 * t + 1) * xts + sl * 2); }
+    }
     if (rsg * 16 < N) for (int kt = sl * KT / SL; kt < (sl + 1) * KT / SL; ++kt) {
         // The coarse words of the tile stay in registers; the fine words are read four steps of 4 weights ahead of
         // their use (one 16-byte load per two q), which keeps 12 registers per set free.
@@ -357,8 +372,21 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
         }
     }
     int *mine = ipart + ((size_t)(rw * SL + sl) * 32 + lane) * 4 * NO * NR;
+    if (gself) {
+        float *minef = (float *)mine;
+        #pragma unroll
+        for (int r = 0; r < NR; ++r)
+            #pragma unroll
+            for (int o = 0; o < NO; ++o) {
+                const float ca = CEN * (float)__float_as_int(gqa[o].x), cb = CEN * (float)__float_as_int(gqb[o].x);
+                float *m4 = minef + (r * NO + o) * 4;
+                m4[0] = ((float)acc[r][o][0] - ca) * gqa[o].y; m4[1] = ((float)acc[r][o][1] - cb) * gqb[o].y;
+                m4[2] = ((float)acc[r][o][2] - ca) * gqa[o].y; m4[3] = ((float)acc[r][o][3] - cb) * gqb[o].y;
+            }
+    } else {
     #pragma unroll
     for (int i = 0; i < 4 * NO * NR; ++i) mine[i] = acc[i / (4 * NO)][(i >> 2) % NO][i & 3];
+    }
     __syncthreads();
     #pragma unroll
     for (int r = 0; r < NR; ++r) {
@@ -370,7 +398,14 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
         #pragma unroll
         for (int o = 0; o < NO; ++o) {
             float v0, v1, v2, v3;
-            if (GRP) {
+            if (GRP && gself) {
+                float f0 = 0, f1 = 0, f2 = 0, f3 = 0;
+                for (int q = 0; q < SL; ++q) {
+                    const float *pq = (const float *)ipart + ((size_t)(rw * SL + q) * 32 + lane) * 4 * NO * NR + (r * NO + o) * 4;
+                    f0 += pq[0]; f1 += pq[1]; f2 += pq[2]; f3 += pq[3];
+                }
+                v0 = f0 * sr0; v1 = f1 * sr0; v2 = f2 * sr1; v3 = f3 * sr1;
+            } else if (GRP) {
                 float f0 = 0, f1 = 0, f2 = 0, f3 = 0;
                 const int spg = SL / ng;
                 for (int gq = 0; gq < ng; ++gq) {

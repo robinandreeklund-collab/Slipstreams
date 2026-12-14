@@ -2070,3 +2070,30 @@ on one block gained 0.19 ms.
 
 Distance to the floor of 1,215 tok/s: 4.9 x undrafted, 1.7 to 4.0 x drafted. Next: the remaining single-block
 stages of the gate and the DeltaNet side, measured stage by stage with the skip map before anything is written.
+
+## 53. Four warps a block, the rotation spread over the card, and a dropped prompt (2026-12-14, evening)
+
+**The instrument.** `--bench` launches each stage of a layer 400 times in a captured graph on hot caches: the
+stage's own latency, no memory in it. An empty kernel is 0.53 us. A layer's stages sum to about 64 us of the 85 it
+takes in the step, so three quarters of the step is stage latency.
+
+**The finding.** A multiprocessor moves about four warps at a time. Stages laid out as a few large blocks (8 to 32
+warps) ran on a handful of the 170 multiprocessors; the same work as blocks of 128 threads on many of them is up to
+twice as fast. Up-and-mix 5.13 -> 2.71 us, the products 15 to 30 % shorter at four warps a block, conv 2.02 -> 1.50,
+router logits 2.07 -> 1.68; the DeltaNet state went from 27 barriers to 3 with the same float sums (4.88 -> 4.41).
+All of that keeps the signature: 3,418 -> 3,186 us a step.
+
+**The rotation.** The last stages on one block were the ones that rotate and scale a whole vector. The transform
+factors as H(K) = H(K / 512) x H(512); taking the upper factor first, from the input, lets K / 512 blocks of four
+warps each produce one piece, and the scale becomes one a piece, applied inside the product by the warp that owns
+the piece. Norm 3.99 -> 1.81 us, rounds 1.96 -> 1.30 and 3.34 -> 1.68. The floats change; held-out KL 0.0656 +-
+0.0116 and 91.0 % top-1 against 0.0649 and 90.1 %. Step 2,977 us (best 2,881).
+
+**The bug.** The drafting server dropped the first launch of a prompt it had seen before: its host-side column lists
+were cleared for the next round while that launch still waited behind the state reset. One synchronization before
+the lists are rewritten fixes it at no cost, and the bench script now compares the reply of every run. Earlier
+hash comparisons passed because a new prompt's rows are slow to fetch, which hid the race.
+
+**One stream over HTTP:** 313 to 326 tok/s undrafted (was 276 to 285), 360 to 799 drafted. Floor 1,215 tok/s: 3.7 x
+undrafted, 1.5 to 3.4 x drafted. Next: the argmax (14.9 us on one block), the head (158 us, a coarse first stage),
+the gate's down product (sixteen warps a block because its slices share a reduce), and the drafter's own kernels.
