@@ -44,6 +44,10 @@ The answer: the fraction of peak bandwidth
   460 us of fixed time per step plus the weight stream at about 92 % of peak. On the 5090 the fixed part is half
   the step, so its 48 % comes from latency, not from reading the weights badly. On a slower card the stream is
   the larger part, and the fraction rises. (A fit through two points; a third card would test it.)
+  [Corrected in round 9: the fit assumes the same fixed time on both machines, and that does not hold. A graph
+  node costs 0.40 us here, so at most ~120-190 us of this card's fixed time is launches; the rest is the
+  latency-bound stages, which differ by card (round 5). Do not quote the 460 us or the 92 % as properties of
+  the engine.]
 
 Where a step goes
   ENGINE_PROFILE=1 (a sync after every kernel class, so the absolute values carry WDDM sync costs; total
@@ -571,3 +575,54 @@ What it says
   * A megakernel that swaps graph nodes for grid barriers would lose time here: 297 x (0.74 - 0.63) = ~+33 us a
     step, before any cost of keeping every stage's shape inside one grid. The launch cost is not collectible this
     way on this card. The ~6.4 us stream launch is irrelevant to the engine, which never launches that way.
+
+==================================================================================================================
+Round 11 at 6df337e: the 9B on an 8 GB card (asked for by the main session; download approved by the user)
+==================================================================================================================
+raess1/Slipstream-Qwen3.5-9B downloaded (weights.bin 5,040,168,960 B, q-s3p5h.bin 3,481,698,304 B, tok.bin;
+all three SHA-256 equal to the repo's LFS index). Built with every flag in dims.txt as engine/v2_9b.exe, the 2B
+binary kept as it was. Rebuilt after merging 2f47215 (the freed per-layer buffers).
+
+Correctness - the first reproduction of the 9B check on a second card:
+  logits: 42 rows of 248,320 float32, 41,717,760 bytes, 0 rows off
+  SHA-256 338DE218F1C1CBA84F35DD88694D964677BFAA2A7E327D95D6E26393315790C5   (equal)
+  TOKENS 0: 248068 198 31248 11 279 1156 5947 328 7734 1206 4838 264 2716 6160 1149 85152   (equal)
+  [load] 4.16 GB of 4-bit matrices left on disk, replaced by the quantized file
+
+Graph: 427 nodes a step at one stream, 429 with the head (13.3 a layer). The 2B is 297 on this card too, as on the
+5090, so the node count follows the model (32 layers against 24), not the card.
+
+Step time at one stream, min / median over 4 interleaved rounds (bench/ab-interleave.sh now takes EXE and MODEL):
+  default (conveyor 36 blocks)   17,375 / 17,794     second set: 16,449 / 16,459
+  conveyor off (V2_PF1=-1)       10,032 / 10,098     second set:  9,885 /  9,887   -> -40 %
+  conveyor 8 / 16 / 24 blocks    21,746 / 17,010 / 16,254   (no width helps)
+  V2_NORM_TH 256 / 1024          16,808 / 17,220     V2_ACT_TH 256 / 1024   16,773 / 16,813
+    (all within the default's spread of the first set; none is a clear win)
+  8 streams: default 14,951, conveyor off 10,794 (-28 %)
+With the conveyor off, one stream reads ~3.48 GB in 9.89 ms: 352 GB/s, 79 % of the 448 GB/s peak (82 % of the
+measured 427). That is the 2B's fraction or better: the 9B is bandwidth-bound here once the conveyor is gone.
+
+Why the conveyor loses on the 9B here - an inference, not measured: this card's L2 is 32 MB, and one 9B product
+(gate+up, 4,096 x 24,576 at ~3.5 bits) is ~44 MB, so what the conveyor pulls into L2 is evicted before the product
+reads it. The pull then only competes with the product for DRAM. A card with a larger L2 (the 5090's 96 MB) would
+not see this. If that is right, the conveyor's rule wants L2 size against the largest product, not SM count alone.
+
+Card memory, peak over the idle desktop (sampled with nvidia-smi through the run; 60 or 30 steps):
+  context  streams   engine         step
+   1,024      1      4.84 GB      17.5 ms   (main session: 4.83)
+   2,048      1      5.13 GB
+   4,096      1      5.66 GB
+   8,192      1      6.72 GB      16.5 ms   (main session: 6.59; desktop idle 0.76 GB)
+   4,096      8      5.66 GB      (state is padded to 8 streams, so 1 and 8 are equal)
+   4,096     16      6.58 GB      14.8 ms
+   4,096     24      6.93 GB     334 ms    <- spilled
+   2,048     24      6.85 GB      14.3 ms
+   2,048     32      7.29 GB      62 ms    <- spilled
+   1,024     32      6.53 GB      15.9 ms
+   1,024     48      7.31 GB     107 ms    <- spilled
+   8,192      8      6.74 GB      14.3 ms
+   8,192     16      7.39 GB     140 ms    <- spilled
+Nothing fails when the card runs out: WDDM pages the overflow to system memory and the step becomes 4-60x slower,
+with no error. With ~0.8 GB taken by the desktop, about 6.9-7.0 GB is usable, and the 9B serves at most:
+  8,192 tokens x 8 streams, 4,096 x 16, 2,048 x 24, 1,024 x 32.
+(The one-stream step times in this table are with the conveyor on.)
