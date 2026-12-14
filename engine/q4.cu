@@ -195,6 +195,38 @@ __global__ void k4_mix_in(const float *hs, const float *hcn, float *hn, const fl
     __syncthreads();
     emit_q<K4, E>(xs, sign, x8 + (size_t)b * K4, xt + (size_t)b * 2);
 }
+// The same work as one block per stream, split so the four residual norms run on four multiprocessors instead of
+// sharing one. The gate is 35.5 % of this model's step profile and its largest single stage is this norm - 889 us
+// over 40 layers, 22 us a launch for 32 KB of reading, which is what a kernel on 1 of 170 multiprocessors looks
+// like. The four norms are independent (quarter_sum reduces within a quarter of the block), so a quarter is a
+// block. What cannot be split is emit_q: its scale is one per whole K4 vector, so the second kernel keeps one block
+// per stream and reads the normed values back out of hn, which the first kernel already wrote for the up
+// projection. Q4_WIDE_NORM=0 puts the original kernel back for an A/B on the same binary.
+__global__ void k4_mix_norm(const float *hs, const float *hcn, float *hn) {
+    constexpr int EN = 4, TH = nH / EN;                       // a quarter of K4 per block, four values a thread
+    __shared__ float wsum[TH / 32];
+    const int b = blockIdx.x / nHC, q = blockIdx.x % nHC;
+    const size_t base = (size_t)b * K4 + (size_t)q * nH;
+    const int i0 = threadIdx.x * EN;
+    float v[EN], ss = 0;
+    for (int e = 0; e < EN; ++e) { v[e] = hs[base + i0 + e]; ss = fmaf(v[e], v[e], ss); }
+    for (int o = 16; o > 0; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
+    if ((threadIdx.x & 31) == 0) wsum[threadIdx.x >> 5] = ss;
+    __syncthreads();
+    float tot = 0;
+    for (int i = 0; i < TH / 32; ++i) tot += wsum[i];
+    const float inv = 1.0f / sqrtf(tot / nH + eps);
+    for (int e = 0; e < EN; ++e) hn[base + i0 + e] = v[e] * inv * hcn[(size_t)q * nH + i0 + e];
+}
+// The rotation and the rounding, reading what k4_mix_norm wrote. One block per stream, because the scale is one.
+__global__ void k4_mix_emit(const float *hn, const float *sign, signed char *x8, float *xt) {
+    __shared__ __align__(16) float xs[K4];
+    constexpr int E = EQ(K4);
+    const int b = blockIdx.x, i0 = threadIdx.x * E;
+    for (int e = 0; e < E; ++e) xs[i0 + e] = hn[(size_t)b * K4 + i0 + e];
+    __syncthreads();
+    emit_q<K4, E>(xs, sign, x8 + (size_t)b * K4, xt + (size_t)b * 2);
+}
 // Residual gate, second half: m = sigmoid(up * silu(down / 4)), x = mean over streams of m * hn, inject = 2 sigmoid(. / 4).
 // One block per (eight streams, 64 values of x): a thread takes one row of the up projection (bf16, R values; Q4_UPT
 // threads share a row) and reads it once for the eight streams. x is kept as floats (the router reads it); k4_emit
@@ -232,9 +264,13 @@ __global__ void k4_mix_up(const float *ymix, const float *hn, const uint16_t *mi
     if (st == 0) for (int o = 0; o < no; ++o) { float acc = 0; for (int q = 0; q < nHC; ++q) acc += part[0][o][q * 64 + t]; xf[(size_t)(b0 + o) * nH + j] = acc * (1.0f / nHC); }
 }
 // hs[stream s] += inject[s] * y.
+// G blocks a stream, each over its own slice of nH. Nothing here reduces across j, so the split is exact rather
+// than approximate: one block of 256 threads walked all 2,048 values of nH eight times on one multiprocessor, which
+// the profile priced at 307 us over the step's write-backs. G = 1 is the original launch.
+template <int G>
 __global__ void k4_write(float *hs, const float *inj, const float *y, int ystride) {
-    const int b = blockIdx.x;
-    for (int j = threadIdx.x; j < nH; j += blockDim.x) { const float v = y[(size_t)b * ystride + j]; for (int s = 0; s < nHC; ++s) hs[(size_t)b * K4 + s * nH + j] += inj[b * nHC + s] * v; }
+    const int b = blockIdx.x / G, j0 = (blockIdx.x % G) * (nH / G), j1 = j0 + nH / G;
+    for (int j = j0 + threadIdx.x; j < j1; j += blockDim.x) { const float v = y[(size_t)b * ystride + j]; for (int s = 0; s < nHC; ++s) hs[(size_t)b * K4 + s * nH + j] += inj[b * nHC + s] * v; }
 }
 
 // Gated DeltaNet. First the causal convolution (four taps) and SiLU on q, k, v, and the decay and beta of every head.
@@ -499,9 +535,12 @@ __global__ void k4_act(const float *gu, int stride, const float *sign, signed ch
     emit_q<I, 4>(xs, sign, x8 + (size_t)blockIdx.x * I, xt + (size_t)blockIdx.x * 2);
 }
 // The MLP's output: the chosen experts weighted, plus the gated shared expert; written back through the inject weights.
+// G blocks a stream, as k4_write: the sum over the eight chosen experts is per j and reduces nothing across it, so
+// a slice of nH is a block. The profile priced this stage at 367 us. G = 1 is the original launch.
+template <int G>
 __global__ void k4_moe_fin(const float *yd, const float *wsel, const int *loc, const float *ysh, const float *sgw, const float *inj, float *hs) {
-    const int b = blockIdx.x;
-    for (int j = threadIdx.x; j < nH; j += blockDim.x) {
+    const int b = blockIdx.x / G, j0 = (blockIdx.x % G) * (nH / G), j1 = j0 + nH / G;
+    for (int j = j0 + threadIdx.x; j < j1; j += blockDim.x) {
         float acc = 0;
         for (int r = 0; r < mTOPK; ++r) acc += wsel[b * mTOPK + r] * yd[(size_t)loc[b * mTOPK + r] * nH + j];
         acc += sgw[b] * ysh[(size_t)b * nH + j];
@@ -862,6 +901,8 @@ struct Engine4 {
     }
     // The first n of the loaded streams take part in the steps launched (or captured) from here on. Every buffer is
     // indexed by stream with a stride that does not depend on the count, so a smaller count uses a prefix.
+    bool wide_norm = !getenv("Q4_WIDE_NORM") || atoi(getenv("Q4_WIDE_NORM"));   // the split norm; 0 restores one block
+    bool wide = !getenv("Q4_WIDE") || atoi(getenv("Q4_WIDE"));                 // the element-wise stages over several blocks
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
     void load_table(const std::string &dir) {
@@ -931,7 +972,10 @@ struct Engine4 {
     // The residual gate `h` on hs: x (floats in xf, rounded in x8 with the signs of the product that reads it) and inject.
     cudaEvent_t routed = nullptr;
     void gate(const Hyper &h, const float *next_sign, bool inject, const Lay *route = nullptr, const char *n_mix = nullptr, const char *n_x = nullptr) {
-        run("gate: norm", [&] { k4_mix_in<<<B, K4 / EQ(K4), 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xt); });
+        run("gate: norm", [&] {
+            if (wide_norm) { k4_mix_norm<<<B * nHC, nH / 4, 0, s>>>(hs, h.hcn, hn);
+                             k4_mix_emit<<<B, K4 / EQ(K4), 0, s>>>(hn, h.mix.sign, x8, xt); }
+            else k4_mix_in<<<B, K4 / EQ(K4), 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xt); });
         if (calf && n_mix) cal_x(n_mix, x8, xt, B, h.mix.K);
         run("gate: down product", [&] { mm(h.mix, x8, xt, ymix, MIXN); });
         run("gate: up and mix", [&] { if (B == 1) k4_mix_up<1><<<nH / 64, 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B);
@@ -1037,7 +1081,8 @@ struct Engine4 {
                 if (calf) cal_x(cn[2], x8, xt, B, aOUT);
             }
             run("out product", [&] { mm(l.out, x8, xt, yout, nH); });
-            run("write back", [&] { k4_write<<<B, 256, 0, s>>>(hs, inj, yout, nH); });
+            run("write back", [&] { if (wide) k4_write<8><<<B * 8, 256, 0, s>>>(hs, inj, yout, nH);
+                                    else      k4_write<1><<<B,     256, 0, s>>>(hs, inj, yout, nH); });
             gate(l.m, l.sgu.sign, true, &l, calf ? cn[3] : nullptr, calf ? cn[4] : nullptr);
             side_after_main();
             side([&] {
@@ -1053,7 +1098,9 @@ struct Engine4 {
             if (calf) cal_experts(cn[5], mI);
             run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH); });
             main_after(shared_done);
-            run("experts: sum and write back", [&] { k4_moe_fin<<<B, 256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); });
+            run("experts: sum and write back", [&] {
+                if (wide) k4_moe_fin<8><<<B * 8, 256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs);
+                else      k4_moe_fin<1><<<B,     256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); });
             after_layer(i);
         }
         gate(mixer, head.sign, false, nullptr, calf ? "mixer.mix" : nullptr, calf ? "head" : nullptr);
