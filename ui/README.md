@@ -1,0 +1,126 @@
+# The Slipstream chat interface
+
+The face of the engine: the page a person opens after installing it. Three files the server hands out as they
+are -- `index.html`, `app.css`, `app.js`, 45 kB together. No build step, no framework, no dependency, nothing
+fetched from the web at runtime. Open it and it is already the thing.
+
+## Running it
+
+One command, and the engine is the whole product:
+
+```
+engine\serve.exe <packed dir> 8 8212
+```
+
+Then open `http://127.0.0.1:8212/`. The server reads these three files once at start and answers `/`, `/app.css`
+and `/app.js` from memory; the page talks to the API on its own origin, which is what a browser requires.
+
+**This is why there are exactly three files.** A request never names one: three paths map to three fixed names,
+so nothing can be traversed. Anything the interface needs -- the mark, the icon -- is inlined rather than
+fetched. Adding a fourth file means changing `engine/net.h`, so do not add one lightly.
+
+Without a GPU, `python ui\mock-engine.py` stands in for the engine on the same port: the same SSE bytes, the same
+`</think>` convention, the same `/v1/info`, the same three files, paced at the engine's measured 1,621 tok/s.
+That is how the interface was built and checked. `--rate` and `--ttft` slow it down enough to watch, `--context`
+makes the context small enough to overflow on purpose.
+
+## Seeing it on a machine that has no engine
+
+`ui\build-demo.bat` builds `slipstream-chat-demo.exe`, a single file that carries the three pages inside it and
+answers the same API with a canned reply, paced token by token at 1,621 tok/s. It needs no card, no weights, no
+Python and no install: double-click it and the browser opens on the interface. It binds loopback only, as the
+engine does, and tries ports 8212 to 8219 so it never fights with a real one.
+
+It is a way to look at the interface, nothing more. **No number it prints is a measurement.** It runs no model;
+the rate is a stopwatch handing out a stored answer, and the figure it was given is what the engine did on an
+RTX 5090 at one stream. The engine's real numbers come from `bench/`, never from here, and the demo says so in
+its own console and in `/v1/info`, which reports `no card: this is the interface demo`.
+
+`ui\embed.py` turns the three files into `demo-assets.h`, which the build script regenerates each time, so the
+demo cannot drift from the page the engine serves. Neither the header nor the exe is committed: both
+are build output, and both are made from the three files that are.
+
+## What it expects from the engine
+
+Only what `engine/serve.cu` does:
+
+| | |
+|---|---|
+| `POST /v1/chat/completions` | `messages`, `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `enable_thinking`, `stream: true`, `stream_options.include_usage` |
+| server-sent events | `data: {...}` per token, `choices[0].delta.content`, `finish_reason`, a final `usage` frame, `data: [DONE]` |
+| the usage frame | `prompt_tokens`, `completion_tokens`, and `ttft_ms` and `tokens_per_second` where the engine clocks itself |
+| `GET /v1/info` | model, format, shape, context, slots, card. Every field optional |
+| `GET /v1/models` | the model id, for the status line |
+| cancelling | the page drops the connection; the engine's `drop()` cancels the slot |
+
+Nothing else is asked of it. One request per message, no polling while a request is in flight, no warm-up call,
+and the numbers on screen are computed from timestamps the page already has.
+
+## What it decides, and why
+
+**It should feel fast, not say it is fast.** The engine's one real distinction is a single stream, so the
+interface shows the rate and the time to first token in one quiet mono line under each answer -- grey, tabular
+figures, no badge and no colour, except that the rate is in the project's teal while it is still moving. Under
+it, dimmer, the engine's own clock says the same two figures as the engine measured them. A finished
+conversation becomes its own log of what the engine did, and of what the socket cost. Nothing about it shouts.
+
+**Tokens arrive faster than a screen refreshes.** At 1,621 tok/s a token lands every 0.62 ms; a browser repaints
+every 8 to 16 ms. Writing to the DOM per token would mean about 1,500 layouts a second, and the page would
+stutter -- the engine would look *slower* than it is. Arriving pieces are therefore collected in a string and the
+DOM is written once per animation frame. The wire is still token by token. Nothing can paint that often, and
+pretending otherwise is what makes fast engines look slow.
+
+**Markdown is rendered once, not once per frame.** Re-rendering the whole answer as it grows is quadratic. The
+text is split at blank lines outside code fences into settled blocks, rendered once and never touched, and an
+open tail, which is the only part re-rendered. The renderer is about 60 lines: headings, fenced and inline code,
+lists, quotes, rules, tables, emphasis, links. It escapes first and allows only `http`, `https`, `mailto` and
+relative links.
+
+**The first screen is the engine's status.** Before a conversation exists there is the mark, the name, and one
+line of what is loaded -- the weight format, the shape, the context, the slots, the card -- read from
+`/v1/info`. If the engine is not answering, that same line becomes the instruction, the one command to start it,
+and the page keeps looking, backing off to twenty seconds. The empty state is the install's first diagnostic
+rather than a decorative void, and there are no invented suggestion cards.
+
+**Reasoning is folded, not hidden.** The chat endpoint ends every prompt with `<think>`, so each reply begins
+inside a reasoning block; the page splits on `</think>`, puts the reasoning in a closed fold and the answer below
+it. While the model is still thinking, the last words of the thought run along the fold, so the wait is never
+dead air, and the fold settles into *Thought for 2.5 s*. The setting turns thinking off at the engine.
+
+**The context is said, not discovered.** The engine holds the whole conversation in its context and reports how
+large it is, so once a conversation has used about half of it the keyboard hint under the box gives way to
+*646 of 1,024 tokens of context*, and past 85 % it says the oldest exchange has to go soon. If a request
+overflows anyway, the page says so where the answer would have been and offers to drop the oldest exchange and
+ask again -- or, when one message is too long by itself, to take it back into the box.
+
+**One conversation.** No sidebar of saved chats: this ships with a local engine that remembers nothing between
+requests, and a list of conversations would promise storage that is not there. The current conversation is kept
+in `localStorage` so a reload does not lose it, and *new* clears it.
+
+**The palette and the type are the project's**, as on the site: cool near-neutrals, one teal accent, IBM Plex if
+it is installed and the system face otherwise. Light and dark both built, following the system unless told
+otherwise. Numbers are monospaced and tabular so a changing rate does not make the line wiggle.
+
+## Known edges
+
+- The live token count counts server-sent frames, and a token that completes no UTF-8 character produces no
+  frame, so it can run a token or two short mid-answer. The final figure uses the engine's own
+  `usage.completion_tokens` and is exact.
+- Two measurements are shown for every answer, labelled, and neither stands in for the other. *As it arrived* is
+  the token count over the time between the first frame and the last, which is what a person received. *By the
+  engine's clock* comes from the usage frame (`ttft_ms`, `tokens_per_second`) and excludes the socket, so it
+  reads a little better by construction. Quietly swapping to it would make the page look faster without the
+  engine being faster.
+- The page's own figure is usually right and occasionally flattering. Measured on 2026-12-14, when the engine's
+  one-stream figure was 1,571 tok/s and the stand-in was paced to match it; the numbers below are that day's and
+  are not restated when the engine gets faster. A plain client doing the same arithmetic
+  reads 1,571 to 1,578 against a stand-in paced at 1,571, one frame per read -- within 0.6 %. In a browser tab
+  that is not on screen, where the browser delivers the stream in batches, the first delivery is late and the
+  window therefore short: the same answer has read 1,741 against the engine's 1,569. The engine's clock does not
+  move, which is the argument for showing both. The measurement and the rule it gives are written up for the
+  whole project in `bench/results/measuring-from-a-page.txt`; `bench/` is still where the engine's numbers come
+  from.
+- Tables, headings, lists, quotes and fences are rendered; footnotes, definition lists, images and inline HTML
+  are not.
+- The engine's default context is 1,024 tokens (`ENGINE_CTX`), which an ordinary exchange fills quickly. The
+  page says where it stands rather than hiding it, but a larger context is the engine's to give.

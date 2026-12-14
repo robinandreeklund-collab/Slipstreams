@@ -18,6 +18,7 @@ once, measured against other engines on the same model and the same machine.
 - [The weight format](#the-weight-format)
 - [How correctness is checked](#how-correctness-is-checked)
 - [Build and run](#build-and-run)
+- [The interface](#the-interface)
 - [Repository layout](#repository-layout)
 
 ## What it is
@@ -29,6 +30,7 @@ once, measured against other engines on the same model and the same machine.
 | **Engine** | A decode step is a fixed chain of kernels captured as one CUDA graph. All streams take their step together and share one read of the weights. |
 | **Weights** | Either an MLX 4-bit checkpoint read as is, or Slipstream's own format: 3 to 4 bits per weight, coded from the float original. |
 | **Server** | OpenAI-compatible HTTP, own tokenizer, continuous batching, streaming, greedy or seeded sampling. |
+| **Interface** | A chat page the server hands out itself: three files, no build step, no framework. |
 | **Method** | Every piece is checked against an independent implementation before it is timed, and every design decision has a microbenchmark behind it in `bench/`. |
 
 ## Status
@@ -139,9 +141,20 @@ What the table does and does not say:
 - **Quality is not compared yet.** TensorFold states a KL of 0.035 to the float model for its file. The Slipstream
   file has a squared weight error of 0.51 % per matrix and gives the float model's answer on the test prompt, but
   its KL has not been measured, and it was packed without calibration.
-- **TensorFold's drafting.** Its first request of a prompt runs with drafts from the MTP head and reaches 29-31
-  tok/s; repeated requests resume from its prompt cache and decode without drafts, which is what the table shows.
-  Slipstream does not draft yet.
+- **Drafting, and it is not symmetric.** Slipstream's figures are with its draft head: on this prompt it leaves
+  1.958 tokens per pass, so 1,621 tok/s is a 1,208 microsecond step emitting almost two tokens. With the head off
+  (`SERVE_PAIR=0`) the same request is 961. TensorFold's first request of a prompt runs with drafts from its MTP head
+  and reaches 29-31 tok/s, but repeated requests resume from its prompt cache and decode without drafts, which is
+  what the table shows. So the 2.28 times at one request is our drafting against their caching, and the like-for-like
+  without drafts on either side is 961 against 712, or 1.35 times. Both are in the table's own terms; neither should
+  be quoted as the other. (The sentence here used to read "Slipstream does not draft yet", which was true when the
+  table was first measured and became false at cc6a00c.)
+- **What the prompt does to the rate.** The continuation measured above repeats itself -
+  " Paris.\n\nThe capital of France is London.\n\nThe capital of France is Berlin." - which is the text a draft
+  head predicts best, and 1.958 tokens a pass is near the structural ceiling of 2. Three recorded chat answers on
+  the same card, at the same 1.19 to 1.20 millisecond step, run 1,435 to 1,534 tok/s because they accept 1.71 to
+  1.84 (`bench/results/chat-recording-rates.txt`). The step does not move; the tokens a step do. Read 1,621 as this
+  engine's rate on predictable text and about 1,500 as its rate on an argument.
 - **TensorFold at 8 and 32** refuses to start on this card: it asks for 30.0 GB (8 requests, context 8192; 28.9 GB
   at context 2048) and 62.6 GB against 28.3 GB available. Slipstream ran 32 slots at context 2048.
 - The card was at 85 % utilization and 220 W during the TensorFold run, so it is not a fallback path.
@@ -321,6 +334,34 @@ engine\v2.exe <weights dir> 1 <streams> --docs docs.txt --logits out.bin   (the 
 Model dimensions are compile-time constants. `dims.txt` in a packed directory holds the flags for that model; the
 defaults are Qwen3.5-2B.
 
+## The interface
+
+The engine comes with a face. `engine/serve.exe` hands out `ui/` itself, so there is one command and no second
+process:
+
+```
+engine\serve.exe <packed dir> 8 8212
+```
+
+Then open `http://127.0.0.1:8212/`. Three files -- `ui/index.html`, `ui/app.css`, `ui/app.js`, 45 kB together --
+read once at start and answered from memory. No build step, no framework, no dependency, nothing fetched from
+the web. A request never names a file: three paths map to three fixed names, so there is nothing to traverse.
+
+It is a chat window, in light and dark, that works in a narrow window as well as a wide one. What makes it this
+project's rather than any other's is where the numbers are. Under every answer, in one grey line, is the rate and
+the time to first token as the page received them, and under that, dimmer, the same two as the engine's own clock
+measured them -- the second excludes the socket, so it reads a little better, and the two are labelled rather
+than silently merged. While an answer streams, the rate ticks live. The first screen, before anything is asked,
+says what is loaded: the weight format, the shape, the context, the slots and the card, from `GET /v1/info`. If
+the engine is not running, that same line becomes the command that starts it.
+
+Tokens arrive faster than a screen can refresh -- at 1,571 tok/s one lands every 0.64 ms, against a repaint every
+8 to 16 ms -- so the page collects what arrives and writes the DOM once per animation frame. The stream is still
+token by token; the painting cannot be, and a page that tried would stutter and make the engine look slow.
+
+`ui/README.md` has the rest, and `ui/mock-engine.py` stands in for the engine so the page can be worked on
+without a GPU.
+
 ## Repository layout
 
 | Path | What |
@@ -336,5 +377,6 @@ defaults are Qwen3.5-2B.
 | `engine/qformat.py` | The weight format in Python |
 | `ref/` | Numpy reference of Qwen3.5 and reference token files |
 | `tools/` | Reference and checks for Qwen4 (`q4_ref.py`, `q4_truth.py`, `check_chat.py`), quality evaluation, the trellis encoder |
+| `ui/` | The chat interface the server hands out: three files, plus a stand-in server for working without a GPU |
 | `bench/` | Microbenchmarks behind the design decisions, the load generator, results in `bench/results/` |
 | `ANALYSIS-AND-MVP-PLAN.md` | The full log: every measurement, decision and dead end, in order |

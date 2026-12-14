@@ -1984,6 +1984,7 @@ struct Batch {
     // the padded number, which is how the first version of this gate came to do nothing on this card.
     int chead_maxb = envi("V2_CHEAD_MAXB", 0);
     int chead_want = -1;                                  // -1: the default or V2_CHEAD; 0: off, whatever they say
+    size_t l2 = 0;                                        // the card's L2, read from the driver: what the conveyor can hold
     int sms = 170;                                        // the card's multiprocessors: 170 was this one's, read at init
     int pair = 0; int *ppick = nullptr;   // pair: 1 = the pick goes to ppick and the host keeps the positions; 2 = also: stream 1 is the next position of stream 0's sequence
     int qdp = 0;                       // V2_DP=1: k_mmq1 with byte dot products instead of the tensor core
@@ -2141,7 +2142,11 @@ struct Batch {
     // cols: columns for prompt chunks, if more than the streams (the per-column buffers are sized for the larger).
     void init(const char *dir, int ctx, int streams, int cols = 0) {
         B = streams; Ba = streams;
-        { cudaDeviceProp pr; int dev = 0; CK(cudaGetDevice(&dev)); CK(cudaGetDeviceProperties(&pr, dev)); sms = pr.multiProcessorCount; }
+        { cudaDeviceProp pr; int dev = 0; CK(cudaGetDevice(&dev)); CK(cudaGetDeviceProperties(&pr, dev));
+          sms = pr.multiProcessorCount; l2 = (size_t)pr.l2CacheSize;
+          // V2_L2_MB pretends the card has a smaller L2, so the rule below can be tested on a card that does not
+          // trip it. It changes nothing else: the conveyor still pulls the same bytes into the real cache.
+          if (const int mb = envi("V2_L2_MB", 0)) l2 = (size_t)mb * 1048576; }
         const size_t C = std::max(streams, cols);
         cmax = (int)C;                                   // columns a launch can have: streams, or a prompt chunk's columns
         gdn_half = envi("V2_GDN_HALF", gdn_half) != 0;   // before the state is allocated: half precision takes half the bytes
@@ -2347,6 +2352,31 @@ struct Batch {
             const double want = 576.0 / std::max(1, sms);
             int m = 1; while (m * 2 <= 1024 && m * 2 / want < want / m) m *= 2;
             chead_maxb = m;
+        }
+        // The conveyor pulls the next matrix into L2 while the step computes with this one. That only helps if L2
+        // can still hold it when the product arrives. A second card measured the other side of this: 36
+        // multiprocessors, 32 MB of L2, and the 9B's gate+up at 42 MB - the pull is evicted before the product reads
+        // it, so the two only compete for DRAM, and the conveyor costs the 9B 40 % at one stream there (16,449 us
+        // against 9,885, and no block count between 8 and 64 rescues it). On this card, 96 MB of L2 against the same
+        // 42 MB, it wins: 6,329 us against 7,853 off, four interleaved rounds each. The 2B's largest is 10.6 MB and
+        // fits both, which is why this never showed up on the 2B. So the default follows the arithmetic rather than
+        // the model: off when what it pulls cannot be held.
+        if (qmode && l2 && !getenv("V2_PF1")) {
+            size_t big = 0;
+            for (int w = 0; w < 4; ++w) {
+                const Layer &l0 = base.L[0];
+                const QMat &m = w == 0 ? l0.in : w == 1 ? l0.out : w == 2 ? l0.gu : l0.down;
+                if (!m.name || !*m.name || !qt.count(m.name)) continue;
+                const size_t N = w == 0 ? (l0.delta ? N_IN : N_QKV) : w == 2 ? N_GU : H, K = w == 3 ? INTER : H;
+                const QT &Q = qt.at(m.name);
+                const size_t bytes = (N + 15) / 16 * (K / 512) * (Q.code == 2 ? 6 : Q.code == 3 ? 7 : 8) * 512;
+                if (bytes > big) big = bytes;
+            }
+            if (big > l2) {
+                pf1 = -1;
+                fprintf(stderr, "[pf1] the largest matrix is %.1f MB and L2 is %.0f MB: the conveyor is off "
+                                "(V2_PF1=1 forces it on)\n", big / 1048576.0, l2 / 1048576.0);
+            }
         }
         if (getenv("V2_PF1")) sscanf(getenv("V2_PF1"), "%d,%d,%d,%d", &pf1, &pf1_blocks, &pf1_threads, &pf1_u);
         // V2_PF1_PRIO=1 puts the conveyor's stream at the lowest priority the card offers, which is the obvious way

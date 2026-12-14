@@ -1984,3 +1984,54 @@ Two things that cost hours to learn and are therefore written down:
   A plausible but wrong conclusion was within reach there - "a finer scale hurts quality". It does not.
 - Inside mm the parameter was shadowed by a local of the same name, so the product silently got one group while the
   stage wrote three. A parameter that means something new gets a name of its own.
+
+## 51. The norm stage is the last one on a single SM, and the two-stage rotation that would split it (2026-12-14)
+
+Where the step stands at one request: the products and the output layers are at the bandwidth floor and take 46 %
+of a pass (408 and 192 microseconds of 1,307), the input stages take the other 46 %, and about 18 % of the whole is
+graph nodes with nothing in them - a figure itself awaiting a retake on a quiet host, since a second card measures
+0.40 microseconds a node against this machine's 0.8. The products cannot be made faster. The stages can, and one
+of them is now the whole of the problem.
+
+**The activation stage is already split and the norm stage is not.** `k_prep_act_g` launches `Ba * ACT_GR` blocks -
+one a rotation group, from section 50 - so at one request it has as many blocks as the hidden size has groups.
+`k_prep_norm` launches `grid` blocks, which is one a stream, with `H / norm_e4` threads: at one request that is a
+single block of 128 to 512 threads, one SM of 170, while the step waits. It carries the RMS norm, the Hadamard
+rotation and the quantization, 170 microseconds of a pass.
+
+It cannot be split the way the activation stage was, because there is nothing to split it by. `qblock(K)` makes the
+rotation span the largest power of two that divides K, capped at 4096: for H = 2048 that is the whole vector, and
+for the 9B's H = 4096 likewise. One rotation, one group, one block.
+
+**What would split it: the rotation factors.** A Hadamard transform of 2048 points is a transform of 2048 = 128 x 16
+points - 128-point transforms inside each of 16 contiguous slices, then a 16-point transform across the slices, for
+each of the 128 positions. The kernel already works in exactly those terms, since its levels run innermost in
+registers, then by warp shuffles, then across warps through shared memory. Cutting between the shuffle levels and
+the shared-memory levels puts the first group of levels in 16 blocks that need no communication, and leaves the
+second group needing one exchange.
+
+The arithmetic a split would have to beat, at one request on the 2B:
+
+  today        one block, 2048 floats through one SM, with the norm's reduction and the quantizer's atomics
+  split        16 blocks of 128 floats, then an exchange, then 16 blocks again
+  it costs     one more graph node a layer (0.63 us measured on a quiet card, 24 layers = 15 us a pass)
+               plus one round trip of 8 KB through global memory a layer, which at 1.27 TB/s is nanoseconds of
+               bandwidth and 1 to 2 us of latency
+  it saves     the shared-memory levels and the norm's reduction spread over 16 SMs instead of 1
+
+The levels keep their order under this split - the low levels still run before the high ones - so the additions
+happen in the same order and the result is bit-identical. That matters: the portable check stays usable as the test
+of whether the split is right, which it would not be if the sums were reassociated.
+
+Two things to settle before writing it, both measurements that need a quiet card and are queued behind the Qwen4
+pack:
+1. The NORM_TH sweep (section 47) was prepared and never run here. If 512 threads on one block already recovers
+   most of the stage, the split's ceiling is lower than this section assumes. The second card is running the same
+   sweep at H = 4096.
+2. How much of the stage's 170 microseconds is the rotation rather than the norm and the quantizer. The split helps
+   all three, but by different factors, and a stage that is mostly atomics would want a different change.
+
+A third option exists and is worse: rotate H in several smaller groups, as INTER already is. That would split the
+stage with no exchange at all, but the rotation is part of the format, so it would need every model repacked and
+its quality re-measured - and section 50 found the finer grouping improves quality, so it is not obviously a loss.
+It stays the fallback if the two-stage split turns out to cost more than it saves.

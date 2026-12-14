@@ -1,0 +1,88 @@
+What a recorded chat answer runs at, and a prediction registered before the measurement
+=======================================================================================
+Registered 2026-12-14, before the quiet re-record. Written down first on purpose: once the number is in, either
+answer is easy to read as confirmation of whatever one expected.
+
+THE QUESTION
+Three answers were captured through the chat page while this machine was packing a model. Their rates:
+
+  take 0   426 tokens   1,436 tok/s   2.6 ms to the first token
+  take 1   564 tokens   1,435 tok/s   2.5 ms
+  take 2   547 tokens   1,528 tok/s   6.3 ms
+
+The engine's own one-request figure at the same commit is 1,620.9 tok/s (bench/results/serve/today_c1.json, three
+runs, median). So the recorded answers sit 6 to 11 % below it, and there are two candidate explanations:
+
+  (a) the card was busy. A model pack was running on it, and that is exactly the contamination that cost us the
+      launch-cost figure the same morning.
+  (b) an answer's rate depends on what it is answering, and the engine's figure is measured on a different kind of
+      work: 256 tokens, a short prompt, greedy with EOS ignored, through bench/loadgen.cpp.
+
+THE PREDICTION
+(b) is the larger part, and the quiet re-record will come back within about 2 % of the rates above - roughly 1,410
+to 1,560 for the same three prompts - rather than at 1,621.
+
+The reason is the spread, not the level. Four rounds of take 0 taken while the pack was running came in between
+1,430 and 1,436 tok/s: four tenths of a per cent. A card contended by another process does not hold a rate that
+steady; it produces the 603 tok/s outlier that one unwarmed attempt gave. Steadiness at a lower level is what a
+different kind of work looks like, not what interference looks like.
+
+Two mechanisms are available for (b) and they pull in opposite directions, which is itself worth testing. A longer
+answer should be slower, because attention over the context grows with position - 564 tokens against the engine's
+256. But take 2 is both shorter than take 1 and faster, 547 tokens at 1,528 against 564 at 1,435, so length is not
+doing the work. What is left is the draft head: its hit rate depends on the text, and at 1.7 to 1.95 tokens a pass
+the difference between a well-drafted answer and a badly-drafted one is several per cent of the rate.
+
+WHAT WOULD FALSIFY IT
+A quiet re-record at or above 1,600 on the same three prompts. That would mean the packing cost about 12 % after
+all, the four-round steadiness was luck, and every figure taken on this machine while anything else ran needs
+re-taking rather than merely marking - including the ones already marked.
+
+Either outcome is publishable and only one of them is a defect. If the prediction holds, the chat page should pace
+each take at its own measured rate and say that an answer's rate depends on what it is answering, with the engine's
+one-request figure named beside it - which is what the interface session proposed, and it is better than quoting
+either number alone.
+
+Raised by the chat-interface session, which read chat-recording-README.md more carefully than I read my own note.
+
+
+THE VERDICT, AND IT CAME FROM THE CAPTURE ITSELF
+================================================
+Settled before the quiet re-record, from the arrival times already in the file. The interface session separated each
+take's gaps into those under 50 microseconds - a token that arrived with the one before it, which is what a draft
+pass looks like from outside - and the real ones. Recomputed here independently, from the same file, counting only
+frames that carry a token:
+
+  take   tokens   passes   tokens a pass   ms a pass   rate       frames in a clump
+     0      426      249           1.711       1.191   1,443 tok/s          41.6 %
+     1      564      328           1.720       1.198   1,440               41.9 %
+     2      547      298           1.836       1.201   1,534               45.6 %
+
+The two readings agree to a token and to a per cent (theirs: 1.708 / 1.717 / 1.833 and 1.200 / 1.210 / 1.210), which
+is as close as two different ways of counting a boundary come.
+
+**The step period is 1.191 to 1.201 ms. The quiet bench run reports 1,208 us a step.** The card was stepping at its
+quiet speed while a model pack had it at 100 % utilisation. There was no contamination to find, and prediction (a) -
+my own - is refuted by the data that was already on disk when I made it.
+
+**The whole gap is draft acceptance.** 1.711 to 1.836 tokens a pass in the chat answers against 1.958 in the bench
+run. Hold the step at 1.2 ms and give take 2 take 0's acceptance and it computes to 1,430 tok/s against its measured
+1,534: the 6.5 % between two takes of the same model on the same card is drafting alone, with nothing left over.
+Length was already refused - take 2 is shorter than take 1 and faster.
+
+WHAT THIS SAYS ABOUT THE HEADLINE FIGURE, WHICH IS THE PART THAT MATTERS
+The 1,620.9 tok/s in serve/today_c1.json is a real measurement of one HTTP request, and its continuation is
+" Paris.\n\nThe capital of France is London.\n\nThe capital of France is Berlin." - text that repeats itself, which
+is exactly what a draft head predicts best. 1.958 tokens a pass is near the structural ceiling of 2.
+
+A chat answer on the same card, at the same step period, runs 1,435 to 1,534 tok/s because it accepts 1.71 to 1.84.
+So the headline figure is not wrong, but it is measured on the friendliest text in the benchmark, and anyone quoting
+it should say so. The engine's step is the same either way; what varies is how many tokens leave per step.
+
+That is also the honest form of the claim and the better one: the draft head is worth 7 to 14 % more on predictable
+text than on an argument, and a page that shows three answers at three rates with one step period behind them
+demonstrates the mechanism instead of asserting a single number.
+
+Found by the chat-interface session, from a capture taken for a different purpose. The confounder it checked before
+concluding: 711a833 restored the draft head's 65,536 rows at 11:14 and the capture's build is 12:32, so the
+acceptance figures are not an artefact of the halved table.
