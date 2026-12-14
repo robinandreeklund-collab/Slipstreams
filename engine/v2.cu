@@ -1961,13 +1961,20 @@ struct Batch {
     int cmax = 0;                                        // the widest launch: buffers per column are allocated for this many
     float *tapsnap = nullptr; int *tapslot = nullptr;     // the kept tap of every delta layer, and which slot it is
     // The head's 95 MB are saved once a step, but the coarse pass runs over every row for every column and each
-    // column keeps its own sixty-four best sets, so the cost grows with the batch while the saving does not. On 36
-    // multiprocessors: -10.6 % at one stream, -4.7 % at eight, -0.9 % at sixteen, then +3.1 % at twenty-four, +4.9 %
-    // at thirty-two and +8.7 % at sixty-four - and from twenty-four up one bit and two bits cost the same, which
-    // says the loss is the coarse machinery rather than its bytes. So it is gated on the batch, and the server, which
-    // captures a graph per stream count, gets the right choice for each. Sixteen is that card's boundary; this one's
-    // is unmeasured, and the coarse pass is arithmetic, so a larger card may well carry it further.
-    int chead_maxb = getenv("V2_CHEAD_MAXB") ? atoi(getenv("V2_CHEAD_MAXB")) : 16;
+    // column keeps its own sixty-four best sets, so the cost grows with the batch while the saving does not. It is
+    // therefore gated on the batch, and the server, which captures a graph per stream count, gets the right choice
+    // for each. Where the gate falls is a card's own answer, and the two cards disagree sharply:
+    //   36 multiprocessors   -10.6 % at one stream, -4.7 % at eight, -0.9 % at sixteen, +3.1 % at twenty-four
+    //   170 multiprocessors   -4.5 % at one,  -3.3 % at two, -1.3 % at four, +2.6 % at eight, +9.4 % at sixteen
+    // So the bigger card carries it less far, not further, which is the opposite of what was guessed here: its exact
+    // head is already cheap against its bandwidth, so the coarse pass's arithmetic dominates sooner, and its gain at
+    // one stream is less than half the small card's. Both are the minimum of several interleaved rounds.
+    // The default below reproduces both measurements and is, honestly, a fit through two points: a boundary of 4 at
+    // 170 multiprocessors and 16 at 36. A third card should be measured rather than trusted to it.
+    // The comparison is against Ba, the columns actually driven, not B, which is padded up to eight. The coarse
+    // pass's cost is per column, so Ba is what it follows - and a boundary below eight means nothing at all against
+    // the padded number, which is how the first version of this gate came to do nothing on this card.
+    int chead_maxb = getenv("V2_CHEAD_MAXB") ? atoi(getenv("V2_CHEAD_MAXB")) : 0;
     int chead_want = -1;                                  // -1: the default or V2_CHEAD; 0: off, whatever they say
     int sms = 170;                                        // the card's multiprocessors: 170 was this one's, read at init
     int pair = 0; int *ppick = nullptr;   // pair: 1 = the pick goes to ppick and the host keeps the positions; 2 = also: stream 1 is the next position of stream 0's sequence
@@ -2299,6 +2306,11 @@ struct Batch {
         // against 3,085 off), at 16 it loses 3.8 %, at 24 twelve and at 32 nearly fourteen, and no block count
         // between 8 and 64 rescues it. This card's 32 was measured here; the cut-off scales with the card from it.
         if (!getenv("V2_PF1_MAXB")) { const int m = pf1_maxb * sms / 170; pf1_maxb = m < 8 ? 8 : m / 8 * 8; }
+        if (!chead_maxb) {                                   // 576 / multiprocessors to the nearest power of two: 4 here, 16 on a 36-multiprocessor card
+            const double want = 576.0 / std::max(1, sms);
+            int m = 1; while (m * 2 <= 1024 && m * 2 / want < want / m) m *= 2;
+            chead_maxb = m;
+        }
         if (getenv("V2_PF1")) sscanf(getenv("V2_PF1"), "%d,%d,%d,%d", &pf1, &pf1_blocks, &pf1_threads, &pf1_u);
         CK(cudaStreamCreate(&s2)); CK(cudaMalloc(&pfsink, 32 * sizeof(unsigned))); CK(cudaMalloc(&ppick, 8 * sizeof(int)));
         lay_env = getenv("V2_LAYOUT") != nullptr;
@@ -2585,7 +2597,7 @@ struct Batch {
         if (qmode && qfuse && !sample) {
             const int nq = B % (8 * no[5]) ? 1 : no[5], ngq = B / (8 * nq);
             // Two stages: the coarse copy over every row, the sets it ranks highest from the exact head.
-            const int nset = chead_ng && B <= chead_maxb ? chead_pass(nq, ngq) :
+            const int nset = chead_ng && Ba <= chead_maxb ? chead_pass(nq, ngq) :
                 qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, ngq, lay[5][0], lay[5][1], 0, 0, 1); e.tick(8);
             if (pair) k_pick_cols<<<Ba, 1024, 0, s>>>(tops, nset, ppick);
             else k_argmax_t<<<Ba, 1024, 0, s>>>(tops, nset, tok, out, margin, st, ctx);
