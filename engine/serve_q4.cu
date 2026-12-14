@@ -83,6 +83,12 @@ struct Server4 {
     std::deque<Scripted4> script; bool scripted = false;
     std::vector<Outgoing> pend;
     int CH = 0; std::vector<int> hsizes, isizes; std::map<int, cudaGraphExec_t> mgraphs; C4 *rst_dev = nullptr; long long nmixed = 0, nprompt = 0;
+    // One stream with the drafter (ENGINE_DRAFTER=<packed drafter>): while a single request has the engine to itself
+    // its launches are blocks the drafter proposed, verified exactly; see solo_round.
+    q4::Drafter dr; bool drafting = false; int DW = 8, solo = -1, held = 0; std::vector<int> swid; std::map<int, cudaGraphExec_t> sgraphs;
+    long long nsolo = 0, sguess = 0, sconf = 0, sblocks = 0;
+    float dthr = getenv("ENGINE_DTHR") ? (float)atof(getenv("ENGINE_DTHR")) : 0.2f;
+    FILE *dlog = getenv("ENGINE_DRAFTLOG") ? fopen(getenv("ENGINE_DRAFTLOG"), "w") : nullptr;   // a block a line: columns that held, then each guess's share
     std::vector<int> lastpick, cur;                          // per slot its last pick; the slots of the launch in flight, in column order
 
     void init(const char *dir, const char *tag, int slots_, int ctx_) {
@@ -95,8 +101,8 @@ struct Server4 {
         slots.resize(Bmax); emit.resize(Bmax);
         TC = tok.encode("</think>")[0]; CO = tok.encode("<tool_call>")[0]; END = tok.encode("<|im_end|>")[0];
         std::vector<Reset4> tab;
-        for (int i = 0; i < nL; ++i) { const Lay &l = e.L[i]; if (l.delta) tab.push_back(Reset4{{l.ring, l.S}, {(uint32_t)(gCONV * 3), (uint32_t)(gVH * gLD * gLD)}}); }
-        tab.push_back(Reset4{{e.pring, e.pring}, {(uint32_t)(K4 * pRING), 0}});
+        for (int i = 0; i < nL; ++i) { const Lay &l = e.L[i]; if (l.delta) tab.push_back(Reset4{{l.ring, l.S}, {(uint32_t)(gCONV * e.rslot), (uint32_t)(e.mslot * gVH * gLD * gLD)}}); }
+        tab.push_back(Reset4{{e.pring, e.pring}, {(uint32_t)(K4 * e.pslot), 0}});
         n_reset = (int)tab.size();
         CK(cudaMalloc(&tab_dev, tab.size() * sizeof(Reset4))); CK(cudaMemcpy(tab_dev, tab.data(), tab.size() * sizeof(Reset4), cudaMemcpyHostToDevice));
         CK(cudaMalloc(&ctl_dev, Bmax * sizeof(C4)));
@@ -108,6 +114,16 @@ struct Server4 {
         k4s_apply<<<1, Bmax, 0, e.s>>>(ctl_dev, e.ctl, e.hold, e.posd, e.hist);
         CK(cudaDeviceSynchronize());
         for (int n : sizes) for (int c = 0; c < 2; ++c) graph(n, c != 0);
+        if (const char *dd = getenv("ENGINE_DRAFTER")) if (*dd && CH && e.lazy) {
+            DW = getenv("ENGINE_DRAFT") ? std::min(std::max(atoi(getenv("ENGINE_DRAFT")), 2), dBLOCK) : dBLOCK;
+            if (e.rs <= DW) { fprintf(stderr, "[serve] the drafter needs Q4_RSLOTS=%d or more\n", DW + 1); exit(2); }
+            for (int v : {8, 16, 32, 64, 128}) if (v < CH) swid.push_back(v); swid.push_back(CH);
+            const int taps[5] = {19, 23, 27, 31, 35}; for (int t = 0; t < 5; ++t) e.taps[t] = taps[t];
+            e.dtap = e.z<float>((size_t)5 * (CH + 8) * nH);
+            dr.e = &e; dr.load(dd, "t4"); drafting = true;
+            for (int v : swid) sgraph(v, false);
+            for (int w = 1; w <= DW; ++w) sgraph(w, true);
+        }
         CK(cudaMalloc(&rst_dev, Bmax * sizeof(C4)));
         if (CH) {
             const int top = (Bmax + 7) / 8 * 8;
@@ -147,6 +163,20 @@ struct Server4 {
         k4s_mail_out<<<1, std::max(H, 32), 0, e.s>>>(e.cpick, mt, H, counter_dev);
         CK(cudaStreamEndCapture(e.s, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         return mgraphs[k] = ge;
+    }
+
+    // The graph of a launch for the one request that drafts: T columns in one segment, the drafter's taps taken, and
+    // the head on every column or on none (a prompt).
+    cudaGraphExec_t sgraph(int T, bool head) {
+        const int k = T * 2 + head;
+        const auto it = sgraphs.find(k); if (it != sgraphs.end()) return it->second;
+        e.configure(T); e.csegs = 1; e.ntap = 5;
+        cudaGraph_t g; cudaGraphExec_t ge;
+        CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
+        e.chunk(head ? T : 0);
+        CK(cudaStreamEndCapture(e.s, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        e.ntap = 0;
+        return sgraphs[k] = ge;
     }
 
     // ---- replies
@@ -230,9 +260,30 @@ struct Server4 {
         post(r, std::move(o), true);
     }
 
+    // One generated token of a request. limit: it is the last one the request may have. True if the request ended.
+    bool token(const std::shared_ptr<Run4> &rp, int t, bool limit) {
+        Run4 &r = *rp; std::string tb, piece;
+        ++r.produced; ++ntok; r.ids.push_back(t);
+        const bool eos = !r.job->ignore_eos && (tok.is_eos(t) || t == END);
+        if (!eos) {
+            if (r.job->chat && (t == TC || t == CO)) { flush(r); r.phase = t == TC ? 1 : 2; }
+            else if (r.phase < 2) {
+                if (!tok.is_special(t)) tok.bytes(t, tb);
+                r.u8.push(tb, piece);
+                text(r, r.phase, piece);
+            }
+        }
+        const char *why = eos ? "stop" : limit ? "length" : nullptr;
+        if (why) { finish(r, why); if (slots[r.slot].run == rp) slots[r.slot].run.reset(); }
+        return why != nullptr;
+    }
+    void send() {
+        if (pend.empty()) return;
+        { std::lock_guard<std::mutex> g(sh.mx); for (Outgoing &o : pend) sh.out.push_back(std::move(o)); }
+        pend.clear(); sh.wake();
+    }
     // The picks of the finished step.
     void process() {
-        std::string tb, piece;
         for (int j = 0; j < (int)cur.size(); ++j) {
             const int b = cur[j], t = mail_tok[16 + j]; lastpick[b] = t;
             std::shared_ptr<Run4> rp; rp.swap(emit[b]);
@@ -240,24 +291,64 @@ struct Server4 {
             Run4 &r = *rp;
             if (r.finished) continue;
             if (r.job->cancelled) { r.finished = true; if (slots[r.slot].run == rp) slots[r.slot].run.reset(); continue; }
-            ++r.produced; ++ntok; r.ids.push_back(t);
-            const bool eos = !r.job->ignore_eos && (tok.is_eos(t) || t == END);
-            if (!eos) {
-                if (r.job->chat && (t == TC || t == CO)) { flush(r); r.phase = t == TC ? 1 : 2; }
-                else if (r.phase < 2) {
-                    tb.clear(); piece.clear();
-                    if (!tok.is_special(t)) tok.bytes(t, tb);
-                    r.u8.push(tb, piece);
-                    text(r, r.phase, piece);
-                }
-            }
-            const char *why = eos ? "stop" : r.closing && r.produced == r.scheduled ? "length" : nullptr;
-            if (why) { finish(r, why); if (slots[r.slot].run == rp) slots[r.slot].run.reset(); }
+            token(rp, t, r.closing && r.produced + 1 == r.scheduled);
         }
-        if (!pend.empty()) {
-            { std::lock_guard<std::mutex> g(sh.mx); for (Outgoing &o : pend) sh.out.push_back(std::move(o)); }
-            pend.clear(); sh.wake();
+        send();
+    }
+
+    // One launch for the only request there is. While its prompt lasts: prompt columns, as wide as the prepared
+    // widths take, each position's taps absorbed into the drafter's context. Then blocks: the settled token and up
+    // to DW - 1 guesses behind it in one launch with the head on every column; a guess holds while the target picks
+    // it, and the pick after the last one that held is the target's own, so the reply is what the steps would have
+    // given. leave: another request is waiting - one certain column, committed, and the scheduler has the slot
+    // back with the device state where a step expects it.
+    void solo_round(bool leave) {
+        using namespace q4;
+        const int b = solo; Slot4 &s = slots[b]; const std::shared_ptr<Run4> rp = s.run; Run4 &r = *rp;
+        const std::vector<int> &p = r.job->prompt; const int np = (int)p.size();
+        if (s.pos == 0) {                                    // the state a new sequence must not inherit
+            std::vector<C4> rc(Bmax, C4{0, 0}); rc[b].flags = 1;
+            CK(cudaMemcpy(rst_dev, rc.data(), Bmax * sizeof(C4), cudaMemcpyHostToDevice));
+            k4s_reset<<<n_reset * 32, 256, 0, e.s>>>(tab_dev, rst_dev, Bmax, 32);
+            held = 0; dr.nctx = 0;
         }
+        e.chunk_clear(); ++nsolo;
+        if (s.fed < np - 1) {
+            const int left = np - 1 - s.fed; int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }
+            const int n = std::min(left, T);
+            e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
+            CK(cudaGraphLaunch(sgraph(T, false), e.s));
+            dr.absorb(n, T, s.pos);
+            for (int i = 0; i < n; ++i) { s.p2 = s.p1; s.p1 = p[s.fed + i]; }
+            s.fed += n; s.pos += n; nprompt += n;
+            if (leave) { CK(cudaStreamSynchronize(e.s)); solo = -1; }   // a prompt launch commits: nothing to hand over
+            return;
+        }
+        int col[dBLOCK], ng = 0;
+        col[0] = s.fed < np ? p[s.fed] : lastpick[b];
+        const int room = std::min(ctx - s.pos - 1, r.job->max_tokens - r.produced - 1);   // columns after the first that could still count
+        if (!leave && room > 0) {
+            dr.propose(col[0]); CK(cudaStreamSynchronize(e.s));
+            float sure = 1.0f;                               // as wide as the guesses are sure: a column costs, a launch costs more
+            for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[i]) < dthr) break; col[ng + 1] = dr.hpick[i], ++ng; }
+        }
+        const int T = 1 + ng;
+        e.chunk_seg(0, b, s.pos, col, 1 + ng, 0, s.p1, s.p2, 1);
+        e.chunk_draft(0, held, ng == 0);                     // nothing guessed: every column is certain, so commit
+        CK(cudaGraphLaunch(sgraph(T, true), e.s)); CK(cudaStreamSynchronize(e.s));
+        int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;
+        if (ng) { dr.absorb(k + 1, T, s.pos); held = k + 1; sguess += ng; sconf += k; }
+        if (!leave) ++sblocks;
+        if (ng && dlog) { fprintf(dlog, "%d", k); for (int i = 1; i <= ng; ++i) fprintf(dlog, " %.4f", dr.hconf[i]); fprintf(dlog, "\n"); fflush(dlog); }
+        else { if (!leave) dr.absorb(1, T, s.pos); held = 0; }
+        s.fed = np;
+        for (int i = 0; i <= k; ++i) {
+            const int t = i < k ? col[1 + i] : e.hpick[k];
+            s.p2 = s.p1; s.p1 = col[i]; ++s.pos; lastpick[b] = t;
+            r.scheduled = r.produced + 1;
+            if (token(rp, t, r.produced + 1 == r.job->max_tokens || s.pos == ctx)) { solo = -1; return; }
+        }
+        if (leave) solo = -1;
     }
 
     bool pending(const Slot4 &s) const { return s.run && !s.stepwise && s.fed < (int)s.run->job->prompt.size() - 1; }
@@ -312,8 +403,12 @@ struct Server4 {
         ++nsteps; ++nmixed;
     }
     // Launches one step for the occupied slots. Returns false if there is nothing to run.
-    bool launch() {
+    // 0: nothing to run. 1: a launch is in flight (wait for the mailbox, then process()). 2: a round with the drafter,
+    // already finished.
+    int launch() {
         for (int b = 0; b < Bmax; ++b) { Slot4 &s = slots[b]; if (s.run && (s.run->finished || s.run->job->cancelled)) s.run.reset(); }
+        if (solo >= 0 && !slots[solo].run) solo = -1;
+        if (solo >= 0) { solo_round(!waiting.empty()); return 2; }
         for (int b = 0; b < Bmax && !waiting.empty(); ++b) {
             if (slots[b].run) continue;
             std::shared_ptr<Job> j = waiting.front(); waiting.pop_front();
@@ -324,10 +419,14 @@ struct Server4 {
             slots[b].run = r; slots[b].fed = 0; slots[b].pos = 0; slots[b].p1 = slots[b].p2 = q4::tEOS;
             slots[b].stepwise = !CH || (int)j->prompt.size() >= ctx;
         }
+        if (drafting && !scripted) {                           // one request and nobody waiting: it drafts
+            int n = 0, at = -1; for (int b = 0; b < Bmax; ++b) if (slots[b].run) { ++n; at = b; }
+            if (n == 1 && waiting.empty() && slots[at].pos == 0 && slots[at].fed == 0 && !slots[at].stepwise) { solo = at; solo_round(false); return 2; }
+        }
         int hi = -1; bool mixed = false;
         for (int b = 0; b < Bmax; ++b) if (slots[b].run) { hi = b; mixed = mixed || pending(slots[b]); }
-        if (hi < 0) return false;
-        if (mixed) { launch_mixed(); return true; }
+        if (hi < 0) return 0;
+        if (mixed) { launch_mixed(); return 1; }
         int n = Bmax; for (int v : sizes) if (v > hi) { n = v; break; }
         bool need = false; cur.clear();
         for (int b = 0; b < n; ++b) {
@@ -350,7 +449,7 @@ struct Server4 {
         cur_n = n;
         CK(cudaGraphLaunch(graph(n, need), e.s));
         ++nsteps;
-        return true;
+        return 1;
     }
 
     void run() {
@@ -359,7 +458,9 @@ struct Server4 {
             {   std::lock_guard<std::mutex> g(sh.mx);
                 while (!sh.jobs.empty()) { waiting.push_back(std::move(sh.jobs.front())); sh.jobs.pop_front(); } }
             while (!script.empty() && script.front().step <= nsteps) { waiting.push_back(script.front().job); script.pop_front(); }
-            if (launch()) {
+            const int launched = launch();
+            if (launched == 2) { send(); continue; }
+            if (launched) {
                 const int want = (int)nsteps;                // the step is done when its number is in the mailbox
                 volatile int *seq = mail_tok;
                 for (long long spins = 0; *seq != want; ++spins) {
@@ -382,6 +483,7 @@ struct Server4 {
             if (ntok > btok0) {                              // going idle: what the busy period did, as the engine saw it
                 const double dt = ms(busy0, clk::now()) / 1e3;
                 fprintf(stderr, "[serve] busy %.3f s: %lld steps, %lld tokens, %.0f tok/s, %.0f us/step; %lld prompt tokens beside the decoding in %lld launches so far\n", dt, nsteps - bsteps0, ntok - btok0, (ntok - btok0) / dt, dt * 1e6 / (nsteps - bsteps0), nprompt, nmixed);
+                if (sblocks) fprintf(stderr, "[serve] drafter: %lld blocks, %lld guessed, %lld confirmed (%.1f %%), %.2f tokens a block\n", sblocks, sguess, sconf, 100.0 * sconf / std::max(1LL, sguess), (double)(sconf + sblocks) / sblocks);
             }
             std::unique_lock<std::mutex> g(sh.mx);
             sh.cv.wait(g, [&] { return !sh.jobs.empty(); });
@@ -401,6 +503,7 @@ int main(int argc, char **argv) {
     if (argc < 4) { fprintf(stderr, "usage: serve-q4 <packed dir> <tag> <slots> [port | --script <file>]\n"); return 2; }
     const int slots = atoi(argv[3]), ctx = getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 2048;
     if (slots < 1 || slots > 256) { fprintf(stderr, "slots must be 1..256\n"); return 2; }
+    if (getenv("ENGINE_DRAFTER") && *getenv("ENGINE_DRAFTER") && !getenv("Q4_RSLOTS")) _putenv("Q4_RSLOTS=9");   // a draft runs ahead of what is settled
     static Server4 sv;
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin\n", argv[1]); return 1; }
     const auto t0 = clk::now();

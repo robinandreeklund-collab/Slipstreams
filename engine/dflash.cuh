@@ -152,30 +152,33 @@ __global__ void d_conv(const float *x, const float *base, const float *corr, flo
     }
 }
 
-// The dTOPK largest logits of each position, in order: one round a candidate, each the largest still below the last.
+// The dTOPK largest logits of each position, in two passes over the vocabulary instead of one a candidate. First
+// every thread's own largest; the dTOPK-th largest of those is a floor no candidate can be under (that many values
+// are already at or above it). Then everything at or above the floor - a few dozen values - is gathered and ranked.
+// Ties are broken by the lower token, as an argmax a candidate would.
+static constexpr int dGATH = 512;
 __global__ void d_topk(const float *logits, int *cand, float *una) {
-    const int b = blockIdx.x, t = threadIdx.x; const float *p = logits + (size_t)b * nV;
-    __shared__ float sv[32]; __shared__ int si[32]; __shared__ float lv; __shared__ int li;
-    if (t == 0) { lv = 3.0e38f; li = -1; }
+    const int b = blockIdx.x, t = threadIdx.x, nt = blockDim.x; const float *p = logits + (size_t)b * nV;
+    __shared__ float mx[1024]; __shared__ float gv[dGATH]; __shared__ int gi[dGATH]; __shared__ int cnt; __shared__ float floorv;
+    float m = -3.0e38f;
+    for (int i = t; i < nV; i += nt) m = fmaxf(m, p[i]);
+    mx[t] = m; if (t == 0) cnt = 0;
     __syncthreads();
-    for (int r = 0; r < dTOPK; ++r) {
-        const float lastv = lv; const int lasti = li;
-        float bv = -3.0e38f; int bi = 0x7fffffff;
-        for (int i = t; i < nV; i += blockDim.x) {
-            const float v = p[i];
-            if ((v < lastv || (v == lastv && i > lasti)) && (v > bv || (v == bv && i < bi))) { bv = v; bi = i; }
-        }
-        for (int d = 16; d; d >>= 1) {
-            const float ov = __shfl_xor_sync(0xffffffffu, bv, d); const int oi = __shfl_xor_sync(0xffffffffu, bi, d);
-            if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
-        }
-        if ((t & 31) == 0) { sv[t >> 5] = bv; si[t >> 5] = bi; }
-        __syncthreads();
-        if (t == 0) {
-            for (int w = 1; w < (int)blockDim.x / 32; ++w) if (sv[w] > bv || (sv[w] == bv && si[w] < bi)) { bv = sv[w]; bi = si[w]; }
-            lv = bv; li = bi; cand[b * dTOPK + r] = bi; una[b * dTOPK + r] = bv;
-        }
-        __syncthreads();
+    int above = 0;
+    for (int i = 0; i < nt; ++i) above += (mx[i] > m) || (mx[i] == m && i < t);
+    if (above == dTOPK - 1) floorv = m;                       // exactly one thread has this rank
+    __syncthreads();
+    const float f = floorv;
+    for (int i = t; i < nV; i += nt) {
+        const float v = p[i];
+        if (v >= f) { const int at = atomicAdd(&cnt, 1); if (at < dGATH) { gv[at] = v; gi[at] = i; } }
+    }
+    __syncthreads();
+    const int n = min(cnt, dGATH);
+    for (int j = t; j < n; j += nt) {
+        int r = 0;
+        for (int i = 0; i < n; ++i) r += (gv[i] > gv[j]) || (gv[i] == gv[j] && gi[i] < gi[j]);
+        if (r < dTOPK) { cand[b * dTOPK + r] = gi[j]; una[b * dTOPK + r] = gv[j]; }
     }
 }
 
@@ -183,7 +186,7 @@ __global__ void d_topk(const float *logits, int *cand, float *una) {
 // sum over the rank of predecessor[prev] * hidden * successor[candidate]. Greedy, a position after the other, which
 // is what makes the block a sentence instead of eight separate best guesses. One block of dR threads.
 __global__ void d_walk(const int *cand, const float *una, const float *hp, const uint16_t *pred, const uint16_t *succ,
-                       const int *tok, int *pick, int blk) {
+                       const int *tok, int *pick, float *conf, int blk) {
     __shared__ float part[dTOPK][dR / 32]; __shared__ int prev;
     const int t = threadIdx.x;
     if (t == 0) { prev = tok[0]; pick[0] = tok[0]; }
@@ -197,12 +200,14 @@ __global__ void d_walk(const int *cand, const float *una, const float *hp, const
         }
         __syncthreads();
         if (t == 0) {
-            float bv = -3.0e38f; int bc = 0;
+            float bv = -3.0e38f, sc[dTOPK]; int bc = 0;
             for (int c = 0; c < dTOPK; ++c) {
                 float a = una[p * dTOPK + c];
                 for (int w = 0; w < dR / 32; ++w) a += part[c][w];
-                if (a > bv) { bv = a; bc = c; }
+                sc[c] = a; if (a > bv) { bv = a; bc = c; }
             }
+            float z = 0; for (int c = 0; c < dTOPK; ++c) z += __expf(sc[c] - bv);
+            conf[p] = 1.0f / z;                               // the pick's share among the candidates: how sure the walk is
             prev = cand[p * dTOPK + bc]; pick[p] = prev;
         }
         __syncthreads();
@@ -243,6 +248,7 @@ struct Drafter {
     signed char *x8 = nullptr; float *xt = nullptr;
     signed char *a8 = nullptr; float *at = nullptr;
     int *tokd = nullptr, *posd = nullptr, *pickd = nullptr;
+    float *confd = nullptr; std::vector<float> hconf = std::vector<float>(dBLOCK, 1.0f);   // a guess's share among its candidates
     int *candd = nullptr; float *unad = nullptr, *hproj = nullptr; int selector = getenv("D_NOSEL") ? 0 : 1;
     std::vector<int> hpick;
 
@@ -274,6 +280,7 @@ struct Drafter {
         logits = z<float>((size_t)dBLOCK * (size_t)nV);
         x8 = z<signed char>((size_t)dBLOCK * dH); xt = z<float>((size_t)dBLOCK * 2);
         a8 = z<signed char>((size_t)dBLOCK * dI); at = z<float>((size_t)dBLOCK * 2);
+        confd = z<float>(dBLOCK);
         candd = z<int>(dBLOCK * dTOPK); unad = z<float>(dBLOCK * dTOPK); hproj = z<float>((size_t)dBLOCK * dR);
         tokd = z<int>(dBLOCK); posd = z<int>(1); pickd = z<int>(dBLOCK);
         hpick.assign(dBLOCK, 0);
@@ -288,12 +295,13 @@ struct Drafter {
 
     // Columns 0..ncols-1 of the target's last launch (B columns wide) sat at positions pos0.. and read right tokens:
     // their five taps, fused by fc and normed, become one key and one value a layer.
-    void absorb(int ncols, int B, int pos0) {
+    void absorb(int ncols, int B, int pos0, int c0 = 0) {      // c0: the first of those columns in the launch
+        for (; ncols > dBLOCK; ncols -= dBLOCK, pos0 += dBLOCK, c0 += dBLOCK) absorb(dBLOCK, B, pos0, c0);
         if (pos0 + ncols > dMAXC) return;
         cudaStream_t s = e->s;
         CK(cudaMemsetAsync(ht, 0, (size_t)dBLOCK * dH * sizeof(float), s));
         for (int t = 0; t < dTAPN; ++t) {
-            k4_emit<dH><<<dBLOCK, dH / EQ(dH), 0, s>>>(e->dtap + (size_t)t * B * dH, dH, fc[t].sign, x8, xt);
+            k4_emit<dH><<<dBLOCK, dH / EQ(dH), 0, s>>>(e->dtap + ((size_t)t * B + c0) * dH, dH, fc[t].sign, x8, xt);
             e->mm(fc[t], x8, xt, tmp, dH, 8);
             d_add<<<dBLOCK, 256, 0, s>>>(ht, tmp, dH);
         }
@@ -308,6 +316,12 @@ struct Drafter {
                        snprintf(n, 64, "ht_%d.bin", pos0); dump(n, ht, (size_t)dBLOCK * dH); }
     }
     const char *dumpdir = getenv("D_DUMP"); int dumped = 0;
+    // D_TIME: the round's sections, each ended by a synchronization (so the sum is more than an untimed round).
+    bool timed = getenv("D_TIME") != nullptr; double tsec[8] = {0}; long long trounds = 0; std::chrono::steady_clock::time_point tq;
+    void tick(int i) { if (!timed) return; CK(cudaStreamSynchronize(e->s)); const auto n = std::chrono::steady_clock::now();
+                       tsec[i] += std::chrono::duration<double, std::micro>(n - tq).count(); tq = n; }
+    void treport() { if (!timed || !trounds) return; const char *nm[8] = {"embed", "attention side", "feed-forward side", "norm and head", "candidates and walk", "", "", ""};
+                     for (int i = 0; i < 5; ++i) printf("  drafter %-20s %8.1f us a round\n", nm[i], tsec[i] / trounds); }
     void dump(const char *name, const float *dev, size_t n) {
         CK(cudaStreamSynchronize(e->s));
         std::vector<float> h(n); CK(cudaMemcpy(h.data(), dev, n * sizeof(float), cudaMemcpyDeviceToHost));
@@ -326,9 +340,11 @@ struct Drafter {
     void run(int blk) {
         cudaStream_t s = e->s;
         d_embed<<<dBLOCK, 256, 0, s>>>(e->embed, tokd, hd);
+        if (timed) { CK(cudaStreamSynchronize(s)); tq = std::chrono::steady_clock::now(); ++trounds; }
         const bool dm = dumpdir && !dumped++;
         if (dm) { FILE *fp = fopen((std::string(dumpdir) + "/nctx.txt").c_str(), "w"); fprintf(fp, "%d", nctx); fclose(fp); }
         if (dm) dump("emb.bin", hd, (size_t)dBLOCK * dH);
+        tick(0);
         for (int i = 0; i < dL; ++i) {
             DLay &l = L[i];
             // attention side: norm, the two-tap convolution before it, the heads, o, the convolution after it
@@ -345,6 +361,7 @@ struct Drafter {
             if (conv) { d_conv<<<dBLOCK, 256, 0, s>>>(tmp, l.ac_base, cw, att, 1); d_add<<<dBLOCK, 256, 0, s>>>(hd, att, dH); }
             else d_add<<<dBLOCK, 256, 0, s>>>(hd, tmp, dH);
             if (dm) { char n[32]; snprintf(n, 32, "hm_%d.bin", i); dump(n, hd, (size_t)dBLOCK * dH); }
+            tick(1);
             // the feed-forward side, the same shape
             d_norm<<<dBLOCK, 512, 0, s>>>(hd, l.post_norm, hn, dH);
             const float *min_ = hn;
@@ -355,16 +372,20 @@ struct Drafter {
             if (conv) { d_conv<<<dBLOCK, 256, 0, s>>>(tmp, l.mc_base, cw, att, 1); d_add<<<dBLOCK, 256, 0, s>>>(hd, att, dH); }
             else d_add<<<dBLOCK, 256, 0, s>>>(hd, tmp, dH);
             if (dm) { char n[32]; snprintf(n, 32, "hd_%d.bin", i); dump(n, hd, (size_t)dBLOCK * dH); }
+            tick(2);
         }
         d_norm<<<dBLOCK, 512, 0, s>>>(hd, outn, hn, dH);
         if (dm) dump("final.bin", hn, (size_t)dBLOCK * dH);
         prod(e->head, hn, blk, logits, nV);                 // the target's own head, shared
+        tick(3);
         if (selector) {                                     // top candidates a position, then the walk through them
             prod(sel, hn, blk, hproj, dR);
             d_topk<<<dBLOCK, 1024, 0, s>>>(logits, candd, unad);
-            d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, blk);
+            d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk);
+            CK(cudaMemcpyAsync(hconf.data(), confd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
         } else k4_argmax<<<dBLOCK, 1024, 0, s>>>(logits, pickd);
         CK(cudaMemcpyAsync(hpick.data(), pickd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
+        tick(4);
         CK(cudaGetLastError());                             // a launch that could not start says so only here
     }
 };
@@ -376,9 +397,11 @@ namespace q4 {
 static constexpr int dBLOCK = 8;
 struct Drafter {
     Engine4 *e = nullptr; std::vector<int> hpick = std::vector<int>(dBLOCK, 0);
+    std::vector<float> hconf = std::vector<float>(dBLOCK, 1.0f);
     void load(const std::string &, const std::string &) {
         fprintf(stderr, "--drafter: this binary was built without the drafter (add the -D flags of the drafter pack's dims.txt)\n"); exit(1); }
-    void absorb(int, int, int) {}
+    int nctx = 0;
+    void absorb(int, int, int, int = 0) {}
     void propose(int) {}
 };
 }  // namespace q4

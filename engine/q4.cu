@@ -382,6 +382,11 @@ __global__ void k4_gdn_qk(const float *qkv, float *qkn) {
     float *o = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD;
     o[d] = q * (1.0f / sqrtf(nq + 1e-6f)) / sqrtf((float)gLD); o[gLD + d] = k * (1.0f / sqrtf(nk + 1e-6f));
 }
+// The state's update, S * dec + k * delta, with the contraction written out. Left to the compiler, the same source
+// line became a different fused operation in different kernels (and in one kernel after an unrelated edit), which
+// is one bit now and then and a different token a hundred positions later. This is the form the step had: a chunk
+// agrees with the steps on 256 of 256 picks with it and on 251 with the other one.
+__device__ __forceinline__ float GDN_UPD(float s, float dec, float k, float delta) { return fmaf(s, dec, __fmul_rn(k, delta)); }
 // M: slots of the recurrent state, at least 1. Slot p % M holds the state AFTER position p, so a position reads
 // the slot the position before it wrote and writes its own. Every element of the state is written at every
 // position already, so reading one slot and writing another costs not one byte more - what the slots buy is a
@@ -410,7 +415,7 @@ __global__ void k4_gdn_seq(const float *qkv, const float *qkn, const float *meta
         const float delta = (v - sk) * beta;
         for (int kk = 0; kk < gLD; kk += Q4_GS)
             #pragma unroll
-            for (int u = 0; u < Q4_GS; ++u) { const float sn = sld(S, (kk + u) * (size_t)gLD + d) * dec + ks[kk + u] * delta;
+            for (int u = 0; u < Q4_GS; ++u) { const float sn = GDN_UPD(sld(S, (kk + u) * (size_t)gLD + d), dec, ks[kk + u], delta);
 #if !Q4_NOWRITE
                 sst(Sw, (kk + u) * (size_t)gLD + d, sn);
 #endif
@@ -428,63 +433,63 @@ __global__ void k4_gdn_seq(const float *qkv, const float *qkn, const float *meta
 // those into the state it has just read, and writes that back: one read and one write of the state a launch,
 // whatever its width. Thread d owns column d of the state and nothing crosses threads, so a head is gLQ blocks.
 // The log is two buffers used in turn (par): a launch reads the last one's keys while writing its own.
-// Laid out for latency, not only for bytes: a thread is one KEY ROW of the state and holds gDW adjacent columns of
-// it in registers, so the state arrives as two wide loads a thread, all issued at once, instead of 128 loads one
-// after the other in each of a few threads (which is what the first version of this did, and it took 80 us a layer
-// with the card idle). The two sums over the keys are then sums over the block's threads. Their order is fixed and
-// does not depend on how many columns a launch has, so a draft and no draft still give the same numbers.
-constexpr int gDW = 8, gLOGW = 2 * gLD + 1, gLOGC = 16;
-static_assert(gLD % gDW == 0 && gLD % 32 == 0 && gDW % 4 == 0, "a block of whole warps over whole float4s");
+// Laid out for latency, and for the SAME ARITHMETIC as k4_gdn_seq and the step: a block is one head's 32 columns of
+// the state (a quarter of it) held in shared memory, loaded and stored as wide rows by all 128 threads at once.
+// A column is then four threads, one for each of the four interleaved chains the step's sums are made of
+// (Q4_GS == 4): each runs its own chain over 32 keys in order and the four are added in the step's order, so
+// every sum is the same sequence of operations as before and a chunk still agrees with the steps bit for bit.
+constexpr int gLOGW = 2 * gLD + 1, gLOGC = 16, gQC = 32;
 __device__ __forceinline__ float *gdn_log(float *lg, int par, int col, int h) { return lg + (((size_t)par * gLOGC + col) * gVH + h) * gLOGW; }
-__global__ void k4_gdn_lazy(const float *qkv, const float *qkn, const float *meta, Sty *Sg, float *out, const Seg *segs, float *lg, const int *pend, int M) {
-    __shared__ float r1[gLD / 32][gDW], r2[gLD / 32][gDW];
-    const Seg sg = segs[0];
-    const int h = blockIdx.x / (gLD / gDW), d0 = (blockIdx.x % (gLD / gDW)) * gDW, t = threadIdx.x, w = t >> 5, kh = h / (gVH / gKH);
-    Sty *const S = Sg + ((size_t)sg.slot * M * gVH + h) * gLD * gLD + (size_t)t * gLD + d0;   // the committed state: sub-slot 0
-    float my[gDW];
-    #pragma unroll
-    for (int u = 0; u < gDW; ++u) my[u] = sld(S, u);
-    const int np = pend[0], par = pend[1];
+__device__ __forceinline__ float gdn_sum4(float a, int u) {   // ((s0 + s1) + s2) + s3 over the column's four lanes
+    const float b = __shfl_xor_sync(0xffffffffu, a, 1);       // the pair's other half
+    const float p = (u & 1) ? b + a : a + b;                  // s0 + s1 in lanes 0 and 1, s2 + s3's operands in 2 and 3
+    const float s2 = __shfl_sync(0xffffffffu, a, (threadIdx.x & 28) | 2), s3 = __shfl_sync(0xffffffffu, a, (threadIdx.x & 28) | 3);
+    const float p01 = __shfl_sync(0xffffffffu, p, threadIdx.x & 28);
+    return (p01 + s2) + s3;
+}
+// Pend, a segment: np columns of the sequence's last draft launch held and are replayed first; par is the log's
+// turn; commit says every column of THIS launch is certain (a prompt, or a column nobody guessed), so the state is
+// written at the end and nothing is logged. One sequence drafts at a time, so there is one log.
+struct Pend { int np, par, commit; };
+__global__ void k4_gdn_lazy(const float *qkv, const float *qkn, const float *meta, Sty *Sg, float *out, const Seg *segs, float *lg, const Pend *pend, int M) {
+    __shared__ __align__(16) float st[gLD][gQC];             // [key][column of this quarter]
+    const int si = blockIdx.x / (gVH * 4), bx = blockIdx.x % (gVH * 4);
+    const Seg sg = segs[si]; const Pend pd = pend[si];
+    if (sg.n == 0 && pd.np == 0) return;
+    const int h = bx / 4, d0 = (bx % 4) * gQC, t = threadIdx.x, dl = t >> 2, u = t & 3, d = d0 + dl, kh = h / (gVH / gKH);
+    Sty *const S = Sg + ((size_t)sg.slot * M * gVH + h) * gLD * gLD;       // the committed state: sub-slot 0, [key][column]
+    for (int c = 0; c < gQC; c += 4) *(float4 *)&st[t][c] = *(const float4 *)(S + (size_t)t * gLD + d0 + c);   // thread t: key row t
+    __syncthreads();
+    const int np = pd.np, par = pd.par; const bool commit = pd.commit && sg.n > 0;
     for (int i = 0; i < np; ++i) {                             // the columns of the last launch that held
-        const float *e = gdn_log(lg, 1 - par, i, h); const float dec = e[0], kv = e[1 + t];
-        #pragma unroll
-        for (int u = 0; u < gDW; ++u) my[u] = fmaf(kv, e[1 + gLD + d0 + u], my[u] * dec);   // the very expression of the loop below
+        const float *e = gdn_log(lg, 1 - par, i, h); const float dec = e[0], delta = e[1 + gLD + d];
+        for (int kk = u; kk < gLD; kk += 4) st[kk][dl] = GDN_UPD(st[kk][dl], dec, e[1 + kk], delta);
     }
-    if (np) {
-        #pragma unroll
-        for (int u = 0; u < gDW; ++u) sst(S, u, my[u]);
+    if (np && !commit) {                                       // what is settled goes back BEFORE the guesses touch it
+        __syncthreads();
+        for (int c = 0; c < gQC; c += 4) *(float4 *)(S + (size_t)t * gLD + d0 + c) = *(const float4 *)&st[t][c];
+        __syncthreads();
     }
     for (int i = 0; i < sg.n; ++i) {
         const int b = sg.col0 + i;
-        const float *qs = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD;
-        const float qv = qs[t], kv = qs[gLD + t];
-        const float *v = qkv + (size_t)b * gCONV + 2 * gKH * gLD + h * gLD + d0;
+        const float *qs = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD, *ks = qs + gLD;
+        const float v = qkv[(size_t)b * gCONV + 2 * gKH * gLD + h * gLD + d];
         const float dec = meta[(size_t)b * 2 * gVH + h], beta = meta[(size_t)b * 2 * gVH + gVH + h];
-        float a[gDW], delta[gDW];
-        #pragma unroll
-        for (int u = 0; u < gDW; ++u) { a[u] = my[u] * dec * kv;
-            for (int x = 16; x; x >>= 1) a[u] += __shfl_xor_sync(0xffffffffu, a[u], x); }
-        if ((t & 31) == 0) {
-            #pragma unroll
-            for (int u = 0; u < gDW; ++u) r1[w][u] = a[u];
+        float ska = 0, oa = 0;
+        for (int kk = u; kk < gLD; kk += 4) ska = fmaf(st[kk][dl] * dec, ks[kk], ska);
+        const float delta = (v - gdn_sum4(ska, u)) * beta;
+        for (int kk = u; kk < gLD; kk += 4) { const float sn = GDN_UPD(st[kk][dl], dec, ks[kk], delta); st[kk][dl] = sn; oa = fmaf(sn, qs[kk], oa); }
+        const float o = gdn_sum4(oa, u);
+        if (u == 0) out[(size_t)b * gOUT + h * gLD + d] = o;
+        if (!commit) {
+            float *e = gdn_log(lg, par, i, h);
+            if (u == 0) e[1 + gLD + d] = delta;
+            if (d0 == 0) { e[1 + t] = ks[t]; if (t == 0) e[0] = dec; }
         }
+    }
+    if (commit) {
         __syncthreads();
-        #pragma unroll
-        for (int u = 0; u < gDW; ++u) {
-            float sk = 0; for (int x = 0; x < gLD / 32; ++x) sk += r1[x][u];
-            delta[u] = (v[u] - sk) * beta;
-            const float sn = fmaf(kv, delta[u], my[u] * dec); my[u] = sn; a[u] = sn * qv;
-            for (int x = 16; x; x >>= 1) a[u] += __shfl_xor_sync(0xffffffffu, a[u], x);
-        }
-        if ((t & 31) == 0) {
-            #pragma unroll
-            for (int u = 0; u < gDW; ++u) r2[w][u] = a[u];
-        }
-        __syncthreads();
-        float *e = gdn_log(lg, par, i, h);
-        if (t < gDW) { float o = 0; for (int x = 0; x < gLD / 32; ++x) o += r2[x][t];
-                       out[(size_t)b * gOUT + h * gLD + d0 + t] = o; e[1 + gLD + d0 + t] = delta[t]; }
-        if (d0 == 0) { e[1 + t] = kv; if (t == 0) e[0] = dec; }
+        for (int c = 0; c < gQC; c += 4) *(float4 *)(S + (size_t)t * gLD + d0 + c) = *(const float4 *)&st[t][c];
     }
 }
 __global__ void k4_gdn_fin(const float *proj, int stride, const float *gnorm, float *out, const Col *cc) {
@@ -518,7 +523,7 @@ __global__ void k4_gdn_state(const float *qkv, const float *meta, const float *p
     const float delta = (v - sk) * beta;
     for (int kk = 0; kk < gLD; kk += Q4_GS)
         #pragma unroll
-        for (int u = 0; u < Q4_GS; ++u) { const float sn = sld(S, (kk + u) * (size_t)gLD + d) * dec + ks[kk + u] * delta; sst(Sw, (kk + u) * (size_t)gLD + d, sn); oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
+        for (int u = 0; u < Q4_GS; ++u) { const float sn = GDN_UPD(sld(S, (kk + u) * (size_t)gLD + d), dec, ks[kk + u], delta); sst(Sw, (kk + u) * (size_t)gLD + d, sn); oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
     float o = 0; for (int u = 0; u < Q4_GS; ++u) o += oa[u];
     const float on = block_sum(o * o, red);
     out[(size_t)b * gOUT + h * gLD + d] = gnorm[d] * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(proj[(size_t)b * stride + gCONV + h * gLD + d]);
@@ -919,7 +924,7 @@ struct Engine4 {
     }
     // Chunks. cap: the columns a launch can carry (the scratch buffers); the state is kept for `slots` sequences.
     int cap = 0, slots = 0, csegs = 1; Col *ccol = nullptr, *hcol = nullptr; Seg *cseg = nullptr, *hseg = nullptr; int *cpick = nullptr, *hpick = nullptr; float *pgv = nullptr, *pgn = nullptr, *qkn = nullptr;
-    void chunk_clear() { for (int i = 0; i < cap; ++i) { hcol[i] = Col{-1, 0, 0, 0, 0, tEOS, tEOS, 0}; hseg[i] = Seg{0, 0, 0, 0}; } }
+    void chunk_clear() { for (int i = 0; i < cap; ++i) { hcol[i] = Col{-1, 0, 0, 0, 0, tEOS, tEOS, 0}; hseg[i] = Seg{0, 0, 0, 0}; hpend[i] = Pend{0, 0, 1}; } }
     // Segment `seg` of the next chunk: the n tokens t of `slot` from position pos0, in the columns from col0; p1 and
     // p2 are the two tokens before them (tEOS at the start of a sequence).
     void chunk_seg(int seg, int slot, int pos0, const int *t, int n, int col0, int p1, int p2, int head = 1) {
@@ -1056,6 +1061,7 @@ struct Engine4 {
         ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); ykv = z<float>((size_t)B8 * 5 * nH); logits = z<float>((size_t)B8 * nV);
         x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); x8e = z<signed char>((size_t)J * 8 * mI); xte = z<float>(J * 8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8);
         ccol = z<Col>(cap); cseg = z<Seg>(cap); cpick = z<int>(cap); pgv = z<float>((size_t)cap * K4); pgn = z<float>((size_t)cap * K4); qkn = z<float>((size_t)cap * 2 * gKH * gLD);
+        CK(cudaHostAlloc(&hpend, std::max(cap, 1) * sizeof(Pend), cudaHostAllocDefault)); pendd = z<Pend>(std::max(cap, 1));
         CK(cudaHostAlloc(&hcol, cap * sizeof(Col), cudaHostAllocDefault)); CK(cudaHostAlloc(&hseg, cap * sizeof(Seg), cudaHostAllocDefault)); CK(cudaHostAlloc(&hpick, cap * sizeof(int), cudaHostAllocDefault));
         chunk_clear();
         yg = z<float>((size_t)J * 8 * 2 * mI); yd = z<float>((size_t)J * 8 * nH); wsel = z<float>(J); sgw = z<float>(B8); j1 = z<XJob>(J); j2 = z<XJob>(J);
@@ -1078,8 +1084,16 @@ struct Engine4 {
     // happens where pos0 + j and pos0 - d meet modulo R for j < n and d <= 3 - that is j + d = R, and j + d reaches
     // n + 2. With R >= n + 3 it cannot. Found by a drafted run that answered differently only when a launch used
     // its full width, which is the one case where j reaches n - 1.
-    int mslot = getenv("Q4_SLOTS") ? atoi(getenv("Q4_SLOTS")) : 1, rslot = mslot < 3 ? 3 : mslot + 3;
-    int pslot = mslot < 2 ? pRING : mslot + pRING;       // the n-gram ring reaches back nine, so nine more than the columns
+    // mslot: sub-slots of the DeltaNet state, for a draft WITHOUT k4_gdn_lazy (which needs none). rs: positions a
+    // draft may run ahead of what is settled; the two rings are indexed by position and only have to be that much
+    // longer than their reach. Not the default: a longer n-gram ring is summed in another order (signature
+    // 1be98a05 against 25e072b0) and the step is 1.2 % slower with it, so only a run that drafts asks for it.
+    int mslot = getenv("Q4_SLOTS") ? atoi(getenv("Q4_SLOTS")) : 1;
+    int rs = std::max(mslot, getenv("Q4_RSLOTS") ? atoi(getenv("Q4_RSLOTS")) : 1), rslot = rs < 3 ? 3 : rs + 3;
+    int pslot = rs < 2 ? pRING : rs + pRING;             // the n-gram ring reaches back nine, so nine more than the columns
+    int xskip = getenv("Q4_XSKIP") ? atoi(getenv("Q4_XSKIP")) : 0;   // timing experiments: leave a kernel out (the tokens mean nothing then)
+    int warmc = getenv("Q4_WARMC") ? atoi(getenv("Q4_WARMC")) : 0;   // chunks of up to this many columns warm the next layer as a step does
+    int few = getenv("Q4_FEW") ? atoi(getenv("Q4_FEW")) : 5;   // up to this many columns get blocks of their own in the small stages
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
     void load_table(const std::string &dir) {
@@ -1161,12 +1175,15 @@ struct Engine4 {
             else k4_mix_in<<<B, K4 / EQ(K4), 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xt); });
         if (calf && n_mix) cal_x(n_mix, x8, xt, B, h.mix.K);
         run("gate: down product", [&] { mm(h.mix, x8, xt, ymix, MIXN); });
-        run("gate: up and mix", [&] { if (B == 1) k4_mix_up<1><<<nH / 64, 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B);
+        // A few columns: a set of blocks a column, as a step has. Eight columns in one block is eight times the work in
+        // the same threads, and the stage is waited for, not computed: 827 us of a step's profile, 1,538 of a chunk's.
+        run("gate: up and mix", [&] { if (B <= few) k4_mix_up<1><<<B * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B);
+            else if (B <= 2 * few) k4_mix_up<2><<<(B + 1) / 2 * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B);
             else k4_mix_up<8><<<B8 / 8 * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B); });
         if (route) {
             side_after_main();
             side([&] {
-                run("router: logits", [&] { if (B == 1) k4_rlog<1><<<mE / 8 + 1, 256, 0, s>>>(xf, route->router, route->sgate, rl, B); else k4_rlog<8><<<B8 / 8 * (mE / 8 + 1), 256, 0, s>>>(xf, route->router, route->sgate, rl, B); });
+                run("router: logits", [&] { if (B <= few) k4_rlog<1><<<B * (mE / 8 + 1), 256, 0, s>>>(xf, route->router, route->sgate, rl, B); else k4_rlog<8><<<B8 / 8 * (mE / 8 + 1), 256, 0, s>>>(xf, route->router, route->sgate, rl, B); });
                 run("router: choice", [&] { k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel, loc, njobs); });
                 if (grouped) run("router: group", [&] { k4_group<<<1, mE, 0, s>>>(sel, J, lst, B, j1, j2, loc, njobs); });
             });
@@ -1182,8 +1199,11 @@ struct Engine4 {
     // rounding of x, the shared expert beside the routed ones); events order the two. Captured, they become
     // branches of the graph.
     float *dtap = nullptr; int taps[8] = {0}, ntap = 0;
-    bool lazy = false; int *pendd = nullptr; int hpend[2] = {0, 0};   // k4_gdn_lazy: columns of the last launch that held, and the log's turn
-    void pend(int n) { hpend[0] = n; hpend[1] ^= 1; CK(cudaMemcpyAsync(pendd, hpend, 8, cudaMemcpyHostToDevice, s)); }
+    int tapshift = getenv("Q4_TAPSHIFT") ? atoi(getenv("Q4_TAPSHIFT")) : 0;   // an experiment: the taps a layer later or earlier
+    // k4_gdn_lazy for every chunk launch: float state and one sub-slot. A segment commits unless chunk_draft says
+    // its columns are guesses; np is how many columns of that sequence's last draft launch held.
+    bool lazy = sizeof(Sty) == 4 && mslot == 1 && !getenv("Q4_NOLAZY"); Pend *pendd = nullptr, *hpend = nullptr; int lpar = 0;
+    void chunk_draft(int seg, int np, bool commit = false) { lpar ^= 1; hpend[seg] = Pend{np, lpar, commit ? 1 : 0}; }
     cudaStream_t s0 = nullptr, s2 = nullptr, s3 = nullptr; std::vector<cudaEvent_t> evs; size_t evn = 0;
     // Q4_WARM: blocks a warm launch, 0 for none. Q4_WARMN: how many layers ahead.
     // Sixteen blocks, measured: four is far too few to cover the bytes before the layer wants them and the join at
@@ -1251,6 +1271,7 @@ struct Engine4 {
         const bool with_head = heads > 0; if (heads > B) heads = B;
         evn = 0;
         CK(cudaMemcpyAsync(ccol, hcol, B * sizeof(Col), cudaMemcpyHostToDevice, s)); CK(cudaMemcpyAsync(cseg, hseg, csegs * sizeof(Seg), cudaMemcpyHostToDevice, s));
+        if (lazy) CK(cudaMemcpyAsync(pendd, hpend, csegs * sizeof(Pend), cudaMemcpyHostToDevice, s));
         k4_cbegin<<<(B + 255) / 256, 256, 0, s>>>(ccol, tok, B);
         layers([](int) {}, ccol);
         if (with_head) {
@@ -1277,7 +1298,7 @@ struct Engine4 {
         const int nLuse = exit_at > 0 && exit_at < nL ? exit_at : nL;
         // Only for a single column. A chunk already has work for the whole card, so there the warm only contends:
         // measured, a chunk of eight columns goes 9.878 -> 10.242 ms with it on. A step has the card half idle.
-        const bool warming = (warm > 0 || warmx > 0 || warmg > 0) && s3 != s0 && !cc;
+        const bool warming = (warm > 0 || warmx > 0 || warmg > 0) && s3 != s0 && (!cc || B <= warmc);
         if (warming) CK(cudaStreamWaitEvent(s3, mark(s0)));
         run("embed", [&] { k4_embed<<<B, 256, 0, s>>>(embed, tok, hs); });
         for (int i = 0; i < nLuse; ++i) {
@@ -1313,13 +1334,13 @@ struct Engine4 {
             // The drafter reads the target here: "the hidden state after layer t" of a model whose residual is four
             // streams wide is the mixed, nH-wide vector ENTERING layer t + 1 - what its attention side is given.
             for (int t = 0; t < ntap; ++t)
-                if (taps[t] + 1 == i) k4_tap<<<B, 256, 0, s>>>(hs, xf, dtap + (size_t)t * B * nH, B, 1);
+                if (taps[t] + 1 + tapshift == i) k4_tap<<<B, 256, 0, s>>>(hs, xf, dtap + (size_t)t * B * nH, B, 1);
             if (l.delta) {
                 run("deltanet: in product", [&] { mm(l.in, x8, xt, proj, gNIN); });
                 run("deltanet: conv", [&] { k4_gdn_conv<<<B, 1024, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot);
-                    if (cc) k4_gdn_ring<<<B, 1024, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
-                run("deltanet: state", [&] { if (cc) { k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy) k4_gdn_lazy<<<gVH * (gLD / gDW), gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
-                                                             else k4_gdn_seq<false><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, mslot); k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }
+                    if (cc && !(xskip & 1)) k4_gdn_ring<<<B, 1024, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
+                run("deltanet: state", [&] { if (cc) { if (!(xskip & 2)) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy) k4_gdn_lazy<<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
+                                                             else k4_gdn_seq<false><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, mslot); if (!(xskip & 4)) k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }
                     else if (mslot == 1) k4_gdn_state<true><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, 1);
                     else k4_gdn_state<false><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot); });
                 run("out: round", [&] { k4_emit<gOUT><<<B, gOUT / EQ(gOUT), 0, s>>>(gout, gOUT, l.out.sign, x8, xt); });
@@ -1513,8 +1534,9 @@ int main(int argc, char **argv) {
     // columns and the engine refuses rather than quietly getting it wrong.
     if (draft > 0) {
         if (draft > e.cap) { fprintf(stderr, "--draft: at most %d columns\n", e.cap); return 1; }
-        if (e.mslot <= draft) { fprintf(stderr, "--draft %d needs Q4_SLOTS=%d or more (it is %d): a rejected column would "
-                              "take a slot an accepted position reads\n", draft, draft + 1, e.mslot); return 1; }
+        if (e.lazy ? e.rs <= draft || draft > gLOGC : e.mslot <= draft) {
+            fprintf(stderr, "--draft %d needs %s=%d or more: a rejected column would take a slot an accepted position reads\n",
+                    draft, e.lazy ? "Q4_RSLOTS" : "Q4_SLOTS", draft + 1); return 1; }
         std::vector<int> seq; for (int i = 0; i < (int)prompt.size(); ++i) seq.push_back(ptok(i, 0));
         for (int t : out) seq.push_back(t);                  // whatever the prompt phase already settled
         // Two graphs: one column for a launch with nothing to guess, the full width for one with guesses. A narrow
@@ -1523,13 +1545,17 @@ int main(int argc, char **argv) {
         // exact, because the step path and the chunk path run different DeltaNet kernels with the same arithmetic
         // but not the same rounding, and switching between them every few tokens accumulates. Staying in one path
         // keeps the answers identical to plain decoding, which is the whole claim this feature makes.
-        // One sequence, started here from nothing, and float state: then the DeltaNet state is carried, not slotted.
-        e.pendd = e.z<int>(2); e.lazy = n0 == 0 && sizeof(Sty) == 4 && draft <= gLOGC && !getenv("Q4_NOLAZY");
         int held = 0;                                    // columns of the last launch that read right tokens
         e.configure(1); e.csegs = 1;
         cudaGraphExec_t cg1 = e.prof || getenv("Q4_NOGRAPH") ? nullptr : e.capture_chunk(1);
         e.configure(draft); e.csegs = 1;
         cudaGraphExec_t cg = e.prof || getenv("Q4_NOGRAPH") ? nullptr : e.capture_chunk(draft);
+        // A block is as wide as its guesses are sure (Q4_DTHR, the selector's share of each pick multiplied along the
+        // block): a graph a width, since a launch of n columns is the fixed part of a launch and n times a column.
+        const float dthr = getenv("Q4_DTHR") ? (float)atof(getenv("Q4_DTHR")) : 0.2f;
+        std::vector<cudaGraphExec_t> cgw(draft + 1, nullptr); cgw[1] = cg1; cgw[draft] = cg;
+        if (dfdir && !(getenv("Q4_NODRAFT") && atoi(getenv("Q4_NODRAFT"))) && dthr > 0 && cg) for (int w = 2; w < draft; ++w) { e.configure(w); cgw[w] = e.capture_chunk(w); }
+        long long widths = 0; std::vector<double> msw(draft + 1, 0.0), minw(draft + 1, 1e9); std::vector<long long> nw(draft + 1, 0);
         std::vector<int> col(draft), guess(draft);
         long long launches = 0, accepted = 0, guessed = 0, confirmed = 0, steps = 0; double msd = 0, dms = 0;
         int lastcol = 0;                                 // the column of the last launch that settled a token
@@ -1542,7 +1568,6 @@ int main(int argc, char **argv) {
             const int n = std::min(draft, (int)prompt.size() - 1 - p0);
             e.chunk_clear();
             e.chunk_seg(0, 0, p0, seq.data() + p0, n, 0, p0 >= 1 ? seq[p0 - 1] : tEOS, p0 >= 2 ? seq[p0 - 2] : tEOS);
-            if (e.lazy) { e.pend(held); held = n; }
             if (cg) CK(cudaGraphLaunch(cg, e.s)); else e.chunk(draft);
             if (dfdir) dr.absorb(n, e.B, p0);                // the drafter's context: every position the target has read
             CK(cudaStreamSynchronize(e.s));
@@ -1563,7 +1588,11 @@ int main(int argc, char **argv) {
                 CK(cudaStreamSynchronize(e.s));
                 dms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - d0).count();
                 // a mask position's output is the token AT that position; the anchor's own output is not used
-                for (int i = 0; i < draft - 1 && i + 1 < dBLOCK; ++i) guess[ng++] = dr.hpick[i + 1];
+                float sure = 1.0f;
+                for (int i = 0; i < draft - 1 && i + 1 < dBLOCK; ++i) {
+                    if (dthr > 0 && cg && (sure *= dr.hconf[i + 1]) < dthr) break;
+                    guess[ng++] = dr.hpick[i + 1];
+                }
                 if (getenv("Q4_DFLOG") && launches < atoi(getenv("Q4_DFLOG"))) {
                     printf("  draft at %d from column %d, anchor %d ->", (int)seq.size() - 1, lastcol, seq.back());
                     for (int i = 0; i < dBLOCK; ++i) printf(" %d", dr.hpick[i]);
@@ -1582,16 +1611,17 @@ int main(int argc, char **argv) {
             const int p1 = pos0 >= 1 ? seq[pos0 - 1] : tEOS, p2 = pos0 >= 2 ? seq[pos0 - 2] : tEOS;
             col[0] = seq.back(); for (int i = 0; i < ng; ++i) col[1 + i] = guess[i];
             const auto a = std::chrono::steady_clock::now();
-            e.configure(ng ? draft : 1);
+            const int wd = !ng ? 1 : cgw[n] ? n : draft;     // the launch's width
+            e.configure(wd); widths += wd;
             e.chunk_clear();
             e.chunk_seg(0, 0, pos0, col.data(), n, 0, p1, p2);
-            if (e.lazy) e.pend(held);
-            cudaGraphExec_t use = ng ? cg : cg1;
-            if (use) CK(cudaGraphLaunch(use, e.s)); else e.chunk(ng ? draft : 1);
+            if (e.lazy) e.chunk_draft(0, held);
+            cudaGraphExec_t use = cgw[wd];
+            if (use) CK(cudaGraphLaunch(use, e.s)); else e.chunk(wd);
             CK(cudaStreamSynchronize(e.s));
             if (e.prof && ng) e.prof_step();
             if (!ng) ++steps;
-            msd += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+            { const double m1 = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count(); msd += m1; msw[wd] += m1; ++nw[wd]; if (m1 < minw[wd]) minw[wd] = m1; }
             ++launches; guessed += ng;
             // Q4_ACCEPTMAX: run the guessed columns and accept at most this many. 0 accepts none, which separates two
             // questions that look like one - whether running extra columns leaves anything behind, and whether taking
@@ -1603,6 +1633,11 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "\n         columns:"); for (int i = 0; i < n; ++i) fprintf(stderr, " %d", col[i]);
                 fprintf(stderr, "\n         picks  :"); for (int i = 0; i < n; ++i) fprintf(stderr, " %d", e.hpick[i]);
                 fprintf(stderr, "\n         accepted %d of %d guesses, then %d\n", k, ng, e.hpick[k]);
+            }
+            if (dfdir && ng && getenv("D_DUMP")) {           // a round a line, for tools/dflash_accept.py
+                static FILE *rf = fopen((std::string(getenv("D_DUMP")) + "/rounds.txt").c_str(), "w");
+                fprintf(rf, "%d %d %d", pos0, col[0], k); for (int i = 0; i < ng; ++i) fprintf(rf, " %d", col[1 + i]);
+                fprintf(rf, "\n"); fflush(rf);
             }
             confirmed += k;
             lastcol = k;                                 // the taps of the next round come from this column
@@ -1618,6 +1653,8 @@ int main(int argc, char **argv) {
             if (e.hpick[k] == tEOS) break;
         }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
+        if (dfdir && getenv("D_DUMP")) { FILE *sf = fopen((std::string(getenv("D_DUMP")) + "/seq.txt").c_str(), "w");
+                                         for (int t : seq) fprintf(sf, "%d\n", t); fclose(sf); }
         printf("drafts: %lld launches of up to %d columns (%lld of them plain steps, nothing to guess), %lld guessed "
                "and %lld confirmed (%.1f %%), %lld tokens in %.1f ms = %.1f a second, %.2f tokens a launch%s\n",
                launches, draft, steps, guessed, confirmed, guessed ? 100.0 * confirmed / guessed : 0.0, accepted, ms,
@@ -1629,6 +1666,8 @@ int main(int argc, char **argv) {
             for (const auto &x : v) printf("  %-28s %9.1f us  %5.1f %%\n", x.second.c_str(), x.first, 100 * x.first / sum);
             printf("  %-28s %9.1f us per launch of %d columns (each stage alone, mean of 32 launches, best launch)\n", "sum", sum, draft);
         }
+        if (dfdir) dr.treport();
+        if (getenv("Q4_DFTIME")) for (int w = 1; w <= draft; ++w) if (nw[w]) printf("  width %d: %lld launches, %.2f ms mean, %.2f best\n", w, nw[w], msw[w] / nw[w], minw[w]);
         if (dfdir) printf("drafter: %.2f ms a launch in the target, %.2f proposing, %.2f absorbing%s\n", msd / launches, dms / launches, ams / launches, dftime ? "" : " (not timed apart)");
         printf("generated:"); for (int t : out) printf(" %d", t); printf("\n");
         return 0;

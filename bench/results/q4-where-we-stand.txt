@@ -484,4 +484,67 @@ from it. The published figure for the reference engine with the same drafter on 
 distance is in the launch, not in the drafter's aim: the one-column chunk is 5.4 ms where the step is 4.3, and the
 residual gate's stages ("gate: up and mix", "gate: norm") are a third of a wide launch. That is next.
 
-Not yet: the drafter is only in the q4 command line, not in serve-q4, so the HTTP figure is still 214.2.
+(Then: the drafter was only in the q4 command line. The next section puts it in the server.)
+
+
+THE DRAFTER OVER HTTP: 235 TO 476 TOKENS A SECOND ON ONE STREAM, THE SAME REPLIES (2026-12-14)
+==============================================================================================
+
+serve-q4 with ENGINE_DRAFTER=<packed drafter>: while one request has the engine to itself, its launches are blocks
+the drafter proposed, verified by the target; a second request arriving ends that with one certain, committed
+column and the scheduler has the slot back. One stream, 512 tokens asked, thinking off, best of three, the rate is
+completion tokens over the whole request (prompt and first token included); bench/one_stream.py:
+
+  text                              no drafter    with the drafter    reply
+  a short story                       196.8           234.9           the same (sha f21be9d476e1)
+  a Python function (CSV parser)      197.7           476.0           the same (c74ef50a1df9)
+  how a transformer picks a token     197.1           309.0           the same (334b5bd11f1e)
+  the planets, as a table (229 tok)   210.2           373.1           the same (05b0b35f2b3f)
+
+In the command line, the standard prompt: 379.6 tokens a second (was 326.2), 3.25 tokens a launch, identical to the
+no-draft run over 322 tokens. What changed, in the order it was found:
+
+1. The chunk and the step now round alike by construction. S * dec + k * delta was left to the compiler, which fused
+   it one way in one kernel and the other way in another - and differently in the same kernel after an unrelated
+   edit: 1 pick of 256 differed, at token 95. GDN_UPD writes the fused form out (fmaf(S, dec, k * delta), the one the
+   step had: 256 of 256 picks agree with it, 251 with the other form) and every kernel calls it.
+   verify, 8 and 32 columns against the steps: 0 differ. Step signature unchanged, 25e072b0.
+
+2. The candidates: two passes instead of sixteen. The sixteen largest logits of a position were sixteen argmax
+   passes over 248,320 values. Now every thread's own maximum, the sixteenth largest of those as a floor, and only
+   what is at or above the floor gathered and ranked: 744 us -> 140 us a round. Proposing is 1.35 ms (was 1.99).
+
+3. A block as wide as its guesses are sure. The selector's walk now also returns each pick's share among its
+   candidates, and that share is honest: picks with a share of 0.99 hold 99 % of the time, 0.6-0.8 hold 57-64 %,
+   0.2-0.4 hold 20-25 % (617 blocks over four texts). A block ends where the product of the shares falls under 0.2
+   (ENGINE_DTHR / Q4_DTHR), with a graph a width:
+     threshold      0       0.1     0.2     0.3     0.45
+     tokens/s     301.9   327.4   337.3   332.0   297.8      (before item 4)
+
+4. One column cost 5.75 ms and two cost 7.06. The 1.3 ms were not the second column: with more than one column the
+   residual gate's up-and-mix and the router's logits ran eight columns in the threads of one set of blocks, and
+   those stages are waited for, not computed (the stage was 827 us of a step's profile and 1,538 of a chunk's). Up
+   to five columns now get a set of blocks each, as a step has; up to ten, two a set. Same arithmetic, same picks.
+     best ms a launch, by width     1      2      3      4      5      6      7      8
+     before                        5.74   6.76   7.02   7.38   7.92   8.09   8.37   8.85
+     after                         5.72   5.73   5.98   6.31   6.75   6.98   7.28   7.65
+   337 -> 379.6 tokens a second. A verify launch of eight committed columns: 8.42 -> 7.21 ms.
+
+What was measured and is NOT the problem (so nobody has to try it again):
+- The drafter's four-bit tiles. tools/dflash_accept.py runs the drafter in float (numpy, the published forward) on
+  the same contexts and anchors: 2.00 guesses held a round in float, 2.04 with the tiles, and the two agree on 87 %
+  of the guesses. At offsets 1..7 the guess is right 0.74 0.59 0.44 0.36 0.35 0.22 0.19 of the time, both ways.
+- Where the taps are read. One layer earlier: 1.08 held a round. One layer later: 0.98. As built: 2.04.
+- The chunk's extra kernels (key norms, the output norm, the ring write): leaving each out of the graph moves a
+  launch by under 0.1 ms. A kernel is not a cost; a stage that waits on one multiprocessor is.
+- The longer rings a draft needs (Q4_RSLOTS=9): 0.10 to 0.15 ms a launch.
+- Warming the next layer's weights in a narrow chunk as a step does: nothing (379.3 / 378.8 / 375.6).
+
+What a round costs now (standard prompt): about 7.0 ms in the target for 4.8 columns, 1.35 ms proposing, 0.25
+absorbing and deciding: 8.6 ms for 3.25 tokens. Replaying a held column into the state costs about 0.1 ms each.
+
+Where this stands. Floor 1,215 tokens a second. Over HTTP one stream is 2.6 x from it on code and 5.2 x on a
+story; the plain step is 6.2 x. The published figure for the reference engine with this drafter on this card is 462
+to 637: the code text is inside that range, the prose texts are not. What decides it is how much of a text the
+drafter can call - 51.5 % of 6,644 guesses held over these four texts, 2.76 tokens a block - and the 5.4 ms a launch
+costs before its first column, which is the step's own latency (4.34 ms) plus the chunk's. That fixed part is next.
