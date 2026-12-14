@@ -126,6 +126,53 @@ class Component extends DCLogic {
       if (md) md.textContent = slow ? 'Slowed 10 times' : 'Real speed';
     };
 
+    // The Stream format: one row of 64 weights is rotated, scaled, coded and laid out as tiles.
+    const FM = (() => {
+      let s = 11; const rnd = () => { s = s + 0x6D2B79F5 | 0; let x = Math.imul(s ^ s >>> 15, 1 | s); x = x + Math.imul(x ^ x >>> 7, 61 | x) ^ x; return ((x ^ x >>> 14) >>> 0) / 4294967296; };
+      const N = 64, raw = [];
+      for (let i = 0; i < N; i++) { let a = 0; for (let j = 0; j < 6; j++) a += rnd(); raw.push((a - 3) * 0.24); }
+      [5, 13, 22, 30, 41, 49, 58].forEach((i) => { raw[i] = (rnd() < 0.5 ? -1 : 1) * (2 + 1.6 * rnd()); });
+      const rot = raw.map((v) => v * (rnd() < 0.5 ? -1 : 1));
+      for (let h = 1; h < N; h *= 2) for (let i = 0; i < N; i += h * 2) for (let j = i; j < i + h; j++) { const a = rot[j], b = rot[j + h]; rot[j] = a + b; rot[j + h] = a - b; }
+      const mr = Math.max(...raw.map(Math.abs)), mq = Math.max(...rot.map(Math.abs)) / 8;
+      const lvl = rot.map((v) => Math.max(-4, Math.min(3, Math.floor(v / 8 / mq * 4))));
+      return { N, A: raw.map((v) => v / mr), B: rot.map((v) => v / 8 / mr), C: lvl.map((l) => (l + 0.5) / 4), lvl };
+    })();
+    let fmStep = -1, fmT0 = 0;
+    const ease = (x) => x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x), mix = (a, b, k) => a + (b - a) * k;
+    const fmt2 = (now) => {
+      const card = one('#fmtCard'), c = one('#fmtFlow'); if (!card || !c) return;
+      if (!still && !card.hasAttribute('data-in')) return;
+      if (!fmT0) fmT0 = now;
+      const t = still ? 6 : ((now - fmT0) / 1000) % 11.4;
+      const w = c.clientWidth, h = c.clientHeight; if (!w) return;
+      const d = Math.min(2, window.devicePixelRatio || 1);
+      if (c.width !== Math.round(w * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); }
+      const g = c.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h);
+      const k1 = ease((t - 2) / 1.2), k2 = ease((t - 4.4) / 1), k3 = ease((t - 6.8) / 1.4), out = 1 - ease((t - 10.8) / 0.6);
+      const pad = 8, slot = (w - 2 * pad) / FM.N, bw = Math.max(2, slot * 0.6), mid = h / 2, amp = h * 0.44;
+      const ts = Math.max(6, Math.min((h - 24) / 4 - 4, (w - 2 * pad) / 16 - 4)), gw = 16 * (ts + 4) - 4, x0 = (w - gw) / 2, y0 = (h - (4 * (ts + 4) - 4)) / 2;
+      g.fillStyle = '#eef2f1';
+      g.globalAlpha = 0.14 * (1 - k3) * out; g.fillRect(pad, mid - 0.5, w - 2 * pad, 1);
+      g.globalAlpha = 0.09 * k2 * (1 - k3) * out;
+      for (let l = -4; l < 4; l++) g.fillRect(pad, mid - (l + 0.5) / 4 * amp - 0.5, w - 2 * pad, 1);
+      const sweep = (t - 8.6) / 1.6, sx = x0 + sweep * (gw + ts * 2) - ts;
+      for (let i = 0; i < FM.N; i++) {
+        const v = mix(mix(FM.A[i], FM.B[i], k1), FM.C[i], k2), big = Math.abs(FM.A[i]) > 0.4;
+        const bx = pad + i * slot + (slot - bw) / 2, bh = Math.max(1.5, Math.abs(v) * amp), by = v >= 0 ? mid - bh : mid;
+        const tx = x0 + (i % 16) * (ts + 4), ty = y0 + Math.floor(i / 16) * (ts + 4);
+        const x = mix(bx, tx, k3), y = mix(by, ty, k3), ww = mix(bw, ts, k3), hh = mix(bh, ts, k3);
+        const read = k3 === 1 && sweep > 0 && x + ww < sx;
+        g.fillStyle = k2 > 0.5 || (big && k1 < 0.5) ? ac : '#eef2f1';
+        g.globalAlpha = out * (read ? 1 : mix(mix(big ? 0.95 : 0.38, 0.7, Math.max(k1, k2)), 0.22 + 0.6 * (FM.lvl[i] + 4) / 7, k3));
+        g.beginPath(); if (g.roundRect) g.roundRect(x, y, ww, hh, Math.min(ww, hh) * 0.22); else g.rect(x, y, ww, hh); g.fill();
+      }
+      if (k3 === 1 && sweep > 0 && sweep < 1) { g.globalAlpha = 0.5 * out; g.fillStyle = '#ffffff'; g.fillRect(sx, y0 - 8, 2, 4 * (ts + 4) + 12); }
+      g.globalAlpha = 1;
+      const st = t < 2 ? 0 : t < 4.4 ? 1 : t < 6.8 ? 2 : 3;
+      if (st !== fmStep) { fmStep = st; for (let i = 0; i < 4; i++) { const e = one('#fmtS' + i); if (e) { if (i === st || still) e.setAttribute('data-on', ''); else e.removeAttribute('data-on'); } } }
+    };
+
     let last = 0, tick = 0;
     const frame = (now) => {
       if (tick % 45 === 0) { scan(); const r = one('.ss'); if (r) ac = getComputedStyle(r).getPropertyValue('--ac').trim() || ac; }
@@ -136,7 +183,7 @@ class Component extends DCLogic {
         const dt = Math.min(0.033, (now - last) / 1000 || 0.016);
         if (!still) flow(dt);
       }
-      last = now; race(now); chat(now);
+      last = now; race(now); chat(now); fmt2(now);
       this.raf = requestAnimationFrame(frame);
     };
     this.raf = requestAnimationFrame(frame);
