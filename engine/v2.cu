@@ -2284,6 +2284,12 @@ struct Batch {
         // multiprocessor, and -3 % against the 48 that was the default. Past 64 the summed kernel time still falls
         // while the step rises, which is the main stream waiting to be scheduled.
         if (pf1_blocks > sms) pf1_blocks = sms;
+        // And so does the batch size it stops at. More streams mean more arithmetic for every byte read, so the
+        // multiprocessors the conveyor holds grow dearer than the prefetch it buys - and on a small card that
+        // crossing comes sooner. Measured on 36 multiprocessors: at 8 streams the conveyor still wins (2,869 us
+        // against 3,085 off), at 16 it loses 3.8 %, at 24 twelve and at 32 nearly fourteen, and no block count
+        // between 8 and 64 rescues it. This card's 32 was measured here; the cut-off scales with the card from it.
+        if (!getenv("V2_PF1_MAXB")) { const int m = pf1_maxb * sms / 170; pf1_maxb = m < 8 ? 8 : m / 8 * 8; }
         if (getenv("V2_PF1")) sscanf(getenv("V2_PF1"), "%d,%d,%d,%d", &pf1, &pf1_blocks, &pf1_threads, &pf1_u);
         CK(cudaStreamCreate(&s2)); CK(cudaMalloc(&pfsink, 32 * sizeof(unsigned))); CK(cudaMalloc(&ppick, 8 * sizeof(int)));
         lay_env = getenv("V2_LAYOUT") != nullptr;

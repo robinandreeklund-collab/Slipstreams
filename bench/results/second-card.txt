@@ -142,3 +142,28 @@ is real, it is roughly what counting predicted, and folding a stage into a prolo
 the recompute is dearer than the launch. What is left is the harder shape: fewer and larger kernels rather than the
 same work in fewer prologues. The node count is now printed on every profiled run, so the next attempt can be
 judged by its launches before the card is ever free.
+
+Round six: the conveyor's batch cut-off belongs to the card too
+---------------------------------------------------------------
+The same shape again, one level up. The conveyor is switched off above a batch size, and that size was 32 on this
+card by measurement and 32 everywhere by assumption. On 36 multiprocessors, step time in us, default layout, min of
+four interleaved rounds:
+
+   streams      conveyor on      off
+         8            2,869    3,085      the conveyor still wins
+        16            3,653    3,515      -3.8 % to turn it off
+        24            5,045    4,420      -12.4 %
+        32            5,534    4,778      -13.7 %
+        64            8,705    7,803      +11.6 % to turn it on, so the existing switch-off is right
+
+No block count between 8 and 64 rescues it at 16 streams or above, so it is not a width that is wrong. The reason is
+the one the width curve already gave: more streams mean more arithmetic for every byte read, so the multiprocessors
+the conveyor holds are worth more than the prefetch it buys - and on a card with a fifth of the multiprocessors that
+crossing arrives at a fifth of the batch size. The cut-off now scales with the card, 32 x multiprocessors / 170
+rounded down to octets with a floor of eight: unchanged at 32 here, eight there. Streams below 16 only come in
+eights, so the true crossing on that card lies somewhere between 9 and 15 and nobody has measured it.
+
+That is three defaults in two days that were a constant where they should have been a function of the card: the
+block limit of mm_bar, the conveyor's width, and now its batch cut-off. Each was measured on this card and written
+down as a number. The pattern is worth remembering when the next one is written: a number taken from one card is a
+function of that card until a second card says otherwise.
