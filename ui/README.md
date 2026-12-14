@@ -20,14 +20,14 @@ so nothing can be traversed. Anything the interface needs -- the mark, the icon 
 fetched. Adding a fourth file means changing `engine/net.h`, so do not add one lightly.
 
 Without a GPU, `python ui\mock-engine.py` stands in for the engine on the same port: the same SSE bytes, the same
-`</think>` convention, the same `/v1/info`, the same three files, paced at the engine's measured 1,571 tok/s.
+`</think>` convention, the same `/v1/info`, the same three files, paced at the engine's measured 1,621 tok/s.
 That is how the interface was built and checked. `--rate` and `--ttft` slow it down enough to watch, `--context`
 makes the context small enough to overflow on purpose.
 
 ## Seeing it on a machine that has no engine
 
 `ui\build-demo.bat` builds `slipstream-chat-demo.exe`, a single file that carries the three pages inside it and
-answers the same API with a canned reply, paced token by token at 1,571 tok/s. It needs no card, no weights, no
+answers the same API with a canned reply, paced token by token at 1,621 tok/s. It needs no card, no weights, no
 Python and no install: double-click it and the browser opens on the interface. It binds loopback only, as the
 engine does, and tries ports 8212 to 8219 so it never fights with a real one.
 
@@ -64,7 +64,7 @@ figures, no badge and no colour, except that the rate is in the project's teal w
 it, dimmer, the engine's own clock says the same two figures as the engine measured them. A finished
 conversation becomes its own log of what the engine did, and of what the socket cost. Nothing about it shouts.
 
-**Tokens arrive faster than a screen refreshes.** At 1,571 tok/s a token lands every 0.64 ms; a browser repaints
+**Tokens arrive faster than a screen refreshes.** At 1,621 tok/s a token lands every 0.62 ms; a browser repaints
 every 8 to 16 ms. Writing to the DOM per token would mean about 1,500 layouts a second, and the page would
 stutter -- the engine would look *slower* than it is. Arriving pieces are therefore collected in a string and the
 DOM is written once per animation frame. The wire is still token by token. Nothing can paint that often, and

@@ -1,6 +1,6 @@
 """A stand-in for engine/serve.exe, for working on the interface without a GPU.
 
-    python ui/mock-engine.py [--port 8212] [--rate 1571] [--ttft 18]
+    python ui/mock-engine.py [--port 8212] [--rate 1621] [--ttft 2.9]
 
 It answers /health, /v1/models, /v1/info and /v1/chat/completions with exactly the bytes engine/serve.cu writes
 -- the same SSE framing, the same `</think>` convention, the same usage frame, the same 400 bodies -- and paces
@@ -49,8 +49,8 @@ the design on its own. A short code fence for the mailbox kernel would help. Kee
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
-    rate = 1571.0
-    ttft = 0.018
+    rate = 1621.0                                            # the engine at one request over HTTP, 2B
+    ttft = 0.0029                                           # and its time to the first token, same measurement
     seq = 0
     files = {}                                              # three fixed paths, read once, as the engine does
 
@@ -165,8 +165,8 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser(description="A stand-in for the Slipstream server.")
     ap.add_argument("--port", type=int, default=8212)
-    ap.add_argument("--rate", type=float, default=1571.0, help="tokens a second to pace at")
-    ap.add_argument("--ttft", type=float, default=18.0, help="milliseconds before the first token")
+    ap.add_argument("--rate", type=float, default=1621.0, help="tokens a second to pace at")
+    ap.add_argument("--ttft", type=float, default=2.9, help="milliseconds before the first token")
     ap.add_argument("--dir", default=os.path.dirname(os.path.abspath(__file__)), help="where the interface is")
     ap.add_argument("--context", type=int, default=1024, help="the context to claim and to refuse past")
     args = ap.parse_args()

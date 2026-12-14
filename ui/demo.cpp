@@ -26,8 +26,12 @@
 #pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "shell32.lib")
 
-static double g_rate = 1571.0;                  // tokens a second, the 2B model's measured figure
-static double g_ttft = 0.018;                   // seconds before the first token
+// The engine's own measurement of one request over HTTP, 2B: 1,620.9 tok/s and 2.9 ms to the first token,
+// median of three runs on a quiet card (commit 0afc1d0, bench/results/). It is the engine's figure for its own
+// answer, borrowed here as a pace. When the engine gets faster this goes stale: the README's table is the
+// number of record, and --rate overrides it.
+static double g_rate = 1621.0;                  // tokens a second
+static double g_ttft = 0.0029;                  // seconds before the first token
 static int    g_ctx  = 1024;                    // the context to claim and to refuse past
 static long   g_seq  = 0;
 
@@ -74,7 +78,7 @@ static double now() {
     return (double)c.QuadPart * g_tick;
 }
 
-// A token is due every 0.64 ms at the engine's rate, and Sleep cannot see a millisecond, so the last stretch of
+// A token is due every 0.62 ms at the engine's rate, and Sleep cannot see a millisecond, so the last stretch of
 // every wait is spun. One core busy for the third of a second an answer takes is the price of honest pacing.
 static void wait_until(double due) {
     for (;;) {
@@ -339,7 +343,7 @@ int main(int argc, char **argv) {
         else if (a == "--context" && i + 1 < argc) g_ctx = atoi(argv[++i]);
         else if (a == "--no-browser") open_browser = false;
         else {
-            printf("slipstream-chat-demo [--port 8212] [--rate 1571] [--ttft 18] [--context 1024] [--no-browser]\n");
+            printf("slipstream-chat-demo [--port 8212] [--rate 1621] [--ttft 2.9] [--context 1024] [--no-browser]\n");
             return a == "--help" || a == "-h" ? 0 : 2;
         }
     }
@@ -370,9 +374,11 @@ int main(int argc, char **argv) {
     sprintf_s(url, "http://127.0.0.1:%d/", port);
     printf("Slipstream chat, on its own\n\n"
            "  %s\n\n"
-           "This is the interface, not the engine: it runs no model and measures nothing. The answer is canned\n"
-           "and handed out at %.0f tokens a second, which is what the engine did on an RTX 5090 at one stream.\n"
-           "The engine's real figures are in bench/. Close this window to stop.\n\n", url, g_rate);
+           "This is the interface, not the engine: it runs no model and measures nothing. The answer is stored,\n"
+           "and handed out at %.0f tokens a second because that is what the engine measured for one request over\n"
+           "HTTP on a quiet card -- its figure for its own answer, borrowed here as a pace. Nothing you see timed\n"
+           "on this page was timed. The engine's figures are the README's table and bench/; this is a stopwatch.\n"
+           "Close this window to stop.\n\n", url, g_rate);
     fflush(stdout);
     if (open_browser) ShellExecuteA(nullptr, "open", url, nullptr, nullptr, SW_SHOWNORMAL);
 
