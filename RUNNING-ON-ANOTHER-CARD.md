@@ -71,6 +71,25 @@ should say which architectures were built and which were run. Compiling is not r
 The dimensions are compiled in, so one binary serves one model: the 2B by default, the 9B only from a build carrying
 every flag in its `dims.txt`. A single download cannot be both.
 
+**What fits, by context and streams.** The engine prints what it holds at startup - `[memory] 1.86 GB on the card:
+4096 tokens of context x 8 streams` - as the difference between the card's free memory before it allocated anything
+and after, which is a figure no other process on the card can move. Add about 0.43 GB for the CUDA context the
+driver sets up, which is real and which nvidia-smi counts, to get what the card must have free:
+
+| | 1,024 | 2,048 | 4,096 | 8,192 tokens |
+|---|---|---|---|---|
+| 2B, 1 stream | 1.34 | 1.37 | 1.42 | 1.53 GB |
+| 2B, 8 streams | 1.53 | 1.63 | 1.86 | 2.29 |
+| 2B, 16 streams | 1.74 | 1.94 | 2.35 | 3.16 |
+| 9B, 1 stream | 4.40 | 4.65 | 5.16 | 6.16 |
+
+So an 8 GB card holds the 9B at one stream and 8,192 tokens with room to spare - 6.16 plus the context is about 6.6
+of 8.0 - and holds the 2B at sixteen streams and 8,192 tokens four times over. A 12 GB card holds both models at
+once if two processes are wanted, which is what this document claimed before anybody had measured the context
+dimension at all. Nothing here is non-linear: every doubling of context costs what the one before it cost, which is
+the answer to a jump of 2.44 to 4.45 GB this project published for an hour and then withdrew, having measured it
+against an idle reading while another process had the card.
+
 **The Titan RTX cannot run v2 as written**, and it is worth knowing why before spending an evening on it. The
 products are integer tensor-core instructions - `mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32` for the quantized
 matrices and `mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32` for the attention - and **both shapes, and bf16
