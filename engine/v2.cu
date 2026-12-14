@@ -2312,7 +2312,18 @@ struct Batch {
             chead_maxb = m;
         }
         if (getenv("V2_PF1")) sscanf(getenv("V2_PF1"), "%d,%d,%d,%d", &pf1, &pf1_blocks, &pf1_threads, &pf1_u);
-        CK(cudaStreamCreate(&s2)); CK(cudaMalloc(&pfsink, 32 * sizeof(unsigned))); CK(cudaMalloc(&ppick, 8 * sizeof(int)));
+        // V2_PF1_PRIO=1 puts the conveyor's stream at the lowest priority the card offers, which is the obvious way
+        // to make it yield multiprocessors to the latency-bound stages - and it is twice as slow: 1,864 us a step
+        // against 929 at one stream. The step joins the conveyor once at its end, so the conveyor is on the critical
+        // path, and anything that makes it patient makes the step wait. What the conveyor curve asks for cannot be
+        // had by deprioritising it; it would need a conveyor allowed to lag into the next step, which a captured
+        // graph has no way to express. Off by default, kept as a knob because it is the first thing anyone will try.
+        {
+            int lo = 0, hi = 0; CK(cudaDeviceGetStreamPriorityRange(&lo, &hi));   // hi is the greediest, lo the most patient
+            if (getenv("V2_PF1_PRIO") && atoi(getenv("V2_PF1_PRIO")) != 0 && lo != hi) CK(cudaStreamCreateWithPriority(&s2, cudaStreamNonBlocking, lo));
+            else CK(cudaStreamCreate(&s2));
+        }
+        CK(cudaMalloc(&pfsink, 32 * sizeof(unsigned))); CK(cudaMalloc(&ppick, 8 * sizeof(int)));
         lay_env = getenv("V2_LAYOUT") != nullptr;
         if (B >= 64 && B % 32 == 0) {                       // many streams: one decode feeds 32 of them (bench/results/v2-q-layouts-*.txt)
             const int q2[6][2] = {{2, 2}, {4, 4}, {1, 4}, {2, 2}, {2, 6}, {4, 1}}, q9[6][2] = {{2, 2}, {8, 2}, {4, 4}, {4, 1}, {4, 4}, {16, 1}},
