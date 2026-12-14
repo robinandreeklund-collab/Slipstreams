@@ -250,7 +250,8 @@ __device__ unsigned g_step = 0, g_bar[64] = {};
 __global__ void k_gen() { ++g_step; }
 template <int CODE, int NO, int TOP = 0, int NR = 1, int PRE = 0, int GRP = 0>
 __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, int N, int K, int nsg,
-                      int RW, int SL, int ystride, int rnd, Pre1 p = Pre1{}, int slot = 0, int nact = 0, int ng = 1, int xts = 2) {
+                      int RW, int SL, int ystride, int rnd, Pre1 p = Pre1{}, int slot = 0, int nact = 0, int ng = 1, int xts = 2,
+                      const int *glist = nullptr) {
     // GRP: the input carries one scale a rotation group instead of one for the whole vector. A warp's slice of K lies
     // inside one group (ng divides SL), so a group's integer sums are added first and scaled with that group's own
     // scale and sum. With GRP == 0 the arithmetic below is the single-scale one, unchanged down to the rounding.
@@ -262,6 +263,12 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
     const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
     const int rw = warp / SL, sl = warp % SL, rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, KT = K / 512;
     const int rs = (rb * RW + rw) * NR;                      // the warp's first set
+    // glist: the grid runs over selected sets of 16 rows instead of all of them (the exact rows of the two-stage
+    // output layer). The weights and the row ids follow the list; where the result goes does not, so a merge over
+    // the grid stays a merge over the list.
+    const int gl = glist ? glist[rs] : rs;
+    const bool dead = gl < 0;                                // a slot the list does not use: nothing is written for it
+    const int rsg = dead ? 0 : gl;
     uint32_t w0[PRE ? CW : 1];
     const int kt00 = sl * (K / 512) / SL;
     if (PRE == 4 || PRE == 8) {                              // the activation of the gate and up product, for every column
@@ -270,8 +277,8 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
         const unsigned gen = *(volatile unsigned *)&g_step;
         // Every block that is going to wait asks for its first tile's coarse words first. They do not depend on the
         // stage, so they are in flight while block 0 computes it: that is the whole point of the arrangement.
-        if (blockIdx.x != 0 && rs * 16 < N) {
-            const uint4 *q0 = (const uint4 *)(T + ((size_t)rs * (K / 512) + kt00) * (W / 4) * 512) + lane;
+        if (blockIdx.x != 0 && rsg * 16 < N) {
+            const uint4 *q0 = (const uint4 *)(T + ((size_t)rsg * (K / 512) + kt00) * (W / 4) * 512) + lane;
             #pragma unroll
             for (int c = 0; c < CW / 4; ++c) { const uint4 v = q0[c * 32]; w0[4 * c] = v.x; w0[4 * c + 1] = v.y; w0[4 * c + 2] = v.z; w0[4 * c + 3] = v.w; }
         }
@@ -295,15 +302,15 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
     Top *top = (Top *)y + (size_t)sg * 8 * NO * ystride;
     x8 += (size_t)sg * 8 * NO * K; xt += (size_t)sg * 8 * NO * xts; y += (size_t)sg * 8 * NO * ystride;   // xts: floats a column in xt, 2 or 2 a rotation group
     int acc[NR][NO][4] = {};
-    if (rs * 16 < N) for (int kt = sl * KT / SL; kt < (sl + 1) * KT / SL; ++kt) {
+    if (rsg * 16 < N) for (int kt = sl * KT / SL; kt < (sl + 1) * KT / SL; ++kt) {
         // The coarse words of the tile stay in registers; the fine words are read four steps of 4 weights ahead of
         // their use (one 16-byte load per two q), which keeps 12 registers per set free.
         uint32_t w[NR][CW], fwv[NR][4];
         const uint4 *p[NR];
         #pragma unroll
         for (int r = 0; r < NR; ++r) {
-            const bool lv = (rs + r) * 16 < N;               // a set past the last row repeats the first one and is never written
-            p[r] = (const uint4 *)(T + ((size_t)(lv ? rs + r : rs) * KT + kt) * (W / 4) * 512) + lane;
+            const bool lv = (rsg + r) * 16 < N;              // a set past the last row repeats the first one and is never written
+            p[r] = (const uint4 *)(T + ((size_t)(lv ? rsg + r : rsg) * KT + kt) * (W / 4) * 512) + lane;
             if (PRE && NR == 1 && kt == kt00 && blockIdx.x != 0) {
                 #pragma unroll
                 for (int i = 0; i < CW; ++i) w[0][i] = w0[i];   // asked for before the wait
@@ -355,8 +362,8 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
     __syncthreads();
     #pragma unroll
     for (int r = 0; r < NR; ++r) {
-        const int rsr = rs + r, row0 = rsr * 16;
-        const bool live = row0 < N;
+        const int rsr = rs + r, row0 = (rsg + r) * 16;       // rsr: where the result goes; row0: which rows these are
+        const bool live = row0 < N && !dead;
         if (!(sl == 0 && (live || TOP))) continue;
         const int r0 = row0 + g, r1 = r0 + 8;
         const float sr0 = live ? srow[r0] : 0.0f, sr1 = live ? srow[r1] : 0.0f;
@@ -410,6 +417,145 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
             ys[r0] = v0; ys[ystride + r0] = v1; ys[r1] = v2; ys[ystride + r1] = v3;
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Two-stage output layer (V2_CHEAD): a coarse copy of the head over every row, then the exact rows of the best sets.
+// The copy (tools/pack_head_coarse.py) holds two bits a weight - four Lloyd-Max levels, as bytes around CEN8 - in the
+// fragment order of the same tensor-core operation k_mmq uses, so a lane turns one word into the four A registers of
+// an m16n8k32 and the epilogue is the TOP = 1 one, down to the row ids it writes: 127 MB against the exact head's
+// 286 MB a step. What a coarse pass cannot do is decide close calls, so the sets it ranks highest are recomputed from
+// the exact head (k_mmq with a list), which costs a thousandth of the matrix.
+constexpr float CEN8 = 128.0f;
+// WR: also write every coarse logit, which the exact pass then overwrites for the sets it recomputes. The fused
+// greedy pick needs only the best of a set, so it leaves this off and no logit is ever written.
+template <int NO, int WR = 0>
+__global__ void k_chead(const uint32_t *__restrict__ C, const float *__restrict__ srow, uint32_t lvl,
+                        const signed char *__restrict__ x8, const float *__restrict__ xt, Top *top,
+                        int N, int K, int nsg, int ystride, float *lg = nullptr, int lgstride = 0) {
+    const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
+    const int rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, rs = rb * (int)(blockDim.x >> 5) + warp;
+    const bool live = rs * 16 < N;
+    x8 += (size_t)sg * 8 * NO * K; xt += (size_t)sg * 8 * NO * 2; top += (size_t)sg * 8 * NO * ystride;
+    if (WR) lg += (size_t)sg * 8 * NO * lgstride;
+    const uint32_t *w = C + (size_t)(live ? rs : 0) * (K / 64) * 2 * 32 + lane;
+    int acc[NO][4] = {};
+    for (int q = 0; q < K / 64; ++q) {
+        uint4 xv[NO];
+        #pragma unroll
+        for (int o = 0; o < NO; ++o) xv[o] = *(const uint4 *)(x8 + (size_t)(o * 8 + g) * K + q * 64 + 16 * t);
+        #pragma unroll
+        for (int f = 0; f < 2; ++f) {
+            const uint32_t cw = w[(q * 2 + f) * 32];
+            uint32_t a[4];
+            #pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                // Four codes of two bits -> four level bytes: spread the codes to nibbles and let the byte permute
+                // read the table, which is one instruction for the whole lookup.
+                const uint32_t b = (cw >> (8 * i)) & 0xFFu, u = (b | (b << 4)) & 0x0F0Fu;
+                a[i] = __byte_perm(lvl, 0, (u | (u << 2)) & 0x3333u);
+            }
+            #pragma unroll
+            for (int o = 0; o < NO; ++o) mma_u8s8(acc[o], a, f ? xv[o].z : xv[o].x, f ? xv[o].w : xv[o].y);
+        }
+    }
+    const int r0 = rs * 16 + g, r1 = r0 + 8;
+    const float sr0 = live ? srow[r0] : 0.0f, sr1 = live ? srow[r1] : 0.0f;
+    #pragma unroll
+    for (int o = 0; o < NO; ++o) {
+        const float4 xq = *(const float4 *)(xt + (size_t)(o * 8 + 2 * t) * 2);
+        const float c0 = CEN8 * (float)__float_as_int(xq.x), c1 = CEN8 * (float)__float_as_int(xq.z);
+        const float v0 = ((float)acc[o][0] - c0) * (xq.y * sr0), v1 = ((float)acc[o][1] - c1) * (xq.w * sr0);
+        const float v2 = ((float)acc[o][2] - c0) * (xq.y * sr1), v3 = ((float)acc[o][3] - c1) * (xq.w * sr1);
+        if (WR && live) {
+            float *ys = lg + (size_t)(o * 8 + 2 * t) * lgstride;
+            ys[r0] = v0; ys[lgstride + r0] = v1; ys[r1] = v2; ys[lgstride + r1] = v3;
+        }
+        #pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            Top tp = {live ? (j ? v1 : v0) : -INFINITY, live ? r0 : 0x7fffffff, -INFINITY};
+            const Top lo = {live ? (j ? v3 : v2) : -INFINITY, live ? r1 : 0x7fffffff, -INFINITY};
+            top_merge(tp, lo);
+            #pragma unroll
+            for (int d = 4; d < 32; d <<= 1) {
+                const Top u = {__shfl_xor_sync(0xffffffffu, tp.v, d), __shfl_xor_sync(0xffffffffu, tp.i, d), __shfl_xor_sync(0xffffffffu, tp.s, d)};
+                top_merge(tp, u);
+            }
+            if (g == 0 && rs < ystride) top[(size_t)(o * 8 + 2 * t + j) * ystride + rs] = tp;
+        }
+    }
+}
+// The sets the exact pass recomputes: those whose coarse best is within a cut of the stream's own best, the union
+// over the columns. The cut comes from a histogram of (best - value), as the sampler's cut does, and it is the last
+// bin whose count still fits the budget, so the marked sets cannot overflow the list. The set holding the best
+// coarse value of column 0 takes slot 0 outright: it is the one that must not be lost to a cap. The tail of the list
+// is -1, a slot the exact pass reads nothing for and writes nothing to.
+// V2_CHEAD_CHECK=1: the same step decided twice, by the two stages and by the exact head over every row, so the
+// disagreements are counted where they happen instead of being guessed from a token sequence that diverges once.
+__global__ void k_argmax_only(const Top *top, int nset, int *tok) {    // the pick alone: no position, no margin
+    __shared__ Top red[32];
+    const Top *tp = top + (size_t)blockIdx.x * nset;
+    Top t = {-INFINITY, 0x7fffffff, -INFINITY};
+    for (int n = threadIdx.x; n < nset; n += blockDim.x) top_merge(t, tp[n]);
+    for (int o = 16; o > 0; o >>= 1) {
+        const Top u = {__shfl_xor_sync(0xffffffffu, t.v, o), __shfl_xor_sync(0xffffffffu, t.i, o), __shfl_xor_sync(0xffffffffu, t.s, o)};
+        top_merge(t, u);
+    }
+    if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = t;
+    __syncthreads();
+    if (threadIdx.x == 0) { for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]); tok[blockIdx.x] = t.i; }
+}
+__global__ void k_cmp_tok(const int *a, const int *b, int n, unsigned *cnt) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) { atomicAdd(cnt + 1, 1u); if (a[i] != b[i]) atomicAdd(cnt, 1u); }
+}
+constexpr int CPB = 32;                                      // bins of the cut
+constexpr float CPR = 16.0f;                                 // over this many logits below the best
+__global__ void k_cpick(const Top *ctop, int nset, int ns, int ngl, int *glist, int *cnt) {
+    extern __shared__ unsigned char mark[];
+    __shared__ int hist[CPB], cut, red[32], redi[32], first;
+    __shared__ float bestv;
+    const int tid = threadIdx.x, nt = blockDim.x;
+    for (int i = tid; i < nset; i += nt) mark[i] = 0;
+    if (tid == 0) { *cnt = 1; first = 0; }
+    const int budget = max(8, ngl / (2 * ns));
+    for (int c = 0; c < ns; ++c) {
+        const Top *tp = ctop + (size_t)c * nset;
+        Top b = {-INFINITY, 0x7fffffff, -INFINITY};
+        for (int i = tid; i < nset; i += nt) { const Top one = {tp[i].v, i, -INFINITY}; top_merge(b, one); }
+        #pragma unroll
+        for (int d = 16; d; d >>= 1) {
+            const Top u = {__shfl_xor_sync(0xffffffffu, b.v, d), __shfl_xor_sync(0xffffffffu, b.i, d), -INFINITY};
+            top_merge(b, u);
+        }
+        if ((tid & 31) == 0) { red[tid >> 5] = __float_as_int(b.v); redi[tid >> 5] = b.i; }
+        for (int i = tid; i < CPB; i += nt) hist[i] = 0;
+        __syncthreads();
+        if (tid == 0) {
+            Top m = {-INFINITY, 0x7fffffff, -INFINITY};
+            for (int i = 0; i < (nt >> 5); ++i) { const Top u = {__int_as_float(red[i]), redi[i], -INFINITY}; top_merge(m, u); }
+            bestv = m.v;
+            if (c == 0) { first = m.i; glist[0] = m.i; }
+        }
+        __syncthreads();
+        for (int i = tid; i < nset; i += nt) {
+            const float d = bestv - tp[i].v;
+            if (d < CPR) atomicAdd(&hist[(int)(d * (CPB / CPR))], 1);
+        }
+        __syncthreads();
+        if (tid == 0) {
+            int acc = 0, k = CPB;
+            for (int b2 = 0; b2 < CPB; ++b2) { acc += hist[b2]; if (acc > budget) { k = b2; break; } }
+            cut = k;
+        }
+        __syncthreads();
+        const float lim = bestv - (float)cut * (CPR / CPB);
+        for (int i = tid; i < nset; i += nt) if (tp[i].v >= lim) mark[i] = 1;
+        __syncthreads();
+    }
+    for (int i = tid; i < nset; i += nt) if (mark[i] && i != first) { const int p = atomicAdd(cnt, 1); if (p < ngl) glist[p] = i; }
+    __syncthreads();
+    for (int i = min(*cnt, ngl) + tid; i < ngl; i += nt) glist[i] = -1;   // the tail of the list is dead, not a repeat
 }
 
 // Tail of an input stage for k_mmq: xs (shared, K floats) is rotated, x~ = H diag(sign) x with H the Hadamard
@@ -1697,6 +1843,11 @@ struct Batch {
     bool sample = false; Samp *samp = nullptr;   // sample: the head writes logits and the k_samp_* kernels pick with samp[stream] (zero = greedy)
     Top *stop = nullptr; unsigned long long *shm = nullptr, *ssum = nullptr, *stot = nullptr; int *shc = nullptr, *scut = nullptr;   // what the k_samp_* kernels pass on
     Top *tops = nullptr;               // [streams][sets of 16 rows] candidates of the fused pick
+    // The two-stage output layer (V2_CHEAD=<levels>, 4 = two bits a weight): the coarse copy, its levels as four
+    // bytes in one word, and what the coarse pass hands the exact one.
+    uint32_t *chw = nullptr, clvl = 0; float *csrow = nullptr;
+    Top *ctop = nullptr; int *glist = nullptr, *gcnt = nullptr, chead_ng = 0;
+    int chead_check = 0, *tok2 = nullptr; unsigned *ccnt = nullptr;   // V2_CHEAD_CHECK: the exact head decides alongside
     struct QT { unsigned char *T; float *srow, *sign; int code; };   // code: 2 = t3, 3 = t3p5, 4 = t4
     std::map<const uint32_t *, QT> qt;                      // trellis tiles, row scales and signs of a matrix
     const float *qsg(const QMat &m) const { return qmode && qt.count(m.W) ? qt.at(m.W).sign : nullptr; }
@@ -1753,6 +1904,25 @@ struct Batch {
             qt[m.W] = q;
         });
         fclose(f);
+    }
+    // The coarse copy of the output layer, <dir>/chead-<n>.bin (tools/pack_head_coarse.py). Without it the head
+    // stays exact over every row, as before.
+    bool load_chead(const char *dir, int n) {
+        char path[512]; snprintf(path, sizeof path, "%s/chead-%d.bin", dir, n);
+        FILE *f = fopen(path, "rb"); if (!f) { fprintf(stderr, "no %s: the output layer stays exact\n", path); return false; }
+        int hd[5]; unsigned char lv[8] = {};
+        const bool ok = fread(hd, 4, 5, f) == 5 && hd[0] == 0x31444843 && hd[1] == V && hd[2] == H && hd[3] == n && fread(lv, 1, n, f) == (size_t)n;
+        if (!ok) { fclose(f); fprintf(stderr, "%s: not this model\n", path); return false; }
+        clvl = (uint32_t)lv[0] | ((uint32_t)lv[1] << 8) | ((uint32_t)lv[2] << 16) | ((uint32_t)lv[3] << 24);
+        const size_t words = (size_t)(V / 16) * (H / 64) * 2 * 32;
+        std::vector<float> sr(V); std::vector<uint32_t> w(words);
+        if (fread(sr.data(), 4, V, f) != (size_t)V || fread(w.data(), 4, words, f) != words) { fprintf(stderr, "%s: short\n", path); exit(1); }
+        fclose(f);
+        CK(cudaMalloc(&csrow, (size_t)V * 4)); CK(cudaMemcpy(csrow, sr.data(), (size_t)V * 4, cudaMemcpyHostToDevice));
+        CK(cudaMalloc(&chw, words * 4)); CK(cudaMemcpy(chw, w.data(), words * 4, cudaMemcpyHostToDevice));
+        printf("coarse head: %d levels, %.1f MB a step against %.1f MB exact\n", n, words * 4 / 1e6,
+               (double)qt.at(base.headm.W).code * 0 + (size_t)(V / 16) * (H / 512) * 512.0 * (qt.at(base.headm.W).code + 4) / 1e6);
+        return true;
     }
     int tall[6] = {};                  // V2_TALL: per shape, 1 = k_mmtall (a warp owns 128 rows); slices from lay[][1]
     std::map<const uint32_t *, unsigned char *> tiles;      // tile-format copy of a matrix, by its W pointer (V2_TILE)
@@ -1824,14 +1994,17 @@ struct Batch {
     // k_mmq for ngq groups of 8 * nq streams; (RW, SL) is the layout of the bf16 kernels, reshaped so that the slices
     // are whole tiles of 512 columns.
     // top: the greedy-pick form; y is then Top [streams][sets] and the number of sets is returned.
-    int qgo(const QT &Q, const signed char *x8, const float *xt, float *y, int N, int K, int nq, int ngq, int RW, int SL, int ystride, int rnd, int top = 0, int ng = 1) {
-        const int nr = !top && nq >= 4 && nq * ngq * 8 >= qnr_min ? qnr : 1;
+    int qgo(const QT &Q, const signed char *x8, const float *xt, float *y, int N, int K, int nq, int ngq, int RW, int SL, int ystride, int rnd, int top = 0, int ng = 1,
+            const int *glist = nullptr, int ngl = 0) {
+        const int nr = !top && !glist && nq >= 4 && nq * ngq * 8 >= qnr_min ? qnr : 1;
         const int qth = nr > 1 ? std::min(qthreads, 256) : qthreads;   // two sets per warp need more registers: half the warps per block
         const int KT = K / 512, SLq = SL < KT ? SL : KT, RWq = std::max(1, std::min(RW * SL / SLq, qth / 32 / SLq));
-        const int gq = (N + RWq * nr * 16 - 1) / (RWq * nr * 16) * ngq; const size_t smq = (size_t)RWq * SLq * 32 * 4 * nq * nr * 4;
-        const int nset = gq / ngq * RWq * nr;
+        // With a list the grid covers the list instead of the matrix: the sets are the ones it names.
+        const int gq = (glist ? ngl / (RWq * nr) : (N + RWq * nr * 16 - 1) / (RWq * nr * 16)) * ngq;
+        const size_t smq = (size_t)RWq * SLq * 32 * 4 * nq * nr * 4;
+        const int nset = glist ? ngl : gq / ngq * RWq * nr;
         if (top) ystride = nset;
-#define QARGS <<<gq, RWq * SLq * 32, smq, base.s>>>(Q.T, x8, xt, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd)
+#define QARGS <<<gq, RWq * SLq * 32, smq, base.s>>>(Q.T, x8, xt, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd, Pre1{}, 0, 0, 1, 2, glist)
 #define QGO(C, O) if (top) k_mmq<C, O, 1> QARGS; else k_mmq<C, O, 0> QARGS
 #define QGOR(C, O) if (nr == 2) k_mmq<C, O, 0, 2> QARGS; else if (nr == 4) k_mmq<C, O, 0, 4> QARGS; else QGO(C, O)
 #define QGOC(C) if (nq == 1) QGO(C, 1); else if (nq == 2) QGO(C, 2); else if (nq == 4) { QGOR(C, 4); } else { QGOR(C, 8); }
@@ -1899,6 +2072,18 @@ struct Batch {
             if (!getenv("V2_LAYOUT")) memcpy(lay, H > 2048 ? (B >= 128 ? q9m : q9) : q2, sizeof lay);
         }
         CK(cudaMalloc(&tops, (size_t)B * (V / 16 + 64) * sizeof(Top)));
+        if (getenv("V2_CHEAD") && V % 16 == 0 && H % 64 == 0 && load_chead(dir, atoi(getenv("V2_CHEAD")))) {
+            // Sets of 16 rows recomputed exactly. What a column needs is about sixteen of them (none of 400 picks
+            // differed from the exact head at 32 for one column, at 256 for eight); this is four times that, and
+            // even 2,048 sets are a hundredth of the matrix.
+            chead_ng = getenv("V2_CHEAD_NG") ? atoi(getenv("V2_CHEAD_NG")) : std::min(2048, std::max(64, 64 * Ba));
+            CK(cudaMalloc(&ctop, (size_t)B * (V / 16) * sizeof(Top)));
+            CK(cudaMalloc(&glist, (size_t)chead_ng * 4)); CK(cudaMalloc(&gcnt, 4));
+            if (getenv("V2_CHEAD_CHECK")) {
+                chead_check = 1;
+                CK(cudaMalloc(&tok2, (size_t)B * 4)); CK(cudaMalloc(&ccnt, 8)); CK(cudaMemset(ccnt, 0, 8));
+            }
+        }
 #define QATTR(C, O) CK(cudaFuncSetAttribute((const void *)k_mmq<C, O, 0>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024)); CK(cudaFuncSetAttribute((const void *)k_mmq<C, O, 1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));
         QATTR(2, 4) QATTR(2, 8) QATTR(3, 4) QATTR(3, 8) QATTR(4, 4) QATTR(4, 8)
 #undef QATTR
@@ -2047,6 +2232,20 @@ struct Batch {
         else if (pf1_u >= 16) k_pf1<16><<<pf1_blocks, pf1_threads, 0, s2>>>((const unsigned *)Q.T, bytes / 32, pfsink);
         else k_pf1<8><<<pf1_blocks, pf1_threads, 0, s2>>>((const unsigned *)Q.T, bytes / 32, pfsink);
     }
+    // The coarse pass, the sets it keeps, and the exact head over those sets: the candidates of the fused pick, in
+    // the same form as the one-pass head writes them, so everything downstream is unchanged.
+    int chead_pass(int nq, int ngq, float *lg = nullptr) {
+        const int nsetc = V / 16, wpb = 8;
+        const int gc = (nsetc + wpb - 1) / wpb * ngq;
+#define CARGS <<<gc, wpb * 32, 0, base.s>>>(chw, csrow, clvl, (const signed char *)xb, gs, ctop, V, H, ngq, nsetc, lg, V)
+        if (lg) { if (nq == 1) k_chead<1, 1> CARGS; else if (nq == 2) k_chead<2, 1> CARGS; else if (nq == 4) k_chead<4, 1> CARGS; else k_chead<8, 1> CARGS; }
+        else    { if (nq == 1) k_chead<1> CARGS; else if (nq == 2) k_chead<2> CARGS; else if (nq == 4) k_chead<4> CARGS; else k_chead<8> CARGS; }
+#undef CARGS
+        k_cpick<<<1, 1024, (size_t)nsetc, base.s>>>(ctop, nsetc, Ba, chead_ng, glist, gcnt);   // the columns this run drives
+        // The exact rows go where the one-pass head would have put them: over the coarse logits, or as candidates.
+        return qgo(qt.at(base.headm.W), (const signed char *)xb, gs, lg ? lg : (float *)tops, V, H, nq, ngq,
+                   lay[5][0], lay[5][1], lg ? V : 0, 0, lg ? 0 : 1, 1, glist, chead_ng);
+    }
     void step(bool head) {
         cudaStream_t s = base.s;
         const int ctx = base.ctx;
@@ -2133,14 +2332,22 @@ struct Batch {
         if (!head) { k_advance_b<<<Ba, 1, 0, s>>>(st); return; }
         k_prep_head<<<Ba, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm), mtp_on ? hfin : nullptr); e.tick(1);
         if (qmode && qfuse && !sample) {
-            const int nq = B % (8 * no[5]) ? 1 : no[5];
-            const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1); e.tick(8);
+            const int nq = B % (8 * no[5]) ? 1 : no[5], ngq = B / (8 * nq);
+            // Two stages: the coarse copy over every row, the sets it ranks highest from the exact head.
+            const int nset = chead_ng ? chead_pass(nq, ngq) :
+                qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, ngq, lay[5][0], lay[5][1], 0, 0, 1); e.tick(8);
             if (pair) k_pick_cols<<<Ba, 1024, 0, s>>>(tops, nset, ppick);
             else k_argmax_t<<<Ba, 1024, 0, s>>>(tops, nset, tok, out, margin, st, ctx);
+            if (chead_check && !pair) {                      // the exact head over every row, deciding alongside
+                const int ns2 = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, ngq, lay[5][0], lay[5][1], 0, 0, 1);
+                k_argmax_only<<<Ba, 1024, 0, s>>>(tops, ns2, tok2);
+                k_cmp_tok<<<1, 256, 0, s>>>(tok, tok2, Ba, ccnt);   // only the columns this run drives
+            }
             e.tick(9);
             return;
         }
-        mm(base.headm, H, V, logits, V, 0, lay[5]); e.tick(8);
+        if (chead_ng) chead_pass(B % (8 * no[5]) ? 1 : no[5], B / (8 * (B % (8 * no[5]) ? 1 : no[5])), logits);
+        else mm(base.headm, H, V, logits, V, 0, lay[5]); e.tick(8);
         if (sample) sample_pick(Ba, st);
         else k_argmax_b<<<Ba, 1024, 0, s>>>(logits, tok, out, margin, st, ctx);
         e.tick(9);
@@ -2558,6 +2765,11 @@ int main(int argc, char **argv) {
     }
     printf("STREAMS: %d, identical to stream 0: %d\n", Ba, same);
     const double step_us = ms(t2, t3) / (n_new - 1) * 1e3;
+    if (bt.chead_check) {                                    // what the two stages decided differently from the exact head
+        unsigned cc[2] = {};
+        CK(cudaMemcpy(cc, bt.ccnt, 8, cudaMemcpyDeviceToHost));
+        printf("CHEAD: %u of %u picks differ from the exact head (%.3f %%)\n", cc[0], cc[1], cc[1] ? 100.0 * cc[0] / cc[1] : 0.0);
+    }
     printf("TIME: load %.0f ms, prompt %zu tokens %.2f ms (TTFT), decode %d steps %.2f ms = %.1f us/step, %.1f tok/s per stream, %.0f tok/s in total\n",
            ms(t0, t1), prompt.size(), ms(t1, t2), n_new - 1, ms(t2, t3), step_us, 1e6 / step_us, Ba * 1e6 / step_us);
     if (getenv("V2_PAIR")) {

@@ -1,0 +1,43 @@
+Two-stage output layer (V2_CHEAD): a coarse copy over every row, the exact rows of the sets it ranks highest
+
+The output layer is the largest matrix a step reads in full: 222.5 MB of the 1.11 GB, which is 136 us of the 960 us
+a step at one stream. tools/stream_head2.py measured, outside the engine, that a low-rate copy of that matrix ranks
+the right token near the top: this is that idea built into the engine, where the measurement is the engine's own.
+
+The coarse copy (tools/pack_head_coarse.py, <packed dir>/chead-4.bin, 128.1 MB) holds two bits a weight: four
+Lloyd-Max levels of the rotated, row-scaled weights, stored as bytes around 128 in the fragment order of the same
+m16n8k32 the exact head uses, so k_chead is k_mmq with the trellis decode replaced by one byte permute - four codes
+spread to nibbles are a selector, and the levels are the table. Weight error 11.76 % of the energy, the same number
+tools/stream_head2.py reported for this form outside the engine.
+
+The two passes:
+  1. k_chead over every row, writing the best row of each set of sixteen per column (the TOP = 1 epilogue).
+  2. k_cpick keeps the sets whose coarse best is within a cut of the column's own best - a histogram of (best - value)
+     gives the cut, as the sampler's cut does - and writes them as a list. The set holding the best coarse value
+     takes slot 0 outright, and the tail of the list is -1: a slot the exact pass reads nothing for.
+  3. k_mmq over that list only, through the same qgo, writing its candidates where the one-pass head would have.
+So a pick is decided by exact logits alone; the coarse numbers only choose who gets recomputed. That is why the
+coarse pass may be noisy and the answer still exact.
+
+How noisy it is, measured against the engine's own exact logits over 42 rows of held-out text:
+  coarse logit error sd 0.80 against an exact spread of 2.25, per-row correlation 0.918
+  the exact best token is first in the coarse order in 86 % of rows, never below rank 8
+  the SET holding it is first in 86 % of rows, never below rank 6
+
+What the engine decides differently, counted inside the engine (V2_CHEAD_CHECK=1 has the exact head over every row
+decide the same step alongside, and counts the disagreements; 400 steps at one column, 300 at eight):
+  one column    NG 16: 1.5 %     NG 32: 0 of 400     NG 64: 0     NG 128: 0     NG 256: 0
+  eight columns NG 64: 2.0 %     NG 256: 0 of 2,400
+The budget a column gets is NG / (2 x columns), so what matters is about sixteen sets a column. The default is four
+times that (64 x columns, at most 2,048), which is a hundredth of the matrix at its largest.
+
+Correctness of the plumbing, checked before any of this was believed: with the list covering every set the tokens are
+identical to the exact head's, and the logits bit-identical.
+
+Two faults found by measuring rather than by reasoning, written down because both were invisible in the tokens:
+- The engine's rotation of the input is unnormalized - 1 / sqrt(block) is folded into the row scales - so a row scale
+  without it makes every coarse logit 45 times too large. The ranking is unaffected by a common factor, so the greedy
+  path still answered correctly while the coarse logits were nonsense.
+- The pick list was filled over the columns of a whole octet, including the seven a one-column run does not drive.
+  Their uninitialized values took slots from the one column that mattered: 10 to 20 % of picks differed, and not
+  monotonically in NG, which is what sent me looking.
