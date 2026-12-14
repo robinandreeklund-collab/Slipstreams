@@ -28,7 +28,7 @@ const el = {
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   system: "", temp: 0.7, top_p: 0.95, top_k: 0, max_tokens: 2048, seed: "",
-  base: "", think: true, thinkOpen: false, effort: "", theme: "auto", switchPort: 8210,
+  base: "", think: true, thinkOpen: false, effort: "", folderMode: "read", theme: "auto", switchPort: 8210,
 };
 const store = {
   load(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
@@ -41,7 +41,7 @@ const FIELDS = [
   ["s-system", "system", "string"], ["s-temp", "temp", "number"], ["s-top-p", "top_p", "number"],
   ["s-top-k", "top_k", "number"], ["s-max", "max_tokens", "number"], ["s-seed", "seed", "string"],
   ["s-base", "base", "string"], ["s-switch-port", "switchPort", "number"],
-  ["s-effort", "effort", "string"],
+  ["s-effort", "effort", "string"], ["s-folder-mode", "folderMode", "string"],
   ["s-think", "think", "bool"], ["s-think-open", "thinkOpen", "bool"],
 ];
 function fieldsFromCfg() {
@@ -250,7 +250,26 @@ function meterHTML(m, extra) {
   return out;
 }
 
+const TOOL_SAID = { read_file: "Read", list_files: "Listed", write_file: "Wrote" };
+function toolNode(turn) {
+  const node = document.createElement("article");
+  node.className = "turn tool";
+  const card = document.createElement("details");
+  card.className = "tool-card" + (turn.ok ? "" : " bad");
+  card.innerHTML = `<summary class="tool-top">`
+    + `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 5.5h5l1.5 2h8.5v9h-15z"/></svg>`
+    + `<b class="tool-k"></b><span class="tool-p num"></span><span class="tool-n"></span></summary>`
+    + `<pre class="tool-body"><code></code></pre>`;
+  card.querySelector(".tool-k").textContent = turn.ok ? (TOOL_SAID[turn.name] || turn.name) : "Refused";
+  card.querySelector(".tool-p").textContent = turn.args || "";
+  card.querySelector(".tool-n").textContent = turn.ok ? (turn.note || "") : turn.content;
+  card.querySelector(".tool-body code").textContent = turn.content;
+  node.append(card);
+  return node;
+}
+
 function drawTurn(turn, index) {
+  if (turn.role === "tool") return toolNode(turn);
   const node = document.createElement("article");
   node.className = "turn " + (turn.role === "user" ? "me" : "it");
   if (turn.role === "user") {
@@ -658,6 +677,220 @@ el.input.addEventListener("paste", (ev) => {
   if (files.length) { ev.preventDefault(); addFiles(files); }
 });
 
+// ---------------------------------------------------------------- the folder the model works in
+// The browser can hold a real handle to a folder the person picks, and read and write inside it. So this is
+// page work: the engine is never asked for a file, only for a tool call, and serve_q4.cu already speaks that
+// protocol. The older servers do not, and the control says so rather than failing quietly.
+//
+// Two layers, and they are not the same thing. The BOUNDARY is the picked folder minus the never-list, and it
+// is enforced here on every call, whatever anyone clicks - no approval reaches outside it. The APPROVAL is
+// judgement, and it is spent only on writes, because a dialog on every read teaches people to click Allow
+// without reading it, and then the one that mattered goes through too.
+const NEVER = [
+  /(^|\/)\.git(\/|$)/i, /(^|\/)\.hg(\/|$)/i, /(^|\/)\.svn(\/|$)/i,
+  /(^|\/)\.env($|\.)/i, /(^|\/)\.ssh(\/|$)/i, /(^|\/)\.aws(\/|$)/i, /(^|\/)\.npmrc$/i,
+  /\.(pem|key|p12|pfx|keystore)$/i, /(^|\/)id_(rsa|ed25519|ecdsa)/i,
+  /(^|\/)node_modules(\/|$)/i, /(^|\/)__pycache__(\/|$)/i,
+];
+const closed = (path) => NEVER.some((re) => re.test(path));
+const FOLDER_OK = typeof window.showDirectoryPicker === "function";
+const READ_CHARS = 6000;                                          // one read may not eat the whole window
+const LIST_CAP = 300;
+const TOOL_ROUNDS = 6;
+
+let root = null;                                                  // FileSystemDirectoryHandle, or nothing
+let grants = [];                                                  // folders the person has opened for writing, this conversation
+
+const idb = {
+  open: () => new Promise((ok, no) => {
+    const r = indexedDB.open("slipstream", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("h");
+    r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+  }),
+  async get(k) { const db = await idb.open(); return new Promise((ok, no) => { const q = db.transaction("h").objectStore("h").get(k); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); }); },
+  async set(k, v) { const db = await idb.open(); return new Promise((ok, no) => { const q = db.transaction("h", "readwrite").objectStore("h").put(v, k); q.onsuccess = () => ok(); q.onerror = () => no(q.error); }); },
+};
+
+async function folderRemember() { try { await idb.set("folder", root); } catch { /* no memory: pick it again next time */ } }
+async function folderRestore() {
+  if (!FOLDER_OK) return folderDraw();
+  try {
+    const h = await idb.get("folder");
+    if (h) root = h;                                              // kept; it asks again the first time it is used
+  } catch { /* nothing kept */ }
+  folderDraw();
+}
+async function folderAsk(mode) {
+  if (!root) return false;
+  if (typeof root.queryPermission !== "function") return true;    // a handle with no gate is already open
+  if ((await root.queryPermission({ mode })) === "granted") return true;
+  return (await root.requestPermission({ mode })) === "granted";
+}
+
+function folderDraw() {
+  const now = $("folder-now"), drop = $("folder-drop"), pick = $("folder-pick");
+  if (!FOLDER_OK) {
+    now.textContent = "this browser cannot open a folder";
+    pick.disabled = true; drop.hidden = true;
+    return;
+  }
+  now.textContent = root ? root.name : "none chosen";
+  now.classList.toggle("num", !!root);
+  drop.hidden = !root;
+}
+$("folder-pick")?.addEventListener("click", async () => {
+  try {
+    root = await window.showDirectoryPicker({ mode: "readwrite", id: "slipstream-workspace" });
+    grants = [];
+    await folderRemember();
+    folderDraw();
+    flash(`The model may read ${root.name}. Writing still asks, unless you change that here.`);
+  } catch { /* the person closed the picker */ }
+});
+$("folder-drop")?.addEventListener("click", async () => {
+  root = null; grants = [];
+  await folderRemember();
+  folderDraw();
+  flash("The folder is closed. The model has no way to any file now.");
+});
+
+// Walking the path, and refusing to leave the folder however the path is spelled.
+async function walk(path, make) {
+  const parts = String(path || "").replace(/\\/g, "/").split("/").filter((p) => p && p !== ".");
+  if (!parts.length) throw new Error("no file was named");
+  if (parts.some((p) => p === "..")) throw new Error("a path may not climb out of the folder");
+  const rel = parts.join("/");
+  if (closed(rel)) throw new Error(`${rel} is on the never list, which no permission opens`);
+  let dir = root;
+  for (let i = 0; i < parts.length - 1; i++) dir = await dir.getDirectoryHandle(parts[i], { create: !!make });
+  return { dir, name: parts[parts.length - 1], rel };
+}
+
+async function listing(dir, prefix, out, depth) {
+  for await (const [name, h] of dir.entries()) {
+    if (out.length >= LIST_CAP) return;
+    const rel = prefix ? `${prefix}/${name}` : name;
+    if (closed(rel)) continue;
+    if (h.kind === "directory") {
+      out.push(rel + "/");
+      if (depth > 0) await listing(h, rel, out, depth - 1);
+    } else out.push(rel);
+  }
+}
+
+// The tools the engine is offered. Nothing is offered that the mode does not allow, so a refusal is a
+// setting rather than a surprise in the middle of an answer.
+function toolSpecs() {
+  if (!root) return null;
+  const fn = (name, description, properties, required) =>
+    ({ type: "function", function: { name, description, parameters: { type: "object", properties, required } } });
+  const out = [
+    fn("list_files", "List the files and folders inside the workspace folder.",
+       { dir: { type: "string", description: "A folder inside the workspace. Leave it out for the top." } }, []),
+    fn("read_file", "Read a text file from the workspace folder.",
+       { path: { type: "string", description: "The file's path inside the workspace." } }, ["path"]),
+  ];
+  if (cfg.folderMode !== "read") {
+    out.push(fn("write_file", "Write a text file in the workspace folder. The person is asked first unless they have said otherwise.",
+      { path: { type: "string" }, content: { type: "string" } }, ["path", "content"]));
+  }
+  return out;
+}
+
+async function runTool(name, args) {
+  if (!root) return { ok: false, text: "No folder is open. The person has not given this chat one." };
+  if (name === "list_files") {
+    if (!(await folderAsk("read"))) return { ok: false, text: "The person did not allow reading the folder." };
+    let dir = root, where = "";
+    if (args.dir) { const w = await walk(args.dir + "/."); dir = await w.dir.getDirectoryHandle(w.name).catch(() => w.dir); where = args.dir; }
+    const out = [];
+    await listing(dir, where, out, 2);
+    return { ok: true, text: out.length ? out.join("\n") + (out.length >= LIST_CAP ? `\n(stopped at ${LIST_CAP} entries)` : "") : "(empty)",
+             note: `${out.length} entries` };
+  }
+  if (name === "read_file") {
+    if (!(await folderAsk("read"))) return { ok: false, text: "The person did not allow reading the folder." };
+    const w = await walk(args.path);
+    const file = await (await w.dir.getFileHandle(w.name)).getFile();
+    const text = await file.text();
+    const cut = text.length > READ_CHARS;
+    return { ok: true, text: cut ? text.slice(0, READ_CHARS) + "\n(cut here: the rest did not fit)" : text,
+             note: cut ? `${fmt(READ_CHARS)} of ${fmt(text.length)} characters` : `${fmt(text.length)} characters` };
+  }
+  if (name === "write_file") {
+    if (cfg.folderMode === "read") return { ok: false, text: "This chat is set to read only." };
+    const w = await walk(args.path, true);
+    if (cfg.folderMode === "ask" && !grants.some((g) => w.rel === g || w.rel.startsWith(g + "/"))) {
+      const say = await askWrite(w.rel, String(args.content ?? ""));
+      if (!say.allow) return { ok: false, text: "The person refused this write." };
+      if (say.scope) grants.push(say.scope);
+    }
+    if (!(await folderAsk("readwrite"))) return { ok: false, text: "The person did not allow writing to the folder." };
+    const h = await w.dir.getFileHandle(w.name, { create: true });
+    const stream = await h.createWritable();
+    await stream.write(String(args.content ?? ""));
+    await stream.close();
+    return { ok: true, text: `Written: ${w.rel}`, note: `${fmt(String(args.content ?? "").length)} characters` };
+  }
+  return { ok: false, text: `There is no tool called ${name}.` };
+}
+
+// Asking, with the scope editable before the answer is given: a request for one file can be widened to its
+// folder here, which is the difference between one dialog and twenty.
+function askWrite(rel, content) {
+  return new Promise((done) => {
+    const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+    const box = document.createElement("div");
+    box.className = "ask";
+    box.innerHTML = `<div class="ask-in" role="dialog" aria-modal="true" aria-label="Write outside what has been allowed">
+      <p class="ask-h">The model wants to write a file.</p>
+      <label class="ask-f"><span>Where it may write</span><input class="ask-path" type="text" spellcheck="false"></label>
+      <p class="ask-n">Widen it to the folder and it will not ask again for the others in there.</p>
+      <p class="ask-k">What it would write <span class="ask-c"></span></p>
+      <pre class="ask-pre"><code></code></pre>
+      <div class="ask-r">
+        <label><input type="radio" name="ask-scope" value="once" checked> just this once</label>
+        <label><input type="radio" name="ask-scope" value="keep"> and the rest of this conversation</label>
+      </div>
+      <div class="ask-b"><button class="ask-no" type="button">Refuse</button><button class="ask-yes" type="button">Allow</button></div>
+    </div>`;
+    const path = box.querySelector(".ask-path");
+    path.value = rel;
+    box.querySelector(".ask-c").textContent = `${fmt(content.length)} characters`;
+    box.querySelector(".ask-pre code").textContent = content.length > 1200 ? content.slice(0, 1200) + "\n…" : content;
+    const close = (allow) => {
+      const keep = box.querySelector('input[value="keep"]').checked;
+      const typed = path.value.trim().replace(/\/+$/, "");
+      box.remove();
+      document.removeEventListener("keydown", esc);
+      done({ allow, scope: allow && keep ? (typed || dir) : null });
+    };
+    const esc = (ev) => { if (ev.key === "Escape") close(false); };
+    box.querySelector(".ask-yes").addEventListener("click", () => close(true));
+    box.querySelector(".ask-no").addEventListener("click", () => close(false));
+    box.addEventListener("click", (ev) => { if (ev.target === box) close(false); });
+    document.addEventListener("keydown", esc);
+    document.body.append(box);
+    box.querySelector(".ask-yes").focus();
+  });
+}
+
+// One round of calls, turned into the tool turns the next request carries.
+async function runTools(calls) {
+  const out = [];
+  for (const c of calls) {
+    const name = c.function?.name || "";
+    let args = {};
+    try { args = JSON.parse(c.function?.arguments || "{}"); } catch { /* the model wrote something that is not JSON */ }
+    let r;
+    try { r = await runTool(name, args); }
+    catch (err) { r = { ok: false, text: err.message || String(err) }; }
+    out.push({ role: "tool", tool_call_id: c.id, name, content: r.text,
+               ok: r.ok, note: r.note, args: args.path || args.dir || "" });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- going in circles
 // Two measured failures of the same shape: one take repeated a single line 237 times across 8,155 tokens,
 // another deliberated for 3,800 tokens and never closed the block. Turning reasoning off answered the same
@@ -696,7 +929,12 @@ el.thread.addEventListener("click", (ev) => {
 // ---------------------------------------------------------------- sending
 function messages() {
   const out = cfg.system.trim() ? [{ role: "system", content: cfg.system.trim() }] : [];
-  for (const t of turns) out.push({ role: t.role, content: t.content });
+  for (const t of turns) {
+    if (t.role === "tool") { out.push({ role: "tool", tool_call_id: t.tool_call_id, name: t.name, content: t.content }); continue; }
+    const m = { role: t.role, content: t.content };
+    if (t.tool_calls) m.tool_calls = t.tool_calls.map((c) => ({ id: c.id, type: "function", function: c.function }));
+    out.push(m);
+  }
   return out;
 }
 function body() {
@@ -710,6 +948,8 @@ function body() {
     stream: true,
     stream_options: { include_usage: true },
   };
+  const tools = toolSpecs();
+  if (tools) req.tools = tools;                                   // ignored by a server that has no tool calling
   if (!cfg.think) req.enable_thinking = false;
   // serve_q4.cu validates this as xhigh | high | low | off; every other server reads the body field by
   // field and simply never asks for it, so sending it costs nothing where it is not understood.
@@ -719,7 +959,7 @@ function body() {
   return req;
 }
 
-async function send(text) {
+async function send(text, round = 0) {
   if (live) return;
   if (text != null) {
     const { content, files } = composeUser(text);
@@ -748,7 +988,7 @@ async function send(text) {
   const thinkKey = thinkBox?.querySelector(".think-k");
   const thinkPeek = thinkBox?.querySelector(".think-peek");
   live = { node, answer: "", thought: "", inThink: !!cfg.think, frames: 0, t0: performance.now(), tFirst: 0, tLast: 0, tThink: 0, usage: null, why: null,
-           seen: new Map(), scanAt: 0, loop: null, sentChars: promptChars() };
+           seen: new Map(), scanAt: 0, loop: null, calls: null, channel: false, sentChars: promptChars() };
   document.body.dataset.live = "1";
   el.send.disabled = false;
 
@@ -774,6 +1014,16 @@ async function send(text) {
     toBottom(false);
   };
   const touch = () => { if (!raf) raf = requestAnimationFrame(paint); };
+  function shutThink(now) {
+    live.inThink = false; live.tThink = now;
+    live.scanAt = 0; live.seen.clear();                           // a loop while thinking and a loop in the answer are two events
+    live.thought = live.thought.replace(/^\n+/, "").trimEnd();
+    if (thinkBody) thinkBody.textContent = live.thought;
+    if (thinkBox) thinkBox.open = false;
+    if (thinkKey) thinkKey.textContent = live.thought ? `Thought for ${fmt((now - live.t0) / 1000, 1)} s` : "Thought about nothing";
+    if (thinkPeek) thinkPeek.textContent = "";
+    if (!live.thought && thinkBox) thinkBox.remove();
+  }
 
   abort = new AbortController();
   let failure = null;
@@ -809,24 +1059,31 @@ async function send(text) {
         const choice = ev.choices?.[0];
         if (!choice) continue;
         if (choice.finish_reason) live.why = choice.finish_reason;
+        // The Qwen4 server sends its tool calls whole, in the last frame, beside the finish reason -
+        // not as fragments to be stitched together, the way the OpenAI wire does it.
+        if (choice.delta?.tool_calls) live.calls = choice.delta.tool_calls;
+        // Two servers, two ways of marking the reasoning. serve.cu opens <think> in the prompt and the
+        // model closes it in the content; serve_q4.cu puts it on a channel of its own. Reading only the
+        // first means the Qwen4 server appears to think in silence.
+        const reason = choice.delta?.reasoning_content ?? "";
         const piece = choice.delta?.content ?? choice.text ?? "";
-        if (!piece) continue;
+        if (!piece && !reason) continue;
         const now = performance.now();
         if (!live.frames) live.tFirst = now;
         live.frames++; live.tLast = now;
-        if (live.inThink) {
+        if (reason) {
+          live.channel = true;                                    // a server that says which is which
+          live.thought += reason;
+        } else if (live.channel) {
+          if (live.inThink) shutThink(now);
+          live.answer += piece;
+        } else if (live.inThink) {
           live.thought += piece;
           const end = live.thought.indexOf("</think>");
           if (end >= 0) {                                         // the chat prompt opens <think>, the model closes it
             live.answer = live.thought.slice(end + 8).replace(/^\n+/, "");
             live.thought = live.thought.slice(0, end).replace(/^\n+/, "").trimEnd();
-            live.inThink = false; live.tThink = now;
-            live.scanAt = 0; live.seen.clear();
-            if (thinkBody) thinkBody.textContent = live.thought;
-            if (thinkBox) thinkBox.open = false;
-            if (thinkKey) thinkKey.textContent = live.thought ? `Thought for ${fmt((now - live.t0) / 1000, 1)} s` : "Thought about nothing";
-            if (thinkPeek) thinkPeek.textContent = "";
-            if (!live.thought && thinkBox) thinkBox.remove();
+            shutThink(now);
           }
         } else {
           live.answer += piece;
@@ -865,8 +1122,26 @@ async function send(text) {
   if (thinkBody) thinkBody.textContent = live.thought;
   if (thinkKey && live.thought) thinkKey.textContent = `Thought for ${fmt(((live.tThink || live.tLast) - live.t0) / 1000, 1)} s`;
 
+  const think_s = live.thought ? ((live.tThink || live.tLast) - live.t0) / 1000 : undefined;
+
+  // The model asked for a file. Keep the turn, run the calls, and come back with what they said.
+  if (live.calls?.length && !failure) {
+    const calls = live.calls;
+    turns.push({ role: "assistant", content: live.answer, think: live.thought || undefined, think_s, tool_calls: calls, meter: m });
+    saveChat();
+    live = null; abort = null;
+    document.body.dataset.live = "0";
+    const said = await runTools(calls);
+    turns.push(...said);
+    saveChat(); redraw(); ctxDraw(); toBottom(wasPinned);
+    if (round < TOOL_ROUNDS) return send(null, round + 1);
+    flash(`Stopped after ${TOOL_ROUNDS} rounds of tool calls without an answer.`);
+    settleHint();
+    el.send.disabled = !canSend();
+    return;
+  }
+
   if (live.answer || live.thought) {
-    const think_s = live.thought ? ((live.tThink || live.tLast) - live.t0) / 1000 : undefined;
     turns.push({ role: "assistant", content: live.answer, think: live.thought || undefined, think_s, meter: m });
     meter.innerHTML = meterHTML(m, AGAIN);
     saveChat();
@@ -953,4 +1228,5 @@ el.send.disabled = true;
 grow();
 el.input.focus({ preventScroll: true });
 probe(false);
+folderRestore();
 window.addEventListener("online", () => probe(false));

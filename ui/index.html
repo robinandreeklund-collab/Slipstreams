@@ -98,6 +98,28 @@
         <span class="f-h">Where <span class="num">switch.py</span> listens, if you run it. The model button
           appears only while it answers.</span>
       </label>
+      <div class="f f-wide">
+        <span class="f-k">Folder the model may work in</span>
+        <div class="folder-row">
+          <span class="folder-now" id="folder-now">none chosen</span>
+          <button class="ghost" id="folder-pick" type="button">Choose folder</button>
+          <button class="ghost" id="folder-drop" type="button" hidden>Forget it</button>
+        </div>
+        <span class="f-h">The folder is the boundary, and nothing outside it can be reached whatever is
+          allowed. <span class="num">.git</span>, <span class="num">.env</span>, keys and
+          <span class="num">node_modules</span> stay closed inside it too. Only a server with tool calling
+          can use this; today that is the Qwen4 one.</span>
+      </div>
+      <label class="f">
+        <span class="f-k">What it may do there</span>
+        <select id="s-folder-mode">
+          <option value="read">read only</option>
+          <option value="ask">ask before each write</option>
+          <option value="write">write without asking, inside the folder</option>
+        </select>
+        <span class="f-h">Reading inside the folder is silent on purpose: a dialog on every read is one
+          nobody reads by the tenth time.</span>
+      </label>
       <label class="f">
         <span class="f-k">How hard to think</span>
         <select id="s-effort">

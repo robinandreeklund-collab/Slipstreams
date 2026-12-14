@@ -59,6 +59,8 @@ class Handler(BaseHTTPRequestHandler):
     ttft = 0.0029                                           # and its time to the first token, same measurement
     seq = 0
     stuck = False
+    tool_call = None
+    tool_path = "README.md"
     files = {}                                              # three fixed paths, read once, as the engine does
 
     INFO = {"model": "slipstream", "format": "s3p5h", "hidden": 2048, "layers": 24, "vocab": 248320,
@@ -109,6 +111,35 @@ class Handler(BaseHTTPRequestHandler):
                                                   "type": "invalid_request_error"}})
 
         rid = self.new_id()
+
+        # Offered tools and nothing has been looked at yet: ask for a file, in the frames serve_q4.cu writes
+        # -- the whole call in the last delta, beside the finish reason, not stitched from fragments.
+        msgs = req.get("messages", [])
+        if req.get("tools") and not any(m.get("role") == "tool" for m in msgs):
+            name = {"list": "list_files", "write": "write_file"}.get(self.tool_call, "read_file")
+            args = ("{}" if name == "list_files"
+                    else json.dumps({"path": self.tool_path, "content": "pdl: three arms, one build each\n"})
+                    if name == "write_file" else json.dumps({"path": self.tool_path}))
+            call = {"index": 0, "id": "call_1", "type": "function",
+                    "function": {"name": name, "arguments": args}}
+            if not req.get("stream"):
+                return self.send_json(200, self.head(rid) | {
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "", "tool_calls": [call]},
+                                 "finish_reason": "tool_calls"}],
+                    "usage": self.usage(prompt_tokens, 1)})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            time.sleep(self.ttft)
+            self.frame(self.head(rid) | {"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [call]},
+                                                      "finish_reason": "tool_calls"}]})
+            if req.get("stream_options", {}).get("include_usage"):
+                self.frame(self.head(rid) | {"choices": [], "usage": self.usage(prompt_tokens, 1)})
+            self.wfile.write(b"e\r\ndata: [DONE]\n\n\r\n0\r\n\r\n")
+            return
+
         think = req.get("enable_thinking", True)
         answer = STUCK if self.stuck else LOREM
         text = ("\n" + (STUCK if self.stuck else THOUGHT) + "\n</think>\n\n" if think else "") + answer
@@ -178,8 +209,11 @@ def main():
     ap.add_argument("--dir", default=os.path.dirname(os.path.abspath(__file__)), help="where the interface is")
     ap.add_argument("--context", type=int, default=1024, help="the context to claim and to refuse past")
     ap.add_argument("--stuck", action="store_true", help="reply with the repeating take, to check the warning")
+    ap.add_argument("--tool-call", choices=("read", "list", "write"), help="when tools are offered, ask for a file first")
+    ap.add_argument("--tool-path", default="README.md", help="the file --tool-call read asks for")
     args = ap.parse_args()
     Handler.rate, Handler.ttft, Handler.stuck = args.rate, args.ttft / 1000.0, args.stuck
+    Handler.tool_call, Handler.tool_path = args.tool_call, args.tool_path
     Handler.INFO = dict(Handler.INFO, context=args.context)
     for name, kind in (("index.html", "text/html; charset=utf-8"), ("app.css", "text/css; charset=utf-8"),
                        ("app.js", "text/javascript; charset=utf-8")):
