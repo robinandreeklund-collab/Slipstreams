@@ -2,3 +2,5 @@ slipstream-chat-demo.exe
 demo-assets.h
 *.obj
 *.pdb
+models.json
+engine-*.log

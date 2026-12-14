@@ -1,0 +1,31 @@
+[
+  {
+    "id": "2b",
+    "label": "2B",
+    "note": "the small one, and the one the released package carries",
+    "binary": "../engine/serve.exe",
+    "weights": "%USERPROFILE%/.cache/<your pack dir>/<the 2B pack>",
+    "slots": 8,
+    "env": { "V2_Q": "s3p5h", "ENGINE_CTX": "4096" }
+  },
+  {
+    "id": "9b",
+    "label": "9B",
+    "note": "four times the model, about a quarter of the speed",
+    "binary": "../engine/serve-9b.exe",
+    "weights": "%USERPROFILE%/.cache/<your pack dir>/<the 9B pack>",
+    "slots": 8,
+    "env": { "V2_Q": "s3p5h", "ENGINE_CTX": "4096" }
+  },
+  {
+    "id": "q4",
+    "label": "Qwen4 35B-A3B",
+    "note": "needs about 19 GB on the card and a large table in host memory",
+    "binary": "../engine/serve-q4.exe",
+    "weights": "%USERPROFILE%/.cache/<your pack dir>/<the Qwen4 pack>",
+    "slots": 8,
+    "args": ["{weights}", "s4", "{slots}", "{port}"],
+    "page": false,
+    "env": { "ENGINE_CTX": "4096" }
+  }
+]

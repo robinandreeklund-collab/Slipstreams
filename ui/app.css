@@ -196,3 +196,24 @@ body[data-live="1"] .i-stop { display: block; }
   .sheet-in { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 1ms !important; animation-duration: 1ms !important; } }
+
+/* ---------------------------------------------------------------- changing model */
+/* The button sits beside the engine status and stays hidden unless a launcher answers, so a page served by the
+   released package - which carries no launcher - looks exactly as it did before. */
+.models { position: relative; display: flex; flex: none; }
+.model-btn { display: flex; align-items: center; gap: 5px; height: 32px; padding: 0 7px 0 10px; border: 1px solid var(--ln2); border-radius: 8px; background: none; color: var(--ink2); font: inherit; font-size: 13px; cursor: pointer; transition: background-color 160ms var(--e), color 160ms var(--e), border-color 160ms var(--e); }
+.model-btn:hover { background: var(--well); color: var(--ink); border-color: var(--ln); }
+.model-btn:disabled { cursor: progress; color: var(--ink3); }
+.model-btn .caret { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; opacity: .65; }
+.model-now { white-space: nowrap; }
+
+.model-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; min-width: 268px; padding: 5px; border: 1px solid var(--ln2); border-radius: 10px; background: var(--bar); box-shadow: 0 12px 30px rgb(0 0 0 / .3); }
+.model-row { display: block; width: 100%; text-align: left; padding: 7px 9px; border: 0; border-radius: 7px; background: none; color: var(--ink); font: inherit; cursor: pointer; transition: background-color 140ms var(--e); }
+.model-row:hover:not(:disabled) { background: var(--well); }
+.model-row:disabled { cursor: default; color: var(--ink3); }
+.model-row-k { display: block; font-size: 14px; }
+.model-row-h { display: block; margin-top: 2px; font-size: 12px; color: var(--ink3); }
+.model-tag { margin-left: 6px; padding: 1px 5px; border-radius: 5px; background: var(--well); color: var(--ink3); font-size: 11px; vertical-align: 1px; }
+
+.model-foot, .model-err { margin: 5px 4px 2px; padding: 6px 5px 0; border-top: 1px solid var(--ln2); font-size: 12px; color: var(--ink3); line-height: 1.5; }
+.model-err { color: var(--bad); }

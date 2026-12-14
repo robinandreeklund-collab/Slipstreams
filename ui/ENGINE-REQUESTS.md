@@ -40,6 +40,31 @@ rather than `*`.
 
 ## Open
 
+### The Qwen4 server does not serve the chat page
+
+`engine/serve_q4.cu` answers `/v1/completions`, `/v1/chat/completions`, `/health` and `/v1/models`, and nothing
+else. It has no `/v1/info` and it does not read `ui/` from disk the way `serve.cu` does, so a browser pointed at
+it gets nothing back for `/`.
+
+This is what stops the chat page from offering Qwen4. The page can switch between models that are served by
+builds of `serve.cu` - the 2B and the 9B differ only in compile-time dimensions - because each of those serves
+the page itself, so after a switch the same address still has a page on it. Switching to the Qwen4 server would
+leave the reader looking at a connection error. The launcher refuses that switch by hand today, with the reason
+written out, which is honest but is not the same as it working.
+
+**What is needed:** the same two things `serve.cu` already does. Serve `index.html`, `app.css` and `app.js` from
+`ui/`, and answer `/v1/info` with the model's dimensions. The page needs no change: it reads whatever `/v1/info`
+reports and draws its header from that.
+
+**Why it belongs in the engine:** the only alternative from this side is to put something in front of the engine
+that serves the page and passes requests through, and that is a copy of every token on the hot path for a
+cosmetic reason. The engine already has the file-reading code; it is in `serve.cu` and not in `serve_q4.cu`.
+
+**What it is worth:** the page is the only way to use Qwen4 without writing HTTP by hand, and Qwen4 is the
+largest model here. It is also the one a reader is most likely to want to try. Against that, it is a
+convenience: the server answers API requests correctly today, and nothing is broken for anybody using it that
+way.
+
 ### A repetition penalty in the sampler
 
 `Samp` carries temperature, `top_p` and `top_k` and nothing else, so there is no way to damp a model that starts

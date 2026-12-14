@@ -27,6 +27,15 @@
       <span class="status-text" id="status-text">connecting</span>
     </button>
 
+    <div class="models" id="models" hidden>
+      <button class="model-btn" id="model-btn" type="button" aria-haspopup="menu" aria-expanded="false"
+              aria-controls="model-menu" title="Change the model this page talks to">
+        <span class="model-now" id="model-now">model</span>
+        <svg viewBox="0 0 20 20" aria-hidden="true" class="caret"><path d="M6 8.3 10 12.3 14 8.3"/></svg>
+      </button>
+      <div class="model-menu" id="model-menu" role="menu" hidden></div>
+    </div>
+
     <span class="bar-sp"></span>
 
     <button class="icon" id="new-chat" type="button" title="New conversation" aria-label="New conversation">
@@ -76,6 +85,12 @@
         <span class="f-k">Engine</span>
         <input id="s-base" type="text" placeholder="same origin as this page" spellcheck="false">
         <span class="f-h">Another address needs the engine to send CORS headers; today it sends none.</span>
+      </label>
+      <label class="f">
+        <span class="f-k">Model launcher port</span>
+        <input id="s-switch-port" type="number" min="1" max="65535" step="1" inputmode="numeric">
+        <span class="f-h">Where <span class="num">switch.py</span> listens, if you run it. The model button
+          appears only while it answers.</span>
       </label>
       <label class="f f-row">
         <input id="s-think" type="checkbox">

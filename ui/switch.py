@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""Starts and stops engines so the chat page can switch models.
+
+One model is served at a time, always on the same port, because the models do not fit on the card together.
+Switching therefore means: stop the engine that is running, start the next one, wait until it answers, and let
+the page reload. The page talks straight to the engine as it always did - this process is never in the request
+path and never sees a token.
+
+It is a development tool for a machine with several packed models on it. The released package does not include
+it, and the chat page works exactly as before when it is not running.
+
+    python switch.py [--port 8210] [--engine-port 8212] [--models models.json]
+
+Reads models.json next to this file. Start from models.example.json and put your own paths in it; models.json
+is not committed, because it holds paths from your own disk.
+"""
+
+import argparse, json, os, re, socket, subprocess, sys, threading, time, urllib.error, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+# the engine is reached over the loopback interface only, and so is this
+HOST = "127.0.0.1"
+# 1234 is spoken for on this machine and must not be used
+FORBIDDEN_PORTS = {1234}
+
+
+class Engines:
+    """The one engine process this launcher owns, if any."""
+
+    def __init__(self, port, models):
+        self.port = port
+        self.models = models
+        self.current = None          # model id
+        self.proc = None
+        self.lock = threading.RLock()
+        self.last_error = None
+
+    # -- looking --------------------------------------------------------------------------------------------
+
+    def port_busy(self):
+        with socket.socket() as s:
+            s.settimeout(0.25)
+            return s.connect_ex((HOST, self.port)) == 0
+
+    def health(self, timeout=0.4):
+        try:
+            with urllib.request.urlopen(f"http://{HOST}:{self.port}/health", timeout=timeout) as r:
+                return r.status == 200
+        except Exception:
+            return False
+
+    def info(self):
+        try:
+            with urllib.request.urlopen(f"http://{HOST}:{self.port}/v1/info", timeout=0.6) as r:
+                return json.load(r)
+        except Exception:
+            return None
+
+    def mine(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def state(self):
+        """What is true right now, including an engine this launcher did not start."""
+        with self.lock:
+            up = self.health()
+            foreign = up and not self.mine()
+            out = {
+                "port": self.port,
+                "up": up,
+                "running": self.current if (up and self.mine()) else None,
+                "foreign": foreign,
+                "last_error": self.last_error,
+                "models": [],
+            }
+            if foreign:
+                out["foreign_info"] = self.info()
+            for m in self.models:
+                out["models"].append({
+                    "id": m["id"],
+                    "label": m.get("label", m["id"]),
+                    "note": m.get("note", ""),
+                    "page": m.get("page", True),
+                    "ready": Path(m["binary"]).is_file() and Path(m["weights"]).is_dir(),
+                    "missing": [
+                        kind for kind, ok in (
+                            ("binary", Path(m["binary"]).is_file()),
+                            ("weights", Path(m["weights"]).is_dir()),
+                        ) if not ok
+                    ],
+                })
+            return out
+
+    # -- changing -------------------------------------------------------------------------------------------
+
+    def stop(self):
+        """Stop only what this launcher started."""
+        with self.lock:
+            if not self.mine():
+                self.proc, self.current = None, None
+                return True
+            pid = self.proc.pid
+            # /T because the engine is started through a shell on Windows and the child is what listens
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           capture_output=True, text=True)
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+            self.proc, self.current = None, None
+            # the socket takes a moment to come free
+            for _ in range(40):
+                if not self.port_busy():
+                    break
+                time.sleep(0.25)
+            return not self.port_busy()
+
+    def start(self, model_id, wait=180):
+        with self.lock:
+            self.last_error = None
+            m = next((x for x in self.models if x["id"] == model_id), None)
+            if m is None:
+                return False, f"no model called {model_id!r} in models.json"
+
+            binary, weights = Path(m["binary"]), Path(m["weights"])
+            if not m.get("page", True):
+                return False, (f"{m.get('label', model_id)} is served by a build that does not carry the chat "
+                               f"page, so switching to it would leave this page with nothing to load. Start it by "
+                               f"hand and use the API directly until that server serves the page.")
+            if not binary.is_file():
+                return False, f"the binary for {m.get('label', model_id)} is not there: {binary.name}"
+            if not weights.is_dir():
+                return False, f"the weights for {m.get('label', model_id)} are not there: {weights.name}"
+
+            if self.health() and not self.mine():
+                return False, (f"something is already answering on port {self.port} and this launcher did not "
+                               f"start it, so it will not be stopped from here")
+
+            if not self.stop():
+                return False, f"port {self.port} did not come free"
+
+            env = dict(os.environ)
+            env.update({k: str(v) for k, v in (m.get("env") or {}).items()})
+            # not every server takes the same arguments: the Qwen4 one wants its quantisation tag positionally,
+            # so a model may give its own template rather than take the usual <weights> <slots> <port>
+            slots = str(m.get("slots", 8))
+            template = m.get("args") or ["{weights}", "{slots}", "{port}"]
+            fills = {"weights": str(weights), "slots": slots, "port": str(self.port)}
+            cmd = [str(binary)] + [str(a).format(**fills) for a in template]
+            log_path = HERE / f"engine-{model_id}.log"
+            try:
+                log = open(log_path, "w", encoding="utf-8", errors="replace")
+            except OSError as e:
+                return False, f"could not open {log_path.name}: {e}"
+            try:
+                self.proc = subprocess.Popen(
+                    # the engine looks for ui/ relative to where it is run, so run it from the directory above
+                    # this one: the page it serves is then the one beside this launcher, which is the one being
+                    # worked on. A model may name its own cwd if its server wants a different place.
+                    cmd, env=env, cwd=str(Path(m["cwd"]).expanduser() if m.get("cwd") else HERE.parent),
+                    stdout=log, stderr=subprocess.STDOUT,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except OSError as e:
+                log.close()
+                return False, f"could not start it: {e}"
+            finally:
+                log.close()                                # the child holds its own handle
+
+            # a 9B takes a while to read off disk the first time; report the wait rather than hide it
+            deadline = time.time() + wait
+            while time.time() < deadline:
+                if self.proc.poll() is not None:
+                    code = self.proc.returncode
+                    self.proc = None
+                    tail = ""
+                    try:                                   # the reason is in the log, so quote it rather than
+                        lines = log_path.read_text(         # telling the reader to go and look
+                            encoding="utf-8", errors="replace").strip().splitlines()
+                        if lines:
+                            tail = " Last line: " + lines[-1].strip()
+                    except OSError:
+                        pass
+                    return False, (f"{m.get('label', model_id)} stopped on its own while loading "
+                                   f"(exit {code}).{tail} The whole log is in {log_path.name}.")
+                if self.health():
+                    self.current = model_id
+                    return True, None
+                time.sleep(0.4)
+            self.stop()
+            return False, f"{m.get('label', model_id)} did not answer within {wait} s"
+
+
+def load_models(path):
+    if not path.is_file():
+        sys.exit(f"{path.name} is not there. Copy models.example.json to {path.name} and put your own paths in it.")
+    try:
+        models = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        sys.exit(f"{path.name} is not valid JSON: {e}")
+    if not isinstance(models, list) or not models:
+        sys.exit(f"{path.name} should be a list of models, and it is not empty.")
+    seen = set()
+    for m in models:
+        for key in ("id", "binary", "weights"):
+            if not isinstance(m.get(key), str) or not m[key]:
+                sys.exit(f"every model in {path.name} needs a {key}; one does not have it.")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", m["id"]):
+            sys.exit(f"model id {m['id']!r} should be lower case letters, digits and dashes.")
+        if m["id"] in seen:
+            sys.exit(f"two models in {path.name} are both called {m['id']!r}.")
+        seen.add(m["id"])
+        m["binary"] = os.path.expandvars(os.path.expanduser(m["binary"]))
+        m["weights"] = os.path.expandvars(os.path.expanduser(m["weights"]))
+    return models
+
+
+PAGE = """<!doctype html><meta charset=utf-8><title>Slipstream models</title>
+<style>body{font:15px/1.55 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1.2rem;
+background:#0c1114;color:#dfe7ea}a{color:#19ad92}code{background:#121a1f;padding:.1rem .35rem;border-radius:.25rem}</style>
+<h1>Slipstream models</h1>
+<p>This launcher starts and stops engines so the chat page can switch between models. Open the chat itself at
+<a href="http://127.0.0.1:%(port)d/">127.0.0.1:%(port)d</a> and use the model button in its header.</p>
+<p>It is answering, so the chat page will find it. Nothing here needs to stay open.</p>
+"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "slipstream-switch"
+
+    def log_message(self, fmt, *a):            # one line per switch, not one per poll
+        if self.command == "POST":
+            sys.stderr.write("%s %s\n" % (self.command, self.path))
+
+    # the chat page is served by the engine, so it reaches this launcher from another port. Only loopback
+    # origins are allowed, and this process holds nothing worth stealing in any case.
+    def _cors(self):
+        origin = self.headers.get("Origin", "")
+        if re.fullmatch(r"https?://(127\.0\.0\.1|\[::1\]|localhost)(:\d+)?", origin or ""):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+
+    def _send(self, code, body, ctype="application/json"):
+        raw = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith("text") else ""))
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self._cors()
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.end_headers()
+
+    def do_GET(self):
+        if self.path.split("?")[0] in ("/", "/index.html"):
+            return self._send(200, PAGE % {"port": self.server.engines.port}, "text/html")
+        if self.path.split("?")[0] == "/models":
+            return self._send(200, json.dumps(self.server.engines.state()))
+        self._send(404, json.dumps({"error": "not found"}))
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except json.JSONDecodeError:
+            return self._send(400, json.dumps({"error": "the body is not JSON"}))
+        eng = self.server.engines
+
+        if path == "/stop":
+            ok = eng.stop()
+            return self._send(200, json.dumps({"ok": ok, **eng.state()}))
+
+        if path == "/start":
+            want = body.get("id")
+            if eng.current == want and eng.health() and eng.mine():
+                return self._send(200, json.dumps({"ok": True, "already": True, **eng.state()}))
+            ok, err = eng.start(want)
+            eng.last_error = err
+            return self._send(200 if ok else 409, json.dumps({"ok": ok, "error": err, **eng.state()}))
+
+        self._send(404, json.dumps({"error": "not found"}))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="start and stop Slipstream engines for the chat page")
+    ap.add_argument("--port", type=int, default=8210, help="where this launcher listens (default 8210)")
+    ap.add_argument("--engine-port", type=int, default=8212, help="where the engine is served (default 8212)")
+    ap.add_argument("--models", default=str(HERE / "models.json"), help="the model table")
+    ap.add_argument("--start", metavar="ID", help="start this model at once")
+    a = ap.parse_args()
+
+    for p, what in ((a.port, "--port"), (a.engine_port, "--engine-port")):
+        if p in FORBIDDEN_PORTS:
+            sys.exit(f"{what} {p} is spoken for on this machine; pick another.")
+    if a.port == a.engine_port:
+        sys.exit("the launcher and the engine cannot share a port.")
+
+    engines = Engines(a.engine_port, load_models(Path(a.models)))
+    srv = ThreadingHTTPServer((HOST, a.port), Handler)
+    srv.engines = engines
+    srv.daemon_threads = True
+
+    print(f"[switch] listening on http://{HOST}:{a.port}/")
+    print(f"[switch] engines are served at http://{HOST}:{a.engine_port}/ - open that for the chat")
+    print(f"[switch] {len(engines.models)} models: " + ", ".join(m["id"] for m in engines.models))
+    if engines.health() and not engines.mine():
+        print(f"[switch] note: something is already answering on {a.engine_port} and this launcher did not start"
+              f" it, so it will not be stopped from here.")
+
+    if a.start:
+        ok, err = engines.start(a.start)
+        print(f"[switch] {a.start}: " + ("ready" if ok else f"did not start - {err}"))
+
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[switch] stopping the engine it started")
+        engines.stop()
+
+
+if __name__ == "__main__":
+    main()

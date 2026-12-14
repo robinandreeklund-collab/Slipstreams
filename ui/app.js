@@ -20,12 +20,13 @@ const el = {
   status: $("status"), statusText: $("status-text"),
   input: $("composer-input"), send: $("send"), form: $("composer"), hint: $("composer-hint"),
   sheet: $("settings"), sheetToggle: $("settings-toggle"),
+  models: $("models"), modelBtn: $("model-btn"), modelNow: $("model-now"), modelMenu: $("model-menu"),
 };
 
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   system: "", temp: 0.7, top_p: 0.95, top_k: 0, max_tokens: 2048, seed: "",
-  base: "", think: true, thinkOpen: false, theme: "auto",
+  base: "", think: true, thinkOpen: false, theme: "auto", switchPort: 8210,
 };
 const store = {
   load(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
@@ -37,7 +38,8 @@ const saveCfg = () => store.save("slipstream.cfg", cfg);
 const FIELDS = [
   ["s-system", "system", "string"], ["s-temp", "temp", "number"], ["s-top-p", "top_p", "number"],
   ["s-top-k", "top_k", "number"], ["s-max", "max_tokens", "number"], ["s-seed", "seed", "string"],
-  ["s-base", "base", "string"], ["s-think", "think", "bool"], ["s-think-open", "thinkOpen", "bool"],
+  ["s-base", "base", "string"], ["s-switch-port", "switchPort", "number"],
+  ["s-think", "think", "bool"], ["s-think-open", "thinkOpen", "bool"],
 ];
 function fieldsFromCfg() {
   for (const [id, key, kind] of FIELDS) {
@@ -309,6 +311,7 @@ async function probe(byHand) {
     el.helloP.innerHTML = describe(false);
     el.helloCmd.hidden = true;
     settleHint();
+    if (byHand || !sw.tried) swLook();
   } catch {
     engine.up = false;
     el.status.dataset.state = "down";
@@ -334,6 +337,112 @@ function describe(short) {
   return parts.length ? `<b>${esc(name)}</b> &#8212; ${parts.join(", ")}.` : `Connected to <b>${esc(name)}</b>. Ask it something.`;
 }
 el.status.addEventListener("click", () => probe(true));
+
+// ------------------------------------------------------------ changing model
+// The models do not fit on the card together, so one engine runs at a time and switching means stopping it and
+// starting the next. A small launcher beside this page does that (ui/switch.py); it listens on its own port and
+// allows this origin itself, so the engine is not changed and never sees a request it would not have seen. The
+// launcher is optional: while it is not answering this control stays hidden and the page behaves as it always did.
+const sw = { models: [], running: null, foreign: false, busy: false, error: null, tried: false };
+const swUrl = (path) => `http://127.0.0.1:${cfg.switchPort || 8210}${path}`;
+
+async function swAsk(path, body) {
+  const res = await fetch(swUrl(path), {
+    method: body ? "POST" : "GET",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+    cache: "no-store",
+  });
+  return res.json();                      // the launcher answers JSON for every outcome, refusals included
+}
+
+async function swLook() {
+  if (sw.busy) return;
+  sw.tried = true;
+  try {
+    const s = await swAsk("/models");
+    sw.models = s.models || [];
+    sw.running = s.running;
+    sw.foreign = !!s.foreign;
+    el.models.hidden = sw.models.length === 0;
+    swDraw();
+  } catch {
+    el.models.hidden = true;              // no launcher running: nothing to offer, and nothing to explain
+  }
+}
+
+function swLabel() {
+  if (sw.busy) return "switching…";
+  const m = sw.models.find((x) => x.id === sw.running);
+  if (m) return m.label;
+  const i = engine.info || {};            // an engine the launcher did not start: say what it is, from its own dims
+  if (i.hidden && i.layers) return `${fmt(i.hidden)}\u00d7${fmt(i.layers)}`;
+  return engine.up ? "unknown model" : "no engine";
+}
+
+function swDraw() {
+  el.modelNow.textContent = swLabel();
+  el.modelBtn.disabled = sw.busy;
+  const rows = sw.models.map((m) => {
+    const running = m.id === sw.running;
+    let state = "", why = "";
+    if (running) state = "running";
+    else if (!m.page) { state = "no page"; why = "this build serves no chat page"; }
+    else if (!m.ready) { state = "missing"; why = `no ${m.missing.join(" and ")} on disk`; }
+    return `<button class="model-row" type="button" role="menuitem" data-id="${esc(m.id)}"
+              ${running || !m.page || !m.ready ? "disabled" : ""}>
+        <span class="model-row-k">${esc(m.label)}${state ? ` <span class="model-tag">${esc(state)}</span>` : ""}</span>
+        <span class="model-row-h">${esc(why || m.note || "")}</span>
+      </button>`;
+  }).join("");
+  const note = sw.foreign && !sw.running
+    ? `<p class="model-foot">The engine answering now was not started here, so it will not be stopped from here.
+       Stop it yourself first, then pick a model.</p>` : "";
+  const err = sw.error ? `<p class="model-err">${esc(sw.error)}</p>` : "";
+  el.modelMenu.innerHTML = rows + note + err;
+}
+
+function swOpen(open) {
+  el.modelMenu.hidden = !open;
+  el.modelBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) swLook();
+}
+
+el.modelBtn.addEventListener("click", () => swOpen(el.modelMenu.hidden));
+document.addEventListener("click", (e) => {
+  if (!el.modelMenu.hidden && !el.models.contains(e.target)) swOpen(false);
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !el.modelMenu.hidden) swOpen(false); });
+
+el.modelMenu.addEventListener("click", async (e) => {
+  const row = e.target.closest(".model-row");
+  if (!row || row.disabled || sw.busy) return;
+  const id = row.dataset.id;
+  const m = sw.models.find((x) => x.id === id);
+
+  sw.busy = true; sw.error = null;
+  clearTimeout(probeTimer);                                  // the engine is about to go away on purpose
+  el.status.dataset.state = "wait";
+  el.statusText.textContent = "switching";
+  el.modelMenu.innerHTML = `<p class="model-foot">Starting <b>${esc(m.label)}</b>. The weights are read off disk,
+    which takes a while the first time.</p>`;
+  el.modelNow.textContent = "switching\u2026";               // not swDraw: it would wipe the line above
+  el.modelBtn.disabled = true;
+
+  try {
+    const res = await swAsk("/start", { id });
+    sw.running = res.running || null;
+    sw.foreign = !!res.foreign;
+    sw.models = res.models || sw.models;
+    if (!res.ok) sw.error = res.error || "the launcher would not start it";
+  } catch (e) {
+    sw.error = "the launcher stopped answering while it was starting the engine";
+  }
+  sw.busy = false;
+  swDraw();
+  if (!sw.error) swOpen(false);
+  probe(true);                                               // pick up whatever is answering now
+});
 
 // ---------------------------------------------------------------- sending
 function messages() {

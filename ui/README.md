@@ -124,3 +124,46 @@ otherwise. Numbers are monospaced and tabular so a changing rate does not make t
   are not.
 - The engine's default context is 1,024 tokens (`ENGINE_CTX`), which an ordinary exchange fills quickly. The
   page says where it stands rather than hiding it, but a larger context is the engine's to give.
+
+## Switching between models
+
+The models on this machine do not fit on the card together, and each one needs its own build of the server
+because the dimensions are compile-time constants. So switching models means stopping one engine and starting
+another, and the page cannot do that by itself.
+
+`switch.py` does it. It listens on its own port, holds a table of the models on this machine, and starts and
+stops engines on one engine port. The chat page finds it, shows a model button in its header, and asks it to
+switch. The page still talks straight to the engine: the launcher is never in the request path and never sees a
+token, so nothing about the engine's speed changes.
+
+    cp models.example.json models.json          # then put your own paths in it
+    python switch.py --start 2b
+
+    [switch] listening on http://127.0.0.1:8210/
+    [switch] engines are served at http://127.0.0.1:8212/ - open that for the chat
+    [switch] 3 models: 2b, 9b, q4
+
+Open the engine port, not the launcher port: the page is served by whichever engine is running. The model button
+appears in the header only while the launcher answers, so a package that does not ship one - the released
+Windows build, for instance - looks and behaves exactly as it did before.
+
+`models.json` is not committed, because it holds paths from your own disk. `models.example.json` is the shape.
+
+| field | what it is |
+| --- | --- |
+| `id`, `label`, `note` | what the menu shows |
+| `binary`, `weights` | the server built for this model, and its packed directory |
+| `slots`, `env` | passed to the engine; `env` is where `V2_Q` and `ENGINE_CTX` go |
+| `args` | only when the server does not take `<weights> <slots> <port>` |
+| `page` | `false` for a server that does not serve the chat page |
+| `cwd` | only when the engine should be run from somewhere other than the directory above this one |
+
+Two things it will not do, both on purpose. It will not stop an engine it did not start, so an engine you ran
+yourself in a terminal is safe from it; it says so and refuses rather than taking the port. And it will not
+switch to a model whose server does not serve the chat page, because the page would have nothing to load after
+the switch - it says which one and why. A refused switch leaves the engine that is running alone.
+
+Measured here, with the packs already in the file cache: the 2B came up in 2.1 s and the 9B in 3.3 s, the second
+including stopping the 2B. A first read from disk is slower, and a 29 GB pack is much slower. The engine's own
+output goes to `engine-<id>.log` beside the launcher, so a model that fails to load can be read about rather
+than guessed at.
