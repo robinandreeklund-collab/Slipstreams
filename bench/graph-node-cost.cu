@@ -68,6 +68,35 @@ int main(int argc, char **argv) {
         const double us = run(n, 1, 512, p, false);
         printf("  %-34d %8.1f us %10.3f us\n", n, us, us / n);
     }
+    // The same total work, cut into graphs of different lengths. A node cost half a microsecond in a short graph and
+    // twice that in a long one above - if that is the graph's length rather than the measurement, then a step could
+    // be launched as several shorter graphs for nothing, without touching a single kernel.
+    printf("\n  1024 empty nodes in all, 1 block of 512, cut into graphs of\n\n");
+    printf("  %-28s %12s %12s\n", "graph length", "all of it", "a node");
+    for (int len : {16, 32, 64, 128, 256, 512, 1024}) {
+        const int reps = 1024 / len;
+        cudaStream_t s; CK(cudaStreamCreate(&s));
+        cudaGraph_t g; cudaGraphExec_t ge;
+        CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+        for (int i = 0; i < len; ++i) k_nothing<<<1, 512, 0, s>>>();
+        CK(cudaStreamEndCapture(s, &g));
+        CK(cudaGraphInstantiate(&ge, g, nullptr, nullptr, 0));
+        for (int i = 0; i < 20 * reps; ++i) CK(cudaGraphLaunch(ge, s));
+        CK(cudaStreamSynchronize(s));
+        cudaEvent_t a2, b2; CK(cudaEventCreate(&a2)); CK(cudaEventCreate(&b2));
+        double best = 1e30;
+        for (int r = 0; r < 7; ++r) {
+            CK(cudaEventRecord(a2, s));
+            for (int i = 0; i < 10 * reps; ++i) CK(cudaGraphLaunch(ge, s));
+            CK(cudaEventRecord(b2, s));
+            CK(cudaStreamSynchronize(s));
+            float ms = 0; CK(cudaEventElapsedTime(&ms, a2, b2));
+            if (ms / 10.0 < best) best = ms / 10.0;            // one round = 1024 nodes, however it is cut
+        }
+        printf("  %-28d %9.1f us %9.3f us\n", len, best * 1e3, best * 1e3 / 1024);
+        CK(cudaEventDestroy(a2)); CK(cudaEventDestroy(b2));
+        CK(cudaGraphExecDestroy(ge)); CK(cudaGraphDestroy(g)); CK(cudaStreamDestroy(s));
+    }
     CK(cudaFree(p));
     return 0;
 }
