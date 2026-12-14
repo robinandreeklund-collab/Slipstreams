@@ -146,3 +146,14 @@ Verified here, without a quiet card, by counting the graph: at one stream the he
 with the coarse head, and at thirty-two streams it is 341 either way. Sixteen is that card's boundary. This card's
 is unmeasured, and the coarse pass is arithmetic rather than bytes, so a card with five times the multiprocessors
 may well carry it further - which is a sweep to run here the moment the card is free.
+
+The gate, confirmed in time rather than in nodes
+------------------------------------------------
+Three interleaved rounds on the quiet card, after the gate, minimum us a step, the default against V2_CHEAD=0:
+
+   1 stream      2,173 against 2,397      the coarse head, as before
+   16 streams    3,499 against 3,530      still the coarse head, still ahead
+   32 streams    4,795 against 4,796      the exact head; it was 5,035 before the gate
+
+The same tokens throughout. So the 240 us the coarse head loses at thirty-two streams is gone and the one stream it
+was built for keeps its 224. The node count said the gate was biting; this says it bites where it should.
