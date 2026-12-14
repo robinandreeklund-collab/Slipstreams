@@ -53,6 +53,11 @@ constexpr float eps = (float)Q4_EPS;
 #ifndef Q4_HALF
 #define Q4_HALF 0
 #endif
+// Q4_NOWRITE: the chunk path without its state write. The answers are wrong; the point is the clock, as the
+// ceiling on what deferring that write could ever be worth before the work of deferring it is done.
+#ifndef Q4_NOWRITE
+#define Q4_NOWRITE 0
+#endif
 #if Q4_HALF
 typedef __half Sty;
 __device__ __forceinline__ float sld(const Sty *p, size_t i) { return __half2float(p[i]); }
@@ -318,7 +323,12 @@ __global__ void k4_gdn_conv(const float *proj, int stride, const float *convw, f
     }
 }
 __global__ void k4_gdn_ring(const float *proj, int stride, float *ring, const Col *cc, int R) {
-    const int b = blockIdx.x; const Col c0 = cc[b]; if (c0.slot < 0 || c0.rem >= 3) return;
+    // Only the last three columns of a chunk need to leave their value in the ring when the next chunk starts
+    // right after the last one - which is true of a prefill and false of a draft, where the next launch starts at
+    // the accepted position and wants the taps of columns that were not the last three. With more ring slots than
+    // the chunk has columns, every column can write its own slot without taking another's tap, so it does.
+    const int b = blockIdx.x; const Col c0 = cc[b];
+    if (c0.slot < 0 || (c0.rem >= 3 && R <= c0.back + c0.rem + 1)) return;
     for (int c = threadIdx.x; c < gCONV; c += blockDim.x) ring[((size_t)c0.slot * gCONV + c) * R + c0.pos % R] = proj[(size_t)b * stride + c];
 }
 // k4_gdn_state for a chunk, in three launches with the same arithmetic. (a) One block per (column, key head): the
@@ -362,7 +372,11 @@ __global__ void k4_gdn_seq(const float *qkv, const float *qkn, const float *meta
         const float delta = (v - sk) * beta;
         for (int kk = 0; kk < gLD; kk += Q4_GS)
             #pragma unroll
-            for (int u = 0; u < Q4_GS; ++u) { const float sn = sld(S, (kk + u) * (size_t)gLD + d) * dec + ks[kk + u] * delta; sst(Sw, (kk + u) * (size_t)gLD + d, sn); oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
+            for (int u = 0; u < Q4_GS; ++u) { const float sn = sld(S, (kk + u) * (size_t)gLD + d) * dec + ks[kk + u] * delta;
+#if !Q4_NOWRITE
+                sst(Sw, (kk + u) * (size_t)gLD + d, sn);
+#endif
+                oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
         float o = 0; for (int u = 0; u < Q4_GS; ++u) o += oa[u];
         out[(size_t)b * gOUT + h * gLD + d] = o;
     }
@@ -1154,7 +1168,7 @@ int main(int argc, char **argv) {
     using namespace q4;
     if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile] [--vary] [--variant v] [--chunk columns [--seg positions]] [--logits out.bin [--docs file] [--calib out.cal]] [--verify columns]\n"); return 1; }
     static Engine4 e;
-    std::vector<int> prompt; int n_new = 8, streams = 1, ctx = 256, variant = 0, chunk = 0, seg = 0, verify = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr, *docsf = nullptr, *logitsf = nullptr, *calibf = nullptr;
+    std::vector<int> prompt; int n_new = 8, streams = 1, ctx = 256, variant = 0, chunk = 0, seg = 0, verify = 0, draft = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr, *docsf = nullptr, *logitsf = nullptr, *calibf = nullptr;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--tokens" && i + 1 < argc) { for (char *p = strtok(argv[++i], ","); p; p = strtok(nullptr, ",")) prompt.push_back(atoi(p)); }
@@ -1169,6 +1183,7 @@ int main(int argc, char **argv) {
         else if (a == "--chunk" && i + 1 < argc) chunk = atoi(argv[++i]);
         else if (a == "--seg" && i + 1 < argc) seg = atoi(argv[++i]);
         else if (a == "--verify" && i + 1 < argc) verify = atoi(argv[++i]);
+        else if (a == "--draft" && i + 1 < argc) draft = atoi(argv[++i]);
         else if (a == "--docs" && i + 1 < argc) docsf = argv[++i];
         else if (a == "--logits" && i + 1 < argc) logitsf = argv[++i];
         else if (a == "--calib" && i + 1 < argc) calibf = argv[++i];
@@ -1229,7 +1244,7 @@ int main(int argc, char **argv) {
     const int total = (int)prompt.size() + n_new - 1;
     if (prompt.empty() || total > ctx) { fprintf(stderr, "need --tokens, and prompt + new tokens within --ctx\n"); return 1; }
     const auto t0 = std::chrono::steady_clock::now();
-    e.load(argv[1], argv[2], streams + (verify > 0), ctx, std::max(chunk, verify));   // --verify uses one more sequence
+    e.load(argv[1], argv[2], streams + (verify > 0), ctx, std::max(std::max(chunk, verify), draft));   // --verify uses one more sequence
     e.configure(streams);
     fprintf(stderr, "[q4] loaded in %.1f s, %d streams\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), streams);
     FILE *df = dump ? fopen(dump, "w") : nullptr, *hf = hsdump ? fopen(hsdump, "wb") : nullptr;
@@ -1264,6 +1279,85 @@ int main(int argc, char **argv) {
         printf("chunks: %d prompt tokens per sequence, %d sequences, %d columns with %d sequence(s) each: %d launches, %.2f ms in all, %.3f ms per launch%s\n",
                T1, streams, chunk, per, launches, msv, msv / std::max(1, launches), cg ? "" : " [no graph]");
         e.configure(streams); n0 = T1;
+    }
+    // --draft N: N columns a launch instead of one. Column 0 carries the token the launch before it settled and
+    // columns 1..N-1 carry a drafter's guesses; the head runs on every column, so the pick after column i is the
+    // model's own token for the position after it. Accept every guess the model confirms, in order, and then the
+    // first token it chooses for itself - that one is right whatever the guesses were, so a launch always yields at
+    // least one token and never a wrong one. The arithmetic is the model's own, not an approximation of it.
+    //
+    // The drafter is the context itself: the last three committed tokens are looked up in what came before, most
+    // recent occurrence first, and what followed there is the guess. It costs nothing, it knows nothing the text has
+    // not already said, and on quoted, repeated or structured text it is right often enough to pay for the launch.
+    // Two tokens, then one, are tried when three do not match.
+    //
+    // What makes a rejected column harmless is Q4_SLOTS: the state and the ring are indexed by position, so a column
+    // past the accepted point wrote a slot that no accepted position ever reads. N + 1 slots are needed for N
+    // columns and the engine refuses rather than quietly getting it wrong.
+    if (draft > 0) {
+        if (draft > e.cap) { fprintf(stderr, "--draft: at most %d columns\n", e.cap); return 1; }
+        if (e.mslot <= draft) { fprintf(stderr, "--draft %d needs Q4_SLOTS=%d or more (it is %d): a rejected column would "
+                              "take a slot an accepted position reads\n", draft, draft + 1, e.mslot); return 1; }
+        std::vector<int> seq; for (int i = 0; i < (int)prompt.size(); ++i) seq.push_back(ptok(i, 0));
+        for (int t : out) seq.push_back(t);                  // whatever the prompt phase already settled
+        e.configure(draft); e.csegs = 1;
+        cudaGraphExec_t cg = e.prof || getenv("Q4_NOGRAPH") ? nullptr : e.capture_chunk(draft);
+        std::vector<int> col(draft), guess(draft);
+        long long launches = 0, accepted = 0, guessed = 0, confirmed = 0; double msd = 0;
+        const int want = n_new;
+        // The prompt first, every token but the last, in chunks of the same width: the drafting loop's first launch
+        // carries the prompt's last token, so without this it would start from an empty state and answer something
+        // else entirely - which is exactly what it did before this was here.
+        if (n0 == 0) for (int p0 = 0; p0 < (int)prompt.size() - 1; p0 += draft) {
+            const int n = std::min(draft, (int)prompt.size() - 1 - p0);
+            e.chunk_clear();
+            e.chunk_seg(0, 0, p0, seq.data() + p0, n, 0, p0 >= 1 ? seq[p0 - 1] : tEOS, p0 >= 2 ? seq[p0 - 2] : tEOS);
+            if (cg) CK(cudaGraphLaunch(cg, e.s)); else e.chunk(draft);
+            CK(cudaStreamSynchronize(e.s));
+        }
+        CK(cudaStreamSynchronize(e.s)); const auto a0 = std::chrono::steady_clock::now();
+        while (accepted < want && (int)seq.size() < ctx - draft) {
+            int ng = 0;                                      // the drafter: the latest earlier occurrence of the last m
+            static const bool nodraft = getenv("Q4_NODRAFT") && atoi(getenv("Q4_NODRAFT"));
+            for (int m = 3; m >= 1 && ng == 0 && !nodraft; --m) {
+                if ((int)seq.size() < m + 1) continue;
+                for (int j = (int)seq.size() - m - 1; j >= 0 && ng == 0; --j) {
+                    bool hit = true;
+                    for (int u = 0; u < m; ++u) if (seq[j + u] != seq[(int)seq.size() - m + u]) { hit = false; break; }
+                    if (!hit) continue;
+                    for (int u = 0; u < draft - 1 && j + m + u < (int)seq.size(); ++u) guess[ng++] = seq[j + m + u];
+                }
+            }
+            const int n = 1 + ng, pos0 = (int)seq.size() - 1;
+            col[0] = seq.back(); for (int i = 0; i < ng; ++i) col[1 + i] = guess[i];
+            e.chunk_clear();
+            e.chunk_seg(0, 0, pos0, col.data(), n, 0, pos0 >= 1 ? seq[pos0 - 1] : tEOS, pos0 >= 2 ? seq[pos0 - 2] : tEOS);
+            const auto a = std::chrono::steady_clock::now();
+            if (cg) CK(cudaGraphLaunch(cg, e.s)); else e.chunk(draft);
+            CK(cudaStreamSynchronize(e.s));
+            msd += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+            ++launches; guessed += ng;
+            int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;   // a guess holds while the model confirms it
+            if (getenv("Q4_DRAFTLOG") && launches <= atoi(getenv("Q4_DRAFTLOG"))) {
+                fprintf(stderr, "[draft] launch %lld at pos %d: %d columns", launches, pos0, n);
+                fprintf(stderr, "\n         columns:"); for (int i = 0; i < n; ++i) fprintf(stderr, " %d", col[i]);
+                fprintf(stderr, "\n         picks  :"); for (int i = 0; i < n; ++i) fprintf(stderr, " %d", e.hpick[i]);
+                fprintf(stderr, "\n         accepted %d of %d guesses, then %d\n", k, ng, e.hpick[k]);
+            }
+            confirmed += k;
+            for (int i = 0; i < k; ++i) { seq.push_back(col[1 + i]); out.push_back(col[1 + i]); }
+            seq.push_back(e.hpick[k]); out.push_back(e.hpick[k]);        // right whatever was guessed
+            accepted += k + 1;
+            if (e.hpick[k] == tEOS) break;
+        }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
+        printf("drafts: %lld launches of up to %d columns, %lld guessed and %lld confirmed (%.1f %%), %lld tokens "
+               "in %.1f ms = %.1f a second, %.2f tokens a launch, %.3f ms a launch%s\n",
+               launches, draft, guessed, confirmed, guessed ? 100.0 * confirmed / guessed : 0.0, accepted, ms,
+               accepted * 1000.0 / ms, (double)accepted / (double)std::max(1LL, launches),
+               msd / (double)std::max(1LL, launches), cg ? "" : " [no graph]");
+        printf("generated:"); for (int t : out) printf(" %d", t); printf("\n");
+        return 0;
     }
     if (!df && !hf && !e.prof && !getenv("Q4_NOGRAPH") && !e.graph) e.capture();
     for (int n = n0; n < total; ++n) {
