@@ -141,9 +141,20 @@ What the table does and does not say:
 - **Quality is not compared yet.** TensorFold states a KL of 0.035 to the float model for its file. The Slipstream
   file has a squared weight error of 0.51 % per matrix and gives the float model's answer on the test prompt, but
   its KL has not been measured, and it was packed without calibration.
-- **TensorFold's drafting.** Its first request of a prompt runs with drafts from the MTP head and reaches 29-31
-  tok/s; repeated requests resume from its prompt cache and decode without drafts, which is what the table shows.
-  Slipstream does not draft yet.
+- **Drafting, and it is not symmetric.** Slipstream's figures are with its draft head: on this prompt it leaves
+  1.958 tokens per pass, so 1,621 tok/s is a 1,208 microsecond step emitting almost two tokens. With the head off
+  (`SERVE_PAIR=0`) the same request is 961. TensorFold's first request of a prompt runs with drafts from its MTP head
+  and reaches 29-31 tok/s, but repeated requests resume from its prompt cache and decode without drafts, which is
+  what the table shows. So the 2.28 times at one request is our drafting against their caching, and the like-for-like
+  without drafts on either side is 961 against 712, or 1.35 times. Both are in the table's own terms; neither should
+  be quoted as the other. (The sentence here used to read "Slipstream does not draft yet", which was true when the
+  table was first measured and became false at cc6a00c.)
+- **What the prompt does to the rate.** The continuation measured above repeats itself -
+  " Paris.\n\nThe capital of France is London.\n\nThe capital of France is Berlin." - which is the text a draft
+  head predicts best, and 1.958 tokens a pass is near the structural ceiling of 2. Three recorded chat answers on
+  the same card, at the same 1.19 to 1.20 millisecond step, run 1,435 to 1,534 tok/s because they accept 1.71 to
+  1.84 (`bench/results/chat-recording-rates.txt`). The step does not move; the tokens a step do. Read 1,621 as this
+  engine's rate on predictable text and about 1,500 as its rate on an argument.
 - **TensorFold at 8 and 32** refuses to start on this card: it asks for 30.0 GB (8 requests, context 8192; 28.9 GB
   at context 2048) and 62.6 GB against 28.3 GB available. Slipstream ran 32 slots at context 2048.
 - The card was at 85 % utilization and 220 W during the TensorFold run, so it is not a fallback path.
