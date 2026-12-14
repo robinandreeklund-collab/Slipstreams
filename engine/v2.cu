@@ -732,32 +732,51 @@ __device__ __forceinline__ void emit_x(const float *xs, uint16_t *xb, float *gs)
 // Input stages, one block per stream. All per-stream buffers are [streams][stride].
 // Residual + RMS norm, the arithmetic of v1's MODE 1 with H / 4 threads (one float4 each): v = add ? bf16(x + r) : x,
 // input = bf16(w * v * rsqrt(mean(v^2) + eps)) with the fp32-pair norm; v goes to h_out when add is set.
+// E4: values a thread, four or more. More values a thread means fewer levels of the rotation that have to cross a
+// warp, and the rotation is latency - dependent round trips through shared memory - so this is the same lever that
+// the activation stage gained from (V2_NORM_TH names the thread count; H / E4 threads).
+template <int E4 = 4>
 __global__ void k_prep_norm(const float *x, const float *r, const float *w, float *h_out, int add, uint16_t *xb, float *gs, const float *qs) {
     __shared__ __align__(16) float xs[H];
     __shared__ float aux[H / 128], auxl[H / 128];
+    constexpr int NV = E4 / 4;                               // float4s a thread
     const int b = blockIdx.x, t = threadIdx.x, lane = t & 31, warp = t >> 5;
-    float4 v = ((const float4 *)(x + (size_t)b * H))[t];
-    const float4 ww = ((const float4 *)w)[t];
-    if (add) {
-        const float4 q = ((const float4 *)(r + (size_t)b * H))[t];
-        v.x = bf16r(v.x + q.x); v.y = bf16r(v.y + q.y); v.z = bf16r(v.z + q.z); v.w = bf16r(v.w + q.w);
+    float4 v[NV], ww[NV];
+    #pragma unroll
+    for (int i = 0; i < NV; ++i) {
+        const int j = t * NV + i;
+        v[i] = ((const float4 *)(x + (size_t)b * H))[j];
+        ww[i] = ((const float4 *)w)[j];
+        if (add) {
+            const float4 q = ((const float4 *)(r + (size_t)b * H))[j];
+            v[i].x = bf16r(v[i].x + q.x); v[i].y = bf16r(v[i].y + q.y); v[i].z = bf16r(v[i].z + q.z); v[i].w = bf16r(v[i].w + q.w);
+        }
     }
     float hi = 0, lo = 0;
-    two_sum(hi, lo, v.x * v.x, 0.0f); two_sum(hi, lo, v.y * v.y, 0.0f); two_sum(hi, lo, v.z * v.z, 0.0f); two_sum(hi, lo, v.w * v.w, 0.0f);
+    #pragma unroll
+    for (int i = 0; i < NV; ++i) {
+        two_sum(hi, lo, v[i].x * v[i].x, 0.0f); two_sum(hi, lo, v[i].y * v[i].y, 0.0f);
+        two_sum(hi, lo, v[i].z * v[i].z, 0.0f); two_sum(hi, lo, v[i].w * v[i].w, 0.0f);
+    }
     for (int o = 16; o > 0; o >>= 1) two_sum(hi, lo, __shfl_xor_sync(0xffffffffu, hi, o), __shfl_xor_sync(0xffffffffu, lo, o));
     if (lane == 0) { aux[warp] = hi; auxl[warp] = lo; }
     __syncthreads();
     if (t == 0) {
         float th = 0, tl = 0;
-        for (int i = 0; i < H / 128; ++i) two_sum(th, tl, aux[i], auxl[i]);
+        for (int i = 0; i < H / (32 * E4); ++i) two_sum(th, tl, aux[i], auxl[i]);
         inv_rms(th, tl, 1.0f / H, aux[0], aux[1]);
     }
     __syncthreads();
     const float ih = aux[0], il = aux[1];
-    if (add) ((float4 *)(h_out + (size_t)b * H))[t] = v;
-    ((float4 *)xs)[t] = make_float4(norm_mul(ww.x, v.x, ih, il), norm_mul(ww.y, v.y, ih, il), norm_mul(ww.z, v.z, ih, il), norm_mul(ww.w, v.w, ih, il));
+    #pragma unroll
+    for (int i = 0; i < NV; ++i) {
+        const int j = t * NV + i;
+        if (add) ((float4 *)(h_out + (size_t)b * H))[j] = v[i];
+        ((float4 *)xs)[j] = make_float4(norm_mul(ww[i].x, v[i].x, ih, il), norm_mul(ww[i].y, v[i].y, ih, il),
+                                        norm_mul(ww[i].z, v[i].z, ih, il), norm_mul(ww[i].w, v[i].w, ih, il));
+    }
     __syncthreads();
-    if (qs) emit_q<H, 4>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
+    if (qs) emit_q<H, E4>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
 }
 // x as given (attention output).
 __global__ void k_prep_copy(const float *x, uint16_t *xb, float *gs, const float *qs) {
@@ -1931,6 +1950,14 @@ struct Batch {
     // bytes in one word, and what the coarse pass hands the exact one.
     uint32_t *chw = nullptr, clvl = 0; float *csrow = nullptr;
     Top *ctop = nullptr; int *glist = nullptr, *gcnt = nullptr, chead_ng = 0, chead_bits = 2, chead_k = 64;
+    // V2_NORM_TH: the thread count of the norm stage, which sets how many values a thread owns (H / threads).
+    int norm_e4 = 4;
+    void norm_go(int grid, cudaStream_t st, const float *x, const float *r, const float *w, float *h_out, int add,
+                 uint16_t *xp, float *gp, const float *qs) {
+        if (norm_e4 == 16) k_prep_norm<16><<<grid, H / 16, 0, st>>>(x, r, w, h_out, add, xp, gp, qs);
+        else if (norm_e4 == 8) k_prep_norm<8><<<grid, H / 8, 0, st>>>(x, r, w, h_out, add, xp, gp, qs);
+        else k_prep_norm<4><<<grid, H / 4, 0, st>>>(x, r, w, h_out, add, xp, gp, qs);
+    }
     int chead_check = 0, *tok2 = nullptr; unsigned *ccnt = nullptr; float *cval = nullptr, *cgap = nullptr;   // V2_CHEAD_CHECK: the exact head decides alongside
     struct QT { unsigned char *T; float *srow, *sign; int code; };   // code: 2 = t3, 3 = t3p5, 4 = t4
     std::map<const uint32_t *, QT> qt;                      // trellis tiles, row scales and signs of a matrix
@@ -2137,6 +2164,7 @@ struct Batch {
         qfuse = !getenv("V2_NOFUSE");
         if (getenv("V2_BAR")) bar_on = atoi(getenv("V2_BAR"));
         if (getenv("V2_ACT_TH")) act_th = atoi(getenv("V2_ACT_TH"));
+        if (getenv("V2_NORM_TH")) { const int th = atoi(getenv("V2_NORM_TH")); norm_e4 = th > 0 && H % th == 0 ? H / th : 4; }
         if (bar_on) {
             const size_t need = (size_t)INTER * 4 + 256;
 #define BATTR(C) CK(cudaFuncSetAttribute((const void *)k_mmq<C, 1, 0, 1, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)need)); \
@@ -2283,7 +2311,7 @@ struct Batch {
         e.go(k_embed, Ba, 256, e.embed.W, e.embed.S, e.embed.B, mtok, memb);
         k_prep_mtp<<<Ba, 256, 0, s>>>(memb, hfin, m_ne, m_nh, xb, gs);
         mm(mfc, 2 * H, H, mh, H, 1, lay[4]);
-        k_prep_norm<<<Ba, H / 4, 0, s>>>(mh, r, M.in_norm, mh2, 0, xb, gs, nullptr);
+        norm_go(Ba, s, mh, r, M.in_norm, mh2, 0, xb, gs, nullptr);
         mm(M.in, H, N_QKV, proj, N_IN, 1, lay[1]);
         const size_t np = (size_t)QH * (ctx / CH);
         for (int c = 0; c < (pair == 2 ? 2 : 1); ++c) {
@@ -2293,7 +2321,7 @@ struct Batch {
         }
         k_prep_copy<<<Ba, 512, 0, s>>>(mix, xb, gs, nullptr);
         mm(M.out, H, H, r, H, 1, lay[2]);
-        k_prep_norm<<<Ba, H / 4, 0, s>>>(mh, r, M.post_norm, mh2, 1, xb, gs, nullptr);
+        norm_go(Ba, s, mh, r, M.post_norm, mh2, 1, xb, gs, nullptr);
         mm(M.gu, H, N_GU, gu, N_GU, 1, lay[3]);
         k_prep_act<<<Ba, 512, ACT_DYN, s>>>(gu, xb, gs, nullptr);
         mm(M.down, INTER, H, r, H, 1, lay[4]);
@@ -2350,7 +2378,7 @@ struct Batch {
             const int add = i != 0;
             if (pf) pf_go(4 * i + pf1);
             const bool f_in = mm1(l.in, 1, Pre1{hc, r, l.in_norm, nullptr, hn, add}, l.delta ? N_IN : N_QKV, proj, lay[l.delta ? 0 : 1]);
-            if (!f_in && !(skip & 1)) k_prep_norm<<<Ba, H / 4, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs, qsg(l.in)); e.tick(1);
+            if (!f_in && !(skip & 1)) norm_go(Ba, s, hc, r, l.in_norm, hn, add, xb, gs, qsg(l.in)); e.tick(1);
             if (add) std::swap(hc, hn);
             if (!f_in) mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]); e.tick(2);
             if (pf) pf_go(4 * i + 1 + pf1);
@@ -2397,7 +2425,7 @@ struct Batch {
             if (!f_out) mm(l.out, H, H, r, H, 1, lay[2]); e.tick(5);
             if (pf) pf_go(4 * i + 2 + pf1);
             const bool f_gu = mm1(l.gu, 1, Pre1{hc, r, l.post_norm, nullptr, hn, 1}, N_GU, gu, lay[3]);
-            if (!f_gu && !(skip & 1)) k_prep_norm<<<Ba, H / 4, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs, qsg(l.gu)); e.tick(1);
+            if (!f_gu && !(skip & 1)) norm_go(Ba, s, hc, r, l.post_norm, hn, 1, xb, gs, qsg(l.gu)); e.tick(1);
             std::swap(hc, hn);
             if (!f_gu) mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]); e.tick(6);
             if (pf) pf_go(4 * i + 3 + pf1);
@@ -2456,7 +2484,7 @@ struct Batch {
         for (int i = 0; i < LAYERS; ++i) {
             const Layer &l = base.L[i];
             const int add = i != 0;
-            k_prep_norm<<<B, H / 4, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs, qsg(l.in));
+            norm_go(B, s, hc, r, l.in_norm, hn, add, xb, gs, qsg(l.in));
             if (add) std::swap(hc, hn);
             mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]);
             for (int b = 0; b < n; ++b) {
@@ -2469,7 +2497,7 @@ struct Batch {
             if (l.delta) k_prep_gdn<<<B, LH * 32, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs, qsg(l.out));
             else k_prep_copy<<<B, 512, 0, s>>>(mix, xb, gs, qsg(l.out));
             mm(l.out, H, H, r, H, 1, lay[2]);
-            k_prep_norm<<<B, H / 4, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs, qsg(l.gu));
+            norm_go(B, s, hc, r, l.post_norm, hn, 1, xb, gs, qsg(l.gu));
             std::swap(hc, hn);
             mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]);
             k_prep_act<<<B, qmode ? 768 : 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down));
@@ -2496,7 +2524,7 @@ struct Batch {
         for (int i = 0; i < LAYERS; ++i) {
             const Layer &l = base.L[i];
             const int add = i != 0;
-            k_prep_norm<<<B, H / 4, 0, s>>>(hc, r, l.in_norm, hn, add, xb, gs, qsg(l.in)); e.tick(1);
+            norm_go(B, s, hc, r, l.in_norm, hn, add, xb, gs, qsg(l.in)); e.tick(1);
             if (add) std::swap(hc, hn);
             mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]); e.tick(2);
             if (l.delta) {
@@ -2513,7 +2541,7 @@ struct Batch {
                 k_prep_copy<<<B, 512, 0, s>>>(mix, xb, gs, qsg(l.out)); e.tick(1);
             }
             mm(l.out, H, H, r, H, 1, lay[2]); e.tick(5);
-            k_prep_norm<<<B, H / 4, 0, s>>>(hc, r, l.post_norm, hn, 1, xb, gs, qsg(l.gu)); e.tick(1);
+            norm_go(B, s, hc, r, l.post_norm, hn, 1, xb, gs, qsg(l.gu)); e.tick(1);
             std::swap(hc, hn);
             mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]); e.tick(6);
             k_prep_act<<<B, qmode ? 768 : 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down)); e.tick(1);
@@ -2539,7 +2567,7 @@ struct Batch {
         e.go(k_embed, B, 256, e.embed.W, e.embed.S, e.embed.B, mptok, memb);
         k_prep_mtp<<<B, 256, 0, s>>>(memb, hfin, m_ne, m_nh, xb, gs);
         mm(mfc, 2 * H, H, mh, H, 1, lay[4]);
-        k_prep_norm<<<B, H / 4, 0, s>>>(mh, r, M.in_norm, mh2, 0, xb, gs, nullptr);
+        norm_go(B, s, mh, r, M.in_norm, mh2, 0, xb, gs, nullptr);
         mm(M.in, H, N_QKV, proj, N_IN, 1, lay[1]);
         k_attn_kv<<<B * KVH, HD, 0, s>>>(proj, M.k_norm, e.cs, e.sn, M.K16, M.V16, st2, base.ctx);
     }
