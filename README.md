@@ -275,7 +275,10 @@ Nothing is timed before it matches an independent implementation.
 
 ## Build and run
 
-Windows, MSVC 2022 build tools, CUDA 13.5.
+Windows, MSVC 2022 build tools, CUDA 13.5. For another card - what to install, how to prove the engine computes the
+right thing there, what to measure and which knobs to sweep - see
+[RUNNING-ON-ANOTHER-CARD.md](RUNNING-ON-ANOTHER-CARD.md). Note that the products are Ampere instructions: sm_80 or
+newer is required, and Turing (sm_75) cannot build the engine at all.
 
 **Qwen3.5 from an MLX 4-bit checkpoint**
 
