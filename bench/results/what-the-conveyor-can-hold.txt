@@ -1,0 +1,47 @@
+The conveyor helps only while L2 can hold what it pulls
+=======================================================
+The conveyor (V2_PF1) pulls the next matrix on a second stream while the step computes with this one, so that the
+product finds its bytes in L2 instead of in DRAM. Whether that helps turns out to depend on one number nobody had
+checked: whether L2 can still hold the matrix when the product arrives.
+
+WHAT THE TWO CARDS SAY
+  RTX 5060 Ti   36 multiprocessors    32 MB L2    9B largest matrix 42 MB    conveyor COSTS 40 % at one stream
+  RTX 5090     170 multiprocessors    96 MB L2    9B largest matrix 42 MB    conveyor WINS 24 % at one stream
+
+The second card's figures (round 11, results/rtx-5060-ti at 8262c4f): 16,449 us a step with the conveyor against
+9,885 with it off, min over four interleaved rounds, and no block count between 8 and 64 rescues it - 8, 16 and 24
+blocks give 21,746, 17,010 and 16,254. With the conveyor off, one stream there reads 3.48 GB in 9.89 ms, which is
+352 GB/s, 79 % of that card's peak: the 9B is bandwidth-bound there once the pull stops competing with it.
+
+This card, four interleaved rounds each, V2_PF1=-1 against the default: 6,329 us on against 7,853 off, so turning it
+off costs 24 %. CAUTION ON THE MAGNITUDE: taken while a model pack had this machine, and that job alternates between
+the card and the processor, so the host swings between busy and idle - a later run in the same minute gave 2,731 us
+for the same configuration. The 24 % is the direction, measured inside interleaved rounds that each held to under
+2 %; the absolute step time is not this file's claim and is queued for a quiet host.
+
+WHY, AND IT IS ARITHMETIC RATHER THAN A PROPERTY OF EITHER CARD
+One 9B gate+up matrix is 42.0 MB at 3.5 bits (12,288 x 4,096 x 2, merged). It does not fit in 32 MB, so the pull is
+evicted before the product reads it and the two only compete for DRAM - the conveyor spends multiprocessors to make
+the step slower. It fits in 96 MB, so the product finds it. The 2B's largest is 10.6 MB and fits both, which is why
+the question never arose on the 2B, where the conveyor has always won.
+
+THE RULE, NOW IN THE ENGINE
+v2 reads l2CacheSize from the driver and the largest matrix's pulled bytes from the file it loaded, and turns the
+conveyor off by default when the first does not hold the second, printing why. V2_PF1 still overrides it either way.
+Checked on this card with V2_L2_MB, which pretends the card has a smaller L2 so the rule can be exercised anywhere:
+
+  9B, L2 pretended 32 MB   "[pf1] the largest matrix is 42.0 MB and L2 is 32 MB: the conveyor is off"   7,923 us
+  2B, L2 pretended 32 MB   no line: 10.6 MB fits, the conveyor stays on                                2,188 us
+  9B, real 96 MB           no line: the conveyor stays on                                              2,731 us
+
+Both portable checks are unchanged, 2B and 9B, which a default that only changes scheduling should leave alone.
+
+WHAT THIS IS WORTH BEYOND THE TWO CARDS
+Any card with less L2 than the model's largest matrix was running the 9B about 40 % slower than it needed to, with
+nothing in the output to say so. That is every 8 GB card of this architecture, and it is the configuration the model
+card now tells people is possible. Two data points fit the rule exactly and no third has been measured, so the
+mechanism is a hypothesis with arithmetic behind it rather than a curve: a card whose L2 sits between 42 MB and
+96 MB would be the test that could still refute it.
+
+Raised by the second-card session, which measured the loss, named L2 as the suspect and asked for the other side of
+the comparison rather than concluding from one card.
