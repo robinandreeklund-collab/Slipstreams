@@ -228,6 +228,21 @@ function toBottom(force) { if (force || pinned()) window.scrollTo({ top: documen
 
 const DOT = '<span class="sep">&#183;</span>';
 const AGAIN = '<button class="act" type="button" data-again="1">again</button>';
+// Which settings produced this answer, where they were not the defaults. Two answers in one conversation can
+// differ by a factor of three for no reason visible in the text, and the reason is usually here: the reply
+// limit moved, or thinking went off. Recorded when the request goes out rather than when it settles, because
+// the settings can be changed while an answer is arriving.
+const SAID = { temp: "temperature", top_p: "top_p", top_k: "top_k", max_tokens: "reply limit", seed: "seed", effort: "reasoning" };
+function offDefaults() {
+  const out = [];
+  for (const k of ["temp", "top_p", "top_k", "max_tokens", "seed", "effort"]) {
+    if (String(cfg[k]) !== String(DEFAULTS[k])) out.push(`${SAID[k]} ${cfg[k] === "" ? "unset" : cfg[k]}`);
+  }
+  if (!cfg.think) out.push("thinking off");
+  if (cfg.system.trim()) out.push("a system prompt");
+  return out.length ? out : undefined;
+}
+
 function meterHTML(m, extra) {
   // Two measurements of the same answer, on two lines, never one quietly standing in for the other. The first is
   // what a person received, socket and all; the second is what the engine did, which excludes the socket and so
@@ -243,6 +258,7 @@ function meterHTML(m, extra) {
   if (m.why === "abort") bits.push(`<span>stopped</span>`);
   if (extra) bits.push(extra);
   let out = `<span class="line">${bits.join(DOT)}</span>`;
+  if (m.off) out += `<span class="line sub">not the defaults: ${m.off.join(", ")}</span>`;
   if (m.engine) {
     out += `<span class="line sub">by the engine's clock <b>${fmt(m.engine.rate)}</b> tok/s`
          + `${DOT}<b>${fmt(m.engine.ttft, 1)}</b> ms to first token</span>`;
@@ -992,7 +1008,7 @@ async function send(text, round = 0) {
   const thinkKey = thinkBox?.querySelector(".think-k");
   const thinkPeek = thinkBox?.querySelector(".think-peek");
   live = { node, answer: "", thought: "", inThink: !!cfg.think, frames: 0, t0: performance.now(), tFirst: 0, tLast: 0, tThink: 0, usage: null, why: null,
-           seen: new Map(), scanAt: 0, loop: null, calls: null, channel: false, sentChars: promptChars() };
+           seen: new Map(), scanAt: 0, loop: null, calls: null, channel: false, sentChars: promptChars(), off: offDefaults() };
   document.body.dataset.live = "1";
   el.send.disabled = false;
 
@@ -1113,6 +1129,7 @@ async function send(text, round = 0) {
     tokens: tokens || null,
     prompt: live.usage?.prompt_tokens ?? null,
     why: live.why === "stop" ? null : live.why,
+    off: live.off,
   };
   if (live.usage?.prompt_tokens > 0 && live.sentChars > 0) {       // teach the meter this tokenizer
     const r = live.sentChars / live.usage.prompt_tokens;

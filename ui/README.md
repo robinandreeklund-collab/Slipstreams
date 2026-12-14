@@ -176,6 +176,11 @@ a folder that silently does nothing.
 - The live token count counts server-sent frames, and a token that completes no UTF-8 character produces no
   frame, so it can run a token or two short mid-answer. The final figure uses the engine's own
   `usage.completion_tokens` and is exact.
+- An answer also carries the settings it was produced with, where they were not the defaults. Two answers in one
+  conversation can differ by a factor of three for no reason visible in the text, and the reason is usually that
+  the reply limit moved or thinking went off; a reader comparing them should not have to remember what the
+  settings were twenty minutes ago. It is recorded when the request goes out, not when it settles, because the
+  settings can be changed while an answer is still arriving. Nothing is printed when nothing is off default.
 - Two measurements are shown for every answer, labelled, and neither stands in for the other. *As it arrived* is
   the token count over the time between the first frame and the last, which is what a person received. *By the
   engine's clock* comes from the usage frame (`ttft_ms`, `tokens_per_second`) and excludes the socket, so it
