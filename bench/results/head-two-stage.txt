@@ -41,3 +41,35 @@ Two faults found by measuring rather than by reasoning, written down because bot
 - The pick list was filled over the columns of a whole octet, including the seven a one-column run does not drive.
   Their uninitialized values took slots from the one column that mattered: 10 to 20 % of picks differed, and not
   monotonically in NG, which is what sent me looking.
+
+One bit a weight, and what a disagreement costs
+-----------------------------------------------
+The same copy at two levels instead of four (tools/pack_head_coarse.py <dir> 2) is 63.6 MB a step and 36.36 % weight
+error - again the number tools/stream_head2.py reported for this form. The kernel reads it in the same frame: one
+bit a weight puts four codes in a nibble, so a word holds both halves of a column block, and the byte permute still
+does the lookup in one instruction.
+
+Both forms were then measured where it matters - on the states the engine visits, with the exact head deciding the
+same step alongside, and with the exact logit a disagreement gives up (both picks carry an exact logit, so this is
+the whole cost):
+
+                      bytes a step    one column (4,000 picks)      eight columns (12,000 picks)
+  one bit a weight        63.6 MB     0.05 % differ, 0.67 logits     0.84 % differ, 0.65 logits (max 2.65)
+  two bits a weight      127.1 MB     none of 4,000                  0.09 % differ, 0.32 logits (max 0.70)
+  exact head             222.5 MB     -                              -
+
+Two bits is therefore the default: at one column, which is the target, it decided 4,000 picks exactly as the exact
+head did. One bit stays available for the further 63 MB.
+
+The rank of the set holding the exact best row, in the coarse order, is what a list has to cover, and the engine
+counts it (V2_CHEAD_CHECK=1). Over 12,000 decisions at eight columns with one bit a weight:
+  rank 0: 83.7 %   <4: 94.3 %   <16: 97.5 %   <64: 99.0 %   <256: 99.5 %   <2048: 99.95 %   and it reaches 8,192
+The tail is the answer to a question that cost three wrong guesses: the list was never too short, and neither the
+reservation of every column's best set nor a cut refined to a thirty-second of a logit removed those last decisions.
+They are states where the model has started repeating, the distribution is flat, and a coarse order built from 36 %
+weight error simply does not rank them. A fourth guess would have been wrong too; what settled it was measuring the
+rank distribution and then the cost of a disagreement.
+
+A third stage would get most of the remaining bytes: one bit over every row, two bits over the best two thousand sets
+(16 MB), the exact head over the best sixty-four. 80 MB a step against 128, with the two-bit order's quality. Two
+more kernel starts, about 6 us, against about 27 us of reading - worth building after the two-bit form is timed.

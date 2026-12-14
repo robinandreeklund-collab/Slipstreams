@@ -1,5 +1,5 @@
 """Writes a coarse copy of the output layer next to a packed directory: n Lloyd-Max levels a weight (n = 4 is two
-bits), one scale a row, in the engine's own tensor-core fragment order.
+bits, n = 2 is one), one scale a row, in the engine's own tensor-core fragment order.
 
   python tools/pack_head_coarse.py <float model dir> <packed dir> [levels]
 
@@ -68,6 +68,7 @@ def main():
     unit = float(np.abs(lv).max() / 127.0)
     print(f"{name} [{N} x {K}] block {block}, {n} levels {np.round(lv, 4).tolist()} -> bytes {q8.tolist()}")
 
+    bits = {2: 1, 4: 2}[n]
     row_idx, kk_idx = fragment_order()
     mid = ((q8[1:] + q8[:-1]) / 2.0).astype(np.float32)                             # cuts between the level bytes
     words, srow, err, en = [], [], 0.0, 0.0
@@ -83,8 +84,13 @@ def main():
         en += float((wt.astype(np.float64) ** 2).sum())
         g = c.reshape(-1, 16, K // 64, 64).transpose(0, 2, 1, 3)                    # [group, column block, row, column]
         f = g[:, :, row_idx[None, :, :, None], kk_idx]                              # [group, block, f, lane, byte, code]
-        b = (f.astype(np.uint32) << (2 * np.arange(4, dtype=np.uint32))).sum(axis=-1, dtype=np.uint32)
-        words.append((b << (8 * np.arange(4, dtype=np.uint32))).sum(axis=-1, dtype=np.uint32).ravel())
+        if bits == 2:                                                               # a word a half: four codes a byte
+            b = (f.astype(np.uint32) << (2 * np.arange(4, dtype=np.uint32))).sum(axis=-1, dtype=np.uint32)
+            words.append((b << (8 * np.arange(4, dtype=np.uint32))).sum(axis=-1, dtype=np.uint32).ravel())
+        else:                                                                       # one bit: both halves in a word
+            sh = (16 * np.arange(2)[:, None, None, None] + 4 * np.arange(4)[None, None, :, None]
+                  + np.arange(4)[None, None, None, :]).astype(np.uint32)            # [f, lane, byte, code] -> bit
+            words.append((f.astype(np.uint32) << sh).sum(axis=(2, 4, 5), dtype=np.uint32).ravel())
         srow.append(s * np.float32(unit / np.sqrt(block)))      # the engine's rotation of the input is unnormalized
         print(f"  rows {r0 + len(s)} / {N}", end="\r", flush=True)
     out = os.path.join(pdir, f"chead-{n}.bin")
