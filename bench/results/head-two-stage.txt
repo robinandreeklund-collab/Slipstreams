@@ -146,3 +146,43 @@ Verified here, without a quiet card, by counting the graph: at one stream the he
 with the coarse head, and at thirty-two streams it is 341 either way. Sixteen is that card's boundary. This card's
 is unmeasured, and the coarse pass is arithmetic rather than bytes, so a card with five times the multiprocessors
 may well carry it further - which is a sweep to run here the moment the card is free.
+
+The gate, confirmed in time rather than in nodes
+------------------------------------------------
+Three interleaved rounds on the quiet card, after the gate, minimum us a step, the default against V2_CHEAD=0:
+
+   1 stream      2,173 against 2,397      the coarse head, as before
+   16 streams    3,499 against 3,530      still the coarse head, still ahead
+   32 streams    4,795 against 4,796      the exact head; it was 5,035 before the gate
+
+The same tokens throughout. So the 240 us the coarse head loses at thirty-two streams is gone and the one stream it
+was built for keeps its 224. The node count said the gate was biting; this says it bites where it should.
+
+This card's own boundary, and it is the opposite of the guess
+-------------------------------------------------------------
+Measured here at last, in a window where the packing run was on the processor rather than the card (one stream read
+926 us against the 960 the exact head used to take, so the card was free enough). Minimum of six interleaved rounds,
+the coarse head at two bits against the exact head:
+
+   columns driven      exact      two bits
+        1                969      926   -4.5 %
+        2                996      963   -3.3 %
+        4              1,055    1,041   -1.3 %
+        8              1,088    1,116   +2.6 %
+       16              1,258    1,376   +9.4 %
+
+So this card carries the coarse head *less* far than the small one, not further - the boundary is four columns here
+against sixteen there - and its gain at one stream is less than half: -4.5 % against -10.6 %. The guess written down
+yesterday was that a card with five times the multiprocessors would carry the coarse pass further because the pass
+is arithmetic. The opposite is true, and the reason is the same one the bandwidth fit gave: this card's exact head is
+already cheap against the bandwidth it has, so there is less to save, while the coarse pass's arithmetic lands on
+multiprocessors that are also doing everything else. A card that is short of bandwidth gains more from reading less.
+
+The gate's default is now 576 divided by the card's multiprocessors, to the nearest power of two - four here,
+sixteen there. That is a fit through two points and the comment says so; a third card should be measured.
+
+A fault found while checking it, and worth keeping: the gate first compared against B, the batch padded up to
+eight, while the coarse pass's cost is per column and follows Ba, the columns actually driven. A boundary below
+eight therefore meant nothing at all, which is why four did nothing until the comparison was moved to Ba. The graph
+count caught it: with the boundary at four the head graph stayed at 299 nodes where the coarse head should have
+added two. It now reads 301 at one column and 325 at four, and 341 - the exact head - at eight and sixteen.

@@ -1,0 +1,29 @@
+What a page cannot measure about an engine
+==========================================
+The interface that ships with the engine shows two rates under every answer: the one it computed from the pieces it
+received, and the one the engine's own clock reports in the usage frame. The second is not decoration. It is the
+control, and two findings from building the interface say why.
+
+The relay, which could be removed
+---------------------------------
+While a second process sat between the page and the engine, the page read up to 1,640 tokens a second against a
+stand-in paced at exactly 1,571. The relay delivered several frames in one read near the end of an answer, so the
+first piece arrived late, the window from first to last was short, and the rate came out 4 % high. Anyone who had
+not looked would have quoted that as a win. With the relay gone the page reads 1,571 to 1,578 against the same
+1,571 - within 0.6 %, one frame a read.
+
+The background tab, which cannot
+--------------------------------
+The same answer, measured in a browser tab that was not on screen, read 1,741 against the engine's 1,569 - 11 %
+high. The browser batches delivery to a page it is not painting, which shortens the window exactly as the relay did.
+The giveaway was the time to the first token: 59 ms observed against 18 in the engine.
+
+That is the normal condition for a person who starts an answer and switches windows, and nothing in a page can
+remove it. So the rule is simple and applies to every number this project quotes from a browser: a figure computed
+from when pieces arrived measures the path they travelled, not the engine. It is worth showing - it is what the
+person experienced - but it is not a measurement of the engine, and the two must be labelled apart rather than
+silently swapped, because the swap always reads faster without anything being faster.
+
+The engine's own figures, for reference, cost two clock reads a request and none a token: ttft_ms, decode_ms and
+tokens_per_second in the usage frame. bench/serve-bench.ps1 remains the measurement of record; this is what makes a
+page's numbers honest rather than what replaces the bench.
