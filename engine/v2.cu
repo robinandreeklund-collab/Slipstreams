@@ -2277,6 +2277,13 @@ struct Batch {
         if (getenv("V2_FUSE1")) qfuse1 = atoi(getenv("V2_FUSE1"));
         if (getenv("V2_DP")) qdp = atoi(getenv("V2_DP"));
         if (H > 2048) { pf1_blocks = 96; if (!getenv("V2_PF1_MAXB")) pf1_maxb = 16; }   // 9B: larger matrices, and no gain from 32 streams (bench/results/v2-conveyor.txt)
+        // The conveyor takes multiprocessors from the stages that run beside it, so its width belongs to the card.
+        // A curve on a 36-multiprocessor card: the pull falls as 1/blocks and flattens past 64, the products get
+        // faster with it (1,222 us off, 757 at 36, 567 at 170), and the latency-bound stages pay for it - the norm
+        // goes 143 us off to 213 at 36 and 437 at 170. The step is least at 36 to 40, about one block a
+        // multiprocessor, and -3 % against the 48 that was the default. Past 64 the summed kernel time still falls
+        // while the step rises, which is the main stream waiting to be scheduled.
+        if (pf1_blocks > sms) pf1_blocks = sms;
         if (getenv("V2_PF1")) sscanf(getenv("V2_PF1"), "%d,%d,%d,%d", &pf1, &pf1_blocks, &pf1_threads, &pf1_u);
         CK(cudaStreamCreate(&s2)); CK(cudaMalloc(&pfsink, 32 * sizeof(unsigned))); CK(cudaMalloc(&ppick, 8 * sizeof(int)));
         lay_env = getenv("V2_LAYOUT") != nullptr;

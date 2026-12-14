@@ -55,8 +55,8 @@ with the MLX 4-bit file. Tokens per second at 1 / 8 / 32 / 64 concurrent request
 |---|---|---|---|---|---|---|---|
 | Qwen3.5-2B | Slipstream, own format 3.5 bits | 1.11 GB | 0.096 | 1,571 | 7,099 | 18,064 | 26,309 |
 | | TensorFold, MLX 4-bit | 1.06 GB | 0.178 | 712 | 3,585 | 5,928 | 6,060 |
-| Qwen3.5-9B | Slipstream, own format 3.5 bits | 4.07 GB | 0.089 (see note) | 361 | 2,451 | 5,753 | 8,891 |
-| | TensorFold, MLX 4-bit | 5.04 GB | 0.141 | 251-260 | 1,348-1,401 | 2,465-2,493 | 2,464-2,470 |
+| Qwen3.5-9B | Slipstream, own format 3.5 bits | 4.07 GB | 0.188 | 361 | 2,451 | 5,753 | 8,891 |
+| | TensorFold, MLX 4-bit | 5.04 GB | 0.249 | 251-260 | 1,348-1,401 | 2,465-2,493 | 2,464-2,470 |
 
 What the table does and does not say:
 
@@ -73,8 +73,11 @@ What the table does and does not say:
 - **Quality.** 2B: KL on 5,120 positions of text that neither pack has seen (160 documents); the next token agrees
   with the float model's on 86.0 % of the positions for the own format and 81.3 % for MLX 4-bit, and the paired
   difference in KL is 0.081 +- 0.007. The own-format file is the pack calibrated on 39,445 positions
-  (`s3p5h`). 9B: still the figure from 288 positions that the calibration had seen, so it is optimistic (without
-  calibration that file measures 0.130); the held-out measurement is running and will replace it.
+  (`s3p5h`). 9B: the same measurement, on 5,120 held-out positions - KL 0.188 for the own format at 3.5 bits
+  against 0.249 for MLX 4-bit, a paired difference of 0.061 +- 0.011, with the next token agreeing with the float
+  model's on 84.2 % of positions against MLX's 84.0 %. Both models are therefore measurably closer to the float
+  original than the MLX 4-bit file is, in a smaller file, on text neither pack has seen. The earlier 9B figure of
+  0.089 came from 288 positions the calibration had seen and was optimistic; this one replaces it.
 
 The same MLX 4-bit file in both engines, Slipstream through HTTP as well: at one request TensorFold is faster
 (2B: 664 against 712 tok/s, 9B: 198 against 251-260), from 8 requests Slipstream is (9B: 1,679 / 4,235 / 5,065
