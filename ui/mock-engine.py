@@ -17,6 +17,12 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+STUCK = ("Okay, I will answer. \"A GPU is a processor built for parallel work.\"\n"
+         "Wait, let me make that shorter and clearer first.\n") * 40
+"""The failure this reproduces was measured, not imagined: one take repeated a single line 237 times across
+8,155 tokens, and another spent 3,800 tokens drafting an answer it never committed to. --stuck replays the
+shape of it so the interface's warning can be checked without a card."""
+
 LOREM = """Right. The decode step is one captured CUDA graph, so the host makes no call per token -- it writes a
 small control array into a pinned mailbox, the graph reads it, and the picks come back the same way.
 
@@ -52,6 +58,7 @@ class Handler(BaseHTTPRequestHandler):
     rate = 1621.0                                            # the engine at one request over HTTP, 2B
     ttft = 0.0029                                           # and its time to the first token, same measurement
     seq = 0
+    stuck = False
     files = {}                                              # three fixed paths, read once, as the engine does
 
     INFO = {"model": "slipstream", "format": "s3p5h", "hidden": 2048, "layers": 24, "vocab": 248320,
@@ -103,7 +110,8 @@ class Handler(BaseHTTPRequestHandler):
 
         rid = self.new_id()
         think = req.get("enable_thinking", True)
-        text = ("\n" + THOUGHT + "\n</think>\n\n" if think else "") + LOREM
+        answer = STUCK if self.stuck else LOREM
+        text = ("\n" + (STUCK if self.stuck else THOUGHT) + "\n</think>\n\n" if think else "") + answer
         pieces = [p for p in re.split(r"(\s+|[^\sA-Za-z0-9]+)", text) if p]       # roughly a token each
         limit = min(int(req.get("max_tokens", 256)), self.INFO["context"] - prompt_tokens + 1)   # as the engine clamps
         why = "stop"
@@ -169,8 +177,9 @@ def main():
     ap.add_argument("--ttft", type=float, default=2.9, help="milliseconds before the first token")
     ap.add_argument("--dir", default=os.path.dirname(os.path.abspath(__file__)), help="where the interface is")
     ap.add_argument("--context", type=int, default=1024, help="the context to claim and to refuse past")
+    ap.add_argument("--stuck", action="store_true", help="reply with the repeating take, to check the warning")
     args = ap.parse_args()
-    Handler.rate, Handler.ttft = args.rate, args.ttft / 1000.0
+    Handler.rate, Handler.ttft, Handler.stuck = args.rate, args.ttft / 1000.0, args.stuck
     Handler.INFO = dict(Handler.INFO, context=args.context)
     for name, kind in (("index.html", "text/html; charset=utf-8"), ("app.css", "text/css; charset=utf-8"),
                        ("app.js", "text/javascript; charset=utf-8")):

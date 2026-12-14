@@ -68,6 +68,18 @@ input, textarea { font: inherit; color: inherit; }
 @keyframes pulse { 50% { opacity: .25; } }
 .status-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 42vw; }
 
+/* How much of the window the next message would take. The bar is the only number on this page that
+   changes while nothing is happening, so it eases; everything else here is still. */
+.ctx { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 999px; color: var(--ink3); font-size: 12px; font-family: var(--mono); font-variant-numeric: tabular-nums; transition: background-color 160ms var(--e), color 160ms var(--e); }
+.ctx:hover { background: var(--well); color: var(--ink2); }
+.ctx-bar { width: 54px; height: 5px; border-radius: 3px; background: var(--ln); overflow: hidden; flex: none; }
+.ctx-fill { display: block; height: 100%; width: 0; background: var(--ac); transition: width 320ms var(--e), background-color 320ms var(--e); }
+.ctx[data-level="high"] .ctx-fill { background: var(--warn); }
+.ctx[data-level="full"] .ctx-fill { background: var(--bad); }
+.ctx[data-level="full"] .ctx-num { color: var(--bad); }
+.ctx-num { white-space: nowrap; }
+@media (max-width: 620px) { .ctx-num { display: none; } }
+
 .icon { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; color: var(--ink2); flex: none; transition: background-color 160ms var(--e), color 160ms var(--e); }
 .icon:hover { background: var(--well); color: var(--ink); }
 .icon svg { width: 20px; height: 20px; }
@@ -87,6 +99,7 @@ input, textarea { font: inherit; color: inherit; }
 .f input[type="number"], .f input[type="text"] { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .f textarea { font-family: var(--sans); resize: vertical; min-height: 56px; line-height: 1.5; }
 .f input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--ac); flex: none; }
+.f select { width: 100%; padding: 7px 10px; background: var(--field); border: 1px solid var(--ln); border-radius: 8px; font: inherit; font-size: 14px; color: inherit; }
 .sheet-foot { grid-column: 1 / -1; display: flex; justify-content: flex-end; }
 .ghost { padding: 6px 12px; border-radius: 8px; font-size: 13px; color: var(--ink2); border: 1px solid var(--ln); transition: background-color 160ms var(--e), color 160ms var(--e); }
 .ghost:hover { background: var(--field); color: var(--ink); }

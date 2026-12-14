@@ -21,12 +21,13 @@ const el = {
   input: $("composer-input"), send: $("send"), form: $("composer"), hint: $("composer-hint"),
   sheet: $("settings"), sheetToggle: $("settings-toggle"),
   models: $("models"), modelBtn: $("model-btn"), modelNow: $("model-now"), modelMenu: $("model-menu"),
+  ctx: $("ctx"), ctxFill: $("ctx-fill"), ctxNum: $("ctx-num"),
 };
 
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   system: "", temp: 0.7, top_p: 0.95, top_k: 0, max_tokens: 2048, seed: "",
-  base: "", think: true, thinkOpen: false, theme: "auto", switchPort: 8210,
+  base: "", think: true, thinkOpen: false, effort: "", theme: "auto", switchPort: 8210,
 };
 const store = {
   load(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
@@ -39,6 +40,7 @@ const FIELDS = [
   ["s-system", "system", "string"], ["s-temp", "temp", "number"], ["s-top-p", "top_p", "number"],
   ["s-top-k", "top_k", "number"], ["s-max", "max_tokens", "number"], ["s-seed", "seed", "string"],
   ["s-base", "base", "string"], ["s-switch-port", "switchPort", "number"],
+  ["s-effort", "effort", "string"],
   ["s-think", "think", "bool"], ["s-think-open", "thinkOpen", "bool"],
 ];
 function fieldsFromCfg() {
@@ -58,7 +60,7 @@ function fieldsToCfg() {
   saveCfg();
 }
 fieldsFromCfg();
-for (const [id] of FIELDS) $(id).addEventListener("change", () => { fieldsToCfg(); fieldsFromCfg(); });
+for (const [id] of FIELDS) $(id).addEventListener("change", () => { fieldsToCfg(); fieldsFromCfg(); ctxDraw(); });
 $("s-reset").addEventListener("click", () => { const theme = cfg.theme; cfg = { ...DEFAULTS, theme }; saveCfg(); fieldsFromCfg(); });
 el.sheetToggle.addEventListener("click", () => {
   const open = el.sheet.hidden;
@@ -92,7 +94,7 @@ function used() {
 }
 function rest() {
   const ctx = engine.info?.context, u = used();
-  if (!ctx || !u || u / ctx < 0.45) return KEYS;
+  if (!ctx || !u || u / ctx < 0.85) return KEYS;          // under that, the bar in the header says it
   if (u >= ctx) return `The context of ${fmt(ctx)} tokens is full. The oldest exchange has to go.`;
   const line = `${fmt(u)} of ${fmt(ctx)} tokens of context.`;
   return u / ctx > 0.85 ? line + " The oldest exchange has to go soon." : line;
@@ -287,7 +289,7 @@ el.thread.addEventListener("click", (ev) => {
   if (!ev.target.closest("[data-again]")) return;
   const last = turns[turns.length - 1];
   if (!last || last.role !== "assistant" || live) return;
-  turns.pop(); redraw(); saveChat(); send(null);
+  turns.pop(); redraw(); saveChat(); ctxDraw(); send(null);
 });
 
 // ---------------------------------------------------------------- the engine
@@ -303,7 +305,9 @@ async function probe(byHand) {
     const res = await fetch(api("/v1/models"), { cache: "no-store" });
     if (!res.ok) throw new Error(String(res.status));
     const body = await res.json();
+    const was = engine.model;
     engine.model = body?.data?.[0]?.id || "slipstream";
+    if (was && was !== engine.model) perTok = 3.6;                 // another model, another tokenizer
     engine.info = await fetch(api("/v1/info"), { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
     engine.up = true; probeWait = 2000;
     el.status.dataset.state = "up";
@@ -311,6 +315,7 @@ async function probe(byHand) {
     el.helloP.innerHTML = describe(false);
     el.helloCmd.hidden = true;
     settleHint();
+    ctxDraw();
     if (byHand || !sw.tried) swLook();
   } catch {
     engine.up = false;
@@ -320,6 +325,7 @@ async function probe(byHand) {
     el.helloP.innerHTML = `No engine answering at <span class="num">${esc(where)}</span>. Start it, and this line fills in by itself.`;
     el.helloCmd.firstElementChild.textContent = "engine\\serve.exe <packed dir> 8 8212";
     el.helloCmd.hidden = false;
+    el.ctx.hidden = true;
     probeWait = Math.min(probeWait * 1.6, 20000);
     probeTimer = setTimeout(probe, probeWait);
   }
@@ -459,6 +465,103 @@ el.modelMenu.addEventListener("click", async (e) => {
   probe(true);                                               // pick up whatever is answering now
 });
 
+// ---------------------------------------------------------------- the window
+// The context window is the binding constraint on this engine, not its speed: 4,096 tokens hold about six
+// pages, and the thinking and the answer are charged to the same window. So it is drawn, rather than left to
+// be discovered when a request comes back refused.
+//
+// used() above is exact, because the engine counted it. Everything added since the last answer - the turn
+// being typed, a retried turn - has not been tokenized by anybody yet, so it is estimated from characters,
+// and the characters-per-token ratio is CALIBRATED against the engine's own prompt_tokens as soon as there
+// is one. The estimate is therefore this tokenizer's, not a guess about tokenizers in general, and it is
+// still called "about" because the prompt it describes has not been built.
+let perTok = 3.6;                                                 // refined the moment the engine counts for us
+const FRAME = 12;                                                 // roughly the role scaffolding around one turn
+
+// Every character this request will carry, for calibrating the estimate against the engine's own count.
+function promptChars() {
+  let n = cfg.system.trim().length;
+  for (const t of turns) n += (t.content || "").length + FRAME;
+  return n;
+}
+
+function ctxNow() {
+  let base = 0, counted = -1;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const m = turns[i].meter;
+    if (m) { base = (m.prompt || 0) + (m.tokens || 0); counted = i; break; }
+  }
+  let chars = el.input.value.length;
+  for (let i = counted + 1; i < turns.length; i++) chars += (turns[i].content || "").length + FRAME;
+  if (counted < 0) chars += cfg.system.trim().length;
+  // An answer on its way is spending the same window, so the bar fills while it arrives rather than
+  // jumping at the end. The count is the engine's own: one frame is one token.
+  const flying = live ? live.frames : 0;
+  return { n: base + flying + Math.ceil(chars / perTok), exact: chars === 0 && counted >= 0 };
+}
+function ctxLimit() { return engine.info?.context || 0; }
+
+function ctxDraw() {
+  const lim = ctxLimit();
+  if (!lim) { el.ctx.hidden = true; return; }
+  const { n, exact } = ctxNow(), reply = Math.max(1, Math.round(cfg.max_tokens));
+  const share = Math.min(100, (n / lim) * 100);
+  el.ctx.hidden = false;
+  el.ctxFill.style.width = share.toFixed(1) + "%";
+  el.ctxNum.textContent = `${fmt(n)} / ${fmt(lim)}`;
+  el.ctx.dataset.level = n + reply > lim ? "full" : share > 70 ? "high" : "ok";
+  const about = exact ? "" : "about ";
+  el.ctx.title = n + reply > lim
+    ? `The conversation is ${about}${fmt(n)} tokens of ${fmt(lim)}, and the reply limit is ${fmt(reply)} on top of that. The engine will cut the reply short to fit.`
+    : `The conversation is ${about}${fmt(n)} tokens of ${fmt(lim)}, leaving room for ${fmt(lim - n)}.`;
+}
+
+function ctxTell() {
+  const lim = ctxLimit();
+  if (!lim) return flash("The engine has not said how big its context is.");
+  const { n, exact } = ctxNow(), reply = Math.max(1, Math.round(cfg.max_tokens));
+  const left = lim - n, about = exact ? "" : "about ";
+  if (left <= 0) return flash(`The conversation alone is ${about}${fmt(n)} tokens, past the ${fmt(lim)} this model has. The oldest exchange has to go.`);
+  if (n + reply > lim) return flash(`${fmt(n)} of ${fmt(lim)} used${exact ? "" : ", roughly"}, so a reply has ${fmt(left)} tokens, not the ${fmt(reply)} you asked for.`);
+  flash(`${fmt(n)} of ${fmt(lim)} used${exact ? "" : ", roughly"}, ${fmt(left)} left, and a reply may take ${fmt(reply)} of it.`);
+}
+el.ctx.addEventListener("click", ctxTell);
+
+// ---------------------------------------------------------------- going in circles
+// Two measured failures of the same shape: one take repeated a single line 237 times across 8,155 tokens,
+// another deliberated for 3,800 tokens and never closed the block. Turning reasoning off answered the same
+// question in four tokens. The page can SEE a line arriving for the twelfth time; it cannot stop the model
+// wanting to write it again, so it says so and offers the stop rather than pretending to fix it.
+const LOOP_AT = 12;
+function loopScan(text, where) {
+  if (live.loop) return;
+  let i = live.scanAt;
+  for (;;) {
+    const nl = text.indexOf("\n", i);
+    if (nl < 0) break;
+    const line = text.slice(i, nl).trim();
+    i = nl + 1;
+    if (line.length < 12) continue;
+    const seen = (live.seen.get(line) || 0) + 1;
+    live.seen.set(line, seen);
+    if (seen >= LOOP_AT) { live.loop = { line, seen, where }; loopSay(); break; }
+  }
+  live.scanAt = i;
+}
+function loopSay() {
+  const note = document.createElement("div");
+  note.className = "note";
+  note.innerHTML = `<b>It is repeating itself.</b> The same line has arrived ${fmt(live.loop.seen)} times`
+    + `${live.loop.where === "think" ? " while thinking" : ""}, which usually means this take will not reach an answer. `
+    + `Stopping and asking again with less thinking is the fix that works.`
+    + `<button class="act" type="button" data-loop-stop="1">Stop this one</button>`;
+  live.node.append(note);
+  toBottom(false);
+}
+el.thread.addEventListener("click", (ev) => {
+  if (ev.target.closest("[data-loop-stop]") && abort) abort.abort();
+});
+
 // ---------------------------------------------------------------- sending
 function messages() {
   const out = cfg.system.trim() ? [{ role: "system", content: cfg.system.trim() }] : [];
@@ -477,6 +580,9 @@ function body() {
     stream_options: { include_usage: true },
   };
   if (!cfg.think) req.enable_thinking = false;
+  // serve_q4.cu validates this as xhigh | high | low | off; every other server reads the body field by
+  // field and simply never asks for it, so sending it costs nothing where it is not understood.
+  else if (cfg.effort) req.reasoning_effort = cfg.effort;
   const seed = String(cfg.seed).trim();
   if (seed !== "" && Number.isFinite(Number(seed))) req.seed = Number(seed);
   return req;
@@ -505,7 +611,8 @@ async function send(text) {
   const thinkBody = thinkBox?.querySelector(".think-body");
   const thinkKey = thinkBox?.querySelector(".think-k");
   const thinkPeek = thinkBox?.querySelector(".think-peek");
-  live = { node, answer: "", thought: "", inThink: !!cfg.think, frames: 0, t0: performance.now(), tFirst: 0, tLast: 0, tThink: 0, usage: null, why: null };
+  live = { node, answer: "", thought: "", inThink: !!cfg.think, frames: 0, t0: performance.now(), tFirst: 0, tLast: 0, tThink: 0, usage: null, why: null,
+           seen: new Map(), scanAt: 0, loop: null, sentChars: promptChars() };
   document.body.dataset.live = "1";
   el.send.disabled = false;
 
@@ -524,6 +631,7 @@ async function send(text) {
     } else {
       prose.write(live.answer);
     }
+    ctxDraw();
     const dt = (live.tLast - live.tFirst) / 1000;
     const rate = dt > 0.05 ? (live.frames - 1) / dt : null;
     meter.innerHTML = meterHTML({ rate, ttft: live.tFirst ? live.tFirst - live.t0 : null, tokens: live.frames || null });
@@ -577,6 +685,7 @@ async function send(text) {
             live.answer = live.thought.slice(end + 8).replace(/^\n+/, "");
             live.thought = live.thought.slice(0, end).replace(/^\n+/, "").trimEnd();
             live.inThink = false; live.tThink = now;
+            live.scanAt = 0; live.seen.clear();
             if (thinkBody) thinkBody.textContent = live.thought;
             if (thinkBox) thinkBox.open = false;
             if (thinkKey) thinkKey.textContent = live.thought ? `Thought for ${fmt((now - live.t0) / 1000, 1)} s` : "Thought about nothing";
@@ -586,6 +695,8 @@ async function send(text) {
         } else {
           live.answer += piece;
         }
+        // Only when a line has actually closed, which is a tiny fraction of the tokens.
+        if (piece.includes("\n")) loopScan(live.inThink ? live.thought : live.answer, live.inThink ? "think" : "answer");
         touch();
       }
     }
@@ -606,6 +717,10 @@ async function send(text) {
     prompt: live.usage?.prompt_tokens ?? null,
     why: live.why === "stop" ? null : live.why,
   };
+  if (live.usage?.prompt_tokens > 0 && live.sentChars > 0) {       // teach the meter this tokenizer
+    const r = live.sentChars / live.usage.prompt_tokens;
+    if (r >= 2 && r <= 8) perTok = r;                              // outside that, something else is wrong
+  }
   const u = live.usage;                                            // present only from an engine that clocks itself
   if (u && u.tokens_per_second > 0) m.engine = { rate: u.tokens_per_second, ttft: u.ttft_ms };
   node.classList.remove("live");
@@ -631,6 +746,7 @@ async function send(text) {
   el.send.disabled = !el.input.value.trim();
   setEmpty();
   el.input.focus({ preventScroll: true });
+  ctxDraw();
 }
 
 function failureNode(err) {
@@ -671,7 +787,7 @@ function grow() {
   el.input.style.height = "auto";
   el.input.style.height = el.input.scrollHeight + "px";
 }
-el.input.addEventListener("input", () => { grow(); if (!live) el.send.disabled = !el.input.value.trim(); });
+el.input.addEventListener("input", () => { grow(); if (!live) el.send.disabled = !el.input.value.trim(); ctxDraw(); });
 el.input.addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); el.form.requestSubmit(); }
 });
@@ -685,7 +801,7 @@ el.form.addEventListener("submit", (ev) => {
 });
 $("new-chat").addEventListener("click", () => {
   if (live) abort?.abort();
-  turns = []; saveChat(); redraw(); settleHint(); el.input.focus();
+  turns = []; saveChat(); redraw(); settleHint(); ctxDraw(); el.input.focus();
   flash("A new conversation. The engine keeps nothing of the old one.");
 });
 document.addEventListener("keydown", (ev) => {

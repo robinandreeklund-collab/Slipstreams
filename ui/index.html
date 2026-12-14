@@ -38,6 +38,12 @@
 
     <span class="bar-sp"></span>
 
+    <button class="ctx" id="ctx" type="button" hidden aria-live="off">
+      <span class="ctx-bar"><span class="ctx-fill" id="ctx-fill"></span></span>
+      <span class="ctx-num" id="ctx-num"></span>
+    </button>
+
+
     <button class="icon" id="new-chat" type="button" title="New conversation" aria-label="New conversation">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11"/></svg>
     </button>
@@ -91,6 +97,17 @@
         <input id="s-switch-port" type="number" min="1" max="65535" step="1" inputmode="numeric">
         <span class="f-h">Where <span class="num">switch.py</span> listens, if you run it. The model button
           appears only while it answers.</span>
+      </label>
+      <label class="f">
+        <span class="f-k">How hard to think</span>
+        <select id="s-effort">
+          <option value="">as the model was built</option>
+          <option value="low">low</option>
+          <option value="high">high</option>
+          <option value="xhigh">as hard as it can</option>
+        </select>
+        <span class="f-h">Only the Qwen4 server reads this; the others ignore the field rather than
+          refusing it. To stop it thinking at all, use the switch below.</span>
       </label>
       <label class="f f-row">
         <input id="s-think" type="checkbox">
