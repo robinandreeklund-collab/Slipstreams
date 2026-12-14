@@ -37,6 +37,15 @@ bits a weight, this format is closer to the float original than MLX's 4-bit quan
 were measured against that float model on the same positions. The reason smaller and closer can hold together is
 that the bits are placed by a search against the model's own activations rather than by a fixed affine grid.
 
+One more line of provenance, checked while correcting the above, because "coded from the float original" is true of
+the matrices and not of everything. engine/pack.py builds weights.bin from an MLX 4-bit checkpoint, so the embedding
+table the engine reads is MLX's 4-bit one - 0.29 GB on the 2B, 0.57 GB on the 9B - and the norms come from that
+checkpoint in bf16, where the float original holds some of them in fp32. Only the matrices in q-s3p5h.bin are coded
+from the float model, the 2B's output layer and the 9B's own head included.
+
+That split does not weaken the comparison; it tightens it. Both sides read the same embedding, so the quality
+figures compare the matrices and nothing else. Both model cards now say which part comes from where.
+
 On the 9B the KL margin is wide and the top-1 margin is two tenths of a point, which is within what 5,120 positions
 can resolve. Quote the KL; do not lean on the 9B's top-1.
 
