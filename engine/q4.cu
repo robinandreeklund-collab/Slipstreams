@@ -158,7 +158,7 @@ __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float
 // p1, p2: the two tokens before it. Seg: one sequence's run of columns. Every stage that is per stream in a step is per
 // column here, with the same arithmetic; the stages that carry state across positions read the earlier columns.
 struct Col { int slot, pos, back, rem, tok, p1, p2, pad; };
-struct Seg { int slot, col0, n, head; };                    // head: the pick after its last column is the sequence's next token
+struct Seg { int slot, col0, n, head, pos0; };                    // head: the pick after its last column is the sequence's next token
 __global__ void k4_cbegin(const Col *cc, int *tok, int n) { const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b < n) tok[b] = cc[b].tok; }
 __global__ void k4_cdone(const Seg *segs, const Col *cc, const int *cpick, int *pick, int *posd, int *hist, int head) {
     const Seg sg = segs[threadIdx.x]; if (sg.n == 0) return;
@@ -274,33 +274,36 @@ __global__ void k4_write(float *hs, const float *inj, const float *y, int ystrid
 }
 
 // Gated DeltaNet. First the causal convolution (four taps) and SiLU on q, k, v, and the decay and beta of every head.
-__global__ void k4_gdn_conv(const float *proj, int stride, const float *convw, float *ring, const float *a_log, const float *dt_bias, float *qkv, float *meta, const int *posd, const Col *cc) {
+// R: slots of the ring, at least 3 (the three taps the convolution keeps). The value written at position p lives
+// in slot p % R, so a rejected draft column writes a slot that no accepted position reads back: with R = 3 the
+// write at p takes the very tap a restart at p needs, which is what makes a rejected column unrecoverable.
+__global__ void k4_gdn_conv(const float *proj, int stride, const float *convw, float *ring, const float *a_log, const float *dt_bias, float *qkv, float *meta, const int *posd, const Col *cc, int R) {
     const int b = blockIdx.x; const float *p = proj + (size_t)b * stride;
     if (cc) {                                                // a chunk: the taps come from the earlier columns, or from the ring (written afterwards, k4_gdn_ring)
         const Col c0 = cc[b]; if (c0.slot < 0) return;
         const int pos = c0.pos;
         for (int c = threadIdx.x; c < gCONV; c += blockDim.x) {
-            const float *rg = ring + ((size_t)c0.slot * gCONV + c) * 3; const float *w = convw + (size_t)c * 4;
+            const float *rg = ring + ((size_t)c0.slot * gCONV + c) * R; const float *w = convw + (size_t)c * 4;
             const float cur = p[c];
-            const float x3 = c0.back >= 3 ? p[c - 3 * stride] : rg[pos % 3], x2 = c0.back >= 2 ? p[c - 2 * stride] : rg[(pos + 1) % 3], x1 = c0.back >= 1 ? p[c - stride] : rg[(pos + 2) % 3];
+            const float x3 = c0.back >= 3 ? p[c - 3 * stride] : rg[(pos + 3 * R - 3) % R], x2 = c0.back >= 2 ? p[c - 2 * stride] : rg[(pos + 3 * R - 2) % R], x1 = c0.back >= 1 ? p[c - stride] : rg[(pos + 3 * R - 1) % R];
             qkv[(size_t)b * gCONV + c] = silu(w[0] * x3 + w[1] * x2 + w[2] * x1 + w[3] * cur);
         }
     }
     const int pos = cc ? 0 : posd[b];
     for (int c = threadIdx.x; c < gCONV && !cc; c += blockDim.x) {
-        float *rg = ring + ((size_t)b * gCONV + c) * 3; const float *w = convw + (size_t)c * 4;
+        float *rg = ring + ((size_t)b * gCONV + c) * R; const float *w = convw + (size_t)c * 4;
         const float cur = p[c];
-        qkv[(size_t)b * gCONV + c] = silu(w[0] * rg[pos % 3] + w[1] * rg[(pos + 1) % 3] + w[2] * rg[(pos + 2) % 3] + w[3] * cur);
-        rg[pos % 3] = cur;
+        qkv[(size_t)b * gCONV + c] = silu(w[0] * rg[(pos + 3 * R - 3) % R] + w[1] * rg[(pos + 3 * R - 2) % R] + w[2] * rg[(pos + 3 * R - 1) % R] + w[3] * cur);
+        rg[pos % R] = cur;
     }
     for (int h = threadIdx.x; h < gVH; h += blockDim.x) {
         meta[(size_t)b * 2 * gVH + h] = expf(-expf(a_log[h]) * softplus(p[gCONV + gVH * gLD + h] + dt_bias[h]));
         meta[(size_t)b * 2 * gVH + gVH + h] = sigm(p[gCONV + gVH * gLD + gVH + h]);
     }
 }
-__global__ void k4_gdn_ring(const float *proj, int stride, float *ring, const Col *cc) {
+__global__ void k4_gdn_ring(const float *proj, int stride, float *ring, const Col *cc, int R) {
     const int b = blockIdx.x; const Col c0 = cc[b]; if (c0.slot < 0 || c0.rem >= 3) return;
-    for (int c = threadIdx.x; c < gCONV; c += blockDim.x) ring[((size_t)c0.slot * gCONV + c) * 3 + c0.pos % 3] = proj[(size_t)b * stride + c];
+    for (int c = threadIdx.x; c < gCONV; c += blockDim.x) ring[((size_t)c0.slot * gCONV + c) * R + c0.pos % R] = proj[(size_t)b * stride + c];
 }
 // k4_gdn_state for a chunk, in three launches with the same arithmetic. (a) One block per (column, key head): the
 // normalized q and k. (b) One block per (sequence, value head) walks that sequence's columns in order; a thread owns
@@ -315,11 +318,18 @@ __global__ void k4_gdn_qk(const float *qkv, float *qkn) {
     float *o = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD;
     o[d] = q * (1.0f / sqrtf(nq + 1e-6f)) / sqrtf((float)gLD); o[gLD + d] = k * (1.0f / sqrtf(nk + 1e-6f));
 }
-__global__ void k4_gdn_seq(const float *qkv, const float *qkn, const float *meta, float *Sg, float *out, const Seg *segs) {
+// M: slots of the recurrent state, at least 1. Slot p % M holds the state AFTER position p, so a position reads
+// the slot the position before it wrote and writes its own. Every element of the state is written at every
+// position already, so reading one slot and writing another costs not one byte more - what the slots buy is a
+// rejected draft column that leaves the committed state where it was. M = 1 makes both indices 0: the update in
+// place, which is what this did before and what an A/B against it has to reproduce bit for bit.
+__global__ void k4_gdn_seq(const float *qkv, const float *qkn, const float *meta, float *Sg, float *out, const Seg *segs, int M) {
     const Seg sg = segs[blockIdx.x / gVH]; const int h = blockIdx.x % gVH, d = threadIdx.x, kh = h / (gVH / gKH);
-    float *S = Sg + ((size_t)sg.slot * gVH + h) * gLD * gLD;
+    float *const Sb = Sg + (size_t)sg.slot * M * gVH * gLD * gLD;
     for (int i = 0; i < sg.n; ++i) {
-        const int b = sg.col0 + i;
+        const int b = sg.col0 + i, pos = sg.pos0 + i;
+        const float *S = Sb + ((size_t)((pos + M - 1) % M) * gVH + h) * gLD * gLD;
+        float *Sw = Sb + ((size_t)(pos % M) * gVH + h) * gLD * gLD;
         const float *qs = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD, *ks = qs + gLD;
         const float v = qkv[(size_t)b * gCONV + 2 * gKH * gLD + h * gLD + d];
         const float dec = meta[(size_t)b * 2 * gVH + h], beta = meta[(size_t)b * 2 * gVH + gVH + h];
@@ -331,7 +341,7 @@ __global__ void k4_gdn_seq(const float *qkv, const float *qkn, const float *meta
         const float delta = (v - sk) * beta;
         for (int kk = 0; kk < gLD; kk += Q4_GS)
             #pragma unroll
-            for (int u = 0; u < Q4_GS; ++u) { const float sn = S[(kk + u) * gLD + d] * dec + ks[kk + u] * delta; S[(kk + u) * gLD + d] = sn; oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
+            for (int u = 0; u < Q4_GS; ++u) { const float sn = S[(kk + u) * gLD + d] * dec + ks[kk + u] * delta; Sw[(kk + u) * gLD + d] = sn; oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
         float o = 0; for (int u = 0; u < Q4_GS; ++u) o += oa[u];
         out[(size_t)b * gOUT + h * gLD + d] = o;
     }
@@ -345,7 +355,7 @@ __global__ void k4_gdn_fin(const float *proj, int stride, const float *gnorm, fl
     out[(size_t)b * gOUT + h * gLD + d] = gnorm[d] * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(proj[(size_t)b * stride + gCONV + h * gLD + d]);
 }
 // One block per (stream, value head), one thread per value column: the state update and the gated, normalized output.
-__global__ void k4_gdn_state(const float *qkv, const float *meta, const float *proj, int stride, float *Sg, const float *gnorm, float *out) {
+__global__ void k4_gdn_state(const float *qkv, const float *meta, const float *proj, int stride, float *Sg, const float *gnorm, float *out, const int *posd, int M) {
     __shared__ float red[gLD], qs[gLD], ks[gLD];
     const int b = blockIdx.x / gVH, h = blockIdx.x % gVH, d = threadIdx.x, kh = h / (gVH / gKH);
     const float *c = qkv + (size_t)b * gCONV;
@@ -354,7 +364,9 @@ __global__ void k4_gdn_state(const float *qkv, const float *meta, const float *p
     qs[d] = q * (1.0f / sqrtf(nq + 1e-6f)) / sqrtf((float)gLD); ks[d] = k * (1.0f / sqrtf(nk + 1e-6f));
     __syncthreads();
     const float dec = meta[(size_t)b * 2 * gVH + h], beta = meta[(size_t)b * 2 * gVH + gVH + h];
-    float *S = Sg + ((size_t)b * gVH + h) * gLD * gLD;       // [key][value column]
+    const int pos = posd[b];                                 // the slots are indexed by position, as k4_gdn_seq
+    const float *S = Sg + (((size_t)b * M + (pos + M - 1) % M) * gVH + h) * gLD * gLD;   // [key][value column]
+    float *Sw = Sg + (((size_t)b * M + pos % M) * gVH + h) * gLD * gLD;
     // Q4_GS partial sums per dot product, so that the additions of a column do not wait for each other.
     float ska[Q4_GS] = {}, oa[Q4_GS] = {};
     for (int kk = 0; kk < gLD; kk += Q4_GS)
@@ -364,7 +376,7 @@ __global__ void k4_gdn_state(const float *qkv, const float *meta, const float *p
     const float delta = (v - sk) * beta;
     for (int kk = 0; kk < gLD; kk += Q4_GS)
         #pragma unroll
-        for (int u = 0; u < Q4_GS; ++u) { const float sn = S[(kk + u) * gLD + d] * dec + ks[kk + u] * delta; S[(kk + u) * gLD + d] = sn; oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
+        for (int u = 0; u < Q4_GS; ++u) { const float sn = S[(kk + u) * gLD + d] * dec + ks[kk + u] * delta; Sw[(kk + u) * gLD + d] = sn; oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
     float o = 0; for (int u = 0; u < Q4_GS; ++u) o += oa[u];
     const float on = block_sum(o * o, red);
     out[(size_t)b * gOUT + h * gLD + d] = gnorm[d] * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(proj[(size_t)b * stride + gCONV + h * gLD + d]);
@@ -761,7 +773,7 @@ struct Engine4 {
     // Segment `seg` of the next chunk: the n tokens t of `slot` from position pos0, in the columns from col0; p1 and
     // p2 are the two tokens before them (tEOS at the start of a sequence).
     void chunk_seg(int seg, int slot, int pos0, const int *t, int n, int col0, int p1, int p2, int head = 1) {
-        hseg[seg] = Seg{slot, col0, n, head};
+        hseg[seg] = Seg{slot, col0, n, head, pos0};
         for (int i = 0; i < n; ++i) {
             hcol[col0 + i] = Col{slot, pos0 + i, i, n - 1 - i, t[i], p1, p2, 0};
             if (hostrows) rows_put(col0 + i, t[i], p1, p2);
@@ -862,7 +874,7 @@ struct Engine4 {
             if (l.delta) {
                 l.in = f.mat(n + ".in", gNIN, nH); l.out = f.mat(n + ".out", nH, gOUT);
                 l.convw = f.dense<float>(n + ".convw", (size_t)gCONV * 4); l.a_log = f.dense<float>(n + ".a_log", gVH); l.dt_bias = f.dense<float>(n + ".dt_bias", gVH); l.gnorm = f.dense<float>(n + ".gnorm", gLD);
-                l.ring = z<float>((size_t)NS * gCONV * 3); l.S = z<float>((size_t)NS * gVH * gLD * gLD);
+                l.ring = z<float>((size_t)NS * gCONV * rslot); l.S = z<float>((size_t)NS * mslot * gVH * gLD * gLD);
             } else {
                 l.in = f.mat(n + ".qkv", aNQKV, nH); l.out = f.mat(n + ".o", nH, aOUT);
                 l.q_norm = f.dense<float>(n + ".q_norm", aHD); l.k_norm = f.dense<float>(n + ".k_norm", aHD); l.iq_norm = f.dense<float>(n + ".iq_norm", aID); l.ik_norm = f.dense<float>(n + ".ik_norm", aID);
@@ -903,6 +915,11 @@ struct Engine4 {
     // indexed by stream with a stride that does not depend on the count, so a smaller count uses a prefix.
     bool wide_norm = !getenv("Q4_WIDE_NORM") || atoi(getenv("Q4_WIDE_NORM"));   // the split norm; 0 restores one block
     bool wide = !getenv("Q4_WIDE") || atoi(getenv("Q4_WIDE"));                 // the element-wise stages over several blocks
+    // Slots of the recurrent state and of the convolution ring, both indexed by position. One state slot and three
+    // ring slots are the update in place: correct for plain decoding, and the reason a rejected draft column cannot
+    // be undone. D slots above the minimum leave room for D - 1 draft columns a pass. The state is 2 MB a layer and
+    // sequence, so the slots are the one real cost; Q4_SLOTS sets them and 1 restores the original layout exactly.
+    int mslot = getenv("Q4_SLOTS") ? atoi(getenv("Q4_SLOTS")) : 1, rslot = mslot < 3 ? 3 : mslot;
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
     void load_table(const std::string &dir) {
@@ -1065,10 +1082,10 @@ struct Engine4 {
             gate(l.a, l.in.sign, true, nullptr, calf ? cn[0] : nullptr, calf ? cn[1] : nullptr);
             if (l.delta) {
                 run("deltanet: in product", [&] { mm(l.in, x8, xt, proj, gNIN); });
-                run("deltanet: conv", [&] { k4_gdn_conv<<<B, 1024, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc);
-                    if (cc) k4_gdn_ring<<<B, 1024, 0, s>>>(proj, gNIN, l.ring, cc); });
-                run("deltanet: state", [&] { if (cc) { k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); k4_gdn_seq<<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg); k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }
-                    else k4_gdn_state<<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout); });
+                run("deltanet: conv", [&] { k4_gdn_conv<<<B, 1024, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot);
+                    if (cc) k4_gdn_ring<<<B, 1024, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
+                run("deltanet: state", [&] { if (cc) { k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); k4_gdn_seq<<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, mslot); k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }
+                    else k4_gdn_state<<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot); });
                 run("out: round", [&] { k4_emit<gOUT><<<B, gOUT / EQ(gOUT), 0, s>>>(gout, gOUT, l.out.sign, x8, xt); });
                 if (calf) cal_x(cn[2], x8, xt, B, gOUT);
             } else {
