@@ -133,7 +133,8 @@ class Handler(BaseHTTPRequestHandler):
                     if left > 0.002:
                         time.sleep(left)
             if req.get("stream_options", {}).get("include_usage"):
-                self.frame(self.head(rid) | {"choices": [], "usage": self.usage(prompt_tokens, len(pieces))})
+                self.frame(self.head(rid) | {"choices": [], "usage": self.usage(
+                    prompt_tokens, len(pieces), (time.perf_counter() - start) * 1e3)})
             self.wfile.write(b"e\r\ndata: [DONE]\n\n\r\n0\r\n\r\n")
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -148,9 +149,13 @@ class Handler(BaseHTTPRequestHandler):
                 "object": "chat.completion.chunk" if chat else "text_completion",
                 "created": int(time.time()), "model": "slipstream"}
 
-    @staticmethod
-    def usage(p, c):
-        return {"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c}
+    @classmethod
+    def usage(cls, p, c, decode_ms=None):
+        out = {"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c}
+        if decode_ms is not None:                           # what the engine's own clock would have said
+            out.update(ttft_ms=round(cls.ttft * 1e3, 2), decode_ms=round(decode_ms, 2),
+                       tokens_per_second=round((c - 1) * 1e3 / decode_ms, 1) if c > 1 and decode_ms > 0 else 0.0)
+        return out
 
     def frame(self, obj):
         payload = json.dumps(obj, separators=(",", ":"))

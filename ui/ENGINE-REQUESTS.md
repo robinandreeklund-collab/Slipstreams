@@ -22,6 +22,14 @@ The first screen now says what is loaded, and `context` did more than expected: 
 the context a conversation has spent and warn before it runs out, instead of only reacting to
 `400 the prompt does not fit in the context`.
 
+**The engine's own timings in the usage frame** (`bc263a6`): `ttft_ms`, `decode_ms` and `tokens_per_second`
+inside `usage`, from two clock reads a request and none a token. Shown on a second, dimmer line under each
+answer, labelled as the engine's, beside what the page itself observed -- not in place of it. It earned its
+place sooner than expected: in a browser tab that is not on screen the browser delivers the stream in batches,
+the first delivery is late, and the page's own window is therefore short enough to read 1,741 tok/s where the
+engine's clock said 1,569. A figure that does not move with the measurement path is worth having next to one
+that does.
+
 ## Withdrawn
 
 **CORS.** It was the fallback if the files were not to be served, and the files are served. It should stay
@@ -30,19 +38,10 @@ their engine and read what it writes, and the fixed-name route gives the interfa
 If a reason to allow another origin ever appears, echo only `http://127.0.0.1:<port>` and `http://localhost:<port>`
 rather than `*`.
 
-## Open, and honestly not needed
+## Open
 
-**The engine's own timings in the usage frame** -- `"timings": {"prefill_ms": …, "decode_ms": …}` alongside
-`usage`. This is a *would like*, not a *need*, and it is the only thing left on the list.
-
-The page measures the rate as the token count over the time between the first frame and the last, and the time to
-first token from writing the request to the first frame. With the relay gone, that reproduces the stand-in
-server's paced 1,571 tok/s as 1,570 to 1,575 -- within a quarter of a per cent -- so the figures on screen are
-already honest about the engine rather than about the transport. The only thing engine-side timings would buy is
-the right to quote the interface's numbers as the engine's, and `bench/` already holds that right. Build it if
-it is nearly free; do not spend a session on it.
-
-Nothing else is wanted. The API as it stands is enough for the interface to be what it should be.
+Nothing. The API as it stands is enough for the interface to be what it should be, and the list is empty for the
+first time. If something is wanted later it will be written here before it is asked for.
 
 ## Standing notes: fine as they are, not to be changed by accident
 

@@ -221,16 +221,28 @@ function setEmpty() { document.body.dataset.empty = turns.length ? "0" : "1"; }
 function pinned() { return window.innerHeight + window.scrollY >= document.body.scrollHeight - 90; }
 function toBottom(force) { if (force || pinned()) window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" }); }
 
-const AGAIN = '<span class="sep">&#183;</span><button class="act" type="button" data-again="1">again</button>';
-function meterHTML(m) {
-  const bits = [];
-  if (m.rate != null) bits.push(`<span class="rate"><b>${fmt(m.rate)}</b> tok/s</span>`);
-  if (m.ttft != null) bits.push(`<span><b>${fmt(m.ttft)}</b> ms to first token</span>`);
+const DOT = '<span class="sep">&#183;</span>';
+const AGAIN = '<button class="act" type="button" data-again="1">again</button>';
+function meterHTML(m, extra) {
+  // Two measurements of the same answer, on two lines, never one quietly standing in for the other. The first is
+  // what a person received, socket and all; the second is what the engine did, which excludes the socket and so
+  // reads better. Both are labelled, because an unlabelled pair invites the reader to take the kinder one.
+  const seen = [], bits = [];
+  const both = !!m.engine && m.rate != null;
+  if (m.rate != null) seen.push(`<span class="rate"><b>${fmt(m.rate)}</b> tok/s</span>`);
+  if (m.ttft != null) seen.push(`<span><b>${fmt(m.ttft)}</b> ms to first token</span>`);
+  if (seen.length) bits.push((both ? "as it arrived " : "") + seen.join(DOT));
   if (m.tokens != null) bits.push(`<span><b>${fmt(m.tokens)}</b> tokens</span>`);
   if (m.prompt != null) bits.push(`<span><b>${fmt(m.prompt)}</b> in the prompt</span>`);
   if (m.why === "length") bits.push(`<span>stopped at the reply limit</span>`);
   if (m.why === "abort") bits.push(`<span>stopped</span>`);
-  return bits.join('<span class="sep">&#183;</span>');
+  if (extra) bits.push(extra);
+  let out = `<span class="line">${bits.join(DOT)}</span>`;
+  if (m.engine) {
+    out += `<span class="line sub">by the engine's clock <b>${fmt(m.engine.rate)}</b> tok/s`
+         + `${DOT}<b>${fmt(m.engine.ttft, 1)}</b> ms to first token</span>`;
+  }
+  return out;
 }
 
 function drawTurn(turn, index) {
@@ -250,7 +262,7 @@ function drawTurn(turn, index) {
     if (turn.meter) {
       const meter = document.createElement("div");
       meter.className = "meter";
-      meter.innerHTML = meterHTML(turn.meter) + (index != null ? AGAIN : "");
+      meter.innerHTML = meterHTML(turn.meter, index != null ? AGAIN : "");
       node.append(meter);
     }
   }
@@ -470,6 +482,8 @@ async function send(text) {
     prompt: live.usage?.prompt_tokens ?? null,
     why: live.why === "stop" ? null : live.why,
   };
+  const u = live.usage;                                            // present only from an engine that clocks itself
+  if (u && u.tokens_per_second > 0) m.engine = { rate: u.tokens_per_second, ttft: u.ttft_ms };
   node.classList.remove("live");
   if (live.inThink) { live.answer = live.thought; live.thought = ""; if (thinkBox) thinkBox.remove(); }
   bodyNode.innerHTML = blocks(live.answer);
@@ -479,7 +493,7 @@ async function send(text) {
   if (live.answer || live.thought) {
     const think_s = live.thought ? ((live.tThink || live.tLast) - live.t0) / 1000 : undefined;
     turns.push({ role: "assistant", content: live.answer, think: live.thought || undefined, think_s, meter: m });
-    meter.innerHTML = meterHTML(m) + AGAIN;
+    meter.innerHTML = meterHTML(m, AGAIN);
     saveChat();
   } else {
     meter.remove();

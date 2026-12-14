@@ -32,6 +32,7 @@ Only what `engine/serve.cu` does:
 |---|---|
 | `POST /v1/chat/completions` | `messages`, `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `enable_thinking`, `stream: true`, `stream_options.include_usage` |
 | server-sent events | `data: {...}` per token, `choices[0].delta.content`, `finish_reason`, a final `usage` frame, `data: [DONE]` |
+| the usage frame | `prompt_tokens`, `completion_tokens`, and `ttft_ms` and `tokens_per_second` where the engine clocks itself |
 | `GET /v1/info` | model, format, shape, context, slots, card. Every field optional |
 | `GET /v1/models` | the model id, for the status line |
 | cancelling | the page drops the connection; the engine's `drop()` cancels the slot |
@@ -43,8 +44,9 @@ and the numbers on screen are computed from timestamps the page already has.
 
 **It should feel fast, not say it is fast.** The engine's one real distinction is a single stream, so the
 interface shows the rate and the time to first token in one quiet mono line under each answer -- grey, tabular
-figures, no badge and no colour, except that the rate is in the project's teal while it is still moving. A
-finished conversation becomes its own log of what the engine did. Nothing about it shouts.
+figures, no badge and no colour, except that the rate is in the project's teal while it is still moving. Under
+it, dimmer, the engine's own clock says the same two figures as the engine measured them. A finished
+conversation becomes its own log of what the engine did, and of what the socket cost. Nothing about it shouts.
 
 **Tokens arrive faster than a screen refreshes.** At 1,571 tok/s a token lands every 0.64 ms; a browser repaints
 every 8 to 16 ms. Writing to the DOM per token would mean about 1,500 layouts a second, and the page would
@@ -88,9 +90,16 @@ otherwise. Numbers are monospaced and tabular so a changing rate does not make t
 - The live token count counts server-sent frames, and a token that completes no UTF-8 character produces no
   frame, so it can run a token or two short mid-answer. The final figure uses the engine's own
   `usage.completion_tokens` and is exact.
-- The rate and the time to first token are what the page observed over the socket, not what the engine reports:
-  the rate is the token count over the time between the first frame and the last. Against the stand-in server
-  paced at 1,571 tok/s the page reads 1,570 to 1,575. `bench/` is still where the engine's numbers come from.
+- Two measurements are shown for every answer, labelled, and neither stands in for the other. *As it arrived* is
+  the token count over the time between the first frame and the last, which is what a person received. *By the
+  engine's clock* comes from the usage frame (`ttft_ms`, `tokens_per_second`) and excludes the socket, so it
+  reads a little better by construction. Quietly swapping to it would make the page look faster without the
+  engine being faster.
+- The page's own figure is usually right and occasionally flattering. A plain client doing the same arithmetic
+  reads 1,571 to 1,578 against a stand-in paced at 1,571, one frame per read -- within 0.6 %. In a browser tab
+  that is not on screen, where the browser delivers the stream in batches, the first delivery is late and the
+  window therefore short: the same answer has read 1,741 against the engine's 1,569. The engine's clock does not
+  move, which is the argument for showing both. `bench/` is still where the engine's numbers come from.
 - Tables, headings, lists, quotes and fences are rendered; footnotes, definition lists, images and inline HTML
   are not.
 - The engine's default context is 1,024 tokens (`ENGINE_CTX`), which an ordinary exchange fills quickly. The

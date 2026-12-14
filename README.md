@@ -18,6 +18,7 @@ once, measured against other engines on the same model and the same machine.
 - [The weight format](#the-weight-format)
 - [How correctness is checked](#how-correctness-is-checked)
 - [Build and run](#build-and-run)
+- [The interface](#the-interface)
 - [Repository layout](#repository-layout)
 
 ## What it is
@@ -29,6 +30,7 @@ once, measured against other engines on the same model and the same machine.
 | **Engine** | A decode step is a fixed chain of kernels captured as one CUDA graph. All streams take their step together and share one read of the weights. |
 | **Weights** | Either an MLX 4-bit checkpoint read as is, or Slipstream's own format: 3 to 4 bits per weight, coded from the float original. |
 | **Server** | OpenAI-compatible HTTP, own tokenizer, continuous batching, streaming, greedy or seeded sampling. |
+| **Interface** | A chat page the server hands out itself: three files, no build step, no framework. |
 | **Method** | Every piece is checked against an independent implementation before it is timed, and every design decision has a microbenchmark behind it in `bench/`. |
 
 ## Status
@@ -315,6 +317,34 @@ engine\v2.exe <weights dir> 1 <streams> --docs docs.txt --logits out.bin   (the 
 Model dimensions are compile-time constants. `dims.txt` in a packed directory holds the flags for that model; the
 defaults are Qwen3.5-2B.
 
+## The interface
+
+The engine comes with a face. `engine/serve.exe` hands out `ui/` itself, so there is one command and no second
+process:
+
+```
+engine\serve.exe <packed dir> 8 8212
+```
+
+Then open `http://127.0.0.1:8212/`. Three files -- `ui/index.html`, `ui/app.css`, `ui/app.js`, 45 kB together --
+read once at start and answered from memory. No build step, no framework, no dependency, nothing fetched from
+the web. A request never names a file: three paths map to three fixed names, so there is nothing to traverse.
+
+It is a chat window, in light and dark, that works in a narrow window as well as a wide one. What makes it this
+project's rather than any other's is where the numbers are. Under every answer, in one grey line, is the rate and
+the time to first token as the page received them, and under that, dimmer, the same two as the engine's own clock
+measured them -- the second excludes the socket, so it reads a little better, and the two are labelled rather
+than silently merged. While an answer streams, the rate ticks live. The first screen, before anything is asked,
+says what is loaded: the weight format, the shape, the context, the slots and the card, from `GET /v1/info`. If
+the engine is not running, that same line becomes the command that starts it.
+
+Tokens arrive faster than a screen can refresh -- at 1,571 tok/s one lands every 0.64 ms, against a repaint every
+8 to 16 ms -- so the page collects what arrives and writes the DOM once per animation frame. The stream is still
+token by token; the painting cannot be, and a page that tried would stutter and make the engine look slow.
+
+`ui/README.md` has the rest, and `ui/mock-engine.py` stands in for the engine so the page can be worked on
+without a GPU.
+
 ## Repository layout
 
 | Path | What |
@@ -330,5 +360,6 @@ defaults are Qwen3.5-2B.
 | `engine/qformat.py` | The weight format in Python |
 | `ref/` | Numpy reference of Qwen3.5 and reference token files |
 | `tools/` | Reference and checks for Qwen4 (`q4_ref.py`, `q4_truth.py`, `check_chat.py`), quality evaluation, the trellis encoder |
+| `ui/` | The chat interface the server hands out: three files, plus a stand-in server for working without a GPU |
 | `bench/` | Microbenchmarks behind the design decisions, the load generator, results in `bench/results/` |
 | `ANALYSIS-AND-MVP-PLAN.md` | The full log: every measurement, decision and dead end, in order |

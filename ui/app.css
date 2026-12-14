@@ -154,11 +154,13 @@ body:not([data-empty="1"]) .hello { display: none; }
 .think:not([open]) .think-body { display: none; }
 
 /* the numbers */
-.meter { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 11px; margin-top: 11px; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink3); }
+.meter { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; margin-top: 11px; font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink3); }
+.meter .line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 11px; }
+.meter .line.sub { opacity: .72; }
 .meter b { font-weight: 400; color: var(--ink2); }
 .live .meter .rate { color: var(--ac); }
 .meter .sep { color: var(--ln); }
-.meter .act { padding: 1px 6px; margin-left: -5px; border-radius: 5px; color: var(--ink3); font-size: 12px; transition: background-color 160ms var(--e), color 160ms var(--e); }
+.meter .act { padding: 1px 6px; margin-left: -6px; border-radius: 5px; color: var(--ink3); font-size: 12px; transition: background-color 160ms var(--e), color 160ms var(--e); }
 .meter .act:hover { background: var(--well); color: var(--ink); }
 
 .note { margin-top: 11px; padding: 10px 13px; border-radius: 10px; font-size: 13.5px; line-height: 1.55; background: var(--well); color: var(--ink2); border-left: 2px solid var(--warn); }
