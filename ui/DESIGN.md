@@ -67,8 +67,10 @@ Writing arrived with step three rather than after it, because the approval and t
 same work as the boundary. Two protocol gaps closed on the way: the Qwen4 server puts reasoning on a channel of
 its own, which the page had been dropping, and it returns tool calls whole rather than as fragments.
 
-What is still only here, on paper: tool calling on the 2B and 9B servers, a repetition penalty, and vision.
-The first two are filed in ENGINE-REQUESTS.md. The third needs a different model, not a server field.
+The folder is a Qwen4 feature, not a gap in the other two. Tool calling on the 2B and 9B is filed and queued
+behind the Qwen4 speed work, and nobody has costed it, so this design does not assume it is coming. What else
+is still only here, on paper: a repetition penalty, filed, and vision, which needs a different model rather
+than a server field.
 
 ## The ledger
 
@@ -91,7 +93,7 @@ Needs the engine:
 
 - The Qwen4 server serving the chat page (filed, accepted)
 - A repetition penalty in the sampler (filed; its cost on the hot path is unmeasured)
-- Tool calling on the 2B and 9B servers (filed)
+- Tool calling on the 2B and 9B servers (filed; queued behind the Qwen4 speed work, and not costed)
 - Images. No model here can see, and no server field would change that. The design says so rather than
   drawing a button that lies.
 

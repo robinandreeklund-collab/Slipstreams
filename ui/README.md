@@ -46,6 +46,11 @@ of the page that exist for failures can be checked without a card:
 | `--tool-call read\|list\|write` | asks for a file before answering, in the frames `serve_q4.cu` writes |
 | `--rate`, `--ttft`, `--context` | pace it, and give it a window small enough to run out of |
 
+Give it a port nothing else is on, and check which process answers after you restart it. On Windows two
+servers can hold the same loopback port at once, and requests are then split between them with no error from
+either: a stale copy of the page kept being served here long after its replacement had started, which looked
+exactly like a bug in the page. `netstat -ano` and the pid is the way to tell.
+
 `ui\embed.py` turns the three files into `demo-assets.h`, which the build script regenerates each time, so the
 demo cannot drift from the page the engine serves. Neither the header nor the exe is committed: both
 are build output, and both are made from the three files that are.
@@ -154,8 +159,10 @@ purpose: a dialog on every read is one nobody reads by the tenth time, and then 
 through too. The write dialog shows what would be written and lets the scope be widened before the answer is
 given, which is the difference between one dialog and twenty.
 
-Three settings, and `read only` is the default. Only a server with tool calling can use any of it; today that is
-the Qwen4 one, and asking for it on the others is filed in ENGINE-REQUESTS.md.
+Three settings, and `read only` is the default. Only a server with tool calling can use any of it, so this is a
+**Qwen4 feature**. Asking for it on the 2B and 9B is filed, and queued behind the Qwen4 speed work; nobody has
+costed it, so nothing here assumes it is coming. The control says which servers can use it rather than offering
+a folder that silently does nothing.
 
 ## Known edges
 

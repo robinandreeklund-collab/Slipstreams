@@ -107,6 +107,11 @@ but that is exactly the kind of expectation this project checks rather than assu
 its largest feature on every model. If the two chat paths are too different for it to be worth it, say so and the
 design will mark the folder as a Qwen4 feature rather than a missing one.
 
+**Answered, 2026-12-14: queued, and not sized.** The engine side has it behind the Qwen4 speed work, which the
+user set as the priority. That is not a judgement that the two chat paths are too far apart -- nobody has
+costed it -- so this entry stays open rather than moving to Withdrawn. In the meantime the folder is described
+everywhere as a Qwen4 feature, which is what it is, and not as a gap in the others.
+
 ## Standing notes: fine as they are, not to be changed by accident
 
 - The chat path ends every prompt with `<think>\n` unless `enable_thinking` is false, so a reply begins inside a
