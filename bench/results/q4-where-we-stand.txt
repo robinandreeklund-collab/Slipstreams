@@ -167,6 +167,55 @@ back out of cache at every column. A second slot makes the working set 120 MB, t
 chunk pays 19 % for it. Everything above that is flat, which is the signature of a cache that has already been lost
 rather than of bandwidth.
 
+THE SLOTS COST NOTHING WHEN THEY ARE NOT USED, AFTER A SELF-INFLICTED 6.9 %
+The table above was taken with one kernel for every slot count, and at one slot it read 4,799 us against 4,512 for
+the binary built before the slots - with the binaries interleaved on a quiet card, four rounds each, so not drift.
+The slots were supposed to cost nothing when unused and they cost 6.9 % of the whole step. __restrict__ on the read
+and write pointers changed nothing (4,802.7 against 4,799.2), so it was not aliasing. What it was: two pointers over
+the same memory. The inner loops walk 128 values twice and a separate read and write address is one address register
+too many. The one-slot case is now its own instantiation where the write pointer IS the read pointer - the update in
+place this had before - and it measures 4,510.6 against 4,508.2 for the binary before the slots. Free, as intended.
+
+  slots   step       against the one-slot case   verify 8 columns   the state on the card
+      1   4,510.6 us                              9.4 ms             60 MB
+      4   4,993.4      +10.7 %                   12.1               240 MB
+
+The signature is 7eac8627 at 1, 2, 4 and 36 slots and the chunk path agrees with the steps at every one, 24 picks
+checked and 0 differing. So the mechanism is right; what remains is paying for it.
+
+HALF PRECISION PAYS FOR THE SLOTS AND IT IS NOT FREE
+Q4_HALF=1 keeps the state's rows as halves, 30 MB a slot. It does what it was meant to:
+
+  state   slots   step        verify 8    verify 32    the state on the card
+  fp32        1   4,799.2 us   9.48 ms    14.75 ms      60 MB
+  fp32        2   4,976.8     11.09       18.58        120 MB
+  fp32       36   5,133.5     12.53       22.42      2,160 MB
+  fp16        1   4,509.3      9.44       15.04         30 MB
+  fp16        2   4,524.5      9.48       15.07         60 MB
+  fp16        4   4,537.0      9.62       15.09        120 MB
+  fp16       36   4,685.6      9.74       15.40      1,080 MB
+
+Thirty-six slots in half precision cost 3.9 % on the step and 4 % on a 32-column verify, against 7 % and 52 % in
+fp32. That would make drafting nearly free to carry.
+
+But it changes the answers, and a token comparison can see it. From a 15-token prompt the two builds agree for 59
+generated tokens and then part. Worse where it matters: after 1,023 prefilled positions they agree for seven
+generated tokens and the eighth differs - 248046 against 198 - because the error in a recurrent state accumulates
+with the context, which is exactly where a long-context engine lives. Greedy decoding amplifies a small difference
+into a different sentence, so this does not by itself say the half-precision answer is worse; it says the question
+is a quality question and cannot be settled on the clock. Q4_HALF stays off by default until it is measured as top-1
+against the reference on held-out text, the same way the pack itself was measured.
+
+THE PATH THAT NEEDS NEITHER
+v2.cu does not pay for its slots at all, and reading why settles the design. There the state is not written at every
+position: pending keys and deltas accumulate and are folded into the rows only every eighth step. Between folds
+nothing in the state is touched, so a rejected column needs no undo and no second slot - the caller simply sends no
+draft to a fold position. The pending terms are small, a few hundred kilobytes a layer against the state's two
+megabytes, so the state stays one copy, stays fp32, and stays inside this card's L2 at 60 MB.
+
+That is the next build: the deferred fold ported to Qwen4's Gated DeltaNet, not half precision. Half precision
+remains a separate question with a separate measurement.
+
 So the slots alone would hand back a third of what drafting wins. What makes them affordable is in v2.cu as well:
 there the state rows are kept in half precision - "the state is 1 MB per stream and layer in fp32 and is read in full
 every step, so this halves the traffic of the kernel" - and it is not bit-identical, a row being rounded to 11 bits

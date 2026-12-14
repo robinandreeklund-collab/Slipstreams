@@ -46,6 +46,22 @@ constexpr float eps = (float)Q4_EPS;
 #ifndef Q4_GS
 #define Q4_GS 4
 #endif
+// Q4_HALF: the recurrent state's rows in half precision. The state is read in full at every position and is the
+// one thing on the card whose size decides whether it stays in L2, so halving it is worth more than the traffic
+// it saves. Not bit-identical: a row is rounded to 11 bits of mantissa every time it is written, which has to be
+// measured against the reference tokens and not assumed. The outputs are rounded harder than that already.
+#ifndef Q4_HALF
+#define Q4_HALF 0
+#endif
+#if Q4_HALF
+typedef __half Sty;
+__device__ __forceinline__ float sld(const Sty *p, size_t i) { return __half2float(p[i]); }
+__device__ __forceinline__ void sst(Sty *p, size_t i, float v) { p[i] = __float2half(v); }
+#else
+typedef float Sty;
+__device__ __forceinline__ float sld(const Sty *p, size_t i) { return p[i]; }
+__device__ __forceinline__ void sst(Sty *p, size_t i, float v) { p[i] = v; }
+#endif
 #ifndef Q4_SLMAX
 #define Q4_SLMAX 16
 #endif
@@ -323,25 +339,30 @@ __global__ void k4_gdn_qk(const float *qkv, float *qkn) {
 // position already, so reading one slot and writing another costs not one byte more - what the slots buy is a
 // rejected draft column that leaves the committed state where it was. M = 1 makes both indices 0: the update in
 // place, which is what this did before and what an A/B against it has to reproduce bit for bit.
-__global__ void k4_gdn_seq(const float *qkv, const float *qkn, const float *meta, float *Sg, float *out, const Seg *segs, int M) {
+// ONE: the one-slot case as its own instantiation. Two pointers over the same memory cost 6.9 % of the whole step
+// measured against the version before the slots, binaries interleaved - the inner loops walk 128 values twice and
+// a separate read and write address is apparently one address register too many. With ONE the write pointer IS
+// the read pointer, which is the update in place this had before, and the slots cost nothing when unused.
+template <bool ONE>
+__global__ void k4_gdn_seq(const float *qkv, const float *qkn, const float *meta, Sty *Sg, float *out, const Seg *segs, int M) {
     const Seg sg = segs[blockIdx.x / gVH]; const int h = blockIdx.x % gVH, d = threadIdx.x, kh = h / (gVH / gKH);
-    float *const Sb = Sg + (size_t)sg.slot * M * gVH * gLD * gLD;
+    Sty *const Sb = Sg + (size_t)sg.slot * M * gVH * gLD * gLD;
     for (int i = 0; i < sg.n; ++i) {
         const int b = sg.col0 + i, pos = sg.pos0 + i;
-        const float *S = Sb + ((size_t)((pos + M - 1) % M) * gVH + h) * gLD * gLD;
-        float *Sw = Sb + ((size_t)(pos % M) * gVH + h) * gLD * gLD;
+        Sty *const S = Sb + (ONE ? (size_t)h : (size_t)((pos + M - 1) % M) * gVH + h) * gLD * gLD;
+        Sty *const Sw = ONE ? S : Sb + ((size_t)(pos % M) * gVH + h) * gLD * gLD;
         const float *qs = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD, *ks = qs + gLD;
         const float v = qkv[(size_t)b * gCONV + 2 * gKH * gLD + h * gLD + d];
         const float dec = meta[(size_t)b * 2 * gVH + h], beta = meta[(size_t)b * 2 * gVH + gVH + h];
         float ska[Q4_GS] = {}, oa[Q4_GS] = {};
         for (int kk = 0; kk < gLD; kk += Q4_GS)
             #pragma unroll
-            for (int u = 0; u < Q4_GS; ++u) ska[u] = fmaf(S[(kk + u) * gLD + d] * dec, ks[kk + u], ska[u]);
+            for (int u = 0; u < Q4_GS; ++u) ska[u] = fmaf(sld(S, (kk + u) * (size_t)gLD + d) * dec, ks[kk + u], ska[u]);
         float sk = 0; for (int u = 0; u < Q4_GS; ++u) sk += ska[u];
         const float delta = (v - sk) * beta;
         for (int kk = 0; kk < gLD; kk += Q4_GS)
             #pragma unroll
-            for (int u = 0; u < Q4_GS; ++u) { const float sn = S[(kk + u) * gLD + d] * dec + ks[kk + u] * delta; Sw[(kk + u) * gLD + d] = sn; oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
+            for (int u = 0; u < Q4_GS; ++u) { const float sn = sld(S, (kk + u) * (size_t)gLD + d) * dec + ks[kk + u] * delta; sst(Sw, (kk + u) * (size_t)gLD + d, sn); oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
         float o = 0; for (int u = 0; u < Q4_GS; ++u) o += oa[u];
         out[(size_t)b * gOUT + h * gLD + d] = o;
     }
@@ -355,7 +376,8 @@ __global__ void k4_gdn_fin(const float *proj, int stride, const float *gnorm, fl
     out[(size_t)b * gOUT + h * gLD + d] = gnorm[d] * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(proj[(size_t)b * stride + gCONV + h * gLD + d]);
 }
 // One block per (stream, value head), one thread per value column: the state update and the gated, normalized output.
-__global__ void k4_gdn_state(const float *qkv, const float *meta, const float *proj, int stride, float *Sg, const float *gnorm, float *out, const int *posd, int M) {
+template <bool ONE>
+__global__ void k4_gdn_state(const float *qkv, const float *meta, const float *proj, int stride, Sty *Sg, const float *gnorm, float *out, const int *posd, int M) {
     __shared__ float red[gLD], qs[gLD], ks[gLD];
     const int b = blockIdx.x / gVH, h = blockIdx.x % gVH, d = threadIdx.x, kh = h / (gVH / gKH);
     const float *c = qkv + (size_t)b * gCONV;
@@ -364,19 +386,19 @@ __global__ void k4_gdn_state(const float *qkv, const float *meta, const float *p
     qs[d] = q * (1.0f / sqrtf(nq + 1e-6f)) / sqrtf((float)gLD); ks[d] = k * (1.0f / sqrtf(nk + 1e-6f));
     __syncthreads();
     const float dec = meta[(size_t)b * 2 * gVH + h], beta = meta[(size_t)b * 2 * gVH + gVH + h];
-    const int pos = posd[b];                                 // the slots are indexed by position, as k4_gdn_seq
-    const float *S = Sg + (((size_t)b * M + (pos + M - 1) % M) * gVH + h) * gLD * gLD;   // [key][value column]
-    float *Sw = Sg + (((size_t)b * M + pos % M) * gVH + h) * gLD * gLD;
+    const int pos = ONE ? 0 : posd[b];                       // the slots are indexed by position, as k4_gdn_seq
+    Sty *const S = Sg + ((ONE ? (size_t)b : (size_t)b * M + (pos + M - 1) % M) * gVH + h) * gLD * gLD;   // [key][column]
+    Sty *const Sw = ONE ? S : Sg + (((size_t)b * M + pos % M) * gVH + h) * gLD * gLD;
     // Q4_GS partial sums per dot product, so that the additions of a column do not wait for each other.
     float ska[Q4_GS] = {}, oa[Q4_GS] = {};
     for (int kk = 0; kk < gLD; kk += Q4_GS)
         #pragma unroll
-        for (int u = 0; u < Q4_GS; ++u) ska[u] = fmaf(S[(kk + u) * gLD + d] * dec, ks[kk + u], ska[u]);
+        for (int u = 0; u < Q4_GS; ++u) ska[u] = fmaf(sld(S, (kk + u) * (size_t)gLD + d) * dec, ks[kk + u], ska[u]);
     float sk = 0; for (int u = 0; u < Q4_GS; ++u) sk += ska[u];
     const float delta = (v - sk) * beta;
     for (int kk = 0; kk < gLD; kk += Q4_GS)
         #pragma unroll
-        for (int u = 0; u < Q4_GS; ++u) { const float sn = S[(kk + u) * gLD + d] * dec + ks[kk + u] * delta; Sw[(kk + u) * gLD + d] = sn; oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
+        for (int u = 0; u < Q4_GS; ++u) { const float sn = sld(S, (kk + u) * (size_t)gLD + d) * dec + ks[kk + u] * delta; sst(Sw, (kk + u) * (size_t)gLD + d, sn); oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
     float o = 0; for (int u = 0; u < Q4_GS; ++u) o += oa[u];
     const float on = block_sum(o * o, red);
     out[(size_t)b * gOUT + h * gLD + d] = gnorm[d] * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(proj[(size_t)b * stride + gCONV + h * gLD + d]);
@@ -734,7 +756,7 @@ struct Hyper { QT mix; float *hcn; uint16_t *mixu; };
 struct Lay {
     bool delta; Hyper a, m;
     QT in, out, sgu, sdown, egu, edown;
-    float *convw, *a_log, *dt_bias, *gnorm, *ring, *S;                                  // DeltaNet
+    float *convw, *a_log, *dt_bias, *gnorm, *ring; Sty *S;                              // DeltaNet
     float *q_norm, *k_norm, *iq_norm, *ik_norm, *Kc, *Vc, *IKraw, *IG;                   // attention
     float *router, *sgate;
 };
@@ -874,7 +896,7 @@ struct Engine4 {
             if (l.delta) {
                 l.in = f.mat(n + ".in", gNIN, nH); l.out = f.mat(n + ".out", nH, gOUT);
                 l.convw = f.dense<float>(n + ".convw", (size_t)gCONV * 4); l.a_log = f.dense<float>(n + ".a_log", gVH); l.dt_bias = f.dense<float>(n + ".dt_bias", gVH); l.gnorm = f.dense<float>(n + ".gnorm", gLD);
-                l.ring = z<float>((size_t)NS * gCONV * rslot); l.S = z<float>((size_t)NS * mslot * gVH * gLD * gLD);
+                l.ring = z<float>((size_t)NS * gCONV * rslot); l.S = z<Sty>((size_t)NS * mslot * gVH * gLD * gLD);
             } else {
                 l.in = f.mat(n + ".qkv", aNQKV, nH); l.out = f.mat(n + ".o", nH, aOUT);
                 l.q_norm = f.dense<float>(n + ".q_norm", aHD); l.k_norm = f.dense<float>(n + ".k_norm", aHD); l.iq_norm = f.dense<float>(n + ".iq_norm", aID); l.ik_norm = f.dense<float>(n + ".ik_norm", aID);
@@ -1084,8 +1106,10 @@ struct Engine4 {
                 run("deltanet: in product", [&] { mm(l.in, x8, xt, proj, gNIN); });
                 run("deltanet: conv", [&] { k4_gdn_conv<<<B, 1024, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot);
                     if (cc) k4_gdn_ring<<<B, 1024, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
-                run("deltanet: state", [&] { if (cc) { k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); k4_gdn_seq<<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, mslot); k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }
-                    else k4_gdn_state<<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot); });
+                run("deltanet: state", [&] { if (cc) { k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
+                                                             else k4_gdn_seq<false><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, mslot); k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }
+                    else if (mslot == 1) k4_gdn_state<true><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, 1);
+                    else k4_gdn_state<false><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot); });
                 run("out: round", [&] { k4_emit<gOUT><<<B, gOUT / EQ(gOUT), 0, s>>>(gout, gOUT, l.out.sign, x8, xt); });
                 if (calf) cal_x(cn[2], x8, xt, B, gOUT);
             } else {
