@@ -81,19 +81,23 @@ def block(first, anchor):
             else:
                 y = (h @ g['mlp.gate_proj.weight'].T); y = y / (1 + np.exp(-y)) * (h @ g['mlp.up_proj.weight'].T); y = y @ g['mlp.down_proj.weight'].T
             x = x + conv(y, co[:, 1], base[1])
-    return (rms(x, fnorm) @ W.T).argmax(-1)[1:]
+    lg = rms(x, fnorm) @ W.T; top = np.argsort(-lg[1:], -1)[:, :4]
+    return top[:, 0], top
+miss = second = third = 0
 ke = kf = same = cnt = 0; pe = [0] * 7; pf = [0] * 7; reach = [0] * 7
 for r in rounds:
     pos0, anchor, k, g = r[0], r[1], r[2], r[3:]
     if pos0 > n or pos0 + 8 > len(seq): continue
-    truth = seq[pos0 + 1:pos0 + 8]; fp = block(pos0, anchor)
+    truth = seq[pos0 + 1:pos0 + 8]; fp, top = block(pos0, anchor)
     a = 0
     while a < 7 and a < len(g) and g[a] == truth[a]: a += 1
     b = 0
     while b < 7 and int(fp[b]) == truth[b]: b += 1
+    if b < 7: miss += 1; second += int(top[b, 1]) == truth[b]; third += truth[b] in (int(top[b, 2]), int(top[b, 3]))
     ke += a; kf += b; cnt += 1; same += sum(int(fp[i]) == g[i] for i in range(min(7, len(g))))
     for i in range(min(7, len(g))): pe[i] += g[i] == truth[i]; pf[i] += int(fp[i]) == truth[i]
 print('rounds scored: %d' % cnt)
 print('held a round, engine tiles: %.3f   float: %.3f   the two agree on %.1f %% of the guesses' % (ke / cnt, kf / cnt, 100.0 * same / (7 * cnt)))
 print('right at offset 1..7, engine:', ' '.join('%.3f' % (v / cnt) for v in pe))
 print('right at offset 1..7, float :', ' '.join('%.3f' % (v / cnt) for v in pf))
+print('where the float block first goes wrong (%d rounds): the second candidate was the token %.1f %% of the time, the third or fourth %.1f %%' % (miss, 100.0 * second / max(1, miss), 100.0 * third / max(1, miss)))

@@ -87,7 +87,8 @@ __global__ void d_rope(float *qkv, const float *qn, const float *kn, const int *
 
 // One context position a column: the key (normed a head, rotated to its position) and the value of one layer,
 // from the target's fused taps. This is the drafter's whole view of the text - it reads no token but the anchor.
-__global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, int pos0, int ncols) {
+__global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, const int *ctl) {
+    const int pos0 = ctl[0], ncols = ctl[1];
     const int b = blockIdx.x / dKVH, h = blockIdx.x % dKVH, i = threadIdx.x;   // blockDim == dHD
     if (b >= ncols) return;
     const float *k = qkv + (size_t)b * dQKV + dH + (size_t)h * dHD, *v = k + dKV;
@@ -109,7 +110,8 @@ __global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, int
 }
 
 // Causal: block position b reads the context (the last dWIN positions) and the block up to itself.
-__global__ void d_attn(const float *qkv, const float *K, const float *V, float *out, int nctx) {
+__global__ void d_attn(const float *qkv, const float *K, const float *V, float *out, const int *nctxp) {
+    const int nctx = *nctxp;
     const int b = blockIdx.x / dQH, h = blockIdx.x % dQH, kvh = h / (dQH / dKVH), t = threadIdx.x;   // blockDim == dHD
     const float *q = qkv + (size_t)b * dQKV + (size_t)h * dHD;
     __shared__ float sc[dWIN + dBLOCK]; __shared__ float red[dHD]; __shared__ float one;
@@ -248,9 +250,14 @@ struct Drafter {
     signed char *x8 = nullptr; float *xt = nullptr;
     signed char *a8 = nullptr; float *at = nullptr;
     int *tokd = nullptr, *posd = nullptr, *pickd = nullptr;
-    float *confd = nullptr; std::vector<float> hconf = std::vector<float>(dBLOCK, 1.0f);   // a guess's share among its candidates
+    float *confd = nullptr, *hconf = nullptr;               // a guess's share among its candidates
     int *candd = nullptr; float *unad = nullptr, *hproj = nullptr; int selector = getenv("D_NOSEL") ? 0 : 1;
-    std::vector<int> hpick;
+    int *hpick = nullptr;
+    // A pass is captured once and launched as a graph: launched kernel by kernel it is 135 calls of about 6 us each
+    // on the host, more than the pass computes. What varies - the block's tokens, where it sits, which columns are
+    // absorbed - goes through pinned memory to the device and is read there.
+    int *hin = nullptr, *actl = nullptr; cudaGraphExec_t pg = nullptr; std::map<int, cudaGraphExec_t> ag;
+    bool graphs = !getenv("D_NOGRAPH");
 
     template <class T> T *z(size_t n) { void *p; CK(cudaMalloc(&p, n * sizeof(T))); CK(cudaMemset(p, 0, n * sizeof(T))); return (T *)p; }
 
@@ -283,7 +290,9 @@ struct Drafter {
         confd = z<float>(dBLOCK);
         candd = z<int>(dBLOCK * dTOPK); unad = z<float>(dBLOCK * dTOPK); hproj = z<float>((size_t)dBLOCK * dR);
         tokd = z<int>(dBLOCK); posd = z<int>(1); pickd = z<int>(dBLOCK);
-        hpick.assign(dBLOCK, 0);
+        CK(cudaHostAlloc(&hpick, dBLOCK * sizeof(int), cudaHostAllocDefault)); CK(cudaHostAlloc(&hconf, dBLOCK * sizeof(float), cudaHostAllocDefault));
+        CK(cudaHostAlloc(&hin, 16 * sizeof(int), cudaHostAllocDefault)); actl = z<int>(2);
+        for (int i = 0; i < dBLOCK; ++i) { hpick[i] = 0; hconf[i] = 1.0f; }
         printf("drafter: %d layers, block %d, taps %d, tiles and codebooks loaded\n", dL, dBLOCK, dTAPN);
     }
 
@@ -299,6 +308,28 @@ struct Drafter {
         for (; ncols > dBLOCK; ncols -= dBLOCK, pos0 += dBLOCK, c0 += dBLOCK) absorb(dBLOCK, B, pos0, c0);
         if (pos0 + ncols > dMAXC) return;
         cudaStream_t s = e->s;
+        if (graphs && c0 == 0 && !dumpdir && !timed) {       // the hot case: the columns of a block
+            hin[9] = pos0; hin[10] = ncols;
+            cudaGraphExec_t &g = ag[B];
+            if (!g) {
+                cudaGraph_t cg; CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+                CK(cudaMemcpyAsync(actl, hin + 9, 2 * sizeof(int), cudaMemcpyHostToDevice, s));
+                absorb_body(B, 0);
+                CK(cudaStreamEndCapture(s, &cg)); CK(cudaGraphInstantiate(&g, cg, 0)); CK(cudaGraphDestroy(cg));
+            }
+            CK(cudaGraphLaunch(g, s));
+        } else {
+            const int ctl[2] = {pos0, ncols};
+            CK(cudaMemcpyAsync(actl, ctl, sizeof(ctl), cudaMemcpyHostToDevice, s));
+            absorb_body(B, c0);
+        }
+        nctx = pos0 + ncols;
+        CK(cudaGetLastError());
+        if (dumpdir) { char n[64]; snprintf(n, 64, "taps_%d_%d_%d.bin", pos0, ncols, B); dump(n, e->dtap, (size_t)dTAPN * B * dH);
+                       snprintf(n, 64, "ht_%d.bin", pos0); dump(n, ht, (size_t)dBLOCK * dH); }
+    }
+    void absorb_body(int B, int c0) {
+        cudaStream_t s = e->s;
         CK(cudaMemsetAsync(ht, 0, (size_t)dBLOCK * dH * sizeof(float), s));
         for (int t = 0; t < dTAPN; ++t) {
             k4_emit<dH><<<dBLOCK, dH / EQ(dH), 0, s>>>(e->dtap + ((size_t)t * B + c0) * dH, dH, fc[t].sign, x8, xt);
@@ -308,12 +339,8 @@ struct Drafter {
         d_norm<<<dBLOCK, 512, 0, s>>>(ht, hidden_norm, ht, dH);
         for (int i = 0; i < dL; ++i) {
             prod(L[i].qkv, ht, dBLOCK, qkvb, dQKV);
-            d_ctx<<<dBLOCK * dKVH, dHD, 0, s>>>(qkvb, L[i].k_norm, ctxK[i], ctxV[i], pos0, ncols);
+            d_ctx<<<dBLOCK * dKVH, dHD, 0, s>>>(qkvb, L[i].k_norm, ctxK[i], ctxV[i], actl);
         }
-        nctx = pos0 + ncols;
-        CK(cudaGetLastError());
-        if (dumpdir) { char n[64]; snprintf(n, 64, "taps_%d_%d_%d.bin", pos0, ncols, B); dump(n, e->dtap, (size_t)dTAPN * B * dH);
-                       snprintf(n, 64, "ht_%d.bin", pos0); dump(n, ht, (size_t)dBLOCK * dH); }
     }
     const char *dumpdir = getenv("D_DUMP"); int dumped = 0;
     // D_TIME: the round's sections, each ended by a synchronization (so the sum is more than an untimed round).
@@ -330,10 +357,22 @@ struct Drafter {
 
     // anchor: the token the target has settled and not yet read, at position nctx; the rest of the block is <|MASK|>.
     void propose(int anchor) {
-        int bt[dBLOCK]; bt[0] = anchor;
-        for (int i = 1; i < dBLOCK; ++i) bt[i] = D_MASK;
-        CK(cudaMemcpyAsync(tokd, bt, sizeof(bt), cudaMemcpyHostToDevice, e->s));
-        CK(cudaMemcpyAsync(posd, &nctx, 4, cudaMemcpyHostToDevice, e->s));
+        hin[0] = anchor; for (int i = 1; i < dBLOCK; ++i) hin[i] = D_MASK;
+        hin[8] = nctx;
+        cudaStream_t s = e->s;
+        if (graphs && !dumpdir && !timed) {
+            if (!pg) {
+                cudaGraph_t cg; CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+                CK(cudaMemcpyAsync(tokd, hin, dBLOCK * sizeof(int), cudaMemcpyHostToDevice, s));
+                CK(cudaMemcpyAsync(posd, hin + 8, sizeof(int), cudaMemcpyHostToDevice, s));
+                run(dBLOCK);
+                CK(cudaStreamEndCapture(s, &cg)); CK(cudaGraphInstantiate(&pg, cg, 0)); CK(cudaGraphDestroy(cg));
+            }
+            CK(cudaGraphLaunch(pg, s));
+            return;
+        }
+        CK(cudaMemcpyAsync(tokd, hin, dBLOCK * sizeof(int), cudaMemcpyHostToDevice, s));
+        CK(cudaMemcpyAsync(posd, hin + 8, sizeof(int), cudaMemcpyHostToDevice, s));
         run(dBLOCK);
     }
 
@@ -354,7 +393,7 @@ struct Drafter {
             if (dm) { char n[32]; snprintf(n, 32, "ain_%d.bin", i); dump(n, ain, (size_t)dBLOCK * dH); }
             prod(l.qkv, ain, blk, qkvb, dQKV);
             d_rope<<<dBLOCK * (dQH + dKVH), 128, 0, s>>>(qkvb, l.q_norm, l.k_norm, posd, blk, rotp);
-            d_attn<<<dBLOCK * dQH, dHD, 0, s>>>(qkvb, ctxK[i], ctxV[i], att, nctx);
+            d_attn<<<dBLOCK * dQH, dHD, 0, s>>>(qkvb, ctxK[i], ctxV[i], att, posd);
             if (dm) { char n[32]; snprintf(n, 32, "att_%d.bin", i); dump(n, att, (size_t)dBLOCK * dH); }
             prod(l.o, att, blk, tmp, dH);
             if (dm) { char n[32]; snprintf(n, 32, "o_%d.bin", i); dump(n, tmp, (size_t)dBLOCK * dH); }
@@ -382,9 +421,9 @@ struct Drafter {
             prod(sel, hn, blk, hproj, dR);
             d_topk<<<dBLOCK, 1024, 0, s>>>(logits, candd, unad);
             d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk);
-            CK(cudaMemcpyAsync(hconf.data(), confd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
+            CK(cudaMemcpyAsync(hconf, confd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
         } else k4_argmax<<<dBLOCK, 1024, 0, s>>>(logits, pickd);
-        CK(cudaMemcpyAsync(hpick.data(), pickd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
+        CK(cudaMemcpyAsync(hpick, pickd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
         tick(4);
         CK(cudaGetLastError());                             // a launch that could not start says so only here
     }

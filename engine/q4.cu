@@ -460,15 +460,16 @@ __global__ void k4_gdn_lazy(const float *qkv, const float *qkn, const float *met
     Sty *const S = Sg + ((size_t)sg.slot * M * gVH + h) * gLD * gLD;       // the committed state: sub-slot 0, [key][column]
     for (int c = 0; c < gQC; c += 4) *(float4 *)&st[t][c] = *(const float4 *)(S + (size_t)t * gLD + d0 + c);   // thread t: key row t
     __syncthreads();
-    const int np = pd.np, par = pd.par; const bool commit = pd.commit && sg.n > 0;
-    for (int i = 0; i < np; ++i) {                             // the columns of the last launch that held
+    // A draft launch's first column is the settled token, so the state after it is settled too and is what goes
+    // back: only the guesses behind it are logged, and the next launch replays those that held (np - 1 of them).
+    const int np = pd.np > 0 ? pd.np - 1 : 0, par = pd.par; const bool commit = pd.commit && sg.n > 0;
+    for (int i = 0; i < np; ++i) {                             // the guesses of the last launch that held
         const float *e = gdn_log(lg, 1 - par, i, h); const float dec = e[0], delta = e[1 + gLD + d];
         for (int kk = u; kk < gLD; kk += 4) st[kk][dl] = GDN_UPD(st[kk][dl], dec, e[1 + kk], delta);
     }
-    if (np && !commit) {                                       // what is settled goes back BEFORE the guesses touch it
+    if (np && sg.n == 0) {                                     // nothing new to read: the replay alone is written
         __syncthreads();
         for (int c = 0; c < gQC; c += 4) *(float4 *)(S + (size_t)t * gLD + d0 + c) = *(const float4 *)&st[t][c];
-        __syncthreads();
     }
     for (int i = 0; i < sg.n; ++i) {
         const int b = sg.col0 + i;
@@ -481,8 +482,12 @@ __global__ void k4_gdn_lazy(const float *qkv, const float *qkn, const float *met
         for (int kk = u; kk < gLD; kk += 4) { const float sn = GDN_UPD(st[kk][dl], dec, ks[kk], delta); st[kk][dl] = sn; oa = fmaf(sn, qs[kk], oa); }
         const float o = gdn_sum4(oa, u);
         if (u == 0) out[(size_t)b * gOUT + h * gLD + d] = o;
-        if (!commit) {
-            float *e = gdn_log(lg, par, i, h);
+        if (!commit && i == 0) {                               // what is settled goes back BEFORE a guess touches it
+            __syncthreads();
+            for (int c = 0; c < gQC; c += 4) *(float4 *)(S + (size_t)t * gLD + d0 + c) = *(const float4 *)&st[t][c];
+            __syncthreads();
+        } else if (!commit) {
+            float *e = gdn_log(lg, par, i - 1, h);
             if (u == 0) e[1 + gLD + d] = delta;
             if (d0 == 0) { e[1 + t] = ks[t]; if (t == 0) e[0] = dec; }
         }

@@ -548,3 +548,31 @@ story; the plain step is 6.2 x. The published figure for the reference engine wi
 to 637: the code text is inside that range, the prose texts are not. What decides it is how much of a text the
 drafter can call - 51.5 % of 6,644 guesses held over these four texts, 2.76 tokens a block - and the 5.4 ms a launch
 costs before its first column, which is the step's own latency (4.34 ms) plus the chunk's. That fixed part is next.
+
+
+THE DRAFTER'S PASS AS A GRAPH: 255 TO 519 OVER HTTP (2026-12-14, later)
+=======================================================================
+
+Proposing was 135 kernels launched one by one from the host, about 6 us each there: more than the pass computes.
+Proposing and absorbing are now captured once and launched as graphs (what varies - the block's tokens, its
+position, the columns absorbed - goes through pinned memory and is read on the device). And a draft launch writes
+the state back after its first column, which is the settled token, so one column fewer is replayed a round.
+
+  command line, standard prompt:  379.6 -> 416.4 tokens a second (389.1 with D_NOGRAPH=1), identical to no draft
+  a round: 6.78 ms in the target, 1.04 ms proposing (was 1.35), 3.25 tokens
+  best ms a launch by width 1..8:  5.61 5.56 5.71 6.05 6.49 6.75 7.03 7.37
+  verify 8 columns against the steps: 0 differ, 7.02 ms a launch; step signature 25e072b0
+
+One stream over HTTP, best of three, the same replies as without the drafter (same hashes as above):
+  a short story 255.2    a Python function 518.8    how a transformer picks a token 337.3    the planets table 414.2
+Floor 1,215: 2.3 x away on code, 4.8 x on the story. Reference engine with this drafter: 462 to 637.
+
+Measured on the way and closed:
+- Where the chunk's fixed part sits (each stage left out of the graph, one stream): a chunk of one column is 0.43 ms
+  over a step whatever is left out, except the DeltaNet convolution, which costs 0.16 ms in a step and 0.36 in a
+  chunk. With a stage left out the columns of a wide chunk all choose the same experts, so the eight-column figures
+  of that method say nothing.
+- A second block chained behind the first without the target's taps in between: 0.53 guesses held a round against
+  2.00. The drafter needs the context it was built for; longer blocks are not had that way.
+- Where a block first goes wrong, the drafter's second candidate is the token 36.7 % of the time and the third or
+  fourth another 31.6 %. That is the next thing to use: a sibling column at the position the block is unsure of.
