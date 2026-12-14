@@ -30,8 +30,18 @@ function Say([string]$name, $v) {
   # Write-Host, not the pipeline: a function returns everything written to it, so printing the line here and
   # returning $mn would hand the caller an array, and 100.0 * ($array - $min) throws op_Subtraction. It did, and
   # the script still printed "clears the floor" beside the empty number - a wrong answer that looked like an answer.
+  # The median, computed rather than indexed at Count/2. [int] in PowerShell rounds half to even, so [int](3/2) is
+  # 2 and a three-sample "median" was the sorted array's last element - the maximum. The interface session caught it
+  # from the output alone: median and max equal to the tenth of a microsecond, four runs running, which timing data
+  # does not do. They suspected a duplicated sample; it was an index. Both would have inflated the floor, and an
+  # inflated floor calls every arm "not resolvable", which is the safe direction and therefore the unexamined one.
+  $s = @($u | Sort-Object); $n = $s.Count
+  $med = if ($n % 2) { $s[($n - 1) / 2] } else { ($s[$n / 2 - 1] + $s[$n / 2]) / 2.0 }
   Write-Host ("{0,-22} min {1,9:N1}  median {2,9:N1}  max {3,9:N1}   spread {4,5:N1} %" -f `
-    $name, $mn, (($u | Sort-Object)[[int]($u.Count/2)]), $mx, (100.0 * ($mx - $mn) / $mn))
+    $name, $mn, $med, $mx, (100.0 * ($mx - $mn) / $mn))
+  # The samples themselves, because three statistics of a distribution are not the distribution, and the floor is
+  # now what every arm is judged against: a reader should see whether it came from a plateau or from one outlier.
+  Write-Host ("  samples: " + (($u | ForEach-Object { "{0:N1}" -f $_ }) -join "  "))
   $mn
 }
 

@@ -83,7 +83,27 @@ What it printed afterwards is the design working rather than a measurement:
   C  -DNO_PDL       min   917.1     -59.0 %   inside the floor: not resolvable
 
 A 59 % apparent difference correctly reported as nothing, because the floor under a 35B pack is 149 %. Any version
-of this run that did not measure the floor would have published a 45 % win for programmatic dependent launch.
+of this run that did not measure the floor would have published a **45 % win for programmatic dependent launch**.
+That is the better half of the floor's case and it was not the half it was asked for: a false zero is small and
+points in a direction people distrust, while a false 45 % win is large and points in the direction nobody audits,
+because nobody asks whether their good news is noise.
+
+AND THE MEDIAN IN THAT TABLE WAS THE MAXIMUM
+Caught by the interface session from the output alone, before the real run: median 2,324.8 and max 2,324.8, equal to
+the tenth of a microsecond, which timing data does not do. They suspected a duplicated sample or a plateau. It was
+neither - the median was indexed at [int]($u.Count/2), and PowerShell rounds half to even, so with three samples
+[int](3/2) is 2 and the "median" was the sorted array's last element. Demonstrated on known values:
+
+  3 samples 1..3   indexed 3   correct median 2     <- the maximum
+  4 samples 1..4   indexed 3   correct median 2.5
+  5 samples 1..5   indexed 3   correct median 3
+  6 samples 1..6   indexed 4   correct median 3.5
+
+Wrong for every sample count, and for odd counts it reported the maximum. Either cause would have inflated the
+floor, and an inflated floor calls every arm not resolvable - the safe direction, and therefore the one nobody
+examines. The script now computes the median and prints the raw samples beside the summary, since three statistics
+of a distribution are not the distribution and a reader should be able to see whether a floor came from a plateau or
+from one outlier. Rerun, the samples were 2,096.4 / 2,020.3 / 939.2: a real spread, floor 123.2 %.
 
 -DNO_PDL exists for arm C. A plain -DPDL_SYNC= does not work, because the definition in v1.cu redefines it back: an
 attempt here that did exactly that produced two builds with identical SASS, 389,720 instructions each, which looked
