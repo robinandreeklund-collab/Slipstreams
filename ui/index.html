@@ -139,7 +139,12 @@
   </section>
 
   <form class="composer" id="composer" autocomplete="off">
+    <div class="files" id="files" hidden></div>
     <div class="composer-in">
+      <button class="clip" id="attach" type="button" title="Attach a file" aria-label="Attach a file">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M14 9.2 9 14.2a3 3 0 0 1-4.3-4.2l6-6a2 2 0 0 1 2.9 2.9l-6 6"/></svg>
+      </button>
+      <input id="file-input" type="file" multiple hidden>
       <textarea id="composer-input" rows="1" placeholder="Ask the engine something" spellcheck="true" enterkeyhint="send"></textarea>
       <button class="send" id="send" type="submit" title="Send — Enter" aria-label="Send">
         <svg viewBox="0 0 20 20" class="i-send" aria-hidden="true"><path d="M10 16.5v-13M4.6 8.9 10 3.5l5.4 5.4"/></svg>

@@ -22,6 +22,7 @@ const el = {
   sheet: $("settings"), sheetToggle: $("settings-toggle"),
   models: $("models"), modelBtn: $("model-btn"), modelNow: $("model-now"), modelMenu: $("model-menu"),
   ctx: $("ctx"), ctxFill: $("ctx-fill"), ctxNum: $("ctx-num"),
+  files: $("files"), attach: $("attach"), fileInput: $("file-input"),
 };
 
 // ---------------------------------------------------------------- settings
@@ -253,10 +254,23 @@ function drawTurn(turn, index) {
   const node = document.createElement("article");
   node.className = "turn " + (turn.role === "user" ? "me" : "it");
   if (turn.role === "user") {
+    if (turn.files?.length) {
+      const strip = document.createElement("div");
+      strip.className = "sent-files";
+      for (const f of turn.files) {
+        const chip = document.createElement("span");
+        chip.className = "sent-file";
+        chip.innerHTML = "<b></b><span></span>";
+        chip.firstChild.textContent = f.name;
+        chip.lastChild.textContent = f.note;
+        strip.append(chip);
+      }
+      node.append(strip);
+    }
     const body = document.createElement("div");
     body.className = "body";
-    body.textContent = turn.content;
-    node.append(body);
+    body.textContent = turn.said ?? turn.content;                 // the file went to the engine, not into the bubble
+    if (!body.textContent) body.remove(); else node.append(body);
   } else {
     if (turn.think) node.append(thinkNode(turn.think, false, turn.think_s));
     const body = document.createElement("div");
@@ -485,7 +499,7 @@ function promptChars() {
   return n;
 }
 
-function ctxNow() {
+function ctxNow(withPending = true) {
   let base = 0, counted = -1;
   for (let i = turns.length - 1; i >= 0; i--) {
     const m = turns[i].meter;
@@ -497,7 +511,8 @@ function ctxNow() {
   // An answer on its way is spending the same window, so the bar fills while it arrives rather than
   // jumping at the end. The count is the engine's own: one frame is one token.
   const flying = live ? live.frames : 0;
-  return { n: base + flying + Math.ceil(chars / perTok), exact: chars === 0 && counted >= 0 };
+  if (withPending) for (const f of pending) chars += f.text.length;
+  return { n: base + flying + Math.ceil(chars / perTok), exact: chars === 0 && counted >= 0 && !pending.length };
 }
 function ctxLimit() { return engine.info?.context || 0; }
 
@@ -526,6 +541,122 @@ function ctxTell() {
   flash(`${fmt(n)} of ${fmt(lim)} used${exact ? "" : ", roughly"}, ${fmt(left)} left, and a reply may take ${fmt(reply)} of it.`);
 }
 el.ctx.addEventListener("click", ctxTell);
+
+// ---------------------------------------------------------------- files to send with a message
+// A document reaches the model as text in the prompt and by no other route: the engine is never told a file
+// was involved, which is why this needs nothing from it. What it DOES need is honesty about the window. Six
+// pages fill it, so every chip carries its cost and a file too large is cut on purpose, in the open, rather
+// than quietly dropped off the end of a prompt.
+//
+// Two kinds are kept but not read: images, because no model on this machine can see, and anything whose text
+// this page cannot extract. Their names still go into the prompt, with a line saying they were not read, so
+// that the model answers "I cannot see it" instead of inventing what is in it.
+const TEXTY = /\.(txt|md|markdown|rst|log|csv|tsv|json|ya?ml|toml|ini|cfg|conf|env|sql|html?|css|jsx?|tsx?|py|rb|go|rs|java|kt|swift|c|h|cc|cpp|hpp|cu|cuh|cs|sh|bat|ps1|lua|r|m|pl|php|vue|svelte|gitignore|dockerfile|makefile)$/i;
+const SEEABLE = /^image\//;
+const READ_CAP = 8 << 20;                                         // past this a file is not a document
+
+let pending = [];                                                 // what will go with the next message
+
+function kindOf(file) {
+  if (SEEABLE.test(file.type || "")) return "image";
+  if (file.size > READ_CAP) return "other";
+  if (TEXTY.test(file.name) || (file.type || "").startsWith("text/") || file.type === "application/json") return "text";
+  return "other";
+}
+function fileTokens(f) { return f.text ? Math.ceil(f.text.length / perTok) : 0; }
+
+async function addFiles(list) {
+  for (const file of list) {
+    if (pending.length >= 12) { flash("Twelve files is already more than the window holds."); break; }
+    const kind = kindOf(file);
+    const f = { name: file.name, size: file.size, kind, text: "" };
+    if (kind === "text") {
+      try { f.text = await file.text(); }
+      catch { f.kind = "other"; }
+    }
+    pending.push(f);
+  }
+  drawFiles();
+  ctxDraw();
+}
+
+function drawFiles() {
+  el.files.replaceChildren();
+  el.files.hidden = !pending.length;
+  if (!live) el.send.disabled = !canSend();                       // a file on its own is a message
+  pending.forEach((f, i) => {
+    const chip = document.createElement("div");
+    const tok = fileTokens(f);
+    const lim = ctxLimit();
+    const tight = lim > 0 && tok > lim / 2;
+    chip.className = "file" + (f.kind !== "text" ? " blind" : tight ? " warn" : "");
+    const cost = f.kind === "image" ? "not read &#183; nothing here can see"
+      : f.kind === "other" ? "not read &#183; no text taken from it"
+      : `about ${fmt(tok)} tokens`;
+    chip.innerHTML = `<span class="file-n"></span><span class="file-c">${cost}</span>`
+      + `<button class="file-x" type="button" data-drop="${i}" aria-label="Remove this file">`
+      + `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/></svg></button>`;
+    chip.querySelector(".file-n").textContent = f.name;
+    el.files.append(chip);
+  });
+}
+el.files.addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-drop]");
+  if (!b) return;
+  pending.splice(Number(b.dataset.drop), 1);
+  drawFiles(); ctxDraw();
+});
+
+// What the engine actually receives, and what the page will show was sent. Trimming happens here, once,
+// against the room genuinely left after the conversation and the reply limit.
+function composeUser(text) {
+  if (!pending.length) return { content: text, files: null };
+  const lim = ctxLimit();
+  const reply = Math.max(1, Math.round(cfg.max_tokens));
+  const here = ctxNow(false).n;                                   // the conversation and what was typed, not the files
+  let room = lim ? Math.max(0, lim - here - reply) : Infinity;
+
+  const parts = [text], shown = [];
+  for (const f of pending) {
+    if (f.kind !== "text") {
+      const why = f.kind === "image" ? "an image, which this model cannot see" : "its text could not be read here";
+      parts.push(`[attached: ${f.name} \u2014 ${why}]`);
+      shown.push({ name: f.name, note: f.kind === "image" ? "not seen" : "not read" });
+      continue;
+    }
+    const want = fileTokens(f);
+    if (room <= 0) { shown.push({ name: f.name, note: "no room left" }); continue; }
+    let body = f.text, note = `${fmt(want)} tokens`;
+    if (want > room) {
+      body = f.text.slice(0, Math.floor(room * perTok));
+      note = `first ${fmt(room)} of ${fmt(want)} tokens`;
+      parts.push(`--- ${f.name} (cut here: the rest did not fit in the context) ---\n${body}`);
+      room = 0;
+    } else {
+      parts.push(`--- ${f.name} ---\n${body}`);
+      room -= want;
+    }
+    shown.push({ name: f.name, note });
+  }
+  return { content: parts.filter(Boolean).join("\n\n"), files: shown };
+}
+
+// Attaching: the button, a drop anywhere on the page, and a paste.
+el.attach.addEventListener("click", () => el.fileInput.click());
+el.fileInput.addEventListener("change", () => { addFiles(el.fileInput.files); el.fileInput.value = ""; });
+let dragDepth = 0;
+window.addEventListener("dragenter", (ev) => { if (ev.dataTransfer?.types?.includes("Files")) { dragDepth++; document.body.classList.add("dropping"); } });
+window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dropping"); } });
+window.addEventListener("dragover", (ev) => { if (ev.dataTransfer?.types?.includes("Files")) ev.preventDefault(); });
+window.addEventListener("drop", (ev) => {
+  if (!ev.dataTransfer?.files?.length) return;
+  ev.preventDefault(); dragDepth = 0; document.body.classList.remove("dropping");
+  addFiles(ev.dataTransfer.files);
+});
+el.input.addEventListener("paste", (ev) => {
+  const files = [...(ev.clipboardData?.files || [])];
+  if (files.length) { ev.preventDefault(); addFiles(files); }
+});
 
 // ---------------------------------------------------------------- going in circles
 // Two measured failures of the same shape: one take repeated a single line 237 times across 8,155 tokens,
@@ -590,7 +721,12 @@ function body() {
 
 async function send(text) {
   if (live) return;
-  if (text != null) { turns.push({ role: "user", content: text }); saveChat(); }
+  if (text != null) {
+    const { content, files } = composeUser(text);
+    turns.push({ role: "user", content, said: files ? text : undefined, files: files || undefined });
+    pending = []; drawFiles();
+    saveChat();
+  }
   setEmpty();
 
   const node = document.createElement("article");
@@ -743,7 +879,7 @@ async function send(text) {
   settleHint();
   toBottom(wasPinned);
   document.body.dataset.live = "0";
-  el.send.disabled = !el.input.value.trim();
+  el.send.disabled = !canSend();
   setEmpty();
   el.input.focus({ preventScroll: true });
   ctxDraw();
@@ -787,7 +923,8 @@ function grow() {
   el.input.style.height = "auto";
   el.input.style.height = el.input.scrollHeight + "px";
 }
-el.input.addEventListener("input", () => { grow(); if (!live) el.send.disabled = !el.input.value.trim(); ctxDraw(); });
+const canSend = () => !!el.input.value.trim() || pending.length > 0;
+el.input.addEventListener("input", () => { grow(); if (!live) el.send.disabled = !canSend(); ctxDraw(); });
 el.input.addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); el.form.requestSubmit(); }
 });
@@ -795,7 +932,7 @@ el.form.addEventListener("submit", (ev) => {
   ev.preventDefault();
   if (live) { abort?.abort(); return; }
   const text = el.input.value.trim();
-  if (!text) return;
+  if (!canSend()) return;
   el.input.value = ""; grow(); el.send.disabled = true;
   send(text);
 });
