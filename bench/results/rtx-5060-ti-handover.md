@@ -15,7 +15,7 @@ what was done, what came out, and what is still open.
 | `bench/ab-interleave.sh` | the round-robin A/B script every keep/drop decision was taken with (`STREAMS=n` for many streams; flags token-line changes) |
 | `bench/pair-interleave.sh` | the same for pass mode (`V2_PAIR...`): tok/s, us/pass, tokens/pass, "tokens equal" |
 
-The engine code is unchanged. The measurements came in ten rounds:
+The engine code is unchanged. The measurements came in twelve rounds:
 1. `b6fb3ac`: sweeps, profile, the tables further down.
 2. `cc6a00c`: everything re-run against `b6fb3ac` binaries, run interleaved.
 3. `65a6a03`: the open items of the first two rounds.
@@ -25,9 +25,28 @@ The engine code is unchanged. The measurements came in ten rounds:
 7. `9e2344e`: the coarse output layer and the norm threads.
 8. `3f49cb5`: the coarse head across batch sizes.
 9. `bdba78b`: what a graph node costs, and `V2_FUSE1`.
-10. **`74a05f9`, the latest `main`** (merged into this branch): what a grid-wide barrier costs.
+10. `74a05f9`: what a grid-wide barrier costs.
+11. `6df337e`: the 9B on an 8 GB card.
+12. **`384f288`, the latest `main`** (merged into this branch): the conveyor's L2 rule.
 
 Each round is a section of `rtx-5060-ti.txt`. The short version follows, newest first.
+
+## Round 12 at `384f288`: the conveyor's L2 rule
+
+- **The L2 rule works here with no knob set.** The 9B prints the `[pf1] ... conveyor is off` line and steps at
+  9,853 us (conveyor forced off: 9,855, forced on: 16,475). The 2B keeps the conveyor (2,145 against 2,490 off).
+  Both checks unchanged.
+
+## Round 11 at `6df337e`: the 9B on an 8 GB card
+
+- **The 9B check reproduces exactly on a second card**: `338DE218…15790C5`, 0 rows off, token line equal.
+- **Turn the conveyor off for the 9B on this card: -40 %.** One stream: 17.4 ms on, 9.9-10.0 ms off. That is
+  352 GB/s, 79 % of peak. 8 streams: 14.9 against 10.8 ms. No width helps (8-36 blocks), and the thread knobs
+  stay within the spread. Likely cause (inference): one 9B product is ~44 MB against a 32 MB L2.
+- **Memory**: 4.84 GB at 1,024 tokens and 6.72 at 8,192 (one stream). Past ~7.0 GB WDDM spills to system
+  memory and the step slows 4-60x, with no error. At most: 8,192 tokens x 8 streams, 4,096 x 16, 2,048 x 24,
+  1,024 x 32.
+- 427 nodes a step for the 9B, 297 for the 2B, on both cards: the node count follows the model.
 
 ## Round 10 at `74a05f9`: what a grid-wide barrier costs
 
@@ -208,7 +227,10 @@ Each round is a section of `rtx-5060-ti.txt`. The short version follows, newest 
 - **1.55x faster than bandwidth scaling predicts** (2.47 ms against 3.84).
 - Fitting `step = fixed + bytes / bandwidth` through the 5090 and this card: **~460 us fixed per step, plus the
   weight stream at ~92 % of peak.** On the 5090 the fixed part is about half the step, which is why its fraction
-  is 48 %. The fraction does not carry across cards; the fixed term does. This is a fit through two points.
+  is 48 %. The fraction does not carry across cards. This is a fit through two points.
+  **Corrected in round 9:** the fit assumes the same fixed time on both machines, and that does not hold. At most
+  ~120-190 us of this card's fixed time is launches (0.40 us a node), and the rest is latency-bound stages that
+  differ by card. Do not quote the 460 us or the 92 % as properties of the engine.
 - Achievable read on this card: 427 GB/s (95 % of peak), from `bench/membw.cu` with the buffers cut to 2 GB.
 - Many streams (defaults, min of 3): 8 = 2,988 us / 2,678 tok/s; 32 = 5,568 us / 5,747; 64 = 7,772 us / 8,235.
 - HTTP (`serve-bench.ps1`, 256 tokens, median of 3): c1 603 tok/s (draft-head passes, 3,235 us/pass), c8 2,569,
@@ -259,7 +281,7 @@ interleaved run that holds on a re-run.
 
 ## Open: decisions and code, no measurement left on this card
 
-Everything left open has been measured (rounds 3-10). What remains needs a decision or code:
+Everything left open has been measured (rounds 3-11). What remains needs a decision or code:
 - **`V2_MTP_ROWS` default**: 65,536 (round 4: ahead of 98,304 on HTTP c=1 and on all four texts).
 - **`V2_MTP_ROWS2` default**: 4,096 loses chained drafts on both loadgen prompts. Judge it over more than one
   text before keeping it; 32,768 was the better value on this card's four.
