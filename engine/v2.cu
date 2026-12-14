@@ -934,6 +934,14 @@ __global__ void k_prep_head(const float *h, const float *r, const float *w, uint
     __syncthreads();
     if (qs) emit_q<H, H / 256>(xs, qs, (signed char *)xb + (size_t)b * H, gs + (size_t)b * 2); else emit_x<H>(xs, xb + (size_t)b * H, gs + (size_t)b * (H / 64));
 }
+// A knob's value, or the default when it is unset or set to nothing. V2_X= reads as 0 through atoi, which silently
+// turns a knob off instead of leaving it alone - found on another card while checking a gate, after it had already
+// cost that session a confused measurement.
+static int envi(const char *name, int def) {
+    const char *v = getenv(name);
+    return v && *v ? atoi(v) : def;
+}
+
 
 // One active stream (a lone request) with the own format: the input stage runs inside every block of the product
 // that reads it, so it is not a kernel of its own between two products. Each block builds the rotated int8 vector
@@ -1935,7 +1943,7 @@ struct Batch {
     int lay[6][2] = {{4, 8}, {4, 8}, {2, 8}, {4, 4}, {2, 16}, {8, 2}};   // (row sets, slices): in, in (attention), out, gate+up, down, head
     int attn_hpb = 1;
     int qthreads = 512;                // V2_QT: threads per block of k_mmq
-    int pf1 = 1, pf1_blocks = 48, pf1_threads = 64, pf1_u = 32; int pf1_maxb = getenv("V2_PF1_MAXB") ? atoi(getenv("V2_PF1_MAXB")) : 32;   // largest batch the conveyor runs for (64 streams: no gain)   // V2_PF1=lead[,blocks,threads,loads in flight]: weight conveyor for one stream, lead in products; -1 = off
+    int pf1 = 1, pf1_blocks = 48, pf1_threads = 64, pf1_u = 32; int pf1_maxb = envi("V2_PF1_MAXB", 32);   // largest batch the conveyor runs for (64 streams: no gain)   // V2_PF1=lead[,blocks,threads,loads in flight]: weight conveyor for one stream, lead in products; -1 = off
     cudaStream_t s2 = nullptr; std::vector<cudaEvent_t> evs; size_t evn = 0; unsigned *pfsink = nullptr;
     // Tokens the draft head picks its draft among (V2_MTP_ROWS). A draft only has to be right often, and the output
     // layer is the larger half of a draft's cost, so the default reads the first 98,304 rows of it: that is 4 %
@@ -1945,7 +1953,7 @@ struct Batch {
     // four it lost 13 to 15 % on two of them and 8.6 % of a request over HTTP. 65,536 is the measured answer: ahead
     // of 98,304 on every one of the four in pass mode (+1.4 to +3.0 %, +2.1 % summed) and 3.5 to 4.0 % faster over
     // HTTP at one stream in three alternating rounds, while reading 59 MB a pass instead of 88.
-    int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : 65536;
+    int mtp_rows = envi("V2_MTP_ROWS", 65536) / 1024 * 1024;
     // The chained call guesses two positions ahead from a trunk state the big model has not refreshed, so it is
     // right about a third of the time at best. V2_MTP_ROWS2 gives it its own row count: every row it does not read
     // is a byte off the pass, and the question is how few it can take before even that third goes.
@@ -1954,7 +1962,7 @@ struct Batch {
     // default for a day. Over four texts it loses the chained draft on two of them: 2.18 tokens a pass against 2.42
     // on one, 1.90 against 1.98 on another, with the other two unaffected. 32,768 it is. A row count is a thing to
     // measure on several texts, never one, however clean the single text's curve looks.
-    int mtp_rows2 = getenv("V2_MTP_ROWS2") ? atoi(getenv("V2_MTP_ROWS2")) / 1024 * 1024 : 32768;
+    int mtp_rows2 = envi("V2_MTP_ROWS2", 32768) / 1024 * 1024;
     int mtp_chain = 0;                                       // set while the second, chained call runs
     bool mtp_on = false; Layer M; QMat mfc; const float *m_ne = nullptr, *m_nh = nullptr, *m_norm = nullptr;   // the draft head (load_mtp)
     float *mh = nullptr, *mh2 = nullptr, *hfin = nullptr, *memb = nullptr; int *mst = nullptr, *mpick = nullptr, *mtok = nullptr, *mforce = nullptr; char *mtp_base = nullptr;
@@ -1974,7 +1982,7 @@ struct Batch {
     // The comparison is against Ba, the columns actually driven, not B, which is padded up to eight. The coarse
     // pass's cost is per column, so Ba is what it follows - and a boundary below eight means nothing at all against
     // the padded number, which is how the first version of this gate came to do nothing on this card.
-    int chead_maxb = getenv("V2_CHEAD_MAXB") ? atoi(getenv("V2_CHEAD_MAXB")) : 0;
+    int chead_maxb = envi("V2_CHEAD_MAXB", 0);
     int chead_want = -1;                                  // -1: the default or V2_CHEAD; 0: off, whatever they say
     int sms = 170;                                        // the card's multiprocessors: 170 was this one's, read at init
     int pair = 0; int *ppick = nullptr;   // pair: 1 = the pick goes to ppick and the host keeps the positions; 2 = also: stream 1 is the next position of stream 0's sequence
@@ -2136,7 +2144,7 @@ struct Batch {
         { cudaDeviceProp pr; int dev = 0; CK(cudaGetDevice(&dev)); CK(cudaGetDeviceProperties(&pr, dev)); sms = pr.multiProcessorCount; }
         const size_t C = std::max(streams, cols);
         cmax = (int)C;                                   // columns a launch can have: streams, or a prompt chunk's columns
-        if (getenv("V2_GDN_HALF")) gdn_half = atoi(getenv("V2_GDN_HALF")) != 0;   // before the state is allocated: half precision takes half the bytes
+        gdn_half = envi("V2_GDN_HALF", gdn_half) != 0;   // before the state is allocated: half precision takes half the bytes
         base.load(dir, ctx);
         if (ACT_DYN) CK(cudaFuncSetAttribute((const void *)k_prep_act, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)ACT_DYN));
         CK(cudaFuncSetAttribute((const void *)k_mmtall<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));   // up to 23 slices
@@ -2277,12 +2285,12 @@ struct Batch {
         qmode = 1;
         if (getenv("V2_QRAND")) { qmode = !strcmp(tag, "t4") ? 4 : !strcmp(tag, "t3p5") ? 3 : 2; make_all_qrand(); }   // random tiles, timing only
         else load_q(dir, tag);
-        if (getenv("V2_QT")) qthreads = atoi(getenv("V2_QT"));
+        qthreads = envi("V2_QT", qthreads);
         if (getenv("V2_QR")) { sscanf(getenv("V2_QR"), "%d,%d", &qnr, &qnr_min); if (qnr != 1 && qnr != 2 && qnr != 4) qnr = 1; }
         qfuse = !getenv("V2_NOFUSE");
-        if (getenv("V2_BAR")) bar_on = atoi(getenv("V2_BAR"));
-        if (getenv("V2_ACT_TH")) act_th = atoi(getenv("V2_ACT_TH"));
-        if (getenv("V2_NORM_TH")) { const int th = atoi(getenv("V2_NORM_TH")); norm_e4 = th > 0 && H % th == 0 ? H / th : 4; }
+        bar_on = envi("V2_BAR", bar_on);
+        act_th = envi("V2_ACT_TH", act_th);
+        { const int th = envi("V2_NORM_TH", 0); if (th) norm_e4 = th > 0 && H % th == 0 ? H / th : 4; }
         if (bar_on) {
             const size_t need = (size_t)INTER * 4 + 256;
 #define BATTR(C) CK(cudaFuncSetAttribute((const void *)k_mmq<C, 1, 0, 1, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)need)); \
@@ -2290,8 +2298,8 @@ struct Batch {
             BATTR(2); BATTR(3); BATTR(4);
 #undef BATTR
         }
-        if (getenv("V2_FUSE1")) qfuse1 = atoi(getenv("V2_FUSE1"));
-        if (getenv("V2_DP")) qdp = atoi(getenv("V2_DP"));
+        qfuse1 = envi("V2_FUSE1", qfuse1);
+        qdp = envi("V2_DP", qdp);
         if (H > 2048) { pf1_blocks = 96; if (!getenv("V2_PF1_MAXB")) pf1_maxb = 16; }   // 9B: larger matrices, and no gain from 32 streams (bench/results/v2-conveyor.txt)
         // The conveyor takes multiprocessors from the stages that run beside it, so its width belongs to the card.
         // A curve on a 36-multiprocessor card: the pull falls as 1/blocks and flattens past 64, the products get
@@ -2312,7 +2320,18 @@ struct Batch {
             chead_maxb = m;
         }
         if (getenv("V2_PF1")) sscanf(getenv("V2_PF1"), "%d,%d,%d,%d", &pf1, &pf1_blocks, &pf1_threads, &pf1_u);
-        CK(cudaStreamCreate(&s2)); CK(cudaMalloc(&pfsink, 32 * sizeof(unsigned))); CK(cudaMalloc(&ppick, 8 * sizeof(int)));
+        // V2_PF1_PRIO=1 puts the conveyor's stream at the lowest priority the card offers, which is the obvious way
+        // to make it yield multiprocessors to the latency-bound stages - and it is twice as slow: 1,864 us a step
+        // against 929 at one stream. The step joins the conveyor once at its end, so the conveyor is on the critical
+        // path, and anything that makes it patient makes the step wait. What the conveyor curve asks for cannot be
+        // had by deprioritising it; it would need a conveyor allowed to lag into the next step, which a captured
+        // graph has no way to express. Off by default, kept as a knob because it is the first thing anyone will try.
+        {
+            int lo = 0, hi = 0; CK(cudaDeviceGetStreamPriorityRange(&lo, &hi));   // hi is the greediest, lo the most patient
+            if (envi("V2_PF1_PRIO", 0) != 0 && lo != hi) CK(cudaStreamCreateWithPriority(&s2, cudaStreamNonBlocking, lo));
+            else CK(cudaStreamCreate(&s2));
+        }
+        CK(cudaMalloc(&pfsink, 32 * sizeof(unsigned))); CK(cudaMalloc(&ppick, 8 * sizeof(int)));
         lay_env = getenv("V2_LAYOUT") != nullptr;
         if (B >= 64 && B % 32 == 0) {                       // many streams: one decode feeds 32 of them (bench/results/v2-q-layouts-*.txt)
             const int q2[6][2] = {{2, 2}, {4, 4}, {1, 4}, {2, 2}, {2, 6}, {4, 1}}, q9[6][2] = {{2, 2}, {8, 2}, {4, 4}, {4, 1}, {4, 4}, {16, 1}},
@@ -2328,13 +2347,13 @@ struct Batch {
         // card, at one stream and at eight, it picked what the exact head picked every time. One bit (V2_CHEAD=2)
         // is faster still, 2,042 us, and differs on 0.05 % of picks at one column, giving up 0.67 logits when it
         // does - a knob, not a default. V2_CHEAD=0 turns it off.
-        const int chead_bits_want = chead_want >= 0 ? chead_want : (getenv("V2_CHEAD") ? atoi(getenv("V2_CHEAD")) : 4);
+        const int chead_bits_want = chead_want >= 0 ? chead_want : (envi("V2_CHEAD", 4));
         if (chead_bits_want && V % 16 == 0 && H % 64 == 0 && load_chead(dir, chead_bits_want)) {
             // Sets of 16 rows recomputed exactly, per column (V2_CHEAD_K) and in all (V2_CHEAD_NG). The rank of
             // the set holding the exact best row stays under 64 in every decision measured, with one bit a weight or
             // two, so 64 a column covers it; 64 sets are 918 KB against the exact head's 222 MB.
-            if (getenv("V2_CHEAD_K")) chead_k = atoi(getenv("V2_CHEAD_K"));
-            chead_ng = getenv("V2_CHEAD_NG") ? atoi(getenv("V2_CHEAD_NG")) : ((chead_k + 1) * Ba + 7) / 8 * 8;
+            chead_k = envi("V2_CHEAD_K", chead_k);
+            chead_ng = envi("V2_CHEAD_NG", ((chead_k + 1)) * Ba + 7) / 8 * 8;
             CK(cudaMalloc(&ctop, (size_t)B * (V / 16) * sizeof(Top)));
             CK(cudaMalloc(&glist, (size_t)chead_ng * 4)); CK(cudaMalloc(&gcnt, 4));
             if (getenv("V2_CHEAD_CHECK")) {
@@ -2761,7 +2780,7 @@ int main(int argc, char **argv) {
     if (getenv("V2_PREFILL")) {
         // v2 <dir> <new tokens> <ignored> <prompt ...>: ingest the prompt in chunks of up to 64 columns, report the
         // time to the first token, then continue with v1's single-stream step (eager, for the token check only).
-        const int T = (int)prompt.size(), Bp = std::min(64, (T + 15) / 16 * 16), ctx = getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 1024;
+        const int T = (int)prompt.size(), Bp = std::min(64, (T + 15) / 16 * 16), ctx = envi("ENGINE_CTX", 1024);
         Batch bt;
         bt.init(argv[1], ctx, Bp);
         if (getenv("V2_LAYOUT")) sscanf(getenv("V2_LAYOUT"), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &bt.lay[0][0], &bt.lay[0][1], &bt.lay[1][0], &bt.lay[1][1],
@@ -2816,7 +2835,7 @@ int main(int argc, char **argv) {
     // rows it never reads - so the exact head is used here whatever the default says, unless V2_CHEAD asks for it.
     if (logitsf && !getenv("V2_CHEAD")) bt.chead_want = 0;
     auto t0 = clk::now();
-    bt.init(argv[1], getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 1024, B);
+    bt.init(argv[1], envi("ENGINE_CTX", 1024), B);
     bt.Ba = Ba;
     {   // Layout defaults by measurement in the engine (bench/results/v2-octets-sweep.txt, v2-9b-octets-layouts.txt).
         const int big[6][2] = {{8, 4}, {8, 4}, {4, 4}, {8, 4}, {2, 16}, {16, 2}}, few9[6][2] = {{2, 8}, {2, 8}, {2, 8}, {2, 8}, {2, 16}, {8, 2}};
@@ -2825,15 +2844,15 @@ int main(int argc, char **argv) {
     }
     if (getenv("V2_LAYOUT")) sscanf(getenv("V2_LAYOUT"), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &bt.lay[0][0], &bt.lay[0][1], &bt.lay[1][0], &bt.lay[1][1],
                                     &bt.lay[2][0], &bt.lay[2][1], &bt.lay[3][0], &bt.lay[3][1], &bt.lay[4][0], &bt.lay[4][1], &bt.lay[5][0], &bt.lay[5][1]);
-    if (getenv("V2_SKIP")) bt.skip = atoi(getenv("V2_SKIP"));
-    if (getenv("V2_MMFLAGS")) bt.mmflags = atoi(getenv("V2_MMFLAGS"));
+    bt.skip = envi("V2_SKIP", bt.skip);
+    bt.mmflags = envi("V2_MMFLAGS", bt.mmflags);
     if (getenv("V2_TALL")) sscanf(getenv("V2_TALL"), "%d,%d,%d,%d,%d,%d", &bt.tall[0], &bt.tall[1], &bt.tall[2], &bt.tall[3], &bt.tall[4], &bt.tall[5]);
     if (B % 16) for (int &v : bt.no) v = 1;
     if (getenv("V2_NO")) sscanf(getenv("V2_NO"), "%d,%d,%d,%d,%d,%d", &bt.no[0], &bt.no[1], &bt.no[2], &bt.no[3], &bt.no[4], &bt.no[5]);
     for (int v : bt.no) if (B % (8 * v)) { fprintf(stderr, "streams must be a multiple of 8 x octets per warp\n"); return 2; }
     bt.setup_q(argv[1]);
     if (!bt.qmode) bt.make_all_tiles();   // V2_Q never reads the tile copy of the 4-bit matrices
-    if (getenv("V2_GDN_ROWS")) bt.gdn_rows = atoi(getenv("V2_GDN_ROWS"));
+    bt.gdn_rows = envi("V2_GDN_ROWS", bt.gdn_rows);
     if (getenv("V2_GDN_SPLIT")) {
         bt.split_nr = bt.split_wb = 0; bt.split_min = 1;
         sscanf(getenv("V2_GDN_SPLIT"), "%d,%d", &bt.split_nr, &bt.split_wb);
@@ -2841,11 +2860,11 @@ int main(int argc, char **argv) {
         bool found = false; for (const int *c : ok) found = found || (c[0] == bt.split_nr && c[1] == bt.split_wb);
         if (!found || !bt.gdn_half) { fprintf(stderr, "V2_GDN_SPLIT: unknown combination\n"); return 2; }
     }
-    if (getenv("V2_GDN_DEFER")) bt.gdn_defer = atoi(getenv("V2_GDN_DEFER")) != 0;
+    bt.gdn_defer = envi("V2_GDN_DEFER", bt.gdn_defer) != 0;
     if (getenv("V2_TEMP")) {                                 // sampling for every stream: V2_TEMP, V2_TOP_P, V2_TOP_K, V2_SEED (stream b gets seed + b)
         std::vector<Samp> sp(B);
         for (int b = 0; b < B; ++b) sp[b] = Samp{(float)atof(getenv("V2_TEMP")), getenv("V2_TOP_P") ? (float)atof(getenv("V2_TOP_P")) : 1.0f,
-                                                 getenv("V2_TOP_K") ? atoi(getenv("V2_TOP_K")) : 0, (unsigned)(getenv("V2_SEED") ? atoi(getenv("V2_SEED")) : 1) + b};
+                                                 envi("V2_TOP_K", 0), (unsigned)(envi("V2_SEED", 1)) + b};
         CK(cudaMemcpy(bt.samp, sp.data(), B * sizeof(Samp), cudaMemcpyHostToDevice));
         bt.sample = true;
     }
@@ -2961,7 +2980,7 @@ int main(int argc, char **argv) {
         // last token and the generation go through the steps as usual. For the token check and a first timing.
         // V2_CHUNK_SKIP=<k>: the first k tokens go through steps, so the first chunk starts with terms pending.
         // V2_CHUNK_MIN=<m>: a chunk only while at least m tokens are left before the last (the server's rule); the rest by steps.
-        const int chunk = atoi(getenv("V2_CHUNK")), T1 = (int)prompt.size() - 1, k0 = std::min(T1, getenv("V2_CHUNK_SKIP") ? atoi(getenv("V2_CHUNK_SKIP")) : 0);
+        const int chunk = envi("V2_CHUNK", 0), T1 = (int)prompt.size() - 1, k0 = std::min(T1, envi("V2_CHUNK_SKIP", 0));
         for (int i = 0; i < k0; ++i) {
             for (int b = 0; b < B; ++b) feed[i][b] = prompt[i] + (vary && i == 0 ? b : 0);
             CK(cudaMemcpyAsync(bt.tok, feed[i].data(), B * sizeof(int), cudaMemcpyHostToDevice, bt.base.s));
@@ -2972,12 +2991,12 @@ int main(int argc, char **argv) {
         int lay0[6][2], no0[6]; memcpy(lay0, bt.lay, sizeof lay0); memcpy(no0, bt.no, sizeof no0); const int B0 = bt.B, Ba0 = bt.Ba;
         bt.configure(chunk);
         // V2_CHUNK_NO=<streams of 8 per decode>, V2_CHUNK_LAYOUT=<as V2_LAYOUT>: the products of the chunk only.
-        if (getenv("V2_CHUNK_NO")) for (int &v : bt.no) v = atoi(getenv("V2_CHUNK_NO"));
+        if (envi("V2_CHUNK_NO", 0)) for (int &v : bt.no) v = envi("V2_CHUNK_NO", 0);
         if (getenv("V2_CHUNK_LAYOUT")) sscanf(getenv("V2_CHUNK_LAYOUT"), "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d", &bt.lay[0][0], &bt.lay[0][1], &bt.lay[1][0], &bt.lay[1][1],
                                               &bt.lay[2][0], &bt.lay[2][1], &bt.lay[3][0], &bt.lay[3][1], &bt.lay[4][0], &bt.lay[4][1], &bt.lay[5][0], &bt.lay[5][1]);
-        const int cmin = getenv("V2_CHUNK_MIN") ? std::max(1, atoi(getenv("V2_CHUNK_MIN"))) : 1;
+        const int cmin = std::max(1, envi("V2_CHUNK_MIN", 1));
         // V2_CHUNK_SEG=<s>: segments of s positions, so that a chunk carries chunk / s slots (default: one slot per chunk).
-        const int seg = getenv("V2_CHUNK_SEG") ? atoi(getenv("V2_CHUNK_SEG")) : chunk;
+        const int seg = envi("V2_CHUNK_SEG", chunk);
         if (seg < 1 || seg > chunk || chunk / seg > PFS) { fprintf(stderr, "V2_CHUNK_SEG: 1..V2_CHUNK, at most %d segments per chunk\n", PFS); return 2; }
         const int per = chunk / seg; bt.pf_segs = per;
         std::vector<int> pt(chunk); double slot0 = 0; int upto = k0;
@@ -3036,7 +3055,7 @@ int main(int argc, char **argv) {
     CK(cudaMemcpy(mg.data(), bt.margin, mg.size() * sizeof(float), cudaMemcpyDeviceToHost));
     int same = 0;
     for (int b = 0; b < Ba; ++b) same += std::equal(out.begin(), out.begin() + n_new, out.begin() + (size_t)b * ctx);
-    const int show = getenv("V2_SHOW") ? atoi(getenv("V2_SHOW")) : 1;
+    const int show = envi("V2_SHOW", 1);
     for (int b = 0; b < std::min(show, Ba); ++b) {
         printf("MARGINS %d:", b); for (int k = 0; k < n_new; ++k) printf(" %.4f", mg[(size_t)b * ctx + k]); printf("\n");
         printf("TOKENS %d:", b); for (int k = 0; k < n_new; ++k) printf(" %d", out[(size_t)b * ctx + k]); printf("\n");
@@ -3128,13 +3147,13 @@ int main(int argc, char **argv) {
         x = prompt.back(); for (int j = 0; j < 3; ++j) mail->force[j] = -1;
         int nd = -1, nd2 = -1, drafted = 0;                      // the head's drafts of the tokens after x (none yet)
         int tried2 = 0, hit1 = 0, hit2 = 0, both2 = 0, wide = 0;
-        const int hashpass = getenv("V2_STATE_HASH") ? atoi(getenv("V2_STATE_HASH")) - 1 : 0;
+        const int hashpass = envi("V2_STATE_HASH", 1) - 1;
         const auto ta = clk::now();
         while ((int)G.size() < n_new && p + W < ctx) {
             const size_t at = G.size();
             const int dr[2] = {nd, nd2};
             int nc = 1;                                          // columns this pass: the known token, then the drafts
-            const int guard = getenv("V2_GUARD") ? atoi(getenv("V2_GUARD")) : 1;   // positions a draft keeps from a fold
+            const int guard = envi("V2_GUARD", 1);   // positions a draft keeps from a fold
             while (nc < W && (p + nc) % GR < GR - guard && at + nc - 1 < R.size() && (!mtp || dr[nc - 1] >= 0)) ++nc;
             for (int j = 1; j < nc; ++j) {
                 if (mtp) { mail->tok[j] = dr[j - 1]; ++drafted; }
@@ -3193,9 +3212,9 @@ int main(int argc, char **argv) {
         // Guesses: V2_DRAFT_ACC=<q> takes the reference continuation and spoils each token with probability 1 - q;
         // V2_DRAFT_COPY=<n> looks for the last n tokens earlier in the text and proposes what followed them.
         if (!bt.qmode || !bt.qfuse || !bt.gdn_half || !bt.gdn_defer) { fprintf(stderr, "V2_DRAFT needs the own format with the default state layout\n"); return 2; }
-        const int C = getenv("V2_DRAFT_COLS") ? atoi(getenv("V2_DRAFT_COLS")) : 16, kmax = std::min(atoi(getenv("V2_DRAFT")), C - 1);
+        const int C = envi("V2_DRAFT_COLS", 16), kmax = std::min(envi("V2_DRAFT", 0), C - 1);
         if (C < 16 || C % 16 || C > B) { fprintf(stderr, "V2_DRAFT_COLS: a multiple of 16, at most the stream count\n"); return 2; }
-        const double q = getenv("V2_DRAFT_ACC") ? atof(getenv("V2_DRAFT_ACC")) : 1.0; const int copy_n = getenv("V2_DRAFT_COPY") ? atoi(getenv("V2_DRAFT_COPY")) : 0;
+        const double q = getenv("V2_DRAFT_ACC") ? atof(getenv("V2_DRAFT_ACC")) : 1.0; const int copy_n = envi("V2_DRAFT_COPY", 0);
         const std::vector<int> R(out.begin(), out.begin() + n_new);
         std::vector<CopyTab> save, back;
         for (int i = 0; i < LAYERS; ++i) {

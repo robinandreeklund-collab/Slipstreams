@@ -209,8 +209,8 @@ struct Server {
 
     void init(const char *dir, int slots_, int ctx_) {
         Bmax = slots_; ctx = ctx_;
-        if (getenv("SERVE_PREFILL")) pf_min = atoi(getenv("SERVE_PREFILL"));
-        if (pf_min > 0) { pf_min = std::max(pf_min, 4); pf_cols = getenv("SERVE_PREFILL_COLS") ? std::max(64, std::min((int)PF_COLS, atoi(getenv("SERVE_PREFILL_COLS")) / 64 * 64)) : PF_COLS; }
+        pf_min = envi("SERVE_PREFILL", pf_min);
+        if (pf_min > 0) { pf_min = std::max(pf_min, 4); pf_cols = std::max(64, std::min((int)PF_COLS, envi("SERVE_PREFILL_COLS", PF_COLS) / 64 * 64)); }
         bt.init(dir, ctx, Bmax, pf_min > 0 ? pf_cols : 0);
         bt.setup_q(dir); if (!bt.qmode) bt.make_all_tiles();
         for (int b : {1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 96, 128, 160, 192, 224, 256}) if (b <= Bmax) sizes.push_back(b);
@@ -232,12 +232,12 @@ struct Server {
         CK(cudaMalloc(&tab_dev, tab.size() * sizeof(ResetTab))); CK(cudaMemcpy(tab_dev, tab.data(), tab.size() * sizeof(ResetTab), cudaMemcpyHostToDevice));
         for (StepRec &r : ring) { CK(cudaEventCreateWithFlags(&r.ev, cudaEventDisableTiming)); r.emit.resize(Bmax); }
         prec.emit.resize(Bmax);
-        if (bt.qmode && bt.qfuse && bt.gdn_half && bt.gdn_defer && bt.gdn_rows == 4 && !(getenv("SERVE_PAIR") && atoi(getenv("SERVE_PAIR")) == 0) && bt.load_mtp(dir)) {
+        if (bt.qmode && bt.qfuse && bt.gdn_half && bt.gdn_defer && bt.gdn_rows == 4 && envi("SERVE_PAIR", 1) != 0 && bt.load_mtp(dir)) {
             pair_on = true; CK(cudaHostAlloc(&pmail, sizeof(PairBox), cudaHostAllocMapped)); memset(pmail, 0, sizeof(PairBox));
             CK(cudaHostGetDevicePointer(&pmail_dev, pmail, 0));
         }
-        if (getenv("SERVE_DEPTH")) DEPTH = std::max(1, std::min((int)MAXD, atoi(getenv("SERVE_DEPTH"))));
-        if (getenv("SERVE_MAPPED")) mapped = atoi(getenv("SERVE_MAPPED")) != 0;
+        DEPTH = std::max(1, std::min((int)MAXD, envi("SERVE_DEPTH", DEPTH)));
+        mapped = envi("SERVE_MAPPED", mapped) != 0;
         const unsigned hf = mapped ? cudaHostAllocMapped : cudaHostAllocDefault;
         for (int k = 0; k < DEPTH; ++k) {                    // picks: [0] the step counter (mapped mode), [16..] one int per slot
             CK(cudaHostAlloc(&mail_ctl[k], Bmax * sizeof(Ctl), hf)); CK(cudaHostAlloc(&mail_tok[k], (16 + Bmax) * sizeof(int), hf));
@@ -518,7 +518,7 @@ struct Server {
 
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: serve <weights dir> <slots> [port | --script <file>]\n"); return 2; }
-    const int slots = atoi(argv[2]), ctx = getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 1024;
+    const int slots = atoi(argv[2]), ctx = envi("ENGINE_CTX", 1024);
     static Server sv;
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin (run tools/make_tok.py)\n", argv[1]); return 1; }
     const auto t0 = clk::now();

@@ -172,3 +172,26 @@ That is three defaults in two days that were a constant where they should have b
 block limit of mm_bar, the conveyor's width, and now its batch cut-off. Each was measured on this card and written
 down as a number. The pattern is worth remembering when the next one is written: a number taken from one card is a
 function of that card until a second card says otherwise.
+
+The obvious way to make the conveyor yield its multiprocessors, and why it cannot work
+--------------------------------------------------------------------------------------
+The conveyor curve's conclusion was that the prize is a conveyor that yields its multiprocessors while a latency-
+bound stage runs. The first thing anyone would try is a lower stream priority, so that when one of the conveyor's
+blocks finishes the scheduler prefers a block of the step's own kernels. It was two lines, and it is twice as slow:
+1,864 us a step against 929 at one stream, minimum of four interleaved rounds.
+
+The reason is structural and should have been obvious before measuring. The step forks the conveyor onto its own
+stream per product and joins it once at the end, so the conveyor is on the critical path of the step. Making it
+patient does not make it polite - it makes the step wait for it. Priority is the wrong lever for anything a step
+waits on.
+
+What the curve actually asks for is a conveyor allowed to lag into the next step: pulling layer 3's weights while
+layer 1 computes, and never being waited for within a step at all. A captured graph has no way to express that - the
+forked stream must rejoin inside the graph - so it would need either a persistent conveyor outside the graph with
+its own synchronisation, or the pull folded into the product kernels themselves, which is the megakernel question
+again. Neither is a tuning change.
+
+The knob stays as V2_PF1_PRIO, off, because it is the first idea anyone will have and the measurement is the answer.
+Two other dead ends worth recording so they are not tried twice: a device-to-device copy cannot serve as a read-only
+prefetch, because a copy has to write somewhere and writing a product's 33 MB doubles the traffic the conveyor
+exists to hide; and the copy engines cannot be used to warm L2 without that write.
