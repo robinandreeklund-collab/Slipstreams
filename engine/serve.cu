@@ -518,7 +518,21 @@ struct Server {
 
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: serve <weights dir> <slots> [port | --script <file>]\n"); return 2; }
-    const int slots = atoi(argv[2]), ctx = envi("ENGINE_CTX", 1024);
+    // The server's context is 4,096 and the plain engine's is 1,024, and the difference is deliberate. A reasoning
+    // model spends most of an answer inside its thinking block: asked "In one sentence, what is a CUDA graph?" this
+    // 2B spent all 1,005 tokens a 1,024-token context leaves and produced no answer at all - finish_reason length,
+    // nothing after the block, which never closed. So a chat server on 1,024 cannot answer a one-sentence question,
+    // and the person running it has no way to see why. 4,096 costs 0.34 GB more on the card at eight slots (2.10
+    // against 2.44 GB measured, 2B). A benchmark should pin ENGINE_CTX itself rather than inherit either default,
+    // which bench/serve-bench.ps1 does; the README's figures are at 1,024.
+    // 4,096 makes an answer possible, not certain, and the difference is measured rather than assumed: the
+    // interface session saw that question answered in 1,699 tokens, 1,521 of them thinking, while two runs here
+    // spent 2,400 and 3,800 tokens at 4,096 and still closed nothing - 35 lines of reasoning, 34 of them distinct,
+    // so not a repetition either. enable_thinking:false answers the same question in 31 tokens, finish_reason stop.
+    // So the larger context removes a hard floor and leaves a model property behind it, and a larger context makes
+    // that property dearer rather than rarer. ui/ENGINE-REQUESTS.md carries the case for a repetition penalty, which
+    // is a hot-path cost to measure rather than a feature to assume.
+    const int slots = atoi(argv[2]), ctx = envi("ENGINE_CTX", 4096);
     static Server sv;
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin (run tools/make_tok.py)\n", argv[1]); return 1; }
     const auto t0 = clk::now();
