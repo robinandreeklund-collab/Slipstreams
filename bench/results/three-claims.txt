@@ -19,11 +19,18 @@ the measured number on both cards.
 
 2. Closer to the original: measured, and the strongest of the three
 -------------------------------------------------------------------
-Against the float original, on positions the format was not calibrated on:
+Against the float original, on 5,120 positions of text neither pack has seen:
 
-  model   positions   this format      MLX 4-bit    top-1 agreement
-     2B         288   KL 0.0485     KL 0.0769      91.3 % vs 89.6 %
-     9B       5,120   KL 0.188      KL 0.249       84.2 % vs 84.0 %
+  model   this format      MLX 4-bit   top-1 agreement   paired difference in KL
+     2B   KL 0.0970     KL 0.1783     86.0 % vs 81.3 %   -0.0813 +- 0.0073 (-11.1 se)
+     9B   KL 0.1883     KL 0.2493     84.2 % vs 84.0 %   -0.0610 +- 0.0110 ( -5.7 se)
+
+CORRECTED, and this one was mine: the 2B row first read "288 positions, KL 0.0485 against 0.0769, 91.3 % against
+89.6 %". Those 288 positions are the set the format's variants were selected on, so the figures are
+selection-biased and read better than the truth. README.md had already retired a 9B figure from that same set as
+optimistic; I quoted the 2B one anyway. The held-out numbers above are from bench/results/stream-eval-2b-engine.txt
+and stream-eval-9b.txt, and they are stronger: 4.7 points of top-1 on the 2B where the biased set showed 1.7.
+Caught by the weight-format session, which owns the measurement.
 
 CORRECTED: an earlier version of this paragraph said the format is encoded from the MLX 4-bit weights and recovers
 that file's error. **It is not.** The s3p5h packs are coded from the float original - the 9B from a bf16 safetensors
@@ -47,7 +54,8 @@ That split does not weaken the comparison; it tightens it. Both sides read the s
 figures compare the matrices and nothing else. Both model cards now say which part comes from where.
 
 On the 9B the KL margin is wide and the top-1 margin is two tenths of a point, which is within what 5,120 positions
-can resolve. Quote the KL; do not lean on the 9B's top-1.
+can resolve. Quote the KL; do not lean on the 9B's top-1. The 2B's top-1 margin, 4.7 points
+on the same 5,120 positions, is wide enough to quote on its own.
 
 3. Read faster: true of the engine, partly of the format
 ----------------------------------------------------------
@@ -60,5 +68,7 @@ stored transposed and in the order a step reads them, so a warp's threads read a
 property of how the engine reads, not of how small the file is.
 
 The honest sentence is that the format is smaller and closer to the original, and that the engine is faster; the
-format helps the speed by being smaller, and the share of the step it helps is the bandwidth-bound part, which at
-one stream is about half.
+format helps the speed by being smaller, and the share of the step it helps is the part that is bandwidth-bound,
+which a traced pass puts at 46 %: the matrix products take 408 us and the two output layers 192, of a 1,307 us pass
+(bench/results/v2-step-profile.txt). The other 46 % is the input stages, which are latency and not bytes, so the
+format does nothing for them. "About half the step" was the earlier wording; 46 % is what was measured.
