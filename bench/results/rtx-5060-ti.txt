@@ -1,0 +1,573 @@
+Slipstream v2 on a GeForce RTX 5060 Ti, 2B, own format s3p5h, 2026-12-14. Following RUNNING-ON-ANOTHER-CARD.md.
+Every number was taken at commit b6fb3ac; the later cc6a00c (draft head) is not in them.
+SM count checked with cudaGetDeviceProperties: 36 (the guide's 5060 line says 30; this is the Ti).
+
+NOTE ON THE CARD. The run was meant for an RTX 3060 (sm_86). The machine has an RTX 5060 Ti instead, so every
+number here is for that card, and the expectation in the guide (4.8 ms, 210 tok/s) does not apply. Scaling the
+5090's 960 us by peak bandwidth the same way gives 960 x 1792 / 448 = 3.84 ms, about 260 tok/s for this card.
+
+The card
+  GeForce RTX 5060 Ti, Blackwell sm_120 (the same architecture as the 5090), 36 SMs, 8 GB GDDR7, 128-bit,
+  448 GB/s peak; 32 MB L2. SM clock under load 2,812 MHz, memory 13,801 MHz, no throttle reason raised.
+  Driver 616.92 (WDDM, the card also drives the display), CUDA 13.5.1, VS 2022 Build Tools 17.14, Windows 11.
+  Built with -arch=sm_120; nothing else changed. Warnings only (unused variables), no errors.
+  Measured read bandwidth: 427 GB/s = 95 % of peak (bench/membw.cu with the buffer cut from 6 GB to 2 GB,
+  because 6 + 6 GB does not fit in 8 GB; every block shape gave 426-427 GB/s).
+  The desktop (browser, Teams, overlay) shared the card throughout; it could not be emptied.
+
+Correctness, run before any timing - both match exactly
+  V2_Q=s3p5h v2 packed-2b 1 4 --docs bench/portable-check.txt --logits ref.bin
+    3 documents, 42 rows of 248320 float32, 41,717,760 bytes, rows whose largest logit is not the pick: 0
+    SHA-256 FBA0FC301283F65516A712893784F23C2EB357487EAA5DFDB0C84CC5034BBA5D   = the reference, bit-identical
+  V2_Q=s3p5h v2 packed-2b 16 1 248045 846 198 7734 1206 4838 264 2716 6160 13 248046 198 248045 74455 198
+    TOKENS 0: 248068 271 248069 271 332 7734 1206 332 369 264 2716 11 19760 88 1857 421   = the reference
+  The same two checks with the tuned layout below: the hash is again FBA0FC30...4BBA5D (cmp: identical), and the
+  token line is the same.
+  The weights were downloaded from raess1/Slipstream-Qwen3.5-2B and checked against the Hub's LFS SHA-256s
+  (weights.bin, q-s3p5h.bin, tok.bin, chead-2/4.bin, mtp.bin: all OK).
+
+One stream, the main target (200 steps, min of 3 after a warm-up, us/step)
+  defaults                                       2,471 us   405 tok/s   (warm; over the session 2,470-2,500)
+  tuned layout (see the sweep)                   2,386 us   419 tok/s   (min of 10, interleaved with the default)
+  The first run of a process after a pause is slower, as the guide says; drift between sweeps was up to ~30 us,
+  so every keep/drop decision below was taken from round-robin runs (configurations interleaved run by run).
+
+The answer: the fraction of peak bandwidth
+  A step reads q-s3p5h.bin once, 827.5 MB of coded matrices (604 MB products + 222.5 MB output layer); the rest
+  (norms, convolution, state, one embedding row) is a few MB.
+                       step      GB/s achieved   of peak (448)   of measured read (427)
+    defaults         2,471 us       335            74.8 %            78.4 %
+    tuned layout     2,386 us       347            77.4 %            81.2 %
+    5090 (guide)       960 us       862            48.1 % of 1,792
+  So this card is 1.55x FASTER than bandwidth scaling predicts (2.47 ms against 3.84 ms). The fraction is not a
+  constant that carries across cards. Fitting step = fixed + bytes / bandwidth through the two cards gives about
+  460 us of fixed time per step plus the weight stream at about 92 % of peak. On the 5090 the fixed part is half
+  the step, so its 48 % comes from latency, not from reading the weights badly. On a slower card the stream is
+  the larger part, and the fraction rises. (A fit through two points; a third card would test it.)
+
+Where a step goes
+  ENGINE_PROFILE=1 (a sync after every kernel class, so the absolute values carry WDDM sync costs; total
+  4,821-4,848 us against the 2,478 us of the real graph step). Two runs agreed to within 3 %:
+    embed            31 us   0.6 %      mm out          3 us   0.1 %
+    input stages  1,736 us  35.8 %      mm gate+up    541 us  11.2 %
+    mm in           411 us   8.5 %      mm down       452 us   9.3 %
+    gdn             795 us  16.4 %      mm head       559 us  11.5 %
+    attention       305 us   6.3 %      argmax         16 us   0.3 %
+  Because the syncs inflate the short stages, the kernels were also timed inside the graph with Nsight Systems
+  (--cuda-graph-trace=node, 120 steps, defaults), per step:
+    k_mmq products (48 launches)      681 us
+    k_mmq output layer                552 us   222.5 MB -> 403 GB/s = 94 % of the measured read
+    k_mmq other products              302 us
+    k_prep_norm                       244 us   (5090: 143)
+    k_mmq1 (product + stage)          169 + 50 us
+    k_gdn7                            160 us   (5090: 87)
+    k_prep_act_g                       94 us
+    attention (x, c)                   56 us
+    head prep, argmax, embed           17 us
+    sum on the main stream          ~2,330 us  of 2,478 measured -> ~150 us of gaps
+    k_pf1 (the conveyor, concurrent) 1,703 us
+  Which stage deviates: none of the products. The output layer runs at 94 % of what the card can read. The
+  products show 500+ GB/s, above DRAM, because the conveyor has already pulled them into L2. The stages that do
+  NOT scale are the latency-bound ones: norm, DeltaNet state, activation and attention take ~550 us, roughly the
+  fixed term above. They are 1.7-1.8x slower than on the 5090 at nearly the same SM clock. The likely cause is
+  that the conveyor holds a larger share of 36 SMs than of 170.
+
+The sweeps (one stream, one knob at a time, min of 3 per configuration; "same" = the token line of 200 steps
+matched the default's). Noise: five back-to-back default runs gave mins 2,471-2,479 us (8 us). The spread
+between sweeps was larger (up to ~30 us), so the rule was: keep only what wins by more than 15 us in an
+interleaved run, and still wins on a re-run.
+
+  V2_NO - cannot be swept at one stream. One stream is padded to one octet (B = 8), streams must be a multiple
+    of 8 x octets per warp, so 1 is the only legal value. Left at 1.
+
+  V2_QT (default 512)
+    128: 2,486   256: 2,509   384: 2,535   512: 2,510   768: 2,559   1024: 2,555   (defaults that round: 2,497)
+    On top of the tuned layout, 10 interleaved rounds: 512 2,387 / 128 2,416 / 256 2,403.
+    -> keep 512. 768 and up lose ~50 us; the rest is within the noise.
+
+  V2_ACT_TH (default 512)
+    128: 2,915   256: 2,887   512: 2,528 (same round)        -> keep 512; fewer threads cost 360-390 us
+  V2_NORM_TH (default 512)
+    128: 2,700   256: 2,730   512: 2,479                     -> keep 512; fewer threads cost 220-250 us
+    Both say the same as the profile: these stages are one or two blocks, latency, and wider is better here too.
+
+  V2_LAYOUT (default 4,8,4,8,2,8,4,4,2,16,8,2 = in, in(attn), out, gate+up, down, head as row sets,slices)
+    Pass 1, each shape alone with the others at default (min of 3; default re-measured per shape):
+      in        default 2,470 | 1,4 2,467  2,2 2,476  8,1 2,485  4,4 2,490  4,2 2,517  8,2 2,532  16,1 2,601
+      in(attn)  default 2,505 | 8,2 2,470  4,4 2,489  4,1 2,490  2,4 2,492  4,2 2,494  1,4 2,519  16,1 2,579
+      out       default 2,476 | 4,4 2,489  8,2 2,524  2,4 2,527  2,2 2,544  1,4 2,548  x,1 2,639-2,650
+      gate+up   default 2,495 | 2,4 2,450  1,4 2,460  4,1 2,468  4,2 2,468  8,2 2,471  2,2 2,473  16,1 2,571
+      down      default 2,491 | 2,6 2,433  1,6 2,445  1,12 2,487 | 2,4 2,524 DIFF  4,4 2,554 DIFF
+                                4,3 2,798  4,2 2,823 DIFF  8,2 2,906 DIFF
+      head      default 2,497 | 16,1 2,458  8,1 2,462  2,2 2,442 (median 2,607: noise)  1,4 2,491  4,4 2,580
+    Interleaved confirmation, 8-10 rounds round-robin, min / median:
+      default                          2,471 / 2,476      2,480 / 2,513
+      down 2,6                         2,427 / 2,433
+      down 2,6 + gate+up 2,4           2,396 / 2,412      2,422 / 2,452
+      ... + head 8,1                                      2,387 / 2,454
+      down 2,6 + in(attn) 8,2          2,437 / 2,446      (no gain over down alone: dropped)
+    -> keep V2_LAYOUT=4,8,4,8,2,8,2,4,2,6,8,1: -93 us min, -59 us median against the default (-3.8 % / -2.4 %).
+       down 2,6 and gate+up 2,4 are clear wins. head 8,1 is at the edge: -35 us on the min, nothing on the
+       median.
+       Nsight shows the gain spread out: in -19 us, products -11, output layer -9 per step.
+
+  The DIFF rows are not an engine fault, but worth knowing. The down product has K = INTER = 6144, so KT = 12
+  tiles and ACT_GR = 3 rotation groups. dn_groups() lets the activation carry a scale per group only when the
+  slices are a multiple of 3. Slices of 2 or 4 fall back to one shared scale, which is a different int8
+  quantization of the activation, so the tokens change. Slices 3, 6 and 12 keep the token line. Those layouts are
+  also slower, so none was kept. But V2_LAYOUT on down changes the numerics, not only the speed.
+
+  V2_PF1 (the conveyor; not on the list, swept because the profile pointed at it; default 1,48,64,32)
+    on the tuned layout, 8 rounds: default 2,393 | off (-1) 2,630 | 12 blocks 4,058 | 24 2,867 | 36 2,379 |
+    72 2,776 | 36x128 threads 2,771 | lead 2 2,403
+    re-run, 10 rounds: default 2,386 | 32 2,426 | 36 2,392 | 40 2,366 | 36 with 16 loads 2,445 | 64 loads 2,397
+    -> keep the default. 36-48 blocks is a plateau (36 won in one round and lost in the next). Below 32 or above
+    ~64 blocks the step falls off a cliff. Without the conveyor the step is 237 us slower.
+
+Many streams (defaults, 200 steps, min of 3)
+  streams    us/step    tok/s per stream    tok/s in total
+     1        2,536*         394                 394       (* this batch ran warm-cold; see 2,471 above)
+     8        2,988          335               2,678
+    32        5,568          180               5,747
+    64        7,772          129               8,235
+
+Over HTTP (engine/serve.exe built from the same source, sm_120; bench/loadgen.exe built with cl)
+  powershell -File bench\serve-bench.ps1 -Exe engine\serve.exe -Dir packed-2b -Q s3p5h -Slots 64
+             -Levels 1,8,32,64 -Tag rtx5060ti -MaxTokens 256 -Runs 3      (pwsh 7 is not installed; 5.1 ran it)
+  concurrent   tok/s (median of 3)   TTFT     engine side, best
+     1              603.4            5.2 ms     604 tok/s, 3,235 us/pass (passes with the draft head, mtp.bin)
+     8            2,568.5           11.8 ms   2,614 tok/s, 3,048 us/step
+    32            5,509.8           26.5 ms   5,530 tok/s, 5,750 us/step
+    64            7,843.7           46.2 ms   7,914 tok/s, 8,024 us/step
+  JSON per level: bench/results/serve/rtx5060ti_c{1,8,32,64}.json. The server ran with the default layout.
+
+Other things noticed
+  * mm_bar() refuses grids over 170 blocks ("every block resident"), a 5090 count. It is only used at V2_BAR=1, and
+    the default is 4, so it did not matter here. On a 36-SM card the right limit would be 36 x blocks per SM.
+  * bench/membw.cu allocates 6 + 6 GB and cannot run on an 8 GB card. It ran here with 2 GB buffers.
+  * The guide's Windows build line works as written with -arch=sm_120 (serve.cu was built with -lws2_32 added;
+    not tested without it).
+
+==================================================================================================================
+Re-run at cc6a00c (the draft head reads 32,768 rows instead of 98,304), same card, same day
+==================================================================================================================
+Rebuilt v2.exe and serve.exe from cc6a00c. Everything below compares against binaries built from b6fb3ac, run
+interleaved, so drift hits both alike.
+
+Correctness: unchanged, passes exactly
+  logits SHA-256 FBA0FC301283F65516A712893784F23C2EB357487EAA5DFDB0C84CC5034BBA5D, 0 rows off; token line equal -
+  with the default layout and with V2_LAYOUT=4,8,4,8,2,8,2,4,2,6,8,1.
+
+Plain decode: unchanged (the commit only touches the draft-head path)
+  one stream, 10 interleaved rounds: default 2,478 us | tuned layout 2,386 us (min); the same as at b6fb3ac
+  old against new binary, 6 interleaved rounds (min): 1 stream 2,493 / 2,494 us; 64 streams 7,771 / 7,795 us
+  8 / 32 streams (min of 3): 2,971 us (2,692 tok/s) / 5,635 us (5,679 tok/s) - within drift of the first run
+  Nsight in the graph: every kernel within a few % of the first table (products 691, output layer 553, norm 241,
+  gdn 152, activation 91 us a step); the conclusions about where the time goes stand.
+
+HTTP: c=1 is 8.6 % SLOWER, and the cause is the new V2_MTP_ROWS default
+  serve-bench, c=1, 256 tokens, median of 3; three rounds alternating the old and the new server:
+    b6fb3ac (98,304 rows)   602.0 / 606.8 / 607.1 tok/s    3,216-3,248 us a pass
+    cc6a00c (32,768 rows)   554.1 / 554.8 / 555.0 tok/s    3,051-3,061 us a pass
+  The pass is 5 % shorter, as the commit intends, but it yields 1.69 tokens instead of 1.95, so fewer drafts are
+  held. The new server with the row count set by hand, two alternating rounds:
+    V2_MTP_ROWS=32768 (default)  553.5 / 552.0 tok/s   3,054 us a pass   1.69 tokens a pass
+    V2_MTP_ROWS=98304            606.3 / 605.0 tok/s   3,220 us a pass   1.95
+    V2_MTP_ROWS=65536            621.1 / 618.7 tok/s   3,140 us a pass   1.95   <- the best of the three
+  This is not about the card. The engine is bit-identical across cards, so which drafts are held is the same on
+  the 5090. The 32,768 decision was taken over 300 tokens of one text (bench/results/draft-width.txt).
+  The likely reason (not verified token by token): loadgen's c=1 request ("The capital of France is", 256 tokens,
+  ignore_eos) needs tokens above id 32,768 often enough that the head misses them. On this workload the knee is between 32,768 and 65,536, and 65,536 is 2 %
+  faster than the old default and 12 % faster than the new one.
+  c=8/32/64 over HTTP at cc6a00c: 2,571.6 / 5,503.4 / 7,893.3 tok/s, the same as before within noise.
+  JSON: bench/results/serve/rtx5060ti-cc6a00c_c{1,8,32,64}.json
+
+==================================================================================================================
+Third round at 65a6a03 (the third column), same card, same day: the open items of the handover, measured
+==================================================================================================================
+Rebuilt at 65a6a03 (merged into this branch).
+
+Correctness: unchanged, passes exactly
+  logits SHA-256 FBA0FC30...4BBA5D, 0 rows off, token line equal - with the default and the tuned layout.
+Plain decode: unchanged. 1 stream, 8 interleaved rounds: default 2,491 us | tuned layout 2,401 us.
+  8 / 32 / 64 streams, min of 3: 2,981 / 5,646 / 7,791 us.
+HTTP, 65a6a03: c1 538.7, c8 2,565.3, c32 5,562.6, c64 7,920.4 tok/s (JSON: serve/rtx5060ti-65a6a03_c*.json).
+  The c=1 figure was a cold run. The cc6a00c and 65a6a03 servers, three alternating rounds: 555.4-556.1 against
+  554.8-556.4 tok/s, 3,044-3,053 us a pass. They are identical.
+
+1. The third column against two, one stream (the measurement draft-width.txt asks for)
+   engine/v2.exe in pass mode (V2_PAIR=1 V2_MTP=1; three columns add V2_MTP2=1 V2_PAIR3=1), best of 3 interleaved
+   rounds. Tokens a pass are deterministic, because the engine is bit-identical, so only the time is noisy.
+   Every run printed "tokens equal to plain decoding".
+                                     2 columns                  2 columns + chained head    3 columns
+   text, tokens        rows      tok/s  us/pass tok/pass     tok/s  us/pass tok/pass      tok/s  us/pass tok/pass
+   t1 chat, 300       32,768     523.7  3,229   1.69         474.3  3,487   1.65          474.9  3,664   1.74
+                      65,536     514.7  3,285   1.69                                      437.6  4,023   1.76
+                      98,304     512.0  3,322   1.70                                      460.0  3,895   1.79
+   t2 free (248045)   32,768     515.9  3,224   1.66                                      517.1  3,604   1.86
+                      65,536     512.3  3,283   1.68
+                      98,304     498.3  3,375   1.68                                      477.2  3,954   1.89
+   loadgen "The capital of France is", 256
+                      32,768     513.3  3,325   1.71                                      581.0  3,611   2.10
+                      65,536     599.9  3,295   1.98
+                      98,304     587.0  3,368   1.98                                      650.9  3,894   2.53
+   loadgen "The most famous dish from Japan is", 256
+                      32,768     455.4  3,581   1.63                                      499.3  3,689   1.84
+                      65,536     486.8  3,577   1.74
+                      98,304     524.2  3,392   1.78                                      500.4  3,951   1.98
+   (the prompt ids are from engine/tok.h, as the server encodes them: 760 6511 314 9338 369 and
+    760 1379 10919 11659 494 6124 369)
+   What it says:
+   * The chained second run of the draft head costs ~260 us a pass on this card (8 %), and the third column
+     ~180 us more. A three-column pass is 12-16 % longer than a two-column one.
+   * Against that, the third column adds 0.05 (t1) to 0.55 (France, 98,304 rows) tokens a pass. Net: -9 % on t1,
+     a tie on t2, -5 % on the Japan text, and +8.5 % on France, where it is the best configuration of all
+     (651 tok/s, 2.53 tokens a pass).
+   * As a default on this card it does not pay. It wins only on highly predictable text. A rule that uses the
+     third column only when recent chained drafts are held would capture France without losing t1.
+   * V2_MTP_ROWS is text-dependent too. 32,768 = 98,304 on t1 and t2 (as draft-width.txt found), but on both
+     loadgen prompts 32,768 drops a lot of tokens a pass (1.71 against 1.98, and 1.63 against 1.78).
+     Summed over the four texts (two columns): 32,768 2,008, 65,536 2,114, 98,304 2,121 tok/s. 32,768 wins 2-3 %
+     where its shorter pass is all that differs (t1, t2) and loses 12-15 % on the loadgen prompts. 65,536 and 98,304
+     are within 0.3 % of each other overall: either is a better default than 32,768.
+   * The guide's suggestion - a smaller row count for the chained call alone - has no knob: V2_MTP_ROWS sets both
+     calls. Not tested.
+
+2. The conveyor's share of the SMs (the hypothesis from the first round): confirmed
+   Nsight in the graph, defaults, us a step, with the conveyor on (default) and off (V2_PF1=-1):
+                         on       off      5090
+     k_prep_norm        244      127       143
+     k_gdn7             153       99        87
+     k_prep_act_g        92       60
+     k_mmq products     678    1,164           (no L2 prefetch without the conveyor)
+     k_mmq other        310      422
+   With the conveyor off, the latency-bound stages fall to 5090 times. The conveyor costs them ~200 us a step,
+   and the excess the first round found is exactly that. It still wins net (+237 us a step without it), because
+   the products need its prefetch. The prize - ~200 us, 8 % of a step - is in keeping the conveyor off the SMs
+   while a stage runs, not in a knob: every block count tried (12-72) was a plateau or worse.
+
+3. V2_NO and V2_LAYOUT at 8, 32 and 64 streams (1 stream was done in the first round)
+   V2_NO, uniform, min of 3 interleaved:
+     32 streams: default (2) 5,595 | 1: 6,346 | 4: 5,949 DIFF
+     64 streams: default (4) 7,838 | 1: 9,731 DIFF | 2: 8,242 DIFF | 8: 7,935
+   -> keep the defaults. DIFF is the dn_groups rule again: the activation keeps its group scales only at NO <= 2,
+      so moving across 2 changes the int8 activation and the tokens.
+   V2_LAYOUT, each shape alone (2 interleaved rounds),
+   then the combinations, 5 interleaved rounds, min / median:
+     8 streams   default 4,8,4,8,2,8,4,4,2,16,8,2       2,975 / 2,978
+                 4,8,4,8,2,8,2,4,2,6,8,1                2,893 / 2,897   -82 us, -2.7 %  <- the one-stream layout
+                 (1,4 or 4,2 for gate+up, 2,4 for head: all within 7 us of it)
+     32 streams  default 4,8,4,8,2,8,4,4,2,16,8,2       5,572 / 5,573
+                 down 4,3                               5,365 / 5,369
+                 down 2,6                               5,420 / 5,421
+                 + gate+up 4,2                          5,312 / 5,312
+                 16,1,4,8,2,8,4,2,4,3,8,2               5,270 / 5,270   -302 us, -5.4 %
+     64 streams  default (q2) 2,2,4,4,1,4,2,2,2,6,4,1   7,787 / 7,792
+                 gate+up 8,1                            7,585 / 7,593
+                 + down 4,3                             7,508 / 7,513
+                 2,2,4,4,8,2,8,1,4,3,4,1                7,429 / 7,435   -358 us, -4.6 %
+                 + head 8,1                             7,378 / 7,444   (min only: dropped)
+   No layout at 8, 32 or 64 streams changed the token line.
+   One limitation matters for the server: V2_LAYOUT is one layout for every batch size (configure() leaves the
+   layout alone once it is set), so the server cannot use these three as they are. That would take a table by
+   batch size in configure(), and a 36-SM card wants different entries from the 5090's.
+
+==================================================================================================================
+Round 4 at dfb7ad0: the list in bench/results/next-on-the-second-card.txt
+==================================================================================================================
+Merged main up to dfb7ad0 (V2_MTP_ROWS back to 98,304; V2_MTP_ROWS2 for the chained call, default 4,096; mm_bar
+reads the SM count). Rebuilt. The card was somewhat noisier this round: the default one-stream step came out at
+2,563 us against 2,478 before. Every comparison below is interleaved, so the conclusions hold.
+
+3. Correctness (done first): logits SHA-256 FBA0FC301283F65516A712893784F23C2EB357487EAA5DFDB0C84CC5034BBA5D,
+   0 rows off, token line equal - with the default and the tuned layout.
+
+1. HTTP c=1: the regression is gone, and 65,536 rows beats 98,304 on that prompt in every round
+   three rounds, alternating, serve-bench c=1, 256 tokens, median of 3:
+     V2_MTP_ROWS=98304 (default)   576.7 / 591.3 / 595.2 tok/s   3,237-3,311 us a pass
+     V2_MTP_ROWS=65536             597.0 / 614.7 / 618.6 tok/s   3,155-3,206 us a pass   (+3.5 to +4.0 %)
+
+2. The third column with V2_MTP_ROWS2 (pass mode, one stream, best of 3 interleaved rounds; all "tokens equal")
+                               2 col 98,304   2 col 65,536   3 col 98,304   3 col 65,536   3 col, ROWS2=32,768
+   France, 256    tok/s          592.4          606.4          602.1          611.8          652.5
+                  us/pass        3,337          3,260          3,617          3,560          3,716
+                  tok/pass        1.98           1.98           2.18           2.18           2.42
+   t1 chat, 300   tok/s          510.2          518.3          477.3          476.3          470.5
+                  tok/pass        1.70           1.69           1.78           1.76           1.78
+   t2 free, 300   tok/s          500.7          515.5          503.0          502.0          499.8
+                  tok/pass        1.68           1.68           1.88           1.84           1.89
+   Japan, 256     tok/s          525.3          532.4          522.1          524.8          519.2
+                  tok/pass        1.78           1.74           1.90           1.89           1.98
+   sum of tok/s                2,128.6        2,172.6        2,104.5        2,115.5        2,142.0
+   What it says:
+   * V2_MTP_ROWS2=4,096 does what it should to the time. The third column now costs ~280 us a pass over two
+     columns (3,617 against 3,337), against ~435 us before. That is 8 % of a pass instead of 12-16 %.
+   * But 4,096 rows loses chained drafts on the loadgen prompts: France 2.18 against 2.42 tokens a pass at 32,768,
+     Japan 1.90 against 1.98. On t1 and t2 it costs nothing. This is the 32,768 story again: 4,096 was judged on
+     300 tokens of one text.
+   * Net, the third column is still not a default: summed over the four texts every three-column configuration is
+     below two columns at 65,536 (2,104-2,142 against 2,173). It wins only France with ROWS2=32,768 (652 tok/s,
+     +7.6 % over the best two-column), and loses 6-9 % on the chat text whichever rows it reads.
+   * V2_MTP_ROWS=65,536 against 98,304, two columns: higher on all four texts (+1.4 to +3.0 %), +2.1 % summed. With
+     the HTTP result above, it holds and should be the default.
+
+4. mm_bar on 36 SMs
+   mm_bar is only reached at V2_BAR=1 (the default is 4), so the default layout sweep cannot change. The limit is
+   also now STRICTER on this card - a grid of at most 36 blocks instead of 170 - so no shape was opened.
+   V2_BAR=1 against the default, one stream, 4 interleaved rounds (min / median):
+     default                                   2,563 / 2,641
+     V2_BAR=1                                  2,849 / 2,959   DIFF
+     tuned layout                              2,492 / 2,533
+     tuned layout, V2_BAR=1                    2,838 / 2,949   DIFF
+     tuned layout, V2_BAR=2                    2,582 / 2,586   DIFF
+     16,1,16,1,8,2,16,1,2,6,8,1, V2_BAR=1      3,078 / 3,089   DIFF   (larger row sets, to keep grids <= 36)
+     8,2,8,2,4,4,8,2,2,6,8,1, V2_BAR=1         2,941 / 2,949   DIFF
+   -> V2_BAR=1 loses 280-350 us whatever the layout. DIFF is expected: modes 1 and 2 join the activation's scale
+      across groups, where 4 keeps one a group. Nothing to keep.
+
+==================================================================================================================
+Round 5 at 711a833: the conveyor's cost as a curve (V2_PF1 blocks), asked for by the main session
+==================================================================================================================
+Merged main up to 711a833 (draft rows 65,536 / chained 32,768). Rebuilt. Correctness: logits SHA-256 FBA0FC30...4BBA5D,
+0 rows off, token line equal.
+
+V2_PF1=1,<blocks>,64,32 (lead 1, 64 threads, 32 loads in flight; only the block count varies), one stream, default
+layout. "step" = min of 3 runs, the configurations interleaved run by run. The kernel columns are Nsight in the graph
+(us a step). ENGINE_PROFILE is the engine's own (a sync per kernel class, so inflated under WDDM, as before).
+
+  blocks | step  | nsys: conveyor products(48) head other_mmq norm  gdn  act mmq1 attn | sum  | EP: input  gdn attn total
+      -1 |   2796.8  |     0  1222  582  448  143  102   63  213   42 |  2837 |  1195  247  134  4523
+       4 |   7403.3  |  6756  1213  560  443  129  102   62  209   43 |  2781 |  3151  323  144  6396
+       8 |   4791.1  |  4187  1305  559  487  130  145   63  219   41 |  2971 |  2127  532  213  5387
+      12 |   4070.4  |  3317  1298  557  505  133  149   65  229   46 |  3002 |  1900  524  179  4776
+      16 |   3619.9  |  2662  1250  554  494  137  148   69  219   43 |  2934 |  1578  421  143  4134
+      20 |   2942.0  |  2395  1227  597  485  149  143   79  215   51 |  2967 |  1657  450  147  4216
+      24 |   2656.6  |  2142  1169  577  480  151  138   86  209   53 |  2884 |  1630  578  160  4481
+      28 |   2528.9  |  1944   968  569  393  170  135   80  199   57 |  2591 |  1723  617  166  4523
+      32 |   2489.3  |  1887   854  561  347  203  169   87  213   64 |  2519 |  1822  789  199  4901
+      36 |   2395.3  |  1789   757  569  313  213  159   92  224   62 |  2411 |  1726  786  291  4796
+      40 |   2434.0  |  1765   723  566  316  225  170   92  226   61 |  2402 |  1647  753  279  4639
+      48 |   2527.4  |  1793   716  572  324  258  162   95  241   60 |  2448 |  2092  850  297  5402
+      56 |   2642.1  |  1706   673  573  328  258  140   94  203   55 |  2343 |  1759  757  285  4806
+      64 |   2769.6  |  1626   637  552  347  267  113   91  163   45 |  2234 |  1778  768  277  4855
+      72 |   2813.8  |  1592   614  551  353  273  115   89  144   44 |  2203 |  2423  883  321  6287
+      96 |   2958.4  |  1550   592  553  370  336  118  136  140   44 |  2310 |  2693  900  331  6440
+     128 |   3009.9  |  1569   588  557  327  391  114  226  140   42 |  2406 |  2278  883  328  5730
+     170 |   3162.9  |  1552   567  560  266  437  132  287  138   51 |  2458 |  2198  815  285  5398
+  (1 and 2 blocks: step 23,806 and 12,881 us; not profiled.)
+
+What the curve says
+  * Three things move with the block count. The conveyor's pull falls roughly as 1/blocks: 6,756 us at 4, and
+    1,789 at 36. Beyond ~64 blocks it stops falling (1,550-1,630). The products get faster with it, because the
+    pull lands in L2 first: 1,213 us at 4, 757 at 36, 567 at 170. And the latency-bound stages get slower, because
+    the conveyor holds their SMs. Norm is 129 us at 4 blocks, 213 at 36, 258 at 48 and 437 at 170; activation
+    62 -> 92 -> 95 -> 287.
+  * Below ~24 blocks the step is bound by the pull (the products wait for it). Above ~40 it is bound by the
+    stages. Past ~64 the loss also shows up outside the kernels: the summed kernel time falls (2,234 at 64,
+    2,203 at 72) while the step rises (2,770, 2,814), so the main stream's kernels wait to be scheduled.
+  * With the conveyor off, the stages run at 5090 times (norm 143, gdn 102, activation 63), and the products pay
+    the full DRAM read (1,222 us for the 48).
+
+Confirmation, 10 interleaved rounds, min / median:
+  default (48 blocks)              2,464 / 2,496
+  32 blocks                        2,398 / 2,423
+  36 blocks                        2,389 / 2,412
+  40 blocks                        2,386 / 2,412
+  44 blocks                        2,416 / 2,439
+  with the tuned layout, 8 rounds:
+  tuned layout, 48 blocks          2,398 / 2,434
+  tuned layout, 36 blocks          2,380 / 2,414
+  tuned layout, 40 blocks          2,370 / 2,400
+-> On this card the conveyor wants 32-40 blocks, about one an SM: -75 to -85 us (-3 %) with the default layout,
+   and -18 to -34 us on top of the tuned layout, which already relieves part of the same pressure. Both together:
+   2,370 against 2,464, -3.8 %.
+   Round 1 found 36-48 a plateau because it measured on the tuned layout, where the difference is small.
+   A rule such as blocks = min(48, multiProcessorCount) would keep the 5090's default and fit this card. That is
+   untested on any third card.
+
+==================================================================================================================
+Round 6 at 085ff02: the conveyor across batch sizes (asked for by the main session)
+==================================================================================================================
+Merged main up to 085ff02 (conveyor width = min(48, multiProcessorCount), so 36 blocks here). Rebuilt. Correctness:
+logits SHA-256 FBA0FC30...4BBA5D, 0 rows off, token line equal.
+
+Step time in us, default layout for each batch size, 4 interleaved rounds (min / median). "default" is 36 blocks,
+and the conveyor runs only up to V2_PF1_MAXB = 32 streams. No configuration changed the token line.
+
+  streams  default (36)    off (-1)        12            16            20            24            28            48            64
+     8     2,869 / 2,874   3,085 / 3,087   4,234 / 4,266 3,274 / 3,286 2,994 / 3,048 2,824 / 2,838 2,841 / 2,872 2,974 / 2,974 3,066 / 3,068
+           (second round: default 2,905 / 2,942; 24 blocks 2,923 / 2,950)
+    16     3,653 / 3,777   3,515 / 3,566                 3,805 / 3,855               3,683 / 3,693               3,683 / 3,684 3,758 / 3,790
+           (second round: default 3,677; off 3,533; 8 blocks 5,570; 12 blocks 4,228)
+    24     5,045 / 5,052   4,420 / 4,421
+    32     5,534 / 5,536   4,778 / 4,787                                             5,421 / 5,425               5,583 / 5,584 5,652 / 5,655
+    64     7,803 / 7,809   (the default is already off; turned on with V2_PF1_MAXB=64: 8,705 / 8,736 at 36 blocks,
+                            8,656 / 8,722 at 24)
+
+What it says
+  * The optimum moves with the batch size, and the conveyor stops paying much earlier than 32 streams on this
+    card. At 8 streams it still wins: off costs +216 us, and 24-36 blocks is a plateau (24 won one round and lost
+    the next, so 36 stays). From 16 streams up, off wins at every block count tried: -3.8 % at 16, -12.4 % at
+    24, -13.7 % at 32. At 64 streams, turning it on costs +11.6 %, so the present switch-off there is right.
+  * Why it turns: with more streams the products do more work per byte, so the step leans on compute and the
+    stages, and the conveyor's SMs cost more than its prefetch saves. On 170 SMs that happens later (MAXB = 32
+    was measured there); on 36 it happens between 8 and 16 streams.
+  * V2_PF1_MAXB=8 against the default, 4 interleaved rounds: 16 streams 3,654 -> 3,525 us (-3.6 %); 8 streams
+    2,888 / 2,891 (unchanged, as it should be).
+  -> On this card V2_PF1_MAXB should be 8, not 32. A rule that scales the 5090's 32 by the SM count
+     (32 x 36 / 170 = 6.8, so one octet: 8) would give that. It is untested on a third card, like the width rule.
+     Measured streams are multiples of 8, so the true break lies somewhere in 9-15 streams.
+
+==================================================================================================================
+Round 7 at 9e2344e: the coarse output layer (V2_CHEAD) and the norm stage's threads (V2_NORM_TH), quiet card
+==================================================================================================================
+Merged main up to 9e2344e. Rebuilt. Correctness: logits SHA-256 FBA0FC30...4BBA5D, 0 rows off, token line equal.
+
+bench/head-and-norm.ps1 -Dir packed-2b -Exe engine\v2.exe -Runs 6 (run as written, min of 6 runs of 200 steps):
+  exact head             2,408 us/step
+  two bits a weight      2,164
+  one bit a weight       2,009
+  512 threads (norm)     2,421
+  256 threads            2,670
+  128 threads            2,683
+  two bits + 128 threads 2,506   (the script pairs the coarse head with 128 threads, which is the worst here)
+
+Confirmed interleaved (min / median), one stream:
+  8 rounds   exact head                     2,441 / 2,476
+             V2_CHEAD=4 (two bits)          2,179 / 2,212   -262 us, -10.7 %
+             V2_CHEAD=2 (one bit)           2,042 / 2,055   -400 us, -16.4 %
+             tuned layout, exact            2,392 / 2,411
+             tuned layout, two bits         2,196 / 2,222
+             tuned layout, one bit          2,038 / 2,072   (the layout adds nothing once the head is small)
+  6 rounds   default                        2,411 / 2,418
+             V2_NORM_TH=256                 2,639 / 2,676   +229 us
+             V2_NORM_TH=128                 2,671 / 2,689   +261 us
+             V2_CHEAD=2                     2,011 / 2,039
+             V2_CHEAD=2 V2_NORM_TH=128      2,285 / 2,291   +275 us
+             V2_CHEAD=2, conveyor 40 blocks 2,025 / 2,034   (no gain over 36)
+
+Tokens: 1,000 tokens each from four prompts (t1, the bare 248045, France, Japan dish), at 1 and 8 streams. The
+token lines of V2_CHEAD=4 and V2_CHEAD=2 are identical to the exact head's in all eight cases.
+
+What it says
+  * The coarse head is a clean win here. Two bits saves 95 MB and 262 us: 2.8 us per MB, close to the 2.4 us/MB
+    of the card's measured 427 GB/s, so the saving is almost all bytes. One bit saves 159 MB and 400 us
+    (2.5 us/MB). At one stream that is 405 -> 459 (two bits) and 490 tok/s (one bit).
+    With two bits the step reads ~732 MB in 2,179 us: 336 GB/s, 75 % of peak, the same fraction as the exact head.
+  * One bit picked the same tokens as the exact head on all 8,000 here; the main session's 0.05 % difference was
+    not hit on these texts.
+  * V2_NORM_TH: on this card fewer threads are much worse, +230 to +260 us, with or without the coarse head.
+    512 stays. That is the opposite of a latency stage that wants small blocks: with 36 SMs and the conveyor
+    holding them, the norm needs every thread it gets. (The 5090 numbers differ; nothing here says they should
+    match.)
+
+==================================================================================================================
+Round 8 at 3f49cb5: the coarse head across batch sizes (asked for by the main session)
+==================================================================================================================
+Merged main up to 3f49cb5 (two bits a weight is the default; V2_CHEAD=0 gives the exact head). Rebuilt.
+Correctness: logits SHA-256 FBA0FC30...4BBA5D (the --logits path keeps the exact head), token line equal.
+
+Step time in us, default layout and conveyor for each batch size, 4 interleaved rounds (min / median). No
+configuration changed the token line of the run (200 tokens a stream).
+
+  streams  exact (V2_CHEAD=0)  two bits (default)        one bit (V2_CHEAD=2)
+     1     2,420 / 2,423       2,164 / 2,175  -10.6 %    2,023 / 2,042  -16.4 %
+     8     2,887 / 2,897       2,752 / 2,753   -4.7 %    2,600 / 2,602   -9.9 %
+    16     3,538 / 3,538       3,506 / 3,506   -0.9 %    3,392 / 3,395   -4.1 %
+           (second round: exact 3,537, two bits 3,506)
+    24     4,424 / 4,425       4,563 / 4,564   +3.1 %    4,564 / 4,566   +3.2 %
+    32     4,799 / 4,805       5,035 / 5,036   +4.9 %    5,019 / 5,020   +4.6 %
+    64     7,823 / 7,823       8,500 / 8,505   +8.7 %    8,499 / 8,548   +8.6 %
+
+What it says
+  * The saving does not scale with the batch. The coarse head's 95 MB saving is per step, but its cost grows with
+    the columns: each column's coarse pass runs over every row, and the exact rows of each column's 64 best sets
+    are read on top. At one stream that costs nothing next to the bytes saved; by 24 streams it costs more than
+    them.
+  * On this card the break lies between 16 and 24 streams. Two bits still wins at 16 (-31 us, both rounds) and
+    loses at 24 (+139 us). One bit wins a little longer at 16 (-146 us), then matches two bits from 24 up, so above
+    the break the cost is the coarse machinery, not its bit width.
+  -> The coarse head wants a batch cut-off the way the conveyor got one: on up to 16 streams, exact from 24, on
+     this card. Whether that cut-off scales with the SM count the way the conveyor's did is not measured: the
+     coarse pass is arithmetic over every row, so a bigger card should carry it to a larger batch, but that needs
+     the 5090's own sweep.
+
+==================================================================================================================
+Round 9 at bdba78b: what a graph node costs (bench/graph-node-cost.cu), and V2_FUSE1 (asked for by the main session)
+==================================================================================================================
+Merged main up to bdba78b. Rebuilt. Correctness: logits SHA-256 FBA0FC30...4BBA5D, token line equal.
+graph-node-cost.cu built with nvcc -O3 -arch=sm_120 (CUDA 13.5, Windows 11, WDDM) and run twice; the two runs agree
+within 0.01 us a node.
+
+  shape of each node (297 nodes)        the graph    a node     (5090, from the main session)
+  empty, 1 block of 512                  119.2 us   0.401 us    1.290 us
+  empty, 1 block of 128                  117.0 us   0.394 us
+  empty, a block per multiprocessor      119.0 us   0.401 us    1.209 us
+  empty, 4 blocks of 512                 121.2 us   0.408 us    1.085 us
+  one add, 1 block of 512                186.9 us   0.629 us
+  one add, a block per multiprocessor    186.8 us   0.629 us
+
+  nodes (empty, 1 block of 512)          the graph    a node     (5090)
+     1                                     5.7 us   5.725 us
+     8                                     7.1 us   0.886 us
+    32                                    14.6 us   0.458 us    0.520 us
+    64                                    26.9 us   0.420 us    0.512 us
+   128                                    53.4 us   0.417 us    0.944 us
+   297                                   119.2 us   0.401 us    1.233 us
+   512                                   205.0 us   0.400 us
+  1024                                   405.8 us   0.396 us    1.177 us
+
+Step time at one stream (default, two-bit head): 2,161-2,194 us, min over 8-12 interleaved rounds.
+  -> The launches are 119 us of it empty (5.5 %), or 187 us if every node writes (8.6 %). On the 5090 the same 297
+     nodes are ~360 us of 929 (39 %).
+
+What it says
+  * The per-node cost differs by a factor of three between the two machines: 0.40 us here, 1.2 us on the 5090.
+    It is flat here from 32 nodes up, while the 5090 doubles past 128 nodes. So it is not a fixed property of the
+    CUDA driver. Whether it is the card or the host (CPU, OS, driver model) cannot be told from two machines,
+    since both differ.
+  * Below 64 nodes the two machines are close (0.42-0.46 against 0.51-0.52 us). The 5090's extra cost appears
+    only past ~128 nodes, which points at something that fills up in a long graph on that machine rather than at a
+    slower launch.
+  * Here, launches are a small share of the step, so fusing kernels has little to win on this card: at most
+    ~120-190 us of 2,170. On the 5090 it is a third of the step. So the fusion work pays off most on the fast
+    machine, as the main session guessed, but for a different reason than expected: here a node is also three
+    times cheaper.
+  * This also corrects my round-1 fit, which assumed the same ~460 us of fixed time on both cards. On this card
+    at most ~190 us of fixed time is launches. The rest is the latency-bound stages, which the conveyor curve
+    (round 5) already measured.
+
+V2_FUSE1=7 against the default (6), one stream. FUSE1=7 takes the step graph from 297 to 249 nodes, and the logits
+hash is unchanged.
+  8 rounds   default 2,194 / 2,271   FUSE1=7 2,196 / 2,221
+  12 rounds  default 2,161 / 2,192   FUSE1=7 2,202 / 2,229
+  -> No gain: equal in one set and 41 us slower in the other. 48 fewer launches save at most 48 x 0.4-0.63 = 19-30 us
+     here, and the recomputation of the norm in each block's prologue eats that. On 36 blocks the trade is no
+     better than on 170. Keep it off.
+
+==================================================================================================================
+Round 10 at 74a05f9: what a grid-wide barrier costs (bench/barrier-cost.cu), quiet card
+==================================================================================================================
+Built with nvcc -O3 -std=c++17 -arch=sm_120 -Xcompiler /Zc:preprocessor. The file needs both flags on Windows: the
+cooperative_groups header pulls in libcu++, which refuses MSVC's traditional preprocessor and anything before C++17.
+Run twice; graph-node-cost.cu run again in the same window still gives 0.400 us a node.
+
+  297 barriers in one cooperative kernel, against 297 launches on a stream (not a graph), us:
+  grid                barriers  a barrier   launches  a launch     (second run: a barrier / a launch)
+   1 block of 256       205.0     0.690      1,818     6.122        0.691 / 6.477
+   4 blocks             217.9     0.734      1,909     6.428        0.733 / 6.659
+  16 blocks             219.3     0.738      1,897     6.387        0.738 / 6.411
+  36 blocks (1 an SM)   219.0     0.737      1,983     6.676        0.737 / 6.430
+  64 blocks             219.5     0.739      1,928     6.490        0.739 / 6.542
+  72 blocks (2 an SM)   219.4     0.739      1,930     6.498        0.739 / 6.341
+
+What it says
+  * A barrier costs 0.74 us at every grid from 4 blocks to 72; one block is 0.69. It does not grow with the grid
+    on this card.
+  * The fair comparison is a graph node, not a stream launch: the engine already launches from a graph. Each
+    barrier iteration also does the one add, so it compares with graph-node-cost.cu's "one add" node: 0.629 us.
+    So on this card a barrier is about 17 % dearer than the graph node it would replace, and almost twice an
+    empty node (0.40).
+  * A megakernel that swaps graph nodes for grid barriers would lose time here: 297 x (0.74 - 0.63) = ~+33 us a
+    step, before any cost of keeping every stage's shape inside one grid. The launch cost is not collectible this
+    way on this card. The ~6.4 us stream launch is irrelevant to the engine, which never launches that way.
