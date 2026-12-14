@@ -42,3 +42,8 @@ and this won.
 
 One scale a rotation group in the activation stage (no join between the groups, the product applying a scale a group
 in its epilogue): 1,571 tok/s at one request over HTTP, and KL 0.0962 against 0.1007. See v2-step-profile.txt.
+
+9B, the same arrangement (INTER 12,288 is three rotation groups of 4,096): 2,948 -> 2,847 -> 2,789 us a step for one
+block for the whole vector -> one block a group joining the scale -> one block a group with its own scale, the tokens
+identical in all three. Over HTTP, one request on the s3p5a pack: 352 -> 361 tok/s. The s3p5h pack of 9B is being
+rewritten, so the README's 9B row is not touched here.
