@@ -15,7 +15,7 @@ what was done, what came out, and what is still open.
 | `bench/ab-interleave.sh` | the round-robin A/B script every keep/drop decision was taken with (`STREAMS=n` for many streams; flags token-line changes) |
 | `bench/pair-interleave.sh` | the same for pass mode (`V2_PAIR...`): tok/s, us/pass, tokens/pass, "tokens equal" |
 
-The engine code is unchanged. The measurements came in eight rounds:
+The engine code is unchanged. The measurements came in nine rounds:
 1. `b6fb3ac`: sweeps, profile, the tables further down.
 2. `cc6a00c`: everything re-run against `b6fb3ac` binaries, run interleaved.
 3. `65a6a03`: the open items of the first two rounds.
@@ -23,9 +23,21 @@ The engine code is unchanged. The measurements came in eight rounds:
 5. `711a833`: the conveyor as a curve over its block count.
 6. `085ff02`: the conveyor across batch sizes.
 7. `9e2344e`: the coarse output layer and the norm threads.
-8. **`3f49cb5`, the latest `main`** (merged into this branch): the coarse head across batch sizes.
+8. `3f49cb5`: the coarse head across batch sizes.
+9. **`bdba78b`, the latest `main`** (merged into this branch): what a graph node costs, and `V2_FUSE1`.
 
 Each round is a section of `rtx-5060-ti.txt`. The short version follows, newest first.
+
+## Round 9 at `bdba78b`: what a graph node costs, and V2_FUSE1
+
+- **Correctness**: the hash is unchanged, and the token line is equal.
+- **A graph node costs 0.40 us here, against 1.2 us on the 5090.** `graph-node-cost.cu`: 297 empty nodes take
+  119 us, or 187 us when each node writes. The cost per node is flat from 32 to 1,024 nodes, with no step at 128.
+- **Launches are 5.5-8.6 % of a one-stream step here** (2,170 us), against ~39 % on the 5090. Fusion pays on
+  the fast machine. Whether the difference is the card or the host cannot be told from two machines.
+- My round-1 fit assumed the same ~460 us of fixed time on both cards. Here at most ~190 us of it is launches,
+  and the rest is the latency-bound stages.
+- **`V2_FUSE1=7`: no gain** (297 -> 249 nodes; equal, then +41 us). Keep it off.
 
 ## Round 8 at `3f49cb5`: the coarse head across batch sizes
 
@@ -239,7 +251,7 @@ interleaved run that holds on a re-run.
 
 ## Open: decisions and code, no measurement left on this card
 
-Everything left open has been measured (rounds 3-8). What remains needs a decision or code:
+Everything left open has been measured (rounds 3-9). What remains needs a decision or code:
 - **`V2_MTP_ROWS` default**: 65,536 (round 4: ahead of 98,304 on HTTP c=1 and on all four texts).
 - **`V2_MTP_ROWS2` default**: 4,096 loses chained drafts on both loadgen prompts. Judge it over more than one
   text before keeping it; 32,768 was the better value on this card's four.

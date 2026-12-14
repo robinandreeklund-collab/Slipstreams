@@ -491,3 +491,56 @@ What it says
      this card. Whether that cut-off scales with the SM count the way the conveyor's did is not measured: the
      coarse pass is arithmetic over every row, so a bigger card should carry it to a larger batch, but that needs
      the 5090's own sweep.
+
+==================================================================================================================
+Round 9 at bdba78b: what a graph node costs (bench/graph-node-cost.cu), and V2_FUSE1 (asked for by the main session)
+==================================================================================================================
+Merged main up to bdba78b. Rebuilt. Correctness: logits SHA-256 FBA0FC30...4BBA5D, token line equal.
+graph-node-cost.cu built with nvcc -O3 -arch=sm_120 (CUDA 13.5, Windows 11, WDDM) and run twice; the two runs agree
+within 0.01 us a node.
+
+  shape of each node (297 nodes)        the graph    a node     (5090, from the main session)
+  empty, 1 block of 512                  119.2 us   0.401 us    1.290 us
+  empty, 1 block of 128                  117.0 us   0.394 us
+  empty, a block per multiprocessor      119.0 us   0.401 us    1.209 us
+  empty, 4 blocks of 512                 121.2 us   0.408 us    1.085 us
+  one add, 1 block of 512                186.9 us   0.629 us
+  one add, a block per multiprocessor    186.8 us   0.629 us
+
+  nodes (empty, 1 block of 512)          the graph    a node     (5090)
+     1                                     5.7 us   5.725 us
+     8                                     7.1 us   0.886 us
+    32                                    14.6 us   0.458 us    0.520 us
+    64                                    26.9 us   0.420 us    0.512 us
+   128                                    53.4 us   0.417 us    0.944 us
+   297                                   119.2 us   0.401 us    1.233 us
+   512                                   205.0 us   0.400 us
+  1024                                   405.8 us   0.396 us    1.177 us
+
+Step time at one stream (default, two-bit head): 2,161-2,194 us, min over 8-12 interleaved rounds.
+  -> The launches are 119 us of it empty (5.5 %), or 187 us if every node writes (8.6 %). On the 5090 the same 297
+     nodes are ~360 us of 929 (39 %).
+
+What it says
+  * The per-node cost differs by a factor of three between the two machines: 0.40 us here, 1.2 us on the 5090.
+    It is flat here from 32 nodes up, while the 5090 doubles past 128 nodes. So it is not a fixed property of the
+    CUDA driver. Whether it is the card or the host (CPU, OS, driver model) cannot be told from two machines,
+    since both differ.
+  * Below 64 nodes the two machines are close (0.42-0.46 against 0.51-0.52 us). The 5090's extra cost appears
+    only past ~128 nodes, which points at something that fills up in a long graph on that machine rather than at a
+    slower launch.
+  * Here, launches are a small share of the step, so fusing kernels has little to win on this card: at most
+    ~120-190 us of 2,170. On the 5090 it is a third of the step. So the fusion work pays off most on the fast
+    machine, as the main session guessed, but for a different reason than expected: here a node is also three
+    times cheaper.
+  * This also corrects my round-1 fit, which assumed the same ~460 us of fixed time on both cards. On this card
+    at most ~190 us of fixed time is launches. The rest is the latency-bound stages, which the conveyor curve
+    (round 5) already measured.
+
+V2_FUSE1=7 against the default (6), one stream. FUSE1=7 takes the step graph from 297 to 249 nodes, and the logits
+hash is unchanged.
+  8 rounds   default 2,194 / 2,271   FUSE1=7 2,196 / 2,221
+  12 rounds  default 2,161 / 2,192   FUSE1=7 2,202 / 2,229
+  -> No gain: equal in one set and 41 us slower in the other. 48 fewer launches save at most 48 x 0.4-0.63 = 19-30 us
+     here, and the recomputation of the norm in each block's prologue eats that. On 36 blocks the trade is no
+     better than on 170. Keep it off.
