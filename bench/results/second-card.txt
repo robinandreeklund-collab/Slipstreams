@@ -118,3 +118,27 @@ waiting its turn to be scheduled, a cost no kernel duration shows.
 The measurement the curve does not make is also clear: the conveyor still wins net, so the prize is not to tune its
 width further but to build one that yields its multiprocessors while a stage runs. The stages run at this card's
 times when it is off; everything they lose beyond that is the conveyor sitting in their seats.
+
+What the 297 launches are worth, and why the obvious fusion does not take them
+------------------------------------------------------------------------------
+The node count makes the fusion mask legible for the first time. At one stream, 2B:
+
+   V2_FUSE1      nodes a step      a layer      output
+      6 (default)        297         12.4       bit-identical baseline
+      7                  249         10.4       bit-identical
+     14                  273         11.4       differs
+     15                  225          9.4       differs
+
+Bit 0 is the norm folded into the input and gate-and-up products' prologues: 48 launches gone, a sixth of the step's
+nodes, and the tokens come out bit for bit the same. Bit 3 is the MLP activation folded into the down product, and
+it changes the numbers - it quantizes on a different group boundary - so it is not a free switch whatever it saves.
+
+And bit 0 was measured long ago, in bench/results/v2-conveyor.txt: with the conveyor and the other two stages fused,
+the step is 1,019 us, and with the norm fused as well it is 1,033. Removing 48 launches made it 14 us slower.
+
+That is the useful number here. Forty-eight launches at a few tenths of a microsecond each is some fifteen
+microseconds of issue; the prologue recomputes the norm once a block, which costs about thirty. So the launch cost
+is real, it is roughly what counting predicted, and folding a stage into a prologue is not the way to collect it -
+the recompute is dearer than the launch. What is left is the harder shape: fewer and larger kernels rather than the
+same work in fewer prologues. The node count is now printed on every profiled run, so the next attempt can be
+judged by its launches before the card is ever free.
