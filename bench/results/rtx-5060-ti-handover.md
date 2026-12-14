@@ -9,13 +9,34 @@ what was done, what came out, and what is still open.
 |---|---|
 | `bench/results/rtx-5060-ti.txt` | the result file the guide asks for: card, checks, times, profile, sweeps, bandwidth fraction |
 | `bench/results/rtx-5060-ti-handover.md` | this file |
-| `bench/results/serve/rtx5060ti_c{1,8,32,64}.json` | loadgen output from `serve-bench.ps1` |
+| `bench/results/serve/rtx5060ti_c{1,8,32,64}.json` | loadgen output from `serve-bench.ps1` at `b6fb3ac` |
+| `bench/results/serve/rtx5060ti-cc6a00c_c{1,8,32,64}.json` | the same at `cc6a00c` |
 | `bench/ab-interleave.sh` | the round-robin A/B script every keep/drop decision was taken with |
 
-The engine code is unchanged. **All measurements were taken at `b6fb3ac`.** `cab082f` (the guide gains the 5060)
-and `cc6a00c` (the draft head reads a third, an edit to `engine/v2.cu`) landed upstream during the run. They are
-not in these numbers. The one-stream plain decode should not be affected; the HTTP c=1 number (draft-head passes)
-may be.
+The engine code is unchanged. The first run (sweeps, profile, all tables below) was at `b6fb3ac`. **Everything was
+then re-run at `cc6a00c`, the latest `main`**, against `b6fb3ac` binaries run interleaved. The results are the
+last section of `rtx-5060-ti.txt`, and the short version follows here.
+
+## Re-run at `cc6a00c`: one regression, with its cause
+
+- **Correctness**: still bit-identical (`FBA0FC30…4BBA5D`, token line equal), with the default and the tuned layout.
+- **Plain decode**: unchanged. Old against new binary, interleaved: 1 stream 2,493 / 2,494 us, 64 streams
+  7,771 / 7,795 us. The tuned layout still wins: 2,386 against 2,478 us.
+- **HTTP c=1: -8.6 %.** In three alternating rounds `b6fb3ac` gives 602-607 tok/s and `cc6a00c` gives 554-555.
+- **The cause is the new `V2_MTP_ROWS` default of 32,768.** The pass is 5 % shorter (3,055 against 3,220 us), but
+  yields 1.69 tokens instead of 1.95. With the row count set by hand on the new server:
+
+  | `V2_MTP_ROWS` | c=1 tok/s | us/pass | tokens/pass |
+  |---|---|---|---|
+  | 32,768 (new default) | 552-554 | 3,054 | 1.69 |
+  | 98,304 (old default) | 605-606 | 3,220 | 1.95 |
+  | **65,536** | **619-621** | 3,140 | 1.95 |
+
+- **This is not about the card.** The engine is bit-identical across cards, so which drafts are held is the same on
+  the 5090. `draft-width.txt` judged 32,768 on 300 tokens of one text. The loadgen c=1 request ("The capital of
+  France is", 256 tokens, `ignore_eos`) puts the knee above 32,768. **Suggest 65,536 as the default**, or judge the
+  row count over several texts, the loadgen one included.
+- c=8/32/64 over HTTP: unchanged within noise (2,572 / 5,503 / 7,893 tok/s).
 
 ## The card is a 5060 **Ti**, not a 5060 or a 3060
 
@@ -98,7 +119,8 @@ interleaved run that holds on a re-run.
 
 ## Open, suggested next
 
-- Re-measure one stream and HTTP c=1 at `cc6a00c` (the draft-head change).
+- Decide `V2_MTP_ROWS`. 65,536 won on the loadgen workload; check it on the texts in `draft-width.txt` too before
+  changing the default.
 - Test the conveyor hypothesis: with `V2_SKIP` / `nsys`, time the stages with the conveyor off against on. If the
   stages shrink toward 5090 times, the cost is the conveyor's share of the SMs.
 - Many streams were measured with the 5090 defaults only; `V2_NO` and `V2_LAYOUT` sweeps at 8/32/64 are not done.

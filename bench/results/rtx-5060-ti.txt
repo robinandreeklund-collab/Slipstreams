@@ -147,3 +147,37 @@ Other things noticed
   * bench/membw.cu allocates 6 + 6 GB and cannot run on an 8 GB card. It ran here with 2 GB buffers.
   * The guide's Windows build line works as written with -arch=sm_120 (serve.cu was built with -lws2_32 added;
     not tested without it).
+
+==================================================================================================================
+Re-run at cc6a00c (the draft head reads 32,768 rows instead of 98,304), same card, same day
+==================================================================================================================
+Rebuilt v2.exe and serve.exe from cc6a00c. Everything below compares against binaries built from b6fb3ac, run
+interleaved, so drift hits both alike.
+
+Correctness: unchanged, passes exactly
+  logits SHA-256 FBA0FC301283F65516A712893784F23C2EB357487EAA5DFDB0C84CC5034BBA5D, 0 rows off; token line equal -
+  with the default layout and with V2_LAYOUT=4,8,4,8,2,8,2,4,2,6,8,1.
+
+Plain decode: unchanged (the commit only touches the draft-head path)
+  one stream, 10 interleaved rounds: default 2,478 us | tuned layout 2,386 us (min); the same as at b6fb3ac
+  old against new binary, 6 interleaved rounds (min): 1 stream 2,493 / 2,494 us; 64 streams 7,771 / 7,795 us
+  8 / 32 streams (min of 3): 2,971 us (2,692 tok/s) / 5,635 us (5,679 tok/s) - within drift of the first run
+  Nsight in the graph: every kernel within a few % of the first table (products 691, output layer 553, norm 241,
+  gdn 152, activation 91 us a step); the conclusions about where the time goes stand.
+
+HTTP: c=1 is 8.6 % SLOWER, and the cause is the new V2_MTP_ROWS default
+  serve-bench, c=1, 256 tokens, median of 3; three rounds alternating the old and the new server:
+    b6fb3ac (98,304 rows)   602.0 / 606.8 / 607.1 tok/s    3,216-3,248 us a pass
+    cc6a00c (32,768 rows)   554.1 / 554.8 / 555.0 tok/s    3,051-3,061 us a pass
+  The pass is 5 % shorter, as the commit intends, but it yields 1.69 tokens instead of 1.95, so fewer drafts are
+  held. The new server with the row count set by hand, two alternating rounds:
+    V2_MTP_ROWS=32768 (default)  553.5 / 552.0 tok/s   3,054 us a pass   1.69 tokens a pass
+    V2_MTP_ROWS=98304            606.3 / 605.0 tok/s   3,220 us a pass   1.95
+    V2_MTP_ROWS=65536            621.1 / 618.7 tok/s   3,140 us a pass   1.95   <- the best of the three
+  This is not about the card. The engine is bit-identical across cards, so which drafts are held is the same on
+  the 5090. The 32,768 decision was taken over 300 tokens of one text (bench/results/draft-width.txt).
+  The likely reason (not verified token by token): loadgen's c=1 request ("The capital of France is", 256 tokens,
+  ignore_eos) needs tokens above id 32,768 often enough that the head misses them. On this workload the knee is between 32,768 and 65,536, and 65,536 is 2 %
+  faster than the old default and 12 % faster than the new one.
+  c=8/32/64 over HTTP at cc6a00c: 2,571.6 / 5,503.4 / 7,893.3 tok/s, the same as before within noise.
+  JSON: bench/results/serve/rtx5060ti-cc6a00c_c{1,8,32,64}.json
