@@ -94,12 +94,29 @@ the tenth of a microsecond, which timing data does not do. They suspected a dupl
 neither - the median was indexed at [int]($u.Count/2), and PowerShell rounds half to even, so with three samples
 [int](3/2) is 2 and the "median" was the sorted array's last element. Demonstrated on known values:
 
-  3 samples 1..3   indexed 3   correct median 2     <- the maximum
-  4 samples 1..4   indexed 3   correct median 2.5
-  5 samples 1..5   indexed 3   correct median 3
-  6 samples 1..6   indexed 4   correct median 3.5
+   n    indexed   reported   correct   verdict
+   3      2          3          2       wrong - and it is the maximum
+   4      2          3        2.5       wrong
+   5      2          3          3       right, by accident
+   6      3          4        3.5       wrong
+   7      4          5          4       wrong
+   8      4          5        4.5       wrong
+   9      4          5          5       right, by accident
+  10      5          6        5.5       wrong
+  11      6          7          6       wrong
+  12      6          7        6.5       wrong
+  13      6          7          7       right, by accident
+  14      7          8        7.5       wrong
 
-Wrong for every sample count, and for odd counts it reported the maximum. Either cause would have inflated the
+Not wrong for every count, which is what this file said before the interface session ran the indexing across n
+instead of reasoning about it - the prose generalised past its own table, whose n=5 row already showed the
+exception. It is right at 5, 9 and 13: at n = 1 (mod 4) the half rounds down to the true middle index, because
+banker's rounding goes to even and 2.5 becomes 2 while 3.5 becomes 4. So odd counts alternate, and that is why
+n=3 reports the maximum while n=5 is correct.
+
+This narrows what would have to be re-taken rather than widening it: a figure anywhere in this repository computed
+from five, nine or thirteen samples is unaffected. A blanket "wrong for every count" would have sent somebody
+re-measuring runs that were right. The six-run floor here is wrong either way, so the fix stands as made. Either cause would have inflated the
 floor, and an inflated floor calls every arm not resolvable - the safe direction, and therefore the one nobody
 examines. The script now computes the median and prints the raw samples beside the summary, since three statistics
 of a distribution are not the distribution and a reader should be able to see whether a floor came from a plateau or
