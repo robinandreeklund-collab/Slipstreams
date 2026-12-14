@@ -27,6 +27,21 @@ HOST = "127.0.0.1"
 FORBIDDEN_PORTS = {1234}
 
 
+def card_free():
+    """Free and total memory on the first card, as a phrase, or None when nvidia-smi is not there to ask.
+
+    Reported when a model fails to load, because the commonest reason on a shared card is that another
+    program had the memory. This does not predict: the figure is read after the failure, not before, and a
+    model's own appetite is not something this tool knows."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free,memory.total",
+                              "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=8)
+        free, total = (int(x) for x in out.stdout.strip().splitlines()[0].split(","))
+        return f"{free:,} MiB of {total:,} were free on the card just then"
+    except Exception:
+        return None
+
+
 def listening_pid(port):
     """The pid holding <port> on loopback, or None. Windows netstat, which is what this tool runs on."""
     try:
@@ -171,7 +186,26 @@ class Engines:
                 time.sleep(0.25)
             return not self.port_busy()
 
-    def start(self, model_id, wait=180):
+    def start(self, model_id, wait=180, restore=True):
+        with self.lock:
+            previous = self.current if self.mine() else None
+            ok, err = self._start(model_id, wait)
+            # Most refusals happen before anything is stopped - no such model, a build with no page, a binary
+            # that is not there - and the engine that was running is still running. Only put something back
+            # when there is genuinely nothing there, or a healthy engine gets stopped and started for nothing.
+            if ok or not restore or previous in (None, model_id) or self.health():
+                return ok, err
+            back, back_err = self._start(previous, wait)
+            if back:
+                return False, f"{err} {self.models_label(previous)} has been put back."
+            return False, (f"{err} {self.models_label(previous)} could not be put back either: {back_err} "
+                           f"Nothing is running now; start one from the launcher's own page.")
+
+    def models_label(self, model_id):
+        m = next((x for x in self.models if x["id"] == model_id), None)
+        return (m or {}).get("label", model_id)
+
+    def _start(self, model_id, wait=180):
         with self.lock:
             self.last_error = None
             m = next((x for x in self.models if x["id"] == model_id), None)
@@ -234,11 +268,15 @@ class Engines:
                         lines = log_path.read_text(         # telling the reader to go and look
                             encoding="utf-8", errors="replace").strip().splitlines()
                         if lines:
-                            tail = " Last line: " + lines[-1].strip()
+                            last = lines[-1].strip()
+                            # the engine's own line, which may or may not end in punctuation of its own
+                            tail = " Last line: " + last + ("" if last[-1:] in ".!?" else ".")
                     except OSError:
                         pass
+                    card = card_free()
+                    where = f" {card[0].upper()}{card[1:]}." if card else ""
                     return False, (f"{m.get('label', model_id)} stopped on its own while loading "
-                                   f"(exit {code}).{tail} The whole log is in {log_path.name}.")
+                                   f"(exit {code}).{tail}{where} The whole log is in {log_path.name}.")
                 if self.health():
                     self.current, self.pid = model_id, self.proc.pid
                     self.remember()

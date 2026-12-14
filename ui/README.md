@@ -180,4 +180,11 @@ the case a progress figure is for; it has not been measured here, because evicti
 costs more than the number is worth. The waiting was tested against a stand-in that takes a known time instead.
 
 The engine's own output goes to `engine-<id>.log` beside the launcher, so a model that fails to load can be read
-about rather than guessed at - the launcher quotes its last line back at you and says where the rest is.
+about rather than guessed at - the launcher quotes its last line back at you, says how much of the card was free
+at that moment, and says where the rest of the log is. The memory figure is read after the failure, not before:
+this does not predict whether a model will fit, because it does not know what a model needs.
+
+A switch stops the engine that is running before it starts the next, so a failed start used to leave the machine
+with nothing running - and with no engine there is no chat page either. Whatever was there is put back, once,
+and the message says so. Refusals that happen before anything is stopped, which is most of them, leave the
+running engine strictly alone.
