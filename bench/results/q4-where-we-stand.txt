@@ -70,3 +70,56 @@ words about 637 are "I'm still disappointed with the decode speeds".
 
 Nobody is near the card on this model. That is the measurement that sets the target, and it is 1,215 a second
 undrafted before anything is drafted at all.
+
+
+==================================================================================================================
+FIRST ROUND OF WIDENING: 202 TO 222 A SECOND IN THE ENGINE, 189.5 TO 207.6 OVER HTTP
+==================================================================================================================
+Three stages that ran on one multiprocessor out of 170 now do not: the four residual norms (a quarter of K4 is a
+block), the write-back and the expert sum (a slice of nH is a block). Nothing in any of them reduces across the
+dimension that was split, so all three are exact - the generated tokens and the engine's signature are identical,
+7eac8627, in every combination.
+
+  one block everywhere   4,961.8 us   202 a second      (Q4_WIDE=0 Q4_WIDE_NORM=0)
+  + the split norm       4,764.1     -4.0 %   210
+  + the two write-backs  4,511.2     -9.1 %   222
+  over HTTP, 128 tokens    189.5 -> 207.6 a second, +9.5 %, which is the same win end to end
+
+Repeats agree to 0.2 % on a quiet card, so these are not noise: the samples were 4,509 / 4,513 / 4,512 / 4,510 /
+4,511 us.
+
+WHAT CANNOT BE WIDENED THE SAME WAY, AND WHY
+emit_q - the rotation and the rounding - carries ONE scale for the whole vector, so its reduction spans every value
+and a block cannot take a slice. It sits in gate: round (548 us), out: round (299), shared: activation (266) and
+the second half of gate: norm. The product kernel already accepts one scale per rotation group (the GRP template
+parameter), so the split is possible in principle - but the rotation's span is baked into the pack, and changing it
+would mean repacking and a quality measurement, not a free win. The experts' activation is already wide: 64 blocks
+at one stream.
+
+WHERE THE REMAINING TIME ACTUALLY IS
+The profile after widening is flat - 29 stages, the largest 14.9 %, most between 3 and 4 % - which is the signature
+of many small kernels rather than one hot spot. Two numbers bound what is left:
+
+  about 900 graph nodes a step at 0.78 us an empty node   =   702 us, 16 % of the step
+  the step itself                                             4,511 us
+
+So launches are not the problem and neither is bandwidth at 17 % of the card: each kernel is simply given too little
+to do. One token through 40 layers is not enough work for 170 multiprocessors, however the blocks are arranged.
+
+THE STRUCTURAL ANSWER, MEASURED RATHER THAN ARGUED
+Several positions a pass multiply the work per kernel without adding kernels, and the chunk path already does it.
+With the widened build, verifying N drafted positions with the head on every column costs:
+
+   8 columns    9.69 ms   2.15 plain steps   break even at 2.15 accepted   all 8 accepted = 826 a second
+  16 columns   12.41 ms   2.75 steps         break even at 2.75            all 16         = 1,290
+  32 columns   16.21 ms   3.59 steps         break even at 3.59            all 32         = 1,974
+
+Thirty-two drafts verified for the price of 3.59 steps is the whole case for speculative decoding here: accepting 8
+of 32 gives 495 a second, accepting 12 gives 743. Both are past what another engine publishes on this card, and
+neither needs a faster kernel - only drafts worth verifying.
+
+What stands in the way is state, not speed: a partial acceptance leaves the DeltaNet recurrence and the convolution
+ring advanced past the accepted token. The cheap version needs no kernel change at all - draft N, verify, commit
+only when every draft is accepted, and fall back to one ordinary step otherwise, with N adapting to what the text
+allows. On repetitive or quoted text that commits almost always; on fresh prose it shrinks to nothing and costs
+nothing. That is the next piece of work and it is a host-side one.
