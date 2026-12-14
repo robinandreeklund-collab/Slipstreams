@@ -2023,8 +2023,8 @@ struct Batch {
     }
     int chead_check = 0, *tok2 = nullptr; unsigned *ccnt = nullptr; float *cval = nullptr, *cgap = nullptr;   // V2_CHEAD_CHECK: the exact head decides alongside
     struct QT { unsigned char *T; float *srow, *sign; int code; };   // code: 2 = t3, 3 = t3p5, 4 = t4
-    std::map<const uint32_t *, QT> qt;                      // trellis tiles, row scales and signs of a matrix
-    const float *qsg(const QMat &m) const { return qmode && qt.count(m.W) ? qt.at(m.W).sign : nullptr; }
+    std::map<std::string, QT> qt;                           // trellis tiles, row scales and signs of a matrix, by its name
+    const float *qsg(const QMat &m) const { return qmode && qt.count(m.name) ? qt.at(m.name).sign : nullptr; }
     template <class Fn> void each_matrix(Fn fn) {           // (matrix, name in the packed directory, N, K)
         for (int i = 0; i < LAYERS; ++i) {
             Layer &l = base.L[i]; const std::string n = "L" + std::to_string(i) + ".";
@@ -2044,7 +2044,7 @@ struct Batch {
             std::vector<float> sr(N, 0.1455f / sqrtf((float)K)), sg(K, 1.0f);
             CK(cudaMalloc(&q.srow, (size_t)N * 4)); CK(cudaMemcpy(q.srow, sr.data(), (size_t)N * 4, cudaMemcpyHostToDevice));
             CK(cudaMalloc(&q.sign, (size_t)K * 4)); CK(cudaMemcpy(q.sign, sg.data(), (size_t)K * 4, cudaMemcpyHostToDevice));
-            qt[m.W] = q;
+            qt[m.name] = q;
         });
     }
     // Tiles encoded by engine/pack_q.py: <dir>/q-<code>.bin and .txt.
@@ -2075,7 +2075,7 @@ struct Batch {
             if (q.code < 2 || q.code > 4 || it->second.second % per) { fprintf(stderr, "%s.Q: unknown code\n", n.c_str()); exit(1); }
             q.T = (unsigned char *)up(n + ".Q", per * (q.code + 4));
             q.srow = (float *)up(n + ".R", (size_t)N * 4); q.sign = (float *)up(n + ".G", (size_t)K * 4);
-            qt[m.W] = q;
+            qt[m.name] = q;
         });
         fclose(f);
     }
@@ -2096,11 +2096,11 @@ struct Batch {
         CK(cudaMalloc(&csrow, (size_t)V * 4)); CK(cudaMemcpy(csrow, sr.data(), (size_t)V * 4, cudaMemcpyHostToDevice));
         CK(cudaMalloc(&chw, words * 4)); CK(cudaMemcpy(chw, w.data(), words * 4, cudaMemcpyHostToDevice));
         printf("coarse head: %d levels (%d bit%s a weight), %.1f MB a step against %.1f MB exact\n", n, chead_bits, chead_bits > 1 ? "s" : "", words * 4 / 1e6,
-               (double)qt.at(base.headm.W).code * 0 + (size_t)(V / 16) * (H / 512) * 512.0 * (qt.at(base.headm.W).code + 4) / 1e6);
+               (double)qt.at(base.headm.name).code * 0 + (size_t)(V / 16) * (H / 512) * 512.0 * (qt.at(base.headm.name).code + 4) / 1e6);
         return true;
     }
     int tall[6] = {};                  // V2_TALL: per shape, 1 = k_mmtall (a warp owns 128 rows); slices from lay[][1]
-    std::map<const uint32_t *, unsigned char *> tiles;      // tile-format copy of a matrix, by its W pointer (V2_TILE)
+    std::map<std::string, unsigned char *> tiles;           // tile-format copy of a matrix, by its name (V2_TILE)
     // Host-side repack of one matrix into the tile format read by k_mmt. N must be a multiple of 16.
     void make_tiles(const QMat &m, int N, int K) {
         const int G = K / 64;
@@ -2123,7 +2123,7 @@ struct Batch {
             }
         }
         unsigned char *d; CK(cudaMalloc(&d, out.size())); CK(cudaMemcpy(d, out.data(), out.size(), cudaMemcpyHostToDevice));
-        tiles[m.W] = d;
+        tiles[m.name] = d;
     }
     void make_all_tiles() {
         for (Layer &l : base.L) { make_tiles(l.in, l.delta ? N_IN : N_QKV, H); make_tiles(l.out, H, H); make_tiles(l.gu, N_GU, H); make_tiles(l.down, H, INTER); }
@@ -2145,6 +2145,7 @@ struct Batch {
         const size_t C = std::max(streams, cols);
         cmax = (int)C;                                   // columns a launch can have: streams, or a prompt chunk's columns
         gdn_half = envi("V2_GDN_HALF", gdn_half) != 0;   // before the state is allocated: half precision takes half the bytes
+        plan_drop(dir);                                  // before the weights are read: what the quantized file replaces
         base.load(dir, ctx);
         if (ACT_DYN) CK(cudaFuncSetAttribute((const void *)k_prep_act, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)ACT_DYN));
         CK(cudaFuncSetAttribute((const void *)k_mmtall<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));   // up to 23 slices
@@ -2201,8 +2202,8 @@ struct Batch {
     // The product with its input stage inside block 0 (V2_BAR). Returns false where the shape does not fit, and the
     // caller then runs the stage and the product as two kernels, as before.
     bool mm_bar(const QMat &m, int K, int N, float *y, int ystride, int rnd, const int *lo, Pre1 p, int slot) {
-        if (bar_on != 1 || !qmode || !qt.count(m.W) || Ba > 8) return false;
-        const QT &Q = qt.at(m.W);
+        if (bar_on != 1 || !qmode || !qt.count(m.name) || Ba > 8) return false;
+        const QT &Q = qt.at(m.name);
         const int NO = no[(int)(lo - lay[0]) / 2], nq = B % (8 * NO) ? 1 : NO, ngq = B / (8 * nq);
         if (nq != 1 || ngq != 1) return false;                           // one octet of streams: the decode step
         const int KT = K / 512, SLq = lo[1] < KT ? lo[1] : KT, RWq = std::max(1, std::min(lo[0] * lo[1] / SLq, qthreads / 32 / SLq));
@@ -2278,6 +2279,23 @@ struct Batch {
             printf("\n");
             break;
         }
+    }
+    // Which matrices the quantized file replaces, read from its index before any weight is uploaded. Every kernel in
+    // this mode reads the trellis copy, so the 4-bit one is dead weight on the card: 73 % of weights.bin for the 2B
+    // and 89 % for the 9B, which is the difference between a 9B that fits an 8 GB card and one that does not. It
+    // stays on disk, not merely unfreed - the slab is one allocation and the norms and the embedding live in it.
+    // Not when V2_TILE builds the tile copy (that one is made from the 4-bit matrices) or V2_QRAND invents weights.
+    void plan_drop(const char *dir) {
+        const char *tag = getenv("V2_Q");
+        if (!tag || !*tag || getenv("V2_QRAND") || getenv("V2_TILE")) return;
+        FILE *f = fopen((std::string(dir) + "/q-" + tag + ".txt").c_str(), "r");
+        if (!f) return;                                  // missing: setup_q says so later, with the right message
+        char name[128]; unsigned long long o, sz;
+        while (fscanf(f, "%127s %llu %llu", name, &o, &sz) == 3) {
+            const std::string n(name); const size_t dot = n.rfind('.');
+            if (dot != std::string::npos) base.drop.insert(n.substr(0, dot));
+        }
+        fclose(f);
     }
     void setup_q(const char *dir) {                         // V2_Q: trellis-coded weights, the tag of engine/pack_q.py (q-<tag>.bin)
         const char *tag = getenv("V2_Q");
@@ -2404,8 +2422,8 @@ struct Batch {
                 CK(cudaMemcpy(dump_host.data(), gs, 8, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(dump_host.data() + 8, xb, K, cudaMemcpyDeviceToHost));
                 fwrite(dump_host.data() + 4, 1, 4, dump); fwrite(dump_host.data() + 8, 1, K, dump);
             }
-            if (qmode && qt.count(m.W)) { const int nq = B % (8 * NO) ? 1 : NO; qgo(qt.at(m.W), (const signed char *)xb, gs, y, N, K, nq, B / (8 * nq), RW, SL, ystride, rnd, 0, agr); return; }
-            const unsigned char *T = tiles.at(m.W);
+            if (qmode && qt.count(m.name)) { const int nq = B % (8 * NO) ? 1 : NO; qgo(qt.at(m.name), (const signed char *)xb, gs, y, N, K, nq, B / (8 * nq), RW, SL, ystride, rnd, 0, agr); return; }
+            const unsigned char *T = tiles.at(m.name);
             if (tall[(int)(lo - lay[0]) / 2] && NO <= 2) {
                 const int gt = (N + 127) / 128 * ng; const size_t st_ = (size_t)SL * 32 * 32 * NO * 4;
                 if (NO == 1) k_mmtall<1><<<gt, SL * 32, st_, base.s>>>(T, xb, gs, y, N, K, ng, SL, ystride, rnd);
@@ -2428,7 +2446,7 @@ struct Batch {
     // Returns false where that form does not apply; the caller then runs the stage and the product as two kernels.
     bool mm1(const QMat &m, int pre, Pre1 p, int N, float *y, const int *lo) {
         if (!qmode || !(qfuse1 >> (pre - 1) & 1) || Ba != 1 || dump || skip) return false;
-        const QT &Q = qt.at(m.W);
+        const QT &Q = qt.at(m.name);
         const int K = pre == 4 ? INTER : H, KT = K / 512, SL = lo[1] < KT ? lo[1] : KT;
         const int RW = std::max(1, std::min(lo[0] * lo[1] / SL, qthreads / 32 / SL)), th = RW * SL * 32, E = K / th;
         if (th * E != K || (pre == 4 ? E != 8 && E != 16 : E != 4) || (pre == 3 && th != LH * 32)) return false;
@@ -2493,7 +2511,7 @@ struct Batch {
         // A draft only has to be right often: the head's pick is taken among the first mtp_rows tokens of the vocabulary
         // (the output layer is 222 MB on 2B, most of a draft's cost; frequent tokens have low ids).
         const int rows = mtp_chain && mtp_rows2 ? mtp_rows2 : mtp_rows;
-        const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, std::min(V, rows), H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
+        const int nset = qgo(qt.at(base.headm.name), (const signed char *)xb, gs, (float *)tops, std::min(V, rows), H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
         k_pick_cols<<<Ba, 1024, 0, s>>>(tops, nset, mpick);
     }
     // The conveyor's launch for product j of the step (4 per layer: in, out, gate+up, down): it may start when
@@ -2503,7 +2521,7 @@ struct Batch {
         const Layer &l = base.L[j / 4]; const int w = j % 4;
         const QMat &m = w == 0 ? l.in : w == 1 ? l.out : w == 2 ? l.gu : l.down;
         const size_t N = w == 0 ? (l.delta ? N_IN : N_QKV) : w == 2 ? N_GU : H, K = w == 3 ? INTER : H;
-        const QT &Q = qt.at(m.W);
+        const QT &Q = qt.at(m.name);
         const size_t bytes = (N + 15) / 16 * (K / 512) * (Q.code == 2 ? 6 : Q.code == 3 ? 7 : 8) * 512;
         if (evn == evs.size()) { cudaEvent_t ev; CK(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming)); evs.push_back(ev); }
         CK(cudaEventRecord(evs[evn], base.s)); CK(cudaStreamWaitEvent(s2, evs[evn], 0)); ++evn;
@@ -2524,7 +2542,7 @@ struct Batch {
 #undef CARGS
         k_cpick<<<1, 1024, (size_t)nsetc, base.s>>>(ctop, nsetc, Ba, chead_ng, chead_k, glist, gcnt);   // Ba: the columns this run drives
         // The exact rows go where the one-pass head would have put them: over the coarse logits, or as candidates.
-        return qgo(qt.at(base.headm.W), (const signed char *)xb, gs, lg ? lg : (float *)tops, V, H, nq, ngq,
+        return qgo(qt.at(base.headm.name), (const signed char *)xb, gs, lg ? lg : (float *)tops, V, H, nq, ngq,
                    lay[5][0], lay[5][1], lg ? V : 0, 0, lg ? 0 : 1, 1, glist, chead_ng);
     }
     void step(bool head) {
@@ -2617,12 +2635,12 @@ struct Batch {
             const int nq = B % (8 * no[5]) ? 1 : no[5], ngq = B / (8 * nq);
             // Two stages: the coarse copy over every row, the sets it ranks highest from the exact head.
             const int nset = chead_ng && Ba <= chead_maxb ? chead_pass(nq, ngq) :
-                qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, ngq, lay[5][0], lay[5][1], 0, 0, 1); e.tick(8);
+                qgo(qt.at(base.headm.name), (const signed char *)xb, gs, (float *)tops, V, H, nq, ngq, lay[5][0], lay[5][1], 0, 0, 1); e.tick(8);
             if (pair) k_pick_cols<<<Ba, 1024, 0, s>>>(tops, nset, ppick);
             else k_argmax_t<<<Ba, 1024, 0, s>>>(tops, nset, tok, out, margin, st, ctx);
             if (chead_check && !pair) {                      // the exact head over every row, deciding alongside
                 k_argmax_only<<<Ba, 1024, 0, s>>>(tops, chead_ng, tok2, cval);          // what the two stages took
-                const int ns2 = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, ngq, lay[5][0], lay[5][1], 0, 0, 1);
+                const int ns2 = qgo(qt.at(base.headm.name), (const signed char *)xb, gs, (float *)tops, V, H, nq, ngq, lay[5][0], lay[5][1], 0, 0, 1);
                 k_argmax_only<<<Ba, 1024, 0, s>>>(tops, ns2, tok2 + B, cval + B);        // what the exact head takes
                 k_cmp_tok<<<1, 256, 0, s>>>(tok2, tok2 + B, Ba, ccnt, cval, cval + B, cgap);
                 k_chead_rank<<<Ba, 1024, 0, s>>>(ctop, tops, V / 16, ccnt + 2);
@@ -2672,8 +2690,8 @@ struct Batch {
         k_prep_head<<<B, 256, 0, s>>>(hc, r, base.norm, xb, gs, qsg(base.headm), nullptr);
         const int c = n - 1, gq = c / 16, RW = lay[5][0], SL = lay[5][1], grid = (V + RW * 16 - 1) / (RW * 16);
         const uint16_t *xq = xb + (size_t)gq * 16 * H; const float *gq_s = gs + (size_t)gq * 16 * (H / 64); float *lq = logits + (size_t)gq * 16 * V;
-        if (qmode) { const int o8 = c / 8; qgo(qt.at(base.headm.W), (const signed char *)xb + (size_t)o8 * 8 * H, gs + (size_t)o8 * 16, logits + (size_t)o8 * 8 * V, V, H, 1, 1, RW, SL, V, 0); }
-        else k_mmt<0><<<grid, RW * SL * 32, (size_t)RW * SL * 256 * 4, s>>>(tiles.at(base.headm.W), xq, gq_s, lq, V, H, 1, RW, SL, V, 0);
+        if (qmode) { const int o8 = c / 8; qgo(qt.at(base.headm.name), (const signed char *)xb + (size_t)o8 * 8 * H, gs + (size_t)o8 * 16, logits + (size_t)o8 * 8 * V, V, H, 1, 1, RW, SL, V, 0); }
+        else k_mmt<0><<<grid, RW * SL * 32, (size_t)RW * SL * 256 * 4, s>>>(tiles.at(base.headm.name), xq, gq_s, lq, V, H, 1, RW, SL, V, 0);
         k_argmax_b<<<1, 1024, 0, s>>>(logits + (size_t)c * V, tok + c, out, margin, st + c * 256, ctx);
     }
     // One chunk of prompts for the segments in pf (see the kernels above; at most pf_segs of them): B columns, tokens
@@ -2717,7 +2735,7 @@ struct Batch {
         }
         if (head) {
             const int nq = B % (8 * no[5]) ? 1 : no[5];
-            const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, V, H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
+            const int nset = qgo(qt.at(base.headm.name), (const signed char *)xb, gs, (float *)tops, V, H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
             k_pick_cols<<<B, 1024, 0, s>>>(tops, nset, cpick);
         }
         k_pf_done<<<1, PFS, 0, s>>>(pf, st);

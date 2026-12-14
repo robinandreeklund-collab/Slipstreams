@@ -13,6 +13,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
+#include <set>
+#include <tuple>
 #include <map>
 #include <string>
 #include <vector>
@@ -1093,7 +1096,10 @@ __global__ void k_advance(int *st) { PDL_SYNC st[0] += 1; }
 // ---------------------------------------------------------------------------------------------------
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { fprintf(stderr, "CUDA error: %s (line %d)\n", cudaGetErrorString(e_), __LINE__); exit(1); } } while (0)
 
-struct QMat { const uint32_t *W; const uint16_t *S, *B; };
+// name: the matrix's name in the manifest ("L0.in", "head"), and the key a quantized replacement is found by. The
+// key used to be W, the 4-bit copy's address, which only worked while that copy was on the card - and with V2_Q it
+// is not uploaded at all, since nothing reads it (89 % of weights.bin for the 9B).
+struct QMat { const uint32_t *W; const uint16_t *S, *B; const char *name = ""; };
 struct Layer {
     bool delta;
     const float *in_norm, *post_norm;
@@ -1105,6 +1111,9 @@ struct Layer {
 
 struct Engine {
     std::map<std::string, size_t> off;
+    std::deque<std::string> names;         // stable storage for QMat::name
+    std::set<std::string> drop;            // matrices a quantized file replaces: their W, S and B are never uploaded
+    std::set<std::string> have;            // every tensor the manifest names, uploaded or not: what the model HAS
     char *base = nullptr;
     Layer L[LAYERS];
     QMat embed, headm; const float *norm;      // headm = output matrix: embed when tied
@@ -1120,23 +1129,47 @@ struct Engine {
         if (it == off.end()) { fprintf(stderr, "missing tensor %s\n", n.c_str()); exit(1); }
         return (const T *)(base + it->second);
     }
-    QMat q(const std::string &n) { return {p<uint32_t>(n + ".W"), p<uint16_t>(n + ".S"), p<uint16_t>(n + ".B")}; }
+    QMat q(const std::string &n) {
+        names.push_back(n);
+        const char *nm = names.back().c_str();
+        if (drop.count(n)) return {nullptr, nullptr, nullptr, nm};   // replaced; reading these is a bug, so they are null
+        return {p<uint32_t>(n + ".W"), p<uint16_t>(n + ".S"), p<uint16_t>(n + ".B"), nm};
+    }
     template <class T> T *zalloc(size_t n) { T *d; CK(cudaMalloc(&d, n * sizeof(T))); CK(cudaMemset(d, 0, n * sizeof(T))); return d; }
 
     void load(const char *dir, int context) {
         ctx = context;
         std::string m = std::string(dir) + "/manifest.txt", w = std::string(dir) + "/weights.bin";
         FILE *f = fopen(m.c_str(), "r"); if (!f) { fprintf(stderr, "cannot open %s\n", m.c_str()); exit(1); }
-        char name[128]; unsigned long long o, sz; size_t total = 0;
-        while (fscanf(f, "%127s %llu %llu", name, &o, &sz) == 3) { off[name] = o; total = o + sz; }
+        char name[128]; unsigned long long o, sz;
+        std::vector<std::tuple<std::string, size_t, size_t>> tens;       // name, offset in the file, size
+        while (fscanf(f, "%127s %llu %llu", name, &o, &sz) == 3) { tens.push_back({name, (size_t)o, (size_t)sz}); have.insert(name); }
         fclose(f);
+        // A matrix that a quantized file replaces is not read by any kernel, so it is not uploaded and not even read
+        // from disk: its name gets no entry in off, and q() hands out null pointers for it. What is left (the norms,
+        // the embedding, the convolution) is packed together, so the card holds no gaps.
+        size_t total = 0, skipped = 0;
+        for (const auto &[n, fo, s2] : tens) {
+            const size_t dot = n.rfind('.');
+            const std::string stem = dot == std::string::npos ? n : n.substr(0, dot), suff = dot == std::string::npos ? "" : n.substr(dot + 1);
+            if ((suff == "W" || suff == "S" || suff == "B") && drop.count(stem)) { skipped += s2; continue; }
+            off[n] = total; total += s2;
+        }
         std::vector<char> host(total);
-        f = fopen(w.c_str(), "rb"); if (!f || fread(host.data(), 1, total, f) != total) { fprintf(stderr, "cannot read %s\n", w.c_str()); exit(1); }
+        f = fopen(w.c_str(), "rb"); if (!f) { fprintf(stderr, "cannot read %s\n", w.c_str()); exit(1); }
+        for (const auto &[n, fo, s2] : tens) {
+            const auto it = off.find(n);
+            if (it == off.end()) continue;
+            _fseeki64(f, (long long)fo, SEEK_SET);
+            if (fread(host.data() + it->second, 1, s2, f) != s2) { fprintf(stderr, "cannot read %s (%s)\n", w.c_str(), n.c_str()); exit(1); }
+        }
         fclose(f);
+        if (skipped) fprintf(stderr, "[load] %.2f GB of 4-bit matrices left on disk, replaced by the quantized file\n", skipped / 1073741824.0);
         // Interleave the output rows of every gate+up matrix: new row 2i = gate row i, 2i + 1 = up row i, so one
         // thread of the matvec holds both operands of the MLP activation (k_qmv2, EP = 1).
         for (int i = 0; i < LAYERS; ++i) {
             const std::string n = "L" + std::to_string(i) + ".gu";
+            if (drop.count(n)) continue;                                  // not uploaded: the quantized copy is woven already
             auto weave = [&](const std::string &name, size_t elem, int rows) {
                 char *a = host.data() + off.at(name);
                 std::vector<char> tmp((size_t)N_GU * elem);
@@ -1156,7 +1189,7 @@ struct Engine {
         for (int i = 0; i < LAYERS; ++i) {
             std::string n = "L" + std::to_string(i) + ".";
             Layer &l = L[i];
-            l.delta = off.count(n + "convw") != 0;
+            l.delta = have.count(n + "convw") != 0;      // the layer's kind is what the manifest says, as the head's is
             l.in_norm = p<float>(n + "in_norm"); l.post_norm = p<float>(n + "post_norm");
             l.gu = q(n + "gu"); l.down = q(n + "down");
             if (l.delta) {
@@ -1175,7 +1208,7 @@ struct Engine {
             }
         }
         embed = q("embed"); norm = p<float>("norm");
-        if ((off.count("head.W") != 0) != (M_UNTIED_HEAD != 0)) { fprintf(stderr, "weights %s an output head of their own: build with -DM_UNTIED_HEAD=%d (see dims.txt)\n", M_UNTIED_HEAD ? "lack" : "have", !M_UNTIED_HEAD); exit(1); }
+        if ((have.count("head.W") != 0) != (M_UNTIED_HEAD != 0)) { fprintf(stderr, "weights %s an output head of their own: build with -DM_UNTIED_HEAD=%d (see dims.txt)\n", M_UNTIED_HEAD ? "lack" : "have", !M_UNTIED_HEAD); exit(1); }
         headm = M_UNTIED_HEAD ? q("head") : embed;
         h = zalloc<float>(H); h2 = zalloc<float>(H); r = zalloc<float>(H); x = zalloc<float>(H); proj = zalloc<float>(N_IN); mix = zalloc<float>(H);
         gu = zalloc<float>(N_GU); act = zalloc<float>(INTER); logits = zalloc<float>(V); qrot = zalloc<float>(QH * HD);
