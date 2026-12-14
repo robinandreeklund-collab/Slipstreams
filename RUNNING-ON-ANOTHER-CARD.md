@@ -12,11 +12,16 @@ fit 28.
 
 ## The two cards, and one of them has a real obstacle
 
-| | GeForce RTX 5060 | GeForce RTX 3060 | Titan RTX |
+| | GeForce RTX 5060 Ti | GeForce RTX 3060 | Titan RTX |
 |---|---|---|---|
 | architecture | Blackwell, **sm_120** | Ampere, **sm_86** | Turing, **sm_75** |
-| memory | 8 GB, 448 GB/s | 12 GB, 360 GB/s | 24 GB, 672 GB/s |
+| multiprocessors | 36 (measured) | 28 | 72 |
+| memory | 8 or 16 GB, 448 GB/s | 12 GB, 360 GB/s | 24 GB, 672 GB/s |
 | builds `engine/v2.cu` | yes, unchanged | yes, `-arch=sm_86` | **no** |
+
+A 5060 Ti has run it: the logits hash and the token line match bit for bit, and one stream takes 2,471 us a step,
+405 tok/s. Read `bench/results/rtx-5060-ti.txt` before measuring a new card - it says which knobs moved and which
+did not, and it is the reason the question below is put the way it is.
 
 **A 5060 is the same architecture as the card these numbers come from**, so every instruction the engine uses is
 there and the build line needs no change at all - `-arch=sm_120`. It has 30 SMs against 170 and a quarter of the
@@ -135,9 +140,13 @@ driver still placing the graph - so take the **minimum of at least three runs** 
    (slots must be 8..64 in steps of 8, or 96..256 in steps of 32).
 4. `ENGINE_PROFILE=1` once, for the time of each stage. That is what says *where* the card differs.
 
-What to expect, if the engine is as bandwidth-efficient there as here. A 2B step takes 960 us on the 5090, so
-scaling by peak bandwidth: a 5060 at 448 GB/s (25 % of 1,792) should land near **3.8 ms a step, about 260 tok/s** at
-one stream, a 3060 at 360 GB/s near **4.8 ms, about 210 tok/s**, and a Titan RTX at 672 GB/s near **2.6 ms**. Faster than that means the 5090 run is
+What to expect - and the first card to try it showed the expectation was wrong in an interesting way. Scaling the
+5090's 960 us a step by peak bandwidth predicted 3.8 ms on a 5060 Ti; it measured **2.471 ms, 1.55 times faster than
+that**, reaching 75 % of its peak bandwidth where the 5090 reaches 48 %. The fraction of peak does not carry across
+cards, because a step is not only bytes: a fit through both cards is about **460 us of fixed time a step** plus the
+weights at some 92 % of peak. On a slow card that fixed part hides inside the reading; on a fast one it is most of
+what is left to win, which is exactly where the stage profile points (the norm stage alone is 157 us of a 960 us
+step). So report `ENGINE_PROFILE=1` as well as the totals: the stage times are the part that travels. Faster than that means the 5090 run is
 leaving bandwidth on the table; slower means a kernel shape is wrong for the card, and step 4 says which.
 
 ## The knobs, and why they are probably wrong for your card

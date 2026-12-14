@@ -1940,10 +1940,13 @@ struct Batch {
     // Tokens the draft head picks its draft among (V2_MTP_ROWS). A draft only has to be right often, and the output
     // layer is the larger half of a draft's cost, so the default reads the first 98,304 rows of it: that is 4 %
     // more tokens per second than the whole vocabulary on 2B, and 3 points fewer drafts held.
-    // Rows of the vocabulary the draft head picks among. Measured over 300 tokens: 32,768 rows draft as well as
-    // 98,304 (the first draft is right 71.7 % against 71.9 %, the chained second 30.7 % against 28.7 %) and read
-    // 29 MB a pass instead of 88. At 8,192 the first draft falls to 60.8 %, so that is past the knee.
-    int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : 32768;
+    // Rows of the vocabulary the draft head picks among. 32,768 was the default for a while, on a sweep over one
+    // text where it drafted as well as 98,304 (71.7 % against 71.9 %) for a third of the bytes. A run on another
+    // card over four texts showed what one text could not: it holds on that text and on free running, and loses 13
+    // to 15 % on two others, 1.69 tokens a pass against 1.95, which cost 8.6 % of one request over HTTP. The engine
+    // is bit-identical across cards, so that is the text, not the card. Back to 98,304, which lost on none of them;
+    // 65,536 tied with it there (2,114 against 2,121 tok/s summed over the four) and is worth confirming.
+    int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : 98304;
     // The chained call guesses two positions ahead from a trunk state the big model has not refreshed, so it is
     // right about a third of the time at best. V2_MTP_ROWS2 gives it its own row count: every row it does not read
     // is a byte off the pass, and the question is how few it can take before even that third goes.
@@ -1955,6 +1958,7 @@ struct Batch {
     float *mh = nullptr, *mh2 = nullptr, *hfin = nullptr, *memb = nullptr; int *mst = nullptr, *mpick = nullptr, *mtok = nullptr, *mforce = nullptr; char *mtp_base = nullptr;
     int cmax = 0;                                        // the widest launch: buffers per column are allocated for this many
     float *tapsnap = nullptr; int *tapslot = nullptr;     // the kept tap of every delta layer, and which slot it is
+    int sms = 170;                                        // the card's multiprocessors: 170 was this one's, read at init
     int pair = 0; int *ppick = nullptr;   // pair: 1 = the pick goes to ppick and the host keeps the positions; 2 = also: stream 1 is the next position of stream 0's sequence
     int qdp = 0;                       // V2_DP=1: k_mmq1 with byte dot products instead of the tensor core
     int qfuse1 = 6;                    // V2_FUSE1: one active stream, the input stage inside the product (k_mmq1); bit pre - 1 per stage kind
@@ -2111,6 +2115,7 @@ struct Batch {
     // cols: columns for prompt chunks, if more than the streams (the per-column buffers are sized for the larger).
     void init(const char *dir, int ctx, int streams, int cols = 0) {
         B = streams; Ba = streams;
+        { cudaDeviceProp pr; int dev = 0; CK(cudaGetDevice(&dev)); CK(cudaGetDeviceProperties(&pr, dev)); sms = pr.multiProcessorCount; }
         const size_t C = std::max(streams, cols);
         cmax = (int)C;                                   // columns a launch can have: streams, or a prompt chunk's columns
         if (getenv("V2_GDN_HALF")) gdn_half = atoi(getenv("V2_GDN_HALF")) != 0;   // before the state is allocated: half precision takes half the bytes
@@ -2177,7 +2182,7 @@ struct Batch {
         const int KT = K / 512, SLq = lo[1] < KT ? lo[1] : KT, RWq = std::max(1, std::min(lo[0] * lo[1] / SLq, qthreads / 32 / SLq));
         const int th = RWq * SLq * 32, gq = (N + RWq * 16 - 1) / (RWq * 16);
         const int E = K / th;
-        if ((E != 8 && E != 16) || th * E != K || gq > 170 || slot >= 64) return false;   // 8 or 16 values a thread, every block resident
+        if ((E != 8 && E != 16) || th * E != K || gq > sms || slot >= 64) return false;   // 8 or 16 values a thread, every block resident
         const size_t smq = std::max((size_t)RWq * SLq * 32 * 4 * nq * 4, (size_t)K * 4 + 256);
         p.qs = Q.sign;
 #define BARGS <<<gq, th, smq, base.s>>>(Q.T, (const signed char *)xb, gs, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd, p, slot, Ba)
