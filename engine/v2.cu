@@ -2430,6 +2430,38 @@ struct Batch {
 #define QATTR(C, E) CK(cudaFuncSetAttribute((const void *)k_mmq1<C, 4, E, 0>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024)); CK(cudaFuncSetAttribute((const void *)k_mmq1<C, 4, E, 1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 96 * 1024));
         QATTR(2, 8) QATTR(2, 16) QATTR(3, 8) QATTR(3, 16) QATTR(4, 8) QATTR(4, 16)
 #undef QATTR
+
+        // Everything is allocated by here, so the card can be asked what is left. On Windows this is not a
+        // formality: WDDM lets a process allocate past what the card holds and pages the overflow to system memory
+        // instead of failing, so a configuration that does not fit does not stop - it runs 4 to 60 times slower with
+        // nothing in the output to say why. A second card measured the line (round 11, results/rtx-5060-ti): on an
+        // 8,151 MiB card, 1,024 tokens x 32 streams at 6,981 MiB fits and 2,048 x 32 at 7,713 spills, with the last
+        // fitting case at 7,293 - so WDDM keeps 0.5 to 0.85 GB for itself and the desktop compositor.
+        // The check is after the fact rather than a prediction, which makes it exact instead of an estimate of
+        // allocations that are spread over four classes and a dozen call sites: what is left is what the driver
+        // says is left. V2_FREE_MB names the margin (0 turns the check off) and V2_ALLOW_PAGING=1 proceeds anyway.
+        {
+            size_t fr = 0, tot = 0;
+            if (cudaMemGetInfo(&fr, &tot) == cudaSuccess) {
+                const size_t margin = (size_t)envi("V2_FREE_MB", 512) * 1048576;
+                if (margin && fr < margin) {
+                    fprintf(stderr,
+                            "[memory] %.2f GB of %.2f GB on the card is in use and %.0f MB is free, under the %.0f MB "
+                            "this check wants.\n"
+                            "         The driver will page the overflow to system memory instead of failing, which "
+                            "costs 4 to 60 times the step time\n"
+                            "         with no error. Reduce the context or the streams (this build: %d tokens x %d "
+                            "streams), or set\n"
+                            "         V2_ALLOW_PAGING=1 to run anyway, or V2_FREE_MB to move the margin.\n",
+                            (tot - fr) / 1073741824.0, tot / 1073741824.0, fr / 1048576.0, margin / 1048576.0,
+                            base.ctx, B);
+                    if (!envi("V2_ALLOW_PAGING", 0)) {
+                        fprintf(stderr, "[memory] stopping rather than running slowly without saying so.\n");
+                        exit(3);
+                    }
+                }
+            }
+        }
     }
     // Layouts and stream octets per decode for b streams, the defaults main() picks (engine/serve.cu changes the
     // number of streams between steps; the buffers are allocated for the largest count).

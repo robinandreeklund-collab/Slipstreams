@@ -45,3 +45,37 @@ mechanism is a hypothesis with arithmetic behind it rather than a curve: a card 
 
 Raised by the second-card session, which measured the loss, named L2 as the suspect and asked for the other side of
 the comparison rather than concluding from one card.
+
+
+THE OTHER HALF: A CARD THAT RUNS OUT DOES NOT SAY SO
+====================================================
+The same session found something worse than a slow default while measuring memory by context and streams. On Windows,
+WDDM lets a process allocate past what the card holds and pages the overflow to system memory instead of failing.
+Nothing errors. The step becomes 4 to 60 times slower - 62 ms to 954 ms against 10 - and the only sign is the clock.
+
+Where the line sits on their 8,151 MiB card, as total card memory in use at the engine's peak:
+
+  fits      6,981 MiB (1,024 tokens x 32 streams), 7,181 (8,192 x 8), 7,293 (2,048 x 24)
+  spills    7,658 (4,096 x 32), 7,667 (4,096 x 24), 7,713 (2,048 x 32), 7,723 (1,024 x 48), 7,807 (8,192 x 16)
+
+So spilling starts between 7,293 and 7,658 MiB in use, half to nine tenths of a gigabyte short of the card's total:
+WDDM keeps that much for itself and the desktop compositor.
+
+The engine now asks the driver what is left, at the end of setup_q, where everything is allocated - the model, the
+per-stream state and the trellis file. A check after the fact rather than a prediction, which makes it exact instead
+of an estimate over four classes of allocation and a dozen call sites: what is left is what the driver says is left.
+Under a 512 MB margin it prints what is in use, what is free, what the margin wants and what to reduce, and stops
+with status 3. V2_FREE_MB moves the margin (0 turns it off) and V2_ALLOW_PAGING=1 proceeds anyway.
+
+Checked here by asking for a margin this card cannot meet, since it cannot be made to spill:
+
+  v2, margin 28,000 MB   "5.98 GB of 31.84 GB in use and 26483 MB is free"   stops, status 3
+  the same, ALLOW_PAGING warns and runs                                      6,633 us a step
+  serve, margin 31,000   "3.10 GB in use and 29429 MB is free"               stops, status 3
+  serve, real margin     nothing, and it serves                              855 tok/s
+
+Both portable checks unchanged. The second card's bracketed configurations are the test that matters - every spilled
+case above has less free than the margin and every fitting one has more - and that card can run it.
+
+One thing this does not do: it cannot see a configuration that fits at startup and spills later, since the state is
+allocated up front and does not grow. If that ever changes, the check has to move with it.
