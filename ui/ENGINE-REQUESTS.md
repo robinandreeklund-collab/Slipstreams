@@ -50,6 +50,26 @@ rather than `*`.
 
 ## Open
 
+### The Qwen4 server's usage frame has no clock
+
+`serve_q4.cu` ends a stream with `usage` carrying `prompt_tokens`, `completion_tokens` and `total_tokens`, and
+nothing else. `serve.cu` also puts `ttft_ms` and `tokens_per_second` there, and the page draws a second line from
+them: *by the engine's clock*, beside its own *as it arrived*. On Qwen4 that line is simply absent.
+
+**What is needed:** the two fields `serve.cu` already sends, in the same frame, measured the same way.
+
+**Why it belongs in the engine:** only the engine can measure its own time. The page times what reaches the
+socket, which is the honest figure for a reader but is not the engine's figure, and the whole point of showing
+both is that neither stands in for the other. Guessing the engine's number from the arrival times would be
+inventing a measurement, which this page does not do.
+
+**What it is worth:** Qwen4 is the model where the gap matters most, because it is the one with a drafter: the
+difference between drafted and plain is exactly the kind of thing the engine's own clock shows and a socket
+cannot. Measured against that, it is still small -- the page is complete without it and says nothing false, it
+just says less on the largest model than on the smallest. Verified on a build from main (3ef6198) on
+2026-12-15; the server reported the drafter confirming 72.6 % of its guesses at 5.62 tokens a block while the
+page could only report 905 tok/s as received.
+
 ### A repetition penalty in the sampler
 
 `Samp` carries temperature, `top_p` and `top_k` and nothing else, so there is no way to damp a model that starts

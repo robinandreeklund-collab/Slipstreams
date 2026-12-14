@@ -165,6 +165,27 @@ Three settings, and `read only` is the default. Only a server with tool calling 
 costed it, so nothing here assumes it is coming. The control says which servers can use it rather than offering
 a folder that silently does nothing.
 
+## Tested against the real Qwen4 server
+
+On 2026-12-15 the page was run against `serve_q4.cu` built from main (`3ef6198`) with a drafter, rather than
+against the mock, because a mock written from the server's own source only proves the source was read the same
+way twice. Four things were confirmed on the wire:
+
+- The server hands out this page itself: *interface from ui/ (94 kB)*, ready in 13.6 s.
+- `/v1/info` reports `drafter: true`, and the page says so beside the model.
+- Reasoning really does come on its own channel. In one 123-frame reply, 120 frames carried
+  `reasoning_content`, **none** carried `content`, and `<think>` did not appear at all -- so a page reading only
+  `content`, which this one did until today, would have shown an empty answer to a question the model answered
+  correctly.
+- A tool call arrives whole, in a single frame, with `finish_reason: "tool_calls"` beside it and `role` in the
+  same delta -- the first frame of the reply, not a last one assembled from fragments. The mock emits exactly
+  the same frame, which is the point of having run this: the mock was written from the server's source, and
+  until it was checked against the server it only proved that source had been read the same way twice.
+
+One measurement was 905 tok/s at a single stream with 38 ms to first token, while the server's own log reported
+the drafter confirming 72.6 % of its guesses at 5.62 tokens a block. The page cannot show that second figure:
+see ENGINE-REQUESTS.md.
+
 ## Known edges
 
 - A confident answer to a question the model only half read is the one failure the page cannot see. Nothing in

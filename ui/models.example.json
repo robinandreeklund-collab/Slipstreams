@@ -25,7 +25,7 @@
     "weights": "%USERPROFILE%/.cache/<your pack dir>/<the Qwen4 pack>",
     "slots": 8,
     "args": ["{weights}", "s4", "{slots}", "{port}"],
-    "page": false,
+    "page": true,
     "env": { "ENGINE_CTX": "4096" }
   }
 ]
