@@ -53,7 +53,7 @@ with the MLX 4-bit file. Tokens per second at 1 / 8 / 32 / 64 concurrent request
 
 | Model | Engine and weights | Loaded from disk | KL to the float original | 1 | 8 | 32 | 64 |
 |---|---|---|---|---|---|---|---|
-| Qwen3.5-2B | Slipstream, own format 3.5 bits | 1.11 GB | 0.097 | 1,502 | 6,700 | 17,629 | 25,876 |
+| Qwen3.5-2B | Slipstream, own format 3.5 bits | 1.11 GB | 0.097 | 1,548 | 6,950 | 18,033 | 26,539 |
 | | TensorFold, MLX 4-bit | 1.06 GB | 0.178 | 712 | 3,585 | 5,928 | 6,060 |
 | Qwen3.5-9B | Slipstream, own format 3.5 bits | 4.07 GB | 0.089 (see note) | 361 | 2,451 | 5,753 | 8,891 |
 | | TensorFold, MLX 4-bit | 5.04 GB | 0.141 | 251-260 | 1,348-1,401 | 2,465-2,493 | 2,464-2,470 |

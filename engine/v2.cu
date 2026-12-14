@@ -238,9 +238,19 @@ __device__ __forceinline__ void mma_u8s8(int *d, const uint32_t *a, uint32_t b0,
     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
                  : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
-template <int CODE, int NO, int TOP = 0, int NR = 1>
+struct Pre1 { const float *a, *b, *w, *qs; float *hout; int add; };
+template <int K, int E> __device__ __forceinline__ void emit_q(float *xs, const float *sg, signed char *x8, float *xt);   // defined below; instantiated with the products
+// V2_BAR: one block of the product computes the input stage for every column and the others wait for it, instead of
+// the stage being a kernel of its own. The stage is latency - a few dependent round trips through shared memory on a
+// single block - and while that block works the others are loading the weights they need anyway, so the stage falls
+// under a load that has to happen. The earlier fusion (k_mmq1) had every block redo the stage, which cost as much as
+// it saved. A slot holds the step in which its stage was written; g_step is bumped once a step, so a waiting block
+// can tell this step's value from the last one, which is what a captured graph cannot carry in an argument.
+__device__ unsigned g_step = 0, g_bar[64] = {};
+__global__ void k_gen() { ++g_step; }
+template <int CODE, int NO, int TOP = 0, int NR = 1, int PRE = 0>
 __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, int N, int K, int nsg,
-                      int RW, int SL, int ystride, int rnd) {
+                      int RW, int SL, int ystride, int rnd, Pre1 p = Pre1{}, int slot = 0, int nact = 0) {
     // NR: sets of 16 rows per warp. They share every activation fragment, so a fragment is loaded once per NR
     // tensor-core operations instead of once per operation; the sums are the same integers.
     extern __shared__ int ipart[];                           // [RW][SL][32 lanes][NR][4 * NO]
@@ -249,6 +259,36 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
     const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
     const int rw = warp / SL, sl = warp % SL, rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, KT = K / 512;
     const int rs = (rb * RW + rw) * NR;                      // the warp's first set
+    uint32_t w0[PRE ? CW : 1];
+    const int kt00 = sl * (K / 512) / SL;
+    if (PRE == 4 || PRE == 8) {                              // the activation of the gate and up product, for every column
+        constexpr int E4 = PRE == 8 ? 8 : 16;                // values a thread: the block has K / E4 threads
+        float *xs = (float *)ipart;
+        const unsigned gen = *(volatile unsigned *)&g_step;
+        // Every block that is going to wait asks for its first tile's coarse words first. They do not depend on the
+        // stage, so they are in flight while block 0 computes it: that is the whole point of the arrangement.
+        if (blockIdx.x != 0 && rs * 16 < N) {
+            const uint4 *q0 = (const uint4 *)(T + ((size_t)rs * (K / 512) + kt00) * (W / 4) * 512) + lane;
+            #pragma unroll
+            for (int c = 0; c < CW / 4; ++c) { const uint4 v = q0[c * 32]; w0[4 * c] = v.x; w0[4 * c + 1] = v.y; w0[4 * c + 2] = v.z; w0[4 * c + 3] = v.w; }
+        }
+        if (blockIdx.x == 0) {
+            for (int b = 0; b < nact; ++b) {
+                for (int i = threadIdx.x; i < K; i += blockDim.x) {
+                    const float2 q = ((const float2 *)(p.a + (size_t)b * 2 * K))[i];
+                    xs[i] = bf16r(silu(q.x) * q.y);
+                }
+                __syncthreads();
+                emit_q<INTER, E4>(xs, p.qs, (signed char *)x8 + (size_t)b * K, (float *)xt + (size_t)b * 2);
+                __syncthreads();
+            }
+            __threadfence();
+            if (threadIdx.x == 0) g_bar[slot] = gen;
+        } else {
+            if (threadIdx.x == 0) { volatile unsigned *c = &g_bar[slot]; while (*c != gen) __nanosleep(64); }
+        }
+        __syncthreads();
+    }
     Top *top = (Top *)y + (size_t)sg * 8 * NO * ystride;
     x8 += (size_t)sg * 8 * NO * K; xt += (size_t)sg * 8 * NO * 2; y += (size_t)sg * 8 * NO * ystride;
     int acc[NR][NO][4] = {};
@@ -261,6 +301,11 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
         for (int r = 0; r < NR; ++r) {
             const bool lv = (rs + r) * 16 < N;               // a set past the last row repeats the first one and is never written
             p[r] = (const uint4 *)(T + ((size_t)(lv ? rs + r : rs) * KT + kt) * (W / 4) * 512) + lane;
+            if (PRE && NR == 1 && kt == kt00 && blockIdx.x != 0) {
+                #pragma unroll
+                for (int i = 0; i < CW; ++i) w[0][i] = w0[i];   // asked for before the wait
+                continue;
+            }
             #pragma unroll
             for (int c = 0; c < CW / 4; ++c) { const uint4 v = p[r][c * 32]; w[r][4 * c] = v.x; w[r][4 * c + 1] = v.y; w[r][4 * c + 2] = v.z; w[r][4 * c + 3] = v.w; }
         }
@@ -487,6 +532,7 @@ __global__ void k_prep_gdn(const float *yv, const float *sz, const float *w, uin
 }
 // MLP activation: input = bf16(silu(gate) * up); the rows of gate+up come interleaved (gate, up) and bf16-rounded.
 constexpr int QE_ACT = INTER / 768;                        // values per thread of k_prep_act with the int8 tail (768 threads)
+constexpr int ACT_GR = INTER / qblock(INTER);     // rotation groups of the activation: one block each in k_prep_act_g
 constexpr size_t ACT_DYN = INTER * 4 + 256 > 48 * 1024 ? (size_t)INTER * 4 : 0;   // above the static limit: dynamic shared memory
 __global__ void k_prep_act(const float *gu, uint16_t *xb, float *gs, const float *qs) {
 #if M_INTER * 4 + 256 > 48 * 1024
@@ -501,6 +547,100 @@ __global__ void k_prep_act(const float *gu, uint16_t *xb, float *gs, const float
     }
     __syncthreads();
     if (qs) emit_q<INTER, QE_ACT>(xs, qs, (signed char *)xb + (size_t)b * INTER, gs + (size_t)b * 2); else emit_x<INTER>(xs, xb + (size_t)b * INTER, gs + (size_t)b * (INTER / 64));
+}
+// The activation stage over one block a rotation group instead of one block for the whole vector. The rotation is
+// independent inside a group of QB values; the scale and the integer sum are not, so each group leaves its maximum in
+// device memory, counts itself in, and every block takes the maximum over the groups once all have arrived. One block
+// then moves 16 KB instead of one block moving the whole 49 KB, and the stage's microseconds are latency.
+// A counter is never cleared: a step adds exactly ngr to it, so a block waits for ngr * step.
+__device__ unsigned g_actc[4096];                        // one count a (layer, column)
+__device__ int g_actv[32768];                            // and eight maxima a count: one a rotation group
+template <int TH>
+__global__ void k_prep_act_g(const float *gu, const float *sg, signed char *x8, float *xt, int slot, int ngr) {
+    constexpr int QB = qblock(INTER), E = QB / TH, WD = 32 * E;
+    __shared__ float xs[QB];
+    const int b = blockIdx.x / ngr, gr = blockIdx.x % ngr;
+    const int t = threadIdx.x, lane = t & 31, i0 = t * E;
+    const int key = slot * 64 + b;
+    gu += (size_t)b * 2 * INTER + (size_t)gr * 2 * QB;
+    sg += (size_t)gr * QB; x8 += (size_t)b * INTER + (size_t)gr * QB; xt += (size_t)b * 2;
+    if (gr == 0 && t == 0) *(int *)xt = 0;                   // the integer sum every group adds to
+    float v[E];
+    #pragma unroll
+    for (int e = 0; e < E; ++e) { const float2 q = ((const float2 *)gu)[i0 + e]; xs[i0 + e] = bf16r(silu(q.x) * q.y); }
+    __syncthreads();
+    #pragma unroll
+    for (int e = 0; e < E; e += 4) {
+        const float4 a = *(const float4 *)(xs + i0 + e), g = *(const float4 *)(sg + i0 + e);
+        v[e] = a.x * g.x; v[e + 1] = a.y * g.y; v[e + 2] = a.z * g.z; v[e + 3] = a.w * g.w;
+    }
+    #pragma unroll
+    for (int h = 1; h < E; h <<= 1)
+        #pragma unroll
+        for (int e = 0; e < E; ++e) if (!(e & h)) { const float u = v[e], w = v[e + h]; v[e] = u + w; v[e + h] = u - w; }
+    #pragma unroll
+    for (int d = 1; d < 32; d <<= 1)
+        #pragma unroll
+        for (int e = 0; e < E; ++e) { const float o = __shfl_xor_sync(0xffffffffu, v[e], d); v[e] = (lane & d) ? o - v[e] : v[e] + o; }
+    #pragma unroll
+    for (int D = WD; D < QB; ) {
+        #pragma unroll
+        for (int e = 0; e < E; e += 4) *(float4 *)(xs + i0 + e) = make_float4(v[e], v[e + 1], v[e + 2], v[e + 3]);
+        __syncthreads();
+        if (D * 4 <= QB) {
+            const int j = (i0 / D) & 3; const float *base = xs + i0 - j * D;
+            #pragma unroll
+            for (int e = 0; e < E; ++e) {
+                const float u0 = base[e], u1 = base[e + D], u2 = base[e + 2 * D], u3 = base[e + 3 * D];
+                const float p = (j & 1) ? u0 - u1 : u0 + u1, q = (j & 1) ? u2 - u3 : u2 + u3;
+                v[e] = (j & 2) ? p - q : p + q;
+            }
+            D *= 4;
+        } else {
+            const int j = (i0 / D) & 1; const float *base = xs + i0 - j * D;
+            #pragma unroll
+            for (int e = 0; e < E; ++e) v[e] = j ? base[e] - base[e + D] : base[e] + base[e + D];
+            D *= 2;
+        }
+        if (D < QB) __syncthreads();
+    }
+    // the group's own maximum, then the maximum over the groups
+    __shared__ int lmax;
+    if (t == 0) lmax = 0;
+    __syncthreads();
+    float m = 0;
+    #pragma unroll
+    for (int e = 0; e < E; ++e) m = fmaxf(m, fabsf(v[e]));
+    for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+    if (lane == 0) atomicMax(&lmax, __float_as_int(m));       // non-negative floats order like their bits
+    __syncthreads();
+    if (t == 0) {
+        // The arrival number says which round this block belongs to, and it waits for that round to fill. Nothing is
+        // ever reset and nothing is tied to the step: a column that joins the sequence later than another, which is
+        // what a pass does, then has its own count and cannot wait for a round that will never come.
+        *(volatile int *)&g_actv[key * 8 + gr] = lmax;
+        __threadfence();
+        const unsigned old = atomicAdd(&g_actc[key], 1u), target = (old / (unsigned)ngr + 1) * (unsigned)ngr;
+        volatile unsigned *c = &g_actc[key];
+        while (*c < target) __nanosleep(64);
+        int mm = 0;
+        for (int i = 0; i < ngr; ++i) mm = max(mm, *(volatile int *)&g_actv[key * 8 + i]);
+        lmax = mm;
+    }
+    __syncthreads();
+    const float mx = __int_as_float(lmax), inv = mx > 0.0f ? 127.0f / mx : 0.0f;
+    int sum = 0;
+    #pragma unroll
+    for (int e = 0; e < E; e += 4) {
+        const int c = (i0 + e) & 63;
+        const int q0 = (int)rintf(v[e] * inv), q1 = (int)rintf(v[e + 1] * inv), q2 = (int)rintf(v[e + 2] * inv), q3 = (int)rintf(v[e + 3] * inv);
+        *(uint32_t *)(x8 + ((i0 + e) & ~63) + ((c >> 2) & 3) * 16 + (c >> 5) * 8 + ((c >> 4) & 1) * 4) =
+            (uint32_t)(q0 & 255) | (uint32_t)(q1 & 255) << 8 | (uint32_t)(q2 & 255) << 16 | (uint32_t)(q3 & 255) << 24;
+        sum += q0 + q1 + q2 + q3;
+    }
+    for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
+    if (lane == 0) atomicAdd((int *)xt, sum);
+    if (gr == 0 && t == 0) xt[1] = mx * (1.0f / 127.0f);
 }
 // Final norm before the output layer, the arithmetic of v1's k_head (256 threads).
 __global__ void k_prep_head(const float *h, const float *r, const float *w, uint16_t *xb, float *gs, const float *qs, float *xn) {   // xn: the normalized vector, for the draft head (or null)
@@ -559,7 +699,6 @@ __global__ void k_mtp_tok(const int *pick, const int *force, int *mtok) { const 
 // products (dp4a) per lane give the same integer sums from the same registers: a lane's four weight words are rows
 // g and g + 8 at columns 4t .. 4t + 3 and 16 + 4t .. 16 + 4t + 3 of a slab of 32, and its two activation words are
 // those columns. The lanes of a row (t = 0 .. 3) are added up at the end.
-struct Pre1 { const float *a, *b, *w, *qs; float *hout; int add; };
 __device__ __forceinline__ int dp4a_us(int c, uint32_t a, uint32_t b) {
     asm volatile("dp4a.u32.s32 %0, %1, %2, %0;" : "+r"(c) : "r"(a), "r"(b));
     return c;
@@ -1514,6 +1653,8 @@ struct Batch {
     int qfuse1 = 6;                    // V2_FUSE1: one active stream, the input stage inside the product (k_mmq1); bit pre - 1 per stage kind
     int qnr = 2, qnr_min = H > 2048 ? 256 : 128;   // measured: 2B gains from 128 streams, 9B from 256
     // V2_QR=<sets per warp>[,<from this many streams>]: row sets that share the activation loads in k_mmq
+    int act_th = 512;                  // V2_ACT_TH: threads a rotation group in k_prep_act_g (measured: 967 us a step against 978 at 256 and 992 at 128)
+    int bar_on = 2;                    // V2_BAR: 2 = the activation stage as one block a rotation group (the default), 1 = inside block 0 of the product, 0 = one block for the whole vector
     bool lay_env = false;              // V2_LAYOUT given: configure() leaves the layout alone
     int qmode = 0;                     // V2_Q: trellis-coded weights through k_mmq
     // V2_DUMP=<file> (with V2_Q): for calibration. Every step appends, per layer product in the order in, out,
@@ -1672,6 +1813,25 @@ struct Batch {
 #undef QARGS
         return nset;
     }
+    // The product with its input stage inside block 0 (V2_BAR). Returns false where the shape does not fit, and the
+    // caller then runs the stage and the product as two kernels, as before.
+    bool mm_bar(const QMat &m, int K, int N, float *y, int ystride, int rnd, const int *lo, Pre1 p, int slot) {
+        if (bar_on != 1 || !qmode || !qt.count(m.W) || Ba > 8) return false;
+        const QT &Q = qt.at(m.W);
+        const int NO = no[(int)(lo - lay[0]) / 2], nq = B % (8 * NO) ? 1 : NO, ngq = B / (8 * nq);
+        if (nq != 1 || ngq != 1) return false;                           // one octet of streams: the decode step
+        const int KT = K / 512, SLq = lo[1] < KT ? lo[1] : KT, RWq = std::max(1, std::min(lo[0] * lo[1] / SLq, qthreads / 32 / SLq));
+        const int th = RWq * SLq * 32, gq = (N + RWq * 16 - 1) / (RWq * 16);
+        const int E = K / th;
+        if ((E != 8 && E != 16) || th * E != K || gq > 170 || slot >= 64) return false;   // 8 or 16 values a thread, every block resident
+        const size_t smq = std::max((size_t)RWq * SLq * 32 * 4 * nq * 4, (size_t)K * 4 + 256);
+        p.qs = Q.sign;
+#define BARGS <<<gq, th, smq, base.s>>>(Q.T, (const signed char *)xb, gs, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd, p, slot, Ba)
+        if (E == 8) { if (Q.code == 2) k_mmq<2, 1, 0, 1, 8> BARGS; else if (Q.code == 3) k_mmq<3, 1, 0, 1, 8> BARGS; else k_mmq<4, 1, 0, 1, 8> BARGS; }
+        else { if (Q.code == 2) k_mmq<2, 1, 0, 1, 4> BARGS; else if (Q.code == 3) k_mmq<3, 1, 0, 1, 4> BARGS; else k_mmq<4, 1, 0, 1, 4> BARGS; }
+#undef BARGS
+        return true;
+    }
     void setup_q(const char *dir) {                         // V2_Q: trellis-coded weights, the tag of engine/pack_q.py (q-<tag>.bin)
         const char *tag = getenv("V2_Q");
         if (!tag) return;
@@ -1681,6 +1841,15 @@ struct Batch {
         if (getenv("V2_QT")) qthreads = atoi(getenv("V2_QT"));
         if (getenv("V2_QR")) { sscanf(getenv("V2_QR"), "%d,%d", &qnr, &qnr_min); if (qnr != 1 && qnr != 2 && qnr != 4) qnr = 1; }
         qfuse = !getenv("V2_NOFUSE");
+        if (getenv("V2_BAR")) bar_on = atoi(getenv("V2_BAR"));
+        if (getenv("V2_ACT_TH")) act_th = atoi(getenv("V2_ACT_TH"));
+        if (bar_on) {
+            const size_t need = (size_t)INTER * 4 + 256;
+#define BATTR(C) CK(cudaFuncSetAttribute((const void *)k_mmq<C, 1, 0, 1, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)need)); \
+                 CK(cudaFuncSetAttribute((const void *)k_mmq<C, 1, 0, 1, 8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)need))
+            BATTR(2); BATTR(3); BATTR(4);
+#undef BATTR
+        }
         if (getenv("V2_FUSE1")) qfuse1 = atoi(getenv("V2_FUSE1"));
         if (getenv("V2_DP")) qdp = atoi(getenv("V2_DP"));
         if (H > 2048) { pf1_blocks = 96; if (!getenv("V2_PF1_MAXB")) pf1_maxb = 16; }   // 9B: larger matrices, and no gain from 32 streams (bench/results/v2-conveyor.txt)
@@ -1842,6 +2011,7 @@ struct Batch {
         const bool pf = qmode && pf1 >= 0 && B <= pf1_maxb && !dump;
         evn = 0;
         if (pf) for (int j = 0; j < pf1; ++j) pf_go(j);
+        if (bar_on) k_gen<<<1, 1, 0, s>>>();                 // the step number a barrier slot is compared against
         e.go(k_embed, Ba, 256, e.embed.W, e.embed.S, e.embed.B, tok, h); e.tick(0);
         for (int i = 0; i < LAYERS; ++i) {
             const Layer &l = base.L[i];
@@ -1899,8 +2069,15 @@ struct Batch {
             std::swap(hc, hn);
             if (!f_gu) mm(l.gu, H, N_GU, gu, N_GU, 1, lay[3]); e.tick(6);
             if (pf) pf_go(4 * i + 3 + pf1);
-            const bool f_dn = mm1(l.down, 4, Pre1{gu, nullptr, nullptr, nullptr, nullptr, 0}, H, r, lay[4]);
-            if (!f_dn && !(skip & 1)) k_prep_act<<<Ba, qmode ? 768 : 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down)); e.tick(1);
+            const bool f_dn = mm1(l.down, 4, Pre1{gu, nullptr, nullptr, nullptr, nullptr, 0}, H, r, lay[4])
+                              || (!(skip & 1) && mm_bar(l.down, INTER, H, r, H, 1, lay[4], Pre1{gu, nullptr, nullptr, nullptr, nullptr, 0}, i));
+            const bool act_g = !f_dn && !(skip & 1) && bar_on == 2 && qmode && qsg(l.down) && Ba <= 64 && i < 64;
+            if (act_g) {
+                if (act_th == 128) k_prep_act_g<128><<<Ba * ACT_GR, 128, 0, s>>>(gu, qsg(l.down), (signed char *)xb, gs, i, ACT_GR);
+                else if (act_th == 512) k_prep_act_g<512><<<Ba * ACT_GR, 512, 0, s>>>(gu, qsg(l.down), (signed char *)xb, gs, i, ACT_GR);
+                else k_prep_act_g<256><<<Ba * ACT_GR, 256, 0, s>>>(gu, qsg(l.down), (signed char *)xb, gs, i, ACT_GR);
+            }
+            else if (!f_dn && !(skip & 1)) k_prep_act<<<Ba, qmode ? 768 : 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down)); e.tick(1);
             if (!f_dn) mm(l.down, INTER, H, r, H, 1, lay[4]); e.tick(7);
         }
         if (pf && evn) {                                    // the conveyor joins the main stream again

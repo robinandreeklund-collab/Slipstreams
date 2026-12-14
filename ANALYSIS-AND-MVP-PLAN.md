@@ -1910,3 +1910,42 @@ build with an uncertain payoff. The levers with a clear payoff are elsewhere: fe
 and more tokens a pass (a better draft head). A third column in a pass costs only about 100 us, the products being
 shared and a stage taking one more block at the same cost, so a second draft that held 85 % would be worth 31 % -
 but a second draft from the head itself would hold about 42 % and cost 105 us, which is 3 %, not worth it yet.
+
+## 49. One kernel for the products and the stages: built, measured, answered - and what won instead
+
+The proposal from section 48 is built and measured, not skipped. Three arrangements, each correct (the tokens were
+identical every time):
+
+| arrangement | a step |
+|---|---|
+| stage as one block, 768 threads (what was here) | 1,000 us |
+| stage inside block 0 of the product that reads it | 1,032 us |
+| stage as one block a rotation group, 512 threads each | 967 us |
+
+The middle row is the megakernel proper: block 0 of the down product computes the activation while the other blocks
+hold their first tile's weights in registers, and a one-way barrier in device memory releases them. It loses, and the
+kernel times say why: the product with the stage inside it takes 11.0 us against 4.5 us for a plain one, so the stage
+costs 6.5 us where it saved a 5.4 us launch. The blocks that wait have nothing to do while they wait. Their only
+independent work is the first tile's loads, 72 KB, about 2 us of the stage's 5.4 - after that the stage is a chain of
+dependent round trips through shared memory that no other block can help with. A grid barrier is cheap here
+(0.69-0.80 us against 0.79-0.86 for a kernel boundary, measured in bench/barrier.cu), so the boundary was never the
+cost. The stage's latency was, and co-locating it does not shorten it.
+
+What does shorten it is splitting the stage itself. The activation of a 2B layer is 6,144 values, and the format's
+rotation is independent inside groups of 2,048, so three blocks can each rotate their own group; only the scale and
+the integer sum are shared, and those go through device memory with the same barrier. Each block leaves its group's
+maximum, counts itself in, and takes the maximum over the groups once all three have arrived. The barrier waits for
+its own round, never for a step number - that was the first attempt, and it deadlocks in a pass, where the second
+column joins later than the first and so never reaches a target counted in steps.
+
+The stage falls from 5.48 us to 3.84 us, 34 us a step, and the logits are bit-identical: 42 rows of 248,320 float32
+from --logits, the same hash with and without. 512 threads a group is best (967 us against 978 at 256 and 992 at
+128).
+
+Over HTTP, one request: **1,548 tok/s against 1,502**, and every concurrency level gains - 6,950 / 18,033 / 26,539
+against 6,700 / 17,629 / 25,876 at 8 / 32 / 64. Against TensorFold's 712, one stream is now 2.17 times.
+
+So the answer is no: the products and the stages do not need to be in one kernel - the stages need to be wider. What
+remains in the stage is the barrier, about 1.3 us of the 3.84, and it is there only because one scale covers the
+whole vector. A scale a group would remove it, at the cost of three partial sums in the product's epilogue, and is
+the next thing to try. The floor for one stream is unchanged at 335 us a token; we are at 646 us.

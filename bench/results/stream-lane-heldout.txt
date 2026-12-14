@@ -1,0 +1,48 @@
+L12.out [2048 x 2048] t3p5, statistics from 7445 positions
+plain                          weight error  1.021 %   output error  2.157 %   on other text  2.184 %       4 s
+between blocks, damping 0.01   weight error  1.579 %   output error  0.739 %   on other text  1.011 %       4 s
+between lanes, damping 0.01    weight error  1.727 %   output error  0.420 %   on other text  0.746 %      13 s
+between blocks, damping 0.1    weight error  1.272 %   output error  0.759 %   on other text  0.972 %       4 s
+between lanes, damping 0.1     weight error  1.332 %   output error  0.455 %   on other text  0.711 %      13 s
+between blocks, damping 1      weight error  1.076 %   output error  0.888 %   on other text  1.036 %       4 s
+between lanes, damping 1       weight error  1.090 %   output error  0.618 %   on other text  0.792 %      13 s
+L12.gu [12288 x 2048] t3p5, statistics from 7445 positions
+plain                          weight error  1.023 %   output error  0.601 %   on other text  0.616 %       6 s
+between blocks, damping 0.01   weight error  1.459 %   output error  0.271 %   on other text  0.399 %       6 s
+between lanes, damping 0.01    weight error  1.563 %   output error  0.198 %   on other text  0.348 %      15 s
+between blocks, damping 0.1    weight error  1.279 %   output error  0.276 %   on other text  0.379 %       6 s
+between lanes, damping 0.1     weight error  1.334 %   output error  0.204 %   on other text  0.323 %      16 s
+between blocks, damping 1      weight error  1.082 %   output error  0.315 %   on other text  0.378 %       9 s
+between lanes, damping 1       weight error  1.095 %   output error  0.251 %   on other text  0.323 %      18 s
+L12.down [2048 x 6144] t3p5, statistics from 7445 positions
+plain                          weight error  1.023 %   output error  1.102 %   on other text  1.106 %      14 s
+between blocks, damping 0.01   weight error  2.170 %   output error  0.340 %   on other text  1.054 %      14 s
+between lanes, damping 0.01    weight error  2.228 %   output error  0.292 %   on other text  1.029 %      44 s
+between blocks, damping 0.1    weight error  1.506 %   output error  0.365 %   on other text  0.820 %      14 s
+between lanes, damping 0.1     weight error  1.527 %   output error  0.319 %   on other text  0.788 %      47 s
+between blocks, damping 1      weight error  1.123 %   output error  0.497 %   on other text  0.747 %      18 s
+between lanes, damping 1       weight error  1.130 %   output error  0.457 %   on other text  0.716 %      43 s
+L12.out [2048 x 2048] t3p5, statistics from 39445 positions
+plain                          weight error  1.021 %   output error  2.154 %   on other text  2.184 %       4 s
+between blocks, damping 0.01   weight error  1.432 %   output error  0.830 %   on other text  0.926 %       4 s
+between lanes, damping 0.01    weight error  1.550 %   output error  0.526 %   on other text  0.638 %      13 s
+between blocks, damping 0.1    weight error  1.240 %   output error  0.830 %   on other text  0.912 %       4 s
+between lanes, damping 0.1     weight error  1.292 %   output error  0.547 %   on other text  0.641 %      13 s
+between blocks, damping 1      weight error  1.071 %   output error  0.958 %   on other text  1.014 %       4 s
+between lanes, damping 1       weight error  1.084 %   output error  0.692 %   on other text  0.759 %      13 s
+L12.gu [12288 x 2048] t3p5, statistics from 39445 positions
+plain                          weight error  1.023 %   output error  0.603 %   on other text  0.616 %       6 s
+between blocks, damping 0.01   weight error  1.295 %   output error  0.311 %   on other text  0.354 %       6 s
+between lanes, damping 0.01    weight error  1.361 %   output error  0.244 %   on other text  0.292 %      15 s
+between blocks, damping 0.1    weight error  1.208 %   output error  0.313 %   on other text  0.350 %       6 s
+between lanes, damping 0.1     weight error  1.252 %   output error  0.247 %   on other text  0.289 %      16 s
+between blocks, damping 1      weight error  1.071 %   output error  0.341 %   on other text  0.368 %       6 s
+between lanes, damping 1       weight error  1.082 %   output error  0.282 %   on other text  0.311 %      19 s
+L12.down [2048 x 6144] t3p5, statistics from 39445 positions
+plain                          weight error  1.023 %   output error  1.100 %   on other text  1.106 %      13 s
+between blocks, damping 0.01   weight error  1.462 %   output error  0.525 %   on other text  0.689 %      13 s
+between lanes, damping 0.01    weight error  1.494 %   output error  0.483 %   on other text  0.653 %      41 s
+between blocks, damping 0.1    weight error  1.319 %   output error  0.533 %   on other text  0.671 %      13 s
+between lanes, damping 0.1     weight error  1.339 %   output error  0.491 %   on other text  0.633 %      42 s
+between blocks, damping 1      weight error  1.100 %   output error  0.617 %   on other text  0.702 %      20 s
+between lanes, damping 1       weight error  1.106 %   output error  0.580 %   on other text  0.667 %      43 s

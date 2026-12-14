@@ -1,0 +1,3 @@
+1056 positions of held-out text in 33 documents; standard error over documents
+variant    KL mean  std error  KL median   KL p95  top-1 same
+t4          0.0857     0.0106     0.0285   0.3362       88.3%

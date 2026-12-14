@@ -34,3 +34,8 @@ every input stage skipped as well it is 161 us, so the chain of about 520 launch
 
 What this says: the next step for one stream is inside the product kernel's own load pipeline - enough loads in
 flight per block that a product reads at the rate a bare pull reaches - not more knobs around it.
+
+The input stages are wider now: the activation stage runs as one block a rotation group (three for 2B, 512 threads
+each) instead of one block for the whole vector, with the scale and the integer sum joined across the blocks. One
+stream over HTTP: 1,548 tok/s against 1,502. See v2-step-profile.txt for why one kernel for products and stages lost
+and this won.

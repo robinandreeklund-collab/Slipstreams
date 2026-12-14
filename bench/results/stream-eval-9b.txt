@@ -1,0 +1,8 @@
+5120 positions of held-out text in 160 documents; differences against e-mlx, standard error over documents
+variant    KL mean  KL median   KL p95  top-1 same  difference  std error  in std err
+e-mlx       0.2493     0.0422   0.7869       84.0%
+e-s3p5      0.2472     0.0344   1.3530       83.7%     -0.0021     0.0067        -0.3
+e-t3p5      0.3199     0.0554   1.3406       81.9%     +0.0706     0.0127        +5.6
+e-s3p5a     0.2350     0.0308   0.8901       85.3%     -0.0142     0.0066        -2.2
+e-s3p5b     0.2231     0.0290   1.4052       84.7%     -0.0262     0.0033        -8.0
+e-s4        0.1678     0.0162   0.7425       87.8%     -0.0814     0.0106        -7.7
