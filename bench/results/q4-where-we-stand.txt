@@ -278,3 +278,38 @@ text that does not repeat. It will pay on code, on quoted passages and on struct
 To win on prose the drafts have to come from something that models the next token, and on this card that means a
 cheap head rather than a lookup. The machinery that verifies them is finished and exact, which is the half that was
 hard to get right.
+
+WHERE THE DRAFTS COULD COME FROM, AND TWO ROADS THAT ARE CLOSED
+A chain of guesses only pays if each one is right: accepting k of them needs the first k to all hold, so the
+expected yield is a product, not a sum. At 25 % a guess, seven guesses yield about a third of a token. The threshold
+is high - around 70 % a token - and only something that models the next token reaches it.
+
+  the context, as built            1 to 9 % on prose. Works on quoted and repeated text, not on this.
+  the model at a shallower depth   MEASURED AND CLOSED. Q4_EXITV puts the model's own head on the residual stream
+                                   after L of 40 layers and checks the pick against what all forty chose, on 128
+                                   tokens generated at full depth:
+
+                                     36 of 40 layers   43.8 % agree   a draft would cost 90 % of a step
+                                     32                29.7          80
+                                     28                14.1          70
+                                     24                 3.9          60
+                                     20                 1.6          50
+                                     16                 0.8          40
+
+                                   Nowhere near. The last layers of this model are not a refinement of an answer the
+                                   middle already has. The harness checks itself: at 40 of 40 it agrees 100 %.
+  a multi-token head in the model  NOT THERE. The pack's 969 tensors are the forty layers, the n-gram table, the
+                                   mixer and the head; there is no prediction module to pack.
+  an n-gram table from a corpus    Possible and cheap to look up, but a plain n-gram's top-1 is nowhere near 70 %,
+                                   so the chain still collapses. Not worth building for this.
+
+So on prose the drafts would have to come from a small model that shares this tokenizer, and there is none here. The
+verifying half stays built and exact, and it is the half that will not have to be done again.
+
+THE NEXT EXACT WIN IN THE STEP ITSELF
+The rotation inside emit_q runs in blocks of qblock(K) = 4,096 values, so a vector of K4 = 8,192 is TWO independent
+rotation groups. What keeps it in one block is the scale, which is one for the whole vector - and the product kernel
+already takes one scale a rotation group (its GRP parameter), with a kernel in v2.cu that runs one block a group for
+exactly this reason. So the gate's emit can be two blocks rather than one, with two scales, and stay exact. The gate's
+four stages are 3,136 us of the 8,068 us stage map, 39 % of it, and this is the part of them that uses one
+multiprocessor out of 170. nH = 2,048 is a single rotation group and cannot be split this way.

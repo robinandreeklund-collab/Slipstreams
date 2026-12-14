@@ -1121,10 +1121,16 @@ struct Engine4 {
         CK(cudaStreamEndCapture(s, &g)); CK(cudaGraphInstantiate(&x, g, 0)); CK(cudaGraphDestroy(g));
         return x;
     }
+    // Q4_EXIT: stop after this many layers and put the head on what the residual stream holds there. The weights for
+    // it already exist - it is the model's own head on a shallower state - so this costs nothing to try and answers a
+    // question worth answering: how often a fraction of the depth picks the same token as all of it. That fraction is
+    // what a draft from the model itself would cost, and the agreement is what it would be worth.
+    int exit_at = getenv("Q4_EXIT") ? atoi(getenv("Q4_EXIT")) : 0;
     template <class Fn> void layers(Fn after_layer, const Col *cc) {
         const int *pos = posd;
+        const int nLuse = exit_at > 0 && exit_at < nL ? exit_at : nL;
         run("embed", [&] { k4_embed<<<B, 256, 0, s>>>(embed, tok, hs); });
-        for (int i = 0; i < nL; ++i) {
+        for (int i = 0; i < nLuse; ++i) {
             Lay &l = L[i];
             if (i == pLAYER) {
                 run("n-gram: rows", [&] { if (hostrows) k4_ple_mail<<<B, nH / 4, 0, s>>>(mail_dev, f32tab, plekv.sign, x8, xt);
@@ -1453,6 +1459,9 @@ int main(int argc, char **argv) {
         // column, in a fresh sequence: the pick after every position against the token the steps chose there.
         const int T1 = (int)prompt.size() - 1, fresh = streams;
         std::vector<int> seq(total); for (int n = 0; n < total; ++n) seq[n] = n <= T1 ? ptok(n, 0) : out[n - T1 - 1];
+        // Q4_EXITV: the verify pass only, so what it checks against was generated at full depth. Setting Q4_EXIT for a
+        // whole run and then verifying it compares a shallow run with itself, which agrees perfectly and says nothing.
+        if (getenv("Q4_EXITV")) e.exit_at = atoi(getenv("Q4_EXITV"));
         e.configure(verify); e.csegs = 1;
         cudaGraphExec_t cg = getenv("Q4_NOGRAPH") ? nullptr : e.capture_chunk(verify);
         int differ = 0, checked = 0, launches = 0, first = -1; double msv = 0;
