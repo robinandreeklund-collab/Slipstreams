@@ -27,6 +27,24 @@ HOST = "127.0.0.1"
 FORBIDDEN_PORTS = {1234}
 
 
+def listening_pid(port):
+    """The pid holding <port> on loopback, or None. Windows netstat, which is what this tool runs on."""
+    try:
+        out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True, timeout=8).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[0] == "TCP" and parts[3].upper() == "LISTENING":
+            local = parts[1]
+            if local.rsplit(":", 1)[-1] == str(port) and local.rsplit(":", 1)[0] in ("127.0.0.1", "0.0.0.0", "[::1]", "[::]"):
+                try:
+                    return int(parts[4])
+                except ValueError:
+                    return None
+    return None
+
+
 class Engines:
     """The one engine process this launcher owns, if any."""
 
@@ -34,9 +52,40 @@ class Engines:
         self.port = port
         self.models = models
         self.current = None          # model id
-        self.proc = None
+        self.proc = None             # set only for an engine this run started
+        self.pid = None              # the engine we own, however we came to own it
         self.lock = threading.RLock()
         self.last_error = None
+        self.state_path = HERE / ".switch-state.json"
+        self.adopt()
+
+    # Closing the terminal kills this launcher and leaves the engine running. Without this, the next run sees
+    # an engine it has no record of starting, refuses to touch it - rightly - and the user can never switch
+    # again without hunting the process down by hand. So the pid of every engine started here is written down,
+    # and a later run takes back a process only when it is the one in that file and it still holds the port.
+    # Nothing else is ever adopted: an engine someone started in a terminal stays theirs.
+    def adopt(self):
+        try:
+            saved = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if saved.get("port") != self.port:
+            return
+        pid, model = saved.get("pid"), saved.get("model")
+        if not isinstance(pid, int) or listening_pid(self.port) != pid:
+            return
+        self.pid, self.current = pid, model
+        print(f"[switch] took back the {model} engine this launcher started earlier (pid {pid})")
+
+    def remember(self):
+        try:
+            if self.pid:
+                self.state_path.write_text(json.dumps({"pid": self.pid, "model": self.current, "port": self.port}),
+                                           encoding="utf-8")
+            elif self.state_path.exists():
+                self.state_path.unlink()
+        except OSError:
+            pass                     # remembering is a convenience; failing to must not stop a switch
 
     # -- looking --------------------------------------------------------------------------------------------
 
@@ -60,7 +109,9 @@ class Engines:
             return None
 
     def mine(self):
-        return self.proc is not None and self.proc.poll() is None
+        if self.proc is not None and self.proc.poll() is None:
+            return True
+        return self.pid is not None and listening_pid(self.port) == self.pid
 
     def state(self):
         """What is true right now, including an engine this launcher did not start."""
@@ -99,17 +150,20 @@ class Engines:
         """Stop only what this launcher started."""
         with self.lock:
             if not self.mine():
-                self.proc, self.current = None, None
+                self.proc, self.current, self.pid = None, None, None
+                self.remember()
                 return True
-            pid = self.proc.pid
-            # /T because the engine is started through a shell on Windows and the child is what listens
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
-                           capture_output=True, text=True)
-            try:
-                self.proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                pass
-            self.proc, self.current = None, None
+            # the pid, not self.proc: an engine taken back from an earlier run has no handle here
+            pid = self.proc.pid if (self.proc and self.proc.poll() is None) else self.pid
+            # /T because the engine may have been started through a shell and the child is what listens
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True)
+            if self.proc is not None:
+                try:
+                    self.proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+            self.proc, self.current, self.pid = None, None, None
+            self.remember()
             # the socket takes a moment to come free
             for _ in range(40):
                 if not self.port_busy():
@@ -186,7 +240,8 @@ class Engines:
                     return False, (f"{m.get('label', model_id)} stopped on its own while loading "
                                    f"(exit {code}).{tail} The whole log is in {log_path.name}.")
                 if self.health():
-                    self.current = model_id
+                    self.current, self.pid = model_id, self.proc.pid
+                    self.remember()
                     return True, None
                 time.sleep(0.4)
             self.stop()

@@ -163,6 +163,12 @@ yourself in a terminal is safe from it; it says so and refuses rather than takin
 switch to a model whose server does not serve the chat page, because the page would have nothing to load after
 the switch - it says which one and why. A refused switch leaves the engine that is running alone.
 
+That first refusal would otherwise trap you, and did: closing the launcher's terminal kills the launcher and
+leaves the engine running, and the next launcher sees an engine it has no record of starting, refuses it - and
+you cannot switch again until you find the process and kill it yourself. So the pid of each engine started here
+is written to `.switch-state.json`, and a later run takes a process back only when it is the one in that file
+and it still holds the port. An engine someone else started is never adopted, which is the whole point.
+
 The launcher's own page, at its port rather than the engine's, does the same from outside the chat. That is the
 way in when nothing is running at all: with no engine up there is no chat page to open, because the engine is
 what serves it.

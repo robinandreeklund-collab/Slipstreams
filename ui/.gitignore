@@ -4,3 +4,4 @@ demo-assets.h
 *.pdb
 models.json
 engine-*.log
+.switch-state.json
