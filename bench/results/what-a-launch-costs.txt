@@ -1,0 +1,55 @@
+What a graph node costs, and what that settles
+==============================================
+bench/graph-node-cost.cu, RTX 5090, 170 multiprocessors, CUDA 13.5. A captured graph of N empty kernels, launched
+twenty times a round, best of seven rounds after twenty warming launches. Nothing in the kernels: this measures the
+launch and nothing else.
+
+  shape of each node                  the graph of 297       a node
+  empty, 1 block of 512                      383.2 us      1.290 us
+  empty, 1 block of 128                      425.4 us      1.432 us
+  empty, a block per multiprocessor          359.2 us      1.209 us
+  empty, 4 blocks of 512                     322.2 us      1.085 us
+  one add, 1 block of 512                    395.5 us      1.332 us
+  one add, a block per multiprocessor        440.4 us      1.483 us
+
+A decoding step of the engine is 297 nodes at one stream and takes 929 us. **So between a third and nearly half of
+the step is the launches themselves, with no work in them at all.** That lands on the 460 us of fixed time a
+two-card fit had already found by another route - fixed time that does not move when the weights get smaller - and
+it says what that time is.
+
+The shape of the node barely matters: a block per multiprocessor costs the same as a single block, so this is not
+occupancy or scheduling, it is the per-node cost of walking the graph.
+
+How it scales with the node count
+---------------------------------
+  nodes    the graph       a node
+      1       37.4 us     37.390 us     (one launch and a synchronization: not comparable)
+      8       15.1 us      1.887 us
+     32       16.7 us      0.520 us
+     64       32.8 us      0.512 us
+    128      120.8 us      0.944 us
+    297      366.2 us      1.233 us
+    512      596.2 us      1.165 us
+   1024     1205.3 us      1.177 us
+
+A node costs half a microsecond up to about 64 nodes and twice that past 128. So a shorter step would be cheaper
+twice over: fewer nodes, and each node cheaper. A step of 64 nodes would spend 33 us where ours spends 366.
+
+What it settles
+---------------
+Fewer and larger kernels is now the largest single item at one stream, by arithmetic rather than by guess: taking
+the step from 297 nodes to 100 would save about 240 us of 929, which is 26 %. Nothing else on the table is that
+size - the coarse output head was worth 4.5 %, the draft row count 3 %.
+
+It also explains why the one fusion already tried lost. V2_FUSE1 folds the norm into the following product's
+prologue, removing 48 launches, and measured +14 us instead of -58: the prologue recomputes the norm once per block,
+so it bought 48 launches with a recomputation on 170 blocks. The lesson is not that fusion fails. It is that a merge
+must not duplicate work across blocks - which means merging kernels that already share a block structure, or giving
+a merged kernel a grid-wide barrier so the single-block stages keep running once while the rest wait.
+
+What this does not say
+----------------------
+It does not say a megakernel is free. A step is a chain: the input stage is a whole-vector Hadamard rotation that
+cannot be split across blocks (all H values must share one block's shared memory), so in a merged kernel 169 of 170
+multiprocessors would wait at a barrier while one rotates. That wait exists today too, between the launches - the
+merge removes the launch, not the wait. The prize is the 366 us, not the 929.
