@@ -92,3 +92,29 @@ mm_bar opened nothing there, and the reason is worth keeping: it is only reached
 default, and on a 36-multiprocessor card the corrected limit is stricter than the constant it replaced. V2_BAR=1
 lost 280-350 us at every layout tried. The fix is still right - a card's own count is the only correct test - it
 simply has no reward on that card.
+
+Round five: the conveyor as a curve, and what it costs the stages
+-----------------------------------------------------------------
+The conveyor's width is now min(48, the card's multiprocessors) rather than a flat 48, which leaves this card at 48
+and puts a 36-multiprocessor card at 36. The curve behind it, measured at one stream with Nsight per kernel:
+
+   blocks      the pull      the 48 products      norm      activation      a step
+      off             -                1,222       143              63       2,797
+        4         6,756                1,213       129              62       7,403
+       24         2,142                    -       151              86       2,657
+       36         1,789                  757       213              92       2,395
+       48             -                  716       258              95       2,527
+       96             -                    -       336             136       2,770
+      170         1,550                  567       437             287       3,163
+
+Three things fall out of it. The pull falls as one over the blocks and flattens past 64, so a wide conveyor buys
+nothing after that. The products get faster the wider it is - 1,222 us off against 567 at 170 - which is the L2
+prefetch doing exactly what it was built to do. And the latency-bound stages pay for every block of it: the norm
+triples from 143 to 437, the activation more than quadruples. Below about 24 blocks the step waits on the pull,
+above about 40 it waits on the stages, and the least is 36 to 40 - about one block a multiprocessor, -3 % against
+the flat 48. Past 64 blocks the summed kernel time still falls while the step rises, which is the main stream
+waiting its turn to be scheduled, a cost no kernel duration shows.
+
+The measurement the curve does not make is also clear: the conveyor still wins net, so the prize is not to tune its
+width further but to build one that yields its multiprocessors while a stage runs. The stages run at this card's
+times when it is off; everything they lose beyond that is the conveyor sitting in their seats.
