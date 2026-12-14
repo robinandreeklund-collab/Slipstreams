@@ -7,8 +7,8 @@
 <meta name="description" content="Slipstream is an LLM inference engine written from scratch: hand-written CUDA kernels, one captured graph per decode step, and its own weight format. Every number on this page is measured.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="styles.css?v=10">
-<script src="theme.js?v=10"></script>
+<link rel="stylesheet" href="styles.css?v=11">
+<script src="theme.js?v=11"></script>
 </head>
 <body>
 
@@ -478,8 +478,8 @@
 <section class="sec well" id="get">
   <div class="wrap">
     <h2>Get the engine</h2>
-    <p class="intro wide">Slipstream is source today: you build it for your own card with one compiler command. A
-      ready-made Windows build is planned and is not published yet.</p>
+    <p class="intro wide">You can build Slipstream for your own card with one compiler command, or download a beta
+      build for Windows that runs Qwen3.5-2B.</p>
     <div class="getgrid">
       <figure class="shot">
         <div class="shot-win">
@@ -522,10 +522,21 @@
           <p class="way-act"><a class="btn" href="#weights">See the weights</a></p>
         </div>
         <div class="way">
-          <p class="way-h"><span>Windows build</span><span class="tag">Not available yet</span></p>
-          <p class="dim">There is no ready-made build to download. When one is published, the button below becomes
-            the download; until then it does nothing.</p>
-          <p class="way-act"><span class="btn off" role="link" aria-disabled="true">Download for Windows, not available yet</span></p>
+          <p class="way-h"><span>Windows build</span><span class="tag on">Beta</span></p>
+          <p class="dim">The engine built for Windows with its chat page and a start script, 8.2 MB. It needs an
+            NVIDIA driver and the 2B weights, and no CUDA toolkit or runtime. It listens on this machine only.</p>
+          <table class="ran">
+            <tbody>
+              <tr><th>RTX 50 series</th><td>Built and run</td></tr>
+              <tr><th>RTX 40 series</th><td>Built, never run</td></tr>
+              <tr><th>RTX 30 series</th><td>Built, never run</td></tr>
+            </tbody>
+          </table>
+          <p class="small">Nobody on the project owns a 30 or 40 series card, so those two builds were compiled
+            and have not been executed. If you run one, a report either way is welcome. Older cards cannot run the
+            engine. Windows will warn that the file is unsigned, which it is. The start script sets a context of
+            4,096 tokens, because this model reasons before it answers.</p>
+          <p class="way-act"><a class="btn primary" href="https://github.com/robinandreeklund-collab/Slipstreams/releases/download/v0.1.0-beta.1/slipstream-2b-beta-windows.zip">Download for Windows</a><a class="btn" href="https://github.com/robinandreeklund-collab/Slipstreams/releases/tag/v0.1.0-beta.1">Release notes</a></p>
         </div>
       </div>
     </div>
@@ -664,6 +675,6 @@ engine\q4.exe &lt;packed dir&gt; t4 --tokens a,b,c --new 32 [--streams n]</code>
 </footer>
 
 <div class="tip" id="tip" role="status" hidden></div>
-<script src="main.js?v=10"></script>
+<script src="main.js?v=11"></script>
 </body>
 </html>

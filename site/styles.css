@@ -341,3 +341,9 @@ footer p { color: var(--ink3); font-size: 13px; }
 @media (max-width: 860px) { .claims { gap: 48px; } }
 .claim h4 { margin-bottom: 0; line-height: 1.3; }
 .claims .claim h4 + p { margin-top: 8px; }
+
+.ran { margin-top: 16px; width: 100%; border-collapse: collapse; font-size: 15px; }
+.ran th, .ran td { padding: 8px 0; border-top: 1px solid var(--ln); text-align: left; font-weight: 400; }
+.ran td { text-align: right; color: var(--ink2); }
+.ran tr:first-child td { color: var(--ac); }
+.ran tr:last-child th, .ran tr:last-child td { border-bottom: 1px solid var(--ln); }
