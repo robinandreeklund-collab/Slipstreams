@@ -118,3 +118,57 @@ waiting its turn to be scheduled, a cost no kernel duration shows.
 The measurement the curve does not make is also clear: the conveyor still wins net, so the prize is not to tune its
 width further but to build one that yields its multiprocessors while a stage runs. The stages run at this card's
 times when it is off; everything they lose beyond that is the conveyor sitting in their seats.
+
+What the 297 launches are worth, and why the obvious fusion does not take them
+------------------------------------------------------------------------------
+The node count makes the fusion mask legible for the first time. At one stream, 2B:
+
+   V2_FUSE1      nodes a step      a layer      output
+      6 (default)        297         12.4       bit-identical baseline
+      7                  249         10.4       bit-identical
+     14                  273         11.4       differs
+     15                  225          9.4       differs
+
+Bit 0 is the norm folded into the input and gate-and-up products' prologues: 48 launches gone, a sixth of the step's
+nodes, and the tokens come out bit for bit the same. Bit 3 is the MLP activation folded into the down product, and
+it changes the numbers - it quantizes on a different group boundary - so it is not a free switch whatever it saves.
+
+And bit 0 was measured long ago, in bench/results/v2-conveyor.txt: with the conveyor and the other two stages fused,
+the step is 1,019 us, and with the norm fused as well it is 1,033. Removing 48 launches made it 14 us slower.
+
+That is the useful number here. Forty-eight launches at a few tenths of a microsecond each is some fifteen
+microseconds of issue; the prologue recomputes the norm once a block, which costs about thirty. So the launch cost
+is real, it is roughly what counting predicted, and folding a stage into a prologue is not the way to collect it -
+the recompute is dearer than the launch. What is left is the harder shape: fewer and larger kernels rather than the
+same work in fewer prologues. The node count is now printed on every profiled run, so the next attempt can be
+judged by its launches before the card is ever free.
+
+Round six: the conveyor's batch cut-off belongs to the card too
+---------------------------------------------------------------
+The same shape again, one level up. The conveyor is switched off above a batch size, and that size was 32 on this
+card by measurement and 32 everywhere by assumption. On 36 multiprocessors, step time in us, default layout, min of
+four interleaved rounds:
+
+   streams      conveyor on      off
+         8            2,869    3,085      the conveyor still wins
+        16            3,653    3,515      -3.8 % to turn it off
+        24            5,045    4,420      -12.4 %
+        32            5,534    4,778      -13.7 %
+        64            8,705    7,803      +11.6 % to turn it on, so the existing switch-off is right
+
+No block count between 8 and 64 rescues it at 16 streams or above, so it is not a width that is wrong. The reason is
+the one the width curve already gave: more streams mean more arithmetic for every byte read, so the multiprocessors
+the conveyor holds are worth more than the prefetch it buys - and on a card with a fifth of the multiprocessors that
+crossing arrives at a fifth of the batch size. The cut-off now scales with the card, 32 x multiprocessors / 170
+rounded down to octets with a floor of eight: unchanged at 32 here, eight there.
+
+There is no crossing between 8 and 16 to find, which took a correction to see. The test is made on the padded batch
+- v2 rounds streams up to octets, and the server only builds step graphs for 1, 2, 4, 8, 16, 24 and so on, calling
+configure(n < 8 ? 8 : n) - so 9 to 15 active streams all run the 16-stream graph and the decision only ever sees 8
+or 16. The one thing the scaled cut-off has to get right on a card is which side of that octet boundary it falls,
+and round six measured both sides of it: on at 8, off at 16.
+
+That is three defaults in two days that were a constant where they should have been a function of the card: the
+block limit of mm_bar, the conveyor's width, and now its batch cut-off. Each was measured on this card and written
+down as a number. The pattern is worth remembering when the next one is written: a number taken from one card is a
+function of that card until a second card says otherwise.
