@@ -36,6 +36,16 @@ the rate is a stopwatch handing out a stored answer, and the figure it was given
 RTX 5090 at one stream. The engine's real numbers come from `bench/`, never from here, and the demo says so in
 its own console and in `/v1/info`, which reports `no card: this is the interface demo`.
 
+`ui\mock-engine.py` is the other stand-in, for working on the page itself. It answers the same bytes
+`serve.cu` writes and paces them at a rate you choose, and it can be made to misbehave on purpose, so the parts
+of the page that exist for failures can be checked without a card:
+
+| | |
+|---|---|
+| `--stuck` | replies with the repeating take, which is what the loop warning is for |
+| `--tool-call read\|list\|write` | asks for a file before answering, in the frames `serve_q4.cu` writes |
+| `--rate`, `--ttft`, `--context` | pace it, and give it a window small enough to run out of |
+
 `ui\embed.py` turns the three files into `demo-assets.h`, which the build script regenerates each time, so the
 demo cannot drift from the page the engine serves. Neither the header nor the exe is committed: both
 are build output, and both are made from the three files that are.
@@ -52,6 +62,16 @@ Only what `engine/serve.cu` does:
 | `GET /v1/info` | model, format, shape, context, slots, card. Every field optional |
 | `GET /v1/models` | the model id, for the status line |
 | cancelling | the page drops the connection; the engine's `drop()` cancels the slot |
+
+It also sends three fields that `serve.cu` does not read and `serve_q4.cu` does. Both servers take the request
+apart field by field and never ask for what they do not implement, so sending them costs nothing on a server
+that has never heard of them:
+
+| | |
+|---|---|
+| `reasoning_effort` | `off`, `low`, `high`, `xhigh`. Validated by `serve_q4.cu`; the OpenAI names are mapped onto it there |
+| `tools` | offered only while a folder is open. `serve_q4.cu` encodes them, returns `tool_calls` whole in the last frame, and takes the results back as `tool` messages |
+| `delta.reasoning_content` | read as thinking. `serve.cu` opens `<think>` in the prompt and the model closes it in the content; `serve_q4.cu` puts reasoning on a channel of its own. The page reads both, because reading only the first makes the Qwen4 server look as though it thinks in silence |
 
 Nothing else is asked of it. One request per message, no polling while a request is in flight, no warm-up call,
 and the numbers on screen are computed from timestamps the page already has.
@@ -101,8 +121,50 @@ in `localStorage` so a reload does not lose it, and *new* clears it.
 it is installed and the system face otherwise. Light and dark both built, following the system unless told
 otherwise. Numbers are monospaced and tabular so a changing rate does not make the line wiggle.
 
+## Files, and the window they have to fit in
+
+A document reaches the model as text in the prompt and by no other route. Nothing is asked of the engine: it is
+never told a file was involved. What the page owes in return is honesty about the cost, because on a
+4,096-token window a document is not a detail.
+
+- Every chip carries what the file will cost before it is sent.
+- A file too large is **cut on purpose**, against the room genuinely left after the conversation and the reply
+  limit, and the chip afterwards reads *first 2,746 of 25,000 tokens*. A prompt silently missing its last two
+  thirds is worse than one that says where it stops.
+- Images, and anything whose text cannot be read here, are kept but not read. Their names go into the prompt
+  with a line saying they were not read, so the model answers that it cannot see rather than inventing what is
+  in it. No model on this machine can see.
+- The header bar is the same arithmetic made visible: exact where the engine has counted, estimated only for
+  what has been typed since, and the characters-per-token ratio behind that estimate is calibrated against the
+  engine's own `prompt_tokens` rather than guessed at. It fills while an answer arrives, because the answer
+  spends the same window, and it turns when the reply limit no longer fits in what is left.
+
+## The folder the model works in
+
+The browser can hold a real handle to a folder, so this is page work. Two layers, and they are not the same
+thing.
+
+The **boundary** is the chosen folder minus a never-list — `.git`, `.env`, keys, `node_modules` — and it is
+enforced on every call before any handle is opened. A path that tries to climb out is refused by its shape, not
+by checking where it lands. Nothing outside reaches the model whatever anyone clicks, and a refusal says why,
+so the model stops asking rather than guessing around it.
+
+The **approval** is judgement, and it is spent only on writes. Reading inside the boundary is silent on
+purpose: a dialog on every read is one nobody reads by the tenth time, and then the one that mattered goes
+through too. The write dialog shows what would be written and lets the scope be widened before the answer is
+given, which is the difference between one dialog and twenty.
+
+Three settings, and `read only` is the default. Only a server with tool calling can use any of it; today that is
+the Qwen4 one, and asking for it on the others is filed in ENGINE-REQUESTS.md.
+
 ## Known edges
 
+- Choosing a folder needs `showDirectoryPicker`, which Chrome and Edge have and Firefox and Safari do not. Where
+  it is missing the control says so instead of offering a button that cannot work.
+- A repeating take is caught by counting whole lines, so a model that loops within a line is not caught. Twelve
+  of the same line is the threshold; the measured failure repeated one line 237 times, so the margin is wide.
+  The scan runs when a line closes rather than on the animation frame, so a hidden tab still catches it.
+- A chain of tool calls stops after six rounds, and says so rather than going quiet.
 - The live token count counts server-sent frames, and a token that completes no UTF-8 character produces no
   frame, so it can run a token or two short mid-answer. The final figure uses the engine's own
   `usage.completion_tokens` and is exact.

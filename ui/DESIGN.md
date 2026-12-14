@@ -59,6 +59,17 @@ bar filling.
 
 **What it would take.** The build order, and the honest ledger below.
 
+## What has been built since this was written
+
+The first three steps of the order below are built and in the page: the window drawn and calibrated, the
+repetition warning, documents with an honest trim, and the folder with its boundary and its write approval.
+Writing arrived with step three rather than after it, because the approval and the diff turned out to be the
+same work as the boundary. Two protocol gaps closed on the way: the Qwen4 server puts reasoning on a channel of
+its own, which the page had been dropping, and it returns tool calls whole rather than as fragments.
+
+What is still only here, on paper: tool calling on the 2B and 9B servers, a repetition penalty, and vision.
+The first two are filed in ENGINE-REQUESTS.md. The third needs a different model, not a server field.
+
 ## The ledger
 
 Runs today, unused by the page:
