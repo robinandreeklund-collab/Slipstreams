@@ -432,10 +432,13 @@ constexpr float CEN8 = 128.0f;
 template <int NO, int WR = 0, int BITS = 2>
 __global__ void k_chead(const uint32_t *__restrict__ C, const float *__restrict__ srow, uint32_t lvl,
                         const signed char *__restrict__ x8, const float *__restrict__ xt, Top *top,
-                        int N, int K, int nsg, int ystride, float *lg = nullptr, int lgstride = 0) {
+                        int N, int K, int nsg, int ystride, float *lg = nullptr, int lgstride = 0,
+                        const int *__restrict__ glist = nullptr) {
     const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
-    const int rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, rs = rb * (int)(blockDim.x >> 5) + warp;
-    const bool live = rs * 16 < N;
+    const int rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, rw = rb * (int)(blockDim.x >> 5) + warp;
+    const int gl = glist ? glist[rw] : rw;                   // the set this warp reads; negative is a dead slot
+    const int rs = gl < 0 ? 0 : gl;
+    const bool live = rs * 16 < N && gl >= 0;
     x8 += (size_t)sg * 8 * NO * K; xt += (size_t)sg * 8 * NO * 2; top += (size_t)sg * 8 * NO * ystride;
     if (WR) lg += (size_t)sg * 8 * NO * lgstride;
     const uint32_t *w = C + (size_t)(live ? rs : 0) * (K / 64) * BITS * 32 + lane;   // one word a half, or one for both
@@ -485,7 +488,10 @@ __global__ void k_chead(const uint32_t *__restrict__ C, const float *__restrict_
                 const Top u = {__shfl_xor_sync(0xffffffffu, tp.v, d), __shfl_xor_sync(0xffffffffu, tp.i, d), __shfl_xor_sync(0xffffffffu, tp.s, d)};
                 top_merge(tp, u);
             }
-            if (g == 0 && rs < ystride) top[(size_t)(o * 8 + 2 * t + j) * ystride + rs] = tp;
+            // With a list the result goes to the slot, not the set: the next stage then reads a dense array, while
+            // the row ids inside it stay the real ones, so a set is still named by its best row divided by sixteen.
+            const int ws = glist ? rw : rs;
+            if (g == 0 && ws < ystride) top[(size_t)(o * 8 + 2 * t + j) * ystride + ws] = tp;
         }
     }
 }
@@ -1934,14 +1940,25 @@ struct Batch {
     // Tokens the draft head picks its draft among (V2_MTP_ROWS). A draft only has to be right often, and the output
     // layer is the larger half of a draft's cost, so the default reads the first 98,304 rows of it: that is 4 %
     // more tokens per second than the whole vocabulary on 2B, and 3 points fewer drafts held.
-    // Rows of the vocabulary the draft head picks among. Measured over 300 tokens: 32,768 rows draft as well as
-    // 98,304 (the first draft is right 71.7 % against 71.9 %, the chained second 30.7 % against 28.7 %) and read
-    // 29 MB a pass instead of 88. At 8,192 the first draft falls to 60.8 %, so that is past the knee.
-    int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : 32768;
+    // Rows of the vocabulary the draft head picks among. 32,768 was the default for a while, on a sweep over one
+    // text where it drafted as well as 98,304 (71.7 % against 71.9 %) for a third of the bytes. A run on another
+    // card over four texts showed what one text could not: it holds on that text and on free running, and loses 13
+    // to 15 % on two others, 1.69 tokens a pass against 1.95, which cost 8.6 % of one request over HTTP. The engine
+    // is bit-identical across cards, so that is the text, not the card. Back to 98,304, which lost on none of them;
+    // 65,536 tied with it there (2,114 against 2,121 tok/s summed over the four) and is worth confirming.
+    int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : 98304;
+    // The chained call guesses two positions ahead from a trunk state the big model has not refreshed, so it is
+    // right about a third of the time at best. V2_MTP_ROWS2 gives it its own row count: every row it does not read
+    // is a byte off the pass, and the question is how few it can take before even that third goes.
+    // Measured over 300 tokens: the chained draft is right 29.4 % of the time at 4,096 rows against 29.9 % at
+    // 32,768, and falls to 22.4 % at 1,024. So 4,096 it is: 3.6 MB a pass where the first draft's head reads 29.
+    int mtp_rows2 = getenv("V2_MTP_ROWS2") ? atoi(getenv("V2_MTP_ROWS2")) / 1024 * 1024 : 4096;
+    int mtp_chain = 0;                                       // set while the second, chained call runs
     bool mtp_on = false; Layer M; QMat mfc; const float *m_ne = nullptr, *m_nh = nullptr, *m_norm = nullptr;   // the draft head (load_mtp)
     float *mh = nullptr, *mh2 = nullptr, *hfin = nullptr, *memb = nullptr; int *mst = nullptr, *mpick = nullptr, *mtok = nullptr, *mforce = nullptr; char *mtp_base = nullptr;
     int cmax = 0;                                        // the widest launch: buffers per column are allocated for this many
     float *tapsnap = nullptr; int *tapslot = nullptr;     // the kept tap of every delta layer, and which slot it is
+    int sms = 170;                                        // the card's multiprocessors: 170 was this one's, read at init
     int pair = 0; int *ppick = nullptr;   // pair: 1 = the pick goes to ppick and the host keeps the positions; 2 = also: stream 1 is the next position of stream 0's sequence
     int qdp = 0;                       // V2_DP=1: k_mmq1 with byte dot products instead of the tensor core
     int qfuse1 = 6;                    // V2_FUSE1: one active stream, the input stage inside the product (k_mmq1); bit pre - 1 per stage kind
@@ -2098,6 +2115,7 @@ struct Batch {
     // cols: columns for prompt chunks, if more than the streams (the per-column buffers are sized for the larger).
     void init(const char *dir, int ctx, int streams, int cols = 0) {
         B = streams; Ba = streams;
+        { cudaDeviceProp pr; int dev = 0; CK(cudaGetDevice(&dev)); CK(cudaGetDeviceProperties(&pr, dev)); sms = pr.multiProcessorCount; }
         const size_t C = std::max(streams, cols);
         cmax = (int)C;                                   // columns a launch can have: streams, or a prompt chunk's columns
         if (getenv("V2_GDN_HALF")) gdn_half = atoi(getenv("V2_GDN_HALF")) != 0;   // before the state is allocated: half precision takes half the bytes
@@ -2164,7 +2182,7 @@ struct Batch {
         const int KT = K / 512, SLq = lo[1] < KT ? lo[1] : KT, RWq = std::max(1, std::min(lo[0] * lo[1] / SLq, qthreads / 32 / SLq));
         const int th = RWq * SLq * 32, gq = (N + RWq * 16 - 1) / (RWq * 16);
         const int E = K / th;
-        if ((E != 8 && E != 16) || th * E != K || gq > 170 || slot >= 64) return false;   // 8 or 16 values a thread, every block resident
+        if ((E != 8 && E != 16) || th * E != K || gq > sms || slot >= 64) return false;   // 8 or 16 values a thread, every block resident
         const size_t smq = std::max((size_t)RWq * SLq * 32 * 4 * nq * 4, (size_t)K * 4 + 256);
         p.qs = Q.sign;
 #define BARGS <<<gq, th, smq, base.s>>>(Q.T, (const signed char *)xb, gs, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd, p, slot, Ba)
@@ -2411,7 +2429,8 @@ struct Batch {
         const int nq = B % (8 * no[5]) ? 1 : no[5];
         // A draft only has to be right often: the head's pick is taken among the first mtp_rows tokens of the vocabulary
         // (the output layer is 222 MB on 2B, most of a draft's cost; frequent tokens have low ids).
-        const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, std::min(V, mtp_rows), H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
+        const int rows = mtp_chain && mtp_rows2 ? mtp_rows2 : mtp_rows;
+        const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, std::min(V, rows), H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
         k_pick_cols<<<Ba, 1024, 0, s>>>(tops, nset, mpick);
     }
     // The conveyor's launch for product j of the step (4 per layer: in, out, gate+up, down): it may start when
@@ -2668,7 +2687,16 @@ struct Batch {
         cudaGraph_t g; cudaGraphExec_t ge;
         CK(cudaStreamBeginCapture(base.s, cudaStreamCaptureModeGlobal));
         step(head);
-        CK(cudaStreamEndCapture(base.s, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(base.s, &g));
+        if (getenv("ENGINE_PROFILE")) {                       // a step's launches, which is part of what fixed time is
+            size_t n = 0; CK(cudaGraphGetNodes(g, nullptr, &n));
+            std::vector<cudaGraphNode_t> nd(n); CK(cudaGraphGetNodes(g, nd.data(), &n));
+            int kern = 0, cpy = 0, other = 0;
+            for (size_t i = 0; i < n; ++i) { cudaGraphNodeType t; CK(cudaGraphNodeGetType(nd[i], &t));
+                if (t == cudaGraphNodeTypeKernel) ++kern; else if (t == cudaGraphNodeTypeMemcpy || t == cudaGraphNodeTypeMemset) ++cpy; else ++other; }
+            printf("GRAPH: a step is %zu nodes - %d kernels, %d copies, %d other; %.1f a layer\n", n, kern, cpy, other, (double)kern / LAYERS);
+        }
+        CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         return ge;
     }
 };
@@ -3034,7 +3062,8 @@ int main(int argc, char **argv) {
                 CK(cudaMemcpyAsync(mail->draft, bt.mpick, nc * sizeof(int), cudaMemcpyDeviceToHost, s));
                 if (mtp2) {                                  // the head again, on its own pick
                     for (int j = 0; j < nc; ++j) CK(cudaMemcpyAsync(bt.mst + j * 256, &mail->pos2[j], sizeof(int), cudaMemcpyHostToDevice, s));
-                    k_mtp_tok<<<1, nc, 0, s>>>(bt.mpick, bt.mforce, bt.mtok); bt.mtp_step();
+                    k_mtp_tok<<<1, nc, 0, s>>>(bt.mpick, bt.mforce, bt.mtok);
+                    bt.mtp_chain = 1; bt.mtp_step(); bt.mtp_chain = 0;
                     CK(cudaMemcpyAsync(mail->draft2, bt.mpick, nc * sizeof(int), cudaMemcpyDeviceToHost, s));
                 }
             }

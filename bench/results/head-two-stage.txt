@@ -73,3 +73,18 @@ rank distribution and then the cost of a disagreement.
 A third stage would get most of the remaining bytes: one bit over every row, two bits over the best two thousand sets
 (16 MB), the exact head over the best sixty-four. 80 MB a step against 128, with the two-bit order's quality. Two
 more kernel starts, about 6 us, against about 27 us of reading - worth building after the two-bit form is timed.
+
+Groundwork for the third stage
+------------------------------
+k_chead now takes a list of sets, the way k_mmq does: a warp reads the set the list names, the result goes to the
+slot rather than the set so the next stage reads a dense array, and the row ids inside stay the real ones - a set is
+still named by its best row divided by sixteen, so no mapping table is needed between stages. A negative entry is a
+dead slot, as in the exact pass.
+
+That is what a third stage needs: one bit a weight over every row (63.6 MB), two bits over the best two thousand
+sets (16 MB), the exact rows of the best sixty-four (0.9 MB). 80 MB a step against the two-stage form's 127 and the
+exact head's 222, which is 4.7 % of everything a step reads - worth having, and byte-counted rather than timed, so
+the figure holds whatever the card is doing.
+
+Checked after the change: plain decoding's logits hash is unchanged, and the two-stage head still decided 1,000
+picks exactly as the exact head did, at one column.

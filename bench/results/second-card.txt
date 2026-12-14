@@ -1,0 +1,68 @@
+What a second card said about this one
+======================================
+A session on an RTX 5060 Ti (sm_120, 36 multiprocessors, 8 GB, 448 GB/s) built the engine unchanged and ran the
+checks. Its full record is bench/results/rtx-5060-ti.txt on the branch results/rtx-5060-ti; this is what it changed
+here.
+
+Correct everywhere it was checked
+---------------------------------
+The portable check's logits hash and the token line match bit for bit on that card, at three commits and with both
+the default layout and a tuned one. Integer products and a fixed epilogue order carry across cards, as expected -
+and now measured rather than assumed.
+
+The fraction of peak bandwidth does not carry, and that is the useful part
+-------------------------------------------------------------------------
+Scaling this card's 960 us a step by peak bandwidth predicted 3.8 ms there. It measured 2.471 ms - 1.55 times
+faster - and reached 75 % of its peak bandwidth where this card reaches 48 %. A fit through both is about 460 us of
+fixed time a step plus the weights at some 92 % of peak. On a card with a quarter of the bandwidth the fixed part
+hides inside the reading; here it is most of what is left to win. That agrees with the stage profile - the norm
+stage alone is 157 us of a step - and it says plainly where one stream is lost on this card: not in the weights.
+
+A default I set on one text, and should not have
+------------------------------------------------
+The draft head's row count went to 32,768 on a sweep over one text, where it drafted as well as 98,304 for a third
+of the bytes. Over four texts on the other card it holds on that text and on free running and loses 13 to 15 % on
+two others - 1.69 tokens a pass against 1.95 - which cost 8.6 % of one request over HTTP. The engine is
+bit-identical across the cards, so the difference is the text, not the card. The default is 98,304 again. 65,536
+tied with it there (2,114 against 2,121 tok/s summed over the four texts) and is worth confirming on a quiet card;
+the lesson is that a sweep over one text does not settle a default, and the write-up of that sweep now says so.
+
+What it found in the code
+-------------------------
+- mm_bar refused a shape above 170 blocks, which was this card's multiprocessor count written as a constant. The
+  engine now asks the card (cudaGetDeviceProperties) at init, so the test is the card's own.
+- V2_LAYOUT on the down product with slices of 2 or 4, and V2_NO moving across 2, change the tokens. That is the
+  group form of the activation scales by design - a slice that straddles a rotation group joins the scales - but a
+  sweep has to check the tokens, not only the time.
+- bench/membw.cu asks for 12 GB, which an 8 GB card cannot give.
+
+What it measured that this card cannot yet
+------------------------------------------
+- The third column (V2_PAIR3) is a net loss there at one stream: the chained head costs about 260 us a pass and the
+  column itself 180 us more, 12 to 16 % of a pass, against -9 % on chat, a tie on free running, -5 % and +8.5 % on
+  two prompts. The best single configuration it measured was that +8.5 % one: 651 tok/s, 2.53 tokens a pass. Its run
+  predates V2_MTP_ROWS2, which cuts the chained call's reading from 29 MB to 3.6 MB with four hundredths of a per
+  cent of its hit rate given up, so the 260 us is an overestimate of what it costs now.
+- The conveyor costs the latency-bound stages about 200 us a step there: with V2_PF1=-1 the norm stage falls from
+  244 to 127 us, the DeltaNet kernel from 153 to 99 and the activation stage from 92 to 60, back to this card's
+  times. It still wins net through the L2 prefetch, which says the prize is a conveyor that does not take the
+  multiprocessors while the stages run.
+- Per-batch layouts: -2.7 % at 8 streams, -5.4 % at 32 and -4.6 % at 64, each with its own V2_LAYOUT. The server
+  cannot use them, because one layout applies to every batch size - so a layout per batch size is a change worth
+  making.
+
+Where the fixed time might be: 297 launches a step
+--------------------------------------------------
+ENGINE_PROFILE now prints the decode graph's node count, which needs no quiet card: a step is 297 nodes, every one
+of them a kernel, 12.4 a layer. Nothing in it is a copy or an event, which is as it should be.
+
+A graph node still costs something to issue - a few tenths of a microsecond each on this architecture, so roughly a
+hundred to a hundred and fifty microseconds of a step at 297 of them. Against the 460 us of fixed time the two-card
+fit gives, that is a third of it, in a place that no amount of bandwidth tuning touches. The rest sits in the
+stages that are latency-bound rather than byte-bound, which the profile already names.
+
+The 12.4 a layer is the number to attack, and the way to attack it is fusion: a layer runs a norm, an input
+product, the DeltaNet kernels, an output product, a second norm, the gate and up product, the activation and the
+down product, each as its own launch, with the small ones costing more in issue than in work. The two already
+fused - the norm into the product's prologue (V2_FUSE1) and the activation into the down product's epilogue - are
+the pattern for the rest.

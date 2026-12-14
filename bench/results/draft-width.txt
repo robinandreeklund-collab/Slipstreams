@@ -122,3 +122,20 @@ a token a pass while costing a second run of the draft head - about 6 % of a pas
 is close to a wash, and which way it falls is a timing question on a quiet card, not an arithmetic one. The
 measurement to make there is the three-column pass against the two-column pass at one stream, and the knob to try
 first is the draft head's row count for the chained call alone, which can be far smaller than the first draft's.
+
+The chained call needs a tenth of the rows
+------------------------------------------
+The chained draft guesses two positions ahead from a trunk state the big model has not refreshed, so it is right
+about three times in ten whatever it reads. V2_MTP_ROWS2 gives it its own row count, and over the same 300 tokens:
+
+   rows for the chain    the second draft right    both drafts right
+        32,768                  29.9 %                  24.7 %
+         8,192                  29.4 %                  24.8 %
+         4,096                  29.4 %                  24.8 %
+         2,048                  28.1 %                  23.5 %
+         1,024                  22.4 %                  17.9 %
+
+4,096 is the default now: 3.6 MB a pass where the first draft's head reads 29 MB, with four hundredths of a per cent
+of the hit rate given up. The second run of the draft head is then about 3.6 % of a pass rather than 6 %, which is
+what the third column has to beat; on this text it wins about a twentieth of a token a pass. Marginal either way, and
+the timing on a quiet card decides it.
