@@ -544,3 +544,30 @@ hash is unchanged.
   -> No gain: equal in one set and 41 us slower in the other. 48 fewer launches save at most 48 x 0.4-0.63 = 19-30 us
      here, and the recomputation of the norm in each block's prologue eats that. On 36 blocks the trade is no
      better than on 170. Keep it off.
+
+==================================================================================================================
+Round 10 at 74a05f9: what a grid-wide barrier costs (bench/barrier-cost.cu), quiet card
+==================================================================================================================
+Built with nvcc -O3 -std=c++17 -arch=sm_120 -Xcompiler /Zc:preprocessor. The file needs both flags on Windows: the
+cooperative_groups header pulls in libcu++, which refuses MSVC's traditional preprocessor and anything before C++17.
+Run twice; graph-node-cost.cu run again in the same window still gives 0.400 us a node.
+
+  297 barriers in one cooperative kernel, against 297 launches on a stream (not a graph), us:
+  grid                barriers  a barrier   launches  a launch     (second run: a barrier / a launch)
+   1 block of 256       205.0     0.690      1,818     6.122        0.691 / 6.477
+   4 blocks             217.9     0.734      1,909     6.428        0.733 / 6.659
+  16 blocks             219.3     0.738      1,897     6.387        0.738 / 6.411
+  36 blocks (1 an SM)   219.0     0.737      1,983     6.676        0.737 / 6.430
+  64 blocks             219.5     0.739      1,928     6.490        0.739 / 6.542
+  72 blocks (2 an SM)   219.4     0.739      1,930     6.498        0.739 / 6.341
+
+What it says
+  * A barrier costs 0.74 us at every grid from 4 blocks to 72; one block is 0.69. It does not grow with the grid
+    on this card.
+  * The fair comparison is a graph node, not a stream launch: the engine already launches from a graph. Each
+    barrier iteration also does the one add, so it compares with graph-node-cost.cu's "one add" node: 0.629 us.
+    So on this card a barrier is about 17 % dearer than the graph node it would replace, and almost twice an
+    empty node (0.40).
+  * A megakernel that swaps graph nodes for grid barriers would lose time here: 297 x (0.74 - 0.63) = ~+33 us a
+    step, before any cost of keeping every stage's shape inside one grid. The launch cost is not collectible this
+    way on this card. The ~6.4 us stream launch is irrelevant to the engine, which never launches that way.
