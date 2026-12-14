@@ -25,10 +25,17 @@ Against the float original, on positions the format was not calibrated on:
      2B         288   KL 0.0485     KL 0.0769      91.3 % vs 89.6 %
      9B       5,120   KL 0.188      KL 0.249       84.2 % vs 84.0 %
 
-The part worth stating plainly: **this format is encoded from the MLX 4-bit weights**, not from the float model, and
-it still lands closer to the float model than the file it was made from. It cannot recover information the 4-bit
-file threw away, so what it recovers is the quantization's own error - the trellis search spends its 3.5 bits where
-the affine grid wasted them.
+CORRECTED: an earlier version of this paragraph said the format is encoded from the MLX 4-bit weights and recovers
+that file's error. **It is not.** The s3p5h packs are coded from the float original - the 9B from a bf16 safetensors
+model, the 2B from Qwen3.5-2B-float - and engine/pack_q.py reads MLX only as a fallback, when a float original is
+not at hand, which it says in its own docstring. The claim was true of the first packs, t3p5 and t4, which an older
+script did encode from the MLX directory; it was carried forward to a pack it never applied to. MLX 4-bit is the
+baseline these numbers are measured against, not the source they were made from.
+
+What is left after the correction is the plain comparison, and it is still the strongest of the three: at 22 % fewer
+bits a weight, this format is closer to the float original than MLX's 4-bit quantization of the same model. Both
+were measured against that float model on the same positions. The reason smaller and closer can hold together is
+that the bits are placed by a search against the model's own activations rather than by a fixed affine grid.
 
 On the 9B the KL margin is wide and the top-1 margin is two tenths of a point, which is within what 5,120 positions
 can resolve. Quote the KL; do not lean on the 9B's top-1.
