@@ -59,6 +59,17 @@ not have told us that.
 Best of at least three runs each, 2B and 9B, one stream and eight, tokens checked unchanged in all three. If B
 wins, measure it again with V2_PF1=-1, since the conveyor and the attribute may be overlapping the same stall.
 
+ARM A AGAINST ITSELF FIRST, BECAUSE A NOISE FLOOR THAT IS ASSUMED IS NOT ONE
+Also the interface session's, and it is the condition on everything above. "Inside the noise" means nothing unless
+the noise was measured: this card's conveyor figures swung by better than two to one inside a minute this afternoon
+while a pack had it. So the run begins with the same binary against itself - same build, same prompt, same streams,
+several times - and that spread is the floor. A difference between arms counts only if it clears the floor.
+
+The failure this avoids is exact, and it is the mirror of the near-miss below: A and C come out 0.4 % apart, that is
+read as "the instructions cost nothing", and nobody can say afterwards whether 0.4 % was resolvable that afternoon.
+A measured zero and an unresolvable difference look identical in a results file unless the floor is written beside
+them. So the floor goes in the file whatever the arms do, and bench/pdl-three-arms.ps1 takes it first.
+
 -DNO_PDL exists for arm C. A plain -DPDL_SYNC= does not work, because the definition in v1.cu redefines it back: an
 attempt here that did exactly that produced two builds with identical SASS, 389,720 instructions each, which looked
 like proof that the intrinsics cost nothing and was proof that the flag had done nothing.
