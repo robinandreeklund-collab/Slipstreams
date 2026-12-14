@@ -27,8 +27,11 @@ function Take([string]$exe, [bool]$pdl) {
 function Say([string]$name, $v) {
   $u = @($v | ForEach-Object { $_.us })
   $mn = ($u | Measure-Object -Minimum).Minimum; $mx = ($u | Measure-Object -Maximum).Maximum
-  "{0,-22} min {1,9:N1}  median {2,9:N1}  max {3,9:N1}   spread {4,5:N1} %" -f `
-    $name, $mn, (($u | Sort-Object)[[int]($u.Count/2)]), $mx, (100.0 * ($mx - $mn) / $mn)
+  # Write-Host, not the pipeline: a function returns everything written to it, so printing the line here and
+  # returning $mn would hand the caller an array, and 100.0 * ($array - $min) throws op_Subtraction. It did, and
+  # the script still printed "clears the floor" beside the empty number - a wrong answer that looked like an answer.
+  Write-Host ("{0,-22} min {1,9:N1}  median {2,9:N1}  max {3,9:N1}   spread {4,5:N1} %" -f `
+    $name, $mn, (($u | Sort-Object)[[int]($u.Count/2)]), $mx, (100.0 * ($mx - $mn) / $mn))
   $mn
 }
 

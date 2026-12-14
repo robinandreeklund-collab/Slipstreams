@@ -70,6 +70,21 @@ read as "the instructions cost nothing", and nobody can say afterwards whether 0
 A measured zero and an unresolvable difference look identical in a results file unless the floor is written beside
 them. So the floor goes in the file whatever the arms do, and bench/pdl-three-arms.ps1 takes it first.
 
+The script was run once under the pack, not for its figures but because a script that has never run is a claim. It
+found a bug in itself of exactly the kind this file is about: Say printed its line into the pipeline and returned it
+alongside the number, so each comparison computed 100.0 * (array - min) and threw - and then printed "clears the
+floor" beside the empty result. A wrong answer that looked like an answer. Write-Host fixed it.
+
+What it printed afterwards is the design working rather than a measurement:
+
+  A (floor run)     min   933.5   median 2,324.8   max 2,324.8    spread 149.0 %
+  A  default        min 2,234.5
+  B  ENGINE_PDL=1   min 1,222.6     -45.3 %   inside the floor: not resolvable
+  C  -DNO_PDL       min   917.1     -59.0 %   inside the floor: not resolvable
+
+A 59 % apparent difference correctly reported as nothing, because the floor under a 35B pack is 149 %. Any version
+of this run that did not measure the floor would have published a 45 % win for programmatic dependent launch.
+
 -DNO_PDL exists for arm C. A plain -DPDL_SYNC= does not work, because the definition in v1.cu redefines it back: an
 attempt here that did exactly that produced two builds with identical SASS, 389,720 instructions each, which looked
 like proof that the intrinsics cost nothing and was proof that the flag had done nothing.
