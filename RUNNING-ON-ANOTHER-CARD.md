@@ -45,6 +45,32 @@ unchanged on this card. What a card below sm_90 gives up is the overlap, which `
 Caught by the chat-interface session while building a Windows binary for the site, which is the only reason anybody
 tried. A claim in a table is not a build.
 
+**One binary for three generations.** With the guard in place the engine builds as a fat binary that carries a cubin
+for each architecture and picks the right one at load:
+
+```
+nvcc -O3 -std=c++17 \
+  -gencode arch=compute_86,code=sm_86 \
+  -gencode arch=compute_89,code=sm_89 \
+  -gencode arch=compute_120,code=sm_120 \
+  -gencode arch=compute_120,code=compute_120 \
+  -cudart static -Xcompiler /MT \
+  -I engine -o slipstream-serve.exe engine/serve.cu
+```
+
+163 seconds and 26.8 MB here. `cuobjdump --list-elf` shows the sm_86, sm_89 and sm_120 cubins, the PTX for
+compute_120 lets a later architecture load it, and `dumpbin /DEPENDENTS` lists **WS2_32.dll and KERNEL32.dll and
+nothing else** - the static runtime means no CUDA redistributable and no Visual C++ runtime, so the whole dependency
+list for whoever downloads it is a driver. It serves on this card from its sm_120 cubin, checked.
+
+What that build does NOT establish: that the sm_86 and sm_89 cubins compute the right thing. Nobody on this project
+has a card of either generation. The test is the one in this document - the portable check's logits hash, which a
+second card has already reproduced bit for bit on sm_120 - and until somebody runs it on Ampere or Ada, a download
+should say which architectures were built and which were run. Compiling is not running.
+
+The dimensions are compiled in, so one binary serves one model: the 2B by default, the 9B only from a build carrying
+every flag in its `dims.txt`. A single download cannot be both.
+
 **The Titan RTX cannot run v2 as written**, and it is worth knowing why before spending an evening on it. The
 products are integer tensor-core instructions - `mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32` for the quantized
 matrices and `mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32` for the attention - and **both shapes, and bf16
