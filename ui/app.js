@@ -78,10 +78,28 @@ const api = (path) => (cfg.base || "") + path;
 const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n, d = 0) => n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 let hintTimer = 0;
+const KEYS = "Enter sends, Shift and Enter make a new line.";
+// What the last reply cost, prompt and all: the engine holds the whole conversation in its context, so this is
+// also roughly what the next request will carry. Said out loud only once there is a reason to care.
+function used() {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const m = turns[i].meter;
+    if (m) return (m.prompt || 0) + (m.tokens || 0);
+  }
+  return 0;
+}
+function rest() {
+  const ctx = engine.info?.context, u = used();
+  if (!ctx || !u || u / ctx < 0.45) return KEYS;
+  if (u >= ctx) return `The context of ${fmt(ctx)} tokens is full. The oldest exchange has to go.`;
+  const line = `${fmt(u)} of ${fmt(ctx)} tokens of context.`;
+  return u / ctx > 0.85 ? line + " The oldest exchange has to go soon." : line;
+}
+function settleHint() { clearTimeout(hintTimer); el.hint.textContent = rest(); }
 function flash(text) {
   el.hint.textContent = text;
   clearTimeout(hintTimer);
-  hintTimer = setTimeout(() => { el.hint.textContent = "Enter sends, Shift and Enter make a new line."; }, 3200);
+  hintTimer = setTimeout(settleHint, 3200);
 }
 
 // ---------------------------------------------------------------- Markdown
@@ -278,13 +296,14 @@ async function probe(byHand) {
     el.statusText.innerHTML = describe(true);
     el.helloP.innerHTML = describe(false);
     el.helloCmd.hidden = true;
+    settleHint();
   } catch {
     engine.up = false;
     el.status.dataset.state = "down";
     el.statusText.textContent = "no engine";
     const where = cfg.base || location.origin;
     el.helloP.innerHTML = `No engine answering at <span class="num">${esc(where)}</span>. Start it, and this line fills in by itself.`;
-    el.helloCmd.firstElementChild.textContent = "engine\\serve.exe <packed dir> 8 8212\npython ui\\serve-ui.py";
+    el.helloCmd.firstElementChild.textContent = "engine\\serve.exe <packed dir> 8 8212";
     el.helloCmd.hidden = false;
     probeWait = Math.min(probeWait * 1.6, 20000);
     probeTimer = setTimeout(probe, probeWait);
@@ -293,10 +312,10 @@ async function probe(byHand) {
 function describe(short) {
   const i = engine.info || {};
   const name = i.model || engine.model || "slipstream";
-  if (short) return i.weights ? `${name} &#183; ${esc(i.weights)}` : name;
+  if (short) return i.format ? `${esc(name)} &#183; ${esc(i.format)}` : esc(name);
   const parts = [];
-  if (i.weights) parts.push(esc(i.weights));
-  if (i.size_bytes) parts.push(`<span class="num">${fmt(i.size_bytes / 1e9, 2)}</span> GB`);
+  if (i.format) parts.push(`weights <span class="num">${esc(i.format)}</span>`);
+  if (i.layers && i.hidden) parts.push(`<span class="num">${fmt(i.layers)}</span> layers of <span class="num">${fmt(i.hidden)}</span>`);
   if (i.context) parts.push(`<span class="num">${fmt(i.context)}</span> tokens of context`);
   if (i.slots) parts.push(`<span class="num">${fmt(i.slots)}</span> slots`);
   if (i.device) parts.push(esc(i.device));
@@ -468,6 +487,7 @@ async function send(text) {
   if (failure) node.append(failureNode(failure));
 
   live = null; abort = null;
+  settleHint();
   toBottom(wasPinned);
   document.body.dataset.live = "0";
   el.send.disabled = !el.input.value.trim();
@@ -482,9 +502,10 @@ function failureNode(err) {
   note.innerHTML = `<b>${esc(err.message)}</b>`;
   if (overflow) {
     const roomy = turns.length >= 3;                               // there is an older exchange to give up
+    const ctx = engine.info?.context ? ` of ${fmt(engine.info.context)} tokens` : "";
     note.insertAdjacentHTML("beforeend", roomy
-      ? "<br>The engine's context holds the whole conversation. Dropping the oldest exchange makes room for this one."
-      : "<br>That message alone is longer than the engine's context. Shorten it, or start the engine with a larger one (ENGINE_CTX).");
+      ? `<br>The engine's context${ctx} holds the whole conversation. Dropping the oldest exchange makes room for this one.`
+      : `<br>That message alone is longer than the engine's context${ctx}. Shorten it, or start the engine with a larger one (ENGINE_CTX).`);
     const act = document.createElement("button");
     act.className = "act"; act.type = "button";
     act.textContent = roomy ? "Drop the oldest exchange and ask again" : "Take that message back";
@@ -526,7 +547,7 @@ el.form.addEventListener("submit", (ev) => {
 });
 $("new-chat").addEventListener("click", () => {
   if (live) abort?.abort();
-  turns = []; saveChat(); redraw(); el.input.focus();
+  turns = []; saveChat(); redraw(); settleHint(); el.input.focus();
   flash("A new conversation. The engine keeps nothing of the old one.");
 });
 document.addEventListener("keydown", (ev) => {

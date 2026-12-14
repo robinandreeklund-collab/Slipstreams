@@ -2,13 +2,16 @@
 
     python ui/mock-engine.py [--port 8212] [--rate 1571] [--ttft 18]
 
-It answers /health, /v1/models and /v1/chat/completions with exactly the bytes engine/serve.cu writes -- the same
-SSE framing, the same `</think>` convention, the same usage frame, the same 400 bodies -- and paces the tokens at
-the engine's measured rate, so the interface can be checked at speed. It is not an engine and knows no model.
+It answers /health, /v1/models, /v1/info and /v1/chat/completions with exactly the bytes engine/serve.cu writes
+-- the same SSE framing, the same `</think>` convention, the same usage frame, the same 400 bodies -- and paces
+the tokens at the engine's measured rate, so the interface can be checked at speed. Like the engine, it hands out
+the three files of the interface from three fixed paths and never takes a file name from a request. It is not an
+engine and knows no model.
 """
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -49,6 +52,11 @@ class Handler(BaseHTTPRequestHandler):
     rate = 1571.0
     ttft = 0.018
     seq = 0
+    files = {}                                              # three fixed paths, read once, as the engine does
+
+    INFO = {"model": "slipstream", "format": "s3p5h", "hidden": 2048, "layers": 24, "vocab": 248320,
+            "context": 1024, "slots": 8, "device": "a stand-in, not a card",
+            "multiprocessors": 170, "memory_gb": 31.8}
 
     def log_message(self, fmt, *args):
         pass
@@ -62,7 +70,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/health":
+        page = self.files.get("/index.html" if self.path == "/" else self.path)
+        if page:
+            body, kind = page
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == "/v1/info":
+            self.send_json(200, self.INFO)
+        elif self.path == "/health":
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", "2")
@@ -79,7 +97,7 @@ class Handler(BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
 
         prompt_tokens = sum(len(m.get("content", "")) // 4 + 8 for m in req.get("messages", []))
-        if prompt_tokens >= 1024:
+        if prompt_tokens >= self.INFO["context"]:
             return self.send_json(400, {"error": {"message": "the prompt does not fit in the context",
                                                   "type": "invalid_request_error"}})
 
@@ -87,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
         think = req.get("enable_thinking", True)
         text = ("\n" + THOUGHT + "\n</think>\n\n" if think else "") + LOREM
         pieces = [p for p in re.split(r"(\s+|[^\sA-Za-z0-9]+)", text) if p]       # roughly a token each
-        limit = int(req.get("max_tokens", 256))
+        limit = min(int(req.get("max_tokens", 256)), self.INFO["context"] - prompt_tokens + 1)   # as the engine clamps
         why = "stop"
         if len(pieces) > limit:
             pieces, why = pieces[:limit], "length"
@@ -144,10 +162,19 @@ def main():
     ap.add_argument("--port", type=int, default=8212)
     ap.add_argument("--rate", type=float, default=1571.0, help="tokens a second to pace at")
     ap.add_argument("--ttft", type=float, default=18.0, help="milliseconds before the first token")
+    ap.add_argument("--dir", default=os.path.dirname(os.path.abspath(__file__)), help="where the interface is")
+    ap.add_argument("--context", type=int, default=1024, help="the context to claim and to refuse past")
     args = ap.parse_args()
     Handler.rate, Handler.ttft = args.rate, args.ttft / 1000.0
-    print("[mock] 127.0.0.1:%d, %.0f tok/s, %.0f ms to first token" % (args.port, args.rate, args.ttft),
-          file=sys.stderr, flush=True)
+    Handler.INFO = dict(Handler.INFO, context=args.context)
+    for name, kind in (("index.html", "text/html; charset=utf-8"), ("app.css", "text/css; charset=utf-8"),
+                       ("app.js", "text/javascript; charset=utf-8")):
+        path = os.path.join(args.dir, name)
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                Handler.files["/" + name] = (f.read(), kind)
+    print("[mock] http://127.0.0.1:%d/  %.0f tok/s, %.0f ms to first token, %d files"
+          % (args.port, args.rate, args.ttft, len(Handler.files)), file=sys.stderr, flush=True)
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 
 
