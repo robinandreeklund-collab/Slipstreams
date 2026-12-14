@@ -576,3 +576,54 @@ Measured on the way and closed:
   2.00. The drafter needs the context it was built for; longer blocks are not had that way.
 - Where a block first goes wrong, the drafter's second candidate is the token 36.7 % of the time and the third or
   fourth another 31.6 %. That is the next thing to use: a sibling column at the position the block is unsure of.
+
+
+THE STEP GREW WITH THE POSITION: ATTENTION IN BLOCKS OF KEYS (2026-12-14, evening)
+==================================================================================
+
+The step was timed over 128 tokens and reported as 4.34 ms. Over 1,024 it was not 4.34 (Q4_STEPT, median of 64):
+
+  position       15..78   271..334   527..590   783..846   911..974
+  a key at a time  4,421      5,033      5,661      6,228      6,461 us
+  blocks of keys   4,156      4,166      4,173      4,176      4,184 us
+
+2.2 us a position, on ten attention layers: k4_attn_soft walked the cache one key at a time in every thread - a load
+and a multiply-add a key, each load waited for - 0.22 us a key a layer. A reply of 512 tokens over HTTP therefore ran
+at 197 a second on a step that was "230". Nothing in that sum is sequential. k4_attn_part takes 32 keys of one key
+head in a block, with all eight query heads that read it: scores (a warp four keys, a lane eight values of each), a
+softmax around the block's own maximum, the block's share of the value sum. k4_attn_comb brings the blocks to the
+common maximum and adds them. The grid covers the whole context and a block past the position returns at once, so
+the graph is the same at every position. The choice among finished blocks is not launched at all while the context
+fits the budget of 2,048 keys (it kept every key and scored them anyway: 12.7 us a layer in the profile).
+
+  1,024 tokens, mean step:   5,524 -> 4,178 us   (181.0 -> 239.3 tokens a second)
+  the step at position 15:   4,350 -> 4,137 us
+
+The sum is taken in another order, so the last bits differ and with them, on this model, some marginal choices: over
+414 forced positions 13 top-1 picks moved, all but one at margins under 0.6. Held against the float model on the
+held-out text (1,056 positions, 33 documents): KL 0.0687 +- 0.0134 and 90.9 % top-1 in blocks, 0.0712 +- 0.0132 and
+90.8 % a key at a time in the same build (Q4_ATTN_OLD=1). Chunks against steps: 0 of 256 differ. Draft against no
+draft: identical over 339 tokens. Step signature 1ec1d4c7.
+
+Two faults found on the way, both in the drafter's path and both fixed (commit 2994758): an else under the wrong if
+in serve_q4 threw every round's held guesses away unless the block log was on, and k4_ple_fin wrote the n-gram ring
+at the short length while reading it at the long one.
+
+  command line, standard prompt, drafted:  416.4 -> 471.8 tokens a second, 3.49 tokens a launch
+  best ms a launch by width 2..8:  5.30 5.38 5.64 5.95 6.41 6.39 6.78   (verify 8: 6.63 ms)
+
+One stream over HTTP, best of three, thinking off, 512 tokens; every reply the same with and without the drafter:
+
+                                   no drafter   drafter
+  a short story                       235.8      276.7
+  a Python function                   235.6      580.9
+  how a transformer picks a token     234.1      386.4
+  the planets table (273 tokens)      231.4      386.7
+  "def quicksort(arr):" continued     229.0      680.0
+  "The capital of France is"          232.7      484.7
+  "Once upon a time"                  232.3      319.7
+  the Python function, thinking on    233.5      482.4
+
+52.9 % of 11,192 guesses held, 2.90 tokens a block. The reference engine publishes about 226 without a drafter and
+462 to 637 with one: the plain path is ahead of it over HTTP now, code is inside its drafted range and above it on a
+continuation, prose is below. Floor 1,215: 5.2 x away undrafted, 2.1 x on code, 4.4 x on the story.

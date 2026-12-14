@@ -593,6 +593,133 @@ __global__ void k4_attn_sel(const float *iqb, const float *IG, float *score, uns
     }
 }
 // One block per (stream, query head), aHD threads: softmax over the attended tokens, the output times sigmoid(gate).
+// The same attention in blocks of keys. k4_attn_soft below walks the cache one key at a time in every thread - a
+// load and a multiply-add a key, each load waited for - so a step grew by 2.2 us a position: 4.35 ms at position 15,
+// 6.46 ms at position 940, on ten attention layers. Nothing in the sum is sequential. Here a block takes aCK keys of
+// one key head and all eight query heads that read it: scores (a warp four keys, a lane eight values of each), a
+// softmax inside the block around the block's own maximum, and the block's share of the value sum. k4_attn_comb then
+// rescales the blocks to the common maximum and adds them. The grid covers the whole context and a block past the
+// position returns at once, so the graph is the same at every position.
+// W: [column][key head][block][query head of it][aHD]; MS: the same down to the query head, {maximum, sum}.
+constexpr int aCK = 32, aHK = aQH / aKVH;
+static_assert(aHD == 256 && aHK == 8 && aCK % aRATIO == 0, "a lane holds eight values of a key and lanes 0..7 the eight query heads");
+__global__ void k4_attn_part(const float *qn, const float *Kc, const float *Vc, const unsigned char *keep, float *W, float *MS,
+                             const int *posd, int ctx, const Col *cc) {
+    __shared__ float sco[aHK][aCK];
+    __shared__ int live;
+    const int nck = ctx / aCK, b = blockIdx.x / (aKVH * nck), kv = blockIdx.x / nck % aKVH, c = blockIdx.x % nck, t0 = c * aCK;
+    if (cc && cc[b].slot < 0) return;
+    const int pos = cc ? cc[b].pos : posd[b], sb = cc ? cc[b].slot : b, n = pos + 1, done = n / aRATIO;
+    if (t0 >= n) return;
+    const bool all = done <= aBUDGET / aRATIO;
+    const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, d = threadIdx.x;
+    float q[aHK][8];
+    #pragma unroll
+    for (int h = 0; h < aHK; ++h) {
+        const float *qp = qn + ((size_t)b * aQH + kv * aHK + h) * aHD;
+        const float4 a = *(const float4 *)(qp + 4 * lane), e = *(const float4 *)(qp + 128 + 4 * lane);
+        q[h][0] = a.x; q[h][1] = a.y; q[h][2] = a.z; q[h][3] = a.w; q[h][4] = e.x; q[h][5] = e.y; q[h][6] = e.z; q[h][7] = e.w;
+    }
+    float4 k0[4], k1[4];                                     // the four keys of this warp, all loads out before any is used
+    #pragma unroll
+    for (int g = 0; g < 4; ++g) {
+        const float *k = Kc + (((size_t)sb * ctx + t0 + w + 8 * g) * aKVH + kv) * aHD;
+        k0[g] = *(const float4 *)(k + 4 * lane); k1[g] = *(const float4 *)(k + 128 + 4 * lane);
+    }
+    const float scale = 1.0f / sqrtf((float)aHD);
+    #pragma unroll
+    for (int g = 0; g < 4; ++g) {
+        const int t = t0 + w + 8 * g;
+        const bool on = t < n && (all || t >= done * aRATIO || keep[(size_t)b * (ctx / aRATIO) + t / aRATIO]);
+        float mine = 0;
+        #pragma unroll
+        for (int h = 0; h < aHK; ++h) {
+            float v = k0[g].x * q[h][0];
+            v = fmaf(k0[g].y, q[h][1], v); v = fmaf(k0[g].z, q[h][2], v); v = fmaf(k0[g].w, q[h][3], v);
+            v = fmaf(k1[g].x, q[h][4], v); v = fmaf(k1[g].y, q[h][5], v); v = fmaf(k1[g].z, q[h][6], v); v = fmaf(k1[g].w, q[h][7], v);
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+            if (lane == h) mine = v;
+        }
+        if (lane < aHK) sco[lane][w + 8 * g] = on ? mine * scale : -INFINITY;
+    }
+    __syncthreads();
+    if (w == 0) {                                            // a lane a key: the softmax of each query head inside the block
+        float mxs[aHK], sms[aHK];
+        #pragma unroll
+        for (int h = 0; h < aHK; ++h) {
+            const float sv = sco[h][lane];
+            float mx = sv;
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+            const float pr = sv == -INFINITY ? 0.0f : expf(sv - mx);
+            float sm = pr;
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) sm += __shfl_xor_sync(0xffffffffu, sm, o);
+            sco[h][lane] = pr; mxs[h] = mx; sms[h] = sm;
+        }
+        if (lane < aHK) {
+            float *ms = MS + ((((size_t)b * aKVH + kv) * nck + c) * aHK + lane) * 2;
+            float m = mxs[0], z = sms[0];
+            #pragma unroll
+            for (int h = 1; h < aHK; ++h) if (lane == h) { m = mxs[h]; z = sms[h]; }
+            ms[0] = m; ms[1] = z;
+        }
+        if (lane == 0) live = mxs[0] != -INFINITY;           // the mask is the same for every query head
+    }
+    __syncthreads();
+    if (!live) return;
+    float acc[aHK] = {};
+    #pragma unroll
+    for (int j0 = 0; j0 < aCK; j0 += 8) {
+        float v[8];
+        #pragma unroll
+        for (int u = 0; u < 8; ++u) v[u] = Vc[(((size_t)sb * ctx + t0 + j0 + u) * aKVH + kv) * aHD + d];
+        #pragma unroll
+        for (int u = 0; u < 8; ++u)
+            #pragma unroll
+            for (int h = 0; h < aHK; ++h) acc[h] = fmaf(sco[h][j0 + u], v[u], acc[h]);
+    }
+    float *wp = W + ((((size_t)b * aKVH + kv) * nck + c) * aHK) * aHD + d;
+    #pragma unroll
+    for (int h = 0; h < aHK; ++h) wp[(size_t)h * aHD] = acc[h];
+}
+// The blocks of one query head, brought to the common maximum and added. A block that held no key has weight zero,
+// and what it left in W is an older finite sum, so the product is an exact zero and the loop needs no branch.
+__global__ void k4_attn_comb(const float *W, const float *MS, const float *proj, int stride, float *out, const int *posd, int ctx, const Col *cc) {
+    extern __shared__ float wsh[];                           // [ctx / aCK] weights, then 8 for the reductions
+    const int b = blockIdx.x / aQH, hq = blockIdx.x % aQH; if (cc && cc[b].slot < 0) return;
+    const int kv = hq / aHK, h = hq % aHK, pos = cc ? cc[b].pos : posd[b], nck = ctx / aCK, nc = (pos + aCK) / aCK, d = threadIdx.x, lane = d & 31;
+    float *red = wsh + nck;
+    const float *ms = MS + ((((size_t)b * aKVH + kv) * nck) * aHK + h) * 2;
+    const float *wv = W + ((((size_t)b * aKVH + kv) * nck) * aHK + h) * aHD + d;
+    float mx = -INFINITY;
+    for (int c = d; c < nc; c += aHD) mx = fmaxf(mx, ms[(size_t)c * aHK * 2]);
+    #pragma unroll
+    for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+    if (lane == 0) red[d >> 5] = mx;
+    __syncthreads();
+    mx = red[0];
+    #pragma unroll
+    for (int i = 1; i < aHD / 32; ++i) mx = fmaxf(mx, red[i]);
+    __syncthreads();
+    float part = 0;
+    for (int c = d; c < nc; c += aHD) {
+        const float m = ms[(size_t)c * aHK * 2], wgt = m == -INFINITY ? 0.0f : expf(m - mx);
+        wsh[c] = wgt; part = fmaf(wgt, ms[(size_t)c * aHK * 2 + 1], part);
+    }
+    #pragma unroll
+    for (int o = 16; o > 0; o >>= 1) part += __shfl_xor_sync(0xffffffffu, part, o);
+    if (lane == 0) red[d >> 5] = part;
+    __syncthreads();
+    float sum = 0;
+    #pragma unroll
+    for (int i = 0; i < aHD / 32; ++i) sum += red[i];
+    float acc = 0;
+    #pragma unroll 8
+    for (int c = 0; c < nc; ++c) acc = fmaf(wsh[c], wv[(size_t)c * aHK * aHD], acc);
+    out[(size_t)b * aOUT + hq * aHD + d] = acc / sum * sigm(proj[(size_t)b * stride + hq * 2 * aHD + aHD + d]);
+}
 __global__ void k4_attn_soft(const float *qn, const float *Kc, const float *Vc, const unsigned char *keep, const float *proj, int stride,
                              float *sc, float *out, const int *posd, int ctx, const Col *cc) {
     __shared__ float qsh[aHD], red[aHD];
@@ -944,6 +1071,7 @@ struct Engine4 {
     float *invf;
     // per step
     int *tok, *pick, *hist, *sel, *ctl, *posd, *hold; float *rl; float *hs, *hn, *xf, *inj, *xt, *ymix, *proj, *yout, *ysgu, *ysh, *ykv, *logits, *xts, *xte, *yg, *yd, *wsel, *sgw;
+    float *aW = nullptr, *aMS = nullptr; bool attn_old = getenv("Q4_ATTN_OLD") != nullptr;   // the attention in blocks of keys; Q4_ATTN_OLD: a key at a time
     float *qkv, *meta, *gout, *qn, *iqb, *score, *asc, *aout; unsigned char *keep; signed char *x8, *x8s, *x8e; XJob *j1, *j2; int *loc, *njobs, *lst; bool grouped = false;
     cudaStream_t s = nullptr;
     // --profile: every stage is launched PROF times in a row between two synchronizations and its time is the mean.
@@ -1022,7 +1150,7 @@ struct Engine4 {
     }
     void load(const std::string &dir, const std::string &tag, int streams, int context, int cols = 0) {
         slots = streams; const int NS = streams;             // the state below is per sequence, everything else per column of a launch
-        B = std::max(streams, cols); B8 = (B + 7) / 8 * 8; cap = B8; ctx = context / aRATIO * aRATIO; J = B * mTOPK;
+        B = std::max(streams, cols); B8 = (B + 7) / 8 * 8; cap = B8; ctx = context / aCK * aCK; J = B * mTOPK;      // whole blocks of keys (aCK is a multiple of aRATIO)
         CK(cudaSetDeviceFlags(cudaDeviceMapHost));
         CK(cudaStreamCreate(&s)); s0 = s2 = s3 = s; if (!prof && !skip && !getenv("Q4_NOFORK")) CK(cudaStreamCreate(&s2));
         if ((warm || warmx || warmg) && !prof && !skip) { CK(cudaStreamCreate(&s3)); CK(cudaMalloc(&wsink, 4)); CK(cudaMemset(wsink, 0, 4)); }
@@ -1073,6 +1201,7 @@ struct Engine4 {
         qkv = z<float>((size_t)B * gCONV); meta = z<float>((size_t)B * 2 * gVH); gout = z<float>((size_t)B8 * gOUT);
         qn = z<float>((size_t)B * aQH * aHD); iqb = z<float>((size_t)B * aIH * aID); score = z<float>((size_t)B * (ctx / aRATIO)); keep = z<unsigned char>((size_t)B * (ctx / aRATIO));
         asc = z<float>((size_t)B * aQH * ctx); aout = z<float>((size_t)B8 * aOUT);
+        aW = z<float>((size_t)B * aKVH * (ctx / aCK) * aHK * aHD); aMS = z<float>((size_t)B * aKVH * (ctx / aCK) * aHK * 2);
         configure(NS);
         std::vector<int> h0(2 * B8, tEOS); CK(cudaMemcpy(hist, h0.data(), h0.size() * 4, cudaMemcpyHostToDevice));
     }
@@ -1354,8 +1483,11 @@ struct Engine4 {
                 run("attention: in product", [&] { mm(l.in, x8, xt, proj, aNQKV); });
                 run("attention: prepare", [&] { k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx, cc, 0, aVEC, cc ? 1 : 0);
                     if (cc) k4_attn_prep<<<B, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx, cc, aVEC - 1, 1, 2); });
-                run("attention: select", [&] { k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, ctx, cc); });
-                run("attention: softmax", [&] { k4_attn_soft<<<B * aQH, aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, proj, aNQKV, asc, aout, pos, ctx, cc); });
+                // The choice among finished blocks matters only past the budget: a context that fits keeps every key.
+                if (attn_old || ctx > aBUDGET) run("attention: select", [&] { k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, ctx, cc); });
+                if (attn_old) run("attention: softmax", [&] { k4_attn_soft<<<B * aQH, aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, proj, aNQKV, asc, aout, pos, ctx, cc); });
+                else run("attention: softmax", [&] { k4_attn_part<<<B * aKVH * (ctx / aCK), aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, aW, aMS, pos, ctx, cc);
+                    k4_attn_comb<<<B * aQH, aHD, (ctx / aCK + 8) * sizeof(float), s>>>(aW, aMS, proj, aNQKV, aout, pos, ctx, cc); });
                 run("out: round", [&] { k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt); });
                 if (calf) cal_x(cn[2], x8, xt, B, aOUT);
             }
@@ -1678,6 +1810,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!df && !hf && !e.prof && !getenv("Q4_NOGRAPH") && !e.graph) e.capture();
+    const bool stept = getenv("Q4_STEPT") != nullptr; std::vector<double> stepv;   // Q4_STEPT: the step's time by position, 64 at a time
     for (int n = n0; n < total; ++n) {
         const int tok = n < (int)prompt.size() ? prompt[n] : out.back();
         const int forced = n < (int)prompt.size() ? tok : -1;
@@ -1708,6 +1841,7 @@ int main(int argc, char **argv) {
         if (n >= (int)prompt.size() - 1) for (int b = 0; b < e.B; ++b) sig[b] = sig[b] * 1000003u + (unsigned)pk[b];
         if (n >= (int)prompt.size() - 1) out.push_back(pk[0]);
         if (n >= (int)prompt.size() && !df && !hf) { gen_us += us; ++gen_n; best_us = std::min(best_us, us); }
+        if (stept && n >= (int)prompt.size()) { stepv.push_back(us); if (stepv.size() == 64) { std::sort(stepv.begin(), stepv.end()); printf("steps at position %d..%d: median %.0f us, best %.0f\n", n - 63, n, stepv[32], stepv[0]); stepv.clear(); } }
         if (df) {
             CK(cudaMemcpy(lg.data(), e.logits, (size_t)nV * 4, cudaMemcpyDeviceToHost));
             std::vector<int> idx(nV); for (int i = 0; i < nV; ++i) idx[i] = i;
