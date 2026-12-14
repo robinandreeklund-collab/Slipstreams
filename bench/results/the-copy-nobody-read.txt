@@ -37,3 +37,37 @@ What it cost
 Nothing measurable. The portable check is bit-identical on both models - 2B FBA0FC30..., 9B 338DE218... - and a step
 at one stream is 934 us against 929 before, inside the noise of a machine that is packing another model. Loading is
 slightly faster, since 4.16 GB of the 9B is no longer read from disk or copied across the bus.
+
+
+A second pass: what else the card held and no kernel read
+========================================================
+The 4-bit copy turned up by accident, while measuring whether the 9B could fit an 8 GB card. That is a bad way to
+find 4.16 GB, so every allocation in the engine was read afterwards. One more class turned up.
+
+v1's loader allocates one stream's worth of state for every layer - the attention cache as fp32 (Kc, Vc) and as bf16
+(K16, V16), the DeltaNet state (S) and its convolution taps (saved) - and v2's init replaces all of it with
+per-stream buffers of its own, overwriting the pointers. The fp32 pair is read only by v1's own attention kernel and
+never by this engine at all. Nothing was freed.
+
+  model   at 1,024 tokens   at 8,192 tokens
+     2B           56 MB            ~300 MB
+     9B          147 MB            ~855 MB
+
+The attention part grows with the context, so the waste grew with the thing a user is most likely to raise.
+Measured after freeing it, against an idle reading:
+
+  model          before   after
+     2B         1.95 GB   1.89 GB
+     9B         4.97 GB   4.83 GB
+     9B, 8,192 tokens       6.59 GB
+
+So the 9B serves an 8,192-token context on an 8 GB card with room to spare. Before today's two changes the same
+configuration would have wanted about 11.5 GB: 6.59 plus the 4.16 of 4-bit copies plus the 0.85 of caches nothing
+reads.
+
+Both checks are unchanged - 2B FBA0FC30..., 9B 338DE218... - which is what freeing memory that is never read should
+look like.
+
+The general lesson, written down because it cost two passes: this engine builds its per-stream world on top of a
+single-stream engine's, and every buffer the older one allocates is dead the moment the newer one replaces its
+pointer. The place to look for more is any pointer v2 assigns that v1's load already filled.

@@ -171,7 +171,13 @@ stays in its files and the host looks up the 16 rows a token needs.
 
 **One graph per step.** Tokens, positions and all state live on the device, so a decode step is the same chain of
 kernels every time. It is captured once as a CUDA graph and launched once per token. A kernel inside the graph costs
-0.8 microseconds to start (`bench/gridsync.cu`), so the step time is the kernels' own latency.
+0.8 microseconds to start on this machine (`bench/gridsync.cu`), so the step time is the kernels' own latency. That
+figure is awaiting a retake on a quiet host: a second card of the same architecture measures 0.40 microseconds a
+node, flat from 64 to 1,024 nodes, and the launch share of a step was corrected from a third to about 18 % when the
+first measurement here turned out to have been taken while the machine was packing a model (see
+`bench/results/what-a-launch-costs.txt`, where every number carries the same mark, and `bench/quiet-machine.ps1`,
+which refuses to measure above 12 % processor or 5 % card load). If 0.40 is what a quiet host gives here as well,
+the launch share is half of 18 %.
 
 **All streams share one read of the weights.** A matrix product is `y[stream] = W x[stream]` for every stream in the
 batch at once, so the weights cross the memory bus once per step regardless of how many requests are running.

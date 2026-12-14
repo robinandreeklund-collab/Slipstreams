@@ -2161,6 +2161,17 @@ struct Batch {
         tok = e.zalloc<int>(B); out = e.zalloc<int>((size_t)B * ctx); margin = e.zalloc<float>((size_t)B * ctx); st = e.zalloc<int>((size_t)B * 256);
         gpre = e.zalloc<float>(C * LH * PRE);
         mpart = e.zalloc<float>(C * QH * (ctx / CH)); lpart = e.zalloc<float>(C * QH * (ctx / CH)); opart = e.zalloc<float>(C * QH * (ctx / CH) * HD);
+        // v1's loader has already allocated one stream's worth of state for every layer, and the buffers below
+        // replace all of it. Whatever it allocated is freed first: 56 MB for the 2B and 147 MB at the default 1,024
+        // context for the 9B, and eight times the attention part of that at 8,192 - memory that no kernel in this
+        // engine ever reads. Same class of waste as the 4-bit copy the loader used to upload (f33baf3), found by
+        // reading every allocation after that one turned up by accident.
+        for (int i = 0; i < LAYERS; ++i) {
+            Layer &l = e.L[i];
+            for (void *d : {(void *)l.Kc, (void *)l.Vc, (void *)l.K16, (void *)l.V16, (void *)l.S, (void *)l.saved})
+                if (d) CK(cudaFree(d));
+            l.Kc = l.Vc = l.S = l.saved = nullptr; l.K16 = l.V16 = nullptr;
+        }
         for (int i = 0; i < LAYERS; ++i) {
             Layer &l = e.L[i];
             if (l.delta) { l.saved = e.zalloc<float>((size_t)B * 4 * CONV); l.S = e.zalloc<float>((size_t)B * LH * LD * LD / (gdn_half ? 2 : 1));
