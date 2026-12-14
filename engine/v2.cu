@@ -1918,7 +1918,10 @@ struct Batch {
     // Tokens the draft head picks its draft among (V2_MTP_ROWS). A draft only has to be right often, and the output
     // layer is the larger half of a draft's cost, so the default reads the first 98,304 rows of it: that is 4 %
     // more tokens per second than the whole vocabulary on 2B, and 3 points fewer drafts held.
-    int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : 98304;
+    // Rows of the vocabulary the draft head picks among. Measured over 300 tokens: 32,768 rows draft as well as
+    // 98,304 (the first draft is right 71.7 % against 71.9 %, the chained second 30.7 % against 28.7 %) and read
+    // 29 MB a pass instead of 88. At 8,192 the first draft falls to 60.8 %, so that is past the knee.
+    int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : 32768;
     bool mtp_on = false; Layer M; QMat mfc; const float *m_ne = nullptr, *m_nh = nullptr, *m_norm = nullptr;   // the draft head (load_mtp)
     float *mh = nullptr, *mh2 = nullptr, *hfin = nullptr, *memb = nullptr; int *mst = nullptr, *mpick = nullptr, *mtok = nullptr, *mforce = nullptr; char *mtp_base = nullptr;
     int cmax = 0;                                        // the widest launch: buffers per column are allocated for this many
@@ -2919,7 +2922,12 @@ int main(int argc, char **argv) {
         }
         CK(cudaMemset(bt.st, 0, (size_t)B * 256 * sizeof(int)));
         const bool mtp = getenv("V2_MTP") && bt.load_mtp(argv[1]);   // V2_MTP=1: the drafts come from the model's draft head
-        struct Mail { int tok[2], pos[2], pick[2], force[2], draft[2]; }; Mail *mail; CK(cudaHostAlloc(&mail, sizeof(Mail), cudaHostAllocDefault));
+        // V2_MTP2=1: after its draft, the head runs once more on its own pick, one position on, with the trunk's
+        // hidden state unchanged - there is no newer one, since the big model has not seen the drafted token yet.
+        // That staleness is the whole question, and what this counts is how often the second draft is right anyway.
+        const bool mtp2 = mtp && getenv("V2_MTP2");
+        struct Mail { int tok[2], pos[2], pos2[2], pick[2], force[2], draft[2], draft2[2]; };
+        Mail *mail; CK(cudaHostAlloc(&mail, sizeof(Mail), cudaHostAllocDefault));
         const cudaStream_t s = bt.base.s;
         cudaGraphExec_t pass[2];
         for (int c = 0; c < 2; ++c) {
@@ -2931,7 +2939,16 @@ int main(int argc, char **argv) {
             if (mtp) { CK(cudaMemcpyAsync(bt.mst, &mail->pos[0], sizeof(int), cudaMemcpyHostToDevice, s)); CK(cudaMemcpyAsync(bt.mst + 256, &mail->pos[1], sizeof(int), cudaMemcpyHostToDevice, s));
                        CK(cudaMemcpyAsync(bt.mforce, mail->force, 2 * sizeof(int), cudaMemcpyHostToDevice, s)); }
             bt.step(true);
-            if (mtp) { k_mtp_tok<<<1, 2, 0, s>>>(bt.ppick, bt.mforce, bt.mtok); bt.mtp_step(); CK(cudaMemcpyAsync(mail->draft, bt.mpick, 2 * sizeof(int), cudaMemcpyDeviceToHost, s)); }
+            if (mtp) {
+                k_mtp_tok<<<1, 2, 0, s>>>(bt.ppick, bt.mforce, bt.mtok); bt.mtp_step();
+                CK(cudaMemcpyAsync(mail->draft, bt.mpick, 2 * sizeof(int), cudaMemcpyDeviceToHost, s));
+                if (mtp2) {                                  // the head again, on its own pick
+                    CK(cudaMemcpyAsync(bt.mst, &mail->pos2[0], sizeof(int), cudaMemcpyHostToDevice, s));
+                    CK(cudaMemcpyAsync(bt.mst + 256, &mail->pos2[1], sizeof(int), cudaMemcpyHostToDevice, s));
+                    k_mtp_tok<<<1, 2, 0, s>>>(bt.mpick, bt.mforce, bt.mtok); bt.mtp_step();
+                    CK(cudaMemcpyAsync(mail->draft2, bt.mpick, 2 * sizeof(int), cudaMemcpyDeviceToHost, s));
+                }
+            }
             CK(cudaMemcpyAsync(mail->pick, bt.ppick, 2 * sizeof(int), cudaMemcpyDeviceToHost, s));
             CK(cudaStreamEndCapture(s, &g)); CK(cudaGraphInstantiate(&pass[c], g, 0)); CK(cudaGraphDestroy(g));
         }
@@ -2939,10 +2956,12 @@ int main(int argc, char **argv) {
         int p = 0, x = prompt[0], passes = 0, pairs = 0, held = 0; unsigned long long rng = 88172645463325252ull;
         for (; p + 1 < (int)prompt.size(); ++p) {                // the prompt, a position per pass
             mail->tok[0] = prompt[p]; mail->tok[1] = 0; mail->pos[0] = p; mail->pos[1] = p + 1; mail->force[0] = prompt[p + 1]; mail->force[1] = -1;
+            mail->pos2[0] = p + 1; mail->pos2[1] = p + 2;
             CK(cudaGraphLaunch(pass[0], s)); CK(cudaStreamSynchronize(s));
         }
         x = prompt.back(); mail->force[0] = mail->force[1] = -1;
         int nd = -1, drafted = 0;                                // the head's draft of the token after x (none yet)
+        int tried2 = 0, hit1 = 0, hit2 = 0, both2 = 0;
         const auto ta = clk::now();
         while ((int)G.size() < n_new && p + 2 < ctx) {
             const size_t at = G.size();
@@ -2951,13 +2970,26 @@ int main(int argc, char **argv) {
             if (two && mtp) { d = nd; ++drafted; }
             else if (two) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; d = (double)(rng >> 11) / 9007199254740992.0 < q ? R[at] : (R[at] + 1) % V; }
             mail->tok[0] = x; mail->tok[1] = d; mail->pos[0] = p; mail->pos[1] = p + 1;
+            mail->pos2[0] = p + 1; mail->pos2[1] = p + 2;
             CK(cudaGraphLaunch(pass[two], s)); CK(cudaStreamSynchronize(s)); ++passes; pairs += two;
+            // The second draft of this pass is a guess at the token after the one the first draft guesses, so it is
+            // right only if both are: that pair is what a three-wide pass would hold, and this counts it.
+            if (mtp2 && two) {
+                const int c = mail->pick[0] == d ? 1 : 0;    // the column whose chain carries on
+                const int d1 = c ? mail->draft[1] : mail->draft[0], d2 = c ? mail->draft2[1] : mail->draft2[0];
+                const size_t nx = at + (c ? 2 : 1);
+                if (nx + 1 < R.size()) { ++tried2; hit1 += d1 == R[nx]; hit2 += d2 == R[nx + 1]; both2 += d1 == R[nx] && d2 == R[nx + 1]; }
+            }
             G.push_back(mail->pick[0]); x = mail->pick[0]; ++p; nd = mtp ? mail->draft[0] : -1;
             if (two && mail->pick[0] == d) { G.push_back(mail->pick[1]); x = mail->pick[1]; ++p; ++held; nd = mtp ? mail->draft[1] : -1; }
         }
         const double tms = ms(ta, clk::now());
         int differ = -1; for (int i = 0; i < std::min((int)G.size(), n_new); ++i) if (G[i] != R[i]) { differ = i; break; }
         if (mtp) printf("PAIR: drafts from the draft head: %d sent, %d held (%.1f %%)\n", drafted, held, drafted ? 100.0 * held / drafted : 0.0);
+        if (mtp2 && tried2)
+            printf("PAIR: chained drafts over %d passes: the first right %.1f %%, the second %.1f %%, both %.1f %% "
+                   "-> %.2f tokens a pass against %.2f with one draft\n", tried2, 100.0 * hit1 / tried2, 100.0 * hit2 / tried2,
+                   100.0 * both2 / tried2, 1.0 + (double)hit1 / tried2 + (double)both2 / tried2, 1.0 + (double)hit1 / tried2);
         printf("PAIR: drafts right with probability %.2f: %d tokens in %d passes (%d with a draft, %d held), %.2f ms = %.1f tok/s, %.1f us/pass, %.2f tokens per pass; %s\n",
                q, (int)G.size(), passes, pairs, held, tms, G.size() / tms * 1e3, tms * 1e3 / std::max(1, passes), (double)G.size() / std::max(1, passes),
                differ < 0 ? "tokens equal to plain decoding" : "tokens DIFFER from plain decoding");

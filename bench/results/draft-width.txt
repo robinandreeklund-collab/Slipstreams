@@ -1,0 +1,45 @@
+Two drafts a pass, and what the draft head needs to read
+========================================================
+
+Where the pair scheme stands. One draft a pass, from the model's own draft head, and no draft at every GR-th
+position (GR = 8, where the DeltaNet kernel folds its pending terms into the state rows): that caps the scheme at
+about 1.88 tokens a pass, and 1.88 is what it reaches. The draft head is not the limit - its drafts are held 70 to
+91 % of the time depending on the text - so the next token a pass has to come from a wider pass, not better drafts.
+
+A second draft has to be chained
+--------------------------------
+The head takes the trunk's final hidden state and the token, and gives the next token. A draft for the position
+after the drafted one therefore has to run the head on its own pick, one position on, with the trunk's hidden state
+unchanged: the big model has not seen the drafted token yet, so there is no newer state to give it. Whether that
+staleness ruins it is the question, and V2_MTP2=1 counts the answer on the states the engine visits.
+
+Over 167 passes of 300 tokens, with 98,304 rows:
+  the first draft right 71.9 %, the chained second 28.7 %, both 26.9 %
+  -> 1.99 tokens a pass against 1.72 with one draft, a sixth more
+
+So the second draft survives the stale state, if barely: a bit better than one in four. A three-wide pass would hold
+the known token and two drafts, and the pass itself costs almost nothing more - the products read the same weights
+whatever the column count, which is why eight streams reach 4.5 times one stream's tokens. What it does cost is a
+second run of the draft head.
+
+What the draft head reads, and how little it needs
+--------------------------------------------------
+The head picks among the first mtp_rows tokens of the vocabulary, frequent tokens having low ids. At 98,304 rows
+that is 88 MB of the roughly 1,010 MB a pass reads - about 12 %, and two runs would eat most of the sixth that the
+second draft wins. Sweeping it (300 tokens, the same text):
+
+   rows    first draft    chained second    both    tokens a pass
+  98,304      71.9 %          28.7 %       26.9 %       1.99
+  32,768      71.7 %          30.7 %       26.5 %       1.98
+   8,192      60.8 %          26.1 %       22.2 %       1.83
+   2,048      45.9 %          21.6 %       15.7 %       1.62
+
+32,768 rows draft exactly as well as 98,304 and read 29 MB instead of 88, so that is the new default: 59 MB less a
+pass on the pair path, with nothing given up. The knee is between 32,768 and 8,192. None of this can change what
+the engine answers - a draft is only ever a guess that the next pass confirms, and every run above printed "tokens
+equal to plain decoding".
+
+With the head at 32,768 rows a run of it is about 6 % of a pass, so a three-wide pass costs 6 % and wins 15 %. That
+is the case for building it. It needs the state kernels to take three columns, which is where the work is: the
+attention path loops over the pair's two columns, and the DeltaNet kernel's fold decides which positions can carry
+a draft at all.
