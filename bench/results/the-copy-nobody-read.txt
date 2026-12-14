@@ -1,0 +1,39 @@
+The 4-bit copy the engine kept on the card and never read
+=========================================================
+With V2_Q set, every product reads the trellis-coded matrices. The 4-bit copy of the same matrices was uploaded
+anyway, because that is what weights.bin holds and the loader uploaded weights.bin whole - one allocation, with the
+norms and the embedding inside it, so nothing could be freed afterwards either.
+
+What it cost, from the manifests:
+
+  model   weights.bin   the replaced matrices   what the card still needs
+     2B      0.99 GB         0.72 GB (73 %)              0.27 GB
+     9B      4.69 GB         4.16 GB (89 %)              0.54 GB
+
+Measured on the card, peak against an idle reading:
+
+  model   before   after
+     2B        -   1.95 GB
+     9B   9.30 GB  4.97 GB
+
+So the 9B now fits an 8 GB card with three gigabytes to spare, where before it could not be loaded at all. The 2B's
+own saving, 0.72 GB, is the difference between one stream and several at a long context on a small card.
+
+How
+---
+The loader is told, before it reads a byte, which matrices a quantized file replaces - the names come from that
+file's own index. Those tensors are not uploaded and not read from disk, and what remains is packed together so the
+card holds no gaps. It follows the quantized file rather than the model, so every pack gets this, the ones not made
+yet included.
+
+Two things had to move for it. The replacement used to be keyed by the 4-bit copy's address on the card, which only
+works while that copy exists; matrices are keyed by name now. And the engine decides a model's shape by whether
+head.W is present - with the head replaced and not uploaded, a 9B refused to start, saying it had no output head of
+its own. The shape now comes from the manifest and the weights from what was uploaded, which is the honest split:
+the manifest says what the model HAS, the upload says what the card HOLDS.
+
+What it cost
+------------
+Nothing measurable. The portable check is bit-identical on both models - 2B FBA0FC30..., 9B 338DE218... - and a step
+at one stream is 934 us against 929 before, inside the noise of a machine that is packing another model. Loading is
+slightly faster, since 4.16 GB of the 9B is no longer read from disk or copied across the bus.
