@@ -432,10 +432,13 @@ constexpr float CEN8 = 128.0f;
 template <int NO, int WR = 0, int BITS = 2>
 __global__ void k_chead(const uint32_t *__restrict__ C, const float *__restrict__ srow, uint32_t lvl,
                         const signed char *__restrict__ x8, const float *__restrict__ xt, Top *top,
-                        int N, int K, int nsg, int ystride, float *lg = nullptr, int lgstride = 0) {
+                        int N, int K, int nsg, int ystride, float *lg = nullptr, int lgstride = 0,
+                        const int *__restrict__ glist = nullptr) {
     const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
-    const int rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, rs = rb * (int)(blockDim.x >> 5) + warp;
-    const bool live = rs * 16 < N;
+    const int rb = blockIdx.x / nsg, sg = blockIdx.x % nsg, rw = rb * (int)(blockDim.x >> 5) + warp;
+    const int gl = glist ? glist[rw] : rw;                   // the set this warp reads; negative is a dead slot
+    const int rs = gl < 0 ? 0 : gl;
+    const bool live = rs * 16 < N && gl >= 0;
     x8 += (size_t)sg * 8 * NO * K; xt += (size_t)sg * 8 * NO * 2; top += (size_t)sg * 8 * NO * ystride;
     if (WR) lg += (size_t)sg * 8 * NO * lgstride;
     const uint32_t *w = C + (size_t)(live ? rs : 0) * (K / 64) * BITS * 32 + lane;   // one word a half, or one for both
@@ -485,7 +488,10 @@ __global__ void k_chead(const uint32_t *__restrict__ C, const float *__restrict_
                 const Top u = {__shfl_xor_sync(0xffffffffu, tp.v, d), __shfl_xor_sync(0xffffffffu, tp.i, d), __shfl_xor_sync(0xffffffffu, tp.s, d)};
                 top_merge(tp, u);
             }
-            if (g == 0 && rs < ystride) top[(size_t)(o * 8 + 2 * t + j) * ystride + rs] = tp;
+            // With a list the result goes to the slot, not the set: the next stage then reads a dense array, while
+            // the row ids inside it stay the real ones, so a set is still named by its best row divided by sixteen.
+            const int ws = glist ? rw : rs;
+            if (g == 0 && ws < ystride) top[(size_t)(o * 8 + 2 * t + j) * ystride + ws] = tp;
         }
     }
 }
