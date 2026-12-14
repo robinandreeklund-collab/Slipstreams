@@ -15,14 +15,28 @@ what was done, what came out, and what is still open.
 | `bench/ab-interleave.sh` | the round-robin A/B script every keep/drop decision was taken with (`STREAMS=n` for many streams; flags token-line changes) |
 | `bench/pair-interleave.sh` | the same for pass mode (`V2_PAIR...`): tok/s, us/pass, tokens/pass, "tokens equal" |
 
-The engine code is unchanged. The measurements came in five rounds:
+The engine code is unchanged. The measurements came in six rounds:
 1. `b6fb3ac`: sweeps, profile, the tables further down.
 2. `cc6a00c`: everything re-run against `b6fb3ac` binaries, run interleaved.
 3. `65a6a03`: the open items of the first two rounds.
 4. `dfb7ad0`: the list in `next-on-the-second-card.txt`.
-5. **`711a833`, the latest `main`** (merged into this branch): the conveyor as a curve over its block count.
+5. `711a833`: the conveyor as a curve over its block count.
+6. **`085ff02`, the latest `main`** (merged into this branch): the conveyor across batch sizes.
 
 Each round is a section of `rtx-5060-ti.txt`. The short version follows, newest first.
+
+## Round 6 at `085ff02`: the conveyor across batch sizes
+
+- **Correctness**: the hash is unchanged, and the token line is equal.
+- **On this card the conveyor should switch off from 16 streams, not 32 (`V2_PF1_MAXB=8`).**
+  - Conveyor off, against the default 36 blocks: 16 streams -3.8 %, 24 streams -12.4 %, 32 streams -13.7 %
+    (5,534 -> 4,778 us).
+  - At 8 streams it still wins: off costs +216 us. 24-36 blocks is a plateau there, so 36 stays.
+  - At 64 streams, turning it on costs +11.6 %, so the present switch-off there is right.
+  - `V2_PF1_MAXB=8` alone: 16 streams -3.6 %, 8 streams unchanged.
+- **The optimum moves with batch size.** More streams means more compute per byte read, so the conveyor's SMs
+  cost more than its prefetch saves. That happens between 8 and 16 streams on 36 SMs, and at 32+ on 170.
+- Suggest `MAXB = 32 x SMs / 170`, rounded to octets (8 here). Untested on a third card.
 
 ## Round 5 at `711a833`: the conveyor as a curve
 
@@ -200,12 +214,13 @@ interleaved run that holds on a re-run.
 
 ## Open: decisions and code, no measurement left on this card
 
-Everything left open has been measured (rounds 3-5). What remains needs a decision or code:
+Everything left open has been measured (rounds 3-6). What remains needs a decision or code:
 - **`V2_MTP_ROWS` default**: 65,536 (round 4: ahead of 98,304 on HTTP c=1 and on all four texts).
 - **`V2_MTP_ROWS2` default**: 4,096 loses chained drafts on both loadgen prompts. Judge it over more than one
   text before keeping it; 32,768 was the better value on this card's four.
 - **The third column**: off as a default. Gate it on the recent hit rate of the chained drafts if it is kept.
-- **The conveyor**: as a knob, about one block an SM (round 5, -3 %). As code, ~200 us a step (8 %) if it can stay
+- **The conveyor**: width min(48, SMs) is in (085ff02). MAXB should scale too: 8 on this card (round 6, up to
+  -13.7 % at 32 streams). As code, ~200 us a step (8 %) if it can stay
   off the SMs while the latency-bound stages run.
 - **Layouts by batch size and SM count** in `configure()`: 1/8 streams `4,8,4,8,2,8,2,4,2,6,8,1`, 32
   `16,1,4,8,2,8,4,2,4,3,8,2`, 64 `2,2,4,4,8,2,8,1,4,3,4,1` on 36 SMs (-2.7 to -5.4 %). Today one `V2_LAYOUT`

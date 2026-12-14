@@ -384,3 +384,36 @@ Confirmation, 10 interleaved rounds, min / median:
    Round 1 found 36-48 a plateau because it measured on the tuned layout, where the difference is small.
    A rule such as blocks = min(48, multiProcessorCount) would keep the 5090's default and fit this card. That is
    untested on any third card.
+
+==================================================================================================================
+Round 6 at 085ff02: the conveyor across batch sizes (asked for by the main session)
+==================================================================================================================
+Merged main up to 085ff02 (conveyor width = min(48, multiProcessorCount), so 36 blocks here). Rebuilt. Correctness:
+logits SHA-256 FBA0FC30...4BBA5D, 0 rows off, token line equal.
+
+Step time in us, default layout for each batch size, 4 interleaved rounds (min / median). "default" is 36 blocks,
+and the conveyor runs only up to V2_PF1_MAXB = 32 streams. No configuration changed the token line.
+
+  streams  default (36)    off (-1)        12            16            20            24            28            48            64
+     8     2,869 / 2,874   3,085 / 3,087   4,234 / 4,266 3,274 / 3,286 2,994 / 3,048 2,824 / 2,838 2,841 / 2,872 2,974 / 2,974 3,066 / 3,068
+           (second round: default 2,905 / 2,942; 24 blocks 2,923 / 2,950)
+    16     3,653 / 3,777   3,515 / 3,566                 3,805 / 3,855               3,683 / 3,693               3,683 / 3,684 3,758 / 3,790
+           (second round: default 3,677; off 3,533; 8 blocks 5,570; 12 blocks 4,228)
+    24     5,045 / 5,052   4,420 / 4,421
+    32     5,534 / 5,536   4,778 / 4,787                                             5,421 / 5,425               5,583 / 5,584 5,652 / 5,655
+    64     7,803 / 7,809   (the default is already off; turned on with V2_PF1_MAXB=64: 8,705 / 8,736 at 36 blocks,
+                            8,656 / 8,722 at 24)
+
+What it says
+  * The optimum moves with the batch size, and the conveyor stops paying much earlier than 32 streams on this
+    card. At 8 streams it still wins: off costs +216 us, and 24-36 blocks is a plateau (24 won one round and lost
+    the next, so 36 stays). From 16 streams up, off wins at every block count tried: -3.8 % at 16, -12.4 % at
+    24, -13.7 % at 32. At 64 streams, turning it on costs +11.6 %, so the present switch-off there is right.
+  * Why it turns: with more streams the products do more work per byte, so the step leans on compute and the
+    stages, and the conveyor's SMs cost more than its prefetch saves. On 170 SMs that happens later (MAXB = 32
+    was measured there); on 36 it happens between 8 and 16 streams.
+  * V2_PF1_MAXB=8 against the default, 4 interleaved rounds: 16 streams 3,654 -> 3,525 us (-3.6 %); 8 streams
+    2,888 / 2,891 (unchanged, as it should be).
+  -> On this card V2_PF1_MAXB should be 8, not 32. A rule that scales the 5090's 32 by the SM count
+     (32 x 36 / 170 = 6.8, so one octet: 8) would give that. It is untested on a third card, like the width rule.
+     Measured streams are multiples of 8, so the true break lies somewhere in 9-15 streams.
