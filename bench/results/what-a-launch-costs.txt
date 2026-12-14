@@ -53,3 +53,49 @@ It does not say a megakernel is free. A step is a chain: the input stage is a wh
 cannot be split across blocks (all H values must share one block's shared memory), so in a merged kernel 169 of 170
 multiprocessors would wait at a barrier while one rotates. That wait exists today too, between the launches - the
 merge removes the launch, not the wait. The prize is the 366 us, not the 929.
+
+
+CORRECTION, the same day: the long-graph numbers above were measured on a busy host
+===================================================================================
+The second card ran the same benchmark on a quiet machine and got 0.40 us a node, flat from 64 nodes to 1024, with
+no knee at all. That did not match the rise above, so this machine was measured again - and the second run does not
+reproduce its own first one:
+
+  1024 empty nodes in all, one block of 512, cut into graphs of   all of it      a node
+     16                                                            1195.2 us   1.167 us
+     32                                                            1535.8 us   1.500 us
+     64                                                             540.0 us   0.527 us
+    128                                                             616.9 us   0.602 us
+    256                                                             616.2 us   0.602 us
+    512                                                             585.2 us   0.572 us
+   1024                                                             567.6 us   0.554 us
+
+One graph of 1024 nodes costs 0.554 us a node here and 1.797 us a node in the table above it, in the same run of the
+same program. And a graph of 16 nodes cannot really be three times dearer a node than one of 64. These are not
+measurements of the card; they are measurements of a host that was packing a 35B model on every processor and
+uploading 8 GB at the same time. A graph launch has a host side, and that is what moved.
+
+What survives
+-------------
+The small-graph figures, which agreed across the two machines and across runs: 0.51 us a node here against 0.40 to
+0.46 there. Taking 0.55 us as this card's honest per-node cost - the cut-graph table's steady value - the 297 nodes
+of a step are about 165 us of 929, which is **18 % of a step at one stream, not the third claimed above**.
+
+That is still the largest single item left at one stream, and larger than anything measured this week: the coarse
+output head was worth 4.5 %, the draft row count 3 %. But it is not what was published, and the published figure
+also fed a claim about the 460 us of fixed time that it cannot carry.
+
+The second card's own share is smaller again: 119 us of a 2,170 us step, 5.5 %. So this work pays on the fast card
+and barely matters on the slow one - which is an argument for doing it, since the fast card is the one the project
+is measured on, but not the argument that was made.
+
+The barrier measurement stands
+------------------------------
+bench/barrier-cost.cu was taken under the same load, so its absolute figures are suspect in the same way, but it
+compares two things in one run under one load: a grid-wide barrier at 0.71 to 1.15 us against a plain stream launch
+at about 6 us, at every grid size up to twice the multiprocessor count. The ratio is what matters and the ratio is
+robust: a barrier is cheap, and a launch that is not in a graph is very expensive. Against a graph node at 0.55 us,
+though, a barrier is no longer obviously a win, which weakens the case for a megakernel rather than strengthening
+it.
+
+To be redone on a quiet machine: every number in this file.
