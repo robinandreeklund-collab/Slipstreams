@@ -156,6 +156,10 @@ Monotonic, and a straight line through the four sits within 3 microseconds of ev
 
   a pass costs 1.096 ms, plus 57 microseconds for every token it accepts
 
+CORRECTED BELOW. The 57 microseconds is wrong: the four points vary acceptance, answer length and build together,
+and the controlled measurement gives 8.4. The paragraphs that follow are kept as they were written, because the
+mechanism they name is right and only its price was not. Read on to the correction before quoting any number here.
+
 So the step period is not a property of the card to be compared across runs - it is a function of acceptance. A pass
 that accepts two tokens does the second token's DeltaNet and attention columns; a pass whose draft is rejected does
 not. v2-step-profile.txt measured the third column's marginal cost independently at about 100 microseconds, the same
@@ -227,3 +231,55 @@ What the bracket really is:
 Both are above the 2,368 the 57 us slope gives, so the prize for a second draft is real and the question is worth
 reopening. But it is the third column's cost that decides it, and that number is in a step profile, not here. The
 honest form is: this capture says an accepted token is nearly free at the second position, and is silent past it.
+
+
+THE CORRECTION: AN ACCEPTED TOKEN COSTS 8.4 MICROSECONDS, NOT 57
+================================================================
+The four-point fit above is confounded, and the capture settles the question directly. Sort passes by how many
+tokens they emitted and compare their durations INSIDE one take, so that no run, no build and no prompt varies:
+
+  a pass emitting 1 token    213 passes   mean 1.1906 ms
+  a pass emitting 2 tokens   662 passes   mean 1.1990 ms
+
+  an accepted token costs 8.4 microseconds
+
+Recomputed here independently from the same file; every take says it separately (take 0: 1.1896 against 1.1912,
+take 1: 1.1884 against 1.2019, take 2: 1.1963 against 1.2017). The medians differ by exactly one quantisation bin of
+the arrival times, which is why the means carry the number.
+
+WHAT THE SLOPE WAS ACTUALLY MEASURING
+The context. Within each take the step grows with the tokens already generated, which is visible without leaving a
+single answer - one-token passes only, so acceptance cannot vary inside the comparison:
+
+  take 0   first quarter 1.1680 ms   last quarter 1.1972   the step rises 0.085 us a pass across the answer
+  take 1                 1.1646                   1.2038                      0.179
+  take 2                 1.1828                   1.2238                      0.103
+
+Across 300 passes that is 25 to 54 microseconds, against the 17 that separate the fastest and slowest take - the
+effect the four-point slope was fitting is bigger than the spread it was fitted to. And the four points vary three
+things at once: acceptance, answer length (426 to 564 tokens, so context) and build (the bench run is 0afc1d0, the
+takes are f1ff639). Three of the four sit inside a 0.13-token span, so the fourth set the slope. A line through four
+points can pass within 3 microseconds of all of them and still measure the wrong variable.
+
+So the mechanism proposed above is right and its price was wrong by a factor of seven, in the direction that makes
+the draft head look better: a pass that accepts a second token does run that token's DeltaNet and attention columns,
+and it costs almost nothing.
+
+WHAT THE CAPTURE CANNOT SAY
+No pass anywhere in the file emits more than two tokens, so it prices the second accepted token and is silent about
+a third. Taking pass(n) = 1.1822 ms + 0.0084n from the two columns above, which reproduces the measured 1,618 tok/s
+at 1.954 tokens a pass:
+
+  accept 2.00, the ceiling of this draft head          1,668 tok/s
+  accept 3.00, if a third token costs 8 us like the second   2,485
+  accept 3.00, if it costs the 100 us v2-step-profile.txt priced for the third column's margin   2,309
+
+Both are above the 2,368 the bad fit gave, so the prize is real and slightly larger than that fit suggested - but
+which of the two it is depends on the third column, and that number lives in a step profile rather than in a chat
+recording. Plan section 48 is worth reopening on the strength of this; it is not worth sizing from this file.
+
+The line for the page is unchanged and better founded than when the fit supported it: the step is nearly fixed, an
+accepted token is nearly free, and what varies between answers is how often the draft is taken.
+
+Found by the chat-interface session, which refused the fit it had just been handed and replaced it with a comparison
+that holds everything else still. The 17 microseconds between takes, which it had read as noise, is the context.
