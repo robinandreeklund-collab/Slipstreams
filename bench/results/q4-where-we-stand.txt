@@ -313,3 +313,36 @@ already takes one scale a rotation group (its GRP parameter), with a kernel in v
 exactly this reason. So the gate's emit can be two blocks rather than one, with two scales, and stay exact. The gate's
 four stages are 3,136 us of the 8,068 us stage map, 39 % of it, and this is the part of them that uses one
 multiprocessor out of 170. nH = 2,048 is a single rotation group and cannot be split this way.
+
+
+==================================================================================================================
+THE CARD WAS WAITING, NOT WORKING: READING THE NEXT LAYER EARLY IS 3.6 %
+==================================================================================================================
+A step moves 1.475 GB and takes 4,505 us, which is 15 % of what the card can move. Per layer that is about 113 us to
+fetch about 30 MB - 17 us worth of bytes at full speed. A kernel that slow on that few bytes is not short of
+bandwidth, it is short of requests in flight: it asks for a line, waits, asks for the next. The fix is not a wider
+kernel - widening the expert products was tried first and did nothing at all, because block count was never their
+limit - but a SECOND kernel reading the bytes the NEXT layer will want, at the same time, on a stream of its own.
+
+  k4_warm reads a weight array and writes nothing. The compare that would store can never hold, so it cannot change
+  an answer, and the signature is the same with it on and off. It runs on a third stream, forked once at the top of
+  the step and joined once at the bottom, so it never orders against the compute it is there to serve.
+
+  blocks a warm launch   step        note
+         4               16,010 us   far too few: the bytes are not there in time and the join waits for them
+         8                4,506      no better than off
+        12                4,396
+        16                4,344      best
+        24                4,566      now it is taking multiprocessors away from the work it serves
+        32                4,584
+
+  interleaved, four rounds each:  off 4,512 / 4,506 / 4,505 / 4,509    on 4,346 / 4,346 / 4,344 / 4,350
+  4,505 -> 4,344 us, 222.0 -> 230.2 a second, 3.6 %, with the step itself varying 0.2 %.
+  Over HTTP, best of five: 207.6 -> 214.0 a second.
+
+One and two layers ahead are the same; three is slightly worse. It is on by default at sixteen blocks.
+
+And this is a third of the way in at most. What gets warmed is the projections and the shared expert, about 3 MB of
+the 30 MB a layer. The routed experts are 12.6 MB of it and cannot be warmed a layer early, because which eight of
+the 256 a token wants is decided by the router inside the layer that reads them. That is the next thing to try: warm
+them from the router's own job list, in the gap between the choice and the product.

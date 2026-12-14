@@ -187,6 +187,18 @@ __global__ void k4_cdone(const Seg *segs, const Col *cc, const int *cpick, int *
     posd[sg.slot] = last.pos + 1; hist[2 * sg.slot] = last.tok; hist[2 * sg.slot + 1] = last.p1;
     if (sg.head && sg.col0 + sg.n <= head) pick[sg.slot] = cpick[sg.col0 + sg.n - 1];
 }
+// Pull a weight array into L2 ahead of the layer that reads it. A step moves 1.475 GB against a 96 MB L2, so there
+// is no reuse to win - the win is overlap. Each layer spends about 113 us to move about 17 us worth of bytes, which
+// says the reads are latency-bound rather than bandwidth-bound: too few requests in flight, not too few bytes a
+// second. A second kernel reading the next layer's weights adds requests, on a stream of its own so it is never in
+// the way. It writes nothing - the compare can never hold - so it cannot change an answer.
+__global__ void k4_warm(const uint4 *p, size_t n4, float *sink) {
+    float a = 0;
+    for (size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (size_t)gridDim.x * blockDim.x) {
+        const uint4 v = p[i]; a += (float)(v.x ^ v.y ^ v.z ^ v.w);
+    }
+    if (a == 1.0e30f) *sink = a;
+}
 __global__ void k4_begin(const int *ctl, const int *pick, int *tok, int n) { const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b < n) tok[b] = ctl[b] >= 0 ? ctl[b] : pick[b]; }
 __global__ void k4_advance(int *posd, const int *hold, int n) { const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b < n && !hold[b]) posd[b] += 1; }   // a held stream (an empty server slot) stays where it is
 __global__ void k4_embed(const uint16_t *embed, const int *tok, float *hs) {
@@ -907,7 +919,8 @@ struct Engine4 {
         slots = streams; const int NS = streams;             // the state below is per sequence, everything else per column of a launch
         B = std::max(streams, cols); B8 = (B + 7) / 8 * 8; cap = B8; ctx = context / aRATIO * aRATIO; J = B * mTOPK;
         CK(cudaSetDeviceFlags(cudaDeviceMapHost));
-        CK(cudaStreamCreate(&s)); s0 = s2 = s; if (!prof && !skip && !getenv("Q4_NOFORK")) CK(cudaStreamCreate(&s2));
+        CK(cudaStreamCreate(&s)); s0 = s2 = s3 = s; if (!prof && !skip && !getenv("Q4_NOFORK")) CK(cudaStreamCreate(&s2));
+        if (warm && !prof && !skip) { CK(cudaStreamCreate(&s3)); CK(cudaMalloc(&wsink, 4)); CK(cudaMemset(wsink, 0, 4)); }
         Files f; f.open(dir, tag);
         embed = f.dense<uint16_t>("embed", (size_t)nV * nH);
         for (int i = 0; i < nL; ++i) {
@@ -1028,8 +1041,14 @@ struct Engine4 {
 #undef Q4MM
     }
     // y[job * 8 + slot][ystride] = (matrix jobs[job].expert of M, N rows each) x.
+    // Q4_RW: the rows a block takes. The default 16 / SL leaves the expert products short of blocks - the down product
+    // is 72 blocks of a 170-multiprocessor card, so 58 % of it is idle while the step waits. RW is already a runtime
+    // argument of the kernel, so narrowing it is a sweep rather than a rewrite, and the arithmetic per output row does
+    // not change, so the answers do not either.
+    int rw_over = getenv("Q4_RW") ? atoi(getenv("Q4_RW")) : 0;
     void mx(const QT &M, int N, const signed char *x, const float *xtp, float *y, const XJob *jobs, int ystride) {
-        const int KT = M.K / 512, SL = std::min(KT, 4), RW = 16 / SL, grid = (N + RW * 16 - 1) / (RW * 16) * J;
+        const int KT = M.K / 512, SL = std::min(KT, 4);
+        const int RW = rw_over > 0 ? rw_over : 16 / SL, grid = (N + RW * 16 - 1) / (RW * 16) * J;
         const size_t sm = (size_t)RW * SL * 32 * 16;
 #define Q4MX(C) k_mmx<C><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, jobs, N, M.K, J, RW, SL, ystride, njobs)
         if (M.code == 2) Q4MX(2); else if (M.code == 3) Q4MX(3); else Q4MX(4);
@@ -1064,7 +1083,18 @@ struct Engine4 {
     // A second stream carries the stages that do not feed the next one on the main chain (the router beside the
     // rounding of x, the shared expert beside the routed ones); events order the two. Captured, they become
     // branches of the graph.
-    cudaStream_t s0 = nullptr, s2 = nullptr; std::vector<cudaEvent_t> evs; size_t evn = 0;
+    cudaStream_t s0 = nullptr, s2 = nullptr, s3 = nullptr; std::vector<cudaEvent_t> evs; size_t evn = 0;
+    // Q4_WARM: blocks a warm launch, 0 for none. Q4_WARMN: how many layers ahead.
+    // Sixteen blocks, measured: four is far too few to cover the bytes before the layer wants them and the join at
+    // the end waits for the stream, which costs more than three times the step; above twenty-four the warm takes
+    // multiprocessors away from the compute it is meant to serve. Sixteen is 3.6 % with the step varying 0.2 %.
+    int warm = getenv("Q4_WARM") ? atoi(getenv("Q4_WARM")) : 16, warmn = getenv("Q4_WARMN") ? atoi(getenv("Q4_WARMN")) : 1;
+    float *wsink = nullptr;
+    void warm_one(const QT &M) {
+        if (!M.T) return;
+        const size_t bytes = (size_t)(M.N / 16) * (M.K / 512) * 512 * (M.code + 4);
+        k4_warm<<<warm, 256, 0, s3>>>((const uint4 *)M.T, bytes / 16, wsink);
+    }
     cudaEvent_t mark(cudaStream_t on) { if (evn == evs.size()) { cudaEvent_t e; CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming)); evs.push_back(e); } CK(cudaEventRecord(evs[evn], on)); return evs[evn++]; }
     bool forked() const { return s2 != s0; }
     void side_after_main() { if (forked()) CK(cudaStreamWaitEvent(s2, mark(s0))); }
@@ -1129,8 +1159,14 @@ struct Engine4 {
     template <class Fn> void layers(Fn after_layer, const Col *cc) {
         const int *pos = posd;
         const int nLuse = exit_at > 0 && exit_at < nL ? exit_at : nL;
+        const bool warming = warm > 0 && s3 != s0;
+        if (warming) CK(cudaStreamWaitEvent(s3, mark(s0)));
         run("embed", [&] { k4_embed<<<B, 256, 0, s>>>(embed, tok, hs); });
         for (int i = 0; i < nLuse; ++i) {
+            if (warming && i + warmn < nLuse) {              // the next layer's weights, while this one computes
+                Lay &w = L[i + warmn];
+                warm_one(w.in); warm_one(w.out); warm_one(w.sgu); warm_one(w.sdown);
+            }
             Lay &l = L[i];
             if (i == pLAYER) {
                 run("n-gram: rows", [&] { if (hostrows) k4_ple_mail<<<B, nH / 4, 0, s>>>(mail_dev, f32tab, plekv.sign, x8, xt);
@@ -1190,6 +1226,7 @@ struct Engine4 {
                 else      k4_moe_fin<1><<<B,     256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); });
             after_layer(i);
         }
+        if (warming) CK(cudaStreamWaitEvent(s0, mark(s3)));   // joined once, so the capture closes
         gate(mixer, head.sign, false, nullptr, calf ? "mixer.mix" : nullptr, calf ? "head" : nullptr);
     }
 };
