@@ -2035,3 +2035,38 @@ A third option exists and is worse: rotate H in several smaller groups, as INTER
 stage with no exchange at all, but the rotation is part of the format, so it would need every model repacked and
 its quality re-measured - and section 50 found the finer grouping improves quality, so it is not obviously a loss.
 It stays the fallback if the two-stage split turns out to cost more than it saves.
+
+## 52. Qwen4, one stream over HTTP with the block drafter: what a day of it found (2026-12-14)
+
+Raw numbers and every intermediate step are in `bench/results/q4-where-we-stand.txt`. What is worth carrying forward:
+
+| change | one stream |
+|---|---|
+| the drafter wired into the server, confidence-gated width, per-width graphs | 197 -> 235-476 tok/s |
+| the drafter's pass as captured graphs; state stored after the settled column | 255-519 |
+| attention in blocks of keys (target), the choice among blocks not launched under the budget | 277-581, plain 235 |
+| the gate's norm a block and a scale a rotation group; the drafter's attention in blocks | 303-557 (706 on a code continuation), plain 246 |
+
+**The step was never 4.34 ms.** It was timed over 128 tokens. Over 1,024 it grew 2.2 us a position - 6.46 ms at
+position 940 - because the attention walked the cache one key at a time in every thread, each load waited for. A
+block of 32 keys per (key head, eight query heads) and a second kernel that adds the blocks makes it flat: 4.16 ms
+at every position, and 3.95 after the gate's norm lost its second kernel. The lesson is the measurement, not the
+kernel: a step time is a function of the position until it has been shown not to be (`Q4_STEPT`).
+
+**Exactness is checked three ways on every build:** chunks of eight columns against steps (0 of 256 differ), a
+drafted run against an undrafted one (identical tokens), and the reply hashes over HTTP with and without the drafter.
+The last one caught a fault the first two could not see - an `else` under the wrong `if` in the server, active only
+with the block log off.
+
+**Changes that reorder a float sum move this model's marginal choices** (13 of 414 forced positions), so they are
+accepted on the held-out KL, not on a signature: 0.0634 / 0.0712 / 0.0687 / 0.0649 across four float-equivalent
+builds, all inside one standard error (0.010 to 0.013).
+
+**What an extra draft column costs is at the floor already:** 0.25 ms, the bandwidth of its eight experts. The slack
+is in the fixed part of a launch: about 900 stage latencies of 4.4 us. That is why sibling columns were not built (a
+second candidate yields a token 9 % of the time; a column pays above 10 %), and why fusing wide, cheap stages into
+their neighbours gained nothing (write-backs into the norm: 3,945 against 3,951 us) while removing a kernel that sat
+on one block gained 0.19 ms.
+
+Distance to the floor of 1,215 tok/s: 4.9 x undrafted, 1.7 to 4.0 x drafted. Next: the remaining single-block
+stages of the gate and the DeltaNet side, measured stage by stage with the skip map before anything is written.

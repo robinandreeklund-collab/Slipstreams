@@ -136,6 +136,23 @@ measured with `bench/bench.py`, 256 tokens per request, greedy. TensorFold runs 
 | 8 | 1,048 / 105-113 ms | does not load |
 | 32 | 2,901-2,903 / 321-332 ms | does not load |
 
+**One stream since then (2026-12-14).** The table above is the first server. One request over HTTP now, 512 tokens
+asked, greedy, best of three (`bench/one_stream.py`), with the weights calibrated through the engine (KL 0.065 to the
+float model, 90 % top-1 on held-out text):
+
+| Reply | No drafter | With the DFlash2 block drafter |
+|---|---|---|
+| A short story | 246 tok/s | 303 tok/s |
+| How a transformer picks a token | 245 tok/s | 416 tok/s |
+| A Python function | 245 tok/s | 557 tok/s |
+| `def quicksort(arr):` continued | 246 tok/s | 706 tok/s |
+
+The drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it agrees with, so every
+reply is the same text with and without it (the hashes are compared in the run). What decides the rate is how much
+of a text the drafter can call. TensorFold publishes about 226 tok/s without a drafter and 462 to 637 with this one
+on the same card. The step is 3.95 ms at every position of the context; the floor at the card's bandwidth is 0.82.
+`bench/results/q4-where-we-stand.txt` has each change with its measurement.
+
 What the table does and does not say:
 
 - **Quality is not compared yet.** TensorFold states a KL of 0.035 to the float model for its file. The Slipstream
