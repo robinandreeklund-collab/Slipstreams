@@ -104,7 +104,7 @@ __global__ void k_mail_out(const int *tok, int *mail, int n, int *counter) {
 // ---------------------------------------------------------------- engine thread
 struct Run {                                                 // a request in a slot
     std::shared_ptr<Job> job; int slot = 0, produced = 0, scheduled = 0; bool closing = false, finished = false;
-    Utf8Stream u8; std::string text; std::vector<int> ids; clk::time_point t0;
+    Utf8Stream u8; std::string text; std::vector<int> ids; clk::time_point t0, t1;   // t1: when the first token left
 };
 struct Slot { std::shared_ptr<Run> run; int fed = 0, pos = 0; bool chunked = false; };   // chunked: the prompt went in by chunks, so the first step still has to deliver the sampling parameters
 struct StepRec { int n = 0; bool head = false; const int *tok = nullptr; volatile int *seq = nullptr; int want = 0; cudaEvent_t ev = nullptr; std::vector<std::shared_ptr<Run>> emit; };
@@ -358,7 +358,16 @@ struct Server {
     }
     std::string usage(const Run &r) const {
         const int p = (int)r.job->prompt.size();
-        return ",\"usage\":{\"prompt_tokens\":" + std::to_string(p) + ",\"completion_tokens\":" + std::to_string(r.produced) + ",\"total_tokens\":" + std::to_string(p + r.produced) + "}";
+        // The engine's own clock, so a page does not have to quote its own: time to the first token, the time the
+        // rest took, and the rate over that stretch. Two clock reads a request, none a token, and the timing a
+        // caller sees is then the engine's rather than the transport's.
+        char t[160] = "";
+        if (r.produced) {
+            const double ttft = ms(r.t0, r.t1), rest = ms(r.t1, clk::now());
+            snprintf(t, sizeof t, ",\"ttft_ms\":%.2f,\"decode_ms\":%.2f,\"tokens_per_second\":%.1f",
+                     ttft, rest, r.produced > 1 && rest > 0 ? (r.produced - 1) * 1e3 / rest : 0.0);
+        }
+        return ",\"usage\":{\"prompt_tokens\":" + std::to_string(p) + ",\"completion_tokens\":" + std::to_string(r.produced) + ",\"total_tokens\":" + std::to_string(p + r.produced) + t + "}";
     }
     void finish(Run &r, std::string piece, const char *why) {
         r.finished = true;
@@ -391,6 +400,7 @@ struct Server {
             if (r.finished) continue;
             if (r.job->cancelled) { r.finished = true; if (slots[r.slot].run == rp) slots[r.slot].run.reset(); continue; }
             const int t = rec.tok[b];
+            if (!r.produced) r.t1 = clk::now();                  // once a request, not once a token
             ++r.produced; ++ntok; r.ids.push_back(t);
             const bool eos = !r.job->ignore_eos && tok.is_eos(t);
             tb.clear(); piece.clear();
