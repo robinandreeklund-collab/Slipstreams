@@ -541,8 +541,29 @@ int main(int argc, char **argv) {
     const int port = argc > 3 ? atoi(argv[3]) : 8212;
     if (port == 1234 || port < 1 || port > 65535) { fprintf(stderr, "refusing port %d\n", port); return 2; }
     static Net net(sv.sh, sv.tok, ctx); net.vocab = V;
+    {   // The interface that ships with the engine, if it is beside the executable or one directory up (the build
+        // puts serve.exe in engine/, so ../ui is the usual one). Read once, held as strings, answered by the network
+        // thread: the engine thread does no work for it, and no request ever names a file.
+        auto slurp = [](const std::string &f) { std::string o; if (FILE *h = fopen(f.c_str(), "rb")) {
+            char b[65536]; size_t n; while ((n = fread(b, 1, sizeof b, h))) o.append(b, n); fclose(h); } return o; };
+        for (const char *d : {"ui/", "../ui/", "engine/../ui/"}) {
+            const std::string p = d;
+            std::string h = slurp(p + "index.html");
+            if (h.empty()) continue;
+            net.ui_html = h; net.ui_css = slurp(p + "app.css"); net.ui_js = slurp(p + "app.js");
+            fprintf(stderr, "[serve] interface from %s (%.0f kB)\n", d, (net.ui_html.size() + net.ui_css.size() + net.ui_js.size()) / 1e3);
+            break;
+        }
+        cudaDeviceProp pr; int dev = 0; CK(cudaGetDevice(&dev)); CK(cudaGetDeviceProperties(&pr, dev));
+        char b[640];
+        snprintf(b, sizeof b, "{\"model\":\"%s\",\"format\":\"%s\",\"hidden\":%d,\"layers\":%d,\"vocab\":%d,\"context\":%d,"
+                 "\"slots\":%d,\"device\":\"%s\",\"multiprocessors\":%d,\"memory_gb\":%.1f}",
+                 MODEL, sv.bt.qmode ? (getenv("V2_Q") ? getenv("V2_Q") : "own format") : "4-bit", H, LAYERS, V, ctx,
+                 slots, pr.name, pr.multiProcessorCount, pr.totalGlobalMem / 1073741824.0);
+        net.info = b;
+    }
     if (!net.open(port)) { fprintf(stderr, "cannot listen on 127.0.0.1:%d (error %d)\n", port, WSAGetLastError()); return 1; }
-    fprintf(stderr, "[serve] listening on http://127.0.0.1:%d/v1\n", port);
+    fprintf(stderr, "[serve] listening on http://127.0.0.1:%d/ (the interface) and /v1 (the API)\n", port);
     std::thread([] { net.run(); }).detach();
     sv.run();
     return 0;
