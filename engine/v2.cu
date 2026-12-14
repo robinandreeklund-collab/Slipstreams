@@ -1938,6 +1938,13 @@ struct Batch {
     // 98,304 (the first draft is right 71.7 % against 71.9 %, the chained second 30.7 % against 28.7 %) and read
     // 29 MB a pass instead of 88. At 8,192 the first draft falls to 60.8 %, so that is past the knee.
     int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : 32768;
+    // The chained call guesses two positions ahead from a trunk state the big model has not refreshed, so it is
+    // right about a third of the time at best. V2_MTP_ROWS2 gives it its own row count: every row it does not read
+    // is a byte off the pass, and the question is how few it can take before even that third goes.
+    // Measured over 300 tokens: the chained draft is right 29.4 % of the time at 4,096 rows against 29.9 % at
+    // 32,768, and falls to 22.4 % at 1,024. So 4,096 it is: 3.6 MB a pass where the first draft's head reads 29.
+    int mtp_rows2 = getenv("V2_MTP_ROWS2") ? atoi(getenv("V2_MTP_ROWS2")) / 1024 * 1024 : 4096;
+    int mtp_chain = 0;                                       // set while the second, chained call runs
     bool mtp_on = false; Layer M; QMat mfc; const float *m_ne = nullptr, *m_nh = nullptr, *m_norm = nullptr;   // the draft head (load_mtp)
     float *mh = nullptr, *mh2 = nullptr, *hfin = nullptr, *memb = nullptr; int *mst = nullptr, *mpick = nullptr, *mtok = nullptr, *mforce = nullptr; char *mtp_base = nullptr;
     int cmax = 0;                                        // the widest launch: buffers per column are allocated for this many
@@ -2411,7 +2418,8 @@ struct Batch {
         const int nq = B % (8 * no[5]) ? 1 : no[5];
         // A draft only has to be right often: the head's pick is taken among the first mtp_rows tokens of the vocabulary
         // (the output layer is 222 MB on 2B, most of a draft's cost; frequent tokens have low ids).
-        const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, std::min(V, mtp_rows), H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
+        const int rows = mtp_chain && mtp_rows2 ? mtp_rows2 : mtp_rows;
+        const int nset = qgo(qt.at(base.headm.W), (const signed char *)xb, gs, (float *)tops, std::min(V, rows), H, nq, B / (8 * nq), lay[5][0], lay[5][1], 0, 0, 1);
         k_pick_cols<<<Ba, 1024, 0, s>>>(tops, nset, mpick);
     }
     // The conveyor's launch for product j of the step (4 per layer: in, out, gate+up, down): it may start when
@@ -3034,7 +3042,8 @@ int main(int argc, char **argv) {
                 CK(cudaMemcpyAsync(mail->draft, bt.mpick, nc * sizeof(int), cudaMemcpyDeviceToHost, s));
                 if (mtp2) {                                  // the head again, on its own pick
                     for (int j = 0; j < nc; ++j) CK(cudaMemcpyAsync(bt.mst + j * 256, &mail->pos2[j], sizeof(int), cudaMemcpyHostToDevice, s));
-                    k_mtp_tok<<<1, nc, 0, s>>>(bt.mpick, bt.mforce, bt.mtok); bt.mtp_step();
+                    k_mtp_tok<<<1, nc, 0, s>>>(bt.mpick, bt.mforce, bt.mtok);
+                    bt.mtp_chain = 1; bt.mtp_step(); bt.mtp_chain = 0;
                     CK(cudaMemcpyAsync(mail->draft2, bt.mpick, nc * sizeof(int), cudaMemcpyDeviceToHost, s));
                 }
             }
