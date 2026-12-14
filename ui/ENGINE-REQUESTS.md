@@ -107,6 +107,14 @@ everywhere as a Qwen4 feature, which is what it is, and not as a gap in the othe
   `usage.completion_tokens` as the final figure -- the only exact count there is, and it arrives only when the
   client sets `stream_options.include_usage`.
 - Dropping the connection cancels the slot. That is how *stop* works, and it wants no endpoint of its own.
+- A prompt the Qwen4 server had already seen could lose its first run of up to 128 tokens when the server ran
+  with a drafter, which produced a fluent answer to a question it had not fully read. Fixed on main in
+  `50ceed4`; recorded because of what triggers it. *Again* re-sends a prompt the server has just seen, and a
+  conversation re-sends a growing prefix of itself on every turn, so the chat is the shape of request that hits
+  this hardest, not an unusual one. **The page cannot detect it.** A missing prefix produces no error, no short
+  count and no stall: `prompt_tokens` is whatever the server decided to read, so the meter agrees with the
+  server rather than with the conversation. An answer that reads as confident nonsense, especially to a repeated
+  question, means rebuild the server from main before blaming the model or the page.
 - `/health` is answered on the network thread and costs nothing. The interface asks for it only while the engine
   is down, backing off to twenty seconds, and never while a request is in flight. Please keep it that cheap.
 - `top_p` of 0 forces greedy decoding whatever `temperature` says. The interface sends temperature, top_p and

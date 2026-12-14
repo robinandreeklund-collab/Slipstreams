@@ -167,6 +167,12 @@ a folder that silently does nothing.
 
 ## Known edges
 
+- A confident answer to a question the model only half read is the one failure the page cannot see. Nothing in
+  the stream distinguishes it: there is no error, no short count, and `prompt_tokens` reports what the server
+  chose to read rather than what the conversation sent, so the meter agrees with the server. One cause is known
+  and fixed (a Qwen4 server built before `50ceed4`, running with a drafter, could drop the first 128 tokens of a
+  prompt it had seen before), and *again* is exactly the shape of request that triggered it. If an answer reads
+  as fluent nonsense, rebuild the server from main before suspecting the model.
 - Choosing a folder needs `showDirectoryPicker`, which Chrome and Edge have and Firefox and Safari do not. Where
   it is missing the control says so instead of offering a button that cannot work.
 - A repeating take is caught by counting whole lines, so a model that loops within a line is not caught. Twelve
