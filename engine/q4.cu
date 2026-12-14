@@ -628,7 +628,7 @@ __global__ void k4_ple_mail(const void *mail, int f32tab, const float *sign, sig
 }
 // key (per stream) against the normalized residual streams gates the value; plus a causal convolution with taps
 // three tokens apart on the normalized gated value. Added to all four streams. K4 / EQ(K4) threads.
-__global__ void k4_ple_fin(const float *ykv, float *hs, const float *nkey, const float *nquery, const float *nconv, const float *convw, float *ring, const int *posd) {
+__global__ void k4_ple_fin(const float *ykv, float *hs, const float *nkey, const float *nquery, const float *nconv, const float *convw, float *ring, int P, const int *posd) {
     __shared__ float wsum[32];
     constexpr int E = EQ(K4);
     const int b = blockIdx.x, i0 = threadIdx.x * E, pos = posd[b];
@@ -645,9 +645,9 @@ __global__ void k4_ple_fin(const float *ykv, float *hs, const float *nkey, const
     const float ig = 1.0f / sqrtf(quarter_sum(ssg, wsum) / nH + eps);
     for (int e = 0; e < E; ++e) {
         const int i = i0 + e;
-        float *rg = ring + ((size_t)b * K4 + i) * pRING; const float *w = convw + (size_t)i * 4;
+        float *rg = ring + ((size_t)b * K4 + i) * P; const float *w = convw + (size_t)i * 4;
         const float gvn = gv[e] * ig * nconv[i];
-        const float acc = w[0] * rg[pos % pRING] + w[1] * rg[(pos + 3) % pRING] + w[2] * rg[(pos + 6) % pRING] + w[3] * gvn;
+        const float acc = w[0] * rg[(pos + 3 * P - 9) % P] + w[1] * rg[(pos + 3 * P - 6) % P] + w[2] * rg[(pos + 3 * P - 3) % P] + w[3] * gvn;
         rg[pos % pRING] = gvn;
         hs[(size_t)b * K4 + i] = qv[e] + (gv[e] + silu(acc));
     }
@@ -671,20 +671,27 @@ __global__ void k4_ple_fin_a(const float *ykv, const float *hs, const float *nke
     const float ig = 1.0f / sqrtf(quarter_sum(ssg, wsum) / nH + eps);
     for (int e = 0; e < E; ++e) { const int i = i0 + e; pgv[(size_t)b * K4 + i] = gv[e]; pgn[(size_t)b * K4 + i] = gv[e] * ig * nconv[i]; }
 }
-__global__ void k4_ple_fin_b(const float *pgv, const float *pgn, float *hs, const float *convw, const float *ring, const Col *cc) {
+__global__ void k4_ple_fin_b(const float *pgv, const float *pgn, float *hs, const float *convw, const float *ring, const Col *cc, int P) {
     const int b = blockIdx.x; const Col c0 = cc[b]; if (c0.slot < 0) return;
     const int pos = c0.pos;
     for (int i = threadIdx.x; i < K4; i += blockDim.x) {
-        const float *rg = ring + ((size_t)c0.slot * K4 + i) * pRING; const float *w = convw + (size_t)i * 4; const float *g = pgn + (size_t)b * K4 + i;
+        const float *rg = ring + ((size_t)c0.slot * K4 + i) * P; const float *w = convw + (size_t)i * 4; const float *g = pgn + (size_t)b * K4 + i;
         const float gvn = g[0];
-        const float x9 = c0.back >= 9 ? g[-9 * K4] : rg[pos % pRING], x6 = c0.back >= 6 ? g[-6 * K4] : rg[(pos + 3) % pRING], x3 = c0.back >= 3 ? g[-3 * K4] : rg[(pos + 6) % pRING];
+        const float x9 = c0.back >= 9 ? g[-9 * K4] : rg[(pos + 3 * P - 9) % P], x6 = c0.back >= 6 ? g[-6 * K4] : rg[(pos + 3 * P - 6) % P], x3 = c0.back >= 3 ? g[-3 * K4] : rg[(pos + 3 * P - 3) % P];
         const float acc = w[0] * x9 + w[1] * x6 + w[2] * x3 + w[3] * gvn;
         hs[(size_t)b * K4 + i] = hs[(size_t)b * K4 + i] + (pgv[(size_t)b * K4 + i] + silu(acc));
     }
 }
-__global__ void k4_ple_ring(const float *pgn, float *ring, const Col *cc) {
-    const int b = blockIdx.x; const Col c0 = cc[b]; if (c0.slot < 0 || c0.rem >= pRING) return;
-    for (int i = threadIdx.x; i < K4; i += blockDim.x) ring[((size_t)c0.slot * K4 + i) * pRING + c0.pos % pRING] = pgn[(size_t)b * K4 + i];
+// The same rule as k4_gdn_ring and the same fault. With pRING slots exactly, a column writes the very slot it just
+// read as its nine-back tap: right when the next chunk starts after the last column, wrong for a draft, where the
+// next launch starts at the accepted position and the rejected columns have taken the taps it needs. This ring
+// reaches back nine positions, so it needs nine slots more than the chunk has columns before every column can write
+// its own. This - not the state and not the convolution ring - is what made a drafted run that accepted two guesses
+// answer differently, twenty-six tokens later, which is how long a difference this small takes to reach an argmax.
+__global__ void k4_ple_ring(const float *pgn, float *ring, const Col *cc, int P) {
+    const int b = blockIdx.x; const Col c0 = cc[b];
+    if (c0.slot < 0 || (c0.rem >= pRING && P <= c0.back + c0.rem + 1 + pRING)) return;
+    for (int i = threadIdx.x; i < K4; i += blockDim.x) ring[((size_t)c0.slot * K4 + i) * P + c0.pos % P] = pgn[(size_t)b * K4 + i];
 }
 __global__ void k4_argmax(const float *logits, int *pick) {
     __shared__ Top red[32];
@@ -925,7 +932,7 @@ struct Engine4 {
         mixer = hyper(f, "mixer", false); head = f.mat("head", nV, nH); plekv = f.mat("ple.kv", 5 * nH, nH);
         pnkey = f.dense<float>("ple.nkey", K4); pnquery = f.dense<float>("ple.nquery", K4); pnconv = f.dense<float>("ple.nconv", K4); pconvw = f.dense<float>("ple.convw", (size_t)K4 * 4);
         pmult = f.dense<long long>("ple.mult", 3); psizes = f.dense<long long>("ple.sizes", pROWS); poffs = f.dense<long long>("ple.offs", pROWS);
-        pring = z<float>((size_t)NS * K4 * pRING);
+        pring = z<float>((size_t)NS * K4 * pslot);
         load_table(dir);
         std::vector<float> fr(aROT / 2);
         for (int j = 0; j < aROT / 2; ++j) fr[j] = 1.0f / powf((float)Q4_THETA, (float)(2 * j) / (float)aROT);
@@ -955,7 +962,13 @@ struct Engine4 {
     // ring slots are the update in place: correct for plain decoding, and the reason a rejected draft column cannot
     // be undone. D slots above the minimum leave room for D - 1 draft columns a pass. The state is 2 MB a layer and
     // sequence, so the slots are the one real cost; Q4_SLOTS sets them and 1 restores the original layout exactly.
-    int mslot = getenv("Q4_SLOTS") ? atoi(getenv("Q4_SLOTS")) : 1, rslot = mslot < 3 ? 3 : mslot;
+    // The ring needs three slots more than the state, not the same count. A launch of n columns at pos0 writes ring
+    // slots pos0 .. pos0 + n - 1, and the launch after it reads the taps of pos0 + k - 2 .. pos0 + k, so a clobber
+    // happens where pos0 + j and pos0 - d meet modulo R for j < n and d <= 3 - that is j + d = R, and j + d reaches
+    // n + 2. With R >= n + 3 it cannot. Found by a drafted run that answered differently only when a launch used
+    // its full width, which is the one case where j reaches n - 1.
+    int mslot = getenv("Q4_SLOTS") ? atoi(getenv("Q4_SLOTS")) : 1, rslot = mslot < 3 ? 3 : mslot + 3;
+    int pslot = mslot < 2 ? pRING : mslot + pRING;       // the n-gram ring reaches back nine, so nine more than the columns
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
     void load_table(const std::string &dir) {
@@ -1105,11 +1118,11 @@ struct Engine4 {
                     else k4_ple_rows<<<B, nH / 4, 0, s>>>(tok, hist, pmult, psizes, poffs, table_dev, f32tab, plekv.sign, x8, xt, cc); });
                         if (calf) cal_x("ple.kv", x8, xt, B, nH);
                 run("n-gram: product", [&] { mm(plekv, x8, xt, ykv, 5 * nH); });
-                if (!cc) run("n-gram: gate", [&] { k4_ple_fin<<<B, K4 / EQ(K4), 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pconvw, pring, pos); });
+                if (!cc) run("n-gram: gate", [&] { k4_ple_fin<<<B, K4 / EQ(K4), 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pconvw, pring, pslot, pos); });
                 else run("n-gram: gate", [&] {
                     k4_ple_fin_a<<<B, K4 / EQ(K4), 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pgv, pgn);
-                    k4_ple_fin_b<<<B, 1024, 0, s>>>(pgv, pgn, hs, pconvw, pring, cc);
-                    k4_ple_ring<<<B, 1024, 0, s>>>(pgn, pring, cc); });
+                    k4_ple_fin_b<<<B, 1024, 0, s>>>(pgv, pgn, hs, pconvw, pring, cc, pslot);
+                    k4_ple_ring<<<B, 1024, 0, s>>>(pgn, pring, cc, pslot); });
             }
             char cn[6][64];                                  // the names of this layer's records
             if (calf) { const char *k = l.delta ? "in" : "qkv", *o = l.delta ? "out" : "o";
@@ -1317,10 +1330,15 @@ int main(int argc, char **argv) {
         }
         CK(cudaStreamSynchronize(e.s)); const auto a0 = std::chrono::steady_clock::now();
         while (accepted < want && (int)seq.size() < ctx - draft) {
-            int ng = 0;                                      // the drafter: the latest earlier occurrence of the last m
+            // The drafter: the LONGEST match first, not the shortest. A three-token context repeats everywhere and
+            // predicts almost nothing - it guessed on nearly every launch and was confirmed 2 to 9 % of the time, which
+            // cost more than it won. A long match is a quotation, a repeated structure or a loop the text is already
+            // in, and what followed it last time is worth a column. Below MINM a match is noise and no guess is made,
+            // because an empty launch is cheaper than a wrong one.
+            int ng = 0;
             static const bool nodraft = getenv("Q4_NODRAFT") && atoi(getenv("Q4_NODRAFT"));
-            for (int m = 3; m >= 1 && ng == 0 && !nodraft; --m) {
-                if ((int)seq.size() < m + 1) continue;
+            static const int MINM = getenv("Q4_DRAFTM") ? atoi(getenv("Q4_DRAFTM")) : 6, MAXM = 32;
+            for (int m = std::min(MAXM, (int)seq.size() - 1); m >= MINM && ng == 0 && !nodraft; --m) {
                 for (int j = (int)seq.size() - m - 1; j >= 0 && ng == 0; --j) {
                     bool hit = true;
                     for (int u = 0; u < m; ++u) if (seq[j + u] != seq[(int)seq.size() - m + u]) { hit = false; break; }
@@ -1337,7 +1355,11 @@ int main(int argc, char **argv) {
             CK(cudaStreamSynchronize(e.s));
             msd += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
             ++launches; guessed += ng;
-            int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;   // a guess holds while the model confirms it
+            // Q4_ACCEPTMAX: run the guessed columns and accept at most this many. 0 accepts none, which separates two
+            // questions that look like one - whether running extra columns leaves anything behind, and whether taking
+            // their work as done does. Running them leaves nothing behind; taking it as done was where the fault was.
+            static const int accmax = getenv("Q4_ACCEPTMAX") ? atoi(getenv("Q4_ACCEPTMAX")) : 1 << 30;
+            int k = 0; while (k < ng && k < accmax && e.hpick[k] == col[1 + k]) ++k;   // a guess holds while confirmed
             if (getenv("Q4_DRAFTLOG") && launches <= atoi(getenv("Q4_DRAFTLOG"))) {
                 fprintf(stderr, "[draft] launch %lld at pos %d: %d columns", launches, pos0, n);
                 fprintf(stderr, "\n         columns:"); for (int i = 0; i < n; ++i) fprintf(stderr, " %d", col[i]);
