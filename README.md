@@ -237,6 +237,12 @@ expert share one read of it. The n-gram table (41 GB) stays in host memory, mapp
 Slipstream codes weights from the float original into tiles that the product kernel reads directly. There is no
 decompression step and no intermediate float matrix: the bytes in the file are the bytes the kernel multiplies.
 
+The format builds on published work. The trellis code inside each tile is [FITQ](https://github.com/Morrowmake/fitq)'s
+(t3p5 / t4), used under the Apache-2.0 licence, as `engine/qformat.py` says. Rotating the weights with a Hadamard
+transform before coding them with a trellis was introduced by [QTIP](https://arxiv.org/abs/2406.11235) (NeurIPS 2024).
+What is Slipstream's own is the container - which weights form a tile and how its words are laid out for the
+kernel - and the search that packs each row.
+
 ### The idea
 
 | Step | What | Why |
