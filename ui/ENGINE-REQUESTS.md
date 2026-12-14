@@ -40,8 +40,30 @@ rather than `*`.
 
 ## Open
 
-Nothing. The API as it stands is enough for the interface to be what it should be, and the list is empty for the
-first time. If something is wanted later it will be written here before it is asked for.
+### A repetition penalty in the sampler
+
+`Samp` carries temperature, `top_p` and `top_k` and nothing else, so there is no way to damp a model that starts
+repeating itself. Measured on the 2B at temperature 0.7 and `top_p` 0.95, context 8,192: asked to name an SI base
+unit "in three words", the model produced 605 lines of reasoning, 49 of them distinct, one repeated 237 times, and
+hit the reply limit at 8,155 tokens with no answer at all. The same question with `enable_thinking: false` was
+answered in four tokens.
+
+What the interface needs: one more field on `Samp` and one more key parsed beside `temperature` -- a presence or
+repetition penalty over the tokens already produced. Either shape is fine; `repetition_penalty` (divide the logit
+of a seen token) and `presence_penalty` (subtract a constant) are both conventional and the page can send either.
+
+Why it belongs in the engine rather than the page: the page cannot stop a loop without dropping the connection,
+which throws away the answer. The only place that can is the sampler, and the sampler already has the token
+history it would need.
+
+Why it matters now: this is the first thing a person meets in the Windows beta. A chat that sometimes produces no
+answer at all, on an ordinary question, is a worse first impression than a chat that is slower. The beta ships
+with a note telling people to turn reasoning off when it happens, which works, but it is a workaround for a
+missing knob.
+
+Not urgent, and not mine to size: a penalty touches the sampler kernel on the hot path, and the engine's whole
+point is that nothing unnecessary happens there. If it costs a measurable amount per step it may not be worth it,
+and that is a measurement rather than an opinion.
 
 ## Standing notes: fine as they are, not to be changed by accident
 
