@@ -127,6 +127,12 @@ def report(out_dir, variants):
         s = np.load(os.path.join(out_dir, f"same-{v}.npy"))
         d = np.bincount(doc, k, nd) / np.bincount(doc, minlength=nd)
         print(f"{v:<8}{k.mean():>10.4f}{d.std(ddof=1) / np.sqrt(nd):>11.4f}{np.median(k):>11.4f}{np.quantile(k, 0.95):>9.4f}{100 * s.mean():>11.1f}%")
+    if len(variants) == 2:                                   # paired: the second minus the first, position by position
+        a, b = (np.load(os.path.join(out_dir, f"kl-{v}.npy")) for v in variants)
+        dd = np.bincount(doc, b - a, nd) / np.bincount(doc, minlength=nd)
+        se = dd.std(ddof=1) / np.sqrt(nd)
+        print(f"paired, {variants[1]} minus {variants[0]}: {(b - a).mean():+.4f} +- {se:.4f}"
+              f" ({abs((b - a).mean()) / se if se > 0 else 0:.1f} std err); {variants[1]} lower at {100 * (b < a).mean():.1f} % of positions")
 
 
 if __name__ == "__main__":
