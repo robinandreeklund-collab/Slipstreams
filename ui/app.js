@@ -372,6 +372,10 @@ function describe(short) {
   if (i.layers && i.hidden) parts.push(`<span class="num">${fmt(i.layers)}</span> layers of <span class="num">${fmt(i.hidden)}</span>`);
   if (i.context) parts.push(`<span class="num">${fmt(i.context)}</span> tokens of context`);
   if (i.slots) parts.push(`<span class="num">${fmt(i.slots)}</span> slots`);
+  // serve_q4.cu reports whether a drafter is loaded. It matters to a reader because it is the difference
+  // between two rates on the same model, and it is safe to say out loud because the proposals are verified
+  // exactly: the tokens are the ones plain decoding would have produced, so this is a speed claim only.
+  if (i.drafter) parts.push("drafting blocks while it has the engine to itself");
   if (i.device) parts.push(esc(i.device));
   return parts.length ? `<b>${esc(name)}</b> &#8212; ${parts.join(", ")}.` : `Connected to <b>${esc(name)}</b>. Ask it something.`;
 }

@@ -65,6 +65,7 @@ Only what `engine/serve.cu` does:
 | server-sent events | `data: {...}` per token, `choices[0].delta.content`, `finish_reason`, a final `usage` frame, `data: [DONE]` |
 | the usage frame | `prompt_tokens`, `completion_tokens`, and `ttft_ms` and `tokens_per_second` where the engine clocks itself |
 | `GET /v1/info` | model, format, shape, context, slots, card. Every field optional |
+| `drafter` in `/v1/info` | `serve_q4.cu` only: a draft model is loaded, so a request that has the engine to itself runs as blocks the drafter proposed. The page says so beside the model, because it is the difference between two rates on one model. It is a claim about speed and nothing else: the proposals are verified exactly, so the tokens are the ones plain decoding would have given |
 | `GET /v1/models` | the model id, for the status line |
 | cancelling | the page drops the connection; the engine's `drop()` cancels the slot |
 

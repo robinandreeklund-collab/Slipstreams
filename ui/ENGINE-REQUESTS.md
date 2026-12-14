@@ -5,6 +5,16 @@ what was built and what is deliberately not being asked for. Nothing here wants 
 
 ## Done
 
+**The Qwen4 server hands out the interface too** (`f69da38`). `serve_q4.cu` now serves `index.html`, `app.css`
+and `app.js` and answers `GET /v1/info`, looked for in the same three places and read once at start, as
+`serve.cu` does it. Asked for because the page could switch only between models whose server also served the
+page, so switching to Qwen4 would have left the reader looking at a connection error; the launcher refused that
+switch by hand, which was honest but was not the same as it working. The alternative from this side was to put
+something in front of the engine that served the page and passed requests through, which is a copy of every
+token on the hot path for a cosmetic reason. It reports one field `serve.cu` does not, `drafter`, which the
+page does not yet show: a field beside the model name is read as a claim about the engine, and what this one
+asserts has not been written down anywhere I can read.
+
 **The engine hands out the interface** (`c004302`). `GET /`, `/app.css` and `/app.js` answer from three strings
 read once at start; a request never names a file, so there is no path from the network to the file system. That
 is better than what was asked for -- the original request described a directory and a traversal guard, and three
@@ -39,31 +49,6 @@ If a reason to allow another origin ever appears, echo only `http://127.0.0.1:<p
 rather than `*`.
 
 ## Open
-
-### The Qwen4 server does not serve the chat page
-
-`engine/serve_q4.cu` answers `/v1/completions`, `/v1/chat/completions`, `/health` and `/v1/models`, and nothing
-else. It has no `/v1/info` and it does not read `ui/` from disk the way `serve.cu` does, so a browser pointed at
-it gets nothing back for `/`.
-
-This is what stops the chat page from offering Qwen4. The page can switch between models that are served by
-builds of `serve.cu` - the 2B and the 9B differ only in compile-time dimensions - because each of those serves
-the page itself, so after a switch the same address still has a page on it. Switching to the Qwen4 server would
-leave the reader looking at a connection error. The launcher refuses that switch by hand today, with the reason
-written out, which is honest but is not the same as it working.
-
-**What is needed:** the same two things `serve.cu` already does. Serve `index.html`, `app.css` and `app.js` from
-`ui/`, and answer `/v1/info` with the model's dimensions. The page needs no change: it reads whatever `/v1/info`
-reports and draws its header from that.
-
-**Why it belongs in the engine:** the only alternative from this side is to put something in front of the engine
-that serves the page and passes requests through, and that is a copy of every token on the hot path for a
-cosmetic reason. The engine already has the file-reading code; it is in `serve.cu` and not in `serve_q4.cu`.
-
-**What it is worth:** the page is the only way to use Qwen4 without writing HTTP by hand, and Qwen4 is the
-largest model here. It is also the one a reader is most likely to want to try. Against that, it is a
-convenience: the server answers API requests correctly today, and nothing is broken for anybody using it that
-way.
 
 ### A repetition penalty in the sampler
 

@@ -211,10 +211,12 @@ def main():
     ap.add_argument("--stuck", action="store_true", help="reply with the repeating take, to check the warning")
     ap.add_argument("--tool-call", choices=("read", "list", "write"), help="when tools are offered, ask for a file first")
     ap.add_argument("--tool-path", default="README.md", help="the file --tool-call read asks for")
+    ap.add_argument("--drafter", action="store_true", help="report a drafter in /v1/info, as serve_q4.cu does")
     args = ap.parse_args()
     Handler.rate, Handler.ttft, Handler.stuck = args.rate, args.ttft / 1000.0, args.stuck
     Handler.tool_call, Handler.tool_path = args.tool_call, args.tool_path
     Handler.INFO = dict(Handler.INFO, context=args.context)
+    if args.drafter: Handler.INFO = dict(Handler.INFO, drafter=True)
     for name, kind in (("index.html", "text/html; charset=utf-8"), ("app.css", "text/css; charset=utf-8"),
                        ("app.js", "text/javascript; charset=utf-8")):
         path = os.path.join(args.dir, name)
