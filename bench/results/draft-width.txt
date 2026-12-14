@@ -73,3 +73,30 @@ position does not replace it. Keeping drafts two or three positions away from a 
 proximity to the fold; the next instrument is a comparison of the ring slot by slot at the moment of the fold.
 
 Until that is settled the third column stays off. The two-column path is unaffected and still exact.
+
+The second fault: the convolution window has exactly four taps
+-------------------------------------------------------------
+Found by measuring, after three wrong guesses about folds and meta slots. The instruments: a hash of each state
+buffer per layer (V2_STATE_HASH=1), one line a pass (=2), and the meta and every ring slot of layer 0 a pass (=3).
+With every draft wrong, a two-column and a three-column run walk the same positions in the same order, so the two
+runs compare line by line.
+
+What they showed: the meta is identical in both, pass for pass, and its count tracks the position exactly - so the
+rule about which positions may carry a draft rests on solid ground, and the meta was not the fault. The pending keys
+are where they first differ, and not in a free slot: at position 17 the slot holding position 16's key differs,
+though position 16 ran as column 0 with identical rows and an identical meta in both runs.
+
+The cause is the convolution window, which is indexed by position: ((float *)ring)[channel * 4 + (pos & 3)]. Four
+taps, one slot each. A pass at p with three columns writes slots p, p+1 and p+2 - and (p + 2) & 3 is the same slot
+as (p - 2) & 3, which is the oldest tap the restart at p + 1 still has to read. The third column erases a tap that
+is still needed.
+
+The measurement matches the arithmetic exactly: the pass at 15 writes slots 3, 0, 1; position 16 reads slots 1, 2,
+3, 0, where slot 1 should carry position 13 and carries position 17's speculative value instead. Hence "slot 1
+differs at 16", and hence position 16's own key differs at 17. With one speculative column a pass writes only p and
+p + 1, both of which the restart rewrites - which is the whole reason one column has never needed an undo, and the
+reason two do.
+
+The fix is the same shape as the meta's: the window needs more slots than taps. CONV + W - 1 = 6 for three columns,
+so eight with a mask, read as two float4 loads where the four taps straddle them. That touches the hottest kernel in
+the engine (95 us of a step), so it is a change to make and then measure on a quiet card, not to guess at.

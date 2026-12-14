@@ -2199,6 +2199,30 @@ struct Batch {
         for (int b = 0; b < 5; ++b) printf(" the %s %08llX;", names[b], per[b] >> 32);
         printf("\n");
     }
+    // The meta a step at pos will read: the decay, the count of pending terms, and their coefficients. Layer 0,
+    // head 0. Whether the count tracks the position is the assumption every rule about which positions may carry a
+    // draft rests on, and this is how it gets checked rather than assumed.
+    void meta_dump(int pos) {
+        for (int i = 0; i < LAYERS; ++i) {
+            const Layer &l = base.L[i]; if (!l.delta) continue;
+            float m[GR + 2];
+            CK(cudaMemcpy(m, gMeta[i] + (size_t)(pos % MP) * LH * (GR + 2), (GR + 2) * 4, cudaMemcpyDeviceToHost));
+            printf("     META for %d (slot %d): G %.6f n %.0f c", pos, pos % MP, m[0], m[1]);
+            for (int j = 0; j < GR; ++j) printf(" %.4f", m[2 + j]);
+            // and the pending key of every ring slot, hashed: a slot whose term a rejected column wrote shows up
+            // here as the only one that differs between a two-column and a three-column run.
+            std::vector<float> k((size_t)GR * LD);
+            CK(cudaMemcpy(k.data(), gKh[i], (size_t)GR * LD * 4, cudaMemcpyDeviceToHost));
+            printf(" | keys");
+            for (int j = 0; j < GR; ++j) {
+                unsigned long long h = 1469598103934665603ull;
+                for (int d = 0; d < LD; ++d) { unsigned u; memcpy(&u, &k[(size_t)j * LD + d], 4); h = (h ^ u) * 1099511628211ull; }
+                printf(" %04llX", h >> 48);
+            }
+            printf("\n");
+            break;
+        }
+    }
     void setup_q(const char *dir) {                         // V2_Q: trellis-coded weights, the tag of engine/pack_q.py (q-<tag>.bin)
         const char *tag = getenv("V2_Q");
         if (!tag) return;
@@ -3008,7 +3032,7 @@ int main(int argc, char **argv) {
         x = prompt.back(); for (int j = 0; j < 3; ++j) mail->force[j] = -1;
         int nd = -1, nd2 = -1, drafted = 0;                      // the head's drafts of the tokens after x (none yet)
         int tried2 = 0, hit1 = 0, hit2 = 0, both2 = 0, wide = 0;
-        const bool hashpass = getenv("V2_STATE_HASH") && atoi(getenv("V2_STATE_HASH")) >= 2;
+        const int hashpass = getenv("V2_STATE_HASH") ? atoi(getenv("V2_STATE_HASH")) - 1 : 0;
         const auto ta = clk::now();
         while ((int)G.size() < n_new && p + W < ctx) {
             const size_t at = G.size();
@@ -3037,6 +3061,7 @@ int main(int argc, char **argv) {
             // three-column run cover the same positions in the same order, so the first line that differs between
             // the two says which pass the third column spoils, and in which buffer.
             if (hashpass) { printf("PASS %3d at %4d, %d columns: ", passes, mail->pos[0], nc); bt.state_hash(""); }
+            if (hashpass > 1) bt.meta_dump(mail->pos[0] + 1);   // what the next step will read: G, the count, the c_j
             for (int j = 0; j <= acc; ++j) { G.push_back(mail->pick[j]); x = mail->pick[j]; ++p; }
             held += acc;
             nd = mtp ? mail->draft[acc] : -1;
