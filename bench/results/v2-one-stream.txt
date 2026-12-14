@@ -47,3 +47,9 @@ in its epilogue): 1,571 tok/s at one request over HTTP, and KL 0.0962 against 0.
 block for the whole vector -> one block a group joining the scale -> one block a group with its own scale, the tokens
 identical in all three. Over HTTP, one request on the s3p5a pack: 352 -> 361 tok/s. The s3p5h pack of 9B is being
 rewritten, so the README's 9B row is not touched here.
+
+And what the group form does NOT reach: on 9B the held-out KL is unchanged to the digit (0.2472 against the stored
+e-s3p5, difference 0.0000), because the down product's warp slice there is 768 values while a rotation group is
+4,096 - sixteen slices do not divide by three, so a slice straddles a group boundary and the engine falls back to one
+joined scale, as it must. The split stage still helps 9B; the finer scale waits for a slice count divisible by the
+group count (12 or 24 slices instead of 16), which is a layout change and therefore a measurement.

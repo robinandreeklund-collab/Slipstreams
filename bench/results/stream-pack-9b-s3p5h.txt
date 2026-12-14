@@ -27,3 +27,6 @@ L6.in      t3p5  [ 12352 x  4096] weight error 1.169 %  output error 0.160 %    
 L6.out     t3p5  [  4096 x  4096] weight error 1.301 %  output error 0.391 %      232 s
 L6.gu      t3p5  [ 24576 x  4096] weight error 1.203 %  output error 0.298 %      311 s
 L6.down    t3p5  [  4096 x 12288] weight error 1.400 %  output error 0.340 %      457 s
+resuming after 28 finished matrices
+L7.qkv     t3p5  [ 10240 x  4096] weight error 1.164 %  output error 0.071 %       64 s
+L7.o       t3p5  [  4096 x  4096] weight error 1.330 %  output error 0.344 %       99 s
