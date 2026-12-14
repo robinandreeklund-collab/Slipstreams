@@ -199,6 +199,20 @@ __global__ void k4_warm(const uint4 *p, size_t n4, float *sink) {
     }
     if (a == 1.0e30f) *sink = a;
 }
+// The routed experts, from the router's own job list. Which eight of the 256 a token wants is only known inside the
+// layer that reads them, so they cannot be warmed a layer early - but the down weights are not read until the gate
+// and up product and the activation have run, and that gap is real. Same contract as k4_warm: reads only.
+__global__ void k4_warm_x(const unsigned char *T, const XJob *jobs, const int *live, size_t per, int nb, float *sink) {
+    const int jb = blockIdx.x / nb;
+    if (jb >= *live) return;
+    const uint4 *const q = (const uint4 *)(T + (size_t)jobs[jb].expert * per);
+    const size_t n4 = per / 16;
+    float a = 0;
+    for (size_t i = (size_t)(blockIdx.x % nb) * blockDim.x + threadIdx.x; i < n4; i += (size_t)nb * blockDim.x) {
+        const uint4 v = q[i]; a += (float)(v.x ^ v.y ^ v.z ^ v.w);
+    }
+    if (a == 1.0e30f) *sink = a;
+}
 __global__ void k4_begin(const int *ctl, const int *pick, int *tok, int n) { const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b < n) tok[b] = ctl[b] >= 0 ? ctl[b] : pick[b]; }
 __global__ void k4_advance(int *posd, const int *hold, int n) { const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b < n && !hold[b]) posd[b] += 1; }   // a held stream (an empty server slot) stays where it is
 __global__ void k4_embed(const uint16_t *embed, const int *tok, float *hs) {
@@ -920,7 +934,9 @@ struct Engine4 {
         B = std::max(streams, cols); B8 = (B + 7) / 8 * 8; cap = B8; ctx = context / aRATIO * aRATIO; J = B * mTOPK;
         CK(cudaSetDeviceFlags(cudaDeviceMapHost));
         CK(cudaStreamCreate(&s)); s0 = s2 = s3 = s; if (!prof && !skip && !getenv("Q4_NOFORK")) CK(cudaStreamCreate(&s2));
-        if (warm && !prof && !skip) { CK(cudaStreamCreate(&s3)); CK(cudaMalloc(&wsink, 4)); CK(cudaMemset(wsink, 0, 4)); }
+        if ((warm || warmx || warmg) && !prof && !skip) { CK(cudaStreamCreate(&s3)); CK(cudaMalloc(&wsink, 4)); CK(cudaMemset(wsink, 0, 4)); }
+        if (warmg && s3 != s0) { const size_t nb = (size_t)nL * J * sizeof(XJob);
+                                 CK(cudaMalloc(&jsnap, nb)); CK(cudaMemset(jsnap, 0, nb)); }
         Files f; f.open(dir, tag);
         embed = f.dense<uint16_t>("embed", (size_t)nV * nH);
         for (int i = 0; i < nL; ++i) {
@@ -1090,6 +1106,21 @@ struct Engine4 {
     // multiprocessors away from the compute it is meant to serve. Sixteen is 3.6 % with the step varying 0.2 %.
     int warm = getenv("Q4_WARM") ? atoi(getenv("Q4_WARM")) : 16, warmn = getenv("Q4_WARMN") ? atoi(getenv("Q4_WARMN")) : 1;
     float *wsink = nullptr;
+    // Q4_WARMX: blocks a job for the routed experts of THIS layer, from the router's own list. Measured and off: the
+    // gap between the choice and the down product is not enough, and the warm only contends - 4,339 us off against
+    // 4,355 to 4,418 us on, at one to eight blocks a job.
+    int warmx = getenv("Q4_WARMX") ? atoi(getenv("Q4_WARMX")) : 0;
+    // Q4_WARMG: the same, but a layer early and from the PREVIOUS token's choice, which is a guess. A wrong guess reads
+    // bytes nobody wants, and since the card is using 15 % of its bandwidth that costs almost nothing, while a right
+    // one covers the 12 MB a layer that the honest warm cannot reach. Reads only either way, so it cannot change an
+    // answer. The snapshot starts zeroed, so the first token warms expert 0 rather than wherever garbage points.
+    int warmg = getenv("Q4_WARMG") ? atoi(getenv("Q4_WARMG")) : 0;
+    XJob *jsnap = nullptr;
+    void warm_x(const QT &M, int N, const XJob *jobs) {
+        if (!M.T || !warmx || s3 == s0) return;
+        const size_t per = (size_t)(N / 16) * (M.K / 512) * (M.code + 4) * 512;
+        k4_warm_x<<<J * warmx, 256, 0, s3>>>(M.T, jobs, njobs, per, warmx, wsink);
+    }
     void warm_one(const QT &M) {
         if (!M.T) return;
         const size_t bytes = (size_t)(M.N / 16) * (M.K / 512) * 512 * (M.code + 4);
@@ -1159,13 +1190,23 @@ struct Engine4 {
     template <class Fn> void layers(Fn after_layer, const Col *cc) {
         const int *pos = posd;
         const int nLuse = exit_at > 0 && exit_at < nL ? exit_at : nL;
-        const bool warming = warm > 0 && s3 != s0;
+        // Only for a single column. A chunk already has work for the whole card, so there the warm only contends:
+        // measured, a chunk of eight columns goes 9.878 -> 10.242 ms with it on. A step has the card half idle.
+        const bool warming = (warm > 0 || warmx > 0 || warmg > 0) && s3 != s0 && !cc;
         if (warming) CK(cudaStreamWaitEvent(s3, mark(s0)));
         run("embed", [&] { k4_embed<<<B, 256, 0, s>>>(embed, tok, hs); });
         for (int i = 0; i < nLuse; ++i) {
-            if (warming && i + warmn < nLuse) {              // the next layer's weights, while this one computes
+            if (warm > 0 && warming && i + warmn < nLuse) {  // the next layer's weights, while this one computes
                 Lay &w = L[i + warmn];
                 warm_one(w.in); warm_one(w.out); warm_one(w.sgu); warm_one(w.sdown);
+            }
+            if (warmg > 0 && warming && jsnap && i + 1 < nLuse) {   // and its experts, guessed from the token before
+                Lay &w = L[i + 1];
+                const XJob *g = jsnap + (size_t)(i + 1) * J;
+                const size_t pg = (size_t)(2 * mI / 16) * (w.egu.K / 512) * (w.egu.code + 4) * 512;
+                const size_t pd = (size_t)(nH / 16) * (w.edown.K / 512) * (w.edown.code + 4) * 512;
+                k4_warm_x<<<J * warmg, 256, 0, s3>>>(w.egu.T, g, njobs, pg, warmg, wsink);
+                k4_warm_x<<<J * warmg, 256, 0, s3>>>(w.edown.T, g, njobs, pd, warmg, wsink);
             }
             Lay &l = L[i];
             if (i == pLAYER) {
@@ -1214,8 +1255,14 @@ struct Engine4 {
                 if (calf) { char nm[64]; snprintf(nm, 64, "L%d.sdown", i); cal_x(nm, x8s, xts, B, mSI); }
                 run("shared: down product", [&] { mm(l.sdown, x8s, xts, ysh, nH); });
             });
+            if (warmg > 0 && jsnap)                       // this layer's choice, for the next token to guess from
+                CK(cudaMemcpyAsync(jsnap + (size_t)i * J, j1, (size_t)J * sizeof(XJob), cudaMemcpyDeviceToDevice, s));
             const cudaEvent_t shared_done = side_mark();
             main_after(routed);
+            if (warmx && s3 != s0) {                         // the jobs are known now; the down weights are wanted later
+                CK(cudaStreamWaitEvent(s3, routed ? routed : mark(s0)));
+                warm_x(l.edown, nH, j2);
+            }
             run("experts: gate+up product", [&] { mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
             run("experts: activation", [&] { k4_act<mI><<<J * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs); });
             if (calf) cal_experts(cn[5], mI);

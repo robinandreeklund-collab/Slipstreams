@@ -346,3 +346,31 @@ And this is a third of the way in at most. What gets warmed is the projections a
 the 30 MB a layer. The routed experts are 12.6 MB of it and cannot be warmed a layer early, because which eight of
 the 256 a token wants is decided by the router inside the layer that reads them. That is the next thing to try: warm
 them from the router's own job list, in the gap between the choice and the product.
+
+WARMING THE ROUTED EXPERTS: TWO WAYS, BOTH MEASURED, BOTH OFF
+The experts are 12 MB of the 30 MB a layer and the warm above cannot reach them, so both ways of reaching them were
+built and measured rather than argued about.
+
+  from the router's own list, this layer (Q4_WARMX)   the down weights are not read until the gate and up product and
+      the activation have run, so there is a gap - and it is not enough. 4,339 us off against 4,418 / 4,369 / 4,359 /
+      4,355 at one, two, four and eight blocks a job. The warm only contends with the product it serves.
+  a layer early, from the token before (Q4_WARMG)     the choice is only known inside the layer, so a layer early it
+      can only be guessed from what the previous token chose. A wrong guess reads bytes nobody wants, and with the
+      card at 15 % of its bandwidth that looked nearly free. It is not: 4,343 us off against 10,369 / 7,396 / 4,555 /
+      4,457 at one, two, four and eight blocks a job. Warming 12 MB a layer is 480 MB a step, and the warm stream
+      becomes the critical path - the join at the bottom of the step waits for it.
+
+Both read only and neither changes a token, which is why they could be measured at all; both are off by default.
+
+AND THE WARM IS ONLY FOR A SINGLE COLUMN
+A chunk already has work for the whole card, so there the warm is pure contention: a chunk of eight columns goes
+9.878 -> 10.242 ms with it on. It is now gated on the step path, which leaves prefill and drafting untouched.
+
+WHERE THE 35B STANDS
+  one stream over HTTP     214.2 a second, best of six            was 207.6
+  the step                 4,340 us, 230.4 a second               was 4,511
+  the floor                1.475 GB a token, 823 us, 1,215 a second
+  the distance to it       5.3 x
+  exactness                signature unchanged, 128 of 128 picks, chunk against steps 0 differ
+TensorFold on this card and this model publishes about 226 a second without a drafter and about 637 with one. The
+drafter-free path is now ahead of theirs; the drafted path is built and exact and waits for a drafter worth having.
