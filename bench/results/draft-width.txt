@@ -100,3 +100,25 @@ reason two do.
 The fix is the same shape as the meta's: the window needs more slots than taps. CONV + W - 1 = 6 for three columns,
 so eight with a mask, read as two float4 loads where the four taps straddle them. That touches the hottest kernel in
 the engine (95 us of a step), so it is a change to make and then measure on a quiet card, not to guess at.
+
+The fix, and what the third column is actually worth
+----------------------------------------------------
+The fix does not touch the convolution kernel at all, which matters: k_gdn7 is 95 us of a step and the window read
+is three taps chosen by pos & 3 in registers. Widening the window to eight slots would have made that a dynamic
+index across two loads, in the hottest kernel in the engine, to repair something that happens only on a rejection.
+
+Instead the one tap a third column overwrites - slot (p + 2) & 3, which is position p - 2's - is kept before the
+pass, one word a channel, and put back if the first draft falls. Keeping it is part of the pass's graph; putting it
+back is a kernel over CONV channels a delta layer, launched only on a rejection. A few hundred kilobytes either way,
+against a pass that reads a gigabyte.
+
+It is exact. Tokens equal plain decoding with every draft wrong, with half of them wrong, with a tenth wrong and
+with none wrong, and with the real draft head over 300 tokens the state rows come out bit-identical to what plain
+decoding leaves. Plain decoding's own logits hash is unchanged.
+
+What it wins, on this text and with the model's own drafts: 1.74 tokens a pass against 1.69 with two columns. The
+third column is carried by the chained draft, which is right about 30 % of the time, so it adds about a twentieth of
+a token a pass while costing a second run of the draft head - about 6 % of a pass at 32,768 rows. On these numbers it
+is close to a wash, and which way it falls is a timing question on a quiet card, not an arithmetic one. The
+measurement to make there is the three-column pass against the two-column pass at one stream, and the knob to try
+first is the draft head's row count for the chained call alone, which can be far smaller than the first draft's.

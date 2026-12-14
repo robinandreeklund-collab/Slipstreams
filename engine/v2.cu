@@ -968,6 +968,17 @@ __global__ void k_prep_mtp(const float *emb, const float *hf, const float *ne, c
     emit_x<2 * H>(xs, xb + (size_t)b * 2 * H, gs + (size_t)b * (2 * H / 64));
 }
 // The token a column's draft is conditioned on: the one the caller forces (inside a prompt) or the pick just made.
+// One tap of the convolution window, saved and put back. A pass of three columns writes the window of positions
+// p, p + 1 and p + 2, and (p + 2) & 3 is the slot of p - 2 - the oldest tap a restart at p + 1 still reads. So
+// before such a pass that one slot of every channel is kept, and if the first draft is rejected it goes back.
+__global__ void k_tap_save(const float *ring, float *snap, int n, const int *slot) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) snap[i] = ring[(size_t)i * 4 + *slot];
+}
+__global__ void k_tap_back(float *ring, const float *snap, int n, const int *slot) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) ring[(size_t)i * 4 + *slot] = snap[i];
+}
 __global__ void k_mtp_tok(const int *pick, const int *force, int *mtok) { const int c = threadIdx.x; mtok[c] = force[c] >= 0 ? force[c] : pick[c]; }
 // DP = 1: no tensor core. One stream fills one of the 8 columns of an integer tensor-core product; four byte dot
 // products (dp4a) per lane give the same integer sums from the same registers: a lane's four weight words are rows
@@ -1930,6 +1941,7 @@ struct Batch {
     bool mtp_on = false; Layer M; QMat mfc; const float *m_ne = nullptr, *m_nh = nullptr, *m_norm = nullptr;   // the draft head (load_mtp)
     float *mh = nullptr, *mh2 = nullptr, *hfin = nullptr, *memb = nullptr; int *mst = nullptr, *mpick = nullptr, *mtok = nullptr, *mforce = nullptr; char *mtp_base = nullptr;
     int cmax = 0;                                        // the widest launch: buffers per column are allocated for this many
+    float *tapsnap = nullptr; int *tapslot = nullptr;     // the kept tap of every delta layer, and which slot it is
     int pair = 0; int *ppick = nullptr;   // pair: 1 = the pick goes to ppick and the host keeps the positions; 2 = also: stream 1 is the next position of stream 0's sequence
     int qdp = 0;                       // V2_DP=1: k_mmq1 with byte dot products instead of the tensor core
     int qfuse1 = 6;                    // V2_FUSE1: one active stream, the input stage inside the product (k_mmq1); bit pre - 1 per stage kind
@@ -2996,7 +3008,9 @@ int main(int argc, char **argv) {
         // That staleness is the whole question, and what this counts is how often the second draft is right anyway.
         const bool mtp2 = mtp && getenv("V2_MTP2");
         const int W = getenv("V2_PAIR3") ? 3 : 2;        // columns a pass at most: the known token and one or two drafts
-        struct Mail { int tok[3], pos[3], pos2[3], pick[3], force[3], draft[3], draft2[3]; };
+        int ndl = 0; for (int i = 0; i < LAYERS; ++i) if (bt.base.L[i].delta) ++ndl;
+        if (W > 2) { CK(cudaMalloc(&bt.tapsnap, (size_t)ndl * CONV * 4)); CK(cudaMalloc(&bt.tapslot, 4)); }
+        struct Mail { int tok[3], pos[3], pos2[3], pick[3], force[3], draft[3], draft2[3], tap; };
         Mail *mail; CK(cudaHostAlloc(&mail, sizeof(Mail), cudaHostAllocDefault));
         const cudaStream_t s = bt.base.s;
         cudaGraphExec_t pass[3];
@@ -3006,6 +3020,11 @@ int main(int argc, char **argv) {
             bt.configure(8); bt.Ba = nc; bt.pair = nc;
             CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
             CK(cudaMemcpyAsync(bt.tok, mail->tok, nc * sizeof(int), cudaMemcpyHostToDevice, s));
+            if (nc > 2) {                                    // keep the tap this pass is about to overwrite
+                CK(cudaMemcpyAsync(bt.tapslot, &mail->tap, sizeof(int), cudaMemcpyHostToDevice, s));
+                for (int i = 0, j = 0; i < LAYERS; ++i) if (bt.base.L[i].delta)
+                    k_tap_save<<<(CONV + 255) / 256, 256, 0, s>>>(bt.base.L[i].saved, bt.tapsnap + (size_t)j++ * CONV, CONV, bt.tapslot);
+            }
             for (int j = 0; j < nc; ++j) CK(cudaMemcpyAsync(bt.st + j * 256, &mail->pos[j], sizeof(int), cudaMemcpyHostToDevice, s));
             if (mtp) { for (int j = 0; j < nc; ++j) CK(cudaMemcpyAsync(bt.mst + j * 256, &mail->pos[j], sizeof(int), cudaMemcpyHostToDevice, s));
                        CK(cudaMemcpyAsync(bt.mforce, mail->force, nc * sizeof(int), cudaMemcpyHostToDevice, s)); }
@@ -3047,9 +3066,15 @@ int main(int argc, char **argv) {
             }
             mail->tok[0] = x;
             for (int j = 0; j < nc; ++j) { mail->pos[j] = p + j; mail->pos2[j] = p + j + 1; }
+            mail->tap = (p + 2) & 3;                             // the slot a third column overwrites: that of p - 2
             CK(cudaGraphLaunch(pass[nc - 1], s)); CK(cudaStreamSynchronize(s)); ++passes; pairs += nc > 1; wide += nc > 2;
             int acc = 0;                                         // drafts the pass confirms, in order
             while (acc < nc - 1 && mail->pick[acc] == mail->tok[acc + 1]) ++acc;
+            if (nc > 2 && acc == 0) {                            // the first draft fell: the tap of p - 2 goes back
+                for (int i = 0, j = 0; i < LAYERS; ++i) if (bt.base.L[i].delta)
+                    k_tap_back<<<(CONV + 255) / 256, 256, 0, s>>>(bt.base.L[i].saved, bt.tapsnap + (size_t)j++ * CONV, CONV, bt.tapslot);
+                CK(cudaStreamSynchronize(s));
+            }
             // The second draft of this pass guesses the token after the one the first draft guesses, so it pays only
             // if both are right: that pair is what the next pass would carry, and this counts it.
             if (mtp2 && nc > 1) {
