@@ -1,0 +1,544 @@
+// Slipstream chat. One module, no dependencies, no build step.
+//
+// Two things here are not ordinary chat-interface code, and both exist because the engine is fast.
+//
+//   1. Tokens arrive faster than a screen refreshes. At 1,571 tok/s a token lands every 0.64 ms, and a browser
+//      repaints every 8 to 16 ms. Writing to the DOM per token would mean about 1,500 layouts a second: the page
+//      would stutter and the engine would look SLOWER than it is. So every arriving piece goes into a string and
+//      the DOM is written once per animation frame. The wire is still token by token; the paint is not, because
+//      nothing can paint that often.
+//   2. Re-rendering the whole answer as Markdown on every frame is quadratic in the length of the answer. The text
+//      is therefore split at blank lines (outside code fences) into settled blocks, which are rendered once and
+//      never touched again, and an open tail, which is the only part re-rendered as it grows.
+//
+// Nothing is asked of the engine that it would not do anyway: one request per message, no polling while a request
+// is in flight, no warm-up call, and the numbers come from timestamps this page already has.
+
+const $ = (id) => document.getElementById(id);
+const el = {
+  thread: $("thread"), helloP: $("hello-p"), helloCmd: $("hello-cmd"),
+  status: $("status"), statusText: $("status-text"),
+  input: $("composer-input"), send: $("send"), form: $("composer"), hint: $("composer-hint"),
+  sheet: $("settings"), sheetToggle: $("settings-toggle"),
+};
+
+// ---------------------------------------------------------------- settings
+const DEFAULTS = {
+  system: "", temp: 0.7, top_p: 0.95, top_k: 0, max_tokens: 2048, seed: "",
+  base: "", think: true, thinkOpen: false, theme: "auto",
+};
+const store = {
+  load(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
+  save(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode: run without memory */ } },
+};
+let cfg = { ...DEFAULTS, ...store.load("slipstream.cfg", {}) };
+const saveCfg = () => store.save("slipstream.cfg", cfg);
+
+const FIELDS = [
+  ["s-system", "system", "string"], ["s-temp", "temp", "number"], ["s-top-p", "top_p", "number"],
+  ["s-top-k", "top_k", "number"], ["s-max", "max_tokens", "number"], ["s-seed", "seed", "string"],
+  ["s-base", "base", "string"], ["s-think", "think", "bool"], ["s-think-open", "thinkOpen", "bool"],
+];
+function fieldsFromCfg() {
+  for (const [id, key, kind] of FIELDS) {
+    const node = $(id);
+    if (kind === "bool") node.checked = !!cfg[key]; else node.value = cfg[key];
+  }
+}
+function fieldsToCfg() {
+  for (const [id, key, kind] of FIELDS) {
+    const node = $(id);
+    if (kind === "bool") cfg[key] = node.checked;
+    else if (kind === "number") { const n = node.valueAsNumber; cfg[key] = Number.isFinite(n) ? n : DEFAULTS[key]; }
+    else cfg[key] = node.value;
+  }
+  cfg.base = cfg.base.trim().replace(/\/+$/, "");
+  saveCfg();
+}
+fieldsFromCfg();
+for (const [id] of FIELDS) $(id).addEventListener("change", () => { fieldsToCfg(); fieldsFromCfg(); });
+$("s-reset").addEventListener("click", () => { const theme = cfg.theme; cfg = { ...DEFAULTS, theme }; saveCfg(); fieldsFromCfg(); });
+el.sheetToggle.addEventListener("click", () => {
+  const open = el.sheet.hidden;
+  el.sheet.hidden = !open;
+  el.sheetToggle.setAttribute("aria-expanded", String(open));
+});
+
+// ---------------------------------------------------------------- theme
+function applyTheme() { document.documentElement.dataset.theme = cfg.theme; }
+applyTheme();
+$("theme").addEventListener("click", () => {
+  cfg.theme = { auto: "light", light: "dark", dark: "auto" }[cfg.theme] || "auto";
+  saveCfg(); applyTheme();
+  flash(`Theme: ${cfg.theme === "auto" ? "whatever the system says" : cfg.theme}.`);
+});
+
+// ---------------------------------------------------------------- small helpers
+const api = (path) => (cfg.base || "") + path;
+const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = (n, d = 0) => n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+let hintTimer = 0;
+function flash(text) {
+  el.hint.textContent = text;
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => { el.hint.textContent = "Enter sends, Shift and Enter make a new line."; }, 3200);
+}
+
+// ---------------------------------------------------------------- Markdown
+// Small on purpose: headings, fenced and inline code, lists, quotes, rules, tables, emphasis, links.
+const SAFE_URL = /^(https?:\/\/|mailto:|#|\/)/i;
+function inline(src) {
+  const spans = [];
+  let s = src.replace(/`([^`]+)`/g, (_, code) => `\u0000${spans.push(`<code>${code}</code>`) - 1}\u0000`);
+  s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (m, text, href) =>
+    SAFE_URL.test(href) ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${text}</a>` : m);
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+       .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>")
+       .replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>")
+       .replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => spans[+i]);
+}
+function listItems(lines, ordered) {
+  const items = [];
+  const head = ordered ? /^(\s*)\d+[.)]\s+(.*)$/ : /^(\s*)[-*+]\s+(.*)$/;
+  for (const line of lines) {
+    const m = line.match(head);
+    if (m && m[1].length < 2) items.push([m[2]]);
+    else if (items.length) items[items.length - 1].push(line.replace(/^ {1,4}/, ""));
+    else items.push([line]);
+  }
+  return items.map((part) => {
+    const rest = part.slice(1).join("\n").trim();
+    return `<li>${inline(part[0])}${rest ? blocks(rest) : ""}</li>`;
+  }).join("");
+}
+function blocks(src) {
+  const lines = src.replace(/\r\n?/g, "\n").split("\n");
+  let out = "", i = 0;
+  const isBreak = (l) => /^\s*$/.test(l) || /^\s*```/.test(l) || /^\s{0,3}#{1,6}\s/.test(l) || /^\s*([-*+]|\d+[.)])\s/.test(l) || /^\s*>/.test(l);
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^\s*$/.test(line)) { i++; continue; }
+    let m;
+    if (/^\s*```/.test(line)) {                                   // fenced code, open fences included
+      const body = [];
+      for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) body.push(lines[i]);
+      if (i < lines.length) i++;
+      out += `<div class="block"><pre><code>${esc(body.join("\n"))}</code></pre><button class="copy" type="button">copy</button></div>`;
+    } else if ((m = line.match(/^\s{0,3}(#{1,6})\s+(.*)$/))) {
+      const h = Math.min(m[1].length + 1, 4); i++;
+      out += `<h${h}>${inline(esc(m[2].replace(/\s*#+\s*$/, "")))}</h${h}>`;
+    } else if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { i++; out += "<hr>"; }
+    else if (/^\s*>/.test(line)) {
+      const body = [];
+      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) body.push(lines[i].replace(/^\s*>\s?/, ""));
+      out += `<blockquote>${blocks(body.join("\n"))}</blockquote>`;
+    } else if (/^\s*\|.*\|\s*$/.test(line) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1] || "")) {
+      const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => inline(esc(c.trim())));
+      const head = cells(line); i += 2;
+      let body = "";
+      for (; i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i]); i++) body += `<tr>${cells(lines[i]).map((c) => `<td>${c}</td>`).join("")}</tr>`;
+      out += `<table><thead><tr>${head.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>`;
+    } else if (/^\s*([-*+]|\d+[.)])\s/.test(line)) {
+      const ordered = /^\s*\d/.test(line), body = [];
+      for (; i < lines.length && !/^\s*$/.test(lines[i]); i++) {
+        if (body.length && /^\s*([-*+]|\d+[.)])\s/.test(lines[i]) && /^\s*\d/.test(lines[i]) !== ordered && !/^\s\s/.test(lines[i])) break;
+        body.push(lines[i]);
+      }
+      out += ordered ? `<ol>${listItems(body, true)}</ol>` : `<ul>${listItems(body, false)}</ul>`;
+    } else {
+      const body = [line];
+      for (i++; i < lines.length && !isBreak(lines[i]); i++) body.push(lines[i]);
+      out += `<p>${inline(esc(body.join("\n")))}</p>`;
+    }
+  }
+  return out;
+}
+// The position after the last blank line that is not inside a code fence: everything before it will never change.
+function settledUpTo(text) {
+  let fence = false, cut = 0;
+  const lines = text.split("\n");
+  for (let i = 0, at = 0; i < lines.length; i++) {
+    if (/^\s*```/.test(lines[i])) fence = !fence;
+    at += lines[i].length + 1;
+    if (!fence && /^\s*$/.test(lines[i]) && i > 0 && !/^\s*$/.test(lines[i - 1])) cut = at;
+  }
+  return cut;
+}
+const CARET_IN = /^(P|H1|H2|H3|H4|LI|TD|BLOCKQUOTE)$/;
+function tail(node) {                                             // where the caret belongs: the end of the last line
+  let at = node;
+  while (at.lastElementChild && CARET_IN.test(at.lastElementChild.tagName)) at = at.lastElementChild;
+  return at;
+}
+class Prose {                                                     // a growing answer, rendered without doing it twice
+  constructor(node) { this.node = node; this.settled = ""; this.at = 0; }
+  write(text) {
+    const cut = settledUpTo(text);
+    if (cut > this.at) { this.settled += blocks(text.slice(this.at, cut)); this.at = cut; }
+    this.node.innerHTML = this.settled + blocks(text.slice(this.at));
+    const caret = document.createElement("span");
+    caret.className = "caret";
+    tail(this.node).append(caret);
+  }
+}
+el.thread.addEventListener("click", (ev) => {
+  const copy = ev.target.closest(".copy");
+  if (!copy) return;
+  const code = copy.parentElement.querySelector("code");
+  navigator.clipboard?.writeText(code.textContent).then(() => {
+    copy.textContent = "copied";
+    setTimeout(() => { copy.textContent = "copy"; }, 1400);
+  }, () => flash("The browser would not give the page the clipboard."));
+});
+
+// ---------------------------------------------------------------- the conversation
+let turns = store.load("slipstream.chat", []);                    // [{ role, content, think?, meter? }]
+let live = null;                                                  // the turn being streamed
+let abort = null;
+
+const saveChat = () => store.save("slipstream.chat", turns.slice(-200));
+function setEmpty() { document.body.dataset.empty = turns.length ? "0" : "1"; }
+
+function pinned() { return window.innerHeight + window.scrollY >= document.body.scrollHeight - 90; }
+function toBottom(force) { if (force || pinned()) window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" }); }
+
+const AGAIN = '<span class="sep">&#183;</span><button class="act" type="button" data-again="1">again</button>';
+function meterHTML(m) {
+  const bits = [];
+  if (m.rate != null) bits.push(`<span class="rate"><b>${fmt(m.rate)}</b> tok/s</span>`);
+  if (m.ttft != null) bits.push(`<span><b>${fmt(m.ttft)}</b> ms to first token</span>`);
+  if (m.tokens != null) bits.push(`<span><b>${fmt(m.tokens)}</b> tokens</span>`);
+  if (m.prompt != null) bits.push(`<span><b>${fmt(m.prompt)}</b> in the prompt</span>`);
+  if (m.why === "length") bits.push(`<span>stopped at the reply limit</span>`);
+  if (m.why === "abort") bits.push(`<span>stopped</span>`);
+  return bits.join('<span class="sep">&#183;</span>');
+}
+
+function drawTurn(turn, index) {
+  const node = document.createElement("article");
+  node.className = "turn " + (turn.role === "user" ? "me" : "it");
+  if (turn.role === "user") {
+    const body = document.createElement("div");
+    body.className = "body";
+    body.textContent = turn.content;
+    node.append(body);
+  } else {
+    if (turn.think) node.append(thinkNode(turn.think, false, turn.think_s));
+    const body = document.createElement("div");
+    body.className = "body prose";
+    body.innerHTML = blocks(turn.content || "");
+    node.append(body);
+    if (turn.meter) {
+      const meter = document.createElement("div");
+      meter.className = "meter";
+      meter.innerHTML = meterHTML(turn.meter) + (index != null ? AGAIN : "");
+      node.append(meter);
+    }
+  }
+  return node;
+}
+function thinkNode(text, open, seconds) {
+  const box = document.createElement("details");
+  box.className = "think";
+  box.open = open;
+  box.innerHTML = `<summary class="think-top"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg><span class="think-k">Thinking</span><span class="think-peek"></span></summary><div class="think-body"></div>`;
+  box.querySelector(".think-body").textContent = text;
+  if (seconds) box.querySelector(".think-k").textContent = `Thought for ${fmt(seconds, 1)} s`;
+  return box;
+}
+function redraw() {
+  el.thread.replaceChildren(...turns.map((t, i) => drawTurn(t, i === turns.length - 1 && t.role === "assistant" ? i : null)));
+  setEmpty();
+}
+el.thread.addEventListener("click", (ev) => {
+  if (!ev.target.closest("[data-again]")) return;
+  const last = turns[turns.length - 1];
+  if (!last || last.role !== "assistant" || live) return;
+  turns.pop(); redraw(); saveChat(); send(null);
+});
+
+// ---------------------------------------------------------------- the engine
+let engine = { up: false, model: null, info: null };
+let probeTimer = 0, probeWait = 2000;
+
+async function probe(byHand) {
+  if (live) return;                                               // never a request of our own while the engine is answering
+  clearTimeout(probeTimer);
+  el.status.dataset.state = "wait";
+  if (byHand) el.statusText.textContent = "checking";
+  try {
+    const res = await fetch(api("/v1/models"), { cache: "no-store" });
+    if (!res.ok) throw new Error(String(res.status));
+    const body = await res.json();
+    engine.model = body?.data?.[0]?.id || "slipstream";
+    engine.info = await fetch(api("/v1/info"), { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    engine.up = true; probeWait = 2000;
+    el.status.dataset.state = "up";
+    el.statusText.innerHTML = describe(true);
+    el.helloP.innerHTML = describe(false);
+    el.helloCmd.hidden = true;
+  } catch {
+    engine.up = false;
+    el.status.dataset.state = "down";
+    el.statusText.textContent = "no engine";
+    const where = cfg.base || location.origin;
+    el.helloP.innerHTML = `No engine answering at <span class="num">${esc(where)}</span>. Start it, and this line fills in by itself.`;
+    el.helloCmd.firstElementChild.textContent = "engine\\serve.exe <packed dir> 8 8212\npython ui\\serve-ui.py";
+    el.helloCmd.hidden = false;
+    probeWait = Math.min(probeWait * 1.6, 20000);
+    probeTimer = setTimeout(probe, probeWait);
+  }
+}
+function describe(short) {
+  const i = engine.info || {};
+  const name = i.model || engine.model || "slipstream";
+  if (short) return i.weights ? `${name} &#183; ${esc(i.weights)}` : name;
+  const parts = [];
+  if (i.weights) parts.push(esc(i.weights));
+  if (i.size_bytes) parts.push(`<span class="num">${fmt(i.size_bytes / 1e9, 2)}</span> GB`);
+  if (i.context) parts.push(`<span class="num">${fmt(i.context)}</span> tokens of context`);
+  if (i.slots) parts.push(`<span class="num">${fmt(i.slots)}</span> slots`);
+  if (i.device) parts.push(esc(i.device));
+  return parts.length ? `<b>${esc(name)}</b> &#8212; ${parts.join(", ")}.` : `Connected to <b>${esc(name)}</b>. Ask it something.`;
+}
+el.status.addEventListener("click", () => probe(true));
+
+// ---------------------------------------------------------------- sending
+function messages() {
+  const out = cfg.system.trim() ? [{ role: "system", content: cfg.system.trim() }] : [];
+  for (const t of turns) out.push({ role: t.role, content: t.content });
+  return out;
+}
+function body() {
+  const req = {
+    model: engine.model || "slipstream",
+    messages: messages(),
+    max_tokens: Math.max(1, Math.round(cfg.max_tokens)),
+    temperature: cfg.temp,
+    top_p: cfg.top_p,
+    top_k: Math.max(0, Math.round(cfg.top_k)),
+    stream: true,
+    stream_options: { include_usage: true },
+  };
+  if (!cfg.think) req.enable_thinking = false;
+  const seed = String(cfg.seed).trim();
+  if (seed !== "" && Number.isFinite(Number(seed))) req.seed = Number(seed);
+  return req;
+}
+
+async function send(text) {
+  if (live) return;
+  if (text != null) { turns.push({ role: "user", content: text }); saveChat(); }
+  setEmpty();
+
+  const node = document.createElement("article");
+  node.className = "turn it live";
+  const thinkBox = cfg.think ? thinkNode("", cfg.thinkOpen) : null;
+  if (thinkBox) node.append(thinkBox);
+  const bodyNode = document.createElement("div");
+  bodyNode.className = "body prose";
+  bodyNode.innerHTML = '<span class="caret"></span>';          // something is already happening, before any token
+  const meter = document.createElement("div");
+  meter.className = "meter";
+  node.append(bodyNode, meter);
+  if (text != null) el.thread.append(drawTurn(turns[turns.length - 1]));
+  el.thread.append(node);
+  toBottom(true);
+
+  const prose = new Prose(bodyNode);
+  const thinkBody = thinkBox?.querySelector(".think-body");
+  const thinkKey = thinkBox?.querySelector(".think-k");
+  const thinkPeek = thinkBox?.querySelector(".think-peek");
+  live = { node, answer: "", thought: "", inThink: !!cfg.think, frames: 0, t0: performance.now(), tFirst: 0, tLast: 0, tThink: 0, usage: null, why: null };
+  document.body.dataset.live = "1";
+  el.send.disabled = false;
+
+  // One paint per animation frame, however many tokens landed in between.
+  let raf = 0;
+  const paint = () => {
+    raf = 0;
+    if (live.inThink) {
+      if (thinkBody) thinkBody.textContent = live.thought;
+      if (thinkKey) thinkKey.textContent = `Thinking — ${fmt((performance.now() - live.t0) / 1000, 1)} s`;
+      // The reasoning stays folded away, but its last words run along the fold, so the wait is never dead air.
+      if (thinkPeek) {
+        const tail = live.thought.replace(/\s+/g, " ").trimStart();
+        thinkPeek.textContent = tail.length > 96 ? "…" + tail.slice(-96) : tail;
+      }
+    } else {
+      prose.write(live.answer);
+    }
+    const dt = (live.tLast - live.tFirst) / 1000;
+    const rate = dt > 0.05 ? (live.frames - 1) / dt : null;
+    meter.innerHTML = meterHTML({ rate, ttft: live.tFirst ? live.tFirst - live.t0 : null, tokens: live.frames || null });
+    toBottom(false);
+  };
+  const touch = () => { if (!raf) raf = requestAnimationFrame(paint); };
+
+  abort = new AbortController();
+  let failure = null;
+  try {
+    const res = await fetch(api("/v1/chat/completions"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body()),
+      signal: abort.signal,
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      let msg = `The engine answered ${res.status}.`;
+      try { msg = JSON.parse(detail)?.error?.message || msg; } catch { /* not JSON: keep the status */ }
+      throw Object.assign(new Error(msg), { status: res.status });
+    }
+    const reader = res.body.getReader(), decoder = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let cut;
+      while ((cut = buf.indexOf("\n\n")) >= 0) {
+        const frame = buf.slice(0, cut).trim();
+        buf = buf.slice(cut + 2);
+        if (!frame.startsWith("data:")) continue;
+        const payload = frame.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        let ev;
+        try { ev = JSON.parse(payload); } catch { continue; }
+        if (ev.usage) live.usage = ev.usage;
+        const choice = ev.choices?.[0];
+        if (!choice) continue;
+        if (choice.finish_reason) live.why = choice.finish_reason;
+        const piece = choice.delta?.content ?? choice.text ?? "";
+        if (!piece) continue;
+        const now = performance.now();
+        if (!live.frames) live.tFirst = now;
+        live.frames++; live.tLast = now;
+        if (live.inThink) {
+          live.thought += piece;
+          const end = live.thought.indexOf("</think>");
+          if (end >= 0) {                                         // the chat prompt opens <think>, the model closes it
+            live.answer = live.thought.slice(end + 8).replace(/^\n+/, "");
+            live.thought = live.thought.slice(0, end).replace(/^\n+/, "").trimEnd();
+            live.inThink = false; live.tThink = now;
+            if (thinkBody) thinkBody.textContent = live.thought;
+            if (thinkBox) thinkBox.open = false;
+            if (thinkKey) thinkKey.textContent = live.thought ? `Thought for ${fmt((now - live.t0) / 1000, 1)} s` : "Thought about nothing";
+            if (thinkPeek) thinkPeek.textContent = "";
+            if (!live.thought && thinkBox) thinkBox.remove();
+          }
+        } else {
+          live.answer += piece;
+        }
+        touch();
+      }
+    }
+  } catch (err) {
+    if (err.name === "AbortError") live.why = "abort";
+    else failure = err;
+  }
+
+  // settle
+  const wasPinned = pinned();
+  if (raf) cancelAnimationFrame(raf);
+  const tokens = live.usage?.completion_tokens ?? live.frames;     // the exact count, when the engine sent it
+  const dt = (live.tLast - live.tFirst) / 1000;
+  const m = {
+    rate: dt > 0.02 && tokens > 1 ? (tokens - 1) / dt : null,
+    ttft: live.tFirst ? live.tFirst - live.t0 : null,
+    tokens: tokens || null,
+    prompt: live.usage?.prompt_tokens ?? null,
+    why: live.why === "stop" ? null : live.why,
+  };
+  node.classList.remove("live");
+  if (live.inThink) { live.answer = live.thought; live.thought = ""; if (thinkBox) thinkBox.remove(); }
+  bodyNode.innerHTML = blocks(live.answer);
+  if (thinkBody) thinkBody.textContent = live.thought;
+  if (thinkKey && live.thought) thinkKey.textContent = `Thought for ${fmt(((live.tThink || live.tLast) - live.t0) / 1000, 1)} s`;
+
+  if (live.answer || live.thought) {
+    const think_s = live.thought ? ((live.tThink || live.tLast) - live.t0) / 1000 : undefined;
+    turns.push({ role: "assistant", content: live.answer, think: live.thought || undefined, think_s, meter: m });
+    meter.innerHTML = meterHTML(m) + AGAIN;
+    saveChat();
+  } else {
+    meter.remove();
+  }
+  if (failure) node.append(failureNode(failure));
+
+  live = null; abort = null;
+  toBottom(wasPinned);
+  document.body.dataset.live = "0";
+  el.send.disabled = !el.input.value.trim();
+  setEmpty();
+  el.input.focus({ preventScroll: true });
+}
+
+function failureNode(err) {
+  const note = document.createElement("div");
+  note.className = "note bad";
+  const overflow = /context/i.test(err.message);
+  note.innerHTML = `<b>${esc(err.message)}</b>`;
+  if (overflow) {
+    const roomy = turns.length >= 3;                               // there is an older exchange to give up
+    note.insertAdjacentHTML("beforeend", roomy
+      ? "<br>The engine's context holds the whole conversation. Dropping the oldest exchange makes room for this one."
+      : "<br>That message alone is longer than the engine's context. Shorten it, or start the engine with a larger one (ENGINE_CTX).");
+    const act = document.createElement("button");
+    act.className = "act"; act.type = "button";
+    act.textContent = roomy ? "Drop the oldest exchange and ask again" : "Take that message back";
+    act.addEventListener("click", () => {
+      if (roomy) {
+        while (turns.length > 1 && turns[0].role !== "user") turns.shift();
+        turns.splice(0, 2);
+        redraw(); saveChat(); send(null);
+      } else {
+        const last = turns[turns.length - 1];
+        if (last?.role === "user") { el.input.value = last.content; turns.pop(); grow(); }
+        redraw(); saveChat(); el.input.focus();
+      }
+    });
+    note.append(act);
+  } else if (!engine.up || /fail|load|fetch|network/i.test(err.message)) {
+    note.insertAdjacentHTML("beforeend", "<br>The engine stopped answering. Start it again and press <i>again</i>.");
+    probe(false);
+  }
+  return note;
+}
+
+// ---------------------------------------------------------------- composer
+function grow() {
+  el.input.style.height = "auto";
+  el.input.style.height = el.input.scrollHeight + "px";
+}
+el.input.addEventListener("input", () => { grow(); if (!live) el.send.disabled = !el.input.value.trim(); });
+el.input.addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); el.form.requestSubmit(); }
+});
+el.form.addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  if (live) { abort?.abort(); return; }
+  const text = el.input.value.trim();
+  if (!text) return;
+  el.input.value = ""; grow(); el.send.disabled = true;
+  send(text);
+});
+$("new-chat").addEventListener("click", () => {
+  if (live) abort?.abort();
+  turns = []; saveChat(); redraw(); el.input.focus();
+  flash("A new conversation. The engine keeps nothing of the old one.");
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && live) { abort?.abort(); }
+  if (ev.key === "Escape" && !el.sheet.hidden) el.sheetToggle.click();
+});
+
+// ---------------------------------------------------------------- start
+redraw();
+toBottom(true);
+el.send.disabled = true;
+grow();
+el.input.focus({ preventScroll: true });
+probe(false);
+window.addEventListener("online", () => probe(false));

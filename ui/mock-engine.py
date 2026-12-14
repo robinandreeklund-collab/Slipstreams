@@ -1,0 +1,155 @@
+"""A stand-in for engine/serve.exe, for working on the interface without a GPU.
+
+    python ui/mock-engine.py [--port 8212] [--rate 1571] [--ttft 18]
+
+It answers /health, /v1/models and /v1/chat/completions with exactly the bytes engine/serve.cu writes -- the same
+SSE framing, the same `</think>` convention, the same usage frame, the same 400 bodies -- and paces the tokens at
+the engine's measured rate, so the interface can be checked at speed. It is not an engine and knows no model.
+"""
+
+import argparse
+import json
+import re
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LOREM = """Right. The decode step is one captured CUDA graph, so the host makes no call per token -- it writes a
+small control array into a pinned mailbox, the graph reads it, and the picks come back the same way.
+
+Two steps stay in flight. Step k + 1 is launched before the picks of step k are read, which is why the GPU never
+waits for the host:
+
+```c
+// the host sees a step finish as a new number in the mailbox
+__global__ void k_mail_out(const int *tok, int *mail, int n, int *counter) {
+    if ((int)threadIdx.x < n) mail[16 + threadIdx.x] = tok[threadIdx.x];
+    __syncthreads();
+    if (threadIdx.x == 0) { const int c = *counter + 1; *counter = c; mail[0] = c; }
+}
+```
+
+The cost of that is **nothing measurable**: 8 streams take 1,385 us against the engine's own 1,379, and 64 streams
+2,697 against 2,678, in the same session.
+
+- All streams take their step together and share one read of the weights.
+- A step with no forced token and no flag change skips the control part of the graph entirely.
+- Prompt tokens go in as chunks of up to 256 columns, in front of the step.
+
+Anything else you want to know about it?"""
+
+THOUGHT = """The question is about how the step is driven. I should start from the graph and the mailbox, since
+that is the part that is actually unusual, and then say what it costs -- the measured numbers are the point, not
+the design on its own. A short code fence for the mailbox kernel would help. Keep it to one screen."""
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+    rate = 1571.0
+    ttft = 0.018
+    seq = 0
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def send_json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+        elif self.path == "/v1/models":
+            self.send_json(200, {"object": "list", "data": [{"id": "slipstream", "object": "model", "owned_by": "slipstream"}]})
+        else:
+            self.send_json(404, {"error": {"message": "unknown path", "type": "invalid_request_error"}})
+
+    def do_POST(self):
+        if self.path not in ("/v1/chat/completions", "/v1/completions"):
+            return self.send_json(404, {"error": {"message": "unknown path", "type": "invalid_request_error"}})
+        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+
+        prompt_tokens = sum(len(m.get("content", "")) // 4 + 8 for m in req.get("messages", []))
+        if prompt_tokens >= 1024:
+            return self.send_json(400, {"error": {"message": "the prompt does not fit in the context",
+                                                  "type": "invalid_request_error"}})
+
+        rid = self.new_id()
+        think = req.get("enable_thinking", True)
+        text = ("\n" + THOUGHT + "\n</think>\n\n" if think else "") + LOREM
+        pieces = [p for p in re.split(r"(\s+|[^\sA-Za-z0-9]+)", text) if p]       # roughly a token each
+        limit = int(req.get("max_tokens", 256))
+        why = "stop"
+        if len(pieces) > limit:
+            pieces, why = pieces[:limit], "length"
+
+        if not req.get("stream"):
+            time.sleep(self.ttft + len(pieces) / self.rate)
+            return self.send_json(200, self.head(rid) | {
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": why}],
+                "usage": self.usage(prompt_tokens, len(pieces))})
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        time.sleep(self.ttft)
+        start = time.perf_counter()
+        try:
+            for i, piece in enumerate(pieces):
+                delta = {"role": "assistant", "content": piece} if i == 0 else {"content": piece}
+                finish = why if i == len(pieces) - 1 else None
+                self.frame(self.head(rid) | {"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+                due = start + (i + 1) / self.rate
+                while (left := due - time.perf_counter()) > 0:    # paced like a decode step
+                    if left > 0.002:
+                        time.sleep(left)
+            if req.get("stream_options", {}).get("include_usage"):
+                self.frame(self.head(rid) | {"choices": [], "usage": self.usage(prompt_tokens, len(pieces))})
+            self.wfile.write(b"e\r\ndata: [DONE]\n\n\r\n0\r\n\r\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def new_id(self):
+        Handler.seq += 1
+        return ("chatcmpl-" if self.path.endswith("/chat/completions") else "cmpl-") + str(Handler.seq)
+
+    def head(self, rid):
+        chat = self.path.endswith("/chat/completions")
+        return {"id": rid,
+                "object": "chat.completion.chunk" if chat else "text_completion",
+                "created": int(time.time()), "model": "slipstream"}
+
+    @staticmethod
+    def usage(p, c):
+        return {"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c}
+
+    def frame(self, obj):
+        payload = json.dumps(obj, separators=(",", ":"))
+        self.wfile.write(b"%x\r\ndata: %s\n\n\r\n" % (len(payload) + 8, payload.encode()))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="A stand-in for the Slipstream server.")
+    ap.add_argument("--port", type=int, default=8212)
+    ap.add_argument("--rate", type=float, default=1571.0, help="tokens a second to pace at")
+    ap.add_argument("--ttft", type=float, default=18.0, help="milliseconds before the first token")
+    args = ap.parse_args()
+    Handler.rate, Handler.ttft = args.rate, args.ttft / 1000.0
+    print("[mock] 127.0.0.1:%d, %.0f tok/s, %.0f ms to first token" % (args.port, args.rate, args.ttft),
+          file=sys.stderr, flush=True)
+    ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
