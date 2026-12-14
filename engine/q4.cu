@@ -1077,6 +1077,19 @@ struct Engine4 {
         step([](int) {});
         CK(cudaStreamEndCapture(s, &g)); CK(cudaGraphInstantiate(&graph, g, 0)); CK(cudaGraphDestroy(g));
     }
+    // Set slot 0 up for a plain step at `pos` carrying `t` after `p1` (and `p2` before that). A drafted launch leaves
+    // the engine's own position and history pointing past the accepted token, because the chunk's last column is not
+    // where the sequence actually stopped; this puts them back so the step path and the chunk path can be mixed at
+    // will. Which matters because a one-column chunk costs 18 % more than a step, so a launch with nothing to guess
+    // must be a step and not a narrow chunk if drafting is never to lose.
+    void step_at(int pos, int t, int p1, int p2) {
+        CK(cudaMemcpyAsync(ctl, &t, 4, cudaMemcpyHostToDevice, this->s));   // ctl forces the token; tok is k4_begin's output
+        CK(cudaMemcpyAsync(posd, &pos, 4, cudaMemcpyHostToDevice, this->s));
+        const int h2[2] = {p1, p1 == tEOS ? tEOS : p2};
+        CK(cudaMemcpyAsync(hist, h2, 8, cudaMemcpyHostToDevice, this->s));
+        const int go = 0; CK(cudaMemcpyAsync(hold, &go, 4, cudaMemcpyHostToDevice, this->s));
+        if (hostrows) rows_put(0, t, p1, p2);
+    }
     template <class Fn> void step(Fn after_layer) {
         evn = 0;
         k4_begin<<<(B + 255) / 256, 256, 0, s>>>(ctl, pick, tok, B);
@@ -1313,10 +1326,18 @@ int main(int argc, char **argv) {
                               "take a slot an accepted position reads\n", draft, draft + 1, e.mslot); return 1; }
         std::vector<int> seq; for (int i = 0; i < (int)prompt.size(); ++i) seq.push_back(ptok(i, 0));
         for (int t : out) seq.push_back(t);                  // whatever the prompt phase already settled
+        // Two graphs: one column for a launch with nothing to guess, the full width for one with guesses. A narrow
+        // launch costs 5.31 ms against 8.69 for a width of eight, so this is most of the difference back. It is NOT
+        // the plain step, which would be cheaper still at 4.51 ms - mixing the two paths was tried and it is not
+        // exact, because the step path and the chunk path run different DeltaNet kernels with the same arithmetic
+        // but not the same rounding, and switching between them every few tokens accumulates. Staying in one path
+        // keeps the answers identical to plain decoding, which is the whole claim this feature makes.
+        e.configure(1); e.csegs = 1;
+        cudaGraphExec_t cg1 = e.prof || getenv("Q4_NOGRAPH") ? nullptr : e.capture_chunk(1);
         e.configure(draft); e.csegs = 1;
         cudaGraphExec_t cg = e.prof || getenv("Q4_NOGRAPH") ? nullptr : e.capture_chunk(draft);
         std::vector<int> col(draft), guess(draft);
-        long long launches = 0, accepted = 0, guessed = 0, confirmed = 0; double msd = 0;
+        long long launches = 0, accepted = 0, guessed = 0, confirmed = 0, steps = 0; double msd = 0;
         const int want = n_new;
         // The prompt first, every token but the last, in chunks of the same width: the drafting loop's first launch
         // carries the prompt's last token, so without this it would start from an empty state and answer something
@@ -1347,12 +1368,16 @@ int main(int argc, char **argv) {
                 }
             }
             const int n = 1 + ng, pos0 = (int)seq.size() - 1;
+            const int p1 = pos0 >= 1 ? seq[pos0 - 1] : tEOS, p2 = pos0 >= 2 ? seq[pos0 - 2] : tEOS;
             col[0] = seq.back(); for (int i = 0; i < ng; ++i) col[1 + i] = guess[i];
-            e.chunk_clear();
-            e.chunk_seg(0, 0, pos0, col.data(), n, 0, pos0 >= 1 ? seq[pos0 - 1] : tEOS, pos0 >= 2 ? seq[pos0 - 2] : tEOS);
             const auto a = std::chrono::steady_clock::now();
-            if (cg) CK(cudaGraphLaunch(cg, e.s)); else e.chunk(draft);
+            e.configure(ng ? draft : 1);
+            e.chunk_clear();
+            e.chunk_seg(0, 0, pos0, col.data(), n, 0, p1, p2);
+            cudaGraphExec_t use = ng ? cg : cg1;
+            if (use) CK(cudaGraphLaunch(use, e.s)); else e.chunk(ng ? draft : 1);
             CK(cudaStreamSynchronize(e.s));
+            if (!ng) ++steps;
             msd += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
             ++launches; guessed += ng;
             // Q4_ACCEPTMAX: run the guessed columns and accept at most this many. 0 accepts none, which separates two
@@ -1373,11 +1398,10 @@ int main(int argc, char **argv) {
             if (e.hpick[k] == tEOS) break;
         }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
-        printf("drafts: %lld launches of up to %d columns, %lld guessed and %lld confirmed (%.1f %%), %lld tokens "
-               "in %.1f ms = %.1f a second, %.2f tokens a launch, %.3f ms a launch%s\n",
-               launches, draft, guessed, confirmed, guessed ? 100.0 * confirmed / guessed : 0.0, accepted, ms,
-               accepted * 1000.0 / ms, (double)accepted / (double)std::max(1LL, launches),
-               msd / (double)std::max(1LL, launches), cg ? "" : " [no graph]");
+        printf("drafts: %lld launches of up to %d columns (%lld of them plain steps, nothing to guess), %lld guessed "
+               "and %lld confirmed (%.1f %%), %lld tokens in %.1f ms = %.1f a second, %.2f tokens a launch%s\n",
+               launches, draft, steps, guessed, confirmed, guessed ? 100.0 * confirmed / guessed : 0.0, accepted, ms,
+               accepted * 1000.0 / ms, (double)accepted / (double)std::max(1LL, launches), cg ? "" : " [no graph]");
         printf("generated:"); for (int t : out) printf(" %d", t); printf("\n");
         return 0;
     }

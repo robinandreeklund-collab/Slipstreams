@@ -222,3 +222,59 @@ every step, so this halves the traffic of the kernel" - and it is not bit-identi
 of mantissa when it is written back, which was checked against the reference tokens rather than assumed. Thirty MB a
 slot puts three slots inside this L2 at 90 MB. That is the next step, and it has to be measured the same way: the
 signature against the steps, and the quality against the reference, not just the clock.
+
+
+==================================================================================================================
+SPECULATIVE DECODING ON THE 35B: EXACT, AND NOT YET FASTER
+==================================================================================================================
+--draft N is built. N columns a launch, column 0 carrying the token the launch before it settled, the rest carrying
+guesses, the head on every column, and every guess the model confirms accepted in order followed by the token it
+chooses for itself - which is right whatever was guessed. A launch therefore yields at least one token and never a
+wrong one.
+
+It reproduces plain decoding exactly. Twenty configurations - widths 2, 4, 8, 16, 32 against match thresholds 2, 3,
+4, 6 - all produce the same 192 tokens as the step path, and the plain signature is still 7eac8627. Two runs that
+looked like disagreements were not: one stopped at the end-of-text token where plain decoding carries on past it.
+
+GETTING THERE TOOK THREE FAULTS, ALL THE SAME SHAPE
+Every one was a ring or a slot sized for a chunk whose successor starts after its last column - true of a prefill,
+false of a draft, where the next launch starts at the accepted position and the rejected columns have already written
+over what it needs.
+
+  the state            updated in place, so a rejected column left the recurrence advanced. Indexed by position.
+  the DeltaNet ring    three slots, and a column writes the very slot it read as its three-back tap. R >= n + 3,
+                       worked out rather than guessed: j + d = R with j < n and d <= 3 reaches n + 2.
+  the n-gram ring      nine slots, taps three apart, same fault. Nine slots more than the chunk has columns. This
+                       was the one that survived the first two fixes, and it showed as an answer that parted
+                       twenty-six tokens later, which is how long a difference this small takes to reach an argmax.
+
+What found the third was a pair of controls, not reasoning: Q4_NODRAFT keeps the width and removes the guesses - it
+agreed with plain decoding at every width, which ruled out the prefill and the partly filled launch; Q4_ACCEPTMAX
+runs the guesses and caps how many are taken - accepting one was exact, accepting two was not, which said the fault
+was in taking a column's work as done rather than in doing it.
+
+WHAT IT COSTS AND WHAT IT WOULD WIN
+A launch's cost barely grows with width - the card has room - so the whole question is how many guesses are right:
+
+  width    one active column    every column active    tokens a second if every guess holds
+      1          5.31 ms                 5.31 ms          188
+      8          8.41                    8.69             921
+     16          9.21                   11.98           1,336
+     32          9.95                   15.39           2,079
+
+Against 4.51 ms and 222 a second for a plain step. A launch with nothing to guess is a one-column chunk, not a step:
+mixing the two paths was built and measured and it is not exact, because they run different DeltaNet kernels with the
+same arithmetic and not the same rounding, and switching every few tokens accumulates. Staying in one path keeps the
+claim.
+
+And the drafter is the part that does not yet work. On the model's own prose a context drafter - the last m tokens
+looked up in what came before, longest match first - is confirmed 1 to 9 % of the time and yields 1.02 to 1.06 tokens
+a launch, so drafting runs at 120 to 186 a second against 222. It guesses on nearly every launch and is nearly always
+wrong. Raising the threshold to six tokens makes it guess almost never. A 271-token context of the model's own text
+did not help: 1 to 2 % confirmed.
+
+That is not a defect in the mechanism, it is what a drafter that knows only what the text has already said can do on
+text that does not repeat. It will pay on code, on quoted passages and on structured output, and it cannot pay here.
+To win on prose the drafts have to come from something that models the next token, and on this card that means a
+cheap head rather than a lookup. The machinery that verifies them is finished and exact, which is the half that was
+hard to get right.
