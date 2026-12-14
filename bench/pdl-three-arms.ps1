@@ -24,6 +24,20 @@ function Take([string]$exe, [bool]$pdl) {
   $t = ($o | Select-String 'us/step'); $k = ($o | Select-String '^TOKENS 0:')
   if ("$t" -match '= ([\d.]+) us/step') { [pscustomobject]@{ us = [double]$matches[1]; tok = "$k" } } else { $null }
 }
+# The verdict needs the arm's own spread, not only the floor. The 9B run that exposed this reported arm C as
+# clearing a 1.4 % floor by -1.8 % at the minima while C's own samples spanned 8.9 % - six times the floor - so the
+# floor measured on arm A did not describe C's rounds at all, and one lucky run became a win. Minima are the right
+# statistic for a quiet card and the wrong one the moment an arm is noisier than the baseline. So: compare medians,
+# and require the difference to clear the larger of the floor and the arm's own spread. A noisy arm now says so
+# instead of winning.
+function Verdict([string]$name, [double]$armMed, [double]$baseMed, [double]$armSpread, [double]$floorPct) {
+  $d = 100.0 * ($armMed - $baseMed) / $baseMed
+  $bar = [math]::Max($floorPct, $armSpread)
+  $why = if ($armSpread -gt $floorPct) { "its own spread, {0:N1} %" -f $armSpread } else { "the floor, {0:N1} %" -f $floorPct }
+  Write-Host ("{0,-14} {1,6:N1} % at the medians   {2}   (bar: {3})" -f `
+    $name, $d, $(if ([math]::Abs($d) -lt $bar) { "not resolvable" } else { "CLEARS THE BAR" }), $why)
+}
+
 function Say([string]$name, $v) {
   $u = @($v | ForEach-Object { $_.us })
   $mn = ($u | Measure-Object -Minimum).Minimum; $mx = ($u | Measure-Object -Maximum).Maximum
@@ -42,14 +56,13 @@ function Say([string]$name, $v) {
   # The samples themselves, because three statistics of a distribution are not the distribution, and the floor is
   # now what every arm is judged against: a reader should see whether it came from a plateau or from one outlier.
   Write-Host ("  samples: " + (($u | ForEach-Object { "{0:N1}" -f $_ }) -join "  "))
-  $mn
+  [pscustomobject]@{ min = $mn; median = $med; spread = (100.0 * ($mx - $mn) / $mn) }
 }
 
 "THE FLOOR: arm A against itself, $Floor times, nothing changed between runs"
 $f = @(); foreach ($i in 1..$Floor) { $r = Take $ExeA $false; if ($r) { $f += $r } }
-$floorMin = Say "A (floor run)" $f
-$fu = @($f | ForEach-Object { $_.us })
-$floorPct = 100.0 * ((($fu | Measure-Object -Maximum).Maximum - $floorMin) / $floorMin)
+$floorStat = Say "A (floor run)" $f
+$floorPct = $floorStat.spread
 "-> the floor is {0:N1} %: a difference smaller than this is not resolvable on this card today" -f $floorPct
 ""
 "THE ARMS, interleaved so drift hits all three alike"
@@ -59,14 +72,12 @@ foreach ($i in 1..$Rounds) {
   $r = Take $ExeA $true;  if ($r) { $b += $r }
   $r = Take $ExeC $false; if ($r) { $c += $r }
 }
-$ma = Say "A  default" $a
-$mb = Say "B  ENGINE_PDL=1" $b
-$mc = Say "C  -DNO_PDL" $c
+$sa = Say "A  default" $a
+$sb = Say "B  ENGINE_PDL=1" $b
+$sc = Say "C  -DNO_PDL" $c
 ""
-foreach ($p in @(@('B against A', $mb), @('C against A', $mc))) {
-  $d = 100.0 * ($p[1] - $ma) / $ma
-  "{0,-12} {1,6:N1} %   {2}" -f $p[0], $d, $(if ([math]::Abs($d) -lt $floorPct) { "inside the floor: not resolvable" } else { "clears the floor" })
-}
+Verdict "B against A" $sb.median $sa.median $sb.spread $floorPct
+Verdict "C against A" $sc.median $sa.median $sc.spread $floorPct
 ""
 $tok = @($a + $b + $c | ForEach-Object { $_.tok } | Sort-Object -Unique)
 "tokens: {0} distinct line(s) across all three arms{1}" -f $tok.Count, $(if ($tok.Count -eq 1) { " - identical, as they must be" } else { " - DIFFERENT, which is a bug, not a result" })

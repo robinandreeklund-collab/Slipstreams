@@ -125,3 +125,56 @@ from one outlier. Rerun, the samples were 2,096.4 / 2,020.3 / 939.2: a real spre
 -DNO_PDL exists for arm C. A plain -DPDL_SYNC= does not work, because the definition in v1.cu redefines it back: an
 attempt here that did exactly that produced two builds with identical SASS, 389,720 instructions each, which looked
 like proof that the intrinsics cost nothing and was proof that the flag had done nothing.
+
+
+==================================================================================================================
+THE ANSWER, ON A QUIET CARD: THE STEP IS INSENSITIVE TO PROGRAMMATIC DEPENDENT LAUNCH EITHER WAY
+==================================================================================================================
+Taken after the 35B pack finished at 15:28 and the card went to 0 % with only the desktop on it. Two warm-up runs
+discarded first, because the first run after a pause is always slow (948.1 then 939.0 us a step, against 934-959 for
+the floor that followed).
+
+  model  streams  rounds   floor      B against A            C against A
+  2B        1        4     2.7 %      -0.7 %  not resolvable  +0.2 %  not resolvable
+  2B        1       10     6.1 %      +0.9 %  not resolvable  +0.6 %  not resolvable
+  2B        8        6     6.6 %      +0.3 %  not resolvable  +0.3 %  not resolvable
+  9B        1        6     7.5 %      -1.2 %  not resolvable  -1.6 %  not resolvable
+
+Every difference inside its floor, on both models and both stream counts, and the sign of B flipped between the
+four-round and the ten-round 2B runs. A sign that flips under more data is noise, not a small effect.
+
+So both halves of the question are answered and they are the same answer. ENGINE_PDL=1 is not a win the engine has
+been leaving on the table, and the macro's intrinsics - 222 griddepcontrol instructions in the hottest kernel in the
+engine - cost nothing measurable on the default path. This is the result the interface session's three-arm design
+was built to be able to produce, and neither arm alone could have produced it: a single switch measured against a
+single baseline would have given one number inside the noise and no way to tell an absent effect from an
+unresolvable one.
+
+The macro therefore stays, because it is now guarded for Ampere and costs nothing where it compiles, and nobody
+should spend another hour on it. If PDL is ever worth revisiting it will be because the engine's launch pattern
+changed, not because this measurement was close.
+
+A FOUR-ROUND RESULT THAT LOOKED REAL AND WAS NOT
+The first 2B run gave B's maximum at 930.2 against A's minimum at 930.8 - distributions that just failed to overlap,
+which is a stronger signal than any difference of minima. Ten rounds dissolved it completely and reversed the sign.
+Four runs an arm is not enough to read a distribution, however suggestive the one you get looks.
+
+AND A FIFTH BUG IN THE SCRIPT, IN THE DIRECTION NOBODY AUDITS
+The 9B's first run reported arm C as clearing a 1.4 % floor by -1.8 %, which is a win. It was not. C's own samples
+spanned 8.9 % - six times that floor - so the floor measured on arm A did not describe C's rounds, and one lucky
+minimum became a result. Minima are the right statistic on a quiet card and the wrong one the moment an arm is
+noisier than the baseline it is judged against.
+
+The verdict now compares medians and requires a difference to clear the larger of the floor and the arm's own
+spread, printing which bar it used. Re-run, the same 9B configuration reported both arms as not resolvable against a
+7.5 % floor, which is what the data says.
+
+That is five failures out of this one script and its write-up in a day, every one caught before it reached a result:
+a flag that did nothing, a function that returned its own display line, a median that was a maximum, a write-up that
+generalised past its own table, and a verdict that let a noisy arm win. The tool is trustworthy because of that
+list, not in spite of it.
+
+ONE THING NOTICED AND NOT CHASED
+The 9B's floor samples are bimodal: 2,629.9 / 2,657.8 / 2,665.8 / 2,670.7 against 2,825.6 / 2,826.8, two clusters
+about 160 us apart with nothing between them. Six samples is too few to call it, and it is the reason the 9B's floor
+is 7.5 % where the 2B's is 2.7 %. Worth a look with more runs before any 9B figure is quoted to three digits.
