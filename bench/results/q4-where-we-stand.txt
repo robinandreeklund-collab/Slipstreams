@@ -123,3 +123,22 @@ ring advanced past the accepted token. The cheap version needs no kernel change 
 only when every draft is accepted, and fall back to one ordinary step otherwise, with N adapting to what the text
 allows. On repetitive or quoted text that commits almost always; on fresh prose it shrinks to nothing and costs
 nothing. That is the next piece of work and it is a host-side one.
+
+WHAT ACTUALLY BLOCKS DRAFTING HERE, FOUND IN OUR OWN ENGINE
+The 2B and 9B already draft, and reading why they can shows exactly what the 35B lacks. In v2.cu the recurrent
+state is not updated in place every step: pending keys and deltas accumulate in slots and are folded into the state
+rows only every eighth step, and the pending meta has four slots rather than one. The comment in the source states
+the consequence outright - "every position writes its own slots, so a rejected column needs no undo unless it folds
+the pending terms into the rows; the caller sends no draft to such a position" - and the convolution window keeps
+one slot of every channel so a rejected first draft puts it back. Four slots were chosen to leave room for three
+drafts a pass and keep the index a mask; with two slots a pass of three columns overwrote the very slot a rejected
+second draft restarts from, and the state rows then took a fold that plain decoding never does. That was not
+reasoned about - it was measured with V2_STATE_HASH.
+
+q4.cu has none of this. k4_gdn_state updates the state in place at every position, so a rejected column leaves the
+recurrence advanced past the accepted token with nothing kept to put back. The rollback is therefore not a host-side
+bookkeeping problem at all: it needs the deferred fold and the slot ring that v2 already has, ported to Qwen4's
+Gated DeltaNet. That is the honest size of the next step, and the design does not have to be invented - only moved
+and re-measured, with a state hash of its own to prove a rejected column left nothing behind.
+
+The economics are already measured and they are what makes it worth doing: 32 drafts verified for 3.59 steps.
