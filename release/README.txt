@@ -12,8 +12,9 @@ WHAT YOU NEED
     Turing and older cannot run this engine at all: it is built on tensor-core instructions and bf16 that
     arrived with Ampere.
   - About 3 GB of free memory on the card for the 2B model at the context start.bat asks for, and 2.1 GB
-    on disk for its files. start.bat sets a 4,096-token context because the engine's own default of 1,024
-    is too small for a model that reasons before it answers; lower it there if memory is short.
+    on disk for its files. start.bat sets a 4,096-token context explicitly, which is also what the server
+    now defaults to: 1,024 is too small for a model that reasons before it answers, and this binary was
+    built before that default moved. Lower it in start.bat if memory is short.
   - The packed weights. This build serves the 2B model:
 
         hf download raess1/Slipstream-Qwen3.5-2B --local-dir weights
@@ -52,19 +53,27 @@ WHICH CARDS THIS BINARY WAS BUILT FOR, AND WHICH IT WAS RUN ON
 
 IF AN ANSWER NEVER ARRIVES
 
-  The model reasons before it answers, and on a question with a constraint it cannot satisfy it can get stuck
-  repeating itself inside that reasoning until the reply limit stops it. You see a long "Thinking" block and no
+  The model reasons before it answers, and sometimes it does not stop. You see a long "Thinking" block and no
   answer. It is the model doing this, not the engine, and the engine has no repetition penalty to damp it.
 
-  Two things that work, in order:
+  What works, in order:
 
-    1. Press the stop button and ask again, or rephrase. It is not deterministic.
-    2. Turn reasoning off in the page's settings. The same question that looped for 8,155 tokens with reasoning
-       on was answered in four with it off.
+    1. Turn reasoning off in the page's settings. This is first because it is the one that always works. The
+       same question that ran to 8,155 tokens with reasoning on was answered in four with it off, and another
+       that produced nothing in 3,800 was answered in 31.
+    2. Press the stop button and ask again, or rephrase. It is not deterministic, so a second try often lands.
 
-  A measured example, so you know what it looks like rather than guessing: asked to name an SI base unit "in
-  three words", the model produced 605 lines of reasoning of which 49 were distinct, one of them 237 times, and
-  never reached an answer.
+  Two different failures look the same from the page and are not, both measured rather than guessed:
+
+    repeating itself                asked for an SI base unit "in three words": 605 lines of reasoning, 49 of
+                                    them distinct, one repeated 237 times, no answer in 8,155 tokens.
+    reasoning without deciding      asked "In one sentence, what is a CUDA graph?": 35 lines, 34 of them
+                                    distinct, the answer drafted twice inside the block and never committed to,
+                                    nothing repeated at all, no answer in 3,800 tokens.
+
+  A bigger context does not fix either one. It only makes the failure dearer: the same question has been
+  answered at 4,096 tokens of context in 1,699 and has twice produced nothing at all at that same size. What a
+  context of 1,024 does is make an answer impossible, which is why start.bat does not use it.
 
 
 ABOUT THE SPEED YOU WILL SEE
