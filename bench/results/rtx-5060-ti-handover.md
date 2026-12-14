@@ -1,0 +1,106 @@
+# Handover: Slipstream v2 on the RTX 5060 Ti (2026-12-14)
+
+Short version for the main agent. The full measurement record is in `bench/results/rtx-5060-ti.txt`. This file says
+what was done, what came out, and what is still open.
+
+## What changed in the repo
+
+| file | what it is |
+|---|---|
+| `bench/results/rtx-5060-ti.txt` | the result file the guide asks for: card, checks, times, profile, sweeps, bandwidth fraction |
+| `bench/results/rtx-5060-ti-handover.md` | this file |
+| `bench/results/serve/rtx5060ti_c{1,8,32,64}.json` | loadgen output from `serve-bench.ps1` |
+| `bench/ab-interleave.sh` | the round-robin A/B script every keep/drop decision was taken with |
+
+The engine code is unchanged. **All measurements were taken at `b6fb3ac`.** `cab082f` (the guide gains the 5060)
+and `cc6a00c` (the draft head reads a third, an edit to `engine/v2.cu`) landed upstream during the run. They are
+not in these numbers. The one-stream plain decode should not be affected; the HTTP c=1 number (draft-head passes)
+may be.
+
+## The card is a 5060 **Ti**, not a 5060 or a 3060
+
+- The brief said RTX 3060. The machine has a **GeForce RTX 5060 Ti**: sm_120, **36 SMs** (checked with
+  `cudaGetDeviceProperties`), 32 MB L2, 8 GB, 128-bit, 448 GB/s. Driver 616.92 (WDDM, the card also drives the
+  desktop), CUDA 13.5.1, VS 2022 Build Tools 17.14.
+- The updated guide (`cab082f`) gives the 5060 as 30 SMs. Same bandwidth, 6 more SMs here.
+- Bandwidth-scaled target: **3.84 ms / ~260 tok/s** (the same as the guide's 5060 line).
+- The toolchain was not on the machine: CUDA 13.5.1 and VS Build Tools were installed with winget. The weights came
+  from `raess1/Slipstream-Qwen3.5-2B` with curl (Python/hf was not installed) and were checked against the Hub's LFS
+  SHA-256s: all OK.
+
+## Correctness: passed, bit-identical
+
+- `--logits` over `bench/portable-check.txt` with `V2_Q=s3p5h`: SHA-256
+  `FBA0FC301283F65516A712893784F23C2EB357487EAA5DFDB0C84CC5034BBA5D`. Matches; 0 rows where the argmax differs from
+  the pick.
+- Token line: `248068 271 248069 271 332 7734 1206 332 369 264 2716 11 19760 88 1857 421`. Matches.
+- Both are also identical with the tuned layout below.
+
+## The numbers
+
+| | us/step | tok/s | GB/s (827.5 MB a step) | of 448 peak | of 427 measured read |
+|---|---|---|---|---|---|
+| defaults, 1 stream | 2,471 | 405 | 335 | 74.8 % | 78.4 % |
+| tuned `V2_LAYOUT`, 1 stream | 2,386 | 419 | 347 | 77.4 % | 81.2 % |
+| 5090 (guide) | 960 | - | 862 | 48.1 % of 1,792 | |
+
+- **1.55x faster than bandwidth scaling predicts** (2.47 ms against 3.84).
+- Fitting `step = fixed + bytes / bandwidth` through the 5090 and this card: **~460 us fixed per step, plus the
+  weight stream at ~92 % of peak.** On the 5090 the fixed part is about half the step, which is why its fraction
+  is 48 %. The fraction does not carry across cards; the fixed term does. This is a fit through two points.
+- Achievable read on this card: 427 GB/s (95 % of peak), from `bench/membw.cu` with the buffers cut to 2 GB.
+- Many streams (defaults, min of 3): 8 = 2,988 us / 2,678 tok/s; 32 = 5,568 us / 5,747; 64 = 7,772 us / 8,235.
+- HTTP (`serve-bench.ps1`, 256 tokens, median of 3): c1 603 tok/s (draft-head passes, 3,235 us/pass), c8 2,569,
+  c32 5,510, c64 7,844; TTFT 5.2 / 11.8 / 26.5 / 46.2 ms.
+
+## Where the time goes (Nsight Systems in the graph, defaults, per step)
+
+- The products are not the problem. The output layer reads 222.5 MB in 552 us = 403 GB/s, **94 % of the measured
+  read**. The other products show >500 GB/s because the conveyor has already pulled them into L2.
+- The deviation is in the **latency-bound stages**:
+  - `k_prep_norm`: 244 us here, 143 us on the 5090.
+  - `k_gdn7`: 160 us here, 87 us on the 5090.
+  - `k_prep_act_g` + attention: 94 + 56 us.
+  - Together ~550 us, about the fixed term above. They are 1.7-1.8x slower than on the 5090 at nearly the same
+    SM clock (2,812 MHz).
+  - Hypothesis, not proven: the conveyor (`k_pf1`, 48 blocks, 1,703 us concurrent) holds a larger share of 36 SMs
+    than of 170, and slows them.
+- `ENGINE_PROFILE=1` gives the same picture. Under WDDM its syncs inflate the total to ~4.8 ms against the
+  2.48 ms of the real graph step, so only its proportions mean anything.
+
+## The sweeps, one knob at a time, one stream
+
+Noise: 8 us within one sweep, up to ~30 us between sweeps. Rule: keep only a win of more than 15 us in an
+interleaved run that holds on a re-run.
+
+| knob | result |
+|---|---|
+| `V2_LAYOUT` | **Keep `4,8,4,8,2,8,2,4,2,6,8,1`**: -93 us min / -59 us median (-3.8 %). down 2,6 (-43) and gate+up 2,4 (-25) are clear; head 8,1 is at the edge (min only). in, in(attn), out: default best. |
+| `V2_NO` | Cannot be swept at one stream: B is padded to 8, so 1 is the only legal value. |
+| `V2_QT` | Keep 512. 128/256 are noise; 768+ loses ~50 us. |
+| `V2_ACT_TH` | Keep 512. 256/128 cost 360-390 us. |
+| `V2_NORM_TH` | Keep 512. 256/128 cost 220-250 us. |
+| `V2_PF1` (extra) | Keep the default. 36-48 blocks is a plateau. 12-24 blocks or 72+ fall off a cliff (up to 4,058 us). Off costs +237 us. |
+
+## Findings about the engine (not about the card)
+
+1. **`V2_LAYOUT` on down can change the tokens.** With K = 6144: KT = 12 and ACT_GR = 3. `dn_groups()` keeps a
+   scale per rotation group only when the slices are a multiple of 3. Slices 2 or 4 (layouts 2,4 / 4,4 / 4,2 /
+   8,2) fall back to a shared scale, a different int8 activation quantization, and the 200-token line changes.
+   This is by design, not a bug, but a layout sweep can silently change the numerics. A sweep should check the
+   tokens, as `rtx-5060-ti.txt` did.
+2. **`mm_bar()` refuses grids over 170 blocks ("every block resident")**, a 5090 count. It is only reached at
+   `V2_BAR=1` (default 4), so it did not matter here. For small cards the limit should come from SM count x
+   resident blocks.
+3. **`bench/membw.cu` allocates 6 + 6 GB** and cannot run on 8 GB.
+4. `serve-bench.ps1` runs under Windows PowerShell 5.1 (`pwsh` 7 was not installed). `bench/loadgen.exe` has to be
+   built first (`cl /O2 /EHsc /std:c++17`).
+
+## Open, suggested next
+
+- Re-measure one stream and HTTP c=1 at `cc6a00c` (the draft-head change).
+- Test the conveyor hypothesis: with `V2_SKIP` / `nsys`, time the stages with the conveyor off against on. If the
+  stages shrink toward 5090 times, the cost is the conveyor's share of the SMs.
+- Many streams were measured with the 5090 defaults only; `V2_NO` and `V2_LAYOUT` sweeps at 8/32/64 are not done.
+- Decide whether the tuned layout becomes a default for small-SM cards (the engine could pick it from
+  `multiProcessorCount`).

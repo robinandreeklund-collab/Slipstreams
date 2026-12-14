@@ -1,0 +1,149 @@
+Slipstream v2 on a GeForce RTX 5060 Ti, 2B, own format s3p5h, 2026-12-14. Following RUNNING-ON-ANOTHER-CARD.md.
+Every number was taken at commit b6fb3ac; the later cc6a00c (draft head) is not in them.
+SM count checked with cudaGetDeviceProperties: 36 (the guide's 5060 line says 30; this is the Ti).
+
+NOTE ON THE CARD. The run was meant for an RTX 3060 (sm_86). The machine has an RTX 5060 Ti instead, so every
+number here is for that card, and the expectation in the guide (4.8 ms, 210 tok/s) does not apply. Scaling the
+5090's 960 us by peak bandwidth the same way gives 960 x 1792 / 448 = 3.84 ms, about 260 tok/s for this card.
+
+The card
+  GeForce RTX 5060 Ti, Blackwell sm_120 (the same architecture as the 5090), 36 SMs, 8 GB GDDR7, 128-bit,
+  448 GB/s peak; 32 MB L2. SM clock under load 2,812 MHz, memory 13,801 MHz, no throttle reason raised.
+  Driver 616.92 (WDDM, the card also drives the display), CUDA 13.5.1, VS 2022 Build Tools 17.14, Windows 11.
+  Built with -arch=sm_120; nothing else changed. Warnings only (unused variables), no errors.
+  Measured read bandwidth: 427 GB/s = 95 % of peak (bench/membw.cu with the buffer cut from 6 GB to 2 GB,
+  because 6 + 6 GB does not fit in 8 GB; every block shape gave 426-427 GB/s).
+  The desktop (browser, Teams, overlay) shared the card throughout; it could not be emptied.
+
+Correctness, run before any timing - both match exactly
+  V2_Q=s3p5h v2 packed-2b 1 4 --docs bench/portable-check.txt --logits ref.bin
+    3 documents, 42 rows of 248320 float32, 41,717,760 bytes, rows whose largest logit is not the pick: 0
+    SHA-256 FBA0FC301283F65516A712893784F23C2EB357487EAA5DFDB0C84CC5034BBA5D   = the reference, bit-identical
+  V2_Q=s3p5h v2 packed-2b 16 1 248045 846 198 7734 1206 4838 264 2716 6160 13 248046 198 248045 74455 198
+    TOKENS 0: 248068 271 248069 271 332 7734 1206 332 369 264 2716 11 19760 88 1857 421   = the reference
+  The same two checks with the tuned layout below: the hash is again FBA0FC30...4BBA5D (cmp: identical), and the
+  token line is the same.
+  The weights were downloaded from raess1/Slipstream-Qwen3.5-2B and checked against the Hub's LFS SHA-256s
+  (weights.bin, q-s3p5h.bin, tok.bin, chead-2/4.bin, mtp.bin: all OK).
+
+One stream, the main target (200 steps, min of 3 after a warm-up, us/step)
+  defaults                                       2,471 us   405 tok/s   (warm; over the session 2,470-2,500)
+  tuned layout (see the sweep)                   2,386 us   419 tok/s   (min of 10, interleaved with the default)
+  The first run of a process after a pause is slower, as the guide says; drift between sweeps was up to ~30 us,
+  so every keep/drop decision below was taken from round-robin runs (configurations interleaved run by run).
+
+The answer: the fraction of peak bandwidth
+  A step reads q-s3p5h.bin once, 827.5 MB of coded matrices (604 MB products + 222.5 MB output layer); the rest
+  (norms, convolution, state, one embedding row) is a few MB.
+                       step      GB/s achieved   of peak (448)   of measured read (427)
+    defaults         2,471 us       335            74.8 %            78.4 %
+    tuned layout     2,386 us       347            77.4 %            81.2 %
+    5090 (guide)       960 us       862            48.1 % of 1,792
+  So this card is 1.55x FASTER than bandwidth scaling predicts (2.47 ms against 3.84 ms). The fraction is not a
+  constant that carries across cards. Fitting step = fixed + bytes / bandwidth through the two cards gives about
+  460 us of fixed time per step plus the weight stream at about 92 % of peak. On the 5090 the fixed part is half
+  the step, so its 48 % comes from latency, not from reading the weights badly. On a slower card the stream is
+  the larger part, and the fraction rises. (A fit through two points; a third card would test it.)
+
+Where a step goes
+  ENGINE_PROFILE=1 (a sync after every kernel class, so the absolute values carry WDDM sync costs; total
+  4,821-4,848 us against the 2,478 us of the real graph step). Two runs agreed to within 3 %:
+    embed            31 us   0.6 %      mm out          3 us   0.1 %
+    input stages  1,736 us  35.8 %      mm gate+up    541 us  11.2 %
+    mm in           411 us   8.5 %      mm down       452 us   9.3 %
+    gdn             795 us  16.4 %      mm head       559 us  11.5 %
+    attention       305 us   6.3 %      argmax         16 us   0.3 %
+  Because the syncs inflate the short stages, the kernels were also timed inside the graph with Nsight Systems
+  (--cuda-graph-trace=node, 120 steps, defaults), per step:
+    k_mmq products (48 launches)      681 us
+    k_mmq output layer                552 us   222.5 MB -> 403 GB/s = 94 % of the measured read
+    k_mmq other products              302 us
+    k_prep_norm                       244 us   (5090: 143)
+    k_mmq1 (product + stage)          169 + 50 us
+    k_gdn7                            160 us   (5090: 87)
+    k_prep_act_g                       94 us
+    attention (x, c)                   56 us
+    head prep, argmax, embed           17 us
+    sum on the main stream          ~2,330 us  of 2,478 measured -> ~150 us of gaps
+    k_pf1 (the conveyor, concurrent) 1,703 us
+  Which stage deviates: none of the products. The output layer runs at 94 % of what the card can read. The
+  products show 500+ GB/s, above DRAM, because the conveyor has already pulled them into L2. The stages that do
+  NOT scale are the latency-bound ones: norm, DeltaNet state, activation and attention take ~550 us, roughly the
+  fixed term above. They are 1.7-1.8x slower than on the 5090 at nearly the same SM clock. The likely cause is
+  that the conveyor holds a larger share of 36 SMs than of 170.
+
+The sweeps (one stream, one knob at a time, min of 3 per configuration; "same" = the token line of 200 steps
+matched the default's). Noise: five back-to-back default runs gave mins 2,471-2,479 us (8 us). The spread
+between sweeps was larger (up to ~30 us), so the rule was: keep only what wins by more than 15 us in an
+interleaved run, and still wins on a re-run.
+
+  V2_NO - cannot be swept at one stream. One stream is padded to one octet (B = 8), streams must be a multiple
+    of 8 x octets per warp, so 1 is the only legal value. Left at 1.
+
+  V2_QT (default 512)
+    128: 2,486   256: 2,509   384: 2,535   512: 2,510   768: 2,559   1024: 2,555   (defaults that round: 2,497)
+    On top of the tuned layout, 10 interleaved rounds: 512 2,387 / 128 2,416 / 256 2,403.
+    -> keep 512. 768 and up lose ~50 us; the rest is within the noise.
+
+  V2_ACT_TH (default 512)
+    128: 2,915   256: 2,887   512: 2,528 (same round)        -> keep 512; fewer threads cost 360-390 us
+  V2_NORM_TH (default 512)
+    128: 2,700   256: 2,730   512: 2,479                     -> keep 512; fewer threads cost 220-250 us
+    Both say the same as the profile: these stages are one or two blocks, latency, and wider is better here too.
+
+  V2_LAYOUT (default 4,8,4,8,2,8,4,4,2,16,8,2 = in, in(attn), out, gate+up, down, head as row sets,slices)
+    Pass 1, each shape alone with the others at default (min of 3; default re-measured per shape):
+      in        default 2,470 | 1,4 2,467  2,2 2,476  8,1 2,485  4,4 2,490  4,2 2,517  8,2 2,532  16,1 2,601
+      in(attn)  default 2,505 | 8,2 2,470  4,4 2,489  4,1 2,490  2,4 2,492  4,2 2,494  1,4 2,519  16,1 2,579
+      out       default 2,476 | 4,4 2,489  8,2 2,524  2,4 2,527  2,2 2,544  1,4 2,548  x,1 2,639-2,650
+      gate+up   default 2,495 | 2,4 2,450  1,4 2,460  4,1 2,468  4,2 2,468  8,2 2,471  2,2 2,473  16,1 2,571
+      down      default 2,491 | 2,6 2,433  1,6 2,445  1,12 2,487 | 2,4 2,524 DIFF  4,4 2,554 DIFF
+                                4,3 2,798  4,2 2,823 DIFF  8,2 2,906 DIFF
+      head      default 2,497 | 16,1 2,458  8,1 2,462  2,2 2,442 (median 2,607: noise)  1,4 2,491  4,4 2,580
+    Interleaved confirmation, 8-10 rounds round-robin, min / median:
+      default                          2,471 / 2,476      2,480 / 2,513
+      down 2,6                         2,427 / 2,433
+      down 2,6 + gate+up 2,4           2,396 / 2,412      2,422 / 2,452
+      ... + head 8,1                                      2,387 / 2,454
+      down 2,6 + in(attn) 8,2          2,437 / 2,446      (no gain over down alone: dropped)
+    -> keep V2_LAYOUT=4,8,4,8,2,8,2,4,2,6,8,1: -93 us min, -59 us median against the default (-3.8 % / -2.4 %).
+       down 2,6 and gate+up 2,4 are clear wins. head 8,1 is at the edge: -35 us on the min, nothing on the
+       median.
+       Nsight shows the gain spread out: in -19 us, products -11, output layer -9 per step.
+
+  The DIFF rows are not an engine fault, but worth knowing. The down product has K = INTER = 6144, so KT = 12
+  tiles and ACT_GR = 3 rotation groups. dn_groups() lets the activation carry a scale per group only when the
+  slices are a multiple of 3. Slices of 2 or 4 fall back to one shared scale, which is a different int8
+  quantization of the activation, so the tokens change. Slices 3, 6 and 12 keep the token line. Those layouts are
+  also slower, so none was kept. But V2_LAYOUT on down changes the numerics, not only the speed.
+
+  V2_PF1 (the conveyor; not on the list, swept because the profile pointed at it; default 1,48,64,32)
+    on the tuned layout, 8 rounds: default 2,393 | off (-1) 2,630 | 12 blocks 4,058 | 24 2,867 | 36 2,379 |
+    72 2,776 | 36x128 threads 2,771 | lead 2 2,403
+    re-run, 10 rounds: default 2,386 | 32 2,426 | 36 2,392 | 40 2,366 | 36 with 16 loads 2,445 | 64 loads 2,397
+    -> keep the default. 36-48 blocks is a plateau (36 won in one round and lost in the next). Below 32 or above
+    ~64 blocks the step falls off a cliff. Without the conveyor the step is 237 us slower.
+
+Many streams (defaults, 200 steps, min of 3)
+  streams    us/step    tok/s per stream    tok/s in total
+     1        2,536*         394                 394       (* this batch ran warm-cold; see 2,471 above)
+     8        2,988          335               2,678
+    32        5,568          180               5,747
+    64        7,772          129               8,235
+
+Over HTTP (engine/serve.exe built from the same source, sm_120; bench/loadgen.exe built with cl)
+  powershell -File bench\serve-bench.ps1 -Exe engine\serve.exe -Dir packed-2b -Q s3p5h -Slots 64
+             -Levels 1,8,32,64 -Tag rtx5060ti -MaxTokens 256 -Runs 3      (pwsh 7 is not installed; 5.1 ran it)
+  concurrent   tok/s (median of 3)   TTFT     engine side, best
+     1              603.4            5.2 ms     604 tok/s, 3,235 us/pass (passes with the draft head, mtp.bin)
+     8            2,568.5           11.8 ms   2,614 tok/s, 3,048 us/step
+    32            5,509.8           26.5 ms   5,530 tok/s, 5,750 us/step
+    64            7,843.7           46.2 ms   7,914 tok/s, 8,024 us/step
+  JSON per level: bench/results/serve/rtx5060ti_c{1,8,32,64}.json. The server ran with the default layout.
+
+Other things noticed
+  * mm_bar() refuses grids over 170 blocks ("every block resident"), a 5090 count. It is only used at V2_BAR=1, and
+    the default is 4, so it did not matter here. On a 36-SM card the right limit would be 36 x blocks per SM.
+  * bench/membw.cu allocates 6 + 6 GB and cannot run on an 8 GB card. It ran here with 2 GB buffers.
+  * The guide's Windows build line works as written with -arch=sm_120 (serve.cu was built with -lws2_32 added;
+    not tested without it).
