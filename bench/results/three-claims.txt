@@ -1,0 +1,48 @@
+Smaller, closer to the original, and read faster: what each claim rests on
+=========================================================================
+The format makes three claims at once, and they do not rest on the same evidence. Written down so nobody - here or
+on the site - has to guess which is which.
+
+1. Smaller: measured, and larger than we were saying
+------------------------------------------------------
+Counting every byte each format needs for the same matrices - our trellis codes with their row scales and signs
+against MLX's 4-bit words with its scales and biases:
+
+  model   MLX affine 4-bit   this format   smaller by
+     2B      4.500 bits/w     3.520 bits/w      21.8 %
+     9B      4.500 bits/w     3.510 bits/w      22.0 %
+
+MLX's affine 4-bit carries an fp16 scale and an fp16 bias for every group of 64 weights, which is half a bit a
+weight, so "4-bit" is 4.5 bits once the card holds it. Both model cards said "12.5 % smaller than 4 bits a weight",
+comparing against a figure MLX does not actually reach, and understated the difference by nearly half. Corrected to
+the measured number on both cards.
+
+2. Closer to the original: measured, and the strongest of the three
+-------------------------------------------------------------------
+Against the float original, on positions the format was not calibrated on:
+
+  model   positions   this format      MLX 4-bit    top-1 agreement
+     2B         288   KL 0.0485     KL 0.0769      91.3 % vs 89.6 %
+     9B       5,120   KL 0.188      KL 0.249       84.2 % vs 84.0 %
+
+The part worth stating plainly: **this format is encoded from the MLX 4-bit weights**, not from the float model, and
+it still lands closer to the float model than the file it was made from. It cannot recover information the 4-bit
+file threw away, so what it recovers is the quantization's own error - the trellis search spends its 3.5 bits where
+the affine grid wasted them.
+
+On the 9B the KL margin is wide and the top-1 margin is two tenths of a point, which is within what 5,120 positions
+can resolve. Quote the KL; do not lean on the 9B's top-1.
+
+3. Read faster: true of the engine, partly of the format
+----------------------------------------------------------
+1,621 tokens a second at one request against TensorFold's 712 is engine-and-format against engine-and-format. It is
+not a format measurement and must not be presented as one.
+
+What the format contributes is bytes: a decode step at one stream is a read of every weight, and 22 % fewer bytes is
+22 % less to read in the part of the step that is bandwidth-bound. The layout matters as much - the matrices are
+stored transposed and in the order a step reads them, so a warp's threads read adjacent addresses - but that is a
+property of how the engine reads, not of how small the file is.
+
+The honest sentence is that the format is smaller and closer to the original, and that the engine is faster; the
+format helps the speed by being smaller, and the share of the step it helps is the bandwidth-bound part, which at
+one stream is about half.
