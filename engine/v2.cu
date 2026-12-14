@@ -248,9 +248,12 @@ template <int K, int E> __device__ __forceinline__ void emit_q(float *xs, const 
 // can tell this step's value from the last one, which is what a captured graph cannot carry in an argument.
 __device__ unsigned g_step = 0, g_bar[64] = {};
 __global__ void k_gen() { ++g_step; }
-template <int CODE, int NO, int TOP = 0, int NR = 1, int PRE = 0>
+template <int CODE, int NO, int TOP = 0, int NR = 1, int PRE = 0, int GRP = 0>
 __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, int N, int K, int nsg,
-                      int RW, int SL, int ystride, int rnd, Pre1 p = Pre1{}, int slot = 0, int nact = 0) {
+                      int RW, int SL, int ystride, int rnd, Pre1 p = Pre1{}, int slot = 0, int nact = 0, int ng = 1, int xts = 2) {
+    // GRP: the input carries one scale a rotation group instead of one for the whole vector. A warp's slice of K lies
+    // inside one group (ng divides SL), so a group's integer sums are added first and scaled with that group's own
+    // scale and sum. With GRP == 0 the arithmetic below is the single-scale one, unchanged down to the rounding.
     // NR: sets of 16 rows per warp. They share every activation fragment, so a fragment is loaded once per NR
     // tensor-core operations instead of once per operation; the sums are the same integers.
     extern __shared__ int ipart[];                           // [RW][SL][32 lanes][NR][4 * NO]
@@ -290,7 +293,7 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
         __syncthreads();
     }
     Top *top = (Top *)y + (size_t)sg * 8 * NO * ystride;
-    x8 += (size_t)sg * 8 * NO * K; xt += (size_t)sg * 8 * NO * 2; y += (size_t)sg * 8 * NO * ystride;
+    x8 += (size_t)sg * 8 * NO * K; xt += (size_t)sg * 8 * NO * xts; y += (size_t)sg * 8 * NO * ystride;   // xts: floats a column in xt, 2 or 2 a rotation group
     int acc[NR][NO][4] = {};
     if (rs * 16 < N) for (int kt = sl * KT / SL; kt < (sl + 1) * KT / SL; ++kt) {
         // The coarse words of the tile stay in registers; the fine words are read four steps of 4 weights ahead of
@@ -359,6 +362,24 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
         const float sr0 = live ? srow[r0] : 0.0f, sr1 = live ? srow[r1] : 0.0f;
         #pragma unroll
         for (int o = 0; o < NO; ++o) {
+            float v0, v1, v2, v3;
+            if (GRP) {
+                float f0 = 0, f1 = 0, f2 = 0, f3 = 0;
+                const int spg = SL / ng;
+                for (int gq = 0; gq < ng; ++gq) {
+                    int s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+                    for (int q = gq * spg; q < (gq + 1) * spg; ++q) {
+                        const int *pq = ipart + ((size_t)(rw * SL + q) * 32 + lane) * 4 * NO * NR + (r * NO + o) * 4;
+                        s0 += pq[0]; s1 += pq[1]; s2 += pq[2]; s3 += pq[3];
+                    }
+                    const float2 qa = *(const float2 *)(xt + (size_t)(o * 8 + 2 * t) * xts + gq * 2);
+                    const float2 qb = *(const float2 *)(xt + (size_t)(o * 8 + 2 * t + 1) * xts + gq * 2);
+                    const float ca = CEN * (float)__float_as_int(qa.x), cb = CEN * (float)__float_as_int(qb.x);
+                    f0 += ((float)s0 - ca) * qa.y; f1 += ((float)s1 - cb) * qb.y;
+                    f2 += ((float)s2 - ca) * qa.y; f3 += ((float)s3 - cb) * qb.y;
+                }
+                v0 = f0 * sr0; v1 = f1 * sr0; v2 = f2 * sr1; v3 = f3 * sr1;
+            } else {
             int s0 = 0, s1 = 0, s2 = 0, s3 = 0;
             for (int q = 0; q < SL; ++q) {
                 const int *pq = ipart + ((size_t)(rw * SL + q) * 32 + lane) * 4 * NO * NR + (r * NO + o) * 4;
@@ -366,8 +387,9 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
             }
             const float4 xq = *(const float4 *)(xt + (size_t)(o * 8 + 2 * t) * 2);   // {sum, scale} of streams 2t and 2t + 1
             const float c0 = CEN * (float)__float_as_int(xq.x), c1 = CEN * (float)__float_as_int(xq.z);   // the sums are exact integers; one rounding each from here on
-            float v0 = ((float)s0 - c0) * (xq.y * sr0), v1 = ((float)s1 - c1) * (xq.w * sr0);
-            float v2 = ((float)s2 - c0) * (xq.y * sr1), v3 = ((float)s3 - c1) * (xq.w * sr1);
+            v0 = ((float)s0 - c0) * (xq.y * sr0); v1 = ((float)s1 - c1) * (xq.w * sr0);
+            v2 = ((float)s2 - c0) * (xq.y * sr1); v3 = ((float)s3 - c1) * (xq.w * sr1);
+            }
             if (rnd) { v0 = bf16r(v0); v1 = bf16r(v1); v2 = bf16r(v2); v3 = bf16r(v3); }
             if (TOP) {
                 #pragma unroll
@@ -556,15 +578,18 @@ __global__ void k_prep_act(const float *gu, uint16_t *xb, float *gs, const float
 __device__ unsigned g_actc[4096];                        // one count a (layer, column)
 __device__ int g_actv[32768];                            // and eight maxima a count: one a rotation group
 template <int TH>
-__global__ void k_prep_act_g(const float *gu, const float *sg, signed char *x8, float *xt, int slot, int ngr) {
+__global__ void k_prep_act_g(const float *gu, const float *sg, signed char *x8, float *xt, int slot, int ngr, int xts = 2) {
     constexpr int QB = qblock(INTER), E = QB / TH, WD = 32 * E;
     __shared__ float xs[QB];
-    const int b = blockIdx.x / ngr, gr = blockIdx.x % ngr;
+    const int b = blockIdx.x / ACT_GR, gr = blockIdx.x % ACT_GR;   // the launch always covers every group; ngr says how many join their scale
     const int t = threadIdx.x, lane = t & 31, i0 = t * E;
     const int key = slot * 64 + b;
     gu += (size_t)b * 2 * INTER + (size_t)gr * 2 * QB;
-    sg += (size_t)gr * QB; x8 += (size_t)b * INTER + (size_t)gr * QB; xt += (size_t)b * 2;
-    if (gr == 0 && t == 0) *(int *)xt = 0;                   // the integer sum every group adds to
+    sg += (size_t)gr * QB; x8 += (size_t)b * INTER + (size_t)gr * QB;
+    const bool own = xts > 2;                                // a cell of its own a group; ngr > 1 still joins the scale
+    xt += (size_t)b * xts + (own ? (size_t)gr * 2 : 0);
+    if ((own || gr == 0) && t == 0) *(int *)xt = 0;           // the integer sum this block's warps add to
+    if (own) __syncthreads();
     float v[E];
     #pragma unroll
     for (int e = 0; e < E; ++e) { const float2 q = ((const float2 *)gu)[i0 + e]; xs[i0 + e] = bf16r(silu(q.x) * q.y); }
@@ -614,7 +639,7 @@ __global__ void k_prep_act_g(const float *gu, const float *sg, signed char *x8, 
     for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
     if (lane == 0) atomicMax(&lmax, __float_as_int(m));       // non-negative floats order like their bits
     __syncthreads();
-    if (t == 0) {
+    if (t == 0 && ngr > 1) {
         // The arrival number says which round this block belongs to, and it waits for that round to fill. Nothing is
         // ever reset and nothing is tied to the step: a column that joins the sequence later than another, which is
         // what a pass does, then has its own count and cannot wait for a round that will never come.
@@ -640,7 +665,7 @@ __global__ void k_prep_act_g(const float *gu, const float *sg, signed char *x8, 
     }
     for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
     if (lane == 0) atomicAdd((int *)xt, sum);
-    if (gr == 0 && t == 0) xt[1] = mx * (1.0f / 127.0f);
+    if ((own || gr == 0) && t == 0) xt[1] = mx * (1.0f / 127.0f);
 }
 // Final norm before the output layer, the arithmetic of v1's k_head (256 threads).
 __global__ void k_prep_head(const float *h, const float *r, const float *w, uint16_t *xb, float *gs, const float *qs, float *xn) {   // xn: the normalized vector, for the draft head (or null)
@@ -1654,7 +1679,11 @@ struct Batch {
     int qnr = 2, qnr_min = H > 2048 ? 256 : 128;   // measured: 2B gains from 128 streams, 9B from 256
     // V2_QR=<sets per warp>[,<from this many streams>]: row sets that share the activation loads in k_mmq
     int act_th = 512;                  // V2_ACT_TH: threads a rotation group in k_prep_act_g (measured: 967 us a step against 978 at 256 and 992 at 128)
-    int bar_on = 2;                    // V2_BAR: 2 = the activation stage as one block a rotation group (the default), 1 = inside block 0 of the product, 0 = one block for the whole vector
+    int bar_on = 4;                    // V2_BAR: how the activation stage is arranged. 4 (the default): one block a
+                                       // rotation group, each with its own scale, which the product applies a group
+                                       // at a time - no block waits for another. 2: the same blocks, joining their
+                                       // scale through device memory. 1: the stage inside block 0 of the product.
+                                       // 0: one block for the whole vector, as it was. 3 and 5 price the join.
     bool lay_env = false;              // V2_LAYOUT given: configure() leaves the layout alone
     int qmode = 0;                     // V2_Q: trellis-coded weights through k_mmq
     // V2_DUMP=<file> (with V2_Q): for calibration. Every step appends, per layer product in the order in, out,
@@ -1795,7 +1824,7 @@ struct Batch {
     // k_mmq for ngq groups of 8 * nq streams; (RW, SL) is the layout of the bf16 kernels, reshaped so that the slices
     // are whole tiles of 512 columns.
     // top: the greedy-pick form; y is then Top [streams][sets] and the number of sets is returned.
-    int qgo(const QT &Q, const signed char *x8, const float *xt, float *y, int N, int K, int nq, int ngq, int RW, int SL, int ystride, int rnd, int top = 0) {
+    int qgo(const QT &Q, const signed char *x8, const float *xt, float *y, int N, int K, int nq, int ngq, int RW, int SL, int ystride, int rnd, int top = 0, int ng = 1) {
         const int nr = !top && nq >= 4 && nq * ngq * 8 >= qnr_min ? qnr : 1;
         const int qth = nr > 1 ? std::min(qthreads, 256) : qthreads;   // two sets per warp need more registers: half the warps per block
         const int KT = K / 512, SLq = SL < KT ? SL : KT, RWq = std::max(1, std::min(RW * SL / SLq, qth / 32 / SLq));
@@ -1806,7 +1835,14 @@ struct Batch {
 #define QGO(C, O) if (top) k_mmq<C, O, 1> QARGS; else k_mmq<C, O, 0> QARGS
 #define QGOR(C, O) if (nr == 2) k_mmq<C, O, 0, 2> QARGS; else if (nr == 4) k_mmq<C, O, 0, 4> QARGS; else QGO(C, O)
 #define QGOC(C) if (nq == 1) QGO(C, 1); else if (nq == 2) QGO(C, 2); else if (nq == 4) { QGOR(C, 4); } else { QGOR(C, 8); }
-        if (Q.code == 2) { QGOC(2) } else if (Q.code == 3) { QGOC(3) } else { QGOC(4) }
+#define GARGS <<<gq, RWq * SLq * 32, smq, base.s>>>(Q.T, x8, xt, Q.srow, y, N, K, ngq, RWq, SLq, ystride, rnd, Pre1{}, 0, 0, ng, 2 * ng)
+        if (ng > 1 && nq <= 2 && nr == 1 && !top && SLq % ng == 0) {
+#define GGO(C) if (nq == 1) k_mmq<C, 1, 0, 1, 0, 1> GARGS; else k_mmq<C, 2, 0, 1, 0, 1> GARGS
+            if (Q.code == 2) { GGO(2); } else if (Q.code == 3) { GGO(3); } else { GGO(4); }
+#undef GGO
+        }
+        else if (Q.code == 2) { QGOC(2) } else if (Q.code == 3) { QGOC(3) } else { QGOC(4) }
+#undef GARGS
 #undef QGOC
 #undef QGOR
 #undef QGO
@@ -1885,7 +1921,15 @@ struct Batch {
         if (!lay_env) memcpy(lay, qmany ? (H > 2048 ? (B >= 128 ? q9m : q9) : q2) : B >= 64 || (H > 2048 && B >= 16) ? big : H > 2048 ? few9 : dflt, sizeof lay);
         for (int &v : no) v = qmany ? 4 : B % 16 ? 1 : 2;
     }
-    void mm(const QMat &m, int K, int N, float *y, int ystride, int rnd, const int *lo) {
+    // One scale a rotation group for the activation (V2_BAR=4): the stage and the product must agree, so qgo's own
+    // conditions for the group form are asked here, in one place, by both.
+    bool dn_groups(const int *lo) const {
+        if (bar_on < 4 || !qmode || ACT_GR < 2) return false;
+        const int NO = no[(int)(lo - lay[0]) / 2], nq = B % (8 * NO) ? 1 : NO, KT = INTER / 512;
+        const int nr = nq >= 4 && nq * (B / (8 * nq)) * 8 >= qnr_min ? qnr : 1;
+        return nq <= 2 && nr == 1 && (lo[1] < KT ? lo[1] : KT) % ACT_GR == 0;
+    }
+    void mm(const QMat &m, int K, int N, float *y, int ystride, int rnd, const int *lo, int agr = 1) {   // agr: scales in the input, one a rotation group
         if (skip & (N == V ? 16 : 2)) return;
         const int RW = lo[0], SL = lo[1], nsg = B / 16, grid = (N + RW * 16 - 1) / (RW * 16) * nsg;
         {
@@ -1897,7 +1941,7 @@ struct Batch {
                 CK(cudaMemcpy(dump_host.data(), gs, 8, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(dump_host.data() + 8, xb, K, cudaMemcpyDeviceToHost));
                 fwrite(dump_host.data() + 4, 1, 4, dump); fwrite(dump_host.data() + 8, 1, K, dump);
             }
-            if (qmode && qt.count(m.W)) { const int nq = B % (8 * NO) ? 1 : NO; qgo(qt.at(m.W), (const signed char *)xb, gs, y, N, K, nq, B / (8 * nq), RW, SL, ystride, rnd); return; }
+            if (qmode && qt.count(m.W)) { const int nq = B % (8 * NO) ? 1 : NO; qgo(qt.at(m.W), (const signed char *)xb, gs, y, N, K, nq, B / (8 * nq), RW, SL, ystride, rnd, 0, agr); return; }
             const unsigned char *T = tiles.at(m.W);
             if (tall[(int)(lo - lay[0]) / 2] && NO <= 2) {
                 const int gt = (N + 127) / 128 * ng; const size_t st_ = (size_t)SL * 32 * 32 * NO * 4;
@@ -2071,14 +2115,16 @@ struct Batch {
             if (pf) pf_go(4 * i + 3 + pf1);
             const bool f_dn = mm1(l.down, 4, Pre1{gu, nullptr, nullptr, nullptr, nullptr, 0}, H, r, lay[4])
                               || (!(skip & 1) && mm_bar(l.down, INTER, H, r, H, 1, lay[4], Pre1{gu, nullptr, nullptr, nullptr, nullptr, 0}, i));
-            const bool act_g = !f_dn && !(skip & 1) && bar_on == 2 && qmode && qsg(l.down) && Ba <= 64 && i < 64;
+            const bool act_g = !f_dn && !(skip & 1) && bar_on >= 2 && qmode && qsg(l.down) && Ba <= 64 && i < 64;
+            const bool dng = act_g && dn_groups(lay[4]);
             if (act_g) {
-                if (act_th == 128) k_prep_act_g<128><<<Ba * ACT_GR, 128, 0, s>>>(gu, qsg(l.down), (signed char *)xb, gs, i, ACT_GR);
-                else if (act_th == 512) k_prep_act_g<512><<<Ba * ACT_GR, 512, 0, s>>>(gu, qsg(l.down), (signed char *)xb, gs, i, ACT_GR);
-                else k_prep_act_g<256><<<Ba * ACT_GR, 256, 0, s>>>(gu, qsg(l.down), (signed char *)xb, gs, i, ACT_GR);
+                const int gr_arg = bar_on == 3 || dng ? 1 : ACT_GR, xts = dng ? 2 * ACT_GR : 2;   // 1: no group waits for the others
+                if (act_th == 128) k_prep_act_g<128><<<Ba * ACT_GR, 128, 0, s>>>(gu, qsg(l.down), (signed char *)xb, gs, i, gr_arg, xts);
+                else if (act_th == 512) k_prep_act_g<512><<<Ba * ACT_GR, 512, 0, s>>>(gu, qsg(l.down), (signed char *)xb, gs, i, gr_arg, xts);
+                else k_prep_act_g<256><<<Ba * ACT_GR, 256, 0, s>>>(gu, qsg(l.down), (signed char *)xb, gs, i, gr_arg, xts);
             }
             else if (!f_dn && !(skip & 1)) k_prep_act<<<Ba, qmode ? 768 : 512, ACT_DYN, s>>>(gu, xb, gs, qsg(l.down)); e.tick(1);
-            if (!f_dn) mm(l.down, INTER, H, r, H, 1, lay[4]); e.tick(7);
+            if (!f_dn) mm(l.down, INTER, H, r, H, 1, lay[4], dng ? ACT_GR : 1); e.tick(7);
         }
         if (pf && evn) {                                    // the conveyor joins the main stream again
             if (evn == evs.size()) { cudaEvent_t ev; CK(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming)); evs.push_back(ev); }

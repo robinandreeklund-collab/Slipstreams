@@ -39,3 +39,6 @@ The input stages are wider now: the activation stage runs as one block a rotatio
 each) instead of one block for the whole vector, with the scale and the integer sum joined across the blocks. One
 stream over HTTP: 1,548 tok/s against 1,502. See v2-step-profile.txt for why one kernel for products and stages lost
 and this won.
+
+One scale a rotation group in the activation stage (no join between the groups, the product applying a scale a group
+in its epilogue): 1,571 tok/s at one request over HTTP, and KL 0.0962 against 0.1007. See v2-step-profile.txt.

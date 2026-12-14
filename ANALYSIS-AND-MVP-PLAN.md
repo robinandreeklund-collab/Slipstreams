@@ -1949,3 +1949,38 @@ So the answer is no: the products and the stages do not need to be in one kernel
 remains in the stage is the barrier, about 1.3 us of the 3.84, and it is there only because one scale covers the
 whole vector. A scale a group would remove it, at the cost of three partial sums in the product's epilogue, and is
 the next thing to try. The floor for one stream is unchanged at 335 us a token; we are at 646 us.
+
+## 50. One scale a rotation group: the join removed, and the quality improved
+
+Section 49 left a join in place: the three blocks agreed on one scale through device memory, and that wait cost 27 us
+a step (967 against 940 with the groups left alone). It is not needed. A warp of the product reads one tile of 512
+values, and three groups of 2,048 are four tiles each, so a warp's slice lies inside one group. The product can then
+add a group's integers first and scale them with that group's own scale and sum - Sum_g (acc_g - CEN * sum_g) *
+scale_g instead of (acc - CEN * sum) * scale - and each block of the stage writes its own {sum, scale} pair with
+nobody to wait for.
+
+| arrangement | a step |
+|---|---|
+| one block for the whole vector (before all this) | 1,008 us |
+| one block a group, joining the scale | 977 us |
+| one block a group, each with its own scale | 960 us |
+
+And the finer scale is **better**, not worse: KL against the float original over 5,120 positions of held-out text
+falls from 0.1007 to 0.0962, within half a standard error of the reference implementation's own 0.0970 (top-1 86.0 %
+against 85.9 %, the same within noise). A group's maximum is at most the whole vector's, so its step is at most as
+coarse; the gain is small because the rotation leaves little spread between groups.
+
+Over HTTP: **1,571 tok/s at one request** (1,502 before the night), 7,099 / 18,064 / 26,309 at 8 / 32 / 64, every
+level at or above where it was (the high levels were measured twice against the old build in the same session: 18,030
+against 17,754 and 26,309 against 26,167). Against TensorFold's 712, one stream is now 2.21 times. The floor is
+unchanged at 335 us a token; we are at 637 us.
+
+Two things that cost hours to learn and are therefore written down:
+
+- A stage that does not join its scale is only correct where the product reads a scale a group. Where the group form
+  does not apply - more than two stream octets a block, or a slice that straddles a group - the groups must join, and
+  the two decisions have to be the **same** decision. For a while they were not, and the quality measurement at 32
+  columns then said KL 0.1820 against 0.1007: each group quantized with its own scale while the product applied one.
+  A plausible but wrong conclusion was within reach there - "a finer scale hurts quality". It does not.
+- Inside mm the parameter was shadowed by a local of the same name, so the product silently got one group while the
+  stage wrote three. A parameter that means something new gets a name of its own.
