@@ -626,3 +626,18 @@ Nothing fails when the card runs out: WDDM pages the overflow to system memory a
 with no error. With ~0.8 GB taken by the desktop, about 6.9-7.0 GB is usable, and the 9B serves at most:
   8,192 tokens x 8 streams, 4,096 x 16, 2,048 x 24, 1,024 x 32.
 (The one-stream step times in this table are with the conveyor on.)
+
+==================================================================================================================
+Round 12 at 384f288: the conveyor's L2 rule, checked on the card that trips it
+==================================================================================================================
+Merged main up to 384f288 (v2 turns the conveyor off when the largest matrix's pull does not fit in L2).
+Rebuilt both binaries. Both checks unchanged: 2B FBA0FC30... and 9B 338DE218..., 0 rows off, token lines equal.
+The 9B prints "[pf1] the largest matrix is 42.0 MB and L2 is 32 MB: the conveyor is off (V2_PF1=1 forces it on)".
+The 2B prints nothing and keeps it.
+
+Interleaved, min / median, no knob set unless named:
+  9B, 1 stream   default 9,853 / 9,857   V2_PF1=-1 9,855 / 9,855   V2_PF1=1 (forced on) 16,475 / 16,481
+  9B, 8 streams  default 10,769 / 10,770  V2_PF1=-1 10,770 / 10,770
+  2B, 1 stream   default 2,145 / 2,153   V2_PF1=-1 2,490 / 2,490   (the conveyor still wins 14 % on the 2B)
+-> The rule fires on the 9B and not on the 2B, and the 9B's default now equals conveyor-off to within 2 us (round 11:
+   9,885). Tokens unchanged throughout.

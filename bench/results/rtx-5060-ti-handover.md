@@ -15,7 +15,7 @@ what was done, what came out, and what is still open.
 | `bench/ab-interleave.sh` | the round-robin A/B script every keep/drop decision was taken with (`STREAMS=n` for many streams; flags token-line changes) |
 | `bench/pair-interleave.sh` | the same for pass mode (`V2_PAIR...`): tok/s, us/pass, tokens/pass, "tokens equal" |
 
-The engine code is unchanged. The measurements came in eleven rounds:
+The engine code is unchanged. The measurements came in twelve rounds:
 1. `b6fb3ac`: sweeps, profile, the tables further down.
 2. `cc6a00c`: everything re-run against `b6fb3ac` binaries, run interleaved.
 3. `65a6a03`: the open items of the first two rounds.
@@ -26,9 +26,16 @@ The engine code is unchanged. The measurements came in eleven rounds:
 8. `3f49cb5`: the coarse head across batch sizes.
 9. `bdba78b`: what a graph node costs, and `V2_FUSE1`.
 10. `74a05f9`: what a grid-wide barrier costs.
-11. **`6df337e`, the latest `main`** (merged into this branch): the 9B on an 8 GB card.
+11. `6df337e`: the 9B on an 8 GB card.
+12. **`384f288`, the latest `main`** (merged into this branch): the conveyor's L2 rule.
 
 Each round is a section of `rtx-5060-ti.txt`. The short version follows, newest first.
+
+## Round 12 at `384f288`: the conveyor's L2 rule
+
+- **The L2 rule works here with no knob set.** The 9B prints the `[pf1] ... conveyor is off` line and steps at
+  9,853 us (conveyor forced off: 9,855, forced on: 16,475). The 2B keeps the conveyor (2,145 against 2,490 off).
+  Both checks unchanged.
 
 ## Round 11 at `6df337e`: the 9B on an 8 GB card
 
