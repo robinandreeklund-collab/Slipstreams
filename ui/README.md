@@ -111,7 +111,9 @@ otherwise. Numbers are monospaced and tabular so a changing rate does not make t
   engine's clock* comes from the usage frame (`ttft_ms`, `tokens_per_second`) and excludes the socket, so it
   reads a little better by construction. Quietly swapping to it would make the page look faster without the
   engine being faster.
-- The page's own figure is usually right and occasionally flattering. A plain client doing the same arithmetic
+- The page's own figure is usually right and occasionally flattering. Measured on 2026-12-14, when the engine's
+  one-stream figure was 1,571 tok/s and the stand-in was paced to match it; the numbers below are that day's and
+  are not restated when the engine gets faster. A plain client doing the same arithmetic
   reads 1,571 to 1,578 against a stand-in paced at 1,571, one frame per read -- within 0.6 %. In a browser tab
   that is not on screen, where the browser delivers the stream in batches, the first delivery is late and the
   window therefore short: the same answer has read 1,741 against the engine's 1,569. The engine's clock does not
