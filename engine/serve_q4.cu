@@ -552,8 +552,29 @@ int main(int argc, char **argv) {
         job.prefix.push_back(TO); if (eff == "off") job.prefix.push_back(sv.TC);
         return true;
     };
+    {   // The interface that ships with the engine, as serve.cu hands it out: read once, held as strings, answered by
+        // the network thread. And /v1/info, which is what lets the page name the model it is talking to.
+        auto slurp = [](const std::string &f) { std::string o; if (FILE *h = fopen(f.c_str(), "rb")) {
+            char b[65536]; size_t n; while ((n = fread(b, 1, sizeof b, h))) o.append(b, n); fclose(h); } return o; };
+        for (const char *d : {"ui/", "../ui/", "engine/../ui/"}) {
+            const std::string p = d;
+            std::string h = slurp(p + "index.html");
+            if (h.empty()) continue;
+            net.ui_html = h; net.ui_css = slurp(p + "app.css"); net.ui_js = slurp(p + "app.js");
+            fprintf(stderr, "[serve] interface from %s (%.0f kB)\n", d, (net.ui_html.size() + net.ui_css.size() + net.ui_js.size()) / 1e3);
+            break;
+        }
+        cudaDeviceProp pr; int dev = 0; CK(cudaGetDevice(&dev)); CK(cudaGetDeviceProperties(&pr, dev));
+        std::string tag; for (const char *c = argv[2]; *c; ++c) if (isalnum((unsigned char)*c) || *c == '-' || *c == '.') tag += *c;
+        char b[768];
+        snprintf(b, sizeof b, "{\"model\":\"%s\",\"format\":\"own format, %s\",\"hidden\":%d,\"layers\":%d,\"vocab\":%d,\"context\":%d,"
+                 "\"slots\":%d,\"drafter\":%s,\"device\":\"%s\",\"multiprocessors\":%d,\"memory_gb\":%.1f}",
+                 MODEL, tag.c_str(), q4::nH, q4::nL, q4::nV, sv.ctx, slots, sv.drafting ? "true" : "false",
+                 pr.name, pr.multiProcessorCount, pr.totalGlobalMem / 1073741824.0);
+        net.info = b;
+    }
     if (!net.open(port)) { fprintf(stderr, "cannot listen on 127.0.0.1:%d (error %d)\n", port, WSAGetLastError()); return 1; }
-    fprintf(stderr, "[serve] listening on http://127.0.0.1:%d/v1\n", port);
+    fprintf(stderr, "[serve] listening on http://127.0.0.1:%d/ (the interface) and /v1 (the API)\n", port);
     std::thread([] { net.run(); }).detach();
     sv.run();
     return 0;

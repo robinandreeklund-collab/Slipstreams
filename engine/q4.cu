@@ -72,6 +72,7 @@ __device__ __forceinline__ void sst(Sty *p, size_t i, float v) { p[i] = v; }
 #endif
 __host__ __device__ constexpr int EQ(int k) { return k >= 8192 ? Q4_EQB : Q4_EQS; }       // values per thread of emit_q, so that a block holds the vector
 static_assert(Q4_NGRAM == 3 && Q4_PLE_K == 4 && nHC == 4, "n-gram context of three tokens, convolution of four taps, four residual streams");
+static_assert(nR % (16 * Q4_UPT) == 0, "a thread's share of an up-projection row in 16-byte loads");
 static_assert(nHC * 64 == 256 && nR % 8 == 0 && nH % 512 == 0 && K4 % 512 == 0 && gOUT % 512 == 0 && aOUT % 512 == 0 && mI % 512 == 0 && mSI % 512 == 0, "columns in tiles of 512");
 static_assert(gNIN % 16 == 0 && aNQKV % 16 == 0 && nR % 16 == 0 && nV % 16 == 0 && nH % pROWS == 0, "rows in sets of 16");
 static_assert((gLD & (gLD - 1)) == 0 && (aHD & (aHD - 1)) == 0 && (aID & (aID - 1)) == 0 && aROT <= aID && mE <= 1024 && mE % 8 == 0 && mTOPK <= 32, "block reductions");
@@ -108,6 +109,7 @@ __device__ void norm_rot(const float *src, int n, const float *w, int pos, const
 // read it (-1: unused). x8 / xt are indexed by stream, y by job: y[job * 8 + slot][ystride]. Otherwise k_mmq.
 // Streams that chose the same expert share a job, so its weights are read once for up to eight of them.
 struct XJob { int expert, stream[8], pad[7]; };
+static_assert(sizeof(XJob) == 64 && mE % 4 == 0, "a job is four 16-byte words; the router's logits are read four at a load");
 template <int CODE>
 __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, const XJob *jobs,
                       int N, int K, int njobs, int RW, int SL, int ystride, const int *live) {
@@ -360,8 +362,22 @@ __global__ void k4_mix_up(const float *ymix, const float *hn, const uint16_t *mi
     __syncthreads();
     const uint16_t *row = mixu + (size_t)(st * nH + j) * nR;
     float d4[NO][4] = {}, d[NO];                               // four partial sums per stream, as the reference sums in pairs
-    for (int r = seg * (nR / Q4_UPT); r < (seg + 1) * (nR / Q4_UPT); r += 4) {
-        const uint2 w = *(const uint2 *)(row + r);
+    // The thread's share of the row first, every load out before a value is used (as k4_gdn_state): 16-byte loads,
+    // the row being nR bf16 values from an address that is a multiple of 16.
+    // Only with one or two streams a block: the row's share is 64 registers, and with eight streams' sums beside it
+    // a block of 512 threads asks for more registers than a launch may have (which is how a 16-column chunk failed).
+    constexpr bool AHEAD = NO <= 2;
+    constexpr int NW = AHEAD ? nR / Q4_UPT / 8 : 1;
+    uint4 wv[NW];
+    if (AHEAD) {
+        #pragma unroll
+        for (int i = 0; i < NW; ++i) wv[i] = *(const uint4 *)(row + seg * (nR / Q4_UPT) + 8 * i);
+    }
+    #pragma unroll
+    for (int r4 = 0; r4 < nR / Q4_UPT / 4; ++r4) {
+        const int r = seg * (nR / Q4_UPT) + 4 * r4;
+        const uint4 wq = AHEAD ? wv[(r4 >> 1) % NW] : make_uint4(0, 0, 0, 0);
+        const uint2 w = !AHEAD ? *(const uint2 *)(row + r) : (r4 & 1) ? make_uint2(wq.z, wq.w) : make_uint2(wq.x, wq.y);
         const float w0 = bf16v((uint16_t)w.x), w1 = bf16v((uint16_t)(w.x >> 16)), w2 = bf16v((uint16_t)w.y), w3 = bf16v((uint16_t)(w.y >> 16));
         #pragma unroll
         for (int o = 0; o < NO; ++o) if (o < no) { d4[o][0] = fmaf(w0, a[o][r], d4[o][0]); d4[o][1] = fmaf(w1, a[o][r + 1], d4[o][1]); d4[o][2] = fmaf(w2, a[o][r + 2], d4[o][2]); d4[o][3] = fmaf(w3, a[o][r + 3], d4[o][3]); }
@@ -396,26 +412,29 @@ __global__ void k4_write(float *hs, const float *inj, const float *y, int ystrid
 // R: slots of the ring, at least 3 (the three taps the convolution keeps). The value written at position p lives
 // in slot p % R, so a rejected draft column writes a slot that no accepted position reads back: with R = 3 the
 // write at p takes the very tap a restart at p needs, which is what makes a rejected column unrecoverable.
+// gCV blocks a column, a thread a channel: one block of 1,024 threads walked the 8,192 channels eight at a time, each
+// round of loads waited for before the next (5.5 us a layer in a step, 11 in a chunk).
+constexpr int gCV = gCONV / 1024;
+static_assert(gCONV % 1024 == 0, "the convolution's channels in blocks of 1,024");
 __global__ void k4_gdn_conv(const float *proj, int stride, const float *convw, float *ring, const float *a_log, const float *dt_bias, float *qkv, float *meta, const int *posd, const Col *cc, int R) {
-    const int b = blockIdx.x; const float *p = proj + (size_t)b * stride;
+    const int b = blockIdx.x / gCV, c = (blockIdx.x % gCV) * 1024 + threadIdx.x; const float *p = proj + (size_t)b * stride;
+    const float4 w = *(const float4 *)(convw + (size_t)c * 4);
     if (cc) {                                                // a chunk: the taps come from the earlier columns, or from the ring (written afterwards, k4_gdn_ring)
         const Col c0 = cc[b]; if (c0.slot < 0) return;
         const int pos = c0.pos;
-        for (int c = threadIdx.x; c < gCONV; c += blockDim.x) {
-            const float *rg = ring + ((size_t)c0.slot * gCONV + c) * R; const float *w = convw + (size_t)c * 4;
-            const float cur = p[c];
-            const float x3 = c0.back >= 3 ? p[c - 3 * stride] : rg[(pos + 3 * R - 3) % R], x2 = c0.back >= 2 ? p[c - 2 * stride] : rg[(pos + 3 * R - 2) % R], x1 = c0.back >= 1 ? p[c - stride] : rg[(pos + 3 * R - 1) % R];
-            qkv[(size_t)b * gCONV + c] = silu(w[0] * x3 + w[1] * x2 + w[2] * x1 + w[3] * cur);
-        }
-    }
-    const int pos = cc ? 0 : posd[b];
-    for (int c = threadIdx.x; c < gCONV && !cc; c += blockDim.x) {
-        float *rg = ring + ((size_t)b * gCONV + c) * R; const float *w = convw + (size_t)c * 4;
+        const float *rg = ring + ((size_t)c0.slot * gCONV + c) * R;
         const float cur = p[c];
-        qkv[(size_t)b * gCONV + c] = silu(w[0] * rg[(pos + 3 * R - 3) % R] + w[1] * rg[(pos + 3 * R - 2) % R] + w[2] * rg[(pos + 3 * R - 1) % R] + w[3] * cur);
+        const float x3 = c0.back >= 3 ? p[c - 3 * stride] : rg[(pos + 3 * R - 3) % R], x2 = c0.back >= 2 ? p[c - 2 * stride] : rg[(pos + 3 * R - 2) % R], x1 = c0.back >= 1 ? p[c - stride] : rg[(pos + 3 * R - 1) % R];
+        qkv[(size_t)b * gCONV + c] = silu(w.x * x3 + w.y * x2 + w.z * x1 + w.w * cur);
+    } else {
+        const int pos = posd[b];
+        float *rg = ring + ((size_t)b * gCONV + c) * R;
+        const float cur = p[c], x3 = rg[(pos + 3 * R - 3) % R], x2 = rg[(pos + 3 * R - 2) % R], x1 = rg[(pos + 3 * R - 1) % R];
+        qkv[(size_t)b * gCONV + c] = silu(w.x * x3 + w.y * x2 + w.z * x1 + w.w * cur);
         rg[pos % R] = cur;
     }
-    for (int h = threadIdx.x; h < gVH; h += blockDim.x) {
+    if (blockIdx.x % gCV == 0 && threadIdx.x < gVH) {
+        const int h = threadIdx.x;
         meta[(size_t)b * 2 * gVH + h] = expf(-expf(a_log[h]) * softplus(p[gCONV + gVH * gLD + h] + dt_bias[h]));
         meta[(size_t)b * 2 * gVH + gVH + h] = sigm(p[gCONV + gVH * gLD + gVH + h]);
     }
@@ -425,9 +444,9 @@ __global__ void k4_gdn_ring(const float *proj, int stride, float *ring, const Co
     // right after the last one - which is true of a prefill and false of a draft, where the next launch starts at
     // the accepted position and wants the taps of columns that were not the last three. With more ring slots than
     // the chunk has columns, every column can write its own slot without taking another's tap, so it does.
-    const int b = blockIdx.x; const Col c0 = cc[b];
+    const int b = blockIdx.x / gCV, c = (blockIdx.x % gCV) * 1024 + threadIdx.x; const Col c0 = cc[b];
     if (c0.slot < 0 || (c0.rem >= 3 && R <= c0.back + c0.rem + 1)) return;
-    for (int c = threadIdx.x; c < gCONV; c += blockDim.x) ring[((size_t)c0.slot * gCONV + c) * R + c0.pos % R] = proj[(size_t)b * stride + c];
+    ring[((size_t)c0.slot * gCONV + c) * R + c0.pos % R] = proj[(size_t)b * stride + c];
 }
 // k4_gdn_state for a chunk, in three launches with the same arithmetic. (a) One block per (column, key head): the
 // normalized q and k. (b) One block per (sequence, value head) walks that sequence's columns in order; a thread owns
@@ -580,15 +599,23 @@ __global__ void k4_gdn_state(const float *qkv, const float *meta, const float *p
     Sty *const S = Sg + ((ONE ? (size_t)b : (size_t)b * M + (pos + M - 1) % M) * gVH + h) * gLD * gLD;   // [key][column]
     Sty *const Sw = ONE ? S : Sg + (((size_t)b * M + pos % M) * gVH + h) * gLD * gLD;
     // Q4_GS partial sums per dot product, so that the additions of a column do not wait for each other.
+    // The column is read once, every load out before any value is used: the stage was 12 us a layer for two
+    // megabytes, because each group of Q4_GS loads was waited for before the next was asked (the skip map priced it
+    // above the product that feeds it). The sums and their order are the ones below, unchanged.
+    float sv[gLD];
+    #pragma unroll
+    for (int kk = 0; kk < gLD; ++kk) sv[kk] = sld(S, kk * (size_t)gLD + d);
     float ska[Q4_GS] = {}, oa[Q4_GS] = {};
+    #pragma unroll
     for (int kk = 0; kk < gLD; kk += Q4_GS)
         #pragma unroll
-        for (int u = 0; u < Q4_GS; ++u) ska[u] = fmaf(sld(S, (kk + u) * (size_t)gLD + d) * dec, ks[kk + u], ska[u]);
+        for (int u = 0; u < Q4_GS; ++u) ska[u] = fmaf(sv[kk + u] * dec, ks[kk + u], ska[u]);
     float sk = 0; for (int u = 0; u < Q4_GS; ++u) sk += ska[u];
     const float delta = (v - sk) * beta;
+    #pragma unroll
     for (int kk = 0; kk < gLD; kk += Q4_GS)
         #pragma unroll
-        for (int u = 0; u < Q4_GS; ++u) { const float sn = GDN_UPD(sld(S, (kk + u) * (size_t)gLD + d), dec, ks[kk + u], delta); sst(Sw, (kk + u) * (size_t)gLD + d, sn); oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
+        for (int u = 0; u < Q4_GS; ++u) { const float sn = GDN_UPD(sv[kk + u], dec, ks[kk + u], delta); sst(Sw, (kk + u) * (size_t)gLD + d, sn); oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
     float o = 0; for (int u = 0; u < Q4_GS; ++u) o += oa[u];
     const float on = block_sum(o * o, red);
     out[(size_t)b * gOUT + h * gLD + d] = gnorm[d] * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(proj[(size_t)b * stride + gCONV + h * gLD + d]);
@@ -833,29 +860,39 @@ __global__ void k4_rlog(const float *xf, const float *router, const float *sgate
 // Softmax over the experts, the best mTOPK renormalized, as job tables for the two expert products; and the gate of
 // the shared expert. 256 threads.
 __global__ void k4_router(const float *rl, XJob *j1, XJob *j2, float *wsel, float *sgw, int *sel, int *loc, int *njobs) {
-    __shared__ float lg[mE], red[256], ws[mTOPK];
+    // The choice was 17.7 us a layer in the step - the dearest single kernel of it - for 256 numbers: every thread
+    // ranked its logit with 256 scalar reads, and then thread 0 wrote the eight jobs, their weights and their slots
+    // alone, some three hundred stores one after another. The same comparisons four at a load, and a thread a job.
+    __shared__ __align__(16) float lg[mE]; __shared__ float red[256], ws[mTOPK];
     __shared__ int se[mTOPK];
     const int b = blockIdx.x;
     float mx = -INFINITY;
     for (int e = threadIdx.x; e < mE; e += 256) { const float v = rl[(size_t)b * (mE + 1) + e]; lg[e] = v == v ? v : -INFINITY; mx = fmaxf(mx, lg[e]); }   // not-a-number never wins: the index addresses memory
     mx = block_max(mx, red);
     for (int e = threadIdx.x; e < mE; e += 256) {
+        const float me = lg[e];
         int rank = 0;
-        for (int o = 0; o < mE; ++o) rank += lg[o] > lg[e] || (lg[o] == lg[e] && o < e);
-        if (rank < mTOPK) { se[rank] = e; ws[rank] = expf(lg[e] - mx); }
+        #pragma unroll 8
+        for (int o = 0; o < mE; o += 4) {
+            const float4 v = *(const float4 *)(lg + o);
+            rank += (v.x > me || (v.x == me && o < e)) + (v.y > me || (v.y == me && o + 1 < e)) + (v.z > me || (v.z == me && o + 2 < e)) + (v.w > me || (v.w == me && o + 3 < e));
+        }
+        if (rank < mTOPK) { se[rank] = e; ws[rank] = expf(me - mx); }
     }
     __syncthreads();
-    if (threadIdx.x == 0) {
+    const int r = threadIdx.x;
+    if (r < mTOPK) {
         float sum = 0;
-        for (int r = 0; r < mTOPK; ++r) sum += ws[r];
-        for (int r = 0; r < mTOPK; ++r) {
-            const int job = b * mTOPK + r;
-            XJob a = {se[r], {b, -1, -1, -1, -1, -1, -1, -1}, {}}, c = {se[r], {job * 8, -1, -1, -1, -1, -1, -1, -1}, {}};
-            j1[job] = a; j2[job] = c; wsel[job] = ws[r] / sum; sel[job] = se[r]; loc[job] = job * 8;
-        }
-        sgw[b] = sigm(rl[(size_t)b * (mE + 1) + mE]);
-        if (b == 0) *njobs = gridDim.x * mTOPK;
-    }
+        for (int q = 0; q < mTOPK; ++q) sum += ws[q];
+        const int job = b * mTOPK + r, ex = se[r];
+        uint4 *a = (uint4 *)(j1 + job), *c = (uint4 *)(j2 + job);
+        a[0] = make_uint4(ex, b, 0xffffffffu, 0xffffffffu); c[0] = make_uint4(ex, job * 8, 0xffffffffu, 0xffffffffu);
+        a[1] = c[1] = make_uint4(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
+        a[2] = c[2] = make_uint4(0xffffffffu, 0, 0, 0);
+        a[3] = c[3] = make_uint4(0, 0, 0, 0);
+        wsel[job] = ws[r] / sum; sel[job] = ex; loc[job] = job * 8;
+    } else if (r == mTOPK) sgw[b] = sigm(rl[(size_t)b * (mE + 1) + mE]);
+    else if (r == mTOPK + 1 && b == 0) *njobs = gridDim.x * mTOPK;
 }
 // Many streams: the choices grouped per expert. One block, a thread per expert: it collects the choices that named
 // it (lst: [mE][streams]) and makes a job of every eight. j1 reads x of the streams, j2 the activations of the job's
@@ -1559,8 +1596,8 @@ struct Engine4 {
                 if (taps[t] + 1 + tapshift == i) k4_tap<<<B, 256, 0, s>>>(hs, xf, dtap + (size_t)t * B * nH, B, 1);
             if (l.delta) {
                 run("deltanet: in product", [&] { mm(l.in, x8, xt, proj, gNIN); });
-                run("deltanet: conv", [&] { k4_gdn_conv<<<B, 1024, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot);
-                    if (cc && !(xskip & 1)) k4_gdn_ring<<<B, 1024, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
+                run("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, 1024, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot);
+                    if (cc && !(xskip & 1)) k4_gdn_ring<<<B * gCV, 1024, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
                 run("deltanet: state", [&] { if (cc) { if (!(xskip & 2)) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy) k4_gdn_lazy<<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
                                                              else k4_gdn_seq<false><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, mslot); if (!(xskip & 4)) k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }
                     else if (mslot == 1) k4_gdn_state<true><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, 1);

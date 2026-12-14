@@ -673,3 +673,58 @@ Measured and closed:
 - A sibling column for the drafter's second candidate: not built. An extra column is 0.25 ms, at the bandwidth of
   its eight experts, and pays when it yields a token more than one time in ten; a second candidate at the first
   unsure position does so about 9 % of the time.
+
+================================================================================================================
+THE SKIP MAP AGAIN, AND FOUR STAGES THAT WAITED FOR THEIR OWN LOADS (2026-12-14)
+================================================================================================================
+Each stage left out in turn, a step and a one-column chunk timed without it (one stream, forked run 3,957 us a
+step). What a stage costs over the 40 layers, the dearest first:
+
+  router: choice 0.71 ms | gate: up and mix 0.58 | deltanet: state 0.36 | experts: gate+up product 0.33 |
+  gate: down product 0.32 | router: logits 0.30 | gate: norm 0.29 | deltanet: in product 0.29 |
+  experts: down product 0.24 | out products 0.21 + 0.19 | gate: round 0.19 | deltanet: conv 0.17 (0.33 in a chunk)
+
+The first three and the convolution had the same fault: a thread asked for a few values, waited for them, used them
+and asked for the next. None of them is a sum reordered - the signature of the step is unchanged (2c3ef9db) through
+all four, so no reply moved and no quality run was owed.
+
+  step, us (one stream, 128 tokens)                                   mean     best
+  before                                                              3,944    3,922
+  router: the rank four logits a load; a thread a job, not thread 0   3,944    3,922   (no gain: see below)
+  deltanet state: the column of 64 read before the first product      3,799    3,786
+  gate up: the thread's share of the row read first (16-byte loads)   3,658    3,632
+  deltanet conv: a block a 1,024 channels, a thread a channel         3,560    3,545
+
+The router's rewrite gained nothing by itself although the map priced the stage highest: leaving it out also
+leaves out the wait of everything that reads its jobs, so the map overstates a stage whose output gates the next
+ones. It is kept (the same arithmetic, fewer stores from one thread), not counted.
+
+Measured and closed: the products' fine words and input asked for a whole tile ahead (48 registers, one stream):
+3,542 us against 3,545. Not kept; the shared product file is untouched.
+
+A FAULT ON THE WAY, FOUND BY THE SERVER. The row read ahead in the gate's up projection costs 64 registers; in
+the form with eight streams a block (chunks of more than sixteen columns, which only a prompt uses) the launch
+then asked for more registers than a block of 512 threads may have, and the graph of a wide chunk would not
+instantiate. The check of eight columns passed; the server, which captures 16 to 128 at start, did not come up.
+The read-ahead is now for one or two streams a block, and the check runs at every width:
+  verify 8 / 16 / 32 / 64 / 128 columns: 0 picks differ at each; 6.14 / 8.08 / 10.63 / 15.86 / 24.56 ms a launch.
+  one-column to eight-column launches: 4.08 4.38 4.79 5.10 5.28 5.57 5.74 6.08 ms (were 4.53 .. 6.55).
+  draft against no draft: identical over 322 tokens; CLI drafted 493 tok/s, 3.22 tokens a launch.
+
+ONE STREAM OVER HTTP, 512 tokens asked, greedy, best of three, port 8241 (bench/one_stream.py):
+
+  reply                                   no drafter   drafter    was (no / with)
+  a short story                             273.8       329.6      246.1 / 303.0
+  a Python function                         273.7       584.9      245.4 / 556.8
+  how a transformer picks a token           273.9       441.2      244.7 / 416.1
+  a table (170 tokens)                      270.4       540.8      237.5 / 508.6
+  'The capital of France is'                270.8       474.3      241.8 / 441.5
+  'Once upon a time'                        273.0       384.3      247.7 / 358.7
+  'def quicksort(arr):'                     270.9       754.5      245.7 / 706.1
+  thinking on, code                         272.2       505.3      245.9 / 471.6
+
+All eight replies carry the same hash with and without the drafter, and the same as before these changes.
+53.4 % of 10,650 guesses held, 2.90 tokens a block. Floor 1,215 tok/s: 4.4 x away undrafted, 1.6 to 3.7 x drafted.
+Reference engine: about 226 undrafted, 462 to 637 drafted.
+
+The server also hands out the interface (ui/index.html, app.css, app.js) and answers /v1/info, as the 2B server.
