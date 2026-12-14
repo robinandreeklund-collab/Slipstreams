@@ -1940,19 +1940,21 @@ struct Batch {
     // Tokens the draft head picks its draft among (V2_MTP_ROWS). A draft only has to be right often, and the output
     // layer is the larger half of a draft's cost, so the default reads the first 98,304 rows of it: that is 4 %
     // more tokens per second than the whole vocabulary on 2B, and 3 points fewer drafts held.
-    // Rows of the vocabulary the draft head picks among. 32,768 was the default for a while, on a sweep over one
-    // text where it drafted as well as 98,304 (71.7 % against 71.9 %) for a third of the bytes. A run on another
-    // card over four texts showed what one text could not: it holds on that text and on free running, and loses 13
-    // to 15 % on two others, 1.69 tokens a pass against 1.95, which cost 8.6 % of one request over HTTP. The engine
-    // is bit-identical across cards, so that is the text, not the card. Back to 98,304, which lost on none of them;
-    // 65,536 tied with it there (2,114 against 2,121 tok/s summed over the four) and is worth confirming.
-    int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : 98304;
+    // Rows of the vocabulary the draft head picks among, settled over four texts rather than one. 32,768 was the
+    // default for a while on a single text's sweep, where it drafted as well as 98,304 for a third of the bytes; on
+    // four it lost 13 to 15 % on two of them and 8.6 % of a request over HTTP. 65,536 is the measured answer: ahead
+    // of 98,304 on every one of the four in pass mode (+1.4 to +3.0 %, +2.1 % summed) and 3.5 to 4.0 % faster over
+    // HTTP at one stream in three alternating rounds, while reading 59 MB a pass instead of 88.
+    int mtp_rows = getenv("V2_MTP_ROWS") ? atoi(getenv("V2_MTP_ROWS")) / 1024 * 1024 : 65536;
     // The chained call guesses two positions ahead from a trunk state the big model has not refreshed, so it is
     // right about a third of the time at best. V2_MTP_ROWS2 gives it its own row count: every row it does not read
     // is a byte off the pass, and the question is how few it can take before even that third goes.
-    // Measured over 300 tokens: the chained draft is right 29.4 % of the time at 4,096 rows against 29.9 % at
-    // 32,768, and falls to 22.4 % at 1,024. So 4,096 it is: 3.6 MB a pass where the first draft's head reads 29.
-    int mtp_rows2 = getenv("V2_MTP_ROWS2") ? atoi(getenv("V2_MTP_ROWS2")) / 1024 * 1024 : 4096;
+    // The chained call's own row count - and the same one-text trap caught me here too. Over 300 tokens of one
+    // text the chained draft was right 29.4 % of the time at 4,096 against 29.9 % at 32,768, so 4,096 was the
+    // default for a day. Over four texts it loses the chained draft on two of them: 2.18 tokens a pass against 2.42
+    // on one, 1.90 against 1.98 on another, with the other two unaffected. 32,768 it is. A row count is a thing to
+    // measure on several texts, never one, however clean the single text's curve looks.
+    int mtp_rows2 = getenv("V2_MTP_ROWS2") ? atoi(getenv("V2_MTP_ROWS2")) / 1024 * 1024 : 32768;
     int mtp_chain = 0;                                       // set while the second, chained call runs
     bool mtp_on = false; Layer M; QMat mfc; const float *m_ne = nullptr, *m_nh = nullptr, *m_norm = nullptr;   // the draft head (load_mtp)
     float *mh = nullptr, *mh2 = nullptr, *hfin = nullptr, *memb = nullptr; int *mst = nullptr, *mpick = nullptr, *mtok = nullptr, *mforce = nullptr; char *mtp_base = nullptr;

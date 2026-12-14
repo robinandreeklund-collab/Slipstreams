@@ -66,3 +66,29 @@ product, the DeltaNet kernels, an output product, a second norm, the gate and up
 down product, each as its own launch, with the small ones costing more in issue than in work. The two already
 fused - the norm into the product's prologue (V2_FUSE1) and the activation into the down product's epilogue - are
 the pattern for the rest.
+
+Round four: both row counts settled, on four texts each
+-------------------------------------------------------
+The second card ran the list and sent back numbers that change two defaults and confirm the shape of a mistake I
+made twice.
+
+The first draft's row count is 65,536. Over HTTP at one stream it gives 597-619 tok/s against 98,304's 577-595,
++3.5 to +4.0 % in each of three alternating rounds, and in pass mode it is ahead on all four texts (+1.4 to +3.0 %,
++2.1 % summed: 2,173 against 2,129). It reads 59 MB a pass instead of 88. The tie I asked to have confirmed came
+back a win.
+
+The chained call's row count is 32,768, not 4,096 - the same trap, sprung the same way. On one text 4,096 cost four
+hundredths of a per cent of the chained hit rate; on four it loses the chained draft on two of them, 2.18 tokens a
+pass against 2.42 and 1.90 against 1.98, with the other two unaffected. The lesson is now written where the number
+is: a row count is measured on several texts, never one, however clean the single text's curve looks.
+
+The third column stays off. Its cost over two columns fell from about 435 to 280 us a pass with the chained call
+reading less, 8 % of a pass, but the summed tok/s over four texts still favours two columns (2,173 against 2,142 at
+its best), and chat loses 6 to 9 % with three columns whatever they read. One text alone makes the case for it -
+"The capital of France is" at 652 tok/s, +7.6 % over the best two-column - which is exactly the pattern that should
+no longer convince anyone here. If it is ever switched on it should be gated on recent chained hits, not on a flag.
+
+mm_bar opened nothing there, and the reason is worth keeping: it is only reached at V2_BAR=1, which is not the
+default, and on a 36-multiprocessor card the corrected limit is stricter than the constant it replaced. V2_BAR=1
+lost 280-350 us at every layout tried. The fix is still right - a card's own count is the only correct test - it
+simply has no reward on that card.
