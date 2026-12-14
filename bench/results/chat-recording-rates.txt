@@ -61,6 +61,12 @@ frames that carry a token:
 The two readings agree to a token and to a per cent (theirs: 1.708 / 1.717 / 1.833 and 1.200 / 1.210 / 1.210), which
 is as close as two different ways of counting a boundary come.
 
+The one-token difference is settled and against the counts above: the engine's own usage frame reports 427, 565 and
+548 completion tokens, and that is also the number of frames carrying content. Each take has one frame whose content
+is the empty string - the engine counts it, the filter here drops it. It moves the rate by a tenth of a per cent and
+the tokens a pass by five thousandths, and it is recorded because the file would otherwise state two counts without
+saying which is right. 427 / 565 / 548 is right.
+
 **The step period is 1.191 to 1.201 ms. The quiet bench run reports 1,208 us a step.** The card was stepping at its
 quiet speed while a model pack had it at 100 % utilisation. There was no contamination to find, and prediction (a) -
 my own - is refuted by the data that was already on disk when I made it.
