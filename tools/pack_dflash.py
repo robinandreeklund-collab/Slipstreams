@@ -58,7 +58,11 @@ ck = P.Checkpoint(a.src)
 
 
 def matrices(_ck, _cfg, _layers):
-    out = [("fc", "fc", P.Rows(5 * H).tensor(ck, "fc.weight"))]
+    # fc reads the five taps side by side. Split by tap into five products of [H][H] and sum: identical arithmetic,
+    # and it keeps every rounded vector H wide, which is the only width the engine's emit_q has threads for.
+    w = ck.f32("fc.weight")
+    out = [(f"fc{t}", f"fc{t}", P.Rows(H).add(H, lambda r0, r1, t=t: w[r0:r1, t * H:(t + 1) * H]))
+           for t in range(len(TAPS))]
     for i in range(L):
         p = f"layers.{i}."
         qkv = P.Rows(H)

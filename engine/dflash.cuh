@@ -1,0 +1,385 @@
+// The DFlash2 block drafter of Qwen4-35B-A3B (tools/pack_dflash.py packs it). It is not a language model of its
+// own: it shares the target's embedding and head, reads the target's hidden states at five layers, and fills a
+// block of D_BLOCK positions in ONE pass - position 0 carries the token the target has settled, the rest carry
+// <|MASK|> - so a round of speculation costs one small forward pass rather than one a guessed token.
+//
+// The block's positions are the engine's eight streams, which is why every product here is the engine's own mm.
+//
+// What it does, after the reference implementations (vLLM's qwen3_dflash2.py, ollama's mlxrunner/model/dflash):
+//   the context   EVERY position the target has read gives one key and one value a layer: its five taps side by
+//                 side through fc [H][TAPN * H], normed by hidden_norm, then that layer's k and v projections, the
+//                 key normed a head and rotated to its position. The drafter reads no token of the text but the
+//                 anchor; the text is those keys and values. (absorb)
+//   the taps      "after layer t" of a target whose residual is four streams wide is the mixed, H-wide vector
+//                 ENTERING layer t + 1, which is what the engine's k4_tap copies.
+//   the block     causal: the anchor at the next position, masks after it, each reading the context and the block
+//                 up to itself. A mask's output is the token AT its position; the anchor's output is not used.
+//   the convs     Conv(x)_p = k[0] . x_p + k[1] . x_{p-1} inside the block, one before and one after each sublayer;
+//                 the kernel is base_kernel [2 places][2 taps][H] plus kernel_projection(normed input), one
+//                 correction a group of sixteen channels.
+//   the selector  the sixteen best tokens a position, then a greedy walk: a candidate's score is its logit plus
+//                 sum_r predecessor[previous][r] * (W hidden)[r] * successor[candidate][r].
+// The engine verifies the block against the target exactly, so a wrong guess costs a column and never an answer.
+#pragma once
+#ifdef D_H
+
+namespace q4 {
+
+static constexpr int dH = D_H, dI = D_I, dL = D_LAYERS, dQH = D_QH, dKVH = D_KVH, dHD = D_HD;
+static constexpr int dR = D_R, dTOPK = D_TOPK, dBLOCK = D_BLOCK, dTAPN = D_TAPN, dCG = D_CGROUP;
+static constexpr int dWIN = 2048, dMAXC = 8192;                 // the sliding window, and positions kept
+static constexpr int dKV = dKVH * dHD, dQKV = dH + 2 * dKV, dCW = 2 * 2 * (dH / dCG);
+
+// RMSNorm of one position's hidden, times a weight.
+__global__ void d_norm(const float *x, const float *w, float *y, int n) {
+    __shared__ float sh[32];
+    const int b = blockIdx.x; const float *p = x + (size_t)b * dH;
+    float a = 0;
+    for (int i = threadIdx.x; i < dH; i += blockDim.x) a += p[i] * p[i];
+    for (int d = 16; d; d >>= 1) a += __shfl_xor_sync(0xffffffffu, a, d);
+    if ((threadIdx.x & 31) == 0) sh[threadIdx.x >> 5] = a;
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        a = threadIdx.x < (blockDim.x >> 5) ? sh[threadIdx.x] : 0.0f;
+        for (int d = 16; d; d >>= 1) a += __shfl_xor_sync(0xffffffffu, a, d);
+        if (threadIdx.x == 0) sh[0] = rsqrtf(a / dH + (float)D_EPS);
+    }
+    __syncthreads();
+    const float g = sh[0];
+    for (int i = threadIdx.x; i < dH; i += blockDim.x) y[(size_t)b * dH + i] = p[i] * g * w[i];
+}
+
+// The shared embedding of the block's tokens (the target's table, bf16, the same width).
+__global__ void d_embed(const uint16_t *embed, const int *tok, float *hd) {
+    const int b = blockIdx.x; const uint16_t *e = embed + (size_t)tok[b] * dH;
+    for (int i = threadIdx.x; i < dH; i += blockDim.x) hd[(size_t)b * dH + i] = bf16v(e[i]);
+}
+
+// Per-head RMSNorm of q and k, then the rotation. qkv is [block][dQKV]: q, then k, then v.
+__global__ void d_rope(float *qkv, const float *qn, const float *kn, const int *pos0, int blk, int rotp) {
+    const int b = blockIdx.x / (dQH + dKVH), h = blockIdx.x % (dQH + dKVH);
+    const bool isq = h < dQH;
+    float *v = qkv + (size_t)b * dQKV + (isq ? (size_t)h * dHD : (size_t)dH + (size_t)(h - dQH) * dHD);
+    const float *w = isq ? qn : kn;
+    __shared__ float sh[32];
+    float a = 0;
+    for (int i = threadIdx.x; i < dHD; i += blockDim.x) a += v[i] * v[i];
+    for (int d = 16; d; d >>= 1) a += __shfl_xor_sync(0xffffffffu, a, d);
+    if ((threadIdx.x & 31) == 0) sh[threadIdx.x >> 5] = a;
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        a = threadIdx.x < (blockDim.x >> 5) ? sh[threadIdx.x] : 0.0f;
+        for (int d = 16; d; d >>= 1) a += __shfl_xor_sync(0xffffffffu, a, d);
+        if (threadIdx.x == 0) sh[0] = rsqrtf(a / dHD + (float)D_EPS);
+    }
+    __syncthreads();
+    const float g = sh[0];
+    for (int i = threadIdx.x; i < dHD; i += blockDim.x) v[i] *= g * w[i];
+    __syncthreads();
+    const int p = *pos0 + b;                                   // the block's absolute positions
+    for (int i = threadIdx.x; i < dHD / 2; i += blockDim.x) {
+        const float f = __powf((float)D_THETA, -2.0f * i / (float)dHD), c = __cosf(p * f), sn = __sinf(p * f);
+        const int j0 = rotp ? 2 * i : i, j1 = rotp ? 2 * i + 1 : i + dHD / 2;   // halves, or adjacent pairs
+        const float a0 = v[j0], a1 = v[j1];
+        v[j0] = a0 * c - a1 * sn; v[j1] = a0 * sn + a1 * c;
+    }
+}
+
+// One context position a column: the key (normed a head, rotated to its position) and the value of one layer,
+// from the target's fused taps. This is the drafter's whole view of the text - it reads no token but the anchor.
+__global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, int pos0, int ncols) {
+    const int b = blockIdx.x / dKVH, h = blockIdx.x % dKVH, i = threadIdx.x;   // blockDim == dHD
+    if (b >= ncols) return;
+    const float *k = qkv + (size_t)b * dQKV + dH + (size_t)h * dHD, *v = k + dKV;
+    __shared__ float sh[32]; __shared__ float kk[dHD];
+    float a = k[i] * k[i];
+    for (int d = 16; d; d >>= 1) a += __shfl_xor_sync(0xffffffffu, a, d);
+    if ((i & 31) == 0) sh[i >> 5] = a;
+    __syncthreads();
+    if (i == 0) { float t = 0; for (int w = 0; w < dHD / 32; ++w) t += sh[w]; sh[0] = rsqrtf(t / dHD + (float)D_EPS); }
+    __syncthreads();
+    kk[i] = k[i] * sh[0] * kn[i];
+    __syncthreads();
+    const size_t o = (size_t)(pos0 + b) * dKV + (size_t)h * dHD;
+    if (i < dHD / 2) {
+        const float f = __powf((float)D_THETA, -2.0f * i / (float)dHD), c = __cosf((pos0 + b) * f), sn = __sinf((pos0 + b) * f);
+        K[o + i] = kk[i] * c - kk[i + dHD / 2] * sn; K[o + i + dHD / 2] = kk[i] * sn + kk[i + dHD / 2] * c;
+    }
+    V[o + i] = v[i];
+}
+
+// Causal: block position b reads the context (the last dWIN positions) and the block up to itself.
+__global__ void d_attn(const float *qkv, const float *K, const float *V, float *out, int nctx) {
+    const int b = blockIdx.x / dQH, h = blockIdx.x % dQH, kvh = h / (dQH / dKVH), t = threadIdx.x;   // blockDim == dHD
+    const float *q = qkv + (size_t)b * dQKV + (size_t)h * dHD;
+    __shared__ float sc[dWIN + dBLOCK]; __shared__ float red[dHD]; __shared__ float one;
+    const int c0 = nctx > dWIN ? nctx - dWIN : 0, nc = nctx - c0, nk = nc + b + 1;
+    float m = -1e30f;
+    for (int j = t; j < nk; j += blockDim.x) {
+        const float *k = j < nc ? K + (size_t)(c0 + j) * dKV + (size_t)kvh * dHD
+                                : qkv + (size_t)(j - nc) * dQKV + dH + (size_t)kvh * dHD;
+        float a = 0;
+        for (int i = 0; i < dHD; ++i) a += q[i] * k[i];
+        a *= rsqrtf((float)dHD); sc[j] = a; m = fmaxf(m, a);
+    }
+    red[t] = m; __syncthreads();
+    if (t == 0) { float x = -1e30f; for (int i = 0; i < dHD; ++i) x = fmaxf(x, red[i]); one = x; }
+    __syncthreads();
+    m = one; float sum = 0;
+    for (int j = t; j < nk; j += blockDim.x) { sc[j] = __expf(sc[j] - m); sum += sc[j]; }
+    __syncthreads();
+    red[t] = sum; __syncthreads();
+    if (t == 0) { float x = 0; for (int i = 0; i < dHD; ++i) x += red[i]; one = 1.0f / x; }
+    __syncthreads();
+    float a = 0;
+    for (int j = 0; j < nk; ++j)
+        a += sc[j] * (j < nc ? V[(size_t)(c0 + j) * dKV + (size_t)kvh * dHD + t]
+                             : qkv[(size_t)(j - nc) * dQKV + dH + dKV + (size_t)kvh * dHD + t]);
+    out[(size_t)b * dH + (size_t)h * dHD + t] = a * one;
+}
+
+// Conv(x)_p = k[0] . x_p + k[1] . x_{p-1}, the kernel being the base plus one correction a group of channels.
+// Position 0 has no predecessor inside the block; it is given zero, which the description leaves open.
+__global__ void d_conv(const float *x, const float *base, const float *corr, float *y, int place) {
+    const int b = blockIdx.x;                                  // written to its own buffer: positions share no block
+    const float *bk = base + (size_t)place * 2 * dH;
+    for (int i = threadIdx.x; i < dH; i += blockDim.x) {
+        const int g = i / dCG;
+        const float k0 = bk[i] + corr[(size_t)b * dCW + ((size_t)place * 2 + 0) * (dH / dCG) + g];
+        const float k1 = bk[dH + i] + corr[(size_t)b * dCW + ((size_t)place * 2 + 1) * (dH / dCG) + g];
+        const float prv = b > 0 ? x[(size_t)(b - 1) * dH + i] : 0.0f;
+        y[(size_t)b * dH + i] = k0 * x[(size_t)b * dH + i] + k1 * prv;
+    }
+}
+
+// The dTOPK largest logits of each position, in order: one round a candidate, each the largest still below the last.
+__global__ void d_topk(const float *logits, int *cand, float *una) {
+    const int b = blockIdx.x, t = threadIdx.x; const float *p = logits + (size_t)b * nV;
+    __shared__ float sv[32]; __shared__ int si[32]; __shared__ float lv; __shared__ int li;
+    if (t == 0) { lv = 3.0e38f; li = -1; }
+    __syncthreads();
+    for (int r = 0; r < dTOPK; ++r) {
+        const float lastv = lv; const int lasti = li;
+        float bv = -3.0e38f; int bi = 0x7fffffff;
+        for (int i = t; i < nV; i += blockDim.x) {
+            const float v = p[i];
+            if ((v < lastv || (v == lastv && i > lasti)) && (v > bv || (v == bv && i < bi))) { bv = v; bi = i; }
+        }
+        for (int d = 16; d; d >>= 1) {
+            const float ov = __shfl_xor_sync(0xffffffffu, bv, d); const int oi = __shfl_xor_sync(0xffffffffu, bi, d);
+            if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
+        }
+        if ((t & 31) == 0) { sv[t >> 5] = bv; si[t >> 5] = bi; }
+        __syncthreads();
+        if (t == 0) {
+            for (int w = 1; w < (int)blockDim.x / 32; ++w) if (sv[w] > bv || (sv[w] == bv && si[w] < bi)) { bv = sv[w]; bi = si[w]; }
+            lv = bv; li = bi; cand[b * dTOPK + r] = bi; una[b * dTOPK + r] = bv;
+        }
+        __syncthreads();
+    }
+}
+
+// The selector's walk. A candidate's score is its logit plus how well it follows the token chosen before it:
+// sum over the rank of predecessor[prev] * hidden * successor[candidate]. Greedy, a position after the other, which
+// is what makes the block a sentence instead of eight separate best guesses. One block of dR threads.
+__global__ void d_walk(const int *cand, const float *una, const float *hp, const uint16_t *pred, const uint16_t *succ,
+                       const int *tok, int *pick, int blk) {
+    __shared__ float part[dTOPK][dR / 32]; __shared__ int prev;
+    const int t = threadIdx.x;
+    if (t == 0) { prev = tok[0]; pick[0] = tok[0]; }
+    __syncthreads();
+    for (int p = 1; p < blk; ++p) {
+        const float ph = bf16v(pred[(size_t)prev * dR + t]) * hp[(size_t)p * dR + t];
+        for (int c = 0; c < dTOPK; ++c) {
+            float a = ph * bf16v(succ[(size_t)cand[p * dTOPK + c] * dR + t]);
+            for (int d = 16; d; d >>= 1) a += __shfl_xor_sync(0xffffffffu, a, d);
+            if ((t & 31) == 0) part[c][t >> 5] = a;
+        }
+        __syncthreads();
+        if (t == 0) {
+            float bv = -3.0e38f; int bc = 0;
+            for (int c = 0; c < dTOPK; ++c) {
+                float a = una[p * dTOPK + c];
+                for (int w = 0; w < dR / 32; ++w) a += part[c][w];
+                if (a > bv) { bv = a; bc = c; }
+            }
+            prev = cand[p * dTOPK + bc]; pick[p] = prev;
+        }
+        __syncthreads();
+    }
+}
+
+// silu(gate) * up of the woven gate/up rows, rotated and rounded for the down product. Eight values a thread: dI / 4
+// threads would be more than a block may hold, and a launch that asks for them does not run and does not say so.
+__global__ void d_act(const float *gu, const float *sign, signed char *x8, float *xt) {
+    __shared__ __align__(16) float xs[dI];
+    const float2 *p = (const float2 *)(gu + (size_t)blockIdx.x * 2 * dI);
+    for (int e = 0; e < 8; ++e) { const float2 v = p[threadIdx.x * 8 + e]; xs[threadIdx.x * 8 + e] = silu(v.x) * v.y; }
+    __syncthreads();
+    emit_q<dI, 8>(xs, sign, x8 + (size_t)blockIdx.x * dI, xt + (size_t)blockIdx.x * 2);
+}
+static_assert(dI / 8 <= 1024 && dI % 256 == 0, "the activation's vector in one block of whole warps");
+
+__global__ void d_add(float *dst, const float *src, int n) {
+    const int b = blockIdx.x;
+    for (int i = threadIdx.x; i < dH; i += blockDim.x) dst[(size_t)b * dH + i] += src[(size_t)b * dH + i];
+}
+
+
+// One round of the drafter: the block's eight positions are the engine's eight streams, so every product is the
+// engine's own mm and the only new kernels are the ones above.
+struct Drafter {
+    Engine4 *e = nullptr;
+    Files f;
+    QT fc[dTAPN], sel;
+    struct DLay { QT qkv, o, gu, down, ac, mc; float *in_norm, *post_norm, *q_norm, *k_norm, *ac_base, *mc_base; };
+    DLay L[dL];
+    float *hidden_norm = nullptr, *outn = nullptr;
+    uint16_t *pred = nullptr, *succ = nullptr;
+    int conv = getenv("D_CONV_OFF") ? 0 : 1, rotp = getenv("D_ROPE_PAIRS") ? 1 : 0;
+    float *hd = nullptr, *hn = nullptr, *qkvb = nullptr, *att = nullptr, *tmp = nullptr, *gub = nullptr;
+    float *ht = nullptr, *cw = nullptr, *logits = nullptr;
+    float *ctxK[dL], *ctxV[dL]; int nctx = 0;               // a layer's context keys and values, a position each
+    signed char *x8 = nullptr; float *xt = nullptr;
+    signed char *a8 = nullptr; float *at = nullptr;
+    int *tokd = nullptr, *posd = nullptr, *pickd = nullptr;
+    int *candd = nullptr; float *unad = nullptr, *hproj = nullptr; int selector = getenv("D_NOSEL") ? 0 : 1;
+    std::vector<int> hpick;
+
+    template <class T> T *z(size_t n) { void *p; CK(cudaMalloc(&p, n * sizeof(T))); CK(cudaMemset(p, 0, n * sizeof(T))); return (T *)p; }
+
+    void load(const std::string &dir, const std::string &tag) {
+        f.open(dir, tag, "d-dense");
+        for (int t = 0; t < dTAPN; ++t) fc[t] = f.mat("fc" + std::to_string(t), dH, dH);
+        sel = f.mat("sel", dR, dH);
+        hidden_norm = f.dense<float>("hidden_norm", dH);
+        outn = f.dense<float>("norm", dH);
+        for (int i = 0; i < dL; ++i) {
+            const std::string n = "D" + std::to_string(i);
+            DLay &l = L[i];
+            l.qkv = f.mat(n + ".qkv", dQKV, dH); l.o = f.mat(n + ".o", dH, dH);
+            l.gu = f.mat(n + ".gu", 2 * dI, dH); l.down = f.mat(n + ".down", dH, dI);
+            l.ac = f.mat(n + ".ac", dCW, dH); l.mc = f.mat(n + ".mc", dCW, dH);
+            l.in_norm = f.dense<float>(n + ".in_norm", dH); l.post_norm = f.dense<float>(n + ".post_norm", dH);
+            l.q_norm = f.dense<float>(n + ".q_norm", dHD); l.k_norm = f.dense<float>(n + ".k_norm", dHD);
+            l.ac_base = f.dense<float>(n + ".ac_base", 2 * 2 * dH); l.mc_base = f.dense<float>(n + ".mc_base", 2 * 2 * dH);
+        }
+        size_t got = 0;
+        pred = (uint16_t *)f.up(false, "pred", 0, &got); succ = (uint16_t *)f.up(false, "succ", 0, &got);
+        hd = z<float>((size_t)dBLOCK * dH); hn = z<float>((size_t)dBLOCK * dH); tmp = z<float>((size_t)dBLOCK * dH);
+        att = z<float>((size_t)dBLOCK * dH); qkvb = z<float>((size_t)dBLOCK * dQKV); gub = z<float>((size_t)dBLOCK * 2 * dI);
+        cw = z<float>((size_t)dBLOCK * dCW);
+        ht = z<float>((size_t)dBLOCK * dH);
+        for (int i = 0; i < dL; ++i) { ctxK[i] = z<float>((size_t)dMAXC * dKV); ctxV[i] = z<float>((size_t)dMAXC * dKV); }
+        logits = z<float>((size_t)dBLOCK * (size_t)nV);
+        x8 = z<signed char>((size_t)dBLOCK * dH); xt = z<float>((size_t)dBLOCK * 2);
+        a8 = z<signed char>((size_t)dBLOCK * dI); at = z<float>((size_t)dBLOCK * 2);
+        candd = z<int>(dBLOCK * dTOPK); unad = z<float>(dBLOCK * dTOPK); hproj = z<float>((size_t)dBLOCK * dR);
+        tokd = z<int>(dBLOCK); posd = z<int>(1); pickd = z<int>(dBLOCK);
+        hpick.assign(dBLOCK, 0);
+        printf("drafter: %d layers, block %d, taps %d, tiles and codebooks loaded\n", dL, dBLOCK, dTAPN);
+    }
+
+    // x [block][dH] -> rounded into x8/xt with the sign vector of M, then y = M x.
+    void prod(const QT &M, const float *x, int n, float *y, int ystride) {
+        k4_emit<dH><<<dBLOCK, dH / EQ(dH), 0, e->s>>>(x, dH, M.sign, x8, xt);
+        e->mm(M, x8, xt, y, ystride, 8);
+    }
+
+    // Columns 0..ncols-1 of the target's last launch (B columns wide) sat at positions pos0.. and read right tokens:
+    // their five taps, fused by fc and normed, become one key and one value a layer.
+    void absorb(int ncols, int B, int pos0) {
+        if (pos0 + ncols > dMAXC) return;
+        cudaStream_t s = e->s;
+        CK(cudaMemsetAsync(ht, 0, (size_t)dBLOCK * dH * sizeof(float), s));
+        for (int t = 0; t < dTAPN; ++t) {
+            k4_emit<dH><<<dBLOCK, dH / EQ(dH), 0, s>>>(e->dtap + (size_t)t * B * dH, dH, fc[t].sign, x8, xt);
+            e->mm(fc[t], x8, xt, tmp, dH, 8);
+            d_add<<<dBLOCK, 256, 0, s>>>(ht, tmp, dH);
+        }
+        d_norm<<<dBLOCK, 512, 0, s>>>(ht, hidden_norm, ht, dH);
+        for (int i = 0; i < dL; ++i) {
+            prod(L[i].qkv, ht, dBLOCK, qkvb, dQKV);
+            d_ctx<<<dBLOCK * dKVH, dHD, 0, s>>>(qkvb, L[i].k_norm, ctxK[i], ctxV[i], pos0, ncols);
+        }
+        nctx = pos0 + ncols;
+        CK(cudaGetLastError());
+        if (dumpdir) { char n[64]; snprintf(n, 64, "taps_%d_%d_%d.bin", pos0, ncols, B); dump(n, e->dtap, (size_t)dTAPN * B * dH);
+                       snprintf(n, 64, "ht_%d.bin", pos0); dump(n, ht, (size_t)dBLOCK * dH); }
+    }
+    const char *dumpdir = getenv("D_DUMP"); int dumped = 0;
+    void dump(const char *name, const float *dev, size_t n) {
+        CK(cudaStreamSynchronize(e->s));
+        std::vector<float> h(n); CK(cudaMemcpy(h.data(), dev, n * sizeof(float), cudaMemcpyDeviceToHost));
+        FILE *fp = fopen((std::string(dumpdir) + "/" + name).c_str(), "wb"); fwrite(h.data(), sizeof(float), n, fp); fclose(fp);
+    }
+
+    // anchor: the token the target has settled and not yet read, at position nctx; the rest of the block is <|MASK|>.
+    void propose(int anchor) {
+        int bt[dBLOCK]; bt[0] = anchor;
+        for (int i = 1; i < dBLOCK; ++i) bt[i] = D_MASK;
+        CK(cudaMemcpyAsync(tokd, bt, sizeof(bt), cudaMemcpyHostToDevice, e->s));
+        CK(cudaMemcpyAsync(posd, &nctx, 4, cudaMemcpyHostToDevice, e->s));
+        run(dBLOCK);
+    }
+
+    void run(int blk) {
+        cudaStream_t s = e->s;
+        d_embed<<<dBLOCK, 256, 0, s>>>(e->embed, tokd, hd);
+        const bool dm = dumpdir && !dumped++;
+        if (dm) { FILE *fp = fopen((std::string(dumpdir) + "/nctx.txt").c_str(), "w"); fprintf(fp, "%d", nctx); fclose(fp); }
+        if (dm) dump("emb.bin", hd, (size_t)dBLOCK * dH);
+        for (int i = 0; i < dL; ++i) {
+            DLay &l = L[i];
+            // attention side: norm, the two-tap convolution before it, the heads, o, the convolution after it
+            d_norm<<<dBLOCK, 512, 0, s>>>(hd, l.in_norm, hn, dH);
+            const float *ain = hn;
+            if (conv) { prod(l.ac, hn, blk, cw, dCW); d_conv<<<dBLOCK, 256, 0, s>>>(hn, l.ac_base, cw, tmp, 0); ain = tmp; }
+            if (dm) { char n[32]; snprintf(n, 32, "ain_%d.bin", i); dump(n, ain, (size_t)dBLOCK * dH); }
+            prod(l.qkv, ain, blk, qkvb, dQKV);
+            d_rope<<<dBLOCK * (dQH + dKVH), 128, 0, s>>>(qkvb, l.q_norm, l.k_norm, posd, blk, rotp);
+            d_attn<<<dBLOCK * dQH, dHD, 0, s>>>(qkvb, ctxK[i], ctxV[i], att, nctx);
+            if (dm) { char n[32]; snprintf(n, 32, "att_%d.bin", i); dump(n, att, (size_t)dBLOCK * dH); }
+            prod(l.o, att, blk, tmp, dH);
+            if (dm) { char n[32]; snprintf(n, 32, "o_%d.bin", i); dump(n, tmp, (size_t)dBLOCK * dH); }
+            if (conv) { d_conv<<<dBLOCK, 256, 0, s>>>(tmp, l.ac_base, cw, att, 1); d_add<<<dBLOCK, 256, 0, s>>>(hd, att, dH); }
+            else d_add<<<dBLOCK, 256, 0, s>>>(hd, tmp, dH);
+            if (dm) { char n[32]; snprintf(n, 32, "hm_%d.bin", i); dump(n, hd, (size_t)dBLOCK * dH); }
+            // the feed-forward side, the same shape
+            d_norm<<<dBLOCK, 512, 0, s>>>(hd, l.post_norm, hn, dH);
+            const float *min_ = hn;
+            if (conv) { prod(l.mc, hn, blk, cw, dCW); d_conv<<<dBLOCK, 256, 0, s>>>(hn, l.mc_base, cw, tmp, 0); min_ = tmp; }
+            prod(l.gu, min_, blk, gub, 2 * dI);
+            d_act<<<dBLOCK, dI / 8, 0, s>>>(gub, l.down.sign, a8, at);
+            e->mm(l.down, a8, at, tmp, dH, 8);
+            if (conv) { d_conv<<<dBLOCK, 256, 0, s>>>(tmp, l.mc_base, cw, att, 1); d_add<<<dBLOCK, 256, 0, s>>>(hd, att, dH); }
+            else d_add<<<dBLOCK, 256, 0, s>>>(hd, tmp, dH);
+            if (dm) { char n[32]; snprintf(n, 32, "hd_%d.bin", i); dump(n, hd, (size_t)dBLOCK * dH); }
+        }
+        d_norm<<<dBLOCK, 512, 0, s>>>(hd, outn, hn, dH);
+        if (dm) dump("final.bin", hn, (size_t)dBLOCK * dH);
+        prod(e->head, hn, blk, logits, nV);                 // the target's own head, shared
+        if (selector) {                                     // top candidates a position, then the walk through them
+            prod(sel, hn, blk, hproj, dR);
+            d_topk<<<dBLOCK, 1024, 0, s>>>(logits, candd, unad);
+            d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, blk);
+        } else k4_argmax<<<dBLOCK, 1024, 0, s>>>(logits, pickd);
+        CK(cudaMemcpyAsync(hpick.data(), pickd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
+        CK(cudaGetLastError());                             // a launch that could not start says so only here
+    }
+};
+
+}  // namespace q4
+#else
+namespace q4 {
+// Built without the drafter pack's dims: the flag is refused at load and the rest are never reached.
+static constexpr int dBLOCK = 8;
+struct Drafter {
+    Engine4 *e = nullptr; std::vector<int> hpick = std::vector<int>(dBLOCK, 0);
+    void load(const std::string &, const std::string &) {
+        fprintf(stderr, "--drafter: this binary was built without the drafter (add the -D flags of the drafter pack's dims.txt)\n"); exit(1); }
+    void absorb(int, int, int) {}
+    void propose(int) {}
+};
+}  // namespace q4
+#endif

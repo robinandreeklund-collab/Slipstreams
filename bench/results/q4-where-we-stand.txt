@@ -427,3 +427,61 @@ window, the two data-dependent two-tap convolutions a layer (base_kernel plus a 
 selector and its walk, and the target's hidden states tapped at five layers and carried out of the step. The half
 that verifies a block exactly is finished and measured. This is the next phase, and it is the one that moves the
 number.
+
+
+THE DRAFTER DRAFTS: 326 TOKENS A SECOND, THE SAME ANSWER                                      (14 December, evening)
+======================================================================================================================
+The DFlash2 drafter confirmed 0 to 1 % of its guesses when it was first wired in. It confirms 36 to 52 % now, a launch
+settles 3.5 tokens instead of 1, and one stream decodes at 326 tokens a second against 222 for the plain step - with
+the answer identical, token for token, to the same engine decoding without a draft (376 of 376 on the test prompt).
+
+What was wrong, in the order it was found. The first two were read off the reference implementations (vLLM's
+qwen3_dflash2.py and ollama's mlxrunner/model/dflash), the third by building a float reference (tools/dflash_ref.py)
+and comparing the engine with it stage by stage:
+
+  1. The context. The drafter does not get one injected entry from the target; it gets a key and a value a layer for
+     EVERY position the target has read (fc over the five taps, hidden_norm, k and v projections, the key normed and
+     rotated to its position). It reads no token of the text but the anchor - the text IS those keys and values.
+     With one entry it was guessing with no text in front of it.
+  2. The block is causal, a mask's output is the token at its own position (the anchor's output is unused), and the
+     tap "after layer t" of a model whose residual is four streams wide is the mixed 2048-wide vector entering
+     layer t + 1, not anything of layer t's output.
+  3. The activation of the drafter's MLP was launched with 1,536 threads a block. A block holds 1,024; the launch
+     does not run and reports nothing unless asked, so the whole feed-forward half contributed zeros. Against the
+     float reference the hidden state agreed to 1.000 after the attention half of layer 0 and to 0.87 after the
+     layer - which is what pointed at it. Fixed (eight values a thread), and the drafter now asks for the launch
+     error after every round. Engine against float after the fix: cosine 0.99 at every layer and the same picks.
+
+Acceptance, same prompt, 256 tokens:              before        after
+  guesses confirmed (width 8)                      0.7 %        30.7 %  (35.9 % with the selector's walk)
+  tokens a launch                                  1.05          3.15   (3.51 with the selector)
+
+Then the verify launch, which was the real cost: 13.0 ms for eight columns against 4.3 ms for a step. The profile
+named one stage - "deltanet: state", 5.1 ms of it, against 0.7 ms in a step. k4_gdn_seq reads the whole recurrent
+state twice and writes it once for EVERY column (32 heads of 128 x 128 a layer: 1.4 GB a launch over thirty layers,
+as much as the weights), because a rejected column must leave the committed state alone and position-indexed slots
+were how. But a column's whole effect is S <- S * dec + k (x) delta. k4_gdn_lazy reads the state once, carries it
+through the columns in registers, writes nothing, and logs (dec, k, delta) a column; the next launch is told how many
+columns held, replays those into the state it has just read and writes it back. One read and one write a launch,
+whatever the width; a thread is a key row holding eight columns, so the reads are issued at once.
+
+  launch of 8 columns in the target:   13.04 ms  ->  8.58 ms      "deltanet: state": 5,100 us -> 700 us
+  a column more now costs about 0.26 ms (was 0.9), so the widest block is the best one again
+
+One stream, 512 tokens asked, best of three (tokens a second / tokens a launch / ms a launch in the target):
+  width          5                    6                    8
+  argmax       318.6 / 2.98 / 7.82  316.5 / 3.03 / 8.06  315.3 / 3.19 / 8.58
+  selector     307.7 / 3.08 / 7.81  323.8 / 3.33 / 8.06  326.2 / 3.51 / 8.59
+  no draft     179.1 (the one-column chunk; the plain step, a different path, is 222 and is unchanged: 4,340 us,
+               signature 25e072b0)
+Every row: identical to the no-draft run over all 376 tokens it generated before the end of text.
+
+What a round costs now, width 8 with the selector: 8.59 ms in the target, 1.99 ms proposing (of which about 0.7 is a
+naive top-16 over the vocabulary), 0.26 ms absorbing. 10.8 ms for 3.51 tokens.
+
+Where this stands. The plain step was 5.3 x from the floor of 1,215 tokens a second; at 326 one stream is 3.7 x
+from it. The published figure for the reference engine with the same drafter on the same card is 462 to 637. The
+distance is in the launch, not in the drafter's aim: the one-column chunk is 5.4 ms where the step is 4.3, and the
+residual gate's stages ("gate: up and mix", "gate: norm") are a third of a wide launch. That is next.
+
+Not yet: the drafter is only in the q4 command line, not in serve-q4, so the HTTP figure is still 214.2.
