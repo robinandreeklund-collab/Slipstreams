@@ -1,0 +1,48 @@
+PROGRAMMATIC DEPENDENT LAUNCH HAS NEVER BEEN MEASURED ON v2, AND IT IS OFF BY DEFAULT
+=====================================================================================
+Registered before the measurement, because the measurement needs a quiet card and this one is packing a 35B model.
+
+WHAT WAS FOUND BY READING, AND ONE THING I GOT WRONG FIRST
+The chat-interface session, while guarding PDL_SYNC so the engine would build for Ampere at all, noticed something
+nobody here had: the feature is off by default. v1.cu:1390 has `bool pdl = false`, only getenv("ENGINE_PDL") sets it
+at 1503, and cfg.numAttrs = pdl ? 1 : 0 at 1426. So every ordinary build of this engine has had programmatic
+dependent launch disabled at runtime.
+
+My first reading of what that means was wrong and is worth recording as wrong. I counted 75 bare <<<>>> launches in
+v2.cu against one cudaLaunchKernelEx in v1.cu and concluded that v2 bypasses the launcher that carries the
+attribute, making PDL a v1-only feature. It is not: v2.cu calls go() 24 times, and v2's step is v1's step, which is
+built from go(). PDL applies to the engine's main path on every build.
+
+What the kernels carry, from the PTX of a default sm_120 build of v2.cu:
+
+  griddepcontrol.wait               111
+  griddepcontrol.launch_dependents  111
+  entry points                      280
+
+and they sit in k_qmv2 - the quantized matvec, the hottest kernel in the engine - in every one of its template
+instantiations, plus k_gdn4, k_head and the rest of the eleven PDL_SYNC sites. Without the launch attribute those
+are no-ops, so the default path issues two no-op instructions at the head of every launch of its hottest kernel.
+
+THE TWO QUESTIONS, NEITHER ANSWERED
+1. Does ENGINE_PDL=1 make v2 faster? bench/results/pdl.txt priced the overlap at 1.21 against 1.60 microseconds a
+   short kernel, but that was v1's launch path. v2 captures its launches into a graph and replays it, and a graph's
+   edges already serialise what the intrinsics wait for - so the overlap may be there, absent, or already had.
+2. If it does not, what do the no-ops cost? Two instructions a launch against 297 graph nodes a step is small, but
+   "small" is a measurement here and not a word.
+
+The upside is real either way: if 1 is yes, the engine has been leaving it on the table on every build; if 1 is no
+and 2 is nonzero, the macro can go from v2's path entirely.
+
+THE ATTEMPT, AND WHY IT SETTLES NOTHING
+Five interleaved rounds, 2B at one stream, 60 steps, while a 35B pack had the card:
+
+  default        2010.3  1015.5   933.5  2034.9  2038.6 us a step
+  ENGINE_PDL=1   2092.0  2080.1  2014.7   920.3  2041.3
+
+Minima 933.5 against 920.3, so 98.6 %, inside a spread of better than two to one. Interleaving protects against
+drift, not against a neighbour that takes the card for half of a round. The number is written down so that nobody,
+including me, later remembers it as a 1.4 % win.
+
+TO TAKE ON A QUIET CARD
+Best of at least three, 2B and 9B, one stream and eight, default against ENGINE_PDL=1, tokens checked unchanged
+both ways. If PDL wins, measure again with V2_PF1=-1 to see whether it and the conveyor overlap the same stall.
