@@ -43,3 +43,33 @@ With the head at 32,768 rows a run of it is about 6 % of a pass, so a three-wide
 is the case for building it. It needs the state kernels to take three columns, which is where the work is: the
 attention path loops over the pair's two columns, and the DeltaNet kernel's fold decides which positions can carry
 a draft at all.
+
+Three columns a pass: built, and where it stands
+-----------------------------------------------
+V2_PAIR3=1 makes the pass take a third column. The state kernels needed almost nothing for it - they already run a
+loop over the pass's columns, each with its own inputs, outputs and position, and everything else in a step already
+goes over all columns at once - so the loop bound became the column count.
+
+With drafts that are always right it is exact: 2.61 tokens a pass, tokens equal to plain decoding, and every one of
+the five state buffers bit-identical to the state plain decoding leaves (V2_STATE_HASH=1 compares them). So the
+arithmetic of three positions in one pass is right.
+
+With drafts that are rejected it is not, and the measurement says exactly where. Two findings, in order.
+
+**The pending meta had two slots where it needed more.** A step at pos reads meta slot pos % MP and writes pos + 1.
+With MP = 2, a pass of three columns writes slots pos+1, pos+2, pos+3 - and pos+3 is the slot a restart at pos+1
+reads, so a rejected second draft left the restart reading a meta it had overwritten. That is also why one
+speculative column never needed an undo: it writes only the other slot. MP is now 4, which leaves room for three
+drafts a pass and keeps the index a mask. Plain decoding is untouched by the change: the portable check's logits
+hash is unchanged to the digit.
+
+**Something a rejected third column writes is still folded in.** With every draft wrong, a two-column and a
+three-column run cover the same positions in the same order, so their state can be compared pass by pass
+(V2_STATE_HASH=2). The window, the pending keys, the pending deltas and the meta differ from the second pass on,
+which is expected - those hold the speculative writes, and they are rewritten before they matter. The state rows
+stay bit-identical for eight passes and then diverge at exactly the position where the kernel folds its pending
+terms into the rows. So the fold consumes a pending term that a rejected third column wrote, and the re-run of that
+position does not replace it. Keeping drafts two or three positions away from a fold changes nothing, so it is not
+proximity to the fold; the next instrument is a comparison of the ring slot by slot at the moment of the fold.
+
+Until that is settled the third column stays off. The two-column path is unaffected and still exact.

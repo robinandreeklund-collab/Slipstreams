@@ -1434,9 +1434,14 @@ __global__ void k_gdn6(const float *proj, const float4 *convw, float4 *ring, con
 // and both products the step needs come from one read of S0 plus the small pending terms:
 //     S[d] . k = G * (S0[d] . k) + sum_j c_j delta_j[d] (k_j . k).
 // Every GR-th step the rows are written back with all terms folded in. Same arithmetic up to rounding.
-// Kh [LH][GR][LD] pending k, Dh [LH][LD][GR] pending delta per row, meta [2 (step parity)][LH][GR + 2] = G, n, c[GR]
+// Kh [LH][GR][LD] pending k, Dh [LH][LD][GR] pending delta per row, meta [MP (by position)][LH][GR + 2] = G, n, c[GR]
 // (read from this step's parity and written to the next, since the blocks of a head run concurrently).
 constexpr int GR = 8;
+// Slots of the pending meta. A step at pos reads slot pos % MP and writes pos + 1, so with two slots a pass of
+// three columns writes the very slot a rejected second draft would restart from: the state rows then take a fold
+// that plain decoding never does, which is measurable (V2_STATE_HASH) and was. Four slots leave room for three
+// drafts a pass and keep the index a mask.
+constexpr int MP = 4;
 // State rows in half precision (HALF = 1): four values of a row as two __half2. The state is 1 MB per stream and
 // layer in fp32 and is read in full every step, so this halves the traffic of the kernel. Not bit-identical: a row
 // is rounded to 11 bits of mantissa each time it is written back (every GR-th step); the outputs are rounded to
@@ -1458,7 +1463,7 @@ __global__ void k_gdn7(const float *proj, const float4 *convw, float4 *ring, con
     __shared__ __align__(16) float kh[GR][LD];
     const int sb = blockIdx.x / (LH * NB), bx = blockIdx.x % (LH * NB);
     proj += (size_t)sb * N_IN; ring += (size_t)sb * CONV; S += (size_t)sb * LH * LD * LD; y += (size_t)sb * H; sz += (size_t)sb * H; st += (size_t)sb * 256;
-    Kh += (size_t)sb * LH * GR * LD; Dh += (size_t)sb * LH * LD * GR; meta += (size_t)sb * 2 * LH * (GR + 2);
+    Kh += (size_t)sb * LH * GR * LD; Dh += (size_t)sb * LH * LD * GR; meta += (size_t)sb * MP * LH * (GR + 2);
     const int h = bx / NB, qd = bx % NB, t = threadIdx.x, w = t >> 5, lane = t & 31;
     const int d0 = (qd * 16 + w) * NR;
     // fp32: rows are LD floats apart. Half: the same buffer holds [stream][head][row][LD] halves (half the bytes).
@@ -1469,8 +1474,8 @@ __global__ void k_gdn7(const float *proj, const float4 *convw, float4 *ring, con
     #pragma unroll
     for (int r = 0; r < NR; ++r) rv[r] = HALF ? ld_h4(rowp + r * RSTEP) : *(const float4 *)(rowp + r * RSTEP);
     const int pos = st[0];
-    const float *mr = meta + ((size_t)(pos & 1) * LH + h) * (GR + 2);
-    float *mw = meta + ((size_t)((pos + 1) & 1) * LH + h) * (GR + 2);
+    const float *mr = meta + ((size_t)(pos % MP) * LH + h) * (GR + 2);
+    float *mw = meta + ((size_t)((pos + 1) % MP) * LH + h) * (GR + 2);
     const float Gp = mr[0]; const int n = (int)mr[1];
     float4 khv = make_float4(0.f, 0.f, 0.f, 0.f);
     if (w < GR) khv = *(const float4 *)(Kh + ((size_t)h * GR + w) * LD + lane * 4);
@@ -1582,10 +1587,10 @@ __global__ void k_gdn_pre(const float *proj, const float4 *convw, float4 *ring, 
     __shared__ float qk[2][LD], gb[2];
     const int sb = blockIdx.x / LH, h = blockIdx.x % LH, t = threadIdx.x, w = t >> 5, lane = t & 31;
     proj += (size_t)sb * N_IN; ring += (size_t)sb * CONV; sz += (size_t)sb * H; st += (size_t)sb * 256;
-    Kh += (size_t)sb * LH * GR * LD; meta += (size_t)sb * 2 * LH * (GR + 2); pre += ((size_t)sb * LH + h) * PRE;
+    Kh += (size_t)sb * LH * GR * LD; meta += (size_t)sb * MP * LH * (GR + 2); pre += ((size_t)sb * LH + h) * PRE;
     const int pos = st[0];
-    const float *mr = meta + ((size_t)(pos & 1) * LH + h) * (GR + 2);
-    float *mw = meta + ((size_t)((pos + 1) & 1) * LH + h) * (GR + 2);
+    const float *mr = meta + ((size_t)(pos % MP) * LH + h) * (GR + 2);
+    float *mw = meta + ((size_t)((pos + 1) % MP) * LH + h) * (GR + 2);
     const float Gp = mr[0]; const int n = (int)mr[1];
     float4 khv = make_float4(0.f, 0.f, 0.f, 0.f);
     if (w < GR) khv = *(const float4 *)(Kh + ((size_t)h * GR + w) * LD + lane * 4);
@@ -1647,13 +1652,13 @@ __global__ void k_gdn_rows(const float *pre, float *S, const float *Kh, float *D
     const int sb = blockIdx.x / (LH * NB), bx = blockIdx.x % (LH * NB);
     const int h = bx / NB, t = threadIdx.x, w = t >> 5, lane = t & 31, d0 = (bx % NB * WB + w) * NR;
     pre += ((size_t)sb * LH + h) * PRE; y += (size_t)sb * H; st += (size_t)sb * 256;
-    Kh += (size_t)sb * LH * GR * LD; Dh += (size_t)sb * LH * LD * GR; meta += (size_t)sb * 2 * LH * (GR + 2);
+    Kh += (size_t)sb * LH * GR * LD; Dh += (size_t)sb * LH * LD * GR; meta += (size_t)sb * MP * LH * (GR + 2);
     float *rowp = (float *)((char *)S + ((((size_t)sb * LH + h) * LD + d0) * LD + lane * 4) * 2);   // [stream][head][row][LD] halves
     float4 rv[NR]; float cd[NR], vd[NR];
     #pragma unroll
     for (int r = 0; r < NR; ++r) rv[r] = ld_h4(rowp + r * (LD / 2));
     const int pos = st[0];
-    const float *mr = meta + ((size_t)(pos & 1) * LH + h) * (GR + 2);
+    const float *mr = meta + ((size_t)(pos % MP) * LH + h) * (GR + 2);
     const float Gp = mr[0]; const int n = (int)mr[1];
     const float cl = lane < GR ? mr[2 + lane] : 0.0f;
     #pragma unroll
@@ -1802,7 +1807,7 @@ __global__ void k_gdn_chunk(const float *pre, float *S, const float *Kh, const f
     const Pf p = pf->seg[sg];
     const int h = bh / NB, t = threadIdx.x, w = t >> 5, lane = t & 31, d0 = (bh % NB * WB + w) * NR;
     pre += (size_t)p.col0 * LH * PRE; y += (size_t)p.col0 * H;
-    Kh += (size_t)p.slot * LH * GR * LD; Dh += (size_t)p.slot * LH * LD * GR; meta += (size_t)p.slot * 2 * LH * (GR + 2);
+    Kh += (size_t)p.slot * LH * GR * LD; Dh += (size_t)p.slot * LH * LD * GR; meta += (size_t)p.slot * MP * LH * (GR + 2);
     float *rowp = (float *)((char *)S + ((((size_t)p.slot * LH + h) * LD + d0) * LD + lane * 4) * 2);
     const float *mr = meta + ((size_t)(p.pos0 & 1) * LH + h) * (GR + 2);
     const float Gp = mr[0];
@@ -1864,7 +1869,7 @@ __global__ void k_gdn_fin(const float *proj, float4 *ring, float *meta, const Pf
         float *r = (float *)(ring + (size_t)p.slot * CONV + ch);
         for (int c = max(0, p.n - 4); c < p.n; ++c) r[(p.pos0 + c) & 3] = proj[(size_t)(p.col0 + c) * N_IN + ch];
     }
-    if (ch < 2 * LH * (GR + 2)) meta[(size_t)p.slot * 2 * LH * (GR + 2) + ch] = ch % (GR + 2) == 0 ? 1.0f : 0.0f;
+    if (ch < MP * LH * (GR + 2)) meta[(size_t)p.slot * MP * LH * (GR + 2) + ch] = ch % (GR + 2) == 0 ? 1.0f : 0.0f;
 }
 // Key and value of every column into the slot's cache, with the arithmetic of k_attn_x (norm in its summation
 // order, weight, rotation, bf16). Grid: columns * KVH blocks of HD threads.
@@ -2102,7 +2107,7 @@ struct Batch {
         for (int i = 0; i < LAYERS; ++i) {
             Layer &l = e.L[i];
             if (l.delta) { l.saved = e.zalloc<float>((size_t)B * 4 * CONV); l.S = e.zalloc<float>((size_t)B * LH * LD * LD / (gdn_half ? 2 : 1));
-                           gKh[i] = e.zalloc<float>((size_t)B * LH * GR * LD); gDh[i] = e.zalloc<float>((size_t)B * LH * LD * GR); gMeta[i] = e.zalloc<float>((size_t)B * 2 * LH * (GR + 2)); }
+                           gKh[i] = e.zalloc<float>((size_t)B * LH * GR * LD); gDh[i] = e.zalloc<float>((size_t)B * LH * LD * GR); gMeta[i] = e.zalloc<float>((size_t)B * MP * LH * (GR + 2)); }
             else { l.K16 = e.zalloc<uint16_t>((size_t)B * KVH * ctx * HD); l.V16 = e.zalloc<uint16_t>((size_t)B * KVH * ctx * HD); }
         }
     }
@@ -2155,6 +2160,44 @@ struct Batch {
         else { if (Q.code == 2) k_mmq<2, 1, 0, 1, 4> BARGS; else if (Q.code == 3) k_mmq<3, 1, 0, 1, 4> BARGS; else k_mmq<4, 1, 0, 1, 4> BARGS; }
 #undef BARGS
         return true;
+    }
+    // V2_STATE_HASH=1: a hash of column 0's slice of every state buffer, per layer. Column 0 carries the real
+    // sequence, and in a pass of several columns every column reads and writes that same slice, so comparing this
+    // against plain decoding of the same tokens says whether a rejected column left anything behind - and in which
+    // buffer, which is what no amount of reasoning about the kernels settles.
+    void state_hash(const char *label) {
+        std::vector<float> buf; unsigned long long all = 1469598103934665603ull, per[5];
+        for (int b = 0; b < 5; ++b) per[b] = 1469598103934665603ull;
+        printf("STATE %s:", label);
+        for (int i = 0; i < LAYERS; ++i) {
+            const Layer &l = base.L[i]; if (!l.delta) continue;
+            unsigned long long h = 1469598103934665603ull;
+            const std::pair<const float *, size_t> parts[] = {
+                {l.saved, (size_t)4 * CONV}, {l.S, (size_t)LH * LD * LD / (gdn_half ? 2 : 1)},
+                {gKh[i], (size_t)LH * GR * LD}, {gDh[i], (size_t)LH * LD * GR}, {gMeta[i], (size_t)MP * LH * (GR + 2)}};
+            for (int b = 0; b < 5; ++b) {
+                const auto &q = parts[b];
+                buf.resize(q.second);
+                CK(cudaMemcpy(buf.data(), q.first, q.second * 4, cudaMemcpyDeviceToHost));
+                unsigned long long hb = 1469598103934665603ull;
+                for (float v : buf) { unsigned u; memcpy(&u, &v, 4); hb = (hb ^ u) * 1099511628211ull; }
+                per[b] = (per[b] ^ hb) * 1099511628211ull;
+                h = (h ^ hb) * 1099511628211ull;
+            }
+            all = (all ^ h) * 1099511628211ull;
+            if (i < 4 && label[0]) printf(" L%d %08llX", i, h >> 32);
+            if (!label[0]) break;                            // the per-pass line: layer 0 alone
+        }
+        static const char *names[5] = {"window", "rows", "keys", "deltas", "meta"};
+        if (!label[0]) {
+            for (int b = 0; b < 5; ++b) printf("%s %08llX  ", names[b], per[b] >> 32);
+            printf("\n");
+            return;
+        }
+        printf(" ... all %016llX\n", all);
+        printf("STATE %s, over every layer:", label);
+        for (int b = 0; b < 5; ++b) printf(" the %s %08llX;", names[b], per[b] >> 32);
+        printf("\n");
     }
     void setup_q(const char *dir) {                         // V2_Q: trellis-coded weights, the tag of engine/pack_q.py (q-<tag>.bin)
         const char *tag = getenv("V2_Q");
@@ -2317,8 +2360,8 @@ struct Batch {
         norm_go(Ba, s, mh, r, M.in_norm, mh2, 0, xb, gs, nullptr);
         mm(M.in, H, N_QKV, proj, N_IN, 1, lay[1]);
         const size_t np = (size_t)QH * (ctx / CH);
-        for (int c = 0; c < (pair == 2 ? 2 : 1); ++c) {
-            const int nb = pair == 2 ? 1 : Ba;
+        for (int c = 0; c < (pair >= 2 ? pair : 1); ++c) {
+            const int nb = pair >= 2 ? 1 : Ba;
             e.go(k_attn_x<1>, nb * QH * (ctx / CH), 512, proj + (size_t)c * N_IN, M.q_norm, M.k_norm, e.cs, e.sn, M.K16, M.V16, mpart + c * np, lpart + c * np, opart + c * np * HD, mix + (size_t)c * H, mst + c * 256, ctx);
             e.go(k_attn_c, nb * QH * CDP, 512, proj + (size_t)c * N_IN, mpart + c * np, lpart + c * np, opart + c * np * HD, mix + (size_t)c * H, mst + c * 256, ctx);
         }
@@ -2385,13 +2428,14 @@ struct Batch {
             if (add) std::swap(hc, hn);
             if (!f_in) mm(l.in, H, l.delta ? N_IN : N_QKV, proj, N_IN, 1, lay[l.delta ? 0 : 1]); e.tick(2);
             if (pf) pf_go(4 * i + 1 + pf1);
-            if (pair == 2) {
-                // Two positions of one sequence: the kernels of a step for column 0, then the same kernels for column 1
-                // with its own inputs, outputs and position (st + 256) and the state of column 0. A step never reads
-                // what the step after it writes outside the state rows (the ring slot, the pending slot and the meta
-                // parity it writes are the ones the next step overwrites), so a rejected column 1 needs no undo unless
-                // it folds the pending terms into the rows; the caller sends no draft to such a position.
-                for (int c = 0; c < 2; ++c) {
+            if (pair >= 2) {
+                // Consecutive positions of one sequence: the kernels of a step for column 0, then the same kernels for
+                // each following column with its own inputs, outputs and position (st + c * 256) and the state the
+                // column before it leaves. A step never reads what the step after it writes outside the state rows
+                // (the ring slot, the pending slot and the meta parity it writes are the ones the next step
+                // overwrites), and every position writes its own slots, so a rejected column needs no undo unless it
+                // folds the pending terms into the rows; the caller sends no draft to such a position.
+                for (int c = 0; c < pair; ++c) {
                     if (l.delta) e.go(k_gdn7<4, 1>, LH * 2, 512, proj + (size_t)c * N_IN, (const float4 *)l.convw, (float4 *)l.saved, l.a_log, l.dt_bias, l.S, gKh[i], gDh[i], gMeta[i],
                                       ybuf + (size_t)c * H, szbuf + (size_t)c * H, st + c * 256);
                     else {
@@ -2915,10 +2959,11 @@ int main(int argc, char **argv) {
         if (!bt.qmode || !bt.qfuse || !bt.gdn_half || !bt.gdn_defer || bt.gdn_rows != 4 || B != 8) { fprintf(stderr, "V2_PAIR needs the own format, the default state layout and 1 to 8 streams\n"); return 2; }
         const double q = atof(getenv("V2_PAIR"));
         const std::vector<int> R(out.begin(), out.begin() + n_new);
+        if (getenv("V2_STATE_HASH")) bt.state_hash("after plain decoding");   // the same tokens, the same process
         for (int i = 0; i < LAYERS; ++i) {
             const Layer &l = bt.base.L[i]; if (!l.delta) continue;
             CK(cudaMemset(l.saved, 0, (size_t)B * 4 * CONV * 4)); CK(cudaMemset(l.S, 0, (size_t)B * LH * LD * LD * 2));
-            CK(cudaMemset(bt.gKh[i], 0, (size_t)B * LH * GR * LD * 4)); CK(cudaMemset(bt.gDh[i], 0, (size_t)B * LH * LD * GR * 4)); CK(cudaMemset(bt.gMeta[i], 0, (size_t)B * 2 * LH * (GR + 2) * 4));
+            CK(cudaMemset(bt.gKh[i], 0, (size_t)B * LH * GR * LD * 4)); CK(cudaMemset(bt.gDh[i], 0, (size_t)B * LH * LD * GR * 4)); CK(cudaMemset(bt.gMeta[i], 0, (size_t)B * MP * LH * (GR + 2) * 4));
         }
         CK(cudaMemset(bt.st, 0, (size_t)B * 256 * sizeof(int)));
         const bool mtp = getenv("V2_MTP") && bt.load_mtp(argv[1]);   // V2_MTP=1: the drafts come from the model's draft head
@@ -2926,30 +2971,31 @@ int main(int argc, char **argv) {
         // hidden state unchanged - there is no newer one, since the big model has not seen the drafted token yet.
         // That staleness is the whole question, and what this counts is how often the second draft is right anyway.
         const bool mtp2 = mtp && getenv("V2_MTP2");
-        struct Mail { int tok[2], pos[2], pos2[2], pick[2], force[2], draft[2], draft2[2]; };
+        const int W = getenv("V2_PAIR3") ? 3 : 2;        // columns a pass at most: the known token and one or two drafts
+        struct Mail { int tok[3], pos[3], pos2[3], pick[3], force[3], draft[3], draft2[3]; };
         Mail *mail; CK(cudaHostAlloc(&mail, sizeof(Mail), cudaHostAllocDefault));
         const cudaStream_t s = bt.base.s;
-        cudaGraphExec_t pass[2];
-        for (int c = 0; c < 2; ++c) {
+        cudaGraphExec_t pass[3];
+        for (int c = 0; c < W; ++c) {
             cudaGraph_t g;
-            bt.configure(8); bt.Ba = c + 1; bt.pair = c + 1;
+            const int nc = c + 1;
+            bt.configure(8); bt.Ba = nc; bt.pair = nc;
             CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
-            CK(cudaMemcpyAsync(bt.tok, mail->tok, 2 * sizeof(int), cudaMemcpyHostToDevice, s));
-            CK(cudaMemcpyAsync(bt.st, &mail->pos[0], sizeof(int), cudaMemcpyHostToDevice, s)); CK(cudaMemcpyAsync(bt.st + 256, &mail->pos[1], sizeof(int), cudaMemcpyHostToDevice, s));
-            if (mtp) { CK(cudaMemcpyAsync(bt.mst, &mail->pos[0], sizeof(int), cudaMemcpyHostToDevice, s)); CK(cudaMemcpyAsync(bt.mst + 256, &mail->pos[1], sizeof(int), cudaMemcpyHostToDevice, s));
-                       CK(cudaMemcpyAsync(bt.mforce, mail->force, 2 * sizeof(int), cudaMemcpyHostToDevice, s)); }
+            CK(cudaMemcpyAsync(bt.tok, mail->tok, nc * sizeof(int), cudaMemcpyHostToDevice, s));
+            for (int j = 0; j < nc; ++j) CK(cudaMemcpyAsync(bt.st + j * 256, &mail->pos[j], sizeof(int), cudaMemcpyHostToDevice, s));
+            if (mtp) { for (int j = 0; j < nc; ++j) CK(cudaMemcpyAsync(bt.mst + j * 256, &mail->pos[j], sizeof(int), cudaMemcpyHostToDevice, s));
+                       CK(cudaMemcpyAsync(bt.mforce, mail->force, nc * sizeof(int), cudaMemcpyHostToDevice, s)); }
             bt.step(true);
             if (mtp) {
-                k_mtp_tok<<<1, 2, 0, s>>>(bt.ppick, bt.mforce, bt.mtok); bt.mtp_step();
-                CK(cudaMemcpyAsync(mail->draft, bt.mpick, 2 * sizeof(int), cudaMemcpyDeviceToHost, s));
+                k_mtp_tok<<<1, nc, 0, s>>>(bt.ppick, bt.mforce, bt.mtok); bt.mtp_step();
+                CK(cudaMemcpyAsync(mail->draft, bt.mpick, nc * sizeof(int), cudaMemcpyDeviceToHost, s));
                 if (mtp2) {                                  // the head again, on its own pick
-                    CK(cudaMemcpyAsync(bt.mst, &mail->pos2[0], sizeof(int), cudaMemcpyHostToDevice, s));
-                    CK(cudaMemcpyAsync(bt.mst + 256, &mail->pos2[1], sizeof(int), cudaMemcpyHostToDevice, s));
-                    k_mtp_tok<<<1, 2, 0, s>>>(bt.mpick, bt.mforce, bt.mtok); bt.mtp_step();
-                    CK(cudaMemcpyAsync(mail->draft2, bt.mpick, 2 * sizeof(int), cudaMemcpyDeviceToHost, s));
+                    for (int j = 0; j < nc; ++j) CK(cudaMemcpyAsync(bt.mst + j * 256, &mail->pos2[j], sizeof(int), cudaMemcpyHostToDevice, s));
+                    k_mtp_tok<<<1, nc, 0, s>>>(bt.mpick, bt.mforce, bt.mtok); bt.mtp_step();
+                    CK(cudaMemcpyAsync(mail->draft2, bt.mpick, nc * sizeof(int), cudaMemcpyDeviceToHost, s));
                 }
             }
-            CK(cudaMemcpyAsync(mail->pick, bt.ppick, 2 * sizeof(int), cudaMemcpyDeviceToHost, s));
+            CK(cudaMemcpyAsync(mail->pick, bt.ppick, nc * sizeof(int), cudaMemcpyDeviceToHost, s));
             CK(cudaStreamEndCapture(s, &g)); CK(cudaGraphInstantiate(&pass[c], g, 0)); CK(cudaGraphDestroy(g));
         }
         std::vector<int> G;
@@ -2959,33 +3005,48 @@ int main(int argc, char **argv) {
             mail->pos2[0] = p + 1; mail->pos2[1] = p + 2;
             CK(cudaGraphLaunch(pass[0], s)); CK(cudaStreamSynchronize(s));
         }
-        x = prompt.back(); mail->force[0] = mail->force[1] = -1;
-        int nd = -1, drafted = 0;                                // the head's draft of the token after x (none yet)
-        int tried2 = 0, hit1 = 0, hit2 = 0, both2 = 0;
+        x = prompt.back(); for (int j = 0; j < 3; ++j) mail->force[j] = -1;
+        int nd = -1, nd2 = -1, drafted = 0;                      // the head's drafts of the tokens after x (none yet)
+        int tried2 = 0, hit1 = 0, hit2 = 0, both2 = 0, wide = 0;
+        const bool hashpass = getenv("V2_STATE_HASH") && atoi(getenv("V2_STATE_HASH")) >= 2;
         const auto ta = clk::now();
-        while ((int)G.size() < n_new && p + 2 < ctx) {
+        while ((int)G.size() < n_new && p + W < ctx) {
             const size_t at = G.size();
-            const bool two = (p + 1) % GR != GR - 1 && at < R.size() && (!mtp || nd >= 0);
-            int d = 0;
-            if (two && mtp) { d = nd; ++drafted; }
-            else if (two) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; d = (double)(rng >> 11) / 9007199254740992.0 < q ? R[at] : (R[at] + 1) % V; }
-            mail->tok[0] = x; mail->tok[1] = d; mail->pos[0] = p; mail->pos[1] = p + 1;
-            mail->pos2[0] = p + 1; mail->pos2[1] = p + 2;
-            CK(cudaGraphLaunch(pass[two], s)); CK(cudaStreamSynchronize(s)); ++passes; pairs += two;
-            // The second draft of this pass is a guess at the token after the one the first draft guesses, so it is
-            // right only if both are: that pair is what a three-wide pass would hold, and this counts it.
-            if (mtp2 && two) {
-                const int c = mail->pick[0] == d ? 1 : 0;    // the column whose chain carries on
-                const int d1 = c ? mail->draft[1] : mail->draft[0], d2 = c ? mail->draft2[1] : mail->draft2[0];
-                const size_t nx = at + (c ? 2 : 1);
+            const int dr[2] = {nd, nd2};
+            int nc = 1;                                          // columns this pass: the known token, then the drafts
+            const int guard = getenv("V2_GUARD") ? atoi(getenv("V2_GUARD")) : 1;   // positions a draft keeps from a fold
+            while (nc < W && (p + nc) % GR < GR - guard && at + nc - 1 < R.size() && (!mtp || dr[nc - 1] >= 0)) ++nc;
+            for (int j = 1; j < nc; ++j) {
+                if (mtp) { mail->tok[j] = dr[j - 1]; ++drafted; }
+                else { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+                       mail->tok[j] = (double)(rng >> 11) / 9007199254740992.0 < q ? R[at + j - 1] : (R[at + j - 1] + 1) % V; }
+            }
+            mail->tok[0] = x;
+            for (int j = 0; j < nc; ++j) { mail->pos[j] = p + j; mail->pos2[j] = p + j + 1; }
+            CK(cudaGraphLaunch(pass[nc - 1], s)); CK(cudaStreamSynchronize(s)); ++passes; pairs += nc > 1; wide += nc > 2;
+            int acc = 0;                                         // drafts the pass confirms, in order
+            while (acc < nc - 1 && mail->pick[acc] == mail->tok[acc + 1]) ++acc;
+            // The second draft of this pass guesses the token after the one the first draft guesses, so it pays only
+            // if both are right: that pair is what the next pass would carry, and this counts it.
+            if (mtp2 && nc > 1) {
+                const size_t nx = at + acc + 1;
+                const int d1 = mail->draft[acc], d2 = mail->draft2[acc];
                 if (nx + 1 < R.size()) { ++tried2; hit1 += d1 == R[nx]; hit2 += d2 == R[nx + 1]; both2 += d1 == R[nx] && d2 == R[nx + 1]; }
             }
-            G.push_back(mail->pick[0]); x = mail->pick[0]; ++p; nd = mtp ? mail->draft[0] : -1;
-            if (two && mail->pick[0] == d) { G.push_back(mail->pick[1]); x = mail->pick[1]; ++p; ++held; nd = mtp ? mail->draft[1] : -1; }
+            // V2_STATE_HASH=2: one line a pass. With every draft wrong the passes of a two-column and a
+            // three-column run cover the same positions in the same order, so the first line that differs between
+            // the two says which pass the third column spoils, and in which buffer.
+            if (hashpass) { printf("PASS %3d at %4d, %d columns: ", passes, mail->pos[0], nc); bt.state_hash(""); }
+            for (int j = 0; j <= acc; ++j) { G.push_back(mail->pick[j]); x = mail->pick[j]; ++p; }
+            held += acc;
+            nd = mtp ? mail->draft[acc] : -1;
+            nd2 = mtp && mtp2 ? mail->draft2[acc] : -1;
         }
         const double tms = ms(ta, clk::now());
         int differ = -1; for (int i = 0; i < std::min((int)G.size(), n_new); ++i) if (G[i] != R[i]) { differ = i; break; }
-        if (mtp) printf("PAIR: drafts from the draft head: %d sent, %d held (%.1f %%)\n", drafted, held, drafted ? 100.0 * held / drafted : 0.0);
+        if (mtp) printf("PAIR: drafts from the draft head: %d sent, %d held (%.1f %%)%s\n", drafted, held,
+                        drafted ? 100.0 * held / drafted : 0.0,
+                        W > 2 ? (" ; " + std::to_string(wide) + " passes of three columns").c_str() : "");
         if (mtp2 && tried2)
             printf("PAIR: chained drafts over %d passes: the first right %.1f %%, the second %.1f %%, both %.1f %% "
                    "-> %.2f tokens a pass against %.2f with one draft\n", tried2, 100.0 * hit1 / tried2, 100.0 * hit2 / tried2,
@@ -2994,6 +3055,7 @@ int main(int argc, char **argv) {
                q, (int)G.size(), passes, pairs, held, tms, G.size() / tms * 1e3, tms * 1e3 / std::max(1, passes), (double)G.size() / std::max(1, passes),
                differ < 0 ? "tokens equal to plain decoding" : "tokens DIFFER from plain decoding");
         if (differ >= 0) printf("PAIR: first difference at generated token %d (%d against %d)\n", differ, G[differ], R[differ]);
+        if (getenv("V2_STATE_HASH")) bt.state_hash("after the pair path");
         return 0;
     }
     if (getenv("V2_DRAFT")) {
@@ -3012,7 +3074,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < LAYERS; ++i) {
             const Layer &l = bt.base.L[i]; if (!l.delta) continue;
             uint32_t *ptr[5] = {(uint32_t *)l.saved, (uint32_t *)l.S, (uint32_t *)bt.gKh[i], (uint32_t *)bt.gDh[i], (uint32_t *)bt.gMeta[i]};
-            const uint32_t words[5] = {4 * CONV, LH * LD * LD / 2, LH * GR * LD, LH * LD * GR, 2 * LH * (GR + 2)};
+            const uint32_t words[5] = {4 * CONV, LH * LD * LD / 2, LH * GR * LD, LH * LD * GR, MP * LH * (GR + 2)};
             for (int k = 0; k < 5; ++k) {
                 CK(cudaMemset(ptr[k], 0, (size_t)B * words[k] * 4));          // a new sequence in every slot
                 uint32_t *keep; CK(cudaMalloc(&keep, (size_t)words[k] * 4));
