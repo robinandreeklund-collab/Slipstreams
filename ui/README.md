@@ -24,6 +24,22 @@ Without a GPU, `python ui\mock-engine.py` stands in for the engine on the same p
 That is how the interface was built and checked. `--rate` and `--ttft` slow it down enough to watch, `--context`
 makes the context small enough to overflow on purpose.
 
+## Seeing it on a machine that has no engine
+
+`ui\build-demo.bat` builds `slipstream-chat-demo.exe`, a single file that carries the three pages inside it and
+answers the same API with a canned reply, paced token by token at 1,571 tok/s. It needs no card, no weights, no
+Python and no install: double-click it and the browser opens on the interface. It binds loopback only, as the
+engine does, and tries ports 8212 to 8219 so it never fights with a real one.
+
+It is a way to look at the interface, nothing more. **No number it prints is a measurement.** It runs no model;
+the rate is a stopwatch handing out a stored answer, and the figure it was given is what the engine did on an
+RTX 5090 at one stream. The engine's real numbers come from `bench/`, never from here, and the demo says so in
+its own console and in `/v1/info`, which reports `no card: this is the interface demo`.
+
+`ui\embed.py` turns the three files into `demo-assets.h`, which the build script regenerates each time, so the
+demo cannot drift from the page the engine serves. Neither the header nor the exe is committed: both
+are build output, and both are made from the three files that are.
+
 ## What it expects from the engine
 
 Only what `engine/serve.cu` does:
