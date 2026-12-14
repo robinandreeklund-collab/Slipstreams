@@ -217,13 +217,68 @@ def load_models(path):
     return models
 
 
-PAGE = """<!doctype html><meta charset=utf-8><title>Slipstream models</title>
-<style>body{font:15px/1.55 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1.2rem;
-background:#0c1114;color:#dfe7ea}a{color:#19ad92}code{background:#121a1f;padding:.1rem .35rem;border-radius:.25rem}</style>
+PAGE = """<!doctype html><html lang=en><meta charset=utf-8><title>Slipstream models</title>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark}
+body{font:15px/1.6 ui-sans-serif,system-ui,sans-serif;max-width:34rem;margin:0 auto;padding:3rem 1.2rem;
+background:#0c1114;color:#e9edee}
+h1{font-size:1.3rem;margin:0 0 .3rem}
+p.sub{color:#8c9aa0;margin:0 0 1.6rem}
+ul{list-style:none;padding:0;margin:0}
+li{display:flex;gap:1rem;align-items:baseline;padding:.75rem .8rem;border:1px solid #1d272c;border-radius:.6rem;margin-bottom:.5rem}
+.k{font-weight:600}
+.h{display:block;color:#8c9aa0;font-size:.82rem}
+.sp{margin-left:auto}
+button{font:inherit;padding:.3rem .7rem;border:1px solid #1d272c;border-radius:.4rem;background:#121a1f;color:#e9edee;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+a{color:#19ad92}
+.msg{margin-top:1rem;padding:.7rem .8rem;border-radius:.5rem;background:#121a1f;color:#8c9aa0;font-size:.88rem}
+.msg.bad{color:#e2857d}
+</style>
 <h1>Slipstream models</h1>
-<p>This launcher starts and stops engines so the chat page can switch between models. Open the chat itself at
-<a href="http://127.0.0.1:%(port)d/">127.0.0.1:%(port)d</a> and use the model button in its header.</p>
-<p>It is answering, so the chat page will find it. Nothing here needs to stay open.</p>
+<p class=sub>One engine runs at a time, on port %(port)d. Start one here, then open the chat - or just use the
+model button in the chat's own header, which does the same thing.</p>
+<ul id=list><li>Looking&#8230;</li></ul>
+<p><a id=chat href="http://127.0.0.1:%(port)d/">Open the chat &#8594;</a></p>
+<div class=msg id=msg hidden></div>
+<script>
+const port = %(port)d;
+const msg = document.getElementById("msg");
+function say(text, bad) { msg.hidden = !text; msg.textContent = text || ""; msg.classList.toggle("bad", !!bad); }
+
+async function look() {
+  const s = await (await fetch("/models", { cache: "no-store" })).json();
+  document.getElementById("list").innerHTML = s.models.map((m) => {
+    const on = m.id === s.running;
+    const why = !m.page ? "this build serves no chat page" : !m.ready ? `no ${m.missing.join(" and ")} on disk` : m.note;
+    return `<li><span><span class=k>${m.label}</span>${on ? " \u00b7 running" : ""}<span class=h>${why}</span></span>
+      <span class=sp><button data-id="${m.id}" ${on || !m.page || !m.ready ? "disabled" : ""}>Start</button></span></li>`;
+  }).join("");
+  if (s.foreign) say("An engine is already answering on port " + port + " and this launcher did not start it, "
+    + "so it will not be stopped from here. Stop it yourself first.");
+  return s;
+}
+
+document.getElementById("list").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-id]");
+  if (!b) return;
+  for (const x of document.querySelectorAll("button[data-id]")) x.disabled = true;
+  const began = Date.now();
+  const tick = setInterval(() => say(`Starting ${b.dataset.id}, ${Math.round((Date.now() - began) / 1000)} s so far.`), 500);
+  try {
+    const r = await (await fetch("/start", { method: "POST", headers: { "Content-Type": "application/json" },
+                                             body: JSON.stringify({ id: b.dataset.id }) })).json();
+    clearInterval(tick);
+    if (r.ok) { say(`Ready in ${Math.round((Date.now() - began) / 1000)} s. The chat is at 127.0.0.1:${port}.`); }
+    else say(r.error, true);
+  } catch (err) { clearInterval(tick); say("The launcher stopped answering.", true); }
+  await look();
+});
+
+look();
+</script>
+</html>
 """
 
 

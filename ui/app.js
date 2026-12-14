@@ -343,7 +343,8 @@ el.status.addEventListener("click", () => probe(true));
 // starting the next. A small launcher beside this page does that (ui/switch.py); it listens on its own port and
 // allows this origin itself, so the engine is not changed and never sees a request it would not have seen. The
 // launcher is optional: while it is not answering this control stays hidden and the page behaves as it always did.
-const sw = { models: [], running: null, foreign: false, busy: false, error: null, tried: false };
+const sw = { models: [], running: null, foreign: false, busy: false, error: null, tried: false,
+             since: 0, tick: 0, took: 0 };
 const swUrl = (path) => `http://127.0.0.1:${cfg.switchPort || 8210}${path}`;
 
 async function swAsk(path, body) {
@@ -371,8 +372,11 @@ async function swLook() {
   }
 }
 
+const swSecs = () => Math.round((Date.now() - sw.since) / 1000);
+const swName = (id) => (sw.models.find((x) => x.id === id) || {}).label || id;
+
 function swLabel() {
-  if (sw.busy) return "switching…";
+  if (sw.busy) return sw.since ? `loading \u00b7 ${swSecs()} s` : "loading\u2026";
   const m = sw.models.find((x) => x.id === sw.running);
   if (m) return m.label;
   const i = engine.info || {};            // an engine the launcher did not start: say what it is, from its own dims
@@ -398,8 +402,10 @@ function swDraw() {
   const note = sw.foreign && !sw.running
     ? `<p class="model-foot">The engine answering now was not started here, so it will not be stopped from here.
        Stop it yourself first, then pick a model.</p>` : "";
+  const took = sw.took && sw.running
+    ? `<p class="model-foot">${esc(swName(sw.running))} was ready ${sw.took} s after the switch.</p>` : "";
   const err = sw.error ? `<p class="model-err">${esc(sw.error)}</p>` : "";
-  el.modelMenu.innerHTML = rows + note + err;
+  el.modelMenu.innerHTML = rows + note + took + err;
 }
 
 function swOpen(open) {
@@ -420,14 +426,22 @@ el.modelMenu.addEventListener("click", async (e) => {
   const id = row.dataset.id;
   const m = sw.models.find((x) => x.id === id);
 
-  sw.busy = true; sw.error = null;
+  sw.busy = true; sw.error = null; sw.since = Date.now();
   clearTimeout(probeTimer);                                  // the engine is about to go away on purpose
   el.status.dataset.state = "wait";
   el.statusText.textContent = "switching";
-  el.modelMenu.innerHTML = `<p class="model-foot">Starting <b>${esc(m.label)}</b>. The weights are read off disk,
-    which takes a while the first time.</p>`;
-  el.modelNow.textContent = "switching\u2026";               // not swDraw: it would wipe the line above
   el.modelBtn.disabled = true;
+
+  // a pack that is not in the file cache is read off disk, which takes far longer than one that is. A label
+  // that does not move through a minute of that reads as a hang, so the seconds are shown as they pass.
+  const line = () => {
+    el.modelNow.textContent = swLabel();                     // not swDraw: it would wipe the line below
+    el.modelMenu.innerHTML = `<p class="model-foot">Starting <b>${esc(m.label)}</b>, ${swSecs()} s so far.
+      The weights are read off disk, and the first read after a restart is much the slowest.</p>`;
+  };
+  line();
+  clearInterval(sw.tick);
+  sw.tick = setInterval(line, 1000);
 
   try {
     const res = await swAsk("/start", { id });
@@ -438,7 +452,8 @@ el.modelMenu.addEventListener("click", async (e) => {
   } catch (e) {
     sw.error = "the launcher stopped answering while it was starting the engine";
   }
-  sw.busy = false;
+  sw.busy = false; clearInterval(sw.tick); sw.tick = 0;
+  sw.took = sw.error ? 0 : swSecs(); sw.since = 0;
   swDraw();
   if (!sw.error) swOpen(false);
   probe(true);                                               // pick up whatever is answering now

@@ -163,7 +163,15 @@ yourself in a terminal is safe from it; it says so and refuses rather than takin
 switch to a model whose server does not serve the chat page, because the page would have nothing to load after
 the switch - it says which one and why. A refused switch leaves the engine that is running alone.
 
-Measured here, with the packs already in the file cache: the 2B came up in 2.1 s and the 9B in 3.3 s, the second
-including stopping the 2B. A first read from disk is slower, and a 29 GB pack is much slower. The engine's own
-output goes to `engine-<id>.log` beside the launcher, so a model that fails to load can be read about rather
-than guessed at.
+The launcher's own page, at its port rather than the engine's, does the same from outside the chat. That is the
+way in when nothing is running at all: with no engine up there is no chat page to open, because the engine is
+what serves it.
+
+Both show the seconds passing while a model loads, because the wait is not always short. Measured here with the
+packs already in the file cache, the 2B came up in 2.1 s and the 9B in 3.3 s, the second including stopping the
+2B. **Those are warm figures.** A first read of a 29 GB pack off disk is a different thing entirely, and it is
+the case a progress figure is for; it has not been measured here, because evicting that much from the file cache
+costs more than the number is worth. The waiting was tested against a stand-in that takes a known time instead.
+
+The engine's own output goes to `engine-<id>.log` beside the launcher, so a model that fails to load can be read
+about rather than guessed at - the launcher quotes its last line back at you and says where the rest is.
