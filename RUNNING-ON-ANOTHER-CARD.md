@@ -32,12 +32,29 @@ are 8.5 GB.
 
 **A 3060 also runs the whole engine**, with `-arch=sm_86`; 12 GB holds the 2B and the 9B model both.
 
+This was an inference for most of the project's life and is now a tested build. Until commit 414a6aa the engine did
+not compile for sm_86 at all: `PDL_SYNC` emitted `griddepcontrol`, which ptxas accepts only from sm_90, and a build
+of `serve.cu` for Ampere failed with 445 errors, all of them that one line. Programmatic dependent launch is an
+overlap optimisation - the intrinsics wait for a predecessor the launch attribute nominated, and the stream's own
+ordering already guarantees what they wait for - so below sm_90 the macro now compiles to nothing and the host turns
+the attribute off, printing `[pdl] this card is sm_86: programmatic dependent launch is off (it needs sm_90)`.
+Checked by building `engine/serve.cu` for **sm_86, sm_89 and sm_120**, all three, and by the 2B portable check being
+unchanged on this card. What a card below sm_90 gives up is the overlap, which `bench/results/pdl.txt` measured at
+1.60 against 1.21 microseconds a short kernel on a card that has it.
+
+Caught by the chat-interface session while building a Windows binary for the site, which is the only reason anybody
+tried. A claim in a table is not a build.
+
 **The Titan RTX cannot run v2 as written**, and it is worth knowing why before spending an evening on it. The
 products are integer tensor-core instructions - `mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32` for the quantized
 matrices and `mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32` for the attention - and **both shapes, and bf16
 itself, arrived with Ampere (sm_80)**. Turing has `mma.m8n8k16` for integers and no bf16 at all. On top of that the
-engine asks for 96 KB of dynamic shared memory a block; Turing's ceiling is 64 KB. Compiling for sm_75 will fail on
-the first of these, and that failure is the answer, not a problem to work around in an afternoon.
+engine asks for 96 KB of dynamic shared memory a block; Turing's ceiling is 64 KB. Compiling for sm_75 fails on
+the first of these, and that failure is the answer, not a problem to work around in an afternoon. Measured again
+after the sm_90 barrier above was removed, in case that had been the only thing in the way: `-arch=sm_75` still
+gives 6,005 errors, now led by `Feature '.bf16' requires .target sm_80 or higher` and the two mma shapes. So the
+engine's floor is Ampere, sm_80, and it is the tensor-core instructions that put it there rather than anything
+incidental.
 
 What to do on that machine instead:
 1. Build `engine/v1.cu` (`-arch=sm_75`), the earlier stage of the engine. It reads the 4-bit MLX format out of

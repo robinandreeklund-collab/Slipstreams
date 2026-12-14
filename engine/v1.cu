@@ -23,7 +23,16 @@
 // First statement of every kernel in the decode chain: wait for the previous kernel's results, then let the
 // next kernel launch early. Triggering only after the wait keeps a single successor resident; triggering first
 // lets the whole chain pile up on the SMs (measured: 1010 -> 1340 us per step). No-ops without the PDL attribute.
+// Programmatic dependent launch is an sm_90 feature: ptxas rejects griddepcontrol below it, and 445 errors out of
+// one build of serve.cu for sm_86 were this one line. Below sm_90 the macro compiles to nothing, which is correct
+// and slower - the intrinsics only wait for a predecessor the launch attribute nominated, and without the attribute
+// the stream's own ordering already guarantees what they would have waited for. The host side matches: pdl is
+// turned off for a card whose major version is under 9, so the attribute is never attached where it cannot work.
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
 #define PDL_SYNC cudaGridDependencySynchronize(); cudaTriggerProgrammaticLaunchCompletion();
+#else
+#define PDL_SYNC
+#endif
 
 // Model dimensions. The defaults are Qwen3.5-2B; engine/pack.py writes the flags for a model to dims.txt
 // (Qwen3.5-9B: -DM_H=4096 -DM_LAYERS=32 -DM_INTER=12288 -DM_KH=16 -DM_VH=32 -DM_QH=16 -DM_KVH=4 -DM_UNTIED_HEAD=1).
@@ -1492,6 +1501,12 @@ int main(int argc, char **argv) {
     e.load(argv[1], getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 4096);
     if (getenv("ENGINE_SKIP")) e.skip = atoi(getenv("ENGINE_SKIP"));
     if (getenv("ENGINE_PDL")) e.pdl = true;
+    { cudaDeviceProp pr; int dev = 0; CK(cudaGetDevice(&dev)); CK(cudaGetDeviceProperties(&pr, dev));
+      if (e.pdl && pr.major < 9) {                       // the kernels carry no griddepcontrol there: see PDL_SYNC
+          e.pdl = false;
+          fprintf(stderr, "[pdl] this card is sm_%d%d: programmatic dependent launch is off (it needs sm_90)\n",
+                  pr.major, pr.minor);
+      } }
     if (getenv("ENGINE_ATTN_OLD")) e.fused_attn = true;
     if (getenv("ENGINE_ATTN_HPB")) e.attn_pin = e.attn_hpb = atoi(getenv("ENGINE_ATTN_HPB"));
     if (getenv("ENGINE_ATTN_SWITCH")) e.attn_switch = atoi(getenv("ENGINE_ATTN_SWITCH"));
