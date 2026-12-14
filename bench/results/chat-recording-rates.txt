@@ -86,3 +86,47 @@ demonstrates the mechanism instead of asserting a single number.
 Found by the chat-interface session, from a capture taken for a different purpose. The confounder it checked before
 concluding: 711a833 restored the draft head's 65,536 rows at 11:14 and the capture's build is 12:32, so the
 acceptance figures are not an artefact of the halved table.
+
+
+HOW THE PASSES WERE COUNTED, AND WHY THE COUNT IS NOT A JUDGEMENT CALL
+======================================================================
+Written by the chat-interface session. The numbers in this section are that session's; the recomputation in the
+verdict above is the engine session's, taken independently from the same file.
+
+The method, in full, so it can be redone. Read chat-recording.jsonl; keep the lines that have `t` and whose frame
+carries `choices[0].delta.content`; that is one token each, and their `t` is when it reached the socket. Sort the
+gaps between consecutive arrivals into two kinds: a gap below a threshold means the token arrived with the one
+before it, so the two left the engine on the same pass; a gap above it is a new pass. Tokens divided by passes is
+how many tokens a pass produced. The step period is the median of the gaps that are real passes.
+
+The threshold looks like the one free choice, and it is not, because the two populations do not touch. Every gap
+in the capture, in milliseconds:
+
+                   < 0.01    0.01-0.05    0.05-0.9    0.9-1.1    1.1-1.3    > 1.3
+      take 0          177            0           0         23        225         1
+      take 1          235            1           0         27        300         1
+      take 2          249            0           0         10        288         0
+
+Nothing at all lands between 50 microseconds and 0.9 ms - an empty band eighteen times wider than the clump it
+separates from the step. Tokens a pass therefore comes out at 1.708 / 1.717 / 1.833 for any threshold from 10
+microseconds to 600, which is the whole span, and the only movement across that range is one frame in take 1.
+The split is a count, not a model.
+
+On the one-token difference between the two recomputations: the engine settles it. Its own usage frame reports
+427, 565 and 548 completion tokens, and the number of frames carrying content is 427, 565 and 548 - the same,
+exactly. Each take contains one frame whose content is the empty string, which the engine counts as a token;
+dropping it is what gives 426 / 564 / 547. Neither reading changes anything that matters: the rates differ by a
+tenth of a per cent and tokens a pass by five thousandths.
+
+TWO LIMITS ON THE COMPARISON, SO NOBODY LEANS ON IT HARDER THAN IT HOLDS
+The step periods here and the bench run's 1,208 us are not from the same binary. The capture's build is f1ff639,
+12:32; the quiet one-request figure is 0afc1d0, 12:53, one commit later. The conclusion survives that - 0afc1d0's
+own message reports the step unchanged, and the draft head's row count was restored at 11:14, before both - but
+"the same step, to a thousandth of a millisecond" is a comparison across a commit boundary and should be written
+as what it is.
+
+And the step during the pack reads slightly faster than the quiet bench run, not merely equal: 1.191 to 1.201 ms
+against 1.208. Between half a per cent and one and a half. That is the wrong direction for a contended card and
+too small to explain anything, but it is unexplained, and rounding it to "the same" would be tidying the one
+number in this file that nobody predicted. Most likely it is the commit boundary above or the difference between
+timing a step at the socket and timing it inside the engine.
