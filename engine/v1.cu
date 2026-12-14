@@ -28,10 +28,14 @@
 // and slower - the intrinsics only wait for a predecessor the launch attribute nominated, and without the attribute
 // the stream's own ordering already guarantees what they would have waited for. The host side matches: pdl is
 // turned off for a card whose major version is under 9, so the attribute is never attached where it cannot work.
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
-#define PDL_SYNC cudaGridDependencySynchronize(); cudaTriggerProgrammaticLaunchCompletion();
-#else
+// -DNO_PDL removes the intrinsics from every kernel, which is the third arm of the measurement in
+// bench/results/pdl-on-v2.txt: ENGINE_PDL=1 and the macro gone are two different numbers against one baseline, and
+// if both land inside the noise then the step is insensitive either way, which answers whether the macro should
+// stay. A plain -DPDL_SYNC= cannot do this - the definition below would redefine it straight back.
+#if defined(NO_PDL) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900)
 #define PDL_SYNC
+#else
+#define PDL_SYNC cudaGridDependencySynchronize(); cudaTriggerProgrammaticLaunchCompletion();
 #endif
 
 // Model dimensions. The defaults are Qwen3.5-2B; engine/pack.py writes the flags for a model to dims.txt

@@ -43,6 +43,22 @@ Minima 933.5 against 920.3, so 98.6 %, inside a spread of better than two to one
 drift, not against a neighbour that takes the card for half of a round. The number is written down so that nobody,
 including me, later remembers it as a 1.4 % win.
 
-TO TAKE ON A QUIET CARD
-Best of at least three, 2B and 9B, one stream and eight, default against ENGINE_PDL=1, tokens checked unchanged
-both ways. If PDL wins, measure again with V2_PF1=-1 to see whether it and the conveyor overlap the same stall.
+TO TAKE ON A QUIET CARD - THREE ARMS, NOT A COMPARISON
+The interface session asked for the design and it is better than the one this paragraph replaces. Measure three
+builds against one baseline rather than switching one thing:
+
+  A  default                 the macro present, the attribute never attached   (what every build has shipped)
+  B  ENGINE_PDL=1            the macro present, the attribute attached
+  C  -DNO_PDL                the macro gone
+
+A against B says whether the feature is a win. A against C says what the no-ops cost. If both differences land
+inside the noise, the step is insensitive to programmatic dependent launch either way - a stronger result than
+either difference alone, and the answer to whether the macro should stay at all. Measuring only the switch could
+not have told us that.
+
+Best of at least three runs each, 2B and 9B, one stream and eight, tokens checked unchanged in all three. If B
+wins, measure it again with V2_PF1=-1, since the conveyor and the attribute may be overlapping the same stall.
+
+-DNO_PDL exists for arm C. A plain -DPDL_SYNC= does not work, because the definition in v1.cu redefines it back: an
+attempt here that did exactly that produced two builds with identical SASS, 389,720 instructions each, which looked
+like proof that the intrinsics cost nothing and was proof that the flag had done nothing.
