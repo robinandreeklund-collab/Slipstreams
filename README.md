@@ -144,7 +144,7 @@ What the table does and does not say:
 - **Context.** Every figure in the table was taken at a 1,024-token context, which `bench/serve-bench.ps1` now pins
   rather than inherits. The server's own default is **4,096**, because a reasoning model cannot answer inside 1,024:
   asked for one sentence about CUDA graphs, the 2B spent all 1,005 tokens the smaller context leaves and produced
-  nothing after its thinking block. 4,096 costs 0.34 GB more on the card at eight slots, measured, and removes that
+  nothing after its thinking block. 4,096 costs 0.33 GB more at eight slots, measured, and removes that
   floor - though not reliably: the same question has been answered in 1,699 tokens and has twice here run to 2,400
   and 3,800 without closing its thinking block at all, with nothing repeated. `enable_thinking: false` answers it in
   31. So the shipped default and the measured configuration differ on purpose, the table says which it is, and a

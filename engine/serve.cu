@@ -522,8 +522,9 @@ int main(int argc, char **argv) {
     // model spends most of an answer inside its thinking block: asked "In one sentence, what is a CUDA graph?" this
     // 2B spent all 1,005 tokens a 1,024-token context leaves and produced no answer at all - finish_reason length,
     // nothing after the block, which never closed. So a chat server on 1,024 cannot answer a one-sentence question,
-    // and the person running it has no way to see why. 4,096 costs 0.34 GB more on the card at eight slots (2.10
-    // against 2.44 GB measured, 2B). A benchmark should pin ENGINE_CTX itself rather than inherit either default,
+    // and the person running it has no way to see why. 4,096 costs 0.33 GB more at eight slots, measured by the
+    // engine against its own free-memory reading: 1.53 GB against 1.86 (2B). A benchmark should pin ENGINE_CTX
+    // itself rather than inherit either default,
     // which bench/serve-bench.ps1 does; the README's figures are at 1,024.
     // 4,096 makes an answer possible, not certain, and the difference is measured rather than assumed: the
     // interface session saw that question answered in 1,699 tokens, 1,521 of them thinking, while two runs here

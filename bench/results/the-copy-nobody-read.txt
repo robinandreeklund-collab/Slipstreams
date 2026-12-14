@@ -71,3 +71,38 @@ look like.
 The general lesson, written down because it cost two passes: this engine builds its per-stream world on top of a
 single-stream engine's, and every buffer the older one allocates is dead the moment the newer one replaces its
 pointer. The place to look for more is any pointer v2 assigns that v1's load already filled.
+
+
+MEASURING MEMORY AGAINST A MOVING BASELINE, AND THE ENGINE MEASURING ITSELF INSTEAD
+==================================================================================
+Every memory figure in this file and in the model cards was taken as nvidia-smi's total card usage at the engine's
+peak, minus an idle reading taken beforehand. That is only right while nothing else on the card changes, and on this
+machine something did: a model pack. The same configuration - 2B, eight slots, 4,096 tokens - read 2.44 GB in one
+hour and 3.98 GB in the next, the difference being the pack's own allocation counted as ours. A "jump" at 8,192
+tokens, 2.44 to 4.45 GB for a doubling that should have cost 0.7, was published here as unexplained. It does not
+exist.
+
+The engine now measures itself: the card's free memory read before this process allocates anything, minus what is
+free after everything is allocated, printed as one line at startup. A difference between two readings of our own,
+taken around our own allocations, cannot drift with another process. V2_MEM=0 silences it.
+
+  [memory] 1.86 GB on the card: 4096 tokens of context x 8 streams
+
+Retaken that way, while the pack still had the card, and linear in both directions as it should be:
+
+  2B      1 stream    1.34   1.37   1.42   1.53 GB     at 1,024 / 2,048 / 4,096 / 8,192 tokens
+          8 streams   1.53   1.63   1.86   2.29
+         16 streams   1.74   1.94   2.35   3.16
+  9B      1 stream    4.40   4.65   5.16   6.16
+
+So the context default's cost is 0.33 GB at eight slots, 1.53 against 1.86, and nothing anywhere is non-linear.
+
+TWO KINDS OF FIGURE, AND WHICH TO QUOTE
+The engine's own reading is what the engine allocates. nvidia-smi's is what the card holds, which includes the CUDA
+context the driver sets up for the process - about 0.43 GB here. The 9B at one stream and 1,024 tokens reads 4.40 GB
+by the engine and 4.83 by nvidia-smi, and a second card independently read 4.84 the same way.
+
+For "does this fit on an 8 GB card" the larger number is the right one, because the context is real and the card
+holds it: the model cards and README keep 1.89 and 4.83 GB. For "what did this change cost" the engine's own reading
+is the right one, because it does not move when something else does. The difference between them is the driver, not
+a disagreement.
