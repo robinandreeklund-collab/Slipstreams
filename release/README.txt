@@ -52,19 +52,31 @@ WHICH CARDS THIS BINARY WAS BUILT FOR, AND WHICH IT WAS RUN ON
 
 IF AN ANSWER NEVER ARRIVES
 
-  The model reasons before it answers, and on a question with a constraint it cannot satisfy it can get stuck
-  repeating itself inside that reasoning until the reply limit stops it. You see a long "Thinking" block and no
-  answer. It is the model doing this, not the engine, and the engine has no repetition penalty to damp it.
+  This is the most likely thing to go wrong, so read it before you judge the engine by it.
 
-  Two things that work, in order:
+  The model reasons before it answers, and sometimes it does not stop reasoning. You see a long "Thinking" block
+  and no answer at all. It happens in two different ways, both measured here:
 
-    1. Press the stop button and ask again, or rephrase. It is not deterministic.
-    2. Turn reasoning off in the page's settings. The same question that looped for 8,155 tokens with reasoning
-       on was answered in four with it off.
+    - It repeats itself. Asked to name an SI base unit "in three words", it produced 605 lines of reasoning of
+      which 49 were distinct, one of them 237 times, and hit the reply limit without answering.
+    - It deliberates without committing. Asked what a CUDA graph is, two runs spent 2,400 and 3,800 tokens
+      drafting the answer twice inside the reasoning block and never closing it. 35 lines, 34 of them distinct,
+      so nothing was repeating - it simply never decided to answer.
 
-  A measured example, so you know what it looks like rather than guessing: asked to name an SI base unit "in
-  three words", the model produced 605 lines of reasoning of which 49 were distinct, one of them 237 times, and
-  never reached an answer.
+  The context this package asks for, 4,096 tokens, removes a hard floor: at the engine's older default of 1,024
+  the reply limit arrived while the reasoning was still open every time. It does not remove the behaviour above,
+  and a larger context makes that failure dearer rather than rarer, which is why this package does not ask for
+  more.
+
+  What works, in order:
+
+    1. Turn reasoning off in the page's settings. This is reliable. The question that looped for 8,155 tokens
+       was answered in four with it off; the one that deliberated for 3,800 was answered in 31.
+    2. Press stop and ask again, or rephrase. It is not deterministic, so a second try often lands.
+
+  It is the model doing this, not the engine - but the engine cannot damp it either: the sampler has
+  temperature, top_p and top_k and no repetition penalty. Whether to add one is an open question in the
+  repository, because a penalty costs time on the hot path and nobody has measured how much.
 
 
 ABOUT THE SPEED YOU WILL SEE
