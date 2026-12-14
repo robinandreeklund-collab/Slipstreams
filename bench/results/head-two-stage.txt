@@ -186,3 +186,15 @@ eight, while the coarse pass's cost is per column and follows Ba, the columns ac
 eight therefore meant nothing at all, which is why four did nothing until the comparison was moved to Ba. The graph
 count caught it: with the boundary at four the head graph stayed at 299 nodes where the coarse head should have
 added two. It now reads 301 at one column and 325 at four, and 341 - the exact head - at eight and sixteen.
+
+What it is worth over HTTP, which is the measurement that counts
+----------------------------------------------------------------
+One request, 2B, this card, median of three runs with the load generator's own warm-up: **1,620.9 tok/s, 2.9 ms to
+the first token**, against the 1,571 the README carried before today. The engine side of the same run reports 1,617
+tok/s and 1,208 us a step - a step that now carries about 1.95 tokens, since the draft head is on.
+
+So the day's changes are worth about 3 % at the one measurement the project is actually judged by: the coarse head
+(a tenth of a step at one column, gated at four), the draft head's row count back to 65,536 after a one-text sweep
+had it at 32,768, and the conveyor's width and batch cut-off made functions of the card. The README's one-stream
+figure is updated; the many-stream columns stand as measured before, since none of today's changes reaches them -
+the coarse head is off above four columns here and the conveyor's width on this card is unchanged.
