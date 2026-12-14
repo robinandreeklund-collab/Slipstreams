@@ -324,3 +324,63 @@ reads the SM count). Rebuilt. The card was somewhat noisier this round: the defa
      8,2,8,2,4,4,8,2,2,6,8,1, V2_BAR=1         2,941 / 2,949   DIFF
    -> V2_BAR=1 loses 280-350 us whatever the layout. DIFF is expected: modes 1 and 2 join the activation's scale
       across groups, where 4 keeps one a group. Nothing to keep.
+
+==================================================================================================================
+Round 5 at 711a833: the conveyor's cost as a curve (V2_PF1 blocks), asked for by the main session
+==================================================================================================================
+Merged main up to 711a833 (draft rows 65,536 / chained 32,768). Rebuilt. Correctness: logits SHA-256 FBA0FC30...4BBA5D,
+0 rows off, token line equal.
+
+V2_PF1=1,<blocks>,64,32 (lead 1, 64 threads, 32 loads in flight; only the block count varies), one stream, default
+layout. "step" = min of 3 runs, the configurations interleaved run by run. The kernel columns are Nsight in the graph
+(us a step). ENGINE_PROFILE is the engine's own (a sync per kernel class, so inflated under WDDM, as before).
+
+  blocks | step  | nsys: conveyor products(48) head other_mmq norm  gdn  act mmq1 attn | sum  | EP: input  gdn attn total
+      -1 |   2796.8  |     0  1222  582  448  143  102   63  213   42 |  2837 |  1195  247  134  4523
+       4 |   7403.3  |  6756  1213  560  443  129  102   62  209   43 |  2781 |  3151  323  144  6396
+       8 |   4791.1  |  4187  1305  559  487  130  145   63  219   41 |  2971 |  2127  532  213  5387
+      12 |   4070.4  |  3317  1298  557  505  133  149   65  229   46 |  3002 |  1900  524  179  4776
+      16 |   3619.9  |  2662  1250  554  494  137  148   69  219   43 |  2934 |  1578  421  143  4134
+      20 |   2942.0  |  2395  1227  597  485  149  143   79  215   51 |  2967 |  1657  450  147  4216
+      24 |   2656.6  |  2142  1169  577  480  151  138   86  209   53 |  2884 |  1630  578  160  4481
+      28 |   2528.9  |  1944   968  569  393  170  135   80  199   57 |  2591 |  1723  617  166  4523
+      32 |   2489.3  |  1887   854  561  347  203  169   87  213   64 |  2519 |  1822  789  199  4901
+      36 |   2395.3  |  1789   757  569  313  213  159   92  224   62 |  2411 |  1726  786  291  4796
+      40 |   2434.0  |  1765   723  566  316  225  170   92  226   61 |  2402 |  1647  753  279  4639
+      48 |   2527.4  |  1793   716  572  324  258  162   95  241   60 |  2448 |  2092  850  297  5402
+      56 |   2642.1  |  1706   673  573  328  258  140   94  203   55 |  2343 |  1759  757  285  4806
+      64 |   2769.6  |  1626   637  552  347  267  113   91  163   45 |  2234 |  1778  768  277  4855
+      72 |   2813.8  |  1592   614  551  353  273  115   89  144   44 |  2203 |  2423  883  321  6287
+      96 |   2958.4  |  1550   592  553  370  336  118  136  140   44 |  2310 |  2693  900  331  6440
+     128 |   3009.9  |  1569   588  557  327  391  114  226  140   42 |  2406 |  2278  883  328  5730
+     170 |   3162.9  |  1552   567  560  266  437  132  287  138   51 |  2458 |  2198  815  285  5398
+  (1 and 2 blocks: step 23,806 and 12,881 us; not profiled.)
+
+What the curve says
+  * Three things move with the block count. The conveyor's pull falls roughly as 1/blocks: 6,756 us at 4, and
+    1,789 at 36. Beyond ~64 blocks it stops falling (1,550-1,630). The products get faster with it, because the
+    pull lands in L2 first: 1,213 us at 4, 757 at 36, 567 at 170. And the latency-bound stages get slower, because
+    the conveyor holds their SMs. Norm is 129 us at 4 blocks, 213 at 36, 258 at 48 and 437 at 170; activation
+    62 -> 92 -> 95 -> 287.
+  * Below ~24 blocks the step is bound by the pull (the products wait for it). Above ~40 it is bound by the
+    stages. Past ~64 the loss also shows up outside the kernels: the summed kernel time falls (2,234 at 64,
+    2,203 at 72) while the step rises (2,770, 2,814), so the main stream's kernels wait to be scheduled.
+  * With the conveyor off, the stages run at 5090 times (norm 143, gdn 102, activation 63), and the products pay
+    the full DRAM read (1,222 us for the 48).
+
+Confirmation, 10 interleaved rounds, min / median:
+  default (48 blocks)              2,464 / 2,496
+  32 blocks                        2,398 / 2,423
+  36 blocks                        2,389 / 2,412
+  40 blocks                        2,386 / 2,412
+  44 blocks                        2,416 / 2,439
+  with the tuned layout, 8 rounds:
+  tuned layout, 48 blocks          2,398 / 2,434
+  tuned layout, 36 blocks          2,380 / 2,414
+  tuned layout, 40 blocks          2,370 / 2,400
+-> On this card the conveyor wants 32-40 blocks, about one an SM: -75 to -85 us (-3 %) with the default layout,
+   and -18 to -34 us on top of the tuned layout, which already relieves part of the same pressure. Both together:
+   2,370 against 2,464, -3.8 %.
+   Round 1 found 36-48 a plateau because it measured on the tuned layout, where the difference is small.
+   A rule such as blocks = min(48, multiProcessorCount) would keep the 5090's default and fit this card. That is
+   untested on any third card.

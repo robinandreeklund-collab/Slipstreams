@@ -15,13 +15,31 @@ what was done, what came out, and what is still open.
 | `bench/ab-interleave.sh` | the round-robin A/B script every keep/drop decision was taken with (`STREAMS=n` for many streams; flags token-line changes) |
 | `bench/pair-interleave.sh` | the same for pass mode (`V2_PAIR...`): tok/s, us/pass, tokens/pass, "tokens equal" |
 
-The engine code is unchanged. The measurements came in four rounds:
+The engine code is unchanged. The measurements came in five rounds:
 1. `b6fb3ac`: sweeps, profile, the tables further down.
 2. `cc6a00c`: everything re-run against `b6fb3ac` binaries, run interleaved.
 3. `65a6a03`: the open items of the first two rounds.
-4. **`dfb7ad0`, the latest `main`** (merged into this branch): the list in `next-on-the-second-card.txt`.
+4. `dfb7ad0`: the list in `next-on-the-second-card.txt`.
+5. **`711a833`, the latest `main`** (merged into this branch): the conveyor as a curve over its block count.
 
 Each round is a section of `rtx-5060-ti.txt`. The short version follows, newest first.
+
+## Round 5 at `711a833`: the conveyor as a curve
+
+- **Correctness**: the hash is still `FBA0FC30…4BBA5D`, and the token line is equal.
+- **The conveyor wants about one block an SM on this card.** One stream, 10 interleaved rounds: 48 blocks (default)
+  2,464 us, 36 blocks 2,389, 40 blocks 2,386 (-3 %, min and median). On the tuned layout the gain is 18-34 us. Both
+  together give 2,370 against 2,464 (-3.8 %).
+- **The curve, -1 and 1-170 blocks, with Nsight per kernel:**
+  - The pull falls as 1/blocks until ~36-64 blocks (1,789 us at 36).
+  - The products get faster with it, from the L2 prefetch: 1,213 us at 4 blocks, 757 at 36.
+  - The stages get slower as the conveyor takes their SMs. Norm: 129 at 4 blocks, 213 at 36, 258 at 48, 437
+    at 170. Activation: 62, 92, 95, 287.
+  - Below ~24 blocks the step waits on the pull. Above ~40 it waits on the stages.
+  - Past ~64 blocks the summed kernel time falls while the step rises, so the main stream is waiting to be
+    scheduled.
+- Suggest `blocks = min(48, multiProcessorCount)`: it keeps the 5090 default and fits this card. Untested
+  elsewhere.
 
 ## Round 4 at `dfb7ad0`: the list from `next-on-the-second-card.txt`
 
@@ -182,12 +200,13 @@ interleaved run that holds on a re-run.
 
 ## Open: decisions and code, no measurement left on this card
 
-Everything left open has been measured (rounds 3 and 4). What remains needs a decision or code:
+Everything left open has been measured (rounds 3-5). What remains needs a decision or code:
 - **`V2_MTP_ROWS` default**: 65,536 (round 4: ahead of 98,304 on HTTP c=1 and on all four texts).
 - **`V2_MTP_ROWS2` default**: 4,096 loses chained drafts on both loadgen prompts. Judge it over more than one
   text before keeping it; 32,768 was the better value on this card's four.
 - **The third column**: off as a default. Gate it on the recent hit rate of the chained drafts if it is kept.
-- **The conveyor**: ~200 us a step (8 %) if it can stay off the SMs while the latency-bound stages run.
+- **The conveyor**: as a knob, about one block an SM (round 5, -3 %). As code, ~200 us a step (8 %) if it can stay
+  off the SMs while the latency-bound stages run.
 - **Layouts by batch size and SM count** in `configure()`: 1/8 streams `4,8,4,8,2,8,2,4,2,6,8,1`, 32
   `16,1,4,8,2,8,4,2,4,3,8,2`, 64 `2,2,4,4,8,2,8,1,4,3,4,1` on 36 SMs (-2.7 to -5.4 %). Today one `V2_LAYOUT`
   applies to every batch size, so the server cannot use them.
