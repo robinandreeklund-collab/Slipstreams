@@ -12,14 +12,20 @@ fit 28.
 
 ## The two cards, and one of them has a real obstacle
 
-| | GeForce RTX 3060 | Titan RTX |
-|---|---|---|
-| architecture | Ampere, **sm_86** | Turing, **sm_75** |
-| memory | 12 GB, 360 GB/s | 24 GB, 672 GB/s |
-| builds `engine/v2.cu` | yes | **no** |
+| | GeForce RTX 5060 | GeForce RTX 3060 | Titan RTX |
+|---|---|---|---|
+| architecture | Blackwell, **sm_120** | Ampere, **sm_86** | Turing, **sm_75** |
+| memory | 8 GB, 448 GB/s | 12 GB, 360 GB/s | 24 GB, 672 GB/s |
+| builds `engine/v2.cu` | yes, unchanged | yes, `-arch=sm_86` | **no** |
 
-**The 3060 runs the whole engine.** Build with `-arch=sm_86`; nothing else changes. 12 GB holds the 2B model
-(1.1 GB of weights) with room to spare, and the 9B model (5.0 GB) as well.
+**A 5060 is the same architecture as the card these numbers come from**, so every instruction the engine uses is
+there and the build line needs no change at all - `-arch=sm_120`. It has 30 SMs against 170 and a quarter of the
+bandwidth, which is exactly what makes it a useful test: the shapes are fitted to the big card, not to the
+architecture. Confirm the architecture with `nvidia-smi --query-gpu=compute_cap --format=csv` before building.
+Its 8 GB holds the 2B model (2.1 GB of files) with room for a long context, but **not** the 9B model, whose files
+are 8.5 GB.
+
+**A 3060 also runs the whole engine**, with `-arch=sm_86`; 12 GB holds the 2B and the 9B model both.
 
 **The Titan RTX cannot run v2 as written**, and it is worth knowing why before spending an evening on it. The
 products are integer tensor-core instructions - `mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32` for the quantized
@@ -130,8 +136,8 @@ driver still placing the graph - so take the **minimum of at least three runs** 
 4. `ENGINE_PROFILE=1` once, for the time of each stage. That is what says *where* the card differs.
 
 What to expect, if the engine is as bandwidth-efficient there as here. A 2B step takes 960 us on the 5090, so
-scaling by peak bandwidth: the 3060 at 360 GB/s (20 % of 1,792) should land near **4.8 ms a step, about 210 tok/s**
-at one stream, and a Titan RTX at 672 GB/s near **2.6 ms, about 390 tok/s**. Faster than that means the 5090 run is
+scaling by peak bandwidth: a 5060 at 448 GB/s (25 % of 1,792) should land near **3.8 ms a step, about 260 tok/s** at
+one stream, a 3060 at 360 GB/s near **4.8 ms, about 210 tok/s**, and a Titan RTX at 672 GB/s near **2.6 ms**. Faster than that means the 5090 run is
 leaving bandwidth on the table; slower means a kernel shape is wrong for the card, and step 4 says which.
 
 ## The knobs, and why they are probably wrong for your card
