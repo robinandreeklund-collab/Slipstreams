@@ -99,7 +99,9 @@ otherwise. Numbers are monospaced and tabular so a changing rate does not make t
   reads 1,571 to 1,578 against a stand-in paced at 1,571, one frame per read -- within 0.6 %. In a browser tab
   that is not on screen, where the browser delivers the stream in batches, the first delivery is late and the
   window therefore short: the same answer has read 1,741 against the engine's 1,569. The engine's clock does not
-  move, which is the argument for showing both. `bench/` is still where the engine's numbers come from.
+  move, which is the argument for showing both. The measurement and the rule it gives are written up for the
+  whole project in `bench/results/measuring-from-a-page.txt`; `bench/` is still where the engine's numbers come
+  from.
 - Tables, headings, lists, quotes and fences are rendered; footnotes, definition lists, images and inline HTML
   are not.
 - The engine's default context is 1,024 tokens (`ENGINE_CTX`), which an ordinary exchange fills quickly. The
