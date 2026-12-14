@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Slipstream | The engine, the format and every measurement</title>
-<meta name="description" content="Slipstream is an LLM inference engine written from scratch: hand-written CUDA kernels, one captured graph per decode step, and its own weight format. Every number on this page is measured.">
+<meta name="description" content="Slipstream is an LLM inference engine written from scratch: hand-written CUDA kernels, one captured graph per decode step, and a weight format laid out for its kernels. Every number on this page is measured.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/styles.css?v=11">
@@ -171,6 +171,10 @@
         <p class="intro wide">Slipstream runs an MLX 4-bit checkpoint unchanged. Its own format, Stream, codes the
           weights from the float original into tiles laid out for the product kernel. There is no decompression
           step and no intermediate float matrix: the bytes in the file are the bytes the kernel multiplies.</p>
+        <p class="intro wide">The format builds on published work. The trellis code inside each tile is <a href="https://github.com/Morrowmake/fitq">FITQ</a>'s,
+          used under the Apache-2.0 licence, and rotating the weights before coding them with a trellis was introduced
+          by <a href="https://arxiv.org/abs/2406.11235">QTIP</a>. What is Slipstream's own is the container, which decides which weights form a tile and how its
+          words are laid out for the kernel, and the search that packs each row.</p>
       </div>
       <div class="logo">
         <svg viewBox="40 10 320 300" role="img" aria-label="Stream format mark: three stacked tiles with one line of flow across the top tile">
@@ -230,8 +234,8 @@
       </div>
       <div class="step">
         <h3>Code</h3>
-        <p>A trellis code at 3, 3.5 or 4 bits per weight. It spends its bits on the sequence, and reaches a lower
-          error than rounding at the same size.</p>
+        <p>A trellis code at 3, 3.5 or 4 bits per weight, taken from <a href="https://github.com/Morrowmake/fitq">FITQ</a>. It spends its bits on the sequence,
+          and reaches a lower error than rounding at the same size.</p>
       </div>
     </div>
 

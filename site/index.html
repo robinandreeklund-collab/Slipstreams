@@ -7,8 +7,8 @@
 <meta name="description" content="Slipstream is an LLM inference engine written from scratch in CUDA and compiled for one model and one graphics card. Every number on this page is measured.">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/home.css?v=2">
-<script src="/home.js?v=2" defer></script>
+<link rel="stylesheet" href="/home.css?v=3">
+<script src="/home.js?v=3" defer></script>
 </head>
 <body>
 <a class="skip" href="#top">Skip to content</a>
@@ -352,33 +352,34 @@ Slipstream</a>
 <p class="eye">The Stream format</p>
 <h2 class="s1c">Fewer bits. Closer to the original.</h2>
 <p class="s45">Stream codes the weights from the float original into tiles laid out for the product kernel. There is no decompression step: the bytes in the file are the bytes the kernel multiplies. Slipstream also runs an MLX 4-bit checkpoint unchanged.</p>
-<a class="btn sec2 s46" href="/details/#format">Read how it is coded</a>
+<p class="s46">The format builds on published work. The trellis code inside each tile is <a href="https://github.com/Morrowmake/fitq">FITQ</a>'s, used under the Apache-2.0 licence, and rotating the weights before coding them with a trellis was introduced by <a href="https://arxiv.org/abs/2406.11235">QTIP</a>. What is Slipstream's own is the layout of the tiles for its kernel and the search that packs each row.</p>
+<a class="btn sec2 s47" href="/details/#format">Read how it is coded</a>
 </div>
-<div class="card s47" data-rv>
+<div class="card s48" data-rv>
 <p class="s2r">Bits per weight, Qwen3.5-2B</p>
-<div class="s48">
-<span>Stream</span><div class="s49"><div class="mtr s4a"></div></div><span class="mono s4b">3.52</span>
-<span class="s16">MLX 4-bit</span><div class="s49"><div class="mtr s4c"></div></div><span class="mono s4b">4.50</span>
+<div class="s49">
+<span>Stream</span><div class="s4a"><div class="mtr s4b"></div></div><span class="mono s4c">3.52</span>
+<span class="s16">MLX 4-bit</span><div class="s4a"><div class="mtr s4d"></div></div><span class="mono s4c">4.50</span>
 </div>
-<p class="s4d">Distance to the float model, KL, where lower is better</p>
-<div class="s48">
-<span>Stream</span><div class="s49"><div class="mtr s4e"></div></div><span class="mono s4b">0.096</span>
-<span class="s16">MLX 4-bit</span><div class="s49"><div class="mtr s4c"></div></div><span class="mono s4b">0.178</span>
+<p class="s4e">Distance to the float model, KL, where lower is better</p>
+<div class="s49">
+<span>Stream</span><div class="s4a"><div class="mtr s4f"></div></div><span class="mono s4c">0.096</span>
+<span class="s16">MLX 4-bit</span><div class="s4a"><div class="mtr s4d"></div></div><span class="mono s4c">0.178</span>
 </div>
 <p class="s2m">22 % fewer bits per weight, counting every scale and sign each format stores. KL on 5,120 held-out positions that neither file was calibrated on. On the 2B the files the engine loads are not smaller in total, because the output layer is coded separately in Stream.</p>
 </div>
 </div>
-<div class="wrap s4f">
+<div class="wrap s4g">
 <div class="card s26" id="fmtCard" data-rv>
-<div class="s4g"><p class="s2r">How one row of weights becomes bytes the kernel can multiply</p><p class="mono sn">A schematic of 64 weights</p></div>
-<canvas class="s4h" id="fmtFlow" aria-hidden="true"></canvas>
-<div class="g4 s4i">
-<div class="fstep" id="fmtS0"><p class="mono s4j">01</p><h3 class="s4k">Float original</h3><p class="s4l">A few weights in a row are far larger than the rest.</p></div>
-<div class="fstep" id="fmtS1"><p class="mono s4j">02</p><h3 class="s4k">Rotate</h3><p class="s4l">A fixed vector of signs and a Walsh-Hadamard transform spread the outliers, so every weight of the row has about the same size.</p></div>
-<div class="fstep" id="fmtS2"><p class="mono s4j">03</p><h3 class="s4k">Scale and code</h3><p class="s4l">The row gets one float scale and fits a fixed integer grid. A trellis code spends 3, 3.5 or 4 bits per weight on the sequence.</p></div>
-<div class="fstep" id="fmtS3"><p class="mono s4j">04</p><h3 class="s4k">Tiles for the kernel</h3><p class="s4l">The coded weights are laid out in tiles for the product kernel. The bytes in the file are the bytes it multiplies.</p></div>
+<div class="s4h"><p class="s2r">How one row of weights becomes bytes the kernel can multiply</p><p class="mono sn">A schematic of 64 weights</p></div>
+<canvas class="s4i" id="fmtFlow" aria-hidden="true"></canvas>
+<div class="g4 s4j">
+<div class="fstep" id="fmtS0"><p class="mono s4k">01</p><h3 class="s4l">Float original</h3><p class="s4m">A few weights in a row are far larger than the rest.</p></div>
+<div class="fstep" id="fmtS1"><p class="mono s4k">02</p><h3 class="s4l">Rotate</h3><p class="s4m">A fixed vector of signs and a Walsh-Hadamard transform spread the outliers, so every weight of the row has about the same size.</p></div>
+<div class="fstep" id="fmtS2"><p class="mono s4k">03</p><h3 class="s4l">Scale and code</h3><p class="s4m">The row gets one float scale and fits a fixed integer grid. A trellis code from FITQ spends 3, 3.5 or 4 bits per weight on the sequence.</p></div>
+<div class="fstep" id="fmtS3"><p class="mono s4k">04</p><h3 class="s4l">Tiles for the kernel</h3><p class="s4m">The coded weights are laid out in tiles for the product kernel. The bytes in the file are the bytes it multiplies.</p></div>
 </div>
-<p class="s4m">The rotation drawn here is a real Walsh-Hadamard transform of the 64 values shown. The coding is simplified: the drawing rounds each weight to one of eight levels, where the real code is a trellis over the whole row and reaches a lower error than rounding at the same size.</p>
+<p class="s4n">The rotation drawn here is a real Walsh-Hadamard transform of the 64 values shown. The coding is simplified: the drawing rounds each weight to one of eight levels, where the real code is a trellis over the whole row and reaches a lower error than rounding at the same size.</p>
 </div>
 </div>
 </section>
@@ -388,39 +389,39 @@ Slipstream</a>
 <p class="eye">Get it</p>
 <h2 class="sy">Put it on your own card.</h2>
 <div class="g3 s10" data-rv>
-<div class="card s4n"><span class="beam" aria-hidden="true"></span>
-<p class="mono s4o">Beta</p>
+<div class="card s4o"><span class="beam" aria-hidden="true"></span>
+<p class="mono s4p">Beta</p>
 <h3 class="s14">Slipstream for Windows</h3>
 <p class="s2b">An 8.2 MB download that runs Qwen3.5-2B. It needs an NVIDIA driver and the weights, no CUDA toolkit, and listens on this machine only.</p>
-<p class="s4p">Built and run on RTX 50 cards. Built for RTX 40 and RTX 30, never run there. Windows will warn that the file is unsigned, which it is.</p>
-<a class="btn pri s4q" href="https://github.com/robinandreeklund-collab/Slipstreams/releases/download/v0.1.0-beta.1/slipstream-2b-beta-windows.zip">Download for Windows</a>
+<p class="s4q">Built and run on RTX 50 cards. Built for RTX 40 and RTX 30, never run there. Windows will warn that the file is unsigned, which it is.</p>
+<a class="btn pri s4r" href="https://github.com/robinandreeklund-collab/Slipstreams/releases/download/v0.1.0-beta.1/slipstream-2b-beta-windows.zip">Download for Windows</a>
 </div>
-<div class="card s4n">
-<p class="mono s4r">Weights</p>
+<div class="card s4o">
+<p class="mono s4s">Weights</p>
 <h3 class="s14">Models in the Stream format</h3>
-<div class="s4s">
-<a class="s4t" href="https://huggingface.co/raess1/Slipstream-Qwen3.5-2B"><span>Qwen3.5-2B</span><span class="mono s4u">2.0 GB</span></a>
-<a class="s4t" href="https://huggingface.co/raess1/Slipstream-Qwen3.5-9B"><span>Qwen3.5-9B</span><span class="mono s4u">8.5 GB</span></a>
-<p class="s4v"><span>Qwen4-35B-A3B</span><span class="mono s4w">Not published yet</span></p>
+<div class="s4t">
+<a class="s4u" href="https://huggingface.co/raess1/Slipstream-Qwen3.5-2B"><span>Qwen3.5-2B</span><span class="mono s4v">2.0 GB</span></a>
+<a class="s4u" href="https://huggingface.co/raess1/Slipstream-Qwen3.5-9B"><span>Qwen3.5-9B</span><span class="mono s4v">8.5 GB</span></a>
+<p class="s4w"><span>Qwen4-35B-A3B</span><span class="mono s4x">Not published yet</span></p>
 </div>
-<p class="s4x">Hosted on Hugging Face. Each model card has the download and build line.</p>
+<p class="s4y">Hosted on Hugging Face. Each model card has the download and build line.</p>
 </div>
-<div class="card s4n">
-<p class="mono s4r">Source</p>
+<div class="card s4o">
+<p class="mono s4s">Source</p>
 <h3 class="s14">Build it for your card</h3>
 <p class="s2b">One compiler command builds the engine for your model and your GPU. The measurements behind this page are in the repository.</p>
-<p class="s4p">The <a href="/details/#run">build and run steps</a> are on the details page.</p>
-<a class="btn sec2 s4q" href="https://github.com/robinandreeklund-collab/Slipstreams">Read the source</a>
+<p class="s4q">The <a href="/details/#run">build and run steps</a> are on the details page.</p>
+<a class="btn sec2 s4r" href="https://github.com/robinandreeklund-collab/Slipstreams">Read the source</a>
 </div>
 </div>
 </div>
 </section>
 
-<section class="s4y">
+<section class="s4z">
 <div class="wrap sr" data-rv>
 <p class="eye">The mission</p>
-<p class="s4z">Run every language model at the speed its graphics card is physically capable of, on hardware people already own, and publish the measurement behind every number.</p>
-<div class="s50">
+<p class="s50">Run every language model at the speed its graphics card is physically capable of, on hardware people already own, and publish the measurement behind every number.</p>
+<div class="s51">
 <a class="btn pri" href="#get">Download Slipstream</a>
 <a class="btn sec2" href="#bench">Check the numbers</a>
 </div>
@@ -428,9 +429,9 @@ Slipstream</a>
 </section>
 
 <footer class="s1b">
-<div class="wrap s51">
+<div class="wrap s52">
 <span>Slipstream, an LLM inference engine written from scratch</span>
-<span class="s52"><a href="https://github.com/robinandreeklund-collab/Slipstreams">GitHub</a><a href="https://huggingface.co/raess1">Hugging Face</a></span>
+<span class="s53"><a href="https://github.com/robinandreeklund-collab/Slipstreams">GitHub</a><a href="https://huggingface.co/raess1">Hugging Face</a></span>
 </div>
 </footer>
 

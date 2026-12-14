@@ -194,36 +194,37 @@ html,body{margin:0;overflow-x:clip;background:#07090a}html{scroll-behavior:smoot
 .s43.s43.s43{padding: 32px 24px 0 24px}
 .s44.s44.s44{margin-top: 28px; font-size: 13px; color: var(--ink3); max-width: 110ch}
 .s45.s45.s45{margin-top: 24px; color: var(--ink2); max-width: 46ch}
-.s46.s46.s46{margin-top: 32px}
-.s47.s47.s47{padding: 36px; background: var(--bg)}
-.s48.s48.s48{display: grid; grid-template-columns: 96px minmax(0, 1fr) 56px; gap: 12px 16px; align-items: center; margin-top: 16px; font-size: 15px}
-.s49.s49.s49{background: var(--pn2); border-radius: 5px}
-.s4a.s4a.s4a{width: 78.2%; background: var(--ac)}
-.s4b.s4b.s4b{text-align: right}
-.s4c.s4c.s4c{width: 100%; background: var(--nt)}
-.s4d.s4d.s4d{margin-top: 36px; font-weight: 500}
-.s4e.s4e.s4e{width: 53.9%; background: var(--ac)}
-.s4f.s4f.s4f{margin-top: 72px}
-.s4g.s4g.s4g{display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px}
-.s4h.s4h.s4h{display: block; width: 100%; height: 300px; margin-top: 20px}
-.s4i.s4i.s4i{margin-top: 20px; gap: 24px}
-.s4j.s4j.s4j{font-size: 13px; color: var(--ac)}
-.s4k.s4k.s4k{margin-top: 6px; font-size: 18px}
-.s4l.s4l.s4l{margin-top: 6px; font-size: 14px; color: var(--ink2)}
-.s4m.s4m.s4m{margin-top: 24px; font-size: 13px; color: var(--ink3); max-width: 110ch}
-.s4n.s4n.s4n{padding: 32px; display: flex; flex-direction: column}
-.s4o.s4o.s4o{align-self: flex-start; padding: 2px 10px; border: 1px solid var(--ac); border-radius: 12px; font-size: 13px; color: var(--ac)}
-.s4p.s4p.s4p{margin: 16px 0 28px; font-size: 14px; color: var(--ink3)}
-.s4q.s4q.s4q{margin-top: auto; justify-content: center}
-.s4r.s4r.s4r{align-self: flex-start; padding: 2px 10px; border: 1px solid var(--ln); border-radius: 12px; font-size: 13px; color: var(--ink2)}
-.s4s.s4s.s4s{margin-top: 16px; border-top: 1px solid var(--ln)}
-.s4t.s4t.s4t{display: flex; align-items: center; justify-content: space-between; min-height: 56px; border-bottom: 1px solid var(--ln); text-decoration: none}
-.s4u.s4u.s4u{font-size: 14px; color: var(--ink2)}
-.s4v.s4v.s4v{display: flex; align-items: center; justify-content: space-between; min-height: 56px; border-bottom: 1px solid var(--ln); color: var(--ink3)}
-.s4w.s4w.s4w{font-size: 14px}
-.s4x.s4x.s4x{margin: 16px 0 0; font-size: 14px; color: var(--ink3)}
-.s4y.s4y.s4y{position: relative; overflow: hidden; padding: 144px 0; border-top: 1px solid var(--ln); background: radial-gradient(900px 420px at 50% 120%, color-mix(in srgb, var(--ac) 22%, transparent), transparent 70%)}
-.s4z.s4z.s4z{margin: 24px auto 0; font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: clamp(28px, 4vw, 52px); line-height: 1.1; letter-spacing: -.03em; max-width: 24ch; text-wrap: balance}
-.s50.s50.s50{display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 48px}
-.s51.s51.s51{display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; min-height: 88px; font-size: 14px; color: var(--ink3)}
-.s52.s52.s52{display: flex; gap: 24px}
+.s46.s46.s46{margin-top: 16px; font-size: 14px; color: var(--ink3); max-width: 52ch}
+.s47.s47.s47{margin-top: 32px}
+.s48.s48.s48{padding: 36px; background: var(--bg)}
+.s49.s49.s49{display: grid; grid-template-columns: 96px minmax(0, 1fr) 56px; gap: 12px 16px; align-items: center; margin-top: 16px; font-size: 15px}
+.s4a.s4a.s4a{background: var(--pn2); border-radius: 5px}
+.s4b.s4b.s4b{width: 78.2%; background: var(--ac)}
+.s4c.s4c.s4c{text-align: right}
+.s4d.s4d.s4d{width: 100%; background: var(--nt)}
+.s4e.s4e.s4e{margin-top: 36px; font-weight: 500}
+.s4f.s4f.s4f{width: 53.9%; background: var(--ac)}
+.s4g.s4g.s4g{margin-top: 72px}
+.s4h.s4h.s4h{display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px}
+.s4i.s4i.s4i{display: block; width: 100%; height: 300px; margin-top: 20px}
+.s4j.s4j.s4j{margin-top: 20px; gap: 24px}
+.s4k.s4k.s4k{font-size: 13px; color: var(--ac)}
+.s4l.s4l.s4l{margin-top: 6px; font-size: 18px}
+.s4m.s4m.s4m{margin-top: 6px; font-size: 14px; color: var(--ink2)}
+.s4n.s4n.s4n{margin-top: 24px; font-size: 13px; color: var(--ink3); max-width: 110ch}
+.s4o.s4o.s4o{padding: 32px; display: flex; flex-direction: column}
+.s4p.s4p.s4p{align-self: flex-start; padding: 2px 10px; border: 1px solid var(--ac); border-radius: 12px; font-size: 13px; color: var(--ac)}
+.s4q.s4q.s4q{margin: 16px 0 28px; font-size: 14px; color: var(--ink3)}
+.s4r.s4r.s4r{margin-top: auto; justify-content: center}
+.s4s.s4s.s4s{align-self: flex-start; padding: 2px 10px; border: 1px solid var(--ln); border-radius: 12px; font-size: 13px; color: var(--ink2)}
+.s4t.s4t.s4t{margin-top: 16px; border-top: 1px solid var(--ln)}
+.s4u.s4u.s4u{display: flex; align-items: center; justify-content: space-between; min-height: 56px; border-bottom: 1px solid var(--ln); text-decoration: none}
+.s4v.s4v.s4v{font-size: 14px; color: var(--ink2)}
+.s4w.s4w.s4w{display: flex; align-items: center; justify-content: space-between; min-height: 56px; border-bottom: 1px solid var(--ln); color: var(--ink3)}
+.s4x.s4x.s4x{font-size: 14px}
+.s4y.s4y.s4y{margin: 16px 0 0; font-size: 14px; color: var(--ink3)}
+.s4z.s4z.s4z{position: relative; overflow: hidden; padding: 144px 0; border-top: 1px solid var(--ln); background: radial-gradient(900px 420px at 50% 120%, color-mix(in srgb, var(--ac) 22%, transparent), transparent 70%)}
+.s50.s50.s50{margin: 24px auto 0; font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: clamp(28px, 4vw, 52px); line-height: 1.1; letter-spacing: -.03em; max-width: 24ch; text-wrap: balance}
+.s51.s51.s51{display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 48px}
+.s52.s52.s52{display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; min-height: 88px; font-size: 14px; color: var(--ink3)}
+.s53.s53.s53{display: flex; gap: 24px}
