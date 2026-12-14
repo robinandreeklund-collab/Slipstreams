@@ -728,3 +728,60 @@ All eight replies carry the same hash with and without the drafter, and the same
 Reference engine: about 226 undrafted, 462 to 637 drafted.
 
 The server also hands out the interface (ui/index.html, app.css, app.js) and answers /v1/info, as the 2B server.
+
+================================================================================================================
+THE ROUTER'S LOGITS, AND WHAT A WARM LAUNCH CAN AND CANNOT DO (2026-12-14, later)
+================================================================================================================
+The router's logits, one stream a block: a lane's sixteen loads of the row and of x go out before the first product.
+Step 3,553 -> 3,418 us, signature unchanged (2c3ef9db).
+
+Measured and closed: two accumulators in the experts' product, so that the sixteen tensor-core operations of a tile
+are two chains instead of one (integer sums, order free): 3,421 us against 3,418. The chain is not what a product
+waits for.
+
+THE PROFILE, each stage launched alone 32 times (so with the launch cost of a kernel outside a graph, about 6 us):
+no stage computes for more than 2.7 us beyond that. In the graph the skip map gives a product about 3.5 us and
+its bytes at some 2 TB/s (gate down 4.0 us for 1 MB, out 5.0 for 4 MB, experts down 6.1, experts gate+up 8.1 for
+8 MB, DeltaNet in 9.6 for 13 MB); a stage that only writes back costs 1.3 us.
+
+THE WARM STREAM. It reads the next layer's in, out and shared weights beside the compute and was worth 3.6 % when
+it was tuned at sixteen blocks. Two things about it were not known:
+- Its kernel waited for every load, like the stages fixed today. With eight loads in flight a thread (one 4-byte
+  load a 32-byte sector) it is several times faster - and the step got slower, 3,731 us against 3,422.
+- The reason: the stream depends on nothing but itself. It runs through the forty layers at its own speed; the old
+  kernel happened to be slow enough to stay near the compute, the fast one ran ahead and the layers' own traffic
+  pushed its bytes out again. (Too few blocks is the opposite failure: the step joins the stream at its end and
+  waits for it - eight blocks of the old kernel made a step of 8.1 ms.)
+Now each warm launch waits for a place in the main chain a few stages before its bytes are wanted (Q4_WARMP).
+
+  one stream, us a step                    mean
+  no warm                                  3,536
+  unpaced, old kernel, 16 blocks           3,422
+  unpaced, fast kernel, 16 blocks          3,731
+  paced: the in product only               3,442
+  paced: in, out, both gates, shared       3,426     (24 blocks the same; 32: 3,466; 48: 3,570)
+
+So pacing recovers what the accident gave and no more: only the DeltaNet in product (13 MB) waits for its bytes;
+the other products do not get shorter when their bytes are in the cache. What pacing does buy is the chunks, which
+could not be warmed before (the unpaced warm made a chunk of eight columns longer):
+
+  launch of 1..8 columns, ms:  3.94 4.25 4.63 4.96 5.14 5.60 5.75 6.12  ->  3.78 4.10 4.53 4.88 5.05 5.46 5.64 6.03
+
+Checks on this build: chunks of 8 / 16 / 32 / 64 / 128 columns, 0 picks differ at each; draft against no draft
+identical over 322 tokens; CLI drafted 506 tok/s.
+
+ONE STREAM OVER HTTP, 512 tokens asked, greedy, best of three, port 8241:
+
+  reply                                   no drafter   drafter    this morning (no / with)
+  a short story                             282.4       343.7      246.1 / 303.0
+  a Python function                         284.2       585.2      245.4 / 556.8
+  how a transformer picks a token           282.1       454.5      244.7 / 416.1
+  a table (170 tokens)                      276.0       553.2      237.5 / 508.6
+  'The capital of France is'                284.5       489.1      241.8 / 441.5
+  'Once upon a time'                        281.6       396.3      247.7 / 358.7
+  'def quicksort(arr):'                     279.3       763.3      245.7 / 706.1
+  thinking on, code                         284.2       519.0      245.9 / 471.6
+
+All eight replies carry the same hash with and without the drafter, and the same as this morning.
+Floor 1,215 tok/s: 4.3 x away undrafted, 1.6 to 3.5 x drafted. Reference engine: about 226 undrafted, 462 to 637
+drafted.

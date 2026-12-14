@@ -194,12 +194,27 @@ __global__ void k4_cdone(const Seg *segs, const Col *cc, const int *cpick, int *
 // says the reads are latency-bound rather than bandwidth-bound: too few requests in flight, not too few bytes a
 // second. A second kernel reading the next layer's weights adds requests, on a stream of its own so it is never in
 // the way. It writes nothing - the compare can never hold - so it cannot change an answer.
-__global__ void k4_warm(const uint4 *p, size_t n4, float *sink) {
-    float a = 0;
-    for (size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (size_t)gridDim.x * blockDim.x) {
-        const uint4 v = p[i]; a += (float)(v.x ^ v.y ^ v.z ^ v.w);
+// A thread of a warm launch walked its share one 16-byte load at a time and waited for each, so sixteen blocks moved
+// some 0.13 TB/s and the warm arrived after the layer it was for (and the step, which joins the stream at its end,
+// waited for it: eight blocks made a step of 8 ms). One 4-byte load a 32-byte sector is enough to bring the sector
+// in, and eight are in flight a thread.
+__device__ __forceinline__ uint32_t warm_span(const unsigned char *p, size_t bytes, size_t first, size_t stride) {
+    const size_t ns = bytes / 32;
+    uint32_t a = 0;
+    size_t i = first;
+    for (; i + 7 * stride < ns; i += 8 * stride) {
+        uint32_t v[8];
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) v[k] = *(const uint32_t *)(p + (i + k * stride) * 32);
+        #pragma unroll
+        for (int k = 0; k < 8; ++k) a ^= v[k];
     }
-    if (a == 1.0e30f) *sink = a;
+    for (; i < ns; i += stride) a ^= *(const uint32_t *)(p + i * 32);
+    return a;
+}
+__global__ void k4_warm(const uint4 *p, size_t n4, float *sink) {
+    const uint32_t a = warm_span((const unsigned char *)p, n4 * 16, (size_t)blockIdx.x * blockDim.x + threadIdx.x, (size_t)gridDim.x * blockDim.x);
+    if (a == 0x9E3779B9u && n4 == 0) *sink = 1.0f;           // never true: the loads have a use the compiler cannot remove
 }
 // The routed experts, from the router's own job list. Which eight of the 256 a token wants is only known inside the
 // layer that reads them, so they cannot be warmed a layer early - but the down weights are not read until the gate
@@ -207,13 +222,8 @@ __global__ void k4_warm(const uint4 *p, size_t n4, float *sink) {
 __global__ void k4_warm_x(const unsigned char *T, const XJob *jobs, const int *live, size_t per, int nb, float *sink) {
     const int jb = blockIdx.x / nb;
     if (jb >= *live) return;
-    const uint4 *const q = (const uint4 *)(T + (size_t)jobs[jb].expert * per);
-    const size_t n4 = per / 16;
-    float a = 0;
-    for (size_t i = (size_t)(blockIdx.x % nb) * blockDim.x + threadIdx.x; i < n4; i += (size_t)nb * blockDim.x) {
-        const uint4 v = q[i]; a += (float)(v.x ^ v.y ^ v.z ^ v.w);
-    }
-    if (a == 1.0e30f) *sink = a;
+    const uint32_t a = warm_span(T + (size_t)jobs[jb].expert * per, per, (size_t)(blockIdx.x % nb) * blockDim.x + threadIdx.x, (size_t)nb * blockDim.x);
+    if (a == 0x9E3779B9u && per == 0) *sink = 1.0f;
 }
 // One of the drafter's taps: this model carries four residual streams of nH and the drafter reads one hidden,
 // so the tap is their mean. Which quantity the drafter was trained on is not written down anywhere public; the
@@ -845,6 +855,16 @@ __global__ void k4_rlog(const float *xf, const float *router, const float *sgate
     if (e > mE) return;
     const float *r = e < mE ? router + (size_t)e * nH : sgate;
     float a4[NO][4] = {};
+    if (NO == 1) {
+        // One stream a block: the lane's sixteen loads of the row and of x go out before the first product (the
+        // stage sits on the path to the experts, beside nothing that waits for it). The sums are those below.
+        constexpr int NK = nH / 128;
+        float4 wv[NK], xv[NK];
+        #pragma unroll
+        for (int i = 0; i < NK; ++i) { wv[i] = *(const float4 *)(r + lane * 4 + 128 * i); xv[i] = *(const float4 *)(xf + (size_t)b0 * nH + lane * 4 + 128 * i); }
+        #pragma unroll
+        for (int i = 0; i < NK; ++i) { a4[0][0] = fmaf(wv[i].x, xv[i].x, a4[0][0]); a4[0][1] = fmaf(wv[i].y, xv[i].y, a4[0][1]); a4[0][2] = fmaf(wv[i].z, xv[i].z, a4[0][2]); a4[0][3] = fmaf(wv[i].w, xv[i].w, a4[0][3]); }
+    } else
     for (int k = lane * 4; k < nH; k += 128) {
         const float4 w = *(const float4 *)(r + k);
         #pragma unroll
@@ -1331,7 +1351,7 @@ struct Engine4 {
     int rs = std::max(mslot, getenv("Q4_RSLOTS") ? atoi(getenv("Q4_RSLOTS")) : 1), rslot = rs < 3 ? 3 : rs + 3;
     int pslot = rs < 2 ? pRING : rs + pRING;             // the n-gram ring reaches back nine, so nine more than the columns
     int xskip = getenv("Q4_XSKIP") ? atoi(getenv("Q4_XSKIP")) : 0;   // timing experiments: leave a kernel out (the tokens mean nothing then)
-    int warmc = getenv("Q4_WARMC") ? atoi(getenv("Q4_WARMC")) : 0;   // chunks of up to this many columns warm the next layer as a step does
+    int warmc = getenv("Q4_WARMC") ? atoi(getenv("Q4_WARMC")) : 8;   // chunks of up to this many columns warm the next layer as a step does
     int few = getenv("Q4_FEW") ? atoi(getenv("Q4_FEW")) : 5;   // up to this many columns get blocks of their own in the small stages
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
@@ -1481,6 +1501,19 @@ struct Engine4 {
     // Q4_WARMH: the next layer's two residual gates as well - a megabyte of tiles and four of bf16 rows each.
     // Measured and off: 4,135 us without, 4,265 with. The gate's stages wait on their own chain, not on these bytes.
     int warmh = getenv("Q4_WARMH") ? atoi(getenv("Q4_WARMH")) : 0;
+    // Q4_WARMP: the warm launches wait for the place in the main chain that is a few stages before the bytes are
+    // wanted. Without it the warm stream depends on nothing but itself: it runs through the forty layers at its own
+    // speed, and how far ahead of the compute it is - too far and the layer's own traffic has pushed the bytes out
+    // again - is an accident of how slow the warm kernel is. Bits: 1 the layer's in product (asked at the layer's
+    // start), 2 its out product and 4 its second gate (asked before the in product), 8 the shared expert and 16
+    // the next layer's first gate (asked before the second gate).
+    // Measured, one stream: no warm 3,536 us a step; the unpaced warm 3,422 with the old kernel and 3,731 with the
+    // fast one (it ran ahead); paced 3,426, of which the in product alone is 3,442 - the other products do not wait
+    // for their bytes. What pacing buys is the chunks: with it a chunk of one to eight columns is 0.05 to 0.17 ms
+    // shorter warm than not, where the unpaced warm made a chunk of eight longer (Q4_WARMC is 8 for that reason).
+    int warmp = getenv("Q4_WARMP") ? atoi(getenv("Q4_WARMP")) : 31;
+    void pace() { CK(cudaStreamWaitEvent(s3, mark(s0))); }
+    void warm_gate(const Hyper &h) { warm_one(h.mix); warm_raw(h.mixu, (size_t)K4 * nR * 2); }
     void warm_raw(const void *p, size_t bytes) { if (p) k4_warm<<<warm, 256, 0, s3>>>((const uint4 *)p, bytes / 16, wsink); }
     void warm_one(const QT &M) {
         if (!M.T) return;
@@ -1560,7 +1593,8 @@ struct Engine4 {
         bool owed = false;                                   // the MLP's write-back is still to be done, by the next gate
         run("embed", [&] { k4_embed<<<B, 256, 0, s>>>(embed, tok, hs); });
         for (int i = 0; i < nLuse; ++i) {
-            if (warm > 0 && warming && i + warmn < nLuse) {  // the next layer's weights, while this one computes
+            if (warmp && warm > 0 && warming && (warmp & 1)) { pace(); warm_one(L[i].in); }
+            if (!warmp && warm > 0 && warming && i + warmn < nLuse) {  // the next layer's weights, while this one computes
                 Lay &w = L[i + warmn];
                 warm_one(w.in); warm_one(w.out); warm_one(w.sgu); warm_one(w.sdown);
                 if (warmh) { warm_one(w.a.mix); warm_raw(w.a.mixu, (size_t)K4 * nR * 2); warm_one(w.m.mix); warm_raw(w.m.mixu, (size_t)K4 * nR * 2); }
@@ -1594,6 +1628,7 @@ struct Engine4 {
             // streams wide is the mixed, nH-wide vector ENTERING layer t + 1 - what its attention side is given.
             for (int t = 0; t < ntap; ++t)
                 if (taps[t] + 1 + tapshift == i) k4_tap<<<B, 256, 0, s>>>(hs, xf, dtap + (size_t)t * B * nH, B, 1);
+            if (warmp && warm > 0 && warming && (warmp & 6)) { pace(); if (warmp & 2) warm_one(l.out); if (warmp & 4) warm_gate(l.m); }
             if (l.delta) {
                 run("deltanet: in product", [&] { mm(l.in, x8, xt, proj, gNIN); });
                 run("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, 1024, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot);
@@ -1619,6 +1654,7 @@ struct Engine4 {
             run("out product", [&] { mm(l.out, x8, xt, yout, nH); });
             if (!fuse) run("write back", [&] { if (wide) k4_write<8><<<B * 8, 256, 0, s>>>(hs, inj, yout, nH);
                                                else      k4_write<1><<<B,     256, 0, s>>>(hs, inj, yout, nH); });
+            if (warmp && warm > 0 && warming && (warmp & 24)) { pace(); if (warmp & 8) { warm_one(l.sgu); warm_one(l.sdown); } if ((warmp & 16) && i + 1 < nLuse) warm_gate(L[i + 1].a); }
             gate(l.m, l.sgu.sign, true, &l, calf ? cn[3] : nullptr, calf ? cn[4] : nullptr, fuse ? 1 : 0);
             side_after_main();
             side([&] {
