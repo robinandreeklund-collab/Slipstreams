@@ -3,6 +3,8 @@
 // k_mmw. Included in q4.cu, inside namespace q4.
 //   k4_grpa<<<(B + 63) / 64, 256>>>, k4_grpb<<<1, 256>>>, k4_grpc<<<(B + 63) / 64, 256>>>; wide_cap(B, 4) wide jobs at most
 //   gate+up: k_mms<C, 4, true, 4>, 512 threads, 65,536 bytes of shared memory; down: k_mmz<C, 4, false>, 256 threads, 16,384
+struct WJob { int expert, job0, n, pad; };                    // n consecutive jobs of eight (one expert)
+inline int wide_cap(int B, int WT) { return (B * mTOPK / 8 + mE) / WT + mE; }
 constexpr int TC = 64, TMAX = 64;                             // columns a tile, tiles at most
 __global__ void k4_grpa(const int *sel, int B, unsigned *mask, unsigned short *cnt) { PDL_WAIT();
     __shared__ unsigned m[mE][2]; const int e = threadIdx.x, t = blockIdx.x, q0 = t * TC * mTOPK, q1 = min(B * mTOPK, q0 + TC * mTOPK);
