@@ -1439,3 +1439,27 @@ A draw: 0.3 stays.
 Ported to the 2B/9B path (v1.cu / serve.cu): nothing from this stretch applies. The block keys belong to the
 indexer attention, the grouping in the expert product to the experts, the absorb branch to the DFlash drafter, the
 rows gate to the n-gram table; serve.cu already had the usage clock that serve_q4 now has.
+
+FINE-TUNING THE DRAFTER ON THIS TARGET (2026-12-15)
+The drafter was trained against the float model; the engine runs a 4-bit, calibrated one. The question was how much
+of the drafter's misses come from that difference. 1,506 chat replies written by the engine (845,390 tokens, 16
+streams, 541 s), the five taps and the greedy pick at every one of 896,422 positions from q4 --taps (18 GB bf16),
+then the drafter in PyTorch (267 M weights trained, the target's head and embedding frozen), a block's seven masks
+weighted exp(-(p-1)/4), 48 replies held out. Accepted tokens a block, argmax against the target's picks:
+
+  before            2.042    top-1 by position 0.692 0.508 0.404 0.335 0.282 0.244 0.219
+  lr 3e-5, 3,000    2.096    0.700 0.515 0.407 0.342 0.293 0.253 0.227   (+2.6 %)
+  lr 1.5e-4, 6,000  2.067    worse than the gentle run at every position past the first
+
+So the quantized target costs the drafter about 3 % of its accepted tokens, not the third the plan hoped for:
+the drafter's misses are its own. Training took 9 minutes for 3,000 steps of 256 blocks.
+
+Through the engine it does not hold. Packed to the same 4-bit tiles (tools/pack_dflash.py, 1 minute) and served,
+the eight texts, best of 3, two rounds each, the replies the same (hashes equal), tok/s:
+                 story  code   explain table  France Once   quicksort thinking
+  drafter as is  545    1,012  722    697    824    584    1,156     839
+  fine-tuned     527    971    727    678    790    569    1,165     836
+Five of eight slower by 2-4 %, none clearly faster. The argmax gain does not survive what the engine does after the
+argmax: the selector's walk (codebooks scored against the hidden it was trained with, frozen here) and the 4-bit
+tiles. Not kept. Training the selector with it, or quantization-aware, could close that, but the ceiling the
+argmax measured is +2.6 %, so the drafter's quality is not where the next large step is.

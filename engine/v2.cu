@@ -7,6 +7,7 @@
 #include <algorithm>
 #include "v1.cu"
 #include <cuda_fp16.h>
+#include "wddm.h"
 
 __device__ __forceinline__ void mma_bf16(float *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
     float d0, d1, d2, d3;
@@ -2480,10 +2481,13 @@ struct Batch {
         // instead of failing, so a configuration that does not fit does not stop - it runs 4 to 60 times slower with
         // nothing in the output to say why. A second card measured the line (round 11, results/rtx-5060-ti): on an
         // 8,151 MiB card, 1,024 tokens x 32 streams at 6,981 MiB fits and 2,048 x 32 at 7,713 spills, with the last
-        // fitting case at 7,293 - so WDDM keeps 0.5 to 0.85 GB for itself and the desktop compositor.
-        // The check is after the fact rather than a prediction, which makes it exact instead of an estimate of
-        // allocations that are spread over four classes and a dozen call sites: what is left is what the driver
-        // says is left. V2_FREE_MB names the margin (0 turns the check off); it warns, and V2_STRICT_MEM=1 makes it stop.
+        // fitting case at 7,293. What tells them apart is how much of this process Windows has put in system memory,
+        // which is settled by the time setup ends (round 14) and which engine/wddm.h reads: 74 MiB when everything is
+        // on the card, 700 or more in every case that ran 10 times slower.
+        // So: when CUDA says less than V2_FREE_MB is free (default 512, 0 = no check), that reading decides, and this
+        // warns past V2_SPILL_MB (default 256). CUDA reaches 0 well before anything spills, and the reading costs
+        // 0.2 s, so it is not taken otherwise. Without the reading (another system, or V2_SPILL_MB=0) low free memory
+        // warns by itself. V2_STRICT_MEM=1 stops instead of warning.
         {
             size_t fr = 0, tot = 0;
             if (cudaMemGetInfo(&fr, &tot) == cudaSuccess) {
@@ -2496,8 +2500,24 @@ struct Batch {
                 if (free_at_start > fr && envi("V2_MEM", 1))
                     fprintf(stderr, "[memory] %.2f GB on the card: %d tokens of context x %d streams\n",
                             (free_at_start - fr) / 1073741824.0, base.ctx, B);
-                const size_t margin = (size_t)envi("V2_FREE_MB", 512) * 1048576;
-                if (margin && fr < margin) {
+                const size_t margin = (size_t)envi("V2_FREE_MB", 512) * 1048576, spill = (size_t)envi("V2_SPILL_MB", 256) * 1048576;
+                const bool low = margin && fr < margin, stop = envi("V2_STRICT_MEM", 0) && !envi("V2_ALLOW_PAGING", 0);
+                cudaDeviceProp pr; int dev = 0; size_t card = 0, sys = 0;
+                const bool known = low && spill && cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&pr, dev) == cudaSuccess &&
+                                   gpu_process_memory(pr.luid, &card, &sys);
+                if (known && sys > spill) {
+                    fprintf(stderr,
+                            "[memory] this does not fit on the card: %.2f GB is on it and %.2f GB is in system memory.\n"
+                            "         Every step will be many times slower. Reduce the context or the streams (this build: %d "
+                            "tokens x %d streams),\n"
+                            "         or close other programs that use the card. V2_STRICT_MEM=1 stops here instead.\n",
+                            card / 1073741824.0, sys / 1073741824.0, base.ctx, B);
+                    if (stop) {
+                        fprintf(stderr, "[memory] stopping rather than running slowly.\n");
+                        exit(3);
+                    }
+                }
+                if (low && !known) {
                     fprintf(stderr,
                             "[memory] %.2f GB of %.2f GB on the card is in use and %.0f MB is free, under the %.0f MB "
                             "this check wants.\n"
@@ -2511,7 +2531,7 @@ struct Batch {
                     // A warning by default: on an 8 GB card the driver reports 0 MB free both for configurations
                     // that spill and for four that run at full speed (8,192 x 8, 4,096 x 16, 2,048 x 24, 1,024 x 32),
                     // so no margin separates them and stopping would refuse working ones.
-                    if (envi("V2_STRICT_MEM", 0) && !envi("V2_ALLOW_PAGING", 0)) {
+                    if (stop) {
                         fprintf(stderr, "[memory] stopping rather than running slowly without saying so.\n");
                         exit(3);
                     }
@@ -2599,7 +2619,7 @@ struct Batch {
         f = fopen(wn.c_str(), "rb"); if (!f || fread(host.data(), 1, total, f) != total) { fprintf(stderr, "cannot read %s\n", wn.c_str()); exit(1); }
         fclose(f);
         CK(cudaMalloc(&mtp_base, total)); CK(cudaMemcpy(mtp_base, host.data(), total, cudaMemcpyHostToDevice));
-        auto q = [&](const char *n) { const std::string a = n; return QMat{(const uint32_t *)(mtp_base + off.at(a + ".W")), (const uint16_t *)(mtp_base + off.at(a + ".S")), (const uint16_t *)(mtp_base + off.at(a + ".B"))}; };
+        auto q = [&](const char *n) { const std::string a = n; return QMat{(const uint32_t *)(mtp_base + off.at(a + ".W")), (const uint16_t *)(mtp_base + off.at(a + ".S")), (const uint16_t *)(mtp_base + off.at(a + ".B")), n}; };
         auto p = [&](const char *n) { return (const float *)(mtp_base + off.at(n)); };
         Engine &e = base;
         M = Layer{}; M.delta = false;
