@@ -361,8 +361,9 @@ engine\serve-q4.exe <packed dir> <tag> <slots> [port, default 8212]
 
 The tag names the weight file inside the packed directory, `q-<tag>.bin`, so a directory packed with more than one
 layout can be served either way. The server hands out `ui/` and answers `GET /v1/info` as `engine\serve.exe` does.
-`ENGINE_CTX` sets the context of every slot, default 2,048. `ENGINE_LONG=131072` gives the first slot that much instead,
-for one long conversation beside short ones: with eight slots of 8,192 it takes 29.9 GB of the card, the drafter
+`ENGINE_CTX` sets the context of every slot, default 2,048. A prompt alone is read `ENGINE_WIDE` tokens a launch, default
+256. `ENGINE_LONG=131072` gives the first slot that much instead,
+for one long conversation beside short ones: with eight slots of 8,192 it takes 30.4 GB of the card, the drafter
 included. `usage.prompt_tokens_details.cached_tokens` is the number of prompt tokens a request did not have to read again.
 `ENGINE_DRAFTER=<packed drafter dir>` loads a draft model, and the
 server proposes blocks while one request has it to itself; the drafter's kernels sit behind `#ifdef D_H`, so

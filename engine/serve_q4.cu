@@ -104,7 +104,7 @@ struct Server4 {
     long long nsteps = 0, ntok = 0, ncalls = 0; int cur_n = 0;
     std::deque<Scripted4> script; bool scripted = false;
     std::vector<Outgoing> pend;
-    int CH = 0; std::vector<int> hsizes, isizes; std::map<int, cudaGraphExec_t> mgraphs; C4 *rst_dev = nullptr; long long nmixed = 0, nprompt = 0;
+    int CH = 0, WIDE = 0; std::vector<int> hsizes, isizes; std::map<int, cudaGraphExec_t> mgraphs; C4 *rst_dev = nullptr; long long nmixed = 0, nprompt = 0;
     // One stream with the drafter (ENGINE_DRAFTER=<packed drafter>): while a single request has the engine to itself
     // its launches are blocks the drafter proposed, verified exactly; see solo_round.
     q4::Drafter dr; bool drafting = false; int DW = 8, solo = -1, held = 0; std::vector<int> swid; std::map<int, cudaGraphExec_t> sgraphs;
@@ -126,7 +126,10 @@ struct Server4 {
         using namespace q4;
         Bmax = slots_; ctx = ctx_; if (const char *v = getenv("ENGINE_LONG")) e.lng = atoi(v);
         CH = getenv("ENGINE_CHUNK") ? std::max(0, atoi(getenv("ENGINE_CHUNK"))) / 8 * 8 : 128;
-        e.load(dir, tag, Bmax, ctx, CH ? (Bmax + 7) / 8 * 8 + CH : 0); ctx = e.ctx; lastpick.assign(Bmax, tEOS);
+        // A prompt alone goes in launches of up to ENGINE_WIDE columns: every weight of the experts is read once a launch,
+        // so wide ones are cheaper a token. Beside others' decoding CH is the limit: they wait for the launch.
+        WIDE = CH && getenv("ENGINE_DRAFTER") ? std::max(CH, (getenv("ENGINE_WIDE") ? atoi(getenv("ENGINE_WIDE")) : 256) / 8 * 8) : CH;
+        e.load(dir, tag, Bmax, ctx, CH ? std::max((Bmax + 7) / 8 * 8 + CH, WIDE) : 0); ctx = e.ctx; lastpick.assign(Bmax, tEOS);
         for (int b : {1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128}) if (b < Bmax) sizes.push_back(b);
         sizes.push_back(Bmax);
         slots.resize(Bmax); emit.resize(Bmax);
@@ -154,9 +157,9 @@ struct Server4 {
         if (const char *dd = getenv("ENGINE_DRAFTER")) if (*dd && CH && e.lazy) {
             DW = getenv("ENGINE_DRAFT") ? std::min(std::max(atoi(getenv("ENGINE_DRAFT")), 2), dBLOCK) : dBLOCK;
             if (e.rs <= DW) { fprintf(stderr, "[serve] the drafter needs Q4_RSLOTS=%d or more\n", DW + 1); exit(2); }
-            for (int v : {8, 16, 32, 64, 128}) if (v < CH) swid.push_back(v); swid.push_back(CH);
+            for (int v : {8, 16, 32, 64, 128, 256}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
             const int taps[5] = {19, 23, 27, 31, 35}; for (int t = 0; t < 5; ++t) e.taps[t] = taps[t];
-            e.dtap = e.z<float>((size_t)5 * (CH + 8) * nH);
+            e.dtap = e.z<float>((size_t)5 * (std::max(CH, WIDE) + 8) * nH);
             dr.e = &e; dr.load(dd, "t4"); drafting = true;
             if (sufmin > 0) { SW = std::min(getenv("ENGINE_SUFW") ? atoi(getenv("ENGINE_SUFW")) : 16, 16); if (e.rs <= SW) SW = std::max(e.rs - 1, DW); }
             for (int w = 1; w <= std::max(DW, sufmin > 0 ? SW : 0); ++w) for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; sgraph(w, true); }
@@ -174,7 +177,7 @@ struct Server4 {
         if (CH) {
             const int top = (Bmax + 7) / 8 * 8;
             hsizes.push_back(0); for (int v : {8, 16, 24, 32, 48, 64, 96, 128, 192}) if (v < top) hsizes.push_back(v); hsizes.push_back(top);
-            for (int v : {8, 16, 32, 64, 128}) if (v < CH) isizes.push_back(v); isizes.push_back(CH);
+            for (int v : {8, 16, 32, 64, 128, 256}) if (v < CH) isizes.push_back(v); isizes.push_back(CH);
             for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int h : hsizes) for (int i : isizes) mgraph(h, h + i); }
         }
     }
@@ -430,7 +433,10 @@ struct Server4 {
             e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
             e.beyond = reach(s.pos, T); moved(b); CK(cudaGraphLaunch(sgraph(T, false), e.s));
             send();                                          // what an earlier request left, if anything
-            dr.absorb(n, T, s.pos); tailed = false;
+            // The drafter sees the last D_WINDOW positions: those of a long prompt that will have left its window when it
+            // first proposes are not given to it.
+            if (np - 1 - (s.pos + n) < D_WINDOW) dr.absorb(n, T, s.pos); else dr.nctx = s.pos + n;
+            tailed = false;
             for (int i = 0; i < n; ++i) { s.p2 = s.p1; s.p1 = p[s.fed + i]; }
             s.fed += n; s.pos += n; nprompt += n; keep_here(b, true);
             if (leave) { CK(cudaStreamSynchronize(e.s)); solo = -1; }   // a prompt launch commits: nothing to hand over
@@ -716,7 +722,7 @@ int main(int argc, char **argv) {
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin\n", argv[1]); return 1; }
     const auto t0 = clk::now();
     sv.init(argv[1], argv[2], slots, ctx);
-    fprintf(stderr, "[serve] ready in %.1f s: %d slots, context %d, %zu + %zu graphs, up to %d prompt positions per launch\n", ms(t0, clk::now()) / 1e3, slots, sv.ctx, sv.graphs.size(), sv.mgraphs.size(), sv.CH);
+    fprintf(stderr, "[serve] ready in %.1f s: %d slots, context %d, %zu + %zu graphs, up to %d prompt positions per launch\n", ms(t0, clk::now()) / 1e3, slots, sv.ctx, sv.graphs.size(), sv.mgraphs.size(), std::max(sv.CH, sv.WIDE));
     if (argc > 5 && !strcmp(argv[4], "--script")) {
         // Lines: <first step at which the request may start> <max tokens> <prompt id> ...
         FILE *f = fopen(argv[5], "r"); if (!f) { fprintf(stderr, "cannot open %s\n", argv[5]); return 1; }

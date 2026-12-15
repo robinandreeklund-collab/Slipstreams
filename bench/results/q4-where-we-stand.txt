@@ -1598,3 +1598,27 @@ The step is as fast as before (tools/proof.py: +0.04 % over 5 pairs; with drafts
 slots' beginnings in a __constant__ and was 2.5 % slower; they are an argument of the kernels now.
 Reading a prompt is the slow part: about 3,700 tokens a second.
 usage.prompt_tokens_details.cached_tokens: 0 on these prompts when cold, 32,324 of 32,359 and 129,112 of 129,147 on the next turn.
+
+Reading a prompt: 34.5 s to 19.0 s at 128K tokens (2026-12-15)
+--------------------------------------------------------------
+First the timeline (Q4_STAMP=1 Q4_NOFORK=1): the card's own clock after every stage inside the captured launch. Leaving
+stages out (--widthmap) says nothing for wide launches: the router then chooses other experts and everything moves.
+ms a launch of 128 columns, one sequence, random tokens, context 8,192:
+                                before    after
+  attention: softmax             4.24      2.8     32 sums over a warp at once (31 exchanges, not 160); a block goes through
+                                                   eight chunks of keys, the next asked for while it computes
+  gate: up and mix               3.84      2.4     the activation once, not in every block; weights in one go; shared memory laid
+                                                   out so a step of a warp reads one line of 128 bytes, not eight
+  experts: gate+up, down         7.27      5.7     no more blocks than there can be jobs (352, not 1,024); rows in sets
+  router: group                  1.28      0.33    a bit a column for every expert
+  attention: select, 128K text   2.45      1.02    a block has its block keys in registers for 32 columns
+  last layer                                       only its keys and values: nobody reads a prompt's output
+The launch: 24.7 to 19.6 ms. The experts are 350 MB a layer, more than the cache, so they cost what memory takes to hand
+them out, once a launch: wider launches are cheaper a token. On a real text of 32,345 tokens: 128 columns 20.2 ms, 256
+34.6, 384 48.9, 512 63.6, that is 6,340 / 7,370 / 7,780 / 7,940 tokens a second (5,350 with the old kernels).
+Over HTTP the drafter was also given every position of the prompt, though it sees the last 2,048: 3 ms a launch.
+Over HTTP, eight slots of 8,192 and the long one, 256 columns (ENGINE_WIDE), time to the first token:
+  32,3xx tokens    8.2 -> 4.6 s          129,1xx tokens    34.5 -> 19.0 s      (512 columns: 4.3 and 17.6 s, 0.4 GB more)
+The signature is the same at every width and with the old kernels; 21 of 21 replies over HTTP are the ones from before.
+Tried and left out: sharing a chunk's keys between sixteen columns. Faster when they read the same ones; on a real text
+neighbours choose differently, and it took 4.7 ms where the loop takes 3.0.
