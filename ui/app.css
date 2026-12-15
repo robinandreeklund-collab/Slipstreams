@@ -293,3 +293,31 @@ body[data-live="1"] .i-stop { display: block; }
 
 .model-foot, .model-err { margin: 5px 4px 2px; padding: 6px 5px 0; border-top: 1px solid var(--ln2); font-size: 12px; color: var(--ink3); line-height: 1.5; }
 .model-err { color: var(--bad); }
+
+/* ---------------------------------------------------------------- the panel of numbers
+   Docked to the right edge. Above 1100px the page makes room for it and the conversation re-centres in what
+   is left, so nothing is covered; below that it floats over the margin and carries a shadow to say so. */
+.stats { position: fixed; z-index: 9; top: var(--bar); right: 0; width: min(300px, 100vw - 20px); max-height: calc(100dvh - var(--bar));
+  overflow-y: auto; overscroll-behavior: contain; padding: 15px 18px 24px;
+  background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(10px);
+  border-left: 1px solid var(--ln2); box-shadow: -14px 0 28px -22px rgba(0, 0, 0, .5);
+  font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink3); }
+@media (min-width: 1100px) { body[data-stats="1"] { padding-right: 300px; } .stats { box-shadow: none; } }
+.st-top { display: flex; align-items: center; gap: 8px; }
+.st-title { flex: 1; font-weight: 400; font-size: 12px; letter-spacing: .02em; color: var(--ink2); }
+.st-x { width: 26px; height: 26px; }
+.st-x svg { width: 15px; height: 15px; }
+.st-now { margin-top: 12px; padding: 9px 11px; background: var(--well); border-radius: 9px; color: var(--ink2); }
+.st-now b { font-weight: 400; color: var(--ac); }
+.st-count { margin-top: 4px; }
+.st-sec { margin-top: 17px; }
+.st-k { display: block; margin-bottom: 6px; color: var(--ink2); }
+.st-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; line-height: 1.75; }
+.st-row b { font-weight: 400; color: var(--ink); }
+.st-row.dim b { color: var(--ink2); }
+.st-u { color: var(--ink3); }
+.st-none { margin-top: 2px; opacity: .8; }
+.st-foot { margin-top: 19px; padding-top: 13px; border-top: 1px solid var(--ln2); line-height: 1.6; opacity: .82; }
+.spark { display: block; width: 100%; height: 28px; margin: 8px 0 3px; fill: none; stroke: var(--ac); stroke-width: 1.4;
+  stroke-linejoin: round; stroke-linecap: round; }
+.spark .base { stroke: var(--ink3); stroke-width: 1; stroke-dasharray: 3 4; opacity: .5; }

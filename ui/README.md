@@ -90,6 +90,19 @@ figures, no badge and no colour, except that the rate is in the project's teal w
 it, dimmer, the engine's own clock says the same two figures as the engine measured them. A finished
 conversation becomes its own log of what the engine did, and of what the socket cost. Nothing about it shouts.
 
+**One answer is one sample, and the panel says so.** The line under an answer says what that answer cost; it
+cannot say whether it was a good one. The panel on the right holds the whole conversation: median, highest and
+lowest for the arrival rate, for the engine's own rate and for the time to the first token, the number of answers
+each figure rests on, and a run chart of one point per answer with the median dashed behind it. Drift as the
+context fills is what a median hides and what the chart is there for. It never averages across answers' tokens,
+because a long answer and a short one are not one measurement, and it never folds the two clocks together --
+each keeps its own column, and when a server sends no clock the column says so rather than quietly borrowing the
+other. With a single answer it says *the one answer* and no median, since a median of one is that one number
+wearing a better word. Nothing is asked of the engine for any of it: every figure is read back off what the page
+already recorded as each answer settled, and the only work done while an answer arrives is one short line of
+text, written in a frame that was going to be painted anyway. Above 1,100 px the page makes room and the
+conversation re-centres; below that the panel floats over the margin, and the button in the bar puts it away.
+
 **Tokens arrive faster than a screen refreshes.** At 1,621 tok/s a token lands every 0.62 ms; a browser repaints
 every 8 to 16 ms. Writing to the DOM per token would mean about 1,500 layouts a second, and the page would
 stutter -- the engine would look *slower* than it is. Arriving pieces are therefore collected in a string and the
