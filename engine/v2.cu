@@ -2483,7 +2483,7 @@ struct Batch {
         // fitting case at 7,293 - so WDDM keeps 0.5 to 0.85 GB for itself and the desktop compositor.
         // The check is after the fact rather than a prediction, which makes it exact instead of an estimate of
         // allocations that are spread over four classes and a dozen call sites: what is left is what the driver
-        // says is left. V2_FREE_MB names the margin (0 turns the check off) and V2_ALLOW_PAGING=1 proceeds anyway.
+        // says is left. V2_FREE_MB names the margin (0 turns the check off); it warns, and V2_STRICT_MEM=1 makes it stop.
         {
             size_t fr = 0, tot = 0;
             if (cudaMemGetInfo(&fr, &tot) == cudaSuccess) {
@@ -2501,14 +2501,17 @@ struct Batch {
                     fprintf(stderr,
                             "[memory] %.2f GB of %.2f GB on the card is in use and %.0f MB is free, under the %.0f MB "
                             "this check wants.\n"
-                            "         The driver will page the overflow to system memory instead of failing, which "
+                            "         The driver may page the overflow to system memory instead of failing, which "
                             "costs 4 to 60 times the step time\n"
-                            "         with no error. Reduce the context or the streams (this build: %d tokens x %d "
-                            "streams), or set\n"
-                            "         V2_ALLOW_PAGING=1 to run anyway, or V2_FREE_MB to move the margin.\n",
+                            "         with no error. If steps are slow, reduce the context or the streams (this build: "
+                            "%d tokens x %d streams).\n"
+                            "         V2_STRICT_MEM=1 stops here instead; V2_FREE_MB moves the margin.\n",
                             (tot - fr) / 1073741824.0, tot / 1073741824.0, fr / 1048576.0, margin / 1048576.0,
                             base.ctx, B);
-                    if (!envi("V2_ALLOW_PAGING", 0)) {
+                    // A warning by default: on an 8 GB card the driver reports 0 MB free both for configurations
+                    // that spill and for four that run at full speed (8,192 x 8, 4,096 x 16, 2,048 x 24, 1,024 x 32),
+                    // so no margin separates them and stopping would refuse working ones.
+                    if (envi("V2_STRICT_MEM", 0) && !envi("V2_ALLOW_PAGING", 0)) {
                         fprintf(stderr, "[memory] stopping rather than running slowly without saying so.\n");
                         exit(3);
                     }
