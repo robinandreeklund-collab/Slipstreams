@@ -96,7 +96,7 @@ struct Server4 {
     q4::Drafter dr; bool drafting = false; int DW = 8, solo = -1, held = 0; std::vector<int> swid; std::map<int, cudaGraphExec_t> sgraphs;
     long long nsolo = 0, sguess = 0, sconf = 0, sblocks = 0;
     bool giveup = false, tailed = false; int wfail = 0, wrounds = 0; double wtok = 0, wms = 0, stepms = getenv("ENGINE_STEPMS") ? atof(getenv("ENGINE_STEPMS")) : 4.3; long long ngiveup = 0;
-    float dthr = getenv("ENGINE_DTHR") ? (float)atof(getenv("ENGINE_DTHR")) : 0.2f;
+    float dthr = getenv("ENGINE_DTHR") ? (float)atof(getenv("ENGINE_DTHR")) : 0.3f;   // 0.3 against 0.2, four runs of five texts each: story 516 -> 527, explain 691 -> 701, table 647 -> 661, code 974 -> 980, quicksort 1,131 -> 1,125 tok/s
     // The context's own drafter beside the block drafter: where the last SUFMIN or more tokens occurred before, what
     // followed them there is the guess, up to SW - 1 columns (at most 15: the DeltaNet log holds 16). A quotation, a
     // repeated structure, code that refers to itself - text the block drafter calls token by token, this calls whole.

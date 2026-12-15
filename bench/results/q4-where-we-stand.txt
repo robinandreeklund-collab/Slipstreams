@@ -1315,3 +1315,17 @@ fewer cost confirmed guesses (51.3 %), more cost time. Nor the gate's down produ
 (k4_mix_dk: a block of eight columns, a slice and four sets, k4_mix_dn's product without its norm): each warp's chain
 of decoding and sixteen products is as long as in k_mmq's seventeen blocks, so the call was 6.8 us exposed against
 5.9, and the up stage reading sixteen slices a value was 100 us a launch slower: eight columns 4.41 -> 4.52 ms.
+
+THE GUESSES' THRESHOLD AGAIN
+A drafted round guesses as far as the product of the drafter's confidences stays above ENGINE_DTHR. Set at 0.2 when a
+column cost more; swept again over HTTP, five texts best of 3 a value (story, code, explain, table, quicksort):
+0.1 and 0.15 lower everywhere (story 500 and 508), 0.25 and 0.4 no better than 0.3, and 0.2 against 0.3 four runs
+each, alternating: story 516 -> 527, explain 691 -> 701, table 647 -> 661, code 974 -> 980, quicksort 1,131 ->
+1,125 tok/s (means). The default is 0.3.
+  HTTP drafted, best of 3, the same replies: story 521.4, code 966.6, explain 694.4, table 654.6, France 775.2,
+    Once 567.5, quicksort 1,174.6, thinking 816.8 tok/s
+Not kept: k4_gdn_cl4 in three phases (every column's convolution and q and k norms together behind two barriers, the
+state's walk in registers alone, every column's output norm after one cluster barrier): 0 picks differ once the
+squares were rounded as the stored ones had been (__fmul_rn: otherwise contracted into the tree's additions, 6 picks
+differ), but no faster - one column 2.355 -> 2.381 ms, four 3.42 -> 3.40, eight 4.47 -> 4.48 - so the barriers were
+not what a column costs.
