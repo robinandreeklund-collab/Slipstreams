@@ -1463,3 +1463,69 @@ Five of eight slower by 2-4 %, none clearly faster. The argmax gain does not sur
 argmax: the selector's walk (codebooks scored against the hidden it was trained with, frozen here) and the 4-bit
 tiles. Not kept. Training the selector with it, or quantization-aware, could close that, but the ceiling the
 argmax measured is +2.6 %, so the drafter's quality is not where the next large step is.
+
+WHAT DRAFTING SEVERAL REQUESTS AT ONCE COULD GIVE (2026-12-15)
+q4 --chunk S*n --seg n --streams S --vary: S sequences, n positions each, in one launch; ms a launch (24-token
+prompt, the chunk path, so about 1.2 ms above a step at one stream):
+  S \ n      1       2       3       4
+  1        3.53    3.66    3.95    4.25
+  2        3.85    4.32    4.87    4.83
+  4        4.70    5.01    7.30    7.62     (12 columns pad to 16)
+  8        5.63    7.95    9.23   10.22
+  16       8.96   11.17   14.05   16.29
+  32      12.86   17.59   23.46   27.63
+A column costs about 0.15 ms once the launch is past 32 columns. With prose's acceptance (about 1.6 / 2.0 / 2.3
+tokens a sequence at 2 / 3 / 4 columns) the best width gives tokens per ms of: 2 streams +83 %, 4 +50 %, 8 +27 %,
+16 +26 %, 32 +17 %, before the drafter's own cost. So drafting every request is worth most at 2-8 requests, and at 32
+it is worth less than making a wide launch cheaper: 128 columns at 27.6 ms, against about 10 ms to read every weight
+once, is the larger gap there. Profile at 64 streams: DeltaNet state 27 %, expert gate+up 18 %, gate up-and-mix 10 %.
+
+Q4_HALF MEASURED FOR QUALITY (2026-12-15), AND LEFT OFF
+The DeltaNet state's rows in half precision, the question left open above. Against the float model, the 48 held-out
+documents (stream_eval4.py, 1,536 positions): KL 0.0643 fp32 against 0.0656 half, a paired difference of +0.0013 +-
+0.0031 by document, top-1 91.5 % against 91.4 %. Within the noise. But on 16 of the engine's own long replies (17,053
+positions, up to 1,500 of context) the greedy pick differs from fp32's at 4.1 % of positions, 3-5 % at every depth -
+the float model is not at hand at those lengths, so whether half is worse there cannot be said, only that it is
+different. And the step: 2,318 against 2,339 us at one stream, best of three each, 1 %. Not worth a different answer
+at one in twenty-five positions. It stays off; for many slots (27 % of a 64-stream step is the state) it remains the
+option it was.
+
+THE GATE'S ROUNDING INSIDE ITS UP AND MIX: MEASURED, NOT KEPT (2026-12-15)
+k4_mix_up1 with the rounding after it in the same kernel: each of the 128 blocks of a column counts itself done on a
+counter, the last four wait for the count and round a piece of 512 each with k4_emit_w's arithmetic. Bit-exact
+(11e0b3e2), and slower, three runs each of 127 tokens: 2,303-2,313 us best against 2,252-2,254, means 2,392-2,399
+against 2,334-2,347. Under programmatic launch the rounding kernel's blocks are already resident at their wait when
+the up and mix ends, so the boundary costs almost nothing; the counter's atomics, fences and the wait cost more than
+that. Kernel boundaries alone are not where the step's time is.
+
+A TEXT THE MACHINE HAS NOT SEEN: THE N-GRAM TABLE FROM DISK, AND THE 4-BIT TABLE IN MEMORY (2026-12-15)
+Every HTTP figure above is the best of three runs of one text, and that hid a cost: the 41 GB bf16 table is mapped
+from its files, so a text's first run waits for the disk row by row. Through the server with the drafter, 8,192
+context, new prompts, first run against third: a Go program 626 -> 848 tok/s, a Rust parser 685 -> 874, an
+explanation 392 -> 529. The 4-bit table (ngram-q4.bin, 11.5 GB, coded on 12-14 but never read by the engine) is now
+read whole into memory at start when the pack has an ngram4.txt, and a row is decoded to bf16 on the way to the
+device. New prompts, first run against third: TypeScript 831 / 832, Kotlin 813 / 821, an explanation 520 / 519. Ready
+in 9.6 s instead of 5.9. KL against the float model 0.0659, top-1 91.4 % (0.0643 and 91.5 % with the bf16 table).
+Replies differ from the bf16 table's. Q4_NG4=0 keeps to the bf16 files.
+
+What the drafter gives by kind of text, same server, plain steps 389: Swedish chat 390-461, English chat 623, code
+931, an English sum with thinking 1,090. The eight bench texts are English and code; they do not speak for Swedish.
+Plain steps are 389 tok/s at 8,192 of context and 427 at 2,048: not yet explained.
+
+LONG CONVERSATIONS: THE ATTENTION'S SELECTION (2026-12-15)
+With a context above the attention's budget (2,048 keys) every launch scored all finished blocks of keys, a thread a
+block and a value at a time, also while everything fits and nothing is to be chosen: 176 us a step at position 200 and
+884 at 1,900 (the softmax itself 143 and 172), and past the budget it ranked every score against every other. Now:
+  no selection at all in launches whose positions stay within the budget (a second set of graphs, Engine4::beyond);
+  past it, scores 64 blocks a kernel block with a lane four values, the best 512 found by counting bytes of the scores;
+  the attention reads the chosen keys through their list, 2,048 keys and the tail whatever the position.
+Through the server, drafter on, 500 tokens of an HTML game behind a growing prompt, tok/s before and after:
+  prompt      34   1,213   2,288   3,343   5,028   6,661
+  before   1,147     910     835     721     619     514
+  after    1,212   1,060   1,034   1,004   1,122   1,051
+  plain      426     418     407     406     405     405
+Replies with and without the drafter are equal at all six. Against the old build: the same picks at all 4,096 positions
+below 2,048; above, 296 of 7,904 differ (the sums come in another order), the reply's next token hit 86.87 / 86.03 %
+against 86.99 / 86.16 %. The choice itself against the old one: 1 of 7,424,000 blocks not the same.
+Time to the first token still grows with the conversation, 1.2 s at 5,000 tokens: every turn reads all of it again.
+Not ported to 2B/9B: this selection is Qwen4's own.

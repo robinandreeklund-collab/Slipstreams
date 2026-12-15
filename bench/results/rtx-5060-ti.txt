@@ -641,3 +641,86 @@ Interleaved, min / median, no knob set unless named:
   2B, 1 stream   default 2,145 / 2,153   V2_PF1=-1 2,490 / 2,490   (the conveyor still wins 14 % on the 2B)
 -> The rule fires on the 9B and not on the 2B, and the 9B's default now equals conveyor-off to within 2 us (round 11:
    9,885). Tokens unchanged throughout.
+
+==================================================================================================================
+Round 13 at 8296c5e: the free-memory check, run on the card that spills
+==================================================================================================================
+Merged main up to 8296c5e (includes 414a6aa and a4549a0). Rebuilt. Both checks unchanged: 2B FBA0FC30... and 9B
+338DE218..., 0 rows off, token lines equal.
+
+The 9B, one-token prompt. "check" is a run with no knob set. "free" is cudaMemGetInfo's answer at the check, read with
+V2_ALLOW_PAGING=1 V2_FREE_MB=100000. "card" and "system" are Windows' own counters for the engine's process
+(GPUProcessMemory, dedicated and shared, the peak of a run with V2_FREE_MB=0), and the step is from that same run.
+
+  context x streams   check      free       card       system     step          verdict
+   1,024 x  1         serves   1,384 MB   4,624 MiB     74 MiB     9.9 ms       right
+   4,096 x  8         serves     612 MB   5,396 MiB     74 MiB    11.1 ms       right
+   8,192 x  8         REFUSES      0 MB   6,426 MiB     74 MiB    11.2 ms       WRONG, it fits
+   4,096 x 16         REFUSES      0 MB   6,702 MiB     74 MiB    12.9 ms       WRONG, it fits (again: 12.7 ms)
+   1,024 x 32         REFUSES      0 MB   6,226 MiB     74 MiB    17.1 ms       WRONG, it fits
+   2,048 x 24         REFUSES      0 MB   6,538 MiB    138 MiB    17.4 ms       WRONG, it fits
+   2,048 x 32         refuses      0 MB   6,659 MiB    836 MiB   122   ms       right, but see below
+      the same, again                     7,192 MiB    138 MiB    22.2 ms       did not spill this time
+   1,024 x 48         refuses      0 MB   6,535 MiB  1,022 MiB   250   ms       right
+   4,096 x 24         refuses      0 MB   6,850 MiB  1,308 MiB   286   ms       right
+   8,192 x 16         refuses      0 MB   6,486 MiB  2,416 MiB   200   ms       right
+
+What it says
+  * All four configurations that spilled in round 11 are refused with status 3. But so are four that run at full
+    speed, and those are the useful ones: the check cuts this card from 16 streams to 8 at 4,096 tokens.
+  * No margin repairs it. Free reads 0 MB for the rows that fit and for the rows that spill, so every V2_FREE_MB above
+    0 refuses both, and 0 turns the check off.
+  * What does separate them is the process's own system-memory use: 74-138 MiB when it fits, 836 MiB or more when
+    it spills. NOT tested: whether that number is already up at the end of setup, where the check sits, or only once
+    the steps run. These are peaks over a whole run.
+  * The line itself moves. 2,048 x 32 spilled in two runs (round 11 and here) and ran clean in two others here
+    (16.1 ms forced, 22.2 ms above). The desktop's own use fell from 1,971 to 140 MiB over the round as Windows
+    evicted it for the engine, which is the likely reason but was not isolated.
+  * The "[memory] N GB on the card" line is not right on this card. It says 5.50 GB (GiB, 5,632 MiB) for the 9B at
+    1,024 x 8, repeatably, where Windows counts 4,624 MiB for the process. Once free reaches 0 it sticks at 6.85
+    whatever the configuration. The first reading, free_at_start, appears to count memory the desktop holds but can
+    be made to give up; that cause is inferred.
+
+Corrections to my own earlier rounds
+  * After round 12 I told the main session that a 512 MB margin would accept every configuration that fit. That was
+    wrong, and the data to see it was in round 11: 4,096 x 16 peaked at 7,701 MiB in use and ran at full speed,
+    above the lowest spilling row (7,658). I left that row out of the bracket. The 512 MB default rests on it.
+  * Round 11's engine figures are peak minus idle, and the idle reading moves as Windows evicts the desktop. Windows'
+    per-process counter confirms them within 11 MiB at 1,024 x 1, 4,096 x 8, 8,192 x 8, 2,048 x 24 and 1,024 x 32.
+    4,096 x 16 was too low: 6,278 MiB there, 6,702 here (7.03 GB).
+
+==================================================================================================================
+Round 14 at e37043e: the warning works, and a spill is visible before the first step
+==================================================================================================================
+Merged main up to e37043e. Rebuilt. Both checks unchanged: 2B FBA0FC30... and 9B 338DE218..., 0 rows off, token lines
+equal.
+
+The warning: 9B at 4,096 x 16 prints it and serves (status 0, 14.2 ms a step). With V2_STRICT_MEM=1 the same run stops
+with status 3. The [memory] line still reads 6.85 GB there, as in round 13.
+
+When the process's system-memory use rises (Windows' GPUProcessMemory shared usage, polled about every 11 ms; "check" is
+the last sample before the [memory] line was seen, 1-9 ms earlier). Three rounds, MiB, 9B, one-token prompt, 20-60 steps:
+
+  context x streams    at the check          peak after            ms a step
+   8,192 x  8            74    74    74       74    74    74       12.8   12.4   12.5
+   4,096 x 16            74    74    74       74    74    74       14.4   13.6   14.2
+   2,048 x 24            74    74    74       74    74    74       16.8   16.1   16.5
+   1,024 x 32            74    74    74       74    74    74       18.8   18.2   18.4
+   2,048 x 32            74    74    74       74    74    74       18.7   18.4   18.5
+   1,024 x 48           116   116    74      116   116    74       36.5   34.7   24.8
+   4,096 x 24           818   770   760      818   784   760        218    377    198
+   8,192 x 16         1,528 1,408 1,442    1,528 1,450 1,442        139    192    418
+
+What it says
+  * The spill happens while setup allocates, not once the steps run. The value at the check is the final one to within
+    42 MiB in all 24 runs, so a check at the end of setup can use it. No warm-up steps are needed.
+  * 74 MiB is the floor: it is there from the first sample, before any weights are loaded. Every severe slowdown in
+    rounds 13 and 14 (122 ms a step or more) has at least 760 MiB, and every run at 138 MiB or less stays under 37 ms.
+    A threshold of 256 MiB sits in that gap.
+  * Below it there is a small grey zone: 1,024 x 48 with 116 MiB ran at 35-37 ms against 25 with 74. A 256 MiB
+    threshold would not report that.
+  * 2,048 x 32 and 1,024 x 48 spilled hard in round 13 and not here. The same configuration can land on either side
+    from one hour to the next, so a fixed table of what fits is only a guide near the line; a reading at startup is not.
+  * Read from outside the process. DXGI's QueryVideoMemoryInfo (non-local segment) should give the engine the same
+    number from inside, but that call is still untested.
+  * Step times here are from short runs with a counter being polled, so they are 5-15 % above the clean ones.

@@ -21,6 +21,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <atomic>
+#include <thread>
+#include <immintrin.h>
 #include <windows.h>                                         // file mappings for the n-gram table
 // PROGRAMMATIC LAUNCH. Every captured graph turns its kernel-to-kernel edges programmatic, and every kernel starts by
 // waiting for the one before it to finish with its writes seen (griddepcontrol.wait; nothing at all when it was not
@@ -1533,26 +1536,107 @@ __global__ void k4_attn_sel(const float *iqb, const float *IG, float *score, uns
 // rescales the blocks to the common maximum and adds them. The grid covers the whole context and a block past the
 // position returns at once, so the graph is the same at every position.
 // W: [column][key head][block][query head of it][aHD]; MS: the same down to the query head, {maximum, sum}.
-constexpr int aCK = 32, aHK = aQH / aKVH;
+// Past the budget only the chosen blocks of keys are read, through their list (k4_attn_choose): aBUDGET keys and the
+// few behind the last finished block, so the work stops growing with the position.
+constexpr int aCK = 32, aHK = aQH / aKVH, aCAP = aBUDGET / aRATIO;
+__host__ __device__ constexpr int anck(int ctx) { return ctx / aCK < aBUDGET / aCK + 1 ? ctx / aCK : aBUDGET / aCK + 1; }   // blocks of keys a column's attention has
+// The selection, in two kernels, run only by launches that may pass the budget (Engine4::beyond). k4_attn_sel above gave a
+// thread one block of keys at a time, a load and a multiply-add a value, and ranked every score against every other;
+// it also did the scores where nothing was to be chosen: 884 us a step at position 1,900, against 144 for the softmax.
+// Scores: aSB finished blocks a kernel block, a warp a score, the values spread over its lanes.
+constexpr int aSB = 64;
+static_assert(aID == 128 && aBUDGET % aCK == 0, "a lane holds four values of a block key");
+__global__ void k4_attn_score(const float *iqb, const float *IG, float *score, const int *posd, int ctx, const Col *cc) { PDL_WAIT();
+    const int nb = ctx / aRATIO, per = (nb + aSB - 1) / aSB, b = blockIdx.x / per, k0 = blockIdx.x % per * aSB; if (cc && cc[b].slot < 0) return;
+    const int pos = cc ? cc[b].pos : posd[b], sb = cc ? cc[b].slot : b, done = (pos + 1) / aRATIO, lane = threadIdx.x & 31, w = threadIdx.x >> 5;
+    if (done <= aCAP || k0 >= done) return;
+    float4 q[aIH], g[aSB / 8];
+    #pragma unroll
+    for (int h = 0; h < aIH; ++h) q[h] = *(const float4 *)(iqb + ((size_t)b * aIH + h) * aID + 4 * lane);
+    #pragma unroll
+    for (int i = 0; i < aSB / 8; ++i) g[i] = *(const float4 *)(IG + ((size_t)sb * nb + min(k0 + w + 8 * i, nb - 1)) * aID + 4 * lane);
+    #pragma unroll
+    for (int i = 0; i < aSB / 8; ++i) {
+        float sc = 0;
+        #pragma unroll
+        for (int h = 0; h < aIH; ++h) {
+            float d = g[i].x * q[h].x; d = fmaf(g[i].y, q[h].y, d); d = fmaf(g[i].z, q[h].z, d); d = fmaf(g[i].w, q[h].w, d);
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) d += __shfl_xor_sync(0xffffffffu, d, o);
+            sc += fmaxf(d, 0.0f);
+        }
+        const int k = k0 + w + 8 * i;
+        if (lane == 0 && k < done) score[(size_t)b * nb + k] = sc;
+    }
+}
+// The best aCAP of them, ties to the older block, as an ascending list. The scores are not negative, so they order as
+// their bits: the aCAP-th largest is found a byte at a time by counting, and one pass more writes the list.
+__global__ void k4_attn_choose(const float *score, int *list, const int *posd, int ctx, const Col *cc) { PDL_WAIT();
+    extern __shared__ unsigned su[];                         // [ctx / aRATIO] the scores' bits
+    __shared__ int hist[256], wt[8]; __shared__ unsigned pick; __shared__ int left, ties;
+    const int b = blockIdx.x; if (cc && cc[b].slot < 0) return;
+    const int pos = cc ? cc[b].pos : posd[b], done = (pos + 1) / aRATIO, t = threadIdx.x, lane = t & 31, w = t >> 5; if (done <= aCAP) return;
+    const float *sc = score + (size_t)b * (ctx / aRATIO);
+    for (int i = t; i < done; i += 256) su[i] = __float_as_uint(sc[i] + 0.0f);
+    if (t == 0) left = aCAP;
+    unsigned pre = 0;
+    for (int sh = 24; sh >= 0; sh -= 8) {
+        hist[t] = 0;
+        __syncthreads();
+        for (int i = t; i < done; i += 256) { const unsigned u = su[i]; if (sh == 24 || u >> (sh + 8) == pre) atomicAdd(&hist[u >> sh & 255], 1); }
+        __syncthreads();
+        if (w == 0) {                                        // lane l: the eight bins from 255 - 8 l down
+            const int need = left; int sum = 0;
+            #pragma unroll
+            for (int i = 0; i < 8; ++i) sum += hist[255 - 8 * lane - i];
+            int inc = sum;
+            #pragma unroll
+            for (int o = 1; o < 32; o <<= 1) { const int v = __shfl_up_sync(0xffffffffu, inc, o); if (lane >= o) inc += v; }
+            int before = inc - sum;
+            if (before < need && need <= inc) for (int i = 0; i < 8; ++i) {
+                const int v = 255 - 8 * lane - i, h = hist[v];
+                if (before + h >= need) { pick = pre << 8 | v; left = need - before; ties = h; break; }
+                before += h;
+            }
+        }
+        __syncthreads();
+        pre = pick;
+        __syncthreads();
+    }
+    const int per = (done + 255) / 256, i0 = t * per, want = left, nt = ties; unsigned keep = 0; int n = 0;
+    for (int j = 0; j < per && i0 + j < done; ++j) {
+        const unsigned u = su[i0 + j]; bool k = u > pre;
+        if (u == pre) { k = true; if (nt > want) { int r = 0; for (int o = 0; o < i0 + j; ++o) r += su[o] == pre; k = r < want; } }
+        if (k) { keep |= 1u << j; ++n; }
+    }
+    int inc = n;
+    #pragma unroll
+    for (int o = 1; o < 32; o <<= 1) { const int v = __shfl_up_sync(0xffffffffu, inc, o); if (lane >= o) inc += v; }
+    if (lane == 31) wt[w] = inc;
+    __syncthreads();
+    int at = inc - n; for (int i = 0; i < w; ++i) at += wt[i];
+    for (int j = 0; j < per; ++j) if (keep >> j & 1) list[(size_t)b * aCAP + at++] = i0 + j;
+}
 static_assert(aHD == 256 && aHK == 8 && aCK % aRATIO == 0, "a lane holds eight values of a key and lanes 0..7 the eight query heads");
-__global__ void k4_attn_part(const float *qn, const float *Kc, const float *Vc, const unsigned char *keep, float *W, float *MS,
+__global__ void k4_attn_part(const float *qn, const float *Kc, const float *Vc, const int *list, float *W, float *MS,
                              const int *posd, int ctx, const Col *cc) {
     __shared__ float sco[aHK][aCK];
     __shared__ int live;
-    const int nck = ctx / aCK, b = blockIdx.x / (aKVH * nck), kv = blockIdx.x / nck % aKVH, c = blockIdx.x % nck, t0 = c * aCK;
+    const int nck = anck(ctx), b = blockIdx.x / (aKVH * nck), kv = blockIdx.x / nck % aKVH, c = blockIdx.x % nck, t0 = c * aCK;
     if (cc && cc[b].slot < 0) return;
     const int pos = cc ? cc[b].pos : posd[b], sb = cc ? cc[b].slot : b, n = pos + 1, done = n / aRATIO;
-    if (t0 >= n) return;
-    const bool all = done <= aBUDGET / aRATIO;
+    const bool all = done <= aCAP, tail = !all && c == aBUDGET / aCK;   // tail: the keys behind the last finished block
+    if (all ? t0 >= n : tail && done * aRATIO >= n) return;
+    auto key = [&](int j) { return all ? t0 + j : tail ? min(done * aRATIO + j, ctx - 1) : list[((size_t)b * aCAP) + (t0 + j) / aRATIO] * aRATIO + j % aRATIO; };
     const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, d = threadIdx.x;
     // A block whose keys are all older than this launch's first position of the sequence reads them before the
     // wait (earlier launches wrote them); the block with this launch's own keys, the queries and keep wait.
-    const bool old = t0 + aCK - 1 < pos - (cc ? cc[b].back : 0);
+    const bool old = all && t0 + aCK - 1 < pos - (cc ? cc[b].back : 0);
     float4 k0[4], k1[4];                                     // the four keys of this warp, all loads out before any is used
     auto kload = [&]() {
         #pragma unroll
         for (int g = 0; g < 4; ++g) {
-            const float *k = Kc + (((size_t)sb * ctx + t0 + w + 8 * g) * aKVH + kv) * aHD;
+            const float *k = Kc + (((size_t)sb * ctx + key(w + 8 * g)) * aKVH + kv) * aHD;
             k0[g] = *(const float4 *)(k + 4 * lane); k1[g] = *(const float4 *)(k + 128 + 4 * lane);
         }
     };
@@ -1569,8 +1653,7 @@ __global__ void k4_attn_part(const float *qn, const float *Kc, const float *Vc, 
     const float scale = 1.0f / sqrtf((float)aHD);
     #pragma unroll
     for (int g = 0; g < 4; ++g) {
-        const int t = t0 + w + 8 * g;
-        const bool on = t < n && (all || t >= done * aRATIO || keep[(size_t)b * (ctx / aRATIO) + t / aRATIO]);
+        const bool on = all ? t0 + w + 8 * g < n : !tail || done * aRATIO + w + 8 * g < n;
         float mine = 0;
         #pragma unroll
         for (int h = 0; h < aHK; ++h) {
@@ -1614,7 +1697,7 @@ __global__ void k4_attn_part(const float *qn, const float *Kc, const float *Vc, 
     for (int j0 = 0; j0 < aCK; j0 += 8) {
         float v[8];
         #pragma unroll
-        for (int u = 0; u < 8; ++u) v[u] = Vc[(((size_t)sb * ctx + t0 + j0 + u) * aKVH + kv) * aHD + d];
+        for (int u = 0; u < 8; ++u) v[u] = Vc[(((size_t)sb * ctx + key(j0 + u)) * aKVH + kv) * aHD + d];
         #pragma unroll
         for (int u = 0; u < 8; ++u)
             #pragma unroll
@@ -1627,9 +1710,9 @@ __global__ void k4_attn_part(const float *qn, const float *Kc, const float *Vc, 
 // The blocks of one query head, brought to the common maximum and added. A block that held no key has weight zero,
 // and what it left in W is an older finite sum, so the product is an exact zero and the loop needs no branch.
 __global__ void k4_attn_comb(const float *W, const float *MS, const float *proj, int stride, float *out, const int *posd, int ctx, const Col *cc) { PDL_WAIT();
-    extern __shared__ float wsh[];                           // [ctx / aCK] weights, then 8 for the reductions
+    extern __shared__ float wsh[];                           // [anck(ctx)] weights, then 8 for the reductions
     const int b = blockIdx.x / aQH, hq = blockIdx.x % aQH; if (cc && cc[b].slot < 0) return;
-    const int kv = hq / aHK, h = hq % aHK, pos = cc ? cc[b].pos : posd[b], nck = ctx / aCK, nc = (pos + aCK) / aCK, d = threadIdx.x, lane = d & 31;
+    const int kv = hq / aHK, h = hq % aHK, pos = cc ? cc[b].pos : posd[b], nck = anck(ctx), done = (pos + 1) / aRATIO, nc = done <= aCAP ? (pos + aCK) / aCK : aBUDGET / aCK + (done * aRATIO < pos + 1), d = threadIdx.x, lane = d & 31;
     float *red = wsh + nck;
     const float *ms = MS + ((((size_t)b * aKVH + kv) * nck) * aHK + h) * 2;
     const float *wv = W + ((((size_t)b * aKVH + kv) * nck) * aHK + h) * aHD + d;
@@ -2092,7 +2175,31 @@ struct Engine4 {
         if (r < 0) r += h_sizes[head];
         const size_t row = (size_t)(r + h_offs[head]);
         size_t k = 0; while (k + 1 < shards.size() && row >= shards[k + 1].row0) ++k;
-        return shards[k].base + (row - shards[k].row0) * pD * elem;
+        return shards[k].base + (row - shards[k].row0) * rowb;
+    }
+    // The table at 4 bits (tools/stream_ngram4.cu), 72 bytes a row: four fp16 scales, then 128 indices into the levels,
+    // value v in byte 8 + v / 2, the low nibble for even v. 11.5 GB against 41, so it is read into memory whole at
+    // start: from the mapped bf16 files a text not seen before waited for the disk row by row. A row is decoded here
+    // into the bf16 the device reads - sixteen products a scale, then two byte shuffles for its 32 values.
+    bool nl4 = false; size_t rowb = 0;
+    static void row_nl4(const char *src, uint16_t *dst) {
+        static const float LV[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+        const __m128 d4 = _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *)src)); float d[4]; _mm_storeu_ps(d, d4);
+        const __m128i lo4 = _mm_set1_epi8(15);
+        for (int g = 0; g < 4; ++g) {
+            alignas(16) uint8_t tl[16], th[16];
+            for (int i = 0; i < 16; ++i) {                   // to bf16, nearest even, as the coder's own decoding
+                const float v = d[g] * LV[i]; uint32_t u; memcpy(&u, &v, 4); u += 0x7FFF + ((u >> 16) & 1);
+                tl[i] = (uint8_t)(u >> 16); th[i] = (uint8_t)(u >> 24);
+            }
+            const __m128i q = _mm_loadu_si128((const __m128i *)(src + 8 + 16 * g)), a = _mm_and_si128(q, lo4), b = _mm_and_si128(_mm_srli_epi16(q, 4), lo4);
+            const __m128i L = _mm_load_si128((const __m128i *)tl), H = _mm_load_si128((const __m128i *)th);
+            const __m128i ix[2] = {_mm_unpacklo_epi8(a, b), _mm_unpackhi_epi8(a, b)};
+            for (int h = 0; h < 2; ++h) {
+                const __m128i l = _mm_shuffle_epi8(L, ix[h]), u = _mm_shuffle_epi8(H, ix[h]);
+                _mm_storeu_si128((__m128i *)(dst + 32 * g + 16 * h), _mm_unpacklo_epi8(l, u)); _mm_storeu_si128((__m128i *)(dst + 32 * g + 16 * h + 8), _mm_unpackhi_epi8(l, u));
+            }
+        }
     }
     void rows_put(int col, int t0, int p1, int p2) {
         if (p1 == tEOS) p2 = tEOS;
@@ -2102,8 +2209,10 @@ struct Engine4 {
         // at a time each copy waited for its own miss (5 us a column of sixteen rows in a drafted round).
         for (int head = 0; head < pROWS; ++head) {
             src[head] = row_src(head, t0, p1, p2);
-            for (int c = 0; c < pD * elem; c += 64) _mm_prefetch(src[head] + c, _MM_HINT_T0);
+            for (size_t c = 0; c < rowb; c += 64) _mm_prefetch(src[head] + c, _MM_HINT_T0);
+            if (nl4) _mm_prefetch(src[head] + rowb - 1, _MM_HINT_T0);
         }
+        if (nl4) { for (int head = 0; head < pROWS; ++head) row_nl4(src[head], (uint16_t *)dst + (size_t)head * pD); return; }
         for (int head = 0; head < pROWS; ++head) memcpy(dst + (size_t)head * pD * elem, src[head], (size_t)pD * elem);
     }
     // Chunks. cap: the columns a launch can carry (the scratch buffers); the state is kept for `slots` sequences.
@@ -2124,6 +2233,9 @@ struct Engine4 {
     float *invf;
     // per step
     int *tok, *pick, *hist, *sel, *ctl, *posd, *hold; float *rl; float *hs, *hn, *xf, *inj, *xt, *ymix, *proj, *yout, *ysgu, *ysh, *ykv, *logits, *xts, *xte, *yg, *yd, *wsel, *sgw;
+    // beyond: the launches captured now may carry a position past the attention's budget, so they choose what to read. A
+    // graph captured without it is for positions below aBUDGET only, and spends nothing on the choice.
+    bool beyond = true; int *alist = nullptr;
     float *aW = nullptr, *aMS = nullptr; bool attn_old = getenv("Q4_ATTN_OLD") != nullptr;   // the attention in blocks of keys; Q4_ATTN_OLD: a key at a time
     float *qkv, *meta, *gout, *qn, *iqb, *score, *asc, *aout; unsigned char *keep; signed char *x8, *x8s, *x8e; XJob *j1, *j2; int *loc, *njobs, *lst; bool grouped = false;
     cudaStream_t s = nullptr;
@@ -2256,7 +2368,8 @@ struct Engine4 {
         qn = z<float>((size_t)B * aQH * aHD); iqb = z<float>((size_t)B * aIH * aID); score = z<float>((size_t)B * (ctx / aRATIO)); keep = z<unsigned char>((size_t)B * (ctx / aRATIO));
         asc = z<float>((size_t)B * aQH * ctx); aout = z<float>((size_t)B8 * aOUT);
         xtg = z<float>((size_t)B8 * 4); xtw = z<float>((size_t)B8 * XTW);
-        aW = z<float>((size_t)B * aKVH * (ctx / aCK) * aHK * aHD); aMS = z<float>((size_t)B * aKVH * (ctx / aCK) * aHK * 2);
+        aW = z<float>((size_t)B * aKVH * anck(ctx) * aHK * aHD); aMS = z<float>((size_t)B * aKVH * anck(ctx) * aHK * 2); alist = z<int>((size_t)B * aCAP);
+        if (ctx / aRATIO * 4 > 40 << 10) { fprintf(stderr, "a context of at most %d: the selection sorts its scores in shared memory\n", (10 << 10) * aRATIO); exit(1); }
         configure(NS);
         std::vector<int> h0(2 * B8, tEOS); CK(cudaMemcpy(hist, h0.data(), h0.size() * 4, cudaMemcpyHostToDevice));
     }
@@ -2315,23 +2428,44 @@ struct Engine4 {
             for (size_t i = 0; i < n / 2; ++i) ((uint16_t *)table)[i] = (uint16_t)(0x3C00 + (i * 2654435761u >> 22));
             return;
         }
-        FILE *f = fopen((dir + "/ngram.txt").c_str(), "r"); if (!f) { fprintf(stderr, "cannot open ngram.txt\n"); exit(1); }
+        // ngram4.txt beside it names the 4-bit table; Q4_NG4=0 keeps to the bf16 files.
+        FILE *f = !getenv("Q4_NG4") || atoi(getenv("Q4_NG4")) ? fopen((dir + "/ngram4.txt").c_str(), "r") : nullptr;
+        if (!f) f = fopen((dir + "/ngram.txt").c_str(), "r"); if (!f) { fprintf(stderr, "cannot open ngram.txt\n"); exit(1); }
         struct Sh { std::string path; unsigned long long off, rows; }; std::vector<Sh> sh;
         char line[2048]; size_t rows = 0; int elem = 0;
         while (fgets(line, sizeof line, f)) {
             char *p1 = strchr(line, '|'); if (!p1) continue;
             *p1 = 0; unsigned long long off, r; int dim; char dt[16];
             if (sscanf(p1 + 1, "%llu|%llu|%d|%15s", &off, &r, &dim, dt) != 4 || dim != pD) { fprintf(stderr, "ngram.txt: bad line\n"); exit(1); }
-            const int e = !strcmp(dt, "F32") ? 4 : !strcmp(dt, "BF16") ? 2 : 0;
+            if (!strcmp(dt, "NL4")) nl4 = true;
+            const int e = !strcmp(dt, "F32") ? 4 : !strcmp(dt, "BF16") || nl4 ? 2 : 0;
             if (!e || (elem && e != elem)) { fprintf(stderr, "ngram.txt: unsupported type %s\n", dt); exit(1); }
             elem = e; sh.push_back({line, off, r}); rows += r;
         }
         fclose(f);
         if (rows != (size_t)Q4_NGRAM_ROWS) { fprintf(stderr, "ngram.txt: %zu rows, built for %d\n", rows, Q4_NGRAM_ROWS); exit(1); }
-        f32tab = elem == 4; this->elem = elem;
-        if (!getenv("Q4_PIN_TABLE")) {
+        f32tab = elem == 4; this->elem = elem; rowb = nl4 ? 72 : (size_t)pD * elem;
+        if (nl4 && (sh.size() != 1 || pD != 128)) { fprintf(stderr, "ngram4.txt: one file of rows of 128 values\n"); exit(1); }
+        if (nl4 || !getenv("Q4_PIN_TABLE")) {
             hostrows = true; size_t row0 = 0;
-            for (const Sh &x : sh) {
+            if (nl4) {
+                const size_t n = rows * rowb, PC = (size_t)64 << 20; char *m = (char *)VirtualAlloc(nullptr, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+                if (!m) { fprintf(stderr, "no host memory for the n-gram table (%.1f GB)\n", n / 1e9); exit(1); }
+                std::atomic<size_t> at{0}; std::atomic<bool> bad{false}; std::vector<std::thread> th;
+                for (int t = 0; t < 8; ++t) th.emplace_back([&] {
+                    const HANDLE h = CreateFileA(sh[0].path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (h == INVALID_HANDLE_VALUE) { bad = true; return; }
+                    for (size_t o; !bad && (o = at.fetch_add(PC)) < n;) {
+                        const DWORD w = (DWORD)std::min(PC, n - o); DWORD got = 0; const unsigned long long fo = sh[0].off + o;
+                        OVERLAPPED ov = {}; ov.Offset = (DWORD)fo; ov.OffsetHigh = (DWORD)(fo >> 32);
+                        if (!ReadFile(h, m + o, w, &got, &ov) || got != w) bad = true;
+                    }
+                    CloseHandle(h);
+                });
+                for (auto &t : th) t.join();
+                if (bad) { fprintf(stderr, "cannot read %s\n", sh[0].path.c_str()); exit(1); }
+                shards.push_back({m, 0, rows});
+            } else for (const Sh &x : sh) {
                 const HANDLE fh = CreateFileA(x.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
                 const HANDLE mh = fh == INVALID_HANDLE_VALUE ? nullptr : CreateFileMappingA(fh, nullptr, PAGE_READONLY, 0, 0, nullptr);
                 const char *v = mh ? (const char *)MapViewOfFile(mh, FILE_MAP_READ, 0, 0, 0) : nullptr;
@@ -2682,10 +2816,12 @@ struct Engine4 {
                     // then a chunk's second launch (one block a column, 2.3 us a layer on the path) is left out.
                     if (cc && (attn_old || ctx > aBUDGET || !bkskip)) k4_attn_prep<<<B, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx, cc, aVEC - 1, 1, 2); });
                 // The choice among finished blocks matters only past the budget: a context that fits keeps every key.
-                if (attn_old || ctx > aBUDGET) run("attention: select", [&] { k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, ctx, cc); });
+                if (attn_old) run("attention: select", [&] { k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, ctx, cc); });
+                else if (ctx > aBUDGET && beyond) run("attention: select", [&] { k4_attn_score<<<B * ((ctx / aRATIO + aSB - 1) / aSB), 256, 0, s>>>(iqb, l.IG, score, pos, ctx, cc);
+                    k4_attn_choose<<<B, 256, (size_t)(ctx / aRATIO) * 4, s>>>(score, alist, pos, ctx, cc); });
                 if (attn_old) run("attention: softmax", [&] { k4_attn_soft<<<B * aQH, aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, proj, aNQKV, asc, aout, pos, ctx, cc); });
-                else run("attention: softmax", [&] { k4_attn_part<<<B * aKVH * (ctx / aCK), aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, aW, aMS, pos, ctx, cc);
-                    k4_attn_comb<<<B * aQH, aHD, (ctx / aCK + 8) * sizeof(float), s>>>(aW, aMS, proj, aNQKV, aout, pos, ctx, cc); });
+                else run("attention: softmax", [&] { k4_attn_part<<<B * aKVH * anck(ctx), aHD, 0, s>>>(qn, l.Kc, l.Vc, alist, aW, aMS, pos, ctx, cc);
+                    k4_attn_comb<<<B * aQH, aHD, (anck(ctx) + 8) * sizeof(float), s>>>(aW, aMS, proj, aNQKV, aout, pos, ctx, cc); });
                 run("out: round", [&] { if (wrot()) k4_emit_w<aOUT><<<B * (aOUT / 512), 128, 0, s>>>(aout, aOUT, l.out.sign, x8, xtw);
                                         else k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt); });
                 if (calf) cal_x(cn[2], x8, xt, B, aOUT);

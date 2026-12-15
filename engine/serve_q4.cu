@@ -137,8 +137,9 @@ struct Server4 {
         CK(cudaHostAlloc(&cgate_host, 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&cgate_dev, cgate_host, 0)); *cgate_host = 0;
         CK(cudaMalloc(&cctr_dev, sizeof(int))); CK(cudaMemset(cctr_dev, 0, sizeof(int))); cgate_on = cgate_on && e.hostrows;
         pipe = pipe && e.hostrows;
-        for (int n : sizes) for (int c = 0; c < 2; ++c) graph(n, c != 0);
-        if (pipe) for (int n : sizes) graph(n, false, true);
+        for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0;
+            for (int n : sizes) for (int c = 0; c < 2; ++c) graph(n, c != 0);
+            if (pipe) for (int n : sizes) graph(n, false, true); }
         if (const char *dd = getenv("ENGINE_DRAFTER")) if (*dd && CH && e.lazy) {
             DW = getenv("ENGINE_DRAFT") ? std::min(std::max(atoi(getenv("ENGINE_DRAFT")), 2), dBLOCK) : dBLOCK;
             if (e.rs <= DW) { fprintf(stderr, "[serve] the drafter needs Q4_RSLOTS=%d or more\n", DW + 1); exit(2); }
@@ -146,21 +147,24 @@ struct Server4 {
             const int taps[5] = {19, 23, 27, 31, 35}; for (int t = 0; t < 5; ++t) e.taps[t] = taps[t];
             e.dtap = e.z<float>((size_t)5 * (CH + 8) * nH);
             dr.e = &e; dr.load(dd, "t4"); drafting = true;
-            for (int v : swid) sgraph(v, false);
             if (sufmin > 0) { SW = std::min(getenv("ENGINE_SUFW") ? atoi(getenv("ENGINE_SUFW")) : 16, 16); if (e.rs <= SW) SW = std::max(e.rs - 1, DW); }
-            for (int w = 1; w <= std::max(DW, sufmin > 0 ? SW : 0); ++w) sgraph(w, true);
+            for (int w = 1; w <= std::max(DW, sufmin > 0 ? SW : 0); ++w) for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; sgraph(w, true); }
+            for (int v : swid) for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; sgraph(v, false); }
         }
         CK(cudaMalloc(&rst_dev, Bmax * sizeof(C4)));
         if (CH) {
             const int top = (Bmax + 7) / 8 * 8;
             hsizes.push_back(0); for (int v : {8, 16, 24, 32, 48, 64, 96, 128, 192}) if (v < top) hsizes.push_back(v); hsizes.push_back(top);
             for (int v : {8, 16, 32, 64, 128}) if (v < CH) isizes.push_back(v); isizes.push_back(CH);
-            for (int h : hsizes) for (int i : isizes) mgraph(h, h + i);
+            for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int h : hsizes) for (int i : isizes) mgraph(h, h + i); }
         }
     }
+    // Every launch has two graphs: one without the attention's selection, for launches whose positions all stay within
+    // the budget, and one with it (Engine4::beyond). cols: the most positions a sequence can gain in what is queued.
+    bool reach(int cols) const { if (e.ctx <= q4::aBUDGET) return false; for (const Slot4 &s : slots) if (s.run && s.pos + cols > q4::aBUDGET) return true; return false; }
     // The graph of one step for the first n slots: [control up, clear new slots, apply control,] the step, picks down.
     cudaGraphExec_t graph(int n, bool ctl, bool gated = false) {
-        const int k = (n * 2 + ctl) * 2 + gated;
+        const int k = ((n * 2 + ctl) * 2 + gated) * 2 + e.beyond;
         const auto it = graphs.find(k); if (it != graphs.end()) return it->second;
         e.configure(n);
         if (gated) { e.rgate = gate_dev; e.rctr = counter_dev; }
@@ -181,7 +185,7 @@ struct Server4 {
 
     // The graph of a launch with T columns, the head on the first H: [tables up,] the chunk, picks down.
     cudaGraphExec_t mgraph(int H, int T) {
-        const int k = H * 4096 + T;
+        const int k = (H * 4096 + T) * 2 + e.beyond;
         const auto it = mgraphs.find(k); if (it != mgraphs.end()) return it->second;
         e.configure(T); e.csegs = T;
         int *mt; CK(cudaHostGetDevicePointer(&mt, mail_tok, 0));
@@ -196,7 +200,7 @@ struct Server4 {
     // The graph of a launch for the one request that drafts: T columns in one segment, the drafter's taps taken, and
     // the head on every column or on none (a prompt).
     cudaGraphExec_t sgraph(int T, bool head) {
-        const int k = T * 2 + head;
+        const int k = (T * 2 + head) * 2 + e.beyond;
         const auto it = sgraphs.find(k); if (it != sgraphs.end()) return it->second;
         e.configure(T); e.csegs = 1; e.ntap = 5;
         cudaGraph_t g; cudaGraphExec_t ge;
@@ -377,7 +381,7 @@ struct Server4 {
             const int left = np - 1 - s.fed; int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }
             const int n = std::min(left, T);
             e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
-            CK(cudaGraphLaunch(sgraph(T, false), e.s));
+            e.beyond = reach(T); CK(cudaGraphLaunch(sgraph(T, false), e.s));
             send();                                          // what an earlier request left, if anything
             dr.absorb(n, T, s.pos); tailed = false;
             for (int i = 0; i < n; ++i) { s.p2 = s.p1; s.p1 = p[s.fed + i]; }
@@ -415,7 +419,7 @@ struct Server4 {
         e.rows_later = false;
         e.chunk_draft(0, held, ng == 0);                     // nothing guessed: every column is certain, so commit
         dr.tail_ctl(T, s.pos, col, ng, !leave);              // before the launch: its absorb branch reads them
-        CK(cudaGraphLaunch(sgraph(T, true), e.s));
+        e.beyond = reach(T); CK(cudaGraphLaunch(sgraph(T, true), e.s));
         if (cgate_on) {                                      // the rows behind the launch, then its gate
             e.seg_rows(0, col, 1 + ng, s.p1, s.p2);
             _mm_sfence(); *(volatile int *)cgate_host = (int)++nchunk;
@@ -490,7 +494,7 @@ struct Server4 {
             k4s_reset<<<n_reset * 32, 256, 0, e.s>>>(tab_dev, rst_dev, Bmax, 32);
         }
         cur_n = nd;
-        CK(cudaGraphLaunch(mgraph(H, T), e.s));
+        e.beyond = reach(T + 2); CK(cudaGraphLaunch(mgraph(H, T), e.s));
         ++nsteps; ++nmixed;
     }
     // Launches one step for the occupied slots. Returns false if there is nothing to run.
@@ -538,7 +542,7 @@ struct Server4 {
             mail_ctl[b] = c; dev[b] = C4{c.force, c.flags & 2};
         }
         cur_n = n;
-        CK(cudaGraphLaunch(graph(n, need), e.s));
+        e.beyond = reach(3); CK(cudaGraphLaunch(graph(n, need), e.s));
         ++nsteps;
         queue_ahead(n);
         return 1;
@@ -555,7 +559,7 @@ struct Server4 {
             any = true;
         }
         if (!any) return;
-        CK(cudaGraphLaunch(graph(n, false, true), e.s));
+        e.beyond = reach(3); CK(cudaGraphLaunch(graph(n, false, true), e.s));
         ahead = true; ahead_n = n;
     }
     // The queued step's bookkeeping, as launch() would have done it for a plain step, then its rows and its number.
