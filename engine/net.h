@@ -17,6 +17,7 @@ struct Job {
     Samp sp{1.0f, 1.0f, 0, 0};                               // the API's defaults: temperature 1, no cut; temperature 0 = greedy
     bool stream = false, ignore_eos = false, usage = false, chat = false;
     std::vector<int> prefix;                                 // chat hook: the ids the prompt ends with that belong to the reply (the think prefix)
+    JVal tools;                                              // chat hook: the request's tools, whose schemas type the arguments of its calls
     std::atomic<bool> cancelled{false};
     std::string id; long long created = 0;
 };

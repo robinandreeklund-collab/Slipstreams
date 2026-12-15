@@ -69,12 +69,15 @@ __global__ void k4s_mail_out(const int *pick, int *mail, int n, int *counter) { 
 // ---------------------------------------------------------------- engine thread
 struct Run4 {                                                // a request in a slot
     std::shared_ptr<Job> job; int slot = 0, produced = 0, scheduled = 0, reused = 0; bool closing = false, finished = false, first = true;
+    ChatQ4::CallStream call; bool in_call = false, thought = false; int ncall = 0, nwhole = 0;   // streamed calls: the one being written, how many began and how many were whole
+    int cut = -1;                                            // the token at which its reasoning is closed if it still goes on (Server4::answer_at)
     int phase = 1; bool started[2] = {false, false};         // phase: 0 reasoning, 1 content, 2 inside tool calls (held back until the end)
     Utf8Stream u8; std::string acc[2]; std::vector<int> ids; clk::time_point t0, t1;   // t1: the first token
 };
-struct Slot4 { std::shared_ptr<Run4> run; int fed = 0, pos = 0, p1 = 0, p2 = 0; bool stepwise = false, resumed = false; int mark = 0; int lane = -1, held = 0, prop = -1; };   // p1, p2: the last two tokens fed; mark: where its state is kept
+struct Slot4 { std::shared_ptr<Run4> run; int fed = 0, pos = 0, p1 = 0, p2 = 0; bool stepwise = false, resumed = false; int mark = 0; int lane = -1, held = 0, prop = -1, force = -1; };   // p1, p2: the last two tokens fed; mark: where its state is kept
 // lane: its place in the drafter and the log of guesses (-1: it does not draft); held: how many columns of its last
-// launch held and wait in that log; prop: where the next block proposed for it stands in the drafter's last batch.
+// launch held and wait in that log; prop: where the next block proposed for it stands in the drafter's last batch; force: the device's pick
+// was set aside for this token, which the next launch has to be given.
 // A CONVERSATION IS READ ONCE. The next turn's prompt is this one's, up to where the reply began, and then new text.
 // The attention's keys and values are kept per slot and position and are still there when a reply has ended; only the
 // recurrent state has moved on. So the state is copied aside where the prompt's last message begins its reply (ids: the
@@ -102,7 +105,7 @@ struct Server4 {
     bool cgate_on = !getenv("ENGINE_CGATE") || atoi(getenv("ENGINE_CGATE"));
     std::vector<C4> dev;                                     // what the device has per slot: the forced token and the hold flag
     std::vector<Slot4> slots; std::deque<std::shared_ptr<Job>> waiting; std::vector<std::shared_ptr<Run4>> emit;
-    int TC = -1, CO = -1, END = -1;
+    int TC = -1, CO = -1, CC = -1, END = -1;
     long long nsteps = 0, ntok = 0, ncalls = 0; int cur_n = 0;
     std::deque<Scripted4> script; bool scripted = false;
     std::vector<Outgoing> pend;
@@ -143,7 +146,8 @@ struct Server4 {
         for (int b : {1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128}) if (b < Bmax) sizes.push_back(b);
         sizes.push_back(Bmax);
         slots.resize(Bmax); emit.resize(Bmax);
-        TC = tok.encode("</think>")[0]; CO = tok.encode("<tool_call>")[0]; END = tok.encode("<|im_end|>")[0];
+        TC = tok.encode("</think>")[0]; CO = tok.encode("<tool_call>")[0]; CC = tok.encode("</tool_call>")[0]; END = tok.encode("<|im_end|>")[0];
+        if (const char *say = getenv("ENGINE_RESERVE_SAY")) closing = tok.encode(say, false); closing.push_back(TC);
         std::vector<Reset4> tab;
         for (int i = 0; i < nL; ++i) { const Lay &l = e.L[i]; if (l.delta) tab.push_back(Reset4{{l.ring, l.S}, {(uint32_t)(gCONV * e.rslot), (uint32_t)(e.mslot * gVH * gLD * gLD)}}); }
         tab.push_back(Reset4{{e.pring, e.pring}, {(uint32_t)(K4 * e.pslot), 0}});
@@ -359,6 +363,24 @@ struct Server4 {
         if (r.job->stream) { std::string o; frame(o, head_json(r) + delta_json(r, ch, piece) + "}"); post(r, std::move(o), false); }
         else r.acc[ch] += piece;
     }
+    // A piece of a tool call for a streaming client (ChatQ4::CallStream): the name once, then the arguments' text.
+    void call_delta(Run4 &r, bool named, const std::string &args) {
+        if (!named && args.empty()) return;
+        std::string o, d = ",\"choices\":[{\"index\":0,\"delta\":{"; if (r.first) d += "\"role\":\"assistant\","; r.first = false;
+        d += "\"tool_calls\":[{\"index\":" + std::to_string(r.ncall - 1);
+        if (named) d += ",\"id\":\"call_" + std::to_string(++ncalls) + "\",\"type\":\"function\"";
+        d += ",\"function\":{"; if (named) { d += "\"name\":\""; jesc(r.call.name, d); d += "\","; } d += "\"arguments\":\""; jesc(args, d); d += "\"}}]}";
+        frame(o, head_json(r) + d + finish_json(nullptr) + "}]}"); post(r, std::move(o), false);
+    }
+    void call_token(Run4 &r, int t) {                          // a token after the first <tool_call>
+        if (!r.job->stream || !r.thought || r.job->conn < 0) return;
+        std::string b, args;
+        if (!r.in_call) { if (t == CO) { r.in_call = true; r.call = ChatQ4::CallStream(); r.call.tools = &r.job->tools; } return; }
+        if (t == CC) { r.in_call = false; if (r.call.end(args)) ++r.nwhole; call_delta(r, false, args); return; }
+        if (t == CO && r.call.state == 0) { r.call.buf.clear(); return; }   // written twice: the call begins at the last one
+        tok.bytes(t, b); const bool named = r.call.push(b, args); if (named) ++r.ncall;
+        call_delta(r, named, args);
+    }
     void flush(Run4 &r) { std::string piece; r.u8.push("", piece, true); if (r.phase < 2) text(r, r.phase, piece); r.u8 = Utf8Stream(); }
     void finish(Run4 &r, const char *why) {
         flush(r); r.finished = true;
@@ -373,7 +395,12 @@ struct Server4 {
         std::vector<ChatQ4::Call> calls;
         if (r.job->chat && std::find(r.ids.begin(), r.ids.end(), CO) != r.ids.end()) {
             ChatQ4 cq(tok); ChatQ4::Reply rep;
-            if (cq.parse(r.job->prefix, r.ids, rep)) calls = rep.calls;
+            cq.tools = &r.job->tools; cq.parse(r.job->prefix, r.ids, rep); calls = rep.calls;   // one that is broken or cut off does not take those before it along
+            if (r.ncall) { calls.clear(); if (r.nwhole && !strcmp(why, "stop")) why = "tool_calls"; }   // the client has them already
+            else if (calls.empty() && r.phase == 2) {                // nothing in it is a call: the client gets the text, not silence
+                std::string raw; for (size_t i = std::find(r.ids.begin(), r.ids.end(), CO) - r.ids.begin(); i < r.ids.size(); ++i) if (r.ids[i] != END) tok.bytes(r.ids[i], raw);
+                text(r, 1, raw);
+            }
             if (!calls.empty() && !strcmp(why, "stop")) why = "tool_calls";
         }
         std::string o;
@@ -402,13 +429,30 @@ struct Server4 {
     }
 
     // One generated token of a request. limit: it is the last one the request may have. True if the request ended.
+    // ROOM FOR THE ANSWER. A model that reasons until its tokens are gone has answered nothing. While a chat reply still
+    // reasons when ENGINE_RESERVE tokens are left (default 512, never more than ENGINE_RESERVE_SHARE per cent, 25, of what it may
+    // write; 0: off), its reasoning is closed there: ENGINE_RESERVE_SAY, if set, and </think> in place of the model's
+    // picks. It is the token's number that decides, so the reply is the same drafted, stepped or beside others.
+    int reserve = getenv("ENGINE_RESERVE") ? std::max(0, atoi(getenv("ENGINE_RESERVE"))) : 512, rshare = getenv("ENGINE_RESERVE_SHARE") ? std::min(std::max(atoi(getenv("ENGINE_RESERVE_SHARE")), 0), 90) : 25;
+    std::vector<int> closing; long long nclosed = 0;
+    void answer_at(Run4 &r) const {
+        const int most = std::min(r.job->max_tokens, room(r.slot) - (int)r.job->prompt.size() + 1), keep = (int)std::min<long long>(reserve, (long long)most * rshare / 100);
+        const int at = most - keep - (int)closing.size();
+        if (r.phase == 0 && !r.job->ignore_eos && keep > 0 && at > 0) r.cut = at;
+    }
+    int settle(Run4 &r, int t) {                               // the token that follows, given the device's pick
+        if (r.cut < 0 || r.phase != 0 || r.produced < r.cut) return t;
+        if (r.produced == r.cut) ++nclosed;
+        return closing[r.produced - r.cut];
+    }
     bool token(const std::shared_ptr<Run4> &rp, int t, bool limit) {
         Run4 &r = *rp; std::string tb, piece;
         if (!r.produced) r.t1 = clk::now();
         ++r.produced; ++ntok; r.ids.push_back(t);
         const bool eos = !r.job->ignore_eos && (tok.is_eos(t) || t == END);
         if (!eos) {
-            if (r.job->chat && (t == TC || t == CO)) { flush(r); r.phase = t == TC ? 1 : 2; }
+            if (r.job->chat && r.phase == 2) call_token(r, t);
+            else if (r.job->chat && (t == TC || t == CO)) { flush(r); if (t == TC) r.thought = true; r.phase = t == TC ? 1 : 2; if (t == CO) call_token(r, t); }
             else if (r.phase < 2) {
                 if (!tok.is_special(t)) tok.bytes(t, tb);
                 r.u8.push(tb, piece);
@@ -427,12 +471,13 @@ struct Server4 {
     // The picks of the finished step.
     void process() {
         for (int j = 0; j < (int)cur.size(); ++j) {
-            const int b = cur[j], t = mail_tok[16 + j]; lastpick[b] = t;
+            const int b = cur[j]; int t = mail_tok[16 + j]; lastpick[b] = t;
             std::shared_ptr<Run4> rp; rp.swap(emit[b]);
             if (!rp) continue;
             Run4 &r = *rp;
             if (r.finished) continue;
             if (r.job->cancelled) { r.finished = true; if (slots[r.slot].run == rp) slots[r.slot].run.reset(); continue; }
+            if (const int u = settle(r, t); u != t) { t = lastpick[b] = u; if (slots[b].run == rp) slots[b].force = u; }
             token(rp, t, r.closing && r.produced + 1 == r.scheduled);
         }
     }
@@ -490,7 +535,7 @@ struct Server4 {
             return;
         }
         int col[16], ng = 0;
-        col[0] = s.fed < np ? p[s.fed] : lastpick[b];
+        col[0] = s.fed < np ? p[s.fed] : lastpick[b]; s.force = -1;
         const int room = std::min(this->room(r.slot) - s.pos - 1, r.job->max_tokens - r.produced - 1);   // columns after the first that could still count
         int sj = -1, sl = 0;                                 // the longest earlier occurrence of what was just read
         if (!leave && room > 0 && sufmin > 0) {
@@ -538,10 +583,13 @@ struct Server4 {
         if (ng && dlog) { fprintf(dlog, "%d", k); for (int i = 1; i <= ng; ++i) fprintf(dlog, " %.4f", dr.hconf[i]); fprintf(dlog, "\n"); fflush(dlog); }
         s.fed = np;
         for (int i = 0; i <= k; ++i) {
-            const int t = i < k ? col[1 + i] : e.hpick[k];
+            const int pk = i < k ? col[1 + i] : e.hpick[k], t = settle(r, pk);
             s.p2 = s.p1; s.p1 = col[i]; ++s.pos; lastpick[b] = t;
             r.scheduled = r.produced + 1;
             if (token(rp, t, r.produced + 1 == r.job->max_tokens || s.pos == this->room(r.slot))) { solo = -1; return; }
+            if (t != pk) {                                       // the columns behind it read another token: they do not hold, and the next block was proposed for another
+                s.force = t; if (ng) s.held = i + 1; tailed = false; dr.nctx = s.pos; break;
+            }
         }
         if (leave) solo = s.lane = -1;
         s.prop = tailed ? 0 : -1;
@@ -563,7 +611,7 @@ struct Server4 {
             s.resumed = false; if (s.pos == 0) rst.push_back(b);
             if (pending(s)) { want += (int)s.run->job->prompt.size() - 1 - s.fed; pen.push_back(b); continue; }
             Dec d{b, 0, 0, {}, true}; const std::vector<int> &p = s.run->job->prompt; const int np = (int)p.size();
-            d.t[0] = s.fed < np ? p[s.fed] : lastpick[b]; d.out = s.fed + 1 >= np;
+            d.t[0] = s.fed < np ? p[s.fed] : lastpick[b]; d.out = s.fed + 1 >= np; s.force = -1;
             if (!leave && s.lane >= 0 && s.prop >= 0) {
                 const int room = std::min(this->room(b) - s.pos - 1, s.run->job->max_tokens - s.run->produced - 1); float sure = 1.0f;
                 for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[s.prop * dBLOCK + i]) < lthr) break; d.t[++d.ng] = dr.hpick[s.prop * dBLOCK + i]; }
@@ -628,10 +676,11 @@ struct Server4 {
             if (!d.out) { ++s.fed; s.p2 = s.p1; s.p1 = d.t[0]; ++s.pos; continue; }
             s.fed = (int)r.job->prompt.size();
             for (int i = 0; i <= k; ++i) {
-                const int t = i < k ? d.t[1 + i] : e.hpick[d.col + k];
+                const int pk = i < k ? d.t[1 + i] : e.hpick[d.col + k], t = settle(r, pk);
                 s.p2 = s.p1; s.p1 = d.t[i]; ++s.pos; lastpick[d.b] = t;
                 r.scheduled = r.produced + 1;
                 if (token(rp, t, r.produced + 1 == r.job->max_tokens || s.pos == room(d.b))) break;
+                if (t != pk) { s.force = t; if (d.ng) s.held = i + 1; s.prop = -1; break; }   // as in solo_round
             }
         }
     }
@@ -663,7 +712,7 @@ struct Server4 {
         for (int j = 0; j < nd; ++j) {
             const int b = dec[j]; Slot4 &s = slots[b]; emit[b].reset();
             if (s.pos == 0) rst.push_back(b);
-            const int pos = s.pos, t = feed(b);
+            const int pos = s.pos, t = feed(b); s.force = -1;
             e.chunk_seg(j, b, pos, &t, 1, j, s.p1, s.p2, 1);
             s.p2 = s.p1; s.p1 = t; cur.push_back(b);
         }
@@ -724,8 +773,9 @@ struct Server4 {
             if (b < 0) { b = drafting ? old : low; keeps[b].ok = false; }   // one with nothing kept, or kept the longest ago; without the drafter the lowest, for the narrowest step
             auto r = std::make_shared<Run4>(); r->job = j; r->slot = b; r->t0 = clk::now();
             // A chat reply starts as reasoning when the prompt ends inside an open think block.
-            if (j->chat) r->phase = !j->prefix.empty() && j->prefix.back() != TC ? 0 : 1; else r->started[1] = true;
-            Slot4 &s = slots[b]; s.run = r; s.fed = s.pos = 0; s.p1 = s.p2 = q4::tEOS; s.resumed = false; s.mark = 0; s.lane = -1; s.held = 0; s.prop = -1;
+            if (j->chat) { r->phase = !j->prefix.empty() && j->prefix.back() != TC ? 0 : 1; r->thought = r->phase == 1; } else r->started[1] = true;
+            answer_at(*r);
+            Slot4 &s = slots[b]; s.run = r; s.fed = s.pos = 0; s.p1 = s.p2 = q4::tEOS; s.resumed = false; s.mark = 0; s.lane = -1; s.held = 0; s.prop = -1; s.force = -1;
             s.stepwise = !whole;
             if (again) { const int n = (int)keeps[b].ids.size(); keep_move(b, false); s.fed = s.pos = n; s.p1 = p[n - 1]; s.p2 = p[n - 2]; s.resumed = true; keeps[b].used = ++nkeep; ++nresumed; nspared += n; r->reused = n; }
             if (whole && keeps[b].state) {
@@ -762,7 +812,8 @@ struct Server4 {
                 const bool forced = s.fed < (int)s.run->job->prompt.size();
                 c = C4{-1, s.pos == 0 ? 1 : 0};
                 const int t = feed(b);
-                if (forced) c.force = t;
+                if (forced) c.force = t; else if (s.force >= 0) c.force = t;
+                s.force = -1;
                 s.p2 = s.p1; s.p1 = t;
             }
             if (e.hostrows && !(c.flags & 2 && dev[b].flags == 2)) {                       // the rows of this step's token (a slot that stays held keeps its rows)
@@ -787,6 +838,7 @@ struct Server4 {
             const Slot4 &s = slots[b];
             if (!s.run) { if (dev[b].flags == 2) continue; return; }   // ended, and the device steps it still: the next launch holds it
             if (s.run->finished || s.run->job->cancelled) return;
+            if (s.run->cut >= 0 && s.run->phase == 0 && s.run->scheduled > s.run->cut) return;   // the pick in flight may be set aside (settle)
             if (s.fed < (int)s.run->job->prompt.size() || dev[b].force != -1 || (dev[b].flags & 2)) return;
             any = true;
         }
@@ -892,6 +944,7 @@ int main(int argc, char **argv) {
     if (port == 1234 || port < 1 || port > 65535) { fprintf(stderr, "refusing port %d\n", port); return 2; }
     static Net net(sv.sh, sv.tok, sv.ctx); net.vocab = q4::nV;
     // The chat protocol of the model: messages, tools and the thinking controls to ids (chat_q4.h).
+    if (sv.reserve && sv.rshare) fprintf(stderr, "[serve] a reply that still reasons with %d tokens left, at most %d %% of what it may write, answers from there (ENGINE_RESERVE)\n", sv.reserve, sv.rshare);
     net.chat_fn = [](const JVal &j, Job &job, std::string &err) {
         const JVal *m = j.get("messages");
         if (!m || m->t != JVal::Arr || m->a.empty()) { err = "messages must be a non-empty array"; return false; }
@@ -902,7 +955,7 @@ int main(int argc, char **argv) {
         if (ef && ef->t == JVal::Str) { effort = *ef; if (effort.s == "none") effort.s = "off"; else if (effort.s == "minimal") effort.s = "low"; else if (effort.s == "medium") effort.s = "high"; ef = &effort; }
         ChatQ4 cq(sv.tok); std::string eff;
         if (!cq.encode(*m, j.get("tools"), think, ef, j.get("preserve_thinking"), eff)) { err = cq.err; return false; }
-        job.prompt = cq.ids;
+        job.prompt = cq.ids; if (const JVal *tl = j.get("tools")) job.tools = *tl;
         const int TO = sv.tok.encode("<think>")[0];
         job.prefix.push_back(TO); if (eff == "off") job.prefix.push_back(sv.TC);
         return true;

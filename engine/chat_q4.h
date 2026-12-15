@@ -218,8 +218,58 @@ struct ChatQ4 {
     static bool starts(const std::string &s, size_t at, const char *w) { const size_t n = strlen(w); return at + n <= s.size() && !memcmp(s.data() + at, w, n); }
     static bool nl(const std::string &s, size_t at, size_t &len) { if (starts(s, at, "\n")) { len = 1; return true; } if (starts(s, at, "\r\n")) { len = 2; return true; } return false; }
 
+    // THE TYPES OF A CALL'S ARGUMENTS. The markup carries text only. The tool's own schema says what each one is: a string
+    // parameter holding 12345 or true is that text, and a boolean written True is a boolean. Without a schema for it
+    // (no tools given, a name they do not have, more than one type) a value that is JSON keeps its type.
+    const JVal *tools = nullptr;                               // the request's tools, for parse(); may be null
+    static const JVal *param(const JVal *tools, const std::string &fn, const std::string &key) {
+        if (!tools || tools->t != JVal::Arr) return nullptr;
+        for (const JVal &t : tools->a) {
+            const JVal *f = t.t == JVal::Obj ? t.get("function") : nullptr; if (!f) f = &t; if (f->t != JVal::Obj) continue;
+            const JVal *n = f->get("name"); if (!n || n->t != JVal::Str || n->s != fn) continue;
+            const JVal *p = f->get("parameters"); p = p && p->t == JVal::Obj ? p->get("properties") : nullptr;
+            return p && p->t == JVal::Obj ? p->get(key.c_str()) : nullptr;
+        }
+        return nullptr;
+    }
+    // The one type a schema allows beside null, or "" when it allows several or does not say.
+    static std::string one_type(const JVal *s, bool &null) {
+        if (!s || s->t != JVal::Obj) return "";
+        std::string got; bool many = false;
+        auto add = [&](const std::string &x) { if (x == "null") null = true; else if (got.empty()) got = x; else if (got != x) many = true; };
+        if (const JVal *y = s->get("type")) {
+            if (y->t == JVal::Str) add(y->s); else if (y->t == JVal::Arr) { for (const JVal &v : y->a) if (v.t == JVal::Str) add(v.s); }
+        } else for (const char *k : {"anyOf", "oneOf"}) if (const JVal *l = s->get(k)) if (l->t == JVal::Arr) for (const JVal &v : l->a) { const std::string x = one_type(&v, null); if (x.empty()) { bool n = false; const JVal *vt = v.t == JVal::Obj ? v.get("type") : nullptr; if (vt && vt->t == JVal::Str && vt->s == "null") n = true; if (!n) many = true; } else add(x); }
+        return many ? "" : got;
+    }
+    // True, False and None outside of strings as JSON writes them: the model writes a list or an object now and then as Python does.
+    static std::string py_words(const std::string &s) {
+        std::string o; bool in = false;
+        for (size_t i = 0; i < s.size();) {
+            if (in) { if (s[i] == '\\' && i + 1 < s.size()) o += s[i++]; else if (s[i] == '"') in = false; o += s[i++]; continue; }
+            if (starts(s, i, "True")) { o += "true"; i += 4; } else if (starts(s, i, "False")) { o += "false"; i += 5; } else if (starts(s, i, "None")) { o += "null"; i += 4; }
+            else { in = s[i] == '"'; o += s[i++]; }
+        }
+        return o;
+    }
+    static void put_value(const std::string &given, const JVal *schema, std::string &o) {
+        bool null = false; const std::string ty = one_type(schema, null), b = strip(given, true, true);
+        std::string v = given; if ((ty == "array" || ty == "object") && !JStrict::whole(v)) { const std::string w = py_words(v); if (JStrict::whole(w)) v = w; }
+        if (null && (b == "null" || b == "None")) { o += "null"; return; }
+        if (ty == "string") { py_str(v, o); return; }
+        if (ty == "boolean" && (b == "True" || b == "true" || b == "False" || b == "false")) { o += b[0] == 'T' || b[0] == 't' ? "true" : "false"; return; }
+        if (JStrict::whole(v)) {
+            JParse jp{v.data(), v.data() + v.size()}; const JVal j = jp.val();
+            if (jp.ok) {
+                if (ty == "integer" && j.t == JVal::Num && fabs(j.n) < 9e15 && j.n == floor(j.n)) { o += std::to_string((long long)j.n); return; }   // 5.0 is 5
+                py_dumps(j, o); return;
+            }
+        }
+        py_str(v, o);
+    }
+
     // The body of one tool call (the text between <tool_call> and </tool_call>) -> name and arguments.
-    static bool parse_call(const std::string &t, Call &c) {
+    static bool parse_call(const std::string &t, Call &c, const JVal *tools = nullptr) {
         size_t l = 0, p = 0;
         if (!nl(t, 0, l)) return false; p = l;
         if (!starts(t, p, "<function=")) return false; p += 10;
@@ -262,14 +312,65 @@ struct ChatQ4 {
         for (size_t i = 0; i < args.size(); ++i) {
             if (i) c.arguments += ", ";
             py_str(args[i].first, c.arguments); c.arguments += ": ";
-            // A value that is JSON keeps its type (the model's own parser tries json.loads first); anything else is a string.
-            bool typed = false;
-            if (JStrict::whole(args[i].second)) { JParse jp{args[i].second.data(), args[i].second.data() + args[i].second.size()}; const JVal v = jp.val(); if (jp.ok) { py_dumps(v, c.arguments); typed = true; } }
-            if (!typed) py_str(args[i].second, c.arguments);
+            put_value(args[i].second, param(tools, c.name, args[i].first), c.arguments);
         }
         c.arguments += "}";
         return true;
     }
+    // A TOOL CALL AS IT IS WRITTEN. The body comes in pieces; out go the function's name as soon as its line is whole, and
+    // the arguments' JSON text, whose pieces together are what parse_call gives for the whole body. A string goes out while
+    // it grows, any other value when it has ended, since its type is known only then. What has been sent cannot be taken
+    // back: a call that turns out broken stays unfinished with the client.
+    struct CallStream {
+        const JVal *tools = nullptr; std::string buf, name, key; size_t at = 0, sent = 0; int state = 0, count = 0; const JVal *schema = nullptr; bool whole = false;   // state: 0 the name, 1 between parameters, 2 in a value, 3 in a string sent as it grows
+        static std::string inner(const std::string &s) { std::string o; py_str(s, o); return o.substr(1, o.size() - 2); }
+        // Where the value ends: a line end and </parameter>. Not there yet: npos, and safe is how far it certainly goes on.
+        size_t value_end(size_t from, size_t &after, size_t &safe) const {
+            for (size_t q = from; q < buf.size(); ++q) {
+                if (buf[q] != '\n' && buf[q] != '\r') continue;
+                size_t l = 0; if (nl(buf, q, l) && starts(buf, q + l, "</parameter>")) { after = q + l + 12; return q; }
+                for (const char *w : {"\n</parameter>", "\r\n</parameter>"}) { const size_t n = buf.size() - q; if (n < strlen(w) && !buf.compare(q, n, w, n)) { safe = q; return std::string::npos; } }
+            }
+            safe = buf.size(); size_t b = safe;                  // not in the middle of a character
+            while (b > from && safe - b < 3 && ((unsigned char)buf[b - 1] & 0xC0) == 0x80) --b;
+            if (b > from && (unsigned char)buf[b - 1] >= 0xC0) { const unsigned char u = buf[b - 1]; if (safe - b + 1 < (size_t)(u >= 0xF0 ? 4 : u >= 0xE0 ? 3 : 2)) safe = b - 1; }
+            return std::string::npos;
+        }
+        bool push(const std::string &piece, std::string &args) {     // true: the name is known from this piece on
+            buf += piece; bool named = false; size_t l = 0;
+            for (;;) {
+                if (state == 0) {
+                    if (!nl(buf, 0, l) || !starts(buf, l, "<function=")) return named;
+                    size_t i = l + 10, x = 0; while (i < buf.size() && !(buf[i] == '>' && nl(buf, i + 1, x))) ++i;
+                    if (i >= buf.size()) return named;
+                    name = buf.substr(l + 10, i - l - 10); at = i + 1 + x; state = 1; named = true; args += "{";
+                    sent = at;                                   // the body's start: the one place a parameter may stand without a line end before it
+                } else if (state == 1) {
+                    size_t k = at, s = std::string::npos;
+                    for (; k < buf.size(); ++k) { size_t x = 0; if (k == sent && starts(buf, k, "<parameter=")) { s = k + 11; break; } if (nl(buf, k, x) && starts(buf, k + x, "<parameter=")) { s = k + x + 11; break; } }
+                    if (s == std::string::npos) return named;
+                    size_t e = s, x = 0; while (e < buf.size() && !(buf[e] == '>' && nl(buf, e + 1, x))) ++e;
+                    if (e >= buf.size()) return named;
+                    key = buf.substr(s, e - s); at = e + 1 + x; sent = std::string::npos; schema = param(tools, name, key);
+                    bool null = false; state = one_type(schema, null) == "string" && !null ? 3 : 2;
+                    if (state == 3) { open(args); args += '"'; }
+                } else {
+                    size_t after = 0, safe = at; const size_t e = value_end(at, after, safe);
+                    if (e == std::string::npos) { if (state == 3 && safe > at) { args += inner(buf.substr(at, safe - at)); at = safe; } return named; }
+                    if (state == 3) args += inner(buf.substr(at, e - at)) + "\""; else { open(args); put_value(buf.substr(at, e - at), schema, args); }
+                    at = after; state = 1;
+                }
+            }
+        }
+        void open(std::string &args) { if (count++) args += ", "; py_str(key, args); args += ": "; }
+        bool end(std::string &args) {                                // </tool_call>: whether it was a whole call
+            const size_t n = buf.size();
+            whole = state == 1 && ((n >= 12 && starts(buf, n - 12, "</function>\n")) || (n >= 13 && starts(buf, n - 13, "</function>\r\n")));
+            if (whole) args += "}";
+            return whole;
+        }
+    };
+
     // prefilled: the ids of the think prefix the prompt ended with (<think>, or <think></think>).
     bool parse(const std::vector<int> &prefix, const std::vector<int> &gen, Reply &r) {
         const int TO = tok.encode("<think>")[0], TC = tok.encode("</think>")[0], CO = tok.encode("<tool_call>")[0], CC = tok.encode("</tool_call>")[0], END = tok.encode("<|im_end|>")[0];
@@ -283,14 +384,15 @@ struct ChatQ4 {
             r.has_reasoning = true; r.reasoning = text(1, c); at = c + 1;
         }
         size_t first = std::find(v.begin() + at, v.end(), CO) - v.begin();
-        r.content = text(at, first);
+        r.content = text(at, first); bool broken = false;
         for (size_t p = first; p < v.size();) {
             const size_t c = std::find(v.begin() + p + 1, v.end(), CC) - v.begin();
             if (c == v.size()) return fail("incomplete assistant block: a tool call is not closed");
-            Call call; if (!parse_call(text(p + 1, c), call)) return fail("invalid tool-call function/parameter markup");
-            r.calls.push_back(call);
+            // The model writes <tool_call> twice in a row now and then: the call begins at the last one that nothing has begun after.
+            for (size_t q; (q = std::find(v.begin() + p + 1, v.begin() + c, CO) - v.begin()) < c;) { CallStream h; std::string a; if (h.push(text(p + 1, q), a)) break; p = q; }
+            Call call; if (parse_call(text(p + 1, c), call, tools)) r.calls.push_back(call); else { fail("invalid tool-call function/parameter markup"); broken = true; }   // the others are read all the same
             p = std::find(v.begin() + c + 1, v.end(), CO) - v.begin();
         }
-        return true;
+        return !broken;
     }
 };
