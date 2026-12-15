@@ -767,7 +767,11 @@ struct Server4 {
                     && (!drafting || k.draft || run || !waiting.empty() || n > 3000)) b = i;
                 if (!i && others) continue;
                 if (low < 0) low = i;
-                if (!k.ok && (old < 0 || keeps[old].ok)) old = i; else if (old < 0 || (keeps[old].ok && k.used < keeps[old].used)) old = i;
+                // For a new conversation: a slot with room for a copy and none in it, then the copy used longest ago, and last a
+                // slot without room (the card did not hold one for each). Such a slot never has a copy, and taken first
+                // for that it got every new conversation once the others had theirs: each turn was read from the start.
+                const auto rank = [&](int q) { return !keeps[q].state ? 2 : keeps[q].ok ? 1 : 0; };
+                if (old < 0 || rank(i) < rank(old) || (rank(i) == 1 && rank(old) == 1 && k.used < keeps[old].used)) old = i;
             }
             const bool again = b >= 0;
             if (b < 0) { b = drafting ? old : low; keeps[b].ok = false; }   // one with nothing kept, or kept the longest ago; without the drafter the lowest, for the narrowest step
