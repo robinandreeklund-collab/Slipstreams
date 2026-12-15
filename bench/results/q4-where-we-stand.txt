@@ -1351,3 +1351,17 @@ d_add's order, then the five layers side by side, each with its own rounding buf
 Not kept: the residual add after each drafter product inside the next norm's rounding (d_emit_f with the add, the
 stream alternating between two buffers): each of the 32 blocks of a stage computing the add for its whole row made
 the proposal slower, 295.7 -> 308.4 us (nsys median).
+
+A CHUNK'S BLOCK KEYS ONLY WHERE THEY CAN BE READ
+A chunk launched the attention's prepare twice a layer: the second launch (one block a column) makes the key of a
+block of four tokens from raw keys of the columns before, and sat on the path, 2.3 us a layer. The block keys are
+read by the selection alone, which runs when the context is over the budget (2,048) - never in a graph of 2,048
+positions, the server's. There the launch is left out (Q4_BKSKIP=0 keeps it); the same picks.
+  verify, builds alternating (ms a launch): 1 column 2.341 / 2.328 against 2.345 / 2.352, 2: 2.884 / 2.886 against
+    2.899 / 2.906, 4: 3.398 / 3.395 against 3.428 / 3.416, 8: 4.420 / 4.408 against 4.447 / 4.444; 0 differ
+  dfcheck identical, 730 tok/s
+  HTTP drafted, best of 3, alternating: Once 581.7 / 580.0 against 562.9 / 573.9, explain 714.3 / 723.8 against
+    707.3 / 705.1, story 532.1 / 535.6 against 540.9 / 540.2 tok/s, the same replies
+Not kept: the grouping of the choices per expert in the router's last block (a ticket) instead of a kernel of its
+own: no faster at two or four columns, eight 4.42 -> 4.51 ms. As with the gate's slices: the boundary between two
+kernels is not what a stage costs.

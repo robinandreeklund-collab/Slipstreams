@@ -2251,6 +2251,7 @@ struct Engine4 {
     int few = getenv("Q4_FEW") ? atoi(getenv("Q4_FEW")) : 5;
     bool ple4 = !getenv("Q4_PLE4") || atoi(getenv("Q4_PLE4"));
     bool cs4 = !getenv("Q4_CS4") || atoi(getenv("Q4_CS4"));
+    bool bkskip = !getenv("Q4_BKSKIP") || atoi(getenv("Q4_BKSKIP"));   // the chunk's block keys only where the selection can run
     int cl4max = getenv("Q4_CL4") ? atoi(getenv("Q4_CL4")) : 5;   // 1 to 4 columns faster so (2.42 -> 2.38, 3.04 -> 2.93, 3.41 -> 3.33, 3.48 -> 3.44 ms a launch), six even, eight slower
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
@@ -2616,7 +2617,9 @@ struct Engine4 {
             } else {
                 run("attention: in product", [&] { pm(l.in, proj, aNQKV); });
                 run("attention: prepare", [&] { k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx, cc, 0, aVEC, cc ? 1 : 0);
-                    if (cc) k4_attn_prep<<<B, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx, cc, aVEC - 1, 1, 2); });
+                    // The block keys are read only by the selection, which a context within the budget never runs:
+                    // then a chunk's second launch (one block a column, 2.3 us a layer on the path) is left out.
+                    if (cc && (attn_old || ctx > aBUDGET || !bkskip)) k4_attn_prep<<<B, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx, cc, aVEC - 1, 1, 2); });
                 // The choice among finished blocks matters only past the budget: a context that fits keeps every key.
                 if (attn_old || ctx > aBUDGET) run("attention: select", [&] { k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, ctx, cc); });
                 if (attn_old) run("attention: softmax", [&] { k4_attn_soft<<<B * aQH, aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, proj, aNQKV, asc, aout, pos, ctx, cc); });
