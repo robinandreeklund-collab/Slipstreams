@@ -1339,3 +1339,15 @@ fewer (four a layer and the one before the head). D_FEMIT=0 restores them.
   dfcheck: propose 0.41 -> 0.37 ms, 718 tok/s both, identical over 416 tokens, 53.2 % confirmed
   HTTP drafted, best of 3, builds alternating: story 525.5 / 527.9 against 527.2 / 533.1, explain 716.3 / 716.1
     against 694.7 / 710.7, Once 559.7 / 573.2 against 568.2 / 552.8 tok/s - 0.9 % over the three, the same replies
+
+THE DRAFTER'S ABSORB IN BRANCHES
+Taking a round's columns into the drafter's context is five tap products added together, a norm, then each of the
+five layers' key and value product - ten products in a row, none needing another of its kind. In the graph they now
+run as branches (a stream each, joined by events): the five taps side by side into five buffers added by d_sum5 in
+d_add's order, then the five layers side by side, each with its own rounding buffers. D_APAR=0: in a row.
+  nsys, a round's absorb (d_hin to d_accept), median: 60.8 -> 27.6 us; dfcheck identical, 723 tok/s
+  HTTP drafted, best of 3, builds alternating: story 533.8 / 530.4 against 523.9 / 523.3, explain 723.1 / 705.3
+    against 714.0 / 701.1, Once 563.6 / 561.0 against 560.0 / 572.2 tok/s, the same replies
+Not kept: the residual add after each drafter product inside the next norm's rounding (d_emit_f with the add, the
+stream alternating between two buffers): each of the 32 blocks of a stage computing the add for its whole row made
+the proposal slower, 295.7 -> 308.4 us (nsys median).

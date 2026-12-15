@@ -584,6 +584,16 @@ __global__ void d_emit_f(const float *x, const float *w, const float *corr, floa
 }
 static_assert(dCG % 4 == 0, "a thread's four values in one group of the convolution's corrections");
 
+// The fused taps' five products added in d_add's order (from zero, tap 0 first), one kernel for the five.
+__global__ void d_sum5(float *dst, const float *src) { PDL_WAIT();
+    const int b = blockIdx.x, sl = dH / gridDim.y, i0 = blockIdx.y * sl;
+    for (int i = i0 + threadIdx.x; i < i0 + sl; i += blockDim.x) {
+        float a = 0.0f;
+        #pragma unroll
+        for (int t = 0; t < 5; ++t) a += src[((size_t)t * dBLOCK + b) * dH + i];
+        dst[(size_t)b * dH + i] = a;
+    }
+}
 __global__ void d_add(float *dst, const float *src, int n) { PDL_WAIT();
     const int b = blockIdx.x, sl = dH / gridDim.y, i0 = blockIdx.y * sl;
     for (int i = i0 + threadIdx.x; i < i0 + sl; i += blockDim.x) dst[(size_t)b * dH + i] += src[(size_t)b * dH + i];
@@ -686,6 +696,11 @@ struct Drafter {
         att = z<float>((size_t)dBLOCK * dH); qkvb = z<float>((size_t)dBLOCK * dQKV); gub = z<float>((size_t)dBLOCK * 2 * dI);
         cw = z<float>((size_t)dBLOCK * dCW);
         ht = z<float>((size_t)dBLOCK * dH);
+        if (apar) {
+            for (int i = 0; i < 5; ++i) { CK(cudaStreamCreateWithFlags(&bs[i], cudaStreamNonBlocking)); bx8[i] = z<signed char>((size_t)dBLOCK * dH); bxtw[i] = z<float>((size_t)dBLOCK * XTW); }
+            for (int i = 0; i < 12; ++i) CK(cudaEventCreateWithFlags(&bev[i], cudaEventDisableTiming));
+            btmp = z<float>((size_t)5 * dBLOCK * dH); bqkv = z<float>((size_t)5 * dBLOCK * dQKV);
+        }
         for (int i = 0; i < dL; ++i) { ctxK[i] = z<float>((size_t)dMAXC * dKV); ctxV[i] = z<float>((size_t)dMAXC * dKV); }
         logits = z<float>((size_t)dBLOCK * (size_t)nV); tops = z<Top>((size_t)dBLOCK * (nV / 16));
         x8 = z<signed char>((size_t)dBLOCK * dH); xt = z<float>((size_t)dBLOCK * 2); xtw = z<float>((size_t)dBLOCK * XTW);
@@ -762,8 +777,36 @@ struct Drafter {
         }
         return g;
     }
+    // The absorb as branches of the graph: the five taps' products side by side, then the five layers' keys and
+    // values side by side - a chain of one product and one layer where it was five of each. Each branch has its own
+    // rounding buffers. D_APAR=0: in a row.
+    bool apar = (!getenv("D_APAR") || atoi(getenv("D_APAR"))) && dTAPN == 5 && dL <= 5;
+    cudaStream_t bs[5] = {}; cudaEvent_t bev[12] = {}; signed char *bx8[5] = {}; float *bxtw[5] = {}, *btmp = nullptr, *bqkv = nullptr;
+    void absorb_par(int B, int c0) {
+        cudaStream_t s = e->s;
+        if (nhot && hcap) d_hotadd<<<1, 256, 0, s>>>(e->tok + c0, actl, hmark, hotd + nhot0, hcnt, hcap);
+        CK(cudaEventRecord(bev[0], s));
+        for (int t = 0; t < dTAPN; ++t) {
+            CK(cudaStreamWaitEvent(bs[t], bev[0], 0)); e->s = bs[t];
+            k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, bs[t]>>>(e->dtap + ((size_t)t * B + c0) * dH, dH, fc[t].sign, bx8[t], bxtw[t]);
+            e->mmg(fc[t], bx8[t], bxtw[t], btmp + (size_t)t * dBLOCK * dH, dH, dH / 512, XTW, 8);
+            e->s = s; CK(cudaEventRecord(bev[1 + t], bs[t])); CK(cudaStreamWaitEvent(s, bev[1 + t], 0));
+        }
+        d_sum5<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(ht, btmp);
+        d_norm<<<dBLOCK, 512, 0, s>>>(ht, hidden_norm, ht, dH);
+        CK(cudaEventRecord(bev[6], s));
+        for (int i = 0; i < dL; ++i) {
+            CK(cudaStreamWaitEvent(bs[i], bev[6], 0)); e->s = bs[i];
+            float *q = bqkv + (size_t)i * dBLOCK * dQKV;
+            k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, bs[i]>>>(ht, dH, L[i].qkv.sign, bx8[i], bxtw[i]);
+            e->mmg(L[i].qkv, bx8[i], bxtw[i], q, dQKV, dH / 512, XTW, 8);
+            d_ctx<<<dBLOCK * dKVH, dHD, 0, bs[i]>>>(q, L[i].k_norm, ctxK[i], ctxV[i], actl);
+            e->s = s; CK(cudaEventRecord(bev[7 + i], bs[i])); CK(cudaStreamWaitEvent(s, bev[7 + i], 0));
+        }
+    }
     void absorb_body(int B, int c0) {
         cudaStream_t s = e->s;
+        if (apar && wrot && !dumpdir && !timed) { absorb_par(B, c0); return; }
         if (nhot && hcap) d_hotadd<<<1, 256, 0, s>>>(e->tok + c0, actl, hmark, hotd + nhot0, hcnt, hcap);
         CK(cudaMemsetAsync(ht, 0, (size_t)dBLOCK * dH * sizeof(float), s));
         for (int t = 0; t < dTAPN; ++t) {

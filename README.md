@@ -142,8 +142,8 @@ float model, 91 % top-1 on held-out text):
 
 | Reply | No drafter | With the DFlash2 block drafter |
 |---|---|---|
-| A short story | 427 tok/s | 521 tok/s |
-| How a transformer picks a token | 427 tok/s | 706 tok/s |
+| A short story | 427 tok/s | 534 tok/s |
+| How a transformer picks a token | 427 tok/s | 723 tok/s |
 | A Python function | 429 tok/s | 974 tok/s |
 | `def quicksort(arr):` continued | 423 tok/s | 1,149 tok/s |
 
