@@ -1436,3 +1436,6 @@ The guess threshold again after the cheaper launches, best of 3, two runs each: 
 543.0 against 548.2 / 546.9, Python 999.5 / 999.3 against 993.5 / 979.9, explain 716.7 / 721.0 against 721.8 /
 721.7, the table 685.8 / 681.4 against 682.6 / 695.6, quicksort 1,175.9 / 1,189.8 against 1,136.1 / 1,202.2 tok/s.
 A draw: 0.3 stays.
+Ported to the 2B/9B path (v1.cu / serve.cu): nothing from this stretch applies. The block keys belong to the
+indexer attention, the grouping in the expert product to the experts, the absorb branch to the DFlash drafter, the
+rows gate to the n-gram table; serve.cu already had the usage clock that serve_q4 now has.
