@@ -1497,3 +1497,17 @@ counter, the last four wait for the count and round a piece of 512 each with k4_
 against 2,334-2,347. Under programmatic launch the rounding kernel's blocks are already resident at their wait when
 the up and mix ends, so the boundary costs almost nothing; the counter's atomics, fences and the wait cost more than
 that. Kernel boundaries alone are not where the step's time is.
+
+A TEXT THE MACHINE HAS NOT SEEN: THE N-GRAM TABLE FROM DISK, AND THE 4-BIT TABLE IN MEMORY (2026-12-15)
+Every HTTP figure above is the best of three runs of one text, and that hid a cost: the 41 GB bf16 table is mapped
+from its files, so a text's first run waits for the disk row by row. Through the server with the drafter, 8,192
+context, new prompts, first run against third: a Go program 626 -> 848 tok/s, a Rust parser 685 -> 874, an
+explanation 392 -> 529. The 4-bit table (ngram-q4.bin, 11.5 GB, coded on 12-14 but never read by the engine) is now
+read whole into memory at start when the pack has an ngram4.txt, and a row is decoded to bf16 on the way to the
+device. New prompts, first run against third: TypeScript 831 / 832, Kotlin 813 / 821, an explanation 520 / 519. Ready
+in 9.6 s instead of 5.9. KL against the float model 0.0659, top-1 91.4 % (0.0643 and 91.5 % with the bf16 table).
+Replies differ from the bf16 table's. Q4_NG4=0 keeps to the bf16 files.
+
+What the drafter gives by kind of text, same server, plain steps 389: Swedish chat 390-461, English chat 623, code
+931, an English sum with thinking 1,090. The eight bench texts are English and code; they do not speak for Swedish.
+Plain steps are 389 tok/s at 8,192 of context and 427 at 2,048: not yet explained.

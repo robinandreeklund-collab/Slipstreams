@@ -21,6 +21,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <atomic>
+#include <thread>
+#include <immintrin.h>
 #include <windows.h>                                         // file mappings for the n-gram table
 // PROGRAMMATIC LAUNCH. Every captured graph turns its kernel-to-kernel edges programmatic, and every kernel starts by
 // waiting for the one before it to finish with its writes seen (griddepcontrol.wait; nothing at all when it was not
@@ -2092,7 +2095,31 @@ struct Engine4 {
         if (r < 0) r += h_sizes[head];
         const size_t row = (size_t)(r + h_offs[head]);
         size_t k = 0; while (k + 1 < shards.size() && row >= shards[k + 1].row0) ++k;
-        return shards[k].base + (row - shards[k].row0) * pD * elem;
+        return shards[k].base + (row - shards[k].row0) * rowb;
+    }
+    // The table at 4 bits (tools/stream_ngram4.cu), 72 bytes a row: four fp16 scales, then 128 indices into the levels,
+    // value v in byte 8 + v / 2, the low nibble for even v. 11.5 GB against 41, so it is read into memory whole at
+    // start: from the mapped bf16 files a text not seen before waited for the disk row by row. A row is decoded here
+    // into the bf16 the device reads - sixteen products a scale, then two byte shuffles for its 32 values.
+    bool nl4 = false; size_t rowb = 0;
+    static void row_nl4(const char *src, uint16_t *dst) {
+        static const float LV[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+        const __m128 d4 = _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *)src)); float d[4]; _mm_storeu_ps(d, d4);
+        const __m128i lo4 = _mm_set1_epi8(15);
+        for (int g = 0; g < 4; ++g) {
+            alignas(16) uint8_t tl[16], th[16];
+            for (int i = 0; i < 16; ++i) {                   // to bf16, nearest even, as the coder's own decoding
+                const float v = d[g] * LV[i]; uint32_t u; memcpy(&u, &v, 4); u += 0x7FFF + ((u >> 16) & 1);
+                tl[i] = (uint8_t)(u >> 16); th[i] = (uint8_t)(u >> 24);
+            }
+            const __m128i q = _mm_loadu_si128((const __m128i *)(src + 8 + 16 * g)), a = _mm_and_si128(q, lo4), b = _mm_and_si128(_mm_srli_epi16(q, 4), lo4);
+            const __m128i L = _mm_load_si128((const __m128i *)tl), H = _mm_load_si128((const __m128i *)th);
+            const __m128i ix[2] = {_mm_unpacklo_epi8(a, b), _mm_unpackhi_epi8(a, b)};
+            for (int h = 0; h < 2; ++h) {
+                const __m128i l = _mm_shuffle_epi8(L, ix[h]), u = _mm_shuffle_epi8(H, ix[h]);
+                _mm_storeu_si128((__m128i *)(dst + 32 * g + 16 * h), _mm_unpacklo_epi8(l, u)); _mm_storeu_si128((__m128i *)(dst + 32 * g + 16 * h + 8), _mm_unpackhi_epi8(l, u));
+            }
+        }
     }
     void rows_put(int col, int t0, int p1, int p2) {
         if (p1 == tEOS) p2 = tEOS;
@@ -2102,8 +2129,10 @@ struct Engine4 {
         // at a time each copy waited for its own miss (5 us a column of sixteen rows in a drafted round).
         for (int head = 0; head < pROWS; ++head) {
             src[head] = row_src(head, t0, p1, p2);
-            for (int c = 0; c < pD * elem; c += 64) _mm_prefetch(src[head] + c, _MM_HINT_T0);
+            for (size_t c = 0; c < rowb; c += 64) _mm_prefetch(src[head] + c, _MM_HINT_T0);
+            if (nl4) _mm_prefetch(src[head] + rowb - 1, _MM_HINT_T0);
         }
+        if (nl4) { for (int head = 0; head < pROWS; ++head) row_nl4(src[head], (uint16_t *)dst + (size_t)head * pD); return; }
         for (int head = 0; head < pROWS; ++head) memcpy(dst + (size_t)head * pD * elem, src[head], (size_t)pD * elem);
     }
     // Chunks. cap: the columns a launch can carry (the scratch buffers); the state is kept for `slots` sequences.
@@ -2315,23 +2344,44 @@ struct Engine4 {
             for (size_t i = 0; i < n / 2; ++i) ((uint16_t *)table)[i] = (uint16_t)(0x3C00 + (i * 2654435761u >> 22));
             return;
         }
-        FILE *f = fopen((dir + "/ngram.txt").c_str(), "r"); if (!f) { fprintf(stderr, "cannot open ngram.txt\n"); exit(1); }
+        // ngram4.txt beside it names the 4-bit table; Q4_NG4=0 keeps to the bf16 files.
+        FILE *f = !getenv("Q4_NG4") || atoi(getenv("Q4_NG4")) ? fopen((dir + "/ngram4.txt").c_str(), "r") : nullptr;
+        if (!f) f = fopen((dir + "/ngram.txt").c_str(), "r"); if (!f) { fprintf(stderr, "cannot open ngram.txt\n"); exit(1); }
         struct Sh { std::string path; unsigned long long off, rows; }; std::vector<Sh> sh;
         char line[2048]; size_t rows = 0; int elem = 0;
         while (fgets(line, sizeof line, f)) {
             char *p1 = strchr(line, '|'); if (!p1) continue;
             *p1 = 0; unsigned long long off, r; int dim; char dt[16];
             if (sscanf(p1 + 1, "%llu|%llu|%d|%15s", &off, &r, &dim, dt) != 4 || dim != pD) { fprintf(stderr, "ngram.txt: bad line\n"); exit(1); }
-            const int e = !strcmp(dt, "F32") ? 4 : !strcmp(dt, "BF16") ? 2 : 0;
+            if (!strcmp(dt, "NL4")) nl4 = true;
+            const int e = !strcmp(dt, "F32") ? 4 : !strcmp(dt, "BF16") || nl4 ? 2 : 0;
             if (!e || (elem && e != elem)) { fprintf(stderr, "ngram.txt: unsupported type %s\n", dt); exit(1); }
             elem = e; sh.push_back({line, off, r}); rows += r;
         }
         fclose(f);
         if (rows != (size_t)Q4_NGRAM_ROWS) { fprintf(stderr, "ngram.txt: %zu rows, built for %d\n", rows, Q4_NGRAM_ROWS); exit(1); }
-        f32tab = elem == 4; this->elem = elem;
-        if (!getenv("Q4_PIN_TABLE")) {
+        f32tab = elem == 4; this->elem = elem; rowb = nl4 ? 72 : (size_t)pD * elem;
+        if (nl4 && (sh.size() != 1 || pD != 128)) { fprintf(stderr, "ngram4.txt: one file of rows of 128 values\n"); exit(1); }
+        if (nl4 || !getenv("Q4_PIN_TABLE")) {
             hostrows = true; size_t row0 = 0;
-            for (const Sh &x : sh) {
+            if (nl4) {
+                const size_t n = rows * rowb, PC = (size_t)64 << 20; char *m = (char *)VirtualAlloc(nullptr, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+                if (!m) { fprintf(stderr, "no host memory for the n-gram table (%.1f GB)\n", n / 1e9); exit(1); }
+                std::atomic<size_t> at{0}; std::atomic<bool> bad{false}; std::vector<std::thread> th;
+                for (int t = 0; t < 8; ++t) th.emplace_back([&] {
+                    const HANDLE h = CreateFileA(sh[0].path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (h == INVALID_HANDLE_VALUE) { bad = true; return; }
+                    for (size_t o; !bad && (o = at.fetch_add(PC)) < n;) {
+                        const DWORD w = (DWORD)std::min(PC, n - o); DWORD got = 0; const unsigned long long fo = sh[0].off + o;
+                        OVERLAPPED ov = {}; ov.Offset = (DWORD)fo; ov.OffsetHigh = (DWORD)(fo >> 32);
+                        if (!ReadFile(h, m + o, w, &got, &ov) || got != w) bad = true;
+                    }
+                    CloseHandle(h);
+                });
+                for (auto &t : th) t.join();
+                if (bad) { fprintf(stderr, "cannot read %s\n", sh[0].path.c_str()); exit(1); }
+                shards.push_back({m, 0, rows});
+            } else for (const Sh &x : sh) {
                 const HANDLE fh = CreateFileA(x.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, nullptr);
                 const HANDLE mh = fh == INVALID_HANDLE_VALUE ? nullptr : CreateFileMappingA(fh, nullptr, PAGE_READONLY, 0, 0, nullptr);
                 const char *v = mh ? (const char *)MapViewOfFile(mh, FILE_MAP_READ, 0, 0, 0) : nullptr;
