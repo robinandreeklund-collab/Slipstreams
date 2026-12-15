@@ -301,7 +301,6 @@ struct Server4 {
             if (r.job->cancelled) { r.finished = true; if (slots[r.slot].run == rp) slots[r.slot].run.reset(); continue; }
             token(rp, t, r.closing && r.produced + 1 == r.scheduled);
         }
-        send();
     }
 
     // One launch for the only request there is. While its prompt lasts: prompt columns, as wide as the prepared
@@ -340,6 +339,7 @@ struct Server4 {
             const int n = std::min(left, T);
             e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
             CK(cudaGraphLaunch(sgraph(T, false), e.s));
+            send();                                          // what an earlier request left, if anything
             dr.absorb(n, T, s.pos); tailed = false;
             for (int i = 0; i < n; ++i) { s.p2 = s.p1; s.p1 = p[s.fed + i]; }
             s.fed += n; s.pos += n; nprompt += n;
@@ -377,6 +377,7 @@ struct Server4 {
         // The rest of the round behind the launch, one wait for both: every column absorbed, what held counted on
         // the device, the next block proposed from the pick after it (Drafter::tail).
         tailed = !leave && dr.tail(T, T, s.pos, col, ng);
+        send();                                              // the last round's text, while this one runs
         CK(cudaStreamSynchronize(e.s));
         int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;
         if (suf) sufc += k;
@@ -503,7 +504,11 @@ struct Server4 {
                 while (!sh.jobs.empty()) { waiting.push_back(std::move(sh.jobs.front())); sh.jobs.pop_front(); } }
             while (!script.empty() && script.front().step <= nsteps) { waiting.push_back(script.front().job); script.pop_front(); }
             const int launched = launch();
-            if (launched == 2) { send(); continue; }
+            // The last step's text goes to the connections only now, with the next step already running: handing it
+            // over (a lock and a wake of the sending thread) was 12 of the 31 us a step the card waited on the host.
+            // A drafted round sends the round before it from behind its own launch (solo_round).
+            if (launched != 2) send();
+            if (launched == 2) continue;
             if (launched) {
                 const int want = (int)nsteps;                // the step is done when its number is in the mailbox
                 volatile int *seq = mail_tok;

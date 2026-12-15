@@ -1182,3 +1182,17 @@ norm 126, the router 203, the convolution 94.
   k4_attn_part: a block whose 32 keys are all older than this launch's first position of the sequence reads them
   before the wait (the block with this launch's keys, the queries and the selection wait): the step 2.368 -> 2.359
   ms, the same bits. Its values too: 2.373 against 2.360, not kept.
+
+THE SERVER'S TURN BETWEEN STEPS
+Timed in the server: between a step's picks landing and the next graph running, the host spent 31 us a step -
+launch 17 (the n-gram rows of the new token, 8.5 of it cudaGraphLaunch) and process 14, of which 12 was handing the
+text to the sending thread (a lock and a wake). That hand-over now happens after the next launch (a drafted round:
+behind its own launch, so the text of a round goes out with the next one). The server's step 2,390 -> 2,378 us.
+HTTP, best of three, the same replies:
+  no drafter: story 410.5, code 409.9, explain 409.6, table 401.4, France 410.2, Once 410.1, quicksort 413.5,
+    thinking 414.9 tok/s
+  drafted: story 472.6 (451), code 919.7 (876), explain 633.5 (610), table 604.2 (574), France 726.8 (704),
+    Once 516.6 (502), quicksort 1,038.1 (1,031), thinking 747.2 (717) tok/s
+Prose now passes Buckwell's published 500 on "Once upon a time"; the story is 473.
+Also measured, not kept: the n-gram log's keys written from registers (no difference), the lazy state's replay
+staged through shared memory (no difference), the lazy state at 16 or 8 columns a block (no difference).
