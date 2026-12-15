@@ -1138,3 +1138,19 @@ which is off: 2.75 ms against 2.43 and other bits, since it rounds without the r
   Not kept: the router's choice in the last block of its logits (one kernel fewer on the critical path): 2.478
   against 2.443 ms with 128 threads, 2.448 with 256. Under programmatic launch a kernel boundary is cheap; what
   is dear is a chain of dependent round trips through memory.
+
+Not kept: the gate's norm, rounding and down product as one kernel (k4_mix_nd: the block that rounds piece j of
+the input multiplies it by its tile of every set, a warp a set, the weights asked for before the wait; what each
+slice gives a row written apart and added by the up product in k_mmq's order - the same floats, 11e0b3e2). Per
+gate the fused kernel was 4.7 us exposed against 1.4 + 3.8, but the up product then read sixteen slices of 272 rows
+in each of its 128 blocks and lost 1.4 us: the step 2.38 -> 2.48 ms (2.50 with every load out before the adds).
+Not kept either: the gate's down product alone asking for its first tile before the wait (one tile is a warp's
+whole share there): 2.443 against 2.376 ms. Products lose by it, whichever (V2_PDLW for all of them: 2.440 against
+2.384); the small kernels gain.
+
+HTTP, one stream, best of 3 (eight texts, the same eight reply hashes as before, with and without the drafter):
+  undrafted  story 405.6, code 403.5, explain 408.3, table 391.9, France 410.0, Once 403.8, quicksort 398.3,
+             thinking 404.0  (was 362 to 374)
+  drafted    story 450.6, code 875.7, explain 610.4, table 574.2, France 703.6, Once 501.6, quicksort 1,030.7,
+             thinking 717.0  (was 435 to 974)
+  The step 2.38 ms: 2.9 x the floor (0.823 ms, 1,215 tok/s).

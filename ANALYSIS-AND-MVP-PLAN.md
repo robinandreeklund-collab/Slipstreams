@@ -2130,3 +2130,11 @@ launch 5.26 -> 4.77 ms; HTTP drafted 417 to 941 tok/s (before 396 to 872).
 **The drafter's head over the sets a reply needs.** The head over the 4,096 sets of sixteen rows most frequent in a
 corpus plus the sets of the context's own tokens: propose 0.67 -> 0.56 ms, 3.04 tokens a launch against 3.01 with the
 whole head. HTTP drafted +1.2 % in the geometric mean (435 to 974 tok/s).
+
+**Reads before the wait.** Under programmatic launch a kernel may start while its parents still run: what their
+parents wrote is complete, and only the parents' own output has to wait (every edge between kernels is programmatic,
+the side stream's too). The kernels on the chain now ask for everything else first - weights, signs, the jobs, the
+state, the ring's taps. The DeltaNet convolution moved into the state kernel, and the n-gram gate spread over four
+blocks a column. The same bits; a step 2.60 -> 2.38 ms. Over HTTP 392 to 410 tok/s undrafted, 451 to 1,031 drafted.
+The products themselves do not gain from it (their first tile early: slower), nor did fusing the gate's norm with
+its down product, nor the router's choice into its logits kernel.
