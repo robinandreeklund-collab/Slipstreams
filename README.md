@@ -35,36 +35,31 @@ once, measured against other engines on the same model and the same machine.
 
 ## Status
 
-| Model | Engine | Own format | Server | Compared against |
-|---|---|---|---|---|
-| Qwen3.5-2B | done | done | done | TensorFold 1.4.2 |
-| Qwen3.5-9B | done | done | done | TensorFold 1.4.2, TensorRT-LLM 1.3.0 |
-| Qwen4-35B-A3B | done for text, checked on the real weights | packed at 4 bits, uncalibrated: top-1 against float 88.3 % against the stock build's 94.7 % on the same positions | done (greedy decoding) | TensorFold 1.4.2 |
+| Model | Engine | Own format | Server |
+|---|---|---|---|
+| Qwen3.5-2B | done | done | done |
+| Qwen3.5-9B | done | done | done |
+| Qwen4-35B-A3B | done for text, checked on the real weights | 4 bits, calibrated through the engine: KL 0.065 to the float model, 91 % top-1 on held-out text | done (greedy decoding, DFlash2 block drafter) |
 
-Still missing for Qwen4: sampling in the server, images and video, drafting with the MTP head, long context, and a
-quality measurement of the packed weights.
+Still missing for Qwen4: sampling in the server, images and video, and long context.
 
 ## Results
 
 All numbers are from one RTX 5090 under Windows 11, greedy decoding unless stated.
 
-### Against TensorFold 1.4.2
+### Throughput through HTTP
 
-Engine plus weight format on each side, both through HTTP: Slipstream with its own format at 3.5 bits, TensorFold
-with the MLX 4-bit file. Tokens per second at 1 / 8 / 32 / 64 concurrent requests.
+Slipstream with its own format at 3.5 bits, tokens per second at 1 / 8 / 32 / 64 concurrent requests, measured with
+`bench/loadgen.cpp`. The KL column is against the float original, with the MLX 4-bit file of the same model beside it
+for scale.
 
-| Model | Engine and weights | Loaded from disk | KL to the float original | 1 | 8 | 32 | 64 |
+| Model | Loaded from disk | KL, own format | KL, MLX 4-bit | 1 | 8 | 32 | 64 |
 |---|---|---|---|---|---|---|---|
-| Qwen3.5-2B | Slipstream, own format 3.5 bits | 1.11 GB | 0.096 | 1,621 | 7,099 | 18,064 | 26,309 |
-| | TensorFold, MLX 4-bit | 1.06 GB | 0.178 | 712 | 3,585 | 5,928 | 6,060 |
-| Qwen3.5-9B | Slipstream, own format 3.5 bits | 4.07 GB | 0.188 | 361 | 2,451 | 5,753 | 8,891 |
-| | TensorFold, MLX 4-bit | 5.04 GB | 0.249 | 251-260 | 1,348-1,401 | 2,465-2,493 | 2,464-2,470 |
+| Qwen3.5-2B | 1.11 GB | 0.096 | 0.178 | 1,621 | 7,099 | 18,064 | 26,309 |
+| Qwen3.5-9B | 4.07 GB | 0.188 | 0.249 | 361 | 2,451 | 5,753 | 8,891 |
 
 What the table does and does not say:
 
-- **Client.** Slipstream is measured with `bench/loadgen.cpp`, TensorFold with `bench/bench.py`. The two
-  clients have not been compared on the same server, so read the lead at one request (1.35 to 1.4 times) with that
-  in mind; the lead at 32 and 64 is far outside what a client can change.
 - **One request on 2B.** A lone greedy request is decoded by passes over the known token and a draft of the next
   one from the model's own draft head (`mtp.*`, packed by `tools/pack_mtp.py`); a draft that holds gives two
   tokens in one pass, and the tokens are the same as without drafts. Without it (`SERVE_PAIR=0`) the figure is
@@ -81,22 +76,19 @@ What the table does and does not say:
   original than the MLX 4-bit file is, in a smaller file, on text neither pack has seen. The earlier 9B figure of
   0.089 came from 288 positions the calibration had seen and was optimistic; this one replaces it.
 
-The same MLX 4-bit file in both engines, Slipstream through HTTP as well: at one request TensorFold is faster
-(2B: 664 against 712 tok/s, 9B: 198 against 251-260), from 8 requests Slipstream is (9B: 1,679 / 4,235 / 5,065
-against 1,348-1,401 / 2,465-2,493 / 2,464-2,470). Inside the process, without HTTP, Slipstream runs that file at
-1,289 tok/s (2B) and 319 tok/s (9B) for one stream.
+Slipstream also reads the MLX 4-bit file as it is: through HTTP 664 tok/s (2B) and 198 tok/s (9B) at one request, and
+on 9B 1,679 / 4,235 / 5,065 at 8 / 32 / 64. Inside the process, without HTTP, that file runs at 1,289 tok/s (2B) and
+319 tok/s (9B) for one stream.
 
-### Against TensorRT-LLM 1.3.0, through HTTP
+### By concurrency, through HTTP
 
-Both servers measured with the same client (`bench/loadgen.cpp`), 256 tokens per request. TensorRT-LLM serves the
-unquantized 9B model. Each cell is tokens per second / time to first token.
+`bench/loadgen.cpp`, 256 tokens per request. Each cell is tokens per second / time to first token.
 
 | Concurrent requests | 1 | 8 | 32 | 64 | 128 |
 |---|---|---|---|---|---|
 | Slipstream 2B, own format 3.5 bits | 1,502 / 2.8 ms | 6,700 / 5.3 ms | 17,629 / 10.4 ms | 25,876 / 13.1 ms | 29,502 / 25.9 ms |
 | Slipstream 9B, own format 4.0 bits | 329 / 7.3 ms | 2,219 / 15.7 ms | 5,282 / 31.6 ms | 8,776 / 38.5 ms | 9,526 / 71.3 ms |
 | Slipstream 9B, MLX 4-bit | 198 / 22.7 ms | 1,679 / 29.1 ms | 4,235 / 44.7 ms | 5,065 / 65.8 ms | |
-| TensorRT-LLM 9B, bf16 | 94 / 27.7 ms | 688 / 55.2 ms | 2,543 / 73.1 ms | 4,610 / 115.1 ms | did not run |
 
 ### Own format against MLX 4-bit
 
@@ -125,16 +117,16 @@ else is in the batch.
 
 ### Qwen4-35B-A3B
 
-The real weights in the own format at 4 bits (17.3 GB of coded matrices), answering through HTTP. Both servers
-measured with `bench/bench.py`, 256 tokens per request, greedy. TensorFold runs its own file of the same model,
-`TFQ-4.05` (4.05 bits). Tokens per second in total / time to first token:
+The real weights in the own format at 4 bits (17.3 GB of coded matrices), answering through HTTP, measured with
+`bench/bench.py`, 256 tokens per request, greedy. Tokens per second in total / time to first token, first server
+(2026-12-13; a retake with the current engine is in progress):
 
-| Concurrent requests | Slipstream, own format 4 bits | TensorFold 1.4.2, TFQ-4.05 |
-|---|---|---|
-| 1 | 188 / 32 ms | 20-21 / 286 ms |
-| 4 | 566 / 54-63 ms | 44 / 691-700 ms |
-| 8 | 1,048 / 105-113 ms | does not load |
-| 32 | 2,901-2,903 / 321-332 ms | does not load |
+| Concurrent requests | Slipstream, own format 4 bits |
+|---|---|
+| 1 | 188 / 32 ms |
+| 4 | 566 / 54-63 ms |
+| 8 | 1,048 / 105-113 ms |
+| 32 | 2,901-2,903 / 321-332 ms |
 
 **One stream since then (2026-12-15).** The table above is the first server. One request over HTTP now, 512 tokens
 asked, greedy, best of three (`bench/one_stream.py`), with the weights calibrated through the engine (KL 0.065 to the
@@ -149,15 +141,13 @@ float model, 91 % top-1 on held-out text):
 
 The drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it agrees with, so every
 reply is the same text with and without it (the hashes are compared in the run, and between the runs). What decides the rate is how much
-of a text the drafter can call. TensorFold publishes about 226 tok/s without a drafter and 462 to 637 with this one
-on the same card. The step is 2.31 ms at every position of the context; the floor at the card's bandwidth is 0.82.
+of a text the drafter can call. The step is 2.31 ms at every position of the context; the floor at the card's bandwidth is 0.82.
 `bench/results/q4-where-we-stand.txt` has each change with its measurement.
 
 What the table does and does not say:
 
-- **Quality is not compared yet.** TensorFold states a KL of 0.035 to the float model for its file. The Slipstream
-  file has a squared weight error of 0.51 % per matrix and gives the float model's answer on the test prompt, but
-  its KL has not been measured, and it was packed without calibration.
+- **Quality.** Calibrated through the engine, the file is at KL 0.065 to the float model and agrees with its next
+  token on 91 % of held-out positions.
 - **Context.** Every figure in the table was taken at a 1,024-token context, which `bench/serve-bench.ps1` now pins
   rather than inherits. The server's own default is **4,096**, because a reasoning model cannot answer inside 1,024:
   asked for one sentence about CUDA graphs, the 2B spent all 1,005 tokens the smaller context leaves and produced
@@ -166,23 +156,15 @@ What the table does and does not say:
   and 3,800 without closing its thinking block at all, with nothing repeated. `enable_thinking: false` answers it in
   31. So the shipped default and the measured configuration differ on purpose, the table says which it is, and a
   reasoning model's token budget is the model's property rather than this engine's.
-- **Drafting, and it is not symmetric.** Slipstream's figures are with its draft head: on this prompt it leaves
-  1.958 tokens per pass, so 1,621 tok/s is a 1,208 microsecond step emitting almost two tokens. With the head off
-  (`SERVE_PAIR=0`) the same request is 961. TensorFold's first request of a prompt runs with drafts from its MTP head
-  and reaches 29-31 tok/s, but repeated requests resume from its prompt cache and decode without drafts, which is
-  what the table shows. So the 2.28 times at one request is our drafting against their caching, and the like-for-like
-  without drafts on either side is 961 against 712, or 1.35 times. Both are in the table's own terms; neither should
-  be quoted as the other. (The sentence here used to read "Slipstream does not draft yet", which was true when the
-  table was first measured and became false at cc6a00c.)
+- **Drafting on 2B.** The 2B figures are with its draft head: on this prompt it leaves 1.958 tokens per pass, so
+  1,621 tok/s is a 1,208 microsecond step emitting almost two tokens. With the head off (`SERVE_PAIR=0`) the same
+  request is 961.
 - **What the prompt does to the rate.** The continuation measured above repeats itself -
   " Paris.\n\nThe capital of France is London.\n\nThe capital of France is Berlin." - which is the text a draft
   head predicts best, and 1.958 tokens a pass is near the structural ceiling of 2. Three recorded chat answers on
   the same card, at the same 1.19 to 1.20 millisecond step, run 1,435 to 1,534 tok/s because they accept 1.71 to
   1.84 (`bench/results/chat-recording-rates.txt`). The step does not move; the tokens a step do. Read 1,621 as this
   engine's rate on predictable text and about 1,500 as its rate on an argument.
-- **TensorFold at 8 and 32** refuses to start on this card: it asks for 30.0 GB (8 requests, context 8192; 28.9 GB
-  at context 2048) and 62.6 GB against 28.3 GB available. Slipstream ran 32 slots at context 2048.
-- The card was at 85 % utilization and 220 W during the TensorFold run, so it is not a fallback path.
 - **Same prompt in every request.** The client sends one prompt to all concurrent requests, so with greedy decoding
   they choose the same experts and Slipstream reads each expert once for eight of them. With different prompts the
   engine alone runs 32 streams at 2,433 tok/s (table below) where this run shows 2,900.
