@@ -430,10 +430,10 @@ struct Server4 {
 
     // One generated token of a request. limit: it is the last one the request may have. True if the request ended.
     // ROOM FOR THE ANSWER. A model that reasons until its tokens are gone has answered nothing. While a chat reply still
-    // reasons when ENGINE_RESERVE tokens are left (default 512, never more than ENGINE_RESERVE_SHARE per cent, 25, of what it may
+    // reasons when ENGINE_RESERVE tokens are left (default 1,024, never more than ENGINE_RESERVE_SHARE per cent, 50, of what it may
     // write; 0: off), its reasoning is closed there: ENGINE_RESERVE_SAY, if set, and </think> in place of the model's
     // picks. It is the token's number that decides, so the reply is the same drafted, stepped or beside others.
-    int reserve = getenv("ENGINE_RESERVE") ? std::max(0, atoi(getenv("ENGINE_RESERVE"))) : 512, rshare = getenv("ENGINE_RESERVE_SHARE") ? std::min(std::max(atoi(getenv("ENGINE_RESERVE_SHARE")), 0), 90) : 25;
+    int reserve = getenv("ENGINE_RESERVE") ? std::max(0, atoi(getenv("ENGINE_RESERVE"))) : 1024, rshare = getenv("ENGINE_RESERVE_SHARE") ? std::min(std::max(atoi(getenv("ENGINE_RESERVE_SHARE")), 0), 90) : 50;
     std::vector<int> closing; long long nclosed = 0;
     void answer_at(Run4 &r) const {
         const int most = std::min(r.job->max_tokens, room(r.slot) - (int)r.job->prompt.size() + 1), keep = (int)std::min<long long>(reserve, (long long)most * rshare / 100);

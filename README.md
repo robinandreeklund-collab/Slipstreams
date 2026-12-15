@@ -374,8 +374,8 @@ Tool calls: the model writes every argument as text, so the tool's JSON schema d
 `true`, `12345` for a string stays a string). With `"stream": true` a call goes out as it is written: the name, strings as
 they grow, any other value when it is whole. `tools/check_call_types.py` checks both.
 
-Room for the answer: a chat reply that still reasons when `ENGINE_RESERVE` tokens are left (default 512, at most
-`ENGINE_RESERVE_SHARE` = 25 % of what it may write; 0: off) has its reasoning closed there, so that it answers instead of
+Room for the answer: a chat reply that still reasons when `ENGINE_RESERVE` tokens are left (default 1,024, at most
+`ENGINE_RESERVE_SHARE` = 50 % of what it may write; 0: off) has its reasoning closed there, so that it answers instead of
 running out. **This changes such replies**, and the server says at start that it is on. `ENGINE_RESERVE_SAY` is text to put before the close.
 
 Model dimensions are compile-time constants. `dims.txt` in a packed directory holds the flags for that model; the

@@ -627,6 +627,90 @@ __global__ void k4_mix_in_w(const float *hs, const float *hcn, float *hn, const 
     }
     rot512_round(v, xs, &qmax, x8 + base + j * 512, xtw + (size_t)b * XTW + (gq * M + j) * 2);
 }
+// k4_mix_in_w for a wide launch: a block has a whole rotation group and makes all its eight pieces. There each of the
+// eight blocks read the whole group, normed it and kept an eighth: 256 KB read for 32 KB of residual streams. A block goes
+// through MCW columns with the same weights and signs in registers. The same additions in the same order.
+constexpr int MCW = 4;
+__global__ void __launch_bounds__(128) k4_mix_in_ww(const float *hs, const float *hcn, float *hn, const float *sign, signed char *x8, float *xtw, int B) { PDL_WAIT();
+    constexpr int G = K4 / 2, M = G / 512, MS = nH / 512; static_assert(M == 8, "eight pieces a group");
+    __shared__ __align__(16) float xs[M][512]; __shared__ float wsum[2][4]; __shared__ int qmax[M], qsum[M];
+    const int b0 = blockIdx.x / 2 * MCW, b1 = min(b0 + MCW, B), gq = blockIdx.x & 1, t = threadIdx.x, i0 = t * 4, warp = t >> 5, lane = t & 31;
+    float4 c[M], g[M];
+    #pragma unroll
+    for (int m = 0; m < M; ++m) { c[m] = *(const float4 *)(hcn + (size_t)gq * G + m * 512 + i0); g[m] = *(const float4 *)(sign + (size_t)gq * G + m * 512 + i0); }
+    #pragma unroll 1
+    for (int b = b0; b < b1; ++b) {
+        const size_t base = (size_t)b * K4 + (size_t)gq * G;
+        float4 a[M];
+        #pragma unroll
+        for (int m = 0; m < M; ++m) a[m] = *(const float4 *)(hs + base + m * 512 + i0);
+        float ss[2] = {0, 0};
+        #pragma unroll
+        for (int m = 0; m < M; ++m) { float &q = ss[m / MS]; q = fmaf(a[m].x, a[m].x, q); q = fmaf(a[m].y, a[m].y, q); q = fmaf(a[m].z, a[m].z, q); q = fmaf(a[m].w, a[m].w, q); }
+        #pragma unroll
+        for (int o = 16; o > 0; o >>= 1) { ss[0] += __shfl_xor_sync(0xffffffffu, ss[0], o); ss[1] += __shfl_xor_sync(0xffffffffu, ss[1], o); }
+        if (lane == 0) { wsum[0][warp] = ss[0]; wsum[1][warp] = ss[1]; }
+        if (t < M) { qmax[t] = 0; qsum[t] = 0; }
+        __syncthreads();
+        const float inv[2] = {1.0f / sqrtf(((wsum[0][0] + wsum[0][1]) + (wsum[0][2] + wsum[0][3])) / nH + eps),
+                              1.0f / sqrtf(((wsum[1][0] + wsum[1][1]) + (wsum[1][2] + wsum[1][3])) / nH + eps)};
+        float v[M][4] = {};
+        #pragma unroll
+        for (int m = 0; m < M; ++m) {
+            const float iv = inv[m / MS];
+            const float4 n = make_float4(a[m].x * iv * c[m].x, a[m].y * iv * c[m].y, a[m].z * iv * c[m].z, a[m].w * iv * c[m].w);
+            *(float4 *)(hn + base + m * 512 + i0) = n;
+            const float q[4] = {n.x * g[m].x, n.y * g[m].y, n.z * g[m].z, n.w * g[m].w};
+            #pragma unroll
+            for (int j = 0; j < M; ++j)                      // row j of the upper factor; fmaf(q, +-1, v) is v +- q
+                #pragma unroll
+                for (int e = 0; e < 4; ++e) {
+                    constexpr unsigned neg = 0x6996u;   // parity of a four-bit number
+                    v[j][e] = (neg >> (j & m) & 1) == (neg & 1) ? v[j][e] + q[e] : v[j][e] - q[e];
+                }
+        }
+        // rot512_round, the eight pieces at once
+        #pragma unroll
+        for (int j = 0; j < M; ++j) {
+            float *u = v[j];
+            { const float p = u[0] + u[1], q = u[0] - u[1], x = u[2] + u[3], y = u[2] - u[3]; u[0] = p + x; u[1] = q + y; u[2] = p - x; u[3] = q - y; }
+            #pragma unroll
+            for (int d = 1; d < 32; d <<= 1)
+                #pragma unroll
+                for (int e = 0; e < 4; ++e) { const float o = __shfl_xor_sync(0xffffffffu, u[e], d); u[e] = (lane & d) ? o - u[e] : u[e] + o; }
+            *(float4 *)&xs[j][i0] = make_float4(u[0], u[1], u[2], u[3]);
+        }
+        __syncthreads();
+        #pragma unroll
+        for (int j = 0; j < M; ++j) {
+            const float *bs = &xs[j][i0 - warp * 128];
+            const float4 p0 = *(const float4 *)bs, p1 = *(const float4 *)(bs + 128), p2 = *(const float4 *)(bs + 256), p3 = *(const float4 *)(bs + 384);
+            const auto mix = [&](float u0, float u1, float u2, float u3) { const float p = (warp & 1) ? u0 - u1 : u0 + u1, q = (warp & 1) ? u2 - u3 : u2 + u3; return (warp & 2) ? p - q : p + q; };
+            v[j][0] = mix(p0.x, p1.x, p2.x, p3.x); v[j][1] = mix(p0.y, p1.y, p2.y, p3.y); v[j][2] = mix(p0.z, p1.z, p2.z, p3.z); v[j][3] = mix(p0.w, p1.w, p2.w, p3.w);
+            float m = fmaxf(fmaxf(fabsf(v[j][0]), fabsf(v[j][1])), fmaxf(fabsf(v[j][2]), fabsf(v[j][3])));
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+            if (lane == 0) atomicMax(&qmax[j], __float_as_int(m));
+        }
+        __syncthreads();
+        const int cc = i0 & 63; float *xt = xtw + (size_t)b * XTW + gq * M * 2;
+        #pragma unroll
+        for (int j = 0; j < M; ++j) {
+            const float mx = __int_as_float(qmax[j]), iv = mx > 0.0f ? 127.0f / mx : 0.0f;
+            const int q0 = (int)rintf(v[j][0] * iv), q1 = (int)rintf(v[j][1] * iv), q2 = (int)rintf(v[j][2] * iv), q3 = (int)rintf(v[j][3] * iv);
+            *(uint32_t *)(x8 + base + j * 512 + (i0 & ~63) + ((cc >> 2) & 3) * 16 + (cc >> 5) * 8 + ((cc >> 4) & 1) * 4) =
+                (uint32_t)(q0 & 255) | (uint32_t)(q1 & 255) << 8 | (uint32_t)(q2 & 255) << 16 | (uint32_t)(q3 & 255) << 24;
+            int sum = q0 + q1 + q2 + q3;
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
+            if (lane == 0) atomicAdd(&qsum[j], sum);
+            if (t == 0) xt[2 * j + 1] = mx * (1.0f / 127.0f);
+        }
+        __syncthreads();
+        if (t < M) *(int *)(xt + 2 * t) = qsum[t];
+        __syncthreads();
+    }
+}
 // THE GATE'S NORM AND DOWN PRODUCT AS ONE KERNEL (a few columns). The down product (17 sets of 16 rows, K = 8,192) was
 // 17 blocks of sixteen warps, a warp a slice of 512: 4.6 us a call on 17 multiprocessors, behind a norm kernel of its
 // own that it had to wait for - two stages of latency a gate, 80 gates a step. Here a block is (column, slice p, four
@@ -2695,6 +2779,8 @@ struct Engine4 {
         CK(cudaSetDeviceFlags(cudaDeviceMapHost));
         CK(cudaStreamCreate(&s)); s0 = s2 = s3 = s; if (!prof && !skip && !getenv("Q4_NOFORK")) CK(cudaStreamCreate(&s2));
         CK(cudaFuncSetAttribute(k4_mix_upw<UWC, UWJ, UWO>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sizeof(MixW<UWC, UWJ, UWO>)));
+        CK(cudaFuncSetAttribute(k4_mix_upw<64, 16, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sizeof(MixW<64, 16, 4>)));
+
         if (getenv("Q4_STAMP")) CK(cudaMalloc(&stampd, 4096 * 8));
         if ((warm || warmx || warmg) && !prof && !skip) { CK(cudaStreamCreate(&s3)); CK(cudaMalloc(&wsink, 4)); CK(cudaMemset(wsink, 0, 4)); }
         if (warmg && s3 != s0) { const size_t nb = (size_t)nL * J * sizeof(XJob);
@@ -2797,6 +2883,7 @@ struct Engine4 {
     bool bkskip = !getenv("Q4_BKSKIP") || atoi(getenv("Q4_BKSKIP"));   // the chunk's block keys only where the selection can run
     int mmwide = getenv("Q4_MMWIDE") ? atoi(getenv("Q4_MMWIDE")) : 8;   // the experts' products too
     int partw = getenv("Q4_PARTW") ? atoi(getenv("Q4_PARTW")) : 8, upw = getenv("Q4_UPW") ? atoi(getenv("Q4_UPW")) : 8;   // launches wider than this: the prompt's form of the attention and of the gate's up-and-mix
+    int nww = getenv("Q4_NWW") ? atoi(getenv("Q4_NWW")) : 128;   // wider than that: the gate's norm a block a rotation group
     int cl4max = getenv("Q4_CL4") ? atoi(getenv("Q4_CL4")) : 5;   // 1 to 4 columns faster so (2.42 -> 2.38, 3.04 -> 2.93, 3.41 -> 3.33, 3.48 -> 3.44 ms a launch), six even, eight slower
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B >= gmin && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
@@ -2955,7 +3042,8 @@ struct Engine4 {
             run("gate: up and mix", [&] { k4_mix_up1<Q4_UPJ, true><<<B * (nH / Q4_UPJ), Q4_UPJ * nHC * Q4_UPT, 0, s>>>(mpart, hn, h.mixu, xf, inject ? inj : nullptr, h.mix.srow); });
         } else {
         run("gate: norm", [&] {
-            if (wr) k4_mix_in_w<<<B * (K4 / 512), 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtw);
+            if (wr && B > nww) k4_mix_in_ww<<<(B + MCW - 1) / MCW * 2, 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtw, B);
+            else if (wr) k4_mix_in_w<<<B * (K4 / 512), 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtw);
             else if (grp && wb == 1) k4_mix_in_g<1><<<B * 2, K4 / 16, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtg, inj, yout, nullptr, nullptr, nullptr, nullptr);
             else if (grp && wb == 2) k4_mix_in_g<2><<<B * 2, K4 / 16, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtg, inj, yd, wsel, loc, ysh, sgw);
             else if (grp) k4_mix_in_g<0><<<B * 2, K4 / 16, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtg, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
@@ -2971,7 +3059,9 @@ struct Engine4 {
         run("gate: up and mix", [&] { if (B <= std::min(few, 3) && !up_old) k4_mix_up1<Q4_UPJ><<<B * (nH / Q4_UPJ), Q4_UPJ * nHC * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr);
             else if (B <= few && up_old) k4_mix_up<1><<<B * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B);
             else if (B <= 2 * few) k4_mix_up<2><<<(B + 1) / 2 * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B);
-            else if (B > upw) { k4_mix_act<<<B, nR, 0, s>>>(ymix, inject ? inj : nullptr); k4_mix_upw<UWC, UWJ, UWO><<<(B + UWC - 1) / UWC * (nH / UWJ), UWJ * (UWC / UWO), sizeof(MixW<UWC, UWJ, UWO>), s>>>(ymix, hn, h.mixu, xf, B); }
+            else if (B > upw) { k4_mix_act<<<B, nR, 0, s>>>(ymix, inject ? inj : nullptr); 
+                if (B > 64) k4_mix_upw<64, 16, 4><<<(B + 63) / 64 * (nH / 16), 256, sizeof(MixW<64, 16, 4>), s>>>(ymix, hn, h.mixu, xf, B);   // 64 columns a block, four a thread: 4.1 to 3.7 ms a launch of 256
+                else k4_mix_upw<UWC, UWJ, UWO><<<(B + UWC - 1) / UWC * (nH / UWJ), UWJ * (UWC / UWO), sizeof(MixW<UWC, UWJ, UWO>), s>>>(ymix, hn, h.mixu, xf, B); }
             else k4_mix_up<8><<<B8 / 8 * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B); });
         }
         if (route) {
@@ -3507,6 +3597,13 @@ int main(int argc, char **argv) {
                 }
                 if (cg) CK(cudaGraphLaunch(cg, e.s)); else e.chunk(0);
                 CK(cudaStreamSynchronize(e.s)); ++launches; if (n == seg && p0 >= 2048) e.stamp_add();
+                static const int un = getenv("Q4_UNION") ? atoi(getenv("Q4_UNION")) : 0;
+                if (un && launches % un == 0 && p0 >= 4096 && n == seg) {      // the last attention layer's choices: how many blocks of keys G neighbours read between them
+                    std::vector<int> li((size_t)chunk * aCAP); CK(cudaMemcpy(li.data(), e.alist, li.size() * 4, cudaMemcpyDeviceToHost));
+                    printf("union at %d:", p0);
+                    for (int G : {1, 4, 8, 16, 32, 64, 128}) if (G <= chunk) { double s = 0; for (int g = 0; g + G <= chunk; g += G) { std::set<int> u(li.begin() + (size_t)g * aCAP, li.begin() + (size_t)(g + G) * aCAP); s += (double)u.size(); } printf("  %d: %.2f x", G, s / (chunk / G) / aCAP); }
+                    printf("\n");
+                }
             }
         e.stamp_out();
         const double msv = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
