@@ -2126,3 +2126,7 @@ undrafted 362 to 374 tok/s. The context's own drafter and a cost model for the b
 **The draft launch's DeltaNet state in registers.** The lazy state kernel was 25 us a layer at 8 columns. Each
 thread's 32 keys of its column in registers, the next column's inputs read ahead: 11.7 us, the same bits. An 8-column
 launch 5.26 -> 4.77 ms; HTTP drafted 417 to 941 tok/s (before 396 to 872).
+
+**The drafter's head over the sets a reply needs.** The head over the 4,096 sets of sixteen rows most frequent in a
+corpus plus the sets of the context's own tokens: propose 0.67 -> 0.56 ms, 3.04 tokens a launch against 3.01 with the
+whole head. HTTP drafted +1.2 % in the geometric mean (435 to 974 tok/s).

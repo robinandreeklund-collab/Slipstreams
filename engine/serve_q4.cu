@@ -326,7 +326,7 @@ struct Server4 {
             std::vector<C4> rc(Bmax, C4{0, 0}); rc[b].flags = 1;
             CK(cudaMemcpy(rst_dev, rc.data(), Bmax * sizeof(C4), cudaMemcpyHostToDevice));
             k4s_reset<<<n_reset * 32, 256, 0, e.s>>>(tab_dev, rst_dev, Bmax, 32);
-            held = 0; dr.nctx = 0; tailed = false; giveup = false; wfail = 0; wrounds = 0; wtok = 0; wms = 0;
+            held = 0; dr.nctx = 0; dr.hot_reset(); tailed = false; giveup = false; wfail = 0; wrounds = 0; wtok = 0; wms = 0;
         }
         // A launch reads its columns, segments and rows from host memory WHEN IT RUNS, not when it is queued, and a
         // prompt launch is queued without being waited for - the first one behind the reset above, which takes a

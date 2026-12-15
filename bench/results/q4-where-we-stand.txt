@@ -1054,3 +1054,26 @@ The same proposals (53.4 % confirmed, 3.01 tokens a launch, as before); propose 
 The 8-column launch's up-and-mix stage (8.1 us a layer against 3.1 in the step): one, two, four or eight columns a
 block, blocks of 8 to 64 values, rows read four floats at a time - nothing beat two columns a block within the noise
 (4.77 to 4.86 ms a launch). Not kept.
+
+THE DRAFTER'S HEAD OVER THE SETS A REPLY NEEDS
+
+The drafter's head read the whole output layer every round: 155 us of a 0.67 ms round, at 1.6 TB/s. k_mmq already
+runs over a list of sets of sixteen rows (glist). The list: the 4,096 sets whose tokens are most frequent in a
+5.3-million-token corpus (tools/hot_sets4.py, counted with the engine's own tokenizer, tools/tok_count.cpp: 93.3 %
+of the corpus's tokens), and up to 512 sets of the tokens the context has read, added on the card as the drafter
+absorbs every launch (prompt included). A guess outside the list is never made; the target decides as always.
+
+  command line, 900 tokens   tok/s   tokens a launch   confirmed   propose
+  whole head                 605.1   3.01              53.4 %      0.67 ms
+  4,096 sets                 611.8   2.99              51.9 %      0.55 ms
+  4,096 + 512 of context     621.1   3.04              53.1 %      0.56 ms
+  3,072 + 1,024              618.8   3.01              53.0 %      0.54 ms
+  6,144 / 8,192 sets         608.7 / 608.9 (no context sets)
+
+The context's names are what the corpus lacks: with them the list proposes better than the whole head.
+
+HTTP, drafter, best of 3, the same build with D_HOT=0 / default (4,096 + 512) / 6,144 + 1,024:
+  a short story 421.0 / 435.1 / 437.6, a Python function 866.4 / 853.0 / 864.3, how a transformer picks a token
+  574.7 / 590.1 / 585.5, a table 578.5 / 568.5 / 552.6, 'The capital of France is' 660.8 / 676.5 / 671.2,
+  'Once upon a time' 469.1 / 490.6 / 478.4, 'def quicksort(arr):' 961.5 / 973.8 / 977.0, thinking on
+  710.5 / 698.8 / 708.0. The default is +1.2 % in the geometric mean; the same eight hashes in all three.

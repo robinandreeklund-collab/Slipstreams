@@ -344,6 +344,14 @@ __global__ void d_topk_t(const Top *tops, int stride, int *cand, float *una, int
 // pick before it is that guess, the first pick after is the target's own and the next block's anchor, and the block
 // sits behind the accepted positions. The host reads the same picks afterwards and counts the same way.
 // ctl: [0] the launch's first position, [1] its columns, [2] how many guesses may hold, [3..] the columns' tokens.
+// The sets of the tokens the context has read join the hot ones (D_HOT): a reply repeats its prompt's names, which a
+// corpus does not know. ctl[1] tokens from tok; a set not yet listed takes the next free slot of the list's tail.
+__global__ void d_hotadd(const int *tok, const int *ctl, int *mark, int *list, int *cnt, int cap) { PDL_WAIT();
+    for (int i = threadIdx.x; i < ctl[1]; i += blockDim.x) {
+        const int st = tok[i] / 16;
+        if (st >= 0 && st < nV / 16 && atomicExch(&mark[st], 1) == 0) { const int p = atomicAdd(cnt, 1); if (p < cap) list[p] = st; }
+    }
+}
 __global__ void d_accept(const int *cpick, const int *ctl, int *tok, int *posd) { PDL_WAIT();
     if (threadIdx.x) return;
     int k = 0; while (k < ctl[2] && cpick[k] == ctl[3 + 1 + k]) ++k;
@@ -424,6 +432,18 @@ struct Drafter {
     // pieces in the order they were merged, which is roughly how common they are, so the first rows are the words a
     // proposal mostly needs; a guess outside them is never made, and the target decides as always.
     int voc = getenv("D_VOC") ? (std::min(atoi(getenv("D_VOC")), nV) + 15) / 16 * 16 : 0;
+    // D_HOT=n: the head over the n sets of sixteen rows whose tokens are most frequent in a corpus (hot-sets.bin next
+    // to the drafter, tools/hot_sets4.py), in id order, and the sets of the tokens the context has read (D_HOTCTX of
+    // them at most). A proposal outside them is never made; the target decides. The whole head was 155 us of a
+    // 0.67 ms round; 4,096 + 512 sets proposed better than all of them (3.04 tokens a launch against 3.01), the
+    // context's names being what a corpus does not have. D_HOT=0: the whole head.
+    int nhot = 0, nhot0 = 0, hcap = getenv("D_HOTCTX") ? atoi(getenv("D_HOTCTX")) : 512; int *hotd = nullptr, *hmark = nullptr, *hcnt = nullptr;
+    std::vector<int> hmark0;
+    void hot_reset() {                                       // a new context: the corpus's sets only
+        if (!nhot) return;
+        CK(cudaMemsetAsync(hotd + nhot0, 0xff, hcap * sizeof(int), e->s)); CK(cudaMemsetAsync(hcnt, 0, sizeof(int), e->s));
+        CK(cudaMemcpyAsync(hmark, hmark0.data(), hmark0.size() * sizeof(int), cudaMemcpyHostToDevice, e->s));
+    }
     Top *tops = nullptr; bool toph_want = !getenv("D_TOPH") || atoi(getenv("D_TOPH"));   // D_TOPH=0: the head writes its logits and the candidates are picked from them
     signed char *a8 = nullptr; float *at = nullptr;
     int *tokd = nullptr, *posd = nullptr, *pickd = nullptr;
@@ -440,6 +460,20 @@ struct Drafter {
 
     void load(const std::string &dir, const std::string &tag) {
         f.open(dir, tag, "d-dense");
+        const int hwant = getenv("D_HOT") ? atoi(getenv("D_HOT")) : 4096;   // with hot-sets.bin there: 4096 sets, a quarter of the head
+        FILE *hf = hwant > 0 ? fopen((dir + "/hot-sets.bin").c_str(), "rb") : nullptr;
+        if (hf) { int ns = 0;
+            if (fread(&ns, 4, 1, hf) != 1 || ns != nV / 16) { fprintf(stderr, "D_HOT: hot-sets.bin in %s is for another vocabulary\n", dir.c_str()); exit(1); }
+            std::vector<int> h(ns); if (fread(h.data(), 4, ns, hf) != (size_t)ns) exit(1); fclose(hf);
+            nhot0 = std::min(hwant, ns); h.resize(nhot0); std::sort(h.begin(), h.end());
+            hcap = std::max(0, std::min(hcap, ns - nhot0)); nhot = nhot0 + hcap;
+            hmark0.assign(ns, 0); for (int x : h) hmark0[x] = 1;
+            CK(cudaMalloc(&hotd, nhot * sizeof(int))); CK(cudaMemcpy(hotd, h.data(), nhot0 * sizeof(int), cudaMemcpyHostToDevice));
+            CK(cudaMalloc(&hmark, ns * sizeof(int))); CK(cudaMalloc(&hcnt, sizeof(int)));
+            CK(cudaMemset(hotd + nhot0, 0xff, hcap * sizeof(int))); CK(cudaMemset(hcnt, 0, sizeof(int)));
+            CK(cudaMemcpy(hmark, hmark0.data(), ns * sizeof(int), cudaMemcpyHostToDevice));
+            printf("drafter head: %d of %d sets of sixteen rows (D_HOT), and up to %d of the context's (D_HOTCTX)\n", nhot0, ns, hcap);
+        }
         for (int t = 0; t < dTAPN; ++t) fc[t] = f.mat("fc" + std::to_string(t), dH, dH);
         sel = f.mat("sel", dR, dH);
         hidden_norm = f.dense<float>("hidden_norm", dH);
@@ -538,6 +572,7 @@ struct Drafter {
     }
     void absorb_body(int B, int c0) {
         cudaStream_t s = e->s;
+        if (nhot && hcap) d_hotadd<<<1, 256, 0, s>>>(e->tok + c0, actl, hmark, hotd + nhot0, hcnt, hcap);
         CK(cudaMemsetAsync(ht, 0, (size_t)dBLOCK * dH * sizeof(float), s));
         for (int t = 0; t < dTAPN; ++t) {
             round_mm(fc[t], e->dtap + ((size_t)t * B + c0) * dH, tmp, dH);
@@ -654,12 +689,12 @@ struct Drafter {
         d_norm<<<dim3(dBLOCK, dNSPL), 512, 0, s>>>(hd, outn, hn, dH);
         if (dm) dump("final.bin", hn, (size_t)dBLOCK * dH);
         const bool toph = wrot && toph_want && !dm;
-        if (toph) { k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, 8, voc); }
+        if (toph) { k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, 8, voc, hotd, nhot); }
         else prod(e->head, hn, blk, logits, nV);            // the target's own head, shared
         tick(3);
         if (selector) {                                     // top candidates a position, then the walk through them
             prod(sel, hn, blk, hproj, dR);
-            if (toph) d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad, voc ? voc / 16 : nV / 16);
+            if (toph) d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad, nhot ? nhot : voc ? voc / 16 : nV / 16);
             else d_topk<<<dBLOCK, 1024, 0, s>>>(logits, candd, unad);
             d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk);
             CK(cudaMemcpyAsync(hconf, confd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
@@ -683,6 +718,7 @@ struct Drafter {
         fprintf(stderr, "--drafter: this binary was built without the drafter (add the -D flags of the drafter pack's dims.txt)\n"); exit(1); }
     int nctx = 0;
     bool tail(int, int, int, const int *, int) { return false; }
+    void hot_reset() {}
     void absorb(int, int, int, int = 0) {}
     void propose(int) {}
 };

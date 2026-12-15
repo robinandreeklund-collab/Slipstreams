@@ -1857,12 +1857,14 @@ struct Engine4 {
     bool toph_want = !getenv("Q4_TOPH") || atoi(getenv("Q4_TOPH")), need_logits = false;
     bool toph() const { return toph_want && !need_logits && wrot() && !prof; }
     // rows: only the head's first rows (a multiple of 16; the drafter's vocabulary), the sets still nV / 16 apart.
-    void head_top(const signed char *x, const float *xtp, Top *top, int B8 = 0, int rows = 0) {
+    // gl: the sets of sixteen rows to run over (nl of them), in place of all: the result of list entry i goes to set
+    // slot i, with the rows' own ids (k_mmq's glist).
+    void head_top(const signed char *x, const float *xtp, Top *top, int B8 = 0, int rows = 0, const int *gl = nullptr, int nl = 0) {
         if (!B8) B8 = this->B8;
-        const QT &M = head; const int ng = M.K / 512, NN = rows ? rows : M.N;
+        const QT &M = head; const int ng = M.K / 512, NN = gl ? nl * 16 : rows ? rows : M.N;
         const int KT = M.K / 512, SL = std::min(KT, Q4_SLMAX), RW = std::max(1, (B8 > 8 ? 16 : mmw) / SL), grid = (NN + RW * 16 - 1) / (RW * 16) * (B8 / 8);
         const size_t sm = (size_t)RW * SL * 32 * 16;
-#define Q4MT(C) k_mmq<C, 1, 1, 1, 0, 1><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, (float *)top, NN, M.K, B8 / 8, RW, SL, nV / 16, 0, Pre1{}, 0, 0, ng, XTW)
+#define Q4MT(C) k_mmq<C, 1, 1, 1, 0, 1><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, (float *)top, gl ? M.N : NN, M.K, B8 / 8, RW, SL, nV / 16, 0, Pre1{}, 0, 0, ng, XTW, gl)
         if (M.code == 2) Q4MT(2); else if (M.code == 3) Q4MT(3); else Q4MT(4);
 #undef Q4MT
     }
