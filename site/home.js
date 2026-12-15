@@ -75,7 +75,7 @@ class Component extends DCLogic {
     };
 
     // The race: two lanes of 256 squares fill at the two measured rates, slowed 12 times.
-    const TA = 256 / 1621 * 12, TB = 256 / 712 * 12, CYCLE = TB + 2.2;
+    const TA = 256 / 1621 * 12, TB = 256 / 961 * 12, CYCLE = TB + 2.2;
     let t0 = 0; const shown = { A: -1, B: -1 };
     const lane = (id, n, col) => {
       const c = one('#race' + id); if (!c) return;
@@ -98,7 +98,7 @@ class Component extends DCLogic {
       if (!t0) t0 = now;
       const t = still ? CYCLE : ((now - t0) / 1000) % CYCLE;
       lane('A', Math.min(256, Math.floor(t / TA * 256)), ac);
-      lane('B', Math.min(256, Math.floor(t / TB * 256)), '#8b979d');
+      lane('B', Math.min(256, Math.floor(t / TB * 256)), '#8fb8b0');
     };
 
     // The chat: one recorded answer, replayed at the speed it arrived and then slowed ten times.
@@ -189,32 +189,18 @@ class Component extends DCLogic {
     this.raf = requestAnimationFrame(frame);
   }
   renderVals() {
-    const st = this.state || {}, tab = st.tab || 'tf2';
-    const A = 'var(--ac)', A2 = 'color-mix(in srgb, var(--ac) 45%, #07090a)', N = 'var(--nt)';
+    const st = this.state || {}, tab = st.tab || 'm2';
+    const A = 'var(--ac)';
     const D = {
-      tf2: { label: 'Qwen3.5-2B', title: 'Tokens per second through HTTP, Qwen3.5-2B, by concurrent requests', max: 28000, groups: ['1', '8', '32', '64'],
-        series: [
-          { name: 'Slipstream, Stream 3.5 bits', c: A, v: [1621, 7099, 18064, 26309] },
-          { name: 'TensorFold 1.4.2, MLX 4-bit', c: N, v: [712, 3585, 5928, 6060] } ] },
-      tf9: { label: 'Qwen3.5-9B', title: 'Tokens per second through HTTP, Qwen3.5-9B, by concurrent requests', max: 9500, groups: ['1', '8', '32', '64'],
-        series: [
-          { name: 'Slipstream, Stream 3.5 bits', c: A, v: [361, 2451, 5753, 8891] },
-          { name: 'TensorFold 1.4.2, MLX 4-bit', c: N, v: [260, 1401, 2493, 2470], t: ['251–260', '1,348–1,401', '2,465–2,493', '2,464–2,470'] } ] },
-      trt: { label: 'Against TensorRT-LLM', title: 'Tokens per second through HTTP, Qwen3.5-9B, by concurrent requests', max: 10000, groups: ['1', '8', '32', '64', '128'],
-        series: [
-          { name: 'Slipstream, Stream 4.0 bits', c: A, v: [329, 2219, 5282, 8776, 9526] },
-          { name: 'Slipstream, MLX 4-bit', c: A2, v: [198, 1679, 4235, 5065, null], t: [null, null, null, null, 'not measured'] },
-          { name: 'TensorRT-LLM 1.3.0, bf16', c: N, v: [94, 688, 2543, 4610, null], t: [null, null, null, null, 'did not run'] } ] }
+      m2: { label: 'Qwen3.5-2B', title: 'Tokens per second through HTTP, Qwen3.5-2B, by concurrent requests', max: 28000, groups: ['1', '8', '32', '64'],
+        series: [{ name: 'Slipstream, Stream 3.5 bits', c: A, v: [1621, 7099, 18064, 26309] }] },
+      m9: { label: 'Qwen3.5-9B', title: 'Tokens per second through HTTP, Qwen3.5-9B, by concurrent requests', max: 9500, groups: ['1', '8', '32', '64'],
+        series: [{ name: 'Slipstream, Stream 3.5 bits', c: A, v: [361, 2451, 5753, 8891] }] }
     };
-    const sameTf = 'The model, the RTX 5090, an idle GPU, greedy decoding, 256 tokens per request, median of 3 runs, and both engines measured through their HTTP servers.';
-    const diffTf = 'Each engine runs the format it is built for: Slipstream its own Stream format at 3.5 bits per weight, coded with calibration, and TensorFold the MLX 4-bit file.';
-    const clientTf = 'Slipstream was measured with its own load generator, TensorFold with another client. The two have not been compared on the same server, so read the lead at one request with that in mind; the lead at 32 and 64 is far outside what a client can change.';
+    const how = 'One RTX 5090, an idle GPU, greedy decoding, 256 tokens per request, median of 3 runs, measured through the HTTP server.';
     const notes = {
-      tf2: [sameTf, diffTf + ' The Stream file is not smaller on disk.', 'Different clients.', clientTf + ' The figure at one request uses drafts from the model\'s own draft head; without them it is 961, which is 1.35 times TensorFold\'s 712.'],
-      tf9: [sameTf, diffTf, 'Different clients.', clientTf + ' TensorFold ran two prompt types, hence the ranges; the chart draws the higher figure.'],
-      trt: ['One client for both servers, the same prompts, 256 tokens per request, greedy decoding, median of 3 runs, idle GPU.',
-        'TensorRT-LLM serves the unquantized bf16 model and Slipstream serves coded weights. What the coding costs in quality is measured under the Stream format.',
-        'At 128 requests.', 'TensorRT-LLM did not complete a run at 128 concurrent requests on this card, and Slipstream with the MLX file was not measured there.']
+      m2: [how, 'The Stream format at 3.5 bits per weight, coded with calibration: KL 0.096 to the float model on held-out text.', 'One request.', 'The figure at one request uses drafts from the model\'s own draft head, with the same tokens; without them it is 961.'],
+      m9: [how, 'The Stream format at 3.5 bits per weight, coded with calibration: KL 0.188 to the float model on held-out text.', 'One request.', 'The 9B server does not draft yet, so one request decodes one token a step.']
     };
     const d = D[tab], n = notes[tab], H = 290, f = (v) => v.toLocaleString('en-US');
     const cell = (s, i) => (s.t && s.t[i]) || f(s.v[i]);

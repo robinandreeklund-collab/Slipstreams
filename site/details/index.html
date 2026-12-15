@@ -7,8 +7,8 @@
 <meta name="description" content="Slipstream is an LLM inference engine written from scratch: hand-written CUDA kernels, one captured graph per decode step, and a weight format laid out for its kernels. Every number on this page is measured.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/styles.css?v=11">
-<script src="/theme.js?v=11"></script>
+<link rel="stylesheet" href="/styles.css?v=12">
+<script src="/theme.js?v=12"></script>
 </head>
 <body>
 
@@ -69,26 +69,23 @@
         is held against what the hardware can do. The numbers on this page come from an RTX 5090. The engine also builds unchanged on an RTX 5060 Ti, where its output matches the 5090's bit for bit. That card is slower in tokens per second, and at one stream the engine reaches 75 % of its peak memory bandwidth against 48 % on the 5090. More cards follow.</p>
     </div>
     <div>
-      <p class="nh2">The difference, on the same model and the same card</p>
+      <p class="nh2">One request through HTTP, each model on its own</p>
       <div class="row">
-        <p class="fig mono">2.3 <span>times</span></p>
-        <p class="dim"><b>One request on Qwen3.5-2B.</b> 1,621 tokens per second against 712 for TensorFold 1.4.2.</p>
+        <p class="fig mono">1,621 <span>tok/s</span></p>
+        <p class="dim"><b>Qwen3.5-2B.</b> Drafted by the model's own draft head, with the same tokens. Without
+          drafts it runs at 961.</p>
       </div>
       <div class="row">
-        <p class="fig mono">4.3 <span>times</span></p>
-        <p class="dim"><b>64 requests on Qwen3.5-2B.</b> 26,309 tokens per second against 6,060.</p>
-      </div>
-      <div class="row">
-        <p class="fig mono">3.6 <span>times</span></p>
-        <p class="dim"><b>64 requests on Qwen3.5-9B.</b> 8,891 tokens per second against 2,464 to 2,470.</p>
+        <p class="fig mono">361 <span>tok/s</span></p>
+        <p class="dim"><b>Qwen3.5-9B.</b> One token a step; this server does not draft yet.</p>
       </div>
       <div class="row last">
-        <p class="fig mono">9 <span>times</span></p>
-        <p class="dim"><b>One request on Qwen4-35B-A3B.</b> 188 tokens per second against 20 to 21, on the first server. The
-          quality of the two weight files is not compared yet. One request now runs at 423 to 429 without a drafter.</p>
+        <p class="fig mono">1,179 <span>tok/s</span></p>
+        <p class="dim"><b>Qwen4-35B-A3B.</b> With the block drafter, on code. On a short story it is 545, and
+          without the drafter 423 to 429 whatever the text.</p>
       </div>
-      <p class="small">Both engines through HTTP on one RTX 5090, each with the weight format it is built for.
-        The conditions, and what differs between the two sides, are under <a href="#benchmarks">Benchmarks</a>.</p>
+      <p class="small">One RTX 5090, greedy decoding, each model in the Stream format. The conditions are under
+        <a href="#benchmarks">Benchmarks</a> and <a href="#models">Models</a>.</p>
     </div>
   </div>
 </section>
@@ -103,10 +100,9 @@
     </div>
     <div>
       <div class="row">
-        <p class="fig mono">1,621 <span>tok/s</span></p>
-        <p class="dim">One request on Qwen3.5-2B through HTTP, Stream format at 3.5 bits. A lone greedy request drafts
-          the next token with the model's own draft head and gets the same tokens; without drafts it runs at 961.
-          Qwen3.5-9B runs at 361.</p>
+        <p class="fig mono">26,309 <span>tok/s</span></p>
+        <p class="dim">Qwen3.5-2B in the Stream format at 3.5 bits, serving 64 concurrent HTTP requests of 256
+          tokens. At 8 requests it is 7,099 and at 32 it is 18,064.</p>
       </div>
       <div class="row">
         <p class="fig mono">8,776 <span>tok/s</span></p>
@@ -188,8 +184,8 @@
       </div>
     </div>
 
-    <h3 class="sub">Smaller, closer to the original, and part of a faster engine</h3>
-    <p class="note">Two of these belong to the format alone. The third it shares with the engine that reads it.</p>
+    <h3 class="sub">Smaller, closer to the original, and faster to read</h3>
+    <p class="note">Stream beside the MLX 4-bit file of the same model, which this engine also runs.</p>
     <div class="g3 claims">
       <div class="claim">
         <p class="cfig mono">22 % <span>fewer bits per weight</span></p>
@@ -211,14 +207,13 @@
           fixed grid.</p>
       </div>
       <div class="claim shared">
-        <p class="cfig mono">2.3 <span>times, engine and format together</span></p>
-        <h4>Faster, with the engine</h4>
-        <p>1,621 tokens per second at one request on Qwen3.5-2B against 712 for TensorFold 1.4.2, both through HTTP
-          on an RTX 5090. That compares an engine and its format with another engine and its format; it is not a
-          measurement of the format.</p>
-        <p class="cnote">What the format adds is fewer bytes. A decode step reads every weight once, and at one
-          stream 46 % of the step is spent in the matrix products and the output layers, the part that memory bandwidth
-          bounds.</p>
+        <p class="cfig mono">1.7 <span>times, one engine on both files</span></p>
+        <h4>Faster to read</h4>
+        <p>Slipstream runs both files of Qwen3.5-9B. At 64 streams, timed inside the process, it reaches 9,053
+          tokens per second on Stream at 3.5 bits and 5,369 on the MLX 4-bit file.</p>
+        <p class="cnote">What the format adds is fewer bytes laid out for the kernel. A decode step reads every
+          weight once, and at one stream 46 % of the step is spent in the matrix products and the output layers,
+          the part that memory bandwidth bounds.</p>
       </div>
     </div>
 
@@ -254,7 +249,7 @@
     </div>
     <p class="note">The file sizes are the coded matrices alone; the engine also loads an embedding table of
       0.57 GB. These Stream files were packed without calibration data. Packing with calibration is in progress,
-      and the calibrated 3.5-bit file is the one in the comparison above: KL 0.188 against 0.249 for MLX 4-bit on
+      and the calibrated 3.5-bit file is the one the benchmarks use: KL 0.188 against 0.249 for MLX 4-bit on
       5,120 held-out positions. Those figures and this table use different positions and cannot be set side by
       side.</p>
   </div>
@@ -262,110 +257,96 @@
 
 <section class="sec" id="benchmarks">
   <div class="wrap">
-    <h2>Measured against other engines</h2>
-    <p class="intro wide">Same model, same RTX 5090, greedy decoding, every engine measured through its HTTP server.
-      What is the same on both sides and what differs is stated under each chart.</p>
+    <h2>Measured through HTTP</h2>
+    <p class="intro wide">One RTX 5090, greedy decoding, every figure measured through the engine's HTTP server.
+      How each run was made is stated under its chart.</p>
 
-    <div class="tabs" role="tablist" aria-label="Comparison">
-      <button role="tab" id="tab-tf2" aria-controls="p-tf2" aria-selected="true" type="button">TensorFold, Qwen3.5-2B</button>
-      <button role="tab" id="tab-tf9" aria-controls="p-tf9" aria-selected="false" tabindex="-1" type="button">TensorFold, Qwen3.5-9B</button>
-      <button role="tab" id="tab-trt" aria-controls="p-trt" aria-selected="false" tabindex="-1" type="button">TensorRT-LLM, Qwen3.5-9B</button>
+    <div class="tabs" role="tablist" aria-label="Model">
+      <button role="tab" id="tab-tf2" aria-controls="p-tf2" aria-selected="true" type="button">Qwen3.5-2B</button>
+      <button role="tab" id="tab-tf9" aria-controls="p-tf9" aria-selected="false" tabindex="-1" type="button">Qwen3.5-9B</button>
+      <button role="tab" id="tab-trt" aria-controls="p-trt" aria-selected="false" tabindex="-1" type="button">Qwen3.5-9B, two files</button>
     </div>
 
     <div class="panel" id="p-tf2" role="tabpanel" aria-labelledby="tab-tf2">
       <h3 class="chart-title">Tokens per second through HTTP, Qwen3.5-2B</h3>
-      <p class="legend"><span><i class="sw s1"></i>Slipstream, Stream 3.5 bits</span><span><i class="sw s2"></i>TensorFold 1.4.2, MLX 4-bit</span></p>
+      <p class="legend"><span><i class="sw s1"></i>Slipstream, Stream 3.5 bits</span></p>
       <div class="chart"></div>
       <div class="scroll">
         <table class="tb bench">
-          <thead><tr><th>Engine and weights</th><th>Loaded from disk <sup>1</sup></th><th>KL to the original <sup>2</sup></th><th class="g" data-g="1">tok/s at 1</th><th class="g" data-g="8">at 8</th><th class="g" data-g="32">at 32</th><th class="g" data-g="64">at 64</th></tr></thead>
+          <thead><tr><th>Weights</th><th>Loaded from disk <sup>1</sup></th><th>KL to the original <sup>2</sup></th><th class="g" data-g="1">tok/s at 1</th><th class="g" data-g="8">at 8</th><th class="g" data-g="32">at 32</th><th class="g" data-g="64">at 64</th></tr></thead>
           <tbody>
             <tr data-s="1"><th>Slipstream, Stream 3.5 bits</th><td class="meta">1.11 GB</td><td class="meta">0.096</td><td data-v="1621">1,621</td><td data-v="7099">7,099</td><td data-v="18064">18,064</td><td data-v="26309">26,309</td></tr>
-            <tr data-s="2"><th>TensorFold 1.4.2, MLX 4-bit</th><td class="meta">1.06 GB</td><td class="meta">0.178</td><td data-v="712">712</td><td data-v="3585">3,585</td><td data-v="5928">5,928</td><td data-v="6060">6,060</td></tr>
           </tbody>
         </table>
       </div>
-      <p class="note"><sup>1</sup> Everything the engine reads. For Slipstream that is the coded matrices, 0.83 GB,
+      <p class="note"><sup>1</sup> Everything the engine reads. That is the coded matrices, 0.83 GB,
         plus the embedding table, 0.29 GB, which is still taken from the MLX file. The total is not smaller than
-        the MLX 4-bit file here: the output layer shares the embedding in the MLX file and is coded separately in
-        Stream.</p>
+        the MLX 4-bit file of this model, 1.06 GB: the output layer shares the embedding there and is coded
+        separately in Stream.</p>
       <p class="note"><sup>2</sup> KL divergence from the float original on held-out text, 5,120 positions in
-        160 documents that neither file has seen; lower is better. It depends only on the weight file, not on the
-        engine that runs it. The next token agrees with the float model's at 86.0 % of positions for the Stream
-        file and 81.3 % for the MLX file, and the paired difference in KL is 0.081 ± 0.007. The Stream file is
-        the pack calibrated on 39,445 positions.</p>
+        160 documents that the pack has not seen; lower is better. The next token agrees with the float
+        model's at 86.0 % of positions. The file is the pack calibrated on 39,445 positions. For scale, the MLX
+        4-bit file of the same model is at 0.178 and 81.3 %.</p>
       <div class="g3 notes">
-        <div><p class="nh">The same on both sides</p><p>The model, the RTX 5090, an idle GPU, greedy decoding,
-          256 tokens per request, median of 3 runs, and both engines measured through their HTTP servers.</p></div>
-        <div><p class="nh">Different weights</p><p>Each engine runs the format it is built for: Slipstream its own
-          Stream format at 3.5 bits per weight, coded with calibration, and TensorFold the MLX 4-bit file at
-          4.5 bits per weight. On held-out text the Stream file is closer to the original at fewer bits per
-          weight; it is not smaller on disk.</p></div>
-        <div><p class="nh">Different clients</p><p>Slipstream was measured with <code>bench/loadgen.cpp</code>,
-          TensorFold with <code>bench/bench.py</code>. The two clients have not been compared on the same server, so read
-          the lead at one request with that in mind; the lead at 32 and 64 is far outside what a client can
-          change. The figure at one request uses drafts from the model's own draft head, with the same tokens;
-          without them it is 961. TensorFold's repeated requests resume from its prompt cache and decode without
-          drafts, so the 2.3 times is drafting on one side against caching on the other; without drafts on either
-          side it is 961 against 712, or 1.35 times. The measured continuation repeats itself, which a draft head
-          predicts best: three recorded chat answers on the same card ran at 1,435 to 1,534.</p></div>
+        <div><p class="nh">How it was measured</p><p>One RTX 5090, an idle GPU, greedy decoding, 256 tokens per
+          request, median of 3 runs, through the HTTP server with <code>bench/loadgen.cpp</code>.</p></div>
+        <div><p class="nh">The weights</p><p>The Stream format at 3.5 bits per weight, coded with
+          calibration.</p></div>
+        <div><p class="nh">One request</p><p>The figure at one request uses drafts from the model's own draft
+          head, with the same tokens: a 1.21 ms pass that leaves 1.958 tokens. Without them it is 961. The
+          measured continuation repeats itself, which a draft head predicts best: three recorded chat answers on
+          the same card ran at 1,435 to 1,534.</p></div>
       </div>
     </div>
 
     <div class="panel" id="p-tf9" role="tabpanel" aria-labelledby="tab-tf9" hidden>
       <h3 class="chart-title">Tokens per second through HTTP, Qwen3.5-9B</h3>
-      <p class="legend"><span><i class="sw s1"></i>Slipstream, Stream 3.5 bits</span><span><i class="sw s2"></i>TensorFold 1.4.2, MLX 4-bit</span></p>
+      <p class="legend"><span><i class="sw s1"></i>Slipstream, Stream 3.5 bits</span></p>
       <div class="chart"></div>
       <div class="scroll">
         <table class="tb bench">
-          <thead><tr><th>Engine and weights</th><th>Loaded from disk <sup>1</sup></th><th>KL to the original <sup>2</sup></th><th class="g" data-g="1">tok/s at 1</th><th class="g" data-g="8">at 8</th><th class="g" data-g="32">at 32</th><th class="g" data-g="64">at 64</th></tr></thead>
+          <thead><tr><th>Weights</th><th>Loaded from disk <sup>1</sup></th><th>KL to the original <sup>2</sup></th><th class="g" data-g="1">tok/s at 1</th><th class="g" data-g="8">at 8</th><th class="g" data-g="32">at 32</th><th class="g" data-g="64">at 64</th></tr></thead>
           <tbody>
             <tr data-s="1"><th>Slipstream, Stream 3.5 bits</th><td class="meta">4.07 GB</td><td class="meta">0.188</td><td data-v="361">361</td><td data-v="2451">2,451</td><td data-v="5753">5,753</td><td data-v="8891">8,891</td></tr>
-            <tr data-s="2"><th>TensorFold 1.4.2, MLX 4-bit</th><td class="meta">5.04 GB</td><td class="meta">0.249</td><td data-v="260">251–260</td><td data-v="1401">1,348–1,401</td><td data-v="2493">2,465–2,493</td><td data-v="2470">2,464–2,470</td></tr>
           </tbody>
         </table>
       </div>
-      <p class="note"><sup>1</sup> Everything the engine reads. For Slipstream that is the coded matrices, 3.48 GB,
+      <p class="note"><sup>1</sup> Everything the engine reads. That is the coded matrices, 3.48 GB,
         plus the embedding table, 0.57 GB, which is still taken from the MLX file.</p>
-      <p class="note"><sup>2</sup> KL divergence from the float original on 5,120 held-out positions that neither file has
-        seen; lower is better. It depends only on the weight file, not on the engine that runs it. The paired
-        difference in KL is 0.061 ± 0.011. The next token agrees with the float model's at 84.2 % of positions
-        for the Stream file and 84.0 % for the MLX file, a gap too small for this sample to resolve.</p>
+      <p class="note"><sup>2</sup> KL divergence from the float original on 5,120 held-out positions that the pack has not
+        seen; lower is better. The next token agrees with the float model's at 84.2 % of positions. For scale,
+        the MLX 4-bit file of the same model is at 0.249 and 84.0 %.</p>
       <div class="g3 notes">
-        <div><p class="nh">The same on both sides</p><p>The model, the RTX 5090, an idle GPU, greedy decoding,
-          256 tokens per request, median of 3 runs, and both engines measured through their HTTP servers.</p></div>
-        <div><p class="nh">Different weights</p><p>Each engine runs the format it is built for: Slipstream its own
-          Stream format at 3.5 bits per weight, coded with calibration, and TensorFold the MLX 4-bit file.</p></div>
-        <div><p class="nh">Different clients</p><p>Slipstream was measured with <code>bench/loadgen.cpp</code>,
-          TensorFold with <code>bench/bench.py</code>. The two clients have not been compared on the same server, so read
-          the lead of 1.4 times at one request with that in mind; the lead at 32 and 64 is far outside what a
-          client can change. The 9B server does not draft yet. TensorFold ran two prompt types, hence the ranges; the
-          chart draws the higher figure. Its 64-request run used a 4,096-token window.</p></div>
+        <div><p class="nh">How it was measured</p><p>One RTX 5090, an idle GPU, greedy decoding, 256 tokens per
+          request, median of 3 runs, through the HTTP server with <code>bench/loadgen.cpp</code>.</p></div>
+        <div><p class="nh">The weights</p><p>The Stream format at 3.5 bits per weight, coded with
+          calibration.</p></div>
+        <div><p class="nh">One request</p><p>The 9B server does not draft yet, so one request decodes one token
+          a step.</p></div>
       </div>
     </div>
 
     <div class="panel" id="p-trt" role="tabpanel" aria-labelledby="tab-trt" hidden>
       <h3 class="chart-title">Tokens per second through HTTP, Qwen3.5-9B</h3>
-      <p class="legend"><span><i class="sw s1"></i>Slipstream, Stream 4.0 bits</span><span><i class="sw s3"></i>Slipstream, MLX 4-bit</span><span><i class="sw s2"></i>TensorRT-LLM 1.3.0, bf16</span></p>
+      <p class="legend"><span><i class="sw s1"></i>Slipstream, Stream 4.0 bits</span><span><i class="sw s3"></i>Slipstream, MLX 4-bit</span></p>
       <div class="chart"></div>
       <div class="scroll">
         <table class="tb bench">
-          <thead><tr><th>Engine and weights</th><th class="g" data-g="1">tok/s at 1</th><th class="g" data-g="8">at 8</th><th class="g" data-g="32">at 32</th><th class="g" data-g="64">at 64</th><th class="g" data-g="128">at 128</th></tr></thead>
+          <thead><tr><th>Weights</th><th class="g" data-g="1">tok/s at 1</th><th class="g" data-g="8">at 8</th><th class="g" data-g="32">at 32</th><th class="g" data-g="64">at 64</th><th class="g" data-g="128">at 128</th></tr></thead>
           <tbody>
             <tr data-s="1"><th>Slipstream, Stream 4.0 bits</th><td data-v="329">329 <i>7.3 ms</i></td><td data-v="2219">2,219 <i>15.7 ms</i></td><td data-v="5282">5,282 <i>31.6 ms</i></td><td data-v="8776">8,776 <i>38.5 ms</i></td><td data-v="9526">9,526 <i>71.3 ms</i></td></tr>
             <tr data-s="3"><th>Slipstream, MLX 4-bit</th><td data-v="198">198 <i>22.7 ms</i></td><td data-v="1679">1,679 <i>29.1 ms</i></td><td data-v="4235">4,235 <i>44.7 ms</i></td><td data-v="5065">5,065 <i>65.8 ms</i></td><td data-v="">not measured</td></tr>
-            <tr data-s="2"><th>TensorRT-LLM 1.3.0, bf16</th><td data-v="94">94 <i>27.7 ms</i></td><td data-v="688">688 <i>55.2 ms</i></td><td data-v="2543">2,543 <i>73.1 ms</i></td><td data-v="4610">4,610 <i>115.1 ms</i></td><td data-v="">did not run</td></tr>
           </tbody>
         </table>
       </div>
       <div class="g3 notes">
-        <div><p class="nh">The same on both sides</p><p>One client for both servers, <code>bench/loadgen.cpp</code>,
-          the same prompts, 256 tokens per request, greedy decoding, median of 3 runs, idle GPU. The small figures
-          are the median time to first token.</p></div>
-        <div><p class="nh">Different weights</p><p>TensorRT-LLM serves the unquantized bf16 model and Slipstream
-          serves coded weights. What the coding costs in quality is in the Stream table above.</p></div>
-        <div><p class="nh">At 128 requests</p><p>TensorRT-LLM did not complete a run at 128 concurrent requests on
-          this card, and Slipstream with the MLX file was not measured there.</p></div>
+        <div><p class="nh">How it was measured</p><p>One client, <code>bench/loadgen.cpp</code>, the same
+          prompts, 256 tokens per request, greedy decoding, median of 3 runs, idle GPU. The small figures are the
+          median time to first token.</p></div>
+        <div><p class="nh">Two files, one engine</p><p>Slipstream serves the same model from its own Stream
+          format at 4.0 bits and from the MLX 4-bit file. What each costs in quality is in the Stream table
+          above.</p></div>
+        <div><p class="nh">At 128 requests</p><p>The MLX file was not measured there.</p></div>
       </div>
     </div>
 
@@ -391,47 +372,19 @@
     <p class="intro wide">The engine is built for one model at a time: model dimensions are compile-time constants.</p>
     <div class="scroll">
       <table class="tb text">
-        <thead><tr><th>Model</th><th>Status</th><th>Engine</th><th>Stream format</th><th>Server</th><th>Compared against</th></tr></thead>
+        <thead><tr><th>Model</th><th>Status</th><th>Engine</th><th>Stream format</th><th>Server</th></tr></thead>
         <tbody>
-          <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen3.5-2B</th><td>Working</td><td>Done</td><td>Done</td><td>Done</td><td>TensorFold 1.4.2</td></tr>
-          <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen3.5-9B</th><td>Working</td><td>Done</td><td>Done</td><td>Done</td><td>TensorFold 1.4.2, TensorRT-LLM 1.3.0</td></tr>
-          <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen4-35B-A3B</th><td class="wip">In progress</td><td>Done for text, checked on the real weights</td><td>Packed at 4 bits, not yet calibrated</td><td>Done, greedy decoding</td><td>TensorFold 1.4.2</td></tr>
+          <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen3.5-2B</th><td>Working</td><td>Done</td><td>Done</td><td>Done</td></tr>
+          <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen3.5-9B</th><td>Working</td><td>Done</td><td>Done</td><td>Done</td></tr>
+          <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen4-35B-A3B</th><td class="wip">In progress</td><td>Done for text, checked on the real weights</td><td>Packed at 4 bits, calibrated through the engine</td><td>Done, greedy decoding</td></tr>
         </tbody>
       </table>
-    </div>
-
-    <h3 class="sub">Qwen4-35B-A3B through HTTP</h3>
-    <p class="note">The real weights in the Stream format at 4 bits, 17.3 GB of coded matrices. TensorFold runs its
-      own file of the same model, TFQ-4.05 at 4.05 bits. Both servers measured with <code>bench/bench.py</code>,
-      256 tokens per request, greedy decoding. The small figures are the time to first token.</p>
-    <div class="scroll">
-      <table class="tb">
-        <thead><tr><th>Engine and weights</th><th>tok/s at 1</th><th>at 4</th><th>at 8</th><th>at 32</th></tr></thead>
-        <tbody>
-          <tr><th>Slipstream, Stream 4 bits</th><td>188 <i>32 ms</i></td><td>566 <i>54–63 ms</i></td><td>1,048 <i>105–113 ms</i></td><td>2,901–2,903 <i>321–332 ms</i></td></tr>
-          <tr><th>TensorFold 1.4.2, TFQ-4.05</th><td>20–21 <i>286 ms</i></td><td>44 <i>691–700 ms</i></td><td>does not load</td><td>does not load</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <div class="g3 notes">
-      <div><p class="nh">Quality is not compared yet</p><p>TensorFold states a KL of 0.035 to the float model for
-        its file. The Slipstream file was packed without calibration and its KL has not been measured. Its next
-        token agrees with the float model's at 88.3 % of positions, against 94.7 % for TensorFold's file on the
-        same positions.</p></div>
-      <div><p class="nh">Drafting and memory</p><p>TensorFold's first request of a prompt drafts with the MTP head
-        and reaches 29 to 31 tok/s; repeated requests resume from its prompt cache without drafts, which is what
-        the table shows. Slipstream did not draft when this table was measured. At 8 and 32 requests TensorFold asks for 30.0 GB and
-        62.6 GB against 28.3 GB available on this card.</p></div>
-      <div><p class="nh">The same prompt in every request</p><p>The client sends one prompt to all concurrent
-        requests, so with greedy decoding they choose the same experts and Slipstream reads each expert once for
-        eight of them. With different prompts the engine alone runs 32 streams at 2,433 tok/s, where this run
-        shows 2,900.</p></div>
     </div>
 
     <h3 class="sub">Qwen4-35B-A3B on one stream, 15 December 2026</h3>
-    <p class="note">The table above is the first server. One request through HTTP now, 512 tokens asked, greedy
-      decoding, best of three, with the weights calibrated through the engine: KL 0.065 to the float model and
-      91 % of next tokens the same on held-out text.</p>
+    <p class="note">One request through HTTP, 512 tokens asked, greedy decoding, best of three, with the weights
+      calibrated through the engine: KL 0.065 to the float model and 91 % of next tokens the same on held-out
+      text.</p>
     <div class="scroll">
       <table class="tb">
         <thead><tr><th>Reply</th><th>No drafter</th><th>With the block drafter</th></tr></thead>
@@ -445,37 +398,35 @@
     </div>
     <p class="note">The drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it
       agrees with, so every reply is the same text with and without it; the hashes are compared in the run. What
-      decides the rate is how much of a text the drafter can call. The step is 2.31 ms at every position of the
-      context, and the floor at the card's memory bandwidth is 0.82 ms. No other engine was measured in this run.
-      The model's n-gram table is coded at 4 bits, 41 GB down to 11.5 GB, with no measurable change in KL: the
-      paired difference is -0.0045 &plusmn; 0.0041 on 1,536 held-out positions.</p>
-    <div class="cols gap-top">
-      <div>
-        <h3 class="sub flush">Qwen4-35B-A3B, the engine alone</h3>
-        <p class="dim">Four residual streams with learned gates, 256 routed experts per layer with eight chosen per
-          token, sparse attention with a learned index, and a hashed n-gram embedding of 160 million rows. The
-          router runs on the device, and streams that chose the same expert share one read of it.</p>
-        <p class="note">Still missing: sampling in the server, images and video, and long context. The table
-          beside this is from the first build; one stream now steps in 2.31 ms.</p>
-      </div>
-      <div>
-        <div class="scroll">
-          <table class="tb">
-            <thead><tr><th>Streams</th><th>Per step</th><th>Throughput</th></tr></thead>
-            <tbody>
-              <tr><th>1</th><td>5.0 ms</td><td>199 tok/s</td></tr>
-              <tr><th>8</th><td>8.6 ms</td><td>909 tok/s</td></tr>
-              <tr><th>32</th><td>12.7 ms</td><td>2,433 tok/s</td></tr>
-              <tr><th>64</th><td>22.5 ms</td><td>2,732 tok/s</td></tr>
-              <tr><th>128</th><td>39.4 ms</td><td>3,181 tok/s</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="note">Timed inside the process, without HTTP, every stream its own prompt. The floor for one
-          stream is about 0.9 ms per token, 1.65 GB of weights read per token at the card's memory bandwidth; the
-          step is 5.5 times above it.</p>
-      </div>
+      decides the rate is how much of a text the drafter can call.</p>
+
+    <div class="g3 notes">
+      <div><p class="nh">The step and its floor</p><p>A step is 2.31 ms at every position of the context. The
+        floor at the card's memory bandwidth is 0.82 ms. The first build stepped in 5.0 ms.</p></div>
+      <div><p class="nh">Quality</p><p>KL 0.065 to the float model on 1,536 positions of held-out text in 48
+        documents, with the same next token on 91 % of them.</p></div>
+      <div><p class="nh">Memory and the format</p><p>17.3 GB of coded matrices at 4 bits. The model's n-gram
+        table is coded at 4 bits as well, 41 GB down to 11.5 GB, with no measurable change in KL: the paired
+        difference is -0.0045 &plusmn; 0.0041.</p></div>
     </div>
+
+    <h3 class="sub">Qwen4-35B-A3B at several requests, the first server</h3>
+    <p class="note">Measured on 13 December with <code>bench/bench.py</code>, 256 tokens per request, greedy
+      decoding, before the changes above; a retake with the current engine is in progress. The small figures are
+      the time to first token.</p>
+    <div class="scroll">
+      <table class="tb">
+        <thead><tr><th>Concurrent requests</th><th>1</th><th>4</th><th>8</th><th>32</th></tr></thead>
+        <tbody>
+          <tr><th>tok/s in total</th><td>188 <i>32 ms</i></td><td>566 <i>54–63 ms</i></td><td>1,048 <i>105–113 ms</i></td><td>2,901–2,903 <i>321–332 ms</i></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The client sends one prompt to all concurrent requests, so with greedy decoding they choose
+      the same experts and the engine reads each expert once for all of them. The architecture: four residual
+      streams with learned gates, 256 routed experts per layer with eight chosen per token, sparse attention with
+      a learned index, and a hashed n-gram embedding of 160 million rows. Still missing: sampling in the server,
+      images and video, and long context.</p>
   </div>
 </section>
 
@@ -698,11 +649,10 @@ engine\q4.exe &lt;packed dir&gt; t4 --tokens a,b,c --new 32 [--streams n]</code>
 
 <footer>
   <p class="wrap">Slipstream is research code. The numbers are from one RTX 5090 under Windows 11 and are not
-    predictions for other hardware. TensorFold and TensorRT-LLM are named only as the engines measured on the same
-    card. The Qwen mark belongs to its owner and is shown only to identify the models.</p>
+    predictions for other hardware. The Qwen mark belongs to its owner and is shown only to identify the models.</p>
 </footer>
 
 <div class="tip" id="tip" role="status" hidden></div>
-<script src="/main.js?v=11"></script>
+<script src="/main.js?v=12"></script>
 </body>
 </html>

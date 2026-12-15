@@ -73,10 +73,10 @@ html,body{margin:0;overflow-x:clip;background:#07090a}html{scroll-behavior:smoot
 .sp.sp.sp{margin-top: 14px; font-size: 13px; color: var(--ink3); max-width: 110ch}
 .sq.sq.sq{padding: 72px 0; border-bottom: 1px solid var(--ln); background: var(--pn)}
 .sr.sr.sr{text-align: center}
-.ss.ss.ss{margin-top: 36px}
+.ss.ss.ss{margin-top: 36px; gap: 16px}
 .st.st.st{width: 100%; aspect-ratio: 5 / 2; border: 1px solid var(--ln); border-radius: 14px; background: var(--pn2); display: flex; align-items: center; justify-content: center; font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 18px; color: var(--ink); gap: 10px; white-space: nowrap}
-.su.su.su{margin-top: 10px; font-size: 13px; color: var(--ink3); text-align: center}
-.sv.sv.sv{width: 26px; height: 26px; flex: none; fill: currentColor}
+.su.su.su{width: 26px; height: 26px; flex: none; fill: currentColor}
+.sv.sv.sv{margin-top: 10px; font-size: 13px; color: var(--ink3); text-align: center}
 .sw.sw.sw{margin-top: 24px; font-size: 13px; color: var(--ink3); text-align: center}
 .sx.sx.sx{display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 32px}
 .sy.sy.sy{margin-top: 16px; max-width: 16ch}
@@ -148,100 +148,77 @@ html,body{margin:0;overflow-x:clip;background:#07090a}html{scroll-behavior:smoot
 .s2s.s2s.s2s{display: flex; flex-wrap: wrap; gap: 20px; font-size: 14px; color: var(--ink2)}
 .s2t.s2t.s2t{display: inline-flex; align-items: center; gap: 8px}
 .s2u.s2u.s2u{width: 12px; height: 12px; border-radius: 3px; background: var(--ac)}
-.s2v.s2v.s2v{width: 12px; height: 12px; border-radius: 3px; background: var(--nt)}
-.s2w.s2w.s2w{display: flex; align-items: flex-end; gap: 24px; height: 340px; margin-top: 28px; padding-top: 28px; border-bottom: 1px solid var(--ln)}
-.s2x.s2x.s2x{flex: 1; min-width: 0; display: flex; align-items: flex-end; justify-content: center; gap: 2px; height: 100%}
-.s2y.s2y.s2y{width: min(56px, 34%); height: 17px; background: var(--ac)}
-.s2z.s2z.s2z{position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); padding-bottom: 6px; font-size: 13px; white-space: nowrap; color: var(--ink)}
-.s30.s30.s30{width: min(56px, 34%); height: 7px; background: var(--nt)}
-.s31.s31.s31{width: min(56px, 34%); height: 74px; background: var(--ac)}
-.s32.s32.s32{width: min(56px, 34%); height: 37px; background: var(--nt)}
-.s33.s33.s33{width: min(56px, 34%); height: 187px; background: var(--ac)}
-.s34.s34.s34{width: min(56px, 34%); height: 61px; background: var(--nt)}
-.s35.s35.s35{width: min(56px, 34%); height: 272px; background: var(--ac)}
-.s36.s36.s36{width: min(56px, 34%); height: 63px; background: var(--nt)}
-.s37.s37.s37{display: flex; gap: 24px; margin-top: 12px}
-.s38.s38.s38{flex: 1; text-align: center; font-size: 13px; color: var(--ink3)}
-.s39.s39.s39{overflow-x: auto; margin-top: 28px}
-.s3a.s3a.s3a{margin-top: 32px; font-size: 14px; color: var(--ink2)}
-.s3b.s3b.s3b{font-weight: 500; color: var(--ink)}
-.s3c.s3c.s3c{width: min(56px, 34%); height: 11px; background: var(--ac)}
-.s3d.s3d.s3d{width: min(56px, 34%); height: 8px; background: var(--nt)}
-.s3e.s3e.s3e{width: min(56px, 34%); height: 75px; background: var(--ac)}
-.s3f.s3f.s3f{width: min(56px, 34%); height: 43px; background: var(--nt)}
-.s3g.s3g.s3g{width: min(56px, 34%); height: 176px; background: var(--ac)}
-.s3h.s3h.s3h{width: min(56px, 34%); height: 76px; background: var(--nt)}
-.s3i.s3i.s3i{width: min(56px, 34%); height: 271px; background: var(--ac)}
-.s3j.s3j.s3j{width: min(56px, 34%); height: 75px; background: var(--nt)}
-.s3k.s3k.s3k{width: 12px; height: 12px; border-radius: 3px; background: color-mix(in srgb, var(--ac) 45%, #07090a)}
-.s3l.s3l.s3l{width: min(56px, 34%); height: 10px; background: var(--ac)}
-.s3m.s3m.s3m{width: min(56px, 34%); height: 6px; background: color-mix(in srgb, var(--ac) 45%, #07090a)}
-.s3n.s3n.s3n{width: min(56px, 34%); height: 3px; background: var(--nt)}
-.s3o.s3o.s3o{width: min(56px, 34%); height: 64px; background: var(--ac)}
-.s3p.s3p.s3p{width: min(56px, 34%); height: 49px; background: color-mix(in srgb, var(--ac) 45%, #07090a)}
-.s3q.s3q.s3q{width: min(56px, 34%); height: 20px; background: var(--nt)}
-.s3r.s3r.s3r{width: min(56px, 34%); height: 153px; background: var(--ac)}
-.s3s.s3s.s3s{width: min(56px, 34%); height: 123px; background: color-mix(in srgb, var(--ac) 45%, #07090a)}
-.s3t.s3t.s3t{width: min(56px, 34%); height: 74px; background: var(--nt)}
-.s3u.s3u.s3u{width: min(56px, 34%); height: 255px; background: var(--ac)}
-.s3v.s3v.s3v{width: min(56px, 34%); height: 147px; background: color-mix(in srgb, var(--ac) 45%, #07090a)}
-.s3w.s3w.s3w{width: min(56px, 34%); height: 134px; background: var(--nt)}
-.s3x.s3x.s3x{width: min(56px, 34%); height: 276px; background: var(--ac)}
-.s3y.s3y.s3y{width: min(56px, 34%); height: 0px; background: color-mix(in srgb, var(--ac) 45%, #07090a)}
-.s3z.s3z.s3z{width: min(56px, 34%); height: 0px; background: var(--nt)}
-.s40.s40.s40{margin-top: 24px; text-align: right}
-.s41.s41.s41{border-top: 1px solid var(--ln); background: var(--pn)}
-.s42.s42.s42{margin-top: 24px; color: var(--ink2); max-width: 46ch}
-.s43.s43.s43{margin-top: 16px; color: var(--ink2); max-width: 46ch}
-.s44.s44.s44{padding: 36px; background: var(--bg)}
-.s45.s45.s45{display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px}
-.s46.s46.s46{display: flex; flex-wrap: wrap; gap: 16px; font-size: 14px; color: var(--ink2)}
-.s47.s47.s47{width: 12px; height: 12px; border-radius: 3px; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
-.s48.s48.s48{display: grid; grid-template-columns: minmax(96px, 150px) minmax(0, 1fr) 56px; gap: 20px 16px; align-items: center; margin-top: 24px; font-size: 15px}
-.s49.s49.s49{display: flex; flex-direction: column; gap: 4px}
-.s4a.s4a.s4a{background: var(--pn2); border-radius: 5px}
-.s4b.s4b.s4b{width: 46.2%; background: var(--ac)}
-.s4c.s4c.s4c{width: 36.2%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
-.s4d.s4d.s4d{text-align: right; line-height: 1.3}
-.s4e.s4e.s4e{color: var(--ink3)}
-.s4f.s4f.s4f{width: 61.9%; background: var(--ac)}
-.s4g.s4g.s4g{width: 85.2%; background: var(--ac)}
-.s4h.s4h.s4h{width: 36.4%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
-.s4i.s4i.s4i{width: 100.0%; background: var(--ac)}
-.s4j.s4j.s4j{width: 35.9%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
-.s4k.s4k.s4k{color: var(--ink2); max-width: 44ch}
-.s4l.s4l.s4l{margin-top: 56px; border-top: 1px solid var(--ln)}
-.s4m.s4m.s4m{padding: 32px 24px 0 24px}
-.s4n.s4n.s4n{margin-top: 28px; font-size: 13px; color: var(--ink3); max-width: 110ch}
-.s4o.s4o.s4o{margin-top: 16px; font-size: 14px; color: var(--ink3); max-width: 52ch}
-.s4p.s4p.s4p{margin-top: 32px}
-.s4q.s4q.s4q{display: grid; grid-template-columns: 96px minmax(0, 1fr) 56px; gap: 12px 16px; align-items: center; margin-top: 16px; font-size: 15px}
-.s4r.s4r.s4r{width: 78.2%; background: var(--ac)}
-.s4s.s4s.s4s{text-align: right}
-.s4t.s4t.s4t{width: 100%; background: var(--nt)}
-.s4u.s4u.s4u{margin-top: 36px; font-weight: 500}
-.s4v.s4v.s4v{width: 53.9%; background: var(--ac)}
-.s4w.s4w.s4w{margin-top: 72px}
-.s4x.s4x.s4x{display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px}
-.s4y.s4y.s4y{display: block; width: 100%; height: 300px; margin-top: 20px}
-.s4z.s4z.s4z{margin-top: 20px; gap: 24px}
-.s50.s50.s50{font-size: 13px; color: var(--ac)}
-.s51.s51.s51{margin-top: 6px; font-size: 18px}
-.s52.s52.s52{margin-top: 6px; font-size: 14px; color: var(--ink2)}
-.s53.s53.s53{margin-top: 24px; font-size: 13px; color: var(--ink3); max-width: 110ch}
-.s54.s54.s54{padding: 32px; display: flex; flex-direction: column}
-.s55.s55.s55{align-self: flex-start; padding: 2px 10px; border: 1px solid var(--ac); border-radius: 12px; font-size: 13px; color: var(--ac)}
-.s56.s56.s56{margin: 16px 0 28px; font-size: 14px; color: var(--ink3)}
-.s57.s57.s57{margin-top: auto; justify-content: center}
-.s58.s58.s58{align-self: flex-start; padding: 2px 10px; border: 1px solid var(--ln); border-radius: 12px; font-size: 13px; color: var(--ink2)}
-.s59.s59.s59{margin-top: 16px; border-top: 1px solid var(--ln)}
-.s5a.s5a.s5a{display: flex; align-items: center; justify-content: space-between; min-height: 56px; border-bottom: 1px solid var(--ln); text-decoration: none}
-.s5b.s5b.s5b{font-size: 14px; color: var(--ink2)}
-.s5c.s5c.s5c{display: flex; align-items: center; justify-content: space-between; min-height: 56px; border-bottom: 1px solid var(--ln); color: var(--ink3)}
-.s5d.s5d.s5d{font-size: 14px}
-.s5e.s5e.s5e{margin: 16px 0 0; font-size: 14px; color: var(--ink3)}
-.s5f.s5f.s5f{position: relative; overflow: hidden; padding: 144px 0; border-top: 1px solid var(--ln); background: radial-gradient(900px 420px at 50% 120%, color-mix(in srgb, var(--ac) 22%, transparent), transparent 70%)}
-.s5g.s5g.s5g{margin: 24px auto 0; font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: clamp(28px, 4vw, 52px); line-height: 1.1; letter-spacing: -.03em; max-width: 24ch; text-wrap: balance}
-.s5h.s5h.s5h{display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 48px}
-.s5i.s5i.s5i{display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; min-height: 88px; font-size: 14px; color: var(--ink3)}
-.s5j.s5j.s5j{display: flex; gap: 24px}
+.s2v.s2v.s2v{display: flex; align-items: flex-end; gap: 24px; height: 340px; margin-top: 28px; padding-top: 28px; border-bottom: 1px solid var(--ln)}
+.s2w.s2w.s2w{flex: 1; min-width: 0; display: flex; align-items: flex-end; justify-content: center; gap: 2px; height: 100%}
+.s2x.s2x.s2x{width: min(56px, 34%); height: 17px; background: var(--ac)}
+.s2y.s2y.s2y{position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); padding-bottom: 6px; font-size: 13px; white-space: nowrap; color: var(--ink)}
+.s2z.s2z.s2z{width: min(56px, 34%); height: 74px; background: var(--ac)}
+.s30.s30.s30{width: min(56px, 34%); height: 187px; background: var(--ac)}
+.s31.s31.s31{width: min(56px, 34%); height: 272px; background: var(--ac)}
+.s32.s32.s32{display: flex; gap: 24px; margin-top: 12px}
+.s33.s33.s33{flex: 1; text-align: center; font-size: 13px; color: var(--ink3)}
+.s34.s34.s34{overflow-x: auto; margin-top: 28px}
+.s35.s35.s35{margin-top: 32px; font-size: 14px; color: var(--ink2)}
+.s36.s36.s36{font-weight: 500; color: var(--ink)}
+.s37.s37.s37{width: min(56px, 34%); height: 11px; background: var(--ac)}
+.s38.s38.s38{width: min(56px, 34%); height: 75px; background: var(--ac)}
+.s39.s39.s39{width: min(56px, 34%); height: 176px; background: var(--ac)}
+.s3a.s3a.s3a{width: min(56px, 34%); height: 271px; background: var(--ac)}
+.s3b.s3b.s3b{margin-top: 24px; text-align: right}
+.s3c.s3c.s3c{border-top: 1px solid var(--ln); background: var(--pn)}
+.s3d.s3d.s3d{font-size: 56px; line-height: 1; color: var(--ac)}
+.s3e.s3e.s3e{margin: 6px 0 20px; font-size: 14px; color: var(--ink3)}
+.s3f.s3f.s3f{font-size: 15px}
+.s3g.s3g.s3g{display: flex; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid var(--ln)}
+.s3h.s3h.s3h{text-align: right}
+.s3i.s3i.s3i{margin-top: 24px; font-size: 13px; color: var(--ink3); max-width: 110ch}
+.s3j.s3j.s3j{margin-top: 24px; color: var(--ink2); max-width: 46ch}
+.s3k.s3k.s3k{margin-top: 16px; color: var(--ink2); max-width: 46ch}
+.s3l.s3l.s3l{padding: 36px}
+.s3m.s3m.s3m{display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px}
+.s3n.s3n.s3n{display: flex; flex-wrap: wrap; gap: 16px; font-size: 14px; color: var(--ink2)}
+.s3o.s3o.s3o{width: 12px; height: 12px; border-radius: 3px; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
+.s3p.s3p.s3p{display: grid; grid-template-columns: minmax(96px, 150px) minmax(0, 1fr) 56px; gap: 20px 16px; align-items: center; margin-top: 24px; font-size: 15px}
+.s3q.s3q.s3q{display: flex; flex-direction: column; gap: 4px}
+.s3r.s3r.s3r{background: var(--pn2); border-radius: 5px}
+.s3s.s3s.s3s{width: 46.2%; background: var(--ac)}
+.s3t.s3t.s3t{width: 36.2%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
+.s3u.s3u.s3u{text-align: right; line-height: 1.3}
+.s3v.s3v.s3v{color: var(--ink3)}
+.s3w.s3w.s3w{width: 61.9%; background: var(--ac)}
+.s3x.s3x.s3x{width: 85.2%; background: var(--ac)}
+.s3y.s3y.s3y{width: 36.4%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
+.s3z.s3z.s3z{width: 100.0%; background: var(--ac)}
+.s40.s40.s40{width: 35.9%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
+.s41.s41.s41{color: var(--ink2); max-width: 44ch}
+.s42.s42.s42{margin-top: 56px; border-top: 1px solid var(--ln)}
+.s43.s43.s43{padding: 32px 24px 0 24px}
+.s44.s44.s44{margin-top: 28px; font-size: 13px; color: var(--ink3); max-width: 110ch}
+.s45.s45.s45{border-block: 1px solid var(--ln)}
+.s46.s46.s46{margin-top: 16px; font-size: 14px; color: var(--ink3); max-width: 52ch}
+.s47.s47.s47{margin-top: 32px}
+.s48.s48.s48{overflow-x: auto; margin-top: 12px}
+.s49.s49.s49{margin-top: 24px; font-size: 13px; color: var(--ink3)}
+.s4a.s4a.s4a{padding-top: 0}
+.s4b.s4b.s4b{display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px}
+.s4c.s4c.s4c{display: block; width: 100%; height: 300px; margin-top: 20px}
+.s4d.s4d.s4d{margin-top: 20px; gap: 24px}
+.s4e.s4e.s4e{font-size: 13px; color: var(--ac)}
+.s4f.s4f.s4f{margin-top: 6px; font-size: 18px}
+.s4g.s4g.s4g{margin-top: 6px; font-size: 14px; color: var(--ink2)}
+.s4h.s4h.s4h{padding: 32px; display: flex; flex-direction: column}
+.s4i.s4i.s4i{align-self: flex-start; padding: 2px 10px; border: 1px solid var(--ac); border-radius: 12px; font-size: 13px; color: var(--ac)}
+.s4j.s4j.s4j{margin: 16px 0 28px; font-size: 14px; color: var(--ink3)}
+.s4k.s4k.s4k{margin-top: auto; justify-content: center}
+.s4l.s4l.s4l{align-self: flex-start; padding: 2px 10px; border: 1px solid var(--ln); border-radius: 12px; font-size: 13px; color: var(--ink2)}
+.s4m.s4m.s4m{margin-top: 16px; border-top: 1px solid var(--ln)}
+.s4n.s4n.s4n{display: flex; align-items: center; justify-content: space-between; min-height: 56px; border-bottom: 1px solid var(--ln); text-decoration: none}
+.s4o.s4o.s4o{font-size: 14px; color: var(--ink2)}
+.s4p.s4p.s4p{display: flex; align-items: center; justify-content: space-between; min-height: 56px; border-bottom: 1px solid var(--ln); color: var(--ink3)}
+.s4q.s4q.s4q{font-size: 14px}
+.s4r.s4r.s4r{margin: 16px 0 0; font-size: 14px; color: var(--ink3)}
+.s4s.s4s.s4s{position: relative; overflow: hidden; padding: 144px 0; border-top: 1px solid var(--ln); background: radial-gradient(900px 420px at 50% 120%, color-mix(in srgb, var(--ac) 22%, transparent), transparent 70%)}
+.s4t.s4t.s4t{margin: 24px auto 0; font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: clamp(28px, 4vw, 52px); line-height: 1.1; letter-spacing: -.03em; max-width: 24ch; text-wrap: balance}
+.s4u.s4u.s4u{display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 48px}
+.s4v.s4v.s4v{display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; min-height: 88px; font-size: 14px; color: var(--ink3)}
+.s4w.s4w.s4w{display: flex; gap: 24px}
