@@ -1400,9 +1400,9 @@ __global__ void k4_attn_soft(const float *qn, const float *Kc, const float *Vc, 
 // Router logits: one block per (eight streams, 8 experts), a warp per expert: a row of the router is read once for
 // the eight streams. Row mE of the output is the shared expert's gate.
 template <int NO, int EB = 8>                               // EB: experts a block, a warp each
-__global__ void k4_rlog(const float *xf, const float *router, const float *sgate, float *rl, int B) { PDL_WAIT();
+__global__ void k4_rlog(const float *xf, const float *router, const float *sgate, float *rl, int B) {
     const int b0 = blockIdx.x / (mE / EB + 1) * NO, blk = blockIdx.x % (mE / EB + 1), e = blk * EB + (threadIdx.x >> 5), lane = threadIdx.x & 31, no = min(NO, B - b0);
-    if (e > mE) return;
+    if (e > mE) { PDL_WAIT(); return; }
     const float *r = e < mE ? router + (size_t)e * nH : sgate;
     float a4[NO][4] = {};
     // The lane's sixteen loads of the row go out together, then each stream's sixteen of x, before its products:
@@ -1413,6 +1413,7 @@ __global__ void k4_rlog(const float *xf, const float *router, const float *sgate
     float4 wv[NK];
     #pragma unroll
     for (int i = 0; i < NK; ++i) wv[i] = *(const float4 *)(r + lane * 4 + 128 * i);
+    PDL_WAIT();                                              // the router's rows before it: only x is the kernel before's
     #pragma unroll
     for (int o = 0; o < NO; ++o) if (o < no) {
         float4 xv[NK];
@@ -1491,13 +1492,19 @@ __global__ void k4_group(const int *sel, int nsel, int *lst, int nstreams, XJob 
 }
 // gate/up rows (woven) -> silu(gate) * up, rotated and rounded for the down product. One block per vector, I / 4 threads.
 template <int I>
-__global__ void k4_act(const float *gu, int stride, const float *sign, signed char *x8, float *xt, const XJob *jobs, const int *njobs) { PDL_WAIT();
+__global__ void k4_act(const float *gu, int stride, const float *sign, signed char *x8, float *xt, const XJob *jobs, const int *njobs) {
     __shared__ __align__(16) float xs[I];
-    if (jobs && ((int)blockIdx.x / 8 >= *njobs || jobs[blockIdx.x / 8].stream[blockIdx.x % 8] < 0)) return;   // with jobs: a block per (job, slot)
+    // Before the wait: the jobs (the router's, a parent of the kernel before) and the signs; the product's output
+    // waits. The signs multiply here instead of in emit_q, the same products of the same two floats.
+    if (jobs && ((int)blockIdx.x / 8 >= *njobs || jobs[blockIdx.x / 8].stream[blockIdx.x % 8] < 0)) { PDL_WAIT(); return; }   // with jobs: a block per (job, slot)
+    const float4 g = *(const float4 *)(sign + threadIdx.x * 4);
+    PDL_WAIT();
     const float2 *p = (const float2 *)(gu + (size_t)blockIdx.x * stride);
-    for (int e = 0; e < 4; ++e) { const float2 v = p[threadIdx.x * 4 + e]; xs[threadIdx.x * 4 + e] = silu(v.x) * v.y; }
+    float a[4];
+    for (int e = 0; e < 4; ++e) { const float2 v = p[threadIdx.x * 4 + e]; a[e] = silu(v.x) * v.y; }
+    xs[threadIdx.x * 4] = a[0] * g.x; xs[threadIdx.x * 4 + 1] = a[1] * g.y; xs[threadIdx.x * 4 + 2] = a[2] * g.z; xs[threadIdx.x * 4 + 3] = a[3] * g.w;
     __syncthreads();
-    emit_q<I, 4>(xs, sign, x8 + (size_t)blockIdx.x * I, xt + (size_t)blockIdx.x * 2);
+    emit_q<I, 4>(xs, nullptr, x8 + (size_t)blockIdx.x * I, xt + (size_t)blockIdx.x * 2);
 }
 // The MLP's output: the chosen experts weighted, plus the gated shared expert; written back through the inject weights.
 // G blocks a stream, as k4_write: the sum over the eight chosen experts is per j and reduces nothing across it, so
@@ -2332,7 +2339,7 @@ struct Engine4 {
             run("experts: gate+up product", [&] { if (wrot()) mx(l.egu, 2 * mI, x8, xtw, yg, j1, 2 * mI, nH / 512, XTW); else mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
             run("experts: activation", [&] { k4_act<mI><<<J * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs); });
             if (calf) cal_experts(cn[5], mI);
-            run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH, 1, 2, 1); });
+            run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH, 1, 2, B <= 8); });   // early: 32 columns lost 0.36 ms a launch with it
             main_after(shared_done);
             owed = fuse && i + 1 != pLAYER;                  // the n-gram stage reads the streams before its layer's gate
             if (!owed) run("experts: sum and write back", [&] {

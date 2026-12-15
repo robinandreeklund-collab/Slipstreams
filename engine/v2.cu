@@ -708,7 +708,7 @@ __device__ __forceinline__ void emit_q(float *xs, const float *sg, signed char *
     float v[E];
     #pragma unroll
     for (int e = 0; e < E; e += 4) {
-        const float4 a = *(const float4 *)(xs + i0 + e), g = *(const float4 *)(sg + i0 + e);
+        const float4 a = *(const float4 *)(xs + i0 + e), g = sg ? *(const float4 *)(sg + i0 + e) : make_float4(1.0f, 1.0f, 1.0f, 1.0f);   // sg null: xs carries the signs (x * 1 is x)
         v[e] = a.x * g.x; v[e + 1] = a.y * g.y; v[e + 2] = a.z * g.z; v[e + 3] = a.w * g.w;
     }
     #pragma unroll
@@ -893,7 +893,7 @@ __global__ void k_prep_act_g(const float *gu, const float *sg, signed char *x8, 
     __syncthreads();
     #pragma unroll
     for (int e = 0; e < E; e += 4) {
-        const float4 a = *(const float4 *)(xs + i0 + e), g = *(const float4 *)(sg + i0 + e);
+        const float4 a = *(const float4 *)(xs + i0 + e), g = sg ? *(const float4 *)(sg + i0 + e) : make_float4(1.0f, 1.0f, 1.0f, 1.0f);   // sg null: xs carries the signs (x * 1 is x)
         v[e] = a.x * g.x; v[e + 1] = a.y * g.y; v[e + 2] = a.z * g.z; v[e + 3] = a.w * g.w;
     }
     #pragma unroll

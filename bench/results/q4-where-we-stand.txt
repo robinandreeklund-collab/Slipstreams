@@ -1127,3 +1127,14 @@ of its parents, and the signature changed (fcbbdb5c) at 2.32 ms - a fast wrong a
   coarse words before the wait: the step 2.477 -> 2.428 ms, 11e0b3e2, verify 0 differ at 1/8/32, dfcheck identical.
   Joining the router to the main stream before the gate's rounding, so the gate and up product could do the same:
   2.424 against 2.427 ms - the router is on the critical path either way. Not kept.
+
+A timeline with programmatic launch, each kernel charged with the wall time between the end of the one that ended
+before it and its own end (the side stream's warmers left out): products 1,049 us of 2,382, the experts' products
+192, the DeltaNet state 173, the router's logits 154 and choice 106, the roundings 128, the activations 121, the
+gate's up product 118 and norm 114. (k4_mix_in_g, whose loads the commit before moved, only runs with Q4_FUSE=1,
+which is off: 2.75 ms against 2.43 and other bits, since it rounds without the rotation groups.)
+  the router's rows (k4_rlog) and the activation's signs and jobs (k4_act; the signs multiply before emit_q, the
+  same two floats) before the wait: the step 2.443 -> 2.392 ms, the same bits.
+  Not kept: the router's choice in the last block of its logits (one kernel fewer on the critical path): 2.478
+  against 2.443 ms with 128 threads, 2.448 with 256. Under programmatic launch a kernel boundary is cheap; what
+  is dear is a chain of dependent round trips through memory.
