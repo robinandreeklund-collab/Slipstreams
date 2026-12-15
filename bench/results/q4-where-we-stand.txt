@@ -1463,3 +1463,19 @@ Five of eight slower by 2-4 %, none clearly faster. The argmax gain does not sur
 argmax: the selector's walk (codebooks scored against the hidden it was trained with, frozen here) and the 4-bit
 tiles. Not kept. Training the selector with it, or quantization-aware, could close that, but the ceiling the
 argmax measured is +2.6 %, so the drafter's quality is not where the next large step is.
+
+WHAT DRAFTING SEVERAL REQUESTS AT ONCE COULD GIVE (2026-12-15)
+q4 --chunk S*n --seg n --streams S --vary: S sequences, n positions each, in one launch; ms a launch (24-token
+prompt, the chunk path, so about 1.2 ms above a step at one stream):
+  S \ n      1       2       3       4
+  1        3.53    3.66    3.95    4.25
+  2        3.85    4.32    4.87    4.83
+  4        4.70    5.01    7.30    7.62     (12 columns pad to 16)
+  8        5.63    7.95    9.23   10.22
+  16       8.96   11.17   14.05   16.29
+  32      12.86   17.59   23.46   27.63
+A column costs about 0.15 ms once the launch is past 32 columns. With prose's acceptance (about 1.6 / 2.0 / 2.3
+tokens a sequence at 2 / 3 / 4 columns) the best width gives tokens per ms of: 2 streams +83 %, 4 +50 %, 8 +27 %,
+16 +26 %, 32 +17 %, before the drafter's own cost. So drafting every request is worth most at 2-8 requests, and at 32
+it is worth less than making a wide launch cheaper: 128 columns at 27.6 ms, against about 10 ms to read every weight
+once, is the larger gap there. Profile at 64 streams: DeltaNet state 27 %, expert gate+up 18 %, gate up-and-mix 10 %.
