@@ -1235,3 +1235,17 @@ to be forced, or a drafted round runs. ENGINE_PIPE=0 turns it off.
   drafted (the solo rounds do not use it; measured for the replies): story 467.1, code 937.7, explain 646.1,
     table 605.0, France 729.1, Once 518.1, quicksort 1,043.1, thinking 756.9 tok/s, the same replies
   eight slots, 1 / 3 / 8 requests at once, 128 tokens each: 410 / 751 / 1,459 tok/s against 406 / 745 / 1,445
+
+THE DRAFTED ROUND'S HOST TURN
+Timed in the server, a drafted round's host turn was 107 us between one round's sync and the next round's launch
+returning: the n-gram rows 20 us (5 us a column - each of sixteen random rows of the mapped 41 GB table waited for
+its own miss) and the graph launch 35 us, against 8.5 us for the step's graph of kernels only. The chunk graph held
+three host-to-device copies and a device-to-host one, and copy nodes make a launch slow.
+  rows_put asks for all sixteen rows (_mm_prefetch) before copying any: 5.1 -> 3.0 us a column (asking for the rows
+    of all columns at once was slower again, 3.4)
+  the chunk's columns, segments and pending counts read by a kernel (k4_cin) from mapped host memory, and the picks
+    written back by one (k4_cout), in place of the copy nodes: the launch 35 -> ~9 us. Q4_CINK=0 brings the copies back.
+  verify 1 / 8 / 32 columns: 2.505 / 4.432 / 8.770 ms a launch, 0 picks differ; dfcheck 685 tok/s, identical
+  HTTP drafted, best of 3, the same replies: story 484.5, code 967.0, explain 660.9, table 623.1, France 750.5,
+    Once 536.0, quicksort 1,062.1, thinking 782.5 tok/s (were 467 to 1,043)
+  undrafted 409 to 418 tok/s; eight slots 1 / 3 / 8 requests: 411 / 751 / 1,470 tok/s

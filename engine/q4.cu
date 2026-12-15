@@ -60,6 +60,7 @@ static void pdl_edges(cudaGraph_t g, int kind = 0) {
 }
 
 #include <set>
+#include <xmmintrin.h>                                       // _mm_prefetch of the n-gram rows
 namespace q4 {
 constexpr int nH = Q4_H, nHC = Q4_HC, nR = Q4_R, nL = Q4_LAYERS, nV = Q4_V, tEOS = Q4_EOS, K4 = nHC * nH;
 constexpr int gKH = Q4_KH, gVH = Q4_VH, gLD = Q4_LD, gCONV = (2 * gKH + gVH) * gLD, gNIN = gCONV + gVH * gLD + 2 * gVH, gOUT = gVH * gLD;
@@ -858,6 +859,16 @@ __device__ __forceinline__ float gdn_sum4(float a, int u) {   // ((s0 + s1) + s2
 // turn; commit says every column of THIS launch is certain (a prompt, or a column nobody guessed), so the state is
 // written at the end and nothing is logged. One sequence drafts at a time, so there is one log.
 struct Pend { int np, par, commit; };
+// A chunk's columns, segments and pending counts from the host's mapped lists, in a kernel instead of three copy
+// nodes: a graph with copies in it launched in 35 us against 8.5 for one of kernels only (the copy engine's
+// submissions), and that launch was the drafted round's longest wait on the host. Read when the kernel runs, as the
+// copies were. Its only child is k4_cbegin, which reads the columns after its wait.
+__global__ void k4_cin(const Col *hc, const Seg *hs, const Pend *hp, Col *dc, Seg *ds, Pend *dp, int n, int nseg) { PDL_WAIT();
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) dc[i] = hc[i];
+    if (i < nseg) { ds[i] = hs[i]; if (hp) dp[i] = hp[i]; }
+}
+__global__ void k4_cout(const int *cpick, int *hpick, int n) { PDL_WAIT(); const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) hpick[i] = cpick[i]; }
 __global__ void k4_gdn_lazy(const float *qkv, const float *qkn, const float *meta, Sty *Sg, float *out, const Seg *segs, float *lg, const Pend *pend, int M) { PDL_WAIT();
     __shared__ __align__(16) float st[gLD][gQC];             // [key][column of this quarter]
     const int si = blockIdx.x / (gVH * 4), bx = blockIdx.x % (gVH * 4);
@@ -1801,20 +1812,29 @@ struct Engine4 {
     // The rows of stream b's next step, whose token is t0.
     void rows(int b, int t0) { rows_put(b, t0, hh[2 * b], hh[2 * b + 1]); hh[2 * b + 1] = hh[2 * b]; hh[2 * b] = t0; }
     // The rows of column `col` of the next launch: token t0 after p1 (and p2 before that).
+    const char *row_src(int head, int t0, int p1, int p2) const {
+        unsigned long long m = (unsigned long long)t0 * (unsigned long long)h_mult[0] ^ (unsigned long long)p1 * (unsigned long long)h_mult[1];
+        if (head >= pHEADS) m ^= (unsigned long long)p2 * (unsigned long long)h_mult[2];
+        long long r = (long long)m % h_sizes[head];
+        if (r < 0) r += h_sizes[head];
+        const size_t row = (size_t)(r + h_offs[head]);
+        size_t k = 0; while (k + 1 < shards.size() && row >= shards[k + 1].row0) ++k;
+        return shards[k].base + (row - shards[k].row0) * pD * elem;
+    }
     void rows_put(int col, int t0, int p1, int p2) {
         if (p1 == tEOS) p2 = tEOS;
         char *dst = (char *)mail + (size_t)col * nH * elem;
+        const char *src[pROWS];
+        // Every row asked for before the first is copied: the rows are random lines of a 41 GB mapped file, and one
+        // at a time each copy waited for its own miss (5 us a column of sixteen rows in a drafted round).
         for (int head = 0; head < pROWS; ++head) {
-            unsigned long long m = (unsigned long long)t0 * (unsigned long long)h_mult[0] ^ (unsigned long long)p1 * (unsigned long long)h_mult[1];
-            if (head >= pHEADS) m ^= (unsigned long long)p2 * (unsigned long long)h_mult[2];
-            long long r = (long long)m % h_sizes[head];
-            if (r < 0) r += h_sizes[head];
-            const size_t row = (size_t)(r + h_offs[head]);
-            size_t k = 0; while (k + 1 < shards.size() && row >= shards[k + 1].row0) ++k;
-            memcpy(dst + (size_t)head * pD * elem, shards[k].base + (row - shards[k].row0) * pD * elem, (size_t)pD * elem);
+            src[head] = row_src(head, t0, p1, p2);
+            for (int c = 0; c < pD * elem; c += 64) _mm_prefetch(src[head] + c, _MM_HINT_T0);
         }
+        for (int head = 0; head < pROWS; ++head) memcpy(dst + (size_t)head * pD * elem, src[head], (size_t)pD * elem);
     }
     // Chunks. cap: the columns a launch can carry (the scratch buffers); the state is kept for `slots` sequences.
+    Col *hcol_d = nullptr; Seg *hseg_d = nullptr; Pend *hpend_d = nullptr; int *hpick_d = nullptr; bool cin_k = !getenv("Q4_CINK") || atoi(getenv("Q4_CINK"));   // Q4_CINK=0: copy nodes
     int cap = 0, slots = 0, csegs = 1; Col *ccol = nullptr, *hcol = nullptr; Seg *cseg = nullptr, *hseg = nullptr; int *cpick = nullptr, *hpick = nullptr; float *pgv = nullptr, *pgn = nullptr, *qkn = nullptr;
     void chunk_clear() { for (int i = 0; i < cap; ++i) { hcol[i] = Col{-1, 0, 0, 0, 0, tEOS, tEOS, 0}; hseg[i] = Seg{0, 0, 0, 0}; hpend[i] = Pend{0, 0, 1}; } }
     // Segment `seg` of the next chunk: the n tokens t of `slot` from position pos0, in the columns from col0; p1 and
@@ -1954,8 +1974,9 @@ struct Engine4 {
         ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); ykv = z<float>((size_t)B8 * 5 * nH); logits = z<float>((size_t)B8 * nV); tops = z<Top>((size_t)B8 * (nV / 16));
         x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); x8e = z<signed char>((size_t)J * 8 * mI); xte = z<float>(J * 8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8);
         ccol = z<Col>(cap); cseg = z<Seg>(cap); cpick = z<int>(cap); pgv = z<float>((size_t)cap * K4); pgn = z<float>((size_t)cap * K4); qkn = z<float>((size_t)cap * 2 * gKH * gLD);
-        CK(cudaHostAlloc(&hpend, std::max(cap, 1) * sizeof(Pend), cudaHostAllocDefault)); pendd = z<Pend>(std::max(cap, 1));
-        CK(cudaHostAlloc(&hcol, cap * sizeof(Col), cudaHostAllocDefault)); CK(cudaHostAlloc(&hseg, cap * sizeof(Seg), cudaHostAllocDefault)); CK(cudaHostAlloc(&hpick, cap * sizeof(int), cudaHostAllocDefault));
+        CK(cudaHostAlloc(&hpend, std::max(cap, 1) * sizeof(Pend), cudaHostAllocMapped)); pendd = z<Pend>(std::max(cap, 1));
+        CK(cudaHostAlloc(&hcol, std::max(cap, 1) * sizeof(Col), cudaHostAllocMapped)); CK(cudaHostAlloc(&hseg, std::max(cap, 1) * sizeof(Seg), cudaHostAllocMapped)); CK(cudaHostAlloc(&hpick, std::max(cap, 1) * sizeof(int), cudaHostAllocMapped));
+        CK(cudaHostGetDevicePointer(&hcol_d, hcol, 0)); CK(cudaHostGetDevicePointer(&hseg_d, hseg, 0)); CK(cudaHostGetDevicePointer(&hpend_d, hpend, 0)); CK(cudaHostGetDevicePointer(&hpick_d, hpick, 0));
         chunk_clear();
         yg = z<float>((size_t)J * 8 * 2 * mI); yd = z<float>((size_t)J * 8 * nH); wsel = z<float>(J); sgw = z<float>(B8); j1 = z<XJob>(J); j2 = z<XJob>(J);
         qkv = z<float>((size_t)B * gCONV); meta = z<float>((size_t)B * 2 * gVH); gout = z<float>((size_t)B8 * gOUT);
@@ -2254,14 +2275,18 @@ struct Engine4 {
     void chunk(int heads) {
         const bool with_head = heads > 0; if (heads > B) heads = B;
         evn = 0;
-        CK(cudaMemcpyAsync(ccol, hcol, B * sizeof(Col), cudaMemcpyHostToDevice, s)); CK(cudaMemcpyAsync(cseg, hseg, csegs * sizeof(Seg), cudaMemcpyHostToDevice, s));
-        if (lazy) CK(cudaMemcpyAsync(pendd, hpend, csegs * sizeof(Pend), cudaMemcpyHostToDevice, s));
+        if (cin_k) k4_cin<<<(std::max(B, csegs) + 255) / 256, 256, 0, s>>>(hcol_d, hseg_d, lazy ? hpend_d : nullptr, ccol, cseg, pendd, B, csegs);
+        else {
+            CK(cudaMemcpyAsync(ccol, hcol, B * sizeof(Col), cudaMemcpyHostToDevice, s)); CK(cudaMemcpyAsync(cseg, hseg, csegs * sizeof(Seg), cudaMemcpyHostToDevice, s));
+            if (lazy) CK(cudaMemcpyAsync(pendd, hpend, csegs * sizeof(Pend), cudaMemcpyHostToDevice, s));
+        }
         k4_cbegin<<<(B + 255) / 256, 256, 0, s>>>(ccol, tok, B);
         layers([](int) {}, ccol);
         if (with_head) {
             run("head product", [&] { if (toph()) head_top(x8, xtw, tops, (heads + 7) / 8 * 8); else pm(head, logits, nV, (heads + 7) / 8 * 8); });
             run("argmax", [&] { if (toph()) k_argmax_only<<<heads, 1024, 0, s>>>(tops, nV / 16, cpick); else k4_argmax<<<heads, 1024, 0, s>>>(logits, cpick); });
-            CK(cudaMemcpyAsync(hpick, cpick, heads * sizeof(int), cudaMemcpyDeviceToHost, s));
+            if (cin_k) k4_cout<<<(heads + 255) / 256, 256, 0, s>>>(cpick, hpick_d, heads);
+            else CK(cudaMemcpyAsync(hpick, cpick, heads * sizeof(int), cudaMemcpyDeviceToHost, s));
         }
         k4_cdone<<<1, csegs, 0, s>>>(cseg, ccol, cpick, pick, posd, hist, heads);
     }
