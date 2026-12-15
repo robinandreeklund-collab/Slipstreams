@@ -142,15 +142,15 @@ float model, 91 % top-1 on held-out text):
 
 | Reply | No drafter | With the DFlash2 block drafter |
 |---|---|---|
-| A short story | 418 tok/s | 485 tok/s |
-| How a transformer picks a token | 416 tok/s | 661 tok/s |
-| A Python function | 416 tok/s | 967 tok/s |
-| `def quicksort(arr):` continued | 413 tok/s | 1,062 tok/s |
+| A short story | 427 tok/s | 485 tok/s |
+| How a transformer picks a token | 427 tok/s | 661 tok/s |
+| A Python function | 429 tok/s | 967 tok/s |
+| `def quicksort(arr):` continued | 423 tok/s | 1,062 tok/s |
 
 The drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it agrees with, so every
 reply is the same text with and without it (the hashes are compared in the run, and between the runs). What decides the rate is how much
 of a text the drafter can call. TensorFold publishes about 226 tok/s without a drafter and 462 to 637 with this one
-on the same card. The step is 2.36 ms at every position of the context; the floor at the card's bandwidth is 0.82.
+on the same card. The step is 2.31 ms at every position of the context; the floor at the card's bandwidth is 0.82.
 `bench/results/q4-where-we-stand.txt` has each change with its measurement.
 
 What the table does and does not say:

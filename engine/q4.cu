@@ -479,6 +479,109 @@ __global__ void k4_mix_in_w(const float *hs, const float *hcn, float *hn, const 
     }
     rot512_round(v, xs, &qmax, x8 + base + j * 512, xtw + (size_t)b * XTW + (gq * M + j) * 2);
 }
+// THE GATE'S NORM AND DOWN PRODUCT AS ONE KERNEL (a few columns). The down product (17 sets of 16 rows, K = 8,192) was
+// 17 blocks of sixteen warps, a warp a slice of 512: 4.6 us a call on 17 multiprocessors, behind a norm kernel of its
+// own that it had to wait for - two stages of latency a gate, 80 gates a step. Here a block is (column, slice p, four
+// sets): it computes slice p of the normed, rotated and rounded input exactly as k4_mix_in_w's block for that slice
+// does (the same floats, the same bytes, the same scale), then each warp multiplies its set's 16 rows by that slice.
+// The weights are asked for before the wait. The slice's integers are scaled in the warp as the product's GRP form
+// does (gself) and written as one float a row and slice to part[column][slice][row]; the up stage adds the sixteen
+// slices in the product's order and applies the row scale (mixv), so ymix's every float is the same as before.
+// Blocks of slice p recompute the same norm for every set group: 5 x the norm's reads, from L2, in parallel.
+template <int CODE>
+__global__ void __launch_bounds__(128) k4_mix_dn(const float *hs, const float *hcn, float *hn, const float *sign, const unsigned char *T, int N, float *part) {
+    constexpr int G = K4 / 2, M = G / 512, MS = nH / 512, KT = K4 / 512, NSB = (MIXN / 16 + 3) / 4;
+    constexpr int W = CODE == 2 ? 24 : CODE == 3 ? 28 : 32, KS = CODE == 2 ? 12 : CODE == 3 ? 6 : 8, CW = CODE == 2 ? 24 : CODE == 3 ? 12 : 16;
+    constexpr float CEN = CODE == 2 ? 32347.0f / 256.0f : CODE == 3 ? 21.0f : 28.5f;
+    __shared__ __align__(16) float xs[512]; __shared__ float wsum[2][4]; __shared__ int qmax;
+    __shared__ __align__(16) signed char sx8[512]; __shared__ __align__(8) float sxt[2];
+    const int b = blockIdx.x / (KT * NSB), pc = blockIdx.x / NSB % KT, sb = blockIdx.x % NSB, gq = pc / M, j = pc % M;
+    const int i0 = threadIdx.x * 4, warp = threadIdx.x >> 5, lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3;
+    const int set = sb * 4 + warp; const bool live = set * 16 < N;
+    const size_t base = (size_t)b * K4 + (size_t)gq * G;
+    // Before the wait: the norm's weights and signs, and the warp's whole tile of the product (coarse and fine words).
+    float4 a[M], c[M], gs[M];
+    #pragma unroll
+    for (int m = 0; m < M; ++m) { c[m] = *(const float4 *)(hcn + (size_t)gq * G + m * 512 + i0); gs[m] = *(const float4 *)(sign + (size_t)gq * G + m * 512 + i0); }
+    uint32_t w[CW], fwv[4][4];
+    const uint4 *pw = (const uint4 *)(T + ((size_t)(live ? set : 0) * KT + pc) * (W / 4) * 512) + lane;
+    #pragma unroll
+    for (int cc = 0; cc < CW / 4; ++cc) { const uint4 v = pw[cc * 32]; w[4 * cc] = v.x; w[4 * cc + 1] = v.y; w[4 * cc + 2] = v.z; w[4 * cc + 3] = v.w; }
+    if (CODE != 2) {
+        #pragma unroll
+        for (int q2 = 0; q2 < 4; ++q2) { const uint4 v = pw[(CW / 4 + q2) * 32]; fwv[q2][0] = v.x; fwv[q2][1] = v.y; fwv[q2][2] = v.z; fwv[q2][3] = v.w; }
+    }
+    PDL_WAIT();
+    // k4_mix_in_w's block (b, gq, j), down to the order of every addition.
+    #pragma unroll
+    for (int m = 0; m < M; ++m) a[m] = *(const float4 *)(hs + base + m * 512 + i0);
+    float ss[2] = {0, 0};
+    #pragma unroll
+    for (int m = 0; m < M; ++m) { float &q = ss[m / MS]; q = fmaf(a[m].x, a[m].x, q); q = fmaf(a[m].y, a[m].y, q); q = fmaf(a[m].z, a[m].z, q); q = fmaf(a[m].w, a[m].w, q); }
+    #pragma unroll
+    for (int o = 16; o > 0; o >>= 1) { ss[0] += __shfl_xor_sync(0xffffffffu, ss[0], o); ss[1] += __shfl_xor_sync(0xffffffffu, ss[1], o); }
+    if (lane == 0) { wsum[0][warp] = ss[0]; wsum[1][warp] = ss[1]; }
+    __syncthreads();
+    const float inv[2] = {1.0f / sqrtf(((wsum[0][0] + wsum[0][1]) + (wsum[0][2] + wsum[0][3])) / nH + eps),
+                          1.0f / sqrtf(((wsum[1][0] + wsum[1][1]) + (wsum[1][2] + wsum[1][3])) / nH + eps)};
+    float v[4] = {0, 0, 0, 0};
+    #pragma unroll
+    for (int m = 0; m < M; ++m) {
+        const float iv = inv[m / MS];
+        const float4 n = make_float4(a[m].x * iv * c[m].x, a[m].y * iv * c[m].y, a[m].z * iv * c[m].z, a[m].w * iv * c[m].w);
+        if (m == j && sb == 0) *(float4 *)(hn + base + m * 512 + i0) = n;
+        const float sg = (__popc(j & m) & 1) ? -1.0f : 1.0f;
+        v[0] = fmaf(n.x * gs[m].x, sg, v[0]); v[1] = fmaf(n.y * gs[m].y, sg, v[1]); v[2] = fmaf(n.z * gs[m].z, sg, v[2]); v[3] = fmaf(n.w * gs[m].w, sg, v[3]);
+    }
+    rot512_round(v, xs, &qmax, sx8, sxt);
+    __syncthreads();
+    if (!live) return;
+    // The product's tile for this slice: k_mmq's loop body for one kt (NR = NO = 1), the column at n = 0.
+    int acc[4] = {0, 0, 0, 0};
+    #pragma unroll
+    for (int q = 0; q < 8; ++q) {
+        const uint4 xv = g == 0 ? *(const uint4 *)(sx8 + q * 64 + 16 * t) : make_uint4(0, 0, 0, 0);
+        #pragma unroll
+        for (int f = 0; f < 2; ++f) {
+            const int mm = q * 2 + f;
+            uint32_t ar[4];
+            #pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const int bit = (63 - (mm * 4 + i)) * KS, i0b = bit >> 5, sh = bit & 31;
+                uint32_t x = sh ? __funnelshift_r(w[i0b], w[(i0b + 1) % CW], sh) : w[i0b];
+                if (CODE == 2) {
+                    const uint32_t r1 = x * (i == 0 ? 0x229C08B7u : i == 1 ? 0x1721C301u : i == 2 ? 0x1CBE79B1u : 0xEF93FDEDu);
+                    ar[i] = (r1 & 0x87878787u) * 0x11u + r1;
+                    continue;
+                }
+                if (CODE == 3) x &= 0x00FFFFFFu;
+                const uint32_t A = x * (i == 0 ? 0xA4B0A0D3u : i == 1 ? 0x56A38BFBu : i == 2 ? 0x67BC822Du : 0xED744423u);
+                uint32_t cq = (A & 0x0F0F0F0Fu) + ((A >> 4) & 0x0F0F0F0Fu);
+                if (CODE == 4) cq += (x * (i == 0 ? 0xCA260199u : i == 1 ? 0xE0A3BAE7u : i == 2 ? 0x30541CA5u : 0x6764AA37u)) & 0x0F0F0F0Fu;
+                const uint32_t fw = CODE == 2 ? 0u : fwv[q >> 1][mm & 3];
+                ar[i] = cq + ((i == 0 ? fw << 2 : i == 1 ? fw : fw >> (2 * i - 2)) & 0x0C0C0C0Cu);
+            }
+            mma_u8s8(acc, ar, f ? xv.z : xv.x, f ? xv.w : xv.y);
+        }
+    }
+    if (t == 0) {                                            // rows g and g + 8 of the set, column 0
+        const float ca = CEN * (float)__float_as_int(sxt[0]);
+        float *pp = part + ((size_t)b * MIXN + set * 16 + g) * KT + pc;
+        pp[0] = ((float)acc[0] - ca) * sxt[1]; pp[8 * KT] = ((float)acc[2] - ca) * sxt[1];
+    }
+}
+// ymix[b][i] from k4_mix_dn's slices ([column][row][slice], a row's sixteen in four 16-byte loads): the down
+// product's epilogue (GRP, gself), the slices added in order from zero.
+__device__ __forceinline__ float mixv(const float *part, const float *srow, int b, int i) {
+    const float4 *p4 = (const float4 *)(part + ((size_t)b * MIXN + i) * (K4 / 512));
+    float4 u[K4 / 2048];
+    #pragma unroll
+    for (int k = 0; k < K4 / 2048; ++k) u[k] = p4[k];
+    float f = 0;
+    #pragma unroll
+    for (int k = 0; k < K4 / 2048; ++k) { f += u[k].x; f += u[k].y; f += u[k].z; f += u[k].w; }
+    return f * srow[i];
+}
 static_assert(nV % 16 == 0, "the head's rows in whole sets of sixteen");
 static_assert(K4 / 512 * 2 <= XTW && gOUT / 512 * 2 <= XTW && aOUT / 512 * 2 <= XTW && (K4 / 2) % nH == 0 && nH / 512 == 4, "the group scales of a column fit; a rotation group of the gate is whole residual streams");
 template <int WB>
@@ -589,8 +692,8 @@ __global__ void k4_mix_emit(const float *hn, const float *sign, signed char *x8,
 #ifndef Q4_UPJ
 #define Q4_UPJ 16
 #endif
-template <int JB>
-__global__ void k4_mix_up1(const float *ymix, const float *hn, const uint16_t *mixu, float *xf, float *inj) {
+template <int JB, bool FU = false>                          // FU: ymix as k4_mix_dn's slices (part) and the row scales (srow)
+__global__ void k4_mix_up1(const float *ymix, const float *hn, const uint16_t *mixu, float *xf, float *inj, const float *srow = nullptr) {
     constexpr int TB = JB * nHC;                               // threads a share of the row
     __shared__ float a[nR], part[Q4_UPT][TB];
     const int t = threadIdx.x % TB, seg = threadIdx.x / TB;
@@ -602,10 +705,11 @@ __global__ void k4_mix_up1(const float *ymix, const float *hn, const uint16_t *m
     uint4 wv[NW];
     #pragma unroll
     for (int i = 0; i < NW; ++i) wv[i] = *(const uint4 *)(row + seg * (nR / Q4_UPT) + 8 * i);
-    const float hv = hn[(size_t)b * K4 + st * nH + j];
+    float hv = FU ? 0.0f : hn[(size_t)b * K4 + st * nH + j];  // fused: the kernel just before wrote hn
     PDL_WAIT();
-    for (int i = threadIdx.x; i < nR; i += blockDim.x) a[i] = silu(ymix[(size_t)b * MIXN + i] * (1.0f / nHC));
-    if (inj && jb == 0 && threadIdx.x < nHC) inj[b * nHC + threadIdx.x] = 2.0f * sigm(ymix[(size_t)b * MIXN + nR + threadIdx.x] * (1.0f / nHC));
+    if (FU) hv = hn[(size_t)b * K4 + st * nH + j];
+    for (int i = threadIdx.x; i < nR; i += blockDim.x) a[i] = silu((FU ? mixv(ymix, srow, b, i) : ymix[(size_t)b * MIXN + i]) * (1.0f / nHC));
+    if (inj && jb == 0 && threadIdx.x < nHC) inj[b * nHC + threadIdx.x] = 2.0f * sigm((FU ? mixv(ymix, srow, b, nR + threadIdx.x) : ymix[(size_t)b * MIXN + nR + threadIdx.x]) * (1.0f / nHC));
     __syncthreads();
     float d4[4] = {};
     #pragma unroll
@@ -1970,7 +2074,7 @@ struct Engine4 {
         tok = z<int>(B8); pick = z<int>(B8); hist = z<int>(2 * B8); sel = z<int>(J);
         hs = z<float>((size_t)B8 * K4); hn = z<float>((size_t)B8 * K4); xf = z<float>((size_t)B8 * nH); inj = z<float>(B8 * nHC); xt = z<float>(B8 * 2);
         const int kmax = std::max(std::max(K4, gOUT), aOUT), pmax = std::max(gNIN, aNQKV);
-        x8 = z<signed char>((size_t)B8 * kmax); ymix = z<float>((size_t)B8 * MIXN); proj = z<float>((size_t)B8 * pmax); yout = z<float>((size_t)B8 * nH);
+        x8 = z<signed char>((size_t)B8 * kmax); ymix = z<float>((size_t)B8 * MIXN); mpart = z<float>((size_t)B8 * (K4 / 512) * MIXN); proj = z<float>((size_t)B8 * pmax); yout = z<float>((size_t)B8 * nH);
         ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); ykv = z<float>((size_t)B8 * 5 * nH); logits = z<float>((size_t)B8 * nV); tops = z<Top>((size_t)B8 * (nV / 16));
         x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); x8e = z<signed char>((size_t)J * 8 * mI); xte = z<float>(J * 8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8);
         ccol = z<Col>(cap); cseg = z<Seg>(cap); cpick = z<int>(cap); pgv = z<float>((size_t)cap * K4); pgn = z<float>((size_t)cap * K4); qkn = z<float>((size_t)cap * 2 * gKH * gLD);
@@ -2139,6 +2243,16 @@ struct Engine4 {
     void gate(const Hyper &h, const float *next_sign, bool inject, const Lay *route = nullptr, const char *n_mix = nullptr, const char *n_x = nullptr, int wb = 0) {
         const bool grp = gate_grp && !calf;
         const bool wr = wrot() && wb == 0;
+        // The norm inside the down product (k4_mix_dn) for one column. Two and three columns were slower so (3.05 ->
+        // 3.13 and 3.38 -> 3.65 ms a launch): 160 and 240 blocks, each its own norm. Q4_MIXDN=0: two kernels.
+        if (wr && mixdn && !calf && B == 1 && !up_old) {
+            run("gate: norm and down product", [&] {
+                const int nb = B * (K4 / 512) * ((MIXN / 16 + 3) / 4);
+                if (h.mix.code == 2) k4_mix_dn<2><<<nb, 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, h.mix.T, h.mix.N, mpart);
+                else if (h.mix.code == 3) k4_mix_dn<3><<<nb, 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, h.mix.T, h.mix.N, mpart);
+                else k4_mix_dn<4><<<nb, 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, h.mix.T, h.mix.N, mpart); });
+            run("gate: up and mix", [&] { k4_mix_up1<Q4_UPJ, true><<<B * (nH / Q4_UPJ), Q4_UPJ * nHC * Q4_UPT, 0, s>>>(mpart, hn, h.mixu, xf, inject ? inj : nullptr, h.mix.srow); });
+        } else {
         run("gate: norm", [&] {
             if (wr) k4_mix_in_w<<<B * (K4 / 512), 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtw);
             else if (grp && wb == 1) k4_mix_in_g<1><<<B * 2, K4 / 16, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtg, inj, yout, nullptr, nullptr, nullptr, nullptr);
@@ -2157,6 +2271,7 @@ struct Engine4 {
             else if (B <= few && up_old) k4_mix_up<1><<<B * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B);
             else if (B <= 2 * few) k4_mix_up<2><<<(B + 1) / 2 * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B);
             else k4_mix_up<8><<<B8 / 8 * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inject ? inj : nullptr, B); });
+        }
         if (route) {
             side_after_main();
             side([&] {
@@ -2216,6 +2331,7 @@ struct Engine4 {
     // Q4_WARMH: the next layer's two residual gates as well - a megabyte of tiles and four of bf16 rows each.
     // Measured and off: 4,135 us without, 4,265 with. The gate's stages wait on their own chain, not on these bytes.
     bool up_old = getenv("Q4_UP_OLD") != nullptr;
+    bool mixdn = !getenv("Q4_MIXDN") || atoi(getenv("Q4_MIXDN")); float *mpart = nullptr;
     int warmh = getenv("Q4_WARMH") ? atoi(getenv("Q4_WARMH")) : 0;
     // Q4_WARMP: the warm launches wait for the place in the main chain that is a few stages before the bytes are
     // wanted. Without it the warm stream depends on nothing but itself: it runs through the forty layers at its own
