@@ -60,6 +60,25 @@ rather than `*`.
 
 ## Open
 
+### `serve.cu` does not say it has a draft head, or what turns it off
+
+`serve_q4.cu` reports `drafter` in `/v1/info` and the page says so beside the model. `serve.cu` reports nothing of
+the kind, and its drafting is also conditional in a way the Qwen4 server's is not: the pair pass runs only when the
+request is alone *and* `sp.temp <= 0.0f` (`pair_want`, serve.cu:159). So the page's default temperature of 0.7 turns
+it off, and neither the page nor the person at it can see that happen.
+
+**What is needed:** a field in `/v1/info` that says both things -- whether a draft head is loaded, and that it runs
+only for greedy requests. A string rather than a bool would carry it, for instance `"drafter":"greedy"` beside the
+Qwen4 server's `"drafter":true`.
+
+**Why it belongs in the engine:** only the engine knows whether `mtp.bin` was found and `SERVE_PAIR` left on. The
+page can read `format` and guess which server it is talking to, but a guess printed beside a speed claim is worse
+than saying nothing.
+
+**What it is worth:** small but cheap. Today the panel states the rule as prose, which is right for both servers
+but ages badly -- it is true of the engine as it stands on 2026-12-15, not of a field the page can read. With the
+field, the page could say it only where it applies, and could stop saying it the day the gate goes.
+
 ### A repetition penalty in the sampler
 
 `Samp` carries temperature, `top_p` and `top_k` and nothing else, so there is no way to damp a model that starts

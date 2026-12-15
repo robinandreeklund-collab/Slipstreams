@@ -202,6 +202,12 @@ printed and labelled.
   and fixed (a Qwen4 server built before `50ceed4`, running with a drafter, could drop the first 128 tokens of a
   prompt it had seen before), and *again* is exactly the shape of request that triggered it. If an answer reads
   as fluent nonsense, rebuild the server from main before suspecting the model.
+- The page's default temperature, 0.7, turns drafting off on the 2B and 9B. `serve.cu` takes its pair pass only
+  when `sp.temp <= 0.0f` and the request is alone (`pair_want`, serve.cu:159), so every sampled request decodes
+  plainly; `serve_q4.cu` has no such gate and drafts whenever one request has the engine. The settings panel says
+  so beside the temperature. Reported from another machine on 2026-12-15, a 5060 Ti running the 2B through
+  `serve.cu`: about 440 tok/s at 0.7 against 600 to 680 at 0. Those two figures are that machine's and were not
+  taken here; the gate they are explained by was read in the engine's source.
 - Choosing a folder needs `showDirectoryPicker`, which Chrome and Edge have and Firefox and Safari do not. Where
   it is missing the control says so instead of offering a button that cannot work.
 - A repeating take is caught by counting whole lines, so a model that loops within a line is not caught. Twelve
