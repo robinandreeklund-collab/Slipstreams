@@ -1287,3 +1287,15 @@ block of each set group (a ticket) instead of in every block of the up stage: 2,
     column fewer. 1 / 2 / 3 / 4 columns 2.361 / 2.913 / 3.337 / 3.456 ms; six and eight still slower than the four
     kernels (4.07 against 4.01, 4.54 against 4.46), so the limit stays at five. dfcheck identical, also with every
     width through it (Q4_CL4=16).
+
+THE DRAFTER'S GRAPHS WITHOUT COPY NODES
+A drafted round in the server, from nsys: the target's launch 3.40 ms, then 50 us before the drafter's first kernel,
+its 0.40 ms, 55 us before the host has the guesses, and 150 us on the host before the next launch - 4.10 ms. The
+drafter's three graphs (propose, absorb, and the tail queued behind the target) began with a copy node of the host's
+list and ended with two copy nodes of the picks and their confidences: each hand-over to the copy engine and back
+cost 20 to 55 us. d_hin and d_hout do the same through mapped host memory, read and written when the graph runs, as
+the copies were. D_HMAP=0 brings the copies back.
+  dfcheck (width 8, 900 tokens): 694 -> 709 tok/s, identical over 416 tokens; propose 0.53 -> 0.41 ms
+  HTTP 'Once upon a time', alternating builds: 559.4 / 560.8 against 543.5 / 541.6 tok/s, the same reply
+  HTTP drafted, best of 3, the same replies: story 512.9, code 961.1, explain 677.1, table 663.6, France 798.5,
+    Once 560.9, quicksort 1,138.8, thinking 808.3 tok/s

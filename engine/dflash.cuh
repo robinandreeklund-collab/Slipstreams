@@ -380,6 +380,16 @@ __global__ void d_hotadd(const int *tok, const int *ctl, int *mark, int *list, i
         if (st >= 0 && st < nV / 16 && atomicExch(&mark[st], 1) == 0) { const int p = atomicAdd(cnt, 1); if (p < cap) list[p] = st; }
     }
 }
+// A graph's host lists and results through mapped memory, not copy nodes: a copy node hands the graph to the copy
+// engine and back, 20 to 55 us each way where these are a kernel of a few. They read and write when they run, as the
+// copies did. In: n ints of the host's list into dst, or (pos set) the block's tokens and its position.
+__global__ void d_hin(const int *src, int *dst, int n, int *posd) { PDL_WAIT();
+    if (posd) { if (threadIdx.x < dBLOCK) dst[threadIdx.x] = src[threadIdx.x]; if (threadIdx.x == 0) posd[0] = src[dBLOCK]; return; }
+    for (int i = threadIdx.x; i < n; i += blockDim.x) dst[i] = src[i];
+}
+__global__ void d_hout(const int *pick, const float *conf, int *hp, float *hc) { PDL_WAIT();
+    if (threadIdx.x < dBLOCK) { hp[threadIdx.x] = pick[threadIdx.x]; if (conf) hc[threadIdx.x] = conf[threadIdx.x]; }
+}
 __global__ void d_accept(const int *cpick, const int *ctl, int *tok, int *posd) { PDL_WAIT();
     if (threadIdx.x) return;
     int k = 0; while (k < ctl[2] && cpick[k] == ctl[3 + 1 + k]) ++k;
@@ -547,7 +557,16 @@ struct Drafter {
     // A pass is captured once and launched as a graph: launched kernel by kernel it is 135 calls of about 6 us each
     // on the host, more than the pass computes. What varies - the block's tokens, where it sits, which columns are
     // absorbed - goes through pinned memory to the device and is read there.
-    int *hin = nullptr, *actl = nullptr; cudaGraphExec_t pg = nullptr; std::map<int, cudaGraphExec_t> ag;
+    int *hin = nullptr, *hin_d = nullptr, *hpick_d = nullptr, *actl = nullptr; float *hconf_d = nullptr;
+    bool hmap = !getenv("D_HMAP") || atoi(getenv("D_HMAP"));   // the host lists by kernel (d_hin, d_hout), not copies
+    void put_ctl(int off, int n, cudaStream_t s) {           // hin[off..] into actl, as the graph runs
+        if (hmap) d_hin<<<1, 32, 0, s>>>(hin_d + off, actl, n, nullptr);
+        else CK(cudaMemcpyAsync(actl, hin + off, n * sizeof(int), cudaMemcpyHostToDevice, s));
+    }
+    void put_block(cudaStream_t s) {                         // the block's tokens and position
+        if (hmap) d_hin<<<1, 32, 0, s>>>(hin_d, tokd, 0, posd);
+        else { CK(cudaMemcpyAsync(tokd, hin, dBLOCK * sizeof(int), cudaMemcpyHostToDevice, s)); CK(cudaMemcpyAsync(posd, hin + 8, sizeof(int), cudaMemcpyHostToDevice, s)); }
+    } cudaGraphExec_t pg = nullptr; std::map<int, cudaGraphExec_t> ag;
     bool graphs = !getenv("D_NOGRAPH");
 
     template <class T> T *z(size_t n) { void *p; CK(cudaMalloc(&p, n * sizeof(T))); CK(cudaMemset(p, 0, n * sizeof(T))); return (T *)p; }
@@ -596,8 +615,9 @@ struct Drafter {
         confd = z<float>(dBLOCK);
         candd = z<int>(dBLOCK * dTOPK); unad = z<float>(dBLOCK * dTOPK); hproj = z<float>((size_t)dBLOCK * dR); wsc = z<float>((size_t)dBLOCK * dTOPK * dTOPK);
         tokd = z<int>(dBLOCK); posd = z<int>(1); pickd = z<int>(dBLOCK);
-        CK(cudaHostAlloc(&hpick, dBLOCK * sizeof(int), cudaHostAllocDefault)); CK(cudaHostAlloc(&hconf, dBLOCK * sizeof(float), cudaHostAllocDefault));
-        CK(cudaHostAlloc(&hin, 32 * sizeof(int), cudaHostAllocDefault)); actl = z<int>(16);
+        CK(cudaHostAlloc(&hpick, dBLOCK * sizeof(int), cudaHostAllocMapped)); CK(cudaHostAlloc(&hconf, dBLOCK * sizeof(float), cudaHostAllocMapped));
+        CK(cudaHostAlloc(&hin, 32 * sizeof(int), cudaHostAllocMapped)); actl = z<int>(16);
+        CK(cudaHostGetDevicePointer(&hin_d, hin, 0)); CK(cudaHostGetDevicePointer(&hpick_d, hpick, 0)); CK(cudaHostGetDevicePointer(&hconf_d, hconf, 0));
         for (int i = 0; i < dBLOCK; ++i) { hpick[i] = 0; hconf[i] = 1.0f; }
         printf("drafter: %d layers, block %d, taps %d, tiles and codebooks loaded\n", dL, dBLOCK, dTAPN);
     }
@@ -622,7 +642,7 @@ struct Drafter {
             cudaGraphExec_t &g = ag[B];
             if (!g) {
                 cudaGraph_t cg; CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
-                CK(cudaMemcpyAsync(actl, hin + 9, 2 * sizeof(int), cudaMemcpyHostToDevice, s));
+                put_ctl(9, 2, s);
                 absorb_body(B, 0);
                 CK(cudaStreamEndCapture(s, &cg)); pdl_edges(cg, 2); CK(cudaGraphInstantiate(&g, cg, 0)); CK(cudaGraphDestroy(cg));
             }
@@ -656,7 +676,7 @@ struct Drafter {
         cudaGraphExec_t &g = tg[B];
         if (!g) {
             cudaGraph_t cg; CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
-            CK(cudaMemcpyAsync(actl, hin + 9, 11 * sizeof(int), cudaMemcpyHostToDevice, s));
+            put_ctl(9, 11, s);
             absorb_body(B, 0);
             d_accept<<<1, 32, 0, s>>>(e->cpick, actl, tokd, posd);
             run(dBLOCK);
@@ -699,8 +719,7 @@ struct Drafter {
         if (graphs && !dumpdir && !timed) {
             if (!pg) {
                 cudaGraph_t cg; CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
-                CK(cudaMemcpyAsync(tokd, hin, dBLOCK * sizeof(int), cudaMemcpyHostToDevice, s));
-                CK(cudaMemcpyAsync(posd, hin + 8, sizeof(int), cudaMemcpyHostToDevice, s));
+                put_block(s);
                 run(dBLOCK);
                 CK(cudaStreamEndCapture(s, &cg)); pdl_edges(cg, 2); CK(cudaGraphInstantiate(&pg, cg, 0)); CK(cudaGraphDestroy(cg));
             }
@@ -794,10 +813,11 @@ struct Drafter {
             else d_topk<<<dBLOCK, 1024, 0, s>>>(logits, candd, unad);
             if (walk1) d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk);
             else { d_wscore<<<(blk - 1) * dTOPK, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, wsc); d_walk2<<<1, 256, 0, s>>>(candd, wsc, tokd, pickd, confd, blk); }
-            CK(cudaMemcpyAsync(hconf, confd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
+            if (!hmap) CK(cudaMemcpyAsync(hconf, confd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
         } else if (toph) k_argmax_only<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, pickd);
         else k4_argmax<<<dBLOCK, 1024, 0, s>>>(logits, pickd);
-        CK(cudaMemcpyAsync(hpick, pickd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
+        if (hmap) d_hout<<<1, 32, 0, s>>>(pickd, selector ? confd : nullptr, hpick_d, hconf_d);
+        else CK(cudaMemcpyAsync(hpick, pickd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
         tick(4);
         CK(cudaGetLastError());                             // a launch that could not start says so only here
     }
