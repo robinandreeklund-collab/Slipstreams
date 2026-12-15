@@ -366,6 +366,7 @@ async function probe(byHand) {
     settleHint();
     ctxDraw();
     if (byHand || !sw.tried) swLook();
+    selfLook();
   } catch {
     engine.up = false;
     el.status.dataset.state = "down";
@@ -382,6 +383,11 @@ async function probe(byHand) {
 // The engine calls every model "slipstream"; its dims say which one it is.
 const NAMES = { "2048x40x248320": "Qwen4 35B-A3B" };
 const modelName = (i) => NAMES[`${i.hidden}x${i.layers}x${i.vocab}`] || "";
+// tools/selfwork.py, when it runs beside this page: the model at work on its own engine. Without it there is no link.
+async function selfLook() {
+  const s = await fetch("/self/status", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  $("self").hidden = !s; if (s) $("self").textContent = s.paused ? "work paused" : "at work";
+}
 function describe(short) {
   const i = engine.info || {};
   const name = modelName(i) || i.model || engine.model || "slipstream";
