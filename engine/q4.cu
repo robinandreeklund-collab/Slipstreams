@@ -1256,7 +1256,7 @@ __global__ void k4_attn_sel(const float *iqb, const float *IG, float *score, uns
 constexpr int aCK = 32, aHK = aQH / aKVH;
 static_assert(aHD == 256 && aHK == 8 && aCK % aRATIO == 0, "a lane holds eight values of a key and lanes 0..7 the eight query heads");
 __global__ void k4_attn_part(const float *qn, const float *Kc, const float *Vc, const unsigned char *keep, float *W, float *MS,
-                             const int *posd, int ctx, const Col *cc) { PDL_WAIT();
+                             const int *posd, int ctx, const Col *cc) {
     __shared__ float sco[aHK][aCK];
     __shared__ int live;
     const int nck = ctx / aCK, b = blockIdx.x / (aKVH * nck), kv = blockIdx.x / nck % aKVH, c = blockIdx.x % nck, t0 = c * aCK;
@@ -1265,18 +1265,26 @@ __global__ void k4_attn_part(const float *qn, const float *Kc, const float *Vc, 
     if (t0 >= n) return;
     const bool all = done <= aBUDGET / aRATIO;
     const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, d = threadIdx.x;
+    // A block whose keys are all older than this launch's first position of the sequence reads them before the
+    // wait (earlier launches wrote them); the block with this launch's own keys, the queries and keep wait.
+    const bool old = t0 + aCK - 1 < pos - (cc ? cc[b].back : 0);
+    float4 k0[4], k1[4];                                     // the four keys of this warp, all loads out before any is used
+    auto kload = [&]() {
+        #pragma unroll
+        for (int g = 0; g < 4; ++g) {
+            const float *k = Kc + (((size_t)sb * ctx + t0 + w + 8 * g) * aKVH + kv) * aHD;
+            k0[g] = *(const float4 *)(k + 4 * lane); k1[g] = *(const float4 *)(k + 128 + 4 * lane);
+        }
+    };
+    if (old) kload();
+    PDL_WAIT();
+    if (!old) kload();
     float q[aHK][8];
     #pragma unroll
     for (int h = 0; h < aHK; ++h) {
         const float *qp = qn + ((size_t)b * aQH + kv * aHK + h) * aHD;
         const float4 a = *(const float4 *)(qp + 4 * lane), e = *(const float4 *)(qp + 128 + 4 * lane);
         q[h][0] = a.x; q[h][1] = a.y; q[h][2] = a.z; q[h][3] = a.w; q[h][4] = e.x; q[h][5] = e.y; q[h][6] = e.z; q[h][7] = e.w;
-    }
-    float4 k0[4], k1[4];                                     // the four keys of this warp, all loads out before any is used
-    #pragma unroll
-    for (int g = 0; g < 4; ++g) {
-        const float *k = Kc + (((size_t)sb * ctx + t0 + w + 8 * g) * aKVH + kv) * aHD;
-        k0[g] = *(const float4 *)(k + 4 * lane); k1[g] = *(const float4 *)(k + 128 + 4 * lane);
     }
     const float scale = 1.0f / sqrtf((float)aHD);
     #pragma unroll

@@ -1179,3 +1179,6 @@ norm 126, the router 203, the convolution 94.
   k4_gdn_lazyr (a launch's DeltaNet state): the state and the replay of the last launch's held columns from its log
   are all written by launches before; they run before the wait now, and only the columns' inputs wait. 1 column
   2.748 -> 2.657 ms a launch, dfcheck plain 2.85 -> 2.75 ms, drafted 661.0 tok/s, the same tokens.
+  k4_attn_part: a block whose 32 keys are all older than this launch's first position of the sequence reads them
+  before the wait (the block with this launch's keys, the queries and the selection wait): the step 2.368 -> 2.359
+  ms, the same bits. Its values too: 2.373 against 2.360, not kept.
