@@ -410,20 +410,22 @@
         difference is -0.0045 &plusmn; 0.0041.</p></div>
     </div>
 
-    <h3 class="sub">Qwen4-35B-A3B at several requests, the first server</h3>
-    <p class="note">Measured on 13 December with <code>bench/bench.py</code>, 256 tokens per request, greedy
-      decoding, before the changes above; a retake with the current engine is in progress. The small figures are
-      the time to first token.</p>
+    <h3 class="sub">Qwen4-35B-A3B at several requests</h3>
+    <p class="note">Measured on 15 December through HTTP with <code>bench/loadgen.cpp</code>: a different prompt
+      per request, 256 tokens each, greedy decoding, median of three runs, 32 slots at a context of 2,048. Tokens
+      per second in total; the small figures are the time to first token.</p>
     <div class="scroll">
       <table class="tb">
-        <thead><tr><th>Concurrent requests</th><th>1</th><th>4</th><th>8</th><th>32</th></tr></thead>
+        <thead><tr><th>Concurrent requests</th><th>1</th><th>2</th><th>4</th><th>8</th><th>16</th><th>32</th></tr></thead>
         <tbody>
-          <tr><th>tok/s in total</th><td>188 <i>32 ms</i></td><td>566 <i>54–63 ms</i></td><td>1,048 <i>105–113 ms</i></td><td>2,901–2,903 <i>321–332 ms</i></td></tr>
+          <tr><th>No drafter</th><td>424 <i>7.3 ms</i></td><td>656 <i>8.0 ms</i></td><td>1,034 <i>10.7 ms</i></td><td>1,476 <i>12.7 ms</i></td><td>1,870 <i>20.7 ms</i></td><td>2,629 <i>34.6 ms</i></td></tr>
+          <tr><th>Server with the block drafter</th><td>820 <i>10.0 ms</i></td><td>652 <i>8.4 ms</i></td><td>1,023 <i>10.8 ms</i></td><td>1,461 <i>13.2 ms</i></td><td>1,849 <i>21.4 ms</i></td><td>2,561 <i>35.2 ms</i></td></tr>
         </tbody>
       </table>
     </div>
-    <p class="note">The client sends one prompt to all concurrent requests, so with greedy decoding they choose
-      the same experts and the engine reads each expert once for all of them. The architecture: four residual
+    <p class="note">The drafter only drafts for a lone request so far; from two requests the server decodes
+      without it. With different prompts the requests choose different experts, so at 32 the step reads nearly
+      every expert: 12.2 ms a step, against about 9.7 ms to read all 17.3 GB once. The architecture: four residual
       streams with learned gates, 256 routed experts per layer with eight chosen per token, sparse attention with
       a learned index, and a hashed n-gram embedding of 160 million rows. Still missing: sampling in the server,
       images and video, and long context.</p>

@@ -37,6 +37,7 @@ html,body{margin:0;overflow-x:clip;background:#07090a}html{scroll-behavior:smoot
 [data-js] [data-rv]:not([data-in]) .bar{transform:scaleY(0)}[data-js] [data-rv]:not([data-in]) .mtr{transform:scaleX(0)}
 .tb{width:100%;border-collapse:collapse;font-size:15px}.tb th,.tb td{padding:12px 16px 12px 0;text-align:right;border-bottom:1px solid var(--ln);white-space:nowrap}.tb th:first-child,.tb td:first-child{text-align:left}.tb thead th{font-size:13px;font-weight:500;color:var(--ink3)}
 @media(max-width:1060px){.nav{display:none!important}}
+@media(max-width:560px){.tb{font-size:13px}.tb th,.tb td{padding:10px 10px 10px 0}.tb th:last-child,.tb td:last-child{padding-right:0}}
 @media(max-width:1180px){.g6{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .chatbody{height:440px}
 .fstep{padding-top:14px;border-top:2px solid var(--ln);opacity:.5;transition:opacity 400ms var(--e),border-color 400ms var(--e)}.fstep[data-on]{opacity:1;border-top-color:var(--ac)}
