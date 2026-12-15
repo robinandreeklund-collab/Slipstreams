@@ -66,6 +66,7 @@ per-stream state and the trellis file. A check after the fact rather than a pred
 of an estimate over four classes of allocation and a dozen call sites: what is left is what the driver says is left.
 Under a 512 MB margin it prints what is in use, what is free, what the margin wants and what to reduce, and stops
 with status 3. V2_FREE_MB moves the margin (0 turns it off) and V2_ALLOW_PAGING=1 proceeds anyway.
+(Since changed: it warns, and only when Windows reports part of the process in system memory. See engine/wddm.h.)
 
 Checked here by asking for a margin this card cannot meet, since it cannot be made to spill:
 
