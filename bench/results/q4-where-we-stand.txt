@@ -1422,3 +1422,10 @@ the same picks; Q4_XGRP=0 restores k4_group. Grouping now pays from two columns 
   HTTP drafted, the eight texts, best of 3, against the run before: story 543.9 (539.5), Python 1,004.9 (985.5),
     explain 727.5 (717.0), table 673.4 (686.2), France 810.8 (811.7), Once 586.0 (573.0), quicksort 1,152.9
     (1,178.5), thinking 838.8 (832.1) tok/s; the same eight replies
+Not kept: the router's choice in the same prologue (every block ranks the 256 logits of every column eight times
+over with warp reductions, k4_router's order and weights exactly; 0 differ, the same signature). Every block of the
+product does it again, and there are 64 a job: a step the same, one column 2.37 -> 2.39 ms, two 2.82 -> 2.90, four
+3.38 -> 3.54, eight 4.39 -> 5.40.
+Not kept: k4_router's ranking (every thread compares its logit with the 256) replaced by one warp taking the best
+eight rounds over with warp reductions: the same choices, but the choice 2.24 -> 4.00 us hot and a step 2,254 ->
+2,298 us best - eight rounds in a row cost more than 256 comparisons side by side.
