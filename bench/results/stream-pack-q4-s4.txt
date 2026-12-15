@@ -251,3 +251,48 @@ L31.a.mix    t4    [    272 x  8192] weight error  0.602 %  (no statistics: plai
 L31.qkv      t4    [   9856 x  2048] weight error  0.642 %  output error  0.029 %    22312 s
 L31.o        t4    [   2048 x  4096] weight error  0.649 %  output error  0.226 %    22368 s
 L31.m.mix    t4    [    272 x  8192] weight error  0.666 %  (no statistics: plain)    22369 s
+L31.sgu      t4    [   1024 x  2048] weight error  0.611 %  output error  0.104 %    22396 s
+L31.sdown    t4    [   2048 x   512] weight error  0.572 %  output error  0.350 %    22402 s
+L31.egu      t4    [ 262144 x  2048] weight error  0.656 %  output error  0.124 %    22800 s  positions per expert: median 431, min 9, never chosen 0
+L31.edown    t4    [ 524288 x   512] weight error  0.558 %  output error  0.219 %    22891 s  positions per expert: median 431, min 9, never chosen 0
+L32.a.mix    t4    [    272 x  8192] weight error  0.619 %  (no statistics: plain)    22893 s
+L32.in       t4    [  12352 x  2048] weight error  0.612 %  output error  0.038 %    22938 s
+L32.out      t4    [   2048 x  4096] weight error  0.686 %  output error  0.110 %    22996 s
+L32.m.mix    t4    [    272 x  8192] weight error  0.627 %  (no statistics: plain)    22998 s
+L32.sgu      t4    [   1024 x  2048] weight error  0.609 %  output error  0.084 %    23024 s
+L32.sdown    t4    [   2048 x   512] weight error  0.575 %  output error  0.329 %    23030 s
+L32.egu      t4    [ 262144 x  2048] weight error  0.654 %  output error  0.117 %    23432 s  positions per expert: median 456, min 7, never chosen 0
+L32.edown    t4    [ 524288 x   512] weight error  0.561 %  output error  0.394 %    23523 s  positions per expert: median 456, min 7, never chosen 0
+L33.a.mix    t4    [    272 x  8192] weight error  0.568 %  (no statistics: plain)    23524 s
+L33.in       t4    [  12352 x  2048] weight error  0.641 %  output error  0.048 %    23570 s
+L33.out      t4    [   2048 x  4096] weight error  0.650 %  output error  0.095 %    23625 s
+L33.m.mix    t4    [    272 x  8192] weight error  0.621 %  (no statistics: plain)    23626 s
+L33.sgu      t4    [   1024 x  2048] weight error  0.605 %  output error  0.072 %    23653 s
+L33.sdown    t4    [   2048 x   512] weight error  0.570 %  output error  0.346 %    23659 s
+L33.egu      t4    [ 262144 x  2048] weight error  0.653 %  output error  0.109 %    24080 s  positions per expert: median 450, min 3, never chosen 0
+L33.edown    t4    [ 524288 x   512] weight error  0.562 %  output error  0.381 %    24176 s  positions per expert: median 450, min 3, never chosen 0
+L34.a.mix    t4    [    272 x  8192] weight error  0.622 %  (no statistics: plain)    24177 s
+L34.in       t4    [  12352 x  2048] weight error  0.617 %  output error  0.062 %    24225 s
+L34.out      t4    [   2048 x  4096] weight error  0.702 %  output error  0.202 %    24281 s
+L34.m.mix    t4    [    272 x  8192] weight error  0.609 %  (no statistics: plain)    24282 s
+L34.sgu      t4    [   1024 x  2048] weight error  0.604 %  output error  0.079 %    24309 s
+L34.sdown    t4    [   2048 x   512] weight error  0.595 %  output error  0.349 %    24315 s
+L34.egu      t4    [ 262144 x  2048] weight error  0.652 %  output error  0.109 %    24740 s  positions per expert: median 403, min 1, never chosen 0
+L34.edown    t4    [ 524288 x   512] weight error  0.560 %  output error  0.402 %    24837 s  positions per expert: median 403, min 1, never chosen 0
+L35.a.mix    t4    [    272 x  8192] weight error  0.611 %  (no statistics: plain)    24839 s
+L35.qkv      t4    [   9856 x  2048] weight error  0.661 %  output error  0.044 %    24886 s
+L35.o        t4    [   2048 x  4096] weight error  0.692 %  output error  0.150 %    24942 s
+L35.m.mix    t4    [    272 x  8192] weight error  0.608 %  (no statistics: plain)    24944 s
+L35.sgu      t4    [   1024 x  2048] weight error  0.606 %  output error  0.075 %    24970 s
+L35.sdown    t4    [   2048 x   512] weight error  0.620 %  output error  0.271 %    24977 s
+L35.egu      t4    [ 262144 x  2048] weight error  0.654 %  output error  0.097 %    25418 s  positions per expert: median 447, min 0, never chosen 1
+L35.edown    t4    [ 524288 x   512] weight error  0.561 %  output error  0.398 %    25517 s  positions per expert: median 447, min 0, never chosen 1
+L36.a.mix    t4    [    272 x  8192] weight error  0.655 %  (no statistics: plain)    25518 s
+L36.in       t4    [  12352 x  2048] weight error  0.606 %  output error  0.045 %    25564 s
+L36.out      t4    [   2048 x  4096] weight error  0.599 %  output error  0.117 %    25620 s
+L36.m.mix    t4    [    272 x  8192] weight error  0.580 %  (no statistics: plain)    25622 s
+L36.sgu      t4    [   1024 x  2048] weight error  0.611 %  output error  0.047 %    25648 s
+L36.sdown    t4    [   2048 x   512] weight error  0.589 %  output error  0.179 %    25655 s
+L36.egu      t4    [ 262144 x  2048] weight error  0.649 %  output error  0.065 %    26095 s  positions per expert: median 435, min 2, never chosen 0
+L36.edown    t4    [ 524288 x   512] weight error  0.565 %  output error  0.382 %    26193 s  positions per expert: median 435, min 2, never chosen 0
+L37.a.mix    t4    [    272 x  8192] weight error  0.546 %  (no statistics: plain)    26194 s

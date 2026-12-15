@@ -6,6 +6,9 @@
 // The decode loop lives on the GPU: argmax writes the next token straight into the embed kernel's input,
 // the host enqueues every step and reads the tokens only after the last one.
 #include <cuda_runtime.h>
+#ifndef PDL_WAIT
+#define PDL_WAIT()                                           // q4.cu: wait for the kernel before (programmatic launch)
+#endif
 #include <cstring>
 #include <algorithm>
 #include <chrono>
@@ -28,10 +31,14 @@
 // and slower - the intrinsics only wait for a predecessor the launch attribute nominated, and without the attribute
 // the stream's own ordering already guarantees what they would have waited for. The host side matches: pdl is
 // turned off for a card whose major version is under 9, so the attribute is never attached where it cannot work.
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
-#define PDL_SYNC cudaGridDependencySynchronize(); cudaTriggerProgrammaticLaunchCompletion();
-#else
+// -DNO_PDL removes the intrinsics from every kernel, which is the third arm of the measurement in
+// bench/results/pdl-on-v2.txt: ENGINE_PDL=1 and the macro gone are two different numbers against one baseline, and
+// if both land inside the noise then the step is insensitive either way, which answers whether the macro should
+// stay. A plain -DPDL_SYNC= cannot do this - the definition below would redefine it straight back.
+#if defined(NO_PDL) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900)
 #define PDL_SYNC
+#else
+#define PDL_SYNC cudaGridDependencySynchronize(); cudaTriggerProgrammaticLaunchCompletion();
 #endif
 
 // Model dimensions. The defaults are Qwen3.5-2B; engine/pack.py writes the flags for a model to dims.txt
@@ -127,7 +134,7 @@ __device__ __forceinline__ float sum8(float v) {            // sum over the 8 la
 }
 
 // h = dequantized embedding row of token tok[0].
-__global__ void k_embed(const uint32_t *W, const uint16_t *S, const uint16_t *B, const int *tok, float *h) {
+__global__ void k_embed(const uint32_t *W, const uint16_t *S, const uint16_t *B, const int *tok, float *h) { PDL_WAIT();
     PDL_SYNC
     tok += blockIdx.x; h += (size_t)blockIdx.x * H;         // one block per stream (engine v2)
     const size_t n = (size_t)tok[0];
@@ -140,7 +147,7 @@ __global__ void k_embed(const uint32_t *W, const uint16_t *S, const uint16_t *B,
 
 // y = W x for affine 4-bit W [N][K], group 64. One thread per output row; words and tables are stored transposed.
 template <int K>
-__global__ void k_qmv(const uint32_t *W, const uint16_t *S, const uint16_t *B, const float *x, float *y, int N) {
+__global__ void k_qmv(const uint32_t *W, const uint16_t *S, const uint16_t *B, const float *x, float *y, int N) { PDL_WAIT();
     __shared__ float xs[K];
     __shared__ float gs[K / 64];
     for (int i = threadIdx.x; i < K; i += blockDim.x) xs[i] = x[i];
@@ -178,7 +185,7 @@ __device__ __forceinline__ void top_merge(Top &a, const Top &b) {
 // input, indexed by position parity; with direct = 1 the kernel instead reads the snapshot the previous step
 // stored there, which is what the background verification of a speculative hot head runs on.
 __global__ void k_head(const uint32_t *W, const uint16_t *S, const uint16_t *B, const float *h, const float *r,
-                       const float *w, Top *blk, int N, const int *map, float *snap, int direct, const int *st) {
+                       const float *w, Top *blk, int N, const int *map, float *snap, int direct, const int *st) { PDL_WAIT();
     PDL_SYNC
     __shared__ float xs[H];
     __shared__ float gs[H / 64];
@@ -241,7 +248,7 @@ __global__ void k_head(const uint32_t *W, const uint16_t *S, const uint16_t *B, 
 
 // Compact copy of selected rows of a [rows][n_src] matrix: dst[row][j] = src[row][map[j]].
 template <class T>
-__global__ void k_gather(const T *src, int n_src, const int *map, int n_dst, int rows, T *dst) {
+__global__ void k_gather(const T *src, int n_src, const int *map, int n_dst, int rows, T *dst) { PDL_WAIT();
     const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (size_t)rows * n_dst) return;
     const int row = (int)(i / n_dst), j = (int)(i % n_dst);
@@ -250,7 +257,7 @@ __global__ void k_gather(const T *src, int n_src, const int *map, int n_dst, int
 
 // Final argmax over the head's per-block results (lowest index on ties). Writes the next token to tok[0] and
 // out[step], the best-vs-second logit margin to margin[step], and advances the position.
-__global__ void k_argmax2(const Top *blk, int nblk, int *tok, int *out, float *margin, int *st) {
+__global__ void k_argmax2(const Top *blk, int nblk, int *tok, int *out, float *margin, int *st) { PDL_WAIT();
     PDL_SYNC
     __shared__ Top red[32];
     Top t = {-INFINITY, 0x7fffffff, -INFINITY};
@@ -286,7 +293,7 @@ __device__ __forceinline__ float gdn_conv(const float4 r, const float4 c, const 
     return silu(acc);
 }
 __global__ void k_gdn4(const float *proj, const float4 *convw, float4 *ring, const float *a_log, const float *dt_bias,
-                       float *S, float *y, float *sz, const int *st) {
+                       float *S, float *y, float *sz, const int *st) { PDL_WAIT();
     PDL_SYNC
     __shared__ float qk[2][LD], gb[2];
     const int sb = blockIdx.x / (LH * GDB), bx = blockIdx.x % (LH * GDB);   // stream dimension (engine v2): buffers are [stream][...]
@@ -383,7 +390,7 @@ __device__ __forceinline__ float block_max_fast(float v, float *red) {
 // them to the cache (the first query head of each key head) runs concurrently.
 // proj: [q/gate QH x 512 | k KVH x 256 | v KVH x 256].
 __global__ void k_attn3(const float *proj, const float *qnw, const float *knw, const float *cs_all, const float *sn_all,
-                        float *Kc, float *Vc, float *sc, float *mix, const int *st, int ctx) {
+                        float *Kc, float *Vc, float *sc, float *mix, const int *st, int ctx) { PDL_WAIT();
     PDL_SYNC
     __shared__ float red[1024], tq[HD], tk[HD];
     __shared__ __align__(16) float q[HD], kl[HD], vl[HD];
@@ -492,7 +499,7 @@ constexpr int CDP = 4;                                       // k_attn_c blocks 
 template <int HPB, int PF = 0>
 __global__ void k_attn_x(const float *proj, const float *qnw, const float *knw, const float *cs_all, const float *sn_all,
                          uint16_t *K16, uint16_t *V16, float *mpart, float *lpart, float *opart, float *mix,
-                         const int *st, int ctx) {
+                         const int *st, int ctx) { PDL_WAIT();
     constexpr int NS = HPB + 1;                              // norm slots: HPB query heads, then the key head
     constexpr int NE = (NS + 1) / 2;                         // slots per thread: g, g + 2, g + 4
     constexpr int RH = HPB < 2 ? HPB : 2;                    // heads per reduction round
@@ -692,7 +699,7 @@ __global__ void k_attn_x(const float *proj, const float *qnw, const float *knw, 
 // to the overall maximum, division, output gate. Grid: QH * CDP blocks of 512 threads; a block owns 16 float4 of one head's output, thread (b, dl)
 // reads chunks b, b + 32, ... for one of them, eight reads at a time.
 __global__ void k_attn_c(const float *proj, const float *mpart, const float *lpart, const float *opart, float *mix,
-                         const int *st, int ctx) {
+                         const int *st, int ctx) { PDL_WAIT();
     const int sb = blockIdx.x / (QH * CDP), bx = blockIdx.x % (QH * CDP);   // stream dimension, as in k_attn_x
     proj += (size_t)sb * N_IN; mpart += (size_t)sb * QH * (ctx / CH); lpart += (size_t)sb * QH * (ctx / CH);
     opart += (size_t)sb * QH * (ctx / CH) * HD; mix += (size_t)sb * H; st += (size_t)sb * 256;
@@ -809,7 +816,7 @@ __host__ __device__ constexpr size_t qmv_dyn_bytes(int K, int R, int SL, int Q) 
 }
 template <int K, int R, int SL, int MODE, int Q = 1, int EP = 0>
 __global__ void k_qmv2(const uint32_t *W, const uint16_t *S, const uint16_t *B, const float *x, const float *r,
-                       const float *w, float *h_out, int add, float *y, int N, int *prog = nullptr, int tag = 0) {
+                       const float *w, float *h_out, int add, float *y, int N, int *prog = nullptr, int tag = 0) { PDL_WAIT();
     PDL_SYNC
     if (prog && blockIdx.x == 0 && threadIdx.x == 0) atomicExch(prog + 2, prog[0] * PROG_MUL + tag);
     // Q = 1, software pipelining: the first group's words are requested before the input stage, and every later
@@ -1058,7 +1065,7 @@ __global__ void k_qmv2(const uint32_t *W, const uint16_t *S, const uint16_t *B, 
 // prefetcher never acts on the previous step's progress and never waits on a value that was reset.
 struct Chunk { const uint4 *p; size_t n16; int mv, need; };   // mv = matvec the range belongs to; need = matvecs started before it may be read
 template <int U>
-__global__ void k_prefetch(const Chunk *chunks, int n_chunks, int pf_sleep_ns, int *st, unsigned *sink) {
+__global__ void k_prefetch(const Chunk *chunks, int n_chunks, int pf_sleep_ns, int *st, unsigned *sink) { PDL_WAIT();
     __shared__ int skip_chunk;
     const size_t tid = (size_t)blockIdx.x * blockDim.x + threadIdx.x, total = (size_t)gridDim.x * blockDim.x;
     unsigned acc = 0;
@@ -1100,7 +1107,7 @@ __global__ void k_prefetch(const Chunk *chunks, int n_chunks, int pf_sleep_ns, i
 }
 
 // End of a step without head: advance the position.
-__global__ void k_advance(int *st) { PDL_SYNC st[0] += 1; }
+__global__ void k_advance(int *st) { PDL_WAIT(); PDL_SYNC st[0] += 1; }
 
 // ---------------------------------------------------------------------------------------------------
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { fprintf(stderr, "CUDA error: %s (line %d)\n", cudaGetErrorString(e_), __LINE__); exit(1); } } while (0)

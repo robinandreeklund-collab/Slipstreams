@@ -1,0 +1,19 @@
+
+rows 160003584, 11520258048 bytes (4.500 bits a value)
+  part  0: relative RMS 7.4858 %
+  part  1: relative RMS 7.4860 %
+  part  2: relative RMS 7.4851 %
+  part  3: relative RMS 7.4864 %
+  part  4: relative RMS 7.4857 %
+  part  5: relative RMS 7.4862 %
+  part  6: relative RMS 7.4853 %
+  part  7: relative RMS 7.4857 %
+  part  8: relative RMS 7.4865 %
+  part  9: relative RMS 7.4860 %
+  part 10: relative RMS 7.4862 %
+  part 11: relative RMS 7.4864 %
+  part 12: relative RMS 7.4869 %
+  part 13: relative RMS 7.4867 %
+  part 14: relative RMS 7.4856 %
+  part 15: relative RMS 7.4863 %
+whole table: relative RMS 7.4861 %

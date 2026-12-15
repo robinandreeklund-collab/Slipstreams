@@ -2035,3 +2035,106 @@ A third option exists and is worse: rotate H in several smaller groups, as INTER
 stage with no exchange at all, but the rotation is part of the format, so it would need every model repacked and
 its quality re-measured - and section 50 found the finer grouping improves quality, so it is not obviously a loss.
 It stays the fallback if the two-stage split turns out to cost more than it saves.
+
+## 52. Qwen4, one stream over HTTP with the block drafter: what a day of it found (2026-12-14)
+
+Raw numbers and every intermediate step are in `bench/results/q4-where-we-stand.txt`. What is worth carrying forward:
+
+| change | one stream |
+|---|---|
+| the drafter wired into the server, confidence-gated width, per-width graphs | 197 -> 235-476 tok/s |
+| the drafter's pass as captured graphs; state stored after the settled column | 255-519 |
+| attention in blocks of keys (target), the choice among blocks not launched under the budget | 277-581, plain 235 |
+| the gate's norm a block and a scale a rotation group; the drafter's attention in blocks | 303-557 (706 on a code continuation), plain 246 |
+
+**The step was never 4.34 ms.** It was timed over 128 tokens. Over 1,024 it grew 2.2 us a position - 6.46 ms at
+position 940 - because the attention walked the cache one key at a time in every thread, each load waited for. A
+block of 32 keys per (key head, eight query heads) and a second kernel that adds the blocks makes it flat: 4.16 ms
+at every position, and 3.95 after the gate's norm lost its second kernel. The lesson is the measurement, not the
+kernel: a step time is a function of the position until it has been shown not to be (`Q4_STEPT`).
+
+**Exactness is checked three ways on every build:** chunks of eight columns against steps (0 of 256 differ), a
+drafted run against an undrafted one (identical tokens), and the reply hashes over HTTP with and without the drafter.
+The last one caught a fault the first two could not see - an `else` under the wrong `if` in the server, active only
+with the block log off.
+
+**Changes that reorder a float sum move this model's marginal choices** (13 of 414 forced positions), so they are
+accepted on the held-out KL, not on a signature: 0.0634 / 0.0712 / 0.0687 / 0.0649 across four float-equivalent
+builds, all inside one standard error (0.010 to 0.013).
+
+**What an extra draft column costs is at the floor already:** 0.25 ms, the bandwidth of its eight experts. The slack
+is in the fixed part of a launch: about 900 stage latencies of 4.4 us. That is why sibling columns were not built (a
+second candidate yields a token 9 % of the time; a column pays above 10 %), and why fusing wide, cheap stages into
+their neighbours gained nothing (write-backs into the norm: 3,945 against 3,951 us) while removing a kernel that sat
+on one block gained 0.19 ms.
+
+Distance to the floor of 1,215 tok/s: 4.9 x undrafted, 1.7 to 4.0 x drafted. Next: the remaining single-block
+stages of the gate and the DeltaNet side, measured stage by stage with the skip map before anything is written.
+
+## 53. Four warps a block, the rotation spread over the card, and a dropped prompt (2026-12-14, evening)
+
+**The instrument.** `--bench` launches each stage of a layer 400 times in a captured graph on hot caches: the
+stage's own latency, no memory in it. An empty kernel is 0.53 us. A layer's stages sum to about 64 us of the 85 it
+takes in the step, so three quarters of the step is stage latency.
+
+**The finding.** A multiprocessor moves about four warps at a time. Stages laid out as a few large blocks (8 to 32
+warps) ran on a handful of the 170 multiprocessors; the same work as blocks of 128 threads on many of them is up to
+twice as fast. Up-and-mix 5.13 -> 2.71 us, the products 15 to 30 % shorter at four warps a block, conv 2.02 -> 1.50,
+router logits 2.07 -> 1.68; the DeltaNet state went from 27 barriers to 3 with the same float sums (4.88 -> 4.41).
+All of that keeps the signature: 3,418 -> 3,186 us a step.
+
+**The rotation.** The last stages on one block were the ones that rotate and scale a whole vector. The transform
+factors as H(K) = H(K / 512) x H(512); taking the upper factor first, from the input, lets K / 512 blocks of four
+warps each produce one piece, and the scale becomes one a piece, applied inside the product by the warp that owns
+the piece. Norm 3.99 -> 1.81 us, rounds 1.96 -> 1.30 and 3.34 -> 1.68. The floats change; held-out KL 0.0656 +-
+0.0116 and 91.0 % top-1 against 0.0649 and 90.1 %. Step 2,977 us (best 2,881).
+
+**The bug.** The drafting server dropped the first launch of a prompt it had seen before: its host-side column lists
+were cleared for the next round while that launch still waited behind the state reset. One synchronization before
+the lists are rewritten fixes it at no cost, and the bench script now compares the reply of every run. Earlier
+hash comparisons passed because a new prompt's rows are slow to fetch, which hid the race.
+
+**One stream over HTTP:** 313 to 326 tok/s undrafted (was 276 to 285), 360 to 799 drafted. Floor 1,215 tok/s: 3.7 x
+undrafted, 1.5 to 3.4 x drafted. Next: the argmax (14.9 us on one block), the head (158 us, a coarse first stage),
+the gate's down product (sixteen warps a block because its slices share a reduce), and the drafter's own kernels.
+
+**Later the same evening: the wide launch.** `--widthmap` (every stage left out at 1 to 8 columns, in one process)
+showed the router's logits at 0.92 to 1.05 ms a launch above five columns: a kernel that loaded, used and loaded
+again, eight streams a block. With the loads issued ahead and about 130 blocks at every width it is 0.3. A chunk's
+DeltaNet layer lost two kernels (q and k are normalized in the convolution's own blocks; the ring is written
+there in a draft launch). Launch of 1 / 4 / 8 columns: 3.22 / 4.48 / 5.82 -> 3.15 / 4.28 / 5.46 ms, floats
+unchanged. HTTP with the drafter: 368 to 800 tok/s (story 368, explanation 496, code 700).
+
+**The head without its logits.** A greedy pick keeps the best row of every set of sixteen in the head's own
+epilogue and takes the best of 15,520 sets: argmax 14.8 -> 5.7 us, no megabyte a column written, the same pick.
+`--bench` with a drafter times a proposal's stages: five layers are 270 us hot, the head and the candidates 220.
+The drafter rounds with the wide rotation and takes its candidates from the head's sets; proposing 0.88 -> 0.84 ms.
+HTTP with the drafter 375 to 838 tok/s. The second column of a launch costs 0.25 ms more than the third because
+with two columns the experts fill the card and the shared expert's stages stop running beside them for free.
+
+**Programmatic launch.** Every captured graph's kernel-to-kernel edges are programmatic; every kernel waits for
+the one before it and, when its grid is at most one block a multiprocessor, releases the next one at once, so the
+gap between kernels is spent while work still runs. The same bits. A step 2.95 -> 2.66 ms, eight columns 5.44 ->
+5.20 ms. Over HTTP 353 to 367 tok/s undrafted, 396 to 872 drafted. The drafter's round queued behind the target's
+launch (+1 %); a smaller drafter vocabulary lost more guesses than it saved time (off).
+
+**The DeltaNet state over a cluster.** A timeline (Nsight Systems) priced the step's kernels as they run; the state
+was 7 us a layer on 32 blocks. Four blocks a head as a cluster, the keys split by remainder mod 4 as the partial sums
+already were and the norm's tree through distributed shared memory: the same bits, 2.65 -> 2.60 ms a step, HTTP
+undrafted 362 to 374 tok/s. The context's own drafter and a cost model for the block's width did not pay (off).
+
+**The draft launch's DeltaNet state in registers.** The lazy state kernel was 25 us a layer at 8 columns. Each
+thread's 32 keys of its column in registers, the next column's inputs read ahead: 11.7 us, the same bits. An 8-column
+launch 5.26 -> 4.77 ms; HTTP drafted 417 to 941 tok/s (before 396 to 872).
+
+**The drafter's head over the sets a reply needs.** The head over the 4,096 sets of sixteen rows most frequent in a
+corpus plus the sets of the context's own tokens: propose 0.67 -> 0.56 ms, 3.04 tokens a launch against 3.01 with the
+whole head. HTTP drafted +1.2 % in the geometric mean (435 to 974 tok/s).
+
+**Reads before the wait.** Under programmatic launch a kernel may start while its parents still run: what their
+parents wrote is complete, and only the parents' own output has to wait (every edge between kernels is programmatic,
+the side stream's too). The kernels on the chain now ask for everything else first - weights, signs, the jobs, the
+state, the ring's taps. The DeltaNet convolution moved into the state kernel, and the n-gram gate spread over four
+blocks a column. The same bits; a step 2.60 -> 2.38 ms. Over HTTP 392 to 410 tok/s undrafted, 451 to 1,031 drafted.
+The products themselves do not gain from it (their first tile early: slower), nor did fusing the gate's norm with
+its down product, nor the router's choice into its logits kernel.

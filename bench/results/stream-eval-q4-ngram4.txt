@@ -1,0 +1,13 @@
+1536 positions of held-out text in 48 documents; standard error over documents
+variant    KL mean  std error  KL median   KL p95  top-1 same
+s4e         0.0700     0.0098     0.0198   0.2744       91.5%
+s4n         0.0655     0.0077     0.0195   0.3009       91.7%
+paired, s4n minus s4e: -0.0045 +- 0.0041 (1.1 std err); s4n lower at 50.7 % of positions
+
+s4e: the s4 pack with the n-gram table as the checkpoint's bf16 (40.96 GB).
+s4n: the same pack with the table at 4 bits (tools/stream_ngram4.cu: an fp16 scale per 32 values, 4-bit indices into
+the IQ4_NL levels, 72 bytes a row, 11.52 GB = 4.5 bits a value; relative RMS error of the table 7.49 %), decoded back
+to bf16 so that the unchanged engine reads it. Both through one copy of engine/q4.exe (built 2026-12-14 17:47).
+The 4-bit table costs no measurable KL on these 48 documents: the difference is -0.0045 +- 0.0041, within noise.
+s4e's 0.0700 against 0.0632 in stream-eval-q4-48.txt is the engine build, not the table: the night run used an
+earlier q4.exe.

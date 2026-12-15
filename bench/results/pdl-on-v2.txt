@@ -43,6 +43,138 @@ Minima 933.5 against 920.3, so 98.6 %, inside a spread of better than two to one
 drift, not against a neighbour that takes the card for half of a round. The number is written down so that nobody,
 including me, later remembers it as a 1.4 % win.
 
-TO TAKE ON A QUIET CARD
-Best of at least three, 2B and 9B, one stream and eight, default against ENGINE_PDL=1, tokens checked unchanged
-both ways. If PDL wins, measure again with V2_PF1=-1 to see whether it and the conveyor overlap the same stall.
+TO TAKE ON A QUIET CARD - THREE ARMS, NOT A COMPARISON
+The interface session asked for the design and it is better than the one this paragraph replaces. Measure three
+builds against one baseline rather than switching one thing:
+
+  A  default                 the macro present, the attribute never attached   (what every build has shipped)
+  B  ENGINE_PDL=1            the macro present, the attribute attached
+  C  -DNO_PDL                the macro gone
+
+A against B says whether the feature is a win. A against C says what the no-ops cost. If both differences land
+inside the noise, the step is insensitive to programmatic dependent launch either way - a stronger result than
+either difference alone, and the answer to whether the macro should stay at all. Measuring only the switch could
+not have told us that.
+
+Best of at least three runs each, 2B and 9B, one stream and eight, tokens checked unchanged in all three. If B
+wins, measure it again with V2_PF1=-1, since the conveyor and the attribute may be overlapping the same stall.
+
+ARM A AGAINST ITSELF FIRST, BECAUSE A NOISE FLOOR THAT IS ASSUMED IS NOT ONE
+Also the interface session's, and it is the condition on everything above. "Inside the noise" means nothing unless
+the noise was measured: this card's conveyor figures swung by better than two to one inside a minute this afternoon
+while a pack had it. So the run begins with the same binary against itself - same build, same prompt, same streams,
+several times - and that spread is the floor. A difference between arms counts only if it clears the floor.
+
+The failure this avoids is exact, and it is the mirror of the near-miss below: A and C come out 0.4 % apart, that is
+read as "the instructions cost nothing", and nobody can say afterwards whether 0.4 % was resolvable that afternoon.
+A measured zero and an unresolvable difference look identical in a results file unless the floor is written beside
+them. So the floor goes in the file whatever the arms do, and bench/pdl-three-arms.ps1 takes it first.
+
+The script was run once under the pack, not for its figures but because a script that has never run is a claim. It
+found a bug in itself of exactly the kind this file is about: Say printed its line into the pipeline and returned it
+alongside the number, so each comparison computed 100.0 * (array - min) and threw - and then printed "clears the
+floor" beside the empty result. A wrong answer that looked like an answer. Write-Host fixed it.
+
+What it printed afterwards is the design working rather than a measurement:
+
+  A (floor run)     min   933.5   median 2,324.8   max 2,324.8    spread 149.0 %
+  A  default        min 2,234.5
+  B  ENGINE_PDL=1   min 1,222.6     -45.3 %   inside the floor: not resolvable
+  C  -DNO_PDL       min   917.1     -59.0 %   inside the floor: not resolvable
+
+A 59 % apparent difference correctly reported as nothing, because the floor under a 35B pack is 149 %. Any version
+of this run that did not measure the floor would have published a **45 % win for programmatic dependent launch**.
+That is the better half of the floor's case and it was not the half it was asked for: a false zero is small and
+points in a direction people distrust, while a false 45 % win is large and points in the direction nobody audits,
+because nobody asks whether their good news is noise.
+
+AND THE MEDIAN IN THAT TABLE WAS THE MAXIMUM
+Caught by the interface session from the output alone, before the real run: median 2,324.8 and max 2,324.8, equal to
+the tenth of a microsecond, which timing data does not do. They suspected a duplicated sample or a plateau. It was
+neither - the median was indexed at [int]($u.Count/2), and PowerShell rounds half to even, so with three samples
+[int](3/2) is 2 and the "median" was the sorted array's last element. Demonstrated on known values:
+
+   n    indexed   reported   correct   verdict
+   3      2          3          2       wrong - and it is the maximum
+   4      2          3        2.5       wrong
+   5      2          3          3       right, by accident
+   6      3          4        3.5       wrong
+   7      4          5          4       wrong
+   8      4          5        4.5       wrong
+   9      4          5          5       right, by accident
+  10      5          6        5.5       wrong
+  11      6          7          6       wrong
+  12      6          7        6.5       wrong
+  13      6          7          7       right, by accident
+  14      7          8        7.5       wrong
+
+Not wrong for every count, which is what this file said before the interface session ran the indexing across n
+instead of reasoning about it - the prose generalised past its own table, whose n=5 row already showed the
+exception. It is right at 5, 9 and 13: at n = 1 (mod 4) the half rounds down to the true middle index, because
+banker's rounding goes to even and 2.5 becomes 2 while 3.5 becomes 4. So odd counts alternate, and that is why
+n=3 reports the maximum while n=5 is correct.
+
+This narrows what would have to be re-taken rather than widening it: a figure anywhere in this repository computed
+from five, nine or thirteen samples is unaffected. A blanket "wrong for every count" would have sent somebody
+re-measuring runs that were right. The six-run floor here is wrong either way, so the fix stands as made. Either cause would have inflated the
+floor, and an inflated floor calls every arm not resolvable - the safe direction, and therefore the one nobody
+examines. The script now computes the median and prints the raw samples beside the summary, since three statistics
+of a distribution are not the distribution and a reader should be able to see whether a floor came from a plateau or
+from one outlier. Rerun, the samples were 2,096.4 / 2,020.3 / 939.2: a real spread, floor 123.2 %.
+
+-DNO_PDL exists for arm C. A plain -DPDL_SYNC= does not work, because the definition in v1.cu redefines it back: an
+attempt here that did exactly that produced two builds with identical SASS, 389,720 instructions each, which looked
+like proof that the intrinsics cost nothing and was proof that the flag had done nothing.
+
+
+==================================================================================================================
+THE ANSWER, ON A QUIET CARD: THE STEP IS INSENSITIVE TO PROGRAMMATIC DEPENDENT LAUNCH EITHER WAY
+==================================================================================================================
+Taken after the 35B pack finished at 15:28 and the card went to 0 % with only the desktop on it. Two warm-up runs
+discarded first, because the first run after a pause is always slow (948.1 then 939.0 us a step, against 934-959 for
+the floor that followed).
+
+  model  streams  rounds   floor      B against A            C against A
+  2B        1        4     2.7 %      -0.7 %  not resolvable  +0.2 %  not resolvable
+  2B        1       10     6.1 %      +0.9 %  not resolvable  +0.6 %  not resolvable
+  2B        8        6     6.6 %      +0.3 %  not resolvable  +0.3 %  not resolvable
+  9B        1        6     7.5 %      -1.2 %  not resolvable  -1.6 %  not resolvable
+
+Every difference inside its floor, on both models and both stream counts, and the sign of B flipped between the
+four-round and the ten-round 2B runs. A sign that flips under more data is noise, not a small effect.
+
+So both halves of the question are answered and they are the same answer. ENGINE_PDL=1 is not a win the engine has
+been leaving on the table, and the macro's intrinsics - 222 griddepcontrol instructions in the hottest kernel in the
+engine - cost nothing measurable on the default path. This is the result the interface session's three-arm design
+was built to be able to produce, and neither arm alone could have produced it: a single switch measured against a
+single baseline would have given one number inside the noise and no way to tell an absent effect from an
+unresolvable one.
+
+The macro therefore stays, because it is now guarded for Ampere and costs nothing where it compiles, and nobody
+should spend another hour on it. If PDL is ever worth revisiting it will be because the engine's launch pattern
+changed, not because this measurement was close.
+
+A FOUR-ROUND RESULT THAT LOOKED REAL AND WAS NOT
+The first 2B run gave B's maximum at 930.2 against A's minimum at 930.8 - distributions that just failed to overlap,
+which is a stronger signal than any difference of minima. Ten rounds dissolved it completely and reversed the sign.
+Four runs an arm is not enough to read a distribution, however suggestive the one you get looks.
+
+AND A FIFTH BUG IN THE SCRIPT, IN THE DIRECTION NOBODY AUDITS
+The 9B's first run reported arm C as clearing a 1.4 % floor by -1.8 %, which is a win. It was not. C's own samples
+spanned 8.9 % - six times that floor - so the floor measured on arm A did not describe C's rounds, and one lucky
+minimum became a result. Minima are the right statistic on a quiet card and the wrong one the moment an arm is
+noisier than the baseline it is judged against.
+
+The verdict now compares medians and requires a difference to clear the larger of the floor and the arm's own
+spread, printing which bar it used. Re-run, the same 9B configuration reported both arms as not resolvable against a
+7.5 % floor, which is what the data says.
+
+That is five failures out of this one script and its write-up in a day, every one caught before it reached a result:
+a flag that did nothing, a function that returned its own display line, a median that was a maximum, a write-up that
+generalised past its own table, and a verdict that let a noisy arm win. The tool is trustworthy because of that
+list, not in spite of it.
+
+ONE THING NOTICED AND NOT CHASED
+The 9B's floor samples are bimodal: 2,629.9 / 2,657.8 / 2,665.8 / 2,670.7 against 2,825.6 / 2,826.8, two clusters
+about 160 us apart with nothing between them. Six samples is too few to call it, and it is the reason the 9B's floor
+is 7.5 % where the 2B's is 2.7 %. Worth a look with more runs before any 9B figure is quoted to three digits.
