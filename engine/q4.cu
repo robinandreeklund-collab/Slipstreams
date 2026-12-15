@@ -910,7 +910,9 @@ __global__ void k4_gdn_lazy(const float *qkv, const float *qkn, const float *met
 // QC columns a block, gLD / QC blocks a head (the columns of the state never meet: only the log is shared, and the
 // block with column 0 writes its keys). The next column's keys are read while this one is computed.
 template <int QC>
-__global__ void __launch_bounds__(4 * QC) k4_gdn_lazyr(const float *qkv, const float *qkn, const float *meta, Sty *Sg, float *out, const Seg *segs, float *lg, const Pend *pend, int M) { PDL_WAIT();
+__global__ void __launch_bounds__(4 * QC) k4_gdn_lazyr(const float *qkv, const float *qkn, const float *meta, Sty *Sg, float *out, const Seg *segs, float *lg, const Pend *pend, int M) {
+    // Before the wait: the state, and the replay of the last launch's held columns from its log - all written by
+    // launches before this one. Only the columns' q, k, v, decay and beta (the kernels just before) wait.
     constexpr int NB = gLD / QC, NT = 4 * QC;
     __shared__ __align__(16) float st[gLD][QC];
     const int si = blockIdx.x / (gVH * NB), bx = blockIdx.x % (gVH * NB);
@@ -937,6 +939,7 @@ __global__ void __launch_bounds__(4 * QC) k4_gdn_lazyr(const float *qkv, const f
         for (int r = 0; r < gLD / 4; ++r) sv[r] = GDN_UPD(sv[r], dec, e[1 + 4 * r + u], delta);
     }
     if (np && sg.n == 0) put();
+    PDL_WAIT();
     float kn[gLD / 4], qn[gLD / 4], vn = 0, dn = 0, bn = 0;
     auto fetch = [&](int b) {
         const float *qs = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD, *ks = qs + gLD;

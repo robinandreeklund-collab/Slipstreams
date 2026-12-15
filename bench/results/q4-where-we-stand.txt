@@ -1176,3 +1176,6 @@ norm 126, the router 203, the convolution 94.
   row from shared memory for the last thread; a scan over the warps instead, and the choices four at a load. The same
   jobs; 8 columns 4.62 -> 4.56 ms a launch, dfcheck 657.6 tok/s. The chunk convolution's ring taps before the wait:
   no difference, not kept.
+  k4_gdn_lazyr (a launch's DeltaNet state): the state and the replay of the last launch's held columns from its log
+  are all written by launches before; they run before the wait now, and only the columns' inputs wait. 1 column
+  2.748 -> 2.657 ms a launch, dfcheck plain 2.85 -> 2.75 ms, drafted 661.0 tok/s, the same tokens.
