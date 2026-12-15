@@ -2117,3 +2117,8 @@ the one before it and, when its grid is at most one block a multiprocessor, rele
 gap between kernels is spent while work still runs. The same bits. A step 2.95 -> 2.66 ms, eight columns 5.44 ->
 5.20 ms. Over HTTP 353 to 367 tok/s undrafted, 396 to 872 drafted. The drafter's round queued behind the target's
 launch (+1 %); a smaller drafter vocabulary lost more guesses than it saved time (off).
+
+**The DeltaNet state over a cluster.** A timeline (Nsight Systems) priced the step's kernels as they run; the state
+was 7 us a layer on 32 blocks. Four blocks a head as a cluster, the keys split by remainder mod 4 as the partial sums
+already were and the norm's tree through distributed shared memory: the same bits, 2.65 -> 2.60 ms a step, HTTP
+undrafted 362 to 374 tok/s. The context's own drafter and a cost model for the block's width did not pay (off).

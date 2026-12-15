@@ -910,6 +910,76 @@ __global__ void k4_gdn_state(const float *qkv, const float *meta, const float *p
     out[(size_t)b * gOUT + h * gLD + d] = gnorm[d] * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(proj[(size_t)b * stride + gCONV + h * gLD + d]);
 }
 
+// k4_gdn_state over four blocks a head, a cluster of four, 128 blocks for one stream instead of 32: a column of the
+// state lives in one thread either way, but a block now holds 32 columns and its four warps take the keys by their
+// remainder mod 4 - which is exactly how k4_gdn_state's four partial sums (Q4_GS) split them, in the same order. The
+// output norm's tree begins across the four warps of a head (column / 32), which are now the cluster's four blocks:
+// each lane adds the four blocks' squares in that tree from distributed shared memory, then the same shuffles. So
+// every float is the one k4_gdn_state computes; only the state is read by four times as many multiprocessors.
+static_assert(Q4_GS == 4 && gLD == 128, "the cluster split mirrors four partial sums over 128 keys");
+__device__ __forceinline__ void cl_sync() { asm volatile("barrier.cluster.arrive.release.aligned;\n\tbarrier.cluster.wait.acquire.aligned;" ::: "memory"); }
+__device__ __forceinline__ float cl_ld(const float *p, unsigned rank) {   // a float in the shared memory of block `rank` of the cluster
+    const unsigned a = (unsigned)__cvta_generic_to_shared(p); unsigned r; float v;
+    asm volatile("mapa.shared::cluster.u32 %0, %1, %2;" : "=r"(r) : "r"(a), "r"(rank));
+    asm volatile("ld.shared::cluster.f32 %0, [%1];" : "=f"(v) : "r"(r) : "memory");
+    return v;
+}
+template <bool ONE>
+__global__ void __cluster_dims__(4, 1, 1) k4_gdn_state4(const float *qkv, const float *meta, const float *proj, int stride, Sty *Sg, const float *gnorm, float *out, const int *posd, int M) { PDL_WAIT();
+    __shared__ float red[gLD], redk[gLD], qs[gLD], ks[gLD], ps[4][32], po[4][32], sq[32];
+    const int quarter = blockIdx.x & 3, bh = blockIdx.x >> 2, b = bh / gVH, h = bh % gVH, t = threadIdx.x, kh = h / (gVH / gKH);
+    const int w = t >> 5, lane = t & 31, d = quarter * 32 + lane;
+    const float *c = qkv + (size_t)b * gCONV;
+    const float q = c[kh * gLD + t], k = c[gKH * gLD + kh * gLD + t];
+    redk[t] = k * k;
+    const float nq = block_sum_w<gLD / 32>(q * q, red);
+    float nk; { float a[gLD / 32];
+        #pragma unroll
+        for (int i = 0; i < gLD / 32; ++i) a[i] = redk[i * 32 + lane];
+        #pragma unroll
+        for (int hh = gLD / 64; hh > 0; hh >>= 1)
+            #pragma unroll
+            for (int i2 = 0; i2 < hh; ++i2) a[i2] += a[i2 + hh];
+        nk = a[0];
+        #pragma unroll
+        for (int o = 16; o > 0; o >>= 1) nk += __shfl_xor_sync(0xffffffffu, nk, o); }
+    qs[t] = q * (1.0f / sqrtf(nq + 1e-6f)) / sqrtf((float)gLD); ks[t] = k * (1.0f / sqrtf(nk + 1e-6f));
+    __syncthreads();
+    const float dec = meta[(size_t)b * 2 * gVH + h], beta = meta[(size_t)b * 2 * gVH + gVH + h];
+    const int pos = ONE ? 0 : posd[b];
+    Sty *const S = Sg + ((ONE ? (size_t)b : (size_t)b * M + (pos + M - 1) % M) * gVH + h) * gLD * gLD;
+    Sty *const Sw = ONE ? S : Sg + (((size_t)b * M + pos % M) * gVH + h) * gLD * gLD;
+    float sv[gLD / 4];
+    #pragma unroll
+    for (int r = 0; r < gLD / 4; ++r) sv[r] = sld(S, (size_t)(4 * r + w) * gLD + d);   // key 4r + w: remainder w
+    float ska = 0;
+    #pragma unroll
+    for (int r = 0; r < gLD / 4; ++r) ska = fmaf(sv[r] * dec, ks[4 * r + w], ska);
+    ps[w][lane] = ska;
+    __syncthreads();
+    const float sk = ((ps[0][lane] + ps[1][lane]) + ps[2][lane]) + ps[3][lane];   // 0 + s0 + s1 + s2 + s3, as there
+    const float v = c[2 * gKH * gLD + h * gLD + d];
+    const float delta = (v - sk) * beta;
+    float oa = 0;
+    #pragma unroll
+    for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, ks[4 * r + w], delta); sst(Sw, (size_t)(4 * r + w) * gLD + d, sn); oa = fmaf(sn, qs[4 * r + w], oa); }
+    po[w][lane] = oa;
+    __syncthreads();
+    const float o = ((po[0][lane] + po[1][lane]) + po[2][lane]) + po[3][lane];
+    if (w == 0) sq[lane] = o * o;
+    cl_sync();
+    if (w == 0) {
+        float a[4];
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) a[i] = cl_ld(sq + lane, i);
+        a[0] += a[2]; a[1] += a[3]; float on = a[0] + a[1];
+        #pragma unroll
+        for (int x = 16; x > 0; x >>= 1) on += __shfl_xor_sync(0xffffffffu, on, x);
+        out[(size_t)b * gOUT + h * gLD + d] = gnorm[d] * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(proj[(size_t)b * stride + gCONV + h * gLD + d]);
+    }
+    cl_sync();                                               // the others' squares are read before any block leaves
+}
+
 // Attention: queries (normalized, rotated), this token's keys and values into the cache, the indexer's queries and
 // raw key, and the key of a block of aRATIO tokens when this token completes it. One block per (stream, vector), one
 // thread per value.
@@ -1291,10 +1361,10 @@ __global__ void k4_ple_fin(const float *ykv, float *hs, const float *nkey, const
     const float ig = 1.0f / sqrtf(quarter_sum(ssg, wsum) / nH + eps);
     for (int e = 0; e < E; ++e) {
         const int i = i0 + e;
-        float *rg = ring + ((size_t)b * K4 + i) * P; const float *w = convw + (size_t)i * 4;
+        float *rg = ring + (size_t)b * P * K4 + i; const float *w = convw + (size_t)i * 4;   // [slot][position][K4]
         const float gvn = gv[e] * ig * nconv[i];
-        const float acc = w[0] * rg[(pos + 3 * P - 9) % P] + w[1] * rg[(pos + 3 * P - 6) % P] + w[2] * rg[(pos + 3 * P - 3) % P] + w[3] * gvn;
-        rg[pos % P] = gvn;                                   // P, not pRING: a longer ring (a draft's) is still read at P
+        const float acc = w[0] * rg[(size_t)((pos + 3 * P - 9) % P) * K4] + w[1] * rg[(size_t)((pos + 3 * P - 6) % P) * K4] + w[2] * rg[(size_t)((pos + 3 * P - 3) % P) * K4] + w[3] * gvn;
+        rg[(size_t)(pos % P) * K4] = gvn;                    // P, not pRING: a longer ring (a draft's) is still read at P
         hs[(size_t)b * K4 + i] = qv[e] + (gv[e] + silu(acc));
     }
 }
@@ -1321,9 +1391,9 @@ __global__ void k4_ple_fin_b(const float *pgv, const float *pgn, float *hs, cons
     const int b = blockIdx.x; const Col c0 = cc[b]; if (c0.slot < 0) return;
     const int pos = c0.pos;
     for (int i = threadIdx.x; i < K4; i += blockDim.x) {
-        const float *rg = ring + ((size_t)c0.slot * K4 + i) * P; const float *w = convw + (size_t)i * 4; const float *g = pgn + (size_t)b * K4 + i;
+        const float *rg = ring + (size_t)c0.slot * P * K4 + i; const float *w = convw + (size_t)i * 4; const float *g = pgn + (size_t)b * K4 + i;
         const float gvn = g[0];
-        const float x9 = c0.back >= 9 ? g[-9 * K4] : rg[(pos + 3 * P - 9) % P], x6 = c0.back >= 6 ? g[-6 * K4] : rg[(pos + 3 * P - 6) % P], x3 = c0.back >= 3 ? g[-3 * K4] : rg[(pos + 3 * P - 3) % P];
+        const float x9 = c0.back >= 9 ? g[-9 * K4] : rg[(size_t)((pos + 3 * P - 9) % P) * K4], x6 = c0.back >= 6 ? g[-6 * K4] : rg[(size_t)((pos + 3 * P - 6) % P) * K4], x3 = c0.back >= 3 ? g[-3 * K4] : rg[(size_t)((pos + 3 * P - 3) % P) * K4];
         const float acc = w[0] * x9 + w[1] * x6 + w[2] * x3 + w[3] * gvn;
         hs[(size_t)b * K4 + i] = hs[(size_t)b * K4 + i] + (pgv[(size_t)b * K4 + i] + silu(acc));
     }
@@ -1337,7 +1407,7 @@ __global__ void k4_ple_fin_b(const float *pgv, const float *pgn, float *hs, cons
 __global__ void k4_ple_ring(const float *pgn, float *ring, const Col *cc, int P) { PDL_WAIT();
     const int b = blockIdx.x; const Col c0 = cc[b];
     if (c0.slot < 0 || (c0.rem >= pRING && P <= c0.back + c0.rem + 1 + pRING)) return;
-    for (int i = threadIdx.x; i < K4; i += blockDim.x) ring[((size_t)c0.slot * K4 + i) * P + c0.pos % P] = pgn[(size_t)b * K4 + i];
+    for (int i = threadIdx.x; i < K4; i += blockDim.x) ring[((size_t)c0.slot * P + c0.pos % P) * K4 + i] = pgn[(size_t)b * K4 + i];
 }
 __global__ void k4_argmax(const float *logits, int *pick) { PDL_WAIT();
     __shared__ Top red[32];
@@ -1640,7 +1710,8 @@ struct Engine4 {
     int rs = std::max(mslot, getenv("Q4_RSLOTS") ? atoi(getenv("Q4_RSLOTS")) : 1), rslot = rs < 3 ? 3 : rs + 3;
     int pslot = rs < 2 ? pRING : rs + pRING;             // the n-gram ring reaches back nine, so nine more than the columns
     bool lean_off = getenv("Q4_LEAN") && !atoi(getenv("Q4_LEAN"));   // Q4_LEAN=0: the chunk's ring and q, k norms as kernels of their own again
-    int xskip = getenv("Q4_XSKIP") ? atoi(getenv("Q4_XSKIP")) : 0;   // timing experiments: leave a kernel out (the tokens mean nothing then)
+    int xskip = getenv("Q4_XSKIP") ? atoi(getenv("Q4_XSKIP")) : 0;
+    bool st4 = !getenv("Q4_ST4") || atoi(getenv("Q4_ST4"));   // the state over a cluster of four blocks a head (k4_gdn_state4)   // timing experiments: leave a kernel out (the tokens mean nothing then)
     int warmc = getenv("Q4_WARMC") ? atoi(getenv("Q4_WARMC")) : 8;   // chunks of up to this many columns warm the next layer as a step does
     int few = getenv("Q4_FEW") ? atoi(getenv("Q4_FEW")) : 5;   // up to this many columns get blocks of their own in the small stages
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
@@ -1967,6 +2038,8 @@ struct Engine4 {
                     if (cc && !ringin && !(xskip & 1)) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
                 run("deltanet: state", [&] { if (cc) { if (!cin && !(xskip & 2)) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy) k4_gdn_lazy<<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
                                                              else k4_gdn_seq<false><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, mslot); if (!(xskip & 4)) k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }
+                    else if (st4 && mslot == 1) k4_gdn_state4<true><<<B * gVH * 4, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, 1);
+                    else if (st4) k4_gdn_state4<false><<<B * gVH * 4, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot);
                     else if (mslot == 1) k4_gdn_state<true><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, 1);
                     else k4_gdn_state<false><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot); });
                 run("out: round", [&] { if (wrot()) k4_emit_w<gOUT><<<B * (gOUT / 512), 128, 0, s>>>(gout, gOUT, l.out.sign, x8, xtw);
@@ -2055,6 +2128,7 @@ struct Engine4 {
         bench1("deltanet: in product", [&] { pm(l.in, proj, gNIN); });
         bench1("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, posd, nullptr, rslot); });
         if (mslot == 1) bench1("deltanet: state", [&] { k4_gdn_state<true><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, posd, 1); });
+        if (mslot == 1) bench1("deltanet: state (cluster of 4)", [&] { k4_gdn_state4<true><<<B * gVH * 4, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, posd, 1); });
         bench1("out: round (one block)", [&] { k4_emit<gOUT><<<B, gOUT / EQ(gOUT), 0, s>>>(gout, gOUT, l.out.sign, x8, xt); });
         if (wrot()) bench1("out: round", [&] { k4_emit_w<gOUT><<<B * (gOUT / 512), 128, 0, s>>>(gout, gOUT, l.out.sign, x8, xtw); });
         bench1("out product", [&] { pm(l.out, yout, nH); });
@@ -2246,6 +2320,11 @@ int main(int argc, char **argv) {
         // A block is as wide as its guesses are sure (Q4_DTHR, the selector's share of each pick multiplied along the
         // block): a graph a width, since a launch of n columns is the fixed part of a launch and n times a column.
         const float dthr = getenv("Q4_DTHR") ? (float)atof(getenv("Q4_DTHR")) : 0.2f;
+        // Q4_WPOL=1: the block as wide as maximizes E(w) / cost(w), E the expected tokens - one, plus the product of
+        // the selector's shares up to each column - and cost the mean launch at that width measured so far (before
+        // four of them, wc0 + wc1 per column) plus the proposal (Q4_WPROP ms).
+        const bool wpol = getenv("Q4_WPOL") && atoi(getenv("Q4_WPOL"));
+        const double wc0 = 2.95, wc1 = 0.32, wprop = getenv("Q4_WPROP") ? atof(getenv("Q4_WPROP")) : 0.75;
         std::vector<cudaGraphExec_t> cgw(draft + 1, nullptr); cgw[1] = cg1; cgw[draft] = cg;
         if (dfdir && !(getenv("Q4_NODRAFT") && atoi(getenv("Q4_NODRAFT"))) && dthr > 0 && cg) for (int w = 2; w < draft; ++w) { e.configure(w); cgw[w] = e.capture_chunk(w); }
         long long widths = 0; std::vector<double> msw(draft + 1, 0.0), minw(draft + 1, 1e9); std::vector<long long> nw(draft + 1, 0);
@@ -2286,6 +2365,16 @@ int main(int argc, char **argv) {
                 }
                 // a mask position's output is the token AT that position; the anchor's own output is not used
                 float sure = 1.0f;
+                if (wpol && cg) {                            // the width that gives most tokens a millisecond
+                    int bw = 1; double best = 0, e = 1.0, p = 1.0;
+                    for (int w = 1; w <= draft && w <= dBLOCK; ++w) {
+                        if (w > 1) { p *= dr.hconf[w - 1]; e += p; }
+                        if (!cgw[w] && w != draft) continue;
+                        const double c = (nw[w] >= 4 ? msw[w] / nw[w] : wc0 + wc1 * (w - 1)) + wprop;
+                        if (e / c > best) { best = e / c; bw = w; }
+                    }
+                    for (int i = 0; i < bw - 1; ++i) guess[ng++] = dr.hpick[i + 1];
+                } else
                 for (int i = 0; i < draft - 1 && i + 1 < dBLOCK; ++i) {
                     if (dthr > 0 && cg && (sure *= dr.hconf[i + 1]) < dthr) break;
                     guess[ng++] = dr.hpick[i + 1];
@@ -2343,6 +2432,11 @@ int main(int argc, char **argv) {
                 static FILE *rf = fopen((std::string(getenv("D_DUMP")) + "/rounds.txt").c_str(), "w");
                 fprintf(rf, "%d %d %d", pos0, col[0], k); for (int i = 0; i < ng; ++i) fprintf(rf, " %d", col[1 + i]);
                 fprintf(rf, "\n"); fflush(rf);
+            }
+            if (dfdir && ng && getenv("Q4_CONFLOG")) {      // each tested guess: its share and whether it held
+                static FILE *cf = fopen(getenv("Q4_CONFLOG"), "w");
+                for (int i = 0; i <= k && i < ng; ++i) fprintf(cf, "%d %.5f %d\n", i + 1, dr.hconf[i + 1], i < k ? 1 : 0);
+                fflush(cf);
             }
             confirmed += k;
             lastcol = k;                                 // the taps of the next round come from this column

@@ -89,6 +89,12 @@ struct Server4 {
     long long nsolo = 0, sguess = 0, sconf = 0, sblocks = 0;
     bool giveup = false, tailed = false; int wfail = 0, wrounds = 0; double wtok = 0, wms = 0, stepms = getenv("ENGINE_STEPMS") ? atof(getenv("ENGINE_STEPMS")) : 4.3; long long ngiveup = 0;
     float dthr = getenv("ENGINE_DTHR") ? (float)atof(getenv("ENGINE_DTHR")) : 0.2f;
+    // The context's own drafter beside the block drafter: where the last SUFMIN or more tokens occurred before, what
+    // followed them there is the guess, up to SW - 1 columns (at most 15: the DeltaNet log holds 16). A quotation, a
+    // repeated structure, code that refers to itself - text the block drafter calls token by token, this calls whole.
+    // Off by default (ENGINE_SUFMIN=8 turns it on; it needs Q4_RSLOTS above SW): on the eight bench texts it matched
+    // 6 to 36 times and 10 to 11 % of its guesses held, and the code replies were slower (quicksort 789 against 873).
+    int sufmin = getenv("ENGINE_SUFMIN") ? atoi(getenv("ENGINE_SUFMIN")) : 0, SW = 16; long long nsuf = 0, sufg = 0, sufc = 0;
     FILE *dlog = getenv("ENGINE_DRAFTLOG") ? fopen(getenv("ENGINE_DRAFTLOG"), "w") : nullptr;   // a block a line: columns that held, then each guess's share
     std::vector<int> lastpick, cur;                          // per slot its last pick; the slots of the launch in flight, in column order
 
@@ -123,7 +129,8 @@ struct Server4 {
             e.dtap = e.z<float>((size_t)5 * (CH + 8) * nH);
             dr.e = &e; dr.load(dd, "t4"); drafting = true;
             for (int v : swid) sgraph(v, false);
-            for (int w = 1; w <= DW; ++w) sgraph(w, true);
+            if (sufmin > 0) { SW = std::min(getenv("ENGINE_SUFW") ? atoi(getenv("ENGINE_SUFW")) : 16, 16); if (e.rs <= SW) SW = std::max(e.rs - 1, DW); }
+            for (int w = 1; w <= std::max(DW, sufmin > 0 ? SW : 0); ++w) sgraph(w, true);
         }
         CK(cudaMalloc(&rst_dev, Bmax * sizeof(C4)));
         if (CH) {
@@ -339,10 +346,26 @@ struct Server4 {
             if (leave) { CK(cudaStreamSynchronize(e.s)); solo = -1; }   // a prompt launch commits: nothing to hand over
             return;
         }
-        int col[dBLOCK], ng = 0;
+        int col[16], ng = 0;
         col[0] = s.fed < np ? p[s.fed] : lastpick[b];
         const int room = std::min(ctx - s.pos - 1, r.job->max_tokens - r.produced - 1);   // columns after the first that could still count
-        if (!leave && room > 0) {
+        int sj = -1, sl = 0;                                 // the longest earlier occurrence of what was just read
+        if (!leave && room > 0 && sufmin > 0) {
+            const std::vector<int> &ids = r.ids; const int L = np + (int)ids.size();
+            auto at = [&](int i) { return i < np ? p[i] : ids[i - np]; };
+            const int last = at(L - 1);
+            for (int j = L - 2; j >= 0; --j) {
+                if (at(j) != last) continue;
+                int l = 1; while (l < 64 && j - l >= 0 && at(j - l) == at(L - 1 - l)) ++l;
+                if (l > sl) { sl = l; sj = j; }
+            }
+            if (sl >= sufmin) {
+                for (int u = 1; u < SW && u <= room && sj + u < L; ++u) col[++ng] = at(sj + u);
+                if (ng) { ++nsuf; sufg += ng; }
+            }
+        }
+        const bool suf = ng > 0;
+        if (!leave && room > 0 && !suf) {
             if (!tailed) { dr.propose(col[0]); CK(cudaStreamSynchronize(e.s)); }   // else the last round's tail proposed from this token
             float sure = 1.0f;                               // as wide as the guesses are sure: a column costs, a launch costs more
             for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[i]) < dthr) break; col[ng + 1] = dr.hpick[i], ++ng; }
@@ -356,6 +379,7 @@ struct Server4 {
         tailed = !leave && dr.tail(T, T, s.pos, col, ng);
         CK(cudaStreamSynchronize(e.s));
         int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;
+        if (suf) sufc += k;
         if (tailed) { dr.nctx = s.pos + k + 1; held = ng ? k + 1 : 0; sguess += ng; sconf += k; }
         else if (ng) { dr.absorb(k + 1, T, s.pos); held = k + 1; sguess += ng; sconf += k; }
         else { if (!leave) dr.absorb(1, T, s.pos); held = 0; }
@@ -503,7 +527,7 @@ struct Server4 {
             if (ntok > btok0) {                              // going idle: what the busy period did, as the engine saw it
                 const double dt = ms(busy0, clk::now()) / 1e3;
                 fprintf(stderr, "[serve] busy %.3f s: %lld steps, %lld tokens, %.0f tok/s, %.0f us/step; %lld prompt tokens beside the decoding in %lld launches so far\n", dt, nsteps - bsteps0, ntok - btok0, (ntok - btok0) / dt, dt * 1e6 / (nsteps - bsteps0), nprompt, nmixed);
-                if (sblocks) fprintf(stderr, "[serve] drafter: %lld blocks, %lld guessed, %lld confirmed (%.1f %%), %.2f tokens a block; %lld requests left it for plain steps\n", sblocks, sguess, sconf, 100.0 * sconf / std::max(1LL, sguess), (double)(sconf + sblocks) / sblocks, ngiveup);
+                if (sblocks) fprintf(stderr, "[serve] drafter: %lld blocks, %lld guessed, %lld confirmed (%.1f %%), %.2f tokens a block; %lld requests left it for plain steps\n", sblocks, sguess, sconf, 100.0 * sconf / std::max(1LL, sguess), (double)(sconf + sblocks) / sblocks, ngiveup); if (nsuf) fprintf(stderr, "[serve] from the context: %lld blocks, %lld guessed, %lld confirmed (%.1f %%)\n", nsuf, sufg, sufc, 100.0 * sufc / std::max(1LL, sufg));
             }
             std::unique_lock<std::mutex> g(sh.mx);
             sh.cv.wait(g, [&] { return !sh.jobs.empty(); });

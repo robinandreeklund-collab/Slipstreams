@@ -990,3 +990,34 @@ ONE STREAM OVER HTTP:
 
 The same eight hashes with and without the drafter, no differences between runs.
 Floor 1,215 tok/s: 3.3 x away undrafted, 1.4 to 3.1 x drafted.
+
+WHERE THE STEP GOES, FROM A TIMELINE; THE DELTANET STATE OVER A CLUSTER
+
+Nsight Systems over the captured step (graph nodes traced; once with programmatic edges off, so that a kernel's
+time is its own and not the wait for the one before): 488 kernels on the main chain, 318 weight warmers beside it,
+and the card idle 0.14 ms a step with the edges on. Per kernel, as run (not hot in L2 as --bench has them):
+
+  products k_mmq 4.8 us x 243 (head included), experts k_mmx 6.7 x 80, up and mix 3.1 x 81, DeltaNet state
+  7.0 x 30, roundings 1.6 x 121, expert activation 2.2 x 80, gate norm 1.8 x 81, router logits 3.4 x 40,
+  router choice 2.6 x 40, conv 3.3 x 30; the n-gram gate one block, 33 us once a step.
+
+The state was 32 blocks for one stream. k4_gdn_state4 spreads a head over a cluster of four blocks (128 blocks):
+the four warps of a block take the keys by remainder mod 4, which is how the one-block kernel's four partial sums
+split them, and the output norm's tree, which began across the four warps of a head, now begins across the
+cluster's four blocks through distributed shared memory. Every float is the same (signature 11e0b3e2).
+  state alone (--bench, hot) 4.10 -> 2.72 us; a step 2.65 -> 2.60 ms. Q4_ST4=0 restores the one-block kernel.
+The n-gram ring is now [slot][position][K4], so a tap reads 32 neighbours at once: no change in the step (the
+kernel is not on the critical path), the same bits.
+
+Tried without gain, off by default:
+  the context's own drafter beside the block drafter (ENGINE_SUFMIN, up to 15 columns): on the eight texts it
+  matched 6 to 36 times and 10 to 11 % of its guesses held; quicksort 789 against 873 tok/s.
+  the block's width by expected tokens a millisecond (Q4_WPOL): 535 to 547 against 548. The selector's share is
+  barely a probability - guesses held 62 to 79 % from shares of 0.3 up to 0.99 - so no cost model beats the tuned
+  0.2 cut.
+
+ONE STREAM OVER HTTP, no drafter (the drafter's launches are chunks, which keep the lazy state kernel):
+
+  a short story 369.9, a Python function 370.0, how a transformer picks a token 374.3, a table 361.7,
+  'The capital of France is' 371.1, 'Once upon a time' 370.3, 'def quicksort(arr):' 365.7, thinking on 373.2
+  (before: 352.5 to 367.0). The same eight hashes. Floor 1,215 tok/s: 3.3 x away undrafted.
