@@ -1644,3 +1644,25 @@ Checked: 80 of 80 replies at 1, 2, 3, 4, 6 and 8 at once the same as before the 
 texts and of requests that come, go and hang up at random the same as alone. Plain step 1.6 % faster than before
 the prompt kernels, drafted rounds of one request not slower (paired, 1 in 20).
 A bug on the way: a round that hands over to steps had more requests than segments, and five replies of 80 were wrong.
+
+Reading a prompt, 2: the attention on the tensor cores (2026-12-15)
+-------------------------------------------------------------------
+Three changes, every path of the engine with the same arithmetic:
+1. Keys and values are kept as 16-bit floats (Q4_KV16=0 at compile time: 32). Half the memory: 2.7 GB less at 131,072.
+2. The attention's scores and value sums are f16 products on the tensor cores with 32-bit sums, 128 keys a block
+   (k4_attn_mm), in steps, drafts and prompts alike. The FP32 form waited for its loads: a load a product.
+3. A warp of the plain products unpacks its weights once for 32 columns of a wide launch, not 8 (Q4_SHARE).
+32,345 tokens, ms a launch:      128 columns    256     512
+  before                              20.0     33.5    61.1
+  now                                 17.7     27.7    49.1     7,200 / 9,200 / 10,400 tokens a second
+The softmax stage at 256: 5.9 -> 2.6 ms; the DeltaNet's in product 2.6 -> 1.5.
+Over HTTP, 256 columns, time to the first token: 32K 4.5 -> 3.7 s, 128K 18.7 -> 15.1 s. The next turn of a 128K
+conversation: 22 ms. Closed loop, 1 / 2 / 4 / 8 at once: 712 / 1,016 / 1,387 / 1,608 tokens a second.
+The replies are not those of the version before (K and V are rounded). Against the float model on 1,536 positions: KL
+0.0651, before 0.0659, paired -0.0008 +- 0.0021, the same first choice at 92.3 % (91.4). Those texts are 40 tokens
+long; of long texts only the four RULER questions at 32K and 128K were asked, and all four are right.
+Checked: 200 of 200 picks of chunks of 64 and 256 columns are the steps'; 28 of 28 replies the same with the drafter,
+without, with the long slot, at 1 and 8 at once, whole and streamed. Steps are as fast as before (2,332 us a token).
+Tried and left out: 16-bit K and V with the FP32 sums (8.4 ms, slower than 5.9); asking for the DeltaNet state's inputs
+two or four columns ahead with prefetch instructions (4.2 ms against 3.4); its sums as four chains in place of one
+(2 %, so the additions' latency is not what the state waits for).
