@@ -1489,3 +1489,11 @@ the float model is not at hand at those lengths, so whether half is worse there 
 different. And the step: 2,318 against 2,339 us at one stream, best of three each, 1 %. Not worth a different answer
 at one in twenty-five positions. It stays off; for many slots (27 % of a 64-stream step is the state) it remains the
 option it was.
+
+THE GATE'S ROUNDING INSIDE ITS UP AND MIX: MEASURED, NOT KEPT (2026-12-15)
+k4_mix_up1 with the rounding after it in the same kernel: each of the 128 blocks of a column counts itself done on a
+counter, the last four wait for the count and round a piece of 512 each with k4_emit_w's arithmetic. Bit-exact
+(11e0b3e2), and slower, three runs each of 127 tokens: 2,303-2,313 us best against 2,252-2,254, means 2,392-2,399
+against 2,334-2,347. Under programmatic launch the rounding kernel's blocks are already resident at their wait when
+the up and mix ends, so the boundary costs almost nothing; the counter's atomics, fences and the wait cost more than
+that. Kernel boundaries alone are not where the step's time is.
