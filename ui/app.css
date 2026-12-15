@@ -277,6 +277,7 @@ body[data-live="1"] .i-stop { display: block; }
 /* The button sits beside the engine status and stays hidden unless a launcher answers, so a page served by the
    released package - which carries no launcher - looks exactly as it did before. */
 .models { position: relative; display: flex; flex: none; }
+.models[hidden] { display: none; }                  /* a display of its own outranks the attribute */
 .model-btn { display: flex; align-items: center; gap: 5px; height: 32px; padding: 0 7px 0 10px; border: 1px solid var(--ln2); border-radius: 8px; background: none; color: var(--ink2); font: inherit; font-size: 13px; cursor: pointer; transition: background-color 160ms var(--e), color 160ms var(--e), border-color 160ms var(--e); }
 .model-btn:hover { background: var(--well); color: var(--ink); border-color: var(--ln); }
 .model-btn:disabled { cursor: progress; color: var(--ink3); }

@@ -379,9 +379,12 @@ async function probe(byHand) {
     probeTimer = setTimeout(probe, probeWait);
   }
 }
+// The engine calls every model "slipstream"; its dims say which one it is.
+const NAMES = { "2048x40x248320": "Qwen4 35B-A3B" };
+const modelName = (i) => NAMES[`${i.hidden}x${i.layers}x${i.vocab}`] || "";
 function describe(short) {
   const i = engine.info || {};
-  const name = i.model || engine.model || "slipstream";
+  const name = modelName(i) || i.model || engine.model || "slipstream";
   if (short) return i.format ? `${esc(name)} &#183; ${esc(i.format)}` : esc(name);
   const parts = [];
   if (i.format) parts.push(`weights <span class="num">${esc(i.format)}</span>`);
@@ -416,11 +419,18 @@ async function swAsk(path, body) {
   return res.json();                      // the launcher answers JSON for every outcome, refusals included
 }
 
+// The launcher is a program on the reader's own machine: a page opened from another one has none to ask. And one
+// that looks after an engine on another port cannot change the engine this page talks to.
+const enginePort = () => { const u = new URL(cfg.base || location.origin, location.href); return Number(u.port) || (u.protocol === "https:" ? 443 : 80); };
+const isLocal = () => ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+
 async function swLook() {
   if (sw.busy) return;
   sw.tried = true;
+  if (!isLocal()) { el.models.hidden = true; return; }
   try {
     const s = await swAsk("/models");
+    if (s.port && s.port !== enginePort()) { el.models.hidden = true; return; }
     sw.models = s.models || [];
     sw.running = s.running;
     sw.foreign = !!s.foreign;
@@ -439,6 +449,7 @@ function swLabel() {
   const m = sw.models.find((x) => x.id === sw.running);
   if (m) return m.label;
   const i = engine.info || {};            // an engine the launcher did not start: say what it is, from its own dims
+  if (modelName(i)) return modelName(i);
   if (i.hidden && i.layers) return `${fmt(i.hidden)}\u00d7${fmt(i.layers)}`;
   return engine.up ? "unknown model" : "no engine";
 }
