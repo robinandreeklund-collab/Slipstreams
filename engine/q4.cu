@@ -147,16 +147,34 @@ struct XJob { int expert, stream[8], pad[7]; };
 static_assert(sizeof(XJob) == 64 && mE % 4 == 0, "a job is four 16-byte words; the router's logits are read four at a load");
 template <int CODE>
 __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, const XJob *jobs,
-                      int N, int K, int njobs, int RW, int SL, int ystride, const int *live, int ng = 1, int xts = 2) { PDL_WAIT();
+                      int N, int K, int njobs, int RW, int SL, int ystride, const int *live, int ng = 1, int xts = 2, int early = 0) {
     extern __shared__ int ipart[];                           // [RW][SL][32 lanes][4]
     constexpr int W = CODE == 2 ? 24 : CODE == 3 ? 28 : 32, KS = CODE == 2 ? 12 : CODE == 3 ? 6 : 8, CW = CODE == 2 ? 24 : CODE == 3 ? 12 : 16;
     constexpr float CEN = CODE == 2 ? 32347.0f / 256.0f : CODE == 3 ? 21.0f : 28.5f;
     const int lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, warp = threadIdx.x >> 5;
     const int rw = warp / SL, sl = warp % SL, rb = blockIdx.x / njobs, jb = blockIdx.x % njobs, KT = K / 512;
-    if (jb >= *live) return;                                // the grid is laid out for the most jobs a step can have
+    // early: the jobs and the first tile's coarse words before the wait. Every edge between two kernels of the graph
+    // is programmatic (pdl_edges), the ones from another stream too, so a kernel may start while each of its
+    // parents is still running (past its own wait): only what the parents' parents wrote is complete. The experts'
+    // down product qualifies (its one parent is the activation; the router is further back); the gate and up
+    // product does not (the router's choice is one of its parents).
+#ifndef Q4MX_EARLY
+#define Q4MX_EARLY 1
+#endif
+    const bool ea = Q4MX_EARLY && early;
+    if (!ea) PDL_WAIT();
+    if (jb >= *live) { if (ea) PDL_WAIT(); return; }        // the grid is laid out for the most jobs a step can have
     const XJob J = jobs[jb];
     const int rs = rb * RW + rw;
     T += (size_t)J.expert * (N / 16) * KT * (W / 4) * 512; srow += (size_t)J.expert * N;
+    const int kt0 = sl * KT / SL;
+    uint32_t w0[Q4MX_EARLY ? CW : 1];
+    if (ea && rs * 16 < N) {
+        const uint4 *p0 = (const uint4 *)(T + ((size_t)rs * KT + kt0) * (W / 4) * 512) + lane;
+        #pragma unroll
+        for (int c = 0; c < CW / 4; ++c) { const uint4 v = p0[c * 32]; w0[4 * c] = v.x; w0[4 * c + 1] = v.y; w0[4 * c + 2] = v.z; w0[4 * c + 3] = v.w; }
+    }
+    if (ea) PDL_WAIT();
     const signed char *xp = J.stream[g] >= 0 ? x8 + (size_t)J.stream[g] * K : nullptr;
     int acc[4] = {};
     // A slice a group (ng == SL): the warp scales its own integers with its group's scale, asked for here.
@@ -169,8 +187,13 @@ __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float
     if (rs * 16 < N) for (int kt = sl * KT / SL; kt < (sl + 1) * KT / SL; ++kt) {
         uint32_t w[CW], fwv[4];
         const uint4 *p = (const uint4 *)(T + ((size_t)rs * KT + kt) * (W / 4) * 512) + lane;
-        #pragma unroll
-        for (int c = 0; c < CW / 4; ++c) { const uint4 v = p[c * 32]; w[4 * c] = v.x; w[4 * c + 1] = v.y; w[4 * c + 2] = v.z; w[4 * c + 3] = v.w; }
+        if (ea && kt == kt0) {
+            #pragma unroll
+            for (int i = 0; i < CW; ++i) w[i] = w0[i];
+        } else {
+            #pragma unroll
+            for (int c = 0; c < CW / 4; ++c) { const uint4 v = p[c * 32]; w[4 * c] = v.x; w[4 * c + 1] = v.y; w[4 * c + 2] = v.z; w[4 * c + 3] = v.w; }
+        }
         #pragma unroll
         for (int q = 0; q < 8; ++q) {
             if (CODE != 2 && !(q & 1)) { const uint4 v = p[(CW / 4 + q / 2) * 32]; fwv[0] = v.x; fwv[1] = v.y; fwv[2] = v.z; fwv[3] = v.w; }
@@ -466,9 +489,10 @@ __global__ void k4_mix_in_g(float *hs, const float *hcn, float *hn, const float 
     const int b = blockIdx.x / 2, gq = blockIdx.x % 2, i0 = threadIdx.x * E, warp = threadIdx.x >> 5;
     const size_t base = (size_t)b * K4 + (size_t)gq * G;
     // Before the wait: everything but y, the output of the kernel just before (under a programmatic launch every
-    // kernel before that one is complete): the streams, the inject weights, the router's choice and the shared
-    // expert's output (joined by a full edge). Without a write back (WB == 0) the kernel before may have written
-    // the streams themselves, and they wait.
+    // kernel before that one is complete): the streams, the inject weights and the router's choice. The shared
+    // expert's output waits: its down product is a parent too (an edge from the side stream, programmatic as every
+    // edge between kernels). Without a write back (WB == 0) the kernel before may have written the streams
+    // themselves, and they wait.
     float4 a0[E / 4], dsh[E / 4];
     float wr[mTOPK]; int lr[mTOPK]; float in = 0, wsg = 0;
     #pragma unroll
@@ -478,10 +502,12 @@ __global__ void k4_mix_in_g(float *hs, const float *hcn, float *hn, const float 
         #pragma unroll
         for (int r = 0; r < mTOPK; ++r) { wr[r] = wsel[b * mTOPK + r]; lr[r] = loc[b * mTOPK + r]; }
         wsg = sgw[b];
+    }
+    PDL_WAIT();
+    if (WB == 2) {
         #pragma unroll
         for (int e = 0; e < E; e += 4) dsh[e / 4] = *(const float4 *)(ysh + (size_t)b * nH + (i0 + e) % nH);
     }
-    PDL_WAIT();
     float v[E], ss = 0;
     #pragma unroll
     for (int e = 0; e < E; e += 4) {
@@ -1931,7 +1957,7 @@ struct Engine4 {
     int warmc = getenv("Q4_WARMC") ? atoi(getenv("Q4_WARMC")) : 8;   // chunks of up to this many columns warm the next layer as a step does
     int few = getenv("Q4_FEW") ? atoi(getenv("Q4_FEW")) : 5;
     bool ple4 = !getenv("Q4_PLE4") || atoi(getenv("Q4_PLE4"));
-    bool cs4 = !getenv("Q4_CS4") || atoi(getenv("Q4_CS4"));   // the step's DeltaNet convolution inside the state kernel (k4_gdn_cs4)   // the n-gram gate over four blocks a column (k4_ple_fin4)   // up to this many columns get blocks of their own in the small stages
+    bool cs4 = !getenv("Q4_CS4") || atoi(getenv("Q4_CS4"));
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
     void load_table(const std::string &dir) {
@@ -2034,11 +2060,11 @@ struct Engine4 {
     // SL). Sixteen was the form's own number; a multiprocessor moves about four warps at a time, so with sixteen on
     // it a tile takes four turns. Up to eight columns; a wider chunk keeps the form it was measured with.
     int mmw = getenv("Q4_MMW") ? atoi(getenv("Q4_MMW")) : 4, mxw = getenv("Q4_MXW") ? atoi(getenv("Q4_MXW")) : 4;
-    void mx(const QT &M, int N, const signed char *x, const float *xtp, float *y, const XJob *jobs, int ystride, int ng = 1, int xts = 2) {
+    void mx(const QT &M, int N, const signed char *x, const float *xtp, float *y, const XJob *jobs, int ystride, int ng = 1, int xts = 2, int early = 0) {
         const int KT = M.K / 512, SL = std::min(KT, 4);
         const int RW = rw_over > 0 ? rw_over : std::max(1, (B > 8 ? 16 : mxw) / SL), grid = (N + RW * 16 - 1) / (RW * 16) * J;
         const size_t sm = (size_t)RW * SL * 32 * 16;
-#define Q4MX(C) k_mmx<C><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, jobs, N, M.K, J, RW, SL, ystride, njobs, ng, xts)
+#define Q4MX(C) k_mmx<C><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, jobs, N, M.K, J, RW, SL, ystride, njobs, ng, xts, early)
         if (M.code == 2) Q4MX(2); else if (M.code == 3) Q4MX(3); else Q4MX(4);
 #undef Q4MX
     }
@@ -2306,7 +2332,7 @@ struct Engine4 {
             run("experts: gate+up product", [&] { if (wrot()) mx(l.egu, 2 * mI, x8, xtw, yg, j1, 2 * mI, nH / 512, XTW); else mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
             run("experts: activation", [&] { k4_act<mI><<<J * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs); });
             if (calf) cal_experts(cn[5], mI);
-            run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH); });
+            run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH, 1, 2, 1); });
             main_after(shared_done);
             owed = fuse && i + 1 != pLAYER;                  // the n-gram stage reads the streams before its layer's gate
             if (!owed) run("experts: sum and write back", [&] {
