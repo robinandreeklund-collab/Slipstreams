@@ -1403,3 +1403,6 @@ drafted launches, which the graph's last kernel advances (k4_bump). Layer 0 runs
     against 3,625 us
   HTTP drafted, best of 3, five alternating pairs, mean: story 544.8 against 540.8, explain 726.7 against 716.5,
     Once 579.2 against 579.3 tok/s; the same replies
+Not kept: the router's rows (2 MB of floats a layer) warmed with the second gate (Q4_WARMP bit 32). The logits take
+4.3 us in a launch against 1.5 hot, but the warm contends: a step 2,253 -> 2,267 us best, a launch of one column
+2.351 -> 2.364 ms, three 3.235 -> 3.228, six 4.031 -> 4.004.
