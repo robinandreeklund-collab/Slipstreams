@@ -1511,3 +1511,21 @@ Replies differ from the bf16 table's. Q4_NG4=0 keeps to the bf16 files.
 What the drafter gives by kind of text, same server, plain steps 389: Swedish chat 390-461, English chat 623, code
 931, an English sum with thinking 1,090. The eight bench texts are English and code; they do not speak for Swedish.
 Plain steps are 389 tok/s at 8,192 of context and 427 at 2,048: not yet explained.
+
+LONG CONVERSATIONS: THE ATTENTION'S SELECTION (2026-12-15)
+With a context above the attention's budget (2,048 keys) every launch scored all finished blocks of keys, a thread a
+block and a value at a time, also while everything fits and nothing is to be chosen: 176 us a step at position 200 and
+884 at 1,900 (the softmax itself 143 and 172), and past the budget it ranked every score against every other. Now:
+  no selection at all in launches whose positions stay within the budget (a second set of graphs, Engine4::beyond);
+  past it, scores 64 blocks a kernel block with a lane four values, the best 512 found by counting bytes of the scores;
+  the attention reads the chosen keys through their list, 2,048 keys and the tail whatever the position.
+Through the server, drafter on, 500 tokens of an HTML game behind a growing prompt, tok/s before and after:
+  prompt      34   1,213   2,288   3,343   5,028   6,661
+  before   1,147     910     835     721     619     514
+  after    1,212   1,060   1,034   1,004   1,122   1,051
+  plain      426     418     407     406     405     405
+Replies with and without the drafter are equal at all six. Against the old build: the same picks at all 4,096 positions
+below 2,048; above, 296 of 7,904 differ (the sums come in another order), the reply's next token hit 86.87 / 86.03 %
+against 86.99 / 86.16 %. The choice itself against the old one: 1 of 7,424,000 blocks not the same.
+Time to the first token still grows with the conversation, 1.2 s at 5,000 tokens: every turn reads all of it again.
+Not ported to 2B/9B: this selection is Qwen4's own.
