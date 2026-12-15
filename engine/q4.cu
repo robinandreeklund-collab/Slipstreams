@@ -1301,6 +1301,132 @@ __global__ void __cluster_dims__(4, 1, 1) k4_gdn_cs4(const float *proj, int stri
     cl_sync();
 }
 
+// A CHUNK'S DELTANET AS ONE KERNEL (k4_gdn_conv with its normalized q and k, k4_gdn_lazyr, k4_gdn_fin; the ring too
+// when the launch is narrow enough): a cluster of four blocks a (sequence, value head), k4_gdn_cs4's layout - thread
+// (warp w, lane) holds keys 4 r + w of value column quarter * 32 + lane - walking the segment's columns in order.
+// Every expression is the one of the kernel it replaces, in the same order: the convolution's four taps, the norms'
+// block_sum_w trees (the output's across the cluster, as cs4 does), the replay and the log of k4_gdn_lazyr, so the
+// floats are the same. Three kernels and their round trips through qkv, qkn, meta and out leave a layer.
+// ringin: each column writes its ring slot here (the launch has at most R - 3 columns); otherwise k4_gdn_ring after.
+__global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(const float *proj, int stride, const float *convw, float *ring, int R, const float *a_log,
+        const float *dt_bias, float *Sg, const float *gnorm, float *out, const Col *cc, const Seg *segs, float *lg, const Pend *pend, int ringin) {
+    __shared__ float red[gLD], redk[gLD], qs[gLD], ks[gLD], ps[4][32], po[4][32], sq[2][32];
+    const int quarter = blockIdx.x & 3, sh = blockIdx.x >> 2, si = sh / gVH, h = sh % gVH, t = threadIdx.x, kh = h / (gVH / gKH);
+    const int w = t >> 5, lane = t & 31, d = quarter * 32 + lane;
+    // Before the wait: the segment, the state, the replay of the held columns (k4_gdn_lazyr's), the weights.
+    const Seg sg = segs[si]; const Pend pd = pend[si];
+    if (sg.n == 0 && pd.np == 0) return;                    // the cluster's four blocks share the segment
+    float *const S = Sg + ((size_t)sg.slot * gVH + h) * gLD * gLD;
+    float sv[gLD / 4];
+    #pragma unroll
+    for (int r = 0; r < gLD / 4; ++r) sv[r] = S[(size_t)(4 * r + w) * gLD + d];
+    auto put = [&]() {
+        #pragma unroll
+        for (int r = 0; r < gLD / 4; ++r) S[(size_t)(4 * r + w) * gLD + d] = sv[r];
+    };
+    const int np = pd.np > 0 ? pd.np - 1 : 0, par = pd.par; const bool commit = pd.commit && sg.n > 0;
+    for (int i = 0; i < np; ++i) {
+        const float *e = gdn_log(lg, 1 - par, i, h); const float dec = e[0], delta = e[1 + gLD + d];
+        #pragma unroll
+        for (int r = 0; r < gLD / 4; ++r) sv[r] = GDN_UPD(sv[r], dec, e[1 + 4 * r + w], delta);
+    }
+    if (np && sg.n == 0) { put(); return; }
+    const int chq = kh * gLD + t, chk = gKH * gLD + kh * gLD + t, chv = 2 * gKH * gLD + h * gLD + d;
+    const int chs[3] = {chq, chk, chv};
+    float4 cw[3]; float *rg[3];
+    #pragma unroll
+    for (int j = 0; j < 3; ++j) { cw[j] = *(const float4 *)(convw + (size_t)chs[j] * 4); rg[j] = ring + ((size_t)sg.slot * gCONV + chs[j]) * R; }
+    const float ea = expf(a_log[h]), dtb = dt_bias[h], gn = gnorm[d];
+    const bool qkw = h % (gVH / gKH) == 0 && quarter == 0;
+    // The taps: the ring's values of the three positions before the segment, then each column's own input - k4_gdn_conv
+    // reads x3, x2, x1 from the earlier columns of the chunk where there are some and from the ring where not, which
+    // is the same three values a column (tp[j][0] the oldest).
+    float tp[3][3];
+    {   const int p0 = cc[sg.col0].pos;
+        #pragma unroll
+        for (int j = 0; j < 3; ++j) { tp[j][0] = rg[j][(p0 + 3 * R - 3) % R]; tp[j][1] = rg[j][(p0 + 3 * R - 2) % R]; tp[j][2] = rg[j][(p0 + 3 * R - 1) % R]; }
+    }
+    PDL_WAIT();
+    // A column's inputs from the in product, the next column's asked for while this one is computed.
+    float ncur[3], nda, nbe, nz;
+    auto fetch = [&](int b) {
+        const float *p = proj + (size_t)b * stride;
+        #pragma unroll
+        for (int j = 0; j < 3; ++j) ncur[j] = p[chs[j]];
+        nda = p[gCONV + gVH * gLD + h]; nbe = p[gCONV + gVH * gLD + gVH + h]; nz = p[gCONV + h * gLD + d];
+    };
+    fetch(sg.col0);
+    for (int i = 0; i < sg.n; ++i) {
+        const int b = sg.col0 + i, pos = cc[b].pos;
+        float cv[3], cur[3];
+        #pragma unroll
+        for (int j = 0; j < 3; ++j) cur[j] = ncur[j];
+        const float rda = nda, rbe = nbe, zg = nz;
+        if (i + 1 < sg.n) fetch(b + 1);
+        #pragma unroll
+        for (int j = 0; j < 3; ++j) {
+            cv[j] = silu(cw[j].x * tp[j][0] + cw[j].y * tp[j][1] + cw[j].z * tp[j][2] + cw[j].w * cur[j]);
+            tp[j][0] = tp[j][1]; tp[j][1] = tp[j][2]; tp[j][2] = cur[j];
+        }
+        const float q = cv[0], k = cv[1], v = cv[2];
+        const float dec = expf(-ea * softplus(rda + dtb)), beta = sigm(rbe);
+        // Both norms' trees (block_sum_w's, each in its own array) behind one barrier.
+        red[t] = q * q; redk[t] = k * k;
+        __syncthreads();
+        float nq, nk;
+        {   float a[gLD / 32], c[gLD / 32];
+            #pragma unroll
+            for (int x = 0; x < gLD / 32; ++x) { a[x] = red[x * 32 + lane]; c[x] = redk[x * 32 + lane]; }
+            #pragma unroll
+            for (int hh = gLD / 64; hh > 0; hh >>= 1)
+                #pragma unroll
+                for (int x = 0; x < hh; ++x) { a[x] += a[x + hh]; c[x] += c[x + hh]; }
+            nq = a[0]; nk = c[0];
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) { nq += __shfl_xor_sync(0xffffffffu, nq, o); nk += __shfl_xor_sync(0xffffffffu, nk, o); }
+        }
+        qs[t] = q * (1.0f / sqrtf(nq + 1e-6f)) / sqrtf((float)gLD); ks[t] = k * (1.0f / sqrtf(nk + 1e-6f));
+        __syncthreads();
+        float ska = 0;
+        #pragma unroll
+        for (int r = 0; r < gLD / 4; ++r) ska = fmaf(sv[r] * dec, ks[4 * r + w], ska);
+        ps[w][lane] = ska;
+        __syncthreads();
+        const float sk = ((ps[0][lane] + ps[1][lane]) + ps[2][lane]) + ps[3][lane];
+        const float delta = (v - sk) * beta;
+        float oa = 0;
+        #pragma unroll
+        for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, ks[4 * r + w], delta); sv[r] = sn; oa = fmaf(sn, qs[4 * r + w], oa); }
+        po[w][lane] = oa;
+        __syncthreads();
+        const float o = ((po[0][lane] + po[1][lane]) + po[2][lane]) + po[3][lane];
+        if (w == 0) sq[i & 1][lane] = o * o;
+        cl_sync();
+        if (w == 0) {
+            float a[4];
+            #pragma unroll
+            for (int x = 0; x < 4; ++x) a[x] = cl_ld(sq[i & 1] + lane, x);
+            a[0] += a[2]; a[1] += a[3]; float on = a[0] + a[1];
+            #pragma unroll
+            for (int x = 16; x > 0; x >>= 1) on += __shfl_xor_sync(0xffffffffu, on, x);
+            out[(size_t)b * gOUT + h * gLD + d] = gn * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(zg);
+        }
+        if (ringin) {
+            #pragma unroll
+            for (int j = 0; j < 3; ++j) if (j < 2 ? qkw : w == 0) rg[j][pos % R] = cur[j];
+        }
+        if (!commit && i == 0) put();                        // what is settled goes back before a guess touches it
+        else if (!commit) {
+            float *e = gdn_log(lg, par, i - 1, h);
+            if (w == 0) e[1 + gLD + d] = delta;
+            if (quarter == 0) { e[1 + t] = ks[t]; if (t == 0) e[0] = dec; }
+        }
+        // No barrier here: the squares alternate between two arrays, and a block rewrites one only after the next
+        // column's cluster barrier, which every block reaches after its reads of this one.
+    }
+    cl_sync();                                               // before any block leaves, the others' last squares are read
+    if (commit) put();
+}
 // Attention: queries (normalized, rotated), this token's keys and values into the cache, the indexer's queries and
 // raw key, and the key of a block of aRATIO tokens when this token completes it. One block per (stream, vector), one
 // thread per value.
@@ -2128,6 +2254,7 @@ struct Engine4 {
     int few = getenv("Q4_FEW") ? atoi(getenv("Q4_FEW")) : 5;
     bool ple4 = !getenv("Q4_PLE4") || atoi(getenv("Q4_PLE4"));
     bool cs4 = !getenv("Q4_CS4") || atoi(getenv("Q4_CS4"));
+    int cl4max = getenv("Q4_CL4") ? atoi(getenv("Q4_CL4")) : 5;   // 1 to 4 columns faster so (2.42 -> 2.38, 3.04 -> 2.93, 3.41 -> 3.33, 3.48 -> 3.44 ms a launch), six even, eight slower
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
     void load_table(const std::string &dir) {
@@ -2471,9 +2598,14 @@ struct Engine4 {
                 run("deltanet: in product", [&] { pm(l.in, proj, gNIN); });
                 const bool cin = cc && !lean_off, ringin = cin && B <= rslot - 3;
                 const bool fcs = !cc && cs4 && st4 && !calf;
-                if (!fcs) run("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot, cin ? qkn : nullptr, ringin);
+                // A chunk's DeltaNet in one kernel (k4_gdn_cl4) up to Q4_CL4 columns; 0: conv, state, norm apart.
+                const bool fcl = cc && cin && lazy && lazyr == 32 && !calf && !xskip && B <= cl4max;
+                if (fcl) run("deltanet: conv and state (chunk)", [&] {
+                    k4_gdn_cl4<<<csegs * gVH * 4, gLD, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, (float *)l.S, l.gnorm, gout, cc, cseg, l.lg, pendd, ringin ? 1 : 0);
+                    if (!ringin) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
+                if (!fcs && !fcl) run("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot, cin ? qkn : nullptr, ringin);
                     if (cc && !ringin && !(xskip & 1)) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
-                run("deltanet: state", [&] { if (cc) { if (!cin && !(xskip & 2)) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy && lazyr == 16) k4_gdn_lazyr<16><<<csegs * gVH * (gLD / 16), 64, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr == 8) k4_gdn_lazyr<8><<<csegs * gVH * (gLD / 8), 32, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr) k4_gdn_lazyr<32><<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy) k4_gdn_lazy<<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
+                if (!fcl) run("deltanet: state", [&] { if (cc) { if (!cin && !(xskip & 2)) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy && lazyr == 16) k4_gdn_lazyr<16><<<csegs * gVH * (gLD / 16), 64, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr == 8) k4_gdn_lazyr<8><<<csegs * gVH * (gLD / 8), 32, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr) k4_gdn_lazyr<32><<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy) k4_gdn_lazy<<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
                                                              else k4_gdn_seq<false><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, mslot); if (!(xskip & 4)) k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }
                     else if (fcs && mslot == 1) k4_gdn_cs4<true><<<B * gVH * 4, gLD, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, l.S, l.gnorm, gout, pos, 1);
                     else if (fcs) k4_gdn_cs4<false><<<B * gVH * 4, gLD, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, l.S, l.gnorm, gout, pos, mslot);

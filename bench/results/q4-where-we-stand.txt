@@ -1264,3 +1264,22 @@ stage adds the sixteen slices in the product's order from zero and applies the r
     kernel serves one column only
   HTTP undrafted, best of 3, the same replies: story 427.3, code 428.5, explain 426.9, table 417.7, France 427.1,
     Once 429.7, quicksort 423.1, thinking 427.9 tok/s (were 409 to 418); drafted unchanged within the spread
+
+A CHUNK'S DELTANET IN ONE KERNEL (UP TO FOUR COLUMNS)
+Two columns of one sequence (a verify launch) cost 3.04 ms where two streams' step costs 2.67: the step's DeltaNet is
+one cluster kernel (k4_gdn_cs4), a chunk's was four - the convolution with the normed q and k, the lazy state walk,
+the output norm, the ring. k4_gdn_cl4 is the chunk's in cs4's layout, a cluster of four blocks a (sequence, value
+head) walking the segment's columns: the taps slide in registers (the ring's three before the segment, then each
+column's own input, the values k4_gdn_conv read), the next column's inputs are asked for while this one computes,
+both norms' trees go behind one barrier, the output's squares alternate between two arrays so a column needs one
+cluster barrier, and the replay, the log and the commit are k4_gdn_lazyr's. The same expressions in the same order.
+  a launch of 1 / 2 / 3 / 4 columns: 2.416 -> 2.377, 3.042 -> 2.932, 3.409 -> 3.327, 3.480 -> 3.443 ms; six even
+    (4.03 / 4.01), eight slower (4.52 / 4.46): the columns are walked in turn, with barriers a column, where the four
+    kernels spread them. Used up to five columns (Q4_CL4, 0: the four kernels).
+  verify 1 to 8 columns 0 picks differ; dfcheck identical over 416 tokens, 676 -> 691 tok/s
+  HTTP drafted, best of 3, the same replies: story 492.8, code 963.3, explain 667.7, table 645.2, France 752.1,
+    Once 556.7, quicksort 1,120.3, thinking 782.7 tok/s
+Not kept: the experts' activation inside their down product (each block recomputing its job's activation, k_mmx
+ACT): the same floats, but the step 2,307 -> 2,334 us and every chunk width slower - the activation's barriers in
+front of the product cost more than the kernel boundary they remove. Nor the gate's slices added once by the last
+block of each set group (a ticket) instead of in every block of the up stage: 2,314 against 2,315 us.
