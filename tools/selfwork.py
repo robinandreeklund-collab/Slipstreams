@@ -31,7 +31,7 @@ was left, paused or at work; the first time it waits for Continue.
 import concurrent.futures as cf, ctypes, glob, hashlib, http.client, json, os, queue, re, statistics as st, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-LINE, PORT, LIVE, READS, ROOM = "self/35b", 8212, 8260, 5, 26000              # READS, ROOM: turns of reading, and characters read, before the model has to answer
+LINE, PORT, LIVE, READS, ROOM = "self/35b", 8212, 8260, 5, 22000              # READS, ROOM: turns of reading, and characters read, before the model has to answer
 FORM = ("One or more changes, each in one of these forms.\n"
         "Code inside a kernel you were given, the SEARCH text copied character for character and occurring once in those kernels:\n"
         "<<<<<<< SEARCH\nold lines\n=======\nnew lines\n>>>>>>> REPLACE\n"
@@ -221,14 +221,16 @@ class Work:
 
     # ---- the model
     def serve(self):
-        env = dict(self.env, ENGINE_CTX="24576", ENGINE_DRAFTER=self.drafter)
+        env = dict(self.env, ENGINE_CTX="20480", ENGINE_DRAFTER=self.drafter)
         self.server = subprocess.Popen([os.path.join(self.tree, "engine", "serve-self.exe"), self.pack, "s4", str(self.width), str(PORT)], env=env, cwd=self.tree,
                                        stdout=subprocess.DEVNULL, stderr=open(os.path.join(self.state, "server.log"), "w"))
         for _ in range(120):
             if self.server.poll() is not None: sys.exit("the server did not start: see server.log")
-            try: urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=1); self.live.set(chat=True); return
+            try: urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=1); self.live.set(chat=True); break
             except OSError: time.sleep(0.5)
-        sys.exit("the server does not answer")
+        else: sys.exit("the server does not answer")
+        kept = re.search(r"(\d+) slots keep", open(os.path.join(self.state, "server.log"), encoding="utf-8", errors="replace").read())
+        if not kept or int(kept[1]) < self.width: log(f"  WARNING: only {kept[1] if kept else 0} of {self.width} slots keep their conversation: every turn is read from the start")
 
     def stop(self):
         self.live.set(chat=False)
