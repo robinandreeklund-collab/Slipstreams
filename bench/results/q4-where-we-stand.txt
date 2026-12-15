@@ -1077,3 +1077,17 @@ HTTP, drafter, best of 3, the same build with D_HOT=0 / default (4,096 + 512) / 
   574.7 / 590.1 / 585.5, a table 578.5 / 568.5 / 552.6, 'The capital of France is' 660.8 / 676.5 / 671.2,
   'Once upon a time' 469.1 / 490.6 / 478.4, 'def quicksort(arr):' 961.5 / 973.8 / 977.0, thinking on
   710.5 / 698.8 / 708.0. The default is +1.2 % in the geometric mean; the same eight hashes in all three.
+
+THE N-GRAM GATE OVER FOUR BLOCKS A COLUMN
+
+The step's timeline had the n-gram gate (k4_ple_fin) at 33 us, once a step, on the main chain: the next kernel waited
+for it. One block of 1,024 threads read the column's 8,192 values, a thread's eight at a time, through one
+multiprocessor: 25.8 us even hot in L2. Every sum it takes is one residual stream's, so k4_ple_fin4 runs a block a
+stream and adds the stream's eight warps in the order quarter_sum does: the same floats (11e0b3e2).
+  hot 25.74 -> 7.26 us; the step 2.603 -> 2.582 ms; the chunk path's first half the same way (width 1 2.915 ->
+  2.888 ms a launch). Q4_PLE4=0 restores the one-block kernel.
+
+Tried without gain: a residual gate's down product (17 sets of rows, K = 8,192) over clusters of 2 to 8 blocks, the
+slices of K split between them and added by block 0 through distributed shared memory in the same order (the same
+floats): +15 to +30 us a step without programmatic launch, +140 to +300 us with it. The stage is latency, not
+blocks, and a cluster launch loses the early start. Not kept.

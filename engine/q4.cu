@@ -1435,6 +1435,47 @@ __global__ void k4_ple_fin(const float *ykv, float *hs, const float *nkey, const
         hs[(size_t)b * K4 + i] = qv[e] + (gv[e] + silu(acc));
     }
 }
+// k4_ple_fin over four blocks a column, one a residual stream: every sum it takes is a quarter's (one stream's),
+// so a block holds the quarter's eight warps and adds them in quarter_sum's order. One block of 1,024 threads read
+// the column's 8,192 values a thread's eight at a time through one multiprocessor: 25.8 us hot, 33 us in the step,
+// which waited for it. The same floats. Q4_PLE4=0: the one-block kernel.
+__device__ __forceinline__ float sum8w(float v, float *wsum) {   // quarter_sum for a block of exactly one quarter
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    const int warp = threadIdx.x >> 5;
+    if ((threadIdx.x & 31) == 0) wsum[warp] = v;
+    __syncthreads();
+    float s = 0;
+    for (int i = 0; i < (int)(blockDim.x >> 5); ++i) s += wsum[i];
+    __syncthreads();
+    return s;
+}
+template <bool CHUNK>
+__global__ void k4_ple_fin4(const float *ykv, float *hs, const float *nkey, const float *nquery, const float *nconv, const float *convw, float *ring, int P, const int *posd, float *pgv, float *pgn) { PDL_WAIT();
+    __shared__ float wsum[32];
+    constexpr int E = EQ(K4);
+    const int b = blockIdx.x >> 2, i0 = ((blockIdx.x & 3) * blockDim.x + threadIdx.x) * E;
+    float key[E], qv[E], ssk = 0, ssq = 0;
+    for (int e = 0; e < E; ++e) { key[e] = ykv[(size_t)b * 5 * nH + i0 + e]; qv[e] = hs[(size_t)b * K4 + i0 + e]; ssk = fmaf(key[e], key[e], ssk); ssq = fmaf(qv[e], qv[e], ssq); }
+    const float ik = 1.0f / sqrtf(sum8w(ssk, wsum) / nH + eps), iq = 1.0f / sqrtf(sum8w(ssq, wsum) / nH + eps);
+    float dot = 0;
+    for (int e = 0; e < E; ++e) dot = fmaf(key[e] * ik * nkey[i0 + e], qv[e] * iq * nquery[i0 + e], dot);
+    float g = sum8w(dot, wsum) / sqrtf((float)nH);
+    g = sqrtf(fmaxf(fabsf(g), 1e-6f)) * (g > 0 ? 1.0f : g < 0 ? -1.0f : 0.0f);
+    const float sg = sigm(g);
+    float gv[E], ssg = 0;
+    for (int e = 0; e < E; ++e) { gv[e] = sg * ykv[(size_t)b * 5 * nH + K4 + (i0 + e) % nH]; ssg = fmaf(gv[e], gv[e], ssg); }
+    const float ig = 1.0f / sqrtf(sum8w(ssg, wsum) / nH + eps);
+    if (CHUNK) { for (int e = 0; e < E; ++e) { const int i = i0 + e; pgv[(size_t)b * K4 + i] = gv[e]; pgn[(size_t)b * K4 + i] = gv[e] * ig * nconv[i]; } return; }
+    const int pos = posd[b];
+    for (int e = 0; e < E; ++e) {
+        const int i = i0 + e;
+        float *rg = ring + (size_t)b * P * K4 + i; const float *w = convw + (size_t)i * 4;
+        const float gvn = gv[e] * ig * nconv[i];
+        const float acc = w[0] * rg[(size_t)((pos + 3 * P - 9) % P) * K4] + w[1] * rg[(size_t)((pos + 3 * P - 6) % P) * K4] + w[2] * rg[(size_t)((pos + 3 * P - 3) % P) * K4] + w[3] * gvn;
+        rg[(size_t)(pos % P) * K4] = gvn;
+        hs[(size_t)b * K4 + i] = qv[e] + (gv[e] + silu(acc));
+    }
+}
 // k4_ple_fin for a chunk, in three launches: the gated value and its normalized form of every column (a), the
 // convolution over the columns before and the ring (b), the ring (c).
 __global__ void k4_ple_fin_a(const float *ykv, const float *hs, const float *nkey, const float *nquery, const float *nconv, float *pgv, float *pgn) { PDL_WAIT();
@@ -1780,7 +1821,8 @@ struct Engine4 {
     int xskip = getenv("Q4_XSKIP") ? atoi(getenv("Q4_XSKIP")) : 0;
     int lazyr = getenv("Q4_LAZYR") ? atoi(getenv("Q4_LAZYR")) : 32; bool st4 = !getenv("Q4_ST4") || atoi(getenv("Q4_ST4"));   // the state over a cluster of four blocks a head (k4_gdn_state4)   // timing experiments: leave a kernel out (the tokens mean nothing then)
     int warmc = getenv("Q4_WARMC") ? atoi(getenv("Q4_WARMC")) : 8;   // chunks of up to this many columns warm the next layer as a step does
-    int few = getenv("Q4_FEW") ? atoi(getenv("Q4_FEW")) : 5;   // up to this many columns get blocks of their own in the small stages
+    int few = getenv("Q4_FEW") ? atoi(getenv("Q4_FEW")) : 5;
+    bool ple4 = !getenv("Q4_PLE4") || atoi(getenv("Q4_PLE4"));   // the n-gram gate over four blocks a column (k4_ple_fin4)   // up to this many columns get blocks of their own in the small stages
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
     void load_table(const std::string &dir) {
@@ -2084,9 +2126,11 @@ struct Engine4 {
                     else k4_ple_rows<<<B, nH / 4, 0, s>>>(tok, hist, pmult, psizes, poffs, table_dev, f32tab, plekv.sign, x8, xt, cc); });
                         if (calf) cal_x("ple.kv", x8, xt, B, nH);
                 run("n-gram: product", [&] { mm(plekv, x8, xt, ykv, 5 * nH); });
-                if (!cc) run("n-gram: gate", [&] { k4_ple_fin<<<B, K4 / EQ(K4), 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pconvw, pring, pslot, pos); });
+                if (!cc && ple4) run("n-gram: gate", [&] { k4_ple_fin4<false><<<B * 4, K4 / EQ(K4) / 4, 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pconvw, pring, pslot, pos, nullptr, nullptr); });
+                else if (!cc) run("n-gram: gate", [&] { k4_ple_fin<<<B, K4 / EQ(K4), 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pconvw, pring, pslot, pos); });
                 else run("n-gram: gate", [&] {
-                    k4_ple_fin_a<<<B, K4 / EQ(K4), 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pgv, pgn);
+                    if (ple4) k4_ple_fin4<true><<<B * 4, K4 / EQ(K4) / 4, 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pconvw, pring, pslot, nullptr, pgv, pgn);
+                    else k4_ple_fin_a<<<B, K4 / EQ(K4), 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pgv, pgn);
                     k4_ple_fin_b<<<B, 1024, 0, s>>>(pgv, pgn, hs, pconvw, pring, cc, pslot);
                     k4_ple_ring<<<B, 1024, 0, s>>>(pgn, pring, cc, pslot); });
             }
@@ -2190,6 +2234,8 @@ struct Engine4 {
                       bench1("gate: down product", [&] { mmg(h.mix, x8, xtw, ymix, MIXN, K4 / 512, XTW); }); }
         bench1("gate: norm (one block a group)", [&] { k4_mix_in_g<0><<<B * 2, K4 / 16, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtg, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr); });
         bench1("gate: down product (2 groups)", [&] { mmg(h.mix, x8, xtg, ymix, MIXN); });
+        bench1("n-gram: gate", [&] { k4_ple_fin<<<B, K4 / EQ(K4), 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pconvw, pring, pslot, posd); });
+        bench1("n-gram: gate (4 blocks)", [&] { k4_ple_fin4<false><<<B * 4, K4 / EQ(K4) / 4, 0, s>>>(ykv, hs, pnkey, pnquery, pnconv, pconvw, pring, pslot, posd, nullptr, nullptr); });
         bench1("gate: up and mix", [&] { k4_mix_up1<Q4_UPJ><<<B * (nH / Q4_UPJ), Q4_UPJ * nHC * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inj); });
         bench1("gate: up and mix (old)", [&] { k4_mix_up<1><<<B * (nH / 64), 256 * Q4_UPT, 0, s>>>(ymix, hn, h.mixu, xf, inj, B); });
         bench1("gate: round (one block)", [&] { k4_emit<nH><<<B, nH / EQ(nH), 0, s>>>(xf, nH, l.in.sign, x8, xt); });
