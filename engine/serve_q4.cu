@@ -107,6 +107,7 @@ struct Server4 {
     // Off by default (ENGINE_SUFMIN=8 turns it on; it needs Q4_RSLOTS above SW): on the eight bench texts it matched
     // 6 to 36 times and 10 to 11 % of its guesses held, and the code replies were slower (quicksort 789 against 873).
     int sufmin = getenv("ENGINE_SUFMIN") ? atoi(getenv("ENGINE_SUFMIN")) : 0, SW = 16; long long nsuf = 0, sufg = 0, sufc = 0;
+    FILE *idlog = getenv("ENGINE_IDLOG") ? fopen(getenv("ENGINE_IDLOG"), "a") : nullptr;
     FILE *dlog = getenv("ENGINE_DRAFTLOG") ? fopen(getenv("ENGINE_DRAFTLOG"), "w") : nullptr;   // a block a line: columns that held, then each guess's share
     std::vector<int> lastpick, cur;                          // per slot its last pick; the slots of the launch in flight, in column order
 
@@ -266,6 +267,10 @@ struct Server4 {
     void flush(Run4 &r) { std::string piece; r.u8.push("", piece, true); if (r.phase < 2) text(r, r.phase, piece); r.u8 = Utf8Stream(); }
     void finish(Run4 &r, const char *why) {
         flush(r); r.finished = true;
+        if (idlog) {                                         // ENGINE_IDLOG: a request a line, prompt and reply ids, for training the drafter
+            for (int v : r.job->prompt) fprintf(idlog, "%d ", v);
+            fprintf(idlog, "|"); for (int v : r.ids) fprintf(idlog, " %d", v); fprintf(idlog, "\n"); fflush(idlog);
+        }
         if (r.job->conn < 0) {                               // scripted request: print the ids
             printf("REQ %s:", r.job->id.c_str()); for (int v : r.ids) printf(" %d", v); printf("\n");
             return;

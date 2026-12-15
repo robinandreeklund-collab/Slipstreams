@@ -117,18 +117,24 @@ else is in the batch.
 
 ### Qwen4-35B-A3B
 
-The real weights in the own format at 4 bits (17.3 GB of coded matrices), answering through HTTP, measured with
-`bench/bench.py`, 256 tokens per request, greedy. Tokens per second in total / time to first token, first server
-(2026-12-13; a retake with the current engine is in progress):
+The real weights in the own format at 4 bits (17.3 GB of coded matrices), answering through HTTP. Measured
+2026-12-15 with `bench/loadgen.cpp`: a different prompt per request, 256 tokens each, greedy, median of three runs,
+32 slots at context 2048. Tokens per second in total / time to first token:
 
-| Concurrent requests | Slipstream, own format 4 bits |
-|---|---|
-| 1 | 188 / 32 ms |
-| 4 | 566 / 54-63 ms |
-| 8 | 1,048 / 105-113 ms |
-| 32 | 2,901-2,903 / 321-332 ms |
+| Concurrent requests | No drafter | Server with the DFlash2 drafter |
+|---|---|---|
+| 1 | 424 / 7.3 ms | 820 / 10.0 ms |
+| 2 | 656 / 8.0 ms | 652 / 8.4 ms |
+| 4 | 1,034 / 10.7 ms | 1,023 / 10.8 ms |
+| 8 | 1,476 / 12.7 ms | 1,461 / 13.2 ms |
+| 16 | 1,870 / 20.7 ms | 1,849 / 21.4 ms |
+| 32 | 2,629 / 34.6 ms | 2,561 / 35.2 ms |
 
-**One stream since then (2026-12-15).** The table above is the first server. One request over HTTP now, 512 tokens
+The drafter only drafts for a lone request so far; from two requests the server decodes without it. With different
+prompts the requests choose different experts, so at 32 the step reads nearly every expert (12.2 ms a step against
+about 9.7 ms to read all 17.3 GB once); that is where drafting several requests at once has the most to give.
+
+**One stream, longer replies (2026-12-15).** One request over HTTP, 512 tokens
 asked, greedy, best of three (`bench/one_stream.py`), with the weights calibrated through the engine (KL 0.065 to the
 float model, 91 % top-1 on held-out text):
 

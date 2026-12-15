@@ -2795,7 +2795,7 @@ int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile] [--vary] [--variant v] [--chunk columns [--seg positions]] [--logits out.bin [--docs file] [--calib out.cal]] [--verify columns]\n"); return 1; }
     static Engine4 e;
     bool benchm = false, widthmap = false;
-    std::vector<int> prompt; const char *dfdir = nullptr; int n_new = 8, streams = 1, ctx = 256, variant = 0, chunk = 0, seg = 0, verify = 0, draft = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr, *docsf = nullptr, *logitsf = nullptr, *calibf = nullptr;
+    std::vector<int> prompt; const char *dfdir = nullptr; int n_new = 8, streams = 1, ctx = 256, variant = 0, chunk = 0, seg = 0, verify = 0, draft = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr, *docsf = nullptr, *logitsf = nullptr, *calibf = nullptr, *tapsf = nullptr;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--drafter" && i + 1 < argc) dfdir = argv[++i];
@@ -2817,7 +2817,58 @@ int main(int argc, char **argv) {
         else if (a == "--docs" && i + 1 < argc) docsf = argv[++i];
         else if (a == "--logits" && i + 1 < argc) logitsf = argv[++i];
         else if (a == "--calib" && i + 1 < argc) calibf = argv[++i];
+        else if (a == "--taps" && i + 1 < argc) tapsf = argv[++i];
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
+    }
+    if (tapsf) {
+        // --taps <out> --docs <file>: the drafter's training data. Every line of --docs is a document (token ids); they
+        // run side by side, one stream each, by steps. For every position of every document, document after document:
+        // <out> gets the five taps the drafter reads (layers 19, 23, 27, 31, 35) as bfloat16 [5][2048], and
+        // <out>.pick the engine's greedy pick after that position (int32), which in a reply the engine wrote is the
+        // document's next token.
+        std::vector<std::vector<int>> docs;
+        FILE *f = docsf ? fopen(docsf, "r") : nullptr; if (!f) { fprintf(stderr, "--taps needs --docs\n"); return 1; }
+        std::string line; int c;
+        while ((c = fgetc(f)) != EOF || !line.empty()) {
+            if (c == '\n' || c == EOF) {
+                std::vector<int> d; for (char *q = strtok(&line[0], ", \r\t"); q; q = strtok(nullptr, ", \r\t")) d.push_back(atoi(q));
+                if (!d.empty()) docs.push_back(d);
+                line.clear(); if (c == EOF) break;
+            } else line += (char)c;
+        }
+        fclose(f);
+        size_t T = 0; std::vector<long long> first(docs.size() + 1, 0);
+        for (size_t d = 0; d < docs.size(); ++d) { T = std::max(T, docs[d].size()); first[d + 1] = first[d] + (long long)docs[d].size(); }
+        if (docs.empty() || (int)T > ctx) { fprintf(stderr, "--taps: every document within --ctx\n"); return 1; }
+        const int D = (int)docs.size();
+        e.load(argv[1], argv[2], D, ctx, 0); e.configure(D);
+        static const int tl[] = {19, 23, 27, 31, 35};
+        e.ntap = 5; for (int t = 0; t < 5; ++t) e.taps[t] = tl[t];
+        CK(cudaMalloc(&e.dtap, (size_t)5 * e.B8 * nH * sizeof(float)));
+        e.capture();
+        const std::string pf = std::string(tapsf) + ".pick";
+        FILE *tf = fopen(tapsf, "wb"), *pkf = fopen(pf.c_str(), "wb"); if (!tf || !pkf) { fprintf(stderr, "cannot write %s\n", tapsf); return 1; }
+        std::vector<int> tk(e.B8, 0), pk(e.B8); std::vector<float> tv((size_t)5 * D * nH); std::vector<uint16_t> row((size_t)5 * nH);
+        const auto a = std::chrono::steady_clock::now();
+        for (size_t n = 0; n < T; ++n) {
+            for (int b = 0; b < D; ++b) tk[b] = n < docs[b].size() ? docs[b][n] : 0;
+            CK(cudaMemcpy(e.ctl, tk.data(), e.B8 * 4, cudaMemcpyHostToDevice));
+            if (e.hostrows) for (int b = 0; b < D; ++b) e.rows(b, tk[b]);
+            CK(cudaGraphLaunch(e.graph, e.s)); CK(cudaStreamSynchronize(e.s));
+            CK(cudaMemcpy(tv.data(), e.dtap, tv.size() * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(pk.data(), e.pick, e.B8 * 4, cudaMemcpyDeviceToHost));
+            for (int b = 0; b < D; ++b) {
+                if (n >= docs[b].size()) continue;
+                for (int t = 0; t < 5; ++t) for (int i = 0; i < nH; ++i) {      // round to nearest even, as bfloat16 does
+                    uint32_t u; memcpy(&u, &tv[((size_t)t * D + b) * nH + i], 4); u += 0x7fffu + ((u >> 16) & 1u); row[(size_t)t * nH + i] = (uint16_t)(u >> 16);
+                }
+                const long long at = first[b] + (long long)n;
+                _fseeki64(tf, at * 5 * nH * 2, SEEK_SET); fwrite(row.data(), 2, row.size(), tf);
+                _fseeki64(pkf, at * 4, SEEK_SET); fwrite(&pk[b], 4, 1, pkf);
+            }
+        }
+        fclose(tf); fclose(pkf);
+        printf("taps: %d documents, %lld positions to %s in %.1f s\n", D, first[D], tapsf, std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count());
+        return 0;
     }
     if (logitsf || dump) e.need_logits = true;                // they read the logits; a greedy run never writes them
     if (logitsf) {
