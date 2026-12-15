@@ -67,7 +67,7 @@ __global__ void k4s_mail_out(const int *pick, int *mail, int n, int *counter) { 
 struct Run4 {                                                // a request in a slot
     std::shared_ptr<Job> job; int slot = 0, produced = 0, scheduled = 0; bool closing = false, finished = false, first = true;
     int phase = 1; bool started[2] = {false, false};         // phase: 0 reasoning, 1 content, 2 inside tool calls (held back until the end)
-    Utf8Stream u8; std::string acc[2]; std::vector<int> ids; clk::time_point t0;
+    Utf8Stream u8; std::string acc[2]; std::vector<int> ids; clk::time_point t0, t1;   // t1: the first token
 };
 struct Slot4 { std::shared_ptr<Run4> run; int fed = 0, pos = 0, p1 = 0, p2 = 0; bool stepwise = false; };   // p1, p2: the last two tokens fed
 struct Scripted4 { int step; std::shared_ptr<Job> job; };
@@ -245,7 +245,15 @@ struct Server4 {
     }
     std::string usage(const Run4 &r) const {
         const int p = (int)r.job->prompt.size();
-        return ",\"usage\":{\"prompt_tokens\":" + std::to_string(p) + ",\"completion_tokens\":" + std::to_string(r.produced) + ",\"total_tokens\":" + std::to_string(p + r.produced) + "}";
+        // The engine's own clock, as serve.cu gives it: time to the first token, the time the rest took, and the
+        // rate over that stretch - with the drafter, the rate a socket cannot see.
+        char t[160] = "";
+        if (r.produced) {
+            const double ttft = ms(r.t0, r.t1), rest = ms(r.t1, clk::now());
+            snprintf(t, sizeof t, ",\"ttft_ms\":%.2f,\"decode_ms\":%.2f,\"tokens_per_second\":%.1f",
+                     ttft, rest, r.produced > 1 && rest > 0 ? (r.produced - 1) * 1e3 / rest : 0.0);
+        }
+        return ",\"usage\":{\"prompt_tokens\":" + std::to_string(p) + ",\"completion_tokens\":" + std::to_string(r.produced) + ",\"total_tokens\":" + std::to_string(p + r.produced) + t + "}";
     }
     // The leading white space of a channel is dropped (the model opens its reasoning and its answer with line ends).
     void text(Run4 &r, int ch, std::string piece) {
@@ -296,6 +304,7 @@ struct Server4 {
     // One generated token of a request. limit: it is the last one the request may have. True if the request ended.
     bool token(const std::shared_ptr<Run4> &rp, int t, bool limit) {
         Run4 &r = *rp; std::string tb, piece;
+        if (!r.produced) r.t1 = clk::now();
         ++r.produced; ++ntok; r.ids.push_back(t);
         const bool eos = !r.job->ignore_eos && (tok.is_eos(t) || t == END);
         if (!eos) {
