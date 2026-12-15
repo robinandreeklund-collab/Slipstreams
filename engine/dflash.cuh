@@ -531,6 +531,59 @@ __global__ void d_act_w(const float *gu, const float *sign, signed char *x8, flo
     rot512_round(v, xs, &qmax, x8 + (size_t)b * dI + j * 512, xtw + (size_t)b * XTW + j * 2);
 }
 
+// A product's input rounded straight from what it is made of, in k4_emit_w's form (a block a piece of 512, H(4) x H(512)):
+// every block reads the four pieces of its group anyway, so the stage before it comes along. NORM (MODE 0): x is
+// the residual stream, normed with w (each block sums the whole row), and the block's own piece of the normed row is
+// written to y for the convolution after the product. CONV (MODE 1): x is the normed row, the value the two-tap
+// convolution d_conv computes (w its base, corr the product's corrections, place 0). One kernel a stage less, twice
+// a side, five layers.
+template <int MODE>
+__global__ void d_emit_f(const float *x, const float *w, const float *corr, float *y, const float *sign, signed char *x8, float *xtw) {
+    constexpr int M = dH / 512;
+    static_assert(qblock(dH) == dH && M <= 4, "one rotation group a row");
+    __shared__ __align__(16) float xs[512]; __shared__ int qmax; __shared__ float wsum[4];
+    const int b = blockIdx.x / M, j = blockIdx.x % M, i0 = threadIdx.x * 4, lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    float4 g[M], wv[M], cv[M];
+    #pragma unroll
+    for (int m = 0; m < M; ++m) { g[m] = *(const float4 *)(sign + m * 512 + i0); wv[m] = *(const float4 *)(w + m * 512 + i0); if (MODE == 1) cv[m] = *(const float4 *)(w + dH + m * 512 + i0); }
+    PDL_WAIT();
+    float4 a[M];
+    #pragma unroll
+    for (int m = 0; m < M; ++m) a[m] = *(const float4 *)(x + (size_t)b * dH + m * 512 + i0);
+    if (MODE == 0) {
+        float q = 0;
+        #pragma unroll
+        for (int m = 0; m < M; ++m) { q = fmaf(a[m].x, a[m].x, q); q = fmaf(a[m].y, a[m].y, q); q = fmaf(a[m].z, a[m].z, q); q = fmaf(a[m].w, a[m].w, q); }
+        #pragma unroll
+        for (int o = 16; o > 0; o >>= 1) q += __shfl_xor_sync(0xffffffffu, q, o);
+        if (lane == 0) wsum[warp] = q;
+        __syncthreads();
+        const float gn = rsqrtf(((wsum[0] + wsum[1]) + (wsum[2] + wsum[3])) / dH + (float)D_EPS);
+        #pragma unroll
+        for (int m = 0; m < M; ++m) {
+            a[m] = make_float4(a[m].x * gn * wv[m].x, a[m].y * gn * wv[m].y, a[m].z * gn * wv[m].z, a[m].w * gn * wv[m].w);
+            if (m == j) *(float4 *)(y + (size_t)b * dH + m * 512 + i0) = a[m];
+        }
+    } else {
+        #pragma unroll
+        for (int m = 0; m < M; ++m) {
+            const float4 pv = b > 0 ? *(const float4 *)(x + (size_t)(b - 1) * dH + m * 512 + i0) : make_float4(0, 0, 0, 0);
+            const int gi = (m * 512 + i0) / dCG;                 // a thread's four values share a group (dCG >= 4)
+            const float c0 = corr[(size_t)b * dCW + gi], c1 = corr[(size_t)b * dCW + (dH / dCG) + gi];
+            a[m] = make_float4((wv[m].x + c0) * a[m].x + (cv[m].x + c1) * pv.x, (wv[m].y + c0) * a[m].y + (cv[m].y + c1) * pv.y,
+                               (wv[m].z + c0) * a[m].z + (cv[m].z + c1) * pv.z, (wv[m].w + c0) * a[m].w + (cv[m].w + c1) * pv.w);
+        }
+    }
+    float v[4] = {0, 0, 0, 0};
+    #pragma unroll
+    for (int m = 0; m < M; ++m) {
+        const float sg = (__popc(j & m) & 1) ? -1.0f : 1.0f;
+        v[0] = fmaf(a[m].x * g[m].x, sg, v[0]); v[1] = fmaf(a[m].y * g[m].y, sg, v[1]); v[2] = fmaf(a[m].z * g[m].z, sg, v[2]); v[3] = fmaf(a[m].w * g[m].w, sg, v[3]);
+    }
+    rot512_round(v, xs, &qmax, x8 + (size_t)b * dH + j * 512, xtw + (size_t)b * XTW + j * 2);
+}
+static_assert(dCG % 4 == 0, "a thread's four values in one group of the convolution's corrections");
+
 __global__ void d_add(float *dst, const float *src, int n) { PDL_WAIT();
     const int b = blockIdx.x, sl = dH / gridDim.y, i0 = blockIdx.y * sl;
     for (int i = i0 + threadIdx.x; i < i0 + sl; i += blockDim.x) dst[(size_t)b * dH + i] += src[(size_t)b * dH + i];
@@ -556,7 +609,7 @@ struct Drafter {
     // D_WROT=0: the rounding before a product in one block of sixteen warps a position again. Default: the target's
     // wide rotation (k4_emit_w), four blocks of four warps a position and a scale a piece of 512. A proposal has
     // some twenty-seven of these roundings. It changes the drafter's floats, never the reply: the target decides.
-    float *xtw = nullptr; bool wrot = !getenv("D_WROT") || atoi(getenv("D_WROT")), actw = !getenv("D_ACTW") || atoi(getenv("D_ACTW"));
+    float *xtw = nullptr; bool wrot = !getenv("D_WROT") || atoi(getenv("D_WROT")), actw = !getenv("D_ACTW") || atoi(getenv("D_ACTW")), femit = !getenv("D_FEMIT") || atoi(getenv("D_FEMIT"));
     // D_VOC: the drafter proposes only among the head's first D_VOC rows (rounded to 16). The tokenizer numbers its
     // pieces in the order they were merged, which is roughly how common they are, so the first rows are the words a
     // proposal mostly needs; a guess outside them is never made, and the target decides as always.
@@ -792,17 +845,23 @@ struct Drafter {
         d_embed<<<dBLOCK, 256, 0, s>>>(e->embed, tokd, hd);
         if (timed) { CK(cudaStreamSynchronize(s)); tq = std::chrono::steady_clock::now(); ++trounds; }
         const bool dm = dumpdir && !dumped++;
+        const bool fz = femit && conv && wrot && !dm && !timed;
         if (dm) { FILE *fp = fopen((std::string(dumpdir) + "/nctx.txt").c_str(), "w"); fprintf(fp, "%d", nctx); fclose(fp); }
         if (dm) dump("emb.bin", hd, (size_t)dBLOCK * dH);
         tick(0);
         for (int i = 0; i < dL; ++i) {
             DLay &l = L[i];
             // attention side: norm, the two-tap convolution before it, the heads, o, the convolution after it
+            if (fz) {                                         // the norm and the convolution inside the roundings (d_emit_f)
+                d_emit_f<0><<<dBLOCK * (dH / 512), 128, 0, s>>>(hd, l.in_norm, nullptr, hn, l.ac.sign, x8, xtw); e->mmg(l.ac, x8, xtw, cw, dCW, dH / 512, XTW, 8);
+                d_emit_f<1><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, l.ac_base, cw, nullptr, l.qkv.sign, x8, xtw); e->mmg(l.qkv, x8, xtw, qkvb, dQKV, dH / 512, XTW, 8);
+            } else {
             d_norm<<<dim3(dBLOCK, dNSPL), 512, 0, s>>>(hd, l.in_norm, hn, dH);
             const float *ain = hn;
             if (conv) { prod(l.ac, hn, blk, cw, dCW); d_conv<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hn, l.ac_base, cw, tmp, 0); ain = tmp; }
             if (dm) { char n[32]; snprintf(n, 32, "ain_%d.bin", i); dump(n, ain, (size_t)dBLOCK * dH); }
             prod(l.qkv, ain, blk, qkvb, dQKV);
+            }
             d_rope<<<dBLOCK * (dQH + dKVH), 128, 0, s>>>(qkvb, l.q_norm, l.k_norm, posd, blk, rotp);
             if (attn_old) d_attn<<<dBLOCK * dQH, dHD, 0, s>>>(qkvb, ctxK[i], ctxV[i], att, posd);
             else { d_attn_part<<<dBLOCK * dKVH * (dANC + 1), dHD, 0, s>>>(qkvb, ctxK[i], ctxV[i], aW, aMS, posd);
@@ -815,10 +874,15 @@ struct Drafter {
             if (dm) { char n[32]; snprintf(n, 32, "hm_%d.bin", i); dump(n, hd, (size_t)dBLOCK * dH); }
             tick(1);
             // the feed-forward side, the same shape
+            if (fz) {
+                d_emit_f<0><<<dBLOCK * (dH / 512), 128, 0, s>>>(hd, l.post_norm, nullptr, hn, l.mc.sign, x8, xtw); e->mmg(l.mc, x8, xtw, cw, dCW, dH / 512, XTW, 8);
+                d_emit_f<1><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, l.mc_base, cw, nullptr, l.gu.sign, x8, xtw); e->mmg(l.gu, x8, xtw, gub, 2 * dI, dH / 512, XTW, 8);
+            } else {
             d_norm<<<dim3(dBLOCK, dNSPL), 512, 0, s>>>(hd, l.post_norm, hn, dH);
             const float *min_ = hn;
             if (conv) { prod(l.mc, hn, blk, cw, dCW); d_conv<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hn, l.mc_base, cw, tmp, 0); min_ = tmp; }
             prod(l.gu, min_, blk, gub, 2 * dI);
+            }
             if (wrot && actw) { d_act_w<<<dBLOCK * (dI / 512), 128, 0, s>>>(gub, l.down.sign, a8, xtw); e->mmg(l.down, a8, xtw, tmp, dH, dI / 512, XTW, 8); }
             else { d_act<<<dBLOCK, dI / 8, 0, s>>>(gub, l.down.sign, a8, at); e->mm(l.down, a8, at, tmp, dH, 8); }
             if (conv) d_conv<true><<<dim3(dBLOCK, dSPL), 256, 0, s>>>(tmp, l.mc_base, cw, hd, 1);
@@ -826,10 +890,11 @@ struct Drafter {
             if (dm) { char n[32]; snprintf(n, 32, "hd_%d.bin", i); dump(n, hd, (size_t)dBLOCK * dH); }
             tick(2);
         }
-        d_norm<<<dim3(dBLOCK, dNSPL), 512, 0, s>>>(hd, outn, hn, dH);
-        if (dm) dump("final.bin", hn, (size_t)dBLOCK * dH);
         const bool toph = wrot && toph_want && !dm;
-        if (toph) { k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, 8, voc, hotd, nhot); }
+        if (fz && toph) d_emit_f<0><<<dBLOCK * (dH / 512), 128, 0, s>>>(hd, outn, nullptr, hn, e->head.sign, x8, xtw);
+        else d_norm<<<dim3(dBLOCK, dNSPL), 512, 0, s>>>(hd, outn, hn, dH);
+        if (dm) dump("final.bin", hn, (size_t)dBLOCK * dH);
+        if (toph) { if (!fz) k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, 8, voc, hotd, nhot); }
         else prod(e->head, hn, blk, logits, nV);            // the target's own head, shared
         tick(3);
         if (selector) {                                     // top candidates a position, then the walk through them

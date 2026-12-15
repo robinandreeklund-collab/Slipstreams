@@ -1329,3 +1329,13 @@ state's walk in registers alone, every column's output norm after one cluster ba
 squares were rounded as the stored ones had been (__fmul_rn: otherwise contracted into the tree's additions, 6 picks
 differ), but no faster - one column 2.355 -> 2.381 ms, four 3.42 -> 3.40, eight 4.47 -> 4.48 - so the barriers were
 not what a column costs.
+
+THE DRAFTER'S NORMS AND CONVOLUTIONS INSIDE ITS ROUNDINGS
+Each side of a drafter layer was norm -> rounding -> conv product -> convolution -> rounding -> product. A rounding
+block in k4_emit_w's form reads all four pieces of its group of 2,048 anyway, so d_emit_f takes the stage before it
+along: NORM sums the row in every block (writing its own piece of the normed row for the convolution) and CONV
+computes the two-tap convolution's values from the normed rows and the corrections. Twenty-one kernels a round
+fewer (four a layer and the one before the head). D_FEMIT=0 restores them.
+  dfcheck: propose 0.41 -> 0.37 ms, 718 tok/s both, identical over 416 tokens, 53.2 % confirmed
+  HTTP drafted, best of 3, builds alternating: story 525.5 / 527.9 against 527.2 / 533.1, explain 716.3 / 716.1
+    against 694.7 / 710.7, Once 559.7 / 573.2 against 568.2 / 552.8 tok/s - 0.9 % over the three, the same replies
