@@ -1685,3 +1685,20 @@ fewer in a row (6.2), four keys a load (6.2 with a load a line, 10.2 with a load
 Checked: 28 of 28 replies the same with and without the drafter and with the long slot, at 1 and 8 at once, whole and
 streamed; 88 of 88 of requests that come and go; 16 of 16 at 1, 2, 4 and 8; RULER at 32K and 128K 4 of 4.
 Closed loop, 1 / 2 / 4 / 8 at once: 719 / 1,014 / 1,380 / 1,614 tokens a second.
+
+Reading a prompt, 4: the gate, the router and the attention's select on the tensor cores (2026-12-15)
+-----------------------------------------------------------------------------------------------------
+ms a launch of 1,024 columns:          before   after
+  gate: up and mix                       11.4     3.0   bf16 operands, 32-bit sums; the weights in the instruction's order
+  router: logits                          5.7     0.9   16-bit operands (q4_rlog.cuh)
+  attention: select (128K)                7.3     3.2   16-bit operands, one read of the scores (q4_iselect.cuh)
+  attention: softmax                     10.5     8.8   two columns a block, five chunks of keys
+  a launch, 32K text                     78.9    64.0
+  a launch, 128K text                     -      67.1
+Every path has the new arithmetic, so the text is not the one of the version before. 200 picks of 200 the steps' at 2, 3, 5,
+8, 16, 24, 64, 256 and 1,024 columns; the same signature at 128, 512, 1,024 and 2,048. A step: 2,300 us, from 2,335.
+KL against the float model, 1,536 positions of 48 texts: 0.0654, and paired with 6ffc2f2 -0.0005 +- 0.0023; the same first
+choice 91.4 %, as there. The router's 16-bit logits give another set of experts in 0.18 % of the column-layers.
+Over HTTP, time to the first token: 32K 2.6 -> 2.1 s, 128K 10.9 -> 8.6 s; a conversation's next turn 21 ms.
+Checked as before: 28 of 28 in every way of running, 88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 737 / 1,045 / 1,445 / 1,697 tokens a second.
