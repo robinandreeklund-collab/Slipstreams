@@ -123,16 +123,17 @@ The real weights in the own format at 4 bits (17.3 GB of coded matrices), answer
 
 | Concurrent requests | No drafter | Server with the DFlash2 drafter |
 |---|---|---|
-| 1 | 424 / 7.3 ms | 820 / 10.0 ms |
-| 2 | 656 / 8.0 ms | 652 / 8.4 ms |
-| 4 | 1,034 / 10.7 ms | 1,023 / 10.8 ms |
-| 8 | 1,476 / 12.7 ms | 1,461 / 13.2 ms |
-| 16 | 1,870 / 20.7 ms | 1,849 / 21.4 ms |
-| 32 | 2,629 / 34.6 ms | 2,561 / 35.2 ms |
+| 1 | 435 / 7.2 ms | 801 / 9.4 ms |
+| 2 | 674 / 7.9 ms | 1,005 / 12.7 ms |
+| 4 | 1,043 / 9.7 ms | 1,344 / 15.5 ms |
+| 8 | 1,527 / 11.8 ms | 1,816 / 16.8 ms |
+| 16 | 2,080 / 17.1 ms | 2,052 / 17.9 ms |
+| 32 | 2,932 / 27.7 ms | 2,851 / 28.4 ms |
 
-The drafter only drafts for a lone request so far; from two requests the server decodes without it. With different
-prompts the requests choose different experts, so at 32 the step reads nearly every expert (12.2 ms a step against
-about 9.7 ms to read all 17.3 GB once); that is where drafting several requests at once has the most to give.
+Up to eight requests draft side by side (`ENGINE_LANES`): one launch checks every request's guesses, and the drafter
+proposes all their next blocks in one batch. With more requests than lanes the server decodes without it. With different
+prompts the requests choose different experts, so at 32 the step reads nearly every expert; that is where drafting has
+the most left to give.
 
 **One stream, longer replies (2026-12-15).** One request over HTTP, 512 tokens
 asked, greedy, best of three (`bench/one_stream.py`), with the weights calibrated through the engine (KL 0.065 to the
@@ -363,10 +364,10 @@ The tag names the weight file inside the packed directory, `q-<tag>.bin`, so a d
 layout can be served either way. The server hands out `ui/` and answers `GET /v1/info` as `engine\serve.exe` does.
 `ENGINE_CTX` sets the context of every slot, default 2,048. A prompt alone is read `ENGINE_WIDE` tokens a launch, default
 256. `ENGINE_LONG=131072` gives the first slot that much instead,
-for one long conversation beside short ones: with eight slots of 8,192 it takes 30.4 GB of the card, the drafter
+for one long conversation beside short ones: with eight slots of 8,192 it takes 30.6 GB of the card, the drafter
 included. `usage.prompt_tokens_details.cached_tokens` is the number of prompt tokens a request did not have to read again.
 `ENGINE_DRAFTER=<packed drafter dir>` loads a draft model, and the
-server proposes blocks while one request has it to itself; the drafter's kernels sit behind `#ifdef D_H`, so
+server proposes blocks for up to `ENGINE_LANES` requests at a time, default 8 (0: only for one that is alone). The drafter's kernels sit behind `#ifdef D_H`, so
 leaving its flags off the command line builds a server that starts, runs, and has no drafter without saying so.
 
 Model dimensions are compile-time constants. `dims.txt` in a packed directory holds the flags for that model; the

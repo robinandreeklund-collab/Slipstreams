@@ -1171,7 +1171,8 @@ __global__ void k4_gdn_seq(const float *qkv, const float *qkn, const float *meta
 // A column is then four threads, one for each of the four interleaved chains the step's sums are made of
 // (Q4_GS == 4): each runs its own chain over 32 keys in order and the four are added in the step's order, so
 // every sum is the same sequence of operations as before and a chunk still agrees with the steps bit for bit.
-constexpr int gLOGW = 2 * gLD + 1, gLOGC = 16, gQC = 32;
+constexpr int gLOGW = 2 * gLD + 1, gLOGC = 8, gQC = 32;           // gLOGC: the guesses a launch can hold
+constexpr size_t gLOGL = (size_t)2 * gLOGC * gVH * gLOGW;      // a lane's log: both parities
 __device__ __forceinline__ float *gdn_log(float *lg, int par, int col, int h) { return lg + (((size_t)par * gLOGC + col) * gVH + h) * gLOGW; }
 __device__ __forceinline__ float gdn_sum4(float a, int u) {   // ((s0 + s1) + s2) + s3 over the column's four lanes
     const float b = __shfl_xor_sync(0xffffffffu, a, 1);       // the pair's other half
@@ -1183,7 +1184,7 @@ __device__ __forceinline__ float gdn_sum4(float a, int u) {   // ((s0 + s1) + s2
 // Pend, a segment: np columns of the sequence's last draft launch held and are replayed first; par is the log's
 // turn; commit says every column of THIS launch is certain (a prompt, or a column nobody guessed), so the state is
 // written at the end and nothing is logged. One sequence drafts at a time, so there is one log.
-struct Pend { int np, par, commit; };
+struct Pend { int np, par, commit, lane; };                    // lane: which of the logs is this sequence's (Engine4::lanes)
 // Q4_STAMP: the card's clock after every stage of a launch (nanoseconds). It waits for the kernel before it, so the
 // difference between two stamps is what the stage between them took in place, with the memory traffic it really has.
 __global__ void k4_stamp(unsigned long long *p) { PDL_WAIT(); unsigned long long v; asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(v)); *p = v; }
@@ -1200,7 +1201,7 @@ __global__ void k4_cout(const int *cpick, int *hpick, int n) { PDL_WAIT(); const
 __global__ void k4_gdn_lazy(const float *qkv, const float *qkn, const float *meta, Sty *Sg, float *out, const Seg *segs, float *lg, const Pend *pend, int M) { PDL_WAIT();
     __shared__ __align__(16) float st[gLD][gQC];             // [key][column of this quarter]
     const int si = blockIdx.x / (gVH * 4), bx = blockIdx.x % (gVH * 4);
-    const Seg sg = segs[si]; const Pend pd = pend[si];
+    const Seg sg = segs[si]; const Pend pd = pend[si]; lg += pd.lane * gLOGL;
     if (sg.n == 0 && pd.np == 0) return;
     const int h = bx / 4, d0 = (bx % 4) * gQC, t = threadIdx.x, dl = t >> 2, u = t & 3, d = d0 + dl, kh = h / (gVH / gKH);
     Sty *const S = Sg + ((size_t)sg.slot * M * gVH + h) * gLD * gLD;       // the committed state: sub-slot 0, [key][column]
@@ -1255,7 +1256,7 @@ __global__ void __launch_bounds__(4 * QC) k4_gdn_lazyr(const float *qkv, const f
     constexpr int NB = gLD / QC, NT = 4 * QC;
     __shared__ __align__(16) float st[gLD][QC];
     const int si = blockIdx.x / (gVH * NB), bx = blockIdx.x % (gVH * NB);
-    const Seg sg = segs[si]; const Pend pd = pend[si];
+    const Seg sg = segs[si]; const Pend pd = pend[si]; lg += pd.lane * gLOGL;
     if (sg.n == 0 && pd.np == 0) return;
     const int h = bx / NB, d0 = (bx % NB) * QC, t = threadIdx.x, dl = t >> 2, u = t & 3, d = d0 + dl, kh = h / (gVH / gKH);
     Sty *const S = Sg + ((size_t)sg.slot * M * gVH + h) * gLD * gLD;
@@ -1540,7 +1541,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(cons
     const int quarter = blockIdx.x & 3, sh = blockIdx.x >> 2, si = sh / gVH, h = sh % gVH, t = threadIdx.x, kh = h / (gVH / gKH);
     const int lane = t & 31, dl = t >> 2, u = t & 3, d = quarter * 32 + dl;
     // Before the wait: the segment, the state, the replay of the held columns (k4_gdn_lazyr's), the weights.
-    const Seg sg = segs[si]; const Pend pd = pend[si];
+    const Seg sg = segs[si]; const Pend pd = pend[si]; lg += pd.lane * gLOGL;
     if (sg.n == 0 && pd.np == 0) return;                    // the cluster's four blocks share the segment
     float *const S = Sg + ((size_t)sg.slot * gVH + h) * gLD * gLD;
     float sv[gLD / 4];
@@ -2572,7 +2573,7 @@ struct Engine4 {
     // Chunks. cap: the columns a launch can carry (the scratch buffers); the state is kept for `slots` sequences.
     Col *hcol_d = nullptr; Seg *hseg_d = nullptr; Pend *hpend_d = nullptr; int *hpick_d = nullptr; bool cin_k = !getenv("Q4_CINK") || atoi(getenv("Q4_CINK"));   // Q4_CINK=0: copy nodes
     int cap = 0, slots = 0, csegs = 1; Col *ccol = nullptr, *hcol = nullptr; Seg *cseg = nullptr, *hseg = nullptr; int *cpick = nullptr, *hpick = nullptr; float *pgv = nullptr, *pgn = nullptr, *qkn = nullptr;
-    void chunk_clear() { for (int i = 0; i < cap; ++i) { hcol[i] = Col{-1, 0, 0, 0, 0, tEOS, tEOS, 0}; hseg[i] = Seg{0, 0, 0, 0}; hpend[i] = Pend{0, 0, 1}; } }
+    void chunk_clear() { for (int i = 0; i < cap; ++i) { hcol[i] = Col{-1, 0, 0, 0, 0, tEOS, tEOS, 0}; hseg[i] = Seg{0, 0, 0, 0}; hpend[i] = Pend{0, 0, 1, 0}; } }
     // Segment `seg` of the next chunk: the n tokens t of `slot` from position pos0, in the columns from col0; p1 and
     // p2 are the two tokens before them (tEOS at the start of a sequence).
     void chunk_seg(int seg, int slot, int pos0, const int *t, int n, int col0, int p1, int p2, int head = 1) {
@@ -2708,7 +2709,7 @@ struct Engine4 {
                 l.in = f.mat(n + ".in", gNIN, nH); l.out = f.mat(n + ".out", nH, gOUT);
                 l.convw = f.dense<float>(n + ".convw", (size_t)gCONV * 4); l.a_log = f.dense<float>(n + ".a_log", gVH); l.dt_bias = f.dense<float>(n + ".dt_bias", gVH); l.gnorm = f.dense<float>(n + ".gnorm", gLD);
                 l.ring = z<float>((size_t)NS * gCONV * rslot); l.S = z<Sty>((size_t)NS * mslot * gVH * gLD * gLD);
-                l.lg = z<float>((size_t)2 * gLOGC * gVH * gLOGW);
+                l.lg = z<float>(lanes * gLOGL);
             } else {
                 l.in = f.mat(n + ".qkv", aNQKV, nH); l.out = f.mat(n + ".o", nH, aOUT);
                 l.q_norm = f.dense<float>(n + ".q_norm", aHD); l.k_norm = f.dense<float>(n + ".k_norm", aHD); l.iq_norm = f.dense<float>(n + ".iq_norm", aID); l.ik_norm = f.dense<float>(n + ".ik_norm", aID);
@@ -3006,11 +3007,11 @@ struct Engine4 {
     int tapshift = getenv("Q4_TAPSHIFT") ? atoi(getenv("Q4_TAPSHIFT")) : 0;   // an experiment: the taps a layer later or earlier
     // k4_gdn_lazy for every chunk launch: float state and one sub-slot. A segment commits unless chunk_draft says
     // its columns are guesses; np is how many columns of that sequence's last draft launch held.
-    bool lazy = sizeof(Sty) == 4 && mslot == 1 && !getenv("Q4_NOLAZY"); Pend *pendd = nullptr, *hpend = nullptr; int lpar = 0;
+    bool lazy = sizeof(Sty) == 4 && mslot == 1 && !getenv("Q4_NOLAZY"); Pend *pendd = nullptr, *hpend = nullptr; int lanes = 1, lpar[16] = {0};   // lanes: how many sequences may have guesses pending at once, set before load
     void seg_rows(int col0, const int *t, int n, int p1, int p2) {   // chunk_seg's rows, when it left them (rows_later)
         for (int i = 0; i < n; ++i) { rows_put(col0 + i, t[i], p1, p2); p2 = p1; p1 = t[i]; }
     }
-    void chunk_draft(int seg, int np, bool commit = false) { lpar ^= 1; hpend[seg] = Pend{np, lpar, commit ? 1 : 0}; }
+    void chunk_draft(int seg, int np, bool commit = false, int lane = 0) { lpar[lane] ^= 1; hpend[seg] = Pend{np, lpar[lane], commit ? 1 : 0, lane}; }
     cudaStream_t s0 = nullptr, s2 = nullptr, s3 = nullptr; std::vector<cudaEvent_t> evs; size_t evn = 0;
     // Q4_WARM: blocks a warm launch, 0 for none. Q4_WARMN: how many layers ahead.
     // Sixteen blocks, measured: four is far too few to cover the bytes before the layer wants them and the join at

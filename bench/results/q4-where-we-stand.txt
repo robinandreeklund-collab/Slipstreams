@@ -1622,3 +1622,25 @@ Over HTTP, eight slots of 8,192 and the long one, 256 columns (ENGINE_WIDE), tim
 The signature is the same at every width and with the old kernels; 21 of 21 replies over HTTP are the ones from before.
 Tried and left out: sharing a chunk's keys between sixteen columns. Faster when they read the same ones; on a real text
 neighbours choose differently, and it took 4.7 ms where the loop takes 3.0.
+
+Several requests draft at once (2026-12-15)
+-------------------------------------------
+Until now only a request alone drafted, so a second one made the server slower in all: 684 tokens a second for one, 435
+for two. Now each of up to eight (ENGINE_LANES) has a lane: its own context in the drafter and its own log of guesses
+for the DeltaNet states. A round is one launch with a segment a request - the settled token and the guesses the drafter
+is at least 0.3 sure of, or prompt columns - and behind it, unwaited for, the count of what held and one batch that
+proposes everybody's next block. The columns of a launch go into the drafter's contexts all at once, as a branch beside
+the target's last layers; a prompt's went eight at a time after the launch.
+Closed loop over HTTP, 16 prompts (code, prose, two source files), up to 400 tokens, eight slots and the long one, kept
+conversations off; tokens a second in all:
+  requests at once       2       4       8
+  without lanes        513     727   1,183
+  with                 916   1,196   1,554
+bench/loadgen.cpp, 32 slots of 2,048: 1,005 at 2, 1,344 at 4, 1,816 at 8 (README). The threshold hardly matters: 0.2,
+0.3, 0.45 and 0.6 are within 4 %.
+A lane is 38 MB: the drafter's ring holds its window and 64 positions more (it was twice the window), the log eight
+columns (it was sixteen). The prepared graphs are 430 MB for eight lanes; ENGINE_MEM=1 prints what each part takes.
+Checked: 80 of 80 replies at 1, 2, 3, 4, 6 and 8 at once the same as before the change; 36 + 88 + 88 replies of long
+texts and of requests that come, go and hang up at random the same as alone. Plain step 1.6 % faster than before
+the prompt kernels, drafted rounds of one request not slower (paired, 1 in 20).
+A bug on the way: a round that hands over to steps had more requests than segments, and five replies of 80 were wrong.

@@ -30,9 +30,12 @@ namespace q4 {
 #endif
 static constexpr int dH = D_H, dI = D_I, dL = D_LAYERS, dQH = D_QH, dKVH = D_KVH, dHD = D_HD;
 static constexpr int dR = D_R, dTOPK = D_TOPK, dBLOCK = D_BLOCK, dTAPN = D_TAPN, dCG = D_CGROUP;
-static constexpr int dWIN = 2048, dMAXC = 4096;                 // the sliding window, and the ring its keys and values live in:
-                                                                // position p at p & (dMAXC - 1), so a text never outgrows it
-static_assert((dMAXC & (dMAXC - 1)) == 0 && dMAXC >= dWIN + 64, "the ring holds the window and what a launch writes ahead of it");
+static constexpr int dWIN = 2048, dMAXC = dWIN + 64;                 // the sliding window, and the ring its keys and values live in:
+                                                                // position p at p % dMAXC, so a text never outgrows it
+static_assert(dMAXC >= dWIN + 64, "the ring holds the window and what a launch writes ahead of it");
+// Several sequences may draft in one round (the server's lanes). A batch is then dBLOCK positions for each of them, one
+// after the other, and posd holds where each block sits and, dNL further on, whose context it reads.
+static constexpr int dNL = 8;
 static constexpr int dSPL = dH / 256, dNSPL = D_NSPL;                    // blocks a position in the elementwise kernels
 static constexpr int dKV = dKVH * dHD, dQKV = dH + 2 * dKV, dCW = 2 * 2 * (dH / dCG);
 
@@ -83,7 +86,7 @@ __global__ void d_rope(float *qkv, const float *qn, const float *kn, const int *
     const float g = sh[0];
     for (int i = threadIdx.x; i < dHD; i += blockDim.x) v[i] *= g * w[i];
     __syncthreads();
-    const int p = *pos0 + b;                                   // the block's absolute positions
+    const int p = pos0[b / dBLOCK] + b % dBLOCK;               // the block's absolute positions
     for (int i = threadIdx.x; i < dHD / 2; i += blockDim.x) {
         const float f = __powf((float)D_THETA, -2.0f * i / (float)dHD), c = __cosf(p * f), sn = __sinf(p * f);
         const int j0 = rotp ? 2 * i : i, j1 = rotp ? 2 * i + 1 : i + dHD / 2;   // halves, or adjacent pairs
@@ -94,7 +97,7 @@ __global__ void d_rope(float *qkv, const float *qn, const float *kn, const int *
 
 // One context position a column: the key (normed a head, rotated to its position) and the value of one layer,
 // from the target's fused taps. This is the drafter's whole view of the text - it reads no token but the anchor.
-__global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, const int *ctl) { PDL_WAIT();
+__global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, const int *ctl, const int *lane) { PDL_WAIT();
     const int pos0 = ctl[0], ncols = ctl[1];
     const int b = blockIdx.x / dKVH, h = blockIdx.x % dKVH, i = threadIdx.x;   // blockDim == dHD
     if (b >= ncols) return;
@@ -108,9 +111,32 @@ __global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, con
     __syncthreads();
     kk[i] = k[i] * sh[0] * kn[i];
     __syncthreads();
-    const size_t o = (size_t)((pos0 + b) & (dMAXC - 1)) * dKV + (size_t)h * dHD;
+    const size_t o = ((size_t)*lane * dMAXC + (unsigned)(pos0 + b) % (unsigned)dMAXC) * dKV + (size_t)h * dHD;
     if (i < dHD / 2) {
         const float f = __powf((float)D_THETA, -2.0f * i / (float)dHD), c = __cosf((pos0 + b) * f), sn = __sinf((pos0 + b) * f);
+        K[o + i] = kk[i] * c - kk[i + dHD / 2] * sn; K[o + i + dHD / 2] = kk[i] * sn + kk[i + dHD / 2] * c;
+    }
+    V[o + i] = v[i];
+}
+
+// The same for every column of a launch, each into the context of its sequence's lane (-1: of none).
+__global__ void d_ctx_m(const float *qkv, const float *kn, float *K, float *V, const Col *cc, const int *lane) { PDL_WAIT();
+    const int b = blockIdx.x / dKVH, h = blockIdx.x % dKVH, i = threadIdx.x;   // blockDim == dHD
+    const int ln = lane[b], at = cc[b].pos;
+    if (ln < 0) return;
+    const float *k = qkv + (size_t)b * dQKV + dH + (size_t)h * dHD, *v = k + dKV;
+    __shared__ float sh[32]; __shared__ float kk[dHD];
+    float a = k[i] * k[i];
+    for (int d = 16; d; d >>= 1) a += __shfl_xor_sync(0xffffffffu, a, d);
+    if ((i & 31) == 0) sh[i >> 5] = a;
+    __syncthreads();
+    if (i == 0) { float t = 0; for (int w = 0; w < dHD / 32; ++w) t += sh[w]; sh[0] = rsqrtf(t / dHD + (float)D_EPS); }
+    __syncthreads();
+    kk[i] = k[i] * sh[0] * kn[i];
+    __syncthreads();
+    const size_t o = ((size_t)ln * dMAXC + (unsigned)at % (unsigned)dMAXC) * dKV + (size_t)h * dHD;
+    if (i < dHD / 2) {
+        const float f = __powf((float)D_THETA, -2.0f * i / (float)dHD), c = __cosf(at * f), sn = __sinf(at * f);
         K[o + i] = kk[i] * c - kk[i + dHD / 2] * sn; K[o + i + dHD / 2] = kk[i] * sn + kk[i + dHD / 2] * c;
     }
     V[o + i] = v[i];
@@ -125,10 +151,11 @@ static constexpr int dAK = 32, dANC = dWIN / dAK, dAHK = dQH / dKVH;
 static_assert(dHD == 128 && dAHK == 8 && dBLOCK <= dAK, "a lane holds four values of a key and lanes 0..7 the eight query heads");
 __global__ void d_attn_part(const float *qkv, const float *K, const float *V, float *W, float *MS, const int *nctxp) { PDL_WAIT();
     __shared__ float sco[dAHK][dAK];
-    const int nctx = *nctxp, c0 = nctx > dWIN ? nctx - dWIN : 0, nc = nctx - c0;
-    const int b = blockIdx.x / (dKVH * (dANC + 1)), kvh = blockIdx.x / (dANC + 1) % dKVH, c = blockIdx.x % (dANC + 1);
+    const int b = blockIdx.x / (dKVH * (dANC + 1)), bq = b / dBLOCK, bl = b % dBLOCK, kvh = blockIdx.x / (dANC + 1) % dKVH, c = blockIdx.x % (dANC + 1);
+    const int nctx = nctxp[bq], c0 = nctx > dWIN ? nctx - dWIN : 0, nc = nctx - c0;
+    K += (size_t)nctxp[dNL + bq] * dMAXC * dKV; V += (size_t)nctxp[dNL + bq] * dMAXC * dKV;
     const bool own = c == dANC;
-    const int nk = own ? b + 1 : nc - c * dAK;               // keys of this block that exist
+    const int nk = own ? bl + 1 : nc - c * dAK;               // keys of this block that exist
     if (nk <= 0) return;
     const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, d = threadIdx.x;
     float q[dAHK][4];
@@ -141,8 +168,8 @@ __global__ void d_attn_part(const float *qkv, const float *K, const float *V, fl
     #pragma unroll
     for (int g = 0; g < 8; ++g) {
         const int j = w + 4 * g;
-        const float *k = own ? qkv + (size_t)min(j, dBLOCK - 1) * dQKV + dH + (size_t)kvh * dHD
-                             : K + (size_t)((c0 + c * dAK + j) & (dMAXC - 1)) * dKV + (size_t)kvh * dHD;
+        const float *k = own ? qkv + (size_t)(bq * dBLOCK + min(j, dBLOCK - 1)) * dQKV + dH + (size_t)kvh * dHD
+                             : K + (size_t)((unsigned)(c0 + c * dAK + j) % (unsigned)dMAXC) * dKV + (size_t)kvh * dHD;
         kk[g] = *(const float4 *)(k + 4 * lane);
     }
     const float scale = rsqrtf((float)dHD);
@@ -190,8 +217,8 @@ __global__ void d_attn_part(const float *qkv, const float *K, const float *V, fl
         #pragma unroll
         for (int u = 0; u < 8; ++u) {
             const int j = j0 + u;
-            v[u] = own ? qkv[(size_t)min(j, dBLOCK - 1) * dQKV + dH + dKV + (size_t)kvh * dHD + d]
-                       : V[(size_t)((c0 + c * dAK + j) & (dMAXC - 1)) * dKV + (size_t)kvh * dHD + d];
+            v[u] = own ? qkv[(size_t)(bq * dBLOCK + min(j, dBLOCK - 1)) * dQKV + dH + dKV + (size_t)kvh * dHD + d]
+                       : V[(size_t)((unsigned)(c0 + c * dAK + j) % (unsigned)dMAXC) * dKV + (size_t)kvh * dHD + d];
         }
         #pragma unroll
         for (int u = 0; u < 8; ++u)
@@ -204,8 +231,8 @@ __global__ void d_attn_part(const float *qkv, const float *K, const float *V, fl
 }
 __global__ void d_attn_comb(const float *W, const float *MS, float *out, const int *nctxp) { PDL_WAIT();
     __shared__ float wsh[dANC + 1], red[dHD / 32];
-    const int nctx = *nctxp, nc = nctx > dWIN ? dWIN : nctx, nb = (nc + dAK - 1) / dAK;   // blocks of context keys in use
-    const int b = blockIdx.x / dQH, hq = blockIdx.x % dQH, kvh = hq / dAHK, h = hq % dAHK, d = threadIdx.x, lane = d & 31;
+    const int b = blockIdx.x / dQH, nctx = nctxp[b / dBLOCK], nc = nctx > dWIN ? dWIN : nctx, nb = (nc + dAK - 1) / dAK;   // blocks of context keys in use
+    const int hq = blockIdx.x % dQH, kvh = hq / dAHK, h = hq % dAHK, d = threadIdx.x, lane = d & 31;
     const float *ms = MS + ((((size_t)b * dKVH + kvh) * (dANC + 1)) * dAHK + h) * 2;
     const float *wv = W + ((((size_t)b * dKVH + kvh) * (dANC + 1)) * dAHK + h) * dHD + d;
     // thread i takes block i of the context; thread dHD - 1 the block's own keys (dANC + 1 <= dHD)
@@ -243,7 +270,7 @@ __global__ void d_attn(const float *qkv, const float *K, const float *V, float *
     const int c0 = nctx > dWIN ? nctx - dWIN : 0, nc = nctx - c0, nk = nc + b + 1;
     float m = -1e30f;
     for (int j = t; j < nk; j += blockDim.x) {
-        const float *k = j < nc ? K + (size_t)((c0 + j) & (dMAXC - 1)) * dKV + (size_t)kvh * dHD
+        const float *k = j < nc ? K + (size_t)((unsigned)(c0 + j) % (unsigned)dMAXC) * dKV + (size_t)kvh * dHD
                                 : qkv + (size_t)(j - nc) * dQKV + dH + (size_t)kvh * dHD;
         float a = 0;
         for (int i = 0; i < dHD; ++i) a += q[i] * k[i];
@@ -260,7 +287,7 @@ __global__ void d_attn(const float *qkv, const float *K, const float *V, float *
     __syncthreads();
     float a = 0;
     for (int j = 0; j < nk; ++j)
-        a += sc[j] * (j < nc ? V[(size_t)((c0 + j) & (dMAXC - 1)) * dKV + (size_t)kvh * dHD + t]
+        a += sc[j] * (j < nc ? V[(size_t)((unsigned)(c0 + j) % (unsigned)dMAXC) * dKV + (size_t)kvh * dHD + t]
                              : qkv[(size_t)(j - nc) * dQKV + dH + dKV + (size_t)kvh * dHD + t]);
     out[(size_t)b * dH + (size_t)h * dHD + t] = a * one;
 }
@@ -278,7 +305,7 @@ __global__ void d_conv(const float *x, const float *base, const float *corr, flo
         const int g = i / dCG;
         const float k0 = bk[i] + corr[(size_t)b * dCW + ((size_t)place * 2 + 0) * (dH / dCG) + g];
         const float k1 = bk[dH + i] + corr[(size_t)b * dCW + ((size_t)place * 2 + 1) * (dH / dCG) + g];
-        const float prv = b > 0 ? x[(size_t)(b - 1) * dH + i] : 0.0f;
+        const float prv = b % dBLOCK ? x[(size_t)(b - 1) * dH + i] : 0.0f;
         const float r = k0 * x[(size_t)b * dH + i] + k1 * prv;
         if (ADD) y[(size_t)b * dH + i] += r; else y[(size_t)b * dH + i] = r;
     }
@@ -376,11 +403,34 @@ __global__ void __launch_bounds__(1024) d_topk_t(const Top *tops, int stride, in
 // ctl: [0] the launch's first position, [1] its columns, [2] how many guesses may hold, [3..] the columns' tokens.
 // The sets of the tokens the context has read join the hot ones (D_HOT): a reply repeats its prompt's names, which a
 // corpus does not know. ctl[1] tokens from tok; a set not yet listed takes the next free slot of the list's tail.
+// The list's tail is a ring: past cap the set that came first leaves, so it holds the latest ones.
+__device__ __forceinline__ void hot_put(int st, int *mark, int *list, int *cnt, int cap) {
+    const int p = (int)((unsigned)atomicAdd(cnt, 1) % (unsigned)cap), old = atomicExch(&list[p], st);
+    if (old >= 0) mark[old] = 0;
+}
 __global__ void d_hotadd(const int *tok, const int *ctl, int *mark, int *list, int *cnt, int cap) { PDL_WAIT();
     for (int i = threadIdx.x; i < ctl[1]; i += blockDim.x) {
         const int st = tok[i] / 16;
-        if (st >= 0 && st < nV / 16 && atomicExch(&mark[st], 1) == 0) { const int p = atomicAdd(cnt, 1); if (p < cap) list[p] = st; }
+        if (st >= 0 && st < nV / 16 && atomicExch(&mark[st], 1) == 0) hot_put(st, mark, list, cnt, cap);
     }
+}
+__global__ void d_hotadd_m(const int *tok, const int *lane, int n, int *mark, int *list, int *cnt, int cap) { PDL_WAIT();
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+        if (lane[i] < 0) continue;
+        const int st = tok[i] / 16;
+        if (st >= 0 && st < nV / 16 && atomicExch(&mark[st], 1) == 0) hot_put(st, mark, list, cnt, cap);
+    }
+}
+// A round of several lanes. Each has a place in the batch: its lane, the position and column of its first token in the
+// launch, how many guesses follow it (-1: none of it is decoded yet, and tok[0] is the token its prompt ends with).
+struct DRound { int lane[dNL], pos[dNL], col[dNL], k[dNL], tok[dNL][dBLOCK]; };
+__global__ void d_accept_m(const DRound *hr, const int *cpick, int *tok, int *posd, int Q) { PDL_WAIT();
+    const int q = threadIdx.x; if (q >= Q) return;
+    const int kmax = hr->k[q], c0 = hr->col[q]; int k = 0;
+    if (kmax >= 0) while (k < kmax && cpick[c0 + k] == hr->tok[q][1 + k]) ++k;
+    tok[q * dBLOCK] = kmax >= 0 ? cpick[c0 + k] : hr->tok[q][0];
+    for (int i = 1; i < dBLOCK; ++i) tok[q * dBLOCK + i] = D_MASK;
+    posd[q] = hr->pos[q] + (kmax >= 0 ? k + 1 : 0); posd[dNL + q] = hr->lane[q];
 }
 // A graph's host lists and results through mapped memory, not copy nodes: a copy node hands the graph to the copy
 // engine and back, 20 to 55 us each way where these are a kernel of a few. They read and write when they run, as the
@@ -389,8 +439,8 @@ __global__ void d_hin(const int *src, int *dst, int n, int *posd) { PDL_WAIT();
     if (posd) { if (threadIdx.x < dBLOCK) dst[threadIdx.x] = src[threadIdx.x]; if (threadIdx.x == 0) posd[0] = src[dBLOCK]; return; }
     for (int i = threadIdx.x; i < n; i += blockDim.x) dst[i] = src[i];
 }
-__global__ void d_hout(const int *pick, const float *conf, int *hp, float *hc) { PDL_WAIT();
-    if (threadIdx.x < dBLOCK) { hp[threadIdx.x] = pick[threadIdx.x]; if (conf) hc[threadIdx.x] = conf[threadIdx.x]; }
+__global__ void d_hout(const int *pick, const float *conf, int *hp, float *hc, int n) { PDL_WAIT();
+    if (threadIdx.x < n) { hp[threadIdx.x] = pick[threadIdx.x]; if (conf) hc[threadIdx.x] = conf[threadIdx.x]; }
 }
 __global__ void d_accept(const int *cpick, const int *ctl, int *tok, int *posd) { PDL_WAIT();
     if (threadIdx.x) return;
@@ -440,7 +490,9 @@ __global__ void d_walk(const int *cand, const float *una, const float *hp, const
 __global__ void d_wscore(const int *cand, const float *una, const float *hp, const uint16_t *pred, const uint16_t *succ,
                          const int *tok, float *sc) {
     __shared__ float part[dTOPK][dR / 32];
-    const int p = 1 + blockIdx.x / dTOPK, cp = blockIdx.x % dTOPK, t = threadIdx.x;
+    const int bq = blockIdx.x / ((dBLOCK - 1) * dTOPK);       // whose block of the batch
+    cand += bq * dBLOCK * dTOPK; una += bq * dBLOCK * dTOPK; hp += (size_t)bq * dBLOCK * dR; tok += bq * dBLOCK; sc += (size_t)bq * dBLOCK * dTOPK * dTOPK;
+    const int p = 1 + blockIdx.x / dTOPK % (dBLOCK - 1), cp = blockIdx.x % dTOPK, t = threadIdx.x;
     if (p == 1 && cp) { PDL_WAIT(); return; }
     const float hv = hp[(size_t)p * dR + t];                 // the selector's projection: from the kernel two back
     PDL_WAIT();
@@ -464,6 +516,8 @@ __global__ void d_wscore(const int *cand, const float *una, const float *hp, con
 }
 __global__ void d_walk2(const int *cand, const float *sc, const int *tok, int *pick, float *conf, int blk) { PDL_WAIT();
     __shared__ float s[dBLOCK * dTOPK * dTOPK];
+    const int bq = blockIdx.x;                               // whose block of the batch
+    cand += bq * dBLOCK * dTOPK; sc += (size_t)bq * dBLOCK * dTOPK * dTOPK; tok += bq * dBLOCK; pick += bq * dBLOCK; conf += bq * dBLOCK;
     // The table into shared memory by a block of 256 threads, all loads out before any store: a warp alone, a load
     // waited for a time, was 8.7 us.
     constexpr int TN = dBLOCK * dTOPK * dTOPK / 256;
@@ -569,7 +623,7 @@ __global__ void d_emit_f(const float *x, const float *w, const float *corr, floa
     } else {
         #pragma unroll
         for (int m = 0; m < M; ++m) {
-            const float4 pv = b > 0 ? *(const float4 *)(x + (size_t)(b - 1) * dH + m * 512 + i0) : make_float4(0, 0, 0, 0);
+            const float4 pv = b % dBLOCK ? *(const float4 *)(x + (size_t)(b - 1) * dH + m * 512 + i0) : make_float4(0, 0, 0, 0);
             const int gi = (m * 512 + i0) / dCG;                 // a thread's four values share a group (dCG >= 4)
             const float c0 = corr[(size_t)b * dCW + gi], c1 = corr[(size_t)b * dCW + (dH / dCG) + gi];
             a[m] = make_float4((wv[m].x + c0) * a[m].x + (cv[m].x + c1) * pv.x, (wv[m].y + c0) * a[m].y + (cv[m].y + c1) * pv.y,
@@ -587,12 +641,12 @@ __global__ void d_emit_f(const float *x, const float *w, const float *corr, floa
 static_assert(dCG % 4 == 0, "a thread's four values in one group of the convolution's corrections");
 
 // The fused taps' five products added in d_add's order (from zero, tap 0 first), one kernel for the five.
-__global__ void d_sum5(float *dst, const float *src) { PDL_WAIT();
+__global__ void d_sum5(float *dst, const float *src, int st) { PDL_WAIT();
     const int b = blockIdx.x, sl = dH / gridDim.y, i0 = blockIdx.y * sl;
     for (int i = i0 + threadIdx.x; i < i0 + sl; i += blockDim.x) {
         float a = 0.0f;
         #pragma unroll
-        for (int t = 0; t < 5; ++t) a += src[((size_t)t * dBLOCK + b) * dH + i];
+        for (int t = 0; t < 5; ++t) a += src[((size_t)t * st + b) * dH + i];
         dst[(size_t)b * dH + i] = a;
     }
 }
@@ -614,6 +668,7 @@ struct Drafter {
     uint16_t *pred = nullptr, *succ = nullptr;
     int conv = getenv("D_CONV_OFF") ? 0 : 1, rotp = getenv("D_ROPE_PAIRS") ? 1 : 0;
     float *aW = nullptr, *aMS = nullptr; bool attn_old = getenv("D_ATTN_OLD") != nullptr;   // attention in blocks of keys; D_ATTN_OLD: a key at a time
+    int lanes = 1, wcols = 0;                                // set before load: contexts held at once, and the widest launch absorb_cols takes
     float *hd = nullptr, *hn = nullptr, *qkvb = nullptr, *att = nullptr, *tmp = nullptr, *gub = nullptr;
     float *ht = nullptr, *cw = nullptr, *logits = nullptr;
     float *ctxK[dL], *ctxV[dL]; int nctx = 0;               // a layer's context keys and values, a position each
@@ -693,10 +748,11 @@ struct Drafter {
         }
         size_t got = 0;
         pred = (uint16_t *)f.up(false, "pred", 0, &got); succ = (uint16_t *)f.up(false, "succ", 0, &got);
-        hd = z<float>((size_t)dBLOCK * dH); hn = z<float>((size_t)dBLOCK * dH); tmp = z<float>((size_t)dBLOCK * dH);
-        aW = z<float>((size_t)dBLOCK * dKVH * (dANC + 1) * dAHK * dHD); aMS = z<float>((size_t)dBLOCK * dKVH * (dANC + 1) * dAHK * 2);
-        att = z<float>((size_t)dBLOCK * dH); qkvb = z<float>((size_t)dBLOCK * dQKV); gub = z<float>((size_t)dBLOCK * 2 * dI);
-        cw = z<float>((size_t)dBLOCK * dCW);
+        const int nP = lanes * dBLOCK;                       // positions of the largest batch
+        hd = z<float>((size_t)nP * dH); hn = z<float>((size_t)nP * dH); tmp = z<float>((size_t)nP * dH);
+        aW = z<float>((size_t)nP * dKVH * (dANC + 1) * dAHK * dHD); aMS = z<float>((size_t)nP * dKVH * (dANC + 1) * dAHK * 2);
+        att = z<float>((size_t)nP * dH); qkvb = z<float>((size_t)nP * dQKV); gub = z<float>((size_t)nP * 2 * dI);
+        cw = z<float>((size_t)nP * dCW);
         ht = z<float>((size_t)dBLOCK * dH);
         if (apar) {
             for (int i = 0; i < 5; ++i) { CK(cudaStreamCreateWithFlags(&bs[i], cudaStreamNonBlocking)); bx8[i] = z<signed char>((size_t)dBLOCK * dH); bxtw[i] = z<float>((size_t)dBLOCK * XTW); }
@@ -705,37 +761,94 @@ struct Drafter {
             CK(cudaStreamCreateWithFlags(&as, cudaStreamNonBlocking));
             CK(cudaEventCreateWithFlags(&fev, cudaEventDisableTiming)); CK(cudaEventCreateWithFlags(&jev, cudaEventDisableTiming));
         }
-        for (int i = 0; i < dL; ++i) { ctxK[i] = z<float>((size_t)dMAXC * dKV); ctxV[i] = z<float>((size_t)dMAXC * dKV); }
-        logits = z<float>((size_t)dBLOCK * (size_t)nV); tops = z<Top>((size_t)dBLOCK * (nV / 16));
-        x8 = z<signed char>((size_t)dBLOCK * dH); xt = z<float>((size_t)dBLOCK * 2); xtw = z<float>((size_t)dBLOCK * XTW);
-        a8 = z<signed char>((size_t)dBLOCK * dI); at = z<float>((size_t)dBLOCK * 2);
-        confd = z<float>(dBLOCK);
-        candd = z<int>(dBLOCK * dTOPK); unad = z<float>(dBLOCK * dTOPK); hproj = z<float>((size_t)dBLOCK * dR); wsc = z<float>((size_t)dBLOCK * dTOPK * dTOPK);
-        tokd = z<int>(dBLOCK); posd = z<int>(1); pickd = z<int>(dBLOCK);
-        CK(cudaHostAlloc(&hpick, dBLOCK * sizeof(int), cudaHostAllocMapped)); CK(cudaHostAlloc(&hconf, dBLOCK * sizeof(float), cudaHostAllocMapped));
+        for (int i = 0; i < dL; ++i) { ctxK[i] = z<float>((size_t)lanes * dMAXC * dKV); ctxV[i] = z<float>((size_t)lanes * dMAXC * dKV); }
+        logits = z<float>((size_t)dBLOCK * (size_t)nV); tops = z<Top>((size_t)nP * (nV / 16));
+        x8 = z<signed char>((size_t)nP * dH); xt = z<float>((size_t)nP * 2); xtw = z<float>((size_t)nP * XTW);
+        a8 = z<signed char>((size_t)nP * dI); at = z<float>((size_t)nP * 2);
+        confd = z<float>(nP);
+        candd = z<int>(nP * dTOPK); unad = z<float>(nP * dTOPK); hproj = z<float>((size_t)nP * dR); wsc = z<float>((size_t)nP * dTOPK * dTOPK);
+        tokd = z<int>(nP); posd = z<int>(2 * dNL); pickd = z<int>(nP);
+        CK(cudaHostAlloc(&hpick, nP * sizeof(int), cudaHostAllocMapped)); CK(cudaHostAlloc(&hconf, nP * sizeof(float), cudaHostAllocMapped));
         CK(cudaHostAlloc(&hin, 32 * sizeof(int), cudaHostAllocMapped)); actl = z<int>(16);
         CK(cudaHostGetDevicePointer(&hin_d, hin, 0)); CK(cudaHostGetDevicePointer(&hpick_d, hpick, 0)); CK(cudaHostGetDevicePointer(&hconf_d, hconf, 0));
-        for (int i = 0; i < dBLOCK; ++i) { hpick[i] = 0; hconf[i] = 1.0f; }
+        for (int i = 0; i < nP; ++i) { hpick[i] = 0; hconf[i] = 1.0f; }
+        if (wcols) {
+            const int W = (wcols + 7) / 8 * 8;
+            for (int i = 0; i < 5; ++i) { wx8[i] = z<signed char>((size_t)W * dH); wxt[i] = z<float>((size_t)W * XTW); }
+            wtmp = z<float>((size_t)5 * W * dH); wqkv = z<float>((size_t)5 * W * dQKV); wht = z<float>((size_t)W * dH); wlane = z<int>(W);
+            CK(cudaHostAlloc(&hlane, W * sizeof(int), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&hlane_d, hlane, 0)); for (int i = 0; i < W; ++i) hlane[i] = -1;
+            CK(cudaHostAlloc(&hround, sizeof(DRound), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&hround_d, hround, 0)); memset(hround, 0, sizeof(DRound));
+        }
         printf("drafter: %d layers, block %d, taps %d, tiles and codebooks loaded\n", dL, dBLOCK, dTAPN);
     }
 
     // x [block][dH] -> rounded into x8/xt with the sign vector of M, then y = M x.
     void prod(const QT &M, const float *x, int n, float *y, int ystride) {
-        round_mm(M, x, y, ystride);
+        round_mm(M, x, y, ystride, n);
     }
-    void round_mm(const QT &M, const float *x, float *y, int ystride) {
-        if (wrot) { k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, e->s>>>(x, dH, M.sign, x8, xtw); e->mmg(M, x8, xtw, y, ystride, dH / 512, XTW, 8); }
-        else { k4_emit<dH><<<dBLOCK, dH / EQ(dH), 0, e->s>>>(x, dH, M.sign, x8, xt); e->mm(M, x8, xt, y, ystride, 8); }
+    void round_mm(const QT &M, const float *x, float *y, int ystride, int n = dBLOCK) {
+        if (wrot) { k4_emit_w<dH><<<n * (dH / 512), 128, 0, e->s>>>(x, dH, M.sign, x8, xtw); e->mmg(M, x8, xtw, y, ystride, dH / 512, XTW, n); }
+        else { k4_emit<dH><<<n, dH / EQ(dH), 0, e->s>>>(x, dH, M.sign, x8, xt); e->mm(M, x8, xt, y, ystride, n); }
     }
 
     // Columns 0..ncols-1 of the target's last launch (B columns wide) sat at positions pos0.. and read right tokens:
     // their five taps, fused by fc and normed, become one key and one value a layer.
     // What the drafter holds of the sequence it follows, to or from a buffer of keep_bytes(): its ring and the head's hot sets.
-    size_t keep_bytes() const { return (size_t)dL * 2 * dMAXC * dKV * 4 + (nhot ? (hcap + 1 + hmark0.size()) * sizeof(int) : 0); }
-    void keep(char *k, bool save) {
-        auto mv = [&](void *live, size_t n) { CK(cudaMemcpyAsync(save ? k : live, save ? live : k, n, cudaMemcpyDeviceToDevice, e->s)); k += n; };
-        for (int i = 0; i < dL; ++i) { mv(ctxK[i], (size_t)dMAXC * dKV * 4); mv(ctxV[i], (size_t)dMAXC * dKV * 4); }
-        if (nhot) { mv(hotd + nhot0, hcap * sizeof(int)); mv(hcnt, sizeof(int)); mv(hmark, hmark0.size() * sizeof(int)); }
+    // (the last dWIN positions before n, which is all a proposal reads). hot: the hot sets too - with other lanes at work
+    // they are everybody's, and stay.
+    size_t keep_bytes() const { return (size_t)dL * 2 * dWIN * dKV * 4 + (nhot ? (hcap + 1 + hmark0.size()) * sizeof(int) : 0); }
+    void keep(char *k, bool save, int lane, int n, bool hot = true) {
+        auto mv = [&](void *live, size_t b) { CK(cudaMemcpyAsync(save ? k : live, save ? live : k, b, cudaMemcpyDeviceToDevice, e->s)); k += b; };
+        const int p0 = std::max(0, n - dWIN) % dMAXC, a = std::min(dWIN, dMAXC - p0); const size_t row = (size_t)dKV * 4;
+        for (int i = 0; i < dL; ++i) for (float *c : {ctxK[i], ctxV[i]}) {
+            float *l = c + (size_t)lane * dMAXC * dKV; mv(l + (size_t)p0 * dKV, a * row); if (a < dWIN) mv(l, (dWIN - a) * row);
+        }
+        if (nhot && hot) { mv(hotd + nhot0, hcap * sizeof(int)); mv(hcnt, sizeof(int)); mv(hmark, hmark0.size() * sizeof(int)); }
+    }
+    // The passes for one sequence read and write this lane from now on (nothing of the last one may be in flight).
+    void seat(int lane) { CK(cudaStreamSynchronize(e->s)); CK(cudaMemcpy(posd + dNL, &lane, sizeof(int), cudaMemcpyHostToDevice)); }
+    // EVERY COLUMN OF A LAUNCH AT ONCE, each into its lane (hlane, written by the host before the launch; -1: none), as a
+    // branch of the launch beside the target's last layers. A prompt's columns went eight at a time after the launch.
+    signed char *wx8[5] = {}; float *wxt[5] = {}, *wtmp = nullptr, *wqkv = nullptr, *wht = nullptr; int *hlane = nullptr, *hlane_d = nullptr, *wlane = nullptr; DRound *hround = nullptr, *hround_d = nullptr;
+    void absorb_cols(int T) {                                // captured inside the target's launch (Engine::tap_hook)
+        cudaStream_t s = e->s, m = as; const int W = (T + 7) / 8 * 8;
+        CK(cudaEventRecord(fev, s)); CK(cudaStreamWaitEvent(m, fev, 0));
+        d_hin<<<1, 256, 0, m>>>(hlane_d, wlane, T, nullptr);
+        if (nhot && hcap) d_hotadd_m<<<1, 256, 0, m>>>(e->tok, wlane, T, hmark, hotd + nhot0, hcnt, hcap);
+        CK(cudaEventRecord(bev[0], m));
+        for (int t = 0; t < dTAPN; ++t) {
+            CK(cudaStreamWaitEvent(bs[t], bev[0], 0)); e->s = bs[t];
+            k4_emit_w<dH><<<T * (dH / 512), 128, 0, bs[t]>>>(e->dtap + (size_t)t * T * dH, dH, fc[t].sign, wx8[t], wxt[t]);
+            e->mmg(fc[t], wx8[t], wxt[t], wtmp + (size_t)t * W * dH, dH, dH / 512, XTW, W);
+            CK(cudaEventRecord(bev[1 + t], bs[t])); CK(cudaStreamWaitEvent(m, bev[1 + t], 0));
+        }
+        d_sum5<<<dim3(T, dSPL), 256, 0, m>>>(wht, wtmp, W);
+        d_norm<<<T, 512, 0, m>>>(wht, hidden_norm, wht, dH);
+        CK(cudaEventRecord(bev[6], m));
+        for (int i = 0; i < dL; ++i) {
+            CK(cudaStreamWaitEvent(bs[i], bev[6], 0)); e->s = bs[i];
+            float *q = wqkv + (size_t)i * W * dQKV;
+            k4_emit_w<dH><<<T * (dH / 512), 128, 0, bs[i]>>>(wht, dH, L[i].qkv.sign, wx8[i], wxt[i]);
+            e->mmg(L[i].qkv, wx8[i], wxt[i], q, dQKV, dH / 512, XTW, W);
+            d_ctx_m<<<T * dKVH, dHD, 0, bs[i]>>>(q, L[i].k_norm, ctxK[i], ctxV[i], e->ccol, wlane);
+            CK(cudaEventRecord(bev[7 + i], bs[i])); CK(cudaStreamWaitEvent(m, bev[7 + i], 0));
+        }
+        e->s = s; CK(cudaEventRecord(jev, m));               // the capture joins it before it ends
+    }
+    bool many() const { return wcols && br() && toph_want && selector && !walk1 && !attn_old && hmap; }
+    // The rest of a round of Q lanes (hround, written before the launch), queued behind it: what held of each, and
+    // each one's next block; hpick and hconf have them dBLOCK apart in the batch's order.
+    std::map<int, cudaGraphExec_t> mg;
+    void tail_many(int Q) {
+        cudaStream_t s = e->s; cudaGraphExec_t &g = mg[Q];
+        if (!g) {
+            cudaGraph_t cg; CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+            d_accept_m<<<1, 32, 0, s>>>(hround_d, e->cpick, tokd, posd, Q);
+            run(Q * dBLOCK);
+            CK(cudaStreamEndCapture(s, &cg)); pdl_edges(cg, 2); CK(cudaGraphInstantiate(&g, cg, 0)); CK(cudaGraphDestroy(cg));
+            return;                                          // captured ahead of the first request, not launched
+        }
+        CK(cudaGraphLaunch(g, s));
     }
     void absorb(int ncols, int B, int pos0, int c0 = 0) {      // c0: the first of those columns in the launch
         for (; ncols > dBLOCK; ncols -= dBLOCK, pos0 += dBLOCK, c0 += dBLOCK) absorb(dBLOCK, B, pos0, c0);
@@ -833,7 +946,7 @@ struct Drafter {
             e->mmg(fc[t], bx8[t], bxtw[t], btmp + (size_t)t * dBLOCK * dH, dH, dH / 512, XTW, 8);
             e->s = s; CK(cudaEventRecord(bev[1 + t], bs[t])); CK(cudaStreamWaitEvent(s, bev[1 + t], 0));
         }
-        d_sum5<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(ht, btmp);
+        d_sum5<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(ht, btmp, dBLOCK);
         d_norm<<<dBLOCK, 512, 0, s>>>(ht, hidden_norm, ht, dH);
         CK(cudaEventRecord(bev[6], s));
         for (int i = 0; i < dL; ++i) {
@@ -841,7 +954,7 @@ struct Drafter {
             float *q = bqkv + (size_t)i * dBLOCK * dQKV;
             k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, bs[i]>>>(ht, dH, L[i].qkv.sign, bx8[i], bxtw[i]);
             e->mmg(L[i].qkv, bx8[i], bxtw[i], q, dQKV, dH / 512, XTW, 8);
-            d_ctx<<<dBLOCK * dKVH, dHD, 0, bs[i]>>>(q, L[i].k_norm, ctxK[i], ctxV[i], actl);
+            d_ctx<<<dBLOCK * dKVH, dHD, 0, bs[i]>>>(q, L[i].k_norm, ctxK[i], ctxV[i], actl, posd + dNL);
             e->s = s; CK(cudaEventRecord(bev[7 + i], bs[i])); CK(cudaStreamWaitEvent(s, bev[7 + i], 0));
         }
     }
@@ -857,7 +970,7 @@ struct Drafter {
         d_norm<<<dBLOCK, 512, 0, s>>>(ht, hidden_norm, ht, dH);   // in place: one block a position
         for (int i = 0; i < dL; ++i) {
             prod(L[i].qkv, ht, dBLOCK, qkvb, dQKV);
-            d_ctx<<<dBLOCK * dKVH, dHD, 0, s>>>(qkvb, L[i].k_norm, ctxK[i], ctxV[i], actl);
+            d_ctx<<<dBLOCK * dKVH, dHD, 0, s>>>(qkvb, L[i].k_norm, ctxK[i], ctxV[i], actl, posd + dNL);
         }
     }
     const char *dumpdir = getenv("D_DUMP"); int dumped = 0;
@@ -926,7 +1039,7 @@ struct Drafter {
     }
     void run(int blk) {
         cudaStream_t s = e->s;
-        d_embed<<<dBLOCK, 256, 0, s>>>(e->embed, tokd, hd);
+        d_embed<<<blk, 256, 0, s>>>(e->embed, tokd, hd);
         if (timed) { CK(cudaStreamSynchronize(s)); tq = std::chrono::steady_clock::now(); ++trounds; }
         const bool dm = dumpdir && !dumped++;
         const bool fz = femit && conv && wrot && !dm && !timed;
@@ -937,60 +1050,60 @@ struct Drafter {
             DLay &l = L[i];
             // attention side: norm, the two-tap convolution before it, the heads, o, the convolution after it
             if (fz) {                                         // the norm and the convolution inside the roundings (d_emit_f)
-                d_emit_f<0><<<dBLOCK * (dH / 512), 128, 0, s>>>(hd, l.in_norm, nullptr, hn, l.ac.sign, x8, xtw); e->mmg(l.ac, x8, xtw, cw, dCW, dH / 512, XTW, 8);
-                d_emit_f<1><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, l.ac_base, cw, nullptr, l.qkv.sign, x8, xtw); e->mmg(l.qkv, x8, xtw, qkvb, dQKV, dH / 512, XTW, 8);
+                d_emit_f<0><<<blk * (dH / 512), 128, 0, s>>>(hd, l.in_norm, nullptr, hn, l.ac.sign, x8, xtw); e->mmg(l.ac, x8, xtw, cw, dCW, dH / 512, XTW, blk);
+                d_emit_f<1><<<blk * (dH / 512), 128, 0, s>>>(hn, l.ac_base, cw, nullptr, l.qkv.sign, x8, xtw); e->mmg(l.qkv, x8, xtw, qkvb, dQKV, dH / 512, XTW, blk);
             } else {
-            d_norm<<<dim3(dBLOCK, dNSPL), 512, 0, s>>>(hd, l.in_norm, hn, dH);
+            d_norm<<<dim3(blk, dNSPL), 512, 0, s>>>(hd, l.in_norm, hn, dH);
             const float *ain = hn;
-            if (conv) { prod(l.ac, hn, blk, cw, dCW); d_conv<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hn, l.ac_base, cw, tmp, 0); ain = tmp; }
+            if (conv) { prod(l.ac, hn, blk, cw, dCW); d_conv<<<dim3(blk, dSPL), 256, 0, s>>>(hn, l.ac_base, cw, tmp, 0); ain = tmp; }
             if (dm) { char n[32]; snprintf(n, 32, "ain_%d.bin", i); dump(n, ain, (size_t)dBLOCK * dH); }
             prod(l.qkv, ain, blk, qkvb, dQKV);
             }
-            d_rope<<<dBLOCK * (dQH + dKVH), 128, 0, s>>>(qkvb, l.q_norm, l.k_norm, posd, blk, rotp);
-            if (attn_old) d_attn<<<dBLOCK * dQH, dHD, 0, s>>>(qkvb, ctxK[i], ctxV[i], att, posd);
-            else { d_attn_part<<<dBLOCK * dKVH * (dANC + 1), dHD, 0, s>>>(qkvb, ctxK[i], ctxV[i], aW, aMS, posd);
-                   d_attn_comb<<<dBLOCK * dQH, dHD, 0, s>>>(aW, aMS, att, posd); }
+            d_rope<<<blk * (dQH + dKVH), 128, 0, s>>>(qkvb, l.q_norm, l.k_norm, posd, blk, rotp);
+            if (attn_old) d_attn<<<blk * dQH, dHD, 0, s>>>(qkvb, ctxK[i], ctxV[i], att, posd);
+            else { d_attn_part<<<blk * dKVH * (dANC + 1), dHD, 0, s>>>(qkvb, ctxK[i], ctxV[i], aW, aMS, posd);
+                   d_attn_comb<<<blk * dQH, dHD, 0, s>>>(aW, aMS, att, posd); }
             if (dm) { char n[32]; snprintf(n, 32, "att_%d.bin", i); dump(n, att, (size_t)dBLOCK * dH); }
             prod(l.o, att, blk, tmp, dH);
             if (dm) { char n[32]; snprintf(n, 32, "o_%d.bin", i); dump(n, tmp, (size_t)dBLOCK * dH); }
-            if (conv) d_conv<true><<<dim3(dBLOCK, dSPL), 256, 0, s>>>(tmp, l.ac_base, cw, hd, 1);
-            else d_add<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hd, tmp, dH);
+            if (conv) d_conv<true><<<dim3(blk, dSPL), 256, 0, s>>>(tmp, l.ac_base, cw, hd, 1);
+            else d_add<<<dim3(blk, dSPL), 256, 0, s>>>(hd, tmp, dH);
             if (dm) { char n[32]; snprintf(n, 32, "hm_%d.bin", i); dump(n, hd, (size_t)dBLOCK * dH); }
             tick(1);
             // the feed-forward side, the same shape
             if (fz) {
-                d_emit_f<0><<<dBLOCK * (dH / 512), 128, 0, s>>>(hd, l.post_norm, nullptr, hn, l.mc.sign, x8, xtw); e->mmg(l.mc, x8, xtw, cw, dCW, dH / 512, XTW, 8);
-                d_emit_f<1><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, l.mc_base, cw, nullptr, l.gu.sign, x8, xtw); e->mmg(l.gu, x8, xtw, gub, 2 * dI, dH / 512, XTW, 8);
+                d_emit_f<0><<<blk * (dH / 512), 128, 0, s>>>(hd, l.post_norm, nullptr, hn, l.mc.sign, x8, xtw); e->mmg(l.mc, x8, xtw, cw, dCW, dH / 512, XTW, blk);
+                d_emit_f<1><<<blk * (dH / 512), 128, 0, s>>>(hn, l.mc_base, cw, nullptr, l.gu.sign, x8, xtw); e->mmg(l.gu, x8, xtw, gub, 2 * dI, dH / 512, XTW, blk);
             } else {
-            d_norm<<<dim3(dBLOCK, dNSPL), 512, 0, s>>>(hd, l.post_norm, hn, dH);
+            d_norm<<<dim3(blk, dNSPL), 512, 0, s>>>(hd, l.post_norm, hn, dH);
             const float *min_ = hn;
-            if (conv) { prod(l.mc, hn, blk, cw, dCW); d_conv<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hn, l.mc_base, cw, tmp, 0); min_ = tmp; }
+            if (conv) { prod(l.mc, hn, blk, cw, dCW); d_conv<<<dim3(blk, dSPL), 256, 0, s>>>(hn, l.mc_base, cw, tmp, 0); min_ = tmp; }
             prod(l.gu, min_, blk, gub, 2 * dI);
             }
-            if (wrot && actw) { d_act_w<<<dBLOCK * (dI / 512), 128, 0, s>>>(gub, l.down.sign, a8, xtw); e->mmg(l.down, a8, xtw, tmp, dH, dI / 512, XTW, 8); }
-            else { d_act<<<dBLOCK, dI / 8, 0, s>>>(gub, l.down.sign, a8, at); e->mm(l.down, a8, at, tmp, dH, 8); }
-            if (conv) d_conv<true><<<dim3(dBLOCK, dSPL), 256, 0, s>>>(tmp, l.mc_base, cw, hd, 1);
-            else d_add<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hd, tmp, dH);
+            if (wrot && actw) { d_act_w<<<blk * (dI / 512), 128, 0, s>>>(gub, l.down.sign, a8, xtw); e->mmg(l.down, a8, xtw, tmp, dH, dI / 512, XTW, blk); }
+            else { d_act<<<blk, dI / 8, 0, s>>>(gub, l.down.sign, a8, at); e->mm(l.down, a8, at, tmp, dH, blk); }
+            if (conv) d_conv<true><<<dim3(blk, dSPL), 256, 0, s>>>(tmp, l.mc_base, cw, hd, 1);
+            else d_add<<<dim3(blk, dSPL), 256, 0, s>>>(hd, tmp, dH);
             if (dm) { char n[32]; snprintf(n, 32, "hd_%d.bin", i); dump(n, hd, (size_t)dBLOCK * dH); }
             tick(2);
         }
         const bool toph = wrot && toph_want && !dm;
-        if (fz && toph) d_emit_f<0><<<dBLOCK * (dH / 512), 128, 0, s>>>(hd, outn, nullptr, hn, e->head.sign, x8, xtw);
-        else d_norm<<<dim3(dBLOCK, dNSPL), 512, 0, s>>>(hd, outn, hn, dH);
+        if (fz && toph) d_emit_f<0><<<blk * (dH / 512), 128, 0, s>>>(hd, outn, nullptr, hn, e->head.sign, x8, xtw);
+        else d_norm<<<dim3(blk, dNSPL), 512, 0, s>>>(hd, outn, hn, dH);
         if (dm) dump("final.bin", hn, (size_t)dBLOCK * dH);
-        if (toph) { if (!fz) k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, 8, voc, hotd, nhot); }
+        if (toph) { if (!fz) k4_emit_w<dH><<<blk * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, blk, voc, hotd, nhot); }
         else prod(e->head, hn, blk, logits, nV);            // the target's own head, shared
         tick(3);
         if (selector) {                                     // top candidates a position, then the walk through them
             prod(sel, hn, blk, hproj, dR);
-            if (toph) d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad, nhot ? nhot : voc ? voc / 16 : nV / 16);
-            else d_topk<<<dBLOCK, 1024, 0, s>>>(logits, candd, unad);
+            if (toph) d_topk_t<<<blk, 1024, 0, s>>>(tops, nV / 16, candd, unad, nhot ? nhot : voc ? voc / 16 : nV / 16);
+            else d_topk<<<blk, 1024, 0, s>>>(logits, candd, unad);
             if (walk1) d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk);
-            else { d_wscore<<<(blk - 1) * dTOPK, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, wsc); d_walk2<<<1, 256, 0, s>>>(candd, wsc, tokd, pickd, confd, blk); }
+            else { d_wscore<<<blk / dBLOCK * (dBLOCK - 1) * dTOPK, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, wsc); d_walk2<<<blk / dBLOCK, 256, 0, s>>>(candd, wsc, tokd, pickd, confd, dBLOCK); }
             if (!hmap) CK(cudaMemcpyAsync(hconf, confd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
-        } else if (toph) k_argmax_only<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, pickd);
-        else k4_argmax<<<dBLOCK, 1024, 0, s>>>(logits, pickd);
-        if (hmap) d_hout<<<1, 32, 0, s>>>(pickd, selector ? confd : nullptr, hpick_d, hconf_d);
+        } else if (toph) k_argmax_only<<<blk, 1024, 0, s>>>(tops, nV / 16, pickd);
+        else k4_argmax<<<blk, 1024, 0, s>>>(logits, pickd);
+        if (hmap) d_hout<<<1, std::max(blk, 32), 0, s>>>(pickd, selector ? confd : nullptr, hpick_d, hconf_d, blk);
         else CK(cudaMemcpyAsync(hpick, pickd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
         tick(4);
         CK(cudaGetLastError());                             // a launch that could not start says so only here
