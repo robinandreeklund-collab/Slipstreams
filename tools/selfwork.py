@@ -13,8 +13,8 @@ The work tree's branch is the model's line: the engine it is served by. A sessio
      A change is search / replace blocks inside the part's kernels, other numbers of blocks and threads, or another
      value of a constant: device code and sums of known names only, no preprocessor line, no assembly, no call from
      the host's side, so it can reach no file and no network. The same change is not tried twice.
-     Every candidate is a copy of the source with its own program; a build error goes back to the model, twice at
-     most. Then the server is stopped (the card does not hold two) and they run against the unchanged one: the same
+     Every candidate is a copy of the source with its own program; a refused form or a build error goes back to
+     the model, with six answers in all. Then the server is stopped (the card does not hold two) and they run against the unchanged one: the same
      tokens on two prompts and through the drafting path, then the step's time. What looks faster is run six more
      times, interleaved, and through the drafting path, and what holds is committed to the session's branch;
   3. ends: the model is shown every result, decides which of the changes that held go in, and writes the log. What it
@@ -70,6 +70,7 @@ PARTS = {"gate": ({"k4_mix_dn": (0, 1, 2), "mixv": (), "k4_mix_up1": (0,)}, ("ga
 PROMPTS = ["248045,846,198,7734,1206,4838,264,2716,6160,13,248046,198,248045,74455,198", "785,6722,315,9625,374"]
 
 
+TRIES = 6                                                                    # answers a part has for a change that is in the right form and builds
 ANSWER = "Answer now, in the form you were given: the line 'IDEA: ...' (or 'EXPERIMENT: ...' for each experiment, if those were asked for), then the change."
 DECIDE = ("You are the engineer of the inference engine that is running you, at the end of a work session on it. You see what was tried and measured. "
           "Decide which of the changes that held go into the engine: leave out one whose gain could be noise or that makes the code fragile. "
@@ -416,8 +417,11 @@ class Work:
         for x in (*made, exe[:-4] + ".exp", exe[:-4] + ".lib"):
             if os.path.exists(x): os.remove(x)
         if os.path.exists(exe): return exe, None
-        err = [l.split("\\")[-1] for l in (p.stdout + p.stderr).splitlines() if "error" in l]
-        return None, "\n".join(err[:6])[:900] or "no output"
+        err, seen = [], (q4.splitlines(), v2.splitlines())
+        for l in (p.stdout + p.stderr).splitlines():
+            if "error" not in l: continue
+            l = l.split("\\")[-1]; m = re.match(r"self_\w+?(_v2)?\.cu\((\d+)\)", l); ls = seen[bool(m and m[1])]; err.append(l + (f"\n  at: {ls[int(m[2]) - 1].strip()[:200]}" if m and int(m[2]) <= len(ls) else ""))
+        return None, "\n".join(err[:6])[:2000] or "no output"
 
     # ---- the trial
     def out(self, exe, prompt, new, *more, **env):
@@ -544,7 +548,7 @@ class Work:
         """one part's change: asked for, checked by the rules, and noted"""
         k = c["kernel"]; q = self.part(src, c)
         if c["exps"]: q += "\nYour experiments just now:\n" + "\n".join(f"- {e['idea']} RESULT: {e['result']}" for e in c["exps"]) + "\n"
-        if c["errors"]: q += f"\nYour last answer was:\n{c['reply'][-3000:]}\n\nIt was refused: {c['errors'][-1]}\nCorrect it, or propose another change.\n"
+        if c["errors"]: q += f"\nYour last answer was:\n{c['reply'][-3000:]}\n\n" + (f"The compiler refused it: {c['errors'][-1]}\nThe idea has not been measured yet, so do not give it up: find what is wrong and answer with the whole corrected change. A kernel sees only its own arguments, the constants and the helpers." if "not build" in c["errors"][-1] else f"It was refused: {c['errors'][-1]}\nCorrect it, or propose another change.") + "\n"
         r, u, reads = self.ask(k, c, q); m = re.search(r"IDEA:\s*(.+)", r); new, why = self.edit(src, k, r); sign = None
         if new:
             with self.mx: sign = self.sign(src, new); same = self.known.get(sign)
@@ -587,7 +591,7 @@ class Work:
             if turn: self.live.set(phase=f"round {n}: the model orders experiments on {len(turn)} parts at once", stage="plan"); asked(lambda c: self.explore(src, c), turn, lambda c: "exps" not in c)
             self.experiments(n, src, state, pool, file)
             base = None if os.path.exists(file("base")) and ck.get("base") else pool.submit(self.build, src, "base")
-            for attempt in range(3):
+            for attempt in range(TRIES):
                 turn = [k for k, c in state.items() if not c.get("new") and c["tries"] <= attempt]
                 if turn:
                     self.live.set(phase=f"round {n}: the model works on {len(turn)} parts at once" + (f", try {attempt + 1}" if attempt else ""), stage="think", active=None)
