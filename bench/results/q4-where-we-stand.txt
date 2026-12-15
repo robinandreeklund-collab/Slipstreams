@@ -1406,3 +1406,19 @@ drafted launches, which the graph's last kernel advances (k4_bump). Layer 0 runs
 Not kept: the router's rows (2 MB of floats a layer) warmed with the second gate (Q4_WARMP bit 32). The logits take
 4.3 us in a launch against 1.5 hot, but the warm contends: a step 2,253 -> 2,267 us best, a launch of one column
 2.351 -> 2.364 ms, three 3.235 -> 3.228, six 4.031 -> 4.004.
+
+THE EXPERT PRODUCT GROUPS THE CHOICES ITSELF
+From two to eight columns the choices were grouped per expert by k4_group, one block on the path between the router
+and the experts. With eight columns or fewer an expert is chosen at most eight times, so every expert chosen is one
+job: job j is the j-th smallest expert chosen, its slots the choices that named it in order. Every block of the
+gate and up product now finds its own job from the router's choices in its prologue (a bitmask of the 256 experts
+in shared memory, a popcount for the rank, the earlier equal choices for the slot), and block 0 writes k4_group's
+tables for the activation (which now reads them after its wait), the down product and the sum. The same tables,
+the same picks; Q4_XGRP=0 restores k4_group. Grouping now pays from two columns (Q4_GMIN 2).
+  verify, ms a launch, alternating: 4 columns 3.398 / 3.390 against 3.405 / 3.416, 6: 3.973 / 3.952 against
+    4.007 / 4.013, 8: 4.401 / 4.434 against 4.473 / 4.481; two columns grouped so 2.854 / 2.835 / 2.845 against
+    2.893 / 2.907 / 2.911 ungrouped, three 3.240 / 3.238 / 3.258 against 3.257 / 3.280 / 3.284; 0 differ
+  dfcheck identical
+  HTTP drafted, the eight texts, best of 3, against the run before: story 543.9 (539.5), Python 1,004.9 (985.5),
+    explain 727.5 (717.0), table 673.4 (686.2), France 810.8 (811.7), Once 586.0 (573.0), quicksort 1,152.9
+    (1,178.5), thinking 838.8 (832.1) tok/s; the same eight replies

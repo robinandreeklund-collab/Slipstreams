@@ -148,7 +148,8 @@ struct XJob { int expert, stream[8], pad[7]; };
 static_assert(sizeof(XJob) == 64 && mE % 4 == 0, "a job is four 16-byte words; the router's logits are read four at a load");
 template <int CODE>
 __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, const XJob *jobs,
-                      int N, int K, int njobs, int RW, int SL, int ystride, const int *live, int ng = 1, int xts = 2, int early = 0) {
+                      int N, int K, int njobs, int RW, int SL, int ystride, const int *live, int ng = 1, int xts = 2, int early = 0,
+                      const int *gsel = nullptr, int gnsel = 0, XJob *gj1 = nullptr, XJob *gj2 = nullptr, int *gloc = nullptr, int *gnj = nullptr) {
     extern __shared__ int ipart[];                           // [RW][SL][32 lanes][4]
     constexpr int W = CODE == 2 ? 24 : CODE == 3 ? 28 : 32, KS = CODE == 2 ? 12 : CODE == 3 ? 6 : 8, CW = CODE == 2 ? 24 : CODE == 3 ? 12 : 16;
     constexpr float CEN = CODE == 2 ? 32347.0f / 256.0f : CODE == 3 ? 21.0f : 28.5f;
@@ -164,8 +165,49 @@ __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float
 #endif
     const bool ea = Q4MX_EARLY && early;
     if (!ea) PDL_WAIT();
-    if (jb >= *live) { if (ea) PDL_WAIT(); return; }        // the grid is laid out for the most jobs a step can have
-    const XJob J = jobs[jb];
+    XJob J;
+    if (gsel) {
+        // gsel: the router's choices (gnsel of them, eight columns or fewer), grouped per expert here instead of by
+        // k4_group - a kernel less on the path. With eight columns or fewer an expert is chosen at most eight times,
+        // so every expert chosen is one job: job j is the j-th smallest, its slots the choices that named it in
+        // order. k4_group's tables exactly; block 0 writes them for the activation, the down product and the sum.
+        __shared__ unsigned gm[mE / 32]; __shared__ int gs[64];
+        const int tid = threadIdx.x;
+        if (tid < mE / 32) gm[tid] = 0;
+        __syncthreads();
+        int e = -1, rank = 0, slot = 0;
+        if (tid < gnsel) { e = gsel[tid]; gs[tid] = e; atomicOr(&gm[e >> 5], 1u << (e & 31)); }
+        __syncthreads();
+        int nd = 0;
+        #pragma unroll
+        for (int w = 0; w < mE / 32; ++w) nd += __popc(gm[w]);
+        if (tid < gnsel) {
+            rank = __popc(gm[e >> 5] & ((1u << (e & 31)) - 1u));
+            for (int w = 0; w < (e >> 5); ++w) rank += __popc(gm[w]);
+            for (int c = 0; c < tid; ++c) slot += gs[c] == e;
+        }
+        if (blockIdx.x == 0) {
+            if (tid < gnsel && slot == 0) {
+                XJob a; a.expert = e; for (int q = 0; q < 8; ++q) a.stream[q] = -1; for (int q = 0; q < 7; ++q) a.pad[q] = 0;
+                gj1[rank] = a; gj2[rank] = a;
+            }
+            if (tid == 0) *gnj = nd;
+            __syncthreads();
+            if (tid < gnsel) { gj1[rank].stream[slot] = tid / mTOPK; gj2[rank].stream[slot] = rank * 8 + slot; gloc[tid] = rank * 8 + slot; }
+        }
+        if (jb >= nd) return;
+        __shared__ int gjs[8], gje;
+        if (tid < 8) gjs[tid] = -1;
+        __syncthreads();
+        if (tid < gnsel && rank == jb) { gjs[slot] = tid / mTOPK; if (slot == 0) gje = e; }
+        __syncthreads();
+        J.expert = gje;
+        #pragma unroll
+        for (int q = 0; q < 8; ++q) J.stream[q] = gjs[q];
+    } else {
+        if (jb >= *live) { if (ea) PDL_WAIT(); return; }    // the grid is laid out for the most jobs a step can have
+        J = jobs[jb];
+    }
     const int rs = rb * RW + rw;
     T += (size_t)J.expert * (N / 16) * KT * (W / 4) * 512; srow += (size_t)J.expert * N;
     const int kt0 = sl * KT / SL;
@@ -1756,11 +1798,12 @@ __global__ void k4_group(const int *sel, int nsel, int *lst, int nstreams, XJob 
 }
 // gate/up rows (woven) -> silu(gate) * up, rotated and rounded for the down product. One block per vector, I / 4 threads.
 template <int I>
-__global__ void k4_act(const float *gu, int stride, const float *sign, signed char *x8, float *xt, const XJob *jobs, const int *njobs) {
+__global__ void k4_act(const float *gu, int stride, const float *sign, signed char *x8, float *xt, const XJob *jobs, const int *njobs, int jlate = 0) {
     __shared__ __align__(16) float xs[I];
     // Before the wait: the jobs (the router's, a parent of the kernel before) and the signs; the product's output
     // waits. The signs multiply here instead of in emit_q, the same products of the same two floats.
-    if (jobs && ((int)blockIdx.x / 8 >= *njobs || jobs[blockIdx.x / 8].stream[blockIdx.x % 8] < 0)) { PDL_WAIT(); return; }   // with jobs: a block per (job, slot)
+    if (jlate) PDL_WAIT();                                   // jlate: the jobs come from the product before (k_mmx gsel)
+    if (jobs && ((int)blockIdx.x / 8 >= *njobs || jobs[blockIdx.x / 8].stream[blockIdx.x % 8] < 0)) { if (!jlate) PDL_WAIT(); return; }   // with jobs: a block per (job, slot)
     const float4 g = *(const float4 *)(sign + threadIdx.x * 4);
     PDL_WAIT();
     const float2 *p = (const float2 *)(gu + (size_t)blockIdx.x * stride);
@@ -2254,10 +2297,13 @@ struct Engine4 {
     int few = getenv("Q4_FEW") ? atoi(getenv("Q4_FEW")) : 5;
     bool ple4 = !getenv("Q4_PLE4") || atoi(getenv("Q4_PLE4"));
     bool cs4 = !getenv("Q4_CS4") || atoi(getenv("Q4_CS4"));
-    // The choices grouped per expert from this many columns: two columns share few experts, and the grouping kernel
-    // cost more than the experts read twice (verify, ms a launch: 2 columns 2.90 -> 2.86 ungrouped, 3: 3.30 -> 3.26,
-    // but 4: 3.40 -> 3.45 and 8: 4.42 -> 4.58).
-    int gmin = getenv("Q4_GMIN") ? atoi(getenv("Q4_GMIN")) : 4;
+    // The choices grouped per expert from this many columns. With k4_group, two and three columns were quicker
+    // ungrouped (2.90 -> 2.86 and 3.30 -> 3.26 ms a launch); with the grouping inside the product (xgrp) they are
+    // quicker grouped (2.90 -> 2.84, 3.27 -> 3.25).
+    int gmin = getenv("Q4_GMIN") ? atoi(getenv("Q4_GMIN")) : 2;
+    // Up to eight columns the expert product groups the choices itself (k_mmx gsel) instead of k4_group. Q4_XGRP=0: off.
+    bool xgrp_on = !getenv("Q4_XGRP") || atoi(getenv("Q4_XGRP"));
+    bool xgrp() const { return grouped && xgrp_on && B <= 8 && !calf; }
     bool bkskip = !getenv("Q4_BKSKIP") || atoi(getenv("Q4_BKSKIP"));   // the chunk's block keys only where the selection can run
     int cl4max = getenv("Q4_CL4") ? atoi(getenv("Q4_CL4")) : 5;   // 1 to 4 columns faster so (2.42 -> 2.38, 3.04 -> 2.93, 3.41 -> 3.33, 3.48 -> 3.44 ms a launch), six even, eight slower
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B >= gmin && !getenv("Q4_NOGROUP"); }
@@ -2362,11 +2408,12 @@ struct Engine4 {
     // SL). Sixteen was the form's own number; a multiprocessor moves about four warps at a time, so with sixteen on
     // it a tile takes four turns. Up to eight columns; a wider chunk keeps the form it was measured with.
     int mmw = getenv("Q4_MMW") ? atoi(getenv("Q4_MMW")) : 4, mxw = getenv("Q4_MXW") ? atoi(getenv("Q4_MXW")) : 4;
+    const int *gx_sel = nullptr;                             // the expert product groups the choices itself (k_mmx gsel)
     void mx(const QT &M, int N, const signed char *x, const float *xtp, float *y, const XJob *jobs, int ystride, int ng = 1, int xts = 2, int early = 0) {
         const int KT = M.K / 512, SL = std::min(KT, 4);
         const int RW = rw_over > 0 ? rw_over : std::max(1, (B > 8 ? 16 : mxw) / SL), grid = (N + RW * 16 - 1) / (RW * 16) * J;
         const size_t sm = (size_t)RW * SL * 32 * 16;
-#define Q4MX(C) k_mmx<C><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, jobs, N, M.K, J, RW, SL, ystride, njobs, ng, xts, early)
+#define Q4MX(C) k_mmx<C><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, jobs, N, M.K, J, RW, SL, ystride, njobs, ng, xts, gx_sel ? 0 : early, gx_sel, J, j1, j2, loc, njobs)
         if (M.code == 2) Q4MX(2); else if (M.code == 3) Q4MX(3); else Q4MX(4);
 #undef Q4MX
     }
@@ -2416,7 +2463,7 @@ struct Engine4 {
                     else if (B <= 8) k4_rlog<4, 4><<<(B + 3) / 4 * nb, 128, 0, s>>>(xf, route->router, route->sgate, rl, B);
                     else             k4_rlog<8, 4><<<B8 / 8 * nb, 128, 0, s>>>(xf, route->router, route->sgate, rl, B); });
                 run("router: choice", [&] { k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel, loc, njobs); });
-                if (grouped) run("router: group", [&] { k4_group<<<1, mE, 0, s>>>(sel, J, lst, B, j1, j2, loc, njobs); });
+                if (grouped && !xgrp()) run("router: group", [&] { k4_group<<<1, mE, 0, s>>>(sel, J, lst, B, j1, j2, loc, njobs); });
             });
             routed = side_mark();
         }
@@ -2663,8 +2710,10 @@ struct Engine4 {
                 CK(cudaStreamWaitEvent(s3, routed ? routed : mark(s0)));
                 warm_x(l.edown, nH, j2);
             }
+            if (xgrp()) gx_sel = sel;
             run("experts: gate+up product", [&] { if (wrot()) mx(l.egu, 2 * mI, x8, xtw, yg, j1, 2 * mI, nH / 512, XTW); else mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
-            run("experts: activation", [&] { k4_act<mI><<<J * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs); });
+            gx_sel = nullptr;
+            run("experts: activation", [&] { k4_act<mI><<<J * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs, xgrp() ? 1 : 0); });
             if (calf) cal_experts(cn[5], mI);
             run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH, 1, 2, B <= 8); });   // early: 32 columns lost 0.36 ms a launch with it
             main_after(shared_done);
