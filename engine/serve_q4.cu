@@ -17,6 +17,9 @@
 // token per step, as before) of the requests that are starting. The head runs on the decoding columns only. Such a
 // launch gets its tokens and positions from the host; when no prompt is left the plain step graphs take over.
 //
+// ENGINE_CTX is the room of a slot in tokens. ENGINE_LONG=<tokens> gives slot 0 that much instead, for one long conversation
+// beside the short ones; a request that does not fit in the others waits for it.
+//
 // Chat requests are encoded by the model's own protocol (chat_q4.h); the reply is split into reasoning_content,
 // content and tool_calls. Decoding is greedy: temperature, top_p and top_k are accepted and not yet applied.
 // Threads: the main thread owns the GPU and the slots, one network thread owns all sockets (net.h).
@@ -65,7 +68,7 @@ __global__ void k4s_mail_out(const int *pick, int *mail, int n, int *counter) { 
 
 // ---------------------------------------------------------------- engine thread
 struct Run4 {                                                // a request in a slot
-    std::shared_ptr<Job> job; int slot = 0, produced = 0, scheduled = 0; bool closing = false, finished = false, first = true;
+    std::shared_ptr<Job> job; int slot = 0, produced = 0, scheduled = 0, reused = 0; bool closing = false, finished = false, first = true;
     int phase = 1; bool started[2] = {false, false};         // phase: 0 reasoning, 1 content, 2 inside tool calls (held back until the end)
     Utf8Stream u8; std::string acc[2]; std::vector<int> ids; clk::time_point t0, t1;   // t1: the first token
 };
@@ -121,7 +124,7 @@ struct Server4 {
 
     void init(const char *dir, const char *tag, int slots_, int ctx_) {
         using namespace q4;
-        Bmax = slots_; ctx = ctx_;
+        Bmax = slots_; ctx = ctx_; if (const char *v = getenv("ENGINE_LONG")) e.lng = atoi(v);
         CH = getenv("ENGINE_CHUNK") ? std::max(0, atoi(getenv("ENGINE_CHUNK"))) / 8 * 8 : 128;
         e.load(dir, tag, Bmax, ctx, CH ? (Bmax + 7) / 8 * 8 + CH : 0); ctx = e.ctx; lastpick.assign(Bmax, tEOS);
         for (int b : {1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128}) if (b < Bmax) sizes.push_back(b);
@@ -175,11 +178,14 @@ struct Server4 {
             for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int h : hsizes) for (int i : isizes) mgraph(h, h + i); }
         }
     }
+    // ENGINE_LONG: slot 0 has room for that many tokens and the others for ENGINE_CTX. ctx is the longest, room(b) a slot's own.
+    int room(int b) const { return b ? e.each : ctx; }
     void keep_move(int b, bool save) {
         using namespace q4; char *k = keeps[b].state;
         auto mv = [&](float *live, size_t words) { if (words) CK(cudaMemcpyAsync(save ? (void *)k : live, save ? (void *)live : k, words * 4, cudaMemcpyDeviceToDevice, e.s)); k += words * 4; };
         for (const Reset4 &t : rtab) for (int i = 0; i < 2; ++i) mv(t.p[i] + (size_t)b * t.words[i], t.words[i]);
-        for (int i = 3; i < nL; i += 4) { mv(e.L[i].Kc + (size_t)b * e.ctx * aKVH * aHD, (size_t)aKVH * aHD); mv(e.L[i].Vc + (size_t)b * e.ctx * aKVH * aHD, (size_t)aKVH * aHD); }
+        const size_t at = ((size_t)b * e.each + (b ? ctx - e.each : 0)) * aKVH * aHD;
+        for (int i = 3; i < nL; i += 4) { mv(e.L[i].Kc + at, (size_t)aKVH * aHD); mv(e.L[i].Vc + at, (size_t)aKVH * aHD); }
     }
     // What slot b's next prompt launch may read: up to its mark, or all but the last token.
     int left_of(const Slot4 &s) const { return (s.mark > s.fed ? s.mark : (int)s.run->job->prompt.size() - 1) - s.fed; }
@@ -294,7 +300,8 @@ struct Server4 {
             snprintf(t, sizeof t, ",\"ttft_ms\":%.2f,\"decode_ms\":%.2f,\"tokens_per_second\":%.1f",
                      ttft, rest, r.produced > 1 && rest > 0 ? (r.produced - 1) * 1e3 / rest : 0.0);
         }
-        return ",\"usage\":{\"prompt_tokens\":" + std::to_string(p) + ",\"completion_tokens\":" + std::to_string(r.produced) + ",\"total_tokens\":" + std::to_string(p + r.produced) + t + "}";
+        return ",\"usage\":{\"prompt_tokens\":" + std::to_string(p) + ",\"completion_tokens\":" + std::to_string(r.produced) + ",\"total_tokens\":" + std::to_string(p + r.produced) +
+            ",\"prompt_tokens_details\":{\"cached_tokens\":" + std::to_string(r.reused) + "}" + t + "}";      // the prompt tokens not read again (Keep4)
     }
     // The leading white space of a channel is dropped (the model opens its reasoning and its answer with line ends).
     void text(Run4 &r, int ch, std::string piece) {
@@ -431,7 +438,7 @@ struct Server4 {
         }
         int col[16], ng = 0;
         col[0] = s.fed < np ? p[s.fed] : lastpick[b];
-        const int room = std::min(ctx - s.pos - 1, r.job->max_tokens - r.produced - 1);   // columns after the first that could still count
+        const int room = std::min(this->room(r.slot) - s.pos - 1, r.job->max_tokens - r.produced - 1);   // columns after the first that could still count
         int sj = -1, sl = 0;                                 // the longest earlier occurrence of what was just read
         if (!leave && room > 0 && sufmin > 0) {
             const std::vector<int> &ids = r.ids; const int L = np + (int)ids.size();
@@ -481,7 +488,7 @@ struct Server4 {
             const int t = i < k ? col[1 + i] : e.hpick[k];
             s.p2 = s.p1; s.p1 = col[i]; ++s.pos; lastpick[b] = t;
             r.scheduled = r.produced + 1;
-            if (token(rp, t, r.produced + 1 == r.job->max_tokens || s.pos == ctx)) { solo = -1; return; }
+            if (token(rp, t, r.produced + 1 == r.job->max_tokens || s.pos == this->room(r.slot))) { solo = -1; return; }
         }
         if (leave) solo = -1;
     }
@@ -494,7 +501,7 @@ struct Server4 {
         if (s.fed < np) { t = r.job->prompt[s.fed]; out = ++s.fed == np; }
         ++s.pos;
         if (out) { ++r.scheduled; emit[b] = s.run; }
-        if (r.scheduled == r.job->max_tokens || s.pos == ctx) { r.closing = true; s.run.reset(); }   // free from the next launch
+        if (r.scheduled == r.job->max_tokens || s.pos == room(r.slot)) { r.closing = true; s.run.reset(); }   // free from the next launch
         return t;
     }
     // A launch while prompts are going in: one column per slot that decodes (or is fed one token at a time), then
@@ -550,15 +557,22 @@ struct Server4 {
             int b = -1, run = 0, low = -1, old = -1;         // the slot: the one that has read the most of this prompt, or
             for (int i = 0; i < Bmax; ++i) if (slots[i].run) ++run;
             if (run == Bmax) break;
-            std::shared_ptr<Job> j = waiting.front(); waiting.pop_front();
+            // The first that has a slot: one that needs the long slot waits for it, and lets the others by. It needs it when
+            // its prompt and its reply, or 2,048 tokens of that, are more than the others have room for.
+            const auto big = [&](const Job &q) { return (int)q.prompt.size() + std::min(q.max_tokens, 2048) > e.each; };
+            auto it = waiting.begin(); while (it != waiting.end() && !(*it)->cancelled && big(**it) && e.each < ctx && slots[0].run) ++it;
+            if (it == waiting.end()) break;
+            std::shared_ptr<Job> j = *it; waiting.erase(it);
             if (j->cancelled) continue;
+            const bool need = e.each < ctx && big(*j), others = e.each < ctx && !need && run + (slots[0].run ? 0 : 1) < Bmax;   // others: one of them is free, and the long slot is left for who needs it
             const std::vector<int> &p = j->prompt; const bool whole = CH && (int)p.size() < ctx;
             for (int i = 0; i < Bmax; ++i) {
-                if (slots[i].run) continue;
+                if (slots[i].run || (need && i)) continue;
                 const Keep4 &k = keeps[i]; const size_t n = k.ids.size();
                 if (k.ok && whole && n + 1 < p.size() && (b < 0 || n > keeps[b].ids.size()) && std::equal(k.ids.begin(), k.ids.end(), p.begin())
                     // a request alone drafts; what was read without the drafter is read again when that is the shorter wait
                     && (!drafting || k.draft || run || !waiting.empty() || n > 3000)) b = i;
+                if (!i && others) continue;
                 if (low < 0) low = i;
                 if (!k.ok && (old < 0 || keeps[old].ok)) old = i; else if (old < 0 || (keeps[old].ok && k.used < keeps[old].used)) old = i;
             }
@@ -569,7 +583,7 @@ struct Server4 {
             if (j->chat) r->phase = !j->prefix.empty() && j->prefix.back() != TC ? 0 : 1; else r->started[1] = true;
             Slot4 &s = slots[b]; s.run = r; s.fed = s.pos = 0; s.p1 = s.p2 = q4::tEOS; s.resumed = false; s.mark = 0;
             s.stepwise = !whole;
-            if (again) { const int n = (int)keeps[b].ids.size(); keep_move(b, false); s.fed = s.pos = n; s.p1 = p[n - 1]; s.p2 = p[n - 2]; s.resumed = true; keeps[b].used = ++nkeep; ++nresumed; nspared += n; }
+            if (again) { const int n = (int)keeps[b].ids.size(); keep_move(b, false); s.fed = s.pos = n; s.p1 = p[n - 1]; s.p2 = p[n - 2]; s.resumed = true; keeps[b].used = ++nkeep; ++nresumed; nspared += n; r->reused = n; }
             if (whole && keeps[b].state) {
                 int m = (int)p.size() - 2; if (j->chat) for (int i = m; i > 0; --i) if (p[i] == IMS) { m = i; break; }
                 m &= ~(q4::aRATIO - 1); if (m >= 64 && m > s.fed) s.mark = m;

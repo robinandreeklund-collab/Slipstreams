@@ -41,7 +41,7 @@ once, measured against other engines on the same model and the same machine.
 | Qwen3.5-9B | done | done | done |
 | Qwen4-35B-A3B | done for text, checked on the real weights | 4 bits, calibrated through the engine: KL 0.065 to the float model, 91 % top-1 on held-out text | done (greedy decoding, DFlash2 block drafter) |
 
-Still missing for Qwen4: sampling in the server, images and video, and long context.
+Still missing for Qwen4: sampling in the server, and images and video.
 
 ## Results
 
@@ -361,7 +361,10 @@ engine\serve-q4.exe <packed dir> <tag> <slots> [port, default 8212]
 
 The tag names the weight file inside the packed directory, `q-<tag>.bin`, so a directory packed with more than one
 layout can be served either way. The server hands out `ui/` and answers `GET /v1/info` as `engine\serve.exe` does.
-`ENGINE_CTX` sets the context, default 2,048. `ENGINE_DRAFTER=<packed drafter dir>` loads a draft model, and the
+`ENGINE_CTX` sets the context of every slot, default 2,048. `ENGINE_LONG=131072` gives the first slot that much instead,
+for one long conversation beside short ones: with eight slots of 8,192 it takes 29.9 GB of the card, the drafter
+included. `usage.prompt_tokens_details.cached_tokens` is the number of prompt tokens a request did not have to read again.
+`ENGINE_DRAFTER=<packed drafter dir>` loads a draft model, and the
 server proposes blocks while one request has it to itself; the drafter's kernels sit behind `#ifdef D_H`, so
 leaving its flags off the command line builds a server that starts, runs, and has no drafter without saying so.
 

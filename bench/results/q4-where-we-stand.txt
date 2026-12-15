@@ -1578,3 +1578,23 @@ Two copies of one build, and it must find nothing:
   with drafts    not faster, -0.01 % over 9 pairs, evidence 0.008
   plain steps    not faster, -0.03 % over 7 pairs, evidence 0.002
 Not measured yet: how many pairs a real gain of 0.1 to 0.4 % takes, with a planted one.
+
+A context of 131,072 tokens (2026-12-15)
+----------------------------------------
+The attention reads at most 2,048 tokens, chosen in blocks of four by score. The choice sorted its scores in shared
+memory, which held 40,960 tokens, and a thread marked its blocks in one 32-bit word, which holds 32,768: past that the
+server ran and chose wrong blocks. Now a longer context reads the scores where they are, and a thread marks 256 blocks
+(262,144 tokens). Against the processor's sort of the same scores: 174 of 174 choices the same, 2,052 to 262,143 tokens,
+also with ties. The raw indexer keys go around a ring of 4,096 positions instead of one for every token.
+ENGINE_LONG=131072 gives slot 0 the long context and leaves the others at ENGINE_CTX. One RTX 5090, eight slots of 8,192 and
+the long one, with the drafter: 29.9 GB in use. One request at a time, greedy, thinking on; needle and variable-tracing
+prompts with one right answer each:
+  prompt     first token   decoding    next turn's first token   answers right
+  32,3xx         8.2 s    593, 1,064            25 ms                 3 of 3
+  129,1xx       34.5 s    746, 885              25 ms                 3 of 3
+The rates are over replies of 58 to 209 tokens. Every reply is the same with and without the drafter.
+Against the server before, ENGINE_CTX=16384: 15 of 15 replies the same, alone and eight at once, prompts to 11,000 tokens.
+The step is as fast as before (tools/proof.py: +0.04 % over 5 pairs; with drafts -0.01 % over 16). A first version kept the
+slots' beginnings in a __constant__ and was 2.5 % slower; they are an argument of the kernels now.
+Reading a prompt is the slow part: about 3,700 tokens a second.
+usage.prompt_tokens_details.cached_tokens: 0 on these prompts when cold, 32,324 of 32,359 and 129,112 of 129,147 on the next turn.

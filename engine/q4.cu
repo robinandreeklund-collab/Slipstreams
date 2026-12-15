@@ -1472,9 +1472,16 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(cons
 // Attention: queries (normalized, rotated), this token's keys and values into the cache, the indexer's queries and
 // raw key, and the key of a block of aRATIO tokens when this token completes it. One block per (stream, vector), one
 // thread per value.
+// Where a slot's keys and values begin, in positions. Every slot has room for the same number, and slot 0 can have more
+// (Engine4::load, lng), so one long conversation does not need that much in every slot. The raw indexer keys are only
+// read back within their block of aRATIO tokens, so they go around a ring of aRAW positions. An argument of the kernels:
+// as a __constant__ it made the step 2.5 % slower.
+struct Room { int each, more; __device__ __forceinline__ size_t at(int sb) const { return (size_t)sb * each + (sb ? more : 0); } };
+constexpr int aRAW = 4096;
+static_assert(aRAW % aRATIO == 0, "a block of keys does not straddle the ring's end");
 constexpr int aVEC = aQH + 2 * aKVH + aIH + 1, aTH = aHD > aID ? aHD : aID;
 __global__ void k4_attn_prep(const float *proj, int stride, const float *q_norm, const float *k_norm, const float *iq_norm, const float *ik_norm,
-                             const float *invf, float *qn, float *Kc, float *Vc, float *iqb, float *IKraw, float *IG, const int *posd, int ctx,
+                             const float *invf, float *qn, float *Kc, float *Vc, float *iqb, float *IKraw, float *IG, const int *posd, const Room rm, int ctx,
                              const Col *cc, int vid0, int nv, int mode) { PDL_WAIT();
     // A chunk (cc) launches this twice: mode 1 with every vector, where the block key only stores its raw key, then
     // mode 2 with the block keys alone (vid0 = aVEC - 1, nv = 1), which read the raw keys of the columns before.
@@ -1484,17 +1491,17 @@ __global__ void k4_attn_prep(const float *proj, int stride, const float *q_norm,
     const int pos = cc ? cc[b].pos : posd[b], sb = cc ? cc[b].slot : b;
     const float *src, *w; float *dst; int n = aHD, rp = pos;
     if (vid < aQH) { src = p + vid * 2 * aHD; w = q_norm; dst = qn + ((size_t)b * aQH + vid) * aHD; }
-    else if (vid < aQH + aKVH) { const int kv = vid - aQH; src = p + aQH * 2 * aHD + kv * aHD; w = k_norm; dst = Kc + (((size_t)sb * ctx + pos) * aKVH + kv) * aHD; }
+    else if (vid < aQH + aKVH) { const int kv = vid - aQH; src = p + aQH * 2 * aHD + kv * aHD; w = k_norm; dst = Kc + ((rm.at(sb) + pos) * aKVH + kv) * aHD; }
     else if (vid < aQH + 2 * aKVH) {
         const int kv = vid - aQH - aKVH;
-        if (d < aHD) Vc[(((size_t)sb * ctx + pos) * aKVH + kv) * aHD + d] = p[aQH * 2 * aHD + aKVH * aHD + kv * aHD + d];
+        if (d < aHD) Vc[((rm.at(sb) + pos) * aKVH + kv) * aHD + d] = p[aQH * 2 * aHD + aKVH * aHD + kv * aHD + d];
         return;
     } else if (vid < aQH + 2 * aKVH + aIH) { const int ih = vid - aQH - 2 * aKVH; n = aID; src = p + aIDX + ih * aID; w = iq_norm; dst = iqb + ((size_t)b * aIH + ih) * aID; }
-    else { n = aID; src = nullptr; w = ik_norm; rp = pos + 1 - aRATIO; dst = IG + ((size_t)sb * (ctx / aRATIO) + (pos + 1) / aRATIO - 1) * aID; }
+    else { n = aID; src = nullptr; w = ik_norm; rp = pos + 1 - aRATIO; dst = IG + (rm.at(sb) / aRATIO + (pos + 1) / aRATIO - 1) * aID; }
     float x = 0;
     if (src) { if (d < n) x = src[d]; }
     else {
-        float *raw = IKraw + ((size_t)sb * ctx + pos) * aID;
+        float *raw = IKraw + ((size_t)sb * aRAW + pos % aRAW) * aID;
         const float cur = d < n ? p[aIDX + aIH * aID + d] : 0.0f;
         if (d < n && mode != 2) raw[d] = cur;
         if ((pos + 1) % aRATIO != 0 || mode == 1) return;
@@ -1511,11 +1518,11 @@ __global__ void k4_attn_prep(const float *proj, int stride, const float *q_norm,
     } else dst[d] = sv[d];
 }
 // Which finished blocks are attended: all while they fit the budget, else the best aBUDGET / aRATIO by indexer score.
-__global__ void k4_attn_sel(const float *iqb, const float *IG, float *score, unsigned char *keep, const int *posd, int ctx, const Col *cc) { PDL_WAIT();
+__global__ void k4_attn_sel(const float *iqb, const float *IG, float *score, unsigned char *keep, const int *posd, const Room rm, int ctx, const Col *cc) { PDL_WAIT();
     const int b = blockIdx.x; if (cc && cc[b].slot < 0) return;
     const int pos = cc ? cc[b].pos : posd[b], sb = cc ? cc[b].slot : b, done = (pos + 1) / aRATIO, cap = aBUDGET / aRATIO, nb = ctx / aRATIO;
     for (int blk = threadIdx.x; blk < done; blk += blockDim.x) {
-        const float *g = IG + ((size_t)sb * nb + blk) * aID;
+        const float *g = IG + (rm.at(sb) / aRATIO + blk) * aID;
         float sc = 0;
         for (int h = 0; h < aIH; ++h) { const float *q = iqb + ((size_t)b * aIH + h) * aID; float d = 0; for (int i = 0; i < aID; ++i) d = fmaf(g[i], q[i], d); sc += fmaxf(d, 0.0f); }
         score[(size_t)b * nb + blk] = sc / sqrtf((float)aID);
@@ -1546,7 +1553,7 @@ __host__ __device__ constexpr int anck(int ctx) { return ctx / aCK < aBUDGET / a
 // Scores: aSB finished blocks a kernel block, a warp a score, the values spread over its lanes.
 constexpr int aSB = 64;
 static_assert(aID == 128 && aBUDGET % aCK == 0, "a lane holds four values of a block key");
-__global__ void k4_attn_score(const float *iqb, const float *IG, float *score, const int *posd, int ctx, const Col *cc) { PDL_WAIT();
+__global__ void k4_attn_score(const float *iqb, const float *IG, float *score, const int *posd, const Room rm, int ctx, const Col *cc) { PDL_WAIT();
     const int nb = ctx / aRATIO, per = (nb + aSB - 1) / aSB, b = blockIdx.x / per, k0 = blockIdx.x % per * aSB; if (cc && cc[b].slot < 0) return;
     const int pos = cc ? cc[b].pos : posd[b], sb = cc ? cc[b].slot : b, done = (pos + 1) / aRATIO, lane = threadIdx.x & 31, w = threadIdx.x >> 5;
     if (done <= aCAP || k0 >= done) return;
@@ -1554,7 +1561,7 @@ __global__ void k4_attn_score(const float *iqb, const float *IG, float *score, c
     #pragma unroll
     for (int h = 0; h < aIH; ++h) q[h] = *(const float4 *)(iqb + ((size_t)b * aIH + h) * aID + 4 * lane);
     #pragma unroll
-    for (int i = 0; i < aSB / 8; ++i) g[i] = *(const float4 *)(IG + ((size_t)sb * nb + min(k0 + w + 8 * i, nb - 1)) * aID + 4 * lane);
+    for (int i = 0; i < aSB / 8; ++i) g[i] = *(const float4 *)(IG + (rm.at(sb) / aRATIO + min(k0 + w + 8 * i, done - 1)) * aID + 4 * lane);
     #pragma unroll
     for (int i = 0; i < aSB / 8; ++i) {
         float sc = 0;
@@ -1570,20 +1577,23 @@ __global__ void k4_attn_score(const float *iqb, const float *IG, float *score, c
     }
 }
 // The best aCAP of them, ties to the older block, as an ascending list. The scores are not negative, so they order as
-// their bits: the aCAP-th largest is found a byte at a time by counting, and one pass more writes the list.
-__global__ void k4_attn_choose(const float *score, int *list, const int *posd, int ctx, const Col *cc) { PDL_WAIT();
+// their bits: the aCAP-th largest is found a byte at a time by counting, and one pass more writes the list. SH: the
+// scores are copied to shared memory, which holds those of 40,960 tokens; a longer context reads them where they are.
+constexpr int aSHARED = (40 << 10) / 4, aMOST = 256 * 256;   // blocks of aRATIO tokens: in shared memory, and at all (a thread marks at most 256)
+template <bool SH> __global__ void k4_attn_choose(const float *score, int *list, const int *posd, int ctx, const Col *cc) { PDL_WAIT();
     extern __shared__ unsigned su[];                         // [ctx / aRATIO] the scores' bits
     __shared__ int hist[256], wt[8]; __shared__ unsigned pick; __shared__ int left, ties;
     const int b = blockIdx.x; if (cc && cc[b].slot < 0) return;
     const int pos = cc ? cc[b].pos : posd[b], done = (pos + 1) / aRATIO, t = threadIdx.x, lane = t & 31, w = t >> 5; if (done <= aCAP) return;
     const float *sc = score + (size_t)b * (ctx / aRATIO);
-    for (int i = t; i < done; i += 256) su[i] = __float_as_uint(sc[i] + 0.0f);
+    if (SH) for (int i = t; i < done; i += 256) su[i] = __float_as_uint(sc[i] + 0.0f);
+    const auto bits = [&](int i) { return SH ? su[i] : __float_as_uint(sc[i] + 0.0f); };
     if (t == 0) left = aCAP;
     unsigned pre = 0;
     for (int sh = 24; sh >= 0; sh -= 8) {
         hist[t] = 0;
         __syncthreads();
-        for (int i = t; i < done; i += 256) { const unsigned u = su[i]; if (sh == 24 || u >> (sh + 8) == pre) atomicAdd(&hist[u >> sh & 255], 1); }
+        for (int i = t; i < done; i += 256) { const unsigned u = bits(i); if (sh == 24 || u >> (sh + 8) == pre) atomicAdd(&hist[u >> sh & 255], 1); }
         __syncthreads();
         if (w == 0) {                                        // lane l: the eight bins from 255 - 8 l down
             const int need = left; int sum = 0;
@@ -1603,11 +1613,11 @@ __global__ void k4_attn_choose(const float *score, int *list, const int *posd, i
         pre = pick;
         __syncthreads();
     }
-    const int per = (done + 255) / 256, i0 = t * per, want = left, nt = ties; unsigned keep = 0; int n = 0;
+    const int per = (done + 255) / 256, i0 = t * per, want = left, nt = ties; unsigned keep[8] = {}; int n = 0;
     for (int j = 0; j < per && i0 + j < done; ++j) {
-        const unsigned u = su[i0 + j]; bool k = u > pre;
-        if (u == pre) { k = true; if (nt > want) { int r = 0; for (int o = 0; o < i0 + j; ++o) r += su[o] == pre; k = r < want; } }
-        if (k) { keep |= 1u << j; ++n; }
+        const unsigned u = bits(i0 + j); bool k = u > pre;
+        if (u == pre) { k = true; if (nt > want) { int r = 0; for (int o = 0; o < i0 + j; ++o) r += bits(o) == pre; k = r < want; } }
+        if (k) { keep[j >> 5] |= 1u << (j & 31); ++n; }
     }
     int inc = n;
     #pragma unroll
@@ -1615,11 +1625,11 @@ __global__ void k4_attn_choose(const float *score, int *list, const int *posd, i
     if (lane == 31) wt[w] = inc;
     __syncthreads();
     int at = inc - n; for (int i = 0; i < w; ++i) at += wt[i];
-    for (int j = 0; j < per; ++j) if (keep >> j & 1) list[(size_t)b * aCAP + at++] = i0 + j;
+    for (int j = 0; j < per; ++j) if (keep[j >> 5] >> (j & 31) & 1) list[(size_t)b * aCAP + at++] = i0 + j;
 }
 static_assert(aHD == 256 && aHK == 8 && aCK % aRATIO == 0, "a lane holds eight values of a key and lanes 0..7 the eight query heads");
 __global__ void k4_attn_part(const float *qn, const float *Kc, const float *Vc, const int *list, float *W, float *MS,
-                             const int *posd, int ctx, const Col *cc) {
+                             const int *posd, const Room rm, int ctx, const Col *cc) {
     __shared__ float sco[aHK][aCK];
     __shared__ int live;
     const int nck = anck(ctx), b = blockIdx.x / (aKVH * nck), kv = blockIdx.x / nck % aKVH, c = blockIdx.x % nck, t0 = c * aCK;
@@ -1636,7 +1646,7 @@ __global__ void k4_attn_part(const float *qn, const float *Kc, const float *Vc, 
     auto kload = [&]() {
         #pragma unroll
         for (int g = 0; g < 4; ++g) {
-            const float *k = Kc + (((size_t)sb * ctx + key(w + 8 * g)) * aKVH + kv) * aHD;
+            const float *k = Kc + ((rm.at(sb) + key(w + 8 * g)) * aKVH + kv) * aHD;
             k0[g] = *(const float4 *)(k + 4 * lane); k1[g] = *(const float4 *)(k + 128 + 4 * lane);
         }
     };
@@ -1697,7 +1707,7 @@ __global__ void k4_attn_part(const float *qn, const float *Kc, const float *Vc, 
     for (int j0 = 0; j0 < aCK; j0 += 8) {
         float v[8];
         #pragma unroll
-        for (int u = 0; u < 8; ++u) v[u] = Vc[(((size_t)sb * ctx + key(j0 + u)) * aKVH + kv) * aHD + d];
+        for (int u = 0; u < 8; ++u) v[u] = Vc[((rm.at(sb) + key(j0 + u)) * aKVH + kv) * aHD + d];
         #pragma unroll
         for (int u = 0; u < 8; ++u)
             #pragma unroll
@@ -1744,7 +1754,7 @@ __global__ void k4_attn_comb(const float *W, const float *MS, const float *proj,
     out[(size_t)b * aOUT + hq * aHD + d] = acc / sum * sigm(proj[(size_t)b * stride + hq * 2 * aHD + aHD + d]);
 }
 __global__ void k4_attn_soft(const float *qn, const float *Kc, const float *Vc, const unsigned char *keep, const float *proj, int stride,
-                             float *sc, float *out, const int *posd, int ctx, const Col *cc) { PDL_WAIT();
+                             float *sc, float *out, const int *posd, const Room rm, int ctx, const Col *cc) { PDL_WAIT();
     __shared__ float qsh[aHD], red[aHD];
     if (cc && cc[blockIdx.x / aQH].slot < 0) return;
     const int pos = cc ? cc[blockIdx.x / aQH].pos : posd[blockIdx.x / aQH], sb = cc ? cc[blockIdx.x / aQH].slot : blockIdx.x / aQH;
@@ -1757,7 +1767,7 @@ __global__ void k4_attn_soft(const float *qn, const float *Kc, const float *Vc, 
     for (int t = d; t < n; t += aHD) {
         float v = -INFINITY;
         if (t >= done * aRATIO || keep[(size_t)b * (ctx / aRATIO) + t / aRATIO]) {
-            const float *k = Kc + (((size_t)sb * ctx + t) * aKVH + kv) * aHD;
+            const float *k = Kc + ((rm.at(sb) + t) * aKVH + kv) * aHD;
             float acc = 0;
             for (int i = 0; i < aHD; ++i) acc = fmaf(k[i], qsh[i], acc);
             v = acc * scale;
@@ -1769,7 +1779,7 @@ __global__ void k4_attn_soft(const float *qn, const float *Kc, const float *Vc, 
     for (int t = d; t < n; t += aHD) { const float pr = s[t] == -INFINITY ? 0.0f : expf(s[t] - mx); s[t] = pr; part += pr; }
     const float sum = block_sum(part, red);
     float acc = 0;
-    for (int t = 0; t < n; ++t) { const float pr = s[t]; if (pr != 0.0f) acc = fmaf(pr, Vc[(((size_t)sb * ctx + t) * aKVH + kv) * aHD + d], acc); }
+    for (int t = 0; t < n; ++t) { const float pr = s[t]; if (pr != 0.0f) acc = fmaf(pr, Vc[((rm.at(sb) + t) * aKVH + kv) * aHD + d], acc); }
     out[(size_t)b * aOUT + hq * aHD + d] = acc / sum * sigm(proj[(size_t)b * stride + hq * 2 * aHD + aHD + d]);
 }
 
@@ -2235,7 +2245,7 @@ struct Engine4 {
     int *tok, *pick, *hist, *sel, *ctl, *posd, *hold; float *rl; float *hs, *hn, *xf, *inj, *xt, *ymix, *proj, *yout, *ysgu, *ysh, *ykv, *logits, *xts, *xte, *yg, *yd, *wsel, *sgw;
     // beyond: the launches captured now may carry a position past the attention's budget, so they choose what to read. A
     // graph captured without it is for positions below aBUDGET only, and spends nothing on the choice.
-    bool beyond = true; int *alist = nullptr;
+    bool beyond = true; int *alist = nullptr; int lng = 0, each = 0; Room rm{};      // lng: the context slot 0 gets, set before load
     float *aW = nullptr, *aMS = nullptr; bool attn_old = getenv("Q4_ATTN_OLD") != nullptr;   // the attention in blocks of keys; Q4_ATTN_OLD: a key at a time
     float *qkv, *meta, *gout, *qn, *iqb, *score, *asc, *aout; unsigned char *keep; signed char *x8, *x8s, *x8e; XJob *j1, *j2; int *loc, *njobs, *lst; bool grouped = false;
     cudaStream_t s = nullptr;
@@ -2316,6 +2326,11 @@ struct Engine4 {
     void load(const std::string &dir, const std::string &tag, int streams, int context, int cols = 0) {
         slots = streams; const int NS = streams;             // the state below is per sequence, everything else per column of a launch
         B = std::max(streams, cols); B8 = (B + 7) / 8 * 8; cap = B8; ctx = context / aCK * aCK; J = B * mTOPK;      // whole blocks of keys (aCK is a multiple of aRATIO)
+        // lng: slot 0 has room for that many tokens and the others for ctx. Afterwards ctx is the longest of them, which
+        // the launches are laid out for, and each is what the other slots have.
+        each = ctx; ctx = std::max(ctx, lng / aCK * aCK); const size_t npos = (size_t)NS * each + (ctx - each);
+        if (ctx / aRATIO > aMOST) { fprintf(stderr, "a context of at most %d tokens\n", aMOST * aRATIO); exit(1); }
+        rm = Room{each, ctx - each};
         CK(cudaSetDeviceFlags(cudaDeviceMapHost));
         CK(cudaStreamCreate(&s)); s0 = s2 = s3 = s; if (!prof && !skip && !getenv("Q4_NOFORK")) CK(cudaStreamCreate(&s2));
         if ((warm || warmx || warmg) && !prof && !skip) { CK(cudaStreamCreate(&s3)); CK(cudaMalloc(&wsink, 4)); CK(cudaMemset(wsink, 0, 4)); }
@@ -2335,8 +2350,8 @@ struct Engine4 {
             } else {
                 l.in = f.mat(n + ".qkv", aNQKV, nH); l.out = f.mat(n + ".o", nH, aOUT);
                 l.q_norm = f.dense<float>(n + ".q_norm", aHD); l.k_norm = f.dense<float>(n + ".k_norm", aHD); l.iq_norm = f.dense<float>(n + ".iq_norm", aID); l.ik_norm = f.dense<float>(n + ".ik_norm", aID);
-                l.Kc = z<float>((size_t)NS * ctx * aKVH * aHD); l.Vc = z<float>((size_t)NS * ctx * aKVH * aHD);
-                l.IKraw = z<float>((size_t)NS * ctx * aID); l.IG = z<float>((size_t)NS * (ctx / aRATIO) * aID);
+                l.Kc = z<float>(npos * aKVH * aHD); l.Vc = z<float>(npos * aKVH * aHD);
+                l.IKraw = z<float>((size_t)NS * aRAW * aID); l.IG = z<float>(npos / aRATIO * aID);
             }
             l.router = f.dense<float>(n + ".router", (size_t)mE * nH); l.sgate = f.dense<float>(n + ".sgate", nH);
             l.sgu = f.mat(n + ".sgu", 2 * mSI, nH); l.sdown = f.mat(n + ".sdown", nH, mSI);
@@ -2365,11 +2380,10 @@ struct Engine4 {
         chunk_clear();
         yg = z<float>((size_t)J * 8 * 2 * mI); yd = z<float>((size_t)J * 8 * nH); wsel = z<float>(J); sgw = z<float>(B8); j1 = z<XJob>(J); j2 = z<XJob>(J);
         qkv = z<float>((size_t)B * gCONV); meta = z<float>((size_t)B * 2 * gVH); gout = z<float>((size_t)B8 * gOUT);
-        qn = z<float>((size_t)B * aQH * aHD); iqb = z<float>((size_t)B * aIH * aID); score = z<float>((size_t)B * (ctx / aRATIO)); keep = z<unsigned char>((size_t)B * (ctx / aRATIO));
-        asc = z<float>((size_t)B * aQH * ctx); aout = z<float>((size_t)B8 * aOUT);
+        qn = z<float>((size_t)B * aQH * aHD); iqb = z<float>((size_t)B * aIH * aID); score = z<float>((size_t)B * (ctx / aRATIO)); if (attn_old) { keep = z<unsigned char>((size_t)B * (ctx / aRATIO)); asc = z<float>((size_t)B * aQH * ctx); }
+        aout = z<float>((size_t)B8 * aOUT);
         xtg = z<float>((size_t)B8 * 4); xtw = z<float>((size_t)B8 * XTW);
         aW = z<float>((size_t)B * aKVH * anck(ctx) * aHK * aHD); aMS = z<float>((size_t)B * aKVH * anck(ctx) * aHK * 2); alist = z<int>((size_t)B * aCAP);
-        if (ctx / aRATIO * 4 > 40 << 10) { fprintf(stderr, "a context of at most %d: the selection sorts its scores in shared memory\n", (10 << 10) * aRATIO); exit(1); }
         configure(NS);
         std::vector<int> h0(2 * B8, tEOS); CK(cudaMemcpy(hist, h0.data(), h0.size() * 4, cudaMemcpyHostToDevice));
     }
@@ -2811,16 +2825,17 @@ struct Engine4 {
                 if (calf) cal_x(cn[2], x8, xt, B, gOUT);
             } else {
                 run("attention: in product", [&] { pm(l.in, proj, aNQKV); });
-                run("attention: prepare", [&] { k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx, cc, 0, aVEC, cc ? 1 : 0);
+                run("attention: prepare", [&] { k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, 0, aVEC, cc ? 1 : 0);
                     // The block keys are read only by the selection, which a context within the budget never runs:
                     // then a chunk's second launch (one block a column, 2.3 us a layer on the path) is left out.
-                    if (cc && (attn_old || ctx > aBUDGET || !bkskip)) k4_attn_prep<<<B, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, ctx, cc, aVEC - 1, 1, 2); });
+                    if (cc && (attn_old || ctx > aBUDGET || !bkskip)) k4_attn_prep<<<B, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, aVEC - 1, 1, 2); });
                 // The choice among finished blocks matters only past the budget: a context that fits keeps every key.
-                if (attn_old) run("attention: select", [&] { k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, ctx, cc); });
-                else if (ctx > aBUDGET && beyond) run("attention: select", [&] { k4_attn_score<<<B * ((ctx / aRATIO + aSB - 1) / aSB), 256, 0, s>>>(iqb, l.IG, score, pos, ctx, cc);
-                    k4_attn_choose<<<B, 256, (size_t)(ctx / aRATIO) * 4, s>>>(score, alist, pos, ctx, cc); });
-                if (attn_old) run("attention: softmax", [&] { k4_attn_soft<<<B * aQH, aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, proj, aNQKV, asc, aout, pos, ctx, cc); });
-                else run("attention: softmax", [&] { k4_attn_part<<<B * aKVH * anck(ctx), aHD, 0, s>>>(qn, l.Kc, l.Vc, alist, aW, aMS, pos, ctx, cc);
+                if (attn_old) run("attention: select", [&] { k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, rm, ctx, cc); });
+                else if (ctx > aBUDGET && beyond) run("attention: select", [&] { k4_attn_score<<<B * ((ctx / aRATIO + aSB - 1) / aSB), 256, 0, s>>>(iqb, l.IG, score, pos, rm, ctx, cc);
+                    if (ctx / aRATIO <= aSHARED) k4_attn_choose<true><<<B, 256, (size_t)(ctx / aRATIO) * 4, s>>>(score, alist, pos, ctx, cc);
+                    else k4_attn_choose<false><<<B, 256, 4, s>>>(score, alist, pos, ctx, cc); });
+                if (attn_old) run("attention: softmax", [&] { k4_attn_soft<<<B * aQH, aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, proj, aNQKV, asc, aout, pos, rm, ctx, cc); });
+                else run("attention: softmax", [&] { k4_attn_part<<<B * aKVH * anck(ctx), aHD, 0, s>>>(qn, l.Kc, l.Vc, alist, aW, aMS, pos, rm, ctx, cc);
                     k4_attn_comb<<<B * aQH, aHD, (anck(ctx) + 8) * sizeof(float), s>>>(aW, aMS, proj, aNQKV, aout, pos, ctx, cc); });
                 run("out: round", [&] { if (wrot()) k4_emit_w<aOUT><<<B * (aOUT / 512), 128, 0, s>>>(aout, aOUT, l.out.sign, x8, xtw);
                                         else k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt); });
