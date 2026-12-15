@@ -202,20 +202,24 @@ printed and labelled.
   and fixed (a Qwen4 server built before `50ceed4`, running with a drafter, could drop the first 128 tokens of a
   prompt it had seen before), and *again* is exactly the shape of request that triggered it. A second cause was
   found on 2026-12-15 and fixed in `896548d`: a 2B server built between `bbcf3fe` and that commit read the
-  DeltaNet meta ring at the wrong width, and drafted text drifted from plain text on 3 of 6 prompts -- the engine
-  deciding on different words, with nothing on the wire to show it. If an answer reads
+  DeltaNet meta ring at the wrong width, and drafted text drifted from plain text -- the engine deciding on
+  different words, with nothing on the wire to show it. Seen on two cards: 3 of 6 prompts on a 5090, 2 of 6 on a
+  5060 Ti, and 6 of 6 identical on that card after the fix. If an answer reads
   as fluent nonsense, rebuild the server from main before suspecting the model.
 - The page's default temperature, 0.7, turns drafting off on the 2B and 9B. `serve.cu` takes its pair pass only
   when `sp.temp <= 0.0f` and the request is alone (`pair_want`, serve.cu:159), so every sampled request decodes
   plainly; `serve_q4.cu` has no such gate and drafts whenever one request has the engine. The settings panel says
-  so beside the temperature. The gate was read in the engine's source; the page carries no number, which is why
-  this entry could be corrected without the page needing a word changed. **The figures first written here were
-  measured on a broken drafter and are kept only to say so.** About 440 tok/s at 0.7 against 600 to 680 at 0,
-  reported from a 5060 Ti on 2026-12-15, on a build between `f33baf3` and `896548d`, where the 2B's draft head was
-  broken twice over: its tiles had no names, so every draft was noise and 0 to 4 % held. The greedy figure was
-  therefore a drafter that was not drafting, and the gap those numbers showed understates the real one. After the
-  fix the engine measured 1,041 to 1,279 tok/s drafted against 743 to 749 plain on a 5090, with identical replies.
-  A machine wanting the fixed drafter needs `serve.exe` rebuilt, not only restarted.
+  so beside the temperature, and carries no number: what follows is this document's claim, not the page's.
+  Measured on another machine on 2026-12-15 and not taken here -- a 5060 Ti, sm_120, the 2B at `s3p5h`,
+  `serve.exe` built at `fab4a11`, 8 slots, 4,096 context, thinking off, 400 tokens, one request at a time, the
+  rate read from the engine's own `usage`, three runs of each of three prompts: medians 434, 441 and 438 tok/s at
+  0.7 against 594, 640 and 589 at 0.
+- An earlier pair from that machine, about 440 against 600 to 680, was written here and then labelled as measured
+  on a broken drafter. That label was wrong and is withdrawn: the build already carried the fix for the draft
+  head's unnamed tiles, which its report had said and this file misread. It did still predate the meta-ring fix,
+  so its *text* could drift from plain decoding, but its *rates* stand and the retaken pair above agrees with
+  them. What the fix is worth was measured separately on the same card: without it, temperature 0 gave 373 to 391
+  tok/s, below plain decoding -- a drafter whose guesses never hold costs more than no drafter at all.
 - Choosing a folder needs `showDirectoryPicker`, which Chrome and Edge have and Firefox and Safari do not. Where
   it is missing the control says so instead of offering a button that cannot work.
 - A repeating take is caught by counting whole lines, so a model that loops within a line is not caught. Twelve
