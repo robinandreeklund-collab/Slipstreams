@@ -700,6 +700,8 @@ struct Drafter {
             for (int i = 0; i < 5; ++i) { CK(cudaStreamCreateWithFlags(&bs[i], cudaStreamNonBlocking)); bx8[i] = z<signed char>((size_t)dBLOCK * dH); bxtw[i] = z<float>((size_t)dBLOCK * XTW); }
             for (int i = 0; i < 12; ++i) CK(cudaEventCreateWithFlags(&bev[i], cudaEventDisableTiming));
             btmp = z<float>((size_t)5 * dBLOCK * dH); bqkv = z<float>((size_t)5 * dBLOCK * dQKV);
+            CK(cudaStreamCreateWithFlags(&as, cudaStreamNonBlocking));
+            CK(cudaEventCreateWithFlags(&fev, cudaEventDisableTiming)); CK(cudaEventCreateWithFlags(&jev, cudaEventDisableTiming));
         }
         for (int i = 0; i < dL; ++i) { ctxK[i] = z<float>((size_t)dMAXC * dKV); ctxV[i] = z<float>((size_t)dMAXC * dKV); }
         logits = z<float>((size_t)dBLOCK * (size_t)nV); tops = z<Top>((size_t)dBLOCK * (nV / 16));
@@ -756,9 +758,40 @@ struct Drafter {
     // three, and the host is back with the tokens and the next guesses together. After it the caller sets nctx to
     // pos0 + accepted + 1. False: not this time (a dump, a timed run, the context full) - absorb and propose as before.
     std::map<int, cudaGraphExec_t> tg; bool tails = !getenv("D_TAIL") || atoi(getenv("D_TAIL"));
+    // THE ABSORB INSIDE THE TARGET'S LAUNCH. The absorb reads the taps alone, and the last tap is written as layer 36
+    // begins: four layers and the head before the launch ends. A launch captured with the hook (absorb_branch) has
+    // the absorb as a branch from there, beside them, and the round's tail is then the acceptance and the proposal.
+    // The branch reads its positions and columns from hin when it runs, so the host writes them before the launch
+    // (tail_ctl); a round that will not tail writes no columns, and the branch absorbs nothing. D_ABR=0: as before.
+    bool abr = !getenv("D_ABR") || atoi(getenv("D_ABR")); cudaStream_t as = nullptr; cudaEvent_t fev = nullptr, jev = nullptr;
+    bool br() const { return abr && apar && wrot && graphs && tails && !dumpdir && !timed && as; }
+    bool tail_ctl(int n, int pos0, const int *col, int kmax, bool want) {
+        const bool ok = want && br() && n <= dBLOCK && pos0 + n <= dMAXC;
+        hin[9] = pos0; hin[10] = ok ? n : 0; hin[11] = kmax; for (int i = 0; i < n && i < dBLOCK; ++i) hin[12 + i] = col[i];
+        return ok;
+    }
+    void absorb_branch(int B) {                              // captured inside the target's launch (Engine::tap_hook)
+        cudaStream_t s = e->s;
+        CK(cudaEventRecord(fev, s)); CK(cudaStreamWaitEvent(as, fev, 0));
+        e->s = as; put_ctl(9, 11, as); absorb_body(B, 0); e->s = s;
+        CK(cudaEventRecord(jev, as));                        // the capture joins it before it ends
+    }
+    std::map<int, cudaGraphExec_t> tgb;
     bool tail(int n, int B, int pos0, const int *col, int kmax) {
         if (!tails || !graphs || dumpdir || timed || n > dBLOCK || pos0 + n > dMAXC) return false;
         cudaStream_t s = e->s;
+        if (br()) {                                          // the launch absorbed (tail_ctl wrote these before it)
+            if (hin[9] != pos0 || hin[10] != n) return false;
+            cudaGraphExec_t &g = tgb[B];
+            if (!g) {
+                cudaGraph_t cg; CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+                d_accept<<<1, 32, 0, s>>>(e->cpick, actl, tokd, posd);
+                run(dBLOCK);
+                CK(cudaStreamEndCapture(s, &cg)); pdl_edges(cg, 2); CK(cudaGraphInstantiate(&g, cg, 0)); CK(cudaGraphDestroy(cg));
+            }
+            CK(cudaGraphLaunch(g, s));
+            return true;
+        }
         hin[9] = pos0; hin[10] = n; hin[11] = kmax; for (int i = 0; i < n; ++i) hin[12 + i] = col[i];
         cudaGraphExec_t &g = tail_graph(B);
         CK(cudaGraphLaunch(g, s));
@@ -968,6 +1001,7 @@ struct Drafter {
         fprintf(stderr, "--drafter: this binary was built without the drafter (add the -D flags of the drafter pack's dims.txt)\n"); exit(1); }
     int nctx = 0;
     bool tail(int, int, int, const int *, int) { return false; }
+    bool br() const { return false; } bool tail_ctl(int, int, const int *, int, bool) { return false; } void absorb_branch(int) {} cudaEvent_t jev = nullptr;
     void hot_reset() {}
     void absorb(int, int, int, int = 0) {}
     void propose(int) {}

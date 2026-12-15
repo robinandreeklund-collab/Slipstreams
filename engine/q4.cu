@@ -2428,6 +2428,9 @@ struct Engine4 {
     // rounding of x, the shared expert beside the routed ones); events order the two. Captured, they become
     // branches of the graph.
     float *dtap = nullptr; int taps[8] = {0}, ntap = 0;
+    // Called while a launch is captured, right after the last tap is written: the drafter's absorb hangs its
+    // branch of the graph here, beside the target's last layers and head.
+    void (*tap_hook)(void *) = nullptr; void *tap_arg = nullptr;
     int tapshift = getenv("Q4_TAPSHIFT") ? atoi(getenv("Q4_TAPSHIFT")) : 0;   // an experiment: the taps a layer later or earlier
     // k4_gdn_lazy for every chunk launch: float state and one sub-slot. A segment commits unless chunk_draft says
     // its columns are guesses; np is how many columns of that sequence's last draft launch held.
@@ -2595,6 +2598,7 @@ struct Engine4 {
             // streams wide is the mixed, nH-wide vector ENTERING layer t + 1 - what its attention side is given.
             for (int t = 0; t < ntap; ++t)
                 if (taps[t] + 1 + tapshift == i) k4_tap<<<B, 256, 0, s>>>(hs, xf, dtap + (size_t)t * B * nH, B, 1);
+            if (tap_hook && ntap) { int last = 0; for (int t = 0; t < ntap; ++t) last = std::max(last, taps[t] + 1 + tapshift); if (i == last) tap_hook(tap_arg); }
             if (warmp && warm > 0 && warming && (warmp & 6)) { pace(); if (warmp & 2) warm_one(l.out); if (warmp & 4) warm_gate(l.m); }
             if (l.delta) {
                 run("deltanet: in product", [&] { pm(l.in, proj, gNIN); });

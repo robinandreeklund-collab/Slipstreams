@@ -193,8 +193,11 @@ struct Server4 {
         const auto it = sgraphs.find(k); if (it != sgraphs.end()) return it->second;
         e.configure(T); e.csegs = 1; e.ntap = 5;
         cudaGraph_t g; cudaGraphExec_t ge;
+        const bool hook = head && drafting && dr.br() && T <= DW;   // the drafter's absorb as a branch of the launch
+        if (hook) { e.tap_hook = [](void *p) { Server4 *m = (Server4 *)p; m->dr.absorb_branch(m->e.B); }; e.tap_arg = this; }
         CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
         e.chunk(head ? T : 0);
+        if (hook) { CK(cudaStreamWaitEvent(e.s, dr.jev, 0)); e.tap_hook = nullptr; }
         CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         e.ntap = 0;
         return sgraphs[k] = ge;
@@ -386,6 +389,7 @@ struct Server4 {
         const int T = 1 + ng;
         e.chunk_seg(0, b, s.pos, col, 1 + ng, 0, s.p1, s.p2, 1);
         e.chunk_draft(0, held, ng == 0);                     // nothing guessed: every column is certain, so commit
+        dr.tail_ctl(T, s.pos, col, ng, !leave);              // before the launch: its absorb branch reads them
         CK(cudaGraphLaunch(sgraph(T, true), e.s));
         // The rest of the round behind the launch, one wait for both: every column absorbed, what held counted on
         // the device, the next block proposed from the pick after it (Drafter::tail).

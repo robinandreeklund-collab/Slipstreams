@@ -1376,3 +1376,20 @@ than the experts read twice. Q4_GMIN (default 4) is the width the grouping start
   dfcheck identical, 730 tok/s
   HTTP drafted, best of 3, alternating: story 540.6 / 539.9 against 533.2 / 537.2, explain 707.9 / 726.0 against
     708.6 / 704.1, Once 563.9 / 582.4 against 564.7 / 578.3 tok/s, the same replies
+
+THE DRAFTER'S ABSORB AS A BRANCH OF THE TARGET'S LAUNCH
+A drafted round was the target's launch, then a graph of the absorb (28 us, the five taps into the drafter's
+context), the acceptance and the proposal. The absorb reads the taps alone, and the last tap is written as layer 36
+begins - four layers and the head (about 0.38 ms) before the launch ends. The server now captures its drafted
+launches with a hook there (Engine::tap_hook): the absorb forks onto a stream of its own and is joined before the
+capture ends, so it runs beside the last layers, and the round's tail graph is the acceptance and the proposal.
+The branch reads its positions and columns from mapped memory when it runs, so the host writes them before the
+launch (Drafter::tail_ctl); a round that will not tail writes no columns and the branch absorbs nothing, and the
+server absorbs as before. D_ABR=0 restores the old tail.
+  server profile, 'The capital of France is', median a round: target 3,346 against 3,347 us, from the target's end
+    to the round's end 305 against 326 us
+  HTTP drafted, best of 3, alternating: story 539.7 / 545.9 against 538.3 / 534.9, explain 728.3 / 727.6 against
+    713.1 / 710.7, Once 584.7 / 568.0 against 567.4 / 570.7; France (best of 5) 776 to 822 for both, the table
+    690.9 / 696.6 against 695.1 / 695.9 tok/s; the same replies
+Between rounds the card waits about 93 us (median, under the profiler): 5 us until the host sees the end, about 21
+us of host work and 17 from the launch call to the first kernel, with a long tail.
