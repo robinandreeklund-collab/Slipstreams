@@ -1299,3 +1299,19 @@ the copies were. D_HMAP=0 brings the copies back.
   HTTP 'Once upon a time', alternating builds: 559.4 / 560.8 against 543.5 / 541.6 tok/s, the same reply
   HTTP drafted, best of 3, the same replies: story 512.9, code 961.1, explain 677.1, table 663.6, France 798.5,
     Once 560.9, quicksort 1,138.8, thinking 808.3 tok/s
+
+THE DRAFTER'S ACTIVATION IN PIECES OF 512
+d_act rounded each position's 6,144 activations in one block: eight blocks of 768 threads, 5.6 us a layer on eight
+multiprocessors. The down matrix's rotation is H(2048) in blocks, H(4) x H(512), so d_act_w does it as k4_emit_w does
+a product's input: a block a piece of 512 (96 blocks), the four pieces of its group added with the signs of its row
+of H(4), its own scale, and the product reads a scale a piece (mmg). Not the same floats - the drafter only guesses,
+and the target checks every guess. D_ACTW=0: one block a position.
+  dfcheck: 711 -> 717 tok/s, 53.1 -> 53.4 % confirmed, identical over 416 tokens
+  HTTP drafted, best of 3, the same replies: story 521.2, code 974.2, explain 706.2, table 641.8, France 769.4,
+    Once 565.4, quicksort 1,149.2, thinking 818.5 tok/s; France and the table again, best of 5, builds alternating:
+    798.1 / 800.8 against 800.5 / 799.1, and 664.4 / 640.8 against 633.7 / 664.1 - the spread, not the change.
+Not kept: the hot sets of the drafter's head at 2,048, 3,072 and 6,144 instead of 4,096 (dfcheck 699, 717, 713):
+fewer cost confirmed guesses (51.3 %), more cost time. Nor the gate's down product for several columns in slices
+(k4_mix_dk: a block of eight columns, a slice and four sets, k4_mix_dn's product without its norm): each warp's chain
+of decoding and sixteen products is as long as in k_mmq's seventeen blocks, so the call was 6.8 us exposed against
+5.9, and the up stage reading sixteen slices a value was 100 us a launch slower: eight columns 4.41 -> 4.52 ms.

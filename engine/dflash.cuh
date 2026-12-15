@@ -505,6 +505,31 @@ __global__ void d_act(const float *gu, const float *sign, signed char *x8, float
     emit_q<dI, 8>(xs, sign, x8 + (size_t)blockIdx.x * dI, xt + (size_t)blockIdx.x * 2);
 }
 static_assert(dI / 8 <= 1024 && dI % 256 == 0, "the activation's vector in one block of whole warps");
+// The same in pieces of 512 (k4_emit_w's form): eight blocks of 768 threads were 5.6 us a layer on eight
+// multiprocessors. The down matrix's rotation is H(2048) in blocks (qblock(dI)), H(4) x H(512): block j of a column
+// adds the four pieces of its group of 2,048 with the signs of its row of H(4), then rotates its own 512, with a
+// scale of its own (the product reads one a group). Not emit_q's floats: the drafter's guesses may move, the
+// target checks every one of them.
+__global__ void d_act_w(const float *gu, const float *sign, signed char *x8, float *xtw) {
+    constexpr int M = dI / 512, G = qblock(dI) / 512;        // pieces a column, pieces a rotation group
+    static_assert(qblock(dI) % 512 == 0 && G <= 4 && M * 2 <= XTW, "the activation's rotation groups in pieces of 512");
+    __shared__ __align__(16) float xs[512]; __shared__ int qmax;
+    const int b = blockIdx.x / M, j = blockIdx.x % M, jj = j % G, p0 = j - jj, i0 = threadIdx.x * 4;
+    float4 g[G];
+    #pragma unroll
+    for (int m = 0; m < G; ++m) g[m] = *(const float4 *)(sign + (p0 + m) * 512 + i0);
+    PDL_WAIT();
+    float v[4] = {0, 0, 0, 0};
+    #pragma unroll
+    for (int m = 0; m < G; ++m) {
+        const float4 *q = (const float4 *)(gu + (size_t)b * 2 * dI + 2 * ((p0 + m) * 512 + i0));
+        const float4 u = q[0], w = q[1];                     // (gate, up) of four values
+        const float a0 = silu(u.x) * u.y, a1 = silu(u.z) * u.w, a2 = silu(w.x) * w.y, a3 = silu(w.z) * w.w;
+        const float sg = (__popc(jj & m) & 1) ? -1.0f : 1.0f;
+        v[0] = fmaf(a0 * g[m].x, sg, v[0]); v[1] = fmaf(a1 * g[m].y, sg, v[1]); v[2] = fmaf(a2 * g[m].z, sg, v[2]); v[3] = fmaf(a3 * g[m].w, sg, v[3]);
+    }
+    rot512_round(v, xs, &qmax, x8 + (size_t)b * dI + j * 512, xtw + (size_t)b * XTW + j * 2);
+}
 
 __global__ void d_add(float *dst, const float *src, int n) { PDL_WAIT();
     const int b = blockIdx.x, sl = dH / gridDim.y, i0 = blockIdx.y * sl;
@@ -531,7 +556,7 @@ struct Drafter {
     // D_WROT=0: the rounding before a product in one block of sixteen warps a position again. Default: the target's
     // wide rotation (k4_emit_w), four blocks of four warps a position and a scale a piece of 512. A proposal has
     // some twenty-seven of these roundings. It changes the drafter's floats, never the reply: the target decides.
-    float *xtw = nullptr; bool wrot = !getenv("D_WROT") || atoi(getenv("D_WROT"));
+    float *xtw = nullptr; bool wrot = !getenv("D_WROT") || atoi(getenv("D_WROT")), actw = !getenv("D_ACTW") || atoi(getenv("D_ACTW"));
     // D_VOC: the drafter proposes only among the head's first D_VOC rows (rounded to 16). The tokenizer numbers its
     // pieces in the order they were merged, which is roughly how common they are, so the first rows are the words a
     // proposal mostly needs; a guess outside them is never made, and the target decides as always.
@@ -794,8 +819,8 @@ struct Drafter {
             const float *min_ = hn;
             if (conv) { prod(l.mc, hn, blk, cw, dCW); d_conv<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hn, l.mc_base, cw, tmp, 0); min_ = tmp; }
             prod(l.gu, min_, blk, gub, 2 * dI);
-            d_act<<<dBLOCK, dI / 8, 0, s>>>(gub, l.down.sign, a8, at);
-            e->mm(l.down, a8, at, tmp, dH, 8);
+            if (wrot && actw) { d_act_w<<<dBLOCK * (dI / 512), 128, 0, s>>>(gub, l.down.sign, a8, xtw); e->mmg(l.down, a8, xtw, tmp, dH, dI / 512, XTW, 8); }
+            else { d_act<<<dBLOCK, dI / 8, 0, s>>>(gub, l.down.sign, a8, at); e->mm(l.down, a8, at, tmp, dH, 8); }
             if (conv) d_conv<true><<<dim3(dBLOCK, dSPL), 256, 0, s>>>(tmp, l.mc_base, cw, hd, 1);
             else d_add<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hd, tmp, dH);
             if (dm) { char n[32]; snprintf(n, 32, "hd_%d.bin", i); dump(n, hd, (size_t)dBLOCK * dH); }
