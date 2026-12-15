@@ -24,7 +24,7 @@ gives the card to the chat within seconds: the answer or the run under way is dr
 written to <state dir>, so Continue, or a new start of this program, goes on at the step it had reached. It starts as it
 was left, paused or at work; the first time it waits for Continue.
 """
-import concurrent.futures as cf, ctypes, glob, json, os, queue, re, statistics as st, subprocess, sys, threading, time, urllib.request
+import concurrent.futures as cf, ctypes, glob, http.client, json, os, queue, re, statistics as st, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LINE, PORT, LIVE, READS = "self/35b", 8212, 8260, 5                           # READS: turns of reading before the model has to answer
@@ -241,7 +241,7 @@ class Work:
             with self.mx: talk.update(turn=turn + 1, used=used, text=text); self.save()
             self.go.wait(); turn += 1; shown = self.live.steps(kernel); now("reading")
             b = {"messages": msgs, "max_tokens": 7000, "reasoning_effort": "low", "stream": True, "stream_options": {"include_usage": True}}
-            if turn < READS: b["tools"] = TOOLS
+            if not free: b["tools"] = TOOLS                    # also when the reading is over: the engine goes on from what it has read
             q = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions", json.dumps(b).encode(), {"Content-Type": "application/json"})
             text, calls, buf, kind, t, chars, dropped = "", [], "", None, time.time(), 0, False
             def flush():
@@ -410,9 +410,13 @@ class Work:
                     self.live.set(phase=f"round {n}: the model works on {len(turn)} kernels at once" + (f", try {attempt + 1}" if attempt else ""), stage="think")
                     for k in turn:
                         if not attempt and "talk" not in state[k]: self.live.card(k, state[k]["stage"])
-                    with cf.ThreadPoolExecutor(self.width) as talks:
-                        fs = [talks.submit(self.propose, n, src, state[k], attempt) for k in turn]
-                        self.wait(fs)
+                    for again in range(3):
+                        with cf.ThreadPoolExecutor(self.width) as talks:
+                            fs = [talks.submit(self.propose, n, src, state[k], attempt) for k in turn if state[k]["tries"] <= attempt]
+                            try: self.wait(fs); break
+                            except (OSError, http.client.HTTPException) as e: log(f"  the engine stopped answering: {e!r}")
+                        if again == 2: sys.exit("the engine keeps failing: see server.log")
+                        self.stop(); self.serve()             # each talk goes on at the turn it had reached
                 jobs = {k: pool.submit(self.build, c["src"], k) for k, c in state.items() if c.get("src") and not ready(c)}
                 if jobs: self.live.set(phase=f"round {n}: building", stage="build", active=None)
                 for k, j in jobs.items():
