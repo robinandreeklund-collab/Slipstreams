@@ -25,9 +25,13 @@
 
 namespace q4 {
 
+#ifndef D_NSPL
+#define D_NSPL 4
+#endif
 static constexpr int dH = D_H, dI = D_I, dL = D_LAYERS, dQH = D_QH, dKVH = D_KVH, dHD = D_HD;
 static constexpr int dR = D_R, dTOPK = D_TOPK, dBLOCK = D_BLOCK, dTAPN = D_TAPN, dCG = D_CGROUP;
 static constexpr int dWIN = 2048, dMAXC = 8192;                 // the sliding window, and positions kept
+static constexpr int dSPL = dH / 256, dNSPL = D_NSPL;                    // blocks a position in the elementwise kernels
 static constexpr int dKV = dKVH * dHD, dQKV = dH + 2 * dKV, dCW = 2 * 2 * (dH / dCG);
 
 // RMSNorm of one position's hidden, times a weight.
@@ -45,8 +49,9 @@ __global__ void d_norm(const float *x, const float *w, float *y, int n) { PDL_WA
         if (threadIdx.x == 0) sh[0] = rsqrtf(a / dH + (float)D_EPS);
     }
     __syncthreads();
-    const float g = sh[0];
-    for (int i = threadIdx.x; i < dH; i += blockDim.x) y[(size_t)b * dH + i] = p[i] * g * w[i];
+    const float g = sh[0];                                   // every block of a position sums the whole row, in the same
+    const int sl = dH / gridDim.y, i0 = blockIdx.y * sl;     // order, and writes its gridDim.y-th of it
+    for (int i = i0 + threadIdx.x; i < i0 + sl; i += blockDim.x) y[(size_t)b * dH + i] = p[i] * g * w[i];
 }
 
 // The shared embedding of the block's tokens (the target's table, bf16, the same width).
@@ -260,15 +265,20 @@ __global__ void d_attn(const float *qkv, const float *K, const float *V, float *
 
 // Conv(x)_p = k[0] . x_p + k[1] . x_{p-1}, the kernel being the base plus one correction a group of channels.
 // Position 0 has no predecessor inside the block; it is given zero, which the description leaves open.
+// A position's dH values over gridDim.y blocks (elementwise, so any split is the same floats): eight blocks for a
+// round's eight positions left the card idle, 3.5 us a launch. ADD: y += the result (the residual add, fused).
+template <bool ADD = false>
 __global__ void d_conv(const float *x, const float *base, const float *corr, float *y, int place) { PDL_WAIT();
     const int b = blockIdx.x;                                  // written to its own buffer: positions share no block
     const float *bk = base + (size_t)place * 2 * dH;
-    for (int i = threadIdx.x; i < dH; i += blockDim.x) {
+    const int sl = dH / gridDim.y, i0 = blockIdx.y * sl;
+    for (int i = i0 + threadIdx.x; i < i0 + sl; i += blockDim.x) {
         const int g = i / dCG;
         const float k0 = bk[i] + corr[(size_t)b * dCW + ((size_t)place * 2 + 0) * (dH / dCG) + g];
         const float k1 = bk[dH + i] + corr[(size_t)b * dCW + ((size_t)place * 2 + 1) * (dH / dCG) + g];
         const float prv = b > 0 ? x[(size_t)(b - 1) * dH + i] : 0.0f;
-        y[(size_t)b * dH + i] = k0 * x[(size_t)b * dH + i] + k1 * prv;
+        const float r = k0 * x[(size_t)b * dH + i] + k1 * prv;
+        if (ADD) y[(size_t)b * dH + i] += r; else y[(size_t)b * dH + i] = r;
     }
 }
 
@@ -385,8 +395,8 @@ __global__ void d_act(const float *gu, const float *sign, signed char *x8, float
 static_assert(dI / 8 <= 1024 && dI % 256 == 0, "the activation's vector in one block of whole warps");
 
 __global__ void d_add(float *dst, const float *src, int n) { PDL_WAIT();
-    const int b = blockIdx.x;
-    for (int i = threadIdx.x; i < dH; i += blockDim.x) dst[(size_t)b * dH + i] += src[(size_t)b * dH + i];
+    const int b = blockIdx.x, sl = dH / gridDim.y, i0 = blockIdx.y * sl;
+    for (int i = i0 + threadIdx.x; i < i0 + sl; i += blockDim.x) dst[(size_t)b * dH + i] += src[(size_t)b * dH + i];
 }
 
 
@@ -531,9 +541,9 @@ struct Drafter {
         CK(cudaMemsetAsync(ht, 0, (size_t)dBLOCK * dH * sizeof(float), s));
         for (int t = 0; t < dTAPN; ++t) {
             round_mm(fc[t], e->dtap + ((size_t)t * B + c0) * dH, tmp, dH);
-            d_add<<<dBLOCK, 256, 0, s>>>(ht, tmp, dH);
+            d_add<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(ht, tmp, dH);
         }
-        d_norm<<<dBLOCK, 512, 0, s>>>(ht, hidden_norm, ht, dH);
+        d_norm<<<dBLOCK, 512, 0, s>>>(ht, hidden_norm, ht, dH);   // in place: one block a position
         for (int i = 0; i < dL; ++i) {
             prod(L[i].qkv, ht, dBLOCK, qkvb, dQKV);
             d_ctx<<<dBLOCK * dKVH, dHD, 0, s>>>(qkvb, L[i].k_norm, ctxK[i], ctxV[i], actl);
@@ -578,17 +588,17 @@ struct Drafter {
     void bench() {
         cudaStream_t s = e->s; DLay &l = L[dL / 2]; const int blk = dBLOCK;
         printf("drafter, a stage alone (a proposal has %d layers):\n", dL);
-        e->bench1("d: norm", [&] { d_norm<<<dBLOCK, 512, 0, s>>>(hd, l.in_norm, hn, dH); });
+        e->bench1("d: norm", [&] { d_norm<<<dim3(dBLOCK, dNSPL), 512, 0, s>>>(hd, l.in_norm, hn, dH); });
         e->bench1("d: round (wide)", [&] { k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, dH, l.qkv.sign, x8, xtw); });
         e->bench1("d: round (one block)", [&] { k4_emit<dH><<<dBLOCK, dH / EQ(dH), 0, s>>>(hn, dH, l.qkv.sign, x8, xt); });
         if (conv) { e->bench1("d: conv product", [&] { e->mmg(l.ac, x8, xtw, cw, dCW, dH / 512, XTW, 8); });
-                    e->bench1("d: conv", [&] { d_conv<<<dBLOCK, 256, 0, s>>>(hn, l.ac_base, cw, tmp, 0); }); }
+                    e->bench1("d: conv", [&] { d_conv<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hn, l.ac_base, cw, tmp, 0); }); }
         e->bench1("d: qkv product", [&] { e->mmg(l.qkv, x8, xtw, qkvb, dQKV, dH / 512, XTW, 8); });
         e->bench1("d: rope", [&] { d_rope<<<dBLOCK * (dQH + dKVH), 128, 0, s>>>(qkvb, l.q_norm, l.k_norm, posd, blk, rotp); });
         e->bench1("d: attention, parts", [&] { d_attn_part<<<dBLOCK * dKVH * (dANC + 1), dHD, 0, s>>>(qkvb, ctxK[dL / 2], ctxV[dL / 2], aW, aMS, posd); });
         e->bench1("d: attention, combine", [&] { d_attn_comb<<<dBLOCK * dQH, dHD, 0, s>>>(aW, aMS, att, posd); });
         e->bench1("d: o product", [&] { e->mmg(l.o, x8, xtw, tmp, dH, dH / 512, XTW, 8); });
-        e->bench1("d: add", [&] { d_add<<<dBLOCK, 256, 0, s>>>(hd, tmp, dH); });
+        e->bench1("d: add", [&] { d_add<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hd, tmp, dH); });
         e->bench1("d: gate+up product", [&] { e->mmg(l.gu, x8, xtw, gub, 2 * dI, dH / 512, XTW, 8); });
         e->bench1("d: activation", [&] { d_act<<<dBLOCK, dI / 8, 0, s>>>(gub, l.down.sign, a8, at); });
         e->bench1("d: down product", [&] { e->mm(l.down, a8, at, tmp, dH, 8); });
@@ -613,9 +623,9 @@ struct Drafter {
         for (int i = 0; i < dL; ++i) {
             DLay &l = L[i];
             // attention side: norm, the two-tap convolution before it, the heads, o, the convolution after it
-            d_norm<<<dBLOCK, 512, 0, s>>>(hd, l.in_norm, hn, dH);
+            d_norm<<<dim3(dBLOCK, dNSPL), 512, 0, s>>>(hd, l.in_norm, hn, dH);
             const float *ain = hn;
-            if (conv) { prod(l.ac, hn, blk, cw, dCW); d_conv<<<dBLOCK, 256, 0, s>>>(hn, l.ac_base, cw, tmp, 0); ain = tmp; }
+            if (conv) { prod(l.ac, hn, blk, cw, dCW); d_conv<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hn, l.ac_base, cw, tmp, 0); ain = tmp; }
             if (dm) { char n[32]; snprintf(n, 32, "ain_%d.bin", i); dump(n, ain, (size_t)dBLOCK * dH); }
             prod(l.qkv, ain, blk, qkvb, dQKV);
             d_rope<<<dBLOCK * (dQH + dKVH), 128, 0, s>>>(qkvb, l.q_norm, l.k_norm, posd, blk, rotp);
@@ -625,23 +635,23 @@ struct Drafter {
             if (dm) { char n[32]; snprintf(n, 32, "att_%d.bin", i); dump(n, att, (size_t)dBLOCK * dH); }
             prod(l.o, att, blk, tmp, dH);
             if (dm) { char n[32]; snprintf(n, 32, "o_%d.bin", i); dump(n, tmp, (size_t)dBLOCK * dH); }
-            if (conv) { d_conv<<<dBLOCK, 256, 0, s>>>(tmp, l.ac_base, cw, att, 1); d_add<<<dBLOCK, 256, 0, s>>>(hd, att, dH); }
-            else d_add<<<dBLOCK, 256, 0, s>>>(hd, tmp, dH);
+            if (conv) d_conv<true><<<dim3(dBLOCK, dSPL), 256, 0, s>>>(tmp, l.ac_base, cw, hd, 1);
+            else d_add<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hd, tmp, dH);
             if (dm) { char n[32]; snprintf(n, 32, "hm_%d.bin", i); dump(n, hd, (size_t)dBLOCK * dH); }
             tick(1);
             // the feed-forward side, the same shape
-            d_norm<<<dBLOCK, 512, 0, s>>>(hd, l.post_norm, hn, dH);
+            d_norm<<<dim3(dBLOCK, dNSPL), 512, 0, s>>>(hd, l.post_norm, hn, dH);
             const float *min_ = hn;
-            if (conv) { prod(l.mc, hn, blk, cw, dCW); d_conv<<<dBLOCK, 256, 0, s>>>(hn, l.mc_base, cw, tmp, 0); min_ = tmp; }
+            if (conv) { prod(l.mc, hn, blk, cw, dCW); d_conv<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hn, l.mc_base, cw, tmp, 0); min_ = tmp; }
             prod(l.gu, min_, blk, gub, 2 * dI);
             d_act<<<dBLOCK, dI / 8, 0, s>>>(gub, l.down.sign, a8, at);
             e->mm(l.down, a8, at, tmp, dH, 8);
-            if (conv) { d_conv<<<dBLOCK, 256, 0, s>>>(tmp, l.mc_base, cw, att, 1); d_add<<<dBLOCK, 256, 0, s>>>(hd, att, dH); }
-            else d_add<<<dBLOCK, 256, 0, s>>>(hd, tmp, dH);
+            if (conv) d_conv<true><<<dim3(dBLOCK, dSPL), 256, 0, s>>>(tmp, l.mc_base, cw, hd, 1);
+            else d_add<<<dim3(dBLOCK, dSPL), 256, 0, s>>>(hd, tmp, dH);
             if (dm) { char n[32]; snprintf(n, 32, "hd_%d.bin", i); dump(n, hd, (size_t)dBLOCK * dH); }
             tick(2);
         }
-        d_norm<<<dBLOCK, 512, 0, s>>>(hd, outn, hn, dH);
+        d_norm<<<dim3(dBLOCK, dNSPL), 512, 0, s>>>(hd, outn, hn, dH);
         if (dm) dump("final.bin", hn, (size_t)dBLOCK * dH);
         const bool toph = wrot && toph_want && !dm;
         if (toph) { k4_emit_w<dH><<<dBLOCK * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, 8, voc); }

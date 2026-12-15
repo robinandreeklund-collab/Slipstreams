@@ -1040,3 +1040,17 @@ ONE STREAM OVER HTTP, best of 3, no drafter / drafter:
   'The capital of France is' 371 / 669, 'Once upon a time' 370 / 472, 'def quicksort(arr):' 366 / 941,
   thinking on 373 / 708. The same eight hashes with and without. Floor 1,215 tok/s undrafted: 3.3 x away; drafted
   1.3 to 2.9 x below the undrafted floor's rate.
+
+THE DRAFTER'S ELEMENTWISE KERNELS OVER THE CARD
+
+A timeline of the drafter's round (0.81 ms, programmatic edges off): the head 155 us (the vocabulary's weights at
+1.6 TB/s), the layers' products 200 us, and kernels of eight blocks, one a position: convolution 3.5 us x 20, norm
+3.0 x 12, add 1.7 x 15. The convolution and the add now split a position over eight blocks (elementwise, the same
+floats), the convolution after attention and after the feed-forward adds into the residual itself (10 launches
+fewer), and the norm's four blocks a position each sum the whole row in the same order and write a quarter.
+The same proposals (53.4 % confirmed, 3.01 tokens a launch, as before); propose 0.75 -> 0.67 ms; drafted 598 ->
+605 tok/s.
+
+The 8-column launch's up-and-mix stage (8.1 us a layer against 3.1 in the step): one, two, four or eight columns a
+block, blocks of 8 to 64 values, rows read four floats at a time - nothing beat two columns a block within the noise
+(4.77 to 4.86 ms a launch). Not kept.
