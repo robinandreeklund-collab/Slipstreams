@@ -1283,3 +1283,7 @@ Not kept: the experts' activation inside their down product (each block recomput
 ACT): the same floats, but the step 2,307 -> 2,334 us and every chunk width slower - the activation's barriers in
 front of the product cost more than the kernel boundary they remove. Nor the gate's slices added once by the last
 block of each set group (a ticket) instead of in every block of the up stage: 2,314 against 2,315 us.
+  then in k4_gdn_lazyr's layout (four lanes a value column, the column's sums gdn_sum4's shuffles): two barriers a
+    column fewer. 1 / 2 / 3 / 4 columns 2.361 / 2.913 / 3.337 / 3.456 ms; six and eight still slower than the four
+    kernels (4.07 against 4.01, 4.54 against 4.46), so the limit stays at five. dfcheck identical, also with every
+    width through it (Q4_CL4=16).

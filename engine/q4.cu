@@ -1310,25 +1310,27 @@ __global__ void __cluster_dims__(4, 1, 1) k4_gdn_cs4(const float *proj, int stri
 // ringin: each column writes its ring slot here (the launch has at most R - 3 columns); otherwise k4_gdn_ring after.
 __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(const float *proj, int stride, const float *convw, float *ring, int R, const float *a_log,
         const float *dt_bias, float *Sg, const float *gnorm, float *out, const Col *cc, const Seg *segs, float *lg, const Pend *pend, int ringin) {
-    __shared__ float red[gLD], redk[gLD], qs[gLD], ks[gLD], ps[4][32], po[4][32], sq[2][32];
+    // k4_gdn_lazyr's layout: thread t is lane u = t & 3 of value column quarter * 32 + (t >> 2) and holds keys 4 r + u,
+    // so a column's sums are gdn_sum4's shuffles and need no barrier; a q and a k channel are thread t's.
+    __shared__ float red[gLD], redk[gLD], qs[gLD], ks[gLD], sq[2][32];
     const int quarter = blockIdx.x & 3, sh = blockIdx.x >> 2, si = sh / gVH, h = sh % gVH, t = threadIdx.x, kh = h / (gVH / gKH);
-    const int w = t >> 5, lane = t & 31, d = quarter * 32 + lane;
+    const int lane = t & 31, dl = t >> 2, u = t & 3, d = quarter * 32 + dl;
     // Before the wait: the segment, the state, the replay of the held columns (k4_gdn_lazyr's), the weights.
     const Seg sg = segs[si]; const Pend pd = pend[si];
     if (sg.n == 0 && pd.np == 0) return;                    // the cluster's four blocks share the segment
     float *const S = Sg + ((size_t)sg.slot * gVH + h) * gLD * gLD;
     float sv[gLD / 4];
     #pragma unroll
-    for (int r = 0; r < gLD / 4; ++r) sv[r] = S[(size_t)(4 * r + w) * gLD + d];
+    for (int r = 0; r < gLD / 4; ++r) sv[r] = S[(size_t)(4 * r + u) * gLD + d];
     auto put = [&]() {
         #pragma unroll
-        for (int r = 0; r < gLD / 4; ++r) S[(size_t)(4 * r + w) * gLD + d] = sv[r];
+        for (int r = 0; r < gLD / 4; ++r) S[(size_t)(4 * r + u) * gLD + d] = sv[r];
     };
     const int np = pd.np > 0 ? pd.np - 1 : 0, par = pd.par; const bool commit = pd.commit && sg.n > 0;
     for (int i = 0; i < np; ++i) {
         const float *e = gdn_log(lg, 1 - par, i, h); const float dec = e[0], delta = e[1 + gLD + d];
         #pragma unroll
-        for (int r = 0; r < gLD / 4; ++r) sv[r] = GDN_UPD(sv[r], dec, e[1 + 4 * r + w], delta);
+        for (int r = 0; r < gLD / 4; ++r) sv[r] = GDN_UPD(sv[r], dec, e[1 + 4 * r + u], delta);
     }
     if (np && sg.n == 0) { put(); return; }
     const int chq = kh * gLD + t, chk = gKH * gLD + kh * gLD + t, chv = 2 * gKH * gLD + h * gLD + d;
@@ -1387,38 +1389,32 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(cons
         }
         qs[t] = q * (1.0f / sqrtf(nq + 1e-6f)) / sqrtf((float)gLD); ks[t] = k * (1.0f / sqrtf(nk + 1e-6f));
         __syncthreads();
-        float ska = 0;
+        float ska = 0, oa = 0;
         #pragma unroll
-        for (int r = 0; r < gLD / 4; ++r) ska = fmaf(sv[r] * dec, ks[4 * r + w], ska);
-        ps[w][lane] = ska;
-        __syncthreads();
-        const float sk = ((ps[0][lane] + ps[1][lane]) + ps[2][lane]) + ps[3][lane];
-        const float delta = (v - sk) * beta;
-        float oa = 0;
+        for (int r = 0; r < gLD / 4; ++r) ska = fmaf(sv[r] * dec, ks[4 * r + u], ska);
+        const float delta = (v - gdn_sum4(ska, u)) * beta;
         #pragma unroll
-        for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, ks[4 * r + w], delta); sv[r] = sn; oa = fmaf(sn, qs[4 * r + w], oa); }
-        po[w][lane] = oa;
-        __syncthreads();
-        const float o = ((po[0][lane] + po[1][lane]) + po[2][lane]) + po[3][lane];
-        if (w == 0) sq[i & 1][lane] = o * o;
+        for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, ks[4 * r + u], delta); sv[r] = sn; oa = fmaf(sn, qs[4 * r + u], oa); }
+        const float o = gdn_sum4(oa, u);
+        if (u == 0) sq[i & 1][dl] = o * o;
         cl_sync();
-        if (w == 0) {
+        {   // the output norm's tree across the cluster (cs4's), in every warp: no barrier to hand its sum over
             float a[4];
             #pragma unroll
             for (int x = 0; x < 4; ++x) a[x] = cl_ld(sq[i & 1] + lane, x);
             a[0] += a[2]; a[1] += a[3]; float on = a[0] + a[1];
             #pragma unroll
             for (int x = 16; x > 0; x >>= 1) on += __shfl_xor_sync(0xffffffffu, on, x);
-            out[(size_t)b * gOUT + h * gLD + d] = gn * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(zg);
+            if (u == 0) out[(size_t)b * gOUT + h * gLD + d] = gn * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(zg);
         }
         if (ringin) {
-            #pragma unroll
-            for (int j = 0; j < 3; ++j) if (j < 2 ? qkw : w == 0) rg[j][pos % R] = cur[j];
+            if (qkw) { rg[0][pos % R] = cur[0]; rg[1][pos % R] = cur[1]; }
+            if (u == 0) rg[2][pos % R] = cur[2];
         }
         if (!commit && i == 0) put();                        // what is settled goes back before a guess touches it
         else if (!commit) {
             float *e = gdn_log(lg, par, i - 1, h);
-            if (w == 0) e[1 + gLD + d] = delta;
+            if (u == 0) e[1 + gLD + d] = delta;
             if (quarter == 0) { e[1 + t] = ks[t]; if (t == 0) e[0] = dec; }
         }
         // No barrier here: the squares alternate between two arrays, and a block rewrites one only after the next
@@ -1427,6 +1423,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(cons
     cl_sync();                                               // before any block leaves, the others' last squares are read
     if (commit) put();
 }
+
 // Attention: queries (normalized, rotated), this token's keys and values into the cache, the indexer's queries and
 // raw key, and the key of a block of aRATIO tokens when this token completes it. One block per (stream, vector), one
 // thread per value.
