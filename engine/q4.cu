@@ -403,13 +403,16 @@ __device__ __forceinline__ void rot512_round(float *v, float *xs, int *qmax, sig
 constexpr int XTW = 32;                                      // floats a column in the group-scale array: sixteen groups at most
 // Rounding of K floats for a product: a block a piece of 512, 128 threads. xtw: [column][group]{sum, scale}.
 template <int K>
-__global__ void k4_emit_w(const float *x, int stride, const float *sign, signed char *x8, float *xtw) { PDL_WAIT();
+__global__ void k4_emit_w(const float *x, int stride, const float *sign, signed char *x8, float *xtw) {
     constexpr int M = K / 512;
     __shared__ __align__(16) float xs[512]; __shared__ int qmax;
     const int b = blockIdx.x / M, j = blockIdx.x % M, i0 = threadIdx.x * 4;
     float4 a[M], g[M];
     #pragma unroll
-    for (int m = 0; m < M; ++m) { a[m] = *(const float4 *)(x + (size_t)b * stride + m * 512 + i0); g[m] = *(const float4 *)(sign + m * 512 + i0); }
+    for (int m = 0; m < M; ++m) g[m] = *(const float4 *)(sign + m * 512 + i0);   // the signs before the wait
+    PDL_WAIT();
+    #pragma unroll
+    for (int m = 0; m < M; ++m) a[m] = *(const float4 *)(x + (size_t)b * stride + m * 512 + i0);
     float v[4] = {0, 0, 0, 0};
     #pragma unroll
     for (int m = 0; m < M; ++m) {
@@ -421,17 +424,17 @@ __global__ void k4_emit_w(const float *x, int stride, const float *sign, signed 
 // The gate's norm in that form: sixteen blocks a column (two rotation groups of eight pieces). A block reads the
 // whole group - it needs every piece for its row of the upper factor anyway - so it has both residual streams'
 // sums of squares without waiting for another block, and writes the normed values of its own piece to hn.
-__global__ void k4_mix_in_w(const float *hs, const float *hcn, float *hn, const float *sign, signed char *x8, float *xtw) { PDL_WAIT();
+__global__ void k4_mix_in_w(const float *hs, const float *hcn, float *hn, const float *sign, signed char *x8, float *xtw) {
     constexpr int G = K4 / 2, M = G / 512, MS = nH / 512;      // MS: pieces a residual stream
     __shared__ __align__(16) float xs[512]; __shared__ float wsum[2][4]; __shared__ int qmax;
     const int b = blockIdx.x / (2 * M), gq = blockIdx.x / M % 2, j = blockIdx.x % M, i0 = threadIdx.x * 4, warp = threadIdx.x >> 5;
     const size_t base = (size_t)b * K4 + (size_t)gq * G;
     float4 a[M], c[M], g[M];
     #pragma unroll
-    for (int m = 0; m < M; ++m) {
-        a[m] = *(const float4 *)(hs + base + m * 512 + i0); c[m] = *(const float4 *)(hcn + (size_t)gq * G + m * 512 + i0);
-        g[m] = *(const float4 *)(sign + (size_t)gq * G + m * 512 + i0);
-    }
+    for (int m = 0; m < M; ++m) { c[m] = *(const float4 *)(hcn + (size_t)gq * G + m * 512 + i0); g[m] = *(const float4 *)(sign + (size_t)gq * G + m * 512 + i0); }
+    PDL_WAIT();                                              // the weights above before it
+    #pragma unroll
+    for (int m = 0; m < M; ++m) a[m] = *(const float4 *)(hs + base + m * 512 + i0);
     float ss[2] = {0, 0};
     #pragma unroll
     for (int m = 0; m < M; ++m) { float &q = ss[m / MS]; q = fmaf(a[m].x, a[m].x, q); q = fmaf(a[m].y, a[m].y, q); q = fmaf(a[m].z, a[m].z, q); q = fmaf(a[m].w, a[m].w, q); }
@@ -456,16 +459,33 @@ static_assert(nV % 16 == 0, "the head's rows in whole sets of sixteen");
 static_assert(K4 / 512 * 2 <= XTW && gOUT / 512 * 2 <= XTW && aOUT / 512 * 2 <= XTW && (K4 / 2) % nH == 0 && nH / 512 == 4, "the group scales of a column fit; a rotation group of the gate is whole residual streams");
 template <int WB>
 __global__ void k4_mix_in_g(float *hs, const float *hcn, float *hn, const float *sign, signed char *x8, float *xtg,
-                            const float *inj, const float *y, const float *wsel, const int *loc, const float *ysh, const float *sgw) { PDL_WAIT();
+                            const float *inj, const float *y, const float *wsel, const int *loc, const float *ysh, const float *sgw) {
     constexpr int G = K4 / 2, E = 8, WQ = nH / (32 * E);       // WQ: warps a residual stream
     __shared__ __align__(16) float xs[G];
     __shared__ float wsum[G / E / 32];
     const int b = blockIdx.x / 2, gq = blockIdx.x % 2, i0 = threadIdx.x * E, warp = threadIdx.x >> 5;
     const size_t base = (size_t)b * K4 + (size_t)gq * G;
+    // Before the wait: everything but y, the output of the kernel just before (under a programmatic launch every
+    // kernel before that one is complete): the streams, the inject weights, the router's choice and the shared
+    // expert's output (joined by a full edge). Without a write back (WB == 0) the kernel before may have written
+    // the streams themselves, and they wait.
+    float4 a0[E / 4], dsh[E / 4];
+    float wr[mTOPK]; int lr[mTOPK]; float in = 0, wsg = 0;
+    #pragma unroll
+    for (int e = 0; e < E; e += 4) if (WB) a0[e / 4] = *(const float4 *)(hs + base + i0 + e);
+    if (WB) in = inj[b * nHC + gq * 2 + i0 / nH];
+    if (WB == 2) {
+        #pragma unroll
+        for (int r = 0; r < mTOPK; ++r) { wr[r] = wsel[b * mTOPK + r]; lr[r] = loc[b * mTOPK + r]; }
+        wsg = sgw[b];
+        #pragma unroll
+        for (int e = 0; e < E; e += 4) dsh[e / 4] = *(const float4 *)(ysh + (size_t)b * nH + (i0 + e) % nH);
+    }
+    PDL_WAIT();
     float v[E], ss = 0;
     #pragma unroll
     for (int e = 0; e < E; e += 4) {
-        float4 a = *(const float4 *)(hs + base + i0 + e);
+        float4 a = WB ? a0[e / 4] : *(const float4 *)(hs + base + i0 + e);
         if (WB) {
             const int j = (i0 + e) % nH;
             float4 add;
@@ -474,13 +494,12 @@ __global__ void k4_mix_in_g(float *hs, const float *hcn, float *hn, const float 
                 add = make_float4(0, 0, 0, 0);
                 #pragma unroll
                 for (int r = 0; r < mTOPK; ++r) {
-                    const float w = wsel[b * mTOPK + r]; const float4 d = *(const float4 *)(y + (size_t)loc[b * mTOPK + r] * nH + j);
+                    const float w = wr[r]; const float4 d = *(const float4 *)(y + (size_t)lr[r] * nH + j);
                     add.x += w * d.x; add.y += w * d.y; add.z += w * d.z; add.w += w * d.w;
                 }
-                const float w = sgw[b]; const float4 d = *(const float4 *)(ysh + (size_t)b * nH + j);
+                const float w = wsg; const float4 d = dsh[e / 4];
                 add.x += w * d.x; add.y += w * d.y; add.z += w * d.z; add.w += w * d.w;
             }
-            const float in = inj[b * nHC + gq * 2 + i0 / nH];
             a.x += in * add.x; a.y += in * add.y; a.z += in * add.z; a.w += in * add.w;
             *(float4 *)(hs + base + i0 + e) = a;
         }

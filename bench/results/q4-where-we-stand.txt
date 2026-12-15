@@ -1109,3 +1109,8 @@ Q4_CS4=0: the two kernels.
 
 The same for the gate's up product (k4_mix_up1): its weights and hn (the gate norm's, two kernels back) read before
 the wait, only the down product's output after: the step 2.545 -> 2.509 ms, 11e0b3e2, verify 0 differ at 1/8/32.
+And for the gate's norm with the write back (k4_mix_in_g: the streams, inject weights, the router's choice and the
+shared expert's output before the wait, only the experts' or the out product's output after), the norm without it
+(k4_mix_in_w: its weights) and the rounding (k4_emit_w: the signs): the step 2.509 -> 2.475 ms, the same bits.
+Tried and not kept: every product warp asking L2 for its whole slice of weights before the wait (prefetch.global.L2):
+2.509 -> 2.535 ms; the side stream's warmers have them in L2 already, and the requests cost issue slots.
