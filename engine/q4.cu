@@ -1047,6 +1047,92 @@ __global__ void __cluster_dims__(4, 1, 1) k4_gdn_state4(const float *qkv, const 
     cl_sync();                                               // the others' squares are read before any block leaves
 }
 
+// k4_gdn_conv and k4_gdn_state4 in one kernel, for the step: a thread computes the convolution of the channels it
+// reads (its q and k channel, its value column) from the in product and the ring, and the decay and beta of its
+// head, with k4_gdn_conv's own expressions - the same floats - and the conv kernel and its round trip through qkv
+// are gone. A q or k channel is read by the eight blocks of the key head's two value heads, so one block writes its
+// ring slot (the value head's first, quarter 0) and a value column's warp 0 writes its own; the slot written,
+// pos % R, is never a tap of this position when R is at least 4 (rslot is). Q4_CS4=0: the two kernels.
+template <bool ONE>
+__global__ void __cluster_dims__(4, 1, 1) k4_gdn_cs4(const float *proj, int stride, const float *convw, float *ring, int R, const float *a_log, const float *dt_bias,
+                                                     Sty *Sg, const float *gnorm, float *out, const int *posd, int M) {
+    __shared__ float red[gLD], redk[gLD], qs[gLD], ks[gLD], ps[4][32], po[4][32], sq[32];
+    const int quarter = blockIdx.x & 3, bh = blockIdx.x >> 2, b = bh / gVH, h = bh % gVH, t = threadIdx.x, kh = h / (gVH / gKH);
+    const int w = t >> 5, lane = t & 31, d = quarter * 32 + lane;
+    // Before the wait: everything a kernel before the last one wrote (with a programmatic launch this kernel runs
+    // only once the kernel before it is past its own wait, so every earlier kernel is complete) - the position, the
+    // state, the ring's taps, the weights. Only the in product's output (proj) waits.
+    const int cpos = posd[b];
+    const int pos = ONE ? 0 : cpos;
+    Sty *const S = Sg + ((ONE ? (size_t)b : (size_t)b * M + (pos + M - 1) % M) * gVH + h) * gLD * gLD;
+    Sty *const Sw = ONE ? S : Sg + (((size_t)b * M + pos % M) * gVH + h) * gLD * gLD;
+    float sv[gLD / 4];
+    #pragma unroll
+    for (int r = 0; r < gLD / 4; ++r) sv[r] = sld(S, (size_t)(4 * r + w) * gLD + d);
+    const int chq = kh * gLD + t, chk = gKH * gLD + kh * gLD + t, chv = 2 * gKH * gLD + h * gLD + d;
+    float4 cw[3]; float tp[3][3]; float *rg[3];
+    const int chs[3] = {chq, chk, chv};
+    #pragma unroll
+    for (int j = 0; j < 3; ++j) {
+        cw[j] = *(const float4 *)(convw + (size_t)chs[j] * 4);
+        rg[j] = ring + ((size_t)b * gCONV + chs[j]) * R;
+        tp[j][0] = rg[j][(cpos + 3 * R - 3) % R]; tp[j][1] = rg[j][(cpos + 3 * R - 2) % R]; tp[j][2] = rg[j][(cpos + 3 * R - 1) % R];
+    }
+    const float ea = expf(a_log[h]), dtb = dt_bias[h], gn = gnorm[d];
+    PDL_WAIT();
+    const float *p = proj + (size_t)b * stride;
+    const bool qkw = h % (gVH / gKH) == 0 && quarter == 0;
+    float cv[3];
+    #pragma unroll
+    for (int j = 0; j < 3; ++j) {
+        const float cur = p[chs[j]];
+        if (j < 2 ? qkw : w == 0) rg[j][cpos % R] = cur;
+        cv[j] = silu(cw[j].x * tp[j][0] + cw[j].y * tp[j][1] + cw[j].z * tp[j][2] + cw[j].w * cur);
+    }
+    const float q = cv[0], k = cv[1], v = cv[2];
+    const float dec = expf(-ea * softplus(p[gCONV + gVH * gLD + h] + dtb)), beta = sigm(p[gCONV + gVH * gLD + gVH + h]);
+    const float zg = p[gCONV + h * gLD + d];
+    redk[t] = k * k;
+    const float nq = block_sum_w<gLD / 32>(q * q, red);
+    float nk; { float a[gLD / 32];
+        #pragma unroll
+        for (int i = 0; i < gLD / 32; ++i) a[i] = redk[i * 32 + lane];
+        #pragma unroll
+        for (int hh = gLD / 64; hh > 0; hh >>= 1)
+            #pragma unroll
+            for (int i2 = 0; i2 < hh; ++i2) a[i2] += a[i2 + hh];
+        nk = a[0];
+        #pragma unroll
+        for (int o = 16; o > 0; o >>= 1) nk += __shfl_xor_sync(0xffffffffu, nk, o); }
+    qs[t] = q * (1.0f / sqrtf(nq + 1e-6f)) / sqrtf((float)gLD); ks[t] = k * (1.0f / sqrtf(nk + 1e-6f));
+    __syncthreads();
+    float ska = 0;
+    #pragma unroll
+    for (int r = 0; r < gLD / 4; ++r) ska = fmaf(sv[r] * dec, ks[4 * r + w], ska);
+    ps[w][lane] = ska;
+    __syncthreads();
+    const float sk = ((ps[0][lane] + ps[1][lane]) + ps[2][lane]) + ps[3][lane];
+    const float delta = (v - sk) * beta;
+    float oa = 0;
+    #pragma unroll
+    for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, ks[4 * r + w], delta); sst(Sw, (size_t)(4 * r + w) * gLD + d, sn); oa = fmaf(sn, qs[4 * r + w], oa); }
+    po[w][lane] = oa;
+    __syncthreads();
+    const float o = ((po[0][lane] + po[1][lane]) + po[2][lane]) + po[3][lane];
+    if (w == 0) sq[lane] = o * o;
+    cl_sync();
+    if (w == 0) {
+        float a[4];
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) a[i] = cl_ld(sq + lane, i);
+        a[0] += a[2]; a[1] += a[3]; float on = a[0] + a[1];
+        #pragma unroll
+        for (int x = 16; x > 0; x >>= 1) on += __shfl_xor_sync(0xffffffffu, on, x);
+        out[(size_t)b * gOUT + h * gLD + d] = gn * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(zg);
+    }
+    cl_sync();
+}
+
 // Attention: queries (normalized, rotated), this token's keys and values into the cache, the indexer's queries and
 // raw key, and the key of a block of aRATIO tokens when this token completes it. One block per (stream, vector), one
 // thread per value.
@@ -1815,14 +1901,15 @@ struct Engine4 {
     // longer than their reach. Not the default: a longer n-gram ring is summed in another order (signature
     // 1be98a05 against 25e072b0) and the step is 1.2 % slower with it, so only a run that drafts asks for it.
     int mslot = getenv("Q4_SLOTS") ? atoi(getenv("Q4_SLOTS")) : 1;
-    int rs = std::max(mslot, getenv("Q4_RSLOTS") ? atoi(getenv("Q4_RSLOTS")) : 1), rslot = rs < 3 ? 3 : rs + 3;
+    int rs = std::max(mslot, getenv("Q4_RSLOTS") ? atoi(getenv("Q4_RSLOTS")) : 1), rslot = rs < 3 ? 4 : rs + 3;   // 4: a step's ring write (pos % R) is never one of its taps (k4_gdn_cs4)
     int pslot = rs < 2 ? pRING : rs + pRING;             // the n-gram ring reaches back nine, so nine more than the columns
     bool lean_off = getenv("Q4_LEAN") && !atoi(getenv("Q4_LEAN"));   // Q4_LEAN=0: the chunk's ring and q, k norms as kernels of their own again
     int xskip = getenv("Q4_XSKIP") ? atoi(getenv("Q4_XSKIP")) : 0;
     int lazyr = getenv("Q4_LAZYR") ? atoi(getenv("Q4_LAZYR")) : 32; bool st4 = !getenv("Q4_ST4") || atoi(getenv("Q4_ST4"));   // the state over a cluster of four blocks a head (k4_gdn_state4)   // timing experiments: leave a kernel out (the tokens mean nothing then)
     int warmc = getenv("Q4_WARMC") ? atoi(getenv("Q4_WARMC")) : 8;   // chunks of up to this many columns warm the next layer as a step does
     int few = getenv("Q4_FEW") ? atoi(getenv("Q4_FEW")) : 5;
-    bool ple4 = !getenv("Q4_PLE4") || atoi(getenv("Q4_PLE4"));   // the n-gram gate over four blocks a column (k4_ple_fin4)   // up to this many columns get blocks of their own in the small stages
+    bool ple4 = !getenv("Q4_PLE4") || atoi(getenv("Q4_PLE4"));
+    bool cs4 = !getenv("Q4_CS4") || atoi(getenv("Q4_CS4"));   // the step's DeltaNet convolution inside the state kernel (k4_gdn_cs4)   // the n-gram gate over four blocks a column (k4_ple_fin4)   // up to this many columns get blocks of their own in the small stages
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
     void load_table(const std::string &dir) {
@@ -2147,10 +2234,13 @@ struct Engine4 {
             if (l.delta) {
                 run("deltanet: in product", [&] { pm(l.in, proj, gNIN); });
                 const bool cin = cc && !lean_off, ringin = cin && B <= rslot - 3;
-                run("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot, cin ? qkn : nullptr, ringin);
+                const bool fcs = !cc && cs4 && st4 && !calf;
+                if (!fcs) run("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot, cin ? qkn : nullptr, ringin);
                     if (cc && !ringin && !(xskip & 1)) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
                 run("deltanet: state", [&] { if (cc) { if (!cin && !(xskip & 2)) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy && lazyr == 16) k4_gdn_lazyr<16><<<csegs * gVH * (gLD / 16), 64, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr == 8) k4_gdn_lazyr<8><<<csegs * gVH * (gLD / 8), 32, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr) k4_gdn_lazyr<32><<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy) k4_gdn_lazy<<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
                                                              else k4_gdn_seq<false><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, mslot); if (!(xskip & 4)) k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }
+                    else if (fcs && mslot == 1) k4_gdn_cs4<true><<<B * gVH * 4, gLD, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, l.S, l.gnorm, gout, pos, 1);
+                    else if (fcs) k4_gdn_cs4<false><<<B * gVH * 4, gLD, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, l.S, l.gnorm, gout, pos, mslot);
                     else if (st4 && mslot == 1) k4_gdn_state4<true><<<B * gVH * 4, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, 1);
                     else if (st4) k4_gdn_state4<false><<<B * gVH * 4, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot);
                     else if (mslot == 1) k4_gdn_state<true><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, 1);

@@ -1091,3 +1091,18 @@ Tried without gain: a residual gate's down product (17 sets of rows, K = 8,192) 
 slices of K split between them and added by block 0 through distributed shared memory in the same order (the same
 floats): +15 to +30 us a step without programmatic launch, +140 to +300 us with it. The stage is latency, not
 blocks, and a cluster launch loses the early start. Not kept.
+
+THE STEP'S DELTANET CONVOLUTION INSIDE THE STATE KERNEL, AND WHAT A PROGRAMMATIC LAUNCH ALLOWS BEFORE ITS WAIT
+
+k4_gdn_cs4 computes the convolution of the channels its threads read (q and k of the key head, the value column)
+with k4_gdn_conv's own expressions, and the decay and beta of the head, so the conv kernel and the round trip
+through qkv are gone. A q or k channel is read by eight blocks, so one writes its ring slot; with the ring at four
+slots or more (rslot is now at least 4) the slot written is never a tap of this position. The same floats.
+  fused, the state read after the convolution:        2.578 -> 2.579 ms   (the conv's latency moved, not removed)
+  fused, the state read first, beside the conv's:      2.580 -> 2.550 ms
+  and everything not written by the in product read before the wait (the state, the ring's taps, the
+  convolution's weights, the head's constants):        2.584 -> 2.545 ms
+With a programmatic launch a kernel runs only once the kernel before it is past its own wait, so every kernel
+before that one is complete: only the immediate predecessor's output has to wait. A kernel boundary costs little
+under PDL; what the step pays is the chain of dependent memory round trips, and these are what to cut.
+Q4_CS4=0: the two kernels.
