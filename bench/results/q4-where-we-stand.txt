@@ -1154,3 +1154,13 @@ HTTP, one stream, best of 3 (eight texts, the same eight reply hashes as before,
   drafted    story 450.6, code 875.7, explain 610.4, table 574.2, France 703.6, Once 501.6, quicksort 1,030.7,
              thinking 717.0  (was 435 to 974)
   The step 2.38 ms: 2.9 x the floor (0.823 ms, 1,215 tok/s).
+
+Not kept: the shared expert as a ninth job of the experts' products (its intermediate is 512 like theirs; the router
+writes the job, k_mmx takes its matrix from a second pointer, the activation its own signs): the same bits, and no
+side stream for it, but 2.400 against 2.402 ms - the work moves onto the main chain (k_mmx 192 -> 499 us exposed)
+instead of leaving the step. Nor the residual write-backs reading the streams before the wait (2.385 against 2.383).
+
+The warm stream at the shorter step: Q4_WARM 8 / 12 / 16 / 20 / 24 / 28 / 32 blocks 2.683 / 2.476 / 2.385 / 2.380 /
+2.369 / 2.407 / 2.442 ms; 24 against 16 alternated three times, 15 us better each time. The default is 24 now.
+Q4_WARMX (the routed experts from this layer's list) 1 / 2 / 4: 2.395 / 2.424 / 2.429 against 2.401 off; Q4_WARMG
+(a layer early, guessed) 4 / 8: 2.64 / 2.70. Both stay off. Warps a product block (Q4_MMW, Q4_MXW 2 / 4 / 8): noise.

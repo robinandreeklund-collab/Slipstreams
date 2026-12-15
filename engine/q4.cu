@@ -2135,7 +2135,9 @@ struct Engine4 {
     // Sixteen blocks, measured: four is far too few to cover the bytes before the layer wants them and the join at
     // the end waits for the stream, which costs more than three times the step; above twenty-four the warm takes
     // multiprocessors away from the compute it is meant to serve. Sixteen is 3.6 % with the step varying 0.2 %.
-    int warm = getenv("Q4_WARM") ? atoi(getenv("Q4_WARM")) : 16, warmn = getenv("Q4_WARMN") ? atoi(getenv("Q4_WARMN")) : 1;
+    // At a 2.38 ms step the balance moved: 8 / 12 / 16 / 20 / 24 / 28 / 32 blocks 2.683 / 2.476 / 2.385 / 2.380 /
+    // 2.369 / 2.407 / 2.442 ms (24 against 16 alternated three times, 15 us each time): twenty-four.
+    int warm = getenv("Q4_WARM") ? atoi(getenv("Q4_WARM")) : 24, warmn = getenv("Q4_WARMN") ? atoi(getenv("Q4_WARMN")) : 1;
     float *wsink = nullptr;
     // Q4_WARMX: blocks a job for the routed experts of THIS layer, from the router's own list. Measured and off: the
     // gap between the choice and the down product is not enough, and the warm only contends - 4,339 us off against
