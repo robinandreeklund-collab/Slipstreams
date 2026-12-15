@@ -1106,3 +1106,6 @@ With a programmatic launch a kernel runs only once the kernel before it is past 
 before that one is complete: only the immediate predecessor's output has to wait. A kernel boundary costs little
 under PDL; what the step pays is the chain of dependent memory round trips, and these are what to cut.
 Q4_CS4=0: the two kernels.
+
+The same for the gate's up product (k4_mix_up1): its weights and hn (the gate norm's, two kernels back) read before
+the wait, only the down product's output after: the step 2.545 -> 2.509 ms, 11e0b3e2, verify 0 differ at 1/8/32.

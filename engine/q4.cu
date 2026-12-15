@@ -544,20 +544,23 @@ __global__ void k4_mix_emit(const float *hn, const float *sign, signed char *x8,
 #define Q4_UPJ 16
 #endif
 template <int JB>
-__global__ void k4_mix_up1(const float *ymix, const float *hn, const uint16_t *mixu, float *xf, float *inj) { PDL_WAIT();
+__global__ void k4_mix_up1(const float *ymix, const float *hn, const uint16_t *mixu, float *xf, float *inj) {
     constexpr int TB = JB * nHC;                               // threads a share of the row
     __shared__ float a[nR], part[Q4_UPT][TB];
     const int t = threadIdx.x % TB, seg = threadIdx.x / TB;
     const int b = blockIdx.x / (nH / JB), jb = blockIdx.x % (nH / JB), j = jb * JB + t % JB, st = t / JB;
-    for (int i = threadIdx.x; i < nR; i += blockDim.x) a[i] = silu(ymix[(size_t)b * MIXN + i] * (1.0f / nHC));
-    if (inj && jb == 0 && threadIdx.x < nHC) inj[b * nHC + threadIdx.x] = 2.0f * sigm(ymix[(size_t)b * MIXN + nR + threadIdx.x] * (1.0f / nHC));
-    __syncthreads();
+    // Before the wait: the row's weights, and hn, which the gate's norm wrote two kernels ago (under a programmatic
+    // launch every kernel before the last is complete). Only ymix, the down product's, waits.
     const uint16_t *row = mixu + (size_t)(st * nH + j) * nR;
     constexpr int NW = nR / Q4_UPT / 8;
     uint4 wv[NW];
     #pragma unroll
     for (int i = 0; i < NW; ++i) wv[i] = *(const uint4 *)(row + seg * (nR / Q4_UPT) + 8 * i);
     const float hv = hn[(size_t)b * K4 + st * nH + j];
+    PDL_WAIT();
+    for (int i = threadIdx.x; i < nR; i += blockDim.x) a[i] = silu(ymix[(size_t)b * MIXN + i] * (1.0f / nHC));
+    if (inj && jb == 0 && threadIdx.x < nHC) inj[b * nHC + threadIdx.x] = 2.0f * sigm(ymix[(size_t)b * MIXN + nR + threadIdx.x] * (1.0f / nHC));
+    __syncthreads();
     float d4[4] = {};
     #pragma unroll
     for (int r4 = 0; r4 < nR / Q4_UPT / 4; ++r4) {
