@@ -730,6 +730,13 @@ struct Drafter {
 
     // Columns 0..ncols-1 of the target's last launch (B columns wide) sat at positions pos0.. and read right tokens:
     // their five taps, fused by fc and normed, become one key and one value a layer.
+    // What the drafter holds of the sequence it follows, to or from a buffer of keep_bytes(): its ring and the head's hot sets.
+    size_t keep_bytes() const { return (size_t)dL * 2 * dMAXC * dKV * 4 + (nhot ? (hcap + 1 + hmark0.size()) * sizeof(int) : 0); }
+    void keep(char *k, bool save) {
+        auto mv = [&](void *live, size_t n) { CK(cudaMemcpyAsync(save ? k : live, save ? live : k, n, cudaMemcpyDeviceToDevice, e->s)); k += n; };
+        for (int i = 0; i < dL; ++i) { mv(ctxK[i], (size_t)dMAXC * dKV * 4); mv(ctxV[i], (size_t)dMAXC * dKV * 4); }
+        if (nhot) { mv(hotd + nhot0, hcap * sizeof(int)); mv(hcnt, sizeof(int)); mv(hmark, hmark0.size() * sizeof(int)); }
+    }
     void absorb(int ncols, int B, int pos0, int c0 = 0) {      // c0: the first of those columns in the launch
         for (; ncols > dBLOCK; ncols -= dBLOCK, pos0 += dBLOCK, c0 += dBLOCK) absorb(dBLOCK, B, pos0, c0);
         cudaStream_t s = e->s;
@@ -1003,7 +1010,7 @@ struct Drafter {
     int nctx = 0;
     bool tail(int, int, int, const int *, int) { return false; }
     bool br() const { return false; } bool tail_ctl(int, int, const int *, int, bool) { return false; } void absorb_branch(int) {} cudaEvent_t jev = nullptr;
-    void hot_reset() {}
+    void hot_reset() {} size_t keep_bytes() const { return 0; } void keep(char *, bool) {}
     void absorb(int, int, int, int = 0) {}
     void propose(int) {}
 };

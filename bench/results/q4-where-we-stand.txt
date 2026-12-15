@@ -1545,3 +1545,21 @@ Qwen4 35B-A3B, one stream over HTTP, ENGINE_CTX=16384, 500 tokens of HTML behind
   12,804         256  1,012          403
 The replies are the same in all three columns at every length.
 The 2B and 9B servers do not use this drafter.
+
+A conversation is read once
+---------------------------
+Every turn used to read its whole conversation again. The attention's keys and values are still in the slot when a reply
+has ended; what has moved on is the recurrent state (75 MB a slot, 117 MB with the drafter's ring). It is now copied
+aside where the prompt's last message begins its reply, and a request that starts with those tokens goes on from there.
+Qwen4 35B-A3B, eight slots, ENGINE_CTX=16384, sixteen conversations of five turns, each turn 300 to 9,000 characters of
+source and a question, mean time to the first token by turn, ms:
+                           turn 1   turn 2   turn 3   turn 4   turn 5   all sixteen
+  one at a time, before       351      689    1,064    1,527    1,810      102.7 s
+  one at a time, now          355      356      391      480      302       45.8 s
+  eight at once, before     1,594    2,971    3,757    6,094    6,132       80.1 s
+  eight at once, now          999      885      842      827      545       33.3 s
+All 80 replies are the same in the four runs. ENGINE_KEEP=0 turns it off.
+
+And a crash found on the way: a conversation that reached the end of its context while another went on was stepped on
+by the card past its last position ("illegal memory access"). Reproduced with the old server, gone with the new one: a
+step is queued ahead only while every slot the card steps still has its request.
