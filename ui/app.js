@@ -23,12 +23,14 @@ const el = {
   models: $("models"), modelBtn: $("model-btn"), modelNow: $("model-now"), modelMenu: $("model-menu"),
   ctx: $("ctx"), ctxFill: $("ctx-fill"), ctxNum: $("ctx-num"),
   files: $("files"), attach: $("attach"), fileInput: $("file-input"),
+  stats: $("stats"), statsToggle: $("stats-toggle"), statsBody: $("st-body"), statsNow: $("st-now"),
 };
 
 // ---------------------------------------------------------------- settings
 const DEFAULTS = {
   system: "", temp: 0.7, top_p: 0.95, top_k: 0, max_tokens: 2048, seed: "",
   base: "", think: true, thinkOpen: false, effort: "", folderMode: "read", theme: "auto", switchPort: 8210,
+  stats: true,
 };
 const store = {
   load(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
@@ -62,7 +64,10 @@ function fieldsToCfg() {
 }
 fieldsFromCfg();
 for (const [id] of FIELDS) $(id).addEventListener("change", () => { fieldsToCfg(); fieldsFromCfg(); ctxDraw(); });
-$("s-reset").addEventListener("click", () => { const theme = cfg.theme; cfg = { ...DEFAULTS, theme }; saveCfg(); fieldsFromCfg(); });
+$("s-reset").addEventListener("click", () => {
+  const { theme, stats } = cfg;                                   // neither is a decoding setting; both stay
+  cfg = { ...DEFAULTS, theme, stats }; saveCfg(); fieldsFromCfg();
+});
 el.sheetToggle.addEventListener("click", () => {
   const open = el.sheet.hidden;
   el.sheet.hidden = !open;
@@ -333,6 +338,7 @@ function thinkNode(text, open, seconds) {
 function redraw() {
   el.thread.replaceChildren(...turns.map((t, i) => drawTurn(t, i === turns.length - 1 && t.role === "assistant" ? i : null)));
   setEmpty();
+  statsDraw();
 }
 el.thread.addEventListener("click", (ev) => {
   if (!ev.target.closest("[data-again]")) return;
@@ -1048,6 +1054,11 @@ async function send(text, round = 0) {
     const dt = (live.tLast - live.tFirst) / 1000;
     const rate = dt > 0.05 ? (live.frames - 1) / dt : null;
     meter.innerHTML = meterHTML({ rate, ttft: live.tFirst ? live.tFirst - live.t0 : null, tokens: live.frames || null });
+    if (!el.stats.hidden) {
+      el.statsNow.hidden = false;
+      el.statsNow.innerHTML = rate ? `this answer <b>${fmt(rate)}</b> tok/s`
+                                   : "this answer, waiting for the first token";
+    }
     toBottom(false);
   };
   const touch = () => { if (!raf) raf = requestAnimationFrame(paint); };
@@ -1168,6 +1179,7 @@ async function send(text, round = 0) {
     turns.push({ role: "assistant", content: live.answer, think: live.thought || undefined, think_s, tool_calls: calls, meter: m });
     saveChat();
     live = null; abort = null;
+    el.statsNow.hidden = true;
     document.body.dataset.live = "0";
     const said = await runTools(calls);
     turns.push(...said);
@@ -1189,6 +1201,8 @@ async function send(text, round = 0) {
   if (failure) node.append(failureNode(failure));
 
   live = null; abort = null;
+  el.statsNow.hidden = true;
+  statsDraw();
   settleHint();
   toBottom(wasPinned);
   document.body.dataset.live = "0";
@@ -1231,6 +1245,98 @@ function failureNode(err) {
   return note;
 }
 
+// ---------------------------------------------------------------- the panel of numbers
+// One answer is one sample. Everything here is read back off the turns this page already recorded as each answer
+// settled, so opening the panel measures nothing, asks the engine for nothing, and cannot slow a reply down. The
+// only work done while an answer is arriving is one short line of text, written in a frame that was going to be
+// painted anyway.
+//
+// The two rates are kept apart here for the same reason the meter under an answer keeps them apart: what arrived
+// at this page includes the socket and the page itself, what the engine clocked does not, and a median over a
+// mixture of the two would be a number with no meaning. A panel of statistics is where that temptation is
+// strongest, so neither stands in for the other, even when a server sends no clock at all and a column is empty.
+const SPARK = 40;                                                 // answers drawn in the run chart, newest last
+
+function stat(values) {
+  const order = values.filter((x) => Number.isFinite(x) && x > 0);
+  if (!order.length) return null;
+  const v = [...order].sort((a, b) => a - b), n = v.length;
+  return { n, order, low: v[0], high: v[n - 1], median: n % 2 ? v[(n - 1) / 2] : (v[n / 2 - 1] + v[n / 2]) / 2 };
+}
+
+const stRow = (k, v, unit, d = 0) =>
+  `<div class="st-row"><span>${k}</span><span><b>${fmt(v, d)}</b> <span class="st-u">${unit}</span></span></div>`;
+
+// A run chart: one answer per point, in the order they were given, with the median dashed behind them. Drift
+// over a conversation is the thing a median hides, and it is the thing worth seeing as the context fills.
+function spark(s) {
+  const v = s.order.slice(-SPARK);
+  if (v.length < 3) return "";
+  const hi = Math.max(...v), lo = Math.min(...v), span = hi - lo || 1;
+  const W = 100, H = 28, step = W / (v.length - 1);
+  const y = (x) => (3 + (1 - (x - lo) / span) * (H - 6)).toFixed(2);
+  const mid = y(Math.min(hi, Math.max(lo, s.median)));
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">`
+       + `<polyline class="base" vector-effect="non-scaling-stroke" points="0,${mid} ${W},${mid}"/>`
+       + `<polyline vector-effect="non-scaling-stroke" points="${v.map((x, i) => `${(i * step).toFixed(2)},${y(x)}`).join(" ")}"/>`
+       + `</svg>`;
+}
+
+function stSection(title, s, unit, d, none) {
+  let body;
+  if (!s) body = `<p class="st-none">${none}</p>`;
+  else if (s.n === 1) body = stRow("the one answer", s.median, unit, d);
+  else body = stRow("median", s.median, unit, d) + stRow("highest", s.high, unit, d) + stRow("lowest", s.low, unit, d)
+            + `<div class="st-row dim"><span>over</span><span><b>${fmt(s.n)}</b> <span class="st-u">answers</span></span></div>`
+            + spark(s);
+  return `<div class="st-sec"><span class="st-k">${title}</span>${body}</div>`;
+}
+
+function statsDraw() {
+  if (el.stats.hidden) return;                                    // nothing is drawn into a panel nobody opened
+  const ms = turns.filter((t) => t.role === "assistant" && t.meter).map((t) => t.meter);
+  if (!ms.length) {
+    el.statsBody.innerHTML = `<p class="st-none">Nothing measured yet. Ask the engine something, and what every`
+      + ` answer in this conversation cost collects here.</p>`;
+    return;
+  }
+  const seen = stat(ms.map((m) => m.rate));
+  const eng = stat(ms.map((m) => m.engine?.rate));
+  const ttft = stat(ms.map((m) => m.ttft));
+  const engTtft = stat(ms.map((m) => m.engine?.ttft));
+  const out = ms.reduce((a, m) => a + (m.tokens || 0), 0);
+  const last = ms[ms.length - 1].prompt;                          // prompts are not added up: each one carries the
+  let decode = 0;                                                 // whole conversation again, so a sum counts the
+  for (const m of ms) if (m.rate > 0 && m.tokens > 1) decode += (m.tokens - 1) / m.rate;   // same tokens many times
+
+  let html = `<p class="st-count">${fmt(ms.length)} answer${ms.length === 1 ? "" : "s"} measured</p>`;
+  html += stSection("Tokens a second, as they arrived", seen, "tok/s", 0, "Not measured.");
+  html += stSection("Tokens a second, by the engine's clock", eng, "tok/s", 0,
+    "This server sends no clock of its own, so there is nothing to set the figures above against.");
+  html += stSection("To the first token, as it arrived", ttft, "ms", 0, "Not measured.");
+  if (engTtft) html += stSection("To the first token, by the engine's clock", engTtft, "ms", 1, "");
+  html += `<div class="st-sec"><span class="st-k">In total</span>`
+        + stRow("tokens written", out, "tokens")
+        + (last != null ? stRow("last prompt", last, "tokens") : "")
+        + (decode > 0.05 ? stRow("spent decoding", decode, "s", 1) : "")
+        + `</div>`;
+  html += `<p class="st-foot">As it arrived is what reached this page, socket and all; by the engine's clock is`
+        + ` what the engine did between its own two timestamps. A hidden tab receives tokens in batches, which`
+        + ` makes the first of the two read high. Neither is ever folded into the other. Time spent decoding is`
+        + ` what each answer's own tokens and rate imply, not a reading of its own.</p>`;
+  el.statsBody.innerHTML = html;
+}
+
+function statsOpen(on) {
+  cfg.stats = !!on; saveCfg();
+  el.stats.hidden = !on;
+  document.body.dataset.stats = on ? "1" : "0";
+  el.statsToggle.setAttribute("aria-expanded", on ? "true" : "false");
+  if (on) statsDraw();
+}
+el.statsToggle.addEventListener("click", () => statsOpen(el.stats.hidden));
+$("stats-close").addEventListener("click", () => statsOpen(false));
+
 // ---------------------------------------------------------------- composer
 function grow() {
   el.input.style.height = "auto";
@@ -1267,4 +1373,5 @@ grow();
 el.input.focus({ preventScroll: true });
 probe(false);
 folderRestore();
+statsOpen(cfg.stats);
 window.addEventListener("online", () => probe(false));
