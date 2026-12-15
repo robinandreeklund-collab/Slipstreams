@@ -636,17 +636,14 @@ static_assert(nH % Q4_UPJ == 0 && Q4_UPJ * nHC * Q4_UPT <= 1024, "the up project
 // threads share a row) and reads it once for the eight streams. x is kept as floats (the router reads it); k4_emit
 // rounds it for the next product.
 template <int NO>                                            // NO: streams per block (1 or 8), all loops over them unrolled
-__global__ void k4_mix_up(const float *ymix, const float *hn, const uint16_t *mixu, float *xf, float *inj, int B) { PDL_WAIT();
+__global__ void k4_mix_up(const float *ymix, const float *hn, const uint16_t *mixu, float *xf, float *inj, int B) {
     __shared__ float a[NO][nR], part[Q4_UPT][NO][256];
     const int t = threadIdx.x & 255, seg = threadIdx.x >> 8;
     const int b0 = blockIdx.x / (nH / 64) * NO, jb = blockIdx.x % (nH / 64), j = jb * 64 + (t & 63), st = t >> 6, no = min(NO, B - b0);
-    for (int i = threadIdx.x; i < no * nR; i += blockDim.x) a[i / nR][i % nR] = silu(ymix[(size_t)(b0 + i / nR) * MIXN + i % nR] * (1.0f / nHC));
-    if (inj && jb == 0 && threadIdx.x < no * nHC) inj[(b0 + threadIdx.x / nHC) * nHC + threadIdx.x % nHC] = 2.0f * sigm(ymix[(size_t)(b0 + threadIdx.x / nHC) * MIXN + nR + threadIdx.x % nHC] * (1.0f / nHC));
-    __syncthreads();
     const uint16_t *row = mixu + (size_t)(st * nH + j) * nR;
-    float d4[NO][4] = {}, d[NO];                               // four partial sums per stream, as the reference sums in pairs
     // The thread's share of the row first, every load out before a value is used (as k4_gdn_state): 16-byte loads,
-    // the row being nR bf16 values from an address that is a multiple of 16.
+    // the row being nR bf16 values from an address that is a multiple of 16. Asked for before the wait: the weights
+    // depend on nothing (the gate's norm wrote hn two kernels back, also complete then). Only ymix waits.
     // Only with one or two streams a block: the row's share is 64 registers, and with eight streams' sums beside it
     // a block of 512 threads asks for more registers than a launch may have (which is how a 16-column chunk failed).
     constexpr bool AHEAD = NO <= 2;
@@ -656,6 +653,11 @@ __global__ void k4_mix_up(const float *ymix, const float *hn, const uint16_t *mi
         #pragma unroll
         for (int i = 0; i < NW; ++i) wv[i] = *(const uint4 *)(row + seg * (nR / Q4_UPT) + 8 * i);
     }
+    PDL_WAIT();
+    for (int i = threadIdx.x; i < no * nR; i += blockDim.x) a[i / nR][i % nR] = silu(ymix[(size_t)(b0 + i / nR) * MIXN + i % nR] * (1.0f / nHC));
+    if (inj && jb == 0 && threadIdx.x < no * nHC) inj[(b0 + threadIdx.x / nHC) * nHC + threadIdx.x % nHC] = 2.0f * sigm(ymix[(size_t)(b0 + threadIdx.x / nHC) * MIXN + nR + threadIdx.x % nHC] * (1.0f / nHC));
+    __syncthreads();
+    float d4[NO][4] = {}, d[NO];                               // four partial sums per stream, as the reference sums in pairs
     #pragma unroll
     for (int r4 = 0; r4 < nR / Q4_UPT / 4; ++r4) {
         const int r = seg * (nR / Q4_UPT) + 4 * r4;

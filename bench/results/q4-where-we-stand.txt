@@ -1164,3 +1164,11 @@ The warm stream at the shorter step: Q4_WARM 8 / 12 / 16 / 20 / 24 / 28 / 32 blo
 2.369 / 2.407 / 2.442 ms; 24 against 16 alternated three times, 15 us better each time. The default is 24 now.
 Q4_WARMX (the routed experts from this layer's list) 1 / 2 / 4: 2.395 / 2.424 / 2.429 against 2.401 off; Q4_WARMG
 (a layer early, guessed) 4 / 8: 2.64 / 2.70. Both stay off. Warps a product block (Q4_MMW, Q4_MXW 2 / 4 / 8): noise.
+
+THE DRAFT LAUNCH'S KERNELS BEFORE THEIR WAIT
+A timeline of the 8-column launch (3.96 ms under the profiler), each kernel charged with its exposed time: products
+1,235 us, the gate's up product for many columns (k4_mix_up<2>) 463 (7.2 us a call against 1.4 for one column),
+the experts' products 451, the lazy state 314, roundings 192, activations 168, the experts' grouping 136, the gate
+norm 126, the router 203, the convolution 94.
+  k4_mix_up's rows asked for before the wait (as k4_mix_up1's): 8 columns 4.845 -> 4.609 ms a launch, verify 0
+  differ, dfcheck 636 -> 654 tok/s with the same tokens.
