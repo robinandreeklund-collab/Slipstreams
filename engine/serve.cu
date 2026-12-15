@@ -171,7 +171,7 @@ struct Server {
         int li = 0; while (!bt.base.L[li].delta) ++li;
         float meta[2];                                       // pending terms of the DeltaNet state at this position (all layers and heads alike)
         CK(cudaStreamSynchronize(bt.base.s));
-        CK(cudaMemcpy(meta, bt.gMeta[li] + (size_t)(s.pos & 1) * LH * (GR + 2), sizeof meta, cudaMemcpyDeviceToHost));
+        CK(cudaMemcpy(meta, bt.gMeta[li] + (size_t)(s.pos % MP) * LH * (GR + 2), sizeof meta, cudaMemcpyDeviceToHost));
         int x = r.ids.back(), p = s.pos, nd = -1, n = (int)meta[1], made = 0;
         pmail->force[0] = pmail->force[1] = -1; prec.n = 1;
         for (;;) {
@@ -225,7 +225,7 @@ struct Server {
             t.p[1] = (uint32_t *)l.S; t.words[1] = bt.gdn_half ? LH * LD * LD / 2 : LH * LD * LD;
             t.p[2] = (uint32_t *)bt.gKh[i]; t.words[2] = LH * GR * LD;
             t.p[3] = (uint32_t *)bt.gDh[i]; t.words[3] = LH * LD * GR;
-            t.p[4] = (uint32_t *)bt.gMeta[i]; t.words[4] = 2 * LH * (GR + 2);
+            t.p[4] = (uint32_t *)bt.gMeta[i]; t.words[4] = MP * LH * (GR + 2);   // MP slots since the third column (bbcf3fe)
             tab.push_back(t);
         }
         n_delta = (int)tab.size();
