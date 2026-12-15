@@ -1365,3 +1365,14 @@ positions, the server's. There the launch is left out (Q4_BKSKIP=0 keeps it); th
 Not kept: the grouping of the choices per expert in the router's last block (a ticket) instead of a kernel of its
 own: no faster at two or four columns, eight 4.42 -> 4.51 ms. As with the gate's slices: the boundary between two
 kernels is not what a stage costs.
+
+TWO AND THREE COLUMNS LEAVE THE CHOICES UNGROUPED
+From two columns on, the router's choices were grouped per expert (k4_group, one block) so that an expert two
+columns chose is read once. Two or three columns share few experts, and the grouping's kernel on the path cost more
+than the experts read twice. Q4_GMIN (default 4) is the width the grouping starts at; the same picks.
+  verify, ms a launch, alternating: 2 columns 2.861 / 2.872 / 2.859 against 2.885 / 2.906 / 2.897;
+    3: 3.267 / 3.254 / 3.254 against 3.313 / 3.298 / 3.282; 4 and 8 keep it (ungrouped 3.45 and 4.58 against 3.40
+    and 4.42)
+  dfcheck identical, 730 tok/s
+  HTTP drafted, best of 3, alternating: story 540.6 / 539.9 against 533.2 / 537.2, explain 707.9 / 726.0 against
+    708.6 / 704.1, Once 563.9 / 582.4 against 564.7 / 578.3 tok/s, the same replies

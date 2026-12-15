@@ -2251,9 +2251,13 @@ struct Engine4 {
     int few = getenv("Q4_FEW") ? atoi(getenv("Q4_FEW")) : 5;
     bool ple4 = !getenv("Q4_PLE4") || atoi(getenv("Q4_PLE4"));
     bool cs4 = !getenv("Q4_CS4") || atoi(getenv("Q4_CS4"));
+    // The choices grouped per expert from this many columns: two columns share few experts, and the grouping kernel
+    // cost more than the experts read twice (verify, ms a launch: 2 columns 2.90 -> 2.86 ungrouped, 3: 3.30 -> 3.26,
+    // but 4: 3.40 -> 3.45 and 8: 4.42 -> 4.58).
+    int gmin = getenv("Q4_GMIN") ? atoi(getenv("Q4_GMIN")) : 4;
     bool bkskip = !getenv("Q4_BKSKIP") || atoi(getenv("Q4_BKSKIP"));   // the chunk's block keys only where the selection can run
     int cl4max = getenv("Q4_CL4") ? atoi(getenv("Q4_CL4")) : 5;   // 1 to 4 columns faster so (2.42 -> 2.38, 3.04 -> 2.93, 3.41 -> 3.33, 3.48 -> 3.44 ms a launch), six even, eight slower
-    void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
+    void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B >= gmin && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
     void load_table(const std::string &dir) {
         if (rnd) {                                           // the sizes the random hash parameters address
