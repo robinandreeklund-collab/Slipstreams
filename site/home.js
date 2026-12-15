@@ -210,7 +210,7 @@ class Component extends DCLogic {
     const diffTf = 'Each engine runs the format it is built for: Slipstream its own Stream format at 3.5 bits per weight, coded with calibration, and TensorFold the MLX 4-bit file.';
     const clientTf = 'Slipstream was measured with its own load generator, TensorFold with another client. The two have not been compared on the same server, so read the lead at one request with that in mind; the lead at 32 and 64 is far outside what a client can change.';
     const notes = {
-      tf2: [sameTf, diffTf + ' The Stream file is not smaller on disk.', 'Different clients.', clientTf + ' The figure at one request uses drafts from the model\'s own draft head; without them it is 961.'],
+      tf2: [sameTf, diffTf + ' The Stream file is not smaller on disk.', 'Different clients.', clientTf + ' The figure at one request uses drafts from the model\'s own draft head; without them it is 961, which is 1.35 times TensorFold\'s 712.'],
       tf9: [sameTf, diffTf, 'Different clients.', clientTf + ' TensorFold ran two prompt types, hence the ranges; the chart draws the higher figure.'],
       trt: ['One client for both servers, the same prompts, 256 tokens per request, greedy decoding, median of 3 runs, idle GPU.',
         'TensorRT-LLM serves the unquantized bf16 model and Slipstream serves coded weights. What the coding costs in quality is measured under the Stream format.',

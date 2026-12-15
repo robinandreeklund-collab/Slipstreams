@@ -84,8 +84,8 @@
       </div>
       <div class="row last">
         <p class="fig mono">9 <span>times</span></p>
-        <p class="dim"><b>One request on Qwen4-35B-A3B.</b> 188 tokens per second against 20 to 21. The quality of
-          the two weight files is not compared yet.</p>
+        <p class="dim"><b>One request on Qwen4-35B-A3B.</b> 188 tokens per second against 20 to 21, on the first server. The
+          quality of the two weight files is not compared yet. One request now runs at 423 to 429 without a drafter.</p>
       </div>
       <p class="small">Both engines through HTTP on one RTX 5090, each with the weight format it is built for.
         The conditions, and what differs between the two sides, are under <a href="#benchmarks">Benchmarks</a>.</p>
@@ -305,7 +305,10 @@
           TensorFold with <code>bench/bench.py</code>. The two clients have not been compared on the same server, so read
           the lead at one request with that in mind; the lead at 32 and 64 is far outside what a client can
           change. The figure at one request uses drafts from the model's own draft head, with the same tokens;
-          without them it is 961.</p></div>
+          without them it is 961. TensorFold's repeated requests resume from its prompt cache and decode without
+          drafts, so the 2.3 times is drafting on one side against caching on the other; without drafts on either
+          side it is 961 against 712, or 1.35 times. The measured continuation repeats itself, which a draft head
+          predicts best: three recorded chat answers on the same card ran at 1,435 to 1,534.</p></div>
       </div>
     </div>
 
@@ -417,7 +420,7 @@
         same positions.</p></div>
       <div><p class="nh">Drafting and memory</p><p>TensorFold's first request of a prompt drafts with the MTP head
         and reaches 29 to 31 tok/s; repeated requests resume from its prompt cache without drafts, which is what
-        the table shows. Slipstream does not draft yet. At 8 and 32 requests TensorFold asks for 30.0 GB and
+        the table shows. Slipstream did not draft when this table was measured. At 8 and 32 requests TensorFold asks for 30.0 GB and
         62.6 GB against 28.3 GB available on this card.</p></div>
       <div><p class="nh">The same prompt in every request</p><p>The client sends one prompt to all concurrent
         requests, so with greedy decoding they choose the same experts and Slipstream reads each expert once for
@@ -425,14 +428,35 @@
         shows 2,900.</p></div>
     </div>
 
+    <h3 class="sub">Qwen4-35B-A3B on one stream, 15 December 2026</h3>
+    <p class="note">The table above is the first server. One request through HTTP now, 512 tokens asked, greedy
+      decoding, best of three, with the weights calibrated through the engine: KL 0.065 to the float model and
+      91 % of next tokens the same on held-out text.</p>
+    <div class="scroll">
+      <table class="tb">
+        <thead><tr><th>Reply</th><th>No drafter</th><th>With the block drafter</th></tr></thead>
+        <tbody>
+          <tr><th>A short story</th><td>427 tok/s</td><td>545 tok/s</td></tr>
+          <tr><th>How a transformer picks a token</th><td>427 tok/s</td><td>730 tok/s</td></tr>
+          <tr><th>A Python function</th><td>429 tok/s</td><td>1,005 tok/s</td></tr>
+          <tr><th><code>def quicksort(arr):</code> continued</th><td>423 tok/s</td><td>1,179 tok/s</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it
+      agrees with, so every reply is the same text with and without it; the hashes are compared in the run. What
+      decides the rate is how much of a text the drafter can call. The step is 2.31 ms at every position of the
+      context, and the floor at the card's memory bandwidth is 0.82 ms. No other engine was measured in this run.
+      The model's n-gram table is coded at 4 bits, 41 GB down to 11.5 GB, with no measurable change in KL: the
+      paired difference is -0.0045 &plusmn; 0.0041 on 1,536 held-out positions.</p>
     <div class="cols gap-top">
       <div>
         <h3 class="sub flush">Qwen4-35B-A3B, the engine alone</h3>
         <p class="dim">Four residual streams with learned gates, 256 routed experts per layer with eight chosen per
           token, sparse attention with a learned index, and a hashed n-gram embedding of 160 million rows. The
           router runs on the device, and streams that chose the same expert share one read of it.</p>
-        <p class="note">Still missing: sampling in the server, images and video, drafting with the MTP head, long
-          context, and a quality measurement of the packed weights.</p>
+        <p class="note">Still missing: sampling in the server, images and video, and long context. The table
+          beside this is from the first build; one stream now steps in 2.31 ms.</p>
       </div>
       <div>
         <div class="scroll">
@@ -613,7 +637,7 @@
     </div>
 
     <div class="soon">
-      <p><img class="ml" src="/qwen.png" alt="" width="20" height="20"><span class="nm">Qwen4-35B-A3B</span><span class="st">Not published yet, the pack is not calibrated</span></p>
+      <p><img class="ml" src="/qwen.png" alt="" width="20" height="20"><span class="nm">Qwen4-35B-A3B</span><span class="st">Not published yet</span></p>
     </div>
   </div>
 </section>
