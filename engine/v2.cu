@@ -2599,7 +2599,9 @@ struct Batch {
         f = fopen(wn.c_str(), "rb"); if (!f || fread(host.data(), 1, total, f) != total) { fprintf(stderr, "cannot read %s\n", wn.c_str()); exit(1); }
         fclose(f);
         CK(cudaMalloc(&mtp_base, total)); CK(cudaMemcpy(mtp_base, host.data(), total, cudaMemcpyHostToDevice));
-        auto q = [&](const char *n) { const std::string a = n; return QMat{(const uint32_t *)(mtp_base + off.at(a + ".W")), (const uint16_t *)(mtp_base + off.at(a + ".S")), (const uint16_t *)(mtp_base + off.at(a + ".B"))}; };
+        // The name is the key its tiles are stored under: without one all five share a slot, the last wins, and every
+        // draft is noise - which no check of the tokens sees, since a wrong draft is only rejected.
+        auto q = [&](const char *n) { const std::string a = n; return QMat{(const uint32_t *)(mtp_base + off.at(a + ".W")), (const uint16_t *)(mtp_base + off.at(a + ".S")), (const uint16_t *)(mtp_base + off.at(a + ".B")), n}; };
         auto p = [&](const char *n) { return (const float *)(mtp_base + off.at(n)); };
         Engine &e = base;
         M = Layer{}; M.delta = false;
