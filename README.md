@@ -305,7 +305,9 @@ Nothing is timed before it matches an independent implementation.
 
 ## Build and run
 
-Windows, MSVC 2022 build tools, CUDA 13.5. The 2B weights in this format are published at
+Windows, MSVC 2022 build tools, CUDA 13.5. `nvcc` drives the host compiler, so run `vcvars64.bat` from the
+build tools in the shell first, or every command below ends in `nvcc fatal : Cannot find compiler 'cl.exe' in
+PATH`. The 2B weights in this format are published at
 [raess1/Slipstream-Qwen3.5-2B](https://huggingface.co/raess1/Slipstream-Qwen3.5-2B) (2.0 GB), so a machine can run
 the engine without packing anything itself. For another card - what to install, how to prove the engine computes the
 right thing there, what to measure and which knobs to sweep - see
@@ -338,6 +340,19 @@ engine\q4.exe random t4 --tokens a,b,c --new 32 [--streams n]        (random wei
 engine\q4.exe <packed dir> t4 --docs docs.txt --logits out.bin         (float32 logits after every position; one document per line)
 engine\v2.exe <weights dir> 1 <streams> --docs docs.txt --logits out.bin   (the same for 2B and 9B; streams at least the document count)
 ```
+
+**The Qwen4 server**
+
+```
+nvcc -O3 -std=c++17 -arch=sm_120 <flags from dims.txt> <flags from the drafter's dims.txt> -I engine -o engine\serve-q4.exe engine\serve_q4.cu
+engine\serve-q4.exe <packed dir> <tag> <slots> [port, default 8212]
+```
+
+The tag names the weight file inside the packed directory, `q-<tag>.bin`, so a directory packed with more than one
+layout can be served either way. The server hands out `ui/` and answers `GET /v1/info` as `engine\serve.exe` does.
+`ENGINE_CTX` sets the context, default 2,048. `ENGINE_DRAFTER=<packed drafter dir>` loads a draft model, and the
+server proposes blocks while one request has it to itself; the drafter's kernels sit behind `#ifdef D_H`, so
+leaving its flags off the command line builds a server that starts, runs, and has no drafter without saying so.
 
 Model dimensions are compile-time constants. `dims.txt` in a packed directory holds the flags for that model; the
 defaults are Qwen3.5-2B.

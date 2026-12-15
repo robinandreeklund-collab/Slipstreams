@@ -183,8 +183,16 @@ way twice. Four things were confirmed on the wire:
   until it was checked against the server it only proved that source had been read the same way twice.
 
 One measurement was 905 tok/s at a single stream with 38 ms to first token, while the server's own log reported
-the drafter confirming 72.6 % of its guesses at 5.62 tokens a block. The page cannot show that second figure:
-see ENGINE-REQUESTS.md.
+the drafter confirming 72.6 % of its guesses at 5.62 tokens a block.
+
+That run showed one figure where every other server shows two: `serve_q4.cu` sent no clock in its usage frame,
+so the page could say only what it had observed. It was filed, and the engine answered it the same day
+(`e1a3b35`). Run again against a build of that commit, the usage frame carries `ttft_ms`, `decode_ms` and
+`tokens_per_second` on both the plain and the streamed path, and the page draws the second line it draws
+everywhere else: *by the engine's clock 679 tok/s, 33.1 ms to first token*, under its own *as it arrived 1,306
+tok/s, 58 ms*. The page read nearly twice the engine's rate on that answer because the browser tab was not on
+screen and the stream arrived in batches -- the known direction of that error, and the reason both lines are
+printed and labelled.
 
 ## Known edges
 

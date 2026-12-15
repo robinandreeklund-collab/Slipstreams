@@ -40,6 +40,16 @@ the first delivery is late, and the page's own window is therefore short enough 
 engine's clock said 1,569. A figure that does not move with the measurement path is worth having next to one
 that does.
 
+**The same clock on the Qwen4 server** (`e1a3b35`). `serve_q4.cu` ended a stream with the three token counts and
+nothing else, so on the one model with a drafter -- the model where the two clocks differ most -- the page could
+only say what it had observed. It now sends `ttft_ms`, `decode_ms` and `tokens_per_second` in the same frame,
+under the same names and from the same two clock reads as `serve.cu`. Checked from this side on a build from
+main on 2026-12-15: a plain request reported `ttft_ms` 27.76, `decode_ms` 11.73 and 1,363.5 tok/s; the streamed
+frame carried all three; and the page drew its second line, *by the engine's clock 679 tok/s, 33.1 ms to first
+token*, beneath its own *as it arrived 1,306 tok/s, 58 ms*. The gap ran the other way here, with the page
+reading nearly twice the engine's rate, because the browser tab was not on screen and the stream arrived in
+batches -- which is the argument for printing both and calling each what it is.
+
 ## Withdrawn
 
 **CORS.** It was the fallback if the files were not to be served, and the files are served. It should stay
@@ -49,26 +59,6 @@ If a reason to allow another origin ever appears, echo only `http://127.0.0.1:<p
 rather than `*`.
 
 ## Open
-
-### The Qwen4 server's usage frame has no clock
-
-`serve_q4.cu` ends a stream with `usage` carrying `prompt_tokens`, `completion_tokens` and `total_tokens`, and
-nothing else. `serve.cu` also puts `ttft_ms` and `tokens_per_second` there, and the page draws a second line from
-them: *by the engine's clock*, beside its own *as it arrived*. On Qwen4 that line is simply absent.
-
-**What is needed:** the two fields `serve.cu` already sends, in the same frame, measured the same way.
-
-**Why it belongs in the engine:** only the engine can measure its own time. The page times what reaches the
-socket, which is the honest figure for a reader but is not the engine's figure, and the whole point of showing
-both is that neither stands in for the other. Guessing the engine's number from the arrival times would be
-inventing a measurement, which this page does not do.
-
-**What it is worth:** Qwen4 is the model where the gap matters most, because it is the one with a drafter: the
-difference between drafted and plain is exactly the kind of thing the engine's own clock shows and a socket
-cannot. Measured against that, it is still small -- the page is complete without it and says nothing false, it
-just says less on the largest model than on the smallest. Verified on a build from main (3ef6198) on
-2026-12-15; the server reported the drafter confirming 72.6 % of its guesses at 5.62 tokens a block while the
-page could only report 905 tok/s as received.
 
 ### A repetition penalty in the sampler
 
