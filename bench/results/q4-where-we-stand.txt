@@ -1429,3 +1429,10 @@ product does it again, and there are 64 a job: a step the same, one column 2.37 
 Not kept: k4_router's ranking (every thread compares its logit with the 256) replaced by one warp taking the best
 eight rounds over with warp reductions: the same choices, but the choice 2.24 -> 4.00 us hot and a step 2,254 ->
 2,298 us best - eight rounds in a row cost more than 256 comparisons side by side.
+The host's turn between drafted rounds, timed in the server without the profiler (from the wait's return to the
+next launch call): median 4.0 to 8.0 us, p75 7.2 to 9.9. What is left of the card's idle time between rounds is
+the launch call itself and the card's start, not the host's work.
+The guess threshold again after the cheaper launches, best of 3, two runs each: 0.25 against 0.3 - story 542.3 /
+543.0 against 548.2 / 546.9, Python 999.5 / 999.3 against 993.5 / 979.9, explain 716.7 / 721.0 against 721.8 /
+721.7, the table 685.8 / 681.4 against 682.6 / 695.6, quicksort 1,175.9 / 1,189.8 against 1,136.1 / 1,202.2 tok/s.
+A draw: 0.3 stays.
