@@ -2122,3 +2122,7 @@ launch (+1 %); a smaller drafter vocabulary lost more guesses than it saved time
 was 7 us a layer on 32 blocks. Four blocks a head as a cluster, the keys split by remainder mod 4 as the partial sums
 already were and the norm's tree through distributed shared memory: the same bits, 2.65 -> 2.60 ms a step, HTTP
 undrafted 362 to 374 tok/s. The context's own drafter and a cost model for the block's width did not pay (off).
+
+**The draft launch's DeltaNet state in registers.** The lazy state kernel was 25 us a layer at 8 columns. Each
+thread's 32 keys of its column in registers, the next column's inputs read ahead: 11.7 us, the same bits. An 8-column
+launch 5.26 -> 4.77 ms; HTTP drafted 417 to 941 tok/s (before 396 to 872).

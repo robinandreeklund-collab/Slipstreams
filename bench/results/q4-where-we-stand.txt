@@ -1021,3 +1021,22 @@ ONE STREAM OVER HTTP, no drafter (the drafter's launches are chunks, which keep 
   a short story 369.9, a Python function 370.0, how a transformer picks a token 374.3, a table 361.7,
   'The capital of France is' 371.1, 'Once upon a time' 370.3, 'def quicksort(arr):' 365.7, thinking on 373.2
   (before: 352.5 to 367.0). The same eight hashes. Floor 1,215 tok/s: 3.3 x away undrafted.
+
+THE DRAFT LAUNCH'S DELTANET STATE IN REGISTERS
+
+A timeline of an 8-column launch against a step: the experts (20 us a layer, the 8 columns' choices) and the products
+are the launch's own cost, but the lazy state kernel was 24.7 us a layer, 740 us of 5.5 ms: eight columns one after
+another through a state read from shared memory, the keys from global memory each time. k4_gdn_lazyr holds a thread's
+32 keys of its column in registers (shared memory only stages the coalesced load and store), and reads the next
+column's keys, queries, value, decay and beta while this column is computed. The same products in the same order:
+0 picks differ at 1 to 32 columns, draft against no draft identical. 24.7 -> 11.7 us a layer before the prefetch.
+  launch of 8 columns 5.26 -> 4.77 ms, 16 columns 7.77 -> 6.73, 32 columns 10.60 -> 8.73 ms.
+  16 or 8 columns a block (256 or 512 blocks) instead of 32: no difference. Q4_LAZYR=0 restores the old kernel.
+  drafted, command line (900 tokens): 545 -> 598 tok/s.
+
+ONE STREAM OVER HTTP, best of 3, no drafter / drafter:
+
+  a short story 370 / 417, a Python function 370 / 858, how a transformer picks a token 374 / 563, a table 362 / 588,
+  'The capital of France is' 371 / 669, 'Once upon a time' 370 / 472, 'def quicksort(arr):' 366 / 941,
+  thinking on 373 / 708. The same eight hashes with and without. Floor 1,215 tok/s undrafted: 3.3 x away; drafted
+  1.3 to 2.9 x below the undrafted floor's rate.

@@ -854,6 +854,73 @@ __global__ void k4_gdn_lazy(const float *qkv, const float *qkn, const float *met
         for (int c = 0; c < gQC; c += 4) *(float4 *)(S + (size_t)t * gLD + d0 + c) = *(const float4 *)&st[t][c];
     }
 }
+// k4_gdn_lazy with the state in registers: thread (column dl, lane u) holds keys u, u + 4, ... of its column, which
+// are the only ones it ever reads or writes, so shared memory is only the staging for the coalesced loads and stores.
+// The same products in the same order: every float is k4_gdn_lazy's. Q4_LAZYR=0 restores k4_gdn_lazy.
+// QC columns a block, gLD / QC blocks a head (the columns of the state never meet: only the log is shared, and the
+// block with column 0 writes its keys). The next column's keys are read while this one is computed.
+template <int QC>
+__global__ void __launch_bounds__(4 * QC) k4_gdn_lazyr(const float *qkv, const float *qkn, const float *meta, Sty *Sg, float *out, const Seg *segs, float *lg, const Pend *pend, int M) { PDL_WAIT();
+    constexpr int NB = gLD / QC, NT = 4 * QC;
+    __shared__ __align__(16) float st[gLD][QC];
+    const int si = blockIdx.x / (gVH * NB), bx = blockIdx.x % (gVH * NB);
+    const Seg sg = segs[si]; const Pend pd = pend[si];
+    if (sg.n == 0 && pd.np == 0) return;
+    const int h = bx / NB, d0 = (bx % NB) * QC, t = threadIdx.x, dl = t >> 2, u = t & 3, d = d0 + dl, kh = h / (gVH / gKH);
+    Sty *const S = Sg + ((size_t)sg.slot * M * gVH + h) * gLD * gLD;
+    for (int x = t; x < gLD * QC / 4; x += NT) { const int row = x / (QC / 4), c = (x % (QC / 4)) * 4; *(float4 *)&st[row][c] = *(const float4 *)(S + (size_t)row * gLD + d0 + c); }
+    __syncthreads();
+    float sv[gLD / 4];
+    #pragma unroll
+    for (int r = 0; r < gLD / 4; ++r) sv[r] = st[4 * r + u][dl];
+    auto put = [&]() {                                         // registers -> shared -> the committed state
+        __syncthreads();
+        #pragma unroll
+        for (int r = 0; r < gLD / 4; ++r) st[4 * r + u][dl] = sv[r];
+        __syncthreads();
+        for (int x = t; x < gLD * QC / 4; x += NT) { const int row = x / (QC / 4), c = (x % (QC / 4)) * 4; *(float4 *)(S + (size_t)row * gLD + d0 + c) = *(const float4 *)&st[row][c]; }
+    };
+    const int np = pd.np > 0 ? pd.np - 1 : 0, par = pd.par; const bool commit = pd.commit && sg.n > 0;
+    for (int i = 0; i < np; ++i) {
+        const float *e = gdn_log(lg, 1 - par, i, h); const float dec = e[0], delta = e[1 + gLD + d];
+        #pragma unroll
+        for (int r = 0; r < gLD / 4; ++r) sv[r] = GDN_UPD(sv[r], dec, e[1 + 4 * r + u], delta);
+    }
+    if (np && sg.n == 0) put();
+    float kn[gLD / 4], qn[gLD / 4], vn = 0, dn = 0, bn = 0;
+    auto fetch = [&](int b) {
+        const float *qs = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD, *ks = qs + gLD;
+        #pragma unroll
+        for (int r = 0; r < gLD / 4; ++r) { kn[r] = ks[4 * r + u]; qn[r] = qs[4 * r + u]; }
+        vn = qkv[(size_t)b * gCONV + 2 * gKH * gLD + h * gLD + d];
+        dn = meta[(size_t)b * 2 * gVH + h]; bn = meta[(size_t)b * 2 * gVH + gVH + h];
+    };
+    if (sg.n) fetch(sg.col0);
+    for (int i = 0; i < sg.n; ++i) {
+        const int b = sg.col0 + i;
+        const float *ks = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD + gLD;
+        float kr[gLD / 4], qr[gLD / 4];
+        #pragma unroll
+        for (int r = 0; r < gLD / 4; ++r) { kr[r] = kn[r]; qr[r] = qn[r]; }
+        const float v = vn, dec = dn, beta = bn;
+        if (i + 1 < sg.n) fetch(b + 1);
+        float ska = 0, oa = 0;
+        #pragma unroll
+        for (int r = 0; r < gLD / 4; ++r) ska = fmaf(sv[r] * dec, kr[r], ska);
+        const float delta = (v - gdn_sum4(ska, u)) * beta;
+        #pragma unroll
+        for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, kr[r], delta); sv[r] = sn; oa = fmaf(sn, qr[r], oa); }
+        const float o = gdn_sum4(oa, u);
+        if (u == 0) out[(size_t)b * gOUT + h * gLD + d] = o;
+        if (!commit && i == 0) { put(); __syncthreads(); }
+        else if (!commit) {
+            float *e = gdn_log(lg, par, i - 1, h);
+            if (u == 0) e[1 + gLD + d] = delta;
+            if (d0 == 0) { for (int x = t; x < gLD; x += NT) e[1 + x] = ks[x]; if (t == 0) e[0] = dec; }
+        }
+    }
+    if (commit) put();
+}
 __global__ void k4_gdn_fin(const float *proj, int stride, const float *gnorm, float *out, const Col *cc) { PDL_WAIT();
     __shared__ float red[gLD];
     const int b = blockIdx.x / gVH, h = blockIdx.x % gVH, d = threadIdx.x;
@@ -1711,7 +1778,7 @@ struct Engine4 {
     int pslot = rs < 2 ? pRING : rs + pRING;             // the n-gram ring reaches back nine, so nine more than the columns
     bool lean_off = getenv("Q4_LEAN") && !atoi(getenv("Q4_LEAN"));   // Q4_LEAN=0: the chunk's ring and q, k norms as kernels of their own again
     int xskip = getenv("Q4_XSKIP") ? atoi(getenv("Q4_XSKIP")) : 0;
-    bool st4 = !getenv("Q4_ST4") || atoi(getenv("Q4_ST4"));   // the state over a cluster of four blocks a head (k4_gdn_state4)   // timing experiments: leave a kernel out (the tokens mean nothing then)
+    int lazyr = getenv("Q4_LAZYR") ? atoi(getenv("Q4_LAZYR")) : 32; bool st4 = !getenv("Q4_ST4") || atoi(getenv("Q4_ST4"));   // the state over a cluster of four blocks a head (k4_gdn_state4)   // timing experiments: leave a kernel out (the tokens mean nothing then)
     int warmc = getenv("Q4_WARMC") ? atoi(getenv("Q4_WARMC")) : 8;   // chunks of up to this many columns warm the next layer as a step does
     int few = getenv("Q4_FEW") ? atoi(getenv("Q4_FEW")) : 5;   // up to this many columns get blocks of their own in the small stages
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B > 1 && !getenv("Q4_NOGROUP"); }
@@ -2036,7 +2103,7 @@ struct Engine4 {
                 const bool cin = cc && !lean_off, ringin = cin && B <= rslot - 3;
                 run("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot, cin ? qkn : nullptr, ringin);
                     if (cc && !ringin && !(xskip & 1)) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
-                run("deltanet: state", [&] { if (cc) { if (!cin && !(xskip & 2)) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy) k4_gdn_lazy<<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
+                run("deltanet: state", [&] { if (cc) { if (!cin && !(xskip & 2)) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy && lazyr == 16) k4_gdn_lazyr<16><<<csegs * gVH * (gLD / 16), 64, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr == 8) k4_gdn_lazyr<8><<<csegs * gVH * (gLD / 8), 32, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr) k4_gdn_lazyr<32><<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy) k4_gdn_lazy<<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
                                                              else k4_gdn_seq<false><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, mslot); if (!(xskip & 4)) k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }
                     else if (st4 && mslot == 1) k4_gdn_state4<true><<<B * gVH * 4, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, 1);
                     else if (st4) k4_gdn_state4<false><<<B * gVH * 4, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot);

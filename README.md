@@ -142,10 +142,10 @@ float model, 91 % top-1 on held-out text):
 
 | Reply | No drafter | With the DFlash2 block drafter |
 |---|---|---|
-| A short story | 370 tok/s | 396 tok/s |
-| How a transformer picks a token | 374 tok/s | 513 tok/s |
-| A Python function | 370 tok/s | 742 tok/s |
-| `def quicksort(arr):` continued | 366 tok/s | 872 tok/s |
+| A short story | 370 tok/s | 417 tok/s |
+| How a transformer picks a token | 374 tok/s | 563 tok/s |
+| A Python function | 370 tok/s | 858 tok/s |
+| `def quicksort(arr):` continued | 366 tok/s | 941 tok/s |
 
 The drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it agrees with, so every
 reply is the same text with and without it (the hashes are compared in the run, and between the runs). What decides the rate is how much
