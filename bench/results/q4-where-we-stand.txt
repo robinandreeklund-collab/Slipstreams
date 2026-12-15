@@ -1196,3 +1196,17 @@ HTTP, best of three, the same replies:
 Prose now passes Buckwell's published 500 on "Once upon a time"; the story is 473.
 Also measured, not kept: the n-gram log's keys written from registers (no difference), the lazy state's replay
 staged through shared memory (no difference), the lazy state at 16 or 8 columns a block (no difference).
+
+THE DRAFTER'S SELECTION
+Stage by stage (--bench with a drafter): the top 16 candidates of a position over the head's best-of-sixteen sets
+took 25.3 us, the walk through them 14.8 us, against 1.8 to 5 us for any other stage of a layer.
+  d_topk_t: every thread counted its rank among the 1,024 thread maxima (1,024 reads of shared memory each) to find
+  a floor. Now the floor is the 16th largest value itself, by a radix select over the values' order-preserving
+  bits (four passes of a 256-bin histogram); what is gathered and how it is ranked is unchanged. 25.3 -> 8.1 us.
+  d_walk: one block walked the seven positions in a row, each a round trip for the predecessor row and sixteen
+  successor rows. The scores depend on the token before only through which candidate it was, so every score the
+  walk could ask for is now computed at once (d_wscore, a block per position and candidate before, the walk's own
+  arithmetic in its order, 1.8 us) and the walk is a lookup a position in one warp (d_walk2, 1.65 us; its first
+  form, one warp loading the table a value at a time, was 8.7). 14.8 -> 3.4 us. D_WALK1 restores the old walk.
+Both: the same candidates and picks (3.04 tokens a launch, 53.1 % confirmed, as before), the same tokens; propose
+0.54 -> 0.52 ms, dfcheck 662 -> 667 tok/s.

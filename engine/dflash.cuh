@@ -315,21 +315,49 @@ __global__ void d_topk(const float *logits, int *cand, float *una) { PDL_WAIT();
 // The same from the head's TOP epilogue: the best row of every set of sixteen rows, so 15,520 values a position and
 // not 248,320, and no logit written. A candidate that shares its set with a better one is not seen (the set keeps
 // one row); the best is always there. A proposal is a guess either way - the target decides what is kept.
-__global__ void d_topk_t(const Top *tops, int stride, int *cand, float *una, int nset) { PDL_WAIT();
+// The floor is the dTOPK-th largest value itself, found by a radix select over the values' order-preserving bits:
+// four passes of a 256-bin histogram, each narrowing the prefix by a byte. Every thread counting its rank among the
+// 1,024 thread maxima (the floor before) was 1,024 reads of shared memory a thread, 21 us of a 0.54 ms round. What is
+// gathered is then the values at or above the dTOPK-th, and the ranking below is the same, so the same candidates.
+__device__ __forceinline__ unsigned d_okey(float v) { const unsigned u = __float_as_uint(v); return u & 0x80000000u ? ~u : u | 0x80000000u; }
+__global__ void __launch_bounds__(1024) d_topk_t(const Top *tops, int stride, int *cand, float *una, int nset) { PDL_WAIT();
     const int b = blockIdx.x, t = threadIdx.x, nt = blockDim.x; const Top *p = tops + (size_t)b * stride;
-    __shared__ float mx[1024]; __shared__ float gv[dGATH]; __shared__ int gi[dGATH]; __shared__ int cnt; __shared__ float floorv;
-    float m = -3.0e38f;
-    for (int i = t; i < nset; i += nt) m = fmaxf(m, p[i].v);
-    mx[t] = m; if (t == 0) cnt = 0;
-    __syncthreads();
-    int above = 0;
-    for (int i = 0; i < nt; ++i) above += (mx[i] > m) || (mx[i] == m && i < t);
-    if (above == dTOPK - 1) floorv = m;                       // exactly one thread has this rank
-    __syncthreads();
-    const float f = floorv;
-    for (int i = t; i < nset; i += nt) {
-        const Top e = p[i];
-        if (e.v >= f) { const int at = atomicAdd(&cnt, 1); if (at < dGATH) { gv[at] = e.v; gi[at] = e.i; } }
+    __shared__ float gv[dGATH]; __shared__ int gi[dGATH]; __shared__ int cnt; __shared__ unsigned hist[256], pre_s; __shared__ int k_s;
+    constexpr int PER = (nV / 16 + 1023) / 1024;             // values a thread: every set of the head at most
+    unsigned key[PER];
+    #pragma unroll
+    for (int j = 0; j < PER; ++j) { const int i = t + j * nt; key[j] = i < nset ? d_okey(p[i].v) : 0u; }
+    if (t == 0) cnt = 0;
+    unsigned pre = 0, mask = 0; int k = dTOPK;               // the k-th largest key among those with this prefix
+    #pragma unroll 1
+    for (int sh = 24; sh >= 0; sh -= 8) {
+        for (int i = t; i < 256; i += nt) hist[i] = 0;
+        __syncthreads();
+        #pragma unroll
+        for (int j = 0; j < PER; ++j) if (t + j * nt < nset && (key[j] & mask) == pre) atomicAdd(&hist[(key[j] >> sh) & 255], 1u);
+        __syncthreads();
+        if (t < 32) {                                        // lane l: bins 255 - 8 l down to 248 - 8 l
+            unsigned c[8], sum = 0;
+            #pragma unroll
+            for (int q = 0; q < 8; ++q) { c[q] = hist[255 - 8 * t - q]; sum += c[q]; }
+            unsigned inc = sum;
+            #pragma unroll
+            for (int d = 1; d < 32; d <<= 1) { const unsigned u = __shfl_up_sync(0xffffffffu, inc, d); if (t >= d) inc += u; }
+            const unsigned exc = inc - sum;
+            if (exc < (unsigned)k && (unsigned)k <= inc) {
+                unsigned acc = exc; int bin = 255 - 8 * t - 7;
+                #pragma unroll
+                for (int q = 0; q < 8; ++q) if (acc + c[q] >= (unsigned)k) { bin = 255 - 8 * t - q; break; } else acc += c[q];
+                pre_s = pre | ((unsigned)bin << sh); k_s = k - (int)acc;
+            }
+        }
+        __syncthreads();
+        pre = pre_s; k = k_s; mask |= 255u << sh;
+    }
+    #pragma unroll
+    for (int j = 0; j < PER; ++j) {
+        const int i = t + j * nt;
+        if (i < nset && key[j] >= pre) { const Top e = p[i]; const int at = atomicAdd(&cnt, 1); if (at < dGATH) { gv[at] = e.v; gi[at] = e.i; } }
     }
     __syncthreads();
     const int n = min(cnt, dGATH);
@@ -391,6 +419,72 @@ __global__ void d_walk(const int *cand, const float *una, const float *hp, const
     }
 }
 
+// The walk in two kernels. Its scores depend on the token before only through which of that position's dTOPK
+// candidates it was, so every score the walk could ask for - each position, each candidate before it, each candidate
+// - is computed at once, one block per (position, candidate before), with the walk's own arithmetic in its order.
+// The walk itself is then a table lookup a position in one warp. The single block did seven positions in a row,
+// each a round trip for the predecessor row and sixteen for the successor rows: 13.5 us of a round.
+// sc: [position][candidate before][candidate]; at position 1 only row 0 (the token before is the settled one).
+__global__ void d_wscore(const int *cand, const float *una, const float *hp, const uint16_t *pred, const uint16_t *succ,
+                         const int *tok, float *sc) {
+    __shared__ float part[dTOPK][dR / 32];
+    const int p = 1 + blockIdx.x / dTOPK, cp = blockIdx.x % dTOPK, t = threadIdx.x;
+    if (p == 1 && cp) { PDL_WAIT(); return; }
+    const float hv = hp[(size_t)p * dR + t];                 // the selector's projection: from the kernel two back
+    PDL_WAIT();
+    const int prev = p == 1 ? tok[0] : cand[(p - 1) * dTOPK + cp];
+    const float ph = bf16v(pred[(size_t)prev * dR + t]) * hv;
+    float sv[dTOPK];
+    #pragma unroll
+    for (int c = 0; c < dTOPK; ++c) sv[c] = bf16v(succ[(size_t)cand[p * dTOPK + c] * dR + t]);
+    #pragma unroll
+    for (int c = 0; c < dTOPK; ++c) {
+        float a = ph * sv[c];
+        for (int d = 16; d; d >>= 1) a += __shfl_xor_sync(0xffffffffu, a, d);
+        if ((t & 31) == 0) part[c][t >> 5] = a;
+    }
+    __syncthreads();
+    if (t < dTOPK) {
+        float a = una[p * dTOPK + t];
+        for (int w = 0; w < dR / 32; ++w) a += part[t][w];
+        sc[((size_t)p * dTOPK + cp) * dTOPK + t] = a;
+    }
+}
+__global__ void d_walk2(const int *cand, const float *sc, const int *tok, int *pick, float *conf, int blk) { PDL_WAIT();
+    __shared__ float s[dBLOCK * dTOPK * dTOPK];
+    // The table into shared memory by a block of 256 threads, all loads out before any store: a warp alone, a load
+    // waited for a time, was 8.7 us.
+    constexpr int TN = dBLOCK * dTOPK * dTOPK / 256;
+    float v8[TN];
+    #pragma unroll
+    for (int j = 0; j < TN; ++j) { const int i = threadIdx.x + 256 * j; v8[j] = i >= dTOPK * dTOPK && i < blk * dTOPK * dTOPK ? sc[i] : 0.0f; }
+    #pragma unroll
+    for (int j = 0; j < TN; ++j) s[threadIdx.x + 256 * j] = v8[j];
+    __syncthreads();
+    if (threadIdx.x >= 32) return;
+    // The chain is only which candidate won: a lane a candidate, the best by shuffles (the lowest on a tie, as the
+    // loop's strict > keeps the first). Picks and shares after it, a lane a position, the sum in the loop's order.
+    const int l = threadIdx.x;
+    int bcp = 0, mine = 0;                                   // lane p keeps position p's winner
+    for (int p = 1; p < blk; ++p) {
+        float v = l < dTOPK ? s[((size_t)p * dTOPK + bcp) * dTOPK + l] : -3.0e38f; int c = l < dTOPK ? l : dTOPK;
+        #pragma unroll
+        for (int d = 16; d; d >>= 1) {
+            const float ov = __shfl_xor_sync(0xffffffffu, v, d); const int oc = __shfl_xor_sync(0xffffffffu, c, d);
+            if (ov > v || (ov == v && oc < c)) { v = ov; c = oc; }
+        }
+        bcp = c; if (l == p) mine = c;
+    }
+    const int before = __shfl_up_sync(0xffffffffu, mine, 1);  // position l - 1's winner: the row position l was read from
+    if (l == 0) pick[0] = tok[0];
+    if (l >= 1 && l < blk) {
+        const float *row = s + ((size_t)l * dTOPK + (l == 1 ? 0 : before)) * dTOPK;
+        const float bv = row[mine];
+        float z = 0; for (int c = 0; c < dTOPK; ++c) z += __expf(row[c] - bv);
+        conf[l] = 1.0f / z; pick[l] = cand[l * dTOPK + mine];
+    }
+}
+
 // silu(gate) * up of the woven gate/up rows, rotated and rounded for the down product. Eight values a thread: dI / 4
 // threads would be more than a block may hold, and a launch that asks for them does not run and does not say so.
 __global__ void d_act(const float *gu, const float *sign, signed char *x8, float *xt) { PDL_WAIT();
@@ -448,7 +542,7 @@ struct Drafter {
     signed char *a8 = nullptr; float *at = nullptr;
     int *tokd = nullptr, *posd = nullptr, *pickd = nullptr;
     float *confd = nullptr, *hconf = nullptr;               // a guess's share among its candidates
-    int *candd = nullptr; float *unad = nullptr, *hproj = nullptr; int selector = getenv("D_NOSEL") ? 0 : 1;
+    int *candd = nullptr; float *unad = nullptr, *hproj = nullptr, *wsc = nullptr; bool walk1 = getenv("D_WALK1") != nullptr; int selector = getenv("D_NOSEL") ? 0 : 1;   // D_WALK1: the walk in one block
     int *hpick = nullptr;
     // A pass is captured once and launched as a graph: launched kernel by kernel it is 135 calls of about 6 us each
     // on the host, more than the pass computes. What varies - the block's tokens, where it sits, which columns are
@@ -500,7 +594,7 @@ struct Drafter {
         x8 = z<signed char>((size_t)dBLOCK * dH); xt = z<float>((size_t)dBLOCK * 2); xtw = z<float>((size_t)dBLOCK * XTW);
         a8 = z<signed char>((size_t)dBLOCK * dI); at = z<float>((size_t)dBLOCK * 2);
         confd = z<float>(dBLOCK);
-        candd = z<int>(dBLOCK * dTOPK); unad = z<float>(dBLOCK * dTOPK); hproj = z<float>((size_t)dBLOCK * dR);
+        candd = z<int>(dBLOCK * dTOPK); unad = z<float>(dBLOCK * dTOPK); hproj = z<float>((size_t)dBLOCK * dR); wsc = z<float>((size_t)dBLOCK * dTOPK * dTOPK);
         tokd = z<int>(dBLOCK); posd = z<int>(1); pickd = z<int>(dBLOCK);
         CK(cudaHostAlloc(&hpick, dBLOCK * sizeof(int), cudaHostAllocDefault)); CK(cudaHostAlloc(&hconf, dBLOCK * sizeof(float), cudaHostAllocDefault));
         CK(cudaHostAlloc(&hin, 32 * sizeof(int), cudaHostAllocDefault)); actl = z<int>(16);
@@ -644,7 +738,9 @@ struct Drafter {
                         e->bench1("d: top candidates (sets)", [&] { d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad, nV / 16); }, 40);
                         if (voc) { e->bench1("d: head product (vocabulary)", [&] { e->head_top(x8, xtw, tops, 8, voc); }, 40);
                                    e->bench1("d: top candidates (vocabulary)", [&] { d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad, voc / 16); }, 40); }
-                        e->bench1("d: walk", [&] { d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk); }); }
+                        e->bench1("d: walk", [&] { d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk); });
+                        e->bench1("d: walk, scores", [&] { d_wscore<<<(blk - 1) * dTOPK, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, wsc); });
+                        e->bench1("d: walk, the walk", [&] { d_walk2<<<1, 256, 0, s>>>(candd, wsc, tokd, pickd, confd, blk); }); }
         e->bench1("d: embed", [&] { d_embed<<<dBLOCK, 256, 0, s>>>(e->embed, tokd, hd); });
     }
     void run(int blk) {
@@ -696,7 +792,8 @@ struct Drafter {
             prod(sel, hn, blk, hproj, dR);
             if (toph) d_topk_t<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, candd, unad, nhot ? nhot : voc ? voc / 16 : nV / 16);
             else d_topk<<<dBLOCK, 1024, 0, s>>>(logits, candd, unad);
-            d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk);
+            if (walk1) d_walk<<<1, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, pickd, confd, blk);
+            else { d_wscore<<<(blk - 1) * dTOPK, dR, 0, s>>>(candd, unad, hproj, pred, succ, tokd, wsc); d_walk2<<<1, 256, 0, s>>>(candd, wsc, tokd, pickd, confd, blk); }
             CK(cudaMemcpyAsync(hconf, confd, (size_t)dBLOCK * 4, cudaMemcpyDeviceToHost, s));
         } else if (toph) k_argmax_only<<<dBLOCK, 1024, 0, s>>>(tops, nV / 16, pickd);
         else k4_argmax<<<dBLOCK, 1024, 0, s>>>(logits, pickd);
