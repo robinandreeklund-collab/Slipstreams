@@ -1702,3 +1702,25 @@ choice 91.4 %, as there. The router's 16-bit logits give another set of experts 
 Over HTTP, time to the first token: 32K 2.6 -> 2.1 s, 128K 10.9 -> 8.6 s; a conversation's next turn 21 ms.
 Checked as before: 28 of 28 in every way of running, 88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
 Closed loop, 1 / 2 / 4 / 8 at once: 737 / 1,045 / 1,445 / 1,697 tokens a second.
+
+Reading a prompt, 5: DeltaNet in groups of sixteen, the dense products 64 columns at a time (2026-12-15)
+-------------------------------------------------------------------------------------------------------
+DeltaNet's state moves once for sixteen positions of the TEXT (q4_gdn16.cuh), the positions since are a log beside it; steps,
+drafts and prompts all compute it so, and a kept conversation keeps the log with the state. The dense products (q4_dense.cuh)
+unpack a tile of weights once for 64 columns instead of eight; their numbers are the old ones to the bit.
+ms a launch of 1,024 columns, 32K text:    before   after
+  the dense products alone                   64.0    57.7   128K: 67.1 -> 60.9
+  and DeltaNet                                       47.7   128K: 50.9
+KL against the float model (DeltaNet alone): 0.0658 against 0.0654, paired +0.0004 +- 0.0015; the same first choice 92.1 %
+against 91.4. 200 picks of 200 the steps' at 2, 3, 5, 8, 16, 24, 64, 256 and 1,024 columns; the same signature on 32K at
+128, 256, 512, 1,024, 2,048 and 4,096. A step: 2,312 us, from 2,297.
+Over HTTP, time to the first token: 32K 2.11 -> 1.60 s, 128K 8.63 -> 6.56 s; a conversation's next turn 21 ms.
+Continued conversations against the same prompts read cold: 60 of 60 replies the same word for word, 54 of them continued.
+(The first form of that test had more conversations than slots, so nothing was continued and it said nothing.)
+Checked as before: 28 of 28 in every way of running, 88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once, two runs: 755, 746 / 1,006, 1,008 / 1,401, 1,402 / 1,704, 1,710 tokens a second. Two and
+four at once are 3 to 4 % below the version before; not explained yet (the texts are others too).
+Memory free with eight slots: 2.9 GB, from 4.1.
+
+Tried and left out: sixteen columns' attention sharing their keys through shared memory. The same text, but 12.0 + 1.3 ms a
+launch against 9.1 at 32K, and 14.7 + 1.3 against 10.0 at 128K.

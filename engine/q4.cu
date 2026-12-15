@@ -1406,7 +1406,7 @@ __global__ void __launch_bounds__(NL * QC) k4_gdn_lazyn(const float *qkv, const 
 __global__ void k4_gdn_fin(const float *proj, int stride, const float *gnorm, float *out, const Col *cc) { PDL_WAIT();
     __shared__ float red[gLD];
     const int b = blockIdx.x / gVH, h = blockIdx.x % gVH, d = threadIdx.x;
-    if (cc[b].slot < 0) return;
+    if (cc && cc[b].slot < 0) return;
     const float o = out[(size_t)b * gOUT + h * gLD + d];
     const float on = block_sum_w<gLD / 32>(o * o, red);   // the same sum with one barrier
     out[(size_t)b * gOUT + h * gLD + d] = gnorm[d] * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(proj[(size_t)b * stride + gCONV + h * gLD + d]);
@@ -2013,6 +2013,7 @@ __global__ void k4_attn_soft(const float *qn, const Kty *Kc, const Kty *Vc, cons
 
 // Router logits, and the attention's select, on the tensor cores with 16-bit operands.
 #include "q4_rlog.cuh"
+#include "q4_gdn16.cuh"
 #include "q4_iselect.cuh"
 // Softmax over the experts, the best mTOPK renormalized, as job tables for the two expert products; and the gate of
 // the shared expert. 256 threads.
@@ -2098,6 +2099,7 @@ __global__ void k4_groupw(const int *sel, int nstreams, XJob *j1, XJob *j2, int 
     }
 }
 #include "q4_wide.cuh"
+#include "q4_dense.cuh"
 __global__ void k4_group(const int *sel, int nsel, int *lst, int nstreams, XJob *j1, XJob *j2, int *loc, int *njobs) { PDL_WAIT();
     // The jobs before an expert's were a loop over the experts before it in shared memory - 255 reads in a row for
     // the last thread, 3.4 us a layer in a draft launch. A scan over the warps instead: the same integers.
@@ -2609,8 +2611,8 @@ struct Engine4 {
             if (l.delta) {
                 l.in = f.mat(n + ".in", gNIN, nH); l.out = f.mat(n + ".out", nH, gOUT);
                 l.convw = f.dense<float>(n + ".convw", (size_t)gCONV * 4); l.a_log = f.dense<float>(n + ".a_log", gVH); l.dt_bias = f.dense<float>(n + ".dt_bias", gVH); l.gnorm = f.dense<float>(n + ".gnorm", gLD);
-                l.ring = z<float>((size_t)NS * gCONV * rslot); l.S = z<Sty>((size_t)NS * mslot * gVH * gLD * gLD);
-                l.lg = z<float>(lanes * gLOGL);
+                l.ring = z<float>((size_t)NS * gCONV * rslot); l.S = z<Sty>((size_t)NS * gdn_words()); if (g16 && !g16S) g16S = l.S;
+                if (!g16) l.lg = z<float>(lanes * gLOGL);
             } else {
                 l.in = f.mat(n + ".qkv", aNQKV, nH); l.out = f.mat(n + ".o", nH, aOUT);
                 l.q_norm = f.dense<float>(n + ".q_norm", aHD); l.k_norm = f.dense<float>(n + ".k_norm", aHD); l.iq_norm = f.dense<float>(n + ".iq_norm", aID); l.ik_norm = f.dense<float>(n + ".ik_norm", aID);
@@ -2642,6 +2644,7 @@ struct Engine4 {
         x8 = z<signed char>((size_t)B8 * kmax); ymix = z<float>((size_t)B8 * MIXN); mixa = z<uint2>((size_t)B8 / 8 * UPK * 32); mpart = z<float>((size_t)B8 * (K4 / 512) * MIXN); proj = z<float>((size_t)B8 * pmax); yout = z<float>((size_t)B8 * nH);
         ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); ykv = z<float>((size_t)B8 * 5 * nH); const int hB = std::max((NS + 7) / 8 * 8, std::min(B8, 512)); logits = z<float>((size_t)hB * nV); tops = z<Top>((size_t)hB * (nV / 16));   // the head is never put on more columns
         x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); x8e = z<signed char>((size_t)jcap(J) * 8 * mI); xte = z<float>((size_t)jcap(J) * 8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8); wmask = z<unsigned>((size_t)TMAX * mE * 2); wcnt = z<unsigned short>((size_t)mE * TMAX); wpre = z<unsigned short>((size_t)mE * TMAX); wbase = z<int>(mE); wjob = z<WJob>(wide_cap(B8, 4) + 1);
+        if (g16) { const int c = std::max(cap, B8), g = gdn_room(c, c); g16s = z<GSeg>(c); g16i = z<int2>(g); g16p = z<GPack>((size_t)g * gKH); g16c = z<GCoef>((size_t)g * gVH); g16t = z<float>((size_t)c * GG * gKH * gLD); }
         ccol = z<Col>(cap); cseg = z<Seg>(cap); cpick = z<int>(cap); pgv = z<float>((size_t)cap * K4); pgn = z<float>((size_t)cap * K4); qkn = z<float>((size_t)cap * 2 * gKH * gLD);
         CK(cudaHostAlloc(&hpend, std::max(cap, 1) * sizeof(Pend), cudaHostAllocMapped)); pendd = z<Pend>(std::max(cap, 1));
         CK(cudaHostAlloc(&hcol, std::max(cap, 1) * sizeof(Col), cudaHostAllocMapped)); CK(cudaHostAlloc(&hseg, std::max(cap, 1) * sizeof(Seg), cudaHostAllocMapped)); CK(cudaHostAlloc(&hpick, std::max(cap, 1) * sizeof(int), cudaHostAllocMapped));
@@ -2712,6 +2715,7 @@ struct Engine4 {
     // aSLICE columns at a time, so that its scores and partial sums (300 KB a column) do not grow with the launch.
     static int jcap(int J) { return std::min(J, (J + 7 * mE) / 8); }
     static constexpr int aSLICE = 256;
+    int mmpw = getenv("Q4_MMP") ? atoi(getenv("Q4_MMP")) : 256;          // launches this wide: the products by q4_dense.cuh
     int widex = getenv("Q4_WIDEX") ? atoi(getenv("Q4_WIDEX")) : 384;       // launches this wide: the experts by q4_wide.cuh
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B >= gmin && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
@@ -2810,6 +2814,15 @@ struct Engine4 {
         if (!B8) B8 = this->B8;
         const int KT = M.K / 512, SL = std::min(KT, Q4_SLMAX), RW = std::max(1, (B8 > 8 ? 16 : mmw) / SL), grid = (M.N + RW * 16 - 1) / (RW * 16) * (B8 / 8);
         const int no = share(B8); const size_t sm = (size_t)RW * SL * 32 * 16 * no;
+        if (B8 >= (M.N < 1024 ? 2 * mmpw : mmpw) && ng == KT) {                           // a tile of weights unpacked once for 64 columns (q4_dense.cuh)
+            const bool few = M.N < 1024; const int WC = few ? 4 : 8, W = few ? 4 : 8, nr = (M.N / 16 + W - 1) / W, nc = (B8 + 8 * WC - 1) / (8 * WC);
+#define Q4MP(C, A, W_) k_mmp<C, A, W_><<<nr * nc, W_ * 32, (size_t)A * 4096, s>>>(M.T, x, xtp, M.srow, y, M.N, M.K, B8, ystride, xts)
+#define Q4MQ(C) if (few) Q4MP(C, 4, 4); else Q4MP(C, 8, 8)
+            if (M.code == 2) { Q4MQ(2); } else if (M.code == 3) { Q4MQ(3); } else { Q4MQ(4); }
+#undef Q4MQ
+#undef Q4MP
+            return;
+        }
         if (SL % ng) { fprintf(stderr, "mmg: %d slices do not divide into %d groups\n", SL, ng); exit(1); }
 #define Q4MG(C, O) k_mmq<C, O, 0, 1, 0, 1><<<grid / O, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, M.N, M.K, B8 / 8 / O, RW, SL, ystride, 0, Pre1{}, 0, 0, ng, xts)
 #define Q4MO(C) if (no == 4) Q4MG(C, 4); else if (no == 2) Q4MG(C, 2); else Q4MG(C, 1)
@@ -2938,6 +2951,13 @@ struct Engine4 {
     int tapshift = getenv("Q4_TAPSHIFT") ? atoi(getenv("Q4_TAPSHIFT")) : 0;   // an experiment: the taps a layer later or earlier
     // k4_gdn_lazy for every chunk launch: float state and one sub-slot. A segment commits unless chunk_draft says
     // its columns are guesses; np is how many columns of that sequence's last draft launch held.
+    // The state in groups of sixteen positions (q4_gdn16.cuh); Q4_G16=0: position by position. A slot's state, its log and
+    // where the state stands lie together, gdn_words() of them. Q4_G16CL: the widest launch in one kernel (k4_g16_cl4).
+    bool g16 = sizeof(Sty) == 4 && mslot == 1 && (!getenv("Q4_G16") || atoi(getenv("Q4_G16"))); int g16cl = getenv("Q4_G16CL") ? atoi(getenv("Q4_G16CL")) : 8;
+    bool g16st = !getenv("Q4_G16ST") || atoi(getenv("Q4_G16ST"));
+    int g16wc = getenv("Q4_G16WC") ? atoi(getenv("Q4_G16WC")) : 2; bool g16rg = !getenv("Q4_G16RG") || atoi(getenv("Q4_G16RG")); float *g16t = nullptr;   // a wide launch in two kernels
+    GSeg *g16s = nullptr; int2 *g16i = nullptr; GPack *g16p = nullptr; GCoef *g16c = nullptr; Sty *g16S = nullptr;
+    size_t gdn_words() const { return g16 ? (size_t)gSW : (size_t)mslot * gVH * gLD * gLD; }
     bool lazy = sizeof(Sty) == 4 && mslot == 1 && !getenv("Q4_NOLAZY"); Pend *pendd = nullptr, *hpend = nullptr; int lanes = 1, lpar[16] = {0};   // lanes: how many sequences may have guesses pending at once, set before load
     void seg_rows(int col0, const int *t, int n, int p1, int p2) {   // chunk_seg's rows, when it left them (rows_later)
         for (int i = 0; i < n; ++i) { rows_put(col0 + i, t[i], p1, p2); p2 = p1; p1 = t[i]; }
@@ -3064,6 +3084,7 @@ struct Engine4 {
     // values, or its state. Nothing after that is computed. Q4_WHOLE=1: everything.
     bool stateonly = false;
     template <class Fn> void layers(Fn after_layer, const Col *cc) {
+        const int g16n = cc ? csegs : B; if (g16) k4_g16_plan<<<1, 32, 0, s>>>(cseg, pendd, cc ? nullptr : posd, g16s, g16i, (float *)g16S, g16n, gdn_room(B, g16n));
         const int *pos = posd;
         const int nLuse = exit_at > 0 && exit_at < nL ? exit_at : nL;
         // Only for a single column. A chunk already has work for the whole card, so there the warm only contends:
@@ -3116,15 +3137,30 @@ struct Engine4 {
             if (l.delta) {
                 run("deltanet: in product", [&] { pm(l.in, proj, gNIN); });
                 const bool cin = cc && !lean_off, ringin = cin && B <= rslot - 3;
-                const bool fcs = !cc && cs4 && st4 && !calf;
+                const bool g16f = g16 && !calf && g16cl && B <= (cc ? g16cl : 8 * g16n) && (!cc || cin);   // convolution, state and norm in one kernel
+                const bool fcs = !g16 && !cc && cs4 && st4 && !calf;
                 // A chunk's DeltaNet in one kernel (k4_gdn_cl4) up to Q4_CL4 columns; 0: conv, state, norm apart.
-                const bool fcl = cc && cin && lazy && lazyr == 32 && !calf && !xskip && B <= cl4max;
+                const bool fcl = !g16 && cc && cin && lazy && lazyr == 32 && !calf && !xskip && B <= cl4max;
                 if (fcl) run("deltanet: conv and state (chunk)", [&] {
                     k4_gdn_cl4<<<csegs * gVH * 4, gLD, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, (float *)l.S, l.gnorm, gout, cc, cseg, l.lg, pendd, ringin ? 1 : 0);
                     if (!ringin) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
-                if (!fcs && !fcl) run("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot, cin ? qkn : nullptr, ringin);
-                    if (cc && !ringin && !(xskip & 1)) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
-                if (!fcl) run("deltanet: state", [&] { if (cc) { if (!cin && !(xskip & 2)) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy && lazyr == 16) k4_gdn_lazyr<16><<<csegs * gVH * (gLD / 16), 64, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr == 8) k4_gdn_lazyr<8><<<csegs * gVH * (gLD / 8), 32, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr && B > 64 && gdnl == 8) k4_gdn_lazyn<32, 8><<<csegs * gVH * 4, 256, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr) k4_gdn_lazyr<32><<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy) k4_gdn_lazy<<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
+                if (g16f) run("deltanet: one kernel", [&] {
+                    const auto one = [&](auto nc) { k4_g16_cl4<decltype(nc)::value><<<g16n * gVH * 4, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, (float *)l.S, l.gnorm, gout, g16s, !cc || ringin ? 1 : 0); };
+                    if (!cc || B == 1) { if (g16st) k4_g16_step<<<g16n * gVH * 4, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, (float *)l.S, l.gnorm, gout, g16s, !cc || ringin ? 1 : 0); else one(std::integral_constant<int, 1>()); } else if (B <= 4) one(std::integral_constant<int, 4>()); else one(std::integral_constant<int, 8>());
+                    if (cc && !ringin) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
+                const bool g16w = g16 && g16wc && !g16f && !calf && cin && !ringin;
+                if (g16w) { run("deltanet: conv and packets", [&] { k4_g16_prepc<<<gdn_room(B, g16n) * gKH, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, (float *)l.S, g16s, g16i, g16p, g16c, g16t); });
+                    if (g16wc == 2) { run("deltanet: conv v", [&] { k4_g16_convv<<<B * (gVH / 2), 256, 0, s>>>(proj, gNIN, l.convw, l.ring, qkv, cc, rslot); });
+                        run("deltanet: walk", [&] { k4_g16_state<true><<<g16n * gVH * 4, 128, 0, s>>>(qkv, qkn, meta, (float *)l.S, gout, g16s, g16p, g16c, g16t); });
+                        run("deltanet: output norm", [&] { k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }); }
+                    else run("deltanet: walk and norm", [&] { k4_g16_walkc<<<g16n * gVH * 4, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, (float *)l.S, l.gnorm, gout, g16s, g16p, g16c, g16t); });
+                    run("deltanet: ring", [&] { if (g16rg) k4_g16_ring<<<g16n * rslot * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cseg, rslot); else k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); }); }
+                if (!fcs && !fcl && !g16f && !g16w) run("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot, cin ? qkn : nullptr, ringin);
+                    if (cc && !ringin && g16 && g16rg) k4_g16_ring<<<g16n * rslot * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cseg, rslot); else if (cc && !ringin && !(xskip & 1)) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
+                if (g16 && !g16f && !g16w) run("deltanet: state", [&] { if (!cin) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn);
+                    if (B <= 8 || !cc) k4_g16_state<false><<<g16n * gVH * 4, 128, 0, s>>>(qkv, qkn, meta, (float *)l.S, gout, g16s, g16p, g16c);   // more columns: the log could be written before a neighbour has read it
+                    else { k4_g16_prep<<<gdn_room(B, g16n) * gKH, 128, 0, s>>>(qkn, meta, (float *)l.S, g16s, g16i, g16p, g16c); k4_g16_state<true><<<g16n * gVH * 4, 128, 0, s>>>(qkv, qkn, meta, (float *)l.S, gout, g16s, g16p, g16c); } });
+                else if (!fcl && !g16) run("deltanet: state", [&] { if (cc) { if (!cin && !(xskip & 2)) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy && lazyr == 16) k4_gdn_lazyr<16><<<csegs * gVH * (gLD / 16), 64, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr == 8) k4_gdn_lazyr<8><<<csegs * gVH * (gLD / 8), 32, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr && B > 64 && gdnl == 8) k4_gdn_lazyn<32, 8><<<csegs * gVH * 4, 256, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr) k4_gdn_lazyr<32><<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy) k4_gdn_lazy<<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
                                                              else k4_gdn_seq<false><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, mslot); }
                     else if (fcs && mslot == 1) k4_gdn_cs4<true><<<B * gVH * 4, gLD, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, l.S, l.gnorm, gout, pos, 1);
                     else if (fcs) k4_gdn_cs4<false><<<B * gVH * 4, gLD, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, l.S, l.gnorm, gout, pos, mslot);
@@ -3132,7 +3168,7 @@ struct Engine4 {
                     else if (st4) k4_gdn_state4<false><<<B * gVH * 4, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot);
                     else if (mslot == 1) k4_gdn_state<true><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, 1);
                     else k4_gdn_state<false><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot); });
-                if (!fcl && cc && !(xskip & 4)) run("deltanet: output norm", [&] { k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); });
+                if (!fcl && !g16f && !g16w && (cc || g16) && !(xskip & 4)) run("deltanet: output norm", [&] { k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); });
                 if (stateonly && i + 1 == nLuse) { if (warming) CK(cudaStreamWaitEvent(s0, mark(s3))); return; }
                 run("out: round", [&] { if (wrot()) k4_emit_w<gOUT><<<B * (gOUT / 512), 128, 0, s>>>(gout, gOUT, l.out.sign, x8, xtw);
                                         else k4_emit<gOUT><<<B, gOUT / EQ(gOUT), 0, s>>>(gout, gOUT, l.out.sign, x8, xt); });

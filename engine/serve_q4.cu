@@ -149,7 +149,7 @@ struct Server4 {
         TC = tok.encode("</think>")[0]; CO = tok.encode("<tool_call>")[0]; CC = tok.encode("</tool_call>")[0]; END = tok.encode("<|im_end|>")[0];
         if (const char *say = getenv("ENGINE_RESERVE_SAY")) closing = tok.encode(say, false); closing.push_back(TC);
         std::vector<Reset4> tab;
-        for (int i = 0; i < nL; ++i) { const Lay &l = e.L[i]; if (l.delta) tab.push_back(Reset4{{l.ring, l.S}, {(uint32_t)(gCONV * e.rslot), (uint32_t)(e.mslot * gVH * gLD * gLD)}}); }
+        for (int i = 0; i < nL; ++i) { const Lay &l = e.L[i]; if (l.delta) tab.push_back(Reset4{{l.ring, l.S}, {(uint32_t)(gCONV * e.rslot), (uint32_t)e.gdn_words()}}); }
         tab.push_back(Reset4{{e.pring, e.pring}, {(uint32_t)(K4 * e.pslot), 0}});
         n_reset = (int)tab.size(); rtab = tab; IMS = tok.encode("<|im_start|>")[0];
         CK(cudaMalloc(&tab_dev, tab.size() * sizeof(Reset4))); CK(cudaMemcpy(tab_dev, tab.data(), tab.size() * sizeof(Reset4), cudaMemcpyHostToDevice));
