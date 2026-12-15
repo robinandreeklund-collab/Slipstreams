@@ -1478,19 +1478,32 @@ __global__ void k4_router(const float *rl, XJob *j1, XJob *j2, float *wsel, floa
 // it (lst: [mE][streams]) and makes a job of every eight. j1 reads x of the streams, j2 the activations of the job's
 // own slots; loc[choice] = job * 8 + slot is where k4_moe_fin finds that choice's output.
 __global__ void k4_group(const int *sel, int nsel, int *lst, int nstreams, XJob *j1, XJob *j2, int *loc, int *njobs) { PDL_WAIT();
-    __shared__ int cnt[mE];
-    const int e = threadIdx.x; int *mine = lst + (size_t)e * nstreams, n = 0;
-    for (int i = 0; i < nsel; ++i) if (sel[i] == e) mine[n++] = i;
-    cnt[e] = (n + 7) / 8;
+    // The jobs before an expert's were a loop over the experts before it in shared memory - 255 reads in a row for
+    // the last thread, 3.4 us a layer in a draft launch. A scan over the warps instead: the same integers.
+    static_assert(mE == 256, "a block of 256 threads, eight warps");
+    __shared__ int wtot[8];
+    const int e = threadIdx.x, lane = e & 31, w = e >> 5; int *mine = lst + (size_t)e * nstreams, n = 0;
+    int i = 0;
+    for (; i + 4 <= nsel; i += 4) {                          // four choices a load, every thread the same addresses
+        const int4 v = *(const int4 *)(sel + i);
+        if (v.x == e) mine[n++] = i; if (v.y == e) mine[n++] = i + 1; if (v.z == e) mine[n++] = i + 2; if (v.w == e) mine[n++] = i + 3;
+    }
+    for (; i < nsel; ++i) if (sel[i] == e) mine[n++] = i;
+    const int c = (n + 7) / 8;
+    int inc = c;
+    #pragma unroll
+    for (int d = 1; d < 32; d <<= 1) { const int u = __shfl_up_sync(0xffffffffu, inc, d); if (lane >= d) inc += u; }
+    if (lane == 31) wtot[w] = inc;
     __syncthreads();
-    int base = 0;
-    for (int o = 0; o < e; ++o) base += cnt[o];
+    int base = inc - c;
+    for (int o = 0; o < w; ++o) base += wtot[o];
+    const int total = ((wtot[0] + wtot[1]) + (wtot[2] + wtot[3])) + ((wtot[4] + wtot[5]) + (wtot[6] + wtot[7]));
     for (int k = 0; k < (n + 7) / 8; ++k) {
         XJob a = {e, {-1, -1, -1, -1, -1, -1, -1, -1}, {}}, c = a;
         for (int g = 0; g < 8 && k * 8 + g < n; ++g) { const int ch = mine[k * 8 + g]; a.stream[g] = ch / mTOPK; c.stream[g] = (base + k) * 8 + g; loc[ch] = (base + k) * 8 + g; }
         j1[base + k] = a; j2[base + k] = c;
     }
-    if (e == mE - 1) *njobs = base + cnt[e];
+    if (e == mE - 1) *njobs = total;
 }
 // gate/up rows (woven) -> silu(gate) * up, rotated and rounded for the down product. One block per vector, I / 4 threads.
 template <int I>

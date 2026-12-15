@@ -1172,3 +1172,7 @@ the experts' products 451, the lazy state 314, roundings 192, activations 168, t
 norm 126, the router 203, the convolution 94.
   k4_mix_up's rows asked for before the wait (as k4_mix_up1's): 8 columns 4.845 -> 4.609 ms a launch, verify 0
   differ, dfcheck 636 -> 654 tok/s with the same tokens.
+  k4_group (many columns: the chosen experts grouped into jobs): the jobs before an expert's were 255 reads in a
+  row from shared memory for the last thread; a scan over the warps instead, and the choices four at a load. The same
+  jobs; 8 columns 4.62 -> 4.56 ms a launch, dfcheck 657.6 tok/s. The chunk convolution's ring taps before the wait:
+  no difference, not kept.
