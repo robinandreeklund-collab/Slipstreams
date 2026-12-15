@@ -1566,9 +1566,20 @@ __global__ void k4_ple_rows(const int *tok, int *hist, const long long *mult, co
     emit_q<nH, 4>(xs, sign, x8 + (size_t)b * nH, xt + (size_t)b * 2);
 }
 // The same input from rows the host looked up: mail holds, per stream, the 16 rows one after the other.
-__global__ void k4_ple_mail(const void *mail, int f32tab, const float *sign, signed char *x8, float *xt) { PDL_WAIT();
+// gate (a server that queues the next step before it has the rows): wait until the host has written this step's
+// rows and then its number at *gate; ctr counts the steps finished before this one. The rows are then read past the
+// caches, being written while the graph already runs.
+__global__ void k4_ple_mail(const void *mail, int f32tab, const float *sign, signed char *x8, float *xt, const int *gate = nullptr, const int *ctr = nullptr) { PDL_WAIT();
     __shared__ __align__(16) float xs[nH];
     const int b = blockIdx.x;
+    if (gate) {
+        if (threadIdx.x == 0) { const int want = *ctr + 1; while (*(const volatile int *)gate < want) __nanosleep(256); __threadfence_system(); }
+        __syncthreads();
+        for (int e = 0; e < 4; ++e) {
+            const int i = threadIdx.x * 4 + e; const size_t at = (size_t)b * nH + i;
+            xs[i] = f32tab ? __ldcv((const float *)mail + at) : bf16v(__ldcv((const unsigned short *)mail + at));
+        }
+    } else
     for (int e = 0; e < 4; ++e) {
         const int i = threadIdx.x * 4 + e; const size_t at = (size_t)b * nH + i;
         xs[i] = f32tab ? ((const float *)mail)[at] : bf16v(((const uint16_t *)mail)[at]);
@@ -1783,6 +1794,7 @@ struct Engine4 {
     // locked at start. The host must then know every stream's token before it launches the step (rows()).
     // Q4_PIN_TABLE=1: the whole table in pinned memory, addressed by the device itself, no host in the step.
     struct Shard { const char *base; size_t row0, rows; };
+    const int *rgate = nullptr, *rctr = nullptr;            // a step graph that waits for its rows (k4_ple_mail's gate), while captured
     bool hostrows = false; std::vector<Shard> shards; void *mail = nullptr, *mail_dev = nullptr; int elem = 2;
     std::vector<long long> h_mult, h_sizes, h_offs; std::vector<int> hh;   // hh: per stream the two tokens before this one, on the host
     void rows_reset(int b) { hh[2 * b] = hh[2 * b + 1] = tEOS; }
@@ -2292,7 +2304,7 @@ struct Engine4 {
             }
             Lay &l = L[i];
             if (i == pLAYER) {
-                run("n-gram: rows", [&] { if (hostrows) k4_ple_mail<<<B, nH / 4, 0, s>>>(mail_dev, f32tab, plekv.sign, x8, xt);
+                run("n-gram: rows", [&] { if (hostrows) k4_ple_mail<<<B, nH / 4, 0, s>>>(mail_dev, f32tab, plekv.sign, x8, xt, cc ? nullptr : rgate, rctr);
                     else k4_ple_rows<<<B, nH / 4, 0, s>>>(tok, hist, pmult, psizes, poffs, table_dev, f32tab, plekv.sign, x8, xt, cc); });
                         if (calf) cal_x("ple.kv", x8, xt, B, nH);
                 run("n-gram: product", [&] { mm(plekv, x8, xt, ykv, 5 * nH); });

@@ -76,6 +76,14 @@ struct Server4 {
     q4::Engine4 e; Tok tok; Shared sh; int Bmax = 0, ctx = 0;
     std::vector<int> sizes; std::map<int, cudaGraphExec_t> graphs;
     C4 *ctl_dev = nullptr, *mail_ctl = nullptr; int *mail_tok = nullptr, *counter_dev = nullptr; Reset4 *tab_dev = nullptr; int n_reset = 0;
+    // ONE STEP AHEAD. While every slot decodes from its own pick, the graph of the next step is queued behind the step
+    // in flight, and its n-gram stage (layer 1) waits for the host to write that step's rows and then the step's number
+    // at *gate_host. The host's turn between steps - seeing the picks, the text, the rows, a launch of a graph of a
+    // thousand kernels - ran while the card waited; now it runs under the next step's first layer. A queued step is
+    // always released, with rows (a slot that ended meanwhile computes one step nobody reads, and is held or reset by
+    // the next launch with control, as any slot that ends). ENGINE_PIPE=0: off.
+    int *gate_host = nullptr, *gate_dev = nullptr; bool ahead = false; int ahead_n = 0; long long nahead = 0;
+    bool pipe = !getenv("ENGINE_PIPE") || atoi(getenv("ENGINE_PIPE"));
     std::vector<C4> dev;                                     // what the device has per slot: the forced token and the hold flag
     std::vector<Slot4> slots; std::deque<std::shared_ptr<Job>> waiting; std::vector<std::shared_ptr<Run4>> emit;
     int TC = -1, CO = -1, END = -1;
@@ -120,7 +128,10 @@ struct Server4 {
         CK(cudaMemcpy(ctl_dev, dev.data(), Bmax * sizeof(C4), cudaMemcpyHostToDevice));
         k4s_apply<<<1, Bmax, 0, e.s>>>(ctl_dev, e.ctl, e.hold, e.posd, e.hist);
         CK(cudaDeviceSynchronize());
+        CK(cudaHostAlloc(&gate_host, 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&gate_dev, gate_host, 0)); *gate_host = 0;
+        pipe = pipe && e.hostrows;
         for (int n : sizes) for (int c = 0; c < 2; ++c) graph(n, c != 0);
+        if (pipe) for (int n : sizes) graph(n, false, true);
         if (const char *dd = getenv("ENGINE_DRAFTER")) if (*dd && CH && e.lazy) {
             DW = getenv("ENGINE_DRAFT") ? std::min(std::max(atoi(getenv("ENGINE_DRAFT")), 2), dBLOCK) : dBLOCK;
             if (e.rs <= DW) { fprintf(stderr, "[serve] the drafter needs Q4_RSLOTS=%d or more\n", DW + 1); exit(2); }
@@ -141,10 +152,11 @@ struct Server4 {
         }
     }
     // The graph of one step for the first n slots: [control up, clear new slots, apply control,] the step, picks down.
-    cudaGraphExec_t graph(int n, bool ctl) {
-        const int k = n * 2 + ctl;
+    cudaGraphExec_t graph(int n, bool ctl, bool gated = false) {
+        const int k = (n * 2 + ctl) * 2 + gated;
         const auto it = graphs.find(k); if (it != graphs.end()) return it->second;
         e.configure(n);
+        if (gated) { e.rgate = gate_dev; e.rctr = counter_dev; }
         C4 *mc; int *mt; CK(cudaHostGetDevicePointer(&mc, mail_ctl, 0)); CK(cudaHostGetDevicePointer(&mt, mail_tok, 0));
         cudaGraph_t g; cudaGraphExec_t ge;
         CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
@@ -156,6 +168,7 @@ struct Server4 {
         e.step([](int) {});
         k4s_mail_out<<<1, std::max(n, 32), 0, e.s>>>(e.pick, mt, n, counter_dev);
         CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        e.rgate = e.rctr = nullptr;
         return graphs[k] = ge;
     }
 
@@ -494,7 +507,37 @@ struct Server4 {
         cur_n = n;
         CK(cudaGraphLaunch(graph(n, need), e.s));
         ++nsteps;
+        queue_ahead(n);
         return 1;
+    }
+    // Whether the step after the one just launched may be queued now: nobody waiting to be admitted, and every slot
+    // that runs decodes from its own pick (no prompt token to force, no control to change).
+    void queue_ahead(int n) {
+        if (!pipe || ahead || !waiting.empty() || solo >= 0) return;
+        bool any = false;                                    // a slot still running: otherwise the queue would never end
+        for (int b = 0; b < n; ++b) {
+            const Slot4 &s = slots[b];
+            if (!s.run) continue;
+            if (s.fed < (int)s.run->job->prompt.size() || dev[b].force != -1 || (dev[b].flags & 2)) return;
+            any = true;
+        }
+        if (!any) return;
+        CK(cudaGraphLaunch(graph(n, false, true), e.s));
+        ahead = true; ahead_n = n;
+    }
+    // The queued step's bookkeeping, as launch() would have done it for a plain step, then its rows and its number.
+    void release_ahead() {
+        const int n = ahead_n; cur.clear();
+        for (int b = 0; b < n; ++b) {
+            Slot4 &s = slots[b]; emit[b].reset(); cur.push_back(b);
+            if (s.run) { const int t = feed(b); s.p2 = s.p1; s.p1 = t; }
+            if (e.hostrows && !(dev[b].flags & 2)) e.rows(b, lastpick[b]);
+        }
+        cur_n = n; ahead = false; ++nahead;
+        _mm_sfence();
+        *(volatile int *)gate_host = (int)(nsteps + 1);
+        ++nsteps;
+        queue_ahead(n);
     }
 
     void run() {
@@ -503,7 +546,9 @@ struct Server4 {
             {   std::lock_guard<std::mutex> g(sh.mx);
                 while (!sh.jobs.empty()) { waiting.push_back(std::move(sh.jobs.front())); sh.jobs.pop_front(); } }
             while (!script.empty() && script.front().step <= nsteps) { waiting.push_back(script.front().job); script.pop_front(); }
-            const int launched = launch();
+            int launched;
+            if (ahead) { release_ahead(); launched = 1; }           // a queued step goes first, whatever comes next
+            else launched = launch();
             // The last step's text goes to the connections only now, with the next step already running: handing it
             // over (a lock and a wake of the sending thread) was 12 of the 31 us a step the card waited on the host.
             // A drafted round sends the round before it from behind its own launch (solo_round).

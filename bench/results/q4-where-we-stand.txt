@@ -1219,3 +1219,19 @@ Not kept: the products' 16 tensor-core steps a tile on two accumulators (the odd
 added at the end): 2,352 against 2,347 us. The tensor-core chain is not what a tile waits on.
 Not kept: the drafted block's width threshold (ENGINE_DTHR) at 0.15 / 0.3 / 0.4 against 0.2 over HTTP: within the
 runs' spread on three texts.
+
+ONE STEP AHEAD IN THE SERVER
+The step's only host input is the n-gram rows of the new token (the 41 GB table stays in host memory), read at layer
+1. So while every slot decodes from its own pick, the server queues the next step's graph behind the one in flight,
+a variant whose n-gram stage first waits for the host to write the rows and then the step's number into mapped
+memory (k4_ple_mail's gate; the rows are then read past the caches). The host's whole turn - the picks, the text,
+the rows, launching a graph of a thousand kernels (8.5 us of CPU alone) - now runs under the next step's first
+layer. A queued step is always released; a slot that ended meanwhile computes one step nobody reads and is held or
+reset by the next launch with control. Nothing is queued while a request waits to be admitted, a prompt token is
+to be forced, or a drafted round runs. ENGINE_PIPE=0 turns it off.
+  the server's step 2,385 -> 2,363 us (one completion text), the bench step being 2,355
+  HTTP no drafter, best of 3, the same replies: story 417.1, code 417.0, explain 415.2, table 410.0, France 416.4,
+    Once 415.8, quicksort 414.0, thinking 416.8 tok/s (were 401 to 415)
+  drafted (the solo rounds do not use it; measured for the replies): story 467.1, code 937.7, explain 646.1,
+    table 605.0, France 729.1, Once 518.1, quicksort 1,043.1, thinking 756.9 tok/s, the same replies
+  eight slots, 1 / 3 / 8 requests at once, 128 tokens each: 410 / 751 / 1,459 tok/s against 406 / 745 / 1,445
