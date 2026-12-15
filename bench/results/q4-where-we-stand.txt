@@ -1479,3 +1479,13 @@ tokens a sequence at 2 / 3 / 4 columns) the best width gives tokens per ms of: 2
 16 +26 %, 32 +17 %, before the drafter's own cost. So drafting every request is worth most at 2-8 requests, and at 32
 it is worth less than making a wide launch cheaper: 128 columns at 27.6 ms, against about 10 ms to read every weight
 once, is the larger gap there. Profile at 64 streams: DeltaNet state 27 %, expert gate+up 18 %, gate up-and-mix 10 %.
+
+Q4_HALF MEASURED FOR QUALITY (2026-12-15), AND LEFT OFF
+The DeltaNet state's rows in half precision, the question left open above. Against the float model, the 48 held-out
+documents (stream_eval4.py, 1,536 positions): KL 0.0643 fp32 against 0.0656 half, a paired difference of +0.0013 +-
+0.0031 by document, top-1 91.5 % against 91.4 %. Within the noise. But on 16 of the engine's own long replies (17,053
+positions, up to 1,500 of context) the greedy pick differs from fp32's at 4.1 % of positions, 3-5 % at every depth -
+the float model is not at hand at those lengths, so whether half is worse there cannot be said, only that it is
+different. And the step: 2,318 against 2,339 us at one stream, best of three each, 1 %. Not worth a different answer
+at one in twenty-five positions. It stays off; for many slots (27 % of a 64-stream step is the state) it remains the
+option it was.
