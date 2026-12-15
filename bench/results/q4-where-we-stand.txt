@@ -1529,3 +1529,19 @@ below 2,048; above, 296 of 7,904 differ (the sums come in another order), the re
 against 86.99 / 86.16 %. The choice itself against the old one: 1 of 7,424,000 blocks not the same.
 Time to the first token still grows with the conversation, 1.2 s at 5,000 tokens: every turn reads all of it again.
 Not ported to 2B/9B: this selection is Qwen4's own.
+
+Past 8,192 tokens: the drafter's context was an array that ended there
+----------------------------------------------------------------------
+The drafter attends to the last 2,048 positions, but its keys and values were kept from position 0 in room for 8,192.
+Past that nothing new was absorbed and it drafted from a frozen context: 2 to 3 % of its guesses held, and a block cost
+more than the steps it stood for. The store is now a ring of 4,096 positions (p at p & 4095), so a text never outgrows it.
+Qwen4 35B-A3B, one stream over HTTP, ENGINE_CTX=16384, 500 tokens of HTML behind part of a source file, tok/s:
+  prompt      before   ring   no drafter
+      34       1,210  1,202          424
+   3,343       1,001    999          405
+   6,661       1,053  1,043          405
+   8,532         256  1,028          404
+  10,581         256  1,038          402
+  12,804         256  1,012          403
+The replies are the same in all three columns at every length.
+The 2B and 9B servers do not use this drafter.

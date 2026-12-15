@@ -30,7 +30,9 @@ namespace q4 {
 #endif
 static constexpr int dH = D_H, dI = D_I, dL = D_LAYERS, dQH = D_QH, dKVH = D_KVH, dHD = D_HD;
 static constexpr int dR = D_R, dTOPK = D_TOPK, dBLOCK = D_BLOCK, dTAPN = D_TAPN, dCG = D_CGROUP;
-static constexpr int dWIN = 2048, dMAXC = 8192;                 // the sliding window, and positions kept
+static constexpr int dWIN = 2048, dMAXC = 4096;                 // the sliding window, and the ring its keys and values live in:
+                                                                // position p at p & (dMAXC - 1), so a text never outgrows it
+static_assert((dMAXC & (dMAXC - 1)) == 0 && dMAXC >= dWIN + 64, "the ring holds the window and what a launch writes ahead of it");
 static constexpr int dSPL = dH / 256, dNSPL = D_NSPL;                    // blocks a position in the elementwise kernels
 static constexpr int dKV = dKVH * dHD, dQKV = dH + 2 * dKV, dCW = 2 * 2 * (dH / dCG);
 
@@ -106,7 +108,7 @@ __global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, con
     __syncthreads();
     kk[i] = k[i] * sh[0] * kn[i];
     __syncthreads();
-    const size_t o = (size_t)(pos0 + b) * dKV + (size_t)h * dHD;
+    const size_t o = (size_t)((pos0 + b) & (dMAXC - 1)) * dKV + (size_t)h * dHD;
     if (i < dHD / 2) {
         const float f = __powf((float)D_THETA, -2.0f * i / (float)dHD), c = __cosf((pos0 + b) * f), sn = __sinf((pos0 + b) * f);
         K[o + i] = kk[i] * c - kk[i + dHD / 2] * sn; K[o + i + dHD / 2] = kk[i] * sn + kk[i + dHD / 2] * c;
@@ -140,7 +142,7 @@ __global__ void d_attn_part(const float *qkv, const float *K, const float *V, fl
     for (int g = 0; g < 8; ++g) {
         const int j = w + 4 * g;
         const float *k = own ? qkv + (size_t)min(j, dBLOCK - 1) * dQKV + dH + (size_t)kvh * dHD
-                             : K + (size_t)(c0 + c * dAK + j) * dKV + (size_t)kvh * dHD;
+                             : K + (size_t)((c0 + c * dAK + j) & (dMAXC - 1)) * dKV + (size_t)kvh * dHD;
         kk[g] = *(const float4 *)(k + 4 * lane);
     }
     const float scale = rsqrtf((float)dHD);
@@ -189,7 +191,7 @@ __global__ void d_attn_part(const float *qkv, const float *K, const float *V, fl
         for (int u = 0; u < 8; ++u) {
             const int j = j0 + u;
             v[u] = own ? qkv[(size_t)min(j, dBLOCK - 1) * dQKV + dH + dKV + (size_t)kvh * dHD + d]
-                       : V[(size_t)(c0 + c * dAK + j) * dKV + (size_t)kvh * dHD + d];
+                       : V[(size_t)((c0 + c * dAK + j) & (dMAXC - 1)) * dKV + (size_t)kvh * dHD + d];
         }
         #pragma unroll
         for (int u = 0; u < 8; ++u)
@@ -241,7 +243,7 @@ __global__ void d_attn(const float *qkv, const float *K, const float *V, float *
     const int c0 = nctx > dWIN ? nctx - dWIN : 0, nc = nctx - c0, nk = nc + b + 1;
     float m = -1e30f;
     for (int j = t; j < nk; j += blockDim.x) {
-        const float *k = j < nc ? K + (size_t)(c0 + j) * dKV + (size_t)kvh * dHD
+        const float *k = j < nc ? K + (size_t)((c0 + j) & (dMAXC - 1)) * dKV + (size_t)kvh * dHD
                                 : qkv + (size_t)(j - nc) * dQKV + dH + (size_t)kvh * dHD;
         float a = 0;
         for (int i = 0; i < dHD; ++i) a += q[i] * k[i];
@@ -258,7 +260,7 @@ __global__ void d_attn(const float *qkv, const float *K, const float *V, float *
     __syncthreads();
     float a = 0;
     for (int j = 0; j < nk; ++j)
-        a += sc[j] * (j < nc ? V[(size_t)(c0 + j) * dKV + (size_t)kvh * dHD + t]
+        a += sc[j] * (j < nc ? V[(size_t)((c0 + j) & (dMAXC - 1)) * dKV + (size_t)kvh * dHD + t]
                              : qkv[(size_t)(j - nc) * dQKV + dH + dKV + (size_t)kvh * dHD + t]);
     out[(size_t)b * dH + (size_t)h * dHD + t] = a * one;
 }
@@ -730,7 +732,6 @@ struct Drafter {
     // their five taps, fused by fc and normed, become one key and one value a layer.
     void absorb(int ncols, int B, int pos0, int c0 = 0) {      // c0: the first of those columns in the launch
         for (; ncols > dBLOCK; ncols -= dBLOCK, pos0 += dBLOCK, c0 += dBLOCK) absorb(dBLOCK, B, pos0, c0);
-        if (pos0 + ncols > dMAXC) return;
         cudaStream_t s = e->s;
         if (graphs && c0 == 0 && !dumpdir && !timed) {       // the hot case: the columns of a block
             hin[9] = pos0; hin[10] = ncols;
@@ -756,7 +757,7 @@ struct Drafter {
     // context (the rows past the accepted ones sit above the context's end and the next launch writes over them),
     // the device counts what held, and the next block is proposed from the pick after it. One wait a round, not
     // three, and the host is back with the tokens and the next guesses together. After it the caller sets nctx to
-    // pos0 + accepted + 1. False: not this time (a dump, a timed run, the context full) - absorb and propose as before.
+    // pos0 + accepted + 1. False: not this time (a dump, a timed run) - absorb and propose as before.
     std::map<int, cudaGraphExec_t> tg; bool tails = !getenv("D_TAIL") || atoi(getenv("D_TAIL"));
     // THE ABSORB INSIDE THE TARGET'S LAUNCH. The absorb reads the taps alone, and the last tap is written as layer 36
     // begins: four layers and the head before the launch ends. A launch captured with the hook (absorb_branch) has
@@ -766,7 +767,7 @@ struct Drafter {
     bool abr = !getenv("D_ABR") || atoi(getenv("D_ABR")); cudaStream_t as = nullptr; cudaEvent_t fev = nullptr, jev = nullptr;
     bool br() const { return abr && apar && wrot && graphs && tails && !dumpdir && !timed && as; }
     bool tail_ctl(int n, int pos0, const int *col, int kmax, bool want) {
-        const bool ok = want && br() && n <= dBLOCK && pos0 + n <= dMAXC;
+        const bool ok = want && br() && n <= dBLOCK;
         hin[9] = pos0; hin[10] = ok ? n : 0; hin[11] = kmax; for (int i = 0; i < n && i < dBLOCK; ++i) hin[12 + i] = col[i];
         return ok;
     }
@@ -778,7 +779,7 @@ struct Drafter {
     }
     std::map<int, cudaGraphExec_t> tgb;
     bool tail(int n, int B, int pos0, const int *col, int kmax) {
-        if (!tails || !graphs || dumpdir || timed || n > dBLOCK || pos0 + n > dMAXC) return false;
+        if (!tails || !graphs || dumpdir || timed || n > dBLOCK) return false;
         cudaStream_t s = e->s;
         if (br()) {                                          // the launch absorbed (tail_ctl wrote these before it)
             if (hin[9] != pos0 || hin[10] != n) return false;
