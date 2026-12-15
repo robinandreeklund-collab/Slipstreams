@@ -1204,6 +1204,13 @@ __global__ void k4_gdn_qk(const float *qkv, float *qkn) { PDL_WAIT();
 // is one bit now and then and a different token a hundred positions later. This is the form the step had: a chunk
 // agrees with the steps on 256 of 256 picks with it and on 251 with the other one.
 __device__ __forceinline__ float GDN_UPD(float s, float dec, float k, float delta) { return fmaf(s, dec, __fmul_rn(k, delta)); }
+// A partial sum over 32 keys is GCH interleaved chains, joined as (c0 + c1) + (c2 + c3): in one chain every addition waits
+// four cycles for the one before, and a long prompt's state is nothing but such waits. Every form of the state adds so.
+#ifndef Q4_GCH
+#define Q4_GCH 4
+#endif
+constexpr int GCH = Q4_GCH;
+__device__ __forceinline__ float gdn_join(const float *a) { return GCH == 4 ? (a[0] + a[GCH > 1]) + (a[GCH > 2 ? 2 : 0] + a[GCH > 3 ? 3 : 0]) : GCH == 2 ? a[0] + a[GCH > 1] : a[0]; }
 // M: slots of the recurrent state, at least 1. Slot p % M holds the state AFTER position p, so a position reads
 // the slot the position before it wrote and writes its own. Every element of the state is written at every
 // position already, so reading one slot and writing another costs not one byte more - what the slots buy is a
@@ -1224,11 +1231,11 @@ __global__ void k4_gdn_seq(const float *qkv, const float *qkn, const float *meta
         const float *qs = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD, *ks = qs + gLD;
         const float v = qkv[(size_t)b * gCONV + 2 * gKH * gLD + h * gLD + d];
         const float dec = meta[(size_t)b * 2 * gVH + h], beta = meta[(size_t)b * 2 * gVH + gVH + h];
-        float ska[Q4_GS] = {}, oa[Q4_GS] = {};
+        float ska[Q4_GS][GCH] = {}, oa[Q4_GS][GCH] = {};
         for (int kk = 0; kk < gLD; kk += Q4_GS)
             #pragma unroll
-            for (int u = 0; u < Q4_GS; ++u) ska[u] = fmaf(sld(S, (kk + u) * (size_t)gLD + d) * dec, ks[kk + u], ska[u]);
-        float sk = 0; for (int u = 0; u < Q4_GS; ++u) sk += ska[u];
+            for (int u = 0; u < Q4_GS; ++u) ska[u][kk / Q4_GS % GCH] = fmaf(sld(S, (kk + u) * (size_t)gLD + d) * dec, ks[kk + u], ska[u][kk / Q4_GS % GCH]);
+        float sk = 0; for (int u = 0; u < Q4_GS; ++u) sk += gdn_join(ska[u]);
         const float delta = (v - sk) * beta;
         for (int kk = 0; kk < gLD; kk += Q4_GS)
             #pragma unroll
@@ -1236,8 +1243,8 @@ __global__ void k4_gdn_seq(const float *qkv, const float *qkn, const float *meta
 #if !Q4_NOWRITE
                 sst(Sw, (kk + u) * (size_t)gLD + d, sn);
 #endif
-                oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
-        float o = 0; for (int u = 0; u < Q4_GS; ++u) o += oa[u];
+                oa[u][kk / Q4_GS % GCH] = fmaf(sn, qs[kk + u], oa[u][kk / Q4_GS % GCH]); }
+        float o = 0; for (int u = 0; u < Q4_GS; ++u) o += gdn_join(oa[u]);
         out[(size_t)b * gOUT + h * gLD + d] = o;
     }
 }
@@ -1307,11 +1314,11 @@ __global__ void k4_gdn_lazy(const float *qkv, const float *qkn, const float *met
         const float *qs = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD, *ks = qs + gLD;
         const float v = qkv[(size_t)b * gCONV + 2 * gKH * gLD + h * gLD + d];
         const float dec = meta[(size_t)b * 2 * gVH + h], beta = meta[(size_t)b * 2 * gVH + gVH + h];
-        float ska = 0, oa = 0;
-        for (int kk = u; kk < gLD; kk += 4) ska = fmaf(st[kk][dl] * dec, ks[kk], ska);
-        const float delta = (v - gdn_sum4(ska, u)) * beta;
-        for (int kk = u; kk < gLD; kk += 4) { const float sn = GDN_UPD(st[kk][dl], dec, ks[kk], delta); st[kk][dl] = sn; oa = fmaf(sn, qs[kk], oa); }
-        const float o = gdn_sum4(oa, u);
+        float skc[GCH] = {}, oac[GCH] = {};
+        for (int kk = u; kk < gLD; kk += 4) skc[kk / 4 % GCH] = fmaf(st[kk][dl] * dec, ks[kk], skc[kk / 4 % GCH]);
+        const float delta = (v - gdn_sum4(gdn_join(skc), u)) * beta;
+        for (int kk = u; kk < gLD; kk += 4) { const float sn = GDN_UPD(st[kk][dl], dec, ks[kk], delta); st[kk][dl] = sn; oac[kk / 4 % GCH] = fmaf(sn, qs[kk], oac[kk / 4 % GCH]); }
+        const float o = gdn_sum4(gdn_join(oac), u);
         if (u == 0) out[(size_t)b * gOUT + h * gLD + d] = o;
         if (!commit && i == 0) {                               // what is settled goes back BEFORE a guess touches it
             __syncthreads();
@@ -1381,13 +1388,91 @@ __global__ void __launch_bounds__(4 * QC) k4_gdn_lazyr(const float *qkv, const f
         for (int r = 0; r < gLD / 4; ++r) { kr[r] = kn[r]; qr[r] = qn[r]; }
         const float v = vn, dec = dn, beta = bn;
         if (i + 1 < sg.n) fetch(b + 1);
-        float ska = 0, oa = 0;
+        float skc[GCH] = {}, oac[GCH] = {};
         #pragma unroll
-        for (int r = 0; r < gLD / 4; ++r) ska = fmaf(sv[r] * dec, kr[r], ska);
-        const float delta = (v - gdn_sum4(ska, u)) * beta;
+        for (int r = 0; r < gLD / 4; ++r) skc[r % GCH] = fmaf(sv[r] * dec, kr[r], skc[r % GCH]);
+        const float delta = (v - gdn_sum4(gdn_join(skc), u)) * beta;
         #pragma unroll
-        for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, kr[r], delta); sv[r] = sn; oa = fmaf(sn, qr[r], oa); }
-        const float o = gdn_sum4(oa, u);
+        for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, kr[r], delta); sv[r] = sn; oac[r % GCH] = fmaf(sn, qr[r], oac[r % GCH]); }
+        const float o = gdn_sum4(gdn_join(oac), u);
+        if (u == 0) out[(size_t)b * gOUT + h * gLD + d] = o;
+        if (!commit && i == 0) { put(); __syncthreads(); }
+        else if (!commit) {
+            float *e = gdn_log(lg, par, i - 1, h);
+            if (u == 0) e[1 + gLD + d] = delta;
+            if (d0 == 0) { for (int x = t; x < gLD; x += NT) e[1 + x] = ks[x]; if (t == 0) e[0] = dec; }
+        }
+    }
+    if (commit) put();
+}
+// k4_gdn_lazyr for a prompt, with a column's keys on 8 threads (16 are no quicker than 4). The time of k4_gdn_lazyr goes with its instructions,
+// some 400 a warp and column, and a multiprocessor had four warps of it, one for each of its schedulers: a warp cannot
+// start an instruction every cycle, so most of the cycles went by empty. Thread u holds the keys u, u + NL, ...; the 16
+// chains (kk mod 16) are those of gdn_join and gdn_sum4, so every float is k4_gdn_lazyr's.
+static_assert(Q4_GS * GCH == 16, "gdn_sumn's sixteen chains");
+template <int NL>
+__device__ __forceinline__ float gdn_sumn(const float *a, int u) {
+    if (NL == 4) return gdn_sum4((a[0] + a[16 / NL > 1]) + (a[16 / NL > 2 ? 2 : 0] + a[16 / NL > 3 ? 3 : 0]), u);
+    float s;
+    if (NL == 8) { s = a[0]; float z = a[16 / NL > 1]; s += __shfl_xor_sync(0xffffffffu, s, 4); z += __shfl_xor_sync(0xffffffffu, z, 4); s += z; }   // c0 + c1 over the lanes, c2 + c3 likewise
+    else { s = a[0]; s += __shfl_xor_sync(0xffffffffu, s, 4); s += __shfl_xor_sync(0xffffffffu, s, 8); }
+    return gdn_sum4(s, u & 3);
+}
+template <int QC, int NL>
+__global__ void __launch_bounds__(NL * QC) k4_gdn_lazyn(const float *qkv, const float *qkn, const float *meta, Sty *Sg, float *out, const Seg *segs, float *lg, const Pend *pend, int M) {
+    // Before the wait: the state, and the replay of the last launch's held columns from its log - all written by
+    // launches before this one. Only the columns' q, k, v, decay and beta (the kernels just before) wait.
+    constexpr int NB = gLD / QC, NT = NL * QC, NK = gLD / NL;
+    __shared__ __align__(16) float st[gLD][QC];
+    const int si = blockIdx.x / (gVH * NB), bx = blockIdx.x % (gVH * NB);
+    const Seg sg = segs[si]; const Pend pd = pend[si]; lg += pd.lane * gLOGL;
+    if (sg.n == 0 && pd.np == 0) return;
+    const int h = bx / NB, d0 = (bx % NB) * QC, t = threadIdx.x, dl = t / NL, u = t % NL, d = d0 + dl, kh = h / (gVH / gKH);
+    Sty *const S = Sg + ((size_t)sg.slot * M * gVH + h) * gLD * gLD;
+    for (int x = t; x < gLD * QC / 4; x += NT) { const int row = x / (QC / 4), c = (x % (QC / 4)) * 4; *(float4 *)&st[row][c] = *(const float4 *)(S + (size_t)row * gLD + d0 + c); }
+    __syncthreads();
+    float sv[NK];
+    #pragma unroll
+    for (int r = 0; r < NK; ++r) sv[r] = st[NL * r + u][dl];
+    auto put = [&]() {                                         // registers -> shared -> the committed state
+        __syncthreads();
+        #pragma unroll
+        for (int r = 0; r < NK; ++r) st[NL * r + u][dl] = sv[r];
+        __syncthreads();
+        for (int x = t; x < gLD * QC / 4; x += NT) { const int row = x / (QC / 4), c = (x % (QC / 4)) * 4; *(float4 *)(S + (size_t)row * gLD + d0 + c) = *(const float4 *)&st[row][c]; }
+    };
+    const int np = pd.np > 0 ? pd.np - 1 : 0, par = pd.par; const bool commit = pd.commit && sg.n > 0;
+    for (int i = 0; i < np; ++i) {
+        const float *e = gdn_log(lg, 1 - par, i, h); const float dec = e[0], delta = e[1 + gLD + d];
+        #pragma unroll
+        for (int r = 0; r < NK; ++r) sv[r] = GDN_UPD(sv[r], dec, e[1 + NL * r + u], delta);
+    }
+    if (np && sg.n == 0) put();
+    PDL_WAIT();
+    float kn[NK], qn[NK], vn = 0, dn = 0, bn = 0;
+    auto fetch = [&](int b) {
+        const float *qs = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD, *ks = qs + gLD;
+        #pragma unroll
+        for (int r = 0; r < NK; ++r) { kn[r] = ks[NL * r + u]; qn[r] = qs[NL * r + u]; }
+        vn = qkv[(size_t)b * gCONV + 2 * gKH * gLD + h * gLD + d];
+        dn = meta[(size_t)b * 2 * gVH + h]; bn = meta[(size_t)b * 2 * gVH + gVH + h];
+    };
+    if (sg.n) fetch(sg.col0);
+    for (int i = 0; i < sg.n; ++i) {
+        const int b = sg.col0 + i;
+        const float *ks = qkn + ((size_t)b * 2 * gKH + 2 * kh) * gLD + gLD;
+        float kr[NK], qr[NK];
+        #pragma unroll
+        for (int r = 0; r < NK; ++r) { kr[r] = kn[r]; qr[r] = qn[r]; }
+        const float v = vn, dec = dn, beta = bn;
+        if (i + 1 < sg.n) fetch(b + 1);
+        float skc[16 / NL] = {}, oac[16 / NL] = {};
+        #pragma unroll
+        for (int r = 0; r < NK; ++r) skc[r % (16 / NL)] = fmaf(sv[r] * dec, kr[r], skc[r % (16 / NL)]);
+        const float delta = (v - gdn_sumn<NL>(skc, u)) * beta;
+        #pragma unroll
+        for (int r = 0; r < NK; ++r) { const float sn = GDN_UPD(sv[r], dec, kr[r], delta); sv[r] = sn; oac[r % (16 / NL)] = fmaf(sn, qr[r], oac[r % (16 / NL)]); }
+        const float o = gdn_sumn<NL>(oac, u);
         if (u == 0) out[(size_t)b * gOUT + h * gLD + d] = o;
         if (!commit && i == 0) { put(); __syncthreads(); }
         else if (!commit) {
@@ -1438,18 +1523,18 @@ __global__ void k4_gdn_state(const float *qkv, const float *meta, const float *p
     float sv[gLD];
     #pragma unroll
     for (int kk = 0; kk < gLD; ++kk) sv[kk] = sld(S, kk * (size_t)gLD + d);
-    float ska[Q4_GS] = {}, oa[Q4_GS] = {};
+    float ska[Q4_GS][GCH] = {}, oa[Q4_GS][GCH] = {};
     #pragma unroll
     for (int kk = 0; kk < gLD; kk += Q4_GS)
         #pragma unroll
-        for (int u = 0; u < Q4_GS; ++u) ska[u] = fmaf(sv[kk + u] * dec, ks[kk + u], ska[u]);
-    float sk = 0; for (int u = 0; u < Q4_GS; ++u) sk += ska[u];
+        for (int u = 0; u < Q4_GS; ++u) ska[u][kk / Q4_GS % GCH] = fmaf(sv[kk + u] * dec, ks[kk + u], ska[u][kk / Q4_GS % GCH]);
+    float sk = 0; for (int u = 0; u < Q4_GS; ++u) sk += gdn_join(ska[u]);
     const float delta = (v - sk) * beta;
     #pragma unroll
     for (int kk = 0; kk < gLD; kk += Q4_GS)
         #pragma unroll
-        for (int u = 0; u < Q4_GS; ++u) { const float sn = GDN_UPD(sv[kk + u], dec, ks[kk + u], delta); sst(Sw, (kk + u) * (size_t)gLD + d, sn); oa[u] = fmaf(sn, qs[kk + u], oa[u]); }
-    float o = 0; for (int u = 0; u < Q4_GS; ++u) o += oa[u];
+        for (int u = 0; u < Q4_GS; ++u) { const float sn = GDN_UPD(sv[kk + u], dec, ks[kk + u], delta); sst(Sw, (kk + u) * (size_t)gLD + d, sn); oa[u][kk / Q4_GS % GCH] = fmaf(sn, qs[kk + u], oa[u][kk / Q4_GS % GCH]); }
+    float o = 0; for (int u = 0; u < Q4_GS; ++u) o += gdn_join(oa[u]);
     const float on = block_sum_w<gLD / 32>(o * o, redo);
     out[(size_t)b * gOUT + h * gLD + d] = gnorm[d] * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(proj[(size_t)b * stride + gCONV + h * gLD + d]);
 }
@@ -1496,18 +1581,18 @@ __global__ void __cluster_dims__(4, 1, 1) k4_gdn_state4(const float *qkv, const 
     float sv[gLD / 4];
     #pragma unroll
     for (int r = 0; r < gLD / 4; ++r) sv[r] = sld(S, (size_t)(4 * r + w) * gLD + d);   // key 4r + w: remainder w
-    float ska = 0;
+    float skc[GCH] = {};
     #pragma unroll
-    for (int r = 0; r < gLD / 4; ++r) ska = fmaf(sv[r] * dec, ks[4 * r + w], ska);
-    ps[w][lane] = ska;
+    for (int r = 0; r < gLD / 4; ++r) skc[r % GCH] = fmaf(sv[r] * dec, ks[4 * r + w], skc[r % GCH]);
+    ps[w][lane] = gdn_join(skc);
     __syncthreads();
     const float sk = ((ps[0][lane] + ps[1][lane]) + ps[2][lane]) + ps[3][lane];   // 0 + s0 + s1 + s2 + s3, as there
     const float v = c[2 * gKH * gLD + h * gLD + d];
     const float delta = (v - sk) * beta;
-    float oa = 0;
+    float oac[GCH] = {};
     #pragma unroll
-    for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, ks[4 * r + w], delta); sst(Sw, (size_t)(4 * r + w) * gLD + d, sn); oa = fmaf(sn, qs[4 * r + w], oa); }
-    po[w][lane] = oa;
+    for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, ks[4 * r + w], delta); sst(Sw, (size_t)(4 * r + w) * gLD + d, sn); oac[r % GCH] = fmaf(sn, qs[4 * r + w], oac[r % GCH]); }
+    po[w][lane] = gdn_join(oac);
     __syncthreads();
     const float o = ((po[0][lane] + po[1][lane]) + po[2][lane]) + po[3][lane];
     if (w == 0) sq[lane] = o * o;
@@ -1583,17 +1668,17 @@ __global__ void __cluster_dims__(4, 1, 1) k4_gdn_cs4(const float *proj, int stri
         for (int o = 16; o > 0; o >>= 1) nk += __shfl_xor_sync(0xffffffffu, nk, o); }
     qs[t] = q * (1.0f / sqrtf(nq + 1e-6f)) / sqrtf((float)gLD); ks[t] = k * (1.0f / sqrtf(nk + 1e-6f));
     __syncthreads();
-    float ska = 0;
+    float skc[GCH] = {};
     #pragma unroll
-    for (int r = 0; r < gLD / 4; ++r) ska = fmaf(sv[r] * dec, ks[4 * r + w], ska);
-    ps[w][lane] = ska;
+    for (int r = 0; r < gLD / 4; ++r) skc[r % GCH] = fmaf(sv[r] * dec, ks[4 * r + w], skc[r % GCH]);
+    ps[w][lane] = gdn_join(skc);
     __syncthreads();
     const float sk = ((ps[0][lane] + ps[1][lane]) + ps[2][lane]) + ps[3][lane];
     const float delta = (v - sk) * beta;
-    float oa = 0;
+    float oac[GCH] = {};
     #pragma unroll
-    for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, ks[4 * r + w], delta); sst(Sw, (size_t)(4 * r + w) * gLD + d, sn); oa = fmaf(sn, qs[4 * r + w], oa); }
-    po[w][lane] = oa;
+    for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, ks[4 * r + w], delta); sst(Sw, (size_t)(4 * r + w) * gLD + d, sn); oac[r % GCH] = fmaf(sn, qs[4 * r + w], oac[r % GCH]); }
+    po[w][lane] = gdn_join(oac);
     __syncthreads();
     const float o = ((po[0][lane] + po[1][lane]) + po[2][lane]) + po[3][lane];
     if (w == 0) sq[lane] = o * o;
@@ -1698,13 +1783,13 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(cons
         }
         qs[t] = q * (1.0f / sqrtf(nq + 1e-6f)) / sqrtf((float)gLD); ks[t] = k * (1.0f / sqrtf(nk + 1e-6f));
         __syncthreads();
-        float ska = 0, oa = 0;
+        float skc[GCH] = {}, oac[GCH] = {};
         #pragma unroll
-        for (int r = 0; r < gLD / 4; ++r) ska = fmaf(sv[r] * dec, ks[4 * r + u], ska);
-        const float delta = (v - gdn_sum4(ska, u)) * beta;
+        for (int r = 0; r < gLD / 4; ++r) skc[r % GCH] = fmaf(sv[r] * dec, ks[4 * r + u], skc[r % GCH]);
+        const float delta = (v - gdn_sum4(gdn_join(skc), u)) * beta;
         #pragma unroll
-        for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, ks[4 * r + u], delta); sv[r] = sn; oa = fmaf(sn, qs[4 * r + u], oa); }
-        const float o = gdn_sum4(oa, u);
+        for (int r = 0; r < gLD / 4; ++r) { const float sn = GDN_UPD(sv[r], dec, ks[4 * r + u], delta); sv[r] = sn; oac[r % GCH] = fmaf(sn, qs[4 * r + u], oac[r % GCH]); }
+        const float o = gdn_sum4(gdn_join(oac), u);
         if (u == 0) sq[i & 1][dl] = o * o;
         cl_sync();
         {   // the output norm's tree across the cluster (cs4's), in every warp: no barrier to hand its sum over
@@ -2233,6 +2318,7 @@ __global__ void k4_groupw(const int *sel, int nstreams, XJob *j1, XJob *j2, int 
         loc[q] = base[x] * 8 + at;
     }
 }
+#include "q4_wide.cuh"
 __global__ void k4_group(const int *sel, int nsel, int *lst, int nstreams, XJob *j1, XJob *j2, int *loc, int *njobs) { PDL_WAIT();
     // The jobs before an expert's were a loop over the experts before it in shared memory - 255 reads in a row for
     // the last thread, 3.4 us a layer in a draft launch. A scan over the warps instead: the same integers.
@@ -2624,7 +2710,7 @@ struct Engine4 {
     // graph captured without it is for positions below aBUDGET only, and spends nothing on the choice.
     bool beyond = true; int *alist = nullptr; int lng = 0, each = 0; Room rm{};      // lng: the context slot 0 gets, set before load
     float *aW = nullptr, *aMS = nullptr; bool attn_old = getenv("Q4_ATTN_OLD") != nullptr;   // the attention in blocks of keys; Q4_ATTN_OLD: a key at a time
-    float *qkv, *meta, *gout, *qn, *iqb, *score, *asc, *aout; unsigned char *keep; signed char *x8, *x8s, *x8e; XJob *j1, *j2; int *loc, *njobs, *lst; bool grouped = false;
+    float *qkv, *meta, *gout, *qn, *iqb, *score, *asc, *aout; unsigned char *keep; signed char *x8, *x8s, *x8e; XJob *j1, *j2; int *loc, *njobs, *lst; bool grouped = false; unsigned *wmask; unsigned short *wcnt, *wpre; int *wbase; WJob *wjob;
     cudaStream_t s = nullptr;
     // --profile: every stage is launched PROF times in a row between two synchronizations and its time is the mean.
     // (A synchronization costs more than most stages here, so timing single launches says nothing.) The state is
@@ -2668,7 +2754,7 @@ struct Engine4 {
         const int nch = B * mTOPK;
         std::vector<int> loch(nch), selh(nch);
         cal_read(loch.data(), loc, (size_t)nch * 4); cal_read(selh.data(), sel, (size_t)nch * 4);
-        std::vector<char> all((size_t)J * 8 * cols); std::vector<float> allt((size_t)J * 8 * 2);
+        std::vector<char> all((size_t)jcap(J) * 8 * cols); std::vector<float> allt((size_t)jcap(J) * 8 * 2);
         cal_read(all.data(), x8e, all.size()); cal_read(allt.data(), xte, allt.size() * 4);
         calb.resize((size_t)nch * cols + (size_t)nch * 8);
         for (int ch = 0; ch < nch; ++ch) {
@@ -2727,6 +2813,7 @@ struct Engine4 {
         CK(cudaSetDeviceFlags(cudaDeviceMapHost));
         CK(cudaStreamCreate(&s)); s0 = s2 = s3 = s; if (!prof && !skip && !getenv("Q4_NOFORK")) CK(cudaStreamCreate(&s2));
         CK(cudaFuncSetAttribute(k4_mix_upw<UWC, UWJ, UWO>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sizeof(MixW<UWC, UWJ, UWO>)));
+        CK(cudaFuncSetAttribute(k_mms<2, 4, true, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, 65536)); CK(cudaFuncSetAttribute(k_mms<3, 4, true, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, 65536)); CK(cudaFuncSetAttribute(k_mms<4, 4, true, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, 65536));
         CK(cudaFuncSetAttribute(k4_mix_upw<64, 16, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)sizeof(MixW<64, 16, 4>)));
 
         if (getenv("Q4_STAMP")) CK(cudaMalloc(&stampd, 4096 * 8));
@@ -2768,19 +2855,19 @@ struct Engine4 {
         hs = z<float>((size_t)B8 * K4); hn = z<float>((size_t)B8 * K4); xf = z<float>((size_t)B8 * nH); inj = z<float>(B8 * nHC); xt = z<float>(B8 * 2);
         const int kmax = std::max(std::max(K4, gOUT), aOUT), pmax = std::max(gNIN, aNQKV);
         x8 = z<signed char>((size_t)B8 * kmax); ymix = z<float>((size_t)B8 * MIXN); mpart = z<float>((size_t)B8 * (K4 / 512) * MIXN); proj = z<float>((size_t)B8 * pmax); yout = z<float>((size_t)B8 * nH);
-        ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); ykv = z<float>((size_t)B8 * 5 * nH); logits = z<float>((size_t)B8 * nV); tops = z<Top>((size_t)B8 * (nV / 16));
-        x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); x8e = z<signed char>((size_t)J * 8 * mI); xte = z<float>(J * 8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8);
+        ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); ykv = z<float>((size_t)B8 * 5 * nH); const int hB = std::max((NS + 7) / 8 * 8, std::min(B8, 512)); logits = z<float>((size_t)hB * nV); tops = z<Top>((size_t)hB * (nV / 16));   // the head is never put on more columns
+        x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); x8e = z<signed char>((size_t)jcap(J) * 8 * mI); xte = z<float>((size_t)jcap(J) * 8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8); wmask = z<unsigned>((size_t)TMAX * mE * 2); wcnt = z<unsigned short>((size_t)mE * TMAX); wpre = z<unsigned short>((size_t)mE * TMAX); wbase = z<int>(mE); wjob = z<WJob>(wide_cap(B8, 4) + 1);
         ccol = z<Col>(cap); cseg = z<Seg>(cap); cpick = z<int>(cap); pgv = z<float>((size_t)cap * K4); pgn = z<float>((size_t)cap * K4); qkn = z<float>((size_t)cap * 2 * gKH * gLD);
         CK(cudaHostAlloc(&hpend, std::max(cap, 1) * sizeof(Pend), cudaHostAllocMapped)); pendd = z<Pend>(std::max(cap, 1));
         CK(cudaHostAlloc(&hcol, std::max(cap, 1) * sizeof(Col), cudaHostAllocMapped)); CK(cudaHostAlloc(&hseg, std::max(cap, 1) * sizeof(Seg), cudaHostAllocMapped)); CK(cudaHostAlloc(&hpick, std::max(cap, 1) * sizeof(int), cudaHostAllocMapped));
         CK(cudaHostGetDevicePointer(&hcol_d, hcol, 0)); CK(cudaHostGetDevicePointer(&hseg_d, hseg, 0)); CK(cudaHostGetDevicePointer(&hpend_d, hpend, 0)); CK(cudaHostGetDevicePointer(&hpick_d, hpick, 0));
         chunk_clear();
-        yg = z<float>((size_t)J * 8 * 2 * mI); yd = z<float>((size_t)J * 8 * nH); wsel = z<float>(J); sgw = z<float>(B8); j1 = z<XJob>(J); j2 = z<XJob>(J);
+        yg = z<float>((size_t)jcap(J) * 8 * 2 * mI); yd = z<float>((size_t)jcap(J) * 8 * nH); wsel = z<float>(J); sgw = z<float>(B8); j1 = z<XJob>(J); j2 = z<XJob>(J);
         qkv = z<float>((size_t)B * gCONV); meta = z<float>((size_t)B * 2 * gVH); gout = z<float>((size_t)B8 * gOUT);
-        qn = z<float>((size_t)B * aQH * aHD); iqb = z<float>((size_t)B * aIH * aID); score = z<float>((size_t)B * (ctx / aRATIO)); if (attn_old) { keep = z<unsigned char>((size_t)B * (ctx / aRATIO)); asc = z<float>((size_t)B * aQH * ctx); }
+        qn = z<float>((size_t)B * aQH * aHD); iqb = z<float>((size_t)B * aIH * aID); const int aB = std::max(NS, std::min(B, aSLICE)); score = z<float>((size_t)aB * (ctx / aRATIO)); if (attn_old) { keep = z<unsigned char>((size_t)B * (ctx / aRATIO)); asc = z<float>((size_t)B * aQH * ctx); }
         aout = z<float>((size_t)B8 * aOUT);
         xtg = z<float>((size_t)B8 * 4); xtw = z<float>((size_t)B8 * XTW);
-        aW = z<float>((size_t)B * aKVH * anck(ctx) * aHK * aHD); aMS = z<float>((size_t)B * aKVH * anck(ctx) * aHK * 2); alist = z<int>((size_t)B * aCAP);
+        aW = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * aHD); aMS = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * 2); alist = z<int>((size_t)B * aCAP);
         configure(NS);
         std::vector<int> h0(2 * B8, tEOS); CK(cudaMemcpy(hist, h0.data(), h0.size() * 4, cudaMemcpyHostToDevice));
     }
@@ -2832,8 +2919,14 @@ struct Engine4 {
     int mmwide = getenv("Q4_MMWIDE") ? atoi(getenv("Q4_MMWIDE")) : 8;   // the experts' products too
     int attper = getenv("Q4_ATTPER") ? atoi(getenv("Q4_ATTPER")) : 9;      // chunks of keys a block of the attention goes through in a wide launch
     int partw = getenv("Q4_PARTW") ? atoi(getenv("Q4_PARTW")) : 8, upw = getenv("Q4_UPW") ? atoi(getenv("Q4_UPW")) : 8;   // launches wider than this: the prompt's form of the attention and of the gate's up-and-mix
+    int gdnl = getenv("Q4_GDNL") ? atoi(getenv("Q4_GDNL")) : 8;            // threads a column of the state in a wide launch (4: k4_gdn_lazyr)
     int nww = getenv("Q4_NWW") ? atoi(getenv("Q4_NWW")) : 128;   // wider than that: the gate's norm a block a rotation group
     int cl4max = getenv("Q4_CL4") ? atoi(getenv("Q4_CL4")) : 5;   // 1 to 4 columns faster so (2.42 -> 2.38, 3.04 -> 2.93, 3.41 -> 3.33, 3.48 -> 3.44 ms a launch), six even, eight slower
+    // Jobs of eight there can be: an expert's last is all that can be short of eight columns. And a launch's attention goes
+    // aSLICE columns at a time, so that its scores and partial sums (300 KB a column) do not grow with the launch.
+    static int jcap(int J) { return std::min(J, (J + 7 * mE) / 8); }
+    static constexpr int aSLICE = 256;
+    int widex = getenv("Q4_WIDEX") ? atoi(getenv("Q4_WIDEX")) : 384;       // launches this wide: the experts by q4_wide.cuh
     void configure(int n) { B = n; B8 = (B + 7) / 8 * 8; J = B * mTOPK; grouped = B >= gmin && !getenv("Q4_NOGROUP"); }
     // The n-gram table: the shards, one after the other, in pinned host memory that the device addresses directly.
     void load_table(const std::string &dir) {
@@ -2976,8 +3069,16 @@ struct Engine4 {
     void mx(const QT &M, int N, const signed char *x, const float *xtp, float *y, const XJob *jobs, int ystride, int ng = 1, int xts = 2, int early = 0) {
         const int KT = M.K / 512, SL = std::min(KT, 4);
         const int RW = rw_over > 0 ? rw_over : std::max(1, (B > 8 ? 16 : mxw) / SL);
-        const int J = std::min(this->J, (this->J + 7 * mE) / 8), grid = (N + RW * 16 - 1) / (RW * 16) * J;   // an expert's last job is all that can be short of eight columns, so this many jobs at most
+        const int J = jcap(this->J), grid = (N + RW * 16 - 1) / (RW * 16) * J;   // an expert's last job is all that can be short of eight columns, so this many jobs at most
         const size_t sm = (size_t)RW * SL * 32 * 16;
+        if (B >= widex && (ng == 1 || ng == M.K / 512)) {       // 32 columns an unpacked tile
+            const int nw = wide_cap(B, 4), n16 = N / 16;
+#define Q4WX(C) if (ng > 1) k_mms<C, 4, true, 4><<<(n16 + 63) / 64 * nw, 512, 65536, s>>>(M.T, x, xtp, M.srow, y, jobs, wjob, N, M.K, nw, 16, ystride, xts, njobs + 1); \
+                else k_mmz<C, 4, false><<<(n16 + 7) / 8 * nw, 256, 16384, s>>>(M.T, x, xtp, M.srow, y, jobs, wjob, N, M.K, nw, 8, ystride, xts, njobs + 1)
+            if (M.code == 2) { Q4WX(2); } else if (M.code == 3) { Q4WX(3); } else { Q4WX(4); }
+#undef Q4WX
+            return;
+        }
         if (B > mmwide && !gx_sel && (ng == 1 || ng == M.K / 512 && ng <= 4)) { wmm(M, N, x, xtp, y, jobs, J, ystride, ng, xts); return; }
 #define Q4MX(C) k_mmx<C><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, jobs, N, M.K, J, RW, SL, ystride, njobs, ng, xts, gx_sel ? 0 : early, gx_sel, this->J, j1, j2, loc, njobs)
         if (M.code == 2) Q4MX(2); else if (M.code == 3) Q4MX(3); else Q4MX(4);
@@ -3033,7 +3134,9 @@ struct Engine4 {
                     else if (B <= 8) k4_rlog<4, 4><<<(B + 3) / 4 * nb, 128, 0, s>>>(xf, route->router, route->sgate, rl, B);
                     else             k4_rlog<8, 4><<<B8 / 8 * nb, 128, 0, s>>>(xf, route->router, route->sgate, rl, B); });
                 run("router: choice", [&] { k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel, loc, njobs); });
-                if (grouped && !xgrp()) run("router: group", [&] { if (B > 8 && B <= GWC) k4_groupw<<<1, mE, 0, s>>>(sel, B, j1, j2, loc, njobs); else k4_group<<<1, mE, 0, s>>>(sel, J, lst, B, j1, j2, loc, njobs); });
+                if (grouped && !xgrp()) run("router: group", [&] { if (B >= widex) { const int nt = (B + TC - 1) / TC; k4_grpa<<<nt, 256, 0, s>>>(sel, B, wmask, wcnt);
+                        k4_grpb<<<1, 256, 0, s>>>(B, wcnt, wpre, wbase, j1, j2, njobs, wjob, njobs + 1, 4); k4_grpc<<<nt, 256, 0, s>>>(sel, B, wmask, wpre, wbase, j1, j2, loc); }
+                    else if (B > 8 && B <= GWC) k4_groupw<<<1, mE, 0, s>>>(sel, B, j1, j2, loc, njobs); else k4_group<<<1, mE, 0, s>>>(sel, J, lst, B, j1, j2, loc, njobs); });
             });
             routed = side_mark();
         }
@@ -3240,7 +3343,7 @@ struct Engine4 {
                     if (!ringin) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
                 if (!fcs && !fcl) run("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot, cin ? qkn : nullptr, ringin);
                     if (cc && !ringin && !(xskip & 1)) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
-                if (!fcl) run("deltanet: state", [&] { if (cc) { if (!cin && !(xskip & 2)) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy && lazyr == 16) k4_gdn_lazyr<16><<<csegs * gVH * (gLD / 16), 64, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr == 8) k4_gdn_lazyr<8><<<csegs * gVH * (gLD / 8), 32, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr) k4_gdn_lazyr<32><<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy) k4_gdn_lazy<<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
+                if (!fcl) run("deltanet: state", [&] { if (cc) { if (!cin && !(xskip & 2)) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn); if (lazy && lazyr == 16) k4_gdn_lazyr<16><<<csegs * gVH * (gLD / 16), 64, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr == 8) k4_gdn_lazyr<8><<<csegs * gVH * (gLD / 8), 32, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr && B > 64 && gdnl == 8) k4_gdn_lazyn<32, 8><<<csegs * gVH * 4, 256, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy && lazyr) k4_gdn_lazyr<32><<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (lazy) k4_gdn_lazy<<<csegs * gVH * 4, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, l.lg, pendd, mslot); else if (mslot == 1) k4_gdn_seq<true><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, 1);
                                                              else k4_gdn_seq<false><<<csegs * gVH, gLD, 0, s>>>(qkv, qkn, meta, l.S, gout, cseg, mslot); }
                     else if (fcs && mslot == 1) k4_gdn_cs4<true><<<B * gVH * 4, gLD, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, l.S, l.gnorm, gout, pos, 1);
                     else if (fcs) k4_gdn_cs4<false><<<B * gVH * 4, gLD, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, l.S, l.gnorm, gout, pos, mslot);
@@ -3262,12 +3365,17 @@ struct Engine4 {
                 if (stateonly && i + 1 == nLuse) { if (warming) CK(cudaStreamWaitEvent(s0, mark(s3))); return; }
                 // The choice among finished blocks matters only past the budget: a context that fits keeps every key.
                 if (attn_old) run("attention: select", [&] { k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, rm, ctx, cc); });
-                else if (ctx > aBUDGET && beyond) run("attention: select", [&] { if (cc && B > partw) k4_attn_scorew<<<(B + aSCOL - 1) / aSCOL * ((ctx / aRATIO + aSB - 1) / aSB), 256, 0, s>>>(iqb, l.IG, score, rm, ctx, cc, B); else k4_attn_score<<<B * ((ctx / aRATIO + aSB - 1) / aSB), 256, 0, s>>>(iqb, l.IG, score, pos, rm, ctx, cc);
-                    if (ctx / aRATIO <= aSHARED) k4_attn_choose<true><<<B, 256, (size_t)(ctx / aRATIO) * 4, s>>>(score, alist, pos, ctx, cc);
-                    else k4_attn_choose<false><<<B, 256, 4, s>>>(score, alist, pos, ctx, cc); });
+                else for (int c0 = 0; c0 < (cc ? B : 1); c0 += aSLICE) {   // steps go whole: a stream's slot is its index
+                    const int n = cc ? std::min(B - c0, aSLICE) : B; const Col *const c1 = cc ? cc + c0 : nullptr;
+                    const float *const ib = iqb + (size_t)c0 * aIH * aID, *const pr = proj + (size_t)c0 * aNQKV; int *const al = alist + (size_t)c0 * aCAP;
+                    if (ctx > aBUDGET && beyond) run("attention: select", [&] {
+                        if (cc && B > partw) k4_attn_scorew<<<(n + aSCOL - 1) / aSCOL * ((ctx / aRATIO + aSB - 1) / aSB), 256, 0, s>>>(ib, l.IG, score, rm, ctx, c1, n); else k4_attn_score<<<n * ((ctx / aRATIO + aSB - 1) / aSB), 256, 0, s>>>(ib, l.IG, score, pos, rm, ctx, c1);
+                        if (ctx / aRATIO <= aSHARED) k4_attn_choose<true><<<n, 256, (size_t)(ctx / aRATIO) * 4, s>>>(score, al, pos, ctx, c1);
+                        else k4_attn_choose<false><<<n, 256, 4, s>>>(score, al, pos, ctx, c1); });
+                    run("attention: softmax", [&] { const int per = B > partw ? attper : 1; k4_attn_mm<<<n * aKVH * ((anck(ctx) + per - 1) / per), aHD, 0, s>>>(qn + (size_t)c0 * aQH * aHD, l.Kc, l.Vc, al, aW, aMS, pos, rm, ctx, c1, per);
+                        k4_attn_comb<<<n * aQH, aHD, (anck(ctx) + 8) * sizeof(float), s>>>(aW, aMS, pr, aNQKV, aout + (size_t)c0 * aOUT, pos, ctx, c1); });
+                }
                 if (attn_old) run("attention: softmax", [&] { k4_attn_soft<<<B * aQH, aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, proj, aNQKV, asc, aout, pos, rm, ctx, cc); });
-                else run("attention: softmax", [&] { const int per = B > partw ? attper : 1; k4_attn_mm<<<B * aKVH * ((anck(ctx) + per - 1) / per), aHD, 0, s>>>(qn, l.Kc, l.Vc, alist, aW, aMS, pos, rm, ctx, cc, per);
-                    k4_attn_comb<<<B * aQH, aHD, (anck(ctx) + 8) * sizeof(float), s>>>(aW, aMS, proj, aNQKV, aout, pos, ctx, cc); });
                 run("out: round", [&] { if (wrot()) k4_emit_w<aOUT><<<B * (aOUT / 512), 128, 0, s>>>(aout, aOUT, l.out.sign, x8, xtw);
                                         else k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt); });
                 if (calf) cal_x(cn[2], x8, xt, B, aOUT);
@@ -3295,7 +3403,7 @@ struct Engine4 {
             if (xgrp()) gx_sel = sel;
             run("experts: gate+up product", [&] { if (wrot()) mx(l.egu, 2 * mI, x8, xtw, yg, j1, 2 * mI, nH / 512, XTW); else mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
             gx_sel = nullptr;
-            run("experts: activation", [&] { k4_act<mI><<<J * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs, xgrp() ? 1 : 0); });
+            run("experts: activation", [&] { k4_act<mI><<<jcap(J) * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs, xgrp() ? 1 : 0); });
             if (calf) cal_experts(cn[5], mI);
             run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH, 1, 2, B <= 8); });   // early: 32 columns lost 0.36 ms a launch with it
             main_after(shared_done);

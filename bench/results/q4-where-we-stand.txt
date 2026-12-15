@@ -1666,3 +1666,22 @@ without, with the long slot, at 1 and 8 at once, whole and streamed. Steps are a
 Tried and left out: 16-bit K and V with the FP32 sums (8.4 ms, slower than 5.9); asking for the DeltaNet state's inputs
 two or four columns ahead with prefetch instructions (4.2 ms against 3.4); its sums as four chains in place of one
 (2 %, so the additions' latency is not what the state waits for).
+
+Reading a prompt, 3: 1,024 columns a launch (2026-12-15)
+--------------------------------------------------------
+engine/q4_wide.cuh: from 384 columns on, the expert products unpack a weight tile once for 32 columns, and the grouping
+goes up to 4,096. The attention goes 256 columns at a time, so its buffers do not grow with the launch, and the expert
+rows have room for the jobs there can be, not for one a choice: with 1,024 columns the server leaves 3.8 GB of the card,
+and with 256 before this it left 4.6. ENGINE_WIDE is 1,024 now.
+32,345 tokens, ms a launch:   256: 27.1    512: 42.9    1,024: 78.4    2,048: 165.8    4,096: 333
+  tokens a second             9,400       11,800       12,900         12,200          12,100
+The same signature at every width. Past 1,024 a column gets dearer in the DeltaNet (state 11 -> 16 us) and the gate.
+Over HTTP, time to the first token: 32K 3.7 -> 2.6 s, 128K 15.1 -> 10.9 s (18.7 with 6ffc2f2).
+The DeltaNet's state (k4_gdn_lazyn): a partial sum over 32 keys is four chains joined as a tree, in every path, and a
+prompt's column has its keys on 8 threads in place of 4: 6.5 -> 5.6 ms a launch of 512. What it costs, 512 columns: the
+products alone 3.5 ms, the loads alone about 4, both 5.6, an empty loop 0.16. Tried and no better: 16 threads a column,
+two register sets in place of copies, eight columns' inputs at a time through shared memory (9.5 ms), one dot product
+fewer in a row (6.2), four keys a load (6.2 with a load a line, 10.2 with a load over four lines).
+Checked: 28 of 28 replies the same with and without the drafter and with the long slot, at 1 and 8 at once, whole and
+streamed; 88 of 88 of requests that come and go; 16 of 16 at 1, 2, 4 and 8; RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 719 / 1,014 / 1,380 / 1,614 tokens a second.
