@@ -748,6 +748,7 @@ def leave_nothing_running():
 
 
 if __name__ == "__main__":
+    for x in (sys.stdout, sys.stderr): x.reconfigure(encoding="utf-8", errors="replace")      # the model writes any character
     leave_nothing_running(); w = Work(*sys.argv[1:5]); rounds, count = (int(sys.argv[5]) if len(sys.argv) > 5 else 3), (int(sys.argv[6]) if len(sys.argv) > 6 else 8)
     try:
         while True:
