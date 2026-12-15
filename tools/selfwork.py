@@ -38,7 +38,7 @@ FORM = ("One or more changes, each in one of these forms.\n"
         "Another number of blocks or threads, by the number the launch has in the list (the stream s stays last; only numbers and the names the launches already use):\n"
         "LAUNCH 1: k4_name<2>(B * 8, 128, 0, s)\n"
         "Another value of a constant in the list:\nSET NAME 8\n"
-        "Kernel signatures stay as they are; a kernel can read gridDim and blockDim. No code fences.")
+        "Signatures stay as they are and no argument can be added; a kernel can read gridDim and blockDim. No code fences.")
 RULES = ("You are an expert CUDA engineer optimizing the inference engine that is running you, on an RTX 5090 (Blackwell, 170 SMs, 32 lanes a warp). "
          "You are given one part of the engine: kernels that follow one another, their launches and their constants, and a measured map of the step. "
          "Reordering loads and dropping single barriers inside one kernel has been tried many times and gave nothing measurable. What can matter: how the work is split "
@@ -59,7 +59,7 @@ MARK = "\n//@@ v2.cu\n"
 CONST = {"Q4_MMW": r'getenv\("Q4_MMW"\)\) : (\d+)', "Q4_MXW": r'getenv\("Q4_MXW"\)\) : (\d+)', "Q4_UPJ": r"^#define Q4_UPJ (\d+)", "Q4_UPT": r"^#define Q4_UPT (\d+)",
          "Q4_SLMAX": r"^#define Q4_SLMAX (\d+)", "Q4MX_EARLY": r"^#define Q4MX_EARLY (\d+)"}
 # the parts of a one-stream step: the kernels with the launches of theirs a step uses, the stages they are in --profile, the constants
-PARTS = {"gate": ({"k4_mix_dn": (0, 1, 2), "k4_mix_up1": (0,)}, ("gate: norm and down product", "gate: up and mix"), ("Q4_UPJ", "Q4_UPT")),
+PARTS = {"gate": ({"k4_mix_dn": (0, 1, 2), "mixv": (), "k4_mix_up1": (0,)}, ("gate: norm and down product", "gate: up and mix"), ("Q4_UPJ", "Q4_UPT")),
          "products": ({"k_mmq": ()}, ("deltanet: in product", "out product", "shared: gate+up product", "shared: down product", "head product"), ("Q4_MMW", "Q4_SLMAX")),
          "experts": ({"k_mmx": ()}, ("experts: gate+up product", "experts: down product"), ("Q4_MXW", "Q4MX_EARLY")),
          "deltanet": ({"k4_gdn_cs4": (0,)}, ("deltanet: state",), ()),
@@ -310,8 +310,8 @@ class Work:
     # ---- the source
     @staticmethod
     def kernel(src, name):
-        """start and end of the kernel's definition: from its template line, if any, to the closing brace"""
-        m = re.search(r"(?:^template [^\n]*\n)?^__global__ void (?:__\w+__\([^)]*\) )?" + name + r"\(", src, re.M)
+        """start and end of the definition of a kernel, or of a helper: from its template line, if any, to the closing brace"""
+        m = re.search(r"(?:^template [^\n]*\n)?^(?:__global__ void (?:__\w+__\([^)]*\) )?|__device__ __forceinline__ \w+ )" + name + r"\(", src, re.M)
         i = src.index("{", src.index(")", m.end())); d = 0
         for j in range(i, len(src)):
             d += {"{": 1, "}": -1}.get(src[j], 0)
