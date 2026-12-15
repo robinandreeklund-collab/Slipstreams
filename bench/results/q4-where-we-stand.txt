@@ -1210,3 +1210,12 @@ took 25.3 us, the walk through them 14.8 us, against 1.8 to 5 us for any other s
   form, one warp loading the table a value at a time, was 8.7). 14.8 -> 3.4 us. D_WALK1 restores the old walk.
 Both: the same candidates and picks (3.04 tokens a launch, 53.1 % confirmed, as before), the same tokens; propose
 0.54 -> 0.52 ms, dfcheck 662 -> 667 tok/s.
+Not kept: the gate's down product (17 sets of rows, 16 slices of K, 4.6 us a call) over a cluster of blocks a set,
+each block a share of the slices and rank 0 adding them from the others' shared memory in the same order (the same
+floats, 11e0b3e2): clusters of 2 / 4 / 8 put the step at 2.43 / 2.50 / 2.56 ms against 2.35, the call at 8.0 us
+with 8. The product is not short of multiprocessors; its time is the chain a warp's tile is (weights, then 64
+tensor-core steps on one accumulator, then the block's sum), and a cluster adds two barriers and remote reads to it.
+Not kept: the products' 16 tensor-core steps a tile on two accumulators (the odd steps on their own, the integers
+added at the end): 2,352 against 2,347 us. The tensor-core chain is not what a tile waits on.
+Not kept: the drafted block's width threshold (ENGINE_DTHR) at 0.15 / 0.3 / 0.4 against 0.2 over HTTP: within the
+runs' spread on three texts.
