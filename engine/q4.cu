@@ -2926,6 +2926,11 @@ struct Engine4 {
 #include "dflash.cuh"
 
 #ifndef Q4_NO_MAIN
+// Q4_TIMES=<file>: the time of every generated step, or of every launch when drafting, in microseconds, a line each.
+// Two builds that give the same tokens do the same work in their n-th step, so they can be compared step by step
+// (tools/proof.py), which leaves out most of what makes two runs differ.
+static std::vector<double> q4_times;
+static void q4_times_out() { if (const char *p = getenv("Q4_TIMES")) if (FILE *f = fopen(p, "w")) { for (double v : q4_times) fprintf(f, "%.2f\n", v); fclose(f); } }
 int main(int argc, char **argv) {
     using namespace q4;
     if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile] [--vary] [--variant v] [--chunk columns [--seg positions]] [--logits out.bin [--docs file] [--calib out.cal]] [--verify columns]\n"); return 1; }
@@ -3261,6 +3266,7 @@ int main(int argc, char **argv) {
                 for (int i = 0; i <= k && i < ng; ++i) fprintf(cf, "%d %.5f %d\n", i + 1, dr.hconf[i + 1], i < k ? 1 : 0);
                 fflush(cf);
             }
+            q4_times.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count());
             confirmed += k;
             lastcol = k;                                 // the taps of the next round come from this column
             held = k + 1;
@@ -3276,6 +3282,7 @@ int main(int argc, char **argv) {
             if (e.hpick[k] == tEOS) break;
         }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
+        q4_times_out();
         if (dfdir && getenv("D_DUMP")) { FILE *sf = fopen((std::string(getenv("D_DUMP")) + "/seq.txt").c_str(), "w");
                                          for (int t : seq) fprintf(sf, "%d\n", t); fclose(sf); }
         printf("drafts: %lld launches of up to %d columns (%lld of them plain steps, nothing to guess), %lld guessed "
@@ -3327,7 +3334,7 @@ int main(int argc, char **argv) {
         for (int b = 1; b < e.B; ++b) disagree += pk[b] != pk[0];
         if (n >= (int)prompt.size() - 1) for (int b = 0; b < e.B; ++b) sig[b] = sig[b] * 1000003u + (unsigned)pk[b];
         if (n >= (int)prompt.size() - 1) out.push_back(pk[0]);
-        if (n >= (int)prompt.size() && !df && !hf) { gen_us += us; ++gen_n; best_us = std::min(best_us, us); }
+        if (n >= (int)prompt.size() && !df && !hf) { gen_us += us; ++gen_n; best_us = std::min(best_us, us); q4_times.push_back(us); }
         if (stept && n >= (int)prompt.size()) { stepv.push_back(us); if (stepv.size() == 64) { std::sort(stepv.begin(), stepv.end()); printf("steps at position %d..%d: median %.0f us, best %.0f\n", n - 63, n, stepv[32], stepv[0]); stepv.clear(); } }
         if (df) {
             CK(cudaMemcpy(lg.data(), e.logits, (size_t)nV * 4, cudaMemcpyDeviceToHost));
@@ -3340,6 +3347,7 @@ int main(int argc, char **argv) {
     }
     if (df) { fprintf(df, "\n], \"generated\": ["); for (size_t i = 0; i < out.size(); ++i) fprintf(df, "%s%d", i ? ", " : "", out[i]); fprintf(df, "]}\n"); fclose(df); }
     if (hf) fclose(hf);
+    q4_times_out();
     printf("generated:"); for (int t : out) printf(" %d", t); printf("\n");
     if (verify > 0) {
         // --verify C: the prompt and what stream 0 generated, again, as chunks of C columns with the head on every

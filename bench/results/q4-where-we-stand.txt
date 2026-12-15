@@ -1563,3 +1563,18 @@ All 80 replies are the same in the four runs. ENGINE_KEEP=0 turns it off.
 And a crash found on the way: a conversation that reached the end of its context while another went on was stepped on
 by the card past its last position ("illegal memory access"). Reproduced with the old server, gone with the new one: a
 step is queued ahead only while every slot the card steps still has its request.
+
+How small a gain can be shown
+-----------------------------
+tools/proof.py compares two builds that give the same tokens step by step, with the step times from Q4_TIMES=<file>.
+The same program against itself, 16 runs of each kind, 900 tokens, neighbouring runs compared, the spread in per cent:
+                             plain steps (899)   launches with drafts (290)
+  mean step                        0.58                  0.75
+  median step                      0.14                  1.67
+  step by step, the median         0.13                  0.21
+So one pair compared step by step says as much as some 13 to 20 pairs compared by their mean.
+The proof goes on until the evidence against "no gain above 0.05 %" is 100 to 1, or until it is not worth going on.
+Two copies of one build, and it must find nothing:
+  with drafts    not faster, -0.01 % over 9 pairs, evidence 0.008
+  plain steps    not faster, -0.03 % over 7 pairs, evidence 0.002
+Not measured yet: how many pairs a real gain of 0.1 to 0.4 % takes, with a planted one.
