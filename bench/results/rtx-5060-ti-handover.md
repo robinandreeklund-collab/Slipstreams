@@ -15,7 +15,7 @@ what was done, what came out, and what is still open.
 | `bench/ab-interleave.sh` | the round-robin A/B script every keep/drop decision was taken with (`STREAMS=n` for many streams; flags token-line changes) |
 | `bench/pair-interleave.sh` | the same for pass mode (`V2_PAIR...`): tok/s, us/pass, tokens/pass, "tokens equal" |
 
-The engine code is unchanged. The measurements came in thirteen rounds:
+The engine code is unchanged. The measurements came in fourteen rounds:
 1. `b6fb3ac`: sweeps, profile, the tables further down.
 2. `cc6a00c`: everything re-run against `b6fb3ac` binaries, run interleaved.
 3. `65a6a03`: the open items of the first two rounds.
@@ -28,9 +28,20 @@ The engine code is unchanged. The measurements came in thirteen rounds:
 10. `74a05f9`: what a grid-wide barrier costs.
 11. `6df337e`: the 9B on an 8 GB card.
 12. `384f288`: the conveyor's L2 rule.
-13. **`8296c5e`, the latest `main`** (merged into this branch): the free-memory check.
+13. `8296c5e`: the free-memory check.
+14. **`e37043e`, the latest `main`** (merged into this branch): the warning, and when a spill becomes visible.
 
 Each round is a section of `rtx-5060-ti.txt`. The short version follows, newest first.
+
+## Round 14 at `e37043e`: a spill is visible before the first step
+
+- **The warning works**: 9B at 4,096 x 16 warns and serves, and `V2_STRICT_MEM=1` stops it with status 3.
+- **The spill happens during setup.** The process's system-memory use at the check is already the final value, within
+  42 MiB in 24 of 24 runs. A check there needs no warm-up steps.
+- **Suggested threshold: 256 MiB.** Runs up to 138 MiB stay under 37 ms a step; every run of 122 ms or more has at
+  least 760 MiB.
+- The line moves: 2,048 x 32 and 1,024 x 48 spilled hard in round 13 and not here.
+- Left to do: read the number from inside the engine (DXGI `QueryVideoMemoryInfo`, non-local). Untested.
 
 ## Round 13 at `8296c5e`: the free-memory check refuses too much
 
@@ -294,7 +305,7 @@ interleaved run that holds on a re-run.
 
 ## Open: decisions and code, no measurement left on this card
 
-Everything left open has been measured (rounds 3-13). What remains needs a decision or code:
+Everything left open has been measured (rounds 3-14). What remains needs a decision or code:
 - **`V2_MTP_ROWS` default**: 65,536 (round 4: ahead of 98,304 on HTTP c=1 and on all four texts).
 - **`V2_MTP_ROWS2` default**: 4,096 loses chained drafts on both loadgen prompts. Judge it over more than one
   text before keeping it; 32,768 was the better value on this card's four.
