@@ -1807,6 +1807,7 @@ __global__ void k4_ple_rows(const int *tok, int *hist, const long long *mult, co
 // gate (a server that queues the next step before it has the rows): wait until the host has written this step's
 // rows and then its number at *gate; ctr counts the steps finished before this one. The rows are then read past the
 // caches, being written while the graph already runs.
+__global__ void k4_bump(int *c) { PDL_WAIT(); if (threadIdx.x == 0) *c += 1; }   // a gated launch counted, at its end
 __global__ void k4_ple_mail(const void *mail, int f32tab, const float *sign, signed char *x8, float *xt, const int *gate = nullptr, const int *ctr = nullptr) { PDL_WAIT();
     __shared__ __align__(16) float xs[nH];
     const int b = blockIdx.x;
@@ -2032,7 +2033,9 @@ struct Engine4 {
     // locked at start. The host must then know every stream's token before it launches the step (rows()).
     // Q4_PIN_TABLE=1: the whole table in pinned memory, addressed by the device itself, no host in the step.
     struct Shard { const char *base; size_t row0, rows; };
-    const int *rgate = nullptr, *rctr = nullptr;            // a step graph that waits for its rows (k4_ple_mail's gate), while captured
+    const int *rgate = nullptr, *rctr = nullptr;
+    // The same gate for a chunk captured with it (cgate): the host launches it first and writes the rows behind it.
+    const int *cgate = nullptr, *cctr = nullptr; bool rows_later = false;            // a step graph that waits for its rows (k4_ple_mail's gate), while captured
     bool hostrows = false; std::vector<Shard> shards; void *mail = nullptr, *mail_dev = nullptr; int elem = 2;
     std::vector<long long> h_mult, h_sizes, h_offs; std::vector<int> hh;   // hh: per stream the two tokens before this one, on the host
     void rows_reset(int b) { hh[2 * b] = hh[2 * b + 1] = tEOS; }
@@ -2070,7 +2073,7 @@ struct Engine4 {
         hseg[seg] = Seg{slot, col0, n, head, pos0};
         for (int i = 0; i < n; ++i) {
             hcol[col0 + i] = Col{slot, pos0 + i, i, n - 1 - i, t[i], p1, p2, 0};
-            if (hostrows) rows_put(col0 + i, t[i], p1, p2);
+            if (hostrows && !rows_later) rows_put(col0 + i, t[i], p1, p2);
             p2 = p1; p1 = t[i];
         }
         if (hostrows) { hh[2 * slot] = p1; hh[2 * slot + 1] = p2; }
@@ -2435,6 +2438,9 @@ struct Engine4 {
     // k4_gdn_lazy for every chunk launch: float state and one sub-slot. A segment commits unless chunk_draft says
     // its columns are guesses; np is how many columns of that sequence's last draft launch held.
     bool lazy = sizeof(Sty) == 4 && mslot == 1 && !getenv("Q4_NOLAZY"); Pend *pendd = nullptr, *hpend = nullptr; int lpar = 0;
+    void seg_rows(int col0, const int *t, int n, int p1, int p2) {   // chunk_seg's rows, when it left them (rows_later)
+        for (int i = 0; i < n; ++i) { rows_put(col0 + i, t[i], p1, p2); p2 = p1; p1 = t[i]; }
+    }
     void chunk_draft(int seg, int np, bool commit = false) { lpar ^= 1; hpend[seg] = Pend{np, lpar, commit ? 1 : 0}; }
     cudaStream_t s0 = nullptr, s2 = nullptr, s3 = nullptr; std::vector<cudaEvent_t> evs; size_t evn = 0;
     // Q4_WARM: blocks a warm launch, 0 for none. Q4_WARMN: how many layers ahead.
@@ -2577,7 +2583,7 @@ struct Engine4 {
             }
             Lay &l = L[i];
             if (i == pLAYER) {
-                run("n-gram: rows", [&] { if (hostrows) k4_ple_mail<<<B, nH / 4, 0, s>>>(mail_dev, f32tab, plekv.sign, x8, xt, cc ? nullptr : rgate, rctr);
+                run("n-gram: rows", [&] { if (hostrows) k4_ple_mail<<<B, nH / 4, 0, s>>>(mail_dev, f32tab, plekv.sign, x8, xt, cc ? cgate : rgate, cc ? cctr : rctr);
                     else k4_ple_rows<<<B, nH / 4, 0, s>>>(tok, hist, pmult, psizes, poffs, table_dev, f32tab, plekv.sign, x8, xt, cc); });
                         if (calf) cal_x("ple.kv", x8, xt, B, nH);
                 run("n-gram: product", [&] { mm(plekv, x8, xt, ykv, 5 * nH); });

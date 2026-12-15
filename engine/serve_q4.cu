@@ -84,6 +84,10 @@ struct Server4 {
     // the next launch with control, as any slot that ends). ENGINE_PIPE=0: off.
     int *gate_host = nullptr, *gate_dev = nullptr; bool ahead = false; int ahead_n = 0; long long nahead = 0;
     bool pipe = !getenv("ENGINE_PIPE") || atoi(getenv("ENGINE_PIPE"));
+    // A drafted launch is queued before its n-gram rows are written (11 us of the host's turn between rounds, the card
+    // idle): its rows stage (layer 1) waits for *cgate_host to pass the count of drafted launches. ENGINE_CGATE=0: off.
+    int *cgate_host = nullptr, *cgate_dev = nullptr, *cctr_dev = nullptr; long long nchunk = 0;
+    bool cgate_on = !getenv("ENGINE_CGATE") || atoi(getenv("ENGINE_CGATE"));
     std::vector<C4> dev;                                     // what the device has per slot: the forced token and the hold flag
     std::vector<Slot4> slots; std::deque<std::shared_ptr<Job>> waiting; std::vector<std::shared_ptr<Run4>> emit;
     int TC = -1, CO = -1, END = -1;
@@ -129,6 +133,8 @@ struct Server4 {
         k4s_apply<<<1, Bmax, 0, e.s>>>(ctl_dev, e.ctl, e.hold, e.posd, e.hist);
         CK(cudaDeviceSynchronize());
         CK(cudaHostAlloc(&gate_host, 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&gate_dev, gate_host, 0)); *gate_host = 0;
+        CK(cudaHostAlloc(&cgate_host, 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&cgate_dev, cgate_host, 0)); *cgate_host = 0;
+        CK(cudaMalloc(&cctr_dev, sizeof(int))); CK(cudaMemset(cctr_dev, 0, sizeof(int))); cgate_on = cgate_on && e.hostrows;
         pipe = pipe && e.hostrows;
         for (int n : sizes) for (int c = 0; c < 2; ++c) graph(n, c != 0);
         if (pipe) for (int n : sizes) graph(n, false, true);
@@ -195,8 +201,11 @@ struct Server4 {
         cudaGraph_t g; cudaGraphExec_t ge;
         const bool hook = head && drafting && dr.br() && T <= DW;   // the drafter's absorb as a branch of the launch
         if (hook) { e.tap_hook = [](void *p) { Server4 *m = (Server4 *)p; m->dr.absorb_branch(m->e.B); }; e.tap_arg = this; }
+        const bool gated = head && drafting && cgate_on;
+        if (gated) { e.cgate = cgate_dev; e.cctr = cctr_dev; }
         CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
         e.chunk(head ? T : 0);
+        if (gated) { q4::k4_bump<<<1, 32, 0, e.s>>>(cctr_dev); e.cgate = e.cctr = nullptr; }
         if (hook) { CK(cudaStreamWaitEvent(e.s, dr.jev, 0)); e.tap_hook = nullptr; }
         CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         e.ntap = 0;
@@ -387,10 +396,16 @@ struct Server4 {
             for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[i]) < dthr) break; col[ng + 1] = dr.hpick[i], ++ng; }
         }
         const int T = 1 + ng;
+        e.rows_later = cgate_on;
         e.chunk_seg(0, b, s.pos, col, 1 + ng, 0, s.p1, s.p2, 1);
+        e.rows_later = false;
         e.chunk_draft(0, held, ng == 0);                     // nothing guessed: every column is certain, so commit
         dr.tail_ctl(T, s.pos, col, ng, !leave);              // before the launch: its absorb branch reads them
         CK(cudaGraphLaunch(sgraph(T, true), e.s));
+        if (cgate_on) {                                      // the rows behind the launch, then its gate
+            e.seg_rows(0, col, 1 + ng, s.p1, s.p2);
+            _mm_sfence(); *(volatile int *)cgate_host = (int)++nchunk;
+        }
         // The rest of the round behind the launch, one wait for both: every column absorbed, what held counted on
         // the device, the next block proposed from the pick after it (Drafter::tail).
         tailed = !leave && dr.tail(T, T, s.pos, col, ng);

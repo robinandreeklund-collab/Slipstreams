@@ -1393,3 +1393,13 @@ server absorbs as before. D_ABR=0 restores the old tail.
     690.9 / 696.6 against 695.1 / 695.9 tok/s; the same replies
 Between rounds the card waits about 93 us (median, under the profiler): 5 us until the host sees the end, about 21
 us of host work and 17 from the launch call to the first kernel, with a long tail.
+
+A DRAFTED LAUNCH QUEUED BEFORE ITS ROWS
+The n-gram rows of a round's columns (random lines of the 41 GB mapped table, about 11 us) were copied by the host
+between the rounds, the card idle. A drafted launch is now captured with the step pipeline's gate on its rows stage
+(layer 1): the host writes the columns, launches, then copies the rows and releases the gate with the count of
+drafted launches, which the graph's last kernel advances (k4_bump). Layer 0 runs meanwhile. ENGINE_CGATE=0: off.
+  server profile, 'Once upon a time', median: the card idle between rounds 45.6 against 93.9 us, a round 3,600
+    against 3,625 us
+  HTTP drafted, best of 3, five alternating pairs, mean: story 544.8 against 540.8, explain 726.7 against 716.5,
+    Once 579.2 against 579.3 tok/s; the same replies
