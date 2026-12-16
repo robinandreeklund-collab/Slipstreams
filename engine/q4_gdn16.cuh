@@ -443,7 +443,7 @@ __device__ __forceinline__ float g16_raw(const float *proj, int stride, const fl
 // tail: the keys of the positions past the last whole group, by segment, position % 16 and key head; the walk puts them in the log.
 __global__ void __launch_bounds__(128) k4_g16_prepc(const float *proj, int stride, const float *convw, const float *ring, int R, const float *a_log, const float *dt_bias, float *Sg,
         const GSeg *segs, const int2 *gi, GPack *gp, GCoef *gc, float *tail) { PDL_WAIT();
-    __shared__ GWork W; __shared__ __align__(16) GPack P; __shared__ __align__(16) GCoef C[2];
+    __shared__ GWork W; __shared__ __align__(16) GPack P; __shared__ __align__(16) GCoef C[2]; __shared__ float nv[2 * GG];
     const int gx = blockIdx.x / gKH, kh = blockIdx.x % gKH, x = threadIdx.x, lane = x & 31; if (gi[gx].x < 0) return;
     const GSeg sg = segs[gi[gx].x]; const int p0 = sg.base + GG * gi[gx].y, fin = gdn_base_after(sg), end = sg.pos0 + sg.n; const GLog &L = gdn_glog(Sg, sg.slot);
     const int cq = kh * gLD + x, ck = gKH * gLD + kh * gLD + x; const float4 wq = *(const float4 *)(convw + (size_t)cq * 4), wk = *(const float4 *)(convw + (size_t)ck * 4);
@@ -467,20 +467,26 @@ __global__ void __launch_bounds__(128) k4_g16_prepc(const float *proj, int strid
         W.dd[v][j] = d; C[v].beta[j] = be; C[v].pad[j] = d;
     }
     __syncthreads();
-    #pragma unroll
-    for (int j = 0; j < GG; ++j) {                           // block_sum_w's trees
-        float n[2];
+    {                                                        // block_sum_w's trees, for 32 sums: eight a warp, halved with every exchange
+        static_assert(2 * GG == 32, "eight sums a warp");
+        const int w = x >> 5, b4 = lane >> 4 & 1, b3 = lane >> 3 & 1, b2 = lane >> 2 & 1; float v[8];
         #pragma unroll
-        for (int y = 0; y < 2; ++y) {
-            const float *r = (y ? W.kf[j] : W.qf[j]) + lane; n[y] = (r[0] + r[64]) + (r[32] + r[96]);
-            #pragma unroll
-            for (int o = 16; o > 0; o >>= 1) n[y] += __shfl_xor_sync(0xffffffffu, n[y], o);
-        }
-        q[j] = q[j] * (1.0f / sqrtf(n[0] + 1e-6f)) / sqrtf((float)gLD); k[j] = k[j] * (1.0f / sqrtf(n[1] + 1e-6f));
+        for (int i = 0; i < 8; ++i) { const int s = 8 * w + i; const float *r = (s < GG ? W.qf[s] : W.kf[s - GG]) + lane; v[i] = (r[0] + r[64]) + (r[32] + r[96]); }
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) { const float a = b4 ? v[i + 4] : v[i], z = b4 ? v[i] : v[i + 4]; v[i] = a + __shfl_xor_sync(0xffffffffu, z, 16); }
+        #pragma unroll
+        for (int i = 0; i < 2; ++i) { const float a = b3 ? v[i + 2] : v[i], z = b3 ? v[i] : v[i + 2]; v[i] = a + __shfl_xor_sync(0xffffffffu, z, 8); }
+        { const float a = b2 ? v[1] : v[0], z = b2 ? v[0] : v[1]; v[0] = a + __shfl_xor_sync(0xffffffffu, z, 4); }
+        v[0] += __shfl_xor_sync(0xffffffffu, v[0], 2); v[0] += __shfl_xor_sync(0xffffffffu, v[0], 1);
+        if ((lane & 3) == 0) nv[8 * w + 4 * b4 + 2 * b3 + b2] = 1.0f / sqrtf(v[0] + 1e-6f);
+    }
+    __syncthreads();
+    #pragma unroll
+    for (int j = 0; j < GG; ++j) {
+        q[j] = q[j] * nv[j] / sqrtf((float)gLD); k[j] = k[j] * nv[GG + j];
         const int pos = p0 + j; if (pos < sg.pos0) { q[j] = 0; k[j] = L.k[pos % GLOG][kh][x]; } else if (pos >= end) q[j] = k[j] = 0;
         else if (pos >= fin) tail[(((size_t)gi[gx].x * GG + pos % GG) * gKH + kh) * gLD + x] = k[j];
     }
-    __syncthreads();
     #pragma unroll
     for (int j = 0; j < GG; ++j) { W.qf[j][x] = q[j]; W.kf[j][x] = k[j]; }
     __syncthreads();
@@ -577,10 +583,22 @@ __global__ void k4_g16_ring(const float *proj, int stride, float *ring, const Se
     if (back >= sg.n || (back >= 3 && R <= sg.n)) return;
     ring[((size_t)sg.slot * gCONV + c) * R + (sg.pos0 + sg.n - 1 - back) % R] = proj[(size_t)(sg.col0 + sg.n - 1 - back) * stride + c];
 }
-// v's convolution alone (k4_g16_prepc does q's and k's): k4_gdn_conv's chunk form for its upper half.
-__global__ void k4_g16_convv(const float *proj, int stride, const float *convw, const float *ring, float *qkv, const Col *cc, int R) { PDL_WAIT();
-    const int b = blockIdx.x / (gVH / 2), c = 2 * gKH * gLD + (blockIdx.x % (gVH / 2)) * 256 + threadIdx.x; const float *p = proj + (size_t)b * stride; const Col c0 = cc[b]; if (c0.slot < 0) return;
-    const float4 w = *(const float4 *)(convw + (size_t)c * 4); const float *rg = ring + ((size_t)c0.slot * gCONV + c) * R; const int pos = c0.pos; const float cur = p[c];
-    const float x3 = c0.back >= 3 ? p[c - 3 * stride] : rg[(pos + 3 * R - 3) % R], x2 = c0.back >= 2 ? p[c - 2 * stride] : rg[(pos + 3 * R - 2) % R], x1 = c0.back >= 1 ? p[c - stride] : rg[(pos + 3 * R - 1) % R];
-    qkv[(size_t)b * gCONV + c] = silu(w.x * x3 + w.y * x2 + w.z * x1 + w.w * cur);
+// v's convolution alone (k4_g16_prepc does q's and k's): k4_gdn_conv's chunk form for its upper half. A block goes through CVW columns
+// in a row, so that a column is read once and not four times: where the column before is the position before, its inputs move up one.
+constexpr int CVW = 8;
+__global__ void k4_g16_convv(const float *proj, int stride, const float *convw, const float *ring, float *qkv, const Col *cc, int R, int B) { PDL_WAIT();
+    const int b0 = blockIdx.x / (gVH / 2) * CVW, c = 2 * gKH * gLD + (blockIdx.x % (gVH / 2)) * 256 + threadIdx.x;
+    const float4 w = *(const float4 *)(convw + (size_t)c * 4); float x3 = 0, x2 = 0, x1 = 0, x0 = 0;
+    #pragma unroll 1
+    for (int b = b0; b < min(b0 + CVW, B); ++b) {
+        const Col c0 = cc[b]; if (c0.slot < 0) continue;
+        const float *p = proj + (size_t)b * stride + c;
+        if (b > b0 && c0.back >= 1) { x3 = x2; x2 = x1; x1 = x0; }
+        else {
+            const float *rg = ring + ((size_t)c0.slot * gCONV + c) * R; const int pos = c0.pos;
+            x3 = c0.back >= 3 ? p[-3 * stride] : rg[(pos + 3 * R - 3) % R]; x2 = c0.back >= 2 ? p[-2 * stride] : rg[(pos + 3 * R - 2) % R]; x1 = c0.back >= 1 ? p[-stride] : rg[(pos + 3 * R - 1) % R];
+        }
+        x0 = *p;
+        qkv[(size_t)b * gCONV + c] = silu(w.x * x3 + w.y * x2 + w.z * x1 + w.w * x0);
+    }
 }

@@ -479,6 +479,7 @@ __global__ void k4_warm_x(const unsigned char *T, const XJob *jobs, const int *l
 #define Q4_HS16 1
 #endif
 constexpr bool HS16 = Q4_HS16;
+__device__ __forceinline__ uint32_t rint_bits(float v) { return __float_as_uint(__fadd_rn(v, 12582912.0f)); }
 __device__ __forceinline__ float hsg(const float *hs, size_t i, bool h) { return h ? __half2float(((const __half *)hs)[i]) : hs[i]; }   // h: they lie so (a wide launch, Eng::hsw)
 __device__ __forceinline__ void hsp(float *hs, size_t i, float v, bool h) { if (h) ((__half *)hs)[i] = __float2half_rn(v); else hs[i] = v; }
 __device__ __forceinline__ float hsr(float v) { return HS16 ? __half2float(__float2half_rn(v)) : v; }
@@ -1868,8 +1869,8 @@ __device__ __forceinline__ uint32_t hi2(uint32_t a, uint32_t b) { return a >> 16
 template <int SB>
 __global__ void __launch_bounds__(256 * SB) k4_attn_mm(const float *qn, const Kty *Kc, const Kty *Vc, const float *Ks, const float *Vs, const int *list, float *W, float *MS,
                                                   const int *posd, const Room rm, int ctx, const Col *cc, int per) { PDL_WAIT();
-    __shared__ __align__(16) unsigned short sws[SB][aQN][aHK][aCK]; __shared__ float reds[SB][8][aHK], redv[SB][8][aQN], qss[SB][aHK];
-    const int sub = threadIdx.x >> 8; auto &sw = sws[sub]; auto &red = reds[sub]; auto &rv = redv[sub]; float *const qs = qss[sub];
+    __shared__ __align__(16) unsigned short sws[SB][aQN][aHK][aCK]; __shared__ float reds[SB][8][aHK], redv[SB][8][aQN], sums[SB][8][aHK], qss[SB][aHK];
+    const int sub = threadIdx.x >> 8; auto &sw = sws[sub]; auto &red = reds[sub]; auto &rv = redv[sub]; auto &su = sums[sub]; float *const qs = qss[sub];
     const int nck = anck(ctx), ng = (nck + per - 1) / per, b = blockIdx.x / (aKVH * ng) * SB + sub, kv = blockIdx.x / ng % aKVH, c0 = blockIdx.x % ng * per;
     if (cc && cc[b].slot < 0) return;
     const int pos = cc ? cc[b].pos : posd[b], sb = cc ? cc[b].slot : b, n = pos + 1, done = n / aRATIO, lane = threadIdx.x & 31, w = (threadIdx.x >> 5) & 7, g = lane >> 2, t = lane & 3;
@@ -1890,26 +1891,28 @@ __global__ void __launch_bounds__(256 * SB) k4_attn_mm(const float *qn, const Kt
         const float up = m > 0 ? 32512.0f / m : 0.0f;
         #pragma unroll
         for (int i = 0; i < 16; ++i) {
-            const int x[4] = {__float2int_rn(f[i].x * up), __float2int_rn(f[i].y * up), __float2int_rn(f[i].z * up), __float2int_rn(f[i].w * up)};
+            const uint32_t x[4] = {rint_bits(f[i].x * up), rint_bits(f[i].y * up), rint_bits(f[i].z * up), rint_bits(f[i].w * up)};
             ql[i] = qh[i] = 0;
             #pragma unroll
-            for (int j = 0; j < 4; ++j) { ql[i] |= ((uint32_t)x[j] & 255u) << 8 * j; qh[i] |= ((uint32_t)((x[j] + 128) >> 8) & 255u) << 8 * j; }
+            for (int j = 0; j < 4; ++j) { ql[i] |= (x[j] & 255u) << 8 * j; qh[i] |= ((x[j] + 128u) >> 8 & 255u) << 8 * j; }
         }
         if (w == 0 && t == 0) qs[g] = m / 32512.0f / sqrtf((float)aHD);
     }
     __syncthreads();
     const float qs0 = qs[2 * t], qs1 = qs[2 * t + 1];        // the scores' scales of heads 2 t, 2 t + 1
-    #pragma unroll 1
-    for (int c = c0; c < c1; ++c) {
-        const bool tail = !all && c == aBUDGET / aCK;        // the keys behind the last finished block
-        auto key = [&](int j) { return all ? c * aCK + j : tail ? min(done * aRATIO + j, ctx - 1) : ls[(c * aCK + j) / aRATIO] * aRATIO + j % aRATIO; };
-        auto on = [&](int j) { return all ? c * aCK + j < n : !tail || done * aRATIO + j < n; };
-        const size_t ya = (at + key(16 * w + g)) * aKVH + kv, yb = (at + key(16 * w + g + 8)) * aKVH + kv;
+    const Kty *const Kb = Kc + (at * aKVH + kv) * aHD, *const Vb = Vc + (at / aRATIO * aKVH + kv) * aHD * aRATIO; const float *const Ksb = Ks + (at * aKVH + kv) * aQN, *const Vsb = Vs + (at * aKVH + kv) * aQN;
+    const auto chunk = [&](auto usual, int c) {              // usual: 128 keys from the list, none of them missing
+        constexpr bool U = decltype(usual)::value;
+        const bool all = !U && done <= aCAP, tail = !U && !all && c == aBUDGET / aCK;   // tail: the keys behind the last finished block
+        const int *const lc = ls + c * (aCK / aRATIO);
+        auto key = [&](int j) { return U ? lc[j / aRATIO] * aRATIO + j % aRATIO : all ? c * aCK + j : tail ? min(done * aRATIO + j, ctx - 1) : ls[(c * aCK + j) / aRATIO] * aRATIO + j % aRATIO; };
+        auto on = [&](int j) { return U ? true : all ? c * aCK + j < n : !tail || done * aRATIO + j < n; };
+        const int ya = key(16 * w + g) * aKVH, yb = key(16 * w + g + 8) * aKVH;
         float ka[aQN], kb[aQN], va[aQN], vb[aQN], d[4] = {0, 0, 0, 0};
         const auto four = [](const float *p, float *v) { const float4 x = *(const float4 *)p; v[0] = x.x; v[1] = x.y; v[2] = x.z; v[3] = x.w; };
-        four(Ks + ya * aQN, ka); four(Ks + yb * aQN, kb); four(Vs + ya * aQN, va); four(Vs + yb * aQN, vb);
+        four(Ksb + (size_t)ya * aQN, ka); four(Ksb + (size_t)yb * aQN, kb); four(Vsb + (size_t)ya * aQN, va); four(Vsb + (size_t)yb * aQN, vb);
         {
-            const uint4 *pa = (const uint4 *)(Kc + ya * aHD + 16 * t), *pb = (const uint4 *)(Kc + yb * aHD + 16 * t);
+            const uint4 *pa = (const uint4 *)(Kb + 16 * t + (size_t)ya * aHD), *pb = (const uint4 *)(Kb + 16 * t + (size_t)yb * aHD);
             uint4 a[4], e[4];
             #pragma unroll
             for (int i = 0; i < 4; ++i) { a[i] = pa[i * 4]; e[i] = pb[i * 4]; }
@@ -1939,35 +1942,35 @@ __global__ void __launch_bounds__(256 * SB) k4_attn_mm(const float *qn, const Kt
             for (int j = 0; j < aQN; ++j) mv[j] = fmaxf(mv[j], rv[i][j]); }
         const float p[4] = {oa ? expf(s[0] - m0) : 0.0f, oa ? expf(s[1] - m1) : 0.0f, ob ? expf(s[2] - m0) : 0.0f, ob ? expf(s[3] - m1) : 0.0f};
         // a weight with its key's scale in it, against the chunk's largest scale
-        const auto wq = [&](float x, float u) { return (unsigned short)min(__float2uint_rn(x * u), 65535u); };
+        const auto tw = [](int h, int j) { return (j + 8 * h) & (aCK - 1); };   // a head's row is turned: the lanes of a warp ask different banks
+        const auto wq = [&](float x, float u) { return (unsigned short)rint_bits(x * u); };
         #pragma unroll
         for (int i = 0; i < aQN; ++i) {
             const float up = mv[i] > 0 ? 65535.0f / mv[i] : 0.0f, ua = va[i] * up, ub = vb[i] * up;
-            sw[i][2 * t][16 * w + g] = wq(p[0], ua); sw[i][2 * t + 1][16 * w + g] = wq(p[1], ua);
-            sw[i][2 * t][16 * w + g + 8] = wq(p[2], ub); sw[i][2 * t + 1][16 * w + g + 8] = wq(p[3], ub);
+            sw[i][2 * t][tw(2 * t, 16 * w + g)] = wq(p[0], ua); sw[i][2 * t + 1][tw(2 * t + 1, 16 * w + g)] = wq(p[1], ua);
+            sw[i][2 * t][tw(2 * t, 16 * w + g + 8)] = wq(p[2], ub); sw[i][2 * t + 1][tw(2 * t + 1, 16 * w + g + 8)] = wq(p[3], ub);
         }
         float u0 = p[0] + p[2], u1 = p[1] + p[3];
         #pragma unroll
         for (int o = 4; o < 32; o <<= 1) { u0 += __shfl_xor_sync(0xffffffffu, u0, o); u1 += __shfl_xor_sync(0xffffffffu, u1, o); }
-        __syncthreads();                                     // everybody has read the maxima
-        if (g == 0) { red[w][2 * t] = u0; red[w][2 * t + 1] = u1; }
+        if (g == 0) { su[w][2 * t] = u0; su[w][2 * t + 1] = u1; }
         __syncthreads();
         if (w == 0 && g == 0) {
             float *ms = MS + ((((size_t)b * aKVH + kv) * nck + c) * aHK + 2 * t) * 2; float x0 = 0, x1 = 0;
             #pragma unroll
-            for (int i = 0; i < 8; ++i) { x0 += red[i][2 * t]; x1 += red[i][2 * t + 1]; }
+            for (int i = 0; i < 8; ++i) { x0 += su[i][2 * t]; x1 += su[i][2 * t + 1]; }
             ms[0] = m0; ms[1] = x0; ms[2] = m1; ms[3] = x1;
         }
         int o0[2][4] = {}, o1[2][4] = {};                    // values v0 + 0, 1 and v0 + 2, 3 (rows g, g + 8) of heads 2 t, 2 t + 1, by the weights' high and low byte
         const int v0 = 32 * w + 4 * g;
         uint4 pw[4];                                         // head g's weights of keys 32 t .. 32 t + 31
         #pragma unroll
-        for (int i = 0; i < 4; ++i) pw[i] = *(const uint4 *)&sw[w >> 1][g][32 * t + 8 * i];
+        for (int i = 0; i < 4; ++i) pw[i] = *(const uint4 *)&sw[w >> 1][g][tw(g, 32 * t + 8 * i)];
         #pragma unroll 2
         for (int i = 0; i < 4; ++i) {                        // eight keys: two blocks of four in a row
             uint4 r[2];                                      // [.][value v0 + .]: the bytes of four keys
             #pragma unroll
-            for (int h = 0; h < 2; ++h) r[h] = *(const uint4 *)(v_at(Vc, at + min(key(32 * t + 8 * i + 4 * h), ctx - aRATIO), kv) + v0 * aRATIO);
+            for (int h = 0; h < 2; ++h) r[h] = *(const uint4 *)(Vb + v0 * aRATIO + (size_t)(U ? lc[8 * t + 2 * i + h] : min(key(32 * t + 8 * i + 4 * h), ctx - aRATIO) / aRATIO) * (aKVH * aHD * aRATIO));
             const uint32_t b1[2] = {__byte_perm(pw[i].x, pw[i].y, 0x7531), __byte_perm(pw[i].z, pw[i].w, 0x7531)}, b0[2] = {__byte_perm(pw[i].x, pw[i].y, 0x6420), __byte_perm(pw[i].z, pw[i].w, 0x6420)};
             mma_s8u8(o0[0], r[0].x, r[0].y, r[1].x, r[1].y, b1[0], b1[1]); mma_s8u8(o0[1], r[0].x, r[0].y, r[1].x, r[1].y, b0[0], b0[1]);
             mma_s8u8(o1[0], r[0].z, r[0].w, r[1].z, r[1].w, b1[0], b1[1]); mma_s8u8(o1[1], r[0].z, r[0].w, r[1].z, r[1].w, b0[0], b0[1]);
@@ -1975,8 +1978,9 @@ __global__ void __launch_bounds__(256 * SB) k4_attn_mm(const float *qn, const Kt
         const float dn = mv[w >> 1] / 65535.0f; const auto val = [&](const int (*o)[4], int i) { return (float)(o[0][i] * 256 + o[1][i]) * dn; };
         float *wp = W + ((((size_t)b * aKVH + kv) * nck + c) * aHK + 2 * t) * aHD + v0;
         *(float4 *)wp = make_float4(val(o0, 0), val(o0, 2), val(o1, 0), val(o1, 2)); *(float4 *)(wp + aHD) = make_float4(val(o0, 1), val(o0, 3), val(o1, 1), val(o1, 3));
-        __syncthreads();
-    }
+    };
+    #pragma unroll 1
+    for (int c = c0; c < c1; ++c) if (!all && c < aBUDGET / aCK) chunk(std::true_type(), c); else chunk(std::false_type(), c);
 }
 // The blocks of one query head, brought to the common maximum and added. A block that held no key has weight zero,
 // and what it left in W is an older finite sum, so the product is an exact zero and the loop needs no branch.
@@ -3279,7 +3283,7 @@ struct Engine4 {
                     if (cc && !ringin) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
                 const bool g16w = g16 && g16wc && !g16f && !calf && cin && !ringin;
                 if (g16w) { run("deltanet: conv and packets", [&] { k4_g16_prepc<<<gdn_room(B, g16n) * gKH, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, (float *)l.S, g16s, g16i, g16p, g16c, g16t); });
-                    if (g16wc == 2) { run("deltanet: conv v", [&] { k4_g16_convv<<<B * (gVH / 2), 256, 0, s>>>(proj, gNIN, l.convw, l.ring, qkv, cc, rslot); });
+                    if (g16wc == 2) { run("deltanet: conv v", [&] { k4_g16_convv<<<(B + CVW - 1) / CVW * (gVH / 2), 256, 0, s>>>(proj, gNIN, l.convw, l.ring, qkv, cc, rslot, B); });
                         run("deltanet: walk", [&] { k4_g16_state<true><<<g16n * gVH * 4, 128, 0, s>>>(qkv, qkn, meta, (float *)l.S, gout, g16s, g16p, g16c, g16t); });
                         if (!gdnr()) run("deltanet: output norm", [&] { k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }); }
                     else run("deltanet: walk and norm", [&] { k4_g16_walkc<<<g16n * gVH * 4, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, (float *)l.S, l.gnorm, gout, g16s, g16p, g16c, g16t); });

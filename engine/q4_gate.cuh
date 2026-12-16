@@ -51,9 +51,9 @@ __device__ __forceinline__ void rot_round8(float (*v)[4], float *xs, const At &a
         const float inv = m > 0.0f ? 127.0f / m : 0.0f; int sum = 0; signed char *const x8 = at(j);
         #pragma unroll
         for (int w = 0; w < 4; ++w) {
-            const int i0 = w * 128 + lane * 4, c = i0 & 63, q0 = (int)rintf(o[w][0] * inv), q1 = (int)rintf(o[w][1] * inv), q2 = (int)rintf(o[w][2] * inv), q3 = (int)rintf(o[w][3] * inv);
+            const int i0 = w * 128 + lane * 4, c = i0 & 63; const uint32_t q0 = rint_bits(o[w][0] * inv), q1 = rint_bits(o[w][1] * inv), q2 = rint_bits(o[w][2] * inv), q3 = rint_bits(o[w][3] * inv);
             *(uint32_t *)(x8 + (i0 & ~63) + ((c >> 2) & 3) * 16 + (c >> 5) * 8 + ((c >> 4) & 1) * 4) = (uint32_t)(q0 & 255) | (uint32_t)(q1 & 255) << 8 | (uint32_t)(q2 & 255) << 16 | (uint32_t)(q3 & 255) << 24;
-            sum += q0 + q1 + q2 + q3;
+            sum += (int)(q0 + q1 + q2 + q3 - 4u * 0x4B400000u);
         }
         #pragma unroll
         for (int d = 16; d > 0; d >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, d);
