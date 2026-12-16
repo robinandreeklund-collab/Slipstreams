@@ -1893,36 +1893,63 @@ __global__ void k_gdn_chunk(const float *pre, float *S, const float *Kh, const f
             x[r].x = fmaf(f, kj.x, x[r].x); x[r].y = fmaf(f, kj.y, x[r].y); x[r].z = fmaf(f, kj.z, x[r].z); x[r].w = fmaf(f, kj.w, x[r].w);
         }
     }
-    const float *rec = pre + (size_t)h * PRE;
-    float4 kv = *(const float4 *)(rec + lane * 4), qv = *(const float4 *)(rec + LD + lane * 4);
-    float vd[NR], kq = rec[3 * LD + 2 * GR], g = rec[3 * LD + 2 * GR + 1], beta = rec[3 * LD + 2 * GR + 2];
+    // The records (k, q, v and three scalars a position) stand sixteen positions at a time in shared memory; the sixteen after them are
+    // asked for while these are worked through, so the walk never waits for one.
+    constexpr int RB = 16; static_assert(WB * 32 == 128 && NR == 4, "who loads what, and the sums' exchange");
+    __shared__ __align__(16) float kq[RB][2 * LD], vs[RB][WB * NR], sc[RB][4];
+    const int b0 = bh % NB * WB * NR; float4 nx[9];
+    const auto ask = [&](int c0) {
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) { const int c = c0 + 2 * i + (t >> 6); if (c < p.n) nx[i] = ((const float4 *)(pre + ((size_t)c * LH + h) * PRE))[t & 63]; }
+        const int c = c0 + (t < 64 ? t >> 2 : t - 64);
+        if (t < 64 + RB && c < p.n) nx[8] = *(const float4 *)(pre + ((size_t)c * LH + h) * PRE + (t < 64 ? 2 * LD + b0 + (t & 3) * 4 : 3 * LD + 2 * GR));
+    };
     #pragma unroll
-    for (int r = 0; r < NR; ++r) vd[r] = rec[2 * LD + d0 + r];
-    for (int c = 0; c < p.n; ++c) {
-        const float *nx = pre + ((size_t)min(c + 1, p.n - 1) * LH + h) * PRE;
-        const float4 kn = *(const float4 *)(nx + lane * 4), qn = *(const float4 *)(nx + LD + lane * 4);
-        float vn[NR]; const float kqn = nx[3 * LD + 2 * GR], gn = nx[3 * LD + 2 * GR + 1], betan = nx[3 * LD + 2 * GR + 2];
+    for (int i = 0; i < 9; ++i) nx[i] = make_float4(0, 0, 0, 0);
+    ask(0);
+    #pragma unroll 1
+    for (int c0 = 0; c0 < p.n; c0 += RB) {
+        __syncthreads();
         #pragma unroll
-        for (int r = 0; r < NR; ++r) vn[r] = nx[2 * LD + d0 + r];
-        #pragma unroll
-        for (int r = 0; r < NR; ++r) {
-            float a = x[r].x * kv.x, b = x[r].x * qv.x;
-            a = fmaf(x[r].y, kv.y, a); a = fmaf(x[r].z, kv.z, a); a = fmaf(x[r].w, kv.w, a);
-            b = fmaf(x[r].y, qv.y, b); b = fmaf(x[r].z, qv.z, b); b = fmaf(x[r].w, qv.w, b);
-            a = warp_sum(a); b = warp_sum(b);
-            const float delta = (vd[r] - g * a) * beta;
-            if (lane == 0) y[(size_t)c * H + h * LD + d0 + r] = bf16r(fmaf(delta, kq, g * b));
-            x[r].x = fmaf(kv.x, delta, g * x[r].x); x[r].y = fmaf(kv.y, delta, g * x[r].y);
-            x[r].z = fmaf(kv.z, delta, g * x[r].z); x[r].w = fmaf(kv.w, delta, g * x[r].w);
-        }
-        kv = kn; qv = qn; kq = kqn; g = gn; beta = betan;
-        #pragma unroll
-        for (int r = 0; r < NR; ++r) vd[r] = vn[r];
-        // A segment may span several blocks of PFB positions; the rows go through half precision where a chunk of
-        // PFB positions would have stored them, so the arithmetic does not depend on how the positions are packed.
-        if (((p.pos0 + c + 1) & (PFB - 1)) == 0 && c + 1 < p.n) {
+        for (int i = 0; i < 8; ++i) ((float4 *)kq[2 * i + (t >> 6)])[t & 63] = nx[i];
+        if (t < 64) ((float4 *)vs[t >> 2])[t & 3] = nx[8]; else if (t < 64 + RB) *(float4 *)sc[t - 64] = nx[8];
+        __syncthreads();
+        ask(c0 + RB);
+        #pragma unroll 1
+        for (int e = 0; e < min(RB, p.n - c0); ++e) {
+            const int c = c0 + e;
+            const float4 kv = ((const float4 *)kq[e])[lane], qv = ((const float4 *)(kq[e] + LD))[lane], vd = ((const float4 *)vs[e])[w], k3 = *(const float4 *)sc[e];
+            const float kq1 = k3.x, g = k3.y, beta = k3.z;
+            float a[NR], b[NR];
             #pragma unroll
-            for (int r = 0; r < NR; ++r) { st_h4(rowp + r * (LD / 2), x[r]); x[r] = ld_h4(rowp + r * (LD / 2)); }
+            for (int r = 0; r < NR; ++r) {
+                float u = x[r].x * kv.x, z = x[r].x * qv.x;
+                u = fmaf(x[r].y, kv.y, u); u = fmaf(x[r].z, kv.z, u); u = fmaf(x[r].w, kv.w, u);
+                z = fmaf(x[r].y, qv.y, z); z = fmaf(x[r].z, qv.z, z); z = fmaf(x[r].w, qv.w, z);
+                a[r] = u; b[r] = z;
+            }
+            // warp_sum of the eight, its additions in its order (16, 8, 4, 2, 1 apart): a half of the lanes goes on with a half of the rows,
+            // then a quarter with one, so it takes 12 exchanges instead of 40. Lanes 8 r .. 8 r + 7 have row r; 3 more give every lane every delta.
+            const bool h1 = lane & 16, h0 = lane & 8;
+            float a0 = (h1 ? a[2] : a[0]) + __shfl_xor_sync(0xffffffffu, h1 ? a[0] : a[2], 16), a1 = (h1 ? a[3] : a[1]) + __shfl_xor_sync(0xffffffffu, h1 ? a[1] : a[3], 16);
+            float z0 = (h1 ? b[2] : b[0]) + __shfl_xor_sync(0xffffffffu, h1 ? b[0] : b[2], 16), z1 = (h1 ? b[3] : b[1]) + __shfl_xor_sync(0xffffffffu, h1 ? b[1] : b[3], 16);
+            float u = (h0 ? a1 : a0) + __shfl_xor_sync(0xffffffffu, h0 ? a0 : a1, 8), z = (h0 ? z1 : z0) + __shfl_xor_sync(0xffffffffu, h0 ? z0 : z1, 8);
+            #pragma unroll
+            for (int o = 4; o > 0; o >>= 1) { u += __shfl_xor_sync(0xffffffffu, u, o); z += __shfl_xor_sync(0xffffffffu, z, o); }
+            const int r = lane >> 3; const float vr = r == 0 ? vd.x : r == 1 ? vd.y : r == 2 ? vd.z : vd.w;
+            const float dl = (vr - g * u) * beta;
+            if ((lane & 7) == 0) y[(size_t)c * H + h * LD + d0 + r] = bf16r(fmaf(dl, kq1, g * z));
+            const float p8 = __shfl_xor_sync(0xffffffffu, dl, 8), lo = h0 ? p8 : dl, hi = h0 ? dl : p8, lo2 = __shfl_xor_sync(0xffffffffu, lo, 16), hi2 = __shfl_xor_sync(0xffffffffu, hi, 16);
+            const float delta[NR] = {h1 ? lo2 : lo, h1 ? hi2 : hi, h1 ? lo : lo2, h1 ? hi : hi2};
+            // A segment may span several blocks of PFB positions; the rows go through half precision where a chunk of
+            // PFB positions would have stored them, so the arithmetic does not depend on how the positions are packed.
+            const bool half = ((p.pos0 + c + 1) & (PFB - 1)) == 0 && c + 1 < p.n;
+            #pragma unroll
+            for (int i = 0; i < NR; ++i) {
+                x[i].x = fmaf(kv.x, delta[i], g * x[i].x); x[i].y = fmaf(kv.y, delta[i], g * x[i].y);
+                x[i].z = fmaf(kv.z, delta[i], g * x[i].z); x[i].w = fmaf(kv.w, delta[i], g * x[i].w);
+                if (half) { x[i].x = __half2float(__float2half_rn(x[i].x)); x[i].y = __half2float(__float2half_rn(x[i].y)); x[i].z = __half2float(__float2half_rn(x[i].z)); x[i].w = __half2float(__float2half_rn(x[i].w)); }
+            }
         }
     }
     #pragma unroll
@@ -1975,6 +2002,9 @@ __global__ void k_attn_kv(const float *proj, const float *knw, const float *cs_a
     }
     K16[row + d] = (uint16_t)(__float_as_uint(a) >> 16);
 }
+
+#include "pf_attn.cuh"
+#include "pf_dense.cuh"
 
 struct Batch {
     Engine base;                       // weights, tables, the CUDA stream; its state buffers are replaced by [streams][...] ones
@@ -2049,6 +2079,8 @@ struct Batch {
     // is byte 16 t + 8 f + 4 h + e). Stream 0 only; x~ = scale * int8 is the rotated input H diag(sign) x.
     FILE *dump = nullptr; std::vector<char> dump_host;
     int qfuse = 0;                     // the greedy pick inside the head product (V2_NOFUSE=1: logits and k_argmax_b)
+    PfGrp *pgrp = nullptr; float *qturn = nullptr; int pa_grp = 1;   // a prompt chunk's attention (pf_attn.cuh); pa_grp: groups of columns a launch
+    int wide_min = envi("V2_WIDE", 256);   // columns from which the products run by pf_dense.cuh
     int pf_segs = 1;                   // the segments the chunk kernels are launched for (1..PFS)
     int *cpick = nullptr;              // the pick of every column of a chunk run with the head
     PfTab *pf = nullptr; int *ptok = nullptr, *st2 = nullptr, *mptok = nullptr;   // chunked prompt ingestion: the chunk, its tokens, the token after each (draft head), its per-column positions
@@ -2211,7 +2243,11 @@ struct Batch {
         gs = e.zalloc<float>(C * (INTER / 64)); xb = e.zalloc<uint16_t>(C * INTER);
         tok = e.zalloc<int>(B); out = e.zalloc<int>((size_t)B * ctx); margin = e.zalloc<float>((size_t)B * ctx); st = e.zalloc<int>((size_t)B * 256);
         gpre = e.zalloc<float>(C * LH * PRE);
-        mpart = e.zalloc<float>(C * QH * (ctx / CH)); lpart = e.zalloc<float>(C * QH * (ctx / CH)); opart = e.zalloc<float>(C * QH * (ctx / CH) * HD);
+        // The attention's partial sums: a row for each stream, and for a prompt chunk's columns a few groups at a time, not all of them (16K tokens of cache: 1 MB a column).
+        pa_grp = std::max(1, std::min((int)(C + PAC - 1) / PAC + PFS, (int)(((size_t)envi("V2_PA_MB", 256) << 20) / ((size_t)PAC * QH * (ctx / CH) * HD * 4))));
+        const size_t Cp = std::max((size_t)streams, cols ? (size_t)pa_grp * PAC : 0);
+        mpart = e.zalloc<float>(Cp * QH * (ctx / CH)); lpart = e.zalloc<float>(Cp * QH * (ctx / CH)); opart = e.zalloc<float>(Cp * QH * (ctx / CH) * HD);
+        if (cols) { qturn = e.zalloc<float>(C * QH * HD); pgrp = e.zalloc<PfGrp>(C / PAC + 1 + PFS); CK(cudaFuncSetAttribute((const void *)k_attn_pf, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)PA_DYN)); }
         // v1's loader has already allocated one stream's worth of state for every layer, and the buffers below
         // replace all of it. Whatever it allocated is freed first: 56 MB for the 2B and 147 MB at the default 1,024
         // context for the 9B, and eight times the attention part of that at 8,192 - memory that no kernel in this
@@ -2572,6 +2608,13 @@ struct Batch {
                 CK(cudaMemcpy(dump_host.data(), gs, 8, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(dump_host.data() + 8, xb, K, cudaMemcpyDeviceToHost));
                 fwrite(dump_host.data() + 4, 1, 4, dump); fwrite(dump_host.data() + 8, 1, K, dump);
             }
+            if (qmode && B >= wide_min && agr == 1 && qt.count(m.name)) {   // a tile of weights unpacked once for 64 columns (pf_dense.cuh)
+                const QT &Q = qt.at(m.name); const int g8 = ((N / 16 + 7) / 8) * ((B + 63) / 64);
+#define WGO(C) k_mmw<C, 8, 8><<<g8, 256, 8 * 4096, base.s>>>(Q.T, (const signed char *)xb, gs, Q.srow, y, N, K, B, ystride, rnd)
+                if (Q.code == 2) WGO(2); else if (Q.code == 3) WGO(3); else WGO(4);
+#undef WGO
+                return;
+            }
             if (qmode && qt.count(m.name)) { const int nq = B % (8 * NO) ? 1 : NO; qgo(qt.at(m.name), (const signed char *)xb, gs, y, N, K, nq, B / (8 * nq), RW, SL, ystride, rnd, 0, agr); return; }
             const unsigned char *T = tiles.at(m.name);
             if (tall[(int)(lo - lay[0]) / 2] && NO <= 2) {
@@ -2852,7 +2895,8 @@ struct Batch {
         const int ctx = base.ctx;
         Engine &e = base;
         float *hc = h, *hn = h2;
-        k_pf_setup<<<1, B, 0, s>>>(pf, st2);
+        const int ng = B / PAC + pf_segs;                    // runs of PAC columns, at most
+        k_pf_setup<<<1, B, 0, s>>>(pf, st2); k_pf_groups<<<1, 1, 0, s>>>(pf, pgrp, ng);
         e.go(k_embed, B, 256, e.embed.W, e.embed.S, e.embed.B, ptok, h); e.tick(0);
         for (int i = 0; i < LAYERS; ++i) {
             const Layer &l = base.L[i];
@@ -2868,8 +2912,12 @@ struct Batch {
                 k_prep_gdn<<<B, LH * 32, 0, s>>>(ybuf, szbuf, l.gnorm, xb, gs, qsg(l.out)); e.tick(1);
             } else {
                 k_attn_kv<<<B * KVH, HD, 0, s>>>(proj, l.k_norm, e.cs, e.sn, l.K16, l.V16, st2, ctx);
-                k_attn_x<1, 1><<<B * QH * (ctx / CH), 512, 0, s>>>(proj, l.q_norm, l.k_norm, e.cs, e.sn, l.K16, l.V16, mpart, lpart, opart, mix, st2, ctx);
-                k_attn_c<<<B * QH * CDP, 512, 0, s>>>(proj, mpart, lpart, opart, mix, st2, ctx);
+                k_attn_q<<<B * QH, HD, 0, s>>>(proj, l.q_norm, e.cs, e.sn, qturn, st2);
+                for (int g = 0; g < ng; g += pa_grp) {
+                    const int n = std::min(pa_grp, ng - g);
+                    k_attn_pf<<<n * KVH * (ctx / CH), 512, PA_DYN, s>>>(qturn, l.K16, l.V16, mpart, lpart, opart, pgrp + g, ctx);
+                    k_attn_pfc<<<n * PAC * QH * CDP, 512, 0, s>>>(proj, mpart, lpart, opart, mix, pgrp + g, ctx);
+                }
                 e.tick(4);
                 k_prep_copy<<<B, 512, 0, s>>>(mix, xb, gs, qsg(l.out)); e.tick(1);
             }
@@ -3004,7 +3052,7 @@ int main(int argc, char **argv) {
     // rows it never reads - so the exact head is used here whatever the default says, unless V2_CHEAD asks for it.
     if (logitsf && !getenv("V2_CHEAD")) bt.chead_want = 0;
     auto t0 = clk::now();
-    bt.init(argv[1], envi("ENGINE_CTX", 1024), B);
+    bt.init(argv[1], envi("ENGINE_CTX", 1024), B, getenv("V2_CHUNK") ? std::max(B, envi("V2_CHUNK", 0)) : getenv("V2_DRAFT") ? B : 0);   // a chunk may be wider than the streams
     bt.Ba = Ba;
     {   // Layout defaults by measurement in the engine (bench/results/v2-octets-sweep.txt, v2-9b-octets-layouts.txt).
         const int big[6][2] = {{8, 4}, {8, 4}, {4, 4}, {8, 4}, {2, 16}, {16, 2}}, few9[6][2] = {{2, 8}, {2, 8}, {2, 8}, {2, 8}, {2, 16}, {8, 2}};
@@ -3156,7 +3204,7 @@ int main(int argc, char **argv) {
             launch(false);
         }
         CK(cudaStreamSynchronize(bt.base.s));
-        if (chunk < 16 || chunk % 16 || chunk > B) { fprintf(stderr, "V2_CHUNK: a multiple of 16, at most the stream count\n"); return 2; }
+        if (chunk < 16 || chunk % 16 || chunk > 1024) { fprintf(stderr, "V2_CHUNK: a multiple of 16, at most 1024\n"); return 2; }
         int lay0[6][2], no0[6]; memcpy(lay0, bt.lay, sizeof lay0); memcpy(no0, bt.no, sizeof no0); const int B0 = bt.B, Ba0 = bt.Ba;
         bt.configure(chunk);
         // V2_CHUNK_NO=<streams of 8 per decode>, V2_CHUNK_LAYOUT=<as V2_LAYOUT>: the products of the chunk only.

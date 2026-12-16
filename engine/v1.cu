@@ -722,16 +722,9 @@ __global__ void k_attn_x(const float *proj, const float *qnw, const float *knw, 
 // Merges the chunks of k_attn_x once the context spans more than one: weights rescaled from each chunk's maximum
 // to the overall maximum, division, output gate. Grid: QH * CDP blocks of 512 threads; a block owns 16 float4 of one head's output, thread (b, dl)
 // reads chunks b, b + 32, ... for one of them, eight reads at a time.
-__global__ void k_attn_c(const float *proj, const float *mpart, const float *lpart, const float *opart, float *mix,
-                         const int *st, int ctx) { PDL_WAIT();
-    const int sb = blockIdx.x / (QH * CDP), bx = blockIdx.x % (QH * CDP);   // stream dimension, as in k_attn_x
-    proj += (size_t)sb * N_IN; mpart += (size_t)sb * QH * (ctx / CH); lpart += (size_t)sb * QH * (ctx / CH);
-    opart += (size_t)sb * QH * (ctx / CH) * HD; mix += (size_t)sb * H; st += (size_t)sb * 256;
-    const int nch = ctx / CH, h = bx / CDP, t = threadIdx.x, lane = t & 31;
+__device__ __forceinline__ void attn_comb(const float *proj, const float *mpart, const float *lpart, const float *opart, float *mix, int n, int nch, int bx) {   // one column, n of nch chunks
+    const int h = bx / CDP, t = threadIdx.x, lane = t & 31;
     const int b = t >> 4, dl = t & 15, dq = (bx % CDP) * 16 + dl;
-    PDL_SYNC
-    const int n = st[0] / CH + 1;
-    if (n == 1) return;                                      // k_attn_x finished the step itself
     __shared__ float f[MAXCH], ls[MAXCH], redm[16], redl[16];
     __shared__ float4 part[32 * 16];
     const float4 *src = (const float4 *)(opart + (size_t)h * nch * HD + dq * 4);
@@ -780,6 +773,15 @@ __global__ void k_attn_c(const float *proj, const float *mpart, const float *lpa
         mm[0] = bf16r(bf16r(a.x / l) * sigm(gate.x)); mm[1] = bf16r(bf16r(a.y / l) * sigm(gate.y));
         mm[2] = bf16r(bf16r(a.z / l) * sigm(gate.z)); mm[3] = bf16r(bf16r(a.w / l) * sigm(gate.w));
     }
+}
+__global__ void k_attn_c(const float *proj, const float *mpart, const float *lpart, const float *opart, float *mix,
+                         const int *st, int ctx) { PDL_WAIT();
+    const int sb = blockIdx.x / (QH * CDP), nch = ctx / CH;  // stream dimension, as in k_attn_x
+    st += (size_t)sb * 256;
+    PDL_SYNC
+    const int n = st[0] / CH + 1;
+    if (n == 1) return;                                      // k_attn_x finished the step itself
+    attn_comb(proj + (size_t)sb * N_IN, mpart + (size_t)sb * QH * nch, lpart + (size_t)sb * QH * nch, opart + (size_t)sb * QH * nch * HD, mix + (size_t)sb * H, n, nch, blockIdx.x % (QH * CDP));
 }
 
 // (hi, lo) += (a, b) without losing the rounding error of the leading sum.

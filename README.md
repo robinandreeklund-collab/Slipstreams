@@ -109,6 +109,8 @@ progress) brings the 3.5-bit file to KL 0.089 and the 4.0-bit file to 0.038.
 |---|---|---|
 | Time to first token, 900-token prompt | 33 ms | 95 ms |
 | The same prompt fed one token per step | 965 ms | 3,177 ms |
+| Time to first token, 16,384-token prompt | 0.47 s | 1.38 s |
+| Time to first token, 32,000-token prompt | 1.28 s | 3.82 s |
 | Peak throughput, 256 streams, in process | 34,800 tok/s | 11,800 tok/s |
 | Peak throughput, 256 streams, through HTTP | 31,000 tok/s | 10,500 tok/s |
 

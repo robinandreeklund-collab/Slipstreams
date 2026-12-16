@@ -123,14 +123,14 @@ struct Server {
     std::vector<Slot> slots; std::deque<std::shared_ptr<Job>> waiting;
     StepRec ring[MAXD + 2]; std::deque<StepRec *> inflight; long long nsteps = 0, ntok = 0;
     // Prompt ingestion in chunks (SERVE_PREFILL=<fewest tokens worth a chunk>, 0 = off): one chunk per launch(), in
-    // front of the step. A chunk has up to pf_cols columns (SERVE_PREFILL_COLS: 64, 128 or 256, default 256) and carries
+    // front of the step. A chunk has up to pf_cols columns (SERVE_PREFILL_COLS: 64 to 1024, default 1024; PF_BUSY while others write) and carries
     // prompt tokens of the slots that have waited longest: per slot whole blocks of PFB tokens, as many as fit, or the
     // rest of its prompt if that is at least pf_min. The engine rounds the state at every PFB-th position, so a
     // slot's arithmetic depends on its prompt only, never on how its tokens were packed or on what else is waiting.
     // Every chunk in flight has its own pinned staging entry.
-    static constexpr int PFR = 8, PF_COLS = 256;
+    static constexpr int PFR = 8, PF_COLS = 1024, PF_BUSY = 256;   // PF_BUSY: the widest chunk while other streams are writing
     struct PfMail { PfTab tab; int tok[PF_COLS], mtok[PF_COLS]; };   // mtok: the token after each column's, for the draft head
-    int pf_min = 4, pf_cols = 256; std::map<int, cudaGraphExec_t> pf_graphs; PfMail *pf_mail[PFR] = {}; cudaEvent_t pf_ev[PFR] = {}; long long nchunks = 0, chunk_tokens = 0;
+    int pf_min = 4, pf_cols = PF_COLS; std::map<int, cudaGraphExec_t> pf_graphs; PfMail *pf_mail[PFR] = {}; cudaEvent_t pf_ev[PFR] = {}; long long nchunks = 0, chunk_tokens = 0;
     std::deque<Scripted> script; bool scripted = false;
     clk::time_point t_warm; long long done = 0;              // script mode: the time after the first 32 finished steps
     std::vector<Outgoing> pend;
@@ -253,7 +253,7 @@ struct Server {
         if (!bt.gdn_half || !bt.gdn_defer) pf_min = 0;
         if (pf_min > 0) {
             for (int k = 0; k < PFR; ++k) { CK(cudaHostAlloc(&pf_mail[k], sizeof(PfMail), cudaHostAllocDefault)); CK(cudaEventCreateWithFlags(&pf_ev[k], cudaEventDisableTiming)); CK(cudaEventRecord(pf_ev[k], bt.base.s)); }
-            for (int n : {16, 32, 64, 128, 256}) if (n <= pf_cols) pf_graph(n);
+            for (int n : {16, 32, 64, 128, 256, 512, 1024}) if (n <= pf_cols) pf_graph(n);
         }
         for (int n : sizes) for (int head = 0; head < 2; ++head) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, head != 0, ctl != 0, par);
         for (int n : sizes) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, true, ctl != 0, par, true);
@@ -278,11 +278,11 @@ struct Server {
     // longest-waiting first, as many as fit in the columns.
     bool launch_chunk() {
         if (pf_min <= 0) return false;
-        int cand[256], nc = 0;
+        int cand[256], nc = 0; bool busy = false;            // busy: another stream is past its prompt and waits for its next token
         for (int b = 0; b < Bmax; ++b) {
             const Slot &s = slots[b];
             if (!s.run || s.run->finished || s.run->job->cancelled) continue;
-            if ((int)s.run->job->prompt.size() - 1 - s.fed < pf_min) continue;
+            if ((int)s.run->job->prompt.size() - 1 - s.fed < pf_min) { busy = true; continue; }
             cand[nc++] = b;
         }
         if (!nc) return false;
@@ -290,11 +290,11 @@ struct Server {
         const int e = (int)(nchunks % PFR);
         CK(cudaEventSynchronize(pf_ev[e]));                  // the chunk that used this entry PFR chunks ago is done
         PfMail &m = *pf_mail[e];
-        const int cap = pf_segcap(pf_cols, pf_min);
+        const int widest = busy ? std::min((int)PF_BUSY, pf_cols) : pf_cols, cap = pf_segcap(widest, pf_min);
         int used = 0; m.tab.nseg = 0;
         for (int i = 0; i < nc && m.tab.nseg < cap; ++i) {
             Slot &s = slots[cand[i]]; const std::vector<int> &pr = s.run->job->prompt;
-            const int left = (int)pr.size() - 1 - s.fed, room = pf_cols - used;
+            const int left = (int)pr.size() - 1 - s.fed, room = widest - used;
             // Whole blocks of PFB, and the rest after them if it is worth a chunk of its own (else it goes by steps):
             // exactly the positions that chunks of PFB columns would take. s.fed is a multiple of PFB here.
             const int tail = left % PFB, all = left - tail + (tail >= pf_min ? tail : 0);
