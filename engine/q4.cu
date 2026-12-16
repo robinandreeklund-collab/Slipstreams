@@ -2698,10 +2698,15 @@ struct Engine4 {
         chunk_clear();
         yg = z<float>((size_t)jcap(J) * 8 * 2 * mI); yd = z<float>((size_t)jcap(J) * 8 * nH); wsel = z<float>(J); sgw = z<float>(B8); j1 = z<XJob>(J); j2 = z<XJob>(J);
         qkv = z<float>((size_t)T8 * gCONV); meta = z<float>((size_t)T8 * 2 * gVH); gout = z<float>((size_t)T8 * gOUT);
-        qn = z<float>((size_t)T8 * aQH * aHD); iqb = z<float>((size_t)T8 * aIH * aID); const int aB = std::max(NS, std::min(B, aSLICE)); score = z<float>((size_t)aB * (ctx / aRATIO));
+        qn = z<float>((size_t)T8 * aQH * aHD); iqb = z<float>((size_t)T8 * aIH * aID); const int aB = std::max(NS, std::min(B, aSLICE)); score = z<float>((size_t)std::max(NS, std::min(T8, aSEL)) * (ctx / aRATIO));
         aout = z<float>((size_t)T8 * aOUT);
         xtg = z<float>((size_t)B8 * 4); xtw = z<float>((size_t)B8 * XTW);
         aW = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * aHD); aMS = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * 2); alist = z<int>((size_t)T8 * aCAP);
+        if (T8 < B8) for (int k = 1; k < std::min(pipe, B8 / T8); ++k) {
+            Own o; const int m = gseg; CK(cudaStreamCreate(&o.sp)); o.hinv = z<float>((size_t)T8 * nHC); o.ymix = z<float>((size_t)T8 * MIXN); o.mpart = z<float>((size_t)T8 * (K4 / 512) * MIXN); o.proj = z<float>((size_t)T8 * pmax); o.yout = z<float>((size_t)T8 * nH);
+            o.qkn = z<float>((size_t)T8 * 2 * gKH * gLD); o.g16t = z<float>((size_t)m * GG * gKH * gLD); o.qkv = z<float>((size_t)T8 * gCONV); o.meta = z<float>((size_t)T8 * 2 * gVH); o.gout = z<float>((size_t)T8 * gOUT); o.qn = z<float>((size_t)T8 * aQH * aHD); o.iqb = z<float>((size_t)T8 * aIH * aID);
+            o.score = z<float>((size_t)std::max(NS, std::min(T8, aSEL)) * (ctx / aRATIO)); o.aout = z<float>((size_t)T8 * aOUT); o.aW = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * aHD); o.aMS = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * 2); o.xtk = z<float>((size_t)slice * XTW); o.mixa = z<uint2>((size_t)T8 / 8 * UPK * 32);
+            o.g16p = z<GPack>((size_t)gmax * gKH); o.g16c = z<GCoef>((size_t)gmax * gVH); o.alist = z<int>((size_t)T8 * aCAP); o.x8k = z<signed char>((size_t)slice * kmax); own.push_back(o); }
         if (T8 < B8) { x8k = z<signed char>((size_t)slice * kmax); xtk = z<float>((size_t)slice * XTW); ccs = z<Col>(cap); csk = z<Seg>(cap); pdk = z<Pend>(cap); }
         configure(NS);
         std::vector<int> h0(2 * B8, tEOS); CK(cudaMemcpy(hist, h0.data(), h0.size() * 4, cudaMemcpyHostToDevice));
@@ -2732,6 +2737,13 @@ struct Engine4 {
     int narrow = 1 << 30;                                   // the widest launch the stages before the experts have room for
     int slice = getenv("Q4_SLICE") ? atoi(getenv("Q4_SLICE")) : 1024; signed char *x8k = nullptr, *x8o = nullptr; float *xtk = nullptr, *xtwo = nullptr; Col *ccs = nullptr; Seg *csk = nullptr; Pend *pdk = nullptr;
     int slw() const { return slice >= widex && slice > nww && slice % 64 == 0 && B > slice && B % slice == 0 && wfu() && g16 && B / slice * csegs <= cap ? slice : 0; }
+    // TWO SLICES OF A LAYER AT A TIME (Q4_PIPE): the odd ones on a stream of their own, with buffers of their own, so that one's work fills the
+    // ends of the other's kernels. A slice waits for the one before only where it reads what that one wrote: DeltaNet's state, attention's keys.
+    int pipe = getenv("Q4_PIPE") ? atoi(getenv("Q4_PIPE")) : 2, plane = 0; cudaEvent_t pev = nullptr;   // pipe: slices at a time
+    struct Own { float *hinv, *ymix, *mpart, *proj, *yout, *qkn, *g16t, *qkv, *meta, *gout, *qn, *iqb, *score, *aout, *aW, *aMS, *xtk; uint2 *mixa; GPack *g16p; GCoef *g16c; int *alist; signed char *x8k; cudaStream_t sp; }; std::vector<Own> own;   // own[k - 1]: lane k's while lane 0 is in, lane 0's while lane k is
+    void swap_own(int k) { Own &o = own[k - 1]; std::swap(o.hinv, hinv); std::swap(o.ymix, ymix); std::swap(o.mpart, mpart); std::swap(o.proj, proj); std::swap(o.yout, yout); std::swap(o.qkn, qkn); std::swap(o.g16t, g16t); std::swap(o.qkv, qkv); std::swap(o.meta, meta);
+        std::swap(o.gout, gout); std::swap(o.qn, qn); std::swap(o.iqb, iqb); std::swap(o.score, score); std::swap(o.aout, aout); std::swap(o.aW, aW); std::swap(o.aMS, aMS); std::swap(o.xtk, xtk); std::swap(o.mixa, mixa); std::swap(o.g16p, g16p); std::swap(o.g16c, g16c); std::swap(o.alist, alist); std::swap(o.x8k, x8k); std::swap(o.sp, s); }
+    void lane_to(int k) { if (k == plane) return; if (plane) swap_own(plane); if (k) swap_own(k); plane = k; }
     struct Whole { int B, B8; float *hs, *xf, *inj, *wsel, *ysh, *sgw, *xtw; signed char *x8; int *loc; Seg *cseg; GSeg *g16s; int2 *g16i; const Col *cc; };
     Whole whole(const Col *cc) const { return {B, B8, hs, xf, inj, wsel, ysh, sgw, xtw, x8, loc, cseg, g16s, g16i, cc}; }
     void back_to(const Whole &w) { B = w.B; B8 = w.B8; hs = w.hs; xf = w.xf; inj = w.inj; wsel = w.wsel; ysh = w.ysh; sgw = w.sgw; xtw = w.xtw; x8 = w.x8; loc = w.loc; cseg = w.cseg; g16s = w.g16s; g16i = w.g16i; x8o = nullptr; xtwo = nullptr; }
@@ -2781,7 +2793,8 @@ struct Engine4 {
     // Jobs of eight there can be: an expert's last is all that can be short of eight columns. And a launch's attention goes
     // aSLICE columns at a time, so that its scores and partial sums (300 KB a column) do not grow with the launch.
     static int jcap(int J) { return std::min(J, (J + 7 * mE) / 8); }
-    static constexpr int aSLICE = 256;
+    // The choice of keys goes aSEL at a time: its scores are small, and the end of every kernel leaves part of the card idle.
+    static constexpr int aSLICE = 256, aSEL = 1024;
     int mmpw = getenv("Q4_MMP") ? atoi(getenv("Q4_MMP")) : 256;          // launches this wide: the products by q4_dense.cuh
     bool actin() const { return xact && wct() > 4 && wrot() && nH / 512 == 4 && !calf; }   // the experts' first product activates its own output
     bool xact = !getenv("Q4_XACT") || atoi(getenv("Q4_XACT"));
@@ -3190,6 +3203,7 @@ struct Engine4 {
         fuse = gate_grp && !calf && !prof && !nofuse;
         bool owed = false;                                   // the MLP's write-back is still to be done, by the next gate
         run("embed", [&] { k4_embed<<<B, 256, 0, s>>>(embed, tok, hs); });
+        const bool pp = sw && own.size() && !prof && !calf;
         for (int i = 0; i < nLuse; ++i) {
             if (warmp && warm > 0 && warming && (warmp & 1)) { pace(); warm_one(L[i].in); }
             if (!warmp && warm > 0 && warming && i + warmn < nLuse) {  // the next layer's weights, while this one computes
@@ -3224,18 +3238,23 @@ struct Engine4 {
                 snprintf(cn[0], 64, "L%d.a.mix", i); snprintf(cn[1], 64, "L%d.%s", i, k); snprintf(cn[2], 64, "L%d.%s", i, o);
                 snprintf(cn[3], 64, "L%d.m.mix", i); snprintf(cn[4], 64, "L%d.gu", i); snprintf(cn[5], 64, "L%d", i); }
             bool ended = false;
+            if (pp) { const cudaEvent_t e = mark(s); for (Own &o : own) CK(cudaStreamWaitEvent(o.sp, e)); }
             for (int sk = 0; sk < ns; ++sk) {
+            if (pp) lane_to(sk % (int)(own.size() + 1));
+            const auto after = [&] { if (pp && sk) CK(cudaStreamWaitEvent(s, pev)); };   // what the slice before leaves to this one
+            const auto left = [&] { if (pp) pev = mark(s); };
             if (sw) cc = to_slice(W, sk, sw);
             gate(l.a, l.in.sign, true, nullptr, calf ? cn[0] : nullptr, calf ? cn[1] : nullptr, owed ? 2 : 0);
             // The drafter reads the target here: "the hidden state after layer t" of a model whose residual is four
             // streams wide is the mixed, nH-wide vector ENTERING layer t + 1 - what its attention side is given.
             for (int t = 0; t < ntap; ++t)
                 if (taps[t] + 1 + tapshift == i) k4_tap<<<B, 256, 0, s>>>(hs, xf, dtap + ((size_t)t * W.B + (size_t)sk * sw) * nH, B, 1);
+            if (tap_hook && ntap && pp && sk + 1 == ns) for (int t = 0, last = 0; t < ntap; ++t) { last = std::max(last, taps[t] + 1 + tapshift); if (t + 1 == ntap && i == last) for (Own &o : own) CK(cudaStreamWaitEvent(s, mark(o.sp))); }   // every slice has written its taps
             if (tap_hook && ntap && sk + 1 == ns) { if (sw) back_to(W); int last = 0; for (int t = 0; t < ntap; ++t) last = std::max(last, taps[t] + 1 + tapshift); if (i == last) tap_hook(tap_arg); if (sw) to_slice(W, sk, sw); }
             if (warmp && warm > 0 && warming && (warmp & 6)) { pace(); if (warmp & 2) warm_one(l.out); if (warmp & 4) warm_gate(l.m); }
             if (l.delta) {
                 run("deltanet: in product", [&] { pm(l.in, proj, gNIN); });
-                const bool cin = cc && !lean_off, ringin = cin && B <= rslot - 3;
+                after(); const bool cin = cc && !lean_off, ringin = cin && B <= rslot - 3;
                 const bool g16f = g16 && !calf && g16cl && B <= (cc ? g16cl : 8 * g16n) && (!cc || cin);   // convolution, state and norm in one kernel
                 const bool fcs = !g16 && !cc && cs4 && st4 && !calf;
                 // A chunk's DeltaNet in one kernel (k4_gdn_cl4) up to Q4_CL4 columns; 0: conv, state, norm apart.
@@ -3268,7 +3287,7 @@ struct Engine4 {
                     else if (mslot == 1) k4_gdn_state<true><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, 1);
                     else k4_gdn_state<false><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot); });
                 if (!fcl && !g16f && !g16w && (cc || g16) && !(xskip & 4)) run("deltanet: output norm", [&] { k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); });
-                if (stateonly && i + 1 == nLuse) { ended = true; continue; }
+                left(); if (stateonly && i + 1 == nLuse) { ended = true; continue; }
                 run("out: round", [&] { if (g16w && g16wc == 2 && gdnr()) k4_gdn_round<<<B, 128, 0, s>>>(proj, gNIN, l.gnorm, gout, l.out.sign, x8, xtw);
                                         else if (wfu()) k4_emit_ww<gOUT><<<B, 128, 0, s>>>(gout, gOUT, l.out.sign, x8, xtw, B);
                                         else if (wrot()) k4_emit_w<gOUT><<<B * (gOUT / 512), 128, 0, s>>>(gout, gOUT, l.out.sign, x8, xtw);
@@ -3276,20 +3295,23 @@ struct Engine4 {
                 if (calf) cal_x(cn[2], x8, xt, B, gOUT);
             } else {
                 run("attention: in product", [&] { pm(l.in, proj, aNQKV); });
-                run("attention: prepare", [&] { k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, 0, aVEC, cc ? 1 : 0);
+                after(); run("attention: prepare", [&] { k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, 0, aVEC, cc ? 1 : 0);
                     // The block keys are read only by the selection, which a context within the budget never runs:
                     // then a chunk's second launch (one block a column, 2.3 us a layer on the path) is left out.
                     if (cc && (ctx > aBUDGET || !bkskip)) k4_attn_prep<<<B, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, aVEC - 1, 1, 2); });
-                if (stateonly && i + 1 == nLuse) { ended = true; continue; }
+                left(); if (stateonly && i + 1 == nLuse) { ended = true; continue; }
                 // The choice among finished blocks matters only past the budget: a context that fits keeps every key.
-                for (int c0 = 0; c0 < (cc ? B : 1); c0 += aSLICE) {   // steps go whole: a stream's slot is its index
-                    const int n = cc ? std::min(B - c0, aSLICE) : B; const Col *const c1 = cc ? cc + c0 : nullptr;
-                    const float *const ib = iqb + (size_t)c0 * aIH * aID, *const pr = proj + (size_t)c0 * aNQKV; int *const al = alist + (size_t)c0 * aCAP;
-                    if (ctx > aBUDGET && beyond) run("attention: select", [&] {
+                if (ctx > aBUDGET && beyond) for (int c0 = 0; c0 < (cc ? B : 1); c0 += aSEL) {
+                    const int n = cc ? std::min(B - c0, aSEL) : B; const Col *const c1 = cc ? cc + c0 : nullptr; const float *const ib = iqb + (size_t)c0 * aIH * aID; int *const al = alist + (size_t)c0 * aCAP;
+                    run("attention: select", [&] {
                         const int pk = (ctx / aRATIO + 127) / 128;
                         if (n <= 16) k4_iscore<1><<<n * pk, 256, 0, s>>>(ib, l.IG, score, pos, rm, ctx, c1, n);
                         else         k4_iscore<64><<<(n + 63) / 64 * pk, 256, 65536, s>>>(ib, l.IG, score, pos, rm, ctx, c1, n);
                         k4_ichoose<<<n, 256, choose_bytes(ctx), s>>>(score, al, pos, ctx, c1); });
+                }
+                for (int c0 = 0; c0 < (cc ? B : 1); c0 += aSLICE) {   // steps go whole: a stream's slot is its index
+                    const int n = cc ? std::min(B - c0, aSLICE) : B; const Col *const c1 = cc ? cc + c0 : nullptr;
+                    const float *const pr = proj + (size_t)c0 * aNQKV; int *const al = alist + (size_t)c0 * aCAP;
                     run("attention: softmax", [&] { const int per = B > partw ? attper : 1; k4_attn_mm<1><<<n * aKVH * ((anck(ctx) + per - 1) / per), aHD, 0, s>>>(qn + (size_t)c0 * aQH * aHD, l.Kc, l.Vc, l.Ks, l.Vs, al, aW, aMS, pos, rm, ctx, c1, per); });
                     run("attention: combine", [&] {
                         k4_attn_comb<<<n * aQH, aHD, (anck(ctx) + 8) * sizeof(float), s>>>(aW, aMS, pr, aNQKV, aout + (size_t)c0 * aOUT, pos, ctx, c1); });
@@ -3305,6 +3327,7 @@ struct Engine4 {
             if (warmp && warm > 0 && warming && (warmp & 24)) { pace(); if (warmp & 8) { warm_one(l.sgu); warm_one(l.sdown); } if ((warmp & 16) && i + 1 < nLuse) warm_gate(L[i + 1].a); }
             gate(l.m, l.sgu.sign, true, &l, calf ? cn[3] : nullptr, calf ? cn[4] : nullptr, fuse || wfu() ? 1 : 0);
             }
+            if (pp) { lane_to(0); for (Own &o : own) CK(cudaStreamWaitEvent(s, mark(o.sp))); }
             if (sw) { back_to(W); cc = W.cc; }
             if (ended) { if (warming) CK(cudaStreamWaitEvent(s0, mark(s3))); return; }
             if (sw) router(l);

@@ -1813,3 +1813,28 @@ Closed loop, 1 / 2 / 4 / 8 at once: 762 / 1,041 / 1,404 / 1,724 tokens a second.
 Tried and left out: two launches side by side, each on buffers of its own, so that one's waits are filled by the other: 2 to 3 %
 at the most, measured without even keeping the text right. Slices of 512 columns: 80 ms a launch of 2,048 against 75. Two or
 four columns a block in the attention, for the first-level cache to join their reads: 5.8 and 7.4 ms against 5.2.
+
+Reading a prompt, 10: two slices of a layer at work at a time (2026-12-16)
+--------------------------------------------------------------------------
+Every other slice of 1,024 columns goes on a stream of its own with buffers of its own (Q4_PIPE), so that one's work fills the
+idle ends of the other's kernels. A slice waits for the one before only where it reads what that one wrote: DeltaNet's state and the
+attention's keys. And the attention's choice of keys goes 1,024 columns at a time instead of 256 (aSEL).
+The same bits: the same signatures at 128, 256, 512, 1,024, 2,048 and 4,096 columns on 32K, at 1,024 and 2,048 on 128K, and 200 picks
+of 200 the steps' at nine widths from 2 to 1,024.
+ms per launch of 4,096 columns:                  32K      128K
+  before                                         145      155.0
+  the choice of keys in wide portions            144.2    152.8
+  two slices at a time, of 512                   141.2    146.9
+  two slices at a time, of 1,024                 140.5    -
+That is 35.1 ms per 1,024 at 32K. Over HTTP, time to the first token: 32K 1.20 -> 1.16 s, 128K 5.01 -> 4.82 s; a conversation's next
+turn 21 ms. A step: 2,197 us, as before.
+Checked as before: 60 of 60 continued replies those of a cold read (54 of them continued), 28 of 28 in every way of running,
+88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 773 / 1,039 / 1,419 / 1,731 tokens a second. Free with eight slots: 3.9 GB, from 4.6: the second
+set of buffers.
+
+Tried and left out: the softmax in portions of 64, 128, 512 or 1,024 columns instead of 256 (6.9, 5.5, 5.1 and 5.0 ms per 1,024 against
+5.2, but the combination after it goes from 0.6 to 1.6 ms above 256, when its sums leave the cache). Q4_PIPE=3 does not start at
+4,096 columns. 16-bit outputs of the first products: no gain.
+The card is at its power limit while it reads (590 to 640 W of 600, 2,720 to 2,780 MHz instead of 2,977), which is why some kernels that
+were quicker alone gave nothing in the whole. What helps now is less work and less traffic.
