@@ -1981,3 +1981,15 @@ The next message 20 / 40 / 60 ms after the reply (650 tokens): 35 / 25 / 11 ms, 
 flight (at most 512 columns), or, if it is that next turn, for the rest of the reading. 73 replies (chats, tools, edited and
 repeated questions, eight at once) are the same with it, without it, and read cold (ENGINE_KEEP=0). One message's history is
 now written by one function (ChatQ4::turn) for requests and replies: the ids of 20,001 random conversations are unchanged.
+
+TEMPERATURE (2026-12-16). serve-q4 took temperature, top_p and top_k and did not apply them. A launch with a request that asks for
+one now writes its logits and draws with v2.cu's kernels, a column a stream (q4.cu, k4_samp_at); other launches are as they
+were. The random number of a token comes from the request's seed and the position alone, so a guess of the drafter holds when it
+is the token the draw gives, and the text is the same drafted or not. No temperature in the request: greedy, as before.
+  one request, 4 prompts, 400 tokens, tok/s:   greedy 669 710 566 716    temperature 0.8, top_p 0.95: 519-701 723 588 666
+  the same seed again, without the drafter, and beside seven others (half of them greedy): the same text, 12 and 24 of 24
+  3,000 first tokens each at temperature 1 and 0.5: the second's shares are the first's squared, within 1.5 standard errors for
+  the eight most common; top_p 0.5 leaves 10 tokens of 1,186 (12 expected from the counts), top_k 3 three
+  greedy replies: 73 of 73 the same as before, 749 749 550 717 tok/s from 750 750 551 714 (700 tokens)
+The graphs of a lone drawn request are built at start (the first reply ran at 300 tok/s without); those of several when
+first needed.

@@ -2505,6 +2505,19 @@ __global__ void k4_argmax(const float *logits, int *pick) { PDL_WAIT();
     if (threadIdx.x == 0) { for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]); pick[b] = t.i; }
 }
 
+// SAMPLING. The pick of a column is drawn by v2.cu's kernels (k_samp_*), which keep a stream's numbers 256 ints apart; here
+// a column is a stream. This hands them what a column needs: its position, whether anybody wants its pick, and its
+// slot's temperature, top_p, top_k and seed. The random number of a pick comes from the seed and the position alone, so a guess
+// holds when it is the very token the draw gives, and the text is the same with and without the drafter.
+// cc: a launch of columns (sg: only the last of segment 0); else a step, a column a slot.
+static_assert(nV == V, "k_samp_* run over v2.cu's vocabulary");
+__global__ void k4_samp_at(const Samp *want, const Col *cc, const Seg *sg, const int *posd, const int *hold, int *st, Samp *samp, int n) { PDL_WAIT();
+    const int c = blockIdx.x * blockDim.x + threadIdx.x; if (c >= n) return;
+    int slot = c, pos = 0; bool off = false;
+    if (cc) { const Col q = cc[sg ? sg->col0 + sg->n - 1 : c]; slot = q.slot; pos = q.pos; off = slot < 0; } else { pos = posd[c]; off = hold[c] != 0; }
+    int *sb = st + c * 256; sb[0] = pos; sb[1] = 0; sb[3] = off; samp[c] = off ? Samp{0.0f, 1.0f, 0, 0} : want[slot];
+}
+
 // ---------------------------------------------------------------- host
 struct QT { unsigned char *T = nullptr; float *srow = nullptr, *sign = nullptr; int code = 0, N = 0, K = 0; };
 struct Files {
@@ -3059,7 +3072,28 @@ struct Engine4 {
     // was 14.9 us a step for the argmax alone. The same comparisons, lowest row on a tie, so the same pick.
     // Q4_TOPH=0, or anything that reads the logits (--logits, --dump), keeps them.
     bool toph_want = !getenv("Q4_TOPH") || atoi(getenv("Q4_TOPH")), need_logits = false;
-    bool toph() const { return toph_want && !need_logits && wrot() && !prof; }
+    bool toph() const { return toph_want && !need_logits && wrot() && !prof && !sampled; }
+    // sampled: the launch being built draws its picks (k4_samp_at); a slot at temperature 0 still gets its best token. slot_samp: what
+    // each slot asked for, in mapped memory, read when the launch runs. A greedy launch has none of this.
+    bool sampled = false; Samp *slot_samp = nullptr, *slot_samp_d = nullptr, *ssp = nullptr; int scap = 0;
+    Top *stop = nullptr; unsigned long long *shm = nullptr, *stot = nullptr, *ssum = nullptr; int *shc = nullptr, *scut = nullptr, *sst = nullptr, *sout = nullptr; float *smar = nullptr;
+    void samp_init(int nslots, int cols) {
+        scap = cols; CK(cudaHostAlloc(&slot_samp, nslots * sizeof(Samp), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&slot_samp_d, slot_samp, 0));
+        for (int i = 0; i < nslots; ++i) slot_samp[i] = Samp{0.0f, 1.0f, 0, 0};
+        ssp = z<Samp>(cols); stop = z<Top>((size_t)cols * SNS); shm = z<unsigned long long>((size_t)cols * 2 * SBINS); shc = z<int>((size_t)cols * 2 * SBINS);
+        stot = z<unsigned long long>((size_t)cols * SNS); ssum = z<unsigned long long>((size_t)cols * SNS); scut = z<int>((size_t)cols * 4); sst = z<int>((size_t)cols * 256); sout = z<int>(cols); smar = z<float>(cols);
+    }
+    void draw(int n, const Col *cc, const Seg *sg, int *to) {
+        if (n > scap) { fprintf(stderr, "%d columns to draw for, room for %d\n", n, scap); exit(1); }
+        k4_samp_at<<<(n + 255) / 256, 256, 0, s>>>(slot_samp_d, cc, sg, posd, hold, sst, ssp, n);
+        const int g = n * SNS;
+        k_samp_max<<<g, 1024, 0, s>>>(logits, stop, shm, shc, scut, sst);
+        k_samp_h1<<<g, 1024, 0, s>>>(logits, ssp, stop, shm, shc, stot, sst);
+        k_samp_h1b<<<g, 1024, 0, s>>>(logits, ssp, stop, shm, shc, stot, sst);
+        k_samp_h2<<<g, 1024, 0, s>>>(logits, ssp, stop, shm, shc, stot, sst);
+        k_samp_sum<<<g, 1024, 0, s>>>(logits, ssp, stop, shm, shc, stot, ssum, scut, sst);
+        k_samp_pick<<<g, 1024, 0, s>>>(logits, ssp, stop, ssum, scut, to, sout, smar, sst, 1);
+    }
     // rows: only the head's first rows (a multiple of 16; the drafter's vocabulary), the sets still nV / 16 apart.
     // gl: the sets of sixteen rows to run over (nl of them), in place of all: the result of list entry i goes to set
     // slot i, with the rows' own ids (k_mmq's glist).
@@ -3282,7 +3316,7 @@ struct Engine4 {
         k4_begin<<<(B + 255) / 256, 256, 0, s>>>(ctl, pick, tok, B);
         layers(after_layer, nullptr);
         run("head product", [&] { if (toph()) head_top(x8, xtw, tops); else pm(head, logits, nV); });
-        run("argmax", [&] { if (toph()) k_argmax_only<<<B, 1024, 0, s>>>(tops, nV / 16, pick); else k4_argmax<<<B, 1024, 0, s>>>(logits, pick); });
+        run("argmax", [&] { if (sampled) draw(B, nullptr, nullptr, pick); else if (toph()) k_argmax_only<<<B, 1024, 0, s>>>(tops, nV / 16, pick); else k4_argmax<<<B, 1024, 0, s>>>(logits, pick); });
         k4_advance<<<(B + 255) / 256, 256, 0, s>>>(posd, hold, B);
     }
     // One chunk: the columns and segments of hcol / hseg (chunk_clear, chunk_seg), for the count of configure().
@@ -3306,7 +3340,7 @@ struct Engine4 {
         if (lastc) k4_lastcol<<<1, std::max(head.K / 16, XTW), 0, s>>>(cseg, x8, xtw, head.K);
         if (with_head) {
             run("head product", [&] { if (toph()) head_top(x8, xtw, tops, (heads + 7) / 8 * 8); else pm(head, logits, nV, (heads + 7) / 8 * 8); });
-            run("argmax", [&] { if (toph()) k_argmax_only<<<heads, 1024, 0, s>>>(tops, nV / 16, cpick); else k4_argmax<<<heads, 1024, 0, s>>>(logits, cpick); });
+            run("argmax", [&] { if (sampled) draw(heads, ccol, lastc ? cseg : nullptr, cpick); else if (toph()) k_argmax_only<<<heads, 1024, 0, s>>>(tops, nV / 16, cpick); else k4_argmax<<<heads, 1024, 0, s>>>(logits, cpick); });
             if (cin_k) k4_cout<<<(heads + 255) / 256, 256, 0, s>>>(cpick, hpick_d, heads);
             else CK(cudaMemcpyAsync(hpick, cpick, heads * sizeof(int), cudaMemcpyDeviceToHost, s));
         }

@@ -21,7 +21,8 @@
 // beside the short ones; a request that does not fit in the others waits for it.
 //
 // Chat requests are encoded by the model's own protocol (chat_q4.h); the reply is split into reasoning_content,
-// content and tool_calls. Decoding is greedy: temperature, top_p and top_k are accepted and not yet applied.
+// content and tool_calls. Decoding is greedy unless the request has a
+// temperature above 0; then it is drawn with temperature, top_p, top_k and seed, with the drafter as without it.
 // Threads: the main thread owns the GPU and the slots, one network thread owns all sockets (net.h).
 #define Q4_NO_MAIN
 #define NOMINMAX
@@ -155,7 +156,7 @@ struct Server4 {
         if (e.slice > 0 && WIDE > e.slice) WIDE = WIDE / e.slice * e.slice;   // whole slices (q4_slice.cuh)
         NLANE = std::min(NLANE, Bmax); if (Bmax < 2 || !CH || !getenv("ENGINE_DRAFTER") || !*getenv("ENGINE_DRAFTER")) NLANE = 0;
         LC = NLANE * 8; e.lanes = std::max(NLANE, 1); e.hnlean = true; e.segcap = std::max((Bmax + 7) / 8 * 8, LC) + CH;   // a mixed launch has a segment a column (mgraph)
-        e.load(dir, tag, Bmax, ctx, CH ? std::max(std::max((Bmax + 7) / 8 * 8, LC) + CH, WIDE) : 0); ctx = e.ctx; lastpick.assign(Bmax, tEOS);
+        e.load(dir, tag, Bmax, ctx, CH ? std::max(std::max((Bmax + 7) / 8 * 8, LC) + CH, WIDE) : 0); ctx = e.ctx; e.samp_init(Bmax, std::max({(Bmax + 7) / 8 * 8, LC, 16})); lastpick.assign(Bmax, tEOS);
         mem("the model");
         for (int b : {1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128}) if (b < Bmax) sizes.push_back(b);
         sizes.push_back(Bmax);
@@ -195,6 +196,11 @@ struct Server4 {
             if (sufmin > 0) { SW = std::min(getenv("ENGINE_SUFW") ? atoi(getenv("ENGINE_SUFW")) : 16, q4::gLOGC); if (e.rs <= SW) SW = std::max(e.rs - 1, DW); }
             for (int w = 1; w <= std::max(DW, sufmin > 0 ? SW : 0); ++w) for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; sgraph(w, true); }
             for (int v : swid) for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; sgraph(v, false); if (dr.many()) { sgraph(v, false, true); if (v <= LASTW) sgraph(v, false, true, true); } }
+            // The same for one alone that has a temperature; a graph takes a tenth of a second to build, which its first reply would wait
+            // for. What several need together is built when it is first asked for.
+            e.sampled = true;
+            for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int w = 1; w <= DW; ++w) sgraph(w, true); if (dr.many()) for (int v : swid) if (v <= LASTW) sgraph(v, false, true, true); }
+            e.sampled = false;
             mem("the graphs of one alone");
             if (NLANE) {
                 // [1]: up to four segments, [0]: more. A graph takes 5 MB of the card, so not every width is there.
@@ -285,7 +291,7 @@ struct Server4 {
         const Keep4 *k = kept_for(b, q); const int n = k ? (int)k->ids.size() : 0;
         if (stamps) fprintf(stderr, "[serve] reply ahead: slot %d, from %d (%s), turn at %d, end %d, %zu characters\n", b, n, k == &ax ? "ahead" : "own", at, end, o->acc[1].size());
         if ((k && !k->draft) || end - n < 16 || (int)q.size() + 64 > room(b)) return false;
-        auto r = std::make_shared<Run4>(); r->job = j; r->slot = b; r->quiet = true; r->end = end;
+        auto r = std::make_shared<Run4>(); r->job = j; r->slot = b; r->quiet = true; r->job->sp.temp = 0.0f; r->end = end;
         s = Slot4(); s.run = r; s.lane = 0; s.p1 = s.p2 = q4::tEOS;   // a first question too short to be kept (launch) is read again with its reply
         if (k) { s.fed = s.pos = n; s.p1 = q[n - 1]; s.p2 = q[n - 2]; s.resumed = true; s.from = k; keep_move(b, k->state, false); }
         s.mark = n < first && first >= 64 ? first : end;       // the slot's own copy is brought up to this turn on the way
@@ -296,6 +302,8 @@ struct Server4 {
     // the budget, and one with it (Engine4::beyond). top: the furthest position among the slots the launch computes, as
     // it starts - every slot the DEVICE steps, also one whose request has ended; cols: the most positions it can gain.
     bool reach(int top, int cols) const { return e.ctx > q4::aBUDGET && top + cols > q4::aBUDGET; }
+    // Whether a slot that runs asked for a temperature: the launch then draws its picks (q4.cu, k4_samp_at).
+    bool drawing() const { for (const Slot4 &s : slots) if (s.run && s.run->job->sp.temp > 0.0f) return true; return false; }
     int top() const { int t = 0; for (const Slot4 &s : slots) if (s.run) t = std::max(t, s.pos); return t; }
     // A launch of columns moves its slots' positions on the device without the step's control: what the device has for
     // them is unknown after it, and the next step sets it. (A slot that only ever ran in such launches still counted as
@@ -303,7 +311,7 @@ struct Server4 {
     void moved(int b) { dev[b] = C4{-99, -1}; }
     // The graph of one step for the first n slots: [control up, clear new slots, apply control,] the step, picks down.
     cudaGraphExec_t graph(int n, bool ctl, bool gated = false) {
-        const int k = ((n * 2 + ctl) * 2 + gated) * 2 + e.beyond;
+        const int k = (((n * 2 + ctl) * 2 + gated) * 2 + e.beyond) * 2 + e.sampled;
         const auto it = graphs.find(k); if (it != graphs.end()) return it->second;
         e.configure(n);
         if (gated) { e.rgate = gate_dev; e.rctr = counter_dev; }
@@ -324,7 +332,7 @@ struct Server4 {
 
     // The graph of a launch with T columns, the head on the first H: [tables up,] the chunk, picks down.
     cudaGraphExec_t mgraph(int H, int T) {
-        const int k = (H * 4096 + T) * 2 + e.beyond;
+        const int k = ((H * 4096 + T) * 2 + e.beyond) * 2 + e.sampled;
         const auto it = mgraphs.find(k); if (it != mgraphs.end()) return it->second;
         e.configure(T); e.csegs = T;
         int *mt; CK(cudaHostGetDevicePointer(&mt, mail_tok, 0));
@@ -340,7 +348,7 @@ struct Server4 {
     // the head on every column or on none (a prompt).
     // ab: a prompt's launch with its columns absorbed (dr.hlane). last: and with the pick after its last column.
     cudaGraphExec_t sgraph(int T, bool head, bool ab = false, bool last = false) {
-        const int k = (((T * 2 + head) * 2 + e.beyond) * 2 + ab) * 2 + last;
+        const int k = ((((T * 2 + head) * 2 + e.beyond) * 2 + ab) * 2 + last) * 2 + (e.sampled && (head || last));
         const auto it = sgraphs.find(k); if (it != sgraphs.end()) return it->second;
         e.configure(T); e.csegs = 1; e.ntap = 5;
         cudaGraph_t g; cudaGraphExec_t ge;
@@ -361,7 +369,7 @@ struct Server4 {
     // A launch of several requests that draft: H columns with the head, then I of prompts; a segment a slot at most.
     // few: room for four segments only (an empty one costs its blocks).
     cudaGraphExec_t lgraph(int H, int I, bool few) {
-        const int k = ((H * 1024 + I) * 2 + few) * 2 + e.beyond;
+        const int k = (((H * 1024 + I) * 2 + few) * 2 + e.beyond) * 2 + e.sampled;
         const auto it = lgraphs.find(k); if (it != lgraphs.end()) return it->second;
         e.configure(H + I); e.csegs = few ? std::min(4, NLANE) : NLANE; e.ntap = 5;
         cudaGraph_t g; cudaGraphExec_t ge;
@@ -596,7 +604,7 @@ struct Server4 {
             e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
             const bool see = np - 1 - (s.pos + n) < D_WINDOW, ab = see && dr.many();
             if (ab) for (int i = 0; i < T; ++i) dr.hlane[i] = i < n ? s.lane : -1;
-            e.beyond = reach(s.pos, T); moved(b); CK(cudaGraphLaunch(sgraph(T, false, ab, last), e.s));
+            e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); CK(cudaGraphLaunch(sgraph(T, false, ab, last), e.s));
             send();                                          // what an earlier request left, if anything
             // The drafter sees the last D_WINDOW positions: those of a long prompt that will have left its window when it
             // first proposes are not given to it.
@@ -650,7 +658,7 @@ struct Server4 {
         e.rows_later = false;
         e.chunk_draft(0, s.held, ng == 0, s.lane);                     // nothing guessed: every column is certain, so commit
         dr.tail_ctl(T, s.pos, col, ng, !leave);              // before the launch: its absorb branch reads them
-        e.beyond = reach(s.pos, T); moved(b); CK(cudaGraphLaunch(sgraph(T, true), e.s));
+        e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); CK(cudaGraphLaunch(sgraph(T, true), e.s));
         if (cgate_on) {                                      // the rows behind the launch, then its gate
             e.seg_rows(0, col, 1 + ng, s.p1, s.p2);
             _mm_sfence(); *(volatile int *)cgate_host = (int)++nchunk;
@@ -693,7 +701,7 @@ struct Server4 {
     void lane_round(bool leave) {
         using namespace q4;
         struct Dec { int b, col, ng, t[dBLOCK]; bool out; }; std::vector<Dec> dec; std::vector<int> pen, rst; int want = 0, H = 0;
-        const int far0 = top();
+        const int far0 = top(); const bool draws = drawing();
         for (int b = 0; b < Bmax; ++b) {
             Slot4 &s = slots[b]; if (!s.run || (leave && s.lane < 0)) continue;
             if (s.resumed && s.lane >= 0) dr.keep(s.from->dr, false, s.lane, s.pos, false);
@@ -747,7 +755,7 @@ struct Server4 {
             k4s_reset<<<n_reset * 32, 256, 0, e.s>>>(tab_dev, rst_dev, Bmax, 32);
         }
         for (const Dec &d : dec) moved(d.b); for (int b : pen) moved(b);
-        e.beyond = reach(far0, T); CK(cudaGraphLaunch(lgraph(HH, I, few), e.s));
+        e.beyond = reach(far0, T); e.sampled = draws; CK(cudaGraphLaunch(lgraph(HH, I, few), e.s));
         if (cgate_on) {                                      // the rows behind the launch, then its gate
             for (const Dec &d : dec) e.seg_rows(d.col, d.t, 1 + d.ng, slots[d.b].p1, slots[d.b].p2);
             for (const Put &u : put) e.seg_rows(u.col, slots[u.b].run->job->prompt.data() + u.from, u.n, u.p1, u.p2);
@@ -792,7 +800,7 @@ struct Server4 {
     void launch_mixed() {
         std::vector<int> dec, rst, pen; int want = 0;
         for (int b = 0; b < Bmax; ++b) { const Slot4 &s = slots[b]; if (!s.run) continue; if (pending(s)) { want += (int)s.run->job->prompt.size() - 1 - s.fed; pen.push_back(b); } else dec.push_back(b); }
-        const int nd = (int)dec.size(), far0 = top();          // before feed() lets go of a request whose last column this is
+        const int nd = (int)dec.size(), far0 = top(); const bool draws = drawing();          // before feed() lets go of a request whose last column this is
         for (int b : dec) moved(b); for (int b : pen) moved(b);
         int H = hsizes.back(); for (int v : hsizes) if (v >= nd) { H = v; break; }
         int I = isizes.back(); for (int v : isizes) if (H - nd + v >= want) { I = v; break; }
@@ -823,7 +831,7 @@ struct Server4 {
             k4s_reset<<<n_reset * 32, 256, 0, e.s>>>(tab_dev, rst_dev, Bmax, 32);
         }
         cur_n = nd;
-        e.beyond = reach(far0, T + 2); CK(cudaGraphLaunch(mgraph(H, T), e.s));
+        e.beyond = reach(far0, T + 2); e.sampled = draws; CK(cudaGraphLaunch(mgraph(H, T), e.s));
         for (int b : pen) keep_here(b, false);
         ++nsteps; ++nmixed;
     }
@@ -873,7 +881,7 @@ struct Server4 {
             auto r = std::make_shared<Run4>(); r->job = j; r->slot = b; r->t0 = clk::now();
             // A chat reply starts as reasoning when the prompt ends inside an open think block.
             if (j->chat) { r->phase = !j->prefix.empty() && j->prefix.back() != TC ? 0 : 1; r->thought = r->phase == 1; } else r->started[1] = true;
-            answer_at(*r);
+            answer_at(*r); if (!j->warm) j->sp.temp = 0.0f; e.slot_samp[b] = j->sp;   // no temperature asked for: the best token
             if (axb == b && from != &ax) ax.ok = false; if (said && said->slot == b) said.reset();   // the slot's keys are written over
             Slot4 &s = slots[b]; s.from = from; s.run = r; s.fed = s.pos = 0; s.p1 = s.p2 = q4::tEOS; s.resumed = false; s.mark = 0; s.lane = -1; s.held = 0; s.prop = -1; s.force = -1;
             s.stepwise = !whole;
@@ -906,7 +914,7 @@ struct Server4 {
         if (hi < 0) return 0;
         if (mixed) { launch_mixed(); return 1; }
         int n = Bmax; for (int v : sizes) if (v > hi) { n = v; break; }
-        bool need = false; cur.clear(); const int far0 = top();
+        bool need = false; cur.clear(); const int far0 = top(); const bool draws = drawing();
         for (int b = 0; b < n; ++b) {
             Slot4 &s = slots[b]; emit[b].reset(); cur.push_back(b);
             C4 c{q4::tEOS, 2};
@@ -926,7 +934,7 @@ struct Server4 {
             mail_ctl[b] = c; dev[b] = C4{c.force, c.flags & 2};
         }
         cur_n = n;
-        e.beyond = reach(far0, 3); CK(cudaGraphLaunch(graph(n, need), e.s));
+        e.beyond = reach(far0, 3); e.sampled = draws; CK(cudaGraphLaunch(graph(n, need), e.s));
         ++nsteps;
         queue_ahead(n);
         return 1;
@@ -945,7 +953,7 @@ struct Server4 {
             any = true;
         }
         if (!any) return;
-        e.beyond = reach(top(), 3); CK(cudaGraphLaunch(graph(n, false, true), e.s));
+        e.beyond = reach(top(), 3); e.sampled = drawing(); CK(cudaGraphLaunch(graph(n, false, true), e.s));
         ahead = true; ahead_n = n;
     }
     // The queued step's bookkeeping, as launch() would have done it for a plain step, then its rows and its number.

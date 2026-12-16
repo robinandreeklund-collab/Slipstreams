@@ -41,7 +41,8 @@ once, measured against other engines on the same model and the same machine.
 | Qwen3.5-9B | done | done | done |
 | Qwen4-35B-A3B | done for text, checked on the real weights | 4 bits, calibrated through the engine: KL 0.065 to the float model, 91 % top-1 on held-out text | done (greedy decoding, DFlash2 block drafter) |
 
-Still missing for Qwen4: sampling in the server, and images and video.
+Still missing for Qwen4: images and video. A request with a `temperature` is drawn with it, `top_p`, `top_k` and `seed`,
+drafted as a greedy one is and about as fast; a request that names no temperature is greedy.
 
 ## Results
 

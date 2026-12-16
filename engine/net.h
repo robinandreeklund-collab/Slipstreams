@@ -16,6 +16,7 @@ struct Job {
     int conn = -1; uint32_t gen = 0;
     std::vector<int> prompt; int max_tokens = 256;
     Samp sp{1.0f, 1.0f, 0, 0};                               // the API's defaults: temperature 1, no cut; temperature 0 = greedy
+    bool warm = false;                                       // the request names a temperature (serve_q4.cu is greedy where it does not)
     bool stream = false, ignore_eos = false, usage = false, chat = false;
     std::vector<int> prefix;                                 // chat hook: the ids the prompt ends with that belong to the reply (the think prefix)
     bool echo = false;                                       // chat hook: the client sends the reasoning of earlier replies back
@@ -115,7 +116,7 @@ struct Net {
         job->max_tokens = mt && mt->t == JVal::Num ? (int)mt->n : 256;
         if (job->max_tokens < 1) return fail(c, 400, "Bad Request", "max_tokens must be at least 1");
         job->max_tokens = std::min(job->max_tokens, ctx - (int)job->prompt.size() + 1);
-        if (const JVal *v = j.get("temperature")) if (v->t == JVal::Num) job->sp.temp = (float)std::max(0.0, std::min(100.0, v->n));
+        if (const JVal *v = j.get("temperature")) if (v->t == JVal::Num) { job->sp.temp = (float)std::max(0.0, std::min(100.0, v->n)); job->warm = true; }
         if (const JVal *v = j.get("top_p")) if (v->t == JVal::Num) job->sp.top_p = (float)v->n;
         if (const JVal *v = j.get("top_k")) if (v->t == JVal::Num) job->sp.top_k = (int)std::max(0.0, std::min(1e9, v->n));
         if (!(job->sp.top_p > 0.0f)) job->sp.temp = 0.0f;       // nothing but the most probable token
