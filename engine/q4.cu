@@ -812,10 +812,11 @@ __device__ __forceinline__ float mixv(const float *part, const float *srow, int 
 }
 static_assert(nV % 16 == 0, "the head's rows in whole sets of sixteen");
 static_assert(K4 / 512 * 2 <= XTW && gOUT / 512 * 2 <= XTW && aOUT / 512 * 2 <= XTW && (K4 / 2) % nH == 0 && nH / 512 == 4, "the group scales of a column fit; a rotation group of the gate is whole residual streams");
-// Q4_YH16 (off): an expert's output is rounded to a 16-bit float before the sum, whatever the launch, and a wide launch keeps it so
-// in memory. 3 % of a prompt, but KL against the float model rose by 0.0043 +- 0.0018, so it is not the default.
+// Q4_YH16: an expert's output is rounded to a 16-bit float before the sum, whatever the launch, and a wide launch keeps it so in
+// memory. KL against the float model on 48 short texts rose by 0.0043 +- 0.0018; the next token on 327,680 positions of new text,
+// together with the 8-bit keys and values: +0.018 +- 0.034 points. 0: 32-bit floats.
 #ifndef Q4_YH16
-#define Q4_YH16 0
+#define Q4_YH16 1
 #endif
 constexpr bool YH16 = Q4_YH16;
 __device__ __forceinline__ float hround(float v) { return YH16 ? __half2float(__float2half_rn(v)) : v; }
@@ -1757,29 +1758,24 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(cons
 struct Room { int each, more; __device__ __forceinline__ size_t at(int sb) const { return (size_t)sb * each + (sb ? more : 0); } };
 constexpr int aRAW = 4096;
 static_assert(aRAW % aRATIO == 0, "a block of keys does not straddle the ring's end");
-// The attention's keys and values are kept as 16-bit floats (Q4_KV16=0 at compile time: 32). A column reads 2,048 of them,
-// 8 MB a layer as 32-bit floats, and 131,072 positions took 5.4 GB. Every path reads what is kept, so they agree as before.
-#ifndef Q4_KV16
-#define Q4_KV16 1
-#endif
-#if Q4_KV16
-typedef __half Kty;
-__device__ __forceinline__ Kty kv_in(float v) { return __float2half_rn(fminf(fmaxf(v, -65504.0f), 65504.0f)); }
-__device__ __forceinline__ float kv_out(Kty v) { return __half2float(v); }
-__device__ __forceinline__ void kv8(const Kty *p, float *v) {   // eight in a row, from an address that is a multiple of 16
-    const uint4 x = *(const uint4 *)p; const uint32_t w[4] = {x.x, x.y, x.z, x.w};
+// The attention's keys and values are kept in eight bits, a vector of 256 with a scale for each 64 (Ks, Vs: the largest is 127). A column
+// reads 2,048 of each a key head. Every path reads what is kept, so they agree. Keys are always read four neighbours at a time
+// (a block of the selection), so the values lie as the value sum takes them: [block][key head][value][the four keys].
+typedef signed char Kty; constexpr int aQV = 64, aQN = aHD / aQV;
+__device__ __forceinline__ void kv_put(float v, int d, Kty *to, int step, float *scale, float *red) {   // thread d of aHD has value d
+    static_assert(aHD == 4 * aQV, "four scales"); const int lane = d & 31, w = d >> 5; float m = fabsf(v);
     #pragma unroll
-    for (int i = 0; i < 4; ++i) { const __half2 h = *(const __half2 *)&w[i]; const float2 f = __half22float2(h); v[2 * i] = f.x; v[2 * i + 1] = f.y; }
+    for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+    if (lane == 0) red[w] = m;
+    __syncthreads();
+    m = fmaxf(red[w & ~1], red[w | 1]);
+    to[d * step] = (Kty)__float2int_rn(m > 0 ? v * (127.0f / m) : 0.0f); if (d % aQV == 0) scale[d / aQV] = m / 127.0f;
+    __syncthreads();
 }
-#else
-typedef float Kty;
-__device__ __forceinline__ Kty kv_in(float v) { return v; }
-__device__ __forceinline__ float kv_out(Kty v) { return v; }
-__device__ __forceinline__ void kv8(const Kty *p, float *v) { const float4 a = *(const float4 *)p, e = *(const float4 *)(p + 4); v[0] = a.x; v[1] = a.y; v[2] = a.z; v[3] = a.w; v[4] = e.x; v[5] = e.y; v[6] = e.z; v[7] = e.w; }
-#endif
+template <class T> __device__ __forceinline__ T *v_at(T *Vc, size_t key, int kv) { return Vc + ((key / aRATIO * aKVH + kv) * aHD) * aRATIO + key % aRATIO; }
 constexpr int aVEC = aQH + 2 * aKVH + aIH + 1, aTH = aHD > aID ? aHD : aID;
 __global__ void k4_attn_prep(const float *proj, int stride, const float *q_norm, const float *k_norm, const float *iq_norm, const float *ik_norm,
-                             const float *invf, float *qn, Kty *Kc, Kty *Vc, float *iqb, float *IKraw, float *IG, const int *posd, const Room rm, int ctx,
+                             const float *invf, float *qn, Kty *Kc, Kty *Vc, float *Ks, float *Vs, float *iqb, float *IKraw, float *IG, const int *posd, const Room rm, int ctx,
                              const Col *cc, int vid0, int nv, int mode) { PDL_WAIT();
     // A chunk (cc) launches this twice: mode 1 with every vector, where the block key only stores its raw key, then
     // mode 2 with the block keys alone (vid0 = aVEC - 1, nv = 1), which read the raw keys of the columns before.
@@ -1787,12 +1783,13 @@ __global__ void k4_attn_prep(const float *proj, int stride, const float *q_norm,
     const int b = blockIdx.x / nv, vid = vid0 + blockIdx.x % nv, d = threadIdx.x; const float *p = proj + (size_t)b * stride;
     if (cc && cc[b].slot < 0) return;
     const int pos = cc ? cc[b].pos : posd[b], sb = cc ? cc[b].slot : b;
-    const float *src, *w; float *dst; Kty *kd = nullptr; int n = aHD, rp = pos;
+    const float *src, *w; float *dst; Kty *kd = nullptr; float *ks = nullptr; int n = aHD, rp = pos;
     if (vid < aQH) { src = p + vid * 2 * aHD; w = q_norm; dst = qn + ((size_t)b * aQH + vid) * aHD; }
-    else if (vid < aQH + aKVH) { const int kv = vid - aQH; src = p + aQH * 2 * aHD + kv * aHD; w = k_norm; dst = nullptr; kd = Kc + ((rm.at(sb) + pos) * aKVH + kv) * aHD; }
+    else if (vid < aQH + aKVH) { const int kv = vid - aQH; src = p + aQH * 2 * aHD + kv * aHD; w = k_norm; dst = nullptr; ks = Ks + ((rm.at(sb) + pos) * aKVH + kv) * aQN; kd = Kc + ((rm.at(sb) + pos) * aKVH + kv) * aHD; }
     else if (vid < aQH + 2 * aKVH) {
         const int kv = vid - aQH - aKVH;
-        if (d < aHD) Vc[((rm.at(sb) + pos) * aKVH + kv) * aHD + d] = kv_in(p[aQH * 2 * aHD + aKVH * aHD + kv * aHD + d]);
+        static_assert(aTH == aHD, "a thread a value"); const size_t y = (rm.at(sb) + pos) * aKVH + kv;
+        kv_put(p[aQH * 2 * aHD + aKVH * aHD + kv * aHD + d], d, v_at(Vc, rm.at(sb) + pos, kv), aRATIO, Vs + y * aQN, red);
         return;
     } else if (vid < aQH + 2 * aKVH + aIH) { const int ih = vid - aQH - 2 * aKVH; n = aID; src = p + aIDX + ih * aID; w = iq_norm; dst = iqb + ((size_t)b * aIH + ih) * aID; }
     else { n = aID; src = nullptr; w = ik_norm; rp = pos + 1 - aRATIO; dst = IG + (rm.at(sb) / aRATIO + (pos + 1) / aRATIO - 1) * aID; }
@@ -1814,27 +1811,9 @@ __global__ void k4_attn_prep(const float *proj, int stride, const float *q_norm,
         const float f = (float)rp * invf[j], c = cosf(f), sn = sinf(f);
         x = d < aROT / 2 ? sv[d] * c - sv[d + aROT / 2] * sn : sv[d] * c + sv[j] * sn;
     } else x = sv[d];
-    if (kd) kd[d] = kv_in(x); else dst[d] = x;
+    if (kd) kv_put(x, d, kd, 1, ks, red); else dst[d] = x;
 }
-// Which finished blocks are attended: all while they fit the budget, else the best aBUDGET / aRATIO by indexer score.
-__global__ void k4_attn_sel(const float *iqb, const float *IG, float *score, unsigned char *keep, const int *posd, const Room rm, int ctx, const Col *cc) { PDL_WAIT();
-    const int b = blockIdx.x; if (cc && cc[b].slot < 0) return;
-    const int pos = cc ? cc[b].pos : posd[b], sb = cc ? cc[b].slot : b, done = (pos + 1) / aRATIO, cap = aBUDGET / aRATIO, nb = ctx / aRATIO;
-    for (int blk = threadIdx.x; blk < done; blk += blockDim.x) {
-        const float *g = IG + (rm.at(sb) / aRATIO + blk) * aID;
-        float sc = 0;
-        for (int h = 0; h < aIH; ++h) { const float *q = iqb + ((size_t)b * aIH + h) * aID; float d = 0; for (int i = 0; i < aID; ++i) d = fmaf(g[i], q[i], d); sc += fmaxf(d, 0.0f); }
-        score[(size_t)b * nb + blk] = sc / sqrtf((float)aID);
-    }
-    __syncthreads();
-    for (int blk = threadIdx.x; blk < done; blk += blockDim.x) {
-        int rank = 0;
-        if (done > cap) { const float me = score[(size_t)b * nb + blk]; for (int o = 0; o < done; ++o) { const float v = score[(size_t)b * nb + o]; rank += v > me || (v == me && o < blk); } }
-        keep[(size_t)b * nb + blk] = rank < cap;
-    }
-}
-// One block per (stream, query head), aHD threads: softmax over the attended tokens, the output times sigmoid(gate).
-// The same attention in blocks of keys. k4_attn_soft below walks the cache one key at a time in every thread - a
+// The attention, in blocks of keys. The first form walked the cache one key at a time in every thread - a
 // load and a multiply-add a key, each load waited for - so a step grew by 2.2 us a position: 4.35 ms at position 15,
 // 6.46 ms at position 940, on ten attention layers. Nothing in the sum is sequential. Here a block takes aCK keys of
 // one key head and all eight query heads that read it: scores (a warp four keys, a lane eight values of each), a
@@ -1846,76 +1825,117 @@ __global__ void k4_attn_sel(const float *iqb, const float *IG, float *score, uns
 // few behind the last finished block, so the work stops growing with the position.
 constexpr int aCK = 128, aHK = aQH / aKVH, aCAP = aBUDGET / aRATIO;
 __host__ __device__ constexpr int anck(int ctx) { return ctx / aCK < aBUDGET / aCK + 1 ? ctx / aCK : aBUDGET / aCK + 1; }   // blocks of keys a column's attention has
-// The selection, in two kernels, run only by launches that may pass the budget (Engine4::beyond). k4_attn_sel above gave a
+// The selection, in two kernels, run only by launches that may pass the budget (Engine4::beyond). The first form gave a
 // thread one block of keys at a time, a load and a multiply-add a value, and ranked every score against every other;
 // it also did the scores where nothing was to be chosen: 884 us a step at position 1,900, against 144 for the softmax.
 // q4_iselect.cuh has them for every launch width.
 constexpr int aMOST = 256 * 256;                             // blocks of aRATIO tokens at all (a thread marks at most 256)
 static_assert(aBUDGET % aCK == 0, "the budget in whole blocks of the attention's");
-// The attention on the tensor cores. With FP32 sums the stage waited for its loads, not for L2: every thread of the value
-// sum read all the weights of its 32 keys, a load a product. Here a warp multiplies 16 keys by the 8 heads that share them
-// (the scores) and 32 values of the output by 128 keys (the sum), 2,048 products an instruction from registers. K and V
-// lie in memory as the 16-bit floats the instruction takes; the queries and the weights are rounded to them, the sums are
-// 32-bit. A chunk is 128 keys: eight warps. Steps, drafts and prompts all run this kernel, so they agree bit for bit; a
-// block goes through PER chunks with its queries read once.
-// Which of a key's values and which keys a lane holds is free as long as both factors agree: lane t of a group has 64
-// values in a row, and 32 keys in a row, so everything is read 8 or 16 bytes at a time and nothing is put in another order.
-static_assert(aHD == 256 && aHK == 8 && aCK == 128 && aRATIO == 4 && sizeof(Kty) == 2, "the fragments of k4_attn_mm");
+// The attention on the tensor cores, keys and values in eight bits with a scale for each 64. The stage waits for what it reads
+// (2,048 keys and values of 256 a column and key head), so a byte a value is half the wait and half the memory. The sums are
+// integers, the same in whatever order: a query is taken to sixteen bits and a weight to sixteen, each as two bytes, and the
+// two sums put together, at most 2^30. A chunk is 128 keys: eight warps, each 16 keys by the 8 heads that share them (the
+// scores) and 32 values of the output by the 128 keys (the sum). Steps, drafts and prompts all run this kernel, so they
+// agree bit for bit; a block goes through PER chunks with its queries read once.
+// Which of a key's values and which keys a lane holds is free as long as both factors agree: lane t of a group has the
+// values 64 i + 16 t .. + 15, so a load is 64 bytes in a row of a key, and 32 keys in a row.
+static_assert(aHD == 256 && aHK == 8 && aCK == 128 && aRATIO == 4 && sizeof(Kty) == 1, "the fragments of k4_attn_mm");
 __device__ __forceinline__ void mma_f16(float *d, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
                  : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3]) : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+}
+__device__ __forceinline__ void mma_s8s8(int *d, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
+    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                 : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3]) : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+}
+__device__ __forceinline__ void mma_s8u8(int *d, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
+    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.u8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                 : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3]) : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 }
 __device__ __forceinline__ uint32_t h2(float a, float b) { const __half2 v = __floats2half2_rn(a, b); return *(const uint32_t *)&v; }
 __device__ __forceinline__ uint32_t lo2(uint32_t a, uint32_t b) { return (a & 0xFFFFu) | b << 16; }
 __device__ __forceinline__ uint32_t hi2(uint32_t a, uint32_t b) { return a >> 16 | (b & 0xFFFF0000u); }
 template <int SB>
-__global__ void __launch_bounds__(256 * SB) k4_attn_mm(const float *qn, const Kty *Kc, const Kty *Vc, const int *list, float *W, float *MS,
+__global__ void __launch_bounds__(256 * SB) k4_attn_mm(const float *qn, const Kty *Kc, const Kty *Vc, const float *Ks, const float *Vs, const int *list, float *W, float *MS,
                                                   const int *posd, const Room rm, int ctx, const Col *cc, int per) { PDL_WAIT();
-    __shared__ __align__(16) __half sws[SB][aHK][aCK]; __shared__ float reds[SB][8][aHK];
-    const int sub = threadIdx.x >> 8; auto &sw = sws[sub]; auto &red = reds[sub];
+    __shared__ __align__(16) unsigned short sws[SB][aQN][aHK][aCK]; __shared__ float reds[SB][8][aHK], redv[SB][8][aQN], qss[SB][aHK];
+    const int sub = threadIdx.x >> 8; auto &sw = sws[sub]; auto &red = reds[sub]; auto &rv = redv[sub]; float *const qs = qss[sub];
     const int nck = anck(ctx), ng = (nck + per - 1) / per, b = blockIdx.x / (aKVH * ng) * SB + sub, kv = blockIdx.x / ng % aKVH, c0 = blockIdx.x % ng * per;
     if (cc && cc[b].slot < 0) return;
     const int pos = cc ? cc[b].pos : posd[b], sb = cc ? cc[b].slot : b, n = pos + 1, done = n / aRATIO, lane = threadIdx.x & 31, w = (threadIdx.x >> 5) & 7, g = lane >> 2, t = lane & 3;
     const bool all = done <= aCAP;
     const int nc = all ? (n + aCK - 1) / aCK : aBUDGET / aCK + (done * aRATIO < n), c1 = min(c0 + per, nc);
     if (c0 >= c1) return;
-    const size_t at = rm.at(sb); const float scale = 1.0f / sqrtf((float)aHD);
+    const size_t at = rm.at(sb);
     const int *ls = list + (size_t)b * aCAP;
-    uint32_t q[32];                                          // head g, values 64 t .. 64 t + 63
+    uint32_t qh[16], ql[16];                                 // head g, values 64 i + 16 t .. + 15: 256 qh + ql, both signed
     {
-        const float4 *qp = (const float4 *)(qn + ((size_t)b * aQH + kv * aHK + g) * aHD + 64 * t);
-        float4 f[16];
+        const float4 *qp = (const float4 *)(qn + ((size_t)b * aQH + kv * aHK + g) * aHD + 16 * t);
+        float4 f[16]; float m = 0;
         #pragma unroll
-        for (int i = 0; i < 16; ++i) f[i] = qp[i];
+        for (int i = 0; i < 16; ++i) f[i] = qp[(i >> 2) * 16 + (i & 3)];
         #pragma unroll
-        for (int i = 0; i < 16; ++i) { q[2 * i] = h2(f[i].x, f[i].y); q[2 * i + 1] = h2(f[i].z, f[i].w); }
+        for (int i = 0; i < 16; ++i) m = fmaxf(m, fmaxf(fmaxf(fabsf(f[i].x), fabsf(f[i].y)), fmaxf(fabsf(f[i].z), fabsf(f[i].w))));
+        m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, 1)); m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, 2));
+        const float up = m > 0 ? 32512.0f / m : 0.0f;
+        #pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            const int x[4] = {__float2int_rn(f[i].x * up), __float2int_rn(f[i].y * up), __float2int_rn(f[i].z * up), __float2int_rn(f[i].w * up)};
+            ql[i] = qh[i] = 0;
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) { ql[i] |= ((uint32_t)x[j] & 255u) << 8 * j; qh[i] |= ((uint32_t)((x[j] + 128) >> 8) & 255u) << 8 * j; }
+        }
+        if (w == 0 && t == 0) qs[g] = m / 32512.0f / sqrtf((float)aHD);
     }
+    __syncthreads();
+    const float qs0 = qs[2 * t], qs1 = qs[2 * t + 1];        // the scores' scales of heads 2 t, 2 t + 1
     #pragma unroll 1
     for (int c = c0; c < c1; ++c) {
         const bool tail = !all && c == aBUDGET / aCK;        // the keys behind the last finished block
         auto key = [&](int j) { return all ? c * aCK + j : tail ? min(done * aRATIO + j, ctx - 1) : ls[(c * aCK + j) / aRATIO] * aRATIO + j % aRATIO; };
         auto on = [&](int j) { return all ? c * aCK + j < n : !tail || done * aRATIO + j < n; };
-        float d[4] = {0, 0, 0, 0};
+        const size_t ya = (at + key(16 * w + g)) * aKVH + kv, yb = (at + key(16 * w + g + 8)) * aKVH + kv;
+        float ka[aQN], kb[aQN], va[aQN], vb[aQN], d[4] = {0, 0, 0, 0};
+        const auto four = [](const float *p, float *v) { const float4 x = *(const float4 *)p; v[0] = x.x; v[1] = x.y; v[2] = x.z; v[3] = x.w; };
+        four(Ks + ya * aQN, ka); four(Ks + yb * aQN, kb); four(Vs + ya * aQN, va); four(Vs + yb * aQN, vb);
         {
-            const uint4 *ka = (const uint4 *)(Kc + ((at + key(16 * w + g)) * aKVH + kv) * aHD + 64 * t), *kb = (const uint4 *)(Kc + ((at + key(16 * w + g + 8)) * aKVH + kv) * aHD + 64 * t);
-            uint4 a[8], e[8];
+            const uint4 *pa = (const uint4 *)(Kc + ya * aHD + 16 * t), *pb = (const uint4 *)(Kc + yb * aHD + 16 * t);
+            uint4 a[4], e[4];
             #pragma unroll
-            for (int i = 0; i < 8; ++i) { a[i] = ka[i]; e[i] = kb[i]; }
+            for (int i = 0; i < 4; ++i) { a[i] = pa[i * 4]; e[i] = pb[i * 4]; }
             #pragma unroll
-            for (int i = 0; i < 8; ++i) { mma_f16(d, a[i].x, e[i].x, a[i].y, e[i].y, q[4 * i], q[4 * i + 1]); mma_f16(d, a[i].z, e[i].z, a[i].w, e[i].w, q[4 * i + 2], q[4 * i + 3]); }
+            for (int i = 0; i < 4; ++i) {                    // 64 values, one scale a key
+                int dh[4] = {0, 0, 0, 0}, dl[4] = {0, 0, 0, 0};
+                mma_s8s8(dh, a[i].x, e[i].x, a[i].y, e[i].y, qh[4 * i], qh[4 * i + 1]); mma_s8s8(dl, a[i].x, e[i].x, a[i].y, e[i].y, ql[4 * i], ql[4 * i + 1]);
+                mma_s8s8(dh, a[i].z, e[i].z, a[i].w, e[i].w, qh[4 * i + 2], qh[4 * i + 3]); mma_s8s8(dl, a[i].z, e[i].z, a[i].w, e[i].w, ql[4 * i + 2], ql[4 * i + 3]);
+                #pragma unroll
+                for (int j = 0; j < 4; ++j) d[j] = __fadd_rn(d[j], __fmul_rn((float)(dh[j] * 256 + dl[j]), j < 2 ? ka[i] : kb[i]));
+            }
         }
         const bool oa = on(16 * w + g), ob = on(16 * w + g + 8);
-        const float s[4] = {oa ? d[0] * scale : -INFINITY, oa ? d[1] * scale : -INFINITY, ob ? d[2] * scale : -INFINITY, ob ? d[3] * scale : -INFINITY};   // keys g, g + 8 of heads 2 t, 2 t + 1
-        float m0 = fmaxf(s[0], s[2]), m1 = fmaxf(s[1], s[3]);
+        const float s[4] = {oa ? d[0] * qs0 : -INFINITY, oa ? d[1] * qs1 : -INFINITY, ob ? d[2] * qs0 : -INFINITY, ob ? d[3] * qs1 : -INFINITY};   // keys g, g + 8 of heads 2 t, 2 t + 1
+        float m0 = fmaxf(s[0], s[2]), m1 = fmaxf(s[1], s[3]), mv[aQN];
         #pragma unroll
-        for (int o = 4; o < 32; o <<= 1) { m0 = fmaxf(m0, __shfl_xor_sync(0xffffffffu, m0, o)); m1 = fmaxf(m1, __shfl_xor_sync(0xffffffffu, m1, o)); }
-        if (g == 0) { red[w][2 * t] = m0; red[w][2 * t + 1] = m1; }
+        for (int i = 0; i < aQN; ++i) mv[i] = fmaxf(oa ? va[i] : 0.0f, ob ? vb[i] : 0.0f);
+        #pragma unroll
+        for (int o = 4; o < 32; o <<= 1) { m0 = fmaxf(m0, __shfl_xor_sync(0xffffffffu, m0, o)); m1 = fmaxf(m1, __shfl_xor_sync(0xffffffffu, m1, o));
+            #pragma unroll
+            for (int i = 0; i < aQN; ++i) mv[i] = fmaxf(mv[i], __shfl_xor_sync(0xffffffffu, mv[i], o)); }
+        if (g == 0) { red[w][2 * t] = m0; red[w][2 * t + 1] = m1; if (t == 0) for (int i = 0; i < aQN; ++i) rv[w][i] = mv[i]; }
         __syncthreads();
         #pragma unroll
-        for (int i = 0; i < 8; ++i) { m0 = fmaxf(m0, red[i][2 * t]); m1 = fmaxf(m1, red[i][2 * t + 1]); }
+        for (int i = 0; i < 8; ++i) { m0 = fmaxf(m0, red[i][2 * t]); m1 = fmaxf(m1, red[i][2 * t + 1]);
+            #pragma unroll
+            for (int j = 0; j < aQN; ++j) mv[j] = fmaxf(mv[j], rv[i][j]); }
         const float p[4] = {oa ? expf(s[0] - m0) : 0.0f, oa ? expf(s[1] - m1) : 0.0f, ob ? expf(s[2] - m0) : 0.0f, ob ? expf(s[3] - m1) : 0.0f};
-        sw[2 * t][16 * w + g] = __float2half_rn(p[0]); sw[2 * t + 1][16 * w + g] = __float2half_rn(p[1]);
-        sw[2 * t][16 * w + g + 8] = __float2half_rn(p[2]); sw[2 * t + 1][16 * w + g + 8] = __float2half_rn(p[3]);
+        // a weight with its key's scale in it, against the chunk's largest scale
+        const auto wq = [&](float x, float u) { return (unsigned short)min(__float2uint_rn(x * u), 65535u); };
+        #pragma unroll
+        for (int i = 0; i < aQN; ++i) {
+            const float up = mv[i] > 0 ? 65535.0f / mv[i] : 0.0f, ua = va[i] * up, ub = vb[i] * up;
+            sw[i][2 * t][16 * w + g] = wq(p[0], ua); sw[i][2 * t + 1][16 * w + g] = wq(p[1], ua);
+            sw[i][2 * t][16 * w + g + 8] = wq(p[2], ub); sw[i][2 * t + 1][16 * w + g + 8] = wq(p[3], ub);
+        }
         float u0 = p[0] + p[2], u1 = p[1] + p[3];
         #pragma unroll
         for (int o = 4; o < 32; o <<= 1) { u0 += __shfl_xor_sync(0xffffffffu, u0, o); u1 += __shfl_xor_sync(0xffffffffu, u1, o); }
@@ -1928,29 +1948,23 @@ __global__ void __launch_bounds__(256 * SB) k4_attn_mm(const float *qn, const Kt
             for (int i = 0; i < 8; ++i) { x0 += red[i][2 * t]; x1 += red[i][2 * t + 1]; }
             ms[0] = m0; ms[1] = x0; ms[2] = m1; ms[3] = x1;
         }
-        float o0[4] = {0, 0, 0, 0}, o1[4] = {0, 0, 0, 0};    // values v0 + 0, 1 and v0 + 2, 3 (rows g, g + 8) of heads 2 t, 2 t + 1
+        int o0[2][4] = {}, o1[2][4] = {};                    // values v0 + 0, 1 and v0 + 2, 3 (rows g, g + 8) of heads 2 t, 2 t + 1, by the weights' high and low byte
         const int v0 = 32 * w + 4 * g;
         uint4 pw[4];                                         // head g's weights of keys 32 t .. 32 t + 31
         #pragma unroll
-        for (int i = 0; i < 4; ++i) pw[i] = *(const uint4 *)&sw[g][32 * t + 8 * i];
+        for (int i = 0; i < 4; ++i) pw[i] = *(const uint4 *)&sw[w >> 1][g][32 * t + 8 * i];
         #pragma unroll 2
         for (int i = 0; i < 4; ++i) {                        // eight keys: two blocks of four in a row
-            uint2 v[8];
+            uint4 r[2];                                      // [.][value v0 + .]: the bytes of four keys
             #pragma unroll
-            for (int h = 0; h < 2; ++h) {
-                const int k = key(32 * t + 8 * i + 4 * h);
-                #pragma unroll
-                for (int u = 0; u < 4; ++u) v[4 * h + u] = *(const uint2 *)(Vc + ((at + (tail ? min(k + u, ctx - 1) : k + u)) * aKVH + kv) * aHD + v0);
-            }
-            #pragma unroll
-            for (int h = 0; h < 2; ++h) {
-                const uint2 *x = v + 4 * h; const uint32_t b0 = h ? pw[i].z : pw[i].x, b1 = h ? pw[i].w : pw[i].y;
-                mma_f16(o0, lo2(x[0].x, x[1].x), hi2(x[0].x, x[1].x), lo2(x[2].x, x[3].x), hi2(x[2].x, x[3].x), b0, b1);
-                mma_f16(o1, lo2(x[0].y, x[1].y), hi2(x[0].y, x[1].y), lo2(x[2].y, x[3].y), hi2(x[2].y, x[3].y), b0, b1);
-            }
+            for (int h = 0; h < 2; ++h) r[h] = *(const uint4 *)(v_at(Vc, at + min(key(32 * t + 8 * i + 4 * h), ctx - aRATIO), kv) + v0 * aRATIO);
+            const uint32_t b1[2] = {__byte_perm(pw[i].x, pw[i].y, 0x7531), __byte_perm(pw[i].z, pw[i].w, 0x7531)}, b0[2] = {__byte_perm(pw[i].x, pw[i].y, 0x6420), __byte_perm(pw[i].z, pw[i].w, 0x6420)};
+            mma_s8u8(o0[0], r[0].x, r[0].y, r[1].x, r[1].y, b1[0], b1[1]); mma_s8u8(o0[1], r[0].x, r[0].y, r[1].x, r[1].y, b0[0], b0[1]);
+            mma_s8u8(o1[0], r[0].z, r[0].w, r[1].z, r[1].w, b1[0], b1[1]); mma_s8u8(o1[1], r[0].z, r[0].w, r[1].z, r[1].w, b0[0], b0[1]);
         }
+        const float dn = mv[w >> 1] / 65535.0f; const auto val = [&](const int (*o)[4], int i) { return (float)(o[0][i] * 256 + o[1][i]) * dn; };
         float *wp = W + ((((size_t)b * aKVH + kv) * nck + c) * aHK + 2 * t) * aHD + v0;
-        *(float4 *)wp = make_float4(o0[0], o0[2], o1[0], o1[2]); *(float4 *)(wp + aHD) = make_float4(o0[1], o0[3], o1[1], o1[3]);
+        *(float4 *)wp = make_float4(val(o0, 0), val(o0, 2), val(o1, 0), val(o1, 2)); *(float4 *)(wp + aHD) = make_float4(val(o0, 1), val(o0, 3), val(o1, 1), val(o1, 3));
         __syncthreads();
     }
 }
@@ -1990,36 +2004,6 @@ __global__ void k4_attn_comb(const float *W, const float *MS, const float *proj,
     for (int c = 0; c < nc; ++c) acc = fmaf(wsh[c], wv[(size_t)c * aHK * aHD], acc);
     out[(size_t)b * aOUT + hq * aHD + d] = acc / sum * sigm(proj[(size_t)b * stride + hq * 2 * aHD + aHD + d]);
 }
-__global__ void k4_attn_soft(const float *qn, const Kty *Kc, const Kty *Vc, const unsigned char *keep, const float *proj, int stride,
-                             float *sc, float *out, const int *posd, const Room rm, int ctx, const Col *cc) { PDL_WAIT();
-    __shared__ float qsh[aHD], red[aHD];
-    if (cc && cc[blockIdx.x / aQH].slot < 0) return;
-    const int pos = cc ? cc[blockIdx.x / aQH].pos : posd[blockIdx.x / aQH], sb = cc ? cc[blockIdx.x / aQH].slot : blockIdx.x / aQH;
-    const int b = blockIdx.x / aQH, hq = blockIdx.x % aQH, kv = hq / (aQH / aKVH), d = threadIdx.x, n = pos + 1, done = n / aRATIO;
-    qsh[d] = qn[((size_t)b * aQH + hq) * aHD + d];
-    __syncthreads();
-    float *s = sc + ((size_t)b * aQH + hq) * ctx;
-    const float scale = 1.0f / sqrtf((float)aHD);
-    float mx = -INFINITY;
-    for (int t = d; t < n; t += aHD) {
-        float v = -INFINITY;
-        if (t >= done * aRATIO || keep[(size_t)b * (ctx / aRATIO) + t / aRATIO]) {
-            const Kty *k = Kc + ((rm.at(sb) + t) * aKVH + kv) * aHD;
-            float acc = 0;
-            for (int i = 0; i < aHD; ++i) acc = fmaf(kv_out(k[i]), qsh[i], acc);
-            v = acc * scale;
-        }
-        s[t] = v; mx = fmaxf(mx, v);
-    }
-    mx = block_max(mx, red);
-    float part = 0;
-    for (int t = d; t < n; t += aHD) { const float pr = s[t] == -INFINITY ? 0.0f : expf(s[t] - mx); s[t] = pr; part += pr; }
-    const float sum = block_sum(part, red);
-    float acc = 0;
-    for (int t = 0; t < n; ++t) { const float pr = s[t]; if (pr != 0.0f) acc = fmaf(pr, kv_out(Vc[((rm.at(sb) + t) * aKVH + kv) * aHD + d]), acc); }
-    out[(size_t)b * aOUT + hq * aHD + d] = acc / sum * sigm(proj[(size_t)b * stride + hq * 2 * aHD + aHD + d]);
-}
-
 // Router logits, and the attention's select, on the tensor cores with 16-bit operands.
 #include "q4_rlog.cuh"
 #include "q4_gdn16.cuh"
@@ -2444,7 +2428,7 @@ struct Lay {
     bool delta; Hyper a, m;
     QT in, out, sgu, sdown, egu, edown;
     float *convw, *a_log, *dt_bias, *gnorm, *ring, *lg; Sty *S;                         // DeltaNet
-    float *q_norm, *k_norm, *iq_norm, *ik_norm, *IKraw, *IG; Kty *Kc, *Vc;                   // attention
+    float *q_norm, *k_norm, *iq_norm, *ik_norm, *IKraw, *IG; Kty *Kc, *Vc; float *Ks, *Vs;                   // attention
     uint32_t *rlw;
 };
 struct Engine4 {
@@ -2534,8 +2518,8 @@ struct Engine4 {
     // beyond: the launches captured now may carry a position past the attention's budget, so they choose what to read. A
     // graph captured without it is for positions below aBUDGET only, and spends nothing on the choice.
     bool beyond = true; int *alist = nullptr; int lng = 0, each = 0; Room rm{};      // lng: the context slot 0 gets, set before load
-    float *aW = nullptr, *aMS = nullptr; bool attn_old = getenv("Q4_ATTN_OLD") != nullptr;   // the attention in blocks of keys; Q4_ATTN_OLD: a key at a time
-    float *qkv, *meta, *gout, *qn, *iqb, *score, *asc, *aout; unsigned char *keep; signed char *x8, *x8s, *x8e; XJob *j1, *j2; int *loc, *njobs, *lst; bool grouped = false; unsigned *wmask; unsigned short *wcnt, *wpre; int *wbase; WJob *wjob;
+    float *aW = nullptr, *aMS = nullptr;   // the attention in blocks of keys
+    float *qkv, *meta, *gout, *qn, *iqb, *score, *aout; signed char *x8, *x8s, *x8e; XJob *j1, *j2; int *loc, *njobs, *lst; bool grouped = false; unsigned *wmask; unsigned short *wcnt, *wpre; int *wbase; WJob *wjob;
     cudaStream_t s = nullptr;
     // --profile: every stage is launched PROF times in a row between two synchronizations and its time is the mean.
     // (A synchronization costs more than most stages here, so timing single launches says nothing.) The state is
@@ -2660,7 +2644,7 @@ struct Engine4 {
             } else {
                 l.in = f.mat(n + ".qkv", aNQKV, nH); l.out = f.mat(n + ".o", nH, aOUT);
                 l.q_norm = f.dense<float>(n + ".q_norm", aHD); l.k_norm = f.dense<float>(n + ".k_norm", aHD); l.iq_norm = f.dense<float>(n + ".iq_norm", aID); l.ik_norm = f.dense<float>(n + ".ik_norm", aID);
-                l.Kc = z<Kty>(npos * aKVH * aHD); l.Vc = z<Kty>(npos * aKVH * aHD);
+                l.Kc = z<Kty>(npos * aKVH * aHD); l.Vc = z<Kty>(npos * aKVH * aHD); l.Ks = z<float>(npos * aKVH * aQN); l.Vs = z<float>(npos * aKVH * aQN);
                 l.IKraw = z<float>((size_t)NS * aRAW * aID); l.IG = z<float>(npos / aRATIO * aID);
             }
             {   // the router's rows and the shared expert's gate as the tiles of q4_rlog.cuh, in the rows' own memory
@@ -2699,7 +2683,7 @@ struct Engine4 {
         chunk_clear();
         yg = z<float>((size_t)jcap(J) * 8 * 2 * mI); yd = z<float>((size_t)jcap(J) * 8 * nH); wsel = z<float>(J); sgw = z<float>(B8); j1 = z<XJob>(J); j2 = z<XJob>(J);
         qkv = z<float>((size_t)B * gCONV); meta = z<float>((size_t)B * 2 * gVH); gout = z<float>((size_t)B8 * gOUT);
-        qn = z<float>((size_t)B * aQH * aHD); iqb = z<float>((size_t)B * aIH * aID); const int aB = std::max(NS, std::min(B, aSLICE)); score = z<float>((size_t)aB * (ctx / aRATIO)); if (attn_old) { keep = z<unsigned char>((size_t)B * (ctx / aRATIO)); asc = z<float>((size_t)B * aQH * ctx); }
+        qn = z<float>((size_t)B * aQH * aHD); iqb = z<float>((size_t)B * aIH * aID); const int aB = std::max(NS, std::min(B, aSLICE)); score = z<float>((size_t)aB * (ctx / aRATIO));
         aout = z<float>((size_t)B8 * aOUT);
         xtg = z<float>((size_t)B8 * 4); xtw = z<float>((size_t)B8 * XTW);
         aW = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * aHD); aMS = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * 2); alist = z<int>((size_t)B * aCAP);
@@ -2760,7 +2744,6 @@ struct Engine4 {
     bool xgrp() const { return grouped && xgrp_on && B <= 8 && !calf; }
     bool bkskip = !getenv("Q4_BKSKIP") || atoi(getenv("Q4_BKSKIP"));   // the chunk's block keys only where the selection can run
     int mmwide = getenv("Q4_MMWIDE") ? atoi(getenv("Q4_MMWIDE")) : 8;   // the experts' products too
-    int attsb = getenv("Q4_ATTSB") ? atoi(getenv("Q4_ATTSB")) : 2;          // columns a block of it has
     int attper = getenv("Q4_ATTPER") ? atoi(getenv("Q4_ATTPER")) : 5;      // chunks of keys a block of the attention goes through in a wide launch
     int partw = getenv("Q4_PARTW") ? atoi(getenv("Q4_PARTW")) : 8;   // launches wider than this: the prompt's form of the attention
     int gdnl = getenv("Q4_GDNL") ? atoi(getenv("Q4_GDNL")) : 8;            // threads a column of the state in a wide launch (4: k4_gdn_lazyr)
@@ -3247,14 +3230,13 @@ struct Engine4 {
                 if (calf) cal_x(cn[2], x8, xt, B, gOUT);
             } else {
                 run("attention: in product", [&] { pm(l.in, proj, aNQKV); });
-                run("attention: prepare", [&] { k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, 0, aVEC, cc ? 1 : 0);
+                run("attention: prepare", [&] { k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, 0, aVEC, cc ? 1 : 0);
                     // The block keys are read only by the selection, which a context within the budget never runs:
                     // then a chunk's second launch (one block a column, 2.3 us a layer on the path) is left out.
-                    if (cc && (attn_old || ctx > aBUDGET || !bkskip)) k4_attn_prep<<<B, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, aVEC - 1, 1, 2); });
+                    if (cc && (ctx > aBUDGET || !bkskip)) k4_attn_prep<<<B, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, aVEC - 1, 1, 2); });
                 if (stateonly && i + 1 == nLuse) { if (warming) CK(cudaStreamWaitEvent(s0, mark(s3))); return; }
                 // The choice among finished blocks matters only past the budget: a context that fits keeps every key.
-                if (attn_old) run("attention: select", [&] { k4_attn_sel<<<B, 256, 0, s>>>(iqb, l.IG, score, keep, pos, rm, ctx, cc); });
-                else for (int c0 = 0; c0 < (cc ? B : 1); c0 += aSLICE) {   // steps go whole: a stream's slot is its index
+                for (int c0 = 0; c0 < (cc ? B : 1); c0 += aSLICE) {   // steps go whole: a stream's slot is its index
                     const int n = cc ? std::min(B - c0, aSLICE) : B; const Col *const c1 = cc ? cc + c0 : nullptr;
                     const float *const ib = iqb + (size_t)c0 * aIH * aID, *const pr = proj + (size_t)c0 * aNQKV; int *const al = alist + (size_t)c0 * aCAP;
                     if (ctx > aBUDGET && beyond) run("attention: select", [&] {
@@ -3262,12 +3244,10 @@ struct Engine4 {
                         if (n <= 16) k4_iscore<1><<<n * pk, 256, 0, s>>>(ib, l.IG, score, pos, rm, ctx, c1, n);
                         else         k4_iscore<64><<<(n + 63) / 64 * pk, 256, 65536, s>>>(ib, l.IG, score, pos, rm, ctx, c1, n);
                         k4_ichoose<<<n, 256, choose_bytes(ctx), s>>>(score, al, pos, ctx, c1); });
-                    run("attention: softmax", [&] { const int per = B > partw ? attper : 1; if (per > 1 && attsb == 2 && n % 2 == 0) k4_attn_mm<2><<<n / 2 * aKVH * ((anck(ctx) + per - 1) / per), aHD * 2, 0, s>>>(qn + (size_t)c0 * aQH * aHD, l.Kc, l.Vc, al, aW, aMS, pos, rm, ctx, c1, per);
-                        else k4_attn_mm<1><<<n * aKVH * ((anck(ctx) + per - 1) / per), aHD, 0, s>>>(qn + (size_t)c0 * aQH * aHD, l.Kc, l.Vc, al, aW, aMS, pos, rm, ctx, c1, per); });
+                    run("attention: softmax", [&] { const int per = B > partw ? attper : 1; k4_attn_mm<1><<<n * aKVH * ((anck(ctx) + per - 1) / per), aHD, 0, s>>>(qn + (size_t)c0 * aQH * aHD, l.Kc, l.Vc, l.Ks, l.Vs, al, aW, aMS, pos, rm, ctx, c1, per); });
                     run("attention: combine", [&] {
                         k4_attn_comb<<<n * aQH, aHD, (anck(ctx) + 8) * sizeof(float), s>>>(aW, aMS, pr, aNQKV, aout + (size_t)c0 * aOUT, pos, ctx, c1); });
                 }
-                if (attn_old) run("attention: softmax", [&] { k4_attn_soft<<<B * aQH, aHD, 0, s>>>(qn, l.Kc, l.Vc, keep, proj, aNQKV, asc, aout, pos, rm, ctx, cc); });
                 run("out: round", [&] { if (wrot()) k4_emit_w<aOUT><<<B * (aOUT / 512), 128, 0, s>>>(aout, aOUT, l.out.sign, x8, xtw);
                                         else k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt); });
                 if (calf) cal_x(cn[2], x8, xt, B, aOUT);
