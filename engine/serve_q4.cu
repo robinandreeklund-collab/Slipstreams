@@ -405,6 +405,9 @@ struct Server4 {
             printf("REQ %s:", r.job->id.c_str()); for (int v : r.ids) printf(" %d", v); printf("\n");
             return;
         }
+        // It ended while it still reasoned: what it had to say stands in its reasoning (the model now and then writes its whole
+        // answer there), and the client gets that as the answer, not silence.
+        if (r.job->chat && r.phase == 0 && !strcmp(why, "stop")) { std::string raw; for (int v : r.ids) if (!tok.is_special(v)) tok.bytes(v, raw); text(r, 1, raw); }
         std::vector<ChatQ4::Call> calls;
         if (r.job->chat && std::find(r.ids.begin(), r.ids.end(), CO) != r.ids.end()) {
             ChatQ4 cq(tok); ChatQ4::Reply rep;
@@ -996,6 +999,14 @@ int main(int argc, char **argv) {
         // OpenAI's effort names, mapped onto the model's four: none -> off, minimal -> low, medium -> high.
         JVal effort; const JVal *ef = j.get("reasoning_effort");
         if (ef && ef->t == JVal::Str) { effort = *ef; if (effort.s == "none") effort.s = "off"; else if (effort.s == "minimal") effort.s = "low"; else if (effort.s == "medium") effort.s = "high"; ef = &effort; }
+        // A SHORT REPLY REASONS BRIEFLY. A client that allows no more than ENGINE_BRIEF tokens (2,048; 0: off), reasoning included,
+        // and says nothing of how much to reason, gets the model's low effort: at its usual one the reasoning often takes the room
+        // of the answer, which is then cut off. Any setting of the client's own goes before this one.
+        // Not with tools: at low effort a reply that needs several calls now and then leaves one out.
+        static const int brief = getenv("ENGINE_BRIEF") ? atoi(getenv("ENGINE_BRIEF")) : 2048;
+        const JVal *most = j.get("max_tokens"); if (!most) most = j.get("max_completion_tokens");
+        const JVal *tl0 = j.get("tools"); const bool tooled = tl0 && tl0->t == JVal::Arr && !tl0->a.empty();
+        if (!tooled && (!ef || ef->t == JVal::Null) && (!think || think->t == JVal::Null) && most && most->t == JVal::Num && most->n <= brief) { effort.t = JVal::Str; effort.s = "low"; ef = &effort; }
         static SegIds kept; static const bool keeping = !getenv("ENGINE_SEGIDS") || atoi(getenv("ENGINE_SEGIDS"));   // the network thread alone comes here
         ChatQ4 cq(sv.tok); if (keeping) cq.kept = &kept; std::string eff;
         if (!cq.encode(*m, j.get("tools"), think, ef, j.get("preserve_thinking"), eff)) { err = cq.err; return false; }

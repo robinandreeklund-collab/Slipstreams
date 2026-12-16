@@ -392,6 +392,17 @@ Room for the answer: a chat reply that still reasons when `ENGINE_RESERVE` token
 `ENGINE_RESERVE_SHARE` = 50 % of what it may write; 0: off) has its reasoning closed there, so that it answers instead of
 running out. **This changes such replies**, and the server says at start that it is on. `ENGINE_RESERVE_SAY` is text to put before the close.
 
+Short replies (Qwen4): a chat request that allows at most `ENGINE_BRIEF` tokens (default 2,048, reasoning included; 0: off), brings
+no tools and says nothing of how much to reason is run at the model's **low** reasoning effort instead of high. **This changes such
+replies**: at high effort the reasoning often takes the room of the answer, which is then cut off. `reasoning_effort` or
+`enable_thinking` in the request goes before it. Requests with tools keep high effort, because at low one a reply that needs several
+calls now and then leaves one out.
+On questions of our own (2026-12-16), high against low: 240 writing tasks with a checkable demand 72.5 % against 81.2 %, 240 MATH
+problems 83.3 against 85.4, 240 MMLU-Pro STEM questions 90.8 against 90.4, 40 programming tasks 34 right against 33.
+
+A reply that ends while it still reasons is returned with that text as its `content` too (Qwen4): the model now and then writes its
+whole answer there, and the client would otherwise get an empty one.
+
 Model dimensions are compile-time constants. `dims.txt` in a packed directory holds the flags for that model; the
 defaults are Qwen3.5-2B.
 
