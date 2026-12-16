@@ -24,7 +24,7 @@ struct JParse {
     std::string str() {
         std::string o; ++p;
         while (p < e && *p != '"') {
-            if (*p != '\\') { o += *p++; continue; }
+            if (*p != '\\') { const char *a = p; while (p < e && *p != '"' && *p != '\\') ++p; o.append(a, p - a); continue; }
             if (++p >= e) break;
             const char c = *p++;
             if (c == 'n') o += '\n'; else if (c == 't') o += '\t'; else if (c == 'r') o += '\r'; else if (c == 'b') o += '\b'; else if (c == 'f') o += '\f';

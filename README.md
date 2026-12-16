@@ -137,6 +137,18 @@ proposes all their next blocks in one batch. With more requests than lanes the s
 prompts the requests choose different experts, so at 32 the step reads nearly every expert; that is where drafting has
 the most left to give.
 
+**The next turn of a conversation (2026-12-16).** A conversation that goes on is not read again: the server keeps the state
+where the last reply began. Time to the first token of the second turn, over HTTP, about 35 new tokens:
+
+| Conversation so far | Read cold | Next turn |
+|---|---|---|
+| 32,000 tokens | 0.98 s | 12.7 ms |
+| 129,000 tokens | 4.06 s | 12.1 ms |
+
+The ids of a long message are kept, so a conversation's length costs next to nothing; what is new is read in one launch,
+which also picks the first token; and that token is sent before the drafter has finished. The replies are the same, token
+for token, as from a server that takes none of these shortcuts. `ENGINE_STAMPS=1` prints where the time of a request went.
+
 **One stream, longer replies (2026-12-15).** One request over HTTP, 512 tokens
 asked, greedy, best of three (`bench/one_stream.py`), with the weights calibrated through the engine (KL 0.065 to the
 float model, 91 % top-1 on held-out text):

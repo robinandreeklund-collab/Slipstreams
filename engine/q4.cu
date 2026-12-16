@@ -599,6 +599,19 @@ __global__ void k4_emit_w(const float *x, int stride, const float *sign, signed 
     }
     rot512_round(v, xs, &qmax, x8 + (size_t)b * K + j * 512, xtw + (size_t)b * XTW + j * 2);
 }
+// A prompt's launch that picks: the head reads one column, the last of segment 0. Where that is only the launch knows, so it is
+// moved to the front first, after everything else that reads the columns; its pick is then the first.
+__global__ void k4_lastcol(const Seg *segs, signed char *x8, float *xtw, int K) { PDL_WAIT();
+    const int c = segs[0].col0 + segs[0].n - 1, i = threadIdx.x; if (c <= 0) return;
+    if (i * 16 < K) ((int4 *)x8)[i] = ((const int4 *)(x8 + (size_t)c * K))[i];
+    if (i < XTW) xtw[i] = xtw[(size_t)c * XTW + i];
+}
+__global__ void k4_cdone_last(const Seg *segs, const Col *cc, const int *cpick, int *pick, int *posd, int *hist) { PDL_WAIT();
+    const Seg sg = segs[threadIdx.x]; if (sg.n == 0) return;
+    const Col last = cc[sg.col0 + sg.n - 1];
+    posd[sg.slot] = last.pos + 1; hist[2 * sg.slot] = last.tok; hist[2 * sg.slot + 1] = last.p1;
+    if (threadIdx.x == 0) pick[sg.slot] = cpick[0];
+}
 // The gate's norm in that form: sixteen blocks a column (two rotation groups of eight pieces). A block reads the
 // whole group - it needs every piece for its row of the upper factor anyway - so it has both residual streams'
 // sums of squares without waiting for another block, and writes the normed values of its own piece to hn.
@@ -2744,7 +2757,8 @@ struct Engine4 {
         const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count() / PROF;
         pcur[name] += us;
     }
-    template <class T> T *z(size_t n) { T *p; CK(cudaMalloc(&p, n * sizeof(T))); CK(cudaMemset(p, 0, n * sizeof(T))); return p; }
+    std::map<int, size_t> room;                               // Q4_MEM=1: the bytes a line of this file asked for
+    template <class T> T *z(size_t n, int line = __builtin_LINE()) { T *p; CK(cudaMalloc(&p, n * sizeof(T))); room[line] += n * sizeof(T); CK(cudaMemset(p, 0, n * sizeof(T))); return p; }
 
     Hyper hyper(Files &f, const std::string &n, bool inject) {
         Hyper h; h.mix = f.mat(n + ".mix", inject ? MIXN : nR, K4); h.hcn = f.dense<float>(n + ".hcn", K4); uint16_t *u = f.dense<uint16_t>(n + ".mixu", (size_t)K4 * nR);
@@ -3274,7 +3288,9 @@ struct Engine4 {
     // One chunk: the columns and segments of hcol / hseg (chunk_clear, chunk_seg), for the count of configure().
     // heads: the pick after each of the first `heads` columns (a multiple of 8, or all) goes to hpick, and that of a
     // sequence's last column becomes its next token if the segment asks for it.
+    static constexpr int LAST = -1;                          // heads: one, for the last column of segment 0
     void chunk(int heads) {
+        const bool lastc = heads == LAST; if (lastc) { if (!wrot() || slw()) { fprintf(stderr, "a launch of %d columns cannot pick after its last\n", B); exit(1); } heads = 1; }
         const bool with_head = heads > 0; if (heads > B) heads = B;
         evn = 0;
         if (cin_k) k4_cin<<<(std::max(B, csegs) + 255) / 256, 256, 0, s>>>(hcol_d, hseg_d, lazy ? hpend_d : nullptr, ccol, cseg, pendd, B, csegs);
@@ -3287,13 +3303,15 @@ struct Engine4 {
         stateonly = !with_head && !calf && exit_at <= 0 && !getenv("Q4_WHOLE");
         layers([](int) {}, ccol);
         stateonly = false;
+        if (lastc) k4_lastcol<<<1, std::max(head.K / 16, XTW), 0, s>>>(cseg, x8, xtw, head.K);
         if (with_head) {
             run("head product", [&] { if (toph()) head_top(x8, xtw, tops, (heads + 7) / 8 * 8); else pm(head, logits, nV, (heads + 7) / 8 * 8); });
             run("argmax", [&] { if (toph()) k_argmax_only<<<heads, 1024, 0, s>>>(tops, nV / 16, cpick); else k4_argmax<<<heads, 1024, 0, s>>>(logits, cpick); });
             if (cin_k) k4_cout<<<(heads + 255) / 256, 256, 0, s>>>(cpick, hpick_d, heads);
             else CK(cudaMemcpyAsync(hpick, cpick, heads * sizeof(int), cudaMemcpyDeviceToHost, s));
         }
-        k4_cdone<<<1, csegs, 0, s>>>(cseg, ccol, cpick, pick, posd, hist, heads);
+        if (lastc) k4_cdone_last<<<1, csegs, 0, s>>>(cseg, ccol, cpick, pick, posd, hist);
+        else k4_cdone<<<1, csegs, 0, s>>>(cseg, ccol, cpick, pick, posd, hist, heads);
     }
     cudaGraphExec_t capture_chunk(int heads) {
         cudaGraph_t g; cudaGraphExec_t x;
@@ -3554,6 +3572,7 @@ struct Engine4 {
 
 #ifndef Q4_NO_MAIN
 // Q4_TIMES=<file>: the time of every generated step, or of every launch when drafting, in microseconds, a line each.
+// Q4_CTIMES=<file>: the same for every launch of --chunk that is full.
 // Two builds that give the same tokens do the same work in their n-th step, so they can be compared step by step
 // (tools/proof.py), which leaves out most of what makes two runs differ.
 static std::vector<double> q4_times;
@@ -3708,6 +3727,10 @@ int main(int argc, char **argv) {
     }   // --verify uses one more sequence
     e.configure(streams);
     fprintf(stderr, "[q4] loaded in %.1f s, %d streams\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), streams);
+    if (getenv("Q4_MEM")) {                                   // what the engine keeps and works in, the weights apart, by the line that asks for it
+        size_t all = 0; for (auto &x : e.room) all += x.second; printf("memory: %.2f MB\n", all / 1048576.0);
+        for (auto &x : e.room) if (x.second >= 1 << 20) printf("memory at line %d: %.2f MB\n", x.first, x.second / 1048576.0);
+    }
     FILE *df = dump ? fopen(dump, "w") : nullptr, *hf = hsdump ? fopen(hsdump, "wb") : nullptr;
     if (df || hf) { e.nofuse = true; e.wfw = false; }                           // a dump reads the residual streams after every layer
     if (df) { fprintf(df, "{\"prompt\": ["); for (size_t i = 0; i < prompt.size(); ++i) fprintf(df, "%s%d", i ? ", " : "", prompt[i]); fprintf(df, "], \"steps\": [\n"); }
@@ -3725,7 +3748,8 @@ int main(int argc, char **argv) {
         e.configure(chunk); e.csegs = per;
         cudaGraphExec_t cg = e.prof || getenv("Q4_NOGRAPH") ? nullptr : e.capture_chunk(0);
         std::vector<int> t(seg); int launches = 0;
-        CK(cudaStreamSynchronize(e.s)); const auto a = std::chrono::steady_clock::now();
+        FILE *ctf = getenv("Q4_CTIMES") ? fopen(getenv("Q4_CTIMES"), "w") : nullptr;
+        CK(cudaStreamSynchronize(e.s)); const auto a = std::chrono::steady_clock::now(); auto ca = a;
         for (int b0 = 0; b0 < streams; b0 += per)
             for (int p0 = 0; p0 < T1; p0 += seg) {
                 const int n = std::min(seg, T1 - p0);
@@ -3736,6 +3760,7 @@ int main(int argc, char **argv) {
                 }
                 if (cg) CK(cudaGraphLaunch(cg, e.s)); else e.chunk(0);
                 CK(cudaStreamSynchronize(e.s)); ++launches; if (n == seg && p0 >= 2048) e.stamp_add();
+                if (ctf) { const auto c = std::chrono::steady_clock::now(); if (n == seg) fprintf(ctf, "%.2f\n", std::chrono::duration<double, std::micro>(c - ca).count()); ca = std::chrono::steady_clock::now(); }
                 static const int un = getenv("Q4_UNION") ? atoi(getenv("Q4_UNION")) : 0;
                 if (un && launches % un == 0 && p0 >= 4096 && n == seg) {      // the last attention layer's choices: how many blocks of keys G neighbours read between them
                     std::vector<int> li((size_t)chunk * aCAP); CK(cudaMemcpy(li.data(), e.alist, li.size() * 4, cudaMemcpyDeviceToHost));
@@ -3744,7 +3769,7 @@ int main(int argc, char **argv) {
                     printf("\n");
                 }
             }
-        e.stamp_out();
+        e.stamp_out(); if (ctf) fclose(ctf);
         const double msv = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
         printf("chunks: %d prompt tokens per sequence, %d sequences, %d columns with %d sequence(s) each: %d launches, %.2f ms in all, %.3f ms per launch%s\n",
                T1, streams, chunk, per, launches, msv, msv / std::max(1, launches), cg ? "" : " [no graph]");

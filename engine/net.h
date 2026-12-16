@@ -2,6 +2,7 @@
 // what the engine thread posts (already framed as HTTP). Included after the engine (Samp), tok.h and json.h.
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <ctime>
 #include <deque>
@@ -20,6 +21,7 @@ struct Job {
     JVal tools;                                              // chat hook: the request's tools, whose schemas type the arguments of its calls
     std::atomic<bool> cancelled{false};
     std::string id; long long created = 0;
+    std::chrono::steady_clock::time_point at[3];             // the request is whole, its JSON is read, its ids are there
 };
 struct Outgoing { int conn; uint32_t gen; std::string bytes; bool end; };
 struct Shared {
@@ -75,7 +77,8 @@ struct Net {
         return o;
     }
     void post_job(Conn &c, int ci, const std::string &body, bool chat) {
-        JParse jp{body.data(), body.data() + body.size()}; const JVal j = jp.val();
+        const auto whole = std::chrono::steady_clock::now();
+        JParse jp{body.data(), body.data() + body.size()}; const JVal j = jp.val(); const auto read = std::chrono::steady_clock::now();
         if (!jp.ok || j.t != JVal::Obj) return fail(c, 400, "Bad Request", "the body is not a JSON object");
         auto job = std::make_shared<Job>(); job->chat = chat; job->conn = ci; job->gen = c.gen;
         if (chat && chat_fn) { std::string err; if (!chat_fn(j, *job, err)) return fail(c, 400, "Bad Request", err.c_str()); }
@@ -118,6 +121,7 @@ struct Net {
         if (const JVal *v = j.get("stream_options")) if (const JVal *u = v->get("include_usage")) job->usage = u->t == JVal::Bool && u->b;
         job->id = (chat ? "chatcmpl-" : "cmpl-") + std::to_string(++seq); job->created = (long long)time(nullptr);
         if (job->stream) c.out += "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n";
+        job->at[0] = whole; job->at[1] = read; job->at[2] = std::chrono::steady_clock::now();
         c.job = job; c.busy = true;
         { std::lock_guard<std::mutex> g(sh.mx); sh.jobs.push_back(job); }
         sh.cv.notify_one();

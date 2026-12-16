@@ -6,12 +6,31 @@
 #pragma once
 #include "json.h"
 
+// THE IDS OF A LONG SEGMENT ARE KEPT. A conversation comes back whole with every message, and each of its segments is encoded
+// on its own, so the same text has the same ids wherever it stands. The whole text is compared. Used by one thread.
+struct SegIds {
+    struct Kept { std::string text; bool special; std::vector<int> ids; long long used; };
+    std::vector<Kept> all; size_t bytes = 0; long long now = 0; static constexpr size_t LEAST = 1024, MOST = 64u << 20;
+    const std::vector<int> &of(Tok &tok, const std::string &s, bool special, std::vector<int> &room) {
+        if (s.size() < LEAST || s.size() > MOST / 4) return room = tok.encode(s, special);
+        for (Kept &k : all) if (k.special == special && k.text.size() == s.size() && !memcmp(k.text.data(), s.data(), s.size())) { k.used = ++now; return k.ids; }
+        all.push_back(Kept{s, special, tok.encode(s, special), ++now}); bytes += cost(all.back());
+        while (bytes > MOST && all.size() > 1) {               // the one not asked for the longest goes; the newest is never that one
+            size_t o = 0; for (size_t i = 1; i < all.size(); ++i) if (all[i].used < all[o].used) o = i;
+            bytes -= cost(all[o]); all.erase(all.begin() + o);
+        }
+        return all.back().ids;
+    }
+    static size_t cost(const Kept &k) { return k.text.size() + k.ids.size() * 4; }
+};
+
 struct ChatQ4 {
-    Tok &tok; std::vector<int> ids; std::string err, rendered; bool keep_text = false;   // rendered: the segments' text, kept for tests
+    Tok &tok; std::vector<int> ids; std::string err, rendered; bool keep_text = false; SegIds *kept = nullptr;   // rendered: the segments' text, kept for tests
     explicit ChatQ4(Tok &t) : tok(t) {}
 
-    void sp(const std::string &s) { if (s.empty()) return; if (keep_text) rendered += s; const std::vector<int> v = tok.encode(s, true); ids.insert(ids.end(), v.begin(), v.end()); }
-    void dt(const std::string &s) { if (s.empty()) return; if (keep_text) rendered += s; const std::vector<int> v = tok.encode(s, false); ids.insert(ids.end(), v.begin(), v.end()); }
+    void sp(const std::string &s) { if (s.empty()) return; if (keep_text) rendered += s; add(s, true); }
+    void dt(const std::string &s) { if (s.empty()) return; if (keep_text) rendered += s; add(s, false); }
+    void add(const std::string &s, bool special) { std::vector<int> room; const std::vector<int> &v = kept ? kept->of(tok, s, special, room) : (room = tok.encode(s, special)); ids.insert(ids.end(), v.begin(), v.end()); }
     bool fail(const std::string &m) { if (err.empty()) err = m; return false; }
 
     struct Seg { std::string text; bool special; };

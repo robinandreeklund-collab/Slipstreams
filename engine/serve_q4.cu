@@ -69,7 +69,7 @@ __global__ void k4s_mail_out(const int *pick, int *mail, int n, int *counter) { 
 // ---------------------------------------------------------------- engine thread
 struct Run4 {                                                // a request in a slot
     std::shared_ptr<Job> job; int slot = 0, produced = 0, scheduled = 0, reused = 0; bool closing = false, finished = false, first = true;
-    ChatQ4::CallStream call; bool in_call = false, thought = false; int ncall = 0, nwhole = 0;   // streamed calls: the one being written, how many began and how many were whole
+    ChatQ4::CallStream call; bool in_call = false, thought = false; std::string times; int ncall = 0, nwhole = 0;   // times: ENGINE_STAMPS; streamed calls: the one being written, how many began and how many were whole
     int cut = -1;                                            // the token at which its reasoning is closed if it still goes on (Server4::answer_at)
     int phase = 1; bool started[2] = {false, false};         // phase: 0 reasoning, 1 content, 2 inside tool calls (held back until the end)
     Utf8Stream u8; std::string acc[2]; std::vector<int> ids; clk::time_point t0, t1;   // t1: the first token
@@ -117,6 +117,7 @@ struct Server4 {
     int NLANE = getenv("ENGINE_LANES") ? std::min(std::max(atoi(getenv("ENGINE_LANES")), 0), (int)q4::dNL) : 8, LC = 0; std::vector<int> lcols[2], lheads[2]; std::map<int, cudaGraphExec_t> lgraphs;
     float lthr = getenv("ENGINE_LTHR") ? (float)atof(getenv("ENGINE_LTHR")) : 0.3f; long long nlane = 0;
     long long nsolo = 0, sguess = 0, sconf = 0, sblocks = 0;
+    bool firstq = !getenv("ENGINE_FIRST") || atoi(getenv("ENGINE_FIRST")); cudaEvent_t fdone = nullptr; bool loose = false;   // loose: the drafter's work behind a first token has not been waited for
     bool giveup = false, tailed = false; int wfail = 0, wrounds = 0; double wtok = 0, wms = 0, stepms = getenv("ENGINE_STEPMS") ? atof(getenv("ENGINE_STEPMS")) : 4.3; long long ngiveup = 0;
     float dthr = getenv("ENGINE_DTHR") ? (float)atof(getenv("ENGINE_DTHR")) : 0.3f;   // 0.3 against 0.2, four runs of five texts each: story 516 -> 527, explain 691 -> 701, table 647 -> 661, code 974 -> 980, quicksort 1,131 -> 1,125 tok/s
     // The context's own drafter beside the block drafter: where the last SUFMIN or more tokens occurred before, what
@@ -147,7 +148,7 @@ struct Server4 {
         for (int b : {1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128}) if (b < Bmax) sizes.push_back(b);
         sizes.push_back(Bmax);
         slots.resize(Bmax); emit.resize(Bmax);
-        TC = tok.encode("</think>")[0]; CO = tok.encode("<tool_call>")[0]; CC = tok.encode("</tool_call>")[0]; END = tok.encode("<|im_end|>")[0];
+        CK(cudaEventCreateWithFlags(&fdone, cudaEventDisableTiming)); TC = tok.encode("</think>")[0]; CO = tok.encode("<tool_call>")[0]; CC = tok.encode("</tool_call>")[0]; END = tok.encode("<|im_end|>")[0];
         if (const char *say = getenv("ENGINE_RESERVE_SAY")) closing = tok.encode(say, false); closing.push_back(TC);
         std::vector<Reset4> tab;
         for (int i = 0; i < nL; ++i) { const Lay &l = e.L[i]; if (l.delta) tab.push_back(Reset4{{l.ring, l.S}, {(uint32_t)(gCONV * e.rslot), (uint32_t)e.gdn_words()}}); }
@@ -173,7 +174,7 @@ struct Server4 {
         if (const char *dd = getenv("ENGINE_DRAFTER")) if (*dd && CH && e.lazy) {
             DW = getenv("ENGINE_DRAFT") ? std::min(std::max(atoi(getenv("ENGINE_DRAFT")), 2), dBLOCK) : dBLOCK;
             if (e.rs <= DW) { fprintf(stderr, "[serve] the drafter needs Q4_RSLOTS=%d or more\n", DW + 1); exit(2); }
-            for (int v : {8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
+            for (int v : {8, 16, 32, 48, 64, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
             const int taps[5] = {19, 23, 27, 31, 35}; for (int t = 0; t < 5; ++t) e.taps[t] = taps[t];
             e.dtap = e.z<float>((size_t)5 * (std::max(CH + std::max(LC, 8), WIDE) + 8) * nH);
             dr.e = &e; dr.lanes = std::max(NLANE, 1); dr.wcols = std::max(CH + LC, WIDE); dr.load(dd, "t4"); drafting = true;
@@ -181,7 +182,7 @@ struct Server4 {
             if (NLANE && (!dr.many() || !dr.nhot)) { fprintf(stderr, "[serve] these drafter settings are for one request at a time\n"); NLANE = 0; }
             if (sufmin > 0) { SW = std::min(getenv("ENGINE_SUFW") ? atoi(getenv("ENGINE_SUFW")) : 16, q4::gLOGC); if (e.rs <= SW) SW = std::max(e.rs - 1, DW); }
             for (int w = 1; w <= std::max(DW, sufmin > 0 ? SW : 0); ++w) for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; sgraph(w, true); }
-            for (int v : swid) for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; sgraph(v, false); if (dr.many()) sgraph(v, false, true); }
+            for (int v : swid) for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; sgraph(v, false); if (dr.many()) { sgraph(v, false, true); if (v <= LASTW) sgraph(v, false, true, true); } }
             mem("the graphs of one alone");
             if (NLANE) {
                 // [1]: up to four segments, [0]: more. A graph takes 5 MB of the card, so not every width is there.
@@ -222,7 +223,17 @@ struct Server4 {
         for (int i = 3; i < nL; i += 4) { mv((float *)(e.L[i].Kc + at), (size_t)aKVH * aHD * sizeof(Kty) / 4); mv((float *)(e.L[i].Vc + at), (size_t)aKVH * aHD * sizeof(Kty) / 4); mv(e.L[i].Ks + at / aHD * aQN, aKVH * aQN); mv(e.L[i].Vs + at / aHD * aQN, aKVH * aQN); }
     }
     // What slot b's next prompt launch may read: up to its mark, or all but the last token.
+    static constexpr int LASTW = 256;                        // the widest launch of a prompt that also picks
+    int propat = -1;                                         // the position the drafter has proposed from already, behind a first token
+    int remark = getenv("ENGINE_REMARK") ? atoi(getenv("ENGINE_REMARK")) : 256;
     int left_of(const Slot4 &s) const { return (s.mark > s.fed ? s.mark : (int)s.run->job->prompt.size() - 1) - s.fed; }
+    // ENGINE_STAMPS=1: where the wait for a lone request's first token goes, a line a request, in ms since it was whole.
+    bool stamps = getenv("ENGINE_STAMPS") && atoi(getenv("ENGINE_STAMPS"));
+    void stamp(Run4 &r, const char *what) { if (!stamps || r.produced > 1) return; char t[64]; snprintf(t, sizeof t, "  %s %.2f", what, ms(r.job->at[0], clk::now())); r.times += t; }
+    void first_out(Run4 &r) {
+        if (!stamps) return;
+        stamp(r, "sent"); fprintf(stderr, "[serve] first token, %d prompt tokens, %d kept, json %.2f  ids %.2f  taken %.2f%s\n", (int)r.job->prompt.size(), r.reused, ms(r.job->at[0], r.job->at[1]), ms(r.job->at[0], r.job->at[2]), ms(r.job->at[0], r.t0), r.times.c_str());
+    }
     void keep_here(int b, bool draft) {                        // after a launch of prompt columns: is this the mark?
         Slot4 &s = slots[b]; if (!s.mark || s.fed != s.mark) return;
         Keep4 &k = keeps[b]; const std::vector<int> &p = s.run->job->prompt;
@@ -275,8 +286,9 @@ struct Server4 {
 
     // The graph of a launch for the one request that drafts: T columns in one segment, the drafter's taps taken, and
     // the head on every column or on none (a prompt).
-    cudaGraphExec_t sgraph(int T, bool head, bool ab = false) {  // ab: a prompt's launch with its columns absorbed (dr.hlane)
-        const int k = ((T * 2 + head) * 2 + e.beyond) * 2 + ab;
+    // ab: a prompt's launch with its columns absorbed (dr.hlane). last: and with the pick after its last column.
+    cudaGraphExec_t sgraph(int T, bool head, bool ab = false, bool last = false) {
+        const int k = (((T * 2 + head) * 2 + e.beyond) * 2 + ab) * 2 + last;
         const auto it = sgraphs.find(k); if (it != sgraphs.end()) return it->second;
         e.configure(T); e.csegs = 1; e.ntap = 5;
         cudaGraph_t g; cudaGraphExec_t ge;
@@ -286,7 +298,7 @@ struct Server4 {
         const bool gated = head && drafting && cgate_on;
         if (gated) { e.cgate = cgate_dev; e.cctr = cctr_dev; }
         CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
-        e.chunk(head ? T : 0);
+        e.chunk(last ? q4::Engine4::LAST : head ? T : 0);
         if (gated) { q4::k4_bump<<<1, 32, 0, e.s>>>(cctr_dev); e.cgate = e.cctr = nullptr; }
         if (hook || ab) { CK(cudaStreamWaitEvent(e.s, dr.jev, 0)); e.tap_hook = nullptr; }
         CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
@@ -510,21 +522,26 @@ struct Server4 {
             dr.keep(keeps[b].dr, false, s.lane, s.pos); dr.nctx = s.pos;
             s.held = 0; tailed = false; giveup = false; wfail = 0; wrounds = 0; wtok = 0; wms = 0;
         }
+        if (s.fed < np - 1) propat = -1;
         s.resumed = false;
         // A launch reads its columns, segments and rows from host memory WHEN IT RUNS, not when it is queued, and a
         // prompt launch is queued without being waited for - the first one behind the reset above, which takes a
         // while. Rewriting those lists for the next launch before it had run gave it cleared columns: the prompt's
         // first launch did nothing and the reply was the model's without its prompt. It showed only on a prompt seen
         // before - the first time, fetching its rows from the mapped table is slow enough to hide it.
-        CK(cudaStreamSynchronize(e.s));
+        CK(cudaStreamSynchronize(e.s)); if (!r.produced) stamp(r, "round");
         e.chunk_clear(); ++nsolo;
         if (s.fed < np - 1) {
-            const int left = left_of(s); int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }
+            int left = left_of(s);
+            // The end of a prompt, read in one launch, is read with its last token, and the first token of the reply is that launch's
+            // pick: it does not wait for a launch of its own, nor for the drafter. ENGINE_FIRST=0: off.
+            const bool last = firstq && dr.many() && s.fed + left == np - 1 && left + 1 <= LASTW && !leave; if (last) ++left;
+            int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }
             const int n = std::min(left, T);
             e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
             const bool see = np - 1 - (s.pos + n) < D_WINDOW, ab = see && dr.many();
             if (ab) for (int i = 0; i < T; ++i) dr.hlane[i] = i < n ? s.lane : -1;
-            e.beyond = reach(s.pos, T); moved(b); CK(cudaGraphLaunch(sgraph(T, false, ab), e.s));
+            e.beyond = reach(s.pos, T); moved(b); CK(cudaGraphLaunch(sgraph(T, false, ab, last), e.s));
             send();                                          // what an earlier request left, if anything
             // The drafter sees the last D_WINDOW positions: those of a long prompt that will have left its window when it
             // first proposes are not given to it.
@@ -532,6 +549,15 @@ struct Server4 {
             tailed = false;
             for (int i = 0; i < n; ++i) { s.p2 = s.p1; s.p1 = p[s.fed + i]; }
             s.fed += n; s.pos += n; nprompt += n; keep_here(b, true);
+            if (last) {
+                --nprompt; CK(cudaStreamSynchronize(e.s)); s.held = 0; s.prop = -1; ++sblocks;
+                const int pk = e.hpick[0], t = settle(r, pk); lastpick[b] = t; r.scheduled = 1;
+                if (token(rp, t, r.job->max_tokens == 1 || s.pos == this->room(r.slot))) { solo = -1; return; }
+                if (t != pk) s.force = t;
+                stamp(r, "token"); send(); first_out(r);
+                dr.propose(t); propat = s.pos;               // the next round finds its guesses there
+                return;
+            }
             if (leave) { CK(cudaStreamSynchronize(e.s)); solo = s.lane = -1; }   // a prompt launch commits: nothing to hand over
             return;
         }
@@ -554,11 +580,15 @@ struct Server4 {
             }
         }
         const bool suf = ng > 0;
-        if (!leave && room > 0 && !suf) {
-            if (!tailed) { dr.propose(col[0]); CK(cudaStreamSynchronize(e.s)); }   // else the last round's tail proposed from this token
+        // The first token is not kept waiting for the drafter: its launch has one column and nothing guessed, and it is sent as soon
+        // as that launch is done, with the drafter's work already queued behind it. ENGINE_FIRST=0: as every other round.
+        const bool quick = firstq && !r.produced && !leave && !suf && !tailed;
+        if (!leave && room > 0 && !suf && !quick) {
+            if (!tailed && propat != s.pos) { dr.propose(col[0]); CK(cudaStreamSynchronize(e.s)); }   // else the last round's tail proposed from this token
             float sure = 1.0f;                               // as wide as the guesses are sure: a column costs, a launch costs more
             for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[i]) < dthr) break; col[ng + 1] = dr.hpick[i], ++ng; }
         }
+        propat = -1;
         const int T = 1 + ng;
         e.rows_later = cgate_on;
         e.chunk_seg(0, b, s.pos, col, 1 + ng, 0, s.p1, s.p2, 1);
@@ -572,10 +602,12 @@ struct Server4 {
         }
         // The rest of the round behind the launch, one wait for both: every column absorbed, what held counted on
         // the device, the next block proposed from the pick after it (Drafter::tail).
+        if (quick) CK(cudaEventRecord(fdone, e.s));
         tailed = !leave && dr.tail(T, T, s.pos, col, ng);
         send();                                              // the last round's text, while this one runs
-        CK(cudaStreamSynchronize(e.s));
-        int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;
+        if (quick && tailed) { while (cudaEventQuery(fdone) == cudaErrorNotReady) _mm_pause(); CK(cudaGetLastError()); loose = true; }   // launch() waits for the rest before anything else is written or read
+        else CK(cudaStreamSynchronize(e.s));
+        const bool first = !r.produced; int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;
         if (suf) sufc += k;
         if (tailed) { dr.nctx = s.pos + k + 1; s.held = ng ? k + 1 : 0; sguess += ng; sconf += k; }
         else if (ng) { dr.absorb(k + 1, T, s.pos); s.held = k + 1; sguess += ng; sconf += k; }
@@ -592,6 +624,7 @@ struct Server4 {
                 s.force = t; if (ng) s.held = i + 1; tailed = false; dr.nctx = s.pos; break;
             }
         }
+        if (first) { stamp(r, "token"); send(); first_out(r); }
         if (leave) solo = s.lane = -1;
         s.prop = tailed ? 0 : -1;
     }
@@ -743,6 +776,7 @@ struct Server4 {
     // 0: nothing to run. 1: a launch is in flight (wait for the mailbox, then process()). 2: a round with the drafter,
     // already finished.
     int launch() {
+        if (loose) { CK(cudaStreamSynchronize(e.s)); loose = false; }
         for (int b = 0; b < Bmax; ++b) { Slot4 &s = slots[b]; if (s.run && (s.run->finished || s.run->job->cancelled)) s.run.reset(); }
         if (solo >= 0 && !slots[solo].run) solo = -1;
         if (solo >= 0 && NLANE > 1 && !waiting.empty() && !giveup) solo = -1;   // it goes on drafting beside the new one
@@ -783,9 +817,11 @@ struct Server4 {
             Slot4 &s = slots[b]; s.run = r; s.fed = s.pos = 0; s.p1 = s.p2 = q4::tEOS; s.resumed = false; s.mark = 0; s.lane = -1; s.held = 0; s.prop = -1; s.force = -1;
             s.stepwise = !whole;
             if (again) { const int n = (int)keeps[b].ids.size(); keep_move(b, false); s.fed = s.pos = n; s.p1 = p[n - 1]; s.p2 = p[n - 2]; s.resumed = true; keeps[b].used = ++nkeep; ++nresumed; nspared += n; r->reused = n; }
+            // A short turn behind a kept state is read in one launch and the state is left where it was: the next turn reads those tokens
+            // again. Once more than `remark` have come since, the launch stops at the mark and the state is kept anew.
             if (whole && keeps[b].state) {
                 int m = (int)p.size() - 2; if (j->chat) for (int i = m; i > 0; --i) if (p[i] == IMS) { m = i; break; }
-                m &= ~(q4::aRATIO - 1); if (m >= 64 && m > s.fed) s.mark = m;
+                m &= ~(q4::aRATIO - 1); if (m >= 64 && m > s.fed && !(again && (int)p.size() - s.fed <= remark)) s.mark = m;
             }
             if (drafting && !scripted && whole && (!again || keeps[b].draft)) {   // a lane that is free, if there is one
                 int n = 0; unsigned used = 0; for (const Slot4 &o : slots) if (o.run) { ++n; if (o.lane >= 0) used |= 1u << o.lane; }
@@ -866,6 +902,7 @@ struct Server4 {
         queue_ahead(n);
     }
 
+    bool resumes(const Job &j) const { for (const Keep4 &k : keeps) if (k.ok && k.ids.size() + 1 < j.prompt.size() && std::equal(k.ids.begin(), k.ids.end(), j.prompt.begin())) return true; return false; }
     void run() {
         auto last = clk::now(), busy0 = last; long long tok0 = 0, steps0 = 0, btok0 = 0, bsteps0 = 0;
         for (;;) {
@@ -910,7 +947,8 @@ struct Server4 {
             sh.cv.wait(g, [&] { return !sh.jobs.empty(); });
             // Requests sent together arrive a few hundred microseconds apart. From idle, wait until none has come for
             // half a millisecond (at most 4 ms), so that they start together and stay in step with each other.
-            for (const auto w0 = clk::now(); ms(w0, clk::now()) < 4.0;) {
+            // One that goes on from a kept conversation does not wait for others.
+            if (sh.jobs.size() != 1 || !resumes(*sh.jobs.front())) for (const auto w0 = clk::now(); ms(w0, clk::now()) < 4.0;) {
                 const size_t n0 = sh.jobs.size(); g.unlock();
                 for (const auto q0 = clk::now(); ms(q0, clk::now()) < 0.5;) _mm_pause();
                 g.lock(); if (sh.jobs.size() == n0) break;
@@ -958,7 +996,8 @@ int main(int argc, char **argv) {
         // OpenAI's effort names, mapped onto the model's four: none -> off, minimal -> low, medium -> high.
         JVal effort; const JVal *ef = j.get("reasoning_effort");
         if (ef && ef->t == JVal::Str) { effort = *ef; if (effort.s == "none") effort.s = "off"; else if (effort.s == "minimal") effort.s = "low"; else if (effort.s == "medium") effort.s = "high"; ef = &effort; }
-        ChatQ4 cq(sv.tok); std::string eff;
+        static SegIds kept; static const bool keeping = !getenv("ENGINE_SEGIDS") || atoi(getenv("ENGINE_SEGIDS"));   // the network thread alone comes here
+        ChatQ4 cq(sv.tok); if (keeping) cq.kept = &kept; std::string eff;
         if (!cq.encode(*m, j.get("tools"), think, ef, j.get("preserve_thinking"), eff)) { err = cq.err; return false; }
         job.prompt = cq.ids; if (const JVal *tl = j.get("tools")) job.tools = *tl;
         const int TO = sv.tok.encode("<think>")[0];
