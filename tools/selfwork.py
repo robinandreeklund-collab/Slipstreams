@@ -248,9 +248,12 @@ def named(exe):
 
 class Bench(proof.Runner):
     """the proof's runs, each told to the page: when it began and ended, and what its steps took"""
-    live, what = None, None
+    live, what, way = None, None, None
+    WAYS = ("a short text", "another text", "with drafts", "the other text with drafts", "a longer prompt, then drafts", "eight conversations at once", "a long prompt, 4,096 at a time", "the same, 256 at a time", "the same, 1,024 at a time")
     def out(self, exe, *a, **env):
-        self.last = j = self.live.job("run", named(exe), self.what or "one run"); o = super().out(exe, *a, **env); self.live.done(j, o is not None); return o
+        what = self.what or "one run"
+        if self.way is not None and self.way < 9: what = f"same tokens? {self.way + 1} of 9: {self.WAYS[self.way]}"; self.way += 1
+        self.last = j = self.live.job("run", named(exe), what); o = super().out(exe, *a, **env); self.live.done(j, o is not None); return o
     def told(self, what, fn, *a):
         was, self.what = self.what, self.what or what
         try: return fn(*a)
@@ -261,7 +264,10 @@ class Bench(proof.Runner):
         return got, t
     def stages(self, exe, metric): return self.told("where the time goes", super().stages, exe, metric)
     def memory(self, exe): return self.told("the memory it needs", super().memory, exe)
-    def checks(self, exe, want=None): return self.told("the same tokens, nine ways", super().checks, exe, want)
+    def checks(self, exe, want=None):
+        self.way = 0
+        try: return super().checks(exe, want)
+        finally: self.way = None
 
 
 class Work:
