@@ -69,7 +69,7 @@ class Runner:
 
     def stages(self, exe, metric):
         """where a launch of that width spends its time, by the card's own clock: [stage, microseconds], the longest first"""
-        return [[m[1], 1000 * float(m[2])] for m in re.finditer(r"^  (\S.*?)\s+([\d.]+)\s+[\d.]+ %\s*$", self.read(exe, WIDTH[metric], Q4_STAMP="1", Q4_NOFORK="1")[1].partition("timeline:")[2], re.M)]
+        return [[m[1], 1000 * float(m[2])] for m in re.finditer(r"^  (\S.*?)\s+([\d.]+)\s+[\d.]+ %\s*$", self.read(exe, WIDTH[metric], Q4_STAMP="1", Q4_NOFORK="1", Q4_PIPE="1")[1].partition("timeline:")[2], re.M)]
 
     def memory(self, exe):
         """what the engine keeps and works in beside the weights, for a context of 32K read in launches of 4,096: megabytes in all, and by line of q4.cu. None if it did not run"""
