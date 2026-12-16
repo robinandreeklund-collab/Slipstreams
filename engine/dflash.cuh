@@ -779,7 +779,7 @@ struct Drafter {
             CK(cudaHostAlloc(&hlane, W * sizeof(int), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&hlane_d, hlane, 0)); for (int i = 0; i < W; ++i) hlane[i] = -1;
             CK(cudaHostAlloc(&hround, sizeof(DRound), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&hround_d, hround, 0)); memset(hround, 0, sizeof(DRound));
         }
-        printf("drafter: %d layers, block %d, taps %d, tiles and codebooks loaded\n", dL, dBLOCK, dTAPN);
+        f.big.finish(); printf("drafter: %d layers, block %d, taps %d, tiles and codebooks loaded\n", dL, dBLOCK, dTAPN);
     }
 
     // x [block][dH] -> rounded into x8/xt with the sign vector of M, then y = M x.

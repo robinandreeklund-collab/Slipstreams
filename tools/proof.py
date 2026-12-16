@@ -79,6 +79,11 @@ class Runner:
     # ---- the same tokens
     def checks(self, exe, want=None):
         """what the engine says in every way it is used; with want it stops at the first difference. None where it crashed"""
+        was, self.env = self.env, dict(self.env, Q4_NGMAP="1")        # only what is said counts here: no copy of the n-gram table at the start, which the timed runs need
+        try: return self.said(exe, want)
+        finally: self.env = was
+
+    def said(self, exe, want):
         r = []
         def add(x): r.append(x); return x is not None and (want is None or want[len(r) - 1] == x)
         ok = add(self.text(exe, TEXTS[0], 200)) and add(self.text(exe, TEXTS[1], 200)) and add(self.text(exe, TEXTS[0], 600, True)) and add(self.text(exe, TEXTS[1], 300, True))

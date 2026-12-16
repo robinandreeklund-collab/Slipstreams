@@ -2522,8 +2522,8 @@ __global__ void k4_samp_at(const Samp *want, const Col *cc, const Seg *sg, const
 struct QT { unsigned char *T = nullptr; float *srow = nullptr, *sign = nullptr; int code = 0, N = 0, K = 0; };
 struct Files {
     std::map<std::string, std::pair<unsigned long long, unsigned long long>> q, d;
-    FILE *qf = nullptr, *df = nullptr;
-    std::vector<char> host;
+    FILE *qf = nullptr, *df = nullptr; std::string qp, dp;
+    std::vector<char> host; CardLoad big;                     // big: the tiles and the embedding, which nothing reads before big.finish()
     int rnd = 0;                                             // random weights of this tile code (timing only)
     uint64_t seed = 0x9E3779B97F4A7C15ull;
     uint64_t next() { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return seed; }
@@ -2538,7 +2538,7 @@ struct Files {
     void open(const std::string &dir, const std::string &tag, const std::string &densebase = "q4-dense") {
         if (dir == "random") { rnd = tag == "t3" ? 2 : tag == "t3p5" ? 3 : 4; return; }
         table(dir + "/q-" + tag + ".txt", q); table(dir + "/" + densebase + ".txt", d);
-        qf = fopen((dir + "/q-" + tag + ".bin").c_str(), "rb"); df = fopen((dir + "/" + densebase + ".bin").c_str(), "rb");
+        qp = dir + "/q-" + tag + ".bin"; dp = dir + "/" + densebase + ".bin"; qf = fopen(qp.c_str(), "rb"); df = fopen(dp.c_str(), "rb");
         if (!qf || !df) { fprintf(stderr, "cannot open the weight files in %s\n", dir.c_str()); exit(1); }
     }
     // The tensor `name` on the device; want = expected bytes (0: any).
@@ -2546,13 +2546,13 @@ struct Files {
         auto &t = tiles ? q : d;
         const auto it = t.find(name);
         if (it == t.end() || (want && it->second.second != want)) { fprintf(stderr, "%s: missing or of the wrong size (%llu bytes, expected %zu)\n", name.c_str(), it == t.end() ? 0ull : it->second.second, want); exit(1); }
-        const size_t n = it->second.second;
+        const size_t n = it->second.second; if (got) *got = n;
+        void *p; CK(cudaMalloc(&p, n)); if (n >= (size_t)1 << 20 && (tiles || name == "embed")) { big.add(tiles ? qp : dp, it->second.first, p, n); return p; }
         host.resize(n);
         FILE *f = tiles ? qf : df;
         _fseeki64(f, (long long)it->second.first, SEEK_SET);
         if (fread(host.data(), 1, n, f) != n) { fprintf(stderr, "cannot read %s\n", name.c_str()); exit(1); }
-        void *p; CK(cudaMalloc(&p, n)); CK(cudaMemcpy(p, host.data(), n, cudaMemcpyHostToDevice));
-        if (got) *got = n;
+        CK(cudaMemcpy(p, host.data(), n, cudaMemcpyHostToDevice));
         return p;
     }
     QT mat(const std::string &name, int N, int K) {
@@ -2861,7 +2861,7 @@ struct Engine4 {
             o.g16p = z<GPack>((size_t)gmax * gKH); o.g16c = z<GCoef>((size_t)gmax * gVH); o.alist = z<int>((size_t)T8 * aCAP); o.x8k = z<signed char>((size_t)slice * kmax); own.push_back(o); }
         if (T8 < B8) { x8k = z<signed char>((size_t)slice * kmax); xtk = z<float>((size_t)slice * XTW); ccs = z<Col>(cap); csk = z<Seg>(cap); pdk = z<Pend>(cap); }
         configure(NS);
-        std::vector<int> h0(2 * B8, tEOS); CK(cudaMemcpy(hist, h0.data(), h0.size() * 4, cudaMemcpyHostToDevice));
+        std::vector<int> h0(2 * B8, tEOS); CK(cudaMemcpy(hist, h0.data(), h0.size() * 4, cudaMemcpyHostToDevice)); f.big.finish();
     }
     // The first n of the loaded streams take part in the steps launched (or captured) from here on. Every buffer is
     // indexed by stream with a stride that does not depend on the count, so a smaller count uses a prefix.
@@ -2982,7 +2982,7 @@ struct Engine4 {
         if (nl4 && (sh.size() != 1 || pD != 128)) { fprintf(stderr, "ngram4.txt: one file of rows of 128 values\n"); exit(1); }
         if (nl4 || !getenv("Q4_PIN_TABLE")) {
             hostrows = true; size_t row0 = 0;
-            if (nl4) {
+            if (nl4 && !getenv("Q4_NGMAP")) {                // Q4_NGMAP: the file as Windows holds it, for short runs: no copy of 11.5 GB at the start
                 const size_t n = rows * rowb, PC = (size_t)64 << 20; char *m = (char *)VirtualAlloc(nullptr, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
                 if (!m) { fprintf(stderr, "no host memory for the n-gram table (%.1f GB)\n", n / 1e9); exit(1); }
                 std::atomic<size_t> at{0}; std::atomic<bool> bad{false}; std::vector<std::thread> th;

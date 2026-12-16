@@ -8,6 +8,7 @@
 #include "v1.cu"
 #include <cuda_fp16.h>
 #include "wddm.h"
+#include "load.cuh"
 
 __device__ __forceinline__ void mma_bf16(float *c, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t b0, uint32_t b1) {
     float d0, d1, d2, d3;
@@ -2134,14 +2135,15 @@ struct Batch {
         while (fscanf(f, "%127s %llu %llu", name, &o, &sz) == 3) t[name] = {o, sz};
         fclose(f);
         f = fopen(bf.c_str(), "rb"); if (!f) { fprintf(stderr, "cannot open %s\n", bf.c_str()); exit(1); }
-        std::vector<char> host;
+        std::vector<char> host; CardLoad big;
         auto up = [&](const std::string &n, size_t want) {
             const auto it = t.find(n);
             if (it == t.end() || it->second.second != want) { fprintf(stderr, "%s: missing or wrong size in %s\n", n.c_str(), mf.c_str()); exit(1); }
+            char *d; CK(cudaMalloc(&d, want)); if (want >= (size_t)1 << 20) { big.add(bf, it->second.first, d, want); return d; }
             host.resize(want);
             _fseeki64(f, (long long)it->second.first, SEEK_SET);
             if (fread(host.data(), 1, want, f) != want) { fprintf(stderr, "cannot read %s\n", bf.c_str()); exit(1); }
-            char *d; CK(cudaMalloc(&d, want)); CK(cudaMemcpy(d, host.data(), want, cudaMemcpyHostToDevice));
+            CK(cudaMemcpy(d, host.data(), want, cudaMemcpyHostToDevice));
             return d;
         };
         each_matrix([&](const QMat &m, const std::string &n, int N, int K) {
@@ -2155,7 +2157,7 @@ struct Batch {
             q.srow = (float *)up(n + ".R", (size_t)N * 4); q.sign = (float *)up(n + ".G", (size_t)K * 4);
             qt[m.name] = q;
         });
-        fclose(f);
+        big.finish(); fclose(f);
     }
     // The coarse copy of the output layer, <dir>/chead-<n>.bin (tools/pack_head_coarse.py). Without it the head
     // stays exact over every row, as before.
