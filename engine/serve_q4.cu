@@ -72,9 +72,12 @@ struct Run4 {                                                // a request in a s
     ChatQ4::CallStream call; bool in_call = false, thought = false; std::string times; int ncall = 0, nwhole = 0;   // times: ENGINE_STAMPS; streamed calls: the one being written, how many began and how many were whole
     int cut = -1;                                            // the token at which its reasoning is closed if it still goes on (Server4::answer_at)
     int phase = 1; bool started[2] = {false, false};         // phase: 0 reasoning, 1 content, 2 inside tool calls (held back until the end)
+    bool quiet = false; int end = 0; std::vector<ChatQ4::Call> called;   // quiet: no request, a reply read ahead up to position end (Server4::read_ahead)
     Utf8Stream u8; std::string acc[2]; std::vector<int> ids; clk::time_point t0, t1;   // t1: the first token
 };
-struct Slot4 { std::shared_ptr<Run4> run; int fed = 0, pos = 0, p1 = 0, p2 = 0; bool stepwise = false, resumed = false; int mark = 0; int lane = -1, held = 0, prop = -1, force = -1; };   // p1, p2: the last two tokens fed; mark: where its state is kept
+struct Keep4;
+struct Slot4 { std::shared_ptr<Run4> run; const Keep4 *from = nullptr; int fed = 0, pos = 0, p1 = 0, p2 = 0; bool stepwise = false, resumed = false; int mark = 0; int lane = -1, held = 0, prop = -1, force = -1; };   // p1, p2: the last two tokens fed; mark: where its state is kept
+// from: the kept state it was resumed from.
 // lane: its place in the drafter and the log of guesses (-1: it does not draft); held: how many columns of its last
 // launch held and wait in that log; prop: where the next block proposed for it stands in the drafter's last batch; force: the device's pick
 // was set aside for this token, which the next launch has to be given.
@@ -85,6 +88,13 @@ struct Slot4 { std::shared_ptr<Run4> run; int fed = 0, pos = 0, p1 = 0, p2 = 0; 
 // A held slot runs at position 0 and writes its keys there, so that row is kept too. The position is a multiple of the
 // attention's group of keys, which keeps the groups whole. ENGINE_KEEP: how many slots keep one (8; 0: off).
 struct Keep4 { std::vector<int> ids; bool ok = false, draft = false; char *state = nullptr, *dr = nullptr; long long used = 0; };
+// THE REPLY IS READ AHEAD. The next turn's prompt is this one's, the reply as the history writes it (its reasoning left
+// out or sent back, the text encoded afresh: not the tokens that were generated), and the user's new message. Once the
+// engine has had nothing to do for ENGINE_AHEAD_MS (10) after a chat reply, it reads that reply in the slot it was
+// written in, in launches of at most AHEADW columns, and keeps the state after it in a copy of its own (ax, of slot
+// axb). A request that begins with those tokens goes on from there; one that does not (the answer is asked for again,
+// an earlier message was edited) finds the slot's own copy as before. A request that comes meanwhile waits for one
+// launch at most, and the rest is dropped - unless it is that next turn, which has to read the rest anyway. ENGINE_AHEAD=0: off.
 struct Scripted4 { int step; std::shared_ptr<Job> job; };
 
 struct Server4 {
@@ -129,6 +139,8 @@ struct Server4 {
     FILE *idlog = getenv("ENGINE_IDLOG") ? fopen(getenv("ENGINE_IDLOG"), "a") : nullptr;
     FILE *dlog = getenv("ENGINE_DRAFTLOG") ? fopen(getenv("ENGINE_DRAFTLOG"), "w") : nullptr;   // a block a line: columns that held, then each guess's share
     std::vector<Keep4> keeps; std::vector<Reset4> rtab; long long nkeep = 0, nresumed = 0, nspared = 0; int IMS = -1;
+    Keep4 ax; int axb = -1; std::shared_ptr<Run4> said; long long nahead_read = 0; static constexpr int AHEADW = 512;   // said: the last chat reply, not read ahead yet
+    double ahead_ms = getenv("ENGINE_AHEAD_MS") ? atof(getenv("ENGINE_AHEAD_MS")) : 10.0;
     std::vector<int> lastpick, cur;                          // per slot its last pick; the slots of the launch in flight, in column order
 
     // ENGINE_MEM=1: what each part of the start takes of the card.
@@ -203,6 +215,10 @@ struct Server4 {
             const size_t db = drafting ? dr.keep_bytes() : 0; size_t fr = 0, all = 0; CK(cudaMemGetInfo(&fr, &all)); if (fr < kb + db + (1ull << 30)) break;
             CK(cudaMalloc(&keeps[b].state, kb)); if (db) CK(cudaMalloc(&keeps[b].dr, db));
         }
+        if (have && drafting && (!getenv("ENGINE_AHEAD") || atoi(getenv("ENGINE_AHEAD")))) {
+            const size_t db = dr.keep_bytes(); size_t fr = 0, all = 0; CK(cudaMemGetInfo(&fr, &all));
+            if (db && fr >= kb + db + (1ull << 30)) { CK(cudaMalloc(&ax.state, kb)); CK(cudaMalloc(&ax.dr, db)); }
+        }
         mem("the kept conversations");
         if (want) fprintf(stderr, "[serve] %d slots keep their conversation, %.0f MB each\n", have, (kb + (drafting ? dr.keep_bytes() : 0)) / 1e6);
         if (CH) {
@@ -215,8 +231,8 @@ struct Server4 {
     }
     // ENGINE_LONG: slot 0 has room for that many tokens and the others for ENGINE_CTX. ctx is the longest, room(b) a slot's own.
     int room(int b) const { return b ? e.each : ctx; }
-    void keep_move(int b, bool save) {
-        using namespace q4; char *k = keeps[b].state;
+    void keep_move(int b, char *k, bool save) {
+        using namespace q4;
         auto mv = [&](float *live, size_t words) { if (words) CK(cudaMemcpyAsync(save ? (void *)k : live, save ? (void *)live : k, words * 4, cudaMemcpyDeviceToDevice, e.s)); k += words * 4; };
         for (const Reset4 &t : rtab) for (int i = 0; i < 2; ++i) mv(t.p[i] + (size_t)b * t.words[i], t.words[i]);
         const size_t at = ((size_t)b * e.each + (b ? ctx - e.each : 0)) * aKVH * aHD;
@@ -236,9 +252,45 @@ struct Server4 {
     }
     void keep_here(int b, bool draft) {                        // after a launch of prompt columns: is this the mark?
         Slot4 &s = slots[b]; if (!s.mark || s.fed != s.mark) return;
-        Keep4 &k = keeps[b]; const std::vector<int> &p = s.run->job->prompt;
-        keep_move(b, true); if (draft && k.dr) dr.keep(k.dr, true, s.lane, s.mark);
-        k.ids.assign(p.begin(), p.begin() + s.mark); k.ok = true; k.draft = draft && k.dr; k.used = ++nkeep; s.mark = 0;
+        const bool end = s.run->quiet && s.mark == s.run->end; if (end) axb = b;
+        Keep4 &k = end ? ax : keeps[b]; const std::vector<int> &p = s.run->job->prompt;
+        keep_move(b, k.state, true); if (draft && k.dr) dr.keep(k.dr, true, s.lane, s.mark);
+        k.ids.assign(p.begin(), p.begin() + s.mark); k.ok = true; k.draft = draft && k.dr; k.used = ++nkeep; s.mark = s.run->quiet && !end ? s.run->end : 0;
+    }
+    // The longest kept state of slot i that prompt p goes on from.
+    const Keep4 *kept_for(int i, const std::vector<int> &p) const {
+        const auto fits = [&](const Keep4 &k) { return k.ok && k.ids.size() + 1 < p.size() && std::equal(k.ids.begin(), k.ids.end(), p.begin()); };
+        if (axb == i && fits(ax)) return &ax;                  // never shorter than the slot's own: that one is of an earlier turn
+        return fits(keeps[i]) ? &keeps[i] : nullptr;
+    }
+    // The one request that waits is the turn after the reply being read ahead: what is left of it is to be read either way.
+    bool awaited(const Run4 &r) const {
+        if (waiting.size() != 1) return false; const std::vector<int> &p = waiting.front()->prompt, &q = r.job->prompt;
+        return !waiting.front()->cancelled && (int)p.size() > r.end + 1 && std::equal(q.begin(), q.begin() + r.end, p.begin());
+    }
+    // Starts reading the last reply ahead; false if there is nothing to gain.
+    bool read_ahead() {
+        std::shared_ptr<Run4> o; o.swap(said); const int b = o->slot; Slot4 &s = slots[b];
+        if (s.run || !keeps[b].state) return false;
+        const std::vector<int> &p = o->job->prompt; int at = (int)p.size() - 1; while (at > 0 && p[at] != IMS) --at;
+        if (at <= 0) return false;
+        ChatQ4 cq(tok); std::vector<ChatQ4::Seg> c; if (!o->acc[1].empty()) c.push_back({o->acc[1], false});
+        JVal calls; calls.t = JVal::Arr;
+        for (const ChatQ4::Call &x : o->called) {
+            JVal n, a, m; n.t = a.t = JVal::Str; n.s = x.name; a.s = x.arguments; m.t = JVal::Obj; m.o.emplace_back("name", n); m.o.emplace_back("arguments", a); calls.a.push_back(m);
+        }
+        if (!cq.turn(c, o->job->echo ? o->acc[0] : std::string(), &calls)) return false;
+        auto j = std::make_shared<Job>(); j->prompt.assign(p.begin(), p.begin() + at); j->prompt.insert(j->prompt.end(), cq.ids.begin(), cq.ids.end()); j->prompt.push_back(IMS);
+        const std::vector<int> &q = j->prompt; const int end = ((int)q.size() - 2) & ~(q4::aRATIO - 1), first = at & ~(q4::aRATIO - 1);
+        const Keep4 *k = kept_for(b, q); const int n = k ? (int)k->ids.size() : 0;
+        if (stamps) fprintf(stderr, "[serve] reply ahead: slot %d, from %d (%s), turn at %d, end %d, %zu characters\n", b, n, k == &ax ? "ahead" : "own", at, end, o->acc[1].size());
+        if ((k && !k->draft) || end - n < 16 || (int)q.size() + 64 > room(b)) return false;
+        auto r = std::make_shared<Run4>(); r->job = j; r->slot = b; r->quiet = true; r->end = end;
+        s = Slot4(); s.run = r; s.lane = 0; s.p1 = s.p2 = q4::tEOS;   // a first question too short to be kept (launch) is read again with its reply
+        if (k) { s.fed = s.pos = n; s.p1 = q[n - 1]; s.p2 = q[n - 2]; s.resumed = true; s.from = k; keep_move(b, k->state, false); }
+        s.mark = n < first && first >= 64 ? first : end;       // the slot's own copy is brought up to this turn on the way
+        if (k != &ax && axb == b) ax.ok = false;
+        return true;
     }
     // Every launch has two graphs: one without the attention's selection, for launches whose positions all stay within
     // the budget, and one with it (Engine4::beyond). top: the furthest position among the slots the launch computes, as
@@ -374,7 +426,7 @@ struct Server4 {
         if (piece.empty()) return;
         if (r.job->conn < 0) return;
         if (r.job->stream) { std::string o; frame(o, head_json(r) + delta_json(r, ch, piece) + "}"); post(r, std::move(o), false); }
-        else r.acc[ch] += piece;
+        if (r.job->chat || !r.job->stream) r.acc[ch] += piece;
     }
     // A piece of a tool call for a streaming client (ChatQ4::CallStream): the name once, then the arguments' text.
     void call_delta(Run4 &r, bool named, const std::string &args) {
@@ -411,7 +463,7 @@ struct Server4 {
         std::vector<ChatQ4::Call> calls;
         if (r.job->chat && std::find(r.ids.begin(), r.ids.end(), CO) != r.ids.end()) {
             ChatQ4 cq(tok); ChatQ4::Reply rep;
-            cq.tools = &r.job->tools; cq.parse(r.job->prefix, r.ids, rep); calls = rep.calls;   // one that is broken or cut off does not take those before it along
+            cq.tools = &r.job->tools; cq.parse(r.job->prefix, r.ids, rep); calls = r.called = rep.calls;   // one that is broken or cut off does not take those before it along
             if (r.ncall) { calls.clear(); if (r.nwhole && !strcmp(why, "stop")) why = "tool_calls"; }   // the client has them already
             else if (calls.empty() && r.phase == 2) {                // nothing in it is a call: the client gets the text, not silence
                 std::string raw; for (size_t i = std::find(r.ids.begin(), r.ids.end(), CO) - r.ids.begin(); i < r.ids.size(); ++i) if (r.ids[i] != END) tok.bytes(r.ids[i], raw);
@@ -476,7 +528,7 @@ struct Server4 {
             }
         }
         const char *why = eos ? "stop" : limit ? "length" : nullptr;
-        if (why) { finish(r, why); if (slots[r.slot].run == rp) slots[r.slot].run.reset(); }
+        if (why) { finish(r, why); if (ax.state && r.job->chat && r.job->conn >= 0) said = rp; if (slots[r.slot].run == rp) slots[r.slot].run.reset(); }
         return why != nullptr;
     }
     void send() {
@@ -522,7 +574,7 @@ struct Server4 {
             k4s_reset<<<n_reset * 32, 256, 0, e.s>>>(tab_dev, rst_dev, Bmax, 32);
             s.held = 0; dr.nctx = 0; dr.hot_reset(); tailed = false; giveup = false; wfail = 0; wrounds = 0; wtok = 0; wms = 0;
         } else if (s.resumed) {                              // its state is back already (launch); the drafter's here
-            dr.keep(keeps[b].dr, false, s.lane, s.pos); dr.nctx = s.pos;
+            dr.keep(s.from->dr, false, s.lane, s.pos); dr.nctx = s.pos;
             s.held = 0; tailed = false; giveup = false; wfail = 0; wrounds = 0; wtok = 0; wms = 0;
         }
         if (s.fed < np - 1) propat = -1;
@@ -535,7 +587,7 @@ struct Server4 {
         CK(cudaStreamSynchronize(e.s)); if (!r.produced) stamp(r, "round");
         e.chunk_clear(); ++nsolo;
         if (s.fed < np - 1) {
-            int left = left_of(s);
+            int left = left_of(s); if (r.quiet) left = std::min(left, AHEADW);
             // The end of a prompt, read in one launch, is read with its last token, and the first token of the reply is that launch's
             // pick: it does not wait for a launch of its own, nor for the drafter. ENGINE_FIRST=0: off.
             const bool last = firstq && dr.many() && s.fed + left == np - 1 && left + 1 <= LASTW && !leave; if (last) ++left;
@@ -644,7 +696,7 @@ struct Server4 {
         const int far0 = top();
         for (int b = 0; b < Bmax; ++b) {
             Slot4 &s = slots[b]; if (!s.run || (leave && s.lane < 0)) continue;
-            if (s.resumed && s.lane >= 0) dr.keep(keeps[b].dr, false, s.lane, s.pos, false);
+            if (s.resumed && s.lane >= 0) dr.keep(s.from->dr, false, s.lane, s.pos, false);
             s.resumed = false; if (s.pos == 0) rst.push_back(b);
             if (pending(s)) { want += (int)s.run->job->prompt.size() - 1 - s.fed; pen.push_back(b); continue; }
             Dec d{b, 0, 0, {}, true}; const std::vector<int> &p = s.run->job->prompt; const int np = (int)p.size();
@@ -780,8 +832,12 @@ struct Server4 {
     // already finished.
     int launch() {
         if (loose) { CK(cudaStreamSynchronize(e.s)); loose = false; }
-        for (int b = 0; b < Bmax; ++b) { Slot4 &s = slots[b]; if (s.run && (s.run->finished || s.run->job->cancelled)) s.run.reset(); }
+        for (int b = 0; b < Bmax; ++b) {
+            Slot4 &s = slots[b]; if (s.run && (s.run->finished || s.run->job->cancelled)) s.run.reset();
+            if (s.run && s.run->quiet && (s.fed >= s.run->end || (!waiting.empty() && !awaited(*s.run)))) { nahead_read += s.fed >= s.run->end; s.run.reset(); }   // read ahead, or somebody is waiting
+        }
         if (solo >= 0 && !slots[solo].run) solo = -1;
+        if (solo >= 0 && slots[solo].run->quiet) { solo_round(false); return 2; }
         if (solo >= 0 && NLANE > 1 && !waiting.empty() && !giveup) solo = -1;   // it goes on drafting beside the new one
         if (solo >= 0) { solo_round(!waiting.empty()); return 2; }
         while (!waiting.empty()) {
@@ -797,12 +853,13 @@ struct Server4 {
             if (j->cancelled) continue;
             const bool need = e.each < ctx && big(*j), others = e.each < ctx && !need && run + (slots[0].run ? 0 : 1) < Bmax;   // others: one of them is free, and the long slot is left for who needs it
             const std::vector<int> &p = j->prompt; const bool whole = CH && (int)p.size() < ctx;
+            const Keep4 *from = nullptr;
             for (int i = 0; i < Bmax; ++i) {
                 if (slots[i].run || (need && i)) continue;
-                const Keep4 &k = keeps[i]; const size_t n = k.ids.size();
-                if (k.ok && whole && n + 1 < p.size() && (b < 0 || n > keeps[b].ids.size()) && std::equal(k.ids.begin(), k.ids.end(), p.begin())
+                const Keep4 &k = keeps[i], *f = whole ? kept_for(i, p) : nullptr; const size_t n = f ? f->ids.size() : 0;
+                if (f && (b < 0 || n > from->ids.size())
                     // a request alone drafts; what was read without the drafter is read again when that is the shorter wait
-                    && (!drafting || k.draft || run || !waiting.empty() || n > 3000)) b = i;
+                    && (!drafting || f->draft || run || !waiting.empty() || n > 3000)) { b = i; from = f; }
                 if (!i && others) continue;
                 if (low < 0) low = i;
                 // For a new conversation: a slot with room for a copy and none in it, then the copy used longest ago, and last a
@@ -817,16 +874,17 @@ struct Server4 {
             // A chat reply starts as reasoning when the prompt ends inside an open think block.
             if (j->chat) { r->phase = !j->prefix.empty() && j->prefix.back() != TC ? 0 : 1; r->thought = r->phase == 1; } else r->started[1] = true;
             answer_at(*r);
-            Slot4 &s = slots[b]; s.run = r; s.fed = s.pos = 0; s.p1 = s.p2 = q4::tEOS; s.resumed = false; s.mark = 0; s.lane = -1; s.held = 0; s.prop = -1; s.force = -1;
+            if (axb == b && from != &ax) ax.ok = false; if (said && said->slot == b) said.reset();   // the slot's keys are written over
+            Slot4 &s = slots[b]; s.from = from; s.run = r; s.fed = s.pos = 0; s.p1 = s.p2 = q4::tEOS; s.resumed = false; s.mark = 0; s.lane = -1; s.held = 0; s.prop = -1; s.force = -1;
             s.stepwise = !whole;
-            if (again) { const int n = (int)keeps[b].ids.size(); keep_move(b, false); s.fed = s.pos = n; s.p1 = p[n - 1]; s.p2 = p[n - 2]; s.resumed = true; keeps[b].used = ++nkeep; ++nresumed; nspared += n; r->reused = n; }
+            if (again) { const int n = (int)from->ids.size(); keep_move(b, from->state, false); s.fed = s.pos = n; s.p1 = p[n - 1]; s.p2 = p[n - 2]; s.resumed = true; keeps[b].used = ++nkeep; ++nresumed; nspared += n; r->reused = n; }
             // A short turn behind a kept state is read in one launch and the state is left where it was: the next turn reads those tokens
             // again. Once more than `remark` have come since, the launch stops at the mark and the state is kept anew.
             if (whole && keeps[b].state) {
                 int m = (int)p.size() - 2; if (j->chat) for (int i = m; i > 0; --i) if (p[i] == IMS) { m = i; break; }
                 m &= ~(q4::aRATIO - 1); if (m >= 64 && m > s.fed && !(again && (int)p.size() - s.fed <= remark)) s.mark = m;
             }
-            if (drafting && !scripted && whole && (!again || keeps[b].draft)) {   // a lane that is free, if there is one
+            if (drafting && !scripted && whole && (!again || from->draft)) {   // a lane that is free, if there is one
                 int n = 0; unsigned used = 0; for (const Slot4 &o : slots) if (o.run) { ++n; if (o.lane >= 0) used |= 1u << o.lane; }
                 if (n <= std::max(NLANE, 1)) for (int l = 0; l < std::max(NLANE, 1); ++l) if (!(used >> l & 1)) { s.lane = l; break; }
             }
@@ -905,7 +963,7 @@ struct Server4 {
         queue_ahead(n);
     }
 
-    bool resumes(const Job &j) const { for (const Keep4 &k : keeps) if (k.ok && k.ids.size() + 1 < j.prompt.size() && std::equal(k.ids.begin(), k.ids.end(), j.prompt.begin())) return true; return false; }
+    bool resumes(const Job &j) const { for (int i = 0; i < Bmax; ++i) if (kept_for(i, j.prompt)) return true; return false; }
     void run() {
         auto last = clk::now(), busy0 = last; long long tok0 = 0, steps0 = 0, btok0 = 0, bsteps0 = 0;
         for (;;) {
@@ -919,7 +977,10 @@ struct Server4 {
             // over (a lock and a wake of the sending thread) was 12 of the 31 us a step the card waited on the host.
             // A drafted round sends the round before it from behind its own launch (solo_round).
             if (launched != 2) send();
-            if (launched == 2) continue;
+            if (launched == 2) {
+                if (solo >= 0 && slots[solo].run && slots[solo].run->quiet) CK(cudaStreamSynchronize(e.s));   // a reply read ahead: one launch at a time, so that whoever comes waits for one
+                continue;
+            }
             if (launched) {
                 const int want = (int)nsteps;                // the step is done when its number is in the mailbox
                 volatile int *seq = mail_tok;
@@ -943,10 +1004,12 @@ struct Server4 {
             if (ntok > btok0) {                              // going idle: what the busy period did, as the engine saw it
                 const double dt = ms(busy0, clk::now()) / 1e3;
                 fprintf(stderr, "[serve] busy %.3f s: %lld steps, %lld tokens, %.0f tok/s, %.0f us/step; %lld prompt tokens beside the decoding in %lld launches so far\n", dt, nsteps - bsteps0, ntok - btok0, (ntok - btok0) / dt, dt * 1e6 / (nsteps - bsteps0), nprompt, nmixed);
-                if (nresumed) fprintf(stderr, "[serve] %lld requests went on from a kept conversation, %lld prompt tokens not read again\n", nresumed, nspared);
+                if (nresumed) fprintf(stderr, "[serve] %lld requests went on from a kept conversation, %lld prompt tokens not read again, %lld replies read ahead\n", nresumed, nspared, nahead_read);
                 if (sblocks) fprintf(stderr, "[serve] drafter: %lld blocks, %lld guessed, %lld confirmed (%.1f %%), %.2f tokens a block; %lld requests left it for plain steps\n", sblocks, sguess, sconf, 100.0 * sconf / std::max(1LL, sguess), (double)(sconf + sblocks) / sblocks, ngiveup); if (nsuf) fprintf(stderr, "[serve] from the context: %lld blocks, %lld guessed, %lld confirmed (%.1f %%)\n", nsuf, sufg, sufc, 100.0 * sufc / std::max(1LL, sufg));
+                btok0 = ntok;
             }
             std::unique_lock<std::mutex> g(sh.mx);
+            if (said && sh.jobs.empty() && !sh.cv.wait_for(g, std::chrono::duration<double, std::milli>(ahead_ms), [&] { return !sh.jobs.empty(); })) { g.unlock(); read_ahead(); continue; }
             sh.cv.wait(g, [&] { return !sh.jobs.empty(); });
             // Requests sent together arrive a few hundred microseconds apart. From idle, wait until none has come for
             // half a millisecond (at most 4 ms), so that they start together and stay in step with each other.
@@ -1010,6 +1073,11 @@ int main(int argc, char **argv) {
         static SegIds kept; static const bool keeping = !getenv("ENGINE_SEGIDS") || atoi(getenv("ENGINE_SEGIDS"));   // the network thread alone comes here
         ChatQ4 cq(sv.tok); if (keeping) cq.kept = &kept; std::string eff;
         if (!cq.encode(*m, j.get("tools"), think, ef, j.get("preserve_thinking"), eff)) { err = cq.err; return false; }
+        // Whether the client sends the reasoning back: seen in its history, and in a first turn taken from the last one seen.
+        const JVal *pt = j.get("preserve_thinking"); static bool habit = false; bool old = false;
+        for (const JVal &x : m->a) if (ChatQ4::role_of(x) == "assistant") { old = true; for (const char *f : {"reasoning_content", "reasoning"}) { const JVal *r = x.get(f); if (r && r->t != JVal::Null && !(r->t == JVal::Str && r->s.empty())) job.echo = true; } }
+        if (old) habit = job.echo; else job.echo = habit;
+        if (pt && pt->t == JVal::Bool && !pt->b) job.echo = false;
         job.prompt = cq.ids; if (const JVal *tl = j.get("tools")) job.tools = *tl;
         const int TO = sv.tok.encode("<think>")[0];
         job.prefix.push_back(TO); if (eff == "off") job.prefix.push_back(sv.TC);

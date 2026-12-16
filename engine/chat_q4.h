@@ -138,6 +138,19 @@ struct ChatQ4 {
     }
     static const std::string &role_of(const JVal &m) { static const std::string none; const JVal *r = m.get("role"); return r && r->t == JVal::Str ? r->s : none; }
 
+    // One assistant turn of the history. The server writes a reply it has just given with it too, as the next request will.
+    bool turn(std::vector<Seg> &c, const std::string &reasoning, const JVal *calls) {
+        sp("<|im_start|>assistant\n");
+        // The outer white space of the content is dropped, up to the first media part from either end.
+        for (Seg &s : c) { if (s.text.empty()) continue; if (s.special) break; s.text = strip(s.text, true, false); if (!s.text.empty()) break; }
+        for (size_t k = c.size(); k-- > 0;) { Seg &s = c[k]; if (s.text.empty()) continue; if (s.special) break; s.text = strip(s.text, false, true); if (!s.text.empty()) break; }
+        sp("<think>"); dt(strip(reasoning, true, true)); sp("</think>");
+        put(c);
+        if (calls && calls->t == JVal::Arr) for (const JVal &call : calls->a) if (!tool_call(call)) return false;
+        sp("<|im_end|>"); sp("\n");
+        return true;
+    }
+
     // messages (+ tools, thinking controls) -> ids, ending with the generation prefix. effort_out is the effective
     // reasoning effort: with "off" the prefix closes the think block and the reply starts as content.
     bool encode(const JVal &messages, const JVal *tools, const JVal *enable_thinking, const JVal *reasoning_effort, const JVal *preserve_thinking, std::string &effort_out) {
@@ -212,17 +225,8 @@ struct ChatQ4 {
             else if (role[i] == "user") { sp("<|im_start|>user\n"); put(c); sp("<|im_end|>\n"); }
             else if (role[i] == "tool") { sp("<|im_start|>tool\n"); put(c); sp("\n<|im_end|>\n"); }
             else {
-                sp("<|im_start|>assistant\n");
-                // The outer white space of the content is dropped, up to the first media part from either end.
-                for (Seg &s : c) { if (s.text.empty()) continue; if (s.special) break; s.text = strip(s.text, true, false); if (!s.text.empty()) break; }
-                for (size_t k = c.size(); k-- > 0;) { Seg &s = c[k]; if (s.text.empty()) continue; if (s.special) break; s.text = strip(s.text, false, true); if (!s.text.empty()) break; }
                 const JVal *r = m.has("reasoning_content") ? m.get("reasoning_content") : m.get("reasoning");
-                const std::string reasoning = !keep && (int)i < last_user ? std::string() : strip(reasoning_text(r), true, true);
-                sp("<think>"); dt(reasoning); sp("</think>");
-                put(c);
-                const JVal *tc = m.get("tool_calls");
-                if (tc && tc->t == JVal::Arr) for (const JVal &call : tc->a) if (!tool_call(call)) return false;
-                sp("<|im_end|>"); sp("\n");
+                if (!turn(c, !keep && (int)i < last_user ? std::string() : reasoning_text(r), m.get("tool_calls"))) return false;
             }
         }
         sp("<|im_start|>assistant\n"); sp("<think>");

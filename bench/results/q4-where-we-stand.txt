@@ -1965,3 +1965,19 @@ Memory is 6 to 9 % of a launch. An empty kernel in the same chain is 0.31 us, ab
 the boundaries are at most another 0.2 ms. The rest is the stages themselves, one after another, forty layers deep.
 So 1,500 tokens a second over the suite (1,070 now) has no carrier among what was tried here: perfect memory is worth 6 to
 9 %, and a drafter with HALF its misses gone 22 %.
+
+THE REPLY IS READ AHEAD (2026-12-16). The next turn's prompt is this turn's, the reply as the history writes it, and the new
+message. The reply cannot be taken over as it was generated (the history leaves the reasoning out and encodes the text afresh),
+so it was read when the next message came. Now it is read once the engine has been idle for 10 ms after a chat reply
+(ENGINE_AHEAD_MS; ENGINE_AHEAD=0: off), into the slot it was written in, and the state after it is kept in a copy of its own
+beside the slot's (120 MB, one for the server). Time to the first token over HTTP, 0.6 s between the turns:
+                                                     before          now
+  a short question after a reply of 1,000-1,900 tokens   59 - 73 ms      10.9 - 12.3 ms
+  a question after a short reply                         14 - 22         10.4 - 10.7
+  a tool's result after the call                         32              12
+  reasoning sent back, 1,500 tokens                      68               9.5
+The next message 20 / 40 / 60 ms after the reply (650 tokens): 35 / 25 / 11 ms, from 37. With no pause at all nothing changes:
+32K and 128K conversations 14.4 and 15.4 ms as before. A request that comes while a reply is read waits for the launch in
+flight (at most 512 columns), or, if it is that next turn, for the rest of the reading. 73 replies (chats, tools, edited and
+repeated questions, eight at once) are the same with it, without it, and read cold (ENGINE_KEEP=0). One message's history is
+now written by one function (ChatQ4::turn) for requests and replies: the ids of 20,001 random conversations are unchanged.

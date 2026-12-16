@@ -149,6 +149,18 @@ The ids of a long message are kept, so a conversation's length costs next to not
 which also picks the first token; and that token is sent before the drafter has finished. The replies are the same, token
 for token, as from a server that takes none of these shortcuts. `ENGINE_STAMPS=1` prints where the time of a request went.
 
+The reply itself is also part of the next prompt, written differently from how it was generated. It is read between the turns,
+once the server has been idle for 10 ms, so a long reply no longer delays the question after it:
+
+| The reply before | Read when the question comes | Read ahead |
+|---|---|---|
+| 1,000-1,900 tokens | 59-73 ms | 11-12 ms |
+| A few sentences | 14-22 ms | 10-11 ms |
+| A tool call | 32 ms | 12 ms |
+
+A question that comes while the reply is being read waits for what is left of it; another conversation waits for one launch.
+`ENGINE_AHEAD=0` turns it off.
+
 **One stream, longer replies (2026-12-15).** One request over HTTP, 512 tokens
 asked, greedy, best of three (`bench/one_stream.py`), with the weights calibrated through the engine (KL 0.065 to the
 float model, 91 % top-1 on held-out text):
