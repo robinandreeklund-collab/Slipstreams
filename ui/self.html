@@ -16,7 +16,9 @@ h1, h2, h3, p, ol, dl, dd { margin: 0; padding: 0; } ol { list-style: none; } bu
 
 header { display: flex; align-items: center; gap: 12px 20px; flex-wrap: wrap; padding: 16px var(--pad); }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; } .brand svg { width: 24px; color: var(--ac); }
-#phase { flex: 1 1 260px; color: var(--ink2); } #pause { background: var(--ac); color: #00110e; font-weight: 600; padding: 8px 18px; border-radius: 8px; } #pause:hover { background: #5fe3cc; } #pause:disabled { opacity: .5; cursor: default; } 
+#phase { flex: 1 1 260px; color: var(--ink2); } #pause { background: var(--ac); color: #00110e; font-weight: 600; padding: 8px 18px; border-radius: 8px; } #pause:hover { background: #5fe3cc; } #pause:disabled, .goals button:disabled { opacity: .5; cursor: default; }
+#talk { color: var(--ac); padding: 8px 0; } .goals { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; padding: 0 var(--pad) 20px; } .goals[hidden] { display: none; } .goals h2 { grid-column: 1 / -1; font: 600 15px/1.4 var(--sans); }
+.goals button { border: 1px solid var(--ln); border-radius: 8px; padding: 12px 16px; background: var(--lift); } .goals button:hover:enabled { border-color: var(--ac); background: var(--lift2); } .goals b { display: block; font-weight: 600; } .goals span { color: var(--ink2); font-size: 13px; line-height: 1.45; display: block; }
 
 /* the rate, over its own last two minutes */
 .flow { position: relative; padding: 8px var(--pad) 0; height: 236px; overflow: hidden; }
@@ -50,7 +52,8 @@ details { color: var(--ink2); } summary { cursor: pointer; font: 13px/1.6 var(--
 .good { color: var(--ac); } .bad { color: var(--bad); } .end { font: 600 17px/1.4 var(--sans); } .end.kept { color: var(--ac); }
 .laps { max-width: 620px; } .laps svg { display: block; width: 100%; height: 76px; overflow: visible; } .laps text { font: 13px var(--sans); fill: var(--ink2); } .laps line { stroke: var(--ln); } .laps .b { fill: #8a979b; } .laps .c { fill: var(--ac); } .laps p { color: var(--ink2); font-size: 13px; }
 
-@media (max-width: 1080px) { dl { grid-template-columns: repeat(2, auto); } .flow { height: 290px; } }
+@media (max-width: 1080px) { .goals { grid-template-columns: 1fr 1fr; } dl { grid-template-columns: repeat(2, auto); } .flow { height: 290px; } }
+@media (max-width: 520px) { .goals { grid-template-columns: 1fr; } }
 @media (max-width: 860px) { .work { grid-template-columns: minmax(0, 1fr); } .side { border-right: 0; border-bottom: 1px solid var(--ln); max-height: 60vh; overflow: auto; } .flow { height: auto; padding-bottom: 60px; } .flow > div { flex-wrap: wrap; } .track { overflow-x: auto; grid-template-columns: repeat(6, minmax(112px, 1fr)); } #steps { max-height: none; } }
 @media (prefers-reduced-motion: reduce) { .live::after { animation: none; } .track li { transition: none; } }
 </style>
@@ -58,8 +61,13 @@ details { color: var(--ink2); } summary { cursor: pointer; font: 13px/1.6 var(--
 <body>
 <header>
   <h1 class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 10h14c4 0 4 4 8 4"/><path d="M5 16h9c4 0 4 4 8 4h5"/><path d="M5 22h5c3 0 3 3 6 3"/></g></svg>Slipstream at work on itself</h1>
-  <p id="phase" role="status">connecting</p><a href="/" id="chat" hidden>Open the chat</a><button id="pause" type="button" hidden></button>
+  <p id="phase" role="status">connecting</p><a href="/" id="chat" hidden>Open the chat</a><button id="talk" type="button" hidden></button><button id="pause" type="button" hidden></button>
 </header>
+<section class="goals" id="goals" hidden aria-labelledby="goals-h"><h2 id="goals-h">Start a session</h2>
+  <button type="button" data-g="decode"><b>Writing speed</b><span>The launches a chat writes with, with drafts and without</span></button>
+  <button type="button" data-g="prefill"><b>Long prompts</b><span>Reading 32,768 tokens, 4,096 at a time</span></button>
+  <button type="button" data-g="cache"><b>The next message</b><span>What is new in a conversation that is kept on the card</span></button>
+  <button type="button" data-g="size"><b>Memory</b><span>What the engine works in, beside its weights</span></button></section>
 <section class="flow" aria-label="Speed"><canvas id="cv" aria-hidden="true"></canvas><div>
   <p class="rate"><b id="rate">0</b><span id="rate-l">tokens a second, decode speed</span></p>
   <dl><div><dt>Written this round</dt><dd id="m-tok">0</dd></div><div><dt>Average decode</dt><dd id="m-avg">&ndash;</dd></div><div><dt>Top decode</dt><dd id="m-peak">&ndash;</dd></div><div><dt>Answers at once</dt><dd id="m-n">0</dd></div><div><dt>Graphics card</dt><dd id="m-gpu">&ndash;</dd></div><div><dt>Changes that held</dt><dd id="m-kept">0</dd></div></dl>
@@ -77,7 +85,7 @@ function speed(v) { const t = performance.now(); if (t - seen > 1500) burst = []
 setInterval(() => {
   // nothing is being written: the figure is the last answer's mean, dimmed, and the line says what is going on instead
   if (performance.now() - seen > 1500) {
-    rate = 0; const now = { build: "the changes are being built", check: "the changed engines are being checked", time: "the changed engines are being timed", adopt: "the new engine is being taken in", rest: "paused" }[st.stage] || (st.paused ? "paused" : "reading the source");
+    rate = 0; const now = { build: "the changes are being built", check: "the changed engines are being checked", time: "the changed engines are being timed", adopt: "the new engine is being taken in", rest: st.phase || "paused" }[st.stage] || (st.paused ? "paused" : "reading the source");
     $("rate").textContent = burst.length ? fmt(mean(burst)) : "\u2013"; $("rate").style.color = "var(--ink3)"; $("rate-l").textContent = burst.length ? `tokens a second, its last decode speed. Now: ${now}` : `Now: ${now}`;
   }
   hist.push(rate); if (hist.length > 480) hist.shift(); draw();
@@ -91,10 +99,15 @@ function draw() {
 }
 
 // ---- what is going on
-$("pause").onclick = async () => { $("pause").disabled = true; await fetch(st.paused ? "/self/continue" : "/self/pause", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {}); $("pause").disabled = false; };
+const post = async (b, path, body) => { b.disabled = true; await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }).catch(() => {}); b.disabled = false; };
+$("pause").onclick = () => post($("pause"), st.paused ? "/self/continue" : "/self/pause");
+$("talk").onclick = () => post($("talk"), "/self/chat", { on: !st.chat });
+for (const b of $("goals").querySelectorAll("button")) b.onclick = () => post(b, "/self/continue", { goal: b.dataset.g });
+const GOAL = { decode: "writing speed", prefill: "long prompts", cache: "the next message", size: "memory" }, goalOf = (x) => x.goal || "decode";
 function top_() {
-  $("pause").hidden = false; $("pause").textContent = !st.paused ? "Pause" : st.session && !S.some((x) => x.id === st.session) ? "Continue the work" : "Start a session";
-  $("phase").textContent = (st.session ? `Session ${st.session}, ` : "") + (st.phase || ""); $("chat").hidden = !st.chat || location.port === "8260"; $("m-tok").textContent = fmt(st.tokens || 0) + " tokens";
+  const open = st.session && st.goal && !S.some((x) => x.id === st.session); $("goals").hidden = !st.paused || !!open; $("pause").hidden = st.paused && !open; $("pause").textContent = st.paused ? "Continue the work" : "Pause";
+  $("talk").hidden = !st.paused; $("talk").textContent = st.chat ? "Close the chat's engine" : "Start the engine for the chat";
+  $("phase").textContent = (open ? `Session ${st.session}, ${GOAL[goalOf(st)]}: ` : "") + (st.phase || ""); $("chat").hidden = !st.chat || location.port === "8260"; $("m-tok").textContent = fmt(st.tokens || 0) + " tokens";
   $("m-peak").textContent = st.peak ? fmt(st.peak) + " tok/s" : "\u2013"; $("m-n").textContent = st.writing || 0;
   $("m-avg").textContent = st.secs ? fmt(st.tokens / st.secs) + " tok/s" : "\u2013";
   if (st.gpu) $("m-gpu").textContent = `${fmt(st.gpu.w)} W  ${fmt(st.gpu.temp)} °C`;
@@ -106,13 +119,13 @@ let S = [], J = [];                                                   // every a
 const key = (round, k) => round + " " + k;
 // an attempt of an earlier round, in the shape of a running one
 const old = (x) => ({ kernel: x.kernel, stage: x.stage, idea: x.idea, verdict: x.verdict, kept: x.held, laps: x.confirm ? x.confirm[1] : x.us, base: x.confirm ? x.confirm[0] : x.base_us, round: x.round,
-  steps: [...(x.reads || []).map((t) => ({ kind: "read", text: t })), ...(x.errors || []).map((t) => ({ kind: "bad", text: t })), { kind: "say", text: x.reply || "" }] });
+  unit: { prefill: "a launch of 4,096 columns", cache: "a launch of 256 columns" }[goalOf(x)], steps: [...(x.reads || []).map((t) => ({ kind: "read", text: t })), ...(x.errors || []).map((t) => ({ kind: "bad", text: t })), { kind: "say", text: x.reply || "" }] });
 const asLog = (x) => ({ kernel: `session ${x.id}`, stage: `${x.began} to ${x.ended}, branch ${x.branch}`, idea: x.kept.length ? "Took in " + x.kept.join(", ") : "Closed without a change to the engine", verdict: x.end, kept: x.kept.length > 0, steps: [{ kind: "think", text: x.log }] });
 function find(id) { if (id[0] === "s") { const x = S.find((x) => "s" + x.id === id); return x && asLog(x); } const i = id.indexOf(" "), r = Number(id.slice(0, i)), k = id.slice(i + 1); if (r === st.round && card(k)) return card(k); const x = J.find((x) => x.round === r && x.kernel === k); return x && old(x); }
 const liveId = () => { const seen = st.cards.find((c) => key(st.round, c.kernel) === shown), c = card(st.active) || (seen && busy(seen) ? seen : st.cards.find(busy)) || seen || st.cards.at(-1); return c ? key(st.round, c.kernel) : J.length ? key(J.at(-1).round, J.at(-1).kernel) : null; };
 const current = () => pin || liveId(), mean = (a) => a.reduce((p, q) => p + q, 0) / a.length, pct = (g) => `${g >= 0 ? "+" : "\u2212"}${Math.abs(g).toFixed(2)} %`;
 function outcome(x) {                                          // a word or two on how it ended
-  const v = x.verdict || ""; if (x.held) return `held, ${pct(x.gain)} speed`;
+  const v = x.verdict || ""; if (x.held) return `held, ${pct(x.gain)}${goalOf(x) === "size" ? " memory saved" : " speed"}`; if (/for a person/.test(v)) return "better, but other words: yours to decide";
   if (/never built/.test(v)) return "never built"; if (/tokens, /.test(v)) return x.gain > 0.4 ? `${pct(x.gain)}, did not hold` : x.gain < -0.4 ? `slower, ${pct(x.gain)}` : `no real gain, ${pct(x.gain)}`; return v;
 }
 function list() {
@@ -120,20 +133,20 @@ function list() {
   const node = (name, note) => { const li = mk("li"), d = mk("div", "ver"); d.append(mk("b", "", name), ...(note ? [mk("span", "", note)] : [])); li.append(d); return li; };
   const leaf = (id, name, note, cls) => { const li = mk("li"), b = mk("button", cls); b.type = "button"; b.append(mk("b", "", name), mk("span", "", note)); b.setAttribute("aria-current", id === cur); b.onclick = () => { pin = id; list(); view(true); }; li.append(b); return li; };
   const speedOf = (u) => u ? `${fmt(u)} \u00b5s a step, ${fmt(1e6 / u)} tok/s without drafts` : "not timed yet";
-  const t0 = J.find((x) => x.base_us); if (t0) first = us = [...t0.base_us].sort((a, b) => a - b)[t0.base_us.length >> 1]; else us = first = st.base_us;
+  const t0 = J.find((x) => x.base_us && goalOf(x) === "decode"); if (t0) first = us = [...t0.base_us].sort((a, b) => a - b)[t0.base_us.length >> 1]; else us = first = st.base_us;
   rows.push(node("The engine as it was", speedOf(us)));
-  let total = 1; const sess = (x) => x.session || 1, last = Math.max(0, ...J.map(sess), st.session || 0);
+  const gain = (w) => w === 1 ? "as it was" : pct(100 * (1 / w - 1)), won = { decode: 1, prefill: 1, cache: 1, size: 1 }; const sess = (x) => x.session || 1, last = Math.max(0, ...J.map(sess), st.session || 0);
   for (let i = 1; i <= last; ++i) {
-    const open = i === st.session && !S.some((x) => x.id === i), mine = J.filter((x) => sess(x) === i).sort((a, b) => a.round - b.round || !!a.held - !!b.held);
+    const open = i === st.session && st.goal && !S.some((x) => x.id === i), mine = J.filter((x) => sess(x) === i).sort((a, b) => a.round - b.round || !!a.held - !!b.held);
     for (const x of mine) rows.push(leaf(key(x.round, x.kernel), x.kernel, outcome(x), x.held ? "kept" : x.gain == null ? "bad" : ""));
     if (open) for (const c of st.cards) if (!done.has(key(st.round, c.kernel)) || c.kernel === "the decision") rows.push(leaf(key(st.round, c.kernel), c.kernel, c.status || "next", busy(c) ? "on" : /refused|changed|crashed|did not/.test(c.status || "") ? "bad" : ""));
     const z = S.find((x) => x.id === i);
-    if (z && z.kept.length) { ++n; total *= 1 - z.gain / 100; us = first * total; }
-    const b = leaf("s" + i, "Session " + i + (z && z.kept.length ? `, version ${n}` : ""), z ? (z.kept.length ? `took in ${z.kept.join(", ")}: ${speedOf(us)}` : `closed, nothing taken in. ${z.attempts} attempts`) : open ? `at work, round ${Math.min(st.rounds, Math.max(1, st.round - (st.first || 1) + 1))} of ${st.rounds}` : `trial rounds, ${mine.length} attempts, nothing taken in`, "ses" + (z && z.kept.length ? " new" : ""));
+    if (z && z.kept.length) { ++n; won[goalOf(z)] *= 1 - z.gain / 100; us = first * won.decode; }
+    const b = leaf("s" + i, "Session " + i + (z || open ? ", " + GOAL[goalOf(z || st)] : "") + (z && z.kept.length ? `, version ${n}` : ""), z ? (z.kept.length ? `took in ${z.kept.join(", ")}: ${goalOf(z) === "decode" ? speedOf(us) : pct(z.gain)}` : `closed, nothing taken in. ${z.attempts} attempts`) : open ? `at work, round ${Math.min(st.rounds, Math.max(1, st.round - (st.first || 1) + 1))} of ${st.rounds}` : `trial rounds, ${mine.length} attempts, nothing taken in`, "ses" + (z && z.kept.length ? " new" : ""));
     if (!z) b.firstChild.disabled = true; rows.push(b);
   }
   $("tree").replaceChildren(...rows.reverse()); $("follow").hidden = !pin;
-  const dl = [["Running now", n ? "Version " + n : "The original"], ["Faster than at first", pct(100 * (1 / total - 1))], ["Sessions closed", String(S.length)], ["Changes that held", `${J.filter((x) => x.held).length} of ${J.length}`]];
+  const dl = [["Running now", n ? "Version " + n : "The original"], ["Writing speed", gain(won.decode)], ["Long prompts", gain(won.prefill)], ["The next message", gain(won.cache)], ["Memory saved", won.size === 1 ? "as it was" : pct(100 * (1 - won.size))], ["Sessions closed", String(S.length)], ["Changes that held", `${J.filter((x) => x.held).length} of ${J.length}`]];
   $("sum").replaceChildren(...dl.map(([k, v]) => { const d = mk("div"); d.append(mk("dt", "", k), mk("dd", "", v)); return d; })); $("m-kept").textContent = `${J.filter((x) => x.held).length} of ${J.length}`;
 }
 $("follow").onclick = () => { pin = null; list(); view(true); };
@@ -142,8 +155,8 @@ function head(c) {
   const v = $("verdict"); v.hidden = !c.verdict; if (c.verdict) { v.textContent = c.verdict[0].toUpperCase() + c.verdict.slice(1); v.className = "end" + (c.kept || /^taken/.test(c.status || "") ? " kept" : ""); }
   const L = $("laps"); L.hidden = !(c.laps && c.laps.length && c.base && c.base.length); if (L.hidden) return;
   const a = [...c.base, ...c.laps].filter(Boolean), lo = Math.min(...a), hi = Math.max(...a), p = Math.max((hi - lo) * .08, 2), x = (v) => 92 + (v - lo + p) / (hi - lo + 2 * p) * 500;
-  const dots = (v, y, k) => v.filter(Boolean).map((u) => `<circle class="${k}" cx="${x(u)}" cy="${y}" r="5"><title>${u.toFixed(0)} µs</title></circle>`).join("");
-  L.innerHTML = `<svg viewBox="0 0 600 76" role="img" aria-label="Step times, unchanged and changed"><line x1="92" x2="592" y1="18" y2="18"/><line x1="92" x2="592" y1="50" y2="50"/><text x="0" y="22">Unchanged</text><text x="0" y="54">Changed</text>${dots(c.base, 18, "b")}${dots(c.laps, 50, "c")}</svg><p>One dot a run, ${fmt(lo)} to ${fmt(hi)} µs a step. Further left is faster.</p>`;
+  const dots = (v, y, k) => v.filter(Boolean).map((u) => `<circle class="${k}" cx="${x(u)}" cy="${y}" r="5"><title>${fmt(u)} µs</title></circle>`).join("");
+  L.innerHTML = `<svg viewBox="0 0 600 76" role="img" aria-label="Step times, unchanged and changed"><line x1="92" x2="592" y1="18" y2="18"/><line x1="92" x2="592" y1="50" y2="50"/><text x="0" y="22">Unchanged</text><text x="0" y="54">Changed</text>${dots(c.base, 18, "b")}${dots(c.laps, 50, "c")}</svg><p>One dot a run, ${fmt(lo)} to ${fmt(hi)} µs ${c.unit || "a step"}. Further left is faster.</p>`;
 }
 // ---- the steps of the one being shown
 function diff(box, text) {

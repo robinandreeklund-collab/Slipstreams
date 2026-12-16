@@ -1,35 +1,48 @@
 """The model works on its own engine, a session at a time: it proposes changes to the kernels, they are built, run and
-timed, and what keeps every token and is faster is taken in. Everything runs on this machine.
+measured, and what keeps every token and is better is taken in. Everything runs on this machine, and only when asked to.
 
   python -I tools/selfwork.py <work tree> <packed dir> <drafter dir> <state dir> [rounds a session] [candidates a round]
 
+NOTHING STARTS BY ITSELF. The program starts with nothing on the card and waits. A session begins when somebody presses
+one of its goals on the page, http://127.0.0.1:8260/self, and when it is over the card is empty again until the next press:
+  decode   the launches a chat writes with, with drafts and without
+  prefill  a long prompt, read in launches of 4,096 columns
+  cache    the next message of a kept conversation, read in launches of 256
+  size     the memory the engine keeps and works in beside the weights
+Whatever the goal, all of them are measured: a change must not slow any other by more than 0.3 % nor take more memory.
+Quality is the barrier. What changes a token is never taken in. If it is better all the same it is written down for a
+person to decide about, with what it won: that needs a quality run, which this program does not do.
+
 The work tree's branch is the model's line: the engine it is served by. A session
   1. checks out a branch of its own from the line, with the logs the sessions before it left (selfwork/session-NN.md);
-  2. measures where the step's time goes (the step with each stage left out) and runs a fixed number of rounds. In a
-     round the model works on several parts of the engine at once, an answer each. A part is the kernels that follow
-     one another in a stage, how they are launched, and the stage's tuning constants. The model has the source, the
-     measured map, what came of earlier attempts, the last logs, and two tools to search and read the engine's source
-     and notes. First it orders experiments: changes that are only timed. With their results it proposes one change.
+  2. measures where the goal's time or memory goes and runs a fixed number of rounds. In a round the model works on
+     several parts of the engine at once, an answer each. A part is the kernels that follow one another in a stage, how
+     they are launched, and the stage's tuning constants. The model has the source, the measured map, what came of earlier
+     attempts, the last logs, and two tools to search and read the engine's source and notes. First it orders experiments:
+     changes that are only timed. With their results it proposes one change.
      A change is search / replace blocks inside the part's kernels, other numbers of blocks and threads, or another
      value of a constant: device code and sums of known names only, no preprocessor line, no assembly, no call from
      the host's side, so it can reach no file and no network. The same change is not tried twice.
      Every candidate is a copy of the source with its own program; a refused form or a build error goes back to
-     the model, with six answers in all. Then the server is stopped (the card does not hold two) and they run against the unchanged one: the same
-     tokens on two prompts and through the drafting path, then the step's time. What looks faster is run six more
-     times, interleaved, and through the drafting path, and what holds is committed to the session's branch;
+     the model, with six answers in all. Then the server is stopped (the card does not hold two) and they run against
+     the unchanged one: the same tokens in nine ways of using the engine, and then the proof of tools/proof.py, pair by
+     pair until a gain is proven or not worth going on for. What holds is committed to the session's branch with its pairs.
+     Small gains that could not be proven one by one are built as one engine and proven together;
   3. ends: the model is shown every result, decides which of the changes that held go in, and writes the log. What it
-     chose is built as one engine and a server, which must give the line's tokens and replies and be faster;
-  4. is merged into the line, with the changes or with the log alone, and the next session waits for Continue.
+     chose is built as one engine and a server, which must give the line's tokens and replies and be better;
+  4. is merged into the line, with the changes or with the log alone.
 The engine that runs is never edited. The line is never merged into main or pushed from here. Every attempt goes to
-<state dir>/journal.jsonl, which could be trained on.
+<state dir>/journal.jsonl, which could be trained on. <state dir>/long-ids.txt is the long text: some 32,000 ids, commas between.
 
-All of it can be watched as it happens: http://127.0.0.1:8260/self (it stays up while the engine is down). Pause there
-gives the card to the chat within seconds: the answer or the run under way is dropped and done again later. Every step is
-written to <state dir>, so Continue, or a new start of this program, goes on at the step it had reached. It starts as it
-was left, paused or at work; the first time it waits for Continue.
+Pause on the page empties the card within seconds: the answer or the run under way is dropped and done again later. Every
+step is written to <state dir>, so a session goes on at the step it had reached. While nothing is at work the page can also
+start the engine for the chat alone. SELF_LOCK=<script> is a lock shared with other work on the card, taken before
+anything is started on it and given back when it is empty: <script> take <who> <what>, <script> free <who>.
 """
-import concurrent.futures as cf, ctypes, glob, hashlib, http.client, json, os, queue, re, statistics as st, subprocess, sys, threading, time, urllib.request
+import concurrent.futures as cf, ctypes, glob, hashlib, http.client, json, os, queue, re, shutil, statistics as st, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import proof
 
 LINE, PORT, LIVE, READS, ROOM = "self/35b", 8212, 8260, 5, 22000              # READS, ROOM: turns of reading, and characters read, before the model has to answer
 FORM = ("One or more changes, each in one of these forms.\n"
@@ -40,33 +53,70 @@ FORM = ("One or more changes, each in one of these forms.\n"
         "Another value of a constant in the list:\nSET NAME 8\n"
         "Signatures stay as they are and no argument can be added; a kernel can read gridDim and blockDim. No code fences.")
 RULES = ("You are an expert CUDA engineer optimizing the inference engine that is running you, on an RTX 5090 (Blackwell, 170 SMs, 32 lanes a warp). "
-         "You are given one part of the engine: kernels that follow one another, their launches and their constants, and a measured map of the step. "
+         "You are given one part of the engine: kernels that follow one another, their launches and their constants, and a measured map. "
          "Reordering loads and dropping single barriers inside one kernel has been tried many times and gave nothing measurable. What can matter: how the work is split "
          "over blocks and warps, work moved from one kernel to the one before or after it, bytes not read, and waiting on the one before. "
+         "A change is judged by a proof: gains from about 0.1 % can be shown, and small ones are tried together. It must not slow anything else the engine does by more than 0.3 %. "
          "You can read the whole engine with search_source and read_source: the helpers, the launches, and the notes on what was already measured. A few reads are enough.\n")
-SYSTEM = RULES + ("Propose exactly ONE change that makes the step faster while every output bit stays identical: floating point additions keep their order and the same values are written. "
+SYSTEM = RULES + ("Propose exactly ONE change that reaches the goal of this session while every output bit stays identical: floating point additions keep their order and the same values are written. "
                   "It may touch several kernels of the part. If your experiments showed something that helps, build on that.\nAnswer with one line 'IDEA: ...' and then the change.\n") + FORM
-EXPLORE = RULES + ("Before you propose anything you can order up to TWO experiments. Each is a change that is built and timed against the engine as it is: you get the step's time, the time of "
-                   "each stage of this part alone, and whether the tokens stayed the same. An experiment may break the output: it is for finding out what limits this part, for example twice and half "
+EXPLORE = RULES + ("Before you propose anything you can order up to TWO experiments. Each is a change that is built and timed against the engine as it is: you get what the goal is measured by, the time of "
+                   "each stage of this part, and whether the tokens stayed the same. An experiment may break the output: it is for finding out what limits this part, for example twice and half "
                    "the blocks, or a piece of work left out to see what it costs. Nothing from it is kept.\n"
                    "Answer with, for each experiment, one line 'EXPERIMENT: what it answers' and then its change.\n") + FORM
 CHANGE = re.compile(r"^(?:<<<<<<< SEARCH|LAUNCH \d|SET \w)", re.M)
 BARE = lambda c: re.sub(r"//[^\n]*|/\*.*?\*/", "", c, flags=re.S)
 TIGHT = lambda c: re.sub(r"\s", "", BARE(c))
-# The engine as one text: q4.cu, a mark, and v2.cu, which has the product. In it a kernel is named by its name, its n-th launch name@n and
-# a constant =NAME; a change is {name: new text}.
-MARK = "\n//@@ v2.cu\n"
-CONST = {"Q4_MMW": r'getenv\("Q4_MMW"\)\) : (\d+)', "Q4_MXW": r'getenv\("Q4_MXW"\)\) : (\d+)', "Q4_UPJ": r"^#define Q4_UPJ (\d+)", "Q4_UPT": r"^#define Q4_UPT (\d+)",
-         "Q4_SLMAX": r"^#define Q4_SLMAX (\d+)", "Q4MX_EARLY": r"^#define Q4MX_EARLY (\d+)"}
-# the parts of a one-stream step: the kernels with the launches of theirs a step uses, the stages they are in --profile, the constants
-PARTS = {"gate": ({"k4_mix_dn": (0, 1, 2), "mixv": (), "k4_mix_up1": (0,)}, ("gate: norm and down product", "gate: up and mix"), ("Q4_UPJ", "Q4_UPT")),
-         "products": ({"k_mmq": ()}, ("deltanet: in product", "out product", "shared: gate+up product", "shared: down product", "head product"), ("Q4_MMW", "Q4_SLMAX")),
-         "experts": ({"k_mmx": ()}, ("experts: gate+up product", "experts: down product"), ("Q4_MXW", "Q4MX_EARLY")),
-         "deltanet": ({"k4_gdn_cs4": (0,)}, ("deltanet: state",), ()),
-         "router": ({"k4_rlog": (0,), "k4_router": (0,)}, ("router: logits", "router: choice"), ()),
-         "attention": ({"k4_attn_prep": (0,), "k4_attn_part": (0,), "k4_attn_comb": (0,)}, ("attention: prepare", "attention: softmax"), ()),
-         "rounding": ({"k4_emit_w": (0, 1, 2), "k4_act": (0, 1)}, ("gate: round", "out: round", "shared: activation", "experts: activation"), ()),
-         "residual": ({"k4_write": (0,), "k4_moe_fin": (0,)}, ("write back", "experts: sum and write back"), ())}
+# The engine as one text: its files one after the other, a mark before each. In it a kernel is named by its name, its n-th launch name@n
+# (in q4.cu) and a constant =NAME; a change is {name: new text}.
+MARK = re.compile(r"^//@@ (\S+)\n", re.M)
+V = lambda n: r'getenv\("' + n + r'"\)\) : (\d+)'
+CONST = {"Q4_SLMAX": r"^#define Q4_SLMAX (\d+)", "Q4MX_EARLY": r"^#define Q4MX_EARLY (\d+)", "Q4_RCH": r"^#define Q4_RCH (\d+)",
+         "aSLICE": r"constexpr int aSLICE = (\d+)", "aSEL": r"\baSEL = (\d+)", "ISG": r"^constexpr int ISG = (\d+)", "CVW": r"^constexpr int CVW = (\d+)", "MCW": r"^constexpr int MCW = (\d+)",
+         **{n: V(n) for n in ("Q4_MMW", "Q4_MXW", "Q4_SLICE", "Q4_PIPE", "Q4_NWW", "Q4_MMP", "Q4_WCT", "Q4_WIDEX", "Q4_G16CL", "Q4_WARMC", "Q4_SHARE", "Q4_MMWIDE")}}
+# The parts of the engine a goal is worked on: the kernels with the launches of theirs that can be changed, the stages they are in, the constants
+PARTS = {
+    # one token a step, and the launches with drafts
+    "gate": ({"k4_mix_dn": (0, 1, 2), "mixv": (), "k4_mix_un": (0,)}, ("gate: norm and down product", "gate: up and mix"), ()),
+    "products": ({"k_mmq": ()}, ("deltanet: in product", "out product", "shared: gate+up product", "shared: down product", "head product"), ("Q4_MMW", "Q4_SLMAX")),
+    "experts": ({"k_mmx": ()}, ("experts: gate+up product", "experts: down product"), ("Q4_MXW", "Q4MX_EARLY")),
+    "deltanet": ({"k4_g16_step": (0,)}, ("deltanet: one kernel",), ()),
+    "router": ({"k4_rlogn": (0,), "k4_router": (0,)}, ("router: logits", "router: choice"), ()),
+    "attention": ({"k4_attn_prep": (0,), "k4_attn_comb": (0,)}, ("attention: prepare", "attention: combine"), ()),
+    "rounding": ({"k4_emit_w": (0, 1, 2), "k4_act": (0, 1)}, ("gate: round", "out: round", "shared: activation", "experts: activation"), ()),
+    "residual": ({"k4_write": (0,), "k4_moe_fin": (0,)}, ("write back", "experts: sum and write back"), ()),
+    "chatgate": ({"k4_mix_in_w": (0,), "k4_mix_un": (1, 2, 3)}, ("gate: norm", "gate: down product"), ()),
+    "chatdelta": ({"k4_g16_cl4": ()}, ("deltanet: one kernel",), ("Q4_G16CL", "Q4_WARMC")),
+    # a long prompt: 4,096 columns
+    "wide experts": ({"k_mmj": (), "k4_acted": (0,)}, ("experts: gate+up product", "experts: activation", "experts: down product"), ("Q4_WCT", "Q4_WIDEX")),
+    "wide softmax": ({"k4_attn_mm": ()}, ("attention: softmax",), ("aSLICE",)),
+    "wide attention": ({"k4_attn_prepw": (0,), "k4_attn_comb": (0,), "k4_iscore": (0, 1), "k4_ichoose": (0,)}, ("attention: prepare", "attention: combine", "attention: select"), ("aSLICE", "aSEL", "ISG")),
+    "wide products": ({"k_mmp": ()}, ("deltanet: in product", "out product", "gate: down product", "attention: in product", "shared: gate+up product", "shared: down product"), ("Q4_MMP",)),
+    "wide gate": ({"k4_mix_in_wf": (0, 1, 2), "k4_mix_ux": ()}, ("gate: norm", "gate: up and mix"), ()),
+    "wide rounding": ({"k4_emit_ww": (0, 1, 2), "k4_gdn_round": (0,)}, ("gate: round", "out: round"), ()),
+    "wide deltanet": ({"k4_g16_prepc": (), "k4_g16_convv": (0,), "k4_g16_state": (0,)}, ("deltanet: conv and packets", "deltanet: conv v", "deltanet: walk"), ("CVW",)),
+    "wide router": ({"k4_rlogw": (0, 1), "k4_routerw": (0,), "k4_grpa": (), "k4_grpb": (), "k4_grpc": ()}, ("router: logits", "router: choice", "router: group"), ("Q4_RCH",)),
+    # the next message of a conversation: 256 columns
+    "turn experts": ({"k_mmw": (), "k4_groupw": (0,)}, ("experts: gate+up product", "experts: down product", "router: group"), ("Q4_WIDEX", "Q4_WCT", "Q4_MMWIDE")),
+    "turn gate": ({"k4_mix_in_ww": (0,), "k4_mix_uw": (0, 1)}, ("gate: norm", "gate: up and mix"), ("Q4_NWW", "MCW")),
+    "turn products": ({"k_mmp": ()}, ("deltanet: in product", "out product", "gate: down product", "attention: in product", "shared: gate+up product", "shared: down product"), ("Q4_MMP", "Q4_SHARE")),
+    "turn attention": ({"k4_attn_prepw": (0,), "k4_iscore": (0, 1), "k4_ichoose": (0,)}, ("attention: prepare", "attention: select"), ("ISG",)),
+    "turn rounding": ({"k4_emit_w": (0, 1, 2), "k4_act": (0, 1), "k4_write4": (0,)}, ("gate: round", "out: round", "shared: activation", "experts: activation", "write back"), ()),
+    "turn deltanet": ({"k4_g16_prepc": (), "k4_g16_convv": (0,), "k4_g16_state": (0,)}, ("deltanet: conv and packets", "deltanet: conv v", "deltanet: walk"), ("CVW",)),
+    # what the engine works in
+    "room of a launch": ({}, (), ("Q4_SLICE", "Q4_PIPE", "aSLICE", "aSEL")),
+    "room of the experts": ({}, (), ("Q4_WIDEX", "Q4_WCT", "Q4_NWW"))}
+# a goal: its parts, what it is measured by (the first is the one shown), and the words for it
+GOALS = {
+    "decode": (tuple(PARTS)[:10], ("chat", "plain"), "make the step faster: the launches with drafts that a chat runs on, and the plain step of one token"),
+    "prefill": (tuple(PARTS)[10:18], ("prefill",), "make reading a long prompt faster: launches of 4,096 columns, each a position of one text, at a context of 32K. The card reads at its power limit, so work left out counts and waiting does not"),
+    "cache": (tuple(PARTS)[18:24], ("turn",), "make the next message of a conversation faster to read. All before it is kept on the card, so what is read is short: launches of 256 columns behind a long context"),
+    "size": (tuple(PARTS)[24:], (), "make the engine need less memory beside its weights, so that longer contexts and more conversations fit. Only the constants can be changed, and no speed may be lost")}
+UNIT = {"chat": "a launch with drafts", "plain": "a step", "prefill": "a launch of 4,096 columns", "turn": "a launch of 256 columns"}
+SLACK, WORTH = 16.0, 8.0                                      # megabytes: what a faster engine may take more, and the least that counts as a saving
+CHAT = ("\nThis part's kernels run only in launches of two columns and more, which is what a chat with drafts runs on: every launch reads the last token and one to seven drafted ones as columns "
+        "of one batch (B, or cc, is their number). The plain step of one column does not use them, so the map below does not show them. One reply of 778 tokens took 290 launches, by their width: "
+        "2 columns 31 launches of 2.89 ms, 3: 81 of 3.31, 4: 72 of 3.44, 5: 41 of 3.82, 6: 29 of 4.11, 7: 16 of 4.39, 8: 18 of 4.58. The plain step is 2.38 ms.\n")
 PROMPTS = ["248045,846,198,7734,1206,4838,264,2716,6160,13,248046,198,248045,74455,198", "785,6722,315,9625,374"]
 
 
@@ -90,15 +140,15 @@ class Live:
     """What the page shows: a state a new reader gets whole, and every change to it after that."""
     def __init__(self, page, journal, work):
         self.work, self.lock, self.readers, self.page, self.journal = work, threading.Lock(), [], page, journal
-        self.s = {"phase": "starting", "chat": False, "paused": work.paused(), "session": 0, "rounds": 0, "round": 0, "stage": "read", "active": None, "base_us": None, "tokens": 0, "secs": 0, "peak": 0, "writing": 0, "gpu": None, "cards": []}
+        self.s = {"phase": "nothing is running: choose a goal to start a session", "chat": False, "paused": True, "goal": None, "session": 0, "rounds": 0, "round": 0, "stage": "rest", "active": None, "base_us": None, "tokens": 0, "secs": 0, "peak": 0, "writing": 0, "gpu": None, "cards": []}
         me = self
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a): pass
             def do_GET(self):
                 path = self.path.split("?")[0].rstrip("/")
                 if path == "/self": return self.send(open(me.page, "rb").read(), "text/html; charset=utf-8")
-                if path == "/self/status": return self.send(json.dumps({k: me.s[k] for k in ("phase", "chat", "paused")}).encode(), "application/json")
-                if path == "/self/journal": return self.send(json.dumps([{k: x.get(k) for k in ("time", "round", "kernel", "stage", "idea", "verdict", "kept", "gain", "us", "base_us", "confirm", "errors", "reads", "reply", "session", "held")} for x in me.past()]).encode(), "application/json")
+                if path == "/self/status": return self.send(json.dumps({k: me.s[k] for k in ("phase", "chat", "paused", "goal")}).encode(), "application/json")
+                if path == "/self/journal": return self.send(json.dumps([{k: x.get(k) for k in ("time", "round", "kernel", "stage", "idea", "verdict", "kept", "gain", "us", "base_us", "confirm", "errors", "reads", "reply", "session", "held", "goal")} for x in me.past()]).encode(), "application/json")
                 if path == "/self/sessions": return self.send(json.dumps(me.work.sessions()).encode(), "application/json")
                 if path != "/self/events": return self.send_error(404)
                 self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store"); self.end_headers()
@@ -114,8 +164,14 @@ class Live:
                     with me.lock: me.readers.remove(q)
             def do_POST(self):
                 # a page of another site cannot send this type without asking first, and is never answered
-                if self.headers.get("Content-Type") != "application/json" or self.path not in ("/self/pause", "/self/continue"): return self.send_error(404)
-                self.rfile.read(min(4096, int(self.headers.get("Content-Length") or 0))); me.work.pause(self.path == "/self/pause"); self.send(b"{}", "application/json")
+                if self.headers.get("Content-Type") != "application/json" or self.path not in ("/self/pause", "/self/continue", "/self/chat"): return self.send_error(404)
+                try: b = json.loads(self.rfile.read(min(4096, int(self.headers.get("Content-Length") or 0))) or b"{}")
+                except ValueError: return self.send_error(400)
+                if not isinstance(b, dict): return self.send_error(400)
+                if self.path == "/self/chat": me.work.talk = bool(b.get("on"))
+                elif self.path == "/self/pause": me.work.pause(True)
+                elif not me.work.pause(False, b.get("goal")): return self.send_error(409)
+                self.send(b"{}", "application/json")
             def send(self, b, t):
                 self.send_response(200); self.send_header("Content-Type", t); self.send_header("Content-Length", str(len(b))); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(b)
         self.ratio, self.win, self.said = 3.4, [], 0.0           # characters a token, measured at every turn's end; the last second's text
@@ -176,39 +232,73 @@ class Work:
     def __init__(self, tree, pack, drafter, state):
         self.tree, self.pack, self.drafter, self.state = tree, pack, drafter, state
         os.makedirs(state, exist_ok=True)
-        self.src, self.v2 = (os.path.join(tree, "engine", x) for x in ("q4.cu", "v2.cu")); self.of = (None, ""); self.journal = os.path.join(state, "journal.jsonl")
+        self.of = (None, ""); self.journal = os.path.join(state, "journal.jsonl")
         dims = open(os.path.join(pack, "dims.txt")).read().strip()
         dd = " ".join(l.strip() for l in open(os.path.join(drafter, "dims.txt")) if not l.startswith("#"))
         self.flags = dims.split() + dd.split()
-        self.ckpt, self.flag = os.path.join(state, "round.json"), os.path.join(state, "at-work"); self.go = threading.Event(); self.ck, self.mx, self.width = None, threading.RLock(), 8
-        if not self.paused(): self.go.set()
+        self.ckpt = os.path.join(state, "round.json"); self.ck, self.mx, self.width = None, threading.RLock(), 8; self.long = os.path.join(state, "long-ids.txt")
+        self.go, self.up = threading.Event(), threading.Event()      # go: somebody has started the work; up: the card is ours and the work may use it
+        self.goal, self.talk, self.holds, self.ses = None, False, False, None; self.locker = os.environ.get("SELF_LOCK")
+        if not os.path.exists(self.long): sys.exit("there is no long-ids.txt in the state folder: 32,768 ids of a text, with commas between")
+        p = os.path.join(state, "session.json")
+        if os.path.exists(p): self.ses = json.load(open(p, encoding="utf-8")); self.goal = self.ses.get("goal", "decode")
         self.env = dict(os.environ); self.env["PATH"] = os.path.join(os.environ["CUDA_PATH"], "bin", "x64") + ";" + self.env["PATH"]
+        self.prover = proof.Runner(pack, drafter, self.env, tree, self.breath, self.up.is_set, self.long)
         self.server = None; self.live = Live(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "self.html"), self.journal, self)
+        if self.ses: self.live.set(goal=self.goal, session=self.ses["id"], phase="paused: the session waits for Continue")
 
     def past(self, kernel=None):
         if not os.path.exists(self.journal): return []
         r = [json.loads(l) for l in open(self.journal, encoding="utf-8")]
         return [x for x in r if kernel is None or x["kernel"] == kernel or x["kernel"] in PARTS.get(kernel, [{}])[0]]
 
-    # ---- pause and continue
-    def paused(self): return not os.path.exists(self.flag)
+    # ---- start, pause and continue
+    def pause(self, on, goal=None):
+        """False if it cannot start: a new session needs a goal, and one that is open keeps its own"""
+        if on: self.go.clear(); self.up.clear()
+        else:
+            if self.ses is None and self.goal is None:
+                if goal not in GOALS: return False
+                self.goal = goal
+            self.talk = False; self.go.set()
+        self.live.set(paused=on, goal=self.goal); return True
 
-    def pause(self, on):
-        if on:
-            if os.path.exists(self.flag): os.remove(self.flag)
-            self.go.clear()
-        else: open(self.flag, "w").close(); self.go.set()
-        self.live.set(paused=on)
+    def lock(self, take, what=""):
+        """the card, shared with other work: taken before anything is started on it"""
+        if not self.locker or take == self.holds: self.holds = take; return True
+        who = "slipstream self-work"; sh = os.path.join(os.environ.get("ProgramFiles", ""), "Git", "bin", "bash.exe"); sh = sh if os.path.exists(sh) else shutil.which("bash")
+        ask = lambda *a: subprocess.run([sh, self.locker, *a], capture_output=True, text=True, errors="replace")
+        if not take: self.holds = ask("free", who).returncode != 0; return not self.holds
+        while self.go.is_set() or self.talk:
+            now = ask("who").stdout.strip()
+            if now.startswith(who): ask("free", who); continue     # left by a run of this program that was killed
+            if now == "free" and ask("take", who, what).returncode == 0: self.holds = True; return True
+            time.sleep(1)
+        return False
 
-    def breath(self, keep=False):
-        """between two steps: while paused the engine is up for the chat, and the work waits here. keep: the next step wants it too"""
-        if self.go.is_set(): return
-        was, down = {k: self.live.s[k] for k in ("phase", "stage", "active")}, self.server is None
-        self.live.set(phase="paused: starting the engine for the chat" if down else "paused: the chat has the engine", stage="rest", active=None)
-        if down: self.serve(); self.live.set(phase="paused: the chat has the engine")
-        self.go.wait()
-        if down and not keep: self.stop()
-        self.live.set(**was)
+    def breath(self):
+        """between two steps: goes on at once while the work is on; else the card is emptied, and this waits until somebody starts it"""
+        if self.up.is_set(): return
+        was, served = {k: self.live.s[k] for k in ("phase", "stage", "active")}, self.server is not None
+        rest = "paused: the session waits for Continue" if self.ses else "nothing is running: choose a goal to start a session"
+        while True:
+            if not self.go.is_set():
+                if not self.talk:
+                    self.stop(); self.lock(False)
+                    if self.live.s["phase"] != rest: self.live.set(phase=rest, stage="rest", active=None)
+                elif self.server is None:
+                    self.live.set(phase="waiting for the card, for the chat", stage="rest", active=None)
+                    if self.lock(True, "the chat alone, until it is closed"):
+                        self.live.set(phase="starting the engine for the chat"); self.serve(); self.live.set(phase="the chat has the engine")
+                time.sleep(0.2); continue
+            if not self.holds: self.live.set(phase="waiting for the card: other work has it")
+            if not self.lock(True, f"a session of {self.goal}, until it is paused or over"): continue
+            if served and self.server is None: self.serve()
+            elif not served: self.stop()
+            self.up.set()
+            if self.go.is_set(): break
+            self.up.clear()                                       # paused in the same moment
+        self.live.set(**(was if self.ses else {"phase": "a session begins"}))
 
     def wait(self, fs):
         while not all(f.done() for f in fs): self.breath(); time.sleep(0.1)
@@ -266,7 +356,7 @@ class Work:
         def now(x): self.live.mark(kernel, status=x)
         while turn + 1 < READS + 3:
             with self.mx: talk.update(turn=turn + 1, used=used, text=text); self.save()
-            self.go.wait(); turn += 1; shown = self.live.steps(kernel); now("reading")
+            self.up.wait(); turn += 1; shown = self.live.steps(kernel); now("reading")
             b = {"messages": msgs, "max_tokens": 7000, "reasoning_effort": "low", "stream": True, "stream_options": {"include_usage": True}}
             if not free and turn <= READS + 1: b["tools"] = TOOLS          # also when the reading is over: the engine goes on from what it has read
             q = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions", json.dumps(b).encode(), {"Content-Type": "application/json"})
@@ -277,7 +367,7 @@ class Work:
             self.live.writing(1)
             try:
                 for l in urllib.request.urlopen(q, timeout=300):
-                    if not self.go.is_set(): dropped = True; break
+                    if not self.up.is_set(): dropped = True; break
                     if not l.startswith(b"data: {"): continue
                     d = json.loads(l[6:]); u = d.get("usage")
                     if u: self.live.turn_done(chars, u); used = {"completion_tokens": used["completion_tokens"] + u["completion_tokens"], "tokens_per_second": u.get("tokens_per_second") or 0}
@@ -314,7 +404,8 @@ class Work:
     @staticmethod
     def kernel(src, name):
         """start and end of the definition of a kernel, or of a helper: from its template line, if any, to the closing brace"""
-        m = re.search(r"(?:^template [^\n]*\n)?^(?:__global__ void (?:__\w+__\([^)]*\) )?|__device__ __forceinline__ \w+ )" + name + r"\(", src, re.M)
+        m = re.search(r"(?:^template [^\n]*\n)?^(?:__global__ void (?:__\w+__\([^)]*\) )*|__device__ __forceinline__ \w+ )" + name + r"\(", src, re.M)
+        if not m: raise ValueError(name + " is not in the source")
         i = src.index("{", src.index(")", m.end())); d = 0
         for j in range(i, len(src)):
             d += {"{": 1, "}": -1}.get(src[j], 0)
@@ -327,7 +418,7 @@ class Work:
             m = list(re.finditer(CONST[key[1:]], src, re.M)); assert len(m) == 1, key
             return m[0].span(1)
         if "@" in key:
-            name, i = key.split("@"); return list(re.finditer(name + r"(?:<[^<>;]*>)?<<<.*?>>>", src[:src.index(MARK)]))[int(i)].span()
+            name, i = key.split("@"); return list(re.finditer(name + r"(?:<[^<>;]*>)?<<<.*?>>>", src[:src.index("//@@ v2.cu\n")]))[int(i)].span()
         a, _, e = self.kernel(src, key); return a, e
 
     def get(self, src, key): return src[slice(*self.span(src, key))]
@@ -402,13 +493,11 @@ class Work:
 
     def build(self, src, tag, main=None):
         """main: another source that includes q4.cu (the server), built around this one"""
-        cu, exe = (os.path.join(self.tree, "engine", f"self_{tag}" + x) for x in (".cu", ".exe"))
-        q4, v2 = src.split(MARK); inc = '#include "v2.cu"'; made = [cu, cu[:-3] + "_v2.cu"]; assert q4.count(inc) == 1
-        for x, text in zip(made, (q4.replace(inc, f'#include "self_{tag}_v2.cu"'), v2)): open(x, "w", encoding="utf-8", newline="").write(text)
+        at = lambda n: os.path.join(self.tree, "engine", n); fs = self.split(src); mine = lambda n: f"self_{tag}.cu" if n == "q4.cu" else f"self_{tag}_{n}"; cu, exe, made = at(mine("q4.cu")), at(f"self_{tag}.exe"), []
+        def ours(text): return re.sub(r'^#include "([\w.]+)"', lambda m: f'#include "{mine(m[1])}"' if m[1] in fs else m[0], text, flags=re.M)
+        for n, text in fs.items(): made.append(at(mine(n))); open(made[-1], "w", encoding="utf-8", newline="").write(ours(text))
         if main:
-            m = open(os.path.join(self.tree, "engine", main), encoding="utf-8", newline="").read(); inc = '#include "q4.cu"'
-            if m.count(inc) != 1: return None, main + " does not include q4.cu once"
-            cu = cu[:-3] + "_main.cu"; open(cu, "w", encoding="utf-8", newline="").write(m.replace(inc, f'#include "self_{tag}.cu"')); made.append(cu)
+            cu = at(f"self_{tag}_main.cu"); made.append(cu); open(cu, "w", encoding="utf-8", newline="").write(ours(open(at(main), encoding="utf-8", newline="").read()))
         if os.path.exists(exe): os.remove(exe)
         tmp = os.path.join(self.state, "tmp-" + tag); os.makedirs(tmp, exist_ok=True)
         vc = r'"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul && '
@@ -417,10 +506,11 @@ class Work:
         for x in (*made, exe[:-4] + ".exp", exe[:-4] + ".lib"):
             if os.path.exists(x): os.remove(x)
         if os.path.exists(exe): return exe, None
-        err, seen = [], (q4.splitlines(), v2.splitlines())
+        err = []
         for l in (p.stdout + p.stderr).splitlines():
             if "error" not in l: continue
-            l = l.split("\\")[-1]; m = re.match(r"self_\w+?(_v2)?\.cu\((\d+)\)", l); ls = seen[bool(m and m[1])]; err.append(l + (f"\n  at: {ls[int(m[2]) - 1].strip()[:200]}" if m and int(m[2]) <= len(ls) else ""))
+            l = l.split("\\")[-1]; m = re.match(r"(self_[\w.]+)\((\d+)\)", l); n = next((n for n in fs if m and mine(n) == m[1]), None); ls = fs[n].splitlines() if n else []
+            err.append(l + (f"\n  at: {ls[int(m[2]) - 1].strip()[:200]}" if n and int(m[2]) <= len(ls) else ""))
         return None, "\n".join(err[:6])[:2000] or "no output"
 
     # ---- the trial
@@ -431,9 +521,9 @@ class Work:
             while True:
                 try: out = p.communicate(timeout=0.3)[0]; return out if p.returncode == 0 else None
                 except subprocess.TimeoutExpired:
-                    if self.go.is_set() and time.time() < end: continue
+                    if self.up.is_set() and time.time() < end: continue
                     p.kill(); p.communicate(); break
-            if self.go.is_set(): return None
+            if self.up.is_set(): return None
 
     def run(self, exe, prompt, new, draft=False):
         """the tokens and the time of a token in microseconds"""
@@ -447,27 +537,65 @@ class Work:
         return {s: float(m[1]) for s in stages for m in [re.search(r"^\s*" + re.escape(s) + r"\s+([\d.]+) us ", out, re.M)] if m}
 
     def map(self, src):
-        """where the step's time goes: every stage's own time, and what the step gains when it is left out. Measured once for a source"""
-        p, h = os.path.join(self.state, "map.json"), hashlib.sha256(src.encode()).hexdigest()
+        """where the goal's time or memory goes. Measured once for a source and a goal"""
+        g = self.goal; p, h = os.path.join(self.state, f"map-{g}.json"), hashlib.sha256(src.encode()).hexdigest()
         if os.path.exists(p):
             m = json.load(open(p, encoding="utf-8"))
             if m["of"] == h: return m
-        self.live.set(phase="measuring where the step's time goes", stage="plan", active=None); exe, err = self.build(src, "map")
+        self.live.set(phase="measuring where the " + ("memory" if g == "size" else "time") + " goes", stage="plan", active=None); exe, err = self.build(src, "map")
         if not exe: sys.exit("the engine does not build: " + err)
-        self.breath(); self.stop(); names = re.findall(r"^stage: (.+?)\s*$", self.out(exe, PROMPTS[0], 2, Q4_SKIP="?") or "", re.M)
-        us = lambda skip: float((re.search(r"([\d.]+) best", self.out(exe, PROMPTS[0], 200, Q4_SKIP=skip) or "") or [0, "nan"])[1])
-        whole = st.median(us("none") for _ in range(3)); alone = self.alone(exe, names); step = self.run(exe, PROMPTS[0], 400)[1]
-        if not names or not step: sys.exit("the map could not be measured")
-        m = {"of": h, "step": step, "stages": sorted(([s, whole - us(s), alone.get(s)] for s in names), key=lambda x: -x[1])}
-        os.remove(exe); json.dump(m, open(p, "w", encoding="utf-8"), ensure_ascii=False); log("the map is measured"); return m
+        self.breath(); self.stop()
+        if g == "decode":                                        # every stage's own time, and what the step gains when it is left out
+            names = re.findall(r"^stage: (.+?)\s*$", self.out(exe, PROMPTS[0], 2, Q4_SKIP="?") or "", re.M)
+            us = lambda skip: float((re.search(r"([\d.]+) best", self.out(exe, PROMPTS[0], 200, Q4_SKIP=skip) or "") or [0, "nan"])[1])
+            whole = st.median(us("none") for _ in range(3)); alone = self.alone(exe, names); step = self.run(exe, PROMPTS[0], 400)[1]; stages = sorted(([s, whole - us(s), alone.get(s)] for s in names), key=lambda x: -x[1])
+        elif g == "size":
+            got = self.prover.memory(exe); lines = self.split(src)["q4.cu"].splitlines(); step = got and got[0]; stages = [[f"line {n}", mb, lines[n - 1].strip()[:700]] for n, mb in sorted(got[1], key=lambda x: -x[1])[:14]] if got else []
+        else: step = st.median(self.prover.steps(exe, GOALS[g][1][0])[1] or [0]); stages = [[s, us, None] for s, us in self.prover.stages(exe, GOALS[g][1][0])]
+        if not stages or not step: sys.exit("the map could not be measured")
+        m = {"of": h, "step": step, "stages": stages}; os.remove(exe); json.dump(m, open(p, "w", encoding="utf-8"), ensure_ascii=False); log("the map is measured"); return m
 
     def chart(self, part):
-        m = self.where
+        m, g = self.where, self.goal; here = lambda s: "   <- this part" if s in PARTS[part][1] else ""
+        if g == "size": return f"What the engine keeps and works in beside its weights, at a context of 32K and launches of up to 4,096 columns: {m['step']:,.0f} MB. The lines of q4.cu that ask for the most, and what they say (B8 columns a launch, T8 columns a slice, NS streams, J = 8 B8 jobs):\n" + "\n".join(f"- {s}: {mb:,.0f} MB: {text}" for s, mb, text in m["stages"]) + "\n"
+        if g != "decode": return f"The map of {UNIT[GOALS[g][1][0]]} ({m['step'] / 1000:.1f} ms, 30 DeltaNet and 10 attention layers), each stage by the card's own clock and all its launches together; here every stage waits for the one before, so the sum is longer:\n" + "\n".join(f"- {s}: {us / 1000:.2f} ms" + here(s) for s, us, _ in m["stages"]) + "\n"
         return (f"The map of one step ({m['step']:.0f} us, 30 DeltaNet and 10 attention layers; an empty kernel's launch is 0.35 us). For each stage: how much shorter the step gets when the stage is left out, "
                 "and its time when it is run by itself with a full wait around it. The first is what it costs where it stands (some stages run beside each other, and leaving out the router's choice also leaves the experts without work):\n"
-                + "\n".join(f"- {s}: {d:.0f} us in place, " + (f"{a:.0f} us alone" if a else "not timed alone") + ("   <- this part" if s in PARTS[part][1] else "") for s, d, a in m["stages"]) + "\n")
+                + "\n".join(f"- {s}: {d:.0f} us in place, " + (f"{a:.0f} us alone" if a else "not timed alone") + here(s) for s, d, a in m["stages"]) + "\n")
 
-    def tokens(self, exe): return [self.run(exe, p, 200)[0] for p in PROMPTS] + [self.run(exe, PROMPTS[0], 200, True)[0]]
+    def proves(self, base, exe, runs, card, need, most):
+        """is exe better than base by this session's goal, and no worse by the others? (held, the gain in per cent, in words). runs: the pairs there are, which it goes on from"""
+        def tell(q):
+            self.save(); self.keep_ses(); self.live.mark(card, laps=[p["b"] for p in q["pairs"]], base=[p["a"] for p in q["pairs"]], gain=q["gain"], unit=UNIT[q["metric"]], status=f"pair {len(q['pairs'])}, {UNIT[q['metric']]}: {q['gain']:+.2f} %, evidence {q['evidence']:.2g} of {need if q['floor'] > 0 else 20}")
+        own = GOALS[self.goal][1]; said, won, gains = [], None, {}; a, b = self.prover.memory(base), self.prover.memory(exe)
+        if not a or not b: return False, None, "the memory could not be measured"
+        less = a[0] - b[0]; room = f"{abs(less):,.0f} MB {'less' if less >= 0 else 'more'} memory of {a[0]:,.0f}"
+        if self.goal == "size":
+            gain = 100 * less / a[0]
+            if less < WORTH: return False, gain, f"{room}: not worth it"
+        elif less < -SLACK: return False, None, f"it needs {room}"
+        for m in own:
+            q = proof.prove(self.prover, base, exe, m, 0.05, need, most=most, ds=runs[m], tell=tell); said.append(proof.words(q)); gains[m] = q["gain"]
+            if q["state"] == "proven": won = m; break
+            if q["state"] != "not proven" and (q["state"] != "not faster" or q["gain"] < -0.3): break
+        if own and not won: return False, gains[own[0]], "; ".join(said)
+        said = said[-1:]
+        for m in UNIT:                                           # everything else the engine does: not slower
+            if m == won: continue
+            q = proof.prove(self.prover, base, exe, m, -0.3, 20, most=most, ds=runs[m], tell=tell); said.append(proof.words(q))
+            if q["state"] != "proven": return False, gains.get(won, 0.0), "; ".join(said)
+        return True, gain if self.goal == "size" else gains[won], "; ".join(said + [room] if abs(less) >= 1 else said)
+
+    def worth(self, base, exe):
+        """a change that says other things: what it would win, in one look, for a person to decide about"""
+        if self.goal == "size":
+            a, b = self.prover.memory(base), self.prover.memory(exe); return (100 * (a[0] - b[0]) / a[0], f"{a[0] - b[0]:,.0f} MB less") if a and b else (0.0, "")
+        m = {"decode": "plain"}.get(self.goal, GOALS[self.goal][1][0]); n, d = proof.LEAST[m], []           # drafts are other drafts when the text is another: only a plain step compares
+        for _ in range(2):
+            a, b = self.prover.steps(base, m)[1], self.prover.steps(exe, m)[1]
+            if min(len(a), len(b)) < n: return 0.0, ""
+            d.append(100 * (1 - st.median(b) / st.median(a)))
+        return min(d), f"{UNIT[m]} {min(d):+.2f} %"
 
     def replies(self):
         r = []
@@ -493,12 +621,13 @@ class Work:
 
     def part(self, src, c):
         """what the model is shown of a part"""
-        k = c["kernel"]; kernels, _, consts = PARTS[k]; q = "The kernels of this part:\n\n" + "\n\n".join(self.get(src, x) for x in kernels) + "\n"
+        k = c["kernel"]; kernels, _, consts = PARTS[k]; q = f"The goal of this session: {GOALS[self.goal][2]}.\n\n" + ("The kernels of this part:\n\n" + "\n\n".join(self.get(src, x) for x in kernels) + "\n" if kernels else "This part has no kernel to change, only constants.\n")
         if self.launches(k): q += "\nTheir launches in a step, (blocks, threads, shared bytes, stream):\n" + "\n".join(f"LAUNCH {i}: " + self.get(src, x).replace("<<<", "(").replace(">>>", ")") for i, x in enumerate(self.launches(k), 1)) + "\n"
-        else: q += "\nThis part has no LAUNCH of its own: the host works out its blocks and warps from the constants, which SET changes.\n"
+        elif kernels: q += "\nThis part has no LAUNCH that can be changed: the host works out its blocks and warps" + (" from the constants, which SET changes.\n" if consts else ".\n")
         if consts: q += "\nConstants:\n" + "\n".join(f"{x} = {self.get(src, '=' + x)}" for x in consts) + "\n"
         if k in ("products", "experts"): q += "\nIts launch is laid out by the host: RW * SL warps a block, SL = min(K / 512, " + ("Q4_SLMAX), RW = max(1, Q4_MMW / SL)" if k == "products" else "4), RW = max(1, Q4_MXW / SL)") + ", one block for every RW * 16 rows.\n"
-        q += "\nThe sizes everything is built with: " + " ".join(x[2:] for x in self.flags if x.startswith("-DQ4_")) + "\n\n" + self.chart(k); logs = [x["log"] for x in self.sessions()][-2:]; old = self.past(k)
+        if k.startswith("chat"): q += CHAT
+        q += "\nThe sizes everything is built with: " + " ".join(x[2:] for x in self.flags if x.startswith("-DQ4_")) + "\n\n" + self.chart(k); logs = [x["log"] for x in self.sessions() if x.get("goal", "decode") == self.goal][-2:]; old = self.past(k)
         if logs: q += "\nThe logs of the last sessions:\n" + "\n\n".join(logs)[-3500:] + "\n"
         if old: q += "\nAlready tried on this part; the same change is refused:\n" + "\n".join(f"- {x['idea'][:260]} RESULT: {x['verdict']}" for x in old[-12:]) + "\n"
         seen = [f"- {e['idea'][:260]} RESULT: {e['result']}" for x in old[-4:] for e in x.get("exps", []) if e.get("result")]
@@ -530,19 +659,32 @@ class Work:
         jobs = [pool.submit(self.build, self.put(src, e["new"]), f"{k}_x{i}") for k, i, e in todo]; built = [j.result() for j in jobs]
         if b and not b.result()[0]: sys.exit("the baseline does not build: " + b.result()[1])
         self.ck["base"] = True; self.save()
-        self.breath(); self.stop(); self.live.set(phase=f"round {n}: running {len(todo)} experiments"); want, before = self.run(bexe, PROMPTS[0], 400); own = self.alone(bexe, [s for p in PARTS.values() for s in p[1]])
-        if not want: sys.exit("the baseline does not run")
+        self.breath(); self.stop(); self.live.set(phase=f"round {n}: running {len(todo)} experiments"); look = self.look_decode if self.goal == "decode" else self.look; first = look(bexe, [s for k in state for s in PARTS[k][1]] if state else [])
+        if not first: sys.exit("the baseline does not run")
         for (k, i, e), (exe, err) in zip(todo, built):
             self.live.put(active=k); self.live.mark(k, status="running its experiment")
             if not exe: e["result"] = "does not build: " + err[:300]
-            else:
-                got, u = self.run(exe, PROMPTS[0], 400); after = self.run(bexe, PROMPTS[0], 400)[1]; b = (before + after) / 2; before = after
-                if not got: e["result"] = "crashed or hung"
-                else:
-                    t = self.alone(exe, PARTS[k][1])
-                    e["result"] = f"step {u:.0f} us against {b:.0f} ({100 * (b - u) / b:+.2f} % speed), the tokens " + ("stay the same" if got == want else "change") + "; alone: " + ", ".join(f"{s} {v:.0f} us (was {own.get(s, 0):.0f})" for s, v in t.items())
-                os.remove(exe)
+            else: now = look(exe, PARTS[k][1], first); e["result"] = now or "crashed or hung"; os.remove(exe)
             self.live.add(k, "good" if exe else "bad", f"Experiment: {e['idea']}\n{e['result']}"); self.live.mark(k, status="its experiments are done"); log(f"  {k} experiment: {e['result'][:170]}"); self.save()
+
+    def look_decode(self, exe, stages, first=None):
+        """one look at a step and at launches with drafts: the engine as it is (no first), or in words what another one does beside it"""
+        got, u = self.run(exe, PROMPTS[0], 400); talk, now = self.prover.steps(exe, "chat") if got else (None, [])
+        if not got or not talk: return None
+        t = self.alone(exe, stages)
+        if not first: return {"exe": exe, "got": got, "us": u, "talk": talk, "now": now, "own": t}
+        b = (first["us"] + self.run(first["exe"], PROMPTS[0], 400)[1]) / 2; same = got == first["got"] and talk == first["talk"]
+        chat = f"with drafts {proof.step_by_step(first['now'], now):+.2f} % speed (one pair, the noise is 0.2 %)" if talk == first["talk"] else f"with drafts a launch is {st.median(now):.0f} us against {st.median(first['now']):.0f}, but it drafts other tokens, so the widths differ"
+        return f"step {u:.0f} us against {b:.0f} ({100 * (b - u) / b:+.2f} % speed), {chat}, the tokens " + ("stay the same" if same else "change") + ("; alone: " if t else "") + ", ".join(f"{s} {v:.0f} us (was {first['own'].get(s, 0):.0f})" for s, v in t.items())
+
+    def look(self, exe, stages, first=None):
+        """the same for a long prompt, a next turn or the memory"""
+        m = (GOALS[self.goal][1] or ("prefill",))[0]; got, now = self.prover.steps(exe, m); mem = self.prover.memory(exe) if got else None
+        if not mem: return None
+        t = {} if self.goal == "size" else {s: us for s, us in self.prover.stages(exe, m) if s in stages}
+        if not first: return {"got": got, "now": now, "own": t, "mem": mem[0]}
+        return (f"{UNIT[m]} {st.median(now) / 1000:.2f} ms against {st.median(first['now']) / 1000:.2f} ({proof.step_by_step(first['now'], now):+.2f} % speed, one look, the noise is {proof.NOISE[m]} %), memory {mem[0]:,.0f} MB against {first['mem']:,.0f}, the tokens "
+                + ("stay the same" if got == first["got"] else "change") + ("; by stage: " if t else "") + ", ".join(f"{s} {v / 1000:.2f} ms (was {first['own'].get(s, 0) / 1000:.2f})" for s, v in t.items()))
 
     def propose(self, n, src, c, attempt):
         """one part's change: asked for, checked by the rules, and noted"""
@@ -569,8 +711,8 @@ class Work:
             ck = json.load(open(self.ckpt, encoding="utf-8"))
             if ck.get("src") != src or ck.get("n") != n or ck.get("session") != self.ses["id"]: ck = None    # the engine has changed under it: the round starts over
         if not ck:
-            picks = sorted(PARTS, key=lambda k: sum(x["kernel"] == k for x in self.past()))[:count]
-            ck = {"n": n, "session": self.ses["id"], "src": src, "state": {k: {"kernel": k, "stage": ", ".join(PARTS[k][1]), "errors": [], "tries": 0} for k in picks}, "want": None, "t": None, "pairs": {}, "cards": [], "tokens": 0, "secs": 0, "peak": 0}
+            picks = sorted(GOALS[self.goal][0], key=lambda k: sum(x["kernel"] == k for x in self.past()))[:count]
+            ck = {"n": n, "session": self.ses["id"], "src": src, "state": {k: {"kernel": k, "stage": ", ".join(PARTS[k][1]), "errors": [], "tries": 0} for k in picks}, "want": None, "pairs": {}, "cards": [], "tokens": 0, "secs": 0, "peak": 0}
         self.ck = ck; state = ck["state"]; self.known = self.tried(src); file = lambda tag: os.path.join(self.tree, "engine", f"self_{tag}.exe")
         self.live.set(round=n, cards=ck["cards"], tokens=ck["tokens"], secs=ck["secs"], peak=ck["peak"], active=None, stage="plan", phase=f"round {n}: starting the engine"); self.where = self.map(src)
         ready = lambda c: c.get("built") and os.path.exists(file(c["kernel"]))
@@ -611,45 +753,60 @@ class Work:
         self.breath(); self.stop(); bexe = file("base")
         self.live.set(phase=f"round {n}: checking that the tokens stay the same (the chat is away while the card is used)", stage="check")
         if not ck["want"]:
-            want = self.tokens(bexe)
-            if None in want: sys.exit("the baseline does not run")
+            want = self.prover.checks(bexe)
+            if None in want or len(want) < 9: sys.exit("the baseline does not run")
+            if len(set(want[6:])) > 1: sys.exit("the widths of a prompt do not agree")
             ck["want"] = want; self.save()
         for k, c in state.items():
             if "same" in c: continue
             if not ready(c): c["same"] = False; c["verdict"] = "never built"; continue
-            self.live.put(active=k); self.live.mark(k, status="checking its tokens"); got = self.tokens(file(k)); c["same"] = got == ck["want"]
-            if c["same"]: self.live.add(k, "good", "the same tokens on all three checks"); self.live.mark(k, status="same tokens")
-            else: c["verdict"] = "crashed or hung" if None in got else "changed the tokens"; self.live.add(k, "bad", c["verdict"]); self.live.mark(k, status=c["verdict"])
+            self.live.put(active=k); self.live.mark(k, status="checking its tokens"); got = self.prover.checks(file(k), ck["want"]); c["same"] = got == ck["want"]
+            if c["same"]: self.live.add(k, "good", f"the same tokens in all {len(got)} checks"); self.live.mark(k, status="same tokens")
+            else:
+                c["verdict"] = "crashed or hung" if None in got else "changed the tokens"
+                if None not in got:
+                    c["would"], what = self.worth(bexe, file(k))
+                    if c["would"] > 1: c["verdict"] += f", with {what}: for a person to decide about, after a quality run"; self.ask_person(n, c)
+                self.live.add(k, "bad", c["verdict"]); self.live.mark(k, status=c["verdict"])
             self.save()
-        live = [k for k, c in state.items() if c["same"]]; t = ck["t"] = ck["t"] or {k: [] for k in ["base"] + live}
-        for i in range(3):
-            self.live.set(phase=f"round {n}: timing {len(live)} candidates, lap {i + 1} of 3", stage="time")
-            for k in t:
-                if len(t[k]) > i: continue
-                self.live.put(active=None if k == "base" else k); t[k].append(self.run(file(k), PROMPTS[0], 400)[1]); self.save()
-                for q in live: self.live.mark(q, laps=t[q], base=t["base"], status="being timed")
-        b = st.median(t["base"]); self.live.set(base_us=b)
-        for k in live:
-            gain = 100 * (b - st.median(t[k])) / b; state[k].update(us=t[k], base_us=t["base"], gain=gain, verdict=f"same tokens, {gain:+.2f} % speed")
-        for k in sorted((k for k in live if state[k]["gain"] > 0.4), key=lambda k: -state[k]["gain"]):
-            self.live.set(phase=f"round {n}: {k} looks faster, six more pairs to be sure", active=k); c = state[k]
-            g, wins, c["confirm"] = self.pairs(bexe, file(k), ck["pairs"].setdefault(k, [[], []]), k); c["gain"] = g; c["held"] = g > 0.3 and wins >= 5
-            if c["held"]: c["drafted"] = self.drafts(bexe, file(k)); c["held"] = c["drafted"] > -1
-            c["verdict"] = f"same tokens, {g:+.2f} % speed over six more pairs ({wins} won), " + (f"{c['drafted']:+.2f} % with drafts, " if "drafted" in c else "") + ("held" if c["held"] else "did not hold")
+        b = ck["plain"] = ck.get("plain") or (self.run(bexe, PROMPTS[0], 400)[1] if self.goal == "decode" else self.where["step"]); self.save(); self.live.set(stage="time", **({"base_us": b} if self.goal == "decode" else {})); near = self.ses.setdefault("near", [])
+        near[:] = [x for x in near if x["of"] == self.sign(src, {})]
+        def judge(k, c, exe):
+            self.live.set(phase=f"round {n}: is {k} better? Pairs until it is proven, or not worth going on", active=k); runs = ck["pairs"].setdefault(k, {m: [] for m in UNIT})
+            c["held"], c["gain"], said = self.proves(bexe, exe, runs, k, 200, 40); c.update(proof=runs, base_us=[b], confirm=[[p[x] for p in runs[(GOALS[self.goal][1] or ("chat",))[0]]] for x in "ab"], verdict=f"same tokens, {said}" + (": held" if c["held"] else "")); self.save()
+        for k in [k for k, c in state.items() if c["same"] and "verdict" not in c]:
+            c = state[k]; judge(k, c, file(k))
+            if not c["held"] and GOALS[self.goal][1] and (c["gain"] or 0) > 0.05 and len(c["proof"][GOALS[self.goal][1][0]]) >= 3: near[:] = [x for x in near if x["kernel"] != k] + [{"kernel": k, "round": n, "gain": c["gain"], "idea": c["idea"], "new": c["new"], "of": self.sign(src, {})}]; self.keep_ses()
+        # small gains that could not be proven one by one, as one engine
+        if any(x["round"] == n for x in near) and not any(c.get("held") for c in state.values()) and "together" not in state:
+            new, who = {}, []
+            for x in sorted(near, key=lambda x: -x["gain"]):
+                if not set(new) & set(x["new"]): new.update(x["new"]); who.append(x)
+            sign = self.sign(src, new)
+            if len(who) > 1 and sign not in self.known:
+                c = {"kernel": "together", "stage": ", ".join(x["kernel"] for x in who), "idea": "Small gains as one change: " + "; ".join(f"{x['kernel']} ({x['gain']:+.2f} %): {x['idea'][:200]}" for x in who), "new": new, "sign": sign, "exps": [], "errors": [], "tries": 0}
+                self.live.card("together", c["stage"]); self.live.mark("together", idea=c["idea"], status="being built"); exe, err = self.build(self.put(src, new), "together")
+                got = self.prover.checks(exe, ck["want"]) if exe else None; c["same"] = got == ck["want"]
+                if c["same"]: judge("together", c, exe)
+                else: c["verdict"] = "together they do not build" if not exe else "crashed or hung" if None in got else "changed the tokens"
+                state["together"] = c; self.save()
         now = src
         for k, c in state.items():
             if not c.get("held"): continue
-            now = self.put(now, c["new"]); self.ses["held"].append({"kernel": k, "round": n, "idea": c["idea"], "gain": c["gain"], "new": c["new"]}); self.write(now)
-            self.commit(f"{k}: {c['idea']}\n\nProposed by the served Qwen4 35B-A3B: same tokens, {c['gain']:+.2f} % over six pairs.", "engine/q4.cu", "engine/v2.cu")
+            now = self.put(now, c["new"]); self.ses["held"].append({"kernel": k, "round": n, "idea": c["idea"], "gain": c["gain"], "new": c["new"], "verdict": c["verdict"], "proof": c["proof"]}); self.write(now)
+            self.commit(f"{k}: {c['idea']}\n\nProposed by the served Qwen4 35B-A3B: {c['verdict']}.", *self.names())
         with open(self.journal, "a", encoding="utf-8") as f:
             for k, c in state.items():
-                x = {q: v for q, v in c.items() if q not in ("built", "same", "tries", "talk")}; x.update(round=n, session=self.ses["id"], time=time.strftime("%Y-%m-%d %H:%M"))
+                x = {q: v for q, v in c.items() if q not in ("built", "same", "tries", "talk")}; x.update(round=n, session=self.ses["id"], goal=self.goal, time=time.strftime("%Y-%m-%d %H:%M"))
                 f.write(json.dumps(x, ensure_ascii=False) + "\n"); log(f"  {k}: {c['verdict']}")
         for k, c in state.items():
             self.live.add(k, "kept" if c.get("held") else "verdict", c["verdict"]); self.live.mark(k, status="held" if c.get("held") else "did not go on", gain=c.get("gain"), verdict=c["verdict"])
             if os.path.exists(file(k)): os.remove(file(k))
-        self.ses["done"] += 1; self.keep_ses(); os.remove(self.ckpt); os.remove(bexe); log(f"round {n}: baseline {b:.1f} us a step")
+        self.ses["done"] += 1; self.keep_ses(); os.remove(self.ckpt); os.remove(bexe); log(f"round {n}: baseline {b:.1f}")
 
+    def ask_person(self, n, c):
+        """a change that is better and says other things: kept apart, with its code. Nothing here takes it in"""
+        with open(os.path.join(self.state, "to-decide.jsonl"), "a", encoding="utf-8") as f: f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M"), "session": self.ses["id"], "round": n, "goal": self.goal, "kernel": c["kernel"], "idea": c["idea"], "would": c["would"], "verdict": c["verdict"], "new": c["new"]}, ensure_ascii=False) + "\n")
 
     # ---- the session
     def git(self, *a): return subprocess.run(["git", *a], cwd=self.tree, capture_output=True, text=True, check=True).stdout.strip()
@@ -658,12 +815,20 @@ class Work:
         self.git("add", "--", *files)
         if self.git("diff", "--cached", "--name-only"): self.git("-c", "user.email=" + self.git("log", "-1", "--format=%ae"), "commit", "-q", "-m", text)
 
-    def source(self): return MARK.join(open(p, encoding="utf-8", newline="").read().replace("\r\n", "\n") for p in (self.src, self.v2))
+    def names(self):
+        """the files that make up the engine's source, as the commits name them"""
+        return ["engine/q4.cu"] + sorted("engine/" + os.path.basename(p) for p in glob.glob(os.path.join(self.tree, "engine", "q4_*.cuh"))) + ["engine/v2.cu"]
+
+    @staticmethod
+    def split(src):
+        x = MARK.split(src)[1:]; return dict(zip(x[::2], x[1::2]))
+
+    def source(self): return "".join(f"//@@ {os.path.basename(n)}\n" + open(os.path.join(self.tree, n), encoding="utf-8", newline="").read().replace("\r\n", "\n") for n in self.names())
 
     def write(self, src):
-        for p, text in zip((self.src, self.v2), src.split(MARK)):
-            nl = "\r\n" if "\r\n" in open(p, encoding="utf-8", newline="").read() else "\n"
-            open(p, "w", encoding="utf-8", newline="").write(text.replace("\n", nl))
+        for n, text in self.split(src).items():
+            p = os.path.join(self.tree, "engine", n); was = open(p, encoding="utf-8", newline="").read(); nl = "\r\n" if "\r\n" in was else "\n"
+            if was.replace("\r\n", "\n") != text: open(p, "w", encoding="utf-8", newline="").write(text.replace("\n", nl))
 
     def sessions(self):
         p = os.path.join(self.state, "sessions.jsonl"); return [json.loads(l) for l in open(p, encoding="utf-8")] if os.path.exists(p) else []
@@ -671,40 +836,32 @@ class Work:
     def keep_ses(self):
         p = os.path.join(self.state, "session.json"); json.dump(self.ses, open(p + ".new", "w", encoding="utf-8"), ensure_ascii=False); os.replace(p + ".new", p)
 
-    def pairs(self, base, exe, xy, card):
-        """six runs each, interleaved, going on from the ones there are: the gain in per cent, the pairs won, the times"""
-        x, y = xy
-        while len(y) < 6:
-            if len(x) == len(y): x.append(self.run(base, PROMPTS[0], 400)[1])
-            y.append(self.run(exe, PROMPTS[0], 400)[1]); self.save(); self.keep_ses(); self.live.mark(card, laps=y, base=x, status="being confirmed")
-        return 100 * (st.mean(x) - st.mean(y)) / st.mean(x), sum(q < p for p, q in zip(x, y)), xy
-
-    def drafts(self, base, exe):
-        """the drafting path, which a chat runs on, three runs each: the gain in per cent"""
-        x, y = [], []
-        for _ in range(3): x.append(self.run(base, PROMPTS[0], 400, True)[1]); y.append(self.run(exe, PROMPTS[0], 400, True)[1])
-        return 100 * (st.median(x) - st.median(y)) / st.median(x)
-
     def session(self, rounds, count):
         """one session, or the rest of it"""
-        p = os.path.join(self.state, "session.json")
-        if os.path.exists(p): self.ses = json.load(open(p, encoding="utf-8"))
-        else:
+        if not self.ses:
             i = max([x["id"] for x in self.sessions()] + [x.get("session") or 1 for x in self.live.past()], default=0) + 1; b = f"{LINE}-s{i:02d}"
             self.git("switch", "-q", LINE); self.git("switch", "-q", "-C", b)
             src = self.source()
-            self.ses = {"id": i, "branch": b, "rounds": rounds, "done": 0, "src": src, "held": [], "answer": None, "pairs": [[], []], "began": time.strftime("%Y-%m-%d %H:%M")}; self.keep_ses()
-            log(f"session {i} on {b}")
-        s = self.ses; self.live.set(session=s["id"], rounds=s["rounds"], first=max([x["round"] for x in self.live.past()], default=0) - s["done"] + 1)
+            self.ses = {"id": i, "goal": self.goal, "branch": b, "rounds": rounds, "done": 0, "src": src, "held": [], "answer": None, "near": [], "pairs": {m: [] for m in UNIT}, "began": time.strftime("%Y-%m-%d %H:%M")}; self.keep_ses()
+            log(f"session {i}, {self.goal}, on {b}")
+        s = self.ses; self.server_of(s["src"]); self.live.set(session=s["id"], goal=s["goal"], rounds=s["rounds"], first=max([x["round"] for x in self.live.past()], default=0) - s["done"] + 1)
         while s["done"] < s["rounds"]: self.round(max([x["round"] for x in self.live.past()], default=0) + 1, count)
         self.close()
+
+    def server_of(self, src):
+        """the server that runs the model is built from the line it works on"""
+        h, p = hashlib.sha256(src.encode()).hexdigest(), os.path.join(self.state, "server-of"); now = os.path.join(self.tree, "engine", "serve-self.exe")
+        if os.path.exists(now) and os.path.exists(p) and open(p).read() == h: return
+        self.live.set(phase="building the engine that runs the model"); exe, err = self.build(src, "server", "serve_q4.cu")
+        if not exe: sys.exit("the server does not build: " + err)
+        self.breath(); self.stop(); os.replace(exe, now); open(p, "w").write(h)
 
     def close(self):
         s = self.ses; tried = [x for x in self.live.past() if x.get("session") == s["id"]]; held = {}
         for h in s["held"]: held.setdefault(h["kernel"], []).append(h)
         self.ck = {"closing": True}; card = "the decision"; self.live.set(cards=[], phase=f"session {s['id']}: the model reads the results and decides", stage="adopt", active=None); self.live.card(card, f"the end of session {s['id']}")
         if not s["answer"]:
-            q = f"Session {s['id']}, {s['rounds']} rounds, {len(tried)} attempts on {len({x['kernel'] for x in tried})} parts, {sum('same tokens' in x['verdict'] for x in tried)} of them with the same tokens. Every attempt:\n" + "\n".join(f"- {x['kernel']}: {x['idea'][:400]} RESULT: {x['verdict']}" + "".join(f"\n  experiment: {e['idea'][:200]} RESULT: {e['result'][:300]}" for e in x.get("exps", []) if e.get("result")) for x in tried)
+            q = f"The goal was to {GOALS[self.goal][2]}.\nSession {s['id']}, {s['rounds']} rounds, {len(tried)} attempts on {len({x['kernel'] for x in tried})} parts, {sum('same tokens' in x['verdict'] for x in tried)} of them with the same tokens. Every attempt:\n" + "\n".join(f"- {x['kernel']}: {x['idea'][:400]} RESULT: {x['verdict']}" + "".join(f"\n  experiment: {e['idea'][:200]} RESULT: {e['result'][:300]}" for e in x.get("exps", []) if e.get("result")) for x in tried)
             q += "\n\nThe changes that held, and can be kept:\n" + ("\n".join(f"- {h['kernel']} (round {h['round']}, {h['gain']:+.2f} %): {h['idea']}" for h in s["held"]) or "none")
             if self.sessions(): q += "\n\nThe last session's log:\n" + self.sessions()[-1]["log"]
             if self.server is None: self.serve()
@@ -722,27 +879,30 @@ class Work:
             if not (old and new): why = "it does not build: " + (e1 or e2)
             else:
                 self.breath(); self.stop(); self.live.set(phase=f"session {s['id']}: the chosen engine against the one in use")
-                if self.tokens(old) != self.tokens(new): why = "together they change the tokens"
+                want = self.prover.checks(old)
+                if None in want or self.prover.checks(new, want) != want: why = "together they change the tokens"
                 else:
-                    gain, wins, _ = self.pairs(old, new, s["pairs"], card)
-                    if gain > 0.3 and wins >= 5 and self.drafts(old, new) < -1: why = "together they make the drafting path slower"
-                    elif gain <= 0.3 or wins < 5: why = f"together they are not faster: {gain:+.2f} %, {wins} of 6 pairs"
-                    else: self.live.set(phase=f"session {s['id']}: the server is built with it"); why = self.adopt(src)
+                    ok, gain, said = self.proves(old, new, s["pairs"], card, 1000, 60)        # pairs of its own: those that chose the changes do not count here
+                    if not ok: why = f"together it is not proven that they are better: {said}"
+                    else: self.live.set(phase=f"session {s['id']}: the server is built with it"); why = self.adopt(src); why is None and open(os.path.join(self.state, "server-of"), "w").write(hashlib.sha256(src.encode()).hexdigest())
             for x in (old, new):
                 if x and os.path.exists(x): os.remove(x)
         taken = bool(keep) and why is None; self.write(src if taken else s["src"])
-        end = f"Taken in: {', '.join(keep)}, {gain:+.2f} % speed, the same tokens." if taken else f"Nothing taken in: {why}."
+        end = f"Taken in: {', '.join(keep)}, {gain:+.2f} % {'less memory' if self.goal == 'size' else 'speed'}, the same tokens ({said})." if taken else f"Nothing taken in: {why}."
         name = f"selfwork/session-{s['id']:02d}.md"; os.makedirs(os.path.join(self.tree, "selfwork"), exist_ok=True)
-        body = f"# Session {s['id']}\n\n{s['began']} to {time.strftime('%Y-%m-%d %H:%M')}, {s['rounds']} rounds, {len(tried)} attempts, {len(s['held'])} held.\n{end}\n\n## The model's log\n\n{text}\n\n## Every attempt\n\n" + "\n".join(f"- {x['kernel']}: {x['idea']} **{x['verdict']}**" + "".join(f"\n  - experiment: {e['idea']} **{e['result']}**" for e in x.get("exps", []) if e.get("result")) for x in tried) + "\n"
-        open(os.path.join(self.tree, name), "w", encoding="utf-8", newline="\n").write(body); self.commit(f"Session {s['id']} closed. {end}", "engine/q4.cu", "engine/v2.cu", name)
+        body = f"# Session {s['id']}: {self.goal}\n\n{s['began']} to {time.strftime('%Y-%m-%d %H:%M')}, {s['rounds']} rounds, {len(tried)} attempts, {len(s['held'])} held.\n{end}\n\n## The model's log\n\n{text}\n\n## Every attempt\n\n" + "\n".join(f"- {x['kernel']}: {x['idea']} **{x['verdict']}**" + "".join(f"\n  - experiment: {e['idea']} **{e['result']}**" for e in x.get("exps", []) if e.get("result")) for x in tried) + "\n"
+        open(os.path.join(self.tree, name), "w", encoding="utf-8", newline="\n").write(body); files = [name]
+        if s["held"]:        # the evidence: every pair behind what held, and behind what was taken in
+            files.append(name[:-3] + "-proof.json"); json.dump({"held": [{q: h[q] for q in ("kernel", "round", "idea", "gain", "verdict", "proof")} for h in s["held"]], "taken in": keep if taken else [], "result": end, "pairs": s["pairs"]}, open(os.path.join(self.tree, files[1]), "w", encoding="utf-8", newline="\n"), indent=1, ensure_ascii=False)
+        self.commit(f"Session {s['id']} closed. {end}", *self.names(), *files)
         self.git("switch", "-q", LINE); self.git("-c", "user.email=" + self.git("log", "-1", "--format=%ae"), "merge", "-q", "--no-ff", "-m", f"Session {s['id']}: {end}", s["branch"])
-        x, y = s["pairs"]; r = {"id": s["id"], "branch": s["branch"], "began": s["began"], "ended": time.strftime("%Y-%m-%d %H:%M"), "attempts": len(tried), "held": len(s["held"]), "kept": keep if taken else [], "gain": gain if taken else None,
-                              "us": st.mean(y) if taken else None, "end": end, "log": text, "commit": self.git("rev-parse", "--short", "HEAD")}
+        y = [p["b"] for p in s["pairs"]["plain"]]; r = {"id": s["id"], "goal": self.goal, "branch": s["branch"], "began": s["began"], "ended": time.strftime("%Y-%m-%d %H:%M"), "attempts": len(tried), "held": len(s["held"]), "kept": keep if taken else [], "gain": gain if taken else None,
+                              "us": st.mean(y) if taken and y else None, "end": end, "log": text, "commit": self.git("rev-parse", "--short", "HEAD")}
         with open(os.path.join(self.state, "sessions.jsonl"), "a", encoding="utf-8") as f: f.write(json.dumps(r, ensure_ascii=False) + "\n")
-        self.live.add(card, "kept" if taken else "verdict", end); self.live.mark(card, status="closed", verdict=end); self.ses = None
+        self.live.add(card, "kept" if taken else "verdict", end); self.live.mark(card, status="closed", verdict=end)
         for x in (os.path.join(self.state, "session.json"), self.ckpt):
             if os.path.exists(x): os.remove(x)
-        log(f"session {r['id']} closed: {end}")
+        self.ses = self.goal = None; log(f"session {r['id']} closed: {end}")
 
 
 def leave_nothing_running():
@@ -758,5 +918,5 @@ if __name__ == "__main__":
     leave_nothing_running(); w = Work(*sys.argv[1:5]); rounds, count = (int(sys.argv[5]) if len(sys.argv) > 5 else 3), (int(sys.argv[6]) if len(sys.argv) > 6 else 8)
     try:
         while True:
-            w.breath(True); w.session(rounds, count); w.pause(True)
-    finally: w.stop()
+            w.breath(); w.session(rounds, count); w.pause(True)
+    finally: w.stop(); w.lock(False)

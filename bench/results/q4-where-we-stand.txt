@@ -1577,7 +1577,26 @@ The proof goes on until the evidence against "no gain above 0.05 %" is 100 to 1,
 Two copies of one build, and it must find nothing:
   with drafts    not faster, -0.01 % over 9 pairs, evidence 0.008
   plain steps    not faster, -0.03 % over 7 pairs, evidence 0.002
-Not measured yet: how many pairs a real gain of 0.1 to 0.4 % takes, with a planted one.
+With a planted gain (2026-12-16): one build, where a kernel that only waits makes A slower by a known amount in every
+launch, and two more measures, a long prompt in launches of 4,096 columns and the same text in launches of 256 (a next
+turn). Twelve pairs of A against A gave a spread of 0.14 (plain), 0.05 (drafts), 0.09 (prefill) and 0.06 % (next turn),
+and with those as the scale of the old product, 2 / (1 + exp(-2 (d - floor) / scale)), the outcome and the pairs taken:
+  planted          0.4 %            0.2 %                   nothing
+  plain steps      proven, 7        proven, 11              not faster, 14
+  with drafts      proven, 7        proven, 7               not faster, 4
+  prefill          proven, 8        MISSED after 3 pairs    not faster, 3
+  next turn        proven, 7        proven, 8               not faster, 3
+The miss: about one pair in thirty is disturbed, by up to 3.6 %, and one such pair sank the old product for good. The
+new one is 1 + 0.8 tanh((d - floor) / 0.10): still a test martingale, so the bound on false gains is the same, but a
+pair can cut it to a fifth at worst. At least six pairs before giving up, and the gain shown is the median of the pairs.
+Drawn again from the 136 pairs measured, 0.2 % is found in 99, 100, 86 and 100 % of the cases, before 95, 100, 61 and
+82 (plain, drafts, prefill, next turn; up to 24 pairs, 100 to 1). Then on ten new proofs:
+  prefill    0.2 %: proven, 19 pairs; again: not proven in 24 (median +0.20)     nothing: not faster, 12
+  next turn  0.2 %: proven, 9 pairs; again: proven, 12                           nothing: not faster, 9
+  plain      0.2 %: proven, 9 pairs                                              nothing: not faster, 6
+  drafts     0.1 %: proven, 11 pairs                                             nothing: not faster, 8
+A prefill run has only 7 launches to compare. The self-improvement asks for 200 to 1 and now goes on for up to 40 pairs
+(0.2 % in prefill: 88 % found, 60 with 24), and for 1,000 to 1 in up to 60 at the end of a session.
 
 A context of 131,072 tokens (2026-12-15)
 ----------------------------------------
