@@ -40,21 +40,23 @@ dl { display: grid; grid-template-columns: repeat(6, auto); gap: 14px 36px; padd
 .tree button::before { content: ""; position: absolute; left: calc(var(--pad) + 7px); top: 18px; width: 18px; height: 2px; background: var(--ln); } .tree button::after { content: ""; position: absolute; left: calc(var(--pad) + 22px); top: 15px; width: 8px; height: 8px; border-radius: 50%; background: #475154; }
 .tree b { display: block; font: 500 13px/1.5 var(--mono); overflow-wrap: anywhere; } .tree span { display: block; color: var(--ink2); font-size: 13px; line-height: 1.4; }
 .tree .kept::before, .tree .kept::after { background: var(--ac); } .tree .kept span, .tree .on span { color: var(--ac); } .tree .bad::after { background: var(--bad); } .tree .on::after { background: var(--bg); box-shadow: 0 0 0 2px var(--ac); }
-.tree .ses::before { display: none; } .tree .ses::after { left: calc(var(--pad) + 1px); top: 16px; width: 12px; height: 12px; border-radius: 3px; background: var(--bg); box-shadow: 0 0 0 2px #1d6d60; } .tree .new::after { background: var(--ac); box-shadow: none; } .tree .ses b { font: 600 14px/1.4 var(--sans); } .tree button:disabled { cursor: default; color: inherit; }
+.tree .ses::before { display: none; } .tree .ses::after { left: calc(var(--pad) + 1px); top: 16px; width: 12px; height: 12px; border-radius: 3px; background: var(--bg); box-shadow: 0 0 0 2px #1d6d60; } .tree .new::after { background: var(--ac); box-shadow: none; } .tree .ses b { font: 600 14px/1.4 var(--sans); } .tree .ses b::after { content: "\25B8"; color: var(--ink3); margin-left: 8px; } .tree .ses[aria-expanded="true"] b::after { content: "\25BE"; }
 .ver { padding-block: 12px; } .ver::after { content: ""; position: absolute; left: var(--pad); top: 15px; width: 14px; height: 14px; border-radius: 50%; background: var(--ac); box-shadow: 0 0 0 4px var(--bg); } .ver b { font: 600 15px/1.4 var(--sans); } .ver span { font-family: var(--mono); }
 .view { padding: 24px var(--pad) 40px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 .view h2 { font: 500 clamp(17px, 1.4vw, 20px)/1.45 var(--sans); max-width: 60ch; text-wrap: pretty; overflow-wrap: anywhere; } .where { color: var(--ink2); font-family: var(--mono); font-size: 13px; }
-#steps { display: flex; flex-direction: column; gap: 12px; max-height: 62vh; overflow: auto; overscroll-behavior: contain; }
-pre { margin: 0; font: 13px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; } .think { font: 400 15px/1.65 var(--sans); color: var(--ink2); max-width: 76ch; }
+#steps { display: flex; flex-direction: column; gap: 12px; min-width: 0; } #steps > * { min-width: 0; }
+#newest { position: fixed; right: var(--pad); bottom: 20px; z-index: 2; background: var(--ac); color: #00110e; font-weight: 600; padding: 8px 16px; border-radius: 8px; } #newest:hover { background: #5fe3cc; } #newest[hidden] { display: none; }
+pre { margin: 0; font: 13px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; } .think { color: var(--ink2); } .think div { font: 400 15px/1.65 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 76ch; }
+.think pre { white-space: pre; overflow-x: auto; background: var(--lift); color: var(--ink); padding: 10px 14px; margin: 8px 0; border-radius: 6px; tab-size: 4; }
 .live::after { content: ""; display: inline-block; width: 8px; height: 1.05em; margin-left: 2px; vertical-align: text-bottom; background: var(--ac); animation: blink 1s steps(2) infinite; } @keyframes blink { 50% { opacity: 0; } }
-details { color: var(--ink2); } summary { cursor: pointer; font: 13px/1.6 var(--mono); overflow-wrap: anywhere; } summary::marker { color: var(--ink3); } summary i { font-style: normal; color: var(--ac); } details pre { background: var(--lift); padding: 12px 14px; margin-top: 6px; border-radius: 6px; max-height: 22em; overflow: auto; }
+details { color: var(--ink2); } summary { cursor: pointer; font: 13px/1.6 var(--mono); overflow-wrap: anywhere; } summary::marker { color: var(--ink3); } summary i { font-style: normal; color: var(--ac); } details pre { background: var(--lift); padding: 12px 14px; margin-top: 6px; border-radius: 6px; white-space: pre; overflow-x: auto; }
 .diff { background: var(--lift); border-radius: 8px; padding: 10px 0; overflow-x: auto; } .diff pre { white-space: pre; width: max-content; min-width: 100%; padding: 0 16px; } .diff .d { background: var(--del); color: #ffc9c3; } .diff .a { background: var(--add); color: #b5f5e8; } .diff .n { white-space: pre-wrap; width: auto; color: var(--ink2); }
 .good { color: var(--ac); } .bad { color: var(--bad); } .end { font: 600 17px/1.4 var(--sans); } .end.kept { color: var(--ac); }
 .laps { max-width: 620px; } .laps svg { display: block; width: 100%; height: 76px; overflow: visible; } .laps text { font: 13px var(--sans); fill: var(--ink2); } .laps line { stroke: var(--ln); } .laps .b { fill: #8a979b; } .laps .c { fill: var(--ac); } .laps p { color: var(--ink2); font-size: 13px; }
 
 @media (max-width: 1080px) { .goals { grid-template-columns: 1fr 1fr; } dl { grid-template-columns: repeat(2, auto); } .flow { height: 290px; } }
 @media (max-width: 520px) { .goals { grid-template-columns: 1fr; } }
-@media (max-width: 860px) { .work { grid-template-columns: minmax(0, 1fr); } .side { border-right: 0; border-bottom: 1px solid var(--ln); max-height: 60vh; overflow: auto; } .flow { height: auto; padding-bottom: 60px; } .flow > div { flex-wrap: wrap; } .track { overflow-x: auto; grid-template-columns: repeat(6, minmax(112px, 1fr)); } #steps { max-height: none; } }
+@media (max-width: 860px) { .work { grid-template-columns: minmax(0, 1fr); } .side { border-right: 0; border-bottom: 1px solid var(--ln); } .flow { height: auto; padding-bottom: 60px; } .flow > div { flex-wrap: wrap; } .track { overflow-x: auto; grid-template-columns: repeat(6, minmax(112px, 1fr)); } }
 @media (prefers-reduced-motion: reduce) { .live::after { animation: none; } .track li { transition: none; } }
 </style>
 </head>
@@ -65,7 +67,7 @@ details { color: var(--ink2); } summary { cursor: pointer; font: 13px/1.6 var(--
 </header>
 <section class="goals" id="goals" hidden aria-labelledby="goals-h"><h2 id="goals-h">Start a session</h2>
   <button type="button" data-g="decode"><b>Writing speed</b><span>The launches a chat writes with, with drafts and without</span></button>
-  <button type="button" data-g="prefill"><b>Long prompts</b><span>Reading 32,768 tokens, 4,096 at a time</span></button>
+  <button type="button" data-g="prefill"><b>Long prompts</b><span>Reading some 32,000 tokens, 4,096 at a time</span></button>
   <button type="button" data-g="cache"><b>The next message</b><span>What is new in a conversation that is kept on the card</span></button>
   <button type="button" data-g="size"><b>Memory</b><span>What the engine works in, beside its weights</span></button></section>
 <section class="flow" aria-label="Speed"><canvas id="cv" aria-hidden="true"></canvas><div>
@@ -75,6 +77,7 @@ details { color: var(--ink2); } summary { cursor: pointer; font: 13px/1.6 var(--
 <ol class="track" id="track"><li data-s="plan">Experiment</li><li data-s="think">Propose changes</li><li data-s="build">Build</li><li data-s="check">Same tokens</li><li data-s="time">Time it</li><li data-s="adopt">Take it in</li></ol>
 <main class="work"><aside class="side" aria-label="Versions"><dl class="sum" id="sum"></dl><button class="all" id="follow" type="button" hidden>Follow the work</button><ol class="tree" id="tree"></ol></aside>
   <article class="view"><p class="where" id="where"></p><h2 id="idea">Waiting for the model to begin.</h2><p id="verdict" hidden></p><div class="laps" id="laps" hidden></div><div id="steps"></div></article></main>
+<button id="newest" type="button" hidden>Newest text</button>
 <script>
 const $ = (i) => document.getElementById(i), mk = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
 const ORDER = ["plan", "think", "build", "check", "time", "adopt"], fmt = (n) => Math.round(n).toLocaleString("en-US");
@@ -115,6 +118,7 @@ function top_() {
 }
 const busy = (c) => /^(working|reading|thinking|writing|checking|being)/.test(c.status || "");
 const card = (k) => st.cards.findLast((c) => c.kernel === k);
+const opened = new Map();                                              // sessions unfolded or folded by hand; by itself only the one at work is open
 let S = [], J = [];                                                   // every attempt so far; sel: one of them, by round and kernel, or null to follow the work
 const key = (round, k) => round + " " + k;
 // an attempt of an earlier round, in the shape of a running one
@@ -123,7 +127,8 @@ const old = (x) => ({ kernel: x.kernel, stage: x.stage, idea: x.idea, verdict: x
 const asLog = (x) => ({ kernel: `session ${x.id}`, stage: `${x.began} to ${x.ended}, branch ${x.branch}`, idea: x.kept.length ? "Took in " + x.kept.join(", ") : "Closed without a change to the engine", verdict: x.end, kept: x.kept.length > 0, steps: [{ kind: "think", text: x.log }] });
 function find(id) { if (id[0] === "s") { const x = S.find((x) => "s" + x.id === id); return x && asLog(x); } const i = id.indexOf(" "), r = Number(id.slice(0, i)), k = id.slice(i + 1); if (r === st.round && card(k)) return card(k); const x = J.find((x) => x.round === r && x.kernel === k); return x && old(x); }
 const liveId = () => { const seen = st.cards.find((c) => key(st.round, c.kernel) === shown), c = card(st.active) || (seen && busy(seen) ? seen : st.cards.find(busy)) || seen || st.cards.at(-1); return c ? key(st.round, c.kernel) : J.length ? key(J.at(-1).round, J.at(-1).kernel) : null; };
-const current = () => pin || liveId(), mean = (a) => a.reduce((p, q) => p + q, 0) / a.length, pct = (g) => `${g >= 0 ? "+" : "\u2212"}${Math.abs(g).toFixed(2)} %`;
+const left = () => document.documentElement.scrollHeight - innerHeight - scrollY, reading = () => shown && find(shown) && left() > 80 && $("steps").getBoundingClientRect().top < innerHeight * .5;
+const current = () => pin || (reading() ? shown : liveId()), mean = (a) => a.reduce((p, q) => p + q, 0) / a.length, pct = (g) => `${g >= 0 ? "+" : "\u2212"}${Math.abs(g).toFixed(2)} %`;
 function outcome(x) {                                          // a word or two on how it ended
   const v = x.verdict || ""; if (x.held) return `held, ${pct(x.gain)}${goalOf(x) === "size" ? " memory saved" : " speed"}`; if (/for a person/.test(v)) return "better, but other words: yours to decide";
   if (/never built/.test(v)) return "never built"; if (/tokens, /.test(v)) return x.gain > 0.4 ? `${pct(x.gain)}, did not hold` : x.gain < -0.4 ? `slower, ${pct(x.gain)}` : `no real gain, ${pct(x.gain)}`; return v;
@@ -131,25 +136,27 @@ function outcome(x) {                                          // a word or two 
 function list() {
   const cur = current(), rows = [], done = new Set(J.map((x) => key(x.round, x.kernel))); let n = 0, us = null, first = null;
   const node = (name, note) => { const li = mk("li"), d = mk("div", "ver"); d.append(mk("b", "", name), ...(note ? [mk("span", "", note)] : [])); li.append(d); return li; };
-  const leaf = (id, name, note, cls) => { const li = mk("li"), b = mk("button", cls); b.type = "button"; b.append(mk("b", "", name), mk("span", "", note)); b.setAttribute("aria-current", id === cur); b.onclick = () => { pin = id; list(); view(true); }; li.append(b); return li; };
+  const leaf = (id, name, note, cls) => { const li = mk("li"), b = mk("button", cls); b.type = "button"; b.append(mk("b", "", name), mk("span", "", note)); b.setAttribute("aria-current", id === cur); b.onclick = () => { pin = id; list(); view(true); document.querySelector(".view").scrollIntoView({ block: "start" }); }; li.append(b); return li; };
   const speedOf = (u) => u ? `${fmt(u)} \u00b5s a step, ${fmt(1e6 / u)} tok/s without drafts` : "not timed yet";
   const t0 = J.find((x) => x.base_us && goalOf(x) === "decode"); if (t0) first = us = [...t0.base_us].sort((a, b) => a - b)[t0.base_us.length >> 1]; else us = first = st.base_us;
   rows.push(node("The engine as it was", speedOf(us)));
   const gain = (w) => w === 1 ? "as it was" : pct(100 * (1 / w - 1)), won = { decode: 1, prefill: 1, cache: 1, size: 1 }; const sess = (x) => x.session || 1, last = Math.max(0, ...J.map(sess), st.session || 0);
   for (let i = 1; i <= last; ++i) {
     const open = i === st.session && st.goal && !S.some((x) => x.id === i), mine = J.filter((x) => sess(x) === i).sort((a, b) => a.round - b.round || !!a.held - !!b.held);
-    for (const x of mine) rows.push(leaf(key(x.round, x.kernel), x.kernel, outcome(x), x.held ? "kept" : x.gain == null ? "bad" : ""));
-    if (open) for (const c of st.cards) if (!done.has(key(st.round, c.kernel)) || c.kernel === "the decision") rows.push(leaf(key(st.round, c.kernel), c.kernel, c.status || "next", busy(c) ? "on" : /refused|changed|crashed|did not/.test(c.status || "") ? "bad" : ""));
+    const wide = opened.has(i) ? opened.get(i) : !!open;
+    if (wide) for (const x of mine) rows.push(leaf(key(x.round, x.kernel), x.kernel, outcome(x), x.held ? "kept" : x.gain == null ? "bad" : ""));
+    if (open && wide) for (const c of st.cards) if (!done.has(key(st.round, c.kernel)) || c.kernel === "the decision") rows.push(leaf(key(st.round, c.kernel), c.kernel, c.status || "next", busy(c) ? "on" : /refused|changed|crashed|did not/.test(c.status || "") ? "bad" : ""));
     const z = S.find((x) => x.id === i);
     if (z && z.kept.length) { ++n; won[goalOf(z)] *= 1 - z.gain / 100; us = first * won.decode; }
-    const b = leaf("s" + i, "Session " + i + (z || open ? ", " + GOAL[goalOf(z || st)] : "") + (z && z.kept.length ? `, version ${n}` : ""), z ? (z.kept.length ? `took in ${z.kept.join(", ")}: ${goalOf(z) === "decode" ? speedOf(us) : pct(z.gain)}` : `closed, nothing taken in. ${z.attempts} attempts`) : open ? `at work, round ${Math.min(st.rounds, Math.max(1, st.round - (st.first || 1) + 1))} of ${st.rounds}` : `trial rounds, ${mine.length} attempts, nothing taken in`, "ses" + (z && z.kept.length ? " new" : ""));
-    if (!z) b.firstChild.disabled = true; rows.push(b);
+    if (z && wide) rows.push(leaf("s" + i, "The session's log", "what the model wrote when it was over", ""));
+    const b = leaf("",  "Session " + i + (z || open ? ", " + GOAL[goalOf(z || st)] : "") + (z && z.kept.length ? `, version ${n}` : ""), z ? (z.kept.length ? `took in ${z.kept.join(", ")}: ${goalOf(z) === "decode" ? speedOf(us) : pct(z.gain)}` : `closed, nothing taken in. ${z.attempts} attempts`) : open ? `at work, round ${Math.min(st.rounds, Math.max(1, st.round - (st.first || 1) + 1))} of ${st.rounds}` : `trial rounds, ${mine.length} attempts, nothing taken in`, "ses" + (z && z.kept.length ? " new" : ""));
+    const t = b.firstChild; t.removeAttribute("aria-current"); t.setAttribute("aria-expanded", wide); t.onclick = () => { opened.set(i, !wide); list(); }; rows.push(b);
   }
   $("tree").replaceChildren(...rows.reverse()); $("follow").hidden = !pin;
   const dl = [["Running now", n ? "Version " + n : "The original"], ["Writing speed", gain(won.decode)], ["Long prompts", gain(won.prefill)], ["The next message", gain(won.cache)], ["Memory saved", won.size === 1 ? "as it was" : pct(100 * (1 - won.size))], ["Sessions closed", String(S.length)], ["Changes that held", `${J.filter((x) => x.held).length} of ${J.length}`]];
   $("sum").replaceChildren(...dl.map(([k, v]) => { const d = mk("div"); d.append(mk("dt", "", k), mk("dd", "", v)); return d; })); $("m-kept").textContent = `${J.filter((x) => x.held).length} of ${J.length}`;
 }
-$("follow").onclick = () => { pin = null; list(); view(true); };
+$("follow").onclick = () => { pin = null; shown = null; list(); view(true); };
 function head(c) {
   $("where").textContent = `${c.kernel}, ${c.stage}`; $("idea").textContent = c.idea?.replaceAll("`", "") || (c.steps.length ? "Looking for something to improve." : "About to begin.");
   const v = $("verdict"); v.hidden = !c.verdict; if (c.verdict) { v.textContent = c.verdict[0].toUpperCase() + c.verdict.slice(1); v.className = "end" + (c.kept || /^taken/.test(c.status || "") ? " kept" : ""); }
@@ -167,20 +174,30 @@ function diff(box, text) {
   }
   box.replaceChildren(...out); box.hidden = !out.length;
 }
+function prose(box, text) {                                     // thinking: prose, and code between fences with its lines as they are
+  const parts = []; let code = false, cur = []; const end = () => { if (cur.length && (code || cur.join("").trim())) parts.push([code, cur.join("\n").replace(code ? /\s+$/ : /^\n+|\n+$/g, "")]); cur = []; };
+  for (const l of text.split("\n")) if (/^\s*```/.test(l)) { end(); code = !code; } else cur.push(l);
+  end(); const tag = (c) => c ? "PRE" : "DIV";
+  parts.forEach(([c, t], i) => { let e = box.children[i]; if (!e || e.tagName !== tag(c)) { const n = mk(tag(c)); if (e) e.replaceWith(n); else box.append(n); e = n; } if (e.textContent !== t) e.textContent = t; });
+  while (box.children.length > parts.length) box.lastChild.remove();
+}
 function step(x) {
   let e;
   if (x.kind === "read") { const n = x.text.includes("\n") ? x.text.indexOf("\n") : x.text.length, m = x.text.slice(0, n).match(/^(\w+) (.*)$/s); let a = {}; try { a = JSON.parse(m[2]); } catch { }
     e = mk("details"); const s = mk("summary"); s.append(mk("i", "", m && m[1] === "read_source" ? "read " : "search "), m && m[1] === "read_source" ? `${a.file} from line ${a.start}` : a.pattern || ""); e.append(s, ...(n < x.text.length ? [mk("pre", "", x.text.slice(n + 1))] : [])); }
   else if (x.kind === "say") { e = mk("div", "diff"); diff(e, x.text); }
-  else if (x.kind === "think") e = mk("pre", "think", x.text);
+  else if (x.kind === "think") { e = mk("div", "think"); prose(e, x.text); }
   else e = mk("pre", x.kind === "kept" ? "end kept" : x.kind === "verdict" ? "end" : x.kind, x.text[0].toUpperCase() + x.text.slice(1));
   $("steps").append(e); last = e; return e;
 }
-const follow = (fn) => { const b = $("steps"), at = b.scrollHeight - b.scrollTop - b.clientHeight < 60; fn(); if (at) b.scrollTop = b.scrollHeight; };
-const alive = (c) => { document.querySelectorAll(".live").forEach((e) => e.classList.remove("live")); if (last && last.className === "think" && c.status === "thinking") last.classList.add("live"); };
+const bottom = () => scrollTo(0, document.documentElement.scrollHeight), mark = () => { $("newest").hidden = left() < 80; };
+const follow = (fn) => { const at = scrollY > 0 && left() < 80; fn(); if (at) bottom(); mark(); };          // who is at the end stays there; who reads further up is left alone
+addEventListener("scroll", mark, { passive: true }); addEventListener("resize", mark);
+$("newest").onclick = () => { pin = null; shown = liveId(); list(); view(true); bottom(); mark(); };
+const alive = (c) => { document.querySelectorAll(".live").forEach((e) => e.classList.remove("live")); if (last && last.className === "think" && c.status === "thinking" && last.lastElementChild) last.lastElementChild.classList.add("live"); };
 function view(force) {
-  const id = current(), c = id && find(id); if (!c) return; head(c);
-  if (force || shown !== id) { shown = id; last = null; $("steps").replaceChildren(); c.steps.filter((x) => x.kind !== "verdict" && x.kind !== "kept").forEach(step); $("steps").scrollTop = pin ? 0 : $("steps").scrollHeight; } alive(c);
+  const at = !pin && scrollY > 0 && left() < 80, id = current(), c = id && find(id); if (!c) return; head(c);
+  if (force || shown !== id) { shown = id; last = null; $("steps").replaceChildren(); c.steps.filter((x) => x.kind !== "verdict" && x.kind !== "kept").forEach(step); if (at) bottom(); } alive(c); mark();
 }
 async function past() { J = await fetch("/self/journal").then((x) => x.json()).catch(() => J); S = await fetch("/self/sessions").then((x) => x.json()).catch(() => S); list(); view(); top_(); }
 const es = new EventSource("/self/events");
@@ -194,7 +211,7 @@ es.onmessage = (m) => {
   if (x.mark) { const c = card(x.mark); if (!c) return; Object.assign(c, x.with); list(); view(); return; }
   const c = card(x.kernel); if (!c) return; const p = c.steps.at(-1), more = p && p.kind === x.kind && (x.kind === "think" || x.kind === "say"); if (more) p.text += x.text; else c.steps.push({ kind: x.kind, text: x.text });
   if (x.kind === "verdict" || x.kind === "kept") return past();
-  if (shown === key(st.round, c.kernel)) follow(() => { if (!more) { step(c.steps.at(-1)); head(c); } else if (x.kind === "say") diff(last, p.text); else last.append(x.text); alive(c); });
+  if (shown === key(st.round, c.kernel)) follow(() => { if (!more) { step(c.steps.at(-1)); head(c); } else if (x.kind === "say") diff(last, p.text); else prose(last, p.text); alive(c); });
 };
 es.onerror = () => { $("phase").textContent = "Not connected: the work is not running, or the line broke. Trying again."; };
 </script>

@@ -372,7 +372,10 @@ class Work:
                     d = json.loads(l[6:]); u = d.get("usage")
                     if u: self.live.turn_done(chars, u); used = {"completion_tokens": used["completion_tokens"] + u["completion_tokens"], "tokens_per_second": u.get("tokens_per_second") or 0}
                     if not d.get("choices"): continue
-                    x = d["choices"][0]["delta"]; calls = x.get("tool_calls") or calls
+                    x = d["choices"][0]["delta"]
+                    for y in x.get("tool_calls") or ():             # a call comes in pieces: its name first, then its arguments as they are written
+                        at = y.get("index", len(calls)); calls += [{"id": "", "function": {"name": "", "arguments": ""}} for _ in range(at + 1 - len(calls))]; w, f = calls[at], y.get("function") or {}
+                        w["id"] = y.get("id") or w["id"]; w["function"]["name"] += f.get("name") or ""; w["function"]["arguments"] += f.get("arguments") or ""
                     for k, v in (("think", x.get("reasoning_content")), ("say", x.get("content"))):
                         if not v: continue
                         if k != kind: flush(); kind = k; now("thinking" if k == "think" else "writing the change")
