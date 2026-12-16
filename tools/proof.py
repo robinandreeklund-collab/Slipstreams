@@ -28,6 +28,10 @@ NOISE = {"plain": 0.25, "chat": 0.08, "prefill": 0.26, "turn": 0.11}      # per 
 SCALE, LOSS = 0.10, 0.8                                     # chosen on 136 pairs of known gain, then tried on new ones
 WIDTH, LONGCTX, LEAST = {"prefill": 4096, "turn": 256}, 40960, {"prefill": 6, "turn": 50, "plain": 50, "chat": 50}      # columns a launch, the context, the fewest times a run must give
 draw = random.SystemRandom()
+# Quality: two engines that say different things. Both are held against the same text and the same other model, so each position
+# gives a difference, and blocks of them a mean with an error. ROOM is what a changed engine may lose, with its error on top:
+# nats a token of the text it foretells, and KL to the model in floating point. FALLS: so much worse that no more is asked.
+ROOM, SURE, FALLS = {"nats": 0.005, "kl": 0.010}, 3.0, 0.05
 
 
 class Runner:
@@ -60,7 +64,8 @@ class Runner:
         if metric in WIDTH:
             try: return self.read(exe, WIDTH[metric], Q4_CTIMES=f.name)[0], [float(x) for x in open(f.name)]
             finally: os.remove(f.name)
-        try: t = self.text(exe, TEXTS[which], new, metric == "chat", f.name); return t, [float(x) for x in open(f.name)]
+        try:
+            t = self.text(exe, TEXTS[which], new, metric == "chat", f.name); return t, [float(l.split()[0]) for l in open(f.name)]
         finally: os.remove(f.name)
 
     def read(self, exe, cols, new=8, **env):
@@ -75,6 +80,51 @@ class Runner:
         """what the engine keeps and works in beside the weights, for a context of 32K read in launches of 4,096: megabytes in all, and by line of q4.cu. None if it did not run"""
         o = self.read(exe, 4096, 1, Q4_MEM="1")[1]; m = re.search(r"^memory: ([\d.]+) MB", o, re.M)
         return (float(m[1]), [[int(x[1]), float(x[2])] for x in re.finditer(r"^memory at line (\d+): ([\d.]+) MB", o, re.M)]) if m else None
+
+    # ---- quality, for a change that says other things
+    def quiet(self, fn, *a, **kw):
+        """not timed: no copy of the n-gram table"""
+        was, self.env = self.env, dict(self.env, Q4_NGMAP="1")
+        try: return fn(*a, **kw)
+        finally: self.env = was
+
+    def foretells(self, exe, cols=256, draft=True, picks=False):
+        """the long text held against the engine: a line a position, the nats its next token took and the engine's own pick. The text is read in launches of
+        cols columns and scored in those of a drafted reply, or by plain steps. None if it did not run"""
+        f = tempfile.NamedTemporaryFile(delete=False, suffix=".txt"); f.close()
+        try:
+            o = self.quiet(self.out, exe, "--score", f.name, "--tokens", "@" + self.long, "--ctx", str(LONGCTX), "--chunk", str(cols), *(("--draft", "8") if draft else ()), **({"Q4_RSLOTS": "9"} if draft else {}), **({"Q4_SCOREPICKS": "1"} if picks else {}))
+            x = [l.split() for l in open(f.name)] if o else []; return [(float(a), int(b)) for _, a, b in x] if x and all(len(l) == 3 and a_number(l[1]) for l in x) else None
+        finally: os.remove(f.name)
+
+    def distance(self, exe):
+        """KL of the model in floating point to the engine, a position a number; self.ref is a folder with docs.txt and reference.npy"""
+        f = tempfile.NamedTemporaryFile(delete=False, suffix=".txt"); f.close()
+        try:
+            o = self.quiet(self.out, exe, "--score", f.name, "--docs", os.path.join(self.ref, "docs.txt"), "--against", os.path.join(self.ref, "reference.npy"), "--ctx", "64")
+            x = [l.split() for l in open(f.name)] if o else []; return [(float(a), int(b)) for a, b, _ in x] if x and all(a_number(l[0]) for l in x) else None
+        finally: os.remove(f.name)
+
+    def one_voice(self, exe, first=None):
+        """does it say the same whichever way it is run? Plain steps, launches with drafts, a text read in any width. None if so, else in words where not"""
+        a = first or self.foretells(exe)
+        if a is None: return "it crashed"
+        for what, kw in (("a text read 4,096 at a time", {"cols": 4096}), ("a text read 1,024 at a time", {"cols": 1024}), ("the head that only picks", {"picks": True}), ("plain steps", {"draft": False}), ("plain steps that only pick", {"draft": False, "picks": True})):
+            b = self.foretells(exe, **kw)
+            if b is None: return f"{what}: it crashed"
+            n = sum(x[1] != y[1] or not kw.get("picks") and x[0] != y[0] for x, y in zip(a, b))
+            if n or len(a) != len(b): return f"{what} gives other numbers than launches with drafts at {n} of {len(a)} positions"
+        return None
+
+    def written(self, exe, which=0, n=2400):
+        """a given text written with drafts, whatever the engine would have said: {(position, columns): microseconds} of its launches. The fewer
+        they are, the more of the drafter's guesses held. None if it did not run"""
+        fs = [tempfile.NamedTemporaryFile(delete=False, suffix=".txt") for _ in range(2)]; [f.close() for f in fs]; text, times = (f.name for f in fs)
+        try:
+            ids = open(self.long).read().split(","); open(text, "w").write(",".join(ids[which * 9000:which * 9000 + n]))
+            o = self.out(exe, "--tokens", "@" + text, "--new", str(n - 70), "--ctx", "4096", "--drafter", self.drafter, "--draft", "8", Q4_RSLOTS="9", Q4_FORCE="64", Q4_TIMES=times)
+            return {(int(p), int(w)): float(us) for us, w, p in (l.split() for l in open(times))} if o else None
+        finally: [os.remove(x) for x in (text, times)]
 
     # ---- the same tokens
     def checks(self, exe, want=None):
@@ -99,6 +149,14 @@ class Runner:
         return r
 
 
+def a_number(x): return x.replace(".", "", 1).replace("-", "", 1).isdigit()
+
+
+def worse(a, b, block=64):
+    """how much more b lost than a at the same positions: the mean, and its error from the means of blocks (a document or a stretch of text each)"""
+    d = [y[0] - x[0] for x, y in zip(a, b)]; m = [st.mean(d[i:i + block]) for i in range(0, len(d) - block + 1, block)]; return st.mean(d), st.stdev(m) / math.sqrt(len(m))
+
+
 def step_by_step(a, b):
     """per cent by which b's steps are shorter than a's: the median over the steps"""
     return 100 * st.median((x - y) / x for x, y in zip(a, b))
@@ -109,8 +167,9 @@ def evidence(ds, floor):
     return math.exp(min(700, sum(math.log1p(LOSS * math.tanh((d - floor) / SCALE)) for d in ds)))
 
 
-def prove(run, a, b, metric="chat", floor=0.05, need=100, least=6, most=24, ds=None, tell=lambda r: None):
-    """pairs until it is proven that b is faster than a by more than floor per cent, or no longer worth going on. floor below zero: proven not to be slower by more than that"""
+def prove(run, a, b, metric="chat", floor=0.05, need=100, least=6, most=24, ds=None, tell=lambda r: None, other=False):
+    """pairs until it is proven that b is faster than a by more than floor per cent, or no longer worth going on. floor below zero: proven not to be slower by more than that.
+    other: b says other things, so its steps are compared by their number, and for the launches with drafts both write the same given text"""
     r = {"metric": metric, "floor": floor, "need": need, "pairs": ds if ds is not None else [], "state": None}
     while True:
         d = [p["gain"] for p in r["pairs"]]; e = evidence(d, floor); r.update(gain=st.median(d) if d else 0.0, evidence=e, proven=e >= need)
@@ -119,9 +178,17 @@ def prove(run, a, b, metric="chat", floor=0.05, need=100, least=6, most=24, ds=N
         if len(d) >= least and (e < 0.02 or r["gain"] + 2 * SCALE / math.sqrt(len(d)) < floor): r["state"] = "not faster" if floor >= 0 else "slower"; return r
         if len(d) >= most: r["state"] = "not proven"; return r
         which, first = len(d) % 2, draw.random() < 0.5; two = {}
-        for x in ("a", "b") if first else ("b", "a"): two[x] = run.steps(a if x == "a" else b, metric, which)
+        given = other and metric == "chat"
+        for x in ("a", "b") if first else ("b", "a"): two[x] = (run.written if given else lambda *q: run.steps(q[0], metric, q[1]))(a if x == "a" else b, which)
+        if given:                                            # the same text written by both: the launches that stand at the same place and are as wide
+            A, B = two["a"], two["b"]
+            if not A: raise RuntimeError("the engine as it is does not run")
+            ks = sorted(set(A) & set(B or ()))
+            if len(ks) < len(A) / 2: r["state"] = "the drafts are others" if B else "crashed or hung"; return r
+            sa, sb = [A[k] for k in ks], [B[k] for k in ks]; r["pairs"].append({"gain": step_by_step(sa, sb), "a": st.median(sa), "b": st.median(sb), "text": which, "first": "a" if first else "b"}); continue
         (ta, sa), (tb, sb) = two["a"], two["b"]
         if not ta: raise RuntimeError("the engine as it is does not run")
+        if other and tb and min(len(sa), len(sb)) >= LEAST[metric]: r["pairs"].append({"gain": step_by_step(sa, sb), "a": st.median(sa), "b": st.median(sb), "text": which, "first": "a" if first else "b"}); continue
         if ta != tb or len(sa) != len(sb) or len(sa) < LEAST[metric]: r["state"] = "the tokens change" if tb else "crashed or hung"; return r
         r["pairs"].append({"gain": step_by_step(sa, sb), "a": st.median(sa), "b": st.median(sb), "text": which, "first": "a" if first else "b"})
 

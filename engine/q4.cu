@@ -3605,18 +3605,32 @@ struct Engine4 {
 #include "dflash.cuh"
 
 #ifndef Q4_NO_MAIN
-// Q4_TIMES=<file>: the time of every generated step, or of every launch when drafting, in microseconds, a line each.
+// Quality, a column a block: how unlikely the engine found the token that came next (its negative log-likelihood, in nats), and
+// with the rows of another model (ref) how far it is from that one: KL(ref || engine), and whether both pick the same token.
+__global__ void k4_score(const float *lg, const float *ref, const int *next, double *out, int V) {
+    __shared__ double a[1024]; const int t = threadIdx.x, n = blockDim.x;
+    const auto sum = [&](double v) { a[t] = v; __syncthreads(); for (int s = n / 2; s; s >>= 1) { if (t < s) a[t] += a[t + s]; __syncthreads(); } const double r = a[0]; __syncthreads(); return r; };
+    const auto top = [&](const float *x, int &at) { float m = -1e30f; at = 0; for (int i = t; i < V; i += n) if (x[i] > m) { m = x[i]; at = i; }
+        a[t] = m; __syncthreads(); for (int s = n / 2; s; s >>= 1) { if (t < s) a[t] = fmax(a[t], a[t + s]); __syncthreads(); } const float all = (float)a[0]; __syncthreads();
+        a[t] = m == all ? (double)-at : -1e30; __syncthreads(); for (int s = n / 2; s; s >>= 1) { if (t < s) a[t] = fmax(a[t], a[t + s]); __syncthreads(); } at = (int)-a[0]; __syncthreads(); return all; };
+    const float *q = lg + (size_t)blockIdx.x * V, *p = ref ? ref + (size_t)blockIdx.x * V : nullptr; double *o = out + 3 * blockIdx.x;
+    int qt, pt = -1; const double qm = top(q, qt); double z = 0; for (int i = t; i < V; i += n) z += exp((double)q[i] - qm); const double lq = log(sum(z)) + qm;
+    double kl = 0; if (p) { const double pm = top(p, pt); z = 0; for (int i = t; i < V; i += n) z += exp((double)p[i] - pm); const double lp = log(sum(z)) + pm;
+        z = 0; for (int i = t; i < V; i += n) { const double l = (double)p[i] - lp; z += exp(l) * (l - ((double)q[i] - lq)); } kl = sum(z); }
+    if (!t) { o[0] = next[blockIdx.x] >= 0 ? lq - (double)q[next[blockIdx.x]] : 0.0; o[1] = kl; o[2] = p ? (double)(pt == qt) : (double)qt; }
+}
+// Q4_TIMES=<file>: the time of every generated step, or of every launch when drafting (with its columns and its first position), in microseconds, a line each.
 // Q4_CTIMES=<file>: the same for every launch of --chunk that is full.
 // Two builds that give the same tokens do the same work in their n-th step, so they can be compared step by step
 // (tools/proof.py), which leaves out most of what makes two runs differ.
-static std::vector<double> q4_times;
-static void q4_times_out() { if (const char *p = getenv("Q4_TIMES")) if (FILE *f = fopen(p, "w")) { for (double v : q4_times) fprintf(f, "%.2f\n", v); fclose(f); } }
+static std::vector<double> q4_times; static std::vector<std::pair<int, int>> q4_wide;
+static void q4_times_out() { if (const char *p = getenv("Q4_TIMES")) if (FILE *f = fopen(p, "w")) { for (size_t i = 0; i < q4_times.size(); ++i) if (i < q4_wide.size()) fprintf(f, "%.2f %d %d\n", q4_times[i], q4_wide[i].first, q4_wide[i].second); else fprintf(f, "%.2f\n", q4_times[i]); fclose(f); } }
 int main(int argc, char **argv) {
     using namespace q4;
-    if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile] [--vary] [--variant v] [--chunk columns [--seg positions]] [--logits out.bin [--docs file] [--calib out.cal]] [--verify columns]\n"); return 1; }
+    if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile] [--vary] [--variant v] [--chunk columns [--seg positions]] [--logits out.bin [--docs file] [--calib out.cal]] [--score out.txt [--docs file --against ref.npy [--skip n]]] [--verify columns]\n"); return 1; }
     static Engine4 e;
     bool benchm = false, widthmap = false;
-    std::vector<int> prompt; const char *dfdir = nullptr; int n_new = 8, streams = 1, ctx = 256, variant = 0, chunk = 0, seg = 0, verify = 0, draft = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr, *docsf = nullptr, *logitsf = nullptr, *calibf = nullptr, *tapsf = nullptr;
+    std::vector<int> prompt; const char *dfdir = nullptr; int n_new = 8, streams = 1, ctx = 256, variant = 0, chunk = 0, seg = 0, verify = 0, draft = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr, *docsf = nullptr, *logitsf = nullptr, *calibf = nullptr, *tapsf = nullptr, *scoref = nullptr, *refnpy = nullptr; int skipn = 8;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--drafter" && i + 1 < argc) dfdir = argv[++i];
@@ -3639,6 +3653,9 @@ int main(int argc, char **argv) {
         else if (a == "--draft" && i + 1 < argc) draft = atoi(argv[++i]);
         else if (a == "--docs" && i + 1 < argc) docsf = argv[++i];
         else if (a == "--logits" && i + 1 < argc) logitsf = argv[++i];
+        else if (a == "--score" && i + 1 < argc) scoref = argv[++i];
+        else if (a == "--against" && i + 1 < argc) refnpy = argv[++i];
+        else if (a == "--skip" && i + 1 < argc) skipn = atoi(argv[++i]);
         else if (a == "--calib" && i + 1 < argc) calibf = argv[++i];
         else if (a == "--taps" && i + 1 < argc) tapsf = argv[++i];
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
@@ -3693,7 +3710,7 @@ int main(int argc, char **argv) {
         printf("taps: %d documents, %lld positions to %s in %.1f s\n", D, first[D], tapsf, std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count());
         return 0;
     }
-    if (logitsf || dump) e.need_logits = true;                // they read the logits; a greedy run never writes them
+    if (logitsf || dump || (scoref && !getenv("Q4_SCOREPICKS"))) e.need_logits = true;                // they read the logits; a greedy run never writes them
     if (logitsf) {
         // --logits <file> [--docs <file>]: the logits after every position of every document, as float32 [vocabulary]
         // rows: document after document, position after position (row p of a document predicts its token p + 1). A
@@ -3746,7 +3763,62 @@ int main(int argc, char **argv) {
                D, rows, nV, logitsf, std::chrono::duration<double>(std::chrono::steady_clock::now() - a).count(), off);
         return 0;
     }
-    const int total = (int)prompt.size() + n_new - 1;
+    if (scoref && refnpy) {
+        // --score <file> --docs <file> --against <ref.npy> [--skip n]: the documents, all as long, side by side by steps, held
+        // against the logits another model gave (float32 [documents * (length - n)][vocabulary], numpy's format 1). A line a
+        // position: KL(other || engine), 1 if both pick the same token, and the nats the next token took.
+        std::vector<std::vector<int>> docs; std::ifstream df(docsf ? docsf : ""); std::string line;
+        while (std::getline(df, line)) { std::vector<int> d; for (char *p = strtok(line.data(), ", \r"); p; p = strtok(nullptr, ", \r")) d.push_back(atoi(p)); if (!d.empty()) docs.push_back(d); }
+        const int D = (int)docs.size(), T = D ? (int)docs[0].size() : 0; for (auto &d : docs) if ((int)d.size() != T) { fprintf(stderr, "--against: documents of one length\n"); return 1; }
+        FILE *rf = fopen(refnpy, "rb"); unsigned char h[10]; if (!D || T <= skipn || T > ctx || !rf || fread(h, 1, 10, rf) != 10 || memcmp(h, "\x93NUMPY\x01", 7)) { fprintf(stderr, "--against: no documents or no reference\n"); return 1; }
+        const long long at0 = 10 + h[8] + 256 * h[9], per = T - skipn; _fseeki64(rf, 0, SEEK_END); if (_ftelli64(rf) != at0 + D * per * nV * 4) { fprintf(stderr, "--against: the reference is of other documents\n"); return 1; }
+        e.load(argv[1], argv[2], D, ctx, 0); e.configure(D); e.capture();
+        std::vector<int> tk(e.B8, 0), nx(D); std::vector<float> row((size_t)D * nV); std::vector<double> o(3 * D), all((size_t)3 * D * per); float *ref; double *od; int *nd;
+        CK(cudaMalloc(&ref, row.size() * 4)); CK(cudaMalloc(&od, o.size() * 8)); CK(cudaMalloc(&nd, D * 4));
+        for (int n = 0; n < T; ++n) {
+            for (int b = 0; b < D; ++b) { tk[b] = docs[b][n]; nx[b] = n + 1 < T ? docs[b][n + 1] : -1; }
+            CK(cudaMemcpy(e.ctl, tk.data(), e.B8 * 4, cudaMemcpyHostToDevice)); if (e.hostrows) for (int b = 0; b < D; ++b) e.rows(b, tk[b]);
+            CK(cudaGraphLaunch(e.graph, e.s)); CK(cudaStreamSynchronize(e.s)); if (n < skipn) continue;
+            for (int b = 0; b < D; ++b) { _fseeki64(rf, at0 + (b * per + n - skipn) * nV * 4, SEEK_SET); if (fread(row.data() + (size_t)b * nV, 4, nV, rf) != (size_t)nV) { fprintf(stderr, "the reference cannot be read\n"); return 1; } }
+            CK(cudaMemcpy(ref, row.data(), row.size() * 4, cudaMemcpyHostToDevice)); CK(cudaMemcpy(nd, nx.data(), D * 4, cudaMemcpyHostToDevice));
+            k4_score<<<D, 1024, 0, e.s>>>(e.logits, ref, nd, od, nV); CK(cudaMemcpy(o.data(), od, o.size() * 8, cudaMemcpyDeviceToHost));
+            for (int b = 0; b < D; ++b) memcpy(&all[3 * (b * per + n - skipn)], &o[3 * b], 24);
+        }
+        fclose(rf); FILE *f = fopen(scoref, "w"); if (!f) { fprintf(stderr, "cannot write %s\n", scoref); return 1; }
+        for (size_t i = 0; i < all.size(); i += 3) fprintf(f, "%.6f %d %.6f\n", all[i + 1], (int)all[i + 2], all[i]);
+        fclose(f); printf("score: %d documents, %lld positions against the reference\n", D, D * per); return 0;
+    }
+    if (scoref) {
+        // --score <file> --tokens <a long text> [--chunk C] [--draft w]: how well the engine foretells a text, in the launches a
+        // reply is written with. Of every 4,096 tokens the first 512 are scored, the text itself read whatever the engine would
+        // have said: by plain steps, or with --draft in launches of 1 to w columns, all widths in turn, the way a drafted reply
+        // goes when every guess holds. The others are read in launches of C columns. A line a scored token: its position, the
+        // nats it took, the engine's pick there. Q4_SCOREPICKS=1: only the picks, with the head a greedy reply uses.
+        const int T = (int)prompt.size() - 1, EV = 4096, TL = 512; const bool only = getenv("Q4_SCOREPICKS") != nullptr; if (chunk <= 0) chunk = 256;
+        if (T < TL || T + 1 > ctx || chunk % 8 || draft > 8) { fprintf(stderr, "--score: a text of at least 512 tokens within --ctx, --chunk a multiple of 8, --draft at most 8\n"); return 1; }
+        e.load(argv[1], argv[2], 1, ctx, std::max(chunk, draft)); if (draft > 0 && (!e.lazy || e.rs <= draft)) { fprintf(stderr, "--score --draft %d needs Q4_RSLOTS=%d\n", draft, draft + 1); return 1; }
+        e.csegs = 1; e.configure(chunk); cudaGraphExec_t rd = e.capture_chunk(0), cw[9] = {nullptr}; if (draft > 0) for (int w = 1; w <= draft; ++w) { e.configure(w); cw[w] = e.capture_chunk(w); } else { e.configure(1); e.capture(); }
+        const auto before = [&](int p, int k) { return p >= k ? prompt[p - k] : tEOS; }; double o[24], *od; int nx[8], *nd; CK(cudaMalloc(&od, sizeof o)); CK(cudaMalloc(&nd, sizeof nx));
+        FILE *f = fopen(scoref, "w"); if (!f) { fprintf(stderr, "cannot write %s\n", scoref); return 1; } double sum = 0; long long cnt = 0, hit = 0;
+        for (int p0 = 0; p0 < T; p0 += EV) {
+            const int te = std::min(T, p0 + TL), re = std::min(T, p0 + EV); static const int cyc[8] = {8, 3, 5, 1, 7, 2, 6, 4}; int held = 0, turn = 0;
+            for (int p = p0; p < te;) {
+                int n = 1; if (draft > 0) { n = std::min(cyc[turn++ % 8], draft); n = std::min(n, te - p); }
+                e.configure(n);
+                if (draft > 0) { const bool last = p + n == te; e.chunk_clear(); e.chunk_seg(0, 0, p, prompt.data() + p, n, 0, before(p, 1), before(p, 2)); e.chunk_draft(0, held, last); held = last ? 0 : n; CK(cudaGraphLaunch(cw[n], e.s)); }
+                else { e.step_at(p, prompt[p], before(p, 1), before(p, 2)); CK(cudaGraphLaunch(e.graph, e.s)); }
+                for (int i = 0; i < n; ++i) nx[i] = prompt[p + i + 1];
+                if (!only) { CK(cudaMemcpyAsync(nd, nx, n * 4, cudaMemcpyHostToDevice, e.s)); k4_score<<<n, 1024, 0, e.s>>>(e.logits, nullptr, nd, od, nV); CK(cudaMemcpyAsync(o, od, n * 24, cudaMemcpyDeviceToHost, e.s)); }
+                int pk = 0; CK(cudaStreamSynchronize(e.s)); if (draft <= 0) CK(cudaMemcpy(&pk, e.pick, 4, cudaMemcpyDeviceToHost));
+                for (int i = 0; i < n; ++i) { const int t = draft > 0 ? e.hpick[i] : pk; const double v = only ? 0.0 : o[3 * i]; fprintf(f, "%d %.6f %d\n", p + i, v, t); sum += v; ++cnt; hit += t == nx[i]; }
+                p += n;
+            }
+            e.configure(chunk);
+            for (int p = te; p < re; p += chunk) { const int n = std::min(chunk, re - p); e.chunk_clear(); e.chunk_seg(0, 0, p, prompt.data() + p, n, 0, before(p, 1), before(p, 2)); CK(cudaGraphLaunch(rd, e.s)); CK(cudaStreamSynchronize(e.s)); }
+        }
+        fclose(f); printf("score: %lld positions, %.5f nats a token, %.2f %% foretold\n", cnt, sum / cnt, 100.0 * hit / cnt); return 0;
+    }
+    const int total = (getenv("Q4_FORCE") ? 1 : (int)prompt.size()) + n_new - 1;
     if (prompt.empty() || total > ctx) { fprintf(stderr, "need --tokens, and prompt + new tokens within --ctx\n"); return 1; }
     const auto t0 = std::chrono::steady_clock::now();
     e.load(argv[1], argv[2], streams + (verify > 0 || widthmap), ctx, std::max(std::max(chunk, std::max(verify, widthmap ? (getenv("Q4_WMAP") ? 256 : 8) : 0)), draft));
@@ -3828,6 +3900,9 @@ int main(int argc, char **argv) {
         if (e.lazy ? e.rs <= draft || draft > gLOGC : e.mslot <= draft) {
             fprintf(stderr, "--draft %d needs %s=%d or more: a rejected column would take a slot an accepted position reads\n",
                     draft, e.lazy ? "Q4_RSLOTS" : "Q4_SLOTS", draft + 1); return 1; }
+        // Q4_FORCE=n: --tokens is a text, its first n tokens the prompt and the rest what is written, whatever the engine would have
+        // said. Two engines that say different things are then asked for the same text: how many launches does each need?
+        std::vector<int> force; if (getenv("Q4_FORCE") && (int)prompt.size() > std::max(1, atoi(getenv("Q4_FORCE")))) { force = prompt; prompt.resize(std::max(1, atoi(getenv("Q4_FORCE")))); }
         std::vector<int> seq; for (int i = 0; i < (int)prompt.size(); ++i) seq.push_back(ptok(i, 0));
         for (int t : out) seq.push_back(t);                  // whatever the prompt phase already settled
         // Two graphs: one column for a launch with nothing to guess, the full width for one with guesses. A narrow
@@ -3930,7 +4005,7 @@ int main(int argc, char **argv) {
             if (use) CK(cudaGraphLaunch(use, e.s)); else e.chunk(wd);
             static const int accmax = getenv("Q4_ACCEPTMAX") ? atoi(getenv("Q4_ACCEPTMAX")) : 1 << 30;
             proposed = false;
-            if (dfdir && !nodraft && use && !dftime) {       // absorb, accept and the next proposal behind the launch
+            if (dfdir && !nodraft && use && !dftime && force.empty()) {       // absorb, accept and the next proposal behind the launch
                 CK(cudaEventRecord(tev, e.s));
                 proposed = dr.tail(n, wd, pos0, col.data(), std::min(ng, accmax));
                 if (proposed) CK(cudaEventSynchronize(tev));
@@ -3945,6 +4020,7 @@ int main(int argc, char **argv) {
             // their work as done does. Running them leaves nothing behind; taking it as done was where the fault was.
             if (proposed) { const auto d0 = std::chrono::steady_clock::now(); CK(cudaStreamSynchronize(e.s));
                             dms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - d0).count(); }
+            if (!force.empty()) for (int i = 0; i <= ng; ++i) e.hpick[i] = pos0 + 1 + i < (int)force.size() ? force[pos0 + 1 + i] : tEOS;
             int k = 0; while (k < ng && k < accmax && e.hpick[k] == col[1 + k]) ++k;   // a guess holds while confirmed
             if (getenv("Q4_DRAFTLOG") && launches <= atoi(getenv("Q4_DRAFTLOG"))) {
                 fprintf(stderr, "[draft] launch %lld at pos %d: %d columns", launches, pos0, n);
@@ -3963,7 +4039,7 @@ int main(int argc, char **argv) {
                 fflush(cf);
             }
             q4_times.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - a).count());
-            confirmed += k;
+            q4_wide.push_back({wd, pos0}); confirmed += k;
             lastcol = k;                                 // the taps of the next round come from this column
             held = k + 1;
             if (proposed) dr.nctx = pos0 + k + 1;
@@ -3975,7 +4051,7 @@ int main(int argc, char **argv) {
             for (int i = 0; i < k; ++i) { seq.push_back(col[1 + i]); out.push_back(col[1 + i]); }
             seq.push_back(e.hpick[k]); out.push_back(e.hpick[k]);        // right whatever was guessed
             accepted += k + 1;
-            if (e.hpick[k] == tEOS) break;
+            if (e.hpick[k] == tEOS && (force.empty() || (int)seq.size() > (int)force.size())) break;
         }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
         q4_times_out();

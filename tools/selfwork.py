@@ -10,8 +10,11 @@ one of its goals on the page, http://127.0.0.1:8260/self, and when it is over th
   cache    the next message of a kept conversation, read in launches of 256
   size     the memory the engine keeps and works in beside the weights
 Whatever the goal, all of them are measured: a change must not slow any other by more than 0.3 % nor take more memory.
-Quality is the barrier. What changes a token is never taken in. If it is better all the same it is written down for a
-person to decide about, with what it won: that needs a quality run, which this program does not do.
+Quality is the barrier. What changes a token is never taken in by such a session. If it is faster all the same, and its text
+does not fall apart, it goes into a group. A fifth goal, review, is a session without the model that measures the group: each
+change by itself, then those that passed as one engine. It must say the same whichever way it is run, foretell a text and follow
+the model in floating point no worse than the engine the group began from, be faster in one use and slower in none. Then it
+waits: a person approves what has been measured, or throws it away.
 
 The work tree's branch is the model's line: the engine it is served by. A session
   1. checks out a branch of its own from the line, with the logs the sessions before it left (selfwork/session-NN.md);
@@ -38,12 +41,14 @@ Pause on the page empties the card within seconds: the answer or the run under w
 step is written to <state dir>, so a session goes on at the step it had reached. While nothing is at work the page can also
 start the engine for the chat alone. SELF_LOCK=<script> is a lock shared with other work on the card, taken before
 anything is started on it and given back when it is empty: <script> take <who> <what>, <script> free <who>.
+SELF_BUILDS=<n> builds at most n engines at once, on 2n cores and behind everything else: 1 keeps the machine quiet.
 """
 import concurrent.futures as cf, ctypes, glob, hashlib, http.client, json, os, queue, re, shutil, statistics as st, struct, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import proof
 
+BUILDS = int(os.environ.get("SELF_BUILDS") or 0); ROOM_TO_BUILD = threading.Semaphore(BUILDS or 9)
 LINE, PORT, LIVE, READS, ROOM = "self/35b", 8212, 8260, 5, 22000              # READS, ROOM: turns of reading, and characters read, before the model has to answer
 FORM = ("One or more changes, each in one of these forms.\n"
         "Code inside a kernel you were given, the SEARCH text copied character for character and occurring once in those kernels:\n"
@@ -112,6 +117,7 @@ GOALS = {
     "prefill": (tuple(PARTS)[10:18], ("prefill",), "make reading a long prompt faster: launches of 4,096 columns, each a position of one text, at a context of 32K. The card reads at its power limit, so work left out counts and waiting does not"),
     "cache": (tuple(PARTS)[18:24], ("turn",), "make the next message of a conversation faster to read. All before it is kept on the card, so what is read is short: launches of 256 columns behind a long context"),
     "size": (tuple(PARTS)[24:], (), "make the engine need less memory beside its weights, so that longer contexts and more conversations fit. Only the constants can be changed, and no speed may be lost")}
+REVIEW = ((), ("plain", "chat", "prefill", "turn"), "review the group")
 UNIT = {"chat": "a launch with drafts", "plain": "a step", "prefill": "a launch of 4,096 columns", "turn": "a launch of 256 columns"}
 SLACK, WORTH = 16.0, 8.0                                      # megabytes: what a faster engine may take more, and the least that counts as a saving
 CHAT = ("\nThis part's kernels run only in launches of two columns and more, which is what a chat with drafts runs on: every launch reads the last token and one to seven drafted ones as columns "
@@ -140,7 +146,7 @@ class Live:
     """What the page shows: a state a new reader gets whole, and every change to it after that."""
     def __init__(self, page, journal, work):
         self.work, self.lock, self.readers, self.page, self.journal = work, threading.Lock(), [], page, journal
-        self.s = {"phase": "nothing is running: choose a goal to start a session", "since": time.time(), "jobs": [], "chat": False, "paused": True, "goal": None, "session": 0, "rounds": 0, "round": 0, "stage": "rest", "active": None, "base_us": None, "tokens": 0, "secs": 0, "peak": 0, "writing": 0, "gpu": None, "map": None, "own": {}, "cards": []}
+        self.s = {"phase": "nothing is running: choose a goal to start a session", "since": time.time(), "jobs": [], "chat": False, "paused": True, "goal": None, "session": 0, "rounds": 0, "round": 0, "stage": "rest", "active": None, "base_us": None, "tokens": 0, "secs": 0, "peak": 0, "writing": 0, "gpu": None, "map": None, "own": {}, "pool": [], "result": None, "cards": []}
         me = self
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a): pass
@@ -168,12 +174,14 @@ class Live:
                     with me.lock: me.readers.remove(q)
             def do_POST(self):
                 # a page of another site cannot send this type without asking first, and is never answered
-                if self.headers.get("Content-Type") != "application/json" or self.path not in ("/self/pause", "/self/continue", "/self/chat"): return self.send_error(404)
+                if self.headers.get("Content-Type") != "application/json" or self.path not in ("/self/pause", "/self/continue", "/self/chat", "/self/decide"): return self.send_error(404)
                 try: b = json.loads(self.rfile.read(min(4096, int(self.headers.get("Content-Length") or 0))) or b"{}")
                 except ValueError: return self.send_error(400)
                 if not isinstance(b, dict): return self.send_error(400)
                 if self.path == "/self/chat": me.work.talk = bool(b.get("on"))
                 elif self.path == "/self/pause": me.work.pause(True)
+                elif self.path == "/self/decide":
+                    if not me.work.decide(b.get("approve")): return self.send_error(409)
                 elif not me.work.pause(False, b.get("goal")): return self.send_error(409)
                 self.send(b"{}", "application/json")
             def send(self, b, t):
@@ -264,7 +272,7 @@ class Bench(proof.Runner):
     WAYS = ("a short text", "another text", "with drafts", "the other text with drafts", "a longer prompt, then drafts", "eight conversations at once", "a long prompt, 4,096 at a time", "the same, 256 at a time", "the same, 1,024 at a time")
     def out(self, exe, *a, **env):
         what = self.what or "one run"
-        kw = {}
+        kw = {"quality": True} if any(x in what for x in ("foretold", "floating point", "same in every way")) else {}
         if self.way is not None and self.way < 9:
             i = self.way; self.way += 1; what = f"same tokens? {i + 1} of 9: {self.WAYS[i]}"; kw = {"check": i, "way": self.WAYS[i], "text": self.say(i, self.want[i].split()[:220]) if self.want else ""}
         self.last = j = self.live.job("run", named(exe), what, **kw); o = super().out(exe, *a, **env); self.live.done(j, o is not None); return o
@@ -310,6 +318,7 @@ class Work:
         self.env = dict(os.environ); self.env["PATH"] = os.path.join(os.environ["CUDA_PATH"], "bin", "x64") + ";" + self.env["PATH"]
         self.prover = Bench(pack, drafter, self.env, tree, self.breath, self.up.is_set, self.long)
         self.server = None; self.live = Live(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "self.html"), self.journal, self); self.prover.live, self.prover.words = self.live, Words(pack)
+        self.prover.ref = os.path.join(state, "quality"); self.said = None; self.live.set(pool=self.shown())
         if self.ses: self.live.set(goal=self.goal, session=self.ses["id"], phase="paused: the session waits for Continue")
 
     def past(self, kernel=None):
@@ -323,7 +332,7 @@ class Work:
         if on: self.go.clear(); self.up.clear()
         else:
             if self.ses is None and self.goal is None:
-                if goal not in GOALS: return False
+                if goal not in GOALS and not (goal == "review" and any(x["state"] == "waiting" for x in self.pool())): return False
                 self.goal = goal
             self.talk = False; self.go.set()
         self.live.set(paused=on, goal=self.goal); return True
@@ -370,6 +379,7 @@ class Work:
         return [f.result() for f in fs]
 
     def save(self):
+        if self.ck is None: return                               # a review keeps what it measured with the session
         self.ck.update({k: self.live.s[k] for k in ("cards", "tokens", "secs", "peak")})
         with self.mx:
             with self.live.lock: t = json.dumps(self.ck, ensure_ascii=False)
@@ -560,7 +570,10 @@ class Work:
             if new: r[self.sign(src, new)] = x
         return r
 
-    def build(self, src, tag, main=None):
+    def build(self, *a):
+        with ROOM_TO_BUILD: return self.build_(*a)
+
+    def build_(self, src, tag, main=None):
         """main: another source that includes q4.cu (the server), built around this one"""
         at = lambda n: os.path.join(self.tree, "engine", n); fs = self.split(src); mine = lambda n: f"self_{tag}.cu" if n == "q4.cu" else f"self_{tag}_{n}"; cu, exe, made = at(mine("q4.cu")), at(f"self_{tag}.exe"), []
         def ours(text): return re.sub(r'^#include "([\w.]+)"', lambda m: f'#include "{mine(m[1])}"' if m[1] in fs else m[0], text, flags=re.M)
@@ -572,13 +585,15 @@ class Work:
         vc = r'"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul && '
         cmd = vc + f'"{os.environ["CUDA_PATH"]}\\bin\\nvcc.exe" -O3 -std=c++17 -arch=sm_120 ' + " ".join(self.flags) + f' -I engine -o "{exe}" "{cu}"' + (" ws2_32.lib" if main else "")
         j = self.live.job("build", named(exe), "the server with it" if main else "compiling the engine with it" if tag not in ("base", "line", "map") else "compiling")
-        p = subprocess.run('cmd /s /c "' + cmd + '"', cwd=self.tree, env=dict(self.env, TMP=tmp, TEMP=tmp), capture_output=True, text=True, errors="replace")
+        p = subprocess.Popen('cmd /s /c "' + cmd + '"', cwd=self.tree, env=dict(self.env, TMP=tmp, TEMP=tmp), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", creationflags=subprocess.IDLE_PRIORITY_CLASS if BUILDS else 0)
+        if BUILDS: ctypes.windll.kernel32.SetProcessAffinityMask(ctypes.c_void_p(int(p._handle)), ctypes.c_size_t((1 << min(4 * BUILDS, os.cpu_count())) - 1))      # what it starts inherits both
+        said = p.communicate()[0]
         for x in (*made, exe[:-4] + ".exp", exe[:-4] + ".lib"):
             if os.path.exists(x): os.remove(x)
         self.live.done(j, os.path.exists(exe))
         if os.path.exists(exe): return exe, None
         err = []
-        for l in (p.stdout + p.stderr).splitlines():
+        for l in said.splitlines():
             if "error" not in l: continue
             l = l.split("\\")[-1]; m = re.match(r"(self_[\w.]+)\((\d+)\)", l); n = next((n for n in fs if m and mine(n) == m[1]), None); ls = fs[n].splitlines() if n else []
             err.append(l + (f"\n  at: {ls[int(m[2]) - 1].strip()[:200]}" if n and int(m[2]) <= len(ls) else ""))
@@ -637,11 +652,11 @@ class Work:
                 "and its time when it is run by itself with a full wait around it. The first is what it costs where it stands (some stages run beside each other, and leaving out the router's choice also leaves the experts without work):\n"
                 + "\n".join(f"- {s}: {d:.0f} us in place, " + (f"{a:.0f} us alone" if a else "not timed alone") + here(s) for s, d, a in m["stages"]) + "\n")
 
-    def proves(self, base, exe, runs, card, need, most):
+    def proves(self, base, exe, runs, card, need, most, other=False):
         """is exe better than base by this session's goal, and no worse by the others? (held, the gain in per cent, in words). runs: the pairs there are, which it goes on from"""
         def tell(q):
             self.save(); self.keep_ses(); self.live.mark(card, laps=[p["b"] for p in q["pairs"]], base=[p["a"] for p in q["pairs"]], gain=q["gain"], gains=[p["gain"] for p in q["pairs"]], evidence=q["evidence"], need=q["need"], floor=q["floor"], unit=UNIT[q["metric"]], status=f"pair {len(q['pairs'])}, {UNIT[q['metric']]}: {q['gain']:+.2f} %, evidence {q['evidence']:.2g} of {need if q['floor'] > 0 else 20}")
-        own = GOALS[self.goal][1]; said, won, gains = [], None, {}; a, b = self.prover.memory(base), self.prover.memory(exe)
+        own = (REVIEW if self.goal == "review" else GOALS[self.goal])[1]; least = 0.15 if other else 0.05; said, won, gains = [], None, {}; a, b = self.prover.memory(base), self.prover.memory(exe)
         if not a or not b: return False, None, "the memory could not be measured"
         less = a[0] - b[0]; room = f"{abs(less):,.0f} MB {'less' if less >= 0 else 'more'} memory of {a[0]:,.0f}"
         if self.goal == "size":
@@ -649,19 +664,19 @@ class Work:
             if less < WORTH: return False, gain, f"{room}: not worth it"
         elif less < -SLACK: return False, None, f"it needs {room}"
         for m in own:
-            q = proof.prove(self.prover, base, exe, m, 0.05, need, most=most, ds=runs[m], tell=tell); said.append(proof.words(q)); gains[m] = q["gain"]
+            q = proof.prove(self.prover, base, exe, m, least, need, most=most, ds=runs[m], tell=tell, other=other); said.append(proof.words(q)); gains[m] = q["gain"]
             if q["state"] == "proven": won = m; break
             if q["state"] != "not proven" and (q["state"] != "not faster" or q["gain"] < -0.3): break
         if own and not won: return False, gains[own[0]], "; ".join(said)
         said = said[-1:]
         for m in UNIT:                                           # everything else the engine does: not slower
             if m == won: continue
-            q = proof.prove(self.prover, base, exe, m, -0.3, 20, most=most, ds=runs[m], tell=tell); said.append(proof.words(q))
+            q = proof.prove(self.prover, base, exe, m, -0.3, 20, most=most, ds=runs[m], tell=tell, other=other); said.append(proof.words(q))
             if q["state"] != "proven": return False, gains.get(won, 0.0), "; ".join(said)
         return True, gain if self.goal == "size" else gains[won], "; ".join(said + [room] if abs(less) >= 1 else said)
 
     def worth(self, base, exe):
-        """a change that says other things: what it would win, in one look, for a person to decide about"""
+        """a change that says other things: what it would win, in one look"""
         if self.goal == "size":
             a, b = self.prover.memory(base), self.prover.memory(exe); return (100 * (a[0] - b[0]) / a[0], f"{a[0] - b[0]:,.0f} MB less") if a and b else (0.0, "")
         m = {"decode": "plain"}.get(self.goal, GOALS[self.goal][1][0]); n, d = proof.LEAST[m], []           # drafts are other drafts when the text is another: only a plain step compares
@@ -680,14 +695,14 @@ class Work:
         one = lambda x: json.load(urllib.request.urlopen(x, timeout=120))["choices"][0]["message"]["content"]
         with cf.ThreadPoolExecutor(self.width) as many: return [one(x) for x in r] + list(many.map(one, r * (self.width // 2)))     # alone with drafts, then all slots at once
 
-    def adopt(self, src):
+    def adopt(self, src, other=False):
         """the server built with the change, taken into use if it answers as the one before; else the old one stays"""
         now, prev = (os.path.join(self.tree, "engine", x) for x in ("serve-self.exe", "serve-self-prev.exe"))
         exe, err = self.build(src, "server", "serve_q4.cu")
         if not exe: return "the server does not build with it: " + err
         self.serve(); want = self.replies(); self.stop()
         os.replace(now, prev); os.replace(exe, now); why = None
-        try: self.serve(); why = None if self.replies() == want else "the server's replies change with it"
+        try: self.serve(); got = self.replies(); why = None if got == want or other and all(len(x) > 100 for x in got) else "the server's replies change with it"
         except (SystemExit, OSError) as e: why = f"the server does not run with it: {e}"
         self.stop()
         if why: os.replace(prev, now)
@@ -841,7 +856,7 @@ class Work:
                 c["verdict"] = "crashed or hung" if None in got else "changed the tokens"
                 if None not in got:
                     c["would"], what = self.worth(bexe, file(k))
-                    if c["would"] > 1: c["verdict"] += f", with {what}: for a person to decide about, after a quality run"; self.ask_person(n, c)
+                    if c["would"] > 1: why = self.falls(bexe, file(k)); c["verdict"] += f", with {what}" + (f", but {why}" if why else ": in the group for the next review"); why or self.collect(n, src, c)
                 self.live.add(k, "bad", c["verdict"]); self.live.mark(k, status=c["verdict"])
             self.save()
         b = ck["plain"] = ck.get("plain") or (self.run(bexe, PROMPTS[0], 400)[1] if self.goal == "decode" else self.where["step"]); self.save(); self.live.set(stage="time", **({"base_us": b} if self.goal == "decode" else {})); near = self.ses.setdefault("near", [])
@@ -879,9 +894,145 @@ class Work:
             if os.path.exists(file(k)): os.remove(file(k))
         self.ses["done"] += 1; self.keep_ses(); os.remove(self.ckpt); os.remove(bexe); log(f"round {n}: baseline {b:.1f}")
 
-    def ask_person(self, n, c):
-        """a change that is better and says other things: kept apart, with its code. Nothing here takes it in"""
-        with open(os.path.join(self.state, "to-decide.jsonl"), "a", encoding="utf-8") as f: f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M"), "session": self.ses["id"], "round": n, "goal": self.goal, "kernel": c["kernel"], "idea": c["idea"], "would": c["would"], "verdict": c["verdict"], "new": c["new"]}, ensure_ascii=False) + "\n")
+    # ---- the group: changes that are faster and say other things, and the session that measures them
+    def pool(self):
+        p = os.path.join(self.state, "pool.json"); return json.load(open(p, encoding="utf-8")) if os.path.exists(p) else []
+
+    def keep_pool(self, x):
+        p = os.path.join(self.state, "pool.json"); json.dump(x, open(p + ".new", "w", encoding="utf-8"), ensure_ascii=False); os.replace(p + ".new", p); self.live.set(pool=self.shown())
+
+    def shown(self): return [{k: x.get(k) for k in ("id", "kernel", "idea", "would", "session", "round", "state", "why")} for x in self.pool()]
+
+    def falls(self, base, exe):
+        """a quick look at a change that says other things: None, or how its text falls apart"""
+        for draft, what in ((True, "a reply with drafts"), (False, "plain steps")):
+            a, b = (self.prover.told("the text foretold, " + what, self.prover.foretells, x, 256, draft) for x in (base, exe))
+            if not a: sys.exit("the engine as it is cannot be scored")
+            if not b: return f"it crashes in {what}"
+            d = proof.worse(a, b)[0]
+            if d > proof.FALLS: return f"its text falls apart in {what}: {d:+.2f} nats a token"
+        return None
+
+    def collect(self, n, src, c):
+        """into the group, with the source it was made from"""
+        x = self.pool(); x.append({"id": max([y["id"] for y in x], default=0) + 1, "time": time.strftime("%Y-%m-%d %H:%M"), "session": self.ses["id"], "round": n, "goal": self.goal, "kernel": c["kernel"], "idea": c["idea"], "would": c["would"], "new": c["new"], "was": {k: self.get(src, k) for k in c["new"]}, "state": "waiting", "why": None}); self.keep_pool(x)
+
+    def decide(self, yes):
+        """the answer to a review that is done; False if none waits"""
+        if not isinstance(yes, bool) or not self.live.s["result"] or not self.live.s["result"].get("waits") or yes and not self.live.s["result"]["passed"]: return False
+        self.said = yes; return True
+
+    def measured(self, tag, exe, start):
+        """how an engine's quality stands against the engine the group began from: (None or why not, the figures)"""
+        r = {}; say = self.prover.told
+        for name, fn, args in (("reply", self.prover.foretells, ()), ("steps", self.prover.foretells, (256, False)), ("float", self.prover.distance, ())):
+            got = say({"reply": "a text foretold, as a reply with drafts", "steps": "a text foretold, by plain steps", "float": "held against the model in floating point"}[name], fn, exe, *args)
+            if not got: return "it crashed", r
+            if name not in start: start[name] = got
+            m, e = proof.worse(start[name], got, 32 if name == "float" else 64); kind = "kl" if name == "float" else "nats"
+            r[name] = {"was": st.mean(x[0] for x in start[name]), "now": st.mean(x[0] for x in got), "worse": m, "error": e, "room": proof.ROOM[kind], "n": len(got)}; self.live.mark(tag, quality=dict(r))
+            if m > proof.FALLS: return f"its text falls apart: {m:+.2f} nats a token", r
+            if m + proof.SURE * e > proof.ROOM[kind]: return f"not shown to be as good: {m:+.4f} with an error of {e:.4f}, where {proof.ROOM[kind]} may be lost ({ {'reply': 'as a reply with drafts', 'steps': 'by plain steps', 'float': 'against the model in floating point'}[name]})", r
+        return None, r
+
+    def glance(self, base, exe):
+        """a few pairs of replies with drafts and of plain steps: (the better gain, why it is not worth more time or None). What passes is timed anew"""
+        d = {}
+        for m in ("chat", "plain"):
+            q = proof.prove(self.prover, base, exe, m, 0.0, 1e9, least=4, most=4, other=True)
+            if not q["pairs"]: return 0.0, f"{q['state']} ({UNIT[m]})"
+            d[m] = q["gain"]
+        best = max(d.values()); return best, None if best >= 0.05 and min(d.values()) > -0.3 else "not faster: " + ", ".join(f"{UNIT[m]} {g:+.2f} %" for m, g in d.items())
+
+    def review(self):
+        """the group measured: every change by itself, then those that passed as one engine; then a person says yes or no"""
+        s = self.ses; R = s.setdefault("review", {"each": {}, "sets": {}}); src = s["src"]; todo = [x for x in self.pool() if x["state"] == "waiting" or str(x["id"]) in R["each"]]
+        if not all(os.path.exists(os.path.join(self.prover.ref, x)) for x in ("docs.txt", "reference.npy")): sys.exit("there is no reference in the state folder's quality: docs.txt and reference.npy")
+        names = {}
+        for x in todo: names[x["id"]] = x["kernel"] + (f" ({x['round']})" if sum(y["kernel"] == x["kernel"] for y in todo) > 1 else "")
+        self.live.set(session=s["id"], goal="review", rounds=1, round=0, first=0, cards=[], result=None, active=None, stage="build", phase="the review: building", own={names[x["id"]]: PARTS[x["kernel"]][1] if x["kernel"] in PARTS else [] for x in todo})
+        for x in todo: self.live.card(names[x["id"]], ", ".join(PARTS[x["kernel"]][1]) if x["kernel"] in PARTS else ""); self.live.mark(names[x["id"]], idea=x["idea"], status="waits for its turn")
+        start_at = os.path.join(self.state, "quality", "start.json"); start = json.load(open(start_at)) if os.path.exists(start_at) else {}; fixed = bool(start)
+        self.breath(); self.stop(); file = lambda t: os.path.join(self.tree, "engine", f"self_{t}.exe")
+        def made(tag, text):
+            if os.path.exists(file(tag)) and R.get("built", {}).get(tag) == self.sign(text, {}): return file(tag), None
+            exe, err = self.build(text, tag)
+            if exe: R.setdefault("built", {})[tag] = self.sign(text, {}); self.keep_ses()
+            return exe, err
+        base, err = made("base", src)
+        if not base: sys.exit("the engine as it is does not build: " + err)
+        if not fixed:
+            self.live.set(phase="the review: the engine as it is is measured first", stage="check"); self.live.card("the engine as it is", "what the group is held against"); why, _ = self.measured("the engine as it is", base, start)
+            if why == "it crashed": sys.exit("the engine as it is cannot be scored")
+            json.dump(start, open(start_at, "w")); self.live.mark("the engine as it is", status="the mark to hold to")
+        for x in todo:                                           # by itself: does its text hold together, and is it as good?
+            i, name = str(x["id"]), names[x["id"]]
+            if i in R["each"]: e = R["each"][i]; x["would"] = e["would"]; self.live.mark(name, status=e["why"] or "as good by itself", quality=e["quality"]); continue
+            why, q = None, {}; self.live.set(active=name, stage="build", phase=f"the review: {name} by itself"); self.live.mark(name, status="being built")
+            if any(self.get(src, k) != v for k, v in x["was"].items()): why = "the engine has changed there since"
+            else:
+                exe, err = made(f"p{i}", self.put(src, x["new"])); self.live.set(stage="check")
+                if not exe: why = "it does not build"
+                else: self.live.mark(name, status="its quality is measured"); why, q = self.measured(name, exe, start)
+                if not why: self.live.mark(name, status="a quick look at its speed"); x["would"], why = self.glance(base, exe)
+                if exe: os.remove(exe)
+            R["each"][i] = {"why": why, "quality": q, "would": x["would"]}; self.keep_ses(); self.live.add(name, "bad" if why else "good", why or "as good by itself"); self.live.mark(name, status=why or "as good by itself"); log(f"  review, {name}: {why or 'as good by itself'}")
+        good = sorted((x for x in todo if not R["each"][str(x["id"])]["why"]), key=lambda x: -x["would"]); whole, used = [], set()
+        for x in good:
+            if not used & set(x["new"]): whole.append(x); used |= set(x["new"])
+        n, sets, res = len(whole), [whole], None                 # all of them; all but one where they are few, else the better half and so on; the best three alone
+        if 2 < n < 6: sets += [whole[:i] + whole[i + 1:] for i in reversed(range(n))]
+        while n > 5: n = (n + 1) // 2; sets.append(whole[:n])
+        sets += [[x] for x in whole[:3] if len(whole) > 1]
+        for g in (x for x in sets if x):
+            ids = ",".join(str(x["id"]) for x in g); card = "together" if len(g) > 1 else names[g[0]["id"]] + " alone"; r = R["sets"].get(ids)
+            if r is None or r.get("half"):
+                r = R["sets"].setdefault(ids, {"half": True, "pairs": {m: [] for m in UNIT}}); text = src
+                for x in g: text = self.put(text, x["new"])
+                self.live.set(active=card, stage="build", phase="the review: " + (f"{len(g)} changes as one engine" if len(g) > 1 else card)); self.live.card(card, ", ".join(x["kernel"] for x in g)); self.live.mark(card, idea="; ".join(f"{x['kernel']}: {x['idea']}" for x in g), status="being built"); self.live.s["own"][card] = [y for x in g for y in (PARTS[x["kernel"]][1] if x["kernel"] in PARTS else [])]; self.live.set(own=self.live.s["own"])
+                exe, err = made("review", text); why = None if exe else "it does not build"
+                if not why and "voice" not in r: self.live.set(stage="check"); self.live.mark(card, status="does it say the same whichever way it is run?"); r["voice"] = self.prover.told("the same in every way?", self.prover.one_voice, exe); self.keep_ses()
+                why = why or r.get("voice")
+                if not why and "quality" not in r: self.live.mark(card, status="its quality is measured"); r["bad"], r["quality"] = self.measured(card, exe, start); self.keep_ses()
+                why = why or r.get("bad")
+                if not why and "checks" not in r:
+                    self.live.mark(card, status="the nine uses"); got = self.prover.checks(exe); r["checks"] = "it crashed in one of the nine uses" if None in got or len(got) < 9 else "a prompt's width changes the reply" if len(set(got[6:])) > 1 else None; self.keep_ses()
+                why = why or r.get("checks")
+                if not why and "launches" not in r: r["launches"] = [sum(len(self.prover.told("the same text written with drafts", self.prover.written, x, i) or ()) for i in (0, 1)) for x in (base, exe)]; self.keep_ses()
+                if not why and (not all(r["launches"]) or r["launches"][1] > 1.005 * r["launches"][0]): why = f"the drafts hold less often: {r['launches'][1]} launches for a text that took {r['launches'][0]}"
+                if not why:
+                    self.live.set(stage="time", phase=f"the review: is {card} faster, and slower nowhere?"); a, b = self.prover.memory(base), self.prover.memory(exe); r["memory"] = [a and a[0], b and b[0]]
+                    ok, r["gain"], r["said"] = self.proves(base, exe, r["pairs"], card, 1000, 60, other=True); why = None if ok else r["said"]
+                r.pop("half"); r["why"] = why; r["names"] = [names[x["id"]] for x in g]; r["ids"] = [x["id"] for x in g]; self.keep_ses(); self.live.add(card, "bad" if why else "good", why or r["said"]); self.live.mark(card, status=why or "passed everything"); log(f"  review, {card}: {why or 'passed everything: ' + r['said']}")
+                if exe and why: os.remove(exe)
+            if not r["why"]: res = r; break
+        fails = [{"name": names[x["id"]], "why": R["each"][str(x["id"])]["why"]} for x in todo if R["each"][str(x["id"])]["why"]] + ([] if res else [{"name": " + ".join(r["names"]), "why": r["why"]} for r in R["sets"].values()])
+        speed = {m: {"was": st.median(p["a"] for p in ps), "now": st.median(p["b"] for p in ps), "gain": st.median(p["gain"] for p in ps), "pairs": len(ps), "unit": UNIT[m]} for m, ps in (res or {"pairs": {}})["pairs"].items() if ps}
+        out = {"passed": bool(res), "waits": True, "names": res["names"] if res else [], "gain": res and res["gain"], "said": res and res["said"], "quality": res and res["quality"], "speed": speed, "memory": res and res["memory"], "launches": res and res["launches"], "fails": fails}
+        s["result"] = out; self.keep_ses(); self.stop(); self.lock(False); self.up.clear(); self.said = None; self.live.set(result=out, stage="adopt", active=None, phase="the review is done: " + ("it waits for your approval" if res else "nothing passed"))
+        log("the review is done: " + ("waits for approval: " + ", ".join(out["names"]) if res else "nothing passed"))
+        while res and self.said is None: time.sleep(0.2)
+        yes, why = bool(res and self.said), None
+        if yes:
+            self.go.set(); self.live.set(result=dict(out, waits=False), phase="the review: the server is built with what was approved"); self.breath(); text = src
+            for x in todo:
+                if x["id"] in res["ids"]: text = self.put(text, x["new"])
+            why = self.adopt(text, True)
+            if why is None: self.write(text); open(os.path.join(self.state, "server-of"), "w").write(hashlib.sha256(text.encode()).hexdigest())
+        took = yes and why is None; end = f"Taken in after a review and a person's approval: {', '.join(out['names'])}, {out['gain']:+.2f} % speed, other words of the same quality ({out['said']})." if took else "Nothing taken in: " + (why or ("a person said no" if res else "nothing in the group passed the review")) + "."
+        left = []                                                # what was measured leaves the group; what was never part of a verdict waits on
+        for x in self.pool():
+            e = R["each"].get(str(x["id"]))
+            if e is None: left.append(x); continue
+            x["state"], x["why"] = ("taken in", None) if took and x["id"] in res["ids"] else ("failed", e["why"]) if e["why"] else ("turned down", "a person said no") if res and x["id"] in res["ids"] and not why else ("waiting", None) if why else ("failed", next((r["why"] for r in R["sets"].values() if r["why"] and x["id"] in r["ids"]), "another change of the same code was better")); left.append(x)
+        name = f"selfwork/session-{s['id']:02d}.md"; os.makedirs(os.path.join(self.tree, "selfwork"), exist_ok=True); fig = lambda q: "; ".join(f"{k}: {v['was']:.4f} to {v['now']:.4f}, worse by {v['worse']:+.4f} with an error of {v['error']:.4f}" for k, v in (q or {}).items())
+        open(os.path.join(self.tree, name), "w", encoding="utf-8", newline="\n").write(f"# Session {s['id']}: review\n\n{s['began']} to {time.strftime('%Y-%m-%d %H:%M')}, {len(todo)} changes in the group.\n{end}\n\n## By itself\n\n" + "\n".join(f"- {names[x['id']]}: {x['idea']} **{R['each'][str(x['id'])]['why'] or 'as good'}** {fig(R['each'][str(x['id'])]['quality'])}" for x in todo) + "\n\n## As one engine\n\n" + ("\n".join(f"- {' + '.join(r['names'])}: **{r['why'] or r['said']}** {fig(r.get('quality'))}" for r in R["sets"].values()) or "none") + "\n")
+        json_at = name[:-3] + "-proof.json"; json.dump({"result": end, "sets": R["sets"]}, open(os.path.join(self.tree, json_at), "w", encoding="utf-8", newline="\n"), indent=1, ensure_ascii=False)
+        self.commit(f"Session {s['id']} closed. {end}", *self.names(), name, json_at); self.git("switch", "-q", LINE); self.git("-c", "user.email=" + self.git("log", "-1", "--format=%ae"), "merge", "-q", "--no-ff", "-m", f"Session {s['id']}: {end}", s["branch"])
+        with open(os.path.join(self.state, "sessions.jsonl"), "a", encoding="utf-8") as f: f.write(json.dumps({"id": s["id"], "goal": "review", "branch": s["branch"], "began": s["began"], "ended": time.strftime("%Y-%m-%d %H:%M"), "attempts": len(todo), "held": len(res["ids"]) if res else 0, "kept": out["names"] if took else [], "gain": out["gain"] if took else None, "us": None, "end": end, "log": end, "commit": self.git("rev-parse", "--short", "HEAD")}, ensure_ascii=False) + "\n")
+        for t in ("base", "review"):
+            if os.path.exists(file(t)): os.remove(file(t))
+        self.keep_pool(left); os.remove(os.path.join(self.state, "session.json")); self.ses = self.goal = None; self.live.set(result=dict(out, waits=False, end=end)); log(f"session {s['id']} closed: {end}")
 
     # ---- the session
     def git(self, *a): return subprocess.run(["git", *a], cwd=self.tree, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout.strip()
@@ -934,7 +1085,9 @@ class Work:
             src = self.source()
             self.ses = {"id": i, "goal": self.goal, "branch": b, "rounds": rounds, "done": 0, "src": src, "held": [], "answer": None, "near": [], "pairs": {m: [] for m in UNIT}, "began": time.strftime("%Y-%m-%d %H:%M")}; self.keep_ses()
             log(f"session {i}, {self.goal}, on {b}")
-        s = self.ses; self.server_of(s["src"]); self.live.set(session=s["id"], goal=s["goal"], rounds=s["rounds"], first=max([x["round"] for x in self.live.past()], default=0) - s["done"] + 1)
+        s = self.ses
+        if s["goal"] == "review": return self.review()
+        self.server_of(s["src"]); self.live.set(session=s["id"], goal=s["goal"], rounds=s["rounds"], first=max([x["round"] for x in self.live.past()], default=0) - s["done"] + 1)
         while s["done"] < s["rounds"]: self.round(max([x["round"] for x in self.live.past()], default=0) + 1, count)
         self.close()
 
