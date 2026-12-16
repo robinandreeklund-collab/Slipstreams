@@ -161,6 +161,17 @@ once the server has been idle for 10 ms, so a long reply no longer delays the qu
 A question that comes while the reply is being read waits for what is left of it; another conversation waits for one launch.
 `ENGINE_AHEAD=0` turns it off.
 
+Qwen3.5-2B and 9B do the same in the own format. Time to the first token of the next turn, over HTTP:
+
+| | 2B, read again | 2B, kept | 9B, read again | 9B, kept |
+|---|---|---|---|---|
+| After a reply of 800-1,900 tokens | 20-61 ms | 4-5 ms | 73-265 ms | 10-26 ms |
+| After a short reply | 20-45 ms | 4-5 ms | 78-132 ms | 10-15 ms |
+| A conversation of 15,000 tokens | 432-455 ms | 7-11 ms | 1,294-1,347 ms | 15-24 ms |
+
+Every reply is the one a full read gives, alone and with eight at once. The MLX file read as it is keeps nothing: its
+sums are floats and depend on how the prompt was cut.
+
 **One stream, longer replies (2026-12-15).** One request over HTTP, 512 tokens
 asked, greedy, best of three (`bench/one_stream.py`), with the weights calibrated through the engine (KL 0.065 to the
 float model, 91 % top-1 on held-out text):

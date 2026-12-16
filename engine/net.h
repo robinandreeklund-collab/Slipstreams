@@ -92,6 +92,10 @@ struct Net {
                 if (!role || role->t != JVal::Str || !ct) return fail(c, 400, "Bad Request", "every message needs a role and content");
                 text += "<|im_start|>" + role->s + "\n" + content(*ct) + "<|im_end|>\n";
             }
+            // Whether the client sends a reply back whole, its reasoning in it: seen in its history, and in a first turn taken from the last one seen.
+            static bool habit = false; bool old = false, sent = false;
+            for (const JVal &msg : m->a) if (msg.get("role")->s == "assistant") { old = true; if (content(*msg.get("content")).find("</think>") != std::string::npos) sent = true; }
+            if (old) habit = sent; job->echo = habit;
             bool think = true;
             if (const JVal *k = j.get("chat_template_kwargs")) if (const JVal *t = k->get("enable_thinking")) think = !(t->t == JVal::Bool && !t->b);
             if (const JVal *t = j.get("enable_thinking")) think = !(t->t == JVal::Bool && !t->b);

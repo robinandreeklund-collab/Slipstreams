@@ -104,9 +104,17 @@ __global__ void k_mail_out(const int *tok, int *mail, int n, int *counter) { PDL
 // ---------------------------------------------------------------- engine thread
 struct Run {                                                 // a request in a slot
     std::shared_ptr<Job> job; int slot = 0, produced = 0, scheduled = 0; bool closing = false, finished = false;
-    Utf8Stream u8; std::string text; std::vector<int> ids; clk::time_point t0, t1;   // t1: when the first token left
+    Utf8Stream u8; std::string text, said; std::vector<int> ids; clk::time_point t0, t1;   // t1: when the first token left; said: a chat reply's whole text
+    int reused = 0, end = 0; bool quiet = false;             // reused: prompt tokens taken from a kept state; quiet: no request, a reply read ahead up to position end
 };
-struct Slot { std::shared_ptr<Run> run; int fed = 0, pos = 0; bool chunked = false; };   // chunked: the prompt went in by chunks, so the first step still has to deliver the sampling parameters
+// A CONVERSATION IS READ ONCE, as in serve_q4.cu. What a slot knows after n tokens is its DeltaNet state and the first n
+// rows of its attention caches (the draft head's too); both are copied aside whole, so a conversation goes on in any
+// slot - a lone one in slot 0, where the passes are. n is a multiple of PFB: there the engine rounds the state, so what
+// follows is computed as if the prompt had been read in one go. Copies are made where the last message of a long prompt
+// begins, and after a chat reply: when nothing has come for ENGINE_AHEAD_MS (10) the reply is read as the next turn's
+// history will hold it. ENGINE_KEEP: how many copies (8, as many as fit 2 GB of the card, but two; 0: off).
+struct Kept { std::vector<int> ids; char *buf = nullptr; long long used = 0; };
+struct Slot { std::shared_ptr<Run> run; int fed = 0, pos = 0; bool chunked = false; int mark = 0; };   // mark: where its state is copied aside   // chunked: the prompt went in by chunks, so the first step still has to deliver the sampling parameters
 struct StepRec { int n = 0; bool head = false; const int *tok = nullptr; volatile int *seq = nullptr; int want = 0; cudaEvent_t ev = nullptr; std::vector<std::shared_ptr<Run>> emit; };
 struct Scripted { int step; std::shared_ptr<Job> job; };
 
@@ -132,6 +140,77 @@ struct Server {
     struct PfMail { PfTab tab; int tok[PF_COLS], mtok[PF_COLS]; };   // mtok: the token after each column's, for the draft head
     int pf_min = 4, pf_cols = PF_COLS; std::map<int, cudaGraphExec_t> pf_graphs; PfMail *pf_mail[PFR] = {}; cudaEvent_t pf_ev[PFR] = {}; long long nchunks = 0, chunk_tokens = 0;
     std::deque<Scripted> script; bool scripted = false;
+    std::vector<Kept> pool; std::vector<ResetTab> rtab; std::vector<uint16_t *> caches; long long nused = 0, nresumed = 0, nspared = 0, nread = 0; int IMS = -1;
+    std::shared_ptr<Run> last_reply; double ahead_ms = getenv("ENGINE_AHEAD_MS") ? atof(getenv("ENGINE_AHEAD_MS")) : 10.0; bool ahead = envi("ENGINE_AHEAD", 1) != 0;
+    static constexpr int MARK_LEAST = 512, AHEAD_COLS = 256;   // MARK_LEAST: fewer new tokens than this are not worth a chunk that ends at the mark
+    void keep_init() {
+        for (int i = 0; i < LAYERS; ++i) if (!bt.base.L[i].delta) { caches.push_back(bt.base.L[i].K16); caches.push_back(bt.base.L[i].V16); }
+        if (pair_on) { caches.push_back(bt.M.K16); caches.push_back(bt.M.V16); }
+        size_t kb = caches.size() * KVH * ctx * HD * 2; for (const ResetTab &t : rtab) for (uint32_t w : t.words) kb += (size_t)w * 4;
+        IMS = tok.encode("<|im_start|>")[0];
+        // Only for the own format. Its sums are integers, so a state is the same bits however the prompt was cut into chunks. With the MLX
+        // file as it is, the sums are floats and follow the cut: a reply on a kept state could differ from the one on a cold read.
+        const int want = pf_min > 0 && !scripted && bt.qmode ? envi("ENGINE_KEEP", 8) : 0;
+        for (int i = 0; i < want; ++i) {                     // never the card's last gigabyte: it would spill to the host
+            size_t fr = 0, all = 0; CK(cudaMemGetInfo(&fr, &all)); if (fr < kb + (1ull << 30) || (i >= 2 && (i + 1) * kb > (2ull << 30))) break;
+            pool.emplace_back(); CK(cudaMalloc(&pool.back().buf, kb));
+        }
+        if (want) fprintf(stderr, "[serve] room for %zu kept conversations, %.0f MB each\n", pool.size(), kb / 1e6);
+    }
+    // The first n positions of slot b into a copy, or back. In stream order with the launches around it.
+    void keep_move(Kept &k, int b, int n, bool save) {
+        char *p = k.buf; const cudaStream_t s = bt.base.s;
+        for (const ResetTab &t : rtab) for (int i = 0; i < 5; ++i) {
+            const size_t w = (size_t)t.words[i] * 4; char *live = (char *)t.p[i] + b * w;
+            CK(cudaMemcpyAsync(save ? p : live, save ? live : p, w, cudaMemcpyDeviceToDevice, s)); p += w;
+        }
+        const size_t row = (size_t)ctx * HD * 2;
+        for (uint16_t *c : caches) {
+            char *live = (char *)c + (size_t)b * KVH * row;
+            CK(cudaMemcpy2DAsync(save ? p : live, row, save ? live : p, row, (size_t)n * HD * 2, KVH, cudaMemcpyDeviceToDevice, s)); p += KVH * row;
+        }
+    }
+    // A slot that waits for its next chunk still goes through every step of the others, held, and writes at the position the card has for it.
+    // That has to be n from the moment the copy is back: at the position of the slot's last request it would write into what was just restored.
+    void place(int b, int n) { const int at[2] = {n, 0}; CK(cudaMemcpyAsync(bt.st + b * 256, at, sizeof at, cudaMemcpyHostToDevice, bt.base.s)); }
+    void keep_here(int b) {
+        Slot &s = slots[b]; if (!s.mark || s.fed != s.mark) return;
+        const std::vector<int> &p = s.run->job->prompt; const int n = s.mark; s.mark = 0; Kept *k = nullptr;
+        for (Kept &o : pool) { if ((int)o.ids.size() == n && std::equal(o.ids.begin(), o.ids.end(), p.begin())) { o.used = ++nused; return; } if (!k || o.used < k->used) k = &o; }
+        keep_move(*k, b, n, true); k->ids.assign(p.begin(), p.begin() + n); k->used = ++nused;
+    }
+    Kept *kept_for(const std::vector<int> &p) {              // the longest copy that prompt p goes on from, with a chunk's worth left to read
+        Kept *k = nullptr;
+        for (Kept &o : pool) if (!o.ids.empty() && (int)o.ids.size() + pf_min < (int)p.size() && (!k || o.ids.size() > k->ids.size()) && std::equal(o.ids.begin(), o.ids.end(), p.begin())) k = &o;
+        return k;
+    }
+    void seat(int b, const std::shared_ptr<Run> &r) {        // a request, or a reply to read ahead, into slot b
+        Slot &s = slots[b]; s = Slot(); s.run = r; const std::vector<int> &p = r->job->prompt;
+        if (pool.empty() || scripted) return;
+        if (Kept *k = kept_for(p)) { const int n = (int)k->ids.size(); keep_move(*k, b, n, false); place(b, n); k->used = ++nused; s.fed = s.pos = r->reused = n; s.chunked = true; }
+        if (r->quiet) { s.mark = r->end; return; }
+        if (r->reused) { ++nresumed; nspared += r->reused; }
+        int m = (int)p.size() - 1 - pf_min; if (r->job->chat) for (int i = m; i > 0; --i) if (p[i] == IMS) { m = i; break; }
+        m = m / PFB * PFB; if (m - s.fed >= MARK_LEAST) s.mark = m;
+    }
+    // Whether the one request that waits is the turn after the reply being read ahead: it has to read the rest anyway.
+    bool awaited(const Run &r) const {
+        if (waiting.size() != 1 || waiting.front()->cancelled) return false; const std::vector<int> &p = waiting.front()->prompt, &q = r.job->prompt;
+        return (int)p.size() > r.end + pf_min && std::equal(q.begin(), q.begin() + r.end, p.begin());
+    }
+    void read_ahead() {
+        std::shared_ptr<Run> o; o.swap(last_reply); const std::vector<int> &p = o->job->prompt; int at = (int)p.size() - 1; while (at > 0 && p[at] != IMS) --at;
+        if (at <= 0) return;
+        std::string t = o->said;
+        if (!o->job->echo) {                                 // the client leaves the reasoning out
+            const size_t e = t.find("</think>"); if (e != std::string::npos) { t.erase(0, e + 8); t.erase(0, t.find_first_not_of(" \n\r\t")); }
+        }
+        auto j = std::make_shared<Job>(); const std::vector<int> h = tok.encode("<|im_start|>assistant\n" + t + "<|im_end|>\n<|im_start|>");
+        j->prompt.assign(p.begin(), p.begin() + at); j->prompt.insert(j->prompt.end(), h.begin(), h.end());
+        const int end = (int)j->prompt.size() / PFB * PFB; j->prompt.insert(j->prompt.end(), 2 * pf_min, IMS);   // the last block is a chunk of its own only if something follows it
+        const Kept *k = kept_for(j->prompt); if (end - (k ? (int)k->ids.size() : 0) < PFB || (int)j->prompt.size() >= ctx) return;
+        auto r = std::make_shared<Run>(); r->job = j; r->quiet = true; r->end = end; r->t0 = clk::now(); seat(0, r);
+    }
     clk::time_point t_warm; long long done = 0;              // script mode: the time after the first 32 finished steps
     std::vector<Outgoing> pend;
     // A lone greedy request (SERVE_PAIR=0: off; needs <dir>/mtp.bin from tools/pack_mtp.py): once its prompt is in, the
@@ -228,7 +307,7 @@ struct Server {
             t.p[4] = (uint32_t *)bt.gMeta[i]; t.words[4] = MP * LH * (GR + 2);   // MP slots since the third column (bbcf3fe)
             tab.push_back(t);
         }
-        n_delta = (int)tab.size();
+        n_delta = (int)tab.size(); rtab = tab;
         CK(cudaMalloc(&tab_dev, tab.size() * sizeof(ResetTab))); CK(cudaMemcpy(tab_dev, tab.data(), tab.size() * sizeof(ResetTab), cudaMemcpyHostToDevice));
         for (StepRec &r : ring) { CK(cudaEventCreateWithFlags(&r.ev, cudaEventDisableTiming)); r.emit.resize(Bmax); }
         prec.emit.resize(Bmax);
@@ -257,7 +336,9 @@ struct Server {
         }
         for (int n : sizes) for (int head = 0; head < 2; ++head) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, head != 0, ctl != 0, par);
         for (int n : sizes) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 1, true, ctl != 0, par, true);
+        for (int n : sizes) if (n <= 8 && ctx > bt.base.attn_switch) for (int ctl = 0; ctl < 2; ++ctl) for (int par = 0; par < DEPTH; ++par) graph(n, 2, true, ctl != 0, par);   // a long conversation's first step need not wait for its graph
         if (pair_on) for (int two = 0; two < 2; ++two) for (int hpb = 1; hpb <= 2; ++hpb) pair_graph(two, hpb);
+        keep_init();
     }
     static int pf_segcap(int cols, int pf_min) { return std::max(1, std::min((int)PFS, cols / pf_min)); }
     // The graph of one chunk of n columns: clear the slots whose first chunk this is, then the chunk (bt.pf, bt.ptok).
@@ -290,11 +371,12 @@ struct Server {
         const int e = (int)(nchunks % PFR);
         CK(cudaEventSynchronize(pf_ev[e]));                  // the chunk that used this entry PFR chunks ago is done
         PfMail &m = *pf_mail[e];
-        const int widest = busy ? std::min((int)PF_BUSY, pf_cols) : pf_cols, cap = pf_segcap(widest, pf_min);
+        const bool quiet = slots[cand[0]].run->quiet;        // a reply read ahead is alone, and the next to come waits for one chunk of it at most
+        const int widest = quiet ? std::min((int)AHEAD_COLS, pf_cols) : busy ? std::min((int)PF_BUSY, pf_cols) : pf_cols, cap = pf_segcap(widest, pf_min);
         int used = 0; m.tab.nseg = 0;
         for (int i = 0; i < nc && m.tab.nseg < cap; ++i) {
             Slot &s = slots[cand[i]]; const std::vector<int> &pr = s.run->job->prompt;
-            const int left = (int)pr.size() - 1 - s.fed, room = widest - used;
+            const int left = (s.mark > s.fed ? s.mark : (int)pr.size() - 1) - s.fed, room = widest - used;
             // Whole blocks of PFB, and the rest after them if it is worth a chunk of its own (else it goes by steps):
             // exactly the positions that chunks of PFB columns would take. s.fed is a multiple of PFB here.
             const int tail = left % PFB, all = left - tail + (tail >= pf_min ? tail : 0);
@@ -314,6 +396,8 @@ struct Server {
         CK(cudaGraphLaunch(pf_graph(cols), bt.base.s));
         CK(cudaEventRecord(pf_ev[e], bt.base.s));
         ++nchunks;
+        for (int i = 0; i < m.tab.nseg; ++i) keep_here(m.tab.seg[i].slot);
+        if (quiet) { CK(cudaStreamSynchronize(bt.base.s)); Slot &s = slots[cand[0]]; if (s.fed >= s.run->end) { ++nread; s.run.reset(); } }
         return true;
     }
     static int key(int n, int hpb, bool head, bool ctl, int par, bool samp) { return ((((n * 2 + hpb - 1) * 2 + head) * 2 + ctl) * 2 + samp) * MAXD + par; }
@@ -368,7 +452,7 @@ struct Server {
                      ttft, rest, r.produced > 1 && rest > 0 ? (r.produced - 1) * 1e3 / rest : 0.0);
         }
         return ",\"usage\":{\"prompt_tokens\":" + std::to_string(p) + ",\"completion_tokens\":" + std::to_string(r.produced) + ",\"total_tokens\":" + std::to_string(p + r.produced) +
-            ",\"prompt_tokens_details\":{\"cached_tokens\":0}" + t + "}";      // every prompt is read whole here
+            ",\"prompt_tokens_details\":{\"cached_tokens\":" + std::to_string(r.reused) + "}" + t + "}";      // the prompt tokens not read again (Kept)
     }
     void finish(Run &r, std::string piece, const char *why) {
         r.finished = true;
@@ -377,6 +461,7 @@ struct Server {
             printf("REQ %s:", r.job->id.c_str()); for (int v : r.ids) printf(" %d", v); printf("\n");
             return;
         }
+        if (r.job->chat && ahead && !pool.empty()) { r.said += piece; last_reply = ended; }
         std::string o;
         if (r.job->stream) {
             frame(o, head_json(r) + choice(r, piece, why, r.text.empty()) + "}");
@@ -391,6 +476,7 @@ struct Server {
         post(r, std::move(o), true);
     }
 
+    std::shared_ptr<Run> ended;                              // the request finish() is called for
     // The picks of one finished step.
     void process(StepRec &rec) {
         std::string tb, piece;
@@ -408,7 +494,8 @@ struct Server {
             if (!eos && !tok.is_special(t)) tok.bytes(t, tb);
             r.u8.push(tb, piece);
             const char *why = eos ? "stop" : r.closing && r.produced == r.scheduled ? "length" : nullptr;
-            if (why) { finish(r, piece, why); if (slots[r.slot].run == rp) slots[r.slot].run.reset(); continue; }
+            if (r.job->chat && !why) r.said += piece;
+            if (why) { ended = rp; finish(r, piece, why); ended.reset(); if (slots[r.slot].run == rp) slots[r.slot].run.reset(); continue; }
             if (piece.empty() || r.job->conn < 0) continue;
             if (r.job->stream) { std::string o; frame(o, head_json(r) + choice(r, piece, nullptr, r.text.empty()) + "}"); post(r, std::move(o), false); r.text = "x"; }
             else r.text += piece;
@@ -421,12 +508,14 @@ struct Server {
 
     // Launches one step for the occupied slots. Returns false if there is nothing to run.
     bool launch() {
-        for (int b = 0; b < Bmax && !waiting.empty(); ++b) {
+        const bool quiet = slots[0].run && slots[0].run->quiet; bool hold = quiet && !waiting.empty() && awaited(*slots[0].run);
+        if (quiet && !waiting.empty() && !hold) slots[0].run.reset();
+        for (int b = 0; b < Bmax && !waiting.empty() && !hold; ++b) {
             if (slots[b].run) continue;
             std::shared_ptr<Job> j = waiting.front(); waiting.pop_front();
             if (j->cancelled) { --b; continue; }
             auto r = std::make_shared<Run>(); r->job = j; r->slot = b; r->t0 = clk::now();
-            slots[b].run = r; slots[b].fed = 0; slots[b].pos = 0; slots[b].chunked = false;
+            seat(b, r);
         }
         int hi = -1; bool work = false;
         for (int b = 0; b < Bmax; ++b) {
@@ -504,13 +593,16 @@ struct Server {
                 waiting.push_back(script.front().job); script.pop_front();        // nothing running: the next one starts now
                 continue;
             }
-            if (!scripted && nchunks) { fprintf(stderr, "[serve] %lld prompt tokens went in as %lld chunks so far\n", chunk_tokens, nchunks); }
+            if (!scripted && nchunks && ntok > btok0) { fprintf(stderr, "[serve] %lld prompt tokens went in as %lld chunks so far\n", chunk_tokens, nchunks); }
             if (ntok > btok0) {                              // going idle: what the busy period did, as the engine saw it
                 const double dt = ms(busy0, clk::now()) / 1e3;
                 fprintf(stderr, "[serve] busy %.3f s: %lld steps, %lld tokens, %.0f tok/s, %.0f us/step\n", dt, nsteps + pass_steps - bsteps0, ntok - btok0, (ntok - btok0) / dt, dt * 1e6 / (nsteps + pass_steps - bsteps0));
                 if (npass) fprintf(stderr, "[serve] passes so far: %lld, %lld with a draft, %lld drafts held\n", npass, npair, nheld);
+                if (nresumed) fprintf(stderr, "[serve] %lld requests went on from a kept conversation, %lld prompt tokens not read again, %lld replies read ahead\n", nresumed, nspared, nread);
+                btok0 = ntok;
             }
             std::unique_lock<std::mutex> g(sh.mx);
+            if (last_reply && sh.jobs.empty() && !sh.cv.wait_for(g, std::chrono::duration<double, std::milli>(ahead_ms), [&] { return !sh.jobs.empty(); })) { g.unlock(); read_ahead(); continue; }
             sh.cv.wait(g, [&] { return !sh.jobs.empty(); });
             last = busy0 = clk::now(); tok0 = btok0 = ntok; steps0 = nsteps; bsteps0 = nsteps + pass_steps;
         }
