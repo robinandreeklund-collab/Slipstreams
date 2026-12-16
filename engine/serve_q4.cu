@@ -139,6 +139,7 @@ struct Server4 {
         // A prompt alone goes in launches of up to ENGINE_WIDE columns: every weight of the experts is read once a launch,
         // so wide ones are cheaper a token. Beside others' decoding CH is the limit: they wait for the launch.
         WIDE = CH && getenv("ENGINE_DRAFTER") ? std::max(CH, (getenv("ENGINE_WIDE") ? atoi(getenv("ENGINE_WIDE")) : 2048) / 8 * 8) : CH;
+        if (e.slice > 0 && WIDE > e.slice) WIDE = WIDE / e.slice * e.slice;   // whole slices (q4_slice.cuh)
         NLANE = std::min(NLANE, Bmax); if (Bmax < 2 || !CH || !getenv("ENGINE_DRAFTER") || !*getenv("ENGINE_DRAFTER")) NLANE = 0;
         LC = NLANE * 8; e.lanes = std::max(NLANE, 1); e.hnlean = true; e.segcap = std::max((Bmax + 7) / 8 * 8, LC) + CH;   // a mixed launch has a segment a column (mgraph)
         e.load(dir, tag, Bmax, ctx, CH ? std::max(std::max((Bmax + 7) / 8 * 8, LC) + CH, WIDE) : 0); ctx = e.ctx; lastpick.assign(Bmax, tEOS);
@@ -268,7 +269,7 @@ struct Server4 {
         CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
         e.chunk(H);
         k4s_mail_out<<<1, std::max(H, 32), 0, e.s>>>(e.cpick, mt, H, counter_dev);
-        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         return mgraphs[k] = ge;
     }
 
@@ -288,7 +289,7 @@ struct Server4 {
         e.chunk(head ? T : 0);
         if (gated) { q4::k4_bump<<<1, 32, 0, e.s>>>(cctr_dev); e.cgate = e.cctr = nullptr; }
         if (hook || ab) { CK(cudaStreamWaitEvent(e.s, dr.jev, 0)); e.tap_hook = nullptr; }
-        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         e.ntap = 0;
         return sgraphs[k] = ge;
     }
@@ -306,7 +307,7 @@ struct Server4 {
         e.chunk(H);
         if (cgate_on) { q4::k4_bump<<<1, 32, 0, e.s>>>(cctr_dev); e.cgate = e.cctr = nullptr; }
         CK(cudaStreamWaitEvent(e.s, dr.jev, 0)); e.tap_hook = nullptr;
-        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         e.ntap = 0;
         return lgraphs[k] = ge;
     }

@@ -1768,5 +1768,28 @@ Checked as before: 60 of 60 continued replies those of a cold read (54 of them c
 88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
 Closed loop, 1 / 2 / 4 / 8 at once: 742 / 1,013 / 1,392 / 1,715 tokens a second. Free with eight slots: 4.8 GB, from 3.0.
 
-Tried again and left out: sixteen columns' attention sharing their keys. In eight bits every group fits in shared memory and
-the bits are the same, but 8.9 ms a launch of 1,024 against 5.2 at 32K, and 10.0 against 5.4 at 128K.
+Tried again and left out: sixteen columns' attention sharing their keys. In eight bits four groups of five fit in shared
+memory (211 blocks of keys on average) and the bits are the same, but 8.9 ms a launch of 1,024 against 5.2 at 32K, and 10.0
+against 5.4 at 128K: it reads 2.4 times less, and then each of its reads waits for the one before.
+
+Reading a prompt, 8: slices, and every kernel releases the next (2026-12-16)
+----------------------------------------------------------------------------
+q4_slice.cuh: a launch of more than 1,024 columns goes through everything but the experts in slices of 1,024, and through the
+experts whole. Their weights are read once for all columns, what the other stages hand each other stays in the cache, and
+those stages' buffers are 1,024 columns wide. The norms and the roundings turn their values through shared memory instead of
+between threads. A kernel of a step's graph releases the next one whatever its size (before: only up to one block a
+multiprocessor), and the graphs of launches of more than 64 columns have ordinary edges. Six places where a block left
+before its wait now wait first: with the new rule the kernel two places on could have read too early.
+All of it gives the bits of the version before: the same signatures at 128, 256, 512, 1,024, 2,048 and 4,096 columns on three
+texts, and 200 picks of 200 the steps' at nine widths from 2 to 1,024.
+ms per 1,024 columns, launches of:              1,024   2,048   4,096   128K at 2,048
+  before                                          40.8    39.2    39.3    42.0
+  now                                             39.5    37.5    37.0    40.3
+A step: 2,198 us against 2,297. Eight columns: 4.38 ms, from 4.49.
+Over HTTP, time to the first token: 32K 1.30 -> 1.25 s, 128K 5.39 -> 5.17 s; a conversation's next turn 21 ms.
+Checked as before: 60 of 60 continued replies those of a cold read (54 of them continued), 28 of 28 in every way of running,
+88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 764 / 1,043 / 1,415 / 1,728 tokens a second. Free with eight slots: 5.0 GB.
+
+Tried and left out: the attention asking for its values, or for the next chunk's keys, earlier. The kernel rewritten for it
+took 8.2 ms against 5.2 in the old order of loads already, and the new orders 8.2 to 8.9.

@@ -217,7 +217,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_cl4(cons
     __shared__ float kk[2 * GG][gLD], qf[GG][gLD], raw[2][GG][GG], dd[2][GG], be[2 * GG], dc[2 * GG], nq[NC][gLD], vs[NC][32], ov[NC][32], sq[NC][32];
     __shared__ __align__(16) GPack K; __shared__ __align__(16) GCoef C;
     const int quarter = blockIdx.x & 3, sh = blockIdx.x >> 2, h = sh % gVH, kh = h / 2, x = threadIdx.x, lane = x & 31, g = lane >> 2, t = lane & 3, dw = (x >> 5) * 8 + 2 * t, d0 = quarter * 32 + dw;
-    const GSeg sg = segs[sh / gVH]; const int G = gdn_groups(sg), fin = gdn_base_after(sg), end = sg.pos0 + sg.n; if (sg.n == 0) return;
+    const GSeg sg = segs[sh / gVH]; const int G = gdn_groups(sg), fin = gdn_base_after(sg), end = sg.pos0 + sg.n; if (sg.n == 0) { PDL_WAIT(); return; }
     // Before the wait: what earlier launches left - the state, the log, the ring's taps - and the weights.
     float *const Sp = Sg + sg.slot * gSW + (size_t)h * gLD * gLD + d0; GLog &L = gdn_glog(Sg, sg.slot); float S[8][4]; float2 vo[2][2];
     #pragma unroll
@@ -319,7 +319,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_step(con
         float *Sg, const float *gnorm, float *out, const GSeg *segs, int ringin) {
     __shared__ float kk[GG][gLD], sqk[2][gLD], qk[2][gLD], dc[2 * GG], W[GG], c[2][GG], sq[32], ws[GG];
     const int quarter = blockIdx.x & 3, sh = blockIdx.x >> 2, h = sh % gVH, kh = h / 2, x = threadIdx.x, lane = x & 31, w = x >> 5, g = lane >> 2, t = lane & 3, qc = quarter * 32, d0 = qc + w * 8 + 2 * t;
-    const GSeg sg = segs[sh / gVH]; if (sg.n == 0) return;
+    const GSeg sg = segs[sh / gVH]; if (sg.n == 0) { PDL_WAIT(); return; }
     const bool two = sg.pos0 - sg.base >= GG; const int b0 = sg.base + (two ? GG : 0), T = sg.pos0 - b0;   // T: the position's place in its group
     float *const Sp = Sg + sg.slot * gSW + (size_t)h * gLD * gLD + d0; GLog &L = gdn_glog(Sg, sg.slot); float S[8][4];
     #pragma unroll

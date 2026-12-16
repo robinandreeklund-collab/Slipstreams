@@ -4,11 +4,85 @@
 //   k4_mix_ux     the up product and the mix: the normed values are made again from the streams, which are still in the cache: the same
 //                 three floats multiplied in the same order, so the same bits.
 // A block goes through NCW columns, the first rotation group of all of them and then the second, with a group's weights in registers.
+// THE ROTATION IN A BLOCK, eight pieces of 512 at once, without a value going from lane to lane: rot512_round swaps each value five times between the
+// lanes and reads four times what it keeps after. Here a thread has 32 values at a time and takes five levels of the transform in its registers; between
+// the passes they change places in shared memory. The same additions in the same order, so the same bits. Pass 1 (the upper factor and the
+// two lowest levels) is the caller's: v[j][e], piece j, values 4 t + e of it. Then levels 2 .. 6; then 7, 8 and the rounding, a warp two whole pieces,
+// which needs no word from the other warps. Include in namespace q4 before q4_gate.cuh.
+//   xs: 4,096 floats of shared memory. Value e + 4 l + 128 w of piece j lies at rot_at(j, w, l) + e: so no two lanes ask one bank in any of the passes.
+__device__ __forceinline__ int rot_at(int j, int w, int l) { return j * 512 + w * 128 + (l ^ (w | (j & 1) << 2)) * 4; }
+// at(j): where piece j's 512 bytes go; xt(j): its {sum, scale}; live(j): whether it is one. Called with the pieces 2 w and 2 w + 1 of warp w.
+template <class At, class Xt, class Live>
+__device__ __forceinline__ void rot_round8(float (*v)[4], float *xs, const At &at, const Xt &xt, const Live &live) {
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        float *u = v[j]; const float p = u[0] + u[1], q = u[0] - u[1], x = u[2] + u[3], z = u[2] - u[3];
+        *(float4 *)&xs[rot_at(j, warp, lane)] = make_float4(p + x, q + z, p - x, q - z);
+    }
+    __syncthreads();
+    {
+        const int e = t & 3, w = (t >> 2) & 3, j = t >> 4; float r[32];
+        #pragma unroll
+        for (int l = 0; l < 32; ++l) r[l] = xs[rot_at(j, w, l) + e];
+        #pragma unroll
+        for (int d = 1; d < 32; d <<= 1)
+            #pragma unroll
+            for (int l = 0; l < 32; ++l) if (!(l & d)) { const float a = r[l], b = r[l | d]; r[l] = a + b; r[l | d] = a - b; }
+        #pragma unroll
+        for (int l = 0; l < 32; ++l) xs[rot_at(j, w, l) + e] = r[l];
+    }
+    __syncthreads();
+    #pragma unroll
+    for (int y = 0; y < 2; ++y) {
+        const int j = 2 * warp + y; float o[4][4], m = 0;
+        {   float4 p[4];
+            #pragma unroll
+            for (int w = 0; w < 4; ++w) p[w] = *(const float4 *)&xs[rot_at(j, w, lane)];
+            const auto mix = [&](int e, float u0, float u1, float u2, float u3) { const float a = u0 + u1, b = u0 - u1, c = u2 + u3, d = u2 - u3; o[0][e] = a + c; o[1][e] = b + d; o[2][e] = a - c; o[3][e] = b - d; };
+            mix(0, p[0].x, p[1].x, p[2].x, p[3].x); mix(1, p[0].y, p[1].y, p[2].y, p[3].y); mix(2, p[0].z, p[1].z, p[2].z, p[3].z); mix(3, p[0].w, p[1].w, p[2].w, p[3].w); }
+        #pragma unroll
+        for (int w = 0; w < 4; ++w)
+            #pragma unroll
+            for (int e = 0; e < 4; ++e) m = fmaxf(m, fabsf(o[w][e]));
+        #pragma unroll
+        for (int d = 16; d > 0; d >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, d));
+        if (!live(j)) continue;
+        const float inv = m > 0.0f ? 127.0f / m : 0.0f; int sum = 0; signed char *const x8 = at(j);
+        #pragma unroll
+        for (int w = 0; w < 4; ++w) {
+            const int i0 = w * 128 + lane * 4, c = i0 & 63, q0 = (int)rintf(o[w][0] * inv), q1 = (int)rintf(o[w][1] * inv), q2 = (int)rintf(o[w][2] * inv), q3 = (int)rintf(o[w][3] * inv);
+            *(uint32_t *)(x8 + (i0 & ~63) + ((c >> 2) & 3) * 16 + (c >> 5) * 8 + ((c >> 4) & 1) * 4) = (uint32_t)(q0 & 255) | (uint32_t)(q1 & 255) << 8 | (uint32_t)(q2 & 255) << 16 | (uint32_t)(q3 & 255) << 24;
+            sum += q0 + q1 + q2 + q3;
+        }
+        #pragma unroll
+        for (int d = 16; d > 0; d >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, d);
+        if (lane == 0) { float *const x = xt(j); *(int *)x = sum; x[1] = m * (1.0f / 127.0f); }
+    }
+}
+// k4_emit_w for a wide launch: 4,096 values a block, one column of K = 4,096 or two of 2,048. <<<(B + 4096 / K - 1) / (4096 / K), 128>>>
+template <int K>
+__global__ void __launch_bounds__(128) k4_emit_ww(const float *x, int stride, const float *sign, signed char *x8, float *xtw, int B) { PDL_WAIT();
+    constexpr int M = K / 512, NC = 8 / M; __shared__ __align__(16) float xs[4096]; const int i0 = threadIdx.x * 4, b0 = blockIdx.x * NC; float v[8][4] = {};
+    #pragma unroll
+    for (int m = 0; m < M; ++m) {
+        const float4 g = *(const float4 *)(sign + m * 512 + i0);
+        #pragma unroll
+        for (int c = 0; c < NC; ++c) {
+            const float4 a = b0 + c < B ? *(const float4 *)(x + (size_t)(b0 + c) * stride + m * 512 + i0) : make_float4(0, 0, 0, 0); const float q[4] = {__fmul_rn(a.x, g.x), __fmul_rn(a.y, g.y), __fmul_rn(a.z, g.z), __fmul_rn(a.w, g.w)};   // rounded before the sum, as k4_emit_w
+            #pragma unroll
+            for (int j = 0; j < M; ++j)
+                #pragma unroll
+                for (int e = 0; e < 4; ++e) v[c * M + j][e] = (0x6996u >> (j & m) & 1) ? v[c * M + j][e] - q[e] : v[c * M + j][e] + q[e];
+        }
+    }
+    rot_round8(v, xs, [&](int j) { return x8 + (size_t)(b0 + j / M) * K + j % M * 512; }, [&](int j) { return xtw + (size_t)(b0 + j / M) * XTW + j % M * 2; }, [&](int j) { return b0 + j / M < B; });
+}
 template <int WB, int NCW>
 __global__ void __launch_bounds__(128) k4_mix_in_wf(float *hs, const float *hcn, float *hinv, const float *sign, signed char *x8, float *xtw, int B, const float *inj, const float *y,
                                                     const float *wsel, const int *loc, const float *ysh, const float *sgw) { PDL_WAIT();
     constexpr int G = K4 / 2, M = G / 512, MS = nH / 512; static_assert(M == 8 && MS == 4, "eight pieces a group");
-    __shared__ __align__(16) float xs[M][512]; __shared__ float4 own[WB == 2 ? NCW : 1][WB == 2 ? MS : 1][128]; __shared__ float wsum[2][4]; __shared__ int qmax[M], qsum[M];
+    __shared__ __align__(16) float xs[M * 512]; __shared__ float4 own[WB == 2 ? NCW : 1][WB == 2 ? MS : 1][128]; __shared__ float wsum[2][4];
     const int b0 = blockIdx.x * NCW, b1 = min(b0 + NCW, B), t = threadIdx.x, i0 = t * 4, warp = t >> 5, lane = t & 31;
     #pragma unroll 1
     for (int gq = 0; gq < 2; ++gq) {
@@ -56,7 +130,6 @@ __global__ void __launch_bounds__(128) k4_mix_in_wf(float *hs, const float *hcn,
         #pragma unroll
         for (int o = 16; o > 0; o >>= 1) { ss[0] += __shfl_xor_sync(0xffffffffu, ss[0], o); ss[1] += __shfl_xor_sync(0xffffffffu, ss[1], o); }
         if (lane == 0) { wsum[0][warp] = ss[0]; wsum[1][warp] = ss[1]; }
-        if (t < M) { qmax[t] = 0; qsum[t] = 0; }
         __syncthreads();
         const float inv[2] = {1.0f / sqrtf(((wsum[0][0] + wsum[0][1]) + (wsum[0][2] + wsum[0][3])) / nH + eps),
                               1.0f / sqrtf(((wsum[1][0] + wsum[1][1]) + (wsum[1][2] + wsum[1][3])) / nH + eps)};
@@ -75,46 +148,7 @@ __global__ void __launch_bounds__(128) k4_mix_in_wf(float *hs, const float *hcn,
                     v[j][e] = (neg >> (j & m) & 1) == (neg & 1) ? v[j][e] + q[e] : v[j][e] - q[e];
                 }
         }
-        // rot512_round, the eight pieces at once
-        #pragma unroll
-        for (int j = 0; j < M; ++j) {
-            float *u = v[j];
-            { const float p = u[0] + u[1], q = u[0] - u[1], x = u[2] + u[3], z = u[2] - u[3]; u[0] = p + x; u[1] = q + z; u[2] = p - x; u[3] = q - z; }
-            #pragma unroll
-            for (int d = 1; d < 32; d <<= 1)
-                #pragma unroll
-                for (int e = 0; e < 4; ++e) { const float o = __shfl_xor_sync(0xffffffffu, u[e], d); u[e] = (lane & d) ? o - u[e] : u[e] + o; }
-            *(float4 *)&xs[j][i0] = make_float4(u[0], u[1], u[2], u[3]);
-        }
-        __syncthreads();
-        #pragma unroll
-        for (int j = 0; j < M; ++j) {
-            const float *bs = &xs[j][i0 - warp * 128];
-            const float4 p0 = *(const float4 *)bs, p1 = *(const float4 *)(bs + 128), p2 = *(const float4 *)(bs + 256), p3 = *(const float4 *)(bs + 384);
-            const auto mix = [&](float u0, float u1, float u2, float u3) { const float p = (warp & 1) ? u0 - u1 : u0 + u1, q = (warp & 1) ? u2 - u3 : u2 + u3; return (warp & 2) ? p - q : p + q; };
-            v[j][0] = mix(p0.x, p1.x, p2.x, p3.x); v[j][1] = mix(p0.y, p1.y, p2.y, p3.y); v[j][2] = mix(p0.z, p1.z, p2.z, p3.z); v[j][3] = mix(p0.w, p1.w, p2.w, p3.w);
-            float m = fmaxf(fmaxf(fabsf(v[j][0]), fabsf(v[j][1])), fmaxf(fabsf(v[j][2]), fabsf(v[j][3])));
-            #pragma unroll
-            for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
-            if (lane == 0) atomicMax(&qmax[j], __float_as_int(m));
-        }
-        __syncthreads();
-        const int cc = i0 & 63; float *xt = xtw + (size_t)b * XTW + gq * M * 2;
-        #pragma unroll
-        for (int j = 0; j < M; ++j) {
-            const float mx = __int_as_float(qmax[j]), iv = mx > 0.0f ? 127.0f / mx : 0.0f;
-            const int q0 = (int)rintf(v[j][0] * iv), q1 = (int)rintf(v[j][1] * iv), q2 = (int)rintf(v[j][2] * iv), q3 = (int)rintf(v[j][3] * iv);
-            *(uint32_t *)(x8 + base + j * 512 + (i0 & ~63) + ((cc >> 2) & 3) * 16 + (cc >> 5) * 8 + ((cc >> 4) & 1) * 4) =
-                (uint32_t)(q0 & 255) | (uint32_t)(q1 & 255) << 8 | (uint32_t)(q2 & 255) << 16 | (uint32_t)(q3 & 255) << 24;
-            int sum = q0 + q1 + q2 + q3;
-            #pragma unroll
-            for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffffu, sum, o);
-            if (lane == 0) atomicAdd(&qsum[j], sum);
-            if (t == 0) xt[2 * j + 1] = mx * (1.0f / 127.0f);
-        }
-        __syncthreads();
-        if (t < M) *(int *)(xt + 2 * t) = qsum[t];
-        __syncthreads();
+        rot_round8(v, xs, [&](int j) { return x8 + base + j * 512; }, [&](int j) { return xtw + (size_t)b * XTW + (gq * M + j) * 2; }, [](int) { return true; });
     }
     }
 }

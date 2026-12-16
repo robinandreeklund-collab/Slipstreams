@@ -31,24 +31,24 @@
 // card while this one runs and sit at their own wait, so the gap between two kernels - a grid retired, the next one
 // issued and its blocks scheduled - is spent while there is still work. Nothing is read before the wait, so the
 // arithmetic is the same to the bit.
-// Only a grid of at most one block a multiprocessor releases early. A wider one - a chunk's products, many columns
-// wide - leaves no room for blocks that only wait, and they took it from the work: eight columns 5.78 ms against
-// 5.33 with the release limited so. Releasing before the wait instead of after it let kernels be placed several
-// deep (2.78 ms a step against 2.77, and the chunks worse still). A step 2.95 -> 2.77 ms; eight columns 5.44 -> 5.27.
+// Every kernel releases the next one as soon as its own wait is over (not before it: placed several deep they were slower). A
+// step 2,420 -> 2,326 us against the rule before, which let only grids of one block a multiprocessor release early. In a wide
+// launch the blocks that only wait take room from the work, so the graphs of more than Q4_PDLB columns keep ordinary edges.
+// A kernel must not leave a block before its wait: the one after next may read what the kernel before wrote.
 // Q4_PDL, Q4_PDLC, D_PDL=0: ordinary edges in a step's, a chunk's or the drafter's graphs.
 // Asking for a product's first weights before the wait (V2_PDLW=1) costs registers and gave the gain back.
-__device__ __forceinline__ unsigned pdl_sms() { unsigned n; asm("mov.u32 %0, %%nsmid;" : "=r"(n)); return n; }
 #define PDL_WAIT() do { asm volatile("griddepcontrol.wait;" ::: "memory"); \
-                        if (gridDim.x * gridDim.y * gridDim.z <= pdl_sms()) asm volatile("griddepcontrol.launch_dependents;"); } while (0)
+                        asm volatile("griddepcontrol.launch_dependents;"); } while (0)
 #define V2_GSELF 1                                         // the products scale a slice's integers in the warp that summed them
 #include "v2.cu"
 #include <fstream>
 #include <iterator>
 
 // kind: 0 a step, 1 a chunk (a launch of many columns), 2 the drafter's passes; Q4_PDL, Q4_PDLC, D_PDL switch each.
-static void pdl_edges(cudaGraph_t g, int kind = 0) {
+static void pdl_edges(cudaGraph_t g, int kind = 0, int cols = 1) {
     static const char *nm[3] = {"Q4_PDL", "Q4_PDLC", "D_PDL"};
     if (getenv(nm[kind]) && !atoi(getenv(nm[kind]))) return;
+    static const int most = getenv("Q4_PDLB") ? atoi(getenv("Q4_PDLB")) : 64; if (cols > most) return;
     size_t n = 0; CK(cudaGraphGetEdges(g, nullptr, nullptr, nullptr, &n));
     std::vector<cudaGraphNode_t> f(n), t(n); std::vector<cudaGraphEdgeData> d(n);
     CK(cudaGraphGetEdges(g, f.data(), t.data(), d.data(), &n));
@@ -1278,7 +1278,7 @@ __global__ void __launch_bounds__(4 * QC) k4_gdn_lazyr(const float *qkv, const f
     __shared__ __align__(16) float st[gLD][QC];
     const int si = blockIdx.x / (gVH * NB), bx = blockIdx.x % (gVH * NB);
     const Seg sg = segs[si]; const Pend pd = pend[si]; lg += pd.lane * gLOGL;
-    if (sg.n == 0 && pd.np == 0) return;
+    if (sg.n == 0 && pd.np == 0) { PDL_WAIT(); return; }
     const int h = bx / NB, d0 = (bx % NB) * QC, t = threadIdx.x, dl = t >> 2, u = t & 3, d = d0 + dl, kh = h / (gVH / gKH);
     Sty *const S = Sg + ((size_t)sg.slot * M * gVH + h) * gLD * gLD;
     for (int x = t; x < gLD * QC / 4; x += NT) { const int row = x / (QC / 4), c = (x % (QC / 4)) * 4; *(float4 *)&st[row][c] = *(const float4 *)(S + (size_t)row * gLD + d0 + c); }
@@ -1356,7 +1356,7 @@ __global__ void __launch_bounds__(NL * QC) k4_gdn_lazyn(const float *qkv, const 
     __shared__ __align__(16) float st[gLD][QC];
     const int si = blockIdx.x / (gVH * NB), bx = blockIdx.x % (gVH * NB);
     const Seg sg = segs[si]; const Pend pd = pend[si]; lg += pd.lane * gLOGL;
-    if (sg.n == 0 && pd.np == 0) return;
+    if (sg.n == 0 && pd.np == 0) { PDL_WAIT(); return; }
     const int h = bx / NB, d0 = (bx % NB) * QC, t = threadIdx.x, dl = t / NL, u = t % NL, d = d0 + dl, kh = h / (gVH / gKH);
     Sty *const S = Sg + ((size_t)sg.slot * M * gVH + h) * gLD * gLD;
     for (int x = t; x < gLD * QC / 4; x += NT) { const int row = x / (QC / 4), c = (x % (QC / 4)) * 4; *(float4 *)&st[row][c] = *(const float4 *)(S + (size_t)row * gLD + d0 + c); }
@@ -1641,7 +1641,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(cons
     const int lane = t & 31, dl = t >> 2, u = t & 3, d = quarter * 32 + dl;
     // Before the wait: the segment, the state, the replay of the held columns (k4_gdn_lazyr's), the weights.
     const Seg sg = segs[si]; const Pend pd = pend[si]; lg += pd.lane * gLOGL;
-    if (sg.n == 0 && pd.np == 0) return;                    // the cluster's four blocks share the segment
+    if (sg.n == 0 && pd.np == 0) { PDL_WAIT(); return; }                    // the cluster's four blocks share the segment
     float *const S = Sg + ((size_t)sg.slot * gVH + h) * gLD * gLD;
     float sv[gLD / 4];
     #pragma unroll
@@ -1656,7 +1656,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(cons
         #pragma unroll
         for (int r = 0; r < gLD / 4; ++r) sv[r] = GDN_UPD(sv[r], dec, e[1 + 4 * r + u], delta);
     }
-    if (np && sg.n == 0) { put(); return; }
+    if (np && sg.n == 0) { put(); PDL_WAIT(); return; }
     const int chq = kh * gLD + t, chk = gKH * gLD + kh * gLD + t, chv = 2 * gKH * gLD + h * gLD + d;
     const int chs[3] = {chq, chk, chv};
     float4 cw[3]; float *rg[3];
@@ -2007,6 +2007,7 @@ __global__ void k4_attn_comb(const float *W, const float *MS, const float *proj,
 // Router logits, and the attention's select, on the tensor cores with 16-bit operands.
 #include "q4_rlog.cuh"
 #include "q4_gdn16.cuh"
+#include "q4_slice.cuh"
 #include "q4_iselect.cuh"
 // Softmax over the experts, the best mTOPK renormalized, as job tables for the two expert products; and the gate of
 // the shared expert. 256 threads.
@@ -2667,26 +2668,28 @@ struct Engine4 {
         invf = z<float>(aROT / 2); CK(cudaMemcpy(invf, fr.data(), fr.size() * 4, cudaMemcpyHostToDevice));
         ctl = z<int>(B8); posd = z<int>(B8); hold = z<int>(B8); rl = z<float>((size_t)B8 * (mE + 1));
         tok = z<int>(B8); pick = z<int>(B8); hist = z<int>(2 * B8); sel = z<int>(J);
-        hs = z<float>((size_t)B8 * K4); hn = z<float>((size_t)(hnlean && wfw ? std::min(B8, std::max(widex, NS) + 8) : B8) * K4); hinv = z<float>((size_t)B8 * nHC); xf = z<float>((size_t)B8 * nH); inj = z<float>(B8 * nHC); xt = z<float>(B8 * 2);
+        const int T8 = slice > 0 && B8 > slice && B8 % slice == 0 ? slice : B8; narrow = T8;
+        hs = z<float>((size_t)B8 * K4); hn = z<float>((size_t)(hnlean && wfw ? std::min(B8, std::max(widex, NS) + 8) : T8) * K4); hinv = z<float>((size_t)B8 * nHC); xf = z<float>((size_t)B8 * nH); inj = z<float>(B8 * nHC); xt = z<float>(B8 * 2);
         const int kmax = std::max(std::max(K4, gOUT), aOUT), pmax = std::max(gNIN, aNQKV);
-        x8 = z<signed char>((size_t)B8 * kmax); ymix = z<float>((size_t)B8 * MIXN); mixa = z<uint2>((size_t)B8 / 8 * UPK * 32); mpart = z<float>((size_t)B8 * (K4 / 512) * MIXN); proj = z<float>((size_t)B8 * pmax); yout = z<float>((size_t)B8 * nH);
+        x8 = z<signed char>((size_t)B8 * kmax); ymix = z<float>((size_t)B8 * MIXN); mixa = z<uint2>((size_t)B8 / 8 * UPK * 32); mpart = z<float>((size_t)T8 * (K4 / 512) * MIXN); proj = z<float>((size_t)T8 * pmax); yout = z<float>((size_t)T8 * nH);
         ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); ykv = z<float>((size_t)B8 * 5 * nH); const int hB = std::max((NS + 7) / 8 * 8, std::min(B8, 512)); logits = z<float>((size_t)hB * nV); tops = z<Top>((size_t)hB * (nV / 16));   // the head is never put on more columns
         x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); x8e = z<signed char>((size_t)jcap(J) * 8 * mI); xte = z<float>((size_t)jcap(J) * 8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8); wmask = z<unsigned>((size_t)TMAX * mE * 2); wcnt = z<unsigned short>((size_t)mE * TMAX); wpre = z<unsigned short>((size_t)mE * TMAX); wbase = z<int>(mE); wjob = z<WJob>(wide_cap(B8, 4) + 1);
         if (g16) {
             // Room for the groups a launch can have. They go by its segments far more than by its columns, and a wide launch has few
             // segments: with one for every column the work space was 1 MB a column, 2 GB at 2,048.
-            const int c = std::max(cap, B8), m = std::max(NS, segcap ? std::min(c, segcap) : c), g = gmax = gdn_room(c, m); g16s = z<GSeg>(c); g16i = z<int2>(g); g16p = z<GPack>((size_t)g * gKH); g16c = z<GCoef>((size_t)g * gVH); g16t = z<float>((size_t)m * GG * gKH * gLD); gseg = m; }
-        ccol = z<Col>(cap); cseg = z<Seg>(cap); cpick = z<int>(cap); pgv = z<float>((size_t)cap * K4); pgn = z<float>((size_t)cap * K4); qkn = z<float>((size_t)cap * 2 * gKH * gLD);
+            const int c = std::max(cap, B8), m = std::max(NS, segcap ? std::min(c, segcap) : c), g = gmax = gdn_room(std::min(c, T8), m); g16s = z<GSeg>(c); g16i = z<int2>((size_t)g * ((c + T8 - 1) / T8)); g16p = z<GPack>((size_t)g * gKH); g16c = z<GCoef>((size_t)g * gVH); g16t = z<float>((size_t)m * GG * gKH * gLD); gseg = m; }
+        ccol = z<Col>(cap); cseg = z<Seg>(cap); cpick = z<int>(cap); pgv = z<float>((size_t)cap * K4); pgn = z<float>((size_t)cap * K4); qkn = z<float>((size_t)std::min(cap, T8) * 2 * gKH * gLD);
         CK(cudaHostAlloc(&hpend, std::max(cap, 1) * sizeof(Pend), cudaHostAllocMapped)); pendd = z<Pend>(std::max(cap, 1));
         CK(cudaHostAlloc(&hcol, std::max(cap, 1) * sizeof(Col), cudaHostAllocMapped)); CK(cudaHostAlloc(&hseg, std::max(cap, 1) * sizeof(Seg), cudaHostAllocMapped)); CK(cudaHostAlloc(&hpick, std::max(cap, 1) * sizeof(int), cudaHostAllocMapped));
         CK(cudaHostGetDevicePointer(&hcol_d, hcol, 0)); CK(cudaHostGetDevicePointer(&hseg_d, hseg, 0)); CK(cudaHostGetDevicePointer(&hpend_d, hpend, 0)); CK(cudaHostGetDevicePointer(&hpick_d, hpick, 0));
         chunk_clear();
         yg = z<float>((size_t)jcap(J) * 8 * 2 * mI); yd = z<float>((size_t)jcap(J) * 8 * nH); wsel = z<float>(J); sgw = z<float>(B8); j1 = z<XJob>(J); j2 = z<XJob>(J);
-        qkv = z<float>((size_t)B * gCONV); meta = z<float>((size_t)B * 2 * gVH); gout = z<float>((size_t)B8 * gOUT);
-        qn = z<float>((size_t)B * aQH * aHD); iqb = z<float>((size_t)B * aIH * aID); const int aB = std::max(NS, std::min(B, aSLICE)); score = z<float>((size_t)aB * (ctx / aRATIO));
-        aout = z<float>((size_t)B8 * aOUT);
+        qkv = z<float>((size_t)T8 * gCONV); meta = z<float>((size_t)T8 * 2 * gVH); gout = z<float>((size_t)T8 * gOUT);
+        qn = z<float>((size_t)T8 * aQH * aHD); iqb = z<float>((size_t)T8 * aIH * aID); const int aB = std::max(NS, std::min(B, aSLICE)); score = z<float>((size_t)aB * (ctx / aRATIO));
+        aout = z<float>((size_t)T8 * aOUT);
         xtg = z<float>((size_t)B8 * 4); xtw = z<float>((size_t)B8 * XTW);
-        aW = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * aHD); aMS = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * 2); alist = z<int>((size_t)B * aCAP);
+        aW = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * aHD); aMS = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * 2); alist = z<int>((size_t)T8 * aCAP);
+        if (T8 < B8) { x8k = z<signed char>((size_t)slice * kmax); xtk = z<float>((size_t)slice * XTW); ccs = z<Col>(cap); csk = z<Seg>(cap); pdk = z<Pend>(cap); }
         configure(NS);
         std::vector<int> h0(2 * B8, tEOS); CK(cudaMemcpy(hist, h0.data(), h0.size() * 4, cudaMemcpyHostToDevice));
     }
@@ -2710,6 +2713,19 @@ struct Engine4 {
     bool wfu() const { return wfw && wdx() && wrot() && B > nww && !prof; }
     bool wdx() const { return B >= widex && B > 16 && wide && w4 && !fuse; }
     bool yhw() const { return YH16 && wdx(); }                // the experts' outputs lie in 16-bit floats
+    // A launch of more columns than `slice` goes through everything but the experts in slices of that many, each as a launch of its own, and
+    // through the experts whole: their weights, some 400 MB a layer, are read once for all its columns, while what the other stages hand each
+    // other stays in the cache. A slice works in the buffers' first columns; what the experts and the next gate read lies where a whole launch puts it.
+    int narrow = 1 << 30;                                   // the widest launch the stages before the experts have room for
+    int slice = getenv("Q4_SLICE") ? atoi(getenv("Q4_SLICE")) : 1024; signed char *x8k = nullptr, *x8o = nullptr; float *xtk = nullptr, *xtwo = nullptr; Col *ccs = nullptr; Seg *csk = nullptr; Pend *pdk = nullptr;
+    int slw() const { return slice >= widex && slice > nww && slice % 64 == 0 && B > slice && B % slice == 0 && wfu() && g16 && B / slice * csegs <= cap ? slice : 0; }
+    struct Whole { int B, B8; float *hs, *xf, *inj, *wsel, *ysh, *sgw, *xtw; signed char *x8; int *loc; Seg *cseg; GSeg *g16s; int2 *g16i; const Col *cc; };
+    Whole whole(const Col *cc) const { return {B, B8, hs, xf, inj, wsel, ysh, sgw, xtw, x8, loc, cseg, g16s, g16i, cc}; }
+    void back_to(const Whole &w) { B = w.B; B8 = w.B8; hs = w.hs; xf = w.xf; inj = w.inj; wsel = w.wsel; ysh = w.ysh; sgw = w.sgw; xtw = w.xtw; x8 = w.x8; loc = w.loc; cseg = w.cseg; g16s = w.g16s; g16i = w.g16i; x8o = nullptr; xtwo = nullptr; }
+    const Col *to_slice(const Whole &w, int k, int SW) {
+        const size_t c = (size_t)k * SW; B = B8 = SW; hs = w.hs + c * K4; xf = w.xf + c * nH; inj = w.inj + c * nHC; wsel = w.wsel + c * mTOPK; loc = w.loc + c * mTOPK; ysh = w.ysh + c * nH; sgw = w.sgw + c;
+        x8 = x8k; xtw = xtk; x8o = w.x8 + c * nH; xtwo = w.xtw + c * XTW; cseg = csk + k * csegs; g16s = w.g16s + k * csegs; g16i = w.g16i + k * gdn_room(SW, csegs); return ccs + c;
+    }
     bool w4 = !getenv("Q4_W4") || atoi(getenv("Q4_W4"));                       // wide launches: four values a load
     bool wide = !getenv("Q4_WIDE") || atoi(getenv("Q4_WIDE"));                 // the element-wise stages over several blocks
     // Slots of the recurrent state and of the convolution ring, both indexed by position. One state slot and three
@@ -2932,8 +2948,21 @@ struct Engine4 {
         if (M.code == 2) Q4MX(2); else if (M.code == 3) Q4MX(3); else Q4MX(4);
 #undef Q4MX
     }
-    // The residual gate `h` on hs: x (floats in xf, rounded in x8 with the signs of the product that reads it) and inject.
     cudaEvent_t routed = nullptr;
+    void router(const Lay &route) {
+        side_after_main();
+        side([&] {
+            run("router: logits", [&] {
+                if (B <= 64) k4_rlogn<<<RTL * ((B + 7) / 8), 128, 0, s>>>(xf, route.rlw, rl, B);
+                else         k4_rlogw<<<(B + 15) / 16, RTL * 32, RLW_BYTES, s>>>(xf, route.rlw, rl, B); });
+            run("router: choice", [&] { k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel, loc, njobs); });
+            if (grouped && !xgrp()) run("router: group", [&] { if (B >= widex) { const int nt = (B + TC - 1) / TC; k4_grpa<<<nt, 256, 0, s>>>(sel, B, wmask, wcnt);
+                    k4_grpb<<<1, 256, 0, s>>>(B, wcnt, wpre, wbase, j1, j2, njobs, wjob, njobs + 1, wct()); k4_grpc<<<nt, 256, 0, s>>>(sel, B, wmask, wpre, wbase, j1, j2, loc); }
+                else if (B > 8 && B <= GWC) k4_groupw<<<1, mE, 0, s>>>(sel, B, j1, j2, loc, njobs); else k4_group<<<1, mE, 0, s>>>(sel, J, lst, B, j1, j2, loc, njobs); });
+        });
+        routed = side_mark();
+    }
+    // The residual gate `h` on hs: x (floats in xf, rounded in x8 with the signs of the product that reads it) and inject.
     void gate(const Hyper &h, const float *next_sign, bool inject, const Lay *route = nullptr, const char *n_mix = nullptr, const char *n_x = nullptr, int wb = 0) {
         const bool grp = gate_grp && !calf;
         const bool wf = wfu(), wr = wrot() && (wb == 0 || wf);
@@ -2974,20 +3003,9 @@ struct Engine4 {
                 else if (B > 64) k4_mix_uw<8, 2><<<(B + 63) / 64 * (nH / 32), 256, 8 * 2 * nHC * 32 * 16, s>>>(mixa, hn, h.mixw, xf, B);
                 else        k4_mix_uw<8, 1><<<(B + 63) / 64 * (nH / 16), 128, 8 * nHC * 32 * 16, s>>>(mixa, hn, h.mixw, xf, B); } });
         }
-        if (route) {
-            side_after_main();
-            side([&] {
-                run("router: logits", [&] {
-                    if (B <= 64) k4_rlogn<<<RTL * ((B + 7) / 8), 128, 0, s>>>(xf, route->rlw, rl, B);
-                    else         k4_rlogw<<<(B + 15) / 16, RTL * 32, RLW_BYTES, s>>>(xf, route->rlw, rl, B); });
-                run("router: choice", [&] { k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel, loc, njobs); });
-                if (grouped && !xgrp()) run("router: group", [&] { if (B >= widex) { const int nt = (B + TC - 1) / TC; k4_grpa<<<nt, 256, 0, s>>>(sel, B, wmask, wcnt);
-                        k4_grpb<<<1, 256, 0, s>>>(B, wcnt, wpre, wbase, j1, j2, njobs, wjob, njobs + 1, wct()); k4_grpc<<<nt, 256, 0, s>>>(sel, B, wmask, wpre, wbase, j1, j2, loc); }
-                    else if (B > 8 && B <= GWC) k4_groupw<<<1, mE, 0, s>>>(sel, B, j1, j2, loc, njobs); else k4_group<<<1, mE, 0, s>>>(sel, J, lst, B, j1, j2, loc, njobs); });
-            });
-            routed = side_mark();
-        }
-        run("gate: round", [&] { if (wrot()) k4_emit_w<nH><<<B * (nH / 512), 128, 0, s>>>(xf, nH, next_sign, x8, xtw);
+        if (route && !x8o) router(*route);
+        run("gate: round", [&] { if (wf) k4_emit_ww<nH><<<(B + 1) / 2, 128, 0, s>>>(xf, nH, next_sign, route && x8o ? x8o : x8, route && x8o ? xtwo : xtw, B);
+                                 else if (wrot()) k4_emit_w<nH><<<B * (nH / 512), 128, 0, s>>>(xf, nH, next_sign, x8, xtw);
                                  else k4_emit<nH><<<B, nH / EQ(nH), 0, s>>>(xf, nH, next_sign, x8, xt); });
         if (calf && n_x) cal_x(n_x, x8, xt, B, nH);
     }
@@ -3125,7 +3143,7 @@ struct Engine4 {
         cudaGraph_t g; cudaGraphExec_t x;
         CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
         chunk(heads);
-        CK(cudaStreamEndCapture(s, &g)); pdl_edges(g, 1); CK(cudaGraphInstantiate(&x, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(s, &g)); pdl_edges(g, 1, B); CK(cudaGraphInstantiate(&x, g, 0)); CK(cudaGraphDestroy(g));
         return x;
     }
     // Q4_EXIT: stop after this many layers and put the head on what the residual stream holds there. The weights for
@@ -3137,9 +3155,15 @@ struct Engine4 {
     // values, or its state. Nothing after that is computed. Q4_WHOLE=1: everything.
     bool stateonly = false;
     template <class Fn> void layers(Fn after_layer, const Col *cc) {
+        const int sw = cc && x8k ? slw() : 0, ns = sw ? B / sw : 1; const Whole W = whole(cc);
+        if (!sw && B > narrow) { fprintf(stderr, "a launch of %d columns does not go in slices of %d\n", B, slice); exit(1); }
+        if (sw) {                                            // a plan a slice, in order: each says where the next one's groups start
+            k4_slices<<<(B + 255) / 256, 256, 0, s>>>(cc, cseg, pendd, ccs, csk, pdk, B, csegs, sw);
+            for (int k = 0; k < ns; ++k) k4_g16_plan<<<1, 32, 0, s>>>(csk + k * csegs, pdk + k * csegs, nullptr, g16s + k * csegs, g16i + k * gdn_room(sw, csegs), (float *)g16S, csegs, gdn_room(sw, csegs));
+        }
         const int g16n = cc ? csegs : B;
-        if (g16 && (g16n > gseg || gdn_room(B, g16n) > gmax)) { fprintf(stderr, "a launch of %d columns in %d segments: more than segcap has room for\n", B, g16n); exit(2); }
-        if (g16) k4_g16_plan<<<1, 32, 0, s>>>(cseg, pendd, cc ? nullptr : posd, g16s, g16i, (float *)g16S, g16n, gdn_room(B, g16n));
+        if (g16 && (g16n > gseg || gdn_room(sw ? sw : B, g16n) > gmax)) { fprintf(stderr, "a launch of %d columns in %d segments: more than segcap has room for\n", B, g16n); exit(2); }
+        if (g16 && !sw) k4_g16_plan<<<1, 32, 0, s>>>(cseg, pendd, cc ? nullptr : posd, g16s, g16i, (float *)g16S, g16n, gdn_room(B, g16n));
         const int *pos = posd;
         const int nLuse = exit_at > 0 && exit_at < nL ? exit_at : nL;
         // Only for a single column. A chunk already has work for the whole card, so there the warm only contends:
@@ -3182,12 +3206,15 @@ struct Engine4 {
             if (calf) { const char *k = l.delta ? "in" : "qkv", *o = l.delta ? "out" : "o";
                 snprintf(cn[0], 64, "L%d.a.mix", i); snprintf(cn[1], 64, "L%d.%s", i, k); snprintf(cn[2], 64, "L%d.%s", i, o);
                 snprintf(cn[3], 64, "L%d.m.mix", i); snprintf(cn[4], 64, "L%d.gu", i); snprintf(cn[5], 64, "L%d", i); }
+            bool ended = false;
+            for (int sk = 0; sk < ns; ++sk) {
+            if (sw) cc = to_slice(W, sk, sw);
             gate(l.a, l.in.sign, true, nullptr, calf ? cn[0] : nullptr, calf ? cn[1] : nullptr, owed ? 2 : 0);
             // The drafter reads the target here: "the hidden state after layer t" of a model whose residual is four
             // streams wide is the mixed, nH-wide vector ENTERING layer t + 1 - what its attention side is given.
             for (int t = 0; t < ntap; ++t)
-                if (taps[t] + 1 + tapshift == i) k4_tap<<<B, 256, 0, s>>>(hs, xf, dtap + (size_t)t * B * nH, B, 1);
-            if (tap_hook && ntap) { int last = 0; for (int t = 0; t < ntap; ++t) last = std::max(last, taps[t] + 1 + tapshift); if (i == last) tap_hook(tap_arg); }
+                if (taps[t] + 1 + tapshift == i) k4_tap<<<B, 256, 0, s>>>(hs, xf, dtap + ((size_t)t * W.B + (size_t)sk * sw) * nH, B, 1);
+            if (tap_hook && ntap && sk + 1 == ns) { if (sw) back_to(W); int last = 0; for (int t = 0; t < ntap; ++t) last = std::max(last, taps[t] + 1 + tapshift); if (i == last) tap_hook(tap_arg); if (sw) to_slice(W, sk, sw); }
             if (warmp && warm > 0 && warming && (warmp & 6)) { pace(); if (warmp & 2) warm_one(l.out); if (warmp & 4) warm_gate(l.m); }
             if (l.delta) {
                 run("deltanet: in product", [&] { pm(l.in, proj, gNIN); });
@@ -3224,8 +3251,9 @@ struct Engine4 {
                     else if (mslot == 1) k4_gdn_state<true><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, 1);
                     else k4_gdn_state<false><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot); });
                 if (!fcl && !g16f && !g16w && (cc || g16) && !(xskip & 4)) run("deltanet: output norm", [&] { k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); });
-                if (stateonly && i + 1 == nLuse) { if (warming) CK(cudaStreamWaitEvent(s0, mark(s3))); return; }
-                run("out: round", [&] { if (wrot()) k4_emit_w<gOUT><<<B * (gOUT / 512), 128, 0, s>>>(gout, gOUT, l.out.sign, x8, xtw);
+                if (stateonly && i + 1 == nLuse) { ended = true; continue; }
+                run("out: round", [&] { if (wfu()) k4_emit_ww<gOUT><<<B, 128, 0, s>>>(gout, gOUT, l.out.sign, x8, xtw, B);
+                                        else if (wrot()) k4_emit_w<gOUT><<<B * (gOUT / 512), 128, 0, s>>>(gout, gOUT, l.out.sign, x8, xtw);
                                         else k4_emit<gOUT><<<B, gOUT / EQ(gOUT), 0, s>>>(gout, gOUT, l.out.sign, x8, xt); });
                 if (calf) cal_x(cn[2], x8, xt, B, gOUT);
             } else {
@@ -3234,7 +3262,7 @@ struct Engine4 {
                     // The block keys are read only by the selection, which a context within the budget never runs:
                     // then a chunk's second launch (one block a column, 2.3 us a layer on the path) is left out.
                     if (cc && (ctx > aBUDGET || !bkskip)) k4_attn_prep<<<B, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, aVEC - 1, 1, 2); });
-                if (stateonly && i + 1 == nLuse) { if (warming) CK(cudaStreamWaitEvent(s0, mark(s3))); return; }
+                if (stateonly && i + 1 == nLuse) { ended = true; continue; }
                 // The choice among finished blocks matters only past the budget: a context that fits keeps every key.
                 for (int c0 = 0; c0 < (cc ? B : 1); c0 += aSLICE) {   // steps go whole: a stream's slot is its index
                     const int n = cc ? std::min(B - c0, aSLICE) : B; const Col *const c1 = cc ? cc + c0 : nullptr;
@@ -3248,7 +3276,8 @@ struct Engine4 {
                     run("attention: combine", [&] {
                         k4_attn_comb<<<n * aQH, aHD, (anck(ctx) + 8) * sizeof(float), s>>>(aW, aMS, pr, aNQKV, aout + (size_t)c0 * aOUT, pos, ctx, c1); });
                 }
-                run("out: round", [&] { if (wrot()) k4_emit_w<aOUT><<<B * (aOUT / 512), 128, 0, s>>>(aout, aOUT, l.out.sign, x8, xtw);
+                run("out: round", [&] { if (wfu()) k4_emit_ww<aOUT><<<B, 128, 0, s>>>(aout, aOUT, l.out.sign, x8, xtw, B);
+                                        else if (wrot()) k4_emit_w<aOUT><<<B * (aOUT / 512), 128, 0, s>>>(aout, aOUT, l.out.sign, x8, xtw);
                                         else k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt); });
                 if (calf) cal_x(cn[2], x8, xt, B, aOUT);
             }
@@ -3257,6 +3286,10 @@ struct Engine4 {
                                                else      k4_write<1><<<B,     256, 0, s>>>(hs, inj, yout, nH); });
             if (warmp && warm > 0 && warming && (warmp & 24)) { pace(); if (warmp & 8) { warm_one(l.sgu); warm_one(l.sdown); } if ((warmp & 16) && i + 1 < nLuse) warm_gate(L[i + 1].a); }
             gate(l.m, l.sgu.sign, true, &l, calf ? cn[3] : nullptr, calf ? cn[4] : nullptr, fuse || wfu() ? 1 : 0);
+            }
+            if (sw) { back_to(W); cc = W.cc; }
+            if (ended) { if (warming) CK(cudaStreamWaitEvent(s0, mark(s3))); return; }
+            if (sw) router(l);
             side_after_main();
             side([&] {
                 run("shared: gate+up product", [&] { pm(l.sgu, ysgu, 2 * mSI); });
