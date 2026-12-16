@@ -1879,3 +1879,28 @@ Closed loop, 1 / 2 / 4 / 8 at once: 779 / 1,049 / 1,422 / 1,728 tokens a second.
 
 Tried and left out: v's convolution inside the walk (2.63 ms against 2.58 for the two stages). The halved sums in k4_gdn_round too
 (160 -> 64 exchanges): 0.579 -> 0.576 ms, nothing.
+
+Reading a prompt, 13: the same weights read fewer times (2026-12-16)
+--------------------------------------------------------------------
+  Attention's partial sums go together in groups of five chunks of 128 keys (aGP, att_fold, att_add): a wide launch's block goes through a group
+  and writes one sum in place of five; a step's blocks write a chunk each and k4_attn_comb makes the group's with the same operations.
+  NEW ARITHMETIC, on every path: the order of 32-bit sums. 129.8 -> 125.0 ms per 4,096 columns.
+  Attention's prepare for a wide launch (k4_attn_prepw): a warp a vector, no barriers. 0.48 -> 0.18 ms per 1,024; 125.0 -> 122.8.
+  The router's choice (k4_routerw): a warp a column takes the best of 256 eight times; every value was held against every other. 0.43 -> 0.12.
+  The router's logits (k4_rlogw): a block read all 1.1 MB of weights for 16 columns, 285 MB a layer at 4,096. Now 32 columns a block from 2,048
+  columns on, their inputs in four parts: 2.88 -> 2.0 ms a launch; 122.8 -> 121.3. At 1,024 that shape is slower (0.88 -> 1.44), so 16 stays there.
+  The choice of keys (k4_iscore): a block takes 512 blocks of keys with the queries it has loaded, not 128. 0.77 -> 0.64 per 1,024.
+  The softmax's weights are read inside the loop over the values: no registers to choose between. 4.43 -> 4.39.
+Signatures: 7a88816f at 128, 256, 512, 1,024, 2,048 and 4,096 columns on 32K, cb1f6870 at 1,024 and 2,048 on 128K, d85ba6e1 on the needles;
+200 picks of 200 the steps' at nine widths from 2 to 1,024.
+Quality, against the version before: the right next token -0.004 +- 0.020 points on 327,680 positions (ten texts of 32,768 tokens from a software
+manual, none used before, five up and five down). The KL on short texts is bit-equal and says nothing: they fit one chunk of keys.
+ms per launch of 4,096 on 32K: 120.3 - 121.5, about 34,000 tokens a second.
+Over HTTP, time to the first token: 32K 1.07 -> 1.00 s, 128K 4.46 -> 4.15 s; a conversation's next turn 21 - 22 ms. A step: 2,201 -> 2,211 us.
+Checked as before: 60 of 60 continued replies those of a cold read (54 of them continued), 28 of 28 in every way of running,
+88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 767 / 1,033 / 1,397 / 1,722 tokens a second (779 / 1,049 / 1,422 / 1,728 before, on other replies).
+Free with eight slots: 3.3 GB.
+
+Tried and left out: the experts' activation a job a block (0.47 -> 0.33 ms, nothing in the whole); the loop over the values unrolled whole
+(133 registers, one block an SM); products in blocks that live on (the same time).

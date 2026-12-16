@@ -3,13 +3,15 @@
 // Scores: queries and block keys rounded to 16-bit floats, a head's sum one chain of eight steps of sixteen in 32 bits, the
 // four heads (h0 + h1) + (h2 + h3). Tiles of 16 keys by two columns of four heads, whatever the launch: the same bits.
 //   steps / narrow  k4_iscore<1>   <<<n * per, 256>>>                     per = (ctx / aRATIO + 127) / 128
-//   wide            k4_iscore<64>  <<<(n + 63) / 64 * per, 256, 65536>>>  (needs cudaFuncSetAttribute)
+//   wide            k4_iscore<64, ISG> <<<(n + 63) / 64 * ((per + ISG - 1) / ISG), 256, 65536>>>  (needs cudaFuncSetAttribute)
+//   A wide block loads the queries of its 64 columns once and takes ISG times 128 keys with them.
 // Choice: k4_ichoose <<<n, 256, choose_bytes(ctx)>>>, ascending, ties to the older block (needs cudaFuncSetAttribute above 48 KB).
-template <int NC>
+constexpr int ISG = 4;
+template <int NC, int KG = 1>
 __global__ void k4_iscore(const float *iqb, const float *IG, float *score, const int *posd, const Room rm, int ctx, const Col *cc, int B) { PDL_WAIT();
     extern __shared__ __align__(16) unsigned char isq[];
     static_assert(aIH == 4 && aID == 128, "two columns of four heads a tile"); constexpr int NP = (NC + 1) / 2;
-    const int nb = ctx / aRATIO, per = (nb + 127) / 128, k0 = blockIdx.x % per * 128, b0 = blockIdx.x / per * NC, lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, w = threadIdx.x >> 5;
+    const int nb = ctx / aRATIO, per = ((nb + 127) / 128 + KG - 1) / KG, k0 = blockIdx.x % per * 128 * KG, b0 = blockIdx.x / per * NC, lane = threadIdx.x & 31, g = lane >> 2, t = lane & 3, w = threadIdx.x >> 5;
     __shared__ int2 col[NC];                                 // slot (-1: nothing to score), finished blocks
     if (threadIdx.x < NC) {
         const int b = b0 + threadIdx.x; int slot = -1, done = 0;
@@ -31,7 +33,9 @@ __global__ void k4_iscore(const float *iqb, const float *IG, float *score, const
         int top = 0, next = NC; bool first = true;
         for (int c = 0; c < NC; ++c) { if (col[c].x == sb) { top = max(top, col[c].y); if (c < c0) first = false; } else if (c > c0 && next == NC) next = c; }
         c0 = next; if (!first) continue;                     // a slot met before
-        const int ka = k0 + w * 16 + g, kb = ka + 8; uint4 a[8];
+        #pragma unroll 1
+        for (int k = k0; k < min(k0 + 128 * KG, top); k += 128) {
+        const int ka = k + w * 16 + g, kb = ka + 8; uint4 a[8];
         const float *G = IG + (rm.at(sb) / aRATIO) * aID + 4 * t;
         #pragma unroll
         for (int i = 0; i < 8; ++i) {
@@ -46,6 +50,7 @@ __global__ void k4_iscore(const float *iqb, const float *IG, float *score, const
             float u = fmaxf(d[0], 0.0f) + fmaxf(d[1], 0.0f), v = fmaxf(d[2], 0.0f) + fmaxf(d[3], 0.0f);
             u += __shfl_xor_sync(0xffffffffu, u, 1); v += __shfl_xor_sync(0xffffffffu, v, 1);
             if (!(t & 1) && me.x == sb) { float *s = score + (size_t)(b0 + b) * nb; if (ka < me.y) s[ka] = u; if (kb < me.y) s[kb] = v; }
+        }
         }
     }
 }

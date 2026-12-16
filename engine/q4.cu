@@ -1824,6 +1824,62 @@ __global__ void k4_attn_prep(const float *proj, int stride, const float *q_norm,
     } else x = sv[d];
     if (kd) kv_put(x, d, kd, 1, ks, red); else dst[d] = x;
 }
+// k4_attn_prep for a wide launch (mode 1), a block a column: a warp takes a whole vector, eight values a lane, 32 apart, so block_sum's tree and the
+// rotation's pairs stay in a lane's registers down to the distance of 32, no barrier is left, and the sines are made once a warp. The same bits.
+__global__ void __launch_bounds__(256) k4_attn_prepw(const float *proj, int stride, const float *q_norm, const float *k_norm, const float *iq_norm, const float *invf, float *qn, Kty *Kc, Kty *Vc,
+                                                     float *Ks, float *Vs, float *iqb, float *IKraw, const Room rm, const Col *cc) { PDL_WAIT();
+    constexpr int HR = aROT / 2, R1 = HR / 32, N8 = aHD / 32; static_assert(aHD == 256 && aID == 128 && HR % 32 == 0 && aHD == 4 * aQV, "whole warps");
+    const int b = blockIdx.x, lane = threadIdx.x & 31, warp = threadIdx.x >> 5; const Col c0 = cc[b]; if (c0.slot < 0) return;
+    const int pos = c0.pos, sb = c0.slot; const float *const p = proj + (size_t)b * stride; const size_t y = (rm.at(sb) + pos) * aKVH;
+    float cs[R1], sn[R1];
+    #pragma unroll
+    for (int i = 0; i < R1; ++i) { const float f = (float)pos * invf[lane + 32 * i]; cs[i] = cosf(f); sn[i] = sinf(f); }
+    #pragma unroll 1
+    for (int vid = warp; vid < aVEC; vid += blockDim.x / 32) {
+        if (vid == aVEC - 1) {                               // the block keys' raw values
+            float *const raw = IKraw + ((size_t)sb * aRAW + pos % aRAW) * aID + lane;
+            #pragma unroll
+            for (int i = 0; i < 4; ++i) raw[32 * i] = p[aIDX + aIH * aID + lane + 32 * i];
+            continue;
+        }
+        const int kq = vid - aQH, kv = kq - aKVH, ih = kv - aKVH; const bool isq = kq < 0, isk = !isq && kv < 0, isv = !isq && !isk && ih < 0, isi = !isq && !isk && !isv;
+        const float *const src = p + lane + (isq ? vid * 2 * aHD : isk ? aQH * 2 * aHD + kq * aHD : isv ? aQH * 2 * aHD + aKVH * aHD + kv * aHD : aIDX + ih * aID); float x[N8];
+        #pragma unroll
+        for (int i = 0; i < N8; ++i) x[i] = i < 4 || !isi ? src[32 * i] : 0.0f;
+        if (!isv) {
+            const float *const w = (isq ? q_norm : isk ? k_norm : iq_norm) + lane; float s[N8];
+            #pragma unroll
+            for (int i = 0; i < N8; ++i) s[i] = __fmul_rn(x[i], x[i]);   // k4_attn_prep rounds the square too
+            #pragma unroll
+            for (int d = N8 / 2; d > 0; d >>= 1)
+                #pragma unroll
+                for (int i = 0; i < d; ++i) s[i] += s[i + d];
+            #pragma unroll
+            for (int d = 16; d > 0; d >>= 1) s[0] += __shfl_xor_sync(0xffffffffu, s[0], d);
+            const int n = isi ? aID : aHD; const float inv = 1.0f / sqrtf(s[0] / n + eps);
+            #pragma unroll
+            for (int i = 0; i < N8; ++i) s[i] = i < 4 || !isi ? x[i] * inv * w[32 * i] : 0.0f;
+            #pragma unroll
+            for (int i = 0; i < N8; ++i) x[i] = i < R1 ? s[i] * cs[i % R1] - s[(i + R1) % N8] * sn[i % R1] : i < 2 * R1 ? s[i] * cs[i % R1] + s[i >= R1 ? i - R1 : 0] * sn[i % R1] : s[i];
+        }
+        if (isq || isi) {
+            float *const dst = isq ? qn + ((size_t)b * aQH + vid) * aHD + lane : iqb + ((size_t)b * aIH + ih) * aID + lane;
+            #pragma unroll
+            for (int i = 0; i < N8; ++i) if (i < 4 || isq) dst[32 * i] = x[i];
+            continue;
+        }
+        const int h = isk ? kq : kv, step = isk ? 1 : aRATIO; Kty *const to = isk ? Kc + (y + h) * aHD + lane : v_at(Vc, rm.at(sb) + pos, h) + lane * aRATIO; float *const sc = (isk ? Ks : Vs) + (y + h) * aQN;
+        #pragma unroll
+        for (int q = 0; q < aQN; ++q) {                      // kv_put
+            float m = fmaxf(fabsf(x[2 * q]), fabsf(x[2 * q + 1]));
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+            #pragma unroll
+            for (int i = 2 * q; i < 2 * q + 2; ++i) to[32 * i * step] = (Kty)__float2int_rn(m > 0 ? x[i] * (127.0f / m) : 0.0f);
+            if (lane == 0) sc[q] = m / 127.0f;
+        }
+    }
+}
 // The attention, in blocks of keys. The first form walked the cache one key at a time in every thread - a
 // load and a multiply-add a key, each load waited for - so a step grew by 2.2 us a position: 4.35 ms at position 15,
 // 6.46 ms at position 940, on ten attention layers. Nothing in the sum is sequential. Here a block takes aCK keys of
@@ -1866,10 +1922,16 @@ __device__ __forceinline__ void mma_s8u8(int *d, uint32_t a0, uint32_t a1, uint3
 __device__ __forceinline__ uint32_t h2(float a, float b) { const __half2 v = __floats2half2_rn(a, b); return *(const uint32_t *)&v; }
 __device__ __forceinline__ uint32_t lo2(uint32_t a, uint32_t b) { return (a & 0xFFFFu) | b << 16; }
 __device__ __forceinline__ uint32_t hi2(uint32_t a, uint32_t b) { return a >> 16 | (b & 0xFFFF0000u); }
+// The partial sums of a head go together in groups of aGP chunks, in order: a running maximum, and what was there and what comes scaled to it.
+// A wide launch's block goes through a group and writes its one sum; a block of one chunk (a step, a draft) writes the chunk's, and
+// k4_attn_comb makes the group's with the same operations. The groups then meet at their common maximum.
+constexpr int aGP = 5;
+__device__ __forceinline__ void att_fold(float &m, float mc, float &fa, float &fb) { const float x = fmaxf(m, mc); fa = m == -INFINITY ? 0.0f : expf(m - x); fb = mc == -INFINITY ? 0.0f : expf(mc - x); m = x; }
+__device__ __forceinline__ float att_add(float acc, float fa, float v, float fb) { return fmaf(v, fb, __fmul_rn(acc, fa)); }
 template <int SB>
 __global__ void __launch_bounds__(256 * SB) k4_attn_mm(const float *qn, const Kty *Kc, const Kty *Vc, const float *Ks, const float *Vs, const int *list, float *W, float *MS,
                                                   const int *posd, const Room rm, int ctx, const Col *cc, int per) { PDL_WAIT();
-    __shared__ __align__(16) unsigned short sws[SB][aQN][aHK][aCK]; __shared__ float reds[SB][8][aHK], redv[SB][8][aQN], sums[SB][8][aHK], qss[SB][aHK];
+    __shared__ __align__(16) unsigned short sws[SB][aQN][aHK][aCK]; __shared__ float reds[SB][8][aHK], redv[SB][8][aQN], sums[SB][8][aHK], qss[SB][aHK], gfs[SB][aHK][4]; __shared__ float4 acs[SB][aHK][aHD / 4];   // acs: the group's sums so far; gfs: its maximum, its sum, the chunk's two factors. In shared memory: the kernel may not pass 128 registers
     const int sub = threadIdx.x >> 8; auto &sw = sws[sub]; auto &red = reds[sub]; auto &rv = redv[sub]; auto &su = sums[sub]; float *const qs = qss[sub];
     const int nck = anck(ctx), ng = (nck + per - 1) / per, b = blockIdx.x / (aKVH * ng) * SB + sub, kv = blockIdx.x / ng % aKVH, c0 = blockIdx.x % ng * per;
     if (cc && cc[b].slot < 0) return;
@@ -1877,6 +1939,7 @@ __global__ void __launch_bounds__(256 * SB) k4_attn_mm(const float *qn, const Kt
     const bool all = done <= aCAP;
     const int nc = all ? (n + aCK - 1) / aCK : aBUDGET / aCK + (done * aRATIO < n), c1 = min(c0 + per, nc);
     if (c0 >= c1) return;
+    const bool grp = per > 1; auto &ac = acs[sub]; auto &gf = gfs[sub];
     const size_t at = rm.at(sb);
     const int *ls = list + (size_t)b * aCAP;
     uint32_t qh[16], ql[16];                                 // head g, values 64 i + 16 t .. + 15: 256 qh + ql, both signed
@@ -1954,45 +2017,61 @@ __global__ void __launch_bounds__(256 * SB) k4_attn_mm(const float *qn, const Kt
         #pragma unroll
         for (int o = 4; o < 32; o <<= 1) { u0 += __shfl_xor_sync(0xffffffffu, u0, o); u1 += __shfl_xor_sync(0xffffffffu, u1, o); }
         if (g == 0) { su[w][2 * t] = u0; su[w][2 * t + 1] = u1; }
+        if (grp && w == 0 && g == 0)
+            #pragma unroll
+            for (int i = 0; i < 2; ++i) { float *const f = gf[2 * t + i]; float a, b, m = c == c0 ? -INFINITY : f[0]; att_fold(m, i ? m1 : m0, a, b); f[0] = m; f[2] = a; f[3] = b; }
         __syncthreads();
+        const bool last = c + 1 == c1; const int ci = grp ? c0 / per : c;   // where a block's sums go
         if (w == 0 && g == 0) {
-            float *ms = MS + ((((size_t)b * aKVH + kv) * nck + c) * aHK + 2 * t) * 2; float x0 = 0, x1 = 0;
+            float *ms = MS + ((((size_t)b * aKVH + kv) * nck + ci) * aHK + 2 * t) * 2; float x0 = 0, x1 = 0;
             #pragma unroll
             for (int i = 0; i < 8; ++i) { x0 += su[i][2 * t]; x1 += su[i][2 * t + 1]; }
-            ms[0] = m0; ms[1] = x0; ms[2] = m1; ms[3] = x1;
+            if (grp) {
+                float *const f = gf[2 * t], *const h = gf[2 * t + 1]; x0 = att_add(c == c0 ? 0.0f : f[1], f[2], x0, f[3]); x1 = att_add(c == c0 ? 0.0f : h[1], h[2], x1, h[3]);
+                f[1] = x0; h[1] = x1; if (last) { ms[0] = f[0]; ms[1] = x0; ms[2] = h[0]; ms[3] = x1; }
+            } else { ms[0] = m0; ms[1] = x0; ms[2] = m1; ms[3] = x1; }
         }
         int o0[2][4] = {}, o1[2][4] = {};                    // values v0 + 0, 1 and v0 + 2, 3 (rows g, g + 8) of heads 2 t, 2 t + 1, by the weights' high and low byte
         const int v0 = 32 * w + 4 * g;
-        uint4 pw[4];                                         // head g's weights of keys 32 t .. 32 t + 31
-        #pragma unroll
-        for (int i = 0; i < 4; ++i) pw[i] = *(const uint4 *)&sw[w >> 1][g][tw(g, 32 * t + 8 * i)];
         #pragma unroll 2
         for (int i = 0; i < 4; ++i) {                        // eight keys: two blocks of four in a row
+            const uint4 pw = *(const uint4 *)&sw[w >> 1][g][tw(g, 32 * t + 8 * i)];   // head g's weights of them
             uint4 r[2];                                      // [.][value v0 + .]: the bytes of four keys
             #pragma unroll
             for (int h = 0; h < 2; ++h) r[h] = *(const uint4 *)(Vb + v0 * aRATIO + (size_t)(U ? lc[8 * t + 2 * i + h] : min(key(32 * t + 8 * i + 4 * h), ctx - aRATIO) / aRATIO) * (aKVH * aHD * aRATIO));
-            const uint32_t b1[2] = {__byte_perm(pw[i].x, pw[i].y, 0x7531), __byte_perm(pw[i].z, pw[i].w, 0x7531)}, b0[2] = {__byte_perm(pw[i].x, pw[i].y, 0x6420), __byte_perm(pw[i].z, pw[i].w, 0x6420)};
+            const uint32_t b1[2] = {__byte_perm(pw.x, pw.y, 0x7531), __byte_perm(pw.z, pw.w, 0x7531)}, b0[2] = {__byte_perm(pw.x, pw.y, 0x6420), __byte_perm(pw.z, pw.w, 0x6420)};
             mma_s8u8(o0[0], r[0].x, r[0].y, r[1].x, r[1].y, b1[0], b1[1]); mma_s8u8(o0[1], r[0].x, r[0].y, r[1].x, r[1].y, b0[0], b0[1]);
             mma_s8u8(o1[0], r[0].z, r[0].w, r[1].z, r[1].w, b1[0], b1[1]); mma_s8u8(o1[1], r[0].z, r[0].w, r[1].z, r[1].w, b0[0], b0[1]);
         }
         const float dn = mv[w >> 1] / 65535.0f; const auto val = [&](const int (*o)[4], int i) { return (float)(o[0][i] * 256 + o[1][i]) * dn; };
-        float *wp = W + ((((size_t)b * aKVH + kv) * nck + c) * aHK + 2 * t) * aHD + v0;
-        *(float4 *)wp = make_float4(val(o0, 0), val(o0, 2), val(o1, 0), val(o1, 2)); *(float4 *)(wp + aHD) = make_float4(val(o0, 1), val(o0, 3), val(o1, 1), val(o1, 3));
+        float4 a0 = make_float4(val(o0, 0), val(o0, 2), val(o1, 0), val(o1, 2)), a1 = make_float4(val(o0, 1), val(o0, 3), val(o1, 1), val(o1, 3));
+        if (grp) {
+            const float4 z = make_float4(0, 0, 0, 0), q0 = c == c0 ? z : ac[2 * t][v0 / 4], q1 = c == c0 ? z : ac[2 * t + 1][v0 / 4];
+            const auto add = [](float4 q, float fa, float4 v, float fb) { return make_float4(att_add(q.x, fa, v.x, fb), att_add(q.y, fa, v.y, fb), att_add(q.z, fa, v.z, fb), att_add(q.w, fa, v.w, fb)); };
+            a0 = add(q0, gf[2 * t][2], a0, gf[2 * t][3]); a1 = add(q1, gf[2 * t + 1][2], a1, gf[2 * t + 1][3]);
+            if (!last) { ac[2 * t][v0 / 4] = a0; ac[2 * t + 1][v0 / 4] = a1; return; }
+        }
+        float *wp = W + ((((size_t)b * aKVH + kv) * nck + ci) * aHK + 2 * t) * aHD + v0;
+        *(float4 *)wp = a0; *(float4 *)(wp + aHD) = a1;
     };
     #pragma unroll 1
     for (int c = c0; c < c1; ++c) if (!all && c < aBUDGET / aCK) chunk(std::true_type(), c); else chunk(std::false_type(), c);
 }
 // The blocks of one query head, brought to the common maximum and added. A block that held no key has weight zero,
 // and what it left in W is an older finite sum, so the product is an exact zero and the loop needs no branch.
-__global__ void k4_attn_comb(const float *W, const float *MS, const float *proj, int stride, float *out, const int *posd, int ctx, const Col *cc) { PDL_WAIT();
-    extern __shared__ float wsh[];                           // [anck(ctx)] weights, then 8 for the reductions
+__global__ void k4_attn_comb(const float *W, const float *MS, const float *proj, int stride, float *out, const int *posd, int ctx, const Col *cc, int per) { PDL_WAIT();
+    extern __shared__ float wsh[];                           // [anck(ctx)] weights, 8 for the reductions, [anck(ctx)][2] the factors inside a group
     const int b = blockIdx.x / aQH, hq = blockIdx.x % aQH; if (cc && cc[b].slot < 0) return;
     const int kv = hq / aHK, h = hq % aHK, pos = cc ? cc[b].pos : posd[b], nck = anck(ctx), done = (pos + 1) / aRATIO, nc = done <= aCAP ? (pos + aCK) / aCK : aBUDGET / aCK + (done * aRATIO < pos + 1), d = threadIdx.x, lane = d & 31;
-    float *red = wsh + nck;
+    float *red = wsh + nck, *fac = red + 8; const int ng = (nc + aGP - 1) / aGP;   // groups of chunks
     const float *ms = MS + ((((size_t)b * aKVH + kv) * nck) * aHK + h) * 2;
     const float *wv = W + ((((size_t)b * aKVH + kv) * nck) * aHK + h) * aHD + d;
-    float mx = -INFINITY;
-    for (int c = d; c < nc; c += aHD) mx = fmaxf(mx, ms[(size_t)c * aHK * 2]);
+    float gm = -INFINITY, gs = 0;                            // thread d < ng: group d's maximum and sum
+    if (d < ng) {
+        if (per > 1) { gm = ms[(size_t)d * aHK * 2]; gs = ms[(size_t)d * aHK * 2 + 1]; }
+        else for (int c = d * aGP; c < min((d + 1) * aGP, nc); ++c) { float fa, fb; att_fold(gm, ms[(size_t)c * aHK * 2], fa, fb); gs = att_add(gs, fa, ms[(size_t)c * aHK * 2 + 1], fb); fac[2 * c] = fa; fac[2 * c + 1] = fb; }
+    }
+    float mx = gm;
     #pragma unroll
     for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
     if (lane == 0) red[d >> 5] = mx;
@@ -2002,10 +2081,7 @@ __global__ void k4_attn_comb(const float *W, const float *MS, const float *proj,
     for (int i = 1; i < aHD / 32; ++i) mx = fmaxf(mx, red[i]);
     __syncthreads();
     float part = 0;
-    for (int c = d; c < nc; c += aHD) {
-        const float m = ms[(size_t)c * aHK * 2], wgt = m == -INFINITY ? 0.0f : expf(m - mx);
-        wsh[c] = wgt; part = fmaf(wgt, ms[(size_t)c * aHK * 2 + 1], part);
-    }
+    if (d < ng) { const float wgt = gm == -INFINITY ? 0.0f : expf(gm - mx); wsh[d] = wgt; part = __fmul_rn(wgt, gs); }
     #pragma unroll
     for (int o = 16; o > 0; o >>= 1) part += __shfl_xor_sync(0xffffffffu, part, o);
     if (lane == 0) red[d >> 5] = part;
@@ -2014,8 +2090,13 @@ __global__ void k4_attn_comb(const float *W, const float *MS, const float *proj,
     #pragma unroll
     for (int i = 0; i < aHD / 32; ++i) sum += red[i];
     float acc = 0;
-    #pragma unroll 8
-    for (int c = 0; c < nc; ++c) acc = fmaf(wsh[c], wv[(size_t)c * aHK * aHD], acc);
+    if (per > 1) for (int e = 0; e < ng; ++e) acc = fmaf(wsh[e], wv[(size_t)e * aHK * aHD], acc);
+    else for (int e = 0; e < ng; ++e) {
+        float x = 0;
+        #pragma unroll
+        for (int i = 0; i < aGP; ++i) { const int c = e * aGP + i; if (c < nc) x = att_add(x, fac[2 * c], wv[(size_t)c * aHK * aHD], fac[2 * c + 1]); }
+        acc = fmaf(wsh[e], x, acc);
+    }
     out[(size_t)b * aOUT + hq * aHD + d] = acc / sum * sigm(proj[(size_t)b * stride + hq * 2 * aHD + aHD + d]);
 }
 // Router logits, and the attention's select, on the tensor cores with 16-bit operands.
@@ -2065,6 +2146,36 @@ __global__ void k4_router(const float *rl, XJob *j1, XJob *j2, float *wsel, floa
         wsel[job] = ws[r] / sum; sel[job] = ex; loc[job] = job * 8;
     } else if (r == mTOPK) sgw[b] = sigm(rl[(size_t)b * (mE + 1) + mE]);
     else if (r == mTOPK + 1 && b == 0) *njobs = gridDim.x * mTOPK;
+}
+// k4_router for a wide launch whose jobs the grouping makes: a warp a column, eight logits a lane, and the best of what is left taken mTOPK times,
+// the lower index where two are equal. k4_router has 256 threads compare their own with all the others. <<<(B + 7) / 8, 256>>>
+__global__ void k4_routerw(const float *rl, float *wsel, float *sgw, int *sel, int B) { PDL_WAIT();
+    static_assert(mE == 256, "eight logits a lane"); const int b = blockIdx.x * (blockDim.x / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31; if (b >= B) return;
+    const float *const p = rl + (size_t)b * (mE + 1); float v[8], val[mTOPK]; int idx[mTOPK]; unsigned left = 0xff;
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) { const float x = p[lane + 32 * i]; v[i] = x == x ? x : -INFINITY; }   // not-a-number never wins
+    #pragma unroll
+    for (int k = 0; k < mTOPK; ++k) {
+        float m = -INFINITY; int e = 1 << 20;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) if (left >> i & 1) m = fmaxf(m, v[i]);
+        #pragma unroll
+        for (int o = 16; o > 0; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+        #pragma unroll
+        for (int i = 7; i >= 0; --i) if ((left >> i & 1) && v[i] == m) e = lane + 32 * i;
+        #pragma unroll
+        for (int o = 16; o > 0; o >>= 1) e = min(e, __shfl_xor_sync(0xffffffffu, e, o));
+        val[k] = m; idx[k] = e; if ((e & 31) == lane) left &= ~(1u << (e >> 5));
+    }
+    float sum = 0; const float mx = val[0];
+    #pragma unroll
+    for (int k = 0; k < mTOPK; ++k) { val[k] = expf(val[k] - mx); sum += val[k]; }
+    if (lane < mTOPK) {
+        float w = 0; int x = 0;
+        #pragma unroll
+        for (int k = 0; k < mTOPK; ++k) if (k == lane) { w = val[k]; x = idx[k]; }
+        wsel[b * mTOPK + lane] = w / sum; sel[b * mTOPK + lane] = x;
+    } else if (lane == mTOPK) sgw[b] = sigm(p[mE]);
 }
 // Many streams: the choices grouped per expert. One block, a thread per expert: it collects the choices that named
 // it (lst: [mE][streams]) and makes a job of every eight. j1 reads x of the streams, j2 the activations of the job's
@@ -2651,7 +2762,7 @@ struct Engine4 {
         rm = Room{each, ctx - each};
         CK(cudaSetDeviceFlags(cudaDeviceMapHost));
         CK(cudaStreamCreate(&s)); s0 = s2 = s3 = s; if (!prof && !skip && !getenv("Q4_NOFORK")) CK(cudaStreamCreate(&s2));
-        CK(cudaFuncSetAttribute(k4_rlogw, cudaFuncAttributeMaxDynamicSharedMemorySize, RLW_BYTES)); CK(cudaFuncSetAttribute(k4_iscore<64>, cudaFuncAttributeMaxDynamicSharedMemorySize, 65536)); CK(cudaFuncSetAttribute(k4_ichoose, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)choose_bytes(CHM * aRATIO)));
+        CK(cudaFuncSetAttribute(k4_rlogw<16, 1>, cudaFuncAttributeMaxDynamicSharedMemorySize, rlw_bytes(16, 1))); CK(cudaFuncSetAttribute(k4_rlogw<32, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, rlw_bytes(32, 4))); CK(cudaFuncSetAttribute(k4_iscore<64, ISG>, cudaFuncAttributeMaxDynamicSharedMemorySize, 65536)); CK(cudaFuncSetAttribute(k4_ichoose, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)choose_bytes(CHM * aRATIO)));
         CK(cudaFuncSetAttribute(k_mms<2, 4, true, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, 65536)); CK(cudaFuncSetAttribute(k_mms<3, 4, true, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, 65536)); CK(cudaFuncSetAttribute(k_mms<4, 4, true, 4>, cudaFuncAttributeMaxDynamicSharedMemorySize, 65536));
 
         if (getenv("Q4_STAMP")) CK(cudaMalloc(&stampd, 4096 * 8));
@@ -2800,7 +2911,6 @@ struct Engine4 {
     bool xgrp() const { return grouped && xgrp_on && B <= 8 && !calf; }
     bool bkskip = !getenv("Q4_BKSKIP") || atoi(getenv("Q4_BKSKIP"));   // the chunk's block keys only where the selection can run
     int mmwide = getenv("Q4_MMWIDE") ? atoi(getenv("Q4_MMWIDE")) : 8;   // the experts' products too
-    int attper = getenv("Q4_ATTPER") ? atoi(getenv("Q4_ATTPER")) : 5;      // chunks of keys a block of the attention goes through in a wide launch
     int partw = getenv("Q4_PARTW") ? atoi(getenv("Q4_PARTW")) : 8;   // launches wider than this: the prompt's form of the attention
     int gdnl = getenv("Q4_GDNL") ? atoi(getenv("Q4_GDNL")) : 8;            // threads a column of the state in a wide launch (4: k4_gdn_lazyr)
     int nww = getenv("Q4_NWW") ? atoi(getenv("Q4_NWW")) : 128;   // wider than that: the gate's norm a block a rotation group
@@ -2998,8 +3108,9 @@ struct Engine4 {
         side([&] {
             run("router: logits", [&] {
                 if (B <= 64) k4_rlogn<<<RTL * ((B + 7) / 8), 128, 0, s>>>(xf, route.rlw, rl, B);
-                else         k4_rlogw<<<(B + 15) / 16, RTL * 32, RLW_BYTES, s>>>(xf, route.rlw, rl, B); });
-            run("router: choice", [&] { k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel, loc, njobs); });
+                else if (B < RLB) k4_rlogw<16, 1><<<(B + 15) / 16, RTL * 32, rlw_bytes(16, 1), s>>>(xf, route.rlw, rl, B);
+                else         k4_rlogw<32, 4><<<(B + 31) / 32, RTL * 32, rlw_bytes(32, 4), s>>>(xf, route.rlw, rl, B); });
+            run("router: choice", [&] { if (grouped && !xgrp() && B >= widex && B > 64) k4_routerw<<<(B + 7) / 8, 256, 0, s>>>(rl, wsel, sgw, sel, B); else k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel, loc, njobs); });
             if (grouped && !xgrp()) run("router: group", [&] { if (B >= widex) { const int nt = (B + TC - 1) / TC; k4_grpa<<<nt, 256, 0, s>>>(sel, B, wmask, wcnt);
                     k4_grpb<<<1, 256, 0, s>>>(B, wcnt, wpre, wbase, j1, j2, njobs, wjob, njobs + 1, wct()); k4_grpc<<<nt, 256, 0, s>>>(sel, B, wmask, wpre, wbase, j1, j2, loc); }
                 else if (B > 8 && B <= GWC) k4_groupw<<<1, mE, 0, s>>>(sel, B, j1, j2, loc, njobs); else k4_group<<<1, mE, 0, s>>>(sel, J, lst, B, j1, j2, loc, njobs); });
@@ -3310,7 +3421,8 @@ struct Engine4 {
                 if (calf) cal_x(cn[2], x8, xt, B, gOUT);
             } else {
                 run("attention: in product", [&] { pm(l.in, proj, aNQKV); });
-                after(); run("attention: prepare", [&] { k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, 0, aVEC, cc ? 1 : 0);
+                after(); run("attention: prepare", [&] { if (cc && B >= 64) k4_attn_prepw<<<B, 256, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, rm, cc);
+                    else k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, 0, aVEC, cc ? 1 : 0);
                     // The block keys are read only by the selection, which a context within the budget never runs:
                     // then a chunk's second launch (one block a column, 2.3 us a layer on the path) is left out.
                     if (cc && (ctx > aBUDGET || !bkskip)) k4_attn_prep<<<B, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, aVEC - 1, 1, 2); });
@@ -3321,15 +3433,15 @@ struct Engine4 {
                     run("attention: select", [&] {
                         const int pk = (ctx / aRATIO + 127) / 128;
                         if (n <= 16) k4_iscore<1><<<n * pk, 256, 0, s>>>(ib, l.IG, score, pos, rm, ctx, c1, n);
-                        else         k4_iscore<64><<<(n + 63) / 64 * pk, 256, 65536, s>>>(ib, l.IG, score, pos, rm, ctx, c1, n);
+                        else         k4_iscore<64, ISG><<<(n + 63) / 64 * ((pk + ISG - 1) / ISG), 256, 65536, s>>>(ib, l.IG, score, pos, rm, ctx, c1, n);
                         k4_ichoose<<<n, 256, choose_bytes(ctx), s>>>(score, al, pos, ctx, c1); });
                 }
                 for (int c0 = 0; c0 < (cc ? B : 1); c0 += aSLICE) {   // steps go whole: a stream's slot is its index
                     const int n = cc ? std::min(B - c0, aSLICE) : B; const Col *const c1 = cc ? cc + c0 : nullptr;
                     const float *const pr = proj + (size_t)c0 * aNQKV; int *const al = alist + (size_t)c0 * aCAP;
-                    run("attention: softmax", [&] { const int per = B > partw ? attper : 1; k4_attn_mm<1><<<n * aKVH * ((anck(ctx) + per - 1) / per), aHD, 0, s>>>(qn + (size_t)c0 * aQH * aHD, l.Kc, l.Vc, l.Ks, l.Vs, al, aW, aMS, pos, rm, ctx, c1, per); });
+                    run("attention: softmax", [&] { const int per = B > partw ? aGP : 1; k4_attn_mm<1><<<n * aKVH * ((anck(ctx) + per - 1) / per), aHD, 0, s>>>(qn + (size_t)c0 * aQH * aHD, l.Kc, l.Vc, l.Ks, l.Vs, al, aW, aMS, pos, rm, ctx, c1, per); });
                     run("attention: combine", [&] {
-                        k4_attn_comb<<<n * aQH, aHD, (anck(ctx) + 8) * sizeof(float), s>>>(aW, aMS, pr, aNQKV, aout + (size_t)c0 * aOUT, pos, ctx, c1); });
+                        k4_attn_comb<<<n * aQH, aHD, (anck(ctx) * 3 + 8) * sizeof(float), s>>>(aW, aMS, pr, aNQKV, aout + (size_t)c0 * aOUT, pos, ctx, c1, B > partw ? aGP : 1); });
                 }
                 run("out: round", [&] { if (wfu()) k4_emit_ww<aOUT><<<B, 128, 0, s>>>(aout, aOUT, l.out.sign, x8, xtw, B);
                                         else if (wrot()) k4_emit_w<aOUT><<<B * (aOUT / 512), 128, 0, s>>>(aout, aOUT, l.out.sign, x8, xtw);
