@@ -7,8 +7,8 @@
 <meta name="description" content="Slipstream is an LLM inference engine written from scratch: hand-written CUDA kernels, one captured graph per decode step, and a weight format laid out for its kernels. Every number on this page is measured.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/styles.css?v=12">
-<script src="/theme.js?v=12"></script>
+<link rel="stylesheet" href="/styles.css?v=13">
+<script src="/theme.js?v=13"></script>
 </head>
 <body>
 
@@ -80,9 +80,9 @@
         <p class="dim"><b>Qwen3.5-9B.</b> One token a step; this server does not draft yet.</p>
       </div>
       <div class="row last">
-        <p class="fig mono">1,179 <span>tok/s</span></p>
-        <p class="dim"><b>Qwen4-35B-A3B.</b> With the block drafter, on code. On a short story it is 545, and
-          without the drafter 423 to 429 whatever the text.</p>
+        <p class="fig mono">1,211 <span>tok/s</span></p>
+        <p class="dim"><b>Qwen4-35B-A3B.</b> With the block drafter, on code. On a short story it is 561, and
+          without the drafter 447 to 456 whatever the text.</p>
       </div>
       <p class="small">One RTX 5090, greedy decoding, each model in the Stream format. The conditions are under
         <a href="#benchmarks">Benchmarks</a> and <a href="#models">Models</a>.</p>
@@ -381,18 +381,19 @@
       </table>
     </div>
 
-    <h3 class="sub">Qwen4-35B-A3B on one stream, 15 December 2026</h3>
-    <p class="note">One request through HTTP, 512 tokens asked, greedy decoding, best of three, with the weights
+    <h3 class="sub">Qwen4-35B-A3B on one stream, 16 December 2026</h3>
+    <p class="note">One request through HTTP, thinking off, up to 512 tokens, greedy decoding, best of three, four slots of
+      8,192 tokens. The rate counts the whole request, the question and the first token included. The weights are
       calibrated through the engine: KL 0.065 to the float model and 91 % of next tokens the same on held-out
       text.</p>
     <div class="scroll">
       <table class="tb">
         <thead><tr><th>Reply</th><th>No drafter</th><th>With the block drafter</th></tr></thead>
         <tbody>
-          <tr><th>A short story</th><td>427 tok/s</td><td>545 tok/s</td></tr>
-          <tr><th>How a transformer picks a token</th><td>427 tok/s</td><td>730 tok/s</td></tr>
-          <tr><th>A Python function</th><td>429 tok/s</td><td>1,005 tok/s</td></tr>
-          <tr><th><code>def quicksort(arr):</code> continued</th><td>423 tok/s</td><td>1,179 tok/s</td></tr>
+          <tr><th>A short story</th><td>454 tok/s</td><td>561 tok/s</td></tr>
+          <tr><th>How a transformer picks a token</th><td>455 tok/s</td><td>704 tok/s</td></tr>
+          <tr><th>A Python function</th><td>456 tok/s</td><td>1,037 tok/s</td></tr>
+          <tr><th><code>def quicksort(arr):</code> continued, 138 tokens</th><td>447 tok/s</td><td>1,211 tok/s</td></tr>
         </tbody>
       </table>
     </div>
@@ -401,11 +402,12 @@
       decides the rate is how much of a text the drafter can call.</p>
 
     <div class="g3 notes">
-      <div><p class="nh">The step and its floor</p><p>A step is now 2.21 ms; it was 2.31 ms when the table above was measured. The
+      <div><p class="nh">The step and its floor</p><p>A step is 2.21 ms. The
         floor at the card's memory bandwidth is 0.82 ms. The first build stepped in 5.0 ms.</p></div>
       <div><p class="nh">Quality</p><p>KL 0.065 to the float model on 1,536 positions of held-out text in 48
         documents, with the same next token on 91 % of them.</p></div>
-      <div><p class="nh">Memory and the format</p><p>17.3 GB of coded matrices at 4 bits. The model's n-gram
+      <div><p class="nh">Memory and the format</p><p>17.3 GB of coded matrices at 4 bits. With four slots of 8,192 tokens the server takes 25.3 GB of the card
+        with the drafter and 21.2 GB without, not counting what the desktop already used. The model's n-gram
         table is coded at 4 bits as well, 41 GB down to 11.5 GB, with no measurable change in KL: the paired
         difference is -0.0045 &plusmn; 0.0041.</p></div>
     </div>
@@ -432,19 +434,21 @@
 
     <h3 class="sub">Qwen4-35B-A3B on a long prompt</h3>
     <p class="note">One slot of the server can be given a context of 131,072 tokens beside the short ones. Measured
-      on 16 December through HTTP, one request at a time, on a prompt the server has not read before.</p>
+      on 16 December through HTTP, one request at a time, 32 tokens asked, with the drafter and eight slots of
+      8,192. Three different pieces of a software manual for each length, none of it read before.</p>
     <div class="scroll">
       <table class="tb">
-        <thead><tr><th>Prompt</th><th>Time to first token</th><th>First token of the next turn</th></tr></thead>
+        <thead><tr><th>Prompt tokens</th><th>Time to first token</th></tr></thead>
         <tbody>
-          <tr><th>About 32,000 tokens</th><td>1.00 s</td><td>21–22 ms</td></tr>
-          <tr><th>About 129,000 tokens</th><td>4.15 s</td><td>21–22 ms</td></tr>
+          <tr><th>7,975 / 7,849 / 7,487</th><td>272 / 260 / 243 ms</td></tr>
+          <tr><th>30,701 / 30,690 / 30,497</th><td>949 / 936 / 934 ms</td></tr>
+          <tr><th>126,035 / 126,163 / 126,000</th><td>3,999 / 3,974 / 3,990 ms</td></tr>
         </tbody>
       </table>
     </div>
-    <p class="note">The engine reads a prompt 4,096 tokens a launch, about 34,000 tokens a second inside the
-      process. The next turn of a conversation does not read the prompt again. With eight slots of 8,192 tokens,
-      the long slot and the drafter, the server takes 30.6 GB of the card.</p>
+    <p class="note">The engine reads a prompt 4,096 tokens a launch. The next turn of a conversation does not read
+      the prompt again. In this configuration the server takes 28.9 GB of the card, not counting what the desktop
+      already used.</p>
   </div>
 </section>
 
@@ -670,6 +674,6 @@ engine\q4.exe &lt;packed dir&gt; t4 --tokens a,b,c --new 32 [--streams n]</code>
 </footer>
 
 <div class="tip" id="tip" role="status" hidden></div>
-<script src="/main.js?v=12"></script>
+<script src="/main.js?v=13"></script>
 </body>
 </html>
