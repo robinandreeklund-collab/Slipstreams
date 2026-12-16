@@ -1,11 +1,12 @@
 // The experts' products of a launch of many columns: a weight tile unpacked once for 8 WCT columns of one expert (WJob: up to WCT jobs of
 // eight). The same integers and the same floats as k_mms and k_mmz. All inputs of the job, their sums and scales, and which column a slot is, lie in
 // shared memory first; then a warp goes through MS sets of sixteen rows alone, the next tile's weights asked for while it computes.
+// ACT: the rows are gate and value in turn; silu(gate) x value is made here and written alone, half of the numbers (k4_acted).
 // Include in namespace q4 after q4_wide.cuh and q4_dense.cuh (unp). KT: slices of 512 a row; GS: a scale a slice.
 //   <<<(N / 16 + RW * MS - 1) / (RW * MS) * nw, RW * 32, exp_bytes(KT, WCT)>>>
 constexpr int WCJ = 6;                                        // jobs of eight a wide job: 4 slices x 6 x 4,096 bytes is what shared memory holds
 constexpr size_t exp_bytes(int KT, int WCT) { return (size_t)KT * WCT * 4096 + (size_t)KT * WCT * 64 + WCT * 32; }
-template <int CODE, int WCT, int KT, bool GS, int MS, bool YH>
+template <int CODE, int WCT, int KT, bool GS, int MS, bool YH, bool ACT>
 __global__ void k_mmj(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, const XJob *jobs, const WJob *wj, int N, int nw, int ystride, int xts, const int *nwj) { PDL_WAIT();
     extern __shared__ __align__(16) unsigned char mmjraw[];
     uint4 *const sx = (uint4 *)mmjraw; float2 *const sc = (float2 *)(mmjraw + (size_t)KT * WCT * 4096); int *const sst = (int *)(sc + KT * WCT * 8);
@@ -64,10 +65,15 @@ __global__ void k_mmj(const unsigned char *T, const signed char *x8, const float
         for (int c = 0; c < WCT; ++c) if (c < J.n)
             #pragma unroll
             for (int j = 0; j < 2; ++j) {
-                const int at = c * 8 + 2 * t + j; if (sst[at] < 0) continue;
+                const int at = c * 8 + 2 * t + j; if (!ACT && sst[at] < 0) continue;
                 float v0, v1;
                 if (GS) { v0 = f[c][j] * s0; v1 = f[c][2 + j] * s1; } else { const float2 s = sc[at]; v0 = ((float)acc[c][j] - s.x) * (s.y * s0); v1 = ((float)acc[c][2 + j] - s.x) * (s.y * s1); }
                 const size_t o = ((size_t)J.job0 * 8 + at) * ystride;
+                if (ACT) {                                   // lane + 4 has the next row: even rows' lanes take r0's pair, odd rows' r1's
+                    const float v = __shfl_xor_sync(0xffffffffu, g & 1 ? v0 : v1, 4);
+                    if (sst[at] >= 0) y[o + ((g & 1 ? r1 : r0) >> 1)] = g & 1 ? silu(v) * v1 : silu(v0) * v;
+                    continue;
+                }
                 if (YH) { __half *p = (__half *)y + o; p[r0] = __float2half_rn(v0); p[r1] = __float2half_rn(v1); } else { y[o + r0] = v0; y[o + r1] = v1; }
             }
     }

@@ -138,7 +138,7 @@ struct Server4 {
         CH = getenv("ENGINE_CHUNK") ? std::max(0, atoi(getenv("ENGINE_CHUNK"))) / 8 * 8 : 128;
         // A prompt alone goes in launches of up to ENGINE_WIDE columns: every weight of the experts is read once a launch,
         // so wide ones are cheaper a token. Beside others' decoding CH is the limit: they wait for the launch.
-        WIDE = CH && getenv("ENGINE_DRAFTER") ? std::max(CH, (getenv("ENGINE_WIDE") ? atoi(getenv("ENGINE_WIDE")) : 2048) / 8 * 8) : CH;
+        WIDE = CH && getenv("ENGINE_DRAFTER") ? std::max(CH, (getenv("ENGINE_WIDE") ? atoi(getenv("ENGINE_WIDE")) : 4096) / 8 * 8) : CH;
         if (e.slice > 0 && WIDE > e.slice) WIDE = WIDE / e.slice * e.slice;   // whole slices (q4_slice.cuh)
         NLANE = std::min(NLANE, Bmax); if (Bmax < 2 || !CH || !getenv("ENGINE_DRAFTER") || !*getenv("ENGINE_DRAFTER")) NLANE = 0;
         LC = NLANE * 8; e.lanes = std::max(NLANE, 1); e.hnlean = true; e.segcap = std::max((Bmax + 7) / 8 * 8, LC) + CH;   // a mixed launch has a segment a column (mgraph)
@@ -173,7 +173,7 @@ struct Server4 {
         if (const char *dd = getenv("ENGINE_DRAFTER")) if (*dd && CH && e.lazy) {
             DW = getenv("ENGINE_DRAFT") ? std::min(std::max(atoi(getenv("ENGINE_DRAFT")), 2), dBLOCK) : dBLOCK;
             if (e.rs <= DW) { fprintf(stderr, "[serve] the drafter needs Q4_RSLOTS=%d or more\n", DW + 1); exit(2); }
-            for (int v : {8, 16, 32, 64, 128, 256, 512, 1024, 2048}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
+            for (int v : {8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
             const int taps[5] = {19, 23, 27, 31, 35}; for (int t = 0; t < 5; ++t) e.taps[t] = taps[t];
             e.dtap = e.z<float>((size_t)5 * (std::max(CH + std::max(LC, 8), WIDE) + 8) * nH);
             dr.e = &e; dr.lanes = std::max(NLANE, 1); dr.wcols = std::max(CH + LC, WIDE); dr.load(dd, "t4"); drafting = true;

@@ -2145,6 +2145,18 @@ __global__ void k4_act(const float *gu, int stride, const float *sign, signed ch
     __syncthreads();
     emit_q<I, 4>(xs, nullptr, x8 + (size_t)blockIdx.x * I, xt + (size_t)blockIdx.x * 2);
 }
+// k4_act of values that are activated already (k_mmj's ACT): the signs and the rounding alone.
+template <int I>
+__global__ void k4_acted(const float *av, int stride, const float *sign, signed char *x8, float *xt, const XJob *jobs, const int *njobs) {
+    __shared__ __align__(16) float xs[I];
+    if ((int)blockIdx.x / 8 >= *njobs || jobs[blockIdx.x / 8].stream[blockIdx.x % 8] < 0) { PDL_WAIT(); return; }
+    const float4 g = *(const float4 *)(sign + threadIdx.x * 4);
+    PDL_WAIT();
+    const float4 a = *(const float4 *)(av + (size_t)blockIdx.x * stride + threadIdx.x * 4);
+    xs[threadIdx.x * 4] = a.x * g.x; xs[threadIdx.x * 4 + 1] = a.y * g.y; xs[threadIdx.x * 4 + 2] = a.z * g.z; xs[threadIdx.x * 4 + 3] = a.w * g.w;
+    __syncthreads();
+    emit_q<I, 4>(xs, nullptr, x8 + (size_t)blockIdx.x * I, xt + (size_t)blockIdx.x * 2);
+}
 // The MLP's output: the chosen experts weighted, plus the gated shared expert; written back through the inject weights.
 // G blocks a stream, as k4_write: the sum over the eight chosen experts is per j and reduces nothing across it, so
 // a slice of nH is a block. The profile priced this stage at 367 us. G = 1 is the original launch.
@@ -2193,6 +2205,7 @@ __global__ void k4_write4(float *hs, const float *inj, const float *y, int ystri
     }
 }
 #include "q4_gate.cuh"
+#include "q4_outround.cuh"
 // Hashed n-gram embedding: 8 hashes of the last two tokens and 8 of the last three name 16 rows of the table (host
 // memory); their concatenation is the input of the key/value product. hist: the two tokens before this one.
 __global__ void k4_ple_rows(const int *tok, int *hist, const long long *mult, const long long *sizes, const long long *offs, const void *table, int f32tab,
@@ -2770,6 +2783,8 @@ struct Engine4 {
     static int jcap(int J) { return std::min(J, (J + 7 * mE) / 8); }
     static constexpr int aSLICE = 256;
     int mmpw = getenv("Q4_MMP") ? atoi(getenv("Q4_MMP")) : 256;          // launches this wide: the products by q4_dense.cuh
+    bool actin() const { return xact && wct() > 4 && wrot() && nH / 512 == 4 && !calf; }   // the experts' first product activates its own output
+    bool xact = !getenv("Q4_XACT") || atoi(getenv("Q4_XACT"));
     int wct() const { return B >= wctb && wdx() ? WCJ : 4; }   // jobs of eight a wide job: one table for both products, so the same for both
     int wctb = getenv("Q4_WCT") ? atoi(getenv("Q4_WCT")) : 384;             // launches this wide: 48 columns a weight tile
     int widex = getenv("Q4_WIDEX") ? atoi(getenv("Q4_WIDEX")) : 384;       // launches this wide: the experts by q4_wide.cuh
@@ -2921,7 +2936,7 @@ struct Engine4 {
     // it a tile takes four turns. Up to eight columns; a wider chunk keeps the form it was measured with.
     int mmw = getenv("Q4_MMW") ? atoi(getenv("Q4_MMW")) : 4, mxw = getenv("Q4_MXW") ? atoi(getenv("Q4_MXW")) : 4;
     const int *gx_sel = nullptr;                             // the expert product groups the choices itself (k_mmx gsel)
-    void mx(const QT &M, int N, const signed char *x, const float *xtp, float *y, const XJob *jobs, int ystride, int ng = 1, int xts = 2, int early = 0, bool yh = false) {
+    void mx(const QT &M, int N, const signed char *x, const float *xtp, float *y, const XJob *jobs, int ystride, int ng = 1, int xts = 2, int early = 0, bool yh = false, bool act = false) {
         const int KT = M.K / 512, SL = std::min(KT, 4);
         const int RW = rw_over > 0 ? rw_over : std::max(1, (B > 8 ? 16 : mxw) / SL);
         const int J = jcap(this->J), grid = (N + RW * 16 - 1) / (RW * 16) * J;   // an expert's last job is all that can be short of eight columns, so this many jobs at most
@@ -2929,10 +2944,11 @@ struct Engine4 {
         if (B >= widex && (ng == 1 || ng == M.K / 512)) {       // 32 columns an unpacked tile
             const int nw = wide_cap(B, wct()), n16 = N / 16;
             if (wct() > 4) {                                    // 48 columns an unpacked tile (q4_exp.cuh): as many as the inputs of four slices leave room for in shared memory
-#define Q4J(C, KS, G, MS, Y) { const auto kf = k_mmj<C, WCJ, KS, G, MS, Y>; const size_t by = exp_bytes(KS, WCJ); static const bool set = [&] { CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)by)); return true; }(); (void)set; \
+#define Q4J(C, KS, G, MS, Y, A) { const auto kf = k_mmj<C, WCJ, KS, G, MS, Y, A>; const size_t by = exp_bytes(KS, WCJ); static const bool set = [&] { CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)by)); return true; }(); (void)set; \
                 kf<<<(n16 + 8 * MS - 1) / (8 * MS) * nw, 256, by, s>>>(M.T, x, xtp, M.srow, y, jobs, wjob, N, nw, ystride, xts, njobs + 1); }
-                if (ng > 1) { if (M.code == 2) Q4J(2, 4, true, 4, false) else if (M.code == 3) Q4J(3, 4, true, 4, false) else Q4J(4, 4, true, 4, false) }
-                else { if (M.code == 2) Q4J(2, 1, false, 2, YH16) else if (M.code == 3) Q4J(3, 1, false, 2, YH16) else Q4J(4, 1, false, 2, YH16) }
+                if (act) { if (M.code == 2) Q4J(2, 4, true, 4, false, true) else if (M.code == 3) Q4J(3, 4, true, 4, false, true) else Q4J(4, 4, true, 4, false, true) }
+                else if (ng > 1) { if (M.code == 2) Q4J(2, 4, true, 4, false, false) else if (M.code == 3) Q4J(3, 4, true, 4, false, false) else Q4J(4, 4, true, 4, false, false) }
+                else { if (M.code == 2) Q4J(2, 1, false, 2, YH16, false) else if (M.code == 3) Q4J(3, 1, false, 2, YH16, false) else Q4J(4, 1, false, 2, YH16, false) }
 #undef Q4J
                 return;
             }
@@ -3026,6 +3042,7 @@ struct Engine4 {
     // where the state stands lie together, gdn_words() of them. Q4_G16CL: the widest launch in one kernel (k4_g16_cl4).
     bool g16 = sizeof(Sty) == 4 && mslot == 1 && (!getenv("Q4_G16") || atoi(getenv("Q4_G16"))); int g16cl = getenv("Q4_G16CL") ? atoi(getenv("Q4_G16CL")) : 8;
     bool g16st = !getenv("Q4_G16ST") || atoi(getenv("Q4_G16ST"));
+    int outround = getenv("Q4_OUTR") ? atoi(getenv("Q4_OUTR")) : 1; bool gdnr() const { return wfu() && outround; }   // a wide launch: the output's norm in the rounding after it
     int g16wc = getenv("Q4_G16WC") ? atoi(getenv("Q4_G16WC")) : 2; bool g16rg = !getenv("Q4_G16RG") || atoi(getenv("Q4_G16RG")); float *g16t = nullptr;   // a wide launch in two kernels
     GSeg *g16s = nullptr; int2 *g16i = nullptr; GPack *g16p = nullptr; GCoef *g16c = nullptr; Sty *g16S = nullptr;
     size_t gdn_words() const { return g16 ? (size_t)gSW : (size_t)mslot * gVH * gLD * gLD; }
@@ -3234,7 +3251,7 @@ struct Engine4 {
                 if (g16w) { run("deltanet: conv and packets", [&] { k4_g16_prepc<<<gdn_room(B, g16n) * gKH, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, (float *)l.S, g16s, g16i, g16p, g16c, g16t); });
                     if (g16wc == 2) { run("deltanet: conv v", [&] { k4_g16_convv<<<B * (gVH / 2), 256, 0, s>>>(proj, gNIN, l.convw, l.ring, qkv, cc, rslot); });
                         run("deltanet: walk", [&] { k4_g16_state<true><<<g16n * gVH * 4, 128, 0, s>>>(qkv, qkn, meta, (float *)l.S, gout, g16s, g16p, g16c, g16t); });
-                        run("deltanet: output norm", [&] { k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }); }
+                        if (!gdnr()) run("deltanet: output norm", [&] { k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }); }
                     else run("deltanet: walk and norm", [&] { k4_g16_walkc<<<g16n * gVH * 4, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, (float *)l.S, l.gnorm, gout, g16s, g16p, g16c, g16t); });
                     run("deltanet: ring", [&] { if (g16rg) k4_g16_ring<<<g16n * rslot * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cseg, rslot); else k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); }); }
                 if (!fcs && !fcl && !g16f && !g16w) run("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot, cin ? qkn : nullptr, ringin);
@@ -3252,7 +3269,8 @@ struct Engine4 {
                     else k4_gdn_state<false><<<B * gVH, gLD, 0, s>>>(qkv, meta, proj, gNIN, l.S, l.gnorm, gout, pos, mslot); });
                 if (!fcl && !g16f && !g16w && (cc || g16) && !(xskip & 4)) run("deltanet: output norm", [&] { k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); });
                 if (stateonly && i + 1 == nLuse) { ended = true; continue; }
-                run("out: round", [&] { if (wfu()) k4_emit_ww<gOUT><<<B, 128, 0, s>>>(gout, gOUT, l.out.sign, x8, xtw, B);
+                run("out: round", [&] { if (g16w && g16wc == 2 && gdnr()) k4_gdn_round<<<B, 128, 0, s>>>(proj, gNIN, l.gnorm, gout, l.out.sign, x8, xtw);
+                                        else if (wfu()) k4_emit_ww<gOUT><<<B, 128, 0, s>>>(gout, gOUT, l.out.sign, x8, xtw, B);
                                         else if (wrot()) k4_emit_w<gOUT><<<B * (gOUT / 512), 128, 0, s>>>(gout, gOUT, l.out.sign, x8, xtw);
                                         else k4_emit<gOUT><<<B, gOUT / EQ(gOUT), 0, s>>>(gout, gOUT, l.out.sign, x8, xt); });
                 if (calf) cal_x(cn[2], x8, xt, B, gOUT);
@@ -3306,9 +3324,10 @@ struct Engine4 {
                 warm_x(l.edown, nH, j2);
             }
             if (xgrp()) gx_sel = sel;
-            run("experts: gate+up product", [&] { if (wrot()) mx(l.egu, 2 * mI, x8, xtw, yg, j1, 2 * mI, nH / 512, XTW); else mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
+            const bool act = actin();
+            run("experts: gate+up product", [&] { if (act) mx(l.egu, 2 * mI, x8, xtw, yg, j1, mI, nH / 512, XTW, 0, false, true); else if (wrot()) mx(l.egu, 2 * mI, x8, xtw, yg, j1, 2 * mI, nH / 512, XTW); else mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
             gx_sel = nullptr;
-            run("experts: activation", [&] { k4_act<mI><<<jcap(J) * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs, xgrp() ? 1 : 0); });
+            run("experts: activation", [&] { if (act) k4_acted<mI><<<jcap(J) * 8, mI / 4, 0, s>>>(yg, mI, l.edown.sign, x8e, xte, j2, njobs); else k4_act<mI><<<jcap(J) * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs, xgrp() ? 1 : 0); });
             if (calf) cal_experts(cn[5], mI);
             run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH, 1, 2, B <= 8, yhw()); });   // early: 32 columns lost 0.36 ms a launch with it
             main_after(shared_done);

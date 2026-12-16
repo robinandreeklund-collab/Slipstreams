@@ -1793,3 +1793,23 @@ Closed loop, 1 / 2 / 4 / 8 at once: 764 / 1,043 / 1,415 / 1,728 tokens a second.
 
 Tried and left out: the attention asking for its values, or for the next chunk's keys, earlier. The kernel rewritten for it
 took 8.2 ms against 5.2 in the old order of loads already, and the new orders 8.2 to 8.9.
+
+Reading a prompt, 9: two stages less to write and read, 4,096 columns a launch (2026-12-16)
+-------------------------------------------------------------------------------------------
+The experts' first product makes silu(gate) x value itself and writes half of the numbers (k_mmj's ACT); the norm and the gate
+of DeltaNet's output are made in the rounding after them (q4_outround.cuh), so that output is read once and not written again.
+The same bits: the same signatures at 128, 256, 512, 1,024, 2,048 and 4,096 columns on 32K, at 1,024 and 2,048 on 128K, and
+200 picks of 200 the steps' at nine widths from 2 to 1,024.
+ms per 1,024 columns, launches of:              1,024   2,048   4,096   128K at 2,048
+  before                                          39.5    37.5    37.0    40.3
+  now                                             38.4    36.5    36.2    39.3
+The server reads a prompt that is alone 4,096 tokens at a time now (ENGINE_WIDE): 1.6 % sooner at 32K and 0.7 % at 128K than
+2,048 at a time, for 0.9 GB. A request that comes during such a launch waits for it, up to 0.15 s.
+Over HTTP, time to the first token: 32K 1.25 -> 1.20 s, 128K 5.17 -> 5.01 s; a conversation's next turn 21 ms. A step: 2,199 us.
+Checked as before: 60 of 60 continued replies those of a cold read (54 of them continued), 28 of 28 in every way of running,
+88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 762 / 1,041 / 1,404 / 1,724 tokens a second. Free with eight slots: 4.6 GB.
+
+Tried and left out: two launches side by side, each on buffers of its own, so that one's waits are filled by the other: 2 to 3 %
+at the most, measured without even keeping the text right. Slices of 512 columns: 80 ms a launch of 2,048 against 75. Two or
+four columns a block in the attention, for the first-level cache to join their reads: 5.8 and 7.4 ms against 5.2.
