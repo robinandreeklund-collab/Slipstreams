@@ -51,7 +51,7 @@ __global__ void k4_grpc(const int *sel, int B, const unsigned *mask, const unsig
         a.stream[at & 7] = q / mTOPK; z.stream[at & 7] = at; if ((at & 7) == 0) a.expert = z.expert = x;
     }
 }
-template <int CODE, int WCT, bool GS>
+template <int CODE, int WCT, bool GS, bool YH = false>      // YH: y in 16-bit floats, rounded as hround
 __global__ void k_mmz(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, const XJob *jobs,
                       const WJob *wj, int N, int K, int nw, int RW, int ystride, int xts, const int *nwj) { PDL_WAIT();
     extern __shared__ __align__(16) unsigned char wxraw[];
@@ -137,7 +137,9 @@ __global__ void k_mmz(const unsigned char *T, const signed char *x8, const float
             float *ys = y + ((size_t)(J.job0 + c) * 8 + 2 * t + j) * ystride;
             if (GS) { ys[r0] = f[c][j] * s0; ys[r1] = f[c][2 + j] * s1; }
             else { const float2 xs = *(const float2 *)(xt + (size_t)st[c][j] * xts); const float cc = CEN * (float)__float_as_int(xs.x);
-                   ys[r0] = ((float)acc[c][j] - cc) * (xs.y * s0); ys[r1] = ((float)acc[c][2 + j] - cc) * (xs.y * s1); }
+                   const float v0 = ((float)acc[c][j] - cc) * (xs.y * s0), v1 = ((float)acc[c][2 + j] - cc) * (xs.y * s1);
+                   if (YH) { __half *yh = (__half *)y + ((size_t)(J.job0 + c) * 8 + 2 * t + j) * ystride; yh[r0] = __float2half_rn(v0); yh[r1] = __float2half_rn(v1); }
+                   else { ys[r0] = v0; ys[r1] = v1; } }
         }
     }
 }
