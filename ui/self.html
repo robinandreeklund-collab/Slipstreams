@@ -6,214 +6,306 @@
 <meta name="color-scheme" content="dark">
 <title>Slipstream at work on itself</title>
 <style>
-:root { color-scheme: dark; --bg: #000; --lift: #0a0c0d; --lift2: #121617; --ink: #f1f5f5; --ink2: #a3aeb1; --ink3: #788387; --ln: #1c2224; --ac: #35d6ba; --bad: #f0877d; --add: #0b2a25; --del: #2d1413;
-  --sans: "IBM Plex Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --mono: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace; --pad: clamp(16px, 2.4vw, 36px); }
-* { box-sizing: border-box; } html { background: var(--bg); scrollbar-color: #2a3234 transparent; }
-body { margin: 0; color: var(--ink); background: var(--bg); font: 400 15px/1.55 var(--sans); min-height: 100vh; display: flex; flex-direction: column; }
-h1, h2, h3, p, ol, dl, dd { margin: 0; padding: 0; } ol { list-style: none; } button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; text-align: left; }
-:focus-visible { outline: 2px solid var(--ac); outline-offset: 3px; border-radius: 4px; } a { color: var(--ac); text-decoration: none; } a:hover { text-decoration: underline; }
-.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+:root { color-scheme: dark; --bg: #050607; --lift: #0c0f10; --lift2: #141819; --ink: #eef2f2; --ink2: #9aa6a9; --ink3: #748085; --ln: #1b2022; --ac: #35d6ba; --ac2: #123f38; --bad: #f0877d; --warn: #e3b866; --add: #0b2a25; --del: #2d1413;
+  --sans: "IBM Plex Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --mono: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace; --row: 19px; }
+* { box-sizing: border-box; scrollbar-color: #2a3234 transparent; scrollbar-width: thin; } html, body { height: 100%; }
+body { margin: 0; color: var(--ink); background: var(--bg); font: 400 14px/1.5 var(--sans); display: grid; grid-template-rows: auto auto minmax(0, 1fr); overflow: hidden; }
+h1, h2, h3, p, ol, ul { margin: 0; padding: 0; } ol, ul { list-style: none; } button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; } [hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--ac); outline-offset: -2px; border-radius: 4px; } a { color: var(--ac); text-decoration: none; }
+.m { font-family: var(--mono); font-variant-numeric: tabular-nums; } .dim { color: var(--ink2); }
+.btn { padding: 6px 14px; border-radius: 7px; border: 1px solid var(--ln); color: var(--ink); white-space: nowrap; } .btn:hover { background: var(--lift2); } .btn.main { background: var(--ac); border-color: var(--ac); color: #00110e; font-weight: 600; } .btn.main:hover { background: #5fe3cc; } .btn:disabled { opacity: .5; cursor: default; } .btn[aria-pressed="true"] { background: var(--ac2); border-color: var(--ac2); }
 
-header { display: flex; align-items: center; gap: 12px 20px; flex-wrap: wrap; padding: 16px var(--pad); }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; } .brand svg { width: 24px; color: var(--ac); }
-#phase { flex: 1 1 260px; color: var(--ink2); } #pause { background: var(--ac); color: #00110e; font-weight: 600; padding: 8px 18px; border-radius: 8px; } #pause:hover { background: #5fe3cc; } #pause:disabled, .goals button:disabled { opacity: .5; cursor: default; }
-#talk { color: var(--ac); padding: 8px 0; } .goals { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; padding: 0 var(--pad) 20px; } .goals[hidden] { display: none; } .goals h2 { grid-column: 1 / -1; font: 600 15px/1.4 var(--sans); }
-.goals button { border: 1px solid var(--ln); border-radius: 8px; padding: 12px 16px; background: var(--lift); } .goals button:hover:enabled { border-color: var(--ac); background: var(--lift2); } .goals b { display: block; font-weight: 600; } .goals span { color: var(--ink2); font-size: 13px; line-height: 1.45; display: block; }
+header { display: flex; align-items: center; gap: 10px 22px; padding: 10px 20px; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 15px; } .brand svg { width: 22px; color: var(--ac); }
+.rate { display: flex; align-items: center; gap: 10px; margin-left: auto; } .rate b { font: 500 22px/1 var(--mono); font-variant-numeric: tabular-nums; min-width: 3.2ch; text-align: right; } .rate b.off { color: var(--ink3); } .rate canvas { width: 130px; height: 28px; }
+.acts { display: flex; gap: 8px; }
 
-/* the rate, over its own last two minutes */
-.flow { position: relative; padding: 8px var(--pad) 0; height: 236px; overflow: hidden; }
-.flow canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.flow > div { position: relative; display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
-.rate b { display: block; font: 300 clamp(64px, 10vw, 124px)/.95 var(--mono); letter-spacing: -.06em; font-variant-numeric: tabular-nums; }
-.rate span { color: var(--ink2); }
-dl { display: grid; grid-template-columns: repeat(6, auto); gap: 14px 36px; padding-top: 8px; } dt { color: var(--ink2); font-size: 13px; } dd { font: 500 19px/1.3 var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.now { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 24px; align-items: center; padding: 10px 20px 12px; border-block: 1px solid var(--ln); background: var(--lift); }
+#phase { font-size: 15px; font-weight: 500; } #phase span { color: var(--ink2); font-weight: 400; margin-left: 12px; font-variant-numeric: tabular-nums; }
+.track { display: flex; gap: 18px; color: var(--ink3); font-size: 13px; } .track li { display: flex; align-items: center; gap: 7px; white-space: nowrap; } .track li::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #2a3234; }
+.track .done::before { background: #1d6d60; } .track .on { color: var(--ink); font-weight: 600; } .track .on::before { background: var(--ac); }
+.bar { height: 3px; border-radius: 2px; background: var(--ln); overflow: hidden; } .now .bar { grid-column: 1 / -1; } .bar i { display: block; height: 100%; width: 0; background: var(--ac); transition: width .4s; }
 
-.track { display: grid; grid-template-columns: repeat(6, 1fr); padding: 0 var(--pad); border-bottom: 1px solid var(--ln); }
-.track li { padding: 14px 8px 14px 0; color: var(--ink3); border-top: 2px solid var(--ln); font-size: 14px; transition: color .3s, border-color .3s; }
-.track li.done { color: var(--ink2); border-color: #1d6d60; } .track li.on { color: var(--ink); border-color: var(--ac); font-weight: 600; }
+main { display: grid; grid-template-columns: 250px minmax(0, 1fr) minmax(0, 1.05fr); min-height: 0; position: relative; } main > * { min-width: 0; min-height: 0; } main > .part, main > .pane { border-left: 1px solid var(--ln); }
+.scroll { overflow: auto; overscroll-behavior: contain; min-height: 0; }
+h3 { font: 600 13px/1.4 var(--sans); color: var(--ink2); padding: 16px 16px 6px; }
 
-.work { flex: 1; display: grid; grid-template-columns: 340px minmax(0, 1fr); min-height: 560px; }
-.side { border-right: 1px solid var(--ln); padding: 22px 0 40px; } .sum { grid-template-columns: 1fr 1fr; gap: 12px 16px; padding: 0 var(--pad) 18px; } .sum dd { font-size: 17px; }
-.all { color: var(--ac); font-size: 14px; padding: 0 var(--pad) 14px; }
-.tree { position: relative; } .tree li { position: relative; } .tree li::before { content: ""; position: absolute; left: calc(var(--pad) + 6px); top: 0; bottom: 0; width: 2px; background: #1d6d60; } .tree li:first-child::before { top: 22px; } .tree li:last-child::before { bottom: calc(100% - 22px); }
-.tree button, .ver { display: block; width: 100%; padding: 8px 14px 8px calc(var(--pad) + 38px); position: relative; } .tree button:hover { background: var(--lift); } .tree button[aria-current="true"] { background: var(--lift2); }
-.tree button::before { content: ""; position: absolute; left: calc(var(--pad) + 7px); top: 18px; width: 18px; height: 2px; background: var(--ln); } .tree button::after { content: ""; position: absolute; left: calc(var(--pad) + 22px); top: 15px; width: 8px; height: 8px; border-radius: 50%; background: #475154; }
-.tree b { display: block; font: 500 13px/1.5 var(--mono); overflow-wrap: anywhere; } .tree span { display: block; color: var(--ink2); font-size: 13px; line-height: 1.4; }
-.tree .kept::before, .tree .kept::after { background: var(--ac); } .tree .kept span, .tree .on span { color: var(--ac); } .tree .bad::after { background: var(--bad); } .tree .on::after { background: var(--bg); box-shadow: 0 0 0 2px var(--ac); }
-.tree .ses::before { display: none; } .tree .ses::after { left: calc(var(--pad) + 1px); top: 16px; width: 12px; height: 12px; border-radius: 3px; background: var(--bg); box-shadow: 0 0 0 2px #1d6d60; } .tree .new::after { background: var(--ac); box-shadow: none; } .tree .ses b { font: 600 14px/1.4 var(--sans); } .tree .ses b::after { content: "\25B8"; color: var(--ink3); margin-left: 8px; } .tree .ses[aria-expanded="true"] b::after { content: "\25BE"; }
-.ver { padding-block: 12px; } .ver::after { content: ""; position: absolute; left: var(--pad); top: 15px; width: 14px; height: 14px; border-radius: 50%; background: var(--ac); box-shadow: 0 0 0 4px var(--bg); } .ver b { font: 600 15px/1.4 var(--sans); } .ver span { font-family: var(--mono); }
-.view { padding: 24px var(--pad) 40px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
-.view h2 { font: 500 clamp(17px, 1.4vw, 20px)/1.45 var(--sans); max-width: 60ch; text-wrap: pretty; overflow-wrap: anywhere; } .where { color: var(--ink2); font-family: var(--mono); font-size: 13px; }
-#steps { display: flex; flex-direction: column; gap: 12px; min-width: 0; } #steps > * { min-width: 0; }
-#newest { position: fixed; right: var(--pad); bottom: 20px; z-index: 2; background: var(--ac); color: #00110e; font-weight: 600; padding: 8px 16px; border-radius: 8px; } #newest:hover { background: #5fe3cc; } #newest[hidden] { display: none; }
-pre { margin: 0; font: 13px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; } .think { color: var(--ink2); } .think div { font: 400 15px/1.65 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; max-width: 76ch; }
-.think pre { white-space: pre; overflow-x: auto; background: var(--lift); color: var(--ink); padding: 10px 14px; margin: 8px 0; border-radius: 6px; tab-size: 4; }
-.live::after { content: ""; display: inline-block; width: 8px; height: 1.05em; margin-left: 2px; vertical-align: text-bottom; background: var(--ac); animation: blink 1s steps(2) infinite; } @keyframes blink { 50% { opacity: 0; } }
-details { color: var(--ink2); } summary { cursor: pointer; font: 13px/1.6 var(--mono); overflow-wrap: anywhere; } summary::marker { color: var(--ink3); } summary i { font-style: normal; color: var(--ac); } details pre { background: var(--lift); padding: 12px 14px; margin-top: 6px; border-radius: 6px; white-space: pre; overflow-x: auto; }
-.diff { background: var(--lift); border-radius: 8px; padding: 10px 0; overflow-x: auto; } .diff pre { white-space: pre; width: max-content; min-width: 100%; padding: 0 16px; } .diff .d { background: var(--del); color: #ffc9c3; } .diff .a { background: var(--add); color: #b5f5e8; } .diff .n { white-space: pre-wrap; width: auto; color: var(--ink2); }
-.good { color: var(--ac); } .bad { color: var(--bad); } .end { font: 600 17px/1.4 var(--sans); } .end.kept { color: var(--ac); }
-.laps { max-width: 620px; } .laps svg { display: block; width: 100%; height: 76px; overflow: visible; } .laps text { font: 13px var(--sans); fill: var(--ink2); } .laps line { stroke: var(--ln); } .laps .b { fill: #8a979b; } .laps .c { fill: var(--ac); } .laps p { color: var(--ink2); font-size: 13px; }
+.list button { display: grid; grid-template-columns: 8px minmax(0, 1fr); gap: 2px 10px; width: 100%; padding: 7px 16px; } .list button:hover { background: var(--lift); } .list button[aria-current="true"] { background: var(--lift2); }
+.list button::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #3b4548; margin-top: 6px; } .list .good::before { background: var(--ac); } .list .bad::before { background: var(--bad); } .list .busy::before { background: var(--ac); animation: pulse 1.4s ease-in-out infinite; } @keyframes pulse { 50% { opacity: .25; } }
+.list b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .list span { grid-column: 2; color: var(--ink2); font-size: 12.5px; line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; } .list .busy span { color: var(--ac); }
+.list .ses::before { content: "\25B8"; background: none !important; color: var(--ink3); font-size: 11px; margin: 1px 0 0; width: auto; } .list .ses[aria-expanded="true"]::before { content: "\25BE"; } .list .in { padding-left: 34px; }
+.sums { display: grid; grid-template-columns: 1fr auto; gap: 3px 12px; padding: 2px 16px 10px; font-size: 13px; color: var(--ink2); } .sums b { font: 500 13px/1.5 var(--mono); color: var(--ink); text-align: right; }
 
-@media (max-width: 1080px) { .goals { grid-template-columns: 1fr 1fr; } dl { grid-template-columns: repeat(2, auto); } .flow { height: 290px; } }
-@media (max-width: 520px) { .goals { grid-template-columns: 1fr; } }
-@media (max-width: 860px) { .work { grid-template-columns: minmax(0, 1fr); } .side { border-right: 0; border-bottom: 1px solid var(--ln); } .flow { height: auto; padding-bottom: 60px; } .flow > div { flex-wrap: wrap; } .track { overflow-x: auto; grid-template-columns: repeat(6, minmax(112px, 1fr)); } }
-@media (prefers-reduced-motion: reduce) { .live::after { animation: none; } .track li { transition: none; } }
+.part { display: grid; grid-template-rows: auto minmax(0, 1fr); position: relative; } .top { padding: 14px 20px 12px; border-bottom: 1px solid var(--ln); display: grid; gap: 4px; max-height: 34vh; overflow: auto; }
+.top p { color: var(--ink2); font-size: 13px; overflow-wrap: anywhere; max-width: 84ch; } #why:empty { display: none; } h2 { font: 500 16px/1.45 var(--sans); text-wrap: pretty; overflow-wrap: anywhere; } #verdict { color: var(--ink); } #verdict.kept { color: var(--ac); font-weight: 600; }
+#text { padding: 16px 20px 72px; display: flex; flex-direction: column; gap: 10px; } #text > * { min-width: 0; flex: none; }
+.think { color: #c3cccd; } .think div { font-size: 14.5px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 74ch; } pre { margin: 0; font: 12.5px/1.6 var(--mono); tab-size: 4; } .think pre { white-space: pre; overflow-x: auto; background: var(--lift); padding: 10px 14px; margin: 8px 0; border-radius: 6px; }
+.live::after { content: ""; display: inline-block; width: 7px; height: 1em; margin-left: 2px; vertical-align: text-bottom; background: var(--ac); animation: pulse 1s steps(2) infinite; }
+.act { display: flex; gap: 9px; align-items: baseline; color: var(--ink2); font-size: 13px; width: 100%; } .act i { font-style: normal; color: var(--ac); flex: none; width: 52px; } .act span { font: 12.5px/1.5 var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .act em { margin-left: auto; font-style: normal; color: var(--ink3); white-space: nowrap; } .act:hover span { color: var(--ink); }
+.diff { background: var(--lift); border-radius: 8px; padding: 8px 0; overflow-x: auto; } .diff pre { white-space: pre; width: max-content; min-width: 100%; padding: 0 14px; } .diff .d { background: var(--del); color: #ffc9c3; } .diff .a { background: var(--add); color: #b5f5e8; } .diff .n { white-space: pre-wrap; width: auto; color: #c3cccd; overflow-wrap: anywhere; font: 14.5px/1.65 var(--sans); max-width: 76ch; } .diff .h { color: var(--ink3); padding-top: 6px; } .diff .f { color: var(--ink); font-weight: 600; padding-block: 8px 4px; }
+.note { font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 12px; border-left: 2px solid var(--ln); max-width: 78ch; } .note.good, .note.kept { border-color: var(--ac); } .note.bad { border-color: var(--bad); color: #ffc9c3; }
+#newest { position: absolute; right: 20px; bottom: 16px; }
+
+.pane { display: grid; grid-template-rows: auto minmax(0, 1fr); } .tabs { display: flex; gap: 4px; padding: 8px 16px 0; border-bottom: 1px solid var(--ln); align-items: end; } .tabs button { padding: 6px 12px 9px; color: var(--ink2); border-bottom: 2px solid transparent; } .tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--ac); font-weight: 600; } .tabs p { margin-left: auto; padding-bottom: 9px; color: var(--ink2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; min-width: 0; } .files { display: flex; gap: 6px; padding: 8px 16px; overflow-x: auto; border-bottom: 1px solid var(--ln); } .files button { font: 12.5px/1.5 var(--mono); color: var(--ink2); padding: 2px 9px; border-radius: 5px; white-space: nowrap; } .files button:hover { background: var(--lift2); } .files button[aria-pressed="true"] { background: var(--ac2); color: var(--ink); }
+#code { font: 12.5px/var(--row) var(--mono); tab-size: 4; } #code > div { position: relative; } .ln { position: absolute; left: 0; white-space: pre; display: flex; min-width: 100%; height: var(--row); } .ln > code { font: inherit; padding-right: 16px; } .ln > i { font-style: normal; color: #6b777b; width: 56px; padding-right: 14px; text-align: right; flex: none; position: sticky; left: 0; background: var(--bg); }
+.ln.was { background: #0c1413; } .ln.on { background: #10211e; } .ln.on > i { color: var(--ac); box-shadow: inset 2px 0 var(--ac); } .ln.chg { background: #2a2413; } .ln.chg > i { color: var(--warn); box-shadow: inset 2px 0 var(--warn); } .ln.scan { background: #173f38; } .ln.scan > i { color: var(--ink); box-shadow: inset 2px 0 var(--ac); }
+.c { color: #7d8b80; } .k { color: #7cc4f2; } .s { color: #d9b27c; } .q { color: #b7a3ee; }
+#hits { padding: 10px 0 24px; } #hits p { padding: 4px 16px 10px; color: var(--ink2); overflow-wrap: anywhere; } #hits button { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 12px; width: 100%; padding: 2px 16px; font: 12.5px/1.6 var(--mono); } #hits button:hover { background: var(--lift2); } #hits span { color: var(--ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #hits code { font: inherit; overflow: hidden; text-overflow: ellipsis; white-space: pre; } mark { background: #1c5a4f; color: #e9fffa; border-radius: 2px; }
+.empty { padding: 28px 20px; color: var(--ink2); max-width: 52ch; }
+
+#bench { padding: 4px 0 28px; } .job { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; padding: 7px 16px; } .job b { font-weight: 500; } .job span { grid-column: 1; color: var(--ink2); font-size: 12.5px; } .job em { grid-row: 1 / 3; grid-column: 2; align-self: center; font: 500 13px var(--mono); font-variant-numeric: tabular-nums; color: var(--ink2); } .job.run em { color: var(--ac); } .job.bad em { color: var(--bad); } .job .bar { grid-column: 1 / -1; margin-top: 7px; height: 2px; }
+.old .job { padding-block: 4px; } .fig { padding: 0 16px; } .fig canvas { display: block; width: 100%; } .fig p { color: var(--ink2); font-size: 13px; padding-top: 4px; } .key { display: inline-block; width: 10px; height: 3px; margin: 0 6px 3px 0; background: var(--ac); } .key.o { background: #7c898d; } .fig .key ~ .key { margin-left: 16px; }
+
+#hist { position: absolute; inset: 0 0 0 auto; width: min(620px, 100%); background: var(--lift); border-left: 1px solid var(--ln); box-shadow: -24px 0 60px #000a; z-index: 5; display: grid; grid-template-rows: auto minmax(0, 1fr); } #hist .hd { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--ln); } #hist h2 { font-weight: 600; font-size: 15px; margin-right: auto; }
+.com { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 1px 12px; width: 100%; padding: 8px 16px; position: relative; } .com:hover { background: var(--lift2); } .com::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 2px solid #4d595c; margin-top: 5px; background: var(--lift); z-index: 1; } .com.own::before { border-color: var(--ac); background: var(--ac); } .com::after { content: ""; position: absolute; left: 20px; top: 0; bottom: 0; width: 2px; background: var(--ln); }
+.com b { font-weight: 500; overflow-wrap: anywhere; } .com span { grid-column: 2; color: var(--ink2); font-size: 12.5px; } .com em { font: 12.5px/1.7 var(--mono); color: var(--ink3); } .com s { text-decoration: none; color: var(--ac); } .com q { quotes: none; color: var(--bad); } .com q::before, .com q::after { content: none; } .tag { font-style: normal; color: var(--ac); border: 1px solid var(--ac2); border-radius: 4px; padding: 0 5px; margin-right: 6px; font-size: 12px; }
+#one { padding: 14px 16px 40px; display: grid; gap: 12px; align-content: start; } #one > * { min-width: 0; } #one .diff { background: var(--bg); }
+
+#goals { position: absolute; inset: 0; z-index: 3; background: var(--bg); display: grid; place-content: center; gap: 14px; padding: 24px; overflow: auto; } #goals h2 { font-size: 20px; } #goals div { display: grid; grid-template-columns: repeat(2, minmax(0, 300px)); gap: 10px; } #goals div button { border: 1px solid var(--ln); border-radius: 8px; padding: 14px 16px; background: var(--lift); } #goals div button:hover:enabled { border-color: var(--ac); } #goals b { display: block; font-weight: 600; } #goals span { color: var(--ink2); font-size: 13px; }
+
+#only { display: none; }
+@media (max-width: 1120px) { main { grid-template-columns: 210px minmax(0, 1fr); } #only { display: inline-block; } body:not([data-side="pane"]) .pane, body[data-side="pane"] .part { display: none; } .track { display: none; } }
+@media (max-width: 640px) { main { grid-template-columns: minmax(0, 1fr); grid-template-rows: 26vh minmax(0, 1fr); } main > .part, main > .pane { border-left: 0; border-top: 1px solid var(--ln); } .rate canvas { display: none; } .rate { margin-left: 0; } #goals div { grid-template-columns: 1fr; } #hits button { grid-template-columns: 110px minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
 <header>
   <h1 class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 10h14c4 0 4 4 8 4"/><path d="M5 16h9c4 0 4 4 8 4h5"/><path d="M5 22h5c3 0 3 3 6 3"/></g></svg>Slipstream at work on itself</h1>
-  <p id="phase" role="status">connecting</p><a href="/" id="chat" hidden>Open the chat</a><button id="talk" type="button" hidden></button><button id="pause" type="button" hidden></button>
+  <div class="rate"><canvas id="cv" aria-hidden="true"></canvas><b id="rate" class="off">0</b><span class="dim" id="rate-l">tok/s</span><span class="dim m" id="gpu"></span></div>
+  <div class="acts"><a class="btn" href="/" id="chat" hidden>Open the chat</a><button class="btn" id="talk" type="button" hidden></button><button class="btn" id="only" type="button">Source and bench</button><button class="btn" id="hist-b" type="button" aria-pressed="false" aria-controls="hist">History</button><button class="btn main" id="pause" type="button" hidden></button></div>
 </header>
-<section class="goals" id="goals" hidden aria-labelledby="goals-h"><h2 id="goals-h">Start a session</h2>
-  <button type="button" data-g="decode"><b>Writing speed</b><span>The launches a chat writes with, with drafts and without</span></button>
-  <button type="button" data-g="prefill"><b>Long prompts</b><span>Reading some 32,000 tokens, 4,096 at a time</span></button>
-  <button type="button" data-g="cache"><b>The next message</b><span>What is new in a conversation that is kept on the card</span></button>
-  <button type="button" data-g="size"><b>Memory</b><span>What the engine works in, beside its weights</span></button></section>
-<section class="flow" aria-label="Speed"><canvas id="cv" aria-hidden="true"></canvas><div>
-  <p class="rate"><b id="rate">0</b><span id="rate-l">tokens a second, decode speed</span></p>
-  <dl><div><dt>Written this round</dt><dd id="m-tok">0</dd></div><div><dt>Average decode</dt><dd id="m-avg">&ndash;</dd></div><div><dt>Top decode</dt><dd id="m-peak">&ndash;</dd></div><div><dt>Answers at once</dt><dd id="m-n">0</dd></div><div><dt>Graphics card</dt><dd id="m-gpu">&ndash;</dd></div><div><dt>Changes that held</dt><dd id="m-kept">0</dd></div></dl>
-</div></section>
-<ol class="track" id="track"><li data-s="plan">Experiment</li><li data-s="think">Propose changes</li><li data-s="build">Build</li><li data-s="check">Same tokens</li><li data-s="time">Time it</li><li data-s="adopt">Take it in</li></ol>
-<main class="work"><aside class="side" aria-label="Versions"><dl class="sum" id="sum"></dl><button class="all" id="follow" type="button" hidden>Follow the work</button><ol class="tree" id="tree"></ol></aside>
-  <article class="view"><p class="where" id="where"></p><h2 id="idea">Waiting for the model to begin.</h2><p id="verdict" hidden></p><div class="laps" id="laps" hidden></div><div id="steps"></div></article></main>
-<button id="newest" type="button" hidden>Newest text</button>
+<section class="now" aria-label="Now"><p id="phase" role="status">Connecting</p>
+  <ol class="track" id="track"><li>Experiment</li><li>Propose</li><li>Build</li><li>Same tokens</li><li>Time it</li><li>Take it in</li></ol><div class="bar" id="bar"><i></i></div></section>
+<main>
+  <nav class="scroll" aria-label="Parts and sessions"><h3 id="list-h">Being worked on</h3><ul class="list" id="parts"></ul><h3>Won so far</h3><div class="sums" id="sums"></div><h3>Sessions</h3><ul class="list" id="sessions"></ul></nav>
+  <article class="part"><div class="top"><p class="m" id="where"></p><h2 id="idea">Waiting for the model to begin.</h2><p id="why"></p><p id="verdict" hidden></p></div><div class="scroll" id="text" tabindex="0"></div><button class="btn main" id="newest" type="button" hidden>Newest text</button></article>
+  <section class="pane" aria-label="Source and bench"><div class="tabs" role="tablist"><button type="button" role="tab" data-t="src">Source</button><button type="button" role="tab" data-t="bench">Bench</button><p class="m" id="at"></p></div>
+    <div class="src" id="src"><div class="files" id="files"></div><div class="scroll" id="code" tabindex="0"><div></div></div><div class="scroll" id="hits" hidden></div><p class="empty" id="src-e">The files the model opens are shown here, at the lines it reads.</p></div>
+    <div class="scroll" id="bench" hidden></div></section>
+  <section id="goals" hidden aria-labelledby="goals-h"><h2 id="goals-h">Start a session</h2><div>
+    <button type="button" data-g="decode"><b>Writing speed</b><span>The launches a chat writes with, with drafts and without</span></button>
+    <button type="button" data-g="prefill"><b>Long prompts</b><span>Reading some 32,000 tokens, 4,096 at a time</span></button>
+    <button type="button" data-g="cache"><b>The next message</b><span>What is new in a conversation that is kept on the card</span></button>
+    <button type="button" data-g="size"><b>Memory</b><span>What the engine works in, beside its weights</span></button></div></section>
+  <aside id="hist" hidden aria-label="History"><div class="hd"><button class="btn" id="back" type="button" hidden>Back</button><h2 id="hist-h">History</h2><button class="btn" id="close" type="button">Close</button></div><div class="scroll" id="log"></div></aside>
+</main>
 <script>
 const $ = (i) => document.getElementById(i), mk = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
-const ORDER = ["plan", "think", "build", "check", "time", "adopt"], fmt = (n) => Math.round(n).toLocaleString("en-US");
-let st = { cards: [] }, pin = null, shown = null, last = null, rate = 0, seen = 0, hist = [], burst = [];
+const fmt = (n) => Math.round(n).toLocaleString("en-US"), pct = (g) => `${g >= 0 ? "+" : "−"}${Math.abs(g).toFixed(2)} %`, up = (t) => t ? t[0].toUpperCase() + t.slice(1) : "", mid = (a) => [...a].sort((p, q) => p - q)[a.length >> 1];
+const span = (s) => s < 60 ? `${Math.max(0, s).toFixed(0)} s` : `${Math.floor(s / 60)} min ${String(Math.floor(s % 60)).padStart(2, "0")} s`, two = (d) => String(d).padStart(2, "0");
+const ORDER = ["plan", "think", "build", "check", "time", "adopt"], GOAL = { decode: "writing speed", prefill: "long prompts", cache: "the next message", size: "memory" }, goalOf = (x) => x.goal || "decode";
+let st = { cards: [], jobs: [] }, S = [], J = [];           // the state as it is told, the sessions that are over, every attempt so far
+let pin = null, shown = null, last = null;                  // pin: what was chosen by hand; shown: whose text is in the middle
 
-// ---- the rate and its line
-function speed(v) { const t = performance.now(); if (t - seen > 1500) burst = []; burst.push(v); rate = v; seen = t; $("rate").style.color = ""; $("rate").textContent = fmt(v); $("rate-l").textContent = st.writing > 1 ? `tokens a second, decode speed over ${st.writing} answers at once` : "tokens a second, decode speed"; }
+// ---- the rate
+let rate = 0, seen = -1e9; const line = [];
+const speed = (v) => { rate = v; seen = performance.now(); };
+function draw(c, w, h) { const r = devicePixelRatio || 1, W = Math.round(w * r), H = Math.round(h * r); if (c.width !== W || c.height !== H) { c.width = W; c.height = H; } const g = c.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h); return g; }
 setInterval(() => {
-  // nothing is being written: the figure is the last answer's mean, dimmed, and the line says what is going on instead
-  if (performance.now() - seen > 1500) {
-    rate = 0; const now = { build: "the changes are being built", check: "the changed engines are being checked", time: "the changed engines are being timed", adopt: "the new engine is being taken in", rest: st.phase || "paused" }[st.stage] || (st.paused ? "paused" : "reading the source");
-    $("rate").textContent = burst.length ? fmt(mean(burst)) : "\u2013"; $("rate").style.color = "var(--ink3)"; $("rate-l").textContent = burst.length ? `tokens a second, its last decode speed. Now: ${now}` : `Now: ${now}`;
-  }
-  hist.push(rate); if (hist.length > 480) hist.shift(); draw();
+  const on = performance.now() - seen < 1500; if (!on) rate = 0; $("rate").textContent = fmt(on ? rate : st.peak || 0); $("rate").className = on ? "" : "off"; $("rate-l").textContent = on ? "tok/s" : "tok/s at best";
+  line.push(rate); if (line.length > 240) line.shift(); const c = $("cv"), w = c.clientWidth, h = c.clientHeight;
+  if (w) { const g = draw(c, w, h), top = Math.max(400, ...line); g.beginPath(); line.forEach((v, i) => g.lineTo(w - (line.length - 1 - i) * w / 239, h - 2 - v / top * (h - 4))); g.strokeStyle = "#35d6ba"; g.lineWidth = 1.5; g.stroke(); }
+  tick();
 }, 250);
-function draw() {
-  const c = $("cv"), r = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight; if (c.width !== w * r || c.height !== h * r) { c.width = w * r; c.height = h * r; }
-  const g = c.getContext("2d"); g.setTransform(r, 0, 0, r, 0, 0); g.clearRect(0, 0, w, h); if (hist.length < 2) return;
-  const top = Math.max(400, ...hist) * 1.1, x = (i) => w - (hist.length - 1 - i) * w / 479, y = (v) => h - 2 - v / top * (h * .55);
-  g.beginPath(); hist.forEach((v, i) => i ? g.lineTo(x(i), y(v)) : g.moveTo(x(i), y(v))); g.strokeStyle = "#35d6ba"; g.lineWidth = 1.5; g.lineJoin = "round"; g.stroke();
-  g.lineTo(w, h); g.lineTo(x(0), h); g.closePath(); g.fillStyle = "rgba(53,214,186,.10)"; g.fill();
-}
 
 // ---- what is going on
 const post = async (b, path, body) => { b.disabled = true; await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }).catch(() => {}); b.disabled = false; };
-$("pause").onclick = () => post($("pause"), st.paused ? "/self/continue" : "/self/pause");
-$("talk").onclick = () => post($("talk"), "/self/chat", { on: !st.chat });
+$("pause").onclick = () => post($("pause"), st.paused ? "/self/continue" : "/self/pause"); $("talk").onclick = () => post($("talk"), "/self/chat", { on: !st.chat });
 for (const b of $("goals").querySelectorAll("button")) b.onclick = () => post(b, "/self/continue", { goal: b.dataset.g });
-const GOAL = { decode: "writing speed", prefill: "long prompts", cache: "the next message", size: "memory" }, goalOf = (x) => x.goal || "decode";
+const narrow = matchMedia("(max-width: 1120px)"), side = (p) => { document.body.dataset.side = p ? "pane" : ""; $("only").textContent = p ? "The model's text" : "Source and bench"; code.draw(); bench(); if (!p) view(); };
+$("only").onclick = () => side(document.body.dataset.side !== "pane");
+const open_ = () => !!(st.session && st.goal && !S.some((x) => x.id === st.session));
+function tick() {                                            // what moves by itself: clocks and bars
+  const since = st.since ? Date.now() / 1000 - st.since : 0, r = open_() ? `Session ${st.session}, ${GOAL[goalOf(st)]}, round ${Math.min(st.rounds || 1, Math.max(1, (st.round || 1) - (st.first || 1) + 1))} of ${st.rounds || 1}` : "";
+  const a = up((st.phase || "").replace(/^(round|session) \d+: /, "")), b = [r, st.paused || !st.since ? "" : span(since)].filter(Boolean).join(", "), p = $("phase"); if (p.dataset.t !== a + b) { p.dataset.t = a + b; p.replaceChildren(a, mk("span", "", b)); }
+  const f = progress(); $("bar").style.visibility = f == null ? "hidden" : ""; $("bar").firstChild.style.width = `${100 * (f || 0)}%`;
+  for (const e of document.querySelectorAll(".job.run")) { const j = st.jobs.find((x) => x.id === +e.dataset.job); if (!j) continue; const s = Date.now() / 1000 - j.t0; e.querySelector("em").textContent = span(s); e.querySelector(".bar i").style.width = `${Math.min(97, 100 * s / usual(j))}%`; }
+}
+const usual = (j) => { const a = st.jobs.filter((x) => x.t1 && x.ok && x.kind === j.kind && x.what === j.what).map((x) => x.t1 - x.t0); return a.length ? mid(a) : j.kind === "build" ? 75 : 8; };
+function progress() {                                        // of this phase, where it can be counted
+  const n = (st.phase || "").match(/(building|running) (\d+) experiments/); if (!n) return null; const js = st.jobs.filter((j) => j.t0 >= (st.since || 0) - 1 && / experiment /.test(j.who) || / experiment \d/.test(j.who));
+  return n[1] === "building" ? js.filter((j) => j.kind === "build" && j.t1 && j.t0 >= st.since - 1).length / n[2] : Math.max(0, new Set(js.filter((j) => j.kind === "run" && j.t0 >= st.since - 1).map((j) => j.who)).size - .5) / n[2];
+}
 function top_() {
-  const open = st.session && st.goal && !S.some((x) => x.id === st.session); $("goals").hidden = !st.paused || !!open; $("pause").hidden = st.paused && !open; $("pause").textContent = st.paused ? "Continue the work" : "Pause";
-  $("talk").hidden = !st.paused; $("talk").textContent = st.chat ? "Close the chat's engine" : "Start the engine for the chat";
-  $("phase").textContent = (open ? `Session ${st.session}, ${GOAL[goalOf(st)]}: ` : "") + (st.phase || ""); $("chat").hidden = !st.chat || location.port === "8260"; $("m-tok").textContent = fmt(st.tokens || 0) + " tokens";
-  $("m-peak").textContent = st.peak ? fmt(st.peak) + " tok/s" : "\u2013"; $("m-n").textContent = st.writing || 0;
-  $("m-avg").textContent = st.secs ? fmt(st.tokens / st.secs) + " tok/s" : "\u2013";
-  if (st.gpu) $("m-gpu").textContent = `${fmt(st.gpu.w)} W  ${fmt(st.gpu.temp)} °C`;
+  const o = open_(); $("goals").hidden = !st.paused || o; $("pause").hidden = !!st.paused && !o; $("pause").textContent = st.paused ? "Continue" : "Pause"; $("talk").hidden = !st.paused; $("talk").textContent = st.chat ? "Close the chat's engine" : "Start the engine for the chat"; $("chat").hidden = !st.chat || location.port === "8260";
+  if (st.gpu) $("gpu").textContent = `${fmt(st.gpu.w)} W  ${fmt(st.gpu.temp)} °C`;
   const at = ORDER.indexOf(st.stage); [...$("track").children].forEach((e, i) => { e.className = i === at ? "on" : i < at ? "done" : ""; if (i === at) e.setAttribute("aria-current", "step"); else e.removeAttribute("aria-current"); });
 }
-const busy = (c) => /^(working|reading|thinking|writing|checking|being)/.test(c.status || "");
-const card = (k) => st.cards.findLast((c) => c.kernel === k);
-const opened = new Map();                                              // sessions unfolded or folded by hand; by itself only the one at work is open
-let S = [], J = [];                                                   // every attempt so far; sel: one of them, by round and kernel, or null to follow the work
-const key = (round, k) => round + " " + k;
-// an attempt of an earlier round, in the shape of a running one
-const old = (x) => ({ kernel: x.kernel, stage: x.stage, idea: x.idea, verdict: x.verdict, kept: x.held, laps: x.confirm ? x.confirm[1] : x.us, base: x.confirm ? x.confirm[0] : x.base_us, round: x.round,
-  unit: { prefill: "a launch of 4,096 columns", cache: "a launch of 256 columns" }[goalOf(x)], steps: [...(x.reads || []).map((t) => ({ kind: "read", text: t })), ...(x.errors || []).map((t) => ({ kind: "bad", text: t })), { kind: "say", text: x.reply || "" }] });
-const asLog = (x) => ({ kernel: `session ${x.id}`, stage: `${x.began} to ${x.ended}, branch ${x.branch}`, idea: x.kept.length ? "Took in " + x.kept.join(", ") : "Closed without a change to the engine", verdict: x.end, kept: x.kept.length > 0, steps: [{ kind: "think", text: x.log }] });
-function find(id) { if (id[0] === "s") { const x = S.find((x) => "s" + x.id === id); return x && asLog(x); } const i = id.indexOf(" "), r = Number(id.slice(0, i)), k = id.slice(i + 1); if (r === st.round && card(k)) return card(k); const x = J.find((x) => x.round === r && x.kernel === k); return x && old(x); }
-const liveId = () => { const seen = st.cards.find((c) => key(st.round, c.kernel) === shown), c = card(st.active) || (seen && busy(seen) ? seen : st.cards.find(busy)) || seen || st.cards.at(-1); return c ? key(st.round, c.kernel) : J.length ? key(J.at(-1).round, J.at(-1).kernel) : null; };
-const left = () => document.documentElement.scrollHeight - innerHeight - scrollY, reading = () => shown && find(shown) && left() > 80 && $("steps").getBoundingClientRect().top < innerHeight * .5;
-const current = () => pin || (reading() ? shown : liveId()), mean = (a) => a.reduce((p, q) => p + q, 0) / a.length, pct = (g) => `${g >= 0 ? "+" : "\u2212"}${Math.abs(g).toFixed(2)} %`;
-function outcome(x) {                                          // a word or two on how it ended
-  const v = x.verdict || ""; if (x.held) return `held, ${pct(x.gain)}${goalOf(x) === "size" ? " memory saved" : " speed"}`; if (/for a person/.test(v)) return "better, but other words: yours to decide";
-  if (/never built/.test(v)) return "never built"; if (/tokens, /.test(v)) return x.gain > 0.4 ? `${pct(x.gain)}, did not hold` : x.gain < -0.4 ? `slower, ${pct(x.gain)}` : `no real gain, ${pct(x.gain)}`; return v;
+
+// ---- parts and sessions
+const busy = (c) => /^(working|reading|thinking|writing|checking|being|opening|running|pair)/.test(c.status || ""), card = (k) => st.cards.findLast((c) => c.kernel === k), key = (round, k) => round + " " + k;
+const old = (x) => ({ kernel: x.kernel, stage: x.stage, idea: x.idea, verdict: x.verdict, kept: x.held, steps: [...(x.reads || []).map((t) => ({ kind: "read", text: t })), ...(x.errors || []).map((t) => ({ kind: "bad", text: t })), { kind: "say", text: x.reply || "" }] });
+const asLog = (x) => ({ kernel: `session ${x.id}`, stage: `${x.began} to ${x.ended}`, idea: x.kept.length ? "Took in " + x.kept.join(", ") : "Closed without a change to the engine", verdict: x.end, kept: x.kept.length > 0, steps: [{ kind: "think", text: x.log }] });
+function find(id) { if (id[0] === "s") { const x = S.find((x) => "s" + x.id === id); return x && asLog(x); } const i = id.indexOf(" "), r = +id.slice(0, i), k = id.slice(i + 1); if (r === st.round && card(k)) return card(k); const x = J.find((x) => x.round === r && x.kernel === k); return x && old(x); }
+const text = $("text"), left = () => text.scrollHeight - text.clientHeight - text.scrollTop;
+const liveId = () => { const s = st.cards.find((c) => key(st.round, c.kernel) === shown), c = card(st.active) || (s && busy(s) ? s : st.cards.find(busy)) || s || st.cards.at(-1); return c ? key(st.round, c.kernel) : J.length ? key(J.at(-1).round, J.at(-1).kernel) : null; };
+const current = () => pin || (shown && find(shown) && left() > 80 ? shown : liveId());
+function call(t) { const n = t.indexOf("\n"), h = n < 0 ? t : t.slice(0, n), m = h.match(/^(\w+) (.*)$/s); let a = {}; try { a = JSON.parse(m[2]); } catch { } return { read: !!m && m[1] === "read_source", file: String(a.file || "").split(/[\\/]/).pop(), from: Math.max(1, +a.start || 1), n: Math.min(150, Math.max(1, +a.count || 80)), find: String(a.pattern || ""), out: n < 0 ? null : t.slice(n + 1) }; }
+function doing(c) {
+  const s = c.status || "", p = c.steps.at(-1); if (/^(reading|opening)/.test(s) && p?.kind === "read") { const a = call(p.text); return a.read ? `reading ${a.file}, line ${a.from}` : `searching for ${a.find}`; }
+  return s || "next";
 }
+function outcome(x) {
+  const v = x.verdict || ""; if (x.held) return `held, ${pct(x.gain)}`; if (/for a person/.test(v)) return "better, but other words: yours to decide"; if (/never built/.test(v)) return "never built";
+  if (/tokens, /.test(v)) return x.gain > .4 ? `${pct(x.gain)}, did not hold` : x.gain < -.4 ? `slower, ${pct(x.gain)}` : `no real gain, ${pct(x.gain)}`; return v;
+}
+function sync(ul, rows) {                                    // the rows that are there are changed in place, so a click in the middle of a change still lands
+  rows.forEach((r, i) => {
+    let b = ul.children[i]?.firstChild; if (!b) { const li = mk("li"); b = mk("button"); b.type = "button"; b.append(mk("b"), mk("span")); li.append(b); ul.append(li); }
+    if (b.className !== r.cls) b.className = r.cls; const [n, s] = b.children; if (n.textContent !== r.name) n.textContent = r.name; if (s.textContent !== r.note) s.textContent = r.note; b.onclick = r.click;
+    if (r.wide != null) b.setAttribute("aria-expanded", r.wide); else b.removeAttribute("aria-expanded"); if (r.id && r.id === current()) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
+  }); while (ul.children.length > rows.length) ul.lastChild.remove();
+}
+const opened = new Set(), pick = (id) => () => { pin = id; tab.hand = null; view(true); text.scrollTop = 0; newest(); list(); auto(); if (document.body.dataset.side === "pane") side(false); };
 function list() {
-  const cur = current(), rows = [], done = new Set(J.map((x) => key(x.round, x.kernel))); let n = 0, us = null, first = null;
-  const node = (name, note) => { const li = mk("li"), d = mk("div", "ver"); d.append(mk("b", "", name), ...(note ? [mk("span", "", note)] : [])); li.append(d); return li; };
-  const leaf = (id, name, note, cls) => { const li = mk("li"), b = mk("button", cls); b.type = "button"; b.append(mk("b", "", name), mk("span", "", note)); b.setAttribute("aria-current", id === cur); b.onclick = () => { pin = id; list(); view(true); document.querySelector(".view").scrollIntoView({ block: "start" }); }; li.append(b); return li; };
-  const speedOf = (u) => u ? `${fmt(u)} \u00b5s a step, ${fmt(1e6 / u)} tok/s without drafts` : "not timed yet";
-  const t0 = J.find((x) => x.base_us && goalOf(x) === "decode"); if (t0) first = us = [...t0.base_us].sort((a, b) => a - b)[t0.base_us.length >> 1]; else us = first = st.base_us;
-  rows.push(node("The engine as it was", speedOf(us)));
-  const gain = (w) => w === 1 ? "as it was" : pct(100 * (1 / w - 1)), won = { decode: 1, prefill: 1, cache: 1, size: 1 }; const sess = (x) => x.session || 1, last = Math.max(0, ...J.map(sess), st.session || 0);
-  for (let i = 1; i <= last; ++i) {
-    const open = i === st.session && st.goal && !S.some((x) => x.id === i), mine = J.filter((x) => sess(x) === i).sort((a, b) => a.round - b.round || !!a.held - !!b.held);
-    const wide = opened.has(i) ? opened.get(i) : !!open;
-    if (wide) for (const x of mine) rows.push(leaf(key(x.round, x.kernel), x.kernel, outcome(x), x.held ? "kept" : x.gain == null ? "bad" : ""));
-    if (open && wide) for (const c of st.cards) if (!done.has(key(st.round, c.kernel)) || c.kernel === "the decision") rows.push(leaf(key(st.round, c.kernel), c.kernel, c.status || "next", busy(c) ? "on" : /refused|changed|crashed|did not/.test(c.status || "") ? "bad" : ""));
-    const z = S.find((x) => x.id === i);
-    if (z && z.kept.length) { ++n; won[goalOf(z)] *= 1 - z.gain / 100; us = first * won.decode; }
-    if (z && wide) rows.push(leaf("s" + i, "The session's log", "what the model wrote when it was over", ""));
-    const b = leaf("",  "Session " + i + (z || open ? ", " + GOAL[goalOf(z || st)] : "") + (z && z.kept.length ? `, version ${n}` : ""), z ? (z.kept.length ? `took in ${z.kept.join(", ")}: ${goalOf(z) === "decode" ? speedOf(us) : pct(z.gain)}` : `closed, nothing taken in. ${z.attempts} attempts`) : open ? `at work, round ${Math.min(st.rounds, Math.max(1, st.round - (st.first || 1) + 1))} of ${st.rounds}` : `trial rounds, ${mine.length} attempts, nothing taken in`, "ses" + (z && z.kept.length ? " new" : ""));
-    const t = b.firstChild; t.removeAttribute("aria-current"); t.setAttribute("aria-expanded", wide); t.onclick = () => { opened.set(i, !wide); list(); }; rows.push(b);
+  const mark_ = (c) => busy(c) ? "busy" : /^(held|built|same|it builds|its experiments)/.test(c.status || "") ? "good" : /refused|changed|crashed|did not/.test(c.status || "") ? "bad" : "";
+  sync($("parts"), st.cards.map((c) => ({ id: key(st.round, c.kernel), name: c.kernel, note: doing(c), cls: mark_(c), click: pick(key(st.round, c.kernel)) }))); $("list-h").hidden = !st.cards.length;
+  const rows = [], won = { decode: 1, prefill: 1, cache: 1, size: 1 }, ses = (x) => x.session || 1, live = new Set(st.cards.map((c) => key(st.round, c.kernel))); for (const z of S) if (z.kept.length) won[goalOf(z)] *= 1 - z.gain / 100;
+  for (let i = Math.max(0, ...J.map(ses), st.session || 0); i > 0; --i) {
+    const z = S.find((x) => x.id === i), mine = J.filter((x) => ses(x) === i && !live.has(key(x.round, x.kernel))), now = !z && i === st.session && st.goal; if (now && !mine.length) continue; const wide = opened.has(i);
+    rows.push({ name: now ? `Session ${i}, earlier rounds` : `Session ${i}${z ? ", " + GOAL[goalOf(z)] : ""}`, note: z ? (z.kept.length ? `took in ${z.kept.join(", ")}, ${pct(z.gain)}` : `${z.attempts} attempts, nothing taken in`) : `${mine.length} attempts`, cls: "ses", wide, click: () => { if (wide) opened.delete(i); else opened.add(i); list(); } });
+    if (!wide) continue; if (z) rows.push({ id: "s" + i, name: "The session's log", note: "what the model wrote at the end", cls: "in", click: pick("s" + i) });
+    for (const x of mine.sort((a, b) => b.round - a.round)) rows.push({ id: key(x.round, x.kernel), name: x.kernel, note: outcome(x), cls: "in " + (x.held ? "good" : x.gain == null ? "bad" : ""), click: pick(key(x.round, x.kernel)) });
   }
-  $("tree").replaceChildren(...rows.reverse()); $("follow").hidden = !pin;
-  const dl = [["Running now", n ? "Version " + n : "The original"], ["Writing speed", gain(won.decode)], ["Long prompts", gain(won.prefill)], ["The next message", gain(won.cache)], ["Memory saved", won.size === 1 ? "as it was" : pct(100 * (1 - won.size))], ["Sessions closed", String(S.length)], ["Changes that held", `${J.filter((x) => x.held).length} of ${J.length}`]];
-  $("sum").replaceChildren(...dl.map(([k, v]) => { const d = mk("div"); d.append(mk("dt", "", k), mk("dd", "", v)); return d; })); $("m-kept").textContent = `${J.filter((x) => x.held).length} of ${J.length}`;
+  sync($("sessions"), rows); const gain = (w) => w === 1 ? "as it was" : pct(100 * (1 / w - 1));
+  $("sums").replaceChildren(...[["Writing speed", gain(won.decode)], ["Long prompts", gain(won.prefill)], ["The next message", gain(won.cache)], ["Memory", won.size === 1 ? "as it was" : pct(-100 * (1 - won.size))], ["Changes that held", `${J.filter((x) => x.held).length} of ${J.length}`]].flatMap(([k, v]) => [mk("span", "", k), mk("b", "", v)]));
 }
-$("follow").onclick = () => { pin = null; shown = null; list(); view(true); };
+
+// ---- the model's text
 function head(c) {
-  $("where").textContent = `${c.kernel}, ${c.stage}`; $("idea").textContent = c.idea?.replaceAll("`", "") || (c.steps.length ? "Looking for something to improve." : "About to begin.");
-  const v = $("verdict"); v.hidden = !c.verdict; if (c.verdict) { v.textContent = c.verdict[0].toUpperCase() + c.verdict.slice(1); v.className = "end" + (c.kept || /^taken/.test(c.status || "") ? " kept" : ""); }
-  const L = $("laps"); L.hidden = !(c.laps && c.laps.length && c.base && c.base.length); if (L.hidden) return;
-  const a = [...c.base, ...c.laps].filter(Boolean), lo = Math.min(...a), hi = Math.max(...a), p = Math.max((hi - lo) * .08, 2), x = (v) => 92 + (v - lo + p) / (hi - lo + 2 * p) * 500;
-  const dots = (v, y, k) => v.filter(Boolean).map((u) => `<circle class="${k}" cx="${x(u)}" cy="${y}" r="5"><title>${fmt(u)} µs</title></circle>`).join("");
-  L.innerHTML = `<svg viewBox="0 0 600 76" role="img" aria-label="Step times, unchanged and changed"><line x1="92" x2="592" y1="18" y2="18"/><line x1="92" x2="592" y1="50" y2="50"/><text x="0" y="22">Unchanged</text><text x="0" y="54">Changed</text>${dots(c.base, 18, "b")}${dots(c.laps, 50, "c")}</svg><p>One dot a run, ${fmt(lo)} to ${fmt(hi)} µs ${c.unit || "a step"}. Further left is faster.</p>`;
+  $("where").textContent = `${c.kernel}: ${c.stage}`; const t = c.idea?.replaceAll("`", "") || (c.steps.length ? "Looking for something to improve." : "About to begin."), n = t.search(/[.:;] (?=[A-Z(])/); $("idea").textContent = n < 0 ? t : t.slice(0, n + 1); $("why").textContent = n < 0 ? "" : t.slice(n + 2);
+  const v = $("verdict"); v.hidden = !c.verdict; v.textContent = up(c.verdict); v.className = c.kept || /^(taken|held)/.test(c.status || "") ? "kept" : "";
 }
-// ---- the steps of the one being shown
-function diff(box, text) {
-  let m = 0; const out = []; const put = (k, l) => { const p = out.at(-1); if (p && p.className === k) p.textContent += "\n" + l; else out.push(mk("pre", k, l)); };
-  for (const l of text.split("\n")) {
-    if (l.startsWith("<<<<<<< ")) m = 1; else if (l.startsWith("=======") && m === 1) m = 2; else if (l.startsWith(">>>>>>> ")) m = 0;
-    else if (m) put(m === 1 ? "d" : "a", (m === 1 ? "- " : "+ ") + l); else if (l.trim() && !l.startsWith("IDEA:")) put("n", l);
-  }
-  box.replaceChildren(...out); box.hidden = !out.length;
+const runs = (box) => { const out = []; return [out, (k, l) => { const p = out.at(-1); if (p && p[0] === k) p[1].push(l); else out.push([k, [l]]); }, () => box.replaceChildren(...out.map(([k, ls]) => mk("pre", k, ls.join("\n"))))]; };
+function diff(box, t) {
+  let m = 0; const [out, add, end] = runs(box);
+  for (const l of t.split("\n")) { if (l.startsWith("<<<<<<< ")) m = 1; else if (l.startsWith("=======") && m === 1) m = 2; else if (l.startsWith(">>>>>>> ")) m = 0; else if (m) add(m === 1 ? "d" : "a", (m === 1 ? "- " : "+ ") + l); else if (l.trim() && !l.startsWith("IDEA:")) add("n", l); }
+  end(); box.hidden = !out.length;
 }
-function prose(box, text) {                                     // thinking: prose, and code between fences with its lines as they are
-  const parts = []; let code = false, cur = []; const end = () => { if (cur.length && (code || cur.join("").trim())) parts.push([code, cur.join("\n").replace(code ? /\s+$/ : /^\n+|\n+$/g, "")]); cur = []; };
-  for (const l of text.split("\n")) if (/^\s*```/.test(l)) { end(); code = !code; } else cur.push(l);
-  end(); const tag = (c) => c ? "PRE" : "DIV";
-  parts.forEach(([c, t], i) => { let e = box.children[i]; if (!e || e.tagName !== tag(c)) { const n = mk(tag(c)); if (e) e.replaceWith(n); else box.append(n); e = n; } if (e.textContent !== t) e.textContent = t; });
-  while (box.children.length > parts.length) box.lastChild.remove();
+function prose(box, t) {                                     // thinking: prose, and code between fences with its lines as they are
+  const parts = []; let c = false, cur = []; const end = () => { if (cur.length && (c || cur.join("").trim())) parts.push([c, cur.join("\n").replace(c ? /\s+$/ : /^\n+|\n+$/g, "")]); cur = []; };
+  for (const l of t.split("\n")) if (/^\s*```/.test(l)) { end(); c = !c; } else cur.push(l); end();
+  parts.forEach(([k, x], i) => { let e = box.children[i]; if (!e || (e.tagName === "PRE") !== k) { const n = mk(k ? "pre" : "div"); if (e) e.replaceWith(n); else box.append(n); e = n; } if (e.textContent !== x) e.textContent = x; }); while (box.children.length > parts.length) box.lastChild.remove();
 }
 function step(x) {
   let e;
-  if (x.kind === "read") { const n = x.text.includes("\n") ? x.text.indexOf("\n") : x.text.length, m = x.text.slice(0, n).match(/^(\w+) (.*)$/s); let a = {}; try { a = JSON.parse(m[2]); } catch { }
-    e = mk("details"); const s = mk("summary"); s.append(mk("i", "", m && m[1] === "read_source" ? "read " : "search "), m && m[1] === "read_source" ? `${a.file} from line ${a.start}` : a.pattern || ""); e.append(s, ...(n < x.text.length ? [mk("pre", "", x.text.slice(n + 1))] : [])); }
-  else if (x.kind === "say") { e = mk("div", "diff"); diff(e, x.text); }
-  else if (x.kind === "think") { e = mk("div", "think"); prose(e, x.text); }
-  else e = mk("pre", x.kind === "kept" ? "end kept" : x.kind === "verdict" ? "end" : x.kind, x.text[0].toUpperCase() + x.text.slice(1));
-  $("steps").append(e); last = e; return e;
+  if (x.kind === "read") { const a = call(x.text); e = mk("button", "act"); e.type = "button"; e.append(mk("i", "", a.read ? "Read" : "Search"), mk("span", "", a.read ? `${a.file}, line ${a.from} to ${a.from + a.n - 1}` : a.find)); if (!a.read && a.out) e.append(mk("em", "", a.out.split("\n", 1)[0].replace(/,.*/, ""))); e.onclick = () => { tab("src", true); code.go(a); if (narrow.matches) side(true); }; }
+  else if (x.kind === "say") { e = mk("div", "diff"); diff(e, x.text); } else if (x.kind === "think") { e = mk("div", "think"); prose(e, x.text); } else e = mk("p", "note " + x.kind, up(x.text));
+  text.append(e); last = e; return e;
 }
-const bottom = () => scrollTo(0, document.documentElement.scrollHeight), mark = () => { $("newest").hidden = left() < 80; };
-const follow = (fn) => { const at = scrollY > 0 && left() < 80; fn(); if (at) bottom(); mark(); };          // who is at the end stays there; who reads further up is left alone
-addEventListener("scroll", mark, { passive: true }); addEventListener("resize", mark);
-$("newest").onclick = () => { pin = null; shown = liveId(); list(); view(true); bottom(); mark(); };
-const alive = (c) => { document.querySelectorAll(".live").forEach((e) => e.classList.remove("live")); if (last && last.className === "think" && c.status === "thinking" && last.lastElementChild) last.lastElementChild.classList.add("live"); };
+const newest = () => { $("newest").hidden = left() < 80; }, bottom = () => { text.scrollTop = text.scrollHeight; };
+text.addEventListener("scroll", newest, { passive: true }); $("newest").onclick = () => { pin = null; tab.hand = null; bottom(); shown = null; view(true); bottom(); newest(); list(); auto(); };
+const alive = (c) => { for (const e of document.querySelectorAll(".live")) e.classList.remove("live"); if (last?.className === "think" && c.status === "thinking") last.lastElementChild?.classList.add("live"); };
 function view(force) {
-  const at = !pin && scrollY > 0 && left() < 80, id = current(), c = id && find(id); if (!c) return; head(c);
-  if (force || shown !== id) { shown = id; last = null; $("steps").replaceChildren(); c.steps.filter((x) => x.kind !== "verdict" && x.kind !== "kept").forEach(step); if (at) bottom(); } alive(c); mark();
+  const id = current(), c = id && find(id); if (!c) return; head(c);
+  if (force || shown !== id) { shown = id; last = null; text.replaceChildren(); c.steps.filter((x) => x.kind !== "verdict" && x.kind !== "kept").forEach(step); if (!pin) bottom(); code.part(c); }
+  alive(c); newest();
 }
-async function past() { J = await fetch("/self/journal").then((x) => x.json()).catch(() => J); S = await fetch("/self/sessions").then((x) => x.json()).catch(() => S); list(); view(); top_(); }
+
+// ---- the source, at what is being read
+const code = (() => {
+  const box = $("code"), pad = box.firstChild, H = 19, files = new Map(); let of = null, name = null, lines = [], was = [], on = null, chg = null, anim = 0, scan = -1, want = 0, changed = null;
+  const load = (f) => { if (!files.has(f)) files.set(f, fetch("/self/source?f=" + encodeURIComponent(f)).then((x) => x.ok ? x.text() : "").then((t) => t.split("\n")).catch(() => [])); return files.get(f); };
+  const TOK = /(\/\/.*$|\/\*.*?\*\/)|("(?:[^"\\]|\\.)*")|\b(template|typename|struct|const|constexpr|static|inline|void|int|float|double|bool|char|auto|if|else|for|while|return|unsigned|long|uint|uint4|float2|float4|uint16_t|size_t|switch|case|break|continue|true|false|nullptr|__device__|__global__|__forceinline__|__shared__)\b|\b(\d[\w.]*)/g;
+  const paint = (e, t) => { let i = 0; for (const m of t.matchAll(TOK)) { if (m.index > i) e.append(t.slice(i, m.index)); e.append(mk("span", m[1] ? "c" : m[2] ? "s" : m[3] ? "k" : "q", m[0])); i = m.index + m[0].length; } e.append(t.slice(i)); };
+  const within = (r, n) => r && n >= r[0] && n <= r[1];
+  function draw_() {
+    if (!name || box.hidden || !box.clientHeight) return; pad.style.height = lines.length * H + 60 + "px"; const a = Math.max(0, Math.floor(box.scrollTop / H) - 8), b = Math.min(lines.length, a + Math.ceil(box.clientHeight / H) + 16), out = [];
+    for (let i = a; i < b; ++i) { const n = i + 1, e = mk("div", "ln" + (n === scan ? " scan" : within(chg, n) ? " chg" : within(on, n) ? " on" : was.some((r) => within(r, n)) ? " was" : "")); e.style.top = i * H + "px"; const t = mk("code"); e.append(mk("i", "", n), t); paint(t, lines[i].slice(0, 600)); out.push(e); }
+    pad.replaceChildren(...out);
+  }
+  const stop = () => { cancelAnimationFrame(anim); scan = -1; };
+  box.addEventListener("scroll", draw_, { passive: true }); addEventListener("resize", draw_); for (const e of ["wheel", "pointerdown", "keydown"]) box.addEventListener(e, stop, { passive: true });
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  function travel(a, b) {                                    // to the lines, and then down through them as they are read
+    stop(); pad.style.height = lines.length * H + 60 + "px"; const y0 = box.scrollTop, y1 = Math.max(0, (a - 4) * H), y2 = Math.max(y1, (b + 3) * H - box.clientHeight), t0 = performance.now(), d1 = Math.min(700, 250 + Math.abs(y1 - y0) / 12), d2 = Math.min(5000, (b - a + 1) * 45); if (calm.matches) { box.scrollTop = y1; return draw_(); }
+    const f = (t) => { const p = Math.min(1, Math.max(0, (t - t0) / d1)), q = Math.max(0, Math.min(1, (t - t0 - d1) / d2)); box.scrollTop = q ? y1 + (y2 - y1) * q : y0 + (y1 - y0) * (1 - (1 - p) ** 3); scan = p < 1 || q >= 1 ? -1 : a + Math.floor((b - a + 1) * q); draw_(); if (q < 1) anim = requestAnimationFrame(f); }; anim = requestAnimationFrame(f);
+  }
+  const reads = () => (of?.steps || []).filter((x) => x.kind === "read").map((x) => call(x.text)).filter((a) => a.read), ranges = (f) => reads().filter((a) => a.file === f).map((a) => [a.from, a.from + a.n - 1]);
+  function bar() { const fs = [...new Set(reads().map((a) => a.file))]; if (name && !fs.includes(name)) fs.push(name); $("files").replaceChildren(...fs.map((f) => { const b = mk("button", "", f); b.type = "button"; b.setAttribute("aria-pressed", f === name && !box.hidden); b.onclick = () => open(f, ranges(f).at(-1) || [1, 1], null, true); return b; })); $("files").hidden = !fs.length; }
+  const show = (w) => { box.hidden = w !== "code"; $("hits").hidden = w !== "hits"; $("src-e").hidden = w !== "none"; };
+  const where = () => { if (tab.now === "src") $("at").textContent = !$("hits").hidden ? "search" : name ? `${chg ? "changing " : ""}${name}:${(chg || on || [1])[0]}` : ""; };
+  async function open(f, r, c, still) {
+    const me = ++want, ls = await load(f); if (me !== want) return; const same = name === f && !box.hidden, t = c || r; name = f; lines = ls; on = r; chg = c; was = ranges(f); show("code"); where(); bar();
+    pad.style.height = lines.length * H + 60 + "px"; if (still || c) { stop(); box.scrollTop = Math.max(0, (t[0] - 5) * H); draw_(); } else { if (!same) box.scrollTop = Math.max(0, (t[0] - 60) * H); travel(t[0], Math.min(t[1], lines.length)); }
+  }
+  function search(a) {
+    ++want; stop(); show("hits"); let re = null; try { re = new RegExp(a.find, "g"); } catch { } const ls = (a.out || "").split("\n"), h = $("hits"); h.replaceChildren(mk("p", "", a.out == null ? `Searched for ${a.find}. What it found was not kept.` : `${ls[0].replace(/,.*/, "")} with ${a.find}`)); h.scrollTop = 0;
+    for (const l of ls.slice(1)) { const m = l.match(/^([\w.-]+):(\d+): (.*)$/); if (!m) continue; const b = mk("button"), c = mk("code"); b.type = "button"; let i = 0; const t = m[3].trim(); if (re) for (const x of t.matchAll(re)) { if (!x[0]) break; c.append(t.slice(i, x.index), mk("mark", "", x[0])); i = x.index + x[0].length; } c.append(t.slice(i)); b.append(mk("span", "", `${m[1]}:${m[2]}`), c); b.onclick = () => open(m[1], [+m[2], +m[2]], null, true); h.append(b); }
+    where(); bar();
+  }
+  const go = (a) => a.read ? open(a.file, [a.from, a.from + a.n - 1], null) : search(a);
+  async function change(t) {                                 // where the text that is being replaced stands
+    const b = t.lastIndexOf("<<<<<<< SEARCH\n"), e = b < 0 ? -1 : t.indexOf("\n=======", b); if (e < 0) return; const old = t.slice(b + 15, e).split("\n"), id = old.join("\n"); if (changed === id) return; changed = id; const c = of;
+    for (const f of new Set([name, "q4.cu", "q4_gate.cuh", "q4_gdn16.cuh", "q4_wide.cuh", "q4_rlog.cuh", "q4_exp.cuh", "q4_dense.cuh", "q4_iselect.cuh", "q4_outround.cuh", "v2.cu"].filter(Boolean))) { const ls = await load(f); for (let i = ls.indexOf(old[0]); i >= 0; i = ls.indexOf(old[0], i + 1)) if (old.every((l, k) => ls[i + k] === l)) { if (of === c) open(f, null, [i + 1, i + old.length]); return; } }
+  }
+  function part(c) { of = c; on = chg = changed = null; const r = c.steps.findLast((x) => x.kind === "read"), s = c.steps.findLast((x) => x.kind === "say" && x.text.includes("<<<<<<< SEARCH")); if (r) { const a = call(r.text); if (a.read) open(a.file, [a.from, a.from + a.n - 1], null, true); else search(a); } else { ++want; stop(); name = null; show("none"); bar(); where(); } if (s) change(s.text); }
+  return { go, part, change, draw: draw_, where, fresh: () => files.clear() };
+})();
+
+// ---- the bench: what is built and run
+function tab(t, hand) { if (hand) tab.hand = t; tab.now = t; for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", b.dataset.t === t); $("src").hidden = t !== "src"; $("bench").hidden = t !== "bench"; if (t === "src") { code.where(); code.draw(); } else bench(); }
+for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => tab(b.dataset.t, true);
+const auto = () => { const t = tab.hand || (st.writing > 0 || pin ? "src" : st.jobs.some((j) => !j.t1) || /^(build|check|time)$/.test(st.stage) ? "bench" : tab.now); if (t !== tab.now) tab(t); };
+const strip = (w) => { const b = mk("div", "bar"), i = mk("i"); i.style.width = w + "%"; b.append(i); return b; }, AS = "the engine as it is";
+function jobRow(j) { const e = mk("div", "job " + (j.t1 ? j.ok ? "" : "bad" : "run")); e.dataset.job = j.id; e.append(mk("b", "", up(j.who)), mk("em", "", j.t1 ? j.ok ? j.us ? `${fmt(j.us)} µs` : span(j.t1 - j.t0) : "failed" : span(Date.now() / 1000 - j.t0)), mk("span", "", up(j.what))); if (!j.t1) e.append(strip(Math.min(97, 100 * (Date.now() / 1000 - j.t0) / usual(j)))); return e; }
+function bench() {
+  if (tab.now !== "bench") return; const now = st.jobs.filter((j) => !j.t1), done = st.jobs.filter((j) => j.t1).sort((a, b) => b.t1 - a.t1), out = [], todo = [], h = (t) => mk("h3", "", t), fig = (px, paint, say) => { const d = mk("div", "fig"), c = mk("canvas"), p = mk("p"); c.style.height = px + "px"; p.append(...say); d.append(c, p); out.push(d); todo.push(() => c.clientWidth && paint(c, c.clientWidth)); };
+  $("at").textContent = now.length ? now[0].kind === "build" ? `${now.length} being built` : "a run on the card" : "nothing is running";
+  if (now.length) out.push(h("Right now"), ...now.map(jobRow));
+  const c = st.stage === "time" || st.stage === "adopt" ? card(st.active) || st.cards.findLast((c) => c.gains?.length) : null;
+  if (c?.gains?.length) {
+    const e = Math.max(1e-3, c.evidence || 0), f = Math.max(0, Math.min(1, Math.log(Math.max(1, e)) / Math.log(c.need || 100))); out.push(h(`Is ${c.kernel} better? ${up(c.unit)}, pair by pair`));
+    fig(120, (cv, w) => { const g = draw(cv, w, 120), G = c.gains, top = Math.max(.5, [...G].map(Math.abs).sort((a, b) => a - b)[Math.floor(G.length * .9)] || 0), y = (v) => 60 - Math.max(-1, Math.min(1, v / top)) * 48, n = Math.max(12, G.length); g.strokeStyle = "#2b3336"; g.beginPath(); g.moveTo(0, 60); g.lineTo(w, 60); g.stroke(); g.fillStyle = "#8a969a"; g.font = "12px sans-serif"; g.fillText(`${top.toFixed(1)} % faster`, 0, 11); g.fillText(`${top.toFixed(1)} % slower`, 0, 118); G.forEach((v, i) => { const x = 10 + (i + .5) * (w - 20) / n; g.strokeStyle = g.fillStyle = v > 0 ? "#35d6ba" : "#8a979b"; g.beginPath(); g.moveTo(x, 60); g.lineTo(x, y(v)); g.stroke(); g.beginPath(); g.arc(x, y(v), 3.5, 0, 7); g.fill(); }); }, [`${c.gains.length} pairs, ${pct(c.gain || 0)} in the middle. Evidence ${e >= 10 ? fmt(e) : String(+e.toPrecision(2))} of the ${fmt(c.need || 100)} it takes to show ${c.floor < 0 ? `it is not slower by ${-c.floor} %` : "a gain"}`]);
+    const b = strip(100 * f); b.style.margin = "8px 16px 0"; out.push(b);
+  }
+  const a = done.find((j) => j.times?.length), b = a && done.find((j) => j !== a && j.metric === a.metric && j.times && (j.who === AS) !== (a.who === AS)), [was, is] = a ? a.who === AS ? [a, b] : [b, a] : [];
+  if (a) { out.push(h(`The last runs, step by step: ${a.what}`)); fig(130, (cv, w) => { const g = draw(cv, w, 130), all = [...(was?.times || []), ...(is?.times || [])].sort((p, q) => p - q), lo = all[0] * .995, hi = all[Math.floor((all.length - 1) * .985)] * 1.01, pl = (j, col) => { if (!j) return; g.strokeStyle = col; g.lineWidth = 1.5; g.beginPath(); j.times.forEach((v, i) => g.lineTo(i * w / Math.max(1, j.times.length - 1), 126 - Math.min(1.02, (v - lo) / (hi - lo || 1)) * 118)); g.stroke(); }; pl(was, "#7c898d"); pl(is, "#35d6ba"); }, [...(is ? [mk("i", "key"), `${up(is.who)}, ${fmt(is.us)} µs`] : []), ...(was ? [mk("i", "key o"), `${up(was.who)}, ${fmt(was.us)} µs`] : []), ". Lower is faster"]); }
+  if (done.length) { const d = mk("div", "old"); d.append(...done.slice(0, 30).map(jobRow)); out.push(h("Done"), d); } if (!out.length) out.push(mk("p", "empty", "Builds and runs are shown here, with their times, as they happen."));
+  const y = $("bench").scrollTop; $("bench").replaceChildren(...out); for (const f of todo) f(); $("bench").scrollTop = y;
+}
+addEventListener("resize", bench);
+
+// ---- history
+let commits = [];
+async function history_() {
+  if ($("hist").hidden || !$("back").hidden) return; commits = await fetch("/self/commits").then((x) => x.json()).catch(() => commits); if (!$("back").hidden) return; const out = []; let day = "";
+  for (const c of commits) {
+    const d = new Date(c.t * 1000), n = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`; if (n !== day) out.push(mk("h3", "", day = n)); const b = mk("button", "com" + (c.own ? " own" : "")), s = mk("span"); b.type = "button"; for (const r of c.refs) s.append(mk("i", "tag", r.replace("tag: ", "")));
+    s.append(`${two(d.getHours())}:${two(d.getMinutes())}${c.own ? ", by the model" : ""}${c.files ? `, ${c.files} file${c.files > 1 ? "s" : ""} ` : ""}`); if (c.files) s.append(mk("s", "", `+${fmt(c.add)} `), mk("q", "", `−${fmt(c.del)}`)); b.append(mk("b", "", c.subject), mk("em", "", c.h), s); b.onclick = () => one(c.h); out.push(b);
+  }
+  $("log").replaceChildren(...out);
+}
+async function one(h) {
+  const c = await fetch("/self/commit?h=" + h).then((x) => x.ok ? x.json() : null).catch(() => null); if (!c) return; one.at = $("log").scrollTop; $("back").hidden = false; $("hist-h").textContent = c.subject; const w = mk("div"), d = mk("div", "diff"), [, add, end] = runs(d); w.id = "one"; let top = false;
+  for (const l of c.diff.split("\n")) { if (l.startsWith("diff --git")) { top = true; add("f", l.replace(/^.* b\//, "")); } else if (l.startsWith("@@")) { top = false; add("h", l); } else if (!top) add(l[0] === "+" ? "a" : l[0] === "-" ? "d" : "x", l); } end();
+  if (c.body) w.append(mk("p", "note", c.body)); w.append(d); if (c.cut) w.append(mk("p", "dim", "The rest of this change is too long to show.")); $("log").replaceChildren(w); $("log").scrollTop = 0;
+}
+const drawer = async (on, y) => { $("hist").hidden = !on; $("hist-b").setAttribute("aria-pressed", on); $("back").hidden = true; $("hist-h").textContent = "History"; if (on) { await history_(); $("log").scrollTop = y || 0; } };
+$("hist-b").onclick = () => drawer($("hist").hidden); $("close").onclick = () => drawer(false); $("back").onclick = () => drawer(true, one.at); addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("hist").hidden) drawer(false); });
+
+// ---- what is told
+async function past() { J = await fetch("/self/journal").then((x) => x.json()).catch(() => J); S = await fetch("/self/sessions").then((x) => x.json()).catch(() => S); top_(); list(); view(); }
 const es = new EventSource("/self/events");
 es.onmessage = (m) => {
   const x = JSON.parse(m.data);
-  if (x.all) { st = x.all; top_(); list(); view(true); past(); return; }
-  if (x.rate != null) { st.peak = x.peak; st.secs = x.secs; return speed(x.rate); }
-  if (x.set) { const a = st.active; if (x.set.cards) { pin = shown = null; $("steps").replaceChildren(); } Object.assign(st, x.set); top_(); if ("stage" in x.set) { const c = shown && find(shown); if (c) alive(c); } if (st.active !== a || x.set.cards) { list(); view(); } return; }
+  if (x.all) { st = { jobs: [], ...x.all }; code.fresh(); top_(); view(true); list(); auto(); bench(); past(); return; }
+  if (x.rate != null) { st.peak = x.peak; return speed(x.rate); }
+  if (x.commits) { code.fresh(); return history_(); }
+  if (x.job) { const i = st.jobs.findIndex((j) => j.id === x.job.id); if (i < 0) st.jobs.push(x.job); else st.jobs[i] = x.job; if (st.jobs.length > 80) st.jobs.shift(); auto(); bench(); return; }
+  if (x.set) { const a = st.active, g = st.stage; if (x.set.cards) { pin = shown = null; text.replaceChildren(); } Object.assign(st, x.set); if (st.stage !== g) tab.hand = null; top_(); if (Object.keys(x.set).join() !== "gpu") auto(); if (st.active !== a || x.set.cards) { view(); list(); bench(); } return; }
   if (x.cut) { const c = card(x.cut); if (c) { c.steps.length = x.n; if (shown === key(st.round, c.kernel)) view(true); } return; }
-  if (x.card) { st.cards.push(x.card); list(); view(); return; }
-  if (x.mark) { const c = card(x.mark); if (!c) return; Object.assign(c, x.with); list(); view(); return; }
+  if (x.card) { st.cards.push(x.card); view(); list(); return; }
+  if (x.mark) { const c = card(x.mark); if (!c) return; Object.assign(c, x.with); view(); list(); if (x.with.gains) bench(); return; }
   const c = card(x.kernel); if (!c) return; const p = c.steps.at(-1), more = p && p.kind === x.kind && (x.kind === "think" || x.kind === "say"); if (more) p.text += x.text; else c.steps.push({ kind: x.kind, text: x.text });
-  if (x.kind === "verdict" || x.kind === "kept") return past();
-  if (shown === key(st.round, c.kernel)) follow(() => { if (!more) { step(c.steps.at(-1)); head(c); } else if (x.kind === "say") diff(last, p.text); else prose(last, p.text); alive(c); });
+  if (x.kind === "verdict" || x.kind === "kept") return past(); if (x.kind === "read") list(); if (shown !== key(st.round, c.kernel)) return;
+  const end = left() < 80; if (!more) { step(c.steps.at(-1)); head(c); } else if (x.kind === "say") diff(last, p.text); else prose(last, p.text); alive(c); if (end) bottom(); newest();      // who is at the end stays there; who reads further up is left alone
+  if (x.kind === "read") code.go(call(x.text)); if (x.kind === "say") code.change(c.steps.at(-1).text);
 };
-es.onerror = () => { $("phase").textContent = "Not connected: the work is not running, or the line broke. Trying again."; };
+es.onerror = () => { st.phase = "Not connected: the program is not running, or the line broke. Trying again"; st.since = 0; };
+tab("src");
 </script>
 </body>
 </html>

@@ -39,7 +39,7 @@ step is written to <state dir>, so a session goes on at the step it had reached.
 start the engine for the chat alone. SELF_LOCK=<script> is a lock shared with other work on the card, taken before
 anything is started on it and given back when it is empty: <script> take <who> <what>, <script> free <who>.
 """
-import concurrent.futures as cf, ctypes, glob, hashlib, http.client, json, os, queue, re, shutil, statistics as st, subprocess, sys, threading, time, urllib.request
+import concurrent.futures as cf, ctypes, glob, hashlib, http.client, json, os, queue, re, shutil, statistics as st, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import proof
@@ -140,16 +140,20 @@ class Live:
     """What the page shows: a state a new reader gets whole, and every change to it after that."""
     def __init__(self, page, journal, work):
         self.work, self.lock, self.readers, self.page, self.journal = work, threading.Lock(), [], page, journal
-        self.s = {"phase": "nothing is running: choose a goal to start a session", "chat": False, "paused": True, "goal": None, "session": 0, "rounds": 0, "round": 0, "stage": "rest", "active": None, "base_us": None, "tokens": 0, "secs": 0, "peak": 0, "writing": 0, "gpu": None, "cards": []}
+        self.s = {"phase": "nothing is running: choose a goal to start a session", "since": time.time(), "jobs": [], "chat": False, "paused": True, "goal": None, "session": 0, "rounds": 0, "round": 0, "stage": "rest", "active": None, "base_us": None, "tokens": 0, "secs": 0, "peak": 0, "writing": 0, "gpu": None, "cards": []}
         me = self
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a): pass
             def do_GET(self):
-                path = self.path.split("?")[0].rstrip("/")
+                path, _, ask = self.path.partition("?"); path = path.rstrip("/"); ask = dict(urllib.parse.parse_qsl(ask))
                 if path == "/self": return self.send(open(me.page, "rb").read(), "text/html; charset=utf-8")
                 if path == "/self/status": return self.send(json.dumps({k: me.s[k] for k in ("phase", "chat", "paused", "goal")}).encode(), "application/json")
                 if path == "/self/journal": return self.send(json.dumps([{k: x.get(k) for k in ("time", "round", "kernel", "stage", "idea", "verdict", "kept", "gain", "us", "base_us", "confirm", "errors", "reads", "reply", "session", "held", "goal")} for x in me.past()]).encode(), "application/json")
                 if path == "/self/sessions": return self.send(json.dumps(me.work.sessions()).encode(), "application/json")
+                if path == "/self/source":               # a file the model may read, as it stands in the work tree
+                    p = me.work.files().get(ask.get("f")); return self.send(open(p, "rb").read().replace(b"\r\n", b"\n"), "text/plain; charset=utf-8") if p else self.send_error(404)
+                if path == "/self/commits": return self.send(json.dumps(me.work.commits()).encode(), "application/json")
+                if path == "/self/commit": x = me.work.one_commit(ask.get("h", "")); return self.send(json.dumps(x).encode(), "application/json") if x else self.send_error(404)
                 if path != "/self/events": return self.send_error(404)
                 self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-store"); self.end_headers()
                 q = queue.Queue(20000)
@@ -174,7 +178,7 @@ class Live:
                 self.send(b"{}", "application/json")
             def send(self, b, t):
                 self.send_response(200); self.send_header("Content-Type", t); self.send_header("Content-Length", str(len(b))); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(b)
-        self.ratio, self.win, self.said = 3.4, [], 0.0           # characters a token, measured at every turn's end; the last second's text
+        self.jobs, self.ratio, self.win, self.said = 0, 3.4, [], 0.0           # characters a token, measured at every turn's end; the last second's text
         threading.Thread(target=self.card_watch, daemon=True).start()
         self.http = ThreadingHTTPServer(("127.0.0.1", LIVE), H); self.http.daemon_threads = True
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
@@ -214,7 +218,15 @@ class Live:
         for q in self.readers:
             try: q.put_nowait(x)
             except queue.Full: pass
+    def job(self, kind, who, what):
+        """something that takes a while has begun: a build, or a run on the card. done() says how it ended"""
+        with self.lock:
+            self.jobs += 1; j = {"id": self.jobs, "kind": kind, "who": who, "what": what, "t0": time.time()}; self.s["jobs"] = self.s["jobs"][-79:] + [j]; self.tell({"job": j})
+        return j
+    def done(self, j, ok, **kw):
+        with self.lock: j.update({"t1": time.time(), "ok": ok, **kw}); self.tell({"job": dict(j)})
     def set(self, **kw):
+        if "phase" in kw: kw["since"] = time.time()
         with self.lock: self.s.update(kw); self.tell({"set": kw})
         if "phase" in kw: log(kw["phase"])
     def card(self, kernel, stage):
@@ -226,6 +238,30 @@ class Live:
             if kind in ("think", "say") and c["steps"] and c["steps"][-1]["kind"] == kind: c["steps"][-1]["text"] += text
             else: c["steps"].append({"kind": kind, "text": text})
             self.tell({"kernel": kernel, "kind": kind, "text": text})
+
+
+def named(exe):
+    """whose build it is, in words: self_gate_x0.exe is the first experiment on the gate"""
+    n = os.path.basename(exe)[:-4].removeprefix("self_"); m = re.fullmatch(r"(.+)_x(\d)", n)
+    return f"{m[1]}, experiment {int(m[2]) + 1}" if m else {"base": "the engine as it is", "line": "the engine as it is", "map": "the engine as it is", "chosen": "the chosen engine"}.get(n, n)
+
+
+class Bench(proof.Runner):
+    """the proof's runs, each told to the page: when it began and ended, and what its steps took"""
+    live, what = None, None
+    def out(self, exe, *a, **env):
+        self.last = j = self.live.job("run", named(exe), self.what or "one run"); o = super().out(exe, *a, **env); self.live.done(j, o is not None); return o
+    def told(self, what, fn, *a):
+        was, self.what = self.what, self.what or what
+        try: return fn(*a)
+        finally: self.what = was
+    def steps(self, exe, metric, which=0, new=900):
+        got, t = self.told(UNIT[metric], super().steps, exe, metric, which, new); n = max(1, len(t) // 160)
+        if t: self.live.done(self.last, True, t1=self.last["t1"], metric=metric, us=st.median(t), times=[round(st.median(t[i:i + n]), 1) for i in range(0, len(t), n)])
+        return got, t
+    def stages(self, exe, metric): return self.told("where the time goes", super().stages, exe, metric)
+    def memory(self, exe): return self.told("the memory it needs", super().memory, exe)
+    def checks(self, exe, want=None): return self.told("the same tokens, nine ways", super().checks, exe, want)
 
 
 class Work:
@@ -243,8 +279,8 @@ class Work:
         p = os.path.join(state, "session.json")
         if os.path.exists(p): self.ses = json.load(open(p, encoding="utf-8")); self.goal = self.ses.get("goal", "decode")
         self.env = dict(os.environ); self.env["PATH"] = os.path.join(os.environ["CUDA_PATH"], "bin", "x64") + ";" + self.env["PATH"]
-        self.prover = proof.Runner(pack, drafter, self.env, tree, self.breath, self.up.is_set, self.long)
-        self.server = None; self.live = Live(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "self.html"), self.journal, self)
+        self.prover = Bench(pack, drafter, self.env, tree, self.breath, self.up.is_set, self.long)
+        self.server = None; self.live = Live(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "self.html"), self.journal, self); self.prover.live = self.live
         if self.ses: self.live.set(goal=self.goal, session=self.ses["id"], phase="paused: the session waits for Continue")
 
     def past(self, kernel=None):
@@ -373,6 +409,7 @@ class Work:
                     if u: self.live.turn_done(chars, u); used = {"completion_tokens": used["completion_tokens"] + u["completion_tokens"], "tokens_per_second": u.get("tokens_per_second") or 0}
                     if not d.get("choices"): continue
                     x = d["choices"][0]["delta"]
+                    if x.get("tool_calls") and kind != "call": flush(); kind = "call"; now("opening the source")
                     for y in x.get("tool_calls") or ():             # a call comes in pieces: its name first, then its arguments as they are written
                         at = y.get("index", len(calls)); calls += [{"id": "", "function": {"name": "", "arguments": ""}} for _ in range(at + 1 - len(calls))]; w, f = calls[at], y.get("function") or {}
                         w["id"] = y.get("id") or w["id"]; w["function"]["name"] += f.get("name") or ""; w["function"]["arguments"] += f.get("arguments") or ""
@@ -505,9 +542,11 @@ class Work:
         tmp = os.path.join(self.state, "tmp-" + tag); os.makedirs(tmp, exist_ok=True)
         vc = r'"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul && '
         cmd = vc + f'"{os.environ["CUDA_PATH"]}\\bin\\nvcc.exe" -O3 -std=c++17 -arch=sm_120 ' + " ".join(self.flags) + f' -I engine -o "{exe}" "{cu}"' + (" ws2_32.lib" if main else "")
+        j = self.live.job("build", named(exe), "the server with it" if main else "compiling the engine with it" if tag not in ("base", "line", "map") else "compiling")
         p = subprocess.run('cmd /s /c "' + cmd + '"', cwd=self.tree, env=dict(self.env, TMP=tmp, TEMP=tmp), capture_output=True, text=True, errors="replace")
         for x in (*made, exe[:-4] + ".exp", exe[:-4] + ".lib"):
             if os.path.exists(x): os.remove(x)
+        self.live.done(j, os.path.exists(exe))
         if os.path.exists(exe): return exe, None
         err = []
         for l in (p.stdout + p.stderr).splitlines():
@@ -520,12 +559,12 @@ class Work:
     def out(self, exe, prompt, new, *more, **env):
         """what one run prints, or None if it hung or crashed; a pause drops it and it is done again"""
         while True:
-            self.breath(); p = subprocess.Popen([exe, self.pack, "s4", "--tokens", prompt, "--new", str(new), "--ctx", "1024", *more], cwd=self.tree, env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace"); end = time.time() + 90
+            self.breath(); j = self.live.job("run", named(exe), "each stage by itself" if "--profile" in more else "a stage left out" if "Q4_SKIP" in env else "steps"); p = subprocess.Popen([exe, self.pack, "s4", "--tokens", prompt, "--new", str(new), "--ctx", "1024", *more], cwd=self.tree, env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace"); end = time.time() + 90
             while True:
-                try: out = p.communicate(timeout=0.3)[0]; return out if p.returncode == 0 else None
+                try: out = p.communicate(timeout=0.3)[0]; self.live.done(j, p.returncode == 0); return out if p.returncode == 0 else None
                 except subprocess.TimeoutExpired:
                     if self.up.is_set() and time.time() < end: continue
-                    p.kill(); p.communicate(); break
+                    p.kill(); p.communicate(); self.live.done(j, False); break
             if self.up.is_set(): return None
 
     def run(self, exe, prompt, new, draft=False):
@@ -569,7 +608,7 @@ class Work:
     def proves(self, base, exe, runs, card, need, most):
         """is exe better than base by this session's goal, and no worse by the others? (held, the gain in per cent, in words). runs: the pairs there are, which it goes on from"""
         def tell(q):
-            self.save(); self.keep_ses(); self.live.mark(card, laps=[p["b"] for p in q["pairs"]], base=[p["a"] for p in q["pairs"]], gain=q["gain"], unit=UNIT[q["metric"]], status=f"pair {len(q['pairs'])}, {UNIT[q['metric']]}: {q['gain']:+.2f} %, evidence {q['evidence']:.2g} of {need if q['floor'] > 0 else 20}")
+            self.save(); self.keep_ses(); self.live.mark(card, laps=[p["b"] for p in q["pairs"]], base=[p["a"] for p in q["pairs"]], gain=q["gain"], gains=[p["gain"] for p in q["pairs"]], evidence=q["evidence"], need=q["need"], floor=q["floor"], unit=UNIT[q["metric"]], status=f"pair {len(q['pairs'])}, {UNIT[q['metric']]}: {q['gain']:+.2f} %, evidence {q['evidence']:.2g} of {need if q['floor'] > 0 else 20}")
         own = GOALS[self.goal][1]; said, won, gains = [], None, {}; a, b = self.prover.memory(base), self.prover.memory(exe)
         if not a or not b: return False, None, "the memory could not be measured"
         less = a[0] - b[0]; room = f"{abs(less):,.0f} MB {'less' if less >= 0 else 'more'} memory of {a[0]:,.0f}"
@@ -671,22 +710,23 @@ class Work:
             self.live.add(k, "good" if exe else "bad", f"Experiment: {e['idea']}\n{e['result']}"); self.live.mark(k, status="its experiments are done"); log(f"  {k} experiment: {e['result'][:170]}"); self.save()
 
     def look_decode(self, exe, stages, first=None):
-        """one look at a step and at launches with drafts: the engine as it is (no first), or in words what another one does beside it"""
-        got, u = self.run(exe, PROMPTS[0], 400); talk, now = self.prover.steps(exe, "chat") if got else (None, [])
+        """one look at a step and at launches with drafts: the engine as it is (no first), or in words what another one does beside it, which runs again right after"""
+        (got, step), (talk, now) = self.prover.steps(exe, "plain", 0, 400), self.prover.steps(exe, "chat")
         if not got or not talk: return None
         t = self.alone(exe, stages)
-        if not first: return {"exe": exe, "got": got, "us": u, "talk": talk, "now": now, "own": t}
-        b = (first["us"] + self.run(first["exe"], PROMPTS[0], 400)[1]) / 2; same = got == first["got"] and talk == first["talk"]
-        chat = f"with drafts {proof.step_by_step(first['now'], now):+.2f} % speed (one pair, the noise is 0.2 %)" if talk == first["talk"] else f"with drafts a launch is {st.median(now):.0f} us against {st.median(first['now']):.0f}, but it drafts other tokens, so the widths differ"
-        return f"step {u:.0f} us against {b:.0f} ({100 * (b - u) / b:+.2f} % speed), {chat}, the tokens " + ("stay the same" if same else "change") + ("; alone: " if t else "") + ", ".join(f"{s} {v:.0f} us (was {first['own'].get(s, 0):.0f})" for s, v in t.items())
+        if not first: return {"exe": exe, "got": got, "talk": talk, "own": t}
+        (_, was), (_, then) = self.prover.steps(first["exe"], "plain", 0, 400), self.prover.steps(first["exe"], "chat"); same = got == first["got"], talk == first["talk"]
+        def against(a, b, same, m): return f"{st.median(b):.0f} us against {st.median(a):.0f} (" + (f"{proof.step_by_step(a, b):+.2f} % speed, one pair, the noise is {proof.NOISE[m]} %)" if same else "other tokens)")
+        return f"a step {against(was, step, same[0], 'plain')}, a launch with drafts {against(then, now, same[1], 'chat')}, the tokens " + ("stay the same" if all(same) else "change") + ("; alone: " if t else "") + ", ".join(f"{s} {v:.0f} us (was {first['own'].get(s, 0):.0f})" for s, v in t.items())
 
     def look(self, exe, stages, first=None):
         """the same for a long prompt, a next turn or the memory"""
         m = (GOALS[self.goal][1] or ("prefill",))[0]; got, now = self.prover.steps(exe, m); mem = self.prover.memory(exe) if got else None
         if not mem: return None
         t = {} if self.goal == "size" else {s: us for s, us in self.prover.stages(exe, m) if s in stages}
-        if not first: return {"got": got, "now": now, "own": t, "mem": mem[0]}
-        return (f"{UNIT[m]} {st.median(now) / 1000:.2f} ms against {st.median(first['now']) / 1000:.2f} ({proof.step_by_step(first['now'], now):+.2f} % speed, one look, the noise is {proof.NOISE[m]} %), memory {mem[0]:,.0f} MB against {first['mem']:,.0f}, the tokens "
+        if not first: return {"exe": exe, "got": got, "own": t, "mem": mem[0]}
+        was = self.prover.steps(first["exe"], m)[1]
+        return (f"{UNIT[m]} {st.median(now) / 1000:.2f} ms against {st.median(was) / 1000:.2f} ({proof.step_by_step(was, now):+.2f} % speed, one pair, the noise is {proof.NOISE[m]} %), memory {mem[0]:,.0f} MB against {first['mem']:,.0f}, the tokens "
                 + ("stay the same" if got == first["got"] else "change") + ("; by stage: " if t else "") + ", ".join(f"{s} {v / 1000:.2f} ms (was {first['own'].get(s, 0) / 1000:.2f})" for s, v in t.items()))
 
     def propose(self, n, src, c, attempt):
@@ -812,11 +852,26 @@ class Work:
         with open(os.path.join(self.state, "to-decide.jsonl"), "a", encoding="utf-8") as f: f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M"), "session": self.ses["id"], "round": n, "goal": self.goal, "kernel": c["kernel"], "idea": c["idea"], "would": c["would"], "verdict": c["verdict"], "new": c["new"]}, ensure_ascii=False) + "\n")
 
     # ---- the session
-    def git(self, *a): return subprocess.run(["git", *a], cwd=self.tree, capture_output=True, text=True, check=True).stdout.strip()
+    def git(self, *a): return subprocess.run(["git", *a], cwd=self.tree, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout.strip()
+
+    def commits(self):
+        """the model's line and its sessions, the newest first"""
+        r = []
+        for x in self.git("log", "--branches=" + LINE + "*", "-n", "150", "--date-order", "--shortstat", "--format=%x01%h%x02%ct%x02%s%x02%D%x02%b%x02").split("\x01")[1:]:
+            h, t, subject, refs, body, stat = x.split("\x02"); n = [int(m[1]) if (m := re.search(r"(\d+) " + w, stat)) else 0 for w in ("file", "insertion", "deletion")]
+            r.append({"h": h, "t": int(t), "subject": subject, "refs": [y for y in refs.split(", ") if y and "HEAD" not in y], "own": "Proposed by the served" in body or bool(re.match(r"Session \d+", subject)), "files": n[0], "add": n[1], "del": n[2]})
+        return r
+
+    def one_commit(self, h):
+        """what it says and what it changed"""
+        if not re.fullmatch(r"[0-9a-f]{7,40}", h): return None
+        try: t, subject, body = self.git("show", "-s", "--format=%ct%x02%s%x02%b", h).split("\x02"); d = self.git("show", "-m", "--first-parent", "--format=", "-p", h)
+        except (subprocess.CalledProcessError, ValueError): return None
+        return {"h": h, "t": int(t), "subject": subject, "body": re.sub(r"\n*^Co-Authored-By:.*$", "", body, flags=re.M).strip(), "diff": d[:600000], "cut": len(d) > 600000}
 
     def commit(self, text, *files):
         self.git("add", "--", *files)
-        if self.git("diff", "--cached", "--name-only"): self.git("-c", "user.email=" + self.git("log", "-1", "--format=%ae"), "commit", "-q", "-m", text)
+        if self.git("diff", "--cached", "--name-only"): self.git("-c", "user.email=" + self.git("log", "-1", "--format=%ae"), "commit", "-q", "-m", text); self.live.tell({"commits": True})
 
     def names(self):
         """the files that make up the engine's source, as the commits name them"""
