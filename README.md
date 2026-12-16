@@ -403,6 +403,33 @@ problems 83.3 against 85.4, 240 MMLU-Pro STEM questions 90.8 against 90.4, 40 pr
 A reply that ends while it still reasons is returned with that text as its `content` too (Qwen4): the model now and then writes its
 whole answer there, and the client would otherwise get an empty one.
 
+**Clock tuner** (tried on Windows with an RTX 5090)
+
+Finds the highest core and memory clock offsets at which every reply is still the same as at the card's own clocks:
+
+```
+python -I tools\clocks\helper.py                                          (as administrator, in its own window)
+python tools\clocks\tune.py engine\serve-q4.exe <packed dir> <tag>        (search, about 25 minutes, then back to the card's own clocks)
+python tools\clocks\tune.py engine\serve-q4.exe <packed dir> <tag> --hold 225 2000        (keeps a setting until Ctrl-C)
+```
+
+Only the helper needs administrator rights. It sets the two offsets and nothing else, at most +300 MHz core and +3,000 memory,
+and puts the card back when the tuner stops asking. Greedy replies are the same at every clock, so one that differs is a fault
+of the card, and the search steps back from it. **An overclock can still crash the driver, with everything that runs on the
+card, or give wrong results without a sign:** save your work first, and run your own long job at a setting before trusting it.
+
+On our RTX 5090 (2026-12-16) with Qwen4-35B-A3B, the same engine and the whole truetok suite, one run each:
+
+| | Card's own clocks | Core +225, memory +2,000 |
+|---|---|---|
+| Quality | 87.4 % | 87.4 %, every one of 1,892 tasks with the same outcome |
+| One stream | 1,070 tok/s | 1,111 tok/s |
+| Four / eight at once | 1,188 / 1,697 tok/s | 1,290 / 1,724 tok/s |
+| Cold prefill | 31,797 tok/s | 32,638 tok/s |
+| Mean power | 399 W | 417 W |
+
+Other figures in this file are at the card's own clocks.
+
 Model dimensions are compile-time constants. `dims.txt` in a packed directory holds the flags for that model; the
 defaults are Qwen3.5-2B.
 
@@ -449,6 +476,7 @@ without a GPU.
 | `engine/qformat.py` | The weight format in Python |
 | `ref/` | Numpy reference of Qwen3.5 and reference token files |
 | `tools/` | Reference and checks for Qwen4 (`q4_ref.py`, `q4_truth.py`, `check_chat.py`), quality evaluation, the trellis encoder |
+| `tools/clocks/` | The clock tuner: `tune.py` searches and checks, `helper.py` sets the offsets as administrator |
 | `ui/` | The chat interface the server hands out: three files, plus a stand-in server for working without a GPU |
 | `bench/` | Microbenchmarks behind the design decisions, the load generator, results in `bench/results/` |
 | `ANALYSIS-AND-MVP-PLAN.md` | The full log: every measurement, decision and dead end, in order |

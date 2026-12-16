@@ -13,3 +13,6 @@ bench/results/server-*.log.out
 # Local working documents (Swedish originals; the English versions are tracked)
 ANALYS-OCH-MVP-PLAN.md
 VIKTFORMAT-UTREDNING.md
+
+# The clock tuner's requests, answers and logs
+tools/clocks/state/
