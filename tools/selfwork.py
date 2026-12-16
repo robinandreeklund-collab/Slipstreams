@@ -48,7 +48,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import proof
 
-BUILDS = int(os.environ.get("SELF_BUILDS") or 0); ROOM_TO_BUILD = threading.Semaphore(BUILDS or 9)
+BUILDS = int(os.environ.get("SELF_BUILDS") or 0); ROOM_TO_BUILD, BUILDING = threading.Semaphore(BUILDS or 9), []
+
+
+def still():
+    """nothing is measured while an engine is being built"""
+    while BUILDING: time.sleep(0.1)
+
+
 LINE, PORT, LIVE, READS, ROOM = "self/35b", 8212, 8260, 5, 22000              # READS, ROOM: turns of reading, and characters read, before the model has to answer
 FORM = ("One or more changes, each in one of these forms.\n"
         "Code inside a kernel you were given, the SEARCH text copied character for character and occurring once in those kernels:\n"
@@ -275,7 +282,7 @@ class Bench(proof.Runner):
         kw = {"quality": True} if any(x in what for x in ("foretold", "floating point", "same in every way")) else {}
         if self.way is not None and self.way < 9:
             i = self.way; self.way += 1; what = f"same tokens? {i + 1} of 9: {self.WAYS[i]}"; kw = {"check": i, "way": self.WAYS[i], "text": self.say(i, self.want[i].split()[:220]) if self.want else ""}
-        self.last = j = self.live.job("run", named(exe), what, **kw); o = super().out(exe, *a, **env); self.live.done(j, o is not None); return o
+        still(); self.last = j = self.live.job("run", named(exe), what, **kw); o = super().out(exe, *a, **env); self.live.done(j, o is not None); return o
     def told(self, what, fn, *a):
         was, self.what = self.what, self.what or what
         try: return fn(*a)
@@ -389,7 +396,7 @@ class Work:
     def serve(self):
         env = dict(self.env, ENGINE_CTX="20480", ENGINE_DRAFTER=self.drafter)
         self.server = subprocess.Popen([os.path.join(self.tree, "engine", "serve-self.exe"), self.pack, "s4", str(self.width), str(PORT)], env=env, cwd=self.tree,
-                                       stdout=subprocess.DEVNULL, stderr=open(os.path.join(self.state, "server.log"), "w"))
+                                       stdout=subprocess.DEVNULL, stderr=open(os.path.join(self.state, "server.log"), "w"), **proof.FAIR)
         for _ in range(120):
             if self.server.poll() is not None: sys.exit("the server did not start: see server.log")
             try: urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=1); self.live.set(chat=True); break
@@ -571,7 +578,10 @@ class Work:
         return r
 
     def build(self, *a):
-        with ROOM_TO_BUILD: return self.build_(*a)
+        BUILDING.append(1)                                       # from the moment it is asked for
+        try:
+            with ROOM_TO_BUILD: return self.build_(*a)
+        finally: BUILDING.pop()
 
     def build_(self, src, tag, main=None):
         """main: another source that includes q4.cu (the server), built around this one"""
@@ -603,7 +613,7 @@ class Work:
     def out(self, exe, prompt, new, *more, **env):
         """what one run prints, or None if it hung or crashed; a pause drops it and it is done again"""
         while True:
-            self.breath(); j = self.live.job("run", named(exe), "each stage by itself" if "--profile" in more else "the step without: " + env["Q4_SKIP"] if "Q4_SKIP" in env else "steps", **({"skip": env["Q4_SKIP"]} if "Q4_SKIP" in env else {})); self.last = j; p = subprocess.Popen([exe, self.pack, "s4", "--tokens", prompt, "--new", str(new), "--ctx", "1024", *more], cwd=self.tree, env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace"); end = time.time() + 90
+            self.breath(); still(); j = self.live.job("run", named(exe), "each stage by itself" if "--profile" in more else "the step without: " + env["Q4_SKIP"] if "Q4_SKIP" in env else "steps", **({"skip": env["Q4_SKIP"]} if "Q4_SKIP" in env else {})); self.last = j; p = subprocess.Popen([exe, self.pack, "s4", "--tokens", prompt, "--new", str(new), "--ctx", "1024", *more], cwd=self.tree, env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace", **proof.FAIR); end = time.time() + 90
             while True:
                 try: out = p.communicate(timeout=0.3)[0]; self.live.done(j, p.returncode == 0); return out if p.returncode == 0 else None
                 except subprocess.TimeoutExpired:

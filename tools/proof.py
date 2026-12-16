@@ -28,6 +28,7 @@ NOISE = {"plain": 0.25, "chat": 0.08, "prefill": 0.26, "turn": 0.11}      # per 
 SCALE, LOSS = 0.10, 0.8                                     # chosen on 136 pairs of known gain, then tried on new ones
 WIDTH, LONGCTX, LEAST = {"prefill": 4096, "turn": 256}, 40960, {"prefill": 6, "turn": 50, "plain": 50, "chat": 50}      # columns a launch, the context, the fewest times a run must give
 draw = random.SystemRandom()
+FAIR = {"creationflags": getattr(subprocess, "NORMAL_PRIORITY_CLASS", 0)}      # an engine that is measured never runs behind other work, even when what started it does
 # Quality: two engines that say different things. Both are held against the same text and the same other model, so each position
 # gives a difference, and blocks of them a mean with an error. ROOM is what a changed engine may lose, with its error on top:
 # nats a token of the text it foretells, and KL to the model in floating point. FALLS: so much worse that no more is asked.
@@ -44,7 +45,7 @@ class Runner:
     def out(self, exe, *args, **env):
         """what a run prints, or None if it crashed or hung"""
         while True:
-            self.wait(); p = subprocess.Popen([os.path.abspath(exe), self.pack, "s4", *args], cwd=self.cwd, env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace"); end = time.time() + 90
+            self.wait(); p = subprocess.Popen([os.path.abspath(exe), self.pack, "s4", *args], cwd=self.cwd, env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace", **FAIR); end = time.time() + 90
             while True:
                 try: o = p.communicate(timeout=0.3)[0]; return o if p.returncode == 0 else None
                 except subprocess.TimeoutExpired:
