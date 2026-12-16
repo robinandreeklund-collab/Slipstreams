@@ -179,7 +179,7 @@ html,body{margin:0;overflow-x:clip;background:#07090a}html{scroll-behavior:smoot
 .s3m.s3m.s3m{display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px}
 .s3n.s3n.s3n{display: flex; flex-wrap: wrap; gap: 16px; font-size: 14px; color: var(--ink2)}
 .s3o.s3o.s3o{width: 12px; height: 12px; border-radius: 3px; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
-.s3p.s3p.s3p{display: grid; grid-template-columns: minmax(96px, 150px) minmax(0, 1fr) 56px; gap: 20px 16px; align-items: center; margin-top: 24px; font-size: 15px}
+.s3p.s3p.s3p{display: grid; grid-template-columns: minmax(84px, 0.8fr) minmax(0, 1.4fr) 52px; gap: 20px 12px; align-items: center; margin-top: 24px; font-size: 15px}
 .s3q.s3q.s3q{display: flex; flex-direction: column; gap: 4px}
 .s3r.s3r.s3r{background: var(--pn2); border-radius: 5px}
 .s3s.s3s.s3s{width: 46.3%; background: var(--ac)}
