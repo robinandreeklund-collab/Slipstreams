@@ -39,7 +39,7 @@ step is written to <state dir>, so a session goes on at the step it had reached.
 start the engine for the chat alone. SELF_LOCK=<script> is a lock shared with other work on the card, taken before
 anything is started on it and given back when it is empty: <script> take <who> <what>, <script> free <who>.
 """
-import concurrent.futures as cf, ctypes, glob, hashlib, http.client, json, os, queue, re, shutil, statistics as st, subprocess, sys, threading, time, urllib.parse, urllib.request
+import concurrent.futures as cf, ctypes, glob, hashlib, http.client, json, os, queue, re, shutil, statistics as st, struct, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import proof
@@ -140,7 +140,7 @@ class Live:
     """What the page shows: a state a new reader gets whole, and every change to it after that."""
     def __init__(self, page, journal, work):
         self.work, self.lock, self.readers, self.page, self.journal = work, threading.Lock(), [], page, journal
-        self.s = {"phase": "nothing is running: choose a goal to start a session", "since": time.time(), "jobs": [], "chat": False, "paused": True, "goal": None, "session": 0, "rounds": 0, "round": 0, "stage": "rest", "active": None, "base_us": None, "tokens": 0, "secs": 0, "peak": 0, "writing": 0, "gpu": None, "cards": []}
+        self.s = {"phase": "nothing is running: choose a goal to start a session", "since": time.time(), "jobs": [], "chat": False, "paused": True, "goal": None, "session": 0, "rounds": 0, "round": 0, "stage": "rest", "active": None, "base_us": None, "tokens": 0, "secs": 0, "peak": 0, "writing": 0, "gpu": None, "map": None, "own": {}, "cards": []}
         me = self
         class H(BaseHTTPRequestHandler):
             def log_message(self, *a): pass
@@ -218,10 +218,10 @@ class Live:
         for q in self.readers:
             try: q.put_nowait(x)
             except queue.Full: pass
-    def job(self, kind, who, what):
+    def job(self, kind, who, what, **kw):
         """something that takes a while has begun: a build, or a run on the card. done() says how it ended"""
         with self.lock:
-            self.jobs += 1; j = {"id": self.jobs, "kind": kind, "who": who, "what": what, "t0": time.time()}; self.s["jobs"] = self.s["jobs"][-79:] + [j]; self.tell({"job": j})
+            self.jobs += 1; j = {"id": self.jobs, "kind": kind, "who": who, "what": what, "t0": time.time(), **kw}; self.s["jobs"] = self.s["jobs"][-79:] + [j]; self.tell({"job": j})
         return j
     def done(self, j, ok, **kw):
         with self.lock: j.update({"t1": time.time(), "ok": ok, **kw}); self.tell({"job": dict(j)})
@@ -246,28 +246,51 @@ def named(exe):
     return f"{m[1]}, experiment {int(m[2]) + 1}" if m else {"base": "the engine as it is", "line": "the engine as it is", "map": "the engine as it is", "chosen": "the chosen engine"}.get(n, n)
 
 
+class Words:
+    """token ids as text, by the table the server has (tools/make_tok.py)"""
+    def __init__(self, pack):
+        self.b = open(os.path.join(pack, "tok.bin"), "rb").read(); at = 12 if struct.unpack_from("<I", self.b, 4)[0] == 2 else 8
+        self.n = struct.unpack_from("<I", self.b, at)[0]; self.at = at + 4; self.blob = self.at + 4 * (self.n + 1)
+    def __call__(self, ids):
+        r = []
+        for x in ids:
+            if x.isdigit() and int(x) < self.n: a, e = struct.unpack_from("<II", self.b, self.at + 4 * int(x)); r.append(self.b[self.blob + a:self.blob + e])
+        return b"".join(r).decode("utf-8", "replace")
+
+
 class Bench(proof.Runner):
     """the proof's runs, each told to the page: when it began and ended, and what its steps took"""
-    live, what, way = None, None, None
+    live, what, way, want, words = None, None, None, None, None
     WAYS = ("a short text", "another text", "with drafts", "the other text with drafts", "a longer prompt, then drafts", "eight conversations at once", "a long prompt, 4,096 at a time", "the same, 256 at a time", "the same, 1,024 at a time")
     def out(self, exe, *a, **env):
         what = self.what or "one run"
-        if self.way is not None and self.way < 9: what = f"same tokens? {self.way + 1} of 9: {self.WAYS[self.way]}"; self.way += 1
-        self.last = j = self.live.job("run", named(exe), what); o = super().out(exe, *a, **env); self.live.done(j, o is not None); return o
+        kw = {}
+        if self.way is not None and self.way < 9:
+            i = self.way; self.way += 1; what = f"same tokens? {i + 1} of 9: {self.WAYS[i]}"; kw = {"check": i, "way": self.WAYS[i], "text": self.say(i, self.want[i].split()[:220]) if self.want else ""}
+        self.last = j = self.live.job("run", named(exe), what, **kw); o = super().out(exe, *a, **env); self.live.done(j, o is not None); return o
     def told(self, what, fn, *a):
         was, self.what = self.what, self.what or what
         try: return fn(*a)
         finally: self.what = was
     def steps(self, exe, metric, which=0, new=900):
         got, t = self.told(UNIT[metric], super().steps, exe, metric, which, new); n = max(1, len(t) // 160)
-        if t: self.live.done(self.last, True, t1=self.last["t1"], metric=metric, us=st.median(t), times=[round(st.median(t[i:i + n]), 1) for i in range(0, len(t), n)])
+        if t: self.live.done(self.last, True, t1=self.last["t1"], metric=metric, us=st.median(t), steps=len(t), times=[round(st.median(t[i:i + n]), 1) for i in range(0, len(t), n)])
         return got, t
     def stages(self, exe, metric): return self.told("where the time goes", super().stages, exe, metric)
     def memory(self, exe): return self.told("the memory it needs", super().memory, exe)
     def checks(self, exe, want=None):
-        self.way = 0
+        self.way, self.want, self.told_of = 0, want, []
         try: return super().checks(exe, want)
         finally: self.way = None
+    def say(self, i, ids): return "   ".join(ids) if i == 5 else self.words(ids)       # the eight conversations are told by their signatures
+    def seen(self, i, got, want):
+        """one of the nine is done: the text, and where another one begins"""
+        g, w = (got or "").split(), (want or got or "").split(); same = got is not None and g == w
+        at = None if same else next((k for k, (x, y) in enumerate(zip(g, w)) if x != y), min(len(g), len(w))); j = self.last
+        kw = {"same": same, "n": len(w), "at": at, "text": self.say(i, w[:220] if same else w[max(0, at - 90):at])}
+        if not same: kw.update(was=self.say(i, w[at:at + 16]), now=self.say(i, g[at:at + 16]) if got is not None else None)
+        self.live.done(j, j["ok"], t1=j["t1"], **kw); self.told_of.append(same)
+        if want is not None and any(c["kernel"] == j["who"] for c in self.live.s["cards"]): self.live.mark(j["who"], checks=list(self.told_of), **({} if same else {"differs": {"way": self.WAYS[i], "at": at, "n": len(w), **{q: kw[q] for q in ("text", "was", "now")}}}))
 
 
 class Work:
@@ -286,7 +309,7 @@ class Work:
         if os.path.exists(p): self.ses = json.load(open(p, encoding="utf-8")); self.goal = self.ses.get("goal", "decode")
         self.env = dict(os.environ); self.env["PATH"] = os.path.join(os.environ["CUDA_PATH"], "bin", "x64") + ";" + self.env["PATH"]
         self.prover = Bench(pack, drafter, self.env, tree, self.breath, self.up.is_set, self.long)
-        self.server = None; self.live = Live(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "self.html"), self.journal, self); self.prover.live = self.live
+        self.server = None; self.live = Live(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ui", "self.html"), self.journal, self); self.prover.live, self.prover.words = self.live, Words(pack)
         if self.ses: self.live.set(goal=self.goal, session=self.ses["id"], phase="paused: the session waits for Continue")
 
     def past(self, kernel=None):
@@ -565,7 +588,7 @@ class Work:
     def out(self, exe, prompt, new, *more, **env):
         """what one run prints, or None if it hung or crashed; a pause drops it and it is done again"""
         while True:
-            self.breath(); j = self.live.job("run", named(exe), "each stage by itself" if "--profile" in more else "a stage left out" if "Q4_SKIP" in env else "steps"); p = subprocess.Popen([exe, self.pack, "s4", "--tokens", prompt, "--new", str(new), "--ctx", "1024", *more], cwd=self.tree, env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace"); end = time.time() + 90
+            self.breath(); j = self.live.job("run", named(exe), "each stage by itself" if "--profile" in more else "the step without: " + env["Q4_SKIP"] if "Q4_SKIP" in env else "steps", **({"skip": env["Q4_SKIP"]} if "Q4_SKIP" in env else {})); self.last = j; p = subprocess.Popen([exe, self.pack, "s4", "--tokens", prompt, "--new", str(new), "--ctx", "1024", *more], cwd=self.tree, env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace"); end = time.time() + 90
             while True:
                 try: out = p.communicate(timeout=0.3)[0]; self.live.done(j, p.returncode == 0); return out if p.returncode == 0 else None
                 except subprocess.TimeoutExpired:
@@ -595,7 +618,10 @@ class Work:
         self.breath(); self.stop()
         if g == "decode":                                        # every stage's own time, and what the step gains when it is left out
             names = re.findall(r"^stage: (.+?)\s*$", self.out(exe, PROMPTS[0], 2, Q4_SKIP="?") or "", re.M)
-            us = lambda skip: float((re.search(r"([\d.]+) best", self.out(exe, PROMPTS[0], 200, Q4_SKIP=skip) or "") or [0, "nan"])[1])
+            def us(skip):
+                m = re.search(r"([\d.]+) best", self.out(exe, PROMPTS[0], 200, Q4_SKIP=skip) or ""); j = self.last
+                if m: self.live.done(j, True, t1=j["t1"], took=float(m[1]), of=len(names))
+                return float(m[1]) if m else float("nan")
             whole = st.median(us("none") for _ in range(3)); alone = self.alone(exe, names); step = self.run(exe, PROMPTS[0], 400)[1]; stages = sorted(([s, whole - us(s), alone.get(s)] for s in names), key=lambda x: -x[1])
         elif g == "size":
             got = self.prover.memory(exe); lines = self.split(src)["q4.cu"].splitlines(); step = got and got[0]; stages = [[f"line {n}", mb, lines[n - 1].strip()[:700]] for n, mb in sorted(got[1], key=lambda x: -x[1])[:14]] if got else []
@@ -763,7 +789,7 @@ class Work:
             picks = sorted(GOALS[self.goal][0], key=lambda k: sum(x["kernel"] == k for x in self.past()))[:count]
             ck = {"n": n, "session": self.ses["id"], "src": src, "state": {k: {"kernel": k, "stage": ", ".join(PARTS[k][1]), "errors": [], "tries": 0} for k in picks}, "want": None, "pairs": {}, "cards": [], "tokens": 0, "secs": 0, "peak": 0}
         self.ck = ck; state = ck["state"]; self.known = self.tried(src); file = lambda tag: os.path.join(self.tree, "engine", f"self_{tag}.exe")
-        self.live.set(round=n, cards=ck["cards"], tokens=ck["tokens"], secs=ck["secs"], peak=ck["peak"], active=None, stage="plan", phase=f"round {n}: starting the engine"); self.where = self.map(src)
+        self.live.set(round=n, cards=ck["cards"], tokens=ck["tokens"], secs=ck["secs"], peak=ck["peak"], active=None, stage="plan", phase=f"round {n}: starting the engine"); self.where = self.map(src); self.live.set(map={"step": self.where["step"], "stages": [[s, v] for s, v, _ in self.where["stages"] if v == v], "unit": "MB" if self.goal == "size" else "us"}, own={k: PARTS[k][1] for k in state})
         ready = lambda c: c.get("built") and os.path.exists(file(c["kernel"]))
         def asked(fn, turn, left):
             """the model works on several parts at once; if the engine stops answering it is started again, and each talk goes on at the turn it had reached"""

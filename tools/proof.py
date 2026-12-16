@@ -83,9 +83,11 @@ class Runner:
         try: return self.said(exe, want)
         finally: self.env = was
 
+    def seen(self, i, got, want): pass                       # for who wants to follow the checks as they are made
+
     def said(self, exe, want):
         r = []
-        def add(x): r.append(x); return x is not None and (want is None or want[len(r) - 1] == x)
+        def add(x): r.append(x); self.seen(len(r) - 1, x, want[len(r) - 1] if want else None); return x is not None and (want is None or want[len(r) - 1] == x)
         ok = add(self.text(exe, TEXTS[0], 200)) and add(self.text(exe, TEXTS[1], 200)) and add(self.text(exe, TEXTS[0], 600, True)) and add(self.text(exe, TEXTS[1], 300, True))
         if not ok: return r
         long = ",".join([TEXTS[0]] + ((want or r)[2]).split()[:600]) + ",248046,198," + ",".join(map(str, ROLE)) + ",7734,1206,4838,264,2716,6160,13,248046,198,248045,74455,198"      # a prompt read in wide launches, then drafted
