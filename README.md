@@ -336,7 +336,8 @@ Nothing is timed before it matches an independent implementation.
 | Qwen3.5 engines | A numpy reference (`ref/qwen35_ref.py`) and TensorFold's output | Same tokens on the reference prompts |
 | Server under load | Each request run alone | Identical tokens, whatever else is in the batch |
 | Qwen4 reference (`tools/q4_ref.py`) | transformers, on the real checkpoint | Same tokens, residual norms within 1.3e-6 |
-| Qwen4 tokenizer | The model's own tiktoken encoding, 9,518 strings | 455,240 tokens, 0 mismatches |
+| Tokenizer (`tools/tok_suite.py`) | The models' own tokenizers, 13,742 strings each for Qwen4 and Qwen3.5 | 1.1 million tokens each, 0 mismatches |
+| Tokenizer, text that never splits | The plain merge rule, 1,440 pieces; and the time for 100 kB | 0 differ; at most 20 ms |
 | Qwen4 chat protocol | The model's chat template, 3,000 conversations | 500,983 tokens, 0 mismatches |
 | Qwen4 engine (`engine/q4.cu`) | The reference with the engine's integer arithmetic, layer by layer on the same input | Median relative difference 6e-8, all generated tokens equal |
 | Qwen4 batching | 40 streams with different prompts against runs alone | Identical tokens |
@@ -366,6 +367,13 @@ engine\v2.exe <packed dir> <new tokens> <streams, multiple of 8> <prompt token i
 nvcc -O3 -std=c++17 -arch=sm_120 -I engine -o engine\serve.exe engine\serve.cu
 python tools\make_tok.py <model dir with tokenizer.json> <packed dir>
 engine\serve.exe <packed dir> <slots> [port, default 8212]
+```
+
+The tokenizer has a test suite of its own, which needs the processor only: the ids against the model's tokenizer, text that
+never splits, and that the code is plain 64-bit x86, for AMD and Intel alike. It has been run on an AMD processor.
+
+```
+python tools\tok_suite.py <model dir> <packed dir> [<model dir> <packed dir> ...]
 ```
 
 **Qwen4**

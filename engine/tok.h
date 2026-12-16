@@ -168,10 +168,41 @@ struct Tok {
         return e;                                                     // \s+
     }
 
+    // A LONG PIECE. bpe() below looks through the whole piece for every merge, which is the fastest way for a word and takes
+    // seconds for text that never splits: Thai, Chinese without punctuation, DNA, a line of one character. Here the pairs
+    // wait in a heap, lowest rank first and leftmost among equals, and the symbols are a linked list: the same merges in the
+    // same order, in n log n. Plain C++, as all of this file: nothing that one maker's processor has and another's lacks.
+    static constexpr size_t HEAP_OVER = 128;
+    void bpe_long(const std::string &w, std::vector<int> &out) const {
+        struct Pair { uint32_t rank, at, a, b, id; };
+        const auto later = [](const Pair &x, const Pair &y) { return x.rank != y.rank ? x.rank > y.rank : x.at > y.at; };
+        const uint32_t n = (uint32_t)w.size(), GONE = 0xffffffffu;
+        std::vector<uint32_t> id(n), next(n), prev(n); std::vector<Pair> heap; heap.reserve(n);
+        for (uint32_t i = 0; i < n; ++i) { id[i] = byte_id[(unsigned char)w[i]]; next[i] = i + 1; prev[i] = i ? i - 1 : n; }
+        const auto look = [&](uint32_t p) {                           // the pair that starts at p, if it can be merged
+            if (p >= n || next[p] >= n) return false;
+            const auto it = merge.find((uint64_t)id[p] << 32 | id[next[p]]);
+            if (it != merge.end()) heap.push_back(Pair{it->second.rank, p, id[p], id[next[p]], it->second.id});
+            return it != merge.end();
+        };
+        for (uint32_t i = 0; i < n; ++i) look(i);
+        std::make_heap(heap.begin(), heap.end(), later);
+        while (!heap.empty()) {
+            std::pop_heap(heap.begin(), heap.end(), later); const Pair m = heap.back(); heap.pop_back();
+            if (id[m.at] != m.a || next[m.at] >= n || id[next[m.at]] != m.b) continue;    // one of the two has been merged since
+            const uint32_t gone = next[m.at]; id[m.at] = m.id; id[gone] = GONE; next[m.at] = next[gone];
+            if (next[gone] < n) prev[next[gone]] = m.at;
+            if (look(m.at)) std::push_heap(heap.begin(), heap.end(), later);
+            if (look(prev[m.at])) std::push_heap(heap.begin(), heap.end(), later);
+        }
+        for (uint32_t p = 0; p < n; p = next[p]) out.push_back((int)id[p]);
+    }
+
     void bpe(const std::string &w, std::vector<int> &out) {
         const auto hit = cache.find(w);
         if (hit != cache.end()) { out.insert(out.end(), hit->second.begin(), hit->second.end()); return; }
         if (tik) { const auto wh = whole.find(w); if (wh != whole.end()) { out.push_back(wh->second); return; } }
+        if (w.size() > HEAP_OVER) { bpe_long(w, out); return; }
         std::vector<int> ids(w.size());
         for (size_t i = 0; i < w.size(); ++i) ids[i] = (int)byte_id[(unsigned char)w[i]];
         while (ids.size() > 1) {

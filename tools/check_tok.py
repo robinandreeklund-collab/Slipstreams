@@ -37,6 +37,14 @@ for _ in range(3000):
     cases.append("".join(rnd.choice(pool) for _ in range(rnd.randrange(1, 40))))
 for _ in range(1500):
     cases.append("".join(rnd.choice(" \t\n\r'abcSTdlLvVeEmMrR.,1x\u00e5\u0301<|>") for _ in range(rnd.randrange(1, 24))))
+# Long text that never splits, which tok.h merges in another way than a word (bpe_long): on both sides of 128 bytes, and far over.
+long_ = [list("ACGT"), [chr(c) for c in range(97, 123)], ["ภาษา", "เป็น", "ระ", "ที่", "เสียง"], [chr(c) for c in range(0x4e00, 0x5a00)], [chr(c) for c in range(0x3041, 0x3097)], ["="], [" "], ["\n"], list("-=.*#/|"), ["😀", "👍", "🏽"]]
+for parts in long_:
+    for n in [124, 125, 126, 127, 128, 129, 130, 131, 132] + [rnd.randrange(100, 4000) for _ in range(20)] + [20000]:
+        s = ""
+        while len(s.encode("utf-8")) < n:
+            s += "".join(rnd.choice(parts) for _ in range(max(1, (n - len(s.encode("utf-8"))) // 16)))
+        cases.append(s); cases.append("so " + s + " end")
 d = tempfile.mkdtemp()
 with open(d + "/in.bin", "wb") as f:
     f.write(struct.pack("<I", len(cases)))
