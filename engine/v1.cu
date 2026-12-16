@@ -6,8 +6,14 @@
 // The decode loop lives on the GPU: argmax writes the next token straight into the embed kernel's input,
 // the host enqueues every step and reads the tokens only after the last one.
 #include <cuda_runtime.h>
+// Programmatic launch: a kernel waits for the one before it and then releases the next, whose blocks are placed while this one
+// runs. Nothing at all in a graph with ordinary edges; pdl_graph turns them. sm_90 and later have the instructions.
 #ifndef PDL_WAIT
-#define PDL_WAIT()                                           // q4.cu: wait for the kernel before (programmatic launch)
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
+#define PDL_WAIT() do { asm volatile("griddepcontrol.wait;" ::: "memory"); unsigned sms_; asm("mov.u32 %0, %%nsmid;" : "=r"(sms_)); if (gridDim.x * gridDim.y * gridDim.z <= sms_) asm volatile("griddepcontrol.launch_dependents;"); } while (0)
+#else
+#define PDL_WAIT()
+#endif
 #endif
 #include <cstring>
 #include <algorithm>
@@ -67,6 +73,24 @@
 #ifndef M_UNTIED_HEAD
 #define M_UNTIED_HEAD 0     // 1: the output head is a matrix of its own ("head" in the weight stream), 0: the embedding
 #endif
+// A captured graph's edges between two kernels made programmatic (V2_PDL=0: left as they are). Every kernel of it must begin with
+// PDL_WAIT or PDL_SYNC, also on the way to an early return, and before it reads what the kernel before wrote. Only for few
+// streams and small matrices: 2B, one stream, 933 -> 867 us a step, 16 streams 1,298 -> 1,289, 32 slower; 9B gains nothing.
+static void pdl_graph(cudaGraph_t g, int cols) {
+    static const int most = getenv("V2_PDL") ? atoi(getenv("V2_PDL")) : M_H <= 2048 ? 16 : 0;   // streams at most
+    if (cols > most) return;
+    static const bool can = [] { int d; cudaDeviceProp pr; return cudaGetDevice(&d) == cudaSuccess && cudaGetDeviceProperties(&pr, d) == cudaSuccess && pr.major >= 9; }(); if (!can) return;
+    size_t n = 0; if (cudaGraphGetEdges(g, nullptr, nullptr, nullptr, &n) != cudaSuccess) return;
+    std::vector<cudaGraphNode_t> f(n), t(n), rf, rt; std::vector<cudaGraphEdgeData> d(n), od, pd; cudaGraphGetEdges(g, f.data(), t.data(), d.data(), &n);
+    cudaGraphEdgeData p = {}; p.from_port = cudaGraphKernelNodePortProgrammatic; p.type = cudaGraphDependencyTypeProgrammatic;
+    for (size_t i = 0; i < n; ++i) {
+        cudaGraphNodeType a, b; cudaGraphNodeGetType(f[i], &a); cudaGraphNodeGetType(t[i], &b);
+        if (a == cudaGraphNodeTypeKernel && b == cudaGraphNodeTypeKernel && !d[i].type && !d[i].from_port) { rf.push_back(f[i]); rt.push_back(t[i]); od.push_back(d[i]); pd.push_back(p); }
+    }
+    if (rf.empty()) return;
+    if (cudaGraphRemoveDependencies(g, rf.data(), rt.data(), od.data(), rf.size()) != cudaSuccess || cudaGraphAddDependencies(g, rf.data(), rt.data(), pd.data(), rf.size()) != cudaSuccess) { fprintf(stderr, "pdl_graph: the graph's edges could not be changed\n"); exit(1); }
+}
+
 constexpr int H = M_H, V = 248320, LAYERS = M_LAYERS, INTER = M_INTER;
 // DeltaNet: KH key heads (q and k), LH value heads = heads of the recurrent state; key head h / VPK serves value
 // head h. conv columns: [q KH x LD | k KH x LD | v LH x LD].

@@ -178,3 +178,25 @@ ONE THING NOTICED AND NOT CHASED
 The 9B's floor samples are bimodal: 2,629.9 / 2,657.8 / 2,665.8 / 2,670.7 against 2,825.6 / 2,826.8, two clusters
 about 160 us apart with nothing between them. Six samples is too few to call it, and it is the reason the 9B's floor
 is 7.5 % where the 2B's is 2.7 %. Worth a look with more runs before any 9B figure is quoted to three digits.
+
+MEASURED (2026-12-16), ON A QUIET CARD: 2B GAINS, 9B DOES NOT
+------------------------------------------------------------
+Not ENGINE_PDL, which reaches the kernels started through go() alone: the edges of the captured graph are made programmatic
+(pdl_graph in v1.cu, as q4.cu has had them), and every kernel of the step waits first and then releases the next. Two rules
+for who releases: every kernel, or only a grid of at most one block a multiprocessor. us a step, 400 tokens, two runs each
+within 0.5 % except 9B at one stream (2 %):
+
+  streams                    1       8      16      32
+  2B  ordinary edges       933   1,106   1,298   1,697
+      small grids release  867   1,069   1,289   1,729
+      every kernel         889   1,067   1,280   1,858
+  9B  ordinary edges     2,680   3,163   3,909   5,220
+      small grids release 2,701  3,224   3,994   5,160
+      every kernel       2,830   3,503   4,148   5,157
+
+So: small grids release, for 2B up to 16 streams; off for 9B (V2_PDL sets the most streams it is used for, 0 for never).
+It found one read that had only been right by luck of the order: k_mmq looked up its list of rows before it waited, and the list
+is written by the kernel before. With programmatic edges 2B's first token was wrong. The wait comes first now, and the
+tokens and margins of 400 steps are those of the ordinary graph at 1, 8 and 16 streams.
+Over HTTP, 2B with its draft head, eight prompts of 400 tokens, two runs: alone 1,522 and 1,516 -> 1,580 and 1,581 tokens a second,
+eight at once 5,803 and 5,831 -> 6,087 and 6,056. The same texts, and all 24 of the crowded replies those given alone. 9B: 372 and 371.

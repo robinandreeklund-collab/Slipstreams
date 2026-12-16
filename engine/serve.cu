@@ -42,7 +42,7 @@
 
 // ---------------------------------------------------------------- slot control on the device
 struct Ctl { int force, flags; Samp sp; };                   // flags: 1 = new sequence, 2 = held (empty, or its prompt is being ingested in chunks), 4 = take sp; 1 takes it too
-__global__ void k_slot_ctl(const Ctl *ctl, int *tok, int *st, Samp *samp) {
+__global__ void k_slot_ctl(const Ctl *ctl, int *tok, int *st, Samp *samp) { PDL_WAIT();
     const int b = threadIdx.x; const Ctl c = ctl[b]; int *sb = st + b * 256;
     if (c.force >= 0) tok[b] = c.force;
     if (c.flags & 1) { sb[0] = 0; sb[1] = 0; }
@@ -52,7 +52,7 @@ __global__ void k_slot_ctl(const Ctl *ctl, int *tok, int *st, Samp *samp) {
 // Clears the per-slot DeltaNet state of the slots that start a new sequence: conv history, state rows, pending terms.
 // The attention cache needs nothing: it is read only below the slot's position.
 struct ResetTab { uint32_t *p[5]; uint32_t words[5]; };
-__global__ void k_slot_reset(const ResetTab *tab, const Ctl *ctl, int B, int parts) {
+__global__ void k_slot_reset(const ResetTab *tab, const Ctl *ctl, int B, int parts) { PDL_WAIT();
     const ResetTab t = tab[blockIdx.x / parts]; const int part = blockIdx.x % parts;
     for (int b = 0; b < B; ++b) {
         if (!(ctl[b].flags & 1)) continue;
@@ -65,7 +65,7 @@ __global__ void k_slot_reset(const ResetTab *tab, const Ctl *ctl, int B, int par
 }
 
 // The same for the slots whose first chunk this is (the segments marked first), in the chunk graph.
-__global__ void k_pf_reset(const ResetTab *tab, const PfTab *pf, int *st, int parts) {
+__global__ void k_pf_reset(const ResetTab *tab, const PfTab *pf, int *st, int parts) { PDL_WAIT();
     const ResetTab t = tab[blockIdx.x / parts]; const int part = blockIdx.x % parts, ns = pf->nseg;
     for (int sg = 0; sg < ns; ++sg) {
         const Pf p = pf->seg[sg]; if (!p.first) continue;
@@ -81,21 +81,21 @@ __global__ void k_pf_reset(const ResetTab *tab, const PfTab *pf, int *st, int pa
 // Mailboxes in pinned host memory that the device addresses directly: the control array is read and
 // the picks are written by these two kernels, and the host sees a step finish as a new number in the mailbox, so a
 // step is nothing but kernels and the host makes no call to learn that it is done.
-__global__ void k_mail_in(const Ctl *mail, Ctl *ctl) { ctl[threadIdx.x] = mail[threadIdx.x]; }
+__global__ void k_mail_in(const Ctl *mail, Ctl *ctl) { PDL_WAIT(); ctl[threadIdx.x] = mail[threadIdx.x]; }
 // The pass of a lone request: in and out through one mapped mailbox, so the host spins instead of waiting on the
 // stream (the same trick the step graphs use; a blocking wait costs more than the pass's own slack).
 struct PairBox { int tok[2], pos[2], force[2], pick[2], draft[2], seq, pad[3]; };
-__global__ void k_pair_in(const PairBox *m, int *tok, int *st, int *mst, int *force) {
+__global__ void k_pair_in(const PairBox *m, int *tok, int *st, int *mst, int *force) { PDL_WAIT();
     const int c = threadIdx.x;
     tok[c] = m->tok[c]; st[c * 256] = m->pos[c]; mst[c * 256] = m->pos[c]; force[c] = m->force[c];
 }
-__global__ void k_pair_out(const int *pick, const int *draft, PairBox *m, int want) {
+__global__ void k_pair_out(const int *pick, const int *draft, PairBox *m, int want) { PDL_WAIT();
     const int c = threadIdx.x;
     m->pick[c] = pick[c]; m->draft[c] = draft[c];
     __threadfence_system();
     if (c == 0) m->seq = want;
 }
-__global__ void k_mail_out(const int *tok, int *mail, int n, int *counter) {
+__global__ void k_mail_out(const int *tok, int *mail, int n, int *counter) { PDL_WAIT();
     if ((int)threadIdx.x < n) mail[16 + threadIdx.x] = tok[threadIdx.x];
     __syncthreads();
     if (threadIdx.x == 0) { const int c = *counter + 1; *counter = c; mail[0] = c; }
@@ -151,7 +151,7 @@ struct Server {
         bt.step(true);
         k_mtp_tok<<<1, 2, 0, cap>>>(bt.ppick, bt.mforce, bt.mtok); bt.mtp_step();
         k_pair_out<<<1, 2, 0, cap>>>(bt.ppick, bt.mpick, pmail_dev, ++pair_seq);
-        CK(cudaStreamEndCapture(cap, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(cap, &g)); pdl_graph(g, bt.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         bt.base.s = keep; bt.pair = 0;
         return ge;
     }
@@ -270,7 +270,7 @@ struct Server {
         k_pf_reset<<<n_delta * 32, 256, 0, cap>>>(tab_dev, bt.pf, bt.st, 32);
         bt.prefill_chunk();
         if (pair_on) bt.mtp_prefill();
-        CK(cudaStreamEndCapture(cap, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(cap, &g)); pdl_graph(g, bt.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         bt.base.s = keep;
         return pf_graphs[n] = ge;
     }
@@ -335,7 +335,7 @@ struct Server {
         bt.sample = samp; bt.step(head); bt.sample = false;
         if (mapped) { int *d; CK(cudaHostGetDevicePointer(&d, mail_tok[par], 0)); k_mail_out<<<1, std::max(n, 32), 0, cap>>>(bt.tok, d, head ? n : 0, counter_dev); }
         else if (head) CK(cudaMemcpyAsync(mail_tok[par] + 16, bt.tok, n * sizeof(int), cudaMemcpyDeviceToHost, cap));
-        CK(cudaStreamEndCapture(cap, &g)); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(cap, &g)); pdl_graph(g, bt.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         bt.base.s = keep;
         return graphs[k] = ge;
     }

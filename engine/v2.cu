@@ -276,6 +276,7 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
     // glist: the grid runs over selected sets of 16 rows instead of all of them (the exact rows of the two-stage
     // output layer). The weights and the row ids follow the list; where the result goes does not, so a merge over
     // the grid stays a merge over the list.
+    if (glist) PDL_WAIT();                                   // the list is the work of the kernel before
     const int gl = glist ? glist[rs] : rs;
     const bool dead = gl < 0;                                // a slot the list does not use: nothing is written for it
     const int rsg = dead ? 0 : gl;
@@ -289,7 +290,7 @@ __global__ void k_mmq(const unsigned char *T, const signed char *x8, const float
         #pragma unroll
         for (int c = 0; c < CW / 4; ++c) { const uint4 v = q0[c * 32]; w0[4 * c] = v.x; w0[4 * c + 1] = v.y; w0[4 * c + 2] = v.z; w0[4 * c + 3] = v.w; }
     }
-    PDL_WAIT();
+    if (!glist) PDL_WAIT();
     if (PRE == 4 || PRE == 8) {                              // the activation of the gate and up product, for every column
         constexpr int E4 = PRE == 8 ? 8 : 16;                // values a thread: the block has K / E4 threads
         float *xs = (float *)ipart;
@@ -2926,6 +2927,7 @@ struct Batch {
                 if (t == cudaGraphNodeTypeKernel) ++kern; else if (t == cudaGraphNodeTypeMemcpy || t == cudaGraphNodeTypeMemset) ++cpy; else ++other; }
             printf("GRAPH: a step is %zu nodes - %d kernels, %d copies, %d other; %.1f a layer\n", n, kern, cpy, other, (double)kern / LAYERS);
         }
+        pdl_graph(g, B);
         CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         return ge;
     }
@@ -2963,7 +2965,7 @@ int main(int argc, char **argv) {
             cudaGraph_t g;
             CK(cudaStreamBeginCapture(bt.base.s, cudaStreamCaptureModeGlobal));
             bt.prefill(c.n, c.head);
-            CK(cudaStreamEndCapture(bt.base.s, &g)); CK(cudaGraphInstantiate(&c.g, g, 0)); CK(cudaGraphDestroy(g));
+            CK(cudaStreamEndCapture(bt.base.s, &g)); pdl_graph(g, bt.B); CK(cudaGraphInstantiate(&c.g, g, 0)); CK(cudaGraphDestroy(g));
         }
         std::vector<int> stH((size_t)Bp * 256), tokH(Bp);
         int first = -1; std::vector<double> times;
@@ -3302,7 +3304,7 @@ int main(int argc, char **argv) {
                 }
             }
             CK(cudaMemcpyAsync(mail->pick, bt.ppick, nc * sizeof(int), cudaMemcpyDeviceToHost, s));
-            CK(cudaStreamEndCapture(s, &g)); CK(cudaGraphInstantiate(&pass[c], g, 0)); CK(cudaGraphDestroy(g));
+            CK(cudaStreamEndCapture(s, &g)); pdl_graph(g, B); CK(cudaGraphInstantiate(&pass[c], g, 0)); CK(cudaGraphDestroy(g));
         }
         std::vector<int> G;
         int p = 0, x = prompt[0], passes = 0, pairs = 0, held = 0; unsigned long long rng = 88172645463325252ull;
@@ -3407,7 +3409,7 @@ int main(int argc, char **argv) {
         k_copy_tab<<<nt * 8, 256, 0, s>>>(save_dev, 8);
         bt.prefill_chunk(true);
         CK(cudaMemcpyAsync(mail->pick, bt.cpick, C * sizeof(int), cudaMemcpyDeviceToHost, s));
-        CK(cudaStreamEndCapture(s, &g)); CK(cudaGraphInstantiate(&pass, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(s, &g)); pdl_graph(g, B); CK(cudaGraphInstantiate(&pass, g, 0)); CK(cudaGraphDestroy(g));
         std::vector<int> known(prompt), G, all(prompt);       // G: the tokens found; all: prompt + G, what a copy guess searches
         int p = 0, passes = 0, restores = 0, guessed = 0, held = 0, passes0 = 0; size_t g0 = 0; unsigned long long rng = 88172645463325252ull;
         auto ta = clk::now();
