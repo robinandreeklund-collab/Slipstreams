@@ -1838,3 +1838,24 @@ Tried and left out: the softmax in portions of 64, 128, 512 or 1,024 columns ins
 4,096 columns. 16-bit outputs of the first products: no gain.
 The card is at its power limit while it reads (590 to 640 W of 600, 2,720 to 2,780 MHz instead of 2,977), which is why some kernels that
 were quicker alone gave nothing in the whole. What helps now is less work and less traffic.
+
+Reading a prompt, 11: the residual streams in 16 bits (2026-12-16)
+------------------------------------------------------------------
+A column's four residual streams of 2,048 values are read and written by every gate, 80 times a launch. Whatever is written to them
+is now rounded to a 16-bit float, in a step, a draft and a prompt of any width alike, and a wide launch keeps them so in memory
+(Q4_HS16, 0 for the former arithmetic). So the numbers change, the same way on every path.
+Quality, with the rounding against without, both reading the same texts, positions where the model's pick is the text's next token:
+  ten texts of the corpus the weights were calibrated on     327,680 positions    -0.010 +- 0.022 points
+  six texts of a software manual, not calibrated on          196,608              +0.011 +- 0.029
+  together                                                   524,288              -0.002 +- 0.018
+The rule was set before: in if the change is above -0.04 or within one standard error of zero. KL to the 16-bit model on 48 short texts:
+0.0649, against 0.0658 before (paired -0.0010 +- 0.0010).
+The quality run was made with a build that rounds and still stores 32 bits. The build that stores 16 has the same signatures, at
+1,024 and 4,096 columns on two texts of 32K and at 4,096 on 128K.
+Signatures, new for every path: 9e200cc8 at 128, 256, 512, 1,024, 2,048 and 4,096 columns on 32K, 84628c4c at 1,024, 2,048 and 4,096
+on 128K; 200 picks of 200 the steps' at nine widths from 2 to 1,024.
+ms per launch of 4,096 columns: 32K 140.5 -> 134.3 (33.6 per 1,024), 128K 146.9 -> 143.2.
+Over HTTP, time to the first token: 32K 1.16 -> 1.10 s, 128K 4.82 -> 4.60 s; a conversation's next turn 21 ms. A step: 2,197 -> 2,186 us.
+Checked as before: 60 of 60 continued replies those of a cold read (54 of them continued), 28 of 28 in every way of running,
+88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 779 / 1,052 / 1,441 / 1,734 tokens a second. Free with eight slots: 3.9 GB.

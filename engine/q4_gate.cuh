@@ -94,7 +94,7 @@ __global__ void __launch_bounds__(128) k4_mix_in_wf(float *hs, const float *hcn,
         const size_t base = (size_t)b * K4 + (size_t)gq * G;
         float4 a[M];
         #pragma unroll
-        for (int m = 0; m < M; ++m) a[m] = *(const float4 *)(hs + base + m * 512 + i0);
+        for (int m = 0; m < M; ++m) a[m] = HS16 ? hwide4(((const ushort4 *)hs)[(base + m * 512 + i0) / 4]) : *(const float4 *)(hs + base + m * 512 + i0);
         if (WB) {
             float4 s[MS];
             if (WB == 1) {
@@ -121,7 +121,7 @@ __global__ void __launch_bounds__(128) k4_mix_in_wf(float *hs, const float *hcn,
             for (int m = 0; m < M; ++m) {
                 const float4 d = s[m % MS]; const float k = in[m / MS];
                 a[m].x = fmaf(k, d.x, a[m].x); a[m].y = fmaf(k, d.y, a[m].y); a[m].z = fmaf(k, d.z, a[m].z); a[m].w = fmaf(k, d.w, a[m].w);
-                *(float4 *)(hs + base + m * 512 + i0) = a[m];
+                if (HS16) { const ushort4 z = hnarrow4(a[m]); ((ushort4 *)hs)[(base + m * 512 + i0) / 4] = z; a[m] = hwide4(z); } else *(float4 *)(hs + base + m * 512 + i0) = a[m];
             }
         }
         float ss[2] = {0, 0};
@@ -188,10 +188,10 @@ __global__ void k4_mix_ux(const uint2 *am, const float *hs, const float *hinv, c
     #pragma unroll 1
     for (int x = threadIdx.x; x < nb * (JV / 4); x += blockDim.x) {
         const int b = x / (JV / 4), v = x % (JV / 4) * 4, j = jb * 16 + v; const size_t co = c0 * 8 + b;
-        const float4 *h = (const float4 *)(hs + co * K4 + j), *cw = (const float4 *)(hcn + j), *f = (const float4 *)(fac + (size_t)b * nHC * JV + v); const float4 iv = *(const float4 *)(hinv + co * nHC);
+        const size_t h0 = (co * K4 + j) / 4; const float4 *cw = (const float4 *)(hcn + j), *f = (const float4 *)(fac + (size_t)b * nHC * JV + v); const float4 iv = *(const float4 *)(hinv + co * nHC);
         float4 hh[nHC], cc[nHC];
         #pragma unroll
-        for (int s = 0; s < nHC; ++s) { hh[s] = h[s * (nH / 4)]; cc[s] = cw[s * (nH / 4)]; }
+        for (int s = 0; s < nHC; ++s) { hh[s] = HS16 ? hwide4(((const ushort4 *)hs)[h0 + s * (nH / 4)]) : ((const float4 *)hs)[h0 + s * (nH / 4)]; cc[s] = cw[s * (nH / 4)]; }
         const float in[4] = {iv.x, iv.y, iv.z, iv.w}; float4 o = make_float4(0, 0, 0, 0);
         #pragma unroll
         for (int s = 0; s < nHC; ++s) {
