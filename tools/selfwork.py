@@ -969,8 +969,17 @@ class Work:
             exe, err = self.build(text, tag)
             if exe: R.setdefault("built", {})[tag] = self.sign(text, {}); self.keep_ses()
             return exe, err
-        base, err = made("base", src)
-        if not base: sys.exit("the engine as it is does not build: " + err)
+        texts = {"base": src, **{f"p{x['id']}": self.put(src, x["new"]) for x in todo if str(x["id"]) not in R["each"] and all(self.get(src, k) == v for k, v in x["was"].items())}}
+        signs, failed = {t: self.sign(x, {}) for t, x in texts.items()}, {}; new = [t for t in texts if not (os.path.exists(file(t)) and R.get("built", {}).get(t) == signs[t])]
+        if new:                                                  # all at once, before anything is measured
+            self.live.set(phase=f"the review: building {len(new)} engines")
+            with cf.ThreadPoolExecutor(9) as pool: got = dict(zip(new, pool.map(lambda t: self.build(texts[t], t), new)))
+            for t, (exe, err) in got.items():
+                if exe: R.setdefault("built", {})[t] = signs[t]
+                else: failed[t] = err
+            self.keep_ses()
+        base = None if "base" in failed else file("base")
+        if not base: sys.exit("the engine as it is does not build: " + failed["base"])
         if not fixed:
             self.live.set(phase="the review: the engine as it is is measured first", stage="check"); self.live.card("the engine as it is", "what the group is held against"); why, _ = self.measured("the engine as it is", base, start)
             if why == "it crashed": sys.exit("the engine as it is cannot be scored")
@@ -978,10 +987,10 @@ class Work:
         for x in todo:                                           # by itself: does its text hold together, and is it as good?
             i, name = str(x["id"]), names[x["id"]]
             if i in R["each"]: e = R["each"][i]; x["would"] = e["would"]; self.live.mark(name, status=e["why"] or "as good by itself", quality=e["quality"]); continue
-            why, q = None, {}; self.live.set(active=name, stage="build", phase=f"the review: {name} by itself"); self.live.mark(name, status="being built")
+            why, q = None, {}; self.live.set(active=name, stage="build", phase=f"the review: {name} by itself"); self.live.mark(name, status="its turn")
             if any(self.get(src, k) != v for k, v in x["was"].items()): why = "the engine has changed there since"
             else:
-                exe, err = made(f"p{i}", self.put(src, x["new"])); self.live.set(stage="check")
+                exe = None if f"p{i}" in failed else file(f"p{i}"); self.live.set(stage="check")
                 if not exe: why = "it does not build"
                 else: self.live.mark(name, status="its quality is measured"); why, q = self.measured(name, exe, start)
                 if not why: self.live.mark(name, status="a quick look at its speed"); x["would"], why = self.glance(base, exe)
