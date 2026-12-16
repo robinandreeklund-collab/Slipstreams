@@ -602,7 +602,7 @@ struct Server {
                 btok0 = ntok;
             }
             std::unique_lock<std::mutex> g(sh.mx);
-            if (last_reply && sh.jobs.empty() && !sh.cv.wait_for(g, std::chrono::duration<double, std::milli>(ahead_ms), [&] { return !sh.jobs.empty(); })) { g.unlock(); read_ahead(); continue; }
+            if (last_reply && sh.jobs.empty() && !sh.cv.wait_for(g, std::chrono::duration<double, std::milli>(ahead_ms), [&] { return !sh.jobs.empty(); })) { g.unlock(); last = busy0 = clk::now(); tok0 = btok0 = ntok; steps0 = nsteps; bsteps0 = nsteps + pass_steps; read_ahead(); continue; }
             sh.cv.wait(g, [&] { return !sh.jobs.empty(); });
             last = busy0 = clk::now(); tok0 = btok0 = ntok; steps0 = nsteps; bsteps0 = nsteps + pass_steps;
         }

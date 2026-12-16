@@ -1017,7 +1017,7 @@ struct Server4 {
                 btok0 = ntok;
             }
             std::unique_lock<std::mutex> g(sh.mx);
-            if (said && sh.jobs.empty() && !sh.cv.wait_for(g, std::chrono::duration<double, std::milli>(ahead_ms), [&] { return !sh.jobs.empty(); })) { g.unlock(); read_ahead(); continue; }
+            if (said && sh.jobs.empty() && !sh.cv.wait_for(g, std::chrono::duration<double, std::milli>(ahead_ms), [&] { return !sh.jobs.empty(); })) { g.unlock(); last = busy0 = clk::now(); tok0 = btok0 = ntok; steps0 = bsteps0 = nsteps; read_ahead(); continue; }
             sh.cv.wait(g, [&] { return !sh.jobs.empty(); });
             // Requests sent together arrive a few hundred microseconds apart. From idle, wait until none has come for
             // half a millisecond (at most 4 ms), so that they start together and stay in step with each other.
