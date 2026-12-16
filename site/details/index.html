@@ -376,7 +376,7 @@
         <tbody>
           <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen3.5-2B</th><td>Working</td><td>Done</td><td>Done</td><td>Done</td></tr>
           <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen3.5-9B</th><td>Working</td><td>Done</td><td>Done</td><td>Done</td></tr>
-          <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen4-35B-A3B</th><td class="wip">In progress</td><td>Done for text, checked on the real weights</td><td>Packed at 4 bits, calibrated through the engine</td><td>Done, greedy decoding</td></tr>
+          <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen4-35B-A3B</th><td>Working for text</td><td>Done for text, checked on the real weights; images and video are missing</td><td>Packed at 4 bits, calibrated through the engine</td><td>Done with greedy decoding; sampling is missing</td></tr>
         </tbody>
       </table>
     </div>
@@ -401,7 +401,7 @@
       decides the rate is how much of a text the drafter can call.</p>
 
     <div class="g3 notes">
-      <div><p class="nh">The step and its floor</p><p>A step is 2.31 ms at every position of the context. The
+      <div><p class="nh">The step and its floor</p><p>A step is now 2.21 ms; it was 2.31 ms when the table above was measured. The
         floor at the card's memory bandwidth is 0.82 ms. The first build stepped in 5.0 ms.</p></div>
       <div><p class="nh">Quality</p><p>KL 0.065 to the float model on 1,536 positions of held-out text in 48
         documents, with the same next token on 91 % of them.</p></div>
@@ -418,17 +418,33 @@
       <table class="tb">
         <thead><tr><th>Concurrent requests</th><th>1</th><th>2</th><th>4</th><th>8</th><th>16</th><th>32</th></tr></thead>
         <tbody>
-          <tr><th>No drafter</th><td>424 <i>7.3 ms</i></td><td>656 <i>8.0 ms</i></td><td>1,034 <i>10.7 ms</i></td><td>1,476 <i>12.7 ms</i></td><td>1,870 <i>20.7 ms</i></td><td>2,629 <i>34.6 ms</i></td></tr>
-          <tr><th>Server with the block drafter</th><td>820 <i>10.0 ms</i></td><td>652 <i>8.4 ms</i></td><td>1,023 <i>10.8 ms</i></td><td>1,461 <i>13.2 ms</i></td><td>1,849 <i>21.4 ms</i></td><td>2,561 <i>35.2 ms</i></td></tr>
+          <tr><th>No drafter</th><td>435 <i>7.2 ms</i></td><td>674 <i>7.9 ms</i></td><td>1,043 <i>9.7 ms</i></td><td>1,527 <i>11.8 ms</i></td><td>2,080 <i>17.1 ms</i></td><td>2,932 <i>27.7 ms</i></td></tr>
+          <tr><th>Server with the block drafter</th><td>801 <i>9.4 ms</i></td><td>1,005 <i>12.7 ms</i></td><td>1,344 <i>15.5 ms</i></td><td>1,816 <i>16.8 ms</i></td><td>2,052 <i>17.9 ms</i></td><td>2,851 <i>28.4 ms</i></td></tr>
         </tbody>
       </table>
     </div>
-    <p class="note">The drafter only drafts for a lone request so far; from two requests the server decodes
+    <p class="note">Up to eight requests draft side by side: one launch checks every request's guesses, and the
+      drafter proposes all their next blocks in one batch. With more requests than that the server decodes
       without it. With different prompts the requests choose different experts, so at 32 the step reads nearly
-      every expert: 12.2 ms a step, against about 9.7 ms to read all 17.3 GB once. The architecture: four residual
-      streams with learned gates, 256 routed experts per layer with eight chosen per token, sparse attention with
-      a learned index, and a hashed n-gram embedding of 160 million rows. Still missing: sampling in the server,
-      images and video, and long context.</p>
+      every expert. The architecture: four residual streams with learned gates, 256 routed experts per layer with
+      eight chosen per token, sparse attention with a learned index, and a hashed n-gram embedding of 160 million
+      rows. Still missing: sampling in the server, and images and video.</p>
+
+    <h3 class="sub">Qwen4-35B-A3B on a long prompt</h3>
+    <p class="note">One slot of the server can be given a context of 131,072 tokens beside the short ones. Measured
+      on 16 December through HTTP, one request at a time, on a prompt the server has not read before.</p>
+    <div class="scroll">
+      <table class="tb">
+        <thead><tr><th>Prompt</th><th>Time to first token</th><th>First token of the next turn</th></tr></thead>
+        <tbody>
+          <tr><th>About 32,000 tokens</th><td>1.00 s</td><td>21–22 ms</td></tr>
+          <tr><th>About 129,000 tokens</th><td>4.15 s</td><td>21–22 ms</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The engine reads a prompt 4,096 tokens a launch, about 34,000 tokens a second inside the
+      process. The next turn of a conversation does not read the prompt again. With eight slots of 8,192 tokens,
+      the long slot and the drafter, the server takes 30.6 GB of the card.</p>
   </div>
 </section>
 
@@ -528,8 +544,7 @@
   <div class="wrap">
     <h2>Download the weights</h2>
     <p class="intro wide">Weights packed in the Stream format are published on Hugging Face, so a machine can run
-      the engine without packing anything itself. Qwen3.5-2B and Qwen3.5-9B are up, and Qwen4 follows when its pack is
-      finished.</p>
+      the engine without packing anything itself. Qwen3.5-2B, Qwen3.5-9B and Qwen4-35B-A3B are up.</p>
 
     <div class="dl">
       <div class="dl-head">
@@ -590,7 +605,7 @@
     </div>
 
     <div class="soon">
-      <p><img class="ml" src="/qwen.png" alt="" width="20" height="20"><span class="nm">Qwen4-35B-A3B</span><span class="st">Not published yet</span></p>
+      <p><img class="ml" src="/qwen.png" alt="" width="20" height="20"><span class="nm">Qwen4-35B-A3B</span><span class="st">30.3 GB, with the drafter and the 4-bit n-gram table. The <a href="https://huggingface.co/raess1/Slipstream-Qwen4-35B-A3B">model card</a> has the download and build lines.</span></p>
     </div>
   </div>
 </section>

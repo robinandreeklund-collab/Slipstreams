@@ -215,11 +215,9 @@ html,body{margin:0;overflow-x:clip;background:#07090a}html{scroll-behavior:smoot
 .s4m.s4m.s4m{margin-top: 16px; border-top: 1px solid var(--ln)}
 .s4n.s4n.s4n{display: flex; align-items: center; justify-content: space-between; min-height: 56px; border-bottom: 1px solid var(--ln); text-decoration: none}
 .s4o.s4o.s4o{font-size: 14px; color: var(--ink2)}
-.s4p.s4p.s4p{display: flex; align-items: center; justify-content: space-between; min-height: 56px; border-bottom: 1px solid var(--ln); color: var(--ink3)}
-.s4q.s4q.s4q{font-size: 14px}
-.s4r.s4r.s4r{margin: 16px 0 0; font-size: 14px; color: var(--ink3)}
-.s4s.s4s.s4s{position: relative; overflow: hidden; padding: 144px 0; border-top: 1px solid var(--ln); background: radial-gradient(900px 420px at 50% 120%, color-mix(in srgb, var(--ac) 22%, transparent), transparent 70%)}
-.s4t.s4t.s4t{margin: 24px auto 0; font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: clamp(28px, 4vw, 52px); line-height: 1.1; letter-spacing: -.03em; max-width: 24ch; text-wrap: balance}
-.s4u.s4u.s4u{display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 48px}
-.s4v.s4v.s4v{display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; min-height: 88px; font-size: 14px; color: var(--ink3)}
-.s4w.s4w.s4w{display: flex; gap: 24px}
+.s4p.s4p.s4p{margin: 16px 0 0; font-size: 14px; color: var(--ink3)}
+.s4q.s4q.s4q{position: relative; overflow: hidden; padding: 144px 0; border-top: 1px solid var(--ln); background: radial-gradient(900px 420px at 50% 120%, color-mix(in srgb, var(--ac) 22%, transparent), transparent 70%)}
+.s4r.s4r.s4r{margin: 24px auto 0; font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: clamp(28px, 4vw, 52px); line-height: 1.1; letter-spacing: -.03em; max-width: 24ch; text-wrap: balance}
+.s4s.s4s.s4s{display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 48px}
+.s4t.s4t.s4t{display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; min-height: 88px; font-size: 14px; color: var(--ink3)}
+.s4u.s4u.s4u{display: flex; gap: 24px}

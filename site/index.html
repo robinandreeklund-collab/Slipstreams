@@ -7,8 +7,8 @@
 <meta name="description" content="Slipstream is an LLM inference engine written from scratch in CUDA and compiled for one model and one graphics card. Every number on this page is measured.">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/home.css?v=6">
-<script src="/home.js?v=6" defer></script>
+<link rel="stylesheet" href="/home.css?v=7">
+<script src="/home.js?v=7" defer></script>
 </head>
 <body>
 <a class="skip" href="#top">Skip to content</a>
@@ -322,12 +322,12 @@ Slipstream</a>
 <p class="s3e">One request through HTTP, drafted, on code</p>
 <div class="s3f">
 <div class="s3g"><span class="s16">Without drafts</span><span class="mono s3h">423 to 429 tok/s</span></div>
-<div class="s3g"><span class="s16">A step</span><span class="mono s3h">2.31 ms</span></div>
+<div class="s3g"><span class="s16">A step</span><span class="mono s3h">2.21 ms</span></div>
 <div class="s3g"><span class="s16">Floor at peak bandwidth</span><span class="mono s3h">0.82 ms</span></div>
 <div class="s3g"><span class="s16">KL to the float model</span><span class="mono s3h">0.065</span></div>
 <div class="s3g"><span class="s16">Same next token</span><span class="mono s3h">91 %</span></div>
 <div class="s3g"><span class="s16">Stream pack</span><span class="mono s3h">4 bits, 17.3 GB</span></div>
-<div class="s3g"><span class="s16">32 requests</span><span class="mono s3h">2,629 tok/s</span></div>
+<div class="s3g"><span class="s16">32 requests</span><span class="mono s3h">2,932 tok/s</span></div>
 <div class="s3g"><span class="s16">N-gram table at 4 bits</span><span class="mono s3h">11.5 GB, from 41 GB</span></div>
 </div>
 </div>
@@ -343,7 +343,8 @@ Slipstream</a>
 <h2 class="s1c">Qwen4-35B-A3B at up to 1,179 tokens per second.</h2>
 <p class="s3j">One request through HTTP on the RTX 5090. A block drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it agrees with, so every reply is the same text with and without it. What decides the rate is how much of a text the drafter can call.</p>
 <p class="s3k">Without the drafter the model runs at 423 to 429 tokens per second, whatever the text.</p>
-<p class="s3k">With 32 requests at once, each with its own prompt, the server gives 2,629 tokens per second in total and the first token after 34.6 ms.</p>
+<p class="s3k">With 32 requests at once, each with its own prompt, the server gives 2,932 tokens per second in total and the first token after 27.7 ms. Up to eight requests draft side by side: at eight it is 1,816 with the drafter and 1,527 without.</p>
+<p class="s3k">It reads long prompts too. One slot takes a context of 131,072 tokens: a new prompt of about 32,000 tokens gets its first token in 1.00 s and one of about 129,000 in 4.15 s, and the next turn of that conversation starts in 21 to 22 ms.</p>
 </div>
 <div class="card s3l" data-rv>
 <div class="s3m"><p class="s2r">Tokens per second, one request</p>
@@ -354,7 +355,7 @@ Slipstream</a>
 <span>A Python function</span><div class="s3q"><div class="s3r"><div class="mtr s3x"></div></div><div class="s3r"><div class="mtr s3y"></div></div></div><span class="mono s3u">1,005<br><span class="s3v">429</span></span>
 <span>A quicksort, continued</span><div class="s3q"><div class="s3r"><div class="mtr s3z"></div></div><div class="s3r"><div class="mtr s40"></div></div></div><span class="mono s3u">1,179<br><span class="s3v">423</span></span>
 </div>
-<p class="s2m">512 tokens asked, greedy decoding, best of three runs, with the weights calibrated through the engine: KL 0.065 to the float model and 91 % of next tokens the same on held-out text. The step is 2.31 ms at every position of the context; the floor at this card's memory bandwidth is 0.82 ms. The model's n-gram table is coded at 4 bits, 41 GB down to 11.5 GB, with no measurable change in KL.</p>
+<p class="s2m">512 tokens asked, greedy decoding, best of three runs, with the weights calibrated through the engine: KL 0.065 to the float model and 91 % of next tokens the same on held-out text. A step is now 2.21 ms; the floor at this card's memory bandwidth is 0.82 ms. The model's n-gram table is coded at 4 bits, 41 GB down to 11.5 GB, with no measurable change in KL.</p>
 </div>
 </div>
 </section>
@@ -435,9 +436,9 @@ Slipstream</a>
 <div class="s4m">
 <a class="s4n" href="https://huggingface.co/raess1/Slipstream-Qwen3.5-2B"><span>Qwen3.5-2B</span><span class="mono s4o">2.0 GB</span></a>
 <a class="s4n" href="https://huggingface.co/raess1/Slipstream-Qwen3.5-9B"><span>Qwen3.5-9B</span><span class="mono s4o">8.5 GB</span></a>
-<p class="s4p"><span>Qwen4-35B-A3B</span><span class="mono s4q">Not published yet</span></p>
+<a class="s4n" href="https://huggingface.co/raess1/Slipstream-Qwen4-35B-A3B"><span>Qwen4-35B-A3B</span><span class="mono s4o">30.3 GB</span></a>
 </div>
-<p class="s4r">Hosted on Hugging Face. Each model card has the download and build line.</p>
+<p class="s4p">Hosted on Hugging Face. Each model card has the download and build line.</p>
 </div>
 <div class="card s4h">
 <p class="mono s4l">Source</p>
@@ -450,11 +451,11 @@ Slipstream</a>
 </div>
 </section>
 
-<section class="s4s">
+<section class="s4q">
 <div class="wrap sr" data-rv>
 <p class="eye">The mission</p>
-<p class="s4t">Run every language model at the speed its graphics card is physically capable of, on hardware people already own, and publish the measurement behind every number.</p>
-<div class="s4u">
+<p class="s4r">Run every language model at the speed its graphics card is physically capable of, on hardware people already own, and publish the measurement behind every number.</p>
+<div class="s4s">
 <a class="btn pri" href="#get">Download Slipstream</a>
 <a class="btn sec2" href="#bench">Check the numbers</a>
 </div>
@@ -462,9 +463,9 @@ Slipstream</a>
 </section>
 
 <footer class="s1b">
-<div class="wrap s4v">
+<div class="wrap s4t">
 <span>Slipstream, an LLM inference engine written from scratch</span>
-<span class="s4w"><a href="https://github.com/robinandreeklund-collab/Slipstreams">GitHub</a><a href="https://huggingface.co/raess1">Hugging Face</a></span>
+<span class="s4u"><a href="https://github.com/robinandreeklund-collab/Slipstreams">GitHub</a><a href="https://huggingface.co/raess1">Hugging Face</a></span>
 </div>
 </footer>
 
