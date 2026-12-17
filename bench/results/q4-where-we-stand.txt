@@ -2012,3 +2012,33 @@ is the token the draw gives, and the text is the same drafted or not. No tempera
   greedy replies: 73 of 73 the same as before, 749 749 550 717 tok/s from 750 750 551 714 (700 tokens)
 The graphs of a lone drawn request are built at start (the first reply ran at 300 tok/s without); those of several when
 first needed.
+
+Reading a prompt, 14: what Basalt does differently, and what each of it is worth here (2026-12-17)
+--------------------------------------------------------------------------------------------------
+Read: the public source of Basalt v0.7.3 (MIT). truetok has it at a median of 36,426 tokens a second cold, us at 31,347; its own
+documents say 31,173 at 32K on a 5090 held at 400 W. Nothing of it was run here, so the two have not been compared on one card.
+Nothing below is in the engine: every trial was taken out again.
+
+What the card does in a second, flat out (8 sums a warp, four warps times two a multiprocessor, random numbers):
+  u8 x s8 and s8 x s8, 32 deep     119.4 G instructions   489 T multiplications   600 W, at the limit
+  FP4 with block scales, 64 deep   118.4 G                970 T                   600 W, at the limit
+  FP8 x FP8, 32 deep                60.8 G                249 T                   435 W
+  FP16 / BF16, 16 deep              60.5 G                124 T                   400 / 378 W
+The wide dense product alone holds the card at 600 W and 2,550 to 2,580 MHz. (FP4 wants code for sm_120a.)
+
+1. Launches of 16,384 columns (theirs), 4,096 (ours). TMAX at 256 and segcap set, which was why it did not start: without it the
+   DeltaNet work space has a segment a column. The same text at every width, and no gain. ms per 4,096 columns:
+                    4,096    8,192   16,384
+     32K            120.5    120.9    124.7
+     128K, a slice at a time    133.2    136.5    138.2
+   Reading the experts' weights from the card's memory once instead of four times is worth nothing.
+2. Weights and inputs brought to shared memory by the copy engine, a ring of rooms, no registers for what is under way. The same
+   numbers to the bit. 12,352 x 2,048 over 1,024 columns: 110 us as now, 111 at best with the ring (tiles of 64, 80, 96 and 128
+   columns by 128 and 192 rows: 111 to 134). With one copy a column instead of one a tile: 146 at best. The transfers alone take 70 us,
+   the products alone 93, both 111.
+3. The residual gate's up product in eight bits instead of BF16: 122.7 -> 121.5 ms a launch. Another text, for 1 %.
+4. The experts' products in FP4 on both sides, speed only, no weights made: gate and up 380 -> 279 us, down 228 -> 202. About 5 ms
+   of 120, 4 %, at the price of other weights for the experts and inputs in four bits. Theirs costs them 0.0611 of divergence
+   against 0.0537 with 16-bit inputs, by their own table.
+5. Eight neighbouring queries sharing a block's keys: tried here twice before with sixteen and left out (reading a prompt, 6 and 7).
+Together 3 and 4 are some 6 ms of 120. The difference in truetok's list is about 20. The rest is not explained by anything measured here.
