@@ -1,0 +1,48 @@
+#version 460
+// Gated DeltaNet, one token. PART 0: the short convolution over the last four inputs, then the queries and keys
+// normalized; a lane a channel. PART 1: one workgroup a value head, LD lanes: the state's decay, its update and the
+// gated output. p: the input product's rows: queries, keys, values | z | a | b. ring [3][C] by position.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int KH = 16;
+layout(constant_id = 2) const int VH = 32;
+layout(constant_id = 3) const int LD = 128;
+layout(constant_id = 4) const int PART = 0;
+layout(constant_id = 5) const float EPS = 1e-6;
+layout(push_constant, std430) uniform Push { F p; F4 convw; F ring; F qkv; F alog; F dtb; F gnorm; F S; F o; Step st; };
+const int C = (2 * KH + VH) * LD;
+shared float k[LD], q[LD], red[32], red2[32];
+float total(float v) {
+    v = subgroupAdd(v);
+    if (subgroupElect()) red[gl_SubgroupID] = v;
+    barrier();
+    v = 0; for (int i = 0; i < int(gl_NumSubgroups); ++i) v += red[i];
+    barrier();
+    return v;
+}
+void main() {
+    const int d = int(gl_LocalInvocationIndex);
+    if (PART == 0) {                                         // a workgroup a head of LD channels
+        const int c = int(gl_WorkGroupID.x) * LD + d, head = int(gl_WorkGroupID.x), at = st.pos % 3;
+        const vec4 w = convw.v[c];
+        const float x = p.v[c], x3 = ring.v[at * C + c], x2 = ring.v[(at + 1) % 3 * C + c], x1 = ring.v[(at + 2) % 3 * C + c];
+        ring.v[at * C + c] = x;
+        float v = silu(x3 * w.x + x2 * w.y + x1 * w.z + x * w.w);
+        const float n = total(v * v);
+        if (head < 2 * KH) v *= inversesqrt(n + 1e-6) * (head < KH ? 1.0 / sqrt(float(LD)) : 1.0);
+        qkv.v[c] = v;
+        return;
+    }
+    const int h = int(gl_WorkGroupID.x), kh = h / (VH / KH);
+    q[d] = qkv.v[kh * LD + d]; k[d] = qkv.v[(KH + kh) * LD + d];
+    barrier();
+    const float beta = sigm(p.v[C + VH * LD + VH + h]), decay = exp(-exp(alog.v[h]) * softplus(p.v[C + VH * LD + h] + dtb.v[h]));
+    const int s0 = h * LD * LD + d;
+    float sk = 0, sq = 0, kq = 0;
+    for (int i = 0; i < LD; ++i) { const float v = S.v[s0 + i * LD] * decay; sk += v * k[i]; sq += v * q[i]; kq += k[i] * q[i]; }
+    const float delta = (qkv.v[(2 * KH + h) * LD + d] - sk) * beta, r = sq + kq * delta;
+    for (int i = 0; i < LD; ++i) S.v[s0 + i * LD] = S.v[s0 + i * LD] * decay + k[i] * delta;
+    const float n = total(r * r);
+    o.v[h * LD + d] = gnorm.v[d] * (r * inversesqrt(n / float(LD) + EPS)) * sigm(p.v[C + h * LD + d]);
+}

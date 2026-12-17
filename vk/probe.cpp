@@ -13,7 +13,7 @@
 #include <cmath>
 #include <random>
 
-struct PMul { VkDeviceAddress T, x8, xt, srow, y; int N, K, ystride, pad; };
+struct PMul { VkDeviceAddress T, x8, xt, srow, y; int N, K, ystride, pad; VkDeviceAddress jobs; };
 struct PEmit { VkDeviceAddress x, sign, x8, xt; int stride, pad; };
 struct PRead { VkDeviceAddress p, o; uint32_t first, pad; };
 struct PTiny { VkDeviceAddress p; };

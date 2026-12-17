@@ -1,0 +1,31 @@
+#version 460
+// The router: the softmax over E experts, the TOPK most likely in order of likelihood, and their shares of the sum.
+// One workgroup; a lane an expert, H / 4 loads each.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int H = 2048;
+layout(constant_id = 2) const int E = 256;
+layout(constant_id = 3) const int TOPK = 8;
+layout(push_constant, std430) uniform Push { F4 r; F4 x; U jobs; F w; };
+shared float l[E];
+shared vec4 xs[H / 4];
+shared float best[TOPK];
+shared int who[TOPK];
+void main() {
+    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x);
+    for (int i = id; i < H / 4; i += P) xs[i] = x.v[i];
+    barrier();
+    for (int e = id; e < E; e += P) { float d = 0; for (int i = 0; i < H / 4; ++i) d += dot(r.v[e * (H / 4) + i], xs[i]); l[e] = d; }
+    barrier();
+    for (int e = id; e < E; e += P) {                        // an expert's rank is how many come before it
+        int rank = 0;
+        for (int o = 0; o < E; ++o) rank += int(l[o] > l[e] || (l[o] == l[e] && o < e));
+        if (rank < TOPK) { best[rank] = l[e]; who[rank] = e; }
+    }
+    barrier();
+    if (id >= TOPK) return;
+    float z = 0;                                             // the shares among the chosen do not need the sum over all
+    [[unroll]] for (int k = 0; k < TOPK; ++k) z += exp(best[k] - best[0]);
+    jobs.v[id] = uint(who[id]); w.v[id] = exp(best[id] - best[0]) / z;
+}

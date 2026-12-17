@@ -1,0 +1,45 @@
+#version 460
+// One query head a workgroup: softmax over the chosen blocks' tokens and the unfinished block's, the weighted values,
+// and the head's gate. 256 lanes: first a lane a token, then a lane a value.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int QH = 16;
+layout(constant_id = 2) const int KVH = 2;
+layout(constant_id = 3) const int HD = 256;
+layout(constant_id = 4) const int BB = 512;
+layout(constant_id = 5) const int RATIO = 4;
+layout(push_constant, std430) uniform Push { F4 qn; F4 K; F V; U list; F p; F o; Step st; };
+shared vec4 q[HD / 4];
+shared float w[(BB + 1) * RATIO], red[32];
+int token(int t, int sel, bool all) { return all ? t : t < sel ? int(list.v[t / RATIO]) * RATIO + t % RATIO : st.done * RATIO + t - sel; }
+void main() {
+    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), h = int(gl_WorkGroupID.x), kv = h / (QH / KVH);
+    const bool all = st.done <= BB;
+    const int sel = min(st.done, BB) * RATIO, T = sel + st.pos + 1 - st.done * RATIO;
+    if (id < HD / 4) q[id] = qn.v[h * (HD / 4) + id];
+    barrier();
+    const float sc = 1.0 / sqrt(float(HD));
+    float m = -1e38;
+    for (int t = id; t < T; t += P) {
+        const int at = (token(t, sel, all) * KVH + kv) * (HD / 4); float d = 0;
+        for (int i = 0; i < HD / 4; ++i) d += dot(K.v[at + i], q[i]);
+        w[t] = d * sc; m = max(m, d * sc);
+    }
+    m = subgroupMax(m);
+    if (subgroupElect()) red[gl_SubgroupID] = m;
+    barrier();
+    for (int i = 0; i < int(gl_NumSubgroups); ++i) m = max(m, red[i]);
+    barrier();
+    float z = 0;
+    for (int t = id; t < T; t += P) { const float e = exp(w[t] - m); w[t] = e; z += e; }
+    z = subgroupAdd(z);
+    if (subgroupElect()) red[gl_SubgroupID] = z;
+    barrier();
+    z = 0; for (int i = 0; i < int(gl_NumSubgroups); ++i) z += red[i];
+    for (int d = id; d < HD; d += P) {
+        float v = 0;
+        for (int t = 0; t < T; ++t) v += w[t] * V.v[(token(t, sel, all) * KVH + kv) * HD + d];
+        o.v[h * HD + d] = v / z * sigm(p.v[(h * 2 + 1) * HD + d]);
+    }
+}

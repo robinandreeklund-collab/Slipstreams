@@ -148,6 +148,10 @@ struct Rec {
         if (sizeof(P) != k.push) { fprintf(stderr, "push constants: %zu bytes, the kernel takes %u\n", sizeof(P), k.push); exit(1); }
         vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, k.p); vkCmdPushConstants(c, k.l, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(P), &push); vkCmdDispatch(c, x, y, z);
     }
+    template <class P> void run_at(const Kernel &k, const P &push, VkBuffer b, size_t off) {      // as many workgroups as the buffer says
+        if (sizeof(P) != k.push) { fprintf(stderr, "push constants: %zu bytes, the kernel takes %u\n", sizeof(P), k.push); exit(1); }
+        vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, k.p); vkCmdPushConstants(c, k.l, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(P), &push); vkCmdDispatchIndirect(c, b, off);
+    }
     // What came before is finished and its writes are seen by what follows.
     void wait() {
         VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER}; b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;

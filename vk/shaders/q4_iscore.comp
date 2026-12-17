@@ -1,0 +1,19 @@
+#version 460
+// How well each finished block answers the index's queries. A lane a block. Runs only when there are more blocks than
+// the attention may read.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int IH = 4;
+layout(constant_id = 2) const int ID = 128;
+layout(push_constant, std430) uniform Push { F4 iq; F4 IG; F score; Step st; };
+void main() {
+    const int b = int(gl_GlobalInvocationID.x);
+    if (b >= st.done) return;
+    float d[IH];
+    [[unroll]] for (int h = 0; h < IH; ++h) d[h] = 0;
+    for (int i = 0; i < ID / 4; ++i) { const vec4 k = IG.v[b * (ID / 4) + i]; [[unroll]] for (int h = 0; h < IH; ++h) d[h] += dot(k, iq.v[h * (ID / 4) + i]); }
+    float s = 0;
+    [[unroll]] for (int h = 0; h < IH; ++h) s += max(d[h], 0.0);
+    score.v[b] = s;
+}

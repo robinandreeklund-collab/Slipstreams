@@ -1,0 +1,44 @@
+#version 460
+// Start of a residual gate: every stream normalized (hn), then the signs and the rotation of the vector of all
+// streams. One workgroup a rotation block of B values (B / H streams); its largest value goes to mx. q4_quant.comp
+// rounds, because all blocks share one scale.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int H = 2048;
+layout(constant_id = 2) const int B = 4096;
+layout(constant_id = 3) const float EPS = 1e-6;
+layout(push_constant, std430) uniform Push { F hs; F hcn; F sign; F hn; F rot; F mx; };
+shared float s[B];
+shared float red[128];
+void main() {
+    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), b0 = int(gl_WorkGroupID.x) * B, S = B / H, NS = int(gl_NumSubgroups);
+    float inv[8];
+    [[unroll]] for (int k = 0; k < S; ++k) {
+        float q = 0;
+        for (int i = id; i < H; i += P) { const float v = hs.v[b0 + k * H + i]; q += v * v; }
+        q = subgroupAdd(q);
+        if (subgroupElect()) red[k * NS + int(gl_SubgroupID)] = q;
+    }
+    barrier();
+    [[unroll]] for (int k = 0; k < S; ++k) { float q = 0; for (int i = 0; i < NS; ++i) q += red[k * NS + i]; inv[k] = inversesqrt(q / float(H) + EPS); }
+    for (int i = id; i < B; i += P) {
+        precise const float v = hs.v[b0 + i] * inv[i / H] * hcn.v[b0 + i], r = v * sign.v[b0 + i];
+        hn.v[b0 + i] = v; s[i] = r;
+    }
+    barrier();
+    for (int h = 1; h < B; h *= 2) {
+        for (int b = id; b < B / 2; b += P) {
+            const int lo = (b & ~(h - 1)) * 2 + (b & (h - 1)), hi = lo + h;
+            precise const float x = s[lo] + s[hi], d = s[lo] - s[hi];
+            s[lo] = x; s[hi] = d;
+        }
+        barrier();
+    }
+    float m = 0;
+    for (int i = id; i < B; i += P) { m = max(m, abs(s[i])); rot.v[b0 + i] = s[i]; }
+    m = subgroupMax(m);
+    if (subgroupElect()) red[gl_SubgroupID] = m;
+    barrier();
+    if (id == 0) { for (int i = 1; i < NS; ++i) m = max(m, red[i]); mx.v[gl_WorkGroupID.x] = m; }
+}

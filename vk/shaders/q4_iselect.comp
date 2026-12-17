@@ -1,0 +1,35 @@
+#version 460
+// The BB blocks with the highest scores, in order of position. The scores are not negative, so their bits sort as they
+// do: the BB-th largest is found bit by bit, and blocks equal to it are taken from the front.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int BB = 512;
+layout(push_constant, std430) uniform Push { U score; U list; Step st; };
+shared uint cnt[32], gt[256], eq[256];
+void main() {
+    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), n = st.done, per = (n + P - 1) / P, b0 = min(id * per, n), b1 = min(b0 + per, n);
+    if (id < 32) cnt[id] = 0;
+    barrier();
+    uint T = 0;
+    for (int bit = 30; bit >= 0; --bit) {
+        const uint want = T | 1u << bit; uint c = 0;
+        for (int b = b0; b < b1; ++b) c += uint((score.v[b] & 0x7FFFFFFFu) >= want);
+        c = subgroupAdd(c);
+        if (subgroupElect()) atomicAdd(cnt[bit], c);
+        barrier();
+        if (cnt[bit] >= uint(BB)) T = want;
+        barrier();
+    }
+    uint g = 0, e = 0;
+    for (int b = b0; b < b1; ++b) { const uint v = score.v[b] & 0x7FFFFFFFu; g += uint(v > T); e += uint(v == T); }
+    gt[id] = g; eq[id] = e;
+    barrier();
+    uint all = 0; g = 0; e = 0;
+    for (int i = 0; i < P; ++i) { if (i < id) { g += gt[i]; e += eq[i]; } all += gt[i]; }
+    const uint room = uint(BB) - all;
+    for (int b = b0; b < b1; ++b) {
+        const uint v = score.v[b] & 0x7FFFFFFFu;
+        if (v > T) { list.v[g + min(e, room)] = uint(b); ++g; } else if (v == T) { if (e < room) list.v[g + e] = uint(b); ++e; }
+    }
+}

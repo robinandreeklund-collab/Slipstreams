@@ -1,0 +1,21 @@
+#version 460
+// The token with the largest logit, the first of equals.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int V = 248320;
+layout(push_constant, std430) uniform Push { F l; U pick; };
+shared float bv[32];
+shared int bi[32];
+void main() {
+    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x);
+    float m = -1e38; int at = V;
+    for (int i = id; i < V; i += P) { const float v = l.v[i]; if (v > m) { m = v; at = i; } }
+    const float mm = subgroupMax(m); const int a = subgroupMin(m == mm ? at : V);
+    if (subgroupElect()) { bv[gl_SubgroupID] = mm; bi[gl_SubgroupID] = a; }
+    barrier();
+    if (id != 0) return;
+    m = bv[0]; at = bi[0];
+    for (int i = 1; i < int(gl_NumSubgroups); ++i) if (bv[i] > m || (bv[i] == m && bi[i] < at)) { m = bv[i]; at = bi[i]; }
+    pick.v[0] = uint(at);
+}

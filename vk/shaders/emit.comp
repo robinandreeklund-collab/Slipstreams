@@ -9,6 +9,7 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 layout(local_size_x_id = 0) in;
 layout(constant_id = 1) const int K = 2048;
+layout(constant_id = 2) const int ACT = 0;                   // 1: x holds 2 K values, gate and up in turn: silu(gate) * up is what is rotated
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Floats { float v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Words { uint v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 8) writeonly buffer Scales { vec2 v[]; };
@@ -19,7 +20,11 @@ shared int sums[32];
 
 void main() {
     const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), col = int(gl_WorkGroupID.x);
-    for (int i = id; i < K; i += P) { precise const float v = x.v[col * stride + i] * sign.v[i]; s[i] = v; }
+    for (int i = id; i < K; i += P) {
+        float a = x.v[col * stride + (ACT != 0 ? 2 * i : i)];
+        if (ACT != 0) a = a / (1.0 + exp(-a)) * x.v[col * stride + 2 * i + 1];
+        precise const float v = a * sign.v[i]; s[i] = v;
+    }
     barrier();
     for (int h = 1; h < K; h *= 2) {                         // a butterfly a thread: K / 2 of them a stage
         for (int b = id; b < K / 2; b += P) {

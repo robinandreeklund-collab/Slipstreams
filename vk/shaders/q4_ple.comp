@@ -1,0 +1,39 @@
+#version 460
+// The n-gram embedding into the residual streams: one workgroup a stream. y: HC H keys, then H values. ring: the last
+// nine inputs of the dilated convolution (taps 9, 6, 3 and 0 positions back), by position.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int H = 2048;
+layout(constant_id = 2) const int HC = 4;
+layout(constant_id = 3) const float EPS = 1e-6;
+layout(push_constant, std430) uniform Push { F y; F hs; F nkey; F nquery; F nconv; F4 convw; F ring; Step st; };
+shared float red[96];
+vec3 total(vec3 v) {
+    v = subgroupAdd(v); const int at = int(gl_SubgroupID) * 3, n = int(gl_NumSubgroups) * 3;
+    if (subgroupElect()) { red[at] = v.x; red[at + 1] = v.y; red[at + 2] = v.z; }
+    barrier();
+    v = vec3(0); for (int i = 0; i < n; i += 3) v += vec3(red[i], red[i + 1], red[i + 2]);
+    barrier();
+    return v;
+}
+void main() {
+    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), s0 = int(gl_WorkGroupID.x) * H, W = HC * H, at = st.pos % 9;
+    vec3 a = vec3(0);
+    for (int i = id; i < H; i += P) {
+        const float k = y.v[s0 + i], q = hs.v[s0 + i];
+        a += vec3(k * k, q * q, k * nkey.v[s0 + i] * (q * nquery.v[s0 + i]));
+    }
+    a = total(a);
+    float g = a.z * inversesqrt(a.x / float(H) + EPS) * inversesqrt(a.y / float(H) + EPS) / sqrt(float(H));
+    g = sigm(sqrt(max(abs(g), 1e-6)) * sign(g));
+    vec3 n = vec3(0);
+    for (int i = id; i < H; i += P) { const float v = g * y.v[W + i]; n.x += v * v; }
+    const float inv = inversesqrt(total(n).x / float(H) + EPS);
+    for (int i = id; i < H; i += P) {
+        const int c = s0 + i; const float gv = g * y.v[W + i], x = gv * inv * nconv.v[c]; const vec4 w = convw.v[c];
+        const float b9 = ring.v[at * W + c], b6 = ring.v[(at + 3) % 9 * W + c], b3 = ring.v[(at + 6) % 9 * W + c];
+        ring.v[at * W + c] = x;
+        hs.v[c] += gv + silu(b9 * w.x + b6 * w.y + b3 * w.z + x * w.w);
+    }
+}

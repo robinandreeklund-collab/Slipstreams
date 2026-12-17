@@ -15,6 +15,9 @@ layout(local_size_x_id = 0) in;
 layout(constant_id = 1) const int CODE = 4;                  // 3: t3p5, 4: t4
 layout(constant_id = 2) const int SL = 1;                    // subgroups that share a set of 16 rows, each a slice of the columns
 layout(constant_id = 3) const int NO = 1;                    // columns (vectors) at once
+layout(constant_id = 4) const int JOBS = 0;                  // 1: T holds matrices of N rows one after the other; workgroup row y takes matrix jobs[y], with
+                                                             // the vector y (XJ) or the one all jobs share, and writes its own y
+layout(constant_id = 5) const int XJ = 0;
 const int KS = CODE == 3 ? 6 : 8, CW = CODE == 3 ? 12 : 16, WL = CODE == 3 ? 7 : 8;   // coarse bits a step, coarse words, 16-byte pieces a tile
 const float CEN = CODE == 3 ? 21.0 : 28.5;
 
@@ -22,23 +25,25 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Qu
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Floats { float v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Scales { vec2 v[]; };   // a column's {sum of x8 as integer bits, scale}
 layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Out { float v[]; };
-layout(push_constant, std430) uniform Push { Quads T; Quads x8; Scales xt; Floats srow; Out y; int N, K, ystride, pad; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Jobs { uint v[]; };
+layout(push_constant, std430) uniform Push { Quads T; Quads x8; Scales xt; Floats srow; Out y; int N, K, ystride, pad; Jobs jobs; };
 
 shared int part[SL * 32 * NO * 2];
 const uint K0[4] = uint[](0xA4B0A0D3u, 0x56A38BFBu, 0x67BC822Du, 0xED744423u), K1[4] = uint[](0xCA260199u, 0xE0A3BAE7u, 0x30541CA5u, 0x6764AA37u);
 
 void main() {
     const int lane = int(gl_SubgroupInvocationID), g = lane >> 2, t = lane & 3, sl = int(gl_SubgroupID), rs = int(gl_WorkGroupID.x), KT = K / 512;
+    const int job = int(gl_WorkGroupID.y), e = JOBS != 0 ? int(jobs.v[job]) : 0, xj = XJ != 0 ? job : 0;
     ivec2 acc[NO];
     [[unroll]] for (int o = 0; o < NO; ++o) acc[o] = ivec2(0);
     for (int kt = sl * KT / SL; kt < (sl + 1) * KT / SL; ++kt) {
-        const int p = (rs * KT + kt) * WL * 32 + lane;
+        const int p = ((e * (N / 16) + rs) * KT + kt) * WL * 32 + lane;
         uint w[16]; uvec4 fine[4];
         [[unroll]] for (int c = 0; c < CW / 4; ++c) { const uvec4 v = T.v[p + c * 32]; w[4 * c] = v.x; w[4 * c + 1] = v.y; w[4 * c + 2] = v.z; w[4 * c + 3] = v.w; }
         [[unroll]] for (int c = 0; c < 4; ++c) fine[c] = T.v[p + (CW / 4 + c) * 32];
         [[unroll]] for (int b = 0; b < 8; ++b) {             // two groups of four steps: four words of x a column
             uvec4 x[NO];
-            [[unroll]] for (int o = 0; o < NO; ++o) x[o] = x8.v[(o * K + kt * 512 + t * 128) / 16 + b];
+            [[unroll]] for (int o = 0; o < NO; ++o) x[o] = x8.v[((xj + o) * K + kt * 512 + t * 128) / 16 + b];
             [[unroll]] for (int f = 0; f < 2; ++f) {
                 const int m = b * 2 + f;
                 const uint fw = fine[m >> 2][m & 3];
@@ -64,10 +69,10 @@ void main() {
         [[unroll]] for (int s = 1; s < SL; ++s) [[unroll]] for (int o = 0; o < NO; ++o) { const int at = ((s * 32 + lane) * NO + o) * 2; acc[o] += ivec2(part[at], part[at + 1]); }
     }
     if (t != 0) return;
-    const int r0 = rs * 16 + g, r1 = r0 + 8;
+    const int r0 = rs * 16 + g, r1 = r0 + 8, s0 = e * N, y0at = job * ystride;
     [[unroll]] for (int o = 0; o < NO; ++o) {
-        const vec2 q = xt.v[o];
-        precise const float c = CEN * float(floatBitsToInt(q.x)), y0 = (float(acc[o].x) - c) * (q.y * srow.v[r0]), y1 = (float(acc[o].y) - c) * (q.y * srow.v[r1]);
-        y.v[o * ystride + r0] = y0; y.v[o * ystride + r1] = y1;
+        const vec2 q = xt.v[xj + o];
+        precise const float c = CEN * float(floatBitsToInt(q.x)), y0 = (float(acc[o].x) - c) * (q.y * srow.v[s0 + r0]), y1 = (float(acc[o].y) - c) * (q.y * srow.v[s0 + r1]);
+        y.v[y0at + o * ystride + r0] = y0; y.v[y0at + o * ystride + r1] = y1;
     }
 }

@@ -1,0 +1,15 @@
+#version 460
+// The token's embedding (bf16) as every one of the HC residual streams.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int H = 2048;
+layout(constant_id = 2) const int HC = 4;
+layout(push_constant, std430) uniform Push { U embed; F hs; Step st; };
+void main() {
+    const int h = int(gl_GlobalInvocationID.x);
+    if (h >= H) return;
+    const uint at = uint(st.tok) * uint(H / 2) + uint(h >> 1), w = embed.v[at];
+    const float x = uintBitsToFloat((h & 1) == 0 ? w << 16 : w & 0xFFFF0000u);
+    [[unroll]] for (int s = 0; s < HC; ++s) hs.v[s * H + h] = x;
+}

@@ -1,0 +1,50 @@
+// Qwen4-35B-A3B on a Radeon, from the command line:
+//   q4vk <packed dir> <tag> --tokens 1,2,3 [--new 8] [--ctx 4096] [--device <part of its name>]
+//        [--hs out.f32]      the residual streams after every layer of every step, for tools/q4_ref.py --q --force
+//        [--dump out.json]   the form tools/compare_q4.py reads
+//        [--profile]         time by stage, summed over the steps
+#include "qwen4.h"
+#include <chrono>
+
+int main(int argc, char **argv) {
+    if (argc < 3) die("q4vk <packed dir> <tag> --tokens 1,2,3 [--new n] [--ctx n] [--device name] [--hs file] [--dump file] [--profile]");
+    std::vector<int> toks; int n_new = 8, ctx = 4096; const char *dev = nullptr, *hsf = nullptr, *df = nullptr; bool prof = false;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i]; const char *v = i + 1 < argc ? argv[i + 1] : nullptr;
+        if (a == "--profile") { prof = true; continue; }
+        if (!v) die("a value is missing after ", a);
+        if (a == "--tokens") for (const char *p = v; *p;) { char *e; toks.push_back((int)strtol(p, &e, 10)); if (e == p) die("bad tokens: ", v); p = *e == ',' ? e + 1 : e; }
+        else if (a == "--new") n_new = atoi(v); else if (a == "--ctx") ctx = atoi(v); else if (a == "--device") dev = v; else if (a == "--hs") hsf = v; else if (a == "--dump") df = v; else die("unknown option ", a);
+        ++i;
+    }
+    if (toks.empty()) die("no tokens");
+    const auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    Gpu g; g.open(dev); printf("%s, %s\n", g.name.c_str(), g.driver.c_str());
+    {
+        double t0 = now(); Qwen4 m(g); m.open(argv[1], argv[2], ctx, hsf || df, prof); printf("loaded in %.1f s, %zu kernels\n", now() - t0, m.kern.size()); fflush(stdout);
+        for (int t : toks) if (t < 0 || t >= m.V) die("a token past the vocabulary");
+        FILE *hf = hsf ? fopen(hsf, "wb") : nullptr, *jf = df ? fopen(df, "w") : nullptr; if ((hsf && !hf) || (df && !jf)) die("cannot write the dump");
+        std::vector<int> out; std::vector<double> ms; std::map<std::string, double> by; const int W = m.HC * m.H;
+        if (jf) fprintf(jf, "{\"steps\": [");
+        for (size_t n = 0; n < toks.size() + n_new - 1; ++n) {
+            const int tok = n < toks.size() ? toks[n] : out.back(); if (jf) fprintf(jf, "%s{\"pos\": %zu, \"token\": %d, \"layers\": [", n ? ",\n" : "", n, tok);
+            t0 = now();
+            const int next = m.step(tok, !hf && !jf ? std::function<void(int)>() : [&](int i) {
+                const float *h = (const float *)m.hs.p; if (hf) fwrite(h, 4, W, hf);
+                if (!jf) return; double s = 0; for (int k = 0; k < W; ++k) s += (double)h[k] * h[k];
+                fprintf(jf, "%s{\"layer\": %d, \"norm\": %.9g, \"experts\": [", i ? ", " : "", i, sqrt(s)); for (int k = 0; k < m.TOPK; ++k) fprintf(jf, "%s%u", k ? ", " : "", m.experts(i)[k]); fprintf(jf, "]}");
+            });
+            ms.push_back((now() - t0) * 1e3); if (n + 1 >= toks.size()) out.push_back(next);
+            if (prof) { size_t at = 0; for (Rec *r : m.recs) { for (uint32_t k = 1; k < r->nq; ++k) by[m.lab[at + k]] += r->us(k - 1, k); at += r->nq; } }
+            if (jf) {
+                const float *l = (const float *)m.l.p; std::vector<int> o(m.V); for (int k = 0; k < m.V; ++k) o[k] = k;
+                std::partial_sort(o.begin(), o.begin() + 5, o.end(), [&](int a, int b) { return l[a] > l[b]; }); fprintf(jf, "], \"top\": ["); for (int k = 0; k < 5; ++k) fprintf(jf, "%s[%d, %.9g]", k ? ", " : "", o[k], l[o[k]]); fprintf(jf, "]}");
+            }
+        }
+        if (jf) { fprintf(jf, "\n], \"generated\": ["); for (size_t i = 0; i < out.size(); ++i) fprintf(jf, "%s%d", i ? ", " : "", out[i]); fprintf(jf, "]}\n"); fclose(jf); } if (hf) fclose(hf);
+        printf("generated:"); for (int t : out) printf(" %d", t);
+        std::vector<double> s(ms.begin() + std::min<size_t>(ms.size() - 1, 2), ms.end()); std::sort(s.begin(), s.end()); printf("\nstep: median %.2f ms, best %.2f (%zu steps)\n", s[s.size() / 2], s[0], s.size());
+        if (prof) { double all = 0; for (auto &b : by) all += b.second; printf("by stage, ms a step:\n"); for (auto &b : by) printf("  %-14s %8.3f  %4.1f %%\n", b.first.c_str(), b.second / ms.size() * 1e-3, 100 * b.second / all); printf("  %-14s %8.3f\n", "all", all / ms.size() * 1e-3); }
+    }
+    g.close(); return 0;
+}
