@@ -1,10 +1,10 @@
-# Cloudflare Pages response headers. The site is static and loads nothing from other origins.
+# Cloudflare Pages response headers. The site is static. The only requests to another origin go to GitHub: the merged changes and the daily benchmark list.
 /*
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'self'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.github.com https://raw.githubusercontent.com; base-uri 'self'; form-action 'none'; frame-ancestors 'none'
 
 /*.css
   Cache-Control: public, max-age=3600

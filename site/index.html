@@ -7,8 +7,11 @@
 <meta name="description" content="Slipstream is an LLM inference engine written from scratch in CUDA and compiled for one model and one graphics card. Every number on this page is measured.">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/home.css?v=9">
-<script src="/home.js?v=9" defer></script>
+<link rel="stylesheet" href="/home.css?v=11">
+<script src="/home.js?v=10" defer></script>
+<script src="/self.js?v=1" defer></script>
+<script src="/changes.js?v=1" defer></script>
+<script src="/board.js?v=1" defer></script>
 </head>
 <body>
 <a class="skip" href="#top">Skip to content</a>
@@ -21,12 +24,13 @@
 Slipstream</a>
 <nav class="nav s6" aria-label="Sections">
 <a class="s7" href="#race">Drafting</a>
-<a class="s7" href="#chat">Chat</a>
+<a class="s7" href="#self">Self-improving</a>
 <a class="s7" href="#why">Why it is fast</a>
 <a class="s7" href="#bench">Benchmarks</a>
 <a class="s7" href="#models">Models</a>
 <a class="s7" href="#cards">8 GB card</a>
 <a class="s7" href="#format">Stream format</a>
+<a class="s7" href="#news">What is new</a>
 <a class="s7" href="https://github.com/robinandreeklund-collab/Slipstreams">GitHub</a>
 </nav>
 <a class="btn pri s8" href="#get">Download</a>
@@ -36,7 +40,6 @@ Slipstream</a>
 <section class="s9" id="top">
 <canvas class="sa" id="heroflow" aria-hidden="true"></canvas>
 <div class="wrap sb">
-<a class="sc" href="#get"><span class="pulse"></span>The Windows beta is out, with Qwen3.5-2B</a>
 <h1 class="sd">Run your model at the speed of your <span class="se">card.</span></h1>
 <p class="sf">Slipstream is an LLM inference engine written from scratch in CUDA and compiled for one model and one graphics card. No framework sits between your prompt and the silicon.</p>
 <div class="sg">
@@ -108,50 +111,67 @@ Slipstream</a>
 </div>
 </section>
 
-<section id="chat" class="sec s1b">
-<div class="wrap split">
-<div>
-<p class="eye">The chat that ships with it</p>
-<h2 class="s1c">548 tokens. 358 milliseconds.</h2>
-<p class="s1d">The engine comes with its own chat page. This is a real answer from it, thinking included, replayed with its original timing: first at the speed it arrived, then slowed ten times so you can read along.</p>
-<div class="s1e">
-<button type="button" class="btn pri s1f" id="playReal">Play at real speed</button>
-<button type="button" class="btn sec2 s1g" id="playSlow">Slow it 10 times</button>
+<section id="self" class="sec s1b">
+<div class="wrap">
+<div class="sx">
+<div><p class="eye wk-eye">An engine that works on itself <span class="wk-tag"><span class="pulse"></span>Experiment</span></p><h2 class="sy">It rewrites its own kernels.</h2></div>
+<p class="sz">Slipstream serves a model, and the model is given the engine's own source. It proposes a change, builds it, proves it and keeps it, or throws it away. This is one change that held.</p>
 </div>
-<p class="mono s1h">The engine's own clock, from the recording</p>
-<div class="g4 s1i">
-<div class="s1j"><p class="disp s1k">2.5 ms</p><p class="sn">first token</p></div>
-<div class="s1j"><p class="disp s1k">548</p><p class="sn">tokens</p></div>
-<div class="s1j"><p class="disp s1k">358 ms</p><p class="sn">decoding</p></div>
-<div class="s1j"><p class="disp s1l">1,528</p><p class="sn">tokens per second</p></div>
-</div>
-<p class="s1m">A recording, not a live engine. Qwen3.5-2B in the Stream format at 3.5 bits on an RTX 5090, one request over HTTP, greedy decoding. The card was also packing a model during the capture, so the rates are provisional until it is recorded again on an idle card. <a href="/chat/">Open the recorded chat</a></p>
-</div>
-<div class="card s1n" id="chatCard" data-rv><span class="beam" aria-hidden="true"></span>
-<div class="s1o">
-<svg class="s1p" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 9h18c4 0 4 5 8 5"></path><path class="s5" d="M3 16h12c4 0 4 5 8 5h6"></path><path d="M3 23h7c3 0 3 3 6 3"></path></svg>
-<span class="s1q">Slipstream chat</span>
-<span class="mono s1r">Recording</span>
-<span class="mono s1s" id="chatMode">Real speed</span>
-</div>
-<div class="chatbody s1t">
-<p class="s1u">List the four SI base units for length, mass, time and electric current, with their symbols.</p>
-<div class="s1v">
-<p class="mono s1w">Thinking</p>
-<div class="s1x"><p class="mono s1y" id="chatThink">8.  **Final Output Generation** (matches the thought process).</p></div>
-</div>
-<p class="s1z" id="chatAns">Here are the four SI base units for length, mass, time, and electric current, along with their symbols:
-
-•  Length: meter (m)
-•  Mass: kilogram (kg)
-•  Time: second (s)
-•  Electric current: ampere (A)</p>
-</div>
-<div class="s20">
-<div class="s21"><div class="s22" id="chatBar"></div></div>
-<div class="mono s23"><span id="chatTok">548 tokens</span><span id="chatMs">358 ms of 358</span></div>
+<p class="wk-hard"><strong>The hard part is where it starts.</strong> This engine is already tuned by hand, kernel by kernel, to more than 1,000 tokens a second from a 35B model on one RTX 5090. The easy wins are gone. What is left is mostly fractions of a per cent, too small for a single run to prove, and the model has to find them, keep every token the same and show that they are real.</p>
+<div class="card wk-card" id="selfCard" data-rv><span class="beam" aria-hidden="true"></span>
+<div class="wk-bar"><span class="s1q">Session 6, round 12</span><span class="mono s1r">Replay</span><button type="button" class="wk-play" id="selfPlay">Pause</button></div>
+<div class="wk-body">
+<div class="wk-side">
+<div class="wk-ring"><svg id="selfRing" viewBox="0 0 300 300" aria-hidden="true"></svg><div class="wk-mid"><p class="mono wk-num" id="selfNum">Step 6 of 6</p><p class="disp wk-name" id="selfName">Keeps</p></div></div>
+<div class="wk-steps" role="group" aria-label="Steps of one round">
+<button type="button" data-step="think">Thinks</button><button type="button" data-step="try">Experiments</button><button type="button" data-step="write">Rewrites</button><button type="button" data-step="check">Checks</button><button type="button" data-step="time">Times</button><button type="button" data-step="keep">Keeps</button>
 </div>
 </div>
+<div class="wk-stage">
+<div data-scene="think" hidden>
+<h3>It reads the source and looks for wasted time</h3>
+<p class="mono wk-read">read_source q4.cu, lines 2290 to 2359</p>
+<p class="mono wk-read">read_source q4.cu, lines 1040 to 1069</p>
+<p class="mono wk-read">search_source k4_write|k4_moe_fin</p>
+<p class="wk-idea" id="selfIdea"></p>
+</div>
+<div data-scene="try" hidden>
+<h3>It asks the card before it decides</h3>
+<div class="wk-try"><p class="wk-q">Does the write-back cost anything, or does it only wait?</p><p class="mono wk-a">Without the wait: a step of 2,148 &micro;s against 2,164</p></div>
+<div class="wk-try"><p class="wk-q">Is it the same for the sum over the experts?</p><p class="mono wk-a">Without the wait: a step of 2,171 &micro;s against 2,162</p></div>
+<p class="wk-try wk-note">Experiments may break the answer, so nothing of them is kept. They show where the time is, and here it was not in the wait.</p>
+</div>
+<div data-scene="write" hidden>
+<h3>It rewrites the kernel</h3>
+<pre class="mono wk-code" tabindex="0" aria-label="The change, shortened"><span class="del">- for (int s = 0; s &lt; nHC; ++s) {</span><span class="del">-   float &amp;h = hs[b * K4 + s * nH + j];</span><span class="del">-   h = hsr(h + inj[b * nHC + s] * v);</span><span class="del">- }</span><span class="add">+ float hv[nHC], iv[nHC];</span><span class="add">+ for (int s = 0; s &lt; nHC; ++s) {</span><span class="add">+   hv[s] = hs[b * K4 + s * nH + j];</span><span class="add">+   iv[s] = inj[b * nHC + s];</span><span class="add">+ }</span><span class="add">+ for (int s = 0; s &lt; nHC; ++s)</span><span class="add">+   hs[b * K4 + s * nH + j] = hsr(hv[s] + iv[s] * v);</span></pre>
+<p class="wk-note">Before, each load waited for the one ahead of it. Now they are all on their way at once.</p>
+</div>
+<div data-scene="check" hidden>
+<h3>The new engine must say the same, every way it is used</h3>
+<div class="wk-checks"><p class="wk-check">A short text</p><p class="wk-check">Another text</p><p class="wk-check">With drafts</p><p class="wk-check">The other, with drafts</p><p class="wk-check">A longer prompt</p><p class="wk-check">Eight at once</p><p class="wk-check">Read 4,096 at a time</p><p class="wk-check">Read 256 at a time</p><p class="wk-check">Read 1,024 at a time</p></div>
+<p class="mono wk-sum" id="selfSame">9 of 9 the same</p>
+</div>
+<div data-scene="time" hidden>
+<h3>Old against new, until chance is ruled out</h3>
+<svg class="wk-plot" id="selfPlot" viewBox="0 0 640 230" role="img" aria-label="Thirteen pairs of runs. The new engine was faster in all of them, by 0.13 to 0.63 per cent, with a median of 0.37."></svg>
+<p class="mono wk-sum"><span>Per cent faster, pair by pair</span><span id="selfWon">13 of 13 pairs faster</span><span class="se">median <span id="selfMed">+0.37 %</span></span></p>
+</div>
+<div data-scene="keep">
+<h3>Faster, with the same tokens: it stays</h3>
+<p class="disp wk-gain" id="selfGain">+0.37 %</p>
+<p class="wk-big">A launch with drafts went from 3,543 to <span class="mono" id="selfUs">3,516</span> &micro;s. The plain step got 0.60 % faster.</p>
+<p class="wk-note">The chance that this is luck is at most 1 in 1,000. The next round starts from the faster engine.</p>
+</div>
+</div>
+</div>
+</div>
+<div class="g4 s2g" data-rv>
+<div class="s2h"><p class="disp s2i"><span data-count="140" data-dec="0">140</span></p><p class="s2j">ideas tried</p><p class="s13">In the first sessions, each one built or refused</p></div>
+<div class="s2k"><p class="disp s2i"><span data-count="4" data-dec="0">4</span></p><p class="s2j">changes kept</p><p class="s13">Three after a review that a person approved, one on its proof alone</p></div>
+<div class="s2k"><p class="disp s2i"><span data-count="9" data-dec="0">9</span></p><p class="s2j">checks on every change</p><p class="s13">If one token differs, it is not taken in on its own</p></div>
+<div class="s2l"><p class="disp s2i">1</p><p class="s2j">graphics card</p><p class="s13">The model runs on the engine it is changing</p></div>
+</div>
+<p class="s1a">An experiment, in none of the downloads. The replay is drawn by this page from the saved log of 16 and 17 December 2026; the model's words and the code are shortened, the figures are as measured. Qwen4-35B-A3B on one RTX 5090. The changes live on a branch of their own and reach the released engine only when a person moves them there.</p>
 </div>
 </section>
 
@@ -190,7 +210,32 @@ Slipstream</a>
 <section id="bench" class="sec">
 <div class="wrap">
 <div class="sx">
-<div><p class="eye">Benchmarks</p><h2 class="s2n">One read of the weights, every stream.</h2></div>
+<div><p class="eye">Benchmarks</p><h2 class="sy">One card, one model, every engine.</h2></div>
+<p class="sz"><a href="https://truetok.dev/?gpu=5090&amp;tier=2m">truetok</a> runs the same suite of about 2 million tokens on every engine, with Qwen4-35B-A3B on an RTX 5090. We read its list once a day.</p>
+</div>
+<div class="card bd-card">
+<div class="bd-top"><h3>Quality against speed</h3><div class="s2o" role="group" aria-label="Speed to compare"><button type="button" class="tabb" data-axis="solo" aria-pressed="true">One request</button><button type="button" class="tabb" data-axis="c4" aria-pressed="false">Four at once</button><button type="button" class="tabb" data-axis="warm" aria-pressed="false">Next turn</button></div></div>
+<svg class="bd-plot" id="bdPlot" role="img" aria-label="Every engine's quality against its speed. The same figures are in the table below."></svg>
+<p class="bd-own-note" id="bdOwn">Slipstream's own figures are added when a run with the same version of the suite is done.</p>
+<div class="s34"><table class="tb mono bd-tb">
+<thead><tr><th scope="col">Engine</th><th scope="col">Quality</th><th scope="col">tok/s, one</th><th scope="col">tok/s, four</th><th scope="col">Next turn</th><th scope="col">Memory</th></tr></thead>
+<tbody id="bdBody">
+<tr><td><span class="bd-name">QEngine</span><span class="bd-ver">v2.4.0, KF4-DenseINT8</span></td><td>85.7 %</td><td>832</td><td>982</td><td>364 ms</td><td>26.9 GB</td></tr>
+<tr><td><span class="bd-name">Basalt</span><span class="bd-ver">v0.7.3, NVFP4</span></td><td>83.8 %</td><td>861</td><td>1,116</td><td>53 ms</td><td>28.8 GB</td></tr>
+<tr><td><span class="bd-name">Quasar</span><span class="bd-ver">NVFP4</span></td><td>83.0 %</td><td>833</td><td>576</td><td>220 ms</td><td>28.2 GB</td></tr>
+<tr><td><span class="bd-name">Seppia</span><span class="bd-ver">v0.7.0-8c9641c, UD-Q4_K_XL</span></td><td>82.7 %</td><td>850</td><td>553</td><td>38 ms</td><td>25.6 GB</td></tr>
+<tr><td><span class="bd-name">Perence</span><span class="bd-ver">v24-c1e4bd9, NVFP4</span></td><td>82.2 %</td><td>689</td><td>882</td><td>7.7 s</td><td>29.9 GB</td></tr>
+<tr><td><span class="bd-name">tqLLM</span><span class="bd-ver">v3.2.0-sm120, UD-Q4_K_XL</span></td><td>81.5 %</td><td>504</td><td>387</td><td>198 ms</td><td>31.1 GB</td></tr>
+<tr><td><span class="bd-name">qwen4_fast</span><span class="bd-ver">v0.4.2-sm120a, MXFP6-NVFP4</span></td><td>81.4 %</td><td>887</td><td>588</td><td>190 ms</td><td>28.2 GB</td></tr>
+<tr><td><span class="bd-name">buun-llama</span><span class="bd-ver">kfc-8c6a0ab, EXL3-KFC-3.50bpw</span></td><td>81.0 %</td><td>301</td><td>227</td><td>5.1 s</td><td>22.6 GB</td></tr>
+<tr><td><span class="bd-name">qwengine</span><span class="bd-ver">v2026.12-sm120a, NVFP4</span></td><td>80.7 %</td><td>877</td><td>425</td><td>212 ms</td><td>23.8 GB</td></tr>
+<tr><td><span class="bd-name">vLLM</span><span class="bd-ver">0.36.0rc1.dev179+g2dfbac46b, NVFP4</span></td><td>80.3 %</td><td>380</td><td>783</td><td>86 ms</td><td>30.6 GB</td></tr>
+<tr><td><span class="bd-name">Strata</span><span class="bd-ver">v0.2.33-0.1.83, UD-Q4_K_XL</span></td><td>79.3 %</td><td>573</td><td>407</td><td>82 ms</td><td>29.9 GB</td></tr>
+</tbody></table></div>
+<p class="s3i"><span id="bdRead">List read 17 December 2026</span>. Quality is the mean of five parts: agentic coding, HumanEval+, function calling, reasoning and everyday tasks. Speed is the mean over four parts. Next turn is the wait for the first token when a conversation of 32K to 128K tokens goes on. Memory is the card's peak. Figures from <a href="https://github.com/chenwainuo/truetok">truetok's sealed receipts</a>, MIT licence, counted with its own formulas.</p>
+</div>
+<div class="sx bd-more">
+<div><h3 class="bd-sub">The smaller models, by requests at once</h3></div>
 <div class="s2o" role="tablist" aria-label="Model">
 <button type="button" role="tab" class="tabb" data-tab="m2" aria-selected="true">Qwen3.5-2B</button>
 <button type="button" role="tab" class="tabb" data-tab="m9" aria-selected="false">Qwen3.5-9B</button>
@@ -415,6 +460,40 @@ Slipstream</a>
 <div class="fstep" id="fmtS3"><p class="mono s4f">04</p><h3 class="s4g">Tiles for the kernel</h3><p class="s4h">The coded weights are laid out in tiles for the product kernel. The bytes in the file are the bytes it multiplies.</p></div>
 </div>
 <p class="s3i">The rotation drawn here is a real Walsh-Hadamard transform of the 64 values shown. The coding is simplified: the drawing rounds each weight to one of eight levels, where the real code is a trellis over the whole row and reaches a lower error than rounding at the same size.</p>
+</div>
+</div>
+</section>
+
+<section id="news" class="sec s3c">
+<div class="wrap">
+<div class="sx"><div><p class="eye">What is new</p><h2 class="sy">The latest, straight from main.</h2></div>
+<p class="sz">What the last release brought, and what has been merged since. The list is read from the repository when you open the page.</p></div>
+<div class="nw-grid">
+<div class="card nw-rel" data-rv>
+<p class="mono s4j">Latest release</p>
+<h3 class="nw-ver">v0.1.2</h3>
+<p class="s13">16 December 2026</p>
+<ul class="nw-points">
+<li><h4>The next question is answered at once</h4><p>Qwen3.5-2B and 9B now keep each conversation on the card. The first token of the next turn takes 4 to 5 ms on the 2B, before 20 to 61, and 10 to 26 ms on the 9B, before 73 to 265.</p></li>
+<li><h4>Long replies are read ahead</h4><p>Qwen4 reads its own reply while you read it. The question after a long one gets its first token in 11 to 12 ms, before 59 to 73.</p></li>
+<li><h4>Temperature, top_p, top_k and seed for Qwen4</h4><p>Sampling works with drafts and is as fast as greedy. The same seed gives the same text.</p></li>
+<li><h4>Text without spaces no longer stalls the server</h4><p>100 kB of DNA or Thai could hold up every other request for 26 seconds. Now the longest pause is 22 ms.</p></li>
+</ul>
+<p class="s1m">v0.1.2 is a release of the source. The Windows download is still the first beta.</p>
+<a class="btn sec2 nw-go" href="https://github.com/robinandreeklund-collab/Slipstreams/tree/v0.1.2">Open v0.1.2 on GitHub</a>
+</div>
+<div class="nw-feed">
+<div class="nw-top"><h3>Merged to main</h3><p class="mono nw-state" id="newsState">Saved 17 December 2026</p></div>
+<ol class="nw-list" id="newsList">
+<li class="nw-item"><p class="mono nw-meta"><span class="nw-area">Self-improvement</span><time datetime="2026-12-17">17 December 2026</time><a href="https://github.com/robinandreeklund-collab/Slipstreams/commit/5e3e80c">5e3e80c</a></p><h4 class="nw-what">A change that breaks launches of one width no longer reaches the group</h4><p class="nw-why">Two changes to how columns are grouped for the experts left work out in launches of 256 columns and looked 4 and 11 % faster. The quick look scores what is written after the reading, where that showed as 0.0005 and 0.010 nats.</p></li>
+<li class="nw-item"><p class="mono nw-meta"><span class="nw-area">Self-improvement</span><time datetime="2026-12-17">17 December 2026</time><a href="https://github.com/robinandreeklund-collab/Slipstreams/commit/be9802d">be9802d</a></p><h4 class="nw-what">Parts with a space in their name build again</h4><p class="nw-why">The parts of the goals &quot;prefill&quot; and &quot;cache&quot; are called &quot;turn experts&quot; and the like. The name went into the file name, and the compiler takes no file with a space in it, so every build of those goals failed without a word.</p></li>
+<li class="nw-item"><p class="mono nw-meta"><span class="nw-area">Self-improvement</span><time datetime="2026-12-17">17 December 2026</time><a href="https://github.com/robinandreeklund-collab/Slipstreams/commit/b4000b5">b4000b5</a></p><h4 class="nw-what">The model may name what it keeps by the part or by the kernel it changed</h4></li>
+<li class="nw-item"><p class="mono nw-meta"><span class="nw-area">Self-improvement</span><time datetime="2026-12-17">17 December 2026</time><a href="https://github.com/robinandreeklund-collab/Slipstreams/commit/085d4e0">085d4e0</a></p><h4 class="nw-what">A long session is shortened to fit when the model decides, and no answer is no longer a no</h4><p class="nw-why">After 64 attempts the summary was too long for the context, the request was refused, and the empty answer was read as &quot;keep nothing&quot;. The summary now fits, a missing decision is asked for once more, and if none comes all that held goes on to the last proof.</p></li>
+<li class="nw-item"><p class="mono nw-meta"><span class="nw-area">Self-improvement</span><time datetime="2026-12-16">16 December 2026</time><a href="https://github.com/robinandreeklund-collab/Slipstreams/commit/a229932">a229932</a></p><h4 class="nw-what">A review builds its engines side by side before it measures</h4></li>
+<li class="nw-item"><p class="mono nw-meta"><span class="nw-area">Self-improvement</span><time datetime="2026-12-16">16 December 2026</time><a href="https://github.com/robinandreeklund-collab/Slipstreams/commit/115e8bd">115e8bd</a></p><h4 class="nw-what">An engine that is measured always runs at normal priority, and never beside a build</h4></li>
+</ol>
+<div class="nw-foot"><button type="button" class="btn sec2 s1g" id="newsMore" hidden>Show more</button><a href="https://github.com/robinandreeklund-collab/Slipstreams/commits/main">All changes on GitHub</a></div>
+</div>
 </div>
 </div>
 </section>

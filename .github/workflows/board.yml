@@ -1,0 +1,31 @@
+# Once a day: truetok's list for the RTX 5090, read from its receipts and kept as one file on the branch "board",
+# where slipstreams.dev picks it up. If the reading fails, yesterday's list stays.
+name: board
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: board
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/site_board.py
+          sparse-checkout-cone-mode: false
+      - run: python3 tools/site_board.py "$RUNNER_TEMP/board.json"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan board-new
+          git rm -rfq --cached .
+          cp "$RUNNER_TEMP/board.json" board.json
+          git add -f board.json
+          git commit -qm "truetok's list, $(date -u +%F)"
+          git push -f origin board-new:board

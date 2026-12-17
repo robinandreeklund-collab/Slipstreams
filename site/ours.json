@@ -1,0 +1,17 @@
+{
+ "measured": "2026-12-17T07:25Z",
+ "engine": "Slipstream",
+ "version": "v0.1.2",
+ "quant": "Stream 4-bit",
+ "quality": 87.38,
+ "solo": 1077.0,
+ "c4": 1255.7,
+ "warm": 14.2,
+ "cold": 31714.0,
+ "vram": 29533.0,
+ "watt": 403.0,
+ "conforming": true,
+ "suite": "2.0.0",
+ "manifest": "",
+ "date": "2026-12-16"
+}
