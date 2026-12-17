@@ -154,7 +154,7 @@ difference, not the CUDA engine's bits. The integer sums must be exact.
 |---|---|
 | Byte counts, from the manifest | Every speed |
 | The test Z13's driver has packed signed dot products and subgroups of 32 | That it runs our shaders |
-| The rotation and the product kernel, on a desktop Radeon with AMD's driver: bit for bit the reference's answers on ten kinds of matrices of the real Qwen4 pack and all of the tiny one (`tools/vk_check.py`) | The vector of the residual gates, 8,192 wide: two rotation blocks |
+| The rotation and the product kernel, on a desktop Radeon with AMD's driver: bit for bit the reference's answers on one matrix of each of ten kinds in the real Qwen4 pack, up to 8,192 rows of it, and of every kind in the tiny one (`tools/vk_check.py`) | The vector of the residual gates, 8,192 wide: two rotation blocks |
 | `t3p5`, on random tiles against plain C++ | `t3p5` on real weights |
 | | Bandwidth, clock under load, dispatch cost on a Z13 |
 | | Distinct experts among drafted columns |
