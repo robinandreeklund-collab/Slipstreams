@@ -44,3 +44,7 @@ Subgroups that share a set of rows, median ms / best / tokens/s, two rounds:
 
 The router gave the gain (4.35 -> 1.27 ms). The rotation with fewer barriers gave next to nothing (emit 1.55 -> 1.48, gate in 1.18 -> 1.19).
 The step reads about 2,078 MB, 8.9 ms at 234 GB/s; some 5 ms are not explained by bytes.
+
+Version 2 in Silent, on the charger, two runs of about 3.5 s of generation each (nothing about sustained load):
+  median 14.37 ms, best 14.04; 69.0 tokens/s        median 14.93 ms, best 14.07; 67.5 tokens/s
+The same tokens as in Turbo. About 5 % slower, where the probe has the arithmetic a quarter slower: most of a step is not arithmetic.
