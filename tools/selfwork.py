@@ -1118,16 +1118,29 @@ class Work:
         if not exe: sys.exit("the server does not build: " + err)
         self.breath(); self.stop(); os.replace(exe, now); open(p, "w").write(h)
 
+    def told_all(self, s, tried, room):
+        """the session as the model is asked about it, in at most so many characters: what held in full, the rest as short as it takes"""
+        top = f"The goal was to {GOALS[self.goal][2]}.\nSession {s['id']}, {s['rounds']} rounds, {len(tried)} attempts on {len({x['kernel'] for x in tried})} parts, {sum('same tokens' in x['verdict'] for x in tried)} of them with the same tokens. Every attempt:\n"
+        end = "\n\nThe changes that held, and can be kept:\n" + ("\n".join(f"- {h['kernel']} (round {h['round']}, {h['gain']:+.2f} %): {h['idea'][:1200]}" for h in s["held"]) or "none")
+        if self.sessions(): end += "\n\nThe last session's log:\n" + self.sessions()[-1]["log"][:3000]
+        for idea, verdict, exps in ((400, 600, 300), (400, 250, 200), (300, 160, 120), (250, 160, 0), (160, 120, 0), (80, 80, 0), (0, 40, 0)):
+            q = top + "\n".join(f"- {x['kernel']}: {x['idea'][:idea]} RESULT: {x['verdict'][:verdict]}" + "".join(f"\n  experiment: {e['idea'][:exps]} RESULT: {e['result'][:exps]}" for e in x.get("exps", []) if exps and e.get("result")) for x in tried) + end
+            if len(q) <= room: break
+        return q[:room] if len(q) <= room else q[:room - len(end)] + end
+
     def close(self):
         s = self.ses; tried = [x for x in self.live.past() if x.get("session") == s["id"]]; held = {}
         for h in s["held"]: held.setdefault(h["kernel"], []).append(h)
         self.ck = {"closing": True}; card = "the decision"; self.live.set(cards=[], phase=f"session {s['id']}: the model reads the results and decides", stage="adopt", active=None); self.live.card(card, f"the end of session {s['id']}")
         if not s["answer"]:
-            q = f"The goal was to {GOALS[self.goal][2]}.\nSession {s['id']}, {s['rounds']} rounds, {len(tried)} attempts on {len({x['kernel'] for x in tried})} parts, {sum('same tokens' in x['verdict'] for x in tried)} of them with the same tokens. Every attempt:\n" + "\n".join(f"- {x['kernel']}: {x['idea'][:400]} RESULT: {x['verdict']}" + "".join(f"\n  experiment: {e['idea'][:200]} RESULT: {e['result'][:300]}" for e in x.get("exps", []) if e.get("result")) for x in tried)
-            q += "\n\nThe changes that held, and can be kept:\n" + ("\n".join(f"- {h['kernel']} (round {h['round']}, {h['gain']:+.2f} %): {h['idea']}" for h in s["held"]) or "none")
-            if self.sessions(): q += "\n\nThe last session's log:\n" + self.sessions()[-1]["log"]
-            if self.server is None: self.serve()
-            with cf.ThreadPoolExecutor(1) as one: s["answer"] = self.wait([one.submit(self.ask, card, {}, q, DECIDE, True)])[0][0]
+            for room in (36000, 16000):                          # the whole session has to fit beside the answer; asked once more, shorter, if no decision comes
+                if self.server is None: self.serve()
+                q = self.told_all(s, tried, room)
+                with cf.ThreadPoolExecutor(1) as one: a = self.wait([one.submit(self.ask, card, {}, q, DECIDE, True)])[0][0]
+                if re.search(r"KEEP:", a): break
+                log(f"session {s['id']}: no decision in the answer ({len(a)} characters, asked with {len(q)})")
+            else: a = f"KEEP: {', '.join(held) or 'none'}\nLOG:\nThe model gave no decision. All that held goes on to the last proof." + ("\n" + a if a else "")
+            s["answer"] = a
             self.keep_ses()
         m = re.search(r"KEEP:([^\n]*)", s["answer"]); keep = [k for k in held if m and re.search(r"\b" + k + r"\b", m.group(1))]
         text = s["answer"].split("LOG:", 1)[-1].strip()[:4000]; src = s["src"]; gain = None; why = "nothing held" if not held else "the model kept none of what held" if not keep else None
