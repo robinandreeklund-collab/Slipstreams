@@ -2139,3 +2139,18 @@ Q4_G16FW=0 brings the general kernel back.
 A REPLY WITHOUT NUMBERS ENDS. When nothing wins the argmax the card now also sets a word in the host's memory, and the server ends that
 reply with an error (500, or an error event in a stream) and forgets what it kept of the conversation, in all three servers. Tried with a
 build that counts the comma as such a pick: whole and streamed, cold and from a kept conversation, and the next request is served.
+
+THE FLOOR WAS COUNTED SHORT. 1.475 GB a token (the head of this file) is the tiles alone, in GiB. Two 16-bit matrices outside them are read
+whole in every step as well: the residual gates' up weights and the router. Per token, MB, and us at 1,792 GB/s: DeltaNet's in products
+380 (212), the gates' up 340 (190), the experts' gate+up 336 (187), the head 254 (142), the experts' down 168 (94), out products 168 (94), the
+attention's in products 101 (56), the gates' down 90 (50), the router 84 (47), the shared expert 63 (35), the rest 34 (19). In all 2,017 MB, 1,125 us. The step
+is 1.9 times that, not 2.7.
+
+KERNELS. Of a step's 1,170 some 318 only warm the cache for the next layer. With k4_g16_few the DeltaNet state owns 202 us of a launch of
+three columns where the general kernel owned 324. The drafter owns 318 us of a round: its products 152 (41 of them), its head's 44, attention
+53, the rest small kernels.
+
+THE GATES' UP WEIGHTS IN EIGHT BITS, made at load from the same file, with the activations in eight as well. A trial, launches of up to eight
+columns: a step 2,230 -> 2,160 us, three columns 3.109 -> 3.000 ms, eight 4.373 -> 4.429 (its form is not tuned). The picks are the same at
+every width tried, but the text is another: 4ef3c892 for 24937717. Divergence from the float model on the 1,536 held-out positions 0.0649 -> 0.0666,
+a difference of 0.0018 +- 0.0029 over 48 documents, top-1 91.7 -> 91.5 %: not told apart from nothing. Not in the engine.
