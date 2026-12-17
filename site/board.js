@@ -50,7 +50,7 @@ const put = (d, own) => {
   data = d; const same = own && own.quality > 0 && own.suite === d.rows[0].suite; ours = same ? own : null;
   const day = new Date(d.read.replace("Z", ":00Z")).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   document.getElementById("bdRead").textContent = "List read " + day;
-  document.getElementById("bdOwn").textContent = same ? "Slipstream's figures are our own run of the same suite on our own RTX 5090. They have not been submitted to truetok, and the other engines ran on truetok's machine."
+  document.getElementById("bdOwn").textContent = same ? "Slipstream's figures are our own run of the same suite on our own RTX 5090. They have not been submitted to truetok, and the other engines ran on truetok's machine. Slipstream ran with its defaults: in the everyday part and with four at once, where replies are capped at 2,048 tokens or fewer, it asks the model for low reasoning effort."
     : `Slipstream is not in the figure yet: our last run used an earlier version of the suite, and figures from two versions cannot be compared. A run with version ${d.rows[0].suite} is queued.`;
   table(); draw();
 };
