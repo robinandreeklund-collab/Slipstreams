@@ -2346,6 +2346,7 @@ __global__ void k4_write4(float *hs, const float *inj, const float *y, int ystri
     }
 }
 #include "q4_gate.cuh"
+#include "q4_few.cuh"
 #include "q4_outround.cuh"
 // Hashed n-gram embedding: 8 hashes of the last two tokens and 8 of the last three name 16 rows of the table (host
 // memory); their concatenation is the input of the key/value product. hist: the two tokens before this one.
@@ -3076,8 +3077,13 @@ struct Engine4 {
     }
     // The same product for an input with a scale a rotation group (two groups; xtg: [stream][2]{sum, scale}).
     void mmg(const QT &M, const signed char *x, const float *xtp, float *y, int ystride, int ng = 2, int xts = 4, int B8 = 0) {
-        if (!B8) B8 = this->B8;
+        const int nc = B8 ? B8 : B; if (!B8) B8 = this->B8;
         const int KT = M.K / 512, SL = std::min(KT, Q4_SLMAX), RW = std::max(1, (B8 > 8 ? 16 : mmw) / SL), grid = (M.N + RW * 16 - 1) / (RW * 16) * (B8 / 8);
+        if (pfew && nc <= 8 && M.code == 4 && ng == KT && xts == XTW && M.N % 16 == 0 && (KT == 4 || KT == 8 || KT == 16)) {   // every weight before the wait (q4_few.cuh)
+            const auto few = [&](auto kt) { k4_few<decltype(kt)::value><<<M.N / 16, decltype(kt)::value * 32, 0, s>>>(M.T, M.srow, x, xtp, y, ystride, nc); };
+            if (KT == 4) few(std::integral_constant<int, 4>()); else if (KT == 8) few(std::integral_constant<int, 8>()); else few(std::integral_constant<int, 16>());
+            return;
+        }
         const int no = share(B8); const size_t sm = (size_t)RW * SL * 32 * 16 * no;
         if (B8 >= (M.N < 1024 ? 2 * mmpw : mmpw) && ng == KT) {                           // a tile of weights unpacked once for 64 columns (q4_dense.cuh)
             const bool few = M.N < 1024; const int WC = few ? 4 : 8, W = few ? 4 : 8, nr = (M.N / 16 + W - 1) / W, nc = (B8 + 8 * WC - 1) / (8 * WC);
@@ -3137,6 +3143,7 @@ struct Engine4 {
     }
     // The product of what the last rounding left in x8: with the wide rotation a scale a piece of 512 (xtw), else
     // the one scale of xt.
+    bool pfew = !getenv("Q4_PFEW") || atoi(getenv("Q4_PFEW"));   // k4_few for the products of eight columns or fewer
     void pm(const QT &M, float *y, int ystride, int B8 = 0) {
         if (wrot()) mmg(M, x8, xtw, y, ystride, M.K / 512, XTW, B8); else mm(M, x8, xt, y, ystride, B8);
     }
