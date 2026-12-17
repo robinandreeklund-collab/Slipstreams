@@ -26,6 +26,6 @@ jobs:
           git checkout --orphan board-new
           git rm -rfq --cached .
           cp "$RUNNER_TEMP/board.json" board.json
-          git add -f board.json
+          git add -f --sparse board.json
           git commit -qm "truetok's list, $(date -u +%F)"
           git push -f origin board-new:board
