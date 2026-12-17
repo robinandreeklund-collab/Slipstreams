@@ -152,10 +152,11 @@ struct Rec {
         if (sizeof(P) != k.push) { fprintf(stderr, "push constants: %zu bytes, the kernel takes %u\n", sizeof(P), k.push); exit(1); }
         vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_COMPUTE, k.p); vkCmdPushConstants(c, k.l, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(P), &push); vkCmdDispatchIndirect(c, b, off);
     }
-    // What came before is finished and its writes are seen by what follows.
-    void wait() {
-        VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER}; b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-        vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    // What came before is finished and its writes are seen by what follows. args: also by the part that reads how many
+    // workgroups an indirect dispatch has, if a shader wrote that.
+    void wait(bool args = false) {
+        VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER}; b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | (args ? VK_ACCESS_INDIRECT_COMMAND_READ_BIT : 0);
+        vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | (args ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT : 0), 0, 1, &b, 0, nullptr, 0, nullptr);
     }
     uint32_t stamp() { if (nq == cap) { fprintf(stderr, "too many time stamps\n"); exit(1); } vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, nq); return nq++; }
     void end() {

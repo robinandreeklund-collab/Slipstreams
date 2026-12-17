@@ -101,7 +101,7 @@ struct Qwen4 {
     Gpu &g; std::map<std::string, double> dim; Blob w, d; Ngram ng; Arena mem{g, false}, back{g, true}; std::map<std::string, Kernel> kern;
     int H, HC, R, L, V, KH, VH, LD, QH, KVH, HD, ROT, IH, ID, BB, RATIO, E, TOPK, I, SI, PLE, NGRAM, HEADS, EOS, ctx = 0, pos = 0; uint32_t eps = 0; double theta = 0;
     std::vector<int> hist; std::vector<float> inv; std::vector<Arena::At> state;
-    VkBuffer in_buf = VK_NULL_HANDLE; size_t in_off = 0; Arena::At st, hs, l, pick, jobs, router; bool rbf = false; int sl_min = 160, sl_experts = 0; StepIn *in = nullptr; float *emb = nullptr;
+    VkBuffer in_buf = VK_NULL_HANDLE; size_t in_off = 0; Arena::At st, hs, l, pick, jobs, router; bool rbf = false; int sl_min = 160, sl_experts = 0; bool old_wait = false, merge = true; StepIn *in = nullptr; float *emb = nullptr;
     std::vector<Rec *> recs; std::vector<std::string> lab; bool trace = false, prof = false;
     explicit Qwen4(Gpu &gpu) : g(gpu) {}
     ~Qwen4() { vkDeviceWaitIdle(g.dev); for (auto r : recs) delete r; for (auto &k : kern) g.free(k.second); for (auto &b : w.seg) g.free(b); for (auto &b : d.seg) g.free(b); }
@@ -140,7 +140,7 @@ struct Qwen4 {
     // ---- recording ----
     Rec *r = nullptr;
     void stamp(const char *n) { if (prof) { r->stamp(); lab.push_back(n); } }
-    void then(const char *n) { r->wait(); stamp(n); }        // what follows needs what came before; with a profile, the time goes to n
+    void then(const char *n) { r->wait(old_wait); stamp(n); }        // what follows needs what came before; with a profile, the time goes to n
     struct PMM { VkDeviceAddress T, x8, xt, srow, y; int N, K, ystride, pad; VkDeviceAddress jobs; };
     struct PEM { VkDeviceAddress x, sign, x8, xt; int stride, pad; };
     template <int N> struct PA { VkDeviceAddress a[N]; };
@@ -158,12 +158,21 @@ struct Qwen4 {
     struct Tmp { VkDeviceAddress hn, rot, mx, x8, xt, y, x, inj, o, yg, yg2, x8b, xtb, x8s, xts, yd, ysh, sg, we, qkv, qn, iq, score, list, emb, rl; } t;
     void gate(const std::string &n, bool inj) {
         const uint32_t W = HC * H, B = std::min(W, 4096u);
-        r->run(KN(q4_gate_in, PA<6>, 256, (uint32_t)H, B, eps), PA<6>{hs.a, d.a(n + "hcn"), w.a(n + "mix.G"), t.hn, t.rot, t.mx}, W / B); then("gate in");
+        r->run(KN(q4_gate_in, PA<11>, 256, (uint32_t)H, B, eps, (uint32_t)HC, (uint32_t)TOPK, (uint32_t)pend), PA<11>{hs.a, d.a(n + "hcn"), w.a(n + "mix.G"), t.hn, t.rot, t.mx, t.inj, pend == 2 ? t.yd : t.y, t.we, t.ysh, t.sg}, W / B); then("gate in"); landed();
         r->run(KN(q4_quant, PA<4>, 256, W, W / B), PA<4>{t.rot, t.mx, t.x8, t.xt}, 1); then("gate in");
         mm(n + "mix", t.x8, t.xt, t.y); then("gate down");
         r->run(KN(q4_gate_out, PA<5>, 256, (uint32_t)H, (uint32_t)HC, (uint32_t)R, inj ? 1u : 0u), PA<5>{t.y, t.hn, d.a(n + "mixu"), t.x, t.inj}, (H + 7) / 8); then("gate up");
     }
-    void write(VkDeviceAddress y) { r->run(KN(q4_write, PA<3>, 64, (uint32_t)H, (uint32_t)HC), PA<3>{hs.a, t.inj, y}, (HC * H + 63) / 64); then("write"); }
+    // A sublayer's output waits (pend 1: t.y, 2: the experts') for the next gate, which adds it to the streams as it reads them.
+    // Where something else reads the streams first, flush() adds it.
+    int pend = 0; bool cut = false;
+    void done(int what) { pend = what; cut = trace && what == 2; if (!merge) flush(); }
+    void landed() { pend = 0; if (cut) { cut = false; r->end(); begin(); } }       // with trace, a submit ends when a layer's streams are whole
+    void flush() {
+        if (pend == 1) r->run(KN(q4_write, PA<3>, 64, (uint32_t)H, (uint32_t)HC), PA<3>{hs.a, t.inj, t.y}, (HC * H + 63) / 64);
+        if (pend == 2) r->run(KN(q4_moe_out, PA<8>, 64, (uint32_t)H, (uint32_t)HC, (uint32_t)TOPK, 1), PA<8>{t.yd, t.we, t.ysh, 0, t.x, t.sg, t.inj, hs.a}, (H + 63) / 64);
+        if (pend) { then("write"); landed(); }
+    }
     Arena::At keep(size_t n) { const auto a = mem.get(n); state.push_back(a); return a; }
     void gdn(int i) {
         const std::string n = "L" + std::to_string(i) + "."; const int C = (2 * KH + VH) * LD; const auto ring = keep(3 * C * 4), S = keep((size_t)VH * LD * LD * 4);
@@ -178,7 +187,7 @@ struct Qwen4 {
         const PA<12> p = {t.y, d.a(n + "q_norm"), d.a(n + "k_norm"), d.a(n + "iq_norm"), d.a(n + "ik_norm"), t.qn, Kc.a, Vc.a, t.iq, raw.a, IG.a, st.a};
         const uint32_t qh = QH, kvh = KVH, hd = HD, ih = IH, id = ID, rot = ROT, ra = RATIO, bb = BB;
         r->run(KN(q4_attn_prep, PA<12>, hd, qh, kvh, hd, ih, id, rot, ra, 0, eps), p, QH + KVH); r->run(KN(q4_attn_prep, PA<12>, id, qh, kvh, hd, ih, id, rot, ra, 1, eps), p, IH + 1); then("attention");
-        r->run_at(KN(q4_iscore, PA<4>, 64, ih, id), PA<4>{t.iq, IG.a, t.score, st.a}, in_buf, in_off + offsetof(StepIn, igroups)); r->wait();
+        r->run_at(KN(q4_iscore, PA<4>, 64, ih, id), PA<4>{t.iq, IG.a, t.score, st.a}, in_buf, in_off + offsetof(StepIn, igroups)); r->wait(old_wait);
         r->run_at(KN(q4_iselect, PA<3>, 256, bb), PA<3>{t.score, t.list, st.a}, in_buf, in_off + offsetof(StepIn, sgroups)); then("attention");
         r->run(KN(q4_attn, PA<7>, 256, qh, kvh, hd, bb, ra), PA<7>{t.qn, Kc.a, Vc.a, t.list, t.y, t.o, st.a}, QH); then("attention");
         emit(n + "o", t.o, t.x8, t.xt); then("emit"); mm(n + "o", t.x8, t.xt, t.y); then("attention out");
@@ -192,8 +201,7 @@ struct Qwen4 {
         r->run(KN(q4_router, PA<5>, 256, h, e, k, 1, 0), q, 1); mm(n + "sgu", t.x8, t.xt, t.yg2); then("router");
         mm(n + "egu", t.x8, t.xt, t.yg, 2 * I, TOPK); then("experts up");
         emit(n + "edown", t.yg, t.x8b, t.xtb, true, TOPK); emit(n + "sdown", t.yg2, t.x8s, t.xts, true); then("emit");
-        mm(n + "edown", t.x8b, t.xtb, t.yd, H, TOPK, true); mm(n + "sdown", t.x8s, t.xts, t.ysh); then("experts down");
-        r->run(KN(q4_moe_out, PA<8>, 64, h, hc, k, 1), p, (H + 63) / 64); then("write");
+        mm(n + "edown", t.x8b, t.xtb, t.yd, H, TOPK, true); mm(n + "sdown", t.x8s, t.xts, t.ysh); then("experts down"); done(2);
     }
     Arena::At alljobs; VkDeviceAddress jobs_at(int i) const { return alljobs.a + (size_t)i * TOPK * 4; }
     const uint32_t *experts(int i) const { return (const uint32_t *)alljobs.p + (size_t)i * TOPK; }
@@ -209,11 +217,11 @@ struct Qwen4 {
         for (int i = 0; i < L; ++i) {
             const std::string n = "L" + std::to_string(i) + ".";
             if (i == PLE) {
+                flush();
                 emit("ple.kv", t.emb, t.x8, t.xt); then("n-gram"); mm("ple.kv", t.x8, t.xt, t.y); then("n-gram");
                 r->run(KN(q4_ple, PA<8>, 256, (uint32_t)H, (uint32_t)HC, eps), PA<8>{t.y, hs.a, d.a("ple.nkey"), d.a("ple.nquery"), d.a("ple.nconv"), d.a("ple.convw"), keep(9 * W * 4).a, st.a}, HC); then("n-gram");
             }
-            gate(n + "a.", true); if (i % 4 == 3) attn(i); else gdn(i); write(t.y); gate(n + "m.", true); moe(i);
-            if (trace) { r->end(); begin(); }
+            gate(n + "a.", true); if (i % 4 == 3) attn(i); else gdn(i); done(1); gate(n + "m.", true); moe(i);
         }
         gate("mixer.", false); emit("head", t.x, t.x8, t.xt); then("emit"); mm("head", t.x8, t.xt, l.a); then("head");
         const PA<3> q = {l.a, mem.get((size_t)(V + 1023) / 1024 * 8).a, pick.a};

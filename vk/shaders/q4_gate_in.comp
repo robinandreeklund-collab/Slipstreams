@@ -1,5 +1,6 @@
 #version 460
-// Start of a residual gate: every stream normalized (hn), then the signs and the rotation of the vector of all
+// Start of a residual gate: the output of the sublayer before it goes into the residual streams (PREV 1: y itself; 2: the
+// experts' outputs by their shares and the shared expert's by its gate, as q4_moe_out.comp adds them), every stream is normalized (hn), then the signs and the rotation of the vector of all
 // streams. One workgroup of 256 lanes a rotation block of K values (K / H streams); its largest value goes to mx.
 // q4_quant.comp rounds, because all blocks share one scale. A subgroup's values all belong to one stream.
 #extension GL_GOOGLE_include_directive : require
@@ -8,13 +9,26 @@ layout(local_size_x_id = 0) in;
 layout(constant_id = 1) const int H = 2048;
 layout(constant_id = 2) const int K = 4096;
 layout(constant_id = 3) const float EPS = 1e-6;
-layout(push_constant, std430) uniform Push { F hs; F hcn; F sign; F hn; F rot; F mx; };
+layout(constant_id = 4) const int HC = 4;
+layout(constant_id = 5) const int TOPK = 8;
+layout(constant_id = 6) const int PREV = 0;
+layout(push_constant, std430) uniform Push { F hs; F hcn; F sign; F hn; F rot; F mx; F inj; F y; F w; F ysh; F sg; };
 #include "rotate.glsl"
 shared float red[8];
 void main() {
     const int id = ID, b0 = int(gl_WorkGroupID.x) * K, SH = H / (32 * RV), first = int(gl_SubgroupID) / SH * SH;
     float q = 0;
-    [[unroll]] for (int r = 0; r < RV; ++r) { v[r] = hs.v[b0 + id * RV + r]; q += v[r] * v[r]; }
+    [[unroll]] for (int r = 0; r < RV; ++r) {
+        const int i = b0 + id * RV + r, h = i % H;
+        float a = hs.v[i];
+        if (PREV != 0) {
+            float b = 0;
+            if (PREV == 1) b = y.v[h];
+            else { [[unroll]] for (int k = 0; k < TOPK; ++k) b += w.v[k] * y.v[k * H + h]; b += sg.v[0] * ysh.v[h]; }
+            precise const float c = a + inj.v[i / H] * b; a = c; hs.v[i] = a;
+        }
+        v[r] = a; q += a * a;
+    }
     q = subgroupAdd(q);
     if (gl_SubgroupInvocationID == 0) red[gl_SubgroupID] = q;
     barrier();

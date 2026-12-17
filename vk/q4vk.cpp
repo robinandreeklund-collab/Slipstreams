@@ -4,16 +4,20 @@
 //        [--hs out.f32]      the residual streams after every layer of every step, for tools/q4_ref.py --q --force
 //        [--dump out.json]   the form tools/compare_q4.py reads
 //        [--sl-min 160] [--sl-experts 0]   subgroups that share a set of 16 rows: enough for this many in a product; a fixed number for the experts
+//        [--old-wait]        the barriers of version 2, which also waited for indirect arguments
+//        [--no-merge]        a sublayer's output added to the streams by a stage of its own, as in version 2
 //        [--profile]         time by stage, summed over the steps
 #include "qwen4.h"
 #include <chrono>
 
 int main(int argc, char **argv) {
     if (argc < 3) die("q4vk <packed dir> <tag> --test | --tokens 1,2,3 [--new n] [--ctx n] [--device name] [--hs file] [--dump file] [--profile]");
-    std::vector<int> toks; int n_new = 8, ctx = 4096, slm = 160, sle = 0; const char *dev = nullptr, *hsf = nullptr, *df = nullptr; bool prof = false, test = false;
+    std::vector<int> toks; int n_new = 8, ctx = 4096, slm = 160, sle = 0; const char *dev = nullptr, *hsf = nullptr, *df = nullptr; bool prof = false, test = false, oldw = false, merge = true;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i]; const char *v = i + 1 < argc ? argv[i + 1] : nullptr;
         if (a == "--profile") { prof = true; continue; }
+        if (a == "--old-wait") { oldw = true; continue; }
+        if (a == "--no-merge") { merge = false; continue; }
         if (a == "--test") { test = true; n_new = 200; continue; }
         if (!v) die("a value is missing after ", a);
         if (a == "--tokens") for (const char *p = v; *p;) { char *e; toks.push_back((int)strtol(p, &e, 10)); if (e == p) die("bad tokens: ", v); p = *e == ',' ? e + 1 : e; }
@@ -29,7 +33,7 @@ int main(int argc, char **argv) {
     const auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     bool bad = false; Gpu g; g.open(dev); printf("%s, %s\n", g.name.c_str(), g.driver.c_str());
     {
-        double t0 = now(); Qwen4 m(g); m.sl_min = slm; m.sl_experts = sle; m.open(argv[1], argv[2], ctx, hsf || df, prof); printf("loaded in %.1f s, %zu kernels, router in %s\n", now() - t0, m.kern.size(), m.rbf ? "bf16" : "f32"); fflush(stdout);
+        double t0 = now(); Qwen4 m(g); m.sl_min = slm; m.sl_experts = sle; m.old_wait = oldw; m.merge = merge; m.open(argv[1], argv[2], ctx, hsf || df, prof); printf("loaded in %.1f s, %zu kernels, router in %s\n", now() - t0, m.kern.size(), m.rbf ? "bf16" : "f32"); fflush(stdout);
         for (int t : toks) if (t < 0 || t >= m.V) die("a token past the vocabulary");
         FILE *hf = hsf ? fopen(hsf, "wb") : nullptr, *jf = df ? fopen(df, "w") : nullptr; if ((hsf && !hf) || (df && !jf)) die("cannot write the dump");
         std::vector<int> out; std::vector<double> ms; std::map<std::string, double> by; const int W = m.HC * m.H;

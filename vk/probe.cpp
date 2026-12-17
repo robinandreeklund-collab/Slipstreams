@@ -98,6 +98,35 @@ struct Bench {
     }
 };
 
+// What a chain of stages costs: the same stages alone and in turns, each waiting for the one before. us a link.
+static void chain(Bench &b) {
+    Gpu &g = b.g; const int L = 240; Buf W = g.alloc((size_t)1 << 30), x = g.alloc(1 << 20), x8 = g.alloc(1 << 16), xt = g.alloc(256), sr = g.alloc(1 << 20), y = g.alloc(1 << 20); memset(x.p, 0, x.n); memset(sr.p, 0, sr.n); memset(x8.p, 0, x8.n);
+    { uint64_t s = 88172645463325252ull; uint64_t *p = (uint64_t *)W.p; for (size_t i = 0; i < W.n / 8; ++i) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; p[i] = s; } }
+    struct S { const char *name; int N, K, SL; }; const S ps[] = {{"1.1 MB (gate, 272 x 8192)", 272, 8192, 8}, {"1.0 MB (2048 x 1024)", 2048, 1024, 2}, {"4.2 MB (2048 x 4096)", 2048, 4096, 2}, {"8.4 MB (8192 x 2048)", 8192, 2048, 1}, {"12.6 MB (12352 x 2048)", 12352, 2048, 1}};
+    const auto time = [&](Rec &r) { std::vector<double> v; for (int i = 0; i < 9; ++i) { r.go(); v.push_back(r.us(0, 1)); } return median(v); };
+    for (int args = 0; args < 2; ++args) {
+        printf("\nA CHAIN, %s (us a link, median of 9)\n", args ? "each wait also for indirect arguments" : "each wait for compute alone");
+        double em[2] = {};
+        for (int K : {2048, 4096}) { Kernel e = b.emit(K); Rec r(g); r.stamp(); for (int i = 0; i < L; ++i) { r.run(e, PEmit{x.a, x.a, x8.a, xt.a, K, 0}, 1); r.wait(args); } r.stamp(); r.end(); em[K == 4096] = time(r) / L; printf("  emit %d alone: %.2f\n", K, em[K == 4096]); } // the kernel stays: the recording uses it
+        Kernel e = b.emit(2048);
+        for (const S &s : ps) {
+            Kernel k = b.mmq(4, s.SL, 1); const size_t n = (size_t)s.N * s.K / 2; double t[3];
+            for (int mode = 0; mode < 3; ++mode) {           // the product alone, in turns with emit, and two emits side by side between products
+                Rec r(g); size_t at = 0; r.stamp();
+                for (int i = 0; i < L; ++i) {
+                    if (at + n > W.n) at = 0;
+                    if (mode) { for (int q = 0; q < mode; ++q) r.run(e, PEmit{x.a, x.a, x8.a + 32768 + q * 4096, xt.a + 128 + q * 8, 2048, 0}, 1); r.wait(args); }
+                    r.run(k, PMul{W.a + at, x8.a, xt.a, sr.a, y.a, s.N, s.K, s.N, 0}, s.N / 16); r.wait(args); at += n;
+                }
+                r.stamp(); r.end(); t[mode] = time(r) / L;
+            }
+            printf("  product %-24s alone %6.2f (%3.0f GB/s), with emit before it %6.2f: emit adds %5.2f; two emits add %5.2f\n", s.name, t[0], n / t[0] * 1e-3, t[1], t[1] - t[0], t[2] - t[0]); fflush(stdout); g.free(k);
+        }
+        g.free(e);
+    }
+    for (Buf *q : {&W, &x, &x8, &xt, &sr, &y}) g.free(*q);
+}
+
 // One product on a matrix of a weight file: x.bin holds a vector of K floats, y.bin gets N.
 static int matrix(Bench &b, char **a) {
     Gpu &g = b.g; const unsigned long long at[3] = {_strtoui64(a[1], nullptr, 10), _strtoui64(a[2], nullptr, 10), _strtoui64(a[3], nullptr, 10)}; const int N = atoi(a[4]), K = atoi(a[5]), code = atoi(a[6]);
@@ -110,10 +139,10 @@ static int matrix(Bench &b, char **a) {
 
 int main(int argc, char **argv) {
     if (argc >= 11 && !strcmp(argv[1], "--matrix")) { Bench b; b.g.open(getenv("VK_DEVICE")); return matrix(b, argv + 2); }
-    const char *want = nullptr; size_t mb = 1536; int secs = 60; bool only = false;
+    const char *want = nullptr; size_t mb = 1536; int secs = 60; bool only = false, links = false;
     for (int i = 1; i < argc; ++i) { const std::string a = argv[i];
-        if (a == "--device" && i + 1 < argc) want = argv[++i]; else if (a == "--mb" && i + 1 < argc) mb = atoi(argv[++i]); else if (a == "--seconds" && i + 1 < argc) secs = atoi(argv[++i]); else if (a == "--check") only = true;
-        else { fprintf(stderr, "vk-probe [--device name] [--mb n] [--seconds n] [--check]\n"); return 2; } }
+        if (a == "--device" && i + 1 < argc) want = argv[++i]; else if (a == "--mb" && i + 1 < argc) mb = atoi(argv[++i]); else if (a == "--seconds" && i + 1 < argc) secs = atoi(argv[++i]); else if (a == "--check") only = true; else if (a == "--chain") links = true;
+        else { fprintf(stderr, "vk-probe [--device name] [--mb n] [--seconds n] [--check] [--chain]\n"); return 2; } }
     Bench b; Gpu &g = b.g; g.open(want);
     printf("%s, %s, subgroups %u-%u, largest allocation %.1f GiB\n", g.name.c_str(), g.driver.c_str(), g.p13.minSubgroupSize, g.p13.maxSubgroupSize, g.p11.maxMemoryAllocationSize / 1073741824.0);
     for (uint32_t i = 0; i < g.mem.memoryHeapCount; ++i) printf("  heap %u: %.1f GiB%s\n", i, g.mem.memoryHeaps[i].size / 1073741824.0, g.mem.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ? ", device" : "");
@@ -122,6 +151,7 @@ int main(int argc, char **argv) {
     printf(ok ? "all right\n" : "SOMETHING IS WRONG: the figures below mean nothing\n"); fflush(stdout);
     if (only || !ok) { g.close(); return ok ? 0 : 1; }
 
+    if (links) { chain(b); g.close(); return 0; }
     std::vector<Buf> W; const size_t piece = (size_t)512 << 20;
     for (size_t left = mb << 20; left;) { const size_t n = std::min(left, piece); W.push_back(g.alloc(n)); left -= n; }
     for (Buf &w : W) { uint64_t s = 88172645463325252ull; uint64_t *p = (uint64_t *)w.p; for (size_t i = 0; i < w.n / 8; ++i) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; p[i] = s; } }

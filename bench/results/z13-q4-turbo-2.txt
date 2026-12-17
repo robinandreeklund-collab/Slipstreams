@@ -1,0 +1,46 @@
+q4vk.exe of release z13-engine-2 against z13-engine-1 on the same ROG Flow Z13 and weights as z13-q4-turbo-1.txt, 2026-12-17.
+Turbo, on the charger, battery 79 % before and after. --test: 35 tokens of prompt, 200 generated, one stream, no drafter.
+
+In the order run:
+  1   median 17.93 ms, best 17.62; 55.7 tokens/s
+  2   median 14.52 ms, best 13.49; 68.9
+  1   median 17.93 ms, best 17.55; 55.7
+  2   median 13.88 ms, best 13.52; 71.7
+  1   median 17.90 ms, best 17.64; 55.6
+  2   median 13.93 ms, best 13.51; 71.7
+Median of three: 71.7 against 55.7. The reference's 8 tokens in all 23 runs of the day; version 2 gave one and the same line of
+tokens in all its 20.
+
+Version 2 with time stamps, median 14.84 ms. By stage, ms a step (the tail of a product is counted to the stage after it):
+    attention         0.440   3.0 %
+    attention in      0.470   3.2 %
+    attention out     0.015   0.1 %
+    embed             0.010   0.1 %
+    emit              1.477  10.2 %
+    experts down      1.212   8.4 %
+    experts up        1.786  12.3 %
+    gate down         0.133   0.9 %
+    gate in           1.187   8.2 %
+    gate up           1.790  12.4 %
+    head              1.097   7.6 %
+    linear in         1.912  13.2 %
+    linear out        0.098   0.7 %
+    linear state      0.822   5.7 %
+    n-gram            0.102   0.7 %
+    pick              0.046   0.3 %
+    router            1.265   8.7 %
+    write             0.628   4.3 %
+    all              14.491
+
+Subgroups that share a set of rows, median ms / best / tokens/s, two rounds:
+  --sl-min 0     14.09 / 13.80 / 70.8    14.15 / 13.85 / 70.6
+  --sl-min 80    13.72 / 13.40 / 72.8    13.72 / 13.44 / 72.6
+  --sl-min 160   13.85 / 13.55 / 72.1    13.91 / 13.60 / 71.8
+  --sl-min 320   13.61 / 13.32 / 73.4    13.78 / 13.37 / 72.3
+  --sl-min 640   13.78 / 13.52 / 72.1    13.96 / 13.64 / 71.2
+  --sl-experts 1 13.85 / 13.56 / 72.1    13.85 / 13.59 / 71.9
+  --sl-experts 2 13.93 / 13.65 / 71.7    13.94 / 13.64 / 71.6
+  --sl-experts 4 13.94 / 13.67 / 71.7    13.93 / 13.63 / 71.6
+
+The router gave the gain (4.35 -> 1.27 ms). The rotation with fewer barriers gave next to nothing (emit 1.55 -> 1.48, gate in 1.18 -> 1.19).
+The step reads about 2,078 MB, 8.9 ms at 234 GB/s; some 5 ms are not explained by bytes.
