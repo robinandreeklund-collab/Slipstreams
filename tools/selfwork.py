@@ -139,7 +139,7 @@ DECIDE = ("You are the engineer of the inference engine that is running you, at 
           "Decide which of the changes that held go into the engine: leave out one whose gain could be noise or that makes the code fragile. "
           "Then write the log that the next session starts from: what was tried and why it did or did not help, what that says about where the time is, "
           "and two or three concrete things to try next. Plain and short, at most 15 lines. Only state what the results show, and use the counts you are given.\n"
-          "Answer in exactly this form:\nKEEP: the kernels' names with commas between, or none\nLOG:\nthe log")
+          "Answer in exactly this form:\nKEEP: the names of the parts as the list of what held gives them, with commas between, or none\nLOG:\nthe log")
 TOOLS = [{"type": "function", "function": {"name": "search_source", "description": "Lines of the engine's source and notes that match a regular expression, as file:line: text",
           "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}}, "required": ["pattern"]}}},
          {"type": "function", "function": {"name": "read_source", "description": "Lines of one file of the engine, at most 150 at a time",
@@ -1118,6 +1118,14 @@ class Work:
         if not exe: sys.exit("the server does not build: " + err)
         self.breath(); self.stop(); os.replace(exe, now); open(p, "w").write(h)
 
+    @staticmethod
+    def chosen(answer, held):
+        """the parts an answer keeps, by the part's name or by that of a kernel it changed; [] for none; None if it does not say"""
+        m = re.search(r"KEEP:([^\n]*)", answer)
+        if not m: return None
+        said = set(re.findall(r"\w+", m[1])); keep = [k for k, hs in held.items() if said & {k, *(q.split("@")[0].lstrip("=") for h in hs for q in h["new"])}]
+        return keep if keep or not held or "none" in said else None
+
     def told_all(self, s, tried, room):
         """the session as the model is asked about it, in at most so many characters: what held in full, the rest as short as it takes"""
         top = f"The goal was to {GOALS[self.goal][2]}.\nSession {s['id']}, {s['rounds']} rounds, {len(tried)} attempts on {len({x['kernel'] for x in tried})} parts, {sum('same tokens' in x['verdict'] for x in tried)} of them with the same tokens. Every attempt:\n"
@@ -1137,12 +1145,12 @@ class Work:
                 if self.server is None: self.serve()
                 q = self.told_all(s, tried, room)
                 with cf.ThreadPoolExecutor(1) as one: a = self.wait([one.submit(self.ask, card, {}, q, DECIDE, True)])[0][0]
-                if re.search(r"KEEP:", a): break
+                if self.chosen(a, held) is not None: break
                 log(f"session {s['id']}: no decision in the answer ({len(a)} characters, asked with {len(q)})")
             else: a = f"KEEP: {', '.join(held) or 'none'}\nLOG:\nThe model gave no decision. All that held goes on to the last proof." + ("\n" + a if a else "")
             s["answer"] = a
             self.keep_ses()
-        m = re.search(r"KEEP:([^\n]*)", s["answer"]); keep = [k for k in held if m and re.search(r"\b" + k + r"\b", m.group(1))]
+        keep = self.chosen(s["answer"], held) or []; log(f"session {s['id']}: the model's decision: " + next((l for l in s["answer"].splitlines() if "KEEP:" in l), "none given")[:200])
         text = s["answer"].split("LOG:", 1)[-1].strip()[:4000]; src = s["src"]; gain = None; why = "nothing held" if not held else "the model kept none of what held" if not keep else None
         for k in keep:
             for h in held[k]: src = self.put(src, h["new"])
