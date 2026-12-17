@@ -7,11 +7,11 @@
 <meta name="description" content="Slipstream is an LLM inference engine written from scratch in CUDA and compiled for one model and one graphics card. Every number on this page is measured.">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/home.css?v=11">
-<script src="/home.js?v=10" defer></script>
+<link rel="stylesheet" href="/home.css?v=13">
+<script src="/home.js?v=12" defer></script>
 <script src="/self.js?v=1" defer></script>
 <script src="/changes.js?v=1" defer></script>
-<script src="/board.js?v=1" defer></script>
+<script src="/board.js?v=2" defer></script>
 </head>
 <body>
 <a class="skip" href="#top">Skip to content</a>
@@ -214,9 +214,12 @@ Slipstream</a>
 <p class="sz"><a href="https://truetok.dev/?gpu=5090&amp;tier=2m">truetok</a> runs the same suite of about 2 million tokens on every engine, with Qwen4-35B-A3B on an RTX 5090. We read its list once a day.</p>
 </div>
 <div class="card bd-card">
-<div class="bd-top"><h3>Quality against speed</h3><div class="s2o" role="group" aria-label="Speed to compare"><button type="button" class="tabb" data-axis="solo" aria-pressed="true">One request</button><button type="button" class="tabb" data-axis="c4" aria-pressed="false">Four at once</button><button type="button" class="tabb" data-axis="warm" aria-pressed="false">Next turn</button></div></div>
-<svg class="bd-plot" id="bdPlot" role="img" aria-label="Every engine's quality against its speed. The same figures are in the table below."></svg>
+<div class="bd-top"><h3 id="bdHead">Who is fastest, and at what quality</h3><div class="s2o" role="group" aria-label="What to compare"><button type="button" class="tabb" data-axis="solo" aria-pressed="true">One request</button><button type="button" class="tabb" data-axis="c4" aria-pressed="false">Four at once</button><button type="button" class="tabb" data-axis="warm" aria-pressed="false">Next turn</button><button type="button" class="tabb" data-axis="quality" aria-pressed="false">Quality</button></div></div>
+<div class="bd-legend"><p id="bdAxis">Tokens per second with one request. Longer is faster.</p><p id="bdSide">Quality</p></div>
+<ol class="bd-plot" id="bdPlot" aria-labelledby="bdHead"></ol>
+<div class="bd-ticks" id="bdTicks" aria-hidden="true"></div>
 <p class="bd-own-note" id="bdOwn">Slipstream's own figures are added when a run with the same version of the suite is done.</p>
+<details class="bd-all"><summary>Every figure in a table</summary>
 <div class="s34"><table class="tb mono bd-tb">
 <thead><tr><th scope="col">Engine</th><th scope="col">Quality</th><th scope="col">tok/s, one</th><th scope="col">tok/s, four</th><th scope="col">Next turn</th><th scope="col">Memory</th></tr></thead>
 <tbody id="bdBody">
@@ -232,6 +235,7 @@ Slipstream</a>
 <tr><td><span class="bd-name">vLLM</span><span class="bd-ver">0.36.0rc1.dev179+g2dfbac46b, NVFP4</span></td><td>80.3 %</td><td>380</td><td>783</td><td>86 ms</td><td>30.6 GB</td></tr>
 <tr><td><span class="bd-name">Strata</span><span class="bd-ver">v0.2.33-0.1.83, UD-Q4_K_XL</span></td><td>79.3 %</td><td>573</td><td>407</td><td>82 ms</td><td>29.9 GB</td></tr>
 </tbody></table></div>
+</details>
 <p class="s3i"><span id="bdRead">List read 17 December 2026</span>. Quality is the mean of five parts: agentic coding, HumanEval+, function calling, reasoning and everyday tasks. Speed is the mean over four parts. Next turn is the wait for the first token when a conversation of 32K to 128K tokens goes on. Memory is the card's peak. Figures from <a href="https://github.com/chenwainuo/truetok">truetok's sealed receipts</a>, MIT licence, counted with its own formulas.</p>
 </div>
 <div class="sx bd-more">

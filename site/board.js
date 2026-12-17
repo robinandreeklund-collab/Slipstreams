@@ -4,49 +4,35 @@
 (function () {
 "use strict";
 const plot = document.getElementById("bdPlot"), body = document.getElementById("bdBody"); if (!plot || !body) return;
-const NS = "http://www.w3.org/2000/svg", LIVE = "https://raw.githubusercontent.com/robinandreeklund-collab/Slipstreams/board/board.json";
-const svg = (n, a, to, t) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); if (t != null) e.textContent = t; if (to) to.appendChild(e); return e; };
+const LIVE = "https://raw.githubusercontent.com/robinandreeklund-collab/Slipstreams/board/board.json";
 const el = (n, c, t) => { const e = document.createElement(n); if (c) e.className = c; if (t != null) e.textContent = t; return e; };
-const f0 = (v) => v == null ? "–" : Math.round(v).toLocaleString("en-US"), ms = (v) => v == null ? "–" : v >= 1000 ? (v / 1000).toFixed(1) + " s" : Math.round(v) + " ms";
+const f0 = (v) => v == null ? "–" : Math.round(v).toLocaleString("en-US"), ms = (v) => v == null ? "–" : v >= 1000 ? (v / 1000).toFixed(1) + " s" : Math.round(v) + " ms", pc = (v) => v.toFixed(1) + " %";
+// Speeds are bars from zero. Quality and the wait differ in ways a bar from zero would hide or flatten, so they are points on a marked scale.
 const AXES = {
-  solo: { name: "Tokens per second, one request", show: f0, unit: " tok/s" },
-  c4: { name: "Tokens per second, four requests at once", show: f0, unit: " tok/s" },
-  warm: { name: "First token of the next turn, milliseconds (shorter to the right)", show: ms, unit: "", log: true }
+  solo: { name: "Tokens per second with one request. Longer is faster.", show: f0 },
+  c4: { name: "Tokens per second with four requests at once, all together. Longer is faster.", show: f0 },
+  warm: { name: "Wait for the first token of the next turn, on a logarithmic scale. Further left is faster.", show: ms, dot: true, less: true, scale: () => ({ ticks: [10, 100, 1000, 10000], at: (v) => Math.log10(v / 8) / Math.log10(10000 / 8) }) },
+  quality: { name: "Quality, the mean of five parts. The scale does not start at zero. Further right is better.", show: pc, dot: true, scale: (vs) => { const lo = Math.floor((Math.min(...vs) - 1) / 2) * 2, hi = Math.ceil((Math.max(...vs) + 0.5) / 2) * 2, t = []; for (let q = lo; q <= hi; q += 2) t.push(q); return { ticks: t, at: (v) => (v - lo) / (hi - lo) }; } }
 };
-let data = null, ours = null, axis = "solo";
+let data = null, ours = null, axis = "solo"; const made = new Map();
 
+const row = (r) => {
+  const li = el("li", "bd-row"), id = el("div", "bd-id"), track = el("div", "bd-track"), mark = el("span", "bd-bar"), rank = el("span", "bd-rank"), val = el("span", "bd-val"), q = el("span", "bd-q");
+  id.append(el("span", "bd-name"), el("span", "bd-ver")); track.append(mark); li.append(rank, id, track, val, q); plot.append(li);
+  return { li, mark, rank, val, q, id };
+};
 const draw = () => {
-  const A = AXES[axis], all = data.rows.concat(ours ? [ours] : []).filter((r) => r[axis] > 0 && r.quality > 0);
-  const small = plot.clientWidth < 620, W = small ? 400 : 1000, H = small ? 440 : 520, L = small ? 42 : 62, R = 18, T = 18, B = 62, fs = small ? 13 : 14;
-  plot.setAttribute("viewBox", `0 0 ${W} ${H}`); plot.replaceChildren();
-  const qs = all.map((r) => r.quality).concat(data.reference ? [data.reference.quality] : []), y0 = Math.floor((Math.min(...qs) - 0.8) / 2) * 2, y1 = Math.ceil((Math.max(...qs) + 0.8) / 2) * 2;
-  const vs = all.map((r) => r[axis]); let ticks, x;
-  if (A.log) { const lo = Math.min(10, ...vs), hi = Math.max(10000, ...vs); ticks = [10, 100, 1000, 10000]; x = (v) => W - R - (Math.log(v) - Math.log(lo * 0.8)) / (Math.log(hi * 1.15) - Math.log(lo * 0.8)) * (W - L - R); }
-  else { const step = 250, hi = Math.ceil((Math.max(...vs) + 40) / step) * step; ticks = []; for (let t = 0; t <= hi; t += small ? 2 * step : step) ticks.push(t); x = (v) => L + v / hi * (W - L - R); }
-  const y = (q) => T + (y1 - q) / (y1 - y0) * (H - T - B);
-  for (let q = y0; q <= y1; q += 2) { svg("line", { x1: L, x2: W - R, y1: y(q), y2: y(q), class: "bd-grid" }, plot); svg("text", { x: L - 10, y: y(q) + 5, "text-anchor": "end", class: "bd-tick", "font-size": fs }, plot, q + " %"); }
-  ticks.forEach((t) => svg("text", { x: x(t), y: H - B + 26, "text-anchor": x(t) > W - 40 ? "end" : "middle", class: "bd-tick", "font-size": fs }, plot, A.log ? ms(t) : f0(t)));
-  svg("text", { x: L, y: H - 8, class: "bd-tick", "font-size": fs }, plot, A.name);
-  const box = [];
-  if (data.reference) {
-    const q = y(data.reference.quality); svg("line", { x1: L, x2: W - R, y1: q, y2: q, class: "bd-ref" }, plot);
-    svg("text", { x: L + 8, y: q - 8, class: "bd-tick", "font-size": fs }, plot, "The model unquantized, " + data.reference.quality.toFixed(1) + " %"); box.push([L, q - 24, L + 250, q]);
-  }
-  const pts = all.map((r) => ({ r, x: x(r[axis]), y: y(r.quality), me: r === ours })).sort((a, b) => b.me - a.me || b.y - a.y);
-  pts.forEach((p) => { const k = p.me ? 13 : 9; box.push([p.x - k, p.y - k, p.x + k, p.y + k]); });
-  // Each name goes where it covers least: beside its dot, above or below it.
-  pts.forEach((p) => {
-    const size = p.me ? fs + 4 : fs, w = p.r.engine.length * size * 0.56 + 4, h = size + 4, k = p.me ? 18 : 13; let best = null;
-    for (const [dx, dy, an] of [[k, 0, "start"], [-k, 0, "end"], [0, -k - 4, "middle"], [0, k + 8, "middle"], [k, -14, "start"], [k, 14, "start"], [-k, -14, "end"], [-k, 14, "end"]]) {
-      const ax = p.x + dx, l = an === "start" ? ax : an === "end" ? ax - w : ax - w / 2, t = p.y + dy - h / 2, b = [l, t, l + w, t + h];
-      let bad = (l < L ? 400 : 0) + (l + w > W ? 400 : 0) + (t < 0 ? 400 : 0); for (const o of box) bad += Math.max(0, Math.min(b[2], o[2]) - Math.max(b[0], o[0])) * Math.max(0, Math.min(b[3], o[3]) - Math.max(b[1], o[1]));
-      if (!best || bad < best.bad) best = { bad, ax, ay: p.y + dy + size * 0.35, an, b };
-    }
-    box.push(best.b); const g = svg("g", { class: p.me ? "bd-me" : "bd-dot" }, plot);
-    svg("title", {}, g, `${p.r.engine} ${p.r.version}: quality ${p.r.quality.toFixed(1)} %, ${A.show(p.r[axis])}${A.unit}`);
-    svg("circle", { cx: p.x, cy: p.y, r: 22, fill: "transparent" }, g); svg("circle", { cx: p.x, cy: p.y, r: p.me ? 10 : 6, class: "bd-mark" }, g);
-    svg("text", { x: best.ax, y: best.ay, "text-anchor": best.an, "font-size": size }, g, p.r.engine);
+  const A = AXES[axis], all = data.rows.concat(ours ? [ours] : []), has = all.filter((r) => r[axis] > 0).sort((a, b) => A.less ? a[axis] - b[axis] : b[axis] - a[axis]);
+  const vs = has.map((r) => r[axis]), top = Math.max(...vs), sc = A.scale ? A.scale(vs) : null, at = sc ? sc.at : (v) => v / top, keep = new Set();
+  has.forEach((r, i) => {
+    const key = r === ours ? "ours" : r.engine + "|" + r.version; keep.add(key); if (!made.has(key)) made.set(key, row(r)); const m = made.get(key);
+    m.li.classList.toggle("bd-me", r === ours); m.li.classList.toggle("bd-dotted", !!A.dot); m.li.style.setProperty("--i", i); m.mark.style.setProperty("--v", Math.max(0, Math.min(1, at(r[axis]))).toFixed(4));
+    m.rank.textContent = i + 1; m.id.firstChild.textContent = r.engine; m.id.lastChild.textContent = [r.version, r.quant].filter(Boolean).join(", "); m.val.textContent = A.show(r[axis]); m.q.textContent = axis === "quality" ? f0(r.solo) + " tok/s" : pc(r.quality);
+    plot.append(m.li);
   });
+  made.forEach((m, k) => { if (!keep.has(k)) { m.li.remove(); made.delete(k); } });
+  plot.style.setProperty("--n", has.length); document.getElementById("bdAxis").textContent = A.name; document.getElementById("bdSide").textContent = axis === "quality" ? "One request" : "Quality";
+  const t = document.getElementById("bdTicks"); t.replaceChildren(...(sc ? sc.ticks.map((v) => { const s = el("span", "", A.show(v).replace(".0 %", " %").replace(".0 s", " s")); s.style.setProperty("--v", at(v).toFixed(4)); return s; }) : []));
 };
 
 const table = () => {
@@ -73,6 +59,5 @@ const load = async () => {
   const live = await read(LIVE); if (good(live) && (!data || live.read > data.read)) put(live, own);
 };
 document.querySelectorAll("[data-axis]").forEach((b) => b.addEventListener("click", () => { axis = b.getAttribute("data-axis"); document.querySelectorAll("[data-axis]").forEach((o) => o.setAttribute("aria-pressed", o === b ? "true" : "false")); if (data) draw(); }));
-let w = 0; window.addEventListener("resize", () => { if (data && plot.clientWidth !== w) { w = plot.clientWidth; draw(); } });
 load();
 })();
