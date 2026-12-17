@@ -19,7 +19,7 @@ promise. How to build and run: [vk/README.md](vk/README.md).
 | Processor | Ryzen AI Max+ 395, 16 cores | [ASUS][asus] |
 | Graphics | Radeon 8060S, 40 compute units (2,560 lanes), gfx1151, RDNA 3.5, up to 2.9 GHz | [Chips and Cheese][cc1], [AMD][hip] |
 | Memory | 128 GB LPDDR5X-8000, 256 bits: 256 GB/s in theory, shared with the processor | [ASUS][asus], [Chips and Cheese][cc1] |
-| Bandwidth **measured on the test Z13** | 234 GB/s plain reads, 224-244 GB/s of weights decoded and multiplied, in the Silent profile on the charger; 222 after a minute | [probe](bench/results/z13-probe-silent.txt) |
+| Bandwidth **measured on the test Z13** | 234 GB/s plain reads, 224-244 GB/s of weights decoded and multiplied, in the Silent profile on the charger, 222 after a minute. Turbo: the same memory (222-228, 213-238), steady for a minute | [Silent](bench/results/z13-probe-silent.txt), [Turbo](bench/results/z13-probe-turbo.txt) |
 | What others reached | about 215 GB/s, **on a Framework Desktop under Linux**, not a Z13 | [lhl][lhl] |
 | Cache | 32 MB Infinity Cache, filled by the graphics part only, just under 1 TB/s; 2 MB L2 (one article says 4) | [Chips and Cheese][cc2] |
 | Memory for graphics under Windows | up to 96 GB dedicated, set in AMD's driver panel | [AMD][vgm] |
@@ -81,7 +81,8 @@ that; expect a good deal less.
 **Does decoding the trellis tiles fit?** A step holds 3.1 billion weights. At a guessed 16 to 24 lane cycles for four
 weights, that is 1.7 to 3.7 ms between 2.9 and 2.0 GHz, against 9.9 ms for the memory. Our shader measured about 19 on an RDNA 2
 part (`bench/results/vk-desktop-radeon.txt`). **On the Z13 it fits**: the product runs at the speed of plain reads, and from
-the cache at 386 (`t4`) and 414 GB/s (`t3p5`), in Silent. Four vectors at once cost almost nothing more (222), eight a third (163).
+the cache at 386 (`t4`) and 414 GB/s (`t3p5`), in Silent. Four vectors at once cost almost nothing more (222),
+eight a third (163). Turbo leaves the memory as it is and lifts the arithmetic by a quarter: eight vectors then run at 217.
 
 **The other models.** Every weight is read for every token in 2B (1.11 GB loaded) and 9B (4.07 GB). 9B therefore has a
 ceiling near 50 tok/s without a drafter, and that is the reason to start with the mixture of experts: it is the larger
@@ -160,7 +161,7 @@ difference, not the CUDA engine's bits. The integer sums must be exact.
 |---|---|
 | Byte counts, from the manifest | Tokens a second, on any profile |
 | Z13: the rotation and the product kernel give plain C++'s answers on random tiles, `t4` and `t3p5` | Z13: the engine itself, on the real weights |
-| Z13, Silent: bandwidth, the product's rate, the cost of a dispatch, a minute under load | Z13: the same in Turbo, and on battery |
+| Z13, Silent and Turbo: bandwidth, the product's rate, the cost of a dispatch, a minute under load | Z13: the same on battery |
 | Desktop Radeon: the product kernel against the reference on the packed matrices, bit for bit (`tools/vk_check.py`) | `t3p5` on real weights |
 | Desktop Radeon: the whole step on both test models (512 wide with 8 layers; the real widths with 4): the reference's 40 tokens, the same experts in every layer | Distinct experts among drafted columns |
 | The sparse attention's choice of blocks, on the test models (their budget is 8 tokens) | The same choice on real weights: prompts past 2,048 tokens |
