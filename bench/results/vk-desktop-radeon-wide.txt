@@ -15,3 +15,9 @@ Written on past the fifth or fourth token the two builds' texts part for that re
 
 Tokens/s of the 9,000 tokens: 383 -> 1,083 (512 wide), 83 -> 289 (the real widths).
 Not checked: the real weights, which were left for the Z13.
+
+Fifth build (gate up, index scores and block choice rewritten; launches to 1,024), the same checks:
+  100 and 700 tokens in launches of 1, 2, 4, 8, 35, 64, 256 and 1,024, and 9,000 in 1 and 1,024, both models: the same state and logits, bit for bit.
+  Against the reference, 200 tokens, same input to every layer: median 6.4e-08 and 1.2e-03; largest 2.4e-01 (layer 0 of the small model; an expert
+  fell the other way in 2 of 1,600 layers) and 2.4e-02; logits within 8.2e-03; another top token at 1 of 400 positions, where the reference's two best were 0.007 apart.
+  --serve: a conversation that goes on, parts after its last header, is asked again or was cancelled gives the tokens of a cold start.

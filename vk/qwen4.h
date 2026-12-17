@@ -108,7 +108,7 @@ struct Qwen4 {
     struct Launch { int B, NO; std::vector<Rec *> body, tail; std::vector<std::string> lab, tlab; }; std::vector<Launch> launches;      // widths, ascending; tail: the logits of the last column
     bool trace = false, prof = false, merge = false;
     explicit Qwen4(Gpu &gpu) : g(gpu) {}
-    ~Qwen4() { vkDeviceWaitIdle(g.dev); for (auto &u : launches) { for (auto q : u.body) delete q; for (auto q : u.tail) delete q; } for (auto &k : kern) g.free(k.second); for (auto &b : w.seg) g.free(b); for (auto &b : d.seg) g.free(b); }
+    ~Qwen4() { vkDeviceWaitIdle(g.dev); for (auto &u : launches) { for (auto q : u.body) delete q; for (auto q : u.tail) delete q; } delete save; delete load; for (auto &k : kern) g.free(k.second); for (auto &b : w.seg) g.free(b); for (auto &b : d.seg) g.free(b); }
 
     int D(const char *n) const { const auto i = dim.find(n); if (i == dim.end()) die("dims.txt lacks ", n); return (int)i->second; }
     const Kernel &K(const char *name, const uint32_t *code, size_t bytes, uint32_t push, const std::vector<uint32_t> &spec) {
@@ -129,6 +129,7 @@ struct Qwen4 {
         ctx = (context + RATIO - 1) / RATIO * RATIO;
         for (int i = 0; i < ROT; i += 2) inv.push_back(1.0f / powf((float)theta, (float)i / (float)ROT));
         d.open(g, dir + "/q4-dense"); w.open(g, dir + "/q-" + tag); ng.open(dir, H / (2 * HEADS), (uint64_t)dim.at("NGRAM_ROWS"));
+        if (HC != 4 || IH != 4 || ID != 128 || R > 256 || R % 8) die("the gate and the index are written for 4 streams, 4 index heads of 128 and at most 256 gate values");
         pack_router(); std::sort(widths.begin(), widths.end()); if (widths.empty() || widths[0].first != 1) die("the launches need one of a single column");
         room(widths.back().first); for (auto &v : widths) { layer_at = 0; record(v.first, std::min(v.first, v.second)); } reset();
     }
@@ -174,7 +175,7 @@ struct Qwen4 {
         r->run(KN(q4_gate_in, PA<12>, 256, (uint32_t)H, KB, eps, (uint32_t)HC, (uint32_t)TOPK, (uint32_t)pend), PA<12>{hs.a, d.a(n + "hcn"), w.a(n + "mix.G"), t.hn, t.rot, t.mx, t.inj, pend == 2 ? t.yd : t.y, t.we, t.ysh, t.sg, st.a}, W / KB, B); then("gate in"); landed();
         r->run(KN(q4_quant, PA<5>, 256, W, W / KB), PA<5>{t.rot, t.mx, t.x8, t.xt, st.a}, 1, B); then("gate in");
         mm(n + "mix", t.x8, t.xt, t.y); then("gate down");
-        r->run(KN(q4_gate_out, PA<6>, 256, (uint32_t)H, (uint32_t)HC, (uint32_t)R, inj ? 1u : 0u, rows_of(n + "mix"), (uint32_t)NO), PA<6>{t.y, t.hn, d.a(n + "mixu"), t.x, t.inj, st.a}, (H + 7) / 8, (B + NO - 1) / NO); then("gate up");
+        r->run(KN(q4_gate_out, PA<6>, 256, (uint32_t)H, (uint32_t)HC, (uint32_t)R, inj ? 1u : 0u, rows_of(n + "mix"), (uint32_t)NO), PA<6>{t.y, t.hn, d.a(n + "mixu"), t.x, t.inj, st.a}, (H + 63) / 64, (B + NO - 1) / NO); then("gate up");
     }
     // A sublayer's output (pend 1: t.y, 2: the experts') is added to the streams by flush(); with merge it waits for the next gate,
     // which adds it as it reads them. That saves a stage and was still 3.5 % slower on a Z13. A wide launch, and any with trace, is a submit a layer: Windows
@@ -197,8 +198,8 @@ struct Qwen4 {
         const std::string n = "L" + std::to_string(i) + "."; const size_t C = (2 * KH + VH) * LD; const Keep &k = keep({6 * C * 4, (size_t)VH * LD * LD * 4}, 2);
         emit(n + "in", t.x, t.x8, t.xt); then("emit"); mm(n + "in", t.x8, t.xt, t.y); then("linear in");
         const PA<10> p = {t.y, d.a(n + "convw"), k.a[0].a, t.qkv, d.a(n + "a_log"), d.a(n + "dt_bias"), d.a(n + "gnorm"), k.a[1].a, t.o, st.a}; const uint32_t ld = LD, kh = KH, vh = VH, ps = rows_of(n + "in");
-        r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 0, eps, ps), p, 2 * KH + VH, B); then("linear state"); r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 1, eps, ps), p, VH); then("linear state");
-        r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 2, eps, ps), p, VH, B); then("linear state");
+        r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 0, eps, ps), p, 2 * KH + VH, B); then("linear state"); r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, B == 1 ? 3u : 1u, eps, ps), p, VH); then("linear state");
+        if (B > 1) r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 2, eps, ps), p, VH, B), then("linear state");
         emit(n + "out", t.o, t.x8, t.xt); then("emit"); mm(n + "out", t.x8, t.xt, t.y); then("linear out");
     }
     void attn(int i) {
@@ -208,8 +209,8 @@ struct Qwen4 {
         const PA<12> p = {t.y, d.a(n + "q_norm"), d.a(n + "k_norm"), d.a(n + "iq_norm"), d.a(n + "ik_norm"), t.qn, Kc, Vc, t.iq, k.a[0].a, IG, st.a};
         const uint32_t qh = QH, kvh = KVH, hd = HD, ih = IH, id = ID, rot = ROT, ra = RATIO, bb = BB, ps = rows_of(n + "qkv"), rn = RN, sb = ctx / RATIO, sl = ((BB + 1) * RATIO + 255) / 256;
         r->run(KN(q4_attn_prep, PA<12>, hd, qh, kvh, hd, ih, id, rot, ra, 0, eps, ps, rn), p, QH + KVH, B); r->run(KN(q4_attn_prep, PA<12>, id, qh, kvh, hd, ih, id, rot, ra, 1, eps, ps, rn), p, IH + 1, B); then("attention");
-        r->run_at(KN(q4_iscore, PA<4>, 64, ih, id, (uint32_t)NO, sb), PA<4>{t.iq, IG, t.score, st.a}, ind.b, ind.off); then("attention index");
-        r->run_at(KN(q4_iselect, PA<3>, 256, bb, sb), PA<3>{t.score, t.list, st.a}, ind.b, ind.off + 16); then("attention index");
+        r->run_at(KN(q4_iscore, PA<4>, 256, ih, id, (uint32_t)NO, sb), PA<4>{t.iq, IG, t.score, st.a}, ind.b, ind.off); then("index, score");
+        r->run_at(KN(q4_iselect, PA<3>, 256, bb, sb), PA<3>{t.score, t.list, st.a}, ind.b, ind.off + 16); then("index, choose");
         const PA<8> q = {t.qn, Kc, Vc, t.list, t.y, t.o, t.aw, st.a};
         r->run(KN(q4_attn, PA<8>, 256, qh, kvh, hd, bb, ra, ps, 0), q, KVH * sl, B); then("attention"); r->run(KN(q4_attn, PA<8>, 256, qh, kvh, hd, bb, ra, ps, 1), q, KVH, B); then("attention");
         emit(n + "o", t.o, t.x8, t.xt); then("emit"); mm(n + "o", t.x8, t.xt, t.y); then("attention out");
@@ -229,7 +230,7 @@ struct Qwen4 {
     VkDeviceAddress jobs_at(int i) const { return alljobs.a + (size_t)i * M * TOPK * 4; }
     const uint32_t *experts(int i, int col) const { return (const uint32_t *)alljobs.p + ((size_t)i * M + col) * TOPK; }
     void room(int widest) {
-        M = widest; RN = (int)M + 12; Arena &o = trace ? back : mem; const size_t W = HC * H, C = (2 * KH + VH) * LD, in_rows = std::max({C + VH * LD + 2 * VH, (size_t)(QH * 2 * HD + 2 * KVH * HD + (IH + 1) * ID), (size_t)5 * H, (size_t)R + 16});
+        M = (size_t)(widest + 7) / 8 * 8; RN = (int)M + 12; Arena &o = trace ? back : mem; const size_t W = HC * H, C = (2 * KH + VH) * LD, in_rows = std::max({C + VH * LD + 2 * VH, (size_t)(QH * 2 * HD + 2 * KVH * HD + (IH + 1) * ID), (size_t)5 * H, (size_t)R + 16});
         st = mem.get(M * sizeof(ColIn)); in = (ColIn *)st.p; ind = mem.get(32); args = mem.get(32); lists = mem.get((M * TOPK + E) * 2 * 4 + E * 64);
         hs = o.get(M * W * 4); l = o.get((size_t)V * 4); pick = back.get(4); alljobs = o.get(L * M * TOPK * 4);
         const auto a = [&](size_t n) { return mem.get(M * n * 4).a; };
@@ -287,6 +288,25 @@ struct Qwen4 {
         for (size_t i = 0; i < u->body.size(); ++i) { u->body[i]->go(); if (seen && i < (size_t)L) seen((int)i, n); }
         if (timed) timed(*u, false); if (logits) for (Rec *q : u->tail) q->go(); if (timed && logits) timed(*u, true);
         pos += n; odd ^= 1; return (int)*(const uint32_t *)pick.p;
+    }
+    // A point of the conversation to come back to. Keys, values and index blocks lie by position and need no copy: what comes after the
+    // point is written again.
+    Arena::At mark_at; int mark = -1, mark_odd = 0; Rec *save = nullptr, *load = nullptr;
+    void set_mark() {
+        if (!save) {
+            size_t all = 0; for (auto &s : state) all += s.n; mark_at = mem.get(all); std::vector<std::pair<std::pair<VkBuffer, size_t>, std::pair<VkBuffer, size_t>>> to, from; std::vector<size_t> n; size_t o = mark_at.off;
+            for (auto &s : state) { to.push_back({{s.b, s.off}, {mark_at.b, o}}); from.push_back({{mark_at.b, o}, {s.b, s.off}}); n.push_back(s.n); o += s.n; }
+            save = new Rec(g, 1); save->copies(to, n); save->end(); load = new Rec(g, 1); load->copies(from, n); load->end();
+        }
+        save->go(); mark = pos; mark_odd = odd;
+    }
+    void to_mark() { load->go(); pos = mark; odd = mark_odd; hist.resize(NGRAM - 1 + pos); }
+    // The state after the first tokens of t, as many of them as it can be made to hold without reading: all that was read if t goes on from
+    // it, else what the mark holds, else none. At least one token is left to read.
+    int resume(const std::vector<int> &t) {
+        int same = 0; while (same < pos && same < (int)t.size() && hist[NGRAM - 1 + same] == t[same]) ++same;
+        if (same < pos || same == (int)t.size()) { if (mark > 0 && mark <= same && mark < (int)t.size()) to_mark(); else { reset(); mark = -1; } }
+        return pos;
     }
     // What differs from another conversation's end, given as its copy(): nothing if the two left the same state, bit for bit.
     std::vector<std::vector<char>> copy() const {

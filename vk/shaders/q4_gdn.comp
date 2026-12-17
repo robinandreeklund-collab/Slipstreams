@@ -6,7 +6,7 @@
 // last three in the other.
 // PART 1, a workgroup a value head: the state's decay and update, column by column. A lane owns one value of the state for all
 // LD keys and holds it in its registers for the whole launch.
-// PART 2, a workgroup a value head and a column: the output normalized and gated.
+// PART 2, a workgroup a value head and a column: the output normalized and gated. PART 3: 1 and 2 for a launch of one column.
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 layout(local_size_x_id = 0) in;
@@ -27,6 +27,10 @@ float total(float v) {
     barrier();
     return v;
 }
+void finish(float r, int col, int h, int d) {
+    const float q = total(r * r);
+    o.v[(col * VH + h) * LD + d] = gnorm.v[d] * (r * inversesqrt(q / float(LD) + EPS)) * sigm(p.v[col * PS + C + h * LD + d]);
+}
 void main() {
     const int d = int(gl_LocalInvocationIndex), n = st.c[0].n, h = int(gl_WorkGroupID.x), col = int(gl_WorkGroupID.y);
     if (col >= n) return;
@@ -45,15 +49,12 @@ void main() {
         qkv.v[col * C + c] = v;
         return;
     }
-    if (PART == 2) {
-        const int at = col * VH * LD + h * LD + d; const float r = o.v[at], q = total(r * r);
-        o.v[at] = gnorm.v[d] * (r * inversesqrt(q / float(LD) + EPS)) * sigm(p.v[col * PS + C + h * LD + d]);
-        return;
-    }
+    if (PART == 2) { finish(o.v[(col * VH + h) * LD + d], col, h, d); return; }
     const int kh = h / (VH / KH), s0 = h * LD * LD + d;
     const float al = exp(alog.v[h]), db = dtb.v[h];
     float s[128];
     [[unroll]] for (int i = 0; i < LD; ++i) s[i] = S.v[s0 + i * LD];
+    float last = 0;
     for (int c0 = 0; c0 < n; c0 += CH) {
         const int m = min(CH, n - c0);
         for (int j = 0; j < m; ++j) { qs[j * LD + d] = qkv.v[(c0 + j) * C + kh * LD + d]; ks[j * LD + d] = qkv.v[(c0 + j) * C + (KH + kh) * LD + d]; }
@@ -65,9 +66,11 @@ void main() {
             [[unroll]] for (int i = 0; i < LD; ++i) { const float v = s[i] * decay, k = ks[f + i], q = qs[f + i]; s[i] = v; sk += v * k; sq += v * q; kq += k * q; }
             const float delta = (qkv.v[c * C + (2 * KH + h) * LD + d] - sk) * beta;
             [[unroll]] for (int i = 0; i < LD; ++i) s[i] += ks[f + i] * delta;
-            o.v[(c * VH + h) * LD + d] = sq + kq * delta;
+            last = sq + kq * delta;
+            if (PART == 1) o.v[(c * VH + h) * LD + d] = last;
         }
         barrier();
     }
     [[unroll]] for (int i = 0; i < LD; ++i) S.v[s0 + i * LD] = s[i];
+    if (PART == 3) finish(last, 0, h, d);
 }

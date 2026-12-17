@@ -1,27 +1,35 @@
 #version 460
-// How well each finished block answers the index's queries of NO columns. A lane a block. Runs only when a column has more
-// blocks than the attention may read. score: SB values a column.
+// How well each finished block answers the index's queries of NO columns. A lane has four of a block's ID = 128 values and, in its
+// registers, the same four of every query. A subgroup takes HR blocks for NO columns at a time, HR NO = 8: 32 sums (fold.glsl); a
+// workgroup of 8 subgroups 64 blocks. Runs only when a column has more blocks than the attention may read. score: SB values a column.
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
+#include "fold.glsl"
 layout(local_size_x_id = 0) in;
 layout(constant_id = 1) const int IH = 4;
 layout(constant_id = 2) const int ID = 128;
 layout(constant_id = 3) const int NO = 1;
 layout(constant_id = 4) const int SB = 1;
 layout(push_constant, std430) uniform Push { F4 iq; F4 IG; F score; Step st; };
-shared vec4 q[NO * IH * ID / 4];
+const int HR = 8 / NO;
+vec4 q[32];
 void main() {
-    const int b = int(gl_GlobalInvocationID.x), c0 = int(gl_WorkGroupID.y) * NO, n = st.c[0].n, Q = IH * ID / 4;
+    const int lane = int(gl_SubgroupInvocationID), c0 = int(gl_WorkGroupID.y) * NO, n = st.c[0].n;
     if (c0 >= n) return;
-    for (int i = int(gl_LocalInvocationIndex); i < NO * Q; i += int(gl_WorkGroupSize.x)) q[i] = iq.v[c0 * Q + i];
-    barrier();
-    if (b >= st.c[min(c0 + NO, n) - 1].done) return;
-    float d[NO * IH];
-    [[unroll]] for (int h = 0; h < NO * IH; ++h) d[h] = 0;
-    for (int i = 0; i < ID / 4; ++i) { const vec4 k = IG.v[b * (ID / 4) + i]; [[unroll]] for (int h = 0; h < NO * IH; ++h) { precise const float e = d[h] + dot(k, q[h * (ID / 4) + i]); d[h] = e; } }
-    [[unroll]] for (int o = 0; o < NO; ++o) {
-        float s = 0;
-        [[unroll]] for (int h = 0; h < IH; ++h) s += max(d[o * IH + h], 0.0);
-        if (c0 + o < n) score.v[(c0 + o) * SB + b] = s;
+    const int done = st.c[min(c0 + NO, n) - 1].done;
+    [[unroll]] for (int h = 0; h < NO * IH; ++h) q[h] = iq.v[(c0 * IH + h) * (ID / 4) + lane];
+    const int row = lane >> 2, o0 = row % NO;
+    for (int k = 0; k < NO; ++k) {
+        const int b0 = int(gl_WorkGroupID.x) * 64 + int(gl_SubgroupID) * 8 + k * HR;
+        if (b0 >= done) return;
+        [[unroll]] for (int i = 0; i < HR; ++i) {
+            vec4 g = vec4(0); if (b0 + i < done) g = IG.v[(b0 + i) * (ID / 4) + lane];
+            [[unroll]] for (int h = 0; h < NO * IH; ++h) { precise const float v = (g.x * q[h].x + g.y * q[h].y) + (g.z * q[h].z + g.w * q[h].w); d[i * NO * IH + h] = v; }
+        }
+        precise float v = max(fold(), 0.0);
+        { precise const float t = v + subgroupShuffleXor(v, 1u); v = t; }
+        { precise const float t = v + subgroupShuffleXor(v, 2u); v = t; }
+        const int b = b0 + row / NO;
+        if ((lane & 3) == 0 && c0 + o0 < n && b < done) score.v[(c0 + o0) * SB + b] = v;
     }
 }

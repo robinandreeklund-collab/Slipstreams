@@ -158,6 +158,13 @@ struct Rec {
         VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER}; b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | (args ? VK_ACCESS_INDIRECT_COMMAND_READ_BIT : 0);
         vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | (args ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT : 0), 0, 1, &b, 0, nullptr, 0, nullptr);
     }
+    // Copies that see what shaders wrote before and that shaders see after.
+    void copies(const std::vector<std::pair<std::pair<VkBuffer, size_t>, std::pair<VkBuffer, size_t>>> &v, const std::vector<size_t> &n) {
+        VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER}; b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        const VkPipelineStageFlags cs = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, tr = VK_PIPELINE_STAGE_TRANSFER_BIT; vkCmdPipelineBarrier(c, cs | tr, tr, 0, 1, &b, 0, nullptr, 0, nullptr);
+        for (size_t i = 0; i < v.size(); ++i) { const VkBufferCopy r = {v[i].first.second, v[i].second.second, n[i]}; vkCmdCopyBuffer(c, v[i].first.first, v[i].second.first, 1, &r); }
+        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT; vkCmdPipelineBarrier(c, tr, cs, 0, 1, &b, 0, nullptr, 0, nullptr);
+    }
     uint32_t stamp() { if (nq == cap) { fprintf(stderr, "too many time stamps\n"); exit(1); } vkCmdWriteTimestamp(c, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qp, nq); return nq++; }
     void end() {
         VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER}; b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_HOST_READ_BIT;

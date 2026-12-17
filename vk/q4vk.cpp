@@ -2,8 +2,14 @@
 //   q4vk <packed dir> <tag> --tokens 1,2,3 | --file ids.txt  [--new 8] [--ctx 4096] [--device <part of its name>]
 //   q4vk <packed dir> <tag> --test [--new 200]     a known question against the reference's answer, then the time of a step
 //   q4vk <packed dir> <tag> --read 500,2500,8000   time of reading prompts of these lengths (from --file, or made-up ids)
+//   q4vk <packed dir> <tag> --serve    stays loaded and answers lines on stdin:
+//        gen <at most so many new tokens> <all ids of the prompt>    gives "start <ids of it already read>", a line an id as it comes, the stop id
+//                                    included, and "end stop|length|cancel|full <prompt ids read> <seconds> <new ids> <seconds>", or "error <why>"
+//                                    (--turn 248045,248046: the ids that begin and end a turn)
+//        cancel                      ends the reply being written;   the end of stdin ends the program
+//        A prompt that goes on from the last conversation, or parts from it after its last <|im_start|>, is not read from the beginning. Greedy.
 //        [--same 2500]       those up to this long are also read a token at a time: the state and the logits must be the same, bit for bit
-//        [--widths 1,8,64]   the launches to record: tokens each takes at most       [--at-once 8]   vectors a product takes at once
+//        [--widths 1,8,64,256,1024]   the launches to record: tokens each takes at most       [--at-once 8]   vectors a product takes at once
 //        [--hs out.f32]      the residual streams after every layer of every position, for tools/q4_ref.py --q --force
 //        [--dump out.json]   the form tools/compare_q4.py reads (the logits only where a launch ends)
 //        [--sl-min 160] [--sl-experts 0]   subgroups that share a set of 16 rows: enough for this many in a product; a fixed number for the experts
@@ -11,20 +17,46 @@
 //        [--profile]         time by stage
 #include "qwen4.h"
 #include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <iostream>
+#include <mutex>
 
 static std::vector<int> numbers(const char *v) { std::vector<int> r; for (const char *p = v; *p;) { char *e; r.push_back((int)strtol(p, &e, 10)); if (e == p) die("bad numbers: ", v); p = e + strspn(e, ", \r\n\t"); } return r; }
 static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
+static void answer_lines(Qwen4 &m, int START, int STOP) {
+    std::mutex mu; std::condition_variable cv; std::deque<std::string> q; bool over = false; std::atomic<long long> asked{0}, gone{0}; long long me = 0;    // replies asked for, and cancelled up to which
+    std::thread in([&] { std::string s; while (std::getline(std::cin, s)) { while (!s.empty() && (s.back() == '\r' || s.back() == ' ')) s.pop_back(); if (s == "cancel") { gone = asked.load(); continue; } if (s.empty()) continue; { std::lock_guard<std::mutex> k(mu); q.push_back(s); ++asked; } cv.notify_one(); } { std::lock_guard<std::mutex> k(mu); over = true; gone = 1ll << 60; } cv.notify_one(); });
+    printf("ready %d\n", m.ctx); fflush(stdout);
+    for (;;) {
+        std::string s; { std::unique_lock<std::mutex> k(mu); cv.wait(k, [&] { return over || !q.empty(); }); if (over) break; s = q.front(); q.pop_front(); ++me; }
+        const auto no = [](const char *w) { printf("error %s\n", w); fflush(stdout); };
+        if (s.compare(0, 4, "gen ")) { no("unknown command"); continue; }
+        std::vector<int> t; bool ok = true; for (const char *p = s.c_str() + 4; *p;) { char *e; t.push_back((int)strtol(p, &e, 10)); if (e == p) { ok = false; break; } p = e + strspn(e, ", "); }
+        if (!ok || t.size() < 2) { no("gen <at most so many new tokens> <ids>"); continue; } const int most = t[0]; t.erase(t.begin());
+        for (int x : t) ok = ok && x >= 0 && x < m.V; if (!ok || most < 1) { no("a number out of range"); continue; } if ((int)t.size() > m.ctx) { no("the prompt is longer than the context"); continue; }
+        const int had = m.resume(t); printf("start %d\n", had); fflush(stdout); double t0 = now(); int next = 0, cut = 0; const char *why = nullptr;
+        for (int i = (int)t.size() - 1; i > had; --i) if (t[i] == START) { cut = i; break; }
+        while (m.pos < (int)t.size()) { if (gone >= me) { why = "cancel"; break; } const int to = m.pos < cut ? cut : (int)t.size(), n = std::min(m.launches.back().B, to - m.pos); next = m.launch(&t[m.pos], n, m.pos + n == (int)t.size()); if (m.pos == cut) m.set_mark(); }
+        const int rd = m.pos - had; const double s1 = now() - t0; t0 = now(); int out = 0;
+        while (!why) { printf("%d\n", next); fflush(stdout); ++out; if (next == STOP || next == m.EOS) why = "stop"; else if (out >= most) why = "length"; else if (gone >= me) why = "cancel"; else if (m.pos >= m.ctx) why = "full"; else next = m.step(next); }
+        printf("end %s %d %.3f %d %.3f\n", why, rd, s1, out, now() - t0); fflush(stdout);
+    }
+    in.join();
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) die("q4vk <packed dir> <tag> --test | --read lengths | --tokens 1,2,3 | --file ids.txt [--new n] [--ctx n] [--widths 1,8,64] [--device name] [--profile]");
-    std::vector<int> toks, lens, widths = {1, 8, 64}; int n_new = 8, ctx = 0, slm = 160, sle = 0, at_once = 8, same = 0; const char *dev = nullptr, *hsf = nullptr, *df = nullptr; bool prof = false, test = false, merge = false;
+    std::vector<int> toks, lens, widths = {1, 8, 64, 256, 1024}, turn = {248045, 248046}; int n_new = 8, ctx = 0, slm = 160, sle = 0, at_once = 8, same = 0; const char *dev = nullptr, *hsf = nullptr, *df = nullptr; bool prof = false, test = false, merge = false, serve = false;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i]; const char *v = i + 1 < argc ? argv[i + 1] : nullptr;
         if (a == "--profile") { prof = true; continue; }
         if (a == "--merge") { merge = true; continue; }
+        if (a == "--serve") { serve = true; continue; }
         if (a == "--test") { test = true; n_new = 200; continue; }
         if (!v) die("a value is missing after ", a);
-        if (a == "--tokens") toks = numbers(v); else if (a == "--read") lens = numbers(v); else if (a == "--widths") widths = numbers(v);
+        if (a == "--tokens") toks = numbers(v); else if (a == "--read") lens = numbers(v); else if (a == "--widths") widths = numbers(v); else if (a == "--turn") { turn = numbers(v); if (turn.size() != 2) die("--turn takes two ids"); }
         else if (a == "--file") { FILE *f = fopen(v, "rb"); if (!f) die("cannot open ", v); std::string s; char b[65536]; for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) s.append(b, n); fclose(f); toks = numbers(s.c_str()); }
         else if (a == "--new") n_new = atoi(v); else if (a == "--ctx") ctx = atoi(v); else if (a == "--same") same = atoi(v); else if (a == "--at-once") at_once = atoi(v); else if (a == "--sl-min") slm = atoi(v); else if (a == "--sl-experts") sle = atoi(v);
         else if (a == "--device") dev = v; else if (a == "--hs") hsf = v; else if (a == "--dump") df = v; else die("unknown option ", a);
@@ -36,9 +68,10 @@ int main(int argc, char **argv) {
     if (test) { toks = ask; n_new = std::max(n_new, (int)answer.size()); }
     if (slm < 0 || (sle != 0 && sle != 1 && sle != 2 && sle != 4)) die("--sl-experts takes 0, 1, 2 or 4");
     if (at_once != 1 && at_once != 2 && at_once != 4 && at_once != 8) die("--at-once takes 1, 2, 4 or 8");
-    for (int x : widths) if (x < 1 || x > 256) die("a launch takes 1 to 256 tokens"); if (n_new < 1) die("--new takes 1 or more");
+    for (int x : widths) if (x < 1 || x > 2048) die("a launch takes 1 to 2048 tokens"); if (n_new < 1) die("--new takes 1 or more");
     const int longest = lens.empty() ? 0 : *std::max_element(lens.begin(), lens.end()); for (int x : lens) if (x < 1) die("a prompt has a token or more");
-    if (toks.empty() && lens.empty()) die("no tokens");
+    if (toks.empty() && lens.empty() && !serve) die("no tokens");
+    if (!ctx && serve) ctx = 32768;
     if (!ctx) ctx = std::max(4096, ((lens.empty() ? (int)toks.size() : longest) + n_new + 1023) / 1024 * 1024);
     std::vector<std::pair<int, int>> wd; for (int x : widths) { int no = 1; while (no * 2 <= std::min(x, at_once)) no *= 2; wd.push_back({x, no}); }
     bool bad = false; Gpu g; g.open(dev); printf("%s, %s\n", g.name.c_str(), g.driver.c_str());
@@ -52,7 +85,7 @@ int main(int argc, char **argv) {
             size_t at = 0; for (Rec *r : tail ? u.tail : u.body) { for (uint32_t k = 1; k < r->nq; ++k) { const double v = r->us(k - 1, k); by[(tail ? u.tlab : u.lab)[at + k]] += v; in_all += v; } at += r->nq; } };
         const auto stages = [&](double per, const char *what) { if (!prof) return; printf("by stage, ms %s:\n", what); for (auto &b : by) printf("  %-16s %9.3f  %4.1f %%\n", b.first.c_str(), b.second * 1e-3 / per, 100 * b.second / in_all); printf("  %-16s %9.3f\n", "all", in_all * 1e-3 / per); by.clear(); in_all = 0; };
         const auto read = [&](const std::vector<int> &p, int widest) { int next = 0; for (size_t i = 0; i < p.size();) { const int n = (int)std::min<size_t>(widest, p.size() - i); next = m.launch(&p[i], n, i + n == p.size(), nullptr, timed); i += n; } return next; };
-        if (!lens.empty()) {
+        if (serve) { answer_lines(m, turn[0], turn[1]); } else if (!lens.empty()) {
             read(std::vector<int>(toks.begin(), toks.begin() + std::min<size_t>(toks.size(), 2 * m.launches.back().B)), m.launches.back().B); by.clear(); in_all = 0;    // the first launches touch everything for the first time
             for (int n : lens) {
                 const std::vector<int> p(toks.begin(), toks.begin() + n); m.reset(); t0 = now(); const int a = read(p, m.launches.back().B); const double s = now() - t0;
@@ -73,7 +106,7 @@ int main(int argc, char **argv) {
             while ((int)out.size() < n_new) {
                 const bool prompt = m.pos < (int)toks.size(); const int p0 = m.pos, n = prompt ? std::min<int>(m.launches.back().B, (int)toks.size() - p0) : 1, *tok = prompt ? &toks[p0] : &out.back(); const std::vector<int> in(tok, tok + n);
                 seen.resize((size_t)n * m.L * W); ex.resize((size_t)n * m.L * m.TOPK); t0 = now();
-                const int next = m.launch(in.data(), n, p0 + n >= (int)toks.size(), !hf && !jf ? Qwen4::Seen() : [&](int i, int c) {
+                const int next = m.launch(in.data(), n, jf || p0 + n >= (int)toks.size(), !hf && !jf ? Qwen4::Seen() : [&](int i, int c) {
                     for (int k = 0; k < c; ++k) { memcpy(&seen[((size_t)k * m.L + i) * W], (const float *)m.hs.p + (size_t)k * W, (size_t)W * 4); memcpy(&ex[((size_t)k * m.L + i) * m.TOPK], m.experts(i, k), (size_t)m.TOPK * 4); }
                 }, prompt && n_new > 1 ? nullptr : timed);
                 const double s = now() - t0; if (prompt) s_read += s; else ms.push_back(s * 1e3); if (m.pos >= (int)toks.size()) out.push_back(next);
@@ -85,7 +118,7 @@ int main(int argc, char **argv) {
                         fprintf(jf, "%s{\"layer\": %d, \"norm\": %.9g, \"experts\": [", i ? ", " : "", i, sqrt(q)); for (int k = 0; k < m.TOPK; ++k) fprintf(jf, "%s%u", k ? ", " : "", ex[((size_t)c * m.L + i) * m.TOPK + k]); fprintf(jf, "]}");
                     }
                     fprintf(jf, "], \"top\": [");
-                    if (c == n - 1 && m.pos >= (int)toks.size()) {
+                    if (c == n - 1) {
                         const float *l = (const float *)m.l.p; std::vector<int> o(m.V); for (int k = 0; k < m.V; ++k) o[k] = k;
                         std::partial_sort(o.begin(), o.begin() + 5, o.end(), [&](int a, int b) { return l[a] > l[b]; }); for (int k = 0; k < 5; ++k) fprintf(jf, "%s[%d, %.9g]", k ? ", " : "", o[k], l[o[k]]);
                     }

@@ -1,27 +1,29 @@
 #version 460
 // The BB blocks with the highest scores, in order of position. The scores are not negative, so their bits sort as they
-// do: the BB-th largest is found bit by bit, and blocks equal to it are taken from the front.
+// do: the BB-th largest is found three bits at a time, and blocks equal to it are taken from the front.
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 layout(local_size_x_id = 0) in;
 layout(constant_id = 1) const int BB = 512;
 layout(constant_id = 2) const int SB = 1;                    // the scores of a column
 layout(push_constant, std430) uniform Push { U score; U list; Step st; };
-shared uint cnt[32], gt[256], eq[256];
+shared uint cnt[77], gt[256], eq[256];
 void main() {
     const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), col = int(gl_WorkGroupID.y), s0 = col * SB, l0 = col * BB, n = st.c[col].done, per = (n + P - 1) / P, b0 = min(id * per, n), b1 = min(b0 + per, n);
     if (col >= st.c[0].n || n <= BB) return;
-    if (id < 32) cnt[id] = 0;
+    if (id < 77) cnt[id] = 0;
     barrier();
     uint T = 0;
-    for (int bit = 30; bit >= 0; --bit) {
-        const uint want = T | 1u << bit; uint c = 0;
-        for (int b = b0; b < b1; ++b) c += uint((score.v[s0 + b] & 0x7FFFFFFFu) >= want);
-        c = subgroupAdd(c);
-        if (subgroupElect()) atomicAdd(cnt[bit], c);
+    for (int k = 0; k < 11; ++k) {                           // bits 30 .. 28, 27 .. 25 ... 3 .. 1, then bit 0
+        const int sh = max(28 - 3 * k, 0), top = k < 10 ? 7 : 1;
+        uint c[7];
+        [[unroll]] for (int j = 0; j < 7; ++j) c[j] = 0;
+        for (int b = id; b < n; b += P) { const uint v = score.v[s0 + b] & 0x7FFFFFFFu; [[unroll]] for (int j = 0; j < 7; ++j) c[j] += uint(v >= T + (uint(j + 1) << sh)); }
+        [[unroll]] for (int j = 0; j < 7; ++j) { const uint all = subgroupAdd(c[j]); if (subgroupElect()) atomicAdd(cnt[k * 7 + j], all); }
         barrier();
-        if (cnt[bit] >= uint(BB)) T = want;
-        barrier();
+        uint step = 0;
+        for (int j = 0; j < top; ++j) if (cnt[k * 7 + j] >= uint(BB)) step = uint(j + 1);
+        T += step << sh;
     }
     uint g = 0, e = 0;
     for (int b = b0; b < b1; ++b) { const uint v = score.v[s0 + b] & 0x7FFFFFFFu; g += uint(v > T); e += uint(v == T); }

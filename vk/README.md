@@ -2,7 +2,7 @@
 
 Qwen4-35B-A3B on the Radeon 8060S of a Ryzen AI Max+ 395, on the same weight files as the CUDA engine. It is a command
 line program that takes tokens and gives tokens: one stream, a token a step, and
-prompts up to 64 tokens a launch. There is no server and no drafter yet. What is checked and what is not: the last table of [Z13-PLAN.md](../Z13-PLAN.md).
+prompts up to 1,024 tokens a launch. There is no server and no drafter yet, but `--serve` keeps it loaded behind one. What is checked and what is not: the last table of [Z13-PLAN.md](../Z13-PLAN.md).
 
 ## What it needs
 
@@ -39,7 +39,10 @@ vk\q4vk.exe packed-q4 s4 --test
 generates on, 200 tokens in all, for the time of a step. Other options are at the top of [q4vk.cpp](q4vk.cpp); `--profile` gives the time by stage.
 
 `--read 500,4000 --same 500 --file prompt.txt` times prompts of those lengths, taken from a file of token ids, and reads those up to 500 tokens once more a
-token at a time: the state and the logits must be the same, bit for bit. `--widths 1,8,64` are the launches to record.
+token at a time: the state and the logits must be the same, bit for bit. `--widths 1,8,64,256,1024` are the launches to record.
+
+`--serve` stays loaded and takes token ids on stdin, a line a request, and writes each new id as it comes; the lines are described at the top of
+[q4vk.cpp](q4vk.cpp). A prompt that goes on from the last conversation is read from where it parts from it, and gives the reply a cold start gives.
 
 Speed depends on ASUS's profile (Silent, Performance, Turbo) and on the charger. Say which when you give a number.
 
@@ -51,6 +54,7 @@ Speed depends on ASUS's profile (Silent, Performance, Turbo) and on the charger.
 | `qwen4.h` | The model: files, the recorded step, the n-gram rows |
 | `shaders/mmq.comp` | The product: trellis tiles decoded and multiplied, one subgroup of 32 for 16 rows |
 | `shaders/emit.comp` | What feeds a product: signs, rotation, int8 |
+| `shaders/fold.glsl` | 32 sums over a subgroup's lanes at once |
 | `shaders/q4_*.comp` | The other stages |
 | `../tools/vk_check.py` | The product against the reference, bit for bit |
 
