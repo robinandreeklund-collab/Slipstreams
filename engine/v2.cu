@@ -555,7 +555,7 @@ __global__ void k_argmax_only(const Top *top, int nset, int *tok, float *val = n
     __syncthreads();
     if (threadIdx.x == 0) {
         for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]);
-        tok[blockIdx.x] = t.i;
+        tok[blockIdx.x] = picked(t.i);
         if (val) val[blockIdx.x] = t.v;
     }
 }
@@ -1168,7 +1168,7 @@ __global__ void k_argmax_b(const float *logits, int *tok, int *out, float *margi
         int *sb = st + b * 256;
         if (sb[3]) return;                                   // a held slot (engine/serve.cu): nothing is written, the position stays
         const int step = sb[1];
-        tok[b] = t.i; out[(size_t)b * ctx + step] = t.i; margin[(size_t)b * ctx + step] = t.v - t.s; sb[1] = step + 1; sb[0] += 1;
+        tok[b] = out[(size_t)b * ctx + step] = picked(t.i); margin[(size_t)b * ctx + step] = t.v - t.s; sb[1] = step + 1; sb[0] += 1;
     }
 }
 __global__ void k_advance_b(int *st) { PDL_WAIT(); int *sb = st + blockIdx.x * 256; if (!sb[3]) sb[0] += 1; }
@@ -1354,7 +1354,7 @@ __global__ void k_samp_pick(const float *logits, const Samp *samp, const Top *to
     const Top best = samp_best(top + b * SNS);
     const int cb = cut[b * 4], pos = cut[b * 4 + 1], step = cut[b * 4 + 2];   // pos, not step, numbers the draw: step also counts head steps during the prompt
     if (!(sp.temp > 0.0f)) {                                 // greedy
-        if (sl == 0 && t == 0) { tok[b] = best.i; out[(size_t)b * ctx + step] = best.i; margin[(size_t)b * ctx + step] = best.v - best.s; sb[1] = step + 1; sb[0] = pos + 1; }
+        if (sl == 0 && t == 0) { tok[b] = out[(size_t)b * ctx + step] = picked(best.i); margin[(size_t)b * ctx + step] = best.v - best.s; sb[1] = step + 1; sb[0] = pos + 1; }
         return;
     }
     unsigned long long kept = 0;
@@ -1393,7 +1393,7 @@ __global__ void k_samp_pick(const float *logits, const Samp *samp, const Top *to
     unsigned long long inc2 = w1;
     for (int o = 1; o < 32; o <<= 1) { const unsigned long long u = __shfl_up_sync(0xffffffffu, inc2, o); if (lane >= o) inc2 += u; }
     const unsigned hit2 = __ballot_sync(0xffffffffu, inc2 > r2);
-    const int pick = hit2 ? nsel : best.i;                   // no hit cannot happen: the maximum alone weighs 2^40
+    const int pick = hit2 ? nsel : picked(best.i);                   // no hit cannot happen: the maximum alone weighs 2^40
     if (lane != (hit2 ? __ffs(hit2) - 1 : 0)) return;
     tok[b] = pick; out[(size_t)b * ctx + step] = pick; margin[(size_t)b * ctx + step] = best.v - best.s; sb[1] = step + 1; sb[0] = pos + 1;
 }
@@ -1416,7 +1416,7 @@ __global__ void k_argmax_t(const Top *top, int nset, int *tok, int *out, float *
         int *sb = st + b * 256;
         if (sb[3]) return;                                   // a held slot (engine/serve.cu): nothing is written, the position stays
         const int step = sb[1];
-        tok[b] = t.i; out[(size_t)b * ctx + step] = t.i; margin[(size_t)b * ctx + step] = t.v - t.s; sb[1] = step + 1; sb[0] += 1;
+        tok[b] = out[(size_t)b * ctx + step] = picked(t.i); margin[(size_t)b * ctx + step] = t.v - t.s; sb[1] = step + 1; sb[0] += 1;
     }
 }
 
@@ -1781,7 +1781,7 @@ __global__ void k_pick_cols(const Top *top, int nset, int *pick) { PDL_WAIT();
     }
     if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = t;
     __syncthreads();
-    if (threadIdx.x == 0) { for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]); pick[b] = t.i; }
+    if (threadIdx.x == 0) { for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]); pick[b] = picked(t.i); }
 }
 struct CopyTab { uint32_t *src, *dst; uint32_t words, pad; };
 __global__ void k_copy_tab(const CopyTab *tab, int parts) { PDL_WAIT();

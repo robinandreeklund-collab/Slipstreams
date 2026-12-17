@@ -204,6 +204,9 @@ struct Top { float v; int i; float s; };
 __device__ __forceinline__ void top_merge(Top &a, const Top &b) {
     if (b.v > a.v || (b.v == a.v && b.i < a.i)) { a.s = fmaxf(a.v, b.s); a.v = b.v; a.i = b.i; } else a.s = fmaxf(a.s, b.v);
 }
+// The pick as a token. Where no logit is a number nothing wins and the index is still the one the search started from;
+// it addresses the embedding in the next step, so it must not leave the card as it is.
+__device__ __forceinline__ int picked(int i) { return i == 0x7fffffff ? 0 : i; }
 // The matrix has N rows ([K/8][N] layout); map (optional) turns a row into its token id, which is how the same
 // kernel serves a compact "hot vocabulary" matrix. snap (optional, two buffers of H) receives the normalized
 // input, indexed by position parity; with direct = 1 the kernel instead reads the snapshot the previous step
@@ -294,7 +297,7 @@ __global__ void k_argmax2(const Top *blk, int nblk, int *tok, int *out, float *m
     __syncthreads();
     if (threadIdx.x == 0) {
         for (int i = 1; i < 32; ++i) top_merge(t, red[i]);
-        const int step = st[1]; tok[0] = t.i; out[step] = t.i; margin[step] = t.v - t.s; st[1] = step + 1; st[0] += 1;
+        const int step = st[1]; t.i = picked(t.i); tok[0] = t.i; out[step] = t.i; margin[step] = t.v - t.s; st[1] = step + 1; st[0] += 1;
     }
 }
 

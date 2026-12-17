@@ -2071,3 +2071,49 @@ LAUNCHES OF 9 TO 15 COLUMNS: no fault found. The prompt and 200 tokens read agai
 100 columns: 200 of 200 picks right at each. With the DeltaNet log made to hold 16 guesses: 500 tokens of seven texts at up to 4, 8, 9,
 10, 12, 14, 15 and 16 columns, 56 of 56 the same as without guesses; over HTTP with guesses from the text itself at up to 8, 10, 12,
 14 and 16 columns, 80 of 80. The three replies that differed came from a trial that is no longer there; why is not known.
+
+A step's budget that adds up, a crash, and six ideas measured before building them (2026-12-17)
+-----------------------------------------------------------------------------------------------
+Real weights, v0.1.3's engine, the card's own clocks, nothing else on the machine unless said.
+
+THE BUDGET. From the card's own timeline (nsys, every kernel of the graph), each moment given to one kernel: a kernel owns the time from
+when everything started before it had ended to its own end. The sum is the launch: 2,192 us against 2,217 measured without nsys for a
+step, 3,191 against 3,208 for three columns with the head. (Stamps between the stages gave 14 to 23 % too much: they break the overlap.)
+Of two kernels side by side the one that ends last gets the time, so the shared expert's share is partly the experts' own.
+                                              a step   3 columns
+  gates: norm, down, up and mix, rounding        494         776
+  experts: gate+up                               110         459
+  experts: down                                  170         222
+  experts: activation, sum, the router           290         371
+  shared expert: gate+up                         238         203
+  DeltaNet: in product                           183         170
+  DeltaNet: convolution, state, norm              73         351
+  out products                                   148         117
+  the head                                       164         163
+  1,170 and 1,295 kernels; 7 us when nothing runs.
+
+A DRAFTED ROUND, twenty recorded prompts, one stream in the process: 3.49 columns, 2.31 tokens, 3,662 us -> 631 tok/s. (A build ran beside
+a part of it, so the time is an upper bound.)
+
+THE CRASH. With random weights a step could end in an illegal memory access. When no logit is a number nothing wins the argmax, and the
+pick stayed at the 2,147,483,647 the search starts from; the next step read the embedding there. The pick is now token 0 then, in all
+three models' engines. 7a88816f and 24937717 as before, the same speed, the same replies from all three servers. Never seen with a real model.
+
+MANY STREAMS, no drafter, tok/s in the process: 8: 1,748, 16: 2,367, 32: 3,287, 64: 4,475 (2026-12-13: 909, -, 2,433, 2,732). 128 no longer fit:
+since the state takes sixteen positions at a time (2026-12-15) a stream keeps their log, 86 MB with its rings where it had 63.
+With Q4_G16=0 and a context of 256: 4,707 (3,181 then).
+
+OVER HTTP a request costs 0.8 to 1.3 ms outside the engine, sixteen prompts whole and streamed. Python's http.client adds 10 to 47 ms to
+some requests on this machine, on its own side: the closed loops measured with it here read some 3 % low.
+
+Closed, with what closed it:
+  - Accepting a guess that is nearly the engine's own pick. 7.1 % of 3,431 first misses lie within 0.5 of the pick; 15 % was asked for.
+  - Two candidates for a guess instead of one. At the first guess 36 % miss, and in 30 % of those the drafter's second was right: some
+    0.11 tokens a round for a column more in it, where a column in the chain is only run if it is expected to give 0.3.
+    In 37 % of all first misses the right token is not among the drafter's sixteen at all.
+  - The experts from the layer before. All eight are among sixteen foreseen in 41 % of the choices; 80 % was asked for.
+  - The gate's norm inside its down product for two to four columns, again: 2.926 -> 2.963, 3.198 -> 3.253, 3.415 -> 3.574 ms.
+  - The gate's down product for the three old streams beside the chain (a step, random weights): 2,235 -> 2,207 us at best, for a new pack.
+    Three columns are not measured.
+Open: a DeltaNet kernel for two to four columns that skips the positions already settled, as the step's own does. At one column the
+step's takes 2,240 us a launch where the general one takes 2,376.

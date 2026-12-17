@@ -2505,7 +2505,7 @@ __global__ void k4_argmax(const float *logits, int *pick) { PDL_WAIT();
     for (int o = 16; o > 0; o >>= 1) { const Top u = {__shfl_xor_sync(0xffffffffu, t.v, o), __shfl_xor_sync(0xffffffffu, t.i, o), __shfl_xor_sync(0xffffffffu, t.s, o)}; top_merge(t, u); }
     if ((threadIdx.x & 31) == 0) red[threadIdx.x >> 5] = t;
     __syncthreads();
-    if (threadIdx.x == 0) { for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]); pick[b] = t.i; }
+    if (threadIdx.x == 0) { for (int i = 1; i < (int)blockDim.x / 32; ++i) top_merge(t, red[i]); pick[b] = picked(t.i); }
 }
 
 // SAMPLING. The pick of a column is drawn by v2.cu's kernels (k_samp_*), which keep a stream's numbers 256 ints apart; here

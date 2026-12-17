@@ -212,24 +212,27 @@ What the table does and does not say:
   engine's rate on predictable text and about 1,500 as its rate on an argument.
 - **Same prompt in every request.** The client sends one prompt to all concurrent requests, so with greedy decoding
   they choose the same experts and Slipstream reads each expert once for eight of them. With different prompts the
-  engine alone runs 32 streams at 2,433 tok/s (table below) where this run shows 2,900.
+  engine alone ran 32 streams at 2,433 tok/s in the build of that day, where this run shows 2,900.
 - **Prompts.** A prompt goes in beside the decoding: a launch carries one column per decoding request and up to 128
   consecutive prompt positions of the requests that are starting, with the same arithmetic as one token per step
   (the tokens are identical). Fed one token per step, the same server measures 174 / 516 / 1,020 / 2,865 tok/s and
   255 / 358 / 374-382 / 515-526 ms.
 
-The engine alone, without HTTP (`bench/results/q4-step.txt`):
+The engine alone, without HTTP and without the drafter, a different prompt in every stream (2026-12-17):
 
 | Streams | Per step | Throughput |
 |---|---|---|
-| 1 | 5.0 ms | 199 tok/s |
-| 8 | 8.6 ms | 909 tok/s |
-| 32 | 12.7 ms | 2,433 tok/s |
-| 64 | 22.5 ms | 2,732 tok/s |
-| 128 | 39.4 ms | 3,181 tok/s |
+| 1 | 2.2 ms | 452 tok/s |
+| 8 | 4.6 ms | 1,748 tok/s |
+| 16 | 6.8 ms | 2,367 tok/s |
+| 32 | 9.7 ms | 3,287 tok/s |
+| 64 | 14.3 ms | 4,475 tok/s |
+| 128 | 27.2 ms | 4,707 tok/s |
 
-The floor for one stream is about 0.9 ms per token (1.65 GB of weights read per token at the card's memory
-bandwidth), so the step is 5.5 times above it. The model is ready 20 seconds after start: the n-gram table of 41 GB
+128 streams fit on the card only with `Q4_G16=0`, the older form of the DeltaNet state, and a short context (256 here).
+
+The floor for one stream is 0.82 ms per token (1.475 GB of weights read per token at the card's memory
+bandwidth), so the step is 2.7 times above it. The model is ready 20 seconds after start: the n-gram table of 41 GB
 stays in its files and the host looks up the 16 rows a token needs.
 
 ## How it works
