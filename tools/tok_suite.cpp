@@ -1,11 +1,13 @@
 // The part of the tokenizer suite that needs no reference: tok_suite <tok.bin>. Run by tools/tok_suite.py.
 //   order   the heap of Tok::bpe_long against the plain rule (look through the piece, merge the lowest rank, leftmost first)
 //   time    pieces that never split, up to 1 MB: how long, and that ten times the text does not take a hundred times as long
+//   threads four texts at a time against each on its own
 //   sum     a checksum over every id, the same from every build of this file
 // Exit code 0: all passed.
 #include "../engine/tok.h"
 #include <chrono>
 #include <random>
+#include <thread>
 static double ms_since(std::chrono::steady_clock::time_point a) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count(); }
 static uint64_t sum = 1469598103934665603ull;
 static void add(const std::vector<int> &v) { for (int x : v) sum = (sum ^ (uint32_t)x) * 1099511628211ull; sum = (sum ^ v.size()) * 1099511628211ull; }
@@ -56,6 +58,16 @@ int main(int argc, char **argv) {
     }
     // Wide limits, for slow machines: the old way took 24,000 ms for 100 kB and grew a hundredfold.
     const bool ok = worst < 500 && growth < 40; printf("  time   slowest 100 kB %.1f ms (%s), ten times the text at most %.1f times the time (%s): %s\n", worst, wk, growth, gk, ok ? "passed" : "FAILED"); failed += !ok;
+    // As a server does it: a request's text on one thread while a reply is read ahead on another. Every round starts with empty tables.
+    size_t wrong = 0;
+    for (int round = 0; round < 30; ++round) {
+        Tok u; if (!u.load(argv[1])) return 2;
+        std::vector<std::string> texts; std::vector<std::vector<int>> want;
+        for (int i = 0; i < 4; ++i) { std::string s; while (s.size() < 60000) { for (int k = 1 + r() % 9; k--;) s += (char)('a' + r() % 26); s += " "; } texts.push_back(s); want.push_back(t.encode(s, false)); }
+        std::vector<std::vector<int>> got(4); std::vector<std::thread> th; for (int i = 0; i < 4; ++i) th.emplace_back([&, i] { got[i] = u.encode(texts[i], false); });
+        for (std::thread &x : th) x.join(); for (int i = 0; i < 4; ++i) wrong += got[i] != want[i];
+    }
+    printf("  threads 120 texts, four at once, against one at a time: %zu differ\n", wrong); failed += wrong != 0;
     printf("  sum    %016llx\n", (unsigned long long)sum);
     return failed != 0;
 }

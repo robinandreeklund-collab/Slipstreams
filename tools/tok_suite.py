@@ -7,6 +7,7 @@ Needs tiktoken (Qwen4) or tokenizers (Qwen3.5) in this Python, and the MSVC buil
   reference   the ids against the model's own tokenizer (tools/check_tok.py), long pieces that never split included
   order       the two ways of merging a piece against the plain rule
   time        pieces that never split, 100 kB and 1 MB
+  threads     four texts at a time against each on its own
 and for the code itself, so that it runs on AMD and Intel alike:
   plain build     compiled for any 64-bit x86 processor, and its machine code searched for newer instructions
   AVX2, AVX-512   the same source compiled for those, run where the processor has them: the same ids
@@ -95,7 +96,7 @@ for model, packed in models:
         r = subprocess.run([exe, os.path.join(packed, "tok.bin")], capture_output=True, text=True, errors="replace")
         if name == "plain" or r.returncode:
             print(r.stdout.rstrip())
-        step(f"order and time, {name} build", r.returncode == 0)
+        step(f"order, time and threads, {name} build", r.returncode == 0)
         m = re.search(r"sum\s+(\w+)", r.stdout); sums[name] = m.group(1) if m else None
     step("the same ids from every build", len(set(sums.values())) == 1 and None not in sums.values(), ", ".join(sums))
 

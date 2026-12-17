@@ -16,6 +16,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <atomic>
 
 struct Tok {
     std::vector<uint32_t> offs; std::vector<unsigned char> blob, flags;
@@ -29,11 +30,15 @@ struct Tok {
     struct Dec { uint32_t off, len; };
     std::unordered_map<uint32_t, Dec> dec; std::vector<uint32_t> seq;
     std::unordered_map<uint64_t, uint32_t> comp;
-    std::unordered_map<std::string, std::vector<int>> cache; // piece -> ids (encode is single-threaded)
+    // piece -> ids, a table a thread: a server encodes on two, the network's (a request's text) and the engine's (a reply it reads
+    // ahead). With one table between them it broke now and then: a search that never ended, or a crash. uid: whose pieces they are.
+    typedef std::unordered_map<std::string, std::vector<int>> Pieces; int uid = 0;
+    Pieces &pieces() const { static thread_local Pieces m; static thread_local int of = 0; if (of != uid) { m.clear(); of = uid; } return m; }
     std::unordered_map<std::string, int> whole;              // tiktoken tables: token bytes -> id
     bool norm = true, tik = false;
 
     bool load(const char *path) {
+        static std::atomic<int> loads{0}; uid = ++loads;
         FILE *f = fopen(path, "rb"); if (!f) return false;
         fseek(f, 0, SEEK_END); const long n = ftell(f); fseek(f, 0, SEEK_SET);
         std::vector<unsigned char> d(n); if (fread(d.data(), 1, n, f) != (size_t)n) { fclose(f); return false; } fclose(f);
@@ -198,8 +203,8 @@ struct Tok {
         for (uint32_t p = 0; p < n; p = next[p]) out.push_back((int)id[p]);
     }
 
-    void bpe(const std::string &w, std::vector<int> &out) {
-        const auto hit = cache.find(w);
+    void bpe(const std::string &w, std::vector<int> &out) const {
+        Pieces &cache = pieces(); const auto hit = cache.find(w);
         if (hit != cache.end()) { out.insert(out.end(), hit->second.begin(), hit->second.end()); return; }
         if (tik) { const auto wh = whole.find(w); if (wh != whole.end()) { out.push_back(wh->second); return; } }
         if (w.size() > HEAP_OVER) { bpe_long(w, out); return; }
@@ -223,7 +228,7 @@ struct Tok {
         out.insert(out.end(), ids.begin(), ids.end());
     }
 
-    void encode_plain(const char *s, size_t n, std::vector<int> &out) {
+    void encode_plain(const char *s, size_t n, std::vector<int> &out) const {
         if (!n) return;
         std::vector<uint32_t> t; utf8_decode(s, n, t); if (norm) nfc(t);
         std::string w;
@@ -234,7 +239,7 @@ struct Tok {
         }
     }
     // Text -> ids, with the added tokens (<|im_start|> and so on) matched in the raw text unless special is false.
-    std::vector<int> encode(const std::string &text, bool special = true) {
+    std::vector<int> encode(const std::string &text, bool special = true) const {
         std::vector<int> out;
         if (!special) { encode_plain(text.data(), text.size(), out); return out; }
         size_t from = 0;
