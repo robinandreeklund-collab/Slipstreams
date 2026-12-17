@@ -924,6 +924,11 @@ class Work:
             if not b: return f"it crashes in {what}"
             d = proof.worse(a, b)[0]
             if d > proof.FALLS: return f"its text falls apart in {what}: {d:+.2f} nats a token"
+        if self.goal in ("prefill", "cache"):                    # what is scored is written after the reading, so work that a launch of one width leaves out shows only faintly there
+            a, b = (self.prover.told(f"the text foretold, read {w:,} at a time", self.prover.foretells, exe, w) for w in (256, 4096))
+            if not a or not b: return "it crashes reading a text"
+            n = sum(x != y for x, y in zip(a, b))
+            if n: return f"a text read 256 at a time and one read 4,096 at a time no longer give the same numbers ({n} of {len(a)} positions), so a launch of one width does other work than it should: an error in the change, not another rounding"
         return None
 
     def collect(self, n, src, c):
