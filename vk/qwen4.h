@@ -106,7 +106,7 @@ struct Qwen4 {
     std::vector<int> hist; std::vector<float> inv; std::vector<Arena::At> state;
     Arena::At st, ind, args, hs, l, pick, router, alljobs, lists; bool rbf = false; int sl_min = 160, sl_experts = 0, odd = 0, RN = 0; ColIn *in = nullptr; float *emb = nullptr;
     struct Launch { int B, NO; std::vector<Rec *> body, tail; std::vector<std::string> lab, tlab; }; std::vector<Launch> launches;      // widths, ascending; tail: the logits of the last column
-    bool trace = false, prof = false, merge = false;
+    bool trace = false, prof = false, merge = false; int gate1[3] = {1, 1, 256}; bool gdn1 = true;    // one column: values h a subgroup sums at once, how many times, lanes a workgroup; the state's two last parts in one
     explicit Qwen4(Gpu &gpu) : g(gpu) {}
     ~Qwen4() { vkDeviceWaitIdle(g.dev); for (auto &u : launches) { for (auto q : u.body) delete q; for (auto q : u.tail) delete q; } delete save; delete load; for (auto &k : kern) g.free(k.second); for (auto &b : w.seg) g.free(b); for (auto &b : d.seg) g.free(b); }
 
@@ -175,7 +175,8 @@ struct Qwen4 {
         r->run(KN(q4_gate_in, PA<12>, 256, (uint32_t)H, KB, eps, (uint32_t)HC, (uint32_t)TOPK, (uint32_t)pend), PA<12>{hs.a, d.a(n + "hcn"), w.a(n + "mix.G"), t.hn, t.rot, t.mx, t.inj, pend == 2 ? t.yd : t.y, t.we, t.ysh, t.sg, st.a}, W / KB, B); then("gate in"); landed();
         r->run(KN(q4_quant, PA<5>, 256, W, W / KB), PA<5>{t.rot, t.mx, t.x8, t.xt, st.a}, 1, B); then("gate in");
         mm(n + "mix", t.x8, t.xt, t.y); then("gate down");
-        r->run(KN(q4_gate_out, PA<6>, 256, (uint32_t)H, (uint32_t)HC, (uint32_t)R, inj ? 1u : 0u, rows_of(n + "mix"), (uint32_t)NO), PA<6>{t.y, t.hn, d.a(n + "mixu"), t.x, t.inj, st.a}, (H + 63) / 64, (B + NO - 1) / NO); then("gate up");
+        const int hr = B == 1 ? gate1[0] : std::max(1, 8 / NO), qn = B == 1 ? gate1[1] : NO, gl = B == 1 ? gate1[2] : 256, gr = gl / 32 * hr * qn;
+        r->run(KN(q4_gate_out, PA<6>, (uint32_t)gl, (uint32_t)H, (uint32_t)HC, (uint32_t)R, inj ? 1u : 0u, rows_of(n + "mix"), (uint32_t)NO, (uint32_t)hr, (uint32_t)qn), PA<6>{t.y, t.hn, d.a(n + "mixu"), t.x, t.inj, st.a}, (H + gr - 1) / gr, (B + NO - 1) / NO); then("gate up");
     }
     // A sublayer's output (pend 1: t.y, 2: the experts') is added to the streams by flush(); with merge it waits for the next gate,
     // which adds it as it reads them. That saves a stage and was still 3.5 % slower on a Z13. A wide launch, and any with trace, is a submit a layer: Windows
@@ -198,8 +199,8 @@ struct Qwen4 {
         const std::string n = "L" + std::to_string(i) + "."; const size_t C = (2 * KH + VH) * LD; const Keep &k = keep({6 * C * 4, (size_t)VH * LD * LD * 4}, 2);
         emit(n + "in", t.x, t.x8, t.xt); then("emit"); mm(n + "in", t.x8, t.xt, t.y); then("linear in");
         const PA<10> p = {t.y, d.a(n + "convw"), k.a[0].a, t.qkv, d.a(n + "a_log"), d.a(n + "dt_bias"), d.a(n + "gnorm"), k.a[1].a, t.o, st.a}; const uint32_t ld = LD, kh = KH, vh = VH, ps = rows_of(n + "in");
-        r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 0, eps, ps), p, 2 * KH + VH, B); then("linear state"); r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, B == 1 ? 3u : 1u, eps, ps), p, VH); then("linear state");
-        if (B > 1) r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 2, eps, ps), p, VH, B), then("linear state");
+        r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 0, eps, ps), p, 2 * KH + VH, B); then("linear state"); r->run(KN(q4_gdn, PA<10>, 4 * ld, kh, vh, ld, B == 1 && gdn1 ? 3u : 1u, eps, ps), p, VH); then("linear state");
+        if (B > 1 || !gdn1) r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 2, eps, ps), p, VH, B), then("linear state");
         emit(n + "out", t.o, t.x8, t.xt); then("emit"); mm(n + "out", t.x8, t.xt, t.y); then("linear out");
     }
     void attn(int i) {

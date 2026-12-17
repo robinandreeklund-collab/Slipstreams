@@ -1,0 +1,27 @@
+Qwen4-35B-A3B on a ROG Flow Z13 (Ryzen AI Max+ 395, Radeon 8060S), Turbo, charger, machine idle, 2026-12-17. Fifth build (z13-engine-5): gate up and the
+index rewritten, launches to 2,048 tokens, --serve. Prompts as for the fourth build.
+
+Prompts of 500 and 2,500 tokens in launches of 1, 8, 64, 256 and 1,024: the same state and logits, bit for bit.
+
+Prompt tokens/s by width, 8,192 tokens, two rounds:   256: 595, 590    512: 627, 619    1,024: 644, 634    2,048: 652, 640
+By length, launches of 2,048 (the fourth build's 256 beside it):
+  500: 688 (538)    2,000: 695 (537)    8,000: 645 (499)    32,000: 611 (454)    128,000: 560 (345), 228 s
+
+One token a step got slower: 53.3, 56.5, 56.5 tokens/s against 71.8, 72.2, 72.2 for the second build in turns with it. The answer right in every run.
+By stage, ms a step, fifth / second: gate down and up 4.42 / 1.90, linear state 1.86 / 0.82, everything else 12.19 / 11.77.
+  linear state: the kernel held a lane's 128 values of the state in registers and needed more than the 256 there are, so it spilled (q4vk --kernels).
+  gate up: no spill; the cause is not known yet.
+
+By stage, ms for the prompt, launches of 2,048:    8,192 tokens        32,000 tokens
+  experts up and down                               3047  23.4 %       11905  22.5 %
+  linear in and out                                 2661  20.4 %       10410  19.7 %
+  attention                                         1647  12.7 %        7895  14.9 %
+  linear state                                      1581  12.1 %        6195  11.7 %
+  gate up                                           1032   7.9 %        4033   7.6 %
+  gate in                                            816   6.3 %        3190   6.0 %
+  index, score and choose                             53   0.4 %         799   1.5 %
+  everything else                                   2179  16.7 %        8497  16.1 %
+  all                                              13015               52923
+
+--serve, three turns with prompts of 35, 63 and 100 ids: 35, 26 and 22 ids read; the third from a cold start gives the same reply, id for id. Ready after 5.2 s,
+20.7 GB of graphics memory with room for 32,768 tokens, about 0.1 s to the first token.

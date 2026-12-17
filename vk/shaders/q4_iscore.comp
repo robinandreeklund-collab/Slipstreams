@@ -24,9 +24,9 @@ void main() {
         if (b0 >= done) return;
         [[unroll]] for (int i = 0; i < HR; ++i) {
             vec4 g = vec4(0); if (b0 + i < done) g = IG.v[(b0 + i) * (ID / 4) + lane];
-            [[unroll]] for (int h = 0; h < NO * IH; ++h) { precise const float v = (g.x * q[h].x + g.y * q[h].y) + (g.z * q[h].z + g.w * q[h].w); d[i * NO * IH + h] = v; }
+            [[unroll]] for (int h = 0; h < NO * IH; ++h) { d[i * NO * IH + h] = fma(g.x, q[h].x, fma(g.y, q[h].y, fma(g.z, q[h].z, g.w * q[h].w))); }
         }
-        precise float v = max(fold(), 0.0);
+        precise float v = max(fold(32), 0.0);
         { precise const float t = v + subgroupShuffleXor(v, 1u); v = t; }
         { precise const float t = v + subgroupShuffleXor(v, 2u); v = t; }
         const int b = b0 + row / NO;

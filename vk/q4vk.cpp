@@ -14,7 +14,9 @@
 //        [--dump out.json]   the form tools/compare_q4.py reads (the logits only where a launch ends)
 //        [--sl-min 160] [--sl-experts 0]   subgroups that share a set of 16 rows: enough for this many in a product; a fixed number for the experts
 //        [--merge]           a sublayer's output added to the streams by the next gate, not by a stage of its own
+//        [--gate 1,1,256] [--gdn 1]   how a launch of one token does two of its stages: the same bits, only the time differs (qwen4.h, gate1 and gdn1)
 //        [--profile]         time by stage
+//        [--kernels dir]     registers and memory of every kernel as the driver compiled it, and its machine code into dir
 #include "qwen4.h"
 #include <chrono>
 #include <condition_variable>
@@ -48,7 +50,7 @@ static void answer_lines(Qwen4 &m, int START, int STOP) {
 
 int main(int argc, char **argv) {
     if (argc < 3) die("q4vk <packed dir> <tag> --test | --read lengths | --tokens 1,2,3 | --file ids.txt [--new n] [--ctx n] [--widths 1,8,64] [--device name] [--profile]");
-    std::vector<int> toks, lens, widths = {1, 8, 64, 256, 1024}, turn = {248045, 248046}; int n_new = 8, ctx = 0, slm = 160, sle = 0, at_once = 8, same = 0; const char *dev = nullptr, *hsf = nullptr, *df = nullptr; bool prof = false, test = false, merge = false, serve = false;
+    std::vector<int> toks, lens, widths = {1, 8, 64, 256, 1024}, turn = {248045, 248046}, gate1 = {1, 1, 256}; int gdn1 = 1; int n_new = 8, ctx = 0, slm = 160, sle = 0, at_once = 8, same = 0; const char *dev = nullptr, *hsf = nullptr, *df = nullptr, *kd = nullptr; bool prof = false, test = false, merge = false, serve = false;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i]; const char *v = i + 1 < argc ? argv[i + 1] : nullptr;
         if (a == "--profile") { prof = true; continue; }
@@ -58,8 +60,8 @@ int main(int argc, char **argv) {
         if (!v) die("a value is missing after ", a);
         if (a == "--tokens") toks = numbers(v); else if (a == "--read") lens = numbers(v); else if (a == "--widths") widths = numbers(v); else if (a == "--turn") { turn = numbers(v); if (turn.size() != 2) die("--turn takes two ids"); }
         else if (a == "--file") { FILE *f = fopen(v, "rb"); if (!f) die("cannot open ", v); std::string s; char b[65536]; for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) s.append(b, n); fclose(f); toks = numbers(s.c_str()); }
-        else if (a == "--new") n_new = atoi(v); else if (a == "--ctx") ctx = atoi(v); else if (a == "--same") same = atoi(v); else if (a == "--at-once") at_once = atoi(v); else if (a == "--sl-min") slm = atoi(v); else if (a == "--sl-experts") sle = atoi(v);
-        else if (a == "--device") dev = v; else if (a == "--hs") hsf = v; else if (a == "--dump") df = v; else die("unknown option ", a);
+        else if (a == "--gate") gate1 = numbers(v); else if (a == "--gdn") gdn1 = atoi(v); else if (a == "--new") n_new = atoi(v); else if (a == "--ctx") ctx = atoi(v); else if (a == "--same") same = atoi(v); else if (a == "--at-once") at_once = atoi(v); else if (a == "--sl-min") slm = atoi(v); else if (a == "--sl-experts") sle = atoi(v);
+        else if (a == "--device") dev = v; else if (a == "--hs") hsf = v; else if (a == "--dump") df = v; else if (a == "--kernels") kd = v; else die("unknown option ", a);
         ++i;
     }
     // "What is the capital of Sweden? Answer in one sentence.", reasoning off, and tools/q4_ref.py's greedy answer to the end of the turn.
@@ -67,6 +69,7 @@ int main(int argc, char **argv) {
     const std::vector<int> answer = {760, 6511, 314, 22466, 369, 50332, 13, 248046};
     if (test) { toks = ask; n_new = std::max(n_new, (int)answer.size()); }
     if (slm < 0 || (sle != 0 && sle != 1 && sle != 2 && sle != 4)) die("--sl-experts takes 0, 1, 2 or 4");
+    if (gate1.size() != 3 || (gate1[0] != 1 && gate1[0] != 2 && gate1[0] != 4 && gate1[0] != 8) || gate1[1] < 1 || (gate1[2] != 32 && gate1[2] != 64 && gate1[2] != 128 && gate1[2] != 256)) die("--gate takes 1|2|4|8, times, 32|64|128|256");
     if (at_once != 1 && at_once != 2 && at_once != 4 && at_once != 8) die("--at-once takes 1, 2, 4 or 8");
     for (int x : widths) if (x < 1 || x > 2048) die("a launch takes 1 to 2048 tokens"); if (n_new < 1) die("--new takes 1 or more");
     const int longest = lens.empty() ? 0 : *std::max_element(lens.begin(), lens.end()); for (int x : lens) if (x < 1) die("a prompt has a token or more");
@@ -74,10 +77,10 @@ int main(int argc, char **argv) {
     if (!ctx && serve) ctx = 32768;
     if (!ctx) ctx = std::max(4096, ((lens.empty() ? (int)toks.size() : longest) + n_new + 1023) / 1024 * 1024);
     std::vector<std::pair<int, int>> wd; for (int x : widths) { int no = 1; while (no * 2 <= std::min(x, at_once)) no *= 2; wd.push_back({x, no}); }
-    bool bad = false; Gpu g; g.open(dev); printf("%s, %s\n", g.name.c_str(), g.driver.c_str());
+    bool bad = false; Gpu g; g.ask = kd != nullptr; g.open(dev); printf("%s, %s\n", g.name.c_str(), g.driver.c_str());
     {
-        double t0 = now(); Qwen4 m(g); m.sl_min = slm; m.sl_experts = sle; m.merge = merge; m.open(argv[1], argv[2], ctx, wd, hsf || df, prof); printf("loaded in %.1f s, %zu kernels, router in %s, room for %d tokens, launches of", now() - t0, m.kern.size(), m.rbf ? "bf16" : "f32", ctx);
-        for (auto &u : m.launches) printf(" %d", u.B); printf("\n"); fflush(stdout);
+        double t0 = now(); Qwen4 m(g); m.sl_min = slm; m.sl_experts = sle; m.merge = merge; std::copy(gate1.begin(), gate1.end(), m.gate1); m.gdn1 = gdn1 != 0; m.open(argv[1], argv[2], ctx, wd, hsf || df, prof); printf("loaded in %.1f s, %zu kernels, router in %s, room for %d tokens, launches of", now() - t0, m.kern.size(), m.rbf ? "bf16" : "f32", ctx);
+        for (auto &u : m.launches) printf(" %d", u.B); printf("\n"); fflush(stdout); if (kd) for (auto &k : m.kern) g.describe(k.first, k.second, kd);
         if (!lens.empty() && (int)toks.size() < longest) { if (!toks.empty()) printf("the prompt is repeated: it has %zu tokens\n", toks.size()); uint64_t x = 1; const size_t k = toks.size(); for (size_t i = k; (int)i < longest; ++i) { x = x * 6364136223846793005ull + 1442695040888963407ull; toks.push_back(k ? toks[i % k] : (int)((x >> 33) % (uint64_t)std::min(m.V, 200000))); } }
         for (int t : toks) if (t < 0 || t >= m.V) die("a token past the vocabulary");
         std::map<std::string, double> by; double in_all = 0;

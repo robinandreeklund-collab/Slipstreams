@@ -2,8 +2,7 @@
 // End of a residual gate: x = mean over the streams of sigmoid(up * silu(down)) * hn, and the weights the sublayer's
 // output is written back with. y holds the gate's product, YS values a column: R of down, then HC of inject. up is bf16
 // [HC H][R]: a lane reads 16 bytes of a row of it, and keeps the eight values of down that go with them, of every column, in its
-// registers for all rows. A subgroup takes the HC streams of HR values h for NO columns at a time, HR NO = 8: 32 sums (fold.glsl).
-// A workgroup of 8 subgroups takes 64 values h.
+// registers for all rows. A subgroup takes the HC streams of HR values h for NO columns at a time, HR NO <= 8 (fold.glsl), QN times.
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 #include "fold.glsl"
@@ -15,7 +14,9 @@ layout(constant_id = 4) const int INJ = 1;
 layout(constant_id = 5) const int YS = 272;
 layout(constant_id = 6) const int NO = 1;
 layout(push_constant, std430) uniform Push { F y; F hn; U4 up; F x; F inj; Step st; };
-const int HR = 8 / NO;
+layout(constant_id = 7) const int HR = 1;
+layout(constant_id = 8) const int QN = 8;
+const int SUMS = HC * NO * HR, EACH = 32 / SUMS;           // a sum ends in so many lanes
 float a[64];                                                 // [column][8]
 void main() {
     const int id = int(gl_LocalInvocationIndex), lane = int(gl_SubgroupInvocationID), c0 = int(gl_WorkGroupID.y) * NO;
@@ -23,22 +24,23 @@ void main() {
     const bool on = lane < R / 8;
     [[unroll]] for (int o = 0; o < NO; ++o) [[unroll]] for (int j = 0; j < 8; ++j) { if (on) a[o * 8 + j] = silu(y.v[(c0 + o) * YS + lane * 8 + j] / float(HC)); else a[o * 8 + j] = 0.0; }
     if (INJ != 0 && gl_WorkGroupID.x == 0 && id < HC * NO) inj.v[c0 * HC + id] = 2.0 * sigm(y.v[(c0 + id / HC) * YS + R + id % HC] / float(HC));
-    const int row = lane >> 2, s0 = lane & 3, o0 = row % NO;  // the sum a lane ends with: a column of a value h, and a stream
-    for (int q = 0; q < NO; ++q) {
-        const int h0 = int(gl_WorkGroupID.x) * 64 + int(gl_SubgroupID) * 8 + q * HR;
+    const int sum = lane / EACH, row = sum >> 2, s0 = sum & 3, o0 = row % NO;  // the sum a lane ends with: a column of a value h, and a stream
+    for (int q = 0; q < QN; ++q) {
+        const int h0 = ((int(gl_WorkGroupID.x) * int(gl_NumSubgroups) + int(gl_SubgroupID)) * QN + q) * HR;
         if (h0 >= H) return;
         [[unroll]] for (int i = 0; i < HR; ++i) [[unroll]] for (int s = 0; s < HC; ++s) {
             uvec4 w = uvec4(0); if (on) w = up.v[(s * H + h0 + i) * (R / 8) + lane];
             const vec4 lo = uintBitsToFloat(w << 16), hi = uintBitsToFloat(w & 0xFFFF0000u);
             [[unroll]] for (int o = 0; o < NO; ++o) {
-                precise const float v = ((lo.x * a[o * 8] + hi.x * a[o * 8 + 1]) + (lo.y * a[o * 8 + 2] + hi.y * a[o * 8 + 3])) + ((lo.z * a[o * 8 + 4] + hi.z * a[o * 8 + 5]) + (lo.w * a[o * 8 + 6] + hi.w * a[o * 8 + 7]));
+                float v = hi.w * a[o * 8 + 7];
+                v = fma(lo.x, a[o * 8], v); v = fma(hi.x, a[o * 8 + 1], v); v = fma(lo.y, a[o * 8 + 2], v); v = fma(hi.y, a[o * 8 + 3], v); v = fma(lo.z, a[o * 8 + 4], v); v = fma(hi.z, a[o * 8 + 5], v); v = fma(lo.w, a[o * 8 + 6], v);
                 d[(i * NO + o) * 4 + s] = v;
             }
         }
         const int h = h0 + row / NO;
-        precise float v = sigm(fold()) * hn.v[((c0 + o0) * HC + s0) * H + h];
-        { precise const float t = v + subgroupShuffleXor(v, 1u); v = t; }
-        { precise const float t = v + subgroupShuffleXor(v, 2u); v = t; }
-        if (s0 == 0) x.v[(c0 + o0) * H + h] = v / float(HC);
+        precise float v = sigm(fold(SUMS)) * hn.v[((c0 + o0) * HC + s0) * H + h];
+        { precise const float t = v + subgroupShuffleXor(v, uint(EACH)); v = t; }
+        { precise const float t = v + subgroupShuffleXor(v, uint(2 * EACH)); v = t; }
+        if (lane % (4 * EACH) == 0) x.v[(c0 + o0) * H + h] = v / float(HC);
     }
 }

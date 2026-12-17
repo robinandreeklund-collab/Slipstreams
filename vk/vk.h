@@ -45,7 +45,7 @@ struct Gpu {
     VkPhysicalDeviceVulkan11Properties p11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES};
     VkPhysicalDeviceVulkan12Properties p12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
     VkPhysicalDeviceVulkan13Properties p13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES};
-    VkPhysicalDeviceMemoryProperties mem = {};
+    VkPhysicalDeviceMemoryProperties mem = {}; bool ask = false; PFN_vkGetShaderInfoAMD info = nullptr;     // ask, before open(): for what the driver says of a kernel it compiled
 
     // want: a part of the device's name, or null for the first Radeon (then the first device).
     void open(const char *want) {
@@ -81,11 +81,13 @@ struct Gpu {
         e12.vulkanMemoryModel = h12.vulkanMemoryModel; e12.scalarBlockLayout = h12.scalarBlockLayout; e12.shaderFloat16 = h12.shaderFloat16; e12.shaderInt8 = h12.shaderInt8;
         VkPhysicalDeviceFeatures2 e = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2}; e.pNext = &e12; e.features.shaderInt16 = h.features.shaderInt16; e.features.shaderInt64 = h.features.shaderInt64;
         const float pr = 1; VkDeviceQueueCreateInfo qc = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}; qc.queueFamilyIndex = fam; qc.queueCount = 1; qc.pQueuePriorities = &pr;
-        VkDeviceCreateInfo dc = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; dc.pNext = &e; dc.queueCreateInfoCount = 1; dc.pQueueCreateInfos = &qc;
+        VkDeviceCreateInfo dc = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; dc.pNext = &e; dc.queueCreateInfoCount = 1; dc.pQueueCreateInfos = &qc; const char *ext = VK_AMD_SHADER_INFO_EXTENSION_NAME;
+        if (ask) { uint32_t ne = 0; VK(vkEnumerateDeviceExtensionProperties(pd, nullptr, &ne, nullptr)); std::vector<VkExtensionProperties> ep(ne); VK(vkEnumerateDeviceExtensionProperties(pd, nullptr, &ne, ep.data())); ask = false; for (auto &x : ep) ask = ask || !strcmp(x.extensionName, ext); if (ask) { dc.enabledExtensionCount = 1; dc.ppEnabledExtensionNames = &ext; } }
         VK(vkCreateDevice(pd, &dc, nullptr, &dev));
 #define X(f) f = (PFN_##f)vkGetDeviceProcAddr(dev, #f); if (!f) { fprintf(stderr, "vulkan: no " #f "\n"); exit(1); }
         VKD(X)
 #undef X
+        if (ask) info = (PFN_vkGetShaderInfoAMD)vkGetDeviceProcAddr(dev, "vkGetShaderInfoAMD");
         vkGetDeviceQueue(dev, fam, 0, &q);
         VkCommandPoolCreateInfo pc = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO}; pc.queueFamilyIndex = fam; VK(vkCreateCommandPool(dev, &pc, nullptr, &pool));
     }
@@ -128,6 +130,14 @@ struct Gpu {
         cc.stage.flags = VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT; cc.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; cc.stage.module = m; cc.stage.pName = "main"; cc.stage.pSpecializationInfo = &si;
         if (p13.minSubgroupSize != p13.maxSubgroupSize) cc.stage.pNext = &rs;
         VK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cc, nullptr, &k.p)); vkDestroyShaderModule(dev, m, nullptr); return k;
+    }
+    // Registers, shared and scratch memory of a kernel as compiled; the machine code too, if a file is given.
+    void describe(const std::string &name, const Kernel &k, const char *dir) {
+        VkShaderStatisticsInfoAMD s; size_t n = sizeof s; if (!info || info(dev, k.p, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_INFO_TYPE_STATISTICS_AMD, &n, &s) != VK_SUCCESS) { printf("%-60s no information\n", name.c_str()); return; }
+        printf("%-60s vector registers %3u of %3u, scalar %3u, shared %6u bytes, scratch %zu\n", name.c_str(), s.resourceUsage.numUsedVgprs, s.numAvailableVgprs, s.resourceUsage.numUsedSgprs, s.resourceUsage.ldsSizePerLocalWorkGroup, s.resourceUsage.scratchMemUsageInBytes);
+        if (!dir || info(dev, k.p, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_INFO_TYPE_DISASSEMBLY_AMD, &n, nullptr) != VK_SUCCESS) return;
+        std::vector<char> t(n); if (info(dev, k.p, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_INFO_TYPE_DISASSEMBLY_AMD, &n, t.data()) != VK_SUCCESS) return;
+        std::string f = name; for (char &c : f) if (c == ' ') c = '-'; FILE *o = fopen((std::string(dir) + "/" + f + ".txt").c_str(), "wb"); if (o) { fwrite(t.data(), 1, n, o); fclose(o); }
     }
     void free(Kernel &k) { vkDestroyPipeline(dev, k.p, nullptr); vkDestroyPipelineLayout(dev, k.l, nullptr); k = Kernel{}; }
     void close() { vkDeviceWaitIdle(dev); vkDestroyCommandPool(dev, pool, nullptr); vkDestroyDevice(dev, nullptr); vkDestroyInstance(inst, nullptr); }

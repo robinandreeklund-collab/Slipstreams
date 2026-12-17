@@ -2,7 +2,8 @@
 
 Branch `z13`. Written 2026-12-17, and Vulkan with Qwen4 first was decided the same day. The probe
 and the engine have run on a Z13: **72 tokens a second** with the second build (56 with the first), one stream, no drafter,
-in Turbo on the charger ([measurement](bench/results/z13-q4-turbo-2.txt)). It reads prompts at **about 540 tokens a second** up to 2,000 tokens and 345 over 128,000 ([fourth build](bench/results/z13-q4-turbo-4.txt)). The other tokens-a-second figures below are **ceilings worked out from bytes**. How to build and run: [vk/README.md](vk/README.md).
+in Turbo on the charger ([measurement](bench/results/z13-q4-turbo-2.txt)). It reads prompts at **about 690 tokens a second** up to 2,000 tokens and 560 over 128,000
+([fifth build](bench/results/z13-q4-turbo-5.txt), whose single steps are slower, 56 a second; the sixth is to mend that). The other tokens-a-second figures below are **ceilings worked out from bytes**. How to build and run: [vk/README.md](vk/README.md).
 
 ## Recommendation
 
@@ -165,14 +166,14 @@ difference, not the CUDA engine's bits. The integer sums must be exact.
 | Verified | Waiting |
 |---|---|
 | Byte counts, from the manifest | Tokens a second under sustained load, and on battery |
-| Z13: the rotation and the product kernel give plain C++'s answers on random tiles, `t4` and `t3p5` | Z13: the fifth build: launches of 1,024, the gate and the index rewritten, the resident mode |
+| Z13: the rotation and the product kernel give plain C++'s answers on random tiles, `t4` and `t3p5` | Z13: the sixth build: the one-token step |
 | Z13, Silent and Turbo: bandwidth, the product's rate, the cost of a dispatch, a minute under load | Z13: the same on battery |
 | Desktop Radeon: the product kernel against the reference on the packed matrices, bit for bit (`tools/vk_check.py`) | `t3p5` on real weights |
 | Z13: the engine on the real weights: the reference's answer, 72 tok/s in Turbo, 68 in Silent | |
 | Desktop Radeon: the whole step on both test models (512 wide with 8 layers; the real widths with 4): the reference's 40 tokens, the same experts in every layer | Distinct experts among drafted columns |
 | Desktop Radeon: the real weights, 35 tokens of prompt and 24 generated: the reference's tokens ([details](bench/results/vk-desktop-radeon-q4.txt)) | |
 | Desktop Radeon: prompts in launches of 8 to 256 tokens leave the same state and logits as a token a launch, bit for bit, up to 9,000 tokens on both test models ([details](bench/results/vk-desktop-radeon-wide.txt)) | |
-| Z13: the real weights, prompts of 500 and 2,500 tokens in launches of 64, 8 and 1: the same state and logits, bit for bit | Long prompts against the reference itself on the real weights |
+| Z13: the real weights, prompts of 500 and 2,500 tokens in launches of 1 to 1,024, and a conversation continued with `--serve`: the same state and logits, bit for bit | Long prompts against the reference itself on the real weights |
 | The sparse attention's choice of blocks, on the test models (their budget is 8 tokens) | |
 
 [hyper]: https://rocm.blogs.amd.com/software-tools-optimization/hyperloom-radeon/README.html
