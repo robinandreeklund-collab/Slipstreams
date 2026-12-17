@@ -231,7 +231,7 @@ The engine alone, without HTTP and without the drafter, a different prompt in ev
 
 128 streams fit on the card only with `Q4_G16=0`, the older form of the DeltaNet state, and a short context (256 here).
 
-The floor for one stream is 1.13 ms per token (2.02 GB of weights read per token at the card's memory
+The floor for one stream is 1.10 ms per token (1.98 GB of weights read per token at the card's memory
 bandwidth), so the step is twice that. The model is ready 20 seconds after start: the n-gram table of 41 GB
 stays in its files and the host looks up the 16 rows a token needs.
 

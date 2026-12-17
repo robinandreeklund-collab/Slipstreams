@@ -3258,7 +3258,7 @@ struct Engine4 {
     // where the state stands lie together, gdn_words() of them. Q4_G16CL: the widest launch in one kernel (k4_g16_cl4).
     bool g16 = sizeof(Sty) == 4 && mslot == 1 && (!getenv("Q4_G16") || atoi(getenv("Q4_G16"))); int g16cl = getenv("Q4_G16CL") ? atoi(getenv("Q4_G16CL")) : 8;
     bool g16st = !getenv("Q4_G16ST") || atoi(getenv("Q4_G16ST"));
-    int g16fw = getenv("Q4_G16FW") ? atoi(getenv("Q4_G16FW")) : 8;   // launches up to this many columns walk the new positions only
+    int g16fw = getenv("Q4_G16FW") ? atoi(getenv("Q4_G16FW")) : 8;   // launches up to this many columns (eight at most) walk the new positions only, a kernel a width
     int outround = getenv("Q4_OUTR") ? atoi(getenv("Q4_OUTR")) : 1; bool gdnr() const { return wfu() && outround; }   // a wide launch: the output's norm in the rounding after it
     int g16wc = getenv("Q4_G16WC") ? atoi(getenv("Q4_G16WC")) : 2; bool g16rg = !getenv("Q4_G16RG") || atoi(getenv("Q4_G16RG")); float *g16t = nullptr;   // a wide launch in two kernels
     GSeg *g16s = nullptr; int2 *g16i = nullptr; GPack *g16p = nullptr; GCoef *g16c = nullptr; Sty *g16S = nullptr;
@@ -3473,7 +3473,7 @@ struct Engine4 {
                 if (g16f) run("deltanet: one kernel", [&] {
                     const auto one = [&](auto nc) { k4_g16_cl4<decltype(nc)::value><<<g16n * gVH * 4, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, (float *)l.S, l.gnorm, gout, g16s, !cc || ringin ? 1 : 0); };
                     const auto few = [&](auto nc) { k4_g16_few<decltype(nc)::value><<<g16n * gVH * 4, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, (float *)l.S, l.gnorm, gout, g16s, !cc || ringin ? 1 : 0); };
-                    if (!cc || B == 1) { if (g16st) k4_g16_step<<<g16n * gVH * 4, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, (float *)l.S, l.gnorm, gout, g16s, !cc || ringin ? 1 : 0); else one(std::integral_constant<int, 1>()); } else if (B <= std::min(4, g16fw)) few(std::integral_constant<int, 4>()); else if (B <= g16fw) few(std::integral_constant<int, 8>()); else if (B <= 4) one(std::integral_constant<int, 4>()); else one(std::integral_constant<int, 8>());
+                    if (!cc || B == 1) { if (g16st) k4_g16_step<<<g16n * gVH * 4, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, (float *)l.S, l.gnorm, gout, g16s, !cc || ringin ? 1 : 0); else one(std::integral_constant<int, 1>()); } else if (B <= std::min(8, g16fw)) { switch (B) { case 2: few(std::integral_constant<int, 2>()); break; case 3: few(std::integral_constant<int, 3>()); break; case 4: few(std::integral_constant<int, 4>()); break; case 5: few(std::integral_constant<int, 5>()); break; case 6: few(std::integral_constant<int, 6>()); break; case 7: few(std::integral_constant<int, 7>()); break; default: few(std::integral_constant<int, 8>()); } } else if (B <= 4) one(std::integral_constant<int, 4>()); else one(std::integral_constant<int, 8>());
                     if (cc && !ringin) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
                 const bool g16w = g16 && g16wc && !g16f && !calf && cin && !ringin;
                 if (g16w) { run("deltanet: conv and packets", [&] { k4_g16_prepc<<<gdn_room(B, g16n) * gKH, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, l.a_log, l.dt_bias, (float *)l.S, g16s, g16i, g16p, g16c, g16t); });
