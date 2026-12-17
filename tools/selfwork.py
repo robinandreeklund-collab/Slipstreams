@@ -583,9 +583,12 @@ class Work:
             with ROOM_TO_BUILD: return self.build_(*a)
         finally: BUILDING.pop()
 
+    def file(self, tag): return os.path.join(self.tree, "engine", f"self_{tag.replace(' ', '_')}.exe")
+
     def build_(self, src, tag, main=None):
         """main: another source that includes q4.cu (the server), built around this one"""
-        at = lambda n: os.path.join(self.tree, "engine", n); fs = self.split(src); mine = lambda n: f"self_{tag}.cu" if n == "q4.cu" else f"self_{tag}_{n}"; cu, exe, made = at(mine("q4.cu")), at(f"self_{tag}.exe"), []
+        tag = tag.replace(" ", "_")                              # a part is called "turn experts", and the compiler takes no file with a space in its name
+        at = lambda n: os.path.join(self.tree, "engine", n); fs = self.split(src); mine = lambda n: f"self_{tag}.cu" if n == "q4.cu" else f"self_{tag}_{n}"; cu, exe, made = at(mine("q4.cu")), self.file(tag), []
         def ours(text): return re.sub(r'^#include "([\w.]+)"', lambda m: f'#include "{mine(m[1])}"' if m[1] in fs else m[0], text, flags=re.M)
         for n, text in fs.items(): made.append(at(mine(n))); open(made[-1], "w", encoding="utf-8", newline="").write(ours(text))
         if main:
@@ -813,7 +816,7 @@ class Work:
         if not ck:
             picks = sorted(GOALS[self.goal][0], key=lambda k: sum(x["kernel"] == k for x in self.past()))[:count]
             ck = {"n": n, "session": self.ses["id"], "src": src, "state": {k: {"kernel": k, "stage": ", ".join(PARTS[k][1]), "errors": [], "tries": 0} for k in picks}, "want": None, "pairs": {}, "cards": [], "tokens": 0, "secs": 0, "peak": 0}
-        self.ck = ck; state = ck["state"]; self.known = self.tried(src); file = lambda tag: os.path.join(self.tree, "engine", f"self_{tag}.exe")
+        self.ck = ck; state = ck["state"]; self.known = self.tried(src); file = self.file
         self.live.set(round=n, cards=ck["cards"], tokens=ck["tokens"], secs=ck["secs"], peak=ck["peak"], active=None, stage="plan", phase=f"round {n}: starting the engine"); self.where = self.map(src); self.live.set(map={"step": self.where["step"], "stages": [[s, v] for s, v, _ in self.where["stages"] if v == v], "unit": "MB" if self.goal == "size" else "us"}, own={k: PARTS[k][1] for k in state})
         ready = lambda c: c.get("built") and os.path.exists(file(c["kernel"]))
         def asked(fn, turn, left):
@@ -963,7 +966,7 @@ class Work:
         self.live.set(session=s["id"], goal="review", rounds=1, round=0, first=0, cards=[], result=None, active=None, stage="build", phase="the review: building", own={names[x["id"]]: PARTS[x["kernel"]][1] if x["kernel"] in PARTS else [] for x in todo})
         for x in todo: self.live.card(names[x["id"]], ", ".join(PARTS[x["kernel"]][1]) if x["kernel"] in PARTS else ""); self.live.mark(names[x["id"]], idea=x["idea"], status="waits for its turn")
         start_at = os.path.join(self.state, "quality", "start.json"); start = json.load(open(start_at)) if os.path.exists(start_at) else {}; fixed = bool(start)
-        self.breath(); self.stop(); file = lambda t: os.path.join(self.tree, "engine", f"self_{t}.exe")
+        self.breath(); self.stop(); file = self.file
         def made(tag, text):
             if os.path.exists(file(tag)) and R.get("built", {}).get(tag) == self.sign(text, {}): return file(tag), None
             exe, err = self.build(text, tag)
