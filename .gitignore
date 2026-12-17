@@ -16,3 +16,6 @@ VIKTFORMAT-UTREDNING.md
 
 # The clock tuner's requests, answers and logs
 tools/clocks/state/
+
+# The Vulkan engine: compiled shaders
+vk/build/

@@ -1,0 +1,55 @@
+#version 460
+// The tail of a stage that feeds a product: x is multiplied by the matrix's signs, rotated (Hadamard, one block of
+// B = 32 * 2^n values, the order of fwht in engine/qformat.py), scaled so that its largest value is 127 and rounded to
+// int8, half to even. Writes the words in the order mmq.comp reads them, and {sum of the int8 values, scale}.
+// One workgroup a vector of K = B values.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int K = 2048;
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Floats { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Words { uint v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 8) writeonly buffer Scales { vec2 v[]; };
+layout(push_constant, std430) uniform Push { Floats x; Floats sign; Words x8; Scales xt; int stride, pad; };
+shared float s[K];
+shared float mxs[32];
+shared int sums[32];
+
+void main() {
+    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), col = int(gl_WorkGroupID.x);
+    for (int i = id; i < K; i += P) { precise const float v = x.v[col * stride + i] * sign.v[i]; s[i] = v; }
+    barrier();
+    for (int h = 1; h < K; h *= 2) {                         // a butterfly a thread: K / 2 of them a stage
+        for (int b = id; b < K / 2; b += P) {
+            const int lo = (b & ~(h - 1)) * 2 + (b & (h - 1)), hi = lo + h;
+            precise const float a = s[lo] + s[hi], d = s[lo] - s[hi];
+            s[lo] = a; s[hi] = d;
+        }
+        barrier();
+    }
+    float m = 0;
+    for (int i = id; i < K; i += P) m = max(m, abs(s[i]));
+    m = subgroupMax(m);
+    if (subgroupElect()) mxs[gl_SubgroupID] = m;
+    barrier();
+    m = 0;
+    for (int i = 0; i < int(gl_NumSubgroups); ++i) m = max(m, mxs[i]);
+    precise const float inv = m > 0 ? 127.0 / m : 0.0;
+    int sum = 0;
+    for (int w = id; w < K / 4; w += P) {                    // word [tile column][8 b' + 4 half ... ][t] of the plain order
+        uint v = 0;
+        [[unroll]] for (int j = 0; j < 4; ++j) { const int q = int(roundEven(s[w * 4 + j] * inv)); sum += q; v |= uint(q & 255) << (8 * j); }
+        x8.v[col * (K / 4) + (w & ~127) + (w & 3) * 32 + ((w >> 2) & 31)] = v;
+    }
+    sum = subgroupAdd(sum);
+    if (subgroupElect()) sums[gl_SubgroupID] = sum;
+    barrier();
+    if (id == 0) {
+        sum = 0;
+        for (int i = 0; i < int(gl_NumSubgroups); ++i) sum += sums[i];
+        precise const float sc = m * (1.0 / 127.0);
+        xt.v[col] = vec2(intBitsToFloat(sum), sc);
+    }
+}

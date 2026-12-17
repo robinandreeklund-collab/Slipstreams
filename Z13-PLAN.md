@@ -1,7 +1,7 @@
 # Slipstream on the ROG Flow Z13 (Ryzen AI Max+ 395, 128 GB): plan
 
-Branch `z13`. Written 2026-12-17. Nothing here has been run on a Z13 yet: every speed below is a **ceiling worked out
-from bytes and published hardware figures**, not a measurement and not a promise.
+Branch `z13`. Written 2026-12-17, and Vulkan with Qwen4 first was decided the same day. Nothing here has been run on a
+Z13 yet: every speed below is a **ceiling worked out from bytes and published hardware figures**, not a measurement and not a promise.
 
 ## Recommendation
 
@@ -21,12 +21,16 @@ from bytes and published hardware figures**, not a measurement and not a promise
 | Bandwidth the graphics part reached | about 215 GB/s, **on a Framework Desktop under Linux**, not a Z13 | [lhl][lhl] |
 | Cache | 32 MB Infinity Cache, filled by the graphics part only, just under 1 TB/s; 2 MB L2 (one article says 4) | [Chips and Cheese][cc2] |
 | Memory for graphics under Windows | up to 96 GB dedicated, set in AMD's driver panel | [AMD][vgm] |
+| The Z13 the port is tested on | 128 GB, 64 of them set aside for graphics; Vulkan 1.4, driver 26.11.2, a 74 GiB device heap | read from the machine |
 | Power | reviews say 45-70 W in Performance, 60-90 W in Turbo, about 85 W sustained in Manual. ASUS gives no figure | [Hostbor][host], [Ultrabookreview][ubr] |
 | Integer products | packed 4x8-bit dot product, signed and mixed, accelerated | [Vulkan report, Windows][vk] |
 | Largest single allocation in Vulkan | 2 GiB | [Vulkan report, Windows][vk] |
 | Cooperative matrices | the extension is there; the report does not list the sizes or types | [Vulkan report, Windows][vk] |
 
-The clock under sustained load on battery and on the charger is unknown, and it decides how fast prompts are read.
+The clock under sustained load on battery and on the charger is unknown, and it decides how fast prompts are read. When the
+test machine was read it was in ASUS's Silent profile, so every measurement has to name its profile.
+
+Room is no constraint: the 4-bit weights, the dense part and the 4-bit n-gram table are 30 GB together.
 
 ## The ceiling
 
@@ -70,8 +74,8 @@ else, is about 11,000 tok/s at 2.9 GHz and 7,800 at 2.0. Decoding the weights, a
 that; expect a good deal less.
 
 **Does decoding the trellis tiles fit?** A step holds 3.1 billion weights. At a guessed 16 to 24 lane cycles for four
-weights, that is 1.7 to 3.7 ms between 2.9 and 2.0 GHz, against 9.9 ms for the memory. It should fit; the guess is the
-first thing the probe replaces.
+weights, that is 1.7 to 3.7 ms between 2.9 and 2.0 GHz, against 9.9 ms for the memory. Our shader measured about 19 on an RDNA 2
+part (`bench/results/vk-desktop-radeon.txt`). It should fit; the probe has to confirm it on the Z13.
 
 **The other models.** Every weight is read for every token in 2B (1.11 GB loaded) and 9B (4.07 GB). 9B therefore has a
 ceiling near 50 tok/s without a drafter, and that is the reason to start with the mixture of experts: it is the larger
@@ -139,18 +143,19 @@ difference, not the CUDA engine's bits. The integer sums must be exact.
 
 ## Needed
 
-- **Here:** a GLSL compiler: glslang 16.7.0 for Windows, 12.7 MB, from Khronos' GitHub releases; and Khronos'
-  Vulkan headers. The whole Vulkan SDK (278 MB) is not needed. Nothing has been downloaded.
-- **On the Z13:** for step 0 a program and the tiny pack, no installation. From step 4 the weights, about 30 GB with
-  the n-gram table. It can take a driver setting for dedicated graphics memory, which needs a restart.
+- **To build:** MSVC 2022 build tools, glslang 16.7.0 (12.7 MB) and the Vulkan headers 1.4.371 (3.5 MB), both from Khronos on
+  GitHub, and `vk/build.ps1`. The whole Vulkan SDK (278 MB) is not needed.
+- **On the Z13:** for step 0 one program of 0.3 MB, `vk-probe.exe`, and no installation. From step 4 the weights, about 30 GB with
+  the n-gram table.
 
 ## Verified, and waiting
 
 | Verified | Waiting |
 |---|---|
 | Byte counts, from the manifest | Every speed |
-| The Z13's graphics part takes packed dot products and subgroups of 32 (public device report) | Whether this Z13's driver reports the same |
-| This desktop's Radeon (Vulkan 1.4, AMD's own driver) has packed signed dot products and subgroups of 32 | That it runs our shaders |
+| The test Z13's driver has packed signed dot products and subgroups of 32 | That it runs our shaders |
+| The rotation and the product kernel, on a desktop Radeon with AMD's driver: bit for bit the reference's answers on ten kinds of matrices of the real Qwen4 pack and all of the tiny one (`tools/vk_check.py`) | The vector of the residual gates, 8,192 wide: two rotation blocks |
+| `t3p5`, on random tiles against plain C++ | `t3p5` on real weights |
 | | Bandwidth, clock under load, dispatch cost on a Z13 |
 | | Distinct experts among drafted columns |
 
