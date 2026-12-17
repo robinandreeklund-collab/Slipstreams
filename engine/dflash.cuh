@@ -120,10 +120,12 @@ __global__ void d_ctx(const float *qkv, const float *kn, float *K, float *V, con
 }
 
 // The same for every column of a launch, each into the context of its sequence's lane (-1: of none).
-__global__ void d_ctx_m(const float *qkv, const float *kn, float *K, float *V, const Col *cc, const int *lane) { PDL_WAIT();
+// A launch of T columns, more than the N rows there are: row b is of the one column b, b + N, .. still in sight (k4_tap).
+__global__ void d_ctx_m(const float *qkv, const float *kn, float *K, float *V, const Col *cc, const int *lane, int N, int T) { PDL_WAIT();
     const int b = blockIdx.x / dKVH, h = blockIdx.x % dKVH, i = threadIdx.x;   // blockDim == dHD
-    const int ln = lane[b], at = cc[b].pos;
-    if (ln < 0) return;
+    int c = b; while (c < T && lane[c] < 0) c += N;
+    if (c >= T) return;
+    const int ln = lane[c], at = cc[c].pos;
     const float *k = qkv + (size_t)b * dQKV + dH + (size_t)h * dHD, *v = k + dKV;
     __shared__ float sh[32]; __shared__ float kk[dHD];
     float a = k[i] * k[i];
@@ -416,7 +418,7 @@ __global__ void d_hotadd(const int *tok, const int *ctl, int *mark, int *list, i
 }
 __global__ void d_hotadd_m(const int *tok, const int *lane, int n, int *mark, int *list, int *cnt, int cap) { PDL_WAIT();
     for (int i = threadIdx.x; i < n; i += blockDim.x) {
-        if (lane[i] < 0) continue;
+        if (lane[i] == -1) continue;
         const int st = tok[i] / 16;
         if (st >= 0 && st < nV / 16 && atomicExch(&mark[st], 1) == 0) hot_put(st, mark, list, cnt, cap);
     }
@@ -773,10 +775,10 @@ struct Drafter {
         CK(cudaHostGetDevicePointer(&hin_d, hin, 0)); CK(cudaHostGetDevicePointer(&hpick_d, hpick, 0)); CK(cudaHostGetDevicePointer(&hconf_d, hconf, 0));
         for (int i = 0; i < nP; ++i) { hpick[i] = 0; hconf[i] = 1.0f; }
         if (wcols) {
-            const int W = (wcols + 7) / 8 * 8;
+            const int W8 = (wcols + 7) / 8 * 8, W = wrows = many() ? std::min(W8, dWIN) : W8;
             for (int i = 0; i < 5; ++i) { wx8[i] = z<signed char>((size_t)W * dH); wxt[i] = z<float>((size_t)W * XTW); }
-            wtmp = z<float>((size_t)5 * W * dH); wqkv = z<float>((size_t)5 * W * dQKV); wht = z<float>((size_t)W * dH); wlane = z<int>(W);
-            CK(cudaHostAlloc(&hlane, W * sizeof(int), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&hlane_d, hlane, 0)); for (int i = 0; i < W; ++i) hlane[i] = -1;
+            wtmp = z<float>((size_t)5 * W * dH); wqkv = z<float>((size_t)5 * W * dQKV); wht = z<float>((size_t)W * dH); wlane = z<int>(W8);
+            CK(cudaHostAlloc(&hlane, W8 * sizeof(int), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&hlane_d, hlane, 0)); for (int i = 0; i < W8; ++i) hlane[i] = -1;
             CK(cudaHostAlloc(&hround, sizeof(DRound), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&hround_d, hround, 0)); memset(hround, 0, sizeof(DRound));
         }
         f.big.finish(); printf("drafter: %d layers, block %d, taps %d, tiles and codebooks loaded\n", dL, dBLOCK, dTAPN);
@@ -807,14 +809,16 @@ struct Drafter {
     }
     // The passes for one sequence read and write this lane from now on (nothing of the last one may be in flight).
     void seat(int lane) { CK(cudaStreamSynchronize(e->s)); CK(cudaMemcpy(posd + dNL, &lane, sizeof(int), cudaMemcpyHostToDevice)); }
-    // EVERY COLUMN OF A LAUNCH AT ONCE, each into its lane (hlane, written by the host before the launch; -1: none), as a
+    // EVERY COLUMN OF A LAUNCH AT ONCE, each into its lane (hlane, written by the host before the launch; -1: none, -2: read, but out of
+    // the drafter's sight when the launch ends - its place in the ring is a later column's, and it costs nothing here), as a
     // branch of the launch beside the target's last layers. A prompt's columns went eight at a time after the launch.
     signed char *wx8[5] = {}; float *wxt[5] = {}, *wtmp = nullptr, *wqkv = nullptr, *wht = nullptr; int *hlane = nullptr, *hlane_d = nullptr, *wlane = nullptr; DRound *hround = nullptr, *hround_d = nullptr;
-    void absorb_cols(int T) {                                // captured inside the target's launch (Engine::tap_hook)
-        cudaStream_t s = e->s, m = as; const int W = (T + 7) / 8 * 8;
+    int wrows = 0;                                           // the columns there is room for at once
+    void absorb_cols(int T8) {                               // captured inside the target's launch (Engine::tap_hook)
+        cudaStream_t s = e->s, m = as; const int T = std::min(T8, wrows), W = (T + 7) / 8 * 8;
         CK(cudaEventRecord(fev, s)); CK(cudaStreamWaitEvent(m, fev, 0));
-        d_hin<<<1, 256, 0, m>>>(hlane_d, wlane, T, nullptr);
-        if (nhot && hcap) d_hotadd_m<<<1, 256, 0, m>>>(e->tok, wlane, T, hmark, hotd + nhot0, hcnt, hcap);
+        d_hin<<<1, 256, 0, m>>>(hlane_d, wlane, T8, nullptr);
+        if (nhot && hcap) d_hotadd_m<<<1, 256, 0, m>>>(e->tok, wlane, T8, hmark, hotd + nhot0, hcnt, hcap);
         CK(cudaEventRecord(bev[0], m));
         for (int t = 0; t < dTAPN; ++t) {
             CK(cudaStreamWaitEvent(bs[t], bev[0], 0)); e->s = bs[t];
@@ -830,7 +834,7 @@ struct Drafter {
             float *q = wqkv + (size_t)i * W * dQKV;
             k4_emit_w<dH><<<T * (dH / 512), 128, 0, bs[i]>>>(wht, dH, L[i].qkv.sign, wx8[i], wxt[i]);
             e->mmg(L[i].qkv, wx8[i], wxt[i], q, dQKV, dH / 512, XTW, W);
-            d_ctx_m<<<T * dKVH, dHD, 0, bs[i]>>>(q, L[i].k_norm, ctxK[i], ctxV[i], e->ccol, wlane);
+            d_ctx_m<<<T * dKVH, dHD, 0, bs[i]>>>(q, L[i].k_norm, ctxK[i], ctxV[i], e->ccol, wlane, T, T8);
             CK(cudaEventRecord(bev[7 + i], bs[i])); CK(cudaStreamWaitEvent(m, bev[7 + i], 0));
         }
         e->s = s; CK(cudaEventRecord(jev, m));               // the capture joins it before it ends

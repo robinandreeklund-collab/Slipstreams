@@ -189,8 +189,9 @@ struct Server4 {
             if (e.rs <= DW) { fprintf(stderr, "[serve] the drafter needs Q4_RSLOTS=%d or more\n", DW + 1); exit(2); }
             for (int v : {8, 16, 32, 48, 64, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
             const int taps[5] = {19, 23, 27, 31, 35}; for (int t = 0; t < 5; ++t) e.taps[t] = taps[t];
-            e.dtap = e.z<float>((size_t)5 * (std::max(CH + std::max(LC, 8), WIDE) + 8) * nH);
             dr.e = &e; dr.lanes = std::max(NLANE, 1); dr.wcols = std::max(CH + LC, WIDE); dr.load(dd, "t4"); drafting = true;
+            if (dr.many()) { e.tlive = dr.hlane_d; e.twin = dr.wrows; }
+            e.dtap = e.z<float>((size_t)5 * (std::max(CH + std::max(LC, 8), dr.many() ? std::min(WIDE, dr.wrows) : WIDE) + 8) * nH);
             mem("the drafter");
             if (NLANE && (!dr.many() || !dr.nhot)) { fprintf(stderr, "[serve] these drafter settings are for one request at a time\n"); NLANE = 0; }
             if (sufmin > 0) { SW = std::min(getenv("ENGINE_SUFW") ? atoi(getenv("ENGINE_SUFW")) : 16, q4::gLOGC); if (e.rs <= SW) SW = std::max(e.rs - 1, DW); }
@@ -234,6 +235,7 @@ struct Server4 {
             for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int h : hsizes) for (int i : isizes) mgraph(h, h + i); }
         }
         mem("the graphs of prompts beside steps");
+        if (getenv("ENGINE_MEM")) for (auto &x : e.room) if (x.second >= 1 << 20) fprintf(stderr, "[serve] work space asked for at line %d: %.1f MB\n", x.first, x.second / 1e6);
     }
     // ENGINE_LONG: slot 0 has room for that many tokens and the others for ENGINE_CTX. ctx is the longest, room(b) a slot's own.
     int room(int b) const { return b ? e.each : ctx; }
@@ -350,7 +352,7 @@ struct Server4 {
     cudaGraphExec_t sgraph(int T, bool head, bool ab = false, bool last = false) {
         const int k = ((((T * 2 + head) * 2 + e.beyond) * 2 + ab) * 2 + last) * 2 + (e.sampled && (head || last));
         const auto it = sgraphs.find(k); if (it != sgraphs.end()) return it->second;
-        e.configure(T); e.csegs = 1; e.ntap = 5;
+        e.configure(T); e.csegs = 1; e.ntap = head || ab || !dr.many() ? 5 : 0;   // the others' columns are nobody's
         cudaGraph_t g; cudaGraphExec_t ge;
         const bool hook = head && drafting && dr.br() && T <= DW;   // the drafter's absorb as a branch of the launch
         if (hook) { e.tap_hook = [](void *p) { Server4 *m = (Server4 *)p; m->dr.absorb_branch(m->e.B); }; e.tap_arg = this; }
@@ -603,7 +605,7 @@ struct Server4 {
             const int n = std::min(left, T);
             e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
             const bool see = np - 1 - (s.pos + n) < D_WINDOW, ab = see && dr.many();
-            if (ab) for (int i = 0; i < T; ++i) dr.hlane[i] = i < n ? s.lane : -1;
+            if (ab) for (int i = 0; i < T; ++i) dr.hlane[i] = i >= n ? -1 : i < n - dWIN ? -2 : s.lane;
             e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); CK(cudaGraphLaunch(sgraph(T, false, ab, last), e.s));
             send();                                          // what an earlier request left, if anything
             // The drafter sees the last D_WINDOW positions: those of a long prompt that will have left its window when it

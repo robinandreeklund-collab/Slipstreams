@@ -487,8 +487,11 @@ __device__ __forceinline__ float4 hsr4(float4 v) { return make_float4(hsr(v.x), 
 // One of the drafter's taps: this model carries four residual streams of nH and the drafter reads one hidden,
 // so the tap is their mean. Which quantity the drafter was trained on is not written down anywhere public; the
 // mean is the only 2048-wide thing a layer has, and a wrong choice costs acceptance, never an answer.
-__global__ void k4_tap(const float *hs, const float *xf, float *dst, int B, int src) { PDL_WAIT();
+// live: a launch wider than what the drafter looks back at (N columns). Column c0 + b is kept in row (c0 + b) % N if it is still in sight,
+// which at most N neighbours are, so no two want the same row.
+__global__ void k4_tap(const float *hs, const float *xf, float *dst, int B, int src, const int *live = nullptr, int c0 = 0, int N = 0) { PDL_WAIT();
     const int b = blockIdx.x;                                  // dst is [tap][column][nH]
+    if (live) { if (live[c0 + b] < 0) return; dst += ((ptrdiff_t)((c0 + b) % N) - b) * nH; }
     for (int i = threadIdx.x; i < nH; i += blockDim.x) {
         float a;
         if (src) a = xf[(size_t)b * nH + i];                   // the 2048-wide sublayer input the mixer forms
@@ -2771,6 +2774,18 @@ struct Engine4 {
         pcur[name] += us;
     }
     std::map<int, size_t> room;                               // Q4_MEM=1: the bytes a line of this file asked for
+    // Work space that is never in use at the same time lies in the same memory. Alt: what one stage needs; a Shared is laid out as the
+    // largest of its Alts, and together() puts several Shareds one after the other, so that a stage before or after them all can have the whole.
+    struct Need { void **p; size_t n; }; typedef std::vector<Need> Alt;
+    template <class T> static Need need(T *&p, size_t n) { return {(void **)&p, (n * sizeof(T) + 4095) / 4096 * 4096}; }
+    static size_t bytes(const Alt &a) { size_t n = 0; for (const Need &x : a) n += x.n; return n; }
+    static void lay(const Alt &a, char *at) { for (const Need &x : a) { *x.p = at; at += x.n; } }
+    void together(const Alt &whole, const std::vector<std::vector<Alt>> &parts) {
+        if (!hnlean) { for (const Need &x : whole) *x.p = z<char>(x.n); for (const auto &s : parts) for (const Alt &a : s) for (const Need &x : a) *x.p = z<char>(x.n); return; }
+        size_t sum = 0; for (const auto &s : parts) { size_t m = 0; for (const Alt &a : s) m = std::max(m, bytes(a)); sum += m; }
+        char *at = z<char>(std::max(sum, bytes(whole))); lay(whole, at);
+        for (const auto &s : parts) { size_t m = 0; for (const Alt &a : s) { lay(a, at); m = std::max(m, bytes(a)); } at += m; }
+    }
     template <class T> T *z(size_t n, int line = __builtin_LINE()) { T *p; CK(cudaMalloc(&p, n * sizeof(T))); room[line] += n * sizeof(T); CK(cudaMemset(p, 0, n * sizeof(T))); return p; }
 
     Hyper hyper(Files &f, const std::string &n, bool inject) {
@@ -2834,32 +2849,46 @@ struct Engine4 {
         ctl = z<int>(B8); posd = z<int>(B8); hold = z<int>(B8); rl = z<float>((size_t)B8 * (mE + 1));
         tok = z<int>(B8); pick = z<int>(B8); hist = z<int>(2 * B8); sel = z<int>(J);
         const int T8 = slice > 0 && B8 > slice && B8 % slice == 0 ? slice : B8; narrow = T8;
-        hs = z<float>((size_t)B8 * K4); hn = z<float>((size_t)(hnlean && wfw ? std::min(B8, std::max(widex, NS) + 8) : T8) * K4); hinv = z<float>((size_t)B8 * nHC); xf = z<float>((size_t)B8 * nH); inj = z<float>(B8 * nHC); xt = z<float>(B8 * 2);
+        // Where every launch of widex columns or more keeps 16-bit floats (wfu) and activates its own products (actin), the 32-bit ones
+        // need room for the narrow launches alone.
+        if (getenv("Q4_TIGHT")) hnlean = atoi(getenv("Q4_TIGHT")) != 0;
+        const bool half = hnlean && wfw && wide && w4 && nofuse && wrot_want && gate_grp && ple4 && HS16 && YH16 && xact && nH / 512 == 4 && !calf && !prof && widex > 16 && widex > nww && wctb <= widex;
+        const int N8 = half ? std::min(B8, (std::max(widex, NS) + 7) / 8 * 8) : B8; const size_t jn = (size_t)jcap(N8 * mTOPK) * 8, jw = (size_t)jcap(J) * 8;
+        hs = z<float>(std::max((size_t)N8 * K4, half ? (size_t)B8 * K4 / 2 : 0)); hn = z<float>((size_t)(hnlean && wfw ? std::min(B8, std::max(widex, NS) + 8) : T8) * K4); hinv = z<float>((size_t)B8 * nHC); xf = z<float>((size_t)B8 * nH); inj = z<float>(B8 * nHC); xt = z<float>(B8 * 2);
         const int kmax = std::max(std::max(K4, gOUT), aOUT), pmax = std::max(gNIN, aNQKV);
         x8 = z<signed char>((size_t)B8 * kmax); ymix = z<float>((size_t)B8 * MIXN); mixa = z<uint2>((size_t)B8 / 8 * UPK * 32); mpart = z<float>((size_t)T8 * (K4 / 512) * MIXN); proj = z<float>((size_t)T8 * pmax); yout = z<float>((size_t)T8 * nH);
-        ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); ykv = z<float>((size_t)B8 * 5 * nH); const int hB = std::max((NS + 7) / 8 * 8, std::min(B8, 512)); logits = z<float>((size_t)hB * nV); tops = z<Top>((size_t)hB * (nV / 16));   // the head is never put on more columns
-        x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); x8e = z<signed char>((size_t)jcap(J) * 8 * mI); xte = z<float>((size_t)jcap(J) * 8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8); wmask = z<unsigned>((size_t)TMAX * mE * 2); wcnt = z<unsigned short>((size_t)mE * TMAX); wpre = z<unsigned short>((size_t)mE * TMAX); wbase = z<int>(mE); wjob = z<WJob>(wide_cap(B8, 4) + 1);
+        ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); const int hB = std::max((NS + 7) / 8 * 8, std::min(B8, 512)); logits = z<float>((size_t)hB * nV); tops = z<Top>((size_t)hB * (nV / 16));   // the head is never put on more columns
+        x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8); wmask = z<unsigned>((size_t)TMAX * mE * 2); wcnt = z<unsigned short>((size_t)mE * TMAX); wpre = z<unsigned short>((size_t)mE * TMAX); wbase = z<int>(mE); wjob = z<WJob>(wide_cap(B8, 4) + 1);
         if (g16) {
             // Room for the groups a launch can have. They go by its segments far more than by its columns, and a wide launch has few
             // segments: with one for every column the work space was 1 MB a column, 2 GB at 2,048.
-            const int c = std::max(cap, B8), m = std::max(NS, segcap ? std::min(c, segcap) : c), g = gmax = gdn_room(std::min(c, T8), m); g16s = z<GSeg>(c); g16i = z<int2>((size_t)g * ((c + T8 - 1) / T8)); g16p = z<GPack>((size_t)g * gKH); g16c = z<GCoef>((size_t)g * gVH); g16t = z<float>((size_t)m * GG * gKH * gLD); gseg = m; }
-        ccol = z<Col>(cap); cseg = z<Seg>(cap); cpick = z<int>(cap); pgv = z<float>((size_t)cap * K4); pgn = z<float>((size_t)cap * K4); qkn = z<float>((size_t)std::min(cap, T8) * 2 * gKH * gLD);
+            const int c = std::max(cap, B8), m = std::max(NS, segcap ? std::min(c, segcap) : c), g = gmax = gdn_room(std::min(c, T8), m); g16s = z<GSeg>(c); g16i = z<int2>((size_t)g * ((c + T8 - 1) / T8)); gseg = m; }
+        ccol = z<Col>(cap); cseg = z<Seg>(cap); cpick = z<int>(cap);
         CK(cudaHostAlloc(&hpend, std::max(cap, 1) * sizeof(Pend), cudaHostAllocMapped)); pendd = z<Pend>(std::max(cap, 1));
         CK(cudaHostAlloc(&hcol, std::max(cap, 1) * sizeof(Col), cudaHostAllocMapped)); CK(cudaHostAlloc(&hseg, std::max(cap, 1) * sizeof(Seg), cudaHostAllocMapped)); CK(cudaHostAlloc(&hpick, std::max(cap, 1) * sizeof(int), cudaHostAllocMapped));
         CK(cudaHostGetDevicePointer(&hcol_d, hcol, 0)); CK(cudaHostGetDevicePointer(&hseg_d, hseg, 0)); CK(cudaHostGetDevicePointer(&hpend_d, hpend, 0)); CK(cudaHostGetDevicePointer(&hpick_d, hpick, 0));
         chunk_clear();
-        yg = z<float>((size_t)jcap(J) * 8 * 2 * mI); yd = z<float>((size_t)jcap(J) * 8 * nH); wsel = z<float>(J); sgw = z<float>(B8); j1 = z<XJob>(J); j2 = z<XJob>(J);
-        qkv = z<float>((size_t)T8 * gCONV); meta = z<float>((size_t)T8 * 2 * gVH); gout = z<float>((size_t)T8 * gOUT);
-        qn = z<float>((size_t)T8 * aQH * aHD); iqb = z<float>((size_t)T8 * aIH * aID); const int aB = std::max(NS, std::min(B, aSLICE)); score = z<float>((size_t)std::max(NS, std::min(T8, aSEL)) * (ctx / aRATIO));
-        aout = z<float>((size_t)T8 * aOUT);
+        wsel = z<float>(J); sgw = z<float>(B8); j1 = z<XJob>(J); j2 = z<XJob>(J);
+        const int aB = std::max(NS, std::min(B, aSLICE));
         xtg = z<float>((size_t)B8 * 4); xtw = z<float>((size_t)B8 * XTW);
-        aW = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * aHD); aMS = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * 2); alist = z<int>((size_t)T8 * aCAP);
+        alist = z<int>((size_t)T8 * aCAP);
         if (T8 < B8) for (int k = 1; k < std::min(pipe, B8 / T8); ++k) {
-            Own o; const int m = gseg; CK(cudaStreamCreate(&o.sp)); o.hinv = z<float>((size_t)T8 * nHC); o.ymix = z<float>((size_t)T8 * MIXN); o.mpart = z<float>((size_t)T8 * (K4 / 512) * MIXN); o.proj = z<float>((size_t)T8 * pmax); o.yout = z<float>((size_t)T8 * nH);
-            o.qkn = z<float>((size_t)T8 * 2 * gKH * gLD); o.g16t = z<float>((size_t)m * GG * gKH * gLD); o.qkv = z<float>((size_t)T8 * gCONV); o.meta = z<float>((size_t)T8 * 2 * gVH); o.gout = z<float>((size_t)T8 * gOUT); o.qn = z<float>((size_t)T8 * aQH * aHD); o.iqb = z<float>((size_t)T8 * aIH * aID);
-            o.score = z<float>((size_t)std::max(NS, std::min(T8, aSEL)) * (ctx / aRATIO)); o.aout = z<float>((size_t)T8 * aOUT); o.aW = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * aHD); o.aMS = z<float>((size_t)aB * aKVH * anck(ctx) * aHK * 2); o.xtk = z<float>((size_t)slice * XTW); o.mixa = z<uint2>((size_t)T8 / 8 * UPK * 32);
-            o.g16p = z<GPack>((size_t)gmax * gKH); o.g16c = z<GCoef>((size_t)gmax * gVH); o.alist = z<int>((size_t)T8 * aCAP); o.x8k = z<signed char>((size_t)slice * kmax); own.push_back(o); }
+            Own o{}; CK(cudaStreamCreate(&o.sp)); o.hinv = z<float>((size_t)T8 * nHC); o.ymix = z<float>((size_t)T8 * MIXN); o.mpart = z<float>((size_t)T8 * (K4 / 512) * MIXN); o.proj = z<float>((size_t)T8 * pmax); o.yout = z<float>((size_t)T8 * nH);
+            o.xtk = z<float>((size_t)slice * XTW); o.mixa = z<uint2>((size_t)T8 / 8 * UPK * 32);
+            o.alist = z<int>((size_t)T8 * aCAP); o.x8k = z<signed char>((size_t)slice * kmax); own.push_back(o); }
         if (T8 < B8) { x8k = z<signed char>((size_t)slice * kmax); xtk = z<float>((size_t)slice * XTW); ccs = z<Col>(cap); csk = z<Seg>(cap); pdk = z<Pend>(cap); }
+        {   // A lane is in DeltaNet or in attention, the experts run when the lanes are done, and the n-gram stage when the layer before it is:
+            // what each hands on (hs, x8, xtw, ysh, the job lists) is not here.
+            std::vector<std::vector<Alt>> parts;
+            const auto lane = [&](auto &o) {
+                Alt d = {need(o.qkv, (size_t)T8 * gCONV), need(o.meta, (size_t)T8 * 2 * gVH), need(o.gout, (size_t)T8 * gOUT), need(o.qkn, (size_t)T8 * 2 * gKH * gLD)};
+                if (g16) { d.push_back(need(o.g16p, (size_t)gmax * gKH)); d.push_back(need(o.g16c, (size_t)gmax * gVH)); d.push_back(need(o.g16t, (size_t)gseg * GG * gKH * gLD)); }
+                parts.push_back({d, {need(o.qn, (size_t)T8 * aQH * aHD), need(o.iqb, (size_t)T8 * aIH * aID), need(o.score, (size_t)std::max(NS, std::min(T8, aSEL)) * (ctx / aRATIO)), need(o.aout, (size_t)T8 * aOUT),
+                    need(o.aW, (size_t)aB * aKVH * anck(ctx) * aHK * aHD), need(o.aMS, (size_t)aB * aKVH * anck(ctx) * aHK * 2)}}); };
+            lane(*this); for (Own &o : own) lane(o);
+            parts.push_back({{need(yg, half ? std::max(jn * 2 * mI, jw * mI) : jw * 2 * mI), need(yd, half ? std::max(jn * nH, jw * nH / 2) : jw * nH), need(x8e, jw * mI), need(xte, jw * 2)}});
+            together({need(ykv, (size_t)B8 * 5 * nH), need(pgv, (size_t)cap * K4), need(pgn, (size_t)cap * K4)}, parts);
+        }
         configure(NS);
         std::vector<int> h0(2 * B8, tEOS); CK(cudaMemcpy(hist, h0.data(), h0.size() * 4, cudaMemcpyHostToDevice)); f.big.finish();
     }
@@ -3218,7 +3247,7 @@ struct Engine4 {
     // A second stream carries the stages that do not feed the next one on the main chain (the router beside the
     // rounding of x, the shared expert beside the routed ones); events order the two. Captured, they become
     // branches of the graph.
-    float *dtap = nullptr; int taps[8] = {0}, ntap = 0;
+    float *dtap = nullptr; int taps[8] = {0}, ntap = 0; const int *tlive = nullptr; int twin = 0;   // tlive, twin: k4_tap's live and N
     // Called while a launch is captured, right after the last tap is written: the drafter's absorb hangs its
     // branch of the graph here, beside the target's last layers and head.
     void (*tap_hook)(void *) = nullptr; void *tap_arg = nullptr;
@@ -3426,7 +3455,7 @@ struct Engine4 {
             // The drafter reads the target here: "the hidden state after layer t" of a model whose residual is four
             // streams wide is the mixed, nH-wide vector ENTERING layer t + 1 - what its attention side is given.
             for (int t = 0; t < ntap; ++t)
-                if (taps[t] + 1 + tapshift == i) k4_tap<<<B, 256, 0, s>>>(hs, xf, dtap + ((size_t)t * W.B + (size_t)sk * sw) * nH, B, 1);
+                if (taps[t] + 1 + tapshift == i) { if (tlive && W.B > twin) k4_tap<<<B, 256, 0, s>>>(hs, xf, dtap + (size_t)t * twin * nH, B, 1, tlive, sk * sw, twin); else k4_tap<<<B, 256, 0, s>>>(hs, xf, dtap + ((size_t)t * W.B + (size_t)sk * sw) * nH, B, 1); }
             if (tap_hook && ntap && pp && sk + 1 == ns) for (int t = 0, last = 0; t < ntap; ++t) { last = std::max(last, taps[t] + 1 + tapshift); if (t + 1 == ntap && i == last) for (Own &o : own) CK(cudaStreamWaitEvent(s, mark(o.sp))); }   // every slice has written its taps
             if (tap_hook && ntap && sk + 1 == ns) { if (sw) back_to(W); int last = 0; for (int t = 0; t < ntap; ++t) last = std::max(last, taps[t] + 1 + tapshift); if (i == last) tap_hook(tap_arg); if (sw) to_slice(W, sk, sw); }
             if (warmp && warm > 0 && warming && (warmp & 6)) { pace(); if (warmp & 2) warm_one(l.out); if (warmp & 4) warm_gate(l.m); }

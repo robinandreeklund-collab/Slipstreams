@@ -410,11 +410,11 @@ The tag names the weight file inside the packed directory, `q-<tag>.bin`, so a d
 layout can be served either way. The server hands out `ui/` and answers `GET /v1/info` as `engine\serve.exe` does.
 `ENGINE_CTX` sets the context of every slot, default 2,048. A prompt alone is read `ENGINE_WIDE` tokens a launch, default
 4,096. `ENGINE_LONG=131072` gives the first slot that much instead,
-for one long conversation beside short ones: with eight slots of 8,192 it takes 30.6 GB of the card, the drafter
+for one long conversation beside short ones: with eight slots of 8,192 it takes 27.8 GB of the card, the drafter
 included. `usage.prompt_tokens_details.cached_tokens` is the number of prompt tokens a request did not have to read again.
 `ENGINE_DRAFTER=<packed drafter dir>` loads a draft model, and the
-server proposes blocks for up to `ENGINE_LANES` requests at a time, default 8 (0: only for one that is alone). The drafter's kernels sit behind `#ifdef D_H`, so
-leaving its flags off the command line builds a server that starts, runs, and has no drafter without saying so.
+server proposes blocks for up to `ENGINE_LANES` requests at a time, default 8 (0: only for one that is alone). The drafter's flags have to be
+on the command line that builds the server: without them it does not compile.
 
 Tool calls: the model writes every argument as text, so the tool's JSON schema decides its type (`True` for a boolean is
 `true`, `12345` for a string stays a string). With `"stream": true` a call goes out as it is written: the name, strings as

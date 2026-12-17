@@ -1953,7 +1953,7 @@ CLOSED: blocks of more than eight. Built (block 16, the DeltaNet log with room f
 twice, tok/s on code / arithmetic / prose / Swedish: 1,026 / 1,210 / 633 / 553 as it is; 981 / 1,183 / 615 / 540 with up to
 16 columns; 1,003 / 1,186 / 619 / 541 with the longer block and at most 8 of it sent. The products take columns in eights, so
 a ninth costs nearly what eight more do, and the longer block itself costs 2 % of every round. At up to 12 columns 3 of 25
-replies also differed (not at 8, not at 16): a launch of 9 to 15 columns has a fault to find before anything uses one.
+replies also differed (not at 8, not at 16): a launch of 9 to 15 columns has a fault to find before anything uses one. (Not found again on 2026-12-17, see the end.)
 
 CLOSED: THE ROUTED EXPERTS READ AHEAD, WITH THE CHOICE FORESEEN (2026-12-16). The choice can be foreseen: a linear map a layer
 from the input of the layer's first half, or from the layer before, fitted on 12,288 positions, has 77 % of a three-column
@@ -2042,3 +2042,32 @@ The wide dense product alone holds the card at 600 W and 2,550 to 2,580 MHz. (FP
    against 0.0537 with 16-bit inputs, by their own table.
 5. Eight neighbouring queries sharing a block's keys: tried here twice before with sixteen and left out (reading a prompt, 6 and 7).
 Together 3 and 4 are some 6 ms of 120. The difference in truetok's list is about 20. The rest is not explained by anything measured here.
+
+Memory: 1,467 MiB less of the card, and a server that could stop answering (2026-12-17)
+---------------------------------------------------------------------------------------
+v0.1.2 took 304 MiB more than v0.1.0 with the same settings (eight slots of 8,192, the first 131,072, the drafter): some 120 MB are the
+copy of a conversation a reply is read ahead in, some 190 MB the graphs of a lone request with a temperature. Both stay. ENGINE_MEM=1
+now also prints the server's work space by source line, and that had more to give:
+  - the residual streams, the experts' outputs and their gate+up products had room for 32-bit floats in a launch of 4,096 columns,
+    which keeps 16 bits (wfu, yhw) or half the columns (actin). 32 bits are now for launches below 384 columns alone.
+  - work space never in use at the same time lies in the same memory (Engine4::together): a lane's DeltaNet and its attention; and
+    over both lanes and the experts', what the n-gram stage needs between two layers.
+  - the drafter looks 2,048 tokens back and had room for 4,096 columns. A prompt's launch now gives it the columns still in sight.
+    That was a fault too: its ring has 2,112 places, so in a launch of more columns two wrote to one place, and which came last was
+    chance. It could cost guesses, never text.
+Work space 6,383 -> 5,184 MB with the first two. The card with the server up, less what was used before it: 28,024 -> 26,557 MiB
+(v0.1.0: 27,720). The same text at 64, 128, 256, 512, 1,024, 2,048 and 4,096 columns (7a88816f) and the same time (4,096: 120.9 and
+120.6 ms a launch). Over HTTP 16 of 16 replies at one, two, four and eight at once as before, 88 of 88 beside each other.
+
+THE SERVER THAT STOPPED ANSWERING. Found by those tests, in the version before as well. One new server in fourteen (4 of 57) hung or
+died within its first replies, with the card idle and two threads at full load. Since replies are read ahead (v0.1.2) two threads turn
+text into tokens, the network's and the engine's, and both wrote to one table of known pieces without a lock. The table broke; a search in
+it never ended, or the process crashed. Only new pieces are written, which is why it came early and why 1,500 further questions to
+one server did not bring it back. Now each thread has a table of its own (tok.h). 0 of 60 new servers. 2B and 9B had the same and have the
+same cure: five new servers each, the same replies. tools/tok_suite.py now encodes four texts at a time: the old table hung once and
+crashed twice in three runs, the new one passes, and the ids are the same as before.
+
+LAUNCHES OF 9 TO 15 COLUMNS: no fault found. The prompt and 200 tokens read again in launches of 8 to 17, 20, 23, 24, 31, 33, 47 and
+100 columns: 200 of 200 picks right at each. With the DeltaNet log made to hold 16 guesses: 500 tokens of seven texts at up to 4, 8, 9,
+10, 12, 14, 15 and 16 columns, 56 of 56 the same as without guesses; over HTTP with guesses from the text itself at up to 8, 10, 12,
+14 and 16 columns, 80 of 80. The three replies that differed came from a trial that is no longer there; why is not known.
