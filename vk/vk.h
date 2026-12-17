@@ -32,8 +32,8 @@
 VKI(X) VKD(X)
 #undef X
 
-static void vk_fail(const char *what, int r, const char *file, int line) { fprintf(stderr, "vulkan: %s gave %d at %s:%d\n", what, r, file, line); exit(1); }
-#define VK(e) do { const VkResult r_ = (e); if (r_ != VK_SUCCESS) vk_fail(#e, (int)r_, __FILE__, __LINE__); } while (0)
+static void vk_fail(const char *what, int r, int line) { fprintf(stderr, "vulkan: %s gave %d (line %d)\n", what, r, line); exit(1); }
+#define VK(e) do { const VkResult r_ = (e); if (r_ != VK_SUCCESS) vk_fail(#e, (int)r_, __LINE__); } while (0)
 
 struct Buf { VkBuffer b = VK_NULL_HANDLE; VkDeviceMemory m = VK_NULL_HANDLE; VkDeviceAddress a = 0; void *p = nullptr; size_t n = 0; bool local = false; };
 struct Kernel { VkPipeline p = VK_NULL_HANDLE; VkPipelineLayout l = VK_NULL_HANDLE; uint32_t push = 0; };
@@ -160,7 +160,7 @@ struct Rec {
     }
     void go() {
         VkSubmitInfo s = {VK_STRUCTURE_TYPE_SUBMIT_INFO}; s.commandBufferCount = 1; s.pCommandBuffers = &c; VK(vkResetFences(g.dev, 1, &f)); VK(vkQueueSubmit(g.q, 1, &s, f));
-        const VkResult r = vkWaitForFences(g.dev, 1, &f, VK_TRUE, 20000000000ull); if (r != VK_SUCCESS) vk_fail("the wait for a step", (int)r, __FILE__, __LINE__);
+        const VkResult r = vkWaitForFences(g.dev, 1, &f, VK_TRUE, 20000000000ull); if (r != VK_SUCCESS) vk_fail("the wait for a step", (int)r, __LINE__);
     }
     double us(uint32_t a, uint32_t b) {                      // time between two stamps of the last go()
         uint64_t t[2]; VK(vkGetQueryPoolResults(g.dev, qp, a, 1, 8, &t[0], 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT)); VK(vkGetQueryPoolResults(g.dev, qp, b, 1, 8, &t[1], 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));

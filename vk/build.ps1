@@ -13,6 +13,7 @@ foreach ($f in Get-ChildItem (Join-Path $here 'shaders') -Filter *.comp) {
 }
 Set-Content (Join-Path $out 'kernels.h') $all
 $vc = Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio\2022\*\VC\Auxiliary\Build\vcvars64.bat' | Select-Object -First 1
-$cl = "cl /nologo /O2 /std:c++17 /EHsc /MT /W3 /D_CRT_SECURE_NO_WARNINGS /I`"$Headers`" /I`"$out`" /Fo`"$out\\`" /Fe`"$here\vk-probe.exe`" `"$here\probe.cpp`""
-cmd /c "`"$($vc.FullName)`" >nul && $cl"
+$cl = "cl /nologo /O2 /std:c++17 /EHsc /MT /W3 /D_CRT_SECURE_NO_WARNINGS /I`"$Headers`" /I`"$out`" /Fobuild\ /Fevk-probe.exe probe.cpp"
+Push-Location $here                                          # relative names: the program must not carry the folder it was built in
+try { cmd /c "`"$($vc.FullName)`" >nul && $cl" } finally { Pop-Location }
 if ($LASTEXITCODE) { throw 'the build failed' }
