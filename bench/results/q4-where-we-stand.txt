@@ -2168,3 +2168,56 @@ An expert is 1.585 MB a layer. With the drafter's 374 MB, against the rounds of 
   reasoning             5.31        4.05          4.06       1.86    (prompts included)
   everyday              3.48        2.37          3.59       1.66    (prompts included)
 So a round is about twice its floor everywhere, and a stream alone lives at four to six columns, not three.
+
+2026-12-17, EVENING: WHAT WENT IN, WHAT DID NOT, AND WHERE A STEP STANDS
+
+PRODUCTS OF EIGHT COLUMNS OR FEWER ASK FOR EVERY WEIGHT BEFORE THEY WAIT (39db579, q4_few.cuh). A block a set of 16 rows, a warp a slice of 512
+inputs: that is all of the warp's weights, loaded and unpacked into registers before the wait for the input. Same sums in the same order, so
+the bits do not change. The commit's "before" was taken with the gates' down product already on the new path; against the old path (the same
+run, 22:33), launches of 2 / 3 / 5 / 8 columns 2.827 / 3.111 / 3.698 / 4.425 -> 2.639 / 2.958 / 3.552 / 4.353 ms (-6.7 / -4.9 / -3.9 / -1.6 %),
+drafted rounds 659 -> 696 tok/s, HTTP one stream 795 -> 826; 8 and 32 streams unchanged. Q4_PFEW is a bit mask by slices: 1 = 16 (the gates'
+down product), 2 = 8, 4 = 4; 7 all (default), 0 none. Launch of 5 columns / step, mean of two:
+  7  3.468 ms / 2,181 us     6 (no 16)  3.60-3.69 / 2,186     5 (no 8)  3.525 / 2,218     3 (no 4)  3.50 / 2,179     0  3.63 / 2,216
+so the gates' down product carries about 0.14 ms of a launch of five, the 8-slice products 0.06, the 4-slice ones 0.03.
+
+THE EXPERTS' DOWN PRODUCT WITH ITS FINE WORDS BEFORE THE WAIT TOO (Q4_MXFINE, tried, not in the engine): slower at every width, launches of
+2 / 3 / 5 / 8 columns +0.01 / +0.03 / +0.02 / +0.04 ms, the picks the same.
+
+ONE KERNEL FOR THE WHOLE RESIDUAL GATE (four stages, blocks waiting on each other's writes): right bits once the last gate of a launch, which
+injects nothing and so has a product a set shorter, wiped its set as the others do; every intermediate identical to the four kernels'. But
+5 columns 3.679 against 3.692 ms, 3 columns 3.086 / 3.117, 8 columns 4.505 / 4.427, the step 2,236 / 2,240. Not in the engine. Its clocks
+showed the inputs waiting for weights that came late; k4_few is that lesson in a cheaper form.
+
+THE LINEAR LAYERS' STATE STEP A KERNEL FOR EVERY WIDTH FROM 2 TO 8 (793c2a6): launches of 2 / 3 / 5 / 6 / 7 columns 2.867 / 3.140 / 3.779 / 3.999 /
+4.210 -> 2.837 / 3.124 / 3.695 / 3.946 / 4.171 ms, 8 the same. Over HTTP on HumanEval+ it does not show (1,357 both): 58 % of that part's rounds
+are 8 wide, whose kernel did not change; the saving expected there is 0.13 s of 48.
+
+THE SERVER COPIES WHAT FOLLOWED THE SAME EIGHT TOKENS BEFORE (759e8c1). Text the same on every part (720 of 720 everyday replies identical prompt
+for prompt). tok/s without -> with: BFCL 693 -> 726 (three runs each), HumanEval+ 1,367 -> 1,376, agentic 868/894 -> 1,026/1,004 (two runs),
+everyday 739 -> 744 (one), 16 prompts outside the suite 819 / 810 (noise, 11 copies). Copies held: BFCL 69.7 %, HumanEval+ 95.7 %, everyday 81.4 %.
+
+THE CAP OF EIGHT COLUMNS IS THE DRAFTER'S BLOCK (block_size 8 in its config). From the logs: rounds where all seven guesses held, and the
+chance the next one would have, at eight wide:
+  HumanEval+   43.6 % of all rounds   0.93     BFCL   5.4 %   0.70     everyday   3.5 %   0.85
+What a column costs past eight, launch in ms, the same signature at every width (dea67007):
+  8  4.356     9  5.58     12  6.06-6.09     16  6.36-6.46
+The ninth column costs 1.23 ms: past eight the engine changes to the wide kernels. From nine to sixteen it is about 0.11 ms a column. A copy
+sixteen wide, taken when the match is sixteen tokens or longer, simulated on the logged rounds with these costs: HumanEval+ +22 %, BFCL +19 %
+(the simulation put the block-wide copy at +18 % on BFCL, against +4.8 % measured: read these as a direction). Built (ENGINE_COPYWIDE,
+ENGINE_COPYWLEN), not yet measured.
+
+WHERE A STEP STANDS, by kernel, the card's own timeline (nsys), today's main, a step (1 column) 2,172 us and a launch of 5 columns 3,477 us.
+The floor of an entry is its bytes at 1,690 GB/s; 5 columns read 22.6 distinct experts a layer (above).
+  entry                                   MB 1 col  floor us   1 col us    x     MB 5 col  floor us   5 col us    x
+  experts' products (k_mmx)                    507       300        387  1.29       1,433       848      1,216  1.43
+  dense products (k4_few, k_mmq)               966       572        551  0.96       1,056       625        729  1.17
+  gates' down with its norm (k4_mix_dn)         90        53        202  3.81      (in k4_few at 5 columns)
+  gates' up and mix (k4_mix_un)                340       201        214  1.07         340       201        188  0.93
+  router logits (k4_rlogn)                      42        25         63  2.54          42        25         55  2.23
+  kernels that read no weights                   0         0        755                0         0      1,289
+    of those, 1 column: the roundings (k4_emit_w) 199, the state (k4_g16_step) 113, the router's
+    choice 93, attention 136, the activations 71, the experts' sum 63, write back 35; 5 columns: the state (k4_g16_few) 336, the roundings 215,
+    the gates' norm (k4_mix_in_w) 146, the activations 153, the router's choice 96, attention 154, the experts' sum 63, write back 37, the ring 31.
+An entry under its floor has had its bytes brought in by the cache warmers, whose own time is not counted. So the products are near their
+floor, k_mmx the farthest; and 35 % of a step and 37 % of a launch of five is kernels that read nothing, plus the gates' norm at one column
+(k4_mix_dn, 202 us for 53 of bytes). A step's 2,172 us is about 1,150 of bytes and 1,000 of other things, most of them small kernels a layer.
