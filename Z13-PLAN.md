@@ -1,7 +1,8 @@
 # Slipstream on the ROG Flow Z13 (Ryzen AI Max+ 395, 128 GB): plan
 
-Branch `z13`. Written 2026-12-17, and Vulkan with Qwen4 first was decided the same day. Nothing here has been run on a
-Z13 yet: every speed below is a **ceiling worked out from bytes and published hardware figures**, not a measurement and not a promise.
+Branch `z13`. Written 2026-12-17, and Vulkan with Qwen4 first was decided the same day. The probe
+has run on a Z13; the engine has not. Every tokens-a-second figure below is a **ceiling worked out from bytes**, not a measurement and not a
+promise. How to build and run: [vk/README.md](vk/README.md).
 
 ## Recommendation
 
@@ -18,7 +19,8 @@ Z13 yet: every speed below is a **ceiling worked out from bytes and published ha
 | Processor | Ryzen AI Max+ 395, 16 cores | [ASUS][asus] |
 | Graphics | Radeon 8060S, 40 compute units (2,560 lanes), gfx1151, RDNA 3.5, up to 2.9 GHz | [Chips and Cheese][cc1], [AMD][hip] |
 | Memory | 128 GB LPDDR5X-8000, 256 bits: 256 GB/s in theory, shared with the processor | [ASUS][asus], [Chips and Cheese][cc1] |
-| Bandwidth the graphics part reached | about 215 GB/s, **on a Framework Desktop under Linux**, not a Z13 | [lhl][lhl] |
+| Bandwidth **measured on the test Z13** | 234 GB/s plain reads, 224-244 GB/s of weights decoded and multiplied, in the Silent profile on the charger; 222 after a minute | [probe](bench/results/z13-probe-silent.txt) |
+| What others reached | about 215 GB/s, **on a Framework Desktop under Linux**, not a Z13 | [lhl][lhl] |
 | Cache | 32 MB Infinity Cache, filled by the graphics part only, just under 1 TB/s; 2 MB L2 (one article says 4) | [Chips and Cheese][cc2] |
 | Memory for graphics under Windows | up to 96 GB dedicated, set in AMD's driver panel | [AMD][vgm] |
 | The Z13 the port is tested on | 128 GB, 64 of them set aside for graphics; Vulkan 1.4, driver 26.11.2, a 74 GiB device heap | read from the machine |
@@ -49,11 +51,14 @@ Bytes one step of one stream reads, summed from the manifest of the 4-bit pack (
 Keys and values, the drafter and activations are not in the sum. The 1.475 "GB" floor in the README counts the coded
 matrices only, and in GiB; on a machine where bandwidth is the wall, the rest has to be counted too.
 
-| One stream, no drafter | At 256 GB/s | At 215 GB/s |
-|---|---|---|
-| 4-bit pack as it is | 121 tok/s | **101 tok/s** |
-| 3.5-bit pack | | 112 tok/s |
-| Gate's up part coded in 4 bits too (about 255 MB less) | | 115 tok/s |
+| One stream, no drafter | At 256 GB/s | At 234 GB/s, measured | At 215 GB/s |
+|---|---|---|---|
+| 4-bit pack as it is | 121 tok/s | **110 tok/s** | 101 tok/s |
+| 3.5-bit pack | | | 112 tok/s |
+| Gate's up part coded in 4 bits too (about 255 MB less) | | | 115 tok/s |
+
+The chain adds to that. A step is a chain of about 830 stages, each waiting for the one before, and the probe gives 0.5 to 0.6 us each: roughly half a
+millisecond on top of the 9.1 ms the bytes take at 234 GB/s.
 
 **With the drafter.** A pass of eight columns reads the fixed part once and the experts its columns choose between
 them. How many distinct experts that is has not been counted; the table shows what it would mean at 215 GB/s, without the
@@ -75,7 +80,8 @@ that; expect a good deal less.
 
 **Does decoding the trellis tiles fit?** A step holds 3.1 billion weights. At a guessed 16 to 24 lane cycles for four
 weights, that is 1.7 to 3.7 ms between 2.9 and 2.0 GHz, against 9.9 ms for the memory. Our shader measured about 19 on an RDNA 2
-part (`bench/results/vk-desktop-radeon.txt`). It should fit; the probe has to confirm it on the Z13.
+part (`bench/results/vk-desktop-radeon.txt`). **On the Z13 it fits**: the product runs at the speed of plain reads, and from
+the cache at 386 (`t4`) and 414 GB/s (`t3p5`), in Silent. Four vectors at once cost almost nothing more (222), eight a third (163).
 
 **The other models.** Every weight is read for every token in 2B (1.11 GB loaded) and 9B (4.07 GB). 9B therefore has a
 ceiling near 50 tok/s without a drafter, and that is the reason to start with the mixture of experts: it is the larger
@@ -152,12 +158,12 @@ difference, not the CUDA engine's bits. The integer sums must be exact.
 
 | Verified | Waiting |
 |---|---|
-| Byte counts, from the manifest | Every speed |
-| The test Z13's driver has packed signed dot products and subgroups of 32 | That it runs our shaders |
-| The rotation and the product kernel, on a desktop Radeon with AMD's driver: bit for bit the reference's answers on one matrix of each of ten kinds in the real Qwen4 pack, up to 8,192 rows of it, and of every kind in the tiny one (`tools/vk_check.py`) | The vector of the residual gates, 8,192 wide: two rotation blocks |
-| `t3p5`, on random tiles against plain C++ | `t3p5` on real weights |
-| | Bandwidth, clock under load, dispatch cost on a Z13 |
-| | Distinct experts among drafted columns |
+| Byte counts, from the manifest | Tokens a second, on any profile |
+| Z13: the rotation and the product kernel give plain C++'s answers on random tiles, `t4` and `t3p5` | Z13: the engine itself, on the real weights |
+| Z13, Silent: bandwidth, the product's rate, the cost of a dispatch, a minute under load | Z13: the same in Turbo, and on battery |
+| Desktop Radeon: the product kernel against the reference on the packed matrices, bit for bit (`tools/vk_check.py`) | `t3p5` on real weights |
+| Desktop Radeon: the whole step on both test models (512 wide with 8 layers; the real widths with 4): the reference's 40 tokens, the same experts in every layer | Distinct experts among drafted columns |
+| The sparse attention's choice of blocks, on the test models (their budget is 8 tokens) | The same choice on real weights: prompts past 2,048 tokens |
 
 [asus]: https://rog.asus.com/laptops/rog-flow/rog-flow-z13-2025/spec
 [cc1]: https://old.chipsandcheese.com/?p=37385
