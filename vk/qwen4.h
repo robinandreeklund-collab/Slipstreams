@@ -101,7 +101,7 @@ struct Qwen4 {
     Gpu &g; std::map<std::string, double> dim; Blob w, d; Ngram ng; Arena mem{g, false}, back{g, true}; std::map<std::string, Kernel> kern;
     int H, HC, R, L, V, KH, VH, LD, QH, KVH, HD, ROT, IH, ID, BB, RATIO, E, TOPK, I, SI, PLE, NGRAM, HEADS, EOS, ctx = 0, pos = 0; uint32_t eps = 0; double theta = 0;
     std::vector<int> hist; std::vector<float> inv; std::vector<Arena::At> state;
-    VkBuffer in_buf = VK_NULL_HANDLE; Arena::At st, hs, l, pick, jobs; StepIn *in = nullptr; float *emb = nullptr;
+    VkBuffer in_buf = VK_NULL_HANDLE; size_t in_off = 0; Arena::At st, hs, l, pick, jobs, router; bool rbf = false; int sl_min = 160, sl_experts = 0; StepIn *in = nullptr; float *emb = nullptr;
     std::vector<Rec *> recs; std::vector<std::string> lab; bool trace = false, prof = false;
     explicit Qwen4(Gpu &gpu) : g(gpu) {}
     ~Qwen4() { vkDeviceWaitIdle(g.dev); for (auto r : recs) delete r; for (auto &k : kern) g.free(k.second); for (auto &b : w.seg) g.free(b); for (auto &b : d.seg) g.free(b); }
@@ -124,7 +124,16 @@ struct Qwen4 {
         ctx = (context + RATIO - 1) / RATIO * RATIO;
         for (int i = 0; i < ROT; i += 2) inv.push_back(1.0f / powf((float)theta, (float)i / (float)ROT));
         d.open(g, dir + "/q4-dense"); w.open(g, dir + "/q-" + tag); ng.open(dir, H / (2 * HEADS), (uint64_t)dim.at("NGRAM_ROWS"));
-        st = mem.get(sizeof(StepIn)); in = (StepIn *)st.p; in_buf = mem.all[0].b; record(); reset();
+        pack_router(); st = mem.get(sizeof(StepIn)); in = (StepIn *)st.p; in_buf = mem.all.back().b; in_off = mem.used - st.n; record(); reset();
+    }
+    // The router's rows as bf16, half the bytes, if that loses nothing: the real model's were bf16 to begin with.
+    void pack_router() {
+        std::vector<uint16_t> v((size_t)L * E * H); rbf = true;
+        for (int i = 0; i < L && rbf; ++i) {
+            const size_t n = (size_t)E * H; std::vector<uint32_t> w(n); memcpy(w.data(), d.p("L" + std::to_string(i) + ".router"), n * 4);
+            for (size_t k = 0; k < n; ++k) { rbf = rbf && !(w[k] & 0xFFFF); v[i * n + k] = (uint16_t)(w[k] >> 16); }
+        }
+        if (rbf) { router = mem.get(v.size() * 2); memcpy(router.p, v.data(), v.size() * 2); }
     }
     void reset() { for (auto &s : state) memset(s.p, 0, s.n); hist.assign(NGRAM - 1, EOS); pos = 0; }
 
@@ -139,13 +148,14 @@ struct Qwen4 {
     void mm(const std::string &m, VkDeviceAddress x8, VkDeviceAddress xt, VkDeviceAddress y, int N = 0, int njobs = 0, bool xj = false) {
         const size_t rows = w.at(m + ".R").n / 4, k = w.at(m + ".G").n / 4, q = w.at(m + ".Q").n; const int code = q == rows * k / 2 ? 4 : q == rows * k * 7 / 16 ? 3 : 0;
         if (!code) die("a code this engine does not have: ", m); if (!N) N = (int)rows;
-        uint32_t SL = 1; while (SL < 8 && SL * 2 <= k / 512 && (uint32_t)(N / 16 * std::max(njobs, 1)) * SL < 160) SL *= 2;    // a wide part needs enough subgroups to go around
+        uint32_t SL = 1; while (SL < 8 && SL * 2 <= k / 512 && N / 16 * std::max(njobs, 1) * (int)SL < sl_min) SL *= 2;    // a wide part needs enough subgroups to go around
+        if (njobs && sl_experts) SL = std::min<uint32_t>(sl_experts, (uint32_t)(k / 512));
         r->run(KN(mmq, PMM, 32 * SL, (uint32_t)code, SL, 1, njobs ? 1u : 0u, xj ? 1u : 0u), PMM{w.a(m + ".Q"), x8, xt, w.a(m + ".R"), y, N, (int)k, N, 0, jobs.a}, N / 16, std::max(njobs, 1));
     }
     void emit(const std::string &m, VkDeviceAddress x, VkDeviceAddress x8, VkDeviceAddress xt, bool act = false, int n = 1) {
         const int k = (int)(w.at(m + ".G").n / 4); r->run(KN(emit, PEM, 256, (uint32_t)k, act ? 1u : 0u), PEM{x, w.a(m + ".G"), x8, xt, act ? 2 * k : k, 0}, n);
     }
-    struct Tmp { VkDeviceAddress hn, rot, mx, x8, xt, y, x, inj, o, yg, yg2, x8b, xtb, x8s, xts, yd, ysh, sg, we, qkv, qn, iq, score, list, emb; } t;
+    struct Tmp { VkDeviceAddress hn, rot, mx, x8, xt, y, x, inj, o, yg, yg2, x8b, xtb, x8s, xts, yd, ysh, sg, we, qkv, qn, iq, score, list, emb, rl; } t;
     void gate(const std::string &n, bool inj) {
         const uint32_t W = HC * H, B = std::min(W, 4096u);
         r->run(KN(q4_gate_in, PA<6>, 256, (uint32_t)H, B, eps), PA<6>{hs.a, d.a(n + "hcn"), w.a(n + "mix.G"), t.hn, t.rot, t.mx}, W / B); then("gate in");
@@ -168,17 +178,19 @@ struct Qwen4 {
         const PA<12> p = {t.y, d.a(n + "q_norm"), d.a(n + "k_norm"), d.a(n + "iq_norm"), d.a(n + "ik_norm"), t.qn, Kc.a, Vc.a, t.iq, raw.a, IG.a, st.a};
         const uint32_t qh = QH, kvh = KVH, hd = HD, ih = IH, id = ID, rot = ROT, ra = RATIO, bb = BB;
         r->run(KN(q4_attn_prep, PA<12>, hd, qh, kvh, hd, ih, id, rot, ra, 0, eps), p, QH + KVH); r->run(KN(q4_attn_prep, PA<12>, id, qh, kvh, hd, ih, id, rot, ra, 1, eps), p, IH + 1); then("attention");
-        r->run_at(KN(q4_iscore, PA<4>, 64, ih, id), PA<4>{t.iq, IG.a, t.score, st.a}, in_buf, offsetof(StepIn, igroups)); r->wait();
-        r->run_at(KN(q4_iselect, PA<3>, 256, bb), PA<3>{t.score, t.list, st.a}, in_buf, offsetof(StepIn, sgroups)); then("attention");
+        r->run_at(KN(q4_iscore, PA<4>, 64, ih, id), PA<4>{t.iq, IG.a, t.score, st.a}, in_buf, in_off + offsetof(StepIn, igroups)); r->wait();
+        r->run_at(KN(q4_iselect, PA<3>, 256, bb), PA<3>{t.score, t.list, st.a}, in_buf, in_off + offsetof(StepIn, sgroups)); then("attention");
         r->run(KN(q4_attn, PA<7>, 256, qh, kvh, hd, bb, ra), PA<7>{t.qn, Kc.a, Vc.a, t.list, t.y, t.o, st.a}, QH); then("attention");
         emit(n + "o", t.o, t.x8, t.xt); then("emit"); mm(n + "o", t.x8, t.xt, t.y); then("attention out");
     }
     void moe(int i) {
         const std::string n = "L" + std::to_string(i) + "."; const uint32_t h = H, hc = HC, k = TOPK;
         const PA<8> p = {t.yd, t.we, t.ysh, d.a(n + "sgate"), t.x, t.sg, t.inj, hs.a};
-        emit(n + "sgu", t.x, t.x8, t.xt); r->run(KN(q4_router, PA<4>, 256, h, (uint32_t)E, k), PA<4>{d.a(n + "router"), t.x, jobs_at(i), t.we}, 1);
+        emit(n + "sgu", t.x, t.x8, t.xt); const PA<5> q = {rbf ? router.a + (size_t)i * E * H * 2 : d.a(n + "router"), t.x, t.rl, jobs_at(i), t.we}; const uint32_t e = E;
+        r->run(KN(q4_router, PA<5>, 256, h, e, k, 0, rbf ? 1u : 0u), q, (E + 7) / 8);
         r->run(KN(q4_moe_out, PA<8>, 256, h, hc, k, 0), p, 1); then("router"); jobs = {jobs_at(i), nullptr, 0};
-        mm(n + "egu", t.x8, t.xt, t.yg, 2 * I, TOPK); mm(n + "sgu", t.x8, t.xt, t.yg2); then("experts up");
+        r->run(KN(q4_router, PA<5>, 256, h, e, k, 1, 0), q, 1); mm(n + "sgu", t.x8, t.xt, t.yg2); then("router");
+        mm(n + "egu", t.x8, t.xt, t.yg, 2 * I, TOPK); then("experts up");
         emit(n + "edown", t.yg, t.x8b, t.xtb, true, TOPK); emit(n + "sdown", t.yg2, t.x8s, t.xts, true); then("emit");
         mm(n + "edown", t.x8b, t.xtb, t.yd, H, TOPK, true); mm(n + "sdown", t.x8s, t.xts, t.ysh); then("experts down");
         r->run(KN(q4_moe_out, PA<8>, 64, h, hc, k, 1), p, (H + 63) / 64); then("write");
@@ -191,7 +203,7 @@ struct Qwen4 {
         hs = o.get(W * 4); l = o.get((size_t)V * 4); pick = back.get(4); alljobs = o.get((size_t)L * TOPK * 4);
         const auto a = [&](size_t n) { return mem.get(n * 4).a; };
         t.hn = a(W); t.rot = a(W); t.mx = a(16); t.x8 = a(std::max(W, 2 * H)); t.xt = a(2); t.y = a(in_rows + 16); t.x = a(H); t.inj = a(HC); t.o = a(std::max(VH * LD, QH * HD)); t.yg = a((size_t)TOPK * 2 * I); t.yg2 = a(2 * SI);
-        t.x8b = a((size_t)TOPK * I); t.xtb = a(2 * TOPK); t.x8s = a(SI); t.xts = a(2); t.yd = a((size_t)TOPK * H); t.ysh = a(H); t.sg = a(4); t.we = a(TOPK); t.qkv = a(C); t.qn = a(QH * HD); t.iq = a(IH * ID); t.score = a(ctx / RATIO + 1); t.list = a(BB);
+        t.x8b = a((size_t)TOPK * I); t.xtb = a(2 * TOPK); t.x8s = a(SI); t.xts = a(2); t.yd = a((size_t)TOPK * H); t.ysh = a(H); t.sg = a(4); t.we = a(TOPK); t.qkv = a(C); t.qn = a(QH * HD); t.iq = a(IH * ID); t.score = a(ctx / RATIO + 1); t.list = a(BB); t.rl = a(E);
         const auto em = mem.get(H * 4); t.emb = em.a; emb = (float *)em.p; jobs = {alljobs.a, nullptr, 0};
         begin(); r->run(KN(q4_embed, PA<3>, 64, (uint32_t)H, (uint32_t)HC), PA<3>{d.a("embed"), hs.a, st.a}, (H + 63) / 64); then("embed");
         for (int i = 0; i < L; ++i) {
@@ -204,7 +216,8 @@ struct Qwen4 {
             if (trace) { r->end(); begin(); }
         }
         gate("mixer.", false); emit("head", t.x, t.x8, t.xt); then("emit"); mm("head", t.x8, t.xt, l.a); then("head");
-        r->run(KN(q4_pick, PA<2>, 256, (uint32_t)V), PA<2>{l.a, pick.a}, 1); then("head"); r->end();
+        const PA<3> q = {l.a, mem.get((size_t)(V + 1023) / 1024 * 8).a, pick.a};
+        r->run(KN(q4_pick, PA<3>, 256, (uint32_t)V, 0), q, (V + 8191) / 8192); then("pick"); r->run(KN(q4_pick, PA<3>, 256, (uint32_t)V, 1), q, 1); then("pick"); r->end();
     }
 
     // ---- running ----

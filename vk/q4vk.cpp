@@ -3,31 +3,33 @@
 //   q4vk <packed dir> <tag> --test [--new 200]     a known question against the reference's answer, then the time of a step
 //        [--hs out.f32]      the residual streams after every layer of every step, for tools/q4_ref.py --q --force
 //        [--dump out.json]   the form tools/compare_q4.py reads
+//        [--sl-min 160] [--sl-experts 0]   subgroups that share a set of 16 rows: enough for this many in a product; a fixed number for the experts
 //        [--profile]         time by stage, summed over the steps
 #include "qwen4.h"
 #include <chrono>
 
 int main(int argc, char **argv) {
     if (argc < 3) die("q4vk <packed dir> <tag> --test | --tokens 1,2,3 [--new n] [--ctx n] [--device name] [--hs file] [--dump file] [--profile]");
-    std::vector<int> toks; int n_new = 8, ctx = 4096; const char *dev = nullptr, *hsf = nullptr, *df = nullptr; bool prof = false, test = false;
+    std::vector<int> toks; int n_new = 8, ctx = 4096, slm = 160, sle = 0; const char *dev = nullptr, *hsf = nullptr, *df = nullptr; bool prof = false, test = false;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i]; const char *v = i + 1 < argc ? argv[i + 1] : nullptr;
         if (a == "--profile") { prof = true; continue; }
         if (a == "--test") { test = true; n_new = 200; continue; }
         if (!v) die("a value is missing after ", a);
         if (a == "--tokens") for (const char *p = v; *p;) { char *e; toks.push_back((int)strtol(p, &e, 10)); if (e == p) die("bad tokens: ", v); p = *e == ',' ? e + 1 : e; }
-        else if (a == "--new") n_new = atoi(v); else if (a == "--ctx") ctx = atoi(v); else if (a == "--device") dev = v; else if (a == "--hs") hsf = v; else if (a == "--dump") df = v; else die("unknown option ", a);
+        else if (a == "--new") n_new = atoi(v); else if (a == "--ctx") ctx = atoi(v); else if (a == "--sl-min") slm = atoi(v); else if (a == "--sl-experts") sle = atoi(v); else if (a == "--device") dev = v; else if (a == "--hs") hsf = v; else if (a == "--dump") df = v; else die("unknown option ", a);
         ++i;
     }
     // "What is the capital of Sweden? Answer in one sentence.", reasoning off, and tools/q4_ref.py's greedy answer to the end of the turn.
     const std::vector<int> ask = {248045, 8678, 198, 24342, 286, 4879, 369, 716, 310, 974, 13, 248046, 198, 248045, 846, 198, 3710, 369, 279, 6511, 314, 22466, 30, 21134, 303, 799, 11316, 13, 248046, 198, 248045, 74455, 198, 248068, 248069};
     const std::vector<int> answer = {760, 6511, 314, 22466, 369, 50332, 13, 248046};
     if (test) { toks = ask; n_new = std::max(n_new, (int)answer.size()); }
+    if (slm < 0 || (sle != 0 && sle != 1 && sle != 2 && sle != 4)) die("--sl-experts takes 0, 1, 2 or 4");
     if (toks.empty()) die("no tokens");
     const auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     bool bad = false; Gpu g; g.open(dev); printf("%s, %s\n", g.name.c_str(), g.driver.c_str());
     {
-        double t0 = now(); Qwen4 m(g); m.open(argv[1], argv[2], ctx, hsf || df, prof); printf("loaded in %.1f s, %zu kernels\n", now() - t0, m.kern.size()); fflush(stdout);
+        double t0 = now(); Qwen4 m(g); m.sl_min = slm; m.sl_experts = sle; m.open(argv[1], argv[2], ctx, hsf || df, prof); printf("loaded in %.1f s, %zu kernels, router in %s\n", now() - t0, m.kern.size(), m.rbf ? "bf16" : "f32"); fflush(stdout);
         for (int t : toks) if (t < 0 || t >= m.V) die("a token past the vocabulary");
         FILE *hf = hsf ? fopen(hsf, "wb") : nullptr, *jf = df ? fopen(df, "w") : nullptr; if ((hsf && !hf) || (df && !jf)) die("cannot write the dump");
         std::vector<int> out; std::vector<double> ms; std::map<std::string, double> by; const int W = m.HC * m.H;
