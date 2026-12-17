@@ -2221,3 +2221,18 @@ The floor of an entry is its bytes at 1,690 GB/s; 5 columns read 22.6 distinct e
 An entry under its floor has had its bytes brought in by the cache warmers, whose own time is not counted. So the products are near their
 floor, k_mmx the farthest; and 35 % of a step and 37 % of a launch of five is kernels that read nothing, plus the gates' norm at one column
 (k4_mix_dn, 202 us for 53 of bytes). A step's 2,172 us is about 1,150 of bytes and 1,000 of other things, most of them small kernels a layer.
+
+WHAT THE NEXT DAY IS MEASURED AGAINST (written before the first run). If the experts' products reach 1.15 times their floor, the DeltaNet
+state 1.5 times its own (63 MB a stream read and written, 75 us) and the roundings and activations (k4_emit_w, k4_act) are halved by moving them
+into the kernels that make their vectors:
+  launch of     today, us   k_mmx            state            emit_w + act     expected     shorter
+  1 column        2,172     387 -> 345       113 -> 113       270 -> 135       1,995          8 %
+  5 columns       3,477     1,216 -> 975     336 -> 113       368 -> 184       2,829         19 %
+  8 columns       4,356     1,603 -> 1,316   448 -> 113       288 -> 144       3,590         18 %
+(8 columns from an earlier trace, 4,388 us.) A round is the launch, the drafter's 0.3 ms and the server's share. With the columns a round of
+truetok's parts (above), HumanEval+ and BFCL at about 5.9 columns: a round 4.25 -> about 3.55 ms, +20 % tok/s; reasoning at 5.3 about +19 %;
+everyday at 3.5 about +13 %. That is the target, not a promise: every part of it is a change still to be built and measured.
+WHY k4_few IS NOT MOVED TO THE 2B AND 9B AS IT IS: their products (v2's k_mmq, GRP 0) take one scale for the whole input vector, so the
+integers of all slices are added first and scaled once; k4_few scales each slice and adds floats. Moved as it is the sums would round
+otherwise and the text would change. Their form needs the integer sum over slices in the block, another kernel, and they are already at
+46 and 79 % of the card's bandwidth. After the third path for 2 to 16 columns on Qwen4.
