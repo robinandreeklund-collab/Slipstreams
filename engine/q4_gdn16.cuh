@@ -433,6 +433,173 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_step(con
     cl_sync();                                               // the others have read this block's squares
 }
 
+// Two to NC new positions a segment (a draft): k4_g16_cl4's floats, again without the positions that are settled. Sixteen rows
+// hold eight keys and eight queries, so the state is read once for all of them; the settled deltas are added as they stand in the
+// log, and only the new ones are walked. A launch that crosses into the next group does that group in a second turn.
+template <int NC>
+__global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_few(const float *proj, int stride, const float *convw, float *ring, int R, const float *a_log, const float *dt_bias,
+        float *Sg, const float *gnorm, float *out, const GSeg *segs, int ringin) {
+    static_assert(NC <= 8, "eight keys and eight queries");
+    __shared__ float kk[GG][gLD], sqk[2 * NC][gLD], qn[2][NC][gLD], dc[2 * GG], be[8], W[8][GG + 1], c[2][8][GG], vs[NC][32], ov[NC][32], sq[NC][32], ws[GG + 1];
+    const int quarter = blockIdx.x & 3, sh = blockIdx.x >> 2, h = sh % gVH, kh = h / 2, x = threadIdx.x, lane = x & 31, w = x >> 5, g = lane >> 2, t = lane & 3, qc = quarter * 32, dw = w * 8 + 2 * t, d0 = qc + dw;
+    const GSeg sg = segs[sh / gVH]; if (sg.n == 0) { PDL_WAIT(); return; }
+    const bool two = sg.pos0 - sg.base >= GG; const int b0 = sg.base + (two ? GG : 0), T0 = sg.pos0 - b0, fin = gdn_base_after(sg), n0 = min(sg.n, GG - T0);   // n0: new positions in the first turn
+    float *const Sp = Sg + sg.slot * gSW + (size_t)h * gLD * gLD + d0; GLog &L = gdn_glog(Sg, sg.slot); float S[8][4];
+    #pragma unroll
+    for (int s = 0; s < 8; ++s) { const float2 a = *(const float2 *)(Sp + (16 * s + g) * gLD), b = *(const float2 *)(Sp + (16 * s + g + 8) * gLD); S[s][0] = a.x; S[s][1] = a.y; S[s][2] = b.x; S[s][3] = b.y; }
+    const int chs[3] = {kh * gLD + x, gKH * gLD + kh * gLD + x, 2 * gKH * gLD + h * gLD + qc + lane}; const bool vw = x < 32, qkw = quarter == 0 && !(h & 1);
+    float4 cw[3]; float *rg[3]; float tp[3][3 + NC];
+    #pragma unroll
+    for (int j = 0; j < 3; ++j) {
+        cw[j] = *(const float4 *)(convw + (size_t)chs[j] * 4); rg[j] = ring + ((size_t)sg.slot * gCONV + chs[j]) * R;
+        #pragma unroll
+        for (int i = 0; i < 3; ++i) tp[j][i] = rg[j][(sg.pos0 + 3 * R - 3 + i) % R];
+    }
+    const float ea = expf(a_log[h]), dtb = dt_bias[h], gn = gnorm[qc + lane];
+    if (x < 2 * GG) { const int pos = sg.base + x; dc[x] = pos < sg.pos0 ? L.dec[pos % GLOG][h] : 1.0f; }
+    // A whole group from the keys in kk, its decays and this thread's deltas (positions g, g + 8).
+    const auto move = [&](const float *dec, const float *dl) {
+        if (x < GG) { float p = 1; for (int u = x + 1; u < GG; ++u) p = u == x + 1 ? dec[u] : __fmul_rn(p, dec[u]); ws[x] = p; }
+        if (x == GG) { float p = dec[0]; for (int u = 1; u < GG; ++u) p = __fmul_rn(p, dec[u]); ws[GG] = p; }
+        __syncthreads();
+        const float w0 = ws[g], w1 = ws[g + 8], ps = ws[GG]; uint32_t e0, e1; const int u = 2 * t, y = u + 8;
+        trans8(e0, hf2(__fmul_rn(dl[0], w0), __fmul_rn(dl[1], w0))); trans8(e1, hf2(__fmul_rn(dl[2], w1), __fmul_rn(dl[3], w1)));
+        #pragma unroll
+        for (int s = 0; s < 8; ++s) {
+            const int r = 16 * s + g;
+            #pragma unroll
+            for (int i = 0; i < 4; ++i) S[s][i] = __fmul_rn(S[s][i], ps);
+            mma_f16(S[s], hf2(kk[u][r], kk[u + 1][r]), hf2(kk[u][r + 8], kk[u + 1][r + 8]), hf2(kk[y][r], kk[y + 1][r]), hf2(kk[y][r + 8], kk[y + 1][r + 8]), e0, e1);
+        }
+    };
+    const auto keep = [&] {
+        #pragma unroll
+        for (int s = 0; s < 8; ++s) { *(float2 *)(Sp + (16 * s + g) * gLD) = make_float2(S[s][0], S[s][1]); *(float2 *)(Sp + (16 * s + g + 8) * gLD) = make_float2(S[s][2], S[s][3]); }
+    };
+    float dl[4];                                             // the first turn's deltas at positions g and g + 8, for its move
+    const auto deltas = [&](int at) {
+        #pragma unroll
+        for (int r = 0; r < 2; ++r) { const int pos = at + g + 8 * r; const float2 a = pos < sg.pos0 ? *(const float2 *)&L.delta[pos % GLOG][h][d0] : make_float2(0, 0); dl[2 * r] = a.x; dl[2 * r + 1] = a.y; }
+    };
+    if (two) {
+        deltas(sg.base);
+        #pragma unroll
+        for (int j = 0; j < GG; ++j) kk[j][x] = L.k[(sg.base + j) % GLOG][kh][x];
+        __syncthreads(); move(dc, dl); keep(); __syncthreads();
+    }
+    deltas(b0);
+    #pragma unroll
+    for (int j = 0; j < GG; ++j) kk[j][x] = j < T0 ? L.k[(b0 + j) % GLOG][kh][x] : 0.0f;
+    float2 dj[GG];                                           // the settled deltas at this lane's two value columns
+    #pragma unroll
+    for (int j = 0; j < GG; ++j) dj[j] = j < T0 ? *(const float2 *)&L.delta[(b0 + j) % GLOG][h][d0] : make_float2(0, 0);
+    uint32_t sb[8][2];
+    const auto turned = [&] {
+        #pragma unroll
+        for (int s = 0; s < 8; ++s) { trans8(sb[s][0], hf2(S[s][0], S[s][1])); trans8(sb[s][1], hf2(S[s][2], S[s][3])); }
+    };
+    turned();
+    __syncthreads();
+    float *const dec = dc + (two ? GG : 0); float pw = 1;    // the decays of j + 1 .. T0 - 1; thread GG: of 0 .. T0 - 1
+    if (x <= GG) { const int from = x == GG ? 0 : x + 1; for (int u = from; u < T0; ++u) pw = u == from ? dec[u] : __fmul_rn(pw, dec[u]); }
+    // The decays from a key (thread GG: from the group's start) to each new position i0 .. i1 - 1 of a turn, the first at place T.
+    const auto weigh = [&](const float *de, int i0, int i1, int T) {
+        if (x <= GG) { const int from = x == GG ? 0 : x + 1; float p = pw; for (int i = i0; i < i1; ++i) { const int u = T + i - i0; if (u >= from) p = u == from ? de[u] : __fmul_rn(p, de[u]); W[i][x] = p; } }
+    };
+    PDL_WAIT();
+    float z[NC], q[NC], k[NC];
+    #pragma unroll
+    for (int i = 0; i < NC; ++i) {
+        const float *p = proj + (size_t)(sg.col0 + (i < sg.n ? i : 0)) * stride;
+        #pragma unroll
+        for (int j = 0; j < 3; ++j) tp[j][3 + i] = p[chs[j]];
+        z[i] = p[gCONV + h * gLD + qc + lane];
+        if (x == i && i < sg.n) { dec[T0 + i] = expf(-ea * softplus(p[gCONV + gVH * gLD + h] + dtb)); be[i] = sigm(p[gCONV + gVH * gLD + gVH + h]); }
+    }
+    #pragma unroll
+    for (int i = 0; i < NC; ++i) {
+        float a[3];
+        #pragma unroll
+        for (int j = 0; j < 3; ++j) a[j] = silu(cw[j].x * tp[j][i] + cw[j].y * tp[j][i + 1] + cw[j].z * tp[j][i + 2] + cw[j].w * tp[j][i + 3]);
+        q[i] = a[0]; k[i] = a[1]; if (vw) vs[i][lane] = a[2];
+        sqk[i][x] = a[0] * a[0]; sqk[NC + i][x] = a[1] * a[1];
+        if (ringin && i < sg.n) { const int at = (sg.pos0 + i) % R; if (qkw) { rg[0][at] = tp[0][3 + i]; rg[1][at] = tp[1][3 + i]; } if (vw) rg[2][at] = tp[2][3 + i]; }
+    }
+    __syncthreads();
+    weigh(dec, 0, n0, T0);
+    #pragma unroll
+    for (int i = 0; i < NC; ++i) {                           // block_sum_w's trees
+        float n[2];
+        #pragma unroll
+        for (int y = 0; y < 2; ++y) {
+            const float *r = sqk[y * NC + i] + lane; n[y] = (r[0] + r[64]) + (r[32] + r[96]);
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) n[y] += __shfl_xor_sync(0xffffffffu, n[y], o);
+        }
+        qn[1][i][x] = q[i] * (1.0f / sqrtf(n[0] + 1e-6f)) / sqrtf((float)gLD); qn[0][i][x] = k[i] = k[i] * (1.0f / sqrtf(n[1] + 1e-6f));
+        if (i < n0) kk[T0 + i][x] = k[i];
+        if (i < sg.n && qkw && sg.pos0 + i >= fin) L.k[(sg.pos0 + i) % GLOG][kh][x] = k[i];
+    }
+    if (quarter == 0 && x < sg.n && sg.pos0 + x >= fin) L.dec[(sg.pos0 + x) % GLOG][h] = dec[T0 + x];
+    __syncthreads();
+    const bool row = g < NC; const int gr = row ? g : 0;
+    for (int i0 = 0, i1 = n0, T = T0;; ) {
+        if (w < 2) {                                         // k_j . k_i (warp 0) and k_j . q_i (warp 1), times the decays between them
+            float d[4] = {0, 0, 0, 0};
+            #pragma unroll
+            for (int s = 0; s < 8; ++s) { const int a = 16 * s + 2 * t, b = a + 8; const float *f = qn[w][gr]; mma_f16(d, hf2(kk[g][a], kk[g][a + 1]), hf2(kk[g + 8][a], kk[g + 8][a + 1]), hf2(kk[g][b], kk[g][b + 1]), hf2(kk[g + 8][b], kk[g + 8][b + 1]), row ? hf2(f[a], f[a + 1]) : 0u, row ? hf2(f[b], f[b + 1]) : 0u); }
+            #pragma unroll
+            for (int r = 0; r < 2; ++r) { const int i = 2 * t + r; if (i >= i0 && i < i1) { c[w][i][g] = __fmul_rn(d[r], W[i][g]); c[w][i][g + 8] = __fmul_rn(d[2 + r], W[i][g + 8]); } }
+        }
+        float a[4] = {0, 0, 0, 0};                           // rows g: the keys, g + 8: the queries
+        #pragma unroll
+        for (int s = 0; s < 8; ++s) { const int y = 16 * s + 2 * t, b = y + 8; const float *f = qn[0][gr], *u = qn[1][gr]; mma_f16(a, row ? hf2(f[y], f[y + 1]) : 0u, row ? hf2(u[y], u[y + 1]) : 0u, row ? hf2(f[b], f[b + 1]) : 0u, row ? hf2(u[b], u[b + 1]) : 0u, sb[s][0], sb[s][1]); }
+        __syncthreads();
+        const bool own = g >= i0 && g < i1; float e0 = 0, e1 = 0;
+        if (own) {
+            const float P = W[g][GG];
+            #pragma unroll
+            for (int i = 0; i < 4; ++i) a[i] = __fmul_rn(P, a[i]);
+            #pragma unroll
+            for (int j = 0; j < GG - 1; ++j) if (j < T) { const float y = c[0][g][j], u = c[1][g][j]; a[0] = fmaf(y, dj[j].x, a[0]); a[1] = fmaf(y, dj[j].y, a[1]); a[2] = fmaf(u, dj[j].x, a[2]); a[3] = fmaf(u, dj[j].y, a[3]); }
+        }
+        #pragma unroll
+        for (int n = 0; n < NC; ++n) if (n >= i0 && n < i1) {   // the new ones, each after the one before it
+            const int u = T + n - i0;
+            if (g == n) { const float b = be[n]; e0 = __fmul_rn(__fsub_rn(vs[n][dw], a[0]), b); e1 = __fmul_rn(__fsub_rn(vs[n][dw + 1], a[1]), b); if (sg.pos0 + n >= fin) *(float2 *)&L.delta[(sg.pos0 + n) % GLOG][h][d0] = make_float2(e0, e1); }
+            const float y = __shfl_sync(0xffffffffu, e0, n * 4 + t), v = __shfl_sync(0xffffffffu, e1, n * 4 + t);
+            if (u == g) { dl[0] = y; dl[1] = v; } if (u == g + 8) { dl[2] = y; dl[3] = v; }
+            if (own && g > n) { const float f = c[0][g][u]; a[0] = fmaf(f, y, a[0]); a[1] = fmaf(f, v, a[1]); }
+            if (own && g >= n) { const float f = c[1][g][u]; a[2] = fmaf(f, y, a[2]); a[3] = fmaf(f, v, a[3]); }
+        }
+        if (own) { ov[g][dw] = a[2]; ov[g][dw + 1] = a[3]; sq[g][dw] = a[2] * a[2]; sq[g][dw + 1] = a[3] * a[3]; }
+        if (T + i1 - i0 < GG || i0 || (i1 == sg.n && b0 + GG != fin)) break;   // the group is not whole yet, was the second, or is for the next launch
+        __syncthreads();
+        move(dec, dl); if (b0 + GG == fin) keep();
+        if (i1 == sg.n) break;
+        __syncthreads();                                     // the others have read the keys
+        turned(); i0 = i1; i1 = sg.n; T = 0; pw = 1; weigh(dec + GG, i0, i1, 0);
+        #pragma unroll
+        for (int j = 0; j < GG; ++j) kk[j][x] = 0.0f;
+        #pragma unroll
+        for (int i = 0; i < NC; ++i) if (i >= i0 && i < i1) kk[i - i0][x] = k[i];
+        __syncthreads();
+    }
+    cl_sync();
+    if (vw)
+        #pragma unroll
+        for (int i = 0; i < NC; ++i) {                       // k4_gdn_fin's tree, its four warps the cluster's blocks
+            float a[4];
+            #pragma unroll
+            for (int y = 0; y < 4; ++y) a[y] = cl_ld(sq[i] + lane, y);
+            float on = (a[0] + a[2]) + (a[1] + a[3]);
+            #pragma unroll
+            for (int y = 16; y > 0; y >>= 1) on += __shfl_xor_sync(0xffffffffu, on, y);
+            if (i < sg.n) out[(size_t)(sg.col0 + i) * gOUT + h * gLD + qc + lane] = gn * (ov[i][lane] * (1.0f / sqrtf(on / gLD + eps))) * sigm(z[i]);
+        }
+    cl_sync();                                               // the others have read this block's squares
+}
+
 // A wide launch's DeltaNet in two kernels: the convolutions, the norms and the gate in the packets' kernel and in the walk, from the
 // in product's own output. What went to memory and back between five kernels (q, k, v, the outputs) no longer does. Same floats.
 // A position's raw input of one channel: this launch's columns, or the ring for the three positions before them.

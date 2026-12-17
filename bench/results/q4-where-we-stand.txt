@@ -2092,8 +2092,7 @@ Of two kernels side by side the one that ends last gets the time, so the shared 
   the head                                       164         163
   1,170 and 1,295 kernels; 7 us when nothing runs.
 
-A DRAFTED ROUND, twenty recorded prompts, one stream in the process: 3.49 columns, 2.31 tokens, 3,662 us -> 631 tok/s. (A build ran beside
-a part of it, so the time is an upper bound.)
+A DRAFTED ROUND, twenty recorded prompts, one stream in the process: 3.49 columns, 2.31 tokens, 3,644 us -> 634 tok/s.
 
 THE CRASH. With random weights a step could end in an illegal memory access. When no logit is a number nothing wins the argmax, and the
 pick stayed at the 2,147,483,647 the search starts from; the next step read the embedding there. The pick is now token 0 then, in all
@@ -2113,7 +2112,20 @@ Closed, with what closed it:
     In 37 % of all first misses the right token is not among the drafter's sixteen at all.
   - The experts from the layer before. All eight are among sixteen foreseen in 41 % of the choices; 80 % was asked for.
   - The gate's norm inside its down product for two to four columns, again: 2.926 -> 2.963, 3.198 -> 3.253, 3.415 -> 3.574 ms.
-  - The gate's down product for the three old streams beside the chain (a step, random weights): 2,235 -> 2,207 us at best, for a new pack.
-    Three columns are not measured.
-Open: a DeltaNet kernel for two to four columns that skips the positions already settled, as the step's own does. At one column the
-step's takes 2,240 us a launch where the general one takes 2,376.
+  - Experts fetched from the host's memory when they are chosen. With half of them on the card 17.8 of a token's 320 are missed; at an
+    assumed 50 GB/s that is 24 % of a step, where 3 % was the limit.
+  - A part all experts share. After their mean and the 16 largest common directions 92 % of the energy is left; 70 % was the limit.
+Open: the gate's down product for the three old streams beside the chain. Random weights, the old part in a kernel of its own, with and
+without the norm in the chain: a step 2,235 -> 2,225 and 2,207 us, but two columns 3.11 -> 2.88 and 2.87 ms, three 3.41 -> 3.23 and 3.14,
+four 3.69 -> 3.49 and 3.34. It changes the arithmetic and needs a new pack; its accuracy comes first.
+
+DELTANET IN A DRAFT'S LAUNCH (k4_g16_few). Two to eight columns walked all sixteen positions of a group, twice when they crossed into
+the next. Now only the new ones are walked, and sixteen rows of the tensor cores take eight keys and eight queries in one pass over the
+state. Same floats. A launch in ms, the general kernel and this one: 2 columns 2.936 -> 2.837, 3: 3.197 -> 3.104, 4: 3.420 -> 3.337,
+5: 3.796 -> 3.752, 8: 4.406 -> 4.374. The twenty prompts: 3,644 -> 3,587 us a round, 634 -> 645 tok/s. Over HTTP a lone stream
+763 -> 781 tok/s (two servers each), four and eight at once as before; 48 of 48 replies the same, 7a88816f and 24937717 as before.
+Q4_G16FW=0 brings the general kernel back.
+
+A REPLY WITHOUT NUMBERS ENDS. When nothing wins the argmax the card now also sets a word in the host's memory, and the server ends that
+reply with an error (500, or an error event in a stream) and forgets what it kept of the conversation, in all three servers. Tried with a
+build that counts the comma as such a pick: whole and streamed, cold and from a kept conversation, and the next request is served.

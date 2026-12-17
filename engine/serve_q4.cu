@@ -140,6 +140,7 @@ struct Server4 {
     FILE *idlog = getenv("ENGINE_IDLOG") ? fopen(getenv("ENGINE_IDLOG"), "a") : nullptr;
     FILE *dlog = getenv("ENGINE_DRAFTLOG") ? fopen(getenv("ENGINE_DRAFTLOG"), "w") : nullptr;   // a block a line: columns that held, then each guess's share
     std::vector<Keep4> keeps; std::vector<Reset4> rtab; long long nkeep = 0, nresumed = 0, nspared = 0; int IMS = -1;
+    volatile int *lost = nullptr;                            // q4's lost_word
     Keep4 ax; int axb = -1; std::shared_ptr<Run4> said; long long nahead_read = 0; static constexpr int AHEADW = 512;   // said: the last chat reply, not read ahead yet
     double ahead_ms = getenv("ENGINE_AHEAD_MS") ? atof(getenv("ENGINE_AHEAD_MS")) : 10.0;
     std::vector<int> lastpick, cur;                          // per slot its last pick; the slots of the launch in flight, in column order
@@ -176,6 +177,7 @@ struct Server4 {
         CK(cudaMemcpy(ctl_dev, dev.data(), Bmax * sizeof(C4), cudaMemcpyHostToDevice));
         k4s_apply<<<1, Bmax, 0, e.s>>>(ctl_dev, e.ctl, e.hold, e.posd, e.hist);
         CK(cudaDeviceSynchronize());
+        lost = ::lost_word();
         CK(cudaHostAlloc(&gate_host, 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&gate_dev, gate_host, 0)); *gate_host = 0;
         CK(cudaHostAlloc(&cgate_host, 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&cgate_dev, cgate_host, 0)); *cgate_host = 0;
         CK(cudaMalloc(&cctr_dev, sizeof(int))); CK(cudaMemset(cctr_dev, 0, sizeof(int))); cgate_on = cgate_on && e.hostrows;
@@ -457,6 +459,16 @@ struct Server4 {
         call_delta(r, named, args);
     }
     void flush(Run4 &r) { std::string piece; r.u8.push("", piece, true); if (r.phase < 2) text(r, r.phase, piece); r.u8 = Utf8Stream(); }
+    // The model's numbers are gone (lost_word): the client is told, and nothing that slot has kept is used again.
+    void fail(Run4 &r) {
+        r.finished = true; fprintf(stderr, "[serve] %s: no logit was a number after %d tokens\n", r.job->id.c_str(), r.produced);
+        if (r.job->conn < 0) { printf("REQ %s: lost\n", r.job->id.c_str()); return; }
+        const std::string body = "{\"error\":{\"message\":\"the model's output was not a number; the reply ends here\",\"type\":\"server_error\"}}";
+        std::string o;
+        if (r.job->stream) { frame(o, body); o += "0\r\n\r\n"; }
+        else { char h[160]; snprintf(h, sizeof h, "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: keep-alive\r\n\r\n", body.size()); o = h; o += body; }
+        post(r, std::move(o), true);
+    }
     void finish(Run4 &r, const char *why) {
         flush(r); r.finished = true;
         if (idlog) {                                         // ENGINE_IDLOG: a request a line, prompt and reply ids, for training the drafter
@@ -525,6 +537,10 @@ struct Server4 {
     }
     bool token(const std::shared_ptr<Run4> &rp, int t, bool limit) {
         Run4 &r = *rp; std::string tb, piece;
+        if (!t && *lost) {
+            *lost = 0; keeps[r.slot].ok = false; if (axb == r.slot) ax.ok = false;
+            fail(r); if (slots[r.slot].run == rp) slots[r.slot].run.reset(); return true;
+        }
         if (!r.produced) r.t1 = clk::now();
         ++r.produced; ++ntok; r.ids.push_back(t);
         const bool eos = !r.job->ignore_eos && (tok.is_eos(t) || t == END);
