@@ -5,21 +5,22 @@
 layout(local_size_x_id = 0) in;
 layout(constant_id = 1) const int K = 8192;
 layout(constant_id = 2) const int NB = 2;
-layout(push_constant, std430) uniform Push { F rot; F mx; U x8; F2 xt; };
+layout(push_constant, std430) uniform Push { F rot; F mx; U x8; F2 xt; Step st; };
 shared int sums[32];
 void main() {
-    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x);
+    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), col = int(gl_WorkGroupID.y);
+    if (col >= st.c[0].n) return;
     float m = 0;
-    [[unroll]] for (int i = 0; i < NB; ++i) m = max(m, mx.v[i]);
+    [[unroll]] for (int i = 0; i < NB; ++i) m = max(m, mx.v[col * NB + i]);
     precise const float inv = m > 0 ? 127.0 / m : 0.0;
     int sum = 0;
     for (int w = id; w < K / 4; w += P) {
         uint v = 0;
-        [[unroll]] for (int j = 0; j < 4; ++j) { const int q = int(roundEven(rot.v[w * 4 + j] * inv)); sum += q; v |= uint(q & 255) << (8 * j); }
-        x8.v[(w & ~127) + (w & 3) * 32 + ((w >> 2) & 31)] = v;
+        [[unroll]] for (int j = 0; j < 4; ++j) { const int q = int(roundEven(rot.v[col * K + w * 4 + j] * inv)); sum += q; v |= uint(q & 255) << (8 * j); }
+        x8.v[col * (K / 4) + (w & ~127) + (w & 3) * 32 + ((w >> 2) & 31)] = v;
     }
     sum = subgroupAdd(sum);
     if (subgroupElect()) sums[gl_SubgroupID] = sum;
     barrier();
-    if (id == 0) { for (int i = 1; i < int(gl_NumSubgroups); ++i) sum += sums[i]; precise const float sc = m * (1.0 / 127.0); xt.v[0] = vec2(intBitsToFloat(sum), sc); }
+    if (id == 0) { for (int i = 1; i < int(gl_NumSubgroups); ++i) sum += sums[i]; precise const float sc = m * (1.0 / 127.0); xt.v[col] = vec2(intBitsToFloat(sum), sc); }
 }

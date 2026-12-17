@@ -1,0 +1,17 @@
+Prompts in wide launches, on the Radeon in a desktop Ryzen (2 compute units, RDNA 2), the two test models, 2026-12-17.
+What is checked here is the arithmetic. The speeds say nothing about a Z13.
+
+The state a prompt leaves (convolution, DeltaNet, keys, values, index, n-gram ring) and the logits after it, against reading the same prompt
+a token a launch: the same, bit for bit, in every case.
+  512 wide, 8 layers:         5, 24, 100, 300 tokens in launches of 8 and 64; 700 in 16, 32, 64, 128 and 256; 2,500 and 9,000 in 64
+  the real widths, 4 layers:  5, 24, 100, 300 tokens in launches of 8 and 64; 2,500 and 9,000 in 64
+Past 32 tokens the sparse attention chooses blocks in both (their budget is 8 blocks of 4).
+
+Launches of 64 against tools/q4_ref.py --force, 200 tokens, same input to every layer:
+  512 wide:         median difference 7.5e-08, largest 3.3e-02; 2 of 1,600 layers with another expert; logits within 3e-09
+  the real widths:  median difference 5.5e-07, largest 3.2e-02; 1 of 800 layers with another expert; logits within 2e-06
+The second build, read a token at a time, gives 6.8e-08 / 1.5e-02 and 7.2e-04 / 2.3e-02 on the same tokens: the differences are int8 roundings that fall the other way.
+Written on past the fifth or fourth token the two builds' texts part for that reason.
+
+Tokens/s of the 9,000 tokens: 383 -> 1,083 (512 wide), 83 -> 289 (the real widths).
+Not checked: the real weights, which were left for the Z13.

@@ -1,7 +1,7 @@
 #version 460
 // End of a residual gate: x = mean over the streams of sigmoid(up * silu(down)) * hn, and the weights the sublayer's
-// output is written back with. y holds the gate's product: R values of down, then HC of inject. up is bf16 [HC H][R].
-// A subgroup takes one h: HC rows of R values, 16 bytes a lane and load.
+// output is written back with. y holds the gate's product, YS values a column: R of down, then HC of inject. up is bf16
+// [HC H][R]. A subgroup takes one h for NO columns: HC rows of R values, 16 bytes a lane and load.
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 layout(local_size_x_id = 0) in;
@@ -9,26 +9,34 @@ layout(constant_id = 1) const int H = 2048;
 layout(constant_id = 2) const int HC = 4;
 layout(constant_id = 3) const int R = 256;
 layout(constant_id = 4) const int INJ = 1;
-layout(push_constant, std430) uniform Push { F y; F hn; U4 up; F x; F inj; };
-shared float a[R];
+layout(constant_id = 5) const int YS = 272;
+layout(constant_id = 6) const int NO = 1;
+layout(push_constant, std430) uniform Push { F y; F hn; U4 up; F x; F inj; Step st; };
+shared float a[R * NO];
 void main() {
-    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), lane = int(gl_SubgroupInvocationID), NS = int(gl_NumSubgroups);
-    for (int i = id; i < R; i += P) a[i] = silu(y.v[i] / float(HC));
+    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), lane = int(gl_SubgroupInvocationID), NS = int(gl_NumSubgroups), c0 = int(gl_WorkGroupID.y) * NO;
+    if (c0 >= st.c[0].n) return;
+    for (int i = id; i < R * NO; i += P) a[i] = silu(y.v[(c0 + i / R) * YS + i % R] / float(HC));
     barrier();
     const int h = int(gl_WorkGroupID.x) * NS + int(gl_SubgroupID);
-    if (INJ != 0 && gl_WorkGroupID.x == 0 && id < HC) inj.v[id] = 2.0 * sigm(y.v[R + id] / float(HC));
+    if (INJ != 0 && gl_WorkGroupID.x == 0 && id < HC * NO) inj.v[c0 * HC + id] = 2.0 * sigm(y.v[(c0 + id / HC) * YS + R + id % HC] / float(HC));
     if (h >= H) return;
-    float d[HC];
+    float v[NO];
+    [[unroll]] for (int o = 0; o < NO; ++o) v[o] = 0;
     [[unroll]] for (int s = 0; s < HC; ++s) {
-        d[s] = 0;
+        float d[NO];
+        [[unroll]] for (int o = 0; o < NO; ++o) d[o] = 0;
         for (int i = lane; i < R / 8; i += 32) {
             const uvec4 w = up.v[(s * H + h) * (R / 8) + i];
-            [[unroll]] for (int j = 0; j < 4; ++j) d[s] += uintBitsToFloat(w[j] << 16) * a[i * 8 + 2 * j] + uintBitsToFloat(w[j] & 0xFFFF0000u) * a[i * 8 + 2 * j + 1];
+            [[unroll]] for (int j = 0; j < 4; ++j) {
+                const float lo = uintBitsToFloat(w[j] << 16), hi = uintBitsToFloat(w[j] & 0xFFFF0000u);
+                [[unroll]] for (int o = 0; o < NO; ++o) { precise const float e = d[o] + (lo * a[o * R + i * 8 + 2 * j] + hi * a[o * R + i * 8 + 2 * j + 1]); d[o] = e; }
+            }
         }
-        d[s] = subgroupAdd(d[s]);
+        [[unroll]] for (int o = 0; o < NO; ++o) {
+            const float t = subgroupAdd(d[o]);
+            if (lane == 0) { precise const float e = v[o] + sigm(t) * hn.v[((c0 + o) * HC + s) * H + h]; v[o] = e; }
+        }
     }
-    if (lane != 0) return;
-    float v = 0;
-    [[unroll]] for (int s = 0; s < HC; ++s) v += sigm(d[s]) * hn.v[s * H + h];
-    x.v[h] = v / float(HC);
+    if (lane == 0) [[unroll]] for (int o = 0; o < NO; ++o) x.v[(c0 + o) * H + h] = v[o] / float(HC);
 }

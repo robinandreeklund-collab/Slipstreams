@@ -1,8 +1,8 @@
 # Slipstream in Vulkan, for the ROG Flow Z13
 
 Qwen4-35B-A3B on the Radeon 8060S of a Ryzen AI Max+ 395, on the same weight files as the CUDA engine. It is a command
-line program that takes tokens and gives tokens: one stream, one token a step, prompts included. There is no server, no wide
-reading of prompts and no drafter yet. What is checked and what is not: the last table of [Z13-PLAN.md](../Z13-PLAN.md).
+line program that takes tokens and gives tokens: one stream, a token a step, and
+prompts up to 64 tokens a launch. There is no server and no drafter yet. What is checked and what is not: the last table of [Z13-PLAN.md](../Z13-PLAN.md).
 
 ## What it needs
 
@@ -38,6 +38,9 @@ vk\q4vk.exe packed-q4 s4 --test
 `--test` asks for the capital of Sweden in one sentence, compares the 8 tokens of the answer with the reference's and
 generates on, 200 tokens in all, for the time of a step. Other options are at the top of [q4vk.cpp](q4vk.cpp); `--profile` gives the time by stage.
 
+`--read 500,4000 --same 500 --file prompt.txt` times prompts of those lengths, taken from a file of token ids, and reads those up to 500 tokens once more a
+token at a time: the state and the logits must be the same, bit for bit. `--widths 1,8,64` are the launches to record.
+
 Speed depends on ASUS's profile (Silent, Performance, Turbo) and on the charger. Say which when you give a number.
 
 ## The files
@@ -54,7 +57,7 @@ Speed depends on ASUS's profile (Silent, Performance, Turbo) and on the charger.
 The whole step against the reference, layer by layer on the same input:
 
 ```
-vk\q4vk.exe <packed> <tag> --tokens 1,2,3 --new 20 --hs hs.f32 --dump vk.json
+vk\q4vk.exe <packed> <tag> --tokens 1,2,3 --new 20 --widths 1 --hs hs.f32 --dump vk.json
 python tools/q4_ref.py <original model> --q <packed> <tag> --tokens 1,2,3 --new 20 --force hs.f32 --dump ref.json
 python tools/compare_q4.py ref.json vk.json
 ```

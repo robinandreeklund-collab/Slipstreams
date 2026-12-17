@@ -9,26 +9,28 @@ layout(constant_id = 2) const int E = 256;
 layout(constant_id = 3) const int TOPK = 8;
 layout(constant_id = 4) const int PART = 0;
 layout(constant_id = 5) const int BF = 0;                    // 1: the rows are bf16
-layout(push_constant, std430) uniform Push { F4 r; F4 x; F logit; U jobs; F w; };
+layout(push_constant, std430) uniform Push { F4 r; F4 x; F logit; U jobs; F w; Step st; };
 shared float l[PART == 0 ? 1 : E];
 shared float best[TOPK];
 shared int who[TOPK];
 void main() {
+    const int col = int(gl_WorkGroupID.y), x0 = col * (H / 4);
+    if (col >= st.c[0].n) return;
     if (PART == 0) {
         const int e = int(gl_WorkGroupID.x) * int(gl_NumSubgroups) + int(gl_SubgroupID), lane = int(gl_SubgroupInvocationID);
         if (e >= E) return;
         float d = 0;
-        if (BF == 0) for (int i = lane; i < H / 4; i += 32) d += dot(r.v[e * (H / 4) + i], x.v[i]);
+        if (BF == 0) for (int i = lane; i < H / 4; i += 32) d += dot(r.v[e * (H / 4) + i], x.v[x0 + i]);
         else for (int i = lane; i < H / 8; i += 32) {
-            const uvec4 w = floatBitsToUint(r.v[e * (H / 8) + i]); const vec4 a = x.v[2 * i], b = x.v[2 * i + 1];
+            const uvec4 w = floatBitsToUint(r.v[e * (H / 8) + i]); const vec4 a = x.v[x0 + 2 * i], b = x.v[x0 + 2 * i + 1];
             d += dot(uintBitsToFloat(uvec4(w.x << 16, w.x & 0xFFFF0000u, w.y << 16, w.y & 0xFFFF0000u)), a) + dot(uintBitsToFloat(uvec4(w.z << 16, w.z & 0xFFFF0000u, w.w << 16, w.w & 0xFFFF0000u)), b);
         }
         d = subgroupAdd(d);
-        if (lane == 0) logit.v[e] = d;
+        if (lane == 0) logit.v[col * E + e] = d;
         return;
     }
     const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x);
-    for (int e = id; e < E; e += P) l[e] = logit.v[e];
+    for (int e = id; e < E; e += P) l[e] = logit.v[col * E + e];
     barrier();
     for (int e = id; e < E; e += P) {                        // an expert's rank is how many come before it
         const float me = l[e]; int rank = 0;
@@ -39,5 +41,5 @@ void main() {
     if (id >= TOPK) return;
     float z = 0;                                             // the shares among the chosen do not need the sum over all
     [[unroll]] for (int k = 0; k < TOPK; ++k) z += exp(best[k] - best[0]);
-    jobs.v[id] = uint(who[id]); w.v[id] = exp(best[id] - best[0]) / z;
+    jobs.v[col * TOPK + id] = uint(who[id]); w.v[col * TOPK + id] = exp(best[id] - best[0]) / z;
 }

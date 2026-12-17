@@ -1,7 +1,10 @@
-// Qwen4-35B-A3B in Vulkan: one stream, one token a step. The weights are the files engine/pack_q4.py wrote, the sizes
-// come from dims.txt when the model is opened (as specialization constants, so one program runs every size), and the
-// arithmetic is that of tools/q4_ref.py --q. The step is recorded once and submitted for every token; what changes from
-// token to token is in StepIn and in the n-gram rows, which the processor looks up.
+// Qwen4-35B-A3B in Vulkan: one stream. The weights are the files engine/pack_q4.py wrote, the sizes come from dims.txt
+// when the model is opened (as specialization constants, so one program runs every size), and the arithmetic is that of
+// tools/q4_ref.py --q.
+//
+// A launch takes the next n tokens, a column each. It is recorded once for every width B and submitted for any n <= B; what
+// changes from launch to launch is in ColIn and in the n-gram rows, which the processor looks up. One column and many run the
+// same kernels, and the order of every sum within a column is the same, so a prompt leaves the same state however it was cut.
 #pragma once
 #include "vk.h"
 #include "build/kernels.h"
@@ -12,18 +15,18 @@
 #include <map>
 #include <thread>
 
-struct StepIn { int pos, tok, done, pad; uint32_t igroups[4], sgroups[4]; float c[64], s[64], bc[64], bs[64]; };
+struct ColIn { int pos, tok, done, n, base, odd, p0, p1; float c[64], s[64], bc[64], bs[64]; };
 
 static void die(const char *a, const std::string &b = "") { fprintf(stderr, "%s%s\n", a, b.c_str()); exit(1); }
 
 // Memory handed out in pieces of a few large allocations. Everything starts as zeros.
 struct Arena {
     Gpu &g; bool host; std::vector<Buf> all; size_t used = 0;
-    struct At { VkDeviceAddress a = 0; void *p = nullptr; size_t n = 0; };
+    struct At { VkDeviceAddress a = 0; void *p = nullptr; size_t n = 0; VkBuffer b = VK_NULL_HANDLE; size_t off = 0; };
     At get(size_t n) {
         n = (n + 255) & ~(size_t)255;
         if (all.empty() || used + n > all.back().n) { all.push_back(g.alloc(std::max(n, (size_t)32 << 20), host)); memset(all.back().p, 0, all.back().n); used = 0; }
-        At r = {all.back().a + used, (char *)all.back().p + used, n}; used += n; return r;
+        At r = {all.back().a + used, (char *)all.back().p + used, n, all.back().b, used}; used += n; return r;
     }
     ~Arena() { for (auto &b : all) g.free(b); }
 };
@@ -101,10 +104,11 @@ struct Qwen4 {
     Gpu &g; std::map<std::string, double> dim; Blob w, d; Ngram ng; Arena mem{g, false}, back{g, true}; std::map<std::string, Kernel> kern;
     int H, HC, R, L, V, KH, VH, LD, QH, KVH, HD, ROT, IH, ID, BB, RATIO, E, TOPK, I, SI, PLE, NGRAM, HEADS, EOS, ctx = 0, pos = 0; uint32_t eps = 0; double theta = 0;
     std::vector<int> hist; std::vector<float> inv; std::vector<Arena::At> state;
-    VkBuffer in_buf = VK_NULL_HANDLE; size_t in_off = 0; Arena::At st, hs, l, pick, jobs, router; bool rbf = false; int sl_min = 160, sl_experts = 0; bool old_wait = false, merge = true; StepIn *in = nullptr; float *emb = nullptr;
-    std::vector<Rec *> recs; std::vector<std::string> lab; bool trace = false, prof = false;
+    Arena::At st, ind, args, hs, l, pick, router, alljobs, lists; bool rbf = false; int sl_min = 160, sl_experts = 0, odd = 0, RN = 0; ColIn *in = nullptr; float *emb = nullptr;
+    struct Launch { int B, NO; std::vector<Rec *> body, tail; std::vector<std::string> lab, tlab; }; std::vector<Launch> launches;      // widths, ascending; tail: the logits of the last column
+    bool trace = false, prof = false, merge = false;
     explicit Qwen4(Gpu &gpu) : g(gpu) {}
-    ~Qwen4() { vkDeviceWaitIdle(g.dev); for (auto r : recs) delete r; for (auto &k : kern) g.free(k.second); for (auto &b : w.seg) g.free(b); for (auto &b : d.seg) g.free(b); }
+    ~Qwen4() { vkDeviceWaitIdle(g.dev); for (auto &u : launches) { for (auto q : u.body) delete q; for (auto q : u.tail) delete q; } for (auto &k : kern) g.free(k.second); for (auto &b : w.seg) g.free(b); for (auto &b : d.seg) g.free(b); }
 
     int D(const char *n) const { const auto i = dim.find(n); if (i == dim.end()) die("dims.txt lacks ", n); return (int)i->second; }
     const Kernel &K(const char *name, const uint32_t *code, size_t bytes, uint32_t push, const std::vector<uint32_t> &spec) {
@@ -113,8 +117,9 @@ struct Qwen4 {
     }
 #define KN(name, P, ...) K(#name, spv_##name, sizeof spv_##name, sizeof(P), {__VA_ARGS__})
 
-    // tr: a submit a layer instead of one for the step, and what the processor compares in memory it reads fast.
-    void open(const std::string &dir, const std::string &tag, int context, bool tr = false, bool profile = false) {
+    // widths: the launches to record, each with the vectors a product takes at once. tr: a submit a layer, and what the processor
+    // compares in memory it reads fast.
+    void open(const std::string &dir, const std::string &tag, int context, std::vector<std::pair<int, int>> widths, bool tr = false, bool profile = false) {
         trace = tr; prof = profile; FILE *f = fopen((dir + "/dims.txt").c_str(), "r"); if (!f) die("cannot open dims.txt in ", dir);
         char tok[256]; while (fscanf(f, "%255s", tok) == 1) { char *q = strchr(tok, '='); if (!strncmp(tok, "-DQ4_", 5) && q) { *q = 0; dim[tok + 5] = atof(q + 1); } } fclose(f);
         H = D("H"); HC = D("HC"); R = D("R"); L = D("LAYERS"); V = D("V"); KH = D("KH"); VH = D("VH"); LD = D("LD"); QH = D("QH"); KVH = D("KVH"); HD = D("HD"); ROT = D("ROT"); IH = D("IH"); ID = D("ID");
@@ -124,7 +129,8 @@ struct Qwen4 {
         ctx = (context + RATIO - 1) / RATIO * RATIO;
         for (int i = 0; i < ROT; i += 2) inv.push_back(1.0f / powf((float)theta, (float)i / (float)ROT));
         d.open(g, dir + "/q4-dense"); w.open(g, dir + "/q-" + tag); ng.open(dir, H / (2 * HEADS), (uint64_t)dim.at("NGRAM_ROWS"));
-        pack_router(); st = mem.get(sizeof(StepIn)); in = (StepIn *)st.p; in_buf = mem.all.back().b; in_off = mem.used - st.n; record(); reset();
+        pack_router(); std::sort(widths.begin(), widths.end()); if (widths.empty() || widths[0].first != 1) die("the launches need one of a single column");
+        room(widths.back().first); for (auto &v : widths) { layer_at = 0; record(v.first, std::min(v.first, v.second)); } reset();
     }
     // The router's rows as bf16, half the bytes, if that loses nothing: the real model's were bf16 to begin with.
     void pack_router() {
@@ -135,117 +141,166 @@ struct Qwen4 {
         }
         if (rbf) { router = mem.get(v.size() * 2); memcpy(router.p, v.data(), v.size() * 2); }
     }
-    void reset() { for (auto &s : state) memset(s.p, 0, s.n); hist.assign(NGRAM - 1, EOS); pos = 0; }
+    void reset() { for (auto &s : state) memset(s.p, 0, s.n); hist.assign(NGRAM - 1, EOS); pos = odd = 0; }
 
     // ---- recording ----
-    Rec *r = nullptr;
-    void stamp(const char *n) { if (prof) { r->stamp(); lab.push_back(n); } }
-    void then(const char *n) { r->wait(old_wait); stamp(n); }        // what follows needs what came before; with a profile, the time goes to n
+    Rec *r = nullptr; std::vector<Rec *> *into = nullptr; std::vector<std::string> *lab = nullptr; int B = 1, NO = 1;
+    void stamp(const char *n) { if (prof) { r->stamp(); lab->push_back(n); } }
+    void then(const char *n, bool ind_args = false) { r->wait(ind_args); stamp(n); }    // what follows needs what came before; with a profile, the time goes to n
+    void begin() { r = new Rec(g, prof ? 4096 : 1); into->push_back(r); stamp("start"); }
     struct PMM { VkDeviceAddress T, x8, xt, srow, y; int N, K, ystride, pad; VkDeviceAddress jobs; };
-    struct PEM { VkDeviceAddress x, sign, x8, xt; int stride, pad; };
+    struct PEM { VkDeviceAddress x, sign, x8, xt; int stride, per; VkDeviceAddress st; };
     template <int N> struct PA { VkDeviceAddress a[N]; };
-    // y = matrix x. njobs > 0: the matrices jobs names, N rows each; xj: each with a vector of its own.
-    void mm(const std::string &m, VkDeviceAddress x8, VkDeviceAddress xt, VkDeviceAddress y, int N = 0, int njobs = 0, bool xj = false) {
-        const size_t rows = w.at(m + ".R").n / 4, k = w.at(m + ".G").n / 4, q = w.at(m + ".Q").n; const int code = q == rows * k / 2 ? 4 : q == rows * k * 7 / 16 ? 3 : 0;
-        if (!code) die("a code this engine does not have: ", m); if (!N) N = (int)rows;
-        uint32_t SL = 1; while (SL < 8 && SL * 2 <= k / 512 && N / 16 * std::max(njobs, 1) * (int)SL < sl_min) SL *= 2;    // a wide part needs enough subgroups to go around
-        if (njobs && sl_experts) SL = std::min<uint32_t>(sl_experts, (uint32_t)(k / 512));
-        r->run(KN(mmq, PMM, 32 * SL, (uint32_t)code, SL, 1, njobs ? 1u : 0u, xj ? 1u : 0u), PMM{w.a(m + ".Q"), x8, xt, w.a(m + ".R"), y, N, (int)k, N, 0, jobs.a}, N / 16, std::max(njobs, 1));
+    uint32_t rows_of(const std::string &m) const { return (uint32_t)(w.at(m + ".R").n / 4); }
+    // y = matrix x, for every column, or (N rows of it an expert) for the experts the columns chose: x and y number j are job j's, or
+    // with xj false x is the job's column's.
+    void mm(const std::string &m, VkDeviceAddress x8, VkDeviceAddress xt, VkDeviceAddress y, int N = 0, bool xj = false, VkDeviceAddress jobs = 0) {
+        const size_t rows = rows_of(m), k = w.at(m + ".G").n / 4, q = w.at(m + ".Q").n; const int code = q == rows * k / 2 ? 4 : q == rows * k * 7 / 16 ? 3 : 0; const bool ex = N != 0;
+        if (!code) die("a code this engine does not have: ", m); if (!ex) N = (int)rows;
+        const int many = ex ? B * TOPK / NO : (B + NO - 1) / NO;
+        uint32_t SL = 1; while (SL < 8 && SL * 2 <= k / 512 && N / 16 * many * (int)SL < sl_min) SL *= 2;              // a wide part needs enough subgroups to go around
+        if (ex && sl_experts) SL = std::min<uint32_t>(sl_experts, (uint32_t)(k / 512));
+        const uint32_t mode = ex ? B == 1 ? 1 : 2 : B == 1 ? 0 : 3; if (!ex) jobs = st.a;
+        const Kernel &kn = KN(mmq, PMM, 32 * SL, (uint32_t)code, SL, (uint32_t)NO, mode, xj ? 1u : 0u, (uint32_t)TOPK);
+        const PMM p = {w.a(m + ".Q"), x8, xt, w.a(m + ".R"), y, N, (int)k, N, 0, mode == 2 ? lists.a : jobs};
+        if (mode == 2) r->run_at(kn, p, args.b, args.off + (xj ? 16 : 0)); else r->run(kn, p, N / 16, ex ? TOPK : many);
     }
     void emit(const std::string &m, VkDeviceAddress x, VkDeviceAddress x8, VkDeviceAddress xt, bool act = false, int n = 1) {
-        const int k = (int)(w.at(m + ".G").n / 4); r->run(KN(emit, PEM, 256, (uint32_t)k, act ? 1u : 0u), PEM{x, w.a(m + ".G"), x8, xt, act ? 2 * k : k, 0}, n);
+        const int k = (int)(w.at(m + ".G").n / 4); r->run(KN(emit, PEM, 256, (uint32_t)k, act ? 1u : 0u), PEM{x, w.a(m + ".G"), x8, xt, act ? 2 * k : k, n, st.a}, n * B);
     }
-    struct Tmp { VkDeviceAddress hn, rot, mx, x8, xt, y, x, inj, o, yg, yg2, x8b, xtb, x8s, xts, yd, ysh, sg, we, qkv, qn, iq, score, list, emb, rl; } t;
+    struct Tmp { VkDeviceAddress hn, rot, mx, x8, xt, y, x, inj, o, yg, yg2, x8b, xtb, x8s, xts, yd, ysh, sg, we, qkv, qn, iq, score, list, aw, emb, rl, gv, best; } t;
     void gate(const std::string &n, bool inj) {
-        const uint32_t W = HC * H, B = std::min(W, 4096u);
-        r->run(KN(q4_gate_in, PA<11>, 256, (uint32_t)H, B, eps, (uint32_t)HC, (uint32_t)TOPK, (uint32_t)pend), PA<11>{hs.a, d.a(n + "hcn"), w.a(n + "mix.G"), t.hn, t.rot, t.mx, t.inj, pend == 2 ? t.yd : t.y, t.we, t.ysh, t.sg}, W / B); then("gate in"); landed();
-        r->run(KN(q4_quant, PA<4>, 256, W, W / B), PA<4>{t.rot, t.mx, t.x8, t.xt}, 1); then("gate in");
+        const uint32_t W = HC * H, KB = std::min(W, 4096u);
+        r->run(KN(q4_gate_in, PA<12>, 256, (uint32_t)H, KB, eps, (uint32_t)HC, (uint32_t)TOPK, (uint32_t)pend), PA<12>{hs.a, d.a(n + "hcn"), w.a(n + "mix.G"), t.hn, t.rot, t.mx, t.inj, pend == 2 ? t.yd : t.y, t.we, t.ysh, t.sg, st.a}, W / KB, B); then("gate in"); landed();
+        r->run(KN(q4_quant, PA<5>, 256, W, W / KB), PA<5>{t.rot, t.mx, t.x8, t.xt, st.a}, 1, B); then("gate in");
         mm(n + "mix", t.x8, t.xt, t.y); then("gate down");
-        r->run(KN(q4_gate_out, PA<5>, 256, (uint32_t)H, (uint32_t)HC, (uint32_t)R, inj ? 1u : 0u), PA<5>{t.y, t.hn, d.a(n + "mixu"), t.x, t.inj}, (H + 7) / 8); then("gate up");
+        r->run(KN(q4_gate_out, PA<6>, 256, (uint32_t)H, (uint32_t)HC, (uint32_t)R, inj ? 1u : 0u, rows_of(n + "mix"), (uint32_t)NO), PA<6>{t.y, t.hn, d.a(n + "mixu"), t.x, t.inj, st.a}, (H + 7) / 8, (B + NO - 1) / NO); then("gate up");
     }
-    // A sublayer's output waits (pend 1: t.y, 2: the experts') for the next gate, which adds it to the streams as it reads them.
-    // Where something else reads the streams first, flush() adds it.
+    // A sublayer's output (pend 1: t.y, 2: the experts') is added to the streams by flush(); with merge it waits for the next gate,
+    // which adds it as it reads them. That saves a stage and was still 3.5 % slower on a Z13. A wide launch, and any with trace, is a submit a layer: Windows
+    // resets a driver that is busy for two seconds.
     int pend = 0; bool cut = false;
-    void done(int what) { pend = what; cut = trace && what == 2; if (!merge) flush(); }
-    void landed() { pend = 0; if (cut) { cut = false; r->end(); begin(); } }       // with trace, a submit ends when a layer's streams are whole
+    void done(int what) { pend = what; cut = (trace || B > 8) && what == 2; if (!merge) flush(); }
+    void landed() { pend = 0; if (cut) { cut = false; r->end(); begin(); } }
     void flush() {
-        if (pend == 1) r->run(KN(q4_write, PA<3>, 64, (uint32_t)H, (uint32_t)HC), PA<3>{hs.a, t.inj, t.y}, (HC * H + 63) / 64);
-        if (pend == 2) r->run(KN(q4_moe_out, PA<8>, 64, (uint32_t)H, (uint32_t)HC, (uint32_t)TOPK, 1), PA<8>{t.yd, t.we, t.ysh, 0, t.x, t.sg, t.inj, hs.a}, (H + 63) / 64);
+        if (pend == 1) r->run(KN(q4_write, PA<4>, 64, (uint32_t)H, (uint32_t)HC), PA<4>{hs.a, t.inj, t.y, st.a}, (HC * H + 63) / 64, B);
+        if (pend == 2) r->run(KN(q4_moe_out, PA<9>, 64, (uint32_t)H, (uint32_t)HC, (uint32_t)TOPK, 1), PA<9>{t.yd, t.we, t.ysh, 0, t.x, t.sg, t.inj, hs.a, st.a}, (H + 63) / 64, B);
         if (pend) { then("write"); landed(); }
     }
-    Arena::At keep(size_t n) { const auto a = mem.get(n); state.push_back(a); return a; }
+    // What the conversation leaves behind, layer by layer: made by the first recording, found again by the others.
+    struct Keep { Arena::At a[4]; }; std::vector<Keep> kept; size_t layer_at = 0;
+    Keep &keep(std::vector<size_t> n, size_t zeroed) {       // the first `zeroed` of them start every conversation as zeros
+        if (layer_at == kept.size()) { Keep k; for (size_t i = 0; i < n.size(); ++i) { k.a[i] = mem.get(n[i]); if (i < zeroed) state.push_back(k.a[i]); } kept.push_back(k); }
+        return kept[layer_at++];
+    }
     void gdn(int i) {
-        const std::string n = "L" + std::to_string(i) + "."; const int C = (2 * KH + VH) * LD; const auto ring = keep(3 * C * 4), S = keep((size_t)VH * LD * LD * 4);
+        const std::string n = "L" + std::to_string(i) + "."; const size_t C = (2 * KH + VH) * LD; const Keep &k = keep({6 * C * 4, (size_t)VH * LD * LD * 4}, 2);
         emit(n + "in", t.x, t.x8, t.xt); then("emit"); mm(n + "in", t.x8, t.xt, t.y); then("linear in");
-        const PA<10> p = {t.y, d.a(n + "convw"), ring.a, t.qkv, d.a(n + "a_log"), d.a(n + "dt_bias"), d.a(n + "gnorm"), S.a, t.o, st.a}; const uint32_t ld = LD, kh = KH, vh = VH;
-        r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 0, eps), p, 2 * KH + VH); then("linear state"); r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 1, eps), p, VH); then("linear state");
+        const PA<10> p = {t.y, d.a(n + "convw"), k.a[0].a, t.qkv, d.a(n + "a_log"), d.a(n + "dt_bias"), d.a(n + "gnorm"), k.a[1].a, t.o, st.a}; const uint32_t ld = LD, kh = KH, vh = VH, ps = rows_of(n + "in");
+        r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 0, eps, ps), p, 2 * KH + VH, B); then("linear state"); r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 1, eps, ps), p, VH); then("linear state");
+        r->run(KN(q4_gdn, PA<10>, ld, kh, vh, ld, 2, eps, ps), p, VH, B); then("linear state");
         emit(n + "out", t.o, t.x8, t.xt); then("emit"); mm(n + "out", t.x8, t.xt, t.y); then("linear out");
     }
     void attn(int i) {
-        const std::string n = "L" + std::to_string(i) + "."; const size_t kv = (size_t)ctx * KVH * HD * 4; const auto Kc = mem.get(kv), Vc = mem.get(kv), IG = mem.get((size_t)ctx / RATIO * ID * 4), raw = keep(RATIO * ID * 4);
+        const std::string n = "L" + std::to_string(i) + "."; const size_t kv = (size_t)ctx * KVH * HD * 4; const Keep &k = keep({(size_t)RN * ID * 4, kv, kv, (size_t)ctx / RATIO * ID * 4}, 1);
         emit(n + "qkv", t.x, t.x8, t.xt); then("emit"); mm(n + "qkv", t.x8, t.xt, t.y); then("attention in");
-        const PA<12> p = {t.y, d.a(n + "q_norm"), d.a(n + "k_norm"), d.a(n + "iq_norm"), d.a(n + "ik_norm"), t.qn, Kc.a, Vc.a, t.iq, raw.a, IG.a, st.a};
-        const uint32_t qh = QH, kvh = KVH, hd = HD, ih = IH, id = ID, rot = ROT, ra = RATIO, bb = BB;
-        r->run(KN(q4_attn_prep, PA<12>, hd, qh, kvh, hd, ih, id, rot, ra, 0, eps), p, QH + KVH); r->run(KN(q4_attn_prep, PA<12>, id, qh, kvh, hd, ih, id, rot, ra, 1, eps), p, IH + 1); then("attention");
-        r->run_at(KN(q4_iscore, PA<4>, 64, ih, id), PA<4>{t.iq, IG.a, t.score, st.a}, in_buf, in_off + offsetof(StepIn, igroups)); r->wait(old_wait);
-        r->run_at(KN(q4_iselect, PA<3>, 256, bb), PA<3>{t.score, t.list, st.a}, in_buf, in_off + offsetof(StepIn, sgroups)); then("attention");
-        r->run(KN(q4_attn, PA<7>, 256, qh, kvh, hd, bb, ra), PA<7>{t.qn, Kc.a, Vc.a, t.list, t.y, t.o, st.a}, QH); then("attention");
+        const VkDeviceAddress Kc = k.a[1].a, Vc = k.a[2].a, IG = k.a[3].a;
+        const PA<12> p = {t.y, d.a(n + "q_norm"), d.a(n + "k_norm"), d.a(n + "iq_norm"), d.a(n + "ik_norm"), t.qn, Kc, Vc, t.iq, k.a[0].a, IG, st.a};
+        const uint32_t qh = QH, kvh = KVH, hd = HD, ih = IH, id = ID, rot = ROT, ra = RATIO, bb = BB, ps = rows_of(n + "qkv"), rn = RN, sb = ctx / RATIO, sl = ((BB + 1) * RATIO + 255) / 256;
+        r->run(KN(q4_attn_prep, PA<12>, hd, qh, kvh, hd, ih, id, rot, ra, 0, eps, ps, rn), p, QH + KVH, B); r->run(KN(q4_attn_prep, PA<12>, id, qh, kvh, hd, ih, id, rot, ra, 1, eps, ps, rn), p, IH + 1, B); then("attention");
+        r->run_at(KN(q4_iscore, PA<4>, 64, ih, id, (uint32_t)NO, sb), PA<4>{t.iq, IG, t.score, st.a}, ind.b, ind.off); then("attention index");
+        r->run_at(KN(q4_iselect, PA<3>, 256, bb, sb), PA<3>{t.score, t.list, st.a}, ind.b, ind.off + 16); then("attention index");
+        const PA<8> q = {t.qn, Kc, Vc, t.list, t.y, t.o, t.aw, st.a};
+        r->run(KN(q4_attn, PA<8>, 256, qh, kvh, hd, bb, ra, ps, 0), q, KVH * sl, B); then("attention"); r->run(KN(q4_attn, PA<8>, 256, qh, kvh, hd, bb, ra, ps, 1), q, KVH, B); then("attention");
         emit(n + "o", t.o, t.x8, t.xt); then("emit"); mm(n + "o", t.x8, t.xt, t.y); then("attention out");
     }
     void moe(int i) {
-        const std::string n = "L" + std::to_string(i) + "."; const uint32_t h = H, hc = HC, k = TOPK;
-        const PA<8> p = {t.yd, t.we, t.ysh, d.a(n + "sgate"), t.x, t.sg, t.inj, hs.a};
-        emit(n + "sgu", t.x, t.x8, t.xt); const PA<5> q = {rbf ? router.a + (size_t)i * E * H * 2 : d.a(n + "router"), t.x, t.rl, jobs_at(i), t.we}; const uint32_t e = E;
-        r->run(KN(q4_router, PA<5>, 256, h, e, k, 0, rbf ? 1u : 0u), q, (E + 7) / 8);
-        r->run(KN(q4_moe_out, PA<8>, 256, h, hc, k, 0), p, 1); then("router"); jobs = {jobs_at(i), nullptr, 0};
-        r->run(KN(q4_router, PA<5>, 256, h, e, k, 1, 0), q, 1); mm(n + "sgu", t.x8, t.xt, t.yg2); then("router");
-        mm(n + "egu", t.x8, t.xt, t.yg, 2 * I, TOPK); then("experts up");
-        emit(n + "edown", t.yg, t.x8b, t.xtb, true, TOPK); emit(n + "sdown", t.yg2, t.x8s, t.xts, true); then("emit");
-        mm(n + "edown", t.x8b, t.xtb, t.yd, H, TOPK, true); mm(n + "sdown", t.x8s, t.xts, t.ysh); then("experts down"); done(2);
+        const std::string n = "L" + std::to_string(i) + "."; const uint32_t h = H, hc = HC, k = TOPK, e = E; const VkDeviceAddress jobs = jobs_at(i);
+        emit(n + "sgu", t.x, t.x8, t.xt); const PA<6> q = {rbf ? router.a + (size_t)i * E * H * 2 : d.a(n + "router"), t.x, t.rl, jobs, t.we, st.a};
+        r->run(KN(q4_router, PA<6>, 256, h, e, k, 0, rbf ? 1u : 0u), q, (E + 7) / 8, B);
+        r->run(KN(q4_moe_out, PA<9>, 256, h, hc, k, 0), PA<9>{t.yd, t.we, t.ysh, d.a(n + "sgate"), t.x, t.sg, t.inj, hs.a, st.a}, 1, B); then("router");
+        r->run(KN(q4_router, PA<6>, 256, h, e, k, 1, 0), q, 1, B); if (B == 1) mm(n + "sgu", t.x8, t.xt, t.yg2); then("router");
+        if (B > 1) { r->run(KN(q4_group, PA<4>, 256, e, k, (uint32_t)NO, (uint32_t)(2 * I / 16), h / 16), PA<4>{jobs, lists.a, args.a, st.a}, 1); mm(n + "sgu", t.x8, t.xt, t.yg2); then("router", true); }
+        mm(n + "egu", t.x8, t.xt, t.yg, 2 * I, false, jobs); then("experts up");
+        emit(n + "edown", t.yg, t.x8b, t.xtb, true, TOPK); emit(n + "sdown", t.yg2, t.x8s, t.xts, true); then("emit", B > 1);
+        mm(n + "edown", t.x8b, t.xtb, t.yd, H, true, jobs); mm(n + "sdown", t.x8s, t.xts, t.ysh); then("experts down"); done(2);
     }
-    Arena::At alljobs; VkDeviceAddress jobs_at(int i) const { return alljobs.a + (size_t)i * TOPK * 4; }
-    const uint32_t *experts(int i) const { return (const uint32_t *)alljobs.p + (size_t)i * TOPK; }
-    void begin() { r = new Rec(g, prof ? 4096 : 1); recs.push_back(r); stamp("start"); }
-    void record() {
-        Arena &o = trace ? back : mem; const int W = HC * H, C = (2 * KH + VH) * LD, in_rows = std::max({C + VH * LD + 2 * VH, QH * 2 * HD + 2 * KVH * HD + (IH + 1) * ID, 5 * H, R + 16});
-        hs = o.get(W * 4); l = o.get((size_t)V * 4); pick = back.get(4); alljobs = o.get((size_t)L * TOPK * 4);
-        const auto a = [&](size_t n) { return mem.get(n * 4).a; };
-        t.hn = a(W); t.rot = a(W); t.mx = a(16); t.x8 = a(std::max(W, 2 * H)); t.xt = a(2); t.y = a(in_rows + 16); t.x = a(H); t.inj = a(HC); t.o = a(std::max(VH * LD, QH * HD)); t.yg = a((size_t)TOPK * 2 * I); t.yg2 = a(2 * SI);
-        t.x8b = a((size_t)TOPK * I); t.xtb = a(2 * TOPK); t.x8s = a(SI); t.xts = a(2); t.yd = a((size_t)TOPK * H); t.ysh = a(H); t.sg = a(4); t.we = a(TOPK); t.qkv = a(C); t.qn = a(QH * HD); t.iq = a(IH * ID); t.score = a(ctx / RATIO + 1); t.list = a(BB); t.rl = a(E);
-        const auto em = mem.get(H * 4); t.emb = em.a; emb = (float *)em.p; jobs = {alljobs.a, nullptr, 0};
-        begin(); r->run(KN(q4_embed, PA<3>, 64, (uint32_t)H, (uint32_t)HC), PA<3>{d.a("embed"), hs.a, st.a}, (H + 63) / 64); then("embed");
+    size_t M = 1;                                            // the widest launch: what the buffers have room for
+    VkDeviceAddress jobs_at(int i) const { return alljobs.a + (size_t)i * M * TOPK * 4; }
+    const uint32_t *experts(int i, int col) const { return (const uint32_t *)alljobs.p + ((size_t)i * M + col) * TOPK; }
+    void room(int widest) {
+        M = widest; RN = (int)M + 12; Arena &o = trace ? back : mem; const size_t W = HC * H, C = (2 * KH + VH) * LD, in_rows = std::max({C + VH * LD + 2 * VH, (size_t)(QH * 2 * HD + 2 * KVH * HD + (IH + 1) * ID), (size_t)5 * H, (size_t)R + 16});
+        st = mem.get(M * sizeof(ColIn)); in = (ColIn *)st.p; ind = mem.get(32); args = mem.get(32); lists = mem.get((M * TOPK + E) * 2 * 4 + E * 64);
+        hs = o.get(M * W * 4); l = o.get((size_t)V * 4); pick = back.get(4); alljobs = o.get(L * M * TOPK * 4);
+        const auto a = [&](size_t n) { return mem.get(M * n * 4).a; };
+        t.hn = a(W); t.rot = a(W); t.mx = a(16); t.x8 = a(std::max(W, (size_t)2 * H) / 4); t.xt = a(2); t.y = a(in_rows + 16); t.x = a(H); t.inj = a(HC); t.o = a(std::max(VH * LD, QH * HD)); t.yg = a((size_t)TOPK * 2 * I); t.yg2 = a(2 * SI);
+        t.x8b = a((size_t)TOPK * I / 4); t.xtb = a(2 * TOPK); t.x8s = a(SI / 4); t.xts = a(2); t.yd = a((size_t)TOPK * H); t.ysh = a(H); t.sg = a(1); t.we = a(TOPK); t.qkv = a(C); t.qn = a(QH * HD); t.iq = a(IH * ID);
+        t.score = a(ctx / RATIO); t.list = a(BB); t.aw = a((size_t)QH * (BB + 1) * RATIO); t.rl = a(E); t.gv = a(W); t.best = mem.get((size_t)(V + 1023) / 1024 * 8).a;
+        const auto em = mem.get(M * H * 4); t.emb = em.a; emb = (float *)em.p;
+    }
+    void record(int columns, int at_once) {
+        launches.push_back({columns, at_once}); Launch &u = launches.back(); B = columns; NO = at_once; into = &u.body; lab = &u.lab; const uint32_t h = H, hc = HC;
+        begin(); r->run(KN(q4_embed, PA<3>, 64, h, hc, 0), PA<3>{d.a("embed"), hs.a, st.a}, (H + 63) / 64, B); then("embed");
         for (int i = 0; i < L; ++i) {
             const std::string n = "L" + std::to_string(i) + ".";
             if (i == PLE) {
-                flush();
+                flush(); const PA<9> p = {t.y, hs.a, d.a("ple.nkey"), d.a("ple.nquery"), d.a("ple.nconv"), d.a("ple.convw"), keep({(size_t)RN * HC * H * 4}, 1).a[0].a, t.gv, st.a};
                 emit("ple.kv", t.emb, t.x8, t.xt); then("n-gram"); mm("ple.kv", t.x8, t.xt, t.y); then("n-gram");
-                r->run(KN(q4_ple, PA<8>, 256, (uint32_t)H, (uint32_t)HC, eps), PA<8>{t.y, hs.a, d.a("ple.nkey"), d.a("ple.nquery"), d.a("ple.nconv"), d.a("ple.convw"), keep(9 * W * 4).a, st.a}, HC); then("n-gram");
+                r->run(KN(q4_ple, PA<9>, 256, h, hc, eps, 0, (uint32_t)RN), p, HC, B); then("n-gram"); r->run(KN(q4_ple, PA<9>, 256, h, hc, eps, 1, (uint32_t)RN), p, HC * H / 256, B); then("n-gram");
             }
             gate(n + "a.", true); if (i % 4 == 3) attn(i); else gdn(i); done(1); gate(n + "m.", true); moe(i);
         }
+        // The logits: of the last column, which first becomes column 0, and then as for one.
+        if (B > 1) flush();
+        if (B > 1) { r->end(); into = &u.tail; lab = &u.tlab; begin(); r->run(KN(q4_embed, PA<3>, 64, h, hc, 1), PA<3>{0, hs.a, st.a}, (H * HC + 63) / 64); then("head"); B = NO = 1; }
         gate("mixer.", false); emit("head", t.x, t.x8, t.xt); then("emit"); mm("head", t.x8, t.xt, l.a); then("head");
-        const PA<3> q = {l.a, mem.get((size_t)(V + 1023) / 1024 * 8).a, pick.a};
+        const PA<3> q = {l.a, t.best, pick.a};
         r->run(KN(q4_pick, PA<3>, 256, (uint32_t)V, 0), q, (V + 8191) / 8192); then("pick"); r->run(KN(q4_pick, PA<3>, 256, (uint32_t)V, 1), q, 1); then("pick"); r->end();
     }
 
     // ---- running ----
-    void rows(int tok) {                                     // the n-gram rows of the newest token (tools/q4_ref.py, ngram_rows)
-        hist.push_back(tok); const int64_t *mult = (const int64_t *)d.p("ple.mult"), *sz = (const int64_t *)d.p("ple.sizes"), *of = (const int64_t *)d.p("ple.offs"); const size_t n = hist.size();
-        uint64_t sh[3]; bool cut = false;
-        for (int s = 0; s < NGRAM; ++s) { cut = cut || (s > 0 && hist[n - 1 - s] == EOS); sh[s] = cut ? (uint64_t)EOS : (uint64_t)hist[n - 1 - s]; }
-        uint64_t m = sh[0] * (uint64_t)mult[0]; const int dw = H / (2 * HEADS);
-        for (int k = 2; k <= NGRAM; ++k) {
-            m ^= sh[k - 1] * (uint64_t)mult[k - 1];
-            for (int h = (k - 2) * HEADS; h < (k - 1) * HEADS; ++h) { int64_t q = (int64_t)m % sz[h]; if (q < 0) q += sz[h]; ng.row((uint64_t)(q + of[h]), emb + h * dw); }
-        }
+    // The n-gram rows of the launch's tokens (tools/q4_ref.py, ngram_rows), read by several threads when there are many: the
+    // table is a file Windows maps, so the first touch of a row is a read from the disk.
+    void rows(const int *tok, int n) {
+        const int64_t *mult = (const int64_t *)d.p("ple.mult"), *sz = (const int64_t *)d.p("ple.sizes"), *of = (const int64_t *)d.p("ple.offs"); const int dw = H / (2 * HEADS); const size_t n0 = hist.size();
+        hist.insert(hist.end(), tok, tok + n); std::atomic<int> at{0};
+        const auto work = [&] { for (int c; (c = at.fetch_add(1)) < n;) {
+            const size_t e = n0 + c; uint64_t sh[3]; bool cut = false;
+            for (int s = 0; s < NGRAM; ++s) { cut = cut || (s > 0 && hist[e - s] == EOS); sh[s] = cut ? (uint64_t)EOS : (uint64_t)hist[e - s]; }
+            uint64_t m = sh[0] * (uint64_t)mult[0];
+            for (int k = 2; k <= NGRAM; ++k) {
+                m ^= sh[k - 1] * (uint64_t)mult[k - 1];
+                for (int h = (k - 2) * HEADS; h < (k - 1) * HEADS; ++h) { int64_t q = (int64_t)m % sz[h]; if (q < 0) q += sz[h]; ng.row((uint64_t)(q + of[h]), emb + (size_t)c * H + h * dw); }
+            } } };
+        if (n < 16) work(); else { std::vector<std::thread> th; for (int i = 0; i < 16; ++i) th.emplace_back(work); for (auto &x : th) x.join(); }
     }
-    int step(int tok, const std::function<void(int)> &layer = nullptr) {
-        if (pos >= ctx) die("the context is full"); rows(tok);
-        in->pos = pos; in->tok = tok; in->done = (pos + 1) / RATIO; const bool sel = in->done > BB;
-        in->igroups[0] = sel ? (in->done + 63) / 64 : 0; in->igroups[1] = in->igroups[2] = 1; in->sgroups[0] = sel; in->sgroups[1] = in->sgroups[2] = 1;
-        const int bp = pos / RATIO * RATIO;
-        for (int i = 0; i < ROT / 2; ++i) { const float a = (float)pos * inv[i], b = (float)bp * inv[i]; in->c[i] = cosf(a); in->s[i] = sinf(a); in->bc[i] = cosf(b); in->bs[i] = sinf(b); }
-        for (size_t i = 0; i < recs.size(); ++i) { recs[i]->go(); if (layer && i < (size_t)L) layer((int)i); }
-        ++pos; return (int)*(const uint32_t *)pick.p;
+    using Seen = std::function<void(int layer, int n)>;      // after a layer, with trace: hs and experts hold its n columns
+    // The next n tokens in one launch; with logits, the token picked after the last of them.
+    int launch(const int *tok, int n, bool logits, const Seen &seen = nullptr, const std::function<void(const Launch &, bool)> &timed = nullptr) {
+        if (pos + n > ctx) die("the context is full"); const Launch *u = nullptr; for (auto &v : launches) if (v.B >= n) { u = &v; break; } if (!u) die("a launch wider than any recorded"); rows(tok, n);
+        for (int c = 0; c < n; ++c) {
+            ColIn &q = in[c]; const int p = pos + c, bp = p / RATIO * RATIO; q.pos = p; q.tok = tok[c]; q.done = (p + 1) / RATIO; q.n = n; q.base = pos; q.odd = odd;
+            for (int i = 0; i < ROT / 2; ++i) { const float a = (float)p * inv[i], b = (float)bp * inv[i]; q.c[i] = cosf(a); q.s[i] = sinf(a); q.bc[i] = cosf(b); q.bs[i] = sinf(b); }
+        }
+        const int most = (pos + n) / RATIO; const bool sel = most > BB; uint32_t *x = (uint32_t *)ind.p;     // few blocks: the attention reads them all
+        x[0] = sel ? (most + 63) / 64 : 0; x[1] = (n + u->NO - 1) / u->NO; x[2] = 1; x[4] = sel; x[5] = n; x[6] = 1;
+        for (size_t i = 0; i < u->body.size(); ++i) { u->body[i]->go(); if (seen && i < (size_t)L) seen((int)i, n); }
+        if (timed) timed(*u, false); if (logits) for (Rec *q : u->tail) q->go(); if (timed && logits) timed(*u, true);
+        pos += n; odd ^= 1; return (int)*(const uint32_t *)pick.p;
+    }
+    // What differs from another conversation's end, given as its copy(): nothing if the two left the same state, bit for bit.
+    std::vector<std::vector<char>> copy() const {
+        std::vector<std::vector<char>> r; const auto add = [&](const Arena::At &a, size_t off, size_t n) { r.emplace_back((const char *)a.p + off, (const char *)a.p + off + n); };
+        for (auto &k : kept) {
+            if (k.a[2].p) { add(k.a[0], 0, k.a[0].n); for (int i = 1; i < 3; ++i) add(k.a[i], 0, (size_t)pos * KVH * HD * 4); add(k.a[3], 0, (size_t)(pos / RATIO) * ID * 4); }
+            else if (k.a[1].p) { const size_t h = (size_t)3 * (2 * KH + VH) * LD * 4; add(k.a[0], odd * h, h); add(k.a[1], 0, k.a[1].n); }
+            else add(k.a[0], 0, k.a[0].n);
+        }
+        add(l, 0, (size_t)V * 4); return r;
+    }
+    int step(int tok, const Seen &seen = nullptr) { return launch(&tok, 1, true, seen); }
+    // A prompt, in launches of at most `widest`; gives the token after it.
+    int read(const std::vector<int> &tok, int widest = 1 << 30) {
+        widest = std::min(widest, launches.back().B); int next = 0; for (size_t i = 0; i < tok.size();) { const int n = (int)std::min<size_t>(widest, tok.size() - i); next = launch(&tok[i], n, i + n == tok.size()); i += n; } return next;
     }
 };

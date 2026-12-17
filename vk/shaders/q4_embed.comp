@@ -1,15 +1,17 @@
 #version 460
-// The token's embedding (bf16) as every one of the HC residual streams.
+// PART 0: a token's embedding (bf16) as every one of the HC residual streams. PART 1: the last column's streams to column 0.
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 layout(local_size_x_id = 0) in;
 layout(constant_id = 1) const int H = 2048;
 layout(constant_id = 2) const int HC = 4;
+layout(constant_id = 3) const int PART = 0;
 layout(push_constant, std430) uniform Push { U embed; F hs; Step st; };
 void main() {
-    const int h = int(gl_GlobalInvocationID.x);
-    if (h >= H) return;
-    const uint at = uint(st.tok) * uint(H / 2) + uint(h >> 1), w = embed.v[at];
+    const int h = int(gl_GlobalInvocationID.x), col = int(gl_WorkGroupID.y), n = st.c[0].n;
+    if (PART == 1) { if (h < H * HC && n > 1) hs.v[h] = hs.v[(n - 1) * H * HC + h]; return; }
+    if (h >= H || col >= n) return;
+    const uint at = uint(st.c[col].tok) * uint(H / 2) + uint(h >> 1), w = embed.v[at];
     const float x = uintBitsToFloat((h & 1) == 0 ? w << 16 : w & 0xFFFF0000u);
-    [[unroll]] for (int s = 0; s < HC; ++s) hs.v[s * H + h] = x;
+    [[unroll]] for (int s = 0; s < HC; ++s) hs.v[(col * HC + s) * H + h] = x;
 }

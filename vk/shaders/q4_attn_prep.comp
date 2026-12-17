@@ -1,7 +1,8 @@
 #version 460
-// Attention, before the sums: queries, keys and the index's queries normalized and rotated, the key and value kept, and
-// when this token finishes a block of RATIO, the block's key for the index. A workgroup a vector of D = its lanes:
-// PART 0: QH query heads, then KVH key heads (D = HD). PART 1: IH index queries, then the block's key (D = ID).
+// Attention, before the sums, for workgroup row y's column: queries, keys and the index's queries normalized and rotated, the
+// key and value kept, and when this position finishes a block of RATIO, the block's key for the index. A workgroup a vector of
+// D = its lanes. PART 0: QH query heads, then KVH key heads (D = HD). PART 1: IH index queries, then the block's key (D = ID).
+// ikraw: the index's keys of the last RN positions, by position; those of this launch are read from p, PS values a column.
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 layout(local_size_x_id = 0) in;
@@ -14,25 +15,28 @@ layout(constant_id = 6) const int ROT = 64;
 layout(constant_id = 7) const int RATIO = 4;
 layout(constant_id = 8) const int PART = 0;
 layout(constant_id = 9) const float EPS = 1e-6;
+layout(constant_id = 10) const int PS = 9856;
+layout(constant_id = 11) const int RN = 16;
 layout(push_constant, std430) uniform Push { F p; F qnorm; F knorm; F iqnorm; F iknorm; F qn; F K; F V; F iq; F ikraw; F IG; Step st; };
 shared float s[256], red[32];
 void main() {
-    const int d = int(gl_LocalInvocationIndex), D = int(gl_WorkGroupSize.x), g = int(gl_WorkGroupID.x), pos = st.pos;
-    const int kv0 = QH * 2 * HD, ix0 = kv0 + 2 * KVH * HD, first = PART == 0 ? QH : IH;
+    const int d = int(gl_LocalInvocationIndex), D = int(gl_WorkGroupSize.x), g = int(gl_WorkGroupID.x), col = int(gl_WorkGroupID.y);
+    if (col >= st.c[0].n) return;
+    const int pos = st.c[col].pos, base = st.c[0].base, p0 = col * PS, kv0 = p0 + QH * 2 * HD, ix0 = kv0 + 2 * KVH * HD, ik0 = ix0 + IH * ID + d;
     float x, w;
     bool block = false;
     if (PART == 0) {
-        if (g < QH) { x = p.v[g * 2 * HD + d]; w = qnorm.v[d]; }
+        if (g < QH) { x = p.v[p0 + g * 2 * HD + d]; w = qnorm.v[d]; }
         else { x = p.v[kv0 + (g - QH) * HD + d]; w = knorm.v[d]; V.v[(pos * KVH + g - QH) * HD + d] = p.v[kv0 + (KVH + g - QH) * HD + d]; }
     } else if (g < IH) { x = p.v[ix0 + g * ID + d]; w = iqnorm.v[d]; }
     else {
-        const float raw = p.v[ix0 + IH * ID + d];
+        const float raw = p.v[ik0];
         const int at = pos % RATIO;
         x = raw; w = iknorm.v[d]; block = true;
-        for (int i = 0; i < at; ++i) x += ikraw.v[i * ID + d];
-        x /= float(RATIO);
-        ikraw.v[at * ID + d] = raw;
+        ikraw.v[(pos % RN) * ID + d] = raw;
         if (at != RATIO - 1) return;                         // the same for every lane of the group
+        for (int i = 0; i < at; ++i) { const int b = pos - at + i; x += b >= base ? p.v[ik0 - (at - i) * PS] : ikraw.v[(b % RN) * ID + d]; }
+        x /= float(RATIO);
     }
     float n = subgroupAdd(x * x);
     if (subgroupElect()) red[gl_SubgroupID] = n;
@@ -42,10 +46,10 @@ void main() {
     s[d] = x;
     barrier();
     if (d < ROT) {
-        const int j = d % (ROT / 2); const float c = block ? st.bc[j] : st.c[j], sn = block ? st.bs[j] : st.s[j];
+        const int j = d % (ROT / 2); const float c = block ? st.c[col].bc[j] : st.c[col].c[j], sn = block ? st.c[col].bs[j] : st.c[col].s[j];
         x = d < ROT / 2 ? x * c - s[d + ROT / 2] * sn : x * c + s[d - ROT / 2] * sn;
     }
-    if (PART == 0) { if (g < QH) qn.v[g * HD + d] = x; else K.v[(pos * KVH + g - QH) * HD + d] = x; }
-    else if (!block) iq.v[g * ID + d] = x;
+    if (PART == 0) { if (g < QH) qn.v[(col * QH + g) * HD + d] = x; else K.v[(pos * KVH + g - QH) * HD + d] = x; }
+    else if (!block) iq.v[(col * IH + g) * ID + d] = x;
     else IG.v[pos / RATIO * ID + d] = x;
 }

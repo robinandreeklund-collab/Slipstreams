@@ -1,45 +1,76 @@
 #version 460
-// One query head a workgroup: softmax over the chosen blocks' tokens and the unfinished block's, the weighted values,
-// and the head's gate. 256 lanes: first a lane a token, then a lane a value.
+// The attention's sums for workgroup row y's column, over the chosen blocks' tokens and the unfinished block's: T tokens, at most
+// TM. The QK query heads that share a key head are done together, so its keys and values are read once. 256 lanes.
+// PART 0, workgroup x = key head * SLICES + slice: a lane a token, its key with the QK queries, into w [column][QH][TM].
+// PART 1, workgroup x = key head: the softmax, 256 tokens at a time, and the values by it; four lanes share four values' sums.
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
+#extension GL_KHR_shader_subgroup_clustered : require
 layout(local_size_x_id = 0) in;
 layout(constant_id = 1) const int QH = 16;
 layout(constant_id = 2) const int KVH = 2;
 layout(constant_id = 3) const int HD = 256;
 layout(constant_id = 4) const int BB = 512;
 layout(constant_id = 5) const int RATIO = 4;
-layout(push_constant, std430) uniform Push { F4 qn; F4 K; F V; U list; F p; F o; Step st; };
-shared vec4 q[HD / 4];
-shared float w[(BB + 1) * RATIO], red[32];
-int token(int t, int sel, bool all) { return all ? t : t < sel ? int(list.v[t / RATIO]) * RATIO + t % RATIO : st.done * RATIO + t - sel; }
+layout(constant_id = 6) const int PS = 9856;
+layout(constant_id = 7) const int PART = 0;
+layout(push_constant, std430) uniform Push { F4 qn; F4 K; F4 V; U list; F p; F o; F w; Step st; };
+const int QK = QH / KVH, TM = (BB + 1) * RATIO, SLICES = (TM + 255) / 256, Q4 = HD / 4;
+shared vec4 q[PART == 0 ? QK * Q4 : 1];
+shared float e[PART == 0 ? 1 : QK * 256];
+shared float red[8 * QK];
+int token(int t, int col, int done, int sel) { return done <= BB ? t : t < sel ? int(list.v[col * BB + t / RATIO]) * RATIO + t % RATIO : done * RATIO + t - sel; }
 void main() {
-    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), h = int(gl_WorkGroupID.x), kv = h / (QH / KVH);
-    const bool all = st.done <= BB;
-    const int sel = min(st.done, BB) * RATIO, T = sel + st.pos + 1 - st.done * RATIO;
-    if (id < HD / 4) q[id] = qn.v[h * (HD / 4) + id];
-    barrier();
-    const float sc = 1.0 / sqrt(float(HD));
-    float m = -1e38;
-    for (int t = id; t < T; t += P) {
-        const int at = (token(t, sel, all) * KVH + kv) * (HD / 4); float d = 0;
-        for (int i = 0; i < HD / 4; ++i) d += dot(K.v[at + i], q[i]);
-        w[t] = d * sc; m = max(m, d * sc);
+    const int sg = int(gl_SubgroupID), lane = int(gl_SubgroupInvocationID), id = sg * 32 + lane, col = int(gl_WorkGroupID.y);
+    if (col >= st.c[0].n) return;
+    const int done = st.c[col].done, sel = min(done, BB) * RATIO, T = sel + st.c[col].pos + 1 - done * RATIO;
+    if (PART == 0) {
+        const int kv = int(gl_WorkGroupID.x) / SLICES, t = int(gl_WorkGroupID.x) % SLICES * 256 + id, h0 = (col * QH + kv * QK) * Q4;
+        for (int i = id; i < QK * Q4; i += 256) q[i] = qn.v[h0 + i];
+        barrier();
+        if (t >= T) return;
+        const int at = (token(t, col, done, sel) * KVH + kv) * Q4;
+        float d[QK];
+        [[unroll]] for (int h = 0; h < QK; ++h) d[h] = 0;
+        for (int i = 0; i < Q4; ++i) { const vec4 k = K.v[at + i]; [[unroll]] for (int h = 0; h < QK; ++h) d[h] += dot(k, q[h * Q4 + i]); }
+        const float sc = 1.0 / sqrt(float(HD));
+        [[unroll]] for (int h = 0; h < QK; ++h) w.v[(col * QH + kv * QK + h) * TM + t] = d[h] * sc;
+        return;
     }
-    m = subgroupMax(m);
-    if (subgroupElect()) red[gl_SubgroupID] = m;
+    const int kv = int(gl_WorkGroupID.x), w0 = (col * QH + kv * QK) * TM;
+    float m[QK], z[QK];
+    [[unroll]] for (int h = 0; h < QK; ++h) {
+        float a = -1e38;
+        for (int t = id; t < T; t += 256) a = max(a, w.v[w0 + h * TM + t]);
+        a = subgroupMax(a);
+        if (lane == 0) red[sg * QK + h] = a;
+    }
     barrier();
-    for (int i = 0; i < int(gl_NumSubgroups); ++i) m = max(m, red[i]);
+    [[unroll]] for (int h = 0; h < QK; ++h) { m[h] = red[h]; [[unroll]] for (int i = 1; i < 8; ++i) m[h] = max(m[h], red[i * QK + h]); }
     barrier();
-    float z = 0;
-    for (int t = id; t < T; t += P) { const float e = exp(w[t] - m); w[t] = e; z += e; }
-    z = subgroupAdd(z);
-    if (subgroupElect()) red[gl_SubgroupID] = z;
+    [[unroll]] for (int h = 0; h < QK; ++h) {
+        float a = 0;
+        for (int t = id; t < T; t += 256) a += exp(w.v[w0 + h * TM + t] - m[h]);
+        a = subgroupAdd(a);
+        if (lane == 0) red[sg * QK + h] = a;
+    }
     barrier();
-    z = 0; for (int i = 0; i < int(gl_NumSubgroups); ++i) z += red[i];
-    for (int d = id; d < HD; d += P) {
-        float v = 0;
-        for (int t = 0; t < T; ++t) v += w[t] * V.v[(token(t, sel, all) * KVH + kv) * HD + d];
-        o.v[h * HD + d] = v / z * sigm(p.v[(h * 2 + 1) * HD + d]);
+    [[unroll]] for (int h = 0; h < QK; ++h) { z[h] = 0; [[unroll]] for (int i = 0; i < 8; ++i) z[h] += red[i * QK + h]; }
+    const int dv = id >> 2;
+    vec4 acc[QK];
+    [[unroll]] for (int h = 0; h < QK; ++h) acc[h] = vec4(0);
+    for (int t0 = 0; t0 < T; t0 += 256) {
+        barrier();
+        [[unroll]] for (int h = 0; h < QK; ++h) e[h * 256 + id] = t0 + id < T ? exp(w.v[w0 + h * TM + t0 + id] - m[h]) : 0.0;
+        barrier();
+        if (dv < Q4) for (int j = lane & 3; j < min(256, T - t0); j += 4) {
+            const vec4 v = V.v[(token(t0 + j, col, done, sel) * KVH + kv) * Q4 + dv];
+            [[unroll]] for (int h = 0; h < QK; ++h) acc[h] += e[h * 256 + j] * v;
+        }
+    }
+    [[unroll]] for (int h = 0; h < QK; ++h) {
+        const vec4 v = subgroupClusteredAdd(acc[h], 4) / z[h];
+        const int i = (lane & 3) + dv * 4, hh = kv * QK + h;
+        if (dv < Q4) o.v[(col * QH + hh) * HD + i] = v[lane & 3] * sigm(p.v[col * PS + (hh * 2 + 1) * HD + i]);
     }
 }

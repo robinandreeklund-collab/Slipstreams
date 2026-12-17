@@ -5,16 +5,18 @@
 #include "common.glsl"
 layout(local_size_x_id = 0) in;
 layout(constant_id = 1) const int BB = 512;
+layout(constant_id = 2) const int SB = 1;                    // the scores of a column
 layout(push_constant, std430) uniform Push { U score; U list; Step st; };
 shared uint cnt[32], gt[256], eq[256];
 void main() {
-    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), n = st.done, per = (n + P - 1) / P, b0 = min(id * per, n), b1 = min(b0 + per, n);
+    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), col = int(gl_WorkGroupID.y), s0 = col * SB, l0 = col * BB, n = st.c[col].done, per = (n + P - 1) / P, b0 = min(id * per, n), b1 = min(b0 + per, n);
+    if (col >= st.c[0].n || n <= BB) return;
     if (id < 32) cnt[id] = 0;
     barrier();
     uint T = 0;
     for (int bit = 30; bit >= 0; --bit) {
         const uint want = T | 1u << bit; uint c = 0;
-        for (int b = b0; b < b1; ++b) c += uint((score.v[b] & 0x7FFFFFFFu) >= want);
+        for (int b = b0; b < b1; ++b) c += uint((score.v[s0 + b] & 0x7FFFFFFFu) >= want);
         c = subgroupAdd(c);
         if (subgroupElect()) atomicAdd(cnt[bit], c);
         barrier();
@@ -22,14 +24,14 @@ void main() {
         barrier();
     }
     uint g = 0, e = 0;
-    for (int b = b0; b < b1; ++b) { const uint v = score.v[b] & 0x7FFFFFFFu; g += uint(v > T); e += uint(v == T); }
+    for (int b = b0; b < b1; ++b) { const uint v = score.v[s0 + b] & 0x7FFFFFFFu; g += uint(v > T); e += uint(v == T); }
     gt[id] = g; eq[id] = e;
     barrier();
     uint all = 0; g = 0; e = 0;
     for (int i = 0; i < P; ++i) { if (i < id) { g += gt[i]; e += eq[i]; } all += gt[i]; }
     const uint room = uint(BB) - all;
     for (int b = b0; b < b1; ++b) {
-        const uint v = score.v[b] & 0x7FFFFFFFu;
-        if (v > T) { list.v[g + min(e, room)] = uint(b); ++g; } else if (v == T) { if (e < room) list.v[g + e] = uint(b); ++e; }
+        const uint v = score.v[s0 + b] & 0x7FFFFFFFu;
+        if (v > T) { list.v[l0 + g + min(e, room)] = uint(b); ++g; } else if (v == T) { if (e < room) list.v[l0 + g + e] = uint(b); ++e; }
     }
 }

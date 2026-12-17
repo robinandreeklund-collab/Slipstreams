@@ -73,6 +73,11 @@ drafter's own reads:
 So drafting matters, but less than on the 5090: there the step was far from its bandwidth, here every extra expert costs
 time. The length of a draft must be chosen again for this machine.
 
+**What AMD reached on this chip.** AMD [tuned vLLM][hyper] on Linux for an earlier model of the same shape, Qwen3.5-35B-A3B in int4, on a Ryzen AI
+Max+ 395: from 111 to 304 tokens a second with 15 requests at once, and from 31 to 73 for a single one, both with the model's own draft heads
+(two tokens a draft) and rewritten kernels for the experts. Another model, system and bit width, so a landmark and not a comparison. Two things carry over: drafting is
+the largest single gain there (+71 % at 15 requests), and the experts' product is the kernel worth most work.
+
 **Reading prompts.** A launch wide enough to touch every expert reads the whole model, 17.6 GB or 82 ms, so a launch
 should hold thousands of tokens. The arithmetic limit, if every lane did one packed dot product a clock and nothing
 else, is about 11,000 tok/s at 2.9 GHz and 7,800 at 2.0. Decoding the weights, attention and the DeltaNet come out of
@@ -160,14 +165,16 @@ difference, not the CUDA engine's bits. The integer sums must be exact.
 | Verified | Waiting |
 |---|---|
 | Byte counts, from the manifest | Tokens a second under sustained load, and on battery |
-| Z13: the rotation and the product kernel give plain C++'s answers on random tiles, `t4` and `t3p5` | Z13: prompts longer than a few hundred tokens |
+| Z13: the rotation and the product kernel give plain C++'s answers on random tiles, `t4` and `t3p5` | Z13: prompts in wide launches, their speed, and prompts longer than a few hundred tokens |
 | Z13, Silent and Turbo: bandwidth, the product's rate, the cost of a dispatch, a minute under load | Z13: the same on battery |
 | Desktop Radeon: the product kernel against the reference on the packed matrices, bit for bit (`tools/vk_check.py`) | `t3p5` on real weights |
 | Z13: the engine on the real weights: the reference's answer, 72 tok/s in Turbo, 68 in Silent | |
 | Desktop Radeon: the whole step on both test models (512 wide with 8 layers; the real widths with 4): the reference's 40 tokens, the same experts in every layer | Distinct experts among drafted columns |
 | Desktop Radeon: the real weights, 35 tokens of prompt and 24 generated: the reference's tokens ([details](bench/results/vk-desktop-radeon-q4.txt)) | |
+| Desktop Radeon: prompts in launches of 8 to 256 tokens leave the same state and logits as a token a launch, bit for bit, up to 9,000 tokens on both test models ([details](bench/results/vk-desktop-radeon-wide.txt)) | The same on the real weights |
 | The sparse attention's choice of blocks, on the test models (their budget is 8 tokens) | The same choice on real weights: prompts past 2,048 tokens |
 
+[hyper]: https://rocm.blogs.amd.com/software-tools-optimization/hyperloom-radeon/README.html
 [asus]: https://rog.asus.com/laptops/rog-flow/rog-flow-z13-2025/spec
 [cc1]: https://old.chipsandcheese.com/?p=37385
 [cc2]: https://old.chipsandcheese.com/?p=37437

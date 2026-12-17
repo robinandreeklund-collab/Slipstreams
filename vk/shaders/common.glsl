@@ -8,13 +8,15 @@ layout(buffer_reference, std430, buffer_reference_align = 4) buffer U { uint v[]
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer F2 { vec2 v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer F4 { vec4 v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) buffer U4 { uvec4 v[]; };
-// What the processor writes before a step (struct StepIn of qwen4.h). The rotary tables come from the processor: the
-// precision Vulkan promises for sin and cos is too low for this.
-layout(buffer_reference, std430, buffer_reference_align = 16) buffer Step {
-    int pos, tok, done, pad;                                 // done: finished blocks of the attention's index, this step's included
-    uvec4 igroups, sgroups;                                  // workgroups of iscore and iselect
+// What the processor writes before a launch, for each of its columns (struct ColIn of qwen4.h): a launch takes n tokens at
+// positions base, base + 1 ..., a column each. The rotary tables come from the processor: the precision Vulkan promises for
+// sin and cos is too low for this.
+struct Col {
+    int pos, tok, done, n;                                   // done: finished blocks of the attention's index, this position's included
+    int base, odd, p0, p1;                                   // odd: which half of the DeltaNet's ring holds the launch before
     float c[64], s[64], bc[64], bs[64];                      // this position's rotation, and that of the block it finishes
 };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Step { Col c[]; };
 float silu(float x) { return x / (1.0 + exp(-x)); }
 float sigm(float x) { return 1.0 / (1.0 + exp(-x)); }
 // log(1 + e^x). The promised precision of log near one is absolute, so a small result is summed as a series instead.

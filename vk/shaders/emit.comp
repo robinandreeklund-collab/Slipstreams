@@ -1,19 +1,21 @@
 #version 460
 // The tail of a stage that feeds a product: x is multiplied by the matrix's signs, rotated (rotate.glsl), scaled so that
 // its largest value is 127 and rounded to int8, half to even. Writes the words in the order mmq.comp reads them, and
-// {sum of the int8 values, scale}. One workgroup of 256 lanes a vector of K values.
+// {sum of the int8 values, scale}. One workgroup of 256 lanes a vector of K values. per > 0: so many vectors a column, and only
+// the columns in use (st, common.glsl).
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 layout(local_size_x_id = 0) in;
 layout(constant_id = 1) const int K = 2048;
 layout(constant_id = 2) const int ACT = 0;                   // 1: x holds 2 K values, gate and up in turn: silu(gate) * up is what is rotated
-layout(push_constant, std430) uniform Push { F x; F sign; U x8; F2 xt; int stride, pad; };
+layout(push_constant, std430) uniform Push { F x; F sign; U x8; F2 xt; int stride, per; U st; };
 #include "rotate.glsl"
 shared float mxs[8];
 shared int sums[8];
 
 void main() {
     const int id = ID, col = int(gl_WorkGroupID.x), lane = int(gl_SubgroupInvocationID);
+    if (per > 0 && uint(col / per) >= st.v[3]) return;
     [[unroll]] for (int r = 0; r < RV; ++r) {
         const int i = id * RV + r;
         float a = x.v[col * stride + (ACT != 0 ? 2 * i : i)];
