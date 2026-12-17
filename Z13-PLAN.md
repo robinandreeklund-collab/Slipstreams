@@ -164,6 +164,7 @@ difference, not the CUDA engine's bits. The integer sums must be exact.
 | Z13, Silent and Turbo: bandwidth, the product's rate, the cost of a dispatch, a minute under load | Z13: the same on battery |
 | Desktop Radeon: the product kernel against the reference on the packed matrices, bit for bit (`tools/vk_check.py`) | `t3p5` on real weights |
 | Desktop Radeon: the whole step on both test models (512 wide with 8 layers; the real widths with 4): the reference's 40 tokens, the same experts in every layer | Distinct experts among drafted columns |
+| Desktop Radeon: the real weights, 35 tokens of prompt and 24 generated: the reference's tokens ([details](bench/results/vk-desktop-radeon-q4.txt)) | |
 | The sparse attention's choice of blocks, on the test models (their budget is 8 tokens) | The same choice on real weights: prompts past 2,048 tokens |
 
 [asus]: https://rog.asus.com/laptops/rog-flow/rog-flow-z13-2025/spec
