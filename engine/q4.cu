@@ -3166,6 +3166,7 @@ struct Engine4 {
     // The product of what the last rounding left in x8: with the wide rotation a scale a piece of 512 (xtw), else
     // the one scale of xt.
     int mixun8 = getenv("Q4_MIXUN8") ? atoi(getenv("Q4_MIXUN8")) : 4;   // the gates' up at 7 and 8 columns, four columns a block
+    int mixun16 = getenv("Q4_MIXUN16") ? atoi(getenv("Q4_MIXUN16")) : 4;   // 2, 4 or 8 (0: off): k4_mix_un for the gates' up at 9 to 16 columns
     int pfew = getenv("Q4_PFEW") ? atoi(getenv("Q4_PFEW")) : 7;   // k4_few for the products of eight columns or fewer; bits: 1 = 16 slices (the gates' down product), 2 = 8, 4 = 4
     void pm(const QT &M, float *y, int ystride, int B8 = 0) {
         if (wrot()) mmg(M, x8, xtw, y, ystride, M.K / 512, XTW, B8); else mm(M, x8, xt, y, ystride, B8);
@@ -3280,6 +3281,9 @@ struct Engine4 {
             else if (B <= 8 && mixun8 == 2) k4_mix_un<2><<<(B + 1) / 2 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);   // Q4_MIXUN8: columns a block at 7 and 8 (2, 4 or 8)
             else if (B <= 8 && mixun8 == 4) k4_mix_un<4><<<(B + 3) / 4 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
             else if (B <= 8) k4_mix_un<8><<<nH / 16, 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
+            else if (B <= 16 && !wf && mixun16 == 2) k4_mix_un<2><<<(B + 1) / 2 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);   // Q4_MIXUN16: the narrow form at 9 to 16
+            else if (B <= 16 && !wf && mixun16 == 4) k4_mix_un<4><<<(B + 3) / 4 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
+            else if (B <= 16 && !wf && mixun16 == 8) k4_mix_un<8><<<(B + 7) / 8 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
             else { k4_mix_act<<<B, nR / 4, 0, s>>>(ymix, mixa, ij);
                 if (wf) k4_mix_ux<4, 4><<<(B + 31) / 32 * (nH / 64), 512, 32 * nHC * 64 * 4, s>>>(mixa, hs, hinv, h.hcn, h.mixw, xf, B);
                 else if (B > 64) k4_mix_uw<8, 2><<<(B + 63) / 64 * (nH / 32), 256, 8 * 2 * nHC * 32 * 16, s>>>(mixa, hn, h.mixw, xf, B);
