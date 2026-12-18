@@ -4189,6 +4189,10 @@ int main(int argc, char **argv) {
                 dr.absorb(k + 1, e.B, pos0);
                 if (dftime) { CK(cudaStreamSynchronize(e.s)); ams += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - d0).count(); }
             }
+            // A guess that held may be the end itself: the text stops there, as a plain run's would (the bonus pick's
+            // check below never sees it). It was missed while no drafter guessed the end; the MTP head does.
+            int eos_at = -1; if (force.empty()) for (int i = 0; i < k && eos_at < 0; ++i) if (col[1 + i] == tEOS) eos_at = i;
+            if (eos_at >= 0) { for (int i = 0; i <= eos_at; ++i) { seq.push_back(col[1 + i]); out.push_back(col[1 + i]); } accepted += eos_at + 1; break; }
             for (int i = 0; i < k; ++i) { seq.push_back(col[1 + i]); out.push_back(col[1 + i]); }
             seq.push_back(e.hpick[k]); out.push_back(e.hpick[k]);        // right whatever was guessed
             accepted += k + 1;
