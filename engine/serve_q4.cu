@@ -189,6 +189,9 @@ struct Server4 {
     // One stream with the drafter (ENGINE_DRAFTER=<packed drafter>): while a single request has the engine to itself
     // its launches are blocks the drafter proposed, verified exactly; see solo_round.
     q4::Drafter dr; bool drafting = false; int DW = 8, solo = -1; std::vector<int> swid; std::map<int, cudaGraphExec_t> sgraphs;
+    // Or the model's own MTP head (ENGINE_MTP=K, q4_mtp.cuh; the side file q-<ENGINE_MTP_TAG or "mtp">.bin of the packed folder):
+    // one request alone drafts K chained guesses a round, launches of up to K + 1 columns; see mtp_round.
+    q4::Mtp mt; bool mtping = false, mt_have = false; int MK = 0;
     // Several requests that draft together (ENGINE_LANES of them, 0: only one alone does); see lane_round.
     int NLANE = getenv("ENGINE_LANES") ? std::min(std::max(atoi(getenv("ENGINE_LANES")), 0), (int)q4::dNL) : 8, LC = 0; std::vector<int> lcols[2], lheads[2]; std::map<int, cudaGraphExec_t> lgraphs;
     float lthr = getenv("ENGINE_LTHR") ? (float)atof(getenv("ENGINE_LTHR")) : 0.3f; long long nlane = 0;
@@ -228,7 +231,11 @@ struct Server4 {
         CH = getenv("ENGINE_CHUNK") ? std::max(0, atoi(getenv("ENGINE_CHUNK"))) / 8 * 8 : 128;
         // A prompt alone goes in launches of up to ENGINE_WIDE columns: every weight of the experts is read once a launch,
         // so wide ones are cheaper a token. Beside others' decoding CH is the limit: they wait for the launch.
-        WIDE = CH && getenv("ENGINE_DRAFTER") ? std::max(CH, (getenv("ENGINE_WIDE") ? atoi(getenv("ENGINE_WIDE")) : 4096) / 8 * 8) : CH;
+        MK = getenv("ENGINE_MTP") ? std::max(0, atoi(getenv("ENGINE_MTP"))) : 0;
+        if (MK && getenv("ENGINE_DRAFTER") && *getenv("ENGINE_DRAFTER")) { fprintf(stderr, "[serve] ENGINE_MTP or ENGINE_DRAFTER, not both\n"); exit(2); }
+        if (MK && (!CH || !e.lazy)) { fprintf(stderr, "[serve] ENGINE_MTP needs prompt launches (ENGINE_CHUNK) and the lazy DeltaNet state\n"); exit(2); }
+        if (MK) { DW = MK + 1; if (e.rs <= DW) { fprintf(stderr, "[serve] ENGINE_MTP=%d needs Q4_RSLOTS=%d or more\n", MK, DW + 1); exit(2); } e.keep_hs = true; }   // keep_hs: a prompt launch's last streams are the head's input
+        WIDE = CH && (getenv("ENGINE_DRAFTER") || MK) ? std::max(CH, (getenv("ENGINE_WIDE") ? atoi(getenv("ENGINE_WIDE")) : 4096) / 8 * 8) : CH;
         if (e.slice > 0 && WIDE > e.slice) WIDE = WIDE / e.slice * e.slice;   // whole slices (q4_slice.cuh)
         NLANE = std::min(NLANE, Bmax); if (Bmax < 2 || !CH || !getenv("ENGINE_DRAFTER") || !*getenv("ENGINE_DRAFTER")) NLANE = 0;
         LC = NLANE * 8; e.lanes = std::max(NLANE, 1); e.hnlean = true; e.segcap = std::max((Bmax + 7) / 8 * 8, LC) + CH;   // a mixed launch has a segment a column (mgraph)
@@ -295,6 +302,16 @@ struct Server4 {
                 for (int q = 1; q <= NLANE; ++q) dr.tail_many(q);
                 mem("the graphs of several");
             }
+        }
+        if (MK) {
+            for (int v : {8, 16, 32, 48, 64, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
+            mt.e = &e; mt.load(dir, getenv("ENGINE_MTP_TAG") ? getenv("ENGINE_MTP_TAG") : "mtp", MK, e.cap); mtping = true;
+            mem("the MTP head");
+            for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int w = 1; w <= DW; ++w) sgraph(w, true); for (int v : swid) sgraph(v, false); }
+            e.sampled = true;
+            for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int w = 1; w <= DW; ++w) sgraph(w, true); }
+            e.sampled = false;
+            mem("the graphs of one alone");
         }
         CK(cudaMalloc(&rst_dev, Bmax * sizeof(C4)));
         keeps.resize(Bmax); size_t kb = 0; for (const Reset4 &t : rtab) kb += ((size_t)t.words[0] + t.words[1]) * 4;
@@ -460,12 +477,12 @@ struct Server4 {
         const int k = ((((T * 2 + head) * 2 + e.beyond) * 2 + ab) * 2 + last) * 2 + (e.sampled && (head || last));
         const auto it = sgraphs.find(k); if (it != sgraphs.end()) return it->second;
         const auto gt0 = clk::now();   // ENGINE_ROUNDLOG: how long a graph made on demand takes
-        e.configure(T); e.csegs = 1; e.ntap = head || ab || !dr.many() ? 5 : 0;   // the others' columns are nobody's
+        e.configure(T); e.csegs = 1; e.ntap = drafting && (head || ab || !dr.many()) ? 5 : 0;   // the others' columns are nobody's
         cudaGraph_t g; cudaGraphExec_t ge;
         const bool hook = head && drafting && dr.br() && T <= DW;   // the drafter's absorb as a branch of the launch
         if (hook) { e.tap_hook = [](void *p) { Server4 *m = (Server4 *)p; m->dr.absorb_branch(m->e.B); }; e.tap_arg = this; }
         if (ab) { e.tap_hook = [](void *p) { Server4 *m = (Server4 *)p; m->dr.absorb_cols(m->e.B); }; e.tap_arg = this; }
-        const bool gated = head && drafting && cgate_on;
+        const bool gated = head && (drafting || mtping) && cgate_on;
         if (gated) { e.cgate = cgate_dev; e.cctr = cctr_dev; }
         CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
         e.chunk(last ? q4::Engine4::LAST : head ? T : 0);
@@ -862,6 +879,76 @@ struct Server4 {
         s.prop = tailed ? 0 : -1;
     }
 
+    // One launch for the only request there is, drafted by the MTP head (ENGINE_MTP). While its prompt lasts: prompt
+    // columns, as wide as the prepared widths take, and behind each launch the head's catch-up over them (its keys and
+    // values of those positions). Then rounds: the settled token and the head's K guesses in one launch with the head
+    // on every column, what held counted as solo_round does, and the head's next K guesses from the columns that held.
+    // A request joins only from its start (or a kept state: the head's keys of that slot are then whatever its last
+    // conversation left, which costs guesses and never a token). leave: another request is waiting - one certain
+    // column, committed, and the slot goes back to the steps for the rest of its reply.
+    void mtp_round(bool leave) {
+        using namespace q4;
+        const int b = solo; Slot4 &s = slots[b]; const std::shared_ptr<Run4> rp = s.run; Run4 &r = *rp;
+        const std::vector<int> &p = r.job->prompt; const int np = (int)p.size();
+        if (s.pos == 0) {                                    // the state a new sequence must not inherit
+            std::vector<C4> rc(Bmax, C4{0, 0}); rc[b].flags = 1;
+            CK(cudaMemcpy(rst_dev, rc.data(), Bmax * sizeof(C4), cudaMemcpyHostToDevice));
+            k4s_reset<<<n_reset * 32, 256, 0, e.s>>>(tab_dev, rst_dev, Bmax, 32);
+            s.held = 0; mt.hot_reset(); mt_have = false;
+        } else if (s.resumed) { s.held = 0; mt_have = false; }
+        s.resumed = false;
+        CK(cudaStreamSynchronize(e.s)); if (!r.produced) stamp(r, "round");   // the lists of the launch before are read when it runs (solo_round)
+        e.chunk_clear(); ++nsolo;
+        if (s.fed < np - 1) {
+            int left = left_of(s); if (r.quiet) left = std::min(left, AHEADW);
+            int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }
+            const int n = std::min(left, T);
+            e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
+            e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); CK(cudaGraphLaunch(sgraph(T, false), e.s));
+            send();
+            if (copymin > 0) r.copy.index([&](int i) { return p[i]; }, s.fed + n);
+            const int B0 = e.B; e.configure(T); const bool h16 = e.hsw(); e.configure(B0);
+            CK(cudaStreamSynchronize(e.s)); mt.prompt(b, s.pos, n, p.data() + s.fed + 1, h16);
+            for (int i = 0; i < n; ++i) { s.p2 = s.p1; s.p1 = p[s.fed + i]; }
+            s.fed += n; s.pos += n; nprompt += n; keep_here(b, false);
+            if (leave) solo = s.lane = -1;                   // a prompt launch commits: nothing to hand over
+            return;
+        }
+        int col[16], ng = 0;
+        col[0] = s.fed < np ? p[s.fed] : lastpick[b]; s.force = -1;
+        const int room = std::min(this->room(r.slot) - s.pos - 1, r.job->max_tokens - r.produced - 1);   // columns after the first that could still count
+        if (!leave && room > 0 && mt_have) for (int i = 0; i < MK && i < room; ++i) col[1 + ng++] = mt.hg[i];
+        const int T = 1 + ng, pos0 = s.pos;
+        e.rows_later = cgate_on;
+        e.chunk_seg(0, b, s.pos, col, T, 0, s.p1, s.p2, 1);
+        e.rows_later = false;
+        e.chunk_draft(0, s.held, ng == 0, 0);                // nothing guessed: every column is certain, so commit
+        e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); CK(cudaGraphLaunch(sgraph(T, true), e.s));
+        if (cgate_on) {                                      // the rows behind the launch, then its gate
+            e.seg_rows(0, col, T, s.p1, s.p2);
+            _mm_sfence(); *(volatile int *)cgate_host = (int)++nchunk;
+        }
+        send();                                              // the last round's text, while this one runs
+        CK(cudaStreamSynchronize(e.s));
+        const bool first = !r.produced; int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;
+        s.held = ng ? k + 1 : 0; if (ng) { sguess += ng; sconf += k; }
+        if (!leave) ++sblocks;
+        if (ng && dlog) { fprintf(dlog, "%d\n", k); fflush(dlog); }
+        s.fed = np; const int bonus = e.hpick[k]; bool kept = true;
+        for (int i = 0; i <= k; ++i) {
+            const int pk = i < k ? col[1 + i] : e.hpick[k], t = settle(r, pk);
+            s.p2 = s.p1; s.p1 = col[i]; ++s.pos; lastpick[b] = t;
+            r.scheduled = r.produced + 1;
+            if (token(rp, t, r.produced + 1 == r.job->max_tokens || s.pos == this->room(r.slot))) { solo = -1; mt_have = false; return; }
+            if (t != pk) { s.force = t; if (ng) s.held = i + 1; kept = false; break; }   // the columns behind it read another token: no guesses for it
+        }
+        if (first) { stamp(r, "token"); send(); first_out(r); }
+        // The head's next guesses, from what this launch settled. A token set aside (settle) leaves the head without them.
+        mt_have = false;
+        if (!leave && kept) { mt.round(b, pos0, col, k, bonus); mt_have = true; }
+        if (leave) solo = s.lane = -1;
+    }
+
     // SEVERAL REQUESTS THAT DRAFT. One launch has a segment for each of them: the settled token and the guesses the
     // drafter is sure enough of, or, while its prompt lasts, prompt columns. Behind the launch, unwaited for, the
     // device counts what held of each and the drafter proposes every one's next block in one batch; one wait a round.
@@ -1015,9 +1102,9 @@ struct Server4 {
             if (s.run && s.run->quiet && (s.fed >= s.run->end || (!waiting.empty() && !awaited(*s.run)))) { nahead_read += s.fed >= s.run->end; s.run.reset(); }   // read ahead, or somebody is waiting
         }
         if (solo >= 0 && !slots[solo].run) solo = -1;
-        if (solo >= 0 && slots[solo].run->quiet) { solo_round(false); return 2; }
+        if (solo >= 0 && slots[solo].run->quiet) { if (mtping) mtp_round(false); else solo_round(false); return 2; }
         if (solo >= 0 && NLANE > 1 && !waiting.empty() && !giveup) solo = -1;   // it goes on drafting beside the new one
-        if (solo >= 0) { solo_round(!waiting.empty()); return 2; }
+        if (solo >= 0) { if (mtping) mtp_round(!waiting.empty()); else solo_round(!waiting.empty()); return 2; }
         if (pre.b >= 0) pre_drop("another launch comes first");
         pre.b = -1;                                          // ENGINE_PREFILL2: other launches write the lists
         while (!waiting.empty()) {
@@ -1068,6 +1155,13 @@ struct Server4 {
             if (drafting && !scripted && whole && (!again || from->draft)) {   // a lane that is free, if there is one
                 int n = 0; unsigned used = 0; for (const Slot4 &o : slots) if (o.run) { ++n; if (o.lane >= 0) used |= 1u << o.lane; }
                 if (n <= std::max(NLANE, 1)) for (int l = 0; l < std::max(NLANE, 1); ++l) if (!(used >> l & 1)) { s.lane = l; break; }
+            }
+        }
+        if (mtping && !scripted) {                             // one request and nobody waiting, whose prompt is read in launches: the head drafts
+            int n = 0, at = -1; for (int b = 0; b < Bmax; ++b) if (slots[b].run) { ++n; at = b; }
+            if (n == 1 && waiting.empty() && !slots[at].stepwise && (slots[at].fed == 0 || slots[at].resumed)) {
+                Slot4 &s = slots[at]; solo = at; s.lane = 0; s.prop = -1; mt_have = false;
+                mtp_round(false); return 2;
             }
         }
         if (drafting && !scripted) {                           // one request and nobody waiting: it drafts
@@ -1229,6 +1323,7 @@ int main(int argc, char **argv) {
     const int slots = atoi(argv[3]), ctx = getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 2048;
     if (slots < 1 || slots > 256) { fprintf(stderr, "slots must be 1..256\n"); return 2; }
     if (getenv("ENGINE_DRAFTER") && *getenv("ENGINE_DRAFTER") && !getenv("Q4_RSLOTS")) _putenv("Q4_RSLOTS=9");   // a draft runs ahead of what is settled
+    if (getenv("ENGINE_MTP") && atoi(getenv("ENGINE_MTP")) > 0 && !getenv("Q4_RSLOTS")) { static char rsl[32]; snprintf(rsl, sizeof rsl, "Q4_RSLOTS=%d", std::max(9, atoi(getenv("ENGINE_MTP")) + 2)); _putenv(rsl); }
     static Server4 sv;
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin\n", argv[1]); return 1; }
     const auto t0 = clk::now();
@@ -1300,7 +1395,7 @@ int main(int argc, char **argv) {
         char b[768];
         snprintf(b, sizeof b, "{\"model\":\"%s\",\"format\":\"own format, %s\",\"hidden\":%d,\"layers\":%d,\"vocab\":%d,\"context\":%d,"
                  "\"slots\":%d,\"drafter\":%s,\"device\":\"%s\",\"multiprocessors\":%d,\"memory_gb\":%.1f}",
-                 MODEL, tag.c_str(), q4::nH, q4::nL, q4::nV, sv.ctx, slots, sv.drafting ? "true" : "false",
+                 MODEL, tag.c_str(), q4::nH, q4::nL, q4::nV, sv.ctx, slots, sv.drafting || sv.mtping ? "true" : "false",
                  pr.name, pr.multiProcessorCount, pr.totalGlobalMem / 1073741824.0);
         net.info = b;
     }

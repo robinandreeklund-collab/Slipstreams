@@ -3473,7 +3473,7 @@ struct Engine4 {
         }
         k4_cbegin<<<(B + 255) / 256, 256, 0, s>>>(ccol, tok, B);
         stamp_begin();
-        stateonly = !with_head && !calf && exit_at <= 0 && !getenv("Q4_WHOLE");
+        stateonly = !with_head && !calf && exit_at <= 0 && !getenv("Q4_WHOLE") && !keep_hs;
         layers([](int) {}, ccol);
         stateonly = false;
         if (lastc) k4_lastcol<<<1, std::max(head.K / 16, XTW), 0, s>>>(cseg, x8, xtw, head.K);
@@ -3499,8 +3499,9 @@ struct Engine4 {
     // what a draft from the model itself would cost, and the agreement is what it would be worth.
     int exit_at = getenv("Q4_EXIT") ? atoi(getenv("Q4_EXIT")) : 0;
     // A launch whose picks nobody reads (a prompt's) needs of the last layer only what later positions read: its keys and
-    // values, or its state. Nothing after that is computed. Q4_WHOLE=1: everything.
-    bool stateonly = false;
+    // values, or its state. Nothing after that is computed. Q4_WHOLE=1: everything. keep_hs: everything too, because
+    // something reads every column's last residual streams afterwards (the MTP head, q4_mtp.cuh).
+    bool stateonly = false, keep_hs = false;
     template <class Fn> void layers(Fn after_layer, const Col *cc) {
         const int sw = cc && x8k ? slw() : 0, ns = sw ? B / sw : 1; const Whole W = whole(cc);
         if (!sw && B > narrow) { fprintf(stderr, "a launch of %d columns does not go in slices of %d\n", B, slice); exit(1); }
@@ -3683,6 +3684,58 @@ struct Engine4 {
         if (warming) CK(cudaStreamWaitEvent(s0, mark(s3)));   // joined once, so the capture closes
         gate(mixer, head.sign, false, nullptr, calf ? "mixer.mix" : nullptr, calf ? "head" : nullptr, owed ? 2 : 0);
     }
+    // One attention layer of the main model's form on the streams in hs, the columns cc (q4_mtp.cuh: the MTP head's
+    // layer, its own keys and values). The attention branch of layers() as a narrow chunk runs it, stage by stage the
+    // same calls: no slices, no lanes, no taps, no warm stream, nothing owed to the next gate. B below widex, so the
+    // streams are floats and every write-back is the layer's own.
+    void mtp_layer(Lay &l, const Col *cc) {
+        if (wfu() || B > narrow || !cc) { fprintf(stderr, "mtp_layer: %d columns are not a narrow chunk\n", B); exit(1); }
+        const int *pos = posd;
+        gate(l.a, l.in.sign, true, nullptr, nullptr, nullptr, 0);
+        run("mtp: attention in product", [&] { pm(l.in, proj, aNQKV); });
+        run("mtp: attention prepare", [&] { if (B >= 64) k4_attn_prepw<<<B, 256, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, rm, cc);
+            else k4_attn_prep<<<B * aVEC, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, 0, aVEC, 1);
+            if (ctx > aBUDGET || !bkskip) k4_attn_prep<<<B, aTH, 0, s>>>(proj, aNQKV, l.q_norm, l.k_norm, l.iq_norm, l.ik_norm, invf, qn, l.Kc, l.Vc, l.Ks, l.Vs, iqb, l.IKraw, l.IG, pos, rm, ctx, cc, aVEC - 1, 1, 2); });
+        if (ctx > aBUDGET && beyond) for (int c0 = 0; c0 < B; c0 += aSEL) {
+            const int n = std::min(B - c0, aSEL); const Col *const c1 = cc + c0; const float *const ib = iqb + (size_t)c0 * aIH * aID; int *const al = alist + (size_t)c0 * aCAP;
+            run("mtp: attention select", [&] {
+                const int pk = (ctx / aRATIO + 127) / 128;
+                if (n <= 16) k4_iscore<1><<<n * pk, 256, 0, s>>>(ib, l.IG, score, pos, rm, ctx, c1, n);
+                else         k4_iscore<64, ISG><<<(n + 63) / 64 * ((pk + ISG - 1) / ISG), 256, 65536, s>>>(ib, l.IG, score, pos, rm, ctx, c1, n);
+                k4_ichoose<<<n, 256, choose_bytes(ctx), s>>>(score, al, pos, ctx, c1); });
+        }
+        for (int c0 = 0; c0 < B; c0 += aSLICE) {
+            const int n = std::min(B - c0, aSLICE); const Col *const c1 = cc + c0;
+            const float *const pr = proj + (size_t)c0 * aNQKV; int *const al = alist + (size_t)c0 * aCAP;
+            run("mtp: attention softmax", [&] { const int per = B > partw ? aGP : 1; k4_attn_mm<1><<<n * aKVH * ((anck(ctx) + per - 1) / per), aHD, 0, s>>>(qn + (size_t)c0 * aQH * aHD, l.Kc, l.Vc, l.Ks, l.Vs, al, aW, aMS, pos, rm, ctx, c1, per); });
+            run("mtp: attention combine", [&] { k4_attn_comb<<<n * aQH, aHD, (anck(ctx) * 3 + 8) * sizeof(float), s>>>(aW, aMS, pr, aNQKV, aout + (size_t)c0 * aOUT, pos, ctx, c1, B > partw ? aGP : 1); });
+        }
+        run("mtp: out round", [&] { if (wrot()) k4_emit_w<aOUT><<<B * (aOUT / 512), 128, 0, s>>>(aout, aOUT, l.out.sign, x8, xtw);
+                                    else k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt); });
+        run("mtp: out product", [&] { pm(l.out, yout, nH); });
+        run("mtp: write back", [&] { if (wide && B > 16 && w4) k4_write4<<<B, 128, 0, s>>>(hs, inj, yout, nH); else if (wide) k4_write<16><<<B * 16, 128, 0, s>>>(hs, inj, yout, nH);
+                                     else      k4_write<1><<<B,     256, 0, s>>>(hs, inj, yout, nH); });
+        gate(l.m, l.sgu.sign, true, &l, nullptr, nullptr, 0);
+        side_after_main();
+        side([&] {
+            run("mtp: shared gate+up product", [&] { pm(l.sgu, ysgu, 2 * mSI); });
+            run("mtp: shared activation", [&] { k4_act<mSI><<<B, mSI / 4, 0, s>>>(ysgu, 2 * mSI, l.sdown.sign, x8s, xts, nullptr, nullptr); });
+            run("mtp: shared down product", [&] { mm(l.sdown, x8s, xts, ysh, nH); });
+        });
+        const cudaEvent_t shared_done = side_mark();
+        main_after(routed);
+        if (xgrp()) gx_sel = sel;
+        const bool act = actin();
+        run("mtp: experts gate+up product", [&] { if (act) mx(l.egu, 2 * mI, x8, xtw, yg, j1, mI, nH / 512, XTW, 0, false, true); else if (wrot()) mx(l.egu, 2 * mI, x8, xtw, yg, j1, 2 * mI, nH / 512, XTW); else mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
+        const bool xg = gx_sel != nullptr;
+        gx_sel = nullptr;
+        run("mtp: experts activation", [&] { if (act) k4_acted<mI><<<jcap(J) * 8, mI / 4, 0, s>>>(yg, mI, l.edown.sign, x8e, xte, j2, njobs); else k4_act<mI><<<jcap(J) * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs, xgrp() ? 1 : 0, xg && xmuse() ? (xmowed = false, xmask) : nullptr); });
+        run("mtp: experts down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH, 1, 2, B <= 8, yhw()); });
+        main_after(shared_done);
+        run("mtp: experts sum and write back", [&] {
+            if (wide && B > 16 && w4) { if (yhw()) k4_moe_fin4<true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (wide) k4_moe_fin<16><<<B * 16, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs);
+            else      k4_moe_fin<1><<<B,     256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); });
+    }
     // --bench: one stage launched R times in a row inside a captured graph, on the buffers the last step left. The
     // weights of one stage are in the cache after its first launch, so this is the stage's own latency - what it
     // costs when nothing has to come from memory - which the skip map (in place, with its memory) cannot separate.
@@ -3744,6 +3797,7 @@ struct Engine4 {
 }  // namespace q4
 
 #include "dflash.cuh"
+#include "q4_mtp.cuh"
 
 #ifndef Q4_NO_MAIN
 // Quality, a column a block: how unlikely the engine found the token that came next (its negative log-likelihood, in nats), and
@@ -3771,7 +3825,7 @@ int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: q4 <packed dir> <tag> --tokens a,b,c [--new n] [--streams b] [--ctx c] [--dump out.json] [--hs out.bin] [--profile] [--vary] [--variant v] [--chunk columns [--seg positions]] [--logits out.bin [--docs file] [--calib out.cal]] [--score out.txt [--docs file --against ref.npy [--skip n]]] [--verify columns]\n"); return 1; }
     static Engine4 e;
     bool benchm = false, widthmap = false;
-    std::vector<int> prompt; const char *dfdir = nullptr; int n_new = 8, streams = 1, ctx = 256, variant = 0, chunk = 0, seg = 0, verify = 0, draft = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr, *docsf = nullptr, *logitsf = nullptr, *calibf = nullptr, *tapsf = nullptr, *scoref = nullptr, *refnpy = nullptr; int skipn = 8;
+    std::vector<int> prompt; const char *dfdir = nullptr; int n_new = 8, streams = 1, ctx = 256, variant = 0, chunk = 0, seg = 0, verify = 0, draft = 0, mtpk = 0; bool vary = false; const char *dump = nullptr, *hsdump = nullptr, *docsf = nullptr, *logitsf = nullptr, *calibf = nullptr, *tapsf = nullptr, *scoref = nullptr, *refnpy = nullptr; int skipn = 8;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--drafter" && i + 1 < argc) dfdir = argv[++i];
@@ -3792,6 +3846,7 @@ int main(int argc, char **argv) {
         else if (a == "--bench") benchm = true;
         else if (a == "--widthmap") widthmap = true;
         else if (a == "--draft" && i + 1 < argc) draft = atoi(argv[++i]);
+        else if (a == "--mtp" && i + 1 < argc) mtpk = atoi(argv[++i]);
         else if (a == "--docs" && i + 1 < argc) docsf = argv[++i];
         else if (a == "--logits" && i + 1 < argc) logitsf = argv[++i];
         else if (a == "--score" && i + 1 < argc) scoref = argv[++i];
@@ -3961,6 +4016,14 @@ int main(int argc, char **argv) {
     }
     const int total = (getenv("Q4_FORCE") ? 1 : (int)prompt.size()) + n_new - 1;
     if (prompt.empty() || total > ctx) { fprintf(stderr, "need --tokens, and prompt + new tokens within --ctx\n"); return 1; }
+    // --mtp K: the model's own MTP head drafts (q4_mtp.cuh, the side file q-<Q4_MTP>.bin of the packed folder, "mtp" by
+    // default): K chained guesses a round, launches of up to K + 1 columns (--draft, if not given).
+    if (mtpk > 0) {
+        if (dfdir || streams != 1 || vary || variant) { fprintf(stderr, "--mtp: one stream, without --drafter\n"); return 1; }
+        if (draft <= 0) draft = mtpk + 1;
+        if (draft < 2 || mtpk > draft - 1) { fprintf(stderr, "--mtp %d: launches of %d columns hold at most %d guesses\n", mtpk, draft, draft - 1); return 1; }
+        e.keep_hs = true;                                     // every prompt column's last streams are the head's input
+    }
     const auto t0 = std::chrono::steady_clock::now();
     e.load(argv[1], argv[2], streams + (verify > 0 || widthmap), ctx, std::max(std::max(chunk, std::max(verify, widthmap ? (getenv("Q4_WMAP") ? 256 : 8) : 0)), draft));
     static Drafter dr;
@@ -3972,6 +4035,8 @@ int main(int argc, char **argv) {
         CK(cudaMemset(e.dtap, 0, (size_t)e.ntap * e.B8 * nH * sizeof(float)));
         dr.e = &e; dr.load(dfdir, "t4");
     }   // --verify uses one more sequence
+    static Mtp mt;
+    if (mtpk > 0) { mt.e = &e; mt.load(argv[1], getenv("Q4_MTP") ? getenv("Q4_MTP") : "mtp", mtpk, e.cap); }
     e.configure(streams);
     fprintf(stderr, "[q4] loaded in %.1f s, %d streams\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), streams);
     if (getenv("Q4_MEM")) {                                   // what the engine keeps and works in, the weights apart, by the line that asks for it
@@ -3992,8 +4057,9 @@ int main(int argc, char **argv) {
         if (seg <= 0) seg = chunk;
         const int T1 = (int)prompt.size() - 1, per = std::min(chunk / seg, streams);
         if (chunk % 8 || seg > chunk || per < 1) { fprintf(stderr, "--chunk: a multiple of 8; --seg: at most the chunk\n"); return 1; }
-        e.configure(chunk); e.csegs = per;
+        e.configure(chunk); e.csegs = per; const bool h16c = e.hsw();   // h16c: a launch of this width leaves its streams in 16-bit floats
         cudaGraphExec_t cg = e.prof || getenv("Q4_NOGRAPH") ? nullptr : e.capture_chunk(0);
+        std::vector<int> nx(seg);                             // --mtp: the tokens after a launch's columns
         std::vector<int> t(seg); int launches = 0;
         FILE *ctf = getenv("Q4_CTIMES") ? fopen(getenv("Q4_CTIMES"), "w") : nullptr;
         CK(cudaStreamSynchronize(e.s)); const auto a = std::chrono::steady_clock::now(); auto ca = a;
@@ -4007,6 +4073,7 @@ int main(int argc, char **argv) {
                 }
                 if (cg) CK(cudaGraphLaunch(cg, e.s)); else e.chunk(0);
                 CK(cudaStreamSynchronize(e.s)); ++launches; if (n == seg && p0 >= 2048) e.stamp_add();
+                if (mtpk > 0) { for (int i = 0; i < n; ++i) nx[i] = ptok(p0 + i + 1, 0); mt.prompt(0, p0, n, nx.data(), h16c); }
                 if (ctf) { const auto c = std::chrono::steady_clock::now(); if (n == seg) fprintf(ctf, "%.2f\n", std::chrono::duration<double, std::micro>(c - ca).count()); ca = std::chrono::steady_clock::now(); }
                 static const int un = getenv("Q4_UNION") ? atoi(getenv("Q4_UNION")) : 0;
                 if (un && launches % un == 0 && p0 >= 4096 && n == seg) {      // the last attention layer's choices: how many blocks of keys G neighbours read between them
@@ -4066,10 +4133,11 @@ int main(int argc, char **argv) {
         const bool wpol = getenv("Q4_WPOL") && atoi(getenv("Q4_WPOL"));
         const double wc0 = 2.95, wc1 = 0.32, wprop = getenv("Q4_WPROP") ? atof(getenv("Q4_WPROP")) : 0.75;
         std::vector<cudaGraphExec_t> cgw(draft + 1, nullptr); cgw[1] = cg1; cgw[draft] = cg;
-        if (dfdir && !(getenv("Q4_NODRAFT") && atoi(getenv("Q4_NODRAFT"))) && dthr > 0 && cg) for (int w = 2; w < draft; ++w) { e.configure(w); cgw[w] = e.capture_chunk(w); }
+        if ((dfdir || mtpk > 0) && !(getenv("Q4_NODRAFT") && atoi(getenv("Q4_NODRAFT"))) && dthr > 0 && cg) for (int w = 2; w < draft; ++w) { e.configure(w); cgw[w] = e.capture_chunk(w); }
         long long widths = 0; std::vector<double> msw(draft + 1, 0.0), minw(draft + 1, 1e9); std::vector<long long> nw(draft + 1, 0);
         std::vector<int> col(draft), guess(draft);
         long long launches = 0, accepted = 0, guessed = 0, confirmed = 0, steps = 0; double msd = 0, dms = 0;
+        bool mt_have = false; long long mt_rounds = 0, mt_off = 0; std::vector<long long> mt_held(std::max(mtpk, 0), 0);   // --mtp: guesses ready, rounds and guesses offered, held by depth
         int lastcol = 0;                                 // the column of the last launch that settled a token
         bool proposed = false; cudaEvent_t tev; CK(cudaEventCreateWithFlags(&tev, cudaEventDisableTiming));
         if (dfdir && dr.tails && dr.graphs && !getenv("Q4_DFTIME")) for (int w = 1; w <= draft; ++w) if (cgw[w]) dr.tail_graph(w);
@@ -4085,6 +4153,7 @@ int main(int argc, char **argv) {
             if (cg) CK(cudaGraphLaunch(cg, e.s)); else e.chunk(draft);
             if (dfdir) dr.absorb(n, e.B, p0);                // the drafter's context: every position the target has read
             CK(cudaStreamSynchronize(e.s));
+            if (mtpk > 0) mt.prompt(0, p0, n, seq.data() + p0 + 1, false);   // the MTP head's: its keys and values of these positions
         }
         CK(cudaStreamSynchronize(e.s)); const auto a0 = std::chrono::steady_clock::now();
         while (accepted < want && (int)seq.size() < ctx - draft) {
@@ -4125,7 +4194,9 @@ int main(int argc, char **argv) {
                     printf("\n");
                 }
             }
-            for (int m = std::min(MAXM, (int)seq.size() - 1); m >= MINM && ng == 0 && !nodraft && !dfdir; --m) {
+            static const int mtpg = getenv("Q4_MTPG") ? atoi(getenv("Q4_MTPG")) : 1 << 30;   // Q4_MTPG: at most this many of the head's guesses a launch
+            if (mtpk > 0 && !nodraft && mt_have) for (int i = 0; i < mtpk && i < mtpg && i < draft - 1; ++i) guess[ng++] = mt.hg[i];
+            for (int m = std::min(MAXM, (int)seq.size() - 1); m >= MINM && ng == 0 && !nodraft && !dfdir && mtpk <= 0; --m) {
                 for (int j = (int)seq.size() - m - 1; j >= 0 && ng == 0; --j) {
                     bool hit = true;
                     for (int u = 0; u < m; ++u) if (seq[j + u] != seq[(int)seq.size() - m + u]) { hit = false; break; }
@@ -4194,8 +4265,11 @@ int main(int argc, char **argv) {
             int eos_at = -1; if (force.empty()) for (int i = 0; i < k && eos_at < 0; ++i) if (col[1 + i] == tEOS) eos_at = i;
             if (eos_at >= 0) { for (int i = 0; i <= eos_at; ++i) { seq.push_back(col[1 + i]); out.push_back(col[1 + i]); } accepted += eos_at + 1; break; }
             for (int i = 0; i < k; ++i) { seq.push_back(col[1 + i]); out.push_back(col[1 + i]); }
+            if (mtpk > 0 && mt_have) { ++mt_rounds; for (int i = 0; i < ng && i < (int)mt_held.size(); ++i) mt_held[i] += k > i; mt_off += ng; }
+            const int bonus = e.hpick[k];
             seq.push_back(e.hpick[k]); out.push_back(e.hpick[k]);        // right whatever was guessed
             accepted += k + 1;
+            if (mtpk > 0 && !nodraft && accepted < want) { mt.round(0, pos0, col.data(), k, bonus); mt_have = true; }   // the next round's guesses
             if (e.hpick[k] == tEOS && (force.empty() || (int)seq.size() > (int)force.size())) break;
         }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
@@ -4216,6 +4290,15 @@ int main(int argc, char **argv) {
         if (dfdir) dr.treport();
         if (getenv("Q4_DFTIME")) for (int w = 1; w <= draft; ++w) if (nw[w]) printf("  width %d: %lld launches, %.2f ms mean, %.2f best\n", w, nw[w], msw[w] / nw[w], minw[w]);
         if (dfdir) printf("drafter: %.2f ms a launch in the target, %.2f proposing, %.2f absorbing%s\n", msd / launches, dms / launches, ams / launches, dftime ? "" : " (not timed apart)");
+        if (mtpk > 0) {
+            printf("mtp: %lld rounds with guesses, %lld guesses, the first i held in a share of the rounds:", mt_rounds, mt_off);
+            for (int i = 0; i < mtpk; ++i) printf(" %d: %.3f", i + 1, mt_rounds ? (double)mt_held[i] / mt_rounds : 0.0);
+            printf("\nmtp: %.3f ms a round in the head (%lld rounds), %.3f ms a launch in the target\n", mt.rounds ? mt.ms / mt.rounds : 0.0, mt.rounds, msd / std::max(1LL, launches));
+            if (getenv("Q4_MTPBENCH")) mt.bench(0, (int)seq.size());
+        }
+        {   // the same hash as a plain run's: of the first --new tokens written
+            unsigned sg = 0; for (int i = 0; i < (int)out.size() && i < n_new; ++i) sg = sg * 1000003u + (unsigned)out[i];
+            printf("signatures: %08x\n", sg); }
         printf("generated:"); for (int t : out) printf(" %d", t); printf("\n");
         if (benchm) { CK(cudaStreamSynchronize(e.s)); dr.bench(); }
         return 0;
