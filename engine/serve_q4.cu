@@ -191,7 +191,14 @@ struct Server4 {
     q4::Drafter dr; bool drafting = false; int DW = 8, solo = -1; std::vector<int> swid; std::map<int, cudaGraphExec_t> sgraphs;
     // Or the model's own MTP head (ENGINE_MTP=K, q4_mtp.cuh; the side file q-<ENGINE_MTP_TAG or "mtp">.bin of the packed folder):
     // one request alone drafts K chained guesses a round, launches of up to K + 1 columns; see mtp_round.
-    q4::Mtp mt; bool mtping = false, mt_have = false; int MK = 0;
+    q4::Mtp mt; bool mtping = false, mt_have = false; int MK = 0, MW = 0;   // MW: the widest MTP launch, K + 1 columns
+    // BOTH AT ONCE. With the drafter and ENGINE_MTP=K, the head is loaded beside it when its side files are in the packed folder, and a request with a non-empty "tools" array that has the engine to itself drafts
+    // with the head; every other request, and that one once a second stream comes, goes as without it. ENGINE_TOOLMTP=0:
+    // the head is not loaded beside the drafter, which is the server without it. Without the drafter ENGINE_MTP=K drafts
+    // every request alone with the head, as before. smtp: the request that runs alone drafts with the head.
+    bool toolmtp = !getenv("ENGINE_TOOLMTP") || atoi(getenv("ENGINE_TOOLMTP")), mtp_all = false, smtp = false;
+    static bool has_tools(const Job &j) { return j.tools.t == JVal::Arr && !j.tools.a.empty(); }
+    bool wants_mtp(const Job &j) const { return mtping && (mtp_all || has_tools(j)); }
     // Several requests that draft together (ENGINE_LANES of them, 0: only one alone does); see lane_round.
     int NLANE = getenv("ENGINE_LANES") ? std::min(std::max(atoi(getenv("ENGINE_LANES")), 0), (int)q4::dNL) : 8, LC = 0; std::vector<int> lcols[2], lheads[2]; std::map<int, cudaGraphExec_t> lgraphs;
     float lthr = getenv("ENGINE_LTHR") ? (float)atof(getenv("ENGINE_LTHR")) : 0.3f; long long nlane = 0;
@@ -231,10 +238,19 @@ struct Server4 {
         CH = getenv("ENGINE_CHUNK") ? std::max(0, atoi(getenv("ENGINE_CHUNK"))) / 8 * 8 : 128;
         // A prompt alone goes in launches of up to ENGINE_WIDE columns: every weight of the experts is read once a launch,
         // so wide ones are cheaper a token. Beside others' decoding CH is the limit: they wait for the launch.
+        const bool withdr = getenv("ENGINE_DRAFTER") && *getenv("ENGINE_DRAFTER");
+        const char *mtag = getenv("ENGINE_MTP_TAG") ? getenv("ENGINE_MTP_TAG") : "mtp";
         MK = getenv("ENGINE_MTP") ? std::max(0, atoi(getenv("ENGINE_MTP"))) : 0;
-        if (MK && getenv("ENGINE_DRAFTER") && *getenv("ENGINE_DRAFTER")) { fprintf(stderr, "[serve] ENGINE_MTP or ENGINE_DRAFTER, not both\n"); exit(2); }
-        if (MK && (!CH || !e.lazy)) { fprintf(stderr, "[serve] ENGINE_MTP needs prompt launches (ENGINE_CHUNK) and the lazy DeltaNet state\n"); exit(2); }
-        if (MK) { DW = MK + 1; if (e.rs <= DW) { fprintf(stderr, "[serve] ENGINE_MTP=%d needs Q4_RSLOTS=%d or more\n", MK, DW + 1); exit(2); } e.keep_hs = true; }   // keep_hs: a prompt launch's last streams are the head's input
+        if (withdr && MK) {                                  // beside the drafter: never an error, the server then goes without the head
+            const std::string t = mtag; bool files = true;
+            for (const std::string &f : {"q-" + t + ".bin", "q-" + t + ".txt", t + "-dense.bin", t + "-dense.txt"}) if (FILE *h = fopen((std::string(dir) + "/" + f).c_str(), "rb")) fclose(h); else files = false;
+            const char *why = !toolmtp ? nullptr : !files ? "its side files are not in the packed folder" : !CH || !e.lazy ? "it needs prompt launches and the lazy DeltaNet state"
+                            : !e.wrot() ? "it needs the rotated rounding (Q4_WROT)" : e.rs <= MK + 1 ? "Q4_RSLOTS is too small for it" : nullptr;
+            if (!toolmtp) MK = 0;
+            else if (why) { fprintf(stderr, "[serve] the MTP head is not loaded beside the drafter (%s): every request drafts with the drafter\n", why); MK = 0; }
+        }
+        if (MK && !withdr && (!CH || !e.lazy)) { fprintf(stderr, "[serve] ENGINE_MTP needs prompt launches (ENGINE_CHUNK) and the lazy DeltaNet state\n"); exit(2); }
+        if (MK) { MW = MK + 1; if (e.rs <= MW) { fprintf(stderr, "[serve] ENGINE_MTP=%d needs Q4_RSLOTS=%d or more\n", MK, MW + 1); exit(2); } mtp_all = !withdr; }
         WIDE = CH && (getenv("ENGINE_DRAFTER") || MK) ? std::max(CH, (getenv("ENGINE_WIDE") ? atoi(getenv("ENGINE_WIDE")) : 4096) / 8 * 8) : CH;
         if (e.slice > 0 && WIDE > e.slice) WIDE = WIDE / e.slice * e.slice;   // whole slices (q4_slice.cuh)
         NLANE = std::min(NLANE, Bmax); if (Bmax < 2 || !CH || !getenv("ENGINE_DRAFTER") || !*getenv("ENGINE_DRAFTER")) NLANE = 0;
@@ -304,14 +320,16 @@ struct Server4 {
             }
         }
         if (MK) {
-            for (int v : {8, 16, 32, 48, 64, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
-            mt.e = &e; mt.load(dir, getenv("ENGINE_MTP_TAG") ? getenv("ENGINE_MTP_TAG") : "mtp", MK, e.cap); mtping = true;
+            if (swid.empty()) { for (int v : {8, 16, 32, 48, 64, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE); }
+            mt.e = &e; mt.load(dir, mtag, MK, e.cap); mtping = true;
             mem("the MTP head");
-            for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int w = 1; w <= DW; ++w) sgraph(w, true); for (int v : swid) sgraph(v, false); }
+            // The head's own graphs (sgraph's m): no drafter's taps or absorb in them, and a prompt launch keeps every column's streams.
+            for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int w = 1; w <= MW; ++w) sgraph(w, true, false, false, true); for (int v : swid) sgraph(v, false, false, false, true); }
             e.sampled = true;
-            for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int w = 1; w <= DW; ++w) sgraph(w, true); }
+            for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int w = 1; w <= MW; ++w) sgraph(w, true, false, false, true); }
             e.sampled = false;
-            mem("the graphs of one alone");
+            mem("the graphs of the MTP head");
+            if (!mtp_all) fprintf(stderr, "[serve] the MTP head (K = %d) beside the drafter: a request with tools alone drafts with the head (ENGINE_TOOLMTP=0: off)\n", MK);
         }
         CK(cudaMalloc(&rst_dev, Bmax * sizeof(C4)));
         keeps.resize(Bmax); size_t kb = 0; for (const Reset4 &t : rtab) kb += ((size_t)t.words[0] + t.words[1]) * 4;
@@ -473,19 +491,23 @@ struct Server4 {
     // The graph of a launch for the one request that drafts: T columns in one segment, the drafter's taps taken, and
     // the head on every column or on none (a prompt).
     // ab: a prompt's launch with its columns absorbed (dr.hlane). last: and with the pick after its last column.
-    cudaGraphExec_t sgraph(int T, bool head, bool ab = false, bool last = false) {
-        const int k = ((((T * 2 + head) * 2 + e.beyond) * 2 + ab) * 2 + last) * 2 + (e.sampled && (head || last));
+    // m: the MTP head's (mtp_round): no taps, no absorb, and a prompt launch keeps every column's last streams (keep_hs).
+    cudaGraphExec_t sgraph(int T, bool head, bool ab = false, bool last = false, bool m = false) {
+        if (m) ab = last = false;
+        const int k = (((((T * 2 + head) * 2 + e.beyond) * 2 + ab) * 2 + last) * 2 + (e.sampled && (head || last))) * 2 + m;
         const auto it = sgraphs.find(k); if (it != sgraphs.end()) return it->second;
         const auto gt0 = clk::now();   // ENGINE_ROUNDLOG: how long a graph made on demand takes
-        e.configure(T); e.csegs = 1; e.ntap = drafting && (head || ab || !dr.many()) ? 5 : 0;   // the others' columns are nobody's
+        e.configure(T); e.csegs = 1; e.ntap = !m && drafting && (head || ab || !dr.many()) ? 5 : 0;   // the others' columns are nobody's
         cudaGraph_t g; cudaGraphExec_t ge;
-        const bool hook = head && drafting && dr.br() && T <= DW;   // the drafter's absorb as a branch of the launch
+        const bool hook = !m && head && drafting && dr.br() && T <= DW;   // the drafter's absorb as a branch of the launch
         if (hook) { e.tap_hook = [](void *p) { Server4 *m = (Server4 *)p; m->dr.absorb_branch(m->e.B); }; e.tap_arg = this; }
         if (ab) { e.tap_hook = [](void *p) { Server4 *m = (Server4 *)p; m->dr.absorb_cols(m->e.B); }; e.tap_arg = this; }
         const bool gated = head && (drafting || mtping) && cgate_on;
         if (gated) { e.cgate = cgate_dev; e.cctr = cctr_dev; }
+        e.keep_hs = m;
         CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
         e.chunk(last ? q4::Engine4::LAST : head ? T : 0);
+        e.keep_hs = false;
         if (gated) { q4::k4_bump<<<1, 32, 0, e.s>>>(cctr_dev); e.cgate = e.cctr = nullptr; }
         if (hook || ab) { CK(cudaStreamWaitEvent(e.s, dr.jev, 0)); e.tap_hook = nullptr; }
         CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0));
@@ -904,7 +926,7 @@ struct Server4 {
             int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }
             const int n = std::min(left, T);
             e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
-            e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); { const cudaGraphExec_t ge = sgraph(T, false); if (pre2) bind(ge, 0); CK(cudaGraphLaunch(ge, e.s)); }   // set 0: a prompt graph may last have read set 1 (ENGINE_PREFILL2)
+            e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); { const cudaGraphExec_t ge = sgraph(T, false, false, false, true); if (pre2) bind(ge, 0); CK(cudaGraphLaunch(ge, e.s)); }   // set 0: a prompt graph may last have read set 1 (ENGINE_PREFILL2)
             send();
             if (copymin > 0) r.copy.index([&](int i) { return p[i]; }, s.fed + n);
             const int B0 = e.B; e.configure(T); const bool h16 = e.hsw(); e.configure(B0);
@@ -923,7 +945,7 @@ struct Server4 {
         e.chunk_seg(0, b, s.pos, col, T, 0, s.p1, s.p2, 1);
         e.rows_later = false;
         e.chunk_draft(0, s.held, ng == 0, 0);                // nothing guessed: every column is certain, so commit
-        e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); CK(cudaGraphLaunch(sgraph(T, true), e.s));
+        e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); CK(cudaGraphLaunch(sgraph(T, true, false, false, true), e.s));
         if (cgate_on) {                                      // the rows behind the launch, then its gate
             e.seg_rows(0, col, T, s.p1, s.p2);
             _mm_sfence(); *(volatile int *)cgate_host = (int)++nchunk;
@@ -933,7 +955,7 @@ struct Server4 {
         const bool first = !r.produced; int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;
         s.held = ng ? k + 1 : 0; if (ng) { sguess += ng; sconf += k; }
         if (!leave) ++sblocks;
-        if (ng && dlog) { fprintf(dlog, "%d\n", k); fflush(dlog); }
+        if (ng && dlog) { fprintf(dlog, "M %lld %d %d %d\n", r.seq, pos0, ng, k); fflush(dlog); }   // ENGINE_DRAFTLOG: a round of the head
         s.fed = np; const int bonus = e.hpick[k]; bool kept = true;
         for (int i = 0; i <= k; ++i) {
             const int pk = i < k ? col[1 + i] : e.hpick[k], t = settle(r, pk);
@@ -1102,9 +1124,9 @@ struct Server4 {
             if (s.run && s.run->quiet && (s.fed >= s.run->end || (!waiting.empty() && !awaited(*s.run)))) { nahead_read += s.fed >= s.run->end; s.run.reset(); }   // read ahead, or somebody is waiting
         }
         if (solo >= 0 && !slots[solo].run) solo = -1;
-        if (solo >= 0 && slots[solo].run->quiet) { if (mtping) mtp_round(false); else solo_round(false); return 2; }
-        if (solo >= 0 && NLANE > 1 && !waiting.empty() && !giveup) solo = -1;   // it goes on drafting beside the new one
-        if (solo >= 0) { if (mtping) mtp_round(!waiting.empty()); else solo_round(!waiting.empty()); return 2; }
+        if (solo >= 0 && slots[solo].run->quiet) { if (smtp) mtp_round(false); else solo_round(false); return 2; }
+        if (solo >= 0 && !smtp && NLANE > 1 && !waiting.empty() && !giveup) solo = -1;   // it goes on drafting beside the new one
+        if (solo >= 0) { if (smtp) mtp_round(!waiting.empty()); else solo_round(!waiting.empty()); return 2; }   // the head's leaves: steps or lane_round without a lane
         if (pre.b >= 0) pre_drop("another launch comes first");
         pre.b = -1;                                          // ENGINE_PREFILL2: other launches write the lists
         while (!waiting.empty()) {
@@ -1126,7 +1148,7 @@ struct Server4 {
                 const Keep4 &k = keeps[i], *f = whole ? kept_for(i, p) : nullptr; const size_t n = f ? f->ids.size() : 0;
                 if (f && (b < 0 || n > from->ids.size())
                     // a request alone drafts; what was read without the drafter is read again when that is the shorter wait
-                    && (!drafting || f->draft || run || !waiting.empty() || n > 3000)) { b = i; from = f; }
+                    && (!drafting || f->draft || run || !waiting.empty() || n > 3000 || wants_mtp(*j))) { b = i; from = f; }
                 if (!i && others) continue;
                 if (low < 0) low = i;
                 // For a new conversation: a slot with room for a copy and none in it, then the copy used longest ago, and last a
@@ -1159,15 +1181,15 @@ struct Server4 {
         }
         if (mtping && !scripted) {                             // one request and nobody waiting, whose prompt is read in launches: the head drafts
             int n = 0, at = -1; for (int b = 0; b < Bmax; ++b) if (slots[b].run) { ++n; at = b; }
-            if (n == 1 && waiting.empty() && !slots[at].stepwise && (slots[at].fed == 0 || slots[at].resumed)) {
-                Slot4 &s = slots[at]; solo = at; s.lane = 0; s.prop = -1; mt_have = false;
+            if (n == 1 && waiting.empty() && !slots[at].stepwise && (slots[at].fed == 0 || slots[at].resumed) && wants_mtp(*slots[at].run->job)) {
+                Slot4 &s = slots[at]; solo = at; smtp = true; s.lane = 0; s.prop = -1; mt_have = false;
                 mtp_round(false); return 2;
             }
         }
         if (drafting && !scripted) {                           // one request and nobody waiting: it drafts
             int n = 0, at = -1; for (int b = 0; b < Bmax; ++b) if (slots[b].run) { ++n; at = b; }
             if (n == 1 && waiting.empty() && slots[at].lane >= 0) {
-                Slot4 &s = slots[at]; solo = at; dr.seat(s.lane); dr.nctx = s.pos; tailed = s.prop == 0; s.prop = -1;
+                Slot4 &s = slots[at]; solo = at; smtp = false; dr.seat(s.lane); dr.nctx = s.pos; tailed = s.prop == 0; s.prop = -1;
                 giveup = false; wfail = 0; wrounds = 0; wtok = 0; wms = 0;
                 solo_round(false); return 2;
             }
@@ -1322,8 +1344,12 @@ int main(int argc, char **argv) {
     if (argc < 4) { fprintf(stderr, "usage: serve-q4 <packed dir> <tag> <slots> [port | --script <file>]\n"); return 2; }
     const int slots = atoi(argv[3]), ctx = getenv("ENGINE_CTX") ? atoi(getenv("ENGINE_CTX")) : 2048;
     if (slots < 1 || slots > 256) { fprintf(stderr, "slots must be 1..256\n"); return 2; }
-    if (getenv("ENGINE_DRAFTER") && *getenv("ENGINE_DRAFTER") && !getenv("Q4_RSLOTS")) _putenv("Q4_RSLOTS=9");   // a draft runs ahead of what is settled
-    if (getenv("ENGINE_MTP") && atoi(getenv("ENGINE_MTP")) > 0 && !getenv("Q4_RSLOTS")) { static char rsl[32]; snprintf(rsl, sizeof rsl, "Q4_RSLOTS=%d", std::max(9, atoi(getenv("ENGINE_MTP")) + 2)); _putenv(rsl); }
+    if (!getenv("Q4_RSLOTS")) {                             // a draft runs ahead of what is settled
+        const bool withdr = getenv("ENGINE_DRAFTER") && *getenv("ENGINE_DRAFTER"), tm = !getenv("ENGINE_TOOLMTP") || atoi(getenv("ENGINE_TOOLMTP"));
+        const int mk = getenv("ENGINE_MTP") ? std::max(0, atoi(getenv("ENGINE_MTP"))) : 0;
+        const int rs = std::max(withdr ? 9 : 0, mk > 0 && (!withdr || tm) ? std::max(9, mk + 2) : 0);
+        if (rs) { static char rsl[32]; snprintf(rsl, sizeof rsl, "Q4_RSLOTS=%d", rs); _putenv(rsl); }
+    }
     static Server4 sv;
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin\n", argv[1]); return 1; }
     const auto t0 = clk::now();
