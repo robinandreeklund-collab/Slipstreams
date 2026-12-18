@@ -695,6 +695,14 @@ struct Drafter {
         CK(cudaMemsetAsync(hotd + nhot0, 0xff, hcap * sizeof(int), e->s)); CK(cudaMemsetAsync(hcnt, 0, sizeof(int), e->s));
         CK(cudaMemcpyAsync(hmark, hmark0.data(), hmark0.size() * sizeof(int), cudaMemcpyHostToDevice, e->s));
     }
+    // ENGINE_DRAFTLOG only: the last proposal's dTOPK candidates a position (cand: dBLOCK * dTOPK) and, a set of sixteen
+    // rows each, whether the head reads it now (mark; empty when it reads the whole head). Copies and one wait.
+    void snap(int *cand, std::vector<int> &mark) {
+        CK(cudaMemcpyAsync(cand, candd, (size_t)dBLOCK * dTOPK * sizeof(int), cudaMemcpyDeviceToHost, e->s));
+        mark.resize(nhot ? hmark0.size() : 0);
+        if (nhot) CK(cudaMemcpyAsync(mark.data(), hmark, mark.size() * sizeof(int), cudaMemcpyDeviceToHost, e->s));
+        CK(cudaStreamSynchronize(e->s));
+    }
     Top *tops = nullptr; bool toph_want = !getenv("D_TOPH") || atoi(getenv("D_TOPH"));   // D_TOPH=0: the head writes its logits and the candidates are picked from them
     signed char *a8 = nullptr; float *at = nullptr;
     int *tokd = nullptr, *posd = nullptr, *pickd = nullptr;
@@ -1118,7 +1126,7 @@ struct Drafter {
 #else
 namespace q4 {
 // Built without the drafter pack's dims: the flag is refused at load and the rest are never reached.
-static constexpr int dBLOCK = 8;
+static constexpr int dBLOCK = 8, dTOPK = 16;
 struct Drafter {
     Engine4 *e = nullptr; std::vector<int> hpick = std::vector<int>(dBLOCK, 0);
     std::vector<float> hconf = std::vector<float>(dBLOCK, 1.0f);
@@ -1128,6 +1136,7 @@ struct Drafter {
     bool tail(int, int, int, const int *, int) { return false; }
     bool br() const { return false; } bool tail_ctl(int, int, const int *, int, bool) { return false; } void absorb_branch(int) {} cudaEvent_t jev = nullptr;
     void hot_reset() {} size_t keep_bytes() const { return 0; } void keep(char *, bool) {}
+    void snap(int *, std::vector<int> &mark) { mark.clear(); }
     void absorb(int, int, int, int = 0) {}
     void propose(int) {}
 };

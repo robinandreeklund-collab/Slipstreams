@@ -98,6 +98,7 @@ struct Run4 {                                                // a request in a s
     int phase = 1; bool started[2] = {false, false};         // phase: 0 reasoning, 1 content, 2 inside tool calls (held back until the end)
     bool quiet = false; int end = 0; std::vector<ChatQ4::Call> called;   // quiet: no request, a reply read ahead up to position end (Server4::read_ahead)
     Utf8Stream u8; std::string acc[2]; std::vector<int> ids; clk::time_point t0, t1; Copy4 copy;   // t1: the first token
+    long long seq = 0;                                       // ENGINE_DRAFTLOG: the request's number in the log
 };
 struct Keep4;
 struct Slot4 { std::shared_ptr<Run4> run; const Keep4 *from = nullptr; int fed = 0, pos = 0, p1 = 0, p2 = 0; bool stepwise = false, resumed = false; int mark = 0; int lane = -1, held = 0, prop = -1, force = -1; };   // p1, p2: the last two tokens fed; mark: where its state is kept
@@ -198,7 +199,21 @@ struct Server4 {
     int copymin = getenv("ENGINE_COPY") ? atoi(getenv("ENGINE_COPY")) : Copy4::MIN; float copyneed = getenv("ENGINE_COPYNEED") ? (float)atof(getenv("ENGINE_COPYNEED")) : 0.25f; int copysure = getenv("ENGINE_COPYSURE") ? atoi(getenv("ENGINE_COPYSURE")) : 16;   // Copy4
     long long ncopy = 0, copyg = 0, copyc = 0, copyless = 0;   // rounds that took the copy, its guesses, those that held, rounds where the drafter's block was seen to hold further
     FILE *idlog = getenv("ENGINE_IDLOG") ? fopen(getenv("ENGINE_IDLOG"), "a") : nullptr;
-    FILE *dlog = getenv("ENGINE_DRAFTLOG") ? fopen(getenv("ENGINE_DRAFTLOG"), "w") : nullptr;   // a block a line: columns that held, then each guess's share
+    // ENGINE_DRAFTLOG: what the drafter guessed and what came of it, a line a round of the request that runs alone
+    // (solo_round), space-separated. Nothing of it is reckoned unless the variable is set.
+    //   R <seq> <id> <prompt tokens> <reused>    a request begins (reused: prompt tokens whose state was kept)
+    //   F <seq> <pos> <token>                    the reply's first token, the pick of the prompt's last launch; it sits at pos
+    //   D <seq> <pos> <src> <ng> <k> <e> <miss> <rank> <hot> <ng guesses> <nd> <nd drafter guesses> <nd shares>
+    //       a launch: pos is where its first column (the settled token) sits, the tokens it gives sit at pos+1..pos+e.
+    //       src: c the copy's block, d the drafter's, p none proposed (giving up, no room, the quick first round).
+    //       ng: guesses in the launch (the block that was used), k: how many held, e: tokens it gave (k + 1, fewer
+    //       when the reply ended or a sampled token was not the pick). miss, rank, hot: when k < ng, the target's
+    //       pick where the guess failed (e.hpick[k]), its rank among the drafter's dTOPK candidates at that place of
+    //       its block (-1: not among them) and 1 if its set of sixteen rows was in the drafter's head (D_HOT and the
+    //       context's sets) when the block was proposed, else 0; -1 -1 -1 when nothing failed. Then the drafter's own
+    //       block whether it was used or not: nd guesses that passed dthr and their shares (hconf, of this block).
+    FILE *dlog = getenv("ENGINE_DRAFTLOG") ? fopen(getenv("ENGINE_DRAFTLOG"), "w") : nullptr;
+    long long dlog_seq = 0; std::vector<int> dlog_mark;
     std::vector<Keep4> keeps; std::vector<Reset4> rtab; long long nkeep = 0, nresumed = 0, nspared = 0; int IMS = -1;
     volatile int *lost = nullptr;                            // q4's lost_word
     Keep4 ax; int axb = -1; std::shared_ptr<Run4> said; long long nahead_read = 0; static constexpr int AHEADW = 512;   // said: the last chat reply, not read ahead yet
@@ -751,6 +766,7 @@ struct Server4 {
             if (last) {
                 --nprompt; CK(cudaStreamSynchronize(e.s)); s.held = 0; s.prop = -1; ++sblocks;
                 const int pk = e.hpick[0], t = settle(r, pk); lastpick[b] = t; r.scheduled = 1;
+                if (dlog) { fprintf(dlog, "F %lld %d %d\n", r.seq, s.pos, t); fflush(dlog); }
                 if (token(rp, t, r.job->max_tokens == 1 || s.pos == this->room(r.slot))) { solo = -1; return; }
                 if (t != pk) s.force = t;
                 stamp(r, "token"); send(); first_out(r);
@@ -770,11 +786,12 @@ struct Server4 {
         const auto at = [&](int i) { return i < np ? p[i] : r.ids[i - np]; }; const int L = np + (int)r.ids.size();
         int cp[q4::dBLOCK], nc = 0, dg[q4::dBLOCK], nd = 0; bool copied = false;   // the copy and the drafter's block (hpick is written anew behind the launch)
         float dcf[q4::dBLOCK] = {};                          // ENGINE_DRAFTLOG: this block's shares, kept before the tail proposes the next one into hconf
+        int dcand[q4::dBLOCK * q4::dTOPK]; bool proposed = false;   // and its candidates
         if (!leave && room > 0 && !quick) {
             if (!tailed && propat != s.pos) { dr.propose(col[0]); CK(cudaStreamSynchronize(e.s)); }   // else the last round's tail proposed from this token
             float sure = 1.0f;                               // as wide as the guesses are sure: a column costs, a launch costs more
             for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[i]) < dthr) break; dg[nd++] = dr.hpick[i]; }
-            if (dlog) for (int i = 1; i < DW; ++i) dcf[i] = dr.hconf[i];
+            if (dlog) { for (int i = 1; i < DW; ++i) dcf[i] = dr.hconf[i]; dr.snap(dcand, dlog_mark); proposed = true; }
             if (copymin > 0 && at(L - 1) == col[0]) {
                 int len; const int j = r.copy.find(at, L, len);
                 if (len >= copymin) while (nc < DW - 1 && nc < room && j + 1 + nc < L) { cp[nc] = at(j + 1 + nc); ++nc; }
@@ -812,16 +829,29 @@ struct Server4 {
         else if (ng) { dr.absorb(k + 1, T, s.pos); s.held = k + 1; sguess += ng; sconf += k; }
         else { if (!leave) dr.absorb(1, T, s.pos); s.held = 0; }
         if (!leave) ++sblocks;
-        if (ng && dlog) { fprintf(dlog, "%d", k); for (int i = 1; i <= ng; ++i) fprintf(dlog, " %.4f", dcf[i]); fprintf(dlog, "\n"); fflush(dlog); }
+        const int dpos = s.pos;                              // ENGINE_DRAFTLOG: the line is written once the round's tokens are given (gave)
+        const auto gave = [&](int n) {
+            if (!dlog) return;
+            int miss = -1, rank = -1, hot = -1;
+            if (k < ng) {
+                miss = e.hpick[k]; hot = dlog_mark.empty() ? 1 : miss >= 0 && miss / 16 < (int)dlog_mark.size() && dlog_mark[miss / 16] ? 1 : 0;
+                for (int c = 0; c < q4::dTOPK; ++c) if (dcand[(k + 1) * q4::dTOPK + c] == miss) { rank = c; break; }
+            }
+            fprintf(dlog, "D %lld %d %c %d %d %d %d %d %d", r.seq, dpos, copied ? 'c' : proposed ? 'd' : 'p', ng, k, n, miss, rank, hot);
+            for (int i = 1; i <= ng; ++i) fprintf(dlog, " %d", col[i]);
+            fprintf(dlog, " %d", nd); for (int i = 0; i < nd; ++i) fprintf(dlog, " %d", dg[i]); for (int i = 0; i < nd; ++i) fprintf(dlog, " %.4f", dcf[1 + i]);
+            fprintf(dlog, "\n"); fflush(dlog);
+        };
         s.fed = np;
         for (int i = 0; i <= k; ++i) {
             const int pk = i < k ? col[1 + i] : e.hpick[k], t = settle(r, pk);
             s.p2 = s.p1; s.p1 = col[i]; ++s.pos; lastpick[b] = t;
             r.scheduled = r.produced + 1;
-            if (token(rp, t, r.produced + 1 == r.job->max_tokens || s.pos == this->room(r.slot))) { solo = -1; return; }
+            if (token(rp, t, r.produced + 1 == r.job->max_tokens || s.pos == this->room(r.slot))) { gave(i + 1); solo = -1; return; }
             if (t != pk) {                                       // the columns behind it read another token: they do not hold, and the next block was proposed for another
-                s.force = t; if (ng) s.held = i + 1; tailed = false; dr.nctx = s.pos; break;
+                s.force = t; if (ng) s.held = i + 1; tailed = false; dr.nctx = s.pos; gave(i + 1); break;
             }
+            if (i == k) gave(k + 1);
         }
         if (first) { stamp(r, "token"); send(); first_out(r); }
         if (leave) solo = s.lane = -1;
@@ -1024,6 +1054,7 @@ struct Server4 {
             Slot4 &s = slots[b]; s.from = from; s.run = r; s.fed = s.pos = 0; s.p1 = s.p2 = q4::tEOS; s.resumed = false; s.mark = 0; s.lane = -1; s.held = 0; s.prop = -1; s.force = -1;
             s.stepwise = !whole;
             if (again) { const int n = (int)from->ids.size(); keep_move(b, from->state, false); s.fed = s.pos = n; s.p1 = p[n - 1]; s.p2 = p[n - 2]; s.resumed = true; keeps[b].used = ++nkeep; ++nresumed; nspared += n; r->reused = n; }
+            if (dlog) { r->seq = ++dlog_seq; fprintf(dlog, "R %lld %s %d %d\n", r->seq, j->id.c_str(), (int)p.size(), r->reused); fflush(dlog); }
             // A short turn behind a kept state is read in one launch and the state is left where it was: the next turn reads those tokens
             // again. Once more than `remark` have come since, the launch stops at the mark and the state is kept anew.
             if (whole && keeps[b].state) {
