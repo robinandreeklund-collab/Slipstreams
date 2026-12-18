@@ -30,7 +30,9 @@ struct ChatQ4 {
 
     void sp(const std::string &s) { if (s.empty()) return; if (keep_text) rendered += s; add(s, true); }
     void dt(const std::string &s) { if (s.empty()) return; if (keep_text) rendered += s; add(s, false); }
-    void add(const std::string &s, bool special) { std::vector<int> room; const std::vector<int> &v = kept ? kept->of(tok, s, special, room) : (room = tok.encode(s, special)); ids.insert(ids.end(), v.begin(), v.end()); }
+    double tokms = 0;                                        // what the tokenizer took of encode, in ms
+    void add(const std::string &s, bool special) { const auto t0 = std::chrono::steady_clock::now(); std::vector<int> room; const std::vector<int> &v = kept ? kept->of(tok, s, special, room) : (room = tok.encode(s, special));
+        tokms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); ids.insert(ids.end(), v.begin(), v.end()); }
     bool fail(const std::string &m) { if (err.empty()) err = m; return false; }
 
     struct Seg { std::string text; bool special; };

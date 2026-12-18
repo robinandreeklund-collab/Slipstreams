@@ -24,6 +24,7 @@ struct Job {
     std::atomic<bool> cancelled{false};
     std::string id; long long created = 0;
     std::chrono::steady_clock::time_point at[3];             // the request is whole, its JSON is read, its ids are there
+    std::chrono::steady_clock::time_point first, hit, taken, token, sent; int parts = 0; double tokms = 0;   // ENGINE_STAMPS: its first bytes are read, (parse found it whole), the engine has it, its first token, its reply handed over
 };
 struct Outgoing { int conn; uint32_t gen; std::string bytes; bool end; };
 struct Shared {
@@ -37,7 +38,8 @@ static const char *MODEL = "slipstream";
 
 // ---------------------------------------------------------------- network thread
 struct Net {
-    struct Conn { SOCKET s = INVALID_SOCKET; uint32_t gen = 0; std::string in, out; std::shared_ptr<Job> job; bool busy = false, close_after = false; };
+    const bool stamps = getenv("ENGINE_STAMPS") && atoi(getenv("ENGINE_STAMPS")); double tokms = 0;
+    struct Conn { std::chrono::steady_clock::time_point first, hit; int parts = 0; bool line = false; SOCKET s = INVALID_SOCKET; uint32_t gen = 0; std::string in, out; std::shared_ptr<Job> job; bool busy = false, close_after = false; };
     Shared &sh; Tok &tok; int ctx, vocab = 0; SOCKET ls = INVALID_SOCKET, wake_rx = INVALID_SOCKET;
     // A model with its own chat protocol builds the prompt of a chat request itself (false: err goes back as a 400).
     std::function<bool(const JVal &, Job &, std::string &)> chat_fn;
@@ -127,6 +129,7 @@ struct Net {
         if (const JVal *v = j.get("stream_options")) if (const JVal *u = v->get("include_usage")) job->usage = u->t == JVal::Bool && u->b;
         job->id = (chat ? "chatcmpl-" : "cmpl-") + std::to_string(++seq); job->created = (long long)time(nullptr);
         if (job->stream) c.out += "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n";
+        job->first = c.first; job->hit = c.hit; job->parts = c.parts; job->tokms = tokms; c.parts = 0; c.line = stamps;
         job->at[0] = whole; job->at[1] = read; job->at[2] = std::chrono::steady_clock::now();
         c.job = job; c.busy = true;
         { std::lock_guard<std::mutex> g(sh.mx); sh.jobs.push_back(job); }
@@ -143,6 +146,7 @@ struct Net {
             }
             if (clen > (8u << 20)) { drop(c); return; }
             if (c.in.size() < he + 4 + clen) return;
+            c.hit = std::chrono::steady_clock::now();
             const std::string line = c.in.substr(0, c.in.find("\r\n")), body = c.in.substr(he + 4, clen);
             c.in.erase(0, he + 4 + clen);
             const size_t sp1 = line.find(' '), sp2 = line.find(' ', sp1 + 1);
@@ -183,6 +187,14 @@ struct Net {
                     if (x.conn < 0 || x.conn >= (int)conns.size()) continue;
                     Conn &c = conns[x.conn]; if (c.s == INVALID_SOCKET || c.gen != x.gen) continue;
                     c.out += x.bytes;
+                    if (c.line && c.job && !x.bytes.empty()) {   // ENGINE_STAMPS: the request's way through the server, each leg in ms; the first number is the clock itself (the performance counter), for a client on this machine
+                        const auto got = std::chrono::steady_clock::now(); flush(c); if (c.s == INVALID_SOCKET) continue;
+                        const auto out = std::chrono::steady_clock::now(); const Job &j = *c.job; c.line = false;
+                        const auto d = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+                        fprintf(stderr, "[net] first %.3f  prompt %zu  reads %d  body %.3f  copy %.3f  json %.3f  tokenizer %.3f  template %.3f  queue %.3f  engine %.3f  reply %.3f  wake %.3f  write %.3f  out %.3f\n",
+                                std::chrono::duration<double, std::milli>(j.first.time_since_epoch()).count(), j.prompt.size(), j.parts, d(j.first, j.hit), d(j.hit, j.at[0]), d(j.at[0], j.at[1]), j.tokms,
+                                d(j.at[1], j.at[2]) - j.tokms, d(j.at[2], j.taken), d(j.taken, j.token), d(j.token, j.sent), d(j.sent, got), d(got, out), std::chrono::duration<double, std::milli>(out.time_since_epoch()).count());
+                    }
                     if (x.end) { c.busy = false; c.job.reset(); }
                 }
                 for (int i = 0; i < (int)conns.size(); ++i) { Conn &c = conns[i]; if (c.s == INVALID_SOCKET) continue; if (!c.out.empty()) flush(c); if (c.s != INVALID_SOCKET && !c.busy && !c.in.empty()) { parse(c, i); if (c.s != INVALID_SOCKET) flush(c); } }
@@ -192,7 +204,7 @@ struct Net {
                 if (fds[k].revents & (POLLERR | POLLHUP | POLLNVAL)) { drop(c); continue; }
                 if (fds[k].revents & POLLRDNORM) {
                     const int n = recv(c.s, buf, sizeof buf, 0);
-                    if (n > 0) { c.in.append(buf, n); parse(c, who[k]); }
+                    if (n > 0) { if (c.in.empty()) { c.first = std::chrono::steady_clock::now(); c.parts = 0; } ++c.parts; c.in.append(buf, n); parse(c, who[k]); }
                     else if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) { drop(c); continue; }
                 }
                 if (c.s != INVALID_SOCKET && !c.out.empty()) flush(c);

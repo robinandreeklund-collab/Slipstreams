@@ -390,7 +390,7 @@ struct Server4 {
     int remark = getenv("ENGINE_REMARK") ? atoi(getenv("ENGINE_REMARK")) : 256;
     int left_of(const Slot4 &s) const { return (s.mark > s.fed ? s.mark : (int)s.run->job->prompt.size() - 1) - s.fed; }
     // ENGINE_STAMPS=1: where the wait for a lone request's first token goes, a line a request, in ms since it was whole.
-    bool stamps = getenv("ENGINE_STAMPS") && atoi(getenv("ENGINE_STAMPS"));
+    bool stamps = getenv("ENGINE_STAMPS") && atoi(getenv("ENGINE_STAMPS")); std::shared_ptr<Job> stjob;   // stjob: its first token is not handed to the network yet
     void stamp(Run4 &r, const char *what) { if (!stamps || r.produced > 1) return; char t[64]; snprintf(t, sizeof t, "  %s %.2f", what, ms(r.job->at[0], clk::now())); r.times += t; }
     void first_out(Run4 &r) {
         if (!stamps) return;
@@ -691,7 +691,7 @@ struct Server4 {
             *lost = 0; keeps[r.slot].ok = false; if (axb == r.slot) ax.ok = false;
             fail(r); if (slots[r.slot].run == rp) slots[r.slot].run.reset(); return true;
         }
-        if (!r.produced) r.t1 = clk::now();
+        if (!r.produced) { r.t1 = clk::now(); r.job->token = r.t1; if (stamps) stjob = r.job; }
         ++r.produced; ++ntok; r.ids.push_back(t);
         const bool eos = !r.job->ignore_eos && (tok.is_eos(t) || t == END);
         if (!eos) {
@@ -709,6 +709,7 @@ struct Server4 {
     }
     void send() {
         if (pend.empty()) return;
+        if (stjob) { stjob->sent = clk::now(); stjob.reset(); }
         { std::lock_guard<std::mutex> g(sh.mx); for (Outgoing &o : pend) sh.out.push_back(std::move(o)); }
         pend.clear(); sh.wake();
     }
@@ -1160,7 +1161,7 @@ struct Server4 {
             }
             const bool again = b >= 0;
             if (b < 0) { b = drafting ? old : low; keeps[b].ok = false; }   // one with nothing kept, or kept the longest ago; without the drafter the lowest, for the narrowest step
-            auto r = std::make_shared<Run4>(); r->job = j; r->slot = b; r->t0 = clk::now();
+            auto r = std::make_shared<Run4>(); r->job = j; r->slot = b; r->t0 = clk::now(); j->taken = r->t0;
             // A chat reply starts as reasoning when the prompt ends inside an open think block.
             if (j->chat) { r->phase = !j->prefix.empty() && j->prefix.back() != TC ? 0 : 1; r->thought = r->phase == 1; } else r->started[1] = true;
             answer_at(*r); if (!j->warm) j->sp.temp = 0.0f; e.slot_samp[b] = j->sp;   // no temperature asked for: the best token
@@ -1395,6 +1396,7 @@ int main(int argc, char **argv) {
         static SegIds kept; static const bool keeping = !getenv("ENGINE_SEGIDS") || atoi(getenv("ENGINE_SEGIDS"));   // the network thread alone comes here
         ChatQ4 cq(sv.tok); if (keeping) cq.kept = &kept; std::string eff;
         if (!cq.encode(*m, j.get("tools"), think, ef, j.get("preserve_thinking"), eff)) { err = cq.err; return false; }
+        net.tokms = cq.tokms;
         // Whether the client sends the reasoning back: seen in its history, and in a first turn taken from the last one seen.
         const JVal *pt = j.get("preserve_thinking"); static bool habit = false; bool old = false;
         for (const JVal &x : m->a) if (ChatQ4::role_of(x) == "assistant") { old = true; for (const char *f : {"reasoning_content", "reasoning"}) { const JVal *r = x.get(f); if (r && r->t != JVal::Null && !(r->t == JVal::Str && r->s.empty())) job.echo = true; } }
