@@ -2183,6 +2183,19 @@ __global__ void k4_router(const float *rl, XJob *j1, XJob *j2, float *wsel, floa
     } else if (r == mTOPK) sgw[b] = sigm(rl[(size_t)b * (mE + 1) + mE]);
     else if (r == mTOPK + 1 && b == 0) *njobs = gridDim.x * mTOPK;
 }
+// Q4_SELDUMP (analysis only): a record of a launch's router logits, [kind, layer, B, 0] then B rows of mE + 1, appended where
+// the counter says. kind 0: layer l's router on its attention input (a guess before attention), 1: its own logits, 2: layer
+// l + 1's router on layer l's expert input (a guess a layer early).
+__global__ void k4_seldump(const float *rl, int B, int kind, int layer, float *buf, unsigned long long *ctr, unsigned long long cap) {
+    __shared__ unsigned long long at;
+    const unsigned long long n = 4ull + (unsigned long long)B * (mE + 1);
+    if (threadIdx.x == 0) at = atomicAdd(ctr, n);
+    __syncthreads();
+    if (at + n > cap) return;
+    float *o = buf + at;
+    if (threadIdx.x == 0) { o[0] = kind; o[1] = layer; o[2] = B; o[3] = 0; }
+    for (unsigned long long i = threadIdx.x; i < (unsigned long long)B * (mE + 1); i += blockDim.x) o[4 + i] = rl[i];
+}
 // k4_router for a wide launch whose jobs the grouping makes: a warp a column, eight logits a lane, and the best of what is left taken mTOPK times,
 // the lower index where two are equal. k4_router has 256 threads compare their own with all the others. <<<(B + 7) / 8, 256>>>
 __global__ void k4_routerw(const float *rl, float *wsel, float *sgw, int *sel, int B) { PDL_WAIT();
@@ -2835,6 +2848,7 @@ struct Engine4 {
                                  CK(cudaMalloc(&jsnap, nb)); CK(cudaMemset(jsnap, 0, nb)); }
         Files f; f.open(dir, tag);
         if (xmaskon) xmask = z<unsigned>(mE);                 // zero
+        if (seldump) { sdcap = 200ull << 20; sdbuf = z<float>(sdcap); sdrl = z<float>(64 * (mE + 1)); unsigned long long *c = nullptr; CK(cudaMalloc(&c, 8)); CK(cudaMemset(c, 0, 8)); sdctr = c; }
         embed = f.dense<uint16_t>("embed", (size_t)nV * nH);
         for (int i = 0; i < nL; ++i) {
             Lay &l = L[i]; const std::string n = "L" + std::to_string(i);
@@ -3194,6 +3208,22 @@ struct Engine4 {
     // them. A router that finds them still owed means some path read them without that k4_act: the masks are cleared
     // there and Q4_XMASK is off from then on, with a line on stderr, so the text stays right whatever the path was.
     bool xmowed = false;
+    const char *seldump = getenv("Q4_SELDUMP"); float *sdbuf = nullptr, *sdrl = nullptr; unsigned long long *sdctr = nullptr, sdcap = 0;   // analysis: routers' logits
+    void seld(const float *src, int kind, int layer) {
+        if (!sdbuf || B > 64) return;
+        k4_seldump<<<1, 256, 0, s>>>(src, B, kind, layer, sdbuf, sdctr, sdcap);
+    }
+    void seld_guess(const float *x, const Lay &by, int kind, int layer) {   // by's router logits on x, then a record
+        if (!sdbuf || B > 64) return;
+        k4_rlogn<<<RTL * ((B + 7) / 8), 128, 0, s>>>(x, by.rlw, sdrl, B); seld(sdrl, kind, layer);
+    }
+    void seld_write() {
+        if (!sdbuf) return;
+        CK(cudaDeviceSynchronize()); unsigned long long n = 0; CK(cudaMemcpy(&n, sdctr, 8, cudaMemcpyDeviceToHost)); n = std::min(n, sdcap);
+        std::vector<float> h(n); CK(cudaMemcpy(h.data(), sdbuf, n * 4, cudaMemcpyDeviceToHost));
+        FILE *f = fopen(seldump, "wb"); if (f) { fwrite(h.data(), 4, n, f); fclose(f); }
+        fprintf(stderr, "[q4] Q4_SELDUMP: %llu floats to %s\n", n, seldump);
+    }
     void xmcheck() {
         if (!xmowed) return;
         fprintf(stderr, "[q4] Q4_XMASK: a product read the masks without k4_act after it in the same layer; the masks are off\n");
@@ -3291,6 +3321,11 @@ struct Engine4 {
                 else        k4_mix_uw<8, 1><<<(B + 63) / 64 * (nH / 16), 128, 8 * nHC * 32 * 16, s>>>(mixa, hn, h.mixw, xf, B); } });
         }
         if (route && !x8o) router(*route);
+        if (sdbuf) {                                         // Q4_SELDUMP
+            const int li = route ? (int)(route - L) : -1;
+            if (route) { CK(cudaStreamWaitEvent(s, routed)); seld(rl, 1, li); if (li + 1 < nL) seld_guess(xf, L[li + 1], 2, li + 1); }
+            else for (int i = 0; i < nL; ++i) if (&L[i].a == &h) { seld_guess(xf, L[i], 0, i); break; }
+        }
         run("gate: round", [&] { if (wf) k4_emit_ww<nH><<<(B + 1) / 2, 128, 0, s>>>(xf, nH, next_sign, route && x8o ? x8o : x8, route && x8o ? xtwo : xtw, B);
                                  else if (wrot()) k4_emit_w<nH><<<B * (nH / 512), 128, 0, s>>>(xf, nH, next_sign, x8, xtw);
                                  else k4_emit<nH><<<B, nH / EQ(nH), 0, s>>>(xf, nH, next_sign, x8, xt); });
@@ -4284,6 +4319,7 @@ int main(int argc, char **argv) {
         for (const std::string &st : stages) { printf("  %-28s", st.c_str()); for (int w = 0; w < NW; ++w) printf(" %7.3f", cost[st][w]); printf("\n"); }
     }
     if (benchm) e.bench();
+    e.seld_write();
     return 0;
 }
 #endif
