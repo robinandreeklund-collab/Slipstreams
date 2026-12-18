@@ -1100,6 +1100,17 @@ __device__ __forceinline__ float block_sum_w(float v, float *red) {
     for (int o = 16; o > 0; o >>= 1) t += __shfl_xor_sync(0xffffffffu, t, o);
     return t;
 }
+// DeltaNet's ring of earlier inputs: [slot][position % R][channel]. A kernel reads the same three positions of 128 neighbouring channels,
+// so they are whole lines whatever R is. Q4_RINGC: [slot][channel][position % R], as it was: 12 -> 20 slots cost 10 us a round there.
+#ifdef Q4_RINGC
+__device__ __forceinline__ float *rg_at(float *ring, int slot, int c, int R) { return ring + ((size_t)slot * gCONV + c) * R; }
+__device__ __forceinline__ const float *rg_at(const float *ring, int slot, int c, int R) { return ring + ((size_t)slot * gCONV + c) * R; }
+__device__ __forceinline__ int rgi(int x) { return x; }
+#else
+__device__ __forceinline__ float *rg_at(float *ring, int slot, int c, int R) { return ring + (size_t)slot * gCONV * R + c; }
+__device__ __forceinline__ const float *rg_at(const float *ring, int slot, int c, int R) { return ring + (size_t)slot * gCONV * R + c; }
+__device__ __forceinline__ int rgi(int x) { return x * gCONV; }
+#endif
 // Gated DeltaNet. First the causal convolution (four taps) and SiLU on q, k, v, and the decay and beta of every head.
 // R: slots of the ring, at least 3 (the three taps the convolution keeps). The value written at position p lives
 // in slot p % R, so a rejected draft column writes a slot that no accepted position reads back: with R = 3 the
@@ -1127,12 +1138,12 @@ __global__ void k4_gdn_conv(const float *proj, int stride, const float *convw, f
     if (cc) {                                                // a chunk: the taps come from the earlier columns, or from the ring
         const Col c0 = cc[b]; if (c0.slot < 0) return;
         const int pos = c0.pos;
-        float *rg = ring + ((size_t)c0.slot * gCONV + c) * R;
+        float *rg = rg_at(ring, c0.slot, c, R);
         const float cur = p[c];
-        const float x3 = c0.back >= 3 ? p[c - 3 * stride] : rg[(pos + 3 * R - 3) % R], x2 = c0.back >= 2 ? p[c - 2 * stride] : rg[(pos + 3 * R - 2) % R], x1 = c0.back >= 1 ? p[c - stride] : rg[(pos + 3 * R - 1) % R];
+        const float x3 = c0.back >= 3 ? p[c - 3 * stride] : rg[rgi((pos + 3 * R - 3) % R)], x2 = c0.back >= 2 ? p[c - 2 * stride] : rg[rgi((pos + 3 * R - 2) % R)], x1 = c0.back >= 1 ? p[c - stride] : rg[rgi((pos + 3 * R - 1) % R)];
         const float v = silu(w.x * x3 + w.y * x2 + w.z * x1 + w.w * cur);
         qkv[(size_t)b * gCONV + c] = v;
-        if (ringin) rg[pos % R] = cur;
+        if (ringin) rg[rgi(pos % R)] = cur;
         const int blk = blockIdx.x % gCV;
         if (qkn && blk < 2 * gKH) {
             const float n = block_sum_w<Q4_CVT / 32>(v * v, red);
@@ -1142,10 +1153,10 @@ __global__ void k4_gdn_conv(const float *proj, int stride, const float *convw, f
         }
     } else {
         const int pos = posd[b];
-        float *rg = ring + ((size_t)b * gCONV + c) * R;
-        const float cur = p[c], x3 = rg[(pos + 3 * R - 3) % R], x2 = rg[(pos + 3 * R - 2) % R], x1 = rg[(pos + 3 * R - 1) % R];
+        float *rg = rg_at(ring, b, c, R);
+        const float cur = p[c], x3 = rg[rgi((pos + 3 * R - 3) % R)], x2 = rg[rgi((pos + 3 * R - 2) % R)], x1 = rg[rgi((pos + 3 * R - 1) % R)];
         qkv[(size_t)b * gCONV + c] = silu(w.x * x3 + w.y * x2 + w.z * x1 + w.w * cur);
-        rg[pos % R] = cur;
+        rg[rgi(pos % R)] = cur;
     }
     if (blockIdx.x % gCV == 0 && threadIdx.x < gVH) {
         const int h = threadIdx.x;
@@ -1160,7 +1171,7 @@ __global__ void k4_gdn_ring(const float *proj, int stride, float *ring, const Co
     // the chunk has columns, every column can write its own slot without taking another's tap, so it does.
     const int b = blockIdx.x / gCV, c = (blockIdx.x % gCV) * Q4_CVT + threadIdx.x; const Col c0 = cc[b];
     if (c0.slot < 0 || (c0.rem >= 3 && R <= c0.back + c0.rem + 1)) return;
-    ring[((size_t)c0.slot * gCONV + c) * R + c0.pos % R] = proj[(size_t)b * stride + c];
+    rg_at(ring, c0.slot, c, R)[rgi(c0.pos % R)] = proj[(size_t)b * stride + c];
 }
 // k4_gdn_state for a chunk, in three launches with the same arithmetic. (a) One block per (column, key head): the
 // normalized q and k. (b) One block per (sequence, value head) walks that sequence's columns in order; a thread owns
@@ -1613,8 +1624,8 @@ __global__ void __cluster_dims__(4, 1, 1) k4_gdn_cs4(const float *proj, int stri
     #pragma unroll
     for (int j = 0; j < 3; ++j) {
         cw[j] = *(const float4 *)(convw + (size_t)chs[j] * 4);
-        rg[j] = ring + ((size_t)b * gCONV + chs[j]) * R;
-        tp[j][0] = rg[j][(cpos + 3 * R - 3) % R]; tp[j][1] = rg[j][(cpos + 3 * R - 2) % R]; tp[j][2] = rg[j][(cpos + 3 * R - 1) % R];
+        rg[j] = rg_at(ring, b, chs[j], R);
+        tp[j][0] = rg[j][rgi((cpos + 3 * R - 3) % R)]; tp[j][1] = rg[j][rgi((cpos + 3 * R - 2) % R)]; tp[j][2] = rg[j][rgi((cpos + 3 * R - 1) % R)];
     }
     const float ea = expf(a_log[h]), dtb = dt_bias[h], gn = gnorm[d];
     PDL_WAIT();
@@ -1624,7 +1635,7 @@ __global__ void __cluster_dims__(4, 1, 1) k4_gdn_cs4(const float *proj, int stri
     #pragma unroll
     for (int j = 0; j < 3; ++j) {
         const float cur = p[chs[j]];
-        if (j < 2 ? qkw : w == 0) rg[j][cpos % R] = cur;
+        if (j < 2 ? qkw : w == 0) rg[j][rgi(cpos % R)] = cur;
         cv[j] = silu(cw[j].x * tp[j][0] + cw[j].y * tp[j][1] + cw[j].z * tp[j][2] + cw[j].w * cur);
     }
     const float q = cv[0], k = cv[1], v = cv[2];
@@ -1707,7 +1718,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(cons
     const int chs[3] = {chq, chk, chv};
     float4 cw[3]; float *rg[3];
     #pragma unroll
-    for (int j = 0; j < 3; ++j) { cw[j] = *(const float4 *)(convw + (size_t)chs[j] * 4); rg[j] = ring + ((size_t)sg.slot * gCONV + chs[j]) * R; }
+    for (int j = 0; j < 3; ++j) { cw[j] = *(const float4 *)(convw + (size_t)chs[j] * 4); rg[j] = rg_at(ring, sg.slot, chs[j], R); }
     const float ea = expf(a_log[h]), dtb = dt_bias[h], gn = gnorm[d];
     const bool qkw = h % (gVH / gKH) == 0 && quarter == 0;
     // The taps: the ring's values of the three positions before the segment, then each column's own input - k4_gdn_conv
@@ -1716,7 +1727,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(cons
     float tp[3][3];
     {   const int p0 = cc[sg.col0].pos;
         #pragma unroll
-        for (int j = 0; j < 3; ++j) { tp[j][0] = rg[j][(p0 + 3 * R - 3) % R]; tp[j][1] = rg[j][(p0 + 3 * R - 2) % R]; tp[j][2] = rg[j][(p0 + 3 * R - 1) % R]; }
+        for (int j = 0; j < 3; ++j) { tp[j][0] = rg[j][rgi((p0 + 3 * R - 3) % R)]; tp[j][1] = rg[j][rgi((p0 + 3 * R - 2) % R)]; tp[j][2] = rg[j][rgi((p0 + 3 * R - 1) % R)]; }
     }
     PDL_WAIT();
     // A column's inputs from the in product, the next column's asked for while this one is computed.
@@ -1778,8 +1789,8 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(gLD) k4_gdn_cl4(cons
             if (u == 0) out[(size_t)b * gOUT + h * gLD + d] = gn * (o * (1.0f / sqrtf(on / gLD + eps))) * sigm(zg);
         }
         if (ringin) {
-            if (qkw) { rg[0][pos % R] = cur[0]; rg[1][pos % R] = cur[1]; }
-            if (u == 0) rg[2][pos % R] = cur[2];
+            if (qkw) { rg[0][rgi(pos % R)] = cur[0]; rg[1][rgi(pos % R)] = cur[1]; }
+            if (u == 0) rg[2][rgi(pos % R)] = cur[2];
         }
         if (!commit && i == 0) put();                        // what is settled goes back before a guess touches it
         else if (!commit) {

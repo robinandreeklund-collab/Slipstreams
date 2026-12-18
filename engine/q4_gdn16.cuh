@@ -231,9 +231,9 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_cl4(cons
     float4 cw[3]; float *rg[3]; float tp[3][3 + NC];
     #pragma unroll
     for (int j = 0; j < 3; ++j) {
-        cw[j] = *(const float4 *)(convw + (size_t)chs[j] * 4); rg[j] = ring + ((size_t)sg.slot * gCONV + chs[j]) * R;
+        cw[j] = *(const float4 *)(convw + (size_t)chs[j] * 4); rg[j] = rg_at(ring, sg.slot, chs[j], R);
         #pragma unroll
-        for (int i = 0; i < 3; ++i) tp[j][i] = rg[j][(sg.pos0 + 3 * R - 3 + i) % R];
+        for (int i = 0; i < 3; ++i) tp[j][i] = rg[j][rgi((sg.pos0 + 3 * R - 3 + i) % R)];
     }
     const float ea = expf(a_log[h]), dtb = dt_bias[h], gn = gnorm[quarter * 32 + lane];
     PDL_WAIT();
@@ -253,7 +253,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_cl4(cons
         for (int j = 0; j < 3; ++j) c[j] = silu(cw[j].x * tp[j][i] + cw[j].y * tp[j][i + 1] + cw[j].z * tp[j][i + 2] + cw[j].w * tp[j][i + 3]);
         q[i] = c[0]; k[i] = c[1]; if (vw) vs[i][lane] = c[2];
         qf[i][x] = c[0] * c[0]; qf[NC + i][x] = c[1] * c[1];
-        if (ringin && i < sg.n) { const int at = (sg.pos0 + i) % R; if (qkw) { rg[0][at] = tp[0][3 + i]; rg[1][at] = tp[1][3 + i]; } if (vw) rg[2][at] = tp[2][3 + i]; }
+        if (ringin && i < sg.n) { const int at = (sg.pos0 + i) % R; if (qkw) { rg[0][rgi(at)] = tp[0][3 + i]; rg[1][rgi(at)] = tp[1][3 + i]; } if (vw) rg[2][rgi(at)] = tp[2][3 + i]; }
     }
     __syncthreads();
     #pragma unroll
@@ -328,9 +328,9 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_step(con
     float4 cw[3]; float *rg[3]; float tp[3][3];
     #pragma unroll
     for (int j = 0; j < 3; ++j) {
-        cw[j] = *(const float4 *)(convw + (size_t)chs[j] * 4); rg[j] = ring + ((size_t)sg.slot * gCONV + chs[j]) * R;
+        cw[j] = *(const float4 *)(convw + (size_t)chs[j] * 4); rg[j] = rg_at(ring, sg.slot, chs[j], R);
         #pragma unroll
-        for (int i = 0; i < 3; ++i) tp[j][i] = rg[j][(sg.pos0 + 3 * R - 3 + i) % R];
+        for (int i = 0; i < 3; ++i) tp[j][i] = rg[j][rgi((sg.pos0 + 3 * R - 3 + i) % R)];
     }
     const float ea = expf(a_log[h]), dtb = dt_bias[h], gn = gnorm[qc + lane];
     if (x < 2 * GG) { const int pos = sg.base + x; dc[x] = pos < sg.pos0 ? L.dec[pos % GLOG][h] : 1.0f; }
@@ -383,7 +383,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_step(con
     #pragma unroll
     for (int j = 0; j < 3; ++j) cv[j] = silu(cw[j].x * tp[j][0] + cw[j].y * tp[j][1] + cw[j].z * tp[j][2] + cw[j].w * cur[j]);
     const float dt = expf(-ea * softplus(rda + dtb)), beta = sigm(rbe);
-    if (ringin) { const int at = sg.pos0 % R; if (qkw) { rg[0][at] = cur[0]; rg[1][at] = cur[1]; } if (vw) rg[2][at] = cur[2]; }
+    if (ringin) { const int at = sg.pos0 % R; if (qkw) { rg[0][rgi(at)] = cur[0]; rg[1][rgi(at)] = cur[1]; } if (vw) rg[2][rgi(at)] = cur[2]; }
     sqk[0][x] = cv[0] * cv[0]; sqk[1][x] = cv[1] * cv[1]; if (vw) sq[lane] = cv[2];
     if (x < GG) W[x] = x >= T ? 1.0f : x == T - 1 ? dt : __fmul_rn(pw, dt);
     if (x == GG) ws[0] = T == 0 ? dt : __fmul_rn(pw, dt);
@@ -451,9 +451,9 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_few(cons
     float4 cw[3]; float *rg[3]; float tp[3][3 + NC];
     #pragma unroll
     for (int j = 0; j < 3; ++j) {
-        cw[j] = *(const float4 *)(convw + (size_t)chs[j] * 4); rg[j] = ring + ((size_t)sg.slot * gCONV + chs[j]) * R;
+        cw[j] = *(const float4 *)(convw + (size_t)chs[j] * 4); rg[j] = rg_at(ring, sg.slot, chs[j], R);
         #pragma unroll
-        for (int i = 0; i < 3; ++i) tp[j][i] = rg[j][(sg.pos0 + 3 * R - 3 + i) % R];
+        for (int i = 0; i < 3; ++i) tp[j][i] = rg[j][rgi((sg.pos0 + 3 * R - 3 + i) % R)];
     }
     const float ea = expf(a_log[h]), dtb = dt_bias[h], gn = gnorm[qc + lane];
     if (x < 2 * GG) { const int pos = sg.base + x; dc[x] = pos < sg.pos0 ? L.dec[pos % GLOG][h] : 1.0f; }
@@ -523,7 +523,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_few(cons
         for (int j = 0; j < 3; ++j) a[j] = silu(cw[j].x * tp[j][i] + cw[j].y * tp[j][i + 1] + cw[j].z * tp[j][i + 2] + cw[j].w * tp[j][i + 3]);
         q[i] = a[0]; k[i] = a[1]; if (vw) vs[i][lane] = a[2];
         sqk[i][x] = a[0] * a[0]; sqk[NC + i][x] = a[1] * a[1];
-        if (ringin && i < sg.n) { const int at = (sg.pos0 + i) % R; if (qkw) { rg[0][at] = tp[0][3 + i]; rg[1][at] = tp[1][3 + i]; } if (vw) rg[2][at] = tp[2][3 + i]; }
+        if (ringin && i < sg.n) { const int at = (sg.pos0 + i) % R; if (qkw) { rg[0][rgi(at)] = tp[0][3 + i]; rg[1][rgi(at)] = tp[1][3 + i]; } if (vw) rg[2][rgi(at)] = tp[2][3 + i]; }
     }
     __syncthreads();
     weigh(dec, 0, n0, T0);
@@ -605,7 +605,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_few(cons
 // A position's raw input of one channel: this launch's columns, or the ring for the three positions before them.
 __device__ __forceinline__ float g16_raw(const float *proj, int stride, const float *ring, int R, const GSeg &sg, int pos, int ch) {
     if (pos >= sg.pos0) return pos < sg.pos0 + sg.n ? proj[(size_t)(sg.col0 + pos - sg.pos0) * stride + ch] : 0.0f;
-    return pos >= sg.pos0 - 3 ? ring[((size_t)sg.slot * gCONV + ch) * R + (pos + 3 * R) % R] : 0.0f;
+    return pos >= sg.pos0 - 3 ? rg_at(ring, sg.slot, ch, R)[rgi((pos + 3 * R) % R)] : 0.0f;
 }
 // tail: the keys of the positions past the last whole group, by segment, position % 16 and key head; the walk puts them in the log.
 __global__ void __launch_bounds__(128) k4_g16_prepc(const float *proj, int stride, const float *convw, const float *ring, int R, const float *a_log, const float *dt_bias, float *Sg,
@@ -748,7 +748,7 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_walkc(co
 __global__ void k4_g16_ring(const float *proj, int stride, float *ring, const Seg *segs, int R) { PDL_WAIT();
     const int back = blockIdx.x / gCV % R, c = (blockIdx.x % gCV) * Q4_CVT + threadIdx.x; const Seg sg = segs[blockIdx.x / (gCV * R)];
     if (back >= sg.n || (back >= 3 && R <= sg.n)) return;
-    ring[((size_t)sg.slot * gCONV + c) * R + (sg.pos0 + sg.n - 1 - back) % R] = proj[(size_t)(sg.col0 + sg.n - 1 - back) * stride + c];
+    rg_at(ring, sg.slot, c, R)[rgi((sg.pos0 + sg.n - 1 - back) % R)] = proj[(size_t)(sg.col0 + sg.n - 1 - back) * stride + c];
 }
 // v's convolution alone (k4_g16_prepc does q's and k's): k4_gdn_conv's chunk form for its upper half. A block goes through CVW columns
 // in a row, so that a column is read once and not four times: where the column before is the position before, its inputs move up one.
@@ -762,8 +762,8 @@ __global__ void k4_g16_convv(const float *proj, int stride, const float *convw, 
         const float *p = proj + (size_t)b * stride + c;
         if (b > b0 && c0.back >= 1) { x3 = x2; x2 = x1; x1 = x0; }
         else {
-            const float *rg = ring + ((size_t)c0.slot * gCONV + c) * R; const int pos = c0.pos;
-            x3 = c0.back >= 3 ? p[-3 * stride] : rg[(pos + 3 * R - 3) % R]; x2 = c0.back >= 2 ? p[-2 * stride] : rg[(pos + 3 * R - 2) % R]; x1 = c0.back >= 1 ? p[-stride] : rg[(pos + 3 * R - 1) % R];
+            const float *rg = rg_at(ring, c0.slot, c, R); const int pos = c0.pos;
+            x3 = c0.back >= 3 ? p[-3 * stride] : rg[rgi((pos + 3 * R - 3) % R)]; x2 = c0.back >= 2 ? p[-2 * stride] : rg[rgi((pos + 3 * R - 2) % R)]; x1 = c0.back >= 1 ? p[-stride] : rg[rgi((pos + 3 * R - 1) % R)];
         }
         x0 = *p;
         qkv[(size_t)b * gCONV + c] = silu(w.x * x3 + w.y * x2 + w.z * x1 + w.w * x0);
