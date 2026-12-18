@@ -1,8 +1,10 @@
-// A PRODUCT OF A FEW COLUMNS, eight at most: k_mmq's sums with every weight asked for and unpacked before the wait for the input.
+// A PRODUCT OF A FEW COLUMNS, NC at most (8 or 16): k_mmq's sums with every weight asked for and unpacked before the wait for the input.
 // A block has a set of 16 rows, a warp a slice of 512 inputs (KT of them), and that is all of its weights: they fit the registers.
-template <int KT>
+// Sixteen columns are two tiles of eight on the same unpacked weights: the wider launches read and unpack them once, not once a tile.
+template <int KT, int NC = 8>
 __global__ void __launch_bounds__(KT * 32) k4_few(const unsigned char *T, const float *srow, const signed char *x8, const float *xtw, float *y, int ystride, int B) {
-    __shared__ __align__(16) float sh[KT * 128];
+    constexpr int NH = NC / 8;                               // tiles of eight columns
+    __shared__ __align__(16) float sh[NH][KT * 128];
     const int th = threadIdx.x, lane = th & 31, warp = th >> 5, g = lane >> 2, t = lane & 3, k = blockIdx.x;
     const uint4 *pw = (const uint4 *)(T + ((size_t)k * KT + warp) * 8 * 512) + lane; uint32_t w[16], fwv[4][4], ar[16][4];
     #pragma unroll
@@ -21,23 +23,30 @@ __global__ void __launch_bounds__(KT * 32) k4_few(const unsigned char *T, const 
             ar[mm][i] = cq + ((i == 0 ? fw << 2 : i == 1 ? fw : fw >> (2 * i - 2)) & 0x0C0C0C0Cu);
         }
     PDL_WAIT();
-    uint4 xv[8]; const signed char *xp = x8 + (size_t)g * (KT * 512) + warp * 512 + 16 * t;
     #pragma unroll
-    for (int q = 0; q < 8; ++q) xv[q] = g < B ? *(const uint4 *)(xp + q * 64) : make_uint4(0, 0, 0, 0);
-    const float2 qa = 2 * t < B ? *(const float2 *)(xtw + (size_t)(2 * t) * XTW + warp * 2) : make_float2(0, 0), qb = 2 * t + 1 < B ? *(const float2 *)(xtw + (size_t)(2 * t + 1) * XTW + warp * 2) : make_float2(0, 0);
-    int acc[4] = {0, 0, 0, 0};
-    #pragma unroll
-    for (int q = 0; q < 8; ++q)
+    for (int hh = 0; hh < NH; ++hh) {
+        const int c0 = hh * 8;
+        if (c0 >= B) break;
+        uint4 xv[8]; const signed char *xp = x8 + (size_t)(c0 + g) * (KT * 512) + warp * 512 + 16 * t;
         #pragma unroll
-        for (int f = 0; f < 2; ++f) mma_u8s8(acc, ar[q * 2 + f], f ? xv[q].z : xv[q].x, f ? xv[q].w : xv[q].y);
-    const float ca = 28.5f * (float)__float_as_int(qa.x), cb = 28.5f * (float)__float_as_int(qb.x);
-    float *pp = sh + warp * 128;                             // [slice][column][row]
-    pp[2 * t * 16 + g] = ((float)acc[0] - ca) * qa.y; pp[(2 * t + 1) * 16 + g] = ((float)acc[1] - cb) * qb.y; pp[2 * t * 16 + g + 8] = ((float)acc[2] - ca) * qa.y; pp[(2 * t + 1) * 16 + g + 8] = ((float)acc[3] - cb) * qb.y;
+        for (int q = 0; q < 8; ++q) xv[q] = c0 + g < B ? *(const uint4 *)(xp + q * 64) : make_uint4(0, 0, 0, 0);
+        const int ca0 = c0 + 2 * t, cb0 = ca0 + 1;
+        const float2 qa = ca0 < B ? *(const float2 *)(xtw + (size_t)ca0 * XTW + warp * 2) : make_float2(0, 0), qb = cb0 < B ? *(const float2 *)(xtw + (size_t)cb0 * XTW + warp * 2) : make_float2(0, 0);
+        int acc[4] = {0, 0, 0, 0};
+        #pragma unroll
+        for (int q = 0; q < 8; ++q)
+            #pragma unroll
+            for (int f = 0; f < 2; ++f) mma_u8s8(acc, ar[q * 2 + f], f ? xv[q].z : xv[q].x, f ? xv[q].w : xv[q].y);
+        const float ca = 28.5f * (float)__float_as_int(qa.x), cb = 28.5f * (float)__float_as_int(qb.x);
+        float *pp = sh[hh] + warp * 128;                     // [slice][column][row]
+        pp[2 * t * 16 + g] = ((float)acc[0] - ca) * qa.y; pp[(2 * t + 1) * 16 + g] = ((float)acc[1] - cb) * qb.y; pp[2 * t * 16 + g + 8] = ((float)acc[2] - ca) * qa.y; pp[(2 * t + 1) * 16 + g + 8] = ((float)acc[3] - cb) * qb.y;
+    }
     __syncthreads();
-    if (th < B * 16) {
+    for (int o = th; o < B * 16; o += KT * 32) {
+        const int hh = o >> 7, i = o & 127;
         float f = 0;
         #pragma unroll
-        for (int q = 0; q < KT; ++q) f += sh[q * 128 + th];
-        y[(size_t)(th >> 4) * ystride + k * 16 + (th & 15)] = f * sr;
+        for (int q = 0; q < KT; ++q) f += sh[hh][q * 128 + i];
+        y[(size_t)(o >> 4) * ystride + k * 16 + (o & 15)] = f * sr;
     }
 }

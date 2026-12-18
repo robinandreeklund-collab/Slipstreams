@@ -3101,8 +3101,8 @@ struct Engine4 {
     void mmg(const QT &M, const signed char *x, const float *xtp, float *y, int ystride, int ng = 2, int xts = 4, int B8 = 0) {
         const int nc = B8 ? B8 : B; if (!B8) B8 = this->B8;
         const int KT = M.K / 512, SL = std::min(KT, Q4_SLMAX), RW = std::max(1, (B8 > 8 ? 16 : mmw) / SL), grid = (M.N + RW * 16 - 1) / (RW * 16) * (B8 / 8);
-        if ((pfew >> (KT == 16 ? 0 : KT == 8 ? 1 : 2) & 1) && nc <= 8 && M.code == 4 && ng == KT && xts == XTW && M.N % 16 == 0 && (KT == 4 || KT == 8 || KT == 16)) {   // every weight before the wait (q4_few.cuh)
-            const auto few = [&](auto kt) { k4_few<decltype(kt)::value><<<M.N / 16, decltype(kt)::value * 32, 0, s>>>(M.T, M.srow, x, xtp, y, ystride, nc); };
+        if ((pfew >> (KT == 16 ? 0 : KT == 8 ? 1 : 2) & 1) && nc <= (pfew16 > 8 ? std::min(pfew16, 16) : pfew16 ? 16 : 8) && M.code == 4 && ng == KT && xts == XTW && M.N % 16 == 0 && (KT == 4 || KT == 8 || KT == 16)) {   // every weight before the wait (q4_few.cuh)
+            const auto few = [&](auto kt) { constexpr int K = decltype(kt)::value; if (nc > 8) k4_few<K, 16><<<M.N / 16, K * 32, 0, s>>>(M.T, M.srow, x, xtp, y, ystride, nc); else k4_few<K><<<M.N / 16, K * 32, 0, s>>>(M.T, M.srow, x, xtp, y, ystride, nc); };
             if (KT == 4) few(std::integral_constant<int, 4>()); else if (KT == 8) few(std::integral_constant<int, 8>()); else few(std::integral_constant<int, 16>());
             return;
         }
@@ -3167,6 +3167,7 @@ struct Engine4 {
     // the one scale of xt.
     int mixun8 = getenv("Q4_MIXUN8") ? atoi(getenv("Q4_MIXUN8")) : 4;   // the gates' up at 7 and 8 columns, four columns a block
     int mixun16 = getenv("Q4_MIXUN16") ? atoi(getenv("Q4_MIXUN16")) : 4;   // 2, 4 or 8 (0: off): k4_mix_un for the gates' up at 9 to 16 columns
+    int pfew16 = getenv("Q4_PFEW16") ? atoi(getenv("Q4_PFEW16")) : 1;   // k4_few for 9 to this many columns too (1: 16; 0: off), two tiles on weights unpacked once
     int pfew = getenv("Q4_PFEW") ? atoi(getenv("Q4_PFEW")) : 7;   // k4_few for the products of eight columns or fewer; bits: 1 = 16 slices (the gates' down product), 2 = 8, 4 = 4
     void pm(const QT &M, float *y, int ystride, int B8 = 0) {
         if (wrot()) mmg(M, x8, xtw, y, ystride, M.K / 512, XTW, B8); else mm(M, x8, xt, y, ystride, B8);
