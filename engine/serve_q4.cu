@@ -904,7 +904,7 @@ struct Server4 {
             int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }
             const int n = std::min(left, T);
             e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
-            e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); CK(cudaGraphLaunch(sgraph(T, false), e.s));
+            e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); { const cudaGraphExec_t ge = sgraph(T, false); if (pre2) bind(ge, 0); CK(cudaGraphLaunch(ge, e.s)); }   // set 0: a prompt graph may last have read set 1 (ENGINE_PREFILL2)
             send();
             if (copymin > 0) r.copy.index([&](int i) { return p[i]; }, s.fed + n);
             const int B0 = e.B; e.configure(T); const bool h16 = e.hsw(); e.configure(B0);
