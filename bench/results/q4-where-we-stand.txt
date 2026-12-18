@@ -3,6 +3,14 @@ QWEN4-35B-A3B ON ONE STREAM: WHERE THE ENGINE STANDS AND WHERE THE FLOOR IS
 RTX 5090, the calibrated s4 pack (16.12 GB), real weights, quiet card, best step of four runs each.
 The comparison that matters is against the card, not against another engine.
 
+WHAT THE NIGHT OF 2026-12-17 TAUGHT, to steer the next proposals:
+- A step's mean of 891 of 1,690 GB/s is not free bandwidth. Where a step reads, it reads near the full rate; the rest of the time is
+  the chain of small kernels, and nothing can be borrowed there without delaying the next read.
+- Of what was proposed from a picture of the whole step (F1, F7, F9, the prefetch, the activation as the product's last step, the
+  router's choice in the logits kernel) nothing won. What won came from the trace of one kernel: F2, a form per width, k4_few,
+  XMASK, MIXUN16. The next proposal starts in a trace of one kernel, not in a drawing of the step.
+(The numbers behind it are at the end of this file.)
+
 THE FLOOR, COMPUTED FROM THE PACK'S OWN BYTES
 969 tensors in q-s4.txt, grouped and summed rather than estimated:
 
@@ -2236,3 +2244,59 @@ WHY k4_few IS NOT MOVED TO THE 2B AND 9B AS IT IS: their products (v2's k_mmq, G
 integers of all slices are added first and scaled once; k4_few scales each slice and adds floats. Moved as it is the sums would round
 otherwise and the text would change. Their form needs the integer sum over slices in the block, another kernel, and they are already at
 46 and 79 % of the card's bandwidth. After the third path for 2 to 16 columns on Qwen4.
+
+CLOSED, with the numbers, so that they are not proposed again (2026-12-18):
+F1, the norm inside the product that reads it: every block computes its own norm, and the blocks are too many. Run again, three
+rounds each: 2 columns 2,926 -> 2,963 us, 3 columns 3,198 -> 3,253, 4 columns 3,415 -> 3,574.
+F7, one kernel a layer with its blocks waiting for each other inside: 16 us at 1 column and 40 to 105 at 5 for a rebuild of the whole
+chain. A boundary between two kernels costs the engine 0.02 to 0.13 us, against 0.54 in a kernel made only to read, because PDL and
+the loads before the wait already hide them. The kernels that read no weights are taken one at a time instead.
+F9, a rotation folded into the weights (QuaRot / SpinQuant): the 512 rotation itself costs about 0.2 us a call. A build for timing
+only, without any rotation in any kernel (k4_emit_w, k4_mix_in_w, k4_mix_dn, k4_act, wrong numbers): at 5 and 8 columns k4_emit_w
+198 + 210 -> 176 + 183 us, k4_mix_in_w -5 to -10, k4_mix_dn -2, k4_act -7, 1 column +-10. About 60 us a launch of 5 if nothing were
+rotated at all, 25 to 35 of it the residual's part; the bar was 150. What remains of these kernels is the wait, the loads, the
+maximum and the write. Readers of the residual rotate in blocks of 512 alike, each with its own signs.
+Also measured tonight and left out: the router asking for its experts' gate and up weights into L2 (k_mmx -95 us at 1 column,
+-230 to -330 at 5, but the router 100 -> 990 to 1,970 us: one to eight blocks cannot ask for 70,000 lines); the router's choice in
+the last block of the logits kernel (the same picks; 171 -> 172 us at 1 column, 160 -> 250 at 5 to 12: the choice is the time, not
+the boundary); the experts' activation as the last step of their gate and up product (1 column 421 -> 512 us for k_mmx).
+Also measured beside the night's packing and left off until a free card has said the same: the experts a column's router would pick
+on the layer's attention input, read into L2 beside the attention (Q4_WARMGX). k_mmx 1,005 -> 826 to 857 us at 5 columns, but the
+launch 3,385 -> 3,857: the DeltaNet state 328 -> 733 and the dense products up, three to four times what k_mmx gained.
+
+2026-12-18, MORNING: WHAT WENT IN, AND THE TARGET MISSED
+Measured on a quiet card and host (the night's numbers taken beside the 4-bit packing overstated what XMASK and WARMGX gain two to three
+times: a kernel's own time beside another heavy job is not evidence). Seven commits, each measured against the one before it:
+  8228f38 XJob (k_mmx's job in shared memory)  1: 2,244 -> 2,203 us  3: 2,952 -> 2,901  5: 3,533 -> 3,448  8: 4,345 -> 4,248
+  8f67a2b XMASK on at <= 8 columns             5: 3,448 -> 3,434  8: 4,248 -> 4,220 (-0.4 / -0.7 %; the night said -2 to -2.5 %)
+  26a9068 MIXUN8=4                             8: 4,220 -> 4,128
+  0cbf3d3 MIXUN16=4                            12: 6,052 -> 5,774  16: 6,462 -> 6,226
+  7faf153 PFEW16                               12: 5,774 -> 5,655  16: +-0
+  f0cf206 SELDUMP (Q4_SELDUMP=<file>: the routers' logits a launch, kind 0 on the attention input, 1 its own, 2 the next layer's
+          router on this layer's expert input; for analysis, off by default)
+  3164f6c the server's memory guard, the line for a round over a second, ENGINE_ROUNDLOG, q4::oom_hint
+All on, three rounds, launch us (spread <= 1.5 %), v0.1.3 / 25c8ac5 / today:
+  1 column 2,285 / 2,251 / 2,211    2: 2,959 / 2,633 / 2,608    3: 3,232 / 2,966 / 2,903    5: 3,817 / 3,544 / 3,445
+  8: 4,426 / 4,377 / 4,145          9: 5,577 / 5,587 / 5,136    12: 6,074 / 6,099 / 5,689   16: 6,490 / 6,446 / 6,205
+One stream over HTTP (27 prompts twice, 700 tokens), v0.1.3 -> today, three runs each: 848 -> 934 tok/s (+10.2 %, spread 0.2 %); code
+1,018 -> 1,121, math 1,200 -> 1,321, prose 627 -> 693, Swedish 548 -> 603. That includes yesterday's copies and k4_few; today's part is
+the launches above against 25c8ac5 (-1.8 to -5.3 % at 1 to 8 columns).
+THE TARGET ABOVE IS MISSED at all three widths: 1 column 2,211 against 1,995 (+216 us), 5 columns 3,445 against 2,829 (+616), 8 columns
+4,145 against 3,590 (+555). By entry, what was assumed and what is left: k_mmx at 1.15 times its floor (XJob and XMASK took about 100 us
+at 5 of the 241 assumed); the DeltaNet state at 1.5 times its floor (not reached: the wider state kernel lost +5.7 %, see G16FW); the
+roundings and activations halved (not built: F9 showed the rotation is not their cost). The step at 1 column moved 3.3 % since v0.1.3
+while 2 to 5 columns moved 10 to 12 %; it is 1.89 times its read floor, and the next kernel work is chosen from a table of each kernel
+of the step, its byte floor against its time.
+
+CLOSED (2026-12-18):
+The drafter's tail ahead of the anchor: nothing in run(dBLOCK) separates from the anchor (the block's position depends on k too: d_accept
+sets posd, d_rope rotates there; the masks attend to the anchor from layer 1 on, the two-tap convolution mixes it into mask 1 before);
+a guessed anchor holds in 15 to 19 % of the rounds outside copy rounds, and a run ahead adds 374 MB to a window already reading 290 to
+545 MB. The tail is bytes, not waiting: 374 MB is 209 us at the read floor, and it takes 1.45 times that.
+k_mmw asking for the next slice ahead (3D as first proposed): it already does (q4.cu, ask(s + 1) before the MMA loop); the kernel without
+it is k_mmz, the prompt's down product, where KT = 1 leaves nothing to ask for.
+For forced tokens in tool calls (proposal A), counted with the engine's tokenizer: the frame of a call is 9 + 10 tokens an argument, 72 %
+of a BFCL-style call's tokens; "<function=" and the name must be encoded whole ("=get" is one token). Whether it is worth building waits
+for where the drafter's misses fall in BFCL's calls.
+For comparison, their own figures, not measured here: FreeToken reports 4.06 ms a step without drafts on an RTX PRO 6000 with NVFP4
+(about 246 tok/s) and about twice that with Qwen's own MTP head, 3.85 tokens a step at k = 4.
