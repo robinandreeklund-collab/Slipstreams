@@ -298,7 +298,7 @@ struct Server4 {
         }
         CK(cudaMalloc(&rst_dev, Bmax * sizeof(C4)));
         keeps.resize(Bmax); size_t kb = 0; for (const Reset4 &t : rtab) kb += ((size_t)t.words[0] + t.words[1]) * 4;
-        kb += (size_t)(nL / 4) * 2 * aKVH * (aHD * sizeof(Kty) + 4 * aQN);
+        kb += (size_t)(nL / 4) * aKVH * ((1 + aRATIO) * aHD * sizeof(Kty) + 2 * 4 * aQN);   // keep_move: the values of positions 0..3 lie together
         int want = getenv("ENGINE_KEEP") ? atoi(getenv("ENGINE_KEEP")) : 8, have = 0; if (!CH || scripted || sizeof(Sty) != 4) want = 0;
         for (int b = 0; b < std::min(want, Bmax); ++b, ++have) {  // never the card's last gigabyte: it would spill to the host
             const size_t db = drafting ? dr.keep_bytes() : 0; size_t fr = 0, all = 0; CK(cudaMemGetInfo(&fr, &all)); if (fr < kb + db + (1ull << 30)) break;
@@ -342,7 +342,11 @@ struct Server4 {
         auto mv = [&](float *live, size_t words) { if (words) CK(cudaMemcpyAsync(save ? (void *)k : live, save ? (void *)live : k, words * 4, cudaMemcpyDeviceToDevice, e.s)); k += words * 4; };
         for (const Reset4 &t : rtab) for (int i = 0; i < 2; ++i) mv(t.p[i] + (size_t)b * t.words[i], t.words[i]);
         const size_t at = ((size_t)b * e.each + (b ? ctx - e.each : 0)) * aKVH * aHD;
-        for (int i = 3; i < nL; i += 4) { mv((float *)(e.L[i].Kc + at), (size_t)aKVH * aHD * sizeof(Kty) / 4); mv((float *)(e.L[i].Vc + at), (size_t)aKVH * aHD * sizeof(Kty) / 4); mv(e.L[i].Ks + at / aHD * aQN, aKVH * aQN); mv(e.L[i].Vs + at / aHD * aQN, aKVH * aQN); }
+        // Position 0 of the attention layers: a held slot is stepped there (k4s_apply), over what its kept conversation has.
+        // The values of four positions lie interleaved in one block (v_at), so position 0's are spread over all of it:
+        // the whole block is kept. (Its first quarter only, as before, left position 0's values of the second head and of the
+        // upper half of the first one to the held steps, and a conversation resumed after such steps read other values there.)
+        for (int i = 3; i < nL; i += 4) { mv((float *)(e.L[i].Kc + at), (size_t)aKVH * aHD * sizeof(Kty) / 4); mv((float *)(e.L[i].Vc + at), (size_t)aKVH * aHD * aRATIO * sizeof(Kty) / 4); mv(e.L[i].Ks + at / aHD * aQN, aKVH * aQN); mv(e.L[i].Vs + at / aHD * aQN, aKVH * aQN); }
     }
     // What slot b's next prompt launch may read: up to its mark, or all but the last token.
     static constexpr int LASTW = 256;                        // the widest launch of a prompt that also picks
