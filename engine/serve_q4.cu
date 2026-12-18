@@ -146,7 +146,8 @@ struct Server4 {
     struct Bound { cudaGraph_t g = nullptr; std::vector<cudaGraphNode_t> nodes; std::vector<cudaKernelNodeParams> p; std::vector<std::array<uint64_t, 8>> a; int set = 0; };
     std::map<cudaGraphExec_t, Bound> bound;
     struct Pre { int b = -1, fed = 0, pos = 0, n = 0, T = 0, set = 0, lane = -1, h1 = 0, h2 = 0; bool ab = false, last = false; const Run4 *run = nullptr; } pre;   // the next launch, written already
-    long long npre = 0;
+    long long npre = 0, nprew = 0, npredrop = 0;   // launches that read a set written ahead; sets written ahead; and dropped
+    void pre_drop(const char *why) { ++npredrop; if (stamps) fprintf(stderr, "[serve] ENGINE_PREFILL2: a set written ahead is not used (%s); %lld written, %lld used, %lld not\n", why, nprew, npre, npredrop); }
     // The nodes of a prompt launch's graph that read the host's lists, with their arguments as captured (set 0).
     void bind_find(cudaGraph_t g, cudaGraphExec_t ge) {
         size_t n = 0; CK(cudaGraphGetNodes(g, nullptr, &n)); std::vector<cudaGraphNode_t> v(n); CK(cudaGraphGetNodes(g, v.data(), &n));
@@ -339,6 +340,7 @@ struct Server4 {
     void first_out(Run4 &r) {
         if (!stamps) return;
         stamp(r, "sent"); fprintf(stderr, "[serve] first token, %d prompt tokens, %d kept, json %.2f  ids %.2f  taken %.2f%s\n", (int)r.job->prompt.size(), r.reused, ms(r.job->at[0], r.job->at[1]), ms(r.job->at[0], r.job->at[2]), ms(r.job->at[0], r.t0), r.times.c_str());
+        if (pre2) fprintf(stderr, "[serve] ENGINE_PREFILL2: %lld sets written ahead, %lld used, %lld not\n", nprew, npre, npredrop);
     }
     void keep_here(int b, bool draft) {                        // after a launch of prompt columns: is this the mark?
         Slot4 &s = slots[b]; if (!s.mark || s.fed != s.mark) return;
@@ -700,7 +702,7 @@ struct Server4 {
         // first launch did nothing and the reply was the model's without its prompt. It showed only on a prompt seen
         // before - the first time, fetching its rows from the mapped table is slow enough to hide it.
         CK(cudaStreamSynchronize(e.s)); if (!r.produced) stamp(r, "round");
-        const Pre had = pre; pre.b = -1; ++nsolo;
+        const Pre had = pre; pre.b = -1; ++nsolo; bool used = false;
         if (s.fed < np - 1) {
             int left = left_of(s); if (r.quiet) left = std::min(left, AHEADW);
             // The end of a prompt, read in one launch, is read with its last token, and the first token of the reply is that launch's
@@ -711,11 +713,12 @@ struct Server4 {
             const bool see = np - 1 - (s.pos + n) < D_WINDOW, ab = see && dr.many();
             int set = 0;                                     // the host's lists this launch reads (ENGINE_PREFILL2)
             if (had.b == b && had.run == &r && had.fed == s.fed && had.pos == s.pos && had.n == n && had.T == T && had.ab == ab && had.last == last && had.lane == s.lane) {
-                set = had.set; e.hh[2 * b] = had.h1; e.hh[2 * b + 1] = had.h2; ++npre;   // written while the launch before ran
+                set = had.set; e.hh[2 * b] = had.h1; e.hh[2 * b + 1] = had.h2; ++npre; used = true;   // written while the launch before ran
             } else {
                 e.chunk_clear(); e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
                 if (ab) for (int i = 0; i < T; ++i) dr.hlane[i] = i >= n ? -1 : i < n - dWIN ? -2 : s.lane;
             }
+            if (had.b >= 0 && !used) pre_drop("the round is not the one it was written for");
             if (!r.produced) stamp(r, "seg");
             e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b);
             const cudaGraphExec_t ge = sgraph(T, false, ab, last); if (pre2) bind(ge, set); CK(cudaGraphLaunch(ge, e.s));
@@ -741,7 +744,7 @@ struct Server4 {
                 const int h1 = e.hh[2 * b], h2 = e.hh[2 * b + 1];
                 e.chunk_use(o); e.chunk_clear(); e.chunk_seg(0, b, s.pos, p.data() + s.fed, n2, 0, s.p1, s.p2, 0); e.chunk_use(0);
                 if (ab2) for (int i = 0; i < T2; ++i) dr.hlane[i] = i >= n2 ? -1 : i < n2 - dWIN ? -2 : s.lane;
-                pre = Pre{b, s.fed, s.pos, n2, T2, o, s.lane, e.hh[2 * b], e.hh[2 * b + 1], ab2, last2, &r};
+                pre = Pre{b, s.fed, s.pos, n2, T2, o, s.lane, e.hh[2 * b], e.hh[2 * b + 1], ab2, last2, &r}; ++nprew;
                 e.hh[2 * b] = h1; e.hh[2 * b + 1] = h2;
                 if (!r.produced) stamp(r, "ahead");
             }
@@ -979,6 +982,7 @@ struct Server4 {
         if (solo >= 0 && slots[solo].run->quiet) { solo_round(false); return 2; }
         if (solo >= 0 && NLANE > 1 && !waiting.empty() && !giveup) solo = -1;   // it goes on drafting beside the new one
         if (solo >= 0) { solo_round(!waiting.empty()); return 2; }
+        if (pre.b >= 0) pre_drop("another launch comes first");
         pre.b = -1;                                          // ENGINE_PREFILL2: other launches write the lists
         while (!waiting.empty()) {
             int b = -1, run = 0, low = -1, old = -1;         // the slot: the one that has read the most of this prompt, or
