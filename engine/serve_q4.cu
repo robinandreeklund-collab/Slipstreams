@@ -37,6 +37,7 @@
 #include "net.h"
 #include <immintrin.h>
 #include <thread>
+#include <array>
 
 // ---------------------------------------------------------------- slot control on the device
 struct C4 { int force, flags; };                             // flags: 1 = new sequence, 2 = held (empty slot)
@@ -136,6 +137,46 @@ struct Server4 {
     // idle): its rows stage (layer 1) waits for *cgate_host to pass the count of drafted launches. ENGINE_CGATE=0: off.
     int *cgate_host = nullptr, *cgate_dev = nullptr, *cctr_dev = nullptr; long long nchunk = 0;
     bool cgate_on = !getenv("ENGINE_CGATE") || atoi(getenv("ENGINE_CGATE"));
+    // ENGINE_PREFILL2=1: a prompt's next launch is written while the one before it runs. Each launch of 4,096 columns
+    // waited 3.6 ms for the host to write its columns and fetch its rows behind the synchronization (solo_round), the card
+    // idle. The engine has two sets of those lists (chunk_second); a launch reads one while the next is written into the
+    // other. The graphs of prompt launches keep their graph, so that the nodes that read the lists (k4_cin, k4_ple_mail)
+    // can be pointed at the set a launch is to read (bind) - the same kernels on the same bits, from another address.
+    bool pre2 = getenv("ENGINE_PREFILL2") && atoi(getenv("ENGINE_PREFILL2"));
+    struct Bound { cudaGraph_t g = nullptr; std::vector<cudaGraphNode_t> nodes; std::vector<cudaKernelNodeParams> p; std::vector<std::array<uint64_t, 8>> a; int set = 0; };
+    std::map<cudaGraphExec_t, Bound> bound;
+    struct Pre { int b = -1, fed = 0, pos = 0, n = 0, T = 0, set = 0, lane = -1, h1 = 0, h2 = 0; bool ab = false, last = false; const Run4 *run = nullptr; } pre;   // the next launch, written already
+    long long npre = 0;
+    // The nodes of a prompt launch's graph that read the host's lists, with their arguments as captured (set 0).
+    void bind_find(cudaGraph_t g, cudaGraphExec_t ge) {
+        size_t n = 0; CK(cudaGraphGetNodes(g, nullptr, &n)); std::vector<cudaGraphNode_t> v(n); CK(cudaGraphGetNodes(g, v.data(), &n));
+        static const int cin_b[8] = {8, 8, 8, 8, 8, 8, 4, 4}, mail_b[8] = {8, 4, 8, 8, 8, 8, 8, 0};   // the bytes of each argument
+        Bound b; b.g = g; int ncin = 0;
+        for (cudaGraphNode_t x : v) {
+            cudaGraphNodeType t; CK(cudaGraphNodeGetType(x, &t)); if (t != cudaGraphNodeTypeKernel) continue;
+            cudaKernelNodeParams p; CK(cudaGraphKernelNodeGetParams(x, &p));
+            const bool cin = p.func == (void *)q4::k4_cin, ml = p.func == (void *)q4::k4_ple_mail; if (!cin && !ml) continue;
+            std::array<uint64_t, 8> a{}; for (int j = 0; j < 8; ++j) if (const int z = (cin ? cin_b : mail_b)[j]) memcpy(&a[j], p.kernelParams[j], z);
+            ncin += cin; b.nodes.push_back(x); b.p.push_back(p); b.a.push_back(a);
+        }
+        if (ncin != 1) { fprintf(stderr, "[serve] ENGINE_PREFILL2: a prompt launch's graph has %d k4_cin nodes, not 1\n", ncin); exit(1); }
+        bound[ge] = std::move(b);
+    }
+    // Graph ge reads set k of the host's lists from its next launch on (one already queued reads what it read).
+    void bind(cudaGraphExec_t ge, int k) {
+        Bound &b = bound.at(ge); if (b.set == k) return;
+        const q4::Engine4::HostSet &h0 = e.hset[0], &h = e.hset[k];
+        for (size_t i = 0; i < b.nodes.size(); ++i) {
+            cudaKernelNodeParams p = b.p[i]; std::array<uint64_t, 8> a = b.a[i]; void *args[8];
+            const auto move = [&](int j, const void *from, const void *to) {   // a pointer into set 0's list to the same place in set k's
+                const char *v; memcpy(&v, &a[j], 8); if (v) v = (const char *)to + (v - (const char *)from); memcpy(&a[j], &v, 8); };
+            if (p.func == (void *)q4::k4_cin) { move(0, h0.col_d, h.col_d); move(1, h0.seg_d, h.seg_d); move(2, h0.pend_d, h.pend_d); }
+            else move(0, h0.mail_d, h.mail_d);
+            for (int j = 0; j < 8; ++j) args[j] = &a[j];
+            p.kernelParams = args; p.extra = nullptr; CK(cudaGraphExecKernelNodeSetParams(ge, b.nodes[i], &p));
+        }
+        b.set = k;
+    }
     std::vector<C4> dev;                                     // what the device has per slot: the forced token and the hold flag
     std::vector<Slot4> slots; std::deque<std::shared_ptr<Job>> waiting; std::vector<std::shared_ptr<Run4>> emit;
     int TC = -1, CO = -1, CC = -1, END = -1;
@@ -205,6 +246,7 @@ struct Server4 {
         CK(cudaHostAlloc(&cgate_host, 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&cgate_dev, cgate_host, 0)); *cgate_host = 0;
         CK(cudaMalloc(&cctr_dev, sizeof(int))); CK(cudaMemset(cctr_dev, 0, sizeof(int))); cgate_on = cgate_on && e.hostrows;
         pipe = pipe && e.hostrows;
+        pre2 = pre2 && CH && e.cin_k; if (pre2) e.chunk_second();
         for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0;
             for (int n : sizes) for (int c = 0; c < 2; ++c) graph(n, c != 0);
             if (pipe) for (int n : sizes) graph(n, false, true); }
@@ -408,7 +450,8 @@ struct Server4 {
         e.chunk(last ? q4::Engine4::LAST : head ? T : 0);
         if (gated) { q4::k4_bump<<<1, 32, 0, e.s>>>(cctr_dev); e.cgate = e.cctr = nullptr; }
         if (hook || ab) { CK(cudaStreamWaitEvent(e.s, dr.jev, 0)); e.tap_hook = nullptr; }
-        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0));
+        if (pre2 && !head) bind_find(g, ge); else CK(cudaGraphDestroy(g));
         e.ntap = 0;
         { const double gm = ms(gt0, clk::now()); graph_ms += gm; if (getenv("ENGINE_ROUNDLOG")) fprintf(stderr, "[graph] sgraphs %d made in %.0f ms (%zu of them)\n", k, gm, sgraphs.size() + 1); }
         return sgraphs[k] = ge;
@@ -657,7 +700,7 @@ struct Server4 {
         // first launch did nothing and the reply was the model's without its prompt. It showed only on a prompt seen
         // before - the first time, fetching its rows from the mapped table is slow enough to hide it.
         CK(cudaStreamSynchronize(e.s)); if (!r.produced) stamp(r, "round");
-        e.chunk_clear(); ++nsolo;
+        const Pre had = pre; pre.b = -1; ++nsolo;
         if (s.fed < np - 1) {
             int left = left_of(s); if (r.quiet) left = std::min(left, AHEADW);
             // The end of a prompt, read in one launch, is read with its last token, and the first token of the reply is that launch's
@@ -665,10 +708,17 @@ struct Server4 {
             const bool last = firstq && dr.many() && s.fed + left == np - 1 && left + 1 <= LASTW && !leave; if (last) ++left;
             int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }
             const int n = std::min(left, T);
-            e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
             const bool see = np - 1 - (s.pos + n) < D_WINDOW, ab = see && dr.many();
-            if (ab) for (int i = 0; i < T; ++i) dr.hlane[i] = i >= n ? -1 : i < n - dWIN ? -2 : s.lane;
-            e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); CK(cudaGraphLaunch(sgraph(T, false, ab, last), e.s));
+            int set = 0;                                     // the host's lists this launch reads (ENGINE_PREFILL2)
+            if (had.b == b && had.run == &r && had.fed == s.fed && had.pos == s.pos && had.n == n && had.T == T && had.ab == ab && had.last == last && had.lane == s.lane) {
+                set = had.set; e.hh[2 * b] = had.h1; e.hh[2 * b + 1] = had.h2; ++npre;   // written while the launch before ran
+            } else {
+                e.chunk_clear(); e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
+                if (ab) for (int i = 0; i < T; ++i) dr.hlane[i] = i >= n ? -1 : i < n - dWIN ? -2 : s.lane;
+            }
+            if (!r.produced) stamp(r, "seg");
+            e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b);
+            const cudaGraphExec_t ge = sgraph(T, false, ab, last); if (pre2) bind(ge, set); CK(cudaGraphLaunch(ge, e.s));
             send();                                          // what an earlier request left, if anything
             if (copymin > 0) r.copy.index([&](int i) { return p[i]; }, s.fed + n);
             // The drafter sees the last D_WINDOW positions: those of a long prompt that will have left its window when it
@@ -677,6 +727,22 @@ struct Server4 {
             tailed = false;
             for (int i = 0; i < n; ++i) { s.p2 = s.p1; s.p1 = p[s.fed + i]; }
             s.fed += n; s.pos += n; nprompt += n; keep_here(b, true);
+            // ENGINE_PREFILL2: the next launch's columns and rows, into the other set while this one runs, reckoned as the next round
+            // will (it checks; another request coming may change them). Not behind a launch that reads dr.hlane or is
+            // followed by the drafter's absorb: only the lists of the next launch are written here.
+            if (pre2 && !last && !leave && !see && s.fed < np - 1) {
+                int left2 = left_of(s); if (r.quiet) left2 = std::min(left2, AHEADW);
+                const bool last2 = firstq && dr.many() && s.fed + left2 == np - 1 && left2 + 1 <= LASTW; if (last2) ++left2;
+                int T2 = swid.back(); for (int v : swid) if (v >= left2) { T2 = v; break; }
+                const int n2 = std::min(left2, T2), o = 1 - set;
+                const bool ab2 = np - 1 - (s.pos + n2) < D_WINDOW && dr.many();
+                const int h1 = e.hh[2 * b], h2 = e.hh[2 * b + 1];
+                e.chunk_use(o); e.chunk_clear(); e.chunk_seg(0, b, s.pos, p.data() + s.fed, n2, 0, s.p1, s.p2, 0); e.chunk_use(0);
+                if (ab2) for (int i = 0; i < T2; ++i) dr.hlane[i] = i >= n2 ? -1 : i < n2 - dWIN ? -2 : s.lane;
+                pre = Pre{b, s.fed, s.pos, n2, T2, o, s.lane, e.hh[2 * b], e.hh[2 * b + 1], ab2, last2, &r};
+                e.hh[2 * b] = h1; e.hh[2 * b + 1] = h2;
+                if (!r.produced) stamp(r, "ahead");
+            }
             if (last) {
                 --nprompt; CK(cudaStreamSynchronize(e.s)); s.held = 0; s.prop = -1; ++sblocks;
                 const int pk = e.hpick[0], t = settle(r, pk); lastpick[b] = t; r.scheduled = 1;
@@ -689,6 +755,7 @@ struct Server4 {
             if (leave) { CK(cudaStreamSynchronize(e.s)); solo = s.lane = -1; }   // a prompt launch commits: nothing to hand over
             return;
         }
+        e.chunk_clear();
         int col[16], ng = 0;
         col[0] = s.fed < np ? p[s.fed] : lastpick[b]; s.force = -1;
         const int room = std::min(this->room(r.slot) - s.pos - 1, r.job->max_tokens - r.produced - 1);   // columns after the first that could still count
@@ -910,6 +977,7 @@ struct Server4 {
         if (solo >= 0 && slots[solo].run->quiet) { solo_round(false); return 2; }
         if (solo >= 0 && NLANE > 1 && !waiting.empty() && !giveup) solo = -1;   // it goes on drafting beside the new one
         if (solo >= 0) { solo_round(!waiting.empty()); return 2; }
+        pre.b = -1;                                          // ENGINE_PREFILL2: other launches write the lists
         while (!waiting.empty()) {
             int b = -1, run = 0, low = -1, old = -1;         // the slot: the one that has read the most of this prompt, or
             for (int i = 0; i < Bmax; ++i) if (slots[i].run) ++run;

@@ -2705,6 +2705,24 @@ struct Engine4 {
     Col *hcol_d = nullptr; Seg *hseg_d = nullptr; Pend *hpend_d = nullptr; int *hpick_d = nullptr; bool cin_k = !getenv("Q4_CINK") || atoi(getenv("Q4_CINK"));   // Q4_CINK=0: copy nodes
     int cap = 0, slots = 0, csegs = 1; Col *ccol = nullptr, *hcol = nullptr; Seg *cseg = nullptr, *hseg = nullptr; int *cpick = nullptr, *hpick = nullptr; float *pgv = nullptr, *pgn = nullptr, *qkn = nullptr;
     void chunk_clear() { for (int i = 0; i < cap; ++i) { hcol[i] = Col{-1, 0, 0, 0, 0, tEOS, tEOS, 0}; hseg[i] = Seg{0, 0, 0, 0}; hpend[i] = Pend{0, 0, 1, 0}; } }
+    // A second set of what a launch reads from host memory - its columns, segments, pendings and rows - so that the next
+    // launch's can be written while one runs (serve_q4.cu, ENGINE_PREFILL2). chunk_use(k): set k is the one chunk_clear and
+    // chunk_seg write. Every graph is captured reading set 0; one that is to read set 1 has those pointers changed in its
+    // instance (serve_q4.cu, bind).
+    struct HostSet { Col *col, *col_d; Seg *seg, *seg_d; Pend *pend, *pend_d; void *mail, *mail_d; };
+    HostSet hset[2] = {}; int hcur = 0; size_t mailn = 0;
+    void chunk_second() {
+        hset[0] = HostSet{hcol, hcol_d, hseg, hseg_d, hpend, hpend_d, mail, mail_dev}; HostSet &h = hset[1];
+        CK(cudaHostAlloc(&h.col, std::max(cap, 1) * sizeof(Col), cudaHostAllocMapped)); CK(cudaHostAlloc(&h.seg, std::max(cap, 1) * sizeof(Seg), cudaHostAllocMapped));
+        CK(cudaHostAlloc(&h.pend, std::max(cap, 1) * sizeof(Pend), cudaHostAllocMapped));
+        CK(cudaHostGetDevicePointer(&h.col_d, h.col, 0)); CK(cudaHostGetDevicePointer(&h.seg_d, h.seg, 0)); CK(cudaHostGetDevicePointer(&h.pend_d, h.pend, 0));
+        if (mailn) { CK(cudaHostAlloc(&h.mail, mailn, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&h.mail_d, h.mail, 0)); memset(h.mail, 0, mailn); }
+        chunk_use(1); chunk_clear(); chunk_use(0);
+    }
+    void chunk_use(int k) {
+        if (k == hcur) return;
+        const HostSet &h = hset[k]; hcol = h.col; hcol_d = h.col_d; hseg = h.seg; hseg_d = h.seg_d; hpend = h.pend; hpend_d = h.pend_d; mail = h.mail; mail_dev = h.mail_d; hcur = k;
+    }
     // Segment `seg` of the next chunk: the n tokens t of `slot` from position pos0, in the columns from col0; p1 and
     // p2 are the two tokens before them (tEOS at the start of a sequence).
     void chunk_seg(int seg, int slot, int pos0, const int *t, int n, int col0, int p1, int p2, int head = 1) {
@@ -3073,7 +3091,7 @@ struct Engine4 {
                 if (!v) { fprintf(stderr, "cannot map %s\n", x.path.c_str()); exit(1); }
                 shards.push_back({v + x.off, row0, (size_t)x.rows}); row0 += x.rows;
             }
-            const size_t n = (size_t)B8 * nH * elem;
+            const size_t n = mailn = (size_t)B8 * nH * elem;
             CK(cudaHostAlloc(&mail, n, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&mail_dev, mail, 0)); memset(mail, 0, n);
             h_mult.resize(3); h_sizes.resize(pROWS); h_offs.resize(pROWS); hh.assign(2 * B8, tEOS);
             CK(cudaMemcpy(h_mult.data(), pmult, 3 * 8, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(h_sizes.data(), psizes, pROWS * 8, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(h_offs.data(), poffs, pROWS * 8, cudaMemcpyDeviceToHost));
