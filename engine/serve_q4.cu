@@ -137,12 +137,12 @@ struct Server4 {
     // idle): its rows stage (layer 1) waits for *cgate_host to pass the count of drafted launches. ENGINE_CGATE=0: off.
     int *cgate_host = nullptr, *cgate_dev = nullptr, *cctr_dev = nullptr; long long nchunk = 0;
     bool cgate_on = !getenv("ENGINE_CGATE") || atoi(getenv("ENGINE_CGATE"));
-    // ENGINE_PREFILL2=1: a prompt's next launch is written while the one before it runs. Each launch of 4,096 columns
+    // ENGINE_PREFILL2 (on; =0 turns it off): a prompt's next launch is written while the one before it runs. Each launch of 4,096 columns
     // waited 3.6 ms for the host to write its columns and fetch its rows behind the synchronization (solo_round), the card
     // idle. The engine has two sets of those lists (chunk_second); a launch reads one while the next is written into the
     // other. The graphs of prompt launches keep their graph, so that the nodes that read the lists (k4_cin, k4_ple_mail)
     // can be pointed at the set a launch is to read (bind) - the same kernels on the same bits, from another address.
-    bool pre2 = getenv("ENGINE_PREFILL2") && atoi(getenv("ENGINE_PREFILL2"));
+    bool pre2 = !getenv("ENGINE_PREFILL2") || atoi(getenv("ENGINE_PREFILL2"));
     struct Bound { cudaGraph_t g = nullptr; std::vector<cudaGraphNode_t> nodes; std::vector<cudaKernelNodeParams> p; std::vector<std::array<uint64_t, 8>> a; int set = 0; };
     std::map<cudaGraphExec_t, Bound> bound;
     struct Pre { int b = -1, fed = 0, pos = 0, n = 0, T = 0, set = 0, lane = -1, h1 = 0, h2 = 0; bool ab = false, last = false; const Run4 *run = nullptr; } pre;   // the next launch, written already
