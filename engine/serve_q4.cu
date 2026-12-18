@@ -175,6 +175,11 @@ struct Server4 {
         if (e.slice > 0 && WIDE > e.slice) WIDE = WIDE / e.slice * e.slice;   // whole slices (q4_slice.cuh)
         NLANE = std::min(NLANE, Bmax); if (Bmax < 2 || !CH || !getenv("ENGINE_DRAFTER") || !*getenv("ENGINE_DRAFTER")) NLANE = 0;
         LC = NLANE * 8; e.lanes = std::max(NLANE, 1); e.hnlean = true; e.segcap = std::max((Bmax + 7) / 8 * 8, LC) + CH;   // a mixed launch has a segment a column (mgraph)
+        size_t fr_start = 0, all_start = 0; CK(cudaMemGetInfo(&fr_start, &all_start));   // what others hold is not the engine's
+        static int oom_b, oom_ctx; static size_t oom_free; oom_b = Bmax; oom_ctx = ctx; oom_free = fr_start;
+        q4::oom_hint = [](size_t n) {                        // out of the card's memory while loading: say what to change, not only the CUDA error
+            fprintf(stderr, "[serve] %d slots of %d tokens do not fit this card (%.0f MB was free before loading; an allocation of %.0f MB found no room). "
+                            "Use fewer slots or a smaller ENGINE_CTX\n", oom_b, oom_ctx, oom_free / 1e6, n / 1e6); };
         e.load(dir, tag, Bmax, ctx, CH ? std::max(std::max((Bmax + 7) / 8 * 8, LC) + CH, WIDE) : 0); ctx = e.ctx; e.samp_init(Bmax, std::max({(Bmax + 7) / 8 * 8, LC, 16})); lastpick.assign(Bmax, tEOS);
         mem("the model");
         for (int b : {1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128}) if (b < Bmax) sizes.push_back(b);
@@ -254,6 +259,22 @@ struct Server4 {
             for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int h : hsizes) for (int i : isizes) mgraph(h, h + i); }
         }
         mem("the graphs of prompts beside steps");
+        {   // The card's own memory must hold all of it: past it Windows moves pages to the host and a round takes seconds
+            // instead of milliseconds. Graphs made on demand later take about 5 MB each, so a gigabyte must be left.
+            size_t fr = 0, all = 0; CK(cudaMemGetInfo(&fr, &all));
+            const size_t floor_b = getenv("ENGINE_MEMFLOOR") ? (size_t)(atof(getenv("ENGINE_MEMFLOOR")) * 1e6) : (1ull << 30);
+            fprintf(stderr, "[serve] %.0f MB of the card is the engine's after start-up, %.0f of %.0f MB in use in all, %.0f MB free\n", (fr_start - fr) / 1e6, (all - fr) / 1e6, all / 1e6, fr / 1e6);
+            if (fr < floor_b) {
+                // a slot's own memory: the DeltaNet state and ring, and the attention layers' cache for ENGINE_CTX positions
+                size_t per = 0; for (const Reset4 &r : rtab) per += ((size_t)r.words[0] + r.words[1]) * 4;
+                per += (size_t)(nL / 4) * ctx * (2 * aKVH * (aHD * sizeof(Kty) + 4 * aQN) + q4::aID * 4 / q4::aRATIO);
+                const long long fit = std::max(0LL, (long long)Bmax - (long long)((floor_b - fr + per - 1) / per));
+                fprintf(stderr, "[serve] %d slots of %d tokens do not fit this card: %.0f MB free after start-up, %.0f MB needed for the graphs made later. "
+                                "About %lld slots of %d tokens would (a slot is %.0f MB); or a smaller ENGINE_CTX (ENGINE_MEMFLOOR=<MB> sets the margin; 0 turns "
+                                "this off)\n", Bmax, ctx, fr / 1e6, floor_b / 1e6, fit, ctx, per / 1e6);
+                exit(3);
+            }
+        }
         if (getenv("ENGINE_MEM")) for (auto &x : e.room) if (x.second >= 1 << 20) fprintf(stderr, "[serve] work space asked for at line %d: %.1f MB\n", x.first, x.second / 1e6);
     }
     // ENGINE_LONG: slot 0 has room for that many tokens and the others for ENGINE_CTX. ctx is the longest, room(b) a slot's own.
@@ -334,6 +355,7 @@ struct Server4 {
     cudaGraphExec_t graph(int n, bool ctl, bool gated = false) {
         const int k = (((n * 2 + ctl) * 2 + gated) * 2 + e.beyond) * 2 + e.sampled;
         const auto it = graphs.find(k); if (it != graphs.end()) return it->second;
+        const auto gt0 = clk::now();   // ENGINE_ROUNDLOG: how long a graph made on demand takes
         e.configure(n);
         if (gated) { e.rgate = gate_dev; e.rctr = counter_dev; }
         C4 *mc; int *mt; CK(cudaHostGetDevicePointer(&mc, mail_ctl, 0)); CK(cudaHostGetDevicePointer(&mt, mail_tok, 0));
@@ -348,6 +370,7 @@ struct Server4 {
         k4s_mail_out<<<1, std::max(n, 32), 0, e.s>>>(e.pick, mt, n, counter_dev);
         CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         e.rgate = e.rctr = nullptr;
+        { const double gm = ms(gt0, clk::now()); graph_ms += gm; if (getenv("ENGINE_ROUNDLOG")) fprintf(stderr, "[graph] graphs %d made in %.0f ms (%zu of them)\n", k, gm, graphs.size() + 1); }
         return graphs[k] = ge;
     }
 
@@ -355,6 +378,7 @@ struct Server4 {
     cudaGraphExec_t mgraph(int H, int T) {
         const int k = ((H * 4096 + T) * 2 + e.beyond) * 2 + e.sampled;
         const auto it = mgraphs.find(k); if (it != mgraphs.end()) return it->second;
+        const auto gt0 = clk::now();   // ENGINE_ROUNDLOG: how long a graph made on demand takes
         e.configure(T); e.csegs = T;
         int *mt; CK(cudaHostGetDevicePointer(&mt, mail_tok, 0));
         cudaGraph_t g; cudaGraphExec_t ge;
@@ -362,6 +386,7 @@ struct Server4 {
         e.chunk(H);
         k4s_mail_out<<<1, std::max(H, 32), 0, e.s>>>(e.cpick, mt, H, counter_dev);
         CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        { const double gm = ms(gt0, clk::now()); graph_ms += gm; if (getenv("ENGINE_ROUNDLOG")) fprintf(stderr, "[graph] mgraphs %d made in %.0f ms (%zu of them)\n", k, gm, mgraphs.size() + 1); }
         return mgraphs[k] = ge;
     }
 
@@ -371,6 +396,7 @@ struct Server4 {
     cudaGraphExec_t sgraph(int T, bool head, bool ab = false, bool last = false) {
         const int k = ((((T * 2 + head) * 2 + e.beyond) * 2 + ab) * 2 + last) * 2 + (e.sampled && (head || last));
         const auto it = sgraphs.find(k); if (it != sgraphs.end()) return it->second;
+        const auto gt0 = clk::now();   // ENGINE_ROUNDLOG: how long a graph made on demand takes
         e.configure(T); e.csegs = 1; e.ntap = head || ab || !dr.many() ? 5 : 0;   // the others' columns are nobody's
         cudaGraph_t g; cudaGraphExec_t ge;
         const bool hook = head && drafting && dr.br() && T <= DW;   // the drafter's absorb as a branch of the launch
@@ -384,6 +410,7 @@ struct Server4 {
         if (hook || ab) { CK(cudaStreamWaitEvent(e.s, dr.jev, 0)); e.tap_hook = nullptr; }
         CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         e.ntap = 0;
+        { const double gm = ms(gt0, clk::now()); graph_ms += gm; if (getenv("ENGINE_ROUNDLOG")) fprintf(stderr, "[graph] sgraphs %d made in %.0f ms (%zu of them)\n", k, gm, sgraphs.size() + 1); }
         return sgraphs[k] = ge;
     }
 
@@ -392,6 +419,7 @@ struct Server4 {
     cudaGraphExec_t lgraph(int H, int I, bool few) {
         const int k = (((H * 1024 + I) * 2 + few) * 2 + e.beyond) * 2 + e.sampled;
         const auto it = lgraphs.find(k); if (it != lgraphs.end()) return it->second;
+        const auto gt0 = clk::now();   // ENGINE_ROUNDLOG: how long a graph made on demand takes
         e.configure(H + I); e.csegs = few ? std::min(4, NLANE) : NLANE; e.ntap = 5;
         cudaGraph_t g; cudaGraphExec_t ge;
         e.tap_hook = [](void *p) { Server4 *m = (Server4 *)p; m->dr.absorb_cols(m->e.B); }; e.tap_arg = this;
@@ -402,6 +430,7 @@ struct Server4 {
         CK(cudaStreamWaitEvent(e.s, dr.jev, 0)); e.tap_hook = nullptr;
         CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         e.ntap = 0;
+        { const double gm = ms(gt0, clk::now()); graph_ms += gm; if (getenv("ENGINE_ROUNDLOG")) fprintf(stderr, "[graph] lgraphs %d made in %.0f ms (%zu of them)\n", k, gm, lgraphs.size() + 1); }
         return lgraphs[k] = ge;
     }
 
@@ -1004,19 +1033,38 @@ struct Server4 {
         queue_ahead(n);
     }
 
+    double graph_ms = 0;                                     // the time spent making graphs on demand, so far
     bool resumes(const Job &j) const { for (int i = 0; i < Bmax; ++i) if (kept_for(i, j.prompt)) return true; return false; }
     void run() {
         auto last = clk::now(), busy0 = last; long long tok0 = 0, steps0 = 0, btok0 = 0, bsteps0 = 0;
+        // ENGINE_ROUNDLOG=<ms>: a line every that many ms while busy: the slots writing, the slots reading a prompt, the requests
+        // waiting for a slot, and the tokens written and steps taken since the line before - who slows whom when there is a queue.
+        const double rlog = getenv("ENGINE_ROUNDLOG") ? atof(getenv("ENGINE_ROUNDLOG")) : 0.0; auto rl0 = last; long long rltok = 0, rlsteps = 0;
+        auto r0 = last; double rg0 = 0; bool rbusy = false;
         for (;;) {
+            if (rlog > 0 && ms(rl0, clk::now()) >= rlog) {
+                int wr = 0, rd = 0; for (const Slot4 &s : slots) if (s.run) (pending(s) ? rd : wr)++;
+                if (wr || rd || !waiting.empty()) fprintf(stderr, "[round] %.0f ms: %d writing, %d reading, %zu waiting, %lld tokens, %lld steps\n", ms(rl0, clk::now()), wr, rd, waiting.size(), ntok - rltok, nsteps - rlsteps);
+                rl0 = clk::now(); rltok = ntok; rlsteps = nsteps;
+            }
             {   std::lock_guard<std::mutex> g(sh.mx);
                 while (!sh.jobs.empty()) { waiting.push_back(std::move(sh.jobs.front())); sh.jobs.pop_front(); } }
             while (!script.empty() && script.front().step <= nsteps) { waiting.push_back(script.front().job); script.pop_front(); }
+            {   // a round that takes over a second says so: who was in it, and how much of it went to making graphs
+                const auto now = clk::now(); const double rd_ms = ms(r0, now);
+                if (rbusy && rd_ms > 1000.0) {
+                    int wr = 0, rd = 0; for (const Slot4 &s : slots) if (s.run) (pending(s) ? rd : wr)++;
+                    fprintf(stderr, "[serve] a round took %.0f ms (%.0f of them making graphs): %d writing, %d reading, %zu waiting\n", rd_ms, graph_ms - rg0, wr, rd, waiting.size());
+                }
+                r0 = now; rg0 = graph_ms; rbusy = false;
+            }
             int launched;
             if (ahead) { release_ahead(); launched = 1; }           // a queued step goes first, whatever comes next
             else launched = launch();
             // The last step's text goes to the connections only now, with the next step already running: handing it
             // over (a lock and a wake of the sending thread) was 12 of the 31 us a step the card waited on the host.
             // A drafted round sends the round before it from behind its own launch (solo_round).
+            if (launched) rbusy = true;
             if (launched != 2) send();
             if (launched == 2) {
                 if (solo >= 0 && slots[solo].run && slots[solo].run->quiet) CK(cudaStreamSynchronize(e.s));   // a reply read ahead: one launch at a time, so that whoever comes waits for one

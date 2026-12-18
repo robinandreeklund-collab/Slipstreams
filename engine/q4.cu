@@ -2634,6 +2634,7 @@ struct Lay {
     float *q_norm, *k_norm, *iq_norm, *ik_norm, *IKraw, *IG; Kty *Kc, *Vc; float *Ks, *Vs;                   // attention
     uint32_t *rlw;
 };
+inline void (*oom_hint)(size_t) = nullptr;                // the server's line for an allocation the card has no room for
 struct Engine4 {
     int B = 1, B8 = 8, ctx = 256, J = 0;
     Lay L[nL]; Hyper mixer; QT head, plekv;
@@ -2821,7 +2822,7 @@ struct Engine4 {
         char *at = z<char>(std::max(sum, bytes(whole))); lay(whole, at);
         for (const auto &s : parts) { size_t m = 0; for (const Alt &a : s) { lay(a, at); m = std::max(m, bytes(a)); } at += m; }
     }
-    template <class T> T *z(size_t n, int line = __builtin_LINE()) { T *p; CK(cudaMalloc(&p, n * sizeof(T))); room[line] += n * sizeof(T); CK(cudaMemset(p, 0, n * sizeof(T))); return p; }
+    template <class T> T *z(size_t n, int line = __builtin_LINE()) { T *p; const cudaError_t ze = cudaMalloc(&p, n * sizeof(T)); if (ze == cudaErrorMemoryAllocation && oom_hint) oom_hint(n * sizeof(T)); CK(ze); room[line] += n * sizeof(T); CK(cudaMemset(p, 0, n * sizeof(T))); return p; }
 
     Hyper hyper(Files &f, const std::string &n, bool inject) {
         Hyper h; h.mix = f.mat(n + ".mix", inject ? MIXN : nR, K4); h.hcn = f.dense<float>(n + ".hcn", K4); uint16_t *u = f.dense<uint16_t>(n + ".mixu", (size_t)K4 * nR);
