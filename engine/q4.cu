@@ -166,7 +166,7 @@ __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float
 #endif
     const bool ea = Q4MX_EARLY && early;
     if (!ea) PDL_WAIT();
-    XJob J;
+    __shared__ XJob sJ; XJob &J = sJ;                     // in shared memory: indexed by a lane's column it was a 64-byte stack frame in local memory
     if (gsel) {
         // gsel: the router's choices (gnsel of them, eight columns or fewer), grouped per expert here instead of by
         // k4_group - a kernel less on the path. With eight columns or fewer an expert is chosen at most eight times,
@@ -202,13 +202,13 @@ __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float
         __syncthreads();
         if (tid < gnsel && rank == jb) { gjs[slot] = tid / mTOPK; if (slot == 0) gje = e; }
         __syncthreads();
-        J.expert = gje;
-        #pragma unroll
-        for (int q = 0; q < 8; ++q) J.stream[q] = gjs[q];
+        if (tid == 0) J.expert = gje;
+        if (tid < 8) J.stream[tid] = gjs[tid];
     } else {
         if (jb >= *live) { if (ea) PDL_WAIT(); return; }    // the grid is laid out for the most jobs a step can have
-        J = jobs[jb];
+        if (threadIdx.x < 16) ((int *)&J)[threadIdx.x] = ((const int *)(jobs + jb))[threadIdx.x];
     }
+    __syncthreads();
     const int rs = rb * RW + rw;
     T += (size_t)J.expert * (N / 16) * KT * (W / 4) * 512; srow += (size_t)J.expert * N;
     const int kt0 = sl * KT / SL;
