@@ -75,6 +75,7 @@ __global__ void k4s_mail_out(const int *pick, int *mail, int n, int *counter) { 
 // tokens that came, and score is what the copy would have saved over the drafter in ms, halved about every three rounds.
 // Never wider than a block, so the rest of the round is queued behind the launch as ever; the text is the same either
 // way. ENGINE_COPY: the shortest match (8, the least; 0: off).
+static int copy_wide() { const char *v = getenv("ENGINE_COPYWIDE"); return v ? std::min(atoi(v), 16) : 16; }   // Server4::copywide
 struct Copy4 {
     static constexpr int MIN = 8, BITS = 16, TRY = 64, LONG = 64; std::vector<int> head, prev; int n = 0; float score = 0;
     template <class At> static unsigned key(At &&at, int i) { unsigned h = 0; for (int k = 0; k < MIN; ++k) h = (h ^ (unsigned)at(i - k)) * 0x9E3779B1u, h ^= h >> 15; return h >> (32 - BITS); }
@@ -208,6 +209,14 @@ struct Server4 {
     bool giveup = false, tailed = false; int wfail = 0, wrounds = 0; double wtok = 0, wms = 0, stepms = getenv("ENGINE_STEPMS") ? atof(getenv("ENGINE_STEPMS")) : 4.3; long long ngiveup = 0;
     float dthr = getenv("ENGINE_DTHR") ? (float)atof(getenv("ENGINE_DTHR")) : 0.3f;   // 0.3 against 0.2, four runs of five texts each: story 516 -> 527, explain 691 -> 701, table 647 -> 661, code 974 -> 980, quicksort 1,131 -> 1,125 tok/s
     int copymin = getenv("ENGINE_COPY") ? atoi(getenv("ENGINE_COPY")) : Copy4::MIN; float copyneed = getenv("ENGINE_COPYNEED") ? (float)atof(getenv("ENGINE_COPYNEED")) : 0.25f; int copysure = getenv("ENGINE_COPYSURE") ? atoi(getenv("ENGINE_COPYSURE")) : 16;   // Copy4
+    // ENGINE_COPYWIDE: a copy whose match is ENGINE_COPYWLEN tokens or longer may be that many columns wide (16, and at most that), wider than
+    // the drafter's block; 0: never wider than the block. Past eight columns a launch takes the wide kernels: 1.2 ms more at nine.
+    int copywide = copy_wide(), copywlen = getenv("ENGINE_COPYWLEN") ? atoi(getenv("ENGINE_COPYWLEN")) : 16;
+    long long nwide = 0, wideg = 0, widec = 0, nlogcap = 0;
+    // DeltaNet's log holds GLOG = 32 positions from where its state stands (gdn_base_after). After a drafted launch that can be 15 and
+    // the whole width behind the next one's first column: at 8 columns that ends at 30, at 16 it would run over entries the same launch
+    // reads. So a wide copy ends where the log does, and where a block of the usual width behind it still fits (its kernels take two groups). gbase: where the state stands after this slot's last drafted round, gnext: the position that followed it.
+    int gslot = -1, gbase = 0, gnext = -1;
     long long ncopy = 0, copyg = 0, copyc = 0, copyless = 0;   // rounds that took the copy, its guesses, those that held, rounds where the drafter's block was seen to hold further
     FILE *idlog = getenv("ENGINE_IDLOG") ? fopen(getenv("ENGINE_IDLOG"), "a") : nullptr;
     // ENGINE_DRAFTLOG: what the drafter guessed and what came of it, a line a round of the request that runs alone
@@ -293,7 +302,8 @@ struct Server4 {
         mem("the steps");
         if (const char *dd = getenv("ENGINE_DRAFTER")) if (*dd && CH && e.lazy) {
             DW = getenv("ENGINE_DRAFT") ? std::min(std::max(atoi(getenv("ENGINE_DRAFT")), 2), dBLOCK) : dBLOCK;
-            if (e.rs <= DW) { fprintf(stderr, "[serve] the drafter needs Q4_RSLOTS=%d or more\n", DW + 1); exit(2); }
+            if (!getenv("ENGINE_COPYWIDE") && e.rs > DW) copywide = std::min(copywide, e.rs - 1);   // a Q4_RSLOTS given by hand
+            if (e.rs <= std::max(DW, copywide)) { fprintf(stderr, "[serve] the drafter needs Q4_RSLOTS=%d or more\n", std::max(DW, copywide) + 1); exit(2); }
             for (int v : {8, 16, 32, 48, 64, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
             const int taps[5] = {19, 23, 27, 31, 35}; for (int t = 0; t < 5; ++t) e.taps[t] = taps[t];
             dr.e = &e; dr.lanes = std::max(NLANE, 1); dr.wcols = std::max(CH + LC, WIDE); dr.load(dd, "t4"); drafting = true;
@@ -301,12 +311,12 @@ struct Server4 {
             e.dtap = e.z<float>((size_t)5 * (std::max(CH + std::max(LC, 8), dr.many() ? std::min(WIDE, dr.wrows) : WIDE) + 8) * nH);
             mem("the drafter");
             if (NLANE && (!dr.many() || !dr.nhot)) { fprintf(stderr, "[serve] these drafter settings are for one request at a time\n"); NLANE = 0; }
-            for (int w = 1; w <= DW; ++w) for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; sgraph(w, true); }
+            for (int w = 1; w <= std::max(DW, copywide); ++w) for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; sgraph(w, true); }
             for (int v : swid) for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; sgraph(v, false); if (dr.many()) { sgraph(v, false, true); if (v <= LASTW) sgraph(v, false, true, true); } }
             // The same for one alone that has a temperature; a graph takes a tenth of a second to build, which its first reply would wait
             // for. What several need together is built when it is first asked for.
             e.sampled = true;
-            for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int w = 1; w <= DW; ++w) sgraph(w, true); if (dr.many()) for (int v : swid) if (v <= LASTW) sgraph(v, false, true, true); }
+            for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0; for (int w = 1; w <= std::max(DW, copywide); ++w) sgraph(w, true); if (dr.many()) for (int v : swid) if (v <= LASTW) sgraph(v, false, true, true); }
             e.sampled = false;
             mem("the graphs of one alone");
             if (NLANE) {
@@ -829,7 +839,7 @@ struct Server4 {
         // as that launch is done, with the drafter's work already queued behind it. ENGINE_FIRST=0: as every other round.
         const bool quick = firstq && !r.produced && !leave && !tailed;
         const auto at = [&](int i) { return i < np ? p[i] : r.ids[i - np]; }; const int L = np + (int)r.ids.size();
-        int cp[q4::dBLOCK], nc = 0, dg[q4::dBLOCK], nd = 0; bool copied = false;   // the copy and the drafter's block (hpick is written anew behind the launch)
+        int cp[16], nc = 0, dg[q4::dBLOCK], nd = 0; bool copied = false;   // the copy and the drafter's block (hpick is written anew behind the launch)
         float dcf[q4::dBLOCK] = {};                          // ENGINE_DRAFTLOG: this block's shares, kept before the tail proposes the next one into hconf
         int dcand[q4::dBLOCK * q4::dTOPK]; bool proposed = false;   // and its candidates
         if (!leave && room > 0 && !quick) {
@@ -839,7 +849,9 @@ struct Server4 {
             if (dlog) { for (int i = 1; i < DW; ++i) dcf[i] = dr.hconf[i]; dr.snap(dcand, dlog_mark); proposed = true; }
             if (copymin > 0 && at(L - 1) == col[0]) {
                 int len; const int j = r.copy.find(at, L, len);
-                if (len >= copymin) while (nc < DW - 1 && nc < room && j + 1 + nc < L) { cp[nc] = at(j + 1 + nc); ++nc; }
+                int cw = copywide > DW && len >= copywlen ? copywide : DW;   // columns the copy may fill
+                if (cw > DW) { const int fit = gslot == b && gnext == s.pos ? std::min(GLOG - (s.pos - gbase), GLOG - DW + (s.pos + 1) / GG * GG - s.pos) : DW; if (fit < cw) { cw = std::max(fit, DW); ++nlogcap; } }
+                if (len >= copymin) while (nc < cw - 1 && nc < room && j + 1 + nc < L) { cp[nc] = at(j + 1 + nc); ++nc; }
                 copied = nc && r.copy.score >= (len >= copysure ? 0.0f : copyneed);
             }
             ng = copied ? nc : nd; std::copy(copied ? cp : dg, (copied ? cp : dg) + ng, col + 1);
@@ -867,8 +879,8 @@ struct Server4 {
         const bool first = !r.produced; int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;
         if (nc) {                                            // both blocks against what came: the k that held and the pick after them
             const auto held = [&](const int *g, int n) { int i = 0; while (i < n && i <= k && g[i] == e.hpick[i]) ++i; return i; };
-            const int hc = held(cp, nc), hd = held(dg, nd); r.copy.score = 0.8f * r.copy.score + 1.4f * (hc - hd) - 0.31f * (nc - nd);   // ms: a token of a reply, a column of a launch
-            if (copied) { ++ncopy; copyg += ng; copyc += k; copyless += hd > hc; }
+            const int nb = std::min(nc, DW - 1), hc = std::min(held(cp, nc), nb + 1), hd = held(dg, nd); r.copy.score = 0.8f * r.copy.score + 1.4f * (hc - hd) - 0.31f * (nb - nd);   // ms: a token of a reply, a column of a launch
+            if (copied) { ++ncopy; copyg += ng; copyc += k; copyless += hd > hc; if (ng > DW - 1) { ++nwide; wideg += ng; widec += k; } }
         }
         if (tailed) { dr.nctx = s.pos + k + 1; s.held = ng ? k + 1 : 0; sguess += ng; sconf += k; }
         else if (ng) { dr.absorb(k + 1, T, s.pos); s.held = k + 1; sguess += ng; sconf += k; }
@@ -888,6 +900,7 @@ struct Server4 {
             fprintf(dlog, "\n"); fflush(dlog);
         };
         s.fed = np;
+        gslot = b; gbase = (s.pos + (ng > 0)) / GG * GG; gnext = s.pos + k + 1;
         for (int i = 0; i <= k; ++i) {
             const int pk = i < k ? col[1 + i] : e.hpick[k], t = settle(r, pk);
             s.p2 = s.p1; s.p1 = col[i]; ++s.pos; lastpick[b] = t;
@@ -1324,6 +1337,7 @@ struct Server4 {
                 fprintf(stderr, "[serve] busy %.3f s: %lld steps, %lld tokens, %.0f tok/s, %.0f us/step; %lld prompt tokens beside the decoding in %lld launches so far\n", dt, nsteps - bsteps0, ntok - btok0, (ntok - btok0) / dt, dt * 1e6 / (nsteps - bsteps0), nprompt, nmixed);
                 if (nresumed) fprintf(stderr, "[serve] %lld requests went on from a kept conversation, %lld prompt tokens not read again, %lld replies read ahead\n", nresumed, nspared, nahead_read);
                 if (sblocks) fprintf(stderr, "[serve] drafter: %lld blocks, %lld guessed, %lld confirmed (%.1f %%), %.2f tokens a block; %lld requests left it for plain steps\n", sblocks, sguess, sconf, 100.0 * sconf / std::max(1LL, sguess), (double)(sconf + sblocks) / sblocks, ngiveup); if (ncopy) fprintf(stderr, "[serve] copies: %lld of the blocks, %lld guessed, %lld held (%.1f %%); the drafter's own was seen to hold further in %lld\n", ncopy, copyg, copyc, 100.0 * copyc / std::max(1LL, copyg), copyless);
+                if (nwide) fprintf(stderr, "[serve] wide copies: %lld of %lld blocks, %lld guessed, %lld held; %lld cut short by the log\n", nwide, sblocks, wideg, widec, nlogcap);
                 btok0 = ntok;
             }
             std::unique_lock<std::mutex> g(sh.mx);
@@ -1349,7 +1363,8 @@ int main(int argc, char **argv) {
     if (!getenv("Q4_RSLOTS")) {                             // a draft runs ahead of what is settled
         const bool withdr = getenv("ENGINE_DRAFTER") && *getenv("ENGINE_DRAFTER"), tm = !getenv("ENGINE_TOOLMTP") || atoi(getenv("ENGINE_TOOLMTP"));
         const int mk = getenv("ENGINE_MTP") ? std::max(0, atoi(getenv("ENGINE_MTP"))) : withdr ? 4 : 0;   // the head beside the drafter: K = 4 (Server4::init)
-        const int rs = std::max(withdr ? 9 : 0, mk > 0 && (!withdr || tm) ? std::max(9, mk + 2) : 0);
+        const int cw = withdr ? copy_wide() : 0;   // a copy that wide is as many columns ahead
+        const int rs = std::max(withdr ? std::max(9, cw + 1) : 0, mk > 0 && (!withdr || tm) ? std::max(9, mk + 2) : 0);
         if (rs) { static char rsl[32]; snprintf(rsl, sizeof rsl, "Q4_RSLOTS=%d", rs); _putenv(rsl); }
     }
     static Server4 sv;
