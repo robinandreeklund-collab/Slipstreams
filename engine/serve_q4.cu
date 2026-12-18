@@ -769,10 +769,12 @@ struct Server4 {
         const bool quick = firstq && !r.produced && !leave && !tailed;
         const auto at = [&](int i) { return i < np ? p[i] : r.ids[i - np]; }; const int L = np + (int)r.ids.size();
         int cp[q4::dBLOCK], nc = 0, dg[q4::dBLOCK], nd = 0; bool copied = false;   // the copy and the drafter's block (hpick is written anew behind the launch)
+        float dcf[q4::dBLOCK] = {};                          // ENGINE_DRAFTLOG: this block's shares, kept before the tail proposes the next one into hconf
         if (!leave && room > 0 && !quick) {
             if (!tailed && propat != s.pos) { dr.propose(col[0]); CK(cudaStreamSynchronize(e.s)); }   // else the last round's tail proposed from this token
             float sure = 1.0f;                               // as wide as the guesses are sure: a column costs, a launch costs more
             for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[i]) < dthr) break; dg[nd++] = dr.hpick[i]; }
+            if (dlog) for (int i = 1; i < DW; ++i) dcf[i] = dr.hconf[i];
             if (copymin > 0 && at(L - 1) == col[0]) {
                 int len; const int j = r.copy.find(at, L, len);
                 if (len >= copymin) while (nc < DW - 1 && nc < room && j + 1 + nc < L) { cp[nc] = at(j + 1 + nc); ++nc; }
@@ -810,7 +812,7 @@ struct Server4 {
         else if (ng) { dr.absorb(k + 1, T, s.pos); s.held = k + 1; sguess += ng; sconf += k; }
         else { if (!leave) dr.absorb(1, T, s.pos); s.held = 0; }
         if (!leave) ++sblocks;
-        if (ng && dlog) { fprintf(dlog, "%d", k); for (int i = 1; i <= ng; ++i) fprintf(dlog, " %.4f", dr.hconf[i]); fprintf(dlog, "\n"); fflush(dlog); }
+        if (ng && dlog) { fprintf(dlog, "%d", k); for (int i = 1; i <= ng; ++i) fprintf(dlog, " %.4f", dcf[i]); fprintf(dlog, "\n"); fflush(dlog); }
         s.fed = np;
         for (int i = 0; i <= k; ++i) {
             const int pk = i < k ? col[1 + i] : e.hpick[k], t = settle(r, pk);
