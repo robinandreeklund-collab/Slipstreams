@@ -731,6 +731,8 @@ struct Server4 {
             // will (it checks; another request coming may change them). Not behind a launch that reads dr.hlane or is
             // followed by the drafter's absorb: only the lists of the next launch are written here.
             if (pre2 && !last && !leave && !see && s.fed < np - 1) {
+                // WDDM keeps what was launched in a batch until something hands it over: the launch above would wait for this.
+                if (const cudaError_t q = cudaStreamQuery(e.s); q != cudaErrorNotReady) CK(q);
                 int left2 = left_of(s); if (r.quiet) left2 = std::min(left2, AHEADW);
                 const bool last2 = firstq && dr.many() && s.fed + left2 == np - 1 && left2 + 1 <= LASTW; if (last2) ++left2;
                 int T2 = swid.back(); for (int v : swid) if (v >= left2) { T2 = v; break; }
