@@ -23,7 +23,8 @@
 // Chat requests are encoded by the model's own protocol (chat_q4.h); the reply is split into reasoning_content,
 // content and tool_calls. Decoding is greedy unless the request has a
 // temperature above 0; then it is drawn with temperature, top_p, top_k and seed, with the drafter as without it.
-// Threads: the main thread owns the GPU and the slots, one network thread owns all sockets (net.h).
+// Threads: the main thread owns the GPU and the slots, one network thread owns all sockets (net.h). ENGINE_TOKTHREADS of them
+// (half the processors, at most 8; 1: the network thread alone) turn a long text into ids; they sleep between texts (tok.h).
 #define Q4_NO_MAIN
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -1369,6 +1370,7 @@ int main(int argc, char **argv) {
     }
     static Server4 sv;
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin\n", argv[1]); return 1; }
+    Crew::all().staff(sv.tok.threads() - 1);                // the threads for long texts: here, not in the first request
     const auto t0 = clk::now();
     sv.init(argv[1], argv[2], slots, ctx);
     fprintf(stderr, "[serve] ready in %.1f s: %d slots, context %d, %zu + %zu graphs, up to %d prompt positions per launch\n", ms(t0, clk::now()) / 1e3, slots, sv.ctx, sv.graphs.size(), sv.mgraphs.size(), std::max(sv.CH, sv.WIDE));
