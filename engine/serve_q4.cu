@@ -192,7 +192,8 @@ struct Server4 {
     // Or the model's own MTP head (ENGINE_MTP=K, q4_mtp.cuh; the side file q-<ENGINE_MTP_TAG or "mtp">.bin of the packed folder):
     // one request alone drafts K chained guesses a round, launches of up to K + 1 columns; see mtp_round.
     q4::Mtp mt; bool mtping = false, mt_have = false; int MK = 0, MW = 0;   // MW: the widest MTP launch, K + 1 columns
-    // BOTH AT ONCE. With the drafter and ENGINE_MTP=K, the head is loaded beside it when its side files are in the packed folder, and a request with a non-empty "tools" array that has the engine to itself drafts
+    // BOTH AT ONCE. With the drafter, the head is loaded beside it (K = 4 unless ENGINE_MTP says otherwise) when its side
+    // files are in the packed folder, and a request with a non-empty "tools" array that has the engine to itself drafts
     // with the head; every other request, and that one once a second stream comes, goes as without it. ENGINE_TOOLMTP=0:
     // the head is not loaded beside the drafter, which is the server without it. Without the drafter ENGINE_MTP=K drafts
     // every request alone with the head, as before. smtp: the request that runs alone drafts with the head.
@@ -240,7 +241,7 @@ struct Server4 {
         // so wide ones are cheaper a token. Beside others' decoding CH is the limit: they wait for the launch.
         const bool withdr = getenv("ENGINE_DRAFTER") && *getenv("ENGINE_DRAFTER");
         const char *mtag = getenv("ENGINE_MTP_TAG") ? getenv("ENGINE_MTP_TAG") : "mtp";
-        MK = getenv("ENGINE_MTP") ? std::max(0, atoi(getenv("ENGINE_MTP"))) : 0;
+        MK = getenv("ENGINE_MTP") ? std::max(0, atoi(getenv("ENGINE_MTP"))) : withdr ? 4 : 0;
         if (withdr && MK) {                                  // beside the drafter: never an error, the server then goes without the head
             const std::string t = mtag; bool files = true;
             for (const std::string &f : {"q-" + t + ".bin", "q-" + t + ".txt", t + "-dense.bin", t + "-dense.txt"}) if (FILE *h = fopen((std::string(dir) + "/" + f).c_str(), "rb")) fclose(h); else files = false;
@@ -1346,7 +1347,7 @@ int main(int argc, char **argv) {
     if (slots < 1 || slots > 256) { fprintf(stderr, "slots must be 1..256\n"); return 2; }
     if (!getenv("Q4_RSLOTS")) {                             // a draft runs ahead of what is settled
         const bool withdr = getenv("ENGINE_DRAFTER") && *getenv("ENGINE_DRAFTER"), tm = !getenv("ENGINE_TOOLMTP") || atoi(getenv("ENGINE_TOOLMTP"));
-        const int mk = getenv("ENGINE_MTP") ? std::max(0, atoi(getenv("ENGINE_MTP"))) : 0;
+        const int mk = getenv("ENGINE_MTP") ? std::max(0, atoi(getenv("ENGINE_MTP"))) : withdr ? 4 : 0;   // the head beside the drafter: K = 4 (Server4::init)
         const int rs = std::max(withdr ? 9 : 0, mk > 0 && (!withdr || tm) ? std::max(9, mk + 2) : 0);
         if (rs) { static char rsl[32]; snprintf(rsl, sizeof rsl, "Q4_RSLOTS=%d", rs); _putenv(rsl); }
     }
