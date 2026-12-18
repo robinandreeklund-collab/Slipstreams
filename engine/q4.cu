@@ -150,7 +150,7 @@ static_assert(sizeof(XJob) == 64 && mE % 4 == 0, "a job is four 16-byte words; t
 template <int CODE>
 __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float *xt, const float *srow, float *y, const XJob *jobs,
                       int N, int K, int njobs, int RW, int SL, int ystride, const int *live, int ng = 1, int xts = 2, int early = 0,
-                      const int *gsel = nullptr, int gnsel = 0, XJob *gj1 = nullptr, XJob *gj2 = nullptr, int *gloc = nullptr, int *gnj = nullptr) {
+                      const int *gsel = nullptr, int gnsel = 0, XJob *gj1 = nullptr, XJob *gj2 = nullptr, int *gloc = nullptr, int *gnj = nullptr, unsigned *gmask = nullptr) {
     extern __shared__ int ipart[];                           // [RW][SL][32 lanes][4]
     constexpr int W = CODE == 2 ? 24 : CODE == 3 ? 28 : 32, KS = CODE == 2 ? 12 : CODE == 3 ? 6 : 8, CW = CODE == 2 ? 24 : CODE == 3 ? 12 : 16;
     constexpr float CEN = CODE == 2 ? 32347.0f / 256.0f : CODE == 3 ? 21.0f : 28.5f;
@@ -167,7 +167,26 @@ __global__ void k_mmx(const unsigned char *T, const signed char *x8, const float
     const bool ea = Q4MX_EARLY && early;
     if (!ea) PDL_WAIT();
     __shared__ XJob sJ; XJob &J = sJ;                     // in shared memory: indexed by a lane's column it was a 64-byte stack frame in local memory
-    if (gsel) {
+    if (gsel && gmask && blockIdx.x != 0) {
+        // gmask (Q4_XMASK, eight columns or fewer): the router has set bit b of gmask[e] for every column b that chose expert e.
+        // The experts chosen are then the jobs, in rising order, and a job's slots are its mask's bits in rising order: the
+        // tables block 0 writes below, read here without grouping anything.
+        __shared__ unsigned pm[mE / 32];
+        const int tid = threadIdx.x, lane = tid & 31;
+        for (int base = 0; base < mE; base += blockDim.x) {
+            const int e = base + tid; const unsigned m = e < mE ? __ldcg(gmask + e) : 0u;
+            const unsigned bl = __ballot_sync(0xffffffffu, m != 0u);
+            if (lane == 0 && e < mE) pm[e >> 5] = bl;
+        }
+        __syncthreads();
+        int before = 0, wi = 0;
+        for (; wi < mE / 32; ++wi) { const int c = __popc(pm[wi]); if (before + c > jb) break; before += c; }
+        if (wi == mE / 32) return;                            // an empty job
+        const int e = wi * 32 + (int)__fns(pm[wi], 0, jb - before + 1);
+        unsigned m = __ldcg(gmask + e);
+        if (tid == 0) J.expert = e;
+        if (tid < 8) { int s = -1; for (int q = 0; m; ++q, m &= m - 1u) if (q == tid) { s = __ffs(m) - 1; break; } J.stream[tid] = s; }
+    } else if (gsel) {
         // gsel: the router's choices (gnsel of them, eight columns or fewer), grouped per expert here instead of by
         // k4_group - a kernel less on the path. With eight columns or fewer an expert is chosen at most eight times,
         // so every expert chosen is one job: job j is the j-th smallest, its slots the choices that named it in
@@ -2122,7 +2141,7 @@ __global__ void k4_attn_comb(const float *W, const float *MS, const float *proj,
 #include "q4_iselect.cuh"
 // Softmax over the experts, the best mTOPK renormalized, as job tables for the two expert products; and the gate of
 // the shared expert. 256 threads.
-__global__ void k4_router(const float *rl, XJob *j1, XJob *j2, float *wsel, float *sgw, int *sel, int *loc, int *njobs) { PDL_WAIT();
+__global__ void k4_router(const float *rl, XJob *j1, XJob *j2, float *wsel, float *sgw, int *sel, int *loc, int *njobs, unsigned *gmask = nullptr) { PDL_WAIT();
     // The choice was 17.7 us a layer in the step - the dearest single kernel of it - for 256 numbers: every thread
     // ranked its logit with 256 scalar reads, and then thread 0 wrote the eight jobs, their weights and their slots
     // alone, some three hundred stores one after another. The same comparisons four at a load, and a thread a job.
@@ -2150,6 +2169,7 @@ __global__ void k4_router(const float *rl, XJob *j1, XJob *j2, float *wsel, floa
     }
     __syncthreads();
     const int r = threadIdx.x;
+    if (gmask && r < mTOPK) atomicOr(gmask + se[r], 1u << b);   // Q4_XMASK: the column masks k_mmx reads its jobs from
     if (r < mTOPK) {
         float sum = 0;
         for (int q = 0; q < mTOPK; ++q) sum += ws[q];
@@ -2271,11 +2291,12 @@ __global__ void k4_group(const int *sel, int nsel, int *lst, int nstreams, XJob 
 }
 // gate/up rows (woven) -> silu(gate) * up, rotated and rounded for the down product. One block per vector, I / 4 threads.
 template <int I>
-__global__ void k4_act(const float *gu, int stride, const float *sign, signed char *x8, float *xt, const XJob *jobs, const int *njobs, int jlate = 0) {
+__global__ void k4_act(const float *gu, int stride, const float *sign, signed char *x8, float *xt, const XJob *jobs, const int *njobs, int jlate = 0, unsigned *zap = nullptr) {
     __shared__ __align__(16) float xs[I];
     // Before the wait: the jobs (the router's, a parent of the kernel before) and the signs; the product's output
     // waits. The signs multiply here instead of in emit_q, the same products of the same two floats.
     if (jlate) PDL_WAIT();                                   // jlate: the jobs come from the product before (k_mmx gsel)
+    if (zap && blockIdx.x == 0) for (int i = threadIdx.x; i < mE; i += blockDim.x) zap[i] = 0;   // Q4_XMASK: the gate and up product, complete now, has read them
     if (jobs && ((int)blockIdx.x / 8 >= *njobs || jobs[blockIdx.x / 8].stream[blockIdx.x % 8] < 0)) { if (!jlate) PDL_WAIT(); return; }   // with jobs: a block per (job, slot)
     const float4 g = *(const float4 *)(sign + threadIdx.x * 4);
     PDL_WAIT();
@@ -2813,6 +2834,7 @@ struct Engine4 {
         if (warmg && s3 != s0) { const size_t nb = (size_t)nL * J * sizeof(XJob);
                                  CK(cudaMalloc(&jsnap, nb)); CK(cudaMemset(jsnap, 0, nb)); }
         Files f; f.open(dir, tag);
+        if (xmaskon) xmask = z<unsigned>(mE);                 // zero
         embed = f.dense<uint16_t>("embed", (size_t)nV * nH);
         for (int i = 0; i < nL; ++i) {
             Lay &l = L[i]; const std::string n = "L" + std::to_string(i);
@@ -3157,6 +3179,23 @@ struct Engine4 {
     // SL). Sixteen was the form's own number; a multiprocessor moves about four warps at a time, so with sixteen on
     // it a tile takes four turns. Up to eight columns; a wider chunk keeps the form it was measured with.
     int mmw = getenv("Q4_MMW") ? atoi(getenv("Q4_MMW")) : 4, mxw = getenv("Q4_MXW") ? atoi(getenv("Q4_MXW")) : 4;
+    // Q4_XMASK (on; 0: off): up to eight columns k_mmx finds its jobs in the router's column masks, a bit per column in a word per expert.
+    int xmaskon = getenv("Q4_XMASK") ? atoi(getenv("Q4_XMASK")) : 1; unsigned *xmask = nullptr;   // k_mmx's jobs from the router's column masks
+    // The router sets them, k_mmx reads them, and k4_act's block 0 clears them after its wait (the product is complete then).
+    // All three are captured in the same layer of the same graph, and a graph runs to its end on the card, so whatever the host
+    // does between launches (an error, a client gone, another width) finds them clean. Never where the activation is not
+    // its own kernel (k_mmj's ACT on the wide path).
+    bool xmsw = false;                                       // the sliced path calls the router more than once a layer: no masks there
+    bool xmuse() const { return xmask && xgrp() && B <= 8 && !xmsw && !actin(); }
+    // The rule held, not trusted: a product that read the masks leaves them owed (xmowed) until k4_act of its layer has taken
+    // them. A router that finds them still owed means some path read them without that k4_act: the masks are cleared
+    // there and Q4_XMASK is off from then on, with a line on stderr, so the text stays right whatever the path was.
+    bool xmowed = false;
+    void xmcheck() {
+        if (!xmowed) return;
+        fprintf(stderr, "[q4] Q4_XMASK: a product read the masks without k4_act after it in the same layer; the masks are off\n");
+        CK(cudaMemsetAsync(xmask, 0, mE * sizeof(unsigned), s)); xmask = nullptr; xmowed = false;
+    }
     const int *gx_sel = nullptr;                             // the expert product groups the choices itself (k_mmx gsel)
     void mx(const QT &M, int N, const signed char *x, const float *xtp, float *y, const XJob *jobs, int ystride, int ng = 1, int xts = 2, int early = 0, bool yh = false, bool act = false) {
         const int KT = M.K / 512, SL = std::min(KT, 4);
@@ -3182,19 +3221,20 @@ struct Engine4 {
             return;
         }
         if (B > mmwide && !gx_sel && (ng == 1 || ng == M.K / 512 && ng <= 4)) { wmm(M, N, x, xtp, y, jobs, J, ystride, ng, xts); return; }
-#define Q4MX(C) k_mmx<C><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, jobs, N, M.K, J, RW, SL, ystride, njobs, ng, xts, gx_sel ? 0 : early, gx_sel, this->J, j1, j2, loc, njobs)
+#define Q4MX(C) k_mmx<C><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, y, jobs, N, M.K, J, RW, SL, ystride, njobs, ng, xts, gx_sel ? 0 : early, gx_sel, this->J, j1, j2, loc, njobs, gx_sel && xmuse() ? (xmowed = true, xmask) : nullptr)
         if (M.code == 2) Q4MX(2); else if (M.code == 3) Q4MX(3); else Q4MX(4);
 #undef Q4MX
     }
     cudaEvent_t routed = nullptr;
     void router(const Lay &route) {
+        xmcheck();
         side_after_main();
         side([&] {
             run("router: logits", [&] {
                 if (B <= 64) k4_rlogn<<<RTL * ((B + 7) / 8), 128, 0, s>>>(xf, route.rlw, rl, B);
                 else if (B < RLB) k4_rlogw<16, 1><<<(B + 15) / 16, RTL * 32, rlw_bytes(16, 1), s>>>(xf, route.rlw, rl, B);
                 else         k4_rlogw<32, 4><<<(B + 31) / 32, RTL * 32, rlw_bytes(32, 4), s>>>(xf, route.rlw, rl, B); });
-            run("router: choice", [&] { if (grouped && !xgrp() && B >= widex && B > 64) k4_routerw<<<(B + 7) / 8, 256, 0, s>>>(rl, wsel, sgw, sel, B); else k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel, loc, njobs); });
+            run("router: choice", [&] { if (grouped && !xgrp() && B >= widex && B > 64) k4_routerw<<<(B + 7) / 8, 256, 0, s>>>(rl, wsel, sgw, sel, B); else k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel, loc, njobs, xmuse() ? xmask : nullptr); });
             if (grouped && !xgrp()) run("router: group", [&] { if (B >= widex) { const int nt = (B + TC - 1) / TC; k4_grpa<<<nt, 256, 0, s>>>(sel, B, wmask, wcnt);
                     k4_grpb<<<1, 256, 0, s>>>(B, wcnt, wpre, wbase, j1, j2, njobs, wjob, njobs + 1, wct()); k4_grpc<<<nt, 256, 0, s>>>(sel, B, wmask, wpre, wbase, j1, j2, loc); }
                 else if (B > 8 && B <= GWC) k4_groupw<<<1, mE, 0, s>>>(sel, B, j1, j2, loc, njobs); else k4_group<<<1, mE, 0, s>>>(sel, J, lst, B, j1, j2, loc, njobs); });
@@ -3547,7 +3587,7 @@ struct Engine4 {
             if (pp) { lane_to(0); for (Own &o : own) CK(cudaStreamWaitEvent(s, mark(o.sp))); }
             if (sw) { back_to(W); cc = W.cc; }
             if (ended) { if (warming) CK(cudaStreamWaitEvent(s0, mark(s3))); return; }
-            if (sw) router(l);
+            if (sw) { xmsw = true; router(l); xmsw = false; }
             side_after_main();
             side([&] {
                 run("shared: gate+up product", [&] { pm(l.sgu, ysgu, 2 * mSI); });
@@ -3566,8 +3606,9 @@ struct Engine4 {
             if (xgrp()) gx_sel = sel;
             const bool act = actin();
             run("experts: gate+up product", [&] { if (act) mx(l.egu, 2 * mI, x8, xtw, yg, j1, mI, nH / 512, XTW, 0, false, true); else if (wrot()) mx(l.egu, 2 * mI, x8, xtw, yg, j1, 2 * mI, nH / 512, XTW); else mx(l.egu, 2 * mI, x8, xt, yg, j1, 2 * mI); });
+            const bool xg = gx_sel != nullptr;
             gx_sel = nullptr;
-            run("experts: activation", [&] { if (act) k4_acted<mI><<<jcap(J) * 8, mI / 4, 0, s>>>(yg, mI, l.edown.sign, x8e, xte, j2, njobs); else k4_act<mI><<<jcap(J) * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs, xgrp() ? 1 : 0); });
+            run("experts: activation", [&] { if (act) k4_acted<mI><<<jcap(J) * 8, mI / 4, 0, s>>>(yg, mI, l.edown.sign, x8e, xte, j2, njobs); else k4_act<mI><<<jcap(J) * 8, mI / 4, 0, s>>>(yg, 2 * mI, l.edown.sign, x8e, xte, j2, njobs, xgrp() ? 1 : 0, xg && xmuse() ? (xmowed = false, xmask) : nullptr); });
             if (calf) cal_experts(cn[5], mI);
             run("experts: down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH, 1, 2, B <= 8, yhw()); });   // early: 32 columns lost 0.36 ms a launch with it
             main_after(shared_done);
