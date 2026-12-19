@@ -2949,7 +2949,7 @@ struct Engine4 {
         hs = z<float>(std::max((size_t)N8 * K4, half ? (size_t)B8 * K4 / 2 : 0)); hn = z<float>((size_t)(hnlean && wfw ? std::min(B8, std::max(widex, NS) + 8) : T8) * K4); hinv = z<float>((size_t)B8 * nHC); xf = z<float>((size_t)B8 * nH); inj = z<float>(B8 * nHC); xt = z<float>(B8 * 2);
         const int kmax = std::max(std::max(K4, gOUT), aOUT), pmax = std::max(gNIN, aNQKV);
         x8 = z<signed char>((size_t)B8 * kmax); ymix = z<float>((size_t)B8 * MIXN); mixa = z<uint2>((size_t)B8 / 8 * UPK * 32); mpart = z<float>((size_t)T8 * (K4 / 512) * MIXN); proj = z<float>((size_t)T8 * pmax); yout = z<float>((size_t)T8 * nH);
-        ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); const int hB = std::max((NS + 7) / 8 * 8, std::min(B8, 512)); logits = z<float>((size_t)hB * nV); topn = hB; tops = z<Top>((size_t)hB * (nV / 16));   // the head is never put on more columns
+        ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); const int hB = std::max((NS + 7) / 8 * 8, std::min(B8, 512)); logits = z<float>((size_t)hB * nV); topn = hB; mroom = std::min(B8, 512); tops = z<Top>((size_t)hB * (nV / 16));   // the head is never put on more columns
         x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8); wmask = z<unsigned>((size_t)TMAX * mE * 2); wcnt = z<unsigned short>((size_t)mE * TMAX); wpre = z<unsigned short>((size_t)mE * TMAX); wbase = z<int>(mE); wjob = z<WJob>(wide_cap(B8, 4) + 1);
         if (g16) {
             // Room for the groups a launch can have. They go by its segments far more than by its columns, and a wide launch has few
@@ -3168,8 +3168,10 @@ struct Engine4 {
 #undef Q4MM
     }
     // The same product for an input with a scale a rotation group (two groups; xtg: [stream][2]{sum, scale}).
+    // Q4_MRND: launches this wide go up to a multiple of 32, where the weights are unpacked once for 32 columns. mroom: the columns there is room for.
+    int mrnd = getenv("Q4_MRND") ? atoi(getenv("Q4_MRND")) : 72, mroom = 0;
     void mmg(const QT &M, const signed char *x, const float *xtp, float *y, int ystride, int ng = 2, int xts = 4, int B8 = 0) {
-        const int nc = B8 ? B8 : B; if (!B8) B8 = this->B8;
+        const int nc = B8 ? B8 : B; if (!B8) { B8 = this->B8; if (B8 >= mrnd && (B8 + 31) / 32 * 32 <= mroom) B8 = (B8 + 31) / 32 * 32; }
         const int KT = M.K / 512, SL = std::min(KT, Q4_SLMAX), RW = std::max(1, (B8 > 8 ? 16 : mmw) / SL), grid = (M.N + RW * 16 - 1) / (RW * 16) * (B8 / 8);
         if ((pfew >> (KT == 16 ? 0 : KT == 8 ? 1 : 2) & 1) && nc <= (pfew16 > 8 ? std::min(pfew16, 16) : pfew16 ? 16 : 8) && M.code == 4 && ng == KT && xts == XTW && M.N % 16 == 0 && (KT == 4 || KT == 8 || KT == 16)) {   // every weight before the wait (q4_few.cuh)
             const auto few = [&](auto kt) { constexpr int K = decltype(kt)::value; if (nc > 8) k4_few<K, 16><<<M.N / 16, K * 32, 0, s>>>(M.T, M.srow, x, xtp, y, ystride, nc); else k4_few<K><<<M.N / 16, K * 32, 0, s>>>(M.T, M.srow, x, xtp, y, ystride, nc); };
