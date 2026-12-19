@@ -1,0 +1,958 @@
+// Slipstream on Mistral 5 Nano (95B parameters, 7B active), first version: the forward pass of tools/m5_ref.py, one
+// stage per kernel, one token at a time, on the weights engine/pack_m5.py wrote. This version exists to be right and
+// to be easy to compare: it writes the same tensors under the same names as the reference's --dump, and
+// tools/compare_m5.py puts the two side by side, sublayer by sublayer. Nothing here is fast, and nothing is meant to be.
+//
+//   m5.exe <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits]
+//          [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]
+//
+//   --ids          token ids, or @<file of ids>
+//   --greedy n     continue with n greedy tokens (prints what the reference prints, so the two outputs can be diffed)
+//   --dump dir     the tensors of the pass over --ids as .npy, [tokens][...]; the greedy steps in dir\gen000, gen001, ...
+//   --no-bf16, --no-act-quant, --no-kv-quant   the reference's three switches, to bisect a difference
+//   --release dir  where the release's shards are (the routed experts are read from them); default: the directory the
+//                  pack was made from, which the pack records
+//   --verify       CRC-32 of every blob of m5.bin before it is used
+//
+// Build, with the model's sizes from <packed dir>\m5-dims.txt (the defaults below are the released model):
+//
+//   set /p DIMS=<packed\m5-dims.txt
+//   nvcc -O3 -std=c++17 -arch=sm_120 -fmad=false %DIMS% -I engine -o engine\m5.exe engine\m5.cu
+//
+// -fmad=false is part of the arithmetic, not a preference: with it off nvcc contracts a * b + c into one fused
+// operation, and the residual write, the convolution and the delta rule would round differently from the reference.
+// The engine tests this when it starts and refuses to run a build that contracts.
+//
+// HOW CLOSE TO THE REFERENCE. The reference is float32 on the CPU. Three kinds of arithmetic:
+//   exact       every rounding to a grid (BF16, E4M3, the power-of-two scales) and every elementwise float32 step
+//               (products with the residual factors, the convolution taps, the delta rule's update, the clamp and the
+//               square) is done as the reference does it, in the same order: the same input gives the same bits.
+//   sums        a dot product or a sum of squares cannot be made to round like a BLAS on another machine. They are
+//               accumulated in double here and rounded to float32 once, so the result is the correctly rounded sum (to
+//               a double rounding) and the distance to the reference is the reference's own rounding alone.
+//   functions   exp, tanh and log1p are evaluated in double and rounded; sigmoid and SiLU are built from exp the way
+//               PyTorch builds them (1 / (1 + exp(-x)), x / (1 + exp(-x))), rsqrt is 1 / sqrt in float32. On a few
+//               values these are PyTorch's bits; on a long vector PyTorch's vectorised exp is not correctly rounded
+//               and about 4 % of the sigmoids differ in the last bit (measured on torch 2.15, AVX-512).
+// A difference of one unit in the last place before a rounding to BF16 or to E4M3 is usually rounded away and
+// sometimes becomes one step of that grid; tools/compare_m5.py reports both the distance and the number of codes
+// that differ.
+//
+// WHAT IS NOT HERE YET. The routed experts stay in the release's shards (49.6 GB); the experts a token routes to are
+// copied to the card when the token needs them (expert_to_card). The cache of resident experts and the path that
+// multiplies the rare ones on the host come later and replace that one function. The drafter (mtp_*) is not run.
+// The key/value cache holds decoded floats, not the E4M3 bytes; the values are the same.
+#include <cuda_runtime.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <string>
+#include <vector>
+#include "json.h"
+
+#define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { fprintf(stderr, "CUDA error: %s (line %d)\n", cudaGetErrorString(e_), __LINE__); exit(1); } } while (0)
+
+// The released model. A pack's m5-dims.txt overrides all of them (the tiny release of tools/m5_tiny.py has its own).
+#ifndef M5_DIM
+#define M5_DIM 3072
+#define M5_V 262144
+#define M5_STREAMS 3
+#define M5_GH 24
+#define M5_GK 128
+#define M5_GV 64
+#define M5_GHH 3
+#define M5_CONV 4
+#define M5_QH 16
+#define M5_HD 256
+#define M5_IH 4
+#define M5_ID 128
+#define M5_TOPK 2048
+#define M5_FF 12288
+#define M5_E 512
+#define M5_EK 10
+#define M5_EH 4096
+#define M5_EL 768
+#define M5_SH 4096
+#define M5_EPS 1e-05
+#define M5_IEPS 1e-06
+#define M5_ESCALE 3.16
+#define M5_CLAMP 16.0
+#define M5_FORGET 0.1
+#endif
+
+namespace m5 {
+constexpr int nD = M5_DIM, nV = M5_V, nS = M5_STREAMS;
+constexpr int gH = M5_GH, gK = M5_GK, gV = M5_GV, gHH = M5_GHH, gCONV = M5_CONV;
+constexpr int gQ = gH * gK, gKK = gH * gHH * gK, gVV = gH * gHH * gV, gC = gQ + gKK + gVV, gOUT = gH * gV;   // the convolution runs over q | k | v
+constexpr int aQH = M5_QH, aHD = M5_HD, aOUT = aQH * aHD, aKVG = 128;        // one key/value scale per 128 values
+constexpr int iH = M5_IH, iD = M5_ID, aTOPK = M5_TOPK;
+constexpr int fFF = M5_FF, mE = M5_E, mEK = M5_EK, mEH = M5_EH, mEL = M5_EL, mSH = M5_SH;
+constexpr float eps = (float)M5_EPS, ieps = (float)M5_IEPS, clampc = (float)M5_CLAMP;
+// One routed expert on the card: w1 codes [EH][EL / 2], w1 scales [EH][EL / 32], w2 codes [EL][EH / 2], w2 scales [EL][EH / 32].
+constexpr size_t e1c = (size_t)mEH * mEL / 2, e1s = (size_t)mEH * mEL / 32, e2c = (size_t)mEL * mEH / 2, e2s = (size_t)mEL * mEH / 32;
+constexpr size_t eBYTES = e1c + e1s + e2c + e2s;
+constexpr int BT = 256;                                      // threads of a kernel that is one block per vector, row or head
+static_assert(nD % 32 == 0 && aOUT % 32 == 0 && fFF % 32 == 0 && mEH % 32 == 0 && mEL % 32 == 0 && mSH % 32 == 0, "activations are quantised in blocks of 32");
+static_assert(aHD % aKVG == 0 && gCONV >= 2 && mEK <= mE && nS >= 1, "key/value groups of 128, a convolution with a history");
+
+// ---------------------------------------------------------------- number formats
+__host__ __device__ inline uint32_t fbits(float f) {
+#ifdef __CUDA_ARCH__
+    return __float_as_uint(f);
+#else
+    uint32_t u; memcpy(&u, &f, 4); return u;
+#endif
+}
+__host__ __device__ inline float bitsf(uint32_t u) {
+#ifdef __CUDA_ARCH__
+    return __uint_as_float(u);
+#else
+    float f; memcpy(&f, &u, 4); return f;
+#endif
+}
+// Nearest BF16 value, ties to even: BF16 is the top 16 bits of a float32, so the rounding is one addition on the bit
+// pattern (a carry out of the mantissa moves to the next exponent, which is the right value). on = 0: no rounding
+// (--no-bf16).
+__host__ __device__ inline float bf16r(float x, int on) {
+    if (!on) return x;
+    uint32_t u = fbits(x);
+    u += 0x7FFFu + ((u >> 16) & 1u);
+    return bitsf(u & 0xFFFF0000u);
+}
+// Nearest E4M3 value, ties to even, saturating at +-448 (tools/m5_ref.py e4m3_round, line for line): in [2^e, 2^(e+1))
+// the step is 2^(e-3), below 2^-6 it is 2^-9. frexp's exponent is one more than floor(log2 |x|). The division by a
+// power of two is exact and rintf rounds half to even.
+__device__ __forceinline__ float e4m3_rne(float x) {
+    x = fminf(fmaxf(x, -448.0f), 448.0f);
+    int e; (void)frexpf(fabsf(x), &e);
+    const int s = e - 4 > -9 ? e - 4 : -9;
+    const float step = ldexpf(1.0f, s);
+    return rintf(x / step) * step;
+}
+// The value of an E4M3 byte: sign, 4 exponent bits (bias 7), 3 mantissa bits; exponent 0 is subnormal (steps of 2^-9).
+__device__ __forceinline__ float e4m3_val(uint32_t b) {
+    const uint32_t e = (b >> 3) & 15u, m = b & 7u;
+    const float v = e == 0 ? (float)m * bitsf((127u - 9u) << 23) : (float)(8u + m) * bitsf((e + 127u - 10u) << 23);
+    return (b & 0x80u) ? -v : v;
+}
+// An E8M0 scale byte is the float32 exponent field of the power of two it stands for: 2^(byte - 127), byte 1 .. 254.
+__device__ __forceinline__ float e8m0_val(uint32_t b) { return bitsf(b << 23); }
+// FP4 E2M1 by code, bit 3 is the sign.
+__device__ __forceinline__ float e2m1_val(uint32_t c) {
+    const float t[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
+    return (c & 8u) ? -t[c & 7u] : t[c & 7u];
+}
+// PyTorch's float32 sigmoid and SiLU on the CPU are 1 / (1 + exp(-x)) and x / (1 + exp(-x)); exp is taken in double
+// and rounded, the additions and divisions are float32 as there.
+__host__ __device__ inline float sigm(float x) { return 1.0f / (1.0f + (float)exp(-(double)x)); }
+__device__ __forceinline__ float silu(float x) { return x / (1.0f + (float)exp(-(double)x)); }
+
+// The sum of v over the block, in double, the same for every thread. sh: [blockDim.x].
+__device__ double block_sum(double v, double *sh) {
+    sh[threadIdx.x] = v;
+    __syncthreads();
+    double s = 0;
+    for (unsigned i = 0; i < blockDim.x; ++i) s += sh[i];
+    __syncthreads();                                         // sh is free again
+    return s;
+}
+
+struct FS { float v[nS]; };                                  // one factor per residual stream
+
+// ---------------------------------------------------------------- kernels: the wide residual and the norms
+// Is a * b + c two operations here? With contraction it is one, and the result is 2^-11 + 2^-24 instead of 2^-11.
+__global__ void k_fmad(const float *v, float *o) { o[0] = v[0] * v[1] + v[2]; }
+
+// mix = sum_s stream_s * factor_s, the streams in order, each product rounded to float32 before the sum.
+__global__ void k_read(const float *st, FS f, float *y) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= nD) return;
+    float a = st[i] * f.v[0];
+    for (int s = 1; s < nS; ++s) a = a + st[(size_t)s * nD + i] * f.v[s];
+    y[i] = a;
+}
+// stream_s <- R(update * write_s + stream_s * retention_s): the same update into every stream.
+__global__ void k_write(float *st, const float *u, FS wr, FS ret, int bf) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= nD) return;
+    for (int s = 0; s < nS; ++s) { float *p = st + (size_t)s * nD + i; *p = bf16r(u[i] * wr.v[s] + *p * ret.v[s], bf); }
+}
+// y = R(R(x) * rsqrt(mean(R(x)^2) + eps) * w). One block. x may be y.
+__global__ void k_rms(const float *x, const float *w, float *y, int n, float e, int bf) {
+    __shared__ double sh[BT];
+    const int t = threadIdx.x, bd = blockDim.x;
+    double a = 0;
+    for (int i = t; i < n; i += bd) { const double v = bf16r(x[i], bf); a += v * v; }
+    a = block_sum(a, sh);
+    const float r = 1.0f / sqrtf((float)(a / n) + e);
+    for (int i = t; i < n; i += bd) { const float v = bf16r(x[i], bf); y[i] = bf16r(v * r * w[i], bf); }
+}
+// y = R(LayerNorm(x; w, b)), the variance over all n values. One block. x may be y. The moments are taken in double
+// and rounded once; the values are then ((x - mean) * rstd) * w + b in float32, the form that came closest to
+// PyTorch's CPU kernel when tried against it (6 % of the values one unit in the last place away; it is not exact).
+__global__ void k_lnorm(const float *x, const float *w, const float *b, float *y, int n, float e, int bf) {
+    __shared__ double sh[BT];
+    const int t = threadIdx.x, bd = blockDim.x;
+    double a = 0;
+    for (int i = t; i < n; i += bd) a += (double)x[i];
+    const double mean = block_sum(a, sh) / n;
+    a = 0;
+    for (int i = t; i < n; i += bd) { const double d = (double)x[i] - mean; a += d * d; }
+    const double var = block_sum(a, sh) / n;
+    const float mf = (float)mean, rs = (float)(1.0 / sqrt(var + (double)e));
+    for (int i = t; i < n; i += bd) y[i] = bf16r((x[i] - mf) * rs * w[i] + b[i], bf);
+}
+
+// ---------------------------------------------------------------- kernels: quantisers
+// MXFP8 "dynamic": per 32 values amax, scale = 2^ceil(log2(amax / 448)), y = E4M3(x / scale) * scale; a block of zeros
+// stays zeros (tools/m5_ref.py mxfp8_dynamic). amax * (1 / 448) is a float32 product with the float32 nearest to
+// 1 / 448 (0x3b124925). One thread per block of 32. x may be y.
+__global__ void k_mxfp8(const float *x, float *y, int n) {
+    const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b * 32 >= n) return;
+    const float *p = x + (size_t)b * 32; float *o = y + (size_t)b * 32;
+    float amax = 0;
+    for (int i = 0; i < 32; ++i) amax = fmaxf(amax, fabsf(p[i]));
+    if (!(amax > 0)) { for (int i = 0; i < 32; ++i) o[i] = 0; return; }
+    const float pp = amax * bitsf(0x3b124925u);
+    int e; const float m = frexpf(pp, &e);
+    int ex = m > 0.5f ? e : e - 1;
+    ex = ex < -127 ? -127 : ex > 127 ? 127 : ex;
+    const float sc = ldexpf(1.0f, ex);
+    for (int i = 0; i < 32; ++i) o[i] = e4m3_rne(p[i] / sc) * sc;
+}
+// FP8 with one power-of-two scale per `group` values (key/value cache, indexer): scale = amax / 448 rounded up to a
+// power of two, q = E4M3(x / scale) (tools/m5_ref.py pow2_group_fp8). scaled: write q * scale, else q. sc: the scales,
+// or null. One thread per group. x may be q.
+__global__ void k_pow2fp8(const float *x, float *q, float *sc, int n, int group, int scaled) {
+    const int g = blockIdx.x * blockDim.x + threadIdx.x; if (g * group >= n) return;
+    const float *p = x + (size_t)g * group; float *o = q + (size_t)g * group;
+    float amax = 0;
+    for (int i = 0; i < group; ++i) amax = fmaxf(amax, fabsf(p[i]));
+    float s = amax / 448.0f;
+    int e; const float m = frexpf(s, &e);
+    if (m != 0.5f) s = ldexpf(1.0f, e);
+    if (!(amax > 0)) s = 0;
+    const float inv = s > 0 ? 1.0f / s : 0.0f;
+    for (int i = 0; i < group; ++i) { const float v = e4m3_rne(p[i] * inv); o[i] = scaled ? v * s : v; }
+    if (sc) sc[g] = s;
+}
+
+// ---------------------------------------------------------------- kernels: the matrix product
+// y = W x for a weight in its stored form, one block per output row, the row's products summed in double.
+//   W_BF16   [rows][cols] BF16 bit patterns
+//   W_E4M3   [rows][cols] E4M3 bytes, SC [rows][cols / 32] E8M0 bytes: an FP8 linear
+//   W_MXFP4  [rows][cols / 2] two E2M1 codes per byte, the even column in the low nibble, SC [rows][cols / 32] E8M0
+// A weight is code * scale, exact in float32; a product of two float32 is exact in double.
+enum { W_BF16 = 1, W_E4M3 = 3, W_MXFP4 = 5 };
+__global__ void k_lin(int kind, const uint8_t *W, const uint8_t *SC, int rows, int cols, const float *x, float *y, int bf) {
+    __shared__ double sh[BT];
+    const int r = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
+    double a = 0;
+    if (kind == W_BF16) {
+        const uint16_t *w = (const uint16_t *)W + (size_t)r * cols;
+        for (int c = t; c < cols; c += bd) a += (double)bitsf((uint32_t)w[c] << 16) * (double)x[c];
+    } else if (kind == W_E4M3) {
+        const uint8_t *w = W + (size_t)r * cols, *s = SC + (size_t)r * (cols / 32);
+        for (int c = t; c < cols; c += bd) a += (double)(e4m3_val(w[c]) * e8m0_val(s[c >> 5])) * (double)x[c];
+    } else {
+        const uint8_t *w = W + (size_t)r * (cols / 2), *s = SC + (size_t)r * (cols / 32);
+        for (int c = t; c < cols; c += bd) {
+            const uint32_t byte = w[c >> 1], code = (c & 1) ? byte >> 4 : byte & 15u;
+            a += (double)(e2m1_val(code) * e8m0_val(s[c >> 5])) * (double)x[c];
+        }
+    }
+    a = block_sum(a, sh);
+    if (t == 0) y[r] = bf16r((float)a, bf);
+}
+
+// ---------------------------------------------------------------- kernels: feed-forward pieces
+// y = R(relu(c * tanh(h / c))^2), float32 at every step. h may be y.
+__global__ void k_relu2(const float *h, float *y, int n, int bf) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+    const float tn = (float)tanh((double)(h[i] / clampc));
+    float r = clampc * tn;
+    r = r > 0 ? r : 0.0f;
+    y[i] = bf16r(r * r, bf);
+}
+// r += y * w: one routed expert's output into the sum, in float32.
+__global__ void k_axpy(float *r, const float *y, float w, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+    r[i] = r[i] + y[i] * w;
+}
+__global__ void k_add(const float *a, const float *b, float *y, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+    y[i] = a[i] + b[i];
+}
+// w = w * c, then w = w * s (when s is given).
+__global__ void k_scale(float *w, float c, const float *s, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+    float v = w[i] * c;
+    if (s) v = v * s[i];
+    w[i] = v;
+}
+
+// ---------------------------------------------------------------- kernels: the Gated DeltaProduct mixer
+// The causal depthwise convolution over time on q | k | v, then SiLU. hist: the last gCONV - 1 inputs, oldest first
+// (zeros before the sequence starts); cw: [gC][gCONV], column gCONV - 1 multiplies the current token. The taps are
+// added oldest first. The history moves one step.
+__global__ void k_conv(float *hist, const float *in, const float *cw, float *y, int bf) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x; if (c >= gC) return;
+    const float *w = cw + (size_t)c * gCONV;
+    float a = hist[c] * w[0];
+    for (int j = 1; j < gCONV - 1; ++j) a = a + hist[(size_t)j * gC + c] * w[j];
+    a = a + in[c] * w[gCONV - 1];
+    for (int j = 0; j < gCONV - 2; ++j) hist[(size_t)j * gC + c] = hist[(size_t)(j + 1) * gC + c];
+    hist[(size_t)(gCONV - 2) * gC + c] = in[c];
+    y[c] = bf16r(silu(a), bf);
+}
+// One token of the recurrence, one block per head. S: [gH][gV][gK] float32, zero at the start. c: the convolved q | k | v.
+//   S <- S * exp(log decay),  log decay = -exp(A_log) * softplus(decay + dt_bias)
+//   three times:  kn = k / |k|;  r = v - S kn;  S <- S + (sigmoid(beta) * r) (x) kn
+//   o = S (q / |q|) * gK^-0.5
+// with z / |z| = z * rsqrt(sum z^2 + 1e-6). A thread owns rows of S (one value index); the normalised key is shared.
+__global__ void k_gdp(float *S, const float *c, const float *decay, const float *beta, const float *alog, const float *dtb,
+                      float *o, float oscale, int bf) {
+    __shared__ double sh[BT];
+    __shared__ float kn[gK];
+    const int h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
+    float *Sh = S + (size_t)h * gV * gK;
+    const float sp_in = decay[h] + dtb[h];
+    const float sp = sp_in > 20.0f ? sp_in : (float)log1p((double)(float)exp((double)sp_in));
+    const float ld = -(float)exp((double)alog[h]) * sp;
+    const float g = (float)exp((double)ld);
+    for (int v = t; v < gV; v += bd) for (int k = 0; k < gK; ++k) Sh[v * gK + k] = Sh[v * gK + k] * g;
+    for (int j = 0; j < gHH; ++j) {
+        const float *kj = c + gQ + (size_t)(h * gHH + j) * gK, *vj = c + gQ + gKK + (size_t)(h * gHH + j) * gV;
+        double a = 0;
+        for (int i = t; i < gK; i += bd) a += (double)kj[i] * (double)kj[i];
+        a = block_sum(a, sh);
+        const float rn = 1.0f / sqrtf((float)a + 1e-6f);
+        for (int i = t; i < gK; i += bd) kn[i] = kj[i] * rn;
+        __syncthreads();
+        const float b = sigm(beta[h * gHH + j]);
+        for (int v = t; v < gV; v += bd) {
+            float *row = Sh + v * gK;
+            double d = 0;
+            for (int k = 0; k < gK; ++k) d += (double)row[k] * (double)kn[k];
+            const float br = b * (vj[v] - (float)d);
+            for (int k = 0; k < gK; ++k) row[k] = row[k] + br * kn[k];
+        }
+        __syncthreads();                                     // kn is rewritten next
+    }
+    const float *qh = c + (size_t)h * gK;
+    double a = 0;
+    for (int i = t; i < gK; i += bd) a += (double)qh[i] * (double)qh[i];
+    a = block_sum(a, sh);
+    const float rn = 1.0f / sqrtf((float)a + 1e-6f);
+    for (int i = t; i < gK; i += bd) kn[i] = qh[i] * rn;
+    __syncthreads();
+    for (int v = t; v < gV; v += bd) {
+        const float *row = Sh + v * gK;
+        double d = 0;
+        for (int k = 0; k < gK; ++k) d += (double)row[k] * (double)kn[k];
+        o[h * gV + v] = bf16r((float)d * oscale, bf);
+    }
+}
+// The output gate and the grouped norm, one block per head: z = o * silu(gate); y = R(z * rsqrt(mean(z^2) + eps) * w).
+__global__ void k_gdp_gate(const float *o, const float *gate, const float *w, float *y, int bf) {
+    __shared__ double sh[BT];
+    const int h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
+    double a = 0;
+    for (int i = t; i < gV; i += bd) { const float z = o[h * gV + i] * silu(gate[h * gV + i]); a += (double)z * (double)z; }
+    a = block_sum(a, sh);
+    const float r = 1.0f / sqrtf((float)(a / gV) + eps);
+    for (int i = t; i < gV; i += bd) { const float z = o[h * gV + i] * silu(gate[h * gV + i]); y[h * gV + i] = bf16r(z * r * w[h * gV + i], bf); }
+}
+
+// ---------------------------------------------------------------- kernels: sparse attention and its indexer
+// One block per query head: p = softmax over the selected positions of (q . K_s) * scale, o = R(sum_s p_s V_s).
+// K, V: [n][aHD], one key/value head. mask: one byte per position, or null for all of them. sc: [aQH][ctx] scratch.
+// The softmax is PyTorch's: exp(x - max), then times the reciprocal of the sum.
+__global__ void k_attn(const float *q, const float *K, const float *V, const uint8_t *mask, int n, float scale, float *sc, int ctx,
+                       float *o, int bf) {
+    __shared__ double sh[BT];
+    __shared__ float shm[BT];
+    const int h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
+    const float *qh = q + (size_t)h * aHD; float *s = sc + (size_t)h * ctx;
+    float mx = bitsf(0xFF800000u);                           // -inf
+    for (int i = t; i < n; i += bd) {
+        if (mask && !mask[i]) continue;
+        const float *k = K + (size_t)i * aHD;
+        double d = 0;
+        for (int j = 0; j < aHD; ++j) d += (double)qh[j] * (double)k[j];
+        const float v = (float)d * scale;
+        s[i] = v; mx = fmaxf(mx, v);
+    }
+    shm[t] = mx;
+    __syncthreads();
+    for (int i = 0; i < bd; ++i) mx = fmaxf(mx, shm[i]);
+    double a = 0;
+    for (int i = t; i < n; i += bd) {
+        if (mask && !mask[i]) continue;
+        const float ev = (float)exp((double)(s[i] - mx));
+        s[i] = ev; a += (double)ev;
+    }
+    a = block_sum(a, sh);
+    const float inv = 1.0f / (float)a;
+    for (int i = t; i < n; i += bd) if (!mask || mask[i]) s[i] = s[i] * inv;
+    __syncthreads();
+    for (int d = t; d < aHD; d += bd) {
+        double acc = 0;
+        for (int i = 0; i < n; ++i) if (!mask || mask[i]) acc += (double)s[i] * (double)V[(size_t)i * aHD + d];
+        o[h * aHD + d] = bf16r((float)acc, bf);
+    }
+}
+// logit[s] = sum_h relu(q_h . key_s) * w_h for the positions s < n, the heads in order. One thread per position.
+__global__ void k_ilog(const float *q, const float *w, const float *keys, int n, float *out) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+    const float *k = keys + (size_t)i * iD;
+    float a = 0;
+    for (int h = 0; h < iH; ++h) {
+        double d = 0;
+        for (int j = 0; j < iD; ++j) d += (double)q[h * iD + j] * (double)k[j];
+        float r = (float)d; r = r > 0 ? r : 0.0f;
+        a = h == 0 ? r * w[0] : a + r * w[h];
+    }
+    out[i] = a;
+}
+
+// ---------------------------------------------------------------- the host side: files
+static void die(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap); fputc('\n', stderr); exit(1); }
+
+struct Map {                                                 // a whole file, read-only, in the address space
+    const uint8_t *p = nullptr; uint64_t n = 0;
+    bool open(const std::string &path) {
+        const HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f == INVALID_HANDLE_VALUE) return false;
+        LARGE_INTEGER sz; if (!GetFileSizeEx(f, &sz)) { CloseHandle(f); return false; }
+        n = (uint64_t)sz.QuadPart;
+        const HANDLE m = CreateFileMappingA(f, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        if (m) { p = (const uint8_t *)MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0); CloseHandle(m); }   // the view keeps the mapping
+        CloseHandle(f);
+        return p != nullptr;
+    }
+};
+template <class T> static T rd(const uint8_t *p) { T v; memcpy(&v, p, sizeof v); return v; }
+static std::string zstr(const uint8_t *p, size_t n) { size_t k = 0; while (k < n && p[k]) ++k; return std::string((const char *)p, k); }
+
+static uint32_t crc32(const uint8_t *d, uint64_t n, uint32_t crc = 0) {      // zlib's
+    static uint32_t tab[256]; static bool made = false;
+    if (!made) { for (uint32_t i = 0; i < 256; ++i) { uint32_t c = i; for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1; tab[i] = c; } made = true; }
+    crc = ~crc;
+    for (uint64_t i = 0; i < n; ++i) crc = tab[(crc ^ d[i]) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
+static void sha256(const uint8_t *d, uint64_t n, uint8_t out[32]) {
+    static const uint32_t K[64] = {
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+    uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    const auto rotr = [](uint32_t x, int k) { return (x >> k) | (x << (32 - k)); };
+    const auto block = [&](const uint8_t *b) {
+        uint32_t w[64];
+        for (int i = 0; i < 16; ++i) w[i] = (uint32_t)b[4 * i] << 24 | (uint32_t)b[4 * i + 1] << 16 | (uint32_t)b[4 * i + 2] << 8 | (uint32_t)b[4 * i + 3];
+        for (int i = 16; i < 64; ++i) {
+            const uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3), s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t v[8]; memcpy(v, h, sizeof v);
+        for (int i = 0; i < 64; ++i) {
+            const uint32_t S1 = rotr(v[4], 6) ^ rotr(v[4], 11) ^ rotr(v[4], 25), ch = (v[4] & v[5]) ^ (~v[4] & v[6]);
+            const uint32_t t1 = v[7] + S1 + ch + K[i] + w[i];
+            const uint32_t S0 = rotr(v[0], 2) ^ rotr(v[0], 13) ^ rotr(v[0], 22), maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            const uint32_t t2 = S0 + maj;
+            v[7] = v[6]; v[6] = v[5]; v[5] = v[4]; v[4] = v[3] + t1; v[3] = v[2]; v[2] = v[1]; v[1] = v[0]; v[0] = t1 + t2;
+        }
+        for (int i = 0; i < 8; ++i) h[i] += v[i];
+    };
+    uint64_t i = 0;
+    for (; i + 64 <= n; i += 64) block(d + i);
+    uint8_t tail[128] = {0}; const size_t rest = (size_t)(n - i);
+    memcpy(tail, d + i, rest); tail[rest] = 0x80;
+    const size_t tn = rest + 9 <= 64 ? 64 : 128; const uint64_t bits = n * 8;
+    for (int k = 0; k < 8; ++k) tail[tn - 1 - k] = (uint8_t)(bits >> (8 * k));
+    block(tail); if (tn == 128) block(tail + 64);
+    for (int k = 0; k < 8; ++k) { out[4 * k] = (uint8_t)(h[k] >> 24); out[4 * k + 1] = (uint8_t)(h[k] >> 16); out[4 * k + 2] = (uint8_t)(h[k] >> 8); out[4 * k + 3] = (uint8_t)h[k]; }
+}
+
+// A .npy file (version 1.0): descr "<f4" or "<i8", C order.
+static void npy_write(const std::string &path, const char *descr, const std::vector<size_t> &shape, const void *data, size_t bytes) {
+    std::string h = "{'descr': '"; h += descr; h += "', 'fortran_order': False, 'shape': (";
+    for (size_t i = 0; i < shape.size(); ++i) { h += std::to_string(shape[i]); if (shape.size() == 1) h += ","; else if (i + 1 < shape.size()) h += ", "; }
+    h += "), }";
+    while ((10 + h.size() + 1) % 64) h += ' ';
+    h += '\n';
+    FILE *f = fopen(path.c_str(), "wb"); if (!f) die("cannot write %s", path.c_str());
+    const unsigned char magic[8] = {0x93, 'N', 'U', 'M', 'P', 'Y', 1, 0}; const uint16_t hl = (uint16_t)h.size();
+    fwrite(magic, 1, 8, f); fwrite(&hl, 2, 1, f); fwrite(h.data(), 1, h.size(), f);
+    if (bytes && fwrite(data, 1, bytes, f) != bytes) die("cannot write %s", path.c_str());
+    fclose(f);
+}
+
+// What --dump collects over the tokens of one pass: every tensor grows by one row per token.
+struct Dumps {
+    bool on = false; std::string dir;
+    struct T { std::vector<size_t> tail; std::vector<float> v; };
+    std::map<std::string, T> f; std::map<std::string, std::vector<std::vector<float>>> ragged; std::map<std::string, std::vector<long long>> ids;
+    void begin(const std::string &d) { on = true; dir = d; f.clear(); ragged.clear(); ids.clear(); CreateDirectoryA(d.c_str(), nullptr); }
+    float *grow(const std::string &name, const std::vector<size_t> &tail) {
+        T &t = f[name]; t.tail = tail; size_t n = 1; for (const size_t k : tail) n *= k;
+        t.v.resize(t.v.size() + n); return t.v.data() + t.v.size() - n;
+    }
+    void dev(const std::string &name, const float *d, const std::vector<size_t> &tail) {
+        if (!on) return;
+        size_t n = 1; for (const size_t k : tail) n *= k;
+        CK(cudaMemcpy(grow(name, tail), d, n * sizeof(float), cudaMemcpyDeviceToHost));
+    }
+    void host(const std::string &name, const float *h, size_t n) { if (on) memcpy(grow(name, {n}), h, n * sizeof(float)); }
+    void row(const std::string &name, const float *d, size_t n) {            // a row whose length grows with the position
+        if (!on) return;
+        std::vector<float> r(n); CK(cudaMemcpy(r.data(), d, n * sizeof(float), cudaMemcpyDeviceToHost)); ragged[name].push_back(std::move(r));
+    }
+    void end() {
+        if (!on) return;
+        for (const auto &kv : f) {
+            size_t n = 1; for (const size_t k : kv.second.tail) n *= k;
+            std::vector<size_t> shape{kv.second.v.size() / n}; shape.insert(shape.end(), kv.second.tail.begin(), kv.second.tail.end());
+            npy_write(dir + "\\" + kv.first + ".npy", "<f4", shape, kv.second.v.data(), kv.second.v.size() * sizeof(float));
+        }
+        for (const auto &kv : ragged) {                      // padded with -inf: the positions a token cannot see
+            size_t w = 0; for (const auto &r : kv.second) w = std::max(w, r.size());
+            std::vector<float> a(kv.second.size() * w, -INFINITY);
+            for (size_t i = 0; i < kv.second.size(); ++i) memcpy(a.data() + i * w, kv.second[i].data(), kv.second[i].size() * sizeof(float));
+            npy_write(dir + "\\" + kv.first + ".npy", "<f4", {kv.second.size(), w}, a.data(), a.size() * sizeof(float));
+        }
+        for (const auto &kv : ids) npy_write(dir + "\\" + kv.first + ".npy", "<i8", {kv.second.size() / mEK, (size_t)mEK}, kv.second.data(), kv.second.size() * sizeof(long long));
+        on = false;
+    }
+};
+
+// ---------------------------------------------------------------- the host side: the model
+struct Lin { int kind = 0, rows = 0, cols = 0; const uint8_t *w = nullptr, *sc = nullptr; };     // a matrix on the card, in its stored form
+
+struct Block {
+    bool gdp = false; int m = 0, f = 0, ffn = 0, index = 0;  // ffn: 0 none, 1 dense, 2 experts; index: 0 off, 1 own indexer, 2 the last indexer's choice
+    FS rd_a, wr_a, ret_a, rd_s, rd_f, wr_f, ret_f; const float *norm_a = nullptr, *norm_s = nullptr, *norm_f = nullptr;
+    Lin wq, wk, wv, wgate, wdecay, wbeta, wo;                // GDP; wq, wk, wv, wo also name the sparse attention's four
+    float *cw = nullptr, *hist = nullptr, *S = nullptr; const float *alog = nullptr, *dtb = nullptr, *onorm = nullptr;
+    Lin iq, ik, iw; const float *iqn_w = nullptr, *iqn_b = nullptr, *ikn_w = nullptr, *ikn_b = nullptr;   // indexer
+    float *K = nullptr, *V = nullptr, *IK = nullptr;         // [ctx][aHD] twice, [ctx][iD]
+    Lin f1, f2;                                              // the dense feed-forward, or the shared expert
+    Lin gate, down, up; const float *bias = nullptr, *rnorm = nullptr; int layer = -1;   // bias: on the host, or null
+};
+
+struct Engine {
+    struct Rec { std::string name; int kind = 0, ndim = 0, block = 0; uint32_t rows = 0, cols = 0, crc = 0; uint64_t off = 0, bytes = 0; uint8_t *dev = nullptr; };
+    struct Shard { std::string name; uint64_t size = 0, header = 0; uint32_t crc = 0; uint8_t sha[32]; Map map; bool open = false; };
+    struct ELayer { std::string prefix; int block = 0; uint32_t n = 0, hidden = 0, latent = 0, first = 0, flags = 0; };
+    struct ERec { uint64_t off[4]; uint32_t bytes[4], shard[4]; };
+
+    Map pack; std::vector<Rec> recs; std::map<std::string, int> by; std::vector<Shard> shards; std::vector<ELayer> layers; std::vector<ERec> experts;
+    std::string release; std::vector<Block> blocks;
+    bool bf = true, act_quant = true, kv_quant = true, fp8_kv = false, fp8_idx = false;
+    int ctx = 0, n_seen = 0; bool have_mask = false;
+    FS rd_out; const float *norm_out = nullptr; Lin head; const uint16_t *emb = nullptr;
+    float oscale = 0, ascale = 0, iscale = 0;
+    // scratch on the card
+    float *st, *x, *shc, *y, *u, *u2, *tq, *qkv, *cv, *gate, *dec, *bet, *go, *gy, *aq, *ak, *av, *ao, *scores, *qin, *iqb, *iqs, *ikb, *iwb, *ilog,
+        *h1, *rl, *z, *zq, *eh, *eh2, *ey, *r, *rn, *routed, *shared, *hf, *logits;
+    uint8_t *mask, *ew;
+    Dumps dumps; std::vector<float> hlogits;
+
+    // ---- loading
+    Rec &rec(const std::string &name) { const auto it = by.find(name); if (it == by.end()) die("the pack has no tensor %s", name.c_str()); return recs[it->second]; }
+    bool has(const std::string &name) const { return by.count(name) != 0; }
+    Lin lin(const std::string &p, int rows, int cols) {
+        Rec &w = rec(p + ".weight"); Lin L; L.rows = rows; L.cols = cols; L.w = w.dev;
+        if ((int)w.rows != rows || (int)w.cols != cols) die("%s is [%u][%u], this build expects [%d][%d]: build with the flags of the pack's m5-dims.txt", w.name.c_str(), w.rows, w.cols, rows, cols);
+        if (w.kind == 3) {
+            Rec &s = rec(p + ".qscale_weight");
+            if (s.kind != 4 || (int)s.rows != rows || (int)s.cols * 32 != cols) die("%s: scales do not cover the weight in blocks of 1 x 32", s.name.c_str());
+            L.kind = W_E4M3; L.sc = s.dev;
+        } else if (w.kind == 1) L.kind = W_BF16;
+        else die("%s: a matrix stored as kind %d", w.name.c_str(), w.kind);
+        return L;
+    }
+    const float *vec_host(const std::string &name, int n) {  // float32 values in the mapped pack (blobs start at multiples of 4096)
+        Rec &v = rec(name);
+        if (v.kind != 2 || (uint64_t)v.rows * v.cols != (uint64_t)n) die("%s: expected %d float32 values", name.c_str(), n);
+        return (const float *)(pack.p + v.off);
+    }
+    const float *vec(const std::string &name, int n) { vec_host(name, n); return (const float *)rec(name).dev; }
+    FS read_f(const std::string &name) { const float *l = vec_host(name, nS); FS f; for (int s = 0; s < nS; ++s) f.v[s] = bf16r(sigm(l[s]), bf); return f; }
+    // write_s = 2 * sigmoid(write_logit), retention_s = 1 - max_forget * sigmoid(-retention_logit), float32, not rounded to BF16.
+    FS write_f(const std::string &name) { const float *l = vec_host(name, nS); FS f; for (int s = 0; s < nS; ++s) f.v[s] = 2.0f * sigm(l[s]); return f; }
+    FS keep_f(const std::string &name) {
+        const float *l = vec_host(name, nS); FS f;
+        for (int s = 0; s < nS; ++s) { volatile float t = (float)M5_FORGET * sigm(-l[s]); f.v[s] = 1.0f - t; }   // two float32 operations, never one
+        return f;
+    }
+    template <class T> T *card(size_t n, bool zero = false) { T *p; CK(cudaMalloc((void **)&p, std::max<size_t>(n, 1) * sizeof(T))); if (zero) CK(cudaMemset(p, 0, std::max<size_t>(n, 1) * sizeof(T))); return p; }
+
+    void load(const std::string &dir, const std::string &release_arg, bool verify) {
+        if (!pack.open(dir + "\\m5.bin")) die("cannot open %s\\m5.bin", dir.c_str());
+        const uint8_t *p = pack.p;
+        if (pack.n < 4096 || memcmp(p, "SLIPM5\0\0", 8) || rd<uint32_t>(p + 8) != 1) die("%s\\m5.bin is not a version 1 pack of this model", dir.c_str());
+        if (rd<uint32_t>(p + 16) != 1) die("%s\\m5.bin is not complete: the packer is still at work, or stopped", dir.c_str());
+        if (rd<uint64_t>(p + 104) != pack.n) die("%s\\m5.bin is %llu bytes, its header says %llu", dir.c_str(), (unsigned long long)pack.n, (unsigned long long)rd<uint64_t>(p + 104));
+        const uint32_t n_rec = rd<uint32_t>(p + 20), n_shard = rd<uint32_t>(p + 40), n_layer = rd<uint32_t>(p + 44), n_exp = rd<uint32_t>(p + 48);
+        const uint64_t o_rec = rd<uint64_t>(p + 24), o_shard = rd<uint64_t>(p + 56), o_layer = rd<uint64_t>(p + 64), o_exp = rd<uint64_t>(p + 72), o_cfg = rd<uint64_t>(p + 80), n_cfg = rd<uint64_t>(p + 88);
+        if (o_rec + (uint64_t)n_rec * 128 > pack.n || o_shard + (uint64_t)n_shard * 128 > pack.n || o_layer + (uint64_t)n_layer * 64 > pack.n || o_exp + (uint64_t)n_exp * 64 > pack.n || o_cfg + n_cfg > pack.n)
+            die("%s\\m5.bin: a section lies outside the file", dir.c_str());
+        recs.resize(n_rec);
+        for (uint32_t i = 0; i < n_rec; ++i) {
+            const uint8_t *q = p + o_rec + (uint64_t)i * 128; Rec &r = recs[i];
+            r.name = zstr(q, 80); r.kind = rd<uint16_t>(q + 80); r.ndim = rd<uint16_t>(q + 82); r.rows = rd<uint32_t>(q + 84); r.cols = rd<uint32_t>(q + 88);
+            r.block = rd<int32_t>(q + 92); r.off = rd<uint64_t>(q + 96); r.bytes = rd<uint64_t>(q + 104); r.crc = rd<uint32_t>(q + 112);
+            const uint64_t item = r.kind == 1 ? 2 : r.kind == 2 ? 4 : 1;
+            if (r.kind < 1 || r.kind > 4 || r.off % 4096 || r.off + r.bytes > pack.n || r.bytes != (uint64_t)r.rows * r.cols * item) die("%s: a record that does not fit its blob", r.name.c_str());
+            by[r.name] = (int)i;
+        }
+        shards.resize(n_shard);
+        for (uint32_t i = 0; i < n_shard; ++i) {
+            const uint8_t *q = p + o_shard + (uint64_t)i * 128; Shard &s = shards[i];
+            s.name = zstr(q, 72); s.size = rd<uint64_t>(q + 72); s.header = rd<uint64_t>(q + 80); s.crc = rd<uint32_t>(q + 88); memcpy(s.sha, q + 96, 32);
+        }
+        layers.resize(n_layer);
+        for (uint32_t i = 0; i < n_layer; ++i) {
+            const uint8_t *q = p + o_layer + (uint64_t)i * 64; ELayer &l = layers[i];
+            l.prefix = zstr(q, 24); l.block = rd<int32_t>(q + 24); l.n = rd<uint32_t>(q + 28); l.hidden = rd<uint32_t>(q + 32); l.latent = rd<uint32_t>(q + 36);
+            l.first = rd<uint32_t>(q + 40); l.flags = rd<uint32_t>(q + 44);
+            if ((uint64_t)l.first + l.n > n_exp) die("%s: its experts lie outside the table", l.prefix.c_str());
+        }
+        experts.resize(n_exp);
+        for (uint32_t i = 0; i < n_exp; ++i) {
+            const uint8_t *q = p + o_exp + (uint64_t)i * 64;
+            for (int k = 0; k < 4; ++k) { experts[i].off[k] = rd<uint64_t>(q + 16 * k); experts[i].bytes[k] = rd<uint32_t>(q + 16 * k + 8); experts[i].shard[k] = rd<uint32_t>(q + 16 * k + 12); }
+        }
+        // the config: the block table, the two switches of the sparse attention, where the release was
+        JParse jp{(const char *)p + o_cfg, (const char *)p + o_cfg + n_cfg}; const JVal cfg = jp.val();
+        const JVal *jb = cfg.get("blocks"), *jpar = cfg.get("params"), *jdsa = jpar ? jpar->get("dsa") : nullptr, *jrel = cfg.get("release_dir");
+        if (!jp.ok || !jb || !jdsa) die("%s\\m5.bin: the config does not parse", dir.c_str());
+        fp8_kv = jdsa->get("fp8_kv_cache") && jdsa->get("fp8_kv_cache")->b; fp8_idx = jdsa->get("fp8_indexer") && jdsa->get("fp8_indexer")->b;
+        release = !release_arg.empty() ? release_arg : jrel ? jrel->s : "";
+
+        // everything the trunk multiplies with goes to the card as it is stored; the embedding is read a row at a time
+        // from the mapped file, the drafter's tensors are left alone
+        uint64_t total = 0;
+        for (Rec &r : recs) {
+            if (r.block == -2 || r.name == "tok_embeddings.weight") continue;
+            if (verify && crc32(p + r.off, r.bytes) != r.crc) die("%s: the blob does not have the recorded CRC", r.name.c_str());
+            CK(cudaMalloc((void **)&r.dev, std::max<uint64_t>(r.bytes, 1))); CK(cudaMemcpy(r.dev, p + r.off, r.bytes, cudaMemcpyHostToDevice)); total += r.bytes;
+        }
+        fprintf(stderr, "m5: %u tensors, %.2f GB on the card; experts of %u layers stay in %s\n", n_rec, total / 1e9, n_layer, release.c_str());
+
+        Rec &e = rec("tok_embeddings.weight");
+        if (e.kind != 1 || (int)e.rows != nV || (int)e.cols != nD) die("the pack's embedding is [%u][%u], this build expects [%d][%d]: build with the flags of the pack's m5-dims.txt", e.rows, e.cols, nV, nD);
+        emb = (const uint16_t *)(p + e.off);
+        if (verify && crc32(p + e.off, e.bytes) != e.crc) die("%s: the blob does not have the recorded CRC", e.name.c_str());
+
+        for (const JVal &b : jb->a) {
+            const JVal *jm = b.get("mixer"), *jsub = b.get("sublayer"), *jix = b.get("indexer"), *jf = b.get("ffn"), *jmp = b.get("mixer_prefix"), *jfp = b.get("ffn_prefix"), *jel = b.get("expert_layer");
+            if (!jm || !jsub || !jix || !jf || !jmp || !jfp || !jel) die("the config's block table lacks a field");
+            Block B; B.gdp = jm->s == "gdp"; B.m = (int)jsub->n; B.f = B.m + 1;        // a feed-forward is the sublayer after its mixer
+            B.ffn = jf->s == "dense" ? 1 : jf->s == "moe" ? 2 : 0; B.index = jix->s == "full" ? 1 : jix->s == "shared" ? 2 : 0; B.layer = (int)jel->n;
+            const std::string m = jmp->s + ".", f = jfp->t == JVal::Str ? jfp->s + "." : "", a = m + "attention.";
+            B.rd_a = read_f(m + "attention_connection.reader.read_logit"); B.norm_a = vec(m + "attention_norm.weight", nD);
+            B.wr_a = write_f(m + "attention_connection.writer.write_logit"); B.ret_a = keep_f(m + "attention_connection.writer.discount.retention_logit");
+            if (B.gdp) {
+                B.wq = lin(a + "wq", gQ, nD); B.wk = lin(a + "wk", gKK, nD); B.wv = lin(a + "wv", gVV, nD); B.wgate = lin(a + "wo_gate", gOUT, nD);
+                B.wdecay = lin(a + "w_decay", gH, nD); B.wbeta = lin(a + "w_beta", gH * gHH, nD); B.wo = lin(a + "wo", nD, gOUT);
+                B.alog = vec(a + "decay.A_log", gH); B.dtb = vec(a + "decay.dt_bias", gH); B.onorm = vec(a + "o_norm.weight", gOUT);
+                B.cw = card<float>((size_t)gC * gCONV);       // the three convolutions as one, in the order q | k | v
+                const char *part[3] = {"q", "k", "v"}; const int ch[3] = {gQ, gKK, gVV}; size_t at = 0;
+                for (int k = 0; k < 3; ++k) {
+                    const float *w = vec_host(a + part[k] + "_conv1d.weight", ch[k] * gCONV);
+                    CK(cudaMemcpy(B.cw + at, w, (size_t)ch[k] * gCONV * sizeof(float), cudaMemcpyHostToDevice)); at += (size_t)ch[k] * gCONV;
+                }
+            } else {
+                B.wq = lin(a + "wq", aOUT, nD); B.wk = lin(a + "wk", aHD, nD); B.wv = lin(a + "wv", aHD, nD); B.wo = lin(a + "wo", nD, aOUT);
+                if (B.index == 1) {
+                    const std::string i = a + "indexer.";
+                    B.iq = lin(i + "wq_b", iH * iD, nD); B.ik = lin(i + "wk", iD, nD); B.iw = lin(i + "weights_proj", iH, nD);
+                    B.iqn_w = vec(i + "q_input_norm.weight", nD); B.iqn_b = vec(i + "q_input_norm.bias", nD);
+                    B.ikn_w = vec(i + "k_norm.weight", iD); B.ikn_b = vec(i + "k_norm.bias", iD);
+                }
+            }
+            if (B.ffn) {
+                B.rd_f = read_f(f + "ffn_connection.reader.read_logit"); B.norm_f = vec(f + "ffn_norm.weight", nD);
+                B.wr_f = write_f(f + "ffn_connection.writer.write_logit"); B.ret_f = keep_f(f + "ffn_connection.writer.discount.retention_logit");
+            }
+            if (B.ffn == 1) { B.f1 = lin(f + "ffn.ffn.w1", fFF, nD); B.f2 = lin(f + "ffn.ffn.w2", nD, fFF); }
+            if (B.ffn == 2) {
+                B.rd_s = read_f(f + "shortcut_moe_reader.read_logit"); B.norm_s = vec(f + "shortcut_moe_pre_norm.weight", nD);
+                B.gate = lin(f + "gate", mE, nD); B.down = lin(f + "routed_expert_down_proj", mEL, nD); B.up = lin(f + "routed_expert_up_proj", nD, mEL);
+                B.rnorm = vec(f + "routed_expert_norm.weight", mEL); B.bias = has(f + "router_biases") ? vec_host(f + "router_biases", mE) : nullptr;
+                B.f1 = lin(f + "shared_experts.w1", mSH, nD); B.f2 = lin(f + "shared_experts.w2", nD, mSH);
+                if (B.layer < 0 || B.layer >= (int)layers.size()) die("block of sublayer %d: no expert layer", B.m);
+                const ELayer &l = layers[B.layer];
+                if ((int)l.n != mE || (int)l.hidden != mEH || (int)l.latent != mEL) die("%s: %u experts of %u x %u, this build expects %d of %d x %d", l.prefix.c_str(), l.n, l.hidden, l.latent, mE, mEH, mEL);
+            }
+            blocks.push_back(B);
+        }
+        rd_out = read_f("wide_residual_readout.read_logit"); norm_out = vec("norm.weight", nD); head = lin("output", nV, nD);
+        oscale = (float)pow((double)gK, -0.5); ascale = (float)pow((double)aHD, -0.5); iscale = (float)(pow((double)iD, -0.5) * pow((double)iH, -0.5));
+    }
+
+    // A shard of the release, mapped when an expert in it is first needed and refused when it is not the file the pack
+    // was made from: its size, and the CRC-32 and SHA-256 of its header.
+    const Map &shard(uint32_t i) {
+        if (i >= shards.size()) die("an expert names shard %u of %zu", i, shards.size());
+        Shard &s = shards[i];
+        if (!s.open) {
+            const std::string path = release + "\\" + s.name;
+            if (!s.map.open(path)) die("cannot open %s (the routed experts are read from the release; --release <dir> says where it is)", path.c_str());
+            uint8_t sha[32];
+            if (s.map.n != s.size || s.header > s.size) die("%s is %llu bytes, the pack was made from one of %llu", path.c_str(), (unsigned long long)s.map.n, (unsigned long long)s.size);
+            if (crc32(s.map.p, s.header) != s.crc) die("%s: the header's CRC is not the one the pack recorded", path.c_str());
+            sha256(s.map.p, s.header, sha);
+            if (memcmp(sha, s.sha, 32)) die("%s: the header's SHA-256 is not the one the pack recorded", path.c_str());
+            s.open = true;
+        }
+        return s.map;
+    }
+    // One routed expert from its shard into a slot on the card. THIS is the function the resident-expert cache replaces
+    // (the slot becomes a place in a table that outlives the token) and where the host-side path branches off.
+    void expert_to_card(const ELayer &l, int e, uint8_t *slot) {
+        const ERec &x = experts[l.first + e]; const size_t want[4] = {e1c, e1s, e2c, e2s}; size_t at = 0;
+        for (int k = 0; k < 4; ++k) {
+            const Map &m = shard(x.shard[k]);
+            if (x.bytes[k] != want[k] || x.off[k] + x.bytes[k] > m.n) die("%s expert %d: part %d is not where the pack says", l.prefix.c_str(), e, k);
+            CK(cudaMemcpy(slot + at, m.p + x.off[k], want[k], cudaMemcpyHostToDevice)); at += want[k];
+        }
+    }
+
+    void setup(int context) {
+        ctx = std::max(context, 1);
+        { // a build that contracts a * b + c is not this arithmetic
+            const float in[3] = {1.0f + 0x1p-12f, 1.0f + 0x1p-12f, -1.0f}; float out = 0;
+            float *d = card<float>(4); CK(cudaMemcpy(d, in, sizeof in, cudaMemcpyHostToDevice));
+            k_fmad<<<1, 1>>>(d, d + 3); CK(cudaMemcpy(&out, d + 3, sizeof out, cudaMemcpyDeviceToHost)); CK(cudaFree(d));
+            if (out != 0x1p-11f) die("this build contracts a * b + c into one operation: build with -fmad=false");
+        }
+        const size_t big = std::max({(size_t)nD, (size_t)aOUT, (size_t)fFF, (size_t)mSH, (size_t)mEH});
+        st = card<float>((size_t)nS * nD); x = card<float>(nD); shc = card<float>(nD); y = card<float>(nD); u = card<float>(nD); u2 = card<float>(nD);
+        tq = card<float>(big); h1 = card<float>(big);
+        qkv = card<float>(gC); cv = card<float>(gC); gate = card<float>(gOUT); dec = card<float>(gH); bet = card<float>(gH * gHH); go = card<float>(gOUT); gy = card<float>(gOUT);
+        aq = card<float>(aOUT); ak = card<float>(aHD); av = card<float>(aHD); ao = card<float>(aOUT); scores = card<float>((size_t)aQH * ctx); mask = card<uint8_t>(ctx);
+        qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(iD); iwb = card<float>(iH); ilog = card<float>(ctx);
+        rl = card<float>(mE); z = card<float>(mEL); zq = card<float>(mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(mEL); rn = card<float>(mEL);
+        routed = card<float>(nD); shared = card<float>(nD); hf = card<float>(nD); logits = card<float>(nV); ew = card<uint8_t>((size_t)mEK * eBYTES);
+        hlogits.resize(nV);
+        for (Block &B : blocks) {
+            if (B.gdp) { B.hist = card<float>((size_t)(gCONV - 1) * gC, true); B.S = card<float>((size_t)gH * gV * gK, true); }
+            else { B.K = card<float>((size_t)ctx * aHD); B.V = card<float>((size_t)ctx * aHD); if (B.index == 1) B.IK = card<float>((size_t)ctx * iD); }
+        }
+    }
+
+    // ---- the forward pass
+    static int grid(size_t n, int per = BT) { return (int)((n + per - 1) / per); }
+    // y = W x. An FP8 linear takes its input MXFP8-quantised (the quantisation belongs to the linear, so it is keyed on
+    // the weight's stored form, as the reference keys it on the presence of a scale). round: the result is a BF16 tensor.
+    void mul(const Lin &L, const float *in, float *out, bool round) {
+        if (L.kind == W_E4M3 && act_quant) { k_mxfp8<<<grid(L.cols / 32), BT>>>(in, tq, L.cols); in = tq; }
+        k_lin<<<L.rows, BT>>>(L.kind, L.w, L.sc, L.rows, L.cols, in, out, round && bf);
+    }
+    void read_norm(FS f, const float *w, float *out) { k_read<<<grid(nD), BT>>>(st, f, out); k_rms<<<1, BT>>>(out, w, out, nD, eps, bf); }
+
+    void gdp(Block &B) {                                     // x -> u
+        mul(B.wq, x, qkv, true); mul(B.wk, x, qkv + gQ, true); mul(B.wv, x, qkv + gQ + gKK, true);
+        mul(B.wgate, x, gate, true); mul(B.wdecay, x, dec, true); mul(B.wbeta, x, bet, true);
+        k_conv<<<grid(gC), BT>>>(B.hist, qkv, B.cw, cv, bf);
+        k_gdp<<<gH, BT>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf);
+        k_gdp_gate<<<gH, BT>>>(go, gate, B.onorm, gy, bf);
+        mul(B.wo, gy, u, true);
+    }
+    // The indexer's scores of the positions 0 .. pos for the token at pos, into ilog. Its key joins the block's keys.
+    void indexer(Block &B, int pos) {
+        k_lnorm<<<1, BT>>>(x, B.iqn_w, B.iqn_b, qin, nD, ieps, bf);
+        mul(B.iq, qin, iqb, true); mul(B.ik, x, ikb, true); mul(B.iw, x, iwb, true);
+        k_lnorm<<<1, BT>>>(ikb, B.ikn_w, B.ikn_b, ikb, iD, ieps, bf);
+        k_scale<<<1, BT>>>(iwb, iscale, nullptr, iH);
+        float *key = B.IK + (size_t)pos * iD;
+        if (kv_quant && fp8_idx) {                           // q stays as codes, its scale goes into the head's weight; the key is stored decoded
+            k_pow2fp8<<<1, BT>>>(iqb, iqb, iqs, iH * iD, iD, 0);
+            k_scale<<<1, BT>>>(iwb, 1.0f, iqs, iH);
+            k_pow2fp8<<<1, BT>>>(ikb, key, nullptr, iD, iD, 1);
+        } else CK(cudaMemcpy(key, ikb, iD * sizeof(float), cudaMemcpyDeviceToDevice));
+        k_ilog<<<grid(pos + 1), BT>>>(iqb, iwb, B.IK, pos + 1, ilog);
+    }
+    void attention(Block &B, int pos) {                      // x -> u
+        const int n = pos + 1;                               // the positions 0 .. pos are visible, the token's own included
+        mul(B.wq, x, aq, true); mul(B.wk, x, ak, true); mul(B.wv, x, av, true);
+        float *kc = B.K + (size_t)pos * aHD, *vc = B.V + (size_t)pos * aHD;
+        if (kv_quant && fp8_kv) {
+            k_pow2fp8<<<grid(aHD / aKVG), BT>>>(ak, kc, nullptr, aHD, aKVG, 1);
+            k_pow2fp8<<<grid(aHD / aKVG), BT>>>(av, vc, nullptr, aHD, aKVG, 1);
+        } else {
+            CK(cudaMemcpy(kc, ak, aHD * sizeof(float), cudaMemcpyDeviceToDevice)); CK(cudaMemcpy(vc, av, aHD * sizeof(float), cudaMemcpyDeviceToDevice));
+        }
+        if (B.index == 1) {
+            indexer(B, pos);
+            char name[64]; snprintf(name, sizeof name, "sub%02d_indexer_logits", B.m); dumps.row(name, ilog, n);
+            have_mask = n > aTOPK;
+            if (have_mask) {                                 // the aTOPK positions with the largest score; equal scores: the earlier position
+                std::vector<float> l(n); CK(cudaMemcpy(l.data(), ilog, n * sizeof(float), cudaMemcpyDeviceToHost));
+                std::vector<int> ix(n); for (int i = 0; i < n; ++i) ix[i] = i;
+                std::stable_sort(ix.begin(), ix.end(), [&](int a, int b) { return l[a] > l[b]; });
+                std::vector<uint8_t> mk(n, 0); for (int i = 0; i < aTOPK; ++i) mk[ix[i]] = 1;
+                CK(cudaMemcpy(mask, mk.data(), n, cudaMemcpyHostToDevice));
+            }
+        }
+        const bool sel = B.index != 0 && have_mask && n > aTOPK;
+        k_attn<<<aQH, BT>>>(aq, B.K, B.V, sel ? mask : nullptr, n, ascale, scores, ctx, ao, bf);
+        mul(B.wo, ao, u, true);
+    }
+    void dense(Block &B, const float *in, float *out) {      // w2 relu2(w1 in); also the shared expert
+        mul(B.f1, in, h1, true);
+        k_relu2<<<grid(B.f1.rows), BT>>>(h1, h1, B.f1.rows, bf);
+        mul(B.f2, h1, out, true);
+    }
+    // The routed experts on the shortcut input shc -> routed, the shared expert on y -> shared.
+    void experts_ffn(Block &B) {
+        char name[64]; const ELayer &l = layers[B.layer];
+        mul(B.gate, shc, rl, false);                         // the router's logits stay float32
+        float lg[mE], score[mE], key[mE]; int ix[mE];
+        CK(cudaMemcpy(lg, rl, sizeof lg, cudaMemcpyDeviceToHost));
+        for (int e = 0; e < mE; ++e) { score[e] = sigm(lg[e]); key[e] = B.bias ? score[e] + B.bias[e] : score[e]; ix[e] = e; }
+        std::stable_sort(ix, ix + mE, [&](int a, int b) { return key[a] > key[b]; });      // largest first; equal keys: the lower index
+        double sum = 0; for (int k = 0; k < mEK; ++k) sum += (double)score[ix[k]];
+        float wt[mEK]; for (int k = 0; k < mEK; ++k) { wt[k] = score[ix[k]] / (float)sum; wt[k] = wt[k] * (float)M5_ESCALE; }
+        if (dumps.on) {
+            snprintf(name, sizeof name, "sub%02d_moe_router_logits", B.f); dumps.host(name, lg, mE);
+            snprintf(name, sizeof name, "sub%02d_moe_topk_weights", B.f); dumps.host(name, wt, mEK);
+            snprintf(name, sizeof name, "sub%02d_moe_topk_ids", B.f); for (int k = 0; k < mEK; ++k) dumps.ids[name].push_back(ix[k]);
+        }
+        mul(B.down, shc, z, true);
+        if (act_quant) k_mxfp8<<<grid(mEL / 32), BT>>>(z, zq, mEL); else CK(cudaMemcpy(zq, z, mEL * sizeof(float), cudaMemcpyDeviceToDevice));
+        // The reference adds the chosen experts in the order of their index, starting from zero.
+        int order[mEK]; for (int k = 0; k < mEK; ++k) order[k] = k;
+        std::sort(order, order + mEK, [&](int a, int b) { return ix[a] < ix[b]; });
+        CK(cudaMemset(r, 0, mEL * sizeof(float)));
+        for (int k = 0; k < mEK; ++k) {
+            uint8_t *slot = ew + (size_t)k * eBYTES;
+            expert_to_card(l, ix[order[k]], slot);
+            Lin w1, w2;
+            w1.kind = W_MXFP4; w1.rows = mEH; w1.cols = mEL; w1.w = slot; w1.sc = slot + e1c;
+            w2.kind = W_MXFP4; w2.rows = mEL; w2.cols = mEH; w2.w = slot + e1c + e1s; w2.sc = slot + e1c + e1s + e2c;
+            mul(w1, zq, eh, false);
+            k_relu2<<<grid(mEH), BT>>>(eh, eh, mEH, bf);
+            if (act_quant) k_mxfp8<<<grid(mEH / 32), BT>>>(eh, eh2, mEH);            // the hidden activations are quantised again before w2
+            mul(w2, act_quant ? eh2 : eh, ey, false);
+            k_axpy<<<grid(mEL), BT>>>(r, ey, wt[order[k]], mEL);
+        }
+        k_rms<<<1, BT>>>(r, B.rnorm, rn, mEL, eps, bf);      // rounds its input to BF16 first, as the reference rounds the sum
+        mul(B.up, rn, routed, true);
+        dense(B, y, shared);
+        snprintf(name, sizeof name, "sub%02d_moe_routed", B.f); dumps.dev(name, routed, {(size_t)nD});
+        snprintf(name, sizeof name, "sub%02d_moe_shared", B.f); dumps.dev(name, shared, {(size_t)nD});
+    }
+
+    // One token. Everything a later token needs stays on the card: the streams are rebuilt, the GDP states, the
+    // convolution histories and the keys and values persist. want: also the logits, to the host.
+    void step(int id, bool want) {
+        if (id < 0 || id >= nV) die("token id %d is outside the vocabulary of %d", id, nV);
+        if (n_seen >= ctx) die("the context of %d tokens is full", ctx);
+        const int pos = n_seen; char name[64];
+        std::vector<float> e(nD);
+        for (int i = 0; i < nD; ++i) e[i] = bitsf((uint32_t)emb[(size_t)id * nD + i] << 16);
+        for (int s = 0; s < nS; ++s) CK(cudaMemcpy(st + (size_t)s * nD, e.data(), nD * sizeof(float), cudaMemcpyHostToDevice));
+        dumps.host("emb", e.data(), nD);
+        have_mask = false;
+        for (Block &B : blocks) {
+            const char *kind = B.gdp ? "gdp" : "attn", *fk = B.ffn == 2 ? "moe" : "ffn";
+            // both reads at the head of a block see the streams before the mixer writes
+            read_norm(B.rd_a, B.norm_a, x);
+            if (B.ffn == 2) read_norm(B.rd_s, B.norm_s, shc);
+            if (B.gdp) gdp(B); else attention(B, pos);
+            k_write<<<grid(nD), BT>>>(st, u, B.wr_a, B.ret_a, bf);
+            snprintf(name, sizeof name, "sub%02d_%s_in", B.m, kind); dumps.dev(name, x, {(size_t)nD});
+            snprintf(name, sizeof name, "sub%02d_%s_out", B.m, kind); dumps.dev(name, u, {(size_t)nD});
+            snprintf(name, sizeof name, "sub%02d_%s_streams", B.m, kind); dumps.dev(name, st, {(size_t)nS, (size_t)nD});
+            if (B.ffn) {
+                read_norm(B.rd_f, B.norm_f, y);
+                if (B.ffn == 1) dense(B, y, u2);
+                else { experts_ffn(B); k_add<<<grid(nD), BT>>>(routed, shared, u2, nD); }   // added in float32, rounded only by the write
+                k_write<<<grid(nD), BT>>>(st, u2, B.wr_f, B.ret_f, bf);
+                snprintf(name, sizeof name, "sub%02d_%s_in", B.f, fk); dumps.dev(name, y, {(size_t)nD});
+                snprintf(name, sizeof name, "sub%02d_%s_out", B.f, fk); dumps.dev(name, u2, {(size_t)nD});
+                snprintf(name, sizeof name, "sub%02d_%s_streams", B.f, fk); dumps.dev(name, st, {(size_t)nS, (size_t)nD});
+            }
+        }
+        ++n_seen;
+        read_norm(rd_out, norm_out, hf);
+        dumps.dev("final_normed", hf, {(size_t)nD});
+        if (want) {                                          // the head: BF16 weights, float32 result
+            mul(head, hf, logits, false);
+            CK(cudaMemcpy(hlogits.data(), logits, (size_t)nV * sizeof(float), cudaMemcpyDeviceToHost));
+            dumps.host("logits", hlogits.data(), nV);
+        }
+        CK(cudaDeviceSynchronize());
+    }
+    // The tokens `ids`, continuing after everything given before; the logits of the last one are left in hlogits.
+    void forward(const std::vector<int> &ids, const std::string &dump_dir, bool all_logits) {
+        if (!dump_dir.empty()) dumps.begin(dump_dir);
+        for (size_t i = 0; i < ids.size(); ++i) step(ids[i], all_logits || i + 1 == ids.size());
+        dumps.end();
+    }
+};
+}  // namespace m5
+
+int main(int argc, char **argv) {
+    using namespace m5;
+    if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
+    static Engine e;
+    std::vector<int> prompt; std::string dump, release; int greedy = 0; bool all_logits = false, verify = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
+            std::string ids = argv[++i]; if (!ids.empty() && ids[0] == '@') { std::ifstream f(ids.substr(1)); ids.assign(std::istreambuf_iterator<char>(f), {}); }
+            for (char *p = strtok(&ids[0], ", \r\n\t"); p; p = strtok(nullptr, ", \r\n\t")) prompt.push_back(atoi(p)); }
+        else if (a == "--greedy" && i + 1 < argc) greedy = atoi(argv[++i]);
+        else if (a == "--dump" && i + 1 < argc) dump = argv[++i];
+        else if (a == "--release" && i + 1 < argc) release = argv[++i];
+        else if (a == "--all-logits") all_logits = true;
+        else if (a == "--no-bf16") e.bf = false;
+        else if (a == "--no-act-quant") e.act_quant = false;
+        else if (a == "--no-kv-quant") e.kv_quant = false;
+        else if (a == "--verify") verify = true;
+        else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
+    }
+    if (prompt.empty()) { fprintf(stderr, "no token ids (--ids a,b,c)\n"); return 1; }
+    const auto t0 = std::chrono::steady_clock::now();
+    e.load(argv[1], release, verify);                        // after the switches: the residual factors depend on --no-bf16
+    e.setup((int)prompt.size() + std::max(greedy, 0));
+    const auto t1 = std::chrono::steady_clock::now();
+    e.forward(prompt, dump, all_logits);
+    std::vector<int> out;
+    for (int n = 0;; ++n) {
+        const int top = std::min(5, nV); std::vector<int> ix(nV); for (int i = 0; i < nV; ++i) ix[i] = i;
+        std::partial_sort(ix.begin(), ix.begin() + top, ix.end(), [&](int a, int b) { return e.hlogits[a] > e.hlogits[b] || (e.hlogits[a] == e.hlogits[b] && a < b); });
+        printf("after %d tokens: top", e.n_seen); for (int k = 0; k < top; ++k) printf(" %d:%.4f", ix[k], e.hlogits[ix[k]]); printf("\n");
+        if (n >= greedy) break;
+        out.push_back(ix[0]);
+        char sub[32]; snprintf(sub, sizeof sub, "\\gen%03d", n);
+        e.forward({out.back()}, dump.empty() ? std::string() : dump + sub, false);
+    }
+    if (!out.empty()) { printf("greedy: "); for (size_t i = 0; i < out.size(); ++i) printf(i ? ",%d" : "%d", out[i]); printf("\n"); }
+    const auto t2 = std::chrono::steady_clock::now();
+    fprintf(stderr, "m5: loaded in %.1f s, %d tokens in %.1f s\n", std::chrono::duration<double>(t1 - t0).count(), e.n_seen, std::chrono::duration<double>(t2 - t1).count());
+    return 0;
+}
