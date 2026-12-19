@@ -455,7 +455,7 @@ __global__ void k4_cdone(const Seg *segs, const Col *cc, const int *cpick, int *
     const Seg sg = segs[threadIdx.x]; if (sg.n == 0) return;
     const Col last = cc[sg.col0 + sg.n - 1];
     posd[sg.slot] = last.pos + 1; hist[2 * sg.slot] = last.tok; hist[2 * sg.slot + 1] = last.p1;
-    if (sg.head && sg.col0 + sg.n <= head) pick[sg.slot] = cpick[sg.col0 + sg.n - 1];
+    if (sg.head >= 2) pick[sg.slot] = cpick[sg.head - 2]; else if (sg.head && sg.col0 + sg.n <= head) pick[sg.slot] = cpick[sg.col0 + sg.n - 1];
 }
 // Pull a weight array into L2 ahead of the layer that reads it. A step moves 1.475 GB against a 96 MB L2, so there
 // is no reuse to win - the win is overlap. Each layer spends about 113 us to move about 17 us worth of bytes, which
@@ -627,6 +627,19 @@ __global__ void k4_lastcol(const Seg *segs, signed char *x8, float *xtw, int K) 
     const int c = segs[0].col0 + segs[0].n - 1, i = threadIdx.x; if (c <= 0) return;
     if (i * 16 < K) ((int4 *)x8)[i] = ((const int4 *)(x8 + (size_t)c * K))[i];
     if (i < XTW) xtw[i] = xtw[(size_t)c * XTW + i];
+}
+// The same for several sequences (chunk_pick): a segment whose head is 2 + r has its last column read by the head's row r, which no column
+// uses. pc: the columns the rows stand for, for the draw; the last block writes it.
+__global__ void k4_lastcols(const Seg *segs, const Col *cc, Col *pc, signed char *x8, float *xtw, int K, int nseg, int heads) { PDL_WAIT();
+    const int i = threadIdx.x;
+    if (blockIdx.x == nseg) {
+        for (int r = i; r < heads; r += blockDim.x) { int c = r; for (int s = 0; s < nseg; ++s) if (segs[s].n && segs[s].head == 2 + r) c = segs[s].col0 + segs[s].n - 1; pc[r] = cc[c]; }
+        return;
+    }
+    const Seg sg = segs[blockIdx.x]; if (sg.n == 0 || sg.head < 2) return;
+    const int c = sg.col0 + sg.n - 1, r = sg.head - 2;
+    if (i * 16 < K) ((int4 *)(x8 + (size_t)r * K))[i] = ((const int4 *)(x8 + (size_t)c * K))[i];
+    if (i < XTW) xtw[(size_t)r * XTW + i] = xtw[(size_t)c * XTW + i];
 }
 __global__ void k4_cdone_last(const Seg *segs, const Col *cc, const int *cpick, int *pick, int *posd, int *hist) { PDL_WAIT();
     const Seg sg = segs[threadIdx.x]; if (sg.n == 0) return;
@@ -2746,6 +2759,8 @@ struct Engine4 {
         }
         if (hostrows) { hh[2 * slot] = p1; hh[2 * slot + 1] = p2; }
     }
+    bool picks = false; Col *pcol = nullptr;                 // picks: some of this launch's segments may ask for the pick after their last column in a row of the head's own (chunk_pick)
+    void chunk_pick(int seg, int row) { hseg[seg].head = 2 + row; }
     void chunk_hold(int seg, int hold) { hpend[seg].commit = 1 + hold; }   // the launch's last columns hold, but its sequence can also go on from `hold` positions before its end (gdn_base_after)
     float *invf;
     // per step
@@ -2932,7 +2947,7 @@ struct Engine4 {
             // Room for the groups a launch can have. They go by its segments far more than by its columns, and a wide launch has few
             // segments: with one for every column the work space was 1 MB a column, 2 GB at 2,048.
             const int c = std::max(cap, B8), m = std::max(NS, segcap ? std::min(c, segcap) : c), g = gmax = gdn_room(std::min(c, T8), m); g16s = z<GSeg>(c); g16i = z<int2>((size_t)g * ((c + T8 - 1) / T8)); gseg = m; }
-        ccol = z<Col>(cap); cseg = z<Seg>(cap); cpick = z<int>(cap);
+        ccol = z<Col>(cap); cseg = z<Seg>(cap); cpick = z<int>(cap); pcol = z<Col>(cap);
         CK(cudaHostAlloc(&hpend, std::max(cap, 1) * sizeof(Pend), cudaHostAllocMapped)); pendd = z<Pend>(std::max(cap, 1));
         CK(cudaHostAlloc(&hcol, std::max(cap, 1) * sizeof(Col), cudaHostAllocMapped)); CK(cudaHostAlloc(&hseg, std::max(cap, 1) * sizeof(Seg), cudaHostAllocMapped)); CK(cudaHostAlloc(&hpick, std::max(cap, 1) * sizeof(int), cudaHostAllocMapped));
         CK(cudaHostGetDevicePointer(&hcol_d, hcol, 0)); CK(cudaHostGetDevicePointer(&hseg_d, hseg, 0)); CK(cudaHostGetDevicePointer(&hpend_d, hpend, 0)); CK(cudaHostGetDevicePointer(&hpick_d, hpick, 0));
@@ -3490,9 +3505,10 @@ struct Engine4 {
         layers([](int) {}, ccol);
         stateonly = false;
         if (lastc) k4_lastcol<<<1, std::max(head.K / 16, XTW), 0, s>>>(cseg, x8, xtw, head.K);
+        const bool lastm = with_head && !lastc && picks; if (lastm) k4_lastcols<<<csegs + 1, std::max(head.K / 16, XTW), 0, s>>>(cseg, ccol, pcol, x8, xtw, head.K, csegs, heads);
         if (with_head) {
             run("head product", [&] { if (toph()) head_top(x8, xtw, tops, (heads + 7) / 8 * 8); else pm(head, logits, nV, (heads + 7) / 8 * 8); });
-            run("argmax", [&] { if (sampled) draw(heads, ccol, lastc ? cseg : nullptr, cpick); else if (toph()) k_argmax_only<<<heads, 1024, 0, s>>>(tops, nV / 16, cpick); else k4_argmax<<<heads, 1024, 0, s>>>(logits, cpick); });
+            run("argmax", [&] { if (sampled) draw(heads, lastm ? pcol : ccol, lastc ? cseg : nullptr, cpick); else if (toph()) k_argmax_only<<<heads, 1024, 0, s>>>(tops, nV / 16, cpick); else k4_argmax<<<heads, 1024, 0, s>>>(logits, cpick); });
             if (cin_k) k4_cout<<<(heads + 255) / 256, 256, 0, s>>>(cpick, hpick_d, heads);
             else CK(cudaMemcpyAsync(hpick, cpick, heads * sizeof(int), cudaMemcpyDeviceToHost, s));
         }

@@ -418,6 +418,9 @@ struct Server4 {
     // text), and stopping there cost a launch of its own for them. DeltaNet's log has the positions behind the state instead, as after guesses
     // that did not hold: the launch leaves the state at the group the mark is in, and what is kept is gone on from at the mark.
     // How many tokens the mark stands before the end, or 0 if the launch has to stop there. ENGINE_ONELAUNCH=0: it always does.
+    bool sjf = !getenv("ENGINE_SJF") || atoi(getenv("ENGINE_SJF"));
+    size_t lwk = getenv("ENGINE_LWK") ? atoi(getenv("ENGINE_LWK")) : 8;   // ENGINE_LWK: a wide launch reads the prompts unless more than so many answer for each that waits
+    bool lpick = !getenv("ENGINE_LPICK") || atoi(getenv("ENGINE_LPICK"));
     bool onel = !getenv("ENGINE_ONELAUNCH") || atoi(getenv("ENGINE_ONELAUNCH"));
     int past_mark(const Slot4 &s) const {
         const int np = (int)s.run->job->prompt.size();
@@ -570,7 +573,7 @@ struct Server4 {
         e.tap_hook = [](void *p) { Server4 *m = (Server4 *)p; m->dr.absorb_cols(m->e.B); }; e.tap_arg = this;
         if (cgate_on) { e.cgate = cgate_dev; e.cctr = cctr_dev; }
         CK(cudaStreamBeginCapture(e.s, cudaStreamCaptureModeGlobal));
-        e.chunk(H);
+        e.picks = H > 0 && I > 0; e.chunk(H); e.picks = false;
         if (cgate_on) { q4::k4_bump<<<1, 32, 0, e.s>>>(cctr_dev); e.cgate = e.cctr = nullptr; }
         CK(cudaStreamWaitEvent(e.s, dr.jev, 0)); e.tap_hook = nullptr;
         CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
@@ -1033,7 +1036,7 @@ struct Server4 {
             Slot4 &s = slots[b]; if (!s.run || (leave && s.lane < 0)) continue;
             if (s.resumed && s.lane >= 0) dr.keep(s.from->dr, false, s.lane, s.pos, false);
             s.resumed = false; if (s.pos == 0) rst.push_back(b);
-            if (pending(s)) { want += (int)s.run->job->prompt.size() - 1 - s.fed; pen.push_back(b); continue; }
+            if (pending(s)) { want += (int)s.run->job->prompt.size() - s.fed; pen.push_back(b); continue; }
             Dec d{b, 0, 0, {}, true}; const std::vector<int> &p = s.run->job->prompt; const int np = (int)p.size();
             d.t[0] = s.fed < np ? p[s.fed] : lastpick[b]; d.out = s.fed + 1 >= np; s.force = -1;
             if (!leave && s.lane >= 0 && s.prop >= 0) {
@@ -1046,16 +1049,29 @@ struct Server4 {
         if (dr.nswaps) { int v = 0; for (const Slot4 &s : slots) if (s.run && s.lane >= 0) v += has_tools(*s.run->job) ? 1 : -1; if (v) dr.wear(v > 0); }
         int HH = 0, I = 0;
         int few = dec.size() + pen.size() <= 4 ? 1 : dec.size() + pen.size() <= 8 && !lcols[2].empty() ? 2 : 0;
-        // MANY NEW ONES AT ONCE (as many as already answer, and more prompt than one launch of CH reads): one wide launch reads them, and
+        // MANY NEW ONES AT ONCE (one for every ENGINE_LWK that answer, and more prompt than one launch of CH reads): one wide launch reads them, and
         // those that answer send their certain token along without guesses. 32 short prompts took twenty launches.
         int wide = 0;
-        if (!lwide.empty() && want > CH && pen.size() >= dec.size() && dec.size() <= 32) {
-            wide = lwide.back(); for (int v : lwide) if (v - (dec.empty() ? 0 : 32) >= want) { wide = v; break; }
+        if (!lwide.empty() && want > CH && pen.size() * lwk >= dec.size() && dec.size() <= 32) {
+            wide = lwide.back(); for (int v : lwide) if (v - 32 >= want) { wide = v; break; }
             H = 0; for (Dec &d : dec) { d.ng = 0; d.col = H++; } few = 0;
         }
-        for (int v : pen.empty() ? lcols[few] : lheads[few]) if (v >= H) { HH = v; break; }
-        if (!pen.empty()) I = HH - H + std::min(32, CH) >= want ? std::min(32, CH) : CH;
-        if (wide) { HH = dec.empty() ? 0 : 32; I = wide - HH; }
+        // A PROMPT'S LAST TOKEN IS READ WITH THE REST OF IT, and its reply's first token is this launch's pick, not the next one's: the head
+        // reads the column in a row of its own behind the writers' (Engine4::chunk_pick). ENGINE_LPICK=0: the next launch settles it.
+        // THE SHORTEST FIRST: the launch reads as many prompts to their end as it has room for, where an equal share each had them all done
+        // at the same late time. The one that has waited longest gets its equal share whatever the others are (eldest). ENGINE_SJF=0: equal shares.
+        const auto rest = [&](int b) { return (int)slots[b].run->job->prompt.size() - slots[b].fed; }; int ask = 0, eldest = -1;
+        if (sjf && !leave) {
+            std::stable_sort(pen.begin(), pen.end(), [&](int x, int y) { return rest(x) < rest(y); });
+            for (size_t k = 0; k < pen.size(); ++k) if (eldest < 0 || slots[pen[k]].run->t0 < slots[pen[eldest]].run->t0) eldest = (int)k;
+        }
+        if (lpick && !leave && firstq) {                     // how many of them can end in it
+            int room = wide ? wide - 32 : CH; if (sjf) { for (int b : pen) { if ((room -= rest(b)) < 0) break; ++ask; } } else ask = (int)pen.size();
+        }
+        for (int v : pen.empty() ? lcols[few] : lheads[few]) { if (v >= H) HH = v; if (v >= H + ask) break; }
+        if (wide) HH = dec.empty() && !ask ? 0 : 32;
+        const int own = std::min(ask, HH - H);               // rows the head has for them
+        if (!pen.empty()) I = wide ? wide - HH : HH - H - own + std::min(32, CH) >= want ? std::min(32, CH) : CH;
         const int T = HH + I; for (int i = 0; i < T; ++i) dr.hlane[i] = -1;
         int seg = 0, Q = 0; DRound &R = *dr.hround; e.rows_later = cgate_on;
         for (const Dec &d : dec) {
@@ -1068,12 +1084,13 @@ struct Server4 {
             R.lane[Q] = s.lane; R.pos[Q] = s.pos; R.col[Q] = d.col; R.k[Q] = d.ng; for (int i = 0; i <= d.ng; ++i) R.tok[Q][i] = d.t[i];
             s.prop = Q++;
         }
-        struct Put { int b, col, n, p1, p2, from, past; }; std::vector<Put> put; int col = H, spare = T - H;
+        struct Put { int b, col, n, p1, p2, from, past, row; }; std::vector<Put> put; int col = H + own, spare = T - H - own;
         if (!pen.empty()) {
             const int per = std::max(1, spare / (int)pen.size()); std::vector<int> take(pen.size()), hold(pen.size());
-            const auto to_read = [&](size_t k) { const Slot4 &s = slots[pen[k]]; return hold[k] ? (int)s.run->job->prompt.size() - 1 - s.fed : left_of(s); };
-            for (size_t k = 0; k < pen.size(); ++k) hold[k] = leave ? 0 : std::max(0, past_mark(slots[pen[k]]) - 1);   // how far the mark is from this launch's end, which leaves the last token for the next
-            for (size_t k = 0; k < pen.size(); ++k) { take[k] = std::min({to_read(k), per, spare}); spare -= take[k]; }
+            const auto to_read = [&](size_t k) { const Slot4 &s = slots[pen[k]]; return (hold[k] || s.mark <= s.fed ? (int)s.run->job->prompt.size() - ((int)k >= own) : s.mark) - s.fed; };
+            for (size_t k = 0; k < pen.size(); ++k) hold[k] = leave ? 0 : std::max(0, past_mark(slots[pen[k]]) - ((int)k >= own));   // how far the mark is from this launch's end; without a row for it the last token is the next launch's
+            if (eldest >= 0) { take[eldest] = std::min({to_read(eldest), per, spare}); spare -= take[eldest]; }
+            else for (size_t k = 0; k < pen.size(); ++k) { take[k] = std::min({to_read(k), per, spare}); spare -= take[k]; }
             for (size_t k = 0; k < pen.size() && spare > 0; ++k) { const int more = std::min(to_read(k) - take[k], spare); take[k] += more; spare -= more; }
             for (size_t k = 0; k < pen.size(); ++k) {
                 const int b = pen[k]; Slot4 &s = slots[b]; int n = take[k], past = n == to_read(k) ? hold[k] : 0;
@@ -1081,12 +1098,14 @@ struct Server4 {
                 if (n <= 0) continue;
                 const std::vector<int> &p = s.run->job->prompt; const int np = (int)p.size();
                 e.chunk_seg(seg++, b, s.pos, p.data() + s.fed, n, col, s.p1, s.p2, 0);
-                if (past) e.chunk_hold(seg - 1, past);
-                put.push_back(Put{b, col, n, s.p1, s.p2, s.fed, past}); s.prop = -1;
+                const int row = s.fed + n == np ? H + (int)k : -1;
+                if (past) e.chunk_hold(seg - 1, past); if (row >= 0) e.chunk_pick(seg - 1, row);
+                put.push_back(Put{b, col, n, s.p1, s.p2, s.fed, past, row}); s.prop = -1;
                 if (s.lane >= 0 && np - 1 - (s.pos + n) < D_WINDOW) for (int i = 0; i < n; ++i) dr.hlane[col + i] = s.lane;
                 for (int i = 0; i < n; ++i) { s.p2 = s.p1; s.p1 = p[s.fed + i]; }
                 s.fed += n; s.pos += n; col += n; nprompt += n;
-                if (s.lane >= 0 && !leave && s.fed == np - 1) { R.lane[Q] = s.lane; R.pos[Q] = s.pos; R.col[Q] = 0; R.k[Q] = -1; R.tok[Q][0] = p[np - 1]; s.prop = Q++; }
+                if (s.lane >= 0 && row >= 0) { R.lane[Q] = s.lane; R.pos[Q] = np - 1; R.col[Q] = row; R.k[Q] = 0; R.tok[Q][0] = p[np - 1]; s.prop = Q++; }
+                else if (s.lane >= 0 && !leave && s.fed == np - 1) { R.lane[Q] = s.lane; R.pos[Q] = s.pos; R.col[Q] = 0; R.k[Q] = -1; R.tok[Q][0] = p[np - 1]; s.prop = Q++; }
             }
         }
         e.rows_later = false;
@@ -1120,6 +1139,13 @@ struct Server4 {
                 if (token(rp, t, r.produced + 1 == r.job->max_tokens || s.pos == room(d.b))) break;
                 if (t != pk) { s.force = t; if (d.ng) s.held = i + 1; s.prop = -1; break; }   // as in solo_round
             }
+        }
+        for (const Put &u : put) {                           // the prompts read to their end: the first token of each
+            if (u.row < 0) continue;
+            Slot4 &s = slots[u.b]; const std::shared_ptr<Run4> rp = s.run; Run4 &r = *rp; const int pk = e.hpick[u.row], t = settle(r, pk);
+            s.held = 0; lastpick[u.b] = t; r.scheduled = 1;
+            if (token(rp, t, r.job->max_tokens == 1 || s.pos == room(u.b))) continue;
+            if (t != pk) { s.force = t; s.prop = -1; }
         }
     }
 
