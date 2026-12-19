@@ -138,13 +138,15 @@ proposes all their next blocks in one batch. With more requests than lanes the s
 prompts the requests choose different experts, so at 32 the step reads nearly every expert; that is where drafting has
 the most left to give.
 
-**The next turn of a conversation (2026-12-16).** A conversation that goes on is not read again: the server keeps the state
-where the last reply began. Time to the first token of the second turn, over HTTP, about 35 new tokens:
+**The next turn of a conversation (2026-12-19).** A conversation that goes on is not read again: the server keeps the state
+where the last reply began. Time to the first token over HTTP, a log with a question about it and then a second question, eight
+slots, `ENGINE_LONG=262144`, with the drafter; the median of six conversations:
 
 | Conversation so far | Read cold | Next turn |
 |---|---|---|
-| 32,000 tokens | 0.98 s | 12.7 ms |
-| 129,000 tokens | 4.06 s | 12.1 ms |
+| 51,000 tokens | 1.58 s | 15.1 ms |
+| 130,000 tokens | 4.26 s | 15.1 ms |
+| 260,000 tokens | 9.46 s | 18.1 ms |
 
 The ids of a long message are kept, so a conversation's length costs next to nothing; what is new is read in one launch,
 which also picks the first token; and that token is sent before the drafter has finished. The replies are the same, token
@@ -173,20 +175,23 @@ Qwen3.5-2B and 9B do the same in the own format. Time to the first token of the 
 Every reply is the one a full read gives, alone and with eight at once. The MLX file read as it is keeps nothing: its
 sums are floats and depend on how the prompt was cut.
 
-**One stream, longer replies (2026-12-15).** One request over HTTP, 512 tokens
-asked, greedy, best of three (`bench/one_stream.py`), with the weights calibrated through the engine (KL 0.065 to the
+**One stream, longer replies (2026-12-19).** One request over HTTP, 512 tokens
+asked (the last reply ends after 138), greedy, best of four (`bench/one_stream.py`), with the weights calibrated through the engine (KL 0.065 to the
 float model, 91 % top-1 on held-out text):
 
 | Reply | No drafter | With the DFlash2 block drafter |
 |---|---|---|
-| A short story | 427 tok/s | 545 tok/s |
-| How a transformer picks a token | 427 tok/s | 730 tok/s |
-| A Python function | 429 tok/s | 1,005 tok/s |
-| `def quicksort(arr):` continued | 423 tok/s | 1,179 tok/s |
+| A short story | 463 tok/s | 631 tok/s |
+| How a transformer picks a token | 463 tok/s | 774 tok/s |
+| A Python function | 463 tok/s | 1,146 tok/s |
+| `def quicksort(arr):` continued | 461 tok/s | 1,417 tok/s |
+
+The table of 2026-12-15 was also too low for a reason of its own: the script's clock started before it connected, and Python on
+Windows takes about 17 ms to connect when the connection has a timeout. It now connects first.
 
 The drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it agrees with, so every
 reply is the same text with and without it (the hashes are compared in the run, and between the runs). What decides the rate is how much
-of a text the drafter can call. The step is 2.31 ms at every position of the context; the floor at the card's bandwidth is 0.82.
+of a text the drafter can call. The step was 2.31 ms at every position of the context on 2026-12-15; the floor at the card's bandwidth is 0.82.
 `bench/results/q4-where-we-stand.txt` has each change with its measurement.
 
 What the table does and does not say:

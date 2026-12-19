@@ -26,7 +26,7 @@ for run in range(a.runs):
         if not a.think: body["enable_thinking"] = False
     else:
         body["prompt"] = a.prompt
-    c = http.client.HTTPConnection("127.0.0.1", a.port, timeout=600)
+    c = http.client.HTTPConnection("127.0.0.1", a.port); c.connect()   # before the clock, and no timeout: with one, Python on Windows takes 17 ms to connect
     t0 = time.perf_counter()
     c.request("POST", "/v1/chat/completions" if a.chat else "/v1/completions", json.dumps(body), {"Content-Type": "application/json"})
     r = c.getresponse(); text = []; first = None; n = None; buf = b""
