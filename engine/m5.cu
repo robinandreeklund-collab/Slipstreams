@@ -13,6 +13,7 @@
 //   --no-bf16, --no-act-quant, --no-kv-quant   the reference's three switches, to bisect a difference
 //   --release dir  where the release's shards are (the routed experts are read from them); default: the directory the
 //                  pack was made from, which the pack records
+//   --time         where the time of a token goes, by stage (each stage then waits for the card)
 //   --verify       CRC-32 of every blob of m5.bin before it is used
 //
 // Build, with the model's sizes from <packed dir>\m5-dims.txt (the defaults below are the released model):
@@ -569,6 +570,10 @@ struct Engine {
 
     Map pack; std::vector<Rec> recs; std::map<std::string, int> by; std::vector<Shard> shards; std::vector<ELayer> layers; std::vector<ERec> experts;
     std::string release; std::vector<Block> blocks;
+    // --time: where a token's time goes. Each stage ends with a wait for the card, so the sum is a little above an untimed run.
+    enum { T_GDP, T_ATTN, T_DENSE, T_ROUTE, T_BRING, T_EXPERT, T_SHARED, T_HEAD, T_REST, T_N };
+    bool timing = false; double tsum[T_N] = {}; std::chrono::steady_clock::time_point tlast;
+    void tk(int c) { if (!timing) return; CK(cudaDeviceSynchronize()); const auto n = std::chrono::steady_clock::now(); tsum[c] += std::chrono::duration<double>(n - tlast).count(); tlast = n; }
     bool bf = true, act_quant = true, kv_quant = true, fp8_kv = false, fp8_idx = false;
     int ctx = 0, n_seen = 0; bool have_mask = false;
     FS rd_out; const float *norm_out = nullptr; Lin head; const uint16_t *emb = nullptr;
@@ -830,7 +835,7 @@ struct Engine {
     }
     // The routed experts on the shortcut input shc -> routed, the shared expert on y -> shared.
     void experts_ffn(Block &B) {
-        char name[64]; const ELayer &l = layers[B.layer];
+        char name[64]; const ELayer &l = layers[B.layer]; tk(T_REST);
         mul(B.gate, shc, rl, false);                         // the router's logits stay float32
         float lg[mE], score[mE], key[mE]; int ix[mE];
         CK(cudaMemcpy(lg, rl, sizeof lg, cudaMemcpyDeviceToHost));
@@ -848,10 +853,10 @@ struct Engine {
         // The reference adds the chosen experts in the order of their index, starting from zero.
         int order[mEK]; for (int k = 0; k < mEK; ++k) order[k] = k;
         std::sort(order, order + mEK, [&](int a, int b) { return ix[a] < ix[b]; });
-        CK(cudaMemset(r, 0, mEL * sizeof(float)));
+        CK(cudaMemset(r, 0, mEL * sizeof(float))); tk(T_ROUTE);
         for (int k = 0; k < mEK; ++k) {
             uint8_t *slot = ew + (size_t)k * eBYTES;
-            expert_to_card(l, ix[order[k]], slot);
+            expert_to_card(l, ix[order[k]], slot); tk(T_BRING);
             Lin w1, w2;
             w1.kind = W_MXFP4; w1.rows = mEH; w1.cols = mEL; w1.w = slot; w1.sc = slot + e1c;
             w2.kind = W_MXFP4; w2.rows = mEL; w2.cols = mEH; w2.w = slot + e1c + e1s; w2.sc = slot + e1c + e1s + e2c;
@@ -859,11 +864,11 @@ struct Engine {
             k_relu2<<<grid(mEH), BT>>>(eh, eh, mEH, bf);
             if (act_quant) k_mxfp8<<<grid(mEH / 32), BT>>>(eh, eh2, mEH);            // the hidden activations are quantised again before w2
             mul(w2, act_quant ? eh2 : eh, ey, false);
-            k_axpy<<<grid(mEL), BT>>>(r, ey, wt[order[k]], mEL);
+            k_axpy<<<grid(mEL), BT>>>(r, ey, wt[order[k]], mEL); tk(T_EXPERT);
         }
         k_rms<<<1, BT>>>(r, B.rnorm, rn, mEL, eps, bf);      // rounds its input to BF16 first, as the reference rounds the sum
-        mul(B.up, rn, routed, true);
-        dense(B, y, shared);
+        mul(B.up, rn, routed, true); tk(T_ROUTE);
+        dense(B, y, shared); tk(T_SHARED);
         snprintf(name, sizeof name, "sub%02d_moe_routed", B.f); dumps.dev(name, routed, {(size_t)nD});
         snprintf(name, sizeof name, "sub%02d_moe_shared", B.f); dumps.dev(name, shared, {(size_t)nD});
     }
@@ -873,7 +878,7 @@ struct Engine {
     void step(int id, bool want) {
         if (id < 0 || id >= nV) die("token id %d is outside the vocabulary of %d", id, nV);
         if (n_seen >= ctx) die("the context of %d tokens is full", ctx);
-        const int pos = n_seen; char name[64];
+        const int pos = n_seen; char name[64]; if (timing && pos == 0) tlast = std::chrono::steady_clock::now();
         std::vector<float> e(nD);
         for (int i = 0; i < nD; ++i) e[i] = bitsf((uint32_t)emb[(size_t)id * nD + i] << 16);
         for (int s = 0; s < nS; ++s) CK(cudaMemcpy(st + (size_t)s * nD, e.data(), nD * sizeof(float), cudaMemcpyHostToDevice));
@@ -884,14 +889,14 @@ struct Engine {
             // both reads at the head of a block see the streams before the mixer writes
             read_norm(B.rd_a, B.norm_a, x);
             if (B.ffn == 2) read_norm(B.rd_s, B.norm_s, shc);
-            if (B.gdp) gdp(B); else attention(B, pos);
+            tk(T_REST); if (B.gdp) gdp(B); else attention(B, pos); tk(B.gdp ? T_GDP : T_ATTN);
             k_write<<<grid(nD), BT>>>(st, u, B.wr_a, B.ret_a, bf);
             snprintf(name, sizeof name, "sub%02d_%s_in", B.m, kind); dumps.dev(name, x, {(size_t)nD});
             snprintf(name, sizeof name, "sub%02d_%s_out", B.m, kind); dumps.dev(name, u, {(size_t)nD});
             snprintf(name, sizeof name, "sub%02d_%s_streams", B.m, kind); dumps.dev(name, st, {(size_t)nS, (size_t)nD});
             if (B.ffn) {
                 read_norm(B.rd_f, B.norm_f, y);
-                if (B.ffn == 1) dense(B, y, u2);
+                if (B.ffn == 1) { tk(T_REST); dense(B, y, u2); tk(T_DENSE); }
                 else { experts_ffn(B); k_add<<<grid(nD), BT>>>(routed, shared, u2, nD); }   // added in float32, rounded only by the write
                 k_write<<<grid(nD), BT>>>(st, u2, B.wr_f, B.ret_f, bf);
                 snprintf(name, sizeof name, "sub%02d_%s_in", B.f, fk); dumps.dev(name, y, {(size_t)nD});
@@ -903,11 +908,11 @@ struct Engine {
         read_norm(rd_out, norm_out, hf);
         dumps.dev("final_normed", hf, {(size_t)nD});
         if (want) {                                          // the head: BF16 weights, float32 result
-            mul(head, hf, logits, false);
+            tk(T_REST); mul(head, hf, logits, false);
             CK(cudaMemcpy(hlogits.data(), logits, (size_t)nV * sizeof(float), cudaMemcpyDeviceToHost));
-            dumps.host("logits", hlogits.data(), nV);
+            dumps.host("logits", hlogits.data(), nV); tk(T_HEAD);
         }
-        CK(cudaDeviceSynchronize());
+        CK(cudaDeviceSynchronize()); tk(T_REST);
     }
     // The tokens `ids`, continuing after everything given before; the logits of the last one are left in hlogits.
     void forward(const std::vector<int> &ids, const std::string &dump_dir, bool all_logits) {
@@ -937,6 +942,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-act-quant") e.act_quant = false;
         else if (a == "--no-kv-quant") e.kv_quant = false;
         else if (a == "--verify") verify = true;
+        else if (a == "--time") e.timing = true;
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
     }
     if (prompt.empty()) { fprintf(stderr, "no token ids (--ids a,b,c)\n"); return 1; }
@@ -945,18 +951,23 @@ int main(int argc, char **argv) {
     e.setup((int)prompt.size() + std::max(greedy, 0));
     const auto t1 = std::chrono::steady_clock::now();
     e.forward(prompt, dump, all_logits);
+    const auto tp = std::chrono::steady_clock::now(); std::vector<double> at;   // when each greedy token was chosen
     std::vector<int> out;
     for (int n = 0;; ++n) {
         const int top = std::min(5, nV); std::vector<int> ix(nV); for (int i = 0; i < nV; ++i) ix[i] = i;
         std::partial_sort(ix.begin(), ix.begin() + top, ix.end(), [&](int a, int b) { return e.hlogits[a] > e.hlogits[b] || (e.hlogits[a] == e.hlogits[b] && a < b); });
         printf("after %d tokens: top", e.n_seen); for (int k = 0; k < top; ++k) printf(" %d:%.4f", ix[k], e.hlogits[ix[k]]); printf("\n");
         if (n >= greedy) break;
-        out.push_back(ix[0]);
+        out.push_back(ix[0]); at.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - tp).count());
         char sub[32]; snprintf(sub, sizeof sub, "\\gen%03d", n);
         e.forward({out.back()}, dump.empty() ? std::string() : dump + sub, false);
     }
     if (!out.empty()) { printf("greedy: "); for (size_t i = 0; i < out.size(); ++i) printf(i ? ",%d" : "%d", out[i]); printf("\n"); }
     const auto t2 = std::chrono::steady_clock::now();
+    if (at.size() > 1) fprintf(stderr, "m5: prompt of %d tokens in %.3f s (%.2f tokens/s); first token %.3f s after start; then %d tokens in %.3f s (%.3f tokens/s)\n", (int)prompt.size(),
+        std::chrono::duration<double>(tp - t1).count(), prompt.size() / std::chrono::duration<double>(tp - t1).count(), std::chrono::duration<double>(tp - t0).count() + at[0], (int)at.size() - 1, at.back() - at[0], (at.size() - 1) / (at.back() - at[0]));
+    if (e.timing) { static const char *nm[Engine::T_N] = {"gdp", "attention", "dense ffn", "router and projections", "experts to the card", "expert products", "shared expert", "head", "rest"}; double all = 0; for (const double v : e.tsum) all += v;
+        for (int c = 0; c < Engine::T_N; ++c) fprintf(stderr, "m5: %-24s %8.3f s  %5.1f %%  %7.2f ms a token\n", nm[c], e.tsum[c], 100 * e.tsum[c] / all, 1e3 * e.tsum[c] / e.n_seen); }
     fprintf(stderr, "m5: loaded in %.1f s, %d tokens in %.1f s\n", std::chrono::duration<double>(t1 - t0).count(), e.n_seen, std::chrono::duration<double>(t2 - t1).count());
     return 0;
 }

@@ -89,6 +89,35 @@ With the rounding off in both (`--no-bf16 --no-act-quant --no-kv-quant`, 22:22 t
 Largest difference in the logits 5.4e-4 (relative 1.7e-5), in the final normed state 3.2e-3 (relative 2.2e-5). So
 what separates the two runs with the rounding on is the rounding's own flips and nothing else.
 
+## Speed of this first version (2026-12-19, 22:48 to 23:04)
+
+This version exists to be right, not fast: one token at a time, sums in double precision, the routed experts copied
+from the release's files for every token. The numbers say where it stands, nothing more. One stream, greedy, rounding
+on, RTX 5090, nothing else running; the command-line tool, not a server.
+
+| What | Result |
+|---|---|
+| Writing, the four fixed prompts, 64 tokens each, three rounds, time after the first token | median 2.54 tokens/s, 2.48 to 2.61 (rounds 2 and 3 alone: median 2.55; round 1 was 1 to 3 % slower and began while another job used the CPU) |
+| Reading a prompt of 912 tokens | 2.88 tokens/s (316 s); 2.0 to 2.3 on prompts of 6 to 28 tokens |
+| From start to the first token, 28-token prompt | 20 to 23 s: 8.2 to 10.4 s to load `m5.bin` and set up, 12 s for the prompt |
+| Memory on the card at most | 8.7 GB with 1.1 GB of other use (7.20 GB of weights) |
+
+The three rounds wrote the same tokens for every prompt.
+
+Where a token's 398 ms go (`--time`, prompt 1, 92 tokens; each stage then waits for the card):
+
+| Stage | ms a token | Share |
+|---|---|---|
+| Expert products (280 experts, two products each) | 139 | 35 % |
+| Experts from the files to the card (0.94 GB a token; file cache warm) | 106 | 27 % |
+| GDP mixers (32) | 73 | 18 % |
+| Shared experts (28) | 23 | 6 % |
+| Head (262,144 rows) | 17 | 4 % |
+| Routers and latent projections | 16 | 4 % |
+| Sparse attention (8) | 10 | 2 % |
+| Dense feed-forward (4) | 7 | 2 % |
+| Rest | 5 | 1 % |
+
 ## Commands
 
     python -I tools/make_tok.py <release> <packed>
