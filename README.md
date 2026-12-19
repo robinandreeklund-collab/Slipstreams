@@ -422,8 +422,11 @@ on the command line that builds the server: without them it does not compile.
 Tool calls draft with weights of their own when there are any: `ENGINE_TOOLDRAFT=<packed drafter dir>`, or the folder
 `<drafter dir>-tools` when it exists (empty: off), holds a second set for the same drafter, trained on tool calls. The two sets
 change places on the card (135 MB) when a request with tools begins, alone or among others; the reply is the same with either.
-On BFCL requests, one at a time over HTTP: 1,065 tokens/s with the model's own MTP head, 1,296 with such a set (2026-12-19).
-Ours is not published; without one, requests with tools draft with the MTP head as before.
+Request by request, one at a time over HTTP against the MTP head (mean of the pairs, 95 % interval): BFCL +26.9 ± 2.7 %, agentic turns
++12.4 ± 3.3 %, everyday +0.15 ± 0.15 % (2026-12-19, commit 52c9a6c). The MTP head is not loaded beside such a set.
+The weights: [drafter-tools-1](https://github.com/robinandreeklund-collab/Slipstreams/releases/tag/drafter-tools-1); put the files in
+`<drafter dir>-tools` and the server finds them. `tools/drafter/` has the scripts that made them. Without a set, requests with
+tools draft with the MTP head.
 
 Tool calls: the model writes every argument as text, so the tool's JSON schema decides its type (`True` for a boolean is
 `true`, `12345` for a string stays a string). With `"stream": true` a call goes out as it is written: the name, strings as
@@ -513,6 +516,7 @@ without a GPU.
 | `engine/net.h` | The network thread both servers share |
 | `engine/q4.cu` | The Qwen4 forward pass |
 | `engine/tok.h`, `engine/chat_q4.h`, `engine/json.h` | Tokenizer, Qwen4 chat protocol, JSON |
+| `tools/drafter/` | The drafter's second weight set, for tool calls: data, training, packing |
 | `engine/pack.py`, `engine/pack_q.py`, `engine/pack_q4.py` | Packers: MLX 4-bit, own format for Qwen3.5, own format for Qwen4 |
 | `engine/qformat.py` | The weight format in Python |
 | `ref/` | Numpy reference of Qwen3.5 and reference token files |
