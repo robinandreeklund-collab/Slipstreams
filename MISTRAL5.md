@@ -118,6 +118,40 @@ Where a token's 398 ms go (`--time`, prompt 1, 92 tokens; each stage then waits 
 | Dense feed-forward (4) | 7 | 2 % |
 | Rest | 5 | 1 % |
 
+## How unevenly the experts are used (from the 912-token run, `tools/m5_experts.py`)
+
+The card has room for about 45 % of the routed experts (230 of 512 a layer). A chosen expert that is not there has
+to come from host memory, 3.3 MB each. Counted on the forced text's 912 tokens, 280 choices a token:
+
+| Share of experts, most used first | Share of the choices they take, by layer: smallest, median, largest |
+|---|---|
+| 20 % | 45 %, 73 %, 82 % |
+| 30 % | 58 %, 85 %, 92 % |
+| 45 % | 74 %, 94 %, 98 % |
+| 60 % | 85 %, 98.5 %, 99.9 % |
+
+Choices a token that are not on the card with 45 % kept there, mean and 90th percentile:
+
+| How the kept set is chosen | Not on the card | At an assumed 20 GB/s |
+|---|---|---|
+| By use in this same text (the answer is in the question) | 24.5 (8.7 %), p90 47 | 4.1 ms, p90 7.9 |
+| On the first half, tried on the second | 71.3 (25.5 %), p90 160 | 11.9 ms, p90 26.7 |
+| On the other kinds of text, tried on: prose, Swedish, recipe | 40 to 49 (14 to 17 %) | 6.6 to 8.1 ms |
+| ... tried on arithmetic | 62.9 (22.5 %) | 10.5 ms |
+| ... tried on code | 125.2 (44.7 %) | 20.9 ms |
+| The most recently used kept, second half | 29.3 (10.5 %), p90 53.5 | 4.9 ms, p90 8.9 |
+| ... by kind: Swedish 18.8, recipe 22.5, arithmetic 24.9, prose 26 to 35, code 40.7 | 6.7 to 14.5 % | 3.1 to 6.8 ms |
+
+A fixed set chosen beforehand fits the text it was chosen on and misses badly on another kind (code: 45 %); keeping
+the most recently used holds 7 to 15 % for every kind. With the 5 to 8 ms estimated for everything else, bringing the
+missing experts over at 20 GB/s gives about 78 to 101 tokens/s for the recently-used rule and 50 to 59 for the fixed
+set tried on new text. So 125 to 200 tokens/s is not reached by copying alone; it needs the missing experts'
+products done where the weights are (on the CPU), or fewer bytes an expert.
+
+This is a small sample: 912 tokens of one mixed text, in which a layer leaves 4 to 195 of its 512 experts unused.
+A measure to stand on needs tens of thousands of tokens of real chats, with the model's own thinking, across languages
+and code, and the transfer rate measured on this machine instead of assumed.
+
 ## Commands
 
     python -I tools/make_tok.py <release> <packed>
