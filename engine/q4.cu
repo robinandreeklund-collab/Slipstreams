@@ -650,10 +650,12 @@ __global__ void k4_cdone_last(const Seg *segs, const Col *cc, const int *cpick, 
 // The gate's norm in that form: sixteen blocks a column (two rotation groups of eight pieces). A block reads the
 // whole group - it needs every piece for its row of the upper factor anyway - so it has both residual streams'
 // sums of squares without waiting for another block, and writes the normed values of its own piece to hn.
-__global__ void k4_mix_in_w(const float *hs, const float *hcn, float *hn, const float *sign, signed char *x8, float *xtw) {
+// P: pieces a block. At one, 80 columns are 1,280 blocks where the card holds 680: two waves of them.
+template <int P = 1>
+__global__ void __launch_bounds__(128) k4_mix_in_w(const float *hs, const float *hcn, float *hn, const float *sign, signed char *x8, float *xtw) {
     constexpr int G = K4 / 2, M = G / 512, MS = nH / 512;      // MS: pieces a residual stream
-    __shared__ __align__(16) float xs[512]; __shared__ float wsum[2][4]; __shared__ int qmax;
-    const int b = blockIdx.x / (2 * M), gq = blockIdx.x / M % 2, j = blockIdx.x % M, i0 = threadIdx.x * 4, warp = threadIdx.x >> 5;
+    __shared__ __align__(16) float xs[512]; __shared__ float wsum[2][4]; __shared__ int qmax[P];
+    const int b = blockIdx.x / (2 * M / P), gq = blockIdx.x / (M / P) % 2, j0 = blockIdx.x % (M / P) * P, i0 = threadIdx.x * 4, warp = threadIdx.x >> 5;
     const size_t base = (size_t)b * K4 + (size_t)gq * G;
     float4 a[M], c[M], g[M];
     #pragma unroll
@@ -670,16 +672,22 @@ __global__ void k4_mix_in_w(const float *hs, const float *hcn, float *hn, const 
     __syncthreads();
     const float inv[2] = {1.0f / sqrtf(((wsum[0][0] + wsum[0][1]) + (wsum[0][2] + wsum[0][3])) / nH + eps),
                           1.0f / sqrtf(((wsum[1][0] + wsum[1][1]) + (wsum[1][2] + wsum[1][3])) / nH + eps)};
-    float v[4] = {0, 0, 0, 0};
     #pragma unroll
     for (int m = 0; m < M; ++m) {
         const float iv = inv[m / MS];
-        const float4 n = make_float4(a[m].x * iv * c[m].x, a[m].y * iv * c[m].y, a[m].z * iv * c[m].z, a[m].w * iv * c[m].w);
-        if (m == j) *(float4 *)(hn + base + m * 512 + i0) = n;
-        const float sg = (__popc(j & m) & 1) ? -1.0f : 1.0f;
-        v[0] = fmaf(n.x * g[m].x, sg, v[0]); v[1] = fmaf(n.y * g[m].y, sg, v[1]); v[2] = fmaf(n.z * g[m].z, sg, v[2]); v[3] = fmaf(n.w * g[m].w, sg, v[3]);
+        a[m] = make_float4(a[m].x * iv * c[m].x, a[m].y * iv * c[m].y, a[m].z * iv * c[m].z, a[m].w * iv * c[m].w);
+        if (m / P == j0 / P) *(float4 *)(hn + base + m * 512 + i0) = a[m];
     }
-    rot512_round(v, xs, &qmax, x8 + base + j * 512, xtw + (size_t)b * XTW + (gq * M + j) * 2);
+    #pragma unroll
+    for (int p = 0; p < P; ++p) {
+        const int j = j0 + p; float v[4] = {0, 0, 0, 0};
+        #pragma unroll
+        for (int m = 0; m < M; ++m) {
+            const float4 n = a[m]; const float sg = (__popc(j & m) & 1) ? -1.0f : 1.0f;
+            v[0] = fmaf(n.x * g[m].x, sg, v[0]); v[1] = fmaf(n.y * g[m].y, sg, v[1]); v[2] = fmaf(n.z * g[m].z, sg, v[2]); v[3] = fmaf(n.w * g[m].w, sg, v[3]);
+        }
+        rot512_round(v, xs, qmax + p, x8 + base + j * 512, xtw + (size_t)b * XTW + (gq * M + j) * 2);
+    }
 }
 // k4_mix_in_w for a wide launch: a block has a whole rotation group and makes all its eight pieces. There each of the
 // eight blocks read the whole group, normed it and kept an eighth: 256 KB read for 32 KB of residual streams. A block goes
@@ -3053,6 +3061,7 @@ struct Engine4 {
     int mmwide = getenv("Q4_MMWIDE") ? atoi(getenv("Q4_MMWIDE")) : 8;   // the experts' products too
     int partw = getenv("Q4_PARTW") ? atoi(getenv("Q4_PARTW")) : 8;   // launches wider than this: the prompt's form of the attention
     int gdnl = getenv("Q4_GDNL") ? atoi(getenv("Q4_GDNL")) : 8;            // threads a column of the state in a wide launch (4: k4_gdn_lazyr)
+    int mi2 = getenv("Q4_MI2") ? atoi(getenv("Q4_MI2")) : 32;   // wider than that: the gate's norm two pieces a block
     int nww = getenv("Q4_NWW") ? atoi(getenv("Q4_NWW")) : 128;   // wider than that: the gate's norm a block a rotation group
     int cl4max = getenv("Q4_CL4") ? atoi(getenv("Q4_CL4")) : 5;   // 1 to 4 columns faster so (2.42 -> 2.38, 3.04 -> 2.93, 3.41 -> 3.33, 3.48 -> 3.44 ms a launch), six even, eight slower
     // Jobs of eight there can be: an expert's last is all that can be short of eight columns. And a launch's attention goes
@@ -3341,7 +3350,8 @@ struct Engine4 {
             else if (wf && wb == 1) k4_mix_in_wf<1, 1><<<B, 128, 0, s>>>(hs, h.hcn, hinv, h.mix.sign, x8, xtw, B, inj, yout, nullptr, nullptr, nullptr, nullptr);
             else if (wf) k4_mix_in_wf<0, 1><<<B, 128, 0, s>>>(hs, h.hcn, hinv, h.mix.sign, x8, xtw, B, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
             else if (wr && B > nww) k4_mix_in_ww<<<(B + MCW - 1) / MCW * 2, 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtw, B);
-            else if (wr) k4_mix_in_w<<<B * (K4 / 512), 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtw);
+            else if (wr && B > mi2) k4_mix_in_w<2><<<B * (K4 / 1024), 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtw);
+            else if (wr) k4_mix_in_w<1><<<B * (K4 / 512), 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtw);
             else if (grp && wb == 1) k4_mix_in_g<1><<<B * 2, K4 / 16, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtg, inj, yout, nullptr, nullptr, nullptr, nullptr);
             else if (grp && wb == 2) k4_mix_in_g<2><<<B * 2, K4 / 16, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtg, inj, yd, wsel, loc, ysh, sgw);
             else if (grp) k4_mix_in_g<0><<<B * 2, K4 / 16, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtg, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
@@ -3791,7 +3801,7 @@ struct Engine4 {
         Lay &l = L[li]; const Hyper &h = l.a;
         const auto once = [&](auto fn) { fn(); CK(cudaStreamSynchronize(s)); };
         bench1("empty kernel", [&] { k4_advance<<<1, 32, 0, s>>>(posd, hold, 0); });
-        if (wrot()) { bench1("gate: norm", [&] { k4_mix_in_w<<<B * (K4 / 512), 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtw); });
+        if (wrot()) { bench1("gate: norm", [&] { k4_mix_in_w<1><<<B * (K4 / 512), 128, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtw); });
                       bench1("gate: down product", [&] { mmg(h.mix, x8, xtw, ymix, MIXN, K4 / 512, XTW); }); }
         bench1("gate: norm (one block a group)", [&] { k4_mix_in_g<0><<<B * 2, K4 / 16, 0, s>>>(hs, h.hcn, hn, h.mix.sign, x8, xtg, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr); });
         bench1("gate: down product (2 groups)", [&] { mmg(h.mix, x8, xtg, ymix, MIXN); });
