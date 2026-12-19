@@ -84,6 +84,7 @@ __device__ __noinline__ void choose_slow(const float *score, int *list, int b, i
         pre = pick;
         __syncthreads();
     }
+    static_assert(aMOST <= 256 * 256, "keep has 256 marks a thread, 65,536 blocks in all");   // the longest context (Engine4) is exactly that many
     const int per = (done + 255) / 256, i0 = t * per, want = left, nt = ties; unsigned keep[8] = {}; int n = 0;
     for (int j = 0; j < per && i0 + j < done; ++j) {
         const unsigned u = bits(i0 + j); bool k = u > pre;
