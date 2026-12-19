@@ -3384,11 +3384,11 @@ struct Engine4 {
     int g16wc = getenv("Q4_G16WC") ? atoi(getenv("Q4_G16WC")) : 2; bool g16rg = !getenv("Q4_G16RG") || atoi(getenv("Q4_G16RG")); float *g16t = nullptr;   // a wide launch in two kernels
     GSeg *g16s = nullptr; int2 *g16i = nullptr; GPack *g16p = nullptr; GCoef *g16c = nullptr; Sty *g16S = nullptr;
     size_t gdn_words() const { return g16 ? (size_t)gSW : (size_t)mslot * gVH * gLD * gLD; }
-    bool lazy = sizeof(Sty) == 4 && mslot == 1 && !getenv("Q4_NOLAZY"); Pend *pendd = nullptr, *hpend = nullptr; int lanes = 1, lpar[16] = {0};   // lanes: how many sequences may have guesses pending at once, set before load
+    bool lazy = sizeof(Sty) == 4 && mslot == 1 && !getenv("Q4_NOLAZY"); Pend *pendd = nullptr, *hpend = nullptr; int lanes = 1, lpar[64] = {0};   // lanes: how many sequences may have guesses pending at once, set before load
     void seg_rows(int col0, const int *t, int n, int p1, int p2) {   // chunk_seg's rows, when it left them (rows_later)
         for (int i = 0; i < n; ++i) { rows_put(col0 + i, t[i], p1, p2); p2 = p1; p1 = t[i]; }
     }
-    void chunk_draft(int seg, int np, bool commit = false, int lane = 0) { lpar[lane] ^= 1; hpend[seg] = Pend{np, lpar[lane], commit ? 1 : 0, lane}; }
+    void chunk_draft(int seg, int np, bool commit = false, int lane = 0) { if ((unsigned)lane >= 64) { fprintf(stderr, "lane %d: room for 64\n", lane); exit(1); } lpar[lane] ^= 1; hpend[seg] = Pend{np, lpar[lane], commit ? 1 : 0, lane}; }
     cudaStream_t s0 = nullptr, s2 = nullptr, s3 = nullptr; std::vector<cudaEvent_t> evs; size_t evn = 0;
     // Q4_WARM: blocks a warm launch, 0 for none. Q4_WARMN: how many layers ahead.
     // Sixteen blocks, measured: four is far too few to cover the bytes before the layer wants them and the join at
