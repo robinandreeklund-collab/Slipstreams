@@ -152,6 +152,29 @@ This is a small sample: 912 tokens of one mixed text, in which a layer leaves 4 
 A measure to stand on needs tens of thousands of tokens of real chats, with the model's own thinking, across languages
 and code, and the transfer rate measured on this machine instead of assumed.
 
+## Towards speed
+
+Every step is tried with the measure before a speed is counted: rounding off 912 of 912, rounding on at the floor.
+
+### Step 1: float32 sums in the products, experts kept on the card (2026-12-20, 00:09 to 00:20)
+
+Build option `-DM5_FLOAT_SUMS` (the double build stays the exact form). The card keeps as many experts a layer as
+fit with 2 GB left free (245 of 512 here, 22.9 GB); a chosen expert without a place replaces the one used longest ago.
+
+| Check | Result |
+|---|---|
+| Tiny model, 5 places a layer so that experts are replaced, double and float32 | 212 tensors within 1e-5 and 1e-4 of the reference, the same greedy tokens |
+| Real model, double sums with the cache, rounding on, 912 tokens | the same bits as the build without the cache |
+| Real model, float32 sums, rounding off | 912 of 912, KLD 0.00000; logits within 1.5e-3 (relative 4.8e-5) |
+| Real model, float32 sums, rounding on | 875 of 912 (95.94 %), KLD mean 0.01023, median 0.00409 (floor 94.85 %, 0.00958) |
+| Writing, four prompts, 64 tokens, two rounds | median 12.3 tokens/s, 11.2 to 14.5 (was 2.54; forecast 6 to 12) |
+| Reading the 912-token text | 17 to 19 tokens/s (was 2.88) |
+| Memory on the card at most | 30.6 GB |
+
+A token's 102 ms now: experts to the card 58 (19.5 % of the choices in a 92-token run that starts with an empty
+cache, 1.06 ms an expert, which is 3.1 GB/s from the mapped files), expert products 19, GDP 10, routers 4,
+attention 3, shared experts 2, head 1, rest 5. Over the 912-token text 9.9 % of the choices are brought over.
+
 ## Commands
 
     python -I tools/make_tok.py <release> <packed>
