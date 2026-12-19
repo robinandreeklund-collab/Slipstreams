@@ -33,7 +33,8 @@
 // arithmetic is the same to the bit.
 // Every kernel releases the next one as soon as its own wait is over (not before it: placed several deep they were slower). A
 // step 2,420 -> 2,326 us against the rule before, which let only grids of one block a multiprocessor release early. In a wide
-// launch the blocks that only wait take room from the work, so the graphs of more than Q4_PDLB columns keep ordinary edges.
+// launch the blocks that only wait take room from the work, so the graphs of more than Q4_PDLB columns keep ordinary edges,
+// those of drafted rounds only above Q4_PDLR: 64 to 104 columns at 32 streams, 1.8 % more tokens a second of everyday text.
 // A kernel must not leave a block before its wait: the one after next may read what the kernel before wrote.
 // Q4_PDL, Q4_PDLC, D_PDL=0: ordinary edges in a step's, a chunk's or the drafter's graphs.
 // Asking for a product's first weights before the wait (V2_PDLW=1) costs registers and gave the gain back.
@@ -45,10 +46,10 @@
 #include <iterator>
 
 // kind: 0 a step, 1 a chunk (a launch of many columns), 2 the drafter's passes; Q4_PDL, Q4_PDLC, D_PDL switch each.
-static void pdl_edges(cudaGraph_t g, int kind = 0, int cols = 1) {
+static void pdl_edges(cudaGraph_t g, int kind = 0, int cols = 1, bool round = false) {
     static const char *nm[3] = {"Q4_PDL", "Q4_PDLC", "D_PDL"};
     if (getenv(nm[kind]) && !atoi(getenv(nm[kind]))) return;
-    static const int most = getenv("Q4_PDLB") ? atoi(getenv("Q4_PDLB")) : 64; if (cols > most) return;
+    static const int most = getenv("Q4_PDLB") ? atoi(getenv("Q4_PDLB")) : 64, mostr = getenv("Q4_PDLR") ? atoi(getenv("Q4_PDLR")) : 128; if (cols > (round ? mostr : most)) return;
     size_t n = 0; CK(cudaGraphGetEdges(g, nullptr, nullptr, nullptr, &n));
     std::vector<cudaGraphNode_t> f(n), t(n); std::vector<cudaGraphEdgeData> d(n);
     CK(cudaGraphGetEdges(g, f.data(), t.data(), d.data(), &n));

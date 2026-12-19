@@ -579,7 +579,7 @@ struct Server4 {
         e.picks = H > 0 && I > 0; e.chunk(H); e.picks = false;
         if (cgate_on) { q4::k4_bump<<<1, 32, 0, e.s>>>(cctr_dev); e.cgate = e.cctr = nullptr; }
         CK(cudaStreamWaitEvent(e.s, dr.jev, 0)); e.tap_hook = nullptr;
-        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B, I == 0); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         e.ntap = 0;
         { const double gm = ms(gt0, clk::now()); graph_ms += gm; if (getenv("ENGINE_ROUNDLOG")) fprintf(stderr, "[graph] lgraphs %d made in %.0f ms (%zu of them)\n", k, gm, lgraphs.size() + 1); }
         return lgraphs[k] = ge;
