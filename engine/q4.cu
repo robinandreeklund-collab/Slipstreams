@@ -2949,7 +2949,7 @@ struct Engine4 {
         hs = z<float>(std::max((size_t)N8 * K4, half ? (size_t)B8 * K4 / 2 : 0)); hn = z<float>((size_t)(hnlean && wfw ? std::min(B8, std::max(widex, NS) + 8) : T8) * K4); hinv = z<float>((size_t)B8 * nHC); xf = z<float>((size_t)B8 * nH); inj = z<float>(B8 * nHC); xt = z<float>(B8 * 2);
         const int kmax = std::max(std::max(K4, gOUT), aOUT), pmax = std::max(gNIN, aNQKV);
         x8 = z<signed char>((size_t)B8 * kmax); ymix = z<float>((size_t)B8 * MIXN); mixa = z<uint2>((size_t)B8 / 8 * UPK * 32); mpart = z<float>((size_t)T8 * (K4 / 512) * MIXN); proj = z<float>((size_t)T8 * pmax); yout = z<float>((size_t)T8 * nH);
-        ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); const int hB = std::max((NS + 7) / 8 * 8, std::min(B8, 512)); logits = z<float>((size_t)hB * nV); tops = z<Top>((size_t)hB * (nV / 16));   // the head is never put on more columns
+        ysgu = z<float>((size_t)B8 * 2 * mSI); ysh = z<float>((size_t)B8 * nH); const int hB = std::max((NS + 7) / 8 * 8, std::min(B8, 512)); logits = z<float>((size_t)hB * nV); topn = hB; tops = z<Top>((size_t)hB * (nV / 16));   // the head is never put on more columns
         x8s = z<signed char>((size_t)B8 * mSI); xts = z<float>(B8 * 2); loc = z<int>(J); njobs = z<int>(8); lst = z<int>((size_t)mE * B8); wmask = z<unsigned>((size_t)TMAX * mE * 2); wcnt = z<unsigned short>((size_t)mE * TMAX); wpre = z<unsigned short>((size_t)mE * TMAX); wbase = z<int>(mE); wjob = z<WJob>(wide_cap(B8, 4) + 1);
         if (g16) {
             // Room for the groups a launch can have. They go by its segments far more than by its columns, and a wide launch has few
@@ -3224,13 +3224,19 @@ struct Engine4 {
     // rows: only the head's first rows (a multiple of 16; the drafter's vocabulary), the sets still nV / 16 apart.
     // gl: the sets of sixteen rows to run over (nl of them), in place of all: the result of list entry i goes to set
     // slot i, with the rows' own ids (k_mmq's glist).
-    void head_top(const signed char *x, const float *xtp, Top *top, int B8 = 0, int rows = 0, const int *gl = nullptr, int nl = 0) {
+    // Q4_HSHMIN: from this many columns the head goes by 32 of them a block, the last block with some empty (topn: the columns there is
+    // room for). The unpacking is most of its work: eight columns a block took 0.55 ms for 80. Q4_HSH=1: always eight.
+    int hsh = getenv("Q4_HSH") ? atoi(getenv("Q4_HSH")) : 4, hshmin = getenv("Q4_HSHMIN") ? atoi(getenv("Q4_HSHMIN")) : 40, topn = 0;
+    void head_top(const signed char *x, const float *xtp, Top *top, int B8 = 0, int rows = 0, const int *gl = nullptr, int nl = 0, int room = 0) {
         if (!B8) B8 = this->B8;
+        if (hsh >= 4 && B8 >= hshmin && (B8 + 31) / 32 * 32 <= room) B8 = (B8 + 31) / 32 * 32;
         const QT &M = head; const int ng = M.K / 512, NN = gl ? nl * 16 : rows ? rows : M.N;
         const int KT = M.K / 512, SL = std::min(KT, Q4_SLMAX), RW = std::max(1, (B8 > 8 ? 16 : mmw) / SL), grid = (NN + RW * 16 - 1) / (RW * 16) * (B8 / 8);
-        const size_t sm = (size_t)RW * SL * 32 * 16;
-#define Q4MT(C) k_mmq<C, 1, 1, 1, 0, 1><<<grid, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, (float *)top, gl ? M.N : NN, M.K, B8 / 8, RW, SL, nV / 16, 0, Pre1{}, 0, 0, ng, XTW, gl)
-        if (M.code == 2) Q4MT(2); else if (M.code == 3) Q4MT(3); else Q4MT(4);
+        const int no = hsh >= 4 && B8 % 32 == 0 ? 4 : 1; const size_t sm = (size_t)RW * SL * 32 * 16 * no;
+#define Q4MT1(C, O) k_mmq<C, O, 1, 1, 0, 1><<<grid / O, RW * SL * 32, sm, s>>>(M.T, x, xtp, M.srow, (float *)top, gl ? M.N : NN, M.K, B8 / 8 / O, RW, SL, nV / 16, 0, Pre1{}, 0, 0, ng, XTW, gl)
+#define Q4MT(C) { if (no == 4) Q4MT1(C, 4); else if (no == 2) Q4MT1(C, 2); else Q4MT1(C, 1); }
+        if (M.code == 2) Q4MT(2) else if (M.code == 3) Q4MT(3) else Q4MT(4)
+#undef Q4MT1
 #undef Q4MT
     }
     // The product of what the last rounding left in x8: with the wide rotation a scale a piece of 512 (xtw), else
@@ -3518,7 +3524,7 @@ struct Engine4 {
         if (lastc) k4_lastcol<<<1, std::max(head.K / 16, XTW), 0, s>>>(cseg, x8, xtw, head.K);
         const bool lastm = with_head && !lastc && picks; if (lastm) k4_lastcols<<<csegs + 1, std::max(head.K / 16, XTW), 0, s>>>(cseg, ccol, pcol, x8, xtw, head.K, csegs, heads);
         if (with_head) {
-            run("head product", [&] { if (toph()) head_top(x8, xtw, tops, (heads + 7) / 8 * 8); else pm(head, logits, nV, (heads + 7) / 8 * 8); });
+            run("head product", [&] { if (toph()) head_top(x8, xtw, tops, (heads + 7) / 8 * 8, 0, nullptr, 0, topn); else pm(head, logits, nV, (heads + 7) / 8 * 8); });
             run("argmax", [&] { if (sampled) draw(heads, lastm ? pcol : ccol, lastc ? cseg : nullptr, cpick); else if (toph()) k_argmax_only<<<heads, 1024, 0, s>>>(tops, nV / 16, cpick); else k4_argmax<<<heads, 1024, 0, s>>>(logits, cpick); });
             if (cin_k) k4_cout<<<(heads + 255) / 256, 256, 0, s>>>(cpick, hpick_d, heads);
             else CK(cudaMemcpyAsync(hpick, cpick, heads * sizeof(int), cudaMemcpyDeviceToHost, s));

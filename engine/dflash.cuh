@@ -707,7 +707,7 @@ struct Drafter {
         if (nhot) CK(cudaMemcpyAsync(mark.data(), hmark, mark.size() * sizeof(int), cudaMemcpyDeviceToHost, e->s));
         CK(cudaStreamSynchronize(e->s));
     }
-    Top *tops = nullptr; bool toph_want = !getenv("D_TOPH") || atoi(getenv("D_TOPH"));   // D_TOPH=0: the head writes its logits and the candidates are picked from them
+    int topn = 0; Top *tops = nullptr; bool toph_want = !getenv("D_TOPH") || atoi(getenv("D_TOPH"));   // D_TOPH=0: the head writes its logits and the candidates are picked from them
     signed char *a8 = nullptr; float *at = nullptr;
     int *tokd = nullptr, *posd = nullptr, *pickd = nullptr;
     float *confd = nullptr, *hconf = nullptr;               // a guess's share among its candidates
@@ -776,7 +776,7 @@ struct Drafter {
             CK(cudaEventCreateWithFlags(&fev, cudaEventDisableTiming)); CK(cudaEventCreateWithFlags(&jev, cudaEventDisableTiming));
         }
         for (int i = 0; i < dL; ++i) { ctxK[i] = z<float>((size_t)lanes * dMAXC * dKV); ctxV[i] = z<float>((size_t)lanes * dMAXC * dKV); }
-        logits = z<float>((size_t)dBLOCK * (size_t)nV); tops = z<Top>((size_t)nP * (nV / 16));
+        logits = z<float>((size_t)dBLOCK * (size_t)nV); topn = nP; tops = z<Top>((size_t)nP * (nV / 16));
         x8 = z<signed char>((size_t)nP * dH); xt = z<float>((size_t)nP * 2); xtw = z<float>((size_t)nP * XTW);
         a8 = z<signed char>((size_t)nP * dI); at = z<float>((size_t)nP * 2);
         confd = z<float>(nP);
@@ -1131,7 +1131,7 @@ struct Drafter {
         if (fz && toph) d_emit_f<0><<<blk * (dH / 512), 128, 0, s>>>(hd, outn, nullptr, hn, e->head.sign, x8, xtw);
         else d_norm<<<dim3(blk, dNSPL), 512, 0, s>>>(hd, outn, hn, dH);
         if (dm) dump("final.bin", hn, (size_t)dBLOCK * dH);
-        if (toph) { if (!fz) k4_emit_w<dH><<<blk * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, blk, voc, hotd, nhot); }
+        if (toph) { if (!fz) k4_emit_w<dH><<<blk * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, blk, voc, hotd, nhot, topn); }
         else prod(e->head, hn, blk, logits, nV);            // the target's own head, shared
         tick(3);
         if (selector) {                                     // top candidates a position, then the walk through them
