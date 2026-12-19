@@ -1068,16 +1068,21 @@ struct Server4 {
             R.lane[Q] = s.lane; R.pos[Q] = s.pos; R.col[Q] = d.col; R.k[Q] = d.ng; for (int i = 0; i <= d.ng; ++i) R.tok[Q][i] = d.t[i];
             s.prop = Q++;
         }
-        struct Put { int b, col, n, p1, p2, from; }; std::vector<Put> put; int col = H, spare = T - H;
+        struct Put { int b, col, n, p1, p2, from, past; }; std::vector<Put> put; int col = H, spare = T - H;
         if (!pen.empty()) {
-            const int per = std::max(1, spare / (int)pen.size()); std::vector<int> take(pen.size());
-            for (size_t k = 0; k < pen.size(); ++k) { take[k] = std::min({left_of(slots[pen[k]]), per, spare}); spare -= take[k]; }
-            for (size_t k = 0; k < pen.size() && spare > 0; ++k) { const int more = std::min(left_of(slots[pen[k]]) - take[k], spare); take[k] += more; spare -= more; }
+            const int per = std::max(1, spare / (int)pen.size()); std::vector<int> take(pen.size()), hold(pen.size());
+            const auto to_read = [&](size_t k) { const Slot4 &s = slots[pen[k]]; return hold[k] ? (int)s.run->job->prompt.size() - 1 - s.fed : left_of(s); };
+            for (size_t k = 0; k < pen.size(); ++k) hold[k] = leave ? 0 : std::max(0, past_mark(slots[pen[k]]) - 1);   // how far the mark is from this launch's end, which leaves the last token for the next
+            for (size_t k = 0; k < pen.size(); ++k) { take[k] = std::min({to_read(k), per, spare}); spare -= take[k]; }
+            for (size_t k = 0; k < pen.size() && spare > 0; ++k) { const int more = std::min(to_read(k) - take[k], spare); take[k] += more; spare -= more; }
             for (size_t k = 0; k < pen.size(); ++k) {
-                const int b = pen[k], n = take[k]; if (n <= 0) continue;
-                Slot4 &s = slots[b]; const std::vector<int> &p = s.run->job->prompt; const int np = (int)p.size();
+                const int b = pen[k]; Slot4 &s = slots[b]; int n = take[k], past = n == to_read(k) ? hold[k] : 0;
+                if (hold[k] && !past && s.fed + n > s.mark) n = s.mark - s.fed;   // not to the end: stop at the mark as before
+                if (n <= 0) continue;
+                const std::vector<int> &p = s.run->job->prompt; const int np = (int)p.size();
                 e.chunk_seg(seg++, b, s.pos, p.data() + s.fed, n, col, s.p1, s.p2, 0);
-                put.push_back(Put{b, col, n, s.p1, s.p2, s.fed}); s.prop = -1;
+                if (past) e.chunk_hold(seg - 1, past);
+                put.push_back(Put{b, col, n, s.p1, s.p2, s.fed, past}); s.prop = -1;
                 if (s.lane >= 0 && np - 1 - (s.pos + n) < D_WINDOW) for (int i = 0; i < n; ++i) dr.hlane[col + i] = s.lane;
                 for (int i = 0; i < n; ++i) { s.p2 = s.p1; s.p1 = p[s.fed + i]; }
                 s.fed += n; s.pos += n; col += n; nprompt += n;
@@ -1099,7 +1104,7 @@ struct Server4 {
         }
         if (Q) dr.tail_many(Q);
         send();                                              // the last round's text, while this one runs
-        for (const Put &u : put) keep_here(u.b, slots[u.b].lane >= 0);
+        for (const Put &u : put) if (u.past) keep_at(u.b, slots[u.b].run, slots[u.b].lane, slots[u.b].lane >= 0); else keep_here(u.b, slots[u.b].lane >= 0);
         CK(cudaStreamSynchronize(e.s));
         for (const Dec &d : dec) {
             Slot4 &s = slots[d.b]; const std::shared_ptr<Run4> rp = s.run; Run4 &r = *rp;
