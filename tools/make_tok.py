@@ -2,23 +2,31 @@
 
     python tools/make_tok.py <model dir with tokenizer.json> <packed dir>
     python tools/make_tok.py <model dir with tiktoken.model and tokenizer_config.json> <packed dir>     (Qwen4)
+    python tools/make_tok.py <model dir with tekken.json> <packed dir>                                  (Mistral 5)
 
 From a tiktoken vocabulary the table follows that library (version 2, flags 2): the id of a token is its rank,
 every way to split a token into two tokens is a merge whose rank is the id of the result, and nothing is normalized.
+
+A tekken.json (flags 2 | 4) is a tiktoken vocabulary too, with the control tokens BEFORE it: the id of a token is its
+rank plus the number of control tokens. Its pattern is another one (engine/tok.h, piece_tekken), which tells upper case
+from lower, so the class ranges carry two more bits. Control tokens are never matched in text: the list of added tokens
+is empty, and the chat protocol puts their ids in by name.
 
 The file holds what a byte-level BPE tokenizer of the Qwen family needs, with nothing to parse at load time:
 token bytes per id, the merges in rank order as id triples, the added (special) tokens, Unicode classes for the
 pre-tokenizer's pattern (letter, mark, number, white space) and the tables of NFC normalization.
 
 Layout (little-endian u32 unless noted):
-    magic 'SLTK', version 1, or version 2 followed by flags (1 = NFC-normalize, 2 = tiktoken merging; version 1 is flags 1)
+    magic 'SLTK', version 1, or version 2 followed by flags (1 = NFC-normalize, 2 = tiktoken merging, 4 = the Tekken
+                                                              pattern; version 1 is flags 1)
     n_ids, offsets[n_ids + 1], blob bytes (padded to 4)       token bytes per id (empty for unused ids)
     flags[n_ids] as u8 (padded to 4)                          1 = added token, 2 = special (skipped when decoding)
     byte_id[256]                                              id of the one-byte token
     n_merges, (a, b, merged)[n_merges]                        rank = index
     n_added, ids[n_added]                                     added tokens, to be matched in the raw text
     n_eos, ids[n_eos]
-    n_ranges, (lo, hi, class)[n_ranges]                       class bits: 1 letter, 2 mark, 4 number, 8 white space
+    n_ranges, (lo, hi, class)[n_ranges]                       class bits: 1 letter, 2 mark, 4 number, 8 white space;
+                                                              with flag 4 also 16 upper or title case, 32 lower case
     n_ccc, (code point, class)[n_ccc]                         canonical combining classes that are not 0
     n_dec, (code point, offset, length)[n_dec], n_seq, seq[]  full canonical decompositions
     n_comp, (first, second, composed)[n_comp]                 primary composites, sorted by (first, second)
@@ -66,8 +74,42 @@ def from_tiktoken(model):
     return tok, flags, [ranks[bytes([b])] for b in range(256)], merges, added
 
 
+TEKKEN_PATTERN = (r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|"
+                  r"\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+")
+
+
+def from_tekken(model):
+    """The same from a tekken.json: control tokens first, then the vocabulary by rank."""
+    tj = json.load(open(model + "/tekken.json", encoding="utf-8"))
+    cfg = tj["config"]
+    assert cfg["pattern"] == TEKKEN_PATTERN, "the pattern differs from the one engine/tok.h implements:\n" + cfg["pattern"]
+    ns, n_ids = cfg["default_num_special_tokens"], cfg["default_vocab_size"]
+    special = {t["rank"]: t["token_str"] for t in tj["special_tokens"]}
+    assert len(special) <= ns and all(0 <= r < ns for r in special)
+    ranks = {}
+    for t in tj["vocab"][:n_ids - ns]:
+        ranks[base64.b64decode(t["token_bytes"])] = t["rank"]
+    assert sorted(ranks.values()) == list(range(len(ranks))) and all(bytes([b]) in ranks for b in range(256))
+    tok = [b""] * n_ids
+    flags = bytearray(n_ids)
+    for i in range(ns):
+        tok[i] = special.get(i, f"<SPECIAL_{i}>").encode("utf-8")
+        flags[i] = 3
+    for t, r in ranks.items():
+        tok[ns + r] = t
+    merges = [(ns + ranks[t[:k]], ns + ranks[t[k:]], ns + r) for t, r in ranks.items() for k in range(1, len(t)) if t[:k] in ranks and t[k:] in ranks]
+    merges.sort(key=lambda m: m[2])
+    eos = [i for i, t in special.items() if t == "</s>"]
+    assert len(eos) == 1
+    return tok, flags, [ns + ranks[bytes([b])] for b in range(256)], merges, eos
+
+
 def main():
     model, packed = sys.argv[1], sys.argv[2]
+    if os.path.exists(model + "/tekken.json"):
+        tok, flags, byte_id, merges, eos = from_tekken(model)
+        write(packed, 2 | 4, tok, flags, byte_id, merges, [], len(tok), eos)
+        return
     native = os.path.exists(model + "/tiktoken.model")
     if native:
         tok, flags, byte_id, merges, added = from_tiktoken(model)
@@ -76,7 +118,7 @@ def main():
     if not native:
         main_json(tj, locals_ := {})
         tok, flags, byte_id, merges, added, n_ids = (locals_[k] for k in ("tok", "flags", "byte_id", "merges", "added", "n_ids"))
-    write(packed, native, tok, flags, byte_id, merges, added, n_ids)
+    write(packed, 2 if native else 0, tok, flags, byte_id, merges, added, n_ids)
 
 
 def main_json(tj, res):
@@ -104,14 +146,19 @@ def main_json(tj, res):
     res.update(tok=tok, flags=flags, byte_id=byte_id, merges=merges, added=added, n_ids=n_ids)
 
 
-def write(packed, native, tok, flags, byte_id, merges, added, n_ids):
-    eos = [a["id"] for a in added if a["content"] in ("<|im_end|>", "<|endoftext|>")]
+def write(packed, native, tok, flags, byte_id, merges, added, n_ids, eos=None):
+    """native: 0 for a tokenizer.json (version 1), otherwise the flags of version 2."""
+    if eos is None:
+        eos = [a["id"] for a in added if a["content"] in ("<|im_end|>", "<|endoftext|>")]
+    fine = bool(native & 4)
 
     # Unicode classes of the pattern. White space is the Unicode White_Space property, as the regex engine reads \s.
     ws = set([0x85, 0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000]) | set(range(9, 14)) | {0x20} | set(range(0x2000, 0x200B))
     def cls(cp):
-        c = unicodedata.category(chr(cp))[0]
-        return (1 if c == "L" else 2 if c == "M" else 4 if c == "N" else 0) | (8 if cp in ws else 0)
+        cat = unicodedata.category(chr(cp))
+        c = cat[0]
+        case = (16 if cat in ("Lu", "Lt") else 32 if cat == "Ll" else 0) if fine else 0
+        return (1 if c == "L" else 2 if c == "M" else 4 if c == "N" else 0) | (8 if cp in ws else 0) | case
     ranges = []
     lo, cur = 0, cls(0)
     for cp in range(1, 0x110000):
@@ -135,7 +182,7 @@ def write(packed, native, tok, flags, byte_id, merges, added, n_ids):
             comp.append((parts[0], parts[1], cp))
     comp.sort()
 
-    out = bytearray(b"SLTK") + (struct.pack("<II", 2, 2) if native else struct.pack("<I", 1))
+    out = bytearray(b"SLTK") + (struct.pack("<II", 2, native) if native else struct.pack("<I", 1))
     def u32s(v): out.extend(struct.pack("<%dI" % len(v), *v))
     def pad():
         while len(out) % 4: out.append(0)

@@ -8,6 +8,8 @@
 // token by itself is taken whole, and otherwise the adjacent pair whose concatenation has the lowest id is merged,
 // one occurrence at a time. Its chat protocol encodes message data with encode(text, false), so that text which
 // looks like a control token stays text.
+// A table made from a tekken.json (Mistral 5) merges the same way and splits by another pattern (piece_tekken); its
+// control tokens are never matched in text, and the chat protocol puts their ids in by name (special_id).
 #pragma once
 #include <algorithm>
 #include <condition_variable>
@@ -63,7 +65,7 @@ struct Tok {
     typedef std::unordered_map<std::string, std::vector<int>> Pieces; int uid = 0;
     Pieces &pieces() const { static thread_local Pieces m; static thread_local int of = 0; if (of != uid) { m.clear(); of = uid; } return m; }
     std::unordered_map<std::string, int> whole;              // tiktoken tables: token bytes -> id
-    bool norm = true, tik = false;
+    bool norm = true, tik = false, tek = false;
 
     bool load(const char *path) {
         static std::atomic<int> loads{0}; uid = ++loads;
@@ -75,7 +77,7 @@ struct Tok {
         auto u = [&]() { uint32_t v; memcpy(&v, d.data() + p, 4); p += 4; return v; };
         auto pad = [&]() { p = (p + 3) & ~(size_t)3; };
         const uint32_t ver = u(); if (ver != 1 && ver != 2) return false;
-        if (ver == 2) { const uint32_t fl = u(); norm = fl & 1; tik = fl & 2; }
+        if (ver == 2) { const uint32_t fl = u(); norm = fl & 1; tik = fl & 2; tek = fl & 4; }
         const uint32_t n_ids = u();
         offs.resize(n_ids + 1); for (uint32_t &v : offs) v = u();
         blob.assign(d.begin() + p, d.begin() + p + offs[n_ids]); p += offs[n_ids]; pad();
@@ -166,8 +168,66 @@ struct Tok {
         d.resize(cp); t.swap(d);
     }
 
+    // The id of a control token by its name, -1 if there is none.
+    int special_id(const char *name) const {
+        const size_t len = strlen(name);
+        for (int i = 0; i < n_ids(); ++i) if ((flags[i] & 2) && offs[i + 1] - offs[i] == len && !memcmp(blob.data() + offs[i], name, len)) return i;
+        return -1;
+    }
+
+    // The Tekken pattern, alternative by alternative:
+    //   [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+ | [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*
+    //   | \p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N})) | \p{N}{1,2} |  ?[^\s\p{L}\p{N}]+[\r\n/]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+    // U: upper, title, modifier and other letters and marks. W: lower, modifier and other letters and marks. Modifier and other
+    // letters and marks are in both, which is where the first alternative has to give characters back.
+    size_t piece_tekken(const std::vector<uint32_t> &t, size_t i) const {
+        const size_t n = t.size();
+        auto L = [&](size_t k) { return (cls(t[k]) & 1) != 0; };
+        auto N = [&](size_t k) { return (cls(t[k]) & 4) != 0; };
+        auto S = [&](size_t k) { return (cls(t[k]) & 8) != 0; };
+        auto RN = [&](size_t k) { return t[k] == '\r' || t[k] == '\n'; };
+        auto U = [&](size_t k) { const int c = cls(t[k]); return (c & 2) || ((c & 1) && !(c & 32)); };
+        auto W = [&](size_t k) { const int c = cls(t[k]); return (c & 2) || ((c & 1) && !(c & 16)); };
+        auto LOW = [&](size_t k) { return (cls(t[k]) & 32) != 0; };
+        auto X = [&](size_t k) { return (cls(t[k]) & 13) == 0; };      // neither white space, letter nor number: marks are in
+        // U*W+ from s: U* takes all it can; if a lower-case letter follows, W+ runs on from there. Otherwise U* gives back until
+        // its last character is one of W, and W+ is that one alone (what follows it was U only, or the end of the run).
+        const auto first = [&](size_t s) -> size_t {
+            size_t a = s; while (a < n && U(a)) ++a;
+            if (a < n && LOW(a)) { size_t e = a; while (e < n && W(e)) ++e; return e; }
+            for (size_t k = a; k-- > s;) if (W(k)) return k + 1;
+            return 0;
+        };
+        const auto second = [&](size_t s) -> size_t {                   // U+W*
+            size_t a = s; while (a < n && U(a)) ++a;
+            if (a == s) return 0;
+            while (a < n && W(a)) ++a; return a;
+        };
+        const bool pre = !RN(i) && !L(i) && !N(i) && i + 1 < n;
+        size_t e;
+        if (pre && (e = first(i + 1))) return e;
+        if ((e = first(i))) return e;
+        if (pre && (e = second(i + 1))) return e;
+        if ((e = second(i))) return e;
+        if (N(i)) {                                                   // digits in threes, counted from the end of the run
+            size_t r = i; while (r < n && N(r)) ++r;
+            const size_t len = r - i; return i + (len % 3 ? len % 3 : 3);
+        }
+        {
+            size_t j = t[i] == ' ' && i + 1 < n && X(i + 1) ? i + 1 : i;
+            if (X(j)) { while (j < n && X(j)) ++j; while (j < n && (RN(j) || t[j] == '/')) ++j; return j; }
+        }
+        size_t w = i; while (w < n && S(w)) ++w;
+        if (w == i) return i + 1;
+        for (size_t p = w; p-- > i;) if (RN(p)) return p + 1;
+        if (w == n) return w;
+        if (w - i >= 2) return w - 1;
+        return w;
+    }
+
     // End of the pre-tokenizer piece that starts at i.
     size_t piece(const std::vector<uint32_t> &t, size_t i) const {
+        if (tek) return piece_tekken(t, i);
         const size_t n = t.size();
         auto L = [&](size_t k) { return (cls(t[k]) & 1) != 0; };
         auto LM = [&](size_t k) { return (cls(t[k]) & 3) != 0; };
@@ -286,6 +346,13 @@ struct Tok {
             if (norm) return false;
             if (a & 0x80) { size_t q = p - 1; while (q && p - q < 4 && ((unsigned char)s[q] >> 6) == 2) --q; if (utf8_one(s, p, q, a) != p - q) return false; }
             utf8_one(s, n, p, b);
+        }
+        if (tek) {
+            // The Tekken pattern: digits are counted from the end of their run, so a cut after a number needs the run to end there;
+            // a mark can stand inside a run of signs, so only a letter closes a word; and a '/' after a line break can belong to the
+            // run of signs before it.
+            if (a == '\r' || a == '\n') return !(cls(b) & 8) && b != '/';
+            const int c = cls(a), d = cls(b); return ((c & 4) && !(d & 4)) || ((c & 1) && !(d & 3));
         }
         if (a == '\r' || a == '\n') return !(cls(b) & 8);
         const int c = cls(a); return (c & 4) || ((c & 3) && !(cls(b) & 3));
