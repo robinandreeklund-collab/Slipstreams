@@ -1,0 +1,9 @@
+Trellis codes through integer tensor cores in the engine (k_mmq), RANDOM weights: timing only. us/step, 60 tokens, best of 2.
+2B  8 streams: today 1597,4 | t4 1310,8 | t3p5 1267
+2B 16 streams: today 1768 | t4 1542,2 | t3p5 1522,1
+2B 32 streams: today 2416,8 | t4 1899,1 | t3p5 1904,7
+2B 64 streams: today 3719 | t4 2871,9 | t3p5 2959,2
+9B  8 streams: today 4628,4 | t4 3797,7 | t3p5 3511
+9B 16 streams: today 5474,1 | t4 4396 | t3p5 4163,8
+9B 32 streams: today 7255,2 | t4 5515,5 | t3p5 5480,1
+9B 64 streams: today 11950,8 | t4 8545,7 | t3p5 8829

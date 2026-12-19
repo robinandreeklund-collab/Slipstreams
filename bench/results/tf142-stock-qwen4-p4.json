@@ -1,0 +1,98 @@
+{
+ "label": "tensorfold-1.4.2-stock qwen4 mlx4 parallel=4 ",
+ "model": "qwen4",
+ "max_tokens": 256,
+ "temperature": 0.0,
+ "repeats": 3,
+ "gpu_before": "27528 MiB, 0 %",
+ "started": "2026-12-13 20:20:09",
+ "cells": [
+  {
+   "prompt": "code",
+   "streams": 4,
+   "per_stream_tps": 11.07,
+   "aggregate_tps_decode": 43.59,
+   "aggregate_tps_wall": 43.14,
+   "ttft_ms": 690.58,
+   "ttft_ms_max": 1052.69,
+   "tokens_per_round": 1024,
+   "token_count_source": "usage",
+   "rounds": [
+    {
+     "tokens_total": 1024,
+     "per_stream_tps_median": 11.069220017766707,
+     "aggregate_tps_decode": 43.592032916633016,
+     "aggregate_tps_wall": 43.14373371543456,
+     "ttft_ms_median": 695.9697999991477,
+     "ttft_ms_max": 1060.55390000256,
+     "token_count_source": "usage",
+     "first_text": "```python\n\"\"\"Binary Search Tree implementation with insert, delete, search, and "
+    },
+    {
+     "tokens_total": 1024,
+     "per_stream_tps_median": 11.088640765232096,
+     "aggregate_tps_decode": 43.67457566702823,
+     "aggregate_tps_wall": 43.25878608123926,
+     "ttft_ms_median": 673.9262999981293,
+     "ttft_ms_max": 1041.2106000003405,
+     "token_count_source": "usage",
+     "first_text": "```python\n\"\"\"Binary Search Tree implementation with insert, delete, search, and "
+    },
+    {
+     "tokens_total": 1024,
+     "per_stream_tps_median": 11.033309501051395,
+     "aggregate_tps_decode": 43.453904456018115,
+     "aggregate_tps_wall": 43.01899853830201,
+     "ttft_ms_median": 690.5849499999022,
+     "ttft_ms_max": 1052.6889999964624,
+     "token_count_source": "usage",
+     "first_text": "```python\n\"\"\"Binary Search Tree implementation with insert, delete, search, and "
+    }
+   ]
+  },
+  {
+   "prompt": "chat",
+   "streams": 4,
+   "per_stream_tps": 11.1,
+   "aggregate_tps_decode": 43.73,
+   "aggregate_tps_wall": 43.28,
+   "ttft_ms": 700.13,
+   "ttft_ms_max": 1077.8,
+   "tokens_per_round": 1024,
+   "token_count_source": "usage",
+   "rounds": [
+    {
+     "tokens_total": 1024,
+     "per_stream_tps_median": 11.097993282560925,
+     "aggregate_tps_decode": 43.732453799940956,
+     "aggregate_tps_wall": 43.276497978891086,
+     "ttft_ms_median": 683.9820999994117,
+     "ttft_ms_max": 1077.804800006561,
+     "token_count_source": "usage",
+     "first_text": "# How a Transformer Generates Text One Token at a Time\n\n## The Big Picture: Auto"
+    },
+    {
+     "tokens_total": 1024,
+     "per_stream_tps_median": 11.101242752460326,
+     "aggregate_tps_decode": 43.645532465761086,
+     "aggregate_tps_wall": 43.25905581651936,
+     "ttft_ms_median": 700.1298000031966,
+     "ttft_ms_max": 1050.732200004859,
+     "token_count_source": "usage",
+     "first_text": "# How a Transformer Generates Text One Token at a Time\n\n## The Big Picture: Auto"
+    },
+    {
+     "tokens_total": 1024,
+     "per_stream_tps_median": 11.1584669878767,
+     "aggregate_tps_decode": 43.9055246945862,
+     "aggregate_tps_wall": 43.4549803878179,
+     "ttft_ms_median": 711.061800004245,
+     "ttft_ms_max": 1082.7982999981032,
+     "token_count_source": "usage",
+     "first_text": "# How a Transformer Generates Text One Token at a Time\n\n## The Big Picture: Auto"
+    }
+   ]
+  }
+ ],
+ "gpu_after": "27935 MiB, 56 %"
+}

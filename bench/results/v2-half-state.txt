@@ -1,0 +1,9 @@
+Engine v2 with the DeltaNet state in half precision (default) and per-model layouts, 100 tokens, best of 3, idle GPU:
+2B  8 streams: 1593,4 us/step = 5 021 tok/s in total
+2B 16 streams: 1766,3 us/step = 9 058 tok/s in total
+2B 32 streams: 2392,1 us/step = 13 377 tok/s in total
+2B 64 streams: 3742,1 us/step = 17 103 tok/s in total
+9B  8 streams: 4628,6 us/step = 1 728 tok/s in total
+9B 16 streams: 5501,6 us/step = 2 908 tok/s in total
+9B 32 streams: 7305,9 us/step = 4 380 tok/s in total
+9B 64 streams: 12045,5 us/step = 5 313 tok/s in total

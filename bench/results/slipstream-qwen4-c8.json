@@ -1,0 +1,98 @@
+{
+ "label": "slipstream qwen4 own format t4, 32 slots, context 2048",
+ "model": "qwen4",
+ "max_tokens": 256,
+ "temperature": 0.0,
+ "repeats": 3,
+ "gpu_before": "25335 MiB, 0 %",
+ "started": "2026-12-13 20:30:45",
+ "cells": [
+  {
+   "prompt": "code",
+   "streams": 8,
+   "per_stream_tps": 119.62,
+   "aggregate_tps_decode": 953.49,
+   "aggregate_tps_wall": 810.07,
+   "ttft_ms": 394.02,
+   "ttft_ms_max": 395.45,
+   "tokens_per_round": 2048,
+   "token_count_source": "usage",
+   "rounds": [
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 119.62239588161742,
+     "aggregate_tps_decode": 953.490286247847,
+     "aggregate_tps_wall": 810.0717550330806,
+     "ttft_ms_median": 394.0165000021807,
+     "ttft_ms_max": 395.4490999967675,
+     "token_count_source": "usage",
+     "first_text": "The user wants a complete Python implementation of a binary search tree with ins"
+    },
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 118.83186321340418,
+     "aggregate_tps_decode": 946.8245245958681,
+     "aggregate_tps_wall": 806.4632357915905,
+     "ttft_ms_median": 392.90169999731006,
+     "ttft_ms_max": 393.10289999411907,
+     "token_count_source": "usage",
+     "first_text": "The user wants a complete Python implementation of a binary search tree with ins"
+    },
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 120.03902038883362,
+     "aggregate_tps_decode": 955.8991700671506,
+     "aggregate_tps_wall": 811.4050587929931,
+     "ttft_ms_median": 397.49350000420236,
+     "ttft_ms_max": 399.23260000068694,
+     "token_count_source": "usage",
+     "first_text": "The user wants a complete Python implementation of a binary search tree with ins"
+    }
+   ]
+  },
+  {
+   "prompt": "chat",
+   "streams": 8,
+   "per_stream_tps": 119.65,
+   "aggregate_tps_decode": 952.86,
+   "aggregate_tps_wall": 813.74,
+   "ttft_ms": 386.21,
+   "ttft_ms_max": 387.79,
+   "tokens_per_round": 2048,
+   "token_count_source": "usage",
+   "rounds": [
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 119.85013386605485,
+     "aggregate_tps_decode": 954.5184587724243,
+     "aggregate_tps_wall": 813.7399675656659,
+     "ttft_ms_median": 386.2132999965979,
+     "ttft_ms_max": 387.7940000020317,
+     "token_count_source": "usage",
+     "first_text": "The user wants a detailed explanation of autoregressive generation in transforme"
+    },
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 119.5108071164498,
+     "aggregate_tps_decode": 952.053556186537,
+     "aggregate_tps_wall": 810.8977049379271,
+     "ttft_ms_median": 390.25445000152104,
+     "ttft_ms_max": 391.8950000006589,
+     "token_count_source": "usage",
+     "first_text": "The user wants a detailed explanation of autoregressive generation in transforme"
+    },
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 119.65452123285672,
+     "aggregate_tps_decode": 952.8564464300731,
+     "aggregate_tps_wall": 813.8467763354857,
+     "ttft_ms_median": 383.4606000018539,
+     "ttft_ms_max": 383.5856000005151,
+     "token_count_source": "usage",
+     "first_text": "The user wants a detailed explanation of autoregressive generation in transforme"
+    }
+   ]
+  }
+ ],
+ "gpu_after": "25335 MiB, 90 %"
+}

@@ -1,0 +1,26 @@
+main loop of every kernel (one pass over one group of 64 columns for the warp's rows), from the SASS listing
+format       streams  instr  mma  instr/weight  most frequent
+nib-i8/128         8    590   16          2.30  LOP3 212, SHF 143, FFMA 64, I2FP 32, FMUL 32, LEA 31, IMAD 23
+nib/128            8    798   32          3.12  LOP3 243, IMAD 154, SHF 119, MOV 100, FFMA 96, HMMA 32, LDG 22
+nib/16             8    125    4          3.91  LOP3 30, IMAD 24, SHF 17, MOV 17, FFMA 12, LDG 8, IADD 6
+r2/128             8    620   32          2.42  LOP3 243, IMAD 138, SHF 117, MOV 66, HMMA 32, LDG 12, IADD 5
+r2/16              8     97    4          3.03  LOP3 30, IMAD 17, MOV 17, SHF 15, LDG 5, IADD 4, HMMA 4
+r3/128             8    656   32          2.56  LOP3 249, IMAD 140, SHF 123, MOV 71, HMMA 32, LDG 28, IADD 5
+r3/16              8    101    4          3.16  LOP3 31, IMAD 17, MOV 17, SHF 16, LDG 7, IADD 4, HMMA 4
+r4-i8/128          8    399   16          1.56  LOP3 193, SHF 131, LEA 34, IMMA 16, LDG 9, IADD 6, MOV 5
+r4/128             8    618   32          2.41  LOP3 227, IMAD 138, SHF 101, MOV 96, HMMA 32, LDG 12, IADD 5
+r4/16              8     93    4          2.91  LOP3 28, IMAD 17, MOV 17, SHF 13, LDG 5, IADD 4, HMMA 4
+t2/128             8    283   16          1.11  IMAD 131, LOP3 65, SHF 50, IMMA 16, LDG 5, IADD 5, MOV 4
+t3/128             8    296   16          1.16  IMAD 133, LOP3 65, SHF 58, IMMA 16, LDG 7, IADD 6, MOV 4
+nib-i8/128        16    758   32          2.96  LOP3 212, SHF 154, FFMA 128, I2FP 64, FMUL 64, LEA 34, IMMA 32
+nib/128           16    946   64          3.70  LOP3 243, FFMA 192, IMAD 158, SHF 120, MOV 99, HMMA 64, LDG 28
+nib/16            16    159    8          4.97  LOP3 30, IMAD 26, FFMA 24, MOV 19, SHF 17, LDG 14, IADD 9
+r2/128            16    659   64          2.57  LOP3 242, IMAD 137, SHF 116, MOV 70, HMMA 64, LDG 16, IADD 7
+r2/16             16    114    8          3.56  LOP3 31, IMAD 20, MOV 17, SHF 16, LDG 9, HMMA 8, LEA 5
+r3/128            16    688   64          2.69  LOP3 249, IMAD 139, SHF 122, MOV 67, HMMA 64, LDG 32, IADD 7
+r3/16             16    121    8          3.78  LOP3 32, IMAD 20, MOV 19, SHF 17, LDG 11, HMMA 8, LEA 5
+r4-i8/128         16    420   32          1.64  LOP3 193, SHF 130, LEA 34, IMMA 32, LDG 10, IADD 7, MOV 6
+r4/128            16    641   64          2.50  LOP3 226, IMAD 137, SHF 100, MOV 84, HMMA 64, LDG 16, IADD 7
+r4/16             16    108    8          3.38  LOP3 29, IMAD 20, MOV 15, SHF 14, LDG 9, HMMA 8, LEA 5
+t2/128            16    307   32          1.20  IMAD 135, LOP3 67, SHF 51, IMMA 32, IADD 7, LDG 6, MOV 3
+t3/128            16    317   32          1.24  IMAD 134, LOP3 65, SHF 58, IMMA 32, IADD 8, LDG 8, MOV 6

@@ -1,0 +1,3 @@
+
+TOTAL: vs TensorFold 2587/3642, vs reference 3082/3642; divergences: 6 tie, 1 unstable, 0 REAL; decode median 1282.8 tok/s
+

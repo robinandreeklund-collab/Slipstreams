@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slipstream | Run your model at the speed of your card</title>
+<meta name="description" content="Slipstream is an LLM inference engine written from scratch in CUDA and compiled for one model and one graphics card. Every number on this page is measured.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/home.css?v=13">
+<script src="/home.js?v=12" defer></script>
+<script src="/self.js?v=1" defer></script>
+<script src="/changes.js?v=1" defer></script>
+<script src="/board.js?v=3" defer></script>
+</head>
+<body>
+<a class="skip" href="#top">Skip to content</a>
+<div class="ss s0">
+
+<header class="s1">
+<div class="wrap s2">
+<a class="s3" href="#top">
+<svg class="s4" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 9h18c4 0 4 5 8 5"></path><path class="s5" d="M3 16h12c4 0 4 5 8 5h6"></path><path d="M3 23h7c3 0 3 3 6 3"></path></svg>
+Slipstream</a>
+<nav class="nav s6" aria-label="Sections">
+<a class="s7" href="#race">Drafting</a>
+<a class="s7" href="#self">Self-improving</a>
+<a class="s7" href="#why">Why it is fast</a>
+<a class="s7" href="#bench">Benchmarks</a>
+<a class="s7" href="#models">Models</a>
+<a class="s7" href="#cards">8 GB card</a>
+<a class="s7" href="#format">Stream format</a>
+<a class="s7" href="#news">What is new</a>
+<a class="s7" href="https://github.com/robinandreeklund-collab/Slipstreams">GitHub</a>
+</nav>
+<a class="btn pri s8" href="#get">Download</a>
+</div>
+</header>
+
+<section class="s9" id="top">
+<canvas class="sa" id="heroflow" aria-hidden="true"></canvas>
+<div class="wrap sb">
+<h1 class="sd">Run your model at the speed of your <span class="se">card.</span></h1>
+<p class="sf">Slipstream is an LLM inference engine written from scratch in CUDA and compiled for one model and one graphics card. No framework sits between your prompt and the silicon.</p>
+<div class="sg">
+<a class="btn pri" href="#get"><svg class="sh" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10M5.5 9l4.5 4.5L14.5 9M4 17h12"></path></svg>Download for Windows</a>
+<a class="btn sec2" href="#bench">See the measurements</a>
+</div>
+<p class="mono si">Beta, 8.2 MB. Serves an OpenAI-compatible API on your own machine.</p>
+
+<div class="g4 sj" data-rv>
+<div class="sk">
+<p class="disp sl"><span data-count="1621" data-dec="0">1,621</span></p>
+<p class="sm">tok/s, one request, Qwen3.5-2B</p>
+<p class="mono sn">drafted; 961 without</p>
+</div>
+<div class="so">
+<p class="disp sl"><span data-count="361" data-dec="0">361</span></p>
+<p class="sm">tok/s, one request, Qwen3.5-9B</p>
+<p class="mono sn">no drafts yet</p>
+</div>
+<div class="so">
+<p class="disp sl"><span data-count="1211" data-dec="0">1,211</span></p>
+<p class="sm">tok/s, one request, Qwen4-35B-A3B</p>
+<p class="mono sn">drafted, on code; 447 without</p>
+</div>
+<div class="so">
+<p class="disp sl"><span data-count="31000" data-dec="0">31,000</span></p>
+<p class="sm">tok/s, 256 requests, Qwen3.5-2B</p>
+<p class="mono sn">all streams together</p>
+</div>
+</div>
+<p class="sp">Every figure is measured through HTTP on one RTX 5090 with greedy decoding. Drafted and undrafted requests return the same tokens.</p>
+</div>
+</section>
+
+<section class="sq">
+<div class="wrap">
+<p class="eye sr">Built for the card and the models people run</p>
+<div class="g4 ss" data-rv>
+<div><div class="st"><svg class="su" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.948 8.798v-1.43a6.7 6.7 0 0 1 .424-.018c3.922-.124 6.493 3.374 6.493 3.374s-2.774 3.851-5.75 3.851c-.398 0-.787-.062-1.158-.185v-4.346c1.528.185 1.837.857 2.747 2.385l2.04-1.714s-1.492-1.952-4-1.952a6.016 6.016 0 0 0-.796.035m0-4.735v2.138l.424-.027c5.45-.185 9.01 4.47 9.01 4.47s-4.08 4.964-8.33 4.964c-.37 0-.733-.035-1.095-.097v1.325c.3.035.61.062.91.062 3.957 0 6.82-2.023 9.593-4.408.459.371 2.34 1.263 2.73 1.652-2.633 2.208-8.772 3.984-12.253 3.984-.335 0-.653-.018-.971-.053v1.864H24V4.063zm0 10.326v1.131c-3.657-.654-4.673-4.46-4.673-4.46s1.758-1.944 4.673-2.262v1.237H8.94c-1.528-.186-2.73 1.245-2.73 1.245s.68 2.412 2.739 3.11M2.456 10.9s2.164-3.197 6.5-3.533V6.201C4.153 6.59 0 10.653 0 10.653s2.35 6.802 8.948 7.42v-1.237c-4.84-.6-6.492-5.936-6.492-5.936z"></path></svg>NVIDIA</div><p class="sv">Measured on an RTX 5090</p></div>
+<div><div class="st"><svg class="su" viewBox="0 0 24 24" aria-hidden="true"><path d="M23.919 14.545 20.817 9.17l1.47-2.544a.56.56 0 0 0 0-.566l-1.633-2.83a.57.57 0 0 0-.49-.283h-6.207L12.487.402a.57.57 0 0 0-.49-.284H8.732a.56.56 0 0 0-.49.284L5.139 5.775h-2.94a.56.56 0 0 0-.49.284L.077 8.887a.56.56 0 0 0 0 .567L3.18 14.83l-1.47 2.545a.56.56 0 0 0 0 .566l1.634 2.83a.57.57 0 0 0 .49.283h6.205l1.47 2.545a.57.57 0 0 0 .49.284h3.266a.57.57 0 0 0 .49-.284l3.104-5.375h2.94a.57.57 0 0 0 .49-.283l1.634-2.828a.55.55 0 0 0-.004-.568M8.733.686l1.634 2.828-1.634 2.828H21.8L20.164 9.17H7.425L5.63 6.06Zm1.306 19.801-6.205-.002 1.634-2.83h3.265L2.201 6.344h3.267q3.182 5.517 6.367 11.032zm10.124-5.66L18.53 12l-6.532 11.315-1.634-2.83c2.129-3.673 4.25-7.351 6.373-11.028h3.592l3.102 5.374z"></path></svg>Qwen</div><p class="sv">Models: 3.5-2B, 3.5-9B, 4-35B</p></div>
+<div><div class="st">MLX</div><p class="sv">Reads 4-bit checkpoints as they are</p></div>
+<div><div class="st"><svg class="su" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.025 1.13c-5.77 0-10.449 4.647-10.449 10.378 0 1.112.178 2.181.503 3.185.064-.222.203-.444.416-.577a.96.96 0 0 1 .524-.15c.293 0 .584.124.84.284.278.173.48.408.71.694.226.282.458.611.684.951v-.014c.017-.324.106-.622.264-.874s.403-.487.762-.543c.3-.047.596.06.787.203s.31.313.4.467c.15.257.212.468.233.542.01.026.653 1.552 1.657 2.54.616.605 1.01 1.223 1.082 1.912.055.537-.096 1.059-.38 1.572.637.121 1.294.187 1.967.187.657 0 1.298-.063 1.921-.178-.287-.517-.44-1.041-.384-1.581.07-.69.465-1.307 1.081-1.913 1.004-.987 1.647-2.513 1.657-2.539.021-.074.083-.285.233-.542.09-.154.208-.323.4-.467a1.08 1.08 0 0 1 .787-.203c.359.056.604.29.762.543s.247.55.265.874v.015c.225-.34.457-.67.683-.952.23-.286.432-.52.71-.694.257-.16.547-.284.84-.285a.97.97 0 0 1 .524.151c.228.143.373.388.43.625l.006.04a10.3 10.3 0 0 0 .534-3.273c0-5.731-4.678-10.378-10.449-10.378M8.327 6.583a1.5 1.5 0 0 1 .713.174 1.487 1.487 0 0 1 .617 2.013c-.183.343-.762-.214-1.102-.094-.38.134-.532.914-.917.71a1.487 1.487 0 0 1 .69-2.803m7.486 0a1.487 1.487 0 0 1 .689 2.803c-.385.204-.536-.576-.916-.71-.34-.12-.92.437-1.103.094a1.487 1.487 0 0 1 .617-2.013 1.5 1.5 0 0 1 .713-.174m-10.68 1.55a.96.96 0 1 1 0 1.921.96.96 0 0 1 0-1.92m13.838 0a.96.96 0 1 1 0 1.92.96.96 0 0 1 0-1.92M8.489 11.458c.588.01 1.965 1.157 3.572 1.164 1.607-.007 2.984-1.155 3.572-1.164.196-.003.305.12.305.454 0 .886-.424 2.328-1.563 3.202-.22-.756-1.396-1.366-1.63-1.32q-.011.001-.02.006l-.044.026-.01.008-.03.024q-.018.017-.035.036l-.032.04a1 1 0 0 0-.058.09l-.014.025q-.049.088-.11.19a1 1 0 0 1-.083.116 1.2 1.2 0 0 1-.173.18q-.035.029-.075.058a1.3 1.3 0 0 1-.251-.243 1 1 0 0 1-.076-.107c-.124-.193-.177-.363-.337-.444-.034-.016-.104-.008-.2.022q-.094.03-.216.087-.06.028-.125.063l-.13.074q-.067.04-.136.086a3 3 0 0 0-.135.096 3 3 0 0 0-.26.219 2 2 0 0 0-.12.121 2 2 0 0 0-.106.128l-.002.002a2 2 0 0 0-.09.132l-.001.001a1.2 1.2 0 0 0-.105.212q-.013.036-.024.073c-1.139-.875-1.563-2.317-1.563-3.203 0-.334.109-.457.305-.454m.836 10.354c.824-1.19.766-2.082-.365-3.194-1.13-1.112-1.789-2.738-1.789-2.738s-.246-.945-.806-.858-.97 1.499.202 2.362c1.173.864-.233 1.45-.685.64-.45-.812-1.683-2.896-2.322-3.295s-1.089-.175-.938.647 2.822 2.813 2.562 3.244-1.176-.506-1.176-.506-2.866-2.567-3.49-1.898.473 1.23 2.037 2.16c1.564.932 1.686 1.178 1.464 1.53s-3.675-2.511-4-1.297c-.323 1.214 3.524 1.567 3.287 2.405-.238.839-2.71-1.587-3.216-.642-.506.946 3.49 2.056 3.522 2.064 1.29.33 4.568 1.028 5.713-.624m5.349 0c-.824-1.19-.766-2.082.365-3.194 1.13-1.112 1.789-2.738 1.789-2.738s.246-.945.806-.858.97 1.499-.202 2.362c-1.173.864.233 1.45.685.64.451-.812 1.683-2.896 2.322-3.295s1.089-.175.938.647-2.822 2.813-2.562 3.244 1.176-.506 1.176-.506 2.866-2.567 3.49-1.898-.473 1.23-2.037 2.16c-1.564.932-1.686 1.178-1.464 1.53s3.675-2.511 4-1.297c.323 1.214-3.524 1.567-3.287 2.405.238.839 2.71-1.587 3.216-.642.506.946-3.49 2.056-3.522 2.064-1.29.33-4.568 1.028-5.713-.624"></path></svg>Hugging Face</div><p class="sv">Weights published on</p></div>
+</div>
+<p class="sw">These names and logos belong to their owners. None of them is affiliated with Slipstream or endorses it.</p>
+</div>
+</section>
+
+<section id="race" class="sec">
+<div class="wrap">
+<div class="sx">
+<div><p class="eye">Drafting</p><h2 class="sy">Same engine. Same tokens. Watch the draft head work.</h2></div>
+<p class="sz">Each square is one token of a 256-token answer on Qwen3.5-2B. A lone request drafts the next token with the model's own draft head; a draft that holds gives two tokens in one pass.</p>
+</div>
+<div class="g2 s10" data-rv>
+<div class="card s11"><span class="beam" aria-hidden="true"></span>
+<div class="s12"><h3>With the draft head</h3><p class="mono s13">1.21 ms a pass</p></div>
+<p class="s14"><span class="disp s15">1,621</span> <span class="mono s16">tok/s</span></p>
+<canvas class="s17" id="raceA" aria-hidden="true"></canvas>
+<div class="mono s18"><span id="raceAn">256 / 256 tokens</span><span class="se" id="raceAd">done</span></div>
+</div>
+<div class="card s11">
+<div class="s12"><h3>Without it</h3><p class="mono s13">one token a step</p></div>
+<p class="s14"><span class="disp s19">961</span> <span class="mono s16">tok/s</span></p>
+<canvas class="s17" id="raceB" aria-hidden="true"></canvas>
+<div class="mono s18"><span id="raceBn">256 / 256 tokens</span><span id="raceBd">done</span></div>
+</div>
+</div>
+<p class="s1a">An illustration, not a live engine: the lanes are drawn by this page and slowed 12 times so the difference can be seen. The rates are measured: one request through HTTP on one RTX 5090, greedy decoding, the Stream format at 3.5 bits. The measured text repeats itself, which a draft head predicts best; three recorded chat answers on the same card ran at 1,435 to 1,534.</p>
+</div>
+</section>
+
+<section id="self" class="sec s1b">
+<div class="wrap">
+<div class="sx">
+<div><p class="eye wk-eye">An engine that works on itself <span class="wk-tag"><span class="pulse"></span>Experiment</span></p><h2 class="sy">It rewrites its own kernels.</h2></div>
+<p class="sz">Slipstream serves a model, and the model is given the engine's own source. It proposes a change, builds it, proves it and keeps it, or throws it away. This is one change that held.</p>
+</div>
+<p class="wk-hard"><strong>The hard part is where it starts.</strong> This engine is already tuned by hand, kernel by kernel, to more than 1,000 tokens a second from a 35B model on one RTX 5090. In our own run of truetok's suite on 17 December 2026 it came first of twelve engines, <a href="#bench">in speed and in quality</a>. The easy wins are gone. What is left is mostly fractions of a per cent, too small for a single run to prove, and the model has to find them, keep every token the same and show that they are real.</p>
+<div class="card wk-card" id="selfCard" data-rv><span class="beam" aria-hidden="true"></span>
+<div class="wk-bar"><span class="s1q">Session 6, round 12</span><span class="mono s1r">Replay</span><button type="button" class="wk-play" id="selfPlay">Pause</button></div>
+<div class="wk-body">
+<div class="wk-side">
+<div class="wk-ring"><svg id="selfRing" viewBox="0 0 300 300" aria-hidden="true"></svg><div class="wk-mid"><p class="mono wk-num" id="selfNum">Step 6 of 6</p><p class="disp wk-name" id="selfName">Keeps</p></div></div>
+<div class="wk-steps" role="group" aria-label="Steps of one round">
+<button type="button" data-step="think">Thinks</button><button type="button" data-step="try">Experiments</button><button type="button" data-step="write">Rewrites</button><button type="button" data-step="check">Checks</button><button type="button" data-step="time">Times</button><button type="button" data-step="keep">Keeps</button>
+</div>
+</div>
+<div class="wk-stage">
+<div data-scene="think" hidden>
+<h3>It reads the source and looks for wasted time</h3>
+<p class="mono wk-read">read_source q4.cu, lines 2290 to 2359</p>
+<p class="mono wk-read">read_source q4.cu, lines 1040 to 1069</p>
+<p class="mono wk-read">search_source k4_write|k4_moe_fin</p>
+<p class="wk-idea" id="selfIdea"></p>
+</div>
+<div data-scene="try" hidden>
+<h3>It asks the card before it decides</h3>
+<div class="wk-try"><p class="wk-q">Does the write-back cost anything, or does it only wait?</p><p class="mono wk-a">Without the wait: a step of 2,148 &micro;s against 2,164</p></div>
+<div class="wk-try"><p class="wk-q">Is it the same for the sum over the experts?</p><p class="mono wk-a">Without the wait: a step of 2,171 &micro;s against 2,162</p></div>
+<p class="wk-try wk-note">Experiments may break the answer, so nothing of them is kept. They show where the time is, and here it was not in the wait.</p>
+</div>
+<div data-scene="write" hidden>
+<h3>It rewrites the kernel</h3>
+<pre class="mono wk-code" tabindex="0" aria-label="The change, shortened"><span class="del">- for (int s = 0; s &lt; nHC; ++s) {</span><span class="del">-   float &amp;h = hs[b * K4 + s * nH + j];</span><span class="del">-   h = hsr(h + inj[b * nHC + s] * v);</span><span class="del">- }</span><span class="add">+ float hv[nHC], iv[nHC];</span><span class="add">+ for (int s = 0; s &lt; nHC; ++s) {</span><span class="add">+   hv[s] = hs[b * K4 + s * nH + j];</span><span class="add">+   iv[s] = inj[b * nHC + s];</span><span class="add">+ }</span><span class="add">+ for (int s = 0; s &lt; nHC; ++s)</span><span class="add">+   hs[b * K4 + s * nH + j] = hsr(hv[s] + iv[s] * v);</span></pre>
+<p class="wk-note">Before, each load waited for the one ahead of it. Now they are all on their way at once.</p>
+</div>
+<div data-scene="check" hidden>
+<h3>The new engine must say the same, every way it is used</h3>
+<div class="wk-checks"><p class="wk-check">A short text</p><p class="wk-check">Another text</p><p class="wk-check">With drafts</p><p class="wk-check">The other, with drafts</p><p class="wk-check">A longer prompt</p><p class="wk-check">Eight at once</p><p class="wk-check">Read 4,096 at a time</p><p class="wk-check">Read 256 at a time</p><p class="wk-check">Read 1,024 at a time</p></div>
+<p class="mono wk-sum" id="selfSame">9 of 9 the same</p>
+</div>
+<div data-scene="time" hidden>
+<h3>Old against new, until chance is ruled out</h3>
+<svg class="wk-plot" id="selfPlot" viewBox="0 0 640 230" role="img" aria-label="Thirteen pairs of runs. The new engine was faster in all of them, by 0.13 to 0.63 per cent, with a median of 0.37."></svg>
+<p class="mono wk-sum"><span>Per cent faster, pair by pair</span><span id="selfWon">13 of 13 pairs faster</span><span class="se">median <span id="selfMed">+0.37 %</span></span></p>
+</div>
+<div data-scene="keep">
+<h3>Faster, with the same tokens: it stays</h3>
+<p class="disp wk-gain" id="selfGain">+0.37 %</p>
+<p class="wk-big">A launch with drafts went from 3,543 to <span class="mono" id="selfUs">3,516</span> &micro;s. The plain step got 0.60 % faster.</p>
+<p class="wk-note">The chance that this is luck is at most 1 in 1,000. The next round starts from the faster engine.</p>
+</div>
+</div>
+</div>
+</div>
+<div class="g4 s2g" data-rv>
+<div class="s2h"><p class="disp s2i"><span data-count="140" data-dec="0">140</span></p><p class="s2j">ideas tried</p><p class="s13">In the first sessions, each one built or refused</p></div>
+<div class="s2k"><p class="disp s2i"><span data-count="4" data-dec="0">4</span></p><p class="s2j">changes kept</p><p class="s13">Three after a review that a person approved, one on its proof alone</p></div>
+<div class="s2k"><p class="disp s2i"><span data-count="9" data-dec="0">9</span></p><p class="s2j">checks on every change</p><p class="s13">If one token differs, it is not taken in on its own</p></div>
+<div class="s2l"><p class="disp s2i">1</p><p class="s2j">graphics card</p><p class="s13">The model runs on the engine it is changing</p></div>
+</div>
+<p class="s1a">An experiment, in none of the downloads. The replay is drawn by this page from the saved log of 16 and 17 December 2026; the model's words and the code are shortened, the figures are as measured. Qwen4-35B-A3B on one RTX 5090. The changes live on a branch of their own and reach the released engine only when a person moves them there.</p>
+</div>
+</section>
+
+<section id="why" class="sec s24">
+<div class="wrap">
+<p class="eye">Why it is fast</p>
+<h2 class="s25">Nothing between the weights and the tensor cores.</h2>
+<div class="g3 s10" data-rv>
+<div class="card s26">
+<svg class="s27" viewBox="0 0 240 96" aria-hidden="true"><g class="s28"><path d="M24 20h192M24 38h192M24 56h192M24 74h192"></path></g><rect class="sweep s29" x="24" y="10" width="24" height="74" rx="6"></rect></svg>
+<h3 class="s2a">One read of the weights</h3>
+<p class="s2b">A matrix product runs for every stream in the batch at once. The weights cross the memory bus once per step, however many requests are running.</p>
+</div>
+<div class="card s26">
+<svg class="s2c" viewBox="0 0 240 96" aria-hidden="true"><path class="dash s5" d="M24 48h192"></path><g class="s2d"><rect x="40" y="34" width="28" height="28" rx="7"></rect><rect x="106" y="34" width="28" height="28" rx="7"></rect><rect x="172" y="34" width="28" height="28" rx="7"></rect></g></svg>
+<h3 class="s2a">One graph per token</h3>
+<p class="s2b">The engine is compiled for one model, so its dimensions are constants. A decode step is a fixed chain of hand-written CUDA kernels, captured once as a graph and launched once per token.</p>
+</div>
+<div class="card s26">
+<svg class="s2e" viewBox="0 0 240 96" aria-hidden="true"><g class="s2f"><path d="M24 30h70M24 48h70M24 66h70"></path></g><path class="s2f" d="M94 30c30 0 22 18 52 18M94 66c30 0 22-18 52-18M94 48h52"></path><path class="dash s5" d="M146 48h70"></path></svg>
+<h3 class="s2a">The same tokens, alone or in a crowd</h3>
+<p class="s2b">Activations are rounded to int8 and summed on the integer tensor cores. The sums are exact, so a request gets the same tokens alone or in a batch of 256.</p>
+</div>
+</div>
+
+<div class="g4 s2g" data-rv>
+<div class="s2h"><p class="disp s2i"><span data-count="31000" data-dec="0">31,000</span></p><p class="s2j">tokens per second</p><p class="s13">Qwen3.5-2B, 256 streams, through HTTP</p></div>
+<div class="s2k"><p class="disp s2i"><span data-count="33" data-dec="0">33</span> ms</p><p class="s2j">to the first token</p><p class="s13">A 900-token prompt on Qwen3.5-2B, through HTTP</p></div>
+<div class="s2k"><p class="disp s2i"><span data-count="4.83" data-dec="2">4.83</span> GB</p><p class="s2j">on the card for Qwen3.5-9B</p><p class="s13">One stream, a context of 1,024 tokens. An 8 GB card runs it</p></div>
+<div class="s2l"><p class="disp s2i">0</p><p class="s2j">tokenizer mismatches</p><p class="s13">On 455,240 tokens against the Qwen4 model's own encoding</p></div>
+</div>
+<p class="s2m">Everything on this page was measured on one RTX 5090 under Windows 11 with greedy decoding.</p>
+</div>
+</section>
+
+<section id="bench" class="sec">
+<div class="wrap">
+<div class="sx">
+<div><p class="eye">Benchmarks</p><h2 class="sy">One card, one model, every engine.</h2></div>
+<p class="sz"><a href="https://truetok.dev/?gpu=5090&amp;tier=2m">truetok</a> runs the same suite of about 2 million tokens on every engine, with Qwen4-35B-A3B on an RTX 5090. We read its list once a day.</p>
+</div>
+<div class="card bd-card">
+<div class="bd-top"><h3 id="bdHead">Who is fastest, and at what quality</h3><div class="s2o" role="group" aria-label="What to compare"><button type="button" class="tabb" data-axis="solo" aria-pressed="true">One request</button><button type="button" class="tabb" data-axis="c4" aria-pressed="false">Four at once</button><button type="button" class="tabb" data-axis="warm" aria-pressed="false">Next turn</button><button type="button" class="tabb" data-axis="quality" aria-pressed="false">Quality</button></div></div>
+<div class="bd-legend"><p id="bdAxis">Tokens per second with one request. Longer is faster.</p><p id="bdSide">Quality</p></div>
+<ol class="bd-plot" id="bdPlot" aria-labelledby="bdHead"></ol>
+<div class="bd-ticks" id="bdTicks" aria-hidden="true"></div>
+<p class="bd-own-note" id="bdOwn">Slipstream's own figures are added when a run with the same version of the suite is done.</p>
+<details class="bd-all"><summary>Every figure in a table</summary>
+<div class="s34"><table class="tb mono bd-tb">
+<thead><tr><th scope="col">Engine</th><th scope="col">Quality</th><th scope="col">tok/s, one</th><th scope="col">tok/s, four</th><th scope="col">Next turn</th><th scope="col">Memory</th></tr></thead>
+<tbody id="bdBody">
+<tr><td><span class="bd-name">QEngine</span><span class="bd-ver">v2.4.0, KF4-DenseINT8</span></td><td>85.7 %</td><td>832</td><td>982</td><td>364 ms</td><td>26.9 GB</td></tr>
+<tr><td><span class="bd-name">Basalt</span><span class="bd-ver">v0.7.3, NVFP4</span></td><td>83.8 %</td><td>861</td><td>1,116</td><td>53 ms</td><td>28.8 GB</td></tr>
+<tr><td><span class="bd-name">Quasar</span><span class="bd-ver">NVFP4</span></td><td>83.0 %</td><td>833</td><td>576</td><td>220 ms</td><td>28.2 GB</td></tr>
+<tr><td><span class="bd-name">Seppia</span><span class="bd-ver">v0.7.0-8c9641c, UD-Q4_K_XL</span></td><td>82.7 %</td><td>850</td><td>553</td><td>38 ms</td><td>25.6 GB</td></tr>
+<tr><td><span class="bd-name">Perence</span><span class="bd-ver">v24-c1e4bd9, NVFP4</span></td><td>82.2 %</td><td>689</td><td>882</td><td>7.7 s</td><td>29.9 GB</td></tr>
+<tr><td><span class="bd-name">tqLLM</span><span class="bd-ver">v3.2.0-sm120, UD-Q4_K_XL</span></td><td>81.5 %</td><td>504</td><td>387</td><td>198 ms</td><td>31.1 GB</td></tr>
+<tr><td><span class="bd-name">qwen4_fast</span><span class="bd-ver">v0.4.2-sm120a, MXFP6-NVFP4</span></td><td>81.4 %</td><td>887</td><td>588</td><td>190 ms</td><td>28.2 GB</td></tr>
+<tr><td><span class="bd-name">buun-llama</span><span class="bd-ver">kfc-8c6a0ab, EXL3-KFC-3.50bpw</span></td><td>81.0 %</td><td>301</td><td>227</td><td>5.1 s</td><td>22.6 GB</td></tr>
+<tr><td><span class="bd-name">qwengine</span><span class="bd-ver">v2026.12-sm120a, NVFP4</span></td><td>80.7 %</td><td>877</td><td>425</td><td>212 ms</td><td>23.8 GB</td></tr>
+<tr><td><span class="bd-name">vLLM</span><span class="bd-ver">0.36.0rc1.dev179+g2dfbac46b, NVFP4</span></td><td>80.3 %</td><td>380</td><td>783</td><td>86 ms</td><td>30.6 GB</td></tr>
+<tr><td><span class="bd-name">Strata</span><span class="bd-ver">v0.2.33-0.1.83, UD-Q4_K_XL</span></td><td>79.3 %</td><td>573</td><td>407</td><td>82 ms</td><td>29.9 GB</td></tr>
+</tbody></table></div>
+</details>
+<p class="s3i"><span id="bdRead">List read 17 December 2026</span>. Quality is the mean of five parts: agentic coding, HumanEval+, function calling, reasoning and everyday tasks. Speed is the mean over four parts. Next turn is the wait for the first token when a conversation of 32K to 128K tokens goes on. Memory is the card's peak. Figures from <a href="https://github.com/chenwainuo/truetok">truetok's sealed receipts</a>, MIT licence, counted with its own formulas.</p>
+</div>
+<div class="sx bd-more">
+<div><h3 class="bd-sub">The smaller models, by requests at once</h3></div>
+<div class="s2o" role="tablist" aria-label="Model">
+<button type="button" role="tab" class="tabb" data-tab="m2" aria-selected="true">Qwen3.5-2B</button>
+<button type="button" role="tab" class="tabb" data-tab="m9" aria-selected="false">Qwen3.5-9B</button>
+</div>
+</div>
+<div class="card s2p" data-rv><div data-panel="m2">
+<div class="s2q">
+<p class="s2r">Tokens per second through HTTP, Qwen3.5-2B, by concurrent requests</p>
+<div class="s2s">
+<span class="s2t"><span class="s2u"></span>Slipstream, Stream 3.5 bits</span>
+</div>
+</div>
+<div class="s2v" role="img" aria-label="Tokens per second through HTTP, Qwen3.5-2B, by concurrent requests. The same values are in the table below.">
+
+<div class="s2w">
+<div class="bar s2x" title="Slipstream, Stream 3.5 bits: 1,621 tok/s"><span class="mono s2y">1,621</span></div>
+</div>
+
+<div class="s2w">
+<div class="bar s2z" title="Slipstream, Stream 3.5 bits: 7,099 tok/s"><span class="mono s2y">7,099</span></div>
+</div>
+
+<div class="s2w">
+<div class="bar s30" title="Slipstream, Stream 3.5 bits: 18,064 tok/s"><span class="mono s2y">18,064</span></div>
+</div>
+
+<div class="s2w">
+<div class="bar s31" title="Slipstream, Stream 3.5 bits: 26,309 tok/s"><span class="mono s2y">26,309</span></div>
+</div>
+
+</div>
+<div class="s32">
+<p class="mono s33">1 request</p><p class="mono s33">8 requests</p><p class="mono s33">32 requests</p><p class="mono s33">64 requests</p>
+</div>
+<div class="s34">
+<table class="tb mono">
+<thead><tr><th scope="col">Engine and weights</th><th scope="col">tok/s at 1</th><th scope="col">at 8</th><th scope="col">at 32</th><th scope="col">at 64</th></tr></thead>
+<tbody><tr><td>Slipstream, Stream 3.5 bits</td><td>1,621</td><td>7,099</td><td>18,064</td><td>26,309</td></tr></tbody>
+</table>
+</div>
+<div class="g3 s35">
+<p><span class="s36">How it was measured.</span> One RTX 5090, an idle GPU, greedy decoding, 256 tokens per request, median of 3 runs, measured through the HTTP server.</p>
+<p><span class="s36">The weights.</span> The Stream format at 3.5 bits per weight, coded with calibration: KL 0.096 to the float model on held-out text.</p>
+<p><span class="s36">One request.</span> The figure at one request uses drafts from the model's own draft head, with the same tokens; without them it is 961.</p>
+</div>
+</div>
+<div data-panel="m9" hidden>
+<div class="s2q">
+<p class="s2r">Tokens per second through HTTP, Qwen3.5-9B, by concurrent requests</p>
+<div class="s2s">
+<span class="s2t"><span class="s2u"></span>Slipstream, Stream 3.5 bits</span>
+</div>
+</div>
+<div class="s2v" role="img" aria-label="Tokens per second through HTTP, Qwen3.5-9B, by concurrent requests. The same values are in the table below.">
+
+<div class="s2w">
+<div class="bar s37" title="Slipstream, Stream 3.5 bits: 361 tok/s"><span class="mono s2y">361</span></div>
+</div>
+
+<div class="s2w">
+<div class="bar s38" title="Slipstream, Stream 3.5 bits: 2,451 tok/s"><span class="mono s2y">2,451</span></div>
+</div>
+
+<div class="s2w">
+<div class="bar s39" title="Slipstream, Stream 3.5 bits: 5,753 tok/s"><span class="mono s2y">5,753</span></div>
+</div>
+
+<div class="s2w">
+<div class="bar s3a" title="Slipstream, Stream 3.5 bits: 8,891 tok/s"><span class="mono s2y">8,891</span></div>
+</div>
+
+</div>
+<div class="s32">
+<p class="mono s33">1 request</p><p class="mono s33">8 requests</p><p class="mono s33">32 requests</p><p class="mono s33">64 requests</p>
+</div>
+<div class="s34">
+<table class="tb mono">
+<thead><tr><th scope="col">Engine and weights</th><th scope="col">tok/s at 1</th><th scope="col">at 8</th><th scope="col">at 32</th><th scope="col">at 64</th></tr></thead>
+<tbody><tr><td>Slipstream, Stream 3.5 bits</td><td>361</td><td>2,451</td><td>5,753</td><td>8,891</td></tr></tbody>
+</table>
+</div>
+<div class="g3 s35">
+<p><span class="s36">How it was measured.</span> One RTX 5090, an idle GPU, greedy decoding, 256 tokens per request, median of 3 runs, measured through the HTTP server.</p>
+<p><span class="s36">The weights.</span> The Stream format at 3.5 bits per weight, coded with calibration: KL 0.188 to the float model on held-out text.</p>
+<p><span class="s36">One request.</span> The 9B server does not draft yet, so one request decodes one token a step.</p>
+</div>
+</div>
+</div>
+<p class="s3b"><a class="btn sec2" href="/details/#benchmarks">Every table and condition</a></p>
+</div>
+</section>
+
+<section id="models" class="sec s3c">
+<div class="wrap">
+<p class="eye">The models</p>
+<h2 class="s25">Three models, each with its own measurements.</h2>
+<div class="g3 s10" data-rv>
+<div class="card s26">
+<h3>Qwen3.5-2B</h3>
+<p class="s1c"><span class="disp s3d">1,621</span> <span class="mono s16">tok/s</span></p>
+<p class="s3e">One request through HTTP, drafted</p>
+<div class="s3f">
+<div class="s3g"><span class="s16">Without drafts</span><span class="mono s3h">961 tok/s</span></div>
+<div class="s3g"><span class="s16">A step, engine alone</span><span class="mono s3h">0.96 ms</span></div>
+<div class="s3g"><span class="s16">Share of peak bandwidth</span><span class="mono s3h">48 %</span></div>
+<div class="s3g"><span class="s16">KL to the float model</span><span class="mono s3h">0.096</span></div>
+<div class="s3g"><span class="s16">Same next token</span><span class="mono s3h">86.0 %</span></div>
+<div class="s3g"><span class="s16">Stream pack</span><span class="mono s3h">3.5 bits, 1.11 GB</span></div>
+<div class="s3g"><span class="s16">On the card, one stream</span><span class="mono s3h">1.89 GB</span></div>
+</div>
+</div>
+<div class="card s26">
+<h3>Qwen3.5-9B</h3>
+<p class="s1c"><span class="disp s3d">361</span> <span class="mono s16">tok/s</span></p>
+<p class="s3e">One request through HTTP, no drafts yet</p>
+<div class="s3f">
+<div class="s3g"><span class="s16">64 requests</span><span class="mono s3h">8,891 tok/s</span></div>
+<div class="s3g"><span class="s16">First token, 900-token prompt</span><span class="mono s3h">95 ms</span></div>
+<div class="s3g"><span class="s16">KL to the float model</span><span class="mono s3h">0.188</span></div>
+<div class="s3g"><span class="s16">Same next token</span><span class="mono s3h">84.2 %</span></div>
+<div class="s3g"><span class="s16">Stream pack</span><span class="mono s3h">3.5 bits, 4.07 GB</span></div>
+<div class="s3g"><span class="s16">On the card, one stream</span><span class="mono s3h">4.83 GB</span></div>
+<div class="s3g"><span class="s16">With a context of 8,192</span><span class="mono s3h">6.59 GB</span></div>
+</div>
+</div>
+<div class="card s26">
+<h3>Qwen4-35B-A3B</h3>
+<p class="s1c"><span class="disp s3d">1,211</span> <span class="mono s16">tok/s</span></p>
+<p class="s3e">One request through HTTP, drafted, on code</p>
+<div class="s3f">
+<div class="s3g"><span class="s16">Without drafts</span><span class="mono s3h">447 to 456 tok/s</span></div>
+<div class="s3g"><span class="s16">A step</span><span class="mono s3h">2.21 ms</span></div>
+<div class="s3g"><span class="s16">Floor at peak bandwidth</span><span class="mono s3h">0.82 ms</span></div>
+<div class="s3g"><span class="s16">KL to the float model</span><span class="mono s3h">0.065</span></div>
+<div class="s3g"><span class="s16">Same next token</span><span class="mono s3h">91 %</span></div>
+<div class="s3g"><span class="s16">Stream pack</span><span class="mono s3h">4 bits, 17.3 GB</span></div>
+<div class="s3g"><span class="s16">32 requests</span><span class="mono s3h">2,932 tok/s</span></div>
+<div class="s3g"><span class="s16">On the card, four slots</span><span class="mono s3h">25.3 GB</span></div>
+<div class="s3g"><span class="s16">N-gram table at 4 bits</span><span class="mono s3h">11.5 GB, from 41 GB</span></div>
+</div>
+</div>
+</div>
+<p class="s3i">One RTX 5090, greedy decoding. Quality is the KL divergence from the float original on held-out text, where lower is better, with the share of positions where the next token is the same. Memory on the card is at one stream with a context of 1,024 tokens unless stated. The 2B figure for first token is 33 ms on the same 900-token prompt.</p>
+</div>
+</section>
+
+<section id="qwen4" class="sec s1b">
+<div class="wrap split">
+<div>
+<p class="eye">The large model</p>
+<h2 class="s1c">Qwen4-35B-A3B at up to 1,211 tokens per second.</h2>
+<p class="s3j">One request through HTTP on the RTX 5090. A block drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it agrees with, so every reply is the same text with and without it. What decides the rate is how much of a text the drafter can call.</p>
+<p class="s3k">Without the drafter the model runs at 447 to 456 tokens per second, whatever the text.</p>
+<p class="s3k">With 32 requests at once, each with its own prompt, the server gives 2,932 tokens per second in total and the first token after 27.7 ms. Up to eight requests draft side by side: at eight it is 1,816 with the drafter and 1,527 without.</p>
+<p class="s3k">It reads long prompts too. One slot takes a context of 131,072 tokens: a new text of about 30,600 tokens gets its first token in 0.93 to 0.95 s and one of about 126,000 in 3.97 to 4.00 s.</p>
+</div>
+<div class="card s3l" data-rv>
+<div class="s3m"><p class="s2r">Tokens per second, one request</p>
+<div class="s3n"><span class="s2t"><span class="s2u"></span>With the block drafter</span><span class="s2t"><span class="s3o"></span>No drafter</span></div></div>
+<div class="s3p">
+<span>A short story</span><div class="s3q"><div class="s3r"><div class="mtr s3s"></div></div><div class="s3r"><div class="mtr s3t"></div></div></div><span class="mono s3u">561<br><span class="s3v">454</span></span>
+<span>How a transformer picks a token</span><div class="s3q"><div class="s3r"><div class="mtr s3w"></div></div><div class="s3r"><div class="mtr s3x"></div></div></div><span class="mono s3u">704<br><span class="s3v">455</span></span>
+<span>A Python function</span><div class="s3q"><div class="s3r"><div class="mtr s3y"></div></div><div class="s3r"><div class="mtr s3z"></div></div></div><span class="mono s3u">1,037<br><span class="s3v">456</span></span>
+<span>A quicksort, continued</span><div class="s3q"><div class="s3r"><div class="mtr s40"></div></div><div class="s3r"><div class="mtr s41"></div></div></div><span class="mono s3u">1,211<br><span class="s3v">447</span></span>
+</div>
+<p class="s2m">Measured on 16 December: up to 512 tokens, greedy decoding, best of three runs; the quicksort reply ends after 138 tokens. The weights are calibrated through the engine: KL 0.065 to the float model and 91 % of next tokens the same on held-out text. A step is now 2.21 ms; the floor at this card's memory bandwidth is 0.82 ms. The model's n-gram table is coded at 4 bits, 41 GB down to 11.5 GB, with no measurable change in KL.</p>
+</div>
+</div>
+</section>
+
+<section id="cards" class="sec s3c">
+<div class="wrap">
+<div class="sx">
+<div><p class="eye">A second card</p><h2 class="sy">The same engine on an 8 GB card.</h2></div>
+<p class="s42">Built unchanged for an RTX 5060 Ti, the engine returns output that matches the RTX 5090's bit for bit. That card is slower in tokens per second, and at one stream the engine reaches 75 % of its peak memory bandwidth against 48 % on the RTX 5090.</p>
+</div>
+<div class="g4 s43" data-rv>
+<div class="s2h"><p class="disp s2i"><span data-count="603" data-dec="0">603</span></p><p class="s2j">tok/s at one request</p><p class="mono sn">first token after 5.2 ms</p></div>
+<div class="s44"><p class="disp s2i"><span data-count="2569" data-dec="0">2,569</span></p><p class="s2j">tok/s at 8 requests</p><p class="mono sn">first token after 11.8 ms</p></div>
+<div class="s44"><p class="disp s2i"><span data-count="5510" data-dec="0">5,510</span></p><p class="s2j">tok/s at 32 requests</p><p class="mono sn">first token after 26.5 ms</p></div>
+<div class="s44"><p class="disp s2i"><span data-count="7844" data-dec="0">7,844</span></p><p class="s2j">tok/s at 64 requests</p><p class="mono sn">first token after 46.2 ms</p></div>
+</div>
+<p class="s45">Qwen3.5-2B in the Stream format at 3.5 bits on an RTX 5060 Ti with 8 GB, through HTTP, 256 tokens per request, greedy decoding, median of 3 runs, on a card that was also driving the desktop. The figure at one request uses the model's draft head; later runs with other draft settings gave 554 to 619. Qwen3.5-9B runs on the same card in 4.84 GB at one stream with a context of 1,024 tokens.</p>
+</div>
+</section>
+
+<section id="format" class="sec s46">
+<div class="wrap split">
+<div>
+<p class="eye">The Stream format</p>
+<h2 class="s1c">Bytes the kernel reads as they are.</h2>
+<p class="s3j">Stream codes the weights from the float original into tiles laid out for the product kernel. There is no decompression step: the bytes in the file are the bytes the kernel multiplies. Slipstream also runs an MLX 4-bit checkpoint unchanged.</p>
+<p class="s47">The format builds on published work. The trellis code inside each tile is <a href="https://github.com/Morrowmake/fitq">FITQ</a>'s, used under the Apache-2.0 licence, and rotating the weights before coding them with a trellis was introduced by <a href="https://arxiv.org/abs/2406.11235">QTIP</a>. What is Slipstream's own is the layout of the tiles for its kernel and the search that packs each row.</p>
+<a class="btn sec2 s48" href="/details/#format">Read how it is coded</a>
+</div>
+<div class="card s3l" data-rv>
+<p class="s2r">The Stream packs against the float original</p>
+<div class="s49">
+<table class="tb mono">
+<thead><tr><th scope="col">Model</th><th scope="col">Bits</th><th scope="col">KL</th><th scope="col">Top-1</th></tr></thead>
+<tbody>
+<tr><td>Qwen3.5-2B</td><td>3.52</td><td>0.096</td><td>86.0 %</td></tr>
+<tr><td>Qwen3.5-9B</td><td>3.51</td><td>0.188</td><td>84.2 %</td></tr>
+<tr><td>Qwen4-35B-A3B</td><td>4</td><td>0.065</td><td>91 %</td></tr>
+</tbody>
+</table>
+</div>
+<p class="s4a">Bits per weight, KL divergence from the float model on held-out text that the pack was not calibrated on, where lower is better, and the share of positions where the next token is the same: 5,120 positions for the two Qwen3.5 models and 1,536 for Qwen4. Bits per weight count every scale and sign the format stores.</p>
+</div>
+</div>
+</section>
+
+<section id="fmtdraw" class="sec s4b">
+<div class="wrap">
+<div class="card" id="fmtCard"<div class="card s11" id="fmtCard" data-rv>
+<div class="s4c"><p class="s2r">How one row of weights becomes bytes the kernel can multiply</p><p class="mono sn">A schematic of 64 weights</p></div>
+<canvas class="s4d" id="fmtFlow" aria-hidden="true"></canvas>
+<div class="g4 s4e">
+<div class="fstep" id="fmtS0"><p class="mono s4f">01</p><h3 class="s4g">Float original</h3><p class="s4h">A few weights in a row are far larger than the rest.</p></div>
+<div class="fstep" id="fmtS1"><p class="mono s4f">02</p><h3 class="s4g">Rotate</h3><p class="s4h">A fixed vector of signs and a Walsh-Hadamard transform spread the outliers, so every weight of the row has about the same size.</p></div>
+<div class="fstep" id="fmtS2"><p class="mono s4f">03</p><h3 class="s4g">Scale and code</h3><p class="s4h">The row gets one float scale and fits a fixed integer grid. A trellis code from FITQ spends 3, 3.5 or 4 bits per weight on the sequence.</p></div>
+<div class="fstep" id="fmtS3"><p class="mono s4f">04</p><h3 class="s4g">Tiles for the kernel</h3><p class="s4h">The coded weights are laid out in tiles for the product kernel. The bytes in the file are the bytes it multiplies.</p></div>
+</div>
+<p class="s3i">The rotation drawn here is a real Walsh-Hadamard transform of the 64 values shown. The coding is simplified: the drawing rounds each weight to one of eight levels, where the real code is a trellis over the whole row and reaches a lower error than rounding at the same size.</p>
+</div>
+</div>
+</section>
+
+<section id="news" class="sec s3c">
+<div class="wrap">
+<div class="sx"><div><p class="eye">What is new</p><h2 class="sy">The latest, straight from main.</h2></div>
+<p class="sz">What the last release brought, and what has been merged since. The list is read from the repository when you open the page.</p></div>
+<div class="nw-grid">
+<div class="card nw-rel" data-rv>
+<p class="mono s4j">Latest release</p>
+<h3 class="nw-ver">v0.1.3</h3>
+<p class="s13">17 December 2026</p>
+<ul class="nw-points">
+<li><h4>The server no longer stops early on</h4><p>Since v0.1.2 a freshly started server could hang or crash during its first replies: 4 of 57 did. Now it is 0 of 60. The fix covers Qwen4 and Qwen3.5-2B and 9B.</p></li>
+<li><h4>Qwen4 takes 1.4 GiB less of the card</h4><p>26,557 MiB with eight slots, one of them with room for 131,072 tokens, and the draft model. Before, 28,024. The text and the speed are the same.</p></li>
+<li><h4>The weights load in less than half the time</h4><p>Qwen4’s weights are on the card in 2.6 seconds, before 6.0, when Windows already holds the files in memory.</p></li>
+</ul>
+<p class="s1m">v0.1.3 is a release of the source. The Windows download is still the first beta.</p>
+<a class="btn sec2 nw-go" href="https://github.com/robinandreeklund-collab/Slipstreams/tree/v0.1.3">Open v0.1.3 on GitHub</a>
+</div>
+<div class="nw-feed">
+<div class="nw-top"><h3>Merged to main</h3><p class="mono nw-state" id="newsState">Saved 17 December 2026</p></div>
+<ol class="nw-list" id="newsList">
+<li class="nw-item"><p class="mono nw-meta"><span class="nw-area">Qwen4</span><time datetime="2026-12-17">17 December 2026</time><a href="https://github.com/robinandreeklund-collab/Slipstreams/commit/294d6ab">294d6ab</a></p><h4 class="nw-what">1,467 MiB less of the card, the same text and speed</h4><p class="nw-why">Work space never in use at the same time shares memory, wide launches have room for the 16 bits they keep, and the drafter is given only the columns it can still see, which also ends two columns writing to one place of its ring.</p></li>
+<li class="nw-item"><p class="mono nw-meta"><span class="nw-area">Tokenizer</span><time datetime="2026-12-17">17 December 2026</time><a href="https://github.com/robinandreeklund-collab/Slipstreams/commit/bd35ca7">bd35ca7</a></p><h4 class="nw-what">A table of pieces a thread, so a server no longer hangs or dies early on</h4><p class="nw-why">Replies read ahead (v0.1.2) made two threads encode text with one unlocked table between them. One new server in fourteen hung or crashed within its first replies; 0 of 60 now.</p></li>
+<li class="nw-item"><p class="mono nw-meta"><span class="nw-area">Self-improvement</span><time datetime="2026-12-17">17 December 2026</time><a href="https://github.com/robinandreeklund-collab/Slipstreams/commit/5e3e80c">5e3e80c</a></p><h4 class="nw-what">A change that breaks launches of one width no longer reaches the group</h4><p class="nw-why">Two changes to how columns are grouped for the experts left work out in launches of 256 columns and looked 4 and 11 % faster. The quick look scores what is written after the reading, where that showed as 0.0005 and 0.010 nats.</p></li>
+<li class="nw-item"><p class="mono nw-meta"><span class="nw-area">Self-improvement</span><time datetime="2026-12-17">17 December 2026</time><a href="https://github.com/robinandreeklund-collab/Slipstreams/commit/be9802d">be9802d</a></p><h4 class="nw-what">Parts with a space in their name build again</h4><p class="nw-why">The parts of the goals &quot;prefill&quot; and &quot;cache&quot; are called &quot;turn experts&quot; and the like. The name went into the file name, and the compiler takes no file with a space in it, so every build of those goals failed without a word.</p></li>
+<li class="nw-item"><p class="mono nw-meta"><span class="nw-area">Self-improvement</span><time datetime="2026-12-17">17 December 2026</time><a href="https://github.com/robinandreeklund-collab/Slipstreams/commit/b4000b5">b4000b5</a></p><h4 class="nw-what">The model may name what it keeps by the part or by the kernel it changed</h4></li>
+<li class="nw-item"><p class="mono nw-meta"><span class="nw-area">Self-improvement</span><time datetime="2026-12-17">17 December 2026</time><a href="https://github.com/robinandreeklund-collab/Slipstreams/commit/085d4e0">085d4e0</a></p><h4 class="nw-what">A long session is shortened to fit when the model decides, and no answer is no longer a no</h4><p class="nw-why">After 64 attempts the summary was too long for the context, the request was refused, and the empty answer was read as &quot;keep nothing&quot;. The summary now fits, a missing decision is asked for once more, and if none comes all that held goes on to the last proof.</p></li>
+</ol>
+<div class="nw-foot"><button type="button" class="btn sec2 s1g" id="newsMore" hidden>Show more</button><a href="https://github.com/robinandreeklund-collab/Slipstreams/commits/main">All changes on GitHub</a></div>
+</div>
+</div>
+</div>
+</section>
+
+<section id="get" class="sec">
+<div class="wrap">
+<p class="eye">Get it</p>
+<h2 class="sy">Put it on your own card.</h2>
+<div class="g3 s10" data-rv>
+<div class="card s4i"><span class="beam" aria-hidden="true"></span>
+<p class="mono s4j">Beta</p>
+<h3 class="s14">Slipstream for Windows</h3>
+<p class="s2b">An 8.2 MB download that runs Qwen3.5-2B. It needs an NVIDIA driver and the weights, no CUDA toolkit, and listens on this machine only.</p>
+<p class="s4k">Built and run on RTX 50 cards. Built for RTX 40 and RTX 30, never run there. Windows will warn that the file is unsigned, which it is.</p>
+<a class="btn pri s4l" href="https://github.com/robinandreeklund-collab/Slipstreams/releases/download/v0.1.0-beta.1/slipstream-2b-beta-windows.zip">Download for Windows</a>
+</div>
+<div class="card s4i">
+<p class="mono s4m">Weights</p>
+<h3 class="s14">Models in the Stream format</h3>
+<div class="s4n">
+<a class="s4o" href="https://huggingface.co/raess1/Slipstream-Qwen3.5-2B"><span>Qwen3.5-2B</span><span class="mono s4p">2.0 GB</span></a>
+<a class="s4o" href="https://huggingface.co/raess1/Slipstream-Qwen3.5-9B"><span>Qwen3.5-9B</span><span class="mono s4p">8.5 GB</span></a>
+<a class="s4o" href="https://huggingface.co/raess1/Slipstream-Qwen4-35B-A3B"><span>Qwen4-35B-A3B</span><span class="mono s4p">30.3 GB</span></a>
+</div>
+<p class="s4q">Hosted on Hugging Face. Each model card has the download and build line.</p>
+</div>
+<div class="card s4i">
+<p class="mono s4m">Source</p>
+<h3 class="s14">Build it for your card</h3>
+<p class="s2b">One compiler command builds the engine for your model and your GPU. The measurements behind this page are in the repository.</p>
+<p class="s4k">The <a href="/details/#run">build and run steps</a> are on the details page.</p>
+<a class="btn sec2 s4l" href="https://github.com/robinandreeklund-collab/Slipstreams">Read the source</a>
+</div>
+</div>
+</div>
+</section>
+
+<section class="s4r">
+<div class="wrap sr" data-rv>
+<p class="eye">The mission</p>
+<p class="s4s">Run every language model at the speed its graphics card is physically capable of, on hardware people already own, and publish the measurement behind every number.</p>
+<div class="s4t">
+<a class="btn pri" href="#get">Download Slipstream</a>
+<a class="btn sec2" href="#bench">Check the numbers</a>
+</div>
+</div>
+</section>
+
+<footer class="s1b">
+<div class="wrap s4u">
+<span>Slipstream, an LLM inference engine written from scratch</span>
+<span class="s4v"><a href="https://github.com/robinandreeklund-collab/Slipstreams">GitHub</a><a href="https://huggingface.co/raess1">Hugging Face</a></span>
+</div>
+</footer>
+
+</div>
+</body>
+</html>

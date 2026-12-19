@@ -1,0 +1,10 @@
+multiply-adds per second (e12), 1360 blocks; columns: threads per block
+                                                  128      256      512     1024
+registers, 1 accumulator                        126.4    126.9    126.2    124.7
+registers, 2 accumulators                       127.4    128.1    128.2    128.2
+registers, 4 accumulators                       127.7    128.2    128.3    128.3
+registers, 8 accumulators                       127.7    128.1    128.2    128.3
+x from shared memory, 2 accumulators            125.0    126.4    126.5    126.2
+x from shared memory, 8 accumulators            122.4    125.0    125.4    125.4
+x from global memory (L1), 2 accumulators       120.1    122.4    122.1    121.5
+x from global memory (L1), 8 accumulators       118.8    121.7    122.4    121.3

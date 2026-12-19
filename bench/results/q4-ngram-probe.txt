@@ -1,0 +1,25 @@
+N-gram table probe (bench/ngramprobe.cu), RTX 5090, 2026-12-13.
+A table in pinned host memory that the device addresses directly; a kernel hashes to 16 rows per stream
+and reads their 256 bytes. New rows every launch. Times include launch and synchronize (8.6 to 10.5 us alone).
+
+table 4.0 GB, 16777216 rows: pinned and mapped in 0.3 s, filled in 0.2 s
+     1 streams (   16 rows,     4.0 KB) mapped host memory     13.7 us mean,     8.0 us best, 0 wrong sums
+     1 streams (   16 rows,     4.0 KB) device memory          11.1 us mean,     6.6 us best, 0 wrong sums
+    16 streams (  256 rows,    64.0 KB) mapped host memory     17.5 us mean,    11.2 us best, 0 wrong sums
+    16 streams (  256 rows,    64.0 KB) device memory          11.1 us mean,     6.8 us best, 0 wrong sums
+    64 streams ( 1024 rows,   256.0 KB) mapped host memory     24.7 us mean,    21.5 us best, 0 wrong sums
+    64 streams ( 1024 rows,   256.0 KB) device memory          10.6 us mean,     6.8 us best, 0 wrong sums
+   256 streams ( 4096 rows,  1024.0 KB) mapped host memory     70.2 us mean,    64.4 us best, 0 wrong sums
+   256 streams ( 4096 rows,  1024.0 KB) device memory          10.4 us mean,     7.9 us best, 0 wrong sums
+  1024 streams (16384 rows,  4096.0 KB) mapped host memory    229.5 us mean,   215.9 us best, 0 wrong sums
+  1024 streams (16384 rows,  4096.0 KB) device memory          11.2 us mean,     8.5 us best, 0 wrong sums
+
+table 41.0 GB, 171966464 rows: pinned and mapped in 5.9 s, filled in 2.5 s
+     1 streams (   16 rows,     4.0 KB) mapped host memory     13.7 us mean,     8.1 us best, 0 wrong sums
+     1 streams (   16 rows,     4.0 KB) device memory          10.9 us mean,     6.7 us best, 0 wrong sums
+    16 streams (  256 rows,    64.0 KB) mapped host memory     22.7 us mean,    14.3 us best, 0 wrong sums
+    16 streams (  256 rows,    64.0 KB) device memory          10.5 us mean,     6.8 us best, 0 wrong sums
+    64 streams ( 1024 rows,   256.0 KB) mapped host memory     35.4 us mean,    31.5 us best, 0 wrong sums
+    64 streams ( 1024 rows,   256.0 KB) device memory          11.7 us mean,     6.7 us best, 0 wrong sums
+   256 streams ( 4096 rows,  1024.0 KB) mapped host memory    107.5 us mean,    86.5 us best, 0 wrong sums
+   256 streams ( 4096 rows,  1024.0 KB) device memory          11.1 us mean,     8.1 us best, 0 wrong sums

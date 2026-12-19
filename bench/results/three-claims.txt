@@ -1,0 +1,74 @@
+Smaller, closer to the original, and read faster: what each claim rests on
+=========================================================================
+The format makes three claims at once, and they do not rest on the same evidence. Written down so nobody - here or
+on the site - has to guess which is which.
+
+1. Smaller: measured, and larger than we were saying
+------------------------------------------------------
+Counting every byte each format needs for the same matrices - our trellis codes with their row scales and signs
+against MLX's 4-bit words with its scales and biases:
+
+  model   MLX affine 4-bit   this format   smaller by
+     2B      4.500 bits/w     3.520 bits/w      21.8 %
+     9B      4.500 bits/w     3.510 bits/w      22.0 %
+
+MLX's affine 4-bit carries an fp16 scale and an fp16 bias for every group of 64 weights, which is half a bit a
+weight, so "4-bit" is 4.5 bits once the card holds it. Both model cards said "12.5 % smaller than 4 bits a weight",
+comparing against a figure MLX does not actually reach, and understated the difference by nearly half. Corrected to
+the measured number on both cards.
+
+2. Closer to the original: measured, and the strongest of the three
+-------------------------------------------------------------------
+Against the float original, on 5,120 positions of text neither pack has seen:
+
+  model   this format      MLX 4-bit   top-1 agreement   paired difference in KL
+     2B   KL 0.0970     KL 0.1783     86.0 % vs 81.3 %   -0.0813 +- 0.0073 (-11.1 se)
+     9B   KL 0.1883     KL 0.2493     84.2 % vs 84.0 %   -0.0610 +- 0.0110 ( -5.7 se)
+
+CORRECTED, and this one was mine: the 2B row first read "288 positions, KL 0.0485 against 0.0769, 91.3 % against
+89.6 %". Those 288 positions are the set the format's variants were selected on, so the figures are
+selection-biased and read better than the truth. README.md had already retired a 9B figure from that same set as
+optimistic; I quoted the 2B one anyway. The held-out numbers above are from bench/results/stream-eval-2b-engine.txt
+and stream-eval-9b.txt, and they are stronger: 4.7 points of top-1 on the 2B where the biased set showed 1.7.
+Caught by the weight-format session, which owns the measurement.
+
+CORRECTED: an earlier version of this paragraph said the format is encoded from the MLX 4-bit weights and recovers
+that file's error. **It is not.** The s3p5h packs are coded from the float original - the 9B from a bf16 safetensors
+model, the 2B from Qwen3.5-2B-float - and engine/pack_q.py reads MLX only as a fallback, when a float original is
+not at hand, which it says in its own docstring. The claim was true of the first packs, t3p5 and t4, which an older
+script did encode from the MLX directory; it was carried forward to a pack it never applied to. MLX 4-bit is the
+baseline these numbers are measured against, not the source they were made from.
+
+What is left after the correction is the plain comparison, and it is still the strongest of the three: at 22 % fewer
+bits a weight, this format is closer to the float original than MLX's 4-bit quantization of the same model. Both
+were measured against that float model on the same positions. The reason smaller and closer can hold together is
+that the bits are placed by a search against the model's own activations rather than by a fixed affine grid.
+
+One more line of provenance, checked while correcting the above, because "coded from the float original" is true of
+the matrices and not of everything. engine/pack.py builds weights.bin from an MLX 4-bit checkpoint, so the embedding
+table the engine reads is MLX's 4-bit one - 0.29 GB on the 2B, 0.57 GB on the 9B - and the norms come from that
+checkpoint in bf16, where the float original holds some of them in fp32. Only the matrices in q-s3p5h.bin are coded
+from the float model, the 2B's output layer and the 9B's own head included.
+
+That split does not weaken the comparison; it tightens it. Both sides read the same embedding, so the quality
+figures compare the matrices and nothing else. Both model cards now say which part comes from where.
+
+On the 9B the KL margin is wide and the top-1 margin is two tenths of a point, which is within what 5,120 positions
+can resolve. Quote the KL; do not lean on the 9B's top-1. The 2B's top-1 margin, 4.7 points
+on the same 5,120 positions, is wide enough to quote on its own.
+
+3. Read faster: true of the engine, partly of the format
+----------------------------------------------------------
+1,621 tokens a second at one request against TensorFold's 712 is engine-and-format against engine-and-format. It is
+not a format measurement and must not be presented as one.
+
+What the format contributes is bytes: a decode step at one stream is a read of every weight, and 22 % fewer bytes is
+22 % less to read in the part of the step that is bandwidth-bound. The layout matters as much - the matrices are
+stored transposed and in the order a step reads them, so a warp's threads read adjacent addresses - but that is a
+property of how the engine reads, not of how small the file is.
+
+The honest sentence is that the format is smaller and closer to the original, and that the engine is faster; the
+format helps the speed by being smaller, and the share of the step it helps is the part that is bandwidth-bound,
+which a traced pass puts at 46 %: the matrix products take 408 us and the two output layers 192, of a 1,307 us pass
+(bench/results/v2-step-profile.txt). The other 46 % is the input stages, which are latency and not bytes, so the
+format does nothing for them. "About half the step" was the earlier wording; 46 % is what was measured.

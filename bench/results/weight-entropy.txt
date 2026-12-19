@@ -1,0 +1,11 @@
+matrix   count  codes MB  scale+bias MB  share  bits/nibble bits/byte/2 given group
+gu          24     302.0           37.7  32.1%        3.695       3.695       3.486
+embed        1     254.3           31.8  27.0%        3.668       3.667       3.445
+in          18     151.6           18.9  16.1%        3.687       3.686       3.469
+down        24     151.0           18.9  16.1%        3.690       3.690       3.495
+out         18      37.7            4.7   4.0%        3.672       3.671       3.454
+qkv          6      31.5            3.9   3.3%        3.665       3.664       3.423
+o            6      12.6            1.6   1.3%        3.655       3.653       3.428
+total read per step: 1058.2 MB; with ideal order-0 entropy coding of the codes: 983.8 MB (93.0 %)
+'given group' is the empirical entropy inside one 64-weight group (64 samples, so it is biased low); it shows
+how much a per-group code table could gain at most, before paying for the table itself.

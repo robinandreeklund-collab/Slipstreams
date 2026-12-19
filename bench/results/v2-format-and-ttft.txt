@@ -1,0 +1,12 @@
+Engine v2, default (tile format, deferred DeltaNet write, 4 rows per warp), 100 tokens, best of 3:
+  16 streams: 2021,9 us/step, 7913 tok/s in total
+  32 streams: 2780,3 us/step, 11510 tok/s in total
+  64 streams: 5002,5 us/step, 12794 tok/s in total
+  64 streams, layout 8x4,8x4,4x4,8x4,2x16,16x2: = 4956.0 us/step, 201.8 tok/s per stream, 12914 tok/s in total
+
+Prompt ingestion prototype (V2_PREFILL=1), time to first token in process, median of 5; v1 = one token per step:
+    5 prompt tokens:  1.99 ms (v1  3.51)   tokens identical to v1 48/48
+   16 prompt tokens:  2.66 ms (v1 10.38)   48/48
+   32 prompt tokens:  4.05 ms (v1 21.16)   48/48
+   64 prompt tokens:  7.57 ms (v1 41.79)   differs at token 3, v1 margin 0.0036 (near tie)
+  128 prompt tokens: 15.29 ms (v1 83.80)   48/48   (two chunks of 64 columns)

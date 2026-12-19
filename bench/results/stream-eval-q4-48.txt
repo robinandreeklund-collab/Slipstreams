@@ -1,0 +1,9 @@
+1536 positions of held-out text in 48 documents; standard error over documents
+variant    KL mean  std error  KL median   KL p95  top-1 same
+t4          0.0826     0.0081     0.0243   0.3355       89.7%
+s4          0.0632     0.0073     0.0180   0.2435       90.4%
+
+paired, s4 minus t4, per position, standard error over documents:
+  difference -0.0194 +- 0.0035 (5.5 std err); s4 lower at 63.9 % of positions
+  both files 17,306,271,232 bytes (same t4 tiles; s4 adds calibration and lane feedback, damping 0.1)
+s4: calibrated on 16,384 positions (64 documents x 256 tokens) collected through q4.exe --calib; held-out documents above

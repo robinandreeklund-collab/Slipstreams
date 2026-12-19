@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slipstream | The engine, the format and every measurement</title>
+<meta name="description" content="Slipstream is an LLM inference engine written from scratch: hand-written CUDA kernels, one captured graph per decode step, and a weight format laid out for its kernels. Every number on this page is measured.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css?v=13">
+<script src="/theme.js?v=13"></script>
+</head>
+<body>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<header>
+  <div class="wrap top">
+    <a class="brand" href="/">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M3 9h18c4 0 4 5 8 5" /><path class="mid" d="M3 16h12c4 0 4 5 8 5h6" /><path d="M3 23h7c3 0 3 3 6 3" />
+      </svg>
+      Slipstream
+    </a>
+    <nav class="nav" aria-label="Sections">
+      <a href="#engine">Engine</a>
+      <a href="#format">Stream format</a>
+      <a href="#benchmarks">Benchmarks</a>
+      <a href="#models">Models</a>
+      <a href="#get">Download</a>
+      <a href="#run">Build and run</a>
+    </nav>
+    <div class="top-actions">
+      <button class="quiet" id="theme" type="button" aria-label="Switch between light and dark">Theme</button>
+      <a class="btn sm" href="https://github.com/robinandreeklund-collab/Slipstreams">GitHub</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero" id="top">
+  <canvas id="flow" aria-hidden="true"></canvas>
+  <div class="wrap hero-in">
+    <h1>One read of the weights, every stream</h1>
+    <p class="lead">An LLM inference engine written from scratch in CUDA, built to run each model as fast as the card under it allows</p>
+    <div class="cta">
+      <a class="btn primary" href="#benchmarks">See the measurements</a>
+      <a class="btn" href="https://github.com/robinandreeklund-collab/Slipstreams">Read the source</a>
+    </div>
+  </div>
+  <span class="readout mono" id="readout" aria-hidden="true"></span>
+</section>
+
+<section class="sec" id="what">
+  <div class="wrap cols mrow">
+    <h2>The mission</h2>
+    <p class="mission">Run every language model at the speed its graphics card is physically capable of, on
+      hardware people already own, and publish the measurement behind every number.</p>
+  </div>
+  <div class="wrap cols">
+    <div>
+      <h2>What Slipstream is, and why</h2>
+      <p class="intro what">Slipstream is an LLM inference engine: it loads a language model onto a graphics card
+        and serves it over an OpenAI-compatible API. It is written from scratch, kernel by kernel, with no
+        framework underneath.</p>
+      <p class="intro what">General engines are built to run many models on many cards. Slipstream is built to find
+        out how fast one model can run when the engine is compiled for that model and that GPU, and every kernel
+        is held against what the hardware can do. The numbers on this page come from an RTX 5090. The engine also builds unchanged on an RTX 5060 Ti, where its output matches the 5090's bit for bit. That card is slower in tokens per second, and at one stream the engine reaches 75 % of its peak memory bandwidth against 48 % on the 5090. More cards follow.</p>
+    </div>
+    <div>
+      <p class="nh2">One request through HTTP, each model on its own</p>
+      <div class="row">
+        <p class="fig mono">1,621 <span>tok/s</span></p>
+        <p class="dim"><b>Qwen3.5-2B.</b> Drafted by the model's own draft head, with the same tokens. Without
+          drafts it runs at 961.</p>
+      </div>
+      <div class="row">
+        <p class="fig mono">361 <span>tok/s</span></p>
+        <p class="dim"><b>Qwen3.5-9B.</b> One token a step; this server does not draft yet.</p>
+      </div>
+      <div class="row last">
+        <p class="fig mono">1,211 <span>tok/s</span></p>
+        <p class="dim"><b>Qwen4-35B-A3B.</b> With the block drafter, on code. On a short story it is 561, and
+          without the drafter 447 to 456 whatever the text.</p>
+      </div>
+      <p class="small">One RTX 5090, greedy decoding, each model in the Stream format. The conditions are under
+        <a href="#benchmarks">Benchmarks</a> and <a href="#models">Models</a>.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec well" id="numbers">
+  <div class="wrap cols">
+    <div>
+      <p class="big mono">34,800</p>
+      <p class="big-label">tokens per second at peak</p>
+      <p class="dim narrow">Qwen3.5-2B in the Stream format at 3.5 bits, 256 streams, the engine alone and timed inside the
+        process. Through HTTP the same setup gives 31,000.</p>
+    </div>
+    <div>
+      <div class="row">
+        <p class="fig mono">26,309 <span>tok/s</span></p>
+        <p class="dim">Qwen3.5-2B in the Stream format at 3.5 bits, serving 64 concurrent HTTP requests of 256
+          tokens. At 8 requests it is 7,099 and at 32 it is 18,064.</p>
+      </div>
+      <div class="row">
+        <p class="fig mono">8,776 <span>tok/s</span></p>
+        <p class="dim">Qwen3.5-9B in the Stream format at 4.0 bits, serving 64 concurrent HTTP requests of 256 tokens.
+          The first token arrives after 38.5 ms.</p>
+      </div>
+      <div class="row last">
+        <p class="fig mono">33 <span>ms</span></p>
+        <p class="dim">Time to first token for a 900-token prompt on Qwen3.5-2B through HTTP. Qwen3.5-9B takes 95 ms.
+          Fed one token per step, the same prompts take 965 and 3,177 ms.</p>
+      </div>
+      <p class="small">Everything on this page was measured on one RTX 5090 under Windows 11 with greedy decoding.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="engine">
+  <div class="wrap cols">
+    <div>
+      <h2>How the engine works</h2>
+      <p class="intro">No framework sits in the hot path. A decode step is a fixed chain of hand-written CUDA kernels.</p>
+    </div>
+    <div class="items">
+      <div class="item">
+        <h3>One graph per step</h3>
+        <p>Tokens, positions and all state live on the device, so every step is the same chain of kernels. It is
+          captured once as a CUDA graph and launched once per token. A kernel inside the graph costs
+          0.8 microseconds to start in the measurement on this RTX 5090, which is awaiting a retake on an idle
+          host.</p>
+      </div>
+      <div class="item">
+        <h3>One read of the weights</h3>
+        <p>A matrix product runs for every stream in the batch at once. The weights cross the memory bus once per
+          step, however many requests are running.</p>
+      </div>
+      <div class="item">
+        <h3>Integer tensor cores</h3>
+        <p>Activations are rotated and rounded to int8. Weights are decoded to bytes inside the kernel and
+          multiplied 32 columns per instruction. The sums are exact integers, so a request gets the same tokens
+          alone or in a batch of 256.</p>
+      </div>
+      <div class="item">
+        <h3>Continuous batching</h3>
+        <p>The server keeps a fixed number of slots. Requests join and leave between steps, and prompts are
+          ingested in chunks of up to 256 columns that carry several requests at once.</p>
+      </div>
+      <div class="item">
+        <h3>Checked before it is timed</h3>
+        <p>Nothing is timed before it matches an independent implementation. Under load the server returns the same
+          tokens as each request run alone, and the Qwen4 tokenizer matches the model's own encoding on 455,240
+          tokens with 0 mismatches.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec well" id="format">
+  <div class="wrap">
+    <div class="cols center">
+      <div>
+        <h2>Stream, a weight format the kernel reads as it is</h2>
+        <p class="intro wide">Slipstream runs an MLX 4-bit checkpoint unchanged. Its own format, Stream, codes the
+          weights from the float original into tiles laid out for the product kernel. There is no decompression
+          step and no intermediate float matrix: the bytes in the file are the bytes the kernel multiplies.</p>
+        <p class="intro wide">The format builds on published work. The trellis code inside each tile is <a href="https://github.com/Morrowmake/fitq">FITQ</a>'s,
+          used under the Apache-2.0 licence, and rotating the weights before coding them with a trellis was introduced
+          by <a href="https://arxiv.org/abs/2406.11235">QTIP</a>. What is Slipstream's own is the container, which decides which weights form a tile and how its
+          words are laid out for the kernel, and the search that packs each row.</p>
+      </div>
+      <div class="logo">
+        <svg viewBox="40 10 320 300" role="img" aria-label="Stream format mark: three stacked tiles with one line of flow across the top tile">
+          <defs>
+            <path id="tile" d="M185.6 -52.8 Q200 -60 214.4 -52.8 L305.6 -7.2 Q320 0 305.6 7.2 L214.4 52.8 Q200 60 185.6 52.8 L94.4 7.2 Q80 0 94.4 -7.2 Z" />
+          </defs>
+          <g transform="translate(0 200)"><g class="t3"><use href="#tile" /></g></g>
+          <g transform="translate(0 160)"><g class="t2"><use href="#tile" /></g></g>
+          <g transform="translate(0 120)"><g class="t1"><use href="#tile" /><path class="stream" d="M118 2 C160 -26 204 30 282 -4" /></g></g>
+        </svg>
+      </div>
+    </div>
+
+    <h3 class="sub">Smaller, closer to the original, and faster to read</h3>
+    <p class="note">Stream beside the MLX 4-bit file of the same model, which this engine also runs.</p>
+    <div class="g3 claims">
+      <div class="claim">
+        <p class="cfig mono">22 % <span>fewer bits per weight</span></p>
+        <h4>Smaller</h4>
+        <p>The same matrices take 3.52 bits per weight in Stream against 4.50 in MLX 4-bit on Qwen3.5-2B, and
+          3.51 against 4.50 on Qwen3.5-9B, counting every scale and sign each format stores. MLX 4-bit carries a
+          16-bit scale and a 16-bit bias for every 64 weights, which is the extra half bit.</p>
+        <p class="cnote">On the 2B the files the engine loads are not smaller in total: the output layer shares the
+          embedding in the MLX file and is coded separately in Stream.</p>
+      </div>
+      <div class="claim">
+        <p class="cfig mono">0.096 <span>KL, against 0.178</span></p>
+        <h4>Closer to the original</h4>
+        <p>Distance to the float model on 5,120 positions of text that neither file was calibrated on, where lower
+          is better. On Qwen3.5-2B, Stream at 3.5 bits is at 0.096 and MLX 4-bit at 0.178, and the next token
+          matches the float model's on 86.0 % of positions against 81.3 %. On Qwen3.5-9B it is 0.188 against
+          0.249.</p>
+        <p class="cnote">The bits are placed by a search over the whole row, where 4-bit rounding places them on a
+          fixed grid.</p>
+      </div>
+      <div class="claim shared">
+        <p class="cfig mono">1.7 <span>times, one engine on both files</span></p>
+        <h4>Faster to read</h4>
+        <p>Slipstream runs both files of Qwen3.5-9B. At 64 streams, timed inside the process, it reaches 9,053
+          tokens per second on Stream at 3.5 bits and 5,369 on the MLX 4-bit file.</p>
+        <p class="cnote">What the format adds is fewer bytes laid out for the kernel. A decode step reads every
+          weight once, and at one stream 46 % of the step is spent in the matrix products and the output layers,
+          the part that memory bandwidth bounds.</p>
+      </div>
+    </div>
+
+    <div class="g3 steps">
+      <div class="step">
+        <h3>Rotate</h3>
+        <p>Columns take a fixed vector of signs and a Walsh-Hadamard transform in blocks of up to 4,096. Outliers
+          are spread, so every weight of a row has about the same size.</p>
+      </div>
+      <div class="step">
+        <h3>Scale</h3>
+        <p>Each row gets one float scale. The rotated row then fits a fixed integer grid.</p>
+      </div>
+      <div class="step">
+        <h3>Code</h3>
+        <p>A trellis code at 3, 3.5 or 4 bits per weight, taken from <a href="https://github.com/Morrowmake/fitq">FITQ</a>. It spends its bits on the sequence,
+          and reaches a lower error than rounding at the same size.</p>
+      </div>
+    </div>
+
+    <h3 class="sub">Stream against MLX 4-bit on Qwen3.5-9B</h3>
+    <p class="note">Quality against the float original on 288 positions, where lower KL is better. Speed is the
+      engine alone, timed inside the process.</p>
+    <div class="scroll">
+      <table class="tb">
+        <thead><tr><th>Weights</th><th>File</th><th>KL to the original</th><th>Same top-1</th><th>64 streams</th><th>128 streams</th></tr></thead>
+        <tbody>
+          <tr><th>MLX 4-bit, 4.5 bits per weight</th><td>5.04 GB</td><td class="kl other" data-kl="0.141">0.141</td><td>87.8 %</td><td>5,369 tok/s</td><td>5,753 tok/s</td></tr>
+          <tr><th>Stream, 3.5 bits</th><td>3.48 GB</td><td class="kl" data-kl="0.130">0.130</td><td>89.2 %</td><td>9,053 tok/s</td><td>10,238 tok/s</td></tr>
+          <tr><th>Stream, 4.0 bits</th><td>3.98 GB</td><td class="kl" data-kl="0.058">0.058</td><td>93.8 %</td><td>8,860 tok/s</td><td>9,944 tok/s</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The file sizes are the coded matrices alone; the engine also loads an embedding table of
+      0.57 GB. These Stream files were packed without calibration data. Packing with calibration is in progress,
+      and the calibrated 3.5-bit file is the one the benchmarks use: KL 0.188 against 0.249 for MLX 4-bit on
+      5,120 held-out positions. Those figures and this table use different positions and cannot be set side by
+      side.</p>
+  </div>
+</section>
+
+<section class="sec" id="benchmarks">
+  <div class="wrap">
+    <h2>Measured through HTTP</h2>
+    <p class="intro wide">One RTX 5090, greedy decoding, every figure measured through the engine's HTTP server.
+      How each run was made is stated under its chart.</p>
+
+    <div class="tabs" role="tablist" aria-label="Model">
+      <button role="tab" id="tab-tf2" aria-controls="p-tf2" aria-selected="true" type="button">Qwen3.5-2B</button>
+      <button role="tab" id="tab-tf9" aria-controls="p-tf9" aria-selected="false" tabindex="-1" type="button">Qwen3.5-9B</button>
+      <button role="tab" id="tab-trt" aria-controls="p-trt" aria-selected="false" tabindex="-1" type="button">Qwen3.5-9B, two files</button>
+    </div>
+
+    <div class="panel" id="p-tf2" role="tabpanel" aria-labelledby="tab-tf2">
+      <h3 class="chart-title">Tokens per second through HTTP, Qwen3.5-2B</h3>
+      <p class="legend"><span><i class="sw s1"></i>Slipstream, Stream 3.5 bits</span></p>
+      <div class="chart"></div>
+      <div class="scroll">
+        <table class="tb bench">
+          <thead><tr><th>Weights</th><th>Loaded from disk <sup>1</sup></th><th>KL to the original <sup>2</sup></th><th class="g" data-g="1">tok/s at 1</th><th class="g" data-g="8">at 8</th><th class="g" data-g="32">at 32</th><th class="g" data-g="64">at 64</th></tr></thead>
+          <tbody>
+            <tr data-s="1"><th>Slipstream, Stream 3.5 bits</th><td class="meta">1.11 GB</td><td class="meta">0.096</td><td data-v="1621">1,621</td><td data-v="7099">7,099</td><td data-v="18064">18,064</td><td data-v="26309">26,309</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note"><sup>1</sup> Everything the engine reads. That is the coded matrices, 0.83 GB,
+        plus the embedding table, 0.29 GB, which is still taken from the MLX file. The total is not smaller than
+        the MLX 4-bit file of this model, 1.06 GB: the output layer shares the embedding there and is coded
+        separately in Stream.</p>
+      <p class="note"><sup>2</sup> KL divergence from the float original on held-out text, 5,120 positions in
+        160 documents that the pack has not seen; lower is better. The next token agrees with the float
+        model's at 86.0 % of positions. The file is the pack calibrated on 39,445 positions. For scale, the MLX
+        4-bit file of the same model is at 0.178 and 81.3 %.</p>
+      <div class="g3 notes">
+        <div><p class="nh">How it was measured</p><p>One RTX 5090, an idle GPU, greedy decoding, 256 tokens per
+          request, median of 3 runs, through the HTTP server with <code>bench/loadgen.cpp</code>.</p></div>
+        <div><p class="nh">The weights</p><p>The Stream format at 3.5 bits per weight, coded with
+          calibration.</p></div>
+        <div><p class="nh">One request</p><p>The figure at one request uses drafts from the model's own draft
+          head, with the same tokens: a 1.21 ms pass that leaves 1.958 tokens. Without them it is 961. The
+          measured continuation repeats itself, which a draft head predicts best: three recorded chat answers on
+          the same card ran at 1,435 to 1,534.</p></div>
+      </div>
+    </div>
+
+    <div class="panel" id="p-tf9" role="tabpanel" aria-labelledby="tab-tf9" hidden>
+      <h3 class="chart-title">Tokens per second through HTTP, Qwen3.5-9B</h3>
+      <p class="legend"><span><i class="sw s1"></i>Slipstream, Stream 3.5 bits</span></p>
+      <div class="chart"></div>
+      <div class="scroll">
+        <table class="tb bench">
+          <thead><tr><th>Weights</th><th>Loaded from disk <sup>1</sup></th><th>KL to the original <sup>2</sup></th><th class="g" data-g="1">tok/s at 1</th><th class="g" data-g="8">at 8</th><th class="g" data-g="32">at 32</th><th class="g" data-g="64">at 64</th></tr></thead>
+          <tbody>
+            <tr data-s="1"><th>Slipstream, Stream 3.5 bits</th><td class="meta">4.07 GB</td><td class="meta">0.188</td><td data-v="361">361</td><td data-v="2451">2,451</td><td data-v="5753">5,753</td><td data-v="8891">8,891</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note"><sup>1</sup> Everything the engine reads. That is the coded matrices, 3.48 GB,
+        plus the embedding table, 0.57 GB, which is still taken from the MLX file.</p>
+      <p class="note"><sup>2</sup> KL divergence from the float original on 5,120 held-out positions that the pack has not
+        seen; lower is better. The next token agrees with the float model's at 84.2 % of positions. For scale,
+        the MLX 4-bit file of the same model is at 0.249 and 84.0 %.</p>
+      <div class="g3 notes">
+        <div><p class="nh">How it was measured</p><p>One RTX 5090, an idle GPU, greedy decoding, 256 tokens per
+          request, median of 3 runs, through the HTTP server with <code>bench/loadgen.cpp</code>.</p></div>
+        <div><p class="nh">The weights</p><p>The Stream format at 3.5 bits per weight, coded with
+          calibration.</p></div>
+        <div><p class="nh">One request</p><p>The 9B server does not draft yet, so one request decodes one token
+          a step.</p></div>
+      </div>
+    </div>
+
+    <div class="panel" id="p-trt" role="tabpanel" aria-labelledby="tab-trt" hidden>
+      <h3 class="chart-title">Tokens per second through HTTP, Qwen3.5-9B</h3>
+      <p class="legend"><span><i class="sw s1"></i>Slipstream, Stream 4.0 bits</span><span><i class="sw s3"></i>Slipstream, MLX 4-bit</span></p>
+      <div class="chart"></div>
+      <div class="scroll">
+        <table class="tb bench">
+          <thead><tr><th>Weights</th><th class="g" data-g="1">tok/s at 1</th><th class="g" data-g="8">at 8</th><th class="g" data-g="32">at 32</th><th class="g" data-g="64">at 64</th><th class="g" data-g="128">at 128</th></tr></thead>
+          <tbody>
+            <tr data-s="1"><th>Slipstream, Stream 4.0 bits</th><td data-v="329">329 <i>7.3 ms</i></td><td data-v="2219">2,219 <i>15.7 ms</i></td><td data-v="5282">5,282 <i>31.6 ms</i></td><td data-v="8776">8,776 <i>38.5 ms</i></td><td data-v="9526">9,526 <i>71.3 ms</i></td></tr>
+            <tr data-s="3"><th>Slipstream, MLX 4-bit</th><td data-v="198">198 <i>22.7 ms</i></td><td data-v="1679">1,679 <i>29.1 ms</i></td><td data-v="4235">4,235 <i>44.7 ms</i></td><td data-v="5065">5,065 <i>65.8 ms</i></td><td data-v="">not measured</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="g3 notes">
+        <div><p class="nh">How it was measured</p><p>One client, <code>bench/loadgen.cpp</code>, the same
+          prompts, 256 tokens per request, greedy decoding, median of 3 runs, idle GPU. The small figures are the
+          median time to first token.</p></div>
+        <div><p class="nh">Two files, one engine</p><p>Slipstream serves the same model from its own Stream
+          format at 4.0 bits and from the MLX 4-bit file. What each costs in quality is in the Stream table
+          above.</p></div>
+        <div><p class="nh">At 128 requests</p><p>The MLX file was not measured there.</p></div>
+      </div>
+    </div>
+
+    <h3 class="sub">First token, by prompt length</h3>
+    <p class="note">One request on an idle server, through HTTP, Stream format, 64 slots. Median.</p>
+    <div class="scroll">
+      <table class="tb">
+        <thead><tr><th>Prompt tokens</th><th>128</th><th>256</th><th>512</th><th>900</th></tr></thead>
+        <tbody>
+          <tr><th>Qwen3.5-2B</th><td>5.4 ms</td><td>8.6 ms</td><td>16.3 ms</td><td>32.7 ms</td></tr>
+          <tr><th>Qwen3.5-9B, 4.0 bits</th><td>14.7 ms</td><td>24.8 ms</td><td>47.0 ms</td><td>95.4 ms</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Sampling with temperature, top_p, top_k and a seed costs 3 to 8 % per step, and a seeded request
+      repeats exactly whatever else is in the batch.</p>
+  </div>
+</section>
+
+<section class="sec well" id="models">
+  <div class="wrap">
+    <h2>Models and status</h2>
+    <p class="intro wide">The engine is built for one model at a time: model dimensions are compile-time constants.</p>
+    <div class="scroll">
+      <table class="tb text">
+        <thead><tr><th>Model</th><th>Status</th><th>Engine</th><th>Stream format</th><th>Server</th></tr></thead>
+        <tbody>
+          <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen3.5-2B</th><td>Working</td><td>Done</td><td>Done</td><td>Done</td></tr>
+          <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen3.5-9B</th><td>Working</td><td>Done</td><td>Done</td><td>Done</td></tr>
+          <tr><th><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen4-35B-A3B</th><td>Working for text</td><td>Done for text, checked on the real weights; images and video are missing</td><td>Packed at 4 bits, calibrated through the engine</td><td>Done with greedy decoding; sampling is missing</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 class="sub">Qwen4-35B-A3B on one stream, 16 December 2026</h3>
+    <p class="note">One request through HTTP, thinking off, up to 512 tokens, greedy decoding, best of three, four slots of
+      8,192 tokens. The rate counts the whole request, the question and the first token included. The weights are
+      calibrated through the engine: KL 0.065 to the float model and 91 % of next tokens the same on held-out
+      text.</p>
+    <div class="scroll">
+      <table class="tb">
+        <thead><tr><th>Reply</th><th>No drafter</th><th>With the block drafter</th></tr></thead>
+        <tbody>
+          <tr><th>A short story</th><td>454 tok/s</td><td>561 tok/s</td></tr>
+          <tr><th>How a transformer picks a token</th><td>455 tok/s</td><td>704 tok/s</td></tr>
+          <tr><th>A Python function</th><td>456 tok/s</td><td>1,037 tok/s</td></tr>
+          <tr><th><code>def quicksort(arr):</code> continued, 138 tokens</th><td>447 tok/s</td><td>1,211 tok/s</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it
+      agrees with, so every reply is the same text with and without it; the hashes are compared in the run. What
+      decides the rate is how much of a text the drafter can call.</p>
+
+    <div class="g3 notes">
+      <div><p class="nh">The step and its floor</p><p>A step is 2.21 ms. The
+        floor at the card's memory bandwidth is 0.82 ms. The first build stepped in 5.0 ms.</p></div>
+      <div><p class="nh">Quality</p><p>KL 0.065 to the float model on 1,536 positions of held-out text in 48
+        documents, with the same next token on 91 % of them.</p></div>
+      <div><p class="nh">Memory and the format</p><p>17.3 GB of coded matrices at 4 bits. With four slots of 8,192 tokens the server takes 25.3 GB of the card
+        with the drafter and 21.2 GB without, not counting what the desktop already used. The model's n-gram
+        table is coded at 4 bits as well, 41 GB down to 11.5 GB, with no measurable change in KL: the paired
+        difference is -0.0045 &plusmn; 0.0041.</p></div>
+    </div>
+
+    <h3 class="sub">Qwen4-35B-A3B at several requests</h3>
+    <p class="note">Measured on 15 December through HTTP with <code>bench/loadgen.cpp</code>: a different prompt
+      per request, 256 tokens each, greedy decoding, median of three runs, 32 slots at a context of 2,048. Tokens
+      per second in total; the small figures are the time to first token.</p>
+    <div class="scroll">
+      <table class="tb">
+        <thead><tr><th>Concurrent requests</th><th>1</th><th>2</th><th>4</th><th>8</th><th>16</th><th>32</th></tr></thead>
+        <tbody>
+          <tr><th>No drafter</th><td>435 <i>7.2 ms</i></td><td>674 <i>7.9 ms</i></td><td>1,043 <i>9.7 ms</i></td><td>1,527 <i>11.8 ms</i></td><td>2,080 <i>17.1 ms</i></td><td>2,932 <i>27.7 ms</i></td></tr>
+          <tr><th>Server with the block drafter</th><td>801 <i>9.4 ms</i></td><td>1,005 <i>12.7 ms</i></td><td>1,344 <i>15.5 ms</i></td><td>1,816 <i>16.8 ms</i></td><td>2,052 <i>17.9 ms</i></td><td>2,851 <i>28.4 ms</i></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Up to eight requests draft side by side: one launch checks every request's guesses, and the
+      drafter proposes all their next blocks in one batch. With more requests than that the server decodes
+      without it. With different prompts the requests choose different experts, so at 32 the step reads nearly
+      every expert. The architecture: four residual streams with learned gates, 256 routed experts per layer with
+      eight chosen per token, sparse attention with a learned index, and a hashed n-gram embedding of 160 million
+      rows. Still missing: sampling in the server, and images and video.</p>
+
+    <h3 class="sub">Qwen4-35B-A3B on a long prompt</h3>
+    <p class="note">One slot of the server can be given a context of 131,072 tokens beside the short ones. Measured
+      on 16 December through HTTP, one request at a time, 32 tokens asked, with the drafter and eight slots of
+      8,192. Three different pieces of a software manual for each length, none of it read before.</p>
+    <div class="scroll">
+      <table class="tb">
+        <thead><tr><th>Prompt tokens</th><th>Time to first token</th></tr></thead>
+        <tbody>
+          <tr><th>7,975 / 7,849 / 7,487</th><td>272 / 260 / 243 ms</td></tr>
+          <tr><th>30,701 / 30,690 / 30,497</th><td>949 / 936 / 934 ms</td></tr>
+          <tr><th>126,035 / 126,163 / 126,000</th><td>3,999 / 3,974 / 3,990 ms</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The engine reads a prompt 4,096 tokens a launch. The next turn of a conversation does not read
+      the prompt again. In this configuration v0.1.3 takes 27.8 GB of the card, not counting what the desktop
+      already used.</p>
+  </div>
+</section>
+
+<section class="sec" id="chat">
+  <div class="wrap cols">
+    <div>
+      <h2>The chat interface, recorded</h2>
+      <p class="intro what">The engine's server can hand out a chat page of its own: three files, 45 kB together, no
+        framework and no build step. The page is finished and is not in the public repository yet. Under every answer it shows two rates, the one the page timed from the pieces it
+        received and the one the engine's own clock reported.</p>
+      <p class="intro what">There is no public Slipstream server, so what this site shows is a recording: three
+        answers captured from the engine and replayed with their original timing.</p>
+      <p class="cta-row"><a class="btn primary" href="/chat/">Watch the recording</a></p>
+    </div>
+    <div>
+      <p class="nh2">The three recorded answers, by the engine's clock</p>
+      <div class="row"><p class="fig mono">1,436 <span>tok/s</span></p><p><b>A Python function.</b> 427 tokens, with the reasoning before the answer.</p></div>
+      <div class="row"><p class="fig mono">1,435 <span>tok/s</span></p><p><b>A mutex against a semaphore.</b> 565 tokens.</p></div>
+      <div class="row last"><p class="fig mono">1,528 <span>tok/s</span></p><p><b>Four SI base units, as a list.</b> 548 tokens.</p></div>
+      <p class="small">Qwen3.5-2B in the Stream format at 3.5 bits on an RTX 5090, one request at a time over HTTP,
+        greedy decoding. The card was also packing a model while these were captured, so the rates
+        are provisional until the answers are recorded again on an idle card. An answer's rate depends on what it answers, and the benchmark figure for one request on
+        this model is 1,621.</p>
+    </div>
+  </div>
+</section>
+
+<section class="sec well" id="get">
+  <div class="wrap">
+    <h2>Get the engine</h2>
+    <p class="intro wide">You can build Slipstream for your own card with one compiler command, or download a beta
+      build for Windows that runs Qwen3.5-2B.</p>
+    <div class="getgrid">
+      <figure class="shot">
+        <div class="shot-win">
+          <div class="shot-bar">
+            <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 9h18c4 0 4 5 8 5" /><path class="mid" d="M3 16h12c4 0 4 5 8 5h6" /><path d="M3 23h7c3 0 3 3 6 3" /></svg>
+            <span class="shot-name">Slipstream</span><span class="shot-st mono"><i></i>recording of slipstream, s3p5h</span>
+          </div>
+          <div class="shot-body">
+            <p class="shot-me">List the four SI base units for length, mass, time and electric current, with their symbols.</p>
+            <p class="shot-think">Thought for 0.3 s</p>
+            <p>Here are the four SI base units for length, mass, time, and electric current, along with their symbols:</p>
+            <ul>
+              <li><b>Length:</b> meter (<b>m</b>)</li>
+              <li><b>Mass:</b> kilogram (<b>kg</b>)</li>
+              <li><b>Time:</b> second (<b>s</b>)</li>
+              <li><b>Electric current:</b> ampere (<b>A</b>)</li>
+            </ul>
+            <p class="shot-meter mono">as it arrived 1,534 tok/s, 3 ms to first token, 548 tokens<br>
+              <span>by the engine's clock 1,528 tok/s, 2.5 ms to first token</span></p>
+          </div>
+        </div>
+        <figcaption>The engine's chat page with one recorded answer, drawn here as a still. No engine runs on this
+          site. <a href="/chat/">Watch the recording play</a></figcaption>
+      </figure>
+
+      <div class="ways">
+        <div class="way">
+          <p class="way-h"><span>Build it from source</span><span class="tag on">Available now</span></p>
+          <p class="dim">One command builds the server. It needs an NVIDIA card of the Ampere generation or newer,
+            the CUDA toolkit 12.0 or newer, and the Visual Studio Build Tools on Windows or gcc on Linux.</p>
+          <div class="code"><button class="copy" type="button">Copy</button><pre><code>nvcc -O3 -std=c++17 -arch=sm_120 -I engine -o engine\serve.exe engine\serve.cu</code></pre></div>
+          <p class="small"><span class="mono">sm_120</span> is the RTX 50 series. An RTX 30 series card takes
+            <span class="mono">sm_86</span>; older generations cannot build this engine.</p>
+          <p class="way-act"><a class="btn primary" href="https://github.com/robinandreeklund-collab/Slipstreams">Source on GitHub</a>
+            <a class="btn" href="https://github.com/robinandreeklund-collab/Slipstreams/blob/main/RUNNING-ON-ANOTHER-CARD.md">Installation document</a></p>
+        </div>
+        <div class="way">
+          <p class="way-h"><span>Download the weights</span><span class="tag on">Available now</span></p>
+          <p class="dim">Qwen3.5-2B (2.0 GB) and Qwen3.5-9B (8.5 GB) in the Stream format, from Hugging Face. Nothing has to be packed.</p>
+          <p class="way-act"><a class="btn" href="#weights">See the weights</a></p>
+        </div>
+        <div class="way">
+          <p class="way-h"><span>Windows build</span><span class="tag on">Beta</span></p>
+          <p class="dim">The engine built for Windows with its chat page and a start script, 8.2 MB. It needs an
+            NVIDIA driver and the 2B weights, and no CUDA toolkit or runtime. It listens on this machine only.</p>
+          <table class="ran">
+            <tbody>
+              <tr><th>RTX 50 series</th><td>Built and run</td></tr>
+              <tr><th>RTX 40 series</th><td>Built, never run</td></tr>
+              <tr><th>RTX 30 series</th><td>Built, never run</td></tr>
+            </tbody>
+          </table>
+          <p class="small">Nobody on the project owns a 30 or 40 series card, so those two builds were compiled
+            and have not been executed. If you run one, a report either way is welcome. Older cards cannot run the
+            engine. Windows will warn that the file is unsigned, which it is. The model sometimes keeps
+            reasoning without reaching an answer; the page's settings can turn reasoning off.</p>
+          <p class="way-act"><a class="btn primary" href="https://github.com/robinandreeklund-collab/Slipstreams/releases/download/v0.1.0-beta.1/slipstream-2b-beta-windows.zip">Download for Windows</a><a class="btn" href="https://github.com/robinandreeklund-collab/Slipstreams/releases/tag/v0.1.0-beta.1">Release notes</a></p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="weights">
+  <div class="wrap">
+    <h2>Download the weights</h2>
+    <p class="intro wide">Weights packed in the Stream format are published on Hugging Face, so a machine can run
+      the engine without packing anything itself. Qwen3.5-2B, Qwen3.5-9B and Qwen4-35B-A3B are up.</p>
+
+    <div class="dl">
+      <div class="dl-head">
+        <div class="dl-id">
+          <p class="dl-name"><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen3.5-2B</p>
+          <p class="dl-sub">Stream 3.5 bits, with the draft head and the tokenizer tables.
+            <a class="mono" href="https://huggingface.co/raess1/Slipstream-Qwen3.5-2B">raess1/Slipstream-Qwen3.5-2B</a></p>
+        </div>
+        <p class="dl-size mono"><span class="dl-gb">2.0</span><span class="unit">GB</span></p>
+        <a class="btn primary dlbtn" href="https://huggingface.co/raess1/Slipstream-Qwen3.5-2B">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><g class="arr"><path d="M10 3v10" /><path d="M5.5 9 10 13.5 14.5 9" /></g><path d="M4 17h12" /></svg>
+          Download on Hugging Face</a>
+      </div>
+
+      <div class="pack" aria-hidden="true"><i class="p1"></i><i class="p2"></i><i class="p3"></i><i class="p4"></i><i class="p5"></i></div>
+      <ul class="parts">
+        <li data-p="p1"><i class="sw p1"></i><span class="mono">weights.bin</span><span class="what">Norms, embedding, convolution and the 4-bit matrices</span><span class="mono sz">1.06 GB</span></li>
+        <li data-p="p2"><i class="sw p2"></i><span class="mono">q-s3p5h.bin</span><span class="what">The trellis-coded matrices, 3.5 bits per weight</span><span class="mono sz">828 MB</span></li>
+        <li data-p="p3"><i class="sw p3"></i><span class="mono">chead-4.bin, chead-2.bin</span><span class="what">Coarse copies of the output layer, optional</span><span class="mono sz">192 MB</span></li>
+        <li data-p="p4"><i class="sw p4"></i><span class="mono">mtp.bin</span><span class="what">The draft head, optional</span><span class="mono sz">34 MB</span></li>
+        <li data-p="p5"><i class="sw p5"></i><span class="mono">tok.bin</span><span class="what">Tokenizer tables for the HTTP server</span><span class="mono sz">6 MB</span></li>
+      </ul>
+
+      <div class="code dl-code"><button class="copy" type="button">Copy</button><pre><code>hf download raess1/Slipstream-Qwen3.5-2B --local-dir packed-2b</code></pre></div>
+      <p class="small">The format is machine-independent: these are the same bytes the 2B numbers on this page were
+        measured on. The directory holds both encodings, and with Stream 3.5 bits the engine reads 1.11 GB of it.
+        It needs 1.89 GB on the card at one stream with the default context of 1,024 tokens, from engine commit
+        <span class="mono">2f47215</span> on. That is the floor: more streams and a longer context need more.</p>
+    </div>
+
+    <div class="dl">
+      <div class="dl-head">
+        <div class="dl-id">
+          <p class="dl-name"><img class="ml" src="/qwen.png" alt="" width="20" height="20">Qwen3.5-9B</p>
+          <p class="dl-sub">Stream 3.5 bits, with the tokenizer tables. No draft head for this model yet.
+            <a class="mono" href="https://huggingface.co/raess1/Slipstream-Qwen3.5-9B">raess1/Slipstream-Qwen3.5-9B</a></p>
+        </div>
+        <p class="dl-size mono"><span class="dl-gb">8.5</span><span class="unit">GB</span></p>
+        <a class="btn primary dlbtn" href="https://huggingface.co/raess1/Slipstream-Qwen3.5-9B">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><g class="arr"><path d="M10 3v10" /><path d="M5.5 9 10 13.5 14.5 9" /></g><path d="M4 17h12" /></svg>
+          Download on Hugging Face</a>
+      </div>
+
+      <div class="pack" aria-hidden="true"><i class="n1"></i><i class="n2"></i><i class="n3"></i></div>
+      <ul class="parts">
+        <li data-p="n1"><i class="sw n1"></i><span class="mono">weights.bin</span><span class="what">Norms, embedding, convolution and the 4-bit copy of every matrix</span><span class="mono sz">5.04 GB</span></li>
+        <li data-p="n2"><i class="sw n2"></i><span class="mono">q-s3p5h.bin</span><span class="what">The trellis-coded matrices, 3.5 bits per weight, which the engine reads</span><span class="mono sz">3.48 GB</span></li>
+        <li data-p="n3"><i class="sw n3"></i><span class="mono">tok.bin</span><span class="what">Tokenizer tables for the HTTP server</span><span class="mono sz">6 MB</span></li>
+        <li><i class="sw none"></i><span class="mono">dims.txt</span><span class="what">The build flags this model needs</span><span class="mono sz">100 B</span></li>
+      </ul>
+
+      <div class="code dl-code"><button class="copy" type="button">Copy</button><pre><code>hf download raess1/Slipstream-Qwen3.5-9B --local-dir packed-9b</code></pre></div>
+      <p class="small">This model is not the engine's default shape, so the engine has to be built with the flags in
+        <span class="mono">dims.txt</span>; the plain build line fails with a message. At one stream it needs 4.83 GB on
+        the card with a context of 1,024 tokens and 6.59 GB with 8,192, from engine commit
+        <span class="mono">2f47215</span> on, so an 8 GB card runs it; more streams need more. The
+        <a href="https://huggingface.co/raess1/Slipstream-Qwen3.5-9B">model card</a> has the build line.</p>
+    </div>
+
+    <div class="soon">
+      <p><img class="ml" src="/qwen.png" alt="" width="20" height="20"><span class="nm">Qwen4-35B-A3B</span><span class="st">30.3 GB, with the drafter and the 4-bit n-gram table. The <a href="https://huggingface.co/raess1/Slipstream-Qwen4-35B-A3B">model card</a> has the download and build lines.</span></p>
+    </div>
+  </div>
+</section>
+
+<section class="sec well" id="run">
+  <div class="wrap">
+    <h2>Build and run</h2>
+    <p class="intro wide">Windows, MSVC 2022 build tools, CUDA 13.5, an RTX 5090. There is no installer: you compile
+      the engine for the model you want to run.</p>
+    <div class="g2 runs">
+      <div>
+        <h3>Qwen3.5 from an MLX 4-bit checkpoint</h3>
+        <div class="code"><button class="copy" type="button">Copy</button><pre><code>nvcc -O3 -std=c++17 -arch=sm_120 -I engine -o engine\v2.exe engine\v2.cu
+python engine\pack.py &lt;MLX 4-bit model dir&gt; &lt;packed dir&gt;
+engine\v2.exe &lt;packed dir&gt; &lt;new tokens&gt; &lt;streams, multiple of 8&gt; &lt;prompt token ids...&gt;</code></pre></div>
+      </div>
+      <div>
+        <h3>Pack a model in the Stream format</h3>
+        <div class="code"><button class="copy" type="button">Copy</button><pre><code>python engine\pack_q.py  &lt;float model dir&gt; &lt;packed dir&gt; &lt;tag&gt;
+python engine\pack_q4.py &lt;float model dir&gt; &lt;packed dir&gt; &lt;tag&gt;</code></pre></div>
+        <p class="note">The first line is for Qwen3.5, the second for Qwen4 and can be resumed. The encoder runs on
+          the GPU.</p>
+      </div>
+      <div>
+        <h3>The server</h3>
+        <div class="code"><button class="copy" type="button">Copy</button><pre><code>nvcc -O3 -std=c++17 -arch=sm_120 -I engine -o engine\serve.exe engine\serve.cu
+python tools\make_tok.py &lt;model dir with tokenizer.json&gt; &lt;packed dir&gt;
+engine\serve.exe &lt;packed dir&gt; &lt;slots&gt; [port, default 8212]</code></pre></div>
+        <p class="note">OpenAI-compatible: <code>/v1/completions</code>, <code>/v1/chat/completions</code>,
+          <code>/v1/models</code> and <code>/health</code>, with streaming and greedy or seeded sampling. It
+          listens on 127.0.0.1.</p>
+      </div>
+      <div>
+        <h3>Qwen4</h3>
+        <div class="code"><button class="copy" type="button">Copy</button><pre><code>nvcc -O3 -std=c++17 -arch=sm_120 &lt;flags from dims.txt&gt; -I engine -o engine\q4.exe engine\q4.cu
+engine\q4.exe &lt;packed dir&gt; t4 --tokens a,b,c --new 32 [--streams n]</code></pre></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="sec">
+  <div class="wrap cols">
+    <div>
+      <h2>Every measurement is in the repository</h2>
+    </div>
+    <div class="closing">
+      <p class="lead">The log of measurements, decisions and dead ends is kept in order, and the raw results sit
+        next to the benchmarks that produced them.</p>
+      <p><a href="https://github.com/robinandreeklund-collab/Slipstreams">Source on GitHub</a><span>, with the engine, the packers, the references and the benchmarks</span></p>
+      <p><a href="https://github.com/robinandreeklund-collab/Slipstreams/blob/main/ANALYSIS-AND-MVP-PLAN.md">The measurement log</a><span>, with how each number on this page was taken</span></p>
+      <p><a href="https://github.com/robinandreeklund-collab/Slipstreams/tree/main/bench/results">Raw results</a><span>, one file per measurement</span></p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <p class="wrap">Slipstream is research code. The numbers are from one RTX 5090 under Windows 11 and are not
+    predictions for other hardware. The Qwen mark belongs to its owner and is shown only to identify the models.</p>
+</footer>
+
+<div class="tip" id="tip" role="status" hidden></div>
+<script src="/main.js?v=13"></script>
+</body>
+</html>

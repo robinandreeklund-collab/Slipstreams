@@ -1,0 +1,82 @@
+The conveyor helps only while L2 can hold what it pulls
+=======================================================
+The conveyor (V2_PF1) pulls the next matrix on a second stream while the step computes with this one, so that the
+product finds its bytes in L2 instead of in DRAM. Whether that helps turns out to depend on one number nobody had
+checked: whether L2 can still hold the matrix when the product arrives.
+
+WHAT THE TWO CARDS SAY
+  RTX 5060 Ti   36 multiprocessors    32 MB L2    9B largest matrix 42 MB    conveyor COSTS 40 % at one stream
+  RTX 5090     170 multiprocessors    96 MB L2    9B largest matrix 42 MB    conveyor WINS 24 % at one stream
+
+The second card's figures (round 11, results/rtx-5060-ti at 8262c4f): 16,449 us a step with the conveyor against
+9,885 with it off, min over four interleaved rounds, and no block count between 8 and 64 rescues it - 8, 16 and 24
+blocks give 21,746, 17,010 and 16,254. With the conveyor off, one stream there reads 3.48 GB in 9.89 ms, which is
+352 GB/s, 79 % of that card's peak: the 9B is bandwidth-bound there once the pull stops competing with it.
+
+This card, four interleaved rounds each, V2_PF1=-1 against the default: 6,329 us on against 7,853 off, so turning it
+off costs 24 %. CAUTION ON THE MAGNITUDE: taken while a model pack had this machine, and that job alternates between
+the card and the processor, so the host swings between busy and idle - a later run in the same minute gave 2,731 us
+for the same configuration. The 24 % is the direction, measured inside interleaved rounds that each held to under
+2 %; the absolute step time is not this file's claim and is queued for a quiet host.
+
+WHY, AND IT IS ARITHMETIC RATHER THAN A PROPERTY OF EITHER CARD
+One 9B gate+up matrix is 42.0 MB at 3.5 bits (12,288 x 4,096 x 2, merged). It does not fit in 32 MB, so the pull is
+evicted before the product reads it and the two only compete for DRAM - the conveyor spends multiprocessors to make
+the step slower. It fits in 96 MB, so the product finds it. The 2B's largest is 10.6 MB and fits both, which is why
+the question never arose on the 2B, where the conveyor has always won.
+
+THE RULE, NOW IN THE ENGINE
+v2 reads l2CacheSize from the driver and the largest matrix's pulled bytes from the file it loaded, and turns the
+conveyor off by default when the first does not hold the second, printing why. V2_PF1 still overrides it either way.
+Checked on this card with V2_L2_MB, which pretends the card has a smaller L2 so the rule can be exercised anywhere:
+
+  9B, L2 pretended 32 MB   "[pf1] the largest matrix is 42.0 MB and L2 is 32 MB: the conveyor is off"   7,923 us
+  2B, L2 pretended 32 MB   no line: 10.6 MB fits, the conveyor stays on                                2,188 us
+  9B, real 96 MB           no line: the conveyor stays on                                              2,731 us
+
+Both portable checks are unchanged, 2B and 9B, which a default that only changes scheduling should leave alone.
+
+WHAT THIS IS WORTH BEYOND THE TWO CARDS
+Any card with less L2 than the model's largest matrix was running the 9B about 40 % slower than it needed to, with
+nothing in the output to say so. That is every 8 GB card of this architecture, and it is the configuration the model
+card now tells people is possible. Two data points fit the rule exactly and no third has been measured, so the
+mechanism is a hypothesis with arithmetic behind it rather than a curve: a card whose L2 sits between 42 MB and
+96 MB would be the test that could still refute it.
+
+Raised by the second-card session, which measured the loss, named L2 as the suspect and asked for the other side of
+the comparison rather than concluding from one card.
+
+
+THE OTHER HALF: A CARD THAT RUNS OUT DOES NOT SAY SO
+====================================================
+The same session found something worse than a slow default while measuring memory by context and streams. On Windows,
+WDDM lets a process allocate past what the card holds and pages the overflow to system memory instead of failing.
+Nothing errors. The step becomes 4 to 60 times slower - 62 ms to 954 ms against 10 - and the only sign is the clock.
+
+Where the line sits on their 8,151 MiB card, as total card memory in use at the engine's peak:
+
+  fits      6,981 MiB (1,024 tokens x 32 streams), 7,181 (8,192 x 8), 7,293 (2,048 x 24)
+  spills    7,658 (4,096 x 32), 7,667 (4,096 x 24), 7,713 (2,048 x 32), 7,723 (1,024 x 48), 7,807 (8,192 x 16)
+
+So spilling starts between 7,293 and 7,658 MiB in use, half to nine tenths of a gigabyte short of the card's total:
+WDDM keeps that much for itself and the desktop compositor.
+
+The engine now asks the driver what is left, at the end of setup_q, where everything is allocated - the model, the
+per-stream state and the trellis file. A check after the fact rather than a prediction, which makes it exact instead
+of an estimate over four classes of allocation and a dozen call sites: what is left is what the driver says is left.
+Under a 512 MB margin it prints what is in use, what is free, what the margin wants and what to reduce, and stops
+with status 3. V2_FREE_MB moves the margin (0 turns it off) and V2_ALLOW_PAGING=1 proceeds anyway.
+(Since changed: it warns, and only when Windows reports part of the process in system memory. See engine/wddm.h.)
+
+Checked here by asking for a margin this card cannot meet, since it cannot be made to spill:
+
+  v2, margin 28,000 MB   "5.98 GB of 31.84 GB in use and 26483 MB is free"   stops, status 3
+  the same, ALLOW_PAGING warns and runs                                      6,633 us a step
+  serve, margin 31,000   "3.10 GB in use and 29429 MB is free"               stops, status 3
+  serve, real margin     nothing, and it serves                              855 tok/s
+
+Both portable checks unchanged. The second card's bracketed configurations are the test that matters - every spilled
+case above has less free than the margin and every fitting one has more - and that card can run it.
+
+One thing this does not do: it cannot see a configuration that fits at startup and spills later, since the state is
+allocated up front and does not grow. If that ever changes, the check has to move with it.

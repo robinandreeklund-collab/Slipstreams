@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Slipstream: Qwen4-35B-A3B on one RTX 5090</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500&family=Space+Grotesk:wght@500;600;700&display=block" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+body{width:1600px;height:900px;background:#05080a;color:#eef2f1;font-family:"IBM Plex Sans","Segoe UI",sans-serif;position:relative;overflow:hidden}
+canvas{position:absolute;inset:0;width:1600px;height:900px}
+.abs{position:absolute}
+.g{font-family:"Space Grotesk","Segoe UI",sans-serif}
+.brand{left:72px;top:52px;display:flex;align-items:center;gap:16px;font-size:36px;font-weight:600;letter-spacing:-.02em}
+.brand svg{width:46px;height:46px;fill:none;stroke:#2fd6b7;stroke-width:2.6;stroke-linecap:round}
+.url{right:72px;top:62px;font-size:25px;color:#a9b3b5}
+.what{left:72px;top:142px;font-size:30px;font-weight:500;color:#eef2f1}
+.num{left:64px;top:184px;font-size:248px;line-height:1;font-weight:700;letter-spacing:-.04em;white-space:nowrap}
+.num span{font-size:66px;font-weight:600;letter-spacing:-.03em;color:#2fd6b7;margin-left:22px}
+.sub{left:72px;top:438px;font-size:30px;color:#c3cccd}
+.lab{left:72px;width:270px;font-size:27px;color:#dfe6e5;line-height:56px;white-space:nowrap}
+.val{font-size:36px;font-weight:700;line-height:56px;letter-spacing:-.02em;white-space:nowrap}
+.ref{font-size:22px;color:#a9b3b5;white-space:nowrap}
+.foot{left:72px;right:72px;bottom:34px;font-size:21px;color:#8d989b;display:flex;justify-content:space-between}
+</style></head><body>
+<canvas id="c" width="3200" height="1800"></canvas>
+<div class="abs brand g"><svg viewBox="3 7 26 18"><path d="M5 10h14c4 0 4 4 8 4"/><path d="M5 16h9c4 0 4 4 8 4h5"/><path d="M5 22h5c3 0 3 3 6 3"/></svg>Slipstream</div>
+<div class="abs url">slipstreams.dev</div>
+<div class="abs what">Qwen4-35B-A3B, one request, one RTX 5090</div>
+<div class="abs num g">1,179<span>tok/s</span></div>
+<div class="abs sub">at its best, on code. 545 on a short story.</div>
+<div id="rows"></div>
+<div class="abs foot"><span>Over HTTP, 512 tokens, greedy, best of three. 4-bit weights.</span><span>Same text with and without the drafter</span></div>
+<script>
+const c=document.getElementById('c'),x=c.getContext('2d');x.scale(2,2);
+let s=7;const R=()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+// Potential flow around a cylinder, with a wavering wake behind it.
+const CX=1215,CY=292,A=132;
+function vel(px,py){const X=px-CX,Y=py-CY,r2=Math.max(X*X+Y*Y,A*A),k=A*A/(r2*r2);
+ let u=1-k*(X*X-Y*Y),v=-2*k*X*Y;
+ if(X>0){const w=Math.exp(-Y*Y/(2*95*95))*Math.min(1,X/170);v+=.55*w*Math.sin(X/46+Y/120);u-=.22*w*Math.cos(X/46)}
+ return[u,v]}
+x.globalCompositeOperation='lighter';x.lineCap='round';
+for(let i=0;i<3000;i++){
+ let px=R()*1750-120,py=CY+(R()+R()-1)*330;const n=40+R()*150|0,w=.35+R()*R()*1.5,a0=.09+R()*.36;
+ if(Math.hypot(px-CX,py-CY)<A+2)continue;
+ for(let j=0;j<n;j++){const[u,v]=vel(px,py),sp=Math.hypot(u,v),nx=px+u*2.6,ny=py+v*2.6;
+  if(Math.hypot(nx-CX,ny-CY)<A)break;
+  const f=Math.sin(Math.PI*j/n),edge=Math.max(0,1-Math.abs(py-CY)/300),left=Math.min(1,Math.max(.0,(px-560)/480)),h=Math.min(1,Math.max(0,(sp-.75)/1.1));
+  const a=a0*f*edge*(.10+.9*left);
+  if(a>.004){x.strokeStyle=`rgba(${20+h*200|0},${165+h*85|0},${150+h*90|0},${a*(.6+h)})`;x.lineWidth=w;x.beginPath();x.moveTo(px,py);x.lineTo(nx,ny);x.stroke()}
+  px=nx;py=ny}}
+// The chip in the wind.
+let g=x.createRadialGradient(CX,CY,50,CX,CY,250);g.addColorStop(0,'rgba(47,214,183,.34)');g.addColorStop(1,'rgba(47,214,183,0)');x.fillStyle=g;x.fillRect(CX-260,CY-260,520,520);
+x.globalCompositeOperation='source-over';
+const rr=(a,b,w,h,r)=>{x.beginPath();x.roundRect(a,b,w,h,r)};
+x.strokeStyle='#3f8f80';x.lineWidth=3;
+for(let i=-4;i<=4;i++){const o=i*16;for(const[a,b,d,e]of[[o,-84,o,-97],[o,84,o,97],[-84,o,-97,o],[84,o,97,o]]){x.beginPath();x.moveTo(CX+a,CY+b);x.lineTo(CX+d,CY+e);x.stroke()}}
+g=x.createLinearGradient(CX-84,CY-84,CX+84,CY+84);g.addColorStop(0,'#16282a');g.addColorStop(1,'#091012');
+rr(CX-84,CY-84,168,168,16);x.fillStyle=g;x.fill();x.strokeStyle='#2fd6b7';x.lineWidth=2;x.stroke();
+rr(CX-62,CY-62,124,124,8);x.strokeStyle='rgba(47,214,183,.35)';x.lineWidth=1.5;x.stroke();
+x.save();x.translate(CX-51,CY-54);x.scale(3.2,3.2);x.strokeStyle='#bffcef';x.lineWidth=2.4;x.shadowColor='#2fd6b7';x.shadowBlur=36;
+for(const d of['M5 10h14c4 0 4 4 8 4','M5 16h9c4 0 4 4 8 4h5','M5 22h5c3 0 3 3 6 3'])x.stroke(new Path2D(d));x.restore();
+// Four replies as trails. Length is tok/s from zero, linear.
+const D=[['Short story',545],['Explanation',730],['Python function',1005],['Quicksort',1179]],X0=330,K=1030/1179,Y0=546;
+let html='';
+D.forEach(([n,v],i)=>{const y=Y0+i*64+28,e=X0+v*K;
+
+ g=x.createLinearGradient(X0,0,e,0);g.addColorStop(0,'#0b4d43');g.addColorStop(.7,'#22b79c');g.addColorStop(1,'#8ff5e0');
+ x.save();x.shadowColor='rgba(47,214,183,.75)';x.shadowBlur=34;x.fillStyle=g;x.beginPath();x.roundRect(X0,y-11,e-X0,22,[0,4,4,0]);x.fill();x.restore();
+ x.save();x.beginPath();x.rect(X0,y-11,e-X0,22);x.clip();for(let k=0;k<70;k++){const l=30+R()*170,a=X0+R()*(e-X0),yy=y-10+R()*20;const q=x.createLinearGradient(a,0,a+l,0);q.addColorStop(0,'rgba(255,255,255,0)');q.addColorStop(1,'rgba(255,255,255,.32)');x.strokeStyle=q;x.lineWidth=.9;x.beginPath();x.moveTo(a,yy);x.lineTo(a+l,yy);x.stroke()}x.restore();
+ html+=`<div class="abs lab" style="top:${y-28}px">${n}</div><div class="abs val g" style="top:${y-28}px;left:${e+20}px">${v.toLocaleString('en-US')}</div>`});
+const bx=X0+427*K;x.strokeStyle='#eef2f1';x.lineWidth=2;x.setLineDash([5,5]);x.beginPath();x.moveTo(bx,Y0-6);x.lineTo(bx,Y0+4*64-2);x.stroke();
+html+=`<div class="abs ref" style="left:${bx+12}px;top:${Y0-27}px">about 427 without the drafter</div>`;
+document.getElementById('rows').innerHTML=html;
+</script></body></html>
