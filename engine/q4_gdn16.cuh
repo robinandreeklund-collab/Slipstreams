@@ -746,9 +746,8 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_walkc(co
 
 // k4_gdn_ring for a wide launch: only the columns that write: as many of a segment's last as the ring holds, since its sequence may go on from before the end (chunk_hold).
 __global__ void k4_g16_ring(const float *proj, int stride, float *ring, const Seg *segs, int R) { PDL_WAIT();
-    const int back = blockIdx.x / gCV % R, c = (blockIdx.x % gCV) * Q4_CVT + threadIdx.x; const Seg sg = segs[blockIdx.x / (gCV * R)];
-    if (back >= sg.n) return;
-    rg_at(ring, sg.slot, c, R)[rgi((sg.pos0 + sg.n - 1 - back) % R)] = proj[(size_t)(sg.col0 + sg.n - 1 - back) * stride + c];
+    const int c = (blockIdx.x % gCV) * Q4_CVT + threadIdx.x; const Seg sg = segs[blockIdx.x / gCV]; float *const rg = rg_at(ring, sg.slot, c, R);
+    for (int i = max(0, sg.n - R); i < sg.n; ++i) rg[rgi((sg.pos0 + i) % R)] = proj[(size_t)(sg.col0 + i) * stride + c];   // a block a part of the channels: one for each column too, most of them empty, took 35 us at 32 sequences
 }
 // v's convolution alone (k4_g16_prepc does q's and k's): k4_gdn_conv's chunk form for its upper half. A block goes through CVW columns
 // in a row, so that a column is read once and not four times: where the column before is the position before, its inputs move up one.

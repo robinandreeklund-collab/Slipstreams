@@ -3620,9 +3620,9 @@ struct Engine4 {
                         run("deltanet: walk", [&] { k4_g16_state<true><<<g16n * gVH * 4, 128, 0, s>>>(qkv, qkn, meta, (float *)l.S, gout, g16s, g16p, g16c, g16t); });
                         if (!gdnr()) run("deltanet: output norm", [&] { k4_gdn_fin<<<B * gVH, gLD, 0, s>>>(proj, gNIN, l.gnorm, gout, cc); }); }
                     else run("deltanet: walk and norm", [&] { k4_g16_walkc<<<g16n * gVH * 4, 128, 0, s>>>(proj, gNIN, l.convw, l.ring, rslot, (float *)l.S, l.gnorm, gout, g16s, g16p, g16c, g16t); });
-                    run("deltanet: ring", [&] { if (g16rg) k4_g16_ring<<<g16n * rslot * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cseg, rslot); else k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); }); }
+                    run("deltanet: ring", [&] { if (g16rg) k4_g16_ring<<<g16n * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cseg, rslot); else k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); }); }
                 if (!fcs && !fcl && !g16f && !g16w) run("deltanet: conv", [&] { k4_gdn_conv<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.convw, l.ring, l.a_log, l.dt_bias, qkv, meta, pos, cc, rslot, cin ? qkn : nullptr, ringin);
-                    if (cc && !ringin && g16 && g16rg) k4_g16_ring<<<g16n * rslot * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cseg, rslot); else if (cc && !ringin && !(xskip & 1)) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
+                    if (cc && !ringin && g16 && g16rg) k4_g16_ring<<<g16n * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cseg, rslot); else if (cc && !ringin && !(xskip & 1)) k4_gdn_ring<<<B * gCV, Q4_CVT, 0, s>>>(proj, gNIN, l.ring, cc, rslot); });
                 if (g16 && !g16f && !g16w) run("deltanet: state", [&] { if (!cin) k4_gdn_qk<<<B * gKH, gLD, 0, s>>>(qkv, qkn);
                     if (B <= 8 || !cc) k4_g16_state<false><<<g16n * gVH * 4, 128, 0, s>>>(qkv, qkn, meta, (float *)l.S, gout, g16s, g16p, g16c);   // more columns: the log could be written before a neighbour has read it
                     else { k4_g16_prep<<<gdn_room(B, g16n) * gKH, 128, 0, s>>>(qkn, meta, (float *)l.S, g16s, g16i, g16p, g16c); k4_g16_state<true><<<g16n * gVH * 4, 128, 0, s>>>(qkv, qkn, meta, (float *)l.S, gout, g16s, g16p, g16c); } });
