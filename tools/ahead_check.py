@@ -10,7 +10,7 @@ TURNS = ["Explain how {} works, in about {} words.", "Now as a numbered list of 
 
 def run(ahead):
     log = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace"); out = []
-    env = dict(os.environ, ENGINE_AHEAD=ahead, ENGINE_CTX="8192", ENGINE_DRAFTER=draft)
+    env = dict(os.environ, ENGINE_AHEAD=ahead, ENGINE_AHEADMIN="16", ENGINE_CTX="8192", ENGINE_DRAFTER=draft)
     p = subprocess.Popen([exe, pack, tag, "8", str(PORT)], env=env, stdout=log, stderr=log)
     try:
         for _ in range(240):

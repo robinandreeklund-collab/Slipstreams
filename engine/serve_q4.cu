@@ -117,7 +117,7 @@ struct Slot4 { std::shared_ptr<Run4> run; const Keep4 *from = nullptr; int fed =
 struct Keep4 { std::vector<int> ids; bool ok = false, draft = false; char *state = nullptr, *dr = nullptr; long long used = 0; };
 // THE REPLY IS READ AHEAD. The next turn's prompt is this one's, the reply as the history writes it (its reasoning left
 // out or sent back, the text encoded afresh: not the tokens that were generated), and the user's new message. Once the
-// engine has had nothing to do for ENGINE_AHEAD_MS (10) after a chat reply, it reads that reply in the slot it was
+// engine has had nothing to do for ENGINE_AHEAD_MS (10) after a chat reply of ENGINE_AHEADMIN (400) tokens or more, it reads that reply in the slot it was
 // written in, in launches of at most AHEADW columns, and keeps the state after it in a copy of its own (ax, of slot
 // axb). A request that begins with those tokens goes on from there; one that does not (the answer is asked for again,
 // an earlier message was edited) finds the slot's own copy as before. A request that comes meanwhile waits for one
@@ -248,6 +248,7 @@ struct Server4 {
     std::vector<Keep4> keeps; std::vector<Reset4> rtab; long long nkeep = 0, nresumed = 0, nspared = 0; int IMS = -1;
     volatile int *lost = nullptr;                            // q4's lost_word
     Keep4 ax; int axb = -1; std::shared_ptr<Run4> said; long long nahead_read = 0; static constexpr int AHEADW = 512;   // said: the last chat reply, not read ahead yet
+    int aheadmin = getenv("ENGINE_AHEADMIN") ? std::max(16, atoi(getenv("ENGINE_AHEADMIN"))) : 400;   // what a launch reads beside the next turn's own text in about the same time (one of up to 512 columns) is not worth keeping that turn waiting
     double ahead_ms = getenv("ENGINE_AHEAD_MS") ? atof(getenv("ENGINE_AHEAD_MS")) : 10.0;
     std::vector<int> lastpick, cur;                          // per slot its last pick; the slots of the launch in flight, in column order
 
@@ -478,7 +479,7 @@ struct Server4 {
         const std::vector<int> &q = j->prompt; const int end = ((int)q.size() - 2) & ~(q4::aRATIO - 1), first = at & ~(q4::aRATIO - 1);
         const Keep4 *k = kept_for(b, q); const int n = k ? (int)k->ids.size() : 0;
         if (stamps) fprintf(stderr, "[serve] reply ahead: slot %d, from %d (%s), turn at %d, end %d, %zu characters\n", b, n, k == &ax ? "ahead" : "own", at, end, o->acc[1].size());
-        if ((k && !k->draft) || end - n < 16 || (int)q.size() + 64 > room(b)) return false;
+        if ((k && !k->draft) || end - n < aheadmin || (int)q.size() + 64 > room(b)) return false;
         auto r = std::make_shared<Run4>(); r->job = j; r->slot = b; r->quiet = true; r->job->sp.temp = 0.0f; r->end = end;
         s = Slot4(); s.run = r; s.lane = 0; s.p1 = s.p2 = q4::tEOS;   // a first question too short to be kept (launch) is read again with its reply
         if (k) { s.fed = s.pos = n; s.p1 = q[n - 1]; s.p2 = q[n - 2]; s.resumed = true; s.from = k; keep_move(b, k->state, false); }
