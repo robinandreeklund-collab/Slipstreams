@@ -2590,13 +2590,14 @@ struct Files {
         qp = dir + "/q-" + tag + ".bin"; dp = dir + "/" + densebase + ".bin"; qf = fopen(qp.c_str(), "rb"); df = fopen(dp.c_str(), "rb");
         if (!qf || !df) { fprintf(stderr, "cannot open the weight files in %s\n", dir.c_str()); exit(1); }
     }
+    struct Up { bool tiles; std::string name; void *p; size_t n; }; std::vector<Up> ups;   // what up() has put on the card
     // The tensor `name` on the device; want = expected bytes (0: any).
     void *up(bool tiles, const std::string &name, size_t want = 0, size_t *got = nullptr) {
         auto &t = tiles ? q : d;
         const auto it = t.find(name);
         if (it == t.end() || (want && it->second.second != want)) { fprintf(stderr, "%s: missing or of the wrong size (%llu bytes, expected %zu)\n", name.c_str(), it == t.end() ? 0ull : it->second.second, want); exit(1); }
         const size_t n = it->second.second; if (got) *got = n;
-        void *p; CK(cudaMalloc(&p, n)); if (n >= (size_t)1 << 20 && (tiles || name == "embed")) { big.add(tiles ? qp : dp, it->second.first, p, n); return p; }
+        void *p; CK(cudaMalloc(&p, n)); ups.push_back(Up{tiles, name, p, n}); if (n >= (size_t)1 << 20 && (tiles || name == "embed")) { big.add(tiles ? qp : dp, it->second.first, p, n); return p; }
         host.resize(n);
         FILE *f = tiles ? qf : df;
         _fseeki64(f, (long long)it->second.first, SEEK_SET);

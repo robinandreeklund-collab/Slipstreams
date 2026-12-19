@@ -199,6 +199,16 @@ struct Server4 {
     // with the head; every other request, and that one once a second stream comes, goes as without it. ENGINE_TOOLMTP=0:
     // the head is not loaded beside the drafter, which is the server without it. Without the drafter ENGINE_MTP=K drafts
     // every request alone with the head, as before. smtp: the request that runs alone drafts with the head.
+    // ENGINE_TOOLDRAFT=<packed drafter dir>: a second set of the drafter's weights, trained on tool calls (Drafter::wear), drafts for
+    // requests with tools in place of the head, which is then not loaded; several together get the set that most of them want.
+    // Not given: <the drafter's folder>-tools when it is there. Empty: none, and the head as before.
+    std::string tooldir;
+    void find_tooldir() {
+        const char *v = getenv("ENGINE_TOOLDRAFT"), *d = getenv("ENGINE_DRAFTER"); if (!d || !*d || (v && !*v)) return;
+        const std::string t = v ? std::string(v) : std::string(d) + "-tools"; bool all = true;
+        for (const char *f : {"/q-t4.bin", "/q-t4.txt", "/d-dense.bin", "/d-dense.txt"}) if (FILE *h = fopen((t + f).c_str(), "rb")) fclose(h); else all = false;
+        if (all) tooldir = t; else if (v) fprintf(stderr, "[serve] ENGINE_TOOLDRAFT: no packed drafter in %s\n", v);
+    }
     bool toolmtp = !getenv("ENGINE_TOOLMTP") || atoi(getenv("ENGINE_TOOLMTP")), mtp_all = false, smtp = false;
     static bool has_tools(const Job &j) { return j.tools.t == JVal::Arr && !j.tools.a.empty(); }
     bool wants_mtp(const Job &j) const { return mtping && (mtp_all || has_tools(j)); }
@@ -250,6 +260,7 @@ struct Server4 {
         // A prompt alone goes in launches of up to ENGINE_WIDE columns: every weight of the experts is read once a launch,
         // so wide ones are cheaper a token. Beside others' decoding CH is the limit: they wait for the launch.
         const bool withdr = getenv("ENGINE_DRAFTER") && *getenv("ENGINE_DRAFTER");
+        find_tooldir();
         const char *mtag = getenv("ENGINE_MTP_TAG") ? getenv("ENGINE_MTP_TAG") : "mtp";
         MK = getenv("ENGINE_MTP") ? std::max(0, atoi(getenv("ENGINE_MTP"))) : withdr ? 4 : 0;
         if (withdr && MK) {                                  // beside the drafter: never an error, the server then goes without the head
@@ -257,7 +268,7 @@ struct Server4 {
             for (const std::string &f : {"q-" + t + ".bin", "q-" + t + ".txt", t + "-dense.bin", t + "-dense.txt"}) if (FILE *h = fopen((std::string(dir) + "/" + f).c_str(), "rb")) fclose(h); else files = false;
             const char *why = !toolmtp ? nullptr : !files ? "its side files are not in the packed folder" : !CH || !e.lazy ? "it needs prompt launches and the lazy DeltaNet state"
                             : !e.wrot() ? "it needs the rotated rounding (Q4_WROT)" : e.rs <= MK + 1 ? "Q4_RSLOTS is too small for it" : nullptr;
-            if (!toolmtp) MK = 0;
+            if (!toolmtp || !tooldir.empty()) MK = 0;
             else if (why) { fprintf(stderr, "[serve] the MTP head is not loaded beside the drafter (%s): every request drafts with the drafter\n", why); MK = 0; }
         }
         if (MK && !withdr && (!CH || !e.lazy)) { fprintf(stderr, "[serve] ENGINE_MTP needs prompt launches (ENGINE_CHUNK) and the lazy DeltaNet state\n"); exit(2); }
@@ -308,6 +319,7 @@ struct Server4 {
             for (int v : {8, 16, 32, 48, 64, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
             const int taps[5] = {19, 23, 27, 31, 35}; for (int t = 0; t < 5; ++t) e.taps[t] = taps[t];
             dr.e = &e; dr.lanes = std::max(NLANE, 1); dr.wcols = std::max(CH + LC, WIDE); dr.load(dd, "t4"); drafting = true;
+            if (!tooldir.empty()) dr.load_second(tooldir, "t4");
             if (dr.many()) { e.tlive = dr.hlane_d; e.twin = dr.wrows; }
             e.dtap = e.z<float>((size_t)5 * (std::max(CH + std::max(LC, 8), dr.many() ? std::min(WIDE, dr.wrows) : WIDE) + 8) * nH);
             mem("the drafter");
@@ -1011,6 +1023,7 @@ struct Server4 {
             d.col = H; H += 1 + d.ng; dec.push_back(d);
         }
         CK(cudaStreamSynchronize(e.s)); e.chunk_clear(); ++nlane;
+        if (dr.nswaps) { int v = 0; for (const Slot4 &s : slots) if (s.run && s.lane >= 0) v += has_tools(*s.run->job) ? 1 : -1; if (v) dr.wear(v > 0); }
         int HH = 0, I = 0;
         const bool few = dec.size() + pen.size() <= 4;
         for (int v : pen.empty() ? lcols[few] : lheads[few]) if (v >= H) { HH = v; break; }
@@ -1205,7 +1218,7 @@ struct Server4 {
         if (drafting && !scripted) {                           // one request and nobody waiting: it drafts
             int n = 0, at = -1; for (int b = 0; b < Bmax; ++b) if (slots[b].run) { ++n; at = b; }
             if (n == 1 && waiting.empty() && slots[at].lane >= 0) {
-                Slot4 &s = slots[at]; solo = at; smtp = false; dr.seat(s.lane); dr.nctx = s.pos; tailed = s.prop == 0; s.prop = -1;
+                Slot4 &s = slots[at]; solo = at; smtp = false; dr.seat(s.lane); dr.wear(has_tools(*s.run->job)); dr.nctx = s.pos; tailed = s.prop == 0; s.prop = -1;
                 giveup = false; wfail = 0; wrounds = 0; wtok = 0; wms = 0;
                 solo_round(false); return 2;
             }

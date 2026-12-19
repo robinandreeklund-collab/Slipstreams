@@ -419,6 +419,12 @@ included. `usage.prompt_tokens_details.cached_tokens` is the number of prompt to
 server proposes blocks for up to `ENGINE_LANES` requests at a time, default 8 (0: only for one that is alone). The drafter's flags have to be
 on the command line that builds the server: without them it does not compile.
 
+Tool calls draft with weights of their own when there are any: `ENGINE_TOOLDRAFT=<packed drafter dir>`, or the folder
+`<drafter dir>-tools` when it exists (empty: off), holds a second set for the same drafter, trained on tool calls. The two sets
+change places on the card (135 MB) when a request with tools begins, alone or among others; the reply is the same with either.
+On BFCL requests, one at a time over HTTP: 1,065 tokens/s with the model's own MTP head, 1,296 with such a set (2026-12-19).
+Ours is not published; without one, requests with tools draft with the MTP head as before.
+
 Tool calls: the model writes every argument as text, so the tool's JSON schema decides its type (`True` for a boolean is
 `true`, `12345` for a string stays a string). With `"stream": true` a call goes out as it is written: the name, strings as
 they grow, any other value when it is whole. `tools/check_call_types.py` checks both.

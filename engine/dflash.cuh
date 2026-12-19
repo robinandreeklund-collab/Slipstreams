@@ -658,6 +658,10 @@ __global__ void d_add(float *dst, const float *src, int n) { PDL_WAIT();
 }
 
 
+// Two places of the card change contents: a block a piece of at most 64 KB.
+struct DSwap { uint4 *a, *b; int n; };
+__global__ void d_swap(const DSwap *t) { const DSwap w = t[blockIdx.x]; for (int i = threadIdx.x; i < w.n; i += blockDim.x) { const uint4 x = w.a[i]; w.a[i] = w.b[i]; w.b[i] = x; } }
+
 // One round of the drafter: the block's eight positions are the engine's eight streams, so every product is the
 // engine's own mm and the only new kernels are the ones above.
 struct Drafter {
@@ -790,6 +794,30 @@ struct Drafter {
             CK(cudaHostAlloc(&hround, sizeof(DRound), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&hround_d, hround, 0)); memset(hround, 0, sizeof(DRound));
         }
         f.big.finish(); printf("drafter: %d layers, block %d, taps %d, tiles and codebooks loaded\n", dL, dBLOCK, dTAPN);
+    }
+
+    // A SECOND SET OF WEIGHTS of the same shape (a drafter trained on tool calls), for the requests it guesses better for. The graphs
+    // hold the addresses of the first set, so the two change places on the card (135 MB, once a change of request) and every graph is
+    // both sets'. The codebooks of the selector are the first one's: the second was trained with them. Whatever set is on, the
+    // target decides; a context read with the other set gives other guesses, never another reply.
+    Files f2; DSwap *swaps = nullptr; int nswaps = 0, worn = 0; long long nwear = 0;
+    bool load_second(const std::string &dir, const std::string &tag) {
+        f2.open(dir, tag, "d-dense"); std::vector<DSwap> t; size_t sum = 0;
+        for (const Files::Up &u : f.ups) {
+            if (u.name == "pred" || u.name == "succ") continue;
+            const auto &m = u.tiles ? f2.q : f2.d; const auto it = m.find(u.name);
+            if (u.n % 16 || it == m.end() || it->second.second != u.n) { fprintf(stderr, "[serve] %s: %s has another shape than the first drafter's: not used\n", dir.c_str(), u.name.c_str()); return false; }
+        }
+        for (const Files::Up &u : f.ups) if (u.name != "pred" && u.name != "succ") {
+            char *a = (char *)u.p, *b = (char *)f2.up(u.tiles, u.name, u.n); sum += u.n;
+            for (size_t o = 0; o < u.n; o += 65536) t.push_back(DSwap{(uint4 *)(a + o), (uint4 *)(b + o), (int)(std::min<size_t>(65536, u.n - o) / 16)});
+        }
+        f2.big.finish(); nswaps = (int)t.size(); CK(cudaMalloc(&swaps, nswaps * sizeof(DSwap))); CK(cudaMemcpy(swaps, t.data(), nswaps * sizeof(DSwap), cudaMemcpyHostToDevice));
+        printf("drafter: a second set of weights, %.0f MB\n", sum / 1e6); return true;
+    }
+    void wear(int set) {                                     // nothing of the drafter's may be in flight on another stream than e->s
+        if (!nswaps || set == worn) return;
+        d_swap<<<nswaps, 256, 0, e->s>>>(swaps); CK(cudaGetLastError()); worn = set; ++nwear;
     }
 
     // x [block][dH] -> rounded into x8/xt with the sign vector of M, then y = M x.
