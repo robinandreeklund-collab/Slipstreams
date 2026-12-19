@@ -318,7 +318,7 @@ struct Server4 {
             DW = getenv("ENGINE_DRAFT") ? std::min(std::max(atoi(getenv("ENGINE_DRAFT")), 2), dBLOCK) : dBLOCK;
             if (!getenv("ENGINE_COPYWIDE") && e.rs > DW) copywide = std::min(copywide, e.rs - 1);   // a Q4_RSLOTS given by hand
             if (e.rs <= std::max(DW, copywide)) { fprintf(stderr, "[serve] the drafter needs Q4_RSLOTS=%d or more\n", std::max(DW, copywide) + 1); exit(2); }
-            for (int v : {8, 16, 32, 48, 64, 80, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
+            prompt_widths();
             const int taps[5] = {19, 23, 27, 31, 35}; for (int t = 0; t < 5; ++t) e.taps[t] = taps[t];
             dr.e = &e; dr.lanes = std::max(NLANE, 1); dr.wcols = std::max(CH + LC, WIDE); dr.load(dd, "t4"); drafting = true;
             if (!tooldir.empty()) dr.load_second(tooldir, "t4");
@@ -352,7 +352,7 @@ struct Server4 {
             }
         }
         if (MK) {
-            if (swid.empty()) { for (int v : {8, 16, 32, 48, 64, 80, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE); }
+            if (swid.empty()) { prompt_widths(); }
             mt.e = &e; mt.load(dir, mtag, MK, e.cap); mtping = true;
             mem("the MTP head");
             // The head's own graphs (sgraph's m): no drafter's taps or absorb in them, and a prompt launch keeps every column's streams.
@@ -415,6 +415,27 @@ struct Server4 {
         // the whole block is kept. (Its first quarter only, as before, left position 0's values of the second head and of the
         // upper half of the first one to the held steps, and a conversation resumed after such steps read other values there.)
         for (int i = 3; i < nL; i += 4) { mv((float *)(e.L[i].Kc + at), (size_t)aKVH * aHD * sizeof(Kty) / 4); mv((float *)(e.L[i].Vc + at), (size_t)aKVH * aHD * aRATIO * sizeof(Kty) / 4); mv(e.L[i].Ks + at / aHD * aQN, aKVH * aQN); mv(e.L[i].Vs + at / aHD * aQN, aKVH * aQN); }
+    }
+    // The width of the launch that reads the next of `left` prompt columns. A launch costs its whole width, so a prompt just
+    // over a width can be cheaper as that width and a narrow launch for the rest (split), and 384 columns take less than
+    // 256 do. The costs are measured ones written down, not timed at start: which columns are read together
+    // must not change from run to run. They are an RTX 5090's (2026-12-19, d9dc73f, first byte of lone prompts); on another card
+    // compare with ENGINE_SPLIT=0, the rule before: no 384, 640 or 768, and the narrowest width that takes all the columns.
+    const bool splitw = !getenv("ENGINE_SPLIT") || atoi(getenv("ENGINE_SPLIT"));
+    static float wcost(int w) {                              // ms of a lone launch, straight lines between the points
+        static const float c[][2] = {{8, 6.5f}, {16, 7.5f}, {32, 8.6f}, {48, 9.5f}, {80, 11.5f}, {128, 13.2f}, {192, 17.4f}, {256, 19.1f}, {384, 17.2f}, {512, 19.6f}, {640, 22.4f}, {768, 26.1f}, {1024, 31.2f}, {2048, 57.5f}, {4096, 104.f}};
+        constexpr int N = sizeof(c) / sizeof(c[0]);
+        for (int i = 1; i < N; ++i) if (w <= c[i][0] || i == N - 1) return c[i - 1][1] + (w - c[i - 1][0]) * (c[i][1] - c[i - 1][1]) / (c[i][0] - c[i - 1][0]);
+        return 0;
+    }
+    int pwidth(int left, bool split) const {
+        const auto one = [&](int n) { int T = swid.back(); bool got = false; for (int v : swid) if (v >= n && (!got || (splitw && wcost(v) < wcost(T)))) { T = v; got = true; } return T; };
+        const int T = one(left); int lo = 0; for (int v : swid) if (v < left) lo = v;
+        return splitw && split && T >= left && lo && wcost(lo) + wcost(one(left - lo)) < wcost(T) ? lo : T;
+    }
+    void prompt_widths() {
+        for (int v : {8, 16, 32, 48, 64, 80, 96, 128, 192, 256, 384, 512, 640, 768, 1024, 2048, 4096}) if (v < WIDE && (splitw || (v != 384 && v != 640 && v != 768))) swid.push_back(v);
+        swid.push_back(WIDE);
     }
     // What slot b's next prompt launch may read: up to its mark, or all but the last token.
     static constexpr int LASTW = 1024;                       // the widest launch of a prompt that also picks
@@ -815,9 +836,8 @@ struct Server4 {
             const int hold = leave ? 0 : past_mark(s); int left = hold ? np - 1 - s.fed : left_of(s); if (r.quiet) left = std::min(left, AHEADW);
             // The end of a prompt, read in one launch, is read with its last token, and the first token of the reply is that launch's
             // pick: it does not wait for a launch of its own, nor for the drafter. ENGINE_FIRST=0: off.
-            const bool last = firstq && dr.many() && s.fed + left == np - 1 && left + 1 <= LASTW && !leave; if (last) ++left;
-            int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }
-            const int n = std::min(left, T);
+            bool last = firstq && dr.many() && s.fed + left == np - 1 && left + 1 <= LASTW && !leave; if (last) ++left;
+            const int T = pwidth(left, !hold), n = std::min(left, T); last = last && n == left;
             const bool see = np - 1 - (s.pos + n) < D_WINDOW, ab = see && dr.many();
             int set = 0;                                     // the host's lists this launch reads (ENGINE_PREFILL2)
             if (had.b == b && had.run == &r && had.fed == s.fed && had.pos == s.pos && had.n == n && had.T == T && had.ab == ab && had.last == last && had.lane == s.lane) {
@@ -845,9 +865,8 @@ struct Server4 {
                 // WDDM keeps what was launched in a batch until something hands it over: the launch above would wait for this.
                 if (const cudaError_t q = cudaStreamQuery(e.s); q != cudaErrorNotReady) CK(q);
                 const int hold2 = past_mark(s); int left2 = hold2 ? np - 1 - s.fed : left_of(s); if (r.quiet) left2 = std::min(left2, AHEADW);
-                const bool last2 = firstq && dr.many() && s.fed + left2 == np - 1 && left2 + 1 <= LASTW; if (last2) ++left2;
-                int T2 = swid.back(); for (int v : swid) if (v >= left2) { T2 = v; break; }
-                const int n2 = std::min(left2, T2), o = 1 - set;
+                bool last2 = firstq && dr.many() && s.fed + left2 == np - 1 && left2 + 1 <= LASTW; if (last2) ++left2;
+                const int T2 = pwidth(left2, !hold2), n2 = std::min(left2, T2), o = 1 - set; last2 = last2 && n2 == left2;
                 const bool ab2 = np - 1 - (s.pos + n2) < D_WINDOW && dr.many();
                 const int h1 = e.hh[2 * b], h2 = e.hh[2 * b + 1];
                 e.chunk_use(o); e.chunk_clear(); e.chunk_seg(0, b, s.pos, p.data() + s.fed, n2, 0, s.p1, s.p2, 0); if (hold2) e.chunk_hold(0, hold2); e.chunk_use(0);
@@ -978,7 +997,7 @@ struct Server4 {
         e.chunk_clear(); ++nsolo;
         if (s.fed < np - 1) {
             int left = left_of(s); if (r.quiet) left = std::min(left, AHEADW);
-            int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }
+            const int T = pwidth(left, true);
             const int n = std::min(left, T);
             e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
             e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); { const cudaGraphExec_t ge = sgraph(T, false, false, false, true); if (pre2) bind(ge, 0); CK(cudaGraphLaunch(ge, e.s)); }   // set 0: a prompt graph may last have read set 1 (ENGINE_PREFILL2)
