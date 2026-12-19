@@ -8,6 +8,7 @@
 //
 //   --ids          token ids, or @<file of ids>
 //   --greedy n     continue with n greedy tokens (prints what the reference prints, so the two outputs can be diffed)
+//   --dump-only a,b  dump only these names (a long text is 13 GB otherwise)
 //   --dump dir     the tensors of the pass over --ids as .npy, [tokens][...]; the greedy steps in dir\gen000, gen001, ...
 //   --no-bf16, --no-act-quant, --no-kv-quant   the reference's three switches, to bisect a difference
 //   --release dir  where the release's shards are (the routed experts are read from them); default: the directory the
@@ -509,6 +510,8 @@ static void npy_write(const std::string &path, const char *descr, const std::vec
 // What --dump collects over the tokens of one pass: every tensor grows by one row per token.
 struct Dumps {
     bool on = false; std::string dir;
+    std::string only;                                        // --dump-only: ",name,name,", or empty for all
+    bool want(const std::string &name) const { return on && (only.empty() || only.find("," + name + ",") != std::string::npos); }
     struct T { std::vector<size_t> tail; std::vector<float> v; };
     std::map<std::string, T> f; std::map<std::string, std::vector<std::vector<float>>> ragged; std::map<std::string, std::vector<long long>> ids;
     void begin(const std::string &d) { on = true; dir = d; f.clear(); ragged.clear(); ids.clear(); CreateDirectoryA(d.c_str(), nullptr); }
@@ -517,13 +520,13 @@ struct Dumps {
         t.v.resize(t.v.size() + n); return t.v.data() + t.v.size() - n;
     }
     void dev(const std::string &name, const float *d, const std::vector<size_t> &tail) {
-        if (!on) return;
+        if (!want(name)) return;
         size_t n = 1; for (const size_t k : tail) n *= k;
         CK(cudaMemcpy(grow(name, tail), d, n * sizeof(float), cudaMemcpyDeviceToHost));
     }
-    void host(const std::string &name, const float *h, size_t n) { if (on) memcpy(grow(name, {n}), h, n * sizeof(float)); }
+    void host(const std::string &name, const float *h, size_t n) { if (want(name)) memcpy(grow(name, {n}), h, n * sizeof(float)); }
     void row(const std::string &name, const float *d, size_t n) {            // a row whose length grows with the position
-        if (!on) return;
+        if (!want(name)) return;
         std::vector<float> r(n); CK(cudaMemcpy(r.data(), d, n * sizeof(float), cudaMemcpyDeviceToHost)); ragged[name].push_back(std::move(r));
     }
     void end() {
@@ -929,6 +932,7 @@ int main(int argc, char **argv) {
         else if (a == "--dump" && i + 1 < argc) dump = argv[++i];
         else if (a == "--release" && i + 1 < argc) release = argv[++i];
         else if (a == "--all-logits") all_logits = true;
+        else if (a == "--dump-only" && i + 1 < argc) e.dumps.only = std::string(",") + argv[++i] + ",";
         else if (a == "--no-bf16") e.bf = false;
         else if (a == "--no-act-quant") e.act_quant = false;
         else if (a == "--no-kv-quant") e.kv_quant = false;

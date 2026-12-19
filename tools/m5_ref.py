@@ -270,6 +270,7 @@ class Model:
         self.state = [{} for _ in self.blocks]
         self.n_seen = 0  # tokens already in the state (context length so far)
         self.wcache = {}
+        self.dump_only = None                                    # --dump-only: the names to dump, or all
         self.dump_dir = None
 
     # ---- small helpers ----
@@ -297,7 +298,7 @@ class Model:
         return self.R(x @ w.T)
 
     def dump(self, name, x):
-        if self.dump_dir is not None:
+        if self.dump_dir is not None and (self.dump_only is None or name in self.dump_only):
             np.save(os.path.join(self.dump_dir, name + ".npy"), x.detach().cpu().numpy())
 
     def name(self, blk, rest):
@@ -714,6 +715,7 @@ def main():
     ap.add_argument("--no-act-quant", action="store_true", help="no MXFP8 activation quantisation")
     ap.add_argument("--no-kv-quant", action="store_true", help="no FP8 key/value cache, no FP8 indexer")
     ap.add_argument("--keep-weights", action="store_true", help="keep every decoded weight in memory (about 40 GB) instead of re-reading per pass")
+    ap.add_argument("--dump-only", help="comma-separated names, e.g. logits: dump only these (a long text is 13 GB otherwise)")
     ap.add_argument("--all-logits", action="store_true", help="dump the logits of every position, not only the last")
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--selftest", action="store_true")
@@ -733,6 +735,7 @@ def main():
         params = json.load(f)
     model = Model(store, params, bf16=not a.no_bf16, act_quant=not a.no_act_quant, kv_quant=not a.no_kv_quant, keep_weights=a.keep_weights)
     ids = [int(t) for t in a.ids.split(",")]
+    model.dump_only = set(a.dump_only.split(",")) if a.dump_only else None
     logits = model.forward(ids, a.dump, a.all_logits)
     out = []
     for n in range(a.greedy + 1):
