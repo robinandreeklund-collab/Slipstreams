@@ -109,8 +109,12 @@ def fp8_block_decode(w, scale):
     """An FP8 weight as the fork uses it. The checkpoint stores the weight as BF16 plus `qscale_weight`, one
     positive power-of-two float32 scale per (1 row x 32 columns) block; at load the fork computes
     q = E4M3(clamp(W / scale, +-448)) and multiplies with q * scale from then on [ml5/model.py:152-184].
-    UNSURE whether the stored BF16 values are already exactly q * scale (then this is the identity); see
-    --check-fp8-grid."""
+    The division is exact (a power of two) and done in float32; the cast is torch's float -> float8_e4m3fn, which
+    rounds to nearest with ties to even; values beyond +-448 saturate because of the clamp before it. One scale
+    covers one output row and 32 consecutive input columns: qscale_weight is (out, in / 32).
+    The stored BF16 values are NOT already q * scale: in layers.5.attention.wq 11,799,135 of 12,582,912 values
+    change (largest change 0.0039, largest weight 0.126), so this rounding is part of the model
+    (--check-fp8-grid)."""
     if scale.dtype == torch.uint8:  # E8M0 exponent form, 2^(e - 127)  [ml5/model.py:173-174]
         scale = torch.ldexp(torch.ones(scale.shape), scale.to(torch.int32) - 127)
     rm, rn = w.shape[0] // scale.shape[0], w.shape[1] // scale.shape[1]
@@ -672,6 +676,22 @@ def selftest():
     v = torch.randn(1000)
     bits = (round_bf16(v).numpy().view(np.uint32) >> 16).astype(np.uint16)
     assert np.array_equal(bf16_bits_to_f32(bits), round_bf16(v).numpy())
+    # FP8 weights as the fork makes them at load: per (row, 32 columns) scale, torch's own cast as the reference.
+    # Ties (odd multiples of half a step), values past the clamp and a block of zeros are put in by hand.
+    g = torch.Generator().manual_seed(3)
+    w = round_bf16(torch.randn(8, 96, generator=g) * 0.05)
+    sc = torch.ldexp(torch.ones(8, 3), torch.randint(-12, -6, (8, 3), generator=g))
+    w[0, :4] = torch.tensor([1.0625, 1.1875, -1.0625, 17.0]) * sc[0, 0]      # ties at step 1/8 (-> 1.0, 1.25, -1.0) and at step 2 (-> 16)
+    w[1, 32:36] = torch.tensor([500.0, -500.0, 448.0, 464.0]) * sc[1, 1]     # saturates at +-448
+    w[2, 64:96] = 0
+    big = sc.repeat_interleave(32, 1)
+    want = (w / big).clamp(-448, 448).to(torch.float8_e4m3fn).float() * big
+    got = fp8_block_decode(w, sc)
+    assert torch.equal(got, want), "FP8 weight rounding differs from torch's cast"
+    assert torch.equal(got[0, :4] / sc[0, 0], torch.tensor([1.0, 1.25, -1.0, 16.0])) and torch.equal(got[1, 32:36] / sc[1, 1], torch.tensor([448.0, -448.0, 448.0, 448.0]))
+    e8 = (sc.view(torch.int32) >> 23).to(torch.uint8)                       # the same scales as E8M0 exponents
+    assert torch.equal(fp8_block_decode(w, e8), want)
+    print("fp8 weights vs torch cast: ties to even, saturation, both scale forms ok")
     # the released pattern
     pat = "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-"
     blocks = parse_pattern(pat, None)

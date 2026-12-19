@@ -9,6 +9,14 @@
 //
 // The tool list and the model settings stand before the first user message, wherever that is, and nowhere when
 // there is none. Images and audio are refused for now.
+//
+// Three known differences from the library, all in input that is malformed or extreme:
+//   - a schema whose "pattern" (or a patternProperties key) is not a valid regular expression is accepted here and
+//     refused there: the patterns are not compiled;
+//   - tool-call arguments given as a JSON string nested deeper than 32 levels are refused here (the depth limit of
+//     json.h) and accepted there;
+//   - a high surrogate escape followed by a \u escape that is no low surrogate ("\ud800\u0041") is combined by
+//     json.h, so its ids differ; a lone surrogate otherwise becomes U+FFFD in both.
 #pragma once
 #include "chat_q4.h"                                         // SegIds: the ids of a long segment are kept
 #include <chrono>
