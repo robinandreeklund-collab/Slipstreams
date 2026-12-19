@@ -84,7 +84,10 @@ Times: reference 5 min 11 s with 8 threads and 6 min 41 s with 1 thread (CPU, lo
     m5.exe <packed> --ids @<file of ids> --all-logits --dump-only logits --dump <engine>
     python -I tools/measure_m5.py <ref8> <engine>
 
-Not yet run: the same measure with the rounding off in both, which should be close to 100 %.
+With the rounding off in both (`--no-bf16 --no-act-quant --no-kv-quant`, 22:22 to 22:28, reference 5 min, engine
+352 s): the same first choice at 912 of 912 positions, KLD 0.00000 at every one (below 5e-6), in every kind of text.
+Largest difference in the logits 5.4e-4 (relative 1.7e-5), in the final normed state 3.2e-3 (relative 2.2e-5). So
+what separates the two runs with the rounding on is the rounding's own flips and nothing else.
 
 ## Commands
 
