@@ -213,7 +213,7 @@ struct Server4 {
     static bool has_tools(const Job &j) { return j.tools.t == JVal::Arr && !j.tools.a.empty(); }
     bool wants_mtp(const Job &j) const { return mtping && (mtp_all || has_tools(j)); }
     // Several requests that draft together (ENGINE_LANES of them, 0: only one alone does); see lane_round.
-    int NLANE = getenv("ENGINE_LANES") ? std::min(std::max(atoi(getenv("ENGINE_LANES")), 0), (int)q4::dNL) : q4::dNL, LC = 0; std::vector<int> lcols[3], lheads[3], lwide; std::map<int, cudaGraphExec_t> lgraphs;
+    int NLANE = getenv("ENGINE_LANES") ? std::min(std::max(atoi(getenv("ENGINE_LANES")), 0), (int)q4::dNL) : q4::dNL, LC = 0; std::vector<int> lcols[3], lheads[3], lwide, lfew; std::map<int, cudaGraphExec_t> lgraphs;
     float lthr = getenv("ENGINE_LTHR") ? (float)atof(getenv("ENGINE_LTHR")) : 0.5f; const bool lwideon = !getenv("ENGINE_LWIDE") || atoi(getenv("ENGINE_LWIDE")); long long nlane = 0;
     long long nsolo = 0, sguess = 0, sconf = 0, sblocks = 0;
     bool firstq = !getenv("ENGINE_FIRST") || atoi(getenv("ENGINE_FIRST")); cudaEvent_t fdone = nullptr; bool loose = false;   // loose: the drafter's work behind a first token has not been waited for
@@ -337,8 +337,11 @@ struct Server4 {
                 // [1]: up to four segments, [0]: more. A graph takes 5 MB of the card, so not every width is there.
                 for (int w : {2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 32}) if (w <= LC) lcols[1].push_back(w);
                 lheads[1] = {0, 8}; if (LC >= 16) lheads[1].push_back(16); if (LC >= 32) lheads[1].push_back(32);
-                if (NLANE > 4) { for (int w : {8, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128}) if (w < LC) lcols[0].push_back(w); lcols[0].push_back(LC); lheads[0] = {0, 16, 32, LC}; }
-                if (NLANE > 8) { lcols[2] = {8, 12, 16, 20, 24, 32, 40, 64}; lheads[2] = {0, 16, 32, 64}; }   // [2]: five to eight beside room for more
+                // Widths close together: 8 empty columns cost half a millisecond of a round of ten to twenty. A round that draws has its graphs made
+                // when they are first asked for, a tenth of a second each, so it keeps to few of them (lfew).
+                if (NLANE > 4) { for (int w : {8, 10, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92, 96, 104, 112, 128}) if (w < LC) lcols[0].push_back(w); lcols[0].push_back(LC); lheads[0] = {0, 16, 32, LC}; }
+                if (NLANE > 8) { lcols[2] = {8, 10, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40, 48, 64}; lheads[2] = {0, 16, 32, 64}; }   // [2]: five to eight beside room for more
+                lfew = {8, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128};
                 if (lwideon) for (int v : {256, 512, 1024}) if (v > CH + 32 && v <= std::min(WIDE, dr.wrows)) lwide.push_back(v);
                 for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0;
                     for (int few = 0; few < 3; ++few) { for (int w : lcols[few]) lgraph(w, 0, few); for (int h : lheads[few]) for (int v : {std::min(32, CH), CH}) lgraph(h, v, few); }
@@ -1068,7 +1071,8 @@ struct Server4 {
         if (lpick && !leave && firstq) {                     // how many of them can end in it
             int room = wide ? wide - 32 : CH; if (sjf) { for (int b : pen) { if ((room -= rest(b)) < 0) break; ++ask; } } else ask = (int)pen.size();
         }
-        for (int v : pen.empty() ? lcols[few] : lheads[few]) { if (v >= H) HH = v; if (v >= H + ask) break; }
+        const int widest = pen.empty() ? lcols[few].back() : 0;
+        for (int v : pen.empty() ? lcols[few] : lheads[few]) { if (pen.empty() && draws && few != 1 && v < widest && std::find(lfew.begin(), lfew.end(), v) == lfew.end()) continue; if (v >= H) HH = v; if (v >= H + ask) break; }
         if (wide) HH = dec.empty() && !ask ? 0 : 32;
         const int own = std::min(ask, HH - H);               // rows the head has for them
         if (!pen.empty()) I = wide ? wide - HH : HH - H - own + std::min(32, CH) >= want ? std::min(32, CH) : CH;
