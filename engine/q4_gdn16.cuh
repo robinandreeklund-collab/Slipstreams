@@ -14,9 +14,9 @@
 // A step leaves a group it has filled to the launch after it, which moves S before its wait, while the kernel before it runs.
 // The state stands at gdn_base_after(seg) when the launch is done. A rejected draft is undone by a smaller pos0.
 struct GSeg { int slot, col0, n, pos0, base, commit, g0, pad; };   // g0: the segment's first group in the packets
-constexpr int GG = 16, GLOG = 32;
+constexpr int GG = 16, GLOG = 32;                          // commit: 0: the columns behind the first are guesses; else they hold, and the state stays where a sequence can go on from commit - 1 positions before the end
 __host__ __device__ __forceinline__ int gdn_groups(const GSeg &s) { return (s.pos0 + s.n - s.base + GG - 1) / GG; }
-__host__ __device__ __forceinline__ int gdn_base_after(const GSeg &s) { return (s.pos0 + (s.n < 2 ? 0 : s.commit ? s.n : 1)) / GG * GG; }
+__host__ __device__ __forceinline__ int gdn_base_after(const GSeg &s) { return (s.pos0 + (s.n < 2 ? 0 : s.commit ? s.n - (s.commit - 1) : 1)) / GG * GG; }
 struct GLog { float k[GLOG][gKH][gLD], delta[GLOG][gVH][gLD], dec[GLOG][gVH]; int base, pad[3]; };   // by position % 32
 constexpr size_t gSW = (size_t)gVH * gLD * gLD + sizeof(GLog) / 4;                  // a slot's words in a layer: the state, then its log
 __device__ __forceinline__ GLog &gdn_glog(float *Sg, int slot) { return *(GLog *)(Sg + slot * gSW + (size_t)gVH * gLD * gLD); }
@@ -188,7 +188,7 @@ __global__ void __launch_bounds__(128) k4_g16_state(const float *qkv, const floa
         for (int pos = max(fin, sg.pos0); pos < end; ++pos) {
             const size_t b = sg.col0 + pos - sg.pos0;
             if (x == 0) L.dec[pos % GLOG][h] = tail ? gc[(size_t)(sg.g0 + (pos - sg.base) / GG) * gVH + h].pad[pos % GG] : meta[b * 2 * gVH + h];
-            if (!(h & 1)) L.k[pos % GLOG][kh][x] = tail ? tail[(((size_t)(blockIdx.x / (gVH * 4)) * GG + pos % GG) * gKH + kh) * gLD + x] : qkn[(b * 2 * gKH + 2 * kh + 1) * gLD + x];
+            if (!(h & 1)) L.k[pos % GLOG][kh][x] = tail ? tail[(((size_t)(blockIdx.x / (gVH * 4)) * GLOG + pos % GLOG) * gKH + kh) * gLD + x] : qkn[(b * 2 * gKH + 2 * kh + 1) * gLD + x];
         }
 }
 // A launch's segments for the kernels above, once before its layers. S0: the first DeltaNet
@@ -607,7 +607,7 @@ __device__ __forceinline__ float g16_raw(const float *proj, int stride, const fl
     if (pos >= sg.pos0) return pos < sg.pos0 + sg.n ? proj[(size_t)(sg.col0 + pos - sg.pos0) * stride + ch] : 0.0f;
     return pos >= sg.pos0 - 3 ? rg_at(ring, sg.slot, ch, R)[rgi((pos + 3 * R) % R)] : 0.0f;
 }
-// tail: the keys of the positions past the last whole group, by segment, position % 16 and key head; the walk puts them in the log.
+// tail: the keys of the positions past the state, by segment, position % 32 and key head; the walk puts them in the log.
 __global__ void __launch_bounds__(128) k4_g16_prepc(const float *proj, int stride, const float *convw, const float *ring, int R, const float *a_log, const float *dt_bias, float *Sg,
         const GSeg *segs, const int2 *gi, GPack *gp, GCoef *gc, float *tail) { PDL_WAIT();
     __shared__ GWork W; __shared__ __align__(16) GPack P; __shared__ __align__(16) GCoef C[2]; __shared__ float nv[2 * GG];
@@ -652,7 +652,7 @@ __global__ void __launch_bounds__(128) k4_g16_prepc(const float *proj, int strid
     for (int j = 0; j < GG; ++j) {
         q[j] = q[j] * nv[j] / sqrtf((float)gLD); k[j] = k[j] * nv[GG + j];
         const int pos = p0 + j; if (pos < sg.pos0) { q[j] = 0; k[j] = L.k[pos % GLOG][kh][x]; } else if (pos >= end) q[j] = k[j] = 0;
-        else if (pos >= fin) tail[(((size_t)gi[gx].x * GG + pos % GG) * gKH + kh) * gLD + x] = k[j];
+        else if (pos >= fin) tail[(((size_t)gi[gx].x * GLOG + pos % GLOG) * gKH + kh) * gLD + x] = k[j];
     }
     #pragma unroll
     for (int j = 0; j < GG; ++j) { W.qf[j][x] = q[j]; W.kf[j][x] = k[j]; }
@@ -740,14 +740,14 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(128) k4_g16_walkc(co
     if (bx % 4 == 0)
         for (int pos = max(fin, sg.pos0); pos < end; ++pos) {
             if (x == 0) L.dec[pos % GLOG][h] = gc[(size_t)(sg.g0 + (pos - sg.base) / GG) * gVH + h].pad[pos % GG];
-            if (!(h & 1)) L.k[pos % GLOG][kh][x] = tail[(((size_t)si * GG + pos % GG) * gKH + kh) * gLD + x];
+            if (!(h & 1)) L.k[pos % GLOG][kh][x] = tail[(((size_t)si * GLOG + pos % GLOG) * gKH + kh) * gLD + x];
         }
 }
 
-// k4_gdn_ring for a wide launch: only the columns that write, the last three of a segment (all of one shorter than the ring).
+// k4_gdn_ring for a wide launch: only the columns that write: as many of a segment's last as the ring holds, since its sequence may go on from before the end (chunk_hold).
 __global__ void k4_g16_ring(const float *proj, int stride, float *ring, const Seg *segs, int R) { PDL_WAIT();
     const int back = blockIdx.x / gCV % R, c = (blockIdx.x % gCV) * Q4_CVT + threadIdx.x; const Seg sg = segs[blockIdx.x / (gCV * R)];
-    if (back >= sg.n || (back >= 3 && R <= sg.n)) return;
+    if (back >= sg.n) return;
     rg_at(ring, sg.slot, c, R)[rgi((sg.pos0 + sg.n - 1 - back) % R)] = proj[(size_t)(sg.col0 + sg.n - 1 - back) * stride + c];
 }
 // v's convolution alone (k4_g16_prepc does q's and k's): k4_gdn_conv's chunk form for its upper half. A block goes through CVW columns

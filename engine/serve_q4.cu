@@ -317,7 +317,7 @@ struct Server4 {
             DW = getenv("ENGINE_DRAFT") ? std::min(std::max(atoi(getenv("ENGINE_DRAFT")), 2), dBLOCK) : dBLOCK;
             if (!getenv("ENGINE_COPYWIDE") && e.rs > DW) copywide = std::min(copywide, e.rs - 1);   // a Q4_RSLOTS given by hand
             if (e.rs <= std::max(DW, copywide)) { fprintf(stderr, "[serve] the drafter needs Q4_RSLOTS=%d or more\n", std::max(DW, copywide) + 1); exit(2); }
-            for (int v : {8, 16, 32, 48, 64, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
+            for (int v : {8, 16, 32, 48, 64, 80, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
             const int taps[5] = {19, 23, 27, 31, 35}; for (int t = 0; t < 5; ++t) e.taps[t] = taps[t];
             dr.e = &e; dr.lanes = std::max(NLANE, 1); dr.wcols = std::max(CH + LC, WIDE); dr.load(dd, "t4"); drafting = true;
             if (!tooldir.empty()) dr.load_second(tooldir, "t4");
@@ -348,7 +348,7 @@ struct Server4 {
             }
         }
         if (MK) {
-            if (swid.empty()) { for (int v : {8, 16, 32, 48, 64, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE); }
+            if (swid.empty()) { for (int v : {8, 16, 32, 48, 64, 80, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE); }
             mt.e = &e; mt.load(dir, mtag, MK, e.cap); mtping = true;
             mem("the MTP head");
             // The head's own graphs (sgraph's m): no drafter's taps or absorb in them, and a prompt launch keeps every column's streams.
@@ -413,7 +413,16 @@ struct Server4 {
         for (int i = 3; i < nL; i += 4) { mv((float *)(e.L[i].Kc + at), (size_t)aKVH * aHD * sizeof(Kty) / 4); mv((float *)(e.L[i].Vc + at), (size_t)aKVH * aHD * aRATIO * sizeof(Kty) / 4); mv(e.L[i].Ks + at / aHD * aQN, aKVH * aQN); mv(e.L[i].Vs + at / aHD * aQN, aKVH * aQN); }
     }
     // What slot b's next prompt launch may read: up to its mark, or all but the last token.
-    static constexpr int LASTW = 256;                        // the widest launch of a prompt that also picks
+    static constexpr int LASTW = 1024;                       // the widest launch of a prompt that also picks
+    // THE END OF A PROMPT IN ONE LAUNCH, PAST ITS MARK. The mark stands a few tokens before the end (the next turn reads those anew, as another
+    // text), and stopping there cost a launch of its own for them. DeltaNet's log has the positions behind the state instead, as after guesses
+    // that did not hold: the launch leaves the state at the group the mark is in, and what is kept is gone on from at the mark.
+    // How many tokens the mark stands before the end, or 0 if the launch has to stop there. ENGINE_ONELAUNCH=0: it always does.
+    bool onel = !getenv("ENGINE_ONELAUNCH") || atoi(getenv("ENGINE_ONELAUNCH"));
+    int past_mark(const Slot4 &s) const {
+        const int np = (int)s.run->job->prompt.size();
+        return onel && firstq && dr.many() && e.g16 && !s.run->quiet && s.mark > s.fed && np - s.fed <= LASTW && np - s.mark / q4::GG * q4::GG <= q4::GLOG - 8 && np - s.mark + 3 <= e.rs && np - s.mark + q4::pRING <= e.pslot ? np - s.mark : 0;
+    }
     int propat = -1;                                         // the position the drafter has proposed from already, behind a first token
     int remark = getenv("ENGINE_REMARK") ? atoi(getenv("ENGINE_REMARK")) : 256;
     int left_of(const Slot4 &s) const { return (s.mark > s.fed ? s.mark : (int)s.run->job->prompt.size() - 1) - s.fed; }
@@ -427,10 +436,14 @@ struct Server4 {
     }
     void keep_here(int b, bool draft) {                        // after a launch of prompt columns: is this the mark?
         Slot4 &s = slots[b]; if (!s.mark || s.fed != s.mark) return;
-        const bool end = s.run->quiet && s.mark == s.run->end; if (end) axb = b;
-        Keep4 &k = end ? ax : keeps[b]; const std::vector<int> &p = s.run->job->prompt;
-        keep_move(b, k.state, true); if (draft && k.dr) dr.keep(k.dr, true, s.lane, s.mark);
-        k.ids.assign(p.begin(), p.begin() + s.mark); k.ok = true; k.draft = draft && k.dr; k.used = ++nkeep; s.mark = s.run->quiet && !end ? s.run->end : 0;
+        keep_at(b, s.run, s.lane, draft);
+    }
+    void keep_at(int b, const std::shared_ptr<Run4> &run, int lane, bool draft) {   // the state at the mark, from what the slot holds now
+        Slot4 &s = slots[b];
+        const bool end = run->quiet && s.mark == run->end; if (end) axb = b;
+        Keep4 &k = end ? ax : keeps[b]; const std::vector<int> &p = run->job->prompt;
+        keep_move(b, k.state, true); if (draft && k.dr) dr.keep(k.dr, true, lane, s.mark);
+        k.ids.assign(p.begin(), p.begin() + s.mark); k.ok = true; k.draft = draft && k.dr; k.used = ++nkeep; s.mark = run->quiet && !end ? run->end : 0;
     }
     // The longest kept state of slot i that prompt p goes on from.
     const Keep4 *kept_for(int i, const std::vector<int> &p) const {
@@ -792,7 +805,7 @@ struct Server4 {
         CK(cudaStreamSynchronize(e.s)); if (!r.produced) stamp(r, "round");
         const Pre had = pre; pre.b = -1; ++nsolo; bool used = false;
         if (s.fed < np - 1) {
-            int left = left_of(s); if (r.quiet) left = std::min(left, AHEADW);
+            const int hold = leave ? 0 : past_mark(s); int left = hold ? np - 1 - s.fed : left_of(s); if (r.quiet) left = std::min(left, AHEADW);
             // The end of a prompt, read in one launch, is read with its last token, and the first token of the reply is that launch's
             // pick: it does not wait for a launch of its own, nor for the drafter. ENGINE_FIRST=0: off.
             const bool last = firstq && dr.many() && s.fed + left == np - 1 && left + 1 <= LASTW && !leave; if (last) ++left;
@@ -803,7 +816,7 @@ struct Server4 {
             if (had.b == b && had.run == &r && had.fed == s.fed && had.pos == s.pos && had.n == n && had.T == T && had.ab == ab && had.last == last && had.lane == s.lane) {
                 set = had.set; e.hh[2 * b] = had.h1; e.hh[2 * b + 1] = had.h2; ++npre; used = true;   // written while the launch before ran
             } else {
-                e.chunk_clear(); e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
+                e.chunk_clear(); e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0); if (hold) e.chunk_hold(0, hold);
                 if (ab) for (int i = 0; i < T; ++i) dr.hlane[i] = i >= n ? -1 : i < n - dWIN ? -2 : s.lane;
             }
             if (had.b >= 0 && !used) pre_drop("the round is not the one it was written for");
@@ -817,20 +830,20 @@ struct Server4 {
             if (see && !ab) dr.absorb(n, T, s.pos); else dr.nctx = s.pos + n;
             tailed = false;
             for (int i = 0; i < n; ++i) { s.p2 = s.p1; s.p1 = p[s.fed + i]; }
-            s.fed += n; s.pos += n; nprompt += n; keep_here(b, true);
+            s.fed += n; s.pos += n; nprompt += n; if (!hold) keep_here(b, true);
             // ENGINE_PREFILL2: the next launch's columns and rows, into the other set while this one runs, reckoned as the next round
             // will (it checks; another request coming may change them). Not behind a launch that reads dr.hlane or is
             // followed by the drafter's absorb: only the lists of the next launch are written here.
             if (pre2 && !last && !leave && !see && s.fed < np - 1) {
                 // WDDM keeps what was launched in a batch until something hands it over: the launch above would wait for this.
                 if (const cudaError_t q = cudaStreamQuery(e.s); q != cudaErrorNotReady) CK(q);
-                int left2 = left_of(s); if (r.quiet) left2 = std::min(left2, AHEADW);
+                const int hold2 = past_mark(s); int left2 = hold2 ? np - 1 - s.fed : left_of(s); if (r.quiet) left2 = std::min(left2, AHEADW);
                 const bool last2 = firstq && dr.many() && s.fed + left2 == np - 1 && left2 + 1 <= LASTW; if (last2) ++left2;
                 int T2 = swid.back(); for (int v : swid) if (v >= left2) { T2 = v; break; }
                 const int n2 = std::min(left2, T2), o = 1 - set;
                 const bool ab2 = np - 1 - (s.pos + n2) < D_WINDOW && dr.many();
                 const int h1 = e.hh[2 * b], h2 = e.hh[2 * b + 1];
-                e.chunk_use(o); e.chunk_clear(); e.chunk_seg(0, b, s.pos, p.data() + s.fed, n2, 0, s.p1, s.p2, 0); e.chunk_use(0);
+                e.chunk_use(o); e.chunk_clear(); e.chunk_seg(0, b, s.pos, p.data() + s.fed, n2, 0, s.p1, s.p2, 0); if (hold2) e.chunk_hold(0, hold2); e.chunk_use(0);
                 if (ab2) for (int i = 0; i < T2; ++i) dr.hlane[i] = i >= n2 ? -1 : i < n2 - dWIN ? -2 : s.lane;
                 pre = Pre{b, s.fed, s.pos, n2, T2, o, s.lane, e.hh[2 * b], e.hh[2 * b + 1], ab2, last2, &r}; ++nprew;
                 e.hh[2 * b] = h1; e.hh[2 * b + 1] = h2;
@@ -840,9 +853,11 @@ struct Server4 {
                 --nprompt; CK(cudaStreamSynchronize(e.s)); s.held = 0; s.prop = -1; ++sblocks;
                 const int pk = e.hpick[0], t = settle(r, pk); lastpick[b] = t; r.scheduled = 1;
                 if (dlog) { fprintf(dlog, "F %lld %d %d\n", r.seq, s.pos, t); fflush(dlog); }
-                if (token(rp, t, r.job->max_tokens == 1 || s.pos == this->room(r.slot))) { solo = -1; return; }
+                gslot = b; gbase = (s.pos - hold) / GG * GG; gnext = s.pos; const int lane = s.lane;
+                if (token(rp, t, r.job->max_tokens == 1 || s.pos == this->room(r.slot))) { if (hold && t) keep_at(b, rp, lane, true); solo = -1; return; }   // t = 0: no logit was a number
                 if (t != pk) s.force = t;
                 stamp(r, "token"); send(); first_out(r);
+                if (hold) keep_at(b, rp, lane, true);        // behind the token: it does not wait for the copy
                 dr.propose(t); propat = s.pos;               // the next round finds its guesses there
                 return;
             }

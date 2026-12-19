@@ -2540,7 +2540,7 @@ __global__ void k4_ple_fin_b(const float *pgv, const float *pgn, float *hs, cons
 // answer differently, twenty-six tokens later, which is how long a difference this small takes to reach an argmax.
 __global__ void k4_ple_ring(const float *pgn, float *ring, const Col *cc, int P) { PDL_WAIT();
     const int b = blockIdx.x; const Col c0 = cc[b];
-    if (c0.slot < 0 || (c0.rem >= pRING && P <= c0.back + c0.rem + 1 + pRING)) return;
+    if (c0.slot < 0 || c0.rem >= P) return;                  // the last P: the next launch may start before the end (chunk_hold)
     for (int i = threadIdx.x; i < K4; i += blockDim.x) ring[((size_t)c0.slot * P + c0.pos % P) * K4 + i] = pgn[(size_t)b * K4 + i];
 }
 __global__ void k4_argmax(const float *logits, int *pick) { PDL_WAIT();
@@ -2746,6 +2746,7 @@ struct Engine4 {
         }
         if (hostrows) { hh[2 * slot] = p1; hh[2 * slot + 1] = p2; }
     }
+    void chunk_hold(int seg, int hold) { hpend[seg].commit = 1 + hold; }   // the launch's last columns hold, but its sequence can also go on from `hold` positions before its end (gdn_base_after)
     float *invf;
     // per step
     int *tok, *pick, *hist, *sel, *ctl, *posd, *hold; float *rl; float *hs, *hn, *xf, *inj, *xt, *ymix, *proj, *yout, *ysgu, *ysh, *ykv, *logits, *xts, *xte, *yg, *yd, *wsel, *sgw;
@@ -2950,7 +2951,7 @@ struct Engine4 {
             std::vector<std::vector<Alt>> parts;
             const auto lane = [&](auto &o) {
                 Alt d = {need(o.qkv, (size_t)T8 * gCONV), need(o.meta, (size_t)T8 * 2 * gVH), need(o.gout, (size_t)T8 * gOUT), need(o.qkn, (size_t)T8 * 2 * gKH * gLD)};
-                if (g16) { d.push_back(need(o.g16p, (size_t)gmax * gKH)); d.push_back(need(o.g16c, (size_t)gmax * gVH)); d.push_back(need(o.g16t, (size_t)gseg * GG * gKH * gLD)); }
+                if (g16) { d.push_back(need(o.g16p, (size_t)gmax * gKH)); d.push_back(need(o.g16c, (size_t)gmax * gVH)); d.push_back(need(o.g16t, (size_t)gseg * GLOG * gKH * gLD)); }
                 parts.push_back({d, {need(o.qn, (size_t)T8 * aQH * aHD), need(o.iqb, (size_t)T8 * aIH * aID), need(o.score, (size_t)std::max(NS, std::min(T8, aSEL)) * (ctx / aRATIO)), need(o.aout, (size_t)T8 * aOUT),
                     need(o.aW, (size_t)aB * aKVH * anck(ctx) * aHK * aHD), need(o.aMS, (size_t)aB * aKVH * anck(ctx) * aHK * 2)}}); };
             lane(*this); for (Own &o : own) lane(o);
