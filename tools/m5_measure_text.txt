@@ -1,0 +1,26 @@
+The harbour at the end of the valley had been built for ships that no longer came. Three stone piers reached into grey water, and on the longest of them a crane from 1957 still stood, painted every fourth year by a man who had never seen it lift anything. When the ferry line closed, the town council met eleven times in one winter and decided, by 7 votes to 6, to keep the lighthouse burning. Nobody could say exactly why. The fishermen said it was for them, though they steered by satellite; the school said it was for the children, who drew it in every picture; and the old keeper, when asked, said only that a light which has been lit for 140 years should not be put out by a committee.
+
+A river carries three things to the sea: water, sediment and heat. The amount of water is measured in cubic metres per second, and for a river of middle size it may be 250 in summer and 1,800 during the spring flood. Sediment is harder to measure, because most of it moves during a few days each year. If a dam is built, the water still arrives, but the sand stays behind the wall, and the coast downstream begins to retreat, sometimes by 2 or 3 metres a year. This is why an engineer who is asked to protect a beach will often begin by asking what has happened upstream.
+
+Det var sent i november när den första snön kom. Morfar stod vid fönstret och räknade fåglarna vid fågelbordet: sju talgoxar, två blåmesar och en nötväcka som alltid åt upp och ner. "Det blir en lång vinter", sa han, som han sa varje år, och varje år hade han rätt på sitt sätt, eftersom vintern alltid är lång för den som väntar på våren. Vi bar in ved från boden, staplade den vid spisen och satte på kaffe. Utanför blev det mörkt redan vid tre, och sjön låg stilla och svart innan isen lade sig.
+
+Here is a small function that counts how often each word occurs in a text and returns the most common ones:
+
+def most_common(text, n=10):
+    counts = {}
+    for word in text.lower().split():
+        word = word.strip(".,;:!?\"'()")
+        if not word:
+            continue
+        counts[word] = counts.get(word, 0) + 1
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return ranked[:n]
+
+The sort key puts the highest count first and breaks ties alphabetically, so the result is the same on every run. For a text of a million words the dictionary holds perhaps 50,000 entries, and the whole thing takes well under a second.
+
+Question: A train leaves at 08:15 and travels 180 km at 90 km/h, then waits 20 minutes, then travels another 120 km at 80 km/h. When does it arrive?
+Answer: The first part takes 180 / 90 = 2 hours, so the train stops at 10:15. It leaves again at 10:35. The second part takes 120 / 80 = 1.5 hours, so it arrives at 12:05.
+
+Recipe for a simple bread: mix 500 g of flour, 10 g of salt and 3 g of dry yeast. Add 350 ml of water and stir until no dry flour is left. Cover the bowl and leave it for 12 to 18 hours at room temperature. Fold the dough twice, let it rest for one more hour, and bake it in a covered pot at 230 degrees for 30 minutes, then without the lid for another 15, until the crust is dark brown.
+
+In the history of printing, the important step was not the press, which was borrowed from wine makers, nor the ink, but the mould that let one worker cast thousands of identical letters. A page set in such type could be corrected, printed 500 times and then taken apart again, and the same letters used for the next page. Within fifty years there were printers in more than 200 European towns, and the price of a book had fallen to a fraction of what a written copy had cost.
