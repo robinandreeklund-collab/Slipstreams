@@ -213,8 +213,8 @@ struct Server4 {
     static bool has_tools(const Job &j) { return j.tools.t == JVal::Arr && !j.tools.a.empty(); }
     bool wants_mtp(const Job &j) const { return mtping && (mtp_all || has_tools(j)); }
     // Several requests that draft together (ENGINE_LANES of them, 0: only one alone does); see lane_round.
-    int NLANE = getenv("ENGINE_LANES") ? std::min(std::max(atoi(getenv("ENGINE_LANES")), 0), (int)q4::dNL) : 8, LC = 0; std::vector<int> lcols[2], lheads[2]; std::map<int, cudaGraphExec_t> lgraphs;
-    float lthr = getenv("ENGINE_LTHR") ? (float)atof(getenv("ENGINE_LTHR")) : 0.3f; long long nlane = 0;
+    int NLANE = getenv("ENGINE_LANES") ? std::min(std::max(atoi(getenv("ENGINE_LANES")), 0), (int)q4::dNL) : q4::dNL, LC = 0; std::vector<int> lcols[3], lheads[3], lwide; std::map<int, cudaGraphExec_t> lgraphs;
+    float lthr = getenv("ENGINE_LTHR") ? (float)atof(getenv("ENGINE_LTHR")) : 0.5f; const bool lwideon = !getenv("ENGINE_LWIDE") || atoi(getenv("ENGINE_LWIDE")); long long nlane = 0;
     long long nsolo = 0, sguess = 0, sconf = 0, sblocks = 0;
     bool firstq = !getenv("ENGINE_FIRST") || atoi(getenv("ENGINE_FIRST")); cudaEvent_t fdone = nullptr; bool loose = false;   // loose: the drafter's work behind a first token has not been waited for
     bool giveup = false, tailed = false; int wfail = 0, wrounds = 0; double wtok = 0, wms = 0, stepms = getenv("ENGINE_STEPMS") ? atof(getenv("ENGINE_STEPMS")) : 4.3; long long ngiveup = 0;
@@ -275,6 +275,7 @@ struct Server4 {
         if (MK) { MW = MK + 1; if (e.rs <= MW) { fprintf(stderr, "[serve] ENGINE_MTP=%d needs Q4_RSLOTS=%d or more\n", MK, MW + 1); exit(2); } mtp_all = !withdr; }
         WIDE = CH && (getenv("ENGINE_DRAFTER") || MK) ? std::max(CH, (getenv("ENGINE_WIDE") ? atoi(getenv("ENGINE_WIDE")) : 4096) / 8 * 8) : CH;
         if (e.slice > 0 && WIDE > e.slice) WIDE = WIDE / e.slice * e.slice;   // whole slices (q4_slice.cuh)
+        if (!getenv("ENGINE_LANES") && Bmax > NLANE) NLANE = 8;   // not a lane for each: more than eight together go in steps, which cost less than a launch without guesses
         NLANE = std::min(NLANE, Bmax); if (Bmax < 2 || !CH || !getenv("ENGINE_DRAFTER") || !*getenv("ENGINE_DRAFTER")) NLANE = 0;
         LC = NLANE * 8; e.lanes = std::max(NLANE, 1); e.hnlean = true; e.segcap = std::max((Bmax + 7) / 8 * 8, LC) + CH;   // a mixed launch has a segment a column (mgraph)
         size_t fr_start = 0, all_start = 0; CK(cudaMemGetInfo(&fr_start, &all_start));   // what others hold is not the engine's
@@ -336,9 +337,12 @@ struct Server4 {
                 // [1]: up to four segments, [0]: more. A graph takes 5 MB of the card, so not every width is there.
                 for (int w : {2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 32}) if (w <= LC) lcols[1].push_back(w);
                 lheads[1] = {0, 8}; if (LC >= 16) lheads[1].push_back(16); if (LC >= 32) lheads[1].push_back(32);
-                if (NLANE > 4) { for (int w : {8, 12, 16, 20, 24, 32, 40, 64}) if (w < LC) lcols[0].push_back(w); lcols[0].push_back(LC); lheads[0] = {0, 16, 32, LC}; }
+                if (NLANE > 4) { for (int w : {8, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128}) if (w < LC) lcols[0].push_back(w); lcols[0].push_back(LC); lheads[0] = {0, 16, 32, LC}; }
+                if (NLANE > 8) { lcols[2] = {8, 12, 16, 20, 24, 32, 40, 64}; lheads[2] = {0, 16, 32, 64}; }   // [2]: five to eight beside room for more
+                if (lwideon) for (int v : {256, 512, 1024}) if (v > CH + 32 && v <= std::min(WIDE, dr.wrows)) lwide.push_back(v);
                 for (int f = 0; f < (e.ctx > q4::aBUDGET ? 2 : 1); ++f) { e.beyond = f != 0;
-                    for (int few = 0; few < 2; ++few) { for (int w : lcols[few]) lgraph(w, 0, few != 0); for (int h : lheads[few]) for (int v : {std::min(32, CH), CH}) lgraph(h, v, few != 0); } }
+                    for (int few = 0; few < 3; ++few) { for (int w : lcols[few]) lgraph(w, 0, few); for (int h : lheads[few]) for (int v : {std::min(32, CH), CH}) lgraph(h, v, few); }
+                    for (int v : lwide) for (int h : {0, 32}) lgraph(h, v - h, 0); }
                 for (int q = 1; q <= NLANE; ++q) dr.tail_many(q);
                 mem("the graphs of several");
             }
@@ -542,12 +546,12 @@ struct Server4 {
     }
 
     // A launch of several requests that draft: H columns with the head, then I of prompts; a segment a slot at most.
-    // few: room for four segments only (an empty one costs its blocks).
-    cudaGraphExec_t lgraph(int H, int I, bool few) {
-        const int k = (((H * 1024 + I) * 2 + few) * 2 + e.beyond) * 2 + e.sampled;
+    // few: 1: room for four segments only, 2: for eight (an empty one costs its blocks), 0: for every lane.
+    cudaGraphExec_t lgraph(int H, int I, int few) {
+        const int k = (((H * 2048 + I) * 3 + few) * 2 + e.beyond) * 2 + e.sampled;
         const auto it = lgraphs.find(k); if (it != lgraphs.end()) return it->second;
         const auto gt0 = clk::now();   // ENGINE_ROUNDLOG: how long a graph made on demand takes
-        e.configure(H + I); e.csegs = few ? std::min(4, NLANE) : NLANE; e.ntap = 5;
+        e.configure(H + I); e.csegs = few ? std::min(few == 1 ? 4 : 8, NLANE) : NLANE; e.ntap = 5;
         cudaGraph_t g; cudaGraphExec_t ge;
         e.tap_hook = [](void *p) { Server4 *m = (Server4 *)p; m->dr.absorb_cols(m->e.B); }; e.tap_arg = this;
         if (cgate_on) { e.cgate = cgate_dev; e.cctr = cctr_dev; }
@@ -1025,9 +1029,17 @@ struct Server4 {
         CK(cudaStreamSynchronize(e.s)); e.chunk_clear(); ++nlane;
         if (dr.nswaps) { int v = 0; for (const Slot4 &s : slots) if (s.run && s.lane >= 0) v += has_tools(*s.run->job) ? 1 : -1; if (v) dr.wear(v > 0); }
         int HH = 0, I = 0;
-        const bool few = dec.size() + pen.size() <= 4;
+        int few = dec.size() + pen.size() <= 4 ? 1 : dec.size() + pen.size() <= 8 && !lcols[2].empty() ? 2 : 0;
+        // MANY NEW ONES AT ONCE (as many as already answer, and more prompt than one launch of CH reads): one wide launch reads them, and
+        // those that answer send their certain token along without guesses. 32 short prompts took twenty launches.
+        int wide = 0;
+        if (!lwide.empty() && want > CH && pen.size() >= dec.size() && dec.size() <= 32) {
+            wide = lwide.back(); for (int v : lwide) if (v - (dec.empty() ? 0 : 32) >= want) { wide = v; break; }
+            H = 0; for (Dec &d : dec) { d.ng = 0; d.col = H++; } few = 0;
+        }
         for (int v : pen.empty() ? lcols[few] : lheads[few]) if (v >= H) { HH = v; break; }
         if (!pen.empty()) I = HH - H + std::min(32, CH) >= want ? std::min(32, CH) : CH;
+        if (wide) { HH = dec.empty() ? 0 : 32; I = wide - HH; }
         const int T = HH + I; for (int i = 0; i < T; ++i) dr.hlane[i] = -1;
         int seg = 0, Q = 0; DRound &R = *dr.hround; e.rows_later = cgate_on;
         for (const Dec &d : dec) {

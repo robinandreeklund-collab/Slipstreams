@@ -35,7 +35,7 @@ static constexpr int dWIN = 2048, dMAXC = dWIN + 64;                 // the slid
 static_assert(dMAXC >= dWIN + 64, "the ring holds the window and what a launch writes ahead of it");
 // Several sequences may draft in one round (the server's lanes). A batch is then dBLOCK positions for each of them, one
 // after the other, and posd holds where each block sits and, dNL further on, whose context it reads.
-static constexpr int dNL = 8;
+static constexpr int dNL = 32;
 static constexpr int dSPL = dH / 256, dNSPL = D_NSPL;                    // blocks a position in the elementwise kernels
 static constexpr int dKV = dKVH * dHD, dQKV = dH + 2 * dKV, dCW = 2 * 2 * (dH / dCG);
 

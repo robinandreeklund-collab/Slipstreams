@@ -416,7 +416,7 @@ layout can be served either way. The server hands out `ui/` and answers `GET /v1
 for one long conversation beside short ones: with eight slots of 8,192 it takes 27.8 GB of the card, the drafter
 included. `usage.prompt_tokens_details.cached_tokens` is the number of prompt tokens a request did not have to read again.
 `ENGINE_DRAFTER=<packed drafter dir>` loads a draft model, and the
-server proposes blocks for up to `ENGINE_LANES` requests at a time, default 8 (0: only for one that is alone). The drafter's flags have to be
+server proposes blocks for up to `ENGINE_LANES` requests at a time, default as many as there are slots, at most 32 (8 with more than 32 slots; 0: only for one that is alone; a lane takes 38 MB). The drafter's flags have to be
 on the command line that builds the server: without them it does not compile.
 
 Tool calls draft with weights of their own when there are any: `ENGINE_TOOLDRAFT=<packed drafter dir>`, or the folder
