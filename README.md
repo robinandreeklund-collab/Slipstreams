@@ -158,10 +158,11 @@ once the server has been idle for 10 ms, so a long reply no longer delays the qu
 | The reply before | Read when the question comes | Read ahead |
 |---|---|---|
 | 1,000-1,900 tokens | 59-73 ms | 11-12 ms |
-| A few sentences | 14-22 ms | 10-11 ms |
-| A tool call | 32 ms | 12 ms |
 
-A question that comes while the reply is being read waits for what is left of it; another conversation waits for one launch.
+A question that comes while the reply is being read waits for what is left of it; another conversation waits for one launch. With
+fewer than 400 tokens left to read (`ENGINE_AHEADMIN`) the reply is read with the question instead, so a question that comes soon
+after a short reply does not wait for a launch that has just begun. Over 56 agentic turns, the median to the first byte is 32-34 ms
+when the question comes 20-30 ms after the reply (47-49 ms without this rule), and 32 ms when it comes after 200 ms (30 ms).
 `ENGINE_AHEAD=0` turns it off.
 
 Qwen3.5-2B and 9B do the same in the own format. Time to the first token of the next turn, over HTTP:
