@@ -282,7 +282,7 @@ struct Server4 {
         static int oom_b, oom_ctx; static size_t oom_free; oom_b = Bmax; oom_ctx = ctx; oom_free = fr_start;
         q4::oom_hint = [](size_t n) {                        // out of the card's memory while loading: say what to change, not only the CUDA error
             fprintf(stderr, "[serve] %d slots of %d tokens do not fit this card (%.0f MB was free before loading; an allocation of %.0f MB found no room). "
-                            "Use fewer slots or a smaller ENGINE_CTX\n", oom_b, oom_ctx, oom_free / 1e6, n / 1e6); };
+                            "Use fewer slots, a smaller ENGINE_CTX or ENGINE_LANES=8\n", oom_b, oom_ctx, oom_free / 1e6, n / 1e6); };
         e.load(dir, tag, Bmax, ctx, CH ? std::max(std::max((Bmax + 7) / 8 * 8, LC) + CH, WIDE) : 0); ctx = e.ctx; e.samp_init(Bmax, std::max({(Bmax + 7) / 8 * 8, LC, 16})); lastpick.assign(Bmax, tEOS);
         mem("the model");
         for (int b : {1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128}) if (b < Bmax) sizes.push_back(b);
@@ -393,6 +393,7 @@ struct Server4 {
                 fprintf(stderr, "[serve] %d slots of %d tokens do not fit this card: %.0f MB free after start-up, %.0f MB needed for the graphs made later. "
                                 "About %lld slots of %d tokens would (a slot is %.0f MB); or a smaller ENGINE_CTX (ENGINE_MEMFLOOR=<MB> sets the margin; 0 turns "
                                 "this off)\n", Bmax, ctx, fr / 1e6, floor_b / 1e6, fit, ctx, per / 1e6);
+                if (NLANE > 8) fprintf(stderr, "[serve] Or ENGINE_LANES=8: the same slots with %d requests that draft together at most, not %d, take about %d MB less\n", 8, NLANE, (NLANE - 8) * 44);
                 exit(3);
             }
         }
