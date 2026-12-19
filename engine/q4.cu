@@ -3306,12 +3306,13 @@ struct Engine4 {
 #undef Q4MX
     }
     cudaEvent_t routed = nullptr;
+    int rlnb = getenv("Q4_RLNB") ? atoi(getenv("Q4_RLNB")) : 128;   // launches up to this wide: the router by k4_rlogn
     void router(const Lay &route) {
         xmcheck();
         side_after_main();
         side([&] {
             run("router: logits", [&] {
-                if (B <= 64) k4_rlogn<<<RTL * ((B + 7) / 8), 128, 0, s>>>(xf, route.rlw, rl, B);
+                if (B <= rlnb) k4_rlogn<<<RTL * ((B + 7) / 8), 128, 0, s>>>(xf, route.rlw, rl, B);
                 else if (B < RLB) k4_rlogw<16, 1><<<(B + 15) / 16, RTL * 32, rlw_bytes(16, 1), s>>>(xf, route.rlw, rl, B);
                 else         k4_rlogw<32, 4><<<(B + 31) / 32, RTL * 32, rlw_bytes(32, 4), s>>>(xf, route.rlw, rl, B); });
             run("router: choice", [&] { if (grouped && !xgrp() && B >= widex && B > 64) k4_routerw<<<(B + 7) / 8, 256, 0, s>>>(rl, wsel, sgw, sel, B); else k4_router<<<B, 256, 0, s>>>(rl, j1, j2, wsel, sgw, sel, loc, njobs, xmuse() ? xmask : nullptr); });
