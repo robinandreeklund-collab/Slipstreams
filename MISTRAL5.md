@@ -48,6 +48,44 @@ matched token for token with the rounding on, and neither can the published GPU 
 
 Time a token about 0.5 to 0.8 s (41 s for 28 + 48 tokens, loading included); 8.6 GB on the card at most (sampled every 5 s).
 
+## The measure with the rounding on (2026-12-19, 22:05 to 22:17)
+
+Token-for-token equality holds with the rounding off and cannot hold with it on, so with it on the proof is a measure:
+over a forced text (`tools/m5_measure_text.txt`, our own, 912 tokens with the start token: English prose, Swedish,
+Python, arithmetic, a recipe) every position's logits from two runs are compared by `tools/measure_m5.py`.
+These numbers are the engine against our reference, not against the published implementation.
+
+| Comparison | Equal first choice | KLD mean | KLD median | KLD max | Margin where they differ (median, largest) |
+|---|---|---|---|---|---|
+| Reference, 8 threads, against reference, 1 thread (the floor) | 865 of 912, 94.85 % | 0.00958 | 0.00308 | 0.50 | 0.159, 1.08 |
+| Engine against reference, 8 threads | 870 of 912, 95.39 % | 0.00951 | 0.00401 | 0.13 | 0.137, 0.646 |
+| Engine against reference, 1 thread | 869 of 912, 95.29 % | 0.00969 | 0.00395 | 0.31 | 0.077, 0.611 |
+
+The engine is on the floor: the reference differs from itself, run with another number of threads, as much as the
+engine differs from the reference. Nothing in this measure points to an error left in the engine.
+
+By kind of text, equal first choice and mean KLD, engine against reference and then the floor (the parts are small,
+so a few points between them is chance):
+
+| Kind | Positions | Engine | Floor |
+|---|---|---|---|
+| English prose, first part | 290 | 95.2 %, 0.0102 | 95.9 %, 0.0089 |
+| Swedish | 155 | 96.8 %, 0.0137 | 91.6 %, 0.0123 |
+| Python and its explanation | 159 | 94.3 %, 0.0073 | 95.6 %, 0.0060 |
+| Arithmetic | 104 | 98.1 %, 0.0044 | 98.1 %, 0.0040 |
+| Recipe | 103 | 98.1 %, 0.0053 | 97.1 %, 0.0038 |
+| English prose, last part | 101 | 90.1 %, 0.0141 | 90.1 %, 0.0247 |
+
+Times: reference 5 min 11 s with 8 threads and 6 min 41 s with 1 thread (CPU, low priority), engine 358 s
+(0.39 s a token, 9 s to load).
+
+    python -I tools/m5_ref.py --release <release> --ids <ids of the text> --keep-weights --threads 8 --all-logits --dump-only logits --dump <ref8>
+    python -I tools/m5_ref.py ... --threads 1 ... --dump <ref1>
+    m5.exe <packed> --ids @<file of ids> --all-logits --dump-only logits --dump <engine>
+    python -I tools/measure_m5.py <ref8> <engine>
+
+Not yet run: the same measure with the rounding off in both, which should be close to 100 %.
+
 ## Commands
 
     python -I tools/make_tok.py <release> <packed>
