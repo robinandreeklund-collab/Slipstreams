@@ -876,3 +876,22 @@ beside them in a batch, where a token has them on the side stream.
 
 **Experts shared between neighbours** (2,645 recorded positions): 2, 3 and 4 in a row use 85.4, 77.3 and 71.8 % as
 many different experts as they choose: 1.60, 2.17 and 2.69 GB against 1.87, 2.81 and 3.74.
+
+**The indexer's choice on the card** (`k_imask`, four launches over stretches of 4,096 positions): against the host's
+stable sort on nine made cases (4,096, 16,384, 65,536 positions; spread scores, a part-filled last stretch, few values
+with many equal and minus zeros) no position differs; 10.3 to 12.9 us at 4,096 and 16,384, 14.9 to 16.4 at 65,536, a
+layer. The whole engine over 2,600 positions, every logit: the same bits as with the host's sort (`--host-mask`).
+Writing 100 words, the same words either way: after 1,024 positions 149.2 tok/s (152.0 with --host-mask, where the
+host's sort does nothing yet); after 2,600 153.7 against 118.0; after 4,096 145.2 against 107.6.
+
+**Why 1,024 positions are slower than a short prompt** (traces of written words, the same build): 6,533 against 6,015
+us a token. Fetching missing experts 776 against 296 us a token, the value mix of the attention 151 against 43, the
+choice and places 529 against 462. The long text's words bring in more experts that are not on the card; the
+attention's own growth is about 150 us. The fetches run on the side stream, so not all of their 480 us reach the clock.
+
+**The batched product by itself** (wq of a GDP block, 8 bits, 3,072 x 3,072): 1, 2, 4, 8 positions take 8.9, 12.6,
+20.0, 31.8 us on 256 rows that stay in the cache, 9.2, 12.9, 20.3, 32.9 on the whole matrix, and per matrix the same
+over 32 blocks' matrices that no cache holds. A position costs 3.7 us whether the weights come from the cache or from
+the memory, and whether there are 256 rows or 3,072: it waits neither for the memory nor for the arithmetic, but for
+one warp's chain of steps, a position after the other. A loop of fixed length a width lets the positions' chains run
+side by side with the sums in the same order.
