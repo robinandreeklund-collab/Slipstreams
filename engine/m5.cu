@@ -763,28 +763,30 @@ struct Engine {
         }
         ++gseg; gstate = 0;
     }
-    // The routed experts that are on the card: per expert layer `ecap` places, each one expert's four parts. A chosen
-    // expert that has no place takes the one used longest ago (never one the same token already uses). The numbers do
-    // not depend on what is cached: a place holds the release's bytes, wherever they were read.
-    int ecap = 0, ecap_max = 1 << 30; double ecache_gb = -1, ereserve_gb = 2.0;      // --expert-cache-gb: -1 what the card has free, 0 none
-    std::vector<uint8_t *> epool; std::vector<std::vector<int>> eplace, eowner; std::vector<std::vector<long long>> eused;
+    // The routed experts that are on the card: `ecap` places for each expert layer, each one expert's four parts, shared
+    // by all layers: a layer that keeps choosing the same experts leaves places to one that spreads its choices. A chosen
+    // expert that has no place takes the one used longest ago of them all (never one the same layer is using now). The
+    // numbers do not depend on what is cached: a place holds the release's bytes, wherever they were read.
+    int ecap = 0, ecap_max = 1 << 30, etot = 0; double ecache_gb = -1, ereserve_gb = 2.0;      // --expert-cache-gb: -1 what the card has free, 0 none
+    std::vector<uint8_t *> epool; std::vector<std::vector<int>> eplace; std::vector<int> eowner_l, eowner_e; std::vector<long long> eused;
     long long eclock = 0, ehit = 0, emiss = 0;
+    uint8_t *eslot(int pl) const { return epool[pl / ecap] + (size_t)(pl % ecap) * eBYTES; }
     // --lock-experts: a page-locked copy of every routed expert in host memory, read at the start by a few threads, so
     // that a later trip to the card goes at the speed of the bus and not of a mapped file. --expert-use <file>: how
     // often each expert has been chosen, read at the start to fill the places with the most used and written at the end.
     bool lock_experts = false; std::vector<uint8_t *> elock; std::vector<std::vector<uint8_t>> ehave;
     std::string use_file; std::vector<std::vector<uint64_t>> euse;
-    uint8_t *expert_have(int layer, int e) { return ecap && eplace[layer][e] >= 0 ? epool[layer] + (size_t)eplace[layer][e] * eBYTES : nullptr; }
+    uint8_t *expert_have(int layer, int e) { return ecap && eplace[layer][e] >= 0 ? eslot(eplace[layer][e]) : nullptr; }
     uint8_t *expert_place(int layer, int e) {
         if (!ecap) return nullptr;
         int &pl = eplace[layer][e];
-        if (pl >= 0) { ++ehit; eused[layer][pl] = eclock; return epool[layer] + (size_t)pl * eBYTES; }
+        if (pl >= 0) { ++ehit; eused[pl] = eclock; return eslot(pl); }
         ++emiss;
-        int best = 0; for (int i = 1; i < ecap; ++i) if (eused[layer][i] < eused[layer][best]) best = i;
-        if (eowner[layer][best] >= 0) eplace[layer][eowner[layer][best]] = -1;
-        uint8_t *slot = epool[layer] + (size_t)best * eBYTES;
+        int best = 0; for (int i = 1; i < etot; ++i) if (eused[i] < eused[best]) best = i;
+        if (eowner_l[best] >= 0) eplace[eowner_l[best]][eowner_e[best]] = -1;
+        uint8_t *slot = eslot(best);
         expert_to_card(layers[layer], e, slot);
-        eowner[layer][best] = e; eused[layer][best] = eclock; pl = best;
+        eowner_l[best] = layer; eowner_e[best] = e; eused[best] = eclock; pl = best;
         return slot;
     }
     Dumps dumps; float *hlogits = nullptr, *hemb = nullptr, *demb = nullptr;   // host memory the card sees: the logits come back in it, the embedding goes out
@@ -1010,11 +1012,9 @@ struct Engine {
             ecap = used_layers ? (int)std::min<double>(std::min(mE, ecap_max), std::floor(avail / ((double)used_layers * eBYTES))) : 0;
             if (ecap < mEK) ecap = 0;                        // a token's own experts must fit
             if (ecap) {
-                epool.assign(layers.size(), nullptr); eplace.assign(layers.size(), {}); eowner.assign(layers.size(), {}); eused.assign(layers.size(), {});
-                for (const Block &B : blocks) if (B.ffn == 2) {
-                    epool[B.layer] = card<uint8_t>((size_t)ecap * eBYTES); eplace[B.layer].assign(mE, -1); eowner[B.layer].assign(ecap, -1); eused[B.layer].assign(ecap, -1);
-                }
-                fprintf(stderr, "m5: %d of %d experts a layer have a place on the card (%.2f GB in %d layers)\n", ecap, mE, (double)ecap * used_layers * eBYTES / 1e9, used_layers);
+                etot = ecap * used_layers; epool.clear(); eplace.assign(layers.size(), {}); eowner_l.assign(etot, -1); eowner_e.assign(etot, -1); eused.assign(etot, -1);
+                for (const Block &B : blocks) if (B.ffn == 2) { epool.push_back(card<uint8_t>((size_t)ecap * eBYTES)); eplace[B.layer].assign(mE, -1); }
+                fprintf(stderr, "m5: %d of the %d experts of %d layers have a place on the card (%.2f GB)\n", etot, mE * used_layers, used_layers, (double)etot * eBYTES / 1e9);
             }
         }
         use_read();
@@ -1043,12 +1043,11 @@ struct Engine {
             fprintf(stderr, "m5: %zu experts page-locked in host memory (%.1f GB) in %.1f s\n", todo.size(), (double)todo.size() * eBYTES / 1e9, std::chrono::duration<double>(std::chrono::steady_clock::now() - f0).count());
         }
         if (ecap && !use_file.empty()) {                     // the places start with the most used, the most used of all touched last
-            long long n = 0;
-            for (const Block &B : blocks) if (B.ffn == 2) {
-                std::vector<int> ix(mE); for (int e = 0; e < mE; ++e) ix[e] = e;
-                std::stable_sort(ix.begin(), ix.end(), [&](int a, int b) { return euse[B.layer][a] > euse[B.layer][b]; });
-                for (int k = ecap - 1; k >= 0; --k) if (euse[B.layer][ix[k]]) { ++eclock; (void)expert_place(B.layer, ix[k]); ++n; }
-            }
+            long long n = 0; std::vector<std::pair<int, int>> all;
+            for (const Block &B : blocks) if (B.ffn == 2) for (int e = 0; e < mE; ++e) if (euse[B.layer][e]) all.push_back({B.layer, e});
+            std::stable_sort(all.begin(), all.end(), [&](const std::pair<int, int> &a, const std::pair<int, int> &b) { return euse[a.first][a.second] > euse[b.first][b.second]; });
+            if ((int)all.size() > etot) all.resize(etot);
+            for (size_t k = all.size(); k-- > 0;) { ++eclock; (void)expert_place(all[k].first, all[k].second); ++n; }
             eclock += 1; ehit = emiss = 0;
             if (n) fprintf(stderr, "m5: %lld experts put on the card from the record of use\n", n);
         }
