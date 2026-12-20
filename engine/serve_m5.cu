@@ -13,6 +13,8 @@
 // chances reach top_p, drawn with the draw of the token's own index (a hash of the seed and the index), so that a reply
 // written with drafts (--spec) is the reply written a token at a time. Where top_k is 1 to 64 (and greedily) the card
 // keeps the logits and gives the host only the best of them (--host-head: all logits to the host, as before).
+// The draw by index replaced a generator per request: a drawn reply with a given seed is not the one this server
+// wrote before that change (greedy replies are unchanged). This server has had no release and no users.
 //
 // --expert-use <file>: the record of which experts are chosen, read at the start to fill the card and written after
 // every request, so that a start is filled from what the server was asked and not from a text chosen beforehand.
