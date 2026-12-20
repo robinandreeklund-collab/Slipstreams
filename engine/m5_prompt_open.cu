@@ -54,6 +54,13 @@ int main(int argc, char **argv) {
     const auto text = [&](int n) { std::vector<int> t(n); for (int i = 0; i < n; ++i) t[i] = ids[i % T]; return t; };   // past the text's end it begins again
     for (const int n : {128, 256, 512, 1024, 2048, 4096, 8192}) if (n < R) line(text(n), 3, n == 2048);
     line(ids, 3, true); line(text(R), 3, true);
+    {   // where the widest piece's time goes, with the sum the parts had by themselves (ms; 0: not measured by itself)
+        const double alone[LongRead::S_N] = {0, 48.7, 8.60 * 32, 49.3, 189, 5.0, 0.75 * 32, 0, 13.7, 53.4, 0, 0, 7.4, 0, 0, 9.0}; const std::vector<int> t = text(R); std::vector<std::vector<double>> v; std::vector<double> whole, host;
+        for (int k = 0; k < 4; ++k) { places_as(e, start); e.reset(); if (!r.open(LongRead::whole(R), R)) die("the long read cannot be opened"); r.stamps = true; const double a = now(); r.piece(t.data(), LongRead::whole(R), false, nullptr); CK(cudaDeviceSynchronize()); whole.push_back(now() - a); host.push_back(r.host_ms); r.stamps = false; v.push_back(r.parts()); r.close(); }
+        double sum = 0; printf("where %d positions' time goes, the median of four, with a mark on the card after every part (%.1f ms in all; %.1f of it the host gathers the embedding and the card has nothing to do):\n", R, mid(whole), mid(host));
+        for (int k = 0; k < LongRead::S_N; ++k) { std::vector<double> x; for (const auto &w : v) x.push_back(w[k]); const double m = mid(x); sum += m; printf("  %-24s %7.1f", LongRead::part_name(k), m); if (alone[k] > 0) printf("   by itself %6.1f, so %+6.1f", alone[k], m - alone[k]); printf("\n"); }
+        printf("  %-24s %7.1f\n", "the sum", sum); fflush(stdout);
+    }
     places_as(e, start); r.destroy(); e.reset(); const std::vector<int> a(ids.begin(), ids.begin() + 64); e.forward(a, "", false); const std::vector<float> h(e.hlogits, e.hlogits + nV); e.reset(); e.forward(a, "", false); const bool same = !memcmp(h.data(), e.hlogits, (size_t)nV * 4);
     long long bad = 0, full = 0; std::vector<uint8_t> bk(eBYTES); e.places_side(false); CK(cudaDeviceSynchronize()); for (int i = 0; i < e.etot; ++i) if (e.eowner_l[i] >= 0) { ++full; CK(cudaMemcpy(bk.data(), e.eslot(i), eBYTES, cudaMemcpyDeviceToHost)); bad += e.eplace[e.eowner_l[i]][e.eowner_e[i]] != i || memcmp(bk.data(), e.elock[e.eowner_l[i]] + (size_t)e.eowner_e[i] * eBYTES, eBYTES) != 0; }
     printf("%lld of %lld places with other bytes than the table says; the token path gives %s\n", bad, full, same ? "the same bits twice" : "OTHER BITS"); ok = ok && !bad && same;

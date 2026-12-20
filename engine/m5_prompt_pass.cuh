@@ -25,6 +25,12 @@ struct LongRead {
     float *qkv, *cv, *gate, *two, *dec, *bet, *go; GdCo *co; uint8_t *gy; float *gys;
     float *af, *xf, *wi, *sc; uint16_t *qh, *Kh, *Vh, *Ih, *iqh, *oh; int *ids; uint8_t *o8; uint32_t *o8s;
     uint8_t *hid; uint32_t *hids; float *yx;
+    // Where a piece's time goes (stamps): the card's clock at the end of every part, with nothing waited for.
+    enum { S_EMBED, S_STREAM, S_GIN, S_CONV, S_STATE, S_GATE, S_GOUT, S_AIN, S_SCORE, S_ATTN, S_AOUT, S_SHARED, S_ROUTE, S_WAIT, S_EXPERT, S_GATHER, S_N };
+    static const char *part_name(int k) { static const char *const n[S_N] = {"embedding to the card", "streams and norms", "GDP products in", "convolution", "GDP state", "gate", "GDP product out", "attention products in", "scores and choice", "attention", "attention product out", "shared and dense", "router, latent, order", "waiting for experts", "expert products", "sum and up"}; return n[k]; }
+    bool stamps = false; std::vector<cudaEvent_t> marks; std::vector<int> kinds; size_t nmarks = 0; double host_ms = 0;   // host_ms: the rows of the embedding gathered, before anything is launched
+    void at(int kind) { if (!stamps) return; if (nmarks == marks.size()) { cudaEvent_t v; CK(cudaEventCreate(&v)); marks.push_back(v); kinds.push_back(0); } kinds[nmarks] = kind; CK(cudaEventRecord(marks[nmarks++], sm)); }
+    std::vector<double> parts() const { std::vector<double> t(S_N, 0); for (size_t i = 1; i < nmarks; ++i) { float f; CK(cudaEventElapsedTime(&f, marks[i - 1], marks[i])); t[kinds[i]] += f; } return t; }
     explicit LongRead(Engine &en) : e(en), sm(en.sm) {}
     static unsigned g256(size_t n) { return (unsigned)((n + 255) / 256); }
     size_t layout(uint8_t *base) {
@@ -65,7 +71,7 @@ struct LongRead {
         CK(cudaStreamSynchronize(sm)); CK(cudaStreamSynchronize(feed.cp)); if (way == ALL_FIRST) give_back(e, loan); else if (way == AS_NEEDED) give_empty(e, loan); else refill.begin(e, loan);
     }
     void destroy() {
-        feed.close(); refill.destroy(); for (uint8_t *p : joined) CK(cudaFree(p)); joined.clear(); extra.clear(); if (hemb) CK(cudaFreeHost(hemb)); hemb = nullptr; if (lots) CK(cudaFree(lots)); lots = nullptr; lotsP = 0; widest = 0; hlots.clear(); where.clear();
+        for (cudaEvent_t v : marks) CK(cudaEventDestroy(v)); marks.clear(); kinds.clear(); feed.close(); refill.destroy(); for (uint8_t *p : joined) CK(cudaFree(p)); joined.clear(); extra.clear(); if (hemb) CK(cudaFreeHost(hemb)); hemb = nullptr; if (lots) CK(cudaFree(lots)); lots = nullptr; lotsP = 0; widest = 0; hlots.clear(); where.clear();
     }
     // A prompt from nothing: opened, read in whole groups, closed, its last 1 to 7 tokens by the token path, so that the
     // numbers do not depend on how a text is cut. The last logits are the engine's as after forward(). false: nothing was read.
@@ -100,10 +106,10 @@ struct LongRead {
             int n = std::min(Q, P - a); if (P - a > n && P - a - n < 8) n -= bR;   // no stretch shorter than the convolution's window
             next = a + n;
             times(B.wq, x, xs, qkv, gC, a, n, true); times(B.wk, x, xs, qkv + gQ, gC, a, n, true); times(B.wv, x, xs, qkv + gQ + gKK, gC, a, n, true); times(B.wgate, x, xs, gate, gOUT, a, n, true); times(db, x, xs, two, bR, a, n, true);
-            k_columns<<<g256((size_t)n * gH), 256, 0, sm>>>(two, bR, 0, gH, 1.0f, dec, n); k_columns<<<g256((size_t)n * gH * gHH), 256, 0, sm>>>(two, bR, gH, gH * gHH, 1.0f, bet, n);
-            k_convw<<<dim3((gC / 4 + 255) / 256, (n + CP - 1) / CP), 256, 0, sm>>>(B.hist, qkv, B.cw, cv, n); conv_kept(B.hist, qkv, n, sm);
-            gdp_prompt<16>(B.S, cv, dec, bet, B.alog, B.dtb, co, go, e.oscale, 1, n, sm);
-            RowOut o; o.code = gy; o.scale = gys; k_gatew<<<(unsigned)(((size_t)n * gH + 7) / 8), 256, 0, sm>>>(go, gate, B.onorm, o, n); times(B.wo, gy, gys, u + (size_t)a * nD, nD, a, n, true, true);
+            k_columns<<<g256((size_t)n * gH), 256, 0, sm>>>(two, bR, 0, gH, 1.0f, dec, n); k_columns<<<g256((size_t)n * gH * gHH), 256, 0, sm>>>(two, bR, gH, gH * gHH, 1.0f, bet, n); at(S_GIN);
+            k_convw<<<dim3((gC / 4 + 255) / 256, (n + CP - 1) / CP), 256, 0, sm>>>(B.hist, qkv, B.cw, cv, n); conv_kept(B.hist, qkv, n, sm); at(S_CONV);
+            gdp_prompt<16>(B.S, cv, dec, bet, B.alog, B.dtb, co, go, e.oscale, 1, n, sm); at(S_STATE);
+            RowOut o; o.code = gy; o.scale = gys; k_gatew<<<(unsigned)(((size_t)n * gH + 7) / 8), 256, 0, sm>>>(go, gate, B.onorm, o, n); at(S_GATE); times(B.wo, gy, gys, u + (size_t)a * nD, nD, a, n, true, true); at(S_GOUT);
         }
     }
     void sparse(Block &B, const Lin &iw, int p0, int P) {
@@ -114,27 +120,27 @@ struct LongRead {
             times(l, in, s, af, cols, 0, P, true); k_pow2fp8<<<(unsigned)(((size_t)P * cols / aKVG + 7) / 8), 256, 0, sm>>>(af, to, nullptr, P * cols, aKVG, 1, e.dpos, cols); k_halves<<<g256((size_t)N * cols), 256, 0, sm>>>(to, half, (size_t)N * cols); };
         store(B.wk, y, ys, B.K, Kh, aHD); store(B.wv, y, ys, B.V, Vh, aHD);
         if (B.index != 1) die("the long read knows sparse blocks with an indexer of their own");
-        times(B.ik, xh, nullptr, af, iD, 0, P, true); k_lnorm<<<P, 256, 0, sm>>>(af, B.ikn_w, B.ikn_b, af, iD, ieps, 1); k_pow2fp8<<<(P + 7) / 8, 256, 0, sm>>>(af, B.IK, nullptr, P * iD, iD, 1, e.dpos, iD);
+        times(B.ik, xh, nullptr, af, iD, 0, P, true); k_lnorm<<<P, 256, 0, sm>>>(af, B.ikn_w, B.ikn_b, af, iD, ieps, 1); k_pow2fp8<<<(P + 7) / 8, 256, 0, sm>>>(af, B.IK, nullptr, P * iD, iD, 1, e.dpos, iD); at(S_AIN);
         if (N > aTOPK) {
             k_halves<<<g256((size_t)N * iD), 256, 0, sm>>>(B.IK, Ih, (size_t)N * iD);
             times(iw, xh, nullptr, af, bR, 0, P, true); k_columns<<<g256((size_t)P * iH), 256, 0, sm>>>(af, bR, 0, iH, e.iscale, wi, P);
             k_lnorm<<<P, 256, 0, sm>>>(xf, B.iqn_w, B.iqn_b, xf, nD, ieps, 1); k_quant8<<<g256(D / 4), 256, 0, sm>>>(xf, y, ys, D); times(B.iq, y, ys, af, iH * iD, 0, P, true); k_kvw<<<(unsigned)(((size_t)P * iH + 7) / 8), 256, 0, sm>>>(af, iqh, (size_t)P * iH);
-            const int stride = (N + 31) / 32 * 32, step = std::max(16, std::min(1024, 1024 * 16384 / stride / 16 * 16));
+            at(S_AIN); const int stride = (N + 31) / 32 * 32, step = std::max(16, std::min(1024, 1024 * 16384 / stride / 16 * 16));
             for (int a = 0; a < P; a += step) {
                 const int n = std::min(step, P - a); if (p0 + a + n <= aTOPK) continue;
                 k_iscore<<<dim3((p0 + a + n + AKEYS - 1) / AKEYS, (n + AP - 1) / AP), 256, 0, sm>>>(iqh + (size_t)a * iH * iD, wi + (size_t)a * iH, Ih, p0 + a, n, sc, stride); k_iselect<<<n, 256, 0, sm>>>(sc, p0 + a, stride, ids + (size_t)a * aTOPK);
             }
         }
-        k_attn<<<P, 256, 0, sm>>>(qh, Kh, Vh, ids, p0, e.ascale, oh); k_floats<<<g256((size_t)P * aOUT), 256, 0, sm>>>(oh, af, (size_t)P * aOUT); k_quant8<<<g256((size_t)P * aOUT / 4), 256, 0, sm>>>(af, o8, o8s, (size_t)P * aOUT); times(B.wo, o8, o8s, u, nD, 0, P, true);
+        at(S_SCORE); k_attn<<<P, 256, 0, sm>>>(qh, Kh, Vh, ids, p0, e.ascale, oh); at(S_ATTN); k_floats<<<g256((size_t)P * aOUT), 256, 0, sm>>>(oh, af, (size_t)P * aOUT); k_quant8<<<g256((size_t)P * aOUT / 4), 256, 0, sm>>>(af, o8, o8s, (size_t)P * aOUT); times(B.wo, o8, o8s, u, nD, 0, P, true); at(S_AOUT);
     }
     void experts(Block &B, int i, int P) {                   // the shared expert into u2, the routed ones into u
-        const int G = groups_of(P), T = tasks_most(P); const size_t L = (size_t)P * mEL; ffn(B.f1, B.f2, u2, P);
+        const int G = groups_of(P), T = tasks_most(P); const size_t L = (size_t)P * mEL; ffn(B.f1, B.f2, u2, P); at(S_SHARED);
         times(B.gate, sh, nullptr, lg, mE, 0, P, false); times(B.down, sh, nullptr, z, mEL, 0, P, true); k_quant8<<<g256(L / 4), 256, 0, sm>>>(z, lat, lats, L);
         k_pickw<<<(P + 7) / 8, 256, 0, sm>>>(lg, B.dbias, ix, wt, P); k_mark<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, G, P); k_spread<<<mE / 8, 256, 0, sm>>>(count, tot, G); k_tasks<<<1, mE, 0, sm>>>(tot, start, feed.tab + (size_t)i * mE, tin, tout, T); k_seat<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, start, pos, seat, G, P);
-        feed.ready(i, sm);
+        at(S_ROUTE); feed.ready(i, sm); at(S_WAIT);
         k_prod<P_FP4, false, true><<<dim3(mEH / bR, T), 256, 0, sm>>>(tin, lat, lats, pos, mEL, nullptr, mEH, 1, hid, (uint8_t *)hids); k_prod<P_FP4, false><<<dim3(mEL / bR, T), 256, 0, sm>>>(tout, hid, hids, nullptr, mEH, yx, mEL, 0);
-        feed.done(i, sm);
-        k_gather<<<(P + 7) / 8, 256, 0, sm>>>(yx, seat, wt, B.rnorm, rnh, P); times(B.up, rnh, nullptr, u, nD, 0, P, true);
+        feed.done(i, sm); at(S_EXPERT);
+        k_gather<<<(P + 7) / 8, 256, 0, sm>>>(yx, seat, wt, B.rnorm, rnh, P); times(B.up, rnh, nullptr, u, nD, 0, P, true); at(S_GATHER);
     }
     // the streams' step before a block (null: before the last norm): W results written with wr and ret, the block's reads made
     void streams(int W, FS wr, FS ret, const Block *B, int P) {
@@ -149,15 +155,16 @@ struct LongRead {
     void piece(const int *tok, int P, bool all, const std::function<void(int, const float *)> &each, bool logits = true) {
         const int p0 = e.n_seen; if (P < 8 || P > cap || p0 + P > reach) die("a piece of %d positions does not fit the long read", P);
         CK(cudaStreamSynchronize(sm)); lots_for(P);
+        nmarks = 0; const auto h0 = std::chrono::steady_clock::now();
         { const int nt = 8; std::vector<std::thread> th; for (int t = 0; t < nt; ++t) th.emplace_back([&, t] { for (int p = (int)((long long)P * t / nt); p < (int)((long long)P * (t + 1) / nt); ++p) { if (tok[p] < 0 || tok[p] >= nV) die("token id %d is outside the vocabulary of %d", tok[p], nV); memcpy(hemb + (size_t)p * nD, e.emb + (size_t)tok[p] * nD, (size_t)nD * 2); } }); for (auto &t : th) t.join(); }
-        feed.begin(); CK(cudaMemcpyAsync(xh, hemb, (size_t)P * nD * 2, cudaMemcpyHostToDevice, sm)); k_embedw<<<g256((size_t)P * nD / 8), 256, 0, sm>>>(xh, st, P); CK(cudaMemcpy(e.dpos, &p0, 4, cudaMemcpyHostToDevice));
+        host_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - h0).count(); feed.begin(); at(S_EMBED); CK(cudaMemcpyAsync(xh, hemb, (size_t)P * nD * 2, cudaMemcpyHostToDevice, sm)); k_embedw<<<g256((size_t)P * nD / 8), 256, 0, sm>>>(xh, st, P); CK(cudaMemcpy(e.dpos, &p0, 4, cudaMemcpyHostToDevice)); at(S_EMBED);
         FS wr = {}, ret = {}; int W = 0, i = 0;
         for (size_t b = 0; b < e.blocks.size(); ++b) {
-            Block &B = e.blocks[b]; streams(W, wr, ret, &B, P); if (B.gdp) gdp(B, extra[b], P); else sparse(B, extra[b], p0, P); wr = B.wr_a; ret = B.ret_a; W = 1; if (!B.ffn) continue;
+            Block &B = e.blocks[b]; streams(W, wr, ret, &B, P); at(S_STREAM); if (B.gdp) gdp(B, extra[b], P); else sparse(B, extra[b], p0, P); wr = B.wr_a; ret = B.ret_a; W = 1; if (!B.ffn) continue;
             StreamStep S; S.wr = wr; S.ret = ret; S.rd[0] = S.rd[1] = B.rd_f; S.norm[0] = S.norm[1] = B.norm_f; S.out[0].code = y; S.out[0].scale = ys; k_stream<1, R_FP8, R_NONE><<<(P + 3) / 4, 256, 0, sm>>>(st, u, u2, S, P);
-            if (B.ffn == 2) experts(B, i++, P); else ffn(B.f1, B.f2, u, P); wr = B.wr_f; ret = B.ret_f; W = B.ffn == 2 ? 2 : 1;
+            at(S_STREAM); if (B.ffn == 2) experts(B, i++, P); else { ffn(B.f1, B.f2, u, P); at(S_SHARED); } wr = B.wr_f; ret = B.ret_f; W = B.ffn == 2 ? 2 : 1;
         }
-        streams(W, wr, ret, nullptr, P); e.n_seen += P; if (!logits) return;                  // the streams' norm is made all the same: a later piece does not need it
+        streams(W, wr, ret, nullptr, P); at(S_STREAM); e.n_seen += P; if (!logits) return;                  // the streams' norm is made all the same: a later piece does not need it
         for (int p = all ? 0 : P - 1; p < P; ++p) { k_floats<<<g256(nD), 256, 0, sm>>>(xh + (size_t)p * nD, e.hf, nD); e.headmul(e.hf); CK(cudaStreamSynchronize(sm)); if (each) each(p0 + p, e.hlogits); }
     }
 };
