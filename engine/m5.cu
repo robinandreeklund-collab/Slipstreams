@@ -1992,6 +1992,46 @@ struct Engine {
     struct GRec { int ord = 0; const Block *b = nullptr; std::vector<float> cv, dec, bet, s0, s1, xin; int P = 0; };
     std::vector<std::vector<int32_t>> grec_ids;             // the host's choice of experts, a layer's ten a position (--row)
     std::vector<GRec> grec; std::string grec_prefix;
+    // --router-record <prefix>: A RECORD, not a way to run (a token at a time, no graphs, the host's choice). At every
+    // expert layer the router's input (the norm's output shc, already rounded to BF16 when the model's rounding is on)
+    // is kept as BF16, and the next expert layer's router is run on it to guess that layer's ten experts one layer
+    // ahead. Written at the end: <prefix>router-in.bin, uint16 [layer][P][nD]; <prefix>router-guess.bin, int32
+    // [layer][P][mEK], the guess for that layer made at the layer before (-1 for the first expert layer); <prefix>router-ids.bin,
+    // int32 [layer][P][mEK], the host's own choice in the same run.
+    std::string rrec_prefix; std::vector<std::vector<uint16_t>> rrec_in; std::vector<std::vector<int32_t>> rrec_guess, rrec_ids;
+    long long rrec_inexact = 0; float *rrec_lg = nullptr;
+    void router_record(const Block &B, const int *ix0) {
+        if (rrec_in.size() < layers.size()) { rrec_in.resize(layers.size()); rrec_guess.resize(layers.size()); rrec_ids.resize(layers.size()); }
+        rrec_ids[B.layer].insert(rrec_ids[B.layer].end(), ix0, ix0 + mEK);
+        CK(cudaStreamSynchronize(sm)); std::vector<float> h(nD); CK(cudaMemcpy(h.data(), shc, nD * 4, cudaMemcpyDeviceToHost));
+        std::vector<uint16_t> &o = rrec_in[B.layer];
+        for (int i = 0; i < nD; ++i) { uint32_t b; memcpy(&b, &h[i], 4); rrec_inexact += (b & 0xffffu) != 0; o.push_back((uint16_t)(b >> 16)); }
+        if (B.layer == 0) rrec_guess[0].insert(rrec_guess[0].end(), mEK, -1);
+        const Block *N = nullptr; bool past = false;
+        for (const Block &X : blocks) { if (past && X.ffn == 2) { N = &X; break; } if (&X == &B) past = true; }
+        if (!N) return;
+        if (!rrec_lg) rrec_lg = card<float>(mE);
+        mul(N->gate, shc, rrec_lg, false); CK(cudaStreamSynchronize(sm));
+        float lg[mE], key[mE]; int ix[mE]; CK(cudaMemcpy(lg, rrec_lg, sizeof lg, cudaMemcpyDeviceToHost));
+        for (int e = 0; e < mE; ++e) { key[e] = sigm(lg[e]); if (N->bias) key[e] += N->bias[e]; ix[e] = e; }
+        std::partial_sort(ix, ix + mEK, ix + mE, [&](int a, int b) { return key[a] > key[b] || (key[a] == key[b] && a < b); });
+        rrec_guess[N->layer].insert(rrec_guess[N->layer].end(), ix, ix + mEK);
+    }
+    void router_record_write() {
+        if (rrec_prefix.empty() || rrec_in.empty()) return;
+        size_t n = 0; std::string name = rrec_prefix + "router-in.bin"; FILE *f = fopen(name.c_str(), "wb"); bool ok = f != nullptr;
+        for (const auto &v : rrec_in) { ok = ok && fwrite(v.data(), 2, v.size(), f) == v.size(); n += v.size(); }
+        if (!ok || fclose(f) != 0) die("the router's inputs were not written whole");
+        fprintf(stderr, "m5: the router's inputs: %zu layers, %zu values as BF16 in %s; %lld of them were not BF16 already\n", rrec_in.size(), n, name.c_str(), rrec_inexact);
+        name = rrec_prefix + "router-guess.bin"; f = fopen(name.c_str(), "wb"); ok = f != nullptr; n = 0;
+        for (const auto &v : rrec_guess) { ok = ok && fwrite(v.data(), 4, v.size(), f) == v.size(); n += v.size(); }
+        if (!ok || fclose(f) != 0) die("the guesses were not written whole");
+        fprintf(stderr, "m5: the next layer's router on this layer's input: %zu numbers in %s\n", n, name.c_str());
+        name = rrec_prefix + "router-ids.bin"; f = fopen(name.c_str(), "wb"); ok = f != nullptr; n = 0;
+        for (const auto &v : rrec_ids) { ok = ok && fwrite(v.data(), 4, v.size(), f) == v.size(); n += v.size(); }
+        if (!ok || fclose(f) != 0) die("the choices were not written whole");
+        fprintf(stderr, "m5: the host's choice in the same run: %zu numbers in %s\n", n, name.c_str());
+    }
     void gdp_record(Block &B, bool after) {
         int ord = 0; for (const Block &X : blocks) { if (&X == &B) break; ord += X.gdp; }
         for (GRec &g : grec) if (g.ord == ord) {
@@ -2185,6 +2225,7 @@ struct Engine {
             if ((bi || bw) && pick_bad_ix + pick_bad_w + pick_bad_s <= 8) { fprintf(stderr, "m5: pick: layer %d position %d: the host", B.layer, n_seen); for (int k = 0; k < mEK; ++k) fprintf(stderr, " %d:%.9g", ix[k], hw[k]); fprintf(stderr, "; the card"); for (int k = 0; k < mEK; ++k) fprintf(stderr, " %d:%.9g", cix[k], cw[k]); fprintf(stderr, "\n"); }
         }
         force(B.layer, n_seen, ix);
+        if (!rrec_prefix.empty()) router_record(B, ix);
         if (!grec.empty()) { if (grec_ids.size() < layers.size()) grec_ids.resize(layers.size()); grec_ids[B.layer].insert(grec_ids[B.layer].end(), ix, ix + mEK); }
         double sum = 0; for (int k = 0; k < mEK; ++k) sum += (double)score[ix[k]];
         float wt[mEK]; for (int k = 0; k < mEK; ++k) { wt[k] = score[ix[k]] / (float)sum; wt[k] = wt[k] * (float)M5_ESCALE; }
@@ -2725,6 +2766,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-step") e.rstep = false;          // the write, the reads and the norms each a launch: what the default is checked against
         else if (a == "--map-experts") e.lock_experts = e.map_experts = true;
         else if (a == "--card-experts") e.lock_experts = e.map_experts = e.card_experts = true;
+        else if (a == "--router-record" && i + 1 < argc) { e.rrec_prefix = argv[++i]; e.graphs = false; e.batch = false; }   // a record: the router's inputs and a guess a layer ahead (with --row)
         else if (a == "--gdp-record" && i + 2 < argc) { e.grec_prefix = argv[++i]; for (const char *c = argv[++i]; *c;) { Engine::GRec g; g.ord = (int)strtol(c, (char **)&c, 10); e.grec.push_back(g); if (*c == ',') ++c; else if (*c) break; } e.graphs = false; e.batch = false; }
         else if (a == "--side-pick") { e.lock_experts = e.map_experts = e.card_experts = true; e.side_on = e.side_pick = true; }
         else if (a == "--side") { e.lock_experts = e.map_experts = e.card_experts = true; e.side_on = true; }
@@ -2781,7 +2823,7 @@ int main(int argc, char **argv) {
     if (e.pick_check) fprintf(stderr, "m5: the card's choice of experts beside the host's: %lld layers of positions, %lld with another expert or order, %lld with the same experts and another score (the exp; largest relative difference %.3g), %lld with the same scores and another weight (the sum; largest relative difference of a weight %.3g)\n", e.pick_n, e.pick_bad_ix, e.pick_bad_s, e.pick_max_s, e.pick_bad_w, e.pick_max_w);
     if (e.timing) { static const char *nm[Engine::T_N] = {"gdp, out and write", "gdp, six products in", "gdp, state", "attention", "dense ffn", "router and projections", "experts to the card", "expert products, in", "expert products, out", "shared expert", "head", "rest"}; double all = 0; for (const double v : e.tsum) all += v;
         for (int c = 0; c < Engine::T_N; ++c) fprintf(stderr, "m5: %-24s %8.3f s  %5.1f %%  %7.2f ms a token\n", nm[c], e.tsum[c], 100 * e.tsum[c] / all, 1e3 * e.tsum[c] / e.n_seen); }
-    e.use_write(); e.place_check_all(); e.gdp_record_write();
+    e.use_write(); e.place_check_all(); e.gdp_record_write(); e.router_record_write();
     if (!out.empty() && e.ehit + e.emiss > hit_p + miss_p) fprintf(stderr, "m5: the written tokens, by the host: %lld experts chosen, %lld brought to the card (%.2f a token)\n", e.ehit + e.emiss - hit_p - miss_p, e.emiss - miss_p, (double)(e.emiss - miss_p) / out.size());
     if (e.nfork) fprintf(stderr, "m5: %lld layers of experts issued on the side stream\n", e.nfork);
     if (e.nseam) fprintf(stderr, "m5: the places crossed between the card and the host %lld times, %.0f us each\n", e.nseam, 1e6 * e.tseam / e.nseam);
