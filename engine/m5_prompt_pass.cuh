@@ -124,6 +124,7 @@ struct LongRead {
         else if (l0.kind == W_BF16) k_prod<P_BF16, false, false, true><<<grid, 256, 0, sm>>>(lots, i, nullptr, nullptr, cb, nullptr, 0, round, nullptr, nullptr, pp);
         else die("a matrix stored in a form the long read does not have");
     }
+    const bool sel3 = getenv("M5_SEL3") && atoi(getenv("M5_SEL3")) != 0;   // M5_SEL3=1: the indexer's choice by k_iselect3 (the same ids)
     const bool sel2 = getenv("M5_SEL2") && atoi(getenv("M5_SEL2")) != 0;   // M5_SEL2=1: the indexer's choice by k_iselect2 (the same ids)
     const bool one_launch = getenv("M5_GONE") && atoi(getenv("M5_GONE")) != 0;   // M5_GONE=1: the GDP block's five products in one launch: the same bits, measured 1.6 % slower (307.8 against 303.0 ms at 16,384)
     void ffn(const Lin &f1, const Lin &f2, float *out, int P) {
@@ -161,7 +162,7 @@ struct LongRead {
             at(S_AIN); const int stride = (N + 31) / 32 * 32, step = std::max(16, std::min(1024, 1024 * 16384 / stride / 16 * 16));
             for (int a = 0; a < P; a += step) {
                 const int n = std::min(step, P - a); if (p0 + a + n <= aTOPK) continue;
-                k_iscore<<<dim3((p0 + a + n + AKEYS - 1) / AKEYS, (n + AP - 1) / AP), 256, 0, sm>>>(iqh + (size_t)a * iH * iD, wi + (size_t)a * iH, Ih, p0 + a, n, sc, stride); at(S_ISCORE); if (sel2) k_iselect2<<<n, 256, 0, sm>>>(sc, p0 + a, stride, ids + (size_t)a * aTOPK); else k_iselect<<<n, 256, 0, sm>>>(sc, p0 + a, stride, ids + (size_t)a * aTOPK); at(S_SCORE);
+                k_iscore<<<dim3((p0 + a + n + AKEYS - 1) / AKEYS, (n + AP - 1) / AP), 256, 0, sm>>>(iqh + (size_t)a * iH * iD, wi + (size_t)a * iH, Ih, p0 + a, n, sc, stride); at(S_ISCORE); if (sel3) k_iselect3<<<n, 256, 0, sm>>>(sc, p0 + a, stride, ids + (size_t)a * aTOPK); else if (sel2) k_iselect2<<<n, 256, 0, sm>>>(sc, p0 + a, stride, ids + (size_t)a * aTOPK); else k_iselect<<<n, 256, 0, sm>>>(sc, p0 + a, stride, ids + (size_t)a * aTOPK); at(S_SCORE);
             }
         }
         at(S_SCORE); k_attn<<<P, 256, 0, sm>>>(qh, Kh, Vh, ids, p0, e.ascale, oh); at(S_ATTN); k_floats<<<g256((size_t)P * aOUT), 256, 0, sm>>>(oh, af, (size_t)P * aOUT); k_quant8<<<g256((size_t)P * aOUT / 4), 256, 0, sm>>>(af, o8, o8s, (size_t)P * aOUT); times(B.wo, o8, o8s, u, nD, 0, P, true); at(S_AOUT);
