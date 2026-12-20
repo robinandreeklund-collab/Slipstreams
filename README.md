@@ -421,6 +421,22 @@ layout can be served either way. The server hands out `ui/` and answers `GET /v1
 4,096. `ENGINE_LONG=131072` gives the first slot that much instead,
 for one long conversation beside short ones: with eight slots of 8,192 it takes 27.8 GB of the card, the drafter
 included. `usage.prompt_tokens_details.cached_tokens` is the number of prompt tokens a request did not have to read again.
+
+How a prompt's launches are chosen (Qwen4). A launch costs its whole width, however many of its columns hold a token. A lone prompt's
+rest is read in the cheapest way by times measured on an RTX 5090 (2026-12-19), from the launch to the first token, drafter loaded:
+
+| Columns | 8 | 32 | 80 | 128 | 256 | 384 | 512 | 640 | 768 | 1,024 | 2,048 | 4,096 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ms | 6.5 | 8.6 | 11.5 | 13.2 | 19.1 | 17.2 | 19.6 | 22.4 | 26.1 | 31.2 | 57.5 | 104 |
+
+What is just over a width goes as that width and a narrow launch for the rest: a prompt of 1,046 tokens got its first byte over HTTP
+after 39.4 ms instead of 58.5, one of 2,112 after 69.4 instead of 105.4. The widths 384, 640 and 768 take 128 MiB more of the card.
+On another card the order may differ. `ENGINE_SPLIT=0` is the old rule: the narrowest width that takes them all, without those three.
+
+When several requests are new, the shortest prompts are read to their end first. The price is paid by the longest: with 16 new
+questions beside 16 that write, the mean first word came after 110 ms instead of 147, and the last one's after 326 instead of 248.
+`ENGINE_SJF=0` gives each the same share, as before.
+
 `ENGINE_DRAFTER=<packed drafter dir>` loads a draft model, and the
 server proposes blocks for up to `ENGINE_LANES` requests at a time, default as many as there are slots, at most 32 (8 with more than 32 slots; 0: only for one that is alone; a lane takes 38 MB). The drafter's flags have to be
 on the command line that builds the server: without them it does not compile.
