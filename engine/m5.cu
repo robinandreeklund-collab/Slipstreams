@@ -2956,6 +2956,8 @@ struct Engine {
     struct SpRound { int L, n, k; double t[8]; };            // t: steps, screen, batch, head, pick, rows, rest, all
     std::vector<SpRound> sp_rec; double spt[8] = {}, sp_acc[8] = {};
     double sp_clock() const { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() * 1e3; }
+    // a new reply: its counts begin at zero; what the tables and costs learned stays
+    void spec_reset() { sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn = gpause = 0; }
     static int spbin(const double *edge, float c) { int b = 0; while (b < SPB - 1 && c >= edge[b + 1]) ++b; return b; }
     // The batch of n tokens read as a round, the trunk's pick after each into chosen (index of the draw: position + 2).
     int pick_c = 0;                                          // > 0: the window's picks from the best pick_c logits of each row (head_best)
@@ -2983,18 +2985,19 @@ struct Engine {
             i += P;
         }
     }
-    // Writes after `text` (the prompt, already read with spec_read and its logits on the host) up to `most` tokens, or
-    // to the end token if stop_end; out the written tokens, at when each became known (s from t0).
-    template <class F, class G> void spec_write(std::vector<int> text, int most, bool stop_end, F &&pick, G &&pickc, std::vector<int> &out, std::vector<double> &at, std::chrono::steady_clock::time_point t0) {
+    // Writes after `text` (the prompt, already read with spec_read and its logits on the host): each token as it becomes
+    // known to emit, which says whether to go on. Ends too where the context has no room for another round.
+    template <class F, class G, class E> void spec_write(std::vector<int> text, F &&pick, G &&pickc, E &&emit) {
+        const auto t0 = std::chrono::steady_clock::now();
         const auto tnow = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
         const auto ms = [&](double a) { return (tnow() - a) * 1e3; };
         CopyDraft cd; cd.MIN = std::max(copy_min, 2);
-        const auto put = [&](int t) -> bool { if ((int)out.size() >= most) return false; out.push_back(t); at.push_back(tnow()); text.push_back(t); return !(stop_end && t == 2) && (int)out.size() < most; };
+        const auto put = [&](int t) -> bool { text.push_back(t); return emit(t); };
         int a = pick(hlogits, (uint64_t)(n_seen + 1)); if (!put(a)) return;
         while (true) {
             const int L = n_seen;                            // the anchor a is at position L; the trunk has read 0 .. L - 1
             const double r0 = sp_clock(); if (sp_rec.empty()) for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i];
-            if (L + bVR + 1 >= ctx) die("--spec: the context of %d is full", ctx);
+            if (L + bVR + 1 >= ctx) { fprintf(stderr, "m5: --spec: the context of %d is full\n", ctx); return; }
             int tok[bVR] = {a}, n = 0, plen = 0, pc[bVR]; float conf[3] = {0, 0, 0}; bool copy = false;
             // the copy: where the text's last tokens stood before, the three after them
             const bool paused = gpause > 0; if (paused) { --gpause; ++sp_paused; }
@@ -3220,7 +3223,10 @@ int main(int argc, char **argv) {
     };
     if (spec && greedy > 0) {
         if (!host_head) e.pick_c = temp <= 0 ? 1 : top_k >= 1 && top_k <= 64 ? top_k : 0;   // the window's head on the card where the pick needs at most 64 logits
-        e.spec_write(prompt, greedy, stop_end, pick, pickc, out, at, tp);
+        e.spec_write(prompt, pick, pickc, [&](int t) -> bool {
+            if ((int)out.size() >= greedy) return false;
+            out.push_back(t); at.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - tp).count());
+            return !(stop_end && t == 2) && (int)out.size() < greedy; });
         fprintf(stderr, "m5: spec: %lld rounds, %lld words (%.2f a round); windows of 1, 2, 4: %lld, %lld, %lld; the copy %lld rounds, %lld words; %lld drafts; %lld rounds paused by the guard; ms a round: drafting %.2f, the window %.2f, the drafter's rows %.2f\n",
             e.sp_rounds, e.sp_words, (double)e.sp_words / std::max(e.sp_rounds, 1LL), e.sp_win[1], e.sp_win[2], e.sp_win[4], e.sp_copy, e.sp_copy_words, e.sp_drafts, e.sp_paused, e.sp_tdraft / std::max(e.sp_rounds, 1LL), e.sp_tver / std::max(e.sp_rounds, 1LL), e.sp_thist / std::max(e.sp_rounds, 1LL));
         if (!e.sp_rec.empty()) {                               // ms a round in parts, over all and by fifths of the rounds

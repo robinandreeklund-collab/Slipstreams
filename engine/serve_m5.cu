@@ -8,8 +8,11 @@
 // A request that arrives while another is written waits its turn. Nothing of an earlier request is kept: every
 // prompt is read from its first token.
 //
-// Greedy unless the request names a temperature above zero; then the host draws from the logits, which lie in
-// memory the card and the host share (temperature, top_k, top_p, seed).
+// Greedy unless the request names a temperature above zero; then a draw (temperature, top_k, top_p, seed): the top_k
+// largest logits (all where top_k is 0), divided by the temperature, their softmax, the smallest set of them whose
+// chances reach top_p, drawn with the draw of the token's own index (a hash of the seed and the index), so that a reply
+// written with drafts (--spec) is the reply written a token at a time. Where top_k is 1 to 64 (and greedily) the card
+// keeps the logits and gives the host only the best of them (--host-head: all logits to the host, as before).
 //
 // --expert-use <file>: the record of which experts are chosen, read at the start to fill the card and written after
 // every request, so that a start is filled from what the server was asked and not from a text chosen beforehand.
@@ -30,7 +33,7 @@ using clk = std::chrono::steady_clock;
 static double ms(clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
 
 struct Server5 {
-    Shared sh; Tok tok; m5::Engine e; int ctx = 0; long long ncalls = 0; bool keep_use = true;
+    Shared sh; Tok tok; m5::Engine e; int ctx = 0; long long ncalls = 0; bool keep_use = true, spec = false, host_head = false;
     std::vector<Outgoing> pend;
 
     struct Run {
@@ -38,23 +41,28 @@ struct Server5 {
         Utf8Stream u8; std::string acc[2]; std::vector<ChatM5::Call> calls; int ncall = 0;   // acc: reasoning, content
     };
 
-    // ---- the next token from the logits on the host
-    int pick(const Samp &sp, bool warm, std::mt19937_64 &rng) {
-        const float *h = e.hlogits; const int n = m5::nV;
-        const int best = e.first_choice();                   // the largest, equal values by the lower index; the card's own when the logits stayed there
+    // ---- the next token: from the best C logits of a row (the higher first, equal values by the lower index), or all
+    static int draw(const float *v, const int *id, int C, const Samp &sp, bool warm, uint64_t ix) {
+        if (!warm || !(sp.temp > 0.0f)) return id[0];
+        const int k = sp.top_k > 0 ? std::min(sp.top_k, C) : C; std::vector<double> pr(k); double z = 0;
+        for (int i = 0; i < k; ++i) { pr[i] = std::exp(((double)v[i] - v[0]) / sp.temp); z += pr[i]; }
+        int m = 0; double acc = 0; while (m < k) { acc += pr[m] / z; ++m; if (acc >= sp.top_p) break; }
+        double zm = 0; for (int i = 0; i < m; ++i) zm += pr[i];
+        uint64_t x = (uint64_t)sp.seed + 0x9e3779b97f4a7c15ULL * ix;   // splitmix64 of the seed and the token's index
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL; x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL; x ^= x >> 31;
+        const double u = (double)(x >> 11) * 0x1.0p-53 * zm; double cum = 0;
+        for (int i = 0; i < m; ++i) { cum += pr[i]; if (u < cum) return id[i]; }
+        return id[m - 1];
+    }
+    static int drawn_c(const Samp &sp, bool warm) { return !warm || !(sp.temp > 0.0f) ? 1 : sp.top_k >= 1 && sp.top_k <= 64 ? sp.top_k : 0; }
+    // from all the logits on the host (h): the same draw, its candidates sorted on the host
+    static int draw_all(const float *h, const Samp &sp, bool warm, uint64_t ix) {
+        const int n = m5::nV; int best = 0; for (int i = 1; i < n; ++i) if (h[i] > h[best]) best = i;
         if (!warm || !(sp.temp > 0.0f)) return best;
-        if (!e.logits_host) { fprintf(stderr, "[serve] a draw was asked for and the logits are on the card\n"); return best; }
-        // Temperature, then the top_k largest, then the smallest set of them whose share reaches top_p.
-        static std::vector<std::pair<float, int>> c; c.clear();
-        const float inv = 1.0f / sp.temp, mx = h[best];
-        for (int i = 0; i < n; ++i) { const float z = (h[i] - mx) * inv; if (z > -30.0f) c.push_back({z, i}); }
-        std::sort(c.begin(), c.end(), [](const std::pair<float, int> &a, const std::pair<float, int> &b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
-        if (sp.top_k > 0 && (int)c.size() > sp.top_k) c.resize(sp.top_k);
-        double all = 0; for (auto &v : c) all += std::exp((double)v.first);
-        if (sp.top_p < 1.0f) { double acc = 0; size_t k = 0; while (k < c.size()) { acc += std::exp((double)c[k].first); ++k; if (acc >= sp.top_p * all) break; } c.resize(k); all = acc; }
-        double u = std::uniform_real_distribution<double>(0.0, 1.0)(rng) * all;
-        for (auto &v : c) { u -= std::exp((double)v.first); if (u <= 0) return v.second; }
-        return c.back().second;
+        const int k = sp.top_k > 0 ? std::min(sp.top_k, n) : n; static std::vector<int> c; c.resize(n); for (int i = 0; i < n; ++i) c[i] = i;
+        std::partial_sort(c.begin(), c.begin() + k, c.end(), [&](int a, int b) { return h[a] > h[b] || (h[a] == h[b] && a < b); });
+        static std::vector<float> v; v.resize(k); for (int i = 0; i < k; ++i) v[i] = h[c[i]];
+        return draw(v.data(), c.data(), k, sp, warm, ix);
     }
 
     // ---- replies (the forms of serve_q4.cu)
@@ -149,12 +157,11 @@ struct Server5 {
         Run r; r.job = job; r.t0 = clk::now();
         ChatM5 cq(tok); ChatM5::Stream st(cq);
         if (job->chat) { std::vector<ChatM5::Stream::Piece> ps; for (int v : job->prefix) st.push(v, ps); }   // a reply the model goes on writing: where it stands, nothing of it sent again
-        std::mt19937_64 rng(job->sp.seed);
-        e.pick_now = !(job->warm && job->sp.temp > 0.0f);     // a draw with a temperature needs the logits on the host
-        e.reset(); e.forward(job->prompt, "", false);
-        const char *why = "length";
-        for (;;) {
-            const int t = pick(job->sp, job->warm, rng);
+        const Samp sp = job->sp; const bool warm = job->warm; const int C = host_head ? 0 : drawn_c(sp, warm);
+        e.pick_now = false;                                   // the first token after the prompt from the logits on the host
+        const char *why = "length"; bool left = false;
+        // a token: emitted, streamed; false when the reply ends
+        const auto emit = [&](int t) -> bool {
             if (!r.produced) r.t1 = clk::now();
             ++r.produced; r.ids.push_back(t);
             const bool eos = tok.is_eos(t) && !job->ignore_eos;
@@ -163,10 +170,27 @@ struct Server5 {
                 else { std::string b, piece; if (!tok.is_special(t)) tok.bytes(t, b); r.u8.push(b, piece); text(r, 1, piece); }
             }
             send();
-            if (eos) { why = "stop"; break; }
-            if (r.produced >= job->max_tokens || e.n_seen >= ctx) break;
-            if (job->cancelled) { fprintf(stderr, "[serve] %s: the client left after %d tokens\n", job->id.c_str(), r.produced); return; }
-            e.forward({t}, "", false);
+            if (eos) { why = "stop"; return false; }
+            if (r.produced >= job->max_tokens || e.n_seen + 1 >= ctx) return false;
+            if (job->cancelled) { fprintf(stderr, "[serve] %s: the client left after %d tokens\n", job->id.c_str(), r.produced); left = true; return false; }
+            return true;
+        };
+        e.reset();
+        if (spec) {
+            e.spec_reset(); e.pick_c = C; e.spec_read(job->prompt);
+            e.spec_write(job->prompt, [&](const float *h, uint64_t ix) { return draw_all(h, sp, warm, ix); },
+                         [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit);
+            if (left) return;
+            fprintf(stderr, "[serve] %s: %lld rounds, %.2f words a round; windows of 1, 2, 4: %lld, %lld, %lld; the copy %lld rounds; %lld rounds paused\n", job->id.c_str(),
+                    e.sp_rounds, (double)e.sp_words / std::max(e.sp_rounds, 1LL), e.sp_win[1], e.sp_win[2], e.sp_win[4], e.sp_copy, e.sp_paused);
+        } else {
+            e.forward(job->prompt, "", false);
+            int t = draw_all(e.hlogits, sp, warm, (uint64_t)(e.n_seen + 1));
+            while (emit(t)) {
+                if (C > 0) { e.step(t, false); e.head_best(1, C); t = draw(e.hcv, e.hci, C, sp, warm, (uint64_t)(e.n_seen + 1)); }
+                else { e.forward({t}, "", false); t = draw_all(e.hlogits, sp, warm, (uint64_t)(e.n_seen + 1)); }
+            }
+            if (left) return;
         }
         if (job->chat) { std::vector<ChatM5::Stream::Piece> ps; st.end(ps); pieces(r, ps); }
         else { std::string piece; r.u8.push("", piece, true); text(r, 1, piece); }
@@ -216,6 +240,9 @@ int main(int argc, char **argv) {
         else if (a == "--merge") sv.e.merge = true;            // the read and the norm as one launch: no quicker
         else if (a == "--gdp-old") sv.e.gdp_rec = false;       // the GDP state kernel with the waits, to set the new one against
         else if (a == "--ids" && i + 1 < argc) script = argv[++i];
+        else if (a == "--spec") { sv.spec = true; sv.e.mtp_on = true; }   // write with drafts: the drafter (the release's MTP block) and the copy of earlier text
+        else if (a == "--copy-min" && i + 1 < argc) sv.e.copy_min = atoi(argv[++i]);
+        else if (a == "--host-head") sv.host_head = true;      // every token's logits to the host, as before
         else if (isdigit((unsigned char)a[0])) port = atoi(a.c_str());
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
     }
@@ -229,7 +256,7 @@ int main(int argc, char **argv) {
     { ChatM5 cq(sv.tok); if (!cq.has_tokens()) { fprintf(stderr, "%s/tok.bin lacks a control token of the chat protocol\n", argv[1]); return 1; } }
     const auto t0 = clk::now();
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));
-    sv.e.load(argv[1], "", false); sv.e.setup(sv.ctx); if (warm_g) sv.e.warm_graphs();
+    sv.e.load(argv[1], "", false); sv.e.setup(sv.ctx + (sv.spec ? m5::bVR + 2 : 0)); if (sv.spec) { sv.e.scr_on = true; sv.e.screen_make(); } if (warm_g) sv.e.warm_graphs();
     fprintf(stderr, "[serve] ready in %.1f s: one request at a time, context %d\n", ms(t0, clk::now()) / 1e3, sv.ctx);
     if (!script.empty()) {
         std::ifstream f(script); std::string line; int n = 0;
@@ -255,8 +282,8 @@ int main(int argc, char **argv) {
     {
         cudaDeviceProp pr; int dev = 0; CK(cudaGetDevice(&dev)); CK(cudaGetDeviceProperties(&pr, dev));
         char b[512];
-        snprintf(b, sizeof b, "{\"model\":\"%s\",\"format\":\"the release's own\",\"hidden\":%d,\"vocab\":%d,\"context\":%d,\"slots\":1,\"drafter\":false,"
-                 "\"device\":\"%s\",\"multiprocessors\":%d,\"memory_gb\":%.1f}", MODEL, m5::nD, m5::nV, sv.ctx, pr.name, pr.multiProcessorCount, pr.totalGlobalMem / 1073741824.0);
+        snprintf(b, sizeof b, "{\"model\":\"%s\",\"format\":\"the release's own\",\"hidden\":%d,\"vocab\":%d,\"context\":%d,\"slots\":1,\"drafter\":%s,"
+                 "\"device\":\"%s\",\"multiprocessors\":%d,\"memory_gb\":%.1f}", MODEL, m5::nD, m5::nV, sv.ctx, sv.spec ? "true" : "false", pr.name, pr.multiProcessorCount, pr.totalGlobalMem / 1073741824.0);
         net.info = b;
     }
     if (!net.open(port)) { fprintf(stderr, "cannot listen on 127.0.0.1:%d (error %d)\n", port, WSAGetLastError()); return 1; }
