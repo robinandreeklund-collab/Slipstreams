@@ -157,11 +157,20 @@ __device__ __forceinline__ float e4m3_rne(float x) {
     return rintf(x / step) * step;
 }
 // The value of an E4M3 byte: sign, 4 exponent bits (bias 7), 3 mantissa bits; exponent 0 is subnormal (steps of 2^-9).
-__device__ __forceinline__ float e4m3_val(uint32_t b) {       // the bits of the float32 are put together: (1 + m / 8) 2^(e - 7), or m 2^-9 when e is 0
+__device__ __forceinline__ float e4m3_bits(uint32_t b) {       // the bits of the float32 are put together: (1 + m / 8) 2^(e - 7), or m 2^-9 when e is 0
     const uint32_t e = (b >> 3) & 15u, m = b & 7u;
     const uint32_t n = e ? ((e + 120u) << 23) | (m << 20) : fbits((float)m * bitsf((127u - 9u) << 23));
     return bitsf(n | ((b & 0x80u) << 24));
 }
+// -DM5_E4TAB: the 256 values from a table on the card, filled at the start by e4m3_bits itself: the same floats, one load
+// in place of the bit work.
+#ifdef M5_E4TAB
+__device__ float e4tab[256];
+__device__ __forceinline__ float e4m3_val(uint32_t b) { return e4tab[b & 255u]; }
+__global__ void k_e4tab() { e4tab[threadIdx.x] = e4m3_bits(threadIdx.x); }
+#else
+__device__ __forceinline__ float e4m3_val(uint32_t b) { return e4m3_bits(b); }
+#endif
 // An E8M0 scale byte is the float32 exponent field of the power of two it stands for: 2^(byte - 127), byte 1 .. 254.
 __device__ __forceinline__ float e8m0_val(uint32_t b) { return bitsf(b << 23); }
 // FP4 E2M1 by code, bit 3 is the sign.
@@ -732,6 +741,49 @@ __global__ void k_gdp_rec(float *S, const float *pre0, const float *c0, float *o
     }
     for (int i = 0; i < gK / gRT; ++i) row[jt + i * gRT] = r[i];
 }
+// One position, one launch: the three keys' and the query's norms at once (gNP threads each, the parts of
+// gdp_rnorm), three barriers in all, then k_gdp_rec's recurrence out of shared memory. k_gdp's numbers.
+static_assert((gHH + 1) * gNP <= BT, "the norms' parts fit a block");
+__global__ void k_gdp1(float *S, const float *c, const float *decay, const float *beta, const float *alog, const float *dtb,
+                       float *o, float oscale, int bf) {
+    __shared__ lin_t part[(gHH + 1) * gNP];
+    __shared__ float kn[(gHH + 1) * gK], rn[gHH + 1];
+    const int h = blockIdx.x, t = threadIdx.x, v = t / gRT, jt = t % gRT, lane0 = (t & 31) - jt;
+    float *row = S + ((size_t)h * gV + v) * gK;
+    float r[gK / gRT];
+    for (int i = 0; i < gK / gRT; ++i) r[i] = row[jt + i * gRT];
+    const float *zs[gHH + 1];
+    for (int j = 0; j < gHH; ++j) zs[j] = c + gQ + (size_t)(h * gHH + j) * gK;
+    zs[gHH] = c + (size_t)h * gK;
+    if (t < (gHH + 1) * gNP) {
+        const float *z = zs[t / gNP]; const int t0 = t % gNP;
+        lin_t a = 0;
+        for (int i = t0; i < gK; i += gNP) a += (lin_t)z[i] * (lin_t)z[i];
+        part[t] = a;
+    }
+    __syncthreads();
+    if (t <= gHH) { lin_t q = 0; for (int i = 0; i < gNP; ++i) q += part[t * gNP + i]; rn[t] = 1.0f / sqrtf((float)q + 1e-6f); }
+    __syncthreads();
+    for (int i = t; i < (gHH + 1) * gK; i += BT) kn[i] = zs[i / gK][i % gK] * rn[i / gK];
+    __syncthreads();
+    const float sp_in = decay[h] + dtb[h];
+    const float sp = sp_in > 20.0f ? sp_in : (float)log1p((double)(float)exp((double)sp_in));
+    const float ld = -(float)exp((double)alog[h]) * sp;
+    const float g = (float)exp((double)ld);
+    for (int i = 0; i < gK / gRT; ++i) r[i] = r[i] * g;
+    for (int j = 0; j <= gHH; ++j) {
+        const float *k1 = kn + (size_t)j * gK + jt;
+        lin_t a = 0;
+        for (int i = 0; i < gK / gRT; ++i) a += (lin_t)r[i] * (lin_t)k1[i * gRT];
+        lin_t d = 0;
+        for (int i = 0; i < gRT; ++i) d += __shfl_sync(0xffffffffu, a, lane0 + i);
+        if (j < gHH) {
+            const float br = sigm(beta[h * gHH + j]) * (c[gQ + gKK + (size_t)(h * gHH + j) * gV + v] - (float)d);
+            for (int i = 0; i < gK / gRT; ++i) r[i] = r[i] + br * k1[i * gRT];
+        } else if (!jt) o[h * gV + v] = bf16r((float)d * oscale, bf);
+    }
+    for (int i = 0; i < gK / gRT; ++i) row[jt + i * gRT] = r[i];
+}
 // The output gate and the grouped norm, one block per head: z = o * silu(gate); y = R(z * rsqrt(mean(z^2) + eps) * w).
 __global__ void k_gdp_gate(const float *o, const float *gate, const float *w, float *y, int bf) {
     __shared__ lin_t sh[BT];
@@ -1065,10 +1117,10 @@ struct Engine {
         else die("%s: a matrix stored as kind %d", w.name.c_str(), w.kind);
         return L;
     }
-    // --gdp-i8, --head-i8: AN EXPERIMENT, never the default and not a format of the release. The GDP mixers' seven BF16
+    // The default since step 16, not a format of the release (--gdp-bf16, --head-bf16 give the release's 16 bits). The GDP mixers' seven BF16
     // matrices, or the head, are re-coded on the card at the start as whole numbers of 8 bits with a scale per row and
     // 32 columns (k_i8pack), and the BF16 copy leaves the card. No weight file is written or read for it.
-    bool gdp_i8 = false, head_i8 = false; double i8_from = 0, i8_to = 0;
+    bool gdp_i8 = true, head_i8 = true; double i8_from = 0, i8_to = 0;
     Lin to_i8(const std::string &p, Lin L) {
         if (L.kind != W_BF16) return L;
         Rec &w = rec(p + ".weight"); const size_t n = (size_t)L.rows * L.cols;
@@ -1095,6 +1147,9 @@ struct Engine {
     template <class T> T *card(size_t n, bool zero = false) { T *p; CK(cudaMalloc((void **)&p, std::max<size_t>(n, 1) * sizeof(T))); if (zero) CK(cudaMemset(p, 0, std::max<size_t>(n, 1) * sizeof(T))); return p; }
 
     void load(const std::string &dir, const std::string &release_arg, bool verify) {
+#ifdef M5_E4TAB
+        k_e4tab<<<1, 256>>>(); CK(cudaDeviceSynchronize());
+#endif
         if (!pack.open(dir + "\\m5.bin")) die("cannot open %s\\m5.bin", dir.c_str());
         const uint8_t *p = pack.p;
         if (pack.n < 4096 || memcmp(p, "SLIPM5\0\0", 8) || rd<uint32_t>(p + 8) != 1) die("%s\\m5.bin is not a version 1 pack of this model", dir.c_str());
@@ -1199,7 +1254,7 @@ struct Engine {
         }
         rd_out = read_f("wide_residual_readout.read_logit"); norm_out = vec("norm.weight", nD); head = lin("output", nV, nD);
         if (head_i8) head = to_i8("output", head);
-        if (i8_to > 0) fprintf(stderr, "m5: AN EXPERIMENT, not the release's format: %s%s%s as whole numbers of 8 bits, %.2f GB in place of %.2f GB of BF16\n", gdp_i8 ? "the GDP mixers' matrices" : "", gdp_i8 && head_i8 ? " and " : "", head_i8 ? "the head" : "", i8_to / 1e9, i8_from / 1e9);
+        if (i8_to > 0) fprintf(stderr, "m5: %s%s%s as whole numbers of 8 bits, %.2f GB in place of %.2f GB of BF16\n", gdp_i8 ? "the GDP mixers' matrices" : "", gdp_i8 && head_i8 ? " and " : "", head_i8 ? "the head" : "", i8_to / 1e9, i8_from / 1e9);
         oscale = (float)pow((double)gK, -0.5); ascale = (float)pow((double)aHD, -0.5); iscale = (float)(pow((double)iD, -0.5) * pow((double)iH, -0.5));
     }
 
@@ -1358,7 +1413,8 @@ struct Engine {
         { MulSet m; madd(m, B.wq, x, qkv, true); madd(m, B.wk, x, qkv + gQ, true); madd(m, B.wv, x, qkv + gQ + gKK, true);
           madd(m, B.wgate, x, gate, true); madd(m, B.wdecay, x, dec, true); madd(m, B.wbeta, x, bet, true); mrun(m); } tk(T_GDPIN);
         k_conv<<<grid(gC), BT, 0, sm>>>(B.hist, qkv, B.cw, cv, bf);
-        k_gdp<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf);
+        if (gdp_rec) k_gdp1<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf);
+        else k_gdp<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf);
         k_gdp_gate<<<gH, BT, 0, sm>>>(go, gate, B.onorm, gy, bf); tk(T_GDPST);
         mul(B.wo, gy, u, true);
     }
@@ -1763,6 +1819,8 @@ int main(int argc, char **argv) {
             e.eforce.resize(sz / 4); e.eforce_n = n; if (fread(e.eforce.data(), 4, sz / 4, f) != (size_t)(sz / 4)) die("short read of %s", argv[i]); fclose(f);
         }
         else if (a == "--gdp-i8") e.gdp_i8 = true;
+        else if (a == "--gdp-bf16") e.gdp_i8 = false;         // the release's own 16 bits
+        else if (a == "--head-bf16") e.head_i8 = false;
         else if (a == "--head-i8") e.head_i8 = true;
         else if (a == "--batch-max" && i + 1 < argc) e.bmax = atoi(argv[++i]);   // the widest batch (a power of two up to 32): how a width costs
         else if (a == "--batch-min" && i + 1 < argc) e.bsmall = std::max(2, atoi(argv[++i]));

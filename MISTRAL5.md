@@ -484,6 +484,39 @@ the step, width 32 and width 4, with the clocks on:
 
 The forecast for width 4 was missed: there the two launches a layer weigh more than the recurrence.
 
+### Step 16: 8 bits the default, the rule's addition, the GDP state of a single token (2026-12-20, 13:34 to 13:52)
+
+THE RULE'S ADDITION, the user's decision of 2026-12-20 (given through the lead session): a build is also accepted
+when, with rounding off, every position that differs from the reference is traced to a choice of experts whose keys
+are equal to the last digits of a float32, and the engine with the reference's choices forced gives 100 %. With
+that, whole numbers of 8 bits in the GDP mixers and the head are THE DEFAULT (3.12 GB in place of 5.56 GB); the
+release's 16 bits are behind `--gdp-bf16 --head-bf16`. It is not a format of the release: a scale per row and 32
+columns, made on the card at the start from the release's BF16.
+
+The checks for the default, GDP mixers and head together:
+- rounding on: the same bits as step 14's measured run, so its measure stands: 94.96 % (93.86 to 95.39), KLD
+  0.00926 on the 912 text, inside the reference's own span; 98.49 % (98.37 to 98.68), KLD 0.00760 on the long text,
+  above it.
+- rounding off, 912 text, against a reference with the same coding: 910 of 912; with the reference's choices
+  forced 912 of 912, and the file changed the choice at one place, layer 6 position 512 (keys 6e-8 apart).
+- rounding off, long text: parts 1 and 2 are 668 of 668 and 667 of 667. PARTS 3 AND 4 ARE NOT RUN YET: the disk was
+  full and the engine could not write its dump. (GDP mixers alone in 8 bits: 2,645 of 2,645, step 15.)
+
+`k_gdp1`, the state of one token in one launch with three barriers (the four norms at once, the row in registers):
+the same bits as the old kernel on the 912 text one token at a time, which are the batched read's bits.
+`-DM5_E4TAB`, a table for the E4M3 values in place of the bit work: the same bits and no gain (121.6 to 122.2
+against 121.2 to 122.1; forecast 1 to 3 more): the decode is not what the E4M3 products wait for. Left out.
+
+Over HTTP, one request at a time, tok/s, the card alone (13:44 to 13:47):
+
+| | asked again | a new question |
+|---|---|---|
+| the default: 8 bits, k_gdp1 | 121.2 to 122.1 | 92.8 to 112.0 |
+| with the old state kernel (`--gdp-old`) | 113.9 to 115.9 | 88.7 to 107.9 |
+| 16 bits (`--gdp-bf16 --head-bf16`), k_gdp1 | 103.9 to 105.9 | 82.5 to 90.6 |
+
+Forecast: 118 to 122 and 98 to 108. The other engine's own number is 204.
+
 ### Where the other engine's factor comes from: bytes read (2026-12-20)
 
 Counted in bytes of weights read, a single token reads 4.4 GB (GDP mixers 2.0 GB as 8 bits, the E4M3 linears 0.7,

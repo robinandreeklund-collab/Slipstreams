@@ -191,8 +191,11 @@ int main(int argc, char **argv) {
         if (a == "--expert-use" && i + 1 < argc) sv.e.use_file = argv[++i];
         else if (a == "--no-lock") sv.e.lock_experts = false;
         else if (a == "--use-fixed") sv.keep_use = false;      // the record is read and never written: for a run whose questions must not shape the next start (a test suite)
-        else if (a == "--gdp-i8") sv.e.gdp_i8 = true;          // experiments of m5.cu, never the default
+        else if (a == "--gdp-i8") sv.e.gdp_i8 = true;          // the default since step 16
+        else if (a == "--gdp-bf16") sv.e.gdp_i8 = false;       // the release's own 16 bits
+        else if (a == "--head-bf16") sv.e.head_i8 = false;
         else if (a == "--head-i8") sv.e.head_i8 = true;
+        else if (a == "--gdp-old") sv.e.gdp_rec = false;       // the GDP state kernel with the waits, to set the new one against
         else if (a == "--ids" && i + 1 < argc) script = argv[++i];
         else if (isdigit((unsigned char)a[0])) port = atoi(a.c_str());
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
