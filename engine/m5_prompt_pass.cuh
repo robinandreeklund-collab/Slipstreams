@@ -124,7 +124,7 @@ struct LongRead {
         else if (l0.kind == W_BF16) k_prod<P_BF16, false, false, true><<<grid, 256, 0, sm>>>(lots, i, nullptr, nullptr, cb, nullptr, 0, round, nullptr, nullptr, pp);
         else die("a matrix stored in a form the long read does not have");
     }
-    const bool sel512 = getenv("M5_SEL512") && atoi(getenv("M5_SEL512")) != 0;   // M5_SEL512=1: from 32,768 keys the choice takes 512 threads a block (the same ids)
+    const bool sel512 = !getenv("M5_SEL512") || atoi(getenv("M5_SEL512")) != 0;   // from 32,768 keys the choice takes 512 threads a block (the same ids; 1.33 times at 64K); M5_SEL512=0 keeps 256
     const bool sel3 = getenv("M5_SEL3") && atoi(getenv("M5_SEL3")) != 0;   // M5_SEL3=1: the indexer's choice by k_iselect3 (the same ids)
     const bool sel2 = getenv("M5_SEL2") && atoi(getenv("M5_SEL2")) != 0;   // M5_SEL2=1: the indexer's choice by k_iselect2 (the same ids)
     const bool one_launch = getenv("M5_GONE") && atoi(getenv("M5_GONE")) != 0;   // M5_GONE=1: the GDP block's five products in one launch: the same bits, measured 1.6 % slower (307.8 against 303.0 ms at 16,384)
