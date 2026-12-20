@@ -1828,6 +1828,13 @@ struct Engine {
         double tot = 0; const int nB = nG + nA, n = n_seen;
         fprintf(stderr, "m5: bench after %d tokens: %d GDP mixers, %d attention blocks, %d expert layers, %d dense\n", n, nG, nA, nM, nD1);
         bench1("read and norm", nB + 2 * nM + nD1 + 1, tot, [&] { read_norm(G->rd_a, G->norm_a, x); });
+        double small = 0;                                    // the small kernels the trace of a written token pointed at, each by itself; the counts are the trace's
+        bench1("small: a norm (k_rms)", 129, small, [&] { k_rms<<<1, BT, 0, sm>>>(x, G->norm_a, x, nD, eps, bf); });
+        if (A) {
+            bench1("small: a layer norm (k_lnorm)", 2 * nA, small, [&] { k_lnorm<<<1, BT, 0, sm>>>(x, A->iqn_w, A->iqn_b, qin, nD, ieps, bf); });
+            bench1("small: fp8 of four groups (k_pow2fp8)", 4 * nA, small, [&] { k_pow2fp8<<<gridw(iH), BT, 0, sm>>>(iqb, iqb, iqs, iH * iD, iD, 0, nullptr); });
+            bench1("small: indexer logits (k_ilog)", nA, small, [&] { k_ilog<<<grid((size_t)abucket * iH), BT, 0, sm>>>(iqb, iwb, A->IK, dpos, ilog); });
+        }
         bench1("write", nB + nM + nD1, tot, [&] { k_write<<<grid(nD), BT, 0, sm>>>(st, u, G->wr_a, G->ret_a, bf); });
         if (G) {
             bench1("gdp wq", nG, tot, [&] { mul(G->wq, x, qkv, true); });
