@@ -935,3 +935,20 @@ of 2 224.0 and 226.6 tok/s, 262.1 and 262.2 with it; of 4 292.6 and 291.6, 343.8
 **The router's input recorded** (`--router-record`, a record): 2,645 positions of the long text, 28 layers, 455 MB as
 BF16; none of the 227,512,320 values was not BF16 already. With it the next layer's router run on it, a guess one
 layer ahead, and the host's own choice, in 60 s.
+
+**The drafter in the engine, a token at a time** (`--mtp`, `--mtp-check`), against tools/m5_mtp.py given the engine's
+own trunk states. Rounding off: the first step's state within 4.8e-7 of the largest value (1.6e-6 at the worst
+position), not the same bits (the sums' order); the drafts at depth 1, 2, 3 the facit's at 282 of 283, 281 of 282,
+280 of 281. Rounding on: 283 of 283, 281 of 282, 272 of 281 on the own answer; 909 of 911, 896 of 910, 877 of 909 on
+the 912-token text. Its experts share the places: 0.27 to 0.47 of a step's ten were not on the card and were fetched.
+
+**The drafter on the trunk's own greedy text** (300 answer tokens each, every position a round, n drafts fixed):
+
+| question | draft 1 | draft 2 | draft 3 | words a round, n = 1 | n = 2 | n = 3 |
+|---|---|---|---|---|---|---|
+| conversation: why the sky is blue | 68.7 % | 53.9 % | 44.5 % | 1.69 | 2.06 | 2.22 |
+| conversation: a week in Japan | 57.6 % | 46.2 % | 40.5 % | 1.58 | 1.84 | 1.95 |
+| JSON, three books | 73.4 % | 72.5 % | 68.4 % | 1.73 | 2.27 | 2.63 |
+| a Python function over a CSV | 79.1 % | 71.5 % | 70.8 % | 1.79 | 2.36 | 2.76 |
+
+(draft 2 and 3: of the rounds where the drafts before stood.)
