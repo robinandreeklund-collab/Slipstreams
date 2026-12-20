@@ -58,6 +58,7 @@ struct LongRead {
     // R: the most positions a piece. false: this engine's formats or memory are not the long read's.
     int widest = 0; size_t fixed = 0; Refill refill; enum { ALL_FIRST, BEHIND, AS_NEEDED };
     bool prepare(int R) {
+        feed.wait_each = getenv("M5_SERIAL") && atoi(getenv("M5_SERIAL")) != 0;   // a probe: every copy of experts alone, the card doing nothing else
         if (!(e.bf && e.act_quant && e.kv_quant && e.fp8_kv && e.fp8_idx && e.gdp_i8) || !e.ebase || !e.lock_experts) return false;
         size_t f0, f1, all; CK(cudaMemGetInfo(&f0, &all)); widest = (R + bR - 1) / bR * bR; int nx = 0, mats = 0;
         for (const Block &B : e.blocks) { extra.push_back(B.gdp ? joint(B.wdecay, &B.wbeta) : B.index == 1 ? joint(B.iw, nullptr) : Lin()); nx += B.ffn == 2; }
