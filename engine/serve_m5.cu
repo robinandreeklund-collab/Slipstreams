@@ -41,8 +41,9 @@ struct Server5 {
     // ---- the next token from the logits on the host
     int pick(const Samp &sp, bool warm, std::mt19937_64 &rng) {
         const float *h = e.hlogits; const int n = m5::nV;
-        int best = 0; for (int i = 1; i < n; ++i) if (h[i] > h[best]) best = i;   // equal values: the lower index
+        const int best = e.first_choice();                   // the largest, equal values by the lower index; the card's own when the logits stayed there
         if (!warm || !(sp.temp > 0.0f)) return best;
+        if (!e.logits_host) { fprintf(stderr, "[serve] a draw was asked for and the logits are on the card\n"); return best; }
         // Temperature, then the top_k largest, then the smallest set of them whose share reaches top_p.
         static std::vector<std::pair<float, int>> c; c.clear();
         const float inv = 1.0f / sp.temp, mx = h[best];
@@ -149,6 +150,7 @@ struct Server5 {
         ChatM5 cq(tok); ChatM5::Stream st(cq);
         if (job->chat) { std::vector<ChatM5::Stream::Piece> ps; for (int v : job->prefix) st.push(v, ps); }   // a reply the model goes on writing: where it stands, nothing of it sent again
         std::mt19937_64 rng(job->sp.seed);
+        e.pick_now = !(job->warm && job->sp.temp > 0.0f);     // a draw with a temperature needs the logits on the host
         e.reset(); e.forward(job->prompt, "", false);
         const char *why = "length";
         for (;;) {
@@ -185,7 +187,7 @@ struct Server5 {
 
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: serve-m5 <packed dir> [port] [--expert-use <file>] [--no-lock] [--ids <file>]\n"); return 2; }
-    static Server5 sv; int port = 8213; std::string script; sv.e.lock_experts = true; bool row = false;
+    static Server5 sv; int port = 8213; std::string script; sv.e.lock_experts = true; bool row = false, warm_g = true;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--expert-use" && i + 1 < argc) sv.e.use_file = argv[++i];
@@ -203,6 +205,8 @@ int main(int argc, char **argv) {
         else if (a == "--card-experts") sv.e.map_experts = sv.e.card_experts = true;   // the card chooses, places and fetches the experts
         else if (a == "--row") row = true;                     // the token's kernels in one row, the host's choice of experts: what the default is checked against
         else if (a == "--step") sv.e.rstep = true;             // the default since step 21
+        else if (a == "--card-pick") sv.e.pick_card = true;   // the first choice taken on the card, one number to the host
+        else if (a == "--cold-graphs") warm_g = false;         // the token's graphs captured where they are first needed, as before
         else if (a == "--no-step") sv.e.rstep = false;         // the write, the reads and the norms each a launch
         else if (a == "--merge") sv.e.merge = true;            // the read and the norm as one launch: no quicker
         else if (a == "--gdp-old") sv.e.gdp_rec = false;       // the GDP state kernel with the waits, to set the new one against
@@ -220,7 +224,7 @@ int main(int argc, char **argv) {
     { ChatM5 cq(sv.tok); if (!cq.has_tokens()) { fprintf(stderr, "%s/tok.bin lacks a control token of the chat protocol\n", argv[1]); return 1; } }
     const auto t0 = clk::now();
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));
-    sv.e.load(argv[1], "", false); sv.e.setup(sv.ctx);
+    sv.e.load(argv[1], "", false); sv.e.setup(sv.ctx); if (warm_g) sv.e.warm_graphs();
     fprintf(stderr, "[serve] ready in %.1f s: one request at a time, context %d\n", ms(t0, clk::now()) / 1e3, sv.ctx);
     if (!script.empty()) {
         std::ifstream f(script); std::string line; int n = 0;

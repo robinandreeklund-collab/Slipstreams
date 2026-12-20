@@ -686,6 +686,26 @@ __global__ void k_flag(uint32_t *count, uint32_t *seen) { if (threadIdx.x == 0) 
 static_assert(sizeof(EP) <= 128 && sizeof(EP) % 4 == 0, "the table of chosen experts is copied by one warp");
 // A token's embedding, from host memory the card sees, into every stream.
 __global__ void k_embed(const float *e, float *st, int *posc, int pos) { const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i == 0) *posc = pos; if (i >= nD) return; const float v = e[i]; for (int s = 0; s < nS; ++s) st[(size_t)s * nD + i] = v; }
+// The largest of the logits, equal values by the lower index (the host's rule: the first largest of one pass). A maximum
+// with that rule is the same in any order of comparison. k_top1a: a block's best of TB values; k_top1b: the best of those.
+constexpr int TB = 1024;
+__device__ __forceinline__ void top_red(float &v, int &i, float v2, int i2) { if (v2 > v || (v2 == v && i2 < i)) { v = v2; i = i2; } }
+__global__ void k_top1a(const float *lg, int n, float *bv, int *bi) {
+    __shared__ float sv[32]; __shared__ int si[32];
+    int i = blockIdx.x * TB + threadIdx.x; float v = i < n ? lg[i] : -INFINITY; if (i >= n) i = 0x7fffffff;
+    for (int o = 16; o; o >>= 1) { const float v2 = __shfl_xor_sync(0xffffffffu, v, o); const int i2 = __shfl_xor_sync(0xffffffffu, i, o); top_red(v, i, v2, i2); }
+    if ((threadIdx.x & 31) == 0) { sv[threadIdx.x >> 5] = v; si[threadIdx.x >> 5] = i; }
+    __syncthreads();
+    if (threadIdx.x == 0) { for (unsigned w = 1; w < blockDim.x / 32; ++w) top_red(v, i, sv[w], si[w]); bv[blockIdx.x] = v; bi[blockIdx.x] = i; }
+}
+__global__ void k_top1b(const float *bv, const int *bi, int n, int *tok) {   // one block of BT threads, n <= BT
+    __shared__ float sv[32]; __shared__ int si[32];
+    float v = threadIdx.x < (unsigned)n ? bv[threadIdx.x] : -INFINITY; int i = threadIdx.x < (unsigned)n ? bi[threadIdx.x] : 0x7fffffff;
+    for (int o = 16; o; o >>= 1) { const float v2 = __shfl_xor_sync(0xffffffffu, v, o); const int i2 = __shfl_xor_sync(0xffffffffu, i, o); top_red(v, i, v2, i2); }
+    if ((threadIdx.x & 31) == 0) { sv[threadIdx.x >> 5] = v; si[threadIdx.x >> 5] = i; }
+    __syncthreads();
+    if (threadIdx.x == 0) { for (unsigned w = 1; w < blockDim.x / 32; ++w) top_red(v, i, sv[w], si[w]); *tok = i; }
+}
 // The embeddings of P positions, each into the streams of its own position; the first one's position into the cell.
 __global__ void k_embed_b(const float *e, float *st, int *posc, int pos, int P) {
     const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; if (i == 0) *posc = pos; if (i >= (size_t)P * nD) return;
@@ -1296,8 +1316,9 @@ struct Engine {
         wflush();                                            // a write waiting from launches outside the graphs
         std::vector<cudaGraphExec_t> &gexec = *gx;
         if (gseg < (int)gexec.size() && gexec[gseg]) { const double t0 = htime ? now_s() : 0; CK(cudaGraphLaunch(gexec[gseg], sm)); if (htime) { hsum[4] += now_s() - t0; ++hlaunch; } gstate = 2; return false; }
-        CK(cudaStreamBeginCapture(sm, cudaStreamCaptureModeGlobal)); gstate = 1; return true;
+        tcap = now_s(); CK(cudaStreamBeginCapture(sm, cudaStreamCaptureModeGlobal)); gstate = 1; return true;
     }
+    double tcap = 0, cap_s = 0; long long ncap = 0; bool cap_log = true;   // every capture of a graph is told: it is a pause where it happens
     void gclose() {
         if (!guse || gstate == 0) return;
         if (gstate == 1) {
@@ -1306,6 +1327,8 @@ struct Engine {
             cudaGraph_t g; CK(cudaStreamEndCapture(sm, &g));
             if ((int)gexec.size() <= gseg) gexec.resize(gseg + 1, nullptr);
             CK(cudaGraphInstantiate(&gexec[gseg], g, 0)); CK(cudaGraphDestroy(g)); CK(cudaGraphLaunch(gexec[gseg], sm));
+            const double dt = now_s() - tcap; ++ncap; cap_s += dt;
+            if (cap_log) fprintf(stderr, "m5: a graph captured: %.1f ms, after %d tokens, the attention's bucket %d, key %d, part %d\n", dt * 1e3, n_seen, abucket, gkey, gseg);
         }
         ++gseg; gstate = 0;
     }
@@ -1741,6 +1764,22 @@ struct Engine {
     // The head's 262,144 logits are written on the card and brought over in one copy: a kernel that wrote them row by row
     // into the host's memory took 825 us where the same kernel writing on the card takes 540 (--head-mapped: as before).
     bool head_mapped = false; float *dlogits = nullptr;
+    // --card-pick: the first choice is taken on the card and one number comes to the host; the logits stay on the card.
+    // pick_now: what the caller asks for this request (a draw with a temperature needs the logits: the path as before).
+    // logits_host: whether the last step left its logits in hlogits; if not, its first choice is *htok.
+    bool pick_card = false, pick_now = true, logits_host = true; float *dbv = nullptr; int *dbi = nullptr, *dtok = nullptr, *htok = nullptr; long long npick = 0;
+    bool pick_on() const { return pick_card && pick_now && dumps.light() && !head_mapped && !timing && nV <= TB * BT; }
+    int first_choice() const {
+        if (!logits_host) return *htok;
+        const float *h = hlogits; int best = 0; for (int i = 1; i < nV; ++i) if (h[i] > h[best]) best = i;   // equal values: the lower index
+        return best;
+    }
+    void head_pick(const float *in) {
+        if (!dbv) { dbv = card<float>(BT); dbi = card<int>(BT); dtok = card<int>(1); void *h = nullptr; CK(cudaHostAlloc(&h, 64, cudaHostAllocDefault)); htok = (int *)h; }
+        mul(head, in, dlogits, false);
+        k_top1a<<<(nV + TB - 1) / TB, TB, 0, sm>>>(dlogits, nV, dbv, dbi); k_top1b<<<1, BT, 0, sm>>>(dbv, dbi, (nV + TB - 1) / TB, dtok);
+        CK(cudaMemcpyAsync(htok, dtok, sizeof(int), cudaMemcpyDeviceToHost, sm)); ++npick;
+    }
     void headmul(const float *in) {
         if (head_mapped) { mul(head, in, logits, false); return; }
         mul(head, in, dlogits, false); CK(cudaMemcpyAsync(hlogits, dlogits, (size_t)nV * sizeof(float), cudaMemcpyDeviceToHost, sm));
@@ -2192,7 +2231,7 @@ struct Engine {
         read_norm(rd_out, norm_out, hf); wflush();           // the read took the last write with it; a token leaves none
         dumps.dev("final_normed", hf, {(size_t)nD});
         if (want) {                                          // the head: BF16 weights, float32 result
-            tk(T_REST); headmul(hf);
+            tk(T_REST); logits_host = !pick_on(); if (logits_host) headmul(hf); else head_pick(hf);
             CK(cudaStreamSynchronize(sm));                   // the product wrote them into the host's memory
             dumps.host("logits", hlogits, nV); tk(T_HEAD);
         }
@@ -2287,6 +2326,21 @@ struct Engine {
         for (Block &B : blocks) if (B.gdp) { CK(cudaMemsetAsync(B.hist, 0, (size_t)(gCONV - 1) * gC * sizeof(float), sm)); CK(cudaMemsetAsync(B.S, 0, (size_t)gH * gV * gK * sizeof(float), sm)); }
         n_seen = 0; have_mask = false; abucket = 256;
     }
+    // The graphs of a written token, one set for every size of the attention's bucket up to the context, captured now
+    // by running one token of each on an empty state: a capture takes tens of milliseconds, and without this it falls
+    // inside a reply, at the token where the bucket doubles. The state is reset after; the experts' places and the count
+    // of their use keep what the few tokens did.
+    void warm_graphs() {
+        if (!graphs) return;
+        const double t0 = now_s(); const long long c0 = ncap; const bool log = cap_log; cap_log = false;
+        for (int b = 256; ; b *= 2) {
+            reset(); abucket = b; if (b > aTOPK) n_seen = aTOPK;   // past aTOPK positions the attention blocks leave the graphs: other graphs
+            if (n_seen < ctx) step(1, true);
+            if (b >= ctx) break;
+        }
+        CK(cudaDeviceSynchronize()); reset(); cap_log = log;
+        fprintf(stderr, "m5: the written token's graphs captured ahead: %lld graphs in %.0f ms\n", ncap - c0, (now_s() - t0) * 1e3);
+    }
     // The tokens `ids`, continuing after everything given before; the logits of the last one are left in hlogits.
     // ---- what the drafter (engine/m5_mtp.cuh) is given; the agreement is in the notes, mistral-mtp-interface.md
     // The state after the final read and norm, [P][nD], of the positions of the last step. Valid until the next step.
@@ -2363,7 +2417,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
-    std::vector<int> prompt; std::string dump, release; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, round_test = false, row = false;
+    std::vector<int> prompt; std::string dump, release; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, round_test = false, row = false, warm = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
@@ -2403,6 +2457,8 @@ int main(int argc, char **argv) {
         else if (a == "--lock-experts") e.lock_experts = true;
         else if (a == "--row") row = true;                   // the token's kernels in one row and the host's choice of experts: what the default is checked against
         else if (a == "--step") e.rstep = true;              // the default since step 21
+        else if (a == "--card-pick") e.pick_card = true;      // the first choice taken on the card
+        else if (a == "--warm-graphs") warm = true;          // the token's graphs captured before the prompt (the server does it at its start)
         else if (a == "--no-step") e.rstep = false;          // the write, the reads and the norms each a launch: what the default is checked against
         else if (a == "--map-experts") e.lock_experts = e.map_experts = true;
         else if (a == "--card-experts") e.lock_experts = e.map_experts = e.card_experts = true;
@@ -2424,7 +2480,7 @@ int main(int argc, char **argv) {
     else if (e.lock_experts && !e.card_experts) { e.map_experts = e.card_experts = e.side_on = e.side_pick = true; }
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));               // before the first call that touches the card
     e.load(argv[1], release, verify);                        // after the switches: the residual factors depend on --no-bf16
-    e.setup((int)prompt.size() + std::max(greedy, 0));
+    e.setup((int)prompt.size() + std::max(greedy, 0)); if (warm) e.warm_graphs();
     const auto t1 = std::chrono::steady_clock::now();
     if (round_test) e.round_test(prompt, dump); else e.forward(prompt, dump, all_logits);
     if (do_bench) { e.bench(); return 0; }
@@ -2432,15 +2488,16 @@ int main(int argc, char **argv) {
     const auto tp = std::chrono::steady_clock::now(); std::vector<double> at;   // when each greedy token was chosen
     std::vector<int> out;
     for (int n = 0;; ++n) {
-        const int top = std::min(5, nV); int ix[5];          // the five largest, equal values by the lower index: one pass
-        { int n = 0; const float *h = e.hlogits;
+        const int top = e.logits_host ? std::min(5, nV) : 1; int ix[5];   // the five largest, equal values by the lower index: one pass
+        if (!e.logits_host) ix[0] = e.first_choice();        // the card's choice: the logits are not here
+        else { int n = 0; const float *h = e.hlogits;
           for (int i = 0; i < nV; ++i) {
               int k = n; while (k > 0 && h[ix[k - 1]] < h[i]) --k;
               if (k >= top) continue;
               for (int m = std::min(n, top - 1); m > k; --m) ix[m] = ix[m - 1];
               ix[k] = i; if (n < top) ++n;
           } }
-        printf("after %d tokens: top", e.n_seen); for (int k = 0; k < top; ++k) printf(" %d:%.4f", ix[k], e.hlogits[ix[k]]); printf("\n");
+        printf("after %d tokens: top", e.n_seen); for (int k = 0; k < top; ++k) if (e.logits_host) printf(" %d:%.4f", ix[k], e.hlogits[ix[k]]); else printf(" %d", ix[k]); printf("\n");
         if (n >= greedy) break;
         out.push_back(ix[0]); at.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - tp).count());
         char sub[32]; snprintf(sub, sizeof sub, "\\gen%03d", n);
@@ -2448,6 +2505,8 @@ int main(int argc, char **argv) {
     }
     if (!out.empty()) { printf("greedy: "); for (size_t i = 0; i < out.size(); ++i) printf(i ? ",%d" : "%d", out[i]); printf("\n"); }
     const auto t2 = std::chrono::steady_clock::now();
+    if (at.size() > 2) { double w = 0; size_t wi = 0; std::vector<double> d; for (size_t i = 1; i < at.size(); ++i) { d.push_back(at[i] - at[i - 1]); if (d.back() > w) { w = d.back(); wi = i; } }
+        std::sort(d.begin(), d.end()); fprintf(stderr, "m5: between two written tokens: median %.2f ms, the longest %.1f ms (before token %zu); %lld graphs captured in the run, %.0f ms\n", d[d.size() / 2] * 1e3, w * 1e3, wi, e.ncap, e.cap_s * 1e3); }
     if (at.size() > 1) fprintf(stderr, "m5: prompt of %d tokens in %.3f s (%.2f tokens/s); first token %.3f s after start; then %d tokens in %.3f s (%.3f tokens/s)\n", (int)prompt.size(),
         std::chrono::duration<double>(tp - t1).count(), prompt.size() / std::chrono::duration<double>(tp - t1).count(), std::chrono::duration<double>(tp - t0).count() + at[0], (int)at.size() - 1, at.back() - at[0], (at.size() - 1) / (at.back() - at[0]));
     if (e.pick_check) fprintf(stderr, "m5: the card's choice of experts beside the host's: %lld layers of positions, %lld with another expert or order, %lld with the same experts and another score (the exp; largest relative difference %.3g), %lld with the same scores and another weight (the sum; largest relative difference of a weight %.3g)\n", e.pick_n, e.pick_bad_ix, e.pick_bad_s, e.pick_max_s, e.pick_bad_w, e.pick_max_w);
