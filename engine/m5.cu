@@ -341,6 +341,13 @@ template <class T> __device__ __forceinline__ T warp_sum(T a) {
     for (int o = 16; o; o >>= 1) a += __shfl_down_sync(0xffffffffu, a, o);
     return a;
 }
+#ifndef M5_AHEAD
+#define M5_AHEAD 24
+#endif
+#ifndef M5_LT
+#define M5_LT 256
+#endif
+constexpr int LT = M5_LT;                                    // threads a block of a product of one position: a warp a row
 __device__ __forceinline__ lin_t lin_row(int kind, const uint8_t *W, const uint8_t *SC, int r, int cols, const float *x, int lane) {
     lin_t a = 0;
     if (kind == W_BF16) {
@@ -354,6 +361,19 @@ __device__ __forceinline__ lin_t lin_row(int kind, const uint8_t *W, const uint8
         }
     } else if (kind == W_E4M3) {
         const uint32_t *w = (const uint32_t *)(W + (size_t)r * cols); const uint8_t *s = SC + (size_t)r * (cols / 32);
+#ifndef M5_NO_AHEAD
+        for (int g0 = lane; g0 < cols / 4; g0 += 32 * M5_AHEAD) {
+            uint32_t qq[M5_AHEAD]; uint8_t ss[M5_AHEAD]; int n = 0;
+            for (int g = g0; g < cols / 4 && n < M5_AHEAD; g += 32, ++n) { qq[n] = w[g]; ss[n] = s[g >> 3]; }
+            for (int i = 0; i < n; ++i) {
+                const uint32_t q = qq[i]; const float4 v = ((const float4 *)x)[g0 + 32 * i]; const float sc = e8m0_val(ss[i]);
+                a += (lin_t)(e4m3_val(q & 255u) * sc) * (lin_t)v.x;
+                a += (lin_t)(e4m3_val((q >> 8) & 255u) * sc) * (lin_t)v.y;
+                a += (lin_t)(e4m3_val((q >> 16) & 255u) * sc) * (lin_t)v.z;
+                a += (lin_t)(e4m3_val(q >> 24) * sc) * (lin_t)v.w;
+            }
+        }
+#else
         for (int g = lane; g < cols / 4; g += 32) {
             const uint32_t q = w[g]; const float4 v = ((const float4 *)x)[g]; const float sc = e8m0_val(s[g >> 3]);
             a += (lin_t)(e4m3_val(q & 255u) * sc) * (lin_t)v.x;
@@ -361,8 +381,24 @@ __device__ __forceinline__ lin_t lin_row(int kind, const uint8_t *W, const uint8
             a += (lin_t)(e4m3_val((q >> 16) & 255u) * sc) * (lin_t)v.z;
             a += (lin_t)(e4m3_val(q >> 24) * sc) * (lin_t)v.w;
         }
+#endif
     } else if (kind == W_I8) {
         const uint32_t *w = (const uint32_t *)(W + (size_t)r * cols); const float *s = (const float *)SC + (size_t)r * (cols / 32);
+#ifndef M5_NO_AHEAD
+        // The same words in the same order, but a lane asks for M5_AHEAD of its words and their scales before it
+        // multiplies the first: the loads are in the air together where one at a time left the memory waiting.
+        for (int g0 = lane; g0 < cols / 4; g0 += 32 * M5_AHEAD) {
+            uint32_t qq[M5_AHEAD]; float ss[M5_AHEAD]; int n = 0;
+            for (int g = g0; g < cols / 4 && n < M5_AHEAD; g += 32, ++n) { qq[n] = w[g]; ss[n] = s[g >> 3]; }
+            for (int i = 0; i < n; ++i) {
+                const uint32_t q = qq[i]; const float4 v = ((const float4 *)x)[g0 + 32 * i]; const float sc = ss[i];
+                a += (lin_t)((float)(signed char)(q & 255u) * sc) * (lin_t)v.x;
+                a += (lin_t)((float)(signed char)((q >> 8) & 255u) * sc) * (lin_t)v.y;
+                a += (lin_t)((float)(signed char)((q >> 16) & 255u) * sc) * (lin_t)v.z;
+                a += (lin_t)((float)(signed char)(q >> 24) * sc) * (lin_t)v.w;
+            }
+        }
+#else
         for (int g = lane; g < cols / 4; g += 32) {
             const uint32_t q = w[g]; const float4 v = ((const float4 *)x)[g]; const float sc = s[g >> 3];
             a += (lin_t)((float)(signed char)(q & 255u) * sc) * (lin_t)v.x;
@@ -370,6 +406,7 @@ __device__ __forceinline__ lin_t lin_row(int kind, const uint8_t *W, const uint8
             a += (lin_t)((float)(signed char)((q >> 16) & 255u) * sc) * (lin_t)v.z;
             a += (lin_t)((float)(signed char)(q >> 24) * sc) * (lin_t)v.w;
         }
+#endif
     } else {
         const uint8_t *w = W + (size_t)r * (cols / 2), *s = SC + (size_t)r * (cols / 32);
         for (int c = lane; c < cols; c += 32) {
@@ -380,7 +417,7 @@ __device__ __forceinline__ lin_t lin_row(int kind, const uint8_t *W, const uint8
     return warp_sum(a);
 }
 __global__ void k_lin(int kind, const uint8_t *W, const uint8_t *SC, int rows, int cols, const float *x, float *y, int bf) {
-    const int r = blockIdx.x * (BT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    const int r = blockIdx.x * (LT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (r >= rows) return;                                   // a whole warp
     const lin_t a = lin_row(kind, W, SC, r, cols, x, lane);
     if (lane == 0) y[r] = bf16r((float)a, bf);
@@ -389,7 +426,7 @@ __global__ void k_lin(int kind, const uint8_t *W, const uint8_t *SC, int rows, i
 // A short product by itself leaves the card half idle while it starts and ends.
 struct LinSet { const uint8_t *w[6], *sc[6]; const float *x[6]; float *y[6]; int kind[6], end[6], cols[6], bf[6], n; };
 __global__ void k_lins(LinSet L) {
-    int r = blockIdx.x * (BT / 32) + (threadIdx.x >> 5); const int lane = threadIdx.x & 31;
+    int r = blockIdx.x * (LT / 32) + (threadIdx.x >> 5); const int lane = threadIdx.x & 31;
     int j = 0; while (j < L.n && r >= L.end[j]) ++j;
     if (j == L.n) return;                                    // a whole warp
     if (j) r -= L.end[j - 1];
@@ -1411,7 +1448,7 @@ struct Engine {
     // the weight's stored form, as the reference keys it on the presence of a scale). round: the result is a BF16 tensor.
     void mul(const Lin &L, const float *in, float *out, bool round) {
         if (L.kind == W_E4M3 && act_quant) { k_mxfp8<<<grid(L.cols), BT, 0, sm>>>(in, tq, L.cols); in = tq; }
-        k_lin<<<(L.rows + BT / 32 - 1) / (BT / 32), BT, 0, sm>>>(L.kind, L.w, L.sc, L.rows, L.cols, in, out, round && bf);
+        k_lin<<<(L.rows + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(L.kind, L.w, L.sc, L.rows, L.cols, in, out, round && bf);
     }
     // Up to six products in one launch. An E4M3 matrix gets its input quantised; those that share an input share that.
     struct MulSet { LinSet L; const float *qin[6]; int nq = 0; MulSet() { L.n = 0; } };
@@ -1424,10 +1461,10 @@ struct Engine {
             x = tq;
         }
         m.L.w[n] = l.w; m.L.sc[n] = l.sc; m.L.x[n] = x; m.L.y[n] = out; m.L.kind[n] = l.kind; m.L.cols[n] = l.cols; m.L.bf[n] = round && bf;
-        m.L.end[n] = (n ? m.L.end[n - 1] : 0) + (l.rows + BT / 32 - 1) / (BT / 32) * (BT / 32); ++n;   // every matrix starts a block
+        m.L.end[n] = (n ? m.L.end[n - 1] : 0) + (l.rows + LT / 32 - 1) / (LT / 32) * (LT / 32); ++n;   // every matrix starts a block
     }
-    void mrun(MulSet &m) { k_lins<<<m.L.end[m.L.n - 1] / (BT / 32), BT, 0, sm>>>(m.L); }
-    bool merge = true;
+    void mrun(MulSet &m) { k_lins<<<(m.L.end[m.L.n - 1] + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(m.L); }
+    bool merge = false;                                      // --merge: measured no quicker over HTTP (115 to 120 against 120 to 122 tok/s)
     void read_norm(FS f, const float *w, float *out) {
         if (merge) { k_read_rms<<<1, BT, 0, sm>>>(st, f, w, out, eps, bf); return; }
         k_read<<<grid(nD), BT, 0, sm>>>(st, f, out); k_rms<<<1, BT, 0, sm>>>(out, w, out, nD, eps, bf);
@@ -1907,7 +1944,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-graphs") e.graphs = false;
         else if (a == "--no-batch") e.batch = false;
         else if (a == "--gdp-old") e.gdp_rec = false;
-        else if (a == "--no-merge") e.merge = false;
+        else if (a == "--merge") e.merge = true;
         else if (a == "--force-experts" && i + 1 < argc) {
             FILE *f = fopen(argv[++i], "rb"); int32_t n = 0; if (!f || fread(&n, 4, 1, f) != 1) die("cannot read %s", argv[i]);
             fseek(f, 0, SEEK_END); const long sz = ftell(f) - 4; fseek(f, 4, SEEK_SET);
