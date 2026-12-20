@@ -160,7 +160,7 @@ struct LongRead {
             at(S_AIN); const int stride = (N + 31) / 32 * 32, step = std::max(16, std::min(1024, 1024 * 16384 / stride / 16 * 16));
             for (int a = 0; a < P; a += step) {
                 const int n = std::min(step, P - a); if (p0 + a + n <= aTOPK) continue;
-                k_iscore<<<dim3((p0 + a + n + AKEYS - 1) / AKEYS, (n + AP - 1) / AP), 256, 0, sm>>>(iqh + (size_t)a * iH * iD, wi + (size_t)a * iH, Ih, p0 + a, n, sc, stride); at(S_ISCORE); k_iselect<<<n, 256, 0, sm>>>(sc, p0 + a, stride, ids + (size_t)a * aTOPK);
+                k_iscore<<<dim3((p0 + a + n + AKEYS - 1) / AKEYS, (n + AP - 1) / AP), 256, 0, sm>>>(iqh + (size_t)a * iH * iD, wi + (size_t)a * iH, Ih, p0 + a, n, sc, stride); at(S_ISCORE); k_iselect<<<n, 256, 0, sm>>>(sc, p0 + a, stride, ids + (size_t)a * aTOPK); at(S_SCORE);
             }
         }
         at(S_SCORE); k_attn<<<P, 256, 0, sm>>>(qh, Kh, Vh, ids, p0, e.ascale, oh); at(S_ATTN); k_floats<<<g256((size_t)P * aOUT), 256, 0, sm>>>(oh, af, (size_t)P * aOUT); k_quant8<<<g256((size_t)P * aOUT / 4), 256, 0, sm>>>(af, o8, o8s, (size_t)P * aOUT); times(B.wo, o8, o8s, u, nD, 0, P, true); at(S_AOUT);
