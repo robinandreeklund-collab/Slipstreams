@@ -3,8 +3,8 @@
 Twelve greedy requests, four of them with tools, are served one at a time and then all at once, with the drafter and all of the server's
 shortcuts. Every prompt with its reply is then read by the engine in plain steps of one token (q4 --logits), and each token of the reply
 has to be the one with the highest logit after what stands before it; a reply that ended by itself has to end where the model would.
-A token that is not is printed with how far below the best it lies. Exit 1 if there is one. The logits take 1 MB a token, some
-3 GB in all, in the folder for temporary files; they are deleted at the end."""
+A token that is not is printed with how far below the best it lies. Exit 1 if there is one. The logits take 1 MB a token, in the
+folder for temporary files: the replies are read in groups of at most 400 tokens (or one longer reply), each group's file deleted after it."""
 import http.client, json, os, subprocess, sys, tempfile, threading, time
 import numpy as np
 exe, q4, pack, draft = map(os.path.abspath, sys.argv[1:5]); tag = sys.argv[5] if len(sys.argv) > 5 else "s4"; PORT = 8299; MOST = 160; EOS = (248044, 248046)
@@ -41,22 +41,26 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         finally: p.terminate(); p.wait()
     time.sleep(3); served = [tuple(list(map(int, s.split())) for s in l.split("|")) for l in open(ids)]
     if len(served) != 2 * len(jobs): sys.exit(f"{len(served)} replies in the log, not {2 * len(jobs)}")
-    uniq = sorted({(tuple(a), tuple(b)) for a, b in served}); full = [a + b for a, b in uniq]
-    with open(docs, "w") as f: f.writelines(" ".join(map(str, d)) + "\n" for d in full)
-    r = subprocess.run([q4, pack, tag, "--docs", docs, "--logits", rows, "--ctx", "2048"], env=env, capture_output=True, text=True, errors="replace")
-    n = sum(map(len, full)); size = os.path.getsize(rows) if os.path.exists(rows) else 0
-    if r.returncode or not size or size % (4 * n): sys.exit("q4 --logits failed: " + (r.stderr or r.stdout)[-400:])
-    L = np.memmap(rows, np.float32, "r", shape=(n, size // (4 * n))); at = seen = wrong = ends = 0
+    uniq = sorted({(tuple(a), tuple(b)) for a, b in served}); groups = [[]]; seen = wrong = ends = 0
     for a, b in uniq:
-        for i in range(len(a) - 1, len(a) + len(b)):
-            row = np.asarray(L[at + i]); best = int(row.argmax())
-            if i < len(a) + len(b) - 1:
-                t = (a + b)[i + 1]; seen += 1; ends += t in EOS
-                if t != best and row[t] < row[best]: wrong += 1; print(f"token {i + 1 - len(a)} of a reply of {len(b)}: {t} served, {best} is best, {row[best] - row[t]:.4f} above it")
-            elif len(b) < MOST and b[-1] not in EOS:
-                ends += 1
-                if best not in EOS: wrong += 1; print(f"a reply ended after {len(b)} tokens, and the model would go on with {best}")
-        at += len(a) + len(b)
-    del L, row
+        if groups[-1] and sum(len(x) + len(y) for x, y in groups[-1]) + len(a) + len(b) > 400: groups.append([])
+        groups[-1].append((a, b))
+    for group in groups:
+        with open(docs, "w") as f: f.writelines(" ".join(map(str, a + b)) + "\n" for a, b in group)
+        r = subprocess.run([q4, pack, tag, "--docs", docs, "--logits", rows, "--ctx", "2048"], env=env, capture_output=True, text=True, errors="replace")
+        n = sum(len(a) + len(b) for a, b in group); size = os.path.getsize(rows) if os.path.exists(rows) else 0
+        if r.returncode or not size or size % (4 * n): sys.exit("q4 --logits failed: " + (r.stderr or r.stdout)[-400:])
+        L = np.memmap(rows, np.float32, "r", shape=(n, size // (4 * n))); at = 0
+        for a, b in group:
+            for i in range(len(a) - 1, len(a) + len(b)):
+                row = np.asarray(L[at + i]); best = int(row.argmax())
+                if i < len(a) + len(b) - 1:
+                    t = (a + b)[i + 1]; seen += 1; ends += t in EOS
+                    if t != best and row[t] < row[best]: wrong += 1; print(f"token {i + 1 - len(a)} of a reply of {len(b)}: {t} served, {best} is best, {row[best] - row[t]:.4f} above it")
+                elif len(b) < MOST and b[-1] not in EOS:
+                    ends += 1
+                    if best not in EOS: wrong += 1; print(f"a reply ended after {len(b)} tokens, and the model would go on with {best}")
+            at += len(a) + len(b)
+        del L, row; os.remove(rows)
 print(f"{len(served)} replies, {len(uniq)} different; {wrong} of {seen} tokens are not the model's best; {ends} replies ended by themselves")
 sys.exit(1 if wrong else 0)
