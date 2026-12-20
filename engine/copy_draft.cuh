@@ -16,9 +16,10 @@
 #include <vector>
 
 struct CopyDraft {
-    static constexpr int MIN = 8, BITS = 16, TRY = 64, LONG = 64;
+    static constexpr int BITS = 16, TRY = 64, LONG = 64;
+    int MIN = 8;                                             // the shortest match (Copy4's 8; set before the first index)
     std::vector<int> head, prev; int n = 0;
-    template <class At> static unsigned key(At &&at, int i) {
+    template <class At> unsigned key(At &&at, int i) const {
         unsigned h = 0;
         for (int k = 0; k < MIN; ++k) h = (h ^ (unsigned)at(i - k)) * 0x9E3779B1u, h ^= h >> 15;
         return h >> (32 - BITS);
