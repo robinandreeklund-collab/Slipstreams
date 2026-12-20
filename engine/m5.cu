@@ -1805,7 +1805,8 @@ struct Engine {
     // convolved q | k | v), decay [P][gH], beta [P][gH * gHH], alog [gH], dtb [gH] (what engine/m5_prompt_probe.cu of
     // the prompt branch reads: 4 + P * 67,968 + 192 bytes), and after them the state after the last position,
     // [gH][gV][gK]. From position 0 and a zeroed state when the run starts there.
-    struct GRec { int ord = 0; const Block *b = nullptr; std::vector<float> cv, dec, bet, s0, s1; int P = 0; };
+    struct GRec { int ord = 0; const Block *b = nullptr; std::vector<float> cv, dec, bet, s0, s1, xin; int P = 0; };
+    std::vector<std::vector<int32_t>> grec_ids;             // the host's choice of experts, a layer's ten a position (--row)
     std::vector<GRec> grec; std::string grec_prefix;
     void gdp_record(Block &B, bool after) {
         int ord = 0; for (const Block &X : blocks) { if (&X == &B) break; ord += X.gdp; }
@@ -1814,7 +1815,7 @@ struct Engine {
             const auto take = [&](std::vector<float> &v, const float *d, size_t n) { const size_t at = v.size(); v.resize(at + n); CK(cudaMemcpy(v.data() + at, d, n * 4, cudaMemcpyDeviceToHost)); };
             if (after) { g.s1.clear(); take(g.s1, B.S, nS_); return; }
             if (!g.P) take(g.s0, B.S, nS_);
-            take(g.cv, cv, gC); take(g.dec, dec, gH); take(g.bet, bet, (size_t)gH * gHH); ++g.P;
+            take(g.xin, x, nD); take(g.cv, cv, gC); take(g.dec, dec, gH); take(g.bet, bet, (size_t)gH * gHH); ++g.P;
         }
     }
     void gdp_record_write() {
@@ -1825,6 +1826,15 @@ struct Engine {
             for (const std::vector<float> *v : {&g.cv, &g.dec, &g.bet, &al, &dt, &g.s1}) ok = ok && fwrite(v->data(), 4, v->size(), f) == v->size();
             ok = fclose(f) == 0 && ok; if (!ok) die("the GDP record was not written whole");
             fprintf(stderr, "m5: GDP block %d: %d positions recorded in %s\n", g.ord, g.P, name.c_str());
+            snprintf(nn, sizeof nn, "gdp-x-sub%02d.bin", g.b->m); const std::string nx = grec_prefix + nn;   // the block's input after the read and the norm, [P][nD]
+            f = fopen(nx.c_str(), "wb"); if (!f || fwrite(g.xin.data(), 4, g.xin.size(), f) != g.xin.size() || fclose(f) != 0) die("the GDP block's input was not written whole");
+        }
+        size_t nid = 0; for (const auto &v : grec_ids) nid += v.size();
+        if (nid) {                                           // int32 [layer][P][mEK], the layers in their order, a position's ten largest first
+            const std::string name = grec_prefix + "moe-ids-long.bin"; FILE *f = fopen(name.c_str(), "wb"); bool ok = f != nullptr;
+            for (const auto &v : grec_ids) ok = ok && fwrite(v.data(), 4, v.size(), f) == v.size();
+            if (!ok || fclose(f) != 0) die("the experts' numbers were not written whole");
+            fprintf(stderr, "m5: the host's choice of experts: %zu layers, %zu numbers in %s\n", grec_ids.size(), nid, name.c_str());
         }
     }
     // The indexer's scores of the positions 0 .. pos for the token at pos, into ilog. Its key joins the block's keys.
@@ -1951,6 +1961,7 @@ struct Engine {
             if ((bi || bw) && pick_bad_ix + pick_bad_w + pick_bad_s <= 8) { fprintf(stderr, "m5: pick: layer %d position %d: the host", B.layer, n_seen); for (int k = 0; k < mEK; ++k) fprintf(stderr, " %d:%.9g", ix[k], hw[k]); fprintf(stderr, "; the card"); for (int k = 0; k < mEK; ++k) fprintf(stderr, " %d:%.9g", cix[k], cw[k]); fprintf(stderr, "\n"); }
         }
         force(B.layer, n_seen, ix);
+        if (!grec.empty()) { if (grec_ids.size() < layers.size()) grec_ids.resize(layers.size()); grec_ids[B.layer].insert(grec_ids[B.layer].end(), ix, ix + mEK); }
         double sum = 0; for (int k = 0; k < mEK; ++k) sum += (double)score[ix[k]];
         float wt[mEK]; for (int k = 0; k < mEK; ++k) { wt[k] = score[ix[k]] / (float)sum; wt[k] = wt[k] * (float)M5_ESCALE; }
         if (dumps.on) {
