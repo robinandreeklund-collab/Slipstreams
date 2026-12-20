@@ -206,6 +206,7 @@ int main(int argc, char **argv) {
         else if (a == "--row") row = true;                     // the token's kernels in one row, the host's choice of experts: what the default is checked against
         else if (a == "--step") sv.e.rstep = true;             // the default since step 21
         else if (a == "--card-pick") sv.e.pick_card = true;   // the first choice taken on the card, one number to the host
+        else if (a == "--host-mask") sv.e.card_mask = false;  // the indexer's choice by the host's sort, as before
         else if (a == "--cold-graphs") warm_g = false;         // the token's graphs captured where they are first needed, as before
         else if (a == "--no-step") sv.e.rstep = false;         // the write, the reads and the norms each a launch
         else if (a == "--merge") sv.e.merge = true;            // the read and the norm as one launch: no quicker

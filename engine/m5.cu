@@ -1103,6 +1103,34 @@ __global__ void k_amix(const float *V, const uint8_t *mask, const int *posp, con
     acc = 0; for (int k = 0; k < aMT; ++k) acc += part[k][d];
     o[h * aHD + d] = bf16r((float)acc, bf);
 }
+// The indexer's choice on the card: mask[i] = 1 for the aTOPK positions with the largest score, equal scores the earlier
+// position first, as the host's stable sort chose them. The aTOPK-th largest is found digit by digit (11, 11 and 10 bits
+// of the score's place in the order of the floats); of the positions with exactly that score the first `need` count.
+// One block; with aTOPK positions or fewer it does nothing.
+constexpr int IMT = 1024;
+__global__ void k_imask(const float *score, const int *posp, uint8_t *mask) {
+    __shared__ int hist[2048]; __shared__ int cnt[IMT]; __shared__ uint32_t sT; __shared__ int sneed;
+    const int n = *posp + 1, t = threadIdx.x; if (n <= aTOPK) return;
+    const auto order = [](float f) { const uint32_t b = fbits(f + 0.0f); return b >> 31 ? ~b : b | 0x80000000u; };   // a larger score, a larger number; -0 is 0
+    uint32_t T = 0; int need = aTOPK;
+    for (int d = 0; d < 3; ++d) {
+        const int sh = d == 0 ? 21 : d == 1 ? 10 : 0, bits = d == 2 ? 10 : 11; const uint32_t above = d == 0 ? 0u : ~0u << (sh + bits);
+        for (int i = t; i < 2048; i += IMT) hist[i] = 0;
+        __syncthreads();
+        for (int i = t; i < n; i += IMT) { const uint32_t u = order(score[i]); if (((u ^ T) & above) == 0) atomicAdd(&hist[u >> sh & ((1u << bits) - 1)], 1); }
+        __syncthreads();
+        if (t == 0) { int left = need, x = (1 << bits) - 1; while (left > hist[x]) left -= hist[x--]; sT = T | (uint32_t)x << sh; sneed = left; }
+        __syncthreads();
+        T = sT; need = sneed;
+        __syncthreads();
+    }
+    const int each = (n + IMT - 1) / IMT, i0 = t * each, i1 = min(i0 + each, n);   // a thread an unbroken stretch of positions
+    int same = 0; for (int i = i0; i < i1; ++i) same += order(score[i]) == T;
+    cnt[t] = same;
+    __syncthreads();
+    int e = 0; for (int i = 0; i < t; ++i) e += cnt[i];      // the equal ones before this stretch
+    for (int i = i0; i < i1; ++i) { const uint32_t u = order(score[i]); mask[i] = u > T || (u == T && e++ < need); }
+}
 // logit[s] = sum_h relu(q_h . key_s) * w_h for the positions s < n, the heads in order. iH threads per position.
 __global__ void k_ilog(const float *q, const float *w, const float *keys, const int *posp, float *out) {
     // A thread a position and head (the iH threads of a position side by side in a warp): each head's sum is the chain it
@@ -1891,6 +1919,8 @@ struct Engine {
         } else CK(cudaMemcpy(key, ikb, iD * sizeof(float), cudaMemcpyDeviceToDevice));
         k_ilog<<<grid((size_t)abucket * iH), BT, 0, sm>>>(iqb, iwb, B.IK, dpos, ilog);
     }
+    // The indexer's choice made on the card (the default): past aTOPK positions the attention blocks then stay in the graphs.
+    bool card_mask = true; bool mask_on() const { return card_mask && dumps.light() && !timing; }
     void attention(Block &B, int pos) {                      // x -> u
         const int n = pos + 1;                               // the positions 0 .. pos are visible, the token's own included
         { MulSet m; madd(m, B.wq, x, aq, true); madd(m, B.wk, x, ak, true); madd(m, B.wv, x, av, true); mrun(m); }
@@ -1905,7 +1935,8 @@ struct Engine {
             indexer(B, pos);
             char name[64]; snprintf(name, sizeof name, "sub%02d_indexer_logits", B.m); dumps.row(name, ilog, n);
             have_mask = n > aTOPK;
-            if (have_mask) {                                 // the aTOPK positions with the largest score; equal scores: the earlier position
+            if (have_mask && mask_on()) k_imask<<<1, IMT, 0, sm>>>(ilog, dpos, mask);   // the same choice, made on the card
+            else if (have_mask) {                            // the aTOPK positions with the largest score; equal scores: the earlier position
                 std::vector<float> l(n); CK(cudaMemcpy(l.data(), ilog, n * sizeof(float), cudaMemcpyDeviceToHost));
                 std::vector<int> ix(n); for (int i = 0; i < n; ++i) ix[i] = i;
                 std::stable_sort(ix.begin(), ix.end(), [&](int a, int b) { return l[a] > l[b]; });
@@ -2203,7 +2234,7 @@ struct Engine {
         have_mask = false;
         guse = graphs && dumps.light() && !timing; gseg = 0; gstate = 0;
         while (abucket < pos + 1) abucket *= 2;
-        agraph = guse && kv_quant && fp8_kv && fp8_idx && pos + 1 <= aTOPK;
+        agraph = guse && kv_quant && fp8_kv && fp8_idx && (pos + 1 <= aTOPK || mask_on());
         places_side(card_layer(false));
         gset((abucket * 2 + agraph) * 1024); tok_miss = 0; const double hs = htime ? now_s() : 0;
         for (Block &B : blocks) {
@@ -2467,6 +2498,7 @@ int main(int argc, char **argv) {
         else if (a == "--row") row = true;                   // the token's kernels in one row and the host's choice of experts: what the default is checked against
         else if (a == "--step") e.rstep = true;              // the default since step 21
         else if (a == "--card-pick") e.pick_card = true;      // the first choice taken on the card
+        else if (a == "--host-mask") e.card_mask = false;     // past aTOPK positions the indexer's choice by the host's sort, the attention outside the graphs, as before
         else if (a == "--warm-graphs") warm = true;          // the token's graphs captured before the prompt (the server does it at its start)
         else if (a == "--no-step") e.rstep = false;          // the write, the reads and the norms each a launch: what the default is checked against
         else if (a == "--map-experts") e.lock_experts = e.map_experts = true;

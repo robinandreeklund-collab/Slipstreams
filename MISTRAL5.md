@@ -857,3 +857,22 @@ position); of 4 16.28 ms (4.07); of 8 27.5 ms (3.44). By the bytes read a batch 
 2.85. A drafter's round of one token and three drafts would take the batch of 4, four heads and three draft steps,
 over 18.5 ms, for at most 4 tokens and 2.2 to 3.2 by the reference's count: no quicker than 6 ms a token. The narrow
 batch has to become cheap before the drafter can give anything.
+
+**The first choice on the card.** With the fix (a batch's head says where its logits are) `--card-pick` gives the
+host's 300 words on two prompts and the same ten texts over HTTP (first of two rounds compared). A question asked
+again: 177.4 to 177.8 tok/s against 174.7 to 175.1 in the second round. Not the default yet. Single waits of 15 to
+26 ms with no graph captured occur with either choice; unexplained.
+
+**The writing speed at depth** (100 words; the longer texts are one text repeated): after 1,024 positions 152.0
+tok/s, after 2,048 120.1, 2,600 119.6, 4,096 105.7. Past 2,048 positions the indexer's choice is a sort on the host
+and the attention blocks are outside the graphs. `k_imask` makes that choice on the card (the default; `--host-mask`
+the old way): written, not built.
+
+**Where a narrow batch's time goes** (traced, us a batch of 2 / of 4, no head): the products k_linsb 4,540 / 6,665,
+fetching missing experts 1,674 / 3,337, the two expert products 1,639 / 2,909, k_rms 629 / 634, no kernel running
+under 0.8 ms. The products fit 2.4 ms + 1.06 ms a position: the weights are already read once for the whole batch,
+so the guess that they were read more than once was wrong. The fetches are 0.83 ms a position, and nothing runs
+beside them in a batch, where a token has them on the side stream.
+
+**Experts shared between neighbours** (2,645 recorded positions): 2, 3 and 4 in a row use 85.4, 77.3 and 71.8 % as
+many different experts as they choose: 1.60, 2.17 and 2.69 GB against 1.87, 2.81 and 3.74.
