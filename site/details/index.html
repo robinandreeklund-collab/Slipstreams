@@ -80,9 +80,9 @@
         <p class="dim"><b>Qwen3.5-9B.</b> One token a step; this server does not draft yet.</p>
       </div>
       <div class="row last">
-        <p class="fig mono">1,211 <span>tok/s</span></p>
-        <p class="dim"><b>Qwen4-35B-A3B.</b> With the block drafter, on code. On a short story it is 561, and
-          without the drafter 447 to 456 whatever the text.</p>
+        <p class="fig mono">1,417 <span>tok/s</span></p>
+        <p class="dim"><b>Qwen4-35B-A3B.</b> With the block drafter, on code. On a short story it is 631, and
+          without the drafter 461 to 463 whatever the text.</p>
       </div>
       <p class="small">One RTX 5090, greedy decoding, each model in the Stream format. The conditions are under
         <a href="#benchmarks">Benchmarks</a> and <a href="#models">Models</a>.</p>
@@ -381,8 +381,8 @@
       </table>
     </div>
 
-    <h3 class="sub">Qwen4-35B-A3B on one stream, 16 December 2026</h3>
-    <p class="note">One request through HTTP, thinking off, up to 512 tokens, greedy decoding, best of three, four slots of
+    <h3 class="sub">Qwen4-35B-A3B on one stream, 19 December 2026</h3>
+    <p class="note">One request through HTTP, thinking off, up to 512 tokens, greedy decoding, best of four, four slots of
       8,192 tokens. The rate counts the whole request, the question and the first token included. The weights are
       calibrated through the engine: KL 0.065 to the float model and 91 % of next tokens the same on held-out
       text.</p>
@@ -390,10 +390,10 @@
       <table class="tb">
         <thead><tr><th>Reply</th><th>No drafter</th><th>With the block drafter</th></tr></thead>
         <tbody>
-          <tr><th>A short story</th><td>454 tok/s</td><td>561 tok/s</td></tr>
-          <tr><th>How a transformer picks a token</th><td>455 tok/s</td><td>704 tok/s</td></tr>
-          <tr><th>A Python function</th><td>456 tok/s</td><td>1,037 tok/s</td></tr>
-          <tr><th><code>def quicksort(arr):</code> continued, 138 tokens</th><td>447 tok/s</td><td>1,211 tok/s</td></tr>
+          <tr><th>A short story</th><td>463 tok/s</td><td>631 tok/s</td></tr>
+          <tr><th>How a transformer picks a token</th><td>463 tok/s</td><td>774 tok/s</td></tr>
+          <tr><th>A Python function</th><td>463 tok/s</td><td>1,146 tok/s</td></tr>
+          <tr><th><code>def quicksort(arr):</code> continued, 138 tokens</th><td>461 tok/s</td><td>1,417 tok/s</td></tr>
         </tbody>
       </table>
     </div>
