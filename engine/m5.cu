@@ -1264,7 +1264,7 @@ struct Engine {
     // expert that has no place takes the one used longest ago of them all (never one the same layer is using now). The
     // numbers do not depend on what is cached: a place holds the release's bytes, wherever they were read.
     int ecap = 0, ecap_max = 1 << 30, etot = 0; double ecache_gb = -1, ereserve_gb = 2.0;      // --expert-cache-gb: -1 what the card has free, 0 none
-    std::vector<uint8_t *> epool; std::vector<std::vector<int>> eplace; std::vector<int> eowner_l, eowner_e; std::vector<long long> eused;
+    uint8_t *ebase = nullptr; std::vector<uint8_t *> epool; std::vector<std::vector<int>> eplace; std::vector<int> eowner_l, eowner_e; std::vector<long long> eused;
     long long eclock = 0, ehit = 0, emiss = 0;
     uint8_t *eslot(int pl) const { return epool[pl / ecap] + (size_t)(pl % ecap) * eBYTES; }
     // --lock-experts: a page-locked copy of every routed expert in host memory, read at the start by a few threads, so
@@ -1623,7 +1623,9 @@ struct Engine {
             if (ecap < mEK) ecap = 0;                        // a token's own experts must fit
             if (ecap) {
                 etot = ecap * used_layers; epool.clear(); eplace.assign(layers.size(), {}); eowner_l.assign(etot, -1); eowner_e.assign(etot, -1); eused.assign(etot, -1);
-                for (const Block &B : blocks) if (B.ffn == 2) { epool.push_back(card<uint8_t>((size_t)ecap * eBYTES)); eplace[B.layer].assign(mE, -1); }
+                // one block for all the places when the card gives it (place i at ebase + i * eBYTES), else a block a layer as before
+                if (cudaMalloc((void **)&ebase, (size_t)etot * eBYTES) != cudaSuccess) { (void)cudaGetLastError(); ebase = nullptr; fprintf(stderr, "m5: the places do not fit one block; a block a layer\n"); }
+                for (const Block &B : blocks) if (B.ffn == 2) { epool.push_back(ebase ? ebase + epool.size() * (size_t)ecap * eBYTES : card<uint8_t>((size_t)ecap * eBYTES)); eplace[B.layer].assign(mE, -1); }
                 fprintf(stderr, "m5: %d of the %d experts of %d layers have a place on the card (%.2f GB)\n", etot, mE * used_layers, used_layers, (double)etot * eBYTES / 1e9);
             }
         }
