@@ -17,6 +17,7 @@
 //                  every chosen expert is copied from the release's files, as the first version did)
 //   --lock-experts   a page-locked copy in host memory of every routed expert (48 GB), read at the start
 //   --expert-use f   a record of how often each expert is chosen: read to fill the card at the start, written at the end
+//   --no-graphs    launch every kernel by itself (as when tensors are dumped or stages timed)
 //   --time         where the time of a token goes, by stage (each stage then waits for the card)
 //   --verify       CRC-32 of every blob of m5.bin before it is used
 //
@@ -315,9 +316,10 @@ constexpr int ET = 8;                                        // threads a hidden
 struct EP { const uint8_t *p[mEK]; float w[mEK]; };          // the experts in the order of their index, and their weights
 // h = Q(R(relu2(W1 z))) for every chosen expert: one block per 32 hidden rows (a quantisation group), ET threads a row.
 // A row's sum: ET strided partial sums, added in the order of the thread.
-__global__ void k_exp1(EP ep, const float *z, float *h, int bf, int aq) {
+__global__ void k_exp1(const EP *epp, const float *z, float *h, int bf, int aq) {
     __shared__ float v[32];
     __shared__ lin_t part[32][ET];
+    const EP &ep = *epp;
     const int k = blockIdx.x / (mEH / 32), row = threadIdx.x / ET, j = threadIdx.x % ET, r = (blockIdx.x % (mEH / 32)) * 32 + row;
     const uint8_t *w = ep.p[k] + (size_t)r * (mEL / 2), *sc = ep.p[k] + e1c + (size_t)r * (mEL / 32);
     lin_t a = 0;
@@ -354,7 +356,8 @@ __global__ void k_exp1(EP ep, const float *z, float *h, int bf, int aq) {
     h[(size_t)k * mEH + r] = y;
 }
 // r = sum over the experts, in the order of their index, of (W2 h) * weight: one block per latent row.
-__global__ void k_exp2(EP ep, const float *h, float *r) {
+__global__ void k_exp2(const EP *epp, const float *h, float *r) {
+    const EP &ep = *epp;
     __shared__ lin_t sh[BT];
     const int row = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
     float acc = 0;
@@ -604,6 +607,7 @@ static void npy_write(const std::string &path, const char *descr, const std::vec
 struct Dumps {
     bool on = false; std::string dir;
     std::string only;                                        // --dump-only: ",name,name,", or empty for all
+    bool light() const { return !on || only == ",logits," || only == ",final_normed," || only == ",logits,final_normed," || only == ",final_normed,logits,"; }   // nothing from inside a token
     bool want(const std::string &name) const { return on && (only.empty() || only.find("," + name + ",") != std::string::npos); }
     struct T { std::vector<size_t> tail; std::vector<float> v; };
     std::map<std::string, T> f; std::map<std::string, std::vector<std::vector<float>>> ragged; std::map<std::string, std::vector<long long>> ids;
@@ -673,7 +677,26 @@ struct Engine {
     // scratch on the card
     float *st, *x, *shc, *y, *u, *u2, *tq, *qkv, *cv, *gate, *dec, *bet, *go, *gy, *aq, *ak, *av, *ao, *scores, *qin, *iqb, *iqs, *ikb, *iwb, *ilog,
         *h1, *rl, *z, *zq, *eh, *eh2, *ey, *r, *rn, *routed, *shared, *hf, *logits;
-    uint8_t *mask, *ew; float *ehall;
+    uint8_t *mask, *ew; float *ehall; EP *dep;
+    // The kernels between two points where the host has to act (choosing a layer's experts, a sparse attention block)
+    // are captured once as a graph and launched as one from then on: the same kernels in the same order. Off while
+    // tensors are dumped or stages are timed.
+    cudaStream_t sm = nullptr; bool graphs = true, guse = false; std::vector<cudaGraphExec_t> gexec; int gseg = 0, gstate = 0;
+    bool gopen() {                                           // true: issue the launches; false: the stored graph ran in their place
+        if (!guse || gstate == 1) return true;
+        if (gstate == 2) return false;
+        if (gseg < (int)gexec.size() && gexec[gseg]) { CK(cudaGraphLaunch(gexec[gseg], sm)); gstate = 2; return false; }
+        CK(cudaStreamBeginCapture(sm, cudaStreamCaptureModeGlobal)); gstate = 1; return true;
+    }
+    void gclose() {
+        if (!guse || gstate == 0) return;
+        if (gstate == 1) {
+            cudaGraph_t g; CK(cudaStreamEndCapture(sm, &g));
+            if ((int)gexec.size() <= gseg) gexec.resize(gseg + 1, nullptr);
+            CK(cudaGraphInstantiate(&gexec[gseg], g, 0)); CK(cudaGraphDestroy(g)); CK(cudaGraphLaunch(gexec[gseg], sm));
+        }
+        ++gseg; gstate = 0;
+    }
     // The routed experts that are on the card: per expert layer `ecap` places, each one expert's four parts. A chosen
     // expert that has no place takes the one used longest ago (never one the same token already uses). The numbers do
     // not depend on what is cached: a place holds the release's bytes, wherever they were read.
@@ -887,10 +910,11 @@ struct Engine {
 
     void setup(int context) {
         ctx = std::max(context, 1);
+        CK(cudaStreamCreate(&sm));                           // a blocking stream: a synchronous copy waits for it
         { // a build that contracts a * b + c is not this arithmetic
             const float in[3] = {1.0f + 0x1p-12f, 1.0f + 0x1p-12f, -1.0f}; float out = 0;
             float *d = card<float>(4); CK(cudaMemcpy(d, in, sizeof in, cudaMemcpyHostToDevice));
-            k_fmad<<<1, 1>>>(d, d + 3); CK(cudaMemcpy(&out, d + 3, sizeof out, cudaMemcpyDeviceToHost)); CK(cudaFree(d));
+            k_fmad<<<1, 1, 0, sm>>>(d, d + 3); CK(cudaMemcpy(&out, d + 3, sizeof out, cudaMemcpyDeviceToHost)); CK(cudaFree(d));
             if (out != 0x1p-11f) die("this build contracts a * b + c into one operation: build with -fmad=false");
         }
         const size_t big = std::max({(size_t)nD, (size_t)aOUT, (size_t)fFF, (size_t)mSH, (size_t)mEH});
@@ -900,7 +924,7 @@ struct Engine {
         aq = card<float>(aOUT); ak = card<float>(aHD); av = card<float>(aHD); ao = card<float>(aOUT); scores = card<float>((size_t)aQH * ctx); mask = card<uint8_t>(ctx);
         qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(iD); iwb = card<float>(iH); ilog = card<float>(ctx);
         rl = card<float>(mE); z = card<float>(mEL); zq = card<float>(mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(mEL); rn = card<float>(mEL);
-        routed = card<float>(nD); shared = card<float>(nD); hf = card<float>(nD); logits = card<float>(nV); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>((size_t)mEK * mEH);
+        routed = card<float>(nD); shared = card<float>(nD); hf = card<float>(nD); logits = card<float>(nV); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>((size_t)mEK * mEH); dep = card<EP>(1);
         hlogits.resize(nV);
         for (Block &B : blocks) {
             if (B.gdp) { B.hist = card<float>((size_t)(gCONV - 1) * gC, true); B.S = card<float>((size_t)gH * gV * gK, true); }
@@ -962,40 +986,40 @@ struct Engine {
     // y = W x. An FP8 linear takes its input MXFP8-quantised (the quantisation belongs to the linear, so it is keyed on
     // the weight's stored form, as the reference keys it on the presence of a scale). round: the result is a BF16 tensor.
     void mul(const Lin &L, const float *in, float *out, bool round) {
-        if (L.kind == W_E4M3 && act_quant) { k_mxfp8<<<grid(L.cols / 32), BT>>>(in, tq, L.cols); in = tq; }
-        k_lin<<<L.rows, LT>>>(L.kind, L.w, L.sc, L.rows, L.cols, in, out, round && bf);
+        if (L.kind == W_E4M3 && act_quant) { k_mxfp8<<<grid(L.cols / 32), BT, 0, sm>>>(in, tq, L.cols); in = tq; }
+        k_lin<<<L.rows, LT, 0, sm>>>(L.kind, L.w, L.sc, L.rows, L.cols, in, out, round && bf);
     }
-    void read_norm(FS f, const float *w, float *out) { k_read<<<grid(nD), BT>>>(st, f, out); k_rms<<<1, BT>>>(out, w, out, nD, eps, bf); }
+    void read_norm(FS f, const float *w, float *out) { k_read<<<grid(nD), BT, 0, sm>>>(st, f, out); k_rms<<<1, BT, 0, sm>>>(out, w, out, nD, eps, bf); }
 
     void gdp(Block &B) {                                     // x -> u
         mul(B.wq, x, qkv, true); mul(B.wk, x, qkv + gQ, true); mul(B.wv, x, qkv + gQ + gKK, true);
         mul(B.wgate, x, gate, true); mul(B.wdecay, x, dec, true); mul(B.wbeta, x, bet, true); tk(T_GDPIN);
-        k_conv<<<grid(gC), BT>>>(B.hist, qkv, B.cw, cv, bf);
-        k_gdp<<<gH, BT>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf);
-        k_gdp_gate<<<gH, BT>>>(go, gate, B.onorm, gy, bf); tk(T_GDPST);
+        k_conv<<<grid(gC), BT, 0, sm>>>(B.hist, qkv, B.cw, cv, bf);
+        k_gdp<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf);
+        k_gdp_gate<<<gH, BT, 0, sm>>>(go, gate, B.onorm, gy, bf); tk(T_GDPST);
         mul(B.wo, gy, u, true);
     }
     // The indexer's scores of the positions 0 .. pos for the token at pos, into ilog. Its key joins the block's keys.
     void indexer(Block &B, int pos) {
-        k_lnorm<<<1, BT>>>(x, B.iqn_w, B.iqn_b, qin, nD, ieps, bf);
+        k_lnorm<<<1, BT, 0, sm>>>(x, B.iqn_w, B.iqn_b, qin, nD, ieps, bf);
         mul(B.iq, qin, iqb, true); mul(B.ik, x, ikb, true); mul(B.iw, x, iwb, true);
-        k_lnorm<<<1, BT>>>(ikb, B.ikn_w, B.ikn_b, ikb, iD, ieps, bf);
-        k_scale<<<1, BT>>>(iwb, iscale, nullptr, iH);
+        k_lnorm<<<1, BT, 0, sm>>>(ikb, B.ikn_w, B.ikn_b, ikb, iD, ieps, bf);
+        k_scale<<<1, BT, 0, sm>>>(iwb, iscale, nullptr, iH);
         float *key = B.IK + (size_t)pos * iD;
         if (kv_quant && fp8_idx) {                           // q stays as codes, its scale goes into the head's weight; the key is stored decoded
-            k_pow2fp8<<<1, BT>>>(iqb, iqb, iqs, iH * iD, iD, 0);
-            k_scale<<<1, BT>>>(iwb, 1.0f, iqs, iH);
-            k_pow2fp8<<<1, BT>>>(ikb, key, nullptr, iD, iD, 1);
+            k_pow2fp8<<<1, BT, 0, sm>>>(iqb, iqb, iqs, iH * iD, iD, 0);
+            k_scale<<<1, BT, 0, sm>>>(iwb, 1.0f, iqs, iH);
+            k_pow2fp8<<<1, BT, 0, sm>>>(ikb, key, nullptr, iD, iD, 1);
         } else CK(cudaMemcpy(key, ikb, iD * sizeof(float), cudaMemcpyDeviceToDevice));
-        k_ilog<<<grid(pos + 1), BT>>>(iqb, iwb, B.IK, pos + 1, ilog);
+        k_ilog<<<grid(pos + 1), BT, 0, sm>>>(iqb, iwb, B.IK, pos + 1, ilog);
     }
     void attention(Block &B, int pos) {                      // x -> u
         const int n = pos + 1;                               // the positions 0 .. pos are visible, the token's own included
         mul(B.wq, x, aq, true); mul(B.wk, x, ak, true); mul(B.wv, x, av, true);
         float *kc = B.K + (size_t)pos * aHD, *vc = B.V + (size_t)pos * aHD;
         if (kv_quant && fp8_kv) {
-            k_pow2fp8<<<grid(aHD / aKVG), BT>>>(ak, kc, nullptr, aHD, aKVG, 1);
-            k_pow2fp8<<<grid(aHD / aKVG), BT>>>(av, vc, nullptr, aHD, aKVG, 1);
+            k_pow2fp8<<<grid(aHD / aKVG), BT, 0, sm>>>(ak, kc, nullptr, aHD, aKVG, 1);
+            k_pow2fp8<<<grid(aHD / aKVG), BT, 0, sm>>>(av, vc, nullptr, aHD, aKVG, 1);
         } else {
             CK(cudaMemcpy(kc, ak, aHD * sizeof(float), cudaMemcpyDeviceToDevice)); CK(cudaMemcpy(vc, av, aHD * sizeof(float), cudaMemcpyDeviceToDevice));
         }
@@ -1012,18 +1036,24 @@ struct Engine {
             }
         }
         const bool sel = B.index != 0 && have_mask && n > aTOPK;
-        k_attn<<<aQH, BT>>>(aq, B.K, B.V, sel ? mask : nullptr, n, ascale, scores, ctx, ao, bf);
+        k_attn<<<aQH, BT, 0, sm>>>(aq, B.K, B.V, sel ? mask : nullptr, n, ascale, scores, ctx, ao, bf);
         mul(B.wo, ao, u, true);
     }
     void dense(Block &B, const float *in, float *out) {      // w2 relu2(w1 in); also the shared expert
         mul(B.f1, in, h1, true);
-        k_relu2<<<grid(B.f1.rows), BT>>>(h1, h1, B.f1.rows, bf);
+        k_relu2<<<grid(B.f1.rows), BT, 0, sm>>>(h1, h1, B.f1.rows, bf);
         mul(B.f2, h1, out, true);
     }
     // The routed experts on the shortcut input shc -> routed, the shared expert on y -> shared.
     void experts_ffn(Block &B) {
         char name[64]; const ELayer &l = layers[B.layer]; tk(T_REST);
-        mul(B.gate, shc, rl, false);                         // the router's logits stay float32
+        if (gopen()) {
+            read_norm(B.rd_f, B.norm_f, y);
+            mul(B.gate, shc, rl, false);                     // the router's logits stay float32
+            mul(B.down, shc, z, true);
+            if (act_quant) k_mxfp8<<<grid(mEL / 32), BT, 0, sm>>>(z, zq, mEL); else CK(cudaMemcpyAsync(zq, z, mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+        }
+        gclose();                                            // the host chooses
         float lg[mE], score[mE], key[mE]; int ix[mE];
         CK(cudaMemcpy(lg, rl, sizeof lg, cudaMemcpyDeviceToHost));
         for (int e = 0; e < mE; ++e) { score[e] = sigm(lg[e]); key[e] = B.bias ? score[e] + B.bias[e] : score[e]; ix[e] = e; }
@@ -1035,12 +1065,10 @@ struct Engine {
             snprintf(name, sizeof name, "sub%02d_moe_topk_weights", B.f); dumps.host(name, wt, mEK);
             snprintf(name, sizeof name, "sub%02d_moe_topk_ids", B.f); for (int k = 0; k < mEK; ++k) dumps.ids[name].push_back(ix[k]);
         }
-        mul(B.down, shc, z, true);
-        if (act_quant) k_mxfp8<<<grid(mEL / 32), BT>>>(z, zq, mEL); else CK(cudaMemcpy(zq, z, mEL * sizeof(float), cudaMemcpyDeviceToDevice));
         // The reference adds the chosen experts in the order of their index, starting from zero.
         int order[mEK]; for (int k = 0; k < mEK; ++k) order[k] = k;
         std::sort(order, order + mEK, [&](int a, int b) { return ix[a] < ix[b]; });
-        CK(cudaMemset(r, 0, mEL * sizeof(float))); tk(T_ROUTE);
+        tk(T_ROUTE);
         ++eclock;
         EP ep;
         for (int k = 0; k < mEK; ++k) {
@@ -1049,14 +1077,19 @@ struct Engine {
             if (!slot) { slot = ew + (size_t)k * eBYTES; expert_to_card(l, ix[order[k]], slot); }
             ep.p[k] = slot; ep.w[k] = wt[order[k]];
         }
+        CK(cudaMemcpy(dep, &ep, sizeof ep, cudaMemcpyHostToDevice));
         tk(T_BRING);
-        k_exp1<<<mEK * (mEH / 32), 32 * ET>>>(ep, zq, ehall, bf, act_quant);   // the hidden activations are quantised again before w2
-        tk(T_EXPERT);
-        k_exp2<<<mEL, BT>>>(ep, ehall, r);
-        tk(T_EXPERT2);
-        k_rms<<<1, BT>>>(r, B.rnorm, rn, mEL, eps, bf);      // rounds its input to BF16 first, as the reference rounds the sum
-        mul(B.up, rn, routed, true); tk(T_ROUTE);
-        dense(B, y, shared); tk(T_SHARED);
+        if (gopen()) {
+            k_exp1<<<mEK * (mEH / 32), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant);   // the hidden activations are quantised again before w2
+            tk(T_EXPERT);
+            k_exp2<<<mEL, BT, 0, sm>>>(dep, ehall, r);
+            tk(T_EXPERT2);
+            k_rms<<<1, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);   // rounds its input to BF16 first, as the reference rounds the sum
+            mul(B.up, rn, routed, true); tk(T_ROUTE);
+            dense(B, y, shared); tk(T_SHARED);
+            k_add<<<grid(nD), BT, 0, sm>>>(routed, shared, u2, nD);  // added in float32, rounded only by the write
+            k_write<<<grid(nD), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf);
+        }
         snprintf(name, sizeof name, "sub%02d_moe_routed", B.f); dumps.dev(name, routed, {(size_t)nD});
         snprintf(name, sizeof name, "sub%02d_moe_shared", B.f); dumps.dev(name, shared, {(size_t)nD});
     }
@@ -1072,26 +1105,29 @@ struct Engine {
         for (int s = 0; s < nS; ++s) CK(cudaMemcpy(st + (size_t)s * nD, e.data(), nD * sizeof(float), cudaMemcpyHostToDevice));
         dumps.host("emb", e.data(), nD);
         have_mask = false;
+        guse = graphs && dumps.light() && !timing; gseg = 0; gstate = 0;
         for (Block &B : blocks) {
             const char *kind = B.gdp ? "gdp" : "attn", *fk = B.ffn == 2 ? "moe" : "ffn";
-            // both reads at the head of a block see the streams before the mixer writes
-            read_norm(B.rd_a, B.norm_a, x);
-            if (B.ffn == 2) read_norm(B.rd_s, B.norm_s, shc);
-            tk(T_REST); if (B.gdp) gdp(B); else attention(B, pos); tk(B.gdp ? T_GDP : T_ATTN);
-            k_write<<<grid(nD), BT>>>(st, u, B.wr_a, B.ret_a, bf);
+            if (!B.gdp) gclose();                            // a sparse attention block depends on the position: launched as it is
+            if (!B.gdp || gopen()) {
+                // both reads at the head of a block see the streams before the mixer writes
+                read_norm(B.rd_a, B.norm_a, x);
+                if (B.ffn == 2) read_norm(B.rd_s, B.norm_s, shc);
+                tk(T_REST); if (B.gdp) gdp(B); else attention(B, pos); tk(B.gdp ? T_GDP : T_ATTN);
+                k_write<<<grid(nD), BT, 0, sm>>>(st, u, B.wr_a, B.ret_a, bf);
+            }
             snprintf(name, sizeof name, "sub%02d_%s_in", B.m, kind); dumps.dev(name, x, {(size_t)nD});
             snprintf(name, sizeof name, "sub%02d_%s_out", B.m, kind); dumps.dev(name, u, {(size_t)nD});
             snprintf(name, sizeof name, "sub%02d_%s_streams", B.m, kind); dumps.dev(name, st, {(size_t)nS, (size_t)nD});
             if (B.ffn) {
-                read_norm(B.rd_f, B.norm_f, y);
-                if (B.ffn == 1) { tk(T_REST); dense(B, y, u2); tk(T_DENSE); }
-                else { experts_ffn(B); k_add<<<grid(nD), BT>>>(routed, shared, u2, nD); }   // added in float32, rounded only by the write
-                k_write<<<grid(nD), BT>>>(st, u2, B.wr_f, B.ret_f, bf);
+                if (B.ffn == 2) experts_ffn(B);
+                else if (gopen()) { read_norm(B.rd_f, B.norm_f, y); tk(T_REST); dense(B, y, u2); tk(T_DENSE); k_write<<<grid(nD), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf); }
                 snprintf(name, sizeof name, "sub%02d_%s_in", B.f, fk); dumps.dev(name, y, {(size_t)nD});
                 snprintf(name, sizeof name, "sub%02d_%s_out", B.f, fk); dumps.dev(name, u2, {(size_t)nD});
                 snprintf(name, sizeof name, "sub%02d_%s_streams", B.f, fk); dumps.dev(name, st, {(size_t)nS, (size_t)nD});
             }
         }
+        gclose();
         ++n_seen;
         read_norm(rd_out, norm_out, hf);
         dumps.dev("final_normed", hf, {(size_t)nD});
@@ -1131,6 +1167,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-kv-quant") e.kv_quant = false;
         else if (a == "--verify") verify = true;
         else if (a == "--time") e.timing = true;
+        else if (a == "--no-graphs") e.graphs = false;
         else if (a == "--expert-cache-gb" && i + 1 < argc) e.ecache_gb = atof(argv[++i]);
         else if (a == "--lock-experts") e.lock_experts = true;
         else if (a == "--expert-use" && i + 1 < argc) e.use_file = argv[++i];
