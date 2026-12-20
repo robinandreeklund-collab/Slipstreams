@@ -117,7 +117,7 @@ constexpr float eps = (float)M5_EPS, ieps = (float)M5_IEPS, clampc = (float)M5_C
 // One routed expert on the card: w1 codes [EH][EL / 2], w1 scales [EH][EL / 32], w2 codes [EL][EH / 2], w2 scales [EL][EH / 32].
 constexpr size_t e1c = (size_t)mEH * mEL / 2, e1s = (size_t)mEH * mEL / 32, e2c = (size_t)mEL * mEH / 2, e2s = (size_t)mEL * mEH / 32;
 constexpr size_t eBYTES = e1c + e1s + e2c + e2s;
-constexpr int bB = 512, bDEF = 32;                           // the most positions of a prompt read in one batch (--batch-max), and without the switch
+constexpr int bB = 512, bDEF = 128;                           // the most positions of a prompt read in one batch (--batch-max), and without the switch
 constexpr int BT = 256;                                      // threads of a kernel that is one block per vector, row or head
 static_assert(nD % 32 == 0 && aOUT % 32 == 0 && fFF % 32 == 0 && mEH % 32 == 0 && mEL % 32 == 0 && mSH % 32 == 0, "activations are quantised in blocks of 32");
 static_assert(aHD % aKVG == 0 && gCONV >= 2 && mEK <= mE && nS >= 1, "key/value groups of 128, a convolution with a history");
@@ -225,6 +225,21 @@ __global__ void k_read(const float *st, FS f, float *y) {
     float a = st[i] * f.v[0];
     for (int s = 1; s < nS; ++s) a = a + st[(size_t)s * nD + i] * f.v[s];
     y[i] = a;
+}
+// k_read and k_rms of one position in one launch, one block: the same operations in the same order (--no-merge: two).
+__global__ void k_read_rms(const float *st, FS f, const float *w, float *y, float e, int bf) {
+    __shared__ lin_t sh[BT];
+    const int t = threadIdx.x, bd = blockDim.x;
+    lin_t a = 0;
+    for (int i = t; i < nD; i += bd) {
+        float m = st[i] * f.v[0];
+        for (int s = 1; s < nS; ++s) m = m + st[(size_t)s * nD + i] * f.v[s];
+        y[i] = m;
+        const lin_t v = bf16r(m, bf); a += v * v;
+    }
+    a = block_sum_t<lin_t>(a, sh);
+    const float r = 1.0f / sqrtf((float)(a / nD) + e);
+    for (int i = t; i < nD; i += bd) { const float v = bf16r(y[i], bf); y[i] = bf16r(v * r * w[i], bf); }
 }
 // stream_s <- R(update * write_s + stream_s * retention_s): the same update into every stream.
 __global__ void k_write(float *st, const float *u, FS wr, FS ret, int bf) {
@@ -1412,7 +1427,11 @@ struct Engine {
         m.L.end[n] = (n ? m.L.end[n - 1] : 0) + (l.rows + BT / 32 - 1) / (BT / 32) * (BT / 32); ++n;   // every matrix starts a block
     }
     void mrun(MulSet &m) { k_lins<<<m.L.end[m.L.n - 1] / (BT / 32), BT, 0, sm>>>(m.L); }
-    void read_norm(FS f, const float *w, float *out) { k_read<<<grid(nD), BT, 0, sm>>>(st, f, out); k_rms<<<1, BT, 0, sm>>>(out, w, out, nD, eps, bf); }
+    bool merge = true;
+    void read_norm(FS f, const float *w, float *out) {
+        if (merge) { k_read_rms<<<1, BT, 0, sm>>>(st, f, w, out, eps, bf); return; }
+        k_read<<<grid(nD), BT, 0, sm>>>(st, f, out); k_rms<<<1, BT, 0, sm>>>(out, w, out, nD, eps, bf);
+    }
 
     void gdp(Block &B) {                                     // x -> u
         { MulSet m; madd(m, B.wq, x, qkv, true); madd(m, B.wk, x, qkv + gQ, true); madd(m, B.wv, x, qkv + gQ + gKK, true);
@@ -1746,7 +1765,7 @@ struct Engine {
             bench1("gdp wv", nG, tot, [&] { mul(G->wv, x, qkv + gQ + gKK, true); });
             bench1("gdp gate, decay, beta", nG, tot, [&] { mul(G->wgate, x, gate, true); mul(G->wdecay, x, dec, true); mul(G->wbeta, x, bet, true); });
             bench1("gdp convolution", nG, tot, [&] { k_conv<<<grid(gC), BT, 0, sm>>>(G->hist, qkv, G->cw, cv, bf); });
-            bench1("gdp state", nG, tot, [&] { k_gdp<<<gH, BT, 0, sm>>>(G->S, cv, dec, bet, G->alog, G->dtb, go, oscale, bf); });
+            bench1("gdp state", nG, tot, [&] { k_gdp1<<<gH, BT, 0, sm>>>(G->S, cv, dec, bet, G->alog, G->dtb, go, oscale, bf); });
             bench1("gdp gate and norm", nG, tot, [&] { k_gdp_gate<<<gH, BT, 0, sm>>>(go, gate, G->onorm, gy, bf); });
             bench1("gdp wo", nG, tot, [&] { mul(G->wo, gy, u, true); });
         }
@@ -1888,6 +1907,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-graphs") e.graphs = false;
         else if (a == "--no-batch") e.batch = false;
         else if (a == "--gdp-old") e.gdp_rec = false;
+        else if (a == "--no-merge") e.merge = false;
         else if (a == "--force-experts" && i + 1 < argc) {
             FILE *f = fopen(argv[++i], "rb"); int32_t n = 0; if (!f || fread(&n, 4, 1, f) != 1) die("cannot read %s", argv[i]);
             fseek(f, 0, SEEK_END); const long sz = ftell(f) - 4; fseek(f, 4, SEEK_SET);
