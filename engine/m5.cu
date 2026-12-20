@@ -568,7 +568,7 @@ __global__ void k_conv(float *hist, const float *in, const float *cw, float *y, 
     y[c] = bf16r(silu(a), bf);
 }
 // The convolution for P positions one after another: a thread a channel, the history moving a step a position.
-__global__ void k_conv_b(float *hist, const float *in0, const float *cw, float *y0, int bf, int P) {
+__global__ void k_conv_b(float *hist, const float *in0, const float *cw, float *y0, int bf, int P, float *hsnap = nullptr) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x; if (c >= gC) return;
     const float *w = cw + (size_t)c * gCONV;
     for (int p = 0; p < P; ++p) {
@@ -579,6 +579,7 @@ __global__ void k_conv_b(float *hist, const float *in0, const float *cw, float *
         for (int j = 0; j < gCONV - 2; ++j) hist[(size_t)j * gC + c] = hist[(size_t)(j + 1) * gC + c];
         hist[(size_t)(gCONV - 2) * gC + c] = in[c];
         y[c] = bf16r(silu(a), bf);
+        if (hsnap) for (int j = 0; j < gCONV - 1; ++j) hsnap[((size_t)p * (gCONV - 1) + j) * gC + c] = hist[(size_t)j * gC + c];   // the history after this position
     }
 }
 // One token of the recurrence, one block per head. S: [gH][gV][gK] float32, zero at the start. c: the convolved q | k | v.
@@ -697,6 +698,7 @@ __global__ void k_gdp_b(float *S, const float *c0, const float *decay0, const fl
 // in their order through the warp. Every number is made by the operations of k_gdp in k_gdp's order.
 // pre, per position and head: decay, gHH betas (after the sigmoid), gHH keys of gK, the query of gK.
 constexpr int gPRE = 1 + gHH + (gHH + 1) * gK;
+constexpr int bVR = 4;                                       // positions of a round that can be taken back: the trunk's own token and three drafts
 static_assert(gRT <= 32 && 32 % gRT == 0, "a row's threads sit in one warp");
 __global__ void k_gdp_pre(const float *c0, const float *decay0, const float *beta0, const float *alog, const float *dtb, float *pre0) {
     __shared__ lin_t part[BT];
@@ -718,7 +720,7 @@ __global__ void k_gdp_pre(const float *c0, const float *decay0, const float *bet
         __syncthreads();                                     // the parts are rewritten by the next
     }
 }
-__global__ void k_gdp_rec(float *S, const float *pre0, const float *c0, float *o0, float oscale, int bf, int P) {
+__global__ void k_gdp_rec(float *S, const float *pre0, const float *c0, float *o0, float oscale, int bf, int P, float *snap = nullptr) {
     const int h = blockIdx.x, t = threadIdx.x, v = t / gRT, jt = t % gRT, lane0 = (t & 31) - jt;
     float *row = S + ((size_t)h * gV + v) * gK;
     float r[gK / gRT];
@@ -738,6 +740,7 @@ __global__ void k_gdp_rec(float *S, const float *pre0, const float *c0, float *o
                 for (int i = 0; i < gK / gRT; ++i) r[i] = r[i] + br * kn[i * gRT];
             } else if (!jt) o0[(size_t)p * gOUT + h * gV + v] = bf16r((float)d * oscale, bf);
         }
+        if (snap) { float *sr = snap + ((size_t)p * gH * gV + (size_t)h * gV + v) * gK; for (int i = 0; i < gK / gRT; ++i) sr[jt + i * gRT] = r[i]; }   // the state after this position
     }
     for (int i = 0; i < gK / gRT; ++i) row[jt + i * gRT] = r[i];
 }
@@ -997,6 +1000,7 @@ struct Block {
     bool gdp = false; int m = 0, f = 0, ffn = 0, index = 0;  // ffn: 0 none, 1 dense, 2 experts; index: 0 off, 1 own indexer, 2 the last indexer's choice
     FS rd_a, wr_a, ret_a, rd_s, rd_f, wr_f, ret_f; const float *norm_a = nullptr, *norm_s = nullptr, *norm_f = nullptr;
     Lin wq, wk, wv, wgate, wdecay, wbeta, wo;                // GDP; wq, wk, wv, wo also name the sparse attention's four
+    float *Ssnap = nullptr, *Hsnap = nullptr;                // a round that can be taken back: the state and the history after each of its positions
     float *cw = nullptr, *hist = nullptr, *S = nullptr; const float *alog = nullptr, *dtb = nullptr, *onorm = nullptr;
     Lin iq, ik, iw; const float *iqn_w = nullptr, *iqn_b = nullptr, *ikn_w = nullptr, *ikn_b = nullptr;   // indexer
     float *K = nullptr, *V = nullptr, *IK = nullptr;         // [ctx][aHD] twice, [ctx][iD]
@@ -1044,6 +1048,7 @@ struct Engine {
     // that comes back to a key launches what was captured then.
     cudaStream_t sm = nullptr; bool graphs = true, guse = false, agraph = false; std::map<int, std::vector<cudaGraphExec_t>> gall; std::vector<cudaGraphExec_t> *gx = nullptr; int gseg = 0, gstate = 0;
     void gset(int key) { if (key != gkey || !gx) { gx = &gall[key]; gkey = key; } }
+    bool snapping = false; int round_pos = -1, round_n = 0;  // see mark()
     bool gdp_rec = true; float *gpre = nullptr;                // --gdp-old: the recurrence with the waits, as the token path has it
     bool batch = true; int bsmall = 2, bmax = bB; long long nbatched = 0;   // --no-batch; --batch-min: the narrowest batch; positions read in batches
     bool gopen() {                                           // true: issue the launches; false: the stored graph ran in their place
@@ -1550,8 +1555,8 @@ struct Engine {
     void gdp_b(Block &B, int P) {                            // x -> u
         { MulSetB m(P); maddb(m, B.wq, x, qkv, true, gC); maddb(m, B.wk, x, qkv + gQ, true, gC); maddb(m, B.wv, x, qkv + gQ + gKK, true, gC);
           maddb(m, B.wgate, x, gate, true, gOUT); maddb(m, B.wdecay, x, dec, true, gH); maddb(m, B.wbeta, x, bet, true, gH * gHH); mrunb(m); } tk(T_GDPIN);
-        k_conv_b<<<grid(gC), BT, 0, sm>>>(B.hist, qkv, B.cw, cv, bf, P);
-        if (gdp_rec) { k_gdp_pre<<<dim3(gH, P), BT, 0, sm>>>(cv, dec, bet, B.alog, B.dtb, gpre); k_gdp_rec<<<gH, BT, 0, sm>>>(B.S, gpre, cv, go, oscale, bf, P); }
+        k_conv_b<<<grid(gC), BT, 0, sm>>>(B.hist, qkv, B.cw, cv, bf, P, snapping ? B.Hsnap : nullptr);
+        if (gdp_rec) { k_gdp_pre<<<dim3(gH, P), BT, 0, sm>>>(cv, dec, bet, B.alog, B.dtb, gpre); k_gdp_rec<<<gH, BT, 0, sm>>>(B.S, gpre, cv, go, oscale, bf, P, snapping ? B.Ssnap : nullptr); }
         else k_gdp_b<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf, P);
         k_gdp_gate<<<dim3(gH, P), BT, 0, sm>>>(go, gate, B.onorm, gy, bf); tk(T_GDPST);
         mulb(B.wo, gy, u, true, P);
@@ -1636,7 +1641,7 @@ struct Engine {
         have_mask = false;
         guse = graphs && kv_quant && fp8_kv && fp8_idx && !timing; gseg = 0; gstate = 0;   // a copy into the stores has the position in its address: not for a graph
         while (abucket < pos + P) abucket *= 2;
-        gset((abucket * 2 + 1) * 64 + P); tok_miss = 0;
+        gset((abucket * 2 + 1) * 64 + P + (snapping ? 1 << 24 : 0)); tok_miss = 0;
         for (Block &B : blocks) {
             if (gopen()) {
                 read_norm_b(B.rd_a, B.norm_a, x, P);
@@ -1777,6 +1782,65 @@ struct Engine {
         n_seen = 0; have_mask = false; abucket = 256;
     }
     // The tokens `ids`, continuing after everything given before; the logits of the last one are left in hlogits.
+    // ---- what the drafter (engine/m5_mtp.cuh) is given; the agreement is in the notes, mistral-mtp-interface.md
+    // The state after the final read and norm, [P][nD], of the positions of the last step. Valid until the next step.
+    const float *final_state() const { return hf; }
+    // The trunk's head on `rows` states, the first choice of each. One launch a row for now.
+    void head_top1(const float *h, int rows, int *tok) {
+        for (int r = 0; r < rows; ++r) {
+            mul(head, h + (size_t)r * nD, logits, false); CK(cudaStreamSynchronize(sm));
+            int b = 0; for (int i = 1; i < nV; ++i) if (hlogits[i] > hlogits[b]) b = i;
+            tok[r] = b;
+        }
+    }
+    // A token's embedding as the trunk reads it, into nD floats on the host.
+    void embedding(int token, float *out) const { for (int i = 0; i < nD; ++i) out[i] = bitsf((uint32_t)emb[(size_t)token * nD + i] << 16); }
+    // An expert's place on the card, brought there if it is not (the trunk's places and their clock).
+    const uint8_t *expert_at(int layer, int e) { ++eclock; return expert_place(layer, e); }
+    // A round that can be taken back. mark(): before it. verify(): n tokens as one batch (the trunk's own choice and
+    // the drafts after it), the trunk's first choice after each into chosen; returns how many of the tokens stand
+    // (token i stands if every one before it stands and chosen[i - 1] == tok[i]). keep(k): the first k positions of
+    // the round stay, the rest is taken back: the GDP states and histories return to what they were after position
+    // k, and the keys and values of the later positions are written over by what is read next.
+    void mark() {
+        if (!gdp_rec) die("a round that can be taken back needs the GDP state kernel without the waits");
+        round_pos = n_seen;
+        for (Block &B : blocks) if (B.gdp && !B.Ssnap) { B.Ssnap = card<float>((size_t)bVR * gH * gV * gK); B.Hsnap = card<float>((size_t)bVR * (gCONV - 1) * gC); }
+    }
+    int verify(const int *tok, int n, int *chosen) {
+        if (round_pos != n_seen || n < 2 || n > bVR || (n & (n - 1))) die("verify: mark() first, and 2 or 4 tokens");
+        snapping = true; step_batch(tok, n, false, false); snapping = false; round_n = n;
+        head_top1(hf, n, chosen);
+        int k = 1; while (k < n && chosen[k - 1] == tok[k]) ++k;
+        return k;
+    }
+    void keep(int k) {
+        if (k < 1 || k > round_n) die("keep: 1 .. %d", round_n);
+        if (k < round_n) {
+            for (Block &B : blocks) if (B.gdp) {
+                CK(cudaMemcpyAsync(B.S, B.Ssnap + (size_t)(k - 1) * gH * gV * gK, (size_t)gH * gV * gK * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+                CK(cudaMemcpyAsync(B.hist, B.Hsnap + (size_t)(k - 1) * (gCONV - 1) * gC, (size_t)(gCONV - 1) * gC * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+            }
+            n_seen = round_pos + k; nbatched -= round_n - k;
+        }
+        round_pos = -1; round_n = 0;
+    }
+    // --round-test: the text read in rounds of four of which 1, 2, 3, 4, 1, ... are kept, the rest taken back and read
+    // again. The logits of the kept positions, one row a position: they must be those of the text read straight.
+    void round_test(const std::vector<int> &ids, const std::string &dump_dir) {
+        if (!dump_dir.empty()) dumps.begin(dump_dir);
+        int chosen[bVR]; size_t i = 0; long long rounds = 0, back = 0;
+        while (i < ids.size()) {
+            if (ids.size() - i >= bVR && n_seen + bVR <= aTOPK) {
+                const int k = 1 + (int)(rounds++ % bVR);
+                mark(); (void)verify(ids.data() + i, bVR, chosen);
+                for (int p = 0; p < k; ++p) { mul(head, hf + (size_t)p * nD, logits, false); CK(cudaStreamSynchronize(sm)); dumps.host("logits", hlogits, nV); }
+                keep(k); i += k; back += bVR - k;
+            } else { step(ids[i], true); ++i; }
+        }
+        fprintf(stderr, "m5: %lld rounds of %d, %lld positions taken back and read again\n", rounds, bVR, back);
+        dumps.end();
+    }
     void forward(const std::vector<int> &ids, const std::string &dump_dir, bool all_logits) {
         if (!dump_dir.empty()) dumps.begin(dump_dir);
         for (size_t i = 0; i < ids.size();) {
@@ -1793,7 +1857,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
-    std::vector<int> prompt; std::string dump, release; int greedy = 0; bool all_logits = false, verify = false, do_bench = false;
+    std::vector<int> prompt; std::string dump, release; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, round_test = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
@@ -1826,6 +1890,7 @@ int main(int argc, char **argv) {
         else if (a == "--batch-min" && i + 1 < argc) e.bsmall = std::max(2, atoi(argv[++i]));
         else if (a == "--host-time") e.htime = true;
         else if (a == "--bench") do_bench = true;
+        else if (a == "--round-test") round_test = true;
         else if (a == "--expert-cache-gb" && i + 1 < argc) e.ecache_gb = atof(argv[++i]);
         else if (a == "--lock-experts") e.lock_experts = true;
         else if (a == "--expert-use" && i + 1 < argc) e.use_file = argv[++i];
@@ -1838,7 +1903,7 @@ int main(int argc, char **argv) {
     e.load(argv[1], release, verify);                        // after the switches: the residual factors depend on --no-bf16
     e.setup((int)prompt.size() + std::max(greedy, 0));
     const auto t1 = std::chrono::steady_clock::now();
-    e.forward(prompt, dump, all_logits);
+    if (round_test) e.round_test(prompt, dump); else e.forward(prompt, dump, all_logits);
     if (do_bench) { e.bench(); return 0; }
     const auto tp = std::chrono::steady_clock::now(); std::vector<double> at;   // when each greedy token was chosen
     std::vector<int> out;
