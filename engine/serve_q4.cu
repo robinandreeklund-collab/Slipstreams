@@ -416,6 +416,16 @@ struct Server4 {
         // upper half of the first one to the held steps, and a conversation resumed after such steps read other values there.)
         for (int i = 3; i < nL; i += 4) { mv((float *)(e.L[i].Kc + at), (size_t)aKVH * aHD * sizeof(Kty) / 4); mv((float *)(e.L[i].Vc + at), (size_t)aKVH * aHD * aRATIO * sizeof(Kty) / 4); mv(e.L[i].Ks + at / aHD * aQN, aKVH * aQN); mv(e.L[i].Vs + at / aHD * aQN, aKVH * aQN); }
     }
+    // A round of guesses by its columns and how many are at work, ms (RTX 5090, 2026-12-20), and how often a guess the drafter gives such a share is right.
+    static float line(const float (*p)[2], int n, float x) { if (x <= p[0][0]) return p[0][1]; for (int i = 1; i < n; ++i) if (x <= p[i][0]) return p[i - 1][1] + (p[i][1] - p[i - 1][1]) * (x - p[i - 1][0]) / (p[i][0] - p[i - 1][0]); return p[n - 1][1]; }
+    static float lcost(int w, int n) {
+        static const float two[][2] = {{2, 3.05f}, {3, 3.28f}, {4, 3.51f}, {5, 3.79f}, {6, 4.05f}, {7, 4.29f}, {8, 4.42f}, {10, 5.63f}, {12, 6.10f}, {16, 6.60f}},
+                           four[][2] = {{2, 2.91f}, {3, 3.20f}, {4, 3.62f}, {5, 4.09f}, {6, 4.61f}, {7, 5.08f}, {8, 5.13f}, {10, 6.24f}, {12, 6.49f}, {14, 6.85f}, {16, 7.03f}, {20, 8.08f}, {24, 8.42f}, {32, 9.3f}},
+                           eight[][2] = {{5, 4.1f}, {6, 4.35f}, {8, 5.13f}, {10, 6.19f}, {12, 6.65f}, {14, 6.93f}, {16, 7.36f}, {18, 8.11f}, {20, 8.40f}, {24, 8.71f}, {28, 9.50f}, {32, 9.9f}, {48, 11.0f}, {64, 12.4f}};
+        return n <= 2 ? line(two, sizeof two / sizeof *two, (float)w) : n <= 4 ? line(four, sizeof four / sizeof *four, (float)w) : line(eight, sizeof eight / sizeof *eight, (float)w);
+    }
+    static float held(float share) { static const float p[][2] = {{0.3f, 0.22f}, {0.45f, 0.33f}, {0.55f, 0.43f}, {0.7f, 0.6f}, {0.9f, 0.85f}, {1.0f, 0.97f}}; return line(p, 6, share); }
+    bool stairs = !getenv("ENGINE_STAIRS") || atoi(getenv("ENGINE_STAIRS"));   // ENGINE_STAIRS=0: every guess over the threshold
     // The width of the launch that reads the next of `left` prompt columns. A launch costs its whole width, so a prompt just
     // over a width can be cheaper as that width and a narrow launch for the rest (split), and 384 columns take less than
     // 256 do. The costs are measured ones written down, not timed at start: which columns are read together
@@ -1055,18 +1065,18 @@ struct Server4 {
         using namespace q4;
         // A column costs less the wider the round is: a guess pays from 0.4 with more than eight at work, from 0.5 with fewer (lthrw; ENGINE_LTHR sets both).
         int work = 0; for (int b = 0; b < Bmax; ++b) work += slots[b].run && !(leave && slots[b].lane < 0); const float thr = work > 8 ? lthrw : lthr;
-        struct Dec { int b, col, ng, t[dBLOCK]; bool out; }; std::vector<Dec> dec; std::vector<int> pen, rst; int want = 0, H = 0;
+        struct Dec { int b, col, ng, t[dBLOCK]; bool out; float p[dBLOCK]; }; std::vector<Dec> dec; std::vector<int> pen, rst; int want = 0, H = 0;
         const int far0 = top(); const bool draws = drawing();
         for (int b = 0; b < Bmax; ++b) {
             Slot4 &s = slots[b]; if (!s.run || (leave && s.lane < 0)) continue;
             if (s.resumed && s.lane >= 0) dr.keep(s.from->dr, false, s.lane, s.pos, false);
             s.resumed = false; if (s.pos == 0) rst.push_back(b);
             if (pending(s)) { want += (int)s.run->job->prompt.size() - s.fed; pen.push_back(b); continue; }
-            Dec d{b, 0, 0, {}, true}; const std::vector<int> &p = s.run->job->prompt; const int np = (int)p.size();
+            Dec d{b, 0, 0, {}, true, {}}; const std::vector<int> &p = s.run->job->prompt; const int np = (int)p.size();
             d.t[0] = s.fed < np ? p[s.fed] : lastpick[b]; d.out = s.fed + 1 >= np; s.force = -1;
             if (!leave && s.lane >= 0 && s.prop >= 0) {
                 const int room = std::min(this->room(b) - s.pos - 1, s.run->job->max_tokens - s.run->produced - 1); float sure = 1.0f;
-                for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[s.prop * dBLOCK + i]) < thr) break; d.t[++d.ng] = dr.hpick[s.prop * dBLOCK + i]; }
+                for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[s.prop * dBLOCK + i]) < thr) break; d.t[++d.ng] = dr.hpick[s.prop * dBLOCK + i]; d.p[d.ng] = sure; }
             }
             d.col = H; H += 1 + d.ng; dec.push_back(d);
         }
@@ -1080,6 +1090,16 @@ struct Server4 {
         if (!lwide.empty() && want > CH && pen.size() * lwk >= dec.size() && dec.size() <= 32) {
             wide = lwide.back(); for (int v : lwide) if (v - 32 >= want) { wide = v; break; }
             H = 0; for (Dec &d : dec) { d.ng = 0; d.col = H++; } few = 0;
+        }
+        // NOT JUST PAST A STEP. A launch of 10 columns takes a fifth longer than one of 8, and one of 18 a tenth longer than one of 16: the kernels
+        // for few columns end there. With up to eight at work the weakest guesses are left out when the round then gives more tokens a millisecond.
+        if (stairs && pen.empty() && !leave && !draws && few && H > (int)dec.size()) {
+            struct G { float p; int d; }; std::vector<G> gs; for (size_t k = 0; k < dec.size(); ++k) for (int i = 1; i <= dec[k].ng; ++i) gs.push_back({dec[k].p[i], (int)k});
+            std::stable_sort(gs.begin(), gs.end(), [](const G &x, const G &y) { return x.p > y.p; });   // a block's shares fall, so what is kept is its beginning
+            const auto ms = [&](int c) { for (int v : lcols[few]) if (v >= c) return lcost(v, (int)dec.size()); return lcost(lcols[few].back(), (int)dec.size()); };
+            const int n = (int)dec.size(); float e1 = (float)n, best = e1 / ms(n); int keep = 0;
+            for (int m = 1; m <= (int)gs.size(); ++m) { e1 += held(gs[m - 1].p); const float v = e1 / ms(n + m); if (v >= best) { best = v; keep = m; } }
+            if (keep < (int)gs.size()) { for (Dec &d : dec) d.ng = 0; for (int m = 0; m < keep; ++m) ++dec[gs[m].d].ng; H = 0; for (Dec &d : dec) { d.col = H; H += 1 + d.ng; } }
         }
         // A PROMPT'S LAST TOKEN IS READ WITH THE REST OF IT, and its reply's first token is this launch's pick, not the next one's: the head
         // reads the column in a row of its own behind the writers' (Engine4::chunk_pick). ENGINE_LPICK=0: the next launch settles it.

@@ -448,6 +448,13 @@ than eight requests are at work: a column costs less the wider the launch is. `E
 calls at 16 no difference shown. At eight or fewer it was not shown to gain, so truetok, which asks 1, 4 and 8 at a time, does not
 see this. 0.3 loses 2 % on everyday at 2, 4 and 32.
 
+A round's time has steps: with eight requests 8 columns take 5.1 ms, 10 take 6.2, 16 take 7.4 and 18 take 8.1, where the kernels for few
+columns end. With two to eight requests at work the weakest guesses are left out when the round then gives more tokens a millisecond, by
+tables of those times (an RTX 5090's, for 2, 4 and 8 requests) and of how often a guess holds. `ENGINE_STAIRS=0` checks every guess over the
+threshold. On against off (2026-12-20, 24 sets of prompts, 95 % interval), at 2, 4 and 8 streams: everyday +1.1 ± 0.6, +1.6 ± 0.5 and
++1.5 ± 0.3 %; reasoning +2.0 ± 0.9, +2.7 ± 0.7 and +3.3 ± 0.9 %; agentic turns +2.6 ± 0.8 % at 4 and +2.3 ± 0.8 % at 8; tool calls +1.4 ± 1.2 %
+at 4, no difference shown at 8. The replies are the same.
+
 Tool calls draft with weights of their own when there are any: `ENGINE_TOOLDRAFT=<packed drafter dir>`, or the folder
 `<drafter dir>-tools` when it exists (empty: off), holds a second set for the same drafter, trained on tool calls. The two sets
 change places on the card (135 MB) when a request with tools begins, alone or among others; the reply is the same with either.
