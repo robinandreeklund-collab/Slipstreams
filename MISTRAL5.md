@@ -838,3 +838,22 @@ graph being captured (the attention's bucket doubles and the graphs are keyed on
 place, not yet shown by a count). Not yet removed.
 Without it, the default spends 180 us between the copy of the logits and the next token's first launch, 38 us before
 that copy, and under 20 us a token in all other gaps.
+
+**The pause, shown and removed.** Every capture of a graph is now told with its time and the attention's bucket. In
+300 written tokens after a prompt of 28 a graph was captured after 256 tokens, when the bucket went from 256 to 512:
+36.6 ms, and the longest wait between two tokens was 42.6 ms there (median 5.96). The graphs stay in the server
+between requests, so a size is captured once in its life. The server now captures a written token's graphs for every
+bucket up to the context at its start, by one token of each on an empty state (22 graphs in 208 to 361 ms; the start
+24.6 to 25.5 s against 24.0 to 26.7 without, inside its own spread); the count of the experts' use and the place
+tables are put back and the 61 to 73 places whose expert was replaced get theirs again. With it: no capture while
+writing, the longest wait 7.1 ms, the tree build's bits for the first text after the start, the same ten texts as
+with `--cold-graphs`. A trace of 150 tokens: no gap over 0.26 ms; 6,015 us a token.
+
+**The built default.** `--no-step` 162 to 167 tok/s on a question asked again, the default 175.3 to 175.5 (three of
+ten at 167 to 169).
+
+**What a narrow batch costs** (912 positions, no head): a token at a time 5.71 ms; a batch of 2 10.74 ms (5.37 a
+position); of 4 16.28 ms (4.07); of 8 27.5 ms (3.44). By the bytes read a batch of 4 would cost 1.5 tokens; it costs
+2.85. A drafter's round of one token and three drafts would take the batch of 4, four heads and three draft steps,
+over 18.5 ms, for at most 4 tokens and 2.2 to 3.2 by the reference's count: no quicker than 6 ms a token. The narrow
+batch has to become cheap before the drafter can give anything.

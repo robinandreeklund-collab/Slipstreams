@@ -1781,7 +1781,8 @@ struct Engine {
         CK(cudaMemcpyAsync(htok, dtok, sizeof(int), cudaMemcpyDeviceToHost, sm)); ++npick;
     }
     void headmul(const float *in) {
-        if (head_mapped) { mul(head, in, logits, false); return; }
+        if (head_mapped) { logits_host = true; mul(head, in, logits, false); return; }
+        logits_host = true;                                  // whoever asks for the first choice after this reads the logits, not an older choice of the card's
         mul(head, in, dlogits, false); CK(cudaMemcpyAsync(hlogits, dlogits, (size_t)nV * sizeof(float), cudaMemcpyDeviceToHost, sm));
     }
     void mul(const Lin &L, const float *in, float *out, bool round) {
