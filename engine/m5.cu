@@ -420,48 +420,61 @@ __global__ void k_conv(float *hist, const float *in, const float *cw, float *y, 
 //   three times:  kn = k / |k|;  r = v - S kn;  S <- S + (sigmoid(beta) * r) (x) kn
 //   o = S (q / |q|) * gK^-0.5
 // with z / |z| = z * rsqrt(sum z^2 + 1e-6). A thread owns rows of S (one value index); the normalised key is shared.
+constexpr int gRT = BT / gV, gNP = 16;                       // threads a row of the state; parts of a sum of squares
+static_assert(BT % gV == 0 && gK % gRT == 0 && gK % gNP == 0 && gK <= BT && gNP <= BT, "the GDP state's rows split evenly over a block");
+// 1 / sqrt(sum z^2 + 1e-6) for the gK values of z, the same for every thread: gNP strided parts, added in their order.
+__device__ float gdp_rnorm(const float *z, lin_t *part, float *out) {
+    const int t = threadIdx.x;
+    lin_t a = 0;
+    if (t < gNP) for (int i = t; i < gK; i += gNP) a += (lin_t)z[i] * (lin_t)z[i];
+    part[t] = a;
+    __syncthreads();
+    if (t == 0) { lin_t s = 0; for (int i = 0; i < gNP; ++i) s += part[i]; *out = 1.0f / sqrtf((float)s + 1e-6f); }
+    __syncthreads();
+    return *out;
+}
+// One block per head; a row of the state has gRT threads, each with every gRT-th column. A row's product with the key
+// is gRT strided parts, added in their order.
 __global__ void k_gdp(float *S, const float *c, const float *decay, const float *beta, const float *alog, const float *dtb,
                       float *o, float oscale, int bf) {
-    __shared__ lin_t sh[BT];
+    __shared__ lin_t part[BT];
     __shared__ float kn[gK];
-    const int h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
-    float *Sh = S + (size_t)h * gV * gK;
+    __shared__ float rsh;
+    const int h = blockIdx.x, t = threadIdx.x, v = t / gRT, jt = t % gRT;
+    float *row = S + ((size_t)h * gV + v) * gK;
     const float sp_in = decay[h] + dtb[h];
     const float sp = sp_in > 20.0f ? sp_in : (float)log1p((double)(float)exp((double)sp_in));
     const float ld = -(float)exp((double)alog[h]) * sp;
     const float g = (float)exp((double)ld);
-    for (int v = t; v < gV; v += bd) for (int k = 0; k < gK; ++k) Sh[v * gK + k] = Sh[v * gK + k] * g;
+    for (int k = jt; k < gK; k += gRT) row[k] = row[k] * g;
     for (int j = 0; j < gHH; ++j) {
         const float *kj = c + gQ + (size_t)(h * gHH + j) * gK, *vj = c + gQ + gKK + (size_t)(h * gHH + j) * gV;
-        lin_t a = 0;
-        for (int i = t; i < gK; i += bd) a += (lin_t)kj[i] * (lin_t)kj[i];
-        a = block_sum_t<lin_t>(a, sh);
-        const float rn = 1.0f / sqrtf((float)a + 1e-6f);
-        for (int i = t; i < gK; i += bd) kn[i] = kj[i] * rn;
+        const float rn = gdp_rnorm(kj, part, &rsh);
+        if (t < gK) kn[t] = kj[t] * rn;
         __syncthreads();
         const float b = sigm(beta[h * gHH + j]);
-        for (int v = t; v < gV; v += bd) {
-            float *row = Sh + v * gK;
-            lin_t d = 0;
-            for (int k = 0; k < gK; ++k) d += (lin_t)row[k] * (lin_t)kn[k];
-            const float br = b * (vj[v] - (float)d);
-            for (int k = 0; k < gK; ++k) row[k] = row[k] + br * kn[k];
-        }
-        __syncthreads();                                     // kn is rewritten next
+        lin_t a = 0;
+        for (int k = jt; k < gK; k += gRT) a += (lin_t)row[k] * (lin_t)kn[k];
+        part[t] = a;
+        __syncthreads();
+        lin_t d = 0;
+        for (int i = 0; i < gRT; ++i) d += part[v * gRT + i];
+        const float br = b * (vj[v] - (float)d);
+        for (int k = jt; k < gK; k += gRT) row[k] = row[k] + br * kn[k];
+        __syncthreads();                                     // kn and the parts are rewritten next
     }
     const float *qh = c + (size_t)h * gK;
-    lin_t a = 0;
-    for (int i = t; i < gK; i += bd) a += (lin_t)qh[i] * (lin_t)qh[i];
-    a = block_sum_t<lin_t>(a, sh);
-    const float rn = 1.0f / sqrtf((float)a + 1e-6f);
-    for (int i = t; i < gK; i += bd) kn[i] = qh[i] * rn;
+    const float rn = gdp_rnorm(qh, part, &rsh);
+    if (t < gK) kn[t] = qh[t] * rn;
     __syncthreads();
-    for (int v = t; v < gV; v += bd) {
-        const float *row = Sh + v * gK;
-        lin_t d = 0;
-        for (int k = 0; k < gK; ++k) d += (lin_t)row[k] * (lin_t)kn[k];
-        o[h * gV + v] = bf16r((float)d * oscale, bf);
-    }
+    lin_t a = 0;
+    for (int k = jt; k < gK; k += gRT) a += (lin_t)row[k] * (lin_t)kn[k];
+    part[t] = a;
+    __syncthreads();
+    if (jt) return;
+    lin_t d = 0;
+    for (int i = 0; i < gRT; ++i) d += part[v * gRT + i];
+    o[h * gV + v] = bf16r((float)d * oscale, bf);
 }
 // The output gate and the grouped norm, one block per head: z = o * silu(gate); y = R(z * rsqrt(mean(z^2) + eps) * w).
 __global__ void k_gdp_gate(const float *o, const float *gate, const float *w, float *y, int bf) {

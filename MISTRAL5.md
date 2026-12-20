@@ -228,6 +228,40 @@ A token's 22 ms (26 with the clocks): GDP 8.2 (six products in 4.2, state 3.3, o
 products 3.6, rest 3.3, attention 2.4, shared experts 2.1, experts to the card 1.2, head 0.8, dense 0.5. A kernel
 launch costs 7.6 microseconds on this machine and a token makes about 1,100 of them.
 
+### Step 6: graphs (2026-12-20, 01:54 to 02:01)
+
+The kernels between two points where the host has to act (choosing a layer's experts; a sparse attention block) are
+captured once as a CUDA graph and launched as one: 37 graphs a token instead of about 1,100 launches. The same kernels
+in the same order.
+
+| Check | Result |
+|---|---|
+| Real model, 912 tokens, rounding on and off; the four prompts' output | the same bits as step 5 |
+| Writing, four prompts, 64 tokens, two rounds | median 49.5 tokens/s, 46.4 to 50.3 (step 5: 44.9; forecast 55 to 70, not reached) |
+
+The forecast took the launches to cost 8 ms of a token's 22; the graphs gave back 2. A wait for the card that spins
+instead of sleeping was tried and gave nothing.
+
+### Step 7: the GDP state with several threads a row (2026-12-20, 02:04 to 02:11)
+
+A row of the state was one thread's loop of 128; it is four threads now, and the sums of squares are 16 parts.
+Orders of addition change, so the measure judges.
+
+| Check | Result |
+|---|---|
+| Tiny model against the reference, both builds | 212 tensors within 1e-4, the same greedy tokens |
+| Real model, 912 tokens, rounding off | 912 of 912, KLD 0.00000; logits within 1.4e-3 (relative 4.4e-5) |
+| Real model, 912 tokens, rounding on | 863 of 912 (94.63 %), KLD mean 0.01060, median 0.00400 (floor 94.85 %, 0.00958) |
+| Writing, four prompts, 64 tokens, two rounds | median 53.7 tokens/s, 51.4 to 55.2 (step 6: 49.5; forecast 53 to 56) |
+
+With the rounding on, the builds so far have given 95.39, 95.94, 95.61 and 94.63 % against the same reference run, and
+the reference against itself 94.85 %: every change of an order of addition draws again from the same spread. One run
+of the reference against itself is one draw of the floor, not its width; more draws are needed before a difference
+of half a point can be read.
+
+A token's 18.6 ms (with the clocks 22): GDP 5.8 (six products in 3.7, state 1.6, out 0.6), routers 3.8, expert
+products 3.3, rest 2.9, attention 2.3, shared experts 2.1, experts to the card 1.2, head 0.8, dense 0.5.
+
 ## Commands
 
     python -I tools/make_tok.py <release> <packed>
