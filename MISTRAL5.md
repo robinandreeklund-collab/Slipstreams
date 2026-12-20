@@ -733,3 +733,40 @@ the engine's, and the table of a token by part that was built on it is too high 
 
 **Bytes a token.** A written token reads 5.45 GB of weights (GDP 2.22, head 0.90, experts 0.94, E4M3 0.88,
 attention 0.21, dense 0.30). At the ceiling that is 3.2 ms; the engine takes about 8.0 ms a token.
+
+## Step 19: a trace of a written token, the small kernels, and whether the card can fetch an expert itself
+
+**The GDP products are at the ceiling in use.** A token's GDP products (2.22 GB) as the engine launches them, 64
+launches in a captured graph: 1,435 us = 1.55 TB/s; the same bytes in two launches, no seams: 1,312 us. Programmatic
+edges (the next kernel placed while this one runs) give 23 to 36 us. The bench's 2,048 us is 224 launches and is
+reproduced exactly by the probe in that form.
+
+**A trace of 150 written tokens** (Nsight Systems, the kernels inside the graphs recorded; 9.74 ms a token against
+8.0 without the tracer). 1,012 launches a token; kernels 7.92 ms, the card idle 1.82 ms, of which 1.0 ms before
+`k_table`: 28 times a token the card waits for the host to choose the experts. Kernel time a token, us:
+`k_lins` 1,578; small `k_lin` 1,507 (156 launches); `k_rms` 703 (129 x 5.4); `k_exp1` 544, `k_exp2` 538; the head
+543; `k_lnorm` 534 (16 x 33); `k_gdp1` 407; `k_pow2fp8` 398; `k_ilog` 354. About 3.8 of the 8.0 ms read no weights.
+The engine's own clocks (`--time`) are of no use for this: with a wait after every part they add up to 13.1 ms.
+
+**The small kernels.** (a) The same values: the FP8 quantiser takes a warp a group (22.4 -> 1.8 us for four groups)
+and the indexer's logits a thread a head (10.9 -> 3.9 us). The bits of step 14, a token at a time and in batches.
+Over HTTP, a question asked again: 122.6 to 126.9 -> 133.9 to 134.4 tok/s.
+(b) `-DM5_TREE_SUMS`, another order of additions: a block's sum by a tree. `k_lnorm` 34.5 -> 9.5 us, `k_rms`
+3.8 -> 3.3. Rounding off: 912 of 912 on the 912-token text (also with the reference's choices forced) and
+2,645 of 2,645 on the long text. Rounding on, against the reference runs, the accepted build beside it in the same
+run: 95.86 % (95.50 to 96.49), KLD 0.00980, against 94.96 % (93.86 to 95.39), KLD 0.00926; the long text 98.36 %
+(98.19 to 98.49), KLD 0.00758, against 98.49 % (98.37 to 98.68), KLD 0.00760. Against the accepted build itself
+its first choices agree at 95.18 %: with the rounding on, a last bit is worth as much as the difference between
+two reference runs. Over HTTP 139.1 to 143.6 tok/s on a question asked again. Not the default: its means lie above
+the rule's spans, not in them, and that is not mine to settle.
+
+**Experts in place, counted.** From the reference's own choices on the 912-token text against the places filled at
+the start: 58.0 % of the layers have all ten experts in place, 11.8 of 28 layers a token miss, 0.1 % of the tokens
+miss nowhere; of a round of four positions 21.5 % of the layers. In use, three questions of 200 tokens: 2.8, 6.9 and
+3.6 % of the choices brought, 5.9, 12.4 and 7.6 layers a token. The host's choosing takes 12 to 22 us a layer beside
+the copies.
+
+**Can the card fetch an expert itself?** A kernel copying from page-locked memory of the host that the card sees:
+47.5 GB/s for one expert (70 us), 52 to 53 GB/s for 10 and for 40; `cudaMemcpyAsync` 53 to 56 GB/s. The forecast
+(8 to 25) was wrong. Above every threshold counted beforehand (20 to 28 GB/s), so the design in which the card
+chooses and fetches, one graph a token, goes on: first the proof that the card's choice is the host's to the bit.
