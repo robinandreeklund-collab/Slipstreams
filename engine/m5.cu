@@ -117,7 +117,7 @@ constexpr float eps = (float)M5_EPS, ieps = (float)M5_IEPS, clampc = (float)M5_C
 // One routed expert on the card: w1 codes [EH][EL / 2], w1 scales [EH][EL / 32], w2 codes [EL][EH / 2], w2 scales [EL][EH / 32].
 constexpr size_t e1c = (size_t)mEH * mEL / 2, e1s = (size_t)mEH * mEL / 32, e2c = (size_t)mEL * mEH / 2, e2s = (size_t)mEL * mEH / 32;
 constexpr size_t eBYTES = e1c + e1s + e2c + e2s;
-constexpr int bB = 32;                                       // the most positions of a prompt read in one batch
+constexpr int bB = 512, bDEF = 32;                           // the most positions of a prompt read in one batch (--batch-max), and without the switch
 constexpr int BT = 256;                                      // threads of a kernel that is one block per vector, row or head
 static_assert(nD % 32 == 0 && aOUT % 32 == 0 && fFF % 32 == 0 && mEH % 32 == 0 && mEL % 32 == 0 && mSH % 32 == 0, "activations are quantised in blocks of 32");
 static_assert(aHD % aKVG == 0 && gCONV >= 2 && mEK <= mE && nS >= 1, "key/value groups of 128, a convolution with a history");
@@ -1050,7 +1050,7 @@ struct Engine {
     void gset(int key) { if (key != gkey || !gx) { gx = &gall[key]; gkey = key; } }
     bool snapping = false; int round_pos = -1, round_n = 0;  // see mark()
     bool gdp_rec = true; float *gpre = nullptr;                // --gdp-old: the recurrence with the waits, as the token path has it
-    bool batch = true; int bsmall = 2, bmax = bB; long long nbatched = 0;   // --no-batch; --batch-min: the narrowest batch; positions read in batches
+    bool batch = true; int bsmall = 2, bmax = bDEF; long long nbatched = 0;   // --no-batch; --batch-min: the narrowest batch; positions read in batches
     bool gopen() {                                           // true: issue the launches; false: the stored graph ran in their place
         if (!guse || gstate == 1) return true;
         if (gstate == 2) return false;
@@ -1324,7 +1324,7 @@ struct Engine {
             if (out != 0x1p-11f) die("this build contracts a * b + c into one operation: build with -fmad=false");
         }
         const size_t big = std::max({(size_t)nD, (size_t)aOUT, (size_t)fFF, (size_t)mSH, (size_t)mEH});
-        const size_t W = bB;                                 // every scratch vector has room for a batch's positions, one after another
+        const size_t W = std::max(bmax, bDEF);               // every scratch vector has room for a batch's positions, one after another
         st = card<float>(W * nS * nD); x = card<float>(W * nD); shc = card<float>(W * nD); y = card<float>(W * nD); u = card<float>(W * nD); u2 = card<float>(W * nD);
         tq = card<float>(W * big); h1 = card<float>(W * big);
         qkv = card<float>(W * gC); cv = card<float>(W * gC); gate = card<float>(W * gOUT); dec = card<float>(W * gH); bet = card<float>(W * gH * gHH); go = card<float>(W * gOUT); gy = card<float>(W * gOUT); gpre = card<float>(W * gH * gPRE);
@@ -1598,17 +1598,28 @@ struct Engine {
         tk(T_ROUTE);
         ++eclock;                                            // one tick for the batch: none of its experts gives its place to another of them
         const long long miss0 = emiss;
-        for (int p = 0; p < P; ++p) {                        // each position's choice, as experts_ffn makes it
+        // each position's choice, as experts_ffn makes it; the choices on several threads when the batch is wide (they
+        // depend on nothing but the position's own logits), the places after them, in the positions' order
+        struct Pick { int ix[mEK]; float wt[mEK]; };
+        static std::vector<Pick> picks; picks.resize(P);
+        auto pick = [&](int p) {
             float lg[mE], score[mE], key[mE]; int ix[mE];
             memcpy(lg, hrl + (size_t)p * mE, sizeof lg);
             for (int e = 0; e < mE; ++e) { score[e] = sigm(lg[e]); key[e] = B.bias ? score[e] + B.bias[e] : score[e]; ix[e] = e; }
-            std::partial_sort(ix, ix + mEK, ix + mE, [&](int a, int b) { return key[a] > key[b] || (key[a] == key[b] && a < b); }); force(B.layer, n_seen + p, ix);
+            std::partial_sort(ix, ix + mEK, ix + mE, [&](int a, int b) { return key[a] > key[b] || (key[a] == key[b] && a < b); });
+            if (eforce_n) force(B.layer, n_seen + p, ix);
             double sum = 0; for (int k = 0; k < mEK; ++k) sum += (double)score[ix[k]];
             float wt[mEK]; for (int k = 0; k < mEK; ++k) { wt[k] = score[ix[k]] / (float)sum; wt[k] = wt[k] * (float)M5_ESCALE; }
             int order[mEK]; for (int k = 0; k < mEK; ++k) order[k] = k;
             std::sort(order, order + mEK, [&](int a, int b) { return ix[a] < ix[b]; });
+            for (int k = 0; k < mEK; ++k) { picks[p].ix[k] = ix[order[k]]; picks[p].wt[k] = wt[order[k]]; }
+        };
+        const int nt = P >= 64 && !eforce_n ? 8 : 1;
+        if (nt == 1) for (int p = 0; p < P; ++p) pick(p);
+        else { std::vector<std::thread> th; for (int t = 0; t < nt; ++t) th.emplace_back([&, t] { for (int p = t; p < P; p += nt) pick(p); }); for (auto &x : th) x.join(); }
+        for (int p = 0; p < P; ++p) {
             EP ep;
-            for (int k = 0; k < mEK; ++k) { ++euse[B.layer][ix[order[k]]]; ep.p[k] = expert_place(B.layer, ix[order[k]]); ep.w[k] = wt[order[k]]; }
+            for (int k = 0; k < mEK; ++k) { ++euse[B.layer][picks[p].ix[k]]; ep.p[k] = expert_place(B.layer, picks[p].ix[k]); ep.w[k] = picks[p].wt[k]; }
             hep[p] = ep;
         }
         tok_miss += emiss != miss0; tk(T_BRING);
@@ -1627,7 +1638,7 @@ struct Engine {
     int batch_width(size_t left) const {
         if (!batch || !dumps.light() || (timing && !btime) || htime || !ecap) return 0;
         for (int P = bB; P >= 2 && P >= bsmall; P /= 2) if (P <= bmax)
-            if (left >= (size_t)P && etot >= 2 * P * mEK && n_seen + P <= aTOPK && n_seen + P <= ctx) return P;   // room for a batch's experts beside each other; the indexer chooses nothing
+            if (left >= (size_t)P && etot >= std::min(2 * P * mEK, 2 * mE) && n_seen + P <= aTOPK && n_seen + P <= ctx) return P;   // room for a batch's experts beside each other; the indexer chooses nothing
         return 0;
     }
     // P tokens at once. logits: of every position (one head launch a position, in their order), or of the last when want.
@@ -1641,7 +1652,7 @@ struct Engine {
         have_mask = false;
         guse = graphs && kv_quant && fp8_kv && fp8_idx && !timing; gseg = 0; gstate = 0;   // a copy into the stores has the position in its address: not for a graph
         while (abucket < pos + P) abucket *= 2;
-        gset((abucket * 2 + 1) * 64 + P + (snapping ? 1 << 24 : 0)); tok_miss = 0;
+        gset((abucket * 2 + 1) * 1024 + P + (snapping ? bB + 1 : 0)); tok_miss = 0;
         for (Block &B : blocks) {
             if (gopen()) {
                 read_norm_b(B.rd_a, B.norm_a, x, P);
@@ -1676,7 +1687,7 @@ struct Engine {
         guse = graphs && dumps.light() && !timing; gseg = 0; gstate = 0;
         while (abucket < pos + 1) abucket *= 2;
         agraph = guse && kv_quant && fp8_kv && fp8_idx && pos + 1 <= aTOPK;
-        gset((abucket * 2 + agraph) * 64); tok_miss = 0; const double hs = htime ? now_s() : 0;
+        gset((abucket * 2 + agraph) * 1024); tok_miss = 0; const double hs = htime ? now_s() : 0;
         for (Block &B : blocks) {
             const char *kind = B.gdp ? "gdp" : "attn", *fk = B.ffn == 2 ? "moe" : "ffn";
             if (!B.gdp && !agraph) gclose();                 // a sparse attention block that needs the host: launched as it is
@@ -1886,7 +1897,7 @@ int main(int argc, char **argv) {
         else if (a == "--gdp-bf16") e.gdp_i8 = false;         // the release's own 16 bits
         else if (a == "--head-bf16") e.head_i8 = false;
         else if (a == "--head-i8") e.head_i8 = true;
-        else if (a == "--batch-max" && i + 1 < argc) e.bmax = atoi(argv[++i]);   // the widest batch (a power of two up to 32): how a width costs
+        else if (a == "--batch-max" && i + 1 < argc) { e.bmax = atoi(argv[++i]); if (e.bmax < 1 || e.bmax > bB) { fprintf(stderr, "--batch-max: 1 .. %d\n", bB); return 1; } }   // the widest batch, a power of two; the scratch memory follows it
         else if (a == "--batch-min" && i + 1 < argc) e.bsmall = std::max(2, atoi(argv[++i]));
         else if (a == "--host-time") e.htime = true;
         else if (a == "--bench") do_bench = true;
