@@ -267,8 +267,11 @@ __global__ void k_mxfp8(const float *x, float *y, int n) {
 // FP8 with one power-of-two scale per `group` values (key/value cache, indexer): scale = amax / 448 rounded up to a
 // power of two, q = E4M3(x / scale) (tools/m5_ref.py pow2_group_fp8). scaled: write q * scale, else q. sc: the scales,
 // or null. One thread per group. x may be q.
-__global__ void k_pow2fp8(const float *x, float *q, float *sc, int n, int group, int scaled) {
+// posp: the result is the row *posp of q (rows of n values), the token's place in a store of keys or values; the position
+// is read from the card so that the launch is the same for every token.
+__global__ void k_pow2fp8(const float *x, float *q, float *sc, int n, int group, int scaled, const int *posp) {
     const int g = blockIdx.x * blockDim.x + threadIdx.x; if (g * group >= n) return;
+    if (posp) q += (size_t)*posp * n;
     const float *p = x + (size_t)g * group; float *o = q + (size_t)g * group;
     float amax = 0;
     for (int i = 0; i < group; ++i) amax = fmaxf(amax, fabsf(p[i]));
@@ -363,7 +366,7 @@ __global__ void k_flag(uint32_t *count, uint32_t *seen) { if (threadIdx.x == 0) 
 // The host's table of chosen experts, from host memory the card sees, into the card's own.
 static_assert(sizeof(EP) <= 128 && sizeof(EP) % 4 == 0, "the table of chosen experts is copied by one warp");
 // A token's embedding, from host memory the card sees, into every stream.
-__global__ void k_embed(const float *e, float *st) { const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= nD) return; const float v = e[i]; for (int s = 0; s < nS; ++s) st[(size_t)s * nD + i] = v; }
+__global__ void k_embed(const float *e, float *st, int *posc, int pos) { const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i == 0) *posc = pos; if (i >= nD) return; const float v = e[i]; for (int s = 0; s < nS; ++s) st[(size_t)s * nD + i] = v; }
 __global__ void k_table(const EP *from, EP *to) { if (threadIdx.x < sizeof(EP) / 4) ((uint32_t *)to)[threadIdx.x] = ((const uint32_t *)from)[threadIdx.x]; }
 __global__ void k_exp1(const EP *epp, const float *z, float *h, int bf, int aq) {
     __shared__ float v[32];
@@ -537,8 +540,9 @@ __global__ void k_gdp_gate(const float *o, const float *gate, const float *w, fl
 // One block per query head: p = softmax over the selected positions of (q . K_s) * scale, o = R(sum_s p_s V_s).
 // K, V: [n][aHD], one key/value head. mask: one byte per position, or null for all of them. sc: [aQH][ctx] scratch.
 // The softmax is PyTorch's: exp(x - max), then times the reciprocal of the sum.
-__global__ void k_attn(const float *q, const float *K, const float *V, const uint8_t *mask, int n, float scale, float *sc, int ctx,
+__global__ void k_attn(const float *q, const float *K, const float *V, const uint8_t *mask, const int *posp, float scale, float *sc, int ctx,
                        float *o, int bf) {
+    const int n = *posp + 1;
     __shared__ lin_t sh[BT];
     __shared__ float shm[BT];
     const int h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
@@ -572,8 +576,8 @@ __global__ void k_attn(const float *q, const float *K, const float *V, const uin
     }
 }
 // logit[s] = sum_h relu(q_h . key_s) * w_h for the positions s < n, the heads in order. One thread per position.
-__global__ void k_ilog(const float *q, const float *w, const float *keys, int n, float *out) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+__global__ void k_ilog(const float *q, const float *w, const float *keys, const int *posp, float *out) {
+    const int n = *posp + 1, i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
     const float *k = keys + (size_t)i * iD;
     float a = 0;
     for (int h = 0; h < iH; ++h) {
@@ -747,7 +751,12 @@ struct Engine {
     // and placing, bringing missing experts. And how many of a token's layers had to bring one.
     bool htime = false; double hsum[5] = {0, 0, 0, 0, 0}; long long hlaunch = 0; long long hmiss[64] = {0}; int tok_miss = 0;
     static double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-    cudaStream_t sm = nullptr; bool graphs = true, guse = false; std::vector<cudaGraphExec_t> gexec; int gseg = 0, gstate = 0;
+    // The token's position in a cell on the card, set with the embedding: the kernels of a sparse attention block read
+    // it there, so that the block is part of a graph too. The indexer's launch covers `abucket` positions, a power of
+    // two; when the position passes it, or the block needs the host (more positions than it attends to), the graphs
+    // are captured again.
+    int *dpos = nullptr, abucket = 256, gkey = -1;
+    cudaStream_t sm = nullptr; bool graphs = true, guse = false, agraph = false; std::vector<cudaGraphExec_t> gexec; int gseg = 0, gstate = 0;
     bool gopen() {                                           // true: issue the launches; false: the stored graph ran in their place
         if (!guse || gstate == 1) return true;
         if (gstate == 2) return false;
@@ -994,7 +1003,7 @@ struct Engine {
         aq = card<float>(aOUT); ak = card<float>(aHD); av = card<float>(aHD); ao = card<float>(aOUT); scores = card<float>((size_t)aQH * ctx); mask = card<uint8_t>(ctx);
         qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(iD); iwb = card<float>(iH); ilog = card<float>(ctx);
         rl = card<float>(mE); z = card<float>(mEL); zq = card<float>(mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(mEL); rn = card<float>(mEL);
-        routed = card<float>(nD); shared = card<float>(nD); hf = card<float>(nD); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>((size_t)mEK * mEH); dep = card<EP>(1);
+        routed = card<float>(nD); shared = card<float>(nD); hf = card<float>(nD); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>((size_t)mEK * mEH); dep = card<EP>(1); dpos = card<int>(1, true);
         { void *h = nullptr, *d = nullptr; const size_t rb = ((size_t)mE * sizeof(float) + 63) / 64 * 64;
           CK(cudaHostAlloc(&h, rb + 128 + 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
           hrl = (float *)h; drl = (float *)d; hep = (EP *)((uint8_t *)h + rb); dhep = (EP *)((uint8_t *)d + rb);
@@ -1093,19 +1102,19 @@ struct Engine {
         k_scale<<<1, BT, 0, sm>>>(iwb, iscale, nullptr, iH);
         float *key = B.IK + (size_t)pos * iD;
         if (kv_quant && fp8_idx) {                           // q stays as codes, its scale goes into the head's weight; the key is stored decoded
-            k_pow2fp8<<<1, BT, 0, sm>>>(iqb, iqb, iqs, iH * iD, iD, 0);
+            k_pow2fp8<<<1, BT, 0, sm>>>(iqb, iqb, iqs, iH * iD, iD, 0, nullptr);
             k_scale<<<1, BT, 0, sm>>>(iwb, 1.0f, iqs, iH);
-            k_pow2fp8<<<1, BT, 0, sm>>>(ikb, key, nullptr, iD, iD, 1);
+            k_pow2fp8<<<1, BT, 0, sm>>>(ikb, B.IK, nullptr, iD, iD, 1, dpos);
         } else CK(cudaMemcpy(key, ikb, iD * sizeof(float), cudaMemcpyDeviceToDevice));
-        k_ilog<<<grid(pos + 1), BT, 0, sm>>>(iqb, iwb, B.IK, pos + 1, ilog);
+        k_ilog<<<grid(abucket), BT, 0, sm>>>(iqb, iwb, B.IK, dpos, ilog);
     }
     void attention(Block &B, int pos) {                      // x -> u
         const int n = pos + 1;                               // the positions 0 .. pos are visible, the token's own included
         { MulSet m; madd(m, B.wq, x, aq, true); madd(m, B.wk, x, ak, true); madd(m, B.wv, x, av, true); mrun(m); }
         float *kc = B.K + (size_t)pos * aHD, *vc = B.V + (size_t)pos * aHD;
         if (kv_quant && fp8_kv) {
-            k_pow2fp8<<<grid(aHD / aKVG), BT, 0, sm>>>(ak, kc, nullptr, aHD, aKVG, 1);
-            k_pow2fp8<<<grid(aHD / aKVG), BT, 0, sm>>>(av, vc, nullptr, aHD, aKVG, 1);
+            k_pow2fp8<<<grid(aHD / aKVG), BT, 0, sm>>>(ak, B.K, nullptr, aHD, aKVG, 1, dpos);
+            k_pow2fp8<<<grid(aHD / aKVG), BT, 0, sm>>>(av, B.V, nullptr, aHD, aKVG, 1, dpos);
         } else {
             CK(cudaMemcpy(kc, ak, aHD * sizeof(float), cudaMemcpyDeviceToDevice)); CK(cudaMemcpy(vc, av, aHD * sizeof(float), cudaMemcpyDeviceToDevice));
         }
@@ -1122,7 +1131,7 @@ struct Engine {
             }
         }
         const bool sel = B.index != 0 && have_mask && n > aTOPK;
-        k_attn<<<aQH, BT, 0, sm>>>(aq, B.K, B.V, sel ? mask : nullptr, n, ascale, scores, ctx, ao, bf);
+        k_attn<<<aQH, BT, 0, sm>>>(aq, B.K, B.V, sel ? mask : nullptr, dpos, ascale, scores, ctx, ao, bf);
         mul(B.wo, ao, u, true);
     }
     void dense(Block &B, const float *in, float *out) {      // w2 relu2(w1 in); also the shared expert
@@ -1147,7 +1156,7 @@ struct Engine {
           while (*hflag != want) if (++spins > 2000000000LL) { CK(cudaStreamSynchronize(sm)); if (*hflag != want) die("the card did not report a router's logits"); } }
         memcpy(lg, hrl, sizeof lg); const double h1 = htime ? now_s() : 0;
         for (int e = 0; e < mE; ++e) { score[e] = sigm(lg[e]); key[e] = B.bias ? score[e] + B.bias[e] : score[e]; ix[e] = e; }
-        std::stable_sort(ix, ix + mE, [&](int a, int b) { return key[a] > key[b]; });      // largest first; equal keys: the lower index
+        std::partial_sort(ix, ix + mEK, ix + mE, [&](int a, int b) { return key[a] > key[b] || (key[a] == key[b] && a < b); });   // the mEK largest, largest first; equal keys: the lower index
         double sum = 0; for (int k = 0; k < mEK; ++k) sum += (double)score[ix[k]];
         float wt[mEK]; for (int k = 0; k < mEK; ++k) { wt[k] = score[ix[k]] / (float)sum; wt[k] = wt[k] * (float)M5_ESCALE; }
         if (dumps.on) {
@@ -1193,14 +1202,17 @@ struct Engine {
         if (n_seen >= ctx) die("the context of %d tokens is full", ctx);
         const int pos = n_seen; char name[64]; if (timing && pos == 0) tlast = std::chrono::steady_clock::now();
         for (int i = 0; i < nD; ++i) hemb[i] = bitsf((uint32_t)emb[(size_t)id * nD + i] << 16);
-        k_embed<<<grid(nD), BT, 0, sm>>>(demb, st);
+        k_embed<<<grid(nD), BT, 0, sm>>>(demb, st, dpos, pos);
         dumps.host("emb", hemb, nD);
         have_mask = false;
-        guse = graphs && dumps.light() && !timing; gseg = 0; gstate = 0; tok_miss = 0; const double hs = htime ? now_s() : 0;
+        guse = graphs && dumps.light() && !timing; gseg = 0; gstate = 0;
+        while (abucket < pos + 1) abucket *= 2;
+        agraph = guse && kv_quant && fp8_kv && fp8_idx && pos + 1 <= aTOPK;
+        if (const int key = abucket * 2 + agraph; key != gkey) { for (cudaGraphExec_t g : gexec) if (g) CK(cudaGraphExecDestroy(g)); gexec.clear(); gkey = key; } tok_miss = 0; const double hs = htime ? now_s() : 0;
         for (Block &B : blocks) {
             const char *kind = B.gdp ? "gdp" : "attn", *fk = B.ffn == 2 ? "moe" : "ffn";
-            if (!B.gdp) gclose();                            // a sparse attention block depends on the position: launched as it is
-            if (!B.gdp || gopen()) {
+            if (!B.gdp && !agraph) gclose();                 // a sparse attention block that needs the host: launched as it is
+            if ((!B.gdp && !agraph) || gopen()) {
                 // both reads at the head of a block see the streams before the mixer writes
                 read_norm(B.rd_a, B.norm_a, x);
                 if (B.ffn == 2) read_norm(B.rd_s, B.norm_s, shc);
@@ -1261,7 +1273,7 @@ struct Engine {
         }
         if (A) {
             bench1("attention wq, wk, wv", nA, tot, [&] { mul(A->wq, x, aq, true); mul(A->wk, x, ak, true); mul(A->wv, x, av, true); });
-            bench1("attention over the positions", nA, tot, [&] { k_attn<<<aQH, BT, 0, sm>>>(aq, A->K, A->V, nullptr, n, ascale, scores, ctx, ao, bf); });
+            bench1("attention over the positions", nA, tot, [&] { k_attn<<<aQH, BT, 0, sm>>>(aq, A->K, A->V, nullptr, dpos, ascale, scores, ctx, ao, bf); });
             bench1("attention wo", nA, tot, [&] { mul(A->wo, ao, u, true); });
         }
         if (D) bench1("dense ffn", nD1, tot, [&] { dense(*D, y, u2); });
@@ -1281,7 +1293,7 @@ struct Engine {
         bench1("cold: gdp, seven products, all mixers", 1, cold, [&] { for (Block &B : blocks) if (B.gdp) { mul(B.wq, x, qkv, true); mul(B.wk, x, qkv + gQ, true); mul(B.wv, x, qkv + gQ + gKK, true); mul(B.wgate, x, gate, true); mul(B.wdecay, x, dec, true); mul(B.wbeta, x, bet, true); mul(B.wo, gy, u, true); } });
         bench1("cold: gdp state, all mixers", 1, cold, [&] { for (Block &B : blocks) if (B.gdp) k_gdp<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf); });
         bench1("cold: attention, four products, all", 1, cold, [&] { for (Block &B : blocks) if (!B.gdp) { mul(B.wq, x, aq, true); mul(B.wk, x, ak, true); mul(B.wv, x, av, true); mul(B.wo, ao, u, true); } });
-        bench1("cold: attention over positions, all", 1, cold, [&] { for (Block &B : blocks) if (!B.gdp) k_attn<<<aQH, BT, 0, sm>>>(aq, B.K, B.V, nullptr, n, ascale, scores, ctx, ao, bf); });
+        bench1("cold: attention over positions, all", 1, cold, [&] { for (Block &B : blocks) if (!B.gdp) k_attn<<<aQH, BT, 0, sm>>>(aq, B.K, B.V, nullptr, dpos, ascale, scores, ctx, ao, bf); });
         bench1("cold: shared expert, router, down, up", 1, cold, [&] { for (Block &B : blocks) if (B.ffn == 2) { dense(B, y, shared); mul(B.gate, shc, rl, false); mul(B.down, shc, z, true); mul(B.up, rn, routed, true); } });
         bench1("cold: dense ffn, all", 1, cold, [&] { for (Block &B : blocks) if (B.ffn == 1) dense(B, y, u2); });
         if (M) {                                             // ten experts of each layer in turn: whichever have a place on the card
