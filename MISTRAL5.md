@@ -778,3 +778,36 @@ the copies.
 47.5 GB/s for one expert (70 us), 52 to 53 GB/s for 10 and for 40; `cudaMemcpyAsync` 53 to 56 GB/s. The forecast
 (8 to 25) was wrong. Above every threshold counted beforehand (20 to 28 GB/s), so the design in which the card
 chooses and fetches, one graph a token, goes on: first the proof that the card's choice is the host's to the bit.
+
+## Step 20: the card chooses, places and fetches the experts; the routed experts on a second stream
+
+**The host's memory at the start.** Every start held the experts' file pages in the working set beside their
+page-locked copies: 96.1 GB, 10.4 GB of the host's memory left free. A copied expert's file pages now leave the working
+set: 51.5 GB, 55 GB free, the same tokens written; the locking takes 6.3 s against 4.1.
+
+**The card's own choice and places** (`k_pick`, `k_place`, `k_fetchl`; `--card-experts`). The choice is the host's to
+the bit: 125,132 choices of ten over both measure texts, none with another expert, score or weight. The experts'
+page-locked memory is asked for with the mapping, and a kernel copies an expert from it at 47.5 GB/s (one) to
+53 GB/s (ten or more), against 53 to 56 GB/s for `cudaMemcpyAsync`. With `--place-check` the tables are read back
+after every layer: with all 7,532 places and with 20 a layer (every round replaces), a token at a time and in batches,
+no table wrong, no fetched expert with other bytes than the host's, the logits the default's bits.
+In the single row of a token's kernels this was SLOWER than the host's choice: 133.4 tok/s against 143.3, and 137
+against 141 after the choice was rewritten (ten rounds of the largest key; 9.8 us, the places 2.0 us, an empty fetch
+0.8 us). Reading a prompt in batches of 128 it was quicker: 397 to 412 tok/s against 333 to 368.
+
+**Beside the mixer** (`--side`, `--side-pick`). The order of the other engine's source (read, nothing taken): the
+router, the latent projection and its quantising first on the main stream; the fetch, the experts' two products,
+their norm and the projection up on a second stream beside the mixer and the shared expert; the streams meet before
+the layer's write. `--side`: the choice is the main stream's last kernel before the fork; `--side-pick`: the side's
+first. The side has its own scratch for a product's quantised input; nothing else is written by both. The default's
+bits over the 912-token text, with and without graphs, and the same ten texts over HTTP. A question asked again:
+141.2 to 142.5 tok/s (default), 149.4 to 155.8 (`--side`), 159.6 to 166.4 (`--side-pick`); a new question 101 to 122,
+122 to 149, 126 to 156. A trace of 150 tokens (default / `--side` / `--side-pick`), us a token: no kernel running
+1,312 / 632 / 1,089; kernels beside each other 0 / 1,533 / 1,917; the experts' products slow by a fifth to a third
+when they share the card (`k_exp1` 19.1 -> 23.8 us). Between two tokens the default spends 203 us: 34 to the copy
+of the logits, 20 in the copy, 150 until the next token's first launch.
+
+Also: the places lie in one block when the card gives it (the default's bits, the same speed); `--card-read` (the
+card's tables for the prompt, the host's for the written tokens, the tables crossing in 141 us) kept the bits and the
+writing speed but is off: in direct runs the 63 tokens after a prompt came at 78 tok/s against 106 with the same
+number of experts fetched (757 against 756), which is not explained.
