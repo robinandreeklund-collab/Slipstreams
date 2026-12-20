@@ -1868,7 +1868,7 @@ struct Engine {
         }
         if (mtp_loaded) {
             mb.K = card<float>((size_t)ctx * aHD); mb.V = card<float>((size_t)ctx * aHD); if (mb.index == 1) mb.IK = card<float>((size_t)ctx * iD);
-            memb = card<float>(nD); mcat = card<float>(2 * nD); mx = card<float>(nD); mres = card<float>(nD); msum = card<float>(nD); mstate = card<float>(nD); mout = card<float>(4 * nD);
+            memb = card<float>(nD); mcat = card<float>(2 * nD); mx = card<float>(nD); mres = card<float>(nD); msum = card<float>(nD); mstate = card<float>(nD); mout = card<float>(2 * nD);
         }
         if (ecache_gb != 0) {                                // last: the expert places take what is left
             int used_layers = 0; for (const Block &B : eblocks) if (B.ffn == 2) ++used_layers;
@@ -2726,7 +2726,7 @@ struct Engine {
     // tools/m5_mtp.py.
     bool mtp_on = false, mtp_loaded = false, mtp_fp8_kv = false, mtp_fp8_idx = false; Block mb; Lin mlin;
     const float *mn_e = nullptr, *mn_h = nullptr, *mn_out = nullptr; float *memb = nullptr, *mcat = nullptr, *mx = nullptr, *mres = nullptr, *msum = nullptr, *mstate = nullptr, *mout = nullptr;
-    int mpos_h = 0; bool mtp_count = false; long long mtp_steps = 0, mtp_fetched = 0; int mfn_h = 0;   // --mtp-check: how many of a step's experts were not on the card
+    int mpos_h = 0, mtp_depth = 3; bool mtp_count = false; long long mtp_steps = 0, mtp_fetched = 0; int mfn_h = 0;   // --mtp-check: how many of a step's experts were not on the card
     // One step of the block at position pos: from the state `in` (the trunk's after its final norm, or the step
     // before's out) and the token after it, into out (after mtp_norm). experts = false: only its keys and values.
     void mtp_step(const float *in, int tok, int pos, bool experts, float *out) {
@@ -2757,19 +2757,19 @@ struct Engine {
     }
     // --mtp-check <dir>: the text read by the trunk a token at a time; at every position P a round of up to three
     // drafts, each step given the text's next token (as tools/m5_mtp.py measures). Written to <dir>: mtp-state.f32
-    // the trunk's state [T][nD]; mtp-out1.f32 the first step's out [T][nD] (row T-1 zero); mtp-drafts.i32 [3][T] the
+    // the trunk's state [T][nD]; mtp-out1.f32 the first step's out [T][nD] (row T-1 zero); mtp-drafts.i32 [depth][T] the
     // head's first choice on each step's out, -1 where the text ends first.
     void mtp_check(const std::vector<int> &ids, const std::string &dir) {
         if (!mtp_loaded) die("--mtp-check: no drafter");
-        const int T = (int)ids.size(); if (T + 3 > aTOPK) die("--mtp-check: at most %d positions (beyond, the drafter's indexer chooses)", aTOPK - 3);
-        std::vector<float> st((size_t)T * nD), o1((size_t)T * nD, 0.0f); std::vector<int32_t> dr((size_t)3 * T, -1);
+        const int T = (int)ids.size(); if (T + 3 > aTOPK) fprintf(stderr, "m5: --mtp-check: %d positions: past %d the drafter's indexer chooses (tools/m5_mtp.py does not go there)\n", T, aTOPK);
+        std::vector<float> st((size_t)T * nD), o1((size_t)T * nD, 0.0f); std::vector<int32_t> dr((size_t)mtp_depth * T, -1);
         const double t0 = now_s(); mtp_count = true;
         for (int P = 0; P < T; ++P) {
             step(ids[P], false); CK(cudaMemcpy(st.data() + (size_t)P * nD, hf, nD * sizeof(float), cudaMemcpyDeviceToHost));
             if (P + 1 >= T) break;
             CK(cudaMemcpyAsync(mstate, hf, nD * sizeof(float), cudaMemcpyDeviceToDevice, sm)); const float *in = mstate;
-            for (int j = 0; j < 3 && P + 1 + j < T; ++j) {
-                float *o = mout + (size_t)j * nD; mtp_step(in, ids[P + 1 + j], P + j, true, o);
+            for (int j = 0; j < mtp_depth && P + 1 + j < T; ++j) {
+                float *o = mout + (size_t)(j & 1) * nD; mtp_step(in, ids[P + 1 + j], P + j, true, o);
                 if (j == 0) CK(cudaMemcpy(o1.data() + (size_t)P * nD, o, nD * sizeof(float), cudaMemcpyDeviceToHost));
                 int t = -1; head_top1(o, 1, &t); dr[(size_t)j * T + P] = t; in = o;
             }
@@ -2778,7 +2778,7 @@ struct Engine {
         const auto put = [&](const char *n, const void *d, size_t b) { const std::string f = dir + "\\" + n; FILE *fp = fopen(f.c_str(), "wb"); if (!fp || fwrite(d, 1, b, fp) != b || fclose(fp) != 0) die("cannot write %s", f.c_str()); };
         put("mtp-state.f32", st.data(), st.size() * 4); put("mtp-out1.f32", o1.data(), o1.size() * 4); put("mtp-drafts.i32", dr.data(), dr.size() * 4);
         int stood[3] = {0, 0, 0}, cnt[3] = {0, 0, 0};       // a quick count against the text's own next tokens (the facit counts against the trunk's choice)
-        for (int j = 0; j < 3; ++j) for (int P = 0; P + 2 + j < T; ++P) { ++cnt[j]; stood[j] += dr[(size_t)j * T + P] == ids[P + 2 + j]; }
+        for (int j = 0; j < std::min(3, mtp_depth); ++j) for (int P = 0; P + 2 + j < T; ++P) { ++cnt[j]; stood[j] += dr[(size_t)j * T + P] == ids[P + 2 + j]; }
         fprintf(stderr, "m5: the drafter's experts: %lld steps, %lld of %lld chosen were not on the card and were fetched (%.2f a step)\n", mtp_steps, mtp_fetched, mtp_steps * mEK, (double)mtp_fetched / std::max(mtp_steps, 1LL));
         fprintf(stderr, "m5: the drafter on %d positions in %.1f s: drafts equal to the text's token %d of %d, %d of %d, %d of %d; written to %s\n", T, t1 - t0, stood[0], cnt[0], stood[1], cnt[1], stood[2], cnt[2], dir.c_str());
     }
@@ -2814,13 +2814,21 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
-    std::vector<int> prompt; std::string dump, release, mtp_check; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, round_test = false, row = false, warm = false;
+    std::vector<int> prompt; std::string dump, release, mtp_check; double temp = 0, top_p = 1; int top_k = 0; unsigned long long seed = 1; bool stop_end = false; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, round_test = false, row = false, warm = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
             std::string ids = argv[++i]; if (!ids.empty() && ids[0] == '@') { std::ifstream f(ids.substr(1)); ids.assign(std::istreambuf_iterator<char>(f), {}); }
             for (char *p = strtok(&ids[0], ", \r\n\t"); p; p = strtok(nullptr, ", \r\n\t")) prompt.push_back(atoi(p)); }
         else if (a == "--greedy" && i + 1 < argc) greedy = atoi(argv[++i]);
+        // --temp t [--top-k k] [--top-p p] [--seed s]: the written tokens drawn instead of the first choice: the k largest
+        // logits, divided by t, their softmax, the smallest set of them whose chances reach p, drawn with the draw of the
+        // token's own index (a hash of the seed and the index), so a round of drafts verified row by row writes the same text
+        else if (a == "--temp" && i + 1 < argc) { temp = atof(argv[++i]); e.pick_card = false; }
+        else if (a == "--top-k" && i + 1 < argc) top_k = atoi(argv[++i]);
+        else if (a == "--top-p" && i + 1 < argc) top_p = atof(argv[++i]);
+        else if (a == "--seed" && i + 1 < argc) seed = strtoull(argv[++i], nullptr, 10);
+        else if (a == "--stop-end") stop_end = true;          // the written text ends at the end token (2)
         else if (a == "--dump" && i + 1 < argc) dump = argv[++i];
         else if (a == "--release" && i + 1 < argc) release = argv[++i];
         else if (a == "--all-logits") all_logits = true;
@@ -2851,6 +2859,7 @@ int main(int argc, char **argv) {
         else if (a == "--bench") do_bench = true;
         else if (a == "--round-test") round_test = true;
         else if (a == "--mtp") e.mtp_on = true;              // load the drafter
+        else if (a == "--mtp-depth" && i + 1 < argc) e.mtp_depth = std::max(1, atoi(argv[++i]));   // --mtp-check: drafts a round (3, the release's)
         else if (a == "--mtp-check" && i + 1 < argc) { mtp_check = argv[++i]; e.mtp_on = true; }   // the drafter against tools/m5_mtp.py
         else if (a == "--expert-cache-gb" && i + 1 < argc) e.ecache_gb = atof(argv[++i]);
         else if (a == "--lock-experts") e.lock_experts = true;
@@ -2888,7 +2897,7 @@ int main(int argc, char **argv) {
     else if (e.lock_experts && !e.card_experts) { e.map_experts = e.card_experts = e.side_on = e.side_pick = true; }
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));               // before the first call that touches the card
     e.load(argv[1], release, verify);                        // after the switches: the residual factors depend on --no-bf16
-    e.setup((int)prompt.size() + std::max(greedy, 0) + (mtp_check.empty() ? 0 : 4)); if (warm) e.warm_graphs();
+    e.setup((int)prompt.size() + std::max(greedy, 0) + (mtp_check.empty() ? 0 : e.mtp_depth + 1)); if (warm) e.warm_graphs();
     if (!mtp_check.empty()) { e.mtp_check(prompt, mtp_check); e.use_write(); return 0; }
     const auto t1 = std::chrono::steady_clock::now();
     if (round_test) e.round_test(prompt, dump); else e.forward(prompt, dump, all_logits);
@@ -2910,9 +2919,23 @@ int main(int argc, char **argv) {
           } }
         printf("after %d tokens: top", e.n_seen); for (int k = 0; k < top; ++k) if (e.logits_host) printf(" %d:%.4f", ix[k], e.hlogits[ix[k]]); else printf(" %d", ix[k]); printf("\n");
         if (n >= greedy) break;
+        if (temp > 0) {                                      // a draw (--temp)
+            if (!e.logits_host) die("--temp: the logits are not on the host");
+            const int k = top_k > 0 ? std::min(top_k, nV) : nV; std::vector<int> c(nV); for (int i = 0; i < nV; ++i) c[i] = i;
+            const float *h = e.hlogits; std::partial_sort(c.begin(), c.begin() + k, c.end(), [&](int a, int b) { return h[a] > h[b] || (h[a] == h[b] && a < b); });
+            std::vector<double> pr(k); double z = 0; for (int i = 0; i < k; ++i) { pr[i] = exp(((double)h[c[i]] - h[c[0]]) / temp); z += pr[i]; }
+            int m = 0; double acc = 0; while (m < k) { acc += pr[m] / z; ++m; if (acc >= top_p) break; }
+            double zm = 0; for (int i = 0; i < m; ++i) zm += pr[i];
+            uint64_t x = seed + 0x9e3779b97f4a7c15ULL * (uint64_t)(e.n_seen + 1);   // splitmix64 of the seed and the token's index
+            x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL; x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL; x ^= x >> 31;
+            const double u = (double)(x >> 11) * 0x1.0p-53 * zm; double cum = 0; int pick = c[m - 1];
+            for (int i = 0; i < m; ++i) { cum += pr[i]; if (u < cum) { pick = c[i]; break; } }
+            ix[0] = pick;
+        }
         out.push_back(ix[0]); at.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - tp).count());
         char sub[32]; snprintf(sub, sizeof sub, "\\gen%03d", n);
         e.forward({out.back()}, dump.empty() ? std::string() : dump + sub, false); wts.push_back({e.wt[0], e.wt[1], e.wt[2], e.wt[3], e.wt[4]});
+        if (stop_end && out.back() == 2) break;
     }
     if (!out.empty()) { printf("greedy: "); for (size_t i = 0; i < out.size(); ++i) printf(i ? ",%d" : "%d", out[i]); printf("\n"); }
     const auto t2 = std::chrono::steady_clock::now();
