@@ -1719,10 +1719,39 @@ struct Engine {
         { MulSet m; madd(m, B.wq, x, qkv, true); madd(m, B.wk, x, qkv + gQ, true); madd(m, B.wv, x, qkv + gQ + gKK, true);
           madd(m, B.wgate, x, gate, true); madd(m, B.wdecay, x, dec, true); madd(m, B.wbeta, x, bet, true); mrun(m); } tk(T_GDPIN);
         k_conv<<<grid(gC), BT, 0, sm>>>(B.hist, qkv, B.cw, cv, bf);
+        if (!grec.empty()) gdp_record(B, false);
         if (gdp_rec) k_gdp1<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf);
         else k_gdp<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf);
         k_gdp_gate<<<gH, BT, 0, sm>>>(go, gate, B.onorm, gy, bf); tk(T_GDPST);
         mul(B.wo, gy, u, true);
+        if (!grec.empty()) gdp_record(B, true);
+    }
+    // --gdp-record <prefix> <a,b,..>: A RECORD, not a way to run (a token at a time, no graphs). For the GDP blocks with
+    // these ordinals (0 = the first GDP block) every position's inputs of the recurrence are kept and written at the end
+    // to <prefix>.<ordinal>: int32 P, then float32 cv [P][gC] (the convolved q | k | v), decay [P][gH], beta
+    // [P][gH * gHH], alog [gH], dtb [gH] (what engine/m5_prompt_probe.cu of the prompt branch reads), and after them
+    // the state before the first position and after the last, [gH][gV][gK] each.
+    struct GRec { int ord = 0; const Block *b = nullptr; std::vector<float> cv, dec, bet, s0, s1; int P = 0; };
+    std::vector<GRec> grec; std::string grec_prefix;
+    void gdp_record(Block &B, bool after) {
+        int ord = 0; for (const Block &X : blocks) { if (&X == &B) break; ord += X.gdp; }
+        for (GRec &g : grec) if (g.ord == ord) {
+            const size_t nS_ = (size_t)gH * gV * gK; CK(cudaStreamSynchronize(sm)); g.b = &B;
+            const auto take = [&](std::vector<float> &v, const float *d, size_t n) { const size_t at = v.size(); v.resize(at + n); CK(cudaMemcpy(v.data() + at, d, n * 4, cudaMemcpyDeviceToHost)); };
+            if (after) { g.s1.clear(); take(g.s1, B.S, nS_); return; }
+            if (!g.P) take(g.s0, B.S, nS_);
+            take(g.cv, cv, gC); take(g.dec, dec, gH); take(g.bet, bet, (size_t)gH * gHH); ++g.P;
+        }
+    }
+    void gdp_record_write() {
+        for (GRec &g : grec) if (g.P && g.b) {
+            const std::string name = grec_prefix + "." + std::to_string(g.ord); FILE *f = fopen(name.c_str(), "wb"); if (!f) die("the GDP record cannot be written");
+            std::vector<float> al(gH), dt(gH); CK(cudaMemcpy(al.data(), g.b->alog, gH * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(dt.data(), g.b->dtb, gH * 4, cudaMemcpyDeviceToHost));
+            const int32_t P = g.P; bool ok = fwrite(&P, 4, 1, f) == 1;
+            for (const std::vector<float> *v : {&g.cv, &g.dec, &g.bet, &al, &dt, &g.s0, &g.s1}) ok = ok && fwrite(v->data(), 4, v->size(), f) == v->size();
+            ok = fclose(f) == 0 && ok; if (!ok) die("the GDP record was not written whole");
+            fprintf(stderr, "m5: GDP block %d: %d positions recorded in %s\n", g.ord, g.P, name.c_str());
+        }
     }
     // The indexer's scores of the positions 0 .. pos for the token at pos, into ilog. Its key joins the block's keys.
     void indexer(Block &B, int pos) {
@@ -2287,6 +2316,7 @@ int main(int argc, char **argv) {
         else if (a == "--lock-experts") e.lock_experts = true;
         else if (a == "--map-experts") e.lock_experts = e.map_experts = true;
         else if (a == "--card-experts") e.lock_experts = e.map_experts = e.card_experts = true;
+        else if (a == "--gdp-record" && i + 2 < argc) { e.grec_prefix = argv[++i]; for (const char *c = argv[++i]; *c;) { Engine::GRec g; g.ord = (int)strtol(c, (char **)&c, 10); e.grec.push_back(g); if (*c == ',') ++c; else if (*c) break; } e.graphs = false; e.batch = false; }
         else if (a == "--side-pick") { e.lock_experts = e.map_experts = e.card_experts = true; e.side_on = e.side_pick = true; }
         else if (a == "--side") { e.lock_experts = e.map_experts = e.card_experts = true; e.side_on = true; }
         else if (a == "--card-read") { e.lock_experts = e.map_experts = e.card_experts = true; e.card_write = false; }
@@ -2329,7 +2359,7 @@ int main(int argc, char **argv) {
     if (e.pick_check) fprintf(stderr, "m5: the card's choice of experts beside the host's: %lld layers of positions, %lld with another expert or order, %lld with the same experts and another score (the exp; largest relative difference %.3g), %lld with the same scores and another weight (the sum; largest relative difference of a weight %.3g)\n", e.pick_n, e.pick_bad_ix, e.pick_bad_s, e.pick_max_s, e.pick_bad_w, e.pick_max_w);
     if (e.timing) { static const char *nm[Engine::T_N] = {"gdp, out and write", "gdp, six products in", "gdp, state", "attention", "dense ffn", "router and projections", "experts to the card", "expert products, in", "expert products, out", "shared expert", "head", "rest"}; double all = 0; for (const double v : e.tsum) all += v;
         for (int c = 0; c < Engine::T_N; ++c) fprintf(stderr, "m5: %-24s %8.3f s  %5.1f %%  %7.2f ms a token\n", nm[c], e.tsum[c], 100 * e.tsum[c] / all, 1e3 * e.tsum[c] / e.n_seen); }
-    e.use_write(); e.place_check_all();
+    e.use_write(); e.place_check_all(); e.gdp_record_write();
     if (!out.empty() && e.ehit + e.emiss > hit_p + miss_p) fprintf(stderr, "m5: the written tokens, by the host: %lld experts chosen, %lld brought to the card (%.2f a token)\n", e.ehit + e.emiss - hit_p - miss_p, e.emiss - miss_p, (double)(e.emiss - miss_p) / out.size());
     if (e.nfork) fprintf(stderr, "m5: %lld layers of experts issued on the side stream\n", e.nfork);
     if (e.nseam) fprintf(stderr, "m5: the places crossed between the card and the host %lld times, %.0f us each\n", e.nseam, 1e6 * e.tseam / e.nseam);
