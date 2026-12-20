@@ -48,10 +48,11 @@ int main(int argc, char **argv) {
         (void)one(t, 0); std::vector<std::vector<One>> w(3); for (int k = 0; k < rounds; ++k) for (int way = 0; way < 3; ++way) if (all3 || !way) w[way].push_back(one(t, way));   // the ways by turns; one round before is not counted
         for (int way = 0; way < 3; ++way) { if (w[way].empty()) continue; const auto m = [&](double One::*x) { std::vector<double> v; for (const One &o : w[way]) v.push_back(o.*x); return mid(v); };
             bool same = true; for (const One &o : w[way]) same = same && o.reply == w[0][0].reply && o.end == w[0][0].end; ok = ok && same; int eq = 0; while (eq < N && w[way][0].reply[eq] == first[0].reply[eq]) ++eq;
-            printf("       %-18s open %5.2f, read %7.1f, close %5.1f: %7.1f ms to the first token = %6.0f tokens/s (%.1f times the token path's); then %6.1f ms for %d = %5.1f tokens/s; %s; the first %d are the token path's\n", names[way], m(&One::open), m(&One::read), m(&One::close), m(&One::first), t.size() * 1e3 / m(&One::first), back / m(&One::first), m(&One::tokens), N - 1, (N - 1) * 1e3 / m(&One::tokens), same ? "the same reply and logits" : "ANOTHER REPLY", eq); }
+            printf("       %-18s open %5.2f, read %7.1f, close %5.1f: %7.1f ms to the first token = %6.0f tokens/s (%.1f times the token path's); then %6.1f ms for %d = %5.1f tokens/s, token %d after %.1f ms; %s; the first %d are the token path's\n", names[way], m(&One::open), m(&One::read), m(&One::close), m(&One::first), t.size() * 1e3 / m(&One::first), back / m(&One::first), m(&One::tokens), N - 1, (N - 1) * 1e3 / m(&One::tokens), N, m(&One::first) + m(&One::tokens), same ? "the same reply and logits" : "ANOTHER REPLY", eq); }
         fflush(stdout);
     };
     const auto text = [&](int n) { std::vector<int> t(n); for (int i = 0; i < n; ++i) t[i] = ids[i % T]; return t; };   // past the text's end it begins again
+    { const One c = one(text(R), 0); printf("the first long read of this process, %d positions: open %.2f, read %.1f, close %.1f: %.1f ms to the first token = %.0f tokens/s\n", R, c.open, c.read, c.close, c.first, R * 1e3 / c.first); fflush(stdout); }
     for (const int n : {128, 256, 512, 1024, 2048, 4096, 8192}) if (n < R) line(text(n), 3, n == 2048);
     line(ids, 3, true); line(text(R), 3, true);
     {   // where the widest piece's time goes, with the sum the parts had by themselves (ms; 0: not measured by itself)
