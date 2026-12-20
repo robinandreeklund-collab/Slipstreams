@@ -2726,7 +2726,7 @@ struct Engine {
     // tools/m5_mtp.py.
     bool mtp_on = false, mtp_loaded = false, mtp_fp8_kv = false, mtp_fp8_idx = false; Block mb; Lin mlin;
     const float *mn_e = nullptr, *mn_h = nullptr, *mn_out = nullptr; float *memb = nullptr, *mcat = nullptr, *mx = nullptr, *mres = nullptr, *msum = nullptr, *mstate = nullptr, *mout = nullptr;
-    int mpos_h = 0;
+    int mpos_h = 0; bool mtp_count = false; long long mtp_steps = 0, mtp_fetched = 0; int mfn_h = 0;   // --mtp-check: how many of a step's experts were not on the card
     // One step of the block at position pos: from the state `in` (the trunk's after its final norm, or the step
     // before's out) and the token after it, into out (after mtp_norm). experts = false: only its keys and values.
     void mtp_step(const float *in, int tok, int pos, bool experts, float *out) {
@@ -2747,6 +2747,7 @@ struct Engine {
         k_rms<<<1, BT, 0, sm>>>(mx, mb.norm_s, shc, nD, eps, bf); k_rms<<<1, BT, 0, sm>>>(mres, mb.norm_f, y, nD, eps, bf);
         { MulSet m; madd(m, mb.gate, shc, drc, false); madd(m, mb.down, shc, z, true); mrun(m); }
         k_pickplace<<<1, mE, 0, sm>>>(drc, mb.dbias, dpix, dpw, pt, mb.layer, dep, dfsrc, dfdst, dfn);
+        if (mtp_count) { CK(cudaMemcpyAsync(&mfn_h, dfn, sizeof(int), cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm)); ++mtp_steps; mtp_fetched += mfn_h; }
         k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
         if (act_quant) k_mxfp8<<<grid(mEL), BT, 0, sm>>>(z, zq, mEL); else CK(cudaMemcpyAsync(zq, z, mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
         dense(mb, y, shared); expert_products(1);
@@ -2762,7 +2763,7 @@ struct Engine {
         if (!mtp_loaded) die("--mtp-check: no drafter");
         const int T = (int)ids.size(); if (T + 3 > aTOPK) die("--mtp-check: at most %d positions (beyond, the drafter's indexer chooses)", aTOPK - 3);
         std::vector<float> st((size_t)T * nD), o1((size_t)T * nD, 0.0f); std::vector<int32_t> dr((size_t)3 * T, -1);
-        const double t0 = now_s();
+        const double t0 = now_s(); mtp_count = true;
         for (int P = 0; P < T; ++P) {
             step(ids[P], false); CK(cudaMemcpy(st.data() + (size_t)P * nD, hf, nD * sizeof(float), cudaMemcpyDeviceToHost));
             if (P + 1 >= T) break;
@@ -2778,6 +2779,7 @@ struct Engine {
         put("mtp-state.f32", st.data(), st.size() * 4); put("mtp-out1.f32", o1.data(), o1.size() * 4); put("mtp-drafts.i32", dr.data(), dr.size() * 4);
         int stood[3] = {0, 0, 0}, cnt[3] = {0, 0, 0};       // a quick count against the text's own next tokens (the facit counts against the trunk's choice)
         for (int j = 0; j < 3; ++j) for (int P = 0; P + 2 + j < T; ++P) { ++cnt[j]; stood[j] += dr[(size_t)j * T + P] == ids[P + 2 + j]; }
+        fprintf(stderr, "m5: the drafter's experts: %lld steps, %lld of %lld chosen were not on the card and were fetched (%.2f a step)\n", mtp_steps, mtp_fetched, mtp_steps * mEK, (double)mtp_fetched / std::max(mtp_steps, 1LL));
         fprintf(stderr, "m5: the drafter on %d positions in %.1f s: drafts equal to the text's token %d of %d, %d of %d, %d of %d; written to %s\n", T, t1 - t0, stood[0], cnt[0], stood[1], cnt[1], stood[2], cnt[2], dir.c_str());
     }
     // --round-test: the text read in rounds of four of which 1, 2, 3, 4, 1, ... are kept, the rest taken back and read
