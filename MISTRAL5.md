@@ -895,3 +895,30 @@ over 32 blocks' matrices that no cache holds. A position costs 3.7 us whether th
 the memory, and whether there are 256 rows or 3,072: it waits neither for the memory nor for the arithmetic, but for
 one warp's chain of steps, a position after the other. A loop of fixed length a width lets the positions' chains run
 side by side with the sums in the same order.
+
+**The first choice on the card over HTTP, again.** Ten requests, kept a piece at a time, with the host's choice and
+22 graphs captured ahead, the card's with 22, the card's with 6, the host's with 6: no request differs in any piece.
+The other text seen once before is not reproduced; its files were deleted, so its cause is unknown. A question asked
+again: 177.0 to 177.8 tok/s with the card's choice, 174.4 to 175.5 with the host's. The host's stays the default.
+
+**Narrow batches: the experts on the side stream** (`--side-batch`). 1,024 positions in batches of 4 and of 2 and 64
+written words after them: every logit the bits of a token at a time. 912 positions, no head, two runs: batches of 2
+185.4 and 185.7 tok/s, with the side 220.5 and 226.7 (10.8 ms a batch to 8.8 to 9.0); of 4 243.1 and 243.3, with the
+side 284.5 and 288.0 (16.4 ms to 13.9 to 14.1); of 8 289.0 and 292.9, with the side 338.4 and 345.1.
+
+**An expert read once for several positions** (`--share-experts`): the same bits, and slower: batches of 4 236.1 and
+236.2 tok/s against 243.1 and 243.3, with the side 270.4 and 275.2 against 284.5 and 288.0; of 2 177.5 and 181.5
+against 185.4 and 185.7. In the text read, of 7,168 layers of batches of 4, 3,603 have an expert all four chose and 30
+none shared. The first position's warp does the others' sums one after the other: the chain the batched product waits
+on, now in the experts. The run meant to test shared experts missing from the card (84 places) fell back to the row
+path, which needs more places than a layer has experts: that case is not tested.
+
+**Slow words.** Three runs of the same 300 words: the longest wait 7.4, 18.8 (word 103) and 20.6 ms (word 274). Other
+words each run; the host had launched everything within 0.1 ms and waited 18.6 and 20.4 ms for the head: the card was
+late, not the host. The card's memory stayed at 30.2 GB.
+
+**The expert places simulated** on the recorded choices of the long text (the places as the engine starts and keeps
+them, a tick a layer a position), misses a position: the engine's rule (the place used longest ago) 8.61 in positions
+1,024 to 1,124 and 2.03 in 2,545 to 2,645; with 3 and 5 more places a layer 8.28 and 7.97, 2.00 and 1.99; keeping the
+most used 43.2 and 18.0; the best possible rule, knowing which experts come next, 2.02 and 0.89. More places give
+little; a better choice of what leaves could give up to four times fewer misses after 1,024 positions.
