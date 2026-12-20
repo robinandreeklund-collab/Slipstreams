@@ -3,6 +3,7 @@
 // functions are float32's where the token path has the double's. What a later token needs (the GDP states, the convolutions'
 // histories, the keys, values and indexer keys) is left in the engine's own arrays, so tokens can follow.
 // A piece may end anywhere, but only pieces that end at multiples of pG (8) give the same bits however the text is cut.
+// So the rule for who calls it: whole groups of pG here (whole()), the last 1 to 7 positions by the token path after close().
 // Needs the engine and the other m5_prompt files. Nothing in m5.cu changes.
 __global__ void k_embedw(const uint16_t *e, uint16_t *st, int P) {   // a row of the embedding into each of a position's streams
     const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i >= (size_t)P * nD / 8) return; const size_t p = i / (nD / 8), d = i % (nD / 8); const uint4 v = ((const uint4 *)e)[i];
@@ -15,6 +16,7 @@ __global__ void k_columns(const float *x, int xs, int from, int cols, float f, f
     const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i < (size_t)P * cols) y[i] = x[i / cols * xs + from + i % cols] * f;
 }
 struct LongRead {
+    static int whole(int n) { return n / pG * pG; }
     Engine &e; const cudaStream_t sm; int cap = 0, reach = 0, most = 0; Loan loan; Feeder feed; std::vector<uint8_t *> joined;   // joined: a GDP block's decay and beta matrices as one of bR rows (the rest zero), an indexer's head weights likewise
     uint16_t *hemb = nullptr; PTask *lots = nullptr; size_t nlots = 0; std::vector<PTask> hlots; int lotsP = 0; float *hfinal = nullptr;
     static constexpr int Q = PW;                             // positions of a GDP block at a time
@@ -124,7 +126,7 @@ struct LongRead {
         if (W == 0) go(std::integral_constant<int, 0>()); else if (W == 1) go(std::integral_constant<int, 1>()); else go(std::integral_constant<int, 2>());
     }
     // P positions after the ones read. each: called with a position's logits (on the host) for every position, or only the last.
-    void piece(const int *tok, int P, bool all, const std::function<void(int, const float *)> &each) {
+    void piece(const int *tok, int P, bool all, const std::function<void(int, const float *)> &each, bool logits = true) {
         const int p0 = e.n_seen; if (P < 8 || P > cap || p0 + P > reach) die("a piece of %d positions does not fit the long read", P);
         CK(cudaStreamSynchronize(sm)); lots_for(P);
         { const int nt = 8; std::vector<std::thread> th; for (int t = 0; t < nt; ++t) th.emplace_back([&, t] { for (int p = (int)((long long)P * t / nt); p < (int)((long long)P * (t + 1) / nt); ++p) { if (tok[p] < 0 || tok[p] >= nV) die("token id %d is outside the vocabulary of %d", tok[p], nV); memcpy(hemb + (size_t)p * nD, e.emb + (size_t)tok[p] * nD, (size_t)nD * 2); } }); for (auto &t : th) t.join(); }
@@ -135,7 +137,7 @@ struct LongRead {
             StreamStep S; S.wr = wr; S.ret = ret; S.rd[0] = S.rd[1] = B.rd_f; S.norm[0] = S.norm[1] = B.norm_f; S.out[0].code = y; S.out[0].scale = ys; k_stream<1, R_FP8, R_NONE><<<(P + 3) / 4, 256, 0, sm>>>(st, u, u2, S, P);
             if (B.ffn == 2) experts(B, i++, P); else ffn(B.f1, B.f2, u, P); wr = B.wr_f; ret = B.ret_f; W = B.ffn == 2 ? 2 : 1;
         }
-        streams(W, wr, ret, nullptr, P); e.n_seen += P;
+        streams(W, wr, ret, nullptr, P); e.n_seen += P; if (!logits) return;                  // the streams' norm is made all the same: a later piece does not need it
         for (int p = all ? 0 : P - 1; p < P; ++p) { k_floats<<<g256(nD), 256, 0, sm>>>(xh + (size_t)p * nD, e.hf, nD); e.headmul(e.hf); CK(cudaStreamSynchronize(sm)); if (each) each(p0 + p, e.hlogits); }
     }
 };

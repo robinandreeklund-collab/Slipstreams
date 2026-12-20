@@ -25,18 +25,23 @@ int main(int argc, char **argv) {
     const auto top = [](const float *h) { int b = 0; for (int i = 1; i < nV; ++i) if (h[i] > h[b]) b = i; return b; };
     const auto follow = [&](int n) { std::vector<int> t; t.push_back(top(e.hlogits)); while ((int)t.size() < n) { e.step(t.back(), true); CK(cudaStreamSynchronize(e.sm)); t.push_back(top(e.hlogits)); } return t; };
     e.places_side(false); for (int x = 0; x < mE; ++x) for (const Block &B : e.blocks) if (B.ffn == 2 && x < e.ecap) (void)e.expert_place(B.layer, x);
-    std::vector<float> want((size_t)T * nV); double t0 = now(); for (int p = 0; p < T; ++p) { e.step(ids[p], true); CK(cudaStreamSynchronize(e.sm)); memcpy(&want[(size_t)p * nV], e.hlogits, (size_t)nV * 4); }
-    printf("token path: %d positions with their logits in %.1f s\n", T, now() - t0); fflush(stdout); const std::vector<int> after = follow(32);
+    // the parts the text was made of, each from nothing: the span between the reference's own runs (MISTRAL5.md) is for these
+    std::vector<int> cuts = {0, T}; if (T == 2645) cuts = {0, 668, 1335, 1999, 2645};
+    const auto tokens = [&](std::vector<float> &w, const std::vector<int> &c) { w.resize((size_t)T * nV); const double a = now(); for (size_t k = 0; k + 1 < c.size(); ++k) { e.reset(); for (int p = c[k]; p < c[k + 1]; ++p) { e.step(ids[p], true); CK(cudaStreamSynchronize(e.sm)); memcpy(&w[(size_t)p * nV], e.hlogits, (size_t)nV * 4); } } printf("token path: %d positions in %zu parts with their logits in %.1f s\n", T, c.size() - 1, now() - a); fflush(stdout); };
+    std::vector<float> wparts, want; tokens(wparts, cuts); tokens(want, {0, T}); const std::vector<int> after = follow(32); double t0;
     LongRead r(e); t0 = now(); if (!r.open(std::max(T, R), std::max(T, R))) die("the long read cannot be opened"); printf("opened in %.1f ms: %d places lent, %zu bytes of them the read's own\n", 1e3 * (now() - t0), r.loan.n, (size_t)(r.feed.buf[0] - r.loan.base)); fflush(stdout);
     // 1: every position against the token path
     const auto soft = [](const float *h, std::vector<double> &o) { double m = h[0]; for (int i = 1; i < nV; ++i) m = std::max(m, (double)h[i]); double s = 0; for (int i = 0; i < nV; ++i) s += exp(h[i] - m); s = log(s) + m; for (int i = 0; i < nV; ++i) o[i] = h[i] - s; };
-    std::vector<float> got((size_t)T * nV), last; e.reset(); r.piece(ids.data(), T, true, [&](int p, const float *h) { memcpy(&got[(size_t)p * nV], h, (size_t)nV * 4); last.assign(h, h + nV); });
-    { std::vector<double> kl(T); std::vector<int> same(T); std::vector<double> gap(T); std::vector<std::thread> th; std::atomic<int> next{0};
+    std::vector<float> got((size_t)T * nV), last; const auto compare = [&](const std::vector<float> &want, double least, double most) { std::vector<double> kl(T); std::vector<int> same(T); std::vector<double> gap(T); std::vector<std::thread> th; std::atomic<int> next{0};
       for (int k = 0; k < 12; ++k) th.emplace_back([&] { std::vector<double> a(nV), b(nV); for (int p; (p = next.fetch_add(1)) < T;) { soft(&want[(size_t)p * nV], a); soft(&got[(size_t)p * nV], b); double d = 0; for (int i = 0; i < nV; ++i) d += exp(a[i]) * (a[i] - b[i]); kl[p] = d; const int x = top(&want[(size_t)p * nV]), y = top(&got[(size_t)p * nV]); same[p] = x == y; gap[p] = a[x] - a[y]; } });
       for (auto &t : th) t.join(); double s = 0, m = 0; int n = 0; for (int p = 0; p < T; ++p) { s += kl[p]; m = std::max(m, kl[p]); n += same[p]; } auto o = kl; std::sort(o.begin(), o.end());
       printf("against the token path: the same first choice at %d of %d positions; KL divergence mean %.2e, median %.2e, 99th of a hundred %.2e, largest %.2e\n", n, T, s / T, o[T / 2], o[T * 99 / 100], m);
-      for (int p = 0, k = 0; p < T && k < 12; ++p) if (!same[p]) { printf("  position %d: another choice; the token path has them %.3f nats apart, KL %.2e\n", p, gap[p], kl[p]); ++k; }
-      for (const int a : {0, 512, 1024, 2048}) if (a < T) { double q = 0; const int b = std::min(T, a == 0 ? 512 : a * 2); for (int p = a; p < b; ++p) q += kl[p]; printf("  positions %d to %d: mean KL %.2e\n", a, b - 1, q / (b - a)); } ok = ok && n >= T * 97 / 100; }
+      for (int p = 0, k = 0; p < T && k < 60; ++p) if (!same[p]) { printf("  position %d: another choice; the token path has them %.3f nats apart, KL %.2e\n", p, gap[p], kl[p]); ++k; }
+      for (const int a : {0, 512, 1024, 2048}) if (a < T) { double q = 0; const int b = std::min(T, a == 0 ? 512 : a * 2); for (int p = a; p < b; ++p) q += kl[p]; printf("  positions %d to %d: mean KL %.2e\n", a, b - 1, q / (b - a)); } const bool in = n >= T * least && s / T <= most; printf("  %.2f %% the same, asked for %.2f %% and a mean KL of at most %.1e: %s\n", 100.0 * n / T, 100 * least, most, in ? "held" : "NOT HELD"); ok = ok && in; fflush(stdout); };
+    for (size_t k = 0; k + 1 < cuts.size(); ++k) { e.reset(); r.piece(ids.data() + cuts[k], cuts[k + 1] - cuts[k], true, [&](int p, const float *h) { memcpy(&got[(size_t)(cuts[k] + p) * nV], h, (size_t)nV * 4); }); }
+    printf("THE PARTS, each from nothing\n"); compare(wparts, 0.98, 0.0085);
+    e.reset(); r.piece(ids.data(), T, true, [&](int p, const float *h) { memcpy(&got[(size_t)p * nV], h, (size_t)nV * 4); last.assign(h, h + nV); });
+    printf("THE TEXT AS ONE\n"); compare(want, 0.97, 1.0);
     fflush(stdout);
     // 2: the same bits however the text is cut: the last logits, and everything a later token reads
     const auto kept = [&] { uint32_t c = 0; std::vector<uint8_t> h; const auto add = [&](const void *d, size_t n) { h.resize(n); CK(cudaMemcpy(h.data(), d, n, cudaMemcpyDeviceToHost)); c = crc32(h.data(), n, c); };
@@ -47,8 +52,10 @@ int main(int argc, char **argv) {
     fflush(stdout);
     // 3: time, the text over and over
     std::vector<int> lng(R); for (int i = 0; i < R; ++i) lng[i] = ids[i % T];
-    { std::vector<double> t; for (int k = 0; k < 5; ++k) { e.reset(); CK(cudaDeviceSynchronize()); const double a = now(); r.piece(lng.data(), R, false, nullptr); if (k) t.push_back(now() - a); } std::sort(t.begin(), t.end()); const double m = t[t.size() / 2];
-      printf("%d positions and the last one's logits: %.1f ms (%.1f to %.1f) = %.0f tokens/s; %.2f GB of experts came from the host\n", R, 1e3 * m, 1e3 * t.front(), 1e3 * t.back(), R / m, r.feed.moved / 1e9); }
+    for (const bool logits : {true, false}) { std::vector<double> t; for (int k = 0; k < 5; ++k) { e.reset(); CK(cudaDeviceSynchronize()); const double a = now(); r.piece(lng.data(), R, false, nullptr, logits); CK(cudaDeviceSynchronize()); if (k) t.push_back(now() - a); } std::sort(t.begin(), t.end()); const double m = (t[1] + t[2]) / 2;
+      printf("%d positions %s: %.1f ms (%.1f to %.1f) = %.0f tokens/s; %.2f GB of experts came from the host\n", R, logits ? "and the last one's logits" : "without logits", 1e3 * m, 1e3 * t.front(), 1e3 * t.back(), R / m, r.feed.moved / 1e9); }
+    { r.feed.clock = true; e.reset(); r.piece(lng.data(), R, false, nullptr); CK(cudaDeviceSynchronize()); r.feed.clock = false; (void)([](const std::vector<double> &w, double copies) { double s = 0; for (double v : w) s += v; printf("the card waited %.1f ms for experts", s); if (copies > 0) printf(", so %.1f %% of the copying was hidden", 100 * (1 - s / copies)); printf("; layer by layer:"); for (double v : w) printf(" %.1f", v); printf("\n"); return s; })(r.feed.waits(), 0); }
+    fflush(stdout);
     // 4: the places again, and the tokens that follow
     e.reset(); r.piece(ids.data(), T, false, nullptr); t0 = now(); const std::vector<float> end(e.hlogits, e.hlogits + nV); r.close(); printf("closed in %.1f ms\n", 1e3 * (now() - t0)); memcpy(e.hlogits, end.data(), (size_t)nV * 4);
     const std::vector<int> then = follow(32); int eq = 0; while (eq < 32 && then[eq] == after[eq]) ++eq; printf("32 tokens after the text: the first %d are the token path's\n", eq);
