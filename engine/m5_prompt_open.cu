@@ -86,6 +86,7 @@ int main(int argc, char **argv) {
         std::vector<int> s1, s2; std::vector<float> e1, e2; std::vector<double> t; (void)run(R, nullptr, nullptr, s1, e1); int lent = 0; std::vector<double> each;
         for (int k = 0; k < 3; ++k) { each.clear(); const auto o = run(R, nullptr, &each, s1, e1); t.push_back(o.first); lent = o.second; }
         printf("%d positions in pieces of %d, all fetched first: %.1f ms to the first token = %.0f tokens/s (of three; the last pieces %.1f and %.1f ms); %d places lent\n", LONG, R, mid(t), LONG * 1e3 / mid(t), each.front(), each.back(), lent);
+        if (getenv("M5_DUMP")) { FILE *f = fopen(getenv("M5_DUMP"), "wb"); fwrite(e1.data(), 4, e1.size(), f); fwrite(s1.data(), 4, s1.size(), f); fclose(f); }
         std::vector<std::vector<double>> pp; (void)run(R, &pp, nullptr, s2, e2); const bool same1 = s2 == s1 && e2 == e1;
         printf("where the time goes, piece by piece (ms; one run with a mark after every part):\n"); for (int k = 0; k < LongRead::S_N; ++k) { printf("  %-24s", LongRead::part_name(k)); for (const auto &w : pp) printf(" %8.1f", w[k]); printf("\n"); }
         std::vector<int> s3; std::vector<float> e3; const auto o = run(R / 2, nullptr, nullptr, s3, e3); const bool same2 = s3 == s1 && e3 == e1; int eq = 0; while (eq < M && s3[eq] == s1[eq]) ++eq;
