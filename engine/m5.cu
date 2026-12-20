@@ -527,14 +527,26 @@ constexpr int ET = 8;                                        // threads a hidden
 // host has them before it sorts, and wt[mEK..] the chosen experts' scores, which tell a differing exp from a differing
 // sum. sorted = 1: in the order of the experts' index, the order the reference adds them in.
 __global__ void k_pick(const float *lg, const float *bias, int *ix, float *wt, int sorted) {
-    __shared__ float key[mE], score[mE]; __shared__ int sel[mEK];
+    __shared__ float score[mE], wk[mE / 32]; __shared__ int wi[mE / 32], sel[mEK];
     const int e = threadIdx.x; lg += (size_t)blockIdx.x * mE; ix += blockIdx.x * mEK; wt += blockIdx.x * mEK;
-    const float sc = sigm(lg[e]); score[e] = sc; key[e] = bias ? sc + bias[e] : sc;
-    __syncthreads();
-    const float k = key[e]; int rank = 0;
-    for (int j = 0; j < mE; ++j) rank += key[j] > k || (key[j] == k && j < e);
-    if (rank < mEK) sel[rank] = e;
-    __syncthreads();
+    const float sc = sigm(lg[e]); score[e] = sc; const float key = bias ? sc + bias[e] : sc; bool taken = false;
+    // mEK rounds of the largest key that is left, of equal keys the lower index: the order the host's sort gives. (A
+    // rank counted by every thread over all the keys was 262,144 comparisons in one block, most of this kernel's time.)
+    for (int r = 0; r < mEK; ++r) {
+        float k = key; int i = taken ? mE : e;               // one that is taken loses to every other: its index says so
+        for (int o = 16; o; o >>= 1) {
+            const float k2 = __shfl_xor_sync(0xffffffffu, k, o); const int i2 = __shfl_xor_sync(0xffffffffu, i, o);
+            if (i2 < mE && (i >= mE || k2 > k || (k2 == k && i2 < i))) { k = k2; i = i2; }
+        }
+        if ((e & 31) == 0) { wk[e >> 5] = k; wi[e >> 5] = i; }
+        __syncthreads();
+        if (e == 0) {
+            for (int w = 1; w < mE / 32; ++w) if (wi[w] < mE && (i >= mE || wk[w] > k || (wk[w] == k && wi[w] < i))) { k = wk[w]; i = wi[w]; }
+            sel[r] = i;
+        }
+        __syncthreads();
+        if (sel[r] == e) taken = true;
+    }
     if (e == 0) {
         double sum = 0; for (int i = 0; i < mEK; ++i) sum += (double)score[sel[i]];
         for (int i = 0; i < mEK; ++i) {
@@ -562,7 +574,7 @@ struct EP { const uint8_t *p[mEK]; float w[mEK]; };
 struct PlaceTab { int *place, *owner; uint32_t *used, *clock; uint8_t *const *pool, *const *host; unsigned long long *use; int *stat; int ecap, etot; };
 static_assert(eBYTES % 16 == 0, "an expert is fetched in units of 16 bytes");
 __global__ void k_place(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn) {
-    __shared__ int miss[mE], mlist[mE]; __shared__ unsigned long long wbest[mE / 32]; __shared__ uint32_t clk; __shared__ int M;
+    __shared__ int miss[mE], mlist[mE]; __shared__ unsigned long long wbest[mE / 32]; __shared__ uint32_t clk; __shared__ unsigned wmask[mE / 32];
     const int tid = threadIdx.x; int *place = t.place + (size_t)li * mE;
     miss[tid] = 0;
     if (tid == 0) { clk = *t.clock + 1u; *t.clock = clk; }
@@ -572,7 +584,11 @@ __global__ void k_place(PlaceTab t, int li, const int *pix, const float *pw, int
         if (pl >= 0) t.used[pl] = clk; else miss[e] = 1;
     }
     __syncthreads();
-    if (tid == 0) { int m = 0; for (int e = 0; e < mE; ++e) if (miss[e]) mlist[m++] = e; M = m; }
+    const unsigned mk = __ballot_sync(0xffffffffu, miss[tid] != 0);   // the experts without a place, listed in the order of their index
+    if ((tid & 31) == 0) wmask[tid >> 5] = mk;
+    __syncthreads();
+    int M = 0, before = 0; for (int w = 0; w < mE / 32; ++w) { const int c = __popc(wmask[w]); M += c; if (w < (tid >> 5)) before += c; }
+    if (miss[tid]) mlist[before + __popc(mk & ((1u << (tid & 31)) - 1u))] = tid;
     __syncthreads();
     for (int m = 0; m < M; ++m) {                            // M is the block's: every thread walks the same rounds
         unsigned long long b = ~0ull;
@@ -2021,6 +2037,13 @@ struct Engine {
         bench1("read and norm", nB + 2 * nM + nD1 + 1, tot, [&] { read_norm(G->rd_a, G->norm_a, x); });
         double tsmall = 0;                                   // the small kernels the trace of a written token pointed at, each by itself; the counts are the trace's
         bench1("small: a norm (k_rms)", 129, tsmall, [&] { k_rms<<<1, BT, 0, sm>>>(x, G->norm_a, x, nD, eps, bf); });
+        if (M) {                                             // the card's own choosing and placing (--card-experts), each by itself
+            bench1("small: the card's choice (k_pick)", nM, tsmall, [&] { k_pick<<<1, mE, 0, sm>>>(drc, M->dbias, dpix, dpw, 1); });
+            if (card_on) {
+                bench1("small: the places (k_place)", nM, tsmall, [&] { k_place<<<1, mE, 0, sm>>>(pt, M->layer, dpix, dpw, mEK, dep, dfsrc, dfdst, dfn); });
+                bench1("small: nothing to fetch (k_fetchl)", nM, tsmall, [&] { k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn); });
+            }
+        }
         if (A) {
             bench1("small: a layer norm (k_lnorm)", 2 * nA, tsmall, [&] { k_lnorm<<<1, BT, 0, sm>>>(x, A->iqn_w, A->iqn_b, qin, nD, ieps, bf); });
             bench1("small: fp8 of four groups (k_pow2fp8)", 4 * nA, tsmall, [&] { k_pow2fp8<<<gridw(iH), BT, 0, sm>>>(iqb, iqb, iqs, iH * iD, iD, 0, nullptr); });
