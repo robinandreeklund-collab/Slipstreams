@@ -361,7 +361,7 @@ __device__ __forceinline__ lin_t lin_row(int kind, const uint8_t *W, const uint8
         }
     } else if (kind == W_E4M3) {
         const uint32_t *w = (const uint32_t *)(W + (size_t)r * cols); const uint8_t *s = SC + (size_t)r * (cols / 32);
-#ifndef M5_NO_AHEAD
+#ifdef M5_AHEAD_ON
         for (int g0 = lane; g0 < cols / 4; g0 += 32 * M5_AHEAD) {
             uint32_t qq[M5_AHEAD]; uint8_t ss[M5_AHEAD]; int n = 0;
             for (int g = g0; g < cols / 4 && n < M5_AHEAD; g += 32, ++n) { qq[n] = w[g]; ss[n] = s[g >> 3]; }
@@ -384,7 +384,8 @@ __device__ __forceinline__ lin_t lin_row(int kind, const uint8_t *W, const uint8
 #endif
     } else if (kind == W_I8) {
         const uint32_t *w = (const uint32_t *)(W + (size_t)r * cols); const float *s = (const float *)SC + (size_t)r * (cols / 32);
-#ifndef M5_NO_AHEAD
+#ifdef M5_AHEAD_ON
+        // -DM5_AHEAD_ON, MEASURED SLOWER and off: the head 0.82 -> 1.87 ms, the GDP products 2.05 -> 2.44 ms.
         // The same words in the same order, but a lane asks for M5_AHEAD of its words and their scales before it
         // multiplies the first: the loads are in the air together where one at a time left the memory waiting.
         for (int g0 = lane; g0 < cols / 4; g0 += 32 * M5_AHEAD) {
