@@ -121,17 +121,21 @@ struct LongRead {
             RowOut o; o.code = gy; o.scale = gys; k_gatew<<<(unsigned)(((size_t)n * gH + 7) / 8), 256, 0, sm>>>(go, gate, B.onorm, o, n); at(S_GATE); times(B.wo, gy, gys, u + (size_t)a * nD, nD, a, n, true, true); at(S_GOUT);
         }
     }
+    // The only two places where the long read touches the engine's keys, values and indexer keys (B.K, B.V, B.IK), and the form
+    // they lie in: keep() rounds a piece's rows into them behind the ones read, from_kept() gives rows 0 .. N - 1 as BF16.
+    void keep(const float *rows, float *all, int cols, int group, int P) { k_pow2fp8<<<(unsigned)(((size_t)P * cols / group + 7) / 8), 256, 0, sm>>>(rows, all, nullptr, P * cols, group, 1, e.dpos, cols); }
+    void from_kept(const float *all, uint16_t *half, int cols, int N) { k_halves<<<g256((size_t)N * cols), 256, 0, sm>>>(all, half, (size_t)N * cols); }
     void sparse(Block &B, const Lin &iw, int p0, int P) {
         const int N = p0 + P; const size_t D = (size_t)P * nD;
         k_floats<<<g256(D), 256, 0, sm>>>(xh, xf, D); k_quant8<<<g256(D / 4), 256, 0, sm>>>(xf, y, ys, D);   // the ffn's input is read after the mixer: its room is free
         times(B.wq, y, ys, af, aOUT, 0, P, true); k_halves<<<g256((size_t)P * aOUT), 256, 0, sm>>>(af, qh, (size_t)P * aOUT);
         const auto store = [&](const Lin &l, const void *in, const void *s, float *to, uint16_t *half, int cols) {   // rounded into the engine's own array, then all of it as BF16
-            times(l, in, s, af, cols, 0, P, true); k_pow2fp8<<<(unsigned)(((size_t)P * cols / aKVG + 7) / 8), 256, 0, sm>>>(af, to, nullptr, P * cols, aKVG, 1, e.dpos, cols); k_halves<<<g256((size_t)N * cols), 256, 0, sm>>>(to, half, (size_t)N * cols); };
+            times(l, in, s, af, cols, 0, P, true); keep(af, to, cols, aKVG, P); from_kept(to, half, cols, N); };
         store(B.wk, y, ys, B.K, Kh, aHD); store(B.wv, y, ys, B.V, Vh, aHD);
         if (B.index != 1) die("the long read knows sparse blocks with an indexer of their own");
-        times(B.ik, xh, nullptr, af, iD, 0, P, true); k_lnorm<<<P, 256, 0, sm>>>(af, B.ikn_w, B.ikn_b, af, iD, ieps, 1); k_pow2fp8<<<(P + 7) / 8, 256, 0, sm>>>(af, B.IK, nullptr, P * iD, iD, 1, e.dpos, iD); at(S_AIN);
+        times(B.ik, xh, nullptr, af, iD, 0, P, true); k_lnorm<<<P, 256, 0, sm>>>(af, B.ikn_w, B.ikn_b, af, iD, ieps, 1); keep(af, B.IK, iD, iD, P); at(S_AIN);
         if (N > aTOPK) {
-            k_halves<<<g256((size_t)N * iD), 256, 0, sm>>>(B.IK, Ih, (size_t)N * iD);
+            from_kept(B.IK, Ih, iD, N);
             times(iw, xh, nullptr, af, bR, 0, P, true); k_columns<<<g256((size_t)P * iH), 256, 0, sm>>>(af, bR, 0, iH, e.iscale, wi, P);
             k_lnorm<<<P, 256, 0, sm>>>(xf, B.iqn_w, B.iqn_b, xf, nD, ieps, 1); k_quant8<<<g256(D / 4), 256, 0, sm>>>(xf, y, ys, D); times(B.iq, y, ys, af, iH * iD, 0, P, true); k_kvw<<<(unsigned)(((size_t)P * iH + 7) / 8), 256, 0, sm>>>(af, iqh, (size_t)P * iH);
             at(S_AIN); const int stride = (N + 31) / 32 * 32, step = std::max(16, std::min(1024, 1024 * 16384 / stride / 16 * 16));
