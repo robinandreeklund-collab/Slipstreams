@@ -65,7 +65,7 @@ __device__ __forceinline__ float mx_inverse(uint32_t e) { return e < 254u ? bits
 struct Parts { int n = 0; int from[6] = {}, lot[6] = {}, ys[6] = {}; float *y[6] = {}; };
 // MODE, for m5_prompt_xpart only: 1 the copies alone (no products, nothing written), 2 the products and the writing alone
 // (nothing copied, the stages as they lie), 3 all but the writing, 4 all but the storing (the end's arithmetic
-// done, nothing stored). 0, the engine's, is all of it.
+// done, nothing stored), 5 all of it with the results put together in shared memory and stored as whole rows. 0, the engine's, is all of it.
 template <int KIND, bool TURN, bool HID = false, bool MANY = false, int MODE = 0>
 __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr, Parts pp = Parts()) {
     constexpr bool MX = KIND <= P_FP4, THIN = KIND == P_FP4 || KIND == P_I8; constexpr bool I16 = KIND == P_I16; constexpr int NB = THIN ? 2 : 4, WB = I16 ? 64 : 128;   // thin: half a byte of weight where the input has one
@@ -206,10 +206,35 @@ __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8
             const uint32_t e = mx_scale(top); const float inv = mx_inverse(e); if (r >= T.n) continue;
             const size_t at = (size_t)(T.a0 + r) * ys + wt * bR + wn * 32;
             #pragma unroll
-            for (int j = 0; j < 4; ++j) { const uint16_t h = __nv_cvt_float2_to_fp8x2(make_float2(v[2 * j] * inv, v[2 * j + 1] * inv), __NV_SATFINITE, __NV_E4M3); if (MODE == 4) sink = sink * 31 + h; else *(uint16_t *)(hc + at + 8 * j + 2 * t) = h; }
-            if (MODE == 4) sink += e; else if (t == 0) hs[at / 32] = (uint8_t)e;
+            for (int j = 0; j < 4; ++j) { const uint16_t h = __nv_cvt_float2_to_fp8x2(make_float2(v[2 * j] * inv, v[2 * j + 1] * inv), __NV_SATFINITE, __NV_E4M3);
+                if (MODE == 4) sink = sink * 31 + h; else if (MODE == 5) *(uint16_t *)(sa[0] + r * 128 + ((wn * 32 + 8 * j + 2 * t) ^ ((r & 7) << 4))) = h; else *(uint16_t *)(hc + at + 8 * j + 2 * t) = h; }
+            if (MODE == 4) sink += e; else if (MODE == 5) { if (t == 0) sa[1][r * 4 + wn] = (uint8_t)e; } else if (t == 0) hs[at / 32] = (uint8_t)e;
+        }
+        if (MODE == 5) {                                     // the stages are free: a row's 128 codes as eight stores of 16, its four scales as one word
+            __syncthreads();
+            #pragma unroll
+            for (int q = 0; q < 4; ++q) { const int n = x + 256 * q, r = n >> 3, u = n & 7; if (r < T.n) *(uint4 *)(hc + (size_t)(T.a0 + r) * ys + wt * bR + u * 16) = *(const uint4 *)(sa[0] + r * 128 + ((u * 16) ^ ((r & 7) << 4))); }
+            if (x < T.n) *(uint32_t *)(hs + ((size_t)(T.a0 + x) * ys + wt * bR) / 32) = *(const uint32_t *)(sa[1] + x * 4);
         }
         if (MODE == 4 && sink == 0x9E3779B9u) hc[0] = 0;
+        return;
+    }
+    if (MODE == 5) {                                         // half the rows at a time put together in the stages, then stored as rows of 16-byte pieces
+        float *st = (float *)sa[0];
+        #pragma unroll 1
+        for (int h = 0; h < 2; ++h) {
+            if (tm == h)
+                #pragma unroll
+                for (int i = 0; i < 16; ++i) {
+                    const int m = i >> 2, rr = m * 16 + g, col = wn * 32 + (i & 3) * 8 + 2 * t; const float4 d = c[m][i & 3];
+                    *(float2 *)(st + rr * 128 + (col ^ ((rr & 7) << 3))) = make_float2(bf16r(d.x, bf), bf16r(d.y, bf));
+                    *(float2 *)(st + (rr + 8) * 128 + (col ^ ((rr & 7) << 3))) = make_float2(bf16r(d.z, bf), bf16r(d.w, bf));
+                }
+            __syncthreads();
+            #pragma unroll
+            for (int q = 0; q < 8; ++q) { const int n = x + 256 * q, rr = n >> 5, c4 = (n & 31) * 4, r = h * 64 + rr; if (r < T.n) *(float4 *)(y + (size_t)(T.a0 + r) * ys + wt * bR + c4) = *(const float4 *)(st + rr * 128 + (c4 ^ ((rr & 7) << 3))); }
+            __syncthreads();
+        }
         return;
     }
     #pragma unroll
