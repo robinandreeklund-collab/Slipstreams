@@ -2092,9 +2092,10 @@ struct Engine {
     }
     // A token's layer in two parts (--side). The first, before the mixer, inside the block's open graph: route, choice,
     // fork, the experts on the side. The second, after the mixer: the shared expert, the meeting, the sum and the write.
-    // The same for a batch of up to LB positions (--side-batch). share_exp (--share-experts): an expert that several of
+    // The same for a batch of up to LB positions (the default since it was measured: the same bits, 16 to 19 % quicker
+    // batches of 2 and 4; --no-side-batch as before). share_exp (--share-experts): an expert that several of
     // 2 to SP positions chose is read once for them.
-    bool side_batch = false, share_exp = false; float *epart = nullptr;
+    bool side_batch = true, share_exp = false; float *epart = nullptr;
     bool side_layer_b(const Block &B, int P) const { return side_on && side_batch && P <= LB && B.ffn == 2 && card_layer(true) && !place_check; }
     void expert_products(int P) {
         if (share_exp && P >= 2 && P <= SP) {
@@ -2690,7 +2691,8 @@ int main(int argc, char **argv) {
         else if (a == "--step") e.rstep = true;              // the default since step 21
         else if (a == "--bench-choice") bench_ch = true;
         else if (a == "--bench-lin") bench_li = true;
-        else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream
+        else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream (the default)
+        else if (a == "--no-side-batch") e.side_batch = false;
         else if (a == "--share-experts") e.share_exp = true;  // an expert several positions of a batch chose, read once
         else if (a == "--card-pick") e.pick_card = true;      // the first choice taken on the card
         else if (a == "--host-mask") e.card_mask = false;     // past aTOPK positions the indexer's choice by the host's sort, the attention outside the graphs, as before
