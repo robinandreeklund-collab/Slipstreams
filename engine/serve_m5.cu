@@ -195,6 +195,7 @@ int main(int argc, char **argv) {
         else if (a == "--gdp-bf16") sv.e.gdp_i8 = false;       // the release's own 16 bits
         else if (a == "--head-bf16") sv.e.head_i8 = false;
         else if (a == "--head-i8") sv.e.head_i8 = true;
+        else if (a == "--head-mapped") sv.e.head_mapped = true;   // the head writes its logits into the host's memory, as before
         else if (a == "--merge") sv.e.merge = true;            // the read and the norm as one launch: no quicker
         else if (a == "--gdp-old") sv.e.gdp_rec = false;       // the GDP state kernel with the waits, to set the new one against
         else if (a == "--ids" && i + 1 < argc) script = argv[++i];

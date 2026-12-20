@@ -1390,7 +1390,7 @@ struct Engine {
           hrl = (float *)h; drl = (float *)d; hep = (EP *)((uint8_t *)h + rb); dhep = (EP *)((uint8_t *)d + rb);
           hflag = (volatile uint32_t *)((uint8_t *)h + rb + eb); dflag = (uint32_t *)((uint8_t *)d + rb + eb); *hflag = 0; dcount = card<uint32_t>(1, true); }
         { void *h = nullptr, *d = nullptr; CK(cudaHostAlloc(&h, ((size_t)nV + W * nD) * sizeof(float), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
-          hlogits = (float *)h; logits = (float *)d; hemb = hlogits + nV; demb = logits + nV; }
+          hlogits = (float *)h; logits = (float *)d; hemb = hlogits + nV; demb = logits + nV; dlogits = card<float>(nV); }
         for (Block &B : blocks) {
             if (B.gdp) { B.hist = card<float>((size_t)(gCONV - 1) * gC, true); B.S = card<float>((size_t)gH * gV * gK, true); }
             else { B.K = card<float>((size_t)ctx * aHD); B.V = card<float>((size_t)ctx * aHD); if (B.index == 1) B.IK = card<float>((size_t)ctx * iD); }
@@ -1447,6 +1447,13 @@ struct Engine {
     static int grid(size_t n, int per = BT) { return (int)((n + per - 1) / per); }
     // y = W x. An FP8 linear takes its input MXFP8-quantised (the quantisation belongs to the linear, so it is keyed on
     // the weight's stored form, as the reference keys it on the presence of a scale). round: the result is a BF16 tensor.
+    // The head's 262,144 logits are written on the card and brought over in one copy: a kernel that wrote them row by row
+    // into the host's memory took 825 us where the same kernel writing on the card takes 540 (--head-mapped: as before).
+    bool head_mapped = false; float *dlogits = nullptr;
+    void headmul(const float *in) {
+        if (head_mapped) { mul(head, in, logits, false); return; }
+        mul(head, in, dlogits, false); CK(cudaMemcpyAsync(hlogits, dlogits, (size_t)nV * sizeof(float), cudaMemcpyDeviceToHost, sm));
+    }
     void mul(const Lin &L, const float *in, float *out, bool round) {
         if (L.kind == W_E4M3 && act_quant) { k_mxfp8<<<grid(L.cols), BT, 0, sm>>>(in, tq, L.cols); in = tq; }
         k_lin<<<(L.rows + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(L.kind, L.w, L.sc, L.rows, L.cols, in, out, round && bf);
@@ -1725,7 +1732,7 @@ struct Engine {
         read_norm_b(rd_out, norm_out, hf, P);
         for (int p = 0; p < P; ++p) {
             dumps.dev("final_normed", hf + (size_t)p * nD, {(size_t)nD});
-            if (all_logits || (want && p == P - 1)) { mul(head, hf + (size_t)p * nD, logits, false); CK(cudaStreamSynchronize(sm)); dumps.host("logits", hlogits, nV); }
+            if (all_logits || (want && p == P - 1)) { headmul(hf + (size_t)p * nD); CK(cudaStreamSynchronize(sm)); dumps.host("logits", hlogits, nV); }
         }
         CK(cudaDeviceSynchronize()); tk(T_REST);
         hmiss[std::min(tok_miss, 63)] += P;
@@ -1771,7 +1778,7 @@ struct Engine {
         read_norm(rd_out, norm_out, hf);
         dumps.dev("final_normed", hf, {(size_t)nD});
         if (want) {                                          // the head: BF16 weights, float32 result
-            tk(T_REST); mul(head, hf, logits, false);
+            tk(T_REST); headmul(hf);
             CK(cudaStreamSynchronize(sm));                   // the product wrote them into the host's memory
             dumps.host("logits", hlogits, nV); tk(T_HEAD);
         }
@@ -1840,7 +1847,7 @@ struct Engine {
             bench1("cold: experts, first product", 1, cold, [&] { for (int i = 0; i < ne; ++i) k_exp1<<<mEK * (mEH / 32), 32 * ET, 0, sm>>>(d + i, zq, ehall, bf, act_quant); });
             bench1("cold: experts, second product", 1, cold, [&] { for (int i = 0; i < ne; ++i) k_exp2<<<mEL, 32 * mEK, 0, sm>>>(d + i, ehall, r); });
         }
-        bench1("head", 1, tot, [&] { mul(head, hf, logits, false); });
+        bench1("head", 1, tot, [&] { headmul(hf); });
         fprintf(stderr, "m5: bench, the kernels of a token in all: %.2f ms\n", tot);
     }
     // A new text: what the tokens before left behind is put away. The keys and values need nothing, a position is
@@ -1856,7 +1863,7 @@ struct Engine {
     // The trunk's head on `rows` states, the first choice of each. One launch a row for now.
     void head_top1(const float *h, int rows, int *tok) {
         for (int r = 0; r < rows; ++r) {
-            mul(head, h + (size_t)r * nD, logits, false); CK(cudaStreamSynchronize(sm));
+            headmul(h + (size_t)r * nD); CK(cudaStreamSynchronize(sm));
             int b = 0; for (int i = 1; i < nV; ++i) if (hlogits[i] > hlogits[b]) b = i;
             tok[r] = b;
         }
@@ -1902,7 +1909,7 @@ struct Engine {
             if (ids.size() - i >= bVR && n_seen + bVR <= aTOPK) {
                 const int k = 1 + (int)(rounds++ % bVR);
                 mark(); (void)verify(ids.data() + i, bVR, chosen);
-                for (int p = 0; p < k; ++p) { mul(head, hf + (size_t)p * nD, logits, false); CK(cudaStreamSynchronize(sm)); dumps.host("logits", hlogits, nV); }
+                for (int p = 0; p < k; ++p) { headmul(hf + (size_t)p * nD); CK(cudaStreamSynchronize(sm)); dumps.host("logits", hlogits, nV); }
                 keep(k); i += k; back += bVR - k;
             } else { step(ids[i], true); ++i; }
         }
@@ -1946,6 +1953,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-batch") e.batch = false;
         else if (a == "--gdp-old") e.gdp_rec = false;
         else if (a == "--merge") e.merge = true;
+        else if (a == "--head-mapped") e.head_mapped = true;
         else if (a == "--force-experts" && i + 1 < argc) {
             FILE *f = fopen(argv[++i], "rb"); int32_t n = 0; if (!f || fread(&n, 4, 1, f) != 1) die("cannot read %s", argv[i]);
             fseek(f, 0, SEEK_END); const long sz = ftell(f) - 4; fseek(f, 4, SEEK_SET);
