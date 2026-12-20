@@ -60,13 +60,18 @@ __device__ __forceinline__ float mx_inverse(uint32_t e) { return e < 254u ? bits
 // HID: the result is an expert's hidden row: squared ReLU behind the soft clamp, and k_mxfp8's rounding, as codes hc [..][ys]
 // and scales hs [..][ys / 32] in place of y. A warp has whole groups of 32. tanhf where k_exp1 has the double's.
 // Launch: <<<dim3(rows / bR, tasks), 256>>>, or the two turned round with TURN (a tile of weight for all its tasks in a row).
-template <int KIND, bool TURN, bool HID = false>
-__global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr) {
+// MANY: several matrices of one input in one launch (not with TURN): part s has the tiles of weight from[s] .., its tasks at
+// tasks + lot[s], its results in y[s] with the stride ys[s]. Every tile is computed as in a launch of its own.
+struct Parts { int n = 0; int from[6] = {}, lot[6] = {}, ys[6] = {}; float *y[6] = {}; };
+template <int KIND, bool TURN, bool HID = false, bool MANY = false>
+__global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr, Parts pp = Parts()) {
     constexpr bool MX = KIND <= P_FP4, THIN = KIND == P_FP4 || KIND == P_I8; constexpr bool I16 = KIND == P_I16; constexpr int NB = THIN ? 2 : 4, WB = I16 ? 64 : 128;   // thin: half a byte of weight where the input has one
     __shared__ __align__(16) uint8_t sa[2][bR * 128], sb[THIN ? 1 : 2][THIN ? 16 : bR * WB];
     __shared__ __align__(16) uint32_t sw[THIN ? bR / 8 : 1][4][KIND == P_I8 ? 2 : 1][32];
     __shared__ uint32_t asc[bR][I16 ? 2 : 1], wsc[bR][KIND == P_I8 || I16 ? 2 : 1];
-    const PTask T = tasks[TURN ? blockIdx.x : blockIdx.y]; if (!T.n) return; const int wt = TURN ? blockIdx.y : blockIdx.x;
+    int px = TURN ? blockIdx.y : blockIdx.x; const PTask *tl = tasks;
+    if (MANY) { int s = 0; while (s + 1 < pp.n && px >= pp.from[s + 1]) ++s; px -= pp.from[s]; tl = tasks + pp.lot[s]; y = pp.y[s]; ys = pp.ys[s]; }
+    const PTask T = tl[TURN ? blockIdx.x : blockIdx.y]; if (!T.n) return; const int wt = px;
     const int x = threadIdx.x, lane = x & 31, g = lane >> 2, t = lane & 3, tm = (x >> 5) >> 2, wn = (x >> 5) & 3, nk = cb / 128;
     uint4 iw[THIN ? NB : 1]; uint32_t is = 0, iz[KIND == P_I8 ? 2 : 1];
     const auto ask = [&](int k) {

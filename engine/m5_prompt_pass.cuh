@@ -109,6 +109,21 @@ struct LongRead {
         else if (l.kind == W_BF16) k_prod<P_BF16, false><<<grid, 256, 0, sm>>>(t, i, nullptr, nullptr, cb, o, stride, round);
         else die("a matrix stored in a form the long read does not have");
     }
+    // The same as times() for each of up to six matrices of one form and width over one input, in one launch.
+    struct One { const Lin *l; float *out; int stride; };
+    void times_many(std::initializer_list<One> ms, const void *in, const void *scale, int a, int n, bool round) {
+        const Lin &l0 = *ms.begin()->l; Parts pp; int tiles = 0;
+        for (const One &m : ms) {
+            if (m.l->kind != l0.kind || m.l->cols != l0.cols || m.l->rows % bR || a % bR || pp.n == 6) die("matrices that cannot share a launch");
+            pp.from[pp.n] = tiles; pp.lot[pp.n] = (int)(where.at(m.l->w) + a / bR); pp.y[pp.n] = m.out - (size_t)a * m.stride; pp.ys[pp.n] = m.stride; ++pp.n; tiles += m.l->rows / bR;
+        }
+        const dim3 grid(tiles, (n + bR - 1) / bR); const int cb = l0.kind == W_E4M3 ? l0.cols : l0.cols * 2; const uint32_t *s = (const uint32_t *)scale; const uint8_t *i = (const uint8_t *)in;
+        if (l0.kind == W_E4M3) k_prod<P_FP8, false, false, true><<<grid, 256, 0, sm>>>(lots, i, s, nullptr, cb, nullptr, 0, round, nullptr, nullptr, pp);
+        else if (l0.kind == W_I8) k_prod<P_I16, false, false, true><<<grid, 256, 0, sm>>>(lots, i, s, nullptr, cb, nullptr, 0, round, nullptr, nullptr, pp);
+        else if (l0.kind == W_BF16) k_prod<P_BF16, false, false, true><<<grid, 256, 0, sm>>>(lots, i, nullptr, nullptr, cb, nullptr, 0, round, nullptr, nullptr, pp);
+        else die("a matrix stored in a form the long read does not have");
+    }
+    const bool one_launch = !getenv("M5_GONE") || atoi(getenv("M5_GONE")) != 0;   // M5_GONE=0: the GDP block's five products in five launches
     void ffn(const Lin &f1, const Lin &f2, float *out, int P) {
         k_prod<P_FP8, false, true><<<dim3(f1.rows / bR, (P + bR - 1) / bR), 256, 0, sm>>>(lots + where.at(f1.w), y, ys, nullptr, f1.cols, nullptr, f1.rows, 1, hid, (uint8_t *)hids); times(f2, hid, hids, out, nD, 0, P, true);
     }
@@ -116,7 +131,8 @@ struct LongRead {
         for (int a = 0, next; a < P; a = next) {
             int n = std::min(Q, P - a); if (P - a > n && P - a - n < 8) n -= bR;   // no stretch shorter than the convolution's window
             next = a + n;
-            times(B.wq, x, xs, qkv, gC, a, n, true); times(B.wk, x, xs, qkv + gQ, gC, a, n, true); times(B.wv, x, xs, qkv + gQ + gKK, gC, a, n, true); times(B.wgate, x, xs, gate, gOUT, a, n, true); times(db, x, xs, two, bR, a, n, true);
+            if (one_launch) times_many({{&B.wq, qkv, gC}, {&B.wk, qkv + gQ, gC}, {&B.wv, qkv + gQ + gKK, gC}, {&B.wgate, gate, gOUT}, {&db, two, bR}}, x, xs, a, n, true);
+            else { times(B.wq, x, xs, qkv, gC, a, n, true); times(B.wk, x, xs, qkv + gQ, gC, a, n, true); times(B.wv, x, xs, qkv + gQ + gKK, gC, a, n, true); times(B.wgate, x, xs, gate, gOUT, a, n, true); times(db, x, xs, two, bR, a, n, true); }
             k_columns<<<g256((size_t)n * gH), 256, 0, sm>>>(two, bR, 0, gH, 1.0f, dec, n); k_columns<<<g256((size_t)n * gH * gHH), 256, 0, sm>>>(two, bR, gH, gH * gHH, 1.0f, bet, n); at(S_GIN);
             k_convw<<<dim3((gC / 4 + 255) / 256, (n + CP - 1) / CP), 256, 0, sm>>>(B.hist, qkv, B.cw, cv, n); conv_kept(B.hist, qkv, n, sm); at(S_CONV);
             gdp_prompt<16>(B.S, cv, dec, bet, B.alog, B.dtb, co, go, e.oscale, 1, n, sm); at(S_STATE);
