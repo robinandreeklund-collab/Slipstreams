@@ -2715,6 +2715,11 @@ struct Engine {
             bench1("cold: experts, second product", 1, cold, [&] { for (int i = 0; i < ne; ++i) k_exp2<<<mEL, 32 * mEK, 0, sm>>>(d + i, ehall, r); });
         }
         bench1("head", 1, tot, [&] { headmul(hf); });
+        {                                                    // the window's head (head_best) for 1, 2 and 4 rows, not in the sum
+            double t2 = 0; char nm[96];
+            for (int n = 1; n <= bVR; n *= 2) for (int C : {1, 20}) { snprintf(nm, sizeof nm, "head batched, %d rows, best %d on the card", n, C); bench1(nm, 1, t2, [&] { head_best(n, C); }); }
+            bench1("head, a row, its first choice on the card (the token's way)", 1, t2, [&] { head_pick(hf); CK(cudaStreamSynchronize(sm)); });
+        }
         if (scr_on) {                                        // the screened head and its parts, none in the sum
             double t2 = 0; bench1("head, screened (not in the sum)", 1, t2, [&] { screen_launch(hf); });
             bench1("  screened: the 2-bit products", 1, t2, [&] { k_screen<<<(nV + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(scr_w, scr_s, nV, nD, hf, scr_y); });
