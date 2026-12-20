@@ -967,3 +967,10 @@ A copy of earlier text (no weights), simulated on the same answers: on struct, w
 to 15 drafts, 4.02 words a round alone, 4.76 where it matched and the drafter's three elsewhere, 5.41 the better of
 the two each round; with matches of 8 or more 2.34, 4.07, 4.27. On conv and prose it adds nothing (2.08 to 2.23 against
 the drafter's 2.20; 1.93 to 1.98 against 1.98). The drafter's experts not on the card: 0.02 to 0.08 of a step's ten.
+
+**The screened head** (`--screen`; the drafter's first choice from a 2-bit copy of all 262,144 rows, made on the card at
+load, and the 8-bit head on the best 64): 298 us against the full head's 616 us a draft step. Of that, the 2-bit products
+232 us (214 MB, 0.92 TB/s: half the card's bandwidth, so the decoding is the bound), the best 64 in three sorts 33, 16
+and 16 us, the 8-bit rows and the pick 5 us. The same first choice as the full head in 99.81 % (conv), 99.51 % (prose)
+and 99.92 % (struct) of the drafts, and words a round unchanged to two places on all three answers (prose 1.87 to 1.88
+at n = 2). The chance of each draft against how often it stood is in the log of the slot (part d's table).
