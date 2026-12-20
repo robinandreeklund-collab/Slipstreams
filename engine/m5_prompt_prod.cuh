@@ -63,7 +63,9 @@ __device__ __forceinline__ float mx_inverse(uint32_t e) { return e < 254u ? bits
 // MANY: several matrices of one input in one launch (not with TURN): part s has the tiles of weight from[s] .., its tasks at
 // tasks + lot[s], its results in y[s] with the stride ys[s]. Every tile is computed as in a launch of its own.
 struct Parts { int n = 0; int from[6] = {}, lot[6] = {}, ys[6] = {}; float *y[6] = {}; };
-template <int KIND, bool TURN, bool HID = false, bool MANY = false>
+// MODE, for m5_prompt_xpart only: 1 the copies alone (no products, nothing written), 2 the products and the writing alone
+// (nothing copied, the stages as they lie), 3 all but the writing. 0, the engine's, is all of it.
+template <int KIND, bool TURN, bool HID = false, bool MANY = false, int MODE = 0>
 __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr, Parts pp = Parts()) {
     constexpr bool MX = KIND <= P_FP4, THIN = KIND == P_FP4 || KIND == P_I8; constexpr bool I16 = KIND == P_I16; constexpr int NB = THIN ? 2 : 4, WB = I16 ? 64 : 128;   // thin: half a byte of weight where the input has one
     __shared__ __align__(16) uint8_t sa[2][bR * 128], sb[THIN ? 1 : 2][THIN ? 16 : bR * WB];
@@ -75,6 +77,12 @@ __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8
     const int x = threadIdx.x, lane = x & 31, g = lane >> 2, t = lane & 3, tm = (x >> 5) >> 2, wn = (x >> 5) & 3, nk = cb / 128;
     uint4 iw[THIN ? NB : 1]; uint32_t is = 0, iz[KIND == P_I8 ? 2 : 1];
     const auto ask = [&](int k) {
+        if (MODE == 2) {
+            #pragma unroll
+            for (int i = 0; i < (THIN ? NB : 0); ++i) iw[THIN ? i : 0] = make_uint4(x, k, i, 0);
+            if (MX) is = 0x7F7F7F7Fu;
+            return;
+        }
         #pragma unroll
         for (int i = 0; i < 4; ++i) {
             const int n = x + 256 * i, r = n >> 3;           // a row that is none: nothing is copied and nothing written from it
@@ -114,7 +122,7 @@ __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8
     #pragma unroll 1
     for (int k = 0; k < nk; ++k) {
         if (k + 1 < nk) ask(k + 1);
-        if (live > 0) {
+        if (MODE != 1 && live > 0) {
             uint32_t za[4], zw[4];
             const auto input = [&](int m, int q) {           // a tile's fragment of step q: sixteen rows by its two pieces
                 const unsigned at = sh_addr(sa[k & 1] + turned(tm * 64 + m * 16 + (lane & 15), 2 * q + (lane >> 4))); uint4 v;
@@ -185,6 +193,7 @@ __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8
         __syncthreads();                                     // the stage is free for the next
         if (k + 1 < nk) land();
     }
+    if (MODE == 1 || MODE == 3) { if (c[0][0].x == 1234.5f && MODE == 3) { if (HID) hc[0] = 0; else y[0] = 0; } return; }
     if (HID) {
         #pragma unroll
         for (int i = 0; i < 8; ++i) {                        // a row: tile i >> 1, its upper or lower half

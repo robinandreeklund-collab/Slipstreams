@@ -1,0 +1,47 @@
+// Where a routed expert's products spend their time in a wide piece: the first (latent 768 to hidden 4096, squared ReLU
+// and rounding to E4M3) and the second (hidden 4096 to latent 768), at the shape of a piece of 32,768 positions (ten
+// experts a position, 5 tasks of 128 rows for each of the 512 experts), each four ways: all of it, the copies alone, the
+// products and the writing alone, all but the writing. The weights and the input are made up; none are read.
+//   m5_prompt_xpart.exe
+// Build as m5_prompt_prod.cu.
+#define M5_NO_MAIN
+#include <cuda_fp8.h>
+#include <functional>
+#include "m5.cu"
+namespace m5 {
+#include "m5_prompt_prod.cuh"
+__global__ void k_fill(uint8_t *p, size_t n, uint32_t seed) { const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i < n) { uint32_t z = (uint32_t)i * 2654435761u + seed; z ^= z >> 15; p[i] = (uint8_t)(z & 0x77); } }
+__global__ void k_fills(uint8_t *p, size_t n) { const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i < n) p[i] = 120 + (i * 7) % 5; }
+}
+int main() {
+    using namespace m5; const int per = 5, T = mE * per, R = T * bR; std::vector<PTask> h1(T), h2(T);
+    uint8_t *w1, *s1, *w2, *s2, *lat, *lats, *hid, *hids; float *yx; PTask *t1, *t2;
+    const size_t W1 = (size_t)mE * mEH * mEL / 2, W2 = (size_t)mE * mEL * mEH / 2;
+    CK(cudaMalloc(&w1, W1)); CK(cudaMalloc(&s1, W1 / 16)); CK(cudaMalloc(&w2, W2)); CK(cudaMalloc(&s2, W2 / 16));
+    CK(cudaMalloc(&lat, (size_t)R * mEL)); CK(cudaMalloc(&lats, (size_t)R * mEL / 32)); CK(cudaMalloc(&hid, (size_t)R * mEH)); CK(cudaMalloc(&hids, (size_t)R * mEH / 32)); CK(cudaMalloc(&yx, (size_t)R * mEL * 4));
+    const auto fill = [&](uint8_t *p, size_t n, bool sc) { if (sc) k_fills<<<(unsigned)((n + 255) / 256), 256>>>(p, n); else k_fill<<<(unsigned)((n + 255) / 256), 256>>>(p, n, (uint32_t)n); };
+    fill(w1, W1, 0); fill(s1, W1 / 16, 1); fill(w2, W2, 0); fill(s2, W2 / 16, 1); fill(lat, (size_t)R * mEL, 0); fill(lats, (size_t)R * mEL / 32, 1); fill(hid, (size_t)R * mEH, 0); fill(hids, (size_t)R * mEH / 32, 1);
+    for (int t = 0; t < T; ++t) { const int e = t / per; h1[t] = {w1 + (size_t)e * mEH * mEL / 2, s1 + (size_t)e * mEH * mEL / 32, t * bR, bR}; h2[t] = {w2 + (size_t)e * mEL * mEH / 2, s2 + (size_t)e * mEL * mEH / 32, t * bR, bR}; }
+    CK(cudaMalloc(&t1, T * sizeof(PTask))); CK(cudaMalloc(&t2, T * sizeof(PTask))); CK(cudaMemcpy(t1, h1.data(), T * sizeof(PTask), cudaMemcpyHostToDevice)); CK(cudaMemcpy(t2, h2.data(), T * sizeof(PTask), cudaMemcpyHostToDevice));
+    cudaEvent_t a, b; CK(cudaEventCreate(&a)); CK(cudaEventCreate(&b)); CK(cudaDeviceSynchronize());
+    const auto time = [&](auto go) { for (int i = 0; i < 3; ++i) go(); float best = 1e9f; for (int r = 0; r < 5; ++r) { CK(cudaEventRecord(a)); for (int i = 0; i < 10; ++i) go(); CK(cudaEventRecord(b)); CK(cudaEventSynchronize(b)); float ms; CK(cudaEventElapsedTime(&ms, a, b)); best = std::min(best, ms / 10); } return best; };
+    const dim3 g1(mEH / bR, T), g2(mEL / bR, T);
+    const float f[4] = {
+        time([&] { k_prod<P_FP4, false, true, false, 0><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }),
+        time([&] { k_prod<P_FP4, false, true, false, 1><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }),
+        time([&] { k_prod<P_FP4, false, true, false, 2><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }),
+        time([&] { k_prod<P_FP4, false, true, false, 3><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }) };
+    const float s[4] = {
+        time([&] { k_prod<P_FP4, false, false, false, 0><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }),
+        time([&] { k_prod<P_FP4, false, false, false, 1><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }),
+        time([&] { k_prod<P_FP4, false, false, false, 2><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }),
+        time([&] { k_prod<P_FP4, false, false, false, 3><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }) };
+    const double o1 = 2.0 * R * mEL * mEH, o2 = o1;
+    printf("%d tasks of %d rows (a piece of %d positions), one launch, ms (times 28 layers in brackets):\n", T, bR, R / mEK);
+    const char *name[4] = {"all of it", "the copies alone", "products and writing alone", "all but the writing"};
+    for (int i = 0; i < 4; ++i) printf("  first product (768 deep)    %-28s %6.3f (%6.1f)%s\n", name[i], f[i], 28 * f[i], i == 0 ? "" : "");
+    printf("  first product: %.0f T/s\n", o1 / f[0] / 1e9);
+    for (int i = 0; i < 4; ++i) printf("  second product (4,096 deep) %-28s %6.3f (%6.1f)\n", name[i], s[i], 28 * s[i]);
+    printf("  second product: %.0f T/s\n", o2 / s[0] / 1e9);
+    return 0;
+}
