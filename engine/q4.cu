@@ -3059,7 +3059,7 @@ struct Engine4 {
     bool xgrp_on = !getenv("Q4_XGRP") || atoi(getenv("Q4_XGRP"));
     bool xgrp() const { return grouped && xgrp_on && B <= 8 && !calf; }
     bool bkskip = !getenv("Q4_BKSKIP") || atoi(getenv("Q4_BKSKIP"));   // the chunk's block keys only where the selection can run
-    int mmwide = getenv("Q4_MMWIDE") ? atoi(getenv("Q4_MMWIDE")) : 32;   // the experts' products too, over this many columns
+    int mmwide = getenv("Q4_MMWIDE") ? atoi(getenv("Q4_MMWIDE")) : 56;   // the experts' products too, over this many columns
     int partw = getenv("Q4_PARTW") ? atoi(getenv("Q4_PARTW")) : 8;   // launches wider than this: the prompt's form of the attention
     int gdnl = getenv("Q4_GDNL") ? atoi(getenv("Q4_GDNL")) : 8;            // threads a column of the state in a wide launch (4: k4_gdn_lazyr)
     int mi2 = getenv("Q4_MI2") ? atoi(getenv("Q4_MI2")) : 32;   // wider than that: the gate's norm two pieces a block
@@ -3246,8 +3246,8 @@ struct Engine4 {
     // the one scale of xt.
     int mixun8 = getenv("Q4_MIXUN8") ? atoi(getenv("Q4_MIXUN8")) : 4;   // the gates' up at 7 and 8 columns, four columns a block
     int mixun16 = getenv("Q4_MIXUN16") ? atoi(getenv("Q4_MIXUN16")) : 4;   // 2, 4 or 8 (0: off): k4_mix_un for the gates' up at 9 to 16 columns
-    int mixunw = getenv("Q4_MIXUNW") ? atoi(getenv("Q4_MIXUNW")) : 32, mixun32 = getenv("Q4_MIXUN32") ? atoi(getenv("Q4_MIXUN32")) : 8;   // the narrow form up to this many columns, and its columns a block past 16
-    int finw = getenv("Q4_FINW") ? atoi(getenv("Q4_FINW")) : 32;           // past this many columns the write-backs take four values a load (k4_write4, k4_moe_fin4)
+    int mixunw = getenv("Q4_MIXUNW") ? atoi(getenv("Q4_MIXUNW")) : 56, mixun32 = getenv("Q4_MIXUN32") ? atoi(getenv("Q4_MIXUN32")) : 8;   // the narrow form up to this many columns, and its columns a block past 16
+    int finw = getenv("Q4_FINW") ? atoi(getenv("Q4_FINW")) : 56;           // past this many columns the write-backs take four values a load (k4_write4, k4_moe_fin4)
     int pfew16 = getenv("Q4_PFEW16") ? atoi(getenv("Q4_PFEW16")) : 1;   // k4_few for 9 to this many columns too (1: 16; 0: off), two tiles on weights unpacked once
     int pfew = getenv("Q4_PFEW") ? atoi(getenv("Q4_PFEW")) : 7;   // k4_few for the products of eight columns or fewer; bits: 1 = 16 slices (the gates' down product), 2 = 8, 4 = 4
     void pm(const QT &M, float *y, int ystride, int B8 = 0) {

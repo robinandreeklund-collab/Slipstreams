@@ -422,7 +422,7 @@ struct Server4 {
     static float lcost(int w, int n) {
         static const float two[][2] = {{2, 3.05f}, {3, 3.28f}, {4, 3.51f}, {5, 3.79f}, {6, 4.05f}, {7, 4.29f}, {8, 4.42f}, {10, 5.35f}, {12, 5.82f}, {16, 6.32f}},
                            four[][2] = {{2, 2.91f}, {3, 3.20f}, {4, 3.58f}, {5, 4.0f}, {6, 4.60f}, {7, 5.03f}, {8, 5.08f}, {10, 5.90f}, {12, 6.15f}, {14, 6.56f}, {16, 6.78f}, {20, 7.7f}, {24, 8.1f}, {32, 9.0f}},
-                           eight[][2] = {{5, 4.1f}, {6, 4.33f}, {8, 5.13f}, {10, 5.98f}, {12, 6.37f}, {14, 6.62f}, {16, 7.07f}, {18, 7.87f}, {20, 8.18f}, {24, 8.58f}, {28, 9.07f}, {32, 9.52f}, {48, 11.0f}, {64, 12.4f}};
+                           eight[][2] = {{5, 4.1f}, {6, 4.33f}, {8, 5.13f}, {10, 5.98f}, {12, 6.37f}, {14, 6.62f}, {16, 7.07f}, {18, 7.87f}, {20, 8.18f}, {24, 8.58f}, {28, 9.07f}, {32, 9.52f}, {36, 10.15f}, {40, 10.35f}, {48, 11.4f}, {64, 13.4f}};
         return n <= 2 ? line(two, sizeof two / sizeof *two, (float)w) : n <= 4 ? line(four, sizeof four / sizeof *four, (float)w) : line(eight, sizeof eight / sizeof *eight, (float)w);
     }
     static float held(float share) { static const float p[][2] = {{0.3f, 0.22f}, {0.45f, 0.33f}, {0.55f, 0.43f}, {0.7f, 0.6f}, {0.9f, 0.85f}, {1.0f, 0.97f}}; return line(p, 6, share); }
