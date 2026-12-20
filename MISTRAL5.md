@@ -457,6 +457,63 @@ today), the head for them and three steps of the drafter (about 5 to 8 ms togeth
 2.2 to 3.2 tokens: 75 to 107 tok/s against 101 without. As the engine stands the drafter gains nothing; it pays
 when a further position in a batch costs much less than the 4.3 ms it costs today.
 
+### Step 15: the GDP state without the waits, the same bits (2026-12-20, 12:34 to 12:43)
+
+What a step multiplies the state with (the normalised keys and query, the decay, the betas) depends on the inputs
+alone, so `k_gdp_pre` makes it for every position and head at once and `k_gdp_rec` runs the recurrence with a row's
+columns in registers and no barrier, every number by the old kernel's operations in its order (`--gdp-old` gives the
+old kernel). The 912 text with rounding on: the logits equal bit for bit, so the build is accepted as the same bits.
+Rounding off on the long text, which had not been run before (four parts, 2,645 positions, each against a reference
+of the same coding): the accepted format 2,645 of 2,645, the 8-bit option 2,645 of 2,645. The proof of the accepted
+build now rests on 3,557 positions, and the 8-bit option's one difference stays the one at position 512 above.
+
+Reading a new long text of 1,824 tokens: 261 tok/s (224 to 231 before; forecast 260 to 280). Ms a position after
+the step, width 32 and width 4, with the clocks on:
+
+| Part | width 32 | width 4 |
+|---|---|---|
+| experts brought to the card | 1.38 | 1.37 |
+| the experts' two products | 0.69 | 0.91 |
+| GDP products | 0.51 | 0.73 |
+| GDP state (0.88 and 1.08 before; forecast 0.15 to 0.30 and 0.2 to 0.35) | 0.23 | 0.52 |
+| router and projections | 0.26 | 0.73 |
+| shared expert | 0.26 | 0.63 |
+| attention | 0.14 | 0.51 |
+| dense layers, GDP out, the rest | 0.25 | 0.79 |
+| all but the fetch | 2.34 | 5.0 |
+
+The forecast for width 4 was missed: there the two launches a layer weigh more than the recurrence.
+
+### Where the other engine's factor comes from: bytes read (2026-12-20)
+
+Counted in bytes of weights read, a single token reads 4.4 GB (GDP mixers 2.0 GB as 8 bits, the E4M3 linears 0.7,
+the head 0.8 as 8 bits, ten experts in 28 layers 0.94) and a round of the drafter, four positions together, 7.3 GB
+(the same once, the experts four times): 1.64 times a single token. The other engine's own numbers (204 tok/s
+without the drafter, 1.3 to 2.2 times that with it) put its round at 1.45 to 1.7 times a single token with the
+acceptance measured above. So it is at the floor of memory in every part, and the drafter pays here only as each
+part of a token reaches its own floor; the batched path alone is no way round that. As this engine stands a further
+position in a batch of four costs 5.5 ms where 1.5 to 2.3 would be needed.
+
+How unevenly the experts are used (the record of 42,197 positions that fills the card at a start; 14,336 experts):
+the 6,860 that have a place cover 90.8 % of the choices if they are the most used ones, 7,600 cover 93.3 %, 9,000
+cover 96.7 %; 99 % of the choices need 10,600 experts and 1,131 are never chosen. Measured, with the places kept by
+last use, 5.8 % of the choices on a new long text are brought to the card, 16 experts a position, at the speed of
+the bus (1.4 ms a position). The rare experts are therefore not a tail of half a percent: about 6 % of all choices
+fall outside the card as long as half the experts are in host memory.
+
+### A guess about the other engine's expert products, marked as a guess (2026-12-20)
+
+With rounding on, the release quantises what goes into an expert product: an E4M3 value times a power of two for
+every 32. An E4M3 value is a whole number of steps of 2^-9 up to 448, which is 18 bits; an FP4 weight is a whole
+number of half steps up to 12. Inside a group of 32 the product is therefore a sum of whole numbers that fits 27
+bits, exact in an int32 and independent of the order. What it does not fit is the 8-bit tensor cores: those take an
+8-bit activation. A reading of the other engine's documents (not checked here, read through an agent) says it
+computes the experts on 8-bit tensor cores against the MXFP4 bytes. If that reading is right, its activations
+cannot be the release's 18-bit ones, and it would be using another quantisation of the activations than the
+release defines; its own likeness figure would then be the measure of that. This is a guess from one sentence of a
+reading: there may be a split of the activation, or a detail not in the documents, that makes it exact. Nothing
+here is to be stated as a fact about that engine until its code or documents are read directly.
+
 ### A reading of another engine's documents, not a fact checked here
 
 The speed this work is set against is another engine's own: Basalt 0.9.0, 204 tok/s on one RTX 5090 without a

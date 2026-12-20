@@ -681,6 +681,57 @@ __global__ void k_gdp_b(float *S, const float *c0, const float *decay0, const fl
         __syncthreads();                                     // kn and the parts are rewritten by the next position
     }
 }
+// THE SAME RECURRENCE WITHOUT THE WAITS. What a step multiplies the state with (the normalised keys and query, the
+// decay, the betas) depends on the inputs alone and not on the state, so k_gdp_pre makes it for every position and head
+// at once, with k_gdp's own operations. k_gdp_rec then has nothing to wait for: a thread keeps its gK / gRT columns of
+// its row in registers over all the positions, and the gRT parts of a row's product, which sit in one warp, are added
+// in their order through the warp. Every number is made by the operations of k_gdp in k_gdp's order.
+// pre, per position and head: decay, gHH betas (after the sigmoid), gHH keys of gK, the query of gK.
+constexpr int gPRE = 1 + gHH + (gHH + 1) * gK;
+static_assert(gRT <= 32 && 32 % gRT == 0, "a row's threads sit in one warp");
+__global__ void k_gdp_pre(const float *c0, const float *decay0, const float *beta0, const float *alog, const float *dtb, float *pre0) {
+    __shared__ lin_t part[BT];
+    __shared__ float rsh;
+    const int h = blockIdx.x, p = blockIdx.y, t = threadIdx.x;
+    const float *c = c0 + (size_t)p * gC, *decay = decay0 + (size_t)p * gH, *beta = beta0 + (size_t)p * gH * gHH;
+    float *pre = pre0 + ((size_t)p * gH + h) * gPRE;
+    if (t == 0) {
+        const float sp_in = decay[h] + dtb[h];
+        const float sp = sp_in > 20.0f ? sp_in : (float)log1p((double)(float)exp((double)sp_in));
+        const float ld = -(float)exp((double)alog[h]) * sp;
+        pre[0] = (float)exp((double)ld);
+    }
+    if (t < gHH) pre[1 + t] = sigm(beta[h * gHH + t]);
+    for (int j = 0; j <= gHH; ++j) {                         // the gHH keys, then the query
+        const float *z = j < gHH ? c + gQ + (size_t)(h * gHH + j) * gK : c + (size_t)h * gK;
+        const float rn = gdp_rnorm(z, part, &rsh);
+        if (t < gK) pre[1 + gHH + (size_t)j * gK + t] = z[t] * rn;
+        __syncthreads();                                     // the parts are rewritten by the next
+    }
+}
+__global__ void k_gdp_rec(float *S, const float *pre0, const float *c0, float *o0, float oscale, int bf, int P) {
+    const int h = blockIdx.x, t = threadIdx.x, v = t / gRT, jt = t % gRT, lane0 = (t & 31) - jt;
+    float *row = S + ((size_t)h * gV + v) * gK;
+    float r[gK / gRT];
+    for (int i = 0; i < gK / gRT; ++i) r[i] = row[jt + i * gRT];
+    for (int p = 0; p < P; ++p) {
+        const float *pre = pre0 + ((size_t)p * gH + h) * gPRE, *c = c0 + (size_t)p * gC;
+        const float g = pre[0];
+        for (int i = 0; i < gK / gRT; ++i) r[i] = r[i] * g;
+        for (int j = 0; j <= gHH; ++j) {
+            const float *kn = pre + 1 + gHH + (size_t)j * gK + jt;
+            lin_t a = 0;
+            for (int i = 0; i < gK / gRT; ++i) a += (lin_t)r[i] * (lin_t)kn[i * gRT];
+            lin_t d = 0;
+            for (int i = 0; i < gRT; ++i) d += __shfl_sync(0xffffffffu, a, lane0 + i);
+            if (j < gHH) {
+                const float br = pre[1 + j] * (c[gQ + gKK + (size_t)(h * gHH + j) * gV + v] - (float)d);
+                for (int i = 0; i < gK / gRT; ++i) r[i] = r[i] + br * kn[i * gRT];
+            } else if (!jt) o0[(size_t)p * gOUT + h * gV + v] = bf16r((float)d * oscale, bf);
+        }
+    }
+    for (int i = 0; i < gK / gRT; ++i) row[jt + i * gRT] = r[i];
+}
 // The output gate and the grouped norm, one block per head: z = o * silu(gate); y = R(z * rsqrt(mean(z^2) + eps) * w).
 __global__ void k_gdp_gate(const float *o, const float *gate, const float *w, float *y, int bf) {
     __shared__ lin_t sh[BT];
@@ -941,6 +992,7 @@ struct Engine {
     // that comes back to a key launches what was captured then.
     cudaStream_t sm = nullptr; bool graphs = true, guse = false, agraph = false; std::map<int, std::vector<cudaGraphExec_t>> gall; std::vector<cudaGraphExec_t> *gx = nullptr; int gseg = 0, gstate = 0;
     void gset(int key) { if (key != gkey || !gx) { gx = &gall[key]; gkey = key; } }
+    bool gdp_rec = true; float *gpre = nullptr;                // --gdp-old: the recurrence with the waits, as the token path has it
     bool batch = true; int bsmall = 2, bmax = bB; long long nbatched = 0;   // --no-batch; --batch-min: the narrowest batch; positions read in batches
     bool gopen() {                                           // true: issue the launches; false: the stored graph ran in their place
         if (!guse || gstate == 1) return true;
@@ -1215,7 +1267,7 @@ struct Engine {
         const size_t W = bB;                                 // every scratch vector has room for a batch's positions, one after another
         st = card<float>(W * nS * nD); x = card<float>(W * nD); shc = card<float>(W * nD); y = card<float>(W * nD); u = card<float>(W * nD); u2 = card<float>(W * nD);
         tq = card<float>(W * big); h1 = card<float>(W * big);
-        qkv = card<float>(W * gC); cv = card<float>(W * gC); gate = card<float>(W * gOUT); dec = card<float>(W * gH); bet = card<float>(W * gH * gHH); go = card<float>(W * gOUT); gy = card<float>(W * gOUT);
+        qkv = card<float>(W * gC); cv = card<float>(W * gC); gate = card<float>(W * gOUT); dec = card<float>(W * gH); bet = card<float>(W * gH * gHH); go = card<float>(W * gOUT); gy = card<float>(W * gOUT); gpre = card<float>(W * gH * gPRE);
         aq = card<float>(W * aOUT); ak = card<float>(W * aHD); av = card<float>(W * aHD); ao = card<float>(W * aOUT); scores = card<float>(W * aQH * ctx); mask = card<uint8_t>(ctx);
         qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(W * iD); iwb = card<float>(iH); ilog = card<float>(ctx);
         rl = card<float>(mE); z = card<float>(W * mEL); zq = card<float>(W * mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(W * mEL); rn = card<float>(W * mEL);
@@ -1443,7 +1495,8 @@ struct Engine {
         { MulSetB m(P); maddb(m, B.wq, x, qkv, true, gC); maddb(m, B.wk, x, qkv + gQ, true, gC); maddb(m, B.wv, x, qkv + gQ + gKK, true, gC);
           maddb(m, B.wgate, x, gate, true, gOUT); maddb(m, B.wdecay, x, dec, true, gH); maddb(m, B.wbeta, x, bet, true, gH * gHH); mrunb(m); } tk(T_GDPIN);
         k_conv_b<<<grid(gC), BT, 0, sm>>>(B.hist, qkv, B.cw, cv, bf, P);
-        k_gdp_b<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf, P);
+        if (gdp_rec) { k_gdp_pre<<<dim3(gH, P), BT, 0, sm>>>(cv, dec, bet, B.alog, B.dtb, gpre); k_gdp_rec<<<gH, BT, 0, sm>>>(B.S, gpre, cv, go, oscale, bf, P); }
+        else k_gdp_b<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf, P);
         k_gdp_gate<<<dim3(gH, P), BT, 0, sm>>>(go, gate, B.onorm, gy, bf); tk(T_GDPST);
         mulb(B.wo, gy, u, true, P);
     }
@@ -1703,6 +1756,7 @@ int main(int argc, char **argv) {
         else if (a == "--time-batch") e.timing = e.btime = true;   // the clocks inside the batches too: no graphs, a wait after every part
         else if (a == "--no-graphs") e.graphs = false;
         else if (a == "--no-batch") e.batch = false;
+        else if (a == "--gdp-old") e.gdp_rec = false;
         else if (a == "--force-experts" && i + 1 < argc) {
             FILE *f = fopen(argv[++i], "rb"); int32_t n = 0; if (!f || fread(&n, 4, 1, f) != 1) die("cannot read %s", argv[i]);
             fseek(f, 0, SEEK_END); const long sz = ftell(f) - 4; fseek(f, 4, SEEK_SET);
