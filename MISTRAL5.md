@@ -952,3 +952,18 @@ the 912-token text. Its experts share the places: 0.27 to 0.47 of a step's ten w
 | a Python function over a CSV | 79.1 % | 71.5 % | 70.8 % | 1.79 | 2.36 | 2.76 |
 
 (draft 2 and 3: of the rounds where the drafts before stood.)
+
+**The drafter on the other engine's three Mistral prompts, in its conditions** (conv and prose drawn at 0.6, top-k 20,
+top-p 0.95, seed 1, 1,200 tokens; struct greedy until its end token; each token drawn with the draw of its own index,
+so a draft stands exactly when it equals the row's pick; every position a round, drafts 7 deep):
+
+| text | answer | drafts 1 to 7 stood (each of those before) | words a round, n = 1, 2, 3 | n = 7 |
+|---|---|---|---|---|
+| conv | 1,200 | 64.0 57.1 52.1 53.3 48.8 40.7 41.7 % | 1.64, 2.01, 2.20 | 2.38 |
+| prose | 1,200 | 59.9 46.0 37.7 31.5 23.1 22.2 0 % | 1.60, 1.88, 1.98 | 2.02 |
+| struct | 6,639 (ended) | 99.0 89.9 84.7 57.7 43.3 34.3 36.8 % | 1.99, 2.88, 3.63 | 4.35 |
+
+A copy of earlier text (no weights), simulated on the same answers: on struct, with matches of 3 tokens or more and up
+to 15 drafts, 4.02 words a round alone, 4.76 where it matched and the drafter's three elsewhere, 5.41 the better of
+the two each round; with matches of 8 or more 2.34, 4.07, 4.27. On conv and prose it adds nothing (2.08 to 2.23 against
+the drafter's 2.20; 1.93 to 1.98 against 1.98). The drafter's experts not on the card: 0.02 to 0.08 of a step's ten.
