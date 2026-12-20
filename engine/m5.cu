@@ -18,6 +18,7 @@
 //   --lock-experts   a page-locked copy in host memory of every routed expert (48 GB), read at the start
 //   --expert-use f   a record of how often each expert is chosen: read to fill the card at the start, written at the end
 //   --no-graphs    launch every kernel by itself (as when tensors are dumped or stages timed)
+//   --host-time    a token's time seen from the host, and how many layers of a token brought an expert
 //   --time         where the time of a token goes, by stage (each stage then waits for the card)
 //   --verify       CRC-32 of every blob of m5.bin before it is used
 //
@@ -694,6 +695,10 @@ struct Engine {
     // The kernels between two points where the host has to act (choosing a layer's experts, a sparse attention block)
     // are captured once as a graph and launched as one from then on: the same kernels in the same order. Off while
     // tensors are dumped or stages are timed.
+    // Where a token's time goes seen from the host (--host-time): waiting for the card at a router's logits, choosing
+    // and placing, bringing missing experts. And how many of a token's layers had to bring one.
+    bool htime = false; double hsum[4] = {0, 0, 0, 0}; long long hmiss[64] = {0}; int tok_miss = 0;
+    static double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
     cudaStream_t sm = nullptr; bool graphs = true, guse = false; std::vector<cudaGraphExec_t> gexec; int gseg = 0, gstate = 0;
     bool gopen() {                                           // true: issue the launches; false: the stored graph ran in their place
         if (!guse || gstate == 1) return true;
@@ -1067,8 +1072,8 @@ struct Engine {
             if (act_quant) k_mxfp8<<<grid(mEL / 32), BT, 0, sm>>>(z, zq, mEL); else CK(cudaMemcpyAsync(zq, z, mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
         }
         gclose();                                            // the host chooses
-        float lg[mE], score[mE], key[mE]; int ix[mE];
-        CK(cudaMemcpy(lg, rl, sizeof lg, cudaMemcpyDeviceToHost));
+        float lg[mE], score[mE], key[mE]; int ix[mE]; const double h0 = htime ? now_s() : 0;
+        CK(cudaMemcpy(lg, rl, sizeof lg, cudaMemcpyDeviceToHost)); const double h1 = htime ? now_s() : 0;
         for (int e = 0; e < mE; ++e) { score[e] = sigm(lg[e]); key[e] = B.bias ? score[e] + B.bias[e] : score[e]; ix[e] = e; }
         std::stable_sort(ix, ix + mE, [&](int a, int b) { return key[a] > key[b]; });      // largest first; equal keys: the lower index
         double sum = 0; for (int k = 0; k < mEK; ++k) sum += (double)score[ix[k]];
@@ -1083,14 +1088,16 @@ struct Engine {
         std::sort(order, order + mEK, [&](int a, int b) { return ix[a] < ix[b]; });
         tk(T_ROUTE);
         ++eclock;
-        EP ep;
+        EP ep; double hb = 0; const long long miss0 = emiss;
         for (int k = 0; k < mEK; ++k) {
             ++euse[B.layer][ix[order[k]]];
             uint8_t *slot = expert_place(B.layer, ix[order[k]]);
-            if (!slot) { slot = ew + (size_t)k * eBYTES; expert_to_card(l, ix[order[k]], slot); }
+            if (!slot) { const double b0 = htime ? now_s() : 0; slot = ew + (size_t)k * eBYTES; expert_to_card(l, ix[order[k]], slot); if (htime) hb += now_s() - b0; }
             ep.p[k] = slot; ep.w[k] = wt[order[k]];
         }
         CK(cudaMemcpy(dep, &ep, sizeof ep, cudaMemcpyHostToDevice));
+        tok_miss += emiss != miss0;
+        if (htime) { const double h2 = now_s(); hsum[0] += h1 - h0; hsum[1] += h2 - h1 - hb; hsum[2] += hb; }
         tk(T_BRING);
         if (gopen()) {
             k_exp1<<<mEK * (mEH / 32), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant);   // the hidden activations are quantised again before w2
@@ -1118,7 +1125,7 @@ struct Engine {
         for (int s = 0; s < nS; ++s) CK(cudaMemcpy(st + (size_t)s * nD, e.data(), nD * sizeof(float), cudaMemcpyHostToDevice));
         dumps.host("emb", e.data(), nD);
         have_mask = false;
-        guse = graphs && dumps.light() && !timing; gseg = 0; gstate = 0;
+        guse = graphs && dumps.light() && !timing; gseg = 0; gstate = 0; tok_miss = 0; const double hs = htime ? now_s() : 0;
         for (Block &B : blocks) {
             const char *kind = B.gdp ? "gdp" : "attn", *fk = B.ffn == 2 ? "moe" : "ffn";
             if (!B.gdp) gclose();                            // a sparse attention block depends on the position: launched as it is
@@ -1150,6 +1157,7 @@ struct Engine {
             dumps.host("logits", hlogits.data(), nV); tk(T_HEAD);
         }
         CK(cudaDeviceSynchronize()); tk(T_REST);
+        ++hmiss[std::min(tok_miss, 63)]; if (htime) hsum[3] += now_s() - hs;
     }
     // The tokens `ids`, continuing after everything given before; the logits of the last one are left in hlogits.
     void forward(const std::vector<int> &ids, const std::string &dump_dir, bool all_logits) {
@@ -1181,6 +1189,7 @@ int main(int argc, char **argv) {
         else if (a == "--verify") verify = true;
         else if (a == "--time") e.timing = true;
         else if (a == "--no-graphs") e.graphs = false;
+        else if (a == "--host-time") e.htime = true;
         else if (a == "--expert-cache-gb" && i + 1 < argc) e.ecache_gb = atof(argv[++i]);
         else if (a == "--lock-experts") e.lock_experts = true;
         else if (a == "--expert-use" && i + 1 < argc) e.use_file = argv[++i];
@@ -1218,6 +1227,13 @@ int main(int argc, char **argv) {
         for (int c = 0; c < Engine::T_N; ++c) fprintf(stderr, "m5: %-24s %8.3f s  %5.1f %%  %7.2f ms a token\n", nm[c], e.tsum[c], 100 * e.tsum[c] / all, 1e3 * e.tsum[c] / e.n_seen); }
     e.use_write();
     if (e.ehit + e.emiss) fprintf(stderr, "m5: experts: %lld chosen, %lld brought to the card (%.1f %%)\n", e.ehit + e.emiss, e.emiss, 100.0 * e.emiss / (e.ehit + e.emiss));
+    if (e.htime) {
+        long long n = 0, lay = 0; for (int i = 0; i < 64; ++i) { n += e.hmiss[i]; lay += i * e.hmiss[i]; }
+        fprintf(stderr, "m5: tokens by layers that brought an expert:"); for (int i = 0; i < 64; ++i) if (e.hmiss[i]) fprintf(stderr, " %d:%lld", i, e.hmiss[i]);
+        fprintf(stderr, "\nm5: %lld tokens, %.1f %% without any, %.2f layers a token on average\n", n, 100.0 * e.hmiss[0] / n, (double)lay / n);
+        fprintf(stderr, "m5: host, ms a token: %.2f in all; waiting for a router's logits %.2f, choosing and placing %.2f, bringing experts %.2f\n",
+                1e3 * e.hsum[3] / n, 1e3 * e.hsum[0] / n, 1e3 * e.hsum[1] / n, 1e3 * e.hsum[2] / n);
+    }
     fprintf(stderr, "m5: loaded in %.1f s, %d tokens in %.1f s\n", std::chrono::duration<double>(t1 - t0).count(), e.n_seen, std::chrono::duration<double>(t2 - t1).count());
     return 0;
 }
