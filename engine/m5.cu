@@ -114,6 +114,10 @@ constexpr float eps = (float)M5_EPS, ieps = (float)M5_IEPS, clampc = (float)M5_C
 // One routed expert on the card: w1 codes [EH][EL / 2], w1 scales [EH][EL / 32], w2 codes [EL][EH / 2], w2 scales [EL][EH / 32].
 constexpr size_t e1c = (size_t)mEH * mEL / 2, e1s = (size_t)mEH * mEL / 32, e2c = (size_t)mEL * mEH / 2, e2s = (size_t)mEL * mEH / 32;
 constexpr size_t eBYTES = e1c + e1s + e2c + e2s;
+#ifndef M5_LT
+#define M5_LT 256
+#endif
+constexpr int LT = M5_LT;                                    // threads a row of the matrix product; the order of its additions depends on it
 constexpr int BT = 256;                                      // threads of a kernel that is one block per vector, row or head
 static_assert(nD % 32 == 0 && aOUT % 32 == 0 && fFF % 32 == 0 && mEH % 32 == 0 && mEL % 32 == 0 && mSH % 32 == 0, "activations are quantised in blocks of 32");
 static_assert(aHD % aKVG == 0 && gCONV >= 2 && mEK <= mE && nS >= 1, "key/value groups of 128, a convolution with a history");
@@ -182,6 +186,23 @@ __device__ double block_sum(double v, double *sh) {
     return s;
 }
 
+// The sums of products and of squares are in double unless the build says -DM5_FLOAT_SUMS: double is the form that compares with the
+// reference to the last bits with the rounding off; float32 is many times faster on this card and is what a build that
+// is meant to be used takes. With float32 each thread sums its own strided columns and the threads' sums are added in
+// index order, so the result is the same on every run.
+#ifdef M5_FLOAT_SUMS
+typedef float lin_t;
+#else
+typedef double lin_t;
+#endif
+template <class T> __device__ T block_sum_t(T v, T *sh) {
+    sh[threadIdx.x] = v;
+    __syncthreads();
+    T s = 0;
+    for (unsigned i = 0; i < blockDim.x; ++i) s += sh[i];
+    __syncthreads();
+    return s;
+}
 struct FS { float v[nS]; };                                  // one factor per residual stream
 
 // ---------------------------------------------------------------- kernels: the wide residual and the norms
@@ -202,11 +223,11 @@ __global__ void k_write(float *st, const float *u, FS wr, FS ret, int bf) {
 }
 // y = R(R(x) * rsqrt(mean(R(x)^2) + eps) * w). One block. x may be y.
 __global__ void k_rms(const float *x, const float *w, float *y, int n, float e, int bf) {
-    __shared__ double sh[BT];
+    __shared__ lin_t sh[BT];
     const int t = threadIdx.x, bd = blockDim.x;
-    double a = 0;
-    for (int i = t; i < n; i += bd) { const double v = bf16r(x[i], bf); a += v * v; }
-    a = block_sum(a, sh);
+    lin_t a = 0;
+    for (int i = t; i < n; i += bd) { const lin_t v = bf16r(x[i], bf); a += v * v; }
+    a = block_sum_t<lin_t>(a, sh);
     const float r = 1.0f / sqrtf((float)(a / n) + e);
     for (int i = t; i < n; i += bd) { const float v = bf16r(x[i], bf); y[i] = bf16r(v * r * w[i], bf); }
 }
@@ -267,23 +288,6 @@ __global__ void k_pow2fp8(const float *x, float *q, float *sc, int n, int group,
 //   W_MXFP4  [rows][cols / 2] two E2M1 codes per byte, the even column in the low nibble, SC [rows][cols / 32] E8M0
 // A weight is code * scale, exact in float32; a product of two float32 is exact in double.
 enum { W_BF16 = 1, W_E4M3 = 3, W_MXFP4 = 5 };
-// The products' sums are in double unless the build says -DM5_FLOAT_SUMS: double is the form that compares with the
-// reference to the last bits with the rounding off; float32 is many times faster on this card and is what a build that
-// is meant to be used takes. With float32 each thread sums its own strided columns and the threads' sums are added in
-// index order, so the result is the same on every run.
-#ifdef M5_FLOAT_SUMS
-typedef float lin_t;
-#else
-typedef double lin_t;
-#endif
-template <class T> __device__ T block_sum_t(T v, T *sh) {
-    sh[threadIdx.x] = v;
-    __syncthreads();
-    T s = 0;
-    for (unsigned i = 0; i < blockDim.x; ++i) s += sh[i];
-    __syncthreads();
-    return s;
-}
 __global__ void k_lin(int kind, const uint8_t *W, const uint8_t *SC, int rows, int cols, const float *x, float *y, int bf) {
     __shared__ lin_t sh[BT];
     const int r = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
@@ -306,30 +310,35 @@ __global__ void k_lin(int kind, const uint8_t *W, const uint8_t *SC, int rows, i
 }
 
 // A token's routed experts in two kernels instead of five launches an expert. The arithmetic is k_lin's, k_relu2's,
-// k_mxfp8's and k_axpy's, value for value and in the same order of additions, so the result has the same bits.
+// k_mxfp8's and k_axpy's, value for value; the first product's sum has its own order of additions.
+constexpr int ET = 8;                                        // threads a hidden row in k_exp1
 struct EP { const uint8_t *p[mEK]; float w[mEK]; };          // the experts in the order of their index, and their weights
-// h = Q(R(relu2(W1 z))) for every chosen expert: one thread per hidden row, one block per 32 rows (a quantisation group).
-// The row's sum is taken as k_lin takes it with BT threads: BT strided partial sums, added in the order of the thread.
+// h = Q(R(relu2(W1 z))) for every chosen expert: one block per 32 hidden rows (a quantisation group), ET threads a row.
+// A row's sum: ET strided partial sums, added in the order of the thread.
 __global__ void k_exp1(EP ep, const float *z, float *h, int bf, int aq) {
     __shared__ float v[32];
-    const int k = blockIdx.x / (mEH / 32), r = (blockIdx.x % (mEH / 32)) * 32 + threadIdx.x;
+    __shared__ lin_t part[32][ET];
+    const int k = blockIdx.x / (mEH / 32), row = threadIdx.x / ET, j = threadIdx.x % ET, r = (blockIdx.x % (mEH / 32)) * 32 + row;
     const uint8_t *w = ep.p[k] + (size_t)r * (mEL / 2), *sc = ep.p[k] + e1c + (size_t)r * (mEL / 32);
     lin_t a = 0;
-    for (int t = 0; t < BT; ++t) {
-        lin_t part = 0;
-        for (int c = t; c < mEL; c += BT) {
-            const uint32_t byte = w[c >> 1], code = (c & 1) ? byte >> 4 : byte & 15u;
-            part += (lin_t)(e2m1_val(code) * e8m0_val(sc[c >> 5])) * (lin_t)z[c];
-        }
-        a += part;
+    for (int c = j; c < mEL; c += ET) {
+        const uint32_t byte = w[c >> 1], code = (c & 1) ? byte >> 4 : byte & 15u;
+        a += (lin_t)(e2m1_val(code) * e8m0_val(sc[c >> 5])) * (lin_t)z[c];
     }
-    const float tn = (float)tanh((double)((float)a / clampc));
-    float y = clampc * tn;
-    y = y > 0 ? y : 0.0f;
-    y = bf16r(y * y, bf);
+    part[row][j] = a;
+    __syncthreads();
+    float y = 0;
+    if (j == 0) {                                            // the row's first thread adds the parts in their order
+        a = 0; for (int i = 0; i < ET; ++i) a += part[row][i];
+        const float tn = (float)tanh((double)((float)a / clampc));
+        y = clampc * tn;
+        y = y > 0 ? y : 0.0f;
+        y = bf16r(y * y, bf);
+        v[row] = y;
+    }
+    __syncthreads();
+    if (j) return;
     if (aq) {
-        v[threadIdx.x] = y;
-        __syncthreads();
         float amax = 0;
         for (int i = 0; i < 32; ++i) amax = fmaxf(amax, fabsf(v[i]));
         if (!(amax > 0)) y = 0;
@@ -410,7 +419,7 @@ __global__ void k_conv(float *hist, const float *in, const float *cw, float *y, 
 // with z / |z| = z * rsqrt(sum z^2 + 1e-6). A thread owns rows of S (one value index); the normalised key is shared.
 __global__ void k_gdp(float *S, const float *c, const float *decay, const float *beta, const float *alog, const float *dtb,
                       float *o, float oscale, int bf) {
-    __shared__ double sh[BT];
+    __shared__ lin_t sh[BT];
     __shared__ float kn[gK];
     const int h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
     float *Sh = S + (size_t)h * gV * gK;
@@ -421,43 +430,43 @@ __global__ void k_gdp(float *S, const float *c, const float *decay, const float 
     for (int v = t; v < gV; v += bd) for (int k = 0; k < gK; ++k) Sh[v * gK + k] = Sh[v * gK + k] * g;
     for (int j = 0; j < gHH; ++j) {
         const float *kj = c + gQ + (size_t)(h * gHH + j) * gK, *vj = c + gQ + gKK + (size_t)(h * gHH + j) * gV;
-        double a = 0;
-        for (int i = t; i < gK; i += bd) a += (double)kj[i] * (double)kj[i];
-        a = block_sum(a, sh);
+        lin_t a = 0;
+        for (int i = t; i < gK; i += bd) a += (lin_t)kj[i] * (lin_t)kj[i];
+        a = block_sum_t<lin_t>(a, sh);
         const float rn = 1.0f / sqrtf((float)a + 1e-6f);
         for (int i = t; i < gK; i += bd) kn[i] = kj[i] * rn;
         __syncthreads();
         const float b = sigm(beta[h * gHH + j]);
         for (int v = t; v < gV; v += bd) {
             float *row = Sh + v * gK;
-            double d = 0;
-            for (int k = 0; k < gK; ++k) d += (double)row[k] * (double)kn[k];
+            lin_t d = 0;
+            for (int k = 0; k < gK; ++k) d += (lin_t)row[k] * (lin_t)kn[k];
             const float br = b * (vj[v] - (float)d);
             for (int k = 0; k < gK; ++k) row[k] = row[k] + br * kn[k];
         }
         __syncthreads();                                     // kn is rewritten next
     }
     const float *qh = c + (size_t)h * gK;
-    double a = 0;
-    for (int i = t; i < gK; i += bd) a += (double)qh[i] * (double)qh[i];
-    a = block_sum(a, sh);
+    lin_t a = 0;
+    for (int i = t; i < gK; i += bd) a += (lin_t)qh[i] * (lin_t)qh[i];
+    a = block_sum_t<lin_t>(a, sh);
     const float rn = 1.0f / sqrtf((float)a + 1e-6f);
     for (int i = t; i < gK; i += bd) kn[i] = qh[i] * rn;
     __syncthreads();
     for (int v = t; v < gV; v += bd) {
         const float *row = Sh + v * gK;
-        double d = 0;
-        for (int k = 0; k < gK; ++k) d += (double)row[k] * (double)kn[k];
+        lin_t d = 0;
+        for (int k = 0; k < gK; ++k) d += (lin_t)row[k] * (lin_t)kn[k];
         o[h * gV + v] = bf16r((float)d * oscale, bf);
     }
 }
 // The output gate and the grouped norm, one block per head: z = o * silu(gate); y = R(z * rsqrt(mean(z^2) + eps) * w).
 __global__ void k_gdp_gate(const float *o, const float *gate, const float *w, float *y, int bf) {
-    __shared__ double sh[BT];
+    __shared__ lin_t sh[BT];
     const int h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
-    double a = 0;
-    for (int i = t; i < gV; i += bd) { const float z = o[h * gV + i] * silu(gate[h * gV + i]); a += (double)z * (double)z; }
-    a = block_sum(a, sh);
+    lin_t a = 0;
+    for (int i = t; i < gV; i += bd) { const float z = o[h * gV + i] * silu(gate[h * gV + i]); a += (lin_t)z * (lin_t)z; }
+    a = block_sum_t<lin_t>(a, sh);
     const float r = 1.0f / sqrtf((float)(a / gV) + eps);
     for (int i = t; i < gV; i += bd) { const float z = o[h * gV + i] * silu(gate[h * gV + i]); y[h * gV + i] = bf16r(z * r * w[h * gV + i], bf); }
 }
@@ -468,7 +477,7 @@ __global__ void k_gdp_gate(const float *o, const float *gate, const float *w, fl
 // The softmax is PyTorch's: exp(x - max), then times the reciprocal of the sum.
 __global__ void k_attn(const float *q, const float *K, const float *V, const uint8_t *mask, int n, float scale, float *sc, int ctx,
                        float *o, int bf) {
-    __shared__ double sh[BT];
+    __shared__ lin_t sh[BT];
     __shared__ float shm[BT];
     const int h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
     const float *qh = q + (size_t)h * aHD; float *s = sc + (size_t)h * ctx;
@@ -476,27 +485,27 @@ __global__ void k_attn(const float *q, const float *K, const float *V, const uin
     for (int i = t; i < n; i += bd) {
         if (mask && !mask[i]) continue;
         const float *k = K + (size_t)i * aHD;
-        double d = 0;
-        for (int j = 0; j < aHD; ++j) d += (double)qh[j] * (double)k[j];
+        lin_t d = 0;
+        for (int j = 0; j < aHD; ++j) d += (lin_t)qh[j] * (lin_t)k[j];
         const float v = (float)d * scale;
         s[i] = v; mx = fmaxf(mx, v);
     }
     shm[t] = mx;
     __syncthreads();
     for (int i = 0; i < bd; ++i) mx = fmaxf(mx, shm[i]);
-    double a = 0;
+    lin_t a = 0;
     for (int i = t; i < n; i += bd) {
         if (mask && !mask[i]) continue;
         const float ev = (float)exp((double)(s[i] - mx));
-        s[i] = ev; a += (double)ev;
+        s[i] = ev; a += (lin_t)ev;
     }
-    a = block_sum(a, sh);
+    a = block_sum_t<lin_t>(a, sh);
     const float inv = 1.0f / (float)a;
     for (int i = t; i < n; i += bd) if (!mask || mask[i]) s[i] = s[i] * inv;
     __syncthreads();
     for (int d = t; d < aHD; d += bd) {
-        double acc = 0;
-        for (int i = 0; i < n; ++i) if (!mask || mask[i]) acc += (double)s[i] * (double)V[(size_t)i * aHD + d];
+        lin_t acc = 0;
+        for (int i = 0; i < n; ++i) if (!mask || mask[i]) acc += (lin_t)s[i] * (lin_t)V[(size_t)i * aHD + d];
         o[h * aHD + d] = bf16r((float)acc, bf);
     }
 }
@@ -506,8 +515,8 @@ __global__ void k_ilog(const float *q, const float *w, const float *keys, int n,
     const float *k = keys + (size_t)i * iD;
     float a = 0;
     for (int h = 0; h < iH; ++h) {
-        double d = 0;
-        for (int j = 0; j < iD; ++j) d += (double)q[h * iD + j] * (double)k[j];
+        lin_t d = 0;
+        for (int j = 0; j < iD; ++j) d += (lin_t)q[h * iD + j] * (lin_t)k[j];
         float r = (float)d; r = r > 0 ? r : 0.0f;
         a = h == 0 ? r * w[0] : a + r * w[h];
     }
@@ -654,7 +663,7 @@ struct Engine {
     Map pack; std::vector<Rec> recs; std::map<std::string, int> by; std::vector<Shard> shards; std::vector<ELayer> layers; std::vector<ERec> experts;
     std::string release; std::vector<Block> blocks;
     // --time: where a token's time goes. Each stage ends with a wait for the card, so the sum is a little above an untimed run.
-    enum { T_GDP, T_ATTN, T_DENSE, T_ROUTE, T_BRING, T_EXPERT, T_EXPERT2, T_SHARED, T_HEAD, T_REST, T_N };
+    enum { T_GDP, T_GDPIN, T_GDPST, T_ATTN, T_DENSE, T_ROUTE, T_BRING, T_EXPERT, T_EXPERT2, T_SHARED, T_HEAD, T_REST, T_N };
     bool timing = false; double tsum[T_N] = {}; std::chrono::steady_clock::time_point tlast;
     void tk(int c) { if (!timing) return; CK(cudaDeviceSynchronize()); const auto n = std::chrono::steady_clock::now(); tsum[c] += std::chrono::duration<double>(n - tlast).count(); tlast = n; }
     bool bf = true, act_quant = true, kv_quant = true, fp8_kv = false, fp8_idx = false;
@@ -954,16 +963,16 @@ struct Engine {
     // the weight's stored form, as the reference keys it on the presence of a scale). round: the result is a BF16 tensor.
     void mul(const Lin &L, const float *in, float *out, bool round) {
         if (L.kind == W_E4M3 && act_quant) { k_mxfp8<<<grid(L.cols / 32), BT>>>(in, tq, L.cols); in = tq; }
-        k_lin<<<L.rows, BT>>>(L.kind, L.w, L.sc, L.rows, L.cols, in, out, round && bf);
+        k_lin<<<L.rows, LT>>>(L.kind, L.w, L.sc, L.rows, L.cols, in, out, round && bf);
     }
     void read_norm(FS f, const float *w, float *out) { k_read<<<grid(nD), BT>>>(st, f, out); k_rms<<<1, BT>>>(out, w, out, nD, eps, bf); }
 
     void gdp(Block &B) {                                     // x -> u
         mul(B.wq, x, qkv, true); mul(B.wk, x, qkv + gQ, true); mul(B.wv, x, qkv + gQ + gKK, true);
-        mul(B.wgate, x, gate, true); mul(B.wdecay, x, dec, true); mul(B.wbeta, x, bet, true);
+        mul(B.wgate, x, gate, true); mul(B.wdecay, x, dec, true); mul(B.wbeta, x, bet, true); tk(T_GDPIN);
         k_conv<<<grid(gC), BT>>>(B.hist, qkv, B.cw, cv, bf);
         k_gdp<<<gH, BT>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf);
-        k_gdp_gate<<<gH, BT>>>(go, gate, B.onorm, gy, bf);
+        k_gdp_gate<<<gH, BT>>>(go, gate, B.onorm, gy, bf); tk(T_GDPST);
         mul(B.wo, gy, u, true);
     }
     // The indexer's scores of the positions 0 .. pos for the token at pos, into ilog. Its key joins the block's keys.
@@ -1041,7 +1050,7 @@ struct Engine {
             ep.p[k] = slot; ep.w[k] = wt[order[k]];
         }
         tk(T_BRING);
-        k_exp1<<<mEK * (mEH / 32), 32>>>(ep, zq, ehall, bf, act_quant);   // the hidden activations are quantised again before w2
+        k_exp1<<<mEK * (mEH / 32), 32 * ET>>>(ep, zq, ehall, bf, act_quant);   // the hidden activations are quantised again before w2
         tk(T_EXPERT);
         k_exp2<<<mEL, BT>>>(ep, ehall, r);
         tk(T_EXPERT2);
@@ -1155,7 +1164,7 @@ int main(int argc, char **argv) {
     const auto t2 = std::chrono::steady_clock::now();
     if (at.size() > 1) fprintf(stderr, "m5: prompt of %d tokens in %.3f s (%.2f tokens/s); first token %.3f s after start; then %d tokens in %.3f s (%.3f tokens/s)\n", (int)prompt.size(),
         std::chrono::duration<double>(tp - t1).count(), prompt.size() / std::chrono::duration<double>(tp - t1).count(), std::chrono::duration<double>(tp - t0).count() + at[0], (int)at.size() - 1, at.back() - at[0], (at.size() - 1) / (at.back() - at[0]));
-    if (e.timing) { static const char *nm[Engine::T_N] = {"gdp", "attention", "dense ffn", "router and projections", "experts to the card", "expert products, in", "expert products, out", "shared expert", "head", "rest"}; double all = 0; for (const double v : e.tsum) all += v;
+    if (e.timing) { static const char *nm[Engine::T_N] = {"gdp, out and write", "gdp, six products in", "gdp, state", "attention", "dense ffn", "router and projections", "experts to the card", "expert products, in", "expert products, out", "shared expert", "head", "rest"}; double all = 0; for (const double v : e.tsum) all += v;
         for (int c = 0; c < Engine::T_N; ++c) fprintf(stderr, "m5: %-24s %8.3f s  %5.1f %%  %7.2f ms a token\n", nm[c], e.tsum[c], 100 * e.tsum[c] / all, 1e3 * e.tsum[c] / e.n_seen); }
     e.use_write();
     if (e.ehit + e.emiss) fprintf(stderr, "m5: experts: %lld chosen, %lld brought to the card (%.1f %%)\n", e.ehit + e.emiss, e.emiss, 100.0 * e.emiss / (e.ehit + e.emiss));

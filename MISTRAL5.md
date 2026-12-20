@@ -210,6 +210,24 @@ memory; they are now the bytes of one constant. The five largest logits are foun
 A token's 32 ms: GDP 9.4, expert products 6.7 (in 4.8, out 2.0), routers 4.3, rest 4.1, attention 2.9, shared
 experts 2.0, experts to the card 1.4, head 0.8, dense 0.5.
 
+### Step 5: float32 sums in the remaining kernels, eight threads a hidden row of an expert (2026-12-20, 01:45 to 01:52)
+
+The norms, the GDP state, the attention and the indexer take their sums in the build's sum type as the products do,
+and an expert's first product splits each row over eight threads. This changes orders of addition, so it is judged
+by the measure, not by bits.
+
+| Check | Result |
+|---|---|
+| Tiny model against the reference, both builds | 212 tensors within 1e-4, the same greedy tokens |
+| Real model, 912 tokens, rounding off | 912 of 912, KLD 0.00000; logits within 1.2e-3 (relative 3.7e-5) |
+| Real model, 912 tokens, rounding on | 872 of 912 (95.61 %), KLD mean 0.00852, median 0.00387 (floor 94.85 %, 0.00958) |
+| Writing, four prompts, 64 tokens, two rounds | median 44.9 tokens/s, 42.5 to 45.6 (step 4: 32.5; forecast 40 to 55) |
+| Reading the 912-token text | 40 to 43 tokens/s |
+
+A token's 22 ms (26 with the clocks): GDP 8.2 (six products in 4.2, state 3.3, out 0.6), routers 3.8, expert
+products 3.6, rest 3.3, attention 2.4, shared experts 2.1, experts to the card 1.2, head 0.8, dense 0.5. A kernel
+launch costs 7.6 microseconds on this machine and a token makes about 1,100 of them.
+
 ## Commands
 
     python -I tools/make_tok.py <release> <packed>
