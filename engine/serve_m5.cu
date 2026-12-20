@@ -185,7 +185,7 @@ struct Server5 {
 
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: serve-m5 <packed dir> [port] [--expert-use <file>] [--no-lock] [--ids <file>]\n"); return 2; }
-    static Server5 sv; int port = 8213; std::string script; sv.e.lock_experts = true;
+    static Server5 sv; int port = 8213; std::string script; sv.e.lock_experts = true; bool row = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--expert-use" && i + 1 < argc) sv.e.use_file = argv[++i];
@@ -201,12 +201,17 @@ int main(int argc, char **argv) {
         else if (a == "--side-pick") { sv.e.map_experts = sv.e.card_experts = sv.e.side_on = sv.e.side_pick = true; }
         else if (a == "--side") { sv.e.map_experts = sv.e.card_experts = sv.e.side_on = true; }   // a token's routed experts on a second stream beside the mixer
         else if (a == "--card-experts") sv.e.map_experts = sv.e.card_experts = true;   // the card chooses, places and fetches the experts
+        else if (a == "--row") row = true;                     // the token's kernels in one row, the host's choice of experts: what the default is checked against
+        else if (a == "--step") sv.e.rstep = true;             // the waiting write and the reads after it in one launch
         else if (a == "--merge") sv.e.merge = true;            // the read and the norm as one launch: no quicker
         else if (a == "--gdp-old") sv.e.gdp_rec = false;       // the GDP state kernel with the waits, to set the new one against
         else if (a == "--ids" && i + 1 < argc) script = argv[++i];
         else if (isdigit((unsigned char)a[0])) port = atoi(a.c_str());
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
     }
+    // the default: the card chooses, places and fetches the experts; a token's routed experts on a second stream (--side-pick)
+    if (row) { sv.e.map_experts = sv.e.card_experts = sv.e.side_on = sv.e.side_pick = false; sv.e.card_write = true; }
+    else if (sv.e.lock_experts && !sv.e.card_experts) sv.e.map_experts = sv.e.card_experts = sv.e.side_on = sv.e.side_pick = true;
     if (port == 1234 || port < 1 || port > 65535) { fprintf(stderr, "refusing port %d\n", port); return 2; }
     sv.ctx = getenv("ENGINE_CTX") ? std::max(16, atoi(getenv("ENGINE_CTX"))) : 8192;
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin\n", argv[1]); return 1; }

@@ -278,6 +278,54 @@ __global__ void k_rms(const float *x, const float *w, float *y, int n, float e, 
     const float r = 1.0f / sqrtf((float)(a / n) + e);
     for (int i = t; i < n; i += bd) { const float v = bf16r(x[i], bf); y[i] = bf16r(v * r * w[i], bf); }
 }
+// One residual step in one launch (--step): the write that is waiting (the update u into every stream, k_write's
+// operations), then one or two reads of the streams as they are after it, each through its norm (k_read's and k_rms's
+// operations). One block of ST threads, a thread nD / ST values, so that the loads and stores of the 3,072 values go
+// side by side. The norm's sum of squares is k_rms's to the bit: the squares lie in shared memory, the first BT threads
+// each add those of the values k_rms's thread t added, in its order (t, t + BT, ..), and those BT sums are added as
+// block_sum_t adds them in a block of BT threads.
+constexpr int ST = 1024, SE = (nD + ST - 1) / ST;
+struct StepArg { const float *u; FS wr, ret; int nr; FS f[2]; const float *w[2]; float *y[2]; };
+__global__ void k_step(float *st, StepArg a, float e, int bf) {
+    __shared__ lin_t sq[nD]; __shared__ lin_t sh[BT]; __shared__ float rr;
+    const int t = threadIdx.x;
+    float m[2][SE];
+    for (int i = t, k = 0; i < nD; i += ST, ++k) {
+        float p[nS];
+        for (int s = 0; s < nS; ++s) {
+            p[s] = st[(size_t)s * nD + i];
+            if (a.u) { p[s] = bf16r(a.u[i] * a.wr.v[s] + p[s] * a.ret.v[s], bf); st[(size_t)s * nD + i] = p[s]; }
+        }
+        for (int q = 0; q < a.nr; ++q) { float v = p[0] * a.f[q].v[0]; for (int s = 1; s < nS; ++s) v = v + p[s] * a.f[q].v[s]; m[q][k] = v; }
+    }
+    for (int q = 0; q < a.nr; ++q) {
+        for (int i = t, k = 0; i < nD; i += ST, ++k) { const lin_t v = bf16r(m[q][k], bf); sq[i] = v * v; }
+        __syncthreads();
+        if (t < BT) {                                        // whole warps: the first BT / 32
+            lin_t c = 0;
+            for (int i = t; i < nD; i += BT) c += sq[i];
+#ifndef M5_CHAIN_SUMS
+            for (int o = 16; o; o >>= 1) c += __shfl_xor_sync(0xffffffffu, c, o);
+            if ((t & 31) == 0) sh[t >> 5] = c;
+#else
+            sh[t] = c;
+#endif
+        }
+        __syncthreads();
+        if (t == 0) {
+            lin_t tot = 0;
+#ifndef M5_CHAIN_SUMS
+            for (int i = 0; i < BT / 32; ++i) tot += sh[i];
+#else
+            for (int i = 0; i < BT; ++i) tot += sh[i];
+#endif
+            rr = 1.0f / sqrtf((float)(tot / nD) + e);
+        }
+        __syncthreads();
+        const float r = rr; const float *w = a.w[q]; float *y = a.y[q];
+        for (int i = t, k = 0; i < nD; i += ST, ++k) { const float v = bf16r(m[q][k], bf); y[i] = bf16r(v * r * w[i], bf); }
+    }
+}
 // y = R(LayerNorm(x; w, b)), the variance over all n values. One block. x may be y. The moments are taken in double
 // and rounded once; the values are then ((x - mean) * rstd) * w + b in float32, the form that came closest to
 // PyTorch's CPU kernel when tried against it (6 % of the values one unit in the last place away; it is not exact).
@@ -1245,6 +1293,7 @@ struct Engine {
     bool gopen() {                                           // true: issue the launches; false: the stored graph ran in their place
         if (!guse || gstate == 1) return true;
         if (gstate == 2) return false;
+        wflush();                                            // a write waiting from launches outside the graphs
         std::vector<cudaGraphExec_t> &gexec = *gx;
         if (gseg < (int)gexec.size() && gexec[gseg]) { const double t0 = htime ? now_s() : 0; CK(cudaGraphLaunch(gexec[gseg], sm)); if (htime) { hsum[4] += now_s() - t0; ++hlaunch; } gstate = 2; return false; }
         CK(cudaStreamBeginCapture(sm, cudaStreamCaptureModeGlobal)); gstate = 1; return true;
@@ -1252,6 +1301,7 @@ struct Engine {
     void gclose() {
         if (!guse || gstate == 0) return;
         if (gstate == 1) {
+            wflush();                                        // inside the graph: it leaves no write waiting
             std::vector<cudaGraphExec_t> &gexec = *gx;
             cudaGraph_t g; CK(cudaStreamEndCapture(sm, &g));
             if ((int)gexec.size() <= gseg) gexec.resize(gseg + 1, nullptr);
@@ -1501,7 +1551,7 @@ struct Engine {
         if (!card_experts) return;
         const int nL = (int)layers.size(); bool ok = ecap && etot > mE && map_experts && (int)edev.size() == nL;
         for (const Block &B : blocks) if (ok && B.ffn == 2) { ok = edev[B.layer] != nullptr; for (int e = 0; ok && e < mE; ++e) ok = ehave[B.layer][e] != 0; }
-        if (!ok) { fprintf(stderr, "m5: --card-experts needs more places on the card than a layer has experts and every expert in host memory the card sees; the host chooses as before\n"); return; }
+        if (!ok) { fprintf(stderr, "m5: THE TOKEN'S KERNELS GO IN ONE ROW (as --row): the card's own choice needs more places on the card than a layer has experts and every expert in host memory the card sees; the host chooses as before\n"); return; }
         std::vector<int> pl((size_t)nL * mE, -1), ow(etot); std::vector<uint32_t> us(etot), ck(1, (uint32_t)(eclock + 1));
         for (int l = 0; l < nL; ++l) if (!eplace[l].empty()) for (int e = 0; e < mE; ++e) pl[(size_t)l * mE + e] = eplace[l][e];
         for (int i = 0; i < etot; ++i) { ow[i] = eowner_l[i] >= 0 ? eowner_l[i] * mE + eowner_e[i] : -1; us[i] = (uint32_t)(eused[i] + 1); }
@@ -1634,7 +1684,11 @@ struct Engine {
             elock.assign(layers.size(), nullptr); ehave.assign(layers.size(), {}); edev.assign(layers.size(), nullptr);
             for (const Block &B : blocks) if (B.ffn == 2) {
                 void *h = nullptr;
-                if (cudaHostAlloc(&h, (size_t)mE * eBYTES, map_experts ? cudaHostAllocMapped : cudaHostAllocDefault) != cudaSuccess) { (void)cudaGetLastError(); fprintf(stderr, "m5: no page-locked memory for the experts of %s; they come from the mapped file\n", layers[B.layer].prefix.c_str()); continue; }
+                if (map_experts && cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocMapped) != cudaSuccess) {
+                    (void)cudaGetLastError(); h = nullptr; map_experts = false;
+                    fprintf(stderr, "m5: THE MAPPING OF THE EXPERTS' HOST MEMORY TO THE CARD WAS REFUSED: the host chooses and brings the experts, the token's kernels in one row (as --row)\n");
+                }
+                if (!h && cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocDefault) != cudaSuccess) { (void)cudaGetLastError(); fprintf(stderr, "m5: no page-locked memory for the experts of %s; they come from the mapped file\n", layers[B.layer].prefix.c_str()); continue; }
                 elock[B.layer] = (uint8_t *)h; ehave[B.layer].assign(mE, 0);
                 if (map_experts) { void *d = nullptr; CK(cudaHostGetDevicePointer(&d, h, 0)); edev[B.layer] = (uint8_t *)d; }
             }
@@ -1710,7 +1764,26 @@ struct Engine {
     }
     void mrun(MulSet &m) { k_lins<<<(m.L.end[m.L.n - 1] + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(m.L); }
     bool merge = false;                                      // --merge: measured no quicker over HTTP (115 to 120 against 120 to 122 tok/s)
+    // --step: a token's write into the streams waits for the read that follows it, and the two go in one launch (k_step).
+    // The write is issued by itself (k_write, the same operations) wherever a stored graph begins or ends, so that a
+    // graph never leaves a write to the host's memory of it, and before anything else that touches the streams.
+    bool rstep = false; const float *pend_u = nullptr; FS pend_wr = {}, pend_ret = {}; long long nstep = 0;
+    bool step_on() const { return rstep && !merge && dumps.light() && !timing; }
+    void wflush() { if (pend_u) { k_write<<<grid(nD), BT, 0, sm>>>(st, pend_u, pend_wr, pend_ret, bf); pend_u = nullptr; } }
+    void write(const float *uu, FS wr, FS ret) {
+        if (!step_on()) { k_write<<<grid(nD), BT, 0, sm>>>(st, uu, wr, ret, bf); return; }
+        wflush(); pend_u = uu; pend_wr = wr; pend_ret = ret;
+    }
+    void step_launch(int nr, FS fa, const float *wa, float *ya, FS fb, const float *wb, float *yb) {
+        StepArg a = {}; a.u = pend_u; a.wr = pend_wr; a.ret = pend_ret; a.nr = nr; a.f[0] = fa; a.w[0] = wa; a.y[0] = ya; a.f[1] = fb; a.w[1] = wb; a.y[1] = yb;
+        k_step<<<1, ST, 0, sm>>>(st, a, eps, bf); pend_u = nullptr; ++nstep;
+    }
+    void read_norm2(FS fa, const float *wa, float *ya, FS fb, const float *wb, float *yb) {   // two reads of the same streams
+        if (step_on()) { step_launch(2, fa, wa, ya, fb, wb, yb); return; }
+        read_norm(fa, wa, ya); read_norm(fb, wb, yb);
+    }
     void read_norm(FS f, const float *w, float *out) {
+        if (step_on()) { step_launch(1, f, w, out, f, w, out); return; }
         if (merge) { k_read_rms<<<1, BT, 0, sm>>>(st, f, w, out, eps, bf); return; }
         k_read<<<grid(nD), BT, 0, sm>>>(st, f, out); k_rms<<<1, BT, 0, sm>>>(out, w, out, nD, eps, bf);
     }
@@ -1820,7 +1893,7 @@ struct Engine {
             k_rms<<<Q, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);
             if (P) mulb(B.up, rn, routed, true, P); else mul(B.up, rn, routed, true);
             k_add<<<grid((size_t)Q * nD), BT, 0, sm>>>(routed, shared, u2, Q * nD);
-            if (P) k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf); else k_write<<<grid(nD), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf);
+            if (P) k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf); else write(u2, B.wr_f, B.ret_f);
         }
     }
     // A token's layer in two parts (--side). The first, before the mixer, inside the block's open graph: route, choice,
@@ -1846,7 +1919,7 @@ struct Engine {
             read_norm(B.rd_f, B.norm_f, y); dense(B, y, shared);
             CK(cudaStreamWaitEvent(sm, ev_join, 0));
             k_add<<<grid(nD), BT, 0, sm>>>(routed, shared, u2, nD);
-            k_write<<<grid(nD), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf);
+            write(u2, B.wr_f, B.ret_f);
         }
     }
     void experts_ffn(Block &B) {
@@ -1910,7 +1983,7 @@ struct Engine {
             k_rms<<<1, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);   // rounds its input to BF16 first, as the reference rounds the sum
             mul(B.up, rn, routed, true); tk(T_ROUTE);
             k_add<<<grid(nD), BT, 0, sm>>>(routed, shared, u2, nD);  // added in float32, rounded only by the write
-            k_write<<<grid(nD), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf);
+            write(u2, B.wr_f, B.ret_f);
         }
         snprintf(name, sizeof name, "sub%02d_moe_routed", B.f); dumps.dev(name, routed, {(size_t)nD});
         snprintf(name, sizeof name, "sub%02d_moe_shared", B.f); dumps.dev(name, shared, {(size_t)nD});
@@ -2072,6 +2145,7 @@ struct Engine {
         if (id < 0 || id >= nV) die("token id %d is outside the vocabulary of %d", id, nV);
         if (n_seen >= ctx) die("the context of %d tokens is full", ctx);
         const int pos = n_seen; char name[64]; if (timing && pos == 0) tlast = std::chrono::steady_clock::now();
+        wflush();
         for (int i = 0; i < nD; ++i) hemb[i] = bitsf((uint32_t)emb[(size_t)id * nD + i] << 16);
         k_embed<<<grid(nD), BT, 0, sm>>>(demb, st, dpos, pos);
         dumps.host("emb", hemb, nD);
@@ -2086,18 +2160,17 @@ struct Engine {
             if (!B.gdp && !agraph) gclose();                 // a sparse attention block that needs the host: launched as it is
             if ((!B.gdp && !agraph) || gopen()) {
                 // both reads at the head of a block see the streams before the mixer writes
-                read_norm(B.rd_a, B.norm_a, x);
-                if (B.ffn == 2) read_norm(B.rd_s, B.norm_s, shc);
+                if (B.ffn == 2) read_norm2(B.rd_a, B.norm_a, x, B.rd_s, B.norm_s, shc); else read_norm(B.rd_a, B.norm_a, x);
                 if (side_layer(B)) experts_fork(B);
                 tk(T_REST); if (B.gdp) gdp(B); else attention(B, pos); tk(B.gdp ? T_GDP : T_ATTN);
-                k_write<<<grid(nD), BT, 0, sm>>>(st, u, B.wr_a, B.ret_a, bf);
+                write(u, B.wr_a, B.ret_a);
             }
             snprintf(name, sizeof name, "sub%02d_%s_in", B.m, kind); dumps.dev(name, x, {(size_t)nD});
             snprintf(name, sizeof name, "sub%02d_%s_out", B.m, kind); dumps.dev(name, u, {(size_t)nD});
             snprintf(name, sizeof name, "sub%02d_%s_streams", B.m, kind); dumps.dev(name, st, {(size_t)nS, (size_t)nD});
             if (B.ffn) {
                 if (B.ffn == 2) { if (side_layer(B)) experts_join(B); else experts_ffn(B); }
-                else if (gopen()) { read_norm(B.rd_f, B.norm_f, y); tk(T_REST); dense(B, y, u2); tk(T_DENSE); k_write<<<grid(nD), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf); }
+                else if (gopen()) { read_norm(B.rd_f, B.norm_f, y); tk(T_REST); dense(B, y, u2); tk(T_DENSE); write(u2, B.wr_f, B.ret_f); }
                 snprintf(name, sizeof name, "sub%02d_%s_in", B.f, fk); dumps.dev(name, y, {(size_t)nD});
                 snprintf(name, sizeof name, "sub%02d_%s_out", B.f, fk); dumps.dev(name, u2, {(size_t)nD});
                 snprintf(name, sizeof name, "sub%02d_%s_streams", B.f, fk); dumps.dev(name, st, {(size_t)nS, (size_t)nD});
@@ -2105,7 +2178,7 @@ struct Engine {
         }
         gclose();
         ++n_seen;
-        read_norm(rd_out, norm_out, hf);
+        read_norm(rd_out, norm_out, hf); wflush();           // the read took the last write with it; a token leaves none
         dumps.dev("final_normed", hf, {(size_t)nD});
         if (want) {                                          // the head: BF16 weights, float32 result
             tk(T_REST); headmul(hf);
@@ -2148,6 +2221,8 @@ struct Engine {
             bench1("small: fp8 of four groups (k_pow2fp8)", 4 * nA, tsmall, [&] { k_pow2fp8<<<gridw(iH), BT, 0, sm>>>(iqb, iqb, iqs, iH * iD, iD, 0, nullptr); });
             bench1("small: indexer logits (k_ilog)", nA, tsmall, [&] { k_ilog<<<grid((size_t)abucket * iH), BT, 0, sm>>>(iqb, iwb, A->IK, dpos, ilog); });
         }
+        bench1("one residual step, a write and two reads", nM, tot, [&] { pend_u = u; pend_wr = G->wr_a; pend_ret = G->ret_a; step_launch(2, G->rd_a, G->norm_a, x, G->rd_a, G->norm_a, y); });
+        bench1("one residual step, a write and a read", nB + nD1 + 1, tot, [&] { pend_u = u; pend_wr = G->wr_a; pend_ret = G->ret_a; step_launch(1, G->rd_a, G->norm_a, x, G->rd_a, G->norm_a, x); });
         bench1("write", nB + nM + nD1, tot, [&] { k_write<<<grid(nD), BT, 0, sm>>>(st, u, G->wr_a, G->ret_a, bf); });
         if (G) {
             bench1("gdp wq", nG, tot, [&] { mul(G->wq, x, qkv, true); });
@@ -2277,7 +2352,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
-    std::vector<int> prompt; std::string dump, release; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, round_test = false;
+    std::vector<int> prompt; std::string dump, release; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, round_test = false, row = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
@@ -2315,6 +2390,8 @@ int main(int argc, char **argv) {
         else if (a == "--round-test") round_test = true;
         else if (a == "--expert-cache-gb" && i + 1 < argc) e.ecache_gb = atof(argv[++i]);
         else if (a == "--lock-experts") e.lock_experts = true;
+        else if (a == "--row") row = true;                   // the token's kernels in one row and the host's choice of experts: what the default is checked against
+        else if (a == "--step") e.rstep = true;              // the waiting write and the reads after it in one launch
         else if (a == "--map-experts") e.lock_experts = e.map_experts = true;
         else if (a == "--card-experts") e.lock_experts = e.map_experts = e.card_experts = true;
         else if (a == "--gdp-record" && i + 2 < argc) { e.grec_prefix = argv[++i]; for (const char *c = argv[++i]; *c;) { Engine::GRec g; g.ord = (int)strtol(c, (char **)&c, 10); e.grec.push_back(g); if (*c == ',') ++c; else if (*c) break; } e.graphs = false; e.batch = false; }
@@ -2329,6 +2406,10 @@ int main(int argc, char **argv) {
     }
     if (prompt.empty()) { fprintf(stderr, "no token ids (--ids a,b,c)\n"); return 1; }
     const auto t0 = std::chrono::steady_clock::now();
+    // The default where the experts are page-locked: the card chooses, places and fetches them, and a token's routed
+    // experts go on a second stream beside the mixer with the choice as its first kernel (--side-pick). --row: as before.
+    if (row) { e.map_experts = e.card_experts = e.side_on = e.side_pick = false; e.card_write = true; }
+    else if (e.lock_experts && !e.card_experts) { e.map_experts = e.card_experts = e.side_on = e.side_pick = true; }
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));               // before the first call that touches the card
     e.load(argv[1], release, verify);                        // after the switches: the residual factors depend on --no-bf16
     e.setup((int)prompt.size() + std::max(greedy, 0));
