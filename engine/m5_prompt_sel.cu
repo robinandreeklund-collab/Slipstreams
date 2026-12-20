@@ -34,9 +34,9 @@ int main() {
         CK(cudaMemcpy(ds, s.data(), s.size() * 4, cudaMemcpyHostToDevice)); CK(cudaMemset(a, 0xFF, (size_t)R * aTOPK * 4)); CK(cudaMemset(b, 0xFF, (size_t)R * aTOPK * 4));
         k_iselect<<<R, 256>>>(ds, pos0, stride, a); k_iselect2<<<R, 256>>>(ds, pos0, stride, b); CK(cudaDeviceSynchronize());
         int *c3; CK(cudaMalloc(&c3, (size_t)R * aTOPK * 4)); CK(cudaMemset(c3, 0xFF, (size_t)R * aTOPK * 4)); k_iselect3<<<R, 256>>>(ds, pos0, stride, c3); CK(cudaDeviceSynchronize()); std::vector<int> h3((size_t)R * aTOPK); CK(cudaMemcpy(h3.data(), c3, h3.size() * 4, cudaMemcpyDeviceToHost));
+        std::vector<int> ha((size_t)R * aTOPK), hb(ha.size()); CK(cudaMemcpy(ha.data(), a, ha.size() * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(hb.data(), b, hb.size() * 4, cudaMemcpyDeviceToHost));
         bool sameT = true; for (int th : {512, 1024}) { CK(cudaMemset(c3, 0xFF, (size_t)R * aTOPK * 4)); if (th == 512) k_iselectT<512><<<R, 512>>>(ds, pos0, stride, c3); else k_iselectT<1024><<<R, 1024>>>(ds, pos0, stride, c3); CK(cudaDeviceSynchronize()); std::vector<int> hT(h3.size()); CK(cudaMemcpy(hT.data(), c3, hT.size() * 4, cudaMemcpyDeviceToHost)); sameT = sameT && hT == ha; }
         CK(cudaFree(c3));
-        std::vector<int> ha((size_t)R * aTOPK), hb(ha.size()); CK(cudaMemcpy(ha.data(), a, ha.size() * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(hb.data(), b, hb.size() * 4, cudaMemcpyDeviceToHost));
         int sorted_bad = 0;
         for (int j = 0; j < R; ++j) {
             const int n = pos0 + j + 1; if (n <= aTOPK) continue; std::vector<int> o(n); for (int i = 0; i < n; ++i) o[i] = i;
