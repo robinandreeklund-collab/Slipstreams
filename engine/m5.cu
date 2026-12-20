@@ -526,7 +526,7 @@ constexpr int ET = 8;                                        // threads a hidden
 // order) * M5_ESCALE. A block of mE threads a position. sorted = 0 (the check): ix, wt in the order of the keys, as the
 // host has them before it sorts, and wt[mEK..] the chosen experts' scores, which tell a differing exp from a differing
 // sum. sorted = 1: in the order of the experts' index, the order the reference adds them in.
-__global__ void k_pick(const float *lg, const float *bias, int *ix, float *wt, int sorted) {
+__device__ __forceinline__ void pick_core(const float *lg, const float *bias, int *ix, float *wt, int sorted) {
     __shared__ float score[mE], wk[mE / 32]; __shared__ int wi[mE / 32], sel[mEK];
     const int e = threadIdx.x; lg += (size_t)blockIdx.x * mE; ix += blockIdx.x * mEK; wt += blockIdx.x * mEK;
     const float sc = sigm(lg[e]); score[e] = sc; const float key = bias ? sc + bias[e] : sc; bool taken = false;
@@ -557,6 +557,7 @@ __global__ void k_pick(const float *lg, const float *bias, int *ix, float *wt, i
         }
     }
 }
+__global__ void k_pick(const float *lg, const float *bias, int *ix, float *wt, int sorted) { pick_core(lg, bias, ix, wt, sorted); }
 // An expert copied by a kernel from memory of the host that the card sees: units of 16 bytes, a warp's threads side by side.
 __global__ void k_fetch(const uint4 *src, uint4 *dst, size_t units) {
     const size_t all = (size_t)gridDim.x * blockDim.x;
@@ -573,7 +574,7 @@ struct EP { const uint8_t *p[mEK]; float w[mEK]; };
 // copies from the host's memory. Which place an expert gets changes no number: a place holds the release's bytes.
 struct PlaceTab { int *place, *owner; uint32_t *used, *clock; uint8_t *const *pool, *const *host; unsigned long long *use; int *stat; int ecap, etot; };
 static_assert(eBYTES % 16 == 0, "an expert is fetched in units of 16 bytes");
-__global__ void k_place(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn) {
+__device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn) {
     __shared__ int miss[mE], mlist[mE]; __shared__ unsigned long long wbest[mE / 32]; __shared__ uint32_t clk; __shared__ unsigned wmask[mE / 32];
     const int tid = threadIdx.x; int *place = t.place + (size_t)li * mE;
     miss[tid] = 0;
@@ -608,6 +609,11 @@ __global__ void k_place(PlaceTab t, int li, const int *pix, const float *pw, int
     }
     if (tid == 0) { *fn = M; t.stat[1] += M; t.stat[2] += M > 0; t.stat[3] += N; }
     for (int n = tid; n < N; n += blockDim.x) { const int pl = place[pix[n]]; ep[n / mEK].p[n % mEK] = t.pool[pl / t.ecap] + (size_t)(pl % t.ecap) * eBYTES; ep[n / mEK].w[n % mEK] = pw[n]; }
+}
+__global__ void k_place(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn) { place_core(t, li, pix, pw, N, ep, fsrc, fdst, fn); }
+// A token by itself: its choice and its places in one launch (a small launch costs about 5 us whatever it does).
+__global__ void k_pickplace(const float *lg, const float *bias, int *pix, float *pw, PlaceTab t, int li, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn) {
+    pick_core(lg, bias, pix, pw, 1); __syncthreads(); place_core(t, li, pix, pw, mEK, ep, fsrc, fdst, fn);
 }
 // The listed experts, from memory of the host that the card sees into their places. Nothing listed: nothing read.
 __global__ void k_fetchl(const uint8_t *const *fsrc, uint8_t *const *fdst, const int *fn) {
@@ -1211,7 +1217,9 @@ struct Engine {
     bool map_experts = false; std::vector<uint8_t *> edev;   // --map-experts: the experts' page-locked memory asked for with the mapping; edev: the card's pointers to it
     // --card-experts: the card chooses, places and fetches (k_pick, k_place, k_fetchl); the host's tables stand still from
     // the start on. --place-check: after every layer the card's tables and every fetched expert are read back and checked.
-    bool card_experts = false, card_on = false, place_check = false; PlaceTab pt = {}; int *dpix = nullptr, *dfn = nullptr; float *dpw = nullptr, *drc = nullptr;
+    // --card-read: the card keeps the places while a prompt is read in batches and the host while tokens are written; the
+    // tables cross once at each seam (places_side), about 100 KB.
+    bool card_experts = false, card_on = false, card_write = true, card_side = false, place_check = false; long long nseam = 0; double tseam = 0; PlaceTab pt = {}; int *dpix = nullptr, *dfn = nullptr; float *dpw = nullptr, *drc = nullptr;
     const uint8_t **dfsrc = nullptr; uint8_t **dfdst = nullptr; long long cstat[4] = {0, 0, 0, 0}, pc_layers = 0, pc_bad = 0, pc_fetched = 0, pc_bad_bytes = 0;
     bool htime = false; double hsum[5] = {0, 0, 0, 0, 0}; long long hlaunch = 0; long long hmiss[64] = {0}; int tok_miss = 0;
     static double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -1494,7 +1502,28 @@ struct Engine {
         pt.place = card_from(pl); pt.owner = card_from(ow); pt.used = card_from(us); pt.clock = card_from(ck); pt.pool = card_from(pp); pt.host = card_from(hp);
         pt.use = card<unsigned long long>((size_t)nL * mE, true); pt.stat = card<int>(4, true); pt.ecap = ecap; pt.etot = etot;
         dfsrc = card<const uint8_t *>(mE); dfdst = card<uint8_t *>(mE); dfn = card<int>(1, true);
-        card_on = true; fprintf(stderr, "m5: the card chooses, places and fetches the experts itself (%d places)\n", etot);
+        card_on = card_side = true; fprintf(stderr, "m5: the card chooses, places and fetches the experts itself (%d places)\n", etot);
+    }
+    // The places are kept by one side at a time. Called where a token or a batch begins, before its graph: the tables go
+    // to the side that is about to choose. A tick is the same number on both sides (the card's is one more, 0 = never).
+    void places_side(bool card) {
+        if (!card_on || card == card_side) return;
+        const double t0 = now_s(); const int nL = (int)layers.size(); CK(cudaStreamSynchronize(sm));
+        std::vector<int> pl((size_t)nL * mE, -1), ow(etot); std::vector<uint32_t> us(etot); uint32_t ck;
+        if (card) {
+            for (int l = 0; l < nL; ++l) if (!eplace[l].empty()) for (int e = 0; e < mE; ++e) pl[(size_t)l * mE + e] = eplace[l][e];
+            for (int i = 0; i < etot; ++i) { ow[i] = eowner_l[i] >= 0 ? eowner_l[i] * mE + eowner_e[i] : -1; us[i] = (uint32_t)(eused[i] + 1); }
+            ck = (uint32_t)(eclock + 1);
+            CK(cudaMemcpy(pt.place, pl.data(), pl.size() * sizeof(int), cudaMemcpyHostToDevice)); CK(cudaMemcpy(pt.owner, ow.data(), etot * sizeof(int), cudaMemcpyHostToDevice));
+            CK(cudaMemcpy(pt.used, us.data(), etot * 4, cudaMemcpyHostToDevice)); CK(cudaMemcpy(pt.clock, &ck, 4, cudaMemcpyHostToDevice));
+        } else {
+            CK(cudaMemcpy(pl.data(), pt.place, pl.size() * sizeof(int), cudaMemcpyDeviceToHost)); CK(cudaMemcpy(ow.data(), pt.owner, etot * sizeof(int), cudaMemcpyDeviceToHost));
+            CK(cudaMemcpy(us.data(), pt.used, etot * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(&ck, pt.clock, 4, cudaMemcpyDeviceToHost));
+            for (int l = 0; l < nL; ++l) if (!eplace[l].empty()) for (int e = 0; e < mE; ++e) eplace[l][e] = pl[(size_t)l * mE + e];
+            for (int i = 0; i < etot; ++i) { eowner_l[i] = ow[i] >= 0 ? ow[i] / mE : -1; eowner_e[i] = ow[i] >= 0 ? ow[i] % mE : -1; eused[i] = (long long)us[i] - 1; }
+            eclock = (long long)ck - 1;
+        }
+        card_side = card; ++nseam; tseam += now_s() - t0;
     }
     // the card's counts of use and of fetches, added to the host's; the card's own set back to zero
     void places_from_card() {
@@ -1534,7 +1563,7 @@ struct Engine {
     // at the end: every place holds the bytes of the expert the table says is in it
     void place_check_all() {
         if (!card_on || !place_check) return;
-        CK(cudaStreamSynchronize(sm)); std::vector<int> ow(etot); std::vector<uint8_t> back(eBYTES); long long full = 0, wrong = 0;
+        places_side(true); CK(cudaStreamSynchronize(sm)); std::vector<int> ow(etot); std::vector<uint8_t> back(eBYTES); long long full = 0, wrong = 0;
         CK(cudaMemcpy(ow.data(), pt.owner, etot * sizeof(int), cudaMemcpyDeviceToHost));
         for (int i = 0; i < etot; ++i) if (ow[i] >= 0) { ++full; CK(cudaMemcpy(back.data(), eslot(i), eBYTES, cudaMemcpyDeviceToHost)); wrong += memcmp(back.data(), elock[ow[i] / mE] + (size_t)(ow[i] % mE) * eBYTES, eBYTES) != 0; }
         fprintf(stderr, "m5: place-check: %lld layers of rounds, %lld where the card's tables did not agree; %lld experts fetched, %lld with other bytes than the host's; at the end %lld places hold an expert, %lld with other bytes than its own\n", pc_layers, pc_bad, pc_fetched, pc_bad_bytes, full, wrong);
@@ -1733,15 +1762,15 @@ struct Engine {
         mul(B.f2, h1, out, true);
     }
     // The routed experts on the shortcut input shc -> routed, the shared expert on y -> shared.
-    bool card_layer() const { return card_on && dumps.light() && !eforce_n && !pick_check && !htime && !timing; }
+    bool card_layer(bool batched) const { return card_on && (batched || card_write) && dumps.light() && !eforce_n && !pick_check && !htime && !timing; }
     // A layer of routed experts with nothing asked of the host: P = 0 a token by itself, else a batch of P positions.
     void experts_card(Block &B, int P) {
         const int Q = P ? P : 1;
         if (gopen()) {
             if (P) { read_norm_b(B.rd_f, B.norm_f, y, P); MulSetB m(P); maddb(m, B.gate, shc, drc, false, mE); maddb(m, B.down, shc, z, true, mEL); mrunb(m); }
             else { read_norm(B.rd_f, B.norm_f, y); MulSet m; madd(m, B.gate, shc, drc, false); madd(m, B.down, shc, z, true); mrun(m); }
-            k_pick<<<Q, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, 1);
-            k_place<<<1, mE, 0, sm>>>(pt, B.layer, dpix, dpw, Q * mEK, dep, dfsrc, dfdst, dfn);
+            if (P) { k_pick<<<Q, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, 1); k_place<<<1, mE, 0, sm>>>(pt, B.layer, dpix, dpw, Q * mEK, dep, dfsrc, dfdst, dfn); }
+            else k_pickplace<<<1, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, pt, B.layer, dep, dfsrc, dfdst, dfn);
             k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
             if (place_check) place_check_layer(B.layer, Q * mEK);
             if (act_quant) k_mxfp8<<<grid((size_t)Q * mEL), BT, 0, sm>>>(z, zq, Q * mEL); else CK(cudaMemcpyAsync(zq, z, (size_t)Q * mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
@@ -1755,7 +1784,7 @@ struct Engine {
         }
     }
     void experts_ffn(Block &B) {
-        if (card_layer()) { experts_card(B, 0); return; }
+        if (card_layer(false)) { experts_card(B, 0); return; }
         char name[64]; const ELayer &l = layers[B.layer]; tk(T_REST);
         if (gopen()) {
             read_norm(B.rd_f, B.norm_f, y);
@@ -1879,7 +1908,7 @@ struct Engine {
         mulb(B.wo, ao, u, true, P);
     }
     void experts_b(Block &B, int P) {
-        if (card_layer()) { experts_card(B, P); return; }
+        if (card_layer(true)) { experts_card(B, P); return; }
         tk(T_REST);
         if (gopen()) {
             read_norm_b(B.rd_f, B.norm_f, y, P);
@@ -1948,6 +1977,7 @@ struct Engine {
         have_mask = false;
         guse = graphs && kv_quant && fp8_kv && fp8_idx && !timing && P < 64; gseg = 0; gstate = 0;   // a copy into the stores has the position in its address: not for a graph. A wide piece has few launches a position and a graph of its own to capture for every width and bucket: measured slower with graphs (204 against 313 tok/s at 512)
         while (abucket < pos + P) abucket *= 2;
+        places_side(card_layer(true));
         gset((abucket * 2 + 1) * 1024 + P + (snapping ? bB + 1 : 0)); tok_miss = 0;
         for (Block &B : blocks) {
             if (gopen()) {
@@ -1983,6 +2013,7 @@ struct Engine {
         guse = graphs && dumps.light() && !timing; gseg = 0; gstate = 0;
         while (abucket < pos + 1) abucket *= 2;
         agraph = guse && kv_quant && fp8_kv && fp8_idx && pos + 1 <= aTOPK;
+        places_side(card_layer(false));
         gset((abucket * 2 + agraph) * 1024); tok_miss = 0; const double hs = htime ? now_s() : 0;
         for (Block &B : blocks) {
             const char *kind = B.gdp ? "gdp" : "attn", *fk = B.ffn == 2 ? "moe" : "ffn";
@@ -2041,6 +2072,7 @@ struct Engine {
             bench1("small: the card's choice (k_pick)", nM, tsmall, [&] { k_pick<<<1, mE, 0, sm>>>(drc, M->dbias, dpix, dpw, 1); });
             if (card_on) {
                 bench1("small: the places (k_place)", nM, tsmall, [&] { k_place<<<1, mE, 0, sm>>>(pt, M->layer, dpix, dpw, mEK, dep, dfsrc, dfdst, dfn); });
+                bench1("small: choice and places (k_pickplace)", nM, tsmall, [&] { k_pickplace<<<1, mE, 0, sm>>>(drc, M->dbias, dpix, dpw, pt, M->layer, dep, dfsrc, dfdst, dfn); });
                 bench1("small: nothing to fetch (k_fetchl)", nM, tsmall, [&] { k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn); });
             }
         }
@@ -2117,7 +2149,7 @@ struct Engine {
     // A token's embedding as the trunk reads it, into nD floats on the host.
     void embedding(int token, float *out) const { for (int i = 0; i < nD; ++i) out[i] = bitsf((uint32_t)emb[(size_t)token * nD + i] << 16); }
     // An expert's place on the card, brought there if it is not (the trunk's places and their clock).
-    const uint8_t *expert_at(int layer, int e) { if (card_on) die("an expert asked of the host's places while the card keeps them"); ++eclock; return expert_place(layer, e); }
+    const uint8_t *expert_at(int layer, int e) { places_side(false); ++eclock; return expert_place(layer, e); }
     // A round that can be taken back. mark(): before it. verify(): n tokens as one batch (the trunk's own choice and
     // the drafts after it), the trunk's first choice after each into chosen; returns how many of the tokens stand
     // (token i stands if every one before it stands and chosen[i - 1] == tok[i]). keep(k): the first k positions of
@@ -2218,6 +2250,7 @@ int main(int argc, char **argv) {
         else if (a == "--lock-experts") e.lock_experts = true;
         else if (a == "--map-experts") e.lock_experts = e.map_experts = true;
         else if (a == "--card-experts") e.lock_experts = e.map_experts = e.card_experts = true;
+        else if (a == "--card-read") { e.lock_experts = e.map_experts = e.card_experts = true; e.card_write = false; }
         else if (a == "--place-check") { e.place_check = true; e.graphs = false; }
         else if (a == "--pick-check") { e.pick_check = true; e.graphs = false; e.batch = false; }
         else if (a == "--expert-use" && i + 1 < argc) e.use_file = argv[++i];
@@ -2257,8 +2290,9 @@ int main(int argc, char **argv) {
     if (e.timing) { static const char *nm[Engine::T_N] = {"gdp, out and write", "gdp, six products in", "gdp, state", "attention", "dense ffn", "router and projections", "experts to the card", "expert products, in", "expert products, out", "shared expert", "head", "rest"}; double all = 0; for (const double v : e.tsum) all += v;
         for (int c = 0; c < Engine::T_N; ++c) fprintf(stderr, "m5: %-24s %8.3f s  %5.1f %%  %7.2f ms a token\n", nm[c], e.tsum[c], 100 * e.tsum[c] / all, 1e3 * e.tsum[c] / e.n_seen); }
     e.use_write(); e.place_check_all();
+    if (e.nseam) fprintf(stderr, "m5: the places crossed between the card and the host %lld times, %.0f us each\n", e.nseam, 1e6 * e.tseam / e.nseam);
     if (e.card_on) fprintf(stderr, "m5: experts, by the card: %lld chosen, %lld brought to the card (%.1f %%), in %lld layers of rounds\n", e.cstat[3], e.cstat[1], 100.0 * e.cstat[1] / std::max(e.cstat[3], 1LL), e.cstat[2]);
-    else if (e.ehit + e.emiss) fprintf(stderr, "m5: experts: %lld chosen, %lld brought to the card (%.1f %%)\n", e.ehit + e.emiss, e.emiss, 100.0 * e.emiss / (e.ehit + e.emiss));
+    if (e.ehit + e.emiss) fprintf(stderr, "m5: experts: %lld chosen, %lld brought to the card (%.1f %%)\n", e.ehit + e.emiss, e.emiss, 100.0 * e.emiss / (e.ehit + e.emiss));
     if (e.htime) {
         long long n = 0, lay = 0; for (int i = 0; i < 64; ++i) { n += e.hmiss[i]; lay += i * e.hmiss[i]; }
         fprintf(stderr, "m5: tokens by layers that brought an expert:"); for (int i = 0; i < 64; ++i) if (e.hmiss[i]) fprintf(stderr, " %d:%lld", i, e.hmiss[i]);
