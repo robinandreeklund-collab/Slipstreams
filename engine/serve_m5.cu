@@ -183,8 +183,10 @@ struct Server5 {
             e.spec_write(job->prompt, [&](const float *h, uint64_t ix) { return draw_all(h, sp, warm, ix); },
                          [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit);
             if (left) return;
-            fprintf(stderr, "[serve] %s: %lld rounds, %.2f words a round; windows of 1, 2, 4: %lld, %lld, %lld; the copy %lld rounds; %lld rounds paused\n", job->id.c_str(),
-                    e.sp_rounds, (double)e.sp_words / std::max(e.sp_rounds, 1LL), e.sp_win[1], e.sp_win[2], e.sp_win[4], e.sp_copy, e.sp_paused);
+            fprintf(stderr, "[serve] %s: %lld rounds, %.2f words a round; windows of 1, 2, 4: %lld, %lld, %lld; the copy %lld rounds; %lld rounds paused; costs at the end, ms: 1 %.2f, 2 %.2f, 4 %.2f, a draft %.2f; mean acceptance %.2f %.2f %.2f\n", job->id.c_str(),
+                    e.sp_rounds, (double)e.sp_words / std::max(e.sp_rounds, 1LL), e.sp_win[1], e.sp_win[2], e.sp_win[4], e.sp_copy, e.sp_paused, e.cw[1], e.cw[2], e.cw[4], e.cdraft, e.cqm[0], e.cqm[1], e.cqm[2]);
+            double t[8] = {}; for (const auto &q : e.sp_rec) for (int c = 0; c < 8; ++c) t[c] += q.t[c]; const double R = (double)std::max<size_t>(e.sp_rec.size(), 1);
+            fprintf(stderr, "[serve] %s: ms a round: drafter steps %.2f, screened head %.2f, window batch %.2f, window head %.2f, host pick %.2f, drafter rows %.2f, rest %.2f, all %.2f\n", job->id.c_str(), t[0] / R, t[1] / R, t[2] / R, t[3] / R, t[4] / R, t[5] / R, t[6] / R, t[7] / R);
         } else {
             e.forward(job->prompt, "", false);
             int t = draw_all(e.hlogits, sp, warm, (uint64_t)(e.n_seen + 1));

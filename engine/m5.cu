@@ -2717,8 +2717,9 @@ struct Engine {
         bench1("head", 1, tot, [&] { headmul(hf); });
         {                                                    // the window's head (head_best) for 1, 2 and 4 rows, not in the sum
             double t2 = 0; char nm[96];
-            for (int n = 1; n <= bVR; n *= 2) for (int C : {1, 20}) { snprintf(nm, sizeof nm, "head batched, %d rows, best %d on the card", n, C); bench1(nm, 1, t2, [&] { head_best(n, C); }); }
-            bench1("head, a row, its first choice on the card (the token's way)", 1, t2, [&] { head_pick(hf); CK(cudaStreamSynchronize(sm)); });
+            head_best_alloc(); head_pick(hf); CK(cudaStreamSynchronize(sm));   // the buffers before any capture
+            for (int n = 1; n <= bVR; n *= 2) for (int C : {1, 20}) { snprintf(nm, sizeof nm, "head batched, %d rows, best %d on the card", n, C); bench1(nm, 1, t2, [&] { const float *v; const int *ix; head_best_launch(n, C, v, ix); }); }
+            bench1("head, a row, its first choice on the card (the token's way)", 1, t2, [&] { mul(head, hf, dlogits, false); k_top1a<<<(nV + TB - 1) / TB, TB, 0, sm>>>(dlogits, nV, dbv, dbi); k_top1b<<<1, BT, 0, sm>>>(dbv, dbi, (nV + TB - 1) / TB, dtok); });
         }
         if (scr_on) {                                        // the screened head and its parts, none in the sum
             double t2 = 0; bench1("head, screened (not in the sum)", 1, t2, [&] { screen_launch(hf); });
@@ -2944,14 +2945,20 @@ struct Engine {
     }
     // The window's head as one batched product over its n rows, the best C logits of each on the card (the higher
     // first; equal values: the lower index), those to the host: hcv, hci [n][C].
-    void head_best(int n, int C) {
+    void head_best(int n, int C) { const int *ix; const float *v; head_best_launch(n, C, v, ix);
+        CK(cudaMemcpyAsync(hcv, v, (size_t)n * C * sizeof(float), cudaMemcpyDeviceToHost, sm)); CK(cudaMemcpyAsync(hci, ix, (size_t)n * C * sizeof(int), cudaMemcpyDeviceToHost, sm));
+        CK(cudaStreamSynchronize(sm));
+    }
+    void head_best_alloc() {
         if (!dlogb) { dlogb = card<float>((size_t)bVR * nV); const int nb = (nV + 1023) / 1024; for (int k = 0; k < 2; ++k) { dcv[k] = card<float>((size_t)bVR * nb * 64); dcx[k] = card<int>((size_t)bVR * nb * 64); }
             void *h = nullptr; CK(cudaHostAlloc(&h, (size_t)bVR * 64 * (sizeof(float) + sizeof(int)), cudaHostAllocDefault)); hcv = (float *)h; hci = (int *)(hcv + bVR * 64); }
+    }
+    void head_best_launch(int n, int C, const float *&vo, const int *&io) {   // launches only: the best C of each row at vo, io [n][C] on the card
+        head_best_alloc();
         mulb(head, hf, dlogb, false, n);
         int m = nV, k = 0, vs = nV; const float *v = dlogb; const int *ix = nullptr;
         while (true) { const int nb = (m + 1023) / 1024; k_topc<<<dim3(nb, n), 1024, 0, sm>>>(v, ix, m, C, dcv[k], dcx[k], vs, nb * C); v = dcv[k]; ix = dcx[k]; vs = nb * C; m = nb * C; k ^= 1; if (nb == 1) break; }
-        CK(cudaMemcpyAsync(hcv, v, (size_t)n * C * sizeof(float), cudaMemcpyDeviceToHost, sm)); CK(cudaMemcpyAsync(hci, ix, (size_t)n * C * sizeof(int), cudaMemcpyDeviceToHost, sm));
-        CK(cudaStreamSynchronize(sm));
+        vo = v; io = ix;
     }   // ms a window of 1, 2, 4 rows; a draft step; the mean acceptance a depth
     double cpq[4] = {.6, .6, .6, .6}, cpn[4] = {};          // the copy: how often its token stood, by the match's length (<8, <16, <32, more)
     long long sp_rounds = 0, sp_words = 0, sp_win[5] = {}, sp_copy = 0, sp_copy_words = 0, sp_drafts = 0; double sp_tdraft = 0, sp_tver = 0, sp_thist = 0;
@@ -2962,7 +2969,8 @@ struct Engine {
     std::vector<SpRound> sp_rec; double spt[8] = {}, sp_acc[8] = {};
     double sp_clock() const { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() * 1e3; }
     // a new reply: its counts begin at zero; what the tables and costs learned stays
-    void spec_reset() { sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn = gpause = 0; }
+    double spq0[3][SPB] = {{.13, .30, .47, .60, .70, .76, .88, .98}, {.10, .22, .35, .58, .60, .75, .85, .95}, {.08, .25, .32, .40, .55, .77, .80, .95}}, cqm0[3] = {.62, .52, .45};
+    void spec_reset() { memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = .6; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn = gpause = 0; }
     static int spbin(const double *edge, float c) { int b = 0; while (b < SPB - 1 && c >= edge[b + 1]) ++b; return b; }
     // The batch of n tokens read as a round, the trunk's pick after each into chosen (index of the draw: position + 2).
     int pick_c = 0;                                          // > 0: the window's picks from the best pick_c logits of each row (head_best)

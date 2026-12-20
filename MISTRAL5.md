@@ -1004,3 +1004,11 @@ standing in all 198 rounds of a check against a row at a time (rows 0.60 to 0.19
 
 On struct the copy took 950 of 1,988 rounds and wrote 3,279 words. Conversation written greedily without drafts:
 156.4 tokens/s against 151.6 drawn.
+
+**Over HTTP, the other engine's three prompts in its conditions** (the server; /v1/completions with the prompt's ids,
+streamed; the server's clock). Without drafts, the best logits of a row on the card: conv 159.1, prose 166.2, struct
+152.9 tokens/s; with all logits to the host as before: conv 154.2, struct 152.7, the same texts. With drafts (`--spec`),
+the same texts: conv 174.7, prose 179.0, struct 225.7. In the server the rounds of prose and struct stayed at the
+window of two rows (758 and 3,342 rounds, no copy), where the command's struct took the window of four and the copy:
+what the rule learned on the request before carried over. (A first run of this measurement was void: a server was
+not stopped and the next two loaded beside it.)
