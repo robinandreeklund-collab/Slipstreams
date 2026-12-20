@@ -205,6 +205,7 @@ int main(int argc, char **argv) {
         else if (a == "--card-experts") sv.e.map_experts = sv.e.card_experts = true;   // the card chooses, places and fetches the experts
         else if (a == "--row") row = true;                     // the token's kernels in one row, the host's choice of experts: what the default is checked against
         else if (a == "--step") sv.e.rstep = true;             // the default since step 21
+        else if (a == "--lin-width") sv.e.lin_width = true;  // batches: the product kernel of fixed width
         else if (a == "--no-side-batch") sv.e.side_batch = false;   // a batch's routed experts in line, as before
         else if (a == "--host-pick") sv.e.pick_card = false;  // the default again: the first choice from the logits on the host
         else if (a == "--card-pick") sv.e.pick_card = true;   // the first choice taken on the card, one number to the host

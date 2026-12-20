@@ -513,7 +513,7 @@ __global__ void k_lins(LinSet L) {
 // x: [P][xs], y: [P][ys]. The grid's second dimension is the group of LB positions.
 constexpr int LB = 8;
 struct LinSetB { LinSet L; int xs[6], ys[6], P; };
-__global__ void k_linsb(LinSetB S) {
+template <int NPT> __global__ void k_linsbt(LinSetB S) {
     const LinSet &L = S.L;
     int r = blockIdx.x * (BT / 32) + (threadIdx.x >> 5); const int lane = threadIdx.x & 31;
     int j = 0; while (j < L.n && r >= L.end[j]) ++j;
@@ -528,7 +528,7 @@ __global__ void k_linsb(LinSetB S) {
             const unsigned long long q = w[g];
             const lin_t w0 = (lin_t)bitsf((uint32_t)(q & 0xFFFFu) << 16), w1 = (lin_t)bitsf((uint32_t)((q >> 16) & 0xFFFFu) << 16),
                         w2 = (lin_t)bitsf((uint32_t)((q >> 32) & 0xFFFFu) << 16), w3 = (lin_t)bitsf((uint32_t)(q >> 48) << 16);
-            for (int p = 0; p < np; ++p) {
+            _Pragma("unroll") for (int p = 0; p < (NPT ? NPT : np); ++p) {
                 const float4 v = ((const float4 *)(x + (size_t)p * xs))[g];
                 a[p] += w0 * (lin_t)v.x; a[p] += w1 * (lin_t)v.y; a[p] += w2 * (lin_t)v.z; a[p] += w3 * (lin_t)v.w;
             }
@@ -539,7 +539,7 @@ __global__ void k_linsb(LinSetB S) {
             const uint32_t q = w[g]; const float sc = e8m0_val(s[g >> 3]);
             const lin_t w0 = (lin_t)(e4m3_val(q & 255u) * sc), w1 = (lin_t)(e4m3_val((q >> 8) & 255u) * sc),
                         w2 = (lin_t)(e4m3_val((q >> 16) & 255u) * sc), w3 = (lin_t)(e4m3_val(q >> 24) * sc);
-            for (int p = 0; p < np; ++p) {
+            _Pragma("unroll") for (int p = 0; p < (NPT ? NPT : np); ++p) {
                 const float4 v = ((const float4 *)(x + (size_t)p * xs))[g];
                 a[p] += w0 * (lin_t)v.x; a[p] += w1 * (lin_t)v.y; a[p] += w2 * (lin_t)v.z; a[p] += w3 * (lin_t)v.w;
             }
@@ -550,7 +550,7 @@ __global__ void k_linsb(LinSetB S) {
             const uint32_t q = w[g]; const float sc = s[g >> 3];
             const lin_t w0 = (lin_t)((float)(signed char)(q & 255u) * sc), w1 = (lin_t)((float)(signed char)((q >> 8) & 255u) * sc),
                         w2 = (lin_t)((float)(signed char)((q >> 16) & 255u) * sc), w3 = (lin_t)((float)(signed char)(q >> 24) * sc);
-            for (int p = 0; p < np; ++p) {
+            _Pragma("unroll") for (int p = 0; p < (NPT ? NPT : np); ++p) {
                 const float4 v = ((const float4 *)(x + (size_t)p * xs))[g];
                 a[p] += w0 * (lin_t)v.x; a[p] += w1 * (lin_t)v.y; a[p] += w2 * (lin_t)v.z; a[p] += w3 * (lin_t)v.w;
             }
@@ -560,12 +560,16 @@ __global__ void k_linsb(LinSetB S) {
         for (int c = lane; c < cols; c += 32) {
             const uint32_t byte = w[c >> 1], code = (c & 1) ? byte >> 4 : byte & 15u;
             const lin_t wv = (lin_t)(e2m1_val(code) * e8m0_val(s[c >> 5]));
-            for (int p = 0; p < np; ++p) a[p] += wv * (lin_t)x[(size_t)p * xs + c];
+            _Pragma("unroll") for (int p = 0; p < (NPT ? NPT : np); ++p) a[p] += wv * (lin_t)x[(size_t)p * xs + c];
         }
     }
     float *y = L.y[j] + (size_t)p0 * S.ys[j];
-    for (int p = 0; p < np; ++p) { const lin_t t = warp_sum(a[p]); if (lane == 0) y[(size_t)p * S.ys[j] + r] = bf16r((float)t, L.bf[j]); }
+    _Pragma("unroll") for (int p = 0; p < (NPT ? NPT : np); ++p) { const lin_t t = warp_sum(a[p]); if (lane == 0) y[(size_t)p * S.ys[j] + r] = bf16r((float)t, L.bf[j]); }
 }
+// NPT = 0: the positions of a group counted at run time (as before). NPT = 1, 2, 3, 4, 8: a batch of exactly that many,
+// the loop over them of a fixed length, unrolled, so that the positions' chains of sums run side by side. Each
+// position's sum gets the same products in the same order either way.
+
 
 // A token's routed experts in two kernels instead of five launches an expert. The arithmetic is k_lin's, k_relu2's,
 // k_mxfp8's and k_axpy's, value for value; the first product's sum has its own order of additions.
@@ -2238,7 +2242,14 @@ struct Engine {
         m.S.xs[n] = l.cols; m.S.ys[n] = ys;
         L.end[n] = (n ? L.end[n - 1] : 0) + (l.rows + BT / 32 - 1) / (BT / 32) * (BT / 32); ++n;
     }
-    void mrunb(MulSetB &m) { k_linsb<<<dim3(m.S.L.end[m.S.L.n - 1] / (BT / 32), (m.S.P + LB - 1) / LB), BT, 0, sm>>>(m.S); }
+    bool lin_width = false;                                  // --lin-width: a product kernel of fixed width for batches of 2, 3, 4, 8
+    void linsb(const LinSetB &S, int rows, bool fixed) {
+        const dim3 gr(rows / (BT / 32), (S.P + LB - 1) / LB);
+        if (fixed && S.P == 2) k_linsbt<2><<<gr, BT, 0, sm>>>(S); else if (fixed && S.P == 3) k_linsbt<3><<<gr, BT, 0, sm>>>(S);
+        else if (fixed && S.P == 4) k_linsbt<4><<<gr, BT, 0, sm>>>(S); else if (fixed && S.P == 8) k_linsbt<8><<<gr, BT, 0, sm>>>(S);
+        else if (fixed && S.P == 1) k_linsbt<1><<<gr, BT, 0, sm>>>(S); else k_linsbt<0><<<gr, BT, 0, sm>>>(S);
+    }
+    void mrunb(MulSetB &m) { linsb(m.S, m.S.L.end[m.S.L.n - 1], lin_width); }
     void mulb(const Lin &l, const float *in, float *out, bool round, int P) { MulSetB m(P); maddb(m, l, in, out, round, l.rows); mrunb(m); }
     void read_norm_b(FS f, const float *w, float *out, int P) { k_read<<<dim3(grid(nD), P), BT, 0, sm>>>(st, f, out); k_rms<<<P, BT, 0, sm>>>(out, w, out, nD, eps, bf); }
     void dense_b(Block &B, const float *in, float *out, int P) {
@@ -2443,16 +2454,29 @@ struct Engine {
         const Lin &q = gs[0]->wq; const char *kn = q.kind == W_I8 ? "8 bits" : q.kind == W_BF16 ? "BF16" : q.kind == W_E4M3 ? "E4M3" : "FP4"; const double wb = q.kind == W_BF16 ? 2.0 : q.kind == W_I8 || q.kind == W_E4M3 ? 1.125 : 0.53;
         fprintf(stderr, "m5: product: wq of a GDP block, %d x %d, %s\n", q.rows, q.cols, kn);
         for (int c = 0; c < 4; ++c) {
-            const int rows = c == 0 ? std::min(256, q.rows) : c == 1 ? std::min(2048, q.rows) : q.rows; const size_t nb = c == 3 ? gs.size() : 1; const double mac = (double)rows * q.cols * nb; double at[4];
+            const int rows = c == 0 ? std::min(256, q.rows) : c == 1 ? std::min(2048, q.rows) : q.rows; const size_t nb = c == 3 ? gs.size() : 1; const double mac = (double)rows * q.cols * nb; double at[4], af[4];
             for (int i = 0; i < 4; ++i) {
                 const int P = 1 << i; char nm[64]; snprintf(nm, sizeof nm, "product, %d rows x %zu, %d positions", rows, nb, P); double t = 0;
-                bench1(nm, 1, t, [&] { for (size_t b = 0; b < nb; ++b) {
-                    const Lin &l = gs[b]->wq; LinSetB S = {}; S.P = P; S.L.n = 1; S.L.w[0] = l.w; S.L.sc[0] = l.sc; S.L.x[0] = x; S.L.y[0] = qkv; S.L.kind[0] = l.kind; S.L.cols[0] = l.cols; S.L.bf[0] = bf; S.L.end[0] = rows; S.xs[0] = l.cols; S.ys[0] = gC;
-                    k_linsb<<<grid(rows, BT / 32), BT, 0, sm>>>(S); } });
-                at[i] = t * 1e3;
+                const auto set = [&](size_t b, float *out) { const Lin &l = gs[b]->wq; LinSetB S = {}; S.P = P; S.L.n = 1; S.L.w[0] = l.w; S.L.sc[0] = l.sc; S.L.x[0] = x; S.L.y[0] = out; S.L.kind[0] = l.kind; S.L.cols[0] = l.cols; S.L.bf[0] = bf; S.L.end[0] = rows; S.xs[0] = l.cols; S.ys[0] = gC; return S; };
+                bench1(nm, 1, t, [&] { for (size_t b = 0; b < nb; ++b) linsb(set(b, qkv), rows, false); });
+                at[i] = t * 1e3; t = 0; snprintf(nm, sizeof nm, "fixed width, %d rows x %zu, %d positions", rows, nb, P);
+                bench1(nm, 1, t, [&] { for (size_t b = 0; b < nb; ++b) linsb(set(b, qkv), rows, true); });
+                af[i] = t * 1e3;
             }
             fprintf(stderr, "m5: product of %d rows x %zu blocks (%.1f MB): %.1f, %.1f, %.1f, %.1f us at 1, 2, 4, 8 positions; a position more %.2f us = %.2f T multiplications/s\n", rows, nb, mac * wb / 1e6, at[0], at[1], at[2], at[3],
                 (at[2] - at[0]) / 3, mac / ((at[2] - at[0]) / 3) / 1e6);
+            fprintf(stderr, "m5: product of %d rows x %zu blocks, the kernel of fixed width: %.1f, %.1f, %.1f, %.1f us at 1, 2, 4, 8 positions\n", rows, nb, af[0], af[1], af[2], af[3]);
+        }
+        // the bits: every position of 1 to 4 and 8, every row of every GDP block's wq, the fixed width against the counted one
+        for (int P : {1, 2, 3, 4, 8}) {
+            long long off = 0, all = 0; std::vector<float> a((size_t)P * gC), b((size_t)P * gC);
+            for (size_t g = 0; g < gs.size(); ++g) {
+                const Lin &l = gs[g]->wq; LinSetB S = {}; S.P = P; S.L.n = 1; S.L.w[0] = l.w; S.L.sc[0] = l.sc; S.L.x[0] = x; S.L.kind[0] = l.kind; S.L.cols[0] = l.cols; S.L.bf[0] = bf; S.L.end[0] = l.rows; S.xs[0] = l.cols; S.ys[0] = gC;
+                S.L.y[0] = qkv; linsb(S, l.rows, false); S.L.y[0] = cv; linsb(S, l.rows, true); CK(cudaStreamSynchronize(sm));
+                CK(cudaMemcpy(a.data(), qkv, a.size() * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(b.data(), cv, b.size() * 4, cudaMemcpyDeviceToHost));
+                for (int p = 0; p < P; ++p) for (int r = 0; r < l.rows; ++r) { ++all; off += memcmp(&a[(size_t)p * gC + r], &b[(size_t)p * gC + r], 4) != 0; }
+            }
+            fprintf(stderr, "m5: product bits, %d positions: %lld of %lld results differ between the two kernels\n", P, off, all);
         }
     }
     // --bench-choice: the indexer's choice by itself at several depths, on made scores with many equal ones, against the host's stable sort.
@@ -2693,6 +2717,7 @@ int main(int argc, char **argv) {
         else if (a == "--bench-lin") bench_li = true;
         else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream (the default)
         else if (a == "--no-side-batch") e.side_batch = false;
+        else if (a == "--lin-width") e.lin_width = true;      // batches of 2, 3, 4, 8: the product kernel of fixed width
         else if (a == "--share-experts") e.share_exp = true;  // an expert several positions of a batch chose, read once
         else if (a == "--card-pick") e.pick_card = true;      // the first choice taken on the card
         else if (a == "--host-mask") e.card_mask = false;     // past aTOPK positions the indexer's choice by the host's sort, the attention outside the graphs, as before
