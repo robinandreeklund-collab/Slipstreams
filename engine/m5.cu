@@ -523,7 +523,8 @@ __global__ void k_linsb(LinSetB S) {
 constexpr int ET = 8;                                        // threads a hidden row in k_exp1
 // THE CARD'S CHOICE OF EXPERTS, the host's operations in the host's order: score = sigm(logit), key = score + bias, the
 // mEK largest keys, of equal keys the lower index first; the weights score / (float)(the scores' sum in double, in that
-// order) * M5_ESCALE. One block of mE threads. ix, wt: in the order of the keys, as the host has them before it sorts.
+// order) * M5_ESCALE. One block of mE threads. ix, wt: in the order of the keys, as the host has them before it sorts;
+// wt[mEK..]: the chosen experts' scores, for the check that tells a differing exp from a differing sum.
 __global__ void k_pick(const float *lg, const float *bias, int *ix, float *wt) {
     __shared__ float key[mE], score[mE]; __shared__ int sel[mEK];
     const int e = threadIdx.x;
@@ -535,7 +536,7 @@ __global__ void k_pick(const float *lg, const float *bias, int *ix, float *wt) {
     __syncthreads();
     if (e == 0) {
         double sum = 0; for (int i = 0; i < mEK; ++i) sum += (double)score[sel[i]];
-        for (int i = 0; i < mEK; ++i) { float w = score[sel[i]] / (float)sum; w = w * (float)M5_ESCALE; ix[i] = sel[i]; wt[i] = w; }
+        for (int i = 0; i < mEK; ++i) { float w = score[sel[i]] / (float)sum; w = w * (float)M5_ESCALE; ix[i] = sel[i]; wt[i] = w; wt[mEK + i] = score[sel[i]]; }
     }
 }
 // An expert copied by a kernel from memory of the host that the card sees: units of 16 bytes, a warp's threads side by side.
@@ -1137,7 +1138,7 @@ struct Engine {
     // Where a token's time goes seen from the host (--host-time): waiting for the card at a router's logits, choosing
     // and placing, bringing missing experts. And how many of a token's layers had to bring one.
     // --pick-check: k_pick beside the host's choice in every expert layer of a token read by itself; nothing it computes is used
-    bool pick_check = false; int *dpick_ix = nullptr; float *dpick_w = nullptr; long long pick_n = 0, pick_bad_ix = 0, pick_bad_w = 0;
+    bool pick_check = false; int *dpick_ix = nullptr; float *dpick_w = nullptr; long long pick_n = 0, pick_bad_ix = 0, pick_bad_w = 0, pick_bad_s = 0; double pick_max_w = 0, pick_max_s = 0;
     bool map_experts = false; std::vector<uint8_t *> edev;   // --map-experts: the experts' page-locked memory asked for with the mapping; edev: the card's pointers to it
     bool htime = false; double hsum[5] = {0, 0, 0, 0, 0}; long long hlaunch = 0; long long hmiss[64] = {0}; int tok_miss = 0;
     static double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -1439,7 +1440,7 @@ struct Engine {
           hrl = (float *)h; drl = (float *)d; hep = (EP *)((uint8_t *)h + rb); dhep = (EP *)((uint8_t *)d + rb);
           hflag = (volatile uint32_t *)((uint8_t *)h + rb + eb); dflag = (uint32_t *)((uint8_t *)d + rb + eb); *hflag = 0; dcount = card<uint32_t>(1, true); }
         { void *h = nullptr, *d = nullptr; CK(cudaHostAlloc(&h, ((size_t)nV + W * nD) * sizeof(float), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
-          hlogits = (float *)h; logits = (float *)d; hemb = hlogits + nV; demb = logits + nV; dlogits = card<float>(nV); dpick_ix = card<int>(mEK); dpick_w = card<float>(mEK); }
+          hlogits = (float *)h; logits = (float *)d; hemb = hlogits + nV; demb = logits + nV; dlogits = card<float>(nV); dpick_ix = card<int>(mEK); dpick_w = card<float>(2 * mEK); }
         for (Block &B : blocks) {
             if (B.gdp) { B.hist = card<float>((size_t)(gCONV - 1) * gC, true); B.S = card<float>((size_t)gH * gV * gK, true); }
             else { B.K = card<float>((size_t)ctx * aHD); B.V = card<float>((size_t)ctx * aHD); if (B.index == 1) B.IK = card<float>((size_t)ctx * iD); }
@@ -1617,11 +1618,13 @@ struct Engine {
         for (int e = 0; e < mE; ++e) { score[e] = sigm(lg[e]); key[e] = B.bias ? score[e] + B.bias[e] : score[e]; ix[e] = e; }
         std::partial_sort(ix, ix + mEK, ix + mE, [&](int a, int b) { return key[a] > key[b] || (key[a] == key[b] && a < b); });   // the mEK largest, largest first; equal keys: the lower index
         if (pick_check) {                                    // the card's choice and weights against these, before anything is forced
-            int cix[mEK]; float cw[mEK], hw[mEK]; double hs = 0; for (int k = 0; k < mEK; ++k) hs += (double)score[ix[k]];
+            int cix[mEK]; float cw[2 * mEK], hw[mEK]; double hs = 0; for (int k = 0; k < mEK; ++k) hs += (double)score[ix[k]];
             for (int k = 0; k < mEK; ++k) { hw[k] = score[ix[k]] / (float)hs; hw[k] = hw[k] * (float)M5_ESCALE; }
             CK(cudaStreamSynchronize(sm)); CK(cudaMemcpy(cix, dpick_ix, sizeof cix, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(cw, dpick_w, sizeof cw, cudaMemcpyDeviceToHost));
-            ++pick_n; const bool bi = memcmp(cix, ix, sizeof cix) != 0, bw = memcmp(cw, hw, sizeof cw) != 0; pick_bad_ix += bi; pick_bad_w += !bi && bw;
-            if ((bi || bw) && pick_bad_ix + pick_bad_w <= 8) { fprintf(stderr, "m5: pick: layer %d position %d: the host", B.layer, n_seen); for (int k = 0; k < mEK; ++k) fprintf(stderr, " %d:%.9g", ix[k], hw[k]); fprintf(stderr, "; the card"); for (int k = 0; k < mEK; ++k) fprintf(stderr, " %d:%.9g", cix[k], cw[k]); fprintf(stderr, "\n"); }
+            ++pick_n; const bool bi = memcmp(cix, ix, sizeof cix) != 0, bw = memcmp(cw, hw, sizeof hw) != 0; bool bs = false; pick_bad_ix += bi;
+            if (!bi) { for (int k = 0; k < mEK; ++k) { const float hsc = score[ix[k]]; bs = bs || memcmp(&hsc, &cw[mEK + k], 4) != 0; pick_max_s = std::max(pick_max_s, fabs((double)cw[mEK + k] - hsc) / hsc); pick_max_w = std::max(pick_max_w, fabs((double)cw[k] - hw[k]) / hw[k]); }
+                pick_bad_s += bs; pick_bad_w += bw && !bs; }   // a score differs: the exp; the scores the same and a weight not: the sum or the division
+            if ((bi || bw) && pick_bad_ix + pick_bad_w + pick_bad_s <= 8) { fprintf(stderr, "m5: pick: layer %d position %d: the host", B.layer, n_seen); for (int k = 0; k < mEK; ++k) fprintf(stderr, " %d:%.9g", ix[k], hw[k]); fprintf(stderr, "; the card"); for (int k = 0; k < mEK; ++k) fprintf(stderr, " %d:%.9g", cix[k], cw[k]); fprintf(stderr, "\n"); }
         }
         force(B.layer, n_seen, ix);
         double sum = 0; for (int k = 0; k < mEK; ++k) sum += (double)score[ix[k]];
@@ -2084,7 +2087,7 @@ int main(int argc, char **argv) {
     const auto t2 = std::chrono::steady_clock::now();
     if (at.size() > 1) fprintf(stderr, "m5: prompt of %d tokens in %.3f s (%.2f tokens/s); first token %.3f s after start; then %d tokens in %.3f s (%.3f tokens/s)\n", (int)prompt.size(),
         std::chrono::duration<double>(tp - t1).count(), prompt.size() / std::chrono::duration<double>(tp - t1).count(), std::chrono::duration<double>(tp - t0).count() + at[0], (int)at.size() - 1, at.back() - at[0], (at.size() - 1) / (at.back() - at[0]));
-    if (e.pick_check) fprintf(stderr, "m5: the card's choice of experts beside the host's: %lld layers of positions, %lld with another expert or order, %lld with the same experts and another weight\n", e.pick_n, e.pick_bad_ix, e.pick_bad_w);
+    if (e.pick_check) fprintf(stderr, "m5: the card's choice of experts beside the host's: %lld layers of positions, %lld with another expert or order, %lld with the same experts and another score (the exp; largest relative difference %.3g), %lld with the same scores and another weight (the sum; largest relative difference of a weight %.3g)\n", e.pick_n, e.pick_bad_ix, e.pick_bad_s, e.pick_max_s, e.pick_bad_w, e.pick_max_w);
     if (e.timing) { static const char *nm[Engine::T_N] = {"gdp, out and write", "gdp, six products in", "gdp, state", "attention", "dense ffn", "router and projections", "experts to the card", "expert products, in", "expert products, out", "shared expert", "head", "rest"}; double all = 0; for (const double v : e.tsum) all += v;
         for (int c = 0; c < Engine::T_N; ++c) fprintf(stderr, "m5: %-24s %8.3f s  %5.1f %%  %7.2f ms a token\n", nm[c], e.tsum[c], 100 * e.tsum[c] / all, 1e3 * e.tsum[c] / e.n_seen); }
     e.use_write();
