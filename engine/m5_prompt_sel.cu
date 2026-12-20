@@ -48,10 +48,11 @@ int main() {
     for (const int N : {16384, 32768, 65536}) {   // a step of 256 positions with N keys each, made-up scores of a text's spread
         const int P = 256, pos0 = N - P, stride = N; std::vector<float> s((size_t)P * stride); std::normal_distribution<float> nd(0, 1); for (float &v : s) v = std::round(nd(g) * 512) / 512;
         float *ds; int *a; CK(cudaMalloc(&ds, s.size() * 4)); CK(cudaMalloc(&a, (size_t)P * aTOPK * 4)); CK(cudaMemcpy(ds, s.data(), s.size() * 4, cudaMemcpyHostToDevice));
-        cudaEvent_t e0, e1; CK(cudaEventCreate(&e0)); CK(cudaEventCreate(&e1)); float t[2];
-        for (int w = 0; w < 2; ++w) { for (int k = 0; k < 3; ++k) { if (w) k_iselect2<<<P, 256>>>(ds, pos0, stride, a); else k_iselect<<<P, 256>>>(ds, pos0, stride, a); }
-            CK(cudaEventRecord(e0)); for (int k = 0; k < 20; ++k) { if (w) k_iselect2<<<P, 256>>>(ds, pos0, stride, a); else k_iselect<<<P, 256>>>(ds, pos0, stride, a); } CK(cudaEventRecord(e1)); CK(cudaEventSynchronize(e1)); CK(cudaEventElapsedTime(&t[w], e0, e1)); t[w] /= 20; }
-        printf("%6d keys, a step of %d positions: k_iselect %.3f ms, k_iselect2 %.3f ms (%.2f times)\n", N, P, t[0], t[1], t[0] / t[1]);
+        cudaEvent_t e0, e1; CK(cudaEventCreate(&e0)); CK(cudaEventCreate(&e1)); float t[3];
+        const auto go = [&](int w) { if (w == 2) k_iselect2<false><<<P, 256>>>(ds, pos0, stride, a); else if (w) k_iselect2<<<P, 256>>>(ds, pos0, stride, a); else k_iselect<<<P, 256>>>(ds, pos0, stride, a); };
+        for (int w = 0; w < 3; ++w) { for (int k = 0; k < 3; ++k) go(w);
+            CK(cudaEventRecord(e0)); for (int k = 0; k < 20; ++k) go(w); CK(cudaEventRecord(e1)); CK(cudaEventSynchronize(e1)); CK(cudaEventElapsedTime(&t[w], e0, e1)); t[w] /= 20; }
+        printf("%6d keys, a step of %d positions: k_iselect %.3f ms, k_iselect2 %.3f ms (%.2f times), of which its digits %.3f and the output %.3f\n", N, P, t[0], t[1], t[0] / t[1], t[2], t[1] - t[2]);
         CK(cudaFree(ds)); CK(cudaFree(a));
     }
     printf(ok ? "PASSED\n" : "FAILED\n"); return ok ? 0 : 1;
