@@ -64,7 +64,8 @@ __device__ __forceinline__ float mx_inverse(uint32_t e) { return e < 254u ? bits
 // tasks + lot[s], its results in y[s] with the stride ys[s]. Every tile is computed as in a launch of its own.
 struct Parts { int n = 0; int from[6] = {}, lot[6] = {}, ys[6] = {}; float *y[6] = {}; };
 // MODE, for m5_prompt_xpart only: 1 the copies alone (no products, nothing written), 2 the products and the writing alone
-// (nothing copied, the stages as they lie), 3 all but the writing. 0, the engine's, is all of it.
+// (nothing copied, the stages as they lie), 3 all but the writing, 4 all but the storing (the end's arithmetic
+// done, nothing stored). 0, the engine's, is all of it.
 template <int KIND, bool TURN, bool HID = false, bool MANY = false, int MODE = 0>
 __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr, Parts pp = Parts()) {
     constexpr bool MX = KIND <= P_FP4, THIN = KIND == P_FP4 || KIND == P_I8; constexpr bool I16 = KIND == P_I16; constexpr int NB = THIN ? 2 : 4, WB = I16 ? 64 : 128;   // thin: half a byte of weight where the input has one
@@ -194,6 +195,7 @@ __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8
         if (k + 1 < nk) land();
     }
     if (MODE == 1 || MODE == 3) { if (c[0][0].x == 1234.5f && MODE == 3) { if (HID) hc[0] = 0; else y[0] = 0; } return; }
+    uint32_t sink = 0;                                       // MODE 4: the end's arithmetic with nothing stored
     if (HID) {
         #pragma unroll
         for (int i = 0; i < 8; ++i) {                        // a row: tile i >> 1, its upper or lower half
@@ -204,17 +206,20 @@ __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8
             const uint32_t e = mx_scale(top); const float inv = mx_inverse(e); if (r >= T.n) continue;
             const size_t at = (size_t)(T.a0 + r) * ys + wt * bR + wn * 32;
             #pragma unroll
-            for (int j = 0; j < 4; ++j) *(uint16_t *)(hc + at + 8 * j + 2 * t) = __nv_cvt_float2_to_fp8x2(make_float2(v[2 * j] * inv, v[2 * j + 1] * inv), __NV_SATFINITE, __NV_E4M3);
-            if (t == 0) hs[at / 32] = (uint8_t)e;
+            for (int j = 0; j < 4; ++j) { const uint16_t h = __nv_cvt_float2_to_fp8x2(make_float2(v[2 * j] * inv, v[2 * j + 1] * inv), __NV_SATFINITE, __NV_E4M3); if (MODE == 4) sink = sink * 31 + h; else *(uint16_t *)(hc + at + 8 * j + 2 * t) = h; }
+            if (MODE == 4) sink += e; else if (t == 0) hs[at / 32] = (uint8_t)e;
         }
+        if (MODE == 4 && sink == 0x9E3779B9u) hc[0] = 0;
         return;
     }
     #pragma unroll
     for (int i = 0; i < 16; ++i) {
         const int m = i >> 2, r = tm * 64 + m * 16 + g; float *o = y + (size_t)(T.a0 + r) * ys + wt * bR + wn * 32 + (i & 3) * 8 + 2 * t; const float4 d = c[m][i & 3];
+        if (MODE == 4) { sink = sink * 31 + fbits(bf16r(d.x, bf)) + fbits(bf16r(d.y, bf)) * 3 + fbits(bf16r(d.z, bf)) * 5 + fbits(bf16r(d.w, bf)) * 7; continue; }
         if (r < T.n) *(float2 *)o = make_float2(bf16r(d.x, bf), bf16r(d.y, bf));
         if (r + 8 < T.n) *(float2 *)(o + (size_t)8 * ys) = make_float2(bf16r(d.z, bf), bf16r(d.w, bf));
     }
+    if (MODE == 4 && sink == 0x9E3779B9u) y[0] = 0;
 }
 // k_mxfp8's rounding with the codes and scales kept: a lane has four values, a warp four groups of 32. cols: a multiple of 128.
 __global__ void k_quant8(const float *x, uint8_t *code, uint32_t *scale, size_t n) {
