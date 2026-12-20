@@ -387,16 +387,17 @@ struct Server4 {
         {   // The card's own memory must hold all of it: past it Windows moves pages to the host and a round takes seconds
             // instead of milliseconds. Graphs made on demand later take about 5 MB each, so a gigabyte must be left.
             size_t fr = 0, all = 0; CK(cudaMemGetInfo(&fr, &all));
-            const size_t floor_b = getenv("ENGINE_MEMFLOOR") ? (size_t)(atof(getenv("ENGINE_MEMFLOOR")) * 1e6) : (1ull << 30);
+            const size_t floor_b = getenv("ENGINE_MEMFLOOR") ? (size_t)(atof(getenv("ENGINE_MEMFLOOR")) * 1e6) : (size_t)2500e6;   // below about 2 GB free the driver began to move memory out and rounds slowed (2026-12-20)
             fprintf(stderr, "[serve] %.0f MB of the card is the engine's after start-up, %.0f of %.0f MB in use in all, %.0f MB free\n", (fr_start - fr) / 1e6, (all - fr) / 1e6, all / 1e6, fr / 1e6);
             if (fr < floor_b) {
                 // a slot's own memory: the DeltaNet state and ring, and the attention layers' cache for ENGINE_CTX positions
                 size_t per = 0; for (const Reset4 &r : rtab) per += ((size_t)r.words[0] + r.words[1]) * 4;
-                per += (size_t)(nL / 4) * ctx * (2 * aKVH * (aHD * sizeof(Kty) + 4 * aQN) + q4::aID * 4 / q4::aRATIO);
+                per += (size_t)(nL / 4) * e.each * (2 * aKVH * (aHD * sizeof(Kty) + 4 * aQN) + q4::aID * 4 / q4::aRATIO);
                 const long long fit = std::max(0LL, (long long)Bmax - (long long)((floor_b - fr + per - 1) / per));
-                fprintf(stderr, "[serve] %d slots of %d tokens do not fit this card: %.0f MB free after start-up, %.0f MB needed for the graphs made later. "
+                char longone[80] = ""; if (ctx != e.each) snprintf(longone, sizeof longone, " (slot 0 of %d with ENGINE_LONG)", ctx);
+                fprintf(stderr, "[serve] %d slots of %d tokens%s do not fit this card: %.0f MB free after start-up, under the floor of %.0f MB kept for the graphs made later. "
                                 "About %lld slots of %d tokens would (a slot is %.0f MB); or a smaller ENGINE_CTX (ENGINE_MEMFLOOR=<MB> sets the margin; 0 turns "
-                                "this off)\n", Bmax, ctx, fr / 1e6, floor_b / 1e6, fit, ctx, per / 1e6);
+                                "this off)\n", Bmax, e.each, longone, fr / 1e6, floor_b / 1e6, fit, e.each, per / 1e6);
                 if (NLANE > 8) fprintf(stderr, "[serve] Or ENGINE_LANES=8: the same slots with %d requests that draft together at most, not %d, take about %d MB less\n", 8, NLANE, (NLANE - 8) * 44);
                 exit(3);
             }
