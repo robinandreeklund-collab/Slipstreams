@@ -80,7 +80,7 @@ __global__ void k_iselect(const float *score, int pos0, int stride, int *ids) {
 // k_iselect2: the same choice, the same ids in the same order. What differs is how the digits are counted: four scores a
 // thread a step from one 16-byte read, and the lanes of a warp that fall in the same bin add once together (the bins of
 // near scores are few, so plain atomics on them queue). The output passes are k_iselect's.
-template <bool OUT = true>   // false: the digits only, for timing them apart
+template <bool WRITE = true>   // false: the digits only, for timing them apart
 __global__ void __launch_bounds__(256) k_iselect2(const float *score, int pos0, int stride, int *ids) {
     __shared__ int hist[2048]; __shared__ int cnt[8][2]; __shared__ uint32_t sT; __shared__ int sneed; __shared__ int part[256];
     const int t = threadIdx.x, wi = t >> 5, lane = t & 31, n = pos0 + blockIdx.x + 1; if (n <= aTOPK) return;
@@ -112,7 +112,7 @@ __global__ void __launch_bounds__(256) k_iselect2(const float *score, int pos0, 
         }
         __syncthreads(); T = sT; need = sneed; __syncthreads();
     }
-    if (!OUT) { if (t == 0) ids[0] = (int)T; return; }
+    if (!WRITE) { if (t == 0) ids[0] = (int)T; return; }
     const int rows = (n + 31) / 32, each = (rows + 7) / 8, r0 = wi * each, r1 = min(r0 + each, rows); int over = 0, same = 0;
     for (int r = r0; r < r1; ++r) { const int i = r * 32 + lane; const uint32_t u = i < n ? order(score[i]) : 0u; over += __popc(__ballot_sync(0xffffffffu, i < n && u > T)); same += __popc(__ballot_sync(0xffffffffu, i < n && u == T)); }
     if (lane == 0) { cnt[wi][0] = over; cnt[wi][1] = same; }
