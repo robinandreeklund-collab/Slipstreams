@@ -1,7 +1,7 @@
 // The GDP state of a long read by itself: the token path's recurrence (k_gdp_pre, k_gdp_rec) beside m5_prompt.cuh's groups
 // of eight, in time a step and layer and in distance from the same recurrence in double. No weights are read.
 //   m5_prompt_probe.exe [--in file]     file: int32 P, then float32 cv [P][gC], decay [P][gH], beta [P][gH * gHH], alog [gH], dtb [gH],
-//                                     and, if they are there, the state before the first position and after the last, [gH][gV][gK] each
+//                                     and, if they are there, the state before the first position and the one after the last, [gH][gV][gK] each, or the last alone
 // Build as m5.cu, with -DM5_FLOAT_SUMS and the flags of m5-dims.txt.
 #define M5_NO_MAIN
 #include <functional>
@@ -75,7 +75,7 @@ int main(int argc, char **argv) {
         if (f) {
             const auto take = [&](float *d, size_t n) { std::vector<float> h(n); if (fread(h.data(), 4, n, f) != n) { fprintf(stderr, "the file is short\n"); exit(1); } CK(cudaMemcpy(d, h.data(), n * 4, cudaMemcpyHostToDevice)); };
             take(cv, (size_t)P * gC); take(dec, (size_t)P * gH); take(bet, (size_t)P * gH * gHH); take(alog, gH); take(dtb, gH);
-            std::vector<float> a(nS_), b(nS_); if (fread(a.data(), 4, nS_, f) == nS_ && fread(b.data(), 4, nS_, f) == nS_) { first = a; last = b; }
+            std::vector<float> a(nS_), b(nS_); if (fread(a.data(), 4, nS_, f) == nS_) { if (fread(b.data(), 4, nS_, f) == nS_) { first = a; last = b; } else last = a; }
             printf("recorded, %d positions\n", P);
         } else {
             const auto fill = [&](float *y, int n, float r, float s, uint64_t seed) { k_fill<<<(unsigned)(((size_t)P * n + 255) / 256), 256, 0, sm>>>(y, P, n, r, s, seed << 40); };
@@ -83,6 +83,12 @@ int main(int argc, char **argv) {
             float al[gH], dt[gH]; for (int h = 0; h < gH; ++h) { const double y = 0.001 * std::pow(100.0, (h + 0.5) / gH); al[h] = std::log(1.0f + h % 4); dt[h] = (float)std::log(std::expm1(y)); }
             CK(cudaMemcpy(alog, al, sizeof al, cudaMemcpyHostToDevice)); CK(cudaMemcpy(dtb, dt, sizeof dt, cudaMemcpyHostToDevice));
             printf("made up, the keys' common part %.2f, %d positions\n", rho, P);
+        }
+        if (f) for (int n : {512, 1024, 2048}) if (n < P) {  // does the distance grow with the text?
+            const std::vector<double> d(first.begin(), first.end()); CK(cudaMemcpy(Sd, d.data(), nS_ * 8, cudaMemcpyHostToDevice));
+            k_gdp_ref<<<gH, BT, 0, sm>>>(Sd, cv, dec, bet, alog, dtb, od, osc, n); CK(cudaDeviceSynchronize()); const auto rs = host(Sd, nS_), ro = host(od, (size_t)n * gOUT);
+            zero(); old_way(n, 0); const Far a = apart(host(S, nS_), rs), b = apart(host(o, ro.size()), ro); zero(); groups(16, 0, n, 0); const Far c = apart(host(S, nS_), rs), e = apart(host(o, ro.size()), ro);
+            printf("  after %4d: state rms, token path %.2e, groups %.2e; output rms %.2e, %.2e\n", n, a.rms, c.rms, b.rms, e.rms);
         }
         { const std::vector<double> d(first.begin(), first.end()); CK(cudaMemcpy(Sd, d.data(), nS_ * 8, cudaMemcpyHostToDevice)); } k_gdp_ref<<<gH, BT, 0, sm>>>(Sd, cv, dec, bet, alog, dtb, od, osc, P); CK(cudaDeviceSynchronize());
         const auto rs = host(Sd, nS_), ro = host(od, nO);
@@ -93,6 +99,7 @@ int main(int argc, char **argv) {
         if (!last.empty()) { const bool same = host(S, nS_) == last; good &= same; printf("  the engine's own last state: the token path here has %s\n", same ? "its bits" : "OTHER BITS"); say("the engine's", last, host(o, nO)); }
         zero(); groups(16, 0, P, 0); const auto s1 = host(S, nS_), o1 = host(o, nO); const double e1 = say("groups of 8", s1, o1);
         good &= e1 <= 2 * e0;
+        if (!last.empty()) { const Far a = apart(s1, std::vector<double>(last.begin(), last.end())); printf("  groups of 8 from the engine's own last state: rms %.2e top %.2e\n", a.rms, a.top); }
         for (int cut : {4096, 512, 8}) {
             CK(cudaMemset(o, 0, nO * 4)); zero(); for (int a = 0; a < P; a += cut) groups(16, a, std::min(cut, P - a), 0);
             const bool same = host(S, nS_) == s1 && host(o, nO) == o1; good &= same; printf("  pieces of %d: %s\n", cut, same ? "the same bits" : "OTHER BITS");

@@ -1,15 +1,23 @@
 // THE PRODUCTS OF A WIDE PIECE ON THE TENSOR CORES, in the model's own formats. Included in namespace m5, after m5.cu.
 //
 // One kernel, four forms of weight. A block has 128 rows of input by 128 rows of weight, 256 threads: a warp 64 by 32. A
-// stage is 128 bytes of every input row. The bytes are put down in shared memory as the fragments a lane asks for, four
-// words an input tile, so a lane makes one load where a row layout wants a matrix load, and all four forms share it:
+// stage is 128 bytes of every input row. The next stage is copied straight to shared memory while this one is worked on
+// (two in turn), so no thread holds it in registers and two blocks fit an SM. All four forms share the input's layout:
 //   P_FP8   input E4M3 with a power-of-two scale per 32, weight the same (an FP8 linear as the pack has it)
 //   P_FP4   the same input, weight E2M1 with such a scale (a routed expert as the pack has it, codes and scales in two planes)
 //   P_BF16  input and weight BF16
+//   P_I16   the same weight on the eight-bit cores, which are four times as quick as the BF16 ones: the input is a whole number
+//           of 16 bits with a power of two per 32 columns, its upper and lower bytes two products, the first moved up eight
+//           bits before the second is added. A BF16 value has eight bits, so it is exact down to 2^-7 of its group's largest,
+//           and below that off by at most 2^-16 of it. The sum of 32 columns is exact in 32 bits, see I16_TOP.
 //   P_I8    input BF16, weight whole numbers of 8 bits with a float32 scale per 32: exact as BF16, so two steps of sixteen
 //           columns are summed and the scale meets their sum
 // The sums are the card's float32, another order than k_lins: the values agree to rounding, not to the bit.
-enum { P_FP8, P_FP4, P_BF16, P_I8 };
+enum { P_FP8, P_FP4, P_BF16, P_I8, P_I16 };
+// The room in P_I16's sum: the upper byte is -128 to 127, the lower 0 to 255, a weight -128 to 127, 32 columns a scale:
+// 32 * 128 * 128 * 256 + 32 * 255 * 128 = 135,262,208, a sixteenth of what 32 bits with a sign hold. Nothing wraps on the way.
+constexpr long long I16_TOP = 32ll * 128 * 128 * 256 + 32ll * 255 * 128;
+static_assert(I16_TOP * 15 < (1ll << 31), "32 columns of 16 by 8 bits fit a sum of 32");
 constexpr int bR = 128;                                      // rows of input, and of weight, a block
 struct PTask { const uint8_t *w, *sc; int a0, n; };          // up to bR rows of input from a0 (or ids[a0 ..]), for the matrix at w
 __device__ __forceinline__ void mx_step(float4 &c, const uint4 &a, uint2 b, uint32_t sa, uint32_t sb, int ks, bool f4) {
@@ -24,58 +32,73 @@ __device__ __forceinline__ void bf_step(float4 &c, const uint4 &a, uint2 b) {
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
         : "+f"(c.x), "+f"(c.y), "+f"(c.z), "+f"(c.w) : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
 }
+__device__ __forceinline__ void s8_step(int4 &c, const uint4 &a, uint2 b) {
+    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+        : "+r"(c.x), "+r"(c.y), "+r"(c.z), "+r"(c.w) : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
+}
+__device__ __forceinline__ void u8_step(int4 &c, const uint4 &a, uint2 b) {
+    asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+        : "+r"(c.x), "+r"(c.y), "+r"(c.z), "+r"(c.w) : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y));
+}
+__device__ __forceinline__ unsigned sh_addr(const void *p) { return (unsigned)__cvta_generic_to_shared(p); }
+__device__ __forceinline__ void copy16(void *to, const void *from) { asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(sh_addr(to)), "l"(from)); }
+// A row is 128 bytes; its eight pieces of sixteen are turned by the row's number, so eight rows' same piece lies in eight
+// places of the banks and a matrix load has no conflict.
+__device__ __forceinline__ int turned(int r, int q) { return r * 128 + ((q ^ (r & 7)) << 4); }
+__device__ __forceinline__ int turned64(int r, int q) { return r * 64 + ((q ^ (r >> 1 & 3)) << 4); }   // the same for rows of 64 bytes
 // Four E2M1 codes, the first in the low bits, each to bits 5..2 of a byte, where the instruction reads them.
 __device__ __forceinline__ uint32_t fp4_bytes(uint32_t h) { return ((h & 0xFu) | (h & 0xF0u) << 4 | (h & 0xF00u) << 8 | (h & 0xF000u) << 12) << 2; }
 // Two whole numbers of 8 bits as two BF16 values: exact, seven bits and a leading one hold -128 to 127.
 __device__ __forceinline__ uint32_t i8_bf16(uint32_t h) {
     const uint32_t a = fbits((float)(signed char)(h & 255u)), b = fbits((float)(signed char)(h >> 8 & 255u)); return (a >> 16) | (b & 0xFFFF0000u);
 }
+// k_mxfp8's scale for a group's largest magnitude: the power of two at or above a / 448, as the byte of it; and one over it.
+__device__ __forceinline__ uint32_t mx_scale(float a) { const uint32_t e = (fbits(a * bitsf(0x3b124925u)) + 0x7FFFFFu) >> 23; return a > 0 ? (e > 254u ? 254u : e) : 127u; }
+__device__ __forceinline__ float mx_inverse(uint32_t e) { return e < 254u ? bitsf((254u - e) << 23) : bitsf(1u << 22); }
 // A: [..][cb] bytes, cb = the bytes of a row (a multiple of 128); as: [..][cb / 128] words of scales (P_FP8, P_FP4).
 // ids: the rows the tasks mean, or null. y: [..][ys]; a task's results go to the rows a0 .. of y.
+// HID: the result is an expert's hidden row: squared ReLU behind the soft clamp, and k_mxfp8's rounding, as codes hc [..][ys]
+// and scales hs [..][ys / 32] in place of y. A warp has whole groups of 32. tanhf where k_exp1 has the double's.
 // Launch: <<<dim3(rows / bR, tasks), 256>>>, or the two turned round with TURN (a tile of weight for all its tasks in a row).
-template <int KIND, bool TURN>
-__global__ void __launch_bounds__(256) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf) {
-    constexpr bool MX = KIND <= P_FP4, THIN = KIND == P_FP4 || KIND == P_I8; constexpr int NB = THIN ? 2 : 4;   // thin: half a byte of weight where the input has one
-    __shared__ __align__(16) uint4 sa[bR / 16][4][32];
-    __shared__ __align__(16) uint32_t sw[bR / 8][4][THIN ? 1 : 2][32];
-    __shared__ uint32_t asc[bR], wsc[bR][KIND == P_I8 ? 2 : 1];
+template <int KIND, bool TURN, bool HID = false>
+__global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr) {
+    constexpr bool MX = KIND <= P_FP4, THIN = KIND == P_FP4 || KIND == P_I8; constexpr bool I16 = KIND == P_I16; constexpr int NB = THIN ? 2 : 4, WB = I16 ? 64 : 128;   // thin: half a byte of weight where the input has one
+    __shared__ __align__(16) uint8_t sa[2][bR * 128], sb[THIN ? 1 : 2][THIN ? 16 : bR * WB];
+    __shared__ __align__(16) uint32_t sw[THIN ? bR / 8 : 1][4][KIND == P_I8 ? 2 : 1][32];
+    __shared__ uint32_t asc[bR][I16 ? 2 : 1], wsc[bR][KIND == P_I8 || I16 ? 2 : 1];
     const PTask T = tasks[TURN ? blockIdx.x : blockIdx.y]; const int wt = TURN ? blockIdx.y : blockIdx.x;
     const int x = threadIdx.x, lane = x & 31, g = lane >> 2, t = lane & 3, tm = (x >> 5) >> 2, wn = (x >> 5) & 3, nk = cb / 128;
-    uint4 ia[4], iw[NB]; uint32_t is = 0, iz[KIND == P_I8 ? 2 : 1];
+    uint4 iw[THIN ? NB : 1]; uint32_t is = 0, iz[KIND == P_I8 ? 2 : 1];
     const auto ask = [&](int k) {
         #pragma unroll
         for (int i = 0; i < 4; ++i) {
-            const int n = x + 256 * i, r = n >> 3;
-            ia[i] = r < T.n ? ((const uint4 *)(A + (size_t)(ids ? ids[T.a0 + r] : T.a0 + r) * cb + k * 128))[n & 7] : make_uint4(0, 0, 0, 0);
+            const int n = x + 256 * i, r = n >> 3;           // a row that is none: nothing is copied and nothing written from it
+            if (r < T.n) copy16(sa[k & 1] + turned(r, n & 7), A + (size_t)(ids ? ids[T.a0 + r] : T.a0 + r) * cb + k * 128 + (n & 7) * 16);
+            if (I16) { if (i < 2) { const int w = n >> 2, q = n & 3; copy16(sb[I16 ? k & 1 : 0] + (I16 ? turned64(w, q) : 0), T.w + (size_t)(wt * bR + w) * (cb / 2) + k * 64 + q * 16); } }
+            else if (!THIN) copy16(sb[THIN ? 0 : k & 1] + turned(r, n & 7), T.w + (size_t)(wt * bR + r) * cb + k * 128 + (n & 7) * 16);
         }
         #pragma unroll
-        for (int i = 0; i < NB; ++i) {
-            const int n = x + 256 * i, sh = THIN ? 2 : 3;
-            iw[i] = ((const uint4 *)(T.w + (size_t)(wt * bR + (n >> sh)) * (THIN ? cb / 2 : cb) + k * (THIN ? 64 : 128)))[n & ((1 << sh) - 1)];
-        }
+        for (int i = 0; i < (THIN ? NB : 0); ++i) { const int n = x + 256 * i; iw[THIN ? i : 0] = ((const uint4 *)(T.w + (size_t)(wt * bR + (n >> 2)) * (cb / 2) + k * 64))[n & 3]; }
+        asm volatile("cp.async.commit_group;" ::);
         if (MX) {
             if (x < bR) is = x < T.n ? as[(size_t)(ids ? ids[T.a0 + x] : T.a0 + x) * nk + k] : 0x7F7F7F7Fu;
             else is = ((const uint32_t *)T.sc)[(size_t)(wt * bR + x - bR) * nk + k];
         }
-        if (KIND == P_I8) iz[0] = ((const uint32_t *)T.sc)[(size_t)(wt * bR + (x >> 1)) * nk * 2 + k * 2 + (x & 1)];
+        if (I16) { const int q = x >> 1; is = q < T.n ? as[(size_t)(ids ? ids[T.a0 + q] : T.a0 + q) * nk * 2 + k * 2 + (x & 1)] : 0u; }
+        if (KIND == P_I8 || I16) iz[0] = ((const uint32_t *)T.sc)[(size_t)(wt * bR + (x >> 1)) * nk * 2 + k * 2 + (x & 1)];
     };
     const auto land = [&]() {
         #pragma unroll
-        for (int i = 0; i < 4; ++i) {                        // sixteen bytes: four words, for four lanes of the row's group
-            const int n = x + 256 * i, r = n >> 3, q = n & 7, l = (r & 7) * 4, c = (r >> 3 & 1) + 2 * (q & 1); uint4 *const o = sa[r >> 4][q >> 1];
-            ((uint32_t *)&o[l])[c] = ia[i].x; ((uint32_t *)&o[l + 1])[c] = ia[i].y; ((uint32_t *)&o[l + 2])[c] = ia[i].z; ((uint32_t *)&o[l + 3])[c] = ia[i].w;
+        for (int i = 0; i < (THIN ? NB : 0); ++i) {          // a step's halfwords h0 .. h7: lane t wants h(t) and h(t + 4)
+            const int n = x + 256 * i, r = n >> 2, l = (r & 7) * 4; uint32_t(*const o)[32] = sw[THIN ? r >> 3 : 0][n & 3]; const uint4 u = iw[THIN ? i : 0];
+            const uint32_t h[4] = {(u.x & 0xFFFFu) | u.z << 16, u.x >> 16 | (u.z & 0xFFFF0000u), (u.y & 0xFFFFu) | u.w << 16, u.y >> 16 | (u.w & 0xFFFF0000u)};
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) { if (KIND == P_I8) { o[0][l + j] = i8_bf16(h[j] & 0xFFFFu); o[KIND == P_I8 ? 1 : 0][l + j] = i8_bf16(h[j] >> 16); } else o[0][l + j] = h[j]; }
         }
-        #pragma unroll
-        for (int i = 0; i < NB; ++i) {
-            const int n = x + 256 * i;
-            if (!THIN) { const int r = n >> 3, q = n & 7, l = (r & 7) * 4; uint32_t *const o = sw[r >> 3][q >> 1][THIN ? 0 : q & 1]; o[l] = iw[i].x; o[l + 1] = iw[i].y; o[l + 2] = iw[i].z; o[l + 3] = iw[i].w; }
-            else {                                           // a step's halfwords h0 .. h7: lane t wants h(t) and h(t + 4)
-                const int r = n >> 2, q = n & 3, l = (r & 7) * 4; uint32_t *const o = sw[r >> 3][q][0]; const uint4 u = iw[i];
-                o[l] = (u.x & 0xFFFFu) | u.z << 16; o[l + 1] = u.x >> 16 | (u.z & 0xFFFF0000u); o[l + 2] = (u.y & 0xFFFFu) | u.w << 16; o[l + 3] = u.y >> 16 | (u.w & 0xFFFF0000u);
-            }
-        }
-        if (MX) { if (x < bR) asc[x] = is; else wsc[x - bR][0] = is; }
-        if (KIND == P_I8) wsc[x >> 1][KIND == P_I8 ? x & 1 : 0] = iz[0];
+        if (I16) asc[x >> 1][I16 ? x & 1 : 0] = is;
+        if (MX) { if (x < bR) asc[x][0] = is; else wsc[x - bR][0] = is; }
+        if (KIND == P_I8 || I16) wsc[x >> 1][KIND == P_I8 || I16 ? x & 1 : 0] = iz[0];
+        asm volatile("cp.async.wait_group 0;" ::);
         __syncthreads();
     };
     float4 c[4][4];                                          // [tile of 16 rows][tile of 8 weight rows]
@@ -87,31 +110,54 @@ __global__ void __launch_bounds__(256) k_prod(const PTask *tasks, const uint8_t 
     for (int k = 0; k < nk; ++k) {
         if (k + 1 < nk) ask(k + 1);
         if (live > 0) {
-            uint32_t za[4], zw[4]; float2 f[4][2];
+            uint32_t za[4], zw[4];
+            const auto input = [&](int m, int q) {           // a tile's fragment of step q: sixteen rows by its two pieces
+                const unsigned at = sh_addr(sa[k & 1] + turned(tm * 64 + m * 16 + (lane & 15), 2 * q + (lane >> 4))); uint4 v;
+                asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "r"(at)); return v; };
             if (MX)
                 #pragma unroll
-                for (int i = 0; i < 4; ++i) { za[i] = asc[tm * 64 + i * 16 + ((lane & 1) << 3 | g)]; zw[i] = wsc[wn * 32 + i * 8 + g][0]; }
-            if (KIND == P_I8)
-                #pragma unroll
-                for (int i = 0; i < 8; ++i) { const int r = wn * 32 + (i >> 1) * 8 + 2 * t, h = KIND == P_I8 ? i & 1 : 0; f[i >> 1][i & 1] = make_float2(bitsf(wsc[r][h]), bitsf(wsc[r + 1][h])); }
+                for (int i = 0; i < 4; ++i) { za[i] = asc[tm * 64 + i * 16 + ((lane & 1) << 3 | g)][0]; zw[i] = wsc[wn * 32 + i * 8 + g][0]; }
             const auto weight = [&](int r, int s) {
-                const uint32_t(*const w)[32] = sw[wn * 4 + r][s];
-                if (KIND == P_FP4) { const uint32_t u = w[0][lane]; return make_uint2(fp4_bytes(u & 0xFFFFu), fp4_bytes(u >> 16)); }
-                if (KIND == P_I8) { const uint32_t u = w[0][lane]; return make_uint2(i8_bf16(u & 0xFFFFu), i8_bf16(u >> 16)); }
-                return make_uint2(w[0][lane], w[THIN ? 0 : 1][lane]);
+                const int wr = wn * 4 + r;
+                if (KIND == P_FP4) { const uint32_t u = sw[THIN ? wr : 0][s][0][lane]; return make_uint2(fp4_bytes(u & 0xFFFFu), fp4_bytes(u >> 16)); }
+                if (KIND == P_I8) return make_uint2(sw[THIN ? wr : 0][s][0][lane], sw[THIN ? wr : 0][s][KIND == P_I8 ? 1 : 0][lane]);
+                if (I16) {
+                    const unsigned at = sh_addr(sb[I16 ? k & 1 : 0] + (I16 ? turned64(wr * 8 + (lane & 7), 2 * s + (lane >> 3 & 1)) : 0)); uint2 v;
+                    asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];" : "=r"(v.x), "=r"(v.y) : "r"(at)); return v;
+                }
+                const unsigned at = sh_addr(sb[THIN ? 0 : k & 1] + (THIN ? 0 : turned(wr * 8 + (lane & 7), 2 * s + (lane >> 3 & 1)))); uint2 v;
+                asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];" : "=r"(v.x), "=r"(v.y) : "r"(at)); return v;
             };
-            if (KIND == P_I8) {
+            if (I16) {
                 #pragma unroll
                 for (int h = 0; h < 2; ++h) {
-                    uint2 b[4][2];
+                    uint2 b[4]; float2 f[4]; const int j = I16 ? h : 0;
+                    #pragma unroll
+                    for (int r = 0; r < 4; ++r) { const int i = wn * 32 + r * 8 + 2 * t; f[r] = make_float2(bitsf(wsc[i][j]), bitsf(wsc[i + 1][j])); b[r] = weight(r, h); }
+                    #pragma unroll
+                    for (int m = 0; m < 4; ++m) if (m < live) {
+                        const uint4 up = input(m, h), lo = input(m, 2 + h); const int i = tm * 64 + m * 16 + g; const float z0 = bitsf(asc[i][j]), z1 = bitsf(asc[i + 8][j]);
+                        #pragma unroll
+                        for (int r = 0; r < 4; ++r) {
+                            int4 u = make_int4(0, 0, 0, 0); s8_step(u, up, b[r]); u.x <<= 8; u.y <<= 8; u.z <<= 8; u.w <<= 8; u8_step(u, lo, b[r]); float4 &d = c[m][r];
+                            d.x = fmaf((float)u.x * z0, f[r].x, d.x); d.y = fmaf((float)u.y * z0, f[r].y, d.y); d.z = fmaf((float)u.z * z1, f[r].x, d.z); d.w = fmaf((float)u.w * z1, f[r].y, d.w);
+                        }
+                    }
+                }
+            } else if (KIND == P_I8) {
+                #pragma unroll
+                for (int h = 0; h < 2; ++h) {
+                    uint2 b[4][2]; float2 f[4];
+                    #pragma unroll
+                    for (int r = 0; r < 4; ++r) { const int i = wn * 32 + r * 8 + 2 * t, j = KIND == P_I8 ? h : 0; f[r] = make_float2(bitsf(wsc[i][j]), bitsf(wsc[i + 1][j])); }
                     #pragma unroll
                     for (int r = 0; r < 8; ++r) b[r >> 1][r & 1] = weight(r >> 1, 2 * h + (r & 1));
                     #pragma unroll
                     for (int m = 0; m < 4; ++m) if (m < live) {
-                        const uint4 a0 = sa[tm * 4 + m][2 * h][lane], a1 = sa[tm * 4 + m][2 * h + 1][lane];
+                        const uint4 a0 = input(m, 2 * h), a1 = input(m, 2 * h + 1);
                         #pragma unroll
                         for (int r = 0; r < 4; ++r) {
-                            float4 u = make_float4(0, 0, 0, 0); bf_step(u, a0, b[r][0]); bf_step(u, a1, b[r][1]); const float2 z = f[r][h]; float4 &d = c[m][r];
+                            float4 u = make_float4(0, 0, 0, 0); bf_step(u, a0, b[r][0]); bf_step(u, a1, b[r][1]); const float2 z = f[r]; float4 &d = c[m][r];
                             d.x = fmaf(u.x, z.x, d.x); d.y = fmaf(u.y, z.y, d.y); d.z = fmaf(u.z, z.x, d.z); d.w = fmaf(u.w, z.y, d.w);
                         }
                     }
@@ -124,7 +170,7 @@ __global__ void __launch_bounds__(256) k_prod(const PTask *tasks, const uint8_t 
                     for (int r = 0; r < 4; ++r) b[r] = weight(r, s);
                     #pragma unroll
                     for (int m = 0; m < 4; ++m) if (m < live) {
-                        const uint4 a = sa[tm * 4 + m][s][lane];
+                        const uint4 a = input(m, s);
                         #pragma unroll
                         for (int r = 0; r < 4; ++r) { if (MX) mx_step(c[m][r], a, b[r], za[m], zw[r], s, KIND == P_FP4); else bf_step(c[m][r], a, b[r]); }
                     }
@@ -133,6 +179,21 @@ __global__ void __launch_bounds__(256) k_prod(const PTask *tasks, const uint8_t 
         }
         __syncthreads();                                     // the stage is free for the next
         if (k + 1 < nk) land();
+    }
+    if (HID) {
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) {                        // a row: tile i >> 1, its upper or lower half
+            const int m = i >> 1, r = tm * 64 + m * 16 + g + 8 * (i & 1); float v[8], top = 0;
+            #pragma unroll
+            for (int j = 0; j < 8; ++j) { const float4 d = c[m][j >> 1]; const float u = i & 1 ? (j & 1 ? d.w : d.z) : (j & 1 ? d.y : d.x), z = fmaxf(clampc * tanhf(u / clampc), 0.0f); v[j] = bf16r(z * z, bf); top = fmaxf(top, v[j]); }
+            top = fmaxf(top, __shfl_xor_sync(0xffffffffu, top, 1)); top = fmaxf(top, __shfl_xor_sync(0xffffffffu, top, 2));
+            const uint32_t e = mx_scale(top); const float inv = mx_inverse(e); if (r >= T.n) continue;
+            const size_t at = (size_t)(T.a0 + r) * ys + wt * bR + wn * 32;
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) *(uint16_t *)(hc + at + 8 * j + 2 * t) = __nv_cvt_float2_to_fp8x2(make_float2(v[2 * j] * inv, v[2 * j + 1] * inv), __NV_SATFINITE, __NV_E4M3);
+            if (t == 0) hs[at / 32] = (uint8_t)e;
+        }
+        return;
     }
     #pragma unroll
     for (int i = 0; i < 16; ++i) {
@@ -147,10 +208,25 @@ __global__ void k_quant8(const float *x, uint8_t *code, uint32_t *scale, size_t 
     const float4 v = ((const float4 *)x)[wx * 32 + lane];
     float a = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
     for (int o = 4; o; o >>= 1) a = fmaxf(a, __shfl_xor_sync(0xffffffffu, a, o));
-    const uint32_t u = fbits(a * bitsf(0x3b124925u)); uint32_t e = a > 0 ? (u + 0x7FFFFFu) >> 23 : 127u; if (e > 254) e = 254;   // the next power of two
-    const float inv = ldexpf(1.0f, 127 - (int)e);
+    const uint32_t e = mx_scale(a); const float inv = mx_inverse(e);
     const uint32_t lo = __nv_cvt_float2_to_fp8x2(make_float2(v.x * inv, v.y * inv), __NV_SATFINITE, __NV_E4M3), hi = __nv_cvt_float2_to_fp8x2(make_float2(v.z * inv, v.w * inv), __NV_SATFINITE, __NV_E4M3);
     ((uint32_t *)code)[wx * 32 + lane] = lo | hi << 16;
     const uint32_t s = e | __shfl_down_sync(0xffffffffu, e, 8) << 8 | __shfl_down_sync(0xffffffffu, e, 16) << 16 | __shfl_down_sync(0xffffffffu, e, 24) << 24;
     if (lane == 0) scale[wx] = s;
+}
+// Floats as P_I16 takes them: a lane has four values, a warp four groups of 32; the groups' scales are floats. The bytes of 64
+// columns lie together, the 64 upper ones and then the 64 lower, which is a stage of the product. cols: a multiple of 128.
+__global__ void k_quant16(const float *x, uint8_t *code, float *scale, size_t n) {
+    const size_t wx = (size_t)blockIdx.x * (blockDim.x / 32) + (threadIdx.x >> 5); const int lane = threadIdx.x & 31; if (wx * 128 >= n) return;
+    const float4 v = ((const float4 *)x)[wx * 32 + lane];
+    float a = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
+    for (int o = 4; o; o >>= 1) a = fmaxf(a, __shfl_xor_sync(0xffffffffu, a, o));
+    const int e = max((int)(fbits(a) >> 23), 40) - 126 - 15;  // a < 2^(e + 15): a BF16 value's eight bits leave room for it below 32,768
+    const float s = bitsf((uint32_t)(e + 127) << 23), inv = bitsf((uint32_t)(127 - e) << 23);
+    const auto whole = [&](float f) { return min(max(__float2int_rn(f * inv), -32768), 32767); };
+    const int q[4] = {whole(v.x), whole(v.y), whole(v.z), whole(v.w)}; uint32_t up = 0, lo = 0;
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) { up |= (uint32_t)(q[i] >> 8 & 255) << 8 * i; lo |= (uint32_t)(q[i] & 255) << 8 * i; }
+    uint32_t *const o = (uint32_t *)(code + wx * 256 + (lane >> 4) * 128) + (lane & 15); o[0] = up; o[16] = lo;
+    if ((lane & 7) == 0) scale[wx * 4 + (lane >> 3)] = s;
 }
