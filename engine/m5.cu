@@ -2283,7 +2283,8 @@ struct Engine {
         m.S.xs[n] = l.cols; m.S.ys[n] = ys;
         L.end[n] = (n ? L.end[n - 1] : 0) + (l.rows + BT / 32 - 1) / (BT / 32) * (BT / 32); ++n;
     }
-    bool lin_width = false;                                  // --lin-width: a product kernel of fixed width for batches of 2, 3, 4, 8
+    bool lin_width = true;                                   // a product kernel of fixed width for batches of 1, 2, 3, 4, 8 (the default since it was measured:
+                                                             // the same bits, batches of 4 13.9 to 10.7 ms); --no-lin-width: the counted one
     void linsb(const LinSetB &S, int rows, bool fixed) {
         const dim3 gr(rows / (BT / 32), (S.P + LB - 1) / LB);
         if (fixed && S.P == 2) k_linsbt<2><<<gr, BT, 0, sm>>>(S); else if (fixed && S.P == 3) k_linsbt<3><<<gr, BT, 0, sm>>>(S);
@@ -2758,7 +2759,8 @@ int main(int argc, char **argv) {
         else if (a == "--bench-lin") bench_li = true;
         else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream (the default)
         else if (a == "--no-side-batch") e.side_batch = false;
-        else if (a == "--lin-width") e.lin_width = true;      // batches of 2, 3, 4, 8: the product kernel of fixed width
+        else if (a == "--lin-width") e.lin_width = true;      // batches of 1, 2, 3, 4, 8: the product kernel of fixed width (the default)
+        else if (a == "--no-lin-width") e.lin_width = false;
         else if (a == "--share-experts") e.share_exp = true;  // an expert several positions of a batch chose, read once
         else if (a == "--card-pick") e.pick_card = true;      // the first choice taken on the card
         else if (a == "--host-mask") e.card_mask = false;     // past aTOPK positions the indexer's choice by the host's sort, the attention outside the graphs, as before
