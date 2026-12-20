@@ -120,6 +120,7 @@ constexpr size_t eBYTES = e1c + e1s + e2c + e2s;
 constexpr int bB = 512, bDEF = 128;                           // the most positions of a prompt read in one batch (--batch-max), and without the switch
 constexpr int BT = 256;                                      // threads of a kernel that is one block per vector, row or head
 static_assert(nD % 32 == 0 && aOUT % 32 == 0 && fFF % 32 == 0 && mEH % 32 == 0 && mEL % 32 == 0 && mSH % 32 == 0, "activations are quantised in blocks of 32");
+static_assert(32 % iH == 0 && BT % iH == 0 && aKVG % 32 == 0 && iD % 32 == 0 && aKVG <= 256 && iD <= 256, "a warp a group of 256 values at most, an indexer's heads within a warp");
 static_assert(aHD % aKVG == 0 && gCONV >= 2 && mEK <= mE && nS >= 1, "key/value groups of 128, a convolution with a history");
 
 // ---------------------------------------------------------------- number formats
@@ -186,7 +187,23 @@ __host__ __device__ inline float sigm(float x) { return 1.0f / (1.0f + (float)ex
 __device__ __forceinline__ float silu(float x) { return x / (1.0f + (float)exp(-(double)x)); }
 
 // The sum of v over the block, in double, the same for every thread. sh: [blockDim.x].
+// -DM5_TREE_SUMS: a block's sum by a tree (the warp's 32 by shuffles, then the warps' sums in order) in place of one
+// chain of blockDim additions that every thread walked: a norm of 3,072 values took 5.4 us of which the chain was most.
+// The order of the additions is another one, so the last bit of a sum may differ: such a build is judged by the measure
+// of likeness, not by its bits. The block's size divides by 32.
+template <class T> __device__ __forceinline__ T tree_sum(T v, T *sh) {
+    for (int o = 16; o; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);   // every lane has the warp's sum, the same bits
+    if ((threadIdx.x & 31) == 0) sh[threadIdx.x >> 5] = v;
+    __syncthreads();
+    T s = 0;
+    for (unsigned i = 0; i < blockDim.x / 32; ++i) s += sh[i];
+    __syncthreads();
+    return s;
+}
 __device__ double block_sum(double v, double *sh) {
+#ifdef M5_TREE_SUMS
+    return tree_sum<double>(v, sh);
+#endif
     sh[threadIdx.x] = v;
     __syncthreads();
     double s = 0;
@@ -205,6 +222,9 @@ typedef float lin_t;
 typedef double lin_t;
 #endif
 template <class T> __device__ T block_sum_t(T v, T *sh) {
+#ifdef M5_TREE_SUMS
+    return tree_sum<T>(v, sh);
+#endif
     sh[threadIdx.x] = v;
     __syncthreads();
     T s = 0;
@@ -295,23 +315,26 @@ __global__ void k_mxfp8(const float *x, float *y, int n) {
 }
 // FP8 with one power-of-two scale per `group` values (key/value cache, indexer): scale = amax / 448 rounded up to a
 // power of two, q = E4M3(x / scale) (tools/m5_ref.py pow2_group_fp8). scaled: write q * scale, else q. sc: the scales,
-// or null. One thread per group. x may be q.
+// or null. A warp per group (launch with gridw(groups)). x may be q.
 // posp: the result is the row *posp of q (rows of n values), the token's place in a store of keys or values; the position
 // is read from the card so that the launch is the same for every token.
 // rown: the length of a row of q when x holds several positions' rows one after another (n is then all of them).
 __global__ void k_pow2fp8(const float *x, float *q, float *sc, int n, int group, int scaled, const int *posp, int rown = 0) {
-    const int g = blockIdx.x * blockDim.x + threadIdx.x; if (g * group >= n) return;
+    // A warp a group, a lane every 32nd value of it (group divides by 32): the largest magnitude is the same whatever
+    // the order it is found in, and each value is then quantised by itself, so the values are those of a thread a group.
+    const int g = blockIdx.x * (blockDim.x / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31; if (g * group >= n) return;   // a whole warp
     if (posp) q += (size_t)*posp * (rown ? rown : n);
     const float *p = x + (size_t)g * group; float *o = q + (size_t)g * group;
-    float amax = 0;
-    for (int i = 0; i < group; ++i) amax = fmaxf(amax, fabsf(p[i]));
+    float amax = 0, pv[8];                                   // group <= 256
+    for (int i = lane, k = 0; i < group; i += 32, ++k) { pv[k] = p[i]; amax = fmaxf(amax, fabsf(pv[k])); }
+    for (int w = 16; w; w >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, w));
     float s = amax / 448.0f;
     int e; const float m = frexpf(s, &e);
     if (m != 0.5f) s = ldexpf(1.0f, e);
     if (!(amax > 0)) s = 0;
     const float inv = s > 0 ? 1.0f / s : 0.0f;
-    for (int i = 0; i < group; ++i) { const float v = e4m3_rne(p[i] * inv); o[i] = scaled ? v * s : v; }
-    if (sc) sc[g] = s;
+    for (int i = lane, k = 0; i < group; i += 32, ++k) { const float v = e4m3_rne(pv[k] * inv); o[i] = scaled ? v * s : v; }
+    if (sc && lane == 0) sc[g] = s;
 }
 
 // ---------------------------------------------------------------- kernels: the matrix product
@@ -914,18 +937,19 @@ __global__ void k_amix(const float *V, const uint8_t *mask, const int *posp, con
     acc = 0; for (int k = 0; k < aMT; ++k) acc += part[k][d];
     o[h * aHD + d] = bf16r((float)acc, bf);
 }
-// logit[s] = sum_h relu(q_h . key_s) * w_h for the positions s < n, the heads in order. One thread per position.
+// logit[s] = sum_h relu(q_h . key_s) * w_h for the positions s < n, the heads in order. iH threads per position.
 __global__ void k_ilog(const float *q, const float *w, const float *keys, const int *posp, float *out) {
-    const int n = *posp + 1, i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
-    const float *k = keys + (size_t)i * iD;
-    float a = 0;
-    for (int h = 0; h < iH; ++h) {
-        lin_t d = 0;
-        for (int j = 0; j < iD; ++j) d += (lin_t)q[h * iD + j] * (lin_t)k[j];
-        float r = (float)d; r = r > 0 ? r : 0.0f;
-        a = h == 0 ? r * w[0] : a + r * w[h];
-    }
-    out[i] = a;
+    // A thread a position and head (the iH threads of a position side by side in a warp): each head's sum is the chain it
+    // was, and the heads' terms are added in the heads' order by the first of them, so the bits are those of one thread.
+    const int n = *posp + 1, u = blockIdx.x * blockDim.x + threadIdx.x, i = u / iH, h = u % iH, lane = threadIdx.x & 31;
+    const float *k = keys + (size_t)(i < n ? i : n - 1) * iD;   // past the last position: the last one again, never written
+    lin_t d = 0;
+    for (int j = 0; j < iD; ++j) d += (lin_t)q[h * iD + j] * (lin_t)k[j];
+    float r = (float)d; r = r > 0 ? r : 0.0f;
+    const float term = r * w[h];
+    float a = term;
+    for (int o = 1; o < iH; ++o) { const float t = __shfl_sync(0xffffffffu, term, (lane + o) & 31); if (h == 0) a = a + t; }
+    if (h == 0 && i < n) out[i] = a;
 }
 
 // ---------------------------------------------------------------- the host side: files
@@ -1445,6 +1469,7 @@ struct Engine {
 
     // ---- the forward pass
     static int grid(size_t n, int per = BT) { return (int)((n + per - 1) / per); }
+    static int gridw(size_t warps) { return grid(warps, BT / 32); }   // blocks of BT threads for a kernel that takes a warp a unit
     // y = W x. An FP8 linear takes its input MXFP8-quantised (the quantisation belongs to the linear, so it is keyed on
     // the weight's stored form, as the reference keys it on the presence of a scale). round: the result is a BF16 tensor.
     // The head's 262,144 logits are written on the card and brought over in one copy: a kernel that wrote them row by row
@@ -1495,19 +1520,19 @@ struct Engine {
         k_scale<<<1, BT, 0, sm>>>(iwb, iscale, nullptr, iH);
         float *key = B.IK + (size_t)pos * iD;
         if (kv_quant && fp8_idx) {                           // q stays as codes, its scale goes into the head's weight; the key is stored decoded
-            k_pow2fp8<<<1, BT, 0, sm>>>(iqb, iqb, iqs, iH * iD, iD, 0, nullptr);
+            k_pow2fp8<<<gridw(iH), BT, 0, sm>>>(iqb, iqb, iqs, iH * iD, iD, 0, nullptr);
             k_scale<<<1, BT, 0, sm>>>(iwb, 1.0f, iqs, iH);
-            k_pow2fp8<<<1, BT, 0, sm>>>(ikb, B.IK, nullptr, iD, iD, 1, dpos);
+            k_pow2fp8<<<1, 32, 0, sm>>>(ikb, B.IK, nullptr, iD, iD, 1, dpos);
         } else CK(cudaMemcpy(key, ikb, iD * sizeof(float), cudaMemcpyDeviceToDevice));
-        k_ilog<<<grid(abucket), BT, 0, sm>>>(iqb, iwb, B.IK, dpos, ilog);
+        k_ilog<<<grid((size_t)abucket * iH), BT, 0, sm>>>(iqb, iwb, B.IK, dpos, ilog);
     }
     void attention(Block &B, int pos) {                      // x -> u
         const int n = pos + 1;                               // the positions 0 .. pos are visible, the token's own included
         { MulSet m; madd(m, B.wq, x, aq, true); madd(m, B.wk, x, ak, true); madd(m, B.wv, x, av, true); mrun(m); }
         float *kc = B.K + (size_t)pos * aHD, *vc = B.V + (size_t)pos * aHD;
         if (kv_quant && fp8_kv) {
-            k_pow2fp8<<<grid(aHD / aKVG), BT, 0, sm>>>(ak, B.K, nullptr, aHD, aKVG, 1, dpos);
-            k_pow2fp8<<<grid(aHD / aKVG), BT, 0, sm>>>(av, B.V, nullptr, aHD, aKVG, 1, dpos);
+            k_pow2fp8<<<gridw(aHD / aKVG), BT, 0, sm>>>(ak, B.K, nullptr, aHD, aKVG, 1, dpos);
+            k_pow2fp8<<<gridw(aHD / aKVG), BT, 0, sm>>>(av, B.V, nullptr, aHD, aKVG, 1, dpos);
         } else {
             CK(cudaMemcpy(kc, ak, aHD * sizeof(float), cudaMemcpyDeviceToDevice)); CK(cudaMemcpy(vc, av, aHD * sizeof(float), cudaMemcpyDeviceToDevice));
         }
@@ -1630,8 +1655,8 @@ struct Engine {
     void attention_b(Block &B, int pos, int P) {             // x -> u
         { MulSetB m(P); maddb(m, B.wq, x, aq, true, aOUT); maddb(m, B.wk, x, ak, true, aHD); maddb(m, B.wv, x, av, true, aHD); mrunb(m); }
         if (kv_quant && fp8_kv) {
-            k_pow2fp8<<<grid((size_t)P * aHD / aKVG), BT, 0, sm>>>(ak, B.K, nullptr, P * aHD, aKVG, 1, dpos, aHD);
-            k_pow2fp8<<<grid((size_t)P * aHD / aKVG), BT, 0, sm>>>(av, B.V, nullptr, P * aHD, aKVG, 1, dpos, aHD);
+            k_pow2fp8<<<gridw((size_t)P * aHD / aKVG), BT, 0, sm>>>(ak, B.K, nullptr, P * aHD, aKVG, 1, dpos, aHD);
+            k_pow2fp8<<<gridw((size_t)P * aHD / aKVG), BT, 0, sm>>>(av, B.V, nullptr, P * aHD, aKVG, 1, dpos, aHD);
         } else {
             CK(cudaMemcpyAsync(B.K + (size_t)pos * aHD, ak, (size_t)P * aHD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
             CK(cudaMemcpyAsync(B.V + (size_t)pos * aHD, av, (size_t)P * aHD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
@@ -1639,7 +1664,7 @@ struct Engine {
         if (B.index == 1) {
             mulb(B.ik, x, ikb, true, P);
             k_lnorm<<<P, BT, 0, sm>>>(ikb, B.ikn_w, B.ikn_b, ikb, iD, ieps, bf);
-            if (kv_quant && fp8_idx) k_pow2fp8<<<grid(P), BT, 0, sm>>>(ikb, B.IK, nullptr, P * iD, iD, 1, dpos, iD);
+            if (kv_quant && fp8_idx) k_pow2fp8<<<gridw(P), BT, 0, sm>>>(ikb, B.IK, nullptr, P * iD, iD, 1, dpos, iD);
             else CK(cudaMemcpyAsync(B.IK + (size_t)pos * iD, ikb, (size_t)P * iD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
         }
         k_ascore<<<dim3(grid(abucket, BT / 32), P), BT, 0, sm>>>(aq, B.K, dpos, ascale, scores, ctx);
