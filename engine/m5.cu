@@ -770,6 +770,88 @@ __global__ void k_exp2(const EP *epp, const float *h, float *r) {
     r[row] = acc;
 }
 
+// THE SAME TWO PRODUCTS FOR 2 TO SP POSITIONS, AN EXPERT READ ONCE. Neighbouring positions choose many of the same
+// experts. The blocks are those of k_exp1 and k_exp2, a set a position; the work on an expert is done by the first
+// position that chose it, for all that did, and the others' blocks or warps end at once. Equal experts have equal places.
+// A position's sum gets the products it had, in the order it had them.
+constexpr int SP = 4;
+// For a warp: the slot of the expert at (p, k) in each position, -1 where it is not chosen; false if an earlier position has it.
+__device__ __forceinline__ bool exp_first(const EP *ep, int P, int p, int k, int *slot) {
+    const int lane = threadIdx.x & 31; const uint8_t *mine = ep[p].p[k]; bool first = true;
+    for (int q = 0; q < SP; ++q) {
+        const unsigned m = __ballot_sync(0xffffffffu, q < P && lane < mEK && ep[q].p[lane < mEK ? lane : 0] == mine);
+        slot[q] = m ? __ffs(m) - 1 : -1; if (m && q < p) first = false;
+    }
+    return first;
+}
+// fp4_word for every position that has the expert: the eight weights decoded once. x: where each position's inputs begin.
+__device__ __forceinline__ void fp4_words(lin_t *a, const int *slot, uint32_t q, float sc, const float4 *const *x, int at) {
+    lin_t w[8];
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) w[i] = (lin_t)(e2m1_val((q >> (4 * i)) & 15u) * sc);
+    #pragma unroll
+    for (int p = 0; p < SP; ++p) if (slot[p] >= 0) {
+        const float4 u = x[p][at], v = x[p][at + 1];
+        a[p] += w[0] * (lin_t)u.x; a[p] += w[1] * (lin_t)u.y; a[p] += w[2] * (lin_t)u.z; a[p] += w[3] * (lin_t)u.w;
+        a[p] += w[4] * (lin_t)v.x; a[p] += w[5] * (lin_t)v.y; a[p] += w[6] * (lin_t)v.z; a[p] += w[7] * (lin_t)v.w;
+    }
+}
+__global__ void k_exp1s(const EP *ep, int P, const float *z, float *h, int bf, int aq) {
+    __shared__ float v[SP][32]; __shared__ lin_t part[SP][32][ET];
+    const int k = blockIdx.x / (mEH / 32), row = threadIdx.x / ET, j = threadIdx.x % ET, r = (blockIdx.x % (mEH / 32)) * 32 + row;
+    int slot[SP]; if (!exp_first(ep, P, blockIdx.y, k, slot)) return;   // every warp of the block the same answer
+    const uint8_t *e = ep[blockIdx.y].p[k], *w = e + (size_t)r * (mEL / 2), *sc = e + e1c + (size_t)r * (mEL / 32);
+    const float4 *x[SP]; lin_t a[SP];
+    for (int p = 0; p < SP; ++p) { a[p] = 0; x[p] = (const float4 *)(z + (size_t)p * mEL); }
+    for (int g = j; g < mEL / 8; g += ET) fp4_words(a, slot, ((const uint32_t *)w)[g], e8m0_val(sc[g >> 2]), x, 2 * g);
+    for (int p = 0; p < SP; ++p) part[p][row][j] = a[p];
+    __syncthreads();
+    if (j == 0) for (int p = 0; p < SP; ++p) if (slot[p] >= 0) {   // from here on k_exp1's steps, a position at a time
+        lin_t t = 0; for (int i = 0; i < ET; ++i) t += part[p][row][i];
+        const float tn = (float)tanh((double)((float)t / clampc));
+        float y = clampc * tn;
+        y = y > 0 ? y : 0.0f;
+        v[p][row] = bf16r(y * y, bf);
+    }
+    __syncthreads();
+    if (j) return;
+    for (int p = 0; p < SP; ++p) if (slot[p] >= 0) {
+        float y = v[p][row];
+        if (aq) {
+            float amax = 0;
+            for (int i = 0; i < 32; ++i) amax = fmaxf(amax, fabsf(v[p][i]));
+            if (!(amax > 0)) y = 0;
+            else {
+                const float pp = amax * bitsf(0x3b124925u);
+                int ee; const float m = frexpf(pp, &ee);
+                int ex = m > 0.5f ? ee : ee - 1;
+                ex = ex < -127 ? -127 : ex > 127 ? 127 : ex;
+                const float s = ldexpf(1.0f, ex);
+                y = e4m3_rne(y / s) * s;
+            }
+        }
+        h[((size_t)p * mEK + slot[p]) * mEH + r] = y;
+    }
+}
+// k_exp2 in two launches: every expert's sum of a latent row, for each position that chose it, into part [P][mEL][mEK];
+// then each position's experts weighted and added in the order of their index.
+__global__ void k_exp2s(const EP *ep, int P, const float *h, float *part) {
+    const int row = blockIdx.x, k = threadIdx.x >> 5, lane = threadIdx.x & 31; int slot[SP];
+    if (!exp_first(ep, P, blockIdx.y, k, slot)) return;      // a whole warp
+    const uint8_t *e = ep[blockIdx.y].p[k] + e1c + e1s, *w = e + (size_t)row * (mEH / 2), *sc = e + e2c + (size_t)row * (mEH / 32);
+    const float4 *x[SP]; lin_t a[SP];
+    for (int p = 0; p < SP; ++p) { a[p] = 0; x[p] = (const float4 *)(h + ((size_t)p * mEK + (slot[p] < 0 ? 0 : slot[p])) * mEH); }
+    for (int g = lane; g < mEH / 8; g += 32) fp4_words(a, slot, ((const uint32_t *)w)[g], e8m0_val(sc[g >> 2]), x, 2 * g);
+    for (int p = 0; p < SP; ++p) if (slot[p] >= 0) { const lin_t t = warp_sum(a[p]); if (lane == 0) part[((size_t)p * mEL + row) * mEK + slot[p]] = (float)t; }
+}
+__global__ void k_exp2w(const EP *epp, const float *part, float *r) {
+    const int row = blockIdx.x * blockDim.x + threadIdx.x; if (row >= mEL) return;
+    const EP &ep = epp[blockIdx.y]; part += ((size_t)blockIdx.y * mEL + row) * mEK;
+    float acc = 0;
+    for (int i = 0; i < mEK; ++i) acc = acc + part[i] * ep.w[i];
+    r[(size_t)blockIdx.y * mEL + row] = acc;
+}
+
 // ---------------------------------------------------------------- kernels: feed-forward pieces
 // y = R(relu(c * tanh(h / c))^2), float32 at every step. h may be y.
 __global__ void k_relu2(const float *h, float *y, int n, int bf) {
@@ -1734,7 +1816,7 @@ struct Engine {
         qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(W * iD); iwb = card<float>(iH); ilog = card<float>(ctx + 4);   // read four at a time
         ihist = card<int>((size_t)grid(ctx, ISEG) * 3 * IBIN); isel = card<ISel>(3);
         rl = card<float>(mE); z = card<float>(W * mEL); zq = card<float>(W * mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(W * mEL); rn = card<float>(W * mEL);
-        routed = card<float>(W * nD); shared = card<float>(W * nD); hf = card<float>(W * nD); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>(W * mEK * mEH); dep = card<EP>(W); dpos = card<int>(1, true);
+        routed = card<float>(W * nD); shared = card<float>(W * nD); hf = card<float>(W * nD); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>(W * mEK * mEH); dep = card<EP>(W); epart = card<float>((size_t)SP * mEL * mEK); dpos = card<int>(1, true);
         { void *h = nullptr, *d = nullptr; const size_t rb = (W * mE * sizeof(float) + 63) / 64 * 64, eb = W * 128;   // a batch's router logits and tables
           CK(cudaHostAlloc(&h, rb + eb + 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
           hrl = (float *)h; drl = (float *)d; hep = (EP *)((uint8_t *)h + rb); dhep = (EP *)((uint8_t *)d + rb);
@@ -2001,8 +2083,7 @@ struct Engine {
             if (place_check) place_check_layer(B.layer, Q * mEK);
             if (act_quant) k_mxfp8<<<grid((size_t)Q * mEL), BT, 0, sm>>>(z, zq, Q * mEL); else CK(cudaMemcpyAsync(zq, z, (size_t)Q * mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
             if (P) dense_b(B, y, shared, P); else dense(B, y, shared);
-            k_exp1<<<dim3(mEK * (mEH / 32), Q), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant);
-            k_exp2<<<dim3(mEL, Q), 32 * mEK, 0, sm>>>(dep, ehall, r);
+            expert_products(Q);
             k_rms<<<Q, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);
             if (P) mulb(B.up, rn, routed, true, P); else mul(B.up, rn, routed, true);
             k_add<<<grid((size_t)Q * nD), BT, 0, sm>>>(routed, shared, u2, Q * nD);
@@ -2011,6 +2092,41 @@ struct Engine {
     }
     // A token's layer in two parts (--side). The first, before the mixer, inside the block's open graph: route, choice,
     // fork, the experts on the side. The second, after the mixer: the shared expert, the meeting, the sum and the write.
+    // The same for a batch of up to LB positions (--side-batch). share_exp (--share-experts): an expert that several of
+    // 2 to SP positions chose is read once for them.
+    bool side_batch = false, share_exp = false; float *epart = nullptr;
+    bool side_layer_b(const Block &B, int P) const { return side_on && side_batch && P <= LB && B.ffn == 2 && card_layer(true) && !place_check; }
+    void expert_products(int P) {
+        if (share_exp && P >= 2 && P <= SP) {
+            k_exp1s<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dep, P, zq, ehall, bf, act_quant);
+            k_exp2s<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dep, P, ehall, epart);
+            k_exp2w<<<dim3(grid(mEL), P), BT, 0, sm>>>(dep, epart, r);
+        } else {
+            k_exp1<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant);
+            k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dep, ehall, r);
+        }
+    }
+    void experts_fork_b(Block &B, int P) {                   // experts_fork for P positions
+        { MulSetB m(P); maddb(m, B.gate, shc, drc, false, mE); maddb(m, B.down, shc, z, true, mEL); mrunb(m); }
+        if (act_quant) k_mxfp8<<<grid((size_t)P * mEL), BT, 0, sm>>>(z, zq, P * mEL); else CK(cudaMemcpyAsync(zq, z, (size_t)P * mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+        CK(cudaEventRecord(ev_fork, sm)); CK(cudaStreamWaitEvent(side, ev_fork, 0));
+        std::swap(sm, side); std::swap(tq, tq2);             // what follows is issued on the side
+        k_pick<<<P, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, 1); k_place<<<1, mE, 0, sm>>>(pt, B.layer, dpix, dpw, P * mEK, dep, dfsrc, dfdst, dfn);
+        k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
+        expert_products(P);
+        k_rms<<<P, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);
+        mulb(B.up, rn, routed, true, P);
+        std::swap(sm, side); std::swap(tq, tq2);
+        CK(cudaEventRecord(ev_join, side)); ++nfork;
+    }
+    void experts_join_b(Block &B, int P) {
+        if (gopen()) {
+            read_norm_b(B.rd_f, B.norm_f, y, P); dense_b(B, y, shared, P);
+            CK(cudaStreamWaitEvent(sm, ev_join, 0));
+            k_add<<<grid((size_t)P * nD), BT, 0, sm>>>(routed, shared, u2, P * nD);
+            k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf);
+        }
+    }
     bool side_layer(const Block &B) const { return side_on && B.ffn == 2 && card_layer(false) && !place_check && (B.gdp || agraph || !guse); }
     void experts_fork(Block &B) {
         { MulSet m; madd(m, B.gate, shc, drc, false); madd(m, B.down, shc, z, true); mrun(m); }
@@ -2236,10 +2352,11 @@ struct Engine {
             if (gopen()) {
                 read_norm_b(B.rd_a, B.norm_a, x, P);
                 if (B.ffn == 2) read_norm_b(B.rd_s, B.norm_s, shc, P);
+                if (side_layer_b(B, P)) experts_fork_b(B, P);
                 tk(T_REST); if (B.gdp) gdp_b(B, P); else attention_b(B, pos, P); tk(B.gdp ? T_GDP : T_ATTN);
                 k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u, B.wr_a, B.ret_a, bf);
             }
-            if (B.ffn == 2) experts_b(B, P);
+            if (B.ffn == 2) { if (side_layer_b(B, P)) experts_join_b(B, P); else experts_b(B, P); }
             else if (B.ffn == 1 && gopen()) { read_norm_b(B.rd_f, B.norm_f, y, P); tk(T_REST); dense_b(B, y, u2, P); tk(T_DENSE); k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf); }
         }
         gclose();
@@ -2316,6 +2433,26 @@ struct Engine {
         CK(cudaGraphExecDestroy(ge)); CK(cudaGraphDestroy(g));
         const double us = 1e6 * best / R; total += us * per_token / 1e3;
         fprintf(stderr, "m5: bench %-34s %8.1f us  x %4d = %6.2f ms a token\n", what, us, per_token, us * per_token / 1e3);
+    }
+    // --bench-lin: the batched product by itself at 1, 2, 4 and 8 positions. The same kernel on rows that stay in the card's
+    // cache (the same few MB every launch), on one whole matrix, and on the matrices of all GDP blocks in turn, which no
+    // cache holds. If a position costs as much from the cache as from the memory, the memory is not what it waits for.
+    void bench_lin() {
+        std::vector<Block *> gs; for (Block &B : blocks) if (B.gdp) gs.push_back(&B);
+        const Lin &q = gs[0]->wq; const char *kn = q.kind == W_I8 ? "8 bits" : q.kind == W_BF16 ? "BF16" : q.kind == W_E4M3 ? "E4M3" : "FP4"; const double wb = q.kind == W_BF16 ? 2.0 : q.kind == W_I8 || q.kind == W_E4M3 ? 1.125 : 0.53;
+        fprintf(stderr, "m5: product: wq of a GDP block, %d x %d, %s\n", q.rows, q.cols, kn);
+        for (int c = 0; c < 4; ++c) {
+            const int rows = c == 0 ? std::min(256, q.rows) : c == 1 ? std::min(2048, q.rows) : q.rows; const size_t nb = c == 3 ? gs.size() : 1; const double mac = (double)rows * q.cols * nb; double at[4];
+            for (int i = 0; i < 4; ++i) {
+                const int P = 1 << i; char nm[64]; snprintf(nm, sizeof nm, "product, %d rows x %zu, %d positions", rows, nb, P); double t = 0;
+                bench1(nm, 1, t, [&] { for (size_t b = 0; b < nb; ++b) {
+                    const Lin &l = gs[b]->wq; LinSetB S = {}; S.P = P; S.L.n = 1; S.L.w[0] = l.w; S.L.sc[0] = l.sc; S.L.x[0] = x; S.L.y[0] = qkv; S.L.kind[0] = l.kind; S.L.cols[0] = l.cols; S.L.bf[0] = bf; S.L.end[0] = rows; S.xs[0] = l.cols; S.ys[0] = gC;
+                    k_linsb<<<grid(rows, BT / 32), BT, 0, sm>>>(S); } });
+                at[i] = t * 1e3;
+            }
+            fprintf(stderr, "m5: product of %d rows x %zu blocks (%.1f MB): %.1f, %.1f, %.1f, %.1f us at 1, 2, 4, 8 positions; a position more %.2f us = %.2f T multiplications/s\n", rows, nb, mac * wb / 1e6, at[0], at[1], at[2], at[3],
+                (at[2] - at[0]) / 3, mac / ((at[2] - at[0]) / 3) / 1e6);
+        }
     }
     // --bench-choice: the indexer's choice by itself at several depths, on made scores with many equal ones, against the host's stable sort.
     void bench_choice() {
@@ -2511,7 +2648,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
-    std::vector<int> prompt; std::string dump, release; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, round_test = false, row = false, warm = false;
+    std::vector<int> prompt; std::string dump, release; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, round_test = false, row = false, warm = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
@@ -2552,6 +2689,9 @@ int main(int argc, char **argv) {
         else if (a == "--row") row = true;                   // the token's kernels in one row and the host's choice of experts: what the default is checked against
         else if (a == "--step") e.rstep = true;              // the default since step 21
         else if (a == "--bench-choice") bench_ch = true;
+        else if (a == "--bench-lin") bench_li = true;
+        else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream
+        else if (a == "--share-experts") e.share_exp = true;  // an expert several positions of a batch chose, read once
         else if (a == "--card-pick") e.pick_card = true;      // the first choice taken on the card
         else if (a == "--host-mask") e.card_mask = false;     // past aTOPK positions the indexer's choice by the host's sort, the attention outside the graphs, as before
         else if (a == "--warm-graphs") warm = true;          // the token's graphs captured before the prompt (the server does it at its start)
@@ -2579,6 +2719,7 @@ int main(int argc, char **argv) {
     e.setup((int)prompt.size() + std::max(greedy, 0)); if (warm) e.warm_graphs();
     const auto t1 = std::chrono::steady_clock::now();
     if (round_test) e.round_test(prompt, dump); else e.forward(prompt, dump, all_logits);
+    if (bench_li) { e.bench_lin(); return 0; }
     if (bench_ch) { e.bench_choice(); return 0; }
     if (do_bench) { e.bench(); return 0; }
     const long long miss_p = e.emiss, hit_p = e.ehit;        // the host's fetches up to the end of the prompt
