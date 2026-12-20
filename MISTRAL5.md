@@ -974,3 +974,19 @@ load, and the 8-bit head on the best 64): 298 us against the full head's 616 us 
 and 16 us, the 8-bit rows and the pick 5 us. The same first choice as the full head in 99.81 % (conv), 99.51 % (prose)
 and 99.92 % (struct) of the drafts, and words a round unchanged to two places on all three answers (prose 1.87 to 1.88
 at n = 2). The chance of each draft against how often it stood is in the log of the slot (part d's table).
+
+**Writing with drafts, first version** (`--spec`: the drafter a step at a time with the screened head, the copy of
+earlier text, the drafts a round by expected tokens a millisecond; the window's head still a row at a time with the
+logits to the host; each part waited for by itself). The same text as without drafts in all six runs. Tokens/s from the
+first written token to the last, without drafts and with:
+
+| text | without | with | words a round | ms a round: drafter, screened head, batch, head, pick, rows, rest |
+|---|---|---|---|---|
+| conv (0.6) | 150.7 | 126.6 | 1.63 | 0.80, 0.71, 8.30, 0.97, 0.54, 0.16, 1.39 (12.87) |
+| prose (0.6) | 157.4 | 125.3 | 1.38 | 0.73, 0.61, 7.30, 0.73, 0.51, 0.11, 1.06 (11.05) |
+| struct | 150.4 | 214.2 | 3.55 | 1.47, 1.08, 9.73, 2.50, 0.27, 0.78, 0.73 (16.55) |
+
+Struct without the copy 215.7, with 3 drafts always 213.9. The window of two rows was taken once in every run: its
+first use captured its graphs (95 to 130 ms), the rule's cost of it stayed there and it never took it again. On struct
+the round grows from 15.5 ms (positions 1,300 to 2,600) to 16.9 ms (5,400 to 6,700): the drafter's steps and rows
+1.3 + 0.7 to 1.7 + 1.0 ms, the batch 9.4 to 10.2 ms.
