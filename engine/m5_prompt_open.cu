@@ -28,7 +28,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 3) { fprintf(stderr, "m5_prompt_open <packed dir> <file of ids> [longest]\n"); return 1; }
     std::vector<int> ids; { std::ifstream f(argv[2]); std::string s((std::istreambuf_iterator<char>(f)), {}); for (char *p = strtok(&s[0], ", \r\n\t"); p; p = strtok(nullptr, ", \r\n\t")) ids.push_back(atoi(p)); }
-    const int T = (int)ids.size(), R = argc > 3 ? atoi(argv[3]) : 32768, R0 = std::min(R, 16384), N = 64, M = 160; static Engine e; e.lock_experts = e.map_experts = e.card_experts = e.side_on = e.side_pick = true; CK(cudaSetDeviceFlags(cudaDeviceMapHost)); e.load(argv[1], "", false); e.setup(std::max(T, R) + M + 64);
+    const int T = (int)ids.size(), R = argc > 3 ? atoi(argv[3]) : 32768, R0 = std::min(R, 16384), N = 64, M = 160, LONG = getenv("M5_LONG") ? atoi(getenv("M5_LONG")) : 0; const char *just = getenv("M5_JUST"); const auto want = [&](const char *w) { return !just || strstr(just, w); }; static Engine e; e.lock_experts = e.map_experts = e.card_experts = e.side_on = e.side_pick = true; CK(cudaSetDeviceFlags(cudaDeviceMapHost)); e.load(argv[1], "", false); e.setup(std::max({T, R, LONG}) + M + 64);
     const auto now = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }; const auto mid = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; }; bool ok = true;
     const auto top = [&] { int b = 0; for (int i = 1; i < nV; ++i) if (e.hlogits[i] > e.hlogits[b]) b = i; return b; };
     LongRead r(e); const double p0 = now(); if (!r.prepare(R)) die("the long read cannot be prepared"); const double p1 = now(); r.warm(); const double p2 = now(); size_t fr, all; CK(cudaMemGetInfo(&fr, &all));
@@ -36,7 +36,7 @@ int main(int argc, char **argv) {
     // the experts' use from a short text, then the rest of the places filled: what a server that has answered something has
     { std::vector<int> a(ids.begin(), ids.begin() + std::min(T, 512)); e.forward(a, "", false); e.places_side(false); for (int x = 0; x < mE; ++x) for (const Block &B : e.blocks) if (B.ffn == 2 && e.eplace[B.layer][x] < 0) { int free = 0; for (int i = 0; i < e.etot && !free; ++i) free = e.eowner_l[i] < 0; if (free) (void)e.expert_place(B.layer, x); } CK(cudaDeviceSynchronize()); }
     const Places start = places_of(e); r.warm(); { const Places b = places_of(e); const bool same = b.l == start.l && b.x == start.x && b.used == start.used && b.clock == start.clock; printf("a short read of nothing leaves the places, their use and the clock %s\n", same ? "as they were" : "CHANGED"); ok = ok && same; }
-    for (const int n : {1024, 8192, 16384, 24576, 32768}) if (n <= R) { if (!r.open(n, n)) die("the long read cannot be opened"); printf("%6d positions a piece: %d of %d places lent, the widest layer brings %d experts\n", n, r.loan.n, e.etot + r.loan.n, r.feed.room); r.close(); }
+    if (want("lend")) for (const int n : {1024, 8192, 16384, 24576, 32768}) if (n <= R) { if (!r.open(n, n)) die("the long read cannot be opened"); printf("%6d positions a piece: %d of %d places lent, the widest layer brings %d experts\n", n, r.loan.n, e.etot + r.loan.n, r.feed.room); r.close(); }
     const char *const names[3] = {"all fetched first", "fetched behind", "fetched as needed"};
     struct One { double open, read, close, first, tokens; std::vector<int> reply; std::vector<float> end; };
     const auto one = [&](const std::vector<int> &t, int way) { One o; places_as(e, start); e.reset(); CK(cudaDeviceSynchronize()); const double a = now(); double b = a, c = a, d = a;
@@ -54,21 +54,37 @@ int main(int argc, char **argv) {
         fflush(stdout);
     };
     const auto text = [&](int n) { std::vector<int> t(n); for (int i = 0; i < n; ++i) t[i] = ids[i % T]; return t; };   // past the text's end it begins again
-    { const One c = one(text(R0), 0); printf("the first long read of this process, %d positions: open %.2f, read %.1f, close %.1f: %.1f ms to the first token = %.0f tokens/s\n", R0, c.open, c.read, c.close, c.first, R0 * 1e3 / c.first); fflush(stdout); }
-    for (const int n : {256, 320, 384, 512, 2048}) line(text(n), 3, n == 2048);
-    for (const int n : {8192, 16384, 16472, 24576, 32768}) if (n <= R) line(text(n), 3, n == 16384);
+    if (want("first")) { const One c = one(text(R0), 0); if (getenv("M5_DUMP")) { FILE *f = fopen(getenv("M5_DUMP"), "wb"); fwrite(c.end.data(), 4, c.end.size(), f); fwrite(c.reply.data(), 4, c.reply.size(), f); fclose(f); } printf("the first long read of this process, %d positions: open %.2f, read %.1f, close %.1f: %.1f ms to the first token = %.0f tokens/s\n", R0, c.open, c.read, c.close, c.first, R0 * 1e3 / c.first); fflush(stdout); }
+    if (want("lines")) for (const int n : {256, 320, 384, 512, 2048}) line(text(n), 3, n == 2048);
+    if (want("lines")) for (const int n : {8192, 16384, 16472, 24576, 32768}) if (n <= R) line(text(n), 3, n == 16384);
     // one piece, two and three of the same text by prompt(): the same last logits and the same reply, and what a piece costs
-    for (const int wide : {R, R / 2, (R + 2) / 3 / bR * bR + bR}) {
+    if (want("pieces")) for (const int wide : {R, R / 2, (R + 2) / 3 / bR * bR + bR}) {
         static std::vector<float> end; static std::vector<int> said; const int was = r.widest; r.widest = wide; std::vector<double> t; bool same = true; const std::vector<int> x = text(R);
         for (int k = 0; k < 3; ++k) { places_as(e, start); e.reset(); CK(cudaDeviceSynchronize()); const double a = now(); if (!r.prompt(x, LongRead::ALL_FIRST)) die("the long read cannot be opened"); t.push_back(now() - a); std::vector<float> l(e.hlogits, e.hlogits + nV); std::vector<int> o{top()}; while ((int)o.size() < M) { e.forward({o.back()}, "", false); o.push_back(top()); } if (end.empty()) { end = l; said = o; } same = same && l == end && o == said; }
         r.widest = was; ok = ok && same; printf("%d positions in %d pieces: %.1f ms to the first token = %.0f tokens/s; %s\n", R, (R + wide - 1) / wide, mid(t), R * 1e3 / mid(t), same ? "the same logits and reply" : "ANOTHER REPLY"); fflush(stdout);
     }
-    {   // where the widest piece's time goes, with the sum the parts had by themselves (ms; 0: not measured by itself)
+    if (want("parts")) {   // where the widest piece's time goes, with the sum the parts had by themselves (ms; 0: not measured by itself)
         const double alone[LongRead::S_N] = {0, 48.7, 8.60 * 32, 49.3, 189, 5.0, 0.75 * 32, 0, 13.7, 53.4, 0, 0, 7.4, 0, 0, 9.0}; const std::vector<int> t = text(R0); std::vector<std::vector<double>> v; std::vector<double> whole, host;
         for (int k = 0; k < 4; ++k) { places_as(e, start); e.reset(); if (!r.open(LongRead::whole(R0), R0)) die("the long read cannot be opened"); r.stamps = true; const double a = now(); r.piece(t.data(), LongRead::whole(R0), false, nullptr); CK(cudaDeviceSynchronize()); whole.push_back(now() - a); host.push_back(r.host_ms); r.stamps = false; v.push_back(r.parts()); r.close(); }
         double sum = 0; printf("where %d positions' time goes, the median of four, with a mark on the card after every part (%.1f ms in all; %.1f of it the host gathers the embedding and the card has nothing to do):\n", R0, mid(whole), mid(host));
         for (int k = 0; k < LongRead::S_N; ++k) { std::vector<double> x; for (const auto &w : v) x.push_back(w[k]); const double m = mid(x); sum += m; printf("  %-24s %7.1f", LongRead::part_name(k), m); if (alone[k] > 0) printf("   by itself %6.1f, so %+6.1f", alone[k], m - alone[k]); printf("\n"); }
         printf("  %-24s %7.1f\n", "the sum", sum); fflush(stdout);
+    }
+    if (LONG) {   // M5_LONG positions in pieces of R, everything fetched first: ms a piece and a part, and the same bits as pieces of R / 2
+        const int n = LongRead::whole(LONG); std::vector<int> x(LONG); for (int i = 0; i < LONG; ++i) x[i] = ids[i % T];
+        const auto run = [&](int wide, std::vector<std::vector<double>> *pp, std::vector<double> *each, std::vector<int> &said, std::vector<float> &end) {
+            places_as(e, start); e.reset(); CK(cudaDeviceSynchronize()); const double a = now(); if (!r.open(std::min(wide, n), n)) die("the long read cannot be opened"); const int lent = r.loan.n;
+            for (int s = 0; s < n; s += wide) { const int k = std::min(wide, n - s); const double b = now(); r.stamps = pp != nullptr; r.piece(x.data() + s, k, false, nullptr, s + k == n); CK(cudaDeviceSynchronize()); if (each) each->push_back(now() - b); if (pp) { r.stamps = false; pp->push_back(r.parts()); } }
+            r.close(LongRead::ALL_FIRST); if (LONG > n) e.forward(std::vector<int>(x.begin() + n, x.end()), "", false); const double t = now() - a;
+            end.assign(e.hlogits, e.hlogits + nV); said.assign(1, top()); while ((int)said.size() < M) { e.forward({said.back()}, "", false); said.push_back(top()); } return std::make_pair(t, lent); };
+        std::vector<int> s1, s2; std::vector<float> e1, e2; std::vector<double> t; (void)run(R, nullptr, nullptr, s1, e1); int lent = 0; std::vector<double> each;
+        for (int k = 0; k < 3; ++k) { each.clear(); const auto o = run(R, nullptr, &each, s1, e1); t.push_back(o.first); lent = o.second; }
+        printf("%d positions in pieces of %d, all fetched first: %.1f ms to the first token = %.0f tokens/s (of three; the last pieces %.1f and %.1f ms); %d places lent\n", LONG, R, mid(t), LONG * 1e3 / mid(t), each.front(), each.back(), lent);
+        std::vector<std::vector<double>> pp; (void)run(R, &pp, nullptr, s2, e2); const bool same1 = s2 == s1 && e2 == e1;
+        printf("where the time goes, piece by piece (ms; one run with a mark after every part):\n"); for (int k = 0; k < LongRead::S_N; ++k) { printf("  %-24s", LongRead::part_name(k)); for (const auto &w : pp) printf(" %8.1f", w[k]); printf("\n"); }
+        std::vector<int> s3; std::vector<float> e3; const auto o = run(R / 2, nullptr, nullptr, s3, e3); const bool same2 = s3 == s1 && e3 == e1; int eq = 0; while (eq < M && s3[eq] == s1[eq]) ++eq;
+        printf("in pieces of %d: %.1f ms = %.0f tokens/s; %s, the first %d of %d tokens the same; with marks: %s\n", R / 2, o.first, LONG * 1e3 / o.first, same2 ? "the same logits and reply" : "OTHER LOGITS", eq, M, same1 ? "the same" : "OTHER");
+        ok = ok && same1 && same2; fflush(stdout);
     }
     places_as(e, start); r.destroy(); e.reset(); const std::vector<int> a(ids.begin(), ids.begin() + 64); e.forward(a, "", false); const std::vector<float> h(e.hlogits, e.hlogits + nV); e.reset(); e.forward(a, "", false); const bool same = !memcmp(h.data(), e.hlogits, (size_t)nV * 4);
     long long bad = 0, full = 0; std::vector<uint8_t> bk(eBYTES); e.places_side(false); CK(cudaDeviceSynchronize()); for (int i = 0; i < e.etot; ++i) if (e.eowner_l[i] >= 0) { ++full; CK(cudaMemcpy(bk.data(), e.eslot(i), eBYTES, cudaMemcpyDeviceToHost)); bad += e.eplace[e.eowner_l[i]][e.eowner_e[i]] != i || memcmp(bk.data(), e.elock[e.eowner_l[i]] + (size_t)e.eowner_e[i] * eBYTES, eBYTES) != 0; }
