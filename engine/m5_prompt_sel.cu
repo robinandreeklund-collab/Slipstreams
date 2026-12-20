@@ -33,7 +33,9 @@ int main() {
         float *ds; int *a, *b; CK(cudaMalloc(&ds, s.size() * 4)); CK(cudaMalloc(&a, (size_t)R * aTOPK * 4)); CK(cudaMalloc(&b, (size_t)R * aTOPK * 4));
         CK(cudaMemcpy(ds, s.data(), s.size() * 4, cudaMemcpyHostToDevice)); CK(cudaMemset(a, 0xFF, (size_t)R * aTOPK * 4)); CK(cudaMemset(b, 0xFF, (size_t)R * aTOPK * 4));
         k_iselect<<<R, 256>>>(ds, pos0, stride, a); k_iselect2<<<R, 256>>>(ds, pos0, stride, b); CK(cudaDeviceSynchronize());
-        int *c3; CK(cudaMalloc(&c3, (size_t)R * aTOPK * 4)); CK(cudaMemset(c3, 0xFF, (size_t)R * aTOPK * 4)); k_iselect3<<<R, 256>>>(ds, pos0, stride, c3); CK(cudaDeviceSynchronize()); std::vector<int> h3((size_t)R * aTOPK); CK(cudaMemcpy(h3.data(), c3, h3.size() * 4, cudaMemcpyDeviceToHost)); CK(cudaFree(c3));
+        int *c3; CK(cudaMalloc(&c3, (size_t)R * aTOPK * 4)); CK(cudaMemset(c3, 0xFF, (size_t)R * aTOPK * 4)); k_iselect3<<<R, 256>>>(ds, pos0, stride, c3); CK(cudaDeviceSynchronize()); std::vector<int> h3((size_t)R * aTOPK); CK(cudaMemcpy(h3.data(), c3, h3.size() * 4, cudaMemcpyDeviceToHost));
+        bool sameT = true; for (int th : {512, 1024}) { CK(cudaMemset(c3, 0xFF, (size_t)R * aTOPK * 4)); if (th == 512) k_iselectT<512><<<R, 512>>>(ds, pos0, stride, c3); else k_iselectT<1024><<<R, 1024>>>(ds, pos0, stride, c3); CK(cudaDeviceSynchronize()); std::vector<int> hT(h3.size()); CK(cudaMemcpy(hT.data(), c3, hT.size() * 4, cudaMemcpyDeviceToHost)); sameT = sameT && hT == ha; }
+        CK(cudaFree(c3));
         std::vector<int> ha((size_t)R * aTOPK), hb(ha.size()); CK(cudaMemcpy(ha.data(), a, ha.size() * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(hb.data(), b, hb.size() * 4, cudaMemcpyDeviceToHost));
         int sorted_bad = 0;
         for (int j = 0; j < R; ++j) {
@@ -42,18 +44,18 @@ int main() {
             std::stable_sort(o.begin(), o.end(), [&](int x, int y) { return key(x) > key(y); }); o.resize(aTOPK); std::sort(o.begin(), o.end());
             sorted_bad += memcmp(o.data(), hb.data() + (size_t)j * aTOPK, aTOPK * 4) != 0;
         }
-        const bool same = ha == hb, same3 = ha == h3; ok = ok && same && same3 && !sorted_bad;
-        printf("kind %d, rows of %d to %d keys: k_iselect2 %s k_iselect, k_iselect3 %s; %d of %d rows other than the host's stable sort\n", kind, pos0 + 1, top, same ? "the same as" : "OTHER THAN", same3 ? "the same" : "OTHER", sorted_bad, R);
+        const bool same = ha == hb, same3 = ha == h3; ok = ok && same && same3 && sameT && !sorted_bad;
+        printf("kind %d, rows of %d to %d keys: k_iselect2 %s k_iselect, k_iselect3 %s, with 512 and 1,024 threads %s; %d of %d rows other than the host's stable sort\n", kind, pos0 + 1, top, same ? "the same as" : "OTHER THAN", same3 ? "the same" : "OTHER", sameT ? "the same" : "OTHER", sorted_bad, R);
         CK(cudaFree(ds)); CK(cudaFree(a)); CK(cudaFree(b));
     }
     for (const int N : {16384, 32768, 65536}) {   // a step of 256 positions with N keys each, made-up scores of a text's spread
         const int P = 256, pos0 = N - P, stride = N; std::vector<float> s((size_t)P * stride); std::normal_distribution<float> nd(0, 1); for (float &v : s) v = std::round(nd(g) * 512) / 512;
         float *ds; int *a; CK(cudaMalloc(&ds, s.size() * 4)); CK(cudaMalloc(&a, (size_t)P * aTOPK * 4)); CK(cudaMemcpy(ds, s.data(), s.size() * 4, cudaMemcpyHostToDevice));
-        cudaEvent_t e0, e1; CK(cudaEventCreate(&e0)); CK(cudaEventCreate(&e1)); float t[4];
-        const auto go = [&](int w) { if (w == 3) k_iselect3<<<P, 256>>>(ds, pos0, stride, a); else if (w == 2) k_iselect2<false><<<P, 256>>>(ds, pos0, stride, a); else if (w) k_iselect2<<<P, 256>>>(ds, pos0, stride, a); else k_iselect<<<P, 256>>>(ds, pos0, stride, a); };
-        for (int w = 0; w < 4; ++w) { for (int k = 0; k < 3; ++k) go(w);
+        cudaEvent_t e0, e1; CK(cudaEventCreate(&e0)); CK(cudaEventCreate(&e1)); float t[6];
+        const auto go = [&](int w) { if (w == 4) k_iselectT<512><<<P, 512>>>(ds, pos0, stride, a); else if (w == 5) k_iselectT<1024><<<P, 1024>>>(ds, pos0, stride, a); else if (w == 3) k_iselect3<<<P, 256>>>(ds, pos0, stride, a); else if (w == 2) k_iselect2<false><<<P, 256>>>(ds, pos0, stride, a); else if (w) k_iselect2<<<P, 256>>>(ds, pos0, stride, a); else k_iselect<<<P, 256>>>(ds, pos0, stride, a); };
+        for (int w = 0; w < 6; ++w) { for (int k = 0; k < 3; ++k) go(w);
             CK(cudaEventRecord(e0)); for (int k = 0; k < 20; ++k) go(w); CK(cudaEventRecord(e1)); CK(cudaEventSynchronize(e1)); CK(cudaEventElapsedTime(&t[w], e0, e1)); t[w] /= 20; }
-        printf("%6d keys, a step of %d positions: k_iselect %.3f ms, k_iselect2 %.3f ms (%.2f times), of which its digits %.3f and the output %.3f; k_iselect3 %.3f ms (%.2f times k_iselect)\n", N, P, t[0], t[1], t[0] / t[1], t[2], t[1] - t[2], t[3], t[0] / t[3]);
+        printf("%6d keys, a step of %d positions: k_iselect %.3f ms, k_iselect2 %.3f ms (%.2f times), of which its digits %.3f and the output %.3f; k_iselect3 %.3f ms (%.2f times k_iselect); k_iselect with 512 threads %.3f (%.2f times), 1,024 %.3f (%.2f times)\n", N, P, t[0], t[1], t[0] / t[1], t[2], t[1] - t[2], t[3], t[0] / t[3], t[4], t[0] / t[4], t[5], t[0] / t[5]);
         CK(cudaFree(ds)); CK(cudaFree(a));
     }
     printf(ok ? "PASSED\n" : "FAILED\n"); return ok ? 0 : 1;

@@ -77,6 +77,44 @@ __global__ void k_iselect(const float *score, int pos0, int stride, int *ids) {
         over += __popc(mo); same += __popc(me);
     }
 }
+// k_iselectT<TH>: k_iselect with TH threads a block (256, 512 or 1024) and nothing else changed: the same ids in the same order.
+template <int TH>
+__global__ void __launch_bounds__(TH) k_iselectT(const float *score, int pos0, int stride, int *ids) {
+    constexpr int W = TH / 32, PER = 2048 / TH;
+    __shared__ int hist[2048]; __shared__ int cnt[W][2]; __shared__ uint32_t sT; __shared__ int sneed; __shared__ int part[TH];
+    const int t = threadIdx.x, wi = t >> 5, lane = t & 31, n = pos0 + blockIdx.x + 1; if (n <= aTOPK) return;
+    score += (size_t)blockIdx.x * stride; ids += (size_t)blockIdx.x * aTOPK;
+    const auto order = [](float f) { const uint32_t b = fbits(f + 0.0f); return b >> 31 ? ~b : b | 0x80000000u; };
+    uint32_t T = 0; int need = aTOPK;
+    #pragma unroll 1
+    for (int d = 0; d < 3; ++d) {
+        const int sh = d == 0 ? 21 : d == 1 ? 10 : 0, bits = d == 2 ? 10 : 11; const uint32_t above = d == 0 ? 0u : ~0u << (sh + bits);
+        for (int i = t; i < 2048; i += TH) hist[i] = 0;
+        __syncthreads();
+        for (int i = t; i < n; i += TH) { const uint32_t u = order(score[i]); if (((u ^ T) & above) == 0) atomicAdd(&hist[u >> sh & ((1u << bits) - 1)], 1); }
+        __syncthreads();
+        int mine = 0; for (int i = 0; i < PER; ++i) mine += hist[t * PER + i];
+        part[t] = mine; __syncthreads();
+        if (t == 0) {
+            int left = need, a = TH - 1; while (left > part[a]) left -= part[a--];
+            int x = a * PER + PER - 1; while (left > hist[x]) left -= hist[x--];
+            sT = T | (uint32_t)x << sh; sneed = left;
+        }
+        __syncthreads(); T = sT; need = sneed; __syncthreads();
+    }
+    const int rows = (n + 31) / 32, each = (rows + W - 1) / W, r0 = wi * each, r1 = min(r0 + each, rows); int over = 0, same = 0;
+    for (int r = r0; r < r1; ++r) { const int i = r * 32 + lane; const uint32_t u = i < n ? order(score[i]) : 0u; over += __popc(__ballot_sync(0xffffffffu, i < n && u > T)); same += __popc(__ballot_sync(0xffffffffu, i < n && u == T)); }
+    if (lane == 0) { cnt[wi][0] = over; cnt[wi][1] = same; }
+    __syncthreads();
+    over = same = 0; for (int i = 0; i < wi; ++i) { over += cnt[i][0]; same += cnt[i][1]; }
+    const uint32_t before = (1u << lane) - 1;
+    for (int r = r0; r < r1; ++r) {
+        const int i = r * 32 + lane; const uint32_t u = i < n ? order(score[i]) : 0u, mo = __ballot_sync(0xffffffffu, i < n && u > T), me = __ballot_sync(0xffffffffu, i < n && u == T);
+        const int o = over + __popc(mo & before), e = same + __popc(me & before);
+        if (i < n && (u > T || (u == T && e < need))) ids[o + min(e, need)] = i;
+        over += __popc(mo); same += __popc(me);
+    }
+}
 // k_iselect3: k_iselect's digits, then the ids written in one pass over the row in place of two: the block takes 256
 // scores at a time, a row of 32 a warp, and each warp's place comes from the counts of the warps before it in that step
 // and of the steps before (kept by every thread alike). The same ids in the same order as k_iselect.
