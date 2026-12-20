@@ -262,6 +262,64 @@ of half a point can be read.
 A token's 18.6 ms (with the clocks 22): GDP 5.8 (six products in 3.7, state 1.6, out 0.6), routers 3.8, expert
 products 3.3, rest 2.9, attention 2.3, shared experts 2.1, experts to the card 1.2, head 0.8, dense 0.5.
 
+### Step 8: the products read their rows in words (2026-12-20, 03:17 to 03:29)
+
+A warp a row; a thread loads four E4M3 or BF16 weights, or eight FP4 ones, in one word with the inputs beside them,
+and a row's sum is 32 parts added by a fixed tree. All linear products and both products of the experts.
+
+| Check | Result |
+|---|---|
+| Tiny model against the reference, both builds | 212 tensors within 1e-4, the same greedy tokens |
+| Real model, 912 tokens, rounding off | 912 of 912, KLD 0.00000; logits within 1.1e-3 (relative 3.4e-5) |
+| Rounding on, by the rule | 912 tokens 95.37 % mean of five (span 94.63 to 95.50); 2,645 tokens 98.17 % mean of two (the pair 98.26): accepted |
+| Writing, four prompts, 64 tokens, two rounds | median 57.7 tokens/s, 54.8 to 58.4 (step 7: 53.7; forecast 62 to 80, not reached) |
+
+The forecast assumed that the products were held back by the number of loads a weight; reading in words gave 7 %,
+so they are not. Measured the same night: a small kernel inside a graph costs 0.8 microseconds on the card, so the
+1,100 kernels of a token are 1 to 2 ms; and seen from the host a token of 18 ms is 14 ms of waiting for the card and
+1 to 2 ms of choosing, placing and bringing experts. A token has 0 to 15 % chance of needing no expert brought, and
+brings to 4 to 12 of its 28 layers.
+
+## The rule for a build (2026-12-20)
+
+With the model's rounding on, a changed order of addition moves first choices at positions where two tokens are
+nearly tied, in the reference as in the engine. What the reference does against itself is therefore the floor.
+
+**The floor.** The reference was run over the 912-token text with 1, 2, 4, 8 and 16 threads. The thread counts fall
+in two groups that share orders of addition: 1 against 2 agree at 97.59 %, and 4, 8 and 16 among themselves at 96.82
+to 98.03 %. Only the six pairs between the groups are independent draws:
+
+| Text | Independent pairs | Equal first choices | KLD mean |
+|---|---|---|---|
+| 912 tokens, forced (`tools/m5_measure_text.txt`) | 6 | 94.63 to 95.50 %, mean 95.16 | 0.00846 to 0.01074 |
+| 2,645 tokens, written by the model itself | 1 so far (8 against 2 threads) | 98.26 % | 0.00683 |
+
+The second text is the four fixed prompts (chat template, the model's own thinking) continued greedily by the engine
+for 640 tokens each and then forced. One position of 912 is 0.11 points and the chance error of a share near 95 % is
+about 0.7 points; over 2,645 positions near 98 % it is about 0.3. The second text decides. Its floor is one pair until
+more reference runs exist; until then a build is held to that pair less the chance error.
+
+**The rule.** A build is accepted if
+1. with the rounding off every first choice equals the reference's (912 of 912), and
+2. with the rounding on, its mean over all reference runs lies within the span of the independent pairs, in equal
+   first choices and in KLD mean, on both texts. A single run may lie one position outside the span.
+
+A build under the span is stopped until the difference is explained. A change that gives the same bits as an accepted
+build needs no measure.
+
+**What the measure does not say.** The reference is this repository's reading of Mistral's code (`tools/m5_ref.py`),
+run on the processor. It is not Mistral's own run: an error shared by the reading and the engine is not seen here.
+
+| Build | 912 tokens: mean of five (lowest to highest) | KLD mean | 2,645 tokens: mean | KLD mean | Writing, tokens/s |
+|---|---|---|---|---|---|
+| first engine (75f1a85) | 95.44 % (95.29 to 95.61) | 0.0098 | not run | | 2.5 |
+| step 1 | 95.11 % (94.52 to 95.94) | 0.0102 | not run | | 12.3 |
+| step 5 (steps 2 to 4 and 6: the bits of a neighbour) | 95.42 % (94.96 to 96.05) | 0.0097 | not run | | 44.9 |
+| step 7 | 94.83 % (94.63 to 95.29) | 0.0098 | 98.43 % (98.30, 98.56) | 0.0078 | 53.7 |
+| step 8 | 95.37 % (94.52 to 95.83) | 0.0096 | 98.17 % (98.07, 98.26) | 0.0078 | 57.7 |
+
+`tools/m5_pairs.py` prints the pairs.
+
 ## Commands
 
     python -I tools/make_tok.py <release> <packed>

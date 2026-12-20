@@ -116,10 +116,6 @@ constexpr float eps = (float)M5_EPS, ieps = (float)M5_IEPS, clampc = (float)M5_C
 // One routed expert on the card: w1 codes [EH][EL / 2], w1 scales [EH][EL / 32], w2 codes [EL][EH / 2], w2 scales [EL][EH / 32].
 constexpr size_t e1c = (size_t)mEH * mEL / 2, e1s = (size_t)mEH * mEL / 32, e2c = (size_t)mEL * mEH / 2, e2s = (size_t)mEL * mEH / 32;
 constexpr size_t eBYTES = e1c + e1s + e2c + e2s;
-#ifndef M5_LT
-#define M5_LT 256
-#endif
-constexpr int LT = M5_LT;                                    // threads a row of the matrix product; the order of its additions depends on it
 constexpr int BT = 256;                                      // threads of a kernel that is one block per vector, row or head
 static_assert(nD % 32 == 0 && aOUT % 32 == 0 && fFF % 32 == 0 && mEH % 32 == 0 && mEL % 32 == 0 && mSH % 32 == 0, "activations are quantised in blocks of 32");
 static_assert(aHD % aKVG == 0 && gCONV >= 2 && mEK <= mE && nS >= 1, "key/value groups of 128, a convolution with a history");
@@ -290,25 +286,44 @@ __global__ void k_pow2fp8(const float *x, float *q, float *sc, int n, int group,
 //   W_MXFP4  [rows][cols / 2] two E2M1 codes per byte, the even column in the low nibble, SC [rows][cols / 32] E8M0
 // A weight is code * scale, exact in float32; a product of two float32 is exact in double.
 enum { W_BF16 = 1, W_E4M3 = 3, W_MXFP4 = 5 };
+// A warp a row, eight rows a block. A thread takes words of the row: four E4M3 weights or FP4 bytes in a 32-bit word,
+// four BF16 weights in a 64-bit one, the four inputs beside them in one load; lane l has the words l, l + 32, ...
+// A row's sum is the 32 lanes' sums added pairwise by a fixed tree.
+template <class T> __device__ __forceinline__ T warp_sum(T a) {
+    for (int o = 16; o; o >>= 1) a += __shfl_down_sync(0xffffffffu, a, o);
+    return a;
+}
 __global__ void k_lin(int kind, const uint8_t *W, const uint8_t *SC, int rows, int cols, const float *x, float *y, int bf) {
-    __shared__ lin_t sh[BT];
-    const int r = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
+    const int r = blockIdx.x * (BT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    if (r >= rows) return;                                   // a whole warp
     lin_t a = 0;
     if (kind == W_BF16) {
-        const uint16_t *w = (const uint16_t *)W + (size_t)r * cols;
-        for (int c = t; c < cols; c += bd) a += (lin_t)bitsf((uint32_t)w[c] << 16) * (lin_t)x[c];
+        const unsigned long long *w = (const unsigned long long *)(W + (size_t)r * cols * 2);
+        for (int g = lane; g < cols / 4; g += 32) {
+            const unsigned long long q = w[g]; const float4 v = ((const float4 *)x)[g];
+            a += (lin_t)bitsf((uint32_t)(q & 0xFFFFu) << 16) * (lin_t)v.x;
+            a += (lin_t)bitsf((uint32_t)((q >> 16) & 0xFFFFu) << 16) * (lin_t)v.y;
+            a += (lin_t)bitsf((uint32_t)((q >> 32) & 0xFFFFu) << 16) * (lin_t)v.z;
+            a += (lin_t)bitsf((uint32_t)(q >> 48) << 16) * (lin_t)v.w;
+        }
     } else if (kind == W_E4M3) {
-        const uint8_t *w = W + (size_t)r * cols, *s = SC + (size_t)r * (cols / 32);
-        for (int c = t; c < cols; c += bd) a += (lin_t)(e4m3_val(w[c]) * e8m0_val(s[c >> 5])) * (lin_t)x[c];
+        const uint32_t *w = (const uint32_t *)(W + (size_t)r * cols); const uint8_t *s = SC + (size_t)r * (cols / 32);
+        for (int g = lane; g < cols / 4; g += 32) {
+            const uint32_t q = w[g]; const float4 v = ((const float4 *)x)[g]; const float sc = e8m0_val(s[g >> 3]);
+            a += (lin_t)(e4m3_val(q & 255u) * sc) * (lin_t)v.x;
+            a += (lin_t)(e4m3_val((q >> 8) & 255u) * sc) * (lin_t)v.y;
+            a += (lin_t)(e4m3_val((q >> 16) & 255u) * sc) * (lin_t)v.z;
+            a += (lin_t)(e4m3_val(q >> 24) * sc) * (lin_t)v.w;
+        }
     } else {
         const uint8_t *w = W + (size_t)r * (cols / 2), *s = SC + (size_t)r * (cols / 32);
-        for (int c = t; c < cols; c += bd) {
+        for (int c = lane; c < cols; c += 32) {
             const uint32_t byte = w[c >> 1], code = (c & 1) ? byte >> 4 : byte & 15u;
             a += (lin_t)(e2m1_val(code) * e8m0_val(s[c >> 5])) * (lin_t)x[c];
         }
     }
-    a = block_sum_t<lin_t>(a, sh);
-    if (t == 0) y[r] = bf16r((float)a, bf);
+    a = warp_sum(a);
+    if (lane == 0) y[r] = bf16r((float)a, bf);
 }
 
 // A token's routed experts in two kernels instead of five launches an expert. The arithmetic is k_lin's, k_relu2's,
@@ -317,6 +332,15 @@ constexpr int ET = 8;                                        // threads a hidden
 struct EP { const uint8_t *p[mEK]; float w[mEK]; };          // the experts in the order of their index, and their weights
 // h = Q(R(relu2(W1 z))) for every chosen expert: one block per 32 hidden rows (a quantisation group), ET threads a row.
 // A row's sum: ET strided partial sums, added in the order of the thread.
+// The eight FP4 weights of a 32-bit word times the eight inputs beside them, added to a in their order.
+__device__ __forceinline__ lin_t fp4_word(lin_t a, uint32_t q, float sc, const float4 *x) {
+    const float4 u = x[0], v = x[1];
+    a += (lin_t)(e2m1_val(q & 15u) * sc) * (lin_t)u.x;         a += (lin_t)(e2m1_val((q >> 4) & 15u) * sc) * (lin_t)u.y;
+    a += (lin_t)(e2m1_val((q >> 8) & 15u) * sc) * (lin_t)u.z;  a += (lin_t)(e2m1_val((q >> 12) & 15u) * sc) * (lin_t)u.w;
+    a += (lin_t)(e2m1_val((q >> 16) & 15u) * sc) * (lin_t)v.x; a += (lin_t)(e2m1_val((q >> 20) & 15u) * sc) * (lin_t)v.y;
+    a += (lin_t)(e2m1_val((q >> 24) & 15u) * sc) * (lin_t)v.z; a += (lin_t)(e2m1_val(q >> 28) * sc) * (lin_t)v.w;
+    return a;
+}
 __global__ void k_exp1(const EP *epp, const float *z, float *h, int bf, int aq) {
     __shared__ float v[32];
     __shared__ lin_t part[32][ET];
@@ -324,10 +348,7 @@ __global__ void k_exp1(const EP *epp, const float *z, float *h, int bf, int aq) 
     const int k = blockIdx.x / (mEH / 32), row = threadIdx.x / ET, j = threadIdx.x % ET, r = (blockIdx.x % (mEH / 32)) * 32 + row;
     const uint8_t *w = ep.p[k] + (size_t)r * (mEL / 2), *sc = ep.p[k] + e1c + (size_t)r * (mEL / 32);
     lin_t a = 0;
-    for (int c = j; c < mEL; c += ET) {
-        const uint32_t byte = w[c >> 1], code = (c & 1) ? byte >> 4 : byte & 15u;
-        a += (lin_t)(e2m1_val(code) * e8m0_val(sc[c >> 5])) * (lin_t)z[c];
-    }
+    for (int g = j; g < mEL / 8; g += ET) a = fp4_word(a, ((const uint32_t *)w)[g], e8m0_val(sc[g >> 2]), (const float4 *)z + 2 * g);   // a word is eight weights
     part[row][j] = a;
     __syncthreads();
     float y = 0;
@@ -357,23 +378,23 @@ __global__ void k_exp1(const EP *epp, const float *z, float *h, int bf, int aq) 
     h[(size_t)k * mEH + r] = y;
 }
 // r = sum over the experts, in the order of their index, of (W2 h) * weight: one block per latent row.
+// One block per latent row, a warp per chosen expert: lane l has the words l, l + 32, ... of the expert's row. The
+// experts' sums are weighted and added in the order of their index.
 __global__ void k_exp2(const EP *epp, const float *h, float *r) {
     const EP &ep = *epp;
-    __shared__ lin_t sh[BT];
-    const int row = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
+    __shared__ float part[mEK];
+    const int row = blockIdx.x, k = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const uint8_t *w = ep.p[k] + e1c + e1s + (size_t)row * (mEH / 2), *sc = ep.p[k] + e1c + e1s + e2c + (size_t)row * (mEH / 32);
+    const float4 *x = (const float4 *)(h + (size_t)k * mEH);
+    lin_t a = 0;
+    for (int g = lane; g < mEH / 8; g += 32) a = fp4_word(a, ((const uint32_t *)w)[g], e8m0_val(sc[g >> 2]), x + 2 * g);
+    a = warp_sum(a);
+    if (lane == 0) part[k] = (float)a;
+    __syncthreads();
+    if (threadIdx.x) return;
     float acc = 0;
-    for (int k = 0; k < mEK; ++k) {
-        const uint8_t *w = ep.p[k] + e1c + e1s + (size_t)row * (mEH / 2), *sc = ep.p[k] + e1c + e1s + e2c + (size_t)row * (mEH / 32);
-        const float *x = h + (size_t)k * mEH;
-        lin_t a = 0;
-        for (int c = t; c < mEH; c += bd) {
-            const uint32_t byte = w[c >> 1], code = (c & 1) ? byte >> 4 : byte & 15u;
-            a += (lin_t)(e2m1_val(code) * e8m0_val(sc[c >> 5])) * (lin_t)x[c];
-        }
-        a = block_sum_t<lin_t>(a, sh);
-        acc = acc + (float)a * ep.w[k];
-    }
-    if (t == 0) r[row] = acc;
+    for (int i = 0; i < mEK; ++i) acc = acc + part[i] * ep.w[i];
+    r[row] = acc;
 }
 
 // ---------------------------------------------------------------- kernels: feed-forward pieces
@@ -745,6 +766,7 @@ struct Engine {
     bool has(const std::string &name) const { return by.count(name) != 0; }
     Lin lin(const std::string &p, int rows, int cols) {
         Rec &w = rec(p + ".weight"); Lin L; L.rows = rows; L.cols = cols; L.w = w.dev;
+        if (cols % 32 || ((uintptr_t)w.dev & 7)) die("%s: the product reads its row in words: the columns must divide by 32 and the weight start at a multiple of 8", w.name.c_str());
         if ((int)w.rows != rows || (int)w.cols != cols) die("%s is [%u][%u], this build expects [%d][%d]: build with the flags of the pack's m5-dims.txt", w.name.c_str(), w.rows, w.cols, rows, cols);
         if (w.kind == 3) {
             Rec &s = rec(p + ".qscale_weight");
@@ -1005,7 +1027,7 @@ struct Engine {
     // the weight's stored form, as the reference keys it on the presence of a scale). round: the result is a BF16 tensor.
     void mul(const Lin &L, const float *in, float *out, bool round) {
         if (L.kind == W_E4M3 && act_quant) { k_mxfp8<<<grid(L.cols / 32), BT, 0, sm>>>(in, tq, L.cols); in = tq; }
-        k_lin<<<L.rows, LT, 0, sm>>>(L.kind, L.w, L.sc, L.rows, L.cols, in, out, round && bf);
+        k_lin<<<(L.rows + BT / 32 - 1) / (BT / 32), BT, 0, sm>>>(L.kind, L.w, L.sc, L.rows, L.cols, in, out, round && bf);
     }
     void read_norm(FS f, const float *w, float *out) { k_read<<<grid(nD), BT, 0, sm>>>(st, f, out); k_rms<<<1, BT, 0, sm>>>(out, w, out, nD, eps, bf); }
 
@@ -1102,7 +1124,7 @@ struct Engine {
         if (gopen()) {
             k_exp1<<<mEK * (mEH / 32), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant);   // the hidden activations are quantised again before w2
             tk(T_EXPERT);
-            k_exp2<<<mEL, BT, 0, sm>>>(dep, ehall, r);
+            k_exp2<<<mEL, 32 * mEK, 0, sm>>>(dep, ehall, r);
             tk(T_EXPERT2);
             k_rms<<<1, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);   // rounds its input to BF16 first, as the reference rounds the sum
             mul(B.up, rn, routed, true); tk(T_ROUTE);
