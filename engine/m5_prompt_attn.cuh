@@ -10,7 +10,30 @@ constexpr int AP = 16, AKEYS = 1024, ACH = 512;              // positions and ke
 static_assert(iH == 4 && iD == 128 && aHD == 256 && aQH == 16 && aTOPK % 16 == 0, "the shapes the products below are laid out for");
 
 // out[p][s] = sum over h of relu(q[p][h] . key[s]) * w[p][h], for the positions pos0 + p and the earlier ones s, themselves included.
-__global__ void __launch_bounds__(256, 2) k_iscore(const uint16_t *q, const float *w, const uint16_t *K, int pos0, int P, float *out, int stride) {
+// Two E4M3 codes (the low 16 bits of w, the lower dimension in the low byte) times s, as two BF16 in a word: exact, as a
+// code times a power of two has four significant bits.
+__device__ __forceinline__ uint32_t two8(uint32_t w, float s) {
+    const auto one = [&](uint32_t b) { const uint32_t e = b >> 3 & 15, m = b & 7;
+        const float a = e ? __uint_as_float((e + 120) << 23 | m << 20) : (float)m * 0.001953125f; return fbits((b & 0x80 ? -a : a) * s) >> 16; };
+    return one(w & 255) | one(w >> 8 & 255) << 16;
+}
+// The indexer's keys 0 .. N - 1 as E4M3 codes and a power of two a key, from the engine's rounded floats: a warp a key. A
+// key's values are codes times its power of two, so the codes are exact and code times scale gives the same float back.
+__global__ void k_ik8(const float *IK, uint8_t *codes, float *scales, int N) {
+    const int r = blockIdx.x * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31; if (r >= N) return;
+    const float4 v = ((const float4 *)(IK + (size_t)r * iD))[lane]; float amax = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
+    for (int o = 16; o; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+    float s = amax / 448.0f; int ex; const float mt = frexpf(s, &ex); if (mt != 0.5f) s = ldexpf(1.0f, ex); if (!(amax > 0)) s = 0;
+    const float inv = s > 0 ? 1.0f / s : 0.0f;
+    const auto code = [&](float x) { const float f = x * inv; const uint32_t b = fbits(f), sg = b >> 24 & 0x80, a = b & 0x7fffffffu; if (!a) return sg;
+        const int e = (int)(a >> 23) - 127; return e >= -6 ? sg | (uint32_t)(e + 7) << 3 | (a >> 20 & 7) : sg | (uint32_t)(__uint_as_float(a) * 512.0f); };
+    ((uint32_t *)(codes + (size_t)r * iD))[lane] = code(v.x) | code(v.y) << 8 | code(v.z) << 16 | code(v.w) << 24;
+    if (lane == 0) scales[r] = s;
+}
+// APX positions a block (16 or 32); F8: the keys from K8 and S8 (k_ik8) in place of K, the same BF16 values.
+template <int APX = 16, bool F8 = false>
+__global__ void __launch_bounds__(256, 2) k_iscore(const uint16_t *q, const float *w, const uint16_t *K, int pos0, int P, float *out, int stride, const uint8_t *K8 = nullptr, const float *S8 = nullptr) {
+    constexpr int AP = APX;
     __shared__ uint4 sq[AP / 4][iD / 16][32]; __shared__ float sw[AP * iH];
     const int t = threadIdx.x, wi = t >> 5, lane = t & 31, g = lane >> 2, j = lane & 3, p0 = blockIdx.y * AP, s1 = blockIdx.x * AKEYS, last = pos0 + min(p0 + AP, P) - 1;
     if (p0 >= P || s1 > last) return;
@@ -24,9 +47,16 @@ __global__ void __launch_bounds__(256, 2) k_iscore(const uint16_t *q, const floa
     #pragma unroll 1
     for (int b = wi; b < AKEYS / 8; b += 8) {
         const int s0 = s1 + b * 8; if (s0 > last) break;
-        const uint4 *k = (const uint4 *)(K + (size_t)min(s0 + g, last) * iD + j * (iD / 4)); uint4 v[iD / 32]; float4 c[AP / 4];
-        #pragma unroll
-        for (int u = 0; u < iD / 32; ++u) v[u] = k[u];
+        const int key = min(s0 + g, last); uint4 v[iD / 32]; float4 c[AP / 4];
+        if (F8) {
+            const uint4 *k8 = (const uint4 *)(K8 + (size_t)key * iD + j * (iD / 4)); const float s = S8[key];
+            #pragma unroll
+            for (int h = 0; h < 2; ++h) { const uint4 b = k8[h]; v[2 * h] = make_uint4(two8(b.x, s), two8(b.x >> 16, s), two8(b.y, s), two8(b.y >> 16, s)); v[2 * h + 1] = make_uint4(two8(b.z, s), two8(b.z >> 16, s), two8(b.w, s), two8(b.w >> 16, s)); }
+        } else {
+            const uint4 *k = (const uint4 *)(K + (size_t)key * iD + j * (iD / 4));
+            #pragma unroll
+            for (int u = 0; u < iD / 32; ++u) v[u] = k[u];
+        }
         #pragma unroll
         for (int m = 0; m < AP / 4; ++m) {
             c[m] = make_float4(0, 0, 0, 0);
