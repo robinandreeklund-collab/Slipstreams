@@ -3,6 +3,7 @@
 //   m5_prompt_attn.exe [positions a piece, 16384]
 // Build as m5_prompt_prod.cu.
 #define M5_NO_MAIN
+#include <cuda_fp8.h>
 #include <functional>
 #include "m5.cu"
 namespace m5 {
