@@ -712,6 +712,72 @@ __global__ void k_top1b(const float *bv, const int *bi, int n, int *tok) {   // 
     __syncthreads();
     if (threadIdx.x == 0) { for (unsigned w = 1; w < blockDim.x / 32; ++w) top_red(v, i, sv[w], si[w]); *tok = i; }
 }
+// THE SCREENED HEAD (the drafter's first choice, --screen). The head's rows once more at 2 bits, made on the card at
+// load from the 8-bit head: a scale (the group's root mean square, kept as bf16) per 128 values and four levels, those
+// of a normal variable cut in four at least squared error (+-0.4528, +-1.510 times the scale). All 262,144 rows are
+// screened at 2 bits, the best C of them taken (C <= 64) and only those multiplied by the 8-bit head, the same products
+// as the full head's, so a candidate's logit has the full head's bits. The first choice of the candidates and its
+// chance (a softmax over the candidates' logits) are the drafter's. A draft is only ever verified, so this changes
+// how often drafts stand, never the text.
+constexpr int SCR_G = 128;
+__device__ __forceinline__ float scr_lv(uint32_t c) { const float m = ((c ^ (c >> 1)) & 1u) ? 0.4528f : 1.510f; return (c & 2u) ? m : -m; }
+__global__ void k_screen_make(const uint8_t *W, const uint8_t *SC, int rows, int cols, uint32_t *W2, uint16_t *S2) {
+    const int r = blockIdx.x * (LT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31; if (r >= rows) return;   // a whole warp
+    const signed char *w = (const signed char *)W + (size_t)r * cols; const float *s = (const float *)SC + (size_t)r * (cols / 32);
+    for (int g = 0; g < cols / SCR_G; ++g) {
+        float v[4], ss = 0;
+        for (int k = 0; k < 4; ++k) { const int c = g * SCR_G + 4 * lane + k; v[k] = (float)w[c] * s[c >> 5]; ss += v[k] * v[k]; }
+        for (int o = 16; o; o >>= 1) ss += __shfl_xor_sync(0xffffffffu, ss, o);
+        const uint16_t hs = (uint16_t)(__float_as_uint(sqrtf(ss / SCR_G)) >> 16); const float sig = __uint_as_float((uint32_t)hs << 16);
+        uint32_t b = 0;
+        for (int k = 0; k < 4; ++k) { const float t = sig > 0 ? v[k] / sig : 0.0f; const uint32_t c = t < -0.9816f ? 0u : t < 0.0f ? 1u : t < 0.9816f ? 2u : 3u; b |= c << (2 * k); }
+        uint32_t word = b << ((lane & 3) * 8);               // four lanes, sixteen values, one word
+        word |= __shfl_xor_sync(0xffffffffu, word, 1); word |= __shfl_xor_sync(0xffffffffu, word, 2);
+        if ((lane & 3) == 0) W2[(size_t)r * (cols / 16) + g * 8 + (lane >> 2)] = word;
+        if (lane == 0) S2[(size_t)r * (cols / SCR_G) + g] = hs;
+    }
+}
+__global__ void k_screen(const uint32_t *W2, const uint16_t *S2, int rows, int cols, const float *x, float *y) {
+    const int r = blockIdx.x * (LT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31; if (r >= rows) return;   // a whole warp
+    const uint32_t *w = W2 + (size_t)r * (cols / 16); const uint16_t *s = S2 + (size_t)r * (cols / SCR_G); float a = 0;
+    for (int g = lane; g < cols / 16; g += 32) {
+        const uint32_t q = w[g]; const float4 *xv = (const float4 *)x + 4 * g; float p = 0;
+        for (int k = 0; k < 4; ++k) { const float4 v = xv[k]; const uint32_t b = q >> (8 * k); p += scr_lv(b & 3u) * v.x + scr_lv((b >> 2) & 3u) * v.y + scr_lv((b >> 4) & 3u) * v.z + scr_lv((b >> 6) & 3u) * v.w; }
+        a += p * __uint_as_float((uint32_t)s[g >> 3] << 16);
+    }
+    for (int o = 16; o; o >>= 1) a += __shfl_xor_sync(0xffffffffu, a, o);
+    if (lane == 0) y[r] = a;
+}
+// The best C of each 1,024 values (the higher value first; equal values: the lower index), a block of 1,024 threads
+// sorting its share. ix: the values' indices, or null for their places.
+__global__ void k_topc(const float *v, const int *ix, int n, int C, float *ov, int *oi) {
+    __shared__ float sv[1024]; __shared__ int si[1024];
+    const int t = threadIdx.x, i = blockIdx.x * 1024 + t;
+    sv[t] = i < n ? v[i] : -INFINITY; si[t] = i < n ? (ix ? ix[i] : i) : 0x7fffffff; __syncthreads();
+    for (int k = 2; k <= 1024; k <<= 1) for (int j = k >> 1; j > 0; j >>= 1) {
+        const int p = t ^ j;
+        if (p > t) {
+            const bool pb = sv[p] > sv[t] || (sv[p] == sv[t] && si[p] < si[t]), tb = sv[t] > sv[p] || (sv[t] == sv[p] && si[t] < si[p]);
+            if ((t & k) == 0 ? pb : tb) { const float a = sv[t]; sv[t] = sv[p]; sv[p] = a; const int b = si[t]; si[t] = si[p]; si[p] = b; }
+        }
+        __syncthreads();
+    }
+    if (t < C) { ov[blockIdx.x * C + t] = sv[t]; oi[blockIdx.x * C + t] = si[t]; }
+}
+// The full head's rows of the C candidates (a warp each, the head's own products), then the first of them and its chance.
+__global__ void k_head_rows(int kind, const uint8_t *W, const uint8_t *SC, int cols, const float *x, const int *cand, int C, float *y) {
+    const int c = blockIdx.x * (LT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31; if (c >= C) return;   // a whole warp
+    const lin_t a = lin_row(kind, W, SC, cand[c], cols, x, lane);
+    if (lane == 0) y[c] = (float)a;
+}
+__global__ void k_screen_pick(const float *y, const int *cand, int C, int *tok, float *prob) {   // one warp, C <= 64
+    const int lane = threadIdx.x; float v = -INFINITY; int i = 0x7fffffff;
+    for (int c = lane; c < C; c += 32) top_red(v, i, y[c], cand[c]);
+    for (int o = 16; o; o >>= 1) { const float v2 = __shfl_xor_sync(0xffffffffu, v, o); const int i2 = __shfl_xor_sync(0xffffffffu, i, o); top_red(v, i, v2, i2); }
+    float z = 0; for (int c = lane; c < C; c += 32) z += expf(y[c] - v);
+    for (int o = 16; o; o >>= 1) z += __shfl_xor_sync(0xffffffffu, z, o);
+    if (lane == 0) { *tok = i; *prob = 1.0f / z; }
+}
 // The embeddings of P positions, each into the streams of its own position; the first one's position into the cell.
 __global__ void k_embed_b(const float *e, float *st, int *posc, int pos, int P) {
     const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; if (i == 0) *posc = pos; if (i >= (size_t)P * nD) return;
@@ -2646,6 +2712,7 @@ struct Engine {
             bench1("cold: experts, second product", 1, cold, [&] { for (int i = 0; i < ne; ++i) k_exp2<<<mEL, 32 * mEK, 0, sm>>>(d + i, ehall, r); });
         }
         bench1("head", 1, tot, [&] { headmul(hf); });
+        if (scr_on) { double t2 = 0; bench1("head, screened (not in the sum)", 1, t2, [&] { screen_launch(hf); }); }
         fprintf(stderr, "m5: bench, the kernels of a token in all: %.2f ms\n", tot);
     }
     // A new text: what the tokens before left behind is put away. The keys and values need nothing, a position is
@@ -2688,6 +2755,33 @@ struct Engine {
             int b = 0; for (int i = 1; i < nV; ++i) if (hlogits[i] > hlogits[b]) b = i;
             tok[r] = b;
         }
+    }
+    // --screen: the screened head (k_screen above). scr_c candidates; made once, after the head is on the card.
+    bool scr_on = false; int scr_c = 64; uint32_t *scr_w = nullptr; uint16_t *scr_s = nullptr; float *scr_y = nullptr, *scr_v[2] = {}, *scr_ev = nullptr, *scr_pr = nullptr; int *scr_i[2] = {}, *scr_tok = nullptr;
+    void screen_make() {
+        if (head.kind != W_I8) die("--screen: the head must be the 8-bit one (not --head-bf16)");
+        if (scr_c < 1 || scr_c > 64) die("--screen-c: 1 to 64");
+        scr_w = card<uint32_t>((size_t)nV * (nD / 16)); scr_s = card<uint16_t>((size_t)nV * (nD / SCR_G)); scr_y = card<float>(nV);
+        const int nb = (nV + 1023) / 1024; for (int k = 0; k < 2; ++k) { scr_v[k] = card<float>((size_t)nb * scr_c); scr_i[k] = card<int>((size_t)nb * scr_c); }
+        scr_ev = card<float>(64); scr_pr = card<float>(1); scr_tok = card<int>(1);
+        k_screen_make<<<(nV + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(head.w, head.sc, nV, nD, scr_w, scr_s); CK(cudaStreamSynchronize(sm));
+        fprintf(stderr, "m5: the screened head: %.0f MB at 2 bits, %d candidates\n", ((double)nV * nD / 4 + (double)nV * (nD / SCR_G) * 2) / 1e6, scr_c);
+    }
+    // Launches only (on sm): the candidates into scr_i[(levels) & 1], their logits into scr_ev, the pick into scr_tok and scr_pr.
+    const int *screen_launch(const float *h) {
+        k_screen<<<(nV + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(scr_w, scr_s, nV, nD, h, scr_y);
+        int n = nV, k = 0; const float *v = scr_y; const int *ix = nullptr;
+        while (true) { const int nb = (n + 1023) / 1024; k_topc<<<nb, 1024, 0, sm>>>(v, ix, n, scr_c, scr_v[k], scr_i[k]); v = scr_v[k]; ix = scr_i[k]; n = nb * scr_c; k ^= 1; if (nb == 1) break; }
+        k_head_rows<<<(scr_c + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(head.kind, head.w, head.sc, nD, h, ix, scr_c, scr_ev);
+        k_screen_pick<<<1, 32, 0, sm>>>(scr_ev, ix, scr_c, scr_tok, scr_pr);
+        return ix;
+    }
+    // The screened first choice of one state, its chance, and (if cand) the candidates, on the host.
+    int head_screen(const float *h, float *prob, int *cand) {
+        const int *ix = screen_launch(h); int t = -1;
+        CK(cudaMemcpyAsync(&t, scr_tok, sizeof(int), cudaMemcpyDeviceToHost, sm)); CK(cudaMemcpyAsync(prob, scr_pr, sizeof(float), cudaMemcpyDeviceToHost, sm));
+        if (cand) CK(cudaMemcpyAsync(cand, ix, scr_c * sizeof(int), cudaMemcpyDeviceToHost, sm));
+        CK(cudaStreamSynchronize(sm)); return t;
     }
     // A token's embedding as the trunk reads it, into nD floats on the host.
     void embedding(int token, float *out) const { for (int i = 0; i < nD; ++i) out[i] = bitsf((uint32_t)emb[(size_t)token * nD + i] << 16); }
@@ -2762,7 +2856,7 @@ struct Engine {
     void mtp_check(const std::vector<int> &ids, const std::string &dir) {
         if (!mtp_loaded) die("--mtp-check: no drafter");
         const int T = (int)ids.size(); if (T + 3 > aTOPK) fprintf(stderr, "m5: --mtp-check: %d positions: past %d the drafter's indexer chooses (tools/m5_mtp.py does not go there)\n", T, aTOPK);
-        std::vector<float> st((size_t)T * nD), o1((size_t)T * nD, 0.0f); std::vector<int32_t> dr((size_t)mtp_depth * T, -1);
+        std::vector<float> st((size_t)T * nD), o1((size_t)T * nD, 0.0f); std::vector<int32_t> dr((size_t)mtp_depth * T, -1), sdr(scr_on ? dr.size() : 0, -1); std::vector<float> spr(scr_on ? dr.size() : 0, 0.0f); long long scr_n = 0, scr_same = 0, scr_in = 0;
         const double t0 = now_s(); mtp_count = true;
         for (int P = 0; P < T; ++P) {
             step(ids[P], false); CK(cudaMemcpy(st.data() + (size_t)P * nD, hf, nD * sizeof(float), cudaMemcpyDeviceToHost));
@@ -2772,11 +2866,17 @@ struct Engine {
                 float *o = mout + (size_t)(j & 1) * nD; mtp_step(in, ids[P + 1 + j], P + j, true, o);
                 if (j == 0) CK(cudaMemcpy(o1.data() + (size_t)P * nD, o, nD * sizeof(float), cudaMemcpyDeviceToHost));
                 int t = -1; head_top1(o, 1, &t); dr[(size_t)j * T + P] = t; in = o;
+                if (scr_on) {                                // the screened head beside the full one
+                    float pr = 0; int cd[64]; const int ts = head_screen(o, &pr, cd); sdr[(size_t)j * T + P] = ts; spr[(size_t)j * T + P] = pr;
+                    ++scr_n; scr_same += ts == t; for (int c = 0; c < scr_c; ++c) if (cd[c] == t) { ++scr_in; break; }
+                }
             }
         }
         const double t1 = now_s();
         const auto put = [&](const char *n, const void *d, size_t b) { const std::string f = dir + "\\" + n; FILE *fp = fopen(f.c_str(), "wb"); if (!fp || fwrite(d, 1, b, fp) != b || fclose(fp) != 0) die("cannot write %s", f.c_str()); };
         put("mtp-state.f32", st.data(), st.size() * 4); put("mtp-out1.f32", o1.data(), o1.size() * 4); put("mtp-drafts.i32", dr.data(), dr.size() * 4);
+        if (scr_on) { put("mtp-sdrafts.i32", sdr.data(), sdr.size() * 4); put("mtp-sprob.f32", spr.data(), spr.size() * 4);
+            fprintf(stderr, "m5: the screened head (%d candidates): the same first choice as the full head in %lld of %lld drafts (%.3f %%); the full head's choice among the candidates in %lld\n", scr_c, scr_same, scr_n, 100.0 * scr_same / std::max(scr_n, 1LL), scr_in); }
         int stood[3] = {0, 0, 0}, cnt[3] = {0, 0, 0};       // a quick count against the text's own next tokens (the facit counts against the trunk's choice)
         for (int j = 0; j < std::min(3, mtp_depth); ++j) for (int P = 0; P + 2 + j < T; ++P) { ++cnt[j]; stood[j] += dr[(size_t)j * T + P] == ids[P + 2 + j]; }
         fprintf(stderr, "m5: the drafter's experts: %lld steps, %lld of %lld chosen were not on the card and were fetched (%.2f a step)\n", mtp_steps, mtp_fetched, mtp_steps * mEK, (double)mtp_fetched / std::max(mtp_steps, 1LL));
@@ -2859,6 +2959,8 @@ int main(int argc, char **argv) {
         else if (a == "--bench") do_bench = true;
         else if (a == "--round-test") round_test = true;
         else if (a == "--mtp") e.mtp_on = true;              // load the drafter
+        else if (a == "--screen") e.scr_on = true;            // the screened head beside the drafter's (--mtp-check) and in --bench
+        else if (a == "--screen-c" && i + 1 < argc) e.scr_c = atoi(argv[++i]);
         else if (a == "--mtp-depth" && i + 1 < argc) e.mtp_depth = std::max(1, atoi(argv[++i]));   // --mtp-check: drafts a round (3, the release's)
         else if (a == "--mtp-check" && i + 1 < argc) { mtp_check = argv[++i]; e.mtp_on = true; }   // the drafter against tools/m5_mtp.py
         else if (a == "--expert-cache-gb" && i + 1 < argc) e.ecache_gb = atof(argv[++i]);
@@ -2897,7 +2999,7 @@ int main(int argc, char **argv) {
     else if (e.lock_experts && !e.card_experts) { e.map_experts = e.card_experts = e.side_on = e.side_pick = true; }
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));               // before the first call that touches the card
     e.load(argv[1], release, verify);                        // after the switches: the residual factors depend on --no-bf16
-    e.setup((int)prompt.size() + std::max(greedy, 0) + (mtp_check.empty() ? 0 : e.mtp_depth + 1)); if (warm) e.warm_graphs();
+    e.setup((int)prompt.size() + std::max(greedy, 0) + (mtp_check.empty() ? 0 : e.mtp_depth + 1)); if (e.scr_on) e.screen_make(); if (warm) e.warm_graphs();
     if (!mtp_check.empty()) { e.mtp_check(prompt, mtp_check); e.use_write(); return 0; }
     const auto t1 = std::chrono::steady_clock::now();
     if (round_test) e.round_test(prompt, dump); else e.forward(prompt, dump, all_logits);
