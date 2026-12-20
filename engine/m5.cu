@@ -1236,7 +1236,7 @@ struct Engine {
     // before the fork (dep, zq, the list to fetch) and writes its own (the places, ehall, r, rn, routed); the one scratch
     // both would use, a product's quantised input, the side has for itself (tq2). The same kernels on the same inputs:
     // the same bits.
-    cudaStream_t side = nullptr; cudaEvent_t ev_fork = nullptr, ev_join = nullptr; float *tq2 = nullptr; bool side_on = false; long long nfork = 0;
+    cudaStream_t side = nullptr; cudaEvent_t ev_fork = nullptr, ev_join = nullptr; float *tq2 = nullptr; bool side_on = false, side_pick = false; long long nfork = 0;   // side_pick (--side-pick): the choice is the side's first kernel, not the main stream's last before the fork
     cudaStream_t sm = nullptr; bool graphs = true, guse = false, agraph = false; std::map<int, std::vector<cudaGraphExec_t>> gall; std::vector<cudaGraphExec_t> *gx = nullptr; int gseg = 0, gstate = 0;
     void gset(int key) { if (key != gkey || !gx) { gx = &gall[key]; gkey = key; } }
     bool snapping = false; int round_pos = -1, round_n = 0;  // see mark()
@@ -1798,10 +1798,11 @@ struct Engine {
     bool side_layer(const Block &B) const { return side_on && B.ffn == 2 && card_layer(false) && !place_check && (B.gdp || agraph || !guse); }
     void experts_fork(Block &B) {
         { MulSet m; madd(m, B.gate, shc, drc, false); madd(m, B.down, shc, z, true); mrun(m); }
-        k_pickplace<<<1, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, pt, B.layer, dep, dfsrc, dfdst, dfn);
+        if (!side_pick) k_pickplace<<<1, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, pt, B.layer, dep, dfsrc, dfdst, dfn);
         if (act_quant) k_mxfp8<<<grid(mEL), BT, 0, sm>>>(z, zq, mEL); else CK(cudaMemcpyAsync(zq, z, mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
         CK(cudaEventRecord(ev_fork, sm)); CK(cudaStreamWaitEvent(side, ev_fork, 0));
         std::swap(sm, side); std::swap(tq, tq2);             // what follows is issued on the side
+        if (side_pick) k_pickplace<<<1, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, pt, B.layer, dep, dfsrc, dfdst, dfn);
         k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
         k_exp1<<<mEK * (mEH / 32), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant);
         k_exp2<<<mEL, 32 * mEK, 0, sm>>>(dep, ehall, r);
@@ -2286,6 +2287,7 @@ int main(int argc, char **argv) {
         else if (a == "--lock-experts") e.lock_experts = true;
         else if (a == "--map-experts") e.lock_experts = e.map_experts = true;
         else if (a == "--card-experts") e.lock_experts = e.map_experts = e.card_experts = true;
+        else if (a == "--side-pick") { e.lock_experts = e.map_experts = e.card_experts = true; e.side_on = e.side_pick = true; }
         else if (a == "--side") { e.lock_experts = e.map_experts = e.card_experts = true; e.side_on = true; }
         else if (a == "--card-read") { e.lock_experts = e.map_experts = e.card_experts = true; e.card_write = false; }
         else if (a == "--place-check") { e.place_check = true; e.graphs = false; }
@@ -2302,6 +2304,7 @@ int main(int argc, char **argv) {
     const auto t1 = std::chrono::steady_clock::now();
     if (round_test) e.round_test(prompt, dump); else e.forward(prompt, dump, all_logits);
     if (do_bench) { e.bench(); return 0; }
+    const long long miss_p = e.emiss, hit_p = e.ehit;        // the host's fetches up to the end of the prompt
     const auto tp = std::chrono::steady_clock::now(); std::vector<double> at;   // when each greedy token was chosen
     std::vector<int> out;
     for (int n = 0;; ++n) {
@@ -2327,6 +2330,7 @@ int main(int argc, char **argv) {
     if (e.timing) { static const char *nm[Engine::T_N] = {"gdp, out and write", "gdp, six products in", "gdp, state", "attention", "dense ffn", "router and projections", "experts to the card", "expert products, in", "expert products, out", "shared expert", "head", "rest"}; double all = 0; for (const double v : e.tsum) all += v;
         for (int c = 0; c < Engine::T_N; ++c) fprintf(stderr, "m5: %-24s %8.3f s  %5.1f %%  %7.2f ms a token\n", nm[c], e.tsum[c], 100 * e.tsum[c] / all, 1e3 * e.tsum[c] / e.n_seen); }
     e.use_write(); e.place_check_all();
+    if (!out.empty() && e.ehit + e.emiss > hit_p + miss_p) fprintf(stderr, "m5: the written tokens, by the host: %lld experts chosen, %lld brought to the card (%.2f a token)\n", e.ehit + e.emiss - hit_p - miss_p, e.emiss - miss_p, (double)(e.emiss - miss_p) / out.size());
     if (e.nfork) fprintf(stderr, "m5: %lld layers of experts issued on the side stream\n", e.nfork);
     if (e.nseam) fprintf(stderr, "m5: the places crossed between the card and the host %lld times, %.0f us each\n", e.nseam, 1e6 * e.tseam / e.nseam);
     if (e.card_on) fprintf(stderr, "m5: experts, by the card: %lld chosen, %lld brought to the card (%.1f %%), in %lld layers of rounds\n", e.cstat[3], e.cstat[1], 100.0 * e.cstat[1] / std::max(e.cstat[3], 1LL), e.cstat[2]);
