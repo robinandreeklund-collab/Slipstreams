@@ -271,7 +271,7 @@ and a row's sum is 32 parts added by a fixed tree. All linear products and both 
 |---|---|
 | Tiny model against the reference, both builds | 212 tensors within 1e-4, the same greedy tokens |
 | Real model, 912 tokens, rounding off | 912 of 912, KLD 0.00000; logits within 1.1e-3 (relative 3.4e-5) |
-| Rounding on, by the rule | 912 tokens 95.37 % mean of five (span 94.63 to 95.50); 2,645 tokens 98.17 % mean of two (the pair 98.26): accepted |
+| Rounding on, by the rule | 912 tokens 95.37 % mean of five (span 94.63 to 95.50); 2,645 tokens 98.19 % mean of four (span 98.19 to 98.30, at its lower edge): accepted |
 | Writing, four prompts, 64 tokens, two rounds | median 57.7 tokens/s, 54.8 to 58.4 (step 7: 53.7; forecast 62 to 80, not reached) |
 
 The forecast assumed that the products were held back by the number of loads a weight; reading in words gave 7 %,
@@ -279,6 +279,32 @@ so they are not. Measured the same night: a small kernel inside a graph costs 0.
 1,100 kernels of a token are 1 to 2 ms; and seen from the host a token of 18 ms is 14 ms of waiting for the card and
 1 to 2 ms of choosing, placing and bringing experts. A token has 0 to 15 % chance of needing no expert brought, and
 brings to 4 to 12 of its 28 layers.
+
+### Step 9: what was left outside the kernels (2026-12-20, 03:30 to 04:15)
+
+Every change here gives the bits of step 8, over the 912-token text with the rounding on and off, and the same text
+on the four prompts. `--bench` times each kind of kernel by itself, warm and cold; `--host-time` a token from the host.
+
+| Change | What it was |
+|---|---|
+| A router's logits, the table of chosen experts, the embedding and the head's logits pass through host memory that the card reads and writes (mapped, page-locked) | a copy call from the card costs 55 microseconds on this machine, waiting for the card 16; a token made 28 such calls and more |
+| The host learns that the logits are there from a count in that memory, and the card goes on with the shared expert meanwhile | the shared expert does not depend on the choice |
+| FP4 codes decoded with a 32-bit shift | the 64-bit shift held the experts' two products at 2.3 ms a token; now 1.1 |
+| Activations quantised by a warp a block of 32 | one thread looped over the 32 values |
+| Products of one input in one launch (the six of a GDP mixer; router and down; the attention's three) | a short product leaves the card half idle while it starts and ends |
+| The experts' places on the card shared by all layers | experts brought: 8.4 to 5.7 % on the 912-token text, 8.1 to 6.6 % on the worst prompt |
+| Sparse attention blocks inside the graphs; the position is read from a cell on the card | they were launched kernel by kernel |
+
+| Check | Result |
+|---|---|
+| Real model, 912 tokens, rounding on and off; the four prompts' output | the same bits as step 8 |
+| Writing, four prompts, 64 tokens, two rounds | median 92.8 tokens/s, 82.3 to 96.1 (step 8: 57.7; forecast 72 to 80, made before the last four changes) |
+| Reading the 912-token text | 72 tokens/s |
+
+A token's 10.8 ms seen from the host: 7.5 to 8 waiting for the card, 0.7 to 2.7 choosing experts and bringing the
+missing ones (87 microseconds each), 0.4 launching 29 graphs. On the card, cold: the GDP mixers' products 2.4 to 3.0
+(3.95 GB of BF16 a token; the head reads at 1.7 TB/s), the head 0.95, the experts' products 1.1, shared expert with
+router, down and up 1.25, attention 1.2 at 670 positions, the GDP state 0.75.
 
 ## The rule for a build (2026-12-20)
 
@@ -292,12 +318,12 @@ to 98.03 %. Only the six pairs between the groups are independent draws:
 | Text | Independent pairs | Equal first choices | KLD mean |
 |---|---|---|---|
 | 912 tokens, forced (`tools/m5_measure_text.txt`) | 6 | 94.63 to 95.50 %, mean 95.16 | 0.00846 to 0.01074 |
-| 2,645 tokens, written by the model itself | 1 so far (8 against 2 threads) | 98.26 % | 0.00683 |
+| 2,645 tokens, written by the model itself | 4 (1 and 2 threads against 8 and 16) | 98.19 to 98.30 %, mean 98.26 | 0.00599 to 0.00843 |
 
 The second text is the four fixed prompts (chat template, the model's own thinking) continued greedily by the engine
 for 640 tokens each and then forced. One position of 912 is 0.11 points and the chance error of a share near 95 % is
-about 0.7 points; over 2,645 positions near 98 % it is about 0.3. The second text decides. Its floor is one pair until
-more reference runs exist; until then a build is held to that pair less the chance error.
+about 0.7 points; over 2,645 positions near 98 % it is about 0.3. The second text decides. On it 1 against 2 threads
+agree at 99.17 % and 8 against 16 at 99.85 %; the four pairs between the groups are the floor.
 
 **The rule.** A build is accepted if
 1. with the rounding off every first choice equals the reference's (912 of 912), and
@@ -315,8 +341,9 @@ run on the processor. It is not Mistral's own run: an error shared by the readin
 | first engine (75f1a85) | 95.44 % (95.29 to 95.61) | 0.0098 | not run | | 2.5 |
 | step 1 | 95.11 % (94.52 to 95.94) | 0.0102 | not run | | 12.3 |
 | step 5 (steps 2 to 4 and 6: the bits of a neighbour) | 95.42 % (94.96 to 96.05) | 0.0097 | not run | | 44.9 |
-| step 7 | 94.83 % (94.63 to 95.29) | 0.0098 | 98.43 % (98.30, 98.56) | 0.0078 | 53.7 |
-| step 8 | 95.37 % (94.52 to 95.83) | 0.0096 | 98.17 % (98.07, 98.26) | 0.0078 | 57.7 |
+| step 7 | 94.83 % (94.63 to 95.29) | 0.0098 | 98.46 % (98.22 to 98.75) | 0.0074 | 53.7 |
+| step 8 | 95.37 % (94.52 to 95.83) | 0.0096 | 98.19 % (98.07 to 98.30) | 0.0073 | 57.7 |
+| step 9 | the bits of step 8 | | the bits of step 8 | | 92.8 |
 
 `tools/m5_pairs.py` prints the pairs.
 
