@@ -19,7 +19,9 @@ struct LongRead {
     static int whole(int n) { return n / pG * pG; }
     Engine &e; const cudaStream_t sm; int cap = 0, reach = 0, most = 0; Loan loan; Feeder feed; std::vector<uint8_t *> joined;   // joined: a GDP block's decay and beta matrices as one of bR rows (the rest zero), an indexer's head weights likewise
     uint16_t *hemb = nullptr; PTask *lots = nullptr; size_t nlots = 0; std::vector<PTask> hlots; int lotsP = 0; float *hfinal = nullptr;
-    static constexpr int Q = PW;                             // positions of a GDP block at a time
+    // Positions of a GDP block's products at a time (M5_GQ, a multiple of bR; the state's own stretches stay PW). Wider leaves
+    // less of a launch's last wave empty: at 4,096 a 3,072-row product is 768 blocks, 2.3 waves of the card's 340.
+    const int Q = getenv("M5_GQ") ? std::max(bR, atoi(getenv("M5_GQ")) / bR * bR) : 8192;
     // the read's own memory, in the lent places
     uint16_t *st, *xh, *sh, *rnh; float *u, *u2; uint8_t *x, *y; float *xs; uint32_t *ys; float *lg, *wt, *z; int *ix, *count, *tot, *start, *pos, *seat; PTask *tin, *tout; uint8_t *lat; uint32_t *lats;
     float *qkv, *cv, *gate, *two, *dec, *bet, *go; GdCo *co; uint8_t *gy; float *gys;
