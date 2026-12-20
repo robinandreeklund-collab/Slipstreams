@@ -701,3 +701,35 @@ Settled by the runs above: the 8-bit weights are rounded at load (the stored 16-
 MXFP4 packing, the order of reads and writes in a block. Not settled, because an error there still gives sensible
 text: whether the experts' hidden values are quantised again before the second product, a few rounding points
 (residual factors, K/V cache, softmax), ties in the top-k beyond 2,048 tokens, and the drafter's input.
+
+## Step 18: wide pieces measured, the memory's ceiling, and the head's logits written on the card
+
+**Reading, new long text of 1,824 tokens, no clocks, CUDA graphs off from width 64.** Batches of up to 32: 320 tok/s;
+128: 351 tok/s; 512: 247 tok/s (experts brought for 4.6 %, 4.6 % and 7.0 % of the choices). The forecast for 512
+(320 to 330) was wrong: without a staging area for the experts that are missing, 512 loses on the crowding. 128 is
+the default now (`--batch-max`); the bits on the 912-token text are those of step 14.
+
+**The memory's ceiling, measured with a program of its own (not the engine).** Reading 2 GB and doing next to
+nothing with it: 1.70 TB/s. A kernel in the form of the engine's products (a warp a row, a product a byte):
+1.54 to 1.69 TB/s; the same over 32 MB that stay in the card's cache: 3.2 TB/s. The engine's own product kernel,
+copied, at the head's size (262,144 rows of 3,072 with the scales in an array of their own): 538 us = 1.68 TB/s
+at 128, 256 and 512 threads a block. Loads of 16 bytes, loads asked for ahead and the scales in the same stream as
+the weights all give the same 538 to 545 us. **The kernel's form is at the ceiling**; what was slow in the engine
+was around it.
+
+**Tried and off.** The read and the norm of a position in one launch (`--merge`): the same bits, no quicker
+(115 to 120 against 120 to 122 tok/s). Loads asked for ahead inside the product kernel (`-DM5_AHEAD_ON`): slower
+(the head 0.82 -> 1.87 ms). The machine code shows no local memory in it, as I first guessed, but more registers
+(R37 -> R68), so about half as many warps in place.
+
+**The head's logits.** The head's kernel wrote its 262,144 logits row by row into memory of the host that the card
+sees. Written on the card and brought over in one copy of 1 MB (`--head-mapped` for the old way): the head
+830 -> 615 us, the bits of step 14 both a token at a time and in batches, and over HTTP 124.0 to 126.2 tok/s on a
+question asked again against 122.0 to 122.5 with the old way in the same run.
+
+**A correction.** `--bench`'s line "cold: gdp, seven products" launches every matrix by itself, 224 launches; the
+engine in use launches 64 (six matrices in one launch, then wo). The 2.05 ms of that line is the bench's form, not
+the engine's, and the table of a token by part that was built on it is too high by an amount not yet measured.
+
+**Bytes a token.** A written token reads 5.45 GB of weights (GDP 2.22, head 0.90, experts 0.94, E4M3 0.88,
+attention 0.21, dense 0.30). At the ceiling that is 3.2 ms; the engine takes about 8.0 ms a token.
