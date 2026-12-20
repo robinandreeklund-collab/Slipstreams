@@ -1,0 +1,141 @@
+// A LONG READ: up to 16,384 positions of a prompt through every block at once, with the kernels of the m5_prompt files. The
+// formulas are the token path's; sums are added in another order, the GDP matrices' input is rounded to 16 bits, and a few
+// functions are float32's where the token path has the double's. What a later token needs (the GDP states, the convolutions'
+// histories, the keys, values and indexer keys) is left in the engine's own arrays, so tokens can follow.
+// A piece may end anywhere, but only pieces that end at multiples of pG (8) give the same bits however the text is cut.
+// Needs the engine and the other m5_prompt files. Nothing in m5.cu changes.
+__global__ void k_embedw(const uint16_t *e, uint16_t *st, int P) {   // a row of the embedding into each of a position's streams
+    const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i >= (size_t)P * nD / 8) return; const size_t p = i / (nD / 8), d = i % (nD / 8); const uint4 v = ((const uint4 *)e)[i];
+    #pragma unroll
+    for (int s = 0; s < nS; ++s) ((uint4 *)st)[(p * nS + s) * (nD / 8) + d] = v;
+}
+__global__ void k_halves(const float *x, uint16_t *y, size_t n) { const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i < n) y[i] = fbits(x[i]) >> 16; }   // values that are BF16 already
+__global__ void k_floats(const uint16_t *x, float *y, size_t n) { const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i < n) y[i] = bitsf((uint32_t)x[i] << 16); }
+__global__ void k_columns(const float *x, int xs, int from, int cols, float f, float *y, int P) {   // some columns of rows that were padded to a whole tile
+    const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i < (size_t)P * cols) y[i] = x[i / cols * xs + from + i % cols] * f;
+}
+struct LongRead {
+    Engine &e; const cudaStream_t sm; int cap = 0, reach = 0, most = 0; Loan loan; Feeder feed; std::vector<uint8_t *> joined;   // joined: a GDP block's decay and beta matrices as one of bR rows (the rest zero), an indexer's head weights likewise
+    uint16_t *hemb = nullptr; PTask *lots = nullptr; size_t nlots = 0; std::vector<PTask> hlots; int lotsP = 0; float *hfinal = nullptr;
+    static constexpr int Q = PW;                             // positions of a GDP block at a time
+    // the read's own memory, in the lent places
+    uint16_t *st, *xh, *sh, *rnh; float *u, *u2; uint8_t *x, *y; float *xs; uint32_t *ys; float *lg, *wt, *z; int *ix, *count, *tot, *start, *pos, *seat; PTask *tin, *tout; uint8_t *lat; uint32_t *lats;
+    float *qkv, *cv, *gate, *two, *dec, *bet, *go; GdCo *co; uint8_t *gy; float *gys;
+    float *af, *xf, *wi, *sc; uint16_t *qh, *Kh, *Vh, *Ih, *iqh, *oh; int *ids; uint8_t *o8; uint32_t *o8s;
+    uint8_t *hid; uint32_t *hids; float *yx;
+    explicit LongRead(Engine &en) : e(en), sm(en.sm) {}
+    static unsigned g256(size_t n) { return (unsigned)((n + 255) / 256); }
+    size_t layout(uint8_t *base) {
+        size_t at = 0, top = 0; const size_t R = cap, N = reach, X = R * mEK; const auto a = [&](auto *&p, size_t n) { p = (std::remove_reference_t<decltype(p)>)(base + at); at += (n * sizeof *p + 4095) / 4096 * 4096; top = std::max(top, at); };
+        a(st, R * nS * nD); a(u, R * nD); a(u2, R * nD); a(x, R * nD * 2); a(xs, R * nD / 32); a(xh, R * nD); a(sh, R * nD); a(y, R * nD); a(ys, R * nD / 128); a(rnh, R * mEL);
+        a(lg, R * mE); a(wt, X); a(ix, X); a(count, (size_t)mE * groups_of(cap)); a(tot, mE); a(start, mE); a(pos, X); a(seat, X); a(tin, most); a(tout, most);
+        const size_t from = at;                              // from here a mixer and the experts after it take turns
+        a(qkv, (size_t)Q * gC); a(cv, (size_t)Q * gC); a(gate, (size_t)Q * gOUT); a(two, (size_t)Q * bR); a(dec, (size_t)Q * gH); a(bet, (size_t)Q * gH * gHH); a(go, (size_t)Q * gOUT); a(co, gdp_coefs(Q)); a(gy, (size_t)Q * gOUT * 2); a(gys, (size_t)Q * gOUT / 32);
+        at = from; a(af, R * aOUT); a(xf, R * nD); a(wi, R * iH); a(sc, (size_t)1024 * 16384); a(qh, R * aOUT); a(Kh, N * aHD); a(Vh, N * aHD); a(Ih, N * iD); a(iqh, R * iH * iD); a(oh, R * aOUT); a(ids, R * aTOPK); a(o8, R * aOUT); a(o8s, R * aOUT / 128);
+        at = from; a(hid, std::max(X * mEH, R * fFF)); a(hids, std::max(X * mEH, R * fFF) / 128); a(yx, X * mEL); a(z, R * mEL); a(lat, R * mEL); a(lats, R * mEL / 128);
+        return top;
+    }
+    Lin joint(const Lin &a, const Lin *b) {                  // whole tiles of rows for k_prod
+        const size_t item = a.kind == W_BF16 ? 2 : 1, row = a.cols * item, sr = a.kind == W_I8 ? a.cols / 32 * 4 : 0; uint8_t *p = e.card<uint8_t>(bR * (row + sr), true); joined.push_back(p); int r = 0;
+        for (const Lin *l : {&a, b}) if (l) { if (l->kind != a.kind || l->cols != a.cols) die("two matrices that do not go together"); CK(cudaMemcpy(p + r * row, l->w, l->rows * row, cudaMemcpyDeviceToDevice)); if (sr) CK(cudaMemcpy(p + bR * row + r * sr, l->sc, l->rows * sr, cudaMemcpyDeviceToDevice)); r += l->rows; }
+        Lin o; o.kind = a.kind; o.rows = bR; o.cols = a.cols; o.w = p; o.sc = sr ? p + bR * row : nullptr; return o;
+    }
+    std::vector<Lin> extra;                                  // a block's joined matrix, where it has one
+    // R: the most positions a piece; N: the most positions there will be. false: the card has no places to lend.
+    bool open(int R, int N) {
+        if (!(e.bf && e.act_quant && e.kv_quant && e.fp8_kv && e.fp8_idx && e.gdp_i8) || N > e.ctx) return false;
+        cap = (R + bR - 1) / bR * bR; reach = (std::min(N + 31, 1 << 20)) / 32 * 32; most = tasks_most(cap); const size_t work = layout(nullptr); e.places_side(false); const int n = loan_for(e, work); if (!n || !lend(e, n, loan)) return false;
+        layout(loan.base); feed.plan(e, loan.base + work, loan.bytes - work);
+        for (const Block &B : e.blocks) extra.push_back(B.gdp ? joint(B.wdecay, &B.wbeta) : B.index == 1 ? joint(B.iw, nullptr) : Lin());
+        void *h; CK(cudaHostAlloc(&h, (size_t)cap * nD * 2, cudaHostAllocDefault)); hemb = (uint16_t *)h; return true;
+    }
+    void close() {
+        CK(cudaStreamSynchronize(sm)); feed.close(); give_back(e, loan); for (uint8_t *p : joined) CK(cudaFree(p)); joined.clear(); extra.clear(); if (hemb) CK(cudaFreeHost(hemb)); hemb = nullptr; if (lots) CK(cudaFree(lots)); lots = nullptr; lotsP = 0; hlots.clear(); where.clear();
+    }
+    // every matrix's rows in lots of bR, uploaded once a width of piece
+    std::map<const uint8_t *, size_t> where;
+    void lots_for(int P) {
+        if (lotsP == P) return; CK(cudaStreamSynchronize(sm)); hlots.clear(); where.clear(); lotsP = P;
+        const auto add = [&](const Lin &l) { if (!l.w || where.count(l.w)) return; where[l.w] = hlots.size(); for (int a = 0; a < P; a += bR) hlots.push_back({l.w, l.sc, a, std::min(bR, P - a)}); };
+        for (size_t b = 0; b < e.blocks.size(); ++b) { const Block &B = e.blocks[b]; for (const Lin *l : {&B.wq, &B.wk, &B.wv, &B.wgate, &B.wo, &B.iq, &B.ik, &B.f1, &B.f2, &B.gate, &B.down, &B.up, (const Lin *)&extra[b]}) add(*l); }
+        if (hlots.size() > nlots || !lots) { if (lots) CK(cudaFree(lots)); CK(cudaMalloc((void **)&lots, hlots.size() * sizeof(PTask))); nlots = hlots.size(); } CK(cudaMemcpy(lots, hlots.data(), hlots.size() * sizeof(PTask), cudaMemcpyHostToDevice));
+    }
+    // out [n][stride] = in [n][cols] by the matrix, for the piece's positions a .. a + n; in holds the whole piece unless local.
+    void times(const Lin &l, const void *in, const void *scale, float *out, int stride, int a, int n, bool round, bool local = false) {
+        const PTask *t = lots + where.at(l.w) + a / bR; const dim3 grid(l.rows / bR, (n + bR - 1) / bR); const int cb = l.kind == W_E4M3 ? l.cols : l.cols * 2; float *o = out - (size_t)a * stride; const uint32_t *s = (const uint32_t *)scale; const uint8_t *i = (const uint8_t *)in;
+        if (l.rows % bR || a % bR) die("a product that is not whole tiles");
+        if (local) { i -= (size_t)a * cb; if (s) s -= l.kind == W_E4M3 ? (size_t)a * (l.cols / 128) : (size_t)a * (l.cols / 32); }
+        if (l.kind == W_E4M3) k_prod<P_FP8, false><<<grid, 256, 0, sm>>>(t, i, s, nullptr, cb, o, stride, round);
+        else if (l.kind == W_I8) k_prod<P_I16, false><<<grid, 256, 0, sm>>>(t, i, s, nullptr, cb, o, stride, round);
+        else if (l.kind == W_BF16) k_prod<P_BF16, false><<<grid, 256, 0, sm>>>(t, i, nullptr, nullptr, cb, o, stride, round);
+        else die("a matrix stored in a form the long read does not have");
+    }
+    void ffn(const Lin &f1, const Lin &f2, float *out, int P) {
+        k_prod<P_FP8, false, true><<<dim3(f1.rows / bR, (P + bR - 1) / bR), 256, 0, sm>>>(lots + where.at(f1.w), y, ys, nullptr, f1.cols, nullptr, f1.rows, 1, hid, (uint8_t *)hids); times(f2, hid, hids, out, nD, 0, P, true);
+    }
+    void gdp(Block &B, const Lin &db, int P) {
+        for (int a = 0, next; a < P; a = next) {
+            int n = std::min(Q, P - a); if (P - a > n && P - a - n < 8) n -= bR;   // no stretch shorter than the convolution's window
+            next = a + n;
+            times(B.wq, x, xs, qkv, gC, a, n, true); times(B.wk, x, xs, qkv + gQ, gC, a, n, true); times(B.wv, x, xs, qkv + gQ + gKK, gC, a, n, true); times(B.wgate, x, xs, gate, gOUT, a, n, true); times(db, x, xs, two, bR, a, n, true);
+            k_columns<<<g256((size_t)n * gH), 256, 0, sm>>>(two, bR, 0, gH, 1.0f, dec, n); k_columns<<<g256((size_t)n * gH * gHH), 256, 0, sm>>>(two, bR, gH, gH * gHH, 1.0f, bet, n);
+            k_convw<<<dim3((gC / 4 + 255) / 256, (n + CP - 1) / CP), 256, 0, sm>>>(B.hist, qkv, B.cw, cv, n); conv_kept(B.hist, qkv, n, sm);
+            gdp_prompt<16>(B.S, cv, dec, bet, B.alog, B.dtb, co, go, e.oscale, 1, n, sm);
+            RowOut o; o.code = gy; o.scale = gys; k_gatew<<<(unsigned)(((size_t)n * gH + 7) / 8), 256, 0, sm>>>(go, gate, B.onorm, o, n); times(B.wo, gy, gys, u + (size_t)a * nD, nD, a, n, true, true);
+        }
+    }
+    void sparse(Block &B, const Lin &iw, int p0, int P) {
+        const int N = p0 + P; const size_t D = (size_t)P * nD;
+        k_floats<<<g256(D), 256, 0, sm>>>(xh, xf, D); k_quant8<<<g256(D / 4), 256, 0, sm>>>(xf, y, ys, D);   // the ffn's input is read after the mixer: its room is free
+        times(B.wq, y, ys, af, aOUT, 0, P, true); k_halves<<<g256((size_t)P * aOUT), 256, 0, sm>>>(af, qh, (size_t)P * aOUT);
+        const auto store = [&](const Lin &l, const void *in, const void *s, float *to, uint16_t *half, int cols) {   // rounded into the engine's own array, then all of it as BF16
+            times(l, in, s, af, cols, 0, P, true); k_pow2fp8<<<(unsigned)(((size_t)P * cols / aKVG + 7) / 8), 256, 0, sm>>>(af, to, nullptr, P * cols, aKVG, 1, e.dpos, cols); k_halves<<<g256((size_t)N * cols), 256, 0, sm>>>(to, half, (size_t)N * cols); };
+        store(B.wk, y, ys, B.K, Kh, aHD); store(B.wv, y, ys, B.V, Vh, aHD);
+        if (B.index != 1) die("the long read knows sparse blocks with an indexer of their own");
+        times(B.ik, xh, nullptr, af, iD, 0, P, true); k_lnorm<<<P, 256, 0, sm>>>(af, B.ikn_w, B.ikn_b, af, iD, ieps, 1); k_pow2fp8<<<(P + 7) / 8, 256, 0, sm>>>(af, B.IK, nullptr, P * iD, iD, 1, e.dpos, iD);
+        if (N > aTOPK) {
+            k_halves<<<g256((size_t)N * iD), 256, 0, sm>>>(B.IK, Ih, (size_t)N * iD);
+            times(iw, xh, nullptr, af, bR, 0, P, true); k_columns<<<g256((size_t)P * iH), 256, 0, sm>>>(af, bR, 0, iH, e.iscale, wi, P);
+            k_lnorm<<<P, 256, 0, sm>>>(xf, B.iqn_w, B.iqn_b, xf, nD, ieps, 1); k_quant8<<<g256(D / 4), 256, 0, sm>>>(xf, y, ys, D); times(B.iq, y, ys, af, iH * iD, 0, P, true); k_kvw<<<(unsigned)(((size_t)P * iH + 7) / 8), 256, 0, sm>>>(af, iqh, (size_t)P * iH);
+            const int stride = (N + 31) / 32 * 32, step = std::max(16, std::min(1024, 1024 * 16384 / stride / 16 * 16));
+            for (int a = 0; a < P; a += step) {
+                const int n = std::min(step, P - a); if (p0 + a + n <= aTOPK) continue;
+                k_iscore<<<dim3((p0 + a + n + AKEYS - 1) / AKEYS, (n + AP - 1) / AP), 256, 0, sm>>>(iqh + (size_t)a * iH * iD, wi + (size_t)a * iH, Ih, p0 + a, n, sc, stride); k_iselect<<<n, 256, 0, sm>>>(sc, p0 + a, stride, ids + (size_t)a * aTOPK);
+            }
+        }
+        k_attn<<<P, 256, 0, sm>>>(qh, Kh, Vh, ids, p0, e.ascale, oh); k_floats<<<g256((size_t)P * aOUT), 256, 0, sm>>>(oh, af, (size_t)P * aOUT); k_quant8<<<g256((size_t)P * aOUT / 4), 256, 0, sm>>>(af, o8, o8s, (size_t)P * aOUT); times(B.wo, o8, o8s, u, nD, 0, P, true);
+    }
+    void experts(Block &B, int i, int P) {                   // the shared expert into u2, the routed ones into u
+        const int G = groups_of(P), T = tasks_most(P); const size_t L = (size_t)P * mEL; ffn(B.f1, B.f2, u2, P);
+        times(B.gate, sh, nullptr, lg, mE, 0, P, false); times(B.down, sh, nullptr, z, mEL, 0, P, true); k_quant8<<<g256(L / 4), 256, 0, sm>>>(z, lat, lats, L);
+        k_pickw<<<(P + 7) / 8, 256, 0, sm>>>(lg, B.dbias, ix, wt, P); k_mark<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, G, P); k_spread<<<mE / 8, 256, 0, sm>>>(count, tot, G); k_tasks<<<1, mE, 0, sm>>>(tot, start, feed.tab + (size_t)i * mE, tin, tout, T); k_seat<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, start, pos, seat, G, P);
+        feed.ready(i, sm);
+        k_prod<P_FP4, false, true><<<dim3(mEH / bR, T), 256, 0, sm>>>(tin, lat, lats, pos, mEL, nullptr, mEH, 1, hid, (uint8_t *)hids); k_prod<P_FP4, false><<<dim3(mEL / bR, T), 256, 0, sm>>>(tout, hid, hids, nullptr, mEH, yx, mEL, 0);
+        feed.done(i, sm);
+        k_gather<<<(P + 7) / 8, 256, 0, sm>>>(yx, seat, wt, B.rnorm, rnh, P); times(B.up, rnh, nullptr, u, nD, 0, P, true);
+    }
+    // the streams' step before a block (null: before the last norm): W results written with wr and ret, the block's reads made
+    void streams(int W, FS wr, FS ret, const Block *B, int P) {
+        StreamStep S; S.wr = wr; S.ret = ret; S.rd[0] = B ? B->rd_a : e.rd_out; S.norm[0] = B ? B->norm_a : e.norm_out; const bool two = B && B->ffn == 2, whole = B && B->gdp; S.rd[1] = two ? B->rd_s : S.rd[0]; S.norm[1] = two ? B->norm_s : S.norm[0];
+        S.out[0].code = whole ? x : (uint8_t *)xh; S.out[0].scale = xs; S.out[1].code = (uint8_t *)sh; const unsigned g = (P + 3) / 4;
+        const auto go = [&](auto w) { constexpr int K = decltype(w)::value;
+            if (whole && two) k_stream<K, R_I16, R_BF16><<<g, 256, 0, sm>>>(st, u, u2, S, P); else if (whole) k_stream<K, R_I16, R_NONE><<<g, 256, 0, sm>>>(st, u, u2, S, P);
+            else if (two) k_stream<K, R_BF16, R_BF16><<<g, 256, 0, sm>>>(st, u, u2, S, P); else k_stream<K, R_BF16, R_NONE><<<g, 256, 0, sm>>>(st, u, u2, S, P); };
+        if (W == 0) go(std::integral_constant<int, 0>()); else if (W == 1) go(std::integral_constant<int, 1>()); else go(std::integral_constant<int, 2>());
+    }
+    // P positions after the ones read. each: called with a position's logits (on the host) for every position, or only the last.
+    void piece(const int *tok, int P, bool all, const std::function<void(int, const float *)> &each) {
+        const int p0 = e.n_seen; if (P < 8 || P > cap || p0 + P > reach) die("a piece of %d positions does not fit the long read", P);
+        CK(cudaStreamSynchronize(sm)); lots_for(P);
+        { const int nt = 8; std::vector<std::thread> th; for (int t = 0; t < nt; ++t) th.emplace_back([&, t] { for (int p = (int)((long long)P * t / nt); p < (int)((long long)P * (t + 1) / nt); ++p) { if (tok[p] < 0 || tok[p] >= nV) die("token id %d is outside the vocabulary of %d", tok[p], nV); memcpy(hemb + (size_t)p * nD, e.emb + (size_t)tok[p] * nD, (size_t)nD * 2); } }); for (auto &t : th) t.join(); }
+        feed.begin(); CK(cudaMemcpyAsync(xh, hemb, (size_t)P * nD * 2, cudaMemcpyHostToDevice, sm)); k_embedw<<<g256((size_t)P * nD / 8), 256, 0, sm>>>(xh, st, P); CK(cudaMemcpy(e.dpos, &p0, 4, cudaMemcpyHostToDevice));
+        FS wr = {}, ret = {}; int W = 0, i = 0;
+        for (size_t b = 0; b < e.blocks.size(); ++b) {
+            Block &B = e.blocks[b]; streams(W, wr, ret, &B, P); if (B.gdp) gdp(B, extra[b], P); else sparse(B, extra[b], p0, P); wr = B.wr_a; ret = B.ret_a; W = 1; if (!B.ffn) continue;
+            StreamStep S; S.wr = wr; S.ret = ret; S.rd[0] = S.rd[1] = B.rd_f; S.norm[0] = S.norm[1] = B.norm_f; S.out[0].code = y; S.out[0].scale = ys; k_stream<1, R_FP8, R_NONE><<<(P + 3) / 4, 256, 0, sm>>>(st, u, u2, S, P);
+            if (B.ffn == 2) experts(B, i++, P); else ffn(B.f1, B.f2, u, P); wr = B.wr_f; ret = B.ret_f; W = B.ffn == 2 ? 2 : 1;
+        }
+        streams(W, wr, ret, nullptr, P); e.n_seen += P;
+        for (int p = all ? 0 : P - 1; p < P; ++p) { k_floats<<<g256(nD), 256, 0, sm>>>(xh + (size_t)p * nD, e.hf, nD); e.headmul(e.hf); CK(cudaStreamSynchronize(sm)); if (each) each(p0 + p, e.hlogits); }
+    }
+};

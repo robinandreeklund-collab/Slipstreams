@@ -36,7 +36,7 @@ inline int loan_for(const Engine &e, size_t work) {
 // computed, and computed once it is filled. An event must have been recorded before it is waited for, so begin() issues the
 // first two copies, and done(i), called right after layer i's products are issued, issues the copy for layer i + 2.
 struct Feeder {
-    cudaStream_t cp = nullptr; uint8_t *buf[2] = {nullptr, nullptr}; int room = 0; std::vector<int> layer; std::vector<std::vector<int>> out; std::vector<cudaEvent_t> full, used; ExpertAt *tab = nullptr; const Engine *e = nullptr; bool wait_each = false; size_t moved = 0;
+    cudaStream_t cp = nullptr; uint8_t *buf[2] = {nullptr, nullptr}; int room = 0; std::vector<int> layer; std::vector<std::vector<int>> out; std::vector<cudaEvent_t> full, used; ExpertAt *tab = nullptr; const Engine *e = nullptr; bool wait_each = false, ran = false; size_t moved = 0;
     static ExpertAt parts(const uint8_t *p) { return {p, p + e1c, p + e1c + e1s, p + e1c + e1s + e2c}; }
     void plan(Engine &en, uint8_t *buffers, size_t bytes) {  // after lend(): the tables say where each expert will be
         e = &en; layer.clear(); out.clear(); room = 0; for (const Block &B : en.blocks) if (B.ffn == 2) { layer.push_back(B.layer); out.emplace_back(); for (int x = 0; x < mE; ++x) if (en.eplace[B.layer][x] < 0) out.back().push_back(x); room = std::max(room, (int)out.back().size()); }
@@ -47,12 +47,13 @@ struct Feeder {
         if (!cp) CK(cudaStreamCreate(&cp)); while ((int)full.size() < n) { cudaEvent_t a, b; CK(cudaEventCreateWithFlags(&a, cudaEventDisableTiming)); CK(cudaEventCreateWithFlags(&b, cudaEventDisableTiming)); full.push_back(a); used.push_back(b); }
     }
     void copy(int i) {
-        if (i >= (int)layer.size()) return; std::vector<void *> to; std::vector<const void *> from; if (i >= 2) CK(cudaStreamWaitEvent(cp, used[i - 2], 0));
+        if (i >= (int)layer.size()) return; std::vector<void *> to; std::vector<const void *> from; const int n = (int)layer.size();
+        if (i >= 2) CK(cudaStreamWaitEvent(cp, used[i - 2], 0)); else if (ran && n >= 2) CK(cudaStreamWaitEvent(cp, used[(n - 1 - i) % 2 ? n - 2 : n - 1], 0));   // the pass before this one had the buffer last
         for (size_t k = 0; k < out[i].size(); ++k) { to.push_back(buf[i & 1] + k * eBYTES); from.push_back(e->elock[layer[i]] + (size_t)out[i][k] * eBYTES); }
         fetch_all(to, from, cp); moved += to.size() * eBYTES; CK(cudaEventRecord(full[i], cp)); if (wait_each) CK(cudaStreamSynchronize(cp));
     }
-    void begin() { moved = 0; copy(0); copy(1); }
+    void begin() { moved = 0; copy(0); copy(1); ran = true; }
     void ready(int i, cudaStream_t sm) { CK(cudaStreamWaitEvent(sm, full[i], 0)); }   // before layer i's first expert product
     void done(int i, cudaStream_t sm) { CK(cudaEventRecord(used[i], sm)); if (wait_each) CK(cudaStreamSynchronize(sm)); copy(i + 2); }
-    void close() { for (cudaEvent_t v : full) CK(cudaEventDestroy(v)); for (cudaEvent_t v : used) CK(cudaEventDestroy(v)); full.clear(); used.clear(); if (cp) CK(cudaStreamDestroy(cp)); cp = nullptr; if (tab) CK(cudaFree(tab)); tab = nullptr; }
+    void close() { for (cudaEvent_t v : full) CK(cudaEventDestroy(v)); for (cudaEvent_t v : used) CK(cudaEventDestroy(v)); full.clear(); used.clear(); if (cp) CK(cudaStreamDestroy(cp)); cp = nullptr; if (tab) CK(cudaFree(tab)); tab = nullptr; ran = false; }
 };
