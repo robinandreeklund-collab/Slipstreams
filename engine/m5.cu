@@ -117,6 +117,7 @@ constexpr float eps = (float)M5_EPS, ieps = (float)M5_IEPS, clampc = (float)M5_C
 // One routed expert on the card: w1 codes [EH][EL / 2], w1 scales [EH][EL / 32], w2 codes [EL][EH / 2], w2 scales [EL][EH / 32].
 constexpr size_t e1c = (size_t)mEH * mEL / 2, e1s = (size_t)mEH * mEL / 32, e2c = (size_t)mEL * mEH / 2, e2s = (size_t)mEL * mEH / 32;
 constexpr size_t eBYTES = e1c + e1s + e2c + e2s;
+constexpr int bB = 32;                                       // the most positions of a prompt read in one batch
 constexpr int BT = 256;                                      // threads of a kernel that is one block per vector, row or head
 static_assert(nD % 32 == 0 && aOUT % 32 == 0 && fFF % 32 == 0 && mEH % 32 == 0 && mEL % 32 == 0 && mSH % 32 == 0, "activations are quantised in blocks of 32");
 static_assert(aHD % aKVG == 0 && gCONV >= 2 && mEK <= mE && nS >= 1, "key/value groups of 128, a convolution with a history");
@@ -211,6 +212,7 @@ __global__ void k_fmad(const float *v, float *o) { o[0] = v[0] * v[1] + v[2]; }
 // mix = sum_s stream_s * factor_s, the streams in order, each product rounded to float32 before the sum.
 __global__ void k_read(const float *st, FS f, float *y) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= nD) return;
+    st += (size_t)blockIdx.y * nS * nD; y += (size_t)blockIdx.y * nD;   // a position of a batch
     float a = st[i] * f.v[0];
     for (int s = 1; s < nS; ++s) a = a + st[(size_t)s * nD + i] * f.v[s];
     y[i] = a;
@@ -218,12 +220,14 @@ __global__ void k_read(const float *st, FS f, float *y) {
 // stream_s <- R(update * write_s + stream_s * retention_s): the same update into every stream.
 __global__ void k_write(float *st, const float *u, FS wr, FS ret, int bf) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= nD) return;
+    st += (size_t)blockIdx.y * nS * nD; u += (size_t)blockIdx.y * nD;
     for (int s = 0; s < nS; ++s) { float *p = st + (size_t)s * nD + i; *p = bf16r(u[i] * wr.v[s] + *p * ret.v[s], bf); }
 }
 // y = R(R(x) * rsqrt(mean(R(x)^2) + eps) * w). One block. x may be y.
 __global__ void k_rms(const float *x, const float *w, float *y, int n, float e, int bf) {
     __shared__ lin_t sh[BT];
     const int t = threadIdx.x, bd = blockDim.x;
+    x += (size_t)blockIdx.x * n; y += (size_t)blockIdx.x * n;   // a block a position
     lin_t a = 0;
     for (int i = t; i < n; i += bd) { const lin_t v = bf16r(x[i], bf); a += v * v; }
     a = block_sum_t<lin_t>(a, sh);
@@ -236,6 +240,7 @@ __global__ void k_rms(const float *x, const float *w, float *y, int n, float e, 
 __global__ void k_lnorm(const float *x, const float *w, const float *b, float *y, int n, float e, int bf) {
     __shared__ double sh[BT];
     const int t = threadIdx.x, bd = blockDim.x;
+    x += (size_t)blockIdx.x * n; y += (size_t)blockIdx.x * n;   // a block a position
     double a = 0;
     for (int i = t; i < n; i += bd) a += (double)x[i];
     const double mean = block_sum(a, sh) / n;
@@ -269,9 +274,10 @@ __global__ void k_mxfp8(const float *x, float *y, int n) {
 // or null. One thread per group. x may be q.
 // posp: the result is the row *posp of q (rows of n values), the token's place in a store of keys or values; the position
 // is read from the card so that the launch is the same for every token.
-__global__ void k_pow2fp8(const float *x, float *q, float *sc, int n, int group, int scaled, const int *posp) {
+// rown: the length of a row of q when x holds several positions' rows one after another (n is then all of them).
+__global__ void k_pow2fp8(const float *x, float *q, float *sc, int n, int group, int scaled, const int *posp, int rown = 0) {
     const int g = blockIdx.x * blockDim.x + threadIdx.x; if (g * group >= n) return;
-    if (posp) q += (size_t)*posp * n;
+    if (posp) q += (size_t)*posp * (rown ? rown : n);
     const float *p = x + (size_t)g * group; float *o = q + (size_t)g * group;
     float amax = 0;
     for (int i = 0; i < group; ++i) amax = fmaxf(amax, fabsf(p[i]));
@@ -290,7 +296,20 @@ __global__ void k_pow2fp8(const float *x, float *q, float *sc, int n, int group,
 //   W_E4M3   [rows][cols] E4M3 bytes, SC [rows][cols / 32] E8M0 bytes: an FP8 linear
 //   W_MXFP4  [rows][cols / 2] two E2M1 codes per byte, the even column in the low nibble, SC [rows][cols / 32] E8M0
 // A weight is code * scale, exact in float32; a product of two float32 is exact in double.
-enum { W_BF16 = 1, W_E4M3 = 3, W_MXFP4 = 5 };
+//   W_I8     [rows][cols] whole numbers of 8 bits, SC [rows][cols / 32] float32: an experiment (--gdp-i8, --head-i8), made
+//            on the card at the start from a BF16 weight; a weight is (float32) code * scale
+enum { W_BF16 = 1, W_E4M3 = 3, W_MXFP4 = 5, W_I8 = 7 };
+// A BF16 weight as whole numbers of 8 bits with a scale of its own per 32 columns: scale = amax / 127 (1 for a group of
+// zeros), code = the nearest whole number to value / scale, ties to even, within -127 .. 127; tools/m5_ref.py requantize
+// "i8", operation for operation. One thread per group.
+__global__ void k_i8pack(const uint16_t *bf, int8_t *q, float *sc, size_t groups) {
+    const size_t g = (size_t)blockIdx.x * blockDim.x + threadIdx.x; if (g >= groups) return;
+    const uint16_t *p = bf + g * 32; float amax = 0;
+    for (int i = 0; i < 32; ++i) amax = fmaxf(amax, fabsf(bitsf((uint32_t)p[i] << 16)));
+    const float s = amax > 0 ? amax / 127.0f : 1.0f;
+    for (int i = 0; i < 32; ++i) { float v = rintf(bitsf((uint32_t)p[i] << 16) / s); v = v > 127.0f ? 127.0f : v < -127.0f ? -127.0f : v; q[g * 32 + i] = (int8_t)v; }
+    sc[g] = s;
+}
 // A warp a row, eight rows a block. A thread takes words of the row: four E4M3 weights or FP4 bytes in a 32-bit word,
 // four BF16 weights in a 64-bit one, the four inputs beside them in one load; lane l has the words l, l + 32, ...
 // A row's sum is the 32 lanes' sums added pairwise by a fixed tree.
@@ -317,6 +336,15 @@ __device__ __forceinline__ lin_t lin_row(int kind, const uint8_t *W, const uint8
             a += (lin_t)(e4m3_val((q >> 8) & 255u) * sc) * (lin_t)v.y;
             a += (lin_t)(e4m3_val((q >> 16) & 255u) * sc) * (lin_t)v.z;
             a += (lin_t)(e4m3_val(q >> 24) * sc) * (lin_t)v.w;
+        }
+    } else if (kind == W_I8) {
+        const uint32_t *w = (const uint32_t *)(W + (size_t)r * cols); const float *s = (const float *)SC + (size_t)r * (cols / 32);
+        for (int g = lane; g < cols / 4; g += 32) {
+            const uint32_t q = w[g]; const float4 v = ((const float4 *)x)[g]; const float sc = s[g >> 3];
+            a += (lin_t)((float)(signed char)(q & 255u) * sc) * (lin_t)v.x;
+            a += (lin_t)((float)(signed char)((q >> 8) & 255u) * sc) * (lin_t)v.y;
+            a += (lin_t)((float)(signed char)((q >> 16) & 255u) * sc) * (lin_t)v.z;
+            a += (lin_t)((float)(signed char)(q >> 24) * sc) * (lin_t)v.w;
         }
     } else {
         const uint8_t *w = W + (size_t)r * (cols / 2), *s = SC + (size_t)r * (cols / 32);
@@ -345,6 +373,66 @@ __global__ void k_lins(LinSet L) {
     if (lane == 0) L.y[j][r] = bf16r((float)a, L.bf[j]);
 }
 
+// THE SAME PRODUCTS FOR SEVERAL POSITIONS (a prompt read in batches). A warp still has a row, a lane its words; a word of
+// the weight is read and decoded once and meets the inputs of up to LB positions, each with a sum of its own. A
+// position's sum gets the same products in the same order as in k_lins, so its bits are those of the token read alone.
+// x: [P][xs], y: [P][ys]. The grid's second dimension is the group of LB positions.
+constexpr int LB = 8;
+struct LinSetB { LinSet L; int xs[6], ys[6], P; };
+__global__ void k_linsb(LinSetB S) {
+    const LinSet &L = S.L;
+    int r = blockIdx.x * (BT / 32) + (threadIdx.x >> 5); const int lane = threadIdx.x & 31;
+    int j = 0; while (j < L.n && r >= L.end[j]) ++j;
+    if (j == L.n) return;                                    // a whole warp
+    if (j) r -= L.end[j - 1];
+    const int p0 = blockIdx.y * LB, np = S.P - p0 < LB ? S.P - p0 : LB, kind = L.kind[j], cols = L.cols[j]; const size_t xs = S.xs[j];
+    const float *x = L.x[j] + (size_t)p0 * xs;
+    lin_t a[LB]; for (int p = 0; p < LB; ++p) a[p] = 0;
+    if (kind == W_BF16) {
+        const unsigned long long *w = (const unsigned long long *)(L.w[j] + (size_t)r * cols * 2);
+        for (int g = lane; g < cols / 4; g += 32) {
+            const unsigned long long q = w[g];
+            const lin_t w0 = (lin_t)bitsf((uint32_t)(q & 0xFFFFu) << 16), w1 = (lin_t)bitsf((uint32_t)((q >> 16) & 0xFFFFu) << 16),
+                        w2 = (lin_t)bitsf((uint32_t)((q >> 32) & 0xFFFFu) << 16), w3 = (lin_t)bitsf((uint32_t)(q >> 48) << 16);
+            for (int p = 0; p < np; ++p) {
+                const float4 v = ((const float4 *)(x + (size_t)p * xs))[g];
+                a[p] += w0 * (lin_t)v.x; a[p] += w1 * (lin_t)v.y; a[p] += w2 * (lin_t)v.z; a[p] += w3 * (lin_t)v.w;
+            }
+        }
+    } else if (kind == W_E4M3) {
+        const uint32_t *w = (const uint32_t *)(L.w[j] + (size_t)r * cols); const uint8_t *s = L.sc[j] + (size_t)r * (cols / 32);
+        for (int g = lane; g < cols / 4; g += 32) {
+            const uint32_t q = w[g]; const float sc = e8m0_val(s[g >> 3]);
+            const lin_t w0 = (lin_t)(e4m3_val(q & 255u) * sc), w1 = (lin_t)(e4m3_val((q >> 8) & 255u) * sc),
+                        w2 = (lin_t)(e4m3_val((q >> 16) & 255u) * sc), w3 = (lin_t)(e4m3_val(q >> 24) * sc);
+            for (int p = 0; p < np; ++p) {
+                const float4 v = ((const float4 *)(x + (size_t)p * xs))[g];
+                a[p] += w0 * (lin_t)v.x; a[p] += w1 * (lin_t)v.y; a[p] += w2 * (lin_t)v.z; a[p] += w3 * (lin_t)v.w;
+            }
+        }
+    } else if (kind == W_I8) {
+        const uint32_t *w = (const uint32_t *)(L.w[j] + (size_t)r * cols); const float *s = (const float *)L.sc[j] + (size_t)r * (cols / 32);
+        for (int g = lane; g < cols / 4; g += 32) {
+            const uint32_t q = w[g]; const float sc = s[g >> 3];
+            const lin_t w0 = (lin_t)((float)(signed char)(q & 255u) * sc), w1 = (lin_t)((float)(signed char)((q >> 8) & 255u) * sc),
+                        w2 = (lin_t)((float)(signed char)((q >> 16) & 255u) * sc), w3 = (lin_t)((float)(signed char)(q >> 24) * sc);
+            for (int p = 0; p < np; ++p) {
+                const float4 v = ((const float4 *)(x + (size_t)p * xs))[g];
+                a[p] += w0 * (lin_t)v.x; a[p] += w1 * (lin_t)v.y; a[p] += w2 * (lin_t)v.z; a[p] += w3 * (lin_t)v.w;
+            }
+        }
+    } else {
+        const uint8_t *w = L.w[j] + (size_t)r * (cols / 2), *s = L.sc[j] + (size_t)r * (cols / 32);
+        for (int c = lane; c < cols; c += 32) {
+            const uint32_t byte = w[c >> 1], code = (c & 1) ? byte >> 4 : byte & 15u;
+            const lin_t wv = (lin_t)(e2m1_val(code) * e8m0_val(s[c >> 5]));
+            for (int p = 0; p < np; ++p) a[p] += wv * (lin_t)x[(size_t)p * xs + c];
+        }
+    }
+    float *y = L.y[j] + (size_t)p0 * S.ys[j];
+    for (int p = 0; p < np; ++p) { const lin_t t = warp_sum(a[p]); if (lane == 0) y[(size_t)p * S.ys[j] + r] = bf16r((float)t, L.bf[j]); }
+}
+
 // A token's routed experts in two kernels instead of five launches an expert. The arithmetic is k_lin's, k_relu2's,
 // k_mxfp8's and k_axpy's, value for value; the first product's sum has its own order of additions.
 constexpr int ET = 8;                                        // threads a hidden row in k_exp1
@@ -367,11 +455,17 @@ __global__ void k_flag(uint32_t *count, uint32_t *seen) { if (threadIdx.x == 0) 
 static_assert(sizeof(EP) <= 128 && sizeof(EP) % 4 == 0, "the table of chosen experts is copied by one warp");
 // A token's embedding, from host memory the card sees, into every stream.
 __global__ void k_embed(const float *e, float *st, int *posc, int pos) { const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i == 0) *posc = pos; if (i >= nD) return; const float v = e[i]; for (int s = 0; s < nS; ++s) st[(size_t)s * nD + i] = v; }
-__global__ void k_table(const EP *from, EP *to) { if (threadIdx.x < sizeof(EP) / 4) ((uint32_t *)to)[threadIdx.x] = ((const uint32_t *)from)[threadIdx.x]; }
+// The embeddings of P positions, each into the streams of its own position; the first one's position into the cell.
+__global__ void k_embed_b(const float *e, float *st, int *posc, int pos, int P) {
+    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x; if (i == 0) *posc = pos; if (i >= (size_t)P * nD) return;
+    const size_t p = i / nD, d = i % nD; const float v = e[i];
+    for (int s = 0; s < nS; ++s) st[(p * nS + s) * nD + d] = v;
+}
+__global__ void k_table(const EP *from, EP *to) { from += blockIdx.x; to += blockIdx.x; if (threadIdx.x < sizeof(EP) / 4) ((uint32_t *)to)[threadIdx.x] = ((const uint32_t *)from)[threadIdx.x]; }
 __global__ void k_exp1(const EP *epp, const float *z, float *h, int bf, int aq) {
     __shared__ float v[32];
     __shared__ lin_t part[32][ET];
-    const EP &ep = *epp;
+    const EP &ep = epp[blockIdx.y]; z += (size_t)blockIdx.y * mEL; h += (size_t)blockIdx.y * mEK * mEH;
     const int k = blockIdx.x / (mEH / 32), row = threadIdx.x / ET, j = threadIdx.x % ET, r = (blockIdx.x % (mEH / 32)) * 32 + row;
     const uint8_t *w = ep.p[k] + (size_t)r * (mEL / 2), *sc = ep.p[k] + e1c + (size_t)r * (mEL / 32);
     lin_t a = 0;
@@ -408,7 +502,7 @@ __global__ void k_exp1(const EP *epp, const float *z, float *h, int bf, int aq) 
 // One block per latent row, a warp per chosen expert: lane l has the words l, l + 32, ... of the expert's row. The
 // experts' sums are weighted and added in the order of their index.
 __global__ void k_exp2(const EP *epp, const float *h, float *r) {
-    const EP &ep = *epp;
+    const EP &ep = epp[blockIdx.y]; h += (size_t)blockIdx.y * mEK * mEH; r += (size_t)blockIdx.y * mEL;
     __shared__ float part[mEK];
     const int row = blockIdx.x, k = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const uint8_t *w = ep.p[k] + e1c + e1s + (size_t)row * (mEH / 2), *sc = ep.p[k] + e1c + e1s + e2c + (size_t)row * (mEH / 32);
@@ -463,6 +557,20 @@ __global__ void k_conv(float *hist, const float *in, const float *cw, float *y, 
     for (int j = 0; j < gCONV - 2; ++j) hist[(size_t)j * gC + c] = hist[(size_t)(j + 1) * gC + c];
     hist[(size_t)(gCONV - 2) * gC + c] = in[c];
     y[c] = bf16r(silu(a), bf);
+}
+// The convolution for P positions one after another: a thread a channel, the history moving a step a position.
+__global__ void k_conv_b(float *hist, const float *in0, const float *cw, float *y0, int bf, int P) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x; if (c >= gC) return;
+    const float *w = cw + (size_t)c * gCONV;
+    for (int p = 0; p < P; ++p) {
+        const float *in = in0 + (size_t)p * gC; float *y = y0 + (size_t)p * gC;
+        float a = hist[c] * w[0];
+        for (int j = 1; j < gCONV - 1; ++j) a = a + hist[(size_t)j * gC + c] * w[j];
+        a = a + in[c] * w[gCONV - 1];
+        for (int j = 0; j < gCONV - 2; ++j) hist[(size_t)j * gC + c] = hist[(size_t)(j + 1) * gC + c];
+        hist[(size_t)(gCONV - 2) * gC + c] = in[c];
+        y[c] = bf16r(silu(a), bf);
+    }
 }
 // One token of the recurrence, one block per head. S: [gH][gV][gK] float32, zero at the start. c: the convolved q | k | v.
 //   S <- S * exp(log decay),  log decay = -exp(A_log) * softplus(decay + dt_bias)
@@ -525,10 +633,59 @@ __global__ void k_gdp(float *S, const float *c, const float *decay, const float 
     for (int i = 0; i < gRT; ++i) d += part[v * gRT + i];
     o[h * gV + v] = bf16r((float)d * oscale, bf);
 }
+// The recurrence over P positions in their order, inside one launch: k_gdp's steps, position after position. The state
+// is a recursion, so nothing of it is made wider: a position's numbers are those of the token read alone.
+__global__ void k_gdp_b(float *S, const float *c0, const float *decay0, const float *beta0, const float *alog, const float *dtb,
+                        float *o0, float oscale, int bf, int P) {
+    __shared__ lin_t part[BT];
+    __shared__ float kn[gK];
+    __shared__ float rsh;
+    const int h = blockIdx.x, t = threadIdx.x, v = t / gRT, jt = t % gRT;
+    float *row = S + ((size_t)h * gV + v) * gK;
+    for (int p = 0; p < P; ++p) {
+        const float *c = c0 + (size_t)p * gC, *decay = decay0 + (size_t)p * gH, *beta = beta0 + (size_t)p * gH * gHH; float *o = o0 + (size_t)p * gOUT;
+        const float sp_in = decay[h] + dtb[h];
+        const float sp = sp_in > 20.0f ? sp_in : (float)log1p((double)(float)exp((double)sp_in));
+        const float ld = -(float)exp((double)alog[h]) * sp;
+        const float g = (float)exp((double)ld);
+        for (int k = jt; k < gK; k += gRT) row[k] = row[k] * g;
+        for (int j = 0; j < gHH; ++j) {
+            const float *kj = c + gQ + (size_t)(h * gHH + j) * gK, *vj = c + gQ + gKK + (size_t)(h * gHH + j) * gV;
+            const float rn = gdp_rnorm(kj, part, &rsh);
+            if (t < gK) kn[t] = kj[t] * rn;
+            __syncthreads();
+            const float b = sigm(beta[h * gHH + j]);
+            lin_t a = 0;
+            for (int k = jt; k < gK; k += gRT) a += (lin_t)row[k] * (lin_t)kn[k];
+            part[t] = a;
+            __syncthreads();
+            lin_t d = 0;
+            for (int i = 0; i < gRT; ++i) d += part[v * gRT + i];
+            const float br = b * (vj[v] - (float)d);
+            for (int k = jt; k < gK; k += gRT) row[k] = row[k] + br * kn[k];
+            __syncthreads();
+        }
+        const float *qh = c + (size_t)h * gK;
+        const float rn = gdp_rnorm(qh, part, &rsh);
+        if (t < gK) kn[t] = qh[t] * rn;
+        __syncthreads();
+        lin_t a = 0;
+        for (int k = jt; k < gK; k += gRT) a += (lin_t)row[k] * (lin_t)kn[k];
+        part[t] = a;
+        __syncthreads();
+        if (!jt) {
+            lin_t d = 0;
+            for (int i = 0; i < gRT; ++i) d += part[v * gRT + i];
+            o[h * gV + v] = bf16r((float)d * oscale, bf);
+        }
+        __syncthreads();                                     // kn and the parts are rewritten by the next position
+    }
+}
 // The output gate and the grouped norm, one block per head: z = o * silu(gate); y = R(z * rsqrt(mean(z^2) + eps) * w).
 __global__ void k_gdp_gate(const float *o, const float *gate, const float *w, float *y, int bf) {
     __shared__ lin_t sh[BT];
     const int h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
+    o += (size_t)blockIdx.y * gOUT; gate += (size_t)blockIdx.y * gOUT; y += (size_t)blockIdx.y * gOUT;
     lin_t a = 0;
     for (int i = t; i < gV; i += bd) { const float z = o[h * gV + i] * silu(gate[h * gV + i]); a += (lin_t)z * (lin_t)z; }
     a = block_sum_t<lin_t>(a, sh);
@@ -546,8 +703,9 @@ __global__ void k_gdp_gate(const float *o, const float *gate, const float *w, fl
 // number of positions; warps beyond the token's own return.
 static_assert(aHD % 4 == 0, "a key is read four values at a time");
 __global__ void k_ascore(const float *q, const float *K, const int *posp, float scale, float *sc, int ctx) {
-    const int n = *posp + 1, i = blockIdx.x * (BT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    const int n = *posp + 1 + blockIdx.y, i = blockIdx.x * (BT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (i >= n) return;                                      // a whole warp
+    q += (size_t)blockIdx.y * aOUT; sc += (size_t)blockIdx.y * aQH * ctx;   // a position of a batch sees up to itself
     const float4 *k = (const float4 *)(K + (size_t)i * aHD);
     for (int h = 0; h < aQH; ++h) {
         const float4 *qh = (const float4 *)(q + (size_t)h * aHD);
@@ -564,8 +722,8 @@ __global__ void k_ascore(const float *q, const float *K, const int *posp, float 
 __global__ void k_asoft(const uint8_t *mask, const int *posp, float *sc, int ctx) {
     __shared__ lin_t sh[BT];
     __shared__ float shm[BT];
-    const int n = *posp + 1, h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
-    float *s = sc + (size_t)h * ctx;
+    const int n = *posp + 1 + blockIdx.y, h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
+    float *s = sc + ((size_t)blockIdx.y * aQH + h) * ctx;
     float mx = bitsf(0xFF800000u);                           // -inf
     for (int i = t; i < n; i += bd) if (!mask || mask[i]) mx = fmaxf(mx, s[i]);
     shm[t] = mx;
@@ -587,8 +745,8 @@ constexpr int aMT = 4;
 static_assert(aHD * aMT <= 1024, "a block has a thread for every part of every value dimension");
 __global__ void k_amix(const float *V, const uint8_t *mask, const int *posp, const float *sc, int ctx, float *o, int bf) {
     __shared__ lin_t part[aMT][aHD];
-    const int n = *posp + 1, h = blockIdx.x, d = threadIdx.x % aHD, j = threadIdx.x / aHD;
-    const float *s = sc + (size_t)h * ctx;
+    const int n = *posp + 1 + blockIdx.y, h = blockIdx.x, d = threadIdx.x % aHD, j = threadIdx.x / aHD;
+    const float *s = sc + ((size_t)blockIdx.y * aQH + h) * ctx; o += (size_t)blockIdx.y * aOUT;
     lin_t acc = 0;
     for (int i = j; i < n; i += aMT) if (!mask || mask[i]) acc += (lin_t)s[i] * (lin_t)V[(size_t)i * aHD + d];
     part[j][d] = acc;
@@ -778,16 +936,22 @@ struct Engine {
     // two; when the position passes it, or the block needs the host (more positions than it attends to), the graphs
     // are captured again.
     int *dpos = nullptr, abucket = 256, gkey = -1;
-    cudaStream_t sm = nullptr; bool graphs = true, guse = false, agraph = false; std::vector<cudaGraphExec_t> gexec; int gseg = 0, gstate = 0;
+    // The graphs of every key met (the bucket, whether the attention is inside, the width of a batch) are kept: a text
+    // that comes back to a key launches what was captured then.
+    cudaStream_t sm = nullptr; bool graphs = true, guse = false, agraph = false; std::map<int, std::vector<cudaGraphExec_t>> gall; std::vector<cudaGraphExec_t> *gx = nullptr; int gseg = 0, gstate = 0;
+    void gset(int key) { if (key != gkey || !gx) { gx = &gall[key]; gkey = key; } }
+    bool batch = true; int bsmall = 2, bmax = bB; long long nbatched = 0;   // --no-batch; --batch-min: the narrowest batch; positions read in batches
     bool gopen() {                                           // true: issue the launches; false: the stored graph ran in their place
         if (!guse || gstate == 1) return true;
         if (gstate == 2) return false;
+        std::vector<cudaGraphExec_t> &gexec = *gx;
         if (gseg < (int)gexec.size() && gexec[gseg]) { const double t0 = htime ? now_s() : 0; CK(cudaGraphLaunch(gexec[gseg], sm)); if (htime) { hsum[4] += now_s() - t0; ++hlaunch; } gstate = 2; return false; }
         CK(cudaStreamBeginCapture(sm, cudaStreamCaptureModeGlobal)); gstate = 1; return true;
     }
     void gclose() {
         if (!guse || gstate == 0) return;
         if (gstate == 1) {
+            std::vector<cudaGraphExec_t> &gexec = *gx;
             cudaGraph_t g; CK(cudaStreamEndCapture(sm, &g));
             if ((int)gexec.size() <= gseg) gexec.resize(gseg + 1, nullptr);
             CK(cudaGraphInstantiate(&gexec[gseg], g, 0)); CK(cudaGraphDestroy(g)); CK(cudaGraphLaunch(gexec[gseg], sm));
@@ -836,6 +1000,19 @@ struct Engine {
         } else if (w.kind == 1) L.kind = W_BF16;
         else die("%s: a matrix stored as kind %d", w.name.c_str(), w.kind);
         return L;
+    }
+    // --gdp-i8, --head-i8: AN EXPERIMENT, never the default and not a format of the release. The GDP mixers' seven BF16
+    // matrices, or the head, are re-coded on the card at the start as whole numbers of 8 bits with a scale per row and
+    // 32 columns (k_i8pack), and the BF16 copy leaves the card. No weight file is written or read for it.
+    bool gdp_i8 = false, head_i8 = false; double i8_from = 0, i8_to = 0;
+    Lin to_i8(const std::string &p, Lin L) {
+        if (L.kind != W_BF16) return L;
+        Rec &w = rec(p + ".weight"); const size_t n = (size_t)L.rows * L.cols;
+        int8_t *q = card<int8_t>(n); float *sc = card<float>(n / 32);
+        k_i8pack<<<grid(n / 32), BT>>>((const uint16_t *)w.dev, q, sc, n / 32);
+        CK(cudaDeviceSynchronize()); CK(cudaFree(w.dev)); w.dev = nullptr;
+        i8_from += 2.0 * n; i8_to += n + n / 8.0;
+        L.kind = W_I8; L.w = (const uint8_t *)q; L.sc = (const uint8_t *)sc; return L;
     }
     const float *vec_host(const std::string &name, int n) {  // float32 values in the mapped pack (blobs start at multiples of 4096)
         Rec &v = rec(name);
@@ -922,6 +1099,8 @@ struct Engine {
             if (B.gdp) {
                 B.wq = lin(a + "wq", gQ, nD); B.wk = lin(a + "wk", gKK, nD); B.wv = lin(a + "wv", gVV, nD); B.wgate = lin(a + "wo_gate", gOUT, nD);
                 B.wdecay = lin(a + "w_decay", gH, nD); B.wbeta = lin(a + "w_beta", gH * gHH, nD); B.wo = lin(a + "wo", nD, gOUT);
+                if (gdp_i8) { B.wq = to_i8(a + "wq", B.wq); B.wk = to_i8(a + "wk", B.wk); B.wv = to_i8(a + "wv", B.wv); B.wgate = to_i8(a + "wo_gate", B.wgate);
+                              B.wdecay = to_i8(a + "w_decay", B.wdecay); B.wbeta = to_i8(a + "w_beta", B.wbeta); B.wo = to_i8(a + "wo", B.wo); }
                 B.alog = vec(a + "decay.A_log", gH); B.dtb = vec(a + "decay.dt_bias", gH); B.onorm = vec(a + "o_norm.weight", gOUT);
                 B.cw = card<float>((size_t)gC * gCONV);       // the three convolutions as one, in the order q | k | v
                 const char *part[3] = {"q", "k", "v"}; const int ch[3] = {gQ, gKK, gVV}; size_t at = 0;
@@ -955,6 +1134,8 @@ struct Engine {
             blocks.push_back(B);
         }
         rd_out = read_f("wide_residual_readout.read_logit"); norm_out = vec("norm.weight", nD); head = lin("output", nV, nD);
+        if (head_i8) head = to_i8("output", head);
+        if (i8_to > 0) fprintf(stderr, "m5: AN EXPERIMENT, not the release's format: %s%s%s as whole numbers of 8 bits, %.2f GB in place of %.2f GB of BF16\n", gdp_i8 ? "the GDP mixers' matrices" : "", gdp_i8 && head_i8 ? " and " : "", head_i8 ? "the head" : "", i8_to / 1e9, i8_from / 1e9);
         oscale = (float)pow((double)gK, -0.5); ascale = (float)pow((double)aHD, -0.5); iscale = (float)(pow((double)iD, -0.5) * pow((double)iH, -0.5));
     }
 
@@ -1019,18 +1200,19 @@ struct Engine {
             if (out != 0x1p-11f) die("this build contracts a * b + c into one operation: build with -fmad=false");
         }
         const size_t big = std::max({(size_t)nD, (size_t)aOUT, (size_t)fFF, (size_t)mSH, (size_t)mEH});
-        st = card<float>((size_t)nS * nD); x = card<float>(nD); shc = card<float>(nD); y = card<float>(nD); u = card<float>(nD); u2 = card<float>(nD);
-        tq = card<float>(big); h1 = card<float>(big);
-        qkv = card<float>(gC); cv = card<float>(gC); gate = card<float>(gOUT); dec = card<float>(gH); bet = card<float>(gH * gHH); go = card<float>(gOUT); gy = card<float>(gOUT);
-        aq = card<float>(aOUT); ak = card<float>(aHD); av = card<float>(aHD); ao = card<float>(aOUT); scores = card<float>((size_t)aQH * ctx); mask = card<uint8_t>(ctx);
-        qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(iD); iwb = card<float>(iH); ilog = card<float>(ctx);
-        rl = card<float>(mE); z = card<float>(mEL); zq = card<float>(mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(mEL); rn = card<float>(mEL);
-        routed = card<float>(nD); shared = card<float>(nD); hf = card<float>(nD); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>((size_t)mEK * mEH); dep = card<EP>(1); dpos = card<int>(1, true);
-        { void *h = nullptr, *d = nullptr; const size_t rb = ((size_t)mE * sizeof(float) + 63) / 64 * 64;
-          CK(cudaHostAlloc(&h, rb + 128 + 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
+        const size_t W = bB;                                 // every scratch vector has room for a batch's positions, one after another
+        st = card<float>(W * nS * nD); x = card<float>(W * nD); shc = card<float>(W * nD); y = card<float>(W * nD); u = card<float>(W * nD); u2 = card<float>(W * nD);
+        tq = card<float>(W * big); h1 = card<float>(W * big);
+        qkv = card<float>(W * gC); cv = card<float>(W * gC); gate = card<float>(W * gOUT); dec = card<float>(W * gH); bet = card<float>(W * gH * gHH); go = card<float>(W * gOUT); gy = card<float>(W * gOUT);
+        aq = card<float>(W * aOUT); ak = card<float>(W * aHD); av = card<float>(W * aHD); ao = card<float>(W * aOUT); scores = card<float>(W * aQH * ctx); mask = card<uint8_t>(ctx);
+        qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(W * iD); iwb = card<float>(iH); ilog = card<float>(ctx);
+        rl = card<float>(mE); z = card<float>(W * mEL); zq = card<float>(W * mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(W * mEL); rn = card<float>(W * mEL);
+        routed = card<float>(W * nD); shared = card<float>(W * nD); hf = card<float>(W * nD); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>(W * mEK * mEH); dep = card<EP>(W); dpos = card<int>(1, true);
+        { void *h = nullptr, *d = nullptr; const size_t rb = (W * mE * sizeof(float) + 63) / 64 * 64, eb = W * 128;   // a batch's router logits and tables
+          CK(cudaHostAlloc(&h, rb + eb + 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
           hrl = (float *)h; drl = (float *)d; hep = (EP *)((uint8_t *)h + rb); dhep = (EP *)((uint8_t *)d + rb);
-          hflag = (volatile uint32_t *)((uint8_t *)h + rb + 128); dflag = (uint32_t *)((uint8_t *)d + rb + 128); *hflag = 0; dcount = card<uint32_t>(1, true); }
-        { void *h = nullptr, *d = nullptr; CK(cudaHostAlloc(&h, ((size_t)nV + nD) * sizeof(float), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
+          hflag = (volatile uint32_t *)((uint8_t *)h + rb + eb); dflag = (uint32_t *)((uint8_t *)d + rb + eb); *hflag = 0; dcount = card<uint32_t>(1, true); }
+        { void *h = nullptr, *d = nullptr; CK(cudaHostAlloc(&h, ((size_t)nV + W * nD) * sizeof(float), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
           hlogits = (float *)h; logits = (float *)d; hemb = hlogits + nV; demb = logits + nV; }
         for (Block &B : blocks) {
             if (B.gdp) { B.hist = card<float>((size_t)(gCONV - 1) * gC, true); B.S = card<float>((size_t)gH * gV * gK, true); }
@@ -1219,6 +1401,140 @@ struct Engine {
         snprintf(name, sizeof name, "sub%02d_moe_shared", B.f); dumps.dev(name, shared, {(size_t)nD});
     }
 
+    // ---- A PROMPT READ IN BATCHES. P positions go through a block together: the products read a weight once for up to
+    // LB of them, the recurrences (the convolution's history, the GDP state) take them in their order inside one
+    // launch, a position of a sparse attention block sees the keys up to its own, and every position chooses its own
+    // experts. Each position's arithmetic is the token path's, operation for operation, so the bits are meant to be the
+    // same; tools check that against a pass a token at a time.
+    struct MulSetB { LinSetB S; const float *qin = nullptr; MulSetB(int P) { S.L.n = 0; S.P = P; } };
+    void maddb(MulSetB &m, const Lin &l, const float *in, float *out, bool round, int ys) {
+        LinSet &L = m.S.L; int &n = L.n; if (n == 6) die("more than six products in one launch");
+        const float *xin = in;
+        if (l.kind == W_E4M3 && act_quant) {
+            if (m.qin && m.qin != in) die("the products of one launch quantise one input");
+            if (!m.qin) { k_mxfp8<<<grid((size_t)l.cols * m.S.P), BT, 0, sm>>>(in, tq, l.cols * m.S.P); m.qin = in; }
+            xin = tq;
+        }
+        L.w[n] = l.w; L.sc[n] = l.sc; L.x[n] = xin; L.y[n] = out; L.kind[n] = l.kind; L.cols[n] = l.cols; L.bf[n] = round && bf;
+        m.S.xs[n] = l.cols; m.S.ys[n] = ys;
+        L.end[n] = (n ? L.end[n - 1] : 0) + (l.rows + BT / 32 - 1) / (BT / 32) * (BT / 32); ++n;
+    }
+    void mrunb(MulSetB &m) { k_linsb<<<dim3(m.S.L.end[m.S.L.n - 1] / (BT / 32), (m.S.P + LB - 1) / LB), BT, 0, sm>>>(m.S); }
+    void mulb(const Lin &l, const float *in, float *out, bool round, int P) { MulSetB m(P); maddb(m, l, in, out, round, l.rows); mrunb(m); }
+    void read_norm_b(FS f, const float *w, float *out, int P) { k_read<<<dim3(grid(nD), P), BT, 0, sm>>>(st, f, out); k_rms<<<P, BT, 0, sm>>>(out, w, out, nD, eps, bf); }
+    void dense_b(Block &B, const float *in, float *out, int P) {
+        mulb(B.f1, in, h1, true, P);
+        k_relu2<<<grid((size_t)B.f1.rows * P), BT, 0, sm>>>(h1, h1, B.f1.rows * P, bf);
+        mulb(B.f2, h1, out, true, P);
+    }
+    void gdp_b(Block &B, int P) {                            // x -> u
+        { MulSetB m(P); maddb(m, B.wq, x, qkv, true, gC); maddb(m, B.wk, x, qkv + gQ, true, gC); maddb(m, B.wv, x, qkv + gQ + gKK, true, gC);
+          maddb(m, B.wgate, x, gate, true, gOUT); maddb(m, B.wdecay, x, dec, true, gH); maddb(m, B.wbeta, x, bet, true, gH * gHH); mrunb(m); }
+        k_conv_b<<<grid(gC), BT, 0, sm>>>(B.hist, qkv, B.cw, cv, bf, P);
+        k_gdp_b<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf, P);
+        k_gdp_gate<<<dim3(gH, P), BT, 0, sm>>>(go, gate, B.onorm, gy, bf);
+        mulb(B.wo, gy, u, true, P);
+    }
+    // No position of the batch has more than aTOPK positions to see, so the indexer chooses nothing: only its key is
+    // stored, for the tokens that come later.
+    void attention_b(Block &B, int pos, int P) {             // x -> u
+        { MulSetB m(P); maddb(m, B.wq, x, aq, true, aOUT); maddb(m, B.wk, x, ak, true, aHD); maddb(m, B.wv, x, av, true, aHD); mrunb(m); }
+        if (kv_quant && fp8_kv) {
+            k_pow2fp8<<<grid((size_t)P * aHD / aKVG), BT, 0, sm>>>(ak, B.K, nullptr, P * aHD, aKVG, 1, dpos, aHD);
+            k_pow2fp8<<<grid((size_t)P * aHD / aKVG), BT, 0, sm>>>(av, B.V, nullptr, P * aHD, aKVG, 1, dpos, aHD);
+        } else {
+            CK(cudaMemcpyAsync(B.K + (size_t)pos * aHD, ak, (size_t)P * aHD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+            CK(cudaMemcpyAsync(B.V + (size_t)pos * aHD, av, (size_t)P * aHD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+        }
+        if (B.index == 1) {
+            mulb(B.ik, x, ikb, true, P);
+            k_lnorm<<<P, BT, 0, sm>>>(ikb, B.ikn_w, B.ikn_b, ikb, iD, ieps, bf);
+            if (kv_quant && fp8_idx) k_pow2fp8<<<grid(P), BT, 0, sm>>>(ikb, B.IK, nullptr, P * iD, iD, 1, dpos, iD);
+            else CK(cudaMemcpyAsync(B.IK + (size_t)pos * iD, ikb, (size_t)P * iD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+        }
+        k_ascore<<<dim3(grid(abucket, BT / 32), P), BT, 0, sm>>>(aq, B.K, dpos, ascale, scores, ctx);
+        k_asoft<<<dim3(aQH, P), BT, 0, sm>>>(nullptr, dpos, scores, ctx);
+        k_amix<<<dim3(aQH, P), aHD * aMT, 0, sm>>>(B.V, nullptr, dpos, scores, ctx, ao, bf);
+        mulb(B.wo, ao, u, true, P);
+    }
+    void experts_b(Block &B, int P) {
+        if (gopen()) {
+            read_norm_b(B.rd_f, B.norm_f, y, P);
+            { MulSetB m(P); maddb(m, B.gate, shc, drl, false, mE); maddb(m, B.down, shc, z, true, mEL); mrunb(m); }
+            k_flag<<<1, 32, 0, sm>>>(dcount, dflag);
+            if (act_quant) k_mxfp8<<<grid((size_t)P * mEL), BT, 0, sm>>>(z, zq, P * mEL); else CK(cudaMemcpyAsync(zq, z, (size_t)P * mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+            dense_b(B, y, shared, P);
+        }
+        gclose();
+        { const uint32_t want = ++hcount; long long spins = 0;
+          while (*hflag != want) if (++spins > 2000000000LL) { CK(cudaStreamSynchronize(sm)); if (*hflag != want) die("the card did not report a router's logits"); } }
+        ++eclock;                                            // one tick for the batch: none of its experts gives its place to another of them
+        const long long miss0 = emiss;
+        for (int p = 0; p < P; ++p) {                        // each position's choice, as experts_ffn makes it
+            float lg[mE], score[mE], key[mE]; int ix[mE];
+            memcpy(lg, hrl + (size_t)p * mE, sizeof lg);
+            for (int e = 0; e < mE; ++e) { score[e] = sigm(lg[e]); key[e] = B.bias ? score[e] + B.bias[e] : score[e]; ix[e] = e; }
+            std::partial_sort(ix, ix + mEK, ix + mE, [&](int a, int b) { return key[a] > key[b] || (key[a] == key[b] && a < b); });
+            double sum = 0; for (int k = 0; k < mEK; ++k) sum += (double)score[ix[k]];
+            float wt[mEK]; for (int k = 0; k < mEK; ++k) { wt[k] = score[ix[k]] / (float)sum; wt[k] = wt[k] * (float)M5_ESCALE; }
+            int order[mEK]; for (int k = 0; k < mEK; ++k) order[k] = k;
+            std::sort(order, order + mEK, [&](int a, int b) { return ix[a] < ix[b]; });
+            EP ep;
+            for (int k = 0; k < mEK; ++k) { ++euse[B.layer][ix[order[k]]]; ep.p[k] = expert_place(B.layer, ix[order[k]]); ep.w[k] = wt[order[k]]; }
+            hep[p] = ep;
+        }
+        tok_miss += emiss != miss0;
+        if (gopen()) {
+            k_table<<<P, 32, 0, sm>>>(dhep, dep);
+            k_exp1<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant);
+            k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dep, ehall, r);
+            k_rms<<<P, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);
+            mulb(B.up, rn, routed, true, P);
+            k_add<<<grid((size_t)P * nD), BT, 0, sm>>>(routed, shared, u2, P * nD);
+            k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf);
+        }
+    }
+    // How many of the `left` tokens that follow go as one batch: the widest power of two from bB down to the narrowest
+    // width that fits, or 0 (a token at a time). A width has its own graphs, so there are few widths.
+    int batch_width(size_t left) const {
+        if (!batch || !dumps.light() || timing || htime || !ecap) return 0;
+        for (int P = bB; P >= 2 && P >= bsmall; P /= 2) if (P <= bmax)
+            if (left >= (size_t)P && etot >= 2 * P * mEK && n_seen + P <= aTOPK && n_seen + P <= ctx) return P;   // room for a batch's experts beside each other; the indexer chooses nothing
+        return 0;
+    }
+    // P tokens at once. logits: of every position (one head launch a position, in their order), or of the last when want.
+    void step_batch(const int *ids, int P, bool all_logits, bool want) {
+        const int pos = n_seen;
+        for (int p = 0; p < P; ++p) {
+            if (ids[p] < 0 || ids[p] >= nV) die("token id %d is outside the vocabulary of %d", ids[p], nV);
+            for (int i = 0; i < nD; ++i) hemb[(size_t)p * nD + i] = bitsf((uint32_t)emb[(size_t)ids[p] * nD + i] << 16);
+        }
+        k_embed_b<<<grid((size_t)P * nD), BT, 0, sm>>>(demb, st, dpos, pos, P);
+        have_mask = false;
+        guse = graphs && kv_quant && fp8_kv && fp8_idx; gseg = 0; gstate = 0;   // a copy into the stores has the position in its address: not for a graph
+        while (abucket < pos + P) abucket *= 2;
+        gset((abucket * 2 + 1) * 64 + P); tok_miss = 0;
+        for (Block &B : blocks) {
+            if (gopen()) {
+                read_norm_b(B.rd_a, B.norm_a, x, P);
+                if (B.ffn == 2) read_norm_b(B.rd_s, B.norm_s, shc, P);
+                if (B.gdp) gdp_b(B, P); else attention_b(B, pos, P);
+                k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u, B.wr_a, B.ret_a, bf);
+            }
+            if (B.ffn == 2) experts_b(B, P);
+            else if (B.ffn == 1 && gopen()) { read_norm_b(B.rd_f, B.norm_f, y, P); dense_b(B, y, u2, P); k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf); }
+        }
+        gclose();
+        n_seen += P; nbatched += P;
+        read_norm_b(rd_out, norm_out, hf, P);
+        for (int p = 0; p < P; ++p) {
+            dumps.dev("final_normed", hf + (size_t)p * nD, {(size_t)nD});
+            if (all_logits || (want && p == P - 1)) { mul(head, hf + (size_t)p * nD, logits, false); CK(cudaStreamSynchronize(sm)); dumps.host("logits", hlogits, nV); }
+        }
+        CK(cudaDeviceSynchronize());
+        hmiss[std::min(tok_miss, 63)] += P;
+    }
+
     // One token. Everything a later token needs stays on the card: the streams are rebuilt, the GDP states, the
     // convolution histories and the keys and values persist. want: also the logits, to the host.
     void step(int id, bool want) {
@@ -1232,7 +1548,7 @@ struct Engine {
         guse = graphs && dumps.light() && !timing; gseg = 0; gstate = 0;
         while (abucket < pos + 1) abucket *= 2;
         agraph = guse && kv_quant && fp8_kv && fp8_idx && pos + 1 <= aTOPK;
-        if (const int key = abucket * 2 + agraph; key != gkey) { for (cudaGraphExec_t g : gexec) if (g) CK(cudaGraphExecDestroy(g)); gexec.clear(); gkey = key; } tok_miss = 0; const double hs = htime ? now_s() : 0;
+        gset((abucket * 2 + agraph) * 64); tok_miss = 0; const double hs = htime ? now_s() : 0;
         for (Block &B : blocks) {
             const char *kind = B.gdp ? "gdp" : "attn", *fk = B.ffn == 2 ? "moe" : "ffn";
             if (!B.gdp && !agraph) gclose();                 // a sparse attention block that needs the host: launched as it is
@@ -1340,7 +1656,10 @@ struct Engine {
     // The tokens `ids`, continuing after everything given before; the logits of the last one are left in hlogits.
     void forward(const std::vector<int> &ids, const std::string &dump_dir, bool all_logits) {
         if (!dump_dir.empty()) dumps.begin(dump_dir);
-        for (size_t i = 0; i < ids.size(); ++i) step(ids[i], all_logits || i + 1 == ids.size());
+        for (size_t i = 0; i < ids.size();) {
+            if (const int P = batch_width(ids.size() - i)) { step_batch(ids.data() + i, P, all_logits, i + P == ids.size()); i += P; }
+            else { step(ids[i], all_logits || i + 1 == ids.size()); ++i; }
+        }
         dumps.end();
     }
 };
@@ -1368,6 +1687,11 @@ int main(int argc, char **argv) {
         else if (a == "--verify") verify = true;
         else if (a == "--time") e.timing = true;
         else if (a == "--no-graphs") e.graphs = false;
+        else if (a == "--no-batch") e.batch = false;
+        else if (a == "--gdp-i8") e.gdp_i8 = true;
+        else if (a == "--head-i8") e.head_i8 = true;
+        else if (a == "--batch-max" && i + 1 < argc) e.bmax = atoi(argv[++i]);   // the widest batch (a power of two up to 32): how a width costs
+        else if (a == "--batch-min" && i + 1 < argc) e.bsmall = std::max(2, atoi(argv[++i]));
         else if (a == "--host-time") e.htime = true;
         else if (a == "--bench") do_bench = true;
         else if (a == "--expert-cache-gb" && i + 1 < argc) e.ecache_gb = atof(argv[++i]);
@@ -1417,6 +1741,7 @@ int main(int argc, char **argv) {
                 1e3 * e.hsum[3] / n, 1e3 * e.hsum[0] / n, 1e3 * e.hsum[1] / n, 1e3 * e.hsum[2] / n);
         fprintf(stderr, "m5: host, ms a token: launching graphs %.2f (%.1f a token, %.1f us each)\n", 1e3 * e.hsum[4] / n, (double)e.hlaunch / n, 1e6 * e.hsum[4] / std::max(1LL, e.hlaunch));
     }
+    if (e.nbatched) fprintf(stderr, "m5: %lld positions were read in batches\n", e.nbatched);
     fprintf(stderr, "m5: loaded in %.1f s, %d tokens in %.1f s\n", std::chrono::duration<double>(t1 - t0).count(), e.n_seen, std::chrono::duration<double>(t2 - t1).count());
     return 0;
 }

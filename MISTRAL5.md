@@ -345,6 +345,104 @@ arrives while another is written waits. `m5.cu` got a reset for a new text and n
 A prompt's second time brings no expert to the card: 100 tokens/s is the speed without that, not a gain. The
 command's 92 lies between for the same reason.
 
+### Step 12 and 13: the prompt read in batches (2026-12-20, 10:58 to 11:09)
+
+Step 12 of the plan (no head for the positions of a prompt) was already so and fell away.
+
+A prompt is read up to 32 positions at a time (widths 32, 16, 8, 4, 2; what is left a token at a time). The token
+path is untouched and the batch is new code beside it: a product reads and decodes a word of the weight once for up
+to 8 positions, each with a sum of its own in the same order as before; the convolution's history and the GDP state
+take the positions in their order inside one launch; a position of a sparse attention block sees the keys up to its
+own; every position chooses its own experts. A batch is used only while no position has more than 2,048 to see.
+`--no-batch` reads a token at a time, `--batch-max N` bounds the width.
+
+| Check | Result |
+|---|---|
+| small model, batched against a token at a time, rounding on and off, both builds | the same bits |
+| 912-token text, rounding on and off, all 912 positions in batches | the bits of step 10 |
+| the four fixed prompts, 64 tokens | the tokens of step 10 |
+
+The same bits as an accepted build, so no new measure. Speeds, forecast written before in brackets:
+
+| | Before | Now |
+|---|---|---|
+| reading 1,824 tokens | 90.5 tok/s | 229 and 231 tok/s [250 to 400] |
+| the same at width 4 / 8 / 32 | | 171 / 196 / 224 tok/s |
+| first token over HTTP, 24 to 28 prompt tokens, second time | 209 to 263 ms | 71 to 91 ms [100 to 180] |
+| first time after a start (every width captures its graphs once) | 243 to 430 ms | 99 to 390 ms |
+| writing over HTTP, second time | 100.6 to 101.4 tok/s | 101.0 to 101.7 tok/s |
+
+From the widths: a batch costs about 6 ms and each position in it about 4.3 ms more.
+
+How fast a new question runs (four new questions of 512 tokens, per 64 tokens, tok/s): 81 83 87 84 87 89 89 84;
+86 88 90 90 91 94 92 95; 81 82 87 84 84 89 82 87; 87 91 88 89 91 94 91 92. A new question does not reach 100 within
+512 tokens [forecast: 95 to 100 within 128 to 256, wrong]. With the card filled at the start from a record of eight
+other questions instead of the measure text: 85 to 92 on average against 84 to 91, about 1 tok/s [forecast 3 to 6,
+wrong]. What is missing is places (6,860 of 14,336 experts fit), not a better record. The server now writes the
+record after every request; `--use-fixed` reads it and never writes it, for runs whose questions must not shape the
+next start.
+
+### Step 14: whole numbers of 8 bits as an option, NOT accepted yet (2026-12-20, 11:14 to 11:42)
+
+`--gdp-i8` and `--head-i8`, off unless asked for and never the default: the GDP mixers' seven BF16 matrices, or the
+head, are re-coded on the card at the start as whole numbers of 8 bits with a float32 scale per row and 32 columns
+(1.125 bytes a weight: the mixers 2.22 GB in place of 3.94, with the head 3.12 in place of 5.56). No weight file is
+written or read for it. The reference codes the same way (`--gdp-format i8`, `--head-formats i8`); on the small
+model engine and reference agree to 1e-6 in every tensor, batched and a token at a time.
+
+| Check | mixers | mixers and head |
+|---|---|---|
+| rounding off, 912 tokens, against the reference with the same coding | 910 of 912, KLD 0.00006 | 910 of 912, KLD 0.00006 |
+| rounding on, 912 tokens, mean over the five reference runs (span 94.63 to 95.50) | 94.96 %, KLD 0.0092 | 94.96 %, KLD 0.0093 |
+| rounding on, 2,645 tokens, mean over the four (span 98.19 to 98.30) | 98.39 %, KLD 0.0076 | 98.49 %, KLD 0.0076 |
+| writing over HTTP, second time (unchanged build in the same slot: 101.1 to 102.7) | 111.9 to 114.0 [110 to 116] | 115.5 to 116.3 [116 to 124] |
+| the same, first time after a start (unchanged: 81.4 to 88.7) | 90.5 to 102.7 | 94.6 to 106.0 |
+
+With rounding on both variants are inside the span on the first text and above it on the second. With rounding off
+the rule asks for 912 of 912 and gets 910: engine and reference agree to 1.5e-4 in the logits up to position 511
+and part from position 512 on (0.045 at once, at most 6.0 later), with the first choice different at two positions
+whose margins are under 0.06. The engine gives the same bits batched and a token at a time, so it is one of the two
+implementations at that position, and which one is not found. By the rule the option is stopped until that is
+explained; the speeds above are measured but not counted.
+
+### The drafter of the release, measured in the reference (2026-12-20, 11:14 to 11:18)
+
+The release has a drafter of its own (the tensors `mtp_*`: one block with sparse attention and 512 experts of its
+own, 1.71 GB, depth 3). It is read from Mistral's code in `tools/m5_mtp.py`, whose head says how a round goes; the
+trunk state it takes is the one after the final norm. It keeps keys and values of its own for every position, so it
+runs once on every position of a prompt as well. Nothing of it is in the engine.
+
+How often the trunk would take its drafts, every position of a text taken as the start of a round (trunk states
+from the engine, step 13's build). A deeper draft is counted where the ones before it stood and the text went on
+with them.
+
+| Text | draft 1 | draft 2 | draft 3 | tokens a round, of 4 |
+|---|---|---|---|---|
+| the model's own answer to prompt 1, 256 tokens | 78.4 % | 67.3 % | 61.9 % | 2.64 |
+| own answer 2 | 82.4 % | 78.9 % | 73.8 % | 2.95 |
+| own answer 3 | 65.1 % | 58.8 % | 49.0 % | 2.22 |
+| own answer 4 | 67.8 % | 61.3 % | 54.7 % | 2.32 |
+| model-written text, 668 positions (first part of the second measure text) | 89.7 % | 84.7 % | 75.5 % | 3.23 |
+| the 912-token text, not the model's own (deeper drafts on an easier subset) | 56.1 % | 55.3 % | 58.9 % | 2.05 |
+
+What that is worth is not measured. Estimated from the widths above: a round is a batch of four positions (23.4 ms
+today), the head for them and three steps of the drafter (about 5 to 8 ms together, estimated), so about 30 ms for
+2.2 to 3.2 tokens: 75 to 107 tok/s against 101 without. As the engine stands the drafter gains nothing; it pays
+when a further position in a batch costs much less than the 4.3 ms it costs today.
+
+### A reading of another engine's documents, not a fact checked here
+
+The speed this work is set against is another engine's own: Basalt 0.9.0, 204 tok/s on one RTX 5090 without a
+drafter. Its documents were read on 2026-12-19 (the documents, not the source). My note from that reading says its
+weights are kept as released with the experts in MXFP4 and the attention, the shared expert, the dense layers and
+the head in MXFP8; that is my note's wording, not a quotation, and the page is not fetched again for this. In the
+release as it is read here (tools/m5_ref.py, from Mistral's code) the GDP mixers' matrices and the head are BF16
+without a scale. If the note is right, that engine's 204 tok/s and its 97.32 % are measured with 8 bits where this
+engine reads 16, and the comparison in speed that is like for like is the one with `--gdp-i8 --head-i8`. Its
+likeness is given against Mistral's own code with BF16 activations; my note has neither the text it was measured on
+nor the method, so its 97.32 % and the numbers of this file are not on the same text or the same reference and are
+not set beside each other.
+
 ### Where it stands (2026-12-20, 04:35)
 
 | | |

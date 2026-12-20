@@ -1,6 +1,6 @@
 // Mistral 5 Nano over HTTP: one request at a time, the engine of m5.cu as it is.
 //
-//   serve-m5.exe <packed dir> [port] [--expert-use <file>] [--no-lock] [--ids <file>]
+//   serve-m5.exe <packed dir> [port] [--expert-use <file>] [--use-fixed] [--no-lock] [--ids <file>]
 //       POST /v1/completions, /v1/chat/completions; GET /health, /v1/models, /v1/info
 //
 // The network thread (net.h) reads a request, turns it into ids by the model's chat protocol (chat_m5.h) and hands it
@@ -11,6 +11,8 @@
 // Greedy unless the request names a temperature above zero; then the host draws from the logits, which lie in
 // memory the card and the host share (temperature, top_k, top_p, seed).
 //
+// --expert-use <file>: the record of which experts are chosen, read at the start to fill the card and written after
+// every request, so that a start is filled from what the server was asked and not from a text chosen beforehand.
 // ENGINE_CTX: the positions a text may have (8192). --ids <file>: no network; a line of prompt ids a request,
 // "<max tokens> <id> <id> ...", the reply's ids to stdout, to set the server's replies beside the command's.
 #define M5_NO_MAIN
@@ -28,7 +30,7 @@ using clk = std::chrono::steady_clock;
 static double ms(clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
 
 struct Server5 {
-    Shared sh; Tok tok; m5::Engine e; int ctx = 0; long long ncalls = 0;
+    Shared sh; Tok tok; m5::Engine e; int ctx = 0; long long ncalls = 0; bool keep_use = true;
     std::vector<Outgoing> pend;
 
     struct Run {
@@ -167,6 +169,7 @@ struct Server5 {
         if (job->chat) { std::vector<ChatM5::Stream::Piece> ps; st.end(ps); pieces(r, ps); }
         else { std::string piece; r.u8.push("", piece, true); text(r, 1, piece); }
         finish(r, why); send();
+        if (keep_use) e.use_write();                         // the record of expert use follows the requests: the next start fills the card from them
         const double rest = ms(r.t1, clk::now());
         fprintf(stderr, "[serve] %s: %d prompt tokens, first token after %.1f ms, %d tokens, %.1f tokens/s\n", job->id.c_str(), (int)job->prompt.size(), ms(r.t0, r.t1), r.produced, r.produced > 1 && rest > 0 ? (r.produced - 1) * 1e3 / rest : 0.0);
     }
@@ -187,6 +190,9 @@ int main(int argc, char **argv) {
         const std::string a = argv[i];
         if (a == "--expert-use" && i + 1 < argc) sv.e.use_file = argv[++i];
         else if (a == "--no-lock") sv.e.lock_experts = false;
+        else if (a == "--use-fixed") sv.keep_use = false;      // the record is read and never written: for a run whose questions must not shape the next start (a test suite)
+        else if (a == "--gdp-i8") sv.e.gdp_i8 = true;          // experiments of m5.cu, never the default
+        else if (a == "--head-i8") sv.e.head_i8 = true;
         else if (a == "--ids" && i + 1 < argc) script = argv[++i];
         else if (isdigit((unsigned char)a[0])) port = atoi(a.c_str());
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }

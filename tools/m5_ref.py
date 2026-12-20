@@ -547,7 +547,7 @@ class Model:
                 r = sum_e weight_e * expert_e(z) -> routed_expert_norm (RMSNorm 768) -> routed_expert_up_proj
         shared  w2 relu2(w1 y), 3072 -> 4096 -> 3072, FP8 linears."""
         m = self.p["moe"]
-        pre = self.name(blk, "gate")[:-5]
+        pre = blk.get("fpre") or self.name(blk, "gate")[:-5]   # fpre: the drafter's block (tools/m5_mtp.py)
         T = y.shape[0]
         logits = shortcut @ self.vec(pre + ".gate.weight").T
         score = torch.sigmoid(logits)
@@ -651,13 +651,7 @@ class Model:
         self.dump_dir = None
         return logits
 
-    def mtp(self, *args):
-        """TODO, not implemented: the multi-token-prediction drafter (tensors mtp_*). From ml5/mtp.py:107-297:
-        x = mtp_linear([mtp_norm_e(embedding of the next token) | mtp_norm_h(final hidden state)]) (6144 -> 3072,
-        FP8 linear); one ordinary single-stream pre-norm block mtp_layers.0 (sparse attention with its own
-        indexer + latent MoE with shortcut = norm of the block input); mtp_norm; the trunk's output head.
-        Whether "final hidden state" is before or after the trunk's final norm has not been traced."""
-        raise NotImplementedError
+    # The multi-token-prediction drafter (tensors mtp_*) is in tools/m5_mtp.py.
 
 
 # ----------------------------------------------------------------------------------------------------------------
