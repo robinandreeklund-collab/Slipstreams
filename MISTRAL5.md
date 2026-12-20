@@ -990,3 +990,17 @@ Struct without the copy 215.7, with 3 drafts always 213.9. The window of two row
 first use captured its graphs (95 to 130 ms), the rule's cost of it stayed there and it never took it again. On struct
 the round grows from 15.5 ms (positions 1,300 to 2,600) to 16.9 ms (5,400 to 6,700): the drafter's steps and rows
 1.3 + 0.7 to 1.7 + 1.0 ms, the batch 9.4 to 10.2 ms.
+
+**Writing with drafts, second version** (the windows' graphs warmed, costs that skip a lone capture, the guard, the
+window's head as one batched product with the best logits of each row on the card, the drafter's rows of a round as
+one batch). The same text as without drafts in every run; the batched rows gave the same drafts and the same count
+standing in all 198 rounds of a check against a row at a time (rows 0.60 to 0.19 ms a round).
+
+| text | without | with | words a round | windows of 1, 2, 4 | ms a round |
+|---|---|---|---|---|---|
+| conv (0.6) | 151.6 | 177.1 | 1.52 | 215, 546, 29 | 8.57 |
+| prose (0.6) | 158.4 | 183.0 | 1.46 | 223, 592, 5 | 7.99 |
+| struct | 150.8 | 282.8 | 3.34 | 73, 95, 1820 | 11.81 |
+
+On struct the copy took 950 of 1,988 rounds and wrote 3,279 words. Conversation written greedily without drafts:
+156.4 tokens/s against 151.6 drawn.
