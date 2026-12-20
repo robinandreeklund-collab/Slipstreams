@@ -65,7 +65,9 @@ __device__ __forceinline__ float mx_inverse(uint32_t e) { return e < 254u ? bits
 struct Parts { int n = 0; int from[6] = {}, lot[6] = {}, ys[6] = {}; float *y[6] = {}; };
 // MODE, for m5_prompt_xpart only: 1 the copies alone (no products, nothing written), 2 the products and the writing alone
 // (nothing copied, the stages as they lie), 3 all but the writing, 4 all but the storing (the end's arithmetic
-// done, nothing stored), 5 all of it with the results put together in shared memory and stored as whole rows. 0, the engine's, is all of it.
+// done, nothing stored), 5 all of it with the results put together in shared memory and stored as whole rows, 6 all but the
+// input's copies (the input stages as they lie), 7 all but the weight's loads (FP4: made up in registers). Modes 2, 4 to 7
+// compute and use every product; 1 and 3 do not, and ptxas then drops products: their times are not the products'. 0, the engine's, is all of it.
 template <int KIND, bool TURN, bool HID = false, bool MANY = false, int MODE = 0>
 __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr, Parts pp = Parts()) {
     constexpr bool MX = KIND <= P_FP4, THIN = KIND == P_FP4 || KIND == P_I8; constexpr bool I16 = KIND == P_I16; constexpr int NB = THIN ? 2 : 4, WB = I16 ? 64 : 128;   // thin: half a byte of weight where the input has one
@@ -87,12 +89,12 @@ __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8
         #pragma unroll
         for (int i = 0; i < 4; ++i) {
             const int n = x + 256 * i, r = n >> 3;           // a row that is none: nothing is copied and nothing written from it
-            if (r < T.n) copy16(sa[k & 1] + turned(r, n & 7), A + (size_t)(ids ? ids[T.a0 + r] : T.a0 + r) * cb + k * 128 + (n & 7) * 16);
+            if (MODE != 6 && r < T.n) copy16(sa[k & 1] + turned(r, n & 7), A + (size_t)(ids ? ids[T.a0 + r] : T.a0 + r) * cb + k * 128 + (n & 7) * 16);
             if (I16) { if (i < 2) { const int w = n >> 2, q = n & 3; copy16(sb[I16 ? k & 1 : 0] + (I16 ? turned64(w, q) : 0), T.w + (size_t)(wt * bR + w) * (cb / 2) + k * 64 + q * 16); } }
             else if (!THIN) copy16(sb[THIN ? 0 : k & 1] + turned(r, n & 7), T.w + (size_t)(wt * bR + r) * cb + k * 128 + (n & 7) * 16);
         }
         #pragma unroll
-        for (int i = 0; i < (THIN ? NB : 0); ++i) { const int n = x + 256 * i; iw[THIN ? i : 0] = ((const uint4 *)(T.w + (size_t)(wt * bR + (n >> 2)) * (cb / 2) + k * 64))[n & 3]; }
+        for (int i = 0; i < (THIN ? NB : 0); ++i) { const int n = x + 256 * i; if (MODE == 7) { iw[THIN ? i : 0] = make_uint4(x, k, i, n); continue; } iw[THIN ? i : 0] = ((const uint4 *)(T.w + (size_t)(wt * bR + (n >> 2)) * (cb / 2) + k * 64))[n & 3]; }
         asm volatile("cp.async.commit_group;" ::);
         if (MX) {
             if (x < bR) is = x < T.n ? as[(size_t)(ids ? ids[T.a0 + x] : T.a0 + x) * nk + k] : 0x7F7F7F7Fu;

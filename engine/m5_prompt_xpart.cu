@@ -27,20 +27,24 @@ int main() {
     cudaEvent_t a, b; CK(cudaEventCreate(&a)); CK(cudaEventCreate(&b)); CK(cudaDeviceSynchronize());
     const auto time = [&](auto go) { for (int i = 0; i < 3; ++i) go(); float best = 1e9f; for (int r = 0; r < 5; ++r) { CK(cudaEventRecord(a)); for (int i = 0; i < 10; ++i) go(); CK(cudaEventRecord(b)); CK(cudaEventSynchronize(b)); float ms; CK(cudaEventElapsedTime(&ms, a, b)); best = std::min(best, ms / 10); } return best; };
     const dim3 g1(mEH / bR, T), g2(mEL / bR, T);
-    const float f[6] = {
+    const float f[8] = {
         time([&] { k_prod<P_FP4, false, true, false, 0><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }),
         time([&] { k_prod<P_FP4, false, true, false, 1><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }),
         time([&] { k_prod<P_FP4, false, true, false, 2><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }),
         time([&] { k_prod<P_FP4, false, true, false, 3><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }),
         time([&] { k_prod<P_FP4, false, true, false, 4><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }),
-        time([&] { k_prod<P_FP4, false, true, false, 5><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }) };
-    const float s[6] = {
+        time([&] { k_prod<P_FP4, false, true, false, 5><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }),
+        time([&] { k_prod<P_FP4, false, true, false, 6><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }),
+        time([&] { k_prod<P_FP4, false, true, false, 7><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); }) };
+    const float s[8] = {
         time([&] { k_prod<P_FP4, false, false, false, 0><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }),
         time([&] { k_prod<P_FP4, false, false, false, 1><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }),
         time([&] { k_prod<P_FP4, false, false, false, 2><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }),
         time([&] { k_prod<P_FP4, false, false, false, 3><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }),
         time([&] { k_prod<P_FP4, false, false, false, 4><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }),
-        time([&] { k_prod<P_FP4, false, false, false, 5><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }) };
+        time([&] { k_prod<P_FP4, false, false, false, 5><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }),
+        time([&] { k_prod<P_FP4, false, false, false, 6><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }),
+        time([&] { k_prod<P_FP4, false, false, false, 7><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); }) };
     // the same bytes: each product once as the engine stores it and once through shared memory, compared
     uint8_t *hid0, *hids0, *yx0; unsigned long long *bad, nb[3]; CK(cudaMalloc(&hid0, (size_t)R * mEH)); CK(cudaMalloc(&hids0, (size_t)R * mEH / 32)); CK(cudaMalloc(&yx0, (size_t)R * mEL * 4)); CK(cudaMalloc(&bad, 24)); CK(cudaMemset(bad, 0, 24));
     const auto diff = [&](const uint8_t *p, const uint8_t *q, size_t n, int k) { k_diff<<<(unsigned)((n + 255) / 256), 256>>>(p, q, n, bad + k); };
@@ -53,10 +57,10 @@ int main() {
     printf("through shared memory against the engine's stores: %llu, %llu and %llu bytes other (codes, scales, second product's floats)%s\n", nb[0], nb[1], nb[2], nb[0] + nb[1] + nb[2] ? "  DIFFERENT" : "  THE SAME");
     const double o1 = 2.0 * R * mEL * mEH, o2 = o1;
     printf("%d tasks of %d rows (a piece of %d positions), one launch, ms (times 28 layers in brackets):\n", T, bR, R / mEK);
-    const char *name[6] = {"all of it", "the copies alone", "products and writing alone", "all but the writing", "all but the storing", "all, stored as whole rows"};
-    for (int i = 0; i < 6; ++i) printf("  first product (768 deep)    %-28s %6.3f (%6.1f)%s\n", name[i], f[i], 28 * f[i], i == 0 ? "" : "");
+    const char *name[8] = {"all of it", "the copies alone (UNSOUND)", "products and writing alone", "all but the writing (UNSOUND)", "all but the storing", "all, stored as whole rows", "all but the input's copies", "all but the weight's loads"};
+    for (int i = 0; i < 8; ++i) printf("  first product (768 deep)    %-28s %6.3f (%6.1f)%s\n", name[i], f[i], 28 * f[i], i == 0 ? "" : "");
     printf("  first product: %.0f T/s\n", o1 / f[0] / 1e9);
-    for (int i = 0; i < 6; ++i) printf("  second product (4,096 deep) %-28s %6.3f (%6.1f)\n", name[i], s[i], 28 * s[i]);
+    for (int i = 0; i < 8; ++i) printf("  second product (4,096 deep) %-28s %6.3f (%6.1f)\n", name[i], s[i], 28 * s[i]);
     printf("  second product: %.0f T/s\n", o2 / s[0] / 1e9);
     return 0;
 }
