@@ -1593,7 +1593,7 @@ struct Engine {
                 for (size_t i; (i = next.fetch_add(1)) < todo.size();) {
                     const int li = todo[i].first, e = todo[i].second; const ERec &x = experts[layers[li].first + e];
                     const size_t want[4] = {e1c, e1s, e2c, e2s}; size_t at = 0; bool ok = true;
-                    for (int k = 0; k < 4; ++k) { const Map &m = shards[x.shard[k]].map; ok = ok && x.bytes[k] == want[k] && x.off[k] + x.bytes[k] <= m.n; if (ok) memcpy(elock[li] + (size_t)e * eBYTES + at, m.p + x.off[k], want[k]); at += want[k]; }
+                    for (int k = 0; k < 4; ++k) { const Map &m = shards[x.shard[k]].map; ok = ok && x.bytes[k] == want[k] && x.off[k] + x.bytes[k] <= m.n; if (ok) { memcpy(elock[li] + (size_t)e * eBYTES + at, m.p + x.off[k], want[k]); (void)VirtualUnlock((void *)(m.p + x.off[k]), want[k]); } at += want[k]; }   // VirtualUnlock of pages that are not locked takes them out of the working set: the file's pages are not held beside the copy
                     ehave[li][e] = ok;                           // a part out of place is reported when the expert is used
                 }
             });
