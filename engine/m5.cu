@@ -2712,7 +2712,17 @@ struct Engine {
             bench1("cold: experts, second product", 1, cold, [&] { for (int i = 0; i < ne; ++i) k_exp2<<<mEL, 32 * mEK, 0, sm>>>(d + i, ehall, r); });
         }
         bench1("head", 1, tot, [&] { headmul(hf); });
-        if (scr_on) { double t2 = 0; bench1("head, screened (not in the sum)", 1, t2, [&] { screen_launch(hf); }); }
+        if (scr_on) {                                        // the screened head and its parts, none in the sum
+            double t2 = 0; bench1("head, screened (not in the sum)", 1, t2, [&] { screen_launch(hf); });
+            bench1("  screened: the 2-bit products", 1, t2, [&] { k_screen<<<(nV + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(scr_w, scr_s, nV, nD, hf, scr_y); });
+            int n = nV, k = 0; const float *v = scr_y; const int *ix = nullptr; char nm[96];
+            while (true) {
+                const int nb = (n + 1023) / 1024; snprintf(nm, sizeof nm, "  screened: best %d of %d", scr_c, n);
+                bench1(nm, 1, t2, [&] { k_topc<<<nb, 1024, 0, sm>>>(v, ix, n, scr_c, scr_v[k], scr_i[k]); });
+                v = scr_v[k]; ix = scr_i[k]; n = nb * scr_c; k ^= 1; if (nb == 1) break;
+            }
+            bench1("  screened: 8-bit rows and the pick", 1, t2, [&] { k_head_rows<<<(scr_c + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(head.kind, head.w, head.sc, nD, hf, ix, scr_c, scr_ev); k_screen_pick<<<1, 32, 0, sm>>>(scr_ev, ix, scr_c, scr_tok, scr_pr); });
+        }
         fprintf(stderr, "m5: bench, the kernels of a token in all: %.2f ms\n", tot);
     }
     // A new text: what the tokens before left behind is put away. The keys and values need nothing, a position is
