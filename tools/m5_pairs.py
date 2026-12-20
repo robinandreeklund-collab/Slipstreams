@@ -1,10 +1,12 @@
 """Every pair of several runs over the same forced text: share of equal first choices and KL divergence.
 
-    python -I tools/m5_pairs.py [--against N] label=dir[,dir...] label=dir[,dir...] ...
+    python -I tools/m5_pairs.py [--save dir] [--against N] label=dir[,dir...] label=dir[,dir...] ...
 
 A run is one dump directory with a logits.npy of (positions, vocabulary), or several (texts read one after another),
 taken together. With --against N only the pairs of the first N runs with the later ones are printed, and for each
 later run the mean over the first N: a build against a set of reference runs.
+With --save every pair's numbers per position are kept as dir/<first>-<second>.npz (same: equal first choices, kld),
+small files from which the table can be made again without the logits.
 KLD is KL(first || second) of the softmax of the logits, in nats, per position."""
 import itertools
 import sys
@@ -33,7 +35,9 @@ def pair(a, b):
 
 def main():
     args = sys.argv[1:]
-    against = 0
+    against, save = 0, None
+    if args and args[0] == "--save":
+        save, args = args[1], args[2:]
     if args and args[0] == "--against":
         against, args = int(args[1]), args[2:]
     if len(args) < 2:
@@ -43,6 +47,10 @@ def main():
     mean = {}
     for i, j in pairs:
         s, k = pair(runs[i][1], runs[j][1])
+        if save:
+            import os
+            os.makedirs(save, exist_ok=True)
+            np.savez_compressed(os.path.join(save, "%s-%s.npz" % (runs[i][0], runs[j][0])), same=s, kld=k.astype(np.float32))
         print("%-10s %-10s %5d positions: top-1 equal at %5d (%.2f %%), KLD mean %.5f median %.5f max %.3f" % (runs[i][0], runs[j][0], len(s), s.sum(), 100 * s.mean(), k.mean(), np.median(k), k.max()))
         mean.setdefault(j, []).append((100 * s.mean(), k.mean()))
     if against:

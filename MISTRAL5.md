@@ -336,6 +336,33 @@ Not built: a server (the engine is a command that reads token ids), the drafter,
 inside the graphs (beyond that the indexer's choice goes through the host, as before step 9), vision. What a token
 still costs is mostly memory read: 3.95 GB of BF16 in the GDP mixers and 1.6 GB in the head, at 1.3 to 1.7 TB/s.
 
+### What a smaller format would cost: measured in the reference only (2026-12-20, 08:50 to 09:28)
+
+No weight file and no engine is changed by this. `tools/m5_ref.py --gdp-format fp8|fp4` re-codes the GDP mixers'
+BF16 linears as the release codes its other weights (a power-of-two scale per row and 32 columns; E4M3, or E2M1 with
+each value to the nearest of eight), and `--head-formats fp8,fp4` puts the same final state through the head
+re-coded. One pass a format over both texts, eight threads, set against the reference runs by the rule.
+
+| Format | 912 tokens: mean of five | KLD | 2,645 tokens: mean of four | KLD | Bytes read a token | The products, ms a token |
+|---|---|---|---|---|---|---|
+| the span of the reference against itself | 94.63 to 95.50 % | 0.0085 to 0.0107 | 98.19 to 98.30 % | 0.0060 to 0.0084 | | |
+| GDP in BF16 (as released) | | | | | 3.95 GB | 2.4 to 3.0 (measured) |
+| GDP in 8 bits | 94.39 % (94.19 to 94.63) | 0.0122 | 98.02 % (97.96 to 98.07) | 0.0082 | 2.04 GB | 1.2 to 1.5 |
+| GDP in 4 bits | 90.81 % (89.80 to 91.56) | 0.0431 | 96.11 % (96.03 to 96.14) | 0.0251 | 1.05 GB | 0.65 to 0.8 |
+| head in BF16 (as released) | | | | | 1.61 GB | 0.95 (measured) |
+| head in 8 bits, against BF16 on the same pass | 98.46 % | 0.0011 | 99.62 % | 0.0003 | 0.83 GB | 0.5 |
+| head in 4 bits, against BF16 on the same pass | 91.89 % | 0.0239 | 97.73 % | 0.0054 | 0.43 GB | 0.25 |
+
+- GDP in 8 bits lies just under the span on both texts (0.24 and 0.17 points; its KLD above the span on the first
+  text, inside on the second): by the rule it is not the model as released, by a little. In 4 bits it is far outside.
+- The head is set against BF16 on the very same pass, where nothing else differs: 8 bits moves 14 of 912 and 10 of
+  2,645 first choices; 4 bits moves 74 and 60. Against the two reference runs of the other thread group the head
+  in 8 bits gives 94.74 and 95.07 % on the first text (BF16 on that pass: 94.85 and 95.39 %), in 4 bits 89.36 %.
+- The times of the smaller formats are bytes at the rate measured for BF16 (1.3 to 1.7 TB/s), not measurements:
+  no kernel for them is written. At 10.8 ms a token, GDP in 8 bits would be worth about 13 % and the head about 4 %.
+- The numbers per position of every pair are kept outside the repository (`format/pairs/*.npz`, by
+  `tools/m5_pairs.py --save`); the logits are removed.
+
 ## The rule for a build (2026-12-20)
 
 With the model's rounding on, a changed order of addition moves first choices at positions where two tokens are

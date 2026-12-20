@@ -122,6 +122,31 @@ def fp8_block_decode(w, scale):
     return e4m3_round(w / s) * s
 
 
+def requantize(w, fmt, group=32):
+    """AN EXPERIMENT, not the model: a BF16 weight (the GDP mixers' linears are stored so) re-coded with one
+    power-of-two scale per row and 32 columns, as the release codes its other weights. fp8: E4M3, the scale the
+    smallest power of two with amax / scale <= 448. fp4: E2M1 (0, 0.5, 1, 1.5, 2, 3, 4, 6), the scale the smallest
+    power of two with amax / scale <= 6, each value to the nearest of the eight. --gdp-format measures what this
+    costs, to judge a smaller format before the engine takes it."""
+    shape = w.shape
+    b = w.reshape(shape[0], shape[1] // group, group)
+    amax = b.abs().amax(-1, keepdim=True)
+    top = 448.0 if fmt == "fp8" else 6.0
+    s = amax / top
+    m, e = torch.frexp(s)
+    s = torch.where(m == 0.5, s, torch.ldexp(torch.ones_like(s), e))
+    s = torch.where(amax > 0, s, torch.ones_like(s))
+    x = b / s
+    if fmt == "fp8":
+        q = e4m3_round(x)
+    else:
+        grid = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
+        ax = x.abs().clamp(max=6.0)
+        idx = (ax.unsqueeze(-1) - grid).abs().argmin(-1)
+        q = torch.sign(x) * grid[idx]
+    return (q * s).reshape(shape)
+
+
 # FP4 E2M1 by 4-bit code, the high bit is the sign [model_executor/layers/quantization/utils/mxfp4_utils.py, _E2M1_VALUES]
 E2M1 = np.array([0, 0.5, 1, 1.5, 2, 3, 4, 6, -0.0, -0.5, -1, -1.5, -2, -3, -4, -6], dtype=np.float32)
 
@@ -209,6 +234,8 @@ class Store:
         if self.quantized(prefix):
             a, _ = self.raw(prefix + ".qscale_weight")
             w = fp8_block_decode(w, torch.from_numpy(np.array(a)))
+        elif getattr(self, "gdp_format", "bf16") != "bf16" and ".attention." in prefix and prefix.rsplit(".", 1)[-1] in ("wq", "wk", "wv", "wo_gate", "w_decay", "w_beta", "wo"):
+            w = requantize(w, self.gdp_format)
         return w
 
     def expert(self, prefix, e):
@@ -607,6 +634,13 @@ class Model:
         for r in range(0, w.shape[0], 8192):  # the head is 262144 x 3072: a slice at a time
             logits[:, r:r + 8192] = h @ torch.from_numpy(bf16_bits_to_f32(w[r:r + 8192])).T
         self.dump("logits", logits)
+        # --head-formats, an experiment: the same final state through the head re-coded, one dump a format
+        # (logits_fp8, logits_fp4), so a format is set against BF16 on the very same pass.
+        for fmt in getattr(self, "head_formats", ()):
+            alt = torch.empty(h.shape[0], w.shape[0])
+            for r in range(0, w.shape[0], 8192):
+                alt[:, r:r + 8192] = h @ requantize(torch.from_numpy(bf16_bits_to_f32(w[r:r + 8192])), fmt).T
+            self.dump("logits_" + fmt, alt)
         self.dump_dir = None
         return logits
 
@@ -716,6 +750,8 @@ def main():
     ap.add_argument("--no-kv-quant", action="store_true", help="no FP8 key/value cache, no FP8 indexer")
     ap.add_argument("--keep-weights", action="store_true", help="keep every decoded weight in memory (about 40 GB) instead of re-reading per pass")
     ap.add_argument("--dump-only", help="comma-separated names, e.g. logits: dump only these (a long text is 13 GB otherwise)")
+    ap.add_argument("--gdp-format", default="bf16", choices=["bf16", "fp8", "fp4"], help="an experiment: the GDP mixers' BF16 linears re-coded with a scale per 32 columns")
+    ap.add_argument("--head-formats", default="", help="an experiment: comma-separated fp8,fp4; the head re-coded too, dumped beside the logits as logits_fp8, logits_fp4")
     ap.add_argument("--all-logits", action="store_true", help="dump the logits of every position, not only the last")
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--selftest", action="store_true")
@@ -726,6 +762,7 @@ def main():
     if a.selftest:
         return selftest()
     store = Store(a.release)
+    store.gdp_format = a.gdp_format
     if a.check_fp8_grid:
         w = store.f32(a.check_fp8_grid + ".weight")
         d = (store.linear(a.check_fp8_grid) - w).abs()
@@ -734,7 +771,8 @@ def main():
     with open(os.path.join(a.release, "params.json"), "r", encoding="utf-8") as f:
         params = json.load(f)
     model = Model(store, params, bf16=not a.no_bf16, act_quant=not a.no_act_quant, kv_quant=not a.no_kv_quant, keep_weights=a.keep_weights)
-    ids = [int(t) for t in a.ids.split(",")]
+    model.head_formats = [f for f in a.head_formats.split(",") if f]
+    ids = [int(t) for t in (open(a.ids[1:]).read() if a.ids.startswith("@") else a.ids).split(",")]
     model.dump_only = set(a.dump_only.split(",")) if a.dump_only else None
     logits = model.forward(ids, a.dump, a.all_logits)
     out = []
