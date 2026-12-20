@@ -499,8 +499,8 @@ The checks for the default, GDP mixers and head together:
   above it.
 - rounding off, 912 text, against a reference with the same coding: 910 of 912; with the reference's choices
   forced 912 of 912, and the file changed the choice at one place, layer 6 position 512 (keys 6e-8 apart).
-- rounding off, long text: parts 1 and 2 are 668 of 668 and 667 of 667. PARTS 3 AND 4 ARE NOT RUN YET: the disk was
-  full and the engine could not write its dump. (GDP mixers alone in 8 bits: 2,645 of 2,645, step 15.)
+- rounding off, long text, four parts: 668 of 668, 667 of 667, 664 of 664, 646 of 646: 2,645 of 2,645 (parts 3 and 4
+  run at 15:24; the first try fell on a full disk, not on the engine).
 
 `k_gdp1`, the state of one token in one launch with three barriers (the four norms at once, the row in registers):
 the same bits as the old kernel on the 912 text one token at a time, which are the batched read's bits.
@@ -516,6 +516,33 @@ Over HTTP, one request at a time, tok/s, the card alone (13:44 to 13:47):
 | 16 bits (`--gdp-bf16 --head-bf16`), k_gdp1 | 103.9 to 105.9 | 82.5 to 90.6 |
 
 Forecast: 118 to 122 and 98 to 108. The other engine's own number is 204.
+
+### Step 17: a round that can be taken back, and pieces of up to 512 positions (2026-12-20, 15:23 to 15:30)
+
+For the drafter (its kernels are another session's work, the agreement is in the notes): `final_state`, `head_top1`,
+`embedding`, `expert_at`, and `mark` / `verify` / `keep`: a round of four positions read as one batch, of which the
+first k stay. The GDP state and the convolution's history are saved after every position of such a round (100 MB),
+so taking positions back is a copy of 25 MB and not a second read. `--round-test` reads the 912 text in 364 rounds
+of four, keeps 1, 2, 3, 4, 1, ... of them and reads the 546 others again: the logits are bit for bit those of the
+text read straight.
+
+`--batch-max` up to 512 (the default stays 32; the scratch memory follows the switch): the 912 text in pieces of up
+to 512 gives the bits of batches of 32. Reading the new long text of 1,824 tokens:
+
+| width | tok/s | experts brought |
+|---|---|---|
+| 32 | 287 (261 before 8 bits were the default) | 4.6 % |
+| 128 | 240 | 4.6 % |
+| 512 | 204; 313 with the clocks on, which turns the graphs off | 7.0 % |
+
+Forecast: 300 at 128 and 340 to 380 at 512. Missed twice over. A graph is captured for every width and bucket,
+and a wide piece has so few launches a position that the capture costs more than the graph gives: graphs are off
+from width 64 (after this measurement, not measured again yet). And the fetch does not fall with the width up to
+512: a layer of a piece of 512 wants nearly all of its 512 experts, half of them are not on the card, and they push
+out other layers' (19.5 fetches a position against 13 at width 32). It falls first when a piece is some thousands of
+positions, where the same fetches are shared by more of them. All but the fetch at 512: 1.80 ms a position (2.34
+at 32): GDP products 0.46, the experts' two products 0.64, router and projections 0.20, shared expert 0.17, GDP
+state 0.12, attention 0.09, dense 0.07, the rest 0.05.
 
 ### Where the other engine's factor comes from: bytes read (2026-12-20)
 

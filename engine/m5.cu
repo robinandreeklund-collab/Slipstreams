@@ -1650,7 +1650,7 @@ struct Engine {
         }
         k_embed_b<<<grid((size_t)P * nD), BT, 0, sm>>>(demb, st, dpos, pos, P);
         have_mask = false;
-        guse = graphs && kv_quant && fp8_kv && fp8_idx && !timing; gseg = 0; gstate = 0;   // a copy into the stores has the position in its address: not for a graph
+        guse = graphs && kv_quant && fp8_kv && fp8_idx && !timing && P < 64; gseg = 0; gstate = 0;   // a copy into the stores has the position in its address: not for a graph. A wide piece has few launches a position and a graph of its own to capture for every width and bucket: measured slower with graphs (204 against 313 tok/s at 512)
         while (abucket < pos + P) abucket *= 2;
         gset((abucket * 2 + 1) * 1024 + P + (snapping ? bB + 1 : 0)); tok_miss = 0;
         for (Block &B : blocks) {
