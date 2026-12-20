@@ -540,22 +540,34 @@ __global__ void k_gdp_gate(const float *o, const float *gate, const float *w, fl
 // One block per query head: p = softmax over the selected positions of (q . K_s) * scale, o = R(sum_s p_s V_s).
 // K, V: [n][aHD], one key/value head. mask: one byte per position, or null for all of them. sc: [aQH][ctx] scratch.
 // The softmax is PyTorch's: exp(x - max), then times the reciprocal of the sum.
-__global__ void k_attn(const float *q, const float *K, const float *V, const uint8_t *mask, const int *posp, float scale, float *sc, int ctx,
-                       float *o, int bf) {
-    const int n = *posp + 1;
+// The attention of one token over the positions 0 .. *posp, in three launches.
+// Scores: a warp a position reads the position's key once and makes its product with every head's query; a lane has
+// eight of the key's values, and a product is the 32 lanes' sums added by the fixed tree. The launch covers a fixed
+// number of positions; warps beyond the token's own return.
+static_assert(aHD % 4 == 0, "a key is read four values at a time");
+__global__ void k_ascore(const float *q, const float *K, const int *posp, float scale, float *sc, int ctx) {
+    const int n = *posp + 1, i = blockIdx.x * (BT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    if (i >= n) return;                                      // a whole warp
+    const float4 *k = (const float4 *)(K + (size_t)i * aHD);
+    for (int h = 0; h < aQH; ++h) {
+        const float4 *qh = (const float4 *)(q + (size_t)h * aHD);
+        lin_t d = 0;
+        for (int g = lane; g < aHD / 4; g += 32) {
+            const float4 a = qh[g], b = k[g];
+            d += (lin_t)a.x * (lin_t)b.x; d += (lin_t)a.y * (lin_t)b.y; d += (lin_t)a.z * (lin_t)b.z; d += (lin_t)a.w * (lin_t)b.w;
+        }
+        d = warp_sum(d);
+        if (lane == 0) sc[(size_t)h * ctx + i] = (float)d * scale;
+    }
+}
+// Softmax over the positions, a block a head; with a mask only its positions count.
+__global__ void k_asoft(const uint8_t *mask, const int *posp, float *sc, int ctx) {
     __shared__ lin_t sh[BT];
     __shared__ float shm[BT];
-    const int h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
-    const float *qh = q + (size_t)h * aHD; float *s = sc + (size_t)h * ctx;
+    const int n = *posp + 1, h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
+    float *s = sc + (size_t)h * ctx;
     float mx = bitsf(0xFF800000u);                           // -inf
-    for (int i = t; i < n; i += bd) {
-        if (mask && !mask[i]) continue;
-        const float *k = K + (size_t)i * aHD;
-        lin_t d = 0;
-        for (int j = 0; j < aHD; ++j) d += (lin_t)qh[j] * (lin_t)k[j];
-        const float v = (float)d * scale;
-        s[i] = v; mx = fmaxf(mx, v);
-    }
+    for (int i = t; i < n; i += bd) if (!mask || mask[i]) mx = fmaxf(mx, s[i]);
     shm[t] = mx;
     __syncthreads();
     for (int i = 0; i < bd; ++i) mx = fmaxf(mx, shm[i]);
@@ -568,12 +580,22 @@ __global__ void k_attn(const float *q, const float *K, const float *V, const uin
     a = block_sum_t<lin_t>(a, sh);
     const float inv = 1.0f / (float)a;
     for (int i = t; i < n; i += bd) if (!mask || mask[i]) s[i] = s[i] * inv;
+}
+// The values weighted by the scores, a block a head: aMT threads a value dimension, each with every aMT-th position;
+// their sums are added in their order.
+constexpr int aMT = 4;
+static_assert(aHD * aMT <= 1024, "a block has a thread for every part of every value dimension");
+__global__ void k_amix(const float *V, const uint8_t *mask, const int *posp, const float *sc, int ctx, float *o, int bf) {
+    __shared__ lin_t part[aMT][aHD];
+    const int n = *posp + 1, h = blockIdx.x, d = threadIdx.x % aHD, j = threadIdx.x / aHD;
+    const float *s = sc + (size_t)h * ctx;
+    lin_t acc = 0;
+    for (int i = j; i < n; i += aMT) if (!mask || mask[i]) acc += (lin_t)s[i] * (lin_t)V[(size_t)i * aHD + d];
+    part[j][d] = acc;
     __syncthreads();
-    for (int d = t; d < aHD; d += bd) {
-        lin_t acc = 0;
-        for (int i = 0; i < n; ++i) if (!mask || mask[i]) acc += (lin_t)s[i] * (lin_t)V[(size_t)i * aHD + d];
-        o[h * aHD + d] = bf16r((float)acc, bf);
-    }
+    if (j) return;
+    acc = 0; for (int k = 0; k < aMT; ++k) acc += part[k][d];
+    o[h * aHD + d] = bf16r((float)acc, bf);
 }
 // logit[s] = sum_h relu(q_h . key_s) * w_h for the positions s < n, the heads in order. One thread per position.
 __global__ void k_ilog(const float *q, const float *w, const float *keys, const int *posp, float *out) {
@@ -1131,7 +1153,9 @@ struct Engine {
             }
         }
         const bool sel = B.index != 0 && have_mask && n > aTOPK;
-        k_attn<<<aQH, BT, 0, sm>>>(aq, B.K, B.V, sel ? mask : nullptr, dpos, ascale, scores, ctx, ao, bf);
+        k_ascore<<<grid(abucket, BT / 32), BT, 0, sm>>>(aq, B.K, dpos, ascale, scores, ctx);
+        k_asoft<<<aQH, BT, 0, sm>>>(sel ? mask : nullptr, dpos, scores, ctx);
+        k_amix<<<aQH, aHD * aMT, 0, sm>>>(B.V, sel ? mask : nullptr, dpos, scores, ctx, ao, bf);
         mul(B.wo, ao, u, true);
     }
     void dense(Block &B, const float *in, float *out) {      // w2 relu2(w1 in); also the shared expert
@@ -1273,7 +1297,7 @@ struct Engine {
         }
         if (A) {
             bench1("attention wq, wk, wv", nA, tot, [&] { mul(A->wq, x, aq, true); mul(A->wk, x, ak, true); mul(A->wv, x, av, true); });
-            bench1("attention over the positions", nA, tot, [&] { k_attn<<<aQH, BT, 0, sm>>>(aq, A->K, A->V, nullptr, dpos, ascale, scores, ctx, ao, bf); });
+            bench1("attention over the positions", nA, tot, [&] { k_ascore<<<grid(abucket, BT / 32), BT, 0, sm>>>(aq, A->K, dpos, ascale, scores, ctx); k_asoft<<<aQH, BT, 0, sm>>>(nullptr, dpos, scores, ctx); k_amix<<<aQH, aHD * aMT, 0, sm>>>(A->V, nullptr, dpos, scores, ctx, ao, bf); });
             bench1("attention wo", nA, tot, [&] { mul(A->wo, ao, u, true); });
         }
         if (D) bench1("dense ffn", nD1, tot, [&] { dense(*D, y, u2); });
@@ -1293,7 +1317,7 @@ struct Engine {
         bench1("cold: gdp, seven products, all mixers", 1, cold, [&] { for (Block &B : blocks) if (B.gdp) { mul(B.wq, x, qkv, true); mul(B.wk, x, qkv + gQ, true); mul(B.wv, x, qkv + gQ + gKK, true); mul(B.wgate, x, gate, true); mul(B.wdecay, x, dec, true); mul(B.wbeta, x, bet, true); mul(B.wo, gy, u, true); } });
         bench1("cold: gdp state, all mixers", 1, cold, [&] { for (Block &B : blocks) if (B.gdp) k_gdp<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf); });
         bench1("cold: attention, four products, all", 1, cold, [&] { for (Block &B : blocks) if (!B.gdp) { mul(B.wq, x, aq, true); mul(B.wk, x, ak, true); mul(B.wv, x, av, true); mul(B.wo, ao, u, true); } });
-        bench1("cold: attention over positions, all", 1, cold, [&] { for (Block &B : blocks) if (!B.gdp) k_attn<<<aQH, BT, 0, sm>>>(aq, B.K, B.V, nullptr, dpos, ascale, scores, ctx, ao, bf); });
+        bench1("cold: attention over positions, all", 1, cold, [&] { for (Block &B : blocks) if (!B.gdp) { k_ascore<<<grid(abucket, BT / 32), BT, 0, sm>>>(aq, B.K, dpos, ascale, scores, ctx); k_asoft<<<aQH, BT, 0, sm>>>(nullptr, dpos, scores, ctx); k_amix<<<aQH, aHD * aMT, 0, sm>>>(B.V, nullptr, dpos, scores, ctx, ao, bf); } });
         bench1("cold: shared expert, router, down, up", 1, cold, [&] { for (Block &B : blocks) if (B.ffn == 2) { dense(B, y, shared); mul(B.gate, shc, rl, false); mul(B.down, shc, z, true); mul(B.up, rn, routed, true); } });
         bench1("cold: dense ffn, all", 1, cold, [&] { for (Block &B : blocks) if (B.ffn == 1) dense(B, y, u2); });
         if (M) {                                             // ten experts of each layer in turn: whichever have a place on the card

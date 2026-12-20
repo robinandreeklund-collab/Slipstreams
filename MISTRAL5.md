@@ -306,6 +306,36 @@ missing ones (87 microseconds each), 0.4 launching 29 graphs. On the card, cold:
 (3.95 GB of BF16 a token; the head reads at 1.7 TB/s), the head 0.95, the experts' products 1.1, shared expert with
 router, down and up 1.25, attention 1.2 at 670 positions, the GDP state 0.75.
 
+### Step 10: the attention over the positions in three kernels (2026-12-20, 04:19 to 04:34)
+
+The scores were made by 16 blocks, a thread a position; now a warp reads a position's key once and makes the product
+with all 16 queries. The softmax is a launch of its own, and the values are mixed by four threads a dimension.
+
+| Check | Result |
+|---|---|
+| Tiny model against the reference, both builds | 212 tensors within 1e-4, the same greedy tokens |
+| Real model, 912 tokens, rounding off | 912 of 912, KLD 0.00000; logits within 9.5e-4 (relative 3.1e-5) |
+| Rounding on, by the rule | 912 tokens 94.85 % mean of five (span 94.63 to 95.50), KLD 0.0106 (span 0.0085 to 0.0107); 2,645 tokens 98.52 % mean of four (span 98.19 to 98.30), KLD 0.0064: accepted |
+| Writing, four prompts of 6 to 28 tokens, 64 tokens, two rounds | median 92.4 tokens/s, 80.0 to 96.3 (step 9: 92.8; forecast 95 to 102, not reached: so few positions weigh nothing) |
+| Writing 100 tokens after a prompt of 1,824 | 85.9 tokens/s (step 9: 74.3; forecasts 86 to 92 and 75 to 82) |
+| Reading the prompt of 1,824 tokens | 92.3 tokens/s (step 9: 85.2) |
+
+### Where it stands (2026-12-20, 04:35)
+
+| | |
+|---|---|
+| Writing, one stream, short prompts | 92 tokens/s (80 to 96 by prompt; the slow one brings 7 % of its experts) |
+| Writing after 1,824 tokens | 86 tokens/s |
+| Reading a prompt | 72 to 92 tokens/s, token by token: there is no batched read yet |
+| Start | 17 to 27 s: 47.9 GB of experts page-locked in host memory (4 to 11 s), the card filled from the record of use |
+| Card | 30.6 GB at the peak of 32: 8.9 GB of the model, 22.9 GB for 6,860 of the 14,336 experts, 2 GB left free |
+| Host | 47.9 GB page-locked while it runs |
+| Likeness | rounding off: 912 of 912 first choices; rounding on: inside the reference's own spread on both texts |
+
+Not built: a server (the engine is a command that reads token ids), the drafter, more than 2,048 attended positions
+inside the graphs (beyond that the indexer's choice goes through the host, as before step 9), vision. What a token
+still costs is mostly memory read: 3.95 GB of BF16 in the GDP mixers and 1.6 GB in the head, at 1.3 to 1.7 TB/s.
+
 ## The rule for a build (2026-12-20)
 
 With the model's rounding on, a changed order of addition moves first choices at positions where two tokens are
@@ -336,14 +366,18 @@ build needs no measure.
 **What the measure does not say.** The reference is this repository's reading of Mistral's code (`tools/m5_ref.py`),
 run on the processor. It is not Mistral's own run: an error shared by the reading and the engine is not seen here.
 
-| Build | 912 tokens: mean of five (lowest to highest) | KLD mean | 2,645 tokens: mean | KLD mean | Writing, tokens/s |
-|---|---|---|---|---|---|
-| first engine (75f1a85) | 95.44 % (95.29 to 95.61) | 0.0098 | not run | | 2.5 |
-| step 1 | 95.11 % (94.52 to 95.94) | 0.0102 | not run | | 12.3 |
-| step 5 (steps 2 to 4 and 6: the bits of a neighbour) | 95.42 % (94.96 to 96.05) | 0.0097 | not run | | 44.9 |
-| step 7 | 94.83 % (94.63 to 95.29) | 0.0098 | 98.46 % (98.22 to 98.75) | 0.0074 | 53.7 |
-| step 8 | 95.37 % (94.52 to 95.83) | 0.0096 | 98.19 % (98.07 to 98.30) | 0.0073 | 57.7 |
-| step 9 | the bits of step 8 | | the bits of step 8 | | 92.8 |
+| Build | 912 tokens: mean of five (lowest to highest) | KLD mean | 2,645 tokens: mean of four | KLD mean | Against step 7: 912 / 2,645 tokens | Writing, tokens/s |
+|---|---|---|---|---|---|---|
+| first engine (75f1a85) | 95.44 % (95.29 to 95.61) | 0.0098 | not run | | 95.18 % / not run | 2.5 |
+| step 1 | 95.11 % (94.52 to 95.94) | 0.0102 | not run | | 94.96 % / not run | 12.3 |
+| step 5 (steps 2 to 4 and 6: the bits of a neighbour) | 95.42 % (94.96 to 96.05) | 0.0097 | not run | | 94.96 % / not run | 44.9 |
+| step 7 | 94.83 % (94.63 to 95.29) | 0.0098 | 98.46 % (98.22 to 98.75) | 0.0074 | | 53.7 |
+| step 8 | 95.37 % (94.52 to 95.83) | 0.0096 | 98.19 % (98.07 to 98.30) | 0.0073 | 94.41 % / 98.37 % | 57.7 |
+| step 9 | the bits of step 8 | | the bits of step 8 | | | 92.8 |
+| step 10 | 94.85 % (94.30 to 95.29) | 0.0106 | 98.52 % (98.34 to 98.71) | 0.0064 | 94.52 % / 98.34 % | 92.4 |
+
+A build against another build agrees as two reference runs of different groups do (94.4 to 95.2 % and 98.3 to 98.4 %):
+each is a new draw, none moves away from the others.
 
 `tools/m5_pairs.py` prints the pairs.
 
