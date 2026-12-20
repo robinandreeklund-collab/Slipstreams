@@ -1728,9 +1728,10 @@ struct Engine {
     }
     // --gdp-record <prefix> <a,b,..>: A RECORD, not a way to run (a token at a time, no graphs). For the GDP blocks with
     // these ordinals (0 = the first GDP block) every position's inputs of the recurrence are kept and written at the end
-    // to <prefix>.<ordinal>: int32 P, then float32 cv [P][gC] (the convolved q | k | v), decay [P][gH], beta
-    // [P][gH * gHH], alog [gH], dtb [gH] (what engine/m5_prompt_probe.cu of the prompt branch reads), and after them
-    // the state before the first position and after the last, [gH][gV][gK] each.
+    // to <prefix>gdp-in-subNN.bin (NN the block's number in the dumps' names): int32 P, then float32 cv [P][gC] (the
+    // convolved q | k | v), decay [P][gH], beta [P][gH * gHH], alog [gH], dtb [gH] (what engine/m5_prompt_probe.cu of
+    // the prompt branch reads: 4 + P * 67,968 + 192 bytes), and after them the state after the last position,
+    // [gH][gV][gK]. From position 0 and a zeroed state when the run starts there.
     struct GRec { int ord = 0; const Block *b = nullptr; std::vector<float> cv, dec, bet, s0, s1; int P = 0; };
     std::vector<GRec> grec; std::string grec_prefix;
     void gdp_record(Block &B, bool after) {
@@ -1745,10 +1746,10 @@ struct Engine {
     }
     void gdp_record_write() {
         for (GRec &g : grec) if (g.P && g.b) {
-            const std::string name = grec_prefix + "." + std::to_string(g.ord); FILE *f = fopen(name.c_str(), "wb"); if (!f) die("the GDP record cannot be written");
+            char nn[32]; snprintf(nn, sizeof nn, "gdp-in-sub%02d.bin", g.b->m); const std::string name = grec_prefix + nn; FILE *f = fopen(name.c_str(), "wb"); if (!f) die("the GDP record cannot be written");
             std::vector<float> al(gH), dt(gH); CK(cudaMemcpy(al.data(), g.b->alog, gH * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(dt.data(), g.b->dtb, gH * 4, cudaMemcpyDeviceToHost));
             const int32_t P = g.P; bool ok = fwrite(&P, 4, 1, f) == 1;
-            for (const std::vector<float> *v : {&g.cv, &g.dec, &g.bet, &al, &dt, &g.s0, &g.s1}) ok = ok && fwrite(v->data(), 4, v->size(), f) == v->size();
+            for (const std::vector<float> *v : {&g.cv, &g.dec, &g.bet, &al, &dt, &g.s1}) ok = ok && fwrite(v->data(), 4, v->size(), f) == v->size();
             ok = fclose(f) == 0 && ok; if (!ok) die("the GDP record was not written whole");
             fprintf(stderr, "m5: GDP block %d: %d positions recorded in %s\n", g.ord, g.P, name.c_str());
         }
