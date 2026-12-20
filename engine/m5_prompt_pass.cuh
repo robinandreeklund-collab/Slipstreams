@@ -31,6 +31,9 @@ struct LongRead {
     bool stamps = false; std::vector<cudaEvent_t> marks; std::vector<int> kinds; size_t nmarks = 0; double host_ms = 0;   // host_ms: the rows of the embedding gathered, before anything is launched
     void at(int kind) { if (!stamps) return; if (nmarks == marks.size()) { cudaEvent_t v; CK(cudaEventCreate(&v)); marks.push_back(v); kinds.push_back(0); } kinds[nmarks] = kind; CK(cudaEventRecord(marks[nmarks++], sm)); }
     std::vector<double> parts() const { std::vector<double> t(S_N, 0); for (size_t i = 1; i < nmarks; ++i) { float f; CK(cudaEventElapsedTime(&f, marks[i - 1], marks[i])); t[kinds[i]] += f; } return t; }
+    // Who wants the trunk's last rows after the output norm (a drafter): P rows of nD BF16 codes on the card, from position p0,
+    // good until the next piece; called before the last logits are asked for. Unset it costs nothing.
+    std::function<void(const uint16_t *rows, int p0, int P)> last_rows;
     explicit LongRead(Engine &en) : e(en), sm(en.sm) {}
     static unsigned g256(size_t n) { return (unsigned)((n + 255) / 256); }
     size_t layout(uint8_t *base) {
@@ -164,7 +167,7 @@ struct LongRead {
             StreamStep S; S.wr = wr; S.ret = ret; S.rd[0] = S.rd[1] = B.rd_f; S.norm[0] = S.norm[1] = B.norm_f; S.out[0].code = y; S.out[0].scale = ys; k_stream<1, R_FP8, R_NONE><<<(P + 3) / 4, 256, 0, sm>>>(st, u, u2, S, P);
             at(S_STREAM); if (B.ffn == 2) experts(B, i++, P); else { ffn(B.f1, B.f2, u, P); at(S_SHARED); } wr = B.wr_f; ret = B.ret_f; W = B.ffn == 2 ? 2 : 1;
         }
-        streams(W, wr, ret, nullptr, P); at(S_STREAM); e.n_seen += P; if (!logits) return;                  // the streams' norm is made all the same: a later piece does not need it
+        streams(W, wr, ret, nullptr, P); at(S_STREAM); if (last_rows) last_rows(xh, p0, P); e.n_seen += P; if (!logits) return;                  // the streams' norm is made all the same: a later piece does not need it
         for (int p = all ? 0 : P - 1; p < P; ++p) { k_floats<<<g256(nD), 256, 0, sm>>>(xh + (size_t)p * nD, e.hf, nD); e.headmul(e.hf); CK(cudaStreamSynchronize(sm)); if (each) each(p0 + p, e.hlogits); }
     }
 };

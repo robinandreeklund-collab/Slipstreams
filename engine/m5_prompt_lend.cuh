@@ -28,7 +28,8 @@ inline void give_empty(Engine &e, Loan &l) {
     if (!l.n) return; e.places_side(false); CK(cudaStreamSynchronize(e.sm)); e.etot += l.n; e.pt.etot = e.etot; for (int i = e.etot - l.n; i < e.etot; ++i) { e.eowner_l[i] = e.eowner_e[i] = -1; e.eused[i] = -1; } l = Loan();
 }
 // Fetched behind the tokens: the places are held back as the newest of all (no token takes them) and filled `lot` at a time on
-// a stream of its own; step(), between two tokens, enters the lot that has landed in the tables and sends the next.
+// a stream of its own; step(), between two tokens, sends the next lot when one has landed, and touches no table: they are the
+// card's while tokens are written. When the last has landed all are entered at once, the tables' one trip to the host and back.
 struct Refill {
     static constexpr long long HELD = 0xfffffff0ll; std::vector<Loan::Was> todo; size_t at = 0, sent = 0; int lot = 128; cudaEvent_t landed = nullptr; cudaStream_t cp = nullptr; long long nlots = 0;
     bool busy() const { return at < todo.size(); }
@@ -37,13 +38,13 @@ struct Refill {
     }
     void give_empty_held(Engine &e, Loan &l) { todo = l.was; give_empty(e, l); for (const auto &w : todo) e.eused[w.place] = HELD; }
     void send(Engine &e) {
-        std::vector<void *> to; std::vector<const void *> from; for (sent = at; sent < todo.size() && (int)(sent - at) < lot; ++sent) { to.push_back(e.eslot(todo[sent].place)); from.push_back(e.elock[todo[sent].layer] + (size_t)todo[sent].expert * eBYTES); }
+        std::vector<void *> to; std::vector<const void *> from; for (const size_t to_ = std::min(todo.size(), sent + lot); sent < to_; ++sent) { to.push_back(e.eslot(todo[sent].place)); from.push_back(e.elock[todo[sent].layer] + (size_t)todo[sent].expert * eBYTES); }
         fetch_all(to, from, cp); CK(cudaEventRecord(landed, cp)); ++nlots;
     }
     void enter(Engine &e) {                                  // an expert a token fetched meanwhile has a place already: this one is left empty
         e.places_side(false); for (; at < sent; ++at) { const auto &w = todo[at]; if (e.eplace[w.layer][w.expert] >= 0) { e.eused[w.place] = -1; continue; } e.eplace[w.layer][w.expert] = w.place; e.eowner_l[w.place] = w.layer; e.eowner_e[w.place] = w.expert; e.eused[w.place] = w.used; }
     }
-    void step(Engine &e) { if (!busy()) return; const cudaError_t s = cudaEventQuery(landed); if (s == cudaErrorNotReady) return; CK(s); enter(e); if (busy()) send(e); }
+    void step(Engine &e) { if (!busy()) return; const cudaError_t s = cudaEventQuery(landed); if (s == cudaErrorNotReady) return; CK(s); if (sent < todo.size()) send(e); else enter(e); }
     void stop(Engine &e) {                                   // before the places are lent again: what has been sent is entered, the rest stays empty
         if (!busy()) return; CK(cudaStreamSynchronize(cp)); enter(e); for (; at < todo.size(); ++at) e.eused[todo[at].place] = -1;
     }
