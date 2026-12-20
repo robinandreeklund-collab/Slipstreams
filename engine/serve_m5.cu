@@ -187,7 +187,7 @@ struct Server5 {
 
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: serve-m5 <packed dir> [port] [--expert-use <file>] [--no-lock] [--ids <file>]\n"); return 2; }
-    static Server5 sv; int port = 8213; std::string script; sv.e.lock_experts = true; bool row = false, warm_g = true;
+    static Server5 sv; int port = 8213; std::string script; sv.e.lock_experts = true; sv.e.pick_card = true; bool row = false, warm_g = true;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--expert-use" && i + 1 < argc) sv.e.use_file = argv[++i];
@@ -205,6 +205,7 @@ int main(int argc, char **argv) {
         else if (a == "--card-experts") sv.e.map_experts = sv.e.card_experts = true;   // the card chooses, places and fetches the experts
         else if (a == "--row") row = true;                     // the token's kernels in one row, the host's choice of experts: what the default is checked against
         else if (a == "--step") sv.e.rstep = true;             // the default since step 21
+        else if (a == "--host-pick") sv.e.pick_card = false;  // the first choice from the logits on the host, as before
         else if (a == "--card-pick") sv.e.pick_card = true;   // the first choice taken on the card, one number to the host
         else if (a == "--host-mask") sv.e.card_mask = false;  // the indexer's choice by the host's sort, as before
         else if (a == "--cold-graphs") warm_g = false;         // the token's graphs captured where they are first needed, as before

@@ -60,6 +60,7 @@
 #endif
 #include <windows.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <thread>
 #include <chrono>
@@ -1105,31 +1106,59 @@ __global__ void k_amix(const float *V, const uint8_t *mask, const int *posp, con
 }
 // The indexer's choice on the card: mask[i] = 1 for the aTOPK positions with the largest score, equal scores the earlier
 // position first, as the host's stable sort chose them. The aTOPK-th largest is found digit by digit (11, 11 and 10 bits
-// of the score's place in the order of the floats); of the positions with exactly that score the first `need` count.
-// One block; with aTOPK positions or fewer it does nothing.
-constexpr int IMT = 1024;
-__global__ void k_imask(const float *score, const int *posp, uint8_t *mask) {
-    __shared__ int hist[2048]; __shared__ int cnt[IMT]; __shared__ uint32_t sT; __shared__ int sneed;
-    const int n = *posp + 1, t = threadIdx.x; if (n <= aTOPK) return;
-    const auto order = [](float f) { const uint32_t b = fbits(f + 0.0f); return b >> 31 ? ~b : b | 0x80000000u; };   // a larger score, a larger number; -0 is 0
-    uint32_t T = 0; int need = aTOPK;
-    for (int d = 0; d < 3; ++d) {
-        const int sh = d == 0 ? 21 : d == 1 ? 10 : 0, bits = d == 2 ? 10 : 11; const uint32_t above = d == 0 ? 0u : ~0u << (sh + bits);
-        for (int i = t; i < 2048; i += IMT) hist[i] = 0;
+// of the score's place in the order of the floats). The positions are split into stretches of ISEG, a block each, so the
+// work is spread over the card: launch d (0, 1, 2) counts digit d of its stretch into a row of its own, launch 3 writes
+// the mask. Each launch first finds the digit before it from all the rows: every block the same, so nothing is waited for
+// between blocks. Of the positions with exactly the last score the first `need` count; the rows say how many lie in the
+// stretches before. With aTOPK positions or fewer it does nothing.
+constexpr int IMT = 1024, ISEG = 4096, IBIN = 2048;
+static_assert(ISEG == IMT * 4, "a thread has four positions side by side");
+struct ISel { uint32_t T; int need; };
+__global__ void k_imask(const float *score, const int *posp, int d, int *hist, ISel *st, uint8_t *mask) {
+    __shared__ int h[IBIN]; __shared__ int part[IBIN / 32]; __shared__ ISel now; __shared__ int cnt[IMT / 32];
+    const int n = *posp + 1, t = threadIdx.x, wi = t >> 5, lane = t & 31, b = blockIdx.x, i0 = b * ISEG + t * 4; if (n <= aTOPK || b * ISEG >= n) return;
+    const int rows = (n + ISEG - 1) / ISEG;
+    const auto order = [](float f) { const uint32_t u = fbits(f + 0.0f); return u >> 31 ? ~u : u | 0x80000000u; };   // a larger score, a larger number; -0 is 0
+    const auto shift = [](int k) { return k == 0 ? 21 : k == 1 ? 10 : 0; };
+    uint32_t T = 0; int need = aTOPK, digit = 0;
+    if (d) {                                                 // the digit d - 1, from every stretch's count
+        const int *hp = hist + (size_t)(d - 1) * IBIN; const int stride = 3 * IBIN; int a0 = 0, a1 = 0;
+        for (int r = 0; r < rows; ++r) { a0 += hp[(size_t)r * stride + t]; a1 += hp[(size_t)r * stride + t + IMT]; }
+        h[t] = a0; h[t + IMT] = a1;
+        for (int o = 16; o; o >>= 1) { a0 += __shfl_xor_sync(0xffffffffu, a0, o); a1 += __shfl_xor_sync(0xffffffffu, a1, o); }
+        if (lane == 0) { part[wi] = a0; part[wi + IMT / 32] = a1; }
         __syncthreads();
-        for (int i = t; i < n; i += IMT) { const uint32_t u = order(score[i]); if (((u ^ T) & above) == 0) atomicAdd(&hist[u >> sh & ((1u << bits) - 1)], 1); }
+        if (t == 0) {
+            ISel p; p.T = 0; p.need = aTOPK; if (d > 1) p = st[d - 2];
+            int left = p.need, w = IBIN / 32 - 1; while (left > part[w]) left -= part[w--];
+            int x = w * 32 + 31; while (left > h[x]) left -= h[x--];
+            p.T |= (uint32_t)x << shift(d - 1); p.need = left; now = p; if (b == 0) st[d - 1] = p;
+        }
         __syncthreads();
-        if (t == 0) { int left = need, x = (1 << bits) - 1; while (left > hist[x]) left -= hist[x--]; sT = T | (uint32_t)x << sh; sneed = left; }
-        __syncthreads();
-        T = sT; need = sneed;
-        __syncthreads();
+        T = now.T; need = now.need; digit = T & 1023u;
     }
-    const int each = (n + IMT - 1) / IMT, i0 = t * each, i1 = min(i0 + each, n);   // a thread an unbroken stretch of positions
-    int same = 0; for (int i = i0; i < i1; ++i) same += order(score[i]) == T;
-    cnt[t] = same;
+    const float4 v = *(const float4 *)(score + i0); uint32_t u[4] = {order(v.x), order(v.y), order(v.z), order(v.w)};   // past the last position: read, never counted
+    if (d < 3) {
+        const int sh = shift(d), bits = d == 2 ? 10 : 11; const uint32_t above = d == 0 ? 0u : ~0u << (sh + bits);
+        h[t] = 0; h[t + IMT] = 0;
+        __syncthreads();
+        for (int k = 0; k < 4; ++k) if (i0 + k < n && ((u[k] ^ T) & above) == 0) atomicAdd(&h[u[k] >> sh & ((1u << bits) - 1)], 1);
+        __syncthreads();
+        int *o = hist + ((size_t)b * 3 + d) * IBIN; o[t] = h[t]; o[t + IMT] = h[t + IMT];
+        return;
+    }
+    int same = 0; for (int k = 0; k < 4; ++k) same += i0 + k < n && u[k] == T;
+    int e = same, all = same;                                // the equal ones before this thread: in its warp, the warps before, the stretches before
+    for (int o = 1; o < 32; o <<= 1) { const int g = __shfl_up_sync(0xffffffffu, e, o); if (lane >= o) e += g; }
+    e -= same;
+    for (int o = 16; o; o >>= 1) all += __shfl_xor_sync(0xffffffffu, all, o);
+    if (lane == 0) cnt[wi] = all;
     __syncthreads();
-    int e = 0; for (int i = 0; i < t; ++i) e += cnt[i];      // the equal ones before this stretch
-    for (int i = i0; i < i1; ++i) { const uint32_t u = order(score[i]); mask[i] = u > T || (u == T && e++ < need); }
+    for (int w = 0; w < wi; ++w) e += cnt[w];
+    if (lane == 0) { int c = 0; for (int r = 0; r < b; ++r) c += hist[((size_t)r * 3 + 2) * IBIN + digit]; part[wi] = c; }
+    __syncthreads();
+    e += part[wi];
+    for (int k = 0; k < 4; ++k) if (i0 + k < n) mask[i0 + k] = u[k] > T || (u[k] == T && e++ < need);
 }
 // logit[s] = sum_h relu(q_h . key_s) * w_h for the positions s < n, the heads in order. iH threads per position.
 __global__ void k_ilog(const float *q, const float *w, const float *keys, const int *posp, float *out) {
@@ -1702,7 +1731,8 @@ struct Engine {
         tq = card<float>(W * big); tq2 = card<float>(W * big); h1 = card<float>(W * big);
         qkv = card<float>(W * gC); cv = card<float>(W * gC); gate = card<float>(W * gOUT); dec = card<float>(W * gH); bet = card<float>(W * gH * gHH); go = card<float>(W * gOUT); gy = card<float>(W * gOUT); gpre = card<float>(W * gH * gPRE);
         aq = card<float>(W * aOUT); ak = card<float>(W * aHD); av = card<float>(W * aHD); ao = card<float>(W * aOUT); scores = card<float>(W * aQH * ctx); mask = card<uint8_t>(ctx);
-        qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(W * iD); iwb = card<float>(iH); ilog = card<float>(ctx);
+        qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(W * iD); iwb = card<float>(iH); ilog = card<float>(ctx + 4);   // read four at a time
+        ihist = card<int>((size_t)grid(ctx, ISEG) * 3 * IBIN); isel = card<ISel>(3);
         rl = card<float>(mE); z = card<float>(W * mEL); zq = card<float>(W * mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(W * mEL); rn = card<float>(W * mEL);
         routed = card<float>(W * nD); shared = card<float>(W * nD); hf = card<float>(W * nD); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>(W * mEK * mEH); dep = card<EP>(W); dpos = card<int>(1, true);
         { void *h = nullptr, *d = nullptr; const size_t rb = (W * mE * sizeof(float) + 63) / 64 * 64, eb = W * 128;   // a batch's router logits and tables
@@ -1796,7 +1826,7 @@ struct Engine {
     // pick_now: what the caller asks for this request (a draw with a temperature needs the logits: the path as before).
     // logits_host: whether the last step left its logits in hlogits; if not, its first choice is *htok.
     bool pick_card = false, pick_now = true, logits_host = true; float *dbv = nullptr; int *dbi = nullptr, *dtok = nullptr, *htok = nullptr; long long npick = 0;
-    bool pick_on() const { return pick_card && pick_now && dumps.light() && !head_mapped && !timing && nV <= TB * BT; }
+    bool pick_on() const { return pick_card && pick_now && !dumps.on && !head_mapped && !timing && nV <= TB * BT; }
     int first_choice() const {
         if (!logits_host) return *htok;
         const float *h = hlogits; int best = 0; for (int i = 1; i < nV; ++i) if (h[i] > h[best]) best = i;   // equal values: the lower index
@@ -1921,6 +1951,8 @@ struct Engine {
     }
     // The indexer's choice made on the card (the default): past aTOPK positions the attention blocks then stay in the graphs.
     bool card_mask = true; bool mask_on() const { return card_mask && dumps.light() && !timing; }
+    int *ihist = nullptr; ISel *isel = nullptr;
+    void choose(int upto) { for (int d = 0; d < 4; ++d) k_imask<<<grid(upto, ISEG), IMT, 0, sm>>>(ilog, dpos, d, ihist, isel, mask); }
     void attention(Block &B, int pos) {                      // x -> u
         const int n = pos + 1;                               // the positions 0 .. pos are visible, the token's own included
         { MulSet m; madd(m, B.wq, x, aq, true); madd(m, B.wk, x, ak, true); madd(m, B.wv, x, av, true); mrun(m); }
@@ -1935,7 +1967,7 @@ struct Engine {
             indexer(B, pos);
             char name[64]; snprintf(name, sizeof name, "sub%02d_indexer_logits", B.m); dumps.row(name, ilog, n);
             have_mask = n > aTOPK;
-            if (have_mask && mask_on()) k_imask<<<1, IMT, 0, sm>>>(ilog, dpos, mask);   // the same choice, made on the card
+            if (have_mask && mask_on()) choose(abucket);                 // the same choice, made on the card
             else if (have_mask) {                            // the aTOPK positions with the largest score; equal scores: the earlier position
                 std::vector<float> l(n); CK(cudaMemcpy(l.data(), ilog, n * sizeof(float), cudaMemcpyDeviceToHost));
                 std::vector<int> ix(n); for (int i = 0; i < n; ++i) ix[i] = i;
@@ -2223,14 +2255,16 @@ struct Engine {
 
     // One token. Everything a later token needs stays on the card: the streams are rebuilt, the GDP states, the
     // convolution histories and the keys and values persist. want: also the logits, to the host.
+    double wt[5] = {0, 0, 0, 0, 0};                          // the last step on the host's clock: its start, the embedding sent, all launched, the head's wait over, the end
     void step(int id, bool want) {
+        wt[0] = now_s();
         if (id < 0 || id >= nV) die("token id %d is outside the vocabulary of %d", id, nV);
         if (n_seen >= ctx) die("the context of %d tokens is full", ctx);
         const int pos = n_seen; char name[64]; if (timing && pos == 0) tlast = std::chrono::steady_clock::now();
         wflush();
         for (int i = 0; i < nD; ++i) hemb[i] = bitsf((uint32_t)emb[(size_t)id * nD + i] << 16);
         k_embed<<<grid(nD), BT, 0, sm>>>(demb, st, dpos, pos);
-        dumps.host("emb", hemb, nD);
+        dumps.host("emb", hemb, nD); wt[1] = now_s();
         have_mask = false;
         guse = graphs && dumps.light() && !timing; gseg = 0; gstate = 0;
         while (abucket < pos + 1) abucket *= 2;
@@ -2261,14 +2295,15 @@ struct Engine {
         gclose();
         ++n_seen;
         read_norm(rd_out, norm_out, hf); wflush();           // the read took the last write with it; a token leaves none
-        dumps.dev("final_normed", hf, {(size_t)nD});
+        dumps.dev("final_normed", hf, {(size_t)nD}); wt[2] = wt[3] = now_s();
         if (want) {                                          // the head: BF16 weights, float32 result
             tk(T_REST); logits_host = !pick_on(); if (logits_host) headmul(hf); else head_pick(hf);
-            CK(cudaStreamSynchronize(sm));                   // the product wrote them into the host's memory
+            wt[2] = now_s(); CK(cudaStreamSynchronize(sm)); wt[3] = now_s();                   // the product wrote them into the host's memory
             dumps.host("logits", hlogits, nV); tk(T_HEAD);
         }
         CK(cudaDeviceSynchronize()); tk(T_REST);
         ++hmiss[std::min(tok_miss, 63)]; if (htime) hsum[3] += now_s() - hs;
+        wt[4] = now_s();
     }
     // --bench: each kind of kernel of a token 200 times in one graph, on the weights and the state as they are after the
     // prompt: microseconds a launch, how many a token makes, and their product. The state is spoilt: the run ends here.
@@ -2281,6 +2316,25 @@ struct Engine {
         CK(cudaGraphExecDestroy(ge)); CK(cudaGraphDestroy(g));
         const double us = 1e6 * best / R; total += us * per_token / 1e3;
         fprintf(stderr, "m5: bench %-34s %8.1f us  x %4d = %6.2f ms a token\n", what, us, per_token, us * per_token / 1e3);
+    }
+    // --bench-choice: the indexer's choice by itself at several depths, on made scores with many equal ones, against the host's stable sort.
+    void bench_choice() {
+        const int keep = n_seen; const int deep[3] = {4096, 16384, 65536}; int *hp; CK(cudaMallocHost((void **)&hp, sizeof(int)));
+        float *l0 = ilog; uint8_t *m0 = mask; int *h0 = ihist, *p0 = dpos;
+        ilog = card<float>(65536 + 4); mask = card<uint8_t>(65536); ihist = card<int>((size_t)grid(65536, ISEG) * 3 * IBIN); dpos = card<int>(1);
+        for (int c = 0; c < 9; ++c) {
+            const int n = deep[c / 3] - (c % 3 == 1 ? 1000 : 0); std::vector<float> l(n); uint32_t r = 12345u + c;   // c % 3: spread scores; spread, a part of a stretch; few values, many equal
+            for (float &f : l) { r = r * 1664525u + 1013904223u; const int v = (int)(r >> 8) - (1 << 23); f = c % 3 == 2 ? (float)(v >> 19) : (float)v * 1e-5f; if (c % 3 == 2 && (r >> 8 & 63) == 0) f = -0.0f; }
+            CK(cudaMemcpy(ilog, l.data(), n * sizeof(float), cudaMemcpyHostToDevice)); *hp = n - 1; CK(cudaMemcpy(dpos, hp, sizeof(int), cudaMemcpyHostToDevice));
+            std::vector<int> ix(n); for (int i = 0; i < n; ++i) ix[i] = i;
+            std::stable_sort(ix.begin(), ix.end(), [&](int a, int b) { return l[a] > l[b]; });
+            std::vector<uint8_t> want(n, 0), got(n); for (int i = 0; i < aTOPK; ++i) want[ix[i]] = 1;
+            choose(deep[c / 3]); CK(cudaStreamSynchronize(sm)); CK(cudaMemcpy(got.data(), mask, n, cudaMemcpyDeviceToHost));
+            int off = 0; for (int i = 0; i < n; ++i) off += want[i] != got[i];
+            double t = 0; char nm[64]; snprintf(nm, sizeof nm, "choice of %d, %s", n, c % 3 == 2 ? "many equal" : "spread"); bench1(nm, 8, t, [&] { choose(deep[c / 3]); });
+            fprintf(stderr, "m5: choice %d of %d: %d positions differ from the host's sort, %.1f us\n", aTOPK, n, off, t * 1e3 / 8);
+        }
+        ilog = l0; mask = m0; ihist = h0; dpos = p0; n_seen = keep;
     }
     void bench() {
         Block *G = nullptr, *A = nullptr, *M = nullptr, *D = nullptr; int nG = 0, nA = 0, nM = 0, nD1 = 0;
@@ -2457,7 +2511,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
-    std::vector<int> prompt; std::string dump, release; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, round_test = false, row = false, warm = false;
+    std::vector<int> prompt; std::string dump, release; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, round_test = false, row = false, warm = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
@@ -2497,6 +2551,7 @@ int main(int argc, char **argv) {
         else if (a == "--lock-experts") e.lock_experts = true;
         else if (a == "--row") row = true;                   // the token's kernels in one row and the host's choice of experts: what the default is checked against
         else if (a == "--step") e.rstep = true;              // the default since step 21
+        else if (a == "--bench-choice") bench_ch = true;
         else if (a == "--card-pick") e.pick_card = true;      // the first choice taken on the card
         else if (a == "--host-mask") e.card_mask = false;     // past aTOPK positions the indexer's choice by the host's sort, the attention outside the graphs, as before
         else if (a == "--warm-graphs") warm = true;          // the token's graphs captured before the prompt (the server does it at its start)
@@ -2524,9 +2579,10 @@ int main(int argc, char **argv) {
     e.setup((int)prompt.size() + std::max(greedy, 0)); if (warm) e.warm_graphs();
     const auto t1 = std::chrono::steady_clock::now();
     if (round_test) e.round_test(prompt, dump); else e.forward(prompt, dump, all_logits);
+    if (bench_ch) { e.bench_choice(); return 0; }
     if (do_bench) { e.bench(); return 0; }
     const long long miss_p = e.emiss, hit_p = e.ehit;        // the host's fetches up to the end of the prompt
-    const auto tp = std::chrono::steady_clock::now(); std::vector<double> at;   // when each greedy token was chosen
+    const auto tp = std::chrono::steady_clock::now(); std::vector<double> at; std::vector<std::array<double, 5>> wts;   // when each greedy token was chosen
     std::vector<int> out;
     for (int n = 0;; ++n) {
         const int top = e.logits_host ? std::min(5, nV) : 1; int ix[5];   // the five largest, equal values by the lower index: one pass
@@ -2542,12 +2598,16 @@ int main(int argc, char **argv) {
         if (n >= greedy) break;
         out.push_back(ix[0]); at.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - tp).count());
         char sub[32]; snprintf(sub, sizeof sub, "\\gen%03d", n);
-        e.forward({out.back()}, dump.empty() ? std::string() : dump + sub, false);
+        e.forward({out.back()}, dump.empty() ? std::string() : dump + sub, false); wts.push_back({e.wt[0], e.wt[1], e.wt[2], e.wt[3], e.wt[4]});
     }
     if (!out.empty()) { printf("greedy: "); for (size_t i = 0; i < out.size(); ++i) printf(i ? ",%d" : "%d", out[i]); printf("\n"); }
     const auto t2 = std::chrono::steady_clock::now();
     if (at.size() > 2) { double w = 0; size_t wi = 0; std::vector<double> d; for (size_t i = 1; i < at.size(); ++i) { d.push_back(at[i] - at[i - 1]); if (d.back() > w) { w = d.back(); wi = i; } }
-        std::sort(d.begin(), d.end()); fprintf(stderr, "m5: between two written tokens: median %.2f ms, the longest %.1f ms (before token %zu); %lld graphs captured in the run, %.0f ms\n", d[d.size() / 2] * 1e3, w * 1e3, wi, e.ncap, e.cap_s * 1e3); }
+        std::sort(d.begin(), d.end()); fprintf(stderr, "m5: between two written tokens: median %.2f ms, the longest %.1f ms (before token %zu); %lld graphs captured in the run, %.0f ms\n", d[d.size() / 2] * 1e3, w * 1e3, wi, e.ncap, e.cap_s * 1e3);
+        const double med = d[d.size() / 2]; const double b0 = std::chrono::duration<double>(tp.time_since_epoch()).count();
+        for (size_t i = 1; i < at.size(); ++i) if (at[i] - at[i - 1] > 2 * med && i <= wts.size()) { const auto &q = wts[i - 1];   // word i was made by step i - 1
+            fprintf(stderr, "m5: a slow word: %zu, %.1f ms, at %.3f s; before the step %.2f, embedding %.2f, launching %.2f, waiting for the head %.2f, for the rest %.2f, after %.2f ms\n", i, (at[i] - at[i - 1]) * 1e3, at[i],
+                (q[0] - b0 - at[i - 1]) * 1e3, (q[1] - q[0]) * 1e3, (q[2] - q[1]) * 1e3, (q[3] - q[2]) * 1e3, (q[4] - q[3]) * 1e3, (b0 + at[i] - q[4]) * 1e3); } }
     if (at.size() > 1) fprintf(stderr, "m5: prompt of %d tokens in %.3f s (%.2f tokens/s); first token %.3f s after start; then %d tokens in %.3f s (%.3f tokens/s)\n", (int)prompt.size(),
         std::chrono::duration<double>(tp - t1).count(), prompt.size() / std::chrono::duration<double>(tp - t1).count(), std::chrono::duration<double>(tp - t0).count() + at[0], (int)at.size() - 1, at.back() - at[0], (at.size() - 1) / (at.back() - at[0]));
     if (e.pick_check) fprintf(stderr, "m5: the card's choice of experts beside the host's: %lld layers of positions, %lld with another expert or order, %lld with the same experts and another score (the exp; largest relative difference %.3g), %lld with the same scores and another weight (the sum; largest relative difference of a weight %.3g)\n", e.pick_n, e.pick_bad_ix, e.pick_bad_s, e.pick_max_s, e.pick_bad_w, e.pick_max_w);
