@@ -2328,18 +2328,26 @@ struct Engine {
     }
     // The graphs of a written token, one set for every size of the attention's bucket up to the context, captured now
     // by running one token of each on an empty state: a capture takes tens of milliseconds, and without this it falls
-    // inside a reply, at the token where the bucket doubles. The state is reset after; the experts' places and the count
-    // of their use keep what the few tokens did.
+    // inside a reply, at the token where the bucket doubles. Nothing of those tokens stays: the state is reset, the count
+    // of the experts' use and the place tables are put back as they were, and a place whose expert was replaced gets its
+    // expert again, so the first request meets the card as it would without this.
     void warm_graphs() {
         if (!graphs) return;
         const double t0 = now_s(); const long long c0 = ncap; const bool log = cap_log; cap_log = false;
+        places_side(false); CK(cudaDeviceSynchronize());
+        const auto s_place = eplace; const auto s_ol = eowner_l, s_oe = eowner_e; const auto s_used = eused; const auto s_use = euse;
+        const long long s_clock = eclock, s_hit = ehit, s_miss = emiss;
         for (int b = 256; ; b *= 2) {
             reset(); abucket = b; if (b > aTOPK) n_seen = aTOPK;   // past aTOPK positions the attention blocks leave the graphs: other graphs
             if (n_seen < ctx) step(1, true);
             if (b >= ctx) break;
         }
-        CK(cudaDeviceSynchronize()); reset(); cap_log = log;
-        fprintf(stderr, "m5: the written token's graphs captured ahead: %lld graphs in %.0f ms\n", ncap - c0, (now_s() - t0) * 1e3);
+        CK(cudaDeviceSynchronize()); places_side(false); int back = 0;
+        for (int i = 0; i < etot && i < (int)s_ol.size(); ++i) if (eowner_l[i] != s_ol[i] || eowner_e[i] != s_oe[i]) { if (s_ol[i] >= 0) expert_to_card(layers[s_ol[i]], s_oe[i], eslot(i)); ++back; }
+        eplace = s_place; eowner_l = s_ol; eowner_e = s_oe; eused = s_used; euse = s_use; eclock = s_clock; ehit = s_hit; emiss = s_miss;
+        if (card_on) { CK(cudaMemset(pt.use, 0, layers.size() * (size_t)mE * sizeof(unsigned long long))); CK(cudaMemset(pt.stat, 0, 4 * sizeof(int))); }
+        reset(); CK(cudaDeviceSynchronize()); cap_log = log;
+        fprintf(stderr, "m5: the written token's graphs captured ahead: %lld graphs in %.0f ms; %d places given their expert back\n", ncap - c0, (now_s() - t0) * 1e3, back);
     }
     // The tokens `ids`, continuing after everything given before; the logits of the last one are left in hlogits.
     // ---- what the drafter (engine/m5_mtp.cuh) is given; the agreement is in the notes, mistral-mtp-interface.md
