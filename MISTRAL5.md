@@ -363,7 +363,7 @@ still costs is mostly memory read: 3.95 GB of BF16 in the GDP mixers and 1.6 GB 
 
 ### What a smaller format would cost: measured in the reference only (2026-12-20, 08:50 to 09:28)
 
-No weight file and no engine is changed by this. `tools/m5_ref.py --gdp-format fp8|fp4` re-codes the GDP mixers'
+No weight file and no engine is changed by this. `tools/m5_ref.py --gdp-format fp8|fp4|i8|i8g16|fp8g16` re-codes the GDP mixers'
 BF16 linears as the release codes its other weights (a power-of-two scale per row and 32 columns; E4M3, or E2M1 with
 each value to the nearest of eight), and `--head-formats fp8,fp4` puts the same final state through the head
 re-coded. One pass a format over both texts, eight threads, set against the reference runs by the rule.
@@ -373,6 +373,9 @@ re-coded. One pass a format over both texts, eight threads, set against the refe
 | the span of the reference against itself | 94.63 to 95.50 % | 0.0085 to 0.0107 | 98.19 to 98.30 % | 0.0060 to 0.0084 | | |
 | GDP in BF16 (as released) | | | | | 3.95 GB | 2.4 to 3.0 (measured) |
 | GDP in 8 bits | 94.39 % (94.19 to 94.63) | 0.0122 | 98.02 % (97.96 to 98.07) | 0.0082 | 2.04 GB | 1.2 to 1.5 |
+| GDP in 8 bits, E4M3, a scale per 16 columns | 94.14 % (93.09 to 95.29) | 0.0113 | 97.91 % (97.88 to 97.96) | 0.0093 | 2.10 GB | |
+| GDP as whole numbers of 8 bits, a scale per 32 columns | 95.15 % (94.96 to 95.61) | 0.0102 | 98.14 % (97.92 to 98.34) | 0.0078 | 2.10 GB | 1.3 to 1.6 |
+| GDP as whole numbers of 8 bits, a scale per 16 columns | 94.65 % (93.86 to 95.39) | 0.0109 | 98.31 % (98.22 to 98.41) | 0.0080 | 2.22 GB | 1.35 to 1.7 |
 | GDP in 4 bits | 90.81 % (89.80 to 91.56) | 0.0431 | 96.11 % (96.03 to 96.14) | 0.0251 | 1.05 GB | 0.65 to 0.8 |
 | head in BF16 (as released) | | | | | 1.61 GB | 0.95 (measured) |
 | head in 8 bits, against BF16 on the same pass | 98.46 % | 0.0011 | 99.62 % | 0.0003 | 0.83 GB | 0.5 |
@@ -380,6 +383,13 @@ re-coded. One pass a format over both texts, eight threads, set against the refe
 
 - GDP in 8 bits lies just under the span on both texts (0.24 and 0.17 points; its KLD above the span on the first
   text, inside on the second): by the rule it is not the model as released, by a little. In 4 bits it is far outside.
+- The error of 8 bits is the format's, not the scale's (second run, 09:38 to 10:11, forecasts written before it).
+  E4M3 keeps three bits of a value whatever its scale, 2.7 % of it wrong at the root mean square; a finer scale
+  changes nothing (forecast: unchanged; so it was). A whole number of 8 bits times a scale of its own per group
+  (`i8`; not a format of the release; the scale counted as 16 bits) is five times closer, and both its variants lie
+  where a new draw of the reference lies: one inside the span on both texts, the other inside on the first and
+  0.05 points (one position) under on the second; the KLD inside the span or within 0.0002 of it. Forecast 94.8 to
+  95.2 % and 98.15 to 98.30 %; measured 95.15 and 94.65 %, 98.14 and 98.31 %.
 - The head is set against BF16 on the very same pass, where nothing else differs: 8 bits moves 14 of 912 and 10 of
   2,645 first choices; 4 bits moves 74 and 60. Against the two reference runs of the other thread group the head
   in 8 bits gives 94.74 and 95.07 % on the first text (BF16 on that pass: 94.85 and 95.39 %), in 4 bits 89.36 %.

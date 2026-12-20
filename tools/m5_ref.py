@@ -127,10 +127,17 @@ def requantize(w, fmt, group=32):
     power-of-two scale per row and 32 columns, as the release codes its other weights. fp8: E4M3, the scale the
     smallest power of two with amax / scale <= 448. fp4: E2M1 (0, 0.5, 1, 1.5, 2, 3, 4, 6), the scale the smallest
     power of two with amax / scale <= 6, each value to the nearest of the eight. --gdp-format measures what this
-    costs, to judge a smaller format before the engine takes it."""
+    costs, to judge a smaller format before the engine takes it.
+    i8: a whole number of 8 bits, -127 to 127, times a scale of its own per group (amax / 127): not a format of the
+    release. A format name may end in g16: a scale per 16 columns."""
+    if fmt.endswith("g16"):
+        fmt, group = fmt[:-3], 16
     shape = w.shape
     b = w.reshape(shape[0], shape[1] // group, group)
     amax = b.abs().amax(-1, keepdim=True)
+    if fmt == "i8":
+        s = torch.where(amax > 0, amax / 127.0, torch.ones_like(amax))
+        return (torch.round(b / s).clamp(-127, 127) * s).reshape(shape)
     top = 448.0 if fmt == "fp8" else 6.0
     s = amax / top
     m, e = torch.frexp(s)
@@ -750,7 +757,7 @@ def main():
     ap.add_argument("--no-kv-quant", action="store_true", help="no FP8 key/value cache, no FP8 indexer")
     ap.add_argument("--keep-weights", action="store_true", help="keep every decoded weight in memory (about 40 GB) instead of re-reading per pass")
     ap.add_argument("--dump-only", help="comma-separated names, e.g. logits: dump only these (a long text is 13 GB otherwise)")
-    ap.add_argument("--gdp-format", default="bf16", choices=["bf16", "fp8", "fp4"], help="an experiment: the GDP mixers' BF16 linears re-coded with a scale per 32 columns")
+    ap.add_argument("--gdp-format", default="bf16", choices=["bf16", "fp8", "fp4", "i8", "i8g16", "fp8g16"], help="an experiment: the GDP mixers' BF16 linears re-coded with a scale per 32 (g16: 16) columns")
     ap.add_argument("--head-formats", default="", help="an experiment: comma-separated fp8,fp4; the head re-coded too, dumped beside the logits as logits_fp8, logits_fp4")
     ap.add_argument("--all-logits", action="store_true", help="dump the logits of every position, not only the last")
     ap.add_argument("--threads", type=int, default=0)
