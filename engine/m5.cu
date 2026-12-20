@@ -357,6 +357,9 @@ __device__ __forceinline__ lin_t fp4_word(lin_t a, uint32_t q, float sc, const f
     a += (lin_t)(e2m1_val((q >> 24) & 15u) * sc) * (lin_t)v.z; a += (lin_t)(e2m1_val(q >> 28) * sc) * (lin_t)v.w;
     return a;
 }
+// "The router's logits are written": a count in host memory the card sees. The host reads it without a call to the driver,
+// while the card goes on with what does not depend on the host's choice.
+__global__ void k_flag(uint32_t *count, uint32_t *seen) { if (threadIdx.x == 0) { const uint32_t c = *count + 1u; *count = c; *seen = c; } }
 // The host's table of chosen experts, from host memory the card sees, into the card's own.
 static_assert(sizeof(EP) <= 128 && sizeof(EP) % 4 == 0, "the table of chosen experts is copied by one warp");
 // A token's embedding, from host memory the card sees, into every stream.
@@ -736,7 +739,7 @@ struct Engine {
     uint8_t *mask, *ew; float *ehall; EP *dep;
     // Host memory that the card reads and writes directly: a router's logits come back and the table of chosen experts
     // goes out without a copy call, which costs 55 microseconds here where waiting for the card costs 16.
-    float *hrl = nullptr, *drl = nullptr; EP *hep = nullptr, *dhep = nullptr;
+    float *hrl = nullptr, *drl = nullptr; EP *hep = nullptr, *dhep = nullptr; volatile uint32_t *hflag = nullptr; uint32_t *dflag = nullptr, *dcount = nullptr, hcount = 0;
     // The kernels between two points where the host has to act (choosing a layer's experts, a sparse attention block)
     // are captured once as a graph and launched as one from then on: the same kernels in the same order. Off while
     // tensors are dumped or stages are timed.
@@ -991,8 +994,9 @@ struct Engine {
         rl = card<float>(mE); z = card<float>(mEL); zq = card<float>(mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(mEL); rn = card<float>(mEL);
         routed = card<float>(nD); shared = card<float>(nD); hf = card<float>(nD); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>((size_t)mEK * mEH); dep = card<EP>(1);
         { void *h = nullptr, *d = nullptr; const size_t rb = ((size_t)mE * sizeof(float) + 63) / 64 * 64;
-          CK(cudaHostAlloc(&h, rb + sizeof(EP), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
-          hrl = (float *)h; drl = (float *)d; hep = (EP *)((uint8_t *)h + rb); dhep = (EP *)((uint8_t *)d + rb); }
+          CK(cudaHostAlloc(&h, rb + 128 + 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
+          hrl = (float *)h; drl = (float *)d; hep = (EP *)((uint8_t *)h + rb); dhep = (EP *)((uint8_t *)d + rb);
+          hflag = (volatile uint32_t *)((uint8_t *)h + rb + 128); dflag = (uint32_t *)((uint8_t *)d + rb + 128); *hflag = 0; dcount = card<uint32_t>(1, true); }
         { void *h = nullptr, *d = nullptr; CK(cudaHostAlloc(&h, ((size_t)nV + nD) * sizeof(float), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
           hlogits = (float *)h; logits = (float *)d; hemb = hlogits + nV; demb = logits + nV; }
         for (Block &B : blocks) {
@@ -1134,11 +1138,15 @@ struct Engine {
             read_norm(B.rd_f, B.norm_f, y);
             { MulSet m; madd(m, B.gate, shc, drl, false);    // the router's logits stay float32; written to the host's memory
               madd(m, B.down, shc, z, true); mrun(m); }
+            k_flag<<<1, 32, 0, sm>>>(dcount, dflag);
             if (act_quant) k_mxfp8<<<grid(mEL), BT, 0, sm>>>(z, zq, mEL); else CK(cudaMemcpyAsync(zq, z, mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+            tk(T_ROUTE); dense(B, y, shared); tk(T_SHARED);  // the shared expert does not wait for the host's choice
         }
-        gclose();                                            // the host chooses
+        gclose();                                            // the host chooses, as soon as the logits are there
         float lg[mE], score[mE], key[mE]; int ix[mE]; const double h0 = htime ? now_s() : 0;
-        CK(cudaStreamSynchronize(sm)); memcpy(lg, hrl, sizeof lg); const double h1 = htime ? now_s() : 0;
+        { const uint32_t want = ++hcount; long long spins = 0;
+          while (*hflag != want) if (++spins > 2000000000LL) { CK(cudaStreamSynchronize(sm)); if (*hflag != want) die("the card did not report a router's logits"); } }
+        memcpy(lg, hrl, sizeof lg); const double h1 = htime ? now_s() : 0;
         for (int e = 0; e < mE; ++e) { score[e] = sigm(lg[e]); key[e] = B.bias ? score[e] + B.bias[e] : score[e]; ix[e] = e; }
         std::stable_sort(ix, ix + mE, [&](int a, int b) { return key[a] > key[b]; });      // largest first; equal keys: the lower index
         double sum = 0; for (int k = 0; k < mEK; ++k) sum += (double)score[ix[k]];
@@ -1172,7 +1180,6 @@ struct Engine {
             tk(T_EXPERT2);
             k_rms<<<1, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);   // rounds its input to BF16 first, as the reference rounds the sum
             mul(B.up, rn, routed, true); tk(T_ROUTE);
-            dense(B, y, shared); tk(T_SHARED);
             k_add<<<grid(nD), BT, 0, sm>>>(routed, shared, u2, nD);  // added in float32, rounded only by the write
             k_write<<<grid(nD), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf);
         }
