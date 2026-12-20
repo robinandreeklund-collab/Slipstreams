@@ -399,11 +399,38 @@ model engine and reference agree to 1e-6 in every tensor, batched and a token at
 | the same, first time after a start (unchanged: 81.4 to 88.7) | 90.5 to 102.7 | 94.6 to 106.0 |
 
 With rounding on both variants are inside the span on the first text and above it on the second. With rounding off
-the rule asks for 912 of 912 and gets 910: engine and reference agree to 1.5e-4 in the logits up to position 511
-and part from position 512 on (0.045 at once, at most 6.0 later), with the first choice different at two positions
-whose margins are under 0.06. The engine gives the same bits batched and a token at a time, so it is one of the two
-implementations at that position, and which one is not found. By the rule the option is stopped until that is
-explained; the speeds above are measured but not counted.
+the rule asks for 912 of 912 and gets 910, and the difference is traced (12:03 to 12:09): engine and reference
+agree to 1.5e-4 in the logits up to position 511; at position 512, in expert layer 6, the reference chooses expert
+108 and the engine expert 424. Their keys (sigmoid of the router's logit plus the router's bias) are 0.178577930
+and 0.178577870 in the reference, 6e-8 apart, four steps of a float32: places 10 and 11 of 512. Everything later
+follows from that one choice. The proof is `--force-experts`, a check that gives the engine the reference's ten
+experts for every layer and position: the file changes the choice at that one place and nowhere else, and the
+engine then gives 912 of 912 against the reference, the logits within 2.6e-4. So the two differ in one choice
+between two experts that are equal to seven digits, and in nothing else. The rule is not changed by this: the
+option stays an experiment, the speeds above are measured in a mode that is not accepted, and whether a traced
+difference of this kind is to count is the user's to decide. It also says what 912 of 912 on one text is worth for
+the accepted build: no such tie happened to fall in that text.
+
+### What a position in a batch costs (2026-12-20, 12:01 to 12:03)
+
+`--time-batch`, the long new text of 1,824 tokens, ms a position, with a wait after every part (so the sum is a
+little over the real time: 145 and 227 tok/s against 171 and 224 without the clocks). Forecast in brackets.
+
+| Part | width 4 | width 32 |
+|---|---|---|
+| experts brought to the card (5.8 % of the chosen) [2.0 to 3.0] | 1.41 | 1.42 |
+| GDP state [0.4 to 0.7] | 1.08 | 0.88 |
+| the experts' two products [0.8 to 1.1] | 0.92 | 0.69 |
+| GDP products | 0.71 | 0.53 |
+| router and projections | 0.71 | 0.26 |
+| shared expert | 0.69 | 0.28 |
+| attention | 0.48 | 0.14 |
+| dense layers, GDP out, the rest [0.2 to 0.4 with the host] | 0.88 | 0.22 |
+
+The forecast had the fetch too high and the state too low, and did not have the products at all: at width 32 the
+weights are read once, so the 0.5 ms a position of the GDP products is arithmetic, not memory. A round of the
+drafter is a batch of four: about 5.5 ms a position here with the experts in place, against the 1.5 to 2.3 ms a
+further position may cost for the drafter to pay as it does in the engine this is set against.
 
 ### The drafter of the release, measured in the reference (2026-12-20, 11:14 to 11:18)
 

@@ -911,7 +911,8 @@ struct Engine {
     std::string release; std::vector<Block> blocks;
     // --time: where a token's time goes. Each stage ends with a wait for the card, so the sum is a little above an untimed run.
     enum { T_GDP, T_GDPIN, T_GDPST, T_ATTN, T_DENSE, T_ROUTE, T_BRING, T_EXPERT, T_EXPERT2, T_SHARED, T_HEAD, T_REST, T_N };
-    bool timing = false; double tsum[T_N] = {}; std::chrono::steady_clock::time_point tlast;
+    bool timing = false, btime = false;                      // --time; --time-batch: the same clocks inside the batches
+    double tsum[T_N] = {}; std::chrono::steady_clock::time_point tlast;
     void tk(int c) { if (!timing) return; CK(cudaDeviceSynchronize()); const auto n = std::chrono::steady_clock::now(); tsum[c] += std::chrono::duration<double>(n - tlast).count(); tlast = n; }
     bool bf = true, act_quant = true, kv_quant = true, fp8_kv = false, fp8_idx = false;
     int ctx = 0, n_seen = 0; bool have_mask = false;
@@ -971,6 +972,17 @@ struct Engine {
     // often each expert has been chosen, read at the start to fill the places with the most used and written at the end.
     bool lock_experts = false; std::vector<uint8_t *> elock; std::vector<std::vector<uint8_t>> ehave;
     std::string use_file; std::vector<std::vector<uint64_t>> euse;
+    // --force-experts <file>: A CHECK, not a way to run. The ten experts of every layer and position are taken from the
+    // file (int32: positions, then [layer][position][10]) in place of the engine's own choice; the weights are still
+    // the engine's own scores. It shows whether a difference from the reference is one of choice and nothing else.
+    std::vector<int32_t> eforce; int eforce_n = 0; long long eforced = 0;
+    void force(int layer, int pos, int *ix) {
+        if (pos >= eforce_n) return;
+        const int32_t *f = eforce.data() + ((size_t)layer * eforce_n + pos) * mEK; bool same = true;
+        for (int k = 0; k < mEK; ++k) { bool in = false; for (int j = 0; j < mEK; ++j) in |= ix[j] == f[k]; same &= in; }
+        if (!same) { ++eforced; fprintf(stderr, "m5: layer %d position %d: the file's experts in place of the engine's own choice\n", layer, pos); }
+        for (int k = 0; k < mEK; ++k) ix[k] = f[k];
+    }
     uint8_t *expert_have(int layer, int e) { return ecap && eplace[layer][e] >= 0 ? eslot(eplace[layer][e]) : nullptr; }
     uint8_t *expert_place(int layer, int e) {
         if (!ecap) return nullptr;
@@ -1362,7 +1374,7 @@ struct Engine {
           while (*hflag != want) if (++spins > 2000000000LL) { CK(cudaStreamSynchronize(sm)); if (*hflag != want) die("the card did not report a router's logits"); } }
         memcpy(lg, hrl, sizeof lg); const double h1 = htime ? now_s() : 0;
         for (int e = 0; e < mE; ++e) { score[e] = sigm(lg[e]); key[e] = B.bias ? score[e] + B.bias[e] : score[e]; ix[e] = e; }
-        std::partial_sort(ix, ix + mEK, ix + mE, [&](int a, int b) { return key[a] > key[b] || (key[a] == key[b] && a < b); });   // the mEK largest, largest first; equal keys: the lower index
+        std::partial_sort(ix, ix + mEK, ix + mE, [&](int a, int b) { return key[a] > key[b] || (key[a] == key[b] && a < b); }); force(B.layer, n_seen, ix);   // the mEK largest, largest first; equal keys: the lower index
         double sum = 0; for (int k = 0; k < mEK; ++k) sum += (double)score[ix[k]];
         float wt[mEK]; for (int k = 0; k < mEK; ++k) { wt[k] = score[ix[k]] / (float)sum; wt[k] = wt[k] * (float)M5_ESCALE; }
         if (dumps.on) {
@@ -1429,10 +1441,10 @@ struct Engine {
     }
     void gdp_b(Block &B, int P) {                            // x -> u
         { MulSetB m(P); maddb(m, B.wq, x, qkv, true, gC); maddb(m, B.wk, x, qkv + gQ, true, gC); maddb(m, B.wv, x, qkv + gQ + gKK, true, gC);
-          maddb(m, B.wgate, x, gate, true, gOUT); maddb(m, B.wdecay, x, dec, true, gH); maddb(m, B.wbeta, x, bet, true, gH * gHH); mrunb(m); }
+          maddb(m, B.wgate, x, gate, true, gOUT); maddb(m, B.wdecay, x, dec, true, gH); maddb(m, B.wbeta, x, bet, true, gH * gHH); mrunb(m); } tk(T_GDPIN);
         k_conv_b<<<grid(gC), BT, 0, sm>>>(B.hist, qkv, B.cw, cv, bf, P);
         k_gdp_b<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf, P);
-        k_gdp_gate<<<dim3(gH, P), BT, 0, sm>>>(go, gate, B.onorm, gy, bf);
+        k_gdp_gate<<<dim3(gH, P), BT, 0, sm>>>(go, gate, B.onorm, gy, bf); tk(T_GDPST);
         mulb(B.wo, gy, u, true, P);
     }
     // No position of the batch has more than aTOPK positions to see, so the indexer chooses nothing: only its key is
@@ -1458,23 +1470,25 @@ struct Engine {
         mulb(B.wo, ao, u, true, P);
     }
     void experts_b(Block &B, int P) {
+        tk(T_REST);
         if (gopen()) {
             read_norm_b(B.rd_f, B.norm_f, y, P);
             { MulSetB m(P); maddb(m, B.gate, shc, drl, false, mE); maddb(m, B.down, shc, z, true, mEL); mrunb(m); }
             k_flag<<<1, 32, 0, sm>>>(dcount, dflag);
             if (act_quant) k_mxfp8<<<grid((size_t)P * mEL), BT, 0, sm>>>(z, zq, P * mEL); else CK(cudaMemcpyAsync(zq, z, (size_t)P * mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
-            dense_b(B, y, shared, P);
+            tk(T_ROUTE); dense_b(B, y, shared, P); tk(T_SHARED);
         }
         gclose();
         { const uint32_t want = ++hcount; long long spins = 0;
           while (*hflag != want) if (++spins > 2000000000LL) { CK(cudaStreamSynchronize(sm)); if (*hflag != want) die("the card did not report a router's logits"); } }
+        tk(T_ROUTE);
         ++eclock;                                            // one tick for the batch: none of its experts gives its place to another of them
         const long long miss0 = emiss;
         for (int p = 0; p < P; ++p) {                        // each position's choice, as experts_ffn makes it
             float lg[mE], score[mE], key[mE]; int ix[mE];
             memcpy(lg, hrl + (size_t)p * mE, sizeof lg);
             for (int e = 0; e < mE; ++e) { score[e] = sigm(lg[e]); key[e] = B.bias ? score[e] + B.bias[e] : score[e]; ix[e] = e; }
-            std::partial_sort(ix, ix + mEK, ix + mE, [&](int a, int b) { return key[a] > key[b] || (key[a] == key[b] && a < b); });
+            std::partial_sort(ix, ix + mEK, ix + mE, [&](int a, int b) { return key[a] > key[b] || (key[a] == key[b] && a < b); }); force(B.layer, n_seen + p, ix);
             double sum = 0; for (int k = 0; k < mEK; ++k) sum += (double)score[ix[k]];
             float wt[mEK]; for (int k = 0; k < mEK; ++k) { wt[k] = score[ix[k]] / (float)sum; wt[k] = wt[k] * (float)M5_ESCALE; }
             int order[mEK]; for (int k = 0; k < mEK; ++k) order[k] = k;
@@ -1483,46 +1497,46 @@ struct Engine {
             for (int k = 0; k < mEK; ++k) { ++euse[B.layer][ix[order[k]]]; ep.p[k] = expert_place(B.layer, ix[order[k]]); ep.w[k] = wt[order[k]]; }
             hep[p] = ep;
         }
-        tok_miss += emiss != miss0;
+        tok_miss += emiss != miss0; tk(T_BRING);
         if (gopen()) {
             k_table<<<P, 32, 0, sm>>>(dhep, dep);
-            k_exp1<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant);
-            k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dep, ehall, r);
+            k_exp1<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant); tk(T_EXPERT);
+            k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dep, ehall, r); tk(T_EXPERT2);
             k_rms<<<P, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);
             mulb(B.up, rn, routed, true, P);
             k_add<<<grid((size_t)P * nD), BT, 0, sm>>>(routed, shared, u2, P * nD);
-            k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf);
+            k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf); tk(T_ROUTE);
         }
     }
     // How many of the `left` tokens that follow go as one batch: the widest power of two from bB down to the narrowest
     // width that fits, or 0 (a token at a time). A width has its own graphs, so there are few widths.
     int batch_width(size_t left) const {
-        if (!batch || !dumps.light() || timing || htime || !ecap) return 0;
+        if (!batch || !dumps.light() || (timing && !btime) || htime || !ecap) return 0;
         for (int P = bB; P >= 2 && P >= bsmall; P /= 2) if (P <= bmax)
             if (left >= (size_t)P && etot >= 2 * P * mEK && n_seen + P <= aTOPK && n_seen + P <= ctx) return P;   // room for a batch's experts beside each other; the indexer chooses nothing
         return 0;
     }
     // P tokens at once. logits: of every position (one head launch a position, in their order), or of the last when want.
     void step_batch(const int *ids, int P, bool all_logits, bool want) {
-        const int pos = n_seen;
+        const int pos = n_seen; if (timing && pos == 0) tlast = std::chrono::steady_clock::now();
         for (int p = 0; p < P; ++p) {
             if (ids[p] < 0 || ids[p] >= nV) die("token id %d is outside the vocabulary of %d", ids[p], nV);
             for (int i = 0; i < nD; ++i) hemb[(size_t)p * nD + i] = bitsf((uint32_t)emb[(size_t)ids[p] * nD + i] << 16);
         }
         k_embed_b<<<grid((size_t)P * nD), BT, 0, sm>>>(demb, st, dpos, pos, P);
         have_mask = false;
-        guse = graphs && kv_quant && fp8_kv && fp8_idx; gseg = 0; gstate = 0;   // a copy into the stores has the position in its address: not for a graph
+        guse = graphs && kv_quant && fp8_kv && fp8_idx && !timing; gseg = 0; gstate = 0;   // a copy into the stores has the position in its address: not for a graph
         while (abucket < pos + P) abucket *= 2;
         gset((abucket * 2 + 1) * 64 + P); tok_miss = 0;
         for (Block &B : blocks) {
             if (gopen()) {
                 read_norm_b(B.rd_a, B.norm_a, x, P);
                 if (B.ffn == 2) read_norm_b(B.rd_s, B.norm_s, shc, P);
-                if (B.gdp) gdp_b(B, P); else attention_b(B, pos, P);
+                tk(T_REST); if (B.gdp) gdp_b(B, P); else attention_b(B, pos, P); tk(B.gdp ? T_GDP : T_ATTN);
                 k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u, B.wr_a, B.ret_a, bf);
             }
             if (B.ffn == 2) experts_b(B, P);
-            else if (B.ffn == 1 && gopen()) { read_norm_b(B.rd_f, B.norm_f, y, P); dense_b(B, y, u2, P); k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf); }
+            else if (B.ffn == 1 && gopen()) { read_norm_b(B.rd_f, B.norm_f, y, P); tk(T_REST); dense_b(B, y, u2, P); tk(T_DENSE); k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf); }
         }
         gclose();
         n_seen += P; nbatched += P;
@@ -1531,7 +1545,7 @@ struct Engine {
             dumps.dev("final_normed", hf + (size_t)p * nD, {(size_t)nD});
             if (all_logits || (want && p == P - 1)) { mul(head, hf + (size_t)p * nD, logits, false); CK(cudaStreamSynchronize(sm)); dumps.host("logits", hlogits, nV); }
         }
-        CK(cudaDeviceSynchronize());
+        CK(cudaDeviceSynchronize()); tk(T_REST);
         hmiss[std::min(tok_miss, 63)] += P;
     }
 
@@ -1686,8 +1700,14 @@ int main(int argc, char **argv) {
         else if (a == "--no-kv-quant") e.kv_quant = false;
         else if (a == "--verify") verify = true;
         else if (a == "--time") e.timing = true;
+        else if (a == "--time-batch") e.timing = e.btime = true;   // the clocks inside the batches too: no graphs, a wait after every part
         else if (a == "--no-graphs") e.graphs = false;
         else if (a == "--no-batch") e.batch = false;
+        else if (a == "--force-experts" && i + 1 < argc) {
+            FILE *f = fopen(argv[++i], "rb"); int32_t n = 0; if (!f || fread(&n, 4, 1, f) != 1) die("cannot read %s", argv[i]);
+            fseek(f, 0, SEEK_END); const long sz = ftell(f) - 4; fseek(f, 4, SEEK_SET);
+            e.eforce.resize(sz / 4); e.eforce_n = n; if (fread(e.eforce.data(), 4, sz / 4, f) != (size_t)(sz / 4)) die("short read of %s", argv[i]); fclose(f);
+        }
         else if (a == "--gdp-i8") e.gdp_i8 = true;
         else if (a == "--head-i8") e.head_i8 = true;
         else if (a == "--batch-max" && i + 1 < argc) e.bmax = atoi(argv[++i]);   // the widest batch (a power of two up to 32): how a width costs
