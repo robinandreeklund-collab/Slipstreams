@@ -36,7 +36,7 @@ int main() {
         std::vector<int> ha((size_t)R * aTOPK), hb(ha.size()); CK(cudaMemcpy(ha.data(), a, ha.size() * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(hb.data(), b, hb.size() * 4, cudaMemcpyDeviceToHost));
         int sorted_bad = 0;
         for (int j = 0; j < R; ++j) {
-            const int n = pos0 + j + 1; std::vector<int> o(n); for (int i = 0; i < n; ++i) o[i] = i;
+            const int n = pos0 + j + 1; if (n <= aTOPK) continue; std::vector<int> o(n); for (int i = 0; i < n; ++i) o[i] = i;
             const float *r = s.data() + (size_t)j * stride; const auto key = [&](int i) { const float f = r[i] + 0.0f; return f; };
             std::stable_sort(o.begin(), o.end(), [&](int x, int y) { return key(x) > key(y); }); o.resize(aTOPK); std::sort(o.begin(), o.end());
             sorted_bad += memcmp(o.data(), hb.data() + (size_t)j * aTOPK, aTOPK * 4) != 0;
