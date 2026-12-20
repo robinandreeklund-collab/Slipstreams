@@ -2970,7 +2970,8 @@ struct Engine {
     double sp_clock() const { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() * 1e3; }
     // a new reply: its counts begin at zero; what the tables and costs learned stays
     double spq0[3][SPB] = {{.13, .30, .47, .60, .70, .76, .88, .98}, {.10, .22, .35, .58, .60, .75, .85, .95}, {.08, .25, .32, .40, .55, .77, .80, .95}}, cqm0[3] = {.62, .52, .45};
-    void spec_reset() { memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = .6; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn = gpause = 0; }
+    long long sp_xr = 0, sp_xw = 0; double sp_xt = 0;     // the exploring rounds, their words and time (ms)
+    void spec_reset() { sp_xr = sp_xw = 0; sp_xt = 0; memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = .6; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn = gpause = 0; }
     static int spbin(const double *edge, float c) { int b = 0; while (b < SPB - 1 && c >= edge[b + 1]) ++b; return b; }
     // The batch of n tokens read as a round, the trunk's pick after each into chosen (index of the draw: position + 2).
     int pick_c = 0;                                          // > 0: the window's picks from the best pick_c logits of each row (head_best)
@@ -3014,7 +3015,9 @@ struct Engine {
             int tok[bVR] = {a}, n = 0, plen = 0, pc[bVR]; float conf[3] = {0, 0, 0}; bool copy = false;
             // the copy: where the text's last tokens stood before, the three after them
             const bool paused = gpause > 0; if (paused) { --gpause; ++sp_paused; }
-            if (copy_min > 0 && !paused) {
+            // every 32nd round (by the rule) three drafts whatever the rule says: the tables of depth 2 and 3 keep learning
+            const bool explore = spec_fixed < 0 && sp_rounds % 32 == 31;
+            if (copy_min > 0 && !paused && !explore) {
                 const int m = cd.propose([&](int i) { return text[i]; }, (int)text.size(), 3, pc, plen);
                 if (m == 3) {
                     const int cb = plen < 8 ? 0 : plen < 16 ? 1 : plen < 32 ? 2 : 3; const double q = cpq[cb];
@@ -3023,13 +3026,13 @@ struct Engine {
                 }
             }
             bool row_done = false;                           // the drafter's row of L - 1 (from the trunk's state and a) written
-            if (!copy && spec_fixed != 0 && !paused) {                  // the drafter, a step at a time, as long as more drafts pay
+            if (!copy && spec_fixed != 0 && (!paused || explore)) {     // the drafter, a step at a time, as long as more drafts pay
                 double t = tnow(); const float *in = mstate; int want = spec_fixed > 0 ? spec_fixed : 3;
                 for (int j = 0; j < want; ++j) {
                     float *o = mout + (size_t)(j & 1) * nD; double c0 = sp_clock(); mtp_step(in, tok[j], L - 1 + j, true, o); in = o; row_done = true;
                     CK(cudaStreamSynchronize(sm)); double c1 = sp_clock(); spt[0] += c1 - c0;
                     tok[j + 1] = head_screen(o, &conf[j], nullptr); ++sp_drafts; n = j + 1; spt[1] += sp_clock() - c1;
-                    if (spec_fixed > 0 || j == 2) continue;
+                    if (spec_fixed > 0 || explore || j == 2) continue;
                     if (j == 0) {                            // one draft made: stop at 0 or 1, or go on to 3
                         const double q1 = spq[0][spbin(spb_edge, conf[0])];
                         const double v0 = 1 / cw[1], v1 = (1 + q1) / cw[2], v3 = (1 + q1 + q1 * cqm[1] + q1 * cqm[1] * cqm[2]) / (cw[4] + 2 * cdraft);
@@ -3037,7 +3040,7 @@ struct Engine {
                     }
                 }
                 const double td = ms(t); cost_add(cdraft, cd_out, td / std::max(n, 1)); sp_tdraft += td;
-                if (spec_fixed < 0) {                        // the drafts made: the window with the most expected tokens a ms
+                if (spec_fixed < 0 && !explore) {            // the drafts made: the window with the most expected tokens a ms
                     double q[3]; for (int j = 0; j < n; ++j) q[j] = spq[j][spbin(spb_edge, conf[j])];
                     double best = 1 / cw[1]; int bn = 0;
                     if (n >= 1 && (1 + q[0]) / cw[2] > best) { best = (1 + q[0]) / cw[2]; bn = 1; }
@@ -3052,6 +3055,7 @@ struct Engine {
                 if (pick_c > 0) picks(L, 1, chosen, pick, pickc); else { chosen[0] = pick(hlogits, (uint64_t)(L + 2)); spt[4] += sp_clock() - c1; }
             } else { mark(); k = verify_pick(tok, n + 1, chosen, pick, pickc); keep(k); }
             const double dv = ms(tv); const int w = n + 1; cost_add(cw[w], cw_out[w], dv); sp_tver += dv; ++sp_win[w]; ++sp_rounds; sp_words += k;
+            if (explore) { ++sp_xr; sp_xw += k; }
             // what stood: the tables count on
             if (copy) { const int cb = plen < 8 ? 0 : plen < 16 ? 1 : plen < 32 ? 2 : 3; ++sp_copy; sp_copy_words += k;
                 for (int j = 0; j < n && j < k; ++j) { const bool st = j + 1 < k; cpq[cb] = (cpq[cb] * (20 + cpn[cb]) + st) / (21 + cpn[cb]); cpn[cb] += 1; if (!st) break; } }
@@ -3067,7 +3071,8 @@ struct Engine {
             CK(cudaMemcpyAsync(mstate, hf + (size_t)(k - 1) * nD, nD * sizeof(float), cudaMemcpyDeviceToDevice, sm)); CK(cudaStreamSynchronize(sm)); spt[5] += sp_clock() - c0; sp_thist += ms(th);
             { SpRound q; q.L = L; q.n = n; q.k = k; for (int i = 0; i < 6; ++i) q.t[i] = spt[i] - sp_acc[i]; q.t[7] = sp_clock() - r0; double sum = 0; for (int i = 0; i < 6; ++i) sum += q.t[i]; q.t[6] = q.t[7] - sum;
               for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i]; sp_rec.push_back(q);
-              if (n > 0 || (!paused && spec_fixed != 0)) { gw[gn % 32] = k; gt[gn % 32] = q.t[7]; ++gn; }   // the guard: rounds with drafts (or drafted for)
+              if (explore) sp_xt += q.t[7];                   // the exploring rounds: in the tables, not in the guard
+              else if (n > 0 || (!paused && spec_fixed != 0)) { gw[gn % 32] = k; gt[gn % 32] = q.t[7]; ++gn; }   // the guard: rounds with drafts (or drafted for)
               if (spec_fixed < 0 && gn >= 32) { double sw = 0, st = 0; for (int i = 0; i < 32; ++i) { sw += gw[i]; st += gt[i]; } if (sw / st < 1 / cw[1]) { gpause = 64; gn = 0; } } }
             for (int r = 1; r < k; ++r) if (!put(tok[r])) return;
             a = chosen[k - 1]; if (!put(a)) return;
