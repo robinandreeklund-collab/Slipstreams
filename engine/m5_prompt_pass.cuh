@@ -73,6 +73,9 @@ struct LongRead {
     void close(int way = ALL_FIRST) {
         CK(cudaStreamSynchronize(sm)); CK(cudaStreamSynchronize(feed.cp)); if (way == ALL_FIRST) give_back(e, loan); else if (way == AS_NEEDED) give_empty(e, loan); else refill.begin(e, loan);
     }
+    // Once at the start, after prepare(): a short read of nothing, so that no request pays for what the first launch of every
+    // kernel sets up. The experts come back to their places and the state is reset.
+    void warm() { const std::vector<int> t(1024, 1); if (1024 > e.ctx || !open(1024, 1024)) return; piece(t.data(), 1024, false, nullptr); close(ALL_FIRST); e.reset(); }
     void destroy() {
         for (cudaEvent_t v : marks) CK(cudaEventDestroy(v)); marks.clear(); kinds.clear(); feed.close(); refill.destroy(); for (uint8_t *p : joined) CK(cudaFree(p)); joined.clear(); extra.clear(); if (hemb) CK(cudaFreeHost(hemb)); hemb = nullptr; if (lots) CK(cudaFree(lots)); lots = nullptr; lotsP = 0; widest = 0; hlots.clear(); where.clear();
     }
@@ -80,7 +83,8 @@ struct LongRead {
     // numbers do not depend on how a text is cut. The last logits are the engine's as after forward(). false: nothing was read.
     bool prompt(const std::vector<int> &ids, int way) {
         const int n = whole((int)ids.size()); if (n < 8 || !open(std::min(n, widest), n)) return false;
-        for (int a = 0; a < n;) { int k = std::min(widest, n - a); piece(ids.data() + a, k, false, nullptr, a + k == n); a += k; }
+        const int np = (n + widest - 1) / widest, even = std::min(widest, (n / np + 7) / 8 * 8);   // every piece brings the experts again: as few as can be, and of one size
+        for (int a = 0; a < n;) { const int k = std::min(even, n - a); piece(ids.data() + a, k, false, nullptr, a + k == n); a += k; }
         close(way); if ((int)ids.size() > n) e.forward(std::vector<int>(ids.begin() + n, ids.end()), "", false); return true;
     }
     // every matrix's rows in lots of bR, uploaded once a width of piece
@@ -160,7 +164,8 @@ struct LongRead {
         CK(cudaStreamSynchronize(sm)); lots_for(P);
         nmarks = 0; const auto h0 = std::chrono::steady_clock::now();
         { const int nt = 8; std::vector<std::thread> th; for (int t = 0; t < nt; ++t) th.emplace_back([&, t] { for (int p = (int)((long long)P * t / nt); p < (int)((long long)P * (t + 1) / nt); ++p) { if (tok[p] < 0 || tok[p] >= nV) die("token id %d is outside the vocabulary of %d", tok[p], nV); memcpy(hemb + (size_t)p * nD, e.emb + (size_t)tok[p] * nD, (size_t)nD * 2); } }); for (auto &t : th) t.join(); }
-        host_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - h0).count(); feed.begin(); at(S_EMBED); CK(cudaMemcpyAsync(xh, hemb, (size_t)P * nD * 2, cudaMemcpyHostToDevice, sm)); k_embedw<<<g256((size_t)P * nD / 8), 256, 0, sm>>>(xh, st, P); CK(cudaMemcpy(e.dpos, &p0, 4, cudaMemcpyHostToDevice)); at(S_EMBED);
+        host_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - h0).count(); at(S_EMBED); CK(cudaMemcpyAsync(xh, hemb, (size_t)P * nD * 2, cudaMemcpyHostToDevice, sm)); CK(cudaStreamSynchronize(sm)); feed.begin();   // before the experts: behind two layers of them it waited 20 ms
+        k_embedw<<<g256((size_t)P * nD / 8), 256, 0, sm>>>(xh, st, P); CK(cudaMemcpy(e.dpos, &p0, 4, cudaMemcpyHostToDevice)); at(S_EMBED);
         FS wr = {}, ret = {}; int W = 0, i = 0;
         for (size_t b = 0; b < e.blocks.size(); ++b) {
             Block &B = e.blocks[b]; streams(W, wr, ret, &B, P); at(S_STREAM); if (B.gdp) gdp(B, extra[b], P); else sparse(B, extra[b], p0, P); wr = B.wr_a; ret = B.ret_a; W = 1; if (!B.ffn) continue;
