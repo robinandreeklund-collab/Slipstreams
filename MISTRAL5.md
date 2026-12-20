@@ -757,8 +757,16 @@ Over HTTP, a question asked again: 122.6 to 126.9 -> 133.9 to 134.4 tok/s.
 run: 95.86 % (95.50 to 96.49), KLD 0.00980, against 94.96 % (93.86 to 95.39), KLD 0.00926; the long text 98.36 %
 (98.19 to 98.49), KLD 0.00758, against 98.49 % (98.37 to 98.68), KLD 0.00760. Against the accepted build itself
 its first choices agree at 95.18 %: with the rounding on, a last bit is worth as much as the difference between
-two reference runs. Over HTTP 139.1 to 143.6 tok/s on a question asked again. Not the default: its means lie above
-the rule's spans, not in them, and that is not mine to settle.
+two reference runs. Over HTTP 139.1 to 143.6 tok/s on a question asked again.
+
+**The tree is the default on the branch; `-DM5_CHAIN_SUMS` builds the form before it.** This rests on a reading of the
+rule that is the lead session's, not the rule's letter: the span is a floor. With the rounding off the build agrees
+with the reference at every position of both texts without forced choices, and with the rounding on its means lie
+under the span on neither text (they lie above it on both), where the letter says "within". Two things said plainly:
+the text a question gets can differ from the build before (95.18 % equal first choices against it), and the 912 of
+912 with the rounding off is luck on a margin of 6e-8 in layer 6 at position 512, which this order of additions
+happens to resolve the reference's way; it is not an improvement. The bits to compare a later build with are from now
+on this build's, not step 14's.
 
 **Experts in place, counted.** From the reference's own choices on the 912-token text against the places filled at
 the start: 58.0 % of the layers have all ten experts in place, 11.8 of 28 layers a token miss, 0.1 % of the tokens
