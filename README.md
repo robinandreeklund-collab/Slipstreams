@@ -441,6 +441,13 @@ questions beside 16 that write, the mean first word came after 110 ms instead of
 server proposes blocks for up to `ENGINE_LANES` requests at a time, default as many as there are slots, at most 32 (8 with more than 32 slots; 0: only for one that is alone; a lane takes 38 MB). The drafter's flags have to be
 on the command line that builds the server: without them it does not compile.
 
+A request among others sends a guess to be checked when the drafter gives it, with those before it, at least 0.5, and 0.4 when more
+than eight requests are at work: a column costs less the wider the launch is. `ENGINE_LTHR=<share>` sets both. 0.4 against 0.5
+(2026-12-20, 20 sets of prompts, 95 % interval, all tokens / wall time): everyday +1.9 ± 0.3 % at 16 streams, +1.5 ± 0.3 % at 24,
++1.1 ± 0.3 % at 32, where an earlier test of 18 other sets gave +0.2 ± 0.4 %; reasoning +1.3 ± 0.4 % at 16, +1.4 ± 0.9 % at 32; tool
+calls at 16 no difference shown. At eight or fewer it was not shown to gain, so truetok, which asks 1, 4 and 8 at a time, does not
+see this. 0.3 loses 2 % on everyday at 2, 4 and 32.
+
 Tool calls draft with weights of their own when there are any: `ENGINE_TOOLDRAFT=<packed drafter dir>`, or the folder
 `<drafter dir>-tools` when it exists (empty: off), holds a second set for the same drafter, trained on tool calls. The two sets
 change places on the card (135 MB) when a request with tools begins, alone or among others; the reply is the same with either.

@@ -214,7 +214,7 @@ struct Server4 {
     bool wants_mtp(const Job &j) const { return mtping && (mtp_all || has_tools(j)); }
     // Several requests that draft together (ENGINE_LANES of them, 0: only one alone does); see lane_round.
     int NLANE = getenv("ENGINE_LANES") ? std::min(std::max(atoi(getenv("ENGINE_LANES")), 0), (int)q4::dNL) : q4::dNL, LC = 0; std::vector<int> lcols[3], lheads[3], lwide, lfew; std::map<int, cudaGraphExec_t> lgraphs;
-    float lthr = getenv("ENGINE_LTHR") ? (float)atof(getenv("ENGINE_LTHR")) : 0.5f; const bool lwideon = !getenv("ENGINE_LWIDE") || atoi(getenv("ENGINE_LWIDE")); long long nlane = 0;
+    float lthr = getenv("ENGINE_LTHR") ? (float)atof(getenv("ENGINE_LTHR")) : 0.5f, lthrw = getenv("ENGINE_LTHR") ? lthr : 0.4f; const bool lwideon = !getenv("ENGINE_LWIDE") || atoi(getenv("ENGINE_LWIDE")); long long nlane = 0;
     long long nsolo = 0, sguess = 0, sconf = 0, sblocks = 0;
     bool firstq = !getenv("ENGINE_FIRST") || atoi(getenv("ENGINE_FIRST")); cudaEvent_t fdone = nullptr; bool loose = false;   // loose: the drafter's work behind a first token has not been waited for
     bool giveup = false, tailed = false; int wfail = 0, wrounds = 0; double wtok = 0, wms = 0, stepms = getenv("ENGINE_STEPMS") ? atof(getenv("ENGINE_STEPMS")) : 4.3; long long ngiveup = 0;
@@ -1053,6 +1053,8 @@ struct Server4 {
     // their states are where steps expect them.
     void lane_round(bool leave) {
         using namespace q4;
+        // A column costs less the wider the round is: a guess pays from 0.4 with more than eight at work, from 0.5 with fewer (lthrw; ENGINE_LTHR sets both).
+        int work = 0; for (int b = 0; b < Bmax; ++b) work += slots[b].run && !(leave && slots[b].lane < 0); const float thr = work > 8 ? lthrw : lthr;
         struct Dec { int b, col, ng, t[dBLOCK]; bool out; }; std::vector<Dec> dec; std::vector<int> pen, rst; int want = 0, H = 0;
         const int far0 = top(); const bool draws = drawing();
         for (int b = 0; b < Bmax; ++b) {
@@ -1064,7 +1066,7 @@ struct Server4 {
             d.t[0] = s.fed < np ? p[s.fed] : lastpick[b]; d.out = s.fed + 1 >= np; s.force = -1;
             if (!leave && s.lane >= 0 && s.prop >= 0) {
                 const int room = std::min(this->room(b) - s.pos - 1, s.run->job->max_tokens - s.run->produced - 1); float sure = 1.0f;
-                for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[s.prop * dBLOCK + i]) < lthr) break; d.t[++d.ng] = dr.hpick[s.prop * dBLOCK + i]; }
+                for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[s.prop * dBLOCK + i]) < thr) break; d.t[++d.ng] = dr.hpick[s.prop * dBLOCK + i]; }
             }
             d.col = H; H += 1 + d.ng; dec.push_back(d);
         }
