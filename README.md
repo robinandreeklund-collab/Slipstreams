@@ -456,6 +456,8 @@ threshold. On against off (2026-12-20, 24 sets of prompts, 95 % interval), at 2,
 at 4, no difference shown at 8. The replies are the same. Together with the kernels for few columns reaching 32 of them, truetok's own requests,
 sent at once and replayed 80 times with each version: 1,353 → 1,385 tok/s at 4 (+2.4 ± 0.4 %) and 1,882 → 1,947 at 8 (+3.4 ± 0.3 %); one at a
 time no difference shown. A single such burst differs by some 34 tok/s at 4 and 45 at 8 (standard deviation), so one run does not show it.
+The experts' products in their form for few columns up to 32 of them, the same test again: 1,393 → 1,425 at 4 (+2.3 ± 0.2 %) and 1,957 → 2,005 at 8
+(+2.4 ± 0.1 %). `tools/burst_pair.py` is that test, for two servers and a folder of thirteen requests.
 
 Tool calls draft with weights of their own when there are any: `ENGINE_TOOLDRAFT=<packed drafter dir>`, or the folder
 `<drafter dir>-tools` when it exists (empty: off), holds a second set for the same drafter, trained on tool calls. The two sets
