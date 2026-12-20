@@ -77,6 +77,53 @@ __global__ void k_iselect(const float *score, int pos0, int stride, int *ids) {
         over += __popc(mo); same += __popc(me);
     }
 }
+// k_iselect2: the same choice, the same ids in the same order. What differs is how the digits are counted: four scores a
+// thread a step from one 16-byte read, and the lanes of a warp that fall in the same bin add once together (the bins of
+// near scores are few, so plain atomics on them queue). The output passes are k_iselect's.
+__global__ void __launch_bounds__(256) k_iselect2(const float *score, int pos0, int stride, int *ids) {
+    __shared__ int hist[2048]; __shared__ int cnt[8][2]; __shared__ uint32_t sT; __shared__ int sneed; __shared__ int part[256];
+    const int t = threadIdx.x, wi = t >> 5, lane = t & 31, n = pos0 + blockIdx.x + 1; if (n <= aTOPK) return;
+    score += (size_t)blockIdx.x * stride; ids += (size_t)blockIdx.x * aTOPK;
+    const auto order = [](float f) { const uint32_t b = fbits(f + 0.0f); return b >> 31 ? ~b : b | 0x80000000u; };   // larger score, larger number; -0 is 0
+    uint32_t T = 0; int need = aTOPK; const int n4 = (n + 3) / 4;
+    #pragma unroll 1
+    for (int d = 0; d < 3; ++d) {
+        const int sh = d == 0 ? 21 : d == 1 ? 10 : 0, bits = d == 2 ? 10 : 11; const uint32_t above = d == 0 ? 0u : ~0u << (sh + bits), low = (1u << bits) - 1;
+        for (int i = t; i < 2048; i += 256) hist[i] = 0;
+        __syncthreads();
+        for (int b4 = t; b4 - lane < n4; b4 += 256) {            // whole warps go round together, for the warp's votes
+            float4 v = make_float4(0, 0, 0, 0); if (b4 < n4) v = ((const float4 *)score)[b4];   // a row has room to a multiple of 32
+            const float f[4] = {v.x, v.y, v.z, v.w};
+            #pragma unroll
+            for (int q = 0; q < 4; ++q) {
+                const uint32_t u = order(f[q]); const bool in = b4 * 4 + q < n && ((u ^ T) & above) == 0; const uint32_t bin = in ? u >> sh & low : 0xFFFFFFFFu;
+                const uint32_t same = __match_any_sync(0xffffffffu, bin);
+                if (in && lane == __ffs(same) - 1) atomicAdd(&hist[bin], __popc(same));
+            }
+        }
+        __syncthreads();
+        int mine = 0; for (int i = 0; i < 8; ++i) mine += hist[t * 8 + i];
+        part[t] = mine; __syncthreads();
+        if (t == 0) {
+            int left = need, a = 255; while (left > part[a]) left -= part[a--];
+            int x = a * 8 + 7; while (left > hist[x]) left -= hist[x--];
+            sT = T | (uint32_t)x << sh; sneed = left;
+        }
+        __syncthreads(); T = sT; need = sneed; __syncthreads();
+    }
+    const int rows = (n + 31) / 32, each = (rows + 7) / 8, r0 = wi * each, r1 = min(r0 + each, rows); int over = 0, same = 0;
+    for (int r = r0; r < r1; ++r) { const int i = r * 32 + lane; const uint32_t u = i < n ? order(score[i]) : 0u; over += __popc(__ballot_sync(0xffffffffu, i < n && u > T)); same += __popc(__ballot_sync(0xffffffffu, i < n && u == T)); }
+    if (lane == 0) { cnt[wi][0] = over; cnt[wi][1] = same; }
+    __syncthreads();
+    over = same = 0; for (int i = 0; i < wi; ++i) { over += cnt[i][0]; same += cnt[i][1]; }
+    const uint32_t before = (1u << lane) - 1;
+    for (int r = r0; r < r1; ++r) {
+        const int i = r * 32 + lane; const uint32_t u = i < n ? order(score[i]) : 0u, mo = __ballot_sync(0xffffffffu, i < n && u > T), me = __ballot_sync(0xffffffffu, i < n && u == T);
+        const int o = over + __popc(mo & before), e = same + __popc(me & before);
+        if (i < n && (u > T || (u == T && e < need))) ids[o + min(e, need)] = i;
+        over += __popc(mo); same += __popc(me);
+    }
+}
 // A block a position: aQH heads over its chosen keys (the rows of ids), or over all it sees while those are aTOPK or fewer.
 // The keys come ACH at a time. The softmax's largest score is the largest so far: when it grows, the sums so far are scaled.
 // A weight goes into the value product as two BF16 numbers, the second what the first leaves out (16 bits together).
