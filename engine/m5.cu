@@ -161,9 +161,11 @@ __device__ __forceinline__ float e4m3_val(uint32_t b) {
 // An E8M0 scale byte is the float32 exponent field of the power of two it stands for: 2^(byte - 127), byte 1 .. 254.
 __device__ __forceinline__ float e8m0_val(uint32_t b) { return bitsf(b << 23); }
 // FP4 E2M1 by code, bit 3 is the sign.
+// The eight magnitudes 0, 0.5, 1, 1.5, 2, 3, 4, 6 are doubled in the bytes of one constant: a table in a register, where
+// an array would be written to the thread's local memory at every call.
 __device__ __forceinline__ float e2m1_val(uint32_t c) {
-    const float t[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
-    return (c & 8u) ? -t[c & 7u] : t[c & 7u];
+    const float v = (float)((0x0C08060403020100ull >> ((c & 7u) * 8u)) & 0xFFull) * 0.5f;
+    return (c & 8u) ? -v : v;
 }
 // PyTorch's float32 sigmoid and SiLU on the CPU are 1 / (1 + exp(-x)) and x / (1 + exp(-x)); exp is taken in double
 // and rounded, the additions and divisions are float32 as there.
@@ -652,7 +654,7 @@ struct Engine {
     Map pack; std::vector<Rec> recs; std::map<std::string, int> by; std::vector<Shard> shards; std::vector<ELayer> layers; std::vector<ERec> experts;
     std::string release; std::vector<Block> blocks;
     // --time: where a token's time goes. Each stage ends with a wait for the card, so the sum is a little above an untimed run.
-    enum { T_GDP, T_ATTN, T_DENSE, T_ROUTE, T_BRING, T_EXPERT, T_SHARED, T_HEAD, T_REST, T_N };
+    enum { T_GDP, T_ATTN, T_DENSE, T_ROUTE, T_BRING, T_EXPERT, T_EXPERT2, T_SHARED, T_HEAD, T_REST, T_N };
     bool timing = false; double tsum[T_N] = {}; std::chrono::steady_clock::time_point tlast;
     void tk(int c) { if (!timing) return; CK(cudaDeviceSynchronize()); const auto n = std::chrono::steady_clock::now(); tsum[c] += std::chrono::duration<double>(n - tlast).count(); tlast = n; }
     bool bf = true, act_quant = true, kv_quant = true, fp8_kv = false, fp8_idx = false;
@@ -1040,8 +1042,9 @@ struct Engine {
         }
         tk(T_BRING);
         k_exp1<<<mEK * (mEH / 32), 32>>>(ep, zq, ehall, bf, act_quant);   // the hidden activations are quantised again before w2
-        k_exp2<<<mEL, BT>>>(ep, ehall, r);
         tk(T_EXPERT);
+        k_exp2<<<mEL, BT>>>(ep, ehall, r);
+        tk(T_EXPERT2);
         k_rms<<<1, BT>>>(r, B.rnorm, rn, mEL, eps, bf);      // rounds its input to BF16 first, as the reference rounds the sum
         mul(B.up, rn, routed, true); tk(T_ROUTE);
         dense(B, y, shared); tk(T_SHARED);
@@ -1134,8 +1137,14 @@ int main(int argc, char **argv) {
     const auto tp = std::chrono::steady_clock::now(); std::vector<double> at;   // when each greedy token was chosen
     std::vector<int> out;
     for (int n = 0;; ++n) {
-        const int top = std::min(5, nV); std::vector<int> ix(nV); for (int i = 0; i < nV; ++i) ix[i] = i;
-        std::partial_sort(ix.begin(), ix.begin() + top, ix.end(), [&](int a, int b) { return e.hlogits[a] > e.hlogits[b] || (e.hlogits[a] == e.hlogits[b] && a < b); });
+        const int top = std::min(5, nV); int ix[5];          // the five largest, equal values by the lower index: one pass
+        { int n = 0; const float *h = e.hlogits.data();
+          for (int i = 0; i < nV; ++i) {
+              int k = n; while (k > 0 && h[ix[k - 1]] < h[i]) --k;
+              if (k >= top) continue;
+              for (int m = std::min(n, top - 1); m > k; --m) ix[m] = ix[m - 1];
+              ix[k] = i; if (n < top) ++n;
+          } }
         printf("after %d tokens: top", e.n_seen); for (int k = 0; k < top; ++k) printf(" %d:%.4f", ix[k], e.hlogits[ix[k]]); printf("\n");
         if (n >= greedy) break;
         out.push_back(ix[0]); at.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - tp).count());
@@ -1146,7 +1155,7 @@ int main(int argc, char **argv) {
     const auto t2 = std::chrono::steady_clock::now();
     if (at.size() > 1) fprintf(stderr, "m5: prompt of %d tokens in %.3f s (%.2f tokens/s); first token %.3f s after start; then %d tokens in %.3f s (%.3f tokens/s)\n", (int)prompt.size(),
         std::chrono::duration<double>(tp - t1).count(), prompt.size() / std::chrono::duration<double>(tp - t1).count(), std::chrono::duration<double>(tp - t0).count() + at[0], (int)at.size() - 1, at.back() - at[0], (at.size() - 1) / (at.back() - at[0]));
-    if (e.timing) { static const char *nm[Engine::T_N] = {"gdp", "attention", "dense ffn", "router and projections", "experts to the card", "expert products", "shared expert", "head", "rest"}; double all = 0; for (const double v : e.tsum) all += v;
+    if (e.timing) { static const char *nm[Engine::T_N] = {"gdp", "attention", "dense ffn", "router and projections", "experts to the card", "expert products, in", "expert products, out", "shared expert", "head", "rest"}; double all = 0; for (const double v : e.tsum) all += v;
         for (int c = 0; c < Engine::T_N; ++c) fprintf(stderr, "m5: %-24s %8.3f s  %5.1f %%  %7.2f ms a token\n", nm[c], e.tsum[c], 100 * e.tsum[c] / all, 1e3 * e.tsum[c] / e.n_seen); }
     e.use_write();
     if (e.ehit + e.emiss) fprintf(stderr, "m5: experts: %lld chosen, %lld brought to the card (%.1f %%)\n", e.ehit + e.emiss, e.emiss, 100.0 * e.emiss / (e.ehit + e.emiss));

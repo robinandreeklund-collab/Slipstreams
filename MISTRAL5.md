@@ -195,6 +195,21 @@ A token's 52 ms: expert products 23, GDP 10, rest 7, routers 4, attention 3, sha
 1.9 (7.5 % of the choices, 0.09 ms an expert: 38 GB/s from locked memory), head 1. Copying a missing expert from
 locked memory is cheap enough; doing its products on the CPU instead is not needed.
 
+### Step 4: the 4-bit codes decoded without a table (2026-12-20, 01:34 to 01:41)
+
+The decoder of the experts' 4-bit codes kept its eight values in a local array, which each call wrote to the thread's
+memory; they are now the bytes of one constant. The five largest logits are found in one pass.
+
+| Check | Result |
+|---|---|
+| Tiny model against the reference, both builds | 212 tensors within 1e-4, the same greedy tokens |
+| Real model, 912 tokens, rounding on and rounding off | the same bits as step 1, both; the four prompts' output the same |
+| Writing, four prompts, 64 tokens, two rounds | median 32.5 tokens/s, 30.7 to 33.8 (steps 2 and 3: 20.7; forecast 28 to 40) |
+| Reading the 912-token text | 29 to 31 tokens/s |
+
+A token's 32 ms: GDP 9.4, expert products 6.7 (in 4.8, out 2.0), routers 4.3, rest 4.1, attention 2.9, shared
+experts 2.0, experts to the card 1.4, head 0.8, dense 0.5.
+
 ## Commands
 
     python -I tools/make_tok.py <release> <packed>
