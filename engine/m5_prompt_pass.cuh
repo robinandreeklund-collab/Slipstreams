@@ -124,7 +124,7 @@ struct LongRead {
         else if (l0.kind == W_BF16) k_prod<P_BF16, false, false, true><<<grid, 256, 0, sm>>>(lots, i, nullptr, nullptr, cb, nullptr, 0, round, nullptr, nullptr, pp);
         else die("a matrix stored in a form the long read does not have");
     }
-    const bool one_launch = !getenv("M5_GONE") || atoi(getenv("M5_GONE")) != 0;   // M5_GONE=0: the GDP block's five products in five launches
+    const bool one_launch = getenv("M5_GONE") && atoi(getenv("M5_GONE")) != 0;   // M5_GONE=1: the GDP block's five products in one launch: the same bits, measured 1.6 % slower (307.8 against 303.0 ms at 16,384)
     void ffn(const Lin &f1, const Lin &f2, float *out, int P) {
         k_prod<P_FP8, false, true><<<dim3(f1.rows / bR, (P + bR - 1) / bR), 256, 0, sm>>>(lots + where.at(f1.w), y, ys, nullptr, f1.cols, nullptr, f1.rows, 1, hid, (uint8_t *)hids); times(f2, hid, hids, out, nD, 0, P, true);
     }
