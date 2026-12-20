@@ -198,6 +198,7 @@ int main(int argc, char **argv) {
         else if (a == "--head-mapped") sv.e.head_mapped = true;   // the head writes its logits into the host's memory, as before
         else if (a == "--map-experts") sv.e.map_experts = true;   // the experts' host memory asked for with the mapping to the card
         else if (a == "--card-read") { sv.e.map_experts = sv.e.card_experts = true; sv.e.card_write = false; }   // the card keeps the places while a prompt is read
+        else if (a == "--side") { sv.e.map_experts = sv.e.card_experts = sv.e.side_on = true; }   // a token's routed experts on a second stream beside the mixer
         else if (a == "--card-experts") sv.e.map_experts = sv.e.card_experts = true;   // the card chooses, places and fetches the experts
         else if (a == "--merge") sv.e.merge = true;            // the read and the norm as one launch: no quicker
         else if (a == "--gdp-old") sv.e.gdp_rec = false;       // the GDP state kernel with the waits, to set the new one against
