@@ -3246,6 +3246,8 @@ struct Engine4 {
     // the one scale of xt.
     int mixun8 = getenv("Q4_MIXUN8") ? atoi(getenv("Q4_MIXUN8")) : 4;   // the gates' up at 7 and 8 columns, four columns a block
     int mixun16 = getenv("Q4_MIXUN16") ? atoi(getenv("Q4_MIXUN16")) : 4;   // 2, 4 or 8 (0: off): k4_mix_un for the gates' up at 9 to 16 columns
+    int mixunw = getenv("Q4_MIXUNW") ? atoi(getenv("Q4_MIXUNW")) : 32, mixun32 = getenv("Q4_MIXUN32") ? atoi(getenv("Q4_MIXUN32")) : 8;   // the narrow form up to this many columns, and its columns a block past 16
+    int finw = getenv("Q4_FINW") ? atoi(getenv("Q4_FINW")) : 32;           // past this many columns the write-backs take four values a load (k4_write4, k4_moe_fin4)
     int pfew16 = getenv("Q4_PFEW16") ? atoi(getenv("Q4_PFEW16")) : 1;   // k4_few for 9 to this many columns too (1: 16; 0: off), two tiles on weights unpacked once
     int pfew = getenv("Q4_PFEW") ? atoi(getenv("Q4_PFEW")) : 7;   // k4_few for the products of eight columns or fewer; bits: 1 = 16 slices (the gates' down product), 2 = 8, 4 = 4
     void pm(const QT &M, float *y, int ystride, int B8 = 0) {
@@ -3379,9 +3381,9 @@ struct Engine4 {
             else if (B <= 8 && mixun8 == 2) k4_mix_un<2><<<(B + 1) / 2 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);   // Q4_MIXUN8: columns a block at 7 and 8 (2, 4 or 8)
             else if (B <= 8 && mixun8 == 4) k4_mix_un<4><<<(B + 3) / 4 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
             else if (B <= 8) k4_mix_un<8><<<nH / 16, 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
-            else if (B <= 16 && !wf && mixun16 == 2) k4_mix_un<2><<<(B + 1) / 2 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);   // Q4_MIXUN16: the narrow form at 9 to 16
-            else if (B <= 16 && !wf && mixun16 == 4) k4_mix_un<4><<<(B + 3) / 4 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
-            else if (B <= 16 && !wf && mixun16 == 8) k4_mix_un<8><<<(B + 7) / 8 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
+            else if (B <= mixunw && !wf && (B > 16 ? mixun32 : mixun16) == 2) k4_mix_un<2><<<(B + 1) / 2 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);   // Q4_MIXUN16, Q4_MIXUN32: the narrow form at 9 to 16 and from there to mixunw
+            else if (B <= mixunw && !wf && (B > 16 ? mixun32 : mixun16) == 4) k4_mix_un<4><<<(B + 3) / 4 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
+            else if (B <= mixunw && !wf && (B > 16 ? mixun32 : mixun16) == 8) k4_mix_un<8><<<(B + 7) / 8 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
             else { k4_mix_act<<<B, nR / 4, 0, s>>>(ymix, mixa, ij);
                 if (wf) k4_mix_ux<4, 4><<<(B + 31) / 32 * (nH / 64), 512, 32 * nHC * 64 * 4, s>>>(mixa, hs, hinv, h.hcn, h.mixw, xf, B);
                 else if (B > 64) k4_mix_uw<8, 2><<<(B + 63) / 64 * (nH / 32), 256, 8 * 2 * nHC * 32 * 16, s>>>(mixa, hn, h.mixw, xf, B);
@@ -3691,7 +3693,7 @@ struct Engine4 {
                 if (calf) cal_x(cn[2], x8, xt, B, aOUT);
             }
             run("out product", [&] { pm(l.out, yout, nH); });
-            if (!fuse && !wfu()) run("write back", [&] { if (wide && B > 16 && w4) k4_write4<<<B, 128, 0, s>>>(hs, inj, yout, nH); else if (wide) k4_write<16><<<B * 16, 128, 0, s>>>(hs, inj, yout, nH);
+            if (!fuse && !wfu()) run("write back", [&] { if (wide && B > finw && w4) k4_write4<<<B, 128, 0, s>>>(hs, inj, yout, nH); else if (wide) k4_write<16><<<B * 16, 128, 0, s>>>(hs, inj, yout, nH);
                                                else      k4_write<1><<<B,     256, 0, s>>>(hs, inj, yout, nH); });
             if (warmp && warm > 0 && warming && (warmp & 24)) { pace(); if (warmp & 8) { warm_one(l.sgu); warm_one(l.sdown); } if ((warmp & 16) && i + 1 < nLuse) warm_gate(L[i + 1].a); }
             gate(l.m, l.sgu.sign, true, &l, calf ? cn[3] : nullptr, calf ? cn[4] : nullptr, fuse || wfu() ? 1 : 0);
@@ -3726,7 +3728,7 @@ struct Engine4 {
             main_after(shared_done);
             owed = (fuse || wfu()) && i + 1 != pLAYER;                  // the n-gram stage reads the streams before its layer's gate
             if (!owed) run("experts: sum and write back", [&] {
-                if (wide && B > 16 && w4) { if (hsw()) { if (yhw()) k4_moe_fin4<true, true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false, true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (yhw()) k4_moe_fin4<true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (wide) k4_moe_fin<16><<<B * 16, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs);
+                if (wide && B > finw && w4) { if (hsw()) { if (yhw()) k4_moe_fin4<true, true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false, true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (yhw()) k4_moe_fin4<true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (wide) k4_moe_fin<16><<<B * 16, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs);
                 else      k4_moe_fin<1><<<B,     256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); });
             after_layer(i);
         }
@@ -3762,7 +3764,7 @@ struct Engine4 {
         run("mtp: out round", [&] { if (wrot()) k4_emit_w<aOUT><<<B * (aOUT / 512), 128, 0, s>>>(aout, aOUT, l.out.sign, x8, xtw);
                                     else k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt); });
         run("mtp: out product", [&] { pm(l.out, yout, nH); });
-        run("mtp: write back", [&] { if (wide && B > 16 && w4) k4_write4<<<B, 128, 0, s>>>(hs, inj, yout, nH); else if (wide) k4_write<16><<<B * 16, 128, 0, s>>>(hs, inj, yout, nH);
+        run("mtp: write back", [&] { if (wide && B > finw && w4) k4_write4<<<B, 128, 0, s>>>(hs, inj, yout, nH); else if (wide) k4_write<16><<<B * 16, 128, 0, s>>>(hs, inj, yout, nH);
                                      else      k4_write<1><<<B,     256, 0, s>>>(hs, inj, yout, nH); });
         gate(l.m, l.sgu.sign, true, &l, nullptr, nullptr, 0);
         side_after_main();
@@ -3782,7 +3784,7 @@ struct Engine4 {
         run("mtp: experts down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH, 1, 2, B <= 8, yhw()); });
         main_after(shared_done);
         run("mtp: experts sum and write back", [&] {
-            if (wide && B > 16 && w4) { if (yhw()) k4_moe_fin4<true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (wide) k4_moe_fin<16><<<B * 16, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs);
+            if (wide && B > finw && w4) { if (yhw()) k4_moe_fin4<true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (wide) k4_moe_fin<16><<<B * 16, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs);
             else      k4_moe_fin<1><<<B,     256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); });
     }
     // --bench: one stage launched R times in a row inside a captured graph, on the buffers the last step left. The
