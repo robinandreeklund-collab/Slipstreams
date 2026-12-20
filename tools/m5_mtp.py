@@ -63,7 +63,7 @@ def head_top1(m, h):
     return arg
 
 
-def drafts(m, ids, h, depth):
+def drafts(m, ids, h, depth, keep=None):
     """out[j][P]: the draft of token P+2+j made in a round that starts from the trunk state h[P] and token P+1, the
     drafts before it taken to be the text's tokens P+2 .. P+1+j. Row P of out[j] exists for P < len(ids) - 1 - j."""
     hd, nq = m.p["head_dim"], m.p["n_heads"]
@@ -103,6 +103,8 @@ def drafts(m, ids, h, depth):
         routed, shared = m.moe(blk, m.rms_norm(r, m.vec(PRE + ".ffn_norm.weight"), m.eps),
                                m.rms_norm(x, m.vec(PRE + ".shortcut_moe_pre_norm.weight"), m.eps))
         state = m.rms_norm(m.R(routed + shared + r), m.vec("mtp_norm.weight"), m.eps)
+        if keep is not None:
+            keep.append(state.clone())
         out.append(head_top1(m, state))
     return out
 
@@ -142,6 +144,11 @@ def main():
     ap.add_argument("--depth", type=int, default=0, help="the release's depth when 0")
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--label", default="")
+    ap.add_argument("--no-bf16", action="store_true", help="the reference's switches, as tools/m5_ref.py")
+    ap.add_argument("--no-act-quant", action="store_true")
+    ap.add_argument("--no-kv-quant", action="store_true")
+    ap.add_argument("--dump", default="", help="a directory: mtp-out1.f32 (the first step's state, [T][dim], the last row zero) and "
+                    "mtp-drafts.i32 ([depth][T], -1 where the text ends first), the engine's --mtp-check layout")
     a = ap.parse_args()
     if a.threads:
         torch.set_num_threads(a.threads)
@@ -150,14 +157,24 @@ def main():
     mt = params["mtp"]
     if mt.get("norm_strategy") != "megatron" or not mt.get("is_moe") or not mt.get("shortcut_moe") or mt.get("n_layers") != 1 or mt["dsa"].get("fp8_kv_cache"):
         raise ValueError("this drafter is written for one block with experts, the shortcut, both input norms and BF16 keys")
-    m = ref.Model(ref.Store(a.release), params)
+    m = ref.Model(ref.Store(a.release), params, bf16=not a.no_bf16, act_quant=not a.no_act_quant, kv_quant=not a.no_kv_quant)
     ids = [int(t) for t in (open(a.ids[1:]).read() if a.ids.startswith("@") else a.ids).split(",")]
     h = torch.from_numpy(np.load(a.state).astype(np.float32))
     if h.shape != (len(ids), m.dim):
         raise ValueError("the state is %s, the text has %d positions" % (tuple(h.shape), len(ids)))
     with torch.no_grad():
         choice = head_top1(m, h)
-        d = drafts(m, ids, h, a.depth or mt["depth"])
+        kept = []
+        d = drafts(m, ids, h, a.depth or mt["depth"], kept)
+    if a.dump:
+        T = len(ids)
+        o1 = np.zeros((T, m.dim), dtype=np.float32)
+        o1[:kept[0].shape[0]] = kept[0].numpy()
+        o1.tofile(os.path.join(a.dump, "mtp-out1.f32"))
+        dr = np.full((len(d), T), -1, dtype=np.int32)
+        for j, dj in enumerate(d):
+            dr[j, :dj.shape[0]] = dj.numpy()
+        dr.tofile(os.path.join(a.dump, "mtp-drafts.i32"))
     own = float((torch.as_tensor(ids[1:]) == choice[:-1]).float().mean())
     res, tokens = measure(ids, choice, d, a.skip)
     print("%s%d positions, %d counted from; the text is the trunk's own choice at %.1f %% of them" % (a.label + ": " if a.label else "", len(ids), a.skip, 100 * own))

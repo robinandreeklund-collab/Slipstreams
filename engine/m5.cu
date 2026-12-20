@@ -62,6 +62,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <functional>
 #include <thread>
 #include <chrono>
 #include <cmath>
@@ -874,6 +875,11 @@ __global__ void k_add(const float *a, const float *b, float *y, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
     y[i] = a[i] + b[i];
 }
+// (a + b) + c, or a + b when c is null, rounded once to BF16 when the rounding is on (the drafter's residual sums).
+__global__ void k_addr(const float *a, const float *b, const float *c, float *y, int n, int bf) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+    float v = a[i] + b[i]; if (c) v = v + c[i]; y[i] = bf16r(v, bf);
+}
 // w = w * c, then w = w * s (when s is given).
 __global__ void k_scale(float *w, float c, const float *s, int n) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
@@ -1382,6 +1388,7 @@ struct Dumps {
 // ---------------------------------------------------------------- the host side: the model
 struct Lin { int kind = 0, rows = 0, cols = 0; const uint8_t *w = nullptr, *sc = nullptr; };     // a matrix on the card, in its stored form
 
+struct Block;
 struct Block {
     bool gdp = false; int m = 0, f = 0, ffn = 0, index = 0;  // ffn: 0 none, 1 dense, 2 experts; index: 0 off, 1 own indexer, 2 the last indexer's choice
     FS rd_a, wr_a, ret_a, rd_s, rd_f, wr_f, ret_f; const float *norm_a = nullptr, *norm_s = nullptr, *norm_f = nullptr;
@@ -1402,6 +1409,7 @@ struct Engine {
 
     Map pack; std::vector<Rec> recs; std::map<std::string, int> by; std::vector<Shard> shards; std::vector<ELayer> layers; std::vector<ERec> experts;
     std::string release; std::vector<Block> blocks;
+    std::vector<std::reference_wrapper<const Block>> eblocks;   // the blocks with routed experts, the drafter's last when it is loaded
     // --time: where a token's time goes. Each stage ends with a wait for the card, so the sum is a little above an untimed run.
     enum { T_GDP, T_GDPIN, T_GDPST, T_ATTN, T_DENSE, T_ROUTE, T_BRING, T_EXPERT, T_EXPERT2, T_SHARED, T_HEAD, T_REST, T_N };
     bool timing = false, btime = false;                      // --time; --time-batch: the same clocks inside the batches
@@ -1608,7 +1616,7 @@ struct Engine {
         // from the mapped file, the drafter's tensors are left alone
         uint64_t total = 0;
         for (Rec &r : recs) {
-            if (r.block == -2 || r.name == "tok_embeddings.weight") continue;
+            if ((r.block == -2 && !mtp_on) || r.name == "tok_embeddings.weight") continue;
             if (verify && crc32(p + r.off, r.bytes) != r.crc) die("%s: the blob does not have the recorded CRC", r.name.c_str());
             CK(cudaMalloc((void **)&r.dev, std::max<uint64_t>(r.bytes, 1))); CK(cudaMemcpy(r.dev, p + r.off, r.bytes, cudaMemcpyHostToDevice)); total += r.bytes;
         }
@@ -1666,6 +1674,32 @@ struct Engine {
         }
         rd_out = read_f("wide_residual_readout.read_logit"); norm_out = vec("norm.weight", nD); head = lin("output", nV, nD);
         if (head_i8) head = to_i8("output", head);
+        if (mtp_on) {                                        // the drafter: one block with a single stream, its own experts (the last expert layer)
+            const JVal *jm = cfg.get("mtp"), *jel = jm ? jm->get("expert_layer") : nullptr, *jmp = jpar->get("mtp"), *jmd = jmp ? jmp->get("dsa") : nullptr;
+            if (!jm || !jel || !has("mtp_linear.weight")) die("--mtp: the pack has no drafter");
+            mtp_fp8_kv = jmd && jmd->get("fp8_kv_cache") && jmd->get("fp8_kv_cache")->b; mtp_fp8_idx = jmd && jmd->get("fp8_indexer") && jmd->get("fp8_indexer")->b;
+            const std::string f = "mtp_layers.0.", a = f + "attention.";
+            mn_e = vec("mtp_norm_e.weight", nD); mn_h = vec("mtp_norm_h.weight", nD); mn_out = vec("mtp_norm.weight", nD); mlin = lin("mtp_linear", nD, 2 * nD);
+            Block &B = mb; B.m = 99; B.f = 100; B.ffn = 2; B.layer = (int)jel->n; B.index = has(a + "indexer.wk.weight") ? 1 : 0;
+            B.norm_a = vec(f + "attention_norm.weight", nD); B.norm_s = vec(f + "shortcut_moe_pre_norm.weight", nD); B.norm_f = vec(f + "ffn_norm.weight", nD);
+            B.wq = lin(a + "wq", aOUT, nD); B.wk = lin(a + "wk", aHD, nD); B.wv = lin(a + "wv", aHD, nD); B.wo = lin(a + "wo", nD, aOUT);
+            if (B.index == 1) {
+                const std::string i = a + "indexer.";
+                B.iq = lin(i + "wq_b", iH * iD, nD); B.ik = lin(i + "wk", iD, nD); B.iw = lin(i + "weights_proj", iH, nD);
+                B.iqn_w = vec(i + "q_input_norm.weight", nD); B.iqn_b = vec(i + "q_input_norm.bias", nD);
+                B.ikn_w = vec(i + "k_norm.weight", iD); B.ikn_b = vec(i + "k_norm.bias", iD);
+            }
+            B.gate = lin(f + "gate", mE, nD); B.down = lin(f + "routed_expert_down_proj", mEL, nD); B.up = lin(f + "routed_expert_up_proj", nD, mEL);
+            B.rnorm = vec(f + "routed_expert_norm.weight", mEL); B.bias = has(f + "router_biases") ? vec_host(f + "router_biases", mE) : nullptr; B.dbias = B.bias ? vec(f + "router_biases", mE) : nullptr;
+            B.f1 = lin(f + "shared_experts.w1", mSH, nD); B.f2 = lin(f + "shared_experts.w2", nD, mSH);
+            if (B.layer < 0 || B.layer >= (int)layers.size()) die("the drafter: no expert layer");
+            const ELayer &l = layers[B.layer];
+            if ((int)l.n != mE || (int)l.hidden != mEH || (int)l.latent != mEL) die("%s: %u experts of %u x %u, this build expects %d of %d x %d", l.prefix.c_str(), l.n, l.hidden, l.latent, mE, mEH, mEL);
+            mtp_loaded = true;
+            fprintf(stderr, "m5: the drafter loaded: expert layer %d, %s indexer, keys %s\n", B.layer, B.index ? "its own" : "no", mtp_fp8_kv ? "FP8" : "BF16");
+        }
+        for (Block &B : blocks) if (B.ffn == 2) eblocks.push_back(std::cref(B));
+        if (mtp_loaded) eblocks.push_back(std::cref(mb));    // the drafter's experts share the places
         if (i8_to > 0) fprintf(stderr, "m5: %s%s%s as whole numbers of 8 bits, %.2f GB in place of %.2f GB of BF16\n", gdp_i8 ? "the GDP mixers' matrices" : "", gdp_i8 && head_i8 ? " and " : "", head_i8 ? "the head" : "", i8_to / 1e9, i8_from / 1e9);
         oscale = (float)pow((double)gK, -0.5); ascale = (float)pow((double)aHD, -0.5); iscale = (float)(pow((double)iD, -0.5) * pow((double)iH, -0.5));
     }
@@ -1716,7 +1750,7 @@ struct Engine {
     void places_to_card() {
         if (!card_experts) return;
         const int nL = (int)layers.size(); bool ok = ecap && etot > mE && map_experts && (int)edev.size() == nL;
-        for (const Block &B : blocks) if (ok && B.ffn == 2) { ok = edev[B.layer] != nullptr; for (int e = 0; ok && e < mE; ++e) ok = ehave[B.layer][e] != 0; }
+        for (const Block &B : eblocks) if (ok && B.ffn == 2) { ok = edev[B.layer] != nullptr; for (int e = 0; ok && e < mE; ++e) ok = ehave[B.layer][e] != 0; }
         if (!ok) { fprintf(stderr, "m5: THE TOKEN'S KERNELS GO IN ONE ROW (as --row): the card's own choice needs more places on the card than a layer has experts and every expert in host memory the card sees; the host chooses as before\n"); return; }
         std::vector<int> pl((size_t)nL * mE, -1), ow(etot); std::vector<uint32_t> us(etot), ck(1, (uint32_t)(eclock + 1));
         for (int l = 0; l < nL; ++l) if (!eplace[l].empty()) for (int e = 0; e < mE; ++e) pl[(size_t)l * mE + e] = eplace[l][e];
@@ -1832,8 +1866,12 @@ struct Engine {
             if (B.gdp) { B.hist = card<float>((size_t)(gCONV - 1) * gC, true); B.S = card<float>((size_t)gH * gV * gK, true); }
             else { B.K = card<float>((size_t)ctx * aHD); B.V = card<float>((size_t)ctx * aHD); if (B.index == 1) B.IK = card<float>((size_t)ctx * iD); }
         }
+        if (mtp_loaded) {
+            mb.K = card<float>((size_t)ctx * aHD); mb.V = card<float>((size_t)ctx * aHD); if (mb.index == 1) mb.IK = card<float>((size_t)ctx * iD);
+            memb = card<float>(nD); mcat = card<float>(2 * nD); mx = card<float>(nD); mres = card<float>(nD); msum = card<float>(nD); mstate = card<float>(nD); mout = card<float>(4 * nD);
+        }
         if (ecache_gb != 0) {                                // last: the expert places take what is left
-            int used_layers = 0; for (const Block &B : blocks) if (B.ffn == 2) ++used_layers;
+            int used_layers = 0; for (const Block &B : eblocks) if (B.ffn == 2) ++used_layers;
             size_t fr = 0, tot = 0; CK(cudaMemGetInfo(&fr, &tot));
             double avail = (double)fr - ereserve_gb * 1e9; if (ecache_gb > 0) avail = std::min(avail, ecache_gb * 1e9);
             ecap = used_layers ? (int)std::min<double>(std::min(mE, ecap_max), std::floor(avail / ((double)used_layers * eBYTES))) : 0;
@@ -1842,14 +1880,14 @@ struct Engine {
                 etot = ecap * used_layers; epool.clear(); eplace.assign(layers.size(), {}); eowner_l.assign(etot, -1); eowner_e.assign(etot, -1); eused.assign(etot, -1);
                 // one block for all the places when the card gives it (place i at ebase + i * eBYTES), else a block a layer as before
                 if (cudaMalloc((void **)&ebase, (size_t)etot * eBYTES) != cudaSuccess) { (void)cudaGetLastError(); ebase = nullptr; fprintf(stderr, "m5: the places do not fit one block; a block a layer\n"); }
-                for (const Block &B : blocks) if (B.ffn == 2) { epool.push_back(ebase ? ebase + epool.size() * (size_t)ecap * eBYTES : card<uint8_t>((size_t)ecap * eBYTES)); eplace[B.layer].assign(mE, -1); }
+                for (const Block &B : eblocks) if (B.ffn == 2) { epool.push_back(ebase ? ebase + epool.size() * (size_t)ecap * eBYTES : card<uint8_t>((size_t)ecap * eBYTES)); eplace[B.layer].assign(mE, -1); }
                 fprintf(stderr, "m5: %d of the %d experts of %d layers have a place on the card (%.2f GB)\n", etot, mE * used_layers, used_layers, (double)etot * eBYTES / 1e9);
             }
         }
         use_read();
         if (lock_experts) {
             elock.assign(layers.size(), nullptr); ehave.assign(layers.size(), {}); edev.assign(layers.size(), nullptr);
-            for (const Block &B : blocks) if (B.ffn == 2) {
+            for (const Block &B : eblocks) if (B.ffn == 2) {
                 void *h = nullptr;
                 if (map_experts && cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocMapped) != cudaSuccess) {
                     (void)cudaGetLastError(); h = nullptr; map_experts = false;
@@ -1863,7 +1901,7 @@ struct Engine {
             const auto f0 = std::chrono::steady_clock::now();
             for (uint32_t i = 0; i < shards.size(); ++i) (void)shard(i);
             std::vector<std::pair<int, int>> todo;
-            for (const Block &B : blocks) if (B.ffn == 2 && elock[B.layer]) for (int e = 0; e < mE; ++e) todo.push_back({B.layer, e});
+            for (const Block &B : eblocks) if (B.ffn == 2 && elock[B.layer]) for (int e = 0; e < mE; ++e) todo.push_back({B.layer, e});
             std::atomic<size_t> next{0}; std::vector<std::thread> th;
             for (int t = 0; t < 8; ++t) th.emplace_back([&] {
                 for (size_t i; (i = next.fetch_add(1)) < todo.size();) {
@@ -1877,7 +1915,7 @@ struct Engine {
             fprintf(stderr, "m5: %zu experts page-locked in host memory (%.1f GB) in %.1f s\n", todo.size(), (double)todo.size() * eBYTES / 1e9, std::chrono::duration<double>(std::chrono::steady_clock::now() - f0).count());
             if (map_experts) {                               // does a kernel read them where they lie? The last expert of every layer, copied by a kernel and compared on the host
                 uint8_t *tmp = card<uint8_t>(eBYTES); std::vector<uint8_t> back(eBYTES); int nl = 0, same = 0, moved = 0; double us = 0;
-                for (const Block &B : blocks) if (B.ffn == 2 && edev[B.layer]) {
+                for (const Block &B : eblocks) if (B.ffn == 2 && edev[B.layer]) {
                     const uint8_t *src = edev[B.layer] + (size_t)(mE - 1) * eBYTES; const auto t0 = std::chrono::steady_clock::now();
                     k_fetch<<<128, BT, 0, sm>>>((const uint4 *)src, (uint4 *)tmp, eBYTES / 16); CK(cudaStreamSynchronize(sm));
                     us += 1e6 * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -1890,7 +1928,7 @@ struct Engine {
         }
         if (ecap && !use_file.empty()) {                     // the places start with the most used, the most used of all touched last
             long long n = 0; std::vector<std::pair<int, int>> all;
-            for (const Block &B : blocks) if (B.ffn == 2) for (int e = 0; e < mE; ++e) if (euse[B.layer][e]) all.push_back({B.layer, e});
+            for (const Block &B : eblocks) if (B.ffn == 2) for (int e = 0; e < mE; ++e) if (euse[B.layer][e]) all.push_back({B.layer, e});
             std::stable_sort(all.begin(), all.end(), [&](const std::pair<int, int> &a, const std::pair<int, int> &b) { return euse[a.first][a.second] > euse[b.first][b.second]; });
             if ((int)all.size() > etot) all.resize(etot);
             for (size_t k = all.size(); k-- > 0;) { ++eclock; (void)expert_place(all[k].first, all[k].second); ++n; }
@@ -2683,6 +2721,65 @@ struct Engine {
         }
         round_pos = -1; round_n = 0;
     }
+    // ---- the drafter (--mtp): the release's MTP block, a token at a time. Its keys and values are its own, kept for
+    // every position; its experts share the trunk's places (layer mb.layer). Read from Mistral's code; the facit is
+    // tools/m5_mtp.py.
+    bool mtp_on = false, mtp_loaded = false, mtp_fp8_kv = false, mtp_fp8_idx = false; Block mb; Lin mlin;
+    const float *mn_e = nullptr, *mn_h = nullptr, *mn_out = nullptr; float *memb = nullptr, *mcat = nullptr, *mx = nullptr, *mres = nullptr, *msum = nullptr, *mstate = nullptr, *mout = nullptr;
+    int mpos_h = 0;
+    // One step of the block at position pos: from the state `in` (the trunk's after its final norm, or the step
+    // before's out) and the token after it, into out (after mtp_norm). experts = false: only its keys and values.
+    void mtp_step(const float *in, int tok, int pos, bool experts, float *out) {
+        if (!card_on) die("the drafter: its experts are chosen and placed by the card (the card's places and host memory it sees)");
+        if (pos >= ctx) die("the drafter: position %d past the context of %d", pos, ctx);
+        std::vector<float> e(nD); for (int i = 0; i < nD; ++i) e[i] = bitsf((uint32_t)emb[(size_t)tok * nD + i] << 16);
+        CK(cudaMemcpyAsync(memb, e.data(), nD * sizeof(float), cudaMemcpyHostToDevice, sm));
+        mpos_h = pos; CK(cudaMemcpyAsync(dpos, &mpos_h, sizeof(int), cudaMemcpyHostToDevice, sm));
+        const int ab = abucket; while (abucket < pos + 1) abucket *= 2;
+        k_rms<<<1, BT, 0, sm>>>(memb, mn_e, mcat, nD, eps, bf); k_rms<<<1, BT, 0, sm>>>(in, mn_h, mcat + nD, nD, eps, bf);
+        mul(mlin, mcat, mx, true);                           // [norm_e(embedding) | norm_h(state)] -> x
+        k_rms<<<1, BT, 0, sm>>>(mx, mb.norm_a, x, nD, eps, bf);
+        const bool f8 = fp8_kv, fi = fp8_idx, hm = have_mask; fp8_kv = mtp_fp8_kv; fp8_idx = mtp_fp8_idx;
+        attention(mb, pos);                                  // -> u; the keys and values into the block's own rows
+        fp8_kv = f8; fp8_idx = fi; have_mask = hm; abucket = ab;
+        if (!experts) return;
+        k_addr<<<grid(nD), BT, 0, sm>>>(mx, u, nullptr, mres, nD, bf);           // r = x + attention
+        k_rms<<<1, BT, 0, sm>>>(mx, mb.norm_s, shc, nD, eps, bf); k_rms<<<1, BT, 0, sm>>>(mres, mb.norm_f, y, nD, eps, bf);
+        { MulSet m; madd(m, mb.gate, shc, drc, false); madd(m, mb.down, shc, z, true); mrun(m); }
+        k_pickplace<<<1, mE, 0, sm>>>(drc, mb.dbias, dpix, dpw, pt, mb.layer, dep, dfsrc, dfdst, dfn);
+        k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
+        if (act_quant) k_mxfp8<<<grid(mEL), BT, 0, sm>>>(z, zq, mEL); else CK(cudaMemcpyAsync(zq, z, mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+        dense(mb, y, shared); expert_products(1);
+        k_rms<<<1, BT, 0, sm>>>(r, mb.rnorm, rn, mEL, eps, bf); mul(mb.up, rn, routed, true);
+        k_addr<<<grid(nD), BT, 0, sm>>>(routed, shared, mres, msum, nD, bf);     // routed + shared + r
+        k_rms<<<1, BT, 0, sm>>>(msum, mn_out, out, nD, eps, bf);
+    }
+    // --mtp-check <dir>: the text read by the trunk a token at a time; at every position P a round of up to three
+    // drafts, each step given the text's next token (as tools/m5_mtp.py measures). Written to <dir>: mtp-state.f32
+    // the trunk's state [T][nD]; mtp-out1.f32 the first step's out [T][nD] (row T-1 zero); mtp-drafts.i32 [3][T] the
+    // head's first choice on each step's out, -1 where the text ends first.
+    void mtp_check(const std::vector<int> &ids, const std::string &dir) {
+        if (!mtp_loaded) die("--mtp-check: no drafter");
+        const int T = (int)ids.size(); if (T + 3 > aTOPK) die("--mtp-check: at most %d positions (beyond, the drafter's indexer chooses)", aTOPK - 3);
+        std::vector<float> st((size_t)T * nD), o1((size_t)T * nD, 0.0f); std::vector<int32_t> dr((size_t)3 * T, -1);
+        const double t0 = now_s();
+        for (int P = 0; P < T; ++P) {
+            step(ids[P], false); CK(cudaMemcpy(st.data() + (size_t)P * nD, hf, nD * sizeof(float), cudaMemcpyDeviceToHost));
+            if (P + 1 >= T) break;
+            CK(cudaMemcpyAsync(mstate, hf, nD * sizeof(float), cudaMemcpyDeviceToDevice, sm)); const float *in = mstate;
+            for (int j = 0; j < 3 && P + 1 + j < T; ++j) {
+                float *o = mout + (size_t)j * nD; mtp_step(in, ids[P + 1 + j], P + j, true, o);
+                if (j == 0) CK(cudaMemcpy(o1.data() + (size_t)P * nD, o, nD * sizeof(float), cudaMemcpyDeviceToHost));
+                int t = -1; head_top1(o, 1, &t); dr[(size_t)j * T + P] = t; in = o;
+            }
+        }
+        const double t1 = now_s();
+        const auto put = [&](const char *n, const void *d, size_t b) { const std::string f = dir + "\\" + n; FILE *fp = fopen(f.c_str(), "wb"); if (!fp || fwrite(d, 1, b, fp) != b || fclose(fp) != 0) die("cannot write %s", f.c_str()); };
+        put("mtp-state.f32", st.data(), st.size() * 4); put("mtp-out1.f32", o1.data(), o1.size() * 4); put("mtp-drafts.i32", dr.data(), dr.size() * 4);
+        int stood[3] = {0, 0, 0}, cnt[3] = {0, 0, 0};       // a quick count against the text's own next tokens (the facit counts against the trunk's choice)
+        for (int j = 0; j < 3; ++j) for (int P = 0; P + 2 + j < T; ++P) { ++cnt[j]; stood[j] += dr[(size_t)j * T + P] == ids[P + 2 + j]; }
+        fprintf(stderr, "m5: the drafter on %d positions in %.1f s: drafts equal to the text's token %d of %d, %d of %d, %d of %d; written to %s\n", T, t1 - t0, stood[0], cnt[0], stood[1], cnt[1], stood[2], cnt[2], dir.c_str());
+    }
     // --round-test: the text read in rounds of four of which 1, 2, 3, 4, 1, ... are kept, the rest taken back and read
     // again. The logits of the kept positions, one row a position: they must be those of the text read straight.
     void round_test(const std::vector<int> &ids, const std::string &dump_dir) {
@@ -2715,7 +2812,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
-    std::vector<int> prompt; std::string dump, release; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, round_test = false, row = false, warm = false;
+    std::vector<int> prompt; std::string dump, release, mtp_check; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, round_test = false, row = false, warm = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
@@ -2751,6 +2848,8 @@ int main(int argc, char **argv) {
         else if (a == "--host-time") e.htime = true;
         else if (a == "--bench") do_bench = true;
         else if (a == "--round-test") round_test = true;
+        else if (a == "--mtp") e.mtp_on = true;              // load the drafter
+        else if (a == "--mtp-check" && i + 1 < argc) { mtp_check = argv[++i]; e.mtp_on = true; }   // the drafter against tools/m5_mtp.py
         else if (a == "--expert-cache-gb" && i + 1 < argc) e.ecache_gb = atof(argv[++i]);
         else if (a == "--lock-experts") e.lock_experts = true;
         else if (a == "--row") row = true;                   // the token's kernels in one row and the host's choice of experts: what the default is checked against
@@ -2787,7 +2886,8 @@ int main(int argc, char **argv) {
     else if (e.lock_experts && !e.card_experts) { e.map_experts = e.card_experts = e.side_on = e.side_pick = true; }
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));               // before the first call that touches the card
     e.load(argv[1], release, verify);                        // after the switches: the residual factors depend on --no-bf16
-    e.setup((int)prompt.size() + std::max(greedy, 0)); if (warm) e.warm_graphs();
+    e.setup((int)prompt.size() + std::max(greedy, 0) + (mtp_check.empty() ? 0 : 4)); if (warm) e.warm_graphs();
+    if (!mtp_check.empty()) { e.mtp_check(prompt, mtp_check); e.use_write(); return 0; }
     const auto t1 = std::chrono::steady_clock::now();
     if (round_test) e.round_test(prompt, dump); else e.forward(prompt, dump, all_logits);
     if (bench_li) { e.bench_lin(); return 0; }
