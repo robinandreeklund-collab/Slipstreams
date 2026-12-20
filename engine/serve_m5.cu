@@ -202,7 +202,8 @@ int main(int argc, char **argv) {
         else if (a == "--side") { sv.e.map_experts = sv.e.card_experts = sv.e.side_on = true; }   // a token's routed experts on a second stream beside the mixer
         else if (a == "--card-experts") sv.e.map_experts = sv.e.card_experts = true;   // the card chooses, places and fetches the experts
         else if (a == "--row") row = true;                     // the token's kernels in one row, the host's choice of experts: what the default is checked against
-        else if (a == "--step") sv.e.rstep = true;             // the waiting write and the reads after it in one launch
+        else if (a == "--step") sv.e.rstep = true;             // the default since step 21
+        else if (a == "--no-step") sv.e.rstep = false;         // the write, the reads and the norms each a launch
         else if (a == "--merge") sv.e.merge = true;            // the read and the norm as one launch: no quicker
         else if (a == "--gdp-old") sv.e.gdp_rec = false;       // the GDP state kernel with the waits, to set the new one against
         else if (a == "--ids" && i + 1 < argc) script = argv[++i];

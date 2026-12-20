@@ -811,3 +811,30 @@ Also: the places lie in one block when the card gives it (the default's bits, th
 card's tables for the prompt, the host's for the written tokens, the tables crossing in 141 us) kept the bits and the
 writing speed but is off: in direct runs the 63 tokens after a prompt came at 78 tok/s against 106 with the same
 number of experts fetched (757 against 756), which is not explained.
+
+## Step 21: the side stream as the default; one residual step in one launch
+
+**The default.** Where the experts are page-locked (the server always, `m5.exe` with `--lock-experts`) the card
+chooses, places and fetches the experts and a token's routed experts go on the second stream with the choice as its
+first kernel (step 20's `--side-pick`). `--row` is the path before it, kept as what the default is checked against.
+If the mapping of the experts' host memory is refused, or the places are too few, a line in capitals says so and the
+token goes in the row.
+
+**One residual step** (`k_step`, the default; `--no-step`: as before). A write into the streams waits for the read
+that follows it, and the two go in one launch: the waiting write, then one or two reads each through its norm. A
+block's head is one launch where it was five, the mixer's write with the read before the FFN one where it was three:
+809 launches a token against 1,009. One block of 1,024 threads, three values a thread; the squares lie in shared
+memory and the first 256 threads add them in `k_rms`'s order, so the norm's sum is the same to the bit. A waiting
+write is issued by itself wherever a stored graph begins or ends.
+Bits: the tree build's over the 912-token text for `--row`, the default, `--step` with and without graphs and with
+the prompt in batches, and `--row --step`; the same ten texts over HTTP. By themselves: a write and two reads 6.0 us
+(9.4 as three kernels), a write and a read 4.5 (5.3). A question asked again over HTTP, in one slot: `--row` 141 to
+143 tok/s, the default without the step 162 to 167, with it 170 to 173 (two of ten at 161 and 165); a new question
+124 to 157 without, 147 to 162 with.
+
+**The pause inside a reply.** Each trace of 150 tokens holds one gap of 23 to 96 ms. With the gaps listed by the
+launches around them it lies between `k_embed` and the token's first kernel, where the token's graph is opened: a
+graph being captured (the attention's bucket doubles and the graphs are keyed on it; the cause is read from the
+place, not yet shown by a count). Not yet removed.
+Without it, the default spends 180 us between the copy of the logits and the next token's first launch, 38 us before
+that copy, and under 20 us a token in all other gaps.
