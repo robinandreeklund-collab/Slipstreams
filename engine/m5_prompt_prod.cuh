@@ -66,7 +66,7 @@ __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8
     __shared__ __align__(16) uint8_t sa[2][bR * 128], sb[THIN ? 1 : 2][THIN ? 16 : bR * WB];
     __shared__ __align__(16) uint32_t sw[THIN ? bR / 8 : 1][4][KIND == P_I8 ? 2 : 1][32];
     __shared__ uint32_t asc[bR][I16 ? 2 : 1], wsc[bR][KIND == P_I8 || I16 ? 2 : 1];
-    const PTask T = tasks[TURN ? blockIdx.x : blockIdx.y]; const int wt = TURN ? blockIdx.y : blockIdx.x;
+    const PTask T = tasks[TURN ? blockIdx.x : blockIdx.y]; if (!T.n) return; const int wt = TURN ? blockIdx.y : blockIdx.x;
     const int x = threadIdx.x, lane = x & 31, g = lane >> 2, t = lane & 3, tm = (x >> 5) >> 2, wn = (x >> 5) & 3, nk = cb / 128;
     uint4 iw[THIN ? NB : 1]; uint32_t is = 0, iz[KIND == P_I8 ? 2 : 1];
     const auto ask = [&](int k) {

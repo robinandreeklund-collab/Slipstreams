@@ -12,6 +12,11 @@ __device__ uint64_t mix(uint64_t z) { z += 0x9E3779B97F4A7C15ull; z = (z ^ (z >>
 __device__ float gauss(uint64_t z) { z = mix(z); return sqrtf(-2.0f * logf(((uint32_t)z + 1.0f) / 4294967808.0f)) * cosf(6.2831853f * ((uint32_t)(z >> 32) / 4294967296.0f)); }
 __global__ void k_made(uint16_t *y, size_t n, uint64_t seed, float f) { const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i < n) y[i] = fbits(bf16r(gauss(seed + i) * f, 1)) >> 16; }
 __global__ void k_madef(float *y, size_t n, uint64_t seed, float f) { const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i < n) y[i] = gauss(seed + i) * f; }
+// Choices that lie together, as a text's may: the last half of aTOPK positions and as many spread evenly over the earlier ones.
+__global__ void k_near(int *ids, int pos0) {
+    const int n = pos0 + blockIdx.x + 1, h = aTOPK / 2, old = n - h; if (n <= aTOPK) return; ids += (size_t)blockIdx.x * aTOPK;
+    for (int i = threadIdx.x; i < aTOPK; i += 256) ids[i] = i < h ? (int)((long long)i * old / h) : old + i - h;
+}
 template <class T> T *dev(size_t n) { void *p; CK(cudaMalloc(&p, n * sizeof(T))); return (T *)p; }
 template <class T> std::vector<T> host(const T *d, size_t n) { std::vector<T> h(n); CK(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost)); return h; }
 double ms_of(const std::function<void()> &f, int runs = 7) {
@@ -43,6 +48,8 @@ int main(int argc, char **argv) {
             for (int p = 0; p < P; p += 97) if (pos0 + p + 1 > aTOPK) { const auto r = host(ids + (size_t)p * aTOPK, aTOPK); id.insert(id.end(), r.begin(), r.end()); }
             if (first.empty()) { first = o; firstid = id; } else if (o != first || id != firstid) { printf("  NOT THE SAME BITS as with 128 at a time\n"); ok = false; }
         }
+        { k_near<<<P, 256, 0, sm>>>(ids, pos0); const double t = ms_of([&] { k_attn<<<P, 256, 0, sm>>>(q, K, V, ids, pos0, ascale, out); }); printf("  attention over the last %d positions and %d spread over the others: %7.3f ms\n", aTOPK / 2, aTOPK / 2, t);
+          for (int a = 0; a < P; a += 1024) if (pos0 + a + 1024 > aTOPK) { k_iscore<<<dim3((N + AKEYS - 1) / AKEYS, 1024 / AP), 256, 0, sm>>>(iq + (size_t)a * iH * iD, w + (size_t)a * iH, IK, pos0 + a, 1024, sc, most); k_iselect<<<1024, 256, 0, sm>>>(sc, pos0 + a, most, ids + (size_t)a * aTOPK); } }   // the choices as they were
         printf("  best %.1f ms of the budget's 1,160\n", best);
         const auto hK = host(K, (size_t)N * aHD), hV = host(V, (size_t)N * aHD), hI = host(IK, (size_t)N * iD);
         double worst = 0, far1 = 0; long long off = 0, values = 0; int other = 0, chosen = 0;

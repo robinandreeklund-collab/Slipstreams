@@ -9,6 +9,7 @@
 namespace m5 {
 #include "m5_prompt_prod.cuh"
 #include "m5_prompt_rest.cuh"
+#include "m5_prompt_route.cuh"
 __device__ uint64_t mix(uint64_t z) { z += 0x9E3779B97F4A7C15ull; z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; z = (z ^ (z >> 27)) * 0x94D049BB133111EBull; return z ^ (z >> 31); }
 __global__ void k_made(float *y, size_t n, uint64_t seed, int round) {
     const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i >= n) return; const uint64_t z = mix(seed + i);
@@ -68,6 +69,36 @@ int main(int argc, char **argv) {
         const double t = ms_of([&] { k_gatew<<<(unsigned)(((size_t)P * gH + 7) / 8), 256, 0, sm>>>(o, g, w, r, P); });
         k_gdp_gate<<<dim3(gH, P), BT, 0, sm>>>(o, g, w, y, 1); k_quant16<<<grid256(n / 4), 256, 0, sm>>>(y, want, ws, n); tell("the gate and its norm", differ(r.code, want, n * 2), n * 2, 1e-3); tell("  its scales", differ(r.scale, ws, n / 8), n / 8, 1e-3);
         printf("gate: %.3f ms a layer; a pass %.1f ms\n", t, t * M5_GDP); total += M5_GDP * t;
+    }
+    {   // the experts outside the products; the rows' order is checked on the host
+        const size_t pairs = (size_t)P * mEK; const int G = groups_of(P), most = tasks_most(P), EB = 100; float *lg = made((size_t)P * mE, 0), *bias = made(mE, 0), *wt = dev<float>(pairs), *wt2 = dev<float>(pairs); int *ix = dev<int>(pairs), *ix2 = dev<int>(pairs);
+        int *count = dev<int>((size_t)mE * G), *tot = dev<int>(mE), *start = dev<int>(mE), *pos = dev<int>(pairs), *seat = dev<int>(pairs); PTask *in = dev<PTask>(most), *out = dev<PTask>(most); ExpertAt *at = dev<ExpertAt>(mE);
+        std::vector<ExpertAt> ha(mE); for (int e = 0; e < mE; ++e) { const uint8_t *b = (const uint8_t *)(size_t)(4096 + e * EB); ha[e] = {b, b + 1, b + 2, b + 3}; } CK(cudaMemcpy(at, ha.data(), mE * sizeof(ExpertAt), cudaMemcpyHostToDevice));
+        const auto pick = [&] { k_pickw<<<(P + 7) / 8, 256, 0, sm>>>(lg, bias, ix, wt, P); };
+        const auto order = [&] { k_mark<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, G, P); k_spread<<<mE / 8, 256, 0, sm>>>(count, tot, G); k_tasks<<<1, mE, 0, sm>>>(tot, start, at, in, out, most); k_seat<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, start, pos, seat, G, P); };
+        const double tp = ms_of(pick), told = ms_of([&] { k_pick<<<P, mE, 0, sm>>>(lg, bias, ix2, wt2, 1); }, 3), to = ms_of(order);
+        tell("the experts chosen", differ(ix, ix2, pairs * 4), pairs * 4, 0); tell("  their weights", differ(wt, wt2, pairs * 4), pairs * 4, 0);
+        const auto host = [&](auto *d, size_t n) { std::vector<std::remove_pointer_t<decltype(d)>> h(n); CK(cudaMemcpy(h.data(), d, n * sizeof *d, cudaMemcpyDeviceToHost)); return h; };
+        const auto hx = host(ix, pairs), hp = host(pos, pairs), hs = host(seat, pairs); const auto hi = host(in, most), ho = host(out, most); std::vector<int> wp, ws(pairs); std::vector<PTask> wi; wp.reserve(pairs); bool right = true;
+        for (int e = 0; e < mE; ++e) { const int a = (int)wp.size(); for (int p = 0; p < P; ++p) for (int k = 0; k < mEK; ++k) if (hx[(size_t)p * mEK + k] == e) { ws[(size_t)p * mEK + k] = (int)wp.size(); wp.push_back(p); } const int n = (int)wp.size() - a; for (int b = 0; b < n; b += bR) wi.push_back({ha[e].w1, ha[e].s1, a + b, std::min(bR, n - b)}); }
+        right = wp == hp && ws == hs && (int)wi.size() <= most;
+        for (int t = 0; right && t < most; ++t) { const bool real = t < (int)wi.size(); right = hi[t].n == (real ? wi[t].n : 0) && ho[t].n == hi[t].n && (!real || (hi[t].a0 == wi[t].a0 && ho[t].a0 == wi[t].a0 && hi[t].w == wi[t].w && hi[t].sc == wi[t].sc && ho[t].w == wi[t].w + 2 && ho[t].sc == wi[t].sc + 2)); }
+        printf("  the rows in the experts' order, and %d tasks of at most %d: %s\n", (int)wi.size(), most, right ? "as the host makes them" : "WRONG"); ok = ok && right;
+        float *y = made(pairs * mEL, 0), *norm = made(mEL, 1), *r = dev<float>((size_t)P * mEL); uint16_t *g = dev<uint16_t>((size_t)P * mEL), *want = dev<uint16_t>((size_t)P * mEL);
+        const double tg = ms_of([&] { k_gather<<<(P + 7) / 8, 256, 0, sm>>>(y, seat, wt, norm, g, P); });
+        {   // the same for 64 positions, an expert at a time and then k_rms
+            const int few = 64; const auto hw = host(wt, (size_t)few * mEK); CK(cudaMemset(r, 0, (size_t)few * mEL * 4));
+            for (int p = 0; p < few; ++p) for (int k = 0; k < mEK; ++k) k_axpy<<<mEL / 256, 256, 0, sm>>>(r + (size_t)p * mEL, y + (size_t)hs[(size_t)p * mEK + k] * mEL, hw[(size_t)p * mEK + k], mEL);
+            k_rms<<<few, BT, 0, sm>>>(r, norm, r, mEL, eps, 1); k_tobf<<<grid256((size_t)few * mEL), 256, 0, sm>>>(r, want, (size_t)few * mEL); tell("the experts' sum, normed", differ(g, want, (size_t)few * mEL * 2), (size_t)few * mEL * 2, 1e-3);
+        }
+        printf("experts: the choice %.3f ms (k_pick %.3f), the rows' order and the tasks %.3f ms, the sum and its norm %.3f ms; a pass %.1f ms\n", tp, told, to, tg, (tp + to + tg) * M5_MOE); total += (tp + to + tg) * M5_MOE;
+        for (void *p : {(void *)lg, (void *)bias, (void *)wt, (void *)wt2, (void *)ix, (void *)ix2, (void *)count, (void *)tot, (void *)start, (void *)pos, (void *)seat, (void *)in, (void *)out, (void *)at, (void *)y, (void *)norm, (void *)r, (void *)g, (void *)want}) CK(cudaFree(p));
+    }
+    {   // keys and values of a sparse layer, and its indexer's norms, which are k_lnorm as it is
+        const size_t n = (size_t)P * aHD; float *x = made(n, 1), *q = dev<float>(n), *d = made(D, 1), *ln = dev<float>(D), *w = made(nD, 1), *b = made(nD, 1); uint16_t *y = dev<uint16_t>(n), *want = dev<uint16_t>(n);
+        const double t = ms_of([&] { k_kvw<<<(unsigned)((n / 128 + 7) / 8), 256, 0, sm>>>(x, y, n / 128); }), l = ms_of([&] { k_lnorm<<<P, BT, 0, sm>>>(d, w, b, ln, nD, ieps, 1); });
+        k_pow2fp8<<<(unsigned)((n / 128 + 7) / 8), 256, 0, sm>>>(x, q, nullptr, (int)n, 128, 1, nullptr); k_tobf<<<grid256(n), 256, 0, sm>>>(q, want, n); tell("keys rounded to E4M3, as BF16", differ(y, want, n * 2), n * 2, 0);
+        printf("keys and values: %.3f ms each; the indexer's norm of its query %.3f ms; a pass %.1f ms\n", t, l, (4 * t + l) * M5_SPARSE); total += (4 * t + l) * M5_SPARSE;   // its own query and key are counted as two more of them
     }
     printf("all of it, %d positions: %.0f ms of the budget's 1,160\n%s\n", P, total, ok ? "PASSED" : "FAILED"); return ok ? 0 : 1;
 }
