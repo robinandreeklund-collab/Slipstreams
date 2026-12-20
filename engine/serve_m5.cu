@@ -43,7 +43,7 @@ static double ms(clk::time_point a, clk::time_point b) { return std::chrono::dur
 struct Server5 {
     Shared sh; Tok tok; m5::Engine e; int ctx = 0; long long ncalls = 0; bool keep_use = true;
     std::vector<Outgoing> pend;
-    std::unique_ptr<m5::LongRead> lr; int long_from = 0, long_way = m5::LongRead::AS_NEEDED;   // --long-read [n, 320]: a prompt of n tokens or more is read by it; --long-close 0, 1, 2: the experts back first, behind the reply, as needed (2)
+    std::unique_ptr<m5::LongRead> lr; int long_from = 0, long_way = m5::LongRead::AS_NEEDED;   // --long-read [n, 384]: a prompt of n tokens or more is read by it; --long-close 0, 1, 2: the experts back first, behind the reply, as needed (2)
     bool read_long(const std::vector<int> &ids) { if (!lr || (int)ids.size() < long_from || !lr->prompt(ids, long_way)) return false; e.logits_host = true; return true; }
 
     struct Run {
@@ -224,7 +224,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-step") sv.e.rstep = false;         // the write, the reads and the norms each a launch
         else if (a == "--merge") sv.e.merge = true;            // the read and the norm as one launch: no quicker
         else if (a == "--gdp-old") sv.e.gdp_rec = false;       // the GDP state kernel with the waits, to set the new one against
-        else if (a == "--long-read") sv.long_from = i + 1 < argc && isdigit((unsigned char)argv[i + 1][0]) ? std::max(8, atoi(argv[++i])) : 320;   // give the port before it, or a number with it
+        else if (a == "--long-read") sv.long_from = i + 1 < argc && isdigit((unsigned char)argv[i + 1][0]) ? std::max(8, atoi(argv[++i])) : 384;   // give the port before it, or a number with it
         else if (a == "--long-close" && i + 1 < argc) sv.long_way = std::min(2, std::max(0, atoi(argv[++i])));
         else if (a == "--ids" && i + 1 < argc) script = argv[++i];
         else if (isdigit((unsigned char)a[0])) port = atoi(a.c_str());
