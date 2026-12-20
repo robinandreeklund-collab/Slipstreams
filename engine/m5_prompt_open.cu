@@ -64,11 +64,17 @@ int main(int argc, char **argv) {
         r.widest = was; ok = ok && same; printf("%d positions in %d pieces: %.1f ms to the first token = %.0f tokens/s; %s\n", R, (R + wide - 1) / wide, mid(t), R * 1e3 / mid(t), same ? "the same logits and reply" : "ANOTHER REPLY"); fflush(stdout);
     }
     if (want("parts")) {   // where the widest piece's time goes, with the sum the parts had by themselves (ms; 0: not measured by itself)
-        const double alone[LongRead::S_N] = {0, 48.7, 8.60 * 32, 49.3, 189, 5.0, 0.75 * 32, 0, 13.7, 53.4, 0, 0, 7.4, 0, 0, 0, 9.0}; const std::vector<int> t = text(R0); std::vector<std::vector<double>> v; std::vector<double> whole, host;
+        const double alone[LongRead::S_N] = {0, 48.7, 8.60 * 32, 49.3, 189, 5.0, 0.75 * 32, 0, 0, 0, 53.4, 0, 0, 7.4, 0, 0, 0, 9.0}; const std::vector<int> t = text(R0); std::vector<std::vector<double>> v; std::vector<double> whole, host;
         for (int k = 0; k < 4; ++k) { places_as(e, start); e.reset(); if (!r.open(LongRead::whole(R0), R0)) die("the long read cannot be opened"); r.stamps = true; const double a = now(); r.piece(t.data(), LongRead::whole(R0), false, nullptr); CK(cudaDeviceSynchronize()); whole.push_back(now() - a); host.push_back(r.host_ms); r.stamps = false; v.push_back(r.parts()); r.close(); }
         double sum = 0; printf("where %d positions' time goes, the median of four, with a mark on the card after every part (%.1f ms in all; %.1f of it the host gathers the embedding and the card has nothing to do):\n", R0, mid(whole), mid(host));
         for (int k = 0; k < LongRead::S_N; ++k) { std::vector<double> x; for (const auto &w : v) x.push_back(w[k]); const double m = mid(x); sum += m; printf("  %-24s %7.1f", LongRead::part_name(k), m); if (alone[k] > 0) printf("   by itself %6.1f, so %+6.1f", alone[k], m - alone[k]); printf("\n"); }
         printf("  %-24s %7.1f\n", "the sum", sum); fflush(stdout);
+    }
+    if (want("state")) {   // the GDP state's kernel by itself: the last block's last stretch, as often as a piece of R0 runs it
+        places_as(e, start); e.reset(); if (!r.open(LongRead::whole(R0), R0)) die("the long read cannot be opened"); const std::vector<int> t = text(R0); r.piece(t.data(), LongRead::whole(R0), false, nullptr); CK(cudaDeviceSynchronize());   // its buffers are lent memory: timed before close()
+        Block *last = nullptr; int gd = 0; for (Block &B : e.blocks) if (B.gdp) { last = &B; ++gd; } const int n = std::min(r.Q, R0), times = gd * ((R0 + r.Q - 1) / r.Q); std::vector<double> v;
+        for (int k = 0; k < 5; ++k) { cudaEvent_t a, b; CK(cudaEventCreate(&a)); CK(cudaEventCreate(&b)); CK(cudaEventRecord(a, r.sm)); for (int i = 0; i < times; ++i) gdp_prompt<16>(last->S, r.cv, r.dec, r.bet, last->alog, last->dtb, r.co, r.go, e.oscale, 1, n, r.sm); CK(cudaEventRecord(b, r.sm)); CK(cudaEventSynchronize(b)); float ms; CK(cudaEventElapsedTime(&ms, a, b)); v.push_back(ms); CK(cudaEventDestroy(a)); CK(cudaEventDestroy(b)); } r.close();
+        printf("the GDP state's kernel by itself: %d launches of %d positions, %.1f ms (the median of five; %.1f to %.1f)\n", times, n, mid(v), *std::min_element(v.begin(), v.end()), *std::max_element(v.begin(), v.end())); e.reset(); fflush(stdout);
     }
     if (LONG) {   // M5_LONG positions in pieces of R, everything fetched first: ms a piece and a part, and the same bits as pieces of R / 2
         const int n = LongRead::whole(LONG); std::vector<int> x(LONG); for (int i = 0; i < LONG; ++i) x[i] = ids[i % T];

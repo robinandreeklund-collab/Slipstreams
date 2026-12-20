@@ -28,8 +28,8 @@ struct LongRead {
     float *af, *xf, *wi, *sc; uint16_t *qh, *Kh, *Vh, *Ih, *iqh, *oh; int *ids; uint8_t *o8; uint32_t *o8s;
     uint8_t *hid; uint32_t *hids; float *yx;
     // Where a piece's time goes (stamps): the card's clock at the end of every part, with nothing waited for.
-    enum { S_EMBED, S_STREAM, S_GIN, S_CONV, S_STATE, S_GATE, S_GOUT, S_AIN, S_SCORE, S_ATTN, S_AOUT, S_SHARED, S_ROUTE, S_WAIT, S_EXPERT1, S_EXPERT, S_GATHER, S_N };
-    static const char *part_name(int k) { static const char *const n[S_N] = {"embedding to the card", "streams and norms", "GDP products in", "convolution", "GDP state", "gate", "GDP product out", "attention products in", "scores and choice", "attention", "attention product out", "shared and dense", "router, latent, order", "waiting for experts", "experts, first product", "experts, second product", "sum and up"}; return n[k]; }
+    enum { S_EMBED, S_STREAM, S_GIN, S_CONV, S_STATE, S_GATE, S_GOUT, S_AIN, S_ISCORE, S_SCORE, S_ATTN, S_AOUT, S_SHARED, S_ROUTE, S_WAIT, S_EXPERT1, S_EXPERT, S_GATHER, S_N };
+    static const char *part_name(int k) { static const char *const n[S_N] = {"embedding to the card", "streams and norms", "GDP products in", "convolution", "GDP state", "gate", "GDP product out", "attention products in", "scores", "choice", "attention", "attention product out", "shared and dense", "router, latent, order", "waiting for experts", "experts, first product", "experts, second product", "sum and up"}; return n[k]; }
     bool stamps = false; std::vector<cudaEvent_t> marks; std::vector<int> kinds; size_t nmarks = 0; double host_ms = 0;   // host_ms: the rows of the embedding gathered, before anything is launched
     void at(int kind) { if (!stamps) return; if (nmarks == marks.size()) { cudaEvent_t v; CK(cudaEventCreate(&v)); marks.push_back(v); kinds.push_back(0); } kinds[nmarks] = kind; CK(cudaEventRecord(marks[nmarks++], sm)); }
     std::vector<double> parts() const { std::vector<double> t(S_N, 0); for (size_t i = 1; i < nmarks; ++i) { float f; CK(cudaEventElapsedTime(&f, marks[i - 1], marks[i])); t[kinds[i]] += f; } return t; }
@@ -160,7 +160,7 @@ struct LongRead {
             at(S_AIN); const int stride = (N + 31) / 32 * 32, step = std::max(16, std::min(1024, 1024 * 16384 / stride / 16 * 16));
             for (int a = 0; a < P; a += step) {
                 const int n = std::min(step, P - a); if (p0 + a + n <= aTOPK) continue;
-                k_iscore<<<dim3((p0 + a + n + AKEYS - 1) / AKEYS, (n + AP - 1) / AP), 256, 0, sm>>>(iqh + (size_t)a * iH * iD, wi + (size_t)a * iH, Ih, p0 + a, n, sc, stride); k_iselect<<<n, 256, 0, sm>>>(sc, p0 + a, stride, ids + (size_t)a * aTOPK);
+                k_iscore<<<dim3((p0 + a + n + AKEYS - 1) / AKEYS, (n + AP - 1) / AP), 256, 0, sm>>>(iqh + (size_t)a * iH * iD, wi + (size_t)a * iH, Ih, p0 + a, n, sc, stride); at(S_ISCORE); k_iselect<<<n, 256, 0, sm>>>(sc, p0 + a, stride, ids + (size_t)a * aTOPK);
             }
         }
         at(S_SCORE); k_attn<<<P, 256, 0, sm>>>(qh, Kh, Vh, ids, p0, e.ascale, oh); at(S_ATTN); k_floats<<<g256((size_t)P * aOUT), 256, 0, sm>>>(oh, af, (size_t)P * aOUT); k_quant8<<<g256((size_t)P * aOUT / 4), 256, 0, sm>>>(af, o8, o8s, (size_t)P * aOUT); times(B.wo, o8, o8s, u, nD, 0, P, true); at(S_AOUT);
