@@ -922,3 +922,16 @@ them, a tick a layer a position), misses a position: the engine's rule (the plac
 1,024 to 1,124 and 2.03 in 2,545 to 2,645; with 3 and 5 more places a layer 8.28 and 7.97, 2.00 and 1.99; keeping the
 most used 43.2 and 18.0; the best possible rule, knowing which experts come next, 2.02 and 0.89. More places give
 little; a better choice of what leaves could give up to four times fewer misses after 1,024 positions.
+
+**The batched product of fixed width** (`--lin-width`). The loop over a batch's positions of a fixed length and
+unrolled, each position's sum the same products in the same order: 0 of 98,304 to 786,432 results differ from the
+counted kernel at 1, 2, 3, 4 and 8 positions on every GDP block's wq, and 1,024 positions in batches of 2, 4 and 8 and
+64 written words after them give every logit of a token at a time. The 32 blocks' wq (339.7 MB): 426, 541, 780, 1,184
+us at 1, 2, 4, 8 positions before, 267, 271, 374, 532 after. 912 positions, no head, the side on, two runs: batches
+of 2 224.0 and 226.6 tok/s, 262.1 and 262.2 with it; of 4 292.6 and 291.6, 343.8 and 345.8; of 8 345.0 and 354.9,
+392.0 and 416.0. A trace with both: a batch of 4 10.74 ms (k_linsbt 4.28, k_fetchl 3.33, k_exp1 and 2 3.01, k_rms
+0.68 of kernels summing to 14.7 ms, the side's beside the rest), a batch of 2 7.39 ms (3.53, 1.70, 1.73, 0.68).
+
+**The router's input recorded** (`--router-record`, a record): 2,645 positions of the long text, 28 layers, 455 MB as
+BF16; none of the 227,512,320 values was not BF16 already. With it the next layer's router run on it, a guess one
+layer ahead, and the host's own choice, in 60 s.
