@@ -453,7 +453,9 @@ columns end. With two to eight requests at work the weakest guesses are left out
 tables of those times (an RTX 5090's, for 2, 4 and 8 requests) and of how often a guess holds. `ENGINE_STAIRS=0` checks every guess over the
 threshold. On against off (2026-12-20, 24 sets of prompts, 95 % interval), at 2, 4 and 8 streams: everyday +1.1 ± 0.6, +1.6 ± 0.5 and
 +1.5 ± 0.3 %; reasoning +2.0 ± 0.9, +2.7 ± 0.7 and +3.3 ± 0.9 %; agentic turns +2.6 ± 0.8 % at 4 and +2.3 ± 0.8 % at 8; tool calls +1.4 ± 1.2 %
-at 4, no difference shown at 8. The replies are the same.
+at 4, no difference shown at 8. The replies are the same. Together with the kernels for few columns reaching 32 of them, truetok's own requests,
+sent at once and replayed 80 times with each version: 1,353 → 1,385 tok/s at 4 (+2.4 ± 0.4 %) and 1,882 → 1,947 at 8 (+3.4 ± 0.3 %); one at a
+time no difference shown. A single such burst differs by some 34 tok/s at 4 and 45 at 8 (standard deviation), so one run does not show it.
 
 Tool calls draft with weights of their own when there are any: `ENGINE_TOOLDRAFT=<packed drafter dir>`, or the folder
 `<drafter dir>-tools` when it exists (empty: off), holds a second set for the same drafter, trained on tool calls. The two sets
