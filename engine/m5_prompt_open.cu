@@ -35,7 +35,9 @@ int main(int argc, char **argv) {
     printf("prepared once in %.1f ms, warmed in %.1f ms: %.1f MB of the card's memory stay taken, none of them a place's (%.2f GB are still free)\n", p1 - p0, p2 - p1, r.fixed / 1e6, fr / 1e9); fflush(stdout);
     // the experts' use from a short text, then the rest of the places filled: what a server that has answered something has
     { std::vector<int> a(ids.begin(), ids.begin() + std::min(T, 512)); e.forward(a, "", false); e.places_side(false); for (int x = 0; x < mE; ++x) for (const Block &B : e.blocks) if (B.ffn == 2 && e.eplace[B.layer][x] < 0) { int free = 0; for (int i = 0; i < e.etot && !free; ++i) free = e.eowner_l[i] < 0; if (free) (void)e.expert_place(B.layer, x); } CK(cudaDeviceSynchronize()); }
-    const Places start = places_of(e); const char *const names[3] = {"all fetched first", "fetched behind", "fetched as needed"};
+    const Places start = places_of(e); r.warm(); { const Places b = places_of(e); const bool same = b.l == start.l && b.x == start.x && b.used == start.used && b.clock == start.clock; printf("a short read of nothing leaves the places, their use and the clock %s\n", same ? "as they were" : "CHANGED"); ok = ok && same; }
+    for (const int n : {1024, 8192, 16384, 24576, 32768}) if (n <= R) { if (!r.open(n, n)) die("the long read cannot be opened"); printf("%6d positions a piece: %d of %d places lent, the widest layer brings %d experts\n", n, r.loan.n, e.etot + r.loan.n, r.feed.room); r.close(); }
+    const char *const names[3] = {"all fetched first", "fetched behind", "fetched as needed"};
     struct One { double open, read, close, first, tokens; std::vector<int> reply; std::vector<float> end; };
     const auto one = [&](const std::vector<int> &t, int way) { One o; places_as(e, start); e.reset(); CK(cudaDeviceSynchronize()); const double a = now(); double b = a, c = a, d = a;
         if (way < 0) e.forward(t, "", false);

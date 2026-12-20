@@ -75,7 +75,9 @@ struct LongRead {
     }
     // Once at the start, after prepare(): a short read of nothing, so that no request pays for what the first launch of every
     // kernel sets up. The experts come back to their places and the state is reset.
-    void warm() { const std::vector<int> t(1024, 1); if (1024 > e.ctx || !open(1024, 1024)) return; piece(t.data(), 1024, false, nullptr); close(ALL_FIRST); e.reset(); }
+    void warm() {                                            // the clock and the uses of the places are not touched by a read; the lent ones get theirs back
+        const std::vector<int> t(1024, 1); if (1024 > e.ctx || !open(1024, 1024)) return; piece(t.data(), 1024, false, nullptr); close(ALL_FIRST); e.reset(); CK(cudaDeviceSynchronize());
+    }
     void destroy() {
         for (cudaEvent_t v : marks) CK(cudaEventDestroy(v)); marks.clear(); kinds.clear(); feed.close(); refill.destroy(); for (uint8_t *p : joined) CK(cudaFree(p)); joined.clear(); extra.clear(); if (hemb) CK(cudaFreeHost(hemb)); hemb = nullptr; if (lots) CK(cudaFree(lots)); lots = nullptr; lotsP = 0; widest = 0; hlots.clear(); where.clear();
     }

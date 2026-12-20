@@ -43,7 +43,7 @@ static double ms(clk::time_point a, clk::time_point b) { return std::chrono::dur
 struct Server5 {
     Shared sh; Tok tok; m5::Engine e; int ctx = 0; long long ncalls = 0; bool keep_use = true;
     std::vector<Outgoing> pend;
-    std::unique_ptr<m5::LongRead> lr; int long_from = 0, long_way = m5::LongRead::ALL_FIRST;   // --long-read <n>: a prompt of n tokens or more is read by it; --long-close 0, 1, 2: the experts back first, behind the reply, as needed
+    std::unique_ptr<m5::LongRead> lr; int long_from = 0, long_way = m5::LongRead::AS_NEEDED;   // --long-read [n, 320]: a prompt of n tokens or more is read by it; --long-close 0, 1, 2: the experts back first, behind the reply, as needed (2)
     bool read_long(const std::vector<int> &ids) { if (!lr || (int)ids.size() < long_from || !lr->prompt(ids, long_way)) return false; e.logits_host = true; return true; }
 
     struct Run {
@@ -224,7 +224,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-step") sv.e.rstep = false;         // the write, the reads and the norms each a launch
         else if (a == "--merge") sv.e.merge = true;            // the read and the norm as one launch: no quicker
         else if (a == "--gdp-old") sv.e.gdp_rec = false;       // the GDP state kernel with the waits, to set the new one against
-        else if (a == "--long-read" && i + 1 < argc) sv.long_from = std::max(8, atoi(argv[++i]));
+        else if (a == "--long-read") sv.long_from = i + 1 < argc && isdigit((unsigned char)argv[i + 1][0]) ? std::max(8, atoi(argv[++i])) : 320;   // give the port before it, or a number with it
         else if (a == "--long-close" && i + 1 < argc) sv.long_way = std::min(2, std::max(0, atoi(argv[++i])));
         else if (a == "--ids" && i + 1 < argc) script = argv[++i];
         else if (isdigit((unsigned char)a[0])) port = atoi(a.c_str());
@@ -241,7 +241,7 @@ int main(int argc, char **argv) {
     const auto t0 = clk::now();
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));
     sv.e.load(argv[1], "", false); sv.e.setup(sv.ctx); if (warm_g) sv.e.warm_graphs();
-    if (sv.long_from) { sv.lr = std::make_unique<m5::LongRead>(sv.e); if (!sv.lr->prepare(std::min(sv.ctx, 32768))) { fprintf(stderr, "[serve] --long-read needs the release's formats, the experts' places in one block and in locked host memory: left off\n"); sv.lr.reset(); } else sv.lr->warm(); }
+    if (sv.long_from) { sv.lr = std::make_unique<m5::LongRead>(sv.e); if (!sv.lr->prepare(std::min(sv.ctx, 32768))) { fprintf(stderr, "[serve] --long-read needs the release's formats, the experts' places in one block and in locked host memory: left off\n"); sv.lr.reset(); } else { sv.lr->warm(); fprintf(stderr, "[serve] prompts of %d tokens or more are read in wide pieces\n", sv.long_from); } }
     fprintf(stderr, "[serve] ready in %.1f s: one request at a time, context %d\n", ms(t0, clk::now()) / 1e3, sv.ctx);
     if (!script.empty()) {
         std::ifstream f(script); std::string line; int n = 0;
