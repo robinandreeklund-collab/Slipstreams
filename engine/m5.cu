@@ -2908,12 +2908,19 @@ struct Engine {
     double cw[5] = {0, 6.5, 7.4, 0, 10.7}, cdraft = 1.0, cqm[3] = {.62, .52, .45};   // ms a window of 1, 2, 4 rows; a draft step; the mean acceptance a depth
     double cpq[4] = {.6, .6, .6, .6}, cpn[4] = {};          // the copy: how often its token stood, by the match's length (<8, <16, <32, more)
     long long sp_rounds = 0, sp_words = 0, sp_win[5] = {}, sp_copy = 0, sp_copy_words = 0, sp_drafts = 0; double sp_tdraft = 0, sp_tver = 0, sp_thist = 0;
+    // A round's time in parts (ms), each part waited for on its own: the drafter's steps, the screened head (its pick
+    // to the host), the window's batch, its head (a product and the logits to the host a row), the pick on the host,
+    // the drafter's rows, and the rest (the host between them).
+    struct SpRound { int L, n, k; double t[8]; };            // t: steps, screen, batch, head, pick, rows, rest, all
+    std::vector<SpRound> sp_rec; double spt[8] = {}, sp_acc[8] = {};
+    double sp_clock() const { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() * 1e3; }
     static int spbin(const double *edge, float c) { int b = 0; while (b < SPB - 1 && c >= edge[b + 1]) ++b; return b; }
     // The batch of n tokens read as a round, the trunk's pick after each into chosen (index of the draw: position + 2).
     template <class F> int verify_pick(const int *tok, int n, int *chosen, F &&pick) {
         if (round_pos != n_seen || n < 2 || n > bVR || (n & (n - 1))) die("verify: mark() first, and 2 or 4 tokens");
-        const int L = n_seen; snapping = true; step_batch(tok, n, false, false); snapping = false; round_n = n;
-        for (int r = 0; r < n; ++r) { headmul(hf + (size_t)r * nD); CK(cudaStreamSynchronize(sm)); chosen[r] = pick(hlogits, (uint64_t)(L + r + 2)); }
+        const int L = n_seen; double c0 = sp_clock(); snapping = true; step_batch(tok, n, false, false); snapping = false; round_n = n;
+        CK(cudaStreamSynchronize(sm)); double c1 = sp_clock(); spt[2] += c1 - c0;
+        for (int r = 0; r < n; ++r) { headmul(hf + (size_t)r * nD); CK(cudaStreamSynchronize(sm)); c0 = sp_clock(); spt[3] += c0 - c1; chosen[r] = pick(hlogits, (uint64_t)(L + r + 2)); c1 = sp_clock(); spt[4] += c1 - c0; }
         int k = 1; while (k < n && chosen[k - 1] == tok[k]) ++k;
         return k;
     }
@@ -2938,6 +2945,7 @@ struct Engine {
         int a = pick(hlogits, (uint64_t)(n_seen + 1)); if (!put(a)) return;
         while (true) {
             const int L = n_seen;                            // the anchor a is at position L; the trunk has read 0 .. L - 1
+            const double r0 = sp_clock(); if (sp_rec.empty()) for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i];
             if (L + bVR + 1 >= ctx) die("--spec: the context of %d is full", ctx);
             int tok[bVR] = {a}, n = 0, plen = 0, pc[bVR]; float conf[3] = {0, 0, 0}; bool copy = false;
             // the copy: where the text's last tokens stood before, the three after them
@@ -2953,8 +2961,9 @@ struct Engine {
             if (!copy && spec_fixed != 0) {                  // the drafter, a step at a time, as long as more drafts pay
                 double t = tnow(); const float *in = mstate; int want = spec_fixed > 0 ? spec_fixed : 3;
                 for (int j = 0; j < want; ++j) {
-                    float *o = mout + (size_t)(j & 1) * nD; mtp_step(in, tok[j], L - 1 + j, true, o); in = o; row_done = true;
-                    tok[j + 1] = head_screen(o, &conf[j], nullptr); ++sp_drafts; n = j + 1;
+                    float *o = mout + (size_t)(j & 1) * nD; double c0 = sp_clock(); mtp_step(in, tok[j], L - 1 + j, true, o); in = o; row_done = true;
+                    CK(cudaStreamSynchronize(sm)); double c1 = sp_clock(); spt[0] += c1 - c0;
+                    tok[j + 1] = head_screen(o, &conf[j], nullptr); ++sp_drafts; n = j + 1; spt[1] += sp_clock() - c1;
                     if (spec_fixed > 0 || j == 2) continue;
                     if (j == 0) {                            // one draft made: stop at 0 or 1, or go on to 3
                         const double q1 = spq[0][spbin(spb_edge, conf[0])];
@@ -2973,7 +2982,7 @@ struct Engine {
             }
             // the round: the anchor and n drafts
             int chosen[bVR], k = 1; const double tv = tnow();
-            if (n == 0) { step(a, true); chosen[0] = pick(hlogits, (uint64_t)(L + 2)); }
+            if (n == 0) { double c0 = sp_clock(); step(a, true); CK(cudaStreamSynchronize(sm)); double c1 = sp_clock(); spt[2] += c1 - c0; chosen[0] = pick(hlogits, (uint64_t)(L + 2)); spt[4] += sp_clock() - c1; }
             else { mark(); k = verify_pick(tok, n + 1, chosen, pick); keep(k); }
             const double dv = ms(tv); const int w = n + 1; cw[w] = 0.9 * cw[w] + 0.1 * dv; sp_tver += dv; ++sp_win[w]; ++sp_rounds; sp_words += k;
             // what stood: the tables count on
@@ -2985,10 +2994,12 @@ struct Engine {
             }
             if (spec_log) fprintf(stderr, "m5: spec round at %d: %s %d drafts, %d stood, conf %.2f %.2f %.2f, %.2f ms\n", L, copy ? "copy" : "mtp", n, k - 1, conf[0], conf[1], conf[2], dv);
             // the drafter's rows of the read positions from the trunk's states (its own steps wrote some from its own)
-            const double th = tnow();
+            const double th = tnow(); const double c0 = sp_clock();
             if (!row_done) mtp_step(mstate, a, L - 1, false, mout + nD);
             for (int r = 0; r + 1 < k; ++r) mtp_step(hf + (size_t)r * nD, tok[r + 1], L + r, false, mout + nD);
-            CK(cudaMemcpyAsync(mstate, hf + (size_t)(k - 1) * nD, nD * sizeof(float), cudaMemcpyDeviceToDevice, sm)); sp_thist += ms(th);
+            CK(cudaMemcpyAsync(mstate, hf + (size_t)(k - 1) * nD, nD * sizeof(float), cudaMemcpyDeviceToDevice, sm)); CK(cudaStreamSynchronize(sm)); spt[5] += sp_clock() - c0; sp_thist += ms(th);
+            { SpRound q; q.L = L; q.n = n; q.k = k; for (int i = 0; i < 6; ++i) q.t[i] = spt[i] - sp_acc[i]; q.t[7] = sp_clock() - r0; double sum = 0; for (int i = 0; i < 6; ++i) sum += q.t[i]; q.t[6] = q.t[7] - sum;
+              for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i]; sp_rec.push_back(q); }
             for (int r = 1; r < k; ++r) if (!put(tok[r])) return;
             a = chosen[k - 1]; if (!put(a)) return;
         }
@@ -3144,6 +3155,16 @@ int main(int argc, char **argv) {
         e.spec_write(prompt, greedy, stop_end, pick, out, at, tp);
         fprintf(stderr, "m5: spec: %lld rounds, %lld words (%.2f a round); windows of 1, 2, 4: %lld, %lld, %lld; the copy %lld rounds, %lld words; %lld drafts; ms a round: drafting %.2f, the window %.2f, the drafter's rows %.2f\n",
             e.sp_rounds, e.sp_words, (double)e.sp_words / std::max(e.sp_rounds, 1LL), e.sp_win[1], e.sp_win[2], e.sp_win[4], e.sp_copy, e.sp_copy_words, e.sp_drafts, e.sp_tdraft / std::max(e.sp_rounds, 1LL), e.sp_tver / std::max(e.sp_rounds, 1LL), e.sp_thist / std::max(e.sp_rounds, 1LL));
+        if (!e.sp_rec.empty()) {                               // ms a round in parts, over all and by fifths of the rounds
+            static const char *pn[8] = {"drafter steps", "screened head", "window batch", "window head", "host pick", "drafter rows", "rest", "all"};
+            const size_t R = e.sp_rec.size();
+            for (int f = -1; f < 5; ++f) {
+                const size_t a0 = f < 0 ? 0 : R * f / 5, a1 = f < 0 ? R : R * (f + 1) / 5; if (a1 <= a0) continue; double t[8] = {}, w = 0;
+                for (size_t i = a0; i < a1; ++i) { for (int c = 0; c < 8; ++c) t[c] += e.sp_rec[i].t[c]; w += e.sp_rec[i].k; }
+                fprintf(stderr, "m5: spec, ms a round, %s (positions %d to %d, %.2f words a round, %.1f tokens/s):", f < 0 ? "all" : "a fifth", e.sp_rec[a0].L, e.sp_rec[a1 - 1].L, w / (a1 - a0), 1e3 * w / t[7]);
+                for (int c = 0; c < 8; ++c) fprintf(stderr, " %s %.2f%s", pn[c], t[c] / (a1 - a0), c < 7 ? "," : "\n");
+            }
+        }
         fprintf(stderr, "m5: spec: the windows' cost at the end, ms: 1 %.2f, 2 %.2f, 4 %.2f; a draft step %.2f\n", e.cw[1], e.cw[2], e.cw[4], e.cdraft);
         greedy = 0;                                          // the loop below writes nothing more
     }
