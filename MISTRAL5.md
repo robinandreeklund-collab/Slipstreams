@@ -320,6 +320,31 @@ with all 16 queries. The softmax is a launch of its own, and the values are mixe
 | Writing 100 tokens after a prompt of 1,824 | 85.9 tokens/s (step 9: 74.3; forecasts 86 to 92 and 75 to 82) |
 | Reading the prompt of 1,824 tokens | 92.3 tokens/s (step 9: 85.2) |
 
+### Step 11: over HTTP, one request at a time (2026-12-20, 09:36 to 09:38)
+
+`engine/serve_m5.cu` is the engine of `m5.cu` as it is, behind the network thread, the JSON reader, the tokenizer and
+the chat protocol the other servers use (`net.h`, `json.h`, `tok.h`, `chat_m5.h`): `/v1/completions`,
+`/v1/chat/completions`, streamed or whole, `/health`, `/v1/models`, `/v1/info`. A reply's thinking goes out as
+`reasoning_content`, its text as `content`, its tool calls as they are written. Greedy unless a temperature above
+zero is named; then the host draws from the logits. Every prompt is read from its first token; a request that
+arrives while another is written waits. `m5.cu` got a reset for a new text and nothing else.
+
+    nvcc -O3 -std=c++17 -arch=sm_120 -fmad=false -DM5_FLOAT_SUMS <flags from m5-dims.txt> -I engine -o engine\serve-m5.exe engine\serve_m5.cu
+    serve-m5.exe <packed dir> [port] [--expert-use <file>]
+
+| Check | Result |
+|---|---|
+| The command built from the same source, 912 tokens, rounding on | the bits of step 10 |
+| The server without a network (`--ids`), four prompts, 64 tokens | the command's tokens, all four |
+| Over HTTP, the same four twice | the same text both times |
+| Writing over HTTP, 64 tokens, the server's clock | a prompt's first time 89.6, 76.2, 83.4, 81.1 tokens/s; its second time 100.6 to 101.4 (forecast 88 to 92: missed both ways) |
+| First token, 24 to 28 prompt tokens, the server's clock | 243 to 430 ms the first time, 209 to 263 ms the second; 6 prompt tokens: 70 and 54 ms (forecast 330 to 450: too high but for the very first request) |
+| A client's clock, started once the connection is up | 10 to 12 ms above the server's |
+| Ready after start | 21.6 and 22.8 s |
+
+A prompt's second time brings no expert to the card: 100 tokens/s is the speed without that, not a gain. The
+command's 92 lies between for the same reason.
+
 ### Where it stands (2026-12-20, 04:35)
 
 | | |

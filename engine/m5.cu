@@ -1331,6 +1331,12 @@ struct Engine {
         bench1("head", 1, tot, [&] { mul(head, hf, logits, false); });
         fprintf(stderr, "m5: bench, the kernels of a token in all: %.2f ms\n", tot);
     }
+    // A new text: what the tokens before left behind is put away. The keys and values need nothing, a position is
+    // written before it is read; the experts keep their places.
+    void reset() {
+        for (Block &B : blocks) if (B.gdp) { CK(cudaMemsetAsync(B.hist, 0, (size_t)(gCONV - 1) * gC * sizeof(float), sm)); CK(cudaMemsetAsync(B.S, 0, (size_t)gH * gV * gK * sizeof(float), sm)); }
+        n_seen = 0; have_mask = false; abucket = 256;
+    }
     // The tokens `ids`, continuing after everything given before; the logits of the last one are left in hlogits.
     void forward(const std::vector<int> &ids, const std::string &dump_dir, bool all_logits) {
         if (!dump_dir.empty()) dumps.begin(dump_dir);
@@ -1340,6 +1346,7 @@ struct Engine {
 };
 }  // namespace m5
 
+#ifndef M5_NO_MAIN
 int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
@@ -1413,3 +1420,4 @@ int main(int argc, char **argv) {
     fprintf(stderr, "m5: loaded in %.1f s, %d tokens in %.1f s\n", std::chrono::duration<double>(t1 - t0).count(), e.n_seen, std::chrono::duration<double>(t2 - t1).count());
     return 0;
 }
+#endif
