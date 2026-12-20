@@ -37,6 +37,8 @@ struct LongRead {
     // good until the next piece; called before the last logits are asked for. Unset it costs nothing.
     std::function<void(const uint16_t *rows, int p0, int P)> last_rows;
     explicit LongRead(Engine &en) : e(en), sm(en.sm) {}
+    // the room for a step's scores, 1,024 x 16,384 floats (64 MB: a step of 256 positions at 64K, inside L2); M5_SCB=2 doubles it
+    static size_t scb() { const int m = getenv("M5_SCB") ? std::max(1, atoi(getenv("M5_SCB"))) : 1; return (size_t)1024 * 16384 * m; }
     static unsigned g256(size_t n) { return (unsigned)((n + 255) / 256); }
     size_t layout(uint8_t *base) {
         size_t at = 0, top = 0; const size_t R = cap, N = reach, X = R * mEK; const auto a = [&](auto *&p, size_t n) { p = (std::remove_reference_t<decltype(p)>)(base + at); at += (n * sizeof *p + 4095) / 4096 * 4096; top = std::max(top, at); };
@@ -44,7 +46,7 @@ struct LongRead {
         a(lg, R * mE); a(wt, X); a(ix, X); a(count, (size_t)mE * groups_of(cap)); a(tot, mE); a(start, mE); a(pos, X); a(seat, X); a(tin, most); a(tout, most);
         const size_t from = at;                              // from here a mixer and the experts after it take turns
         a(qkv, (size_t)Q * gC); a(cv, (size_t)Q * gC); a(gate, (size_t)Q * gOUT); a(two, (size_t)Q * bR); a(dec, (size_t)Q * gH); a(bet, (size_t)Q * gH * gHH); a(go, (size_t)Q * gOUT); a(co, gdp_coefs(Q)); a(gy, (size_t)Q * gOUT * 2); a(gys, (size_t)Q * gOUT / 32);
-        at = from; a(af, R * aOUT); a(xf, R * nD); a(wi, R * iH); a(sc, (size_t)1024 * 16384); a(qh, R * aOUT); a(Kh, N * aHD); a(Vh, N * aHD); a(Ih, N * iD); a(I8, N * iD); a(S8, N); a(iqh, R * iH * iD); a(oh, R * aOUT); a(ids, R * aTOPK); a(o8, R * aOUT); a(o8s, R * aOUT / 128);
+        at = from; a(af, R * aOUT); a(xf, R * nD); a(wi, R * iH); a(sc, scb()); a(qh, R * aOUT); a(Kh, N * aHD); a(Vh, N * aHD); a(Ih, N * iD); a(I8, N * iD); a(S8, N); a(iqh, R * iH * iD); a(oh, R * aOUT); a(ids, R * aTOPK); a(o8, R * aOUT); a(o8s, R * aOUT / 128);
         at = from; a(hid, std::max(X * mEH, R * fFF)); a(hids, std::max(X * mEH, R * fFF) / 128); a(yx, X * mEL); a(z, R * mEL); a(lat, R * mEL); a(lats, R * mEL / 128);
         return top;
     }
@@ -162,7 +164,7 @@ struct LongRead {
             if (ik8) k_ik8<<<(N + 7) / 8, 256, 0, sm>>>(B.IK, I8, S8, N); else from_kept(B.IK, Ih, iD, N);
             times(iw, xh, nullptr, af, bR, 0, P, true); k_columns<<<g256((size_t)P * iH), 256, 0, sm>>>(af, bR, 0, iH, e.iscale, wi, P);
             k_lnorm<<<P, 256, 0, sm>>>(xf, B.iqn_w, B.iqn_b, xf, nD, ieps, 1); k_quant8<<<g256(D / 4), 256, 0, sm>>>(xf, y, ys, D); times(B.iq, y, ys, af, iH * iD, 0, P, true); k_kvw<<<(unsigned)(((size_t)P * iH + 7) / 8), 256, 0, sm>>>(af, iqh, (size_t)P * iH);
-            at(S_AIN); const int stride = (N + 31) / 32 * 32, step = std::max(16, std::min(1024, 1024 * 16384 / stride / 16 * 16));
+            at(S_AIN); const int stride = (N + 31) / 32 * 32, step = std::max(16, std::min(1024, (int)(scb() / stride / 16 * 16)));
             for (int a = 0; a < P; a += step) {
                 const int n = std::min(step, P - a); if (p0 + a + n <= aTOPK) continue;
                 { const dim3 gr((p0 + a + n + AKEYS - 1) / AKEYS, (n + isc - 1) / isc); const uint16_t *qa = iqh + (size_t)a * iH * iD; const float *wa = wi + (size_t)a * iH;
