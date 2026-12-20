@@ -1767,7 +1767,7 @@ struct Engine {
     // --step: a token's write into the streams waits for the read that follows it, and the two go in one launch (k_step).
     // The write is issued by itself (k_write, the same operations) wherever a stored graph begins or ends, so that a
     // graph never leaves a write to the host's memory of it, and before anything else that touches the streams.
-    bool rstep = false; const float *pend_u = nullptr; FS pend_wr = {}, pend_ret = {}; long long nstep = 0;
+    bool rstep = true; const float *pend_u = nullptr; FS pend_wr = {}, pend_ret = {}; long long nstep = 0;
     bool step_on() const { return rstep && !merge && dumps.light() && !timing; }
     void wflush() { if (pend_u) { k_write<<<grid(nD), BT, 0, sm>>>(st, pend_u, pend_wr, pend_ret, bf); pend_u = nullptr; } }
     void write(const float *uu, FS wr, FS ret) {
@@ -2402,7 +2402,8 @@ int main(int argc, char **argv) {
         else if (a == "--expert-cache-gb" && i + 1 < argc) e.ecache_gb = atof(argv[++i]);
         else if (a == "--lock-experts") e.lock_experts = true;
         else if (a == "--row") row = true;                   // the token's kernels in one row and the host's choice of experts: what the default is checked against
-        else if (a == "--step") e.rstep = true;              // the waiting write and the reads after it in one launch
+        else if (a == "--step") e.rstep = true;              // the default since step 21
+        else if (a == "--no-step") e.rstep = false;          // the write, the reads and the norms each a launch: what the default is checked against
         else if (a == "--map-experts") e.lock_experts = e.map_experts = true;
         else if (a == "--card-experts") e.lock_experts = e.map_experts = e.card_experts = true;
         else if (a == "--gdp-record" && i + 2 < argc) { e.grec_prefix = argv[++i]; for (const char *c = argv[++i]; *c;) { Engine::GRec g; g.ord = (int)strtol(c, (char **)&c, 10); e.grec.push_back(g); if (*c == ',') ++c; else if (*c) break; } e.graphs = false; e.batch = false; }
