@@ -15,6 +15,8 @@
 //                  pack was made from, which the pack records
 //   --expert-cache-gb g  how much of the card the routed experts may take (default: what is free less 2 GB; 0: none,
 //                  every chosen expert is copied from the release's files, as the first version did)
+//   --lock-experts   a page-locked copy in host memory of every routed expert (48 GB), read at the start
+//   --expert-use f   a record of how often each expert is chosen: read to fill the card at the start, written at the end
 //   --time         where the time of a token goes, by stage (each stage then waits for the card)
 //   --verify       CRC-32 of every blob of m5.bin before it is used
 //
@@ -55,6 +57,8 @@
 #endif
 #include <windows.h>
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -297,6 +301,64 @@ __global__ void k_lin(int kind, const uint8_t *W, const uint8_t *SC, int rows, i
     }
     a = block_sum_t<lin_t>(a, sh);
     if (t == 0) y[r] = bf16r((float)a, bf);
+}
+
+// A token's routed experts in two kernels instead of five launches an expert. The arithmetic is k_lin's, k_relu2's,
+// k_mxfp8's and k_axpy's, value for value and in the same order of additions, so the result has the same bits.
+struct EP { const uint8_t *p[mEK]; float w[mEK]; };          // the experts in the order of their index, and their weights
+// h = Q(R(relu2(W1 z))) for every chosen expert: one thread per hidden row, one block per 32 rows (a quantisation group).
+// The row's sum is taken as k_lin takes it with BT threads: BT strided partial sums, added in the order of the thread.
+__global__ void k_exp1(EP ep, const float *z, float *h, int bf, int aq) {
+    __shared__ float v[32];
+    const int k = blockIdx.x / (mEH / 32), r = (blockIdx.x % (mEH / 32)) * 32 + threadIdx.x;
+    const uint8_t *w = ep.p[k] + (size_t)r * (mEL / 2), *sc = ep.p[k] + e1c + (size_t)r * (mEL / 32);
+    lin_t a = 0;
+    for (int t = 0; t < BT; ++t) {
+        lin_t part = 0;
+        for (int c = t; c < mEL; c += BT) {
+            const uint32_t byte = w[c >> 1], code = (c & 1) ? byte >> 4 : byte & 15u;
+            part += (lin_t)(e2m1_val(code) * e8m0_val(sc[c >> 5])) * (lin_t)z[c];
+        }
+        a += part;
+    }
+    const float tn = (float)tanh((double)((float)a / clampc));
+    float y = clampc * tn;
+    y = y > 0 ? y : 0.0f;
+    y = bf16r(y * y, bf);
+    if (aq) {
+        v[threadIdx.x] = y;
+        __syncthreads();
+        float amax = 0;
+        for (int i = 0; i < 32; ++i) amax = fmaxf(amax, fabsf(v[i]));
+        if (!(amax > 0)) y = 0;
+        else {
+            const float pp = amax * bitsf(0x3b124925u);
+            int e; const float m = frexpf(pp, &e);
+            int ex = m > 0.5f ? e : e - 1;
+            ex = ex < -127 ? -127 : ex > 127 ? 127 : ex;
+            const float s = ldexpf(1.0f, ex);
+            y = e4m3_rne(y / s) * s;
+        }
+    }
+    h[(size_t)k * mEH + r] = y;
+}
+// r = sum over the experts, in the order of their index, of (W2 h) * weight: one block per latent row.
+__global__ void k_exp2(EP ep, const float *h, float *r) {
+    __shared__ lin_t sh[BT];
+    const int row = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
+    float acc = 0;
+    for (int k = 0; k < mEK; ++k) {
+        const uint8_t *w = ep.p[k] + e1c + e1s + (size_t)row * (mEH / 2), *sc = ep.p[k] + e1c + e1s + e2c + (size_t)row * (mEH / 32);
+        const float *x = h + (size_t)k * mEH;
+        lin_t a = 0;
+        for (int c = t; c < mEH; c += bd) {
+            const uint32_t byte = w[c >> 1], code = (c & 1) ? byte >> 4 : byte & 15u;
+            a += (lin_t)(e2m1_val(code) * e8m0_val(sc[c >> 5])) * (lin_t)x[c];
+        }
+        a = block_sum_t<lin_t>(a, sh);
+        acc = acc + (float)a * ep.w[k];
+    }
+    if (t == 0) r[row] = acc;
 }
 
 // ---------------------------------------------------------------- kernels: feed-forward pieces
@@ -600,13 +662,18 @@ struct Engine {
     // scratch on the card
     float *st, *x, *shc, *y, *u, *u2, *tq, *qkv, *cv, *gate, *dec, *bet, *go, *gy, *aq, *ak, *av, *ao, *scores, *qin, *iqb, *iqs, *ikb, *iwb, *ilog,
         *h1, *rl, *z, *zq, *eh, *eh2, *ey, *r, *rn, *routed, *shared, *hf, *logits;
-    uint8_t *mask, *ew;
+    uint8_t *mask, *ew; float *ehall;
     // The routed experts that are on the card: per expert layer `ecap` places, each one expert's four parts. A chosen
     // expert that has no place takes the one used longest ago (never one the same token already uses). The numbers do
     // not depend on what is cached: a place holds the release's bytes, wherever they were read.
     int ecap = 0, ecap_max = 1 << 30; double ecache_gb = -1, ereserve_gb = 2.0;      // --expert-cache-gb: -1 what the card has free, 0 none
     std::vector<uint8_t *> epool; std::vector<std::vector<int>> eplace, eowner; std::vector<std::vector<long long>> eused;
     long long eclock = 0, ehit = 0, emiss = 0;
+    // --lock-experts: a page-locked copy of every routed expert in host memory, read at the start by a few threads, so
+    // that a later trip to the card goes at the speed of the bus and not of a mapped file. --expert-use <file>: how
+    // often each expert has been chosen, read at the start to fill the places with the most used and written at the end.
+    bool lock_experts = false; std::vector<uint8_t *> elock; std::vector<std::vector<uint8_t>> ehave;
+    std::string use_file; std::vector<std::vector<uint64_t>> euse;
     uint8_t *expert_place(int layer, int e) {
         if (!ecap) return nullptr;
         int &pl = eplace[layer][e];
@@ -777,11 +844,34 @@ struct Engine {
     // (the slot becomes a place in a table that outlives the token) and where the host-side path branches off.
     void expert_to_card(const ELayer &l, int e, uint8_t *slot) {
         const ERec &x = experts[l.first + e]; const size_t want[4] = {e1c, e1s, e2c, e2s}; size_t at = 0;
+        const int li = (int)(&l - layers.data());
+        uint8_t *host = lock_experts && li < (int)elock.size() && elock[li] ? elock[li] + (size_t)e * eBYTES : nullptr;
+        if (host && ehave[li][e]) { CK(cudaMemcpy(slot, host, eBYTES, cudaMemcpyHostToDevice)); return; }
         for (int k = 0; k < 4; ++k) {
             const Map &m = shard(x.shard[k]);
             if (x.bytes[k] != want[k] || x.off[k] + x.bytes[k] > m.n) die("%s expert %d: part %d is not where the pack says", l.prefix.c_str(), e, k);
-            CK(cudaMemcpy(slot + at, m.p + x.off[k], want[k], cudaMemcpyHostToDevice)); at += want[k];
+            if (host) memcpy(host + at, m.p + x.off[k], want[k]);
+            else CK(cudaMemcpy(slot + at, m.p + x.off[k], want[k], cudaMemcpyHostToDevice));
+            at += want[k];
         }
+        if (host) { ehave[li][e] = 1; CK(cudaMemcpy(slot, host, eBYTES, cudaMemcpyHostToDevice)); }
+    }
+    void use_read() {
+        euse.assign(layers.size(), std::vector<uint64_t>(mE, 0));
+        if (use_file.empty()) return;
+        FILE *f = fopen(use_file.c_str(), "rb"); if (!f) return;
+        uint32_t head[4] = {0, 0, 0, 0}; bool ok = fread(head, 4, 4, f) == 4 && head[0] == 0x5535454du && head[1] == 1 && head[2] == layers.size() && head[3] == (uint32_t)mE;
+        for (size_t i = 0; ok && i < layers.size(); ++i) ok = fread(euse[i].data(), 8, mE, f) == (size_t)mE;
+        fclose(f);
+        if (!ok) { fprintf(stderr, "m5: %s is not this model's record of expert use; starting an empty one\n", use_file.c_str()); euse.assign(layers.size(), std::vector<uint64_t>(mE, 0)); }
+    }
+    void use_write() {
+        if (use_file.empty()) return;
+        const std::string tmp = use_file + ".tmp"; FILE *f = fopen(tmp.c_str(), "wb"); if (!f) return;
+        const uint32_t head[4] = {0x5535454du, 1, (uint32_t)layers.size(), (uint32_t)mE}; bool ok = fwrite(head, 4, 4, f) == 4;
+        for (size_t i = 0; ok && i < layers.size(); ++i) ok = fwrite(euse[i].data(), 8, mE, f) == (size_t)mE;
+        ok = fclose(f) == 0 && ok;
+        if (ok) MoveFileExA(tmp.c_str(), use_file.c_str(), MOVEFILE_REPLACE_EXISTING); else DeleteFileA(tmp.c_str());
     }
 
     void setup(int context) {
@@ -799,7 +889,7 @@ struct Engine {
         aq = card<float>(aOUT); ak = card<float>(aHD); av = card<float>(aHD); ao = card<float>(aOUT); scores = card<float>((size_t)aQH * ctx); mask = card<uint8_t>(ctx);
         qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(iD); iwb = card<float>(iH); ilog = card<float>(ctx);
         rl = card<float>(mE); z = card<float>(mEL); zq = card<float>(mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(mEL); rn = card<float>(mEL);
-        routed = card<float>(nD); shared = card<float>(nD); hf = card<float>(nD); logits = card<float>(nV); ew = card<uint8_t>((size_t)mEK * eBYTES);
+        routed = card<float>(nD); shared = card<float>(nD); hf = card<float>(nD); logits = card<float>(nV); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>((size_t)mEK * mEH);
         hlogits.resize(nV);
         for (Block &B : blocks) {
             if (B.gdp) { B.hist = card<float>((size_t)(gCONV - 1) * gC, true); B.S = card<float>((size_t)gH * gV * gK, true); }
@@ -818,6 +908,41 @@ struct Engine {
                 }
                 fprintf(stderr, "m5: %d of %d experts a layer have a place on the card (%.2f GB in %d layers)\n", ecap, mE, (double)ecap * used_layers * eBYTES / 1e9, used_layers);
             }
+        }
+        use_read();
+        if (lock_experts) {
+            elock.assign(layers.size(), nullptr); ehave.assign(layers.size(), {});
+            for (const Block &B : blocks) if (B.ffn == 2) {
+                void *h = nullptr;
+                if (cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocDefault) != cudaSuccess) { (void)cudaGetLastError(); fprintf(stderr, "m5: no page-locked memory for the experts of %s; they come from the mapped file\n", layers[B.layer].prefix.c_str()); continue; }
+                elock[B.layer] = (uint8_t *)h; ehave[B.layer].assign(mE, 0);
+            }
+            // filled now, by a few threads: a token must not wait for a mapped file
+            const auto f0 = std::chrono::steady_clock::now();
+            for (uint32_t i = 0; i < shards.size(); ++i) (void)shard(i);
+            std::vector<std::pair<int, int>> todo;
+            for (const Block &B : blocks) if (B.ffn == 2 && elock[B.layer]) for (int e = 0; e < mE; ++e) todo.push_back({B.layer, e});
+            std::atomic<size_t> next{0}; std::vector<std::thread> th;
+            for (int t = 0; t < 8; ++t) th.emplace_back([&] {
+                for (size_t i; (i = next.fetch_add(1)) < todo.size();) {
+                    const int li = todo[i].first, e = todo[i].second; const ERec &x = experts[layers[li].first + e];
+                    const size_t want[4] = {e1c, e1s, e2c, e2s}; size_t at = 0; bool ok = true;
+                    for (int k = 0; k < 4; ++k) { const Map &m = shards[x.shard[k]].map; ok = ok && x.bytes[k] == want[k] && x.off[k] + x.bytes[k] <= m.n; if (ok) memcpy(elock[li] + (size_t)e * eBYTES + at, m.p + x.off[k], want[k]); at += want[k]; }
+                    ehave[li][e] = ok;                           // a part out of place is reported when the expert is used
+                }
+            });
+            for (std::thread &t : th) t.join();
+            fprintf(stderr, "m5: %zu experts page-locked in host memory (%.1f GB) in %.1f s\n", todo.size(), (double)todo.size() * eBYTES / 1e9, std::chrono::duration<double>(std::chrono::steady_clock::now() - f0).count());
+        }
+        if (ecap && !use_file.empty()) {                     // the places start with the most used, the most used of all touched last
+            long long n = 0;
+            for (const Block &B : blocks) if (B.ffn == 2) {
+                std::vector<int> ix(mE); for (int e = 0; e < mE; ++e) ix[e] = e;
+                std::stable_sort(ix.begin(), ix.end(), [&](int a, int b) { return euse[B.layer][a] > euse[B.layer][b]; });
+                for (int k = ecap - 1; k >= 0; --k) if (euse[B.layer][ix[k]]) { ++eclock; (void)expert_place(B.layer, ix[k]); ++n; }
+            }
+            eclock += 1; ehit = emiss = 0;
+            if (n) fprintf(stderr, "m5: %lld experts put on the card from the record of use\n", n);
         }
     }
 
@@ -906,19 +1031,17 @@ struct Engine {
         std::sort(order, order + mEK, [&](int a, int b) { return ix[a] < ix[b]; });
         CK(cudaMemset(r, 0, mEL * sizeof(float))); tk(T_ROUTE);
         ++eclock;
+        EP ep;
         for (int k = 0; k < mEK; ++k) {
+            ++euse[B.layer][ix[order[k]]];
             uint8_t *slot = expert_place(B.layer, ix[order[k]]);
             if (!slot) { slot = ew + (size_t)k * eBYTES; expert_to_card(l, ix[order[k]], slot); }
-            tk(T_BRING);
-            Lin w1, w2;
-            w1.kind = W_MXFP4; w1.rows = mEH; w1.cols = mEL; w1.w = slot; w1.sc = slot + e1c;
-            w2.kind = W_MXFP4; w2.rows = mEL; w2.cols = mEH; w2.w = slot + e1c + e1s; w2.sc = slot + e1c + e1s + e2c;
-            mul(w1, zq, eh, false);
-            k_relu2<<<grid(mEH), BT>>>(eh, eh, mEH, bf);
-            if (act_quant) k_mxfp8<<<grid(mEH / 32), BT>>>(eh, eh2, mEH);            // the hidden activations are quantised again before w2
-            mul(w2, act_quant ? eh2 : eh, ey, false);
-            k_axpy<<<grid(mEL), BT>>>(r, ey, wt[order[k]], mEL); tk(T_EXPERT);
+            ep.p[k] = slot; ep.w[k] = wt[order[k]];
         }
+        tk(T_BRING);
+        k_exp1<<<mEK * (mEH / 32), 32>>>(ep, zq, ehall, bf, act_quant);   // the hidden activations are quantised again before w2
+        k_exp2<<<mEL, BT>>>(ep, ehall, r);
+        tk(T_EXPERT);
         k_rms<<<1, BT>>>(r, B.rnorm, rn, mEL, eps, bf);      // rounds its input to BF16 first, as the reference rounds the sum
         mul(B.up, rn, routed, true); tk(T_ROUTE);
         dense(B, y, shared); tk(T_SHARED);
@@ -997,6 +1120,8 @@ int main(int argc, char **argv) {
         else if (a == "--verify") verify = true;
         else if (a == "--time") e.timing = true;
         else if (a == "--expert-cache-gb" && i + 1 < argc) e.ecache_gb = atof(argv[++i]);
+        else if (a == "--lock-experts") e.lock_experts = true;
+        else if (a == "--expert-use" && i + 1 < argc) e.use_file = argv[++i];
         else if (a == "--expert-places" && i + 1 < argc) e.ecap_max = atoi(argv[++i]);   // at most this many a layer (to test the replacement)
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
     }
@@ -1023,6 +1148,7 @@ int main(int argc, char **argv) {
         std::chrono::duration<double>(tp - t1).count(), prompt.size() / std::chrono::duration<double>(tp - t1).count(), std::chrono::duration<double>(tp - t0).count() + at[0], (int)at.size() - 1, at.back() - at[0], (at.size() - 1) / (at.back() - at[0]));
     if (e.timing) { static const char *nm[Engine::T_N] = {"gdp", "attention", "dense ffn", "router and projections", "experts to the card", "expert products", "shared expert", "head", "rest"}; double all = 0; for (const double v : e.tsum) all += v;
         for (int c = 0; c < Engine::T_N; ++c) fprintf(stderr, "m5: %-24s %8.3f s  %5.1f %%  %7.2f ms a token\n", nm[c], e.tsum[c], 100 * e.tsum[c] / all, 1e3 * e.tsum[c] / e.n_seen); }
+    e.use_write();
     if (e.ehit + e.emiss) fprintf(stderr, "m5: experts: %lld chosen, %lld brought to the card (%.1f %%)\n", e.ehit + e.emiss, e.emiss, 100.0 * e.emiss / (e.ehit + e.emiss));
     fprintf(stderr, "m5: loaded in %.1f s, %d tokens in %.1f s\n", std::chrono::duration<double>(t1 - t0).count(), e.n_seen, std::chrono::duration<double>(t2 - t1).count());
     return 0;

@@ -175,6 +175,26 @@ A token's 102 ms now: experts to the card 58 (19.5 % of the choices in a 92-toke
 cache, 1.06 ms an expert, which is 3.1 GB/s from the mapped files), expert products 19, GDP 10, routers 4,
 attention 3, shared experts 2, head 1, rest 5. Over the 912-token text 9.9 % of the choices are brought over.
 
+### Steps 2 and 3: experts page-locked in host memory, the card filled at the start, a token's experts in two kernels (2026-12-20, 01:24 to 01:32)
+
+`--lock-experts` reads every routed expert into page-locked host memory at the start (47.9 GB, 4 to 11 s with 8
+threads); `--expert-use <file>` keeps a record of how often each expert is chosen and fills the card's places from it.
+The ten experts of a token are two kernel launches instead of fifty, with the same order of additions.
+
+| Check | Result |
+|---|---|
+| Tiny model against the reference, rounding off, both builds | 212 tensors within 1e-4, the same greedy tokens |
+| Real model, 912 tokens, rounding on and rounding off | the same bits as step 1, both |
+| The four prompts' output | the same as step 1 |
+| Writing, four prompts, 64 tokens, two rounds | median 20.7 tokens/s, 20.0 to 21.2 (step 1: 12.3; forecast 17 to 28) |
+| Reading a prompt of 24 to 28 tokens | 20 to 21 tokens/s |
+| From start to the first token | 20 to 22 s, of which 19 to 21 s loading (locking the experts and filling the card) |
+| Memory | 30.6 GB on the card at most, 47.9 GB of host memory locked |
+
+A token's 52 ms: expert products 23, GDP 10, rest 7, routers 4, attention 3, shared experts 2, experts to the card
+1.9 (7.5 % of the choices, 0.09 ms an expert: 38 GB/s from locked memory), head 1. Copying a missing expert from
+locked memory is cheap enough; doing its products on the CPU instead is not needed.
+
 ## Commands
 
     python -I tools/make_tok.py <release> <packed>
