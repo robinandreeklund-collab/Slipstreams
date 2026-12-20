@@ -18,7 +18,18 @@
 #define M5_NO_MAIN
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <cuda_fp8.h>
+#include <functional>
 #include "m5.cu"
+namespace m5 {   // --long-read
+#include "m5_prompt.cuh"
+#include "m5_prompt_prod.cuh"
+#include "m5_prompt_rest.cuh"
+#include "m5_prompt_route.cuh"
+#include "m5_prompt_attn.cuh"
+#include "m5_prompt_lend.cuh"
+#include "m5_prompt_pass.cuh"
+}
 struct Samp { float temp, top_p; int top_k; unsigned seed; };   // net.h: what a request says of how to draw
 #include "tok.h"
 #include "json.h"
@@ -32,6 +43,8 @@ static double ms(clk::time_point a, clk::time_point b) { return std::chrono::dur
 struct Server5 {
     Shared sh; Tok tok; m5::Engine e; int ctx = 0; long long ncalls = 0; bool keep_use = true;
     std::vector<Outgoing> pend;
+    std::unique_ptr<m5::LongRead> lr; int long_from = 0, long_way = m5::LongRead::ALL_FIRST;   // --long-read <n>: a prompt of n tokens or more is read by it; --long-close 0, 1, 2: the experts back first, behind the reply, as needed
+    bool read_long(const std::vector<int> &ids) { if (!lr || (int)ids.size() < long_from || !lr->prompt(ids, long_way)) return false; e.logits_host = true; return true; }
 
     struct Run {
         std::shared_ptr<Job> job; std::vector<int> ids; clk::time_point t0, t1; int produced = 0; bool first = true;
@@ -151,7 +164,7 @@ struct Server5 {
         if (job->chat) { std::vector<ChatM5::Stream::Piece> ps; for (int v : job->prefix) st.push(v, ps); }   // a reply the model goes on writing: where it stands, nothing of it sent again
         std::mt19937_64 rng(job->sp.seed);
         e.pick_now = !(job->warm && job->sp.temp > 0.0f);     // a draw with a temperature needs the logits on the host
-        e.reset(); e.forward(job->prompt, "", false);
+        if (lr) lr->refill.stop(e); e.reset(); if (!read_long(job->prompt)) e.forward(job->prompt, "", false);
         const char *why = "length";
         for (;;) {
             const int t = pick(job->sp, job->warm, rng);
@@ -166,6 +179,7 @@ struct Server5 {
             if (eos) { why = "stop"; break; }
             if (r.produced >= job->max_tokens || e.n_seen >= ctx) break;
             if (job->cancelled) { fprintf(stderr, "[serve] %s: the client left after %d tokens\n", job->id.c_str(), r.produced); return; }
+            if (lr) lr->refill.step(e);
             e.forward({t}, "", false);
         }
         if (job->chat) { std::vector<ChatM5::Stream::Piece> ps; st.end(ps); pieces(r, ps); }
@@ -210,6 +224,8 @@ int main(int argc, char **argv) {
         else if (a == "--no-step") sv.e.rstep = false;         // the write, the reads and the norms each a launch
         else if (a == "--merge") sv.e.merge = true;            // the read and the norm as one launch: no quicker
         else if (a == "--gdp-old") sv.e.gdp_rec = false;       // the GDP state kernel with the waits, to set the new one against
+        else if (a == "--long-read" && i + 1 < argc) sv.long_from = std::max(8, atoi(argv[++i]));
+        else if (a == "--long-close" && i + 1 < argc) sv.long_way = std::min(2, std::max(0, atoi(argv[++i])));
         else if (a == "--ids" && i + 1 < argc) script = argv[++i];
         else if (isdigit((unsigned char)a[0])) port = atoi(a.c_str());
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
@@ -225,6 +241,7 @@ int main(int argc, char **argv) {
     const auto t0 = clk::now();
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));
     sv.e.load(argv[1], "", false); sv.e.setup(sv.ctx); if (warm_g) sv.e.warm_graphs();
+    if (sv.long_from) { sv.lr = std::make_unique<m5::LongRead>(sv.e); if (!sv.lr->prepare(std::min(sv.ctx, 16384))) { fprintf(stderr, "[serve] --long-read needs the release's formats, the experts' places in one block and in locked host memory: left off\n"); sv.lr.reset(); } }
     fprintf(stderr, "[serve] ready in %.1f s: one request at a time, context %d\n", ms(t0, clk::now()) / 1e3, sv.ctx);
     if (!script.empty()) {
         std::ifstream f(script); std::string line; int n = 0;

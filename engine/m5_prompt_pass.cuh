@@ -43,16 +43,36 @@ struct LongRead {
         Lin o; o.kind = a.kind; o.rows = bR; o.cols = a.cols; o.w = p; o.sc = sr ? p + bR * row : nullptr; return o;
     }
     std::vector<Lin> extra;                                  // a block's joined matrix, where it has one
-    // R: the most positions a piece; N: the most positions there will be. false: the card has no places to lend.
-    bool open(int R, int N) {
-        if (!(e.bf && e.act_quant && e.kv_quant && e.fp8_kv && e.fp8_idx && e.gdp_i8) || N > e.ctx) return false;
-        cap = (R + bR - 1) / bR * bR; reach = (std::min(N + 31, 1 << 20)) / 32 * 32; most = tasks_most(cap); const size_t work = layout(nullptr); e.places_side(false); const int n = loan_for(e, work); if (!n || !lend(e, n, loan)) return false;
-        layout(loan.base); feed.plan(e, loan.base + work, loan.bytes - work);
-        for (const Block &B : e.blocks) extra.push_back(B.gdp ? joint(B.wdecay, &B.wbeta) : B.index == 1 ? joint(B.iw, nullptr) : Lin());
-        void *h; CK(cudaHostAlloc(&h, (size_t)cap * nD * 2, cudaHostAllocDefault)); hemb = (uint16_t *)h; return true;
+    // Once, at the start: what every read uses and no place pays for (it comes out of the memory the places leave free).
+    // R: the most positions a piece. false: this engine's formats or memory are not the long read's.
+    int widest = 0; size_t fixed = 0; Refill refill; enum { ALL_FIRST, BEHIND, AS_NEEDED };
+    bool prepare(int R) {
+        if (!(e.bf && e.act_quant && e.kv_quant && e.fp8_kv && e.fp8_idx && e.gdp_i8) || !e.ebase || !e.lock_experts) return false;
+        size_t f0, f1, all; CK(cudaMemGetInfo(&f0, &all)); widest = (R + bR - 1) / bR * bR; int nx = 0, mats = 0;
+        for (const Block &B : e.blocks) { extra.push_back(B.gdp ? joint(B.wdecay, &B.wbeta) : B.index == 1 ? joint(B.iw, nullptr) : Lin()); nx += B.ffn == 2; }
+        for (const Block &B : e.blocks) for (const Lin *l : {&B.wq, &B.wk, &B.wv, &B.wgate, &B.wo, &B.iq, &B.ik, &B.f1, &B.f2, &B.gate, &B.down, &B.up}) mats += l->w != nullptr;
+        nlots = (size_t)(mats + (int)extra.size()) * (widest / bR); CK(cudaMalloc((void **)&lots, nlots * sizeof(PTask))); feed.make(nx);
+        void *h; CK(cudaHostAlloc(&h, (size_t)widest * nD * 2, cudaHostAllocDefault)); hemb = (uint16_t *)h; CK(cudaMemGetInfo(&f1, &all)); fixed = f0 - f1; return true;
     }
-    void close() {
-        CK(cudaStreamSynchronize(sm)); feed.close(); give_back(e, loan); for (uint8_t *p : joined) CK(cudaFree(p)); joined.clear(); extra.clear(); if (hemb) CK(cudaFreeHost(hemb)); hemb = nullptr; if (lots) CK(cudaFree(lots)); lots = nullptr; lotsP = 0; hlots.clear(); where.clear();
+    // Before a read: P the most positions a piece, N the most there will be. false: the card has no places to lend.
+    bool open(int P, int N) {
+        if (!widest || P > widest || N > e.ctx) return false;
+        refill.stop(e); cap = (P + bR - 1) / bR * bR; reach = (N + 31) / 32 * 32; most = tasks_most(cap); const size_t work = layout(nullptr); e.places_side(false); const int n = loan_for(e, work); if (!n || !lend(e, n, loan)) return false;
+        layout(loan.base); feed.plan(e, loan.base + work, loan.bytes - work); return true;
+    }
+    // After a read. The lent memory is somebody else's from here on.
+    void close(int way = ALL_FIRST) {
+        CK(cudaStreamSynchronize(sm)); CK(cudaStreamSynchronize(feed.cp)); if (way == ALL_FIRST) give_back(e, loan); else if (way == AS_NEEDED) give_empty(e, loan); else refill.begin(e, loan);
+    }
+    void destroy() {
+        feed.close(); refill.destroy(); for (uint8_t *p : joined) CK(cudaFree(p)); joined.clear(); extra.clear(); if (hemb) CK(cudaFreeHost(hemb)); hemb = nullptr; if (lots) CK(cudaFree(lots)); lots = nullptr; lotsP = 0; widest = 0; hlots.clear(); where.clear();
+    }
+    // A prompt from nothing: opened, read in whole groups, closed, its last 1 to 7 tokens by the token path, so that the
+    // numbers do not depend on how a text is cut. The last logits are the engine's as after forward(). false: nothing was read.
+    bool prompt(const std::vector<int> &ids, int way) {
+        const int n = whole((int)ids.size()); if (n < 8 || !open(std::min(n, widest), n)) return false;
+        for (int a = 0; a < n;) { int k = std::min(widest, n - a); piece(ids.data() + a, k, false, nullptr, a + k == n); a += k; }
+        close(way); if ((int)ids.size() > n) e.forward(std::vector<int>(ids.begin() + n, ids.end()), "", false); return true;
     }
     // every matrix's rows in lots of bR, uploaded once a width of piece
     std::map<const uint8_t *, size_t> where;
@@ -60,7 +80,7 @@ struct LongRead {
         if (lotsP == P) return; CK(cudaStreamSynchronize(sm)); hlots.clear(); where.clear(); lotsP = P;
         const auto add = [&](const Lin &l) { if (!l.w || where.count(l.w)) return; where[l.w] = hlots.size(); for (int a = 0; a < P; a += bR) hlots.push_back({l.w, l.sc, a, std::min(bR, P - a)}); };
         for (size_t b = 0; b < e.blocks.size(); ++b) { const Block &B = e.blocks[b]; for (const Lin *l : {&B.wq, &B.wk, &B.wv, &B.wgate, &B.wo, &B.iq, &B.ik, &B.f1, &B.f2, &B.gate, &B.down, &B.up, (const Lin *)&extra[b]}) add(*l); }
-        if (hlots.size() > nlots || !lots) { if (lots) CK(cudaFree(lots)); CK(cudaMalloc((void **)&lots, hlots.size() * sizeof(PTask))); nlots = hlots.size(); } CK(cudaMemcpy(lots, hlots.data(), hlots.size() * sizeof(PTask), cudaMemcpyHostToDevice));
+        if (hlots.size() > nlots) die("more lots of rows than were made room for"); CK(cudaMemcpy(lots, hlots.data(), hlots.size() * sizeof(PTask), cudaMemcpyHostToDevice));
     }
     // out [n][stride] = in [n][cols] by the matrix, for the piece's positions a .. a + n; in holds the whole piece unless local.
     void times(const Lin &l, const void *in, const void *scale, float *out, int stride, int a, int n, bool round, bool local = false) {

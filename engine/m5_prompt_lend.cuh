@@ -22,6 +22,33 @@ inline void give_back(Engine &e, Loan &l) {
     }
     fetch_all(to, from, e.sm); CK(cudaStreamSynchronize(e.sm)); l = Loan();
 }
+// Two ways that let the first token go first; the numbers are the same in all three, for where an expert lies changes none.
+// Nothing fetched: the places are empty, the oldest of all, and a token that misses an expert fetches it into one.
+inline void give_empty(Engine &e, Loan &l) {
+    if (!l.n) return; e.places_side(false); CK(cudaStreamSynchronize(e.sm)); e.etot += l.n; e.pt.etot = e.etot; for (int i = e.etot - l.n; i < e.etot; ++i) { e.eowner_l[i] = e.eowner_e[i] = -1; e.eused[i] = -1; } l = Loan();
+}
+// Fetched behind the tokens: the places are held back as the newest of all (no token takes them) and filled `lot` at a time on
+// a stream of its own; step(), between two tokens, enters the lot that has landed in the tables and sends the next.
+struct Refill {
+    static constexpr long long HELD = 0xfffffff0ll; std::vector<Loan::Was> todo; size_t at = 0, sent = 0; int lot = 128; cudaEvent_t landed = nullptr; cudaStream_t cp = nullptr; long long nlots = 0;
+    bool busy() const { return at < todo.size(); }
+    void begin(Engine &e, Loan &l) {
+        give_empty_held(e, l); at = sent = 0; if (!cp) { CK(cudaStreamCreate(&cp)); CK(cudaEventCreateWithFlags(&landed, cudaEventDisableTiming)); } if (busy()) send(e);
+    }
+    void give_empty_held(Engine &e, Loan &l) { todo = l.was; give_empty(e, l); for (const auto &w : todo) e.eused[w.place] = HELD; }
+    void send(Engine &e) {
+        std::vector<void *> to; std::vector<const void *> from; for (sent = at; sent < todo.size() && (int)(sent - at) < lot; ++sent) { to.push_back(e.eslot(todo[sent].place)); from.push_back(e.elock[todo[sent].layer] + (size_t)todo[sent].expert * eBYTES); }
+        fetch_all(to, from, cp); CK(cudaEventRecord(landed, cp)); ++nlots;
+    }
+    void enter(Engine &e) {                                  // an expert a token fetched meanwhile has a place already: this one is left empty
+        e.places_side(false); for (; at < sent; ++at) { const auto &w = todo[at]; if (e.eplace[w.layer][w.expert] >= 0) { e.eused[w.place] = -1; continue; } e.eplace[w.layer][w.expert] = w.place; e.eowner_l[w.place] = w.layer; e.eowner_e[w.place] = w.expert; e.eused[w.place] = w.used; }
+    }
+    void step(Engine &e) { if (!busy()) return; const cudaError_t s = cudaEventQuery(landed); if (s == cudaErrorNotReady) return; CK(s); enter(e); if (busy()) send(e); }
+    void stop(Engine &e) {                                   // before the places are lent again: what has been sent is entered, the rest stays empty
+        if (!busy()) return; CK(cudaStreamSynchronize(cp)); enter(e); for (; at < todo.size(); ++at) e.eused[todo[at].place] = -1;
+    }
+    void destroy() { if (cp) { CK(cudaStreamDestroy(cp)); CK(cudaEventDestroy(landed)); } cp = nullptr; todo.clear(); at = 0; }
+};
 // How many places a read that needs `work` bytes has to borrow: the buffers hold the experts of the layer that misses most.
 inline int loan_for(const Engine &e, size_t work) {
     std::vector<int> miss(e.layers.size(), 0); std::vector<char> has(e.layers.size(), 0);
@@ -38,14 +65,17 @@ inline int loan_for(const Engine &e, size_t work) {
 struct Feeder {
     cudaStream_t cp = nullptr; uint8_t *buf[2] = {nullptr, nullptr}; int room = 0; std::vector<int> layer; std::vector<std::vector<int>> out; std::vector<cudaEvent_t> full, used; ExpertAt *tab = nullptr; const Engine *e = nullptr; bool wait_each = false, ran = false, clock = false; std::vector<cudaEvent_t> asked, got;   // clock: when the card came to a layer's experts, and when it had them
     size_t moved = 0;
+    void make(int n) {                                       // what stays from one read to the next
+        if (!tab) CK(cudaMalloc((void **)&tab, (size_t)n * mE * sizeof(ExpertAt))); if (!cp) CK(cudaStreamCreate(&cp));
+        while ((int)full.size() < n) { cudaEvent_t a, b; CK(cudaEventCreateWithFlags(&a, cudaEventDisableTiming)); CK(cudaEventCreateWithFlags(&b, cudaEventDisableTiming)); full.push_back(a); used.push_back(b); CK(cudaEventCreate(&a)); CK(cudaEventCreate(&b)); asked.push_back(a); got.push_back(b); }
+    }
     static ExpertAt parts(const uint8_t *p) { return {p, p + e1c, p + e1c + e1s, p + e1c + e1s + e2c}; }
     void plan(Engine &en, uint8_t *buffers, size_t bytes) {  // after lend(): the tables say where each expert will be
         e = &en; layer.clear(); out.clear(); room = 0; for (const Block &B : en.blocks) if (B.ffn == 2) { layer.push_back(B.layer); out.emplace_back(); for (int x = 0; x < mE; ++x) if (en.eplace[B.layer][x] < 0) out.back().push_back(x); room = std::max(room, (int)out.back().size()); }
         if ((size_t)2 * room * eBYTES > bytes) die("the long read's buffers do not hold a layer's experts");
         buf[0] = buffers; buf[1] = buffers + (size_t)room * eBYTES; const int n = (int)layer.size(); std::vector<ExpertAt> t((size_t)n * mE);
         for (int i = 0; i < n; ++i) { for (int x = 0; x < mE; ++x) if (en.eplace[layer[i]][x] >= 0) t[(size_t)i * mE + x] = parts(en.eslot(en.eplace[layer[i]][x])); for (size_t k = 0; k < out[i].size(); ++k) t[(size_t)i * mE + out[i][k]] = parts(buf[i & 1] + k * eBYTES); }
-        if (!tab) CK(cudaMalloc((void **)&tab, t.size() * sizeof(ExpertAt))); CK(cudaMemcpy(tab, t.data(), t.size() * sizeof(ExpertAt), cudaMemcpyHostToDevice));
-        if (!cp) CK(cudaStreamCreate(&cp)); while ((int)full.size() < n) { cudaEvent_t a, b; CK(cudaEventCreateWithFlags(&a, cudaEventDisableTiming)); CK(cudaEventCreateWithFlags(&b, cudaEventDisableTiming)); full.push_back(a); used.push_back(b); CK(cudaEventCreate(&a)); CK(cudaEventCreate(&b)); asked.push_back(a); got.push_back(b); }
+        make(n); CK(cudaMemcpy(tab, t.data(), t.size() * sizeof(ExpertAt), cudaMemcpyHostToDevice));
     }
     void copy(int i) {
         if (i >= (int)layer.size()) return; std::vector<void *> to; std::vector<const void *> from; const int n = (int)layer.size();

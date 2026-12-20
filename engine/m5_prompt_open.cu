@@ -1,0 +1,61 @@
+// What a whole request costs: the long read with its opening and closing (m5_prompt_pass.cuh), beside the token path, from
+// 512 positions up, and the first 64 tokens of the reply after each of the three ways to close. Every run starts with the
+// same experts on the card. The replies must be the same tokens in all three ways, and the last logits the same bits.
+//   m5_prompt_open.exe <packed dir> <file of ids> [longest, 16384]
+// Build as m5_prompt_prod.cu.
+#define M5_NO_MAIN
+#include <cuda_fp8.h>
+#include <functional>
+#include "m5.cu"
+namespace m5 {
+#include "m5_prompt.cuh"
+#include "m5_prompt_prod.cuh"
+#include "m5_prompt_rest.cuh"
+#include "m5_prompt_route.cuh"
+#include "m5_prompt_attn.cuh"
+#include "m5_prompt_lend.cuh"
+#include "m5_prompt_pass.cuh"
+struct Places { std::vector<int> l, x; std::vector<long long> used; long long clock; };
+Places places_of(Engine &e) { e.places_side(false); return {e.eowner_l, e.eowner_e, e.eused, e.eclock}; }
+void places_as(Engine &e, const Places &p) {                // the same experts in the same places again
+    e.places_side(false); CK(cudaDeviceSynchronize()); std::vector<void *> to; std::vector<const void *> from;
+    for (int i = 0; i < e.etot; ++i) if (e.eowner_l[i] >= 0) e.eplace[e.eowner_l[i]][e.eowner_e[i]] = -1;
+    for (int i = 0; i < e.etot; ++i) { if (p.l[i] >= 0) { e.eplace[p.l[i]][p.x[i]] = i; if (e.eowner_l[i] != p.l[i] || e.eowner_e[i] != p.x[i]) { to.push_back(e.eslot(i)); from.push_back(e.elock[p.l[i]] + (size_t)p.x[i] * eBYTES); } } e.eowner_l[i] = p.l[i]; e.eowner_e[i] = p.x[i]; e.eused[i] = p.used[i]; }
+    e.eclock = p.clock; fetch_all(to, from, e.sm); CK(cudaDeviceSynchronize());
+}
+}
+int main(int argc, char **argv) {
+    using namespace m5;
+    if (argc < 3) { fprintf(stderr, "m5_prompt_open <packed dir> <file of ids> [longest]\n"); return 1; }
+    std::vector<int> ids; { std::ifstream f(argv[2]); std::string s((std::istreambuf_iterator<char>(f)), {}); for (char *p = strtok(&s[0], ", \r\n\t"); p; p = strtok(nullptr, ", \r\n\t")) ids.push_back(atoi(p)); }
+    const int T = (int)ids.size(), R = argc > 3 ? atoi(argv[3]) : 16384, N = 64; static Engine e; e.lock_experts = e.map_experts = e.card_experts = e.side_on = e.side_pick = true; CK(cudaSetDeviceFlags(cudaDeviceMapHost)); e.load(argv[1], "", false); e.setup(std::max(T, R) + 128);
+    const auto now = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }; const auto mid = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; }; bool ok = true;
+    const auto top = [&] { int b = 0; for (int i = 1; i < nV; ++i) if (e.hlogits[i] > e.hlogits[b]) b = i; return b; };
+    LongRead r(e); const double p0 = now(); if (!r.prepare(R)) die("the long read cannot be prepared"); size_t fr, all; CK(cudaMemGetInfo(&fr, &all));
+    printf("prepared once in %.1f ms: %.1f MB of the card's memory stay taken, none of them a place's (%.2f GB are still free)\n", now() - p0, r.fixed / 1e6, fr / 1e9); fflush(stdout);
+    // the experts' use from a short text, then the rest of the places filled: what a server that has answered something has
+    { std::vector<int> a(ids.begin(), ids.begin() + std::min(T, 512)); e.forward(a, "", false); e.places_side(false); for (int x = 0; x < mE; ++x) for (const Block &B : e.blocks) if (B.ffn == 2 && e.eplace[B.layer][x] < 0) { int free = 0; for (int i = 0; i < e.etot && !free; ++i) free = e.eowner_l[i] < 0; if (free) (void)e.expert_place(B.layer, x); } CK(cudaDeviceSynchronize()); }
+    const Places start = places_of(e); const char *const names[3] = {"all fetched first", "fetched behind", "fetched as needed"};
+    struct One { double open, read, close, first, tokens; std::vector<int> reply; std::vector<float> end; };
+    const auto one = [&](const std::vector<int> &t, int way) { One o; places_as(e, start); e.reset(); CK(cudaDeviceSynchronize()); const double a = now(); double b = a, c = a, d = a;
+        if (way < 0) e.forward(t, "", false);
+        else { const int n = LongRead::whole((int)t.size()); if (!r.open(n, n)) die("the long read cannot be opened"); b = now(); r.piece(t.data(), n, false, nullptr); c = now(); r.close(way); d = now(); if ((int)t.size() > n) e.forward(std::vector<int>(t.begin() + n, t.end()), "", false); }
+        o.reply.push_back(top()); const double f = now(); while ((int)o.reply.size() < N) { if (way == LongRead::BEHIND) r.refill.step(e); e.forward({o.reply.back()}, "", false); o.reply.push_back(top()); }
+        const double g = now(); r.refill.stop(e); o.open = b - a; o.read = c - b; o.close = d - c; o.first = f - a; o.tokens = g - f; o.end.assign(e.hlogits, e.hlogits + nV); return o; };
+    const auto line = [&](const std::vector<int> &t, int rounds, bool all3) {
+        std::vector<One> first; double back = 0; { std::vector<double> f; for (int k = 0; k < (t.size() > 4096 ? 1 : 3); ++k) { const One o = one(t, -1); f.push_back(o.first); if (!k) first.push_back(o); } back = mid(f); }
+        printf("%6zu positions: the token path %9.1f ms to the first token, then %6.1f ms for %d\n", t.size(), back, first[0].tokens, N - 1);
+        (void)one(t, 0); std::vector<std::vector<One>> w(3); for (int k = 0; k < rounds; ++k) for (int way = 0; way < 3; ++way) if (all3 || !way) w[way].push_back(one(t, way));   // the ways by turns; one round before is not counted
+        for (int way = 0; way < 3; ++way) { if (w[way].empty()) continue; const auto m = [&](double One::*x) { std::vector<double> v; for (const One &o : w[way]) v.push_back(o.*x); return mid(v); };
+            bool same = true; for (const One &o : w[way]) same = same && o.reply == w[0][0].reply && o.end == w[0][0].end; ok = ok && same; int eq = 0; while (eq < N && w[way][0].reply[eq] == first[0].reply[eq]) ++eq;
+            printf("       %-18s open %5.2f, read %7.1f, close %5.1f: %7.1f ms to the first token = %6.0f tokens/s (%.1f times the token path's); then %6.1f ms for %d = %5.1f tokens/s; %s; the first %d are the token path's\n", names[way], m(&One::open), m(&One::read), m(&One::close), m(&One::first), t.size() * 1e3 / m(&One::first), back / m(&One::first), m(&One::tokens), N - 1, (N - 1) * 1e3 / m(&One::tokens), same ? "the same reply and logits" : "ANOTHER REPLY", eq); }
+        fflush(stdout);
+    };
+    const auto text = [&](int n) { std::vector<int> t(n); for (int i = 0; i < n; ++i) t[i] = ids[i % T]; return t; };   // past the text's end it begins again
+    for (const int n : {128, 256, 512, 1024, 2048, 4096, 8192}) if (n < R) line(text(n), 3, n == 2048);
+    line(ids, 3, true); line(text(R), 3, true);
+    places_as(e, start); r.destroy(); e.reset(); const std::vector<int> a(ids.begin(), ids.begin() + 64); e.forward(a, "", false); const std::vector<float> h(e.hlogits, e.hlogits + nV); e.reset(); e.forward(a, "", false); const bool same = !memcmp(h.data(), e.hlogits, (size_t)nV * 4);
+    long long bad = 0, full = 0; std::vector<uint8_t> bk(eBYTES); e.places_side(false); CK(cudaDeviceSynchronize()); for (int i = 0; i < e.etot; ++i) if (e.eowner_l[i] >= 0) { ++full; CK(cudaMemcpy(bk.data(), e.eslot(i), eBYTES, cudaMemcpyDeviceToHost)); bad += e.eplace[e.eowner_l[i]][e.eowner_e[i]] != i || memcmp(bk.data(), e.elock[e.eowner_l[i]] + (size_t)e.eowner_e[i] * eBYTES, eBYTES) != 0; }
+    printf("%lld of %lld places with other bytes than the table says; the token path gives %s\n", bad, full, same ? "the same bits twice" : "OTHER BITS"); ok = ok && !bad && same;
+    printf(ok ? "PASSED\n" : "FAILED\n"); return ok ? 0 : 1;
+}
