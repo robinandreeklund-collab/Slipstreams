@@ -3059,7 +3059,7 @@ struct Engine4 {
     bool xgrp_on = !getenv("Q4_XGRP") || atoi(getenv("Q4_XGRP"));
     bool xgrp() const { return grouped && xgrp_on && B <= 8 && !calf; }
     bool bkskip = !getenv("Q4_BKSKIP") || atoi(getenv("Q4_BKSKIP"));   // the chunk's block keys only where the selection can run
-    int mmwide = getenv("Q4_MMWIDE") ? atoi(getenv("Q4_MMWIDE")) : 8;   // the experts' products too
+    int mmwide = getenv("Q4_MMWIDE") ? atoi(getenv("Q4_MMWIDE")) : 32;   // the experts' products too, over this many columns
     int partw = getenv("Q4_PARTW") ? atoi(getenv("Q4_PARTW")) : 8;   // launches wider than this: the prompt's form of the attention
     int gdnl = getenv("Q4_GDNL") ? atoi(getenv("Q4_GDNL")) : 8;            // threads a column of the state in a wide launch (4: k4_gdn_lazyr)
     int mi2 = getenv("Q4_MI2") ? atoi(getenv("Q4_MI2")) : 32;   // wider than that: the gate's norm two pieces a block
@@ -3299,7 +3299,7 @@ struct Engine4 {
     const int *gx_sel = nullptr;                             // the expert product groups the choices itself (k_mmx gsel)
     void mx(const QT &M, int N, const signed char *x, const float *xtp, float *y, const XJob *jobs, int ystride, int ng = 1, int xts = 2, int early = 0, bool yh = false, bool act = false) {
         const int KT = M.K / 512, SL = std::min(KT, 4);
-        const int RW = rw_over > 0 ? rw_over : std::max(1, (B > 8 ? 16 : mxw) / SL);
+        const int RW = rw_over > 0 ? rw_over : std::max(1, (B > std::max(8, mmwide) ? 16 : mxw) / SL);
         const int J = jcap(this->J), grid = (N + RW * 16 - 1) / (RW * 16) * J;   // an expert's last job is all that can be short of eight columns, so this many jobs at most
         const size_t sm = (size_t)RW * SL * 32 * 16;
         if (B >= widex && (ng == 1 || ng == M.K / 512)) {       // 32 columns an unpacked tile

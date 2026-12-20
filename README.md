@@ -448,7 +448,7 @@ than eight requests are at work: a column costs less the wider the launch is. `E
 calls at 16 no difference shown. At eight or fewer it was not shown to gain, so truetok, which asks 1, 4 and 8 at a time, does not
 see this. 0.3 loses 2 % on everyday at 2, 4 and 32.
 
-A round's time has steps: with eight requests 8 columns take 5.1 ms, 10 take 6.2, 16 take 7.4 and 18 take 8.1, where the kernels for few
+A round's time has steps: with eight requests 8 columns take 5.1 ms, 10 take 6.0, 16 take 7.1 and 18 take 7.9, where the kernels for few
 columns end. With two to eight requests at work the weakest guesses are left out when the round then gives more tokens a millisecond, by
 tables of those times (an RTX 5090's, for 2, 4 and 8 requests) and of how often a guess holds. `ENGINE_STAIRS=0` checks every guess over the
 threshold. On against off (2026-12-20, 24 sets of prompts, 95 % interval), at 2, 4 and 8 streams: everyday +1.1 ± 0.6, +1.6 ± 0.5 and

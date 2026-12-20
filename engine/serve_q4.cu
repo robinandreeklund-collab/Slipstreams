@@ -419,9 +419,9 @@ struct Server4 {
     // A round of guesses by its columns and how many are at work, ms (RTX 5090, 2026-12-20), and how often a guess the drafter gives such a share is right.
     static float line(const float (*p)[2], int n, float x) { if (x <= p[0][0]) return p[0][1]; for (int i = 1; i < n; ++i) if (x <= p[i][0]) return p[i - 1][1] + (p[i][1] - p[i - 1][1]) * (x - p[i - 1][0]) / (p[i][0] - p[i - 1][0]); return p[n - 1][1]; }
     static float lcost(int w, int n) {
-        static const float two[][2] = {{2, 3.05f}, {3, 3.28f}, {4, 3.51f}, {5, 3.79f}, {6, 4.05f}, {7, 4.29f}, {8, 4.42f}, {10, 5.63f}, {12, 6.10f}, {16, 6.60f}},
-                           four[][2] = {{2, 2.91f}, {3, 3.20f}, {4, 3.62f}, {5, 4.09f}, {6, 4.61f}, {7, 5.08f}, {8, 5.13f}, {10, 6.24f}, {12, 6.49f}, {14, 6.85f}, {16, 7.03f}, {20, 8.08f}, {24, 8.42f}, {32, 9.3f}},
-                           eight[][2] = {{5, 4.1f}, {6, 4.35f}, {8, 5.13f}, {10, 6.19f}, {12, 6.65f}, {14, 6.93f}, {16, 7.36f}, {18, 8.11f}, {20, 8.40f}, {24, 8.71f}, {28, 9.50f}, {32, 9.9f}, {48, 11.0f}, {64, 12.4f}};
+        static const float two[][2] = {{2, 3.05f}, {3, 3.28f}, {4, 3.51f}, {5, 3.79f}, {6, 4.05f}, {7, 4.29f}, {8, 4.42f}, {10, 5.35f}, {12, 5.82f}, {16, 6.32f}},
+                           four[][2] = {{2, 2.91f}, {3, 3.20f}, {4, 3.58f}, {5, 4.0f}, {6, 4.60f}, {7, 5.03f}, {8, 5.08f}, {10, 5.90f}, {12, 6.15f}, {14, 6.56f}, {16, 6.78f}, {20, 7.7f}, {24, 8.1f}, {32, 9.0f}},
+                           eight[][2] = {{5, 4.1f}, {6, 4.33f}, {8, 5.13f}, {10, 5.98f}, {12, 6.37f}, {14, 6.62f}, {16, 7.07f}, {18, 7.87f}, {20, 8.18f}, {24, 8.58f}, {28, 9.07f}, {32, 9.52f}, {48, 11.0f}, {64, 12.4f}};
         return n <= 2 ? line(two, sizeof two / sizeof *two, (float)w) : n <= 4 ? line(four, sizeof four / sizeof *four, (float)w) : line(eight, sizeof eight / sizeof *eight, (float)w);
     }
     static float held(float share) { static const float p[][2] = {{0.3f, 0.22f}, {0.45f, 0.33f}, {0.55f, 0.43f}, {0.7f, 0.6f}, {0.9f, 0.85f}, {1.0f, 0.97f}}; return line(p, 6, share); }
