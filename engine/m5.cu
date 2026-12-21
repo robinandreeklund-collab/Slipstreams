@@ -13,7 +13,8 @@
 //   --no-bf16, --no-act-quant, --no-kv-quant   the reference's three switches, to bisect a difference
 //   --release dir  where the release's shards are (the routed experts are read from them); default: the directory the
 //                  pack was made from, which the pack records
-//   --expert-cache-gb g  how much of the card the routed experts may take (default: what is free less 2 GB; 0: none,
+//   --expert-cache-gb g  how much of the card the routed experts may take (default: what is free less 2 GB, and never
+//                  so much that less than ENGINE_MEMFLOOR MB, 2200, of the card is unused by all programs together; 0: none,
 //                  every chosen expert is copied from the release's files, as the first version did)
 //   --lock-experts   a page-locked copy in host memory of every routed expert (48 GB), read at the start
 //   --expert-use f   a record of how often each expert is chosen: read to fill the card at the start, written at the end
@@ -59,6 +60,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <nvml.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1909,6 +1911,21 @@ struct Block {
     Lin gate, down, up; const float *bias = nullptr, *dbias = nullptr, *rnorm = nullptr; int layer = -1;   // bias: on the host, or null; dbias: the same on the card
 };
 
+
+// The card's memory as the driver counts it, every program's together (nvidia-smi's numbers), in bytes; zeros where nvml.dll
+// or this call of it is missing. Loaded at run time: nothing to link.
+struct CardMem { unsigned long long total = 0, used = 0; };
+inline CardMem card_mem() {
+    static decltype(&nvmlDeviceGetMemoryInfo_v2) info = nullptr; static nvmlDevice_t dev = nullptr;
+    static const bool ok = [] {
+        HMODULE m = LoadLibraryExA("nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); if (!m) return false;
+        const auto init = (decltype(&nvmlInit_v2))(void *)GetProcAddress(m, "nvmlInit_v2"); const auto by = (decltype(&nvmlDeviceGetHandleByPciBusId_v2))(void *)GetProcAddress(m, "nvmlDeviceGetHandleByPciBusId_v2");
+        info = (decltype(info))(void *)GetProcAddress(m, "nvmlDeviceGetMemoryInfo_v2"); char id[64] = ""; int d = 0;
+        return init && by && info && init() == NVML_SUCCESS && cudaGetDevice(&d) == cudaSuccess && cudaDeviceGetPCIBusId(id, sizeof id, d) == cudaSuccess && by(id, &dev) == NVML_SUCCESS;
+    }();
+    CardMem c; if (!ok) return c;
+    nvmlMemory_v2_t v = {}; v.version = nvmlMemory_v2; if (info(dev, &v) == NVML_SUCCESS) { c.total = v.total; c.used = v.used; } return c;
+}
 struct Engine {
     struct Rec { std::string name; int kind = 0, ndim = 0, block = 0; uint32_t rows = 0, cols = 0, crc = 0; uint64_t off = 0, bytes = 0; uint8_t *dev = nullptr; };
     struct Shard { std::string name; uint64_t size = 0, header = 0; uint32_t crc = 0; uint8_t sha[32]; Map map; bool open = false; };
@@ -1995,6 +2012,7 @@ struct Engine {
     // by all layers: a layer that keeps choosing the same experts leaves places to one that spreads its choices. A chosen
     // expert that has no place takes the one used longest ago of them all (never one the same layer is using now). The
     // numbers do not depend on what is cached: a place holds the release's bytes, wherever they were read.
+    double efloor_mb = getenv("ENGINE_MEMFLOOR") ? atof(getenv("ENGINE_MEMFLOOR")) : 2200;     // MB the places leave unused, all programs counted (card_mem)
     int ecap = 0, ecap_max = 1 << 30, etot = 0; double ecache_gb = -1, ereserve_gb = 2.0;      // --expert-cache-gb: -1 what the card has free, 0 none
     uint8_t *ebase = nullptr; std::vector<uint8_t *> epool; std::vector<std::vector<int>> eplace; std::vector<int> eowner_l, eowner_e; std::vector<long long> eused;
     long long eclock = 0, ehit = 0, emiss = 0;
@@ -2400,7 +2418,12 @@ struct Engine {
         if (ecache_gb != 0) {                                // last: the expert places take what is left
             int used_layers = 0; for (const Block &B : eblocks) if (B.ffn == 2) ++used_layers;
             size_t fr = 0, tot = 0; CK(cudaMemGetInfo(&fr, &tot));
-            double avail = (double)fr - ereserve_gb * 1e9; if (ecache_gb > 0) avail = std::min(avail, ecache_gb * 1e9);
+            double avail = (double)fr - ereserve_gb * 1e9;
+            // What cudaMemGetInfo calls free does not follow what other programs hold on the card (the desktop: 700 to 1,400 MiB), and
+            // where little is left Windows moves pages to the host. So the places also leave efloor_mb of what the driver says is
+            // unused by everybody; the graphs and buffers made later come out of that.
+            const CardMem cm = card_mem(); if (cm.total) { const double f = (double)cm.total - (double)cm.used - efloor_mb * 1e6; fprintf(stderr, "m5: before the experts %.0f of the card's %.0f MiB are in use, all programs together\n", cm.used / 1048576.0, cm.total / 1048576.0); if (f < avail) avail = f; }
+            if (ecache_gb > 0) avail = std::min(avail, ecache_gb * 1e9);
             ecap = used_layers ? (int)std::min<double>(std::min(mE, ecap_max), std::floor(avail / ((double)used_layers * eBYTES))) : 0;
             if (ecap < mEK) ecap = 0;                        // a token's own experts must fit
             if (ecap) {
