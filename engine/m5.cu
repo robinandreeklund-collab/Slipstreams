@@ -2602,6 +2602,42 @@ struct Engine {
         const double us = 1e6 * best / R; total += us * per_token / 1e3;
         fprintf(stderr, "m5: bench %-34s %8.1f us  x %4d = %6.2f ms a token\n", what, us, per_token, us * per_token / 1e3);
     }
+    // --bench-window: the batched products of a round (k_linsbt) as a round launches them, every block in turn, at 1, 2
+    // and 4 positions, against the time their bytes take at the memory's ceiling (1.70 TB/s, measured by itself). By
+    // kind of matrix: GDP (six and wo), attention (four), shared expert (two), router, down and up, dense ffn (two).
+    static double lin_bytes(const Lin &l) {
+        const double r = (double)l.rows * l.cols;
+        return l.kind == W_BF16 ? 2 * r : l.kind == W_I8 ? r * (1 + 4.0 / 32) : l.kind == W_E4M3 ? r * (1 + 1.0 / 32) : r * (0.5 + 1.0 / 32);
+    }
+    void bench_window() {
+        size_t big = 0; for (Block &B : blocks) for (const Lin *l : {&B.wq, &B.wk, &B.wv, &B.wgate, &B.wdecay, &B.wbeta, &B.wo, &B.f1, &B.f2, &B.gate, &B.down, &B.up}) if (l->w) big = std::max(big, (size_t)std::max(l->rows, l->cols));
+        float *bi = card<float>(big * bVR), *bo = card<float>(big * bVR); CK(cudaMemset(bi, 0, big * bVR * 4));
+        const char *kname[5] = {"gdp, seven", "attention, four", "shared expert, two", "router, down, up", "dense ffn, two"};
+        const auto mats = [&](Block &B, int k, std::vector<const Lin *> &v) {
+            v.clear();
+            if (k == 0 && B.gdp) v = {&B.wq, &B.wk, &B.wv, &B.wgate, &B.wdecay, &B.wbeta, &B.wo};
+            if (k == 1 && !B.gdp) v = {&B.wq, &B.wk, &B.wv, &B.wo};
+            if (k == 2 && B.ffn == 2) v = {&B.f1, &B.f2};
+            if (k == 3 && B.ffn == 2) v = {&B.gate, &B.down, &B.up};
+            if (k == 4 && B.ffn == 1) v = {&B.f1, &B.f2};
+        };
+        double all[3] = {0, 0, 0}, allb = 0;
+        for (int k = 0; k < 5; ++k) {
+            double bytes = 0; int n = 0; std::vector<const Lin *> v;
+            for (Block &B : blocks) { mats(B, k, v); for (const Lin *l : v) if (l->w) { bytes += lin_bytes(*l); ++n; } }
+            if (!n) continue;
+            double t[3]; int i = 0;
+            for (int P : {1, 2, 4}) {
+                char nm[96]; snprintf(nm, sizeof nm, "window: %s, %d positions", kname[k], P); double tt = 0;
+                bench1(nm, 1, tt, [&] { for (Block &B : blocks) { mats(B, k, v); for (const Lin *l : v) if (l->w) mulb(*l, bi, bo, true, P); } });
+                t[i] = tt * 1e3; all[i] += t[i]; ++i;
+            }
+            allb += bytes; const double fl = bytes / 1.70e12 * 1e6;
+            fprintf(stderr, "m5: window %-20s %4d products, %7.1f MB, floor %7.1f us; at 1, 2, 4 positions %7.1f %7.1f %7.1f us = %.2f %.2f %.2f of the floor\n", kname[k], n, bytes / 1e6, fl, t[0], t[1], t[2], t[0] / fl, t[1] / fl, t[2] / fl);
+        }
+        const double fl = allb / 1.70e12 * 1e6;
+        fprintf(stderr, "m5: window, all its products: %.1f MB, floor %.1f us; at 1, 2, 4 positions %.1f %.1f %.1f us = %.2f %.2f %.2f of the floor\n", allb / 1e6, fl, all[0], all[1], all[2], all[0] / fl, all[1] / fl, all[2] / fl);
+    }
     // --bench-lin: the batched product by itself at 1, 2, 4 and 8 positions. The same kernel on rows that stay in the card's
     // cache (the same few MB every launch), on one whole matrix, and on the matrices of all GDP blocks in turn, which no
     // cache holds. If a position costs as much from the cache as from the memory, the memory is not what it waits for.
@@ -2927,7 +2963,9 @@ struct Engine {
     static void cost_add(double &c, int &out, double x) { if (x > 3 * c && ++out < 3) return; out = 0; c = 0.9 * c + 0.1 * x; }
     // The guard: over the last 32 rounds with drafts, if their tokens a ms fall below a window of one row's, no drafts
     // for the next 64 rounds. The drafts never make the text slower than without them.
-    double gw[32] = {}, gt[32] = {}; int gn = 0, gpause = 0; long long sp_paused = 0;
+    // the guard, one for each block of guesses: [0] the drafter's rounds, [1] the copy's; a block whose last 32 rounds give
+    // fewer words a ms than the window of one pauses for 64 rounds, the other block goes on
+    double gw[2][32] = {}, gt[2][32] = {}; int gn[2] = {0, 0}, gpause[2] = {0, 0}; long long sp_paused = 0, sp_cpaused = 0;
     bool draft_rows_b = true;                               // the drafter's rows of a round as one batch (--draft-rows-1: a row at a time)
     float *mre = nullptr, *mrt = nullptr, *mrc = nullptr, *mrx = nullptr, *hre = nullptr;   // the rows' embeddings, a norm, [rows][2 nD], [rows][nD]; host
     float *dlogb = nullptr, *hcv = nullptr; int *dci = nullptr, *hci = nullptr; float *dcv[2] = {}; int *dcx[2] = {};   // the window's head: logits [rows][nV], the best C of each
@@ -2987,7 +3025,7 @@ struct Engine {
     // the copy's acceptance a draft by its match's length (<8, <16, <32, more), from the copy on s37's struct answer (MIN 3)
     double cpq0[4] = {CPQ0_A, CPQ0_B, CPQ0_C, CPQ0_D};
     long long sp_cxr = 0, sp_cxw = 0;                        // the rounds that try the copy whatever the rule says, their words
-    void spec_reset() { sp_xr = sp_xw = sp_cxr = sp_cxw = 0; sp_xt = 0; memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = cpq0[i]; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn = gpause = 0; }
+    void spec_reset() { sp_xr = sp_xw = sp_cxr = sp_cxw = 0; sp_xt = 0; memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = cpq0[i]; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn[0] = gn[1] = gpause[0] = gpause[1] = 0; sp_cpaused = 0; }
     static int spbin(const double *edge, float c) { int b = 0; while (b < SPB - 1 && c >= edge[b + 1]) ++b; return b; }
     // The batch of n tokens read as a round, the trunk's pick after each into chosen (index of the draw: position + 2).
     int pick_c = 0;                                          // > 0: the window's picks from the best pick_c logits of each row (head_best)
@@ -3030,12 +3068,12 @@ struct Engine {
             if (L + bVR + 1 >= ctx) { fprintf(stderr, "m5: --spec: the context of %d is full\n", ctx); return; }
             int tok[bVR] = {a}, n = 0, plen = 0, pc[bVR]; float conf[3] = {0, 0, 0}; bool copy = false;
             // the copy: where the text's last tokens stood before, the three after them
-            const bool paused = gpause > 0; if (paused) { --gpause; ++sp_paused; }
+            const bool paused = gpause[0] > 0, cpaused = gpause[1] > 0; if (paused) { --gpause[0]; ++sp_paused; } if (cpaused) { --gpause[1]; ++sp_cpaused; }
             // every 32nd round (by the rule) three drafts whatever the rule says: the tables of depth 2 and 3 keep learning
             const bool explore = spec_fixed < 0 && sp_rounds % 32 == 31;
             // and every 32nd, sixteen rounds later, the copy where it has three tokens: its table keeps learning too
             const bool cexplore = spec_fixed < 0 && sp_rounds % 32 == 15; bool ctried = false;
-            if (copy_min > 0 && (!paused || cexplore) && !explore) {
+            if (copy_min > 0 && (!cpaused || cexplore) && !explore) {
                 const int m = cd.propose([&](int i) { return text[i]; }, (int)text.size(), 3, pc, plen);
                 if (m == 3) {
                     const int cb = plen < 8 ? 0 : plen < 16 ? 1 : plen < 32 ? 2 : 3; const double q = cpq[cb];
@@ -3091,8 +3129,9 @@ struct Engine {
             { SpRound q; q.L = L; q.n = n; q.k = k; for (int i = 0; i < 6; ++i) q.t[i] = spt[i] - sp_acc[i]; q.t[7] = sp_clock() - r0; double sum = 0; for (int i = 0; i < 6; ++i) sum += q.t[i]; q.t[6] = q.t[7] - sum;
               for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i]; sp_rec.push_back(q);
               if (explore || ctried) sp_xt += explore ? q.t[7] : 0;                   // the exploring rounds: in the tables, not in the guard
-              else if (n > 0 || (!paused && spec_fixed != 0)) { gw[gn % 32] = k; gt[gn % 32] = q.t[7]; ++gn; }   // the guard: rounds with drafts (or drafted for)
-              if (spec_fixed < 0 && gn >= 32) { double sw = 0, st = 0; for (int i = 0; i < 32; ++i) { sw += gw[i]; st += gt[i]; } if (sw / st < 1 / cw[1]) { gpause = 64; gn = 0; } } }
+              else if (copy || n > 0 || (!paused && spec_fixed != 0)) {   // the guard of the block this round drafted with (or for)
+                  const int g = copy ? 1 : 0; gw[g][gn[g] % 32] = k; gt[g][gn[g] % 32] = q.t[7]; ++gn[g];
+                  if (spec_fixed < 0 && gn[g] >= 32) { double sw = 0, st = 0; for (int i = 0; i < 32; ++i) { sw += gw[g][i]; st += gt[g][i]; } if (sw / st < 1 / cw[1]) { gpause[g] = 64; gn[g] = 0; } } } }
             for (int r = 1; r < k; ++r) if (!put(tok[r])) return;
             a = chosen[k - 1]; if (!put(a)) return;
         }
@@ -3129,7 +3168,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
-    std::vector<int> prompt; std::string dump, release, mtp_check; double temp = 0, top_p = 1; int top_k = 0; unsigned long long seed = 1; bool stop_end = false, spec = false, no_screen = false, host_head = false; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, round_test = false, row = false, warm = false;
+    std::vector<int> prompt; std::string dump, release, mtp_check; double temp = 0, top_p = 1; int top_k = 0; unsigned long long seed = 1; bool stop_end = false, spec = false, no_screen = false, host_head = false; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, bench_win = false, round_test = false, row = false, warm = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
@@ -3191,6 +3230,7 @@ int main(int argc, char **argv) {
         else if (a == "--step") e.rstep = true;              // the default since step 21
         else if (a == "--bench-choice") bench_ch = true;
         else if (a == "--bench-lin") bench_li = true;
+        else if (a == "--bench-window") bench_win = true;   // the batched products of a round against their bytes' floor
         else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream (the default)
         else if (a == "--no-side-batch") e.side_batch = false;
         else if (a == "--lin-width") e.lin_width = true;      // batches of 1, 2, 3, 4, 8: the product kernel of fixed width (the default)
@@ -3227,6 +3267,7 @@ int main(int argc, char **argv) {
     if (spec && (!e.mtp_loaded || !e.scr_on || !dump.empty() || all_logits || round_test || e.pick_card)) die("--spec: needs --mtp, the screened head, the host's pick; no --dump, --all-logits, --round-test, --card-pick");
     if (round_test) e.round_test(prompt, dump); else if (spec) e.spec_read(prompt); else e.forward(prompt, dump, all_logits);
     if (bench_li) { e.bench_lin(); return 0; }
+    if (bench_win) { e.bench_window(); return 0; }
     if (bench_ch) { e.bench_choice(); return 0; }
     if (do_bench) { e.bench(); return 0; }
     const long long miss_p = e.emiss, hit_p = e.ehit;        // the host's fetches up to the end of the prompt
