@@ -339,3 +339,16 @@ B med `--short-tail` vann 6/6 till synlig text i 16 GB, med 6–300 ms per fråg
 | 16 GB | 973 → 824 | 1364 → 1221 | 1400 → 1258 | 94,6 → 92,3 | 15669 → 15757 | 1769 / 5,91 |
 
 B vann 6/6 till synlig text vid 16 GB och 4/6 vid full budget. Vid 16 GB minskade medelvärdet för hämtade expertvikter från 33,55 till 26,07 GB vid inläsning och ökade från 14,49 till 15,03 GB under genereringen. För 65 och 67 kvarvarande token sparades 7–11 ms, för 89 och 91 sparades 130–153 ms och för 117 sparades 259–297 ms. Ämne, grupplängd och antal separata grupper samvarierar. Ett prov per fråga och arm med begränsad RTX 5090. Ingen ändrad standard. Nästa kontroll varierar längden inom samma text och jämför bredder runt gränser där antalet grupper ändras.
+
+#### Längd på sista gruppen med fast MTP
+
+Kör `-Mode tailwidth` med aktuell server. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/widths.txt) från L32 med BOS och text från index 1500 i stigande längd respektive 6500 i fallande längd. Efter uppvärmning och två prefixanrop per arm läses 65, 79, 81, 95, 97, 111, 113, 117 eller 127 token efter 128 sparade token. Svar upp till 16 token. A ordinarie grupper och B `--short-tail`, ett utkast och kopiering avstängd. 84/84 matchade inklusive uppvärmning, cachegränser, verifieringsrundor och HTTP-signaturer. Medel över 18 längdtester per arm, toppminne för hela armen.
+
+| A → B | Första data ms | Slut ms | Token/s | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---|
+| Full | 320 → 369 | 423 → 470 | 149,0 → 151,0 | 30223 → 30196 | 6438 / 21,52 |
+| 16 GB | 804 → 571 | 1006 → 786 | 74,8 → 70,3 | 15333 → 15348 | 1769 / 5,91 |
+
+B vann 18/18 vid 16 GB och 6/18 vid full budget till första data. Vid 16 GB sparade 95 token 235–244 ms mot 180–199 ms för 97. Däremot gav 113 token större vinst än 111 trots färre ordinarie grupper. Antal grupper räcker alltså inte som väljare. Text och ordning varierar tillsammans, vilket begränsar jämförelser mellan passagerna.
+
+Vid 16 GB gick hämtade expertvikter från 31,14 till 19,85 GB under inläsningen men från 7,01 till 7,72 GB under genereringen. Full budget gick från 5,68 till 8,97 GB vid inläsning. Ingen standard ändrad. Nästa test undersöker hur länge skillnaden i hämtningar efter inläsning kvarstår med längre svar.

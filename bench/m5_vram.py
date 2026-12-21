@@ -104,6 +104,35 @@ def check_tail(r, name, short=False):
         raise ValueError(f'{name} first visible event was not answer text')
 
 
+def width_cases():
+    widths = [65, 79, 81, 95, 97, 111, 113, 117, 127]
+    yield 'warm', 0, 0
+    for start, order in [(1500, widths), (6500, reversed(widths))]:
+        for width in [0, *order]:
+            yield f'{start}-{width}', start, width
+
+
+def check_width(r, width):
+    u = r['usage']
+    if u['prompt_tokens'] != 128 + width or u['prompt_tokens_details']['cached_tokens'] != (128 if width else 0):
+        raise ValueError(f"Unexpected prefix for {r['id']} at width {width}")
+
+
+def run_widths(root, source, label, api, labels):
+    ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
+    cases = list(width_cases())
+    for i, (name, start, width) in enumerate(cases, 1):
+        if (root.parent/'codex-chat'/'interactive.flag').exists():
+            raise RuntimeError('Chat reserved')
+        prompt = [ids[0]] + ids[start:start+127+width] if start else ids[:128]
+        r = api['request'](dict(prompt=prompt, max_tokens=16))
+        check_width(r, width)
+        with (root/(label+'.jsonl')).open('a') as log:
+            print(json.dumps(dict(r, case=name)), file=log)
+        print(f"Fas 3/5 Gruppbredd | Steg 3/4 HTTP {labels.index(label)*len(cases)+i}/{len(labels)*len(cases)}"
+              f" | {label} {name} first={r['first']:.1f} ms", flush=True)
+
+
 def settings(total,limit):
     # card_mem counts the desktop. Reserve room for graphs allocated after the cache.
     if total < limit:
@@ -133,7 +162,7 @@ def run(root,source,label,api,labels):
             print(json.dumps(dict(r,case=case)),file=f)
         print(f"Fas 3/5 VRAM | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
 
-def summarize(root,api,labels,tail=False,fixed=False,baseline=None):
+def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False):
     def rows(name):
         return [json.loads(x) for x in (root/name).read_text().splitlines()]
     stats=rows('measurements.jsonl')
@@ -149,15 +178,22 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None):
         results=rows(label+'.jsonl')
         if tail:
             check_capacity(log, label)
-            names = [name for name, _ in json.loads(tail_questions(fixed or baseline is not None).read_text(encoding='utf8'))]
+            if sweep:
+                names = [name for name, _, _ in width_cases()]
+            else:
+                names = [name for name, _ in json.loads(tail_questions(fixed or baseline is not None).read_text(encoding='utf8'))]
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             if ('--short-tail' in arm['flags']) != label.endswith('-b'):
                 raise ValueError('Unexpected tail flag')
             if fixed:
                 check_windows(log, label, results, window_refs)
-            for r in results:
-                check_tail(r, r['case'], fixed or baseline is not None)
+            if sweep:
+                for r, (_, _, width) in zip(results, width_cases()):
+                    check_width(r, width)
+            else:
+                for r in results:
+                    check_tail(r, r['case'], fixed or baseline is not None)
         elif len(results)!=5 or {r['case'] for r in results}!={'warm','conv','prose','struct','32k'}: raise ValueError('Missing case')
         for r in results:
             e=events[r['id']]
@@ -179,6 +215,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None):
             if len({r['experts'] for r in group}) != 1:
                 raise ValueError('Unequal cache capacity')
         for label in labels:
+            if sweep: break
             group = [r for r in out if r['arm']==label and r['case']!='warm']
             visible = [r['text'] for r in group if r['text'] is not None]
             print(label, 'visible', len(visible), '/', len(group), 'mean ms',

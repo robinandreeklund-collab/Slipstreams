@@ -34,7 +34,8 @@ def main():
     if mode=='prefix': prefix=runpy.run_path('bench/m5_prefix_check.py')
     if mode=='holdout': holdout=runpy.run_path('bench/m5_revisit.py')
     if mode in ('longcache','combinedcache'): longcache=runpy.run_path('bench/m5_long_cache.py')
-    fixed = mode == 'tailfixed'
+    sweep = mode == 'tailwidth'
+    fixed = sweep or mode == 'tailfixed'
     adaptive = mode == 'tailadaptive'
     tail = fixed or adaptive or mode == 'tailvisible'
     dual_profile = tail or mode == 'vram'
@@ -47,7 +48,8 @@ def main():
     if mode=='prefix': paths.extend([Path('bench/m5_prefix_check.py'),Path('bench/m5_revisit.py')])
     if mode=='holdout': paths.append(Path('bench/m5_revisit.py'))
     if dual_profile: paths.append(Path('bench/m5_vram.py'))
-    if tail: paths.append(vram['tail_questions'](fixed or adaptive))
+    if sweep: paths.append(SOURCE.parent/'prompts/L32.ids')
+    elif tail: paths.append(vram['tail_questions'](fixed or adaptive))
     meta=dict(mode=mode,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
               gpu=subprocess.check_output(['nvidia-smi','--query-gpu=name,driver_version','--format=csv,noheader'],text=True).strip())
@@ -156,7 +158,8 @@ def main():
                 print(label,'ready with UI',round(ready,2),'seconds',flush=True)
                 if tail:
                     vram['check_capacity']((ROOT / f'{label}.stderr').read_text(errors='replace'),label)
-                    vram['run_tail'](ROOT,label,api,labels,fixed,adaptive)
+                    if sweep: vram['run_widths'](ROOT,SOURCE,label,api,labels)
+                    else: vram['run_tail'](ROOT,label,api,labels,fixed,adaptive)
                 elif mode=='vram': vram['run'](ROOT,SOURCE,label,api,labels)
                 elif mode=='prefix': prefix['run'](ROOT,label,reference)
                 elif mode in ('longcache','combinedcache'): longcache['run'](ROOT,SOURCE,label,api)
@@ -179,7 +182,7 @@ def main():
         time.sleep(3)
 
 
-    if dual_profile: vram['summarize'](ROOT,api,labels,tail=tail,fixed=fixed,baseline=reference if adaptive else None)
+    if dual_profile: vram['summarize'](ROOT,api,labels,tail=tail,fixed=fixed,sweep=sweep,baseline=reference if adaptive else None)
     elif mode=='browser': ui['summarize'](ROOT)
     elif mode=='prefix': prefix['analyze'](ROOT,reference)
     elif mode in ('longcache','combinedcache'): longcache['analyze'](ROOT,api,combined=mode=='combinedcache')
