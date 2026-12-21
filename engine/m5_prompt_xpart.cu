@@ -71,5 +71,25 @@ int main() {
     printf("  first product: %.0f T/s\n", o1 / f[0] / 1e9);
     for (int i = 0; i < 8; ++i) printf("  second product (4,096 deep) %-28s %6.3f (%6.1f)\n", name[i], s[i], 28 * s[i]);
     printf("  second product: %.0f T/s\n", o2 / s[0] / 1e9);
+    // THE COST OF A TILE'S START: the same products and bytes of input in tiles of half, the same and twice the depth (and
+    // twice, the same and half as many tiles). If a tile costs a + b * stages, then t(half) - t(same) = tiles * a: the start.
+    if (getenv("M5_DEPTH")) {
+        uint8_t *hb, *hbs; float *yb; CK(cudaMalloc(&hb, (size_t)2 * R * mEH)); CK(cudaMalloc(&hbs, (size_t)2 * R * mEH / 32)); CK(cudaMalloc(&yb, (size_t)2 * R * mEL * 4));
+        PTask *tt; CK(cudaMalloc(&tt, 2 * T * sizeof(PTask))); std::vector<PTask> h(2 * T);
+        const auto depth = [&](bool first, int K) {          // K: the bytes of an input row; the tasks share the same input bytes in all
+            const int full = first ? mEL : mEH, Tm = (int)((long long)T * full / K), out = first ? mEH : mEL; uint8_t *w = first ? w1 : w2, *sc = first ? s1 : s2;
+            for (int t = 0; t < Tm; ++t) { const int e = t / per; h[t] = {w + (size_t)e * out * K / 2, sc + (size_t)e * out * K / 32, t * bR, bR}; }
+            CK(cudaMemcpy(tt, h.data(), Tm * sizeof(PTask), cudaMemcpyHostToDevice)); const dim3 g(out / bR, Tm);
+            const float ms = first ? time([&] { k_prod<P_FP4, false, true, false, 0><<<g, 256>>>(tt, lat, (const uint32_t *)lats, nullptr, K, nullptr, mEH, 1, hb, hbs); })
+                                   : time([&] { k_prod<P_FP4, false, false, false, 0><<<g, 256>>>(tt, hid, (const uint32_t *)hids, nullptr, K, yb, mEL, 0); });
+            CK(cudaGetLastError()); printf("  %s product, tiles %d deep (%d stages), %d tasks: %.3f ms\n", first ? "first" : "second", K, K / 128, Tm, ms); return std::make_pair(ms, Tm * (out / bR));
+        };
+        printf("the cost of a tile's start (the same products in tiles of other depth):\n");
+        for (int f2 = 1; f2 >= 0; --f2) {
+            const int full = f2 ? mEL : mEH; const auto h1 = depth(f2, full / 2), s1 = depth(f2, full), d1 = depth(f2, full * 2);
+            const double a = (h1.first - s1.first) / (h1.second - s1.second) * s1.second;   // the starts' share of the time at the engine's depth
+            printf("  %s product: the starts %.3f ms of %.3f (%.1f %%); from twice the depth %.3f ms\n", f2 ? "first" : "second", a, s1.first, 100 * a / s1.first, (s1.first - d1.first) / (s1.second - d1.second) * s1.second);
+        }
+    }
     return 0;
 }
