@@ -179,6 +179,12 @@ struct LongRead {
         const int G = groups_of(P), T = tasks_most(P); const size_t L = (size_t)P * mEL; ffn(B.f1, B.f2, u2, P); at(S_SHARED);
         times(B.gate, sh, nullptr, lg, mE, 0, P, false); times(B.down, sh, nullptr, z, mEL, 0, P, true); k_quant8<<<g256(L / 4), 256, 0, sm>>>(z, lat, lats, L);
         k_pickw<<<(P + 7) / 8, 256, 0, sm>>>(lg, B.dbias, ix, wt, P); k_mark<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, G, P); k_spread<<<mE / 8, 256, 0, sm>>>(count, tot, G); k_tasks<<<1, mE, 0, sm>>>(tot, start, feed.tab + (size_t)i * mE, tin, tout, T); k_seat<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, start, pos, seat, G, P);
+        if (getenv("M5_COUNTS")) {                           // for a test: what tasks of 128, 96 and 64 rows leave empty, summed over the experts
+            std::vector<int> c(mE); CK(cudaMemcpyAsync(c.data(), tot, mE * sizeof(int), cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
+            long long n = 0, t[3] = {0, 0, 0}; int used = 0, top = 0; const int R[3] = {128, 96, 64};
+            for (int v : c) { n += v; used += v > 0; top = std::max(top, v); for (int k = 0; k < 3; ++k) t[k] += (long long)(v + R[k] - 1) / R[k] * R[k]; }
+            fprintf(stderr, "counts: layer %d, %d positions, %lld rows over %d experts (most %d), filled rows of 128 %lld, of 96 %lld, of 64 %lld\n", i, P, n, used, top, t[0], t[1], t[2]);
+        }
         at(S_ROUTE); feed.ready(i, sm); at(S_WAIT);
         if (prod4) { k_prod4<true><<<dim3(mEH / bR, T), 256, 0, sm>>>(tin, lat, lats, pos, mEL, nullptr, mEH, 1, hid, (uint8_t *)hids); at(S_EXPERT1); k_prod4<false><<<dim3(mEL / bR, T), 256, 0, sm>>>(tout, hid, hids, nullptr, mEH, yx, mEL, 0); }
         else { k_prod<P_FP4, false, true><<<dim3(mEH / bR, T), 256, 0, sm>>>(tin, lat, lats, pos, mEL, nullptr, mEH, 1, hid, (uint8_t *)hids); at(S_EXPERT1); k_prod<P_FP4, false><<<dim3(mEL / bR, T), 256, 0, sm>>>(tout, hid, hids, nullptr, mEH, yx, mEL, 0); }
