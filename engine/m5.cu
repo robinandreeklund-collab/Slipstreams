@@ -1678,13 +1678,13 @@ __global__ void k_mcount(const uint8_t *mask, const int *posp, int *cnt) {
     if (t == 0) { int a = 0; for (int i = 0; i < IMT / 32; ++i) a += w[i]; cnt[blockIdx.x] = a; }
 }
 __global__ void k_mlist(const uint8_t *mask, const int *posp, const int *cnt, int *idx) {
-    __shared__ int w[IMT / 32]; __shared__ int base;
+    __shared__ int w[IMT / 32];
     const int n = *posp + 1, t = threadIdx.x, lane = t & 31, wi = t >> 5, i0 = blockIdx.x * ISEG + t * 4;
     int c = 0; for (int k = 0; k < 4; ++k) c += i0 + k < n && mask[i0 + k];
     int e = c; for (int o = 1; o < 32; o <<= 1) { const int g = __shfl_up_sync(0xffffffffu, e, o); if (lane >= o) e += g; }
     if (lane == 31) w[wi] = e;
     __syncthreads();
-    if (t == 0) { int a = 0; for (int r = 0; r < (int)blockIdx.x; ++r) a += cnt[r]; base = a; for (int i = 0; i < IMT / 32; ++i) { const int v = w[i]; w[i] = a; a += v; } }
+    if (t == 0) { int a = 0; for (int r = 0; r < (int)blockIdx.x; ++r) a += cnt[r]; for (int i = 0; i < IMT / 32; ++i) { const int v = w[i]; w[i] = a; a += v; } }
     __syncthreads();
     int o = w[wi] + e - c;
     for (int k = 0; k < 4; ++k) if (i0 + k < n && mask[i0 + k]) idx[o++] = i0 + k;
@@ -1711,6 +1711,39 @@ __global__ void k_amix_l(const float *V, const int *idx, const float *sc, int ct
     const float *s = sc + (size_t)h * ctx;
     lin_t acc = 0;
     for (int i = j; i < aTOPK; i += aMT) acc += (lin_t)s[i] * (lin_t)V[(size_t)idx[i] * aHD + d];
+    part[j][d] = acc;
+    __syncthreads();
+    if (j) return;
+    acc = 0; for (int k = 0; k < aMT; ++k) acc += part[k][d];
+    o[h * aHD + d] = bf16r((float)acc, bf);
+}
+// --attn-list, the trunk's token past aTOPK: the same bits as k_ascore and k_amix with the mask. A position's score is
+// made alone (k_ascore's warp), so k_ascore_li makes the listed ones only, each at its own place; k_amix_li's thread j
+// adds the listed positions i with i mod aMT = j in rising order, as k_amix's thread does skipping the unchosen.
+__global__ void k_ascore_li(const float *q, const float *K, const int *idx, float scale, float *sc, int ctx) {
+    const int j = blockIdx.x * (BT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    if (j >= aTOPK) return;
+    const int i = idx[j]; const float4 *k = (const float4 *)(K + (size_t)i * aHD);
+    for (int h = 0; h < aQH; ++h) {
+        const float4 *qh = (const float4 *)(q + (size_t)h * aHD);
+        lin_t d = 0;
+        for (int g = lane; g < aHD / 4; g += 32) {
+            const float4 a = qh[g], b = k[g];
+            d += (lin_t)a.x * (lin_t)b.x; d += (lin_t)a.y * (lin_t)b.y; d += (lin_t)a.z * (lin_t)b.z; d += (lin_t)a.w * (lin_t)b.w;
+        }
+        d = warp_sum(d);
+        if (lane == 0) sc[(size_t)h * ctx + i] = (float)d * scale;
+    }
+}
+static_assert((aMT & (aMT - 1)) == 0, "a position's part is its index's low bits");
+__global__ void k_amix_li(const float *V, const int *idx, const float *sc, int ctx, float *o, int bf) {
+    __shared__ int li[aTOPK]; __shared__ lin_t part[aMT][aHD];
+    const int h = blockIdx.x, d = threadIdx.x % aHD, j = threadIdx.x / aHD;
+    for (int k = threadIdx.x; k < aTOPK; k += blockDim.x) li[k] = idx[k];
+    __syncthreads();
+    const float *s = sc + (size_t)h * ctx;
+    lin_t acc = 0;
+    for (int k = 0; k < aTOPK; ++k) { const int i = li[k]; if ((i & (aMT - 1)) == j) acc += (lin_t)s[i] * (lin_t)V[(size_t)i * aHD + d]; }
     part[j][d] = acc;
     __syncthreads();
     if (j) return;
@@ -2322,7 +2355,7 @@ struct Engine {
         tq = card<float>(W * big); tq2 = card<float>(W * big); h1 = card<float>(W * big);
         qkv = card<float>(W * gC); cv = card<float>(W * gC); gate = card<float>(W * gOUT); dec = card<float>(W * gH); bet = card<float>(W * gH * gHH); go = card<float>(W * gOUT); gy = card<float>(W * gOUT); gpre = card<float>(W * gH * gPRE);
         aq = card<float>(W * aOUT); ak = card<float>(W * aHD); av = card<float>(W * aHD); ao = card<float>(W * aOUT); scores = card<float>(W * aQH * ctx); mask = card<uint8_t>(ctx);
-        mcnt = card<int>(grid(ctx, ISEG)); midx = card<int>(aTOPK); dtop1 = card<int>(1); { const int v = aTOPK - 1; CK(cudaMemcpy(dtop1, &v, sizeof v, cudaMemcpyHostToDevice)); }
+        tcnt = card<int>(grid(ctx, ISEG)); tidx = card<int>(aTOPK); mcnt = card<int>(grid(ctx, ISEG)); midx = card<int>(aTOPK); dtop1 = card<int>(1); { const int v = aTOPK - 1; CK(cudaMemcpy(dtop1, &v, sizeof v, cudaMemcpyHostToDevice)); }
         dposr = card<int>(bVR); maskr = card<uint8_t>((size_t)bVR * ctx);   // attention_rows (allocated here: a window's rows may be captured in a graph)
         istr = grid(ctx, ISEG) * ISEG; hstr = grid(ctx, ISEG) * 3 * IBIN;   // the window's indexer, a row each (k_imask reads whole stretches)
         qinr = card<float>((size_t)bVR * nD); iqbr = card<float>((size_t)bVR * iH * iD); iqsr = card<float>((size_t)bVR * iH); iwbr = card<float>((size_t)bVR * iH);
@@ -2624,6 +2657,28 @@ struct Engine {
             mul(B.wo, ao, u, true);
             return;
         }
+        if ((attn_list || attn_check) && &B != &mb && !rows_mode && B.index != 0 && abucket > aTOPK && mask_on()) {   // by the bucket: the graphs are kept by it
+            // the list of the chosen positions, made by the layer that chooses; a layer that shares the choice uses it
+            if (B.index == 1) { k_mcount<<<grid(abucket, ISEG), IMT, 0, sm>>>(mask, dpos, tcnt); k_mlist<<<grid(abucket, ISEG), IMT, 0, sm>>>(mask, dpos, tcnt, tidx); }
+            const auto listed = [&] {
+                k_ascore_li<<<grid(aTOPK, BT / 32), BT, 0, sm>>>(aq, B.K, tidx, ascale, scores, ctx);
+                k_asoft<<<aQH, BT, 0, sm>>>(mask, dpos, scores, ctx);
+                if (abucket >= amix_from) k_amix_li<<<aQH, aHD * aMT, 0, sm>>>(B.V, tidx, scores, ctx, ao, bf);
+                else k_amix<<<aQH, aHD * aMT, 0, sm>>>(B.V, mask, dpos, scores, ctx, ao, bf);
+            };
+            if (attn_check) {
+                cudaStreamCaptureStatus cs; CK(cudaStreamIsCapturing(sm, &cs)); if (cs != cudaStreamCaptureStatusNone) die("--attn-check runs without graphs (--no-graphs)");
+                std::vector<float> a(aOUT), b(aOUT);
+                listed(); CK(cudaMemcpyAsync(a.data(), ao, aOUT * 4, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
+                k_ascore<<<grid(abucket, BT / 32), BT, 0, sm>>>(aq, B.K, dpos, ascale, scores, ctx);
+                k_asoft<<<aQH, BT, 0, sm>>>(mask, dpos, scores, ctx);
+                k_amix<<<aQH, aHD * aMT, 0, sm>>>(B.V, mask, dpos, scores, ctx, ao, bf);
+                CK(cudaMemcpyAsync(b.data(), ao, aOUT * 4, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
+                ++ac_n; if (memcmp(a.data(), b.data(), aOUT * 4)) ++ac_bad;
+            } else listed();
+            mul(B.wo, ao, u, true);
+            return;
+        }
         const bool sel = B.index != 0 && (rows_mode || (have_mask && n > aTOPK));   // in a window's rows the card decides by the row's position
         k_ascore<<<grid(abucket, BT / 32), BT, 0, sm>>>(aq, B.K, dpos, ascale, scores, ctx);
         if (rows_mode) {                                     // the row's n decides on the card
@@ -2878,6 +2933,9 @@ struct Engine {
     // --mtp-sparse: the drafter's token step past aTOPK attends the aTOPK chosen positions only, listed (as Basalt's sdsa);
     // the drafts' last bits may move (another order of the same sum), the trunk's code is untouched
     bool mtp_sparse = false; int *mcnt = nullptr, *midx = nullptr, *dtop1 = nullptr;
+    // --attn-list: the trunk's token past aTOPK reads the chosen keys only (k_ascore_li) and, from a bucket of amix_from on,
+    // mixes over the list (k_amix_li); the bits of the masked path. --attn-check runs both and counts the layers that differ.
+    bool attn_list = false, attn_check = false; int amix_from = 4 * aTOPK, *tcnt = nullptr, *tidx = nullptr; long long ac_n = 0, ac_bad = 0;
     float *qinr = nullptr, *iqbr = nullptr, *iqsr = nullptr, *iwbr = nullptr, *ilogr = nullptr; int *ihistr = nullptr; ISel *iselr = nullptr; int istr = 0, hstr = 0;
     bool win_rows = false, win_check = false; long long wc_n = 0, wc_bad = 0, wc_r = 0, wc_q = 0, wc_w = 0, wc_l = 0, wc_m = 0, wc_u = 0;   // --win-rows: attention_rows; --win-check: both, compared
     void attention_rows(Block &B, int pos, int P, const std::function<void(int)> &after = nullptr) {   // x -> u
@@ -3909,7 +3967,10 @@ int main(int argc, char **argv) {
         if (a == "--no-mtp-graph") { e.mtp_graph = false; continue; }
         if (a == "--pick-warp") { e.pick_warp_on = true; continue; }
         if (a == "--pick-two") { e.pick_two_on = true; continue; }
-        if (a == "--mtp-sparse") { e.mtp_sparse = true; continue; }   // the drafter's step past 2,048: attention over the chosen positions only
+        if (a == "--mtp-sparse") { e.mtp_sparse = true; continue; }
+        if (a == "--attn-list") { e.attn_list = true; continue; }    // the trunk's token past 2,048: the chosen keys only, the same bits
+        if (a == "--attn-check") { e.attn_check = true; continue; }  // both, compared layer by layer (with --no-graphs)
+        if (a == "--amix-from" && i + 1 < argc) { e.amix_from = atoi(argv[++i]); continue; }   // the drafter's step past 2,048: attention over the chosen positions only
         if (a == "--win-rows") { e.win_rows = true; continue; }     // a window past 2,048: a row at a time (b4dd883)
         if (a == "--win-check") { e.win_check = true; continue; }   // a window past 2,048: batched and a row at a time, compared
         if (a == "--exp-v2") { e.exp_mode = std::max(e.exp_mode, 1); continue; }
@@ -4112,6 +4173,7 @@ int main(int argc, char **argv) {
     if (!out.empty()) { printf("greedy: "); for (size_t i = 0; i < out.size(); ++i) printf(i ? ",%d" : "%d", out[i]); printf("\n"); }
     const auto t2 = std::chrono::steady_clock::now();
     if (at.size() > 2) { double w = 0; size_t wi = 0; std::vector<double> d; for (size_t i = 1; i < at.size(); ++i) { d.push_back(at[i] - at[i - 1]); if (d.back() > w) { w = d.back(); wi = i; } }
+        if (e.attn_check) fprintf(stderr, "m5: attn-check: %lld of %lld token attentions past %d differ from the masked path\n", e.ac_bad, e.ac_n, aTOPK);
         std::sort(d.begin(), d.end()); fprintf(stderr, "m5: between two written tokens: median %.2f ms, the longest %.1f ms (before token %zu); %lld graphs captured in the run, %.0f ms\n", d[d.size() / 2] * 1e3, w * 1e3, wi, e.ncap, e.cap_s * 1e3);
         const double med = d[d.size() / 2]; const double b0 = std::chrono::duration<double>(tp.time_since_epoch()).count();
         for (size_t i = 1; i < at.size(); ++i) if (at[i] - at[i - 1] > 2 * med && i <= wts.size()) { const auto &q = wts[i - 1];   // word i was made by step i - 1
