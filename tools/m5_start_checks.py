@@ -4,12 +4,12 @@
 
 Without --card: the cases that end before the card is used (the tokenizer's file, the arguments, the port).
 With --card: also those that need the card to be free: a pack that is missing, cut, of another kind or not finished, a
-release that is not there, a context too large, too little of the card's memory left. The packed directory is only read;
+release that is not there, a context too large, little of the card's memory left. The packed directory is only read;
 damaged copies (small files) go to the work directory, which must be empty or not there.
 
 A case is GREEN when the program ends by itself with an exit status of 1 or 2 and its last line on stderr has the words
 expected. It is RED when it crashes (a Windows exception as the exit status), hangs, starts, or says something else.
-One case is the other way round: with room for the model but for no experts the server starts, and must say so.
+Two cases are the other way round: with room for no experts on the card the server starts, and must say so.
 Exit status 1 if a case is RED.
 """
 import ctypes, os, re, shutil, socket, subprocess, sys, time
@@ -88,7 +88,8 @@ if CARD:
     s = socket.socket(); s.bind(("127.0.0.1", int(PORT))); s.listen(1)
     case("the port is taken", serve(PACK), r"cannot listen")
     s.close()
-    # little memory: this process holds all of the card but 6 GB (the model and no experts), then all but 3 (not the model)
+    # little memory: this process holds all of the card but 6 GB (the model and no experts), then all but 3. That is less than
+    # the model, but Windows moves the other program's memory to the host and the model gets its place: it starts, and says so
     cu = ctypes.WinDLL("nvcuda.dll"); ctx = ctypes.c_void_p(); free = ctypes.c_size_t(); total = ctypes.c_size_t(); held = []
     def ok(r, what):
         if r: sys.exit("the card's memory cannot be held for the last cases: %s gives %d" % (what, r))
@@ -101,6 +102,6 @@ if CARD:
             held.append(a)
         print("      (%d GB of the card held, about %.1f GB left)" % (len(held), free.value / 2**30 - len(held)), flush=True)
     hold(6); case("room for the model, no experts", serve(PACK), r"NO EXPERT HAS A PLACE", starts=True)
-    hold(3); case("too little of the card's memory", serve(PACK), r"memory")
+    hold(3); case("less room than the model", serve(PACK), r"NO EXPERT HAS A PLACE", starts=True)
     cu.cuCtxDestroy_v2(ctx)
 print("START CHECKS:", "GREEN" if not red else "%d RED" % red); sys.exit(1 if red else 0)
