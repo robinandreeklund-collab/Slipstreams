@@ -159,16 +159,16 @@ html,body{margin:0;overflow-x:clip;background:#07090a}html{scroll-behavior:smoot
 .s3p.s3p.s3p{display: grid; grid-template-columns: minmax(84px, 0.8fr) minmax(0, 1.4fr) 52px; gap: 20px 12px; align-items: center; margin-top: 24px; font-size: 15px}
 .s3q.s3q.s3q{display: flex; flex-direction: column; gap: 4px}
 .s3r.s3r.s3r{background: var(--pn2); border-radius: 5px}
-.s3s.s3s.s3s{width: 46.3%; background: var(--ac)}
-.s3t.s3t.s3t{width: 37.5%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
+.s3s.s3s.s3s{width: 44.5%; background: var(--ac)}
+.s3t.s3t.s3t{width: 32.7%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
 .s3u.s3u.s3u{text-align: right; line-height: 1.3}
 .s3v.s3v.s3v{color: var(--ink3)}
-.s3w.s3w.s3w{width: 58.1%; background: var(--ac)}
-.s3x.s3x.s3x{width: 37.6%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
-.s3y.s3y.s3y{width: 85.6%; background: var(--ac)}
-.s3z.s3z.s3z{width: 37.7%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
+.s3w.s3w.s3w{width: 54.6%; background: var(--ac)}
+.s3x.s3x.s3x{width: 32.7%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
+.s3y.s3y.s3y{width: 80.9%; background: var(--ac)}
+.s3z.s3z.s3z{width: 32.7%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
 .s40.s40.s40{width: 100.0%; background: var(--ac)}
-.s41.s41.s41{width: 36.9%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
+.s41.s41.s41{width: 32.5%; background: color-mix(in srgb, var(--ac) 40%, #07090a)}
 .s42.s42.s42{color: var(--ink2); max-width: 44ch}
 .s43.s43.s43{margin-top: 56px; border-top: 1px solid var(--ln)}
 .s44.s44.s44{padding: 32px 24px 0 24px}

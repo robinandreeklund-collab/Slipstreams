@@ -33,7 +33,8 @@
 // arithmetic is the same to the bit.
 // Every kernel releases the next one as soon as its own wait is over (not before it: placed several deep they were slower). A
 // step 2,420 -> 2,326 us against the rule before, which let only grids of one block a multiprocessor release early. In a wide
-// launch the blocks that only wait take room from the work, so the graphs of more than Q4_PDLB columns keep ordinary edges.
+// launch the blocks that only wait take room from the work, so the graphs of more than Q4_PDLB columns keep ordinary edges,
+// those of drafted rounds only above Q4_PDLR: 64 to 104 columns at 32 streams, 1.8 % more tokens a second of everyday text.
 // A kernel must not leave a block before its wait: the one after next may read what the kernel before wrote.
 // Q4_PDL, Q4_PDLC, D_PDL=0: ordinary edges in a step's, a chunk's or the drafter's graphs.
 // Asking for a product's first weights before the wait (V2_PDLW=1) costs registers and gave the gain back.
@@ -45,10 +46,10 @@
 #include <iterator>
 
 // kind: 0 a step, 1 a chunk (a launch of many columns), 2 the drafter's passes; Q4_PDL, Q4_PDLC, D_PDL switch each.
-static void pdl_edges(cudaGraph_t g, int kind = 0, int cols = 1) {
+static void pdl_edges(cudaGraph_t g, int kind = 0, int cols = 1, bool round = false) {
     static const char *nm[3] = {"Q4_PDL", "Q4_PDLC", "D_PDL"};
     if (getenv(nm[kind]) && !atoi(getenv(nm[kind]))) return;
-    static const int most = getenv("Q4_PDLB") ? atoi(getenv("Q4_PDLB")) : 64; if (cols > most) return;
+    static const int most = getenv("Q4_PDLB") ? atoi(getenv("Q4_PDLB")) : 64, mostr = getenv("Q4_PDLR") ? atoi(getenv("Q4_PDLR")) : 128; if (cols > (round ? mostr : most)) return;
     size_t n = 0; CK(cudaGraphGetEdges(g, nullptr, nullptr, nullptr, &n));
     std::vector<cudaGraphNode_t> f(n), t(n); std::vector<cudaGraphEdgeData> d(n);
     CK(cudaGraphGetEdges(g, f.data(), t.data(), d.data(), &n));
@@ -3058,8 +3059,13 @@ struct Engine4 {
     bool xgrp_on = !getenv("Q4_XGRP") || atoi(getenv("Q4_XGRP"));
     bool xgrp() const { return grouped && xgrp_on && B <= 8 && !calf; }
     bool bkskip = !getenv("Q4_BKSKIP") || atoi(getenv("Q4_BKSKIP"));   // the chunk's block keys only where the selection can run
-    int mmwide = getenv("Q4_MMWIDE") ? atoi(getenv("Q4_MMWIDE")) : 8;   // the experts' products too
-    int partw = getenv("Q4_PARTW") ? atoi(getenv("Q4_PARTW")) : 8;   // launches wider than this: the prompt's form of the attention
+    int mmwide = getenv("Q4_MMWIDE") ? atoi(getenv("Q4_MMWIDE")) : 56;   // the experts' products too, over this many columns
+    // Q4_FEWSEGS: a launch of this many sequences or fewer (a prompt's piece, a round of few replies) keeps the limits of 32 for
+    // the three below; more, and they are 56 (rounds of many replies, where most launches have 33 to 56 columns). 0: always 56.
+    int fewsegs = getenv("Q4_FEWSEGS") ? atoi(getenv("Q4_FEWSEGS")) : 4, mmwide_w = 0, mixunw_w = 0, finw_w = 0;
+    void few_limits(int segs) { if (!mmwide_w) { mmwide_w = mmwide; mixunw_w = mixunw; finw_w = finw; } const bool few = fewsegs > 0 && segs <= fewsegs;
+        mmwide = few ? std::min(32, mmwide_w) : mmwide_w; mixunw = few ? std::min(32, mixunw_w) : mixunw_w; finw = few ? std::min(32, finw_w) : finw_w; }
+    int partw = getenv("Q4_PARTW") ? atoi(getenv("Q4_PARTW")) : 16;   // launches wider than this: the prompt's form of the attention
     int gdnl = getenv("Q4_GDNL") ? atoi(getenv("Q4_GDNL")) : 8;            // threads a column of the state in a wide launch (4: k4_gdn_lazyr)
     int mi2 = getenv("Q4_MI2") ? atoi(getenv("Q4_MI2")) : 32;   // wider than that: the gate's norm two pieces a block
     int nww = getenv("Q4_NWW") ? atoi(getenv("Q4_NWW")) : 128;   // wider than that: the gate's norm a block a rotation group
@@ -3245,6 +3251,8 @@ struct Engine4 {
     // the one scale of xt.
     int mixun8 = getenv("Q4_MIXUN8") ? atoi(getenv("Q4_MIXUN8")) : 4;   // the gates' up at 7 and 8 columns, four columns a block
     int mixun16 = getenv("Q4_MIXUN16") ? atoi(getenv("Q4_MIXUN16")) : 4;   // 2, 4 or 8 (0: off): k4_mix_un for the gates' up at 9 to 16 columns
+    int mixunw = getenv("Q4_MIXUNW") ? atoi(getenv("Q4_MIXUNW")) : 56, mixun32 = getenv("Q4_MIXUN32") ? atoi(getenv("Q4_MIXUN32")) : 8;   // the narrow form up to this many columns, and its columns a block past 16
+    int finw = getenv("Q4_FINW") ? atoi(getenv("Q4_FINW")) : 56;           // past this many columns the write-backs take four values a load (k4_write4, k4_moe_fin4)
     int pfew16 = getenv("Q4_PFEW16") ? atoi(getenv("Q4_PFEW16")) : 1;   // k4_few for 9 to this many columns too (1: 16; 0: off), two tiles on weights unpacked once
     int pfew = getenv("Q4_PFEW") ? atoi(getenv("Q4_PFEW")) : 7;   // k4_few for the products of eight columns or fewer; bits: 1 = 16 slices (the gates' down product), 2 = 8, 4 = 4
     void pm(const QT &M, float *y, int ystride, int B8 = 0) {
@@ -3296,7 +3304,7 @@ struct Engine4 {
     const int *gx_sel = nullptr;                             // the expert product groups the choices itself (k_mmx gsel)
     void mx(const QT &M, int N, const signed char *x, const float *xtp, float *y, const XJob *jobs, int ystride, int ng = 1, int xts = 2, int early = 0, bool yh = false, bool act = false) {
         const int KT = M.K / 512, SL = std::min(KT, 4);
-        const int RW = rw_over > 0 ? rw_over : std::max(1, (B > 8 ? 16 : mxw) / SL);
+        const int RW = rw_over > 0 ? rw_over : std::max(1, (B > std::max(8, mmwide) ? 16 : mxw) / SL);
         const int J = jcap(this->J), grid = (N + RW * 16 - 1) / (RW * 16) * J;   // an expert's last job is all that can be short of eight columns, so this many jobs at most
         const size_t sm = (size_t)RW * SL * 32 * 16;
         if (B >= widex && (ng == 1 || ng == M.K / 512)) {       // 32 columns an unpacked tile
@@ -3378,9 +3386,9 @@ struct Engine4 {
             else if (B <= 8 && mixun8 == 2) k4_mix_un<2><<<(B + 1) / 2 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);   // Q4_MIXUN8: columns a block at 7 and 8 (2, 4 or 8)
             else if (B <= 8 && mixun8 == 4) k4_mix_un<4><<<(B + 3) / 4 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
             else if (B <= 8) k4_mix_un<8><<<nH / 16, 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
-            else if (B <= 16 && !wf && mixun16 == 2) k4_mix_un<2><<<(B + 1) / 2 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);   // Q4_MIXUN16: the narrow form at 9 to 16
-            else if (B <= 16 && !wf && mixun16 == 4) k4_mix_un<4><<<(B + 3) / 4 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
-            else if (B <= 16 && !wf && mixun16 == 8) k4_mix_un<8><<<(B + 7) / 8 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
+            else if (B <= mixunw && !wf && (B > 16 ? mixun32 : mixun16) == 2) k4_mix_un<2><<<(B + 1) / 2 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);   // Q4_MIXUN16, Q4_MIXUN32: the narrow form at 9 to 16 and from there to mixunw
+            else if (B <= mixunw && !wf && (B > 16 ? mixun32 : mixun16) == 4) k4_mix_un<4><<<(B + 3) / 4 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
+            else if (B <= mixunw && !wf && (B > 16 ? mixun32 : mixun16) == 8) k4_mix_un<8><<<(B + 7) / 8 * (nH / 16), 128, 0, s>>>(ymix, hn, h.mixw, xf, ij, B);
             else { k4_mix_act<<<B, nR / 4, 0, s>>>(ymix, mixa, ij);
                 if (wf) k4_mix_ux<4, 4><<<(B + 31) / 32 * (nH / 64), 512, 32 * nHC * 64 * 4, s>>>(mixa, hs, hinv, h.hcn, h.mixw, xf, B);
                 else if (B > 64) k4_mix_uw<8, 2><<<(B + 63) / 64 * (nH / 32), 256, 8 * 2 * nHC * 32 * 16, s>>>(mixa, hn, h.mixw, xf, B);
@@ -3519,6 +3527,7 @@ struct Engine4 {
             if (lazy) CK(cudaMemcpyAsync(pendd, hpend, csegs * sizeof(Pend), cudaMemcpyHostToDevice, s));
         }
         k4_cbegin<<<(B + 255) / 256, 256, 0, s>>>(ccol, tok, B);
+        few_limits(csegs);
         stamp_begin();
         stateonly = !with_head && !calf && exit_at <= 0 && !getenv("Q4_WHOLE") && !keep_hs;
         layers([](int) {}, ccol);
@@ -3690,7 +3699,7 @@ struct Engine4 {
                 if (calf) cal_x(cn[2], x8, xt, B, aOUT);
             }
             run("out product", [&] { pm(l.out, yout, nH); });
-            if (!fuse && !wfu()) run("write back", [&] { if (wide && B > 16 && w4) k4_write4<<<B, 128, 0, s>>>(hs, inj, yout, nH); else if (wide) k4_write<16><<<B * 16, 128, 0, s>>>(hs, inj, yout, nH);
+            if (!fuse && !wfu()) run("write back", [&] { if (wide && B > finw && w4) k4_write4<<<B, 128, 0, s>>>(hs, inj, yout, nH); else if (wide) k4_write<16><<<B * 16, 128, 0, s>>>(hs, inj, yout, nH);
                                                else      k4_write<1><<<B,     256, 0, s>>>(hs, inj, yout, nH); });
             if (warmp && warm > 0 && warming && (warmp & 24)) { pace(); if (warmp & 8) { warm_one(l.sgu); warm_one(l.sdown); } if ((warmp & 16) && i + 1 < nLuse) warm_gate(L[i + 1].a); }
             gate(l.m, l.sgu.sign, true, &l, calf ? cn[3] : nullptr, calf ? cn[4] : nullptr, fuse || wfu() ? 1 : 0);
@@ -3725,7 +3734,7 @@ struct Engine4 {
             main_after(shared_done);
             owed = (fuse || wfu()) && i + 1 != pLAYER;                  // the n-gram stage reads the streams before its layer's gate
             if (!owed) run("experts: sum and write back", [&] {
-                if (wide && B > 16 && w4) { if (hsw()) { if (yhw()) k4_moe_fin4<true, true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false, true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (yhw()) k4_moe_fin4<true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (wide) k4_moe_fin<16><<<B * 16, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs);
+                if (wide && B > finw && w4) { if (hsw()) { if (yhw()) k4_moe_fin4<true, true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false, true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (yhw()) k4_moe_fin4<true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (wide) k4_moe_fin<16><<<B * 16, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs);
                 else      k4_moe_fin<1><<<B,     256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); });
             after_layer(i);
         }
@@ -3761,7 +3770,7 @@ struct Engine4 {
         run("mtp: out round", [&] { if (wrot()) k4_emit_w<aOUT><<<B * (aOUT / 512), 128, 0, s>>>(aout, aOUT, l.out.sign, x8, xtw);
                                     else k4_emit<aOUT><<<B, aOUT / EQ(aOUT), 0, s>>>(aout, aOUT, l.out.sign, x8, xt); });
         run("mtp: out product", [&] { pm(l.out, yout, nH); });
-        run("mtp: write back", [&] { if (wide && B > 16 && w4) k4_write4<<<B, 128, 0, s>>>(hs, inj, yout, nH); else if (wide) k4_write<16><<<B * 16, 128, 0, s>>>(hs, inj, yout, nH);
+        run("mtp: write back", [&] { if (wide && B > finw && w4) k4_write4<<<B, 128, 0, s>>>(hs, inj, yout, nH); else if (wide) k4_write<16><<<B * 16, 128, 0, s>>>(hs, inj, yout, nH);
                                      else      k4_write<1><<<B,     256, 0, s>>>(hs, inj, yout, nH); });
         gate(l.m, l.sgu.sign, true, &l, nullptr, nullptr, 0);
         side_after_main();
@@ -3781,7 +3790,7 @@ struct Engine4 {
         run("mtp: experts down product", [&] { mx(l.edown, nH, x8e, xte, yd, j2, nH, 1, 2, B <= 8, yhw()); });
         main_after(shared_done);
         run("mtp: experts sum and write back", [&] {
-            if (wide && B > 16 && w4) { if (yhw()) k4_moe_fin4<true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (wide) k4_moe_fin<16><<<B * 16, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs);
+            if (wide && B > finw && w4) { if (yhw()) k4_moe_fin4<true><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); else k4_moe_fin4<false><<<B, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); } else if (wide) k4_moe_fin<16><<<B * 16, 128, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs);
             else      k4_moe_fin<1><<<B,     256, 0, s>>>(yd, wsel, loc, ysh, sgw, inj, hs); });
     }
     // --bench: one stage launched R times in a row inside a captured graph, on the buffers the last step left. The

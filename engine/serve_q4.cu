@@ -117,7 +117,7 @@ struct Slot4 { std::shared_ptr<Run4> run; const Keep4 *from = nullptr; int fed =
 struct Keep4 { std::vector<int> ids; bool ok = false, draft = false; char *state = nullptr, *dr = nullptr; long long used = 0; };
 // THE REPLY IS READ AHEAD. The next turn's prompt is this one's, the reply as the history writes it (its reasoning left
 // out or sent back, the text encoded afresh: not the tokens that were generated), and the user's new message. Once the
-// engine has had nothing to do for ENGINE_AHEAD_MS (10) after a chat reply, it reads that reply in the slot it was
+// engine has had nothing to do for ENGINE_AHEAD_MS (10) after a chat reply of ENGINE_AHEADMIN (400) tokens or more, it reads that reply in the slot it was
 // written in, in launches of at most AHEADW columns, and keeps the state after it in a copy of its own (ax, of slot
 // axb). A request that begins with those tokens goes on from there; one that does not (the answer is asked for again,
 // an earlier message was edited) finds the slot's own copy as before. A request that comes meanwhile waits for one
@@ -214,7 +214,7 @@ struct Server4 {
     bool wants_mtp(const Job &j) const { return mtping && (mtp_all || has_tools(j)); }
     // Several requests that draft together (ENGINE_LANES of them, 0: only one alone does); see lane_round.
     int NLANE = getenv("ENGINE_LANES") ? std::min(std::max(atoi(getenv("ENGINE_LANES")), 0), (int)q4::dNL) : q4::dNL, LC = 0; std::vector<int> lcols[3], lheads[3], lwide, lfew; std::map<int, cudaGraphExec_t> lgraphs;
-    float lthr = getenv("ENGINE_LTHR") ? (float)atof(getenv("ENGINE_LTHR")) : 0.5f; const bool lwideon = !getenv("ENGINE_LWIDE") || atoi(getenv("ENGINE_LWIDE")); long long nlane = 0;
+    float lthr = getenv("ENGINE_LTHR") ? (float)atof(getenv("ENGINE_LTHR")) : 0.5f, lthrw = getenv("ENGINE_LTHR") ? lthr : 0.4f; const bool lwideon = !getenv("ENGINE_LWIDE") || atoi(getenv("ENGINE_LWIDE")); long long nlane = 0;
     long long nsolo = 0, sguess = 0, sconf = 0, sblocks = 0;
     bool firstq = !getenv("ENGINE_FIRST") || atoi(getenv("ENGINE_FIRST")); cudaEvent_t fdone = nullptr; bool loose = false;   // loose: the drafter's work behind a first token has not been waited for
     bool giveup = false, tailed = false; int wfail = 0, wrounds = 0; double wtok = 0, wms = 0, stepms = getenv("ENGINE_STEPMS") ? atof(getenv("ENGINE_STEPMS")) : 4.3; long long ngiveup = 0;
@@ -248,6 +248,7 @@ struct Server4 {
     std::vector<Keep4> keeps; std::vector<Reset4> rtab; long long nkeep = 0, nresumed = 0, nspared = 0; int IMS = -1;
     volatile int *lost = nullptr;                            // q4's lost_word
     Keep4 ax; int axb = -1; std::shared_ptr<Run4> said; long long nahead_read = 0; static constexpr int AHEADW = 512;   // said: the last chat reply, not read ahead yet
+    int aheadmin = getenv("ENGINE_AHEADMIN") ? std::max(16, atoi(getenv("ENGINE_AHEADMIN"))) : 400;   // what a launch reads beside the next turn's own text in about the same time (one of up to 512 columns) is not worth keeping that turn waiting
     double ahead_ms = getenv("ENGINE_AHEAD_MS") ? atof(getenv("ENGINE_AHEAD_MS")) : 10.0;
     std::vector<int> lastpick, cur;                          // per slot its last pick; the slots of the launch in flight, in column order
 
@@ -317,7 +318,7 @@ struct Server4 {
             DW = getenv("ENGINE_DRAFT") ? std::min(std::max(atoi(getenv("ENGINE_DRAFT")), 2), dBLOCK) : dBLOCK;
             if (!getenv("ENGINE_COPYWIDE") && e.rs > DW) copywide = std::min(copywide, e.rs - 1);   // a Q4_RSLOTS given by hand
             if (e.rs <= std::max(DW, copywide)) { fprintf(stderr, "[serve] the drafter needs Q4_RSLOTS=%d or more\n", std::max(DW, copywide) + 1); exit(2); }
-            for (int v : {8, 16, 32, 48, 64, 80, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE);
+            prompt_widths();
             const int taps[5] = {19, 23, 27, 31, 35}; for (int t = 0; t < 5; ++t) e.taps[t] = taps[t];
             dr.e = &e; dr.lanes = std::max(NLANE, 1); dr.wcols = std::max(CH + LC, WIDE); dr.load(dd, "t4"); drafting = true;
             if (!tooldir.empty()) dr.load_second(tooldir, "t4");
@@ -351,7 +352,7 @@ struct Server4 {
             }
         }
         if (MK) {
-            if (swid.empty()) { for (int v : {8, 16, 32, 48, 64, 80, 96, 128, 192, 256, 512, 1024, 2048, 4096}) if (v < WIDE) swid.push_back(v); swid.push_back(WIDE); }
+            if (swid.empty()) { prompt_widths(); }
             mt.e = &e; mt.load(dir, mtag, MK, e.cap); mtping = true;
             mem("the MTP head");
             // The head's own graphs (sgraph's m): no drafter's taps or absorb in them, and a prompt launch keeps every column's streams.
@@ -386,16 +387,17 @@ struct Server4 {
         {   // The card's own memory must hold all of it: past it Windows moves pages to the host and a round takes seconds
             // instead of milliseconds. Graphs made on demand later take about 5 MB each, so a gigabyte must be left.
             size_t fr = 0, all = 0; CK(cudaMemGetInfo(&fr, &all));
-            const size_t floor_b = getenv("ENGINE_MEMFLOOR") ? (size_t)(atof(getenv("ENGINE_MEMFLOOR")) * 1e6) : (1ull << 30);
+            const size_t floor_b = getenv("ENGINE_MEMFLOOR") ? (size_t)(atof(getenv("ENGINE_MEMFLOOR")) * 1e6) : (size_t)2500e6;   // below about 2 GB free the driver began to move memory out and rounds slowed (2026-12-20)
             fprintf(stderr, "[serve] %.0f MB of the card is the engine's after start-up, %.0f of %.0f MB in use in all, %.0f MB free\n", (fr_start - fr) / 1e6, (all - fr) / 1e6, all / 1e6, fr / 1e6);
             if (fr < floor_b) {
                 // a slot's own memory: the DeltaNet state and ring, and the attention layers' cache for ENGINE_CTX positions
                 size_t per = 0; for (const Reset4 &r : rtab) per += ((size_t)r.words[0] + r.words[1]) * 4;
-                per += (size_t)(nL / 4) * ctx * (2 * aKVH * (aHD * sizeof(Kty) + 4 * aQN) + q4::aID * 4 / q4::aRATIO);
+                per += (size_t)(nL / 4) * e.each * (2 * aKVH * (aHD * sizeof(Kty) + 4 * aQN) + q4::aID * 4 / q4::aRATIO);
                 const long long fit = std::max(0LL, (long long)Bmax - (long long)((floor_b - fr + per - 1) / per));
-                fprintf(stderr, "[serve] %d slots of %d tokens do not fit this card: %.0f MB free after start-up, %.0f MB needed for the graphs made later. "
+                char longone[80] = ""; if (ctx != e.each) snprintf(longone, sizeof longone, " (slot 0 of %d with ENGINE_LONG)", ctx);
+                fprintf(stderr, "[serve] %d slots of %d tokens%s do not fit this card: %.0f MB free after start-up, under the floor of %.0f MB kept for the graphs made later. "
                                 "About %lld slots of %d tokens would (a slot is %.0f MB); or a smaller ENGINE_CTX (ENGINE_MEMFLOOR=<MB> sets the margin; 0 turns "
-                                "this off)\n", Bmax, ctx, fr / 1e6, floor_b / 1e6, fit, ctx, per / 1e6);
+                                "this off)\n", Bmax, e.each, longone, fr / 1e6, floor_b / 1e6, fit, e.each, per / 1e6);
                 if (NLANE > 8) fprintf(stderr, "[serve] Or ENGINE_LANES=8: the same slots with %d requests that draft together at most, not %d, take about %d MB less\n", 8, NLANE, (NLANE - 8) * 44);
                 exit(3);
             }
@@ -414,6 +416,37 @@ struct Server4 {
         // the whole block is kept. (Its first quarter only, as before, left position 0's values of the second head and of the
         // upper half of the first one to the held steps, and a conversation resumed after such steps read other values there.)
         for (int i = 3; i < nL; i += 4) { mv((float *)(e.L[i].Kc + at), (size_t)aKVH * aHD * sizeof(Kty) / 4); mv((float *)(e.L[i].Vc + at), (size_t)aKVH * aHD * aRATIO * sizeof(Kty) / 4); mv(e.L[i].Ks + at / aHD * aQN, aKVH * aQN); mv(e.L[i].Vs + at / aHD * aQN, aKVH * aQN); }
+    }
+    // A round of guesses by its columns and how many are at work, ms (RTX 5090, 2026-12-20), and how often a guess the drafter gives such a share is right.
+    static float line(const float (*p)[2], int n, float x) { if (x <= p[0][0]) return p[0][1]; for (int i = 1; i < n; ++i) if (x <= p[i][0]) return p[i - 1][1] + (p[i][1] - p[i - 1][1]) * (x - p[i - 1][0]) / (p[i][0] - p[i - 1][0]); return p[n - 1][1]; }
+    static float lcost(int w, int n) {
+        static const float two[][2] = {{2, 3.05f}, {3, 3.28f}, {4, 3.51f}, {5, 3.79f}, {6, 4.05f}, {7, 4.29f}, {8, 4.42f}, {10, 5.35f}, {12, 5.82f}, {16, 6.32f}},
+                           four[][2] = {{2, 2.91f}, {3, 3.20f}, {4, 3.58f}, {5, 4.0f}, {6, 4.60f}, {7, 5.03f}, {8, 5.08f}, {10, 5.90f}, {12, 6.15f}, {14, 6.56f}, {16, 6.78f}, {20, 7.7f}, {24, 8.1f}, {32, 9.0f}},
+                           eight[][2] = {{5, 4.1f}, {6, 4.33f}, {8, 5.13f}, {10, 5.98f}, {12, 6.37f}, {14, 6.62f}, {16, 7.07f}, {18, 7.87f}, {20, 8.18f}, {24, 8.58f}, {28, 9.07f}, {32, 9.52f}, {36, 10.15f}, {40, 10.35f}, {48, 11.4f}, {64, 13.4f}};
+        return n <= 2 ? line(two, sizeof two / sizeof *two, (float)w) : n <= 4 ? line(four, sizeof four / sizeof *four, (float)w) : line(eight, sizeof eight / sizeof *eight, (float)w);
+    }
+    static float held(float share) { static const float p[][2] = {{0.3f, 0.22f}, {0.45f, 0.33f}, {0.55f, 0.43f}, {0.7f, 0.6f}, {0.9f, 0.85f}, {1.0f, 0.97f}}; return line(p, 6, share); }
+    bool stairs = !getenv("ENGINE_STAIRS") || atoi(getenv("ENGINE_STAIRS"));   // ENGINE_STAIRS=0: every guess over the threshold
+    // The width of the launch that reads the next of `left` prompt columns. A launch costs its whole width, so a prompt just
+    // over a width can be cheaper as that width and a narrow launch for the rest (split), and 384 columns take less than
+    // 256 do. The costs are measured ones written down, not timed at start: which columns are read together
+    // must not change from run to run. They are an RTX 5090's (2026-12-19, d9dc73f, first byte of lone prompts); on another card
+    // compare with ENGINE_SPLIT=0, the rule before: no 384, 640 or 768, and the narrowest width that takes all the columns.
+    const bool splitw = !getenv("ENGINE_SPLIT") || atoi(getenv("ENGINE_SPLIT"));
+    static float wcost(int w) {                              // ms of a lone launch, straight lines between the points
+        static const float c[][2] = {{8, 6.5f}, {16, 7.5f}, {32, 8.6f}, {48, 9.5f}, {80, 11.5f}, {128, 13.2f}, {192, 17.4f}, {256, 19.1f}, {384, 17.2f}, {512, 19.6f}, {640, 22.4f}, {768, 26.1f}, {1024, 31.2f}, {2048, 57.5f}, {4096, 104.f}};
+        constexpr int N = sizeof(c) / sizeof(c[0]);
+        for (int i = 1; i < N; ++i) if (w <= c[i][0] || i == N - 1) return c[i - 1][1] + (w - c[i - 1][0]) * (c[i][1] - c[i - 1][1]) / (c[i][0] - c[i - 1][0]);
+        return 0;
+    }
+    int pwidth(int left, bool split) const {
+        const auto one = [&](int n) { int T = swid.back(); bool got = false; for (int v : swid) if (v >= n && (!got || (splitw && wcost(v) < wcost(T)))) { T = v; got = true; } return T; };
+        const int T = one(left); int lo = 0; for (int v : swid) if (v < left) lo = v;
+        return splitw && split && T >= left && lo && wcost(lo) + wcost(one(left - lo)) < wcost(T) ? lo : T;
+    }
+    void prompt_widths() {
+        for (int v : {8, 16, 32, 48, 64, 80, 96, 128, 192, 256, 384, 512, 640, 768, 1024, 2048, 4096}) if (v < WIDE && (splitw || (v != 384 && v != 640 && v != 768))) swid.push_back(v);
+        swid.push_back(WIDE);
     }
     // What slot b's next prompt launch may read: up to its mark, or all but the last token.
     static constexpr int LASTW = 1024;                       // the widest launch of a prompt that also picks
@@ -478,7 +511,7 @@ struct Server4 {
         const std::vector<int> &q = j->prompt; const int end = ((int)q.size() - 2) & ~(q4::aRATIO - 1), first = at & ~(q4::aRATIO - 1);
         const Keep4 *k = kept_for(b, q); const int n = k ? (int)k->ids.size() : 0;
         if (stamps) fprintf(stderr, "[serve] reply ahead: slot %d, from %d (%s), turn at %d, end %d, %zu characters\n", b, n, k == &ax ? "ahead" : "own", at, end, o->acc[1].size());
-        if ((k && !k->draft) || end - n < 16 || (int)q.size() + 64 > room(b)) return false;
+        if ((k && !k->draft) || end - n < aheadmin || (int)q.size() + 64 > room(b)) return false;
         auto r = std::make_shared<Run4>(); r->job = j; r->slot = b; r->quiet = true; r->job->sp.temp = 0.0f; r->end = end;
         s = Slot4(); s.run = r; s.lane = 0; s.p1 = s.p2 = q4::tEOS;   // a first question too short to be kept (launch) is read again with its reply
         if (k) { s.fed = s.pos = n; s.p1 = q[n - 1]; s.p2 = q[n - 2]; s.resumed = true; s.from = k; keep_move(b, k->state, false); }
@@ -579,7 +612,7 @@ struct Server4 {
         e.picks = H > 0 && I > 0; e.chunk(H); e.picks = false;
         if (cgate_on) { q4::k4_bump<<<1, 32, 0, e.s>>>(cctr_dev); e.cgate = e.cctr = nullptr; }
         CK(cudaStreamWaitEvent(e.s, dr.jev, 0)); e.tap_hook = nullptr;
-        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
+        CK(cudaStreamEndCapture(e.s, &g)); pdl_edges(g, 1, e.B, I == 0); CK(cudaGraphInstantiate(&ge, g, 0)); CK(cudaGraphDestroy(g));
         e.ntap = 0;
         { const double gm = ms(gt0, clk::now()); graph_ms += gm; if (getenv("ENGINE_ROUNDLOG")) fprintf(stderr, "[graph] lgraphs %d made in %.0f ms (%zu of them)\n", k, gm, lgraphs.size() + 1); }
         return lgraphs[k] = ge;
@@ -814,9 +847,8 @@ struct Server4 {
             const int hold = leave ? 0 : past_mark(s); int left = hold ? np - 1 - s.fed : left_of(s); if (r.quiet) left = std::min(left, AHEADW);
             // The end of a prompt, read in one launch, is read with its last token, and the first token of the reply is that launch's
             // pick: it does not wait for a launch of its own, nor for the drafter. ENGINE_FIRST=0: off.
-            const bool last = firstq && dr.many() && s.fed + left == np - 1 && left + 1 <= LASTW && !leave; if (last) ++left;
-            int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }
-            const int n = std::min(left, T);
+            bool last = firstq && dr.many() && s.fed + left == np - 1 && left + 1 <= LASTW && !leave; if (last) ++left;
+            const int T = pwidth(left, !hold), n = std::min(left, T); last = last && n == left;
             const bool see = np - 1 - (s.pos + n) < D_WINDOW, ab = see && dr.many();
             int set = 0;                                     // the host's lists this launch reads (ENGINE_PREFILL2)
             if (had.b == b && had.run == &r && had.fed == s.fed && had.pos == s.pos && had.n == n && had.T == T && had.ab == ab && had.last == last && had.lane == s.lane) {
@@ -844,9 +876,8 @@ struct Server4 {
                 // WDDM keeps what was launched in a batch until something hands it over: the launch above would wait for this.
                 if (const cudaError_t q = cudaStreamQuery(e.s); q != cudaErrorNotReady) CK(q);
                 const int hold2 = past_mark(s); int left2 = hold2 ? np - 1 - s.fed : left_of(s); if (r.quiet) left2 = std::min(left2, AHEADW);
-                const bool last2 = firstq && dr.many() && s.fed + left2 == np - 1 && left2 + 1 <= LASTW; if (last2) ++left2;
-                int T2 = swid.back(); for (int v : swid) if (v >= left2) { T2 = v; break; }
-                const int n2 = std::min(left2, T2), o = 1 - set;
+                bool last2 = firstq && dr.many() && s.fed + left2 == np - 1 && left2 + 1 <= LASTW; if (last2) ++left2;
+                const int T2 = pwidth(left2, !hold2), n2 = std::min(left2, T2), o = 1 - set; last2 = last2 && n2 == left2;
                 const bool ab2 = np - 1 - (s.pos + n2) < D_WINDOW && dr.many();
                 const int h1 = e.hh[2 * b], h2 = e.hh[2 * b + 1];
                 e.chunk_use(o); e.chunk_clear(); e.chunk_seg(0, b, s.pos, p.data() + s.fed, n2, 0, s.p1, s.p2, 0); if (hold2) e.chunk_hold(0, hold2); e.chunk_use(0);
@@ -977,7 +1008,7 @@ struct Server4 {
         e.chunk_clear(); ++nsolo;
         if (s.fed < np - 1) {
             int left = left_of(s); if (r.quiet) left = std::min(left, AHEADW);
-            int T = swid.back(); for (int v : swid) if (v >= left) { T = v; break; }
+            const int T = pwidth(left, true);
             const int n = std::min(left, T);
             e.chunk_seg(0, b, s.pos, p.data() + s.fed, n, 0, s.p1, s.p2, 0);
             e.beyond = reach(s.pos, T); e.sampled = r.job->sp.temp > 0.0f; moved(b); { const cudaGraphExec_t ge = sgraph(T, false, false, false, true); if (pre2) bind(ge, 0); CK(cudaGraphLaunch(ge, e.s)); }   // set 0: a prompt graph may last have read set 1 (ENGINE_PREFILL2)
@@ -1033,18 +1064,20 @@ struct Server4 {
     // their states are where steps expect them.
     void lane_round(bool leave) {
         using namespace q4;
-        struct Dec { int b, col, ng, t[dBLOCK]; bool out; }; std::vector<Dec> dec; std::vector<int> pen, rst; int want = 0, H = 0;
+        // A column costs less the wider the round is: a guess pays from 0.4 with more than eight at work, from 0.5 with fewer (lthrw; ENGINE_LTHR sets both).
+        int work = 0; for (int b = 0; b < Bmax; ++b) work += slots[b].run && !(leave && slots[b].lane < 0); const float thr = work > 8 ? lthrw : lthr;
+        struct Dec { int b, col, ng, t[dBLOCK]; bool out; float p[dBLOCK]; }; std::vector<Dec> dec; std::vector<int> pen, rst; int want = 0, H = 0;
         const int far0 = top(); const bool draws = drawing();
         for (int b = 0; b < Bmax; ++b) {
             Slot4 &s = slots[b]; if (!s.run || (leave && s.lane < 0)) continue;
             if (s.resumed && s.lane >= 0) dr.keep(s.from->dr, false, s.lane, s.pos, false);
             s.resumed = false; if (s.pos == 0) rst.push_back(b);
             if (pending(s)) { want += (int)s.run->job->prompt.size() - s.fed; pen.push_back(b); continue; }
-            Dec d{b, 0, 0, {}, true}; const std::vector<int> &p = s.run->job->prompt; const int np = (int)p.size();
+            Dec d{b, 0, 0, {}, true, {}}; const std::vector<int> &p = s.run->job->prompt; const int np = (int)p.size();
             d.t[0] = s.fed < np ? p[s.fed] : lastpick[b]; d.out = s.fed + 1 >= np; s.force = -1;
             if (!leave && s.lane >= 0 && s.prop >= 0) {
                 const int room = std::min(this->room(b) - s.pos - 1, s.run->job->max_tokens - s.run->produced - 1); float sure = 1.0f;
-                for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[s.prop * dBLOCK + i]) < lthr) break; d.t[++d.ng] = dr.hpick[s.prop * dBLOCK + i]; }
+                for (int i = 1; i < DW && i <= room; ++i) { if ((sure *= dr.hconf[s.prop * dBLOCK + i]) < thr) break; d.t[++d.ng] = dr.hpick[s.prop * dBLOCK + i]; d.p[d.ng] = sure; }
             }
             d.col = H; H += 1 + d.ng; dec.push_back(d);
         }
@@ -1058,6 +1091,16 @@ struct Server4 {
         if (!lwide.empty() && want > CH && pen.size() * lwk >= dec.size() && dec.size() <= 32) {
             wide = lwide.back(); for (int v : lwide) if (v - 32 >= want) { wide = v; break; }
             H = 0; for (Dec &d : dec) { d.ng = 0; d.col = H++; } few = 0;
+        }
+        // NOT JUST PAST A STEP. A launch of 10 columns takes a fifth longer than one of 8, and one of 18 a tenth longer than one of 16: the kernels
+        // for few columns end there. With up to eight at work the weakest guesses are left out when the round then gives more tokens a millisecond.
+        if (stairs && pen.empty() && !leave && !draws && few && H > (int)dec.size()) {
+            struct G { float p; int d; }; std::vector<G> gs; for (size_t k = 0; k < dec.size(); ++k) for (int i = 1; i <= dec[k].ng; ++i) gs.push_back({dec[k].p[i], (int)k});
+            std::stable_sort(gs.begin(), gs.end(), [](const G &x, const G &y) { return x.p > y.p; });   // a block's shares fall, so what is kept is its beginning
+            const auto ms = [&](int c) { for (int v : lcols[few]) if (v >= c) return lcost(v, (int)dec.size()); return lcost(lcols[few].back(), (int)dec.size()); };
+            const int n = (int)dec.size(); float e1 = (float)n, best = e1 / ms(n); int keep = 0;
+            for (int m = 1; m <= (int)gs.size(); ++m) { e1 += held(gs[m - 1].p); const float v = e1 / ms(n + m); if (v >= best) { best = v; keep = m; } }
+            if (keep < (int)gs.size()) { for (Dec &d : dec) d.ng = 0; for (int m = 0; m < keep; ++m) ++dec[gs[m].d].ng; H = 0; for (Dec &d : dec) { d.col = H; H += 1 + d.ng; } }
         }
         // A PROMPT'S LAST TOKEN IS READ WITH THE REST OF IT, and its reply's first token is this launch's pick, not the next one's: the head
         // reads the column in a row of its own behind the writers' (Engine4::chunk_pick). ENGINE_LPICK=0: the next launch settles it.

@@ -121,30 +121,30 @@ else is in the batch.
 ### Qwen4-35B-A3B
 
 The real weights in the own format at 4 bits (17.3 GB of coded matrices), answering through HTTP. Measured
-2026-12-15 with `bench/loadgen.cpp`: a different prompt per request, 256 tokens each, greedy, median of three runs,
-32 slots at context 2048. Tokens per second in total / time to first token:
+2026-12-21 on 63f06f7 with `bench/loadgen.cpp`: a different prompt per request, 256 tokens each, greedy, median of three runs,
+16 slots at context 2048. Tokens per second in total / time to first token:
 
 | Concurrent requests | No drafter | Server with the DFlash2 drafter |
 |---|---|---|
-| 1 | 435 / 7.2 ms | 801 / 9.4 ms |
-| 2 | 674 / 7.9 ms | 1,005 / 12.7 ms |
-| 4 | 1,043 / 9.7 ms | 1,344 / 15.5 ms |
-| 8 | 1,527 / 11.8 ms | 1,816 / 16.8 ms |
-| 16 | 2,080 / 17.1 ms | 2,052 / 17.9 ms |
-| 32 | 2,932 / 27.7 ms | 2,851 / 28.4 ms |
+| 1 | 466 / 6.5 ms | 873 / 5.2 ms |
+| 2 | 762 / 7.2 ms | 1,139 / 9.2 ms |
+| 4 | 1,169 / 8.8 ms | 1,553 / 9.8 ms |
+| 8 | 1,746 / 10.9 ms | 2,133 / 11.3 ms |
+| 16 | 2,404 / 15.9 ms | 2,891 / 18.9 ms |
 
-Up to eight requests draft side by side (`ENGINE_LANES`): one launch checks every request's guesses, and the drafter
-proposes all their next blocks in one batch. With more requests than lanes the server decodes without it. With different
-prompts the requests choose different experts, so at 32 the step reads nearly every expert; that is where drafting has
-the most left to give.
+With 32 slots or fewer every request drafts (`ENGINE_LANES`; with more slots, eight at a time): one launch checks every
+request's guesses, and the drafter proposes all their next blocks in one batch. With different prompts the requests choose
+different experts, so the more requests, the more of the experts a step reads.
 
-**The next turn of a conversation (2026-12-16).** A conversation that goes on is not read again: the server keeps the state
-where the last reply began. Time to the first token of the second turn, over HTTP, about 35 new tokens:
+**The next turn of a conversation (2026-12-19).** A conversation that goes on is not read again: the server keeps the state
+where the last reply began. Time to the first token over HTTP, a log with a question about it and then a second question, eight
+slots, `ENGINE_LONG=262144`, with the drafter; the median of six conversations:
 
 | Conversation so far | Read cold | Next turn |
 |---|---|---|
-| 32,000 tokens | 0.98 s | 12.7 ms |
-| 129,000 tokens | 4.06 s | 12.1 ms |
+| 51,000 tokens | 1.58 s | 15.1 ms |
+| 130,000 tokens | 4.26 s | 15.1 ms |
+| 260,000 tokens | 9.46 s | 18.1 ms |
 
 The ids of a long message are kept, so a conversation's length costs next to nothing; what is new is read in one launch,
 which also picks the first token; and that token is sent before the drafter has finished. The replies are the same, token
@@ -156,10 +156,11 @@ once the server has been idle for 10 ms, so a long reply no longer delays the qu
 | The reply before | Read when the question comes | Read ahead |
 |---|---|---|
 | 1,000-1,900 tokens | 59-73 ms | 11-12 ms |
-| A few sentences | 14-22 ms | 10-11 ms |
-| A tool call | 32 ms | 12 ms |
 
-A question that comes while the reply is being read waits for what is left of it; another conversation waits for one launch.
+A question that comes while the reply is being read waits for what is left of it; another conversation waits for one launch. With
+fewer than 400 tokens left to read (`ENGINE_AHEADMIN`) the reply is read with the question instead, so a question that comes soon
+after a short reply does not wait for a launch that has just begun. Over 56 agentic turns, the median to the first byte is 32-34 ms
+when the question comes 20-30 ms after the reply (47-49 ms without this rule), and 32 ms when it comes after 200 ms (30 ms).
 `ENGINE_AHEAD=0` turns it off.
 
 Qwen3.5-2B and 9B do the same in the own format. Time to the first token of the next turn, over HTTP:
@@ -173,20 +174,23 @@ Qwen3.5-2B and 9B do the same in the own format. Time to the first token of the 
 Every reply is the one a full read gives, alone and with eight at once. The MLX file read as it is keeps nothing: its
 sums are floats and depend on how the prompt was cut.
 
-**One stream, longer replies (2026-12-15).** One request over HTTP, 512 tokens
-asked, greedy, best of three (`bench/one_stream.py`), with the weights calibrated through the engine (KL 0.065 to the
+**One stream, longer replies (2026-12-19).** One request over HTTP, 512 tokens
+asked (the last reply ends after 138), greedy, best of four (`bench/one_stream.py`), with the weights calibrated through the engine (KL 0.065 to the
 float model, 91 % top-1 on held-out text):
 
 | Reply | No drafter | With the DFlash2 block drafter |
 |---|---|---|
-| A short story | 427 tok/s | 545 tok/s |
-| How a transformer picks a token | 427 tok/s | 730 tok/s |
-| A Python function | 429 tok/s | 1,005 tok/s |
-| `def quicksort(arr):` continued | 423 tok/s | 1,179 tok/s |
+| A short story | 463 tok/s | 631 tok/s |
+| How a transformer picks a token | 463 tok/s | 774 tok/s |
+| A Python function | 463 tok/s | 1,146 tok/s |
+| `def quicksort(arr):` continued | 461 tok/s | 1,417 tok/s |
+
+The table of 2026-12-15 was also too low for a reason of its own: the script's clock started before it connected, and Python on
+Windows takes about 17 ms to connect when the connection has a timeout. It now connects first.
 
 The drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it agrees with, so every
 reply is the same text with and without it (the hashes are compared in the run, and between the runs). What decides the rate is how much
-of a text the drafter can call. The step is 2.31 ms at every position of the context; the floor at the card's bandwidth is 0.82.
+of a text the drafter can call. The step was 2.31 ms at every position of the context on 2026-12-15; the floor at the card's bandwidth is 0.82.
 `bench/results/q4-where-we-stand.txt` has each change with its measurement.
 
 What the table does and does not say:
@@ -415,15 +419,52 @@ layout can be served either way. The server hands out `ui/` and answers `GET /v1
 4,096. `ENGINE_LONG=131072` gives the first slot that much instead,
 for one long conversation beside short ones: with eight slots of 8,192 it takes 27.8 GB of the card, the drafter
 included. `usage.prompt_tokens_details.cached_tokens` is the number of prompt tokens a request did not have to read again.
+
+How a prompt's launches are chosen (Qwen4). A launch costs its whole width, however many of its columns hold a token. A lone prompt's
+rest is read in the cheapest way by times measured on an RTX 5090 (2026-12-19), from the launch to the first token, drafter loaded:
+
+| Columns | 8 | 32 | 80 | 128 | 256 | 384 | 512 | 640 | 768 | 1,024 | 2,048 | 4,096 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ms | 6.5 | 8.6 | 11.5 | 13.2 | 19.1 | 17.2 | 19.6 | 22.4 | 26.1 | 31.2 | 57.5 | 104 |
+
+What is just over a width goes as that width and a narrow launch for the rest: a prompt of 1,046 tokens got its first byte over HTTP
+after 39.4 ms instead of 58.5, one of 2,112 after 69.4 instead of 105.4. The widths 384, 640 and 768 take 128 MiB more of the card.
+On another card the order may differ. `ENGINE_SPLIT=0` is the old rule: the narrowest width that takes them all, without those three.
+
+When several requests are new, the shortest prompts are read to their end first. The price is paid by the longest: with 16 new
+questions beside 16 that write, the mean first word came after 110 ms instead of 147, and the last one's after 326 instead of 248.
+`ENGINE_SJF=0` gives each the same share, as before.
+
 `ENGINE_DRAFTER=<packed drafter dir>` loads a draft model, and the
 server proposes blocks for up to `ENGINE_LANES` requests at a time, default as many as there are slots, at most 32 (8 with more than 32 slots; 0: only for one that is alone; a lane takes 38 MB). The drafter's flags have to be
 on the command line that builds the server: without them it does not compile.
 
+A request among others sends a guess to be checked when the drafter gives it, with those before it, at least 0.5, and 0.4 when more
+than eight requests are at work: a column costs less the wider the launch is. `ENGINE_LTHR=<share>` sets both. 0.4 against 0.5
+(2026-12-20, 20 sets of prompts, 95 % interval, all tokens / wall time): everyday +1.9 ± 0.3 % at 16 streams, +1.5 ± 0.3 % at 24,
++1.1 ± 0.3 % at 32, where an earlier test of 18 other sets gave +0.2 ± 0.4 %; reasoning +1.3 ± 0.4 % at 16, +1.4 ± 0.9 % at 32; tool
+calls at 16 no difference shown. At eight or fewer it was not shown to gain, so truetok, which asks 1, 4 and 8 at a time, does not
+see this. 0.3 loses 2 % on everyday at 2, 4 and 32.
+
+A round's time has steps: with eight requests 8 columns take 5.1 ms, 10 take 6.0, 16 take 7.1 and 18 take 7.9, where the kernels for few
+columns end. With two to eight requests at work the weakest guesses are left out when the round then gives more tokens a millisecond, by
+tables of those times (an RTX 5090's, for 2, 4 and 8 requests) and of how often a guess holds. `ENGINE_STAIRS=0` checks every guess over the
+threshold. On against off (2026-12-20, 24 sets of prompts, 95 % interval), at 2, 4 and 8 streams: everyday +1.1 ± 0.6, +1.6 ± 0.5 and
++1.5 ± 0.3 %; reasoning +2.0 ± 0.9, +2.7 ± 0.7 and +3.3 ± 0.9 %; agentic turns +2.6 ± 0.8 % at 4 and +2.3 ± 0.8 % at 8; tool calls +1.4 ± 1.2 %
+at 4, no difference shown at 8. The replies are the same. Together with the kernels for few columns reaching 32 of them, truetok's own requests,
+sent at once and replayed 80 times with each version: 1,353 → 1,385 tok/s at 4 (+2.4 ± 0.4 %) and 1,882 → 1,947 at 8 (+3.4 ± 0.3 %); one at a
+time no difference shown. A single such burst differs by some 34 tok/s at 4 and 45 at 8 (standard deviation), so one run does not show it.
+The experts' products in their form for few columns up to 32 of them, the same test again: 1,393 → 1,425 at 4 (+2.3 ± 0.2 %) and 1,957 → 2,005 at 8
+(+2.4 ± 0.1 %). `tools/burst_pair.py` is that test, for two servers and a folder of thirteen requests.
+
 Tool calls draft with weights of their own when there are any: `ENGINE_TOOLDRAFT=<packed drafter dir>`, or the folder
 `<drafter dir>-tools` when it exists (empty: off), holds a second set for the same drafter, trained on tool calls. The two sets
 change places on the card (135 MB) when a request with tools begins, alone or among others; the reply is the same with either.
-On BFCL requests, one at a time over HTTP: 1,065 tokens/s with the model's own MTP head, 1,296 with such a set (2026-12-19).
-Ours is not published; without one, requests with tools draft with the MTP head as before.
+Request by request, one at a time over HTTP against the MTP head (mean of the pairs, 95 % interval): BFCL +26.9 ± 2.7 %, agentic turns
++12.4 ± 3.3 %, everyday +0.15 ± 0.15 % (2026-12-19, commit 52c9a6c). The MTP head is not loaded beside such a set.
+The weights: [drafter-tools-1](https://github.com/robinandreeklund-collab/Slipstreams/releases/tag/drafter-tools-1); put the files in
+`<drafter dir>-tools` and the server finds them. `tools/drafter/` has the scripts that made them. Without a set, requests with
+tools draft with the MTP head.
 
 Tool calls: the model writes every argument as text, so the tool's JSON schema decides its type (`True` for a boolean is
 `true`, `12345` for a string stays a string). With `"stream": true` a call goes out as it is written: the name, strings as
@@ -513,6 +554,7 @@ without a GPU.
 | `engine/net.h` | The network thread both servers share |
 | `engine/q4.cu` | The Qwen4 forward pass |
 | `engine/tok.h`, `engine/chat_q4.h`, `engine/json.h` | Tokenizer, Qwen4 chat protocol, JSON |
+| `tools/drafter/` | The drafter's second weight set, for tool calls: data, training, packing |
 | `engine/pack.py`, `engine/pack_q.py`, `engine/pack_q4.py` | Packers: MLX 4-bit, own format for Qwen3.5, own format for Qwen4 |
 | `engine/qformat.py` | The weight format in Python |
 | `ref/` | Numpy reference of Qwen3.5 and reference token files |
