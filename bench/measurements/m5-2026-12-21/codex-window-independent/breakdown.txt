@@ -1,0 +1,13 @@
+prompt arm width1 width2 width4 copy paused eligible trials used decode_ms logical_GB
+cuda off 36 332 56 44 0 0 0 0 1337.38 17.798
+cuda on 4 255 121 86 0 272 65 25 1309.76 18.537
+dialogue off 42 434 15 3 0 0 0 0 1208.45 14.326
+dialogue on 42 433 15 3 0 0 0 0 1208.25 14.311
+notes off 121 353 22 10 0 0 0 0 1496.19 17.495
+notes on 4 421 61 45 0 417 64 4 1587.52 21.285
+plan off 48 395 20 8 0 0 0 0 1448.36 19.701
+plan on 4 417 31 7 0 421 48 12 1470.83 20.613
+python off 25 370 17 5 0 0 0 0 1343.08 20.699
+python on 4 229 111 32 0 292 146 71 1318.13 22.06
+records off 4 360 20 8 0 0 0 0 1064.16 9.044
+records on 4 149 144 43 0 234 190 93 1024.92 9.6

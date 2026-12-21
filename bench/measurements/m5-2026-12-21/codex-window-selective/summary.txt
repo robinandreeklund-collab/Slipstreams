@@ -1,0 +1,79 @@
+off-a 29085 MiB
+off-a gate calls/trials/used [0, 0, 0]
+off-a measured widths 1/2/4, copy, paused [285, 816, 240, 81, 64]
+on-a 29083 MiB
+on-a gate calls/trials/used [910, 245, 101]
+on-a measured widths 1/2/4, copy, paused [155, 922, 183, 50, 0]
+on-b 29083 MiB
+on-b gate calls/trials/used [828, 209, 82]
+on-b measured widths 1/2/4, copy, paused [148, 865, 230, 116, 0]
+off-b 29207 MiB
+off-b gate calls/trials/used [0, 0, 0]
+off-b measured widths 1/2/4, copy, paused [185, 894, 218, 99, 0]
+72 matched on prompt size, outputs, finish, initial logits and token ids.
+Distinct draft hash/count and round combinations per prompt across both widths: {'cuda': 10, 'python': 8, 'notes': 7, 'plan': 8, 'records': 5, 'dialogue': 6}
+dialogue first 168.819 -> 159.243 (-5.67%, forward +0.27% reverse -10.90%)
+dialogue engine 148.860 -> 147.412 (-0.97%, forward -1.20% reverse -0.76%)
+dialogue verify 7.878 -> 7.890 (+0.16%, forward -0.88% reverse +1.22%)
+dialogue rounds 120.500 -> 122.500 (+1.66%, forward +2.08% reverse +1.24%)
+dialogue decode 1185.245 -> 1209.690 (+2.06%, forward +1.40% reverse +2.73%)
+dialogue wall 1353.955 -> 1368.832 (+1.10%, forward +1.26% reverse +0.93%)
+dialogue fetch 14.059 -> 14.304 (+1.74%, forward +1.29% reverse +2.19%)
+cuda first 964.120 -> 961.835 (-0.24%, forward -0.32% reverse -0.16%)
+cuda engine 945.925 -> 946.142 (+0.02%, forward +0.13% reverse -0.09%)
+cuda verify 10.515 -> 10.550 (+0.33%, forward +2.20% reverse -1.52%)
+cuda rounds 99.500 -> 99.250 (-0.25%, forward -0.99% reverse +0.51%)
+cuda decode 1296.743 -> 1333.648 (+2.85%, forward +3.41% reverse +2.27%)
+cuda wall 2260.729 -> 2295.337 (+1.53%, forward +1.83% reverse +1.22%)
+cuda fetch 18.097 -> 18.183 (+0.48%, forward +1.96% reverse -1.12%)
+python first 866.126 -> 860.455 (-0.65%, forward -0.75% reverse -0.56%)
+python engine 849.058 -> 839.655 (-1.11%, forward -1.37% reverse -0.85%)
+python verify 13.650 -> 11.795 (-13.59%, forward -12.69% reverse -14.44%)
+python rounds 86.250 -> 90.500 (+4.93%, forward +1.69% reverse +8.33%)
+python decode 1496.797 -> 1346.077 (-10.07%, forward -10.19% reverse -9.95%)
+python wall 2362.784 -> 2206.383 (-6.62%, forward -6.73% reverse -6.51%)
+python fetch 26.740 -> 21.641 (-19.07%, forward -20.60% reverse -17.59%)
+notes first 1188.732 -> 1184.860 (-0.33%, forward -0.44% reverse -0.21%)
+notes engine 1173.865 -> 1167.622 (-0.53%, forward -0.50% reverse -0.56%)
+notes verify 10.070 -> 9.662 (-4.05%, forward -7.76% reverse +0.11%)
+notes rounds 129.750 -> 122.000 (-5.97%, forward -9.63% reverse -2.01%)
+notes decode 1647.050 -> 1501.312 (-8.85%, forward -15.66% reverse -0.64%)
+notes wall 2835.633 -> 2686.022 (-5.28%, forward -9.58% reverse -0.45%)
+notes fetch 19.616 -> 17.717 (-9.68%, forward -15.69% reverse -1.77%)
+plan first 1074.432 -> 1083.099 (+0.81%, forward +1.56% reverse +0.07%)
+plan engine 1059.060 -> 1061.872 (+0.27%, forward +0.56% reverse -0.02%)
+plan verify 9.725 -> 10.067 (+3.52%, forward +4.32% reverse +2.76%)
+plan rounds 127.500 -> 115.000 (-9.80%, forward -11.54% reverse -8.00%)
+plan decode 1542.810 -> 1468.555 (-4.81%, forward -5.71% reverse -3.92%)
+plan wall 2617.105 -> 2551.522 (-2.51%, forward -2.74% reverse -2.28%)
+plan fetch 19.457 -> 20.111 (+3.36%, forward +4.66% reverse +2.23%)
+records first 710.531 -> 711.358 (+0.12%, forward +0.38% reverse -0.15%)
+records engine 692.762 -> 694.292 (+0.22%, forward +0.17% reverse +0.27%)
+records verify 8.820 -> 10.212 (+15.79%, forward +11.76% reverse +19.84%)
+records rounds 96.000 -> 76.500 (-20.31%, forward -16.15% reverse -24.48%)
+records decode 1066.907 -> 1025.635 (-3.87%, forward -1.07% reverse -6.67%)
+records wall 1777.294 -> 1736.860 (-2.28%, forward -0.49% reverse -4.06%)
+records fetch 9.041 -> 9.610 (+6.29%, forward +5.14% reverse +7.51%)
+long first 960.788 -> 960.321 (-0.05%, forward +0.09% reverse -0.19%)
+long engine 944.134 -> 941.917 (-0.23%, forward -0.20% reverse -0.27%)
+long verify 10.556 -> 10.457 (-0.93%, forward -1.58% reverse -0.28%)
+long rounds 107.800 -> 100.650 (-6.63%, forward -7.81% reverse -5.40%)
+long decode 1410.061 -> 1335.046 (-5.32%, forward -6.77% reverse -3.80%)
+long wall 2370.709 -> 2295.225 (-3.18%, forward -4.03% reverse -2.32%)
+long fetch 18.590 -> 17.452 (-6.12%, forward -7.63% reverse -4.55%)
+all first 828.794 -> 826.808 (-0.24%, forward +0.10% reverse -0.58%)
+all engine 811.588 -> 809.500 (-0.26%, forward -0.23% reverse -0.29%)
+all verify 10.110 -> 10.030 (-0.79%, forward -1.49% reverse -0.09%)
+all rounds 109.917 -> 104.292 (-5.12%, forward -6.04% reverse -4.16%)
+all decode 1372.592 -> 1314.153 (-4.26%, forward -5.61% reverse -2.85%)
+all wall 2201.250 -> 2140.826 (-2.74%, forward -3.49% reverse -1.98%)
+all fetch 17.835 -> 16.928 (-5.09%, forward -6.49% reverse -3.64%)
+dialogue prompt and output tokens 20 192
+cuda prompt and output tokens 14777 192
+python prompt and output tokens 13016 192
+notes prompt and output tokens 17375 192
+plan prompt and output tokens 15734 192
+records prompt and output tokens 9282 192
+decode wins 16 of 24 median paired delta ms -24.775
+wall wins 16 of 24 median paired delta ms -25.353
+All outputs match prior adaptive comparison.
