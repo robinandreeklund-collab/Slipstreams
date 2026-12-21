@@ -255,3 +255,16 @@ Värm med L32[:128]. För serie k från 0 till 2 används BOS följt av n−1 ID
 [Första försöket](measurements/m5-2026-12-21/codex-tail-flag/original.txt) tappade prefix i 9 av 27 fall per profil. Med tilläggscache behåller vi nu den första gruppen för korta frågor, jämna längder och redan sparade tillägg som kräver en finare gruppgräns än 128. [Omtestet](measurements/m5-2026-12-21/codex-tail-flag/guarded.txt) matchade referensens återanvändning i alla fall. Vid 192 → 193 token i 16 GB återanvändes 192 token, med 42 ms till första data mot referensens 19 ms. Båda omgångarna matchade 112/112 för begäran, strömmade kanaler, token-ID, inläsningens logits, stoppskäl och svarslängd inklusive uppvärmning.
 
 Tillvalet är avstängt som standard. Full budget blev långsammare. Bekräfta vinsten vid 16 GB med omvänd ordning innan beslut om profiländring. En begränsad RTX 5090 simulerar en minnesbudget, inte ett RTX 5080.
+
+#### Omvänd ordning för samma skyddade variant
+
+[Omtest med referensen först](measurements/m5-2026-12-21/codex-tail-flag/reverse.txt) i ordningen full A, 16 A, 16 B, full B. Samma binär. Alla 112 HTTP-signaturer matchade även föregående omgång. Antalet återanvända token stämde i varje fall. Medel per anrop utan uppvärmning.
+
+| Profil A → B | Första data ms | Hela svaret ms | Token/s | Topp MiB | Expertcache |
+|---|---:|---:|---:|---:|---|
+| Full | 261 → 277 | 361 → 377 | 150,3 → 151,3 | 30336 → 30334 | 6699 / 22,39 GB |
+| 16 GB | 512 → 445 | 691 → 631 | 86,2 → 83,4 | 15522 → 15364 | 2001 / 6,69 GB |
+
+[Inläsning och hämtade byte](measurements/m5-2026-12-21/codex-tail-flag/reads.txt) för de sex fallen med 95 eller 127 nya token som kan grupperas. Vid 16 GB sjönk experttrafiken från 35,73 till 21,04 GB per anrop och inläsningen från 925 till 621 ms. B vann 6/6 i vardera ordning. Vid full budget ökade trafiken från 3,84 till 8,05 GB och tiden från 308 till 372 ms. B vann 2/6 i vardera ordning. Trafik avser motorns short-read-räknare, inte en hårdvarumätning av PCIe.
+
+Behåll standarden vid full budget. Gå vidare endast som kandidat för 16 GB. Testa längre svar på nya dialog-, prosa- och strukturfrågor som faktiskt aktiverar tillvalet. Minskad genereringstakt kan äta upp tidsvinsten vid start.
