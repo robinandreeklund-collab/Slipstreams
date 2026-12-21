@@ -44,7 +44,7 @@ int main(int argc, char **argv) {
         for (int p = 0; p < T; ++p) { e.step(ids[p], true); CK(cudaStreamSynchronize(e.sm)); pick[p] = top(e.hlogits); if (want.count(p)) lo[p].assign(e.hlogits, e.hlogits + nV);
             if ((p + 1) % 8192 == 0) { printf("  token path %d of %d, %.0f s\n", p + 1, T, now() - a); fflush(stdout); } }
         for (size_t k = 0; k < ends.size(); ++k) { Rec &r = out[k]; r.pick.assign(pick.begin(), pick.begin() + ends[k]); r.at = kept(ends[k]); r.lo.resize(r.at.size() * (size_t)nV); for (size_t i = 0; i < r.at.size(); ++i) memcpy(&r.lo[i * nV], lo[r.at[i]].data(), (size_t)nV * 4); }
-        printf("token path: %d positions in %.1f s\n", T, now() - a); fflush(stdout); return out; };
+        printf("token path: %d positions in %.1f s = %.1f steps a second\n", T, now() - a, T / (now() - a)); fflush(stdout); return out; };
     const std::vector<int> ends = {16384, 32768, 65536}; std::vector<int> lends; for (int x : ends) if (x <= (int)lg.size()) lends.push_back(x);
     const Rec tshort = tokens(sh, {(int)sh.size()})[0]; const std::vector<Rec> tlong = tokens(lg, lends);
     LongRead r(e); if (!r.prepare(N)) die("the long read cannot be prepared"); if (!r.open(N, N)) die("the long read cannot be opened");
