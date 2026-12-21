@@ -292,3 +292,16 @@ Behåll standarden vid full budget. Gå vidare endast som kandidat för 16 GB. T
 | 16 B | 844 | 92,87 | 30628 | 38480 | 16050 | 1943 / 6,49 |
 
 Första data och token/s är medel över sex frågor. A är referens och B använder `--short-tail`. Ingen slutsats om prestanda. Nytt omtest med `bench/m5_e2e_run.ps1 -Mode tailvisible -Binary <sökväg>` delar gränser och övervakning med vram. Läget kräver 6438 respektive 1769 platser före första frågan i varje arm (begärt 21,6 och 6,0 GB). Frågorna och kapacitetskontrollen har testats offline. Standardläget vram är oförändrat.
+
+#### Omtest med lika stor expertcache
+
+[Mätvärden och experttrafik](measurements/m5-2026-12-21/codex-longtail/visible-equal.txt) från `-Mode tailvisible` med kontroll före första frågan i varje arm. Samma frågor och ordning full A, 16 A, 16 B, full B. B har `--short-tail`. Alla 28 anrop inklusive fyra uppvärmningar matchade mellan armar och mot föregående körning. Det gäller begäran, strömmade kanaler, token-ID, inläsningens logits, stoppskäl och svarslängd.
+
+Första data och genereringstakt avser medel för sex frågor. Endast redigerad prosa nådde svarstext och avslutades efter 3530 token. Text och slut nedan gäller enbart den frågan, mätt i HTTP-klienten. För övriga fem kom bara resonemangsdata fram till 4096 token.
+
+| Profil A → B | Första data ms | Token/s | Text ms | Slut ms | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---|
+| Full | 567 → 537 | 160,75 → 165,13 | 18717 → 18041 | 22673 → 21756 | 30490 → 30954 | 6438 / 21,52 |
+| 16 GB | 1017 → 843 | 88,33 → 90,17 | 32425 → 31362 | 40911 → 39383 | 15489 → 15768 | 1769 / 5,91 |
+
+B vann 5/6 till stopp i varje profil. Vid 16 GB minskade experthämtningar under inläsning från 33,60 till 26,72 GB i snitt. Under generering gick samma räknare från 1321,58 till 1310,79 GB och verifieringsrundor från 2668 till 2785. Vid full budget startade redigerad prosa inom en millisekund för båda varianterna. Tidsvinsten till synlig text kom under genereringen. En enda avslutad fråga och adaptiva fönster gör att resultatet inte räcker för aktivering. Nästa kontroll håller utkastarens fönster fast och använder kortare svarsuppgifter med samma längd på indata. Ingen ändrad standard.
