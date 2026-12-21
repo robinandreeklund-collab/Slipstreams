@@ -9,6 +9,7 @@ damaged copies (small files) go to the work directory, which must be empty or no
 
 A case is GREEN when the program ends by itself with an exit status of 1 or 2 and its last line on stderr has the words
 expected. It is RED when it crashes (a Windows exception as the exit status), hangs, starts, or says something else.
+One case is the other way round: with room for the model but for no experts the server starts, and must say so.
 Exit status 1 if a case is RED.
 """
 import ctypes, os, re, shutil, socket, subprocess, sys, time
@@ -24,8 +25,8 @@ os.makedirs(WORK, exist_ok=True)
 red = 0
 
 
-def case(name, cmd, want, env=None, limit=240):
-    """Runs cmd until it ends; `want` is a pattern for the last line on stderr."""
+def case(name, cmd, want, env=None, limit=240, starts=False):
+    """Runs cmd until it ends; `want` is a pattern for the last line on stderr. starts: it must listen, and `want` be on some line."""
     global red
     err = os.path.join(WORK, "err.txt"); t0 = time.time(); how = None
     with open(err, "wb") as f:
@@ -37,6 +38,10 @@ def case(name, cmd, want, env=None, limit=240):
         if how: p.kill(); p.wait()
     text = open(err, "rb").read().decode("utf-8", "replace").strip(); last = text.splitlines()[-1] if text else ""
     rc = p.returncode & 0xFFFFFFFF
+    if starts:
+        said = [x for x in text.splitlines() if re.search(want, x)]
+        how = (None if said else "STARTS WITHOUT A WORD") if how == "STARTS" else how or "DOES NOT START"
+        rc = 1; last = said[0] if said else last; want = ""
     if not how and rc >= 0xC0000000: how = "CRASHES (0x%08X)" % rc
     if not how and rc not in (1, 2): how = "exit status %d" % rc
     if not how and not re.search(want, last, re.I): how = "ANOTHER MESSAGE"
@@ -63,6 +68,9 @@ case("tok.bin empty", serve(folder("t1", b"")), r"cannot load .*tok\.bin")
 case("tok.bin another kind of file", serve(folder("t2", b"ABCD" + tok[4:4096])), r"cannot load .*tok\.bin")
 for i, part in enumerate((0.001, 0.5, 0.999)):
     case("tok.bin cut at %g %%" % (100 * part), serve(folder("c%d" % i, tok[:int(len(tok) * part)])), r"cannot load .*tok\.bin")
+at = 8 if tok[4] == 1 else 12                          # the count of ids, after the mark, the version and (in version 2) the flags
+for i, n in enumerate((0xFFFFFFFF, int.from_bytes(tok[at:at + 4], "little") + 1)):
+    case("tok.bin with a false length (%d)" % n, serve(folder("l%d" % i, tok[:at] + n.to_bytes(4, "little") + tok[at + 4:])), r"cannot load .*tok\.bin")
 case("an argument not known", serve(PACK, "--no-such-flag"), r"unknown argument")
 case("a port that is refused", [SERVE, PACK, "1234"], r"refusing port")
 
@@ -80,17 +88,19 @@ if CARD:
     s = socket.socket(); s.bind(("127.0.0.1", int(PORT))); s.listen(1)
     case("the port is taken", serve(PACK), r"cannot listen")
     s.close()
-    # too little memory: this process holds all of the card but 6 GB, less than the model itself
+    # little memory: this process holds all of the card but 6 GB (the model and no experts), then all but 3 (not the model)
     cu = ctypes.WinDLL("nvcuda.dll"); ctx = ctypes.c_void_p(); free = ctypes.c_size_t(); total = ctypes.c_size_t(); held = []
     def ok(r, what):
-        if r: sys.exit("the card's memory cannot be held for the last case: %s gives %d" % (what, r))
+        if r: sys.exit("the card's memory cannot be held for the last cases: %s gives %d" % (what, r))
     ok(cu.cuInit(0), "cuInit"); ok(cu.cuCtxCreate_v2(ctypes.byref(ctx), 0, 0), "cuCtxCreate")
     ok(cu.cuMemGetInfo_v2(ctypes.byref(free), ctypes.byref(total)), "cuMemGetInfo")
-    for _ in range(max(0, (free.value - (6 << 30)) >> 30)):
-        a = ctypes.c_uint64()
-        if cu.cuMemAlloc_v2(ctypes.byref(a), ctypes.c_size_t(1 << 30)): break
-        held.append(a)
-    print("      (%d GB of the card held, about %.1f GB left)" % (len(held), free.value / 2**30 - len(held)))
-    case("too little of the card's memory", serve(PACK), r"memory")
+    def hold(leave):
+        while free.value - (len(held) << 30) > (leave + 1) << 30:
+            a = ctypes.c_uint64()
+            if cu.cuMemAlloc_v2(ctypes.byref(a), ctypes.c_size_t(1 << 30)): break
+            held.append(a)
+        print("      (%d GB of the card held, about %.1f GB left)" % (len(held), free.value / 2**30 - len(held)), flush=True)
+    hold(6); case("room for the model, no experts", serve(PACK), r"NO EXPERT HAS A PLACE", starts=True)
+    hold(3); case("too little of the card's memory", serve(PACK), r"memory")
     cu.cuCtxDestroy_v2(ctx)
 print("START CHECKS:", "GREEN" if not red else "%d RED" % red); sys.exit(1 if red else 0)

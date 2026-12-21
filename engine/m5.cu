@@ -2432,7 +2432,7 @@ struct Engine {
                 if (cudaMalloc((void **)&ebase, (size_t)etot * eBYTES) != cudaSuccess) { (void)cudaGetLastError(); ebase = nullptr; fprintf(stderr, "m5: the places do not fit one block; a block a layer\n"); }
                 for (const Block &B : eblocks) if (B.ffn == 2) { epool.push_back(ebase ? ebase + epool.size() * (size_t)ecap * eBYTES : card<uint8_t>((size_t)ecap * eBYTES)); eplace[B.layer].assign(mE, -1); }
                 fprintf(stderr, "m5: %d of the %d experts of %d layers have a place on the card (%.2f GB)\n", etot, mE * used_layers, used_layers, (double)etot * eBYTES / 1e9);
-            }
+            } else fprintf(stderr, "m5: NO EXPERT HAS A PLACE ON THE CARD: too little of its memory is free (%.1f GB after the margin of %.0f MB): every token fetches its experts from host memory, many times slower. Close what else uses the card and start again.\n", std::max(0.0, avail) / 1e9, efloor_mb);
         }
         use_read();
         if (lock_experts) {
