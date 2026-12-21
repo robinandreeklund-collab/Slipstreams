@@ -4,7 +4,9 @@
                                 of each reply. Writes the line to <out>; run it against two servers and compare the lines.
                                 Inside one server the first three of the eight must equal the three asked alone.
   record <port> <file.json>     4 chats of 3 turns, each turn continued from the replies before it (the client sends the
-                                whole conversation, as clients do); greedy, 300 tokens; every request and reply kept.
+                                whole conversation with each reply's reasoning and content, as clients do); greedy,
+                                reasoning effort low, 1,000 tokens; every request and reply kept. A reply with no content
+                                (its tokens all spent reasoning) ends its chat, since the protocol wants content.
   replay <port> <file.json>     every turn of the recorded chats sent again, as a cold request to a server started
                                 afresh, the last turns first; each reply set beside the recorded one.
   load <port> <n> <out> <k> <ids>..  the memory check: a prompt of n ids (the texts given, repeated) with 512 tokens to
@@ -24,8 +26,10 @@ def post(port, path, body, timeout=1800):
     return json.loads(raw)
 
 
-def chat(port, messages, max_tokens):
-    j = post(port, "/v1/chat/completions", {"messages": messages, "max_tokens": max_tokens, "temperature": 0})
+def chat(port, messages, max_tokens, effort=None):
+    body = {"messages": messages, "max_tokens": max_tokens, "temperature": 0}
+    if effort: body["reasoning_effort"] = effort
+    j = post(port, "/v1/chat/completions", body)
     m = j["choices"][0]["message"]
     return {"content": m.get("content") or "", "reasoning_content": m.get("reasoning_content") or "",
             "finish_reason": j["choices"][0].get("finish_reason"), "tokens": j.get("usage", {}).get("completion_tokens")}
@@ -62,8 +66,11 @@ def record(port, path):
         msgs = []
         for q in c:
             msgs.append({"role": "user", "content": q}); req = [dict(m) for m in msgs]
-            rep = chat(port, req, 300); rec.append({"messages": req, "reply": rep})
-            msgs.append({"role": "assistant", "content": rep["content"]})
+            rep = chat(port, req, 1000, "low"); rec.append({"messages": req, "reply": rep})
+            if not rep["content"]: print("record: a reply without content ends its chat"); break
+            a = {"role": "assistant", "content": rep["content"]}
+            if rep["reasoning_content"]: a["reasoning_content"] = rep["reasoning_content"]
+            msgs.append(a)
     json.dump(rec, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
     print("record: %d turns, %s tokens" % (len(rec), [r["reply"]["tokens"] for r in rec])); return 0
 
@@ -71,12 +78,12 @@ def record(port, path):
 def replay(port, path):
     rec = json.load(open(path, encoding="utf-8")); bad = 0
     for k in reversed(range(len(rec))):
-        r = rec[k]; rep = chat(port, r["messages"], 300); a, b = r["reply"], rep
+        r = rec[k]; rep = chat(port, r["messages"], 1000, "low"); a, b = r["reply"], rep
         eq = a["content"] == b["content"] and a["reasoning_content"] == b["reasoning_content"]
         if not eq:
             bad += 1; x, y = a["reasoning_content"] + a["content"], b["reasoning_content"] + b["content"]
             at = next((i for i in range(min(len(x), len(y))) if x[i] != y[i]), min(len(x), len(y)))
-            print("replay: turn %d (chat %d, turn %d of it): DIFFERS from character %d of %d/%d: %r | %r" % (k, k // 3, k % 3 + 1, at, len(x), len(y), x[at:at + 40], y[at:at + 40]))
+            print("replay: request %d: DIFFERS from character %d of %d/%d: %r | %r" % (k, at, len(x), len(y), x[at:at + 40], y[at:at + 40]))
     print("replay: %d of %d turns the same as continued" % (len(rec) - bad, len(rec))); return 1 if bad else 0
 
 
