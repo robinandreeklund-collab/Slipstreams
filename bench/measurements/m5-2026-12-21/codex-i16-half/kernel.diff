@@ -1,0 +1,70 @@
+--- k_prod
++++ experimental_copy
+@@ -1,14 +1,14 @@
+ template <int KIND, bool TURN, bool HID = false, bool MANY = false, int MODE = 0, int MIN_BLOCKS = 2, bool FIXED_TILE = false>
+-__global__ void __launch_bounds__(256, MIN_BLOCKS) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr, Parts pp = Parts()) {
++__global__ void __launch_bounds__(128, MIN_BLOCKS) k_half16(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr, Parts pp = Parts()) {
+     constexpr bool MX = KIND <= P_FP4, THIN = KIND == P_FP4 || KIND == P_I8; constexpr bool I16 = KIND == P_I16; constexpr int NB = THIN ? 2 : 4, WB = I16 ? 64 : 128;   // thin: half a byte of weight where the input has one
+-    __shared__ __align__(16) uint8_t sa[2][bR * 128], sb[THIN ? 1 : 2][THIN ? 16 : bR * WB];
++    __shared__ __align__(16) uint8_t sa[2][64 * 128], sb[THIN ? 1 : 2][THIN ? 16 : bR * WB];
+     __shared__ __align__(16) uint32_t sw[THIN ? bR / 8 : 1][4][KIND == P_I8 ? 2 : 1][32];
+     __shared__ uint32_t asc[bR][I16 ? 2 : 1], wsc[bR][KIND == P_I8 || I16 ? 2 : 1];
+     int px = TURN ? blockIdx.y : blockIdx.x; const PTask *tl = tasks;
+     if (MANY) { int s = 0; while (s + 1 < pp.n && px >= pp.from[s + 1]) ++s; px -= pp.from[s]; tl = tasks + pp.lot[s]; y = pp.y[s]; ys = pp.ys[s]; }
+     const PTask T = tl[TURN ? blockIdx.x : blockIdx.y]; if (!T.n) return; const int wt = px;
+     const int x = threadIdx.x, lane = x & 31, g = lane >> 2, t = lane & 3, tm = (x >> 5) >> 2, wn = (x >> 5) & 3, nk = cb / 128;
+-    uint4 iw[THIN ? NB : 1]; uint32_t is = 0, iz[KIND == P_I8 ? 2 : 1];
++    uint2 ws; uint4 iw[THIN ? NB : 1]; uint32_t is = 0, iz[KIND == P_I8 ? 2 : 1];
+     const auto ask = [&](int k) {
+         if (MODE == 2) {
+             #pragma unroll
+@@ -18,7 +18,7 @@
+         }
+         #pragma unroll
+         for (int i = 0; i < 4; ++i) {
+-            const int n = x + 256 * i, r = n >> 3;
++            const int n = x + 128 * i, r = n >> 3;
+             // Keep the I16 inner loop uniform. A nonempty tail has a valid first row,
+             // and the epilogue masks stores for all rows outside the task.
+             if constexpr (FIXED_TILE) {
+@@ -26,30 +26,30 @@
+                 const int row = T.a0 + (r < T.n ? r : 0);
+                 copy16(sa[k & 1] + turned(r, n & 7), A + (size_t)(ids ? ids[row] : row) * cb + k * 128 + (n & 7) * 16);
+             } else if (MODE != 6 && r < T.n) copy16(sa[k & 1] + turned(r, n & 7), A + (size_t)(ids ? ids[T.a0 + r] : T.a0 + r) * cb + k * 128 + (n & 7) * 16);
+-            if (I16) { if (i < 2) { const int w = n >> 2, q = n & 3; copy16(sb[I16 ? k & 1 : 0] + (I16 ? turned64(w, q) : 0), T.w + (size_t)(wt * bR + w) * (cb / 2) + k * 64 + q * 16); } }
++            if (I16) { if (i < 4) { const int w = n >> 2, q = n & 3; copy16(sb[I16 ? k & 1 : 0] + (I16 ? turned64(w, q) : 0), T.w + (size_t)(wt * bR + w) * (cb / 2) + k * 64 + q * 16); } }
+             else if (!THIN) copy16(sb[THIN ? 0 : k & 1] + turned(r, n & 7), T.w + (size_t)(wt * bR + r) * cb + k * 128 + (n & 7) * 16);
+         }
+         #pragma unroll
+-        for (int i = 0; i < (THIN ? NB : 0); ++i) { const int n = x + 256 * i; if (MODE == 7) { iw[THIN ? i : 0] = make_uint4(x, k, i, n); continue; } iw[THIN ? i : 0] = ((const uint4 *)(T.w + (size_t)(wt * bR + (n >> 2)) * (cb / 2) + k * 64))[n & 3]; }
++        for (int i = 0; i < (THIN ? NB : 0); ++i) { const int n = x + 128 * i; if (MODE == 7) { iw[THIN ? i : 0] = make_uint4(x, k, i, n); continue; } iw[THIN ? i : 0] = ((const uint4 *)(T.w + (size_t)(wt * bR + (n >> 2)) * (cb / 2) + k * 64))[n & 3]; }
+         asm volatile("cp.async.commit_group;" ::);
+         if (MX) {
+             if (x < bR) is = x < T.n ? as[(size_t)(ids ? ids[T.a0 + x] : T.a0 + x) * nk + k] : 0x7F7F7F7Fu;
+             else is = ((const uint32_t *)T.sc)[(size_t)(wt * bR + x - bR) * nk + k];
+         }
+         if (I16) { const int q = x >> 1; is = q < T.n ? as[(size_t)(ids ? ids[T.a0 + q] : T.a0 + q) * nk * 2 + k * 2 + (x & 1)] : 0u; }
+-        if (KIND == P_I8 || I16) iz[0] = ((const uint32_t *)T.sc)[(size_t)(wt * bR + (x >> 1)) * nk * 2 + k * 2 + (x & 1)];
++        if(I16) ws = ((const uint2 *)T.sc)[(size_t)(wt*bR+x)*nk+k]; else if (KIND == P_I8) iz[0] = ((const uint32_t *)T.sc)[(size_t)(wt * bR + (x >> 1)) * nk * 2 + k * 2 + (x & 1)];
+     };
+     const auto land = [&]() {
+         #pragma unroll
+         for (int i = 0; i < (THIN ? NB : 0); ++i) {          // a step's halfwords h0 .. h7: lane t wants h(t) and h(t + 4)
+-            const int n = x + 256 * i, r = n >> 2, l = (r & 7) * 4; uint32_t(*const o)[32] = sw[THIN ? r >> 3 : 0][n & 3]; const uint4 u = iw[THIN ? i : 0];
++            const int n = x + 128 * i, r = n >> 2, l = (r & 7) * 4; uint32_t(*const o)[32] = sw[THIN ? r >> 3 : 0][n & 3]; const uint4 u = iw[THIN ? i : 0];
+             const uint32_t h[4] = {(u.x & 0xFFFFu) | u.z << 16, u.x >> 16 | (u.z & 0xFFFF0000u), (u.y & 0xFFFFu) | u.w << 16, u.y >> 16 | (u.w & 0xFFFF0000u)};
+             #pragma unroll
+             for (int j = 0; j < 4; ++j) { if (KIND == P_I8) { o[0][l + j] = i8_bf16(h[j] & 0xFFFFu); o[KIND == P_I8 ? 1 : 0][l + j] = i8_bf16(h[j] >> 16); } else o[0][l + j] = h[j]; }
+         }
+         if (I16) asc[x >> 1][I16 ? x & 1 : 0] = is;
+         if (MX) { if (x < bR) asc[x][0] = is; else wsc[x - bR][0] = is; }
+-        if (KIND == P_I8 || I16) wsc[x >> 1][KIND == P_I8 || I16 ? x & 1 : 0] = iz[0];
++        if(I16) {wsc[x][0]=ws.x; wsc[x][1]=ws.y;} else if (KIND == P_I8) wsc[x >> 1][KIND == P_I8 || I16 ? x & 1 : 0] = iz[0];
+         asm volatile("cp.async.wait_group 0;" ::);
+         __syncthreads();
+     };
+@@ -184,3 +184,4 @@
+     }
+     if (MODE == 4 && sink == 0x9E3779B9u) y[0] = 0;
+ }
++

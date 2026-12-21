@@ -1,0 +1,14 @@
+--- k_prod
++++ experimental_copy
+@@ -1,5 +1,5 @@
+ template <int KIND, bool TURN, bool HID = false, bool MANY = false, int MODE = 0, int MIN_BLOCKS = 2, bool FIXED_TILE = false>
+-__global__ void __launch_bounds__(256, MIN_BLOCKS) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr, Parts pp = Parts()) {
++__global__ void __maxnreg__(MIN_BLOCKS) k_cap16(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr, Parts pp = Parts()) {
+     constexpr bool MX = KIND <= P_FP4, THIN = KIND == P_FP4 || KIND == P_I8; constexpr bool I16 = KIND == P_I16; constexpr int NB = THIN ? 2 : 4, WB = I16 ? 64 : 128;   // thin: half a byte of weight where the input has one
+     __shared__ __align__(16) uint8_t sa[2][bR * 128], sb[THIN ? 1 : 2][THIN ? 16 : bR * WB];
+     __shared__ __align__(16) uint32_t sw[THIN ? bR / 8 : 1][4][KIND == P_I8 ? 2 : 1][32];
+@@ -184,3 +184,4 @@
+     }
+     if (MODE == 4 && sink == 0x9E3779B9u) y[0] = 0;
+ }
++

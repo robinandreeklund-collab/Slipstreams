@@ -1,0 +1,108 @@
+PASS 1 3072 both modes with guard
+PASS 1 4608 both modes with guard
+PASS 1 9216 both modes with guard
+PASS 1 1536 both modes with guard
+PASS 1 3072 both modes with guard
+PASS 1 128 both modes with guard
+PASS 15 3072 both modes with guard
+PASS 15 4608 both modes with guard
+PASS 15 9216 both modes with guard
+PASS 15 1536 both modes with guard
+PASS 15 3072 both modes with guard
+PASS 15 128 both modes with guard
+PASS 16 3072 both modes with guard
+PASS 16 4608 both modes with guard
+PASS 16 9216 both modes with guard
+PASS 16 1536 both modes with guard
+PASS 16 3072 both modes with guard
+PASS 16 128 both modes with guard
+PASS 17 3072 both modes with guard
+PASS 17 4608 both modes with guard
+PASS 17 9216 both modes with guard
+PASS 17 1536 both modes with guard
+PASS 17 3072 both modes with guard
+PASS 17 128 both modes with guard
+PASS 63 3072 both modes with guard
+PASS 63 4608 both modes with guard
+PASS 63 9216 both modes with guard
+PASS 63 1536 both modes with guard
+PASS 63 3072 both modes with guard
+PASS 63 128 both modes with guard
+PASS 64 3072 both modes with guard
+PASS 64 4608 both modes with guard
+PASS 64 9216 both modes with guard
+PASS 64 1536 both modes with guard
+PASS 64 3072 both modes with guard
+PASS 64 128 both modes with guard
+PASS 65 3072 both modes with guard
+PASS 65 4608 both modes with guard
+PASS 65 9216 both modes with guard
+PASS 65 1536 both modes with guard
+PASS 65 3072 both modes with guard
+PASS 65 128 both modes with guard
+PASS 127 3072 both modes with guard
+PASS 127 4608 both modes with guard
+PASS 127 9216 both modes with guard
+PASS 127 1536 both modes with guard
+PASS 127 3072 both modes with guard
+PASS 127 128 both modes with guard
+PASS 128 3072 both modes with guard
+PASS 128 4608 both modes with guard
+PASS 128 9216 both modes with guard
+PASS 128 1536 both modes with guard
+PASS 128 3072 both modes with guard
+PASS 128 128 both modes with guard
+PASS 129 3072 both modes with guard
+PASS 129 4608 both modes with guard
+PASS 129 9216 both modes with guard
+PASS 129 1536 both modes with guard
+PASS 129 3072 both modes with guard
+PASS 129 128 both modes with guard
+PASS 3679 3072 both modes with guard
+median_us 3679 3072 3072 0=342.72 1=325.58
+PASS 3679 4608 both modes with guard
+median_us 3679 3072 4608 0=473.58 1=454.24
+PASS 3679 9216 both modes with guard
+median_us 3679 3072 9216 0=880.02 1=883.46
+PASS 3679 1536 both modes with guard
+median_us 3679 3072 1536 0=203.52 1=176.59
+PASS 3679 3072 both modes with guard
+median_us 3679 1536 3072 0=175.25 1=160.34
+PASS 3679 128 both modes with guard
+median_us 3679 3072 128 0=72.14 1=46.08
+PASS 3696 3072 both modes with guard
+median_us 3696 3072 3072 0=342.69 1=316.30
+PASS 3696 4608 both modes with guard
+median_us 3696 3072 4608 0=481.82 1=460.22
+PASS 3696 9216 both modes with guard
+median_us 3696 3072 9216 0=897.97 1=894.05
+PASS 3696 1536 both modes with guard
+median_us 3696 3072 1536 0=210.05 1=182.96
+PASS 3696 3072 both modes with guard
+median_us 3696 1536 3072 0=181.14 1=164.46
+PASS 3696 128 both modes with guard
+median_us 3696 3072 128 0=72.34 1=45.70
+PASS 4096 3072 both modes with guard
+median_us 4096 3072 3072 0=350.62 1=348.96
+PASS 4096 4608 both modes with guard
+median_us 4096 3072 4608 0=500.26 1=505.28
+PASS 4096 9216 both modes with guard
+median_us 4096 3072 9216 0=988.53 1=1005.58
+PASS 4096 1536 both modes with guard
+median_us 4096 3072 1536 0=218.38 1=191.10
+PASS 4096 3072 both modes with guard
+median_us 4096 1536 3072 0=188.66 1=183.54
+PASS 4096 128 both modes with guard
+median_us 4096 3072 128 0=74.45 1=47.84
+PASS 7168 3072 both modes with guard
+median_us 7168 3072 3072 0=578.38 1=594.70
+PASS 7168 4608 both modes with guard
+median_us 7168 3072 4608 0=859.44 1=889.66
+PASS 7168 9216 both modes with guard
+median_us 7168 3072 9216 0=1712.30 1=1811.71
+PASS 7168 1536 both modes with guard
+median_us 7168 3072 1536 0=293.84 1=299.50
+PASS 7168 3072 both modes with guard
+median_us 7168 1536 3072 0=306.67 1=314.27
+PASS 7168 128 both modes with guard
+median_us 7168 3072 128 0=76.59 1=49.44

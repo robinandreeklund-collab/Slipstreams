@@ -288,3 +288,12 @@ Summing the six medians per length, 64 rows everywhere cost 2.00%, 15.13% and 18
 [28 layers](measurements/m5-2026-12-21/codex-w1-replay/micro.txt). Instrumented the prompt pass immediately after k_seat on the 2048-token L64 fixture (BOS plus 2047 IDs at offset 31000). The HTTP text hash, finish and completion count matched the earlier counts run. Captured 512 totals and 20480 grouped position IDs per layer. Each position appeared ten times, IDs increased within each expert and padded capacity matched 1737472 rows across the layers.
 
 Replayed those lists with synthetic operands in the W1 probe above. All 56 comparisons were byte-exact. Summed medians in ms were 19.8688 baseline, 20.6563 small (0/28 wins), 19.5562 mixed (27/28 wins). Mixed saved 0.3126 ms before the cost of forming separate lists. The replay excludes the HTTP path and expert cache. Skip integration and HTTP A/B given the small absolute effect. Return to the long-prompt I16 profile.
+
+### Fixed I16 block size and register limits
+
+Grouping the shared GDP 32k trace by grid width and registers gives K 282.04 ms, V 141.13, Q 92.27, gate 50.32, output 48.00 and decay/beta 13.02. This trace predates fixed tiles. Qwen4 wide kernels reuse unpacked weights across columns, but the trellis decoder cannot directly replace the two integer products here.
+
+Both probes use the fixed 128-row path with one minimum block per SM as case 0. Six shapes, 14 lengths, both final rounding modes and a guard row as above. Adjacent kernel diffs describe experimental copies of k_prod. Timed shapes use rotating forward/reverse order and CUDA event medians.
+
+* [64 rows](measurements/m5-2026-12-21/codex-i16-half/micro.txt), 128 threads, two minimum blocks, vector weight scales. All 168 checks passed. 12 samples per setting. K at 7168 regressed 5.81%. The narrow decay/beta product improved at all four lengths, 76.59 to 49.44 us at 7168. Do not switch all shapes.
+* [Register caps](measurements/m5-2026-12-21/codex-i16-cap/micro.txt), cases 1/2/3 replace launch bounds with maxnreg 160/192/224. All 504 checks passed. 24 samples per setting. The first two spilled 92/88 bytes each way and lost every timing. 224 and the 255-register reference had no spills. 224 won 24/24 timings, reducing the sum of medians 1.10%. K at 7168 went from 1730.86 to 1705.98 us. Test adjacent spill-free caps before paired HTTP. No production changes or end-to-end speed claim.
