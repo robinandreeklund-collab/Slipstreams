@@ -606,6 +606,7 @@ constexpr int ET = 8;                                        // threads a hidden
 // TWO (--pick-two): the rounds in two steps with one wait between: each warp its own top ten of its 32 keys by ten rounds
 // of shuffles, then one warp the top ten of the 160 (5 a lane) by ten rounds. The comparison is the same (the larger
 // key, of equal keys the lower index), and the top ten of all lie among the warps' top tens: the same choice, the same order.
+// Tried in s58 and left off: the same choice, k_pick 10.0 -> 9.3 us, but fixed windows 1 and 4 slower by 0.05-0.13 ms.
 __device__ int g_pick_probe = 0;
 template <bool TWO = false>
 __device__ __forceinline__ void pick_core(const float *lg, const float *bias, int *ix, float *wt, int sorted) {
