@@ -872,6 +872,8 @@ __global__ void k_embed_b(const float *e, float *st, int *posc, int pos, int P) 
     for (int s = 0; s < nS; ++s) st[(p * nS + s) * nD + d] = v;
 }
 __global__ void k_table(const EP *from, EP *to) { from += blockIdx.x; to += blockIdx.x; if (threadIdx.x < sizeof(EP) / 4) ((uint32_t *)to)[threadIdx.x] = ((const uint32_t *)from)[threadIdx.x]; }
+// g_exp_fast (--bench only, a measure of time: the numbers are not the release's): k_exp1's tanh in float, not double
+__device__ int g_exp_fast = 0;
 __global__ void k_exp1(const EP *epp, const float *z, float *h, int bf, int aq) {
     __shared__ float v[32];
     __shared__ lin_t part[32][ET];
@@ -885,7 +887,7 @@ __global__ void k_exp1(const EP *epp, const float *z, float *h, int bf, int aq) 
     float y = 0;
     if (j == 0) {                                            // the row's first thread adds the parts in their order
         a = 0; for (int i = 0; i < ET; ++i) a += part[row][i];
-        const float tn = (float)tanh((double)((float)a / clampc));
+        const float tn = g_exp_fast ? tanhf((float)a / clampc) : (float)tanh((double)((float)a / clampc));
         y = clampc * tn;
         y = y > 0 ? y : 0.0f;
         y = bf16r(y * y, bf);
@@ -3082,6 +3084,11 @@ struct Engine {
                 const double f1 = (same ? 1 : P) * mEK * (double)(e1c + e1s) / 1.70e6, f2 = (same ? 1 : P) * mEK * (double)(e2c + e2s) / 1.70e6;
                 fprintf(stderr, "m5: bench cold experts, %d positions, %s: the floor of the first product %.1f us a layer, of the second %.1f\n", P, same ? "the same ten" : "ten each", f1, f2);
                 snprintf(nm, sizeof nm, "cold: P%d %s, k_exp1 alone", P, same ? "same" : "each"); bench1(nm, 1, t, [&] { for (int i = 0; i < nl; ++i) k_exp1<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dv + (size_t)i * P, zq, ehall, bf, act_quant); });
+                {   // the same with tanh in float (a measure of time only), then back
+                    int one = 1, zero = 0; CK(cudaMemcpyToSymbol(g_exp_fast, &one, sizeof one));
+                    snprintf(nm, sizeof nm, "cold: P%d %s, k_exp1 tanh in float", P, same ? "same" : "each"); bench1(nm, 1, t, [&] { for (int i = 0; i < nl; ++i) k_exp1<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dv + (size_t)i * P, zq, ehall, bf, act_quant); });
+                    CK(cudaMemcpyToSymbol(g_exp_fast, &zero, sizeof zero));
+                }
                 snprintf(nm, sizeof nm, "cold: P%d %s, k_exp2 alone", P, same ? "same" : "each"); bench1(nm, 1, t, [&] { for (int i = 0; i < nl; ++i) k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dv + (size_t)i * P, ehall, r); });
             }
         }
@@ -3245,7 +3252,7 @@ struct Engine {
     // s52: the whole step as one graph was never taken (the drafter's attention copies its keys with the position in the
     // address). Now two graphs around the attention, launched as it is: before (the norms and the product), keyed by
     // `in`, and after (the experts and the rest), keyed by `out`.
-    bool mtp_graph = false; std::map<const void *, cudaGraphExec_t> mgx_pre, mgx_post; long long mtp_graphed = 0;
+    bool mtp_graph = true;   // the default since s55 (the same text, 0.25 ms a round at fixed window 4); --no-mtp-graph std::map<const void *, cudaGraphExec_t> mgx_pre, mgx_post; long long mtp_graphed = 0;
     template <class F> void mtp_graph_run(std::map<const void *, cudaGraphExec_t> &m, const void *key, F f) {
         auto it = m.find(key);
         if (it == m.end()) {
@@ -3597,6 +3604,7 @@ int main(int argc, char **argv) {
         if (a == "--draft-skip") { e.draft_skip = true; continue; }
         if (a == "--place-clock") { e.place_clock = true; continue; }
         if (a == "--mtp-graph") { e.mtp_graph = true; continue; }
+        if (a == "--no-mtp-graph") { e.mtp_graph = false; continue; }
         if (a == "--pick-warp") { e.pick_warp_on = true; continue; }
         if (a == "--exp-v2") { e.exp_mode = std::max(e.exp_mode, 1); continue; }
         if (a == "--exp-group") { e.exp_mode = 2; continue; }
