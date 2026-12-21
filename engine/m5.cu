@@ -3292,7 +3292,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
-    std::vector<int> prompt; std::string dump, release, mtp_check; double temp = 0, top_p = 1; int top_k = 0; unsigned long long seed = 1; bool stop_end = false, spec = false, no_screen = false, host_head = false; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, bench_win = false, bench_fe = false; std::string rrec_file, round_test = false, row = false, warm = false;
+    std::vector<int> prompt; std::string dump, release, mtp_check; double temp = 0, top_p = 1; int top_k = 0; unsigned long long seed = 1; bool stop_end = false, spec = false, no_screen = false, host_head = false; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, bench_win = false, bench_fe = false, round_test = false, row = false, warm = false; std::string rrec_file;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
