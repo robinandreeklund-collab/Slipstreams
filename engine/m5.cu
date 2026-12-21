@@ -1571,6 +1571,83 @@ __global__ void k_gdp1(float *S, const float *c, const float *decay, const float
     }
     for (int i = 0; i < gK / gRT; ++i) row[jt + i * gRT] = r[i];
 }
+constexpr int gMegaWindow = 8;
+// One persistent CTA per GDP head across the verification window.
+// Keep the recurrent state in registers and normalized keys in shared memory.
+// Match k_gdp1's sum order and round before the output gate.
+__global__ void k_gdp_mega(float *S, const float *cv, const float *dec, const float *bet,
+                           const float *alog, const float *dtb, const float *gate, const float *w,
+                           float *gy, float oscale, int bf, int P, float *snap) {
+    __shared__ float out[gV];
+    __shared__ lin_t sh[BT];
+    constexpr int Q = gHH + 1, W = gMegaWindow;
+    __shared__ lin_t part[W * Q * gNP];
+    __shared__ float kn[W * Q * gK], rn[W * Q], decay[W], beta[W * gHH];
+    const int h = blockIdx.x, t = threadIdx.x, v = t / gRT, jt = t % gRT, lane0 = (t & 31) - jt;
+    float *row = S + ((size_t)h * gV + v) * gK;
+    float r[gK / gRT];
+    for (int i = 0; i < gK / gRT; ++i) r[i] = row[jt + i * gRT];
+    // Work on every position before entering the sequential recurrence.
+    if (t < P) {
+        const float sp_in = dec[t * gH + h] + dtb[h];
+        const float sp = sp_in > 20.0f ? sp_in : (float)log1p((double)(float)exp((double)sp_in));
+        const float ld = -(float)exp((double)alog[h]) * sp;
+        decay[t] = (float)exp((double)ld);
+    }
+    if (t < P * gHH) beta[t] = sigm(bet[(t / gHH * gH + h) * gHH + t % gHH]);
+    for (int l = t; l < P * Q * gNP; l += BT) {
+        const int col = l / gNP, j = col % Q;
+        const float *c = cv + (col / Q) * gC;
+        const float *z = j < gHH ? c + gQ + (h * gHH + j) * gK : c + h * gK;
+        lin_t a = 0;
+        for (int i = l % gNP; i < gK; i += gNP) {
+            float x = z[i];
+            kn[col * gK + i] = x;
+            a += (lin_t)x * (lin_t)x;
+        }
+        part[l] = a;
+    }
+    __syncthreads();
+    if (t < P * Q) {
+        lin_t q = 0;
+        for (int i = 0; i < gNP; ++i) q += part[t * gNP + i];
+        rn[t] = 1.0f / sqrtf((float)q + 1e-6f);
+    }
+    __syncthreads();
+    for (int i = t; i < P * Q * gK; i += BT) kn[i] *= rn[i / gK];
+    __syncthreads();
+    for (int p = 0; p < P; ++p) {
+        const float *c = cv + p * gC;
+        const float g = decay[p];
+        for (int i = 0; i < gK / gRT; ++i) r[i] = r[i] * g;
+        for (int j = 0; j <= gHH; ++j) {
+            const float *k1 = kn + (size_t)(p * Q + j) * gK + jt;
+            lin_t a = 0;
+            for (int i = 0; i < gK / gRT; ++i) a += (lin_t)r[i] * (lin_t)k1[i * gRT];
+            lin_t d = 0;
+            for (int i = 0; i < gRT; ++i) d += __shfl_sync(0xffffffffu, a, lane0 + i);
+            if (j < gHH) {
+                const float br = beta[p * gHH + j] * (c[gQ + gKK + (size_t)(h * gHH + j) * gV + v] - (float)d);
+                for (int i = 0; i < gK / gRT; ++i) r[i] = r[i] + br * k1[i * gRT];
+            } else if (!jt) out[v] = bf16r((float)d * oscale, bf);
+        }
+        if (snap) {
+            float *sr = snap + ((size_t)p * gOUT + h * gV + v) * gK;
+            for (int i = 0; i < gK / gRT; ++i) sr[jt + i * gRT] = r[i];
+        }
+        __syncthreads();
+        const int idx = p * gOUT + h * gV + t;
+        const float z = t < gV ? out[t] * silu(gate[idx]) : 0.0f;
+        const lin_t sum = block_sum_t<lin_t>((lin_t)z * (lin_t)z, sh);
+        if (t < gV) {
+            const float norm = 1.0f / sqrtf((float)(sum / gV) + eps);
+            gy[idx] = bf16r(z * norm * w[h * gV + t], bf);
+        }
+        __syncthreads();
+    }
+    for (int i = 0; i < gK / gRT; ++i) row[jt + i * gRT] = r[i];
+}
+
 // The output gate and the grouped norm, one block per head: z = o * silu(gate); y = R(z * rsqrt(mean(z^2) + eps) * w).
 __global__ void k_gdp_gate(const float *o, const float *gate, const float *w, float *y, int bf) {
     __shared__ lin_t sh[BT];
@@ -2120,6 +2197,7 @@ struct Engine {
     cudaStream_t sm = nullptr; bool graphs = true, guse = false, agraph = false; std::map<int, std::vector<cudaGraphExec_t>> gall; std::vector<cudaGraphExec_t> *gx = nullptr; int gseg = 0, gstate = 0;
     void gset(int key) { if (key != gkey || !gx) { gx = &gall[key]; gkey = key; } }
     bool snapping = false; int round_pos = -1, round_n = 0;  // see mark()
+    bool gdp_mega = getenv("M5_GDP_MEGA") && atoi(getenv("M5_GDP_MEGA")) == 1;  // fixed before graph capture
     bool gdp_rec = true; float *gpre = nullptr;                // --gdp-old: the recurrence with the waits, as the token path has it
     bool batch = true; int bsmall = 2, bmax = bDEF; long long nbatched = 0;   // --no-batch; --batch-min: the narrowest batch; positions read in batches
     bool gopen() {                                           // true: issue the launches; false: the stored graph ran in their place
@@ -3106,9 +3184,13 @@ struct Engine {
         { MulSetB m(P); maddb(m, B.wq, x, qkv, true, gC); maddb(m, B.wk, x, qkv + gQ, true, gC); maddb(m, B.wv, x, qkv + gQ + gKK, true, gC);
           maddb(m, B.wgate, x, gate, true, gOUT); maddb(m, B.wdecay, x, dec, true, gH); maddb(m, B.wbeta, x, bet, true, gH * gHH); mrunb(m); } tk(T_GDPIN);
         k_conv_b<<<grid(gC), BT, 0, sm>>>(B.hist, qkv, B.cw, cv, bf, P, snapping ? B.Hsnap : nullptr);
-        if (gdp_rec) { k_gdp_pre<<<dim3(gH, P), BT, 0, sm>>>(cv, dec, bet, B.alog, B.dtb, gpre); k_gdp_rec<<<gH, BT, 0, sm>>>(B.S, gpre, cv, go, oscale, bf, P, snapping ? B.Ssnap : nullptr); }
-        else k_gdp_b<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf, P);
-        k_gdp_gate<<<dim3(gH, P), BT, 0, sm>>>(go, gate, B.onorm, gy, bf); tk(T_GDPST);
+        if (gdp_mega && gdp_rec && P <= gMegaWindow) {
+            k_gdp_mega<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, gate, B.onorm, gy, oscale, bf, P, snapping ? B.Ssnap : nullptr);
+        } else {
+            if (gdp_rec) { k_gdp_pre<<<dim3(gH, P), BT, 0, sm>>>(cv, dec, bet, B.alog, B.dtb, gpre); k_gdp_rec<<<gH, BT, 0, sm>>>(B.S, gpre, cv, go, oscale, bf, P, snapping ? B.Ssnap : nullptr); }
+            else k_gdp_b<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf, P);
+            k_gdp_gate<<<dim3(gH, P), BT, 0, sm>>>(go, gate, B.onorm, gy, bf);
+        } tk(T_GDPST);
         mulb(B.wo, gy, u, true, P);
     }
     // A window whose last row sees more than aTOPK positions (a round of drafts past 2,048): each row by the token's own
