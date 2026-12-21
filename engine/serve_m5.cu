@@ -258,7 +258,7 @@ int main(int argc, char **argv) {
         else if (a == "--pick-two") sv.e.pick_two_on = true;        // the card's choice in two steps, the same choice
         else if (a == "--exp-v2") sv.e.exp_mode = std::max(sv.e.exp_mode, 1);   // the experts' words loaded together
         else if (a == "--exp-group") sv.e.exp_mode = 2;
-        else if (a == "--exp-tile") sv.e.exp_mode = 3;              // the experts as the Qwen4 engine's k4_few             // the window's experts each read once for all its positions      // the drafter's step as one graph
+        else if (a == "--exp-tile") sv.e.exp_mode = 3;              // the experts as the Qwen4 engine's k4_few (tried in s56, slower)
         else if (a == "--draft-skip") sv.e.draft_skip = true;
         else if (a == "--place-clock") sv.e.place_clock = true;
         else if (a == "--lin-pdl") sv.e.lin_pdl = true;      // the batched products launched in the shadow of the kernel before   // a greedy row's first choice from the batched head, as before      // every token's logits to the host, as before
