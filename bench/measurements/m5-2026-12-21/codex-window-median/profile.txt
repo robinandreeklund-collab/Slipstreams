@@ -1,0 +1,19 @@
+off k12 calls 4 rounds 341 widths [87, 245, 9] paused 64 trips 1 checks 130
+off k32 calls 4 rounds 335 widths [94, 232, 9] paused 64 trips 1 checks 126
+off conv calls 4 rounds 326 widths [60, 258, 8] paused 0 trips 0 checks 182
+off prose calls 4 rounds 292 widths [10, 274, 8] paused 0 trips 0 checks 148
+off slice24 calls 4 rounds 248 widths [4, 236, 8] paused 0 trips 0 checks 108
+off k16 calls 4 rounds 359 widths [146, 204, 9] paused 64 trips 1 checks 144
+off all calls 24 rounds 1901 widths [401, 1449, 51] paused 192 trips 3 checks 838
+width 1 next observed same-width verification ms, N 289 median absolute error active vs rolling 0.433 0.519
+width 2 next observed same-width verification ms, N 1253 median absolute error active vs rolling 0.866 0.781
+on k12 calls 4 rounds 325 widths [51, 260, 14] paused 0 trips 0 checks 181
+on k32 calls 4 rounds 311 widths [60, 231, 20] paused 0 trips 0 checks 167
+on conv calls 4 rounds 328 widths [72, 248, 8] paused 0 trips 0 checks 184
+on prose calls 4 rounds 292 widths [12, 272, 8] paused 0 trips 0 checks 148
+on slice24 calls 4 rounds 168 widths [16, 40, 112] paused 0 trips 0 checks 28
+on k16 calls 4 rounds 376 widths [198, 154, 24] paused 128 trips 2 checks 93
+on all calls 24 rounds 1800 widths [409, 1205, 186] paused 128 trips 2 checks 801
+width 1 next observed same-width verification ms, N 281 median absolute error active vs rolling 0.568 0.568
+width 2 next observed same-width verification ms, N 1009 median absolute error active vs rolling 0.778 0.778
+width 4 next observed same-width verification ms, N 97 median absolute error active vs rolling 1.197 1.197
