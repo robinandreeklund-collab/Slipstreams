@@ -348,7 +348,7 @@ __global__ void __launch_bounds__(256, 2) k_prod4(const PTask *tasks, const uint
         }
         __syncthreads();
     }
-    if (HID) {
+    if constexpr (HID) {
         #pragma unroll
         for (int i = 0; i < 8; ++i) {
             const int m = i >> 1, r = tm * 64 + m * 16 + g + 8 * (i & 1); float v[8], top = 0;
@@ -361,12 +361,12 @@ __global__ void __launch_bounds__(256, 2) k_prod4(const PTask *tasks, const uint
             for (int j = 0; j < 4; ++j) *(uint16_t *)(hc + at + 8 * j + 2 * t) = __nv_cvt_float2_to_fp8x2(make_float2(v[2 * j] * inv, v[2 * j + 1] * inv), __NV_SATFINITE, __NV_E4M3);
             if (t == 0) hs[at / 32] = (uint8_t)e;
         }
-        return;
-    }
-    #pragma unroll
-    for (int i = 0; i < 16; ++i) {
-        const int m = i >> 2, r = tm * 64 + m * 16 + g; float *o = y + (size_t)(T.a0 + r) * ys + wt * bR + wn * 32 + (i & 3) * 8 + 2 * t; const float4 d = c[m][i & 3];
-        if (r < T.n) *(float2 *)o = make_float2(bf16r(d.x, bf), bf16r(d.y, bf));
-        if (r + 8 < T.n) *(float2 *)(o + (size_t)8 * ys) = make_float2(bf16r(d.z, bf), bf16r(d.w, bf));
+    } else {
+        #pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            const int m = i >> 2, r = tm * 64 + m * 16 + g; float *o = y + (size_t)(T.a0 + r) * ys + wt * bR + wn * 32 + (i & 3) * 8 + 2 * t; const float4 d = c[m][i & 3];
+            if (r < T.n) *(float2 *)o = make_float2(bf16r(d.x, bf), bf16r(d.y, bf));
+            if (r + 8 < T.n) *(float2 *)(o + (size_t)8 * ys) = make_float2(bf16r(d.z, bf), bf16r(d.w, bf));
+        }
     }
 }
