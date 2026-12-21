@@ -2788,6 +2788,28 @@ struct Engine {
     // inside a reply, at the token where the bucket doubles. Nothing of those tokens stays: the state is reset, the count
     // of the experts' use and the place tables are put back as they were, and a place whose expert was replaced gets its
     // expert again, so the first request meets the card as it would without this.
+    // The windows' costs on the card: 64 tokens read (ids spread over the vocabulary, so that rows choose different
+    // experts), then five rounds of each window, each taken back to one token, and the drafter's step; the medians.
+    void spec_calibrate() {
+        if (ctx < 64 + 6 * bVR + 8) return;                   // no room: the costs stay the defaults
+        reset(); std::vector<int> ids(64); for (int i = 0; i < 64; ++i) ids[i] = 1000 + (int)(((unsigned)i * 2654435761u) % 60000u);
+        forward(ids, "", false); CK(cudaStreamSynchronize(sm));
+        double t[5][5] = {}, td[5]; const int C = 20;
+        for (int r = 0; r < 5; ++r) {
+            for (int w : {1, 2, 4}) {
+                int tw[bVR]; for (int i = 0; i < bVR; ++i) tw[i] = 2000 + (int)(((unsigned)(n_seen * 7 + i) * 40503u) % 50000u);
+                const double t0 = now_s();
+                if (w == 1) { step(tw[0], false); head_best(1, C); }
+                else { mark(); snapping = true; step_batch(tw, w, false, false); snapping = false; round_n = w; head_best(w, C); keep(1); }
+                CK(cudaStreamSynchronize(sm)); t[w][r] = (now_s() - t0) * 1e3;
+            }
+            const double t0 = now_s(); float cf; mtp_step(hf, 1000, n_seen - 1, true, mout); (void)head_screen(mout, &cf, nullptr); CK(cudaStreamSynchronize(sm)); td[r] = (now_s() - t0) * 1e3;
+        }
+        const auto med5 = [](double *v) { std::sort(v, v + 5); return v[2]; };
+        for (int w : {1, 2, 4}) cal_w[w] = med5(t[w]); cal_d = med5(td);
+        fprintf(stderr, "m5: the windows' costs on the card (medians of five): 1 %.2f, 2 %.2f, 4 %.2f ms; a draft %.2f ms\n", cal_w[1], cal_w[2], cal_w[4], cal_d);
+        reset();
+    }
     void warm_graphs() {
         if (!graphs) return;
         const double t0 = now_s(); const long long c0 = ncap; const bool log = cap_log; cap_log = false;
@@ -2801,6 +2823,7 @@ struct Engine {
                 const int tw[bVR] = {1, 1, 1, 1}; mark(); snapping = true; step_batch(tw, P, false, false); snapping = false; round_n = P; keep(1); }
             if (b >= ctx) break;
         }
+        if (mtp_on && scr_on) spec_calibrate();
         CK(cudaDeviceSynchronize()); places_side(false); int back = 0;
         for (int i = 0; i < etot && i < (int)s_ol.size(); ++i) if (eowner_l[i] != s_ol[i] || eowner_e[i] != s_oe[i]) { if (s_ol[i] >= 0) expert_to_card(layers[s_ol[i]], s_oe[i], eslot(i)); ++back; }
         eplace = s_place; eowner_l = s_ol; eowner_e = s_oe; eused = s_used; euse = s_use; eclock = s_clock; ehit = s_hit; emiss = s_miss;
@@ -2959,6 +2982,11 @@ struct Engine {
     static constexpr int SPB = 8; const double spb_edge[SPB + 1] = {0, .3, .5, .7, .8, .9, .95, .99, 1.01};
     double spq[3][SPB] = {{.13, .30, .47, .60, .70, .76, .88, .98}, {.10, .22, .35, .58, .60, .75, .85, .95}, {.08, .25, .32, .40, .55, .77, .80, .95}}, spn[3][SPB] = {};
     double cw[5] = {0, 6.5, 7.4, 0, 10.7}, cdraft = 1.0, cqm[3] = {.62, .52, .45}; int cw_out[5] = {}, cd_out = 0;
+    // The windows' costs are the card's time, not the text's: measured at the warm-up (spec_calibrate), each reply begins
+    // from them, and they change only by a re-measurement every 256 rounds (three rounds of windows 1, 2 and 4 whatever
+    // the rule says), each cost the median of its last three measurements, so no slow round can hold a cost up.
+    double cal_w[5] = {0, 6.5, 7.4, 0, 10.7}, cal_d = 1.0, cring[5][3] = {}, cw0[5] = {};
+    static double med3(const double *r) { return std::max(std::min(r[0], r[1]), std::min(std::max(r[0], r[1]), r[2])); }
     // a cost counts on unless a time is more than three times it (a capture, a stall), which counts only the third time in a row
     static void cost_add(double &c, int &out, double x) { if (x > 3 * c && ++out < 3) return; out = 0; c = 0.9 * c + 0.1 * x; }
     // The guard: over the last 32 rounds with drafts, if their tokens a ms fall below a window of one row's, no drafts
@@ -2966,6 +2994,10 @@ struct Engine {
     // the guard, one for each block of guesses: [0] the drafter's rounds, [1] the copy's; a block whose last 32 rounds give
     // fewer words a ms than the window of one pauses for 64 rounds, the other block goes on
     double gw[2][32] = {}, gt[2][32] = {}; int gn[2] = {0, 0}, gpause[2] = {0, 0}; long long sp_paused = 0, sp_cpaused = 0;
+    // While the drafter is paused its rows wait (the trunk's states and tokens kept) and are written four at a time
+    // before its next step: a row's keys and values depend on its own input only.
+    float *p_rows = nullptr; int p_tok[128], np_rows = 0, p_pos0 = 0; long long sp_deferred = 0;
+    void rows_flush() { for (int i = 0; i < np_rows; i += bVR) mtp_rows(p_rows + (size_t)i * nD, p_tok + i, p_pos0 + i, std::min(bVR, np_rows - i)); np_rows = 0; }
     bool draft_rows_b = true;                               // the drafter's rows of a round as one batch (--draft-rows-1: a row at a time)
     float *mre = nullptr, *mrt = nullptr, *mrc = nullptr, *mrx = nullptr, *hre = nullptr;   // the rows' embeddings, a norm, [rows][2 nD], [rows][nD]; host
     float *dlogb = nullptr, *hcv = nullptr; int *dci = nullptr, *hci = nullptr; float *dcv[2] = {}; int *dcx[2] = {};   // the window's head: logits [rows][nV], the best C of each
@@ -3025,7 +3057,7 @@ struct Engine {
     // the copy's acceptance a draft by its match's length (<8, <16, <32, more), from the copy on s37's struct answer (MIN 3)
     double cpq0[4] = {CPQ0_A, CPQ0_B, CPQ0_C, CPQ0_D};
     long long sp_cxr = 0, sp_cxw = 0;                        // the rounds that try the copy whatever the rule says, their words
-    void spec_reset() { sp_xr = sp_xw = sp_cxr = sp_cxw = 0; sp_xt = 0; memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = cpq0[i]; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn[0] = gn[1] = gpause[0] = gpause[1] = 0; sp_cpaused = 0; }
+    void spec_reset() { for (int w : {1, 2, 4}) { cw[w] = cal_w[w]; for (int i = 0; i < 3; ++i) cring[w][i] = cal_w[w]; cw0[w] = cw[w]; } cdraft = cal_d; cd_out = 0; np_rows = 0; sp_deferred = 0; sp_xr = sp_xw = sp_cxr = sp_cxw = 0; sp_xt = 0; memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = cpq0[i]; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn[0] = gn[1] = gpause[0] = gpause[1] = 0; sp_cpaused = 0; }
     static int spbin(const double *edge, float c) { int b = 0; while (b < SPB - 1 && c >= edge[b + 1]) ++b; return b; }
     // The batch of n tokens read as a round, the trunk's pick after each into chosen (index of the draw: position + 2).
     int pick_c = 0;                                          // > 0: the window's picks from the best pick_c logits of each row (head_best)
@@ -3071,9 +3103,11 @@ struct Engine {
             const bool paused = gpause[0] > 0, cpaused = gpause[1] > 0; if (paused) { --gpause[0]; ++sp_paused; } if (cpaused) { --gpause[1]; ++sp_cpaused; }
             // every 32nd round (by the rule) three drafts whatever the rule says: the tables of depth 2 and 3 keep learning
             const bool explore = spec_fixed < 0 && sp_rounds % 32 == 31;
+            // the re-measurement of the windows' costs: rounds 128, 129, 130 of every 256 take windows 1, 2, 4
+            const int rm = spec_fixed < 0 ? (int)(sp_rounds % 256) - 128 : -1; const bool remeasure = rm >= 0 && rm < 3;
             // and every 32nd, sixteen rounds later, the copy where it has three tokens: its table keeps learning too
             const bool cexplore = spec_fixed < 0 && sp_rounds % 32 == 15; bool ctried = false;
-            if (copy_min > 0 && (!cpaused || cexplore) && !explore) {
+            if (copy_min > 0 && (!cpaused || cexplore) && !explore && !remeasure) {
                 const int m = cd.propose([&](int i) { return text[i]; }, (int)text.size(), 3, pc, plen);
                 if (m == 3) {
                     const int cb = plen < 8 ? 0 : plen < 16 ? 1 : plen < 32 ? 2 : 3; const double q = cpq[cb];
@@ -3082,13 +3116,17 @@ struct Engine {
                 }
             }
             bool row_done = false;                           // the drafter's row of L - 1 (from the trunk's state and a) written
-            if (!copy && spec_fixed != 0 && (!paused || explore)) {     // the drafter, a step at a time, as long as more drafts pay
-                double t = tnow(); const float *in = mstate; int want = spec_fixed > 0 ? spec_fixed : 3;
+            const bool forced = explore || (remeasure && rm > 0);   // drafts whatever the rule and the guard say
+            if (!copy && spec_fixed != 0 && (!paused || forced) && !(remeasure && rm == 0)) {   // the drafter, a step at a time, as long as more drafts pay
+                if (np_rows) rows_flush();
+                double t = tnow(); const float *in = mstate;
+                // explore: one draft and three in turn (windows 2 and 4 both kept alive); re-measure: 1 or 3
+                int want = spec_fixed > 0 ? spec_fixed : remeasure ? (rm == 1 ? 1 : 3) : explore ? ((sp_rounds / 32) % 2 ? 1 : 3) : 3;
                 for (int j = 0; j < want; ++j) {
                     float *o = mout + (size_t)(j & 1) * nD; double c0 = sp_clock(); mtp_step(in, tok[j], L - 1 + j, true, o); in = o; row_done = true;
                     CK(cudaStreamSynchronize(sm)); double c1 = sp_clock(); spt[0] += c1 - c0;
                     tok[j + 1] = head_screen(o, &conf[j], nullptr); ++sp_drafts; n = j + 1; spt[1] += sp_clock() - c1;
-                    if (spec_fixed > 0 || explore || j == 2) continue;
+                    if (spec_fixed > 0 || forced || j == 2) continue;
                     if (j == 0) {                            // one draft made: stop at 0 or 1, or go on to 3
                         const double q1 = spq[0][spbin(spb_edge, conf[0])];
                         const double v0 = 1 / cw[1], v1 = (1 + q1) / cw[2], v3 = (1 + q1 + q1 * cqm[1] + q1 * cqm[1] * cqm[2]) / (cw[4] + 2 * cdraft);
@@ -3096,7 +3134,7 @@ struct Engine {
                     }
                 }
                 const double td = ms(t); cost_add(cdraft, cd_out, td / std::max(n, 1)); sp_tdraft += td;
-                if (spec_fixed < 0 && !explore) {            // the drafts made: the window with the most expected tokens a ms
+                if (spec_fixed < 0 && !forced) {             // the drafts made: the window with the most expected tokens a ms
                     double q[3]; for (int j = 0; j < n; ++j) q[j] = spq[j][spbin(spb_edge, conf[j])];
                     double best = 1 / cw[1]; int bn = 0;
                     if (n >= 1 && (1 + q[0]) / cw[2] > best) { best = (1 + q[0]) / cw[2]; bn = 1; }
@@ -3110,7 +3148,8 @@ struct Engine {
                 double c0 = sp_clock(); step(a, pick_c == 0); CK(cudaStreamSynchronize(sm)); double c1 = sp_clock(); spt[2] += c1 - c0;
                 if (pick_c > 0) picks(L, 1, chosen, pick, pickc); else { chosen[0] = pick(hlogits, (uint64_t)(L + 2)); spt[4] += sp_clock() - c1; }
             } else { mark(); k = verify_pick(tok, n + 1, chosen, pick, pickc); keep(k); }
-            const double dv = ms(tv); const int w = n + 1; cost_add(cw[w], cw_out[w], dv); sp_tver += dv; ++sp_win[w]; ++sp_rounds; sp_words += k;
+            const double dv = ms(tv); const int w = n + 1; sp_tver += dv;
+            if (remeasure) { double *r = cring[w]; r[0] = r[1]; r[1] = r[2]; r[2] = dv; cw[w] = med3(r); } ++sp_win[w]; ++sp_rounds; sp_words += k;
             if (explore) { ++sp_xr; sp_xw += k; }
             if (ctried) { ++sp_cxr; sp_cxw += k; }
             // what stood: the tables count on
@@ -3123,15 +3162,20 @@ struct Engine {
             if (spec_log) fprintf(stderr, "m5: spec round at %d: %s %d drafts (%d %d %d), %d stood, conf %.2f %.2f %.2f, %.2f ms\n", L, copy ? "copy" : paused ? "paused" : "mtp", n, n > 0 ? tok[1] : -1, n > 1 ? tok[2] : -1, n > 2 ? tok[3] : -1, k - 1, conf[0], conf[1], conf[2], dv);
             // the drafter's rows of the read positions from the trunk's states (its own steps wrote some from its own)
             const double th = tnow(); const double c0 = sp_clock();
-            if (!row_done) mtp_step(mstate, a, L - 1, false, mout + nD);
+            if (!row_done && paused && np_rows < 128) {     // the drafter paused: its row of L - 1 waits
+                if (!p_rows) p_rows = card<float>((size_t)128 * nD);
+                if (np_rows && p_pos0 + np_rows != L - 1) rows_flush();   // the waiting rows are one stretch of positions
+                if (np_rows == 0) p_pos0 = L - 1;
+                CK(cudaMemcpyAsync(p_rows + (size_t)np_rows * nD, mstate, nD * sizeof(float), cudaMemcpyDeviceToDevice, sm)); p_tok[np_rows++] = a; ++sp_deferred;
+            } else if (!row_done) mtp_step(mstate, a, L - 1, false, mout + nD);
             mtp_rows(hf, tok + 1, L, k - 1);
             CK(cudaMemcpyAsync(mstate, hf + (size_t)(k - 1) * nD, nD * sizeof(float), cudaMemcpyDeviceToDevice, sm)); CK(cudaStreamSynchronize(sm)); spt[5] += sp_clock() - c0; sp_thist += ms(th);
             { SpRound q; q.L = L; q.n = n; q.k = k; for (int i = 0; i < 6; ++i) q.t[i] = spt[i] - sp_acc[i]; q.t[7] = sp_clock() - r0; double sum = 0; for (int i = 0; i < 6; ++i) sum += q.t[i]; q.t[6] = q.t[7] - sum;
               for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i]; sp_rec.push_back(q);
-              if (explore || ctried) sp_xt += explore ? q.t[7] : 0;                   // the exploring rounds: in the tables, not in the guard
+              if (explore || ctried || remeasure) sp_xt += explore ? q.t[7] : 0;                   // the exploring rounds: in the tables, not in the guard
               else if (copy || n > 0 || (!paused && spec_fixed != 0)) {   // the guard of the block this round drafted with (or for)
                   const int g = copy ? 1 : 0; gw[g][gn[g] % 32] = k; gt[g][gn[g] % 32] = q.t[7]; ++gn[g];
-                  if (spec_fixed < 0 && gn[g] >= 32) { double sw = 0, st = 0; for (int i = 0; i < 32; ++i) { sw += gw[g][i]; st += gt[g][i]; } if (sw / st < 1 / cw[1]) { gpause[g] = 64; gn[g] = 0; } } } }
+                  if (spec_fixed < 0 && gn[g] >= 32) { double sw = 0, st = 0; for (int i = 0; i < 32; ++i) { sw += gw[g][i]; st += gt[g][i]; } if (sw / st < 0.9 / cw[1]) { gpause[g] = 64; gn[g] = 0; } } } }
             for (int r = 1; r < k; ++r) if (!put(tok[r])) return;
             a = chosen[k - 1]; if (!put(a)) return;
         }
@@ -3265,7 +3309,7 @@ int main(int argc, char **argv) {
     if (!mtp_check.empty()) { e.mtp_check(prompt, mtp_check); e.use_write(); return 0; }
     const auto t1 = std::chrono::steady_clock::now();
     if (spec && (!e.mtp_loaded || !e.scr_on || !dump.empty() || all_logits || round_test || e.pick_card)) die("--spec: needs --mtp, the screened head, the host's pick; no --dump, --all-logits, --round-test, --card-pick");
-    if (round_test) e.round_test(prompt, dump); else if (spec) e.spec_read(prompt); else e.forward(prompt, dump, all_logits);
+    if (round_test) e.round_test(prompt, dump); else if (spec) { e.spec_reset(); e.spec_read(prompt); } else e.forward(prompt, dump, all_logits);
     if (bench_li) { e.bench_lin(); return 0; }
     if (bench_win) { e.bench_window(); return 0; }
     if (bench_ch) { e.bench_choice(); return 0; }
