@@ -148,6 +148,11 @@ struct LongRead {
             for (int r = 0; r < P; ++r) if (j + r + 1 < T) e.mtp_step(e.hf + (size_t)r * nD, ids[j + r + 1], j + r, false, e.mout);
             j += P;
         }
+        // the places back on the card before the drafter places its experts there: close() leaves the host's tables the newer
+        // (places_side(false)), a step or a batch of the trunk puts them back first, but spec_write may begin with mtp_step,
+        // which places on the card's old tables; the next batch then writes the host's over them, and an expert the drafter
+        // brought into a place the host thinks another's is read for it. M5_NOSYNC=1 leaves it out (the fault, for the probe).
+        if (e.card_on && !getenv("M5_NOSYNC")) e.places_side(true);
         CK(cudaMemcpyAsync(e.mstate, e.hf, nD * sizeof(float), cudaMemcpyDeviceToDevice, e.sm)); return true;
     }
     // every matrix's rows in lots of bR, uploaded once a width of piece
