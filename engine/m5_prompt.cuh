@@ -70,7 +70,7 @@ __global__ void __launch_bounds__(128) k_gdp_coef(const float *cv, const float *
 }
 // The walk: a block per (head, VB rows of the state), 128 threads. A lane has one row and KP of its columns in registers for
 // the whole piece. The next group is asked for before this one is worked on.
-template <int VB>
+template <int VB, int FEED = 0>   // FEED = 1, for a test only: the next group is never fetched, the first one's keys, scalars and values serve every group
 __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, const GdCo *co, float *out, float oscale, int bf, int P) {
     constexpr int SD = 32 / VB, KP = gK / (4 * SD), KQ = KP / 4, NV = pST * VB / 128, NC = (int)(sizeof(GdCo) / 16), NCT = (NC + 127) / 128;
     static_assert(32 % VB == 0 && gV % VB == 0 && KP % 4 == 0 && pST * VB % 128 == 0, "rows a block");
@@ -103,7 +103,7 @@ __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, con
     ask(0); land();
     #pragma unroll 1
     for (int m = 0; m < G; ++m) {
-        if (m + 1 < G) ask(m + 1);
+        if (!FEED && m + 1 < G) ask(m + 1);
         float y[pCO], e[pST];
         #pragma unroll
         for (int s = 0; s < pCO; ++s) y[s] = 0;
@@ -147,7 +147,7 @@ __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, con
             #pragma unroll
             for (int q = 0; q < KQ; ++q) { const float4 k = ((const float4 *)K[i])[kp * KQ + q]; r[q].x = fmaf(e[i], k.x, r[q].x); r[q].y = fmaf(e[i], k.y, r[q].y); r[q].z = fmaf(e[i], k.z, r[q].z); r[q].w = fmaf(e[i], k.w, r[q].w); }
         __syncthreads();                                     // the shared arrays are free for the next group
-        if (m + 1 < G) land();
+        if (!FEED && m + 1 < G) land();
     }
     #pragma unroll
     for (int q = 0; q < KQ; ++q) row[q] = r[q];
@@ -155,11 +155,11 @@ __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, con
 // P positions from the state S, in stretches of at most PW so the scalars' room stays small (10 KB a position).
 constexpr int PW = 4096;
 inline size_t gdp_coefs(int P) { return (size_t)((std::min(P, PW) + pG - 1) / pG) * gH; }
-template <int VB>
+template <int VB, int FEED = 0>
 void gdp_prompt(float *S, const float *cv, const float *decay, const float *beta, const float *alog, const float *dtb, GdCo *co, float *out, float oscale, int bf, int P, cudaStream_t sm) {
     for (int a = 0; a < P; a += PW) {
         const int n = std::min(PW, P - a); const float *c = cv + (size_t)a * gC;
         k_gdp_coef<<<dim3(gH, (n + pG - 1) / pG), 128, 0, sm>>>(c, decay + (size_t)a * gH, beta + (size_t)a * gH * gHH, alog, dtb, co, n);
-        k_gdp_walk<VB><<<gH * gV / VB, 128, 0, sm>>>(S, c, co, out + (size_t)a * gOUT, oscale, bf, n);
+        k_gdp_walk<VB, FEED><<<gH * gV / VB, 128, 0, sm>>>(S, c, co, out + (size_t)a * gOUT, oscale, bf, n);
     }
 }
