@@ -3148,6 +3148,7 @@ struct Engine {
             const int rm = spec_fixed < 0 ? (int)(sp_rounds % 128) - 16 : -1; const bool remeasure = rm >= 0 && rm < 3;
             // and every 32nd, sixteen rounds later, the copy where it has three tokens: its table keeps learning too
             const bool cexplore = spec_fixed < 0 && sp_rounds % 32 == 15; bool ctried = false;
+            const bool recording = sp_recf != nullptr;   // --spec-record: three drafts at every position, the window of one
             if (copy_min > 0 && (!cpaused || cexplore) && !explore && !remeasure && !recording) {
                 const int m = cd.propose([&](int i) { return text[i]; }, (int)text.size(), 3, pc, plen);
                 if (m == 3) {
@@ -3157,7 +3158,6 @@ struct Engine {
                 }
             }
             bool row_done = false;                           // the drafter's row of L - 1 (from the trunk's state and a) written
-            const bool recording = sp_recf != nullptr;
             const bool forced = explore || (remeasure && rm > 0) || recording;   // drafts whatever the rule and the guard say
             if (!copy && spec_fixed != 0 && (!paused || forced) && (recording || !(remeasure && rm == 0))) {   // the drafter, a step at a time, as long as more drafts pay
                 if (np_rows) rows_flush();
@@ -3192,7 +3192,7 @@ struct Engine {
                 if (pick_c > 0) picks(L, 1, chosen, pick, pickc); else { chosen[0] = pick(hlogits, (uint64_t)(L + 2)); spt[4] += sp_clock() - c1; }
             } else { mark(); k = verify_pick(tok, n + 1, chosen, pick, pickc); keep(k); }
             const double dv = ms(tv); const int w = n + 1; sp_tver += dv;
-            if (recording) fprintf(sp_recf, " %d %.4f\n", chosen[0], dv);
+            if (recording) { fprintf(sp_recf, " %d %.4f\n", chosen[0], dv); fflush(sp_recf); }
             if (remeasure) { double *r = cring[w]; r[0] = r[1]; r[1] = r[2]; r[2] = dv; ++cn[w];
                 cw[w] = cn[w] == 1 ? r[2] : cn[w] == 2 ? std::min(r[1], r[2]) : med3(r); } ++sp_win[w]; ++sp_rounds; sp_words += k;
             if (explore) { ++sp_xr; sp_xw += k; }
