@@ -1155,6 +1155,7 @@ __global__ void k_exp2w(const EP *epp, const float *part, float *r) {
     r[(size_t)blockIdx.y * mEL + row] = acc;
 }
 
+// Tried in s56 and left off: the same bits, slower at 2 and 4 positions (P4 ten each 5.07 ms against 3.22 cold).
 // --exp-tile (the form of the Qwen4 engine's k4_few and k_mmj): a block 8 warps and 64 rows of one expert, a warp 8
 // rows as two groups of four rows of eight lanes, the lanes' chains those of k_exp1's threads (row r's chain j over
 // the words j, j+8, ...); all of a lane's words and scales loaded before anything waits; every word multiplied into
