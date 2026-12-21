@@ -76,8 +76,8 @@ struct Parts { int n = 0; int from[6] = {}, lot[6] = {}, ys[6] = {}; float *y[6]
 // done, nothing stored), 5 all of it with the results put together in shared memory and stored as whole rows, 6 all but the
 // input's copies (the input stages as they lie), 7 all but the weight's loads (FP4: made up in registers). Modes 2, 4 to 7
 // compute and use every product; 1 and 3 do not, and ptxas then drops products: their times are not the products'. 0, the engine's, is all of it.
-template <int KIND, bool TURN, bool HID = false, bool MANY = false, int MODE = 0>
-__global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr, Parts pp = Parts()) {
+template <int KIND, bool TURN, bool HID = false, bool MANY = false, int MODE = 0, int MIN_BLOCKS = 2>
+__global__ void __launch_bounds__(256, MIN_BLOCKS) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr, Parts pp = Parts()) {
     constexpr bool MX = KIND <= P_FP4, THIN = KIND == P_FP4 || KIND == P_I8; constexpr bool I16 = KIND == P_I16; constexpr int NB = THIN ? 2 : 4, WB = I16 ? 64 : 128;   // thin: half a byte of weight where the input has one
     __shared__ __align__(16) uint8_t sa[2][bR * 128], sb[THIN ? 1 : 2][THIN ? 16 : bR * WB];
     __shared__ __align__(16) uint32_t sw[THIN ? bR / 8 : 1][4][KIND == P_I8 ? 2 : 1][32];

@@ -31,6 +31,7 @@ __global__ void k_quant8cat(const float *a, const float *b, uint8_t *code, uint3
     if (lane == 0) scale[wx] = s;
 }
 struct LongRead {
+    const bool i16_reg = getenv("M5_I16_REG") && atoi(getenv("M5_I16_REG")) == 1;
     const bool static_walk = getenv("M5_STATIC_WALK") && atoi(getenv("M5_STATIC_WALK")) == 1;
     int gdpvb = getenv("M5_GDPVB") ? atoi(getenv("M5_GDPVB")) : 16;   // rows of V a block in the GDP walk (a probe may change it between reads)
     static int whole(int n) { return n / pG * pG; }
@@ -223,6 +224,7 @@ struct LongRead {
         if (l.rows % bR || a % bR) die("a product that is not whole tiles");
         if (local) { i -= (size_t)a * cb; if (s) s -= l.kind == W_E4M3 ? (size_t)a * (l.cols / 128) : (size_t)a * (l.cols / 32); }
         if (l.kind == W_E4M3) k_prod<P_FP8, false><<<grid, 256, 0, sm>>>(t, i, s, nullptr, cb, o, stride, round);
+        else if (l.kind == W_I8 && i16_reg && l.cols == nD && l.rows >= nD) k_prod<P_I16, false, false, false, 0, 1><<<grid, 256, 0, sm>>>(t, i, s, nullptr, cb, o, stride, round);
         else if (l.kind == W_I8) k_prod<P_I16, false><<<grid, 256, 0, sm>>>(t, i, s, nullptr, cb, o, stride, round);
         else if (l.kind == W_BF16) k_prod<P_BF16, false><<<grid, 256, 0, sm>>>(t, i, nullptr, nullptr, cb, o, stride, round);
         else die("a matrix stored in a form the long read does not have");

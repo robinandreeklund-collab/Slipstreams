@@ -1,0 +1,27 @@
+PASS 1 3072 both modes, 6 variants with guard
+PASS 1 4608 both modes, 6 variants with guard
+PASS 1 9216 both modes, 6 variants with guard
+PASS 127 3072 both modes, 6 variants with guard
+PASS 127 4608 both modes, 6 variants with guard
+PASS 127 9216 both modes, 6 variants with guard
+PASS 129 3072 both modes, 6 variants with guard
+PASS 129 4608 both modes, 6 variants with guard
+PASS 129 9216 both modes, 6 variants with guard
+PASS 3679 3072 both modes, 6 variants with guard
+median_us 3679 3072 0=369.66 1=355.95 2=396.26 3=1514.56 4=1948.21 5=1512.62 6=365.20
+PASS 3679 4608 both modes, 6 variants with guard
+median_us 3679 4608 0=521.62 1=503.94 2=553.50 3=2227.74 4=2849.04 5=2228.27 6=514.48
+PASS 3679 9216 both modes, 6 variants with guard
+median_us 3679 9216 0=978.24 1=942.96 2=1032.06 3=4417.04 4=5729.81 5=4417.68 6=956.94
+PASS 4096 3072 both modes, 6 variants with guard
+median_us 4096 3072 0=386.27 1=373.23 2=406.74 3=1694.77 4=2179.98 5=1694.42 6=384.21
+PASS 4096 4608 both modes, 6 variants with guard
+median_us 4096 4608 0=541.58 1=521.89 2=569.39 3=2494.06 4=3199.49 5=2496.02 6=535.46
+PASS 4096 9216 both modes, 6 variants with guard
+median_us 4096 9216 0=1070.34 1=1032.88 2=1129.79 3=4951.46 4=6545.58 5=5049.55 6=1056.38
+PASS 7168 3072 both modes, 6 variants with guard
+median_us 7168 3072 0=621.71 1=599.86 2=657.26 3=2917.62 4=3701.74 5=2913.28 6=615.92
+PASS 7168 4608 both modes, 6 variants with guard
+median_us 7168 4608 0=925.60 1=893.42 2=978.19 3=4341.94 4=5521.30 5=4335.36 6=914.53
+PASS 7168 9216 both modes, 6 variants with guard
+median_us 7168 9216 0=1834.58 1=1768.06 2=1929.49 3=8600.85 4=11692.34 5=8704.38 6=1802.74
