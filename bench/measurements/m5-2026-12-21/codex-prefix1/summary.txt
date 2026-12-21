@@ -1,0 +1,7 @@
+adaptive ready with UI 14.1 seconds
+adaptive 1536 length 1536 tokens 0 visible chars, first content ms None
+adaptive 4096 stop 2302 tokens 2052 visible chars, first content ms 11851
+fixed0 ready with UI 14.12 seconds
+fixed0 1536 length 1536 tokens 0 visible chars, first content ms None
+fixed0 4096 stop 2302 tokens 2052 visible chars, first content ms 14015
+All four 1536-token prefixes match the archived response. Full output matches between adaptive and zero drafts.

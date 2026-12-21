@@ -1,0 +1,2 @@
+mid I16 count 576 union ms 238.78 kernel union 745.38 H2D only 35.17 H2D overlap 511.98
+long I16 count 1536 union ms 678.47 kernel union 2065.95 H2D only 43.83 H2D overlap 562.55

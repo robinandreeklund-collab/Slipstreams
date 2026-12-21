@@ -1,0 +1,23 @@
+128a peak 28048 MiB
+256a peak 28391 MiB
+256b peak 28391 MiB
+128b peak 28045 MiB
+Differences 0 []
+128 first 549.11 -> 548.34 (-0.14%, forward -0.51% reverse +0.23%)
+128 wall 784.45 -> 782.82 (-0.21%, forward -0.50% reverse +0.08%)
+128 GB 14.54 -> 14.57 (+0.21%, forward +0.21% reverse +0.21%)
+192 first 779.26 -> 773.42 (-0.75%, forward -0.92% reverse -0.58%)
+192 wall 985.33 -> 980.18 (-0.52%, forward -0.53% reverse -0.51%)
+192 GB 19.56 -> 19.55 (-0.03%, forward -0.03% reverse -0.03%)
+256 first 977.87 -> 819.74 (-16.17%, forward -17.19% reverse -15.14%)
+256 wall 1196.36 -> 1088.59 (-9.01%, forward -9.85% reverse -8.16%)
+256 GB 24.60 -> 16.36 (-33.49%, forward -33.49% reverse -33.49%)
+320 first 1207.52 -> 1169.28 (-3.17%, forward -2.37% reverse -3.97%)
+320 wall 1388.46 -> 1355.72 (-2.36%, forward -1.61% reverse -3.11%)
+320 GB 29.30 -> 27.72 (-5.40%, forward -5.40% reverse -5.40%)
+383 first 1365.78 -> 1335.58 (-2.21%, forward -2.14% reverse -2.28%)
+383 wall 1534.59 -> 1504.96 (-1.93%, forward -1.86% reverse -2.01%)
+383 GB 30.37 -> 28.71 (-5.46%, forward -5.46% reverse -5.46%)
+384 first 256.50 -> 260.87 (+1.70%, forward +1.38% reverse +2.03%)
+384 wall 434.28 -> 439.75 (+1.26%, forward +1.02% reverse +1.50%)
+144 responses matched, including initial logits and draft checks.

@@ -1,0 +1,36 @@
+mid 1994 kernels, span ms 781.22
+k_prod 840 447.3 ms
+k_gdp_walk 96 127.37 ms
+k_attn 8 39.34 ms
+k_convw 96 37.49 ms
+k_stream 73 36.39 ms
+k_gdp_coef 96 19.26 ms
+k_gather 28 7.67 ms
+k_lnorm 17 5.72 ms
+k_pickw 28 4.38 ms
+k_iscore 80 4.12 ms
+k_iselect 80 3.63 ms
+k_quant8 53 2.96 ms
+k_floats 19 2.95 ms
+k_gatew 96 2.7 ms
+copy 1 37 31563.9 MB 547.2 ms
+copy 2 2 1.0 MB 0.0 ms
+copy 8 99 43.6 MB 0.1 ms
+long 4714 kernels, span ms 2114.57
+k_prod 1800 1206.45 ms
+k_gdp_walk 256 349.69 ms
+k_attn 8 118.26 ms
+k_stream 73 102.95 ms
+k_convw 256 101.27 ms
+k_gdp_coef 256 51.42 ms
+k_iscore 480 27.24 ms
+k_iselect 480 24.0 ms
+k_gather 28 18.38 ms
+k_lnorm 17 16.84 ms
+k_pickw 28 11.87 ms
+k_quant8 53 10.82 ms
+k_floats 19 8.16 ms
+k_gatew 256 7.9 ms
+copy 1 37 34993.9 MB 606.4 ms
+copy 2 2 1.0 MB 0.0 ms
+copy 8 259 118.2 MB 0.2 ms

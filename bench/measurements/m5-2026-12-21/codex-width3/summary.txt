@@ -1,0 +1,5 @@
+0 drafts 28096 MiB [('k12', 103.1), ('k32', 94.8), ('conv', 138.1), ('prose', 145.9), ('struct', 140.2), ('k3', 109.1)]
+1 drafts 28096 MiB [('k12', 119.7), ('k32', 115.3), ('conv', 155.2), ('prose', 169.9), ('struct', 159.7), ('k3', 137.0)]
+2 drafts 28158 MiB [('k12', 114.7), ('k32', 106.6), ('conv', 146.2), ('prose', 157.7), ('struct', 154.6), ('k3', 133.9)]
+3 drafts 28018 MiB [('k12', 100.7), ('k32', 96.4), ('conv', 129.2), ('prose', 142.1), ('struct', 135.6), ('k3', 124.3)]
+48 outputs exact, incl ID and logit checksums. Screening only, not ABBA.

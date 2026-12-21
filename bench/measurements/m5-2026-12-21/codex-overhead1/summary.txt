@@ -1,0 +1,5 @@
+first instrumentation overhead AB -1.05% BA +1.18% combined +0.05%
+wall instrumentation overhead AB -1.59% BA +0.93% combined -0.34%
+new 32 cached calls median first/engine/wall ms 15.405 1.525 62.413
+reuse 32 cached calls median first/engine/wall ms 1.519 1.315 48.374
+two clients sharing one slot, observed queue ms [24.879, 0.01, 0.013, 48.863]

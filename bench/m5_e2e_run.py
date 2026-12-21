@@ -1,0 +1,165 @@
+"""Private loopback benchmark worker, launched under the GPU lock by m5_e2e_run.ps1."""
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+PORT=8298
+SOURCE=Path('../slipstream-handoff/mistral/scratch')
+PACK=Path.home()/'.cache/inferensmotor/mistral5-nano-packed'
+
+def memory():
+    return int(subprocess.check_output(['nvidia-smi','--query-gpu=memory.used','--format=csv,noheader,nounits'],text=True).strip())
+
+def main():
+    mode,folder,exe,base,owner=sys.argv[1:]
+    lock=Path('../slipstream-handoff/engine/tools/gpu-lock.sh')
+    who=subprocess.check_output(['C:/Program Files/Git/bin/bash.exe',str(lock),'who'],text=True)
+    if who.splitlines()[0]!=owner or not owner.startswith('codex-e2e-'): raise RuntimeError('GPU lock required')
+    ROOT=Path(folder).resolve()
+    binary=Path(exe).resolve()
+    reference=Path(base).resolve()
+    RESULTS=ROOT/'measurements.jsonl'
+    if any(ROOT.iterdir()): raise FileExistsError(ROOT)
+    api=runpy.run_path('bench/m5_e2e.py')
+    ui=runpy.run_path('bench/m5_browser.py')
+    if mode=='prefix': prefix=runpy.run_path('bench/m5_prefix_check.py')
+    if mode=='holdout': holdout=runpy.run_path('bench/m5_revisit.py')
+    if mode in ('longcache','combinedcache'): longcache=runpy.run_path('bench/m5_long_cache.py')
+    labels={'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}[mode]
+    if mode=='browser': ui['fixture'](ROOT,SOURCE)
+    shutil.copyfile(SOURCE.parent/'ref/use.bin',ROOT/'use.bin')
+    paths=[binary,ROOT/'use.bin',Path('ui/app.js'),Path('bench/m5_e2e.py'),Path('bench/m5_browser.py'),Path('bench/m5_e2e_run.py')]
+    if mode in ('longcache','combinedcache'): paths.append(Path('bench/m5_long_cache.py'))
+    if mode=='prefix': paths.extend([Path('bench/m5_prefix_check.py'),Path('bench/m5_revisit.py')])
+    if mode=='holdout': paths.append(Path('bench/m5_revisit.py'))
+    meta=dict(mode=mode,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
+              git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
+              gpu=subprocess.check_output(['nvidia-smi','--query-gpu=name,driver_version','--format=csv,noheader'],text=True).strip())
+    (ROOT/'manifest.json').write_text(json.dumps(meta,indent=2))
+    for label in labels:
+        cap=label[:2] if mode=='capacity' else '21'
+        flags=[] if label.startswith('plain') else ['--fetch-stats']
+        if mode in ('combined','combinedcache') and 'both' in label: flags.extend(['--soft-bits','--mix-group'])
+        if mode in ('softbits','longcache') and 'bits' in label: flags.append('--soft-bits')
+        if mode in ('revisit','holdout') and 'revisit' in label: flags.append('--revisit-experts')
+        if mode=='prefix' and label=='fixed0': flags.extend(['--spec-fixed','0','--copy-min','0'])
+        if mode=='width':
+            flags.extend(['--batch-max',label[3:6]])
+            if label.startswith('21w256'): print('256-row candidate loses the 128-token edit checkpoint',flush=True)
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', PORT))
+        wait_start = time.monotonic()
+        waited = []
+        last_wait_report = wait_start
+        while True:
+            if (ROOT.parent/'codex-chat'/'interactive.flag').exists(): raise RuntimeError('Chat reserved')
+            current = memory()
+            if current<=0: raise RuntimeError('Invalid VRAM')
+            if current < 2500:
+                break
+            waited.append(current)
+            elapsed = time.monotonic() - wait_start
+            if elapsed - (last_wait_report - wait_start) >= 30:
+                print(f'{label}: waiting for GPU memory below 2500 MiB; current={current} MiB elapsed={elapsed:.0f}s', flush=True)
+                last_wait_report = time.monotonic()
+            if elapsed >= 180:
+                raise TimeoutError(f'GPU memory remained at {current} MiB after waiting 3 minutes')
+            time.sleep(2)
+        peak = [0]
+        stop = threading.Event()
+        exceeded = threading.Event()
+        monitor_error = []
+        environment = dict({k:v for k,v in os.environ.items() if not k.startswith('M5_')}, ENGINE_CTX='32800', ENGINE_MEMFLOOR='2600')
+        environment.update(M5_LOGIT_CHECK='1',M5_ROUTE_EARLY='1',M5_SINGLE_BUFFER='1',M5_SELECT_MAX='4096')
+        environment.update(M5_PROFILE='host',ENGINE_STAMPS='1',M5_REPEAT_CACHE='1',M5_APPEND_CACHE='1',M5_PREFIX_ANCHOR='1',M5_BRANCH_CACHE='1',M5_TWO_ANCHORS='1')
+        if mode=='prefix':
+            environment.update(M5_PROFILE='short',M5_PREFIX_CHECK='1536')
+            for k in ('M5_REPEAT_CACHE','M5_APPEND_CACHE','M5_PREFIX_ANCHOR','M5_BRANCH_CACHE','M5_TWO_ANCHORS'): environment.pop(k,None)
+        if mode=='holdout': environment['M5_PROFILE']='short'
+        if label.startswith('plain'):
+            for key in ('M5_PROFILE','M5_LOGIT_CHECK','ENGINE_STAMPS'): environment.pop(key,None)
+        environment['M5_UI_DIR']=str((ROOT/'ui' if mode=='browser' else Path('ui')).resolve())
+        with (ROOT / f'{label}.stdout').open('w') as stdout, (ROOT / f'{label}.stderr').open('w') as stderr:
+            launched=time.perf_counter()
+            server = subprocess.Popen([str(binary), str(PACK), str(PORT), '--expert-use', str(ROOT/'use.bin'), '--use-fixed', '--spec', '--expert-cache-gb', cap, *flags], env=environment, stdout=stdout, stderr=stderr)
+            def watch():
+                try:
+                    with (ROOT / f'{label}.memory.csv').open('w') as log:
+                        log.write(f'# waited_before_start_s={time.monotonic() - wait_start:.1f} prior_samples={waited}\n')
+                        while not stop.is_set():
+                            fields=subprocess.check_output(['nvidia-smi','--query-gpu=memory.used,utilization.gpu,clocks.sm,clocks.mem,power.draw,temperature.gpu','--format=csv,noheader,nounits'],text=True).strip()
+                            current=int(fields.split(',')[0])
+                            peak[0] = max(peak[0], current)
+                            log.write(f'{time.time()},{fields}\n')
+                            log.flush()
+                            if current<=0 or current > 31300 or (ROOT.parent/'codex-chat'/'interactive.flag').exists():
+                                exceeded.set()
+                                server.terminate()
+                                return
+                            stop.wait(1)
+                except Exception as error:
+                    monitor_error.append(repr(error))
+                    exceeded.set()
+                    if server.poll() is None:
+                        server.terminate()
+            monitor = threading.Thread(target=watch)
+            monitor.start()
+            try:
+                for attempt in range(120):
+                    if server.poll() is not None:
+                        raise RuntimeError(f'Server exited: {label}')
+                    try:
+                        with socket.create_connection(('127.0.0.1', PORT), timeout=1):
+                            break
+                    except OSError:
+                        time.sleep(1)
+                else:
+                    raise TimeoutError('Server startup')
+                c=http.client.HTTPConnection('127.0.0.1', PORT,timeout=10)
+                for path in ['/v1/info','/','/app.js','/app.css']:
+                    c.request('GET',path)
+                    response=c.getresponse()
+                    content=response.read()
+                    assert response.status==200 and content
+                    if path=='/v1/info': assert json.loads(content)['family']=='mistral5'
+                    c.close()
+                ready=time.perf_counter()-launched
+                print(label,'ready with UI',round(ready,2),'seconds',flush=True)
+                if mode=='prefix': prefix['run'](ROOT,label,reference)
+                elif mode in ('longcache','combinedcache'): longcache['run'](ROOT,SOURCE,label,api)
+                elif mode=='holdout': holdout['run'](ROOT,label)
+                elif mode=='browser':
+                    ui['run'](ROOT,SOURCE,label,reference)
+                else:
+                    api['run'](ROOT,SOURCE,label)
+                    if mode=='overhead': api['controls'](ROOT,SOURCE,label)
+                if exceeded.is_set(): raise RuntimeError('VRAM exceeded')
+                with RESULTS.open('a') as log:
+                    print(json.dumps(dict(arm=label,ready_s=ready,peak=peak[0],flags=flags)),file=log)
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+                server.wait(timeout=30)
+                stop.set()
+                monitor.join(timeout=10)
+                if monitor.is_alive() or monitor_error or exceeded.is_set(): raise RuntimeError(f'GPU watchdog: {monitor_error}')
+        time.sleep(3)
+
+
+    if mode=='browser': ui['summarize'](ROOT)
+    elif mode=='prefix': prefix['analyze'](ROOT,reference)
+    elif mode in ('longcache','combinedcache'): longcache['analyze'](ROOT,api,combined=mode=='combinedcache')
+    elif mode=='holdout': holdout['analyze'](ROOT)
+    elif mode=='overhead': api['overhead'](ROOT)
+    else: api['analyze'](ROOT)
+
+if __name__=='__main__': main()

@@ -1,0 +1,124 @@
+# Slipstream Mistral 5 Nano – från fråga till synligt svar
+
+21 december 2026 · Lokal körning · En GPU · En HTTP-plats · Temperatur 0 · Seed 421 · Låg resonemangsnivå
+
+## Beslut
+
+1. Prioritera inläsningen av nya frågor mellan 128 och 383 token. En okänd sekvens på 256 token tog i genomsnitt 937 ms att läsa med 21 GB expertcache. Hela vägen till första strömdata tog 957 ms. En omedelbar upprepning tog 18 ms, varav motorns läsning tog 0,51 ms. Mät nästa gång samma prefix vid 128, 192, 256, 320, 383 och 384 token, inklusive redigeringar. Profilera den korta läsvägen skilt från genereringen. Tidigare försök att sänka gränsen direkt ändrade svar eller kontrollvärden i flera fall (codex-shortwide). Behåll gränsen tills exakthet är verifierad.
+2. Använd 21 GB som kandidat i nästa försök, behåll ordinarie standardvärden. Hela den uppvärmda sviten tog 16,236 respektive 15,559 sekunder. Båda testordningarna gynnade 21 GB, med 5,78 respektive 2,52 procent. Längsta kontrollen på 32 368 token försämrades med ungefär 27 ms totalt. Mät fler arbetslaster och bakgrundslaster före ett standardbyte.
+3. Separera väntan på modellens första riktiga svar från strömstart. Testa optimeringar av huvudmodellens verifiering med samma genererade token. Jämför ändrade resonemangsnivåer och val av modell i en separat kvalitetsutvärdering. De ändrar uppgiften som mäts.
+4. Behåll återanvändning av HTTP-anslutningar i klienter som stöder det. Prioritera inte ombyggnad av användargränssnittet för att åtgärda sekunder av modellväntan. Behåll separat kötest för fler klienter.
+
+## Försök och resultat
+
+Kapacitetstestet kördes i ordningen 20, 21, 21, 20 GB med ny server för varje del. 5 974 respektive 6 264 expertplatser. Motorn använde adaptiv MTP och kopiering, fasta historiska expertvikter, tidig routing, selektiv hämtning till 4 096 positioner och två kontrollpunkter. Alla 52 anrop matchade per testfall på indata, första logitkontroll, genererade token-ID, svarstext, resonemang, verktygsinnehåll, antal och stopporsak. 24 chatt- eller verktygssvar blev färdiga. 28 råa kontroller stannade avsiktligt efter 96 token. Verktyget var syntetiskt och anropet exekverades aldrig. Inga modelltexter sparas i mätfilerna.
+
+| Fall | 20 GB totalt ms | 21 GB totalt ms | 21 GB första data ms | 21 GB första innehåll eller verktyg ms |
+|---|---:|---:|---:|---:|
+| Svensk fråga | 1384 | 1308 | 159 | 1048 |
+| Kod | 2642 | 2589 | 210 | 1757 |
+| Följdfråga | 950 | 922 | 266 | 865 |
+| JSON | 482 | 412 | 139 | 353 |
+| Verktyg | 450 | 422 | 334 | 384 |
+| Ny 256 | 1743 | 1540 | 957 | 957 |
+| Upprepning | 518 | 465 | 18 | 18 |
+| Fortsättning av prefix | 755 | 722 | 146 | 146 |
+| Redigering | 1225 | 1176 | 602 | 602 |
+| 2 960 | 1366 | 1292 | 551 | 551 |
+| 11 760 | 1679 | 1645 | 806 | 806 |
+| 32 368 | 3041 | 3068 | 2114 | 2114 |
+
+Medel per fall över två serverstarter per konfiguration. Första anropet redovisas separat som cold i CSV och ingår inte i totalsumman. Start inklusive kontroll av webbfiler tog cirka 14,1 s. Högsta samplade GPU-minne i kapacitetstestet var 29 250 MiB. Temperatur, effekt, klockor, GPU-utnyttjande och minne samplades ungefär en gång per sekund. De ger bakgrund till körningen och kan inte användas för att tidsätta enskilda kärnor.
+
+Kontroll av mätpåverkan kördes utan, med, med och utan extra diagnostik vid 21 GB. 52 anrop i sviten och 76 kontroller av anslutning, cache och kö. Skillnaden i uppvärmd totaltid var -0,34 procent och bytte tecken mellan ordningarna. Vid 32 nya och 32 återanvända anslutningar var medianen till första data 15,405 respektive 1,519 ms vid full cacheträff och 12 genererade token. Två samtidiga anrop till en plats visade 24,9 och 48,9 ms kö för den senare begäran i de två spårade försöken. Detta är inte ett kapacitetstest av två GPU-platser.
+
+Chrome kördes lokalt med tillfällig profil, utan GPU-rendering. Åtta tester använde det riktiga formuläret och en separat kopia av gränssnittet med mätpunkter. Svarets sparade text, strömmad text och resonemangets kontrollvärde matchade HTTP-referensen. Median från klick till första svarstext i sidans DOM var 1,149 s på svenska och 1,702 s för kod. Från första innehåll till DOM tog det 14,9 ms i median, till andra bildrutans callback 45,75 ms. Det senare är en approximation. Fysisk skärm, mobilanslutning och användarens normala webbläsarprofil ingår inte.
+
+En fristående kontroll med ett fast utkast (codex-residency1, 72 anrop) mätte 7,30 procent färre logiska expertbyte per genererad token och 1,74 procent kortare totaltid. Det är en annan arbetslast än den adaptiva sviten. Tidigare Nsight-spår av enstaka varv finns i [profileringsrapporten](m5_profiling.md). De är inte kopplade till samma anrops-ID som dessa HTTP-mätningar. De räcker inte för att avgöra om RAM, PCIe eller GPU är den generella gränsen.
+
+## Upprepa och granska
+
+Från den separata utvecklingskopian, med ett serverbygge som innehåller mätpunkterna. Skriptet hämtar GPU-låset, kräver under 2 500 MiB vid start, använder port 8298 och avbryter sin egen server över 31 300 MiB. Varje körning får en ny katalog. Använd -Binary för att ange ett nytt bygge och -Reference för att ange den matchande kapacitetsmappen vid webbläsartest.
+
+    ./bench/m5_e2e_run.ps1 -Mode capacity
+    ./bench/m5_e2e_run.ps1 -Mode overhead
+    ./bench/m5_e2e_run.ps1 -Mode browser
+    python -I bench/m5_e2e.py bench/results/codex-e2e1 --selftest
+
+[Anrop och mätvärden](measurements/m5-2026-12-21/codex-e2e1/requests.csv) · [Tidslinjer](measurements/m5-2026-12-21/codex-e2e1/timeline.json) · [Mätpåverkan](measurements/m5-2026-12-21/codex-overhead1/summary.txt) · [Chrome](measurements/m5-2026-12-21/codex-ui-e2e1/summary.txt) · [Omkörning i Chrome](measurements/m5-2026-12-21/codex-e2e-browser-20261221-162223/browser.jsonl)
+
+Varje serverstart har en egen serie ID. Nyckeln är körning, del och anrops-ID. Klientens och serverns klockor jämförs som varaktigheter. Nätverkets delsträckor och motorns interna delsträckor överlappar och ska inte summeras med varandra. Percentilerna för token och strömdata beskriver mellanrum inom varje svar. Två upprepningar per konfiguration räcker inte för stabila p95- eller p99-värden på hela användarförfrågningar.
+
+## Kort inläsning med högst 256 i stället för 128 token per grupp
+
+Beslut 2026-12-21 kl. 16.32. Behåll 128 som standard. Kör försöket med följande kommando i utvecklingskopian.
+
+    ./bench/m5_e2e_run.ps1 -Mode width -Binary bench/results/codex-shortbatch1/serve.exe
+
+[Isolerad kontroll](measurements/m5-2026-12-21/codex-shortbatch1/summary.txt) med 20 GB expertcache, ett fast utkast och avstängd konversationscache. Alla 144 anrop matchade på första logitkontroll, utkast inklusive konfidens, svarstext, ID, längd och stopp. Vid 256 token minskade logiska expertöverföringar under läsningen från 24,60 till 16,36 GB och första data från 978 till 820 ms. Vid 320 och 383 token var tidsvinsten 3,17 respektive 2,21 procent. Diagnostik med M5_PROFILE=short och --fetch-stats räknar överföringar före generering separat.
+
+[Helhetstest](measurements/m5-2026-12-21/codex-e2e-width-20261221-162945.txt) med 21 GB expertcache och adaptiv MTP. Alla 52 anrop matchade. För en ny inmatning på 256 token kom första data efter 860 i stället för 959 ms. När samma konversation redigerades fanns ingen kontrollpunkt efter 128 token, vilket gav 0 återanvända token i stället för 128. Första data tog då 1 036 i stället för 611 ms. Hela cachesekvensen tog 10,23 procent längre tid och hela uppvärmda sviten 2,74 procent längre i genomsnitt. Båda ordningarna visade samma riktning. Maximal uppmätt minnesanvändning var 29 419 MiB.
+
+Nästa försök bör behålla gränsen vid 128 och mäta hur många experter som hämtas igen av andra gruppen inom samma inmatning. Verifiera expertidentiteter och överlapp innan någon policy för att behålla vikter ändras.
+
+## Återanvändning av experter inom korta frågor
+
+[Diagnostik](measurements/m5-2026-12-21/codex-reuse1/summary.txt) med 21 GB cache, 6 264 platser, högst 128 positioner per grupp och ett fast utkast. Två serverstarter med samma ordning, tre olika indata, fem längder och en uppvärmning plus en mätning. Alla 60 anrop matchade den tidigare referensen inklusive logit- och utkastkontroller. Kompilera med -DM5_TRACE_REUSE och kör med M5_PROFILE=short och --fetch-stats för maskerna. En bit representerar ett besök i lagret. Summerade hämtningar kontrolleras mot motorns oberoende räknare. Diagnostikbygget ska inte användas som hastighetsreferens.
+
+Båda mätningarna på 256 token gav identiska antal. Av de experter som användes i båda grupperna behövde den andra gruppen hämta 0 av 4 202 för prosa, 279 av 4 139 för dialog och 3 124 av 4 582 för strukturerad text. För strukturerad text motsvarar detta 10,44 GB logiska vikter. Bara 458 av dessa 3 124 hämtades två gånger. Övriga fanns redan i cache när första gruppen använde dem och hade försvunnit före återbesöket. Hela inläsningen över alla tre typer hade endast 3,0 procent dubbla hämtningar. Resultaten gäller de aktuella inmatningarna, deras ordning och cachetillstånd. De är inte en prognos för sparad tid.
+
+Nästa försök bör begränsa förändringen till den andra gruppen. Undersök om tidigare lager som redan slutfört sitt andra besök kan lämna plats före de lager som snart återbesöks. Kontrollera återläsning, första text, generering och efterföljande anrop mot oförändrad policy, även med omvänd frågeordning. Behåll 128-gränsen och kontrollpunkterna.
+
+## Skydd av expertvikter inför andra gruppen
+
+Den valfria flaggan --revisit-experts ger vikter som snart kan användas igen lägre prioritet för utbyte. Endast den andra hela gruppen om 128 token vid en ny kort inläsning berörs. Åldern på varje plats och vikterna ändras inte av prioriteringen. Vid återställt prefix används den ordinarie policyn. Kontrollpunkterna efter 128 och 256 token finns kvar.
+
+    ./bench/m5_e2e_run.ps1 -Mode revisit -Binary bench/results/codex-revisit1/serve.exe
+
+[Isolerad mätning](measurements/m5-2026-12-21/codex-revisit1/summary.txt) med 21 GB cache, ett fast utkast och omvänd frågeordning i andra halvan. Alla 96 anrop matchade på ID, text, logit- och utkastkontroller. För de berörda längderna 256, 320 och 383 sjönk logiska experthämtningar i snitt från 23,67 till 20,83 GB. För strukturerad indata minskade de med 25,55 procent och tid till första data med 12,58 procent. Dialog förbättrades med 0,53 procent, prosa försämrades med 0,24 procent. Ingen tydlig förändring av genereringstiden.
+
+[Helhetstest](measurements/m5-2026-12-21/codex-e2e-revisit-20261221-164213.txt) med adaptiv utkastare. Alla 52 anrop matchade. Vid 256 nya token sjönk tiden till första data från 969 till 848 ms och totaltiden från 1 570 till 1 436 ms. Redigeringen behöll 128 återanvända token. Hela cachesekvensen blev 4,74 procent kortare. Den uppvärmda sviten blev 2,50 procent kortare, men även kontroller före första berörda indata gick snabbare. Tillskriv inte hela skillnaden policyn. Maximal uppmätt minnesanvändning var 29 916 MiB. Behåll valfri tills effekten verifierats på fler oberoende frågor, långa svar och skiftande cachetillstånd.
+
+## Oberoende chattfrågor med längre svar
+
+    ./bench/m5_e2e_run.ps1 -Mode holdout -Binary bench/results/codex-revisit1/serve.exe
+
+[Resultat](measurements/m5-2026-12-21/codex-e2e-holdout-20261221-164616.txt) och [tidslinjer per anrop](measurements/m5-2026-12-21/codex-e2e-holdout-20261221-164616/requests.csv). Fyra serverstarter med omvänd frågeordning i andra halvan, ingen prefixträff, 21 GB cache, adaptiv MTP och 1 536 tokens svarsgräns. Alla 28 anrop matchade referensen inklusive genererade token och logitkontroll. Fem nya frågor per körning aktiverade policyn. Hämtade logiska expertdata under inläsning föll i snitt från 20,11 till 19,49 GB. Första strömdata kom efter 998 respektive 980 ms. Total tid sjönk 2,01 procent. För de fyra berörda frågorna med fullständiga svar sjönk medelväntan på synlig text från 5 465 till 5 367 ms. Python-frågan nådde gränsen utan synlig text i samtliga fyra körningar och ingår bara i total- och strömmåtten.
+
+Även kontrollfrågan på 201 token utan direkt aktivering av policyn blev 2,90 procent snabbare totalt. Kontrollfrågan låg sist vid omvänd ordning och kan då påverkas av tidigare cachetillstånd. Ingen säker generell tidsvinst för längre svar. Behåll valfri. Nästa test bör isolera Python-frågan med högre svarstak och oförändrad prompt samt kontrollera om första 1 536 token matchar den avbrutna genereringen. Högsta samplade GPU-minne 29 647 MiB.
+
+## Pythonfrågan som inte hann ge ett synligt svar
+
+[Resultat](measurements/m5-2026-12-21/codex-prefix1/summary.txt) och [tidslinjer](measurements/m5-2026-12-21/codex-prefix1/results/requests.csv). Samma 325 inmatningstoken, temperatur 0, seed 421 och låg resonemangsnivå. Konversationscache avstängd, 21 GB expertcache. Serverbygget loggar en kontrollsumma efter ett valt antal genererade token när M5_LOGIT_CHECK och M5_PREFIX_CHECK är satta.
+
+    ./bench/m5_e2e_run.ps1 -Mode prefix -Binary bench/results/codex-prefix1/serve.exe -Reference bench/results/codex-e2e-holdout-20261221-164616
+
+Båda körningarna med tak 1 536 avslutades utan synlig text. Med tak 4 096 nådde samma generering naturligt stopp efter 2 302 token med 2 052 synliga tecken. Kontrollsumman för de första 1 536 token matchade det tidigare testet i samtliga fyra körningar. Det fullständiga svaret var identiskt med adaptiv utkastare och med noll utkast. Första innehåll kom efter 11,85 respektive 14,01 sekunder och hela svaret efter 15,10 respektive 18,92 sekunder. En körning per villkor räcker inte för en generell hastighetsjämförelse.
+
+Slutsats för just denna fråga: svarsgränsen var orsaken. Fortsätt skilja på oavslutat resonemang, kapad synlig text och naturligt stopp. Inga ändrade standardgränser eller automatiska omförsök. Jämför samma generering vid större tak före slutsatser om andra arbetslaster.
+
+## Gles softmax med adaptiv MTP och konversationscache
+
+Samma integrerade bygge med och utan `--soft-bits`, 21 GB expertcache, en HTTP-ström, fyra serverstarter i ordningen ABBA. Alla 84 svar matchade på text, resonemang, verktyg, token-ID, stopp och kontrollsumma för initiala logits. Högsta uppmätta minnesanvändning var 29 272 MiB.
+
+    ./bench/m5_e2e_run.ps1 -Mode softbits -Binary bench/results/codex-soft-main/serve.exe
+    ./bench/m5_e2e_run.ps1 -Mode longcache -Binary bench/results/codex-soft-main/serve.exe
+
+[52 anrop i ordinarie svit](measurements/m5-2026-12-21/codex-e2e-softbits-20261221-172835.txt) gav 0,98 % lägre sammanlagd svarstid efter uppvärmning. Korta samtal och cachefallen för tillägg och redigering varierade mellan körordningarna. Vid 32 368 token sjönk tiden för 96 genererade token inklusive inläsning från 3 095 till 3 009 ms.
+
+[32 anrop med lång kontext](measurements/m5-2026-12-21/codex-e2e-longcache-20261221-173110.txt) omfattade två inmatningar per start, vardera med tre exakta upprepningar efter första anropet. Alla 24 upprepningar återanvände hela inmatningen. Med 192 genererade token vid 32 368 inmatningstoken sjönk svarstiden för upprepningarna från 1 681 till 1 558 ms, 7,33 % lägre (6,44 och 8,21 % i respektive ordning). Antalet verifieringsomgångar sjönk samtidigt 4,95 %. Testet mäter därmed hela den adaptiva policyn. Vid 11 760 token blev förändringen totalt −1,31 % med olika tecken i de två ordningarna. Ingen säker vinst där. Testet av långa upprepningar gäller identiska frågor. Tillägg och redigering av långa frågor saknar ännu motsvarande verifiering.
+
+Behåll flaggan valbar. Nästa steg är att pröva samma väg med oberoende långa inmatningar och separera ändrat antal verifieringsomgångar från kärnans effekt. Kontrollera även k_amix_li, där alla trådar går igenom hela listan trots att varje delsumma bara använder en av fyra positionsklasser.
+
+## Båda attention-kärnorna med adaptiv MTP
+
+Samma serverbygge jämfördes utan flaggor för attention och med `--soft-bits --mix-group`. En ström, 21 GB expertcache, ABBA och fyra serverstarter per svit. Maximal uppmätt minnesanvändning var 29 275 MiB. Alla 84 anrop i de två godkända sviterna matchade på text, resonemang, verktyg, token-ID, initiala logits och stopp. Även tidigare bygges referenssvar matchade.
+
+    ./bench/m5_e2e_run.ps1 -Mode combined -Binary bench/results/codex-attention-main/serve.exe
+    ./bench/m5_e2e_run.ps1 -Mode combinedcache -Binary bench/results/codex-attention-main/serve.exe
+
+[Upprepade långa inmatningar](measurements/m5-2026-12-21/codex-e2e-combinedcache-20261221-174420.txt). 32 anrop, 24 kompletta cacheträffar, 192 genererade token. Vid 11 760 token sjönk svarstiden för träffarna från 1 581 till 1 409 ms (−10,88 %). Vid 32 368 token sjönk den från 1 713 till 1 482 ms (−13,48 %). Båda ordningarna visade samma riktning. Verifieringsomgångarna minskade med cirka 1 %. Endast två unika inmatningar. Upprepning av exakt samma fråga skiljer sig från att förlänga en konversation.
+
+[Ordinarie svit](measurements/m5-2026-12-21/codex-e2e-combined-20261221-174647.txt). 52 anrop. Sammanlagd uppvärmd svarstid sjönk 1,05 %. För 32 368 nya inmatningstoken och 96 genererade token sjönk tiden från 3 063 till 2 994 ms. Första data tog fortfarande 2 110 ms. Vid 11 760 token var totaltiden i princip oförändrad. De långa fallen varierade mellan ordningarna. Nästa prioritet är inläsningen när kontexten är ny.
+
+Körningen 174155 uteslöts eftersom två svenska testfrågor fått fel teckenkodning vid redigering av testskriptet. UTF-8 återställdes och kontrollsummor för de svenska anropen kontrolleras nu automatiskt vid körning och analys. Alla 13 ursprungliga frågors kontrollsummor verifierades före omkörningen.

@@ -1,0 +1,68 @@
+21base-a ready with UI 14.11 seconds
+21base-a warm 27 stop 104 tokens; first/visible/end ms 178 607 747
+21base-a inventory 201 stop 913 tokens; first/visible/end ms 730 5360 6081
+21base-a python 325 length 1536 tokens; first/visible/end ms 1126 0 10565
+21base-a svenska 298 stop 1179 tokens; first/visible/end ms 1063 6740 7757
+21base-a json 304 stop 1235 tokens; first/visible/end ms 1024 7033 8170
+21base-a prose 264 stop 805 tokens; first/visible/end ms 811 4684 5415
+21base-a logs 287 stop 606 tokens; first/visible/end ms 952 3497 4490
+21revisit-a ready with UI 14.12 seconds
+21revisit-a warm 27 stop 104 tokens; first/visible/end ms 172 569 692
+21revisit-a inventory 201 stop 913 tokens; first/visible/end ms 719 5151 5803
+21revisit-a python 325 length 1536 tokens; first/visible/end ms 1091 0 10458
+21revisit-a svenska 298 stop 1179 tokens; first/visible/end ms 1017 6546 7557
+21revisit-a json 304 stop 1235 tokens; first/visible/end ms 1023 6786 7917
+21revisit-a prose 264 stop 805 tokens; first/visible/end ms 827 4659 5367
+21revisit-a logs 287 stop 606 tokens; first/visible/end ms 940 3417 4426
+21revisit-b ready with UI 14.11 seconds
+21revisit-b warm 27 stop 104 tokens; first/visible/end ms 162 554 678
+21revisit-b logs 287 stop 606 tokens; first/visible/end ms 956 3467 4419
+21revisit-b prose 264 stop 805 tokens; first/visible/end ms 823 4678 5437
+21revisit-b json 304 stop 1235 tokens; first/visible/end ms 1037 6786 7885
+21revisit-b svenska 298 stop 1179 tokens; first/visible/end ms 967 6595 7601
+21revisit-b python 325 length 1536 tokens; first/visible/end ms 1113 0 10139
+21revisit-b inventory 201 stop 913 tokens; first/visible/end ms 764 5238 5968
+21base-b ready with UI 14.09 seconds
+21base-b warm 27 stop 104 tokens; first/visible/end ms 176 581 706
+21base-b logs 287 stop 606 tokens; first/visible/end ms 978 3486 4495
+21base-b prose 264 stop 805 tokens; first/visible/end ms 852 4726 5482
+21base-b json 304 stop 1235 tokens; first/visible/end ms 1042 6963 8113
+21base-b svenska 298 stop 1179 tokens; first/visible/end ms 980 6592 7643
+21base-b python 325 length 1536 tokens; first/visible/end ms 1148 0 10538
+21base-b inventory 201 stop 913 tokens; first/visible/end ms 776 5294 6041
+inventory 201 stop 913 tokens control
+json 304 stop 1235 tokens active
+logs 287 stop 606 tokens active
+prose 264 stop 805 tokens active
+python 325 length 1536 tokens active
+svenska 298 stop 1179 tokens active
+warm 27 stop 104 tokens control
+json inputGB 21.23 -> 20.54 (-3.27%, forward -3.81% reverse -2.72%)
+json first 1033.34 -> 1030.28 (-0.30%, forward -0.09% reverse -0.50%)
+json first_visible 6998.08 -> 6786.38 (-3.03%, forward -3.51% reverse -2.53%)
+json decode 7124.69 -> 6886.99 (-3.34%, forward -3.52% reverse -3.16%)
+json wall 8141.77 -> 7901.30 (-2.95%, forward -3.09% reverse -2.81%)
+logs inputGB 18.73 -> 18.63 (-0.55%, forward -0.18% reverse -0.91%)
+logs first 964.75 -> 948.24 (-1.71%, forward -1.18% reverse -2.23%)
+logs first_visible 3491.44 -> 3442.14 (-1.41%, forward -2.27% reverse -0.55%)
+logs decode 3543.39 -> 3489.75 (-1.51%, forward -1.48% reverse -1.55%)
+logs wall 4492.27 -> 4422.60 (-1.55%, forward -1.42% reverse -1.69%)
+prose inputGB 15.36 -> 15.34 (-0.15%, forward -0.22% reverse -0.09%)
+prose first 831.49 -> 825.09 (-0.77%, forward +2.03% reverse -3.43%)
+prose first_visible 4705.19 -> 4668.31 (-0.78%, forward -0.55% reverse -1.02%)
+prose decode 4631.28 -> 4591.20 (-0.87%, forward -1.39% reverse -0.34%)
+prose wall 5448.59 -> 5401.98 (-0.86%, forward -0.90% reverse -0.81%)
+python inputGB 24.35 -> 23.33 (-4.20%, forward -4.52% reverse -3.87%)
+python first 1137.01 -> 1102.09 (-3.07%, forward -3.12% reverse -3.03%)
+python decode 9431.63 -> 9213.45 (-2.31%, forward -0.76% reverse -3.88%)
+python wall 10551.46 -> 10298.83 (-2.39%, forward -1.01% reverse -3.78%)
+svenska inputGB 20.87 -> 19.62 (-5.95%, forward -5.74% reverse -6.19%)
+svenska first 1021.23 -> 992.13 (-2.85%, forward -4.28% reverse -1.30%)
+svenska first_visible 6665.87 -> 6570.67 (-1.43%, forward -2.88% reverse +0.05%)
+svenska decode 6697.55 -> 6605.41 (-1.38%, forward -2.31% reverse -0.43%)
+svenska wall 7700.03 -> 7578.96 (-1.57%, forward -2.59% reverse -0.54%)
+pooled inputGB 20.11 -> 19.49 (-3.07%, forward -3.21% reverse -2.92%)
+pooled first 997.57 -> 979.57 (-1.80%, forward -1.53% reverse -2.07%)
+pooled decode 6285.71 -> 6157.36 (-2.04%, forward -1.89% reverse -2.19%)
+pooled wall 7266.82 -> 7120.73 (-2.01%, forward -1.85% reverse -2.17%)
+Exact matches 28 eligible 20 completed 24

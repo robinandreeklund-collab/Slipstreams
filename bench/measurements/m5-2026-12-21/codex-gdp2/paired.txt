@@ -1,0 +1,5 @@
+All 72 also match prior experiment on text, stop, rounds and bytes.
+verify paired wins 3 of 24 quartile changes % 0.063 0.497 0.852
+decode paired wins 6 of 24 quartile changes % 0.049 0.297 0.743
+wall paired wins 7 of 24 quartile changes % -0.016 0.487 0.854
+ttft_s paired wins 8 of 24 quartile changes % -0.693 0.835 2.211

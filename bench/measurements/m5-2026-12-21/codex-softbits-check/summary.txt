@@ -1,0 +1,4 @@
+52 exact comparisons, including untouched entries: 68157440 floats
+2959 median us stock vs bits, original input restored 20.61 16.91
+11760 median us stock vs bits, original input restored 66.21 28.19
+32368 median us stock vs bits, original input restored 177.86 30.85

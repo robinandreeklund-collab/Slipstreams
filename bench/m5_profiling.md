@@ -1,0 +1,108 @@
+# Mistral 5 Nano profiling, 2026-12-21
+
+One HTTP stream, 20 GB expert cache, context 32800, fixed one MTP proposal, no copying. M5_ROUTE_EARLY=1, M5_SINGLE_BUFFER=1, M5_SELECT_MAX=4096. Compare uninstrumented timing with each probe. Client time to first streamed text includes HTTP and can include reasoning.
+
+## Generation
+
+36 requests, 6 tasks, 3 passes per arm including warmup. Text, output ID hashes, initial logit hashes, lengths and stop codes matched. Means below exclude warmup. Times in ms per speculative round, not per token. Screen included in draft. Fetch counts are logical weight bytes per generated token, not physical bus utilization.
+
+| Prompt tokens | Draft + screen | Target batch | Total | Expert MB/token |
+|---:|---:|---:|---:|---:|
+| 22 | 0.87 | 7.96 | 9.86 | 67.91 |
+| 39 | 0.89 | 8.55 | 10.50 | 92.08 |
+| 97 | 0.89 | 8.34 | 10.29 | 82.17 |
+| 2960 | 0.93 | 10.35 | 12.39 | 81.26 |
+| 11760 | 1.16 | 11.04 | 13.43 | 108.90 |
+| 32368 | 1.58 | 11.95 | 15.09 | 104.69 |
+
+## Wide prompt read
+
+M5_PROFILE=1 enables CUDA event intervals in prompt_spec. Disable it for speed comparisons. Use --fetch-layers with the profile arm. Reprocess the two arms with python -I bench/m5_profile.py bench/results/codex-profile1.
+
+At 11760 and 32368 tokens GDP input products plus recurrent state took 369.2/788.2 and 1011.4/2077.8 ms respectively. The 2960-token selective read changed from 565.1 to 664.6 ms client time with instrumentation. Its 420.6 ms routing interval includes host activity and synchronization. It cannot be interpreted as router arithmetic alone.
+
+## Verification inside CUDA graphs
+
+Only compile with -DM5_NSYS_VERIFY for a dedicated capture. Use nsys profile --trace=cuda --sample=none --cuda-graph-trace=node --capture-range=cudaProfilerApi --capture-range-end=stop --export=sqlite with one scripted fixed-width request per process. The range covers step_batch of the 25th speculative round. Reprocess with python -I bench/m5_overlap.py bench/results/codex-trace1/short.sqlite bench/results/codex-trace1/long.sqlite.
+
+One sample per input. The short verification span was 7.175 ms, including 0.090 ms with only k_fetchl running. The long span was 19.249 ms, including 4.917 ms with only k_fetchl and 6.732 ms overlapping other kernels. Trace overhead, kernel contention and prompt content prevent attribution to context length alone. The Windows profiler ran without CPU context-switch tracing. Fetch-only time is a timeline observation, not guaranteed removable latency or a measurement of RAM speed.
+
+## Low-overhead selective read
+
+M5_PROFILE=host times existing CPU synchronization and expert copy submission without CUDA event stamps. codex-host1 ran prefixes of the same input. 30 matched requests, four measured passes per arm after warmup. Medians in milliseconds.
+
+| Tokens | Base client | Probe client | Logical GB copied | Host waiting for router counts and prior GPU work | Host copy submission |
+|---:|---:|---:|---:|---:|---:|
+| 512 | 354.66 | 357.65 | 16.33 | 313.77 | 2.09 |
+| 1536 | 458.88 | 456.61 | 20.71 | 408.31 | 2.52 |
+| 2960 | 549.30 | 552.64 | 22.97 | 475.10 | 2.80 |
+
+These waits include queued work. Do not add host waits to GPU time. Next isolate selective expert traffic by varying cache residency on the same prefixes, then repeat the target batch traces across positions and tasks. Retain the output identity checks.
+
+## Two-row verification, block size
+
+The short Nsight trace had 100 launches of k_linsbt with 384 blocks, 256 threads per block and 3,072 output rows. Tested four instead of eight warps per block for those two-position products, leaving one warp per row and identical summation order. Both compiled to 48 registers per thread with no spills. The [72-request ABBA test](measurements/m5-2026-12-21/codex-lin128/summary.txt) used six prompts, fixed one draft, no copy, a 21 GB cache and 192 generated tokens. All output, initial logit, round-count and draft checks passed. Expert traffic was unchanged. Verification time changed by -0.11%, generation by -0.08% and client wall time by -0.01% with different signs by order. Reject the extra kernel variant. The experiment patch is archived alongside the results. Next isolate weight conversion and instruction costs in the 18,528-row GDP projections while keeping the existing order of floating point operations.
+
+## GDP input, two-position verification
+
+The 32 launches with grid X=2316 accounted for 1354.8 us (short) and 1385.1 us (long) of summed kernel duration in the original traces. The runtime probe confirmed six I8 projections. Each pass reads 18528 x 3072 x 1.125 bytes of logical weights and scales per layer, or 2.049 GB for 32 layers. This gives about 1512 GB/s of logical reads on the short trace. That number does not measure physical DRAM throughput or prove saturation.
+
+Tested constant width 3072 with loop unroll 2, guarded on all six input widths and limited to the two-position group. The separate build used 40 registers instead of 48, no spills. [72 HTTP requests](measurements/m5-2026-12-21/codex-gdp2/summary.txt) under the same protocol as above matched on all checks, peak 29166 MiB. Verification took 0.44% longer, decode 0.35% longer and client wall time 0.45% longer (+0.50% and +0.39% by order). Only [3 of 24 verification pairs](measurements/m5-2026-12-21/codex-gdp2/paired.txt) improved. Reject this combination. The trial source and patch are isolated under results. Before further unrolling, compare throughput on the same weights for pure reads, conversion and full computation using CUDA events outside the HTTP timing path.
+
+## GDP input: separating weight reuse from arithmetic
+
+Two isolated CUDA-event runs on the actual 32 layers and deterministic nonzero synthetic activations. Default stream, 48 samples per cell after warmup, alternating order. Each interval launches 32 kernels. Streaming visits all 32 layers, repeat uses the same layer 32 times. Repeat changes locality, it does not measure a hardware cache hit rate. No HTTP, expert transfers or prompt reading in these measurements.
+
+[Stage controls](measurements/m5-2026-12-21/codex-gdp-isolate/summary.txt) in ms, median streaming / repeat. Read + checksum 1.455 / 0.464, scaled sum 1.468 / 0.506, specialized I8 product 1.476 / 0.655, production product 1.362 / 0.590. All 1,185,792 specialized outputs matched production bitwise. The compiler schedules these kernels differently. The checksum costs more than production while streaming, so subtracting these numbers would give misleading component times. Production P2 time falls 57% with reuse. This supports a strong locality constraint for GDP inputs, without establishing the memory limit of the full engine.
+
+[Stock kernel widths](measurements/m5-2026-12-21/codex-gdp-widths/summary.txt), streamed medians P1/P2/P3/P4/P8: 1.338/1.360/1.448/1.629/2.151 ms. Every position matched the single-position reference bitwise across all layers. P3 costs 6.5% more than P2 here, P4 costs 19.7% more. Next audit existing two-draft trials before any new run. Evaluate accepted tokens per second including drafting, rollback, expert traffic and attention. Keep the current policy pending HTTP evidence.
+
+## One or two MTP drafts over HTTP
+
+The earlier [20 GB screen](measurements/m5-2026-12-21/codex-width3/summary.txt) already favored one. [21 GB ABBA](measurements/m5-2026-12-21/codex-d2-abba/summary.txt) held the binary, prompts, fixed cache seed, copy disabled and 192 output tokens constant. 72 exact on text, IDs, initial logits and finish. Draft and round checks matched within each arm. Peak sampled 29184 MiB. Means exclude the first pass at each start. The fixed two-draft policy lost on all six tasks in both orders.
+
+| Metric | One draft | Two drafts |
+|---|---:|---:|
+| Generated tokens per round | 1.671 | 2.011 |
+| Target batch ms per round | 9.544 | 11.448 |
+| Target batch ms per request | 1095.5 | 1093.0 |
+| Draft including screening ms per request | 120.4 | 195.3 |
+| Logical expert fetch GB per request | 15.58 | 17.85 |
+| Decode ms per request | 1353.9 | 1419.8 |
+| HTTP wall ms per request | 2069.1 | 2139.2 |
+
+The second proposal increased useful tokens per round by 20.4% but target batch cost rose 20.0% per round. Nearly all of the batch savings disappeared before paying for the second draft. The 6.5% isolated GDP increase is not representative of the whole path. Fetch volume rose 14.6%, a correlated cost that can overlap computation. Keep two drafts experimental. This does not compare the adaptive policy with fixed one.
+
+## Full speculative round trace
+
+[Four consecutive rounds](measurements/m5-2026-12-21/codex-trace-round/summary.txt) from round index 24, including MTP, screen, verification, head and history, using scripted token IDs, 21 GB cache, fixed one. Nsight captured four k_screen calls per workload. Traced spans per round were 9.47 ms for prose and 17.52 ms for 32k. Screen 227 us and top-c 145 us per round were similar at both lengths. The long trace had 1737 us of k_asoft and 1306 us of k_amix_li per round. Inspect k_asoft by grid shape and active positions next. Kernel sums overlap across streams and profiling affects timing. CPU context switches were unavailable. Use HTTP for decisions.
+
+## Sparse softmax, --soft-bits
+
+The 32 two-position k_asoft calls accounted for 1561 of 1737 us/round of softmax time in the long trace. Use the existing list of selected positions to build a bitmap in shared memory. Enumerate set bits in each original thread's order. Keep the sum reduction identical. Enabled only by the experimental server flag on listed target batches with context capacity up to 40960 (BT=256). Other paths keep the original softmax.
+
+[GPU differential test](m5_softbits_test.cu) checked 52 cases including 2048 boundaries, padding, tied scores, concentrated thread assignments and the last valid position. All score buffers including untouched entries matched bitwise. [Repeated CUDA events](measurements/m5-2026-12-21/codex-softbits-check/summary.txt) for two rows of 16 heads, synthetic random masks at 32368, median 177.86 to 30.85 us. The [72 HTTP requests](measurements/m5-2026-12-21/codex-softbits/summary.txt) used fixed one MTP draft, no copy, 21 GB cache, 192 generated tokens, ABBA, reversed prompts. Text, IDs, initial logits, draft hashes and rounds matched. Peak sampled 29167 MiB. At 32368 tokens generation fell from 1678.2 to 1577.6 ms (-6.00%, forward -6.13%, reverse -5.87%), client wall -2.79%. At 11760 tokens generation -2.24%. Short controls -0.05%. Keep opt-in pending adaptive policy and conversation reuse tests with the integrated build.
+
+## Ordered attention value mixing, --mix-group
+
+For listed attention in batched verification, the original k_amix_li had every thread scan 2048 indices just to accumulate its own class modulo four. Warp ballots and an exclusive scan now partition the list in shared memory. The order of each partial sum and the final reduction is unchanged. The optional server flag targets only the 256-dimensional head and 2048-position configuration. Single-row paths and defaults are unchanged.
+
+[Integrated GPU test](m5_amix_test.cu), [timings](measurements/m5-2026-12-21/codex-amix-guard/summary.txt). All 425984 unrounded outputs across 52 inputs matched bitwise, including padding and skewed classes. Synthetic two-row median at 32368 positions fell from 125.84 to 39.34 us. The experiment used 38 registers and 37392 bytes of shared memory per block without spills.
+
+[HTTP ABBA](measurements/m5-2026-12-21/codex-amix-group/summary.txt) compared soft-bits alone with soft-bits plus mix-group. Fixed one MTP draft, no copy, 21 GB cache, 192 output tokens. All 72 requests matched on text, IDs, initial logits, draft checks and round counts. Peak sampled memory 29167 MiB. On four long inputs mean decode fell 5.72% (5.60% and 5.83% by order), verification 7.17% and HTTP wall time 2.96%. Short control decode +0.08%. Decode improvements by prompt length were 5.92% at 11760, 5.77% at 15984, 5.20% at 24576 and 5.94% at 32368. The 24576-token prefix of L64 had no 12-token subsequences in common with L32 or nat. L16 overlaps them. The 24k input is a raw prefix, not a complete conversation. No cumulative claim against the original baseline until testing both flags together against neither with adaptive MTP.
+
+## Prompt ingestion, Nsight Systems
+
+[Wide reader trace](measurements/m5-2026-12-21/codex-trace-wide/summary.txt) and [time interval unions](measurements/m5-2026-12-21/codex-trace-wide/overlap.txt), one scripted capture per length, 21 GB cache. At 32368 tokens the kernel span was 2114.57 ms. The I16 product family ran 1536 times for 678.47 ms and k_gdp_walk took 349.69 ms. Host-to-device copies moved 34.99 GB over 606.4 ms. Of those, 562.55 ms overlapped kernels and 43.83 ms had no kernel active. This does not account for concurrent bandwidth contention. Prioritize the I16 products before adding prefetch work.
+
+[Width ABBA](measurements/m5-2026-12-21/codex-gq7168/summary.txt). M5_GQ=7168 gives 56 tiles instead of 32. For grid X of 12, 24, 36 and 72 the resulting block counts are close to multiples of 340, the worktree's estimate of two resident blocks per SM. Both attention flags enabled, fixed one MTP draft, 64 generated tokens, 21 GB cache. 72 exact matches. Mean client first payload for four long prompts improved 1.58% in aggregate, 1.69% and 1.48% by order. At 32368 tokens 2109.9 to 2075.0 ms. Long decode time rose 0.24% and logical expert transfers rose 0.42%. The larger workspace can affect expert residency. Short controls varied by +1.17%. Keep 4096 as the default until testing variable sizing and lease pressure.
+
+[Full I16 tile specialization](measurements/m5-2026-12-21/codex-i16full/summary.txt), same protocol, M5_GQ=4096. Compile the full 128-row path without tail tests or row indirection, retaining generic dispatch for the last partial group. All 72 exact checks passed. The compiler reported 64 bytes each of spill loads and stores instead of 12 at 128 registers. Mean long client first payload rose 1.29% (+1.43% and +1.15% by order). Short controls also slowed, so this does not isolate a causal spill penalty. No gain, reject. Patch retained with results only. Next test an input-length-aware width that leaves smaller prompts at 4096 and verify the expert loan size before adopting a larger workspace.
+
+## Prompt GDP width within the existing workspace
+
+The first [72-request screen](measurements/m5-2026-12-21/codex-gqfit/summary.txt) tried 7168 rows when the baseline workspace was large enough and 3584 for intermediate lengths. The 3584 case increased first-data latency at 11760 tokens by 1.48%, so it was removed.
+
+Set M5_GQ_FIT=1 to try 7168 instead of 4096 for a wide read. The candidate must fit within the scratch memory already reserved by the larger of the attention and expert stages. Width resets at each open. Explicit M5_GQ takes precedence. The number of bytes passed to loan_for is always the baseline. This preserves the expert cache budget.
+
+[Holdout ABBA](measurements/m5-2026-12-21/codex-gqguard/summary.txt). Six lengths from a different region of the L64 fixture, 64 generated tokens, one fixed draft, both attention flags, 21 GB cache. All 72 requests matched on output text, token IDs, initial logits, draft checks, stop and rounds. Paired scratch reservations and expert slot loans matched in both orders. Peak 29156 MiB. Width stayed 4096 at 8192, 12288 and 14336 tokens. It rose to 7168 at 16384, 21504 and 28672 tokens, reducing client time to first data by 1.80%, 2.91% and 1.12% respectively. Both orders improved at each eligible length. Logical expert transfers remained unchanged. Keep opt-in pending combined adaptive measurements.

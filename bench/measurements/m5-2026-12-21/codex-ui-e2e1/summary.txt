@@ -1,0 +1,4 @@
+swedish chatcmpl-7 first visible DOM ms 1117.1 frame proxy after payload ms 47.5 longest frame interval 18.8
+code chatcmpl-11 first visible DOM ms 1769.2 frame proxy after payload ms 38.7 longest frame interval 18.3
+code chatcmpl-15 first visible DOM ms 1634.1 frame proxy after payload ms 48.7 longest frame interval 18.5
+swedish chatcmpl-19 first visible DOM ms 1180.1 frame proxy after payload ms 38.8 longest frame interval 17.9

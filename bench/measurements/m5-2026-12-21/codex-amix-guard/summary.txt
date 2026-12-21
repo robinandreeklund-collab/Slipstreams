@@ -1,0 +1,4 @@
+52 exact comparisons, all output dimensions: 425984 floats
+2959 median us stock vs grouped 127.41 37.41
+11760 median us stock vs grouped 125.6 37.89
+32368 median us stock vs grouped 125.84 39.34

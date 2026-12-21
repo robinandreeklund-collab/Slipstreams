@@ -1,0 +1,15 @@
+128a peak 28970 MiB
+128b peak 29699 MiB
+60 exact profiles vs prior baseline including draft and logit hashes
+128 total 13.98 GB, duplicate 0.00 GB (0.0%)
+192 total 17.85 GB, duplicate 0.26 GB (1.4%)
+ second batch: demand 4479 shared 3551 loaded 1195 refetched 76 lost 295 (8.3% of shared)
+256 total 18.79 GB, duplicate 0.56 GB (3.0%)
+ second batch: demand 5775 shared 4308 loaded 2589 refetched 167 lost 1134 (26.3% of shared)
+conv-256 shared 4139 lost 279 lost GB 0.93
+prose-256 shared 4202 lost 0 lost GB 0.00
+struct-256 shared 4582 lost 3124 lost GB 10.44
+320 total 23.30 GB, duplicate 2.76 GB (11.8%)
+ second batch: demand 5775 shared 4308 loaded 2578 refetched 558 lost 1124 (26.1% of shared)
+383 total 24.40 GB, duplicate 2.36 GB (9.7%)
+ second batch: demand 5775 shared 4308 loaded 2577 refetched 375 lost 1124 (26.1% of shared)

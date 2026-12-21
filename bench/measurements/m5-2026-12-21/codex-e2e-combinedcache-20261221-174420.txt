@@ -1,0 +1,45 @@
+21stock-a ready with UI 14.12 seconds
+21stock-a 12k-0 0 cached, first/decode/wall ms 801.7 1643.0 2444.5
+21stock-a 12k-1 11760 cached, first/decode/wall ms 25.6 1527.6 1553.2
+21stock-a 12k-2 11760 cached, first/decode/wall ms 14.5 1629.7 1644.2
+21stock-a 12k-3 11760 cached, first/decode/wall ms 26.4 1518.5 1544.9
+21stock-a 32k-0 0 cached, first/decode/wall ms 2107.2 1738.2 3845.3
+21stock-a 32k-1 32368 cached, first/decode/wall ms 26.4 1815.2 1841.6
+21stock-a 32k-2 32368 cached, first/decode/wall ms 26.5 1656.6 1683.1
+21stock-a 32k-3 32368 cached, first/decode/wall ms 25.1 1630.9 1655.9
+21both-a ready with UI 14.14 seconds
+21both-a 12k-0 0 cached, first/decode/wall ms 788.8 1598.7 2387.3
+21both-a 12k-1 11760 cached, first/decode/wall ms 19.6 1387.6 1407.2
+21both-a 12k-2 11760 cached, first/decode/wall ms 15.5 1397.7 1413.1
+21both-a 12k-3 11760 cached, first/decode/wall ms 20.9 1379.9 1400.8
+21both-a 32k-0 0 cached, first/decode/wall ms 2113.9 1530.9 3644.6
+21both-a 32k-1 32368 cached, first/decode/wall ms 24.5 1488.3 1512.7
+21both-a 32k-2 32368 cached, first/decode/wall ms 6.5 1445.5 1452.1
+21both-a 32k-3 32368 cached, first/decode/wall ms 20.9 1498.3 1519.2
+21both-b ready with UI 14.11 seconds
+21both-b 32k-0 0 cached, first/decode/wall ms 2079.5 1640.1 3719.4
+21both-b 32k-1 32368 cached, first/decode/wall ms 18.4 1468.9 1487.3
+21both-b 32k-2 32368 cached, first/decode/wall ms 15.1 1452.3 1467.4
+21both-b 32k-3 32368 cached, first/decode/wall ms 19.7 1435.8 1455.4
+21both-b 12k-0 0 cached, first/decode/wall ms 800.9 1444.3 2245.1
+21both-b 12k-1 11760 cached, first/decode/wall ms 15.5 1394.3 1409.8
+21both-b 12k-2 11760 cached, first/decode/wall ms 13.6 1395.3 1408.9
+21both-b 12k-3 11760 cached, first/decode/wall ms 26.6 1388.1 1414.7
+21stock-b ready with UI 14.08 seconds
+21stock-b 32k-0 0 cached, first/decode/wall ms 2099.3 1778.2 3877.3
+21stock-b 32k-1 32368 cached, first/decode/wall ms 6.7 1764.7 1771.4
+21stock-b 32k-2 32368 cached, first/decode/wall ms 29.2 1637.7 1666.8
+21stock-b 32k-3 32368 cached, first/decode/wall ms 23.8 1637.6 1661.4
+21stock-b 12k-0 0 cached, first/decode/wall ms 792.1 1590.9 2382.9
+21stock-b 12k-1 11760 cached, first/decode/wall ms 14.5 1562.2 1576.8
+21stock-b 12k-2 11760 cached, first/decode/wall ms 28.6 1519.8 1548.4
+21stock-b 12k-3 11760 cached, first/decode/wall ms 16.5 1603.2 1619.8
+32 exact requests, 24 full cache hits. Peak MiB 29254
+12k first 21.01 -> 18.60 (-11.50%, forward -15.80% reverse -6.70%)
+12k decode 1560.18 -> 1390.50 (-10.88%, forward -10.92% reverse -10.83%)
+12k wall 1581.21 -> 1409.11 (-10.88%, forward -10.99% reverse -10.78%)
+12k rounds 121.17 -> 120.00 (-0.96%, forward -3.74% reverse +1.98%)
+32k first 22.95 -> 17.51 (-23.68%, forward -33.32% reverse -11.12%)
+32k decode 1690.45 -> 1464.85 (-13.35%, forward -13.14% reverse -13.55%)
+32k wall 1713.38 -> 1482.35 (-13.48%, forward -13.45% reverse -13.52%)
+32k rounds 113.50 -> 112.50 (-0.88%, forward +0.00% reverse -1.75%)

@@ -53,6 +53,9 @@
 // multiplies the rare ones on the host come later and replace that one function. The drafter (mtp_*) is not run.
 // The key/value cache holds decoded floats, not the E4M3 bytes; the values are the same.
 #include <cuda_runtime.h>
+#ifdef M5_NSYS_VERIFY
+#include <cuda_profiler_api.h>
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -729,7 +732,11 @@ struct EP { const uint8_t *p[mEK]; float w[mEK]; };
 // place used longest ago (of equal ticks the lower place), which by the touching is never one this layer uses in this
 // round as long as there are more places than a layer has experts. The experts to fetch go to a list that k_fetchl
 // copies from the host's memory. Which place an expert gets changes no number: a place holds the release's bytes.
-struct PlaceTab { int *place, *owner; uint32_t *used, *clock, *hand; uint8_t *ref; uint8_t *const *pool, *const *host; unsigned long long *use; int *stat; int ecap, etot; };
+struct PlaceTab { int *place, *owner; uint32_t *used, *clock, *hand; uint8_t *ref; uint8_t *const *pool, *const *host; unsigned long long *use; int *stat; unsigned long long *layer_stat; int ecap, etot;
+#ifdef M5_TRACE_REUSE
+    unsigned *visits, *touches, *loads;
+#endif
+};
 static_assert(eBYTES % 16 == 0, "an expert is fetched in units of 16 bytes");
 // --route-record <file>: every choice that asks the places for an expert, in order (layer * 512 + expert, -1 between
 // rounds of the layer), on the card while the text is written, to the file at the end: for simulating placements
@@ -741,18 +748,30 @@ __device__ int *g_rrec = nullptr; __device__ unsigned long long g_rrec_n = 0, g_
 // Both tried in s52 and left off: --draft-skip cut the drafts' acceptance (nothing was ever brought for the drafter's
 // layer: struct's third draft 0.85 -> 0.41), --place-clock brought more experts and was no quicker (the search is 2 us).
 __device__ int g_place_clock = 0;
-__device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn, int mode = 0) {
+template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn, int mode = 0, int revisit_layers = 0) {
     if (g_rrec && threadIdx.x == 0) { const unsigned long long at = atomicAdd(&g_rrec_n, (unsigned long long)(N + 1)); if (at + N + 1 <= g_rrec_cap) { for (int n = 0; n < N; ++n) g_rrec[at + n] = li * mE + pix[n]; g_rrec[at + N] = -1; } }
     __shared__ int miss[mE], mlist[mE]; __shared__ unsigned long long wbest[mE / 32]; __shared__ uint32_t clk; __shared__ unsigned wmask[mE / 32];
     const int tid = threadIdx.x; int *place = t.place + (size_t)li * mE;
+#ifdef M5_TRACE_REUSE
+    // Diagnostic build only. One placement block per layer per batch.
+    __shared__ unsigned visit;
+    if (tid == 0) visit = atomicAdd(t.visits + li, 1u);
+#endif
     miss[tid] = 0;
     if (tid == 0) { clk = *t.clock + 1u; *t.clock = clk; }
     __syncthreads();
     for (int n = tid; n < N; n += blockDim.x) {
-        const int e = pix[n], pl = place[e]; atomicAdd(t.use + (size_t)li * mE + e, 1ull);
+        const int e = pix[n], pl = place[e];
+#ifdef M5_TRACE_REUSE
+        if (visit < 32) atomicOr(t.touches + (size_t)li * mE + e, 1u << visit);
+#endif
+        atomicAdd(t.use + (size_t)li * mE + e, 1ull);
         if (pl >= 0) { t.used[pl] = clk; if (t.ref) t.ref[pl] = 1; } else if (!(mode & 1)) miss[e] = 1;
     }
     __syncthreads();
+#ifdef M5_TRACE_REUSE
+    if (visit < 32 && miss[tid]) atomicOr(t.loads + (size_t)li * mE + tid, 1u << visit);
+#endif
     const unsigned mk = __ballot_sync(0xffffffffu, miss[tid] != 0);   // the experts without a place, listed in the order of their index
     if ((tid & 31) == 0) wmask[tid >> 5] = mk;
     __syncthreads();
@@ -774,7 +793,18 @@ __device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, c
     } else
     for (int m = 0; m < M; ++m) {                            // M is the block's: every thread walks the same rounds
         unsigned long long b = ~0ull;
-        for (int i = tid; i < t.etot; i += blockDim.x) { const unsigned long long k = ((unsigned long long)t.used[i] << 32) | (unsigned)i; b = k < b ? k : b; }
+        for (int i = tid; i < t.etot; i += blockDim.x) {
+            uint32_t stamp = t.used[i];
+            if constexpr (Revisit) {
+                // In the second full batch the prior visits to layers after li
+                // have age li+1 .. revisit_layers-1. Prefer evicting old entries
+                // or completed layers. Never change real recency or rank a live
+                // entry below another. The bias expires with this kernel.
+                const uint32_t age = clk - stamp;
+                if (stamp && age > (unsigned)li && age < (unsigned)revisit_layers) stamp = clk - 1;
+            }
+            const unsigned long long k = ((unsigned long long)stamp << 32) | (unsigned)i; b = k < b ? k : b;
+        }
         for (int o = 16; o; o >>= 1) { const unsigned long long x = __shfl_xor_sync(0xffffffffu, b, o); b = x < b ? x : b; }
         if ((tid & 31) == 0) wbest[tid >> 5] = b;
         __syncthreads();
@@ -788,9 +818,18 @@ __device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, c
         }
         __syncthreads();
     }
-    if (tid == 0) { *fn = M; t.stat[1] += M; t.stat[2] += M > 0; t.stat[3] += N; }
+    if (tid == 0) {
+        *fn = M; t.stat[1] += M; t.stat[2] += M > 0; t.stat[3] += N;
+        if (t.layer_stat) {     // the same serialized placement rounds as the aggregate counters
+            unsigned long long *st = t.layer_stat + (size_t)li * 3;
+            st[0] += M; st[1] += M > 0; st[2] += N;
+        }
+    }
     for (int n = tid; n < N; n += blockDim.x) { const int pl0 = place[pix[n]], pl = pl0 >= 0 ? pl0 : 0;   // mode 1: a place's expert, weighed 0
         ep[n / mEK].p[n % mEK] = t.pool[pl / t.ecap] + (size_t)(pl % t.ecap) * eBYTES; ep[n / mEK].w[n % mEK] = pl0 >= 0 ? pw[n] : 0.0f; }
+}
+__global__ void k_revisit(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn, int layers) {
+    place_core<true>(t, li, pix, pw, N, ep, fsrc, fdst, fn, 0, layers);
 }
 __global__ void k_place(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn) { place_core(t, li, pix, pw, N, ep, fsrc, fdst, fn); }
 // A token by itself: its choice and its places in one launch (a small launch costs about 5 us whatever it does).
@@ -1569,6 +1608,47 @@ __global__ void k_ascore(const float *q, const float *K, const int *posp, float 
         if (lane == 0) sc[(size_t)h * ctx + i] = (float)d * scale;
     }
 }
+// One bit per selected score. Within each original thread, enumerate positions
+// t + BT*k in increasing k so even the floating-point sum order is unchanged.
+template<int Words> __global__ void k_softbits(const int *idx, float *scores, int ctx) {
+    __shared__ unsigned bits[Words][BT];
+    __shared__ float maxima[BT/32];
+    __shared__ lin_t sh[BT];
+    const int t=threadIdx.x;
+    float *s=scores+((size_t)blockIdx.y*aQH+blockIdx.x)*ctx;
+    idx+=blockIdx.y*aTOPK;
+    for(int w=0;w<Words;++w) bits[w][t]=0;
+    __syncthreads();
+    float mx=bitsf(0xFF800000u);
+    for(int k=t;k<aTOPK;k+=BT){
+        int i=idx[k];
+        if(i>=0){
+            atomicOr(&bits[i/(32*BT)][i%BT],1u<<((i/BT)%32));
+            mx=fmaxf(mx,s[i]);
+        }
+    }
+    for(int d=16;d;d>>=1) mx=fmaxf(mx,__shfl_xor_sync(0xffffffffu,mx,d));
+    if((t&31)==0) maxima[t/32]=mx;
+    __syncthreads();
+    for(int w=0;w<BT/32;++w) mx=fmaxf(mx,maxima[w]);
+    lin_t sum=0;
+    for(int w=0;w<Words;++w){
+        unsigned b=bits[w][t];
+        while(b){
+            int i=t+BT*(w*32+__ffs(b)-1);
+            float e=(float)exp((double)(s[i]-mx));
+            s[i]=e; sum+=(lin_t)e;
+            b&=b-1;
+        }
+    }
+    sum=block_sum_t<lin_t>(sum,sh);
+    __syncthreads(); // normalization below uses list order, so the writer may be another thread
+    const float inv=1.0f/(float)sum;
+    for(int k=t;k<aTOPK;k+=BT){
+        int i=idx[k]; if(i>=0) s[i]*=inv;
+    }
+}
+
 // Softmax over the positions, a block a head; with a mask only its positions count.
 // W: a window's rows past aTOPK, or attention_rows' row: whether the mask counts is decided here by the row's n, a row's
 // mask mstr apart. Without W the kernel is as it was (s62: the test in every launch cost 0.48 ms a round below 2,048).
@@ -1745,6 +1825,61 @@ __global__ void k_ascore_li(const float *q, const float *K, const int *idx, floa
     }
 }
 static_assert((aMT & (aMT - 1)) == 0, "a position's part is its index's low bits");
+#if M5_HD == 256 && M5_TOPK == 2048
+// Compact the selected positions by their contribution to the ordered sum.
+// Each warp owns one consecutive chunk. Lane ranks and warp offsets are stable.
+__global__ void k_amix_group(const float *V, const int *idx, const float *sc, int ctx, float *o, int bf) {
+    constexpr int NW = aHD * aMT / 32, Items = aTOPK / (NW * 32);
+    static_assert(NW == 32 && aTOPK % (NW * 32) == 0 && aMT == 4);
+    __shared__ int li[aMT][aTOPK], offsets[aMT][NW], lengths[aMT];
+    __shared__ lin_t part[aMT][aHD];
+    const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+    const int h = blockIdx.x, d = t % aHD, j = t / aHD;
+    idx += (size_t)blockIdx.y * aTOPK; o += (size_t)blockIdx.y * aOUT;
+    int pos[Items], rank[Items], count[aMT] = {};
+    #pragma unroll
+    for (int k = 0; k < Items; ++k) {
+        const int i = idx[(warp * Items + k) * 32 + lane];
+        pos[k] = i; rank[k] = 0;
+        #pragma unroll
+        for (int g = 0; g < aMT; ++g) {
+            const bool hit = i >= 0 && (i & (aMT - 1)) == g;
+            unsigned bits = __ballot_sync(0xffffffffu, hit);
+            if (hit) rank[k] = count[g] + __popc(bits & ((1u << lane) - 1));
+            count[g] += __popc(bits);
+        }
+    }
+    if (!lane) for (int g = 0; g < aMT; ++g) offsets[g][warp] = count[g];
+    __syncthreads();
+    if (warp < aMT) {
+        int n = offsets[warp][lane], prefix = n;
+        for (int delta = 1; delta < 32; delta <<= 1) {
+            int v = __shfl_up_sync(0xffffffffu, prefix, delta);
+            if (lane >= delta) prefix += v;
+        }
+        offsets[warp][lane] = prefix - n;
+        if (lane == 31) lengths[warp] = prefix;
+    }
+    __syncthreads();
+    for (int k = 0; k < Items; ++k) if (pos[k] >= 0) {
+        int g = pos[k] & (aMT - 1);
+        li[g][offsets[g][warp] + rank[k]] = pos[k];
+    }
+    __syncthreads();
+    const float *s = sc + ((size_t)blockIdx.y * aQH + h) * ctx;
+    lin_t acc = 0;
+    #pragma unroll 4
+    for (int k = 0; k < lengths[j]; ++k) {
+        const int i = li[j][k];
+        acc += (lin_t)s[i] * (lin_t)V[(size_t)i * aHD + d];
+    }
+    part[j][d] = acc;
+    __syncthreads();
+    if (j) return;
+    acc = 0; for (int k = 0; k < aMT; ++k) acc += part[k][d];
+    o[h * aHD + d] = bf16r((float)acc, bf);
+}
+#endif
 __global__ void k_amix_li(const float *V, const int *idx, const float *sc, int ctx, float *o, int bf) {
     __shared__ int li[aTOPK]; __shared__ lin_t part[aMT][aHD];
     const int h = blockIdx.x, d = threadIdx.x % aHD, j = threadIdx.x / aHD;
@@ -1965,6 +2100,7 @@ struct Engine {
     // tables cross once at each seam (places_side), about 100 KB.
     bool card_experts = false, card_on = false, card_write = true, card_side = false, place_check = false; long long nseam = 0; double tseam = 0; PlaceTab pt = {}; int *dpix = nullptr, *dfn = nullptr; float *dpw = nullptr, *drc = nullptr;
     const uint8_t **dfsrc = nullptr; uint8_t **dfdst = nullptr; long long cstat[4] = {0, 0, 0, 0}, pc_layers = 0, pc_bad = 0, pc_fetched = 0, pc_bad_bytes = 0;
+    bool fetch_layers = false;    // optional GPU fetches, miss rounds and choices per expert layer
     bool htime = false; double hsum[5] = {0, 0, 0, 0, 0}; long long hlaunch = 0; long long hmiss[64] = {0}; int tok_miss = 0;
     static double now_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
     // The token's position in a cell on the card, set with the embedding: the kernels of a sparse attention block read
@@ -2294,6 +2430,12 @@ struct Engine {
         std::vector<uint8_t *> hp(edev.begin(), edev.end()), pp(epool.begin(), epool.end());
         pt.place = card_from(pl); pt.owner = card_from(ow); pt.used = card_from(us); pt.clock = card_from(ck); pt.pool = card_from(pp); pt.host = card_from(hp);
         pt.use = card<unsigned long long>((size_t)nL * mE, true); pt.stat = card<int>(4, true); pt.ecap = ecap; pt.etot = etot;
+#ifdef M5_TRACE_REUSE
+        pt.visits = card<unsigned>(nL, true);
+        pt.touches = card<unsigned>((size_t)nL * mE, true);
+        pt.loads = card<unsigned>((size_t)nL * mE, true);
+#endif
+        pt.layer_stat = fetch_layers ? card<unsigned long long>((size_t)nL * 3, true) : nullptr;
         pt.hand = card<uint32_t>(1, true); pt.ref = card<uint8_t>(etot, true);
         if (place_clock) { const int one = 1; CK(cudaMemcpyToSymbol(g_place_clock, &one, sizeof one)); }
         if (pick_warp_on) { const int one = 1; CK(cudaMemcpyToSymbol(g_pick_warp, &one, sizeof one)); }
@@ -2739,12 +2881,17 @@ struct Engine {
     // The routed experts on the shortcut input shc -> routed, the shared expert on y -> shared.
     bool card_layer(bool batched) const { return card_on && (batched || card_write) && dumps.light() && !eforce_n && !pick_check && !htime && !timing; }
     // A layer of routed experts with nothing asked of the host: P = 0 a token by itself, else a batch of P positions.
+    bool revisit_enabled = false, revisit_active = false;
+    void batch_place(Block &B, int rows) {
+        if (revisit_active) k_revisit<<<1, mE, 0, sm>>>(pt, B.layer, dpix, dpw, rows * mEK, dep, dfsrc, dfdst, dfn, (int)layers.size() - 1);
+        else k_place<<<1, mE, 0, sm>>>(pt, B.layer, dpix, dpw, rows * mEK, dep, dfsrc, dfdst, dfn);
+    }
     void experts_card(Block &B, int P) {
         const int Q = P ? P : 1;
         if (gopen()) {
             if (P) { read_norm_b(B.rd_f, B.norm_f, y, P); MulSetB m(P); maddb(m, B.gate, shc, drc, false, mE); maddb(m, B.down, shc, z, true, mEL); mrunb(m); }
             else { read_norm(B.rd_f, B.norm_f, y); MulSet m; madd(m, B.gate, shc, drc, false); madd(m, B.down, shc, z, true); mrun(m); }
-            if (P) { k_pick<<<Q, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, 1); k_place<<<1, mE, 0, sm>>>(pt, B.layer, dpix, dpw, Q * mEK, dep, dfsrc, dfdst, dfn); }
+            if (P) { k_pick<<<Q, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, 1); batch_place(B, Q); }
             else k_pickplace<<<1, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, pt, B.layer, dep, dfsrc, dfdst, dfn);
             k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
             if (place_check) place_check_layer(B.layer, Q * mEK);
@@ -2801,7 +2948,7 @@ struct Engine {
         if (act_quant) k_mxfp8<<<grid((size_t)P * mEL), BT, 0, sm>>>(z, zq, P * mEL); else CK(cudaMemcpyAsync(zq, z, (size_t)P * mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
         CK(cudaEventRecord(ev_fork, sm)); CK(cudaStreamWaitEvent(side, ev_fork, 0));
         std::swap(sm, side); std::swap(tq, tq2);             // what follows is issued on the side
-        k_pick<<<P, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, 1); k_place<<<1, mE, 0, sm>>>(pt, B.layer, dpix, dpw, P * mEK, dep, dfsrc, dfdst, dfn);
+        k_pick<<<P, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, 1); batch_place(B, P);
         k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
         expert_products(P);
         k_rms<<<P, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);
@@ -2976,6 +3123,8 @@ struct Engine {
     bool mtp_sparse = false; int *mcnt = nullptr, *midx = nullptr, *dtop1 = nullptr;
     // --attn-list: the trunk's token past aTOPK reads the chosen keys only (k_ascore_li) and, from a bucket of amix_from on,
     // mixes over the list (k_amix_li); the bits of the masked path. --attn-check runs both and counts the layers that differ.
+    bool mix_group = false;
+    bool soft_bits = false;
     bool attn_list = true, attn_check = false; int amix_from = 4 * aTOPK, *tcnt = nullptr, *tidx = nullptr, *tcntr = nullptr, *tidxr = nullptr; long long ac_n = 0, ac_bad = 0;
     float *qinr = nullptr, *iqbr = nullptr, *iqsr = nullptr, *iwbr = nullptr, *ilogr = nullptr; int *ihistr = nullptr; ISel *iselr = nullptr; int istr = 0, hstr = 0;
     bool win_rows = false, win_check = false; long long wc_n = 0, wc_bad = 0, wc_r = 0, wc_q = 0, wc_w = 0, wc_l = 0, wc_m = 0, wc_u = 0;   // --win-rows: attention_rows; --win-check: both, compared
@@ -3060,7 +3209,12 @@ struct Engine {
                 k_mlist<<<dim3(grid(abucket, ISEG), P), IMT, 0, sm>>>(maskr, dpos, tcntr, tidxr, ctx, grid(ctx, ISEG));
             }
             k_ascore_li<<<dim3(grid(aTOPK, BT / 32), P), BT, 0, sm>>>(aq, B.K, tidxr, ascale, scores, ctx);
-            k_asoft<true><<<dim3(aQH, P), BT, 0, sm>>>(ms, dpos, scores, ctx, ctx);
+            if (soft_bits && ctx <= 5*32*BT) k_softbits<5><<<dim3(aQH, P), BT, 0, sm>>>(tidxr, scores, ctx);
+            else k_asoft<true><<<dim3(aQH, P), BT, 0, sm>>>(ms, dpos, scores, ctx, ctx);
+#if M5_HD == 256 && M5_TOPK == 2048
+            if (abucket >= amix_from && mix_group) k_amix_group<<<dim3(aQH, P), aHD * aMT, 0, sm>>>(B.V, tidxr, scores, ctx, ao, bf);
+            else
+#endif
             if (abucket >= amix_from) k_amix_li<<<dim3(aQH, P), aHD * aMT, 0, sm>>>(B.V, tidxr, scores, ctx, ao, bf);
             else k_amix<true><<<dim3(aQH, P), aHD * aMT, 0, sm>>>(B.V, ms, dpos, scores, ctx, ao, bf, ctx);
             mulb(B.wo, ao, u, true, P);
@@ -3128,14 +3282,22 @@ struct Engine {
     }
     // How many of the `left` tokens that follow go as one batch: the widest power of two from bB down to the narrowest
     // width that fits, or 0 (a token at a time). A width has its own graphs, so there are few widths.
-    int batch_width(size_t left) const {
+    int batch_width_at(size_t left, int pos) const {
         if (!batch || !dumps.light() || (timing && !btime) || htime || !ecap) return 0;
         for (int P = bB; P >= 2 && P >= bsmall; P /= 2) if (P <= bmax)
-            if (left >= (size_t)P && etot >= std::min(2 * P * mEK, 2 * mE) && n_seen + P <= aTOPK && n_seen + P <= ctx) return P;   // room for a batch's experts beside each other; the indexer chooses nothing
+            if (left >= (size_t)P && etot >= std::min(2 * P * mEK, 2 * mE) && pos + P <= aTOPK && pos + P <= ctx) return P;   // room for a batch's experts beside each other; the indexer chooses nothing
         return 0;
     }
+    int batch_width(size_t left) const { return batch_width_at(left, n_seen); }
     // P tokens at once. logits: of every position (one head launch a position, in their order), or of the last when want.
-    void step_batch(const int *ids, int P, bool all_logits, bool want) {
+    // A two-client decode step shares the expert and dense layers. Recurrence
+    // and attention operate on separate states, never on a causal two-token prefix.
+    struct PairRows { Block *blocks[2]; int pos[2]; };
+    void step_batch(const int *ids, int P, bool all_logits, bool want, PairRows *pair = nullptr) {
+        if (pair) {
+            if (P != 2 || ctx > aTOPK || snapping) die("invalid paired batch");
+            CK(cudaMemcpyAsync(dposr, pair->pos, sizeof pair->pos, cudaMemcpyHostToDevice, sm));
+        }
         const int pos = n_seen; if (timing && pos == 0) tlast = std::chrono::steady_clock::now();
         for (int p = 0; p < P; ++p) {
             if (ids[p] < 0 || ids[p] >= nV) die("token id %d is outside the vocabulary of %d", ids[p], nV);
@@ -3147,13 +3309,25 @@ struct Engine {
         while (abucket < pos + P) abucket *= 2;
         if (abucket > aTOPK && (!mask_on() || win_check)) guse = false;     // attention_rows with the host's sort waits for the card
         places_side(card_layer(true));
-        gset((abucket * 2 + 1) * 1024 + P + (snapping ? bB + 1 : 0)); tok_miss = 0;
+        // Keep captured lane pointers separate from ordinary prompt graphs.
+        gset((abucket * 2 + 1) * 1024 + P + (snapping ? bB + 1 : 0) + (pair ? 512 : 0)); tok_miss = 0;
         for (Block &B : blocks) {
             if (gopen()) {
                 read_norm_b(B.rd_a, B.norm_a, x, P);
                 if (B.ffn == 2) read_norm_b(B.rd_s, B.norm_s, shc, P);
                 if (side_layer_b(B, P)) experts_fork_b(B, P);
-                tk(T_REST); if (B.gdp) gdp_b(B, P); else attention_b(B, pos, P); tk(B.gdp ? T_GDP : T_ATTN);
+                tk(T_REST);
+                if (pair) {
+                    const size_t index = &B - blocks.data();
+                    float *x0 = x, *u0 = u; int *d0 = dpos;
+                    for (int lane = 0; lane < 2; ++lane) {
+                        x = x0 + lane * nD; u = u0 + lane * nD; dpos = dposr + lane;
+                        Block &local = pair->blocks[lane][index];
+                        if (B.gdp) gdp(local); else attention(local, pair->pos[lane]);
+                    }
+                    x = x0; u = u0; dpos = d0;
+                } else if (B.gdp) gdp_b(B, P); else attention_b(B, pos, P);
+                tk(B.gdp ? T_GDP : T_ATTN);
                 k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u, B.wr_a, B.ret_a, bf);
             }
             if (B.ffn == 2) { if (side_layer_b(B, P)) experts_join_b(B, P); else experts_b(B, P); }
@@ -3572,7 +3746,10 @@ struct Engine {
         CK(cudaDeviceSynchronize()); places_side(false); int back = 0;
         for (int i = 0; i < etot && i < (int)s_ol.size(); ++i) if (eowner_l[i] != s_ol[i] || eowner_e[i] != s_oe[i]) { if (s_ol[i] >= 0) expert_to_card(layers[s_ol[i]], s_oe[i], eslot(i)); ++back; }
         eplace = s_place; eowner_l = s_ol; eowner_e = s_oe; eused = s_used; euse = s_use; eclock = s_clock; ehit = s_hit; emiss = s_miss;
-        if (card_on) { CK(cudaMemset(pt.use, 0, layers.size() * (size_t)mE * sizeof(unsigned long long))); CK(cudaMemset(pt.stat, 0, 4 * sizeof(int))); }
+        if (card_on) {
+            CK(cudaMemset(pt.use, 0, layers.size() * (size_t)mE * sizeof(unsigned long long))); CK(cudaMemset(pt.stat, 0, 4 * sizeof(int)));
+            if (pt.layer_stat) CK(cudaMemset(pt.layer_stat, 0, layers.size() * 3 * sizeof(unsigned long long)));
+        }
         reset(); CK(cudaDeviceSynchronize()); cap_log = log;
         fprintf(stderr, "m5: the written token's graphs captured ahead: %lld graphs in %.0f ms; %d places given their expert back\n", ncap - c0, (now_s() - t0) * 1e3, back);
     }
@@ -3768,7 +3945,34 @@ struct Engine {
     // for the next 64 rounds. The drafts never make the text slower than without them.
     // the guard, one for each block of guesses: [0] the drafter's rounds, [1] the copy's; a block whose last 32 rounds give
     // fewer words a ms than the window of one pauses for 64 rounds, the other block goes on
-    double gw[2][32] = {}, gt[2][32] = {}; int gn[2] = {0, 0}, gpause[2] = {0, 0}; long long sp_paused = 0, sp_cpaused = 0;
+    double gw[2][32] = {}, gt[2][32] = {}; int gn[2] = {0, 0}, gpause[2] = {0, 0}; int mtp_pause_rounds = 64; long long sp_paused = 0, sp_cpaused = 0;
+    // --mtp-full-cost: include one-row history upkeep in the drafter guard baseline (ms).
+    int price_first_draft = getenv("M5_PRICE_FIRST_DRAFT") ? atoi(getenv("M5_PRICE_FIRST_DRAFT")) : 0;
+    long long priced_rounds = 0;
+    // Per-request online costs. Include verification, expert I/O, rollback and
+    // history maintenance. Copy proposals have different costs and stay separate.
+    bool adaptive_cost = false;
+    struct DraftCost {
+        int samples = 0;
+        double time = 0, tokens = 0;
+        void add(double elapsed, int accepted) {
+            if (!(elapsed > 0) || accepted < 1) return;
+            const double decay = samples < 16 ? 1.0 : 0.9375;
+            time = time * decay + elapsed;
+            tokens = tokens * decay + accepted;
+            ++samples;
+        }
+        double per_token() const { return tokens ? time / tokens : 0; }
+    } cost[5];
+    int cost_band = -1;
+    void reset_cost(int position) {
+        const int band = position < 2048 ? 0 : position < 8192 ? 1 : position < 16384 ? 2 : 3;
+        if (cost_band != band) {
+            for (auto &item : cost) item = DraftCost{};
+            cost_band = band;
+        }
+    }
+    bool mtp_full_cost = false; double chist = 0, chist_ring[3] = {}; int chist_n = 0;
     // While the drafter is paused its rows wait (the trunk's states and tokens kept) and are written four at a time
     // before its next step: a row's keys and values depend on its own input only.
     float *p_rows = nullptr; int p_tok[128], np_rows = 0, p_pos0 = 0; long long sp_deferred = 0;
@@ -3844,6 +4048,8 @@ struct Engine {
     // the drafter's rows, and the rest (the host between them).
     struct SpRound { int L, n, k; double t[8]; };            // t: steps, screen, batch, head, pick, rows, rest, all
     std::vector<SpRound> sp_rec; double spt[8] = {}, sp_acc[8] = {};
+    bool draft_check = getenv("M5_DRAFT_CHECK") && atoi(getenv("M5_DRAFT_CHECK")) == 1;
+    uint64_t draft_check_hash = 14695981039346656037ull; long long draft_check_count = 0;
     double sp_clock() const { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() * 1e3; }
     // a new reply: its counts begin at zero; what the tables and costs learned stays
     double spq0[3][SPB] = {{.13, .30, .47, .60, .70, .76, .88, .98}, {.10, .22, .35, .58, .60, .75, .85, .95}, {.08, .25, .32, .40, .55, .77, .80, .95}}, cqm0[3] = {.62, .52, .45};
@@ -3851,7 +4057,7 @@ struct Engine {
     // the copy's acceptance a draft by its match's length (<8, <16, <32, more), from the copy on s37's struct answer (MIN 3)
     double cpq0[4] = {CPQ0_A, CPQ0_B, CPQ0_C, CPQ0_D};
     long long sp_cxr = 0, sp_cxw = 0;                        // the rounds that try the copy whatever the rule says, their words
-    void spec_reset() { for (int w : {1, 2, 4}) { cw[w] = cal_w[w]; for (int i = 0; i < 3; ++i) cring[w][i] = cal_w[w]; cw0[w] = cw[w]; cn[w] = 0; } cdraft = cal_d; cd_out = 0; np_rows = 0; sp_deferred = 0; sp_xr = sp_xw = sp_cxr = sp_cxw = 0; sp_xt = 0; memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = cpq0[i]; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn[0] = gn[1] = gpause[0] = gpause[1] = 0; sp_cpaused = 0; }
+    void spec_reset() { cost_band = -1; priced_rounds = 0; for (int w : {1, 2, 4}) { cw[w] = cal_w[w]; for (int i = 0; i < 3; ++i) cring[w][i] = cal_w[w]; cw0[w] = cw[w]; cn[w] = 0; } cdraft = cal_d; cd_out = 0; np_rows = 0; sp_deferred = 0; sp_xr = sp_xw = sp_cxr = sp_cxw = 0; sp_xt = 0; memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = cpq0[i]; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn[0] = gn[1] = gpause[0] = gpause[1] = 0; sp_cpaused = 0; chist = 0; chist_n = 0; memset(chist_ring, 0, sizeof chist_ring); draft_check_hash = 14695981039346656037ull; draft_check_count = 0; }
     static int spbin(const double *edge, float c) { int b = 0; while (b < SPB - 1 && c >= edge[b + 1]) ++b; return b; }
     // The batch of n tokens read as a round, the trunk's pick after each into chosen (index of the draw: position + 2).
     int pick_c = 0;                                          // > 0: the window's picks from the best pick_c logits of each row (head_best)
@@ -3861,22 +4067,42 @@ struct Engine {
         for (int r = 0; r < n; ++r) { headmul(hf + (size_t)r * nD); CK(cudaStreamSynchronize(sm)); c0 = sp_clock(); spt[3] += c0 - c1; chosen[r] = pick(hlogits, (uint64_t)(L + r + 2)); c1 = sp_clock(); spt[4] += c1 - c0; }
     }
     template <class F, class G> int verify_pick(const int *tok, int n, int *chosen, F &&pick, G &&pickc) {
-        if (round_pos != n_seen || n < 2 || n > bVR || (n & (n - 1))) die("verify: mark() first, and 2 or 4 tokens");
+        if (round_pos != n_seen || n < 2 || n > bVR || (n == 3 && spec_fixed != 2))
+            die("verify_pick: mark() first, width three only in the two-draft experiment");
+#ifdef M5_NSYS_VERIFY
+        // Diagnostic build only. Capture a warmed target-model pass, excluding MTP and the output head.
+        if (sp_rounds == 24) { CK(cudaStreamSynchronize(sm)); CK(cudaProfilerStart()); }
+#endif
         const int L = n_seen; double c0 = sp_clock(); snapping = true; step_batch(tok, n, false, false); snapping = false; round_n = n;
         CK(cudaStreamSynchronize(sm)); spt[2] += sp_clock() - c0;
+#ifdef M5_NSYS_VERIFY
+        if (sp_rounds == 24) { CK(cudaProfilerStop()); fprintf(stderr, "m5: traced verification pos=%d width=%d\n", L, n); }
+#endif
         picks(L, n, chosen, pick, pickc);
         int k = 1; while (k < n && chosen[k - 1] == tok[k]) ++k;
         return k;
     }
     // The prompt, with the drafter's rows of its positions (each from the trunk's state there and the token after it;
     // the last position's waits for the first pick). The state of the last position into mstate.
-    void spec_read(const std::vector<int> &ids) {
-        for (size_t i = 0; i < ids.size();) {
+    void spec_read(const std::vector<int> &ids, size_t start = 0, std::vector<int> *widths = nullptr,
+                   size_t checkpoint_pos = 0, const std::function<void(const float *)> &checkpoint = {}, size_t early_pos = 0) {
+        if (start) {
+            if (start >= ids.size() || start != (size_t)n_seen) die("spec_read: append needs the restored prefix state and a suffix");
+            // Prefill left the prefix's final drafter row waiting for its following token.
+            mtp_step(mstate, ids[start], (int)start - 1, false, mout);
+        }
+        for (size_t i = start; i < ids.size();) {
             int P = batch_width(ids.size() - i); const bool last = i + std::max(P, 1) == ids.size();
+            // Width 128 bypasses CUDA graph capture. A restored prefix has
+            // unrelated cache history and must retain the ordinary policy.
+            revisit_active = revisit_enabled && start == 0 && i == 128 && P == 128 && bmax == 128;
             if (P) step_batch(ids.data() + i, P, false, last); else { step(ids[i], last); P = 1; }
+            revisit_active = false;
+            if (widths) widths->push_back(P);
             for (int r = 0; r < P; ++r) if (i + r + 1 < ids.size()) mtp_step(hf + (size_t)r * nD, ids[i + r + 1], (int)(i + r), false, mout);
             if (last) CK(cudaMemcpyAsync(mstate, hf + (size_t)(P - 1) * nD, nD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
             i += P;
+            if ((i == checkpoint_pos || i == early_pos) && checkpoint) checkpoint(hf + (size_t)(P - 1) * nD);
         }
     }
     // Writes after `text` (the prompt, already read with spec_read and its logits on the host): each token as it becomes
@@ -3890,6 +4116,7 @@ struct Engine {
         int a = pick(hlogits, (uint64_t)(n_seen + 1)); if (!put(a)) return;
         while (true) {
             const int L = n_seen;                            // the anchor a is at position L; the trunk has read 0 .. L - 1
+            if (adaptive_cost) reset_cost(L);
             const double r0 = sp_clock(); if (sp_rec.empty()) for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i];
             if (L + bVR + 1 >= ctx) { fprintf(stderr, "m5: --spec: the context of %d is full\n", ctx); return; }
             int tok[bVR] = {a}, n = 0, plen = 0, pc[bVR]; float conf[3] = {0, 0, 0}; bool copy = false;
@@ -3921,11 +4148,30 @@ struct Engine {
                     float *o = mout + (size_t)(j & 1) * nD; double c0 = sp_clock(); mtp_step(in, tok[j], L - 1 + j, true, o); in = o; row_done = true;
                     CK(cudaStreamSynchronize(sm)); double c1 = sp_clock(); spt[0] += c1 - c0;
                     tok[j + 1] = head_screen(o, &conf[j], nullptr); ++sp_drafts; n = j + 1; spt[1] += sp_clock() - c1;
+                    if (draft_check) {
+                        uint32_t bits; memcpy(&bits, &conf[j], sizeof bits);
+                        const uint32_t words[2] = {(uint32_t)tok[j + 1], bits};
+                        for (uint32_t word : words) for (int k = 0; k < 4; ++k) { draft_check_hash ^= (word >> (8 * k)) & 255u; draft_check_hash *= 1099511628211ull; }
+                        ++draft_check_count;
+                    }
                     if (spec_fixed > 0 || forced || j == 2) continue;
                     if (j == 0) {                            // one draft made: stop at 0 or 1, or go on to 3
                         const double q1 = spq[0][spbin(spb_edge, conf[0])];
-                        const double v0 = 1 / cw[1], v1 = (1 + q1) / cw[2], v3 = (1 + q1 + q1 * cqm[1] + q1 * cqm[1] * cqm[2]) / (cw[4] + 2 * cdraft);
-                        if (v3 <= std::max(v0, v1)) break;
+                        // Optional throughput estimate for repeated rounds: charge the first
+                        // draft once per round for all choices. Verification stays unchanged.
+                        // Mode 2 requires both a reliable first draft and a reliable continuation.
+                        const bool charge = price_first_draft == 1 ||
+                            (price_first_draft == 2 && cqm[0] >= 0.85 && cqm[1] >= 0.70);
+                        if (charge) ++priced_rounds;
+                        const double first = charge ? cdraft : 0.0;
+                        const double v0 = 1 / (cw[1] + first), v1 = (1 + q1) / (cw[2] + first), v3 = (1 + q1 + q1 * cqm[1] + q1 * cqm[1] * cqm[2]) / (cw[4] + 2 * cdraft + first);
+                        if (adaptive_cost) {
+                            // Start at width two. Periodic forced probes still sample
+                            // the other widths, even when a previous choice was poor.
+                            const double narrow = cost[2].samples >= 4 ? cost[2].per_token() : (cw[2] + cdraft) / (1 + q1);
+                            const double wide = cost[4].samples >= 3 ? cost[4].per_token() : (cw[4] + 3 * cdraft) / (1 + q1 * (1 + cqm[1] * (1 + cqm[2])));
+                            if (q1 < 0.65 || wide >= narrow || sp_rounds < 16) break;
+                        } else if (v3 <= std::max(v0, v1)) break;
                     }
                 }
                 const double td = ms(t); cost_add(cdraft, cd_out, td / std::max(n, 1)); sp_tdraft += td;
@@ -3934,6 +4180,9 @@ struct Engine {
                     double best = 1 / cw[1]; int bn = 0;
                     if (n >= 1 && (1 + q[0]) / cw[2] > best) { best = (1 + q[0]) / cw[2]; bn = 1; }
                     if (n >= 3 && (1 + q[0] + q[0] * q[1] + q[0] * q[1] * q[2]) / cw[4] > best) bn = 3;
+                    // A first proposal is already available. Compare completion
+                    // costs with a one-token step including its history update.
+                    if (adaptive_cost && bn == 0 && n && (1 + q[0]) * (cw[1] + chist) > cw[2]) bn = 1;
                     n = bn;
                 }
             }
@@ -3970,10 +4219,23 @@ struct Engine {
             CK(cudaMemcpyAsync(mstate, hf + (size_t)(k - 1) * nD, nD * sizeof(float), cudaMemcpyDeviceToDevice, sm)); CK(cudaStreamSynchronize(sm)); spt[5] += sp_clock() - c0; sp_thist += ms(th);
             { SpRound q; q.L = L; q.n = n; q.k = k; for (int i = 0; i < 6; ++i) q.t[i] = spt[i] - sp_acc[i]; q.t[7] = sp_clock() - r0; double sum = 0; for (int i = 0; i < 6; ++i) sum += q.t[i]; q.t[6] = q.t[7] - sum;
               for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i]; sp_rec.push_back(q);
+              // Round 16 is a forced window of one, without drafting; sample only immediate, backlog-free history work.
+              if (adaptive_cost && !copy && !recording && !paused && spec_fixed < 0 && (w != 1 || !row_done))
+                  cost[w].add(q.t[7], k);
+              if ((mtp_full_cost || adaptive_cost) && rm == 0 && w == 1 && !paused && !recording && !row_done && !np_rows) {
+                  double *r = chist_ring; r[0] = r[1]; r[1] = r[2]; r[2] = q.t[5]; ++chist_n;
+                  chist = chist_n == 1 ? r[2] : chist_n == 2 ? std::min(r[1], r[2]) : med3(r);
+              }
               if (explore || ctried || remeasure) sp_xt += explore ? q.t[7] : 0;                   // the exploring rounds: in the tables, not in the guard
               else if (copy || n > 0 || (!paused && spec_fixed != 0)) {   // the guard of the block this round drafted with (or for)
                   const int g = copy ? 1 : 0; gw[g][gn[g] % 32] = k; gt[g][gn[g] % 32] = q.t[7]; ++gn[g];
-                  if (spec_fixed < 0 && gn[g] >= 32) { double sw = 0, st = 0; for (int i = 0; i < 32; ++i) { sw += gw[g][i]; st += gt[g][i]; } if (sw / st < 0.9 / cw[1]) { gpause[g] = 64; gn[g] = 0; } } } }
+                  if (spec_fixed < 0 && gn[g] >= 32) { double sw = 0, st = 0; for (int i = 0; i < 32; ++i) { sw += gw[g][i]; st += gt[g][i]; } const double baseline = g == 0 && adaptive_cost && cost[1].samples ? cost[1].per_token() : cw[1] + (g == 0 && (mtp_full_cost || adaptive_cost) ? chist : 0);
+                      if (sw / st < 0.9 / baseline) {
+                          gpause[g] = g == 0 ? mtp_pause_rounds : 64;
+                          if (adaptive_cost && g == 0) {
+                              const double loss = st / (baseline * sw) - 1.0;
+                              gpause[g] = std::min(128, std::max(8, (int)(128 * std::min(loss, 1.0))));
+                          } gn[g] = 0; } } } }
             for (int r = 1; r < k; ++r) if (!put(tok[r])) return;
             a = chosen[k - 1]; if (!put(a)) return;
         }
@@ -4178,6 +4440,7 @@ int main(int argc, char **argv) {
             out.push_back(t); at.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - tp).count());
             return !(stop_end && t == 2) && (int)out.size() < greedy; });
         if (e.mtp_graph) fprintf(stderr, "m5: the drafter's steps as graphs: %lld steps, %zu + %zu graphs\n", e.mtp_graphed, e.mgx_pre.size(), e.mgx_post.size());
+        if (e.draft_check) fprintf(stderr, "m5: draft-check: %016llx drafts=%lld\n", (unsigned long long)e.draft_check_hash, e.draft_check_count);
         fprintf(stderr, "m5: spec: %lld rounds, %lld words (%.2f a round); windows of 1, 2, 4: %lld, %lld, %lld; the copy %lld rounds, %lld words; %lld drafts; %lld rounds paused by the guard; ms a round: drafting %.2f, the window %.2f, the drafter's rows %.2f\n",
             e.sp_rounds, e.sp_words, (double)e.sp_words / std::max(e.sp_rounds, 1LL), e.sp_win[1], e.sp_win[2], e.sp_win[4], e.sp_copy, e.sp_copy_words, e.sp_drafts, e.sp_paused, e.sp_tdraft / std::max(e.sp_rounds, 1LL), e.sp_tver / std::max(e.sp_rounds, 1LL), e.sp_thist / std::max(e.sp_rounds, 1LL));
         if (!e.sp_rec.empty()) {                               // ms a round in parts, over all and by fifths of the rounds

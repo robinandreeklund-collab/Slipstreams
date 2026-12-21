@@ -1,0 +1,45 @@
+21mask-a ready with UI 14.11 seconds
+21mask-a 12k-0 0 cached, first/decode/wall ms 787.5 1590.3 2377.6
+21mask-a 12k-1 11760 cached, first/decode/wall ms 19.1 1499.3 1518.4
+21mask-a 12k-2 11760 cached, first/decode/wall ms 24.3 1496.1 1520.4
+21mask-a 12k-3 11760 cached, first/decode/wall ms 27.9 1501.7 1529.6
+21mask-a 32k-0 0 cached, first/decode/wall ms 2127.5 1664.2 3791.5
+21mask-a 32k-1 32368 cached, first/decode/wall ms 29.6 1674.2 1703.7
+21mask-a 32k-2 32368 cached, first/decode/wall ms 18.4 1610.7 1629.0
+21mask-a 32k-3 32368 cached, first/decode/wall ms 30.8 1642.0 1672.7
+21bits-a ready with UI 14.09 seconds
+21bits-a 12k-0 0 cached, first/decode/wall ms 809.0 1544.5 2353.2
+21bits-a 12k-1 11760 cached, first/decode/wall ms 26.7 1509.3 1536.0
+21bits-a 12k-2 11760 cached, first/decode/wall ms 13.7 1553.2 1566.9
+21bits-a 12k-3 11760 cached, first/decode/wall ms 18.4 1513.1 1531.5
+21bits-a 32k-0 0 cached, first/decode/wall ms 2104.6 1660.8 3765.3
+21bits-a 32k-1 32368 cached, first/decode/wall ms 28.0 1515.9 1543.9
+21bits-a 32k-2 32368 cached, first/decode/wall ms 15.6 1518.5 1534.1
+21bits-a 32k-3 32368 cached, first/decode/wall ms 22.9 1582.1 1605.0
+21bits-b ready with UI 14.09 seconds
+21bits-b 32k-0 0 cached, first/decode/wall ms 2097.5 1691.2 3788.4
+21bits-b 32k-1 32368 cached, first/decode/wall ms 17.8 1528.6 1546.4
+21bits-b 32k-2 32368 cached, first/decode/wall ms 16.4 1524.5 1540.9
+21bits-b 32k-3 32368 cached, first/decode/wall ms 21.8 1553.5 1575.2
+21bits-b 12k-0 0 cached, first/decode/wall ms 802.7 1626.7 2429.3
+21bits-b 12k-1 11760 cached, first/decode/wall ms 27.8 1477.2 1505.0
+21bits-b 12k-2 11760 cached, first/decode/wall ms 14.4 1469.2 1483.6
+21bits-b 12k-3 11760 cached, first/decode/wall ms 19.9 1459.6 1479.5
+21mask-b ready with UI 14.1 seconds
+21mask-b 32k-0 0 cached, first/decode/wall ms 2092.5 1770.5 3862.7
+21mask-b 32k-1 32368 cached, first/decode/wall ms 30.4 1634.8 1665.2
+21mask-b 32k-2 32368 cached, first/decode/wall ms 15.9 1740.4 1756.3
+21mask-b 32k-3 32368 cached, first/decode/wall ms 24.8 1633.2 1658.0
+21mask-b 12k-0 0 cached, first/decode/wall ms 804.3 1572.3 2376.5
+21mask-b 12k-1 11760 cached, first/decode/wall ms 23.3 1533.2 1556.5
+21mask-b 12k-2 11760 cached, first/decode/wall ms 13.2 1530.2 1543.4
+21mask-b 12k-3 11760 cached, first/decode/wall ms 18.5 1536.3 1554.8
+32 exact requests, 24 full cache hits. Peak MiB 29255
+12k first 21.05 -> 20.12 (-4.41%, forward -17.66% reverse +12.76%)
+12k decode 1516.12 -> 1496.94 (-1.27%, forward +1.75% reverse -4.21%)
+12k wall 1537.17 -> 1517.07 (-1.31%, forward +1.45% reverse -4.01%)
+12k rounds 118.67 -> 121.67 (+2.53%, forward +2.78% reverse +2.27%)
+32k first 24.96 -> 20.40 (-18.28%, forward -15.55% reverse -21.32%)
+32k decode 1655.88 -> 1537.16 (-7.17%, forward -6.30% reverse -8.03%)
+32k wall 1680.82 -> 1557.59 (-7.33%, forward -6.44% reverse -8.21%)
+32k rounds 117.83 -> 112.00 (-4.95%, forward -0.88% reverse -8.70%)

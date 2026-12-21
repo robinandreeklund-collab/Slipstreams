@@ -1,0 +1,11 @@
+GDP 32 layers, 4743168 output floats bit exact, 48 CUDA event timings per cell
+stream P1 ms quartiles 1.3329 1.3377 1.3418 logical GB/s 1531.7
+stream P2 ms quartiles 1.3562 1.3603 1.3649 logical GB/s 1506.3
+stream P3 ms quartiles 1.4452 1.4484 1.4579 logical GB/s 1414.7
+stream P4 ms quartiles 1.6227 1.6286 1.6363 logical GB/s 1258.2
+stream P8 ms quartiles 2.1283 2.1508 2.1603 logical GB/s 952.7
+repeat P1 ms quartiles 0.5240 0.5258 0.5258 logical GB/s 3897.3
+repeat P2 ms quartiles 0.5979 0.6019 0.6079 logical GB/s 3404.5
+repeat P3 ms quartiles 0.8738 0.8811 0.8870 logical GB/s 2325.6
+repeat P4 ms quartiles 1.0841 1.0940 1.1020 logical GB/s 1872.9
+repeat P8 ms quartiles 1.9029 1.9030 1.9181 logical GB/s 1076.7

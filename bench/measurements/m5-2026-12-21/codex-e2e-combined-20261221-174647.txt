@@ -1,0 +1,79 @@
+21stock-a ready with UI 14.13 seconds
+21stock-a cold chatcmpl-6 stop 25 tokens, first/visible/end ms 164 290 290
+21stock-a swedish chatcmpl-8 stop 215 tokens, first/visible/end ms 162 1067 1355
+21stock-a code chatcmpl-10 stop 393 tokens, first/visible/end ms 208 1757 2559
+21stock-a followup chatcmpl-12 stop 124 tokens, first/visible/end ms 281 888 947
+21stock-a json chatcmpl-14 stop 52 tokens, first/visible/end ms 148 362 421
+21stock-a tool chatcmpl-16 tool_calls 20 tokens, first/visible/end ms 339 390 429
+21stock-a short cmpl-18 length 96 tokens, first/visible/end ms 962 962 1559
+21stock-a repeat cmpl-20 length 96 tokens, first/visible/end ms 23 23 491
+21stock-a append cmpl-22 length 96 tokens, first/visible/end ms 155 155 734
+21stock-a edit cmpl-24 length 96 tokens, first/visible/end ms 612 612 1212
+21stock-a wide cmpl-26 length 96 tokens, first/visible/end ms 545 545 1345
+21stock-a 12k cmpl-28 length 96 tokens, first/visible/end ms 818 818 1669
+21stock-a 32k cmpl-30 length 96 tokens, first/visible/end ms 2117 2117 3054
+21both-a ready with UI 14.14 seconds
+21both-a cold chatcmpl-6 stop 25 tokens, first/visible/end ms 150 278 278
+21both-a swedish chatcmpl-8 stop 215 tokens, first/visible/end ms 163 1060 1363
+21both-a code chatcmpl-10 stop 393 tokens, first/visible/end ms 211 1764 2517
+21both-a followup chatcmpl-12 stop 124 tokens, first/visible/end ms 275 887 947
+21both-a json chatcmpl-14 stop 52 tokens, first/visible/end ms 146 365 425
+21both-a tool chatcmpl-16 tool_calls 20 tokens, first/visible/end ms 340 392 432
+21both-a short cmpl-18 length 96 tokens, first/visible/end ms 945 945 1532
+21both-a repeat cmpl-20 length 96 tokens, first/visible/end ms 22 22 470
+21both-a append cmpl-22 length 96 tokens, first/visible/end ms 150 150 726
+21both-a edit cmpl-24 length 96 tokens, first/visible/end ms 608 608 1217
+21both-a wide cmpl-26 length 96 tokens, first/visible/end ms 552 552 1279
+21both-a 12k cmpl-28 length 96 tokens, first/visible/end ms 821 821 1641
+21both-a 32k cmpl-30 length 96 tokens, first/visible/end ms 2102 2102 2949
+21both-b ready with UI 14.08 seconds
+21both-b cold chatcmpl-6 stop 25 tokens, first/visible/end ms 153 280 281
+21both-b swedish chatcmpl-8 stop 215 tokens, first/visible/end ms 157 1065 1369
+21both-b code chatcmpl-10 stop 393 tokens, first/visible/end ms 216 1765 2517
+21both-b followup chatcmpl-12 stop 124 tokens, first/visible/end ms 278 885 944
+21both-b json chatcmpl-14 stop 52 tokens, first/visible/end ms 147 360 418
+21both-b tool chatcmpl-16 tool_calls 20 tokens, first/visible/end ms 348 398 436
+21both-b short cmpl-18 length 96 tokens, first/visible/end ms 962 962 1559
+21both-b repeat cmpl-20 length 96 tokens, first/visible/end ms 12 12 470
+21both-b append cmpl-22 length 96 tokens, first/visible/end ms 142 142 711
+21both-b edit cmpl-24 length 96 tokens, first/visible/end ms 610 610 1187
+21both-b wide cmpl-26 length 96 tokens, first/visible/end ms 547 547 1341
+21both-b 12k cmpl-28 length 96 tokens, first/visible/end ms 805 805 1629
+21both-b 32k cmpl-30 length 96 tokens, first/visible/end ms 2119 2119 3039
+21stock-b ready with UI 14.1 seconds
+21stock-b cold chatcmpl-6 stop 25 tokens, first/visible/end ms 150 279 279
+21stock-b swedish chatcmpl-8 stop 215 tokens, first/visible/end ms 156 1054 1338
+21stock-b code chatcmpl-10 stop 393 tokens, first/visible/end ms 211 1766 2588
+21stock-b followup chatcmpl-12 stop 124 tokens, first/visible/end ms 272 952 1035
+21stock-b json chatcmpl-14 stop 52 tokens, first/visible/end ms 148 368 428
+21stock-b tool chatcmpl-16 tool_calls 20 tokens, first/visible/end ms 342 395 434
+21stock-b short cmpl-18 length 96 tokens, first/visible/end ms 948 948 1545
+21stock-b repeat cmpl-20 length 96 tokens, first/visible/end ms 21 21 439
+21stock-b append cmpl-22 length 96 tokens, first/visible/end ms 151 151 690
+21stock-b edit cmpl-24 length 96 tokens, first/visible/end ms 606 606 1216
+21stock-b wide cmpl-26 length 96 tokens, first/visible/end ms 543 543 1285
+21stock-b 12k cmpl-28 length 96 tokens, first/visible/end ms 794 794 1601
+21stock-b 32k cmpl-30 length 96 tokens, first/visible/end ms 2109 2109 3073
+52 exact responses including 24 completed chats/tools; 28 fixed-length raw controls.
+case, base/candidate first payload, first text or tool, end (ms), engine emission p95 per request (ms)
+cold 157.2/151.5 284.6/279.3 284.7/279.4 12.2/12.3
+swedish 159.0/160.2 1060.4/1062.6 1346.6/1366.0 11.3/11.5
+code 209.4/213.5 1761.4/1764.6 2573.1/2517.0 12.8/12.7
+followup 276.6/276.3 920.0/885.7 991.0/945.7 12.2/11.9
+json 148.1/146.7 365.4/362.7 424.5/421.5 12.4/12.6
+tool 340.4/343.6 392.6/394.7 431.3/434.1 12.0/11.6
+short 955.1/953.6 955.1/953.6 1552.1/1545.5 16.3/15.8
+repeat 22.1/17.1 22.1/17.1 465.2/469.9 11.2/11.4
+append 152.9/145.8 152.9/145.8 711.9/718.5 11.9/12.4
+edit 609.2/608.9 609.2/608.9 1214.0/1202.0 12.7/12.5
+wide 544.0/549.2 544.0/549.2 1315.0/1309.7 16.5/16.8
+12k 806.4/812.9 806.4/812.9 1635.3/1635.0 17.9/17.1
+32k 2112.7/2110.4 2112.7/2110.4 3063.4/2993.9 21.9/20.7
+chat wall ms 5766.5 -> 5684.3, forward -0.47% reverse -2.36% total -1.43%
+cache wall ms 3943.2 -> 3935.9, forward -1.27% reverse +0.93% total -0.19%
+long wall ms 6013.6 -> 5938.6, forward -3.28% reverse +0.82% total -1.25%
+warm suite wall ms 15723.4 -> 15558.8, forward -1.75% reverse -0.34% total -1.05%
+21stock-a median setup 16.46 queue 0.013 wake 0.083 check 0.78 ms
+21both-a median setup 18.04 queue 0.014 wake 0.083 check 0.78 ms
+21both-b median setup 19.43 queue 0.014 wake 0.078 check 0.78 ms
+21stock-b median setup 16.46 queue 0.012 wake 0.082 check 0.79 ms

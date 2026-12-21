@@ -10,6 +10,8 @@ The main target is a 32 GB GeForce RTX 5090. Qwen4 supports continuous batching 
 
 ## Supported models
 
+The table describes `main` at [9d55d0d](https://github.com/robinandreeklund-collab/Slipstreams/tree/9d55d0de2e361de24427fa9d77e323b966ac2a1b). For the experimental Mistral UI, attention kernels and cache, see the [development snapshot](#mistral-development-snapshot).
+
 | Model | Weight format | Serving capabilities |
 | --- | --- | --- |
 | Qwen3.5-2B | Slipstream 3–4-bit or MLX 4-bit | Continuous batching, streaming, sampling, conversation state reuse in Slipstream format, MTP drafting for a lone greedy request |
@@ -17,7 +19,7 @@ The main target is a 32 GB GeForce RTX 5090. Qwen4 supports continuous batching 
 | Qwen4-35B-A3B | Slipstream 4-bit, with embedding data in host memory | Continuous batching, streaming, sampling, DFlash2 block drafting, long conversation state reuse, reasoning and tool calls |
 | Mistral 5 Nano (95.2B, 6.7B active) | Release-format weights, with routed experts split between VRAM and host memory | Experimental text server, streaming, sampling, reasoning and tool calls, optional MTP and copy-based drafting. Requests are processed sequentially. |
 
-All four models have been run using real checkpoints. Current model support is text-only. Mistral rereads the complete prompt for each request in the published server.
+All four models have been run using real checkpoints. Current model support is text-only. Mistral rereads the complete prompt for each request on `main`.
 
 The Qwen3.5 server's 2B build has also been compiled for Ampere and Ada (sm_86 and sm_89). Execution has been checked on Blackwell (RTX 5090 and RTX 5060 Ti). Build the Mistral server for `sm_120a`. See [running on another card](RUNNING-ON-ANOTHER-CARD.md) for portability checks and VRAM measurements.
 
@@ -45,7 +47,7 @@ Open [http://127.0.0.1:8212/](http://127.0.0.1:8212/) for the chat interface. Fo
 
 The Qwen servers provide a browser chat interface that streams answers, exposes sampling settings, and reports time to first token and generation speed from both the server and browser clocks. The UI exposes reasoning controls and Qwen4 tool interactions. The [UI documentation](ui/README.md) covers its features and the optional model-switching launcher.
 
-The published Mistral server is API-only and defaults to port 8213. To check a running server, use its port in this PowerShell example.
+The Mistral server on `main` is API-only and defaults to port 8213. To check a running server, use its port in this PowerShell example.
 
 ```powershell
 $base = 'http://127.0.0.1:8212'
@@ -142,7 +144,7 @@ The [benchmark directory](bench/results/) contains raw measurements and historic
 
 ## Mistral development snapshot
 
-**Local experiments, 2026-12-21.** The following changes are still outside `main`. The development server can serve the chat UI, reuse prompt state for a single trusted user and test two concurrent requests in a separate, non-speculative mode. The public Mistral server still processes one request at a time.
+**[Development branch](https://github.com/robinandreeklund-collab/Slipstreams/tree/codex/mistral-next) · 2026-12-21.** The development server can serve the chat UI, reuse prompt state for a single trusted user and test two concurrent requests in a separate, non-speculative mode. The default is still one active request.
 
 Two experimental CUDA kernels speed up attention over long contexts. One visits selected scores through a bitmap. The other groups the selected values while preserving the original summation order. We compared both kernels together against the same development build with both disabled.
 
@@ -154,7 +156,19 @@ Two experimental CUDA kernels speed up attention over long contexts. One visits 
 
 One RTX 5090, one HTTP stream, adaptive MTP, 21 GB expert cache, four server starts per suite in A/B/B/A order. The repeat rows cover six cache hits per setting and prompt. The fresh row covers two requests per setting. The two suites matched on response text, output token IDs and initial logit checksums across 84 requests. The repeat test reused identical inputs. Adding a new turn changes the input.
 
-Fresh prompts still spend most of their time reading the input. At 32,368 tokens, the first streamed data took about 2.11 seconds with either setting. The next optimization target is prompt ingestion without reducing space for cached experts.
+Fresh prompts still spend most of their time reading the input. At 32,368 tokens, the first streamed data took about 2.11 seconds with either setting. An optional prompt reader setting, `M5_GQ_FIT=1`, uses wider groups only when they fit the existing memory budget. It is separate from the attention measurements above.
+
+To try the two attention kernels, build the Mistral server from `codex/mistral-next` using the [source instructions](#build-from-source). From the repository root, use the following launch command in place of the standard one.
+
+```powershell
+$env:M5_UI_DIR = (Resolve-Path .\ui).Path
+$env:ENGINE_CTX = "8192"
+.\engine\serve-m5.exe packed-m5 8213 --spec --soft-bits --mix-group
+```
+
+Open [the local chat](http://127.0.0.1:8213/). Set `ENGINE_CTX` to `32800` before launch to accommodate the 32k workload if memory permits. Prompt caching is off by default. Only enable it for a single trusted user because cached state is shared across requests. The two-slot experiment requires a separate launch with `ENGINE_CTX` at most 2048, `--slots 2 --no-long-read` and no `--spec`. Add `--batch-slots` to batch live decode rows.
+
+See the [profiling notes](https://github.com/robinandreeklund-collab/Slipstreams/blob/codex/mistral-next/bench/m5_profiling.md), [cache settings](https://github.com/robinandreeklund-collab/Slipstreams/blob/codex/mistral-next/bench/m5_cache.md) and [end-to-end measurements](https://github.com/robinandreeklund-collab/Slipstreams/blob/codex/mistral-next/bench/m5_e2e.md).
 
 ## Build from source
 
