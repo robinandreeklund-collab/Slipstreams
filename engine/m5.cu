@@ -691,8 +691,10 @@ __global__ void k_pickplace(const float *lg, const float *bias, int *pix, float 
     pick_core(lg, bias, pix, pw, 1); __syncthreads(); place_core(t, li, pix, pw, mEK, ep, fsrc, fdst, fn);
 }
 // The listed experts, from memory of the host that the card sees into their places. Nothing listed: nothing read.
+// --fetch-skip (a measurement of time only, the text is wrong): the listed experts are not brought, their places keep what they held
+__device__ int g_fetch_skip = 0;
 __global__ void k_fetchl(const uint8_t *const *fsrc, uint8_t *const *fdst, const int *fn) {
-    const int n = *fn; const size_t all = (size_t)gridDim.x * blockDim.x, first = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const int n = g_fetch_skip ? 0 : *fn; const size_t all = (size_t)gridDim.x * blockDim.x, first = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     for (int j = 0; j < n; ++j) { const uint4 *s = (const uint4 *)fsrc[j]; uint4 *d = (uint4 *)fdst[j]; for (size_t i = first; i < eBYTES / 16; i += all) d[i] = s[i]; }
 }          // the experts in the order of their index, and their weights
 // h = Q(R(relu2(W1 z))) for every chosen expert: one block per 32 hidden rows (a quantisation group), ET threads a row.
@@ -3350,6 +3352,7 @@ int main(int argc, char **argv) {
         else if (a == "--bench-lin") bench_li = true;
         else if (a == "--bench-window") bench_win = true;
         else if (a == "--bench-fetch") bench_fe = true;
+        else if (a == "--fetch-skip") { const int one = 1; CK(cudaMemcpyToSymbol(g_fetch_skip, &one, sizeof one)); fprintf(stderr, "m5: --fetch-skip: no expert is brought to the card; a measurement of time only, the text is wrong\n"); }
         else if (a == "--no-rows-wait") e.rows_wait = false;
         else if (a == "--lin-pdl") e.lin_pdl = true;
         else if (a == "--head-graph") e.head_graph = true;
