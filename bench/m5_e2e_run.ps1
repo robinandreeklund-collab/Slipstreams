@@ -28,15 +28,26 @@ try {
     if (Test-Path 'bench/results/codex-chat/interactive.flag') {throw 'Reserved for chat'}
     if (Get-Process nvcc,cl -ErrorAction SilentlyContinue) {throw 'Build in progress'}
     $vram=[int](nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits)
-    if ($LASTEXITCODE -ne 0 -or $vram -le 0 -or $vram -ge 2700) {throw 'VRAM preflight'}
+    if ($LASTEXITCODE -ne 0 -or $vram -le 0 -or $vram -ge 2700) {
+        $failure = "$(Get-Date -Format T) VRAM preflight blocked $id (used $vram MiB, required below 2700 MiB)"
+        Write-SlipstreamProgress $failure
+        throw $failure
+    }
     & $bash $lock take $id "M5 E2E $Mode, one local server"
     if ($LASTEXITCODE) {throw 'GPU lock unavailable'}
     try {
         New-Item -ItemType Directory -Path $dir | Out-Null
         Write-SlipstreamProgress "$(Get-Date -Format T) Starting $id"
-        python -I -u bench/m5_e2e_run.py $Mode $dir $Binary $Reference $id 2>&1 |
+        # Windows PowerShell can terminate a redirected native stderr pipeline on
+        # its first line under Stop. Send Python tracebacks through stdout instead.
+        $launch = "import sys,runpy; sys.stderr=sys.stdout; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
+        python -I -u -c $launch bench/m5_e2e_run.py $Mode $dir $Binary $Reference $id 2>&1 |
             Tee-Object "$dir.log" | ForEach-Object {Write-SlipstreamProgress "$_"; Write-Output $_}
-        if ($LASTEXITCODE) {throw "Test failed: $id"}
+        if ($LASTEXITCODE) {
+            $failure = "$(Get-Date -Format T) FAILED $id (exit $LASTEXITCODE), see $dir.log"
+            Write-SlipstreamProgress $failure
+            throw $failure
+        }
         Add-Content "bench/results/queue-day-$(Get-Date -Format yyyy-MM-dd).txt" "$id passed, see $dir.log"
     } finally {
         & $bash $lock free $id
