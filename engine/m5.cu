@@ -2844,7 +2844,7 @@ struct Engine {
             // each row's steps by the token's code against the batch's, where they first part: the query, the weights, the scores, the mask, the output
             attention_rows(B, pos, P, [&](int r) {
                 const int n = pos + r + 1; ++wc_r;
-                std::vector<float> t((size_t)std::max(std::max(n, iH * iD), nD));   // the scores, a query, an output row std::vector<uint8_t> tm(n);
+                std::vector<float> t((size_t)std::max(std::max(n, iH * iD), nD)); std::vector<uint8_t> tm(n);   // t: the scores, a query, an output row
                 if (B.index == 1 && n > aTOPK) {
                     get(t.data(), iqb, iH * iD * 4); if (memcmp(t.data(), &qb[(size_t)r * iH * iD], iH * iD * 4)) ++wc_q;
                     get(t.data(), iwb, iH * 4); if (memcmp(t.data(), &wb[(size_t)r * iH], iH * 4)) ++wc_w;
