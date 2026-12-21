@@ -317,3 +317,14 @@ Båda armarna använder `--spec-fixed 1 --copy-min 0`. Endast B använder `--sho
 Efter godkänd tailfixed körs `bench/m5_e2e_run.ps1 -Mode tailadaptive -Binary <samma server> -Reference <resultatmappen från tailfixed>`. Båda använder `--copy-min 0` så att växling av MTP-fönster är den enda skillnaden mellan lägena för respektive arm. Den adaptiva kontrollen är därför skild från standardprofilen. Behåll samma binär, frågor och mätskript mellan körningarna. Före serverstart kontrolleras referensens manifest och att den har verifierade resultat. Efteråt jämförs varje arm mot motsvarande fast körning med samma minnesgräns, expertplatser, återanvänt prefix och HTTP-signatur. Endast jämförelser inom samma budget används för beslut.
 
 Offline verifierades identiska anropskroppar för 28 par, avvisning av sex ändrade resultatfält och återspelning av 20 standardanrop samt 28 tidigare tailvisible-anrop. Detta mäter testverktygets funktion.
+
+#### Korta faktasvar med fast MTP
+
+[Mätvärden](measurements/m5-2026-12-21/codex-longtail/fixed.txt) i ordningen full A, 16 A, 16 B, full B. Efter tre minuters väntan på ledigt minne inför 16 A avbröts första körningen. Full A bevarades vid återstart efter kontroll av binär, skript, indata, GPU, cache och fönster. Alla 28 anrop matchade inklusive uppvärmning. Alla 24 mätta svar avslutades självmant. Varje arm använde samma 145 verifieringsrundor över sex frågor, alla med bredd två.
+
+| A → B | Första data ms | Synlig text ms | Slut ms | Token/s | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---|
+| Full | 475 → 474 | 684 → 678 | 704 → 697 | 181,3 → 184,7 | 30325 → 30310 | 6438 / 21,52 |
+| 16 GB | 974 → 824 | 1373 → 1228 | 1413 → 1268 | 91,6 → 89,7 | 15444 → 15435 | 1769 / 5,91 |
+
+B med `--short-tail` vann 6/6 till synlig text i 16 GB, med 6–300 ms per fråga. Hämtade expertvikter vid inläsning minskade från 33,53 till 26,07 GB per fråga. Full budget vann 3/6. Mätvärdena gäller en begränsad RTX 5090 och en observation per fall. Behåll standarden inför adaptiv kontroll.
