@@ -649,7 +649,11 @@ struct EP { const uint8_t *p[mEK]; float w[mEK]; };
 // copies from the host's memory. Which place an expert gets changes no number: a place holds the release's bytes.
 struct PlaceTab { int *place, *owner; uint32_t *used, *clock; uint8_t *const *pool, *const *host; unsigned long long *use; int *stat; int ecap, etot; };
 static_assert(eBYTES % 16 == 0, "an expert is fetched in units of 16 bytes");
+// --route-record <file>: every choice that asks the places for an expert, in order (layer * 512 + expert, -1 between
+// rounds of the layer), on the card while the text is written, to the file at the end: for simulating placements
+__device__ int *g_rrec = nullptr; __device__ unsigned long long g_rrec_n = 0, g_rrec_cap = 0;
 __device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn) {
+    if (g_rrec && threadIdx.x == 0) { const unsigned long long at = g_rrec_n; if (at + N + 1 <= g_rrec_cap) { for (int n = 0; n < N; ++n) g_rrec[at + n] = li * mE + pix[n]; g_rrec[at + N] = -1; g_rrec_n = at + N + 1; } }
     __shared__ int miss[mE], mlist[mE]; __shared__ unsigned long long wbest[mE / 32]; __shared__ uint32_t clk; __shared__ unsigned wmask[mE / 32];
     const int tid = threadIdx.x; int *place = t.place + (size_t)li * mE;
     miss[tid] = 0;
@@ -3288,7 +3292,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
-    std::vector<int> prompt; std::string dump, release, mtp_check; double temp = 0, top_p = 1; int top_k = 0; unsigned long long seed = 1; bool stop_end = false, spec = false, no_screen = false, host_head = false; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, bench_win = false, bench_fe = false, round_test = false, row = false, warm = false;
+    std::vector<int> prompt; std::string dump, release, mtp_check; double temp = 0, top_p = 1; int top_k = 0; unsigned long long seed = 1; bool stop_end = false, spec = false, no_screen = false, host_head = false; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, bench_win = false, bench_fe = false; std::string rrec_file, round_test = false, row = false, warm = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
@@ -3352,6 +3356,7 @@ int main(int argc, char **argv) {
         else if (a == "--bench-lin") bench_li = true;
         else if (a == "--bench-window") bench_win = true;
         else if (a == "--bench-fetch") bench_fe = true;
+        else if (a == "--route-record" && i + 1 < argc) rrec_file = argv[++i];
         else if (a == "--fetch-skip") { const int one = 1; CK(cudaMemcpyToSymbol(g_fetch_skip, &one, sizeof one)); fprintf(stderr, "m5: --fetch-skip: no expert is brought to the card; a measurement of time only, the text is wrong\n"); }
         else if (a == "--no-rows-wait") e.rows_wait = false;
         else if (a == "--lin-pdl") e.lin_pdl = true;
@@ -3390,6 +3395,8 @@ int main(int argc, char **argv) {
     e.load(argv[1], release, verify);                        // after the switches: the residual factors depend on --no-bf16
     e.setup((int)prompt.size() + std::max(greedy, 0) + (mtp_check.empty() ? 0 : e.mtp_depth + 1) + (spec ? bVR + 2 : 0)); if (spec) warm = true; if (e.mtp_on && !no_screen) e.scr_on = true; if (e.scr_on) e.screen_make(); if (warm) e.warm_graphs();
     if (!mtp_check.empty()) { e.mtp_check(prompt, mtp_check); e.use_write(); return 0; }
+    int *rrec_d = nullptr; const unsigned long long rrec_cap = 12ull << 20;
+    if (!rrec_file.empty()) { CK(cudaMalloc((void **)&rrec_d, rrec_cap * sizeof(int))); CK(cudaMemcpyToSymbol(g_rrec, &rrec_d, sizeof rrec_d)); CK(cudaMemcpyToSymbol(g_rrec_cap, &rrec_cap, sizeof rrec_cap)); }
     const auto t1 = std::chrono::steady_clock::now();
     if (spec && (!e.mtp_loaded || !e.scr_on || !dump.empty() || all_logits || round_test || e.pick_card)) die("--spec: needs --mtp, the screened head, the host's pick; no --dump, --all-logits, --round-test, --card-pick");
     if (round_test) e.round_test(prompt, dump); else if (spec) { e.spec_reset(); e.spec_read(prompt); } else e.forward(prompt, dump, all_logits);
@@ -3493,6 +3500,11 @@ int main(int argc, char **argv) {
     if (e.timing) { static const char *nm[Engine::T_N] = {"gdp, out and write", "gdp, six products in", "gdp, state", "attention", "dense ffn", "router and projections", "experts to the card", "expert products, in", "expert products, out", "shared expert", "head", "rest"}; double all = 0; for (const double v : e.tsum) all += v;
         for (int c = 0; c < Engine::T_N; ++c) fprintf(stderr, "m5: %-24s %8.3f s  %5.1f %%  %7.2f ms a token\n", nm[c], e.tsum[c], 100 * e.tsum[c] / all, 1e3 * e.tsum[c] / e.n_seen); }
     e.use_write(); e.place_check_all(); e.gdp_record_write(); e.router_record_write();
+    if (rrec_d) {
+        CK(cudaDeviceSynchronize()); unsigned long long n = 0; CK(cudaMemcpyFromSymbol(&n, g_rrec_n, sizeof n)); std::vector<int> h(n); if (n) CK(cudaMemcpy(h.data(), rrec_d, n * sizeof(int), cudaMemcpyDeviceToHost));
+        FILE *f = fopen(rrec_file.c_str(), "wb"); if (!f) die("--route-record: cannot write %s", rrec_file.c_str()); fwrite(h.data(), sizeof(int), n, f); fclose(f);
+        fprintf(stderr, "m5: --route-record: %llu entries to %s%s\n", n, rrec_file.c_str(), n + 41 > rrec_cap ? " (FULL: the record stops early)" : "");
+    }
     if (!out.empty() && e.ehit + e.emiss > hit_p + miss_p) fprintf(stderr, "m5: the written tokens, by the host: %lld experts chosen, %lld brought to the card (%.2f a token)\n", e.ehit + e.emiss - hit_p - miss_p, e.emiss - miss_p, (double)(e.emiss - miss_p) / out.size());
     if (e.nfork) fprintf(stderr, "m5: %lld layers of experts issued on the side stream\n", e.nfork);
     if (e.nseam) fprintf(stderr, "m5: the places crossed between the card and the host %lld times, %.0f us each\n", e.nseam, 1e6 * e.tseam / e.nseam);
