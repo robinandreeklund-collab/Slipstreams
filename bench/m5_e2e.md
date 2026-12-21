@@ -305,3 +305,9 @@ Första data och genereringstakt avser medel för sex frågor. Endast redigerad 
 | 16 GB | 1017 → 843 | 88,33 → 90,17 | 32425 → 31362 | 40911 → 39383 | 15489 → 15768 | 1769 / 5,91 |
 
 B vann 5/6 till stopp i varje profil. Vid 16 GB minskade experthämtningar under inläsning från 33,60 till 26,72 GB i snitt. Under generering gick samma räknare från 1321,58 till 1310,79 GB och verifieringsrundor från 2668 till 2785. Vid full budget startade redigerad prosa inom en millisekund för båda varianterna. Tidsvinsten till synlig text kom under genereringen. En enda avslutad fråga och adaptiva fönster gör att resultatet inte räcker för aktivering. Nästa kontroll håller utkastarens fönster fast och använder kortare svarsuppgifter med samma längd på indata. Ingen ändrad standard.
+
+#### Fast MTP-fönster för korta svar
+
+Kör `bench/m5_e2e_run.ps1 -Mode tailfixed -Binary <sökväg>`. Samma VRAM-gränser, expertplatser och ordning som tailvisible. [Sex läsförståelsefrågor](measurements/m5-2026-12-21/codex-longtail/short-answers.json) har samma längder som tidigare och ber om korta faktasvar. Frågorna skiljer sig från föregående test, så jämför endast A mot B inom profilen. För att isolera skillnaden mellan adaptiv och fast MTP behöver även adaptiv MTP köras på dessa nya frågor.
+
+Båda armarna använder `--spec-fixed 1 --copy-min 0`. Endast B använder `--short-tail`. Kontrollera identiska token, logits, återanvänt prefix och antal verifieringsrundor per fönsterbredd. Räkneverken visar fördelningen av fönster, inte ordningen på enskilda rundor. Förkontrollen använder 6438 och 1769 platser. Ett test med syntetiska loggrader avvisade felaktig fördelning, fel totalsumma, kopiering och bredd fyra. Inga prestandaslutsatser från dessa kontroller.

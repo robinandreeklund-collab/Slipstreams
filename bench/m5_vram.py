@@ -9,6 +9,10 @@ from pathlib import Path
 TAIL_QUESTIONS = Path(__file__).parent / 'measurements/m5-2026-12-21/codex-longtail/questions.json'
 
 
+def tail_questions(fixed):
+    return TAIL_QUESTIONS.with_name('short-answers.json') if fixed else TAIL_QUESTIONS
+
+
 def tail_budget(label):
     return '6.0' if label.startswith('16-') else '21.6'
 
@@ -22,16 +26,34 @@ def check_capacity(log, label):
         raise ValueError(f'{label}: expected {expected} expert slots, got {actual}')
 
 
-def tail_settings(env, flags, label):
+def tail_settings(env, flags, label, fixed=False):
     env.update(M5_PROFILE='short', ENGINE_STAMPS='1', M5_REPEAT_CACHE='1',
                M5_APPEND_CACHE='1', M5_PREFIX_ANCHOR='1', M5_BRANCH_CACHE='1', M5_TWO_ANCHORS='1')
+    if fixed:
+        flags.extend(['--spec-fixed', '1', '--copy-min', '0'])
     if label.endswith('-b'):
         flags.append('--short-tail')
     return ['--expert-cache-gb', tail_budget(label)]
 
 
-def run_tail(root, label, api, labels):
-    cases = json.loads(TAIL_QUESTIONS.read_text(encoding='utf8'))
+FIXED_LENGTHS = dict(dialog=193, dialogedit=195, prose=219, proseedit=217,
+                     struct=245, structedit=245)
+
+
+def check_windows(log, label, results, refs):
+    windows = {key: (int(total), tuple(map(int, counts.split(',')))) for key, total, counts in
+               re.findall(r'\[serve\] (\S+): (\d+) rounds, .*?windows of 1, 2, 4: (\d+, \d+, \d+); the copy 0 rounds;', log)}
+    for r in results:
+        name = r['case']
+        total, counts = windows.get(r['id'], (0, (0, 0, 0)))
+        if (counts[2] or not counts[1] or sum(counts) != total or
+                refs.setdefault(name, counts) != counts):
+            raise ValueError(f'Unexpected MTP schedule {label} {name}')
+
+
+def run_tail(root, label, api, labels, fixed=False):
+    title = 'Fast MTP' if fixed else 'Synlig text'
+    cases = json.loads(tail_questions(fixed).read_text(encoding='utf8'))
     for i, (name, prompt) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
             raise RuntimeError('Chat reserved')
@@ -40,15 +62,17 @@ def run_tail(root, label, api, labels):
         with (root/(label+'.jsonl')).open('a') as log:
             print(json.dumps(dict(r, case=name)), file=log)
         u = r['usage']
-        print(f"Fas 3/5 Synlig text | Steg 3/4 HTTP {labels.index(label)*len(cases)+i}/{len(labels)*len(cases)}"
+        print(f"Fas 3/5 {title} | Steg 3/4 HTTP {labels.index(label)*len(cases)+i}/{len(labels)*len(cases)}"
               f" | {label} {name} {u['completion_tokens']} token {u['tokens_per_second']} tok/s"
               f" first={r['first']:.1f} ms text={r['first_visible']} stop={r['finish']}", flush=True)
-        check_tail(r, name)
+        check_tail(r, name, fixed)
 
 
-def check_tail(r, name):
+def check_tail(r, name, fixed=False):
     u = r['usage']
     n = u['prompt_tokens']
+    if fixed and name != 'warm' and n != FIXED_LENGTHS[name]:
+        raise ValueError(f'{name} prompt length changed')
     expected = 128 if name.endswith('edit') else 0
     if name != 'warm' and not (193 <= n <= 255 and n % 2):
         raise ValueError(f'{name} does not exercise tail grouping')
@@ -87,12 +111,13 @@ def run(root,source,label,api,labels):
             print(json.dumps(dict(r,case=case)),file=f)
         print(f"Fas 3/5 VRAM | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
 
-def summarize(root,api,labels,tail=False):
+def summarize(root,api,labels,tail=False,fixed=False):
     def rows(name):
         return [json.loads(x) for x in (root/name).read_text().splitlines()]
     stats=rows('measurements.jsonl')
     if [x['arm'] for x in stats]!=labels: raise ValueError('Incomplete run')
     refs={};out=[]
+    window_refs = {}
     for arm in stats:
         label=arm['arm']
         log=(root/(label+'.stderr')).read_text(errors='replace')
@@ -102,13 +127,15 @@ def summarize(root,api,labels,tail=False):
         results=rows(label+'.jsonl')
         if tail:
             check_capacity(log, label)
-            names = [name for name, _ in json.loads(TAIL_QUESTIONS.read_text(encoding='utf8'))]
+            names = [name for name, _ in json.loads(tail_questions(fixed).read_text(encoding='utf8'))]
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             if ('--short-tail' in arm['flags']) != label.endswith('-b'):
                 raise ValueError('Unexpected tail flag')
+            if fixed:
+                check_windows(log, label, results, window_refs)
             for r in results:
-                check_tail(r, r['case'])
+                check_tail(r, r['case'], fixed)
         elif len(results)!=5 or {r['case'] for r in results}!={'warm','conv','prose','struct','32k'}: raise ValueError('Missing case')
         for r in results:
             e=events[r['id']]
