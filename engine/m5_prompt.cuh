@@ -70,7 +70,7 @@ __global__ void __launch_bounds__(128) k_gdp_coef(const float *cv, const float *
 }
 // The walk: a block per (head, VB rows of the state), 128 threads. A lane has one row and KP of its columns in registers for
 // the whole piece. The next group is asked for before this one is worked on.
-template <int VB, int FEED = 0>   // FEED = 1, for a test only: the next group is never fetched, the first one's keys, scalars and values serve every group
+template <int VB, int FEED = 0, bool STATIC_OUT = false>   // FEED = 1, for a test only: the next group is never fetched, the first one's keys, scalars and values serve every group
 __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, const GdCo *co, float *out, float oscale, int bf, int P) {
     constexpr int SD = 32 / VB, KP = gK / (4 * SD), KQ = KP / 4, NV = (pST * VB + 127) / 128, NC = (int)(sizeof(GdCo) / 16), NCT = (NC + 127) / 128;
     static_assert(32 % VB == 0 && gV % VB == 0 && KP % 4 == 0, "rows a block");
@@ -136,9 +136,15 @@ __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, con
             }
             e[i] = C.w[i] * d;
         }
-        if (lane < VB)
+        if constexpr (STATIC_OUT) {
+            // Fixed indices keep y in registers. Warp ownership and arithmetic are unchanged.
+            #pragma unroll
+            for (int p = 0; p < pG; ++p) if (lane < VB && w == (p & 3) && m * pG + p < P)
+                out[(size_t)(m * pG + p) * gOUT + h * gV + u0 + v] = bf16r(y[pST + p] * oscale, bf);
+        } else if (lane < VB) {
             #pragma unroll
             for (int p = w; p < pG; p += 4) if (m * pG + p < P) out[(size_t)(m * pG + p) * gOUT + h * gV + u0 + v] = bf16r(y[pST + p] * oscale, bf);
+        }
         const float pe = C.pe;
         #pragma unroll
         for (int q = 0; q < KQ; ++q) { r[q].x *= pe; r[q].y *= pe; r[q].z *= pe; r[q].w *= pe; }
@@ -155,11 +161,11 @@ __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, con
 // P positions from the state S, in stretches of at most PW so the scalars' room stays small (10 KB a position).
 constexpr int PW = 4096;
 inline size_t gdp_coefs(int P) { return (size_t)((std::min(P, PW) + pG - 1) / pG) * gH; }
-template <int VB, int FEED = 0>
+template <int VB, int FEED = 0, bool STATIC_OUT = false>
 void gdp_prompt(float *S, const float *cv, const float *decay, const float *beta, const float *alog, const float *dtb, GdCo *co, float *out, float oscale, int bf, int P, cudaStream_t sm) {
     for (int a = 0; a < P; a += PW) {
         const int n = std::min(PW, P - a); const float *c = cv + (size_t)a * gC;
         k_gdp_coef<<<dim3(gH, (n + pG - 1) / pG), 128, 0, sm>>>(c, decay + (size_t)a * gH, beta + (size_t)a * gH * gHH, alog, dtb, co, n);
-        k_gdp_walk<VB, FEED><<<gH * gV / VB, 128, 0, sm>>>(S, c, co, out + (size_t)a * gOUT, oscale, bf, n);
+        k_gdp_walk<VB, FEED, STATIC_OUT><<<gH * gV / VB, 128, 0, sm>>>(S, c, co, out + (size_t)a * gOUT, oscale, bf, n);
     }
 }
