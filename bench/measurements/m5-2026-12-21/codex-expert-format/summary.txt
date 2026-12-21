@@ -1,0 +1,21 @@
+W1 W2 paired_rows_GB padded_GB savings_pct_vs_native_with_paired_rows output_error
+native native 49.627 49.627 0.00
+native t4 48.213 48.213 2.85 output_rel_pct 4.60 [4.22,5.06] n=3
+native t3p5 45.294 45.294 8.73 output_rel_pct 6.55 [6.07,7.22] n=3
+native t3 42.375 42.375 14.61 output_rel_pct 9.37 [8.61,10.26] n=3
+t4 native 48.411 56.195 2.45 output_rel_pct 6.03 [5.07,7.03] n=3
+t4 t4 46.997 54.782 5.30 output_rel_pct 7.61 [6.61,8.36] n=3
+t4 t3p5 44.078 51.863 11.18 output_rel_pct 8.96 [7.96,9.51] n=3
+t4 t3 41.159 48.943 17.06 output_rel_pct 11.19 [10.07,11.87] n=3
+t3p5 native 45.492 52.303 8.33 output_rel_pct 8.47 [7.20,9.83] n=3
+t3p5 t4 44.078 50.890 11.18 output_rel_pct 9.65 [8.37,10.82] n=3
+t3p5 t3p5 41.159 47.970 17.06 output_rel_pct 10.75 [9.46,11.71] n=3
+t3p5 t3 38.240 45.051 22.95 output_rel_pct 12.72 [11.37,13.56] n=3
+t3 native 42.572 48.411 14.22 output_rel_pct 12.07 [10.30,13.91] n=3
+t3 t4 41.159 46.997 17.06 output_rel_pct 12.95 [11.18,14.61] n=3
+t3 t3p5 38.240 44.078 22.95 output_rel_pct 13.78 [12.07,15.27] n=3
+t3 t3 35.320 41.159 28.83 output_rel_pct 15.37 [13.58,16.67] n=3
+
+2 bits packed blocks 27681 of 30720 scale bytes 2581089 original 7864320 expert savings pct 3.952
+3 bits packed blocks 27968 of 30720 scale bytes 3421248 original 7864320 expert savings pct 3.323
+4 bits packed blocks 28456 of 30720 scale bytes 4254248 original 7864320 expert savings pct 2.700
