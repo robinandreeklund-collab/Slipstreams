@@ -74,12 +74,12 @@ def main():
             if (ROOT.parent/'codex-chat'/'interactive.flag').exists(): raise RuntimeError('Chat reserved')
             current = memory()
             if current<=0: raise RuntimeError('Invalid VRAM')
-            if current < 2500:
+            if current < 2700:
                 break
             waited.append(current)
             elapsed = time.monotonic() - wait_start
             if elapsed - (last_wait_report - wait_start) >= 30:
-                print(f'{label}: waiting for GPU memory below 2500 MiB; current={current} MiB elapsed={elapsed:.0f}s', flush=True)
+                print(f'{label}: waiting for GPU memory below 2700 MiB; current={current} MiB elapsed={elapsed:.0f}s', flush=True)
                 last_wait_report = time.monotonic()
             if elapsed >= 180:
                 raise TimeoutError(f'GPU memory remained at {current} MiB after waiting 3 minutes')

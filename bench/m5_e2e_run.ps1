@@ -28,7 +28,7 @@ try {
     if (Test-Path 'bench/results/codex-chat/interactive.flag') {throw 'Reserved for chat'}
     if (Get-Process nvcc,cl -ErrorAction SilentlyContinue) {throw 'Build in progress'}
     $vram=[int](nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits)
-    if ($LASTEXITCODE -ne 0 -or $vram -le 0 -or $vram -ge 2500) {throw 'VRAM preflight'}
+    if ($LASTEXITCODE -ne 0 -or $vram -le 0 -or $vram -ge 2700) {throw 'VRAM preflight'}
     & $bash $lock take $id "M5 E2E $Mode, one local server"
     if ($LASTEXITCODE) {throw 'GPU lock unavailable'}
     try {

@@ -97,7 +97,7 @@ En fristående kontroll med ett fast utkast (codex-residency1, 72 anrop) mätte 
 
 ## Upprepa och granska
 
-Från den separata utvecklingskopian, med ett serverbygge som innehåller mätpunkterna. Skriptet hämtar GPU-låset, kräver under 2 500 MiB vid start, använder port 8298 och avbryter sin egen server över 31 300 MiB. Varje körning får en ny katalog. Använd -Binary för att ange ett nytt bygge och -Reference för att ange den matchande kapacitetsmappen vid webbläsartest.
+Från den separata utvecklingskopian, med ett serverbygge som innehåller mätpunkterna. Skriptet hämtar GPU-låset, kräver under 2 700 MiB vid start, använder port 8298 och avbryter sin egen server över 31 300 MiB. Varje körning får en ny katalog. Använd -Binary för att ange ett nytt bygge och -Reference för att ange den matchande kapacitetsmappen vid webbläsartest.
 
     ./bench/m5_e2e_run.ps1 -Mode capacity
     ./bench/m5_e2e_run.ps1 -Mode overhead
