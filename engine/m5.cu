@@ -601,10 +601,15 @@ constexpr int ET = 8;                                        // threads a hidden
 // order) * M5_ESCALE. A block of mE threads a position. sorted = 0 (the check): ix, wt in the order of the keys, as the
 // host has them before it sorts, and wt[mEK..] the chosen experts' scores, which tell a differing exp from a differing
 // sum. sorted = 1: in the order of the experts' index, the order the reference adds them in.
+// g_pick_probe (--bench only, a measure of time: the choice is not the release's): 1 the sigmoid in float, 2 no rounds
+// (the first ten taken), 3 both
+__device__ int g_pick_probe = 0;
 __device__ __forceinline__ void pick_core(const float *lg, const float *bias, int *ix, float *wt, int sorted) {
     __shared__ float score[mE], wk[mE / 32]; __shared__ int wi[mE / 32], sel[mEK];
     const int e = threadIdx.x; lg += (size_t)blockIdx.x * mE; ix += blockIdx.x * mEK; wt += blockIdx.x * mEK;
-    const float sc = sigm(lg[e]); score[e] = sc; const float key = bias ? sc + bias[e] : sc; bool taken = false;
+    const int probe = g_pick_probe;
+    const float sc = probe & 1 ? 1.0f / (1.0f + __expf(-lg[e])) : sigm(lg[e]); score[e] = sc; const float key = bias ? sc + bias[e] : sc; bool taken = false;
+    if (probe & 2) { if (e < mEK) sel[e] = e; __syncthreads(); } else
     // mEK rounds of the largest key that is left, of equal keys the lower index: the order the host's sort gives. (A
     // rank counted by every thread over all the keys was 262,144 comparisons in one block, most of this kernel's time.)
     for (int r = 0; r < mEK; ++r) {
@@ -3049,6 +3054,11 @@ struct Engine {
         bench1("small: a norm (k_rms)", 129, tsmall, [&] { k_rms<<<1, BT, 0, sm>>>(x, G->norm_a, x, nD, eps, bf); });
         if (M) {                                             // the card's own choosing and placing (--card-experts), each by itself
             bench1("small: the card's choice (k_pick)", nM, tsmall, [&] { k_pick<<<1, mE, 0, sm>>>(drc, M->dbias, dpix, dpw, 1); });
+            {   // where k_pick's time goes (time only): the sigmoid in float, no rounds, both
+                const char *pn[4] = {"", "small: k_pick, sigmoid in float", "small: k_pick, no rounds", "small: k_pick, neither"}; double tp = 0;
+                for (int pr = 1; pr < 4; ++pr) { CK(cudaMemcpyToSymbol(g_pick_probe, &pr, sizeof pr)); bench1(pn[pr], nM, tp, [&] { k_pick<<<1, mE, 0, sm>>>(drc, M->dbias, dpix, dpw, 1); }); }
+                const int zero = 0; CK(cudaMemcpyToSymbol(g_pick_probe, &zero, sizeof zero));
+            }
             {   // the warp's choice against the block's on many rows of logits, spread and with many equal, both orders; then its time
                 const int NR = 4096; std::vector<float> h((size_t)NR * mE); uint32_t q = 777u;
                 for (int i = 0; i < NR * mE; ++i) { q = q * 1664525u + 1013904223u; const int v = (int)(q >> 8) - (1 << 23); h[i] = (i / mE) % 2 ? (float)(v >> 20) * 0.25f : (float)v * 1e-6f; }
