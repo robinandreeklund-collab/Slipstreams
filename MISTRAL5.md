@@ -694,9 +694,9 @@ each is a new draw, none moves away from the others.
 Build (the flags of `<packed>/m5-dims.txt`; the server is a program of its own):
 
     nvcc -O3 -std=c++17 -arch=sm_120 -fmad=false -DM5_FLOAT_SUMS <flags> -I engine -o m5.exe engine\m5.cu
-    nvcc -O3 -std=c++17 -arch=sm_120 -fmad=false -DM5_FLOAT_SUMS <flags> -I engine -o serve-m5.exe -lws2_32 engine\serve_m5.cu
+    nvcc -O3 -std=c++17 -gencode arch=compute_120a,code=sm_120a -fmad=false -DM5_FLOAT_SUMS <flags> -I engine -o serve-m5.exe -lws2_32 engine\serve_m5.cu
 
-A server that holds the long read (`--long-read`) needs `-gencode arch=compute_120a,code=sm_120a` in place of `-arch=sm_120`.
+The server is built for `compute_120a`/`sm_120a`, not `-arch=sm_120`: its reading of long prompts needs that target.
 
 Serve on 127.0.0.1, port 8213 unless another is given; `ENGINE_CTX` is the context in tokens (8,192 unless set):
 
@@ -1071,3 +1071,19 @@ four rows on another text): its number is not one for the present code.
 `--spec-record`, `--spec-log`, `--pause-test`, `--mtp-check`, `--round-test`, `--pick-check`, `--place-check`, `--place-clock`
 and the `--bench` family. **Tried, not quicker, left off:** `--exp-v2`, `--exp-group`, `--exp-tile`, `--pick-warp`,
 `--pick-two`, `--draft-skip`.
+
+## A prompt in wide pieces (`engine/m5_prompt*.cuh`, 2026-12-21)
+
+The server reads a prompt of 384 tokens or more in pieces of up to 16,384 positions, layer by layer. (`--long-read <n>`:
+from n tokens. `--no-long-read`: every prompt by the token path, a token or a batch at a time.) While it reads, it borrows
+expert places from the card for its buffers and brings every expert that has no place through two of them, one filled
+while the other is in use. The places are then left empty and filled again as experts are chosen.
+
+**What it is equal to.** Itself, bit for bit, whatever the size of its pieces. Not the token path: the sums are taken in
+another order, so the two differ by the model's own rounding noise. Over the 2,645 tokens the first choice is the same at
+2,597 to 2,600 positions, 98.19 to 98.30 %, mean KLD 0.0061 to 0.0071; independent runs of the reference agree with each
+other at 98.19 to 98.30 %, 0.0060 to 0.0084 ("The rule for a build"). A reply after it can therefore differ from one after
+`--no-long-read`, a word here and there. With and without `--spec` it is the same reply.
+
+**The card's memory.** The places leave `ENGINE_MEMFLOOR` MB (2200) of the card unused, counted with every program on it
+as the driver counts it. What other programs take after the start is not followed.
