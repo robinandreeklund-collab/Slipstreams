@@ -220,3 +220,21 @@ Första data kom tidigare i 16/17 fall vid 16 GB och 4/17 vid full budget. Behå
 | 16 GB A → B | 1489 → 1166 | 7087 → 6840 | 92,4 → 91,1 | 15546 → 15431 | 2001 platser, 6,69 GB |
 
 Medel per anrop utan uppvärmning. Vid 16 GB vann B 8/8 till första data och 7/8 på total tid. Hela svaret gick från 8123 till 7852 ms för nya frågor och från 6051 till 5828 ms för redigeringar. Logiska expertöverföringar sjönk under inläsning från 53,45 till 37,94 GB men ökade under generering från 173,00 till 178,43 GB. Vid full budget vann B bara 1/8 på total tid. Nya frågor gick från 4022 till 4159 ms och redigeringar från 2992 till 3103 ms. Detta gäller fyra utvalda prefix ur samma text med många små restgrupper och en körning per variant. Pröva oberoende dialog, prosa och strukturerad text i båda profilerna innan eventuell aktivering vid 16 GB. Ingen standardändring.
+
+### Oberoende chattfrågor och synlig svarstext
+
+[Sex nya frågor och tre redigeringar](measurements/m5-2026-12-21/codex-independent/questions.json), samma A/B-binär och cachetak som föregående försök. Använd en användarfråga per anrop, låg resonemangsnivå, streaming och temperatur noll. Redigeringarna återanvände 128 token. [Första serien](measurements/m5-2026-12-21/codex-independent/short.txt) kördes i ordningen full B, 16 B, 16 A, full A. Alla 40 anrop inklusive fyra uppvärmningar matchade på indata, textkanaler, tokenantal, utdata-ID, första logitvärden och avslut. Samtliga nio frågor per process stannade vid 512 token med enbart resonemang. Medelvärdena gäller därför tiden till första data och till tokenstoppet. De mäter inte färdiga svar.
+
+| Profil | Första data ms | Till 512 token ms | Token/s | Topp MiB | Expertcache |
+|---|---:|---:|---:|---:|---|
+| Full A → B | 502 → 492 | 3494 → 3573 | 170,4 → 165,4 | 30499 → 30500 | 6699 platser, 22,39 GB |
+| 16 GB A → B | 999 → 808 | 6385 → 6240 | 94,6 → 93,8 | 15524 → 15534 | 2001 platser, 6,69 GB |
+
+B vann 9/9 till tokenstoppet vid 16 GB och 0/9 vid full budget. [Dialoguppföljning](measurements/m5-2026-12-21/codex-independent/visible.txt) med samma uppvärmning och dialog1, max 4096 token, ordning full A, 16 A, 16 B, full B. Ett första försök avbröts efter fel i omräkningen av minnesreserven i testskriptet och ingår inte. Efter rättning verifierades samma reserv som i standardtestet. 8/8 matchade, inklusive fyra uppvärmningar. Alla fyra dialogkörningar matchade även tidigare kontrollvärden för de första 512 token och avslutade självmant efter 1187 token.
+
+| Profil | Första data ms | Första svarstext ms | Hela svaret ms | Token/s | Topp MiB | Cache GB |
+|---|---:|---:|---:|---:|---:|---:|
+| Full A → B | 341 → 319 | 4734 → 4667 | 6413 → 6266 | 195,0 → 199,2 | 30319 → 30315 | 22,39 |
+| 16 GB A → B | 786 → 593 | 8684 → 8462 | 12387 → 12088 | 102,0 → 102,9 | 15345 → 15340 | 6,69 |
+
+Första svarstext avser innehåll i HTTP-strömmen. En enda komplett dialog per variant räcker inte för en generell slutsats. Nästa steg är ett avstängt tillval för sista gruppen med verifiering av gränslängder, redigeringar och tillägg innan aktivering i 16 GB-profilen. Full profil behåller referensen.

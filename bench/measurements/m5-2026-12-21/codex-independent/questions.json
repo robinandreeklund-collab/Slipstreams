@@ -1,0 +1,42 @@
+[
+  [
+    "warm",
+    "Write a poem about snow."
+  ],
+  [
+    "dialog1",
+    "I am joining a neighborhood repair cafe as a volunteer. I can mend clothes and teach basic bicycle maintenance. The first meeting is this Saturday and I do not know anyone yet. How should I introduce myself, find a useful role and make visitors feel welcome? Give me a practical plan in about 300 words. I would also appreciate a few suggestions for starting conversations with visitors who are hesitant to explain what went wrong. Please include specific examples."
+  ],
+  [
+    "prose1",
+    "Write a quiet short story about a night train that stops beside a field of sunflowers. The conductor discovers a hand drawn map under a seat. Tell it in the first person from the point of view of the passenger who left it there. Use concrete sensory details and an unexpected ending. Aim for 350 words. Make the narrator someone who has been away for many years. Include a detail about a broken watch and a conversation overheard in the dining car."
+  ],
+  [
+    "struct1",
+    "Return a JSON array containing eight fictional library events. For each event include title, weekday, start_time, duration_minutes, audience and materials. Use at least three different rooms and include the room field in every object. Avoid overlapping events in the same room. Return only valid JSON with no markdown. Choose events covering different interests, including astronomy, local history, music, painting and robotics. Make the materials lists specific and useful to the organizer."
+  ],
+  [
+    "dialog2",
+    "We have a community garden with six raised beds, a narrow path and a shed. Our group includes three experienced gardeners, five beginners and a family with young children. We meet on Wednesday evenings and Saturday mornings. The soil dries quickly in summer. The nearest tap is across a busy path, and the wheelbarrow has a flat tire. Nobody wants to be the permanent coordinator. We have permission to put up a noticeboard but cannot attach anything to the fence. Two members are worried that their work will go unnoticed. How would you organize the next month so the garden stays productive and people feel comfortable asking for help? Include a sample rota, an opening message to the group and one way to resolve disagreement about what to plant. Keep the plan realistic for people who can only come once a week. We are especially interested in growing herbs for a nearby kitchen and would like a simple way to track how much food we donate. Assume that the only tools available are a spade, two watering cans, a rake and a notebook. Please explain which tasks can wait until next month."
+  ],
+  [
+    "dialog2edit",
+    "We have a community garden with six raised beds, a narrow path and a shed. Our group includes three experienced gardeners, five beginners and a family with young children. We meet on Wednesday evenings and Saturday mornings. The soil dries quickly in summer. The nearest tap is across a busy path, and the wheelbarrow has a flat tire. Nobody wants to be the permanent coordinator. We have permission to put up a noticeboard but cannot attach anything to the fence. Two members are worried that their work will go unnoticed. How would you organize the next month so the garden stays productive and people feel comfortable asking for help? Include a sample rota, an opening message to the group and one way to resolve disagreement about what to plant. Keep the plan realistic for people who can only come once a week. We are especially interested in growing herbs for a nearby kitchen and would like a simple way to track how much food we donate. Assume that the only tools available are a spade, two watering cans, a rake and a notebook. Make all names and places fictional."
+  ],
+  [
+    "prose2",
+    "Write a literary scene set in a coastal town during the last hour before the old lighthouse is automated. A mechanic is there to install the new control box. The keeper has spent forty years recording the weather by hand and has never missed an entry. Their conversation starts with a missing screwdriver and ends with a question neither of them can answer. A supply boat is late, the radio works only when someone holds the aerial, and a box of letters has been left outside in the rain. Use the sounds of the machinery and the changing weather to mark the passage of time. Keep the dialogue natural and let the reader discover the relationship between the two characters through small gestures. Write in close third person from the perspective of the mechanic. Do not explain the symbolism or add a title. Aim for about four hundred words. The town is preparing for an annual festival, and the distant sound of a brass band practicing the same phrase should appear twice. Give each character a distinct way of speaking. End the scene with a physical action that changes the way the room looks."
+  ],
+  [
+    "prose2edit",
+    "Write a literary scene set in a coastal town during the last hour before the old lighthouse is automated. A mechanic is there to install the new control box. The keeper has spent forty years recording the weather by hand and has never missed an entry. Their conversation starts with a missing screwdriver and ends with a question neither of them can answer. A supply boat is late, the radio works only when someone holds the aerial, and a box of letters has been left outside in the rain. Use the sounds of the machinery and the changing weather to mark the passage of time. Keep the dialogue natural and let the reader discover the relationship between the two characters through small gestures. Write in close third person from the perspective of the mechanic. Do not explain the symbolism or add a title. Aim for about four hundred words. The town is preparing for an annual festival, and the distant sound of a brass band practicing the same phrase should appear twice. Give each character a distinct way of speaking. Make all names and places fictional."
+  ],
+  [
+    "struct2",
+    "Build a JSON document for a fictional museum that is planning a weekend of demonstrations. Include a top level name, a list of rooms and a schedule of nine events. Each room must have a unique short identifier, a public name, a positive integer capacity and a boolean indicating whether it has step free access. Each event must contain a title, a room identifier, a day, a start time, a duration in minutes, the name of the presenter and a list of required equipment. The museum opens at ten in the morning and closes at five in the afternoon on both days. No events in the same room may overlap. Leave at least fifteen minutes for setup between consecutive events in one room. Include a mix of activities for children and adults. Use a consistent convention for all identifiers and write times in twenty four hour format. Output valid JSON only. Make sure at least two workshops use reusable materials and one demonstration involves a musical instrument. Add an audience field to each event and include a short description of what participants will learn. Give the museum a memorable name and make the collection focus on local craft traditions."
+  ],
+  [
+    "struct2edit",
+    "Build a JSON document for a fictional museum that is planning a weekend of demonstrations. Include a top level name, a list of rooms and a schedule of nine events. Each room must have a unique short identifier, a public name, a positive integer capacity and a boolean indicating whether it has step free access. Each event must contain a title, a room identifier, a day, a start time, a duration in minutes, the name of the presenter and a list of required equipment. The museum opens at ten in the morning and closes at five in the afternoon on both days. No events in the same room may overlap. Leave at least fifteen minutes for setup between consecutive events in one room. Include a mix of activities for children and adults. Use a consistent convention for all identifiers and write times in twenty four hour format. Output valid JSON only. Make sure at least two workshops use reusable materials and one demonstration involves a musical instrument. Add an audience field to each event and include a short description of what participants will learn. Make all names and places fictional."
+  ]
+]

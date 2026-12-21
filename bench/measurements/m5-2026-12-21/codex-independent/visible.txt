@@ -1,0 +1,5 @@
+arm case first_ms visible_ms wall_ms decode_tps tokens finish peak_MiB cache_GB experts
+full-a dialog1 340.8 4734.3 6412.8 195.0 1187 stop 30319 22.39 6699
+16-a dialog1 786.0 8683.9 12387.0 102.0 1187 stop 15345 6.69 2001
+16-b dialog1 592.9 8462.2 12087.5 102.9 1187 stop 15340 6.69 2001
+full-b dialog1 319.4 4666.6 6266.2 199.2 1187 stop 30315 22.39 6699
