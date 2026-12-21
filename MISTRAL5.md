@@ -2,7 +2,8 @@
 
 Model: `mistralai/NemoChonk-Nano-95B-A7B-Preview`, revision `9cd610c3f4de49ebdaed5ca745acee74757713d6`
 (95.2B parameters, 6.7B active a token; 63.3 GB in four shards; Mistral 5 Ecosystem Open-Weight License).
-State of 2026-12-19. Nothing here is a speed claim: this version exists to be right.
+State of 2026-12-21. The sections below are a log in the order of the work: each says what was true at its date, and a
+later one may replace it. "What is there" and "Commands" are kept current.
 
 ## What is there
 
@@ -12,11 +13,14 @@ State of 2026-12-19. Nothing here is a speed claim: this version exists to be ri
 | Chat protocol | `engine/chat_m5.h` | 3,000 conversations, 448,742 tokens, 0 mismatches; 6,581 assistant turns read back, 0 mismatches (`tools/check_chat_m5.py`) |
 | Reference forward pass | `tools/m5_ref.py` | written from the published reference implementation's source; gives correct, sensible text on the real weights |
 | Packer | `engine/pack_m5.py` | `m5.bin` 8,897,626,112 bytes, 1,193 tensors, 37 s; all tensors and all 14,848 experts equal the reference's decoding, 79,340 checks, 0 failed (`tools/check_pack_m5.py --all`, 706 s) |
-| Engine, first forward pass | `engine/m5.cu` | see below |
+| Engine | `engine/m5.cu` | rounding off: 912 of 912 first choices as the reference; rounding on: inside the reference's own spread ("The rule for a build") |
+| Server | `engine/serve_m5.cu` | `/v1/completions` and `/v1/chat/completions`, streamed. ONE REQUEST AT A TIME: requests that arrive together wait in a queue |
+| Writing with drafts (`--spec`, off unless given) | `engine/m5.cu`, `engine/copy_draft.cuh` | the release's own MTP block and a copy of earlier text; the text is the one written without drafts |
+| More than 2,048 positions | `engine/m5.cu` | "Past 2,048 positions", at the end |
 
-The routed experts (49.6 GB, MXFP4) are not copied: the pack holds an index into the release's shards.
-Not there yet: the drafter (multi-token prediction), images, contexts beyond 2,048 tokens on the real model, a server,
-experts resident on the card or in host memory (this version copies the routed experts from the files for every token).
+The routed experts (49.6 GB, MXFP4) are not copied to a new file: the pack holds an index into the release's shards. The
+server locks them in host memory at its start (47.9 GB) and keeps the most used of them on the card.
+Not there: images, and more than one request at a time.
 
 ## The fixed prompts
 
@@ -687,6 +691,22 @@ each is a new draw, none moves away from the others.
 
 ## Commands
 
+Build (the flags of `<packed>/m5-dims.txt`; the server is a program of its own):
+
+    nvcc -O3 -std=c++17 -arch=sm_120 -fmad=false -DM5_FLOAT_SUMS <flags> -I engine -o m5.exe engine\m5.cu
+    nvcc -O3 -std=c++17 -arch=sm_120 -fmad=false -DM5_FLOAT_SUMS <flags> -I engine -o serve-m5.exe -lws2_32 engine\serve_m5.cu
+
+A server that holds the long read (`--long-read`) needs `-gencode arch=compute_120a,code=sm_120a` in place of `-arch=sm_120`.
+
+Serve on 127.0.0.1, port 8213 unless another is given; `ENGINE_CTX` is the context in tokens (8,192 unless set):
+
+    serve-m5.exe <packed> 8213 --expert-use <file> --spec
+
+`--expert-use` names the record of which experts are used, read at the start and written after each request (`--use-fixed`:
+never written).
+
+Pack, check and compare:
+
     python -I tools/make_tok.py <release> <packed>
     python -I engine/pack_m5.py <release> <packed> --threads 2 --low-priority
     python -I tools/check_pack_m5.py <release> <packed> --all
@@ -1012,3 +1032,42 @@ the same texts: conv 174.7, prose 179.0, struct 225.7. In the server the rounds 
 window of two rows (758 and 3,342 rounds, no copy), where the command's struct took the window of four and the copy:
 what the rule learned on the request before carried over. (A first run of this measurement was void: a server was
 not stopped and the next two loaded beside it.)
+
+## Past 2,048 positions (2026-12-21)
+
+The model's sparse attention lets a position attend 2,048 earlier ones, chosen by an indexer. Up to 2,048 positions that is
+all of them.
+
+**A fault, corrected.** With `--spec`, a window of two or four rows past 2,048 positions attended every position, without
+the indexer's choice: the written text could differ from the one without drafts. A continued chat and the same chat read
+cold differed in 2 of 12 turns. Since `029e509` each row of a window takes its own indexer weights, choice and mask, as a
+token by itself does. Compared step by step (`--win-check`: query, weights, scores, mask, output) no window differs from its
+rows taken one at a time; the texts with fixed windows are those without drafts, and the 12 turns are equal.
+
+**The chosen keys only** (`--attn-list`, the default; `--no-attn-list` takes it off). The scores are computed for the chosen
+2,048 keys and not for every position, and from 8,192 positions the values are summed over that list, in the same order of
+addition. The same bits: at 12K positions 0 of 78,496 token attentions differ from the masked form (`--attn-check`), and 0
+of 440 windows at 12K and 0 of 303 at 32K (`--win-check`).
+
+| positions | ms a round, masked | ms a round, `--attn-list` | words a round | whole run, s |
+|---|---|---|---|---|
+| 11,760 | 12.08 | 11.41 | 1.63, 1.63 | 2.96, 2.80 |
+| 15,984 | 13.41 | 12.66 | 1.76, 1.76 | 2.28, 2.15 |
+| 32,368 | 16.65 | 12.91 | 1.57, 1.42 | 3.16, 2.73 |
+
+One run each, 300 to 400 words, the command and not the server; the text is the same in both columns.
+
+**The drafter over its chosen keys** (`--mtp-sparse`, off). It can change the drafts, never the text. With a fixed window a
+round is quicker (12K positions: 12.88 to 12.33 ms with two rows, 18.68 to 17.87 with four), but with the engine choosing
+the window the 12K run took 3.09 s for 2.96. Off until that is measured further.
+
+**The writing speed over HTTP** was last measured before the correction above, at `15f2ed2` with `--spec --mtp-graph`
+(the graph is the default since), `ENGINE_CTX` 8,400, tokens/s by the server's clock, one run (struct two): conv 174.2,
+prose 183.1, struct 264.7 and 263.7. The texts were those without drafts. Conv and prose stay under 2,048 positions; struct
+is 6,640 tokens long, so most of it was written in the faulty form, which was quicker (15.10 ms a round against 15.91 for
+four rows on another text): its number is not one for the present code.
+
+**Switches for checks and measurements, not for use:** `--win-check`, `--win-rows`, `--attn-check`, `--spec-fixed`,
+`--spec-record`, `--spec-log`, `--pause-test`, `--mtp-check`, `--round-test`, `--pick-check`, `--place-check`, `--place-clock`
+and the `--bench` family. **Tried, not quicker, left off:** `--exp-v2`, `--exp-group`, `--exp-tile`, `--pick-warp`,
+`--pick-two`, `--draft-skip`.
