@@ -1413,7 +1413,17 @@ struct Engine {
         for (int s = 0; s < nS; ++s) { volatile float t = (float)M5_FORGET * sigm(-l[s]); f.v[s] = 1.0f - t; }   // two float32 operations, never one
         return f;
     }
-    template <class T> T *card(size_t n, bool zero = false) { T *p; CK(cudaMalloc((void **)&p, std::max<size_t>(n, 1) * sizeof(T))); if (zero) CK(cudaMemset(p, 0, std::max<size_t>(n, 1) * sizeof(T))); return p; }
+    // M5_POOL=<MB>, for a test of where the card's memory lies: the arrays of 64 KB and more cut from one allocation made first.
+    static uint8_t *&pool_at() { static uint8_t *p = nullptr; return p; }
+    static size_t &pool_left() { static size_t n = 0; return n; }
+    static bool in_pool(const void *p) { static uint8_t *base = nullptr; if (!base && pool_at()) base = pool_at(); return base && (const uint8_t *)p >= base; }
+    template <class T> T *card(size_t n, bool zero = false) {
+        if (getenv("M5_POOL") && !pool_at()) { const size_t b = (size_t)atoll(getenv("M5_POOL")) << 20; CK(cudaMalloc((void **)&pool_at(), b)); pool_left() = b; in_pool(pool_at()); }
+        const size_t want = (std::max<size_t>(n, 1) * sizeof(T) + 255) / 256 * 256;
+        if (pool_at() && want >= 65536 && want <= pool_left()) { T *q = (T *)pool_at(); pool_at() += want; pool_left() -= want; if (zero) CK(cudaMemset(q, 0, want)); return q; }
+        return card_own<T>(n, zero);
+    }
+    template <class T> T *card_own(size_t n, bool zero) { T *p; CK(cudaMalloc((void **)&p, std::max<size_t>(n, 1) * sizeof(T))); if (zero) CK(cudaMemset(p, 0, std::max<size_t>(n, 1) * sizeof(T))); return p; }
 
     void load(const std::string &dir, const std::string &release_arg, bool verify) {
 #ifdef M5_E4TAB
@@ -1740,7 +1750,7 @@ struct Engine {
                     CK(cudaMemcpy(back.data(), tmp, eBYTES, cudaMemcpyDeviceToHost));
                     ++nl; same += memcmp(back.data(), elock[B.layer] + (size_t)(mE - 1) * eBYTES, eBYTES) == 0; moved += edev[B.layer] != elock[B.layer];
                 }
-                CK(cudaFree(tmp));
+                if (!in_pool(tmp)) CK(cudaFree(tmp));
                 fprintf(stderr, "m5: --map-experts: %d layers of experts mapped to the card (%d at another address than the host's); the last expert of each read by a kernel: %d of %d the same bytes, %.0f us each\n", nl, moved, same, nl, us / std::max(nl, 1));
             }
         }
