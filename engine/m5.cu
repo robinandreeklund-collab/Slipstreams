@@ -417,9 +417,6 @@ template <class T> __device__ __forceinline__ T warp_sum(T a) {
 }
 #ifndef M5_AHEAD
 #define M5_AHEAD 24
-#ifndef M5_LIN4_BLOCKS
-#define M5_LIN4_BLOCKS 5
-#endif
 // the copy's starting acceptance by match length (set from a measurement, see spec_reset)
 #ifndef CPQ0_A
 #define CPQ0_A 0.514
@@ -525,8 +522,9 @@ __global__ void k_lins(LinSet L) {
 // x: [P][xs], y: [P][ys]. The grid's second dimension is the group of LB positions.
 constexpr int LB = 8;
 struct LinSetB { LinSet L; int xs[6], ys[6], P, pdl; };
-// Four positions: at most 48 registers a thread (5 blocks of 256 threads on an SM, against 4 at the 62 the compiler chose).
-template <int NPT> __global__ void __launch_bounds__(BT, NPT == 4 ? M5_LIN4_BLOCKS : 1) k_linsbt(LinSetB S) {
+// Tried and off (s46): bounds of 256 threads and 5 blocks an SM for four positions held them to 48 registers and made
+// them slower (the window's products at 4 positions 3.55 -> 4.04 ms), and the bound changed the other widths' registers too.
+template <int NPT> __global__ void k_linsbt(LinSetB S) {
     const LinSet &L = S.L;
     int r = blockIdx.x * (BT / 32) + (threadIdx.x >> 5); const int lane = threadIdx.x & 31;
     int j = 0; while (j < L.n && r >= L.end[j]) ++j;
@@ -2414,7 +2412,8 @@ struct Engine {
     }
     bool lin_width = true;                                   // a product kernel of fixed width for batches of 1, 2, 3, 4, 8 (the default since it was measured:
                                                              // the same bits, batches of 4 13.9 to 10.7 ms); --no-lin-width: the counted one
-    bool lin_pdl = false;                                     // --lin-pdl: the batched products launched in the shadow of the kernel before
+    bool lin_pdl = false;                                     // --lin-pdl: the batched products launched in the shadow of the kernel before; tried and off
+                                                              // (s47: the window's products at 2 positions 3.10 -> 3.29 ms, conv 173 -> 168 tok/s)
     template <int N> void linsb_pdl(const LinSetB &S, dim3 gr) {
         cudaLaunchConfig_t c = {}; c.gridDim = gr; c.blockDim = dim3(BT); c.stream = sm; cudaLaunchAttribute at[1];
         at[0].id = cudaLaunchAttributeProgrammaticStreamSerialization; at[0].val.programmaticStreamSerializationAllowed = 1; c.attrs = at; c.numAttrs = 1;
