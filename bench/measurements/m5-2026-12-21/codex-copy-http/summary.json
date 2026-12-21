@@ -1,0 +1,128 @@
+{
+  "prompts": [
+    "Repeat this line exactly four times, with no introduction:\nThe old red tram crosses the river near the central station each morning at seven.",
+    "Copy the following Python code verbatim twice:\ndef merge(left, right):\n    return sorted(list(left) + list(right))\n",
+    "Explain why a bicycle needs gears in three short sentences.",
+    "Print these records exactly as written, then repeat them:\nitem 0: the package was delivered to the main reception desk on Monday morning.\nitem 1: the package was delivered to the main reception desk on Monday morning.\nitem 2: the package was delivered to the main reception desk on Monday morning.\nitem 3: the package was delivered to the main reception desk on Monday morning.\nitem 4: the package was delivered to the main reception desk on Monday morning.\nitem 5: the package was delivered to the main reception desk on Monday morning.\nitem 6: the package was delivered to the main reception desk on Monday morning.\nitem 7: the package was delivered to the main reception desk on Monday morning.\nitem 8: the package was delivered to the main reception desk on Monday morning.\nitem 9: the package was delivered to the main reception desk on Monday morning.\n",
+    "Skriv av meningen exakt fem gånger utan inledning:\nDen blå båten seglade genom sundet medan solen gick ner över bergen.",
+    "Return the word amber followed by a comma and space, eighty times."
+  ],
+  "models": {
+    "q4": {
+      "copy_rounds_before_after": [
+        16,
+        16
+      ],
+      "peak_MiB_before_after": [
+        [
+          23442
+        ],
+        [
+          23439
+        ]
+      ],
+      "matching_signatures": [
+        {
+          "text": "d004a2de15c35b2056109943d9c92340688fd93ab19d915d02d8ca4c2d29e026",
+          "finish": "stop",
+          "n": 68,
+          "p": 51,
+          "ids": "8e998b5f84a884ddf939938236c7ce2e25ec1ad4e15886de120b3bbbedc65873"
+        },
+        {
+          "text": "806d5a11a0cee46ae938982abfe8f7c116c840c429a02d21fc8e55091fd95ebc",
+          "finish": "stop",
+          "n": 36,
+          "p": 51,
+          "ids": "2ec6c3645dc3d2b94157aed28f0f3944ea931e3738bcd1f601b25b926f5cc644"
+        },
+        {
+          "text": "f414cc376364f0a74f0f429eef07b5cd6865d8e3063b968c821334b341b5a09a",
+          "finish": "stop",
+          "n": 80,
+          "p": 35,
+          "ids": "bf5286da134f94dc82b9a4b08aa45e501f29b56830a21bee0a7def9e2d064208"
+        },
+        {
+          "text": "3cf7f7e57ad7550b12b62a5181a38957a10e8d8798287861a087f4d49ac62393",
+          "finish": "length",
+          "n": 128,
+          "p": 215,
+          "ids": "ccb90e681eba67085cb70ffb1507e53a4bddb810040907ba558b8a15572e4075"
+        },
+        {
+          "text": "4a66496e0a3cf38bd29fd22d909f6ec38be2a961377d3a667794e44da40f160b",
+          "finish": "stop",
+          "n": 90,
+          "p": 56,
+          "ids": "90c11b85a2b975e82f109df5b558998ae088c026a95336db2a7ba5b103341ad4"
+        },
+        {
+          "text": "3a98a284d8edba54e2816c3f285b29f194659ffe34b5acc8122220b0a5542207",
+          "finish": "length",
+          "n": 128,
+          "p": 37,
+          "ids": "edd70cbfc31d00b4d177619b360cb97c7ffb369d6e1feff6effebc33bef0cc71"
+        }
+      ]
+    },
+    "m5": {
+      "copy_rounds_before_after": [
+        26,
+        24
+      ],
+      "peak_MiB_before_after": [
+        [
+          27849
+        ],
+        [
+          27845
+        ]
+      ],
+      "matching_signatures": [
+        {
+          "text": "6a357252cc62b2e826111e929da8b2bbd72c9c758be0cee0262d107a0b206b0e",
+          "finish": "length",
+          "n": 128,
+          "p": 42,
+          "ids": "285f0752f0f68256"
+        },
+        {
+          "text": "291e358cf25535f5d4acfb48e8a061b47cfbeed8e6450837747cee7ab70dab34",
+          "finish": "length",
+          "n": 128,
+          "p": 40,
+          "ids": "4d5f359ef30db0ce"
+        },
+        {
+          "text": "75e5d030dbc1f94e0e0a82f95ee1706bd98f03a20831f7dac619934f087ecee3",
+          "finish": "length",
+          "n": 128,
+          "p": 26,
+          "ids": "05c0e9c161429042"
+        },
+        {
+          "text": "34f59c56fe0d77f9f272a19a56197d71918467dde2b4dd356e278c245c5e74d7",
+          "finish": "length",
+          "n": 128,
+          "p": 196,
+          "ids": "5efd2d88baad3bd0"
+        },
+        {
+          "text": "72fdd98902b51d8cfad2a49f0713866d7e14d3b4511cf810cc8f09fe11dddf9b",
+          "finish": "length",
+          "n": 128,
+          "p": 49,
+          "ids": "3a04cbf901183e32"
+        },
+        {
+          "text": "b6c6270b6b9109172649a8afcdf43d993d5d68041ac20b023f9e0ad7ef9b1841",
+          "finish": "length",
+          "n": 128,
+          "p": 31,
+          "ids": "4c311006c146e055"
+        }
+      ]
+    }
+  }
+}
