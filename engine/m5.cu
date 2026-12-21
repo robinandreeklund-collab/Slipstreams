@@ -3006,6 +3006,8 @@ struct Engine {
     // While the drafter is paused its rows wait (the trunk's states and tokens kept) and are written four at a time
     // before its next step: a row's keys and values depend on its own input only.
     float *p_rows = nullptr; int p_tok[128], np_rows = 0, p_pos0 = 0; long long sp_deferred = 0;
+    bool rows_wait = true;                                    // --no-rows-wait: a paused drafter's rows written at once
+    int pause_test = 0;                                       // --pause-test: rounds 64 to 127 of every 128 paused, no guard (a check of the waiting rows)
     void rows_flush() { for (int i = 0; i < np_rows; i += bVR) mtp_rows(p_rows + (size_t)i * nD, p_tok + i, p_pos0 + i, std::min(bVR, np_rows - i)); np_rows = 0; }
     bool draft_rows_b = true;                               // the drafter's rows of a round as one batch (--draft-rows-1: a row at a time)
     float *mre = nullptr, *mrt = nullptr, *mrc = nullptr, *mrx = nullptr, *hre = nullptr;   // the rows' embeddings, a norm, [rows][2 nD], [rows][nD]; host
@@ -3109,7 +3111,7 @@ struct Engine {
             if (L + bVR + 1 >= ctx) { fprintf(stderr, "m5: --spec: the context of %d is full\n", ctx); return; }
             int tok[bVR] = {a}, n = 0, plen = 0, pc[bVR]; float conf[3] = {0, 0, 0}; bool copy = false;
             // the copy: where the text's last tokens stood before, the three after them
-            const bool paused = gpause[0] > 0, cpaused = gpause[1] > 0; if (paused) { --gpause[0]; ++sp_paused; } if (cpaused) { --gpause[1]; ++sp_cpaused; }
+            const bool paused = pause_test ? sp_rounds % 128 >= 64 : gpause[0] > 0, cpaused = gpause[1] > 0; if (paused) { --gpause[0]; ++sp_paused; } if (cpaused) { --gpause[1]; ++sp_cpaused; }
             // every 32nd round (by the rule) three drafts whatever the rule says: the tables of depth 2 and 3 keep learning
             const bool explore = spec_fixed < 0 && sp_rounds % 32 == 31;
             // the re-measurement of the windows' costs: rounds 128, 129, 130 of every 256 take windows 1, 2, 4
@@ -3171,7 +3173,7 @@ struct Engine {
             if (spec_log) fprintf(stderr, "m5: spec round at %d: %s %d drafts (%d %d %d), %d stood, conf %.2f %.2f %.2f, %.2f ms\n", L, copy ? "copy" : paused ? "paused" : "mtp", n, n > 0 ? tok[1] : -1, n > 1 ? tok[2] : -1, n > 2 ? tok[3] : -1, k - 1, conf[0], conf[1], conf[2], dv);
             // the drafter's rows of the read positions from the trunk's states (its own steps wrote some from its own)
             const double th = tnow(); const double c0 = sp_clock();
-            if (!row_done && paused && np_rows < 128) {     // the drafter paused: its row of L - 1 waits
+            if (!row_done && paused && rows_wait && np_rows < 128) {     // the drafter paused: its row of L - 1 waits
                 if (!p_rows) p_rows = card<float>((size_t)128 * nD);
                 if (np_rows && p_pos0 + np_rows != L - 1) rows_flush();   // the waiting rows are one stretch of positions
                 if (np_rows == 0) p_pos0 = L - 1;
@@ -3283,7 +3285,9 @@ int main(int argc, char **argv) {
         else if (a == "--step") e.rstep = true;              // the default since step 21
         else if (a == "--bench-choice") bench_ch = true;
         else if (a == "--bench-lin") bench_li = true;
-        else if (a == "--bench-window") bench_win = true;   // the batched products of a round against their bytes' floor
+        else if (a == "--bench-window") bench_win = true;
+        else if (a == "--no-rows-wait") e.rows_wait = false;
+        else if (a == "--pause-test") e.pause_test = 1;   // the batched products of a round against their bytes' floor
         else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream (the default)
         else if (a == "--no-side-batch") e.side_batch = false;
         else if (a == "--lin-width") e.lin_width = true;      // batches of 1, 2, 3, 4, 8: the product kernel of fixed width (the default)
