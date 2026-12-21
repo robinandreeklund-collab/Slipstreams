@@ -2940,10 +2940,10 @@ struct Engine {
     int *dposr = nullptr; uint8_t *maskr = nullptr; bool rows_mode = false;
     // --mtp-sparse: the drafter's token step past aTOPK attends the aTOPK chosen positions only, listed (as Basalt's sdsa);
     // the drafts' last bits may move (another order of the same sum), the trunk's code is untouched
-    bool mtp_sparse = false; int *mcnt = nullptr, *midx = nullptr, *dtop1 = nullptr;
+    bool mtp_sparse = true; int *mcnt = nullptr, *midx = nullptr, *dtop1 = nullptr;
     // --attn-list: the trunk's token past aTOPK reads the chosen keys only (k_ascore_li) and, from a bucket of amix_from on,
     // mixes over the list (k_amix_li); the bits of the masked path. --attn-check runs both and counts the layers that differ.
-    bool attn_list = false, attn_check = false; int amix_from = 4 * aTOPK, *tcnt = nullptr, *tidx = nullptr, *tcntr = nullptr, *tidxr = nullptr; long long ac_n = 0, ac_bad = 0;
+    bool attn_list = true, attn_check = false; int amix_from = 4 * aTOPK, *tcnt = nullptr, *tidx = nullptr, *tcntr = nullptr, *tidxr = nullptr; long long ac_n = 0, ac_bad = 0;
     float *qinr = nullptr, *iqbr = nullptr, *iqsr = nullptr, *iwbr = nullptr, *ilogr = nullptr; int *ihistr = nullptr; ISel *iselr = nullptr; int istr = 0, hstr = 0;
     bool win_rows = false, win_check = false; long long wc_n = 0, wc_bad = 0, wc_r = 0, wc_q = 0, wc_w = 0, wc_l = 0, wc_m = 0, wc_u = 0;   // --win-rows: attention_rows; --win-check: both, compared
     void attention_rows(Block &B, int pos, int P, const std::function<void(int)> &after = nullptr) {   // x -> u
@@ -3987,8 +3987,10 @@ int main(int argc, char **argv) {
         if (a == "--no-mtp-graph") { e.mtp_graph = false; continue; }
         if (a == "--pick-warp") { e.pick_warp_on = true; continue; }
         if (a == "--pick-two") { e.pick_two_on = true; continue; }
-        if (a == "--mtp-sparse") { e.mtp_sparse = true; continue; }
-        if (a == "--attn-list") { e.attn_list = true; continue; }    // the trunk's token past 2,048: the chosen keys only, the same bits
+        if (a == "--mtp-sparse") { e.mtp_sparse = true; continue; }   // the default (s65, s66: the same text)
+        if (a == "--no-mtp-sparse") { e.mtp_sparse = false; continue; }
+        if (a == "--attn-list") { e.attn_list = true; continue; }    // the default (s66: 0 of 78,496 layers differ, 32K 16.65 -> 12.91 ms a round)
+        if (a == "--no-attn-list") { e.attn_list = false; continue; }    // the trunk's token past 2,048: the chosen keys only, the same bits
         if (a == "--attn-check") { e.attn_check = true; continue; }  // both, compared layer by layer (with --no-graphs)
         if (a == "--amix-from" && i + 1 < argc) { e.amix_from = atoi(argv[++i]); continue; }   // the drafter's step past 2,048: attention over the chosen positions only
         if (a == "--win-rows") { e.win_rows = true; continue; }     // a window past 2,048: a row at a time (b4dd883)
