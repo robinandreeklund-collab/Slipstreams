@@ -7,7 +7,7 @@
 Kör från den isolerade arbetskopian med en aktuell server kompilerad med stöd för M5_FIT_PIECES.
 
 ~~~powershell
-./bench/m5_e2e_run.ps1 -Mode vram -Binary bench/results/codex-balanced/serve.exe
+./bench/m5_e2e_run.ps1 -Mode vram -Binary bench/results/codex-compact/serve.exe
 ~~~
 
 Testet kör full budget, begränsad budget, begränsad budget och full budget. Varje server får en uppvärmning och fyra mätningar. Andra gången körs de fyra i omvänd ordning. Vi använder en ström, adaptiv MTP, temperatur 0, samma startsituation för expertval och 32 800 tokens kontext utan promptcache. De tre korta frågorna genererar 512 token och den med 32 368 token genererar 64. Jämför varje ny version mot samma budget. Använd samma minnesinställningar även vid riktade A/B-test. Isolerade kärntester utan expertcache behöver bara köras en gång.
@@ -40,6 +40,26 @@ Med M5_FIT_PIECES=2 prövar motorn först hela frågan och därefter två och tr
 |---|---:|---:|---:|---:|---:|
 | Full | 1881,8 | 2482,3 | 104,9 | 30777 | 22,68–22,78 |
 | 16 GB | 3014,1 | 3882,7 | 72,5 | 15882 | 7,17 |
+
+## Återanvändning av arbetsminne
+
+M5_COMPACT_SCRATCH=1 aktiveras i båda testprofilerna. Serverns standard är av. Expertresultatet yx använder u, x, xh och sh efter deras sista läsning. Gather läser klart resultatet före nästa skrivning i u. I sparse attention följer xf, ids och o8 med skalor på varandra. Värden för poäng och attention-utdata använder samma utrymme i olika steg. Allt detta arbete måste fortsätta i ordning på samma CUDA-ström. Ändringen gäller Mistrals arbetsbuffertar. Qwen4:s expertkärna delar uppackade vikter mellan flera jobb och har en annan minneslayout.
+
+[Parat test](measurements/m5-2026-12-21/codex-compact-ab/paired.txt) enligt samma protokoll som ovan, med tre delar som referens vid 16 GB. 20/20 anrop matchade. Vid 16 184 positioner minskade arbetsminnet från 2 367 369 216 till 1 913 581 568 byte. Med 2 146 expertplatser och 1 024 i reserv kunde den kompakta varianten därför låna plats för två delar utan att ändra reserven. Överförd expertdata vid 16 GB sjönk från 119,14 till 81,86 GB varav upprepade överföringar från 77,35 till 39,74 GB.
+
+| Budget | Första data i ms | Hela svaret i ms | Token/s | Topp MiB | Expertcache GB |
+|---|---:|---:|---:|---:|---:|
+| Full | 1877 → 1869 | 2417 → 2386 | 116,7 → 121,9 | 30769 | 22,78 |
+| 16 GB | 3006 → 2316 | 3868 → 3184 | 73,1 → 72,6 | 15888 | 7,17 |
+
+Alla fyra paren vid 16 GB hade kortare tid till första data. Vid full budget kördes samma prompt i en del med båda alternativen. Variation i cacheinnehåll kan påverka genereringen.
+
+[Standardtest med kompakt arbetsminne](measurements/m5-2026-12-21/codex-compact-ab/verified.json). Alla 20 signaturer matchade föregående version. Vid 16 GB användes två delar om 16 184 token i båda körordningarna. Den isolerade förbättringen i generering vid full budget upprepades inte i standardtestet. Två mätningar per fall ger begränsat underlag.
+
+| Budget | 32k första data i ms | Hela svaret i ms | Token/s vid 32k | Topp MiB | Expertcache GB |
+|---|---:|---:|---:|---:|---:|
+| Full | 1882,2 | 2491,4 | 103,5 | 30597 | 22,78 |
+| 16 GB | 2335,0 | 3207,3 | 72,2 | 15807 | 7,08–7,17 |
 
 ## Beslut
 

@@ -14,7 +14,7 @@ def settings(total,limit):
     env.update(ENGINE_CTX='32800',ENGINE_MEMFLOOR=str(floor),M5_LOGIT_CHECK='1',
                M5_ROUTE_EARLY='1',M5_SINGLE_BUFFER='1',M5_SELECT_MAX='8192',
                M5_STATIC_WALK='1',M5_SHARED_REDUCE='1',M5_I16_REG='1',
-               M5_FIT_PIECES='1',M5_I16_FIXED='2',M5_GQ_FIT='1')
+               M5_FIT_PIECES='1',M5_COMPACT_SCRATCH='1',M5_I16_FIXED='2',M5_GQ_FIT='1')
     if limit == 16384:
         env.update(M5_FIT_PIECES='2', M5_SELECT_MAX='16384')
     return env,['--soft-bits','--mix-group','--fetch-stats']

@@ -65,14 +65,41 @@ struct LongRead {
     // the room for a step's scores, 1,024 x 16,384 floats (64 MB: a step of 256 positions at 64K, inside L2); M5_SCB=2 doubles it
     static size_t scb() { const int m = getenv("M5_SCB") ? std::max(1, atoi(getenv("M5_SCB"))) : 1; return (size_t)1024 * 16384 * m; }
     static unsigned g256(size_t n) { return (unsigned)((n + 255) / 256); }
+    const bool compact = getenv("M5_COMPACT_SCRATCH") && atoi(getenv("M5_COMPACT_SCRATCH")) == 1;
     size_t layout(uint8_t *base) {
         size_t at = 0, top = 0; const size_t R = cap, N = reach, X = R * mEK; const auto a = [&](auto *&p, size_t n) { p = (std::remove_reference_t<decltype(p)>)(base + at); at += (n * sizeof *p + 4095) / 4096 * 4096; top = std::max(top, at); };
-        a(st, R * nS * nD); a(u, R * nD); a(u2, R * nD); a(x, R * nD * 2); a(xs, R * nD / 32); a(xh, R * nD); a(sh, R * nD); a(y, R * nD); a(ys, R * nD / 128); a(rnh, R * mEL);
+        if (compact) {
+            // After W1, x, xh, sh and the mixer output u are dead. W2 writes
+            // yx here. Gather consumes yx before B.up overwrites u on sm.
+            const size_t start_yx = at;
+            a(yx, X * mEL); const size_t end_yx = at;
+            at = start_yx;
+            a(u, R * nD); a(x, R * nD * 2); a(xh, R * nD); a(sh, R * nD);
+            at = std::max(at, end_yx);
+            a(st, R * nS * nD); a(u2, R * nD); a(xs, R * nD / 32);
+            a(y, R * nD); a(ys, R * nD / 128); a(rnh, R * mEL);
+        } else {
+            a(st, R * nS * nD); a(u, R * nD); a(u2, R * nD); a(x, R * nD * 2); a(xs, R * nD / 32); a(xh, R * nD); a(sh, R * nD); a(y, R * nD); a(ys, R * nD / 128); a(rnh, R * mEL);
+        }
         a(lg, R * mE); a(wt, X); a(ix, X); a(count, (size_t)mE * groups_of(cap)); a(tot, mE); a(start, mE); a(pos, X); a(seat, X); a(tin, most); a(tout, most);
         const size_t from = at;                              // from here a mixer and the experts after it take turns
         a(qkv, (size_t)Q * gC); a(cv, (size_t)Q * gC); a(gate, (size_t)Q * gOUT); a(two, (size_t)Q * bR); a(dec, (size_t)Q * gH); a(bet, (size_t)Q * gH * gHH); a(go, (size_t)Q * gOUT); a(co, gdp_coefs(Q)); a(gy, (size_t)Q * gOUT * 2); a(gys, (size_t)Q * gOUT / 32);
-        at = from; a(af, R * aOUT); a(xf, R * nD); a(wi, R * iH); a(sc, scb()); a(qh, R * aOUT); a(Kh, N * aHD); a(Vh, N * aHD); a(Ih, N * iD); a(I8, N * iD); a(S8, N); a(iqh, R * iH * iD); a(oh, R * aOUT); a(ids, R * aTOPK); a(o8, R * aOUT); a(o8s, R * aOUT / 128);
-        at = from; a(hid, std::max(X * mEH, R * fFF)); a(hids, std::max(X * mEH, R * fFF) / 128); a(yx, X * mEL); a(z, R * mEL); a(lat, R * mEL); a(lats, R * mEL / 128);
+        if (compact) {
+            at = from; a(af, R * aOUT); a(wi, R * iH); a(qh, R * aOUT); a(Kh, N * aHD); a(Vh, N * aHD);
+            a(Ih, N * iD); a(I8, N * iD); a(S8, N); a(iqh, R * iH * iD);
+            // sparse() uses xf, then ids, then o8/o8s. Scores end before
+            // attention writes oh. af stays separate for the final conversion.
+            const size_t tmp = at;
+            a(xf, R * nD); const size_t end_xf = at;
+            at = tmp; a(o8, R * aOUT); a(o8s, R * aOUT / 128); const size_t end_o8 = at;
+            at = tmp; a(ids, R * aTOPK);
+            const size_t score = std::max(at, std::max(end_xf, end_o8));
+            at = score; a(sc, scb());
+            at = score; a(oh, R * aOUT);
+        } else {
+            at = from; a(af, R * aOUT); a(xf, R * nD); a(wi, R * iH); a(sc, scb()); a(qh, R * aOUT); a(Kh, N * aHD); a(Vh, N * aHD); a(Ih, N * iD); a(I8, N * iD); a(S8, N); a(iqh, R * iH * iD); a(oh, R * aOUT); a(ids, R * aTOPK); a(o8, R * aOUT); a(o8s, R * aOUT / 128);
+        }
+        at = from; a(hid, std::max(X * mEH, R * fFF)); a(hids, std::max(X * mEH, R * fFF) / 128); if (!compact) a(yx, X * mEL); a(z, R * mEL); a(lat, R * mEL); a(lats, R * mEL / 128);
         return top;
     }
     Lin joint(const Lin &a, const Lin *b) {                  // whole tiles of rows for k_prod
