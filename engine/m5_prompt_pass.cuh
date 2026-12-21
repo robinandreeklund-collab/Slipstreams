@@ -142,7 +142,12 @@ struct LongRead {
         const int np = (n + widest - 1) / widest, even = std::min(widest, (n / np + 7) / 8 * 8);
         for (int a = 0; a < n;) { const int k = std::min(even, n - a); piece(ids.data() + a, k, false, nullptr, a + k == n); a += k; }
         close(way); last_rows = nullptr;
-        for (int j = n; j < T; ++j) { e.step(ids[j], j + 1 == T); if (j + 1 < T) e.mtp_step(e.hf, ids[j + 1], j, false, e.mout); }
+        for (int j = n; j < T;) {                            // as Engine::forward reads them (prompt() leaves them to it), then the drafter a row at a time
+            int P = e.batch_width(T - j); const bool last = j + std::max(P, 1) == T;
+            if (P) e.step_batch(ids.data() + j, P, false, last); else { e.step(ids[j], last); P = 1; }
+            for (int r = 0; r < P; ++r) if (j + r + 1 < T) e.mtp_step(e.hf + (size_t)r * nD, ids[j + r + 1], j + r, false, e.mout);
+            j += P;
+        }
         CK(cudaMemcpyAsync(e.mstate, e.hf, nD * sizeof(float), cudaMemcpyDeviceToDevice, e.sm)); return true;
     }
     // every matrix's rows in lots of bR, uploaded once a width of piece
