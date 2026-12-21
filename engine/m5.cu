@@ -3101,7 +3101,8 @@ struct Engine {
         }
         head_best_copy(n, C); CK(cudaStreamSynchronize(sm));
     }
-    bool head_graph = false; std::map<int, std::map<int, cudaGraphExec_t>> hgx;
+    bool head_graph = true;                                   // --no-head-graph: launched one by one (s51: the same text, 0.05 ms less a round)
+    std::map<int, std::map<int, cudaGraphExec_t>> hgx;
     void head_best_copy(int n, int C) {
         const int *ix; const float *v; head_best_launch(n, C, v, ix);
         CK(cudaMemcpyAsync(hcv, v, (size_t)n * C * sizeof(float), cudaMemcpyDeviceToHost, sm)); CK(cudaMemcpyAsync(hci, ix, (size_t)n * C * sizeof(int), cudaMemcpyDeviceToHost, sm));
@@ -3361,6 +3362,7 @@ int main(int argc, char **argv) {
         else if (a == "--no-rows-wait") e.rows_wait = false;
         else if (a == "--lin-pdl") e.lin_pdl = true;
         else if (a == "--head-graph") e.head_graph = true;
+        else if (a == "--no-head-graph") e.head_graph = false;
         else if (a == "--spec-record" && i + 1 < argc) { e.sp_recf = fopen(argv[++i], "w"); if (!e.sp_recf) die("--spec-record: cannot write %s", argv[i]); }
         else if (a == "--pause-test") e.pause_test = 1;   // the batched products of a round against their bytes' floor
         else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream (the default)

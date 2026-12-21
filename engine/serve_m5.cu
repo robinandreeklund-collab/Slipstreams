@@ -250,7 +250,8 @@ int main(int argc, char **argv) {
         else if (a == "--copy-min" && i + 1 < argc) sv.e.copy_min = atoi(argv[++i]);
         else if (a == "--host-head") sv.host_head = true;
         else if (a == "--no-tok-head1") sv.e.tok_head1 = false;
-        else if (a == "--head-graph") sv.e.head_graph = true;   // the window's batched head captured once a width
+        else if (a == "--head-graph") sv.e.head_graph = true;
+        else if (a == "--no-head-graph") sv.e.head_graph = false;   // the window's batched head captured once a width
         else if (a == "--lin-pdl") sv.e.lin_pdl = true;      // the batched products launched in the shadow of the kernel before   // a greedy row's first choice from the batched head, as before      // every token's logits to the host, as before
         else if (isdigit((unsigned char)a[0])) port = atoi(a.c_str());
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
