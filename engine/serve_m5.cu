@@ -253,6 +253,7 @@ int main(int argc, char **argv) {
         else if (a == "--head-graph") sv.e.head_graph = true;
         else if (a == "--no-head-graph") sv.e.head_graph = false;   // the window's batched head captured once a width
         else if (a == "--mtp-graph") sv.e.mtp_graph = true;
+        else if (a == "--no-mtp-graph") sv.e.mtp_graph = false;   // the drafter's step launched as it is
         else if (a == "--pick-warp") sv.e.pick_warp_on = true;      // the card's choice by one warp
         else if (a == "--exp-v2") sv.e.exp_mode = std::max(sv.e.exp_mode, 1);   // the experts' words loaded together
         else if (a == "--exp-group") sv.e.exp_mode = 2;             // the window's experts each read once for all its positions      // the drafter's step as one graph
