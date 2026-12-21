@@ -121,22 +121,20 @@ else is in the batch.
 ### Qwen4-35B-A3B
 
 The real weights in the own format at 4 bits (17.3 GB of coded matrices), answering through HTTP. Measured
-2026-12-15 with `bench/loadgen.cpp`: a different prompt per request, 256 tokens each, greedy, median of three runs,
-32 slots at context 2048. Tokens per second in total / time to first token:
+2026-12-21 on 63f06f7 with `bench/loadgen.cpp`: a different prompt per request, 256 tokens each, greedy, median of three runs,
+16 slots at context 2048. Tokens per second in total / time to first token:
 
 | Concurrent requests | No drafter | Server with the DFlash2 drafter |
 |---|---|---|
-| 1 | 435 / 7.2 ms | 801 / 9.4 ms |
-| 2 | 674 / 7.9 ms | 1,005 / 12.7 ms |
-| 4 | 1,043 / 9.7 ms | 1,344 / 15.5 ms |
-| 8 | 1,527 / 11.8 ms | 1,816 / 16.8 ms |
-| 16 | 2,080 / 17.1 ms | 2,052 / 17.9 ms |
-| 32 | 2,932 / 27.7 ms | 2,851 / 28.4 ms |
+| 1 | 466 / 6.5 ms | 873 / 5.2 ms |
+| 2 | 762 / 7.2 ms | 1,139 / 9.2 ms |
+| 4 | 1,169 / 8.8 ms | 1,553 / 9.8 ms |
+| 8 | 1,746 / 10.9 ms | 2,133 / 11.3 ms |
+| 16 | 2,404 / 15.9 ms | 2,891 / 18.9 ms |
 
-Up to eight requests draft side by side (`ENGINE_LANES`): one launch checks every request's guesses, and the drafter
-proposes all their next blocks in one batch. With more requests than lanes the server decodes without it. With different
-prompts the requests choose different experts, so at 32 the step reads nearly every expert; that is where drafting has
-the most left to give.
+With 32 slots or fewer every request drafts (`ENGINE_LANES`; with more slots, eight at a time): one launch checks every
+request's guesses, and the drafter proposes all their next blocks in one batch. With different prompts the requests choose
+different experts, so the more requests, the more of the experts a step reads.
 
 **The next turn of a conversation (2026-12-19).** A conversation that goes on is not read again: the server keeps the state
 where the last reply began. Time to the first token over HTTP, a log with a question about it and then a second question, eight
