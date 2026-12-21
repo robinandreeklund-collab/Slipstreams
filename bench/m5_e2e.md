@@ -194,3 +194,18 @@ Körningen 174155 uteslöts eftersom två svenska testfrågor fått fel teckenko
 | 16 GB | 2401 → 529 | 86,6 → 79,9 | 82,62 → 26,49 | 15907 | 7,17 |
 
 Behåll gränsen eftersom tidigare flytt ändrade resultat. Nästa test gäller en enda avslutande grupp vid 65–127 återstående token. Behåll gränserna efter varje hel grupp om 128 och verifiera exakthet mot samma indata innan tidsjämförelse.
+
+## Sista gruppen vid kort inläsning
+
+Testbinären i batch_width_at behåller bmax=128, hela grupper och kontrollpunkter. Vid 65–127 återstående token och tillräcklig plats används hela resten i ett anrop till step_batch. Från 64 positioner använder denna väg inga CUDA-grafer. Ingen ändring i serverns standard. Samma inställningar som gränstestet ovan. Från L32 använd första ID och n−1 ID från 500 + 1400k, där k är nollbaserat och n i ordning är 128, 65, 95, 96, 127, 193, 223, 255, 321, 352, 376, 383, 383. Generera 32 token.
+
+[Parvis inom processen](measurements/m5-2026-12-21/codex-tail-ab/paired.txt) utan konversationscache. Kör varje fråga två gånger med växlande ordning och motsatt startordning per budget. 52/52 matchade. Expertcache från det första anropet kan påverka det andra.
+
+[Separata starter](measurements/m5-2026-12-21/codex-tail-ab/fresh.txt) i ordning full A, 16 A, 16 B, full B. A är referens och B sammanhållen sista grupp. Aktivera samma konversationscache som i redigeringstestet. Efter 223, 255, 376 och båda 383 byts sista 32 ID mot 32 från offset +900. Alla 72 matchade på indata, text, tokenantal, avslut, utdata-ID och första logitvärden. Varje redigering behöll 128 eller 256 token. Alla oredigerade anrop matchade även första testet. Medel per anrop efter 128-kontrollen, 17 fall inklusive fem redigeringar. GB avser logisk expertdata under inläsning.
+
+| Budget | Första data ms | Hela svaret ms | Token/s | GB | Topp MiB | Expertcache GB |
+|---|---:|---:|---:|---:|---:|---:|
+| Full | 777 → 808 | 984 → 1018 | 150,4 → 148,9 | 17,78 → 20,43 | 30795 → 30770 | 22,68 → 22,68 |
+| 16 GB | 1383 → 1139 | 1742 → 1519 | 87,6 → 82,4 | 49,19 → 37,49 | 15641 → 15791 | 6,98 → 7,08 |
+
+Första data kom tidigare i 16/17 fall vid 16 GB och 4/17 vid full budget. Behåll nuvarande kod. Pröva längre svar med samma antal expertplatser per budget och omvänd ordning. Skillnad i cachekapacitet, ett försök per fall och korta svar begränsar slutsatserna.
