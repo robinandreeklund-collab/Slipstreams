@@ -3505,6 +3505,7 @@ struct Engine {
         CK(cudaMemcpyAsync(memb, e.data(), nD * sizeof(float), cudaMemcpyHostToDevice, sm));   // pageable: staged before the call returns
         mpos_h = pos; CK(cudaMemcpyAsync(dpos, &mpos_h, sizeof(int), cudaMemcpyHostToDevice, sm));
         const int ab = abucket; while (abucket < pos + 1) abucket *= 2;
+        if (experts) places_side(true);                      // mtp_post places on the card's tables: the host's newer ones cross first, as before a trunk's step (nothing when the card has them)
         if (mtp_graph && experts && !mtp_count) {
             mtp_graph_run(mgx_pre, in, [&] { mtp_pre(in); });
             mtp_attn(pos);
