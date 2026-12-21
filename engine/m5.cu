@@ -3329,7 +3329,8 @@ struct Engine {
     // s52: the whole step as one graph was never taken (the drafter's attention copies its keys with the position in the
     // address). Now two graphs around the attention, launched as it is: before (the norms and the product), keyed by
     // `in`, and after (the experts and the rest), keyed by `out`.
-    bool mtp_graph = true;   // the default since s55 (the same text, 0.25 ms a round at fixed window 4); --no-mtp-graph std::map<const void *, cudaGraphExec_t> mgx_pre, mgx_post; long long mtp_graphed = 0;
+    bool mtp_graph = true;   // the default since s55 (the same text, 0.25 ms a round at fixed window 4); --no-mtp-graph
+    std::map<const void *, cudaGraphExec_t> mgx_pre, mgx_post; long long mtp_graphed = 0;
     template <class F> void mtp_graph_run(std::map<const void *, cudaGraphExec_t> &m, const void *key, F f) {
         auto it = m.find(key);
         if (it == m.end()) {
