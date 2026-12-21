@@ -653,7 +653,7 @@ static_assert(eBYTES % 16 == 0, "an expert is fetched in units of 16 bytes");
 // rounds of the layer), on the card while the text is written, to the file at the end: for simulating placements
 __device__ int *g_rrec = nullptr; __device__ unsigned long long g_rrec_n = 0, g_rrec_cap = 0;
 __device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn) {
-    if (g_rrec && threadIdx.x == 0) { const unsigned long long at = g_rrec_n; if (at + N + 1 <= g_rrec_cap) { for (int n = 0; n < N; ++n) g_rrec[at + n] = li * mE + pix[n]; g_rrec[at + N] = -1; g_rrec_n = at + N + 1; } }
+    if (g_rrec && threadIdx.x == 0) { const unsigned long long at = atomicAdd(&g_rrec_n, (unsigned long long)(N + 1)); if (at + N + 1 <= g_rrec_cap) { for (int n = 0; n < N; ++n) g_rrec[at + n] = li * mE + pix[n]; g_rrec[at + N] = -1; } }
     __shared__ int miss[mE], mlist[mE]; __shared__ unsigned long long wbest[mE / 32]; __shared__ uint32_t clk; __shared__ unsigned wmask[mE / 32];
     const int tid = threadIdx.x; int *place = t.place + (size_t)li * mE;
     miss[tid] = 0;
@@ -3501,7 +3501,7 @@ int main(int argc, char **argv) {
         for (int c = 0; c < Engine::T_N; ++c) fprintf(stderr, "m5: %-24s %8.3f s  %5.1f %%  %7.2f ms a token\n", nm[c], e.tsum[c], 100 * e.tsum[c] / all, 1e3 * e.tsum[c] / e.n_seen); }
     e.use_write(); e.place_check_all(); e.gdp_record_write(); e.router_record_write();
     if (rrec_d) {
-        CK(cudaDeviceSynchronize()); unsigned long long n = 0; CK(cudaMemcpyFromSymbol(&n, g_rrec_n, sizeof n)); std::vector<int> h(n); if (n) CK(cudaMemcpy(h.data(), rrec_d, n * sizeof(int), cudaMemcpyDeviceToHost));
+        CK(cudaDeviceSynchronize()); unsigned long long n = 0; CK(cudaMemcpyFromSymbol(&n, g_rrec_n, sizeof n)); n = std::min(n, rrec_cap); std::vector<int> h(n); if (n) CK(cudaMemcpy(h.data(), rrec_d, n * sizeof(int), cudaMemcpyDeviceToHost));
         FILE *f = fopen(rrec_file.c_str(), "wb"); if (!f) die("--route-record: cannot write %s", rrec_file.c_str()); fwrite(h.data(), sizeof(int), n, f); fclose(f);
         fprintf(stderr, "m5: --route-record: %llu entries to %s%s\n", n, rrec_file.c_str(), n + 41 > rrec_cap ? " (FULL: the record stops early)" : "");
     }
