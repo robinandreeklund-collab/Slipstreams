@@ -3033,6 +3033,9 @@ struct Engine {
     // While the drafter is paused its rows wait (the trunk's states and tokens kept) and are written four at a time
     // before its next step: a row's keys and values depend on its own input only.
     float *p_rows = nullptr; int p_tok[128], np_rows = 0, p_pos0 = 0; long long sp_deferred = 0;
+    // --spec-record <file>: every position the drafter's three drafts and its chances, then the window of one (the
+    // trunk's token): a record any rule can be replayed on, since a position's drafts depend only on the text before it
+    FILE *sp_recf = nullptr;
     bool rows_wait = true;                                    // --no-rows-wait: a paused drafter's rows written at once
     int pause_test = 0;                                       // --pause-test: rounds 64 to 127 of every 128 paused, no guard (a check of the waiting rows)
     void rows_flush() { for (int i = 0; i < np_rows; i += bVR) mtp_rows(p_rows + (size_t)i * nD, p_tok + i, p_pos0 + i, std::min(bVR, np_rows - i)); np_rows = 0; }
@@ -3145,7 +3148,7 @@ struct Engine {
             const int rm = spec_fixed < 0 ? (int)(sp_rounds % 128) - 16 : -1; const bool remeasure = rm >= 0 && rm < 3;
             // and every 32nd, sixteen rounds later, the copy where it has three tokens: its table keeps learning too
             const bool cexplore = spec_fixed < 0 && sp_rounds % 32 == 15; bool ctried = false;
-            if (copy_min > 0 && (!cpaused || cexplore) && !explore && !remeasure) {
+            if (copy_min > 0 && (!cpaused || cexplore) && !explore && !remeasure && !recording) {
                 const int m = cd.propose([&](int i) { return text[i]; }, (int)text.size(), 3, pc, plen);
                 if (m == 3) {
                     const int cb = plen < 8 ? 0 : plen < 16 ? 1 : plen < 32 ? 2 : 3; const double q = cpq[cb];
@@ -3154,12 +3157,13 @@ struct Engine {
                 }
             }
             bool row_done = false;                           // the drafter's row of L - 1 (from the trunk's state and a) written
-            const bool forced = explore || (remeasure && rm > 0);   // drafts whatever the rule and the guard say
-            if (!copy && spec_fixed != 0 && (!paused || forced) && !(remeasure && rm == 0)) {   // the drafter, a step at a time, as long as more drafts pay
+            const bool recording = sp_recf != nullptr;
+            const bool forced = explore || (remeasure && rm > 0) || recording;   // drafts whatever the rule and the guard say
+            if (!copy && spec_fixed != 0 && (!paused || forced) && (recording || !(remeasure && rm == 0))) {   // the drafter, a step at a time, as long as more drafts pay
                 if (np_rows) rows_flush();
                 double t = tnow(); const float *in = mstate;
                 // explore: one draft and three in turn (windows 2 and 4 both kept alive); re-measure: 1 or 3
-                int want = spec_fixed > 0 ? spec_fixed : remeasure ? (rm == 1 ? 1 : 3) : explore ? ((sp_rounds / 32) % 2 ? 1 : 3) : 3;
+                int want = recording ? 3 : spec_fixed > 0 ? spec_fixed : remeasure ? (rm == 1 ? 1 : 3) : explore ? ((sp_rounds / 32) % 2 ? 1 : 3) : 3;
                 for (int j = 0; j < want; ++j) {
                     float *o = mout + (size_t)(j & 1) * nD; double c0 = sp_clock(); mtp_step(in, tok[j], L - 1 + j, true, o); in = o; row_done = true;
                     CK(cudaStreamSynchronize(sm)); double c1 = sp_clock(); spt[0] += c1 - c0;
@@ -3180,6 +3184,7 @@ struct Engine {
                     n = bn;
                 }
             }
+            if (recording) { fprintf(sp_recf, "%d %d %d %d %d %.6f %.6f %.6f", L, a, tok[1], tok[2], tok[3], conf[0], conf[1], conf[2]); n = 0; }
             // the round: the anchor and n drafts
             int chosen[bVR], k = 1; const double tv = tnow();
             if (n == 0) {
@@ -3187,6 +3192,7 @@ struct Engine {
                 if (pick_c > 0) picks(L, 1, chosen, pick, pickc); else { chosen[0] = pick(hlogits, (uint64_t)(L + 2)); spt[4] += sp_clock() - c1; }
             } else { mark(); k = verify_pick(tok, n + 1, chosen, pick, pickc); keep(k); }
             const double dv = ms(tv); const int w = n + 1; sp_tver += dv;
+            if (recording) fprintf(sp_recf, " %d %.4f\n", chosen[0], dv);
             if (remeasure) { double *r = cring[w]; r[0] = r[1]; r[1] = r[2]; r[2] = dv; ++cn[w];
                 cw[w] = cn[w] == 1 ? r[2] : cn[w] == 2 ? std::min(r[1], r[2]) : med3(r); } ++sp_win[w]; ++sp_rounds; sp_words += k;
             if (explore) { ++sp_xr; sp_xw += k; }
@@ -3316,6 +3322,7 @@ int main(int argc, char **argv) {
         else if (a == "--bench-window") bench_win = true;
         else if (a == "--no-rows-wait") e.rows_wait = false;
         else if (a == "--lin-pdl") e.lin_pdl = true;
+        else if (a == "--spec-record" && i + 1 < argc) { e.sp_recf = fopen(argv[++i], "w"); if (!e.sp_recf) die("--spec-record: cannot write %s", argv[i]); }
         else if (a == "--pause-test") e.pause_test = 1;   // the batched products of a round against their bytes' floor
         else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream (the default)
         else if (a == "--no-side-batch") e.side_batch = false;
