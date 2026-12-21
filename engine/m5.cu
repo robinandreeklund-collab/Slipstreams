@@ -530,16 +530,20 @@ template <int NPT> __global__ void __launch_bounds__(BT, NPT == 4 ? M5_LIN4_BLOC
     const LinSet &L = S.L;
     int r = blockIdx.x * (BT / 32) + (threadIdx.x >> 5); const int lane = threadIdx.x & 31;
     int j = 0; while (j < L.n && r >= L.end[j]) ++j;
+    if (S.pdl) {                                             // launched in the shadow of the kernel before (--lin-pdl): the row's weights and scales
+        if (j < L.n) {                                       // to L2 first (not to registers: Qwen4 found that costs them and gave the gain back)
+            const int rr = j ? r - L.end[j - 1] : r, kd = L.kind[j], cl = L.cols[j];
+            const int wb = kd == W_BF16 ? cl * 2 : kd == W_MXFP4 ? cl / 2 : cl, sb = kd == W_I8 ? cl / 32 * 4 : kd == W_BF16 ? 0 : cl / 32;
+            const uint8_t *wr = L.w[j] + (size_t)rr * wb, *sr = L.sc[j] ? L.sc[j] + (size_t)rr * sb : nullptr;
+            for (int o = lane * 128; o < wb; o += 32 * 128) asm volatile("prefetch.global.L2 [%0];" :: "l"(wr + o));
+            if (sr) for (int o = lane * 128; o < sb; o += 32 * 128) asm volatile("prefetch.global.L2 [%0];" :: "l"(sr + o));
+        }
+        asm volatile("griddepcontrol.wait;" ::: "memory");     // then the inputs, which depend on it; every warp waits before it may leave,
+        asm volatile("griddepcontrol.launch_dependents;");     // and then lets the next kernel be placed (as Qwen4's PDL_WAIT)
+    }
     if (j == L.n) return;                                    // a whole warp
     if (j) r -= L.end[j - 1];
     const int p0 = blockIdx.y * LB, np = S.P - p0 < LB ? S.P - p0 : LB, kind = L.kind[j], cols = L.cols[j]; const size_t xs = S.xs[j];
-    if (S.pdl) {                                             // launched in the shadow of the kernel before (--lin-pdl): the row's weights and scales
-        const int wb = kind == W_BF16 ? cols * 2 : kind == W_MXFP4 ? cols / 2 : cols, sb = kind == W_I8 ? cols / 32 * 4 : kind == W_BF16 ? 0 : cols / 32;
-        const uint8_t *wr = L.w[j] + (size_t)r * wb, *sr = L.sc[j] ? L.sc[j] + (size_t)r * sb : nullptr;   // to L2 first: they do not depend on it
-        for (int o = lane * 128; o < wb; o += 32 * 128) asm volatile("prefetch.global.L2 [%0];" :: "l"(wr + o));
-        if (sr) for (int o = lane * 128; o < sb; o += 32 * 128) asm volatile("prefetch.global.L2 [%0];" :: "l"(sr + o));
-        asm volatile("griddepcontrol.wait;" ::: "memory");     // then the inputs, which do
-    }
     const float *x = L.x[j] + (size_t)p0 * xs;
     lin_t a[LB]; for (int p = 0; p < LB; ++p) a[p] = 0;
     if (kind == W_BF16) {
