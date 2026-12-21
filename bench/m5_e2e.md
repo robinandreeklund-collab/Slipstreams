@@ -352,3 +352,19 @@ Kör `-Mode tailwidth` med aktuell server. [Mätvärden](measurements/m5-2026-12
 B vann 18/18 vid 16 GB och 6/18 vid full budget till första data. Vid 16 GB sparade 95 token 235–244 ms mot 180–199 ms för 97. Däremot gav 113 token större vinst än 111 trots färre ordinarie grupper. Antal grupper räcker alltså inte som väljare. Text och ordning varierar tillsammans, vilket begränsar jämförelser mellan passagerna.
 
 Vid 16 GB gick hämtade expertvikter från 31,14 till 19,85 GB under inläsningen men från 7,01 till 7,72 GB under genereringen. Full budget gick från 5,68 till 8,97 GB vid inläsning. Ingen standard ändrad. Nästa test undersöker hur länge skillnaden i hämtningar efter inläsning kvarstår med längre svar.
+
+#### Hur länge varar fördröjningen efter inläsning?
+
+[Mätvärden](measurements/m5-2026-12-21/codex-longtail/decode.txt) från `-Mode taildecode`. Samma upplägg som tailwidth med 128 genererade token för varje mätfall. Uppvärmning och prefixanrop behåller 16 token. 84/84 matchade i HTTP-signatur och fönsterfördelning. Alla 72 längdtester återanvände 128 token och nådde 128 genererade token. A ordinarie, B med `--short-tail`. Medel över 18 fall per arm.
+
+| A → B | Första data ms | Slut ms | Token/s | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---|
+| Full | 370 → 359 | 1156 → 1153 | 161,9 → 160,3 | 30206 → 30194 | 6438 / 21,52 |
+| 16 GB | 792 → 572 | 2394 → 2191 | 79,5 → 78,6 | 15324 → 15318 | 1769 / 5,91 |
+
+| Extra tid B minus A i motorn | Token 1–16 | 16–32 | 32–64 | 64–128 |
+|---|---:|---:|---:|---:|
+| Full | 1,26 ms | 1,69 ms | 5,24 ms | 0,07 ms |
+| 16 GB | 14,27 ms | 0,44 ms | 1,28 ms | 1,79 ms |
+
+Intervallen är skillnader mellan motorns tidsstämplar för de angivna token. Vid 16 GB hämtades i snitt 31,18 → 19,89 GB expertvikter vid inläsning och 56,36 → 57,06 GB under generering. Räknarna gäller hela respektive del, så de visar inte när de extra hämtningarna skedde. B vann 16/18 till stopp vid 16 GB, men förlorade 22 och 9 ms vid 65 nya token. Full budget vann 12/18 med liten nettoskillnad och tidigare varierande resultat. Behåll standarden. Mät udda längder 65–79 i fler passager innan val av nedre gräns. En mätning per kombination, begränsad RTX 5090.

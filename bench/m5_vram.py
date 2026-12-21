@@ -118,18 +118,19 @@ def check_width(r, width):
         raise ValueError(f"Unexpected prefix for {r['id']} at width {width}")
 
 
-def run_widths(root, source, label, api, labels):
+def run_widths(root, source, label, api, labels, decode=False):
+    title = 'Generering' if decode else 'Gruppbredd'
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
     cases = list(width_cases())
     for i, (name, start, width) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
             raise RuntimeError('Chat reserved')
         prompt = [ids[0]] + ids[start:start+127+width] if start else ids[:128]
-        r = api['request'](dict(prompt=prompt, max_tokens=16))
+        r = api['request'](dict(prompt=prompt, max_tokens=128 if decode and width else 16))
         check_width(r, width)
         with (root/(label+'.jsonl')).open('a') as log:
             print(json.dumps(dict(r, case=name)), file=log)
-        print(f"Fas 3/5 Gruppbredd | Steg 3/4 HTTP {labels.index(label)*len(cases)+i}/{len(labels)*len(cases)}"
+        print(f"Fas 3/5 {title} | Steg 3/4 HTTP {labels.index(label)*len(cases)+i}/{len(labels)*len(cases)}"
               f" | {label} {name} first={r['first']:.1f} ms", flush=True)
 
 
@@ -162,7 +163,7 @@ def run(root,source,label,api,labels):
             print(json.dumps(dict(r,case=case)),file=f)
         print(f"Fas 3/5 VRAM | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
 
-def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False):
+def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,decode=False):
     def rows(name):
         return [json.loads(x) for x in (root/name).read_text().splitlines()]
     stats=rows('measurements.jsonl')
@@ -204,6 +205,12 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False):
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
+            if decode and r['case']!='warm' and not r['case'].endswith('-0'):
+                times = e['emitted']
+                if len(times) != u['completion_tokens'] or any(a > b for a,b in zip(times,times[1:])):
+                    raise ValueError(f"Bad token timestamps for {label} {r['case']}")
+                out[-1]['interval_ms'] = [times[end-1]-times[start-1] if end <= len(times) else None
+                                          for start,end in ((1,16),(16,32),(32,64),(64,128))]
             if tail:
                 out[-1].update(text=r['first_visible'], finish=r['finish'],
                                cached=u['prompt_tokens_details']['cached_tokens'])
