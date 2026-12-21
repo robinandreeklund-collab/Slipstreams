@@ -181,3 +181,16 @@ Samma serverbygge jämfördes utan flaggor för attention och med `--soft-bits -
 [Ordinarie svit](measurements/m5-2026-12-21/codex-e2e-combined-20261221-174647.txt). 52 anrop. Sammanlagd uppvärmd svarstid sjönk 1,05 %. För 32 368 nya inmatningstoken och 96 genererade token sjönk tiden från 3 063 till 2 994 ms. Första data tog fortfarande 2 110 ms. Vid 11 760 token var totaltiden i princip oförändrad. De långa fallen varierade mellan ordningarna. Nästa prioritet är inläsningen när kontexten är ny.
 
 Körningen 174155 uteslöts eftersom två svenska testfrågor fått fel teckenkodning vid redigering av testskriptet. UTF-8 återställdes och kontrollsummor för de svenska anropen kontrolleras nu automatiskt vid körning och analys. Alla 13 ursprungliga frågors kontrollsummor verifierades före omkörningen.
+
+## Gränsen vid 384 token
+
+[Redigeringar](measurements/m5-2026-12-21/codex-short-edges/summary.txt). Samma binär som för kompakt arbetsminne. En ström, adaptiv MTP, 32 genererade token, M5_PROFILE=short och ENGINE_STAMPS=1. A utan konversationscache, B med repeat, append, prefix, branch och två kontrollpunkter. Full A, 16 A, 16 B, full B. Efter uppvärmning med conv, använd L32:s första ID och n−1 ID från offset 500 + 2500k där n är 128, 192, 256, 320, 383, 384 i ordning och k börjar på noll. Byt sista 32 ID mot 32 från offset +900. Alla 52 anrop matchade per fall för indata, text, tokenantal, utdata-ID, första logitvärden och avslut. Redigeringen vid 383 återanvände 256 token. Första data gick från 1363 till 392 ms vid full budget och 2331 till 965 ms vid 16 GB. En observation per fall. Qwen4:s Keep4 och Mistrals kontrollpunkter återanvänder båda prefix. Mistral kräver också samma följd av gruppstorlekar.
+
+[Gemensamma prefix](measurements/m5-2026-12-21/codex-threshold/summary.txt). Samma inställningar som A. Tre L32-prefix med första ID och fortsättning från offset 500, 5500 och 10500. Mellanserien kördes i omvänd längdordning. 38/38 anrop matchade mellan profilerna vid samma indata. Olika längder har olika indata. Tabellen visar median per längd för tre prefix. input_GB avser logiska experthämtningar vid kort läsning respektive den breda delens köade expertbyte vid lång läsning. Vid 385 ingår inte den sista positionen i den senare räknaren.
+
+| Budget | Första data 383 → 384 ms | Generering token/s | Expertdata GB | Topp MiB | Expertcache GB |
+|---|---:|---:|---:|---:|---:|
+| Full | 1317 → 255 | 150,3 → 159,9 | 27,86 → 11,18 | 30604 | 22,78 |
+| 16 GB | 2401 → 529 | 86,6 → 79,9 | 82,62 → 26,49 | 15907 | 7,17 |
+
+Behåll gränsen eftersom tidigare flytt ändrade resultat. Nästa test gäller en enda avslutande grupp vid 65–127 återstående token. Behåll gränserna efter varje hel grupp om 128 och verifiera exakthet mot samma indata innan tidsjämförelse.
