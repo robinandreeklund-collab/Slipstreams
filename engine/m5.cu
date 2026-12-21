@@ -419,10 +419,10 @@ template <class T> __device__ __forceinline__ T warp_sum(T a) {
 #define M5_AHEAD 24
 // the copy's starting acceptance by match length (set from a measurement, see spec_reset)
 #ifndef CPQ0_A
-#define CPQ0_A 0.6
-#define CPQ0_B 0.6
-#define CPQ0_C 0.6
-#define CPQ0_D 0.6
+#define CPQ0_A 0.733
+#define CPQ0_B 0.945
+#define CPQ0_C 0.342
+#define CPQ0_D 0.600
 #endif
 #endif
 #ifndef M5_LT
