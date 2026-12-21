@@ -1666,6 +1666,57 @@ template <bool W = false> __global__ void k_imask(const float *score, const int 
     e += part[wi];
     for (int k = 0; k < 4; ++k) if (i0 + k < n) mask[i0 + k] = u[k] > T || (u[k] == T && e++ < need);
 }
+// The positions the mask chose, in rising order (--mtp-sparse): k_mcount counts a stretch of ISEG a block, k_mlist
+// writes each stretch's at the count of the stretches before it, a thread's four positions at its place in the block.
+__global__ void k_mcount(const uint8_t *mask, const int *posp, int *cnt) {
+    __shared__ int w[IMT / 32];
+    const int n = *posp + 1, t = threadIdx.x, lane = t & 31, wi = t >> 5, i0 = blockIdx.x * ISEG + t * 4;
+    int c = 0; for (int k = 0; k < 4; ++k) c += i0 + k < n && mask[i0 + k];
+    for (int o = 16; o; o >>= 1) c += __shfl_xor_sync(0xffffffffu, c, o);
+    if (lane == 0) w[wi] = c;
+    __syncthreads();
+    if (t == 0) { int a = 0; for (int i = 0; i < IMT / 32; ++i) a += w[i]; cnt[blockIdx.x] = a; }
+}
+__global__ void k_mlist(const uint8_t *mask, const int *posp, const int *cnt, int *idx) {
+    __shared__ int w[IMT / 32]; __shared__ int base;
+    const int n = *posp + 1, t = threadIdx.x, lane = t & 31, wi = t >> 5, i0 = blockIdx.x * ISEG + t * 4;
+    int c = 0; for (int k = 0; k < 4; ++k) c += i0 + k < n && mask[i0 + k];
+    int e = c; for (int o = 1; o < 32; o <<= 1) { const int g = __shfl_up_sync(0xffffffffu, e, o); if (lane >= o) e += g; }
+    if (lane == 31) w[wi] = e;
+    __syncthreads();
+    if (t == 0) { int a = 0; for (int r = 0; r < (int)blockIdx.x; ++r) a += cnt[r]; base = a; for (int i = 0; i < IMT / 32; ++i) { const int v = w[i]; w[i] = a; a += v; } }
+    __syncthreads();
+    int o = w[wi] + e - c;
+    for (int k = 0; k < 4; ++k) if (i0 + k < n && mask[i0 + k]) idx[o++] = i0 + k;
+}
+// k_ascore and k_amix over the aTOPK listed positions (--mtp-sparse, the drafter's block): score j is position idx[j]'s
+__global__ void k_ascore_l(const float *q, const float *K, const int *idx, float scale, float *sc, int ctx) {
+    const int j = blockIdx.x * (BT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    if (j >= aTOPK) return;
+    const float4 *k = (const float4 *)(K + (size_t)idx[j] * aHD);
+    for (int h = 0; h < aQH; ++h) {
+        const float4 *qh = (const float4 *)(q + (size_t)h * aHD);
+        lin_t d = 0;
+        for (int g = lane; g < aHD / 4; g += 32) {
+            const float4 a = qh[g], b = k[g];
+            d += (lin_t)a.x * (lin_t)b.x; d += (lin_t)a.y * (lin_t)b.y; d += (lin_t)a.z * (lin_t)b.z; d += (lin_t)a.w * (lin_t)b.w;
+        }
+        d = warp_sum(d);
+        if (lane == 0) sc[(size_t)h * ctx + j] = (float)d * scale;
+    }
+}
+__global__ void k_amix_l(const float *V, const int *idx, const float *sc, int ctx, float *o, int bf) {
+    __shared__ lin_t part[aMT][aHD];
+    const int h = blockIdx.x, d = threadIdx.x % aHD, j = threadIdx.x / aHD;
+    const float *s = sc + (size_t)h * ctx;
+    lin_t acc = 0;
+    for (int i = j; i < aTOPK; i += aMT) acc += (lin_t)s[i] * (lin_t)V[(size_t)idx[i] * aHD + d];
+    part[j][d] = acc;
+    __syncthreads();
+    if (j) return;
+    acc = 0; for (int k = 0; k < aMT; ++k) acc += part[k][d];
+    o[h * aHD + d] = bf16r((float)acc, bf);
+}
 // logit[s] = sum_h relu(q_h . key_s) * w_h for the positions s < n, the heads in order. iH threads per position.
 template <bool W = false> __global__ void k_ilog(const float *q, const float *w, const float *keys, const int *posp, float *out, int ostr = 0) {
     // A thread a position and head (the iH threads of a position side by side in a warp): each head's sum is the chain it
@@ -2271,6 +2322,7 @@ struct Engine {
         tq = card<float>(W * big); tq2 = card<float>(W * big); h1 = card<float>(W * big);
         qkv = card<float>(W * gC); cv = card<float>(W * gC); gate = card<float>(W * gOUT); dec = card<float>(W * gH); bet = card<float>(W * gH * gHH); go = card<float>(W * gOUT); gy = card<float>(W * gOUT); gpre = card<float>(W * gH * gPRE);
         aq = card<float>(W * aOUT); ak = card<float>(W * aHD); av = card<float>(W * aHD); ao = card<float>(W * aOUT); scores = card<float>(W * aQH * ctx); mask = card<uint8_t>(ctx);
+        mcnt = card<int>(grid(ctx, ISEG)); midx = card<int>(aTOPK); dtop1 = card<int>(1); { const int v = aTOPK - 1; CK(cudaMemcpy(dtop1, &v, sizeof v, cudaMemcpyHostToDevice)); }
         dposr = card<int>(bVR); maskr = card<uint8_t>((size_t)bVR * ctx);   // attention_rows (allocated here: a window's rows may be captured in a graph)
         istr = grid(ctx, ISEG) * ISEG; hstr = grid(ctx, ISEG) * 3 * IBIN;   // the window's indexer, a row each (k_imask reads whole stretches)
         qinr = card<float>((size_t)bVR * nD); iqbr = card<float>((size_t)bVR * iH * iD); iqsr = card<float>((size_t)bVR * iH); iwbr = card<float>((size_t)bVR * iH);
@@ -2564,6 +2616,14 @@ struct Engine {
                 CK(cudaMemcpy(mask, mk.data(), n, cudaMemcpyHostToDevice));
             }
         }
+        if (mtp_sparse && &B == &mb && !rows_mode && B.index != 0 && have_mask && n > aTOPK && mask_on()) {
+            k_mcount<<<grid(n, ISEG), IMT, 0, sm>>>(mask, dpos, mcnt); k_mlist<<<grid(n, ISEG), IMT, 0, sm>>>(mask, dpos, mcnt, midx);
+            k_ascore_l<<<grid(aTOPK, BT / 32), BT, 0, sm>>>(aq, B.K, midx, ascale, scores, ctx);
+            k_asoft<<<aQH, BT, 0, sm>>>(nullptr, dtop1, scores, ctx);          // the aTOPK listed scores: n = aTOPK
+            k_amix_l<<<aQH, aHD * aMT, 0, sm>>>(B.V, midx, scores, ctx, ao, bf);
+            mul(B.wo, ao, u, true);
+            return;
+        }
         const bool sel = B.index != 0 && (rows_mode || (have_mask && n > aTOPK));   // in a window's rows the card decides by the row's position
         k_ascore<<<grid(abucket, BT / 32), BT, 0, sm>>>(aq, B.K, dpos, ascale, scores, ctx);
         if (rows_mode) {                                     // the row's n decides on the card
@@ -2815,6 +2875,9 @@ struct Engine {
     // The window's rows are kept in a graph by the bucket of positions and the width alone, so whether a row's mask counts
     // is decided on the card (k_asoft, k_amix: past aTOPK), and the choice is always launched (k_imask: nothing up to it).
     int *dposr = nullptr; uint8_t *maskr = nullptr; bool rows_mode = false;
+    // --mtp-sparse: the drafter's token step past aTOPK attends the aTOPK chosen positions only, listed (as Basalt's sdsa);
+    // the drafts' last bits may move (another order of the same sum), the trunk's code is untouched
+    bool mtp_sparse = false; int *mcnt = nullptr, *midx = nullptr, *dtop1 = nullptr;
     float *qinr = nullptr, *iqbr = nullptr, *iqsr = nullptr, *iwbr = nullptr, *ilogr = nullptr; int *ihistr = nullptr; ISel *iselr = nullptr; int istr = 0, hstr = 0;
     bool win_rows = false, win_check = false; long long wc_n = 0, wc_bad = 0, wc_r = 0, wc_q = 0, wc_w = 0, wc_l = 0, wc_m = 0, wc_u = 0;   // --win-rows: attention_rows; --win-check: both, compared
     void attention_rows(Block &B, int pos, int P, const std::function<void(int)> &after = nullptr) {   // x -> u
@@ -3846,6 +3909,7 @@ int main(int argc, char **argv) {
         if (a == "--no-mtp-graph") { e.mtp_graph = false; continue; }
         if (a == "--pick-warp") { e.pick_warp_on = true; continue; }
         if (a == "--pick-two") { e.pick_two_on = true; continue; }
+        if (a == "--mtp-sparse") { e.mtp_sparse = true; continue; }   // the drafter's step past 2,048: attention over the chosen positions only
         if (a == "--win-rows") { e.win_rows = true; continue; }     // a window past 2,048: a row at a time (b4dd883)
         if (a == "--win-check") { e.win_check = true; continue; }   // a window past 2,048: batched and a row at a time, compared
         if (a == "--exp-v2") { e.exp_mode = std::max(e.exp_mode, 1); continue; }
