@@ -238,3 +238,20 @@ B vann 9/9 till tokenstoppet vid 16 GB och 0/9 vid full budget. [Dialoguppföljn
 | 16 GB A → B | 786 → 593 | 8684 → 8462 | 12387 → 12088 | 102,0 → 102,9 | 15345 → 15340 | 6,69 |
 
 Första svarstext avser innehåll i HTTP-strömmen. En enda komplett dialog per variant räcker inte för en generell slutsats. Nästa steg är ett avstängt tillval för sista gruppen med verifiering av gränslängder, redigeringar och tillägg innan aktivering i 16 GB-profilen. Full profil behåller referensen.
+
+### Kontrollpunkter med `--short-tail`
+
+En HTTP-ström, fyra separata serverstarter per omgång i ordning full B, 16 B, 16 A, full A. A är standard och B använder tillvalet med `--spec --batch-max 128`. Samma VRAM-reserv som i `m5_vram.py`, expertcache begärd 22,4 respektive 6,7 GB. Repetition, tillägg, prefixankare, grencache och dubbla ankare aktiva.
+
+Värm med L32[:128]. För serie k från 0 till 2 används BOS följt av n−1 ID från L32 vid index 1500 + 5000k. Längderna är (64,65,95,96,127,128), (128,192,193,223,255,256) och (256,320,321,352,383,384). Efter 95, 223 och 383 byts sista 16 ID mot 16 från seriens startindex + 900, sedan skickas originalet två gånger. Max 16 token per svar. Medel över 27 anrop per arm utan uppvärmning. Token/s är medel av korta svar och ger ett osäkert mått på längre generering.
+
+| Omgång A → B | Första data ms | Hela svaret ms | Token/s | Topp MiB | Expertcache |
+|---|---:|---:|---:|---:|---|
+| Ursprunglig full | 257 → 339 | 356 → 440 | 155,7 → 151,8 | 30506 → 30497 | 6699 / 22,39 GB |
+| Ursprunglig 16 GB | 512 → 554 | 693 → 745 | 85,5 → 81,4 | 15360 → 15336 | 2001 / 6,69 GB |
+| Skyddad full | 252 → 278 | 351 → 379 | 154,7 → 150,5 | 30336 → 30479 | 6699 / 22,39 GB |
+| Skyddad 16 GB | 514 → 447 | 695 → 631 | 85,25 → 84,19 | 15564 → 15505 | 2001 / 6,69 GB |
+
+[Första försöket](measurements/m5-2026-12-21/codex-tail-flag/original.txt) tappade prefix i 9 av 27 fall per profil. Med tilläggscache behåller vi nu den första gruppen för korta frågor, jämna längder och redan sparade tillägg som kräver en finare gruppgräns än 128. [Omtestet](measurements/m5-2026-12-21/codex-tail-flag/guarded.txt) matchade referensens återanvändning i alla fall. Vid 192 → 193 token i 16 GB återanvändes 192 token, med 42 ms till första data mot referensens 19 ms. Båda omgångarna matchade 112/112 för begäran, strömmade kanaler, token-ID, inläsningens logits, stoppskäl och svarslängd inklusive uppvärmning.
+
+Tillvalet är avstängt som standard. Full budget blev långsammare. Bekräfta vinsten vid 16 GB med omvänd ordning innan beslut om profiländring. En begränsad RTX 5090 simulerar en minnesbudget, inte ett RTX 5080.

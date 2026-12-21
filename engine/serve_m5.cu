@@ -52,6 +52,7 @@ static double ms(clk::time_point a, clk::time_point b) { return std::chrono::dur
 
 struct Server5 {
     Shared sh; Tok tok; m5::Engine e; int ctx = 0; long long ncalls = 0; bool keep_use = true, spec = false, host_head = false, fetch_stats = false, logit_check = false;
+    bool short_tail_enabled = false;
     std::vector<Outgoing> pend;
     std::unique_ptr<m5::LongRead> lr; int long_from = 384, long_way = m5::LongRead::AS_NEEDED; bool long_said = false;   // --long-read [n, 384]: a prompt of n tokens or more is read by it (--no-long-read: none is); --long-close 0, 1, 2: the experts back first, behind the reply, as needed (2)
     bool read_long_spec(const std::vector<int> &ids) { if (!lr || (int)ids.size() < long_from || !lr->prompt_spec(ids, long_way)) return false; e.logits_host = true; return true; }   // the drafter's rows too
@@ -425,7 +426,17 @@ struct Server5 {
             }
 #endif
             const bool repeat = repeat_cache.enabled && repeat_cache.matches(job->prompt);
+            // Match the ordinary schedule first. Aligned 128-row prefixes
+            // always survive tail grouping. Preserve any finer append boundary.
+            e.short_tail = false;
             const bool full_append = !repeat && short_prompt && repeat_cache.can_append(e, job->prompt);
+            // With append caching, a short first batch can be an anchor.
+            // Keep even lengths too: they can prefix a later power-of-two
+            // schedule. An odd final row cannot end a non-final batch.
+            const size_t length = job->prompt.size();
+            e.short_tail = short_tail_enabled && short_prompt &&
+                (!repeat_cache.append_enabled ||
+                 (length > 128 && (length & 1) && (!full_append || repeat_cache.ids.size() % 128 == 0)));
             const bool anchor_append = !repeat && short_prompt && !full_append && repeat_cache.can_anchor(e, job->prompt);
             const bool early = !repeat && short_prompt && !full_append && !anchor_append && repeat_cache.can_use_early(e, job->prompt);
             if (repeat) {
@@ -707,6 +718,7 @@ int main(int argc, char **argv) {
             sv.slots = atoi(argv[i]);
         }
         else if (a == "--revisit-experts") sv.e.revisit_enabled = true;
+        else if (a == "--short-tail") sv.short_tail_enabled = true;
         else if (a == "--batch-max") {
             if (++i >= argc || (strcmp(argv[i], "128") && strcmp(argv[i], "256"))) {
                 fprintf(stderr, "--batch-max: 128 or 256\n"); return 2;
@@ -787,6 +799,9 @@ int main(int argc, char **argv) {
     else if (sv.e.lock_experts && !sv.e.card_experts) sv.e.map_experts = sv.e.card_experts = sv.e.side_on = sv.e.side_pick = true;
     if (port == 1234 || port < 1 || port > 65535) { fprintf(stderr, "refusing port %d\n", port); return 2; }
     sv.ctx = getenv("ENGINE_CTX") ? std::max(16, atoi(getenv("ENGINE_CTX"))) : (sv.slots == 2 ? m5::aTOPK : 8192);
+    if (sv.short_tail_enabled && (!sv.spec || sv.e.bmax != 128)) {
+        fprintf(stderr, "--short-tail requires --spec and --batch-max 128\n"); return 2;
+    }
     if (sv.batch_slots && sv.slots != 2) { fprintf(stderr, "--batch-slots requires --slots 2\n"); return 2; }
     if (sv.e.spec_fixed == 2 && (!sv.spec || sv.e.exp_mode == 3)) {
         fprintf(stderr, "width three requires --spec without --exp-tile\n"); return 2;

@@ -3362,10 +3362,14 @@ struct Engine {
             k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf); tk(T_ROUTE);
         }
     }
-    // How many of the `left` tokens that follow go as one batch: the widest power of two from bB down to the narrowest
-    // width that fits, or 0 (a token at a time). A width has its own graphs, so there are few widths.
+    // Keep power-of-two widths by default. A short prompt can optionally
+    // finish in one 65..127 row batch. These widths bypass graph capture.
+    // The same schedule must be used for checking saved prefix boundaries.
+    bool short_tail = false;
     int batch_width_at(size_t left, int pos) const {
         if (!batch || !dumps.light() || (timing && !btime) || htime || !ecap) return 0;
+        if (short_tail && bmax == 128 && left > 64 && left < 128 && (int)left >= bsmall &&
+            etot >= 2 * mE && pos + (int)left <= aTOPK && pos + (int)left <= ctx) return (int)left;
         for (int P = bB; P >= 2 && P >= bsmall; P /= 2) if (P <= bmax)
             if (left >= (size_t)P && etot >= std::min(2 * P * mEK, 2 * mE) && pos + P <= aTOPK && pos + P <= ctx) return P;   // room for a batch's experts beside each other; the indexer chooses nothing
         return 0;
