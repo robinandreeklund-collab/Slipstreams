@@ -1,0 +1,88 @@
+a 28794 MiB
+a shared startup costs 1/2/4/draft 6.560700000 9.319699999 13.597199999 0.781600000
+a 0 width 1/2/4 copy paused calls trials used [80, 871, 202, 170, 0, 0, 0, 0]
+a 1 width 1/2/4 copy paused calls trials used [91, 524, 400, 230, 0, 723, 278, 142]
+a 2 width 1/2/4 copy paused calls trials used [130, 1103, 32, 0, 0, 0, 0, 0]
+a 3 width 1/2/4 copy paused calls trials used [124, 559, 341, 0, 0, 964, 461, 298]
+b 28793 MiB
+b shared startup costs 1/2/4/draft 6.340000000 8.867599998 13.973300003 1.020700001
+b 0 width 1/2/4 copy paused calls trials used [106, 862, 188, 152, 0, 0, 0, 0]
+b 1 width 1/2/4 copy paused calls trials used [92, 521, 400, 229, 0, 722, 276, 139]
+b 2 width 1/2/4 copy paused calls trials used [82, 1136, 32, 0, 0, 0, 0, 0]
+b 3 width 1/2/4 copy paused calls trials used [163, 538, 338, 0, 0, 979, 465, 300]
+108 matched on prompt size, outputs, finish, initial logits and token ids.
+cuda tokens 14777 192
+python tokens 13016 192
+notes tokens 17375 192
+records tokens 9282 192
+telemetry tokens 9840 192
+jsonl tokens 9890 192
+cuda decode base/gate/no-copy/both 1328.915 1316.830 1361.053 1373.713 | gate -0.91% (A -2.39 B +0.62) no-copy +2.42% gate-without-copy +0.93% interaction -24.745
+cuda wall base/gate/no-copy/both 2293.416 2277.230 2324.259 2344.525 | gate -0.71% (A -1.69 B +0.29) no-copy +1.34% gate-without-copy +0.87% interaction -36.452
+cuda fetch base/gate/no-copy/both 17.261 17.053 16.069 16.721 | gate -1.21% (A -4.30 B +2.23) no-copy -6.91% gate-without-copy +4.06% interaction -0.861
+cuda 0 width 1/2/4 copy paused calls trials used [31, 336, 57, 45, 0, 0, 0, 0]
+cuda 1 width 1/2/4 copy paused calls trials used [28, 277, 92, 48, 0, 325, 87, 32]
+cuda 2 width 1/2/4 copy paused calls trials used [36, 408, 12, 0, 0, 0, 0, 0]
+cuda 3 width 1/2/4 copy paused calls trials used [26, 330, 64, 0, 0, 396, 120, 52]
+python decode base/gate/no-copy/both 1311.455 1310.658 1306.118 1281.195 | gate -0.06% (A +1.21 B -1.32) no-copy -0.41% gate-without-copy -1.91% interaction +24.125
+python wall base/gate/no-copy/both 2177.657 2168.768 2170.895 2145.088 | gate -0.41% (A +0.76 B -1.57) no-copy -0.31% gate-without-copy -1.19% interaction +16.918
+python fetch base/gate/no-copy/both 18.590 20.364 18.460 18.658 | gate +9.54% (A +14.62 B +4.74) no-copy -0.70% gate-without-copy +1.07% interaction +1.576
+python 0 width 1/2/4 copy paused calls trials used [19, 370, 25, 13, 0, 0, 0, 0]
+python 1 width 1/2/4 copy paused calls trials used [59, 159, 140, 78, 0, 260, 94, 50]
+python 2 width 1/2/4 copy paused calls trials used [21, 383, 12, 0, 0, 0, 0, 0]
+python 3 width 1/2/4 copy paused calls trials used [87, 143, 117, 0, 0, 327, 147, 88]
+notes decode base/gate/no-copy/both 1472.705 1472.993 1444.493 1462.565 | gate +0.02% (A +1.41 B -1.32) no-copy -1.92% gate-without-copy +1.25% interaction -17.785
+notes wall base/gate/no-copy/both 2671.584 2674.653 2637.897 2659.450 | gate +0.11% (A +0.93 B -0.68) no-copy -1.26% gate-without-copy +0.82% interaction -18.485
+notes fetch base/gate/no-copy/both 16.041 16.323 14.614 14.626 | gate +1.76% (A +2.34 B +1.22) no-copy -8.89% gate-without-copy +0.08% interaction +0.271
+notes 0 width 1/2/4 copy paused calls trials used [124, 350, 22, 10, 0, 0, 0, 0]
+notes 1 width 1/2/4 copy paused calls trials used [84, 379, 24, 12, 0, 451, 40, 0]
+notes 2 width 1/2/4 copy paused calls trials used [143, 344, 12, 0, 0, 0, 0, 0]
+notes 3 width 1/2/4 copy paused calls trials used [162, 328, 12, 0, 0, 478, 40, 0]
+records decode base/gate/no-copy/both 979.975 910.158 991.800 988.428 | gate -7.12% (A -8.53 B -5.70) no-copy +1.21% gate-without-copy -0.34% interaction -66.445
+records wall base/gate/no-copy/both 1676.773 1609.946 1690.048 1687.253 | gate -3.99% (A -4.59 B -3.37) no-copy +0.79% gate-without-copy -0.17% interaction -64.032
+records fetch base/gate/no-copy/both 3.668 4.114 4.912 5.356 | gate +12.16% (A -14.70 B +45.84) no-copy +33.90% gate-without-copy +9.05% interaction +0.002
+records 0 width 1/2/4 copy paused calls trials used [4, 358, 22, 10, 0, 0, 0, 0]
+records 1 width 1/2/4 copy paused calls trials used [4, 126, 160, 77, 0, 193, 161, 75]
+records 2 width 1/2/4 copy paused calls trials used [4, 368, 12, 0, 0, 0, 0, 0]
+records 3 width 1/2/4 copy paused calls trials used [4, 180, 124, 0, 0, 288, 232, 116]
+telemetry decode base/gate/no-copy/both 834.597 789.225 991.197 894.685 | gate -5.44% (A -7.40 B -3.35) no-copy +18.76% gate-without-copy -9.74% interaction +51.140
+telemetry wall base/gate/no-copy/both 1517.071 1467.369 1672.731 1571.924 | gate -3.28% (A -4.49 B -2.01) no-copy +10.26% gate-without-copy -6.03% interaction +51.107
+telemetry fetch base/gate/no-copy/both 4.654 4.574 4.572 5.137 | gate -1.72% (A -5.96 B +3.54) no-copy -1.76% gate-without-copy +12.35% interaction -0.645
+telemetry 0 width 1/2/4 copy paused calls trials used [4, 139, 140, 128, 0, 0, 0, 0]
+telemetry 1 width 1/2/4 copy paused calls trials used [4, 20, 212, 168, 0, 52, 52, 36]
+telemetry 2 width 1/2/4 copy paused calls trials used [4, 368, 8, 0, 0, 0, 0, 0]
+telemetry 3 width 1/2/4 copy paused calls trials used [4, 68, 176, 0, 0, 232, 204, 167]
+jsonl decode base/gate/no-copy/both 881.520 857.957 962.135 877.148 | gate -2.67% (A +2.38 B -7.42) no-copy +9.14% gate-without-copy -8.83% interaction +61.425
+jsonl wall base/gate/no-copy/both 1590.298 1568.966 1670.058 1594.726 | gate -1.34% (A +1.98 B -4.54) no-copy +5.02% gate-without-copy -4.51% interaction +54.000
+jsonl fetch base/gate/no-copy/both 4.681 4.827 3.407 5.593 | gate +3.12% (A +65.89 B -35.76) no-copy -27.22% gate-without-copy +64.19% interaction -2.040
+jsonl 0 width 1/2/4 copy paused calls trials used [4, 180, 124, 116, 0, 0, 0, 0]
+jsonl 1 width 1/2/4 copy paused calls trials used [4, 84, 172, 76, 0, 164, 120, 88]
+jsonl 2 width 1/2/4 copy paused calls trials used [4, 368, 8, 0, 0, 0, 0, 0]
+jsonl 3 width 1/2/4 copy paused calls trials used [4, 48, 186, 0, 0, 222, 183, 175]
+text decode base/gate/no-copy/both 1371.025 1366.827 1370.554 1372.491 | gate -0.31% (A +0.09 B -0.70) no-copy -0.03% gate-without-copy +0.14% interaction -6.135
+text wall base/gate/no-copy/both 2380.886 2373.550 2377.684 2383.021 | gate -0.31% (A +0.03 B -0.64) no-copy -0.13% gate-without-copy +0.22% interaction -12.673
+text fetch base/gate/no-copy/both 17.297 17.913 16.381 16.668 | gate +3.56% (A +4.30 B +2.83) no-copy -5.30% gate-without-copy +1.75% interaction +0.329
+text 0 width 1/2/4 copy paused calls trials used [174, 1056, 104, 68, 0, 0, 0, 0]
+text 1 width 1/2/4 copy paused calls trials used [171, 815, 256, 138, 0, 1036, 221, 82]
+text 2 width 1/2/4 copy paused calls trials used [200, 1135, 36, 0, 0, 0, 0, 0]
+text 3 width 1/2/4 copy paused calls trials used [275, 801, 193, 0, 0, 1201, 307, 140]
+structured decode base/gate/no-copy/both 898.697 852.447 981.711 920.087 | gate -5.15% (A -4.72 B -5.57) no-copy +9.24% gate-without-copy -6.28% interaction +15.373
+structured wall base/gate/no-copy/both 1594.714 1548.760 1677.612 1617.967 | gate -2.88% (A -2.42 B -3.34) no-copy +5.20% gate-without-copy -3.56% interaction +13.692
+structured fetch base/gate/no-copy/both 4.334 4.505 4.297 5.362 | gate +3.94% (A +11.33 B -3.24) no-copy -0.87% gate-without-copy +24.79% interaction -0.895
+structured 0 width 1/2/4 copy paused calls trials used [12, 677, 286, 254, 0, 0, 0, 0]
+structured 1 width 1/2/4 copy paused calls trials used [12, 230, 544, 321, 0, 409, 333, 199]
+structured 2 width 1/2/4 copy paused calls trials used [12, 1104, 28, 0, 0, 0, 0, 0]
+structured 3 width 1/2/4 copy paused calls trials used [12, 296, 486, 0, 0, 742, 619, 458]
+all decode base/gate/no-copy/both 1134.861 1109.637 1176.132 1146.289 | gate -2.22% (A -1.82 B -2.62) no-copy +3.64% gate-without-copy -2.54% interaction +4.619
+all wall base/gate/no-copy/both 1987.800 1961.155 2027.648 2000.494 | gate -1.34% (A -0.96 B -1.72) no-copy +2.00% gate-without-copy -1.34% interaction +0.509
+all fetch base/gate/no-copy/both 10.816 11.209 10.339 11.015 | gate +3.64% (A +5.70 B +1.60) no-copy -4.41% gate-without-copy +6.54% interaction -0.283
+all 0 width 1/2/4 copy paused calls trials used [186, 1733, 390, 322, 0, 0, 0, 0]
+all 1 width 1/2/4 copy paused calls trials used [183, 1045, 800, 459, 0, 1445, 554, 281]
+all 2 width 1/2/4 copy paused calls trials used [212, 2239, 64, 0, 0, 0, 0, 0]
+all 3 width 1/2/4 copy paused calls trials used [287, 1097, 679, 0, 0, 1943, 926, 598]
+1 decode wins over baseline 15 of 24 median paired delta ms -18.55
+1 wall wins over baseline 15 of 24 median paired delta ms -19.895
+2 decode wins over baseline 9 of 24 median paired delta ms 36.4
+2 wall wins over baseline 9 of 24 median paired delta ms 42.36
+3 decode wins over baseline 11 of 24 median paired delta ms 4.095
+3 wall wins over baseline 12 of 24 median paired delta ms -0.278

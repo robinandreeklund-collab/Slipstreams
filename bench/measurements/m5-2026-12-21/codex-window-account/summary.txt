@@ -1,0 +1,72 @@
+a 28795 MiB
+a shared startup costs 1/2/4/draft 6.345800000 9.192699999 13.797599997 0.808600002
+a 0 width 1/2/4 copy paused calls trials used [135, 1201, 254, 213, 64, 0, 0, 0]
+a 1 width 1/2/4 copy paused calls trials used [86, 848, 468, 80, 0, 1237, 597, 351]
+b 28793 MiB
+b shared startup costs 1/2/4/draft 6.724200000 9.206899998 12.811600001 0.779599999
+b 0 width 1/2/4 copy paused calls trials used [56, 1271, 248, 207, 0, 0, 0, 0]
+b 1 width 1/2/4 copy paused calls trials used [119, 714, 552, 164, 0, 1138, 521, 299]
+60 matched on prompt size, outputs, finish, initial logits and token ids.
+Distinct draft hash/count and round combinations per prompt across both widths: {'server': 6, 'kernels': 4, 'articles': 6, 'events': 6, 'sales': 5, 'table': 6}
+server first 999.256 -> 990.568 (-0.87%, process A -1.19% B -0.55%)
+server verify 9.258 -> 9.535 (+3.00%, process A +2.17% B +3.82%)
+server rounds 165.000 -> 154.750 (-6.21%, process A -10.17% B -1.90%)
+server decode 1908.115 -> 1878.847 (-1.53%, process A -5.27% B +2.41%)
+server wall 2907.236 -> 2869.283 (-1.31%, process A -3.89% B +1.38%)
+server fetch 21.095 -> 21.841 (+3.54%, process A -3.33% B +10.88%)
+kernels first 1117.304 -> 1118.747 (+0.13%, process A +1.00% B -0.73%)
+kernels verify 8.742 -> 9.530 (+9.01%, process A +9.90% B +8.13%)
+kernels rounds 133.000 -> 111.500 (-16.17%, process A -16.54% B -15.79%)
+kernels decode 1506.477 -> 1466.702 (-2.64%, process A -2.21% B -3.06%)
+kernels wall 2623.640 -> 2585.312 (-1.46%, process A -0.85% B -2.07%)
+kernels fetch 10.695 -> 11.014 (+2.98%, process A +22.05% B -11.67%)
+articles first 1055.490 -> 1059.336 (+0.36%, process A +0.54% B +0.20%)
+articles verify 9.865 -> 10.530 (+6.74%, process A +1.41% B +12.16%)
+articles rounds 160.000 -> 155.250 (-2.97%, process A -1.56% B -4.37%)
+articles decode 1988.935 -> 2087.490 (+4.96%, process A +0.94% B +9.03%)
+articles wall 3044.286 -> 3146.678 (+3.36%, process A +0.80% B +5.94%)
+articles fetch 26.188 -> 27.906 (+6.56%, process A -2.92% B +16.63%)
+events first 703.159 -> 697.487 (-0.81%, process A -0.95% B -0.67%)
+events verify 9.238 -> 9.720 (+5.22%, process A +3.42% B +7.13%)
+events rounds 94.000 -> 92.750 (-1.33%, process A +12.94% B -13.11%)
+events decode 1072.315 -> 1235.325 (+15.20%, process A +31.38% B +1.14%)
+events wall 1775.328 -> 1932.674 (+8.86%, process A +18.08% B +0.45%)
+events fetch 4.968 -> 6.455 (+29.92%, process A +93.93% B -16.10%)
+sales first 778.210 -> 770.289 (-1.02%, process A -0.51% B -1.52%)
+sales verify 8.220 -> 9.570 (+16.42%, process A +13.29% B +19.63%)
+sales rounds 122.000 -> 90.500 (-25.82%, process A -26.23% B -25.41%)
+sales decode 1274.088 -> 1186.040 (-6.91%, process A -8.46% B -5.33%)
+sales wall 2052.131 -> 1956.190 (-4.68%, process A -5.48% B -3.87%)
+sales fetch 3.484 -> 4.109 (+17.97%, process A -20.01% B +77.72%)
+table first 797.087 -> 800.182 (+0.39%, process A +0.84% B -0.07%)
+table verify 8.425 -> 9.465 (+12.34%, process A +20.78% B +4.87%)
+table rounds 117.250 -> 92.000 (-21.54%, process A -25.20% B -17.49%)
+table decode 1248.420 -> 1207.375 (-3.29%, process A -2.80% B -3.78%)
+table wall 2045.363 -> 2007.403 (-1.86%, process A -1.38% B -2.33%)
+table fetch 4.373 -> 3.723 (-14.86%, process A +49.21% B -49.34%)
+text first 1057.350 -> 1056.217 (-0.11%, process A +0.15% B -0.36%)
+text verify 9.288 -> 9.865 (+6.21%, process A +4.31% B +8.11%)
+text rounds 152.667 -> 140.500 (-7.97%, process A -9.03% B -6.87%)
+text decode 1801.176 -> 1811.013 (+0.55%, process A -2.15% B +3.30%)
+text wall 2858.387 -> 2867.091 (+0.30%, process A -1.31% B +1.93%)
+text fetch 19.326 -> 20.254 (+4.80%, process A +0.92% B +8.69%)
+structured first 759.485 -> 755.986 (-0.46%, process A -0.17% B -0.75%)
+structured verify 8.627 -> 9.585 (+11.10%, process A +11.95% B +10.26%)
+structured rounds 111.083 -> 91.750 (-17.40%, process A -15.76% B -19.02%)
+structured decode 1198.274 -> 1209.580 (+0.94%, process A +4.78% B -2.77%)
+structured wall 1957.607 -> 1965.422 (+0.40%, process A +2.85% B -1.99%)
+structured fetch 4.275 -> 4.763 (+11.40%, process A +39.71% B -11.52%)
+all first 908.418 -> 906.102 (-0.25%, process A +0.02% B -0.52%)
+all verify 8.958 -> 9.725 (+8.56%, process A +7.98% B +9.14%)
+all rounds 131.875 -> 116.125 (-11.94%, process A -11.82% B -12.06%)
+all decode 1499.725 -> 1510.297 (+0.70%, process A +0.57% B +0.84%)
+all wall 2407.997 -> 2416.257 (+0.34%, process A +0.36% B +0.32%)
+all fetch 11.801 -> 12.508 (+6.00%, process A +7.32% B +4.72%)
+decode wins 15 of 24 median paired delta ms -14.81
+wall wins 15 of 24 median paired delta ms -12.989
+server prompt/output tokens 14555 256
+kernels prompt/output tokens 16788 256
+articles prompt/output tokens 16059 256
+events prompt/output tokens 10200 256
+sales prompt/output tokens 10070 256
+table prompt/output tokens 10710 256
