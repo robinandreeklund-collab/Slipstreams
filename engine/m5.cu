@@ -928,6 +928,9 @@ __global__ void k_exp2(const EP *epp, const float *h, float *r) {
     r[row] = acc;
 }
 
+// --exp-v2 and --exp-group: tried in s54, the same bits, left off. --exp-v2 13 % quicker cold at one position but the
+// engine's window 1 0.16 ms a round slower; --exp-group slower everywhere (the kernels wait on latency, not bytes, and
+// it has fewer loads in flight than the old grid).
 // --exp-v2 (step 1): k_exp1 and k_exp2 with every word of a thread loaded before any is used (the loads in flight
 // together, not one after another) and k_exp1's activations in shared memory. Each thread has the same words, in the
 // same order, and the sums are added in the same tree: the same bits.
@@ -3234,7 +3237,18 @@ struct Engine {
     // --draft-skip); the embedding row and the position are copied to their fixed buffers before it. Only where the
     // trunk's attention goes in a graph too (FP8 stores, the indexer's choice on the card), and not under --mtp-check's
     // count (it reads the card inside the step).
-    bool mtp_graph = false; std::map<std::tuple<const float *, float *, int, int, int>, cudaGraphExec_t> mgx; long long mtp_graphed = 0;
+    // s52: the whole step as one graph was never taken (the drafter's attention copies its keys with the position in the
+    // address). Now two graphs around the attention, launched as it is: before (the norms and the product), keyed by
+    // `in`, and after (the experts and the rest), keyed by `out`.
+    bool mtp_graph = false; std::map<const void *, cudaGraphExec_t> mgx_pre, mgx_post; long long mtp_graphed = 0;
+    template <class F> void mtp_graph_run(std::map<const void *, cudaGraphExec_t> &m, const void *key, F f) {
+        auto it = m.find(key);
+        if (it == m.end()) {
+            cudaGraph_t g; cudaGraphExec_t x; CK(cudaStreamBeginCapture(sm, cudaStreamCaptureModeThreadLocal)); f(); CK(cudaStreamEndCapture(sm, &g));
+            CK(cudaGraphInstantiate(&x, g, 0)); CK(cudaGraphDestroy(g)); it = m.emplace(key, x).first;
+        }
+        CK(cudaGraphLaunch(it->second, sm));
+    }
     void mtp_step(const float *in, int tok, int pos, bool experts, float *out) {
         if (!card_on) die("the drafter: its experts are chosen and placed by the card (the card's places and host memory it sees)");
         if (pos >= ctx) die("the drafter: position %d past the context of %d", pos, ctx);
@@ -3242,27 +3256,24 @@ struct Engine {
         CK(cudaMemcpyAsync(memb, e.data(), nD * sizeof(float), cudaMemcpyHostToDevice, sm));   // pageable: staged before the call returns
         mpos_h = pos; CK(cudaMemcpyAsync(dpos, &mpos_h, sizeof(int), cudaMemcpyHostToDevice, sm));
         const int ab = abucket; while (abucket < pos + 1) abucket *= 2;
-        const bool mg = mtp_graph && experts && !mtp_count && kv_quant && mtp_fp8_kv && mtp_fp8_idx && (pos + 1 <= aTOPK || mask_on());
-        if (mg) {
-            const auto key = std::make_tuple(in, out, abucket, (int)(pos + 1 > aTOPK), (int)draft_skip);
-            auto it = mgx.find(key);
-            if (it == mgx.end()) {
-                cudaGraph_t g; cudaGraphExec_t x; CK(cudaStreamBeginCapture(sm, cudaStreamCaptureModeThreadLocal));
-                mtp_body(in, pos, experts, out); CK(cudaStreamEndCapture(sm, &g));
-                CK(cudaGraphInstantiate(&x, g, 0)); CK(cudaGraphDestroy(g)); it = mgx.emplace(key, x).first;
-            }
-            CK(cudaGraphLaunch(it->second, sm)); ++mtp_graphed;
-        } else mtp_body(in, pos, experts, out);
+        if (mtp_graph && experts && !mtp_count) {
+            mtp_graph_run(mgx_pre, in, [&] { mtp_pre(in); });
+            mtp_attn(pos);
+            mtp_graph_run(mgx_post, out, [&] { mtp_post(out); }); ++mtp_graphed;
+        } else { mtp_pre(in); mtp_attn(pos); if (experts) mtp_post(out); }
         abucket = ab;
     }
-    void mtp_body(const float *in, int pos, bool experts, float *out) {
+    void mtp_pre(const float *in) {
         k_rms<<<1, BT, 0, sm>>>(memb, mn_e, mcat, nD, eps, bf); k_rms<<<1, BT, 0, sm>>>(in, mn_h, mcat + nD, nD, eps, bf);
         mul(mlin, mcat, mx, true);                           // [norm_e(embedding) | norm_h(state)] -> x
         k_rms<<<1, BT, 0, sm>>>(mx, mb.norm_a, x, nD, eps, bf);
+    }
+    void mtp_attn(int pos) {
         const bool f8 = fp8_kv, fi = fp8_idx, hm = have_mask; fp8_kv = mtp_fp8_kv; fp8_idx = mtp_fp8_idx;
         attention(mb, pos);                                  // -> u; the keys and values into the block's own rows
         fp8_kv = f8; fp8_idx = fi; have_mask = hm;
-        if (!experts) return;
+    }
+    void mtp_post(float *out) {
         k_addr<<<grid(nD), BT, 0, sm>>>(mx, u, nullptr, mres, nD, bf);           // r = x + attention
         k_rms<<<1, BT, 0, sm>>>(mx, mb.norm_s, shc, nD, eps, bf); k_rms<<<1, BT, 0, sm>>>(mres, mb.norm_f, y, nD, eps, bf);
         { MulSet m; madd(m, mb.gate, shc, drc, false); madd(m, mb.down, shc, z, true); mrun(m); }
@@ -3730,7 +3741,7 @@ int main(int argc, char **argv) {
             if ((int)out.size() >= greedy) return false;
             out.push_back(t); at.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - tp).count());
             return !(stop_end && t == 2) && (int)out.size() < greedy; });
-        if (e.mtp_graph) fprintf(stderr, "m5: the drafter's steps as graphs: %lld steps, %zu graphs\n", e.mtp_graphed, e.mgx.size());
+        if (e.mtp_graph) fprintf(stderr, "m5: the drafter's steps as graphs: %lld steps, %zu + %zu graphs\n", e.mtp_graphed, e.mgx_pre.size(), e.mgx_post.size());
         fprintf(stderr, "m5: spec: %lld rounds, %lld words (%.2f a round); windows of 1, 2, 4: %lld, %lld, %lld; the copy %lld rounds, %lld words; %lld drafts; %lld rounds paused by the guard; ms a round: drafting %.2f, the window %.2f, the drafter's rows %.2f\n",
             e.sp_rounds, e.sp_words, (double)e.sp_words / std::max(e.sp_rounds, 1LL), e.sp_win[1], e.sp_win[2], e.sp_win[4], e.sp_copy, e.sp_copy_words, e.sp_drafts, e.sp_paused, e.sp_tdraft / std::max(e.sp_rounds, 1LL), e.sp_tver / std::max(e.sp_rounds, 1LL), e.sp_thist / std::max(e.sp_rounds, 1LL));
         if (!e.sp_rec.empty()) {                               // ms a round in parts, over all and by fifths of the rounds
