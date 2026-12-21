@@ -1,0 +1,31 @@
+PASS n=1 all variants and guard
+PASS n=3 all variants and guard
+PASS n=31 all variants and guard
+PASS n=32 all variants and guard
+PASS n=33 all variants and guard
+PASS n=383 all variants and guard
+PASS n=4096 all variants and guard
+4096 base median_us 397.70 p10 393.41 p90 401.95
+4096 4_2_32_256 median_us 396.06 p10 393.50 p90 399.36
+4096 4_4_32_256 median_us 396.02 p10 393.57 p90 399.94
+4096 4_2_16_128 median_us 391.86 p10 389.44 p90 396.03
+4096 2_2_32_256 median_us 391.74 p10 389.70 p90 397.76
+4096 2_4_32_256 median_us 393.71 p10 390.27 p90 645.02
+4096 2_4_16_128 median_us 379.44 p10 377.47 p90 384.38
+4096 1_2_32_256 median_us 381.65 p10 380.16 p90 387.97
+4096 1_4_32_256 median_us 381.54 p10 379.36 p90 385.54
+4096 1_8_32_256 median_us 383.70 p10 378.69 p90 387.65
+4096 1_4_16_128 median_us 371.92 p10 369.44 p90 375.30
+PASS n=7167 all variants and guard
+PASS n=7168 all variants and guard
+7168 base median_us 684.26 p10 676.35 p90 908.10
+7168 4_2_32_256 median_us 681.28 p10 675.87 p90 690.37
+7168 4_4_32_256 median_us 679.78 p10 674.91 p90 685.41
+7168 4_2_16_128 median_us 678.02 p10 674.11 p90 682.21
+7168 2_2_32_256 median_us 675.50 p10 670.72 p90 678.05
+7168 2_4_32_256 median_us 673.90 p10 672.19 p90 680.42
+7168 2_4_16_128 median_us 654.13 p10 651.36 p90 658.40
+7168 1_2_32_256 median_us 660.11 p10 656.64 p90 663.17
+7168 1_4_32_256 median_us 660.32 p10 658.14 p90 667.81
+7168 1_8_32_256 median_us 661.38 p10 655.87 p90 959.26
+7168 1_4_16_128 median_us 652.34 p10 646.40 p90 1076.38

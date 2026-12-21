@@ -1,0 +1,6 @@
+made up, the keys' common part 0.00, 4100 positions
+PASS state, output and guard row: 30 cases
+made up, the keys' common part 0.50, 4100 positions
+PASS state, output and guard row: 30 cases
+made up, the keys' common part 0.95, 4100 positions
+PASS state, output and guard row: 30 cases
