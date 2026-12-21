@@ -1,0 +1,15 @@
+made up, the keys' common part 0.00, 4100 positions
+rho=0.00 n=3072 median_us reduction=0,1,2,3,4,5 768.26 653.26 645.38 651.79 649.28 675.33
+rho=0.00 n=3696 median_us reduction=0,1,2,3,4,5 926.70 782.54 775.62 781.44 777.14 807.55
+rho=0.00 n=4096 median_us reduction=0,1,2,3,4,5 1019.26 858.62 854.38 861.66 857.68 888.58
+PASS 110 bitwise state, output and guard
+made up, the keys' common part 0.50, 4100 positions
+rho=0.50 n=3072 median_us reduction=0,1,2,3,4,5 774.34 655.57 647.34 653.92 647.01 675.46
+rho=0.50 n=3696 median_us reduction=0,1,2,3,4,5 925.66 781.39 774.11 781.17 776.77 806.40
+rho=0.50 n=4096 median_us reduction=0,1,2,3,4,5 1021.62 864.37 854.50 861.36 858.83 892.24
+PASS 110 bitwise state, output and guard
+made up, the keys' common part 0.95, 4100 positions
+rho=0.95 n=3072 median_us reduction=0,1,2,3,4,5 773.79 657.39 650.00 655.97 651.94 677.71
+rho=0.95 n=3696 median_us reduction=0,1,2,3,4,5 927.55 784.70 776.00 782.67 779.46 808.86
+rho=0.95 n=4096 median_us reduction=0,1,2,3,4,5 1026.62 868.34 856.85 867.46 864.45 896.40
+PASS 110 bitwise state, output and guard

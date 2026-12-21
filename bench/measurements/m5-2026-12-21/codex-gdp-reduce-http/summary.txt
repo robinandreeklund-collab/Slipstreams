@@ -1,0 +1,52 @@
+a 29023 MiB
+a shared startup costs 1/2/4/draft 6.567700002 9.139399997 14.149099999 0.865000002
+b 29019 MiB
+b shared startup costs 1/2/4/draft 6.367200000 9.819300001 12.943399997 0.789400001
+60 matched on prompt size, outputs, finish, initial logits and token ids.
+Distinct draft hash/count and round combinations per prompt across GDP reductions: {'32368': 1, '28671': 1, '21629': 1, '16399': 1, '12313': 1, 'control': 1}
+control first 360.891 -> 363.215 (+0.64%, process A +5.82% B -4.34%)
+control engine 345.480 -> 347.173 (+0.49%, process A +8.07% B -6.58%)
+control decode 450.613 -> 455.130 (+1.00%, process A +1.71% B +0.30%)
+control wall 811.399 -> 818.201 (+0.84%, process A +3.53% B -1.80%)
+control fetch 6.781 -> 6.772 (-0.14%, process A +0.05% B -0.32%)
+12313 first 827.988 -> 816.389 (-1.40%, process A -0.86% B -1.94%)
+12313 engine 805.470 -> 792.868 (-1.56%, process A -0.70% B -2.42%)
+12313 decode 427.803 -> 426.207 (-0.37%, process A -5.92% B +5.52%)
+12313 wall 1255.674 -> 1242.438 (-1.05%, process A -2.63% B +0.55%)
+12313 fetch 4.833 -> 4.869 (+0.74%, process A -28.67% B +42.40%)
+16399 first 1101.465 -> 1079.036 (-2.04%, process A -1.79% B -2.28%)
+16399 engine 1084.043 -> 1065.892 (-1.67%, process A -1.45% B -1.90%)
+16399 decode 410.358 -> 413.303 (+0.72%, process A +11.22% B -8.92%)
+16399 wall 1511.678 -> 1492.204 (-1.29%, process A +1.64% B -4.14%)
+16399 fetch 5.334 -> 5.421 (+1.63%, process A +66.99% B -39.19%)
+21629 first 1404.386 -> 1374.788 (-2.11%, process A -2.93% B -1.29%)
+21629 engine 1390.003 -> 1356.300 (-2.42%, process A -2.74% B -2.11%)
+21629 decode 404.440 -> 412.855 (+2.08%, process A -4.90% B +9.53%)
+21629 wall 1808.700 -> 1787.490 (-1.17%, process A -3.38% B +1.06%)
+21629 fetch 4.991 -> 5.351 (+7.22%, process A -24.89% B +53.39%)
+28671 first 1838.443 -> 1792.024 (-2.52%, process A -3.18% B -1.87%)
+28671 engine 1817.158 -> 1779.737 (-2.06%, process A -2.52% B -1.60%)
+28671 decode 430.498 -> 429.602 (-0.21%, process A +2.92% B -3.24%)
+28671 wall 2268.777 -> 2221.504 (-2.08%, process A -2.04% B -2.13%)
+28671 fetch 5.331 -> 5.218 (-2.12%, process A +19.12% B -19.15%)
+32368 first 1977.663 -> 1926.596 (-2.58%, process A -2.36% B -2.81%)
+32368 engine 1954.983 -> 1910.577 (-2.27%, process A -2.08% B -2.46%)
+32368 decode 481.308 -> 480.553 (-0.16%, process A -2.65% B +2.43%)
+32368 wall 2458.812 -> 2407.008 (-2.11%, process A -2.42% B -1.80%)
+32368 fetch 8.067 -> 7.968 (-1.22%, process A -9.53% B +8.00%)
+long first 1429.989 -> 1397.767 (-2.25%, process A -2.42% B -2.09%)
+long engine 1410.331 -> 1381.075 (-2.07%, process A -2.07% B -2.08%)
+long decode 430.881 -> 432.504 (+0.38%, process A -0.14% B +0.90%)
+long wall 1860.728 -> 1830.128 (-1.64%, process A -1.89% B -1.40%)
+long fetch 5.711 -> 5.766 (+0.95%, process A -0.84% B +2.79%)
+all first 1251.806 -> 1225.341 (-2.11%, process A -2.03% B -2.20%)
+all engine 1232.856 -> 1208.758 (-1.95%, process A -1.61% B -2.29%)
+all decode 434.170 -> 436.275 (+0.48%, process A +0.18% B +0.80%)
+all wall 1685.840 -> 1661.474 (-1.45%, process A -1.46% B -1.43%)
+all fetch 5.889 -> 5.933 (+0.74%, process A -0.67% B +2.19%)
+first wins 20 of 24 median paired delta ms -33.554
+engine wins 22 of 24 median paired delta ms -30.2
+wall wins 17 of 24 median paired delta ms -29.397
+long first wins 18 of 20 median paired delta ms -34.328
+long engine wins 19 of 20 median paired delta ms -31.255
+long wall wins 16 of 20 median paired delta ms -33.356

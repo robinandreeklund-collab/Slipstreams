@@ -222,3 +222,13 @@ Two independent sweeps used three key correlations, eleven lengths from 1 to 409
 * [Partial double buffering](measurements/m5-2026-12-21/codex-gdp-prefetch/diff.txt) used cp.async for the first 4 to 20 key rows and register prefetch for the remainder. Even the best candidate at 4096 took 1217–1223 us versus 1020–1025 us.
 
 Neither candidate advanced to HTTP. Keep the existing walk. Next investigate repeated reduction work across warps while preserving addition order.
+
+### Shared GDP reduction
+
+With M5_STATIC_WALK=1 and the 16-row walk, M5_SHARED_REDUCE=1 gives each half-warp four of the 32 columns. Each thread sums eight partials in the original order, scales the result and reuses the first partial's shared memory. One extra block barrier makes the result available to all consumers. The default remains off.
+
+[Five layouts](measurements/m5-2026-12-21/codex-gdp-reduce/diff.txt) matched 330/330 checks using the sweep above. Variant 2 retains the original layout and assigns column group warp + 4 * (lane / 16). At 4096 positions it took 854–857 us vs 1019–1027 us. The [integrated probe](measurements/m5-2026-12-21/codex-gdp-shared/probe.txt) runs with m5_prompt_probe.exe --shared-check and adds 4097 and 4099 to cover state carry across the 4096 split. All 78 comparisons matched including the output guard.
+
+[Paired HTTP](measurements/m5-2026-12-21/codex-gdp-reduce-http/summary.txt) repeated the I16 shared-calibration holdout protocol above with I16 enabled in both arms. Only the GDP reduction switched within each process. All 60 requests matched, including draft checks and initial logits. No prompt cache hits. Excluding warmups, client time to first data at 32368 fell from 1977.66 to 1926.60 ms and wall time from 2458.81 to 2407.01 ms. Across the five overlapping long inputs first data improved 2.25% (18/20 pairs), wall time improved 1.64% and decode took 0.38% longer. The short control bypasses the kernel and varied by process (+5.82%, -4.34%).
+
+[Server integration](measurements/m5-2026-12-21/codex-gdp-shared-http/summary.txt) checked the ordinary server with the option enabled against the paired reference on the same six prompts twice. All 12 matched. This checks integration only. The timing comparison above uses the experimental build with per-request switching.

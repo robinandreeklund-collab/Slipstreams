@@ -1,0 +1,6 @@
+made up, the keys' common part 0.00, 4100 positions
+PASS shared reduction, output, guard and state at rho=0
+made up, the keys' common part 0.50, 4100 positions
+PASS shared reduction, output, guard and state at rho=0.5
+made up, the keys' common part 0.95, 4100 positions
+PASS shared reduction, output, guard and state at rho=0.95

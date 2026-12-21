@@ -1,0 +1,8 @@
+Production server M5_STATIC_WALK=1 M5_SHARED_REDUCE=1 M5_I16_REG=1, peak 28913 MiB
+12/12 match paired baseline on text, finish, length, token IDs, initial logits, draft checks and round count. No cached prompts.
+32368 first data ms 1922.37
+28671 first data ms 1787.66
+21629 first data ms 1387.89
+16399 first data ms 1077.81
+12313 first data ms 825.33
+control first data ms 400.87

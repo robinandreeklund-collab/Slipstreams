@@ -2,6 +2,7 @@
 // of eight, in time a step and layer and in distance from the same recurrence in double. No weights are read.
 //   m5_prompt_probe.exe [--in file]     file: int32 P, then float32 cv [P][gC], decay [P][gH], beta [P][gH * gHH], alog [gH], dtb [gH],
 //                                     and, if they are there, the state before the first position and the one after the last, [gH][gV][gK] each, or the last alone
+//   m5_prompt_probe.exe --shared-check    bitwise VB16 reduction check on synthetic inputs
 // Build as m5.cu, with -DM5_FLOAT_SUMS and the flags of m5-dims.txt.
 #define M5_NO_MAIN
 #include <functional>
@@ -57,8 +58,9 @@ Far apart(const std::vector<float> &a, const std::vector<double> &b) {
 }
 int main(int argc, char **argv) {
     using namespace m5;
-    int P = 16384; FILE *f = argc > 2 && std::string(argv[1]) == "--in" ? fopen(argv[2], "rb") : nullptr;
-    if (argc > 1 && !f) { fprintf(stderr, "usage: m5_prompt_probe [--in file]\n"); return 1; }
+    const bool shared_check = argc == 2 && std::string(argv[1]) == "--shared-check";
+    int P = shared_check ? 4100 : 16384; FILE *f = argc > 2 && std::string(argv[1]) == "--in" ? fopen(argv[2], "rb") : nullptr;
+    if (argc > 1 && !f && !shared_check) { fprintf(stderr, "usage: m5_prompt_probe [--in file | --shared-check]\n"); return 1; }
     if (f && (fread(&P, 4, 1, f) != 1 || P < 1 || P > 16384)) { fprintf(stderr, "the file's first number is its positions, 1 to 16384\n"); return 1; }
     const size_t nS_ = (size_t)gH * gV * gK, nO = (size_t)P * gOUT; const float osc = (float)(1.0 / std::sqrt((double)gK)); const cudaStream_t sm = 0;
     float *cv = dev<float>((size_t)P * gC), *dec = dev<float>((size_t)P * gH), *bet = dev<float>((size_t)P * gH * gHH), *alog = dev<float>(gH), *dtb = dev<float>(gH);
@@ -83,6 +85,26 @@ int main(int argc, char **argv) {
             float al[gH], dt[gH]; for (int h = 0; h < gH; ++h) { const double y = 0.001 * std::pow(100.0, (h + 0.5) / gH); al[h] = std::log(1.0f + h % 4); dt[h] = (float)std::log(std::expm1(y)); }
             CK(cudaMemcpy(alog, al, sizeof al, cudaMemcpyHostToDevice)); CK(cudaMemcpy(dtb, dt, sizeof dt, cudaMemcpyHostToDevice));
             printf("made up, the keys' common part %.2f, %d positions\n", rho, P);
+        }
+        if (shared_check) {
+            for (size_t j = 0; j < nS_; ++j) first[j] = float(int(j % 127) - 63) / 128.f;
+            for (int n : {1, 3, 7, 8, 9, 16, 17, 3072, 3696, 4095, 4096, 4097, 4099}) for (int bf : {0, 1}) {
+                const size_t len = (size_t)n * gOUT;
+                zero(); CK(cudaMemset(o, 0x55, (len + gOUT) * sizeof(float)));
+                gdp_prompt<16,0,true>(S, cv, dec, bet, alog, dtb, co, o, osc, bf, n, sm);
+                const auto ref = host(o, len + gOUT), state = host(S, nS_);
+                zero(); CK(cudaMemset(o, 0xaa, len * sizeof(float)));
+                gdp_prompt<16,0,true,true>(S, cv, dec, bet, alog, dtb, co, o, osc, bf, n, sm);
+                const auto out = host(o, len + gOUT), end = host(S, nS_);
+                if (memcmp(ref.data(), out.data(), out.size() * sizeof(float)) ||
+                    memcmp(state.data(), end.data(), nS_ * sizeof(float)) ||
+                    std::any_of(out.begin() + len, out.end(), [](float x) { return memcmp(&x, "UUUU", 4) != 0; })) {
+                    fprintf(stderr, "shared reduction mismatch at rho=%g n=%d bf=%d\n", rho, n, bf);
+                    return 2;
+                }
+            }
+            printf("PASS shared reduction, output, guard and state at rho=%g\n", rho);
+            continue;
         }
         if (f) for (int n : {512, 1024, 2048}) if (n < P) {  // does the distance grow with the text?
             const std::vector<double> d(first.begin(), first.end()); CK(cudaMemcpy(Sd, d.data(), nS_ * 8, cudaMemcpyHostToDevice));
@@ -110,6 +132,7 @@ int main(int argc, char **argv) {
             const bool same = host(S, nS_) == s1 && host(o, nO) == o1; good &= same; printf("  pieces of %d: %s\n", cut, same ? "the same bits" : "OTHER BITS");
         }
     }
+    if (shared_check) return 0;
     printf("time, the output rounded to BF16, us a step and layer (the whole budget of 14,068 tokens/s is 71 us a position, 2.2 a layer)\n");
     for (int n : {512, 4096, 16384}) {
         if (n > P) break;
