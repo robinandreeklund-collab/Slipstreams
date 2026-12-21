@@ -39,10 +39,10 @@ __global__ void k_pickw(const float *lg, const float *bias, int *ix, float *wt, 
 // and marks them in a word an expert; a position's rank among them is the marks below its own, so nothing depends on timing.
 // count [experts][groups of 32]: k_mark writes how many of a group chose an expert, k_spread makes it where the group begins
 // inside the expert, with each expert's total; k_tasks finds where each expert begins, and k_seat writes the rows.
-constexpr int GP = 32;
-inline int groups_of(int P) { return (P + GP - 1) / GP; }
+constexpr int RGP = 32;
+inline int groups_of(int P) { return (P + RGP - 1) / RGP; }
 __global__ void k_mark(const int *ix, int *count, int G, int P) {
-    __shared__ uint32_t mark[4][mE]; const int wi = threadIdx.x >> 5, lane = threadIdx.x & 31, g = blockIdx.x * 4 + wi, p = g * GP + lane;
+    __shared__ uint32_t mark[4][mE]; const int wi = threadIdx.x >> 5, lane = threadIdx.x & 31, g = blockIdx.x * 4 + wi, p = g * RGP + lane;
     for (int e = lane; e < mE; e += 32) mark[wi][e] = 0;
     __syncthreads();
     if (p < P) for (int k = 0; k < mEK; ++k) atomicOr(&mark[wi][ix[(size_t)p * mEK + k]], 1u << lane);
@@ -72,7 +72,7 @@ __global__ void k_tasks(const int *total, int *start, const ExpertAt *at, PTask 
     for (int t = st[mE - 1] + e; t < most; t += mE) { PTask q; q.w = q.sc = nullptr; q.a0 = q.n = 0; in[t] = q; out[t] = q; }
 }
 __global__ void k_seat(const int *ix, const int *count, const int *start, int *pos, int *seat, int G, int P) {
-    __shared__ uint32_t mark[4][mE]; const int wi = threadIdx.x >> 5, lane = threadIdx.x & 31, g = blockIdx.x * 4 + wi, p = g * GP + lane;
+    __shared__ uint32_t mark[4][mE]; const int wi = threadIdx.x >> 5, lane = threadIdx.x & 31, g = blockIdx.x * 4 + wi, p = g * RGP + lane;
     for (int e = lane; e < mE; e += 32) mark[wi][e] = 0;
     __syncthreads();
     if (p < P) for (int k = 0; k < mEK; ++k) atomicOr(&mark[wi][ix[(size_t)p * mEK + k]], 1u << lane);
