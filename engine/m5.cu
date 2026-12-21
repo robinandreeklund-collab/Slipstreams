@@ -1006,8 +1006,9 @@ __global__ void k_plan(const EP *ep, int P, GPlan *g) {
     }
     g->nu = nu;
 }
+template <int NP>                                            // NP: the most positions an expert can have (the window's P)
 __global__ void k_exp1g(const GPlan *g, const float *z, float *h, int bf, int aq) {
-    __shared__ float v[32]; __shared__ lin_t part[32][ET]; __shared__ float4 zs[GP][mEL / 4];
+    __shared__ float v[32]; __shared__ lin_t part[32][ET]; __shared__ float4 zs[NP][mEL / 4];
     const int u = blockIdx.x / (mEH / 32); if (u >= g->nu) return;
     const int n = g->n[u], row = threadIdx.x / ET, j = threadIdx.x % ET, r = (blockIdx.x % (mEH / 32)) * 32 + row;
     const uint8_t *e = g->up[u], *w = e + (size_t)r * (mEL / 2), *sc = e + e1c + (size_t)r * (mEL / 32);
@@ -1016,14 +1017,14 @@ __global__ void k_exp1g(const GPlan *g, const float *z, float *h, int bf, int aq
     for (int s = 0; s < NW1; ++s) { const int gw = j + ET * s; q[s] = ((const uint32_t *)w)[gw]; s8[s] = sc[gw >> 2]; }
     for (int i = 0; i < n; ++i) for (int t = threadIdx.x; t < mEL / 4; t += blockDim.x) zs[i][t] = ((const float4 *)(z + (size_t)g->pp[u][i] * mEL))[t];
     __syncthreads();
-    lin_t a[GP];
+    lin_t a[NP];
 #pragma unroll
-    for (int i = 0; i < GP; ++i) a[i] = 0;
+    for (int i = 0; i < NP; ++i) a[i] = 0;
 #pragma unroll
     for (int s = 0; s < NW1; ++s) {
         const int gw = j + ET * s; const float scv = e8m0_val(s8[s]);
 #pragma unroll
-        for (int i = 0; i < GP; ++i) if (i < n) a[i] = fp4_word(a[i], q[s], scv, zs[i] + 2 * gw);
+        for (int i = 0; i < NP; ++i) if (i < n) a[i] = fp4_word(a[i], q[s], scv, zs[i] + 2 * gw);
     }
     for (int i = 0; i < n; ++i) {                            // a position at a time, the steps of k_exp1b
         part[row][j] = a[i];
@@ -1035,7 +1036,8 @@ __global__ void k_exp1g(const GPlan *g, const float *z, float *h, int bf, int aq
         __syncthreads();
     }
 }
-__global__ void k_exp2g(const EP *epp, const GPlan *g, int P, const float *h, float *r) {
+constexpr int G2T = 256;                                      // k_exp2g's threads: eight warps, each taking every eighth expert
+__global__ void __launch_bounds__(G2T) k_exp2g(const EP *epp, const GPlan *g, int P, const float *h, float *r) {
     __shared__ float part[GP][mEK];
     const int row = blockIdx.x, wp = threadIdx.x >> 5, nw = blockDim.x >> 5, lane = threadIdx.x & 31, nu = g->nu;
     for (int u = wp; u < nu; u += nw) {
@@ -2478,10 +2480,13 @@ struct Engine {
     // the routed experts' two products for P positions from the table d (zq -> ehall -> r): --exp-group, --exp-v2 or as before
     int exp_mode = 0; GPlan *gplan = nullptr;
     void exps(const EP *d, int P) {
-        if (exp_mode == 2 && P <= GP) {
+        if (exp_mode == 2 && P >= 2 && P <= GP) {               // one position: nothing to group (--exp-v2's kernels)
             k_plan<<<1, 32, 0, sm>>>(d, P, gplan);
-            k_exp1g<<<P * mEK * (mEH / 32), 32 * ET, 0, sm>>>(gplan, zq, ehall, bf, act_quant);
-            k_exp2g<<<mEL, 32 * std::min(P * mEK, 32), 0, sm>>>(d, gplan, P, ehall, r);
+            const int nb = P * mEK * (mEH / 32);
+            if (P <= 2) k_exp1g<2><<<nb, 32 * ET, 0, sm>>>(gplan, zq, ehall, bf, act_quant);
+            else if (P <= 4) k_exp1g<4><<<nb, 32 * ET, 0, sm>>>(gplan, zq, ehall, bf, act_quant);
+            else k_exp1g<GP><<<nb, 32 * ET, 0, sm>>>(gplan, zq, ehall, bf, act_quant);
+            k_exp2g<<<mEL, G2T, 0, sm>>>(d, gplan, P, ehall, r);
         } else if (exp_mode >= 1) {
             k_exp1b<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(d, zq, ehall, bf, act_quant);
             k_exp2b<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(d, ehall, r);
@@ -3055,7 +3060,7 @@ struct Engine {
                 {   // the bits: --exp-v2 and --exp-group against the kernels as before, on the first layer's table
                     const int keep = exp_mode; std::vector<uint32_t> h0((size_t)P * mEK * mEH), r0((size_t)P * mEL), h1(h0.size()), r1(r0.size()); long long off[3] = {0, 0, 0};
                     for (int m = 0; m < 3; ++m) {
-                        CK(cudaMemset(ehall, 0, h0.size() * 4)); CK(cudaMemset(r, 0, r0.size() * 4)); exp_mode = m; exps(dv, P); CK(cudaStreamSynchronize(sm));
+                        CK(cudaMemset(ehall, 0, h0.size() * 4)); CK(cudaMemset(r, 0, r0.size() * 4)); exp_mode = m; exps(dv, P); CK(cudaGetLastError()); CK(cudaStreamSynchronize(sm));
                         CK(cudaMemcpy(m ? h1.data() : h0.data(), ehall, h0.size() * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(m ? r1.data() : r0.data(), r, r0.size() * 4, cudaMemcpyDeviceToHost));
                         if (m) { for (size_t i = 0; i < h0.size(); ++i) off[m] += h0[i] != h1[i]; for (size_t i = 0; i < r0.size(); ++i) off[m] += r0[i] != r1[i]; }
                     }
