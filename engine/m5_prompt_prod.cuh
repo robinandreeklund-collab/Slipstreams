@@ -276,3 +276,89 @@ __global__ void k_quant16(const float *x, uint8_t *code, float *scale, size_t n)
     uint32_t *const o = (uint32_t *)(code + wx * 256 + (lane >> 4) * 128) + (lane & 15); o[0] = up; o[16] = lo;
     if ((lane & 7) == 0) scale[wx * 4 + (lane >> 3)] = s;
 }
+// k_prod4: k_prod's P_FP4 (a routed expert's products, both of them, as HID says) with stages of 64 bytes in place of 128,
+// three in turn, two copied ahead while one is worked on: the same shared memory and two blocks an SM, the copies sooner.
+// Every result is summed in the same order as k_prod's (its stage of 128 is two of these, its steps of 32 in order), with
+// the same scales: the same bits. Launch as k_prod<P_FP4, false, HID>.
+template <bool HID>
+__global__ void __launch_bounds__(256, 2) k_prod4(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr) {
+    constexpr int NS = 3;
+    __shared__ __align__(16) uint8_t sa[NS][bR * 64];
+    __shared__ __align__(16) uint32_t sw[NS][bR / 8][2][32];
+    __shared__ uint32_t asc[NS][bR], wsc[NS][bR];
+    const PTask T = tasks[blockIdx.y]; if (!T.n) return; const int wt = blockIdx.x;
+    const int x = threadIdx.x, lane = x & 31, g = lane >> 2, t = lane & 3, tm = (x >> 5) >> 2, wn = (x >> 5) & 3, nk = cb / 64, nw = cb / 128;
+    uint4 iw0, iw1; uint32_t is0, is1;   // two stages' worth, named: an index known only at run time would put them in local memory
+    const auto ask = [&](int k) {                            // stage k: the input's 64 bytes a row to shared memory, the weight's 32 to registers
+        #pragma unroll
+        for (int i = 0; i < 2; ++i) { const int n = x + 256 * i, r = n >> 2; if (r < T.n) copy16(sa[k % NS] + turned64(r, n & 3), A + (size_t)(ids ? ids[T.a0 + r] : T.a0 + r) * cb + k * 64 + (n & 3) * 16); }
+        asm volatile("cp.async.commit_group;" ::);
+        const uint4 w = ((const uint4 *)(T.w + (size_t)(wt * bR + (x >> 1)) * (cb / 2) + k * 32))[x & 1];
+        const uint32_t z = x < bR ? (x < T.n ? as[(size_t)(ids ? ids[T.a0 + x] : T.a0 + x) * nw + (k >> 1)] : 0x7F7F7F7Fu) : ((const uint32_t *)T.sc)[(size_t)(wt * bR + x - bR) * nw + (k >> 1)];
+        if (k & 1) { iw1 = w; is1 = z; } else { iw0 = w; is0 = z; }
+    };
+    const auto put = [&](int k) {                            // stage k's weight and scales from registers to shared memory
+        const int r = x >> 1, l = (r & 7) * 4; uint32_t(*const o)[32] = sw[k % NS][r >> 3]; const uint4 u = k & 1 ? iw1 : iw0; const uint32_t z = k & 1 ? is1 : is0;
+        const uint32_t h[4] = {(u.x & 0xFFFFu) | u.z << 16, u.x >> 16 | (u.z & 0xFFFF0000u), (u.y & 0xFFFFu) | u.w << 16, u.y >> 16 | (u.w & 0xFFFF0000u)};
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) o[x & 1][l + j] = h[j];
+        if (x < bR) asc[k % NS][x] = z; else wsc[k % NS][x - bR] = z;
+    };
+    float4 c[4][4];
+    #pragma unroll
+    for (int i = 0; i < 16; ++i) c[i >> 2][i & 3] = make_float4(0, 0, 0, 0);
+    const int live = (T.n - tm * 64 + 15) / 16;
+    ask(0); if (nk > 1) ask(1);
+    put(0); if (nk > 1) asm volatile("cp.async.wait_group 1;" ::); else asm volatile("cp.async.wait_group 0;" ::);
+    __syncthreads();
+    #pragma unroll 1
+    for (int k = 0; k < nk; ++k) {
+        if (k + 2 < nk) ask(k + 2);
+        if (live > 0) {
+            const int b = k % NS; uint32_t za[4], zw[4];
+            #pragma unroll
+            for (int i = 0; i < 4; ++i) { za[i] = asc[b][tm * 64 + i * 16 + ((lane & 1) << 3 | g)]; zw[i] = wsc[b][wn * 32 + i * 8 + g]; }
+            #pragma unroll
+            for (int hh = 0; hh < 2; ++hh) if ((k & 1) == hh)
+                #pragma unroll
+                for (int s = 0; s < 2; ++s) {
+                    uint2 w4[4];
+                    #pragma unroll
+                    for (int r = 0; r < 4; ++r) { const uint32_t u = sw[b][wn * 4 + r][s][lane]; w4[r] = make_uint2(fp4_bytes(u & 0xFFFFu), fp4_bytes(u >> 16)); }
+                    #pragma unroll
+                    for (int m = 0; m < 4; ++m) if (m < live) {
+                        const unsigned at = sh_addr(sa[b] + turned64(tm * 64 + m * 16 + (lane & 15), 2 * s + (lane >> 4))); uint4 a;
+                        asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];" : "=r"(a.x), "=r"(a.y), "=r"(a.z), "=r"(a.w) : "r"(at));
+                        #pragma unroll
+                        for (int r = 0; r < 4; ++r) mx_step(c[m][r], a, w4[r], za[m], zw[r], 2 * hh + s, true);
+                    }
+                }
+        }
+        if (k + 1 < nk) {                                    // stage k + 1 ready: its weight put down, its copies waited for (k + 2's may fly on)
+            put(k + 1);
+            if (k + 2 < nk) asm volatile("cp.async.wait_group 1;" ::); else asm volatile("cp.async.wait_group 0;" ::);
+        }
+        __syncthreads();
+    }
+    if (HID) {
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const int m = i >> 1, r = tm * 64 + m * 16 + g + 8 * (i & 1); float v[8], top = 0;
+            #pragma unroll
+            for (int j = 0; j < 8; ++j) { const float4 d = c[m][j >> 1]; const float u = i & 1 ? (j & 1 ? d.w : d.z) : (j & 1 ? d.y : d.x), z = fmaxf(clampc * tanhf(u / clampc), 0.0f); v[j] = bf16r(z * z, bf); top = fmaxf(top, v[j]); }
+            top = fmaxf(top, __shfl_xor_sync(0xffffffffu, top, 1)); top = fmaxf(top, __shfl_xor_sync(0xffffffffu, top, 2));
+            const uint32_t e = mx_scale(top); const float inv = mx_inverse(e); if (r >= T.n) continue;
+            const size_t at = (size_t)(T.a0 + r) * ys + wt * bR + wn * 32;
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) *(uint16_t *)(hc + at + 8 * j + 2 * t) = __nv_cvt_float2_to_fp8x2(make_float2(v[2 * j] * inv, v[2 * j + 1] * inv), __NV_SATFINITE, __NV_E4M3);
+            if (t == 0) hs[at / 32] = (uint8_t)e;
+        }
+        return;
+    }
+    #pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        const int m = i >> 2, r = tm * 64 + m * 16 + g; float *o = y + (size_t)(T.a0 + r) * ys + wt * bR + wn * 32 + (i & 3) * 8 + 2 * t; const float4 d = c[m][i & 3];
+        if (r < T.n) *(float2 *)o = make_float2(bf16r(d.x, bf), bf16r(d.y, bf));
+        if (r + 8 < T.n) *(float2 *)(o + (size_t)8 * ys) = make_float2(bf16r(d.z, bf), bf16r(d.w, bf));
+    }
+}

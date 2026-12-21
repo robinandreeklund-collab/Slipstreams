@@ -126,6 +126,7 @@ struct LongRead {
         else if (l0.kind == W_BF16) k_prod<P_BF16, false, false, true><<<grid, 256, 0, sm>>>(lots, i, nullptr, nullptr, cb, nullptr, 0, round, nullptr, nullptr, pp);
         else die("a matrix stored in a form the long read does not have");
     }
+    const bool prod4 = getenv("M5_PROD4") && atoi(getenv("M5_PROD4")) != 0;   // M5_PROD4=1: the routed experts by k_prod4 (stages of 64, the same bits)
     const int isc = getenv("M5_ISC") && atoi(getenv("M5_ISC")) == 32 ? 32 : 16;   // M5_ISC=32: the indexer's scores with 32 positions a block (the same bits)
     const bool ik8 = getenv("M5_IK8") && atoi(getenv("M5_IK8")) != 0;   // M5_IK8=1: the scores read the indexer's keys as E4M3 codes and a scale (the same values)
     const bool sel512 = !getenv("M5_SEL512") || atoi(getenv("M5_SEL512")) != 0;   // from 32,768 keys the choice takes 512 threads a block (the same ids; 1.33 times at 64K); M5_SEL512=0 keeps 256
@@ -179,7 +180,8 @@ struct LongRead {
         times(B.gate, sh, nullptr, lg, mE, 0, P, false); times(B.down, sh, nullptr, z, mEL, 0, P, true); k_quant8<<<g256(L / 4), 256, 0, sm>>>(z, lat, lats, L);
         k_pickw<<<(P + 7) / 8, 256, 0, sm>>>(lg, B.dbias, ix, wt, P); k_mark<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, G, P); k_spread<<<mE / 8, 256, 0, sm>>>(count, tot, G); k_tasks<<<1, mE, 0, sm>>>(tot, start, feed.tab + (size_t)i * mE, tin, tout, T); k_seat<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, start, pos, seat, G, P);
         at(S_ROUTE); feed.ready(i, sm); at(S_WAIT);
-        k_prod<P_FP4, false, true><<<dim3(mEH / bR, T), 256, 0, sm>>>(tin, lat, lats, pos, mEL, nullptr, mEH, 1, hid, (uint8_t *)hids); at(S_EXPERT1); k_prod<P_FP4, false><<<dim3(mEL / bR, T), 256, 0, sm>>>(tout, hid, hids, nullptr, mEH, yx, mEL, 0);
+        if (prod4) { k_prod4<true><<<dim3(mEH / bR, T), 256, 0, sm>>>(tin, lat, lats, pos, mEL, nullptr, mEH, 1, hid, (uint8_t *)hids); at(S_EXPERT1); k_prod4<false><<<dim3(mEL / bR, T), 256, 0, sm>>>(tout, hid, hids, nullptr, mEH, yx, mEL, 0); }
+        else { k_prod<P_FP4, false, true><<<dim3(mEH / bR, T), 256, 0, sm>>>(tin, lat, lats, pos, mEL, nullptr, mEH, 1, hid, (uint8_t *)hids); at(S_EXPERT1); k_prod<P_FP4, false><<<dim3(mEL / bR, T), 256, 0, sm>>>(tout, hid, hids, nullptr, mEH, yx, mEL, 0); }
         feed.done(i, sm); at(S_EXPERT);
         k_gather<<<(P + 7) / 8, 256, 0, sm>>>(yx, seat, wt, B.rnorm, rnh, P); times(B.up, rnh, nullptr, u, nD, 0, P, true); at(S_GATHER);
     }

@@ -54,6 +54,15 @@ int main() {
     k_prod<P_FP4, false, false, false, 0><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, (float *)yx0, mEL, 0);
     CK(cudaMemset(yx, 0x55, (size_t)R * mEL * 4)); k_prod<P_FP4, false, false, false, 5><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0);
     diff((const uint8_t *)yx, yx0, (size_t)R * mEL * 4, 2); CK(cudaMemcpy(nb, bad, 24, cudaMemcpyDeviceToHost));
+    // k_prod4 (stages of 64, two copied ahead): the same bytes as k_prod, and its time
+    unsigned long long n4[3]; CK(cudaMemset(bad, 0, 24));
+    CK(cudaMemset(hid, 0x55, (size_t)R * mEH)); CK(cudaMemset(hids, 0x55, (size_t)R * mEH / 32)); k_prod4<true><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids);
+    diff(hid, hid0, (size_t)R * mEH, 0); diff(hids, hids0, (size_t)R * mEH / 32, 1);
+    CK(cudaMemset(yx, 0x55, (size_t)R * mEL * 4)); k_prod4<false><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0);
+    diff((const uint8_t *)yx, yx0, (size_t)R * mEL * 4, 2); CK(cudaMemcpy(n4, bad, 24, cudaMemcpyDeviceToHost)); CK(cudaGetLastError());
+    const float f4 = time([&] { k_prod4<true><<<g1, 256>>>(t1, lat, (const uint32_t *)lats, nullptr, mEL, nullptr, mEH, 1, hid, hids); });
+    const float s4 = time([&] { k_prod4<false><<<g2, 256>>>(t2, hid, (const uint32_t *)hids, nullptr, mEH, yx, mEL, 0); });
+    printf("k_prod4 against k_prod: %llu, %llu and %llu bytes other%s; first product %.3f ms (k_prod %.3f, %.2f times), second %.3f (k_prod %.3f, %.2f times)\n", n4[0], n4[1], n4[2], n4[0] + n4[1] + n4[2] ? "  DIFFERENT" : "  THE SAME", f4, f[0], f[0] / f4, s4, s[0], s[0] / s4);
     printf("through shared memory against the engine's stores: %llu, %llu and %llu bytes other (codes, scales, second product's floats)%s\n", nb[0], nb[1], nb[2], nb[0] + nb[1] + nb[2] ? "  DIFFERENT" : "  THE SAME");
     const double o1 = 2.0 * R * mEL * mEH, o2 = o1;
     printf("%d tasks of %d rows (a piece of %d positions), one launch, ms (times 28 layers in brackets):\n", T, bR, R / mEK);
