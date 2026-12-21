@@ -1,0 +1,78 @@
+baseline 3818 kernels, span ms 1953.34
+k_prod 1224 1142.94 ms
+k_gdp_walk 288 265.78 ms
+k_attn 8 116.9 ms
+k_convw 160 103.58 ms
+k_stream 73 96.7 ms
+k_gdp_coef 288 48.6 ms
+k_iscore 480 27.03 ms
+k_iselect 480 23.11 ms
+k_gather 28 19.18 ms
+k_lnorm 17 17.29 ms
+k_pickw 28 11.74 ms
+k_quant8 53 10.33 ms
+k_floats 19 8.19 ms
+k_gatew 160 7.72 ms
+copy 1 37 35000.6 MB 606.6 ms
+copy 2 2 1.0 MB 0.0 ms
+copy 8 163 98.7 MB 0.2 ms
+I16 960 calls 622.407 ms
+grid X/Y, registers, local bytes/thread, calls, sum ms
+1 29 128 0 32 2.381
+1 56 128 0 128 10.107
+12 29 128 0 32 7.277
+12 56 128 0 128 43.167
+24 29 128 0 32 6.535
+24 29 206 0 32 11.836
+24 56 128 0 128 42.356
+24 56 206 0 128 81.925
+36 29 206 0 32 17.146
+36 56 206 0 128 124.365
+72 29 206 0 32 32.526
+72 56 206 0 128 242.786
+first six grid widths 24 72 36 12 1 24
+q 160 93.761 ms
+k 160 275.312 ms
+v 160 141.511 ms
+gate 160 50.444 ms
+decay_beta 160 12.488 ms
+projection 160 48.891 ms
+shared 3818 kernels, span ms 1917.49
+k_prod 1224 1152.22 ms
+k_gdp_walk 288 218.94 ms
+k_attn 8 118.4 ms
+k_convw 160 102.37 ms
+k_stream 73 95.86 ms
+k_gdp_coef 288 48.73 ms
+k_iscore 480 28.25 ms
+k_iselect 480 24.07 ms
+k_gather 28 19.2 ms
+k_lnorm 17 16.69 ms
+k_pickw 28 11.94 ms
+k_quant8 53 9.88 ms
+k_floats 19 8.16 ms
+k_gatew 160 7.7 ms
+copy 1 37 35000.6 MB 606.6 ms
+copy 2 2 1.0 MB 0.0 ms
+copy 8 163 98.7 MB 0.2 ms
+I16 960 calls 626.768 ms
+grid X/Y, registers, local bytes/thread, calls, sum ms
+1 29 128 0 32 2.38
+1 56 128 0 128 10.638
+12 29 128 0 32 7.296
+12 56 128 0 128 43.02
+24 29 128 0 32 6.412
+24 29 206 0 32 11.873
+24 56 128 0 128 41.586
+24 56 206 0 128 80.392
+36 29 206 0 32 16.96
+36 56 206 0 128 124.166
+72 29 206 0 32 31.638
+72 56 206 0 128 250.406
+first six grid widths 24 72 36 12 1 24
+q 160 92.266 ms
+k 160 282.044 ms
+v 160 141.126 ms
+gate 160 50.316 ms
+decay_beta 160 13.018 ms
+projection 160 47.998 ms

@@ -1,0 +1,54 @@
+PASS 1 3072 both modes, 2 variants with guard
+PASS 1 4608 both modes, 2 variants with guard
+PASS 1 9216 both modes, 2 variants with guard
+PASS 15 3072 both modes, 2 variants with guard
+PASS 15 4608 both modes, 2 variants with guard
+PASS 15 9216 both modes, 2 variants with guard
+PASS 16 3072 both modes, 2 variants with guard
+PASS 16 4608 both modes, 2 variants with guard
+PASS 16 9216 both modes, 2 variants with guard
+PASS 17 3072 both modes, 2 variants with guard
+PASS 17 4608 both modes, 2 variants with guard
+PASS 17 9216 both modes, 2 variants with guard
+PASS 63 3072 both modes, 2 variants with guard
+PASS 63 4608 both modes, 2 variants with guard
+PASS 63 9216 both modes, 2 variants with guard
+PASS 64 3072 both modes, 2 variants with guard
+PASS 64 4608 both modes, 2 variants with guard
+PASS 64 9216 both modes, 2 variants with guard
+PASS 65 3072 both modes, 2 variants with guard
+PASS 65 4608 both modes, 2 variants with guard
+PASS 65 9216 both modes, 2 variants with guard
+PASS 127 3072 both modes, 2 variants with guard
+PASS 127 4608 both modes, 2 variants with guard
+PASS 127 9216 both modes, 2 variants with guard
+PASS 128 3072 both modes, 2 variants with guard
+PASS 128 4608 both modes, 2 variants with guard
+PASS 128 9216 both modes, 2 variants with guard
+PASS 129 3072 both modes, 2 variants with guard
+PASS 129 4608 both modes, 2 variants with guard
+PASS 129 9216 both modes, 2 variants with guard
+PASS 3679 3072 both modes, 2 variants with guard
+median_us 3679 3072 0=366.00 1=344.14 2=343.87
+PASS 3679 4608 both modes, 2 variants with guard
+median_us 3679 4608 0=505.20 1=472.77 2=472.51
+PASS 3679 9216 both modes, 2 variants with guard
+median_us 3679 9216 0=948.77 1=884.37 2=880.10
+PASS 3696 3072 both modes, 2 variants with guard
+median_us 3696 3072 0=374.88 1=347.81 2=347.78
+PASS 3696 4608 both modes, 2 variants with guard
+median_us 3696 4608 0=522.91 1=484.19 2=483.97
+PASS 3696 9216 both modes, 2 variants with guard
+median_us 3696 9216 0=979.95 1=903.90 2=900.83
+PASS 4096 3072 both modes, 2 variants with guard
+median_us 4096 3072 0=383.82 1=351.20 2=351.20
+PASS 4096 4608 both modes, 2 variants with guard
+median_us 4096 4608 0=539.74 1=494.53 2=494.78
+PASS 4096 9216 both modes, 2 variants with guard
+median_us 4096 9216 0=1077.50 1=991.60 2=990.78
+PASS 7168 3072 both modes, 2 variants with guard
+median_us 7168 3072 0=633.76 1=579.95 2=580.61
+PASS 7168 4608 both modes, 2 variants with guard
+median_us 7168 4608 0=946.85 1=864.83 2=865.06
+PASS 7168 9216 both modes, 2 variants with guard
+median_us 7168 9216 0=1866.38 1=1709.22 2=1710.08

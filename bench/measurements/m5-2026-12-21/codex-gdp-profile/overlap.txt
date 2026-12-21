@@ -1,0 +1,2 @@
+baseline I16 count 960 union ms 622.41 kernel union 1908.97 H2D only 41.03 H2D overlap 565.57
+shared I16 count 960 union ms 626.77 kernel union 1872.3 H2D only 41.5 H2D overlap 565.06

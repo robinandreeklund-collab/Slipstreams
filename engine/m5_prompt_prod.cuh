@@ -76,7 +76,7 @@ struct Parts { int n = 0; int from[6] = {}, lot[6] = {}, ys[6] = {}; float *y[6]
 // done, nothing stored), 5 all of it with the results put together in shared memory and stored as whole rows, 6 all but the
 // input's copies (the input stages as they lie), 7 all but the weight's loads (FP4: made up in registers). Modes 2, 4 to 7
 // compute and use every product; 1 and 3 do not, and ptxas then drops products: their times are not the products'. 0, the engine's, is all of it.
-template <int KIND, bool TURN, bool HID = false, bool MANY = false, int MODE = 0, int MIN_BLOCKS = 2>
+template <int KIND, bool TURN, bool HID = false, bool MANY = false, int MODE = 0, int MIN_BLOCKS = 2, bool FIXED_TILE = false>
 __global__ void __launch_bounds__(256, MIN_BLOCKS) k_prod(const PTask *tasks, const uint8_t *A, const uint32_t *as, const int *ids, int cb, float *y, int ys, int bf, uint8_t *hc = nullptr, uint8_t *hs = nullptr, Parts pp = Parts()) {
     constexpr bool MX = KIND <= P_FP4, THIN = KIND == P_FP4 || KIND == P_I8; constexpr bool I16 = KIND == P_I16; constexpr int NB = THIN ? 2 : 4, WB = I16 ? 64 : 128;   // thin: half a byte of weight where the input has one
     __shared__ __align__(16) uint8_t sa[2][bR * 128], sb[THIN ? 1 : 2][THIN ? 16 : bR * WB];
@@ -96,8 +96,14 @@ __global__ void __launch_bounds__(256, MIN_BLOCKS) k_prod(const PTask *tasks, co
         }
         #pragma unroll
         for (int i = 0; i < 4; ++i) {
-            const int n = x + 256 * i, r = n >> 3;           // a row that is none: nothing is copied and nothing written from it
-            if (MODE != 6 && r < T.n) copy16(sa[k & 1] + turned(r, n & 7), A + (size_t)(ids ? ids[T.a0 + r] : T.a0 + r) * cb + k * 128 + (n & 7) * 16);
+            const int n = x + 256 * i, r = n >> 3;
+            // Keep the I16 inner loop uniform. A nonempty tail has a valid first row,
+            // and the epilogue masks stores for all rows outside the task.
+            if constexpr (FIXED_TILE) {
+                static_assert(I16 && !MANY && MODE == 0 && !HID, "fixed I16 product");
+                const int row = T.a0 + (r < T.n ? r : 0);
+                copy16(sa[k & 1] + turned(r, n & 7), A + (size_t)(ids ? ids[row] : row) * cb + k * 128 + (n & 7) * 16);
+            } else if (MODE != 6 && r < T.n) copy16(sa[k & 1] + turned(r, n & 7), A + (size_t)(ids ? ids[T.a0 + r] : T.a0 + r) * cb + k * 128 + (n & 7) * 16);
             if (I16) { if (i < 2) { const int w = n >> 2, q = n & 3; copy16(sb[I16 ? k & 1 : 0] + (I16 ? turned64(w, q) : 0), T.w + (size_t)(wt * bR + w) * (cb / 2) + k * 64 + q * 16); } }
             else if (!THIN) copy16(sb[THIN ? 0 : k & 1] + turned(r, n & 7), T.w + (size_t)(wt * bR + r) * cb + k * 128 + (n & 7) * 16);
         }
@@ -128,7 +134,7 @@ __global__ void __launch_bounds__(256, MIN_BLOCKS) k_prod(const PTask *tasks, co
     float4 c[4][4];                                          // [tile of 16 rows][tile of 8 weight rows]
     #pragma unroll
     for (int i = 0; i < 16; ++i) c[i >> 2][i & 3] = make_float4(0, 0, 0, 0);
-    const int live = (T.n - tm * 64 + 15) / 16;               // tiles of this warp that have a row
+    const int live = FIXED_TILE ? 4 : (T.n - tm * 64 + 15) / 16;               // tiles of this warp that have a row
     ask(0); land();
     #pragma unroll 1
     for (int k = 0; k < nk; ++k) {
