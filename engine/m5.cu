@@ -2991,19 +2991,38 @@ struct Engine {
     int mpos_h = 0, mtp_depth = 3; bool mtp_count = false; long long mtp_steps = 0, mtp_fetched = 0; int mfn_h = 0;   // --mtp-check: how many of a step's experts were not on the card
     // One step of the block at position pos: from the state `in` (the trunk's after its final norm, or the step
     // before's out) and the token after it, into out (after mtp_norm). experts = false: only its keys and values.
+    // --mtp-graph: a step with its experts as one graph, one for each (in, out, the attention's bucket, a mask or not,
+    // --draft-skip); the embedding row and the position are copied to their fixed buffers before it. Only where the
+    // trunk's attention goes in a graph too (FP8 stores, the indexer's choice on the card), and not under --mtp-check's
+    // count (it reads the card inside the step).
+    bool mtp_graph = false; std::map<std::tuple<const float *, float *, int, int, int>, cudaGraphExec_t> mgx; long long mtp_graphed = 0;
     void mtp_step(const float *in, int tok, int pos, bool experts, float *out) {
         if (!card_on) die("the drafter: its experts are chosen and placed by the card (the card's places and host memory it sees)");
         if (pos >= ctx) die("the drafter: position %d past the context of %d", pos, ctx);
         std::vector<float> e(nD); for (int i = 0; i < nD; ++i) e[i] = bitsf((uint32_t)emb[(size_t)tok * nD + i] << 16);
-        CK(cudaMemcpyAsync(memb, e.data(), nD * sizeof(float), cudaMemcpyHostToDevice, sm));
+        CK(cudaMemcpyAsync(memb, e.data(), nD * sizeof(float), cudaMemcpyHostToDevice, sm));   // pageable: staged before the call returns
         mpos_h = pos; CK(cudaMemcpyAsync(dpos, &mpos_h, sizeof(int), cudaMemcpyHostToDevice, sm));
         const int ab = abucket; while (abucket < pos + 1) abucket *= 2;
+        const bool mg = mtp_graph && experts && !mtp_count && kv_quant && mtp_fp8_kv && mtp_fp8_idx && (pos + 1 <= aTOPK || mask_on());
+        if (mg) {
+            const auto key = std::make_tuple(in, out, abucket, (int)(pos + 1 > aTOPK), (int)draft_skip);
+            auto it = mgx.find(key);
+            if (it == mgx.end()) {
+                cudaGraph_t g; cudaGraphExec_t x; CK(cudaStreamBeginCapture(sm, cudaStreamCaptureModeThreadLocal));
+                mtp_body(in, pos, experts, out); CK(cudaStreamEndCapture(sm, &g));
+                CK(cudaGraphInstantiate(&x, g, 0)); CK(cudaGraphDestroy(g)); it = mgx.emplace(key, x).first;
+            }
+            CK(cudaGraphLaunch(it->second, sm)); ++mtp_graphed;
+        } else mtp_body(in, pos, experts, out);
+        abucket = ab;
+    }
+    void mtp_body(const float *in, int pos, bool experts, float *out) {
         k_rms<<<1, BT, 0, sm>>>(memb, mn_e, mcat, nD, eps, bf); k_rms<<<1, BT, 0, sm>>>(in, mn_h, mcat + nD, nD, eps, bf);
         mul(mlin, mcat, mx, true);                           // [norm_e(embedding) | norm_h(state)] -> x
         k_rms<<<1, BT, 0, sm>>>(mx, mb.norm_a, x, nD, eps, bf);
         const bool f8 = fp8_kv, fi = fp8_idx, hm = have_mask; fp8_kv = mtp_fp8_kv; fp8_idx = mtp_fp8_idx;
         attention(mb, pos);                                  // -> u; the keys and values into the block's own rows
-        fp8_kv = f8; fp8_idx = fi; have_mask = hm; abucket = ab;
+        fp8_kv = f8; fp8_idx = fi; have_mask = hm;
         if (!experts) return;
         k_addr<<<grid(nD), BT, 0, sm>>>(mx, u, nullptr, mres, nD, bf);           // r = x + attention
         k_rms<<<1, BT, 0, sm>>>(mx, mb.norm_s, shc, nD, eps, bf); k_rms<<<1, BT, 0, sm>>>(mres, mb.norm_f, y, nD, eps, bf);
@@ -3386,6 +3405,7 @@ int main(int argc, char **argv) {
         else if (a == "--lin-pdl") e.lin_pdl = true;
         else if (a == "--head-graph") e.head_graph = true;
         else if (a == "--no-head-graph") e.head_graph = false;
+        else if (a == "--mtp-graph") e.mtp_graph = true;
         else if (a == "--spec-record" && i + 1 < argc) { e.sp_recf = fopen(argv[++i], "w"); if (!e.sp_recf) die("--spec-record: cannot write %s", argv[i]); }
         else if (a == "--pause-test") e.pause_test = 1;   // the batched products of a round against their bytes' floor
         else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream (the default)
@@ -3465,6 +3485,7 @@ int main(int argc, char **argv) {
             if ((int)out.size() >= greedy) return false;
             out.push_back(t); at.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - tp).count());
             return !(stop_end && t == 2) && (int)out.size() < greedy; });
+        if (e.mtp_graph) fprintf(stderr, "m5: the drafter's steps as graphs: %lld steps, %zu graphs\n", e.mtp_graphed, e.mgx.size());
         fprintf(stderr, "m5: spec: %lld rounds, %lld words (%.2f a round); windows of 1, 2, 4: %lld, %lld, %lld; the copy %lld rounds, %lld words; %lld drafts; %lld rounds paused by the guard; ms a round: drafting %.2f, the window %.2f, the drafter's rows %.2f\n",
             e.sp_rounds, e.sp_words, (double)e.sp_words / std::max(e.sp_rounds, 1LL), e.sp_win[1], e.sp_win[2], e.sp_win[4], e.sp_copy, e.sp_copy_words, e.sp_drafts, e.sp_paused, e.sp_tdraft / std::max(e.sp_rounds, 1LL), e.sp_tver / std::max(e.sp_rounds, 1LL), e.sp_thist / std::max(e.sp_rounds, 1LL));
         if (!e.sp_rec.empty()) {                               // ms a round in parts, over all and by fifths of the rounds
