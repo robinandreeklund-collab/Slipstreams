@@ -524,7 +524,7 @@ __global__ void k_lins(LinSet L) {
 // position's sum gets the same products in the same order as in k_lins, so its bits are those of the token read alone.
 // x: [P][xs], y: [P][ys]. The grid's second dimension is the group of LB positions.
 constexpr int LB = 8;
-struct LinSetB { LinSet L; int xs[6], ys[6], P; };
+struct LinSetB { LinSet L; int xs[6], ys[6], P, pdl; };
 // Four positions: at most 48 registers a thread (5 blocks of 256 threads on an SM, against 4 at the 62 the compiler chose).
 template <int NPT> __global__ void __launch_bounds__(BT, NPT == 4 ? M5_LIN4_BLOCKS : 1) k_linsbt(LinSetB S) {
     const LinSet &L = S.L;
@@ -533,6 +533,13 @@ template <int NPT> __global__ void __launch_bounds__(BT, NPT == 4 ? M5_LIN4_BLOC
     if (j == L.n) return;                                    // a whole warp
     if (j) r -= L.end[j - 1];
     const int p0 = blockIdx.y * LB, np = S.P - p0 < LB ? S.P - p0 : LB, kind = L.kind[j], cols = L.cols[j]; const size_t xs = S.xs[j];
+    if (S.pdl) {                                             // launched in the shadow of the kernel before (--lin-pdl): the row's weights and scales
+        const int wb = kind == W_BF16 ? cols * 2 : kind == W_MXFP4 ? cols / 2 : cols, sb = kind == W_I8 ? cols / 32 * 4 : kind == W_BF16 ? 0 : cols / 32;
+        const uint8_t *wr = L.w[j] + (size_t)r * wb, *sr = L.sc[j] ? L.sc[j] + (size_t)r * sb : nullptr;   // to L2 first: they do not depend on it
+        for (int o = lane * 128; o < wb; o += 32 * 128) asm volatile("prefetch.global.L2 [%0];" :: "l"(wr + o));
+        if (sr) for (int o = lane * 128; o < sb; o += 32 * 128) asm volatile("prefetch.global.L2 [%0];" :: "l"(sr + o));
+        asm volatile("griddepcontrol.wait;" ::: "memory");     // then the inputs, which do
+    }
     const float *x = L.x[j] + (size_t)p0 * xs;
     lin_t a[LB]; for (int p = 0; p < LB; ++p) a[p] = 0;
     if (kind == W_BF16) {
@@ -2403,8 +2410,20 @@ struct Engine {
     }
     bool lin_width = true;                                   // a product kernel of fixed width for batches of 1, 2, 3, 4, 8 (the default since it was measured:
                                                              // the same bits, batches of 4 13.9 to 10.7 ms); --no-lin-width: the counted one
-    void linsb(const LinSetB &S, int rows, bool fixed) {
+    bool lin_pdl = false;                                     // --lin-pdl: the batched products launched in the shadow of the kernel before
+    template <int N> void linsb_pdl(const LinSetB &S, dim3 gr) {
+        cudaLaunchConfig_t c = {}; c.gridDim = gr; c.blockDim = dim3(BT); c.stream = sm; cudaLaunchAttribute at[1];
+        at[0].id = cudaLaunchAttributeProgrammaticStreamSerialization; at[0].val.programmaticStreamSerializationAllowed = 1; c.attrs = at; c.numAttrs = 1;
+        LinSetB T = S; T.pdl = 1; CK(cudaLaunchKernelEx(&c, k_linsbt<N>, T));
+    }
+    void linsb(const LinSetB &S0, int rows, bool fixed) {
+        LinSetB S = S0; S.pdl = 0;
         const dim3 gr(rows / (BT / 32), (S.P + LB - 1) / LB);
+        if (lin_pdl) {
+            if (fixed && S.P == 2) linsb_pdl<2>(S, gr); else if (fixed && S.P == 3) linsb_pdl<3>(S, gr); else if (fixed && S.P == 4) linsb_pdl<4>(S, gr);
+            else if (fixed && S.P == 8) linsb_pdl<8>(S, gr); else if (fixed && S.P == 1) linsb_pdl<1>(S, gr); else linsb_pdl<0>(S, gr);
+            return;
+        }
         if (fixed && S.P == 2) k_linsbt<2><<<gr, BT, 0, sm>>>(S); else if (fixed && S.P == 3) k_linsbt<3><<<gr, BT, 0, sm>>>(S);
         else if (fixed && S.P == 4) k_linsbt<4><<<gr, BT, 0, sm>>>(S); else if (fixed && S.P == 8) k_linsbt<8><<<gr, BT, 0, sm>>>(S);
         else if (fixed && S.P == 1) k_linsbt<1><<<gr, BT, 0, sm>>>(S); else k_linsbt<0><<<gr, BT, 0, sm>>>(S);
@@ -3293,6 +3312,7 @@ int main(int argc, char **argv) {
         else if (a == "--bench-lin") bench_li = true;
         else if (a == "--bench-window") bench_win = true;
         else if (a == "--no-rows-wait") e.rows_wait = false;
+        else if (a == "--lin-pdl") e.lin_pdl = true;
         else if (a == "--pause-test") e.pause_test = 1;   // the batched products of a round against their bytes' floor
         else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream (the default)
         else if (a == "--no-side-batch") e.side_batch = false;
