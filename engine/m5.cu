@@ -603,13 +603,48 @@ constexpr int ET = 8;                                        // threads a hidden
 // sum. sorted = 1: in the order of the experts' index, the order the reference adds them in.
 // g_pick_probe (--bench only, a measure of time: the choice is not the release's): 1 the sigmoid in float, 2 no rounds
 // (the first ten taken), 3 both
+// TWO (--pick-two): the rounds in two steps with one wait between: each warp its own top ten of its 32 keys by ten rounds
+// of shuffles, then one warp the top ten of the 160 (5 a lane) by ten rounds. The comparison is the same (the larger
+// key, of equal keys the lower index), and the top ten of all lie among the warps' top tens: the same choice, the same order.
 __device__ int g_pick_probe = 0;
+template <bool TWO = false>
 __device__ __forceinline__ void pick_core(const float *lg, const float *bias, int *ix, float *wt, int sorted) {
     __shared__ float score[mE], wk[mE / 32]; __shared__ int wi[mE / 32], sel[mEK];
     const int e = threadIdx.x; lg += (size_t)blockIdx.x * mE; ix += blockIdx.x * mEK; wt += blockIdx.x * mEK;
     const int probe = g_pick_probe;
     const float sc = probe & 1 ? 1.0f / (1.0f + __expf(-lg[e])) : sigm(lg[e]); score[e] = sc; const float key = bias ? sc + bias[e] : sc; bool taken = false;
-    if (probe & 2) { if (e < mEK) sel[e] = e; __syncthreads(); } else
+    if (probe & 2) { if (e < mEK) sel[e] = e; __syncthreads(); } else if (TWO) {
+        constexpr int NC = mE / 32 * mEK, PL = (NC + 31) / 32;
+        __shared__ float ck[NC]; __shared__ int ci[NC];
+        const int l = e & 31, w = e >> 5;
+        for (int r = 0; r < mEK; ++r) {                      // the warp's own rounds, no wait for the block
+            float k = key; int i = taken ? mE : e;
+            for (int o = 16; o; o >>= 1) {
+                const float k2 = __shfl_xor_sync(0xffffffffu, k, o); const int i2 = __shfl_xor_sync(0xffffffffu, i, o);
+                if (i2 < mE && (i >= mE || k2 > k || (k2 == k && i2 < i))) { k = k2; i = i2; }
+            }
+            if (l == 0) { ck[w * mEK + r] = k; ci[w * mEK + r] = i; }
+            if (i == e) taken = true;
+        }
+        __syncthreads();
+        if (w == 0) {                                         // the top ten of the 160 by the first warp
+            float kk[PL]; int ii[PL]; unsigned used = 0;
+#pragma unroll
+            for (int j = 0; j < PL; ++j) { const int c = l + 32 * j; kk[j] = c < NC ? ck[c] : 0.0f; ii[j] = c < NC ? ci[c] : mE; }
+            for (int r = 0; r < mEK; ++r) {
+                float k = 0.0f; int i = mE, bj = -1;
+#pragma unroll
+                for (int j = 0; j < PL; ++j) if (!((used >> j) & 1u) && ii[j] < mE && (i >= mE || kk[j] > k || (kk[j] == k && ii[j] < i))) { k = kk[j]; i = ii[j]; bj = j; }
+                for (int o = 16; o; o >>= 1) {
+                    const float k2 = __shfl_xor_sync(0xffffffffu, k, o); const int i2 = __shfl_xor_sync(0xffffffffu, i, o);
+                    if (i2 < mE && (i >= mE || k2 > k || (k2 == k && i2 < i))) { k = k2; i = i2; }
+                }
+                if (bj >= 0 && ii[bj] == i) used |= 1u << bj;
+                if (l == 0) sel[r] = i;
+            }
+        }
+        __syncthreads();
+    } else
     // mEK rounds of the largest key that is left, of equal keys the lower index: the order the host's sort gives. (A
     // rank counted by every thread over all the keys was 262,144 comparisons in one block, most of this kernel's time.)
     for (int r = 0; r < mEK; ++r) {
@@ -669,11 +704,13 @@ __device__ __forceinline__ void pick_warp(const float *lg, const float *bias, in
         }
     }
 }
+__device__ int g_pick_two = 0;
 __device__ __forceinline__ void pick_any(const float *lg, const float *bias, int *ix, float *wt, int sorted) {
-    if (g_pick_warp) pick_warp(lg, bias, ix, wt, sorted); else pick_core(lg, bias, ix, wt, sorted);
+    if (g_pick_warp) pick_warp(lg, bias, ix, wt, sorted); else if (g_pick_two) pick_core<true>(lg, bias, ix, wt, sorted); else pick_core<false>(lg, bias, ix, wt, sorted);
 }
 __global__ void k_pick(const float *lg, const float *bias, int *ix, float *wt, int sorted) { pick_any(lg, bias, ix, wt, sorted); }
-__global__ void k_pick_old(const float *lg, const float *bias, int *ix, float *wt, int sorted) { pick_core(lg, bias, ix, wt, sorted); }
+__global__ void k_pick_old(const float *lg, const float *bias, int *ix, float *wt, int sorted) { pick_core<false>(lg, bias, ix, wt, sorted); }
+__global__ void k_pick_two(const float *lg, const float *bias, int *ix, float *wt, int sorted) { pick_core<true>(lg, bias, ix, wt, sorted); }
 __global__ void k_pick_warp(const float *lg, const float *bias, int *ix, float *wt, int sorted) { pick_warp(lg, bias, ix, wt, sorted); }
 // An expert copied by a kernel from memory of the host that the card sees: units of 16 bytes, a warp's threads side by side.
 __global__ void k_fetch(const uint4 *src, uint4 *dst, size_t units) {
@@ -2129,6 +2166,7 @@ struct Engine {
         pt.hand = card<uint32_t>(1, true); pt.ref = card<uint8_t>(etot, true);
         if (place_clock) { const int one = 1; CK(cudaMemcpyToSymbol(g_place_clock, &one, sizeof one)); }
         if (pick_warp_on) { const int one = 1; CK(cudaMemcpyToSymbol(g_pick_warp, &one, sizeof one)); }
+        if (pick_two_on) { const int one = 1; CK(cudaMemcpyToSymbol(g_pick_two, &one, sizeof one)); }
         dfsrc = card<const uint8_t *>(mE); dfdst = card<uint8_t *>(mE); dfn = card<int>(1, true);
         card_on = card_side = true; fprintf(stderr, "m5: the card chooses, places and fetches the experts itself (%d places)\n", etot);
     }
@@ -3064,21 +3102,29 @@ struct Engine {
                 const int NR = 4096; std::vector<float> h((size_t)NR * mE); uint32_t q = 777u;
                 for (int i = 0; i < NR * mE; ++i) { q = q * 1664525u + 1013904223u; const int v = (int)(q >> 8) - (1 << 23); h[i] = (i / mE) % 2 ? (float)(v >> 20) * 0.25f : (float)v * 1e-6f; }
                 float *lg = card<float>((size_t)NR * mE); int *ia = card<int>((size_t)NR * mEK), *ib = card<int>((size_t)NR * mEK); float *wa = card<float>((size_t)NR * 2 * mEK), *wb = card<float>((size_t)NR * 2 * mEK);
-                CK(cudaMemcpy(lg, h.data(), h.size() * 4, cudaMemcpyHostToDevice)); long long off = 0;
+                CK(cudaMemcpy(lg, h.data(), h.size() * 4, cudaMemcpyHostToDevice));
+                for (int kind = 0; kind < 2; ++kind) { long long off = 0;
                 for (int so = 0; so < 2; ++so) {
                     CK(cudaMemset(wa, 0, (size_t)NR * 2 * mEK * 4)); CK(cudaMemset(wb, 0, (size_t)NR * 2 * mEK * 4));
-                    k_pick_old<<<NR, mE, 0, sm>>>(lg, M->dbias, ia, wa, so); k_pick_warp<<<NR, 32, 0, sm>>>(lg, M->dbias, ib, wb, so); CK(cudaStreamSynchronize(sm));
+                    k_pick_old<<<NR, mE, 0, sm>>>(lg, M->dbias, ia, wa, so);
+                    if (kind) k_pick_two<<<NR, mE, 0, sm>>>(lg, M->dbias, ib, wb, so); else k_pick_warp<<<NR, 32, 0, sm>>>(lg, M->dbias, ib, wb, so);
+                    CK(cudaGetLastError()); CK(cudaStreamSynchronize(sm));
                     std::vector<int> a((size_t)NR * mEK), b(a.size()); std::vector<uint32_t> c((size_t)NR * 2 * mEK), d(c.size());
                     CK(cudaMemcpy(a.data(), ia, a.size() * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(b.data(), ib, b.size() * 4, cudaMemcpyDeviceToHost));
                     CK(cudaMemcpy(c.data(), wa, c.size() * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(d.data(), wb, d.size() * 4, cudaMemcpyDeviceToHost));
                     for (size_t i = 0; i < a.size(); ++i) off += a[i] != b[i]; if (so) for (size_t i = 0; i < (size_t)NR * mEK; ++i) off += c[i] != d[i];   // unsorted, a row's scores run into the next row's weights: the choice only
                 }
-                fprintf(stderr, "m5: the warp's choice against the block's on %d rows, both orders: %lld values differ\n", NR, off);
+                fprintf(stderr, "m5: %s against the block's on %d rows (half with many equal keys), both orders: %lld values differ\n", kind ? "--pick-two's choice" : "the warp's choice", NR, off);
+                }
+                bench1("small: --pick-two's choice (k_pick_two)", nM, tsmall, [&] { k_pick_two<<<1, mE, 0, sm>>>(drc, M->dbias, dpix, dpw, 1); });
                 bench1("small: the warp's choice (pick_warp)", nM, tsmall, [&] { k_pick_warp<<<1, 32, 0, sm>>>(drc, M->dbias, dpix, dpw, 1); });
             }
             if (card_on) {
                 bench1("small: the places (k_place)", nM, tsmall, [&] { k_place<<<1, mE, 0, sm>>>(pt, M->layer, dpix, dpw, mEK, dep, dfsrc, dfdst, dfn); });
                 bench1("small: choice and places (k_pickplace)", nM, tsmall, [&] { k_pickplace<<<1, mE, 0, sm>>>(drc, M->dbias, dpix, dpw, pt, M->layer, dep, dfsrc, dfdst, dfn); });
+                {   const int one = 1, zero = 0; CK(cudaMemcpyToSymbol(g_pick_two, &one, sizeof one));
+                    bench1("small: choice and places, --pick-two", nM, tsmall, [&] { k_pickplace<<<1, mE, 0, sm>>>(drc, M->dbias, dpix, dpw, pt, M->layer, dep, dfsrc, dfdst, dfn); });
+                    CK(cudaMemcpyToSymbol(g_pick_two, &zero, sizeof zero)); }
                 bench1("small: nothing to fetch (k_fetchl)", nM, tsmall, [&] { k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn); });
             }
         }
@@ -3491,6 +3537,7 @@ struct Engine {
         }
         head_best_copy(n, C); CK(cudaStreamSynchronize(sm));
     }
+    bool pick_two_on = false;                                 // --pick-two: see pick_core's TWO
     bool pick_warp_on = false;                                // --pick-warp: see pick_warp
     bool place_clock = false;                                 // --place-clock: see place_core
     bool draft_skip = false;                                  // --draft-skip: the drafter's experts without a place add nothing (place_core mode 1)
@@ -3695,6 +3742,7 @@ int main(int argc, char **argv) {
         if (a == "--mtp-graph") { e.mtp_graph = true; continue; }
         if (a == "--no-mtp-graph") { e.mtp_graph = false; continue; }
         if (a == "--pick-warp") { e.pick_warp_on = true; continue; }
+        if (a == "--pick-two") { e.pick_two_on = true; continue; }
         if (a == "--exp-v2") { e.exp_mode = std::max(e.exp_mode, 1); continue; }
         if (a == "--exp-group") { e.exp_mode = 2; continue; }
         if (a == "--exp-tile") { e.exp_mode = 3; continue; }
