@@ -67,7 +67,7 @@ int main(int argc, char **argv) {
     const auto old_way = [&](int n, int bf) { k_gdp_pre<<<dim3(gH, n), BT, 0, sm>>>(cv, dec, bet, alog, dtb, pre); k_gdp_rec<<<gH, BT, 0, sm>>>(S, pre, cv, o, osc, bf, n); };
     const auto groups = [&](int vb, int a, int n, int bf) {
         const auto go = [&](auto t) { gdp_prompt<decltype(t)::value>(S, cv + (size_t)a * gC, dec + (size_t)a * gH, bet + (size_t)a * gH * gHH, alog, dtb, co, o + (size_t)a * gOUT, osc, bf, n, sm); };
-        if (vb == 16) go(std::integral_constant<int, 16>()); else go(std::integral_constant<int, 32>());
+        if (vb == 16) go(std::integral_constant<int, 16>()); else if (vb == 8) go(std::integral_constant<int, 8>()); else if (vb == 4) go(std::integral_constant<int, 4>()); else go(std::integral_constant<int, 32>());
     };
     bool good = true;
     for (int kind = 0; kind < (f ? 1 : 3); ++kind) {

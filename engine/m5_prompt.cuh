@@ -72,8 +72,8 @@ __global__ void __launch_bounds__(128) k_gdp_coef(const float *cv, const float *
 // the whole piece. The next group is asked for before this one is worked on.
 template <int VB, int FEED = 0>   // FEED = 1, for a test only: the next group is never fetched, the first one's keys, scalars and values serve every group
 __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, const GdCo *co, float *out, float oscale, int bf, int P) {
-    constexpr int SD = 32 / VB, KP = gK / (4 * SD), KQ = KP / 4, NV = pST * VB / 128, NC = (int)(sizeof(GdCo) / 16), NCT = (NC + 127) / 128;
-    static_assert(32 % VB == 0 && gV % VB == 0 && KP % 4 == 0 && pST * VB % 128 == 0, "rows a block");
+    constexpr int SD = 32 / VB, KP = gK / (4 * SD), KQ = KP / 4, NV = (pST * VB + 127) / 128, NC = (int)(sizeof(GdCo) / 16), NCT = (NC + 127) / 128;
+    static_assert(32 % VB == 0 && gV % VB == 0 && KP % 4 == 0, "rows a block");
     __shared__ __align__(16) float K[pCO][gK], part[4][pCO / 4][32][4];
     __shared__ __align__(16) GdCo C;
     __shared__ float vb[pST][VB];
@@ -89,7 +89,7 @@ __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, con
         #pragma unroll
         for (int i = 0; i < NCT; ++i) if (x + 128 * i < NC) nc[i] = a[x + 128 * i];
         #pragma unroll
-        for (int i = 0; i < NV; ++i) { const int n = x + 128 * i, s = n / VB, p = p0 + s / gHH; nv[i] = p < P ? cv[(size_t)p * gC + gQ + gKK + (size_t)(h * gHH + s % gHH) * gV + u0 + n % VB] : 0.0f; }
+        for (int i = 0; i < NV; ++i) { const int n = x + 128 * i, s = n / VB, p = p0 + s / gHH; nv[i] = n < pST * VB && p < P ? cv[(size_t)p * gC + gQ + gKK + (size_t)(h * gHH + s % gHH) * gV + u0 + n % VB] : 0.0f; }
     };
     const auto land = [&]() {
         #pragma unroll
@@ -97,7 +97,7 @@ __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, con
         #pragma unroll
         for (int i = 0; i < NCT; ++i) if (x + 128 * i < NC) ((float4 *)&C)[x + 128 * i] = nc[i];
         #pragma unroll
-        for (int i = 0; i < NV; ++i) { const int n = x + 128 * i; vb[n / VB][n % VB] = nv[i]; }
+        for (int i = 0; i < NV; ++i) { const int n = x + 128 * i; if (n < pST * VB) vb[n / VB][n % VB] = nv[i]; }
         __syncthreads();
     };
     ask(0); land();
