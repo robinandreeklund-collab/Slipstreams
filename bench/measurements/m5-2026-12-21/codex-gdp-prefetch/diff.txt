@@ -1,0 +1,15 @@
+made up, the keys' common part 0.00, 4100 positions
+rho=0.00 n=3072 median_us async_rows=0,4,8,12,16,20 777.01 946.53 965.87 932.62 925.84 921.31
+rho=0.00 n=3696 median_us async_rows=0,4,8,12,16,20 926.99 1132.51 1155.71 1117.02 1105.30 1103.47
+rho=0.00 n=4096 median_us async_rows=0,4,8,12,16,20 1022.32 1252.99 1275.58 1235.26 1223.54 1218.02
+PASS 110 bitwise state, output and guard
+made up, the keys' common part 0.50, 4100 positions
+rho=0.50 n=3072 median_us async_rows=0,4,8,12,16,20 774.34 950.67 964.54 934.18 930.50 920.26
+rho=0.50 n=3696 median_us async_rows=0,4,8,12,16,20 929.44 1131.46 1158.21 1118.08 1107.71 1103.63
+rho=0.50 n=4096 median_us async_rows=0,4,8,12,16,20 1019.55 1242.61 1267.97 1228.99 1221.33 1216.61
+PASS 110 bitwise state, output and guard
+made up, the keys' common part 0.95, 4100 positions
+rho=0.95 n=3072 median_us async_rows=0,4,8,12,16,20 776.29 946.48 965.76 933.92 928.91 922.19
+rho=0.95 n=3696 median_us async_rows=0,4,8,12,16,20 929.44 1132.90 1157.82 1117.94 1111.58 1144.21
+rho=0.95 n=4096 median_us async_rows=0,4,8,12,16,20 1024.85 1252.13 1280.13 1235.26 1227.95 1222.70
+PASS 110 bitwise state, output and guard

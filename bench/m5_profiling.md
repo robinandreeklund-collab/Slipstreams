@@ -211,3 +211,14 @@ A prototype accounting issue affects interpretation of every selective-extension
 [Shared-calibration holdout](measurements/m5-2026-12-21/codex-i16-paired/summary.txt) switched only the I16 register budget per request in a scratch server. Each of two processes warmed six prompts then alternated ABBA and BAAB across prompts, reversing both prompt order and assignments in the second process. Fixed one draft, copy off, static walk and GQ fit, attention flags on and GDP fusion off. The long fixtures use the initial token and slices of L64 at offsets 14885, 24127, 39991, 11375 and 33123 for lengths 32368, 28671, 21629, 16399 and 12313. The short control uses the first 83 IDs of bz/struct. Slices overlap and are not independent workloads.
 
 All 60 responses matched on text hash, token IDs, finish, initial logits, draft checks and round count. No cached prompt tokens. Excluding warmups, client time to first data improved at every long length in both processes, with 15 wins in 20 adjacent pairs. At 32368 tokens it fell from 1983.80 to 1964.44 ms. Across long inputs first data improved 0.80%, engine time 0.66% and wall time 0.68%. Short control results varied (+5.38% and -9.71%). Keep opt-in pending more diverse workloads. The wrapper failed to append the final lock-release line after the test. The lock was confirmed free and re-running validation reproduced the saved summary.
+
+### GDP walk at VB16 with static output indices
+
+[Stage probe](measurements/m5-2026-12-21/codex-gdp-phase/diff.txt). At 4096 positions with uncorrelated synthetic keys the sampled block spent roughly 2553 cycles on dot products, 1600 on recurrence and output, 1221 on reduction and 902 on state update per group. Clock reads and instrumentation increased kernel time from 1022 to 1243 us. Use these numbers for prioritization only. Repeating the first input group changes the answer and is diagnostic only.
+
+Two independent sweeps used three key correlations, eleven lengths from 1 to 4096, two rounding modes and five candidates each. All 660 output, guard and final state comparisons matched byte for byte. Timings are CUDA event medians of 12 rotated samples with rounding enabled at the three lengths used in the long prompt.
+
+* [Column groups](measurements/m5-2026-12-21/codex-gdp-columns/diff.txt) of 1, 2, 4, 8 or 16 retained the per-column FMA order. No consistent improvement over 32.
+* [Partial double buffering](measurements/m5-2026-12-21/codex-gdp-prefetch/diff.txt) used cp.async for the first 4 to 20 key rows and register prefetch for the remainder. Even the best candidate at 4096 took 1217–1223 us versus 1020–1025 us.
+
+Neither candidate advanced to HTTP. Keep the existing walk. Next investigate repeated reduction work across warps while preserving addition order.

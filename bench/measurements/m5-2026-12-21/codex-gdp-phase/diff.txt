@@ -1,0 +1,12 @@
+made up, the keys' common part 0.00, 4100 positions
+rho=0.00 n=3696 median_us normal,clock,repeat_first 921.70 1124.58 776.26 mean cycles issue,dot,reduce,recurrence+out,state,land 372.4 2581.5 1224.5 1599.9 901.5 308.8
+rho=0.00 n=3072 median_us normal,clock,repeat_first 772.29 939.65 648.05 mean cycles issue,dot,reduce,recurrence+out,state,land 372.7 2628.6 1342.7 1765.0 1065.5 370.3
+rho=0.00 n=4096 median_us normal,clock,repeat_first 1022.14 1243.39 858.85 mean cycles issue,dot,reduce,recurrence+out,state,land 372.4 2553.1 1220.8 1600.1 901.5 309.4
+made up, the keys' common part 0.50, 4100 positions
+rho=0.50 n=3696 median_us normal,clock,repeat_first 925.94 1126.66 780.80 mean cycles issue,dot,reduce,recurrence+out,state,land 465.0 2956.0 1377.3 1692.4 902.3 309.4
+rho=0.50 n=3072 median_us normal,clock,repeat_first 774.48 939.09 652.61 mean cycles issue,dot,reduce,recurrence+out,state,land 372.4 2554.8 1220.3 1600.0 901.5 309.5
+rho=0.50 n=4096 median_us normal,clock,repeat_first 1023.84 1245.60 861.34 mean cycles issue,dot,reduce,recurrence+out,state,land 372.4 2553.0 1219.9 1600.0 901.4 309.6
+made up, the keys' common part 0.95, 4100 positions
+rho=0.95 n=3696 median_us normal,clock,repeat_first 925.06 1126.30 780.19 mean cycles issue,dot,reduce,recurrence+out,state,land 372.4 2552.1 1220.1 1600.0 901.4 309.6
+rho=0.95 n=3072 median_us normal,clock,repeat_first 774.61 941.66 653.55 mean cycles issue,dot,reduce,recurrence+out,state,land 372.4 2558.3 1221.3 1600.0 901.5 309.4
+rho=0.95 n=4096 median_us normal,clock,repeat_first 1019.15 1244.53 858.85 mean cycles issue,dot,reduce,recurrence+out,state,land 398.9 2731.5 1254.8 1798.4 1092.0 309.5
