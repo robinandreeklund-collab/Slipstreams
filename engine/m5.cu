@@ -2635,6 +2635,26 @@ struct Engine {
         const double r = (double)l.rows * l.cols;
         return l.kind == W_BF16 ? 2 * r : l.kind == W_I8 ? r * (1 + 4.0 / 32) : l.kind == W_E4M3 ? r * (1 + 1.0 / 32) : r * (0.5 + 1.0 / 32);
     }
+    // --bench-fetch: k_fetchl bringing n experts of the locked host copy to the card (as a miss does), against one
+    // cudaMemcpyAsync of the same bytes: the bus's speed as the round sees it
+    void bench_fetch() {
+        if (!lock_experts || elock.empty()) die("--bench-fetch: needs --lock-experts");
+        int li = 0; while (li < (int)elock.size() && !elock[li]) ++li; if (li == (int)elock.size()) die("--bench-fetch: no locked layer");
+        const int most = 32; uint8_t *dst = card<uint8_t>((size_t)most * eBYTES); const uint8_t *hs[most]; uint8_t *hd[most];
+        for (int j = 0; j < most; ++j) { hs[j] = elock[li] + (size_t)(j * 7 % mE) * eBYTES; hd[j] = dst + (size_t)j * eBYTES; }
+        CK(cudaMemcpy((void *)dfsrc, hs, sizeof hs, cudaMemcpyHostToDevice)); CK(cudaMemcpy((void *)dfdst, hd, sizeof hd, cudaMemcpyHostToDevice));
+        cudaEvent_t a, b; CK(cudaEventCreate(&a)); CK(cudaEventCreate(&b));
+        for (int n : {1, 3, 10, 30}) {
+            CK(cudaMemcpy((void *)dfn, &n, sizeof n, cudaMemcpyHostToDevice)); float tk = 0, tc = 0, ms = 0;
+            for (int r = 0; r < 12; ++r) {
+                CK(cudaEventRecord(a, sm)); k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn); CK(cudaEventRecord(b, sm)); CK(cudaEventSynchronize(b)); CK(cudaEventElapsedTime(&ms, a, b)); if (r >= 2) tk += ms;
+                CK(cudaEventRecord(a, sm)); for (int j = 0; j < n; ++j) CK(cudaMemcpyAsync(hd[j], hs[j], eBYTES, cudaMemcpyHostToDevice, sm)); CK(cudaEventRecord(b, sm)); CK(cudaEventSynchronize(b)); CK(cudaEventElapsedTime(&ms, a, b)); if (r >= 2) tc += ms;
+            }
+            tk /= 10; tc /= 10;
+            fprintf(stderr, "m5: fetch %2d experts (%.1f MB): k_fetchl %.3f ms = %.1f GB/s; cudaMemcpyAsync %.3f ms = %.1f GB/s\n", n, n * eBYTES / 1e6, tk, n * eBYTES / tk / 1e6, tc, n * eBYTES / tc / 1e6);
+        }
+        int z = 0; CK(cudaMemcpy((void *)dfn, &z, sizeof z, cudaMemcpyHostToDevice));
+    }
     void bench_window() {
         size_t big = 0; for (Block &B : blocks) for (const Lin *l : {&B.ik, &B.wq, &B.wk, &B.wv, &B.wgate, &B.wdecay, &B.wbeta, &B.wo, &B.f1, &B.f2, &B.gate, &B.down, &B.up}) if (l->w) big = std::max(big, (size_t)std::max(l->rows, l->cols));
         float *bi = card<float>(big * bVR), *bo = card<float>(big * bVR); CK(cudaMemset(bi, 0, big * bVR * 4));
@@ -3266,7 +3286,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
-    std::vector<int> prompt; std::string dump, release, mtp_check; double temp = 0, top_p = 1; int top_k = 0; unsigned long long seed = 1; bool stop_end = false, spec = false, no_screen = false, host_head = false; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, bench_win = false, round_test = false, row = false, warm = false;
+    std::vector<int> prompt; std::string dump, release, mtp_check; double temp = 0, top_p = 1; int top_k = 0; unsigned long long seed = 1; bool stop_end = false, spec = false, no_screen = false, host_head = false; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, bench_win = false, bench_fe = false, round_test = false, row = false, warm = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
@@ -3329,6 +3349,7 @@ int main(int argc, char **argv) {
         else if (a == "--bench-choice") bench_ch = true;
         else if (a == "--bench-lin") bench_li = true;
         else if (a == "--bench-window") bench_win = true;
+        else if (a == "--bench-fetch") bench_fe = true;
         else if (a == "--no-rows-wait") e.rows_wait = false;
         else if (a == "--lin-pdl") e.lin_pdl = true;
         else if (a == "--head-graph") e.head_graph = true;
@@ -3371,6 +3392,7 @@ int main(int argc, char **argv) {
     if (round_test) e.round_test(prompt, dump); else if (spec) { e.spec_reset(); e.spec_read(prompt); } else e.forward(prompt, dump, all_logits);
     if (bench_li) { e.bench_lin(); return 0; }
     if (bench_win) { e.bench_window(); return 0; }
+    if (bench_fe) { e.bench_fetch(); return 0; }
     if (bench_ch) { e.bench_choice(); return 0; }
     if (do_bench) { e.bench(); return 0; }
     const long long miss_p = e.emiss, hit_p = e.ehit;        // the host's fetches up to the end of the prompt
