@@ -3078,6 +3078,11 @@ struct Engine {
                     bench1(nm, 1, t, [&] { for (int i = 0; i < nl; ++i) exps(dv + (size_t)i * P, P); });
                 }
                 exp_mode = keep;
+                // the two old kernels each by itself (k_exp2 on the hidden values k_exp1 left), against each one's floor
+                const double f1 = (same ? 1 : P) * mEK * (double)(e1c + e1s) / 1.70e6, f2 = (same ? 1 : P) * mEK * (double)(e2c + e2s) / 1.70e6;
+                fprintf(stderr, "m5: bench cold experts, %d positions, %s: the floor of the first product %.1f us a layer, of the second %.1f\n", P, same ? "the same ten" : "ten each", f1, f2);
+                snprintf(nm, sizeof nm, "cold: P%d %s, k_exp1 alone", P, same ? "same" : "each"); bench1(nm, 1, t, [&] { for (int i = 0; i < nl; ++i) k_exp1<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dv + (size_t)i * P, zq, ehall, bf, act_quant); });
+                snprintf(nm, sizeof nm, "cold: P%d %s, k_exp2 alone", P, same ? "same" : "each"); bench1(nm, 1, t, [&] { for (int i = 0; i < nl; ++i) k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dv + (size_t)i * P, ehall, r); });
             }
         }
         bench1("head", 1, tot, [&] { headmul(hf); });
