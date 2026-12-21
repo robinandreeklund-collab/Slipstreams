@@ -209,3 +209,14 @@ Testbinären i batch_width_at behåller bmax=128, hela grupper och kontrollpunkt
 | 16 GB | 1383 → 1139 | 1742 → 1519 | 87,6 → 82,4 | 49,19 → 37,49 | 15641 → 15791 | 6,98 → 7,08 |
 
 Första data kom tidigare i 16/17 fall vid 16 GB och 4/17 vid full budget. Behåll nuvarande kod. Pröva längre svar med samma antal expertplatser per budget och omvänd ordning. Skillnad i cachekapacitet, ett försök per fall och korta svar begränsar slutsatserna.
+
+### Längre svar med lika stora expertcachar
+
+[Samtliga mätpar](measurements/m5-2026-12-21/codex-tail-ab/long.txt). Samma experimentbinär, profiler och konversationscache som i testet med separata starter ovan. Kör full B, 16 B, 16 A, full A. Ange --expert-cache-gb 22.4 respektive 6.7 utöver ordinarie minnesgränser. Värm upp med de första 128 ID från L32 och 32 svarstoken. Mät sedan k=12, 10, 7, 6 i den tidigare serien, längder 383, 376, 255 och 223. Följ varje fråga med samma redigering av 32 token som tidigare. Alla 32 mätanrop genererade 512 token. 36/36 anrop inklusive uppvärmning matchade på indata, svarstext, tokenantal, utdata-ID, första logitvärden och avslut. Redigeringarna behöll kontrollpunkterna.
+
+| Profil | Första data ms | Hela svaret ms | Token/s | Topp MiB | Expertcache |
+|---|---:|---:|---:|---:|---|
+| Full A → B | 814 → 832 | 3507 → 3631 | 192,5 → 185,4 | 30407 → 30311 | 6699 platser, 22,39 GB |
+| 16 GB A → B | 1489 → 1166 | 7087 → 6840 | 92,4 → 91,1 | 15546 → 15431 | 2001 platser, 6,69 GB |
+
+Medel per anrop utan uppvärmning. Vid 16 GB vann B 8/8 till första data och 7/8 på total tid. Hela svaret gick från 8123 till 7852 ms för nya frågor och från 6051 till 5828 ms för redigeringar. Logiska expertöverföringar sjönk under inläsning från 53,45 till 37,94 GB men ökade under generering från 173,00 till 178,43 GB. Vid full budget vann B bara 1/8 på total tid. Nya frågor gick från 4022 till 4159 ms och redigeringar från 2992 till 3103 ms. Detta gäller fyra utvalda prefix ur samma text med många små restgrupper och en körning per variant. Pröva oberoende dialog, prosa och strukturerad text i båda profilerna innan eventuell aktivering vid 16 GB. Ingen standardändring.
