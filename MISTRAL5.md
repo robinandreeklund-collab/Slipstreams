@@ -519,7 +519,7 @@ Over HTTP, one request at a time, tok/s, the card alone (13:44 to 13:47):
 | with the old state kernel (`--gdp-old`) | 113.9 to 115.9 | 88.7 to 107.9 |
 | 16 bits (`--gdp-bf16 --head-bf16`), k_gdp1 | 103.9 to 105.9 | 82.5 to 90.6 |
 
-Forecast: 118 to 122 and 98 to 108. The other engine's own number is 204.
+Forecast: 118 to 122 and 98 to 108.
 
 ### Step 17: a round that can be taken back, and pieces of up to 512 positions (2026-12-20, 15:23 to 15:30)
 
@@ -548,14 +548,12 @@ positions, where the same fetches are shared by more of them. All but the fetch 
 at 32): GDP products 0.46, the experts' two products 0.64, router and projections 0.20, shared expert 0.17, GDP
 state 0.12, attention 0.09, dense 0.07, the rest 0.05.
 
-### Where the other engine's factor comes from: bytes read (2026-12-20)
+### What a round of drafts can cost: bytes read (2026-12-20)
 
 Counted in bytes of weights read, a single token reads 4.4 GB (GDP mixers 2.0 GB as 8 bits, the E4M3 linears 0.7,
 the head 0.8 as 8 bits, ten experts in 28 layers 0.94) and a round of the drafter, four positions together, 7.3 GB
-(the same once, the experts four times): 1.64 times a single token. The other engine's own numbers (204 tok/s
-without the drafter, 1.3 to 2.2 times that with it) put its round at 1.45 to 1.7 times a single token with the
-acceptance measured above. So it is at the floor of memory in every part, and the drafter pays here only as each
-part of a token reaches its own floor; the batched path alone is no way round that. As this engine stands a further
+(the same once, the experts four times): 1.64 times a single token. The drafter pays only as each part of a token
+reaches its own floor; the batched path alone is no way round that. As this engine stands a further
 position in a batch of four costs 5.5 ms where 1.5 to 2.3 would be needed.
 
 How unevenly the experts are used (the record of 42,197 positions that fills the card at a start; 14,336 experts):
@@ -564,32 +562,6 @@ cover 96.7 %; 99 % of the choices need 10,600 experts and 1,131 are never chosen
 last use, 5.8 % of the choices on a new long text are brought to the card, 16 experts a position, at the speed of
 the bus (1.4 ms a position). The rare experts are therefore not a tail of half a percent: about 6 % of all choices
 fall outside the card as long as half the experts are in host memory.
-
-### A guess about the other engine's expert products, marked as a guess (2026-12-20)
-
-With rounding on, the release quantises what goes into an expert product: an E4M3 value times a power of two for
-every 32. An E4M3 value is a whole number of steps of 2^-9 up to 448, which is 18 bits; an FP4 weight is a whole
-number of half steps up to 12. Inside a group of 32 the product is therefore a sum of whole numbers that fits 27
-bits, exact in an int32 and independent of the order. What it does not fit is the 8-bit tensor cores: those take an
-8-bit activation. A reading of the other engine's documents (not checked here, read through an agent) says it
-computes the experts on 8-bit tensor cores against the MXFP4 bytes. If that reading is right, its activations
-cannot be the release's 18-bit ones, and it would be using another quantisation of the activations than the
-release defines; its own likeness figure would then be the measure of that. This is a guess from one sentence of a
-reading: there may be a split of the activation, or a detail not in the documents, that makes it exact. Nothing
-here is to be stated as a fact about that engine until its code or documents are read directly.
-
-### A reading of another engine's documents, not a fact checked here
-
-The speed this work is set against is another engine's own: Basalt 0.9.0, 204 tok/s on one RTX 5090 without a
-drafter. Its documents were read on 2026-12-19 (the documents, not the source). My note from that reading says its
-weights are kept as released with the experts in MXFP4 and the attention, the shared expert, the dense layers and
-the head in MXFP8; that is my note's wording, not a quotation, and the page is not fetched again for this. In the
-release as it is read here (tools/m5_ref.py, from Mistral's code) the GDP mixers' matrices and the head are BF16
-without a scale. If the note is right, that engine's 204 tok/s and its 97.32 % are measured with 8 bits where this
-engine reads 16, and the comparison in speed that is like for like is the one with `--gdp-i8 --head-i8`. Its
-likeness is given against Mistral's own code with BF16 activations; my note has neither the text it was measured on
-nor the method, so its 97.32 % and the numbers of this file are not on the same text or the same reference and are
-not set beside each other.
 
 ### Where it stands (2026-12-20, 04:35)
 
