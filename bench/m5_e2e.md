@@ -268,3 +268,14 @@ Tillvalet är avstängt som standard. Full budget blev långsammare. Bekräfta v
 [Inläsning och hämtade byte](measurements/m5-2026-12-21/codex-tail-flag/reads.txt) för de sex fallen med 95 eller 127 nya token som kan grupperas. Vid 16 GB sjönk experttrafiken från 35,73 till 21,04 GB per anrop och inläsningen från 925 till 621 ms. B vann 6/6 i vardera ordning. Vid full budget ökade trafiken från 3,84 till 8,05 GB och tiden från 308 till 372 ms. B vann 2/6 i vardera ordning. Trafik avser motorns short-read-räknare, inte en hårdvarumätning av PCIe.
 
 Behåll standarden vid full budget. Gå vidare endast som kandidat för 16 GB. Testa längre svar på nya dialog-, prosa- och strukturfrågor som faktiskt aktiverar tillvalet. Minskad genereringstakt kan äta upp tidsvinsten vid start.
+
+#### Skyddad sista grupp med 512 genererade token
+
+[Frågor](measurements/m5-2026-12-21/codex-longtail/questions.json) och [mätvärden](measurements/m5-2026-12-21/codex-longtail/timings.txt). Samma inställningar som kontrollpunktstestet i ordning full B, 16 B, 16 A, full A. Ett användarmeddelande per anrop, `reasoning_effort=low`. Först 32 token uppvärmning, sedan dialog, prosa och strukturerad text med en redigering vardera. Alla sex frågorna har udda längd 193–245 token, redigeringarna återanvände 128 och övriga 0. Varje mätvärde är medel över sex svar utom toppminne och expertcache.
+
+| Profil A → B | Första data ms | Till 512 token ms | Token/s | Topp MiB | Expertcache |
+|---|---:|---:|---:|---:|---|
+| Full | 527 → 502 | 3500 → 3499 | 171,2 → 169,9 | 30454 → 30501 | 6699 / 22,39 GB |
+| 16 GB | 996 → 861 | 6554 → 6331 | 91,6 → 93,0 | 15526 → 15522 | 2001 / 6,69 GB |
+
+28/28 matchade inklusive uppvärmning, strömmade kanaler, token-ID och inläsningens logits. Inget av de 24 mätta svaren nådde synlig svarstext inom 512 token. B vann 6/6 till tokenstoppet vid 16 GB och 3/6 med full budget. Genomsnittlig experttrafik vid inläsning var 33,08 → 26,45 GB respektive 9,10 → 8,81 GB. Ett försök per fråga och arm. Behåll standarden och mät synlig text i en längre körning med referensen först. Qwen4 tillåter avstängt resonemang men Mistrals chattmall stöder som lägst low.
