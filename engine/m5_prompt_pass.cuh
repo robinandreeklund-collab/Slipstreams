@@ -15,6 +15,21 @@ __global__ void k_floats(const uint16_t *x, float *y, size_t n) { const size_t i
 __global__ void k_columns(const float *x, int xs, int from, int cols, float f, float *y, int P) {   // some columns of rows that were padded to a whole tile
     const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i < (size_t)P * cols) y[i] = x[i / cols * xs + from + i % cols] * f;
 }
+// The drafter's input for a piece: [norm_e(embedding) | norm_h(state)] as k_quant8 codes them, a row of 2 nD a position;
+// the halves come from two arrays of nD a row. The same codes and scales as k_quant8 over the joined row.
+__global__ void k_quant8cat(const float *a, const float *b, uint8_t *code, uint32_t *scale, int P) {
+    const size_t wx = (size_t)blockIdx.x * (blockDim.x / 32) + (threadIdx.x >> 5); const int lane = threadIdx.x & 31; if (wx >= (size_t)P * (2 * nD / 128)) return;
+    const size_t r = wx / (2 * nD / 128); const int k = (int)(wx % (2 * nD / 128));
+    const float *src = k < nD / 128 ? a + r * nD + (size_t)k * 128 : b + r * nD + (size_t)(k - nD / 128) * 128;
+    const float4 v = ((const float4 *)src)[lane];
+    float m = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
+    for (int o = 4; o; o >>= 1) m = fmaxf(m, __shfl_xor_sync(0xffffffffu, m, o));
+    const uint32_t e = mx_scale(m); const float inv = mx_inverse(e);
+    const uint32_t lo = __nv_cvt_float2_to_fp8x2(make_float2(v.x * inv, v.y * inv), __NV_SATFINITE, __NV_E4M3), hi = __nv_cvt_float2_to_fp8x2(make_float2(v.z * inv, v.w * inv), __NV_SATFINITE, __NV_E4M3);
+    ((uint32_t *)code)[wx * 32 + lane] = lo | hi << 16;
+    const uint32_t s = e | __shfl_down_sync(0xffffffffu, e, 8) << 8 | __shfl_down_sync(0xffffffffu, e, 16) << 16 | __shfl_down_sync(0xffffffffu, e, 24) << 24;
+    if (lane == 0) scale[wx] = s;
+}
 struct LongRead {
     int gdpvb = getenv("M5_GDPVB") ? atoi(getenv("M5_GDPVB")) : 16;   // rows of V a block in the GDP walk (a probe may change it between reads)
     static int whole(int n) { return n / pG * pG; }
@@ -66,6 +81,8 @@ struct LongRead {
         size_t f0, f1, all; CK(cudaMemGetInfo(&f0, &all)); widest = (R + bR - 1) / bR * bR; int nx = 0, mats = 0;
         for (const Block &B : e.blocks) { extra.push_back(B.gdp ? joint(B.wdecay, &B.wbeta) : B.index == 1 ? joint(B.iw, nullptr) : Lin()); nx += B.ffn == 2; }
         for (const Block &B : e.blocks) for (const Lin *l : {&B.wq, &B.wk, &B.wv, &B.wgate, &B.wo, &B.iq, &B.ik, &B.f1, &B.f2, &B.gate, &B.down, &B.up}) mats += l->w != nullptr;
+        also.clear(); if (mtp && e.mtp_loaded) for (const Lin *l : {&e.mlin, &e.mb.wk, &e.mb.wv, &e.mb.ik}) if (l->w) { if (l->kind != W_E4M3 && l->kind != W_BF16) { also.clear(); break; } also.push_back(l); }
+        mats += (int)also.size();
         nlots = (size_t)(mats + (int)extra.size()) * (widest / bR); CK(cudaMalloc((void **)&lots, nlots * sizeof(PTask))); feed.make(nx);
         void *h; CK(cudaHostAlloc(&h, (size_t)widest * nD * 2, cudaHostAllocDefault)); hemb = (uint16_t *)h; CK(cudaMemGetInfo(&f1, &all)); fixed = f0 - f1; return true;
     }
@@ -95,13 +112,46 @@ struct LongRead {
         for (int a = 0; a < n;) { const int k = std::min(even, n - a); piece(ids.data() + a, k, false, nullptr, a + k == n); a += k; }
         close(way); if ((int)ids.size() > n) e.forward(std::vector<int>(ids.begin() + n, ids.end()), "", false); return true;
     }
+    // The drafter's prompt with --spec (mtp, set before prepare): its key, value and indexer-key rows of every position but
+    // the last, as Engine::spec_read leaves them a position at a time (mtp_step with experts off: the attention's output is
+    // never read, only the rows it writes). A piece's rows: the final rows (rows), the embeddings of the tokens one on (the
+    // piece's own rows 1 .. P - 1, still in hemb, then the next piece's first token, or nothing at the prompt's end).
+    // The mixers' and experts' rooms are free here: u, u2 the floats, x and xs the joined codes, af, xf, y, ys, sh.
+    bool mtp = false; std::vector<const Lin *> also;
+    void mtp_keys(const uint16_t *rows, int p0, int P, int next) {
+        const size_t D = (size_t)P * nD; Block &B = e.mb; const int nk = next >= 0 ? P : P - 1;
+        CK(cudaMemcpyAsync(sh, hemb + nD, (size_t)(P - 1) * nD * 2, cudaMemcpyHostToDevice, sm));
+        if (next >= 0) CK(cudaMemcpyAsync(sh + (size_t)(P - 1) * nD, e.emb + (size_t)next * nD, nD * 2, cudaMemcpyHostToDevice, sm)); else CK(cudaMemsetAsync(sh + (size_t)(P - 1) * nD, 0, nD * 2, sm));
+        k_floats<<<g256(D), 256, 0, sm>>>(sh, u, D); k_floats<<<g256(D), 256, 0, sm>>>(rows, u2, D);
+        k_rms<<<P, BT, 0, sm>>>(u, e.mn_e, u, nD, eps, e.bf); k_rms<<<P, BT, 0, sm>>>(u2, e.mn_h, u2, nD, eps, e.bf);
+        k_quant8cat<<<(unsigned)(((size_t)P * (2 * nD / 128) + 7) / 8), 256, 0, sm>>>(u, u2, x, (uint32_t *)xs, P);
+        times(e.mlin, x, xs, af, nD, 0, P, true); k_rms<<<P, BT, 0, sm>>>(af, B.norm_a, xf, nD, eps, e.bf);   // the drafter's x
+        k_quant8<<<g256(D / 4), 256, 0, sm>>>(xf, y, ys, D);
+        const auto put = [&](const Lin &l, const void *in, const void *s, float *to, int cols, int group, bool f8) {
+            times(l, in, s, af, cols, 0, P, true); if (f8) keep(af, to, cols, group, nk); else CK(cudaMemcpyAsync(to + (size_t)p0 * cols, af, (size_t)nk * cols * sizeof(float), cudaMemcpyDeviceToDevice, sm)); };
+        put(B.wk, y, ys, B.K, aHD, aKVG, e.mtp_fp8_kv); put(B.wv, y, ys, B.V, aHD, aKVG, e.mtp_fp8_kv);
+        if (B.index == 1) {
+            k_halves<<<g256(D), 256, 0, sm>>>(xf, sh, D); times(B.ik, sh, nullptr, af, iD, 0, P, true); k_lnorm<<<P, 256, 0, sm>>>(af, B.ikn_w, B.ikn_b, af, iD, ieps, 1);
+            if (e.mtp_fp8_idx) keep(af, B.IK, iD, iD, nk); else CK(cudaMemcpyAsync(B.IK + (size_t)p0 * iD, af, (size_t)nk * iD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+        }
+    }
+    // prompt() with the drafter's rows; the positions past the last whole group as spec_read reads them. false: not read.
+    bool prompt_spec(const std::vector<int> &ids, int way) {
+        const int T = (int)ids.size(), n = whole(T); if (also.empty() || n < 8 || !open(std::min(n, widest), n)) return false;
+        last_rows = [&](const uint16_t *rows, int p0, int P) { mtp_keys(rows, p0, P, p0 + P < T ? ids[p0 + P] : -1); };
+        const int np = (n + widest - 1) / widest, even = std::min(widest, (n / np + 7) / 8 * 8);
+        for (int a = 0; a < n;) { const int k = std::min(even, n - a); piece(ids.data() + a, k, false, nullptr, a + k == n); a += k; }
+        close(way); last_rows = nullptr;
+        for (int j = n; j < T; ++j) { e.step(ids[j], j + 1 == T); if (j + 1 < T) e.mtp_step(e.hf, ids[j + 1], j, false, e.mout); }
+        CK(cudaMemcpyAsync(e.mstate, e.hf, nD * sizeof(float), cudaMemcpyDeviceToDevice, e.sm)); return true;
+    }
     // every matrix's rows in lots of bR, uploaded once a width of piece
     std::map<const uint8_t *, size_t> where;
     void lots_for(int P) {
         if (lotsP == P) return; CK(cudaStreamSynchronize(sm)); hlots.clear(); where.clear(); lotsP = P;
         const auto add = [&](const Lin &l) { if (!l.w || where.count(l.w)) return; where[l.w] = hlots.size(); for (int a = 0; a < P; a += bR) hlots.push_back({l.w, l.sc, a, std::min(bR, P - a)}); };
         for (size_t b = 0; b < e.blocks.size(); ++b) { const Block &B = e.blocks[b]; for (const Lin *l : {&B.wq, &B.wk, &B.wv, &B.wgate, &B.wo, &B.iq, &B.ik, &B.f1, &B.f2, &B.gate, &B.down, &B.up, (const Lin *)&extra[b]}) add(*l); }
-        if (hlots.size() > nlots) die("more lots of rows than were made room for"); CK(cudaMemcpy(lots, hlots.data(), hlots.size() * sizeof(PTask), cudaMemcpyHostToDevice));
+        for (const Lin *l : also) add(*l); if (hlots.size() > nlots) die("more lots of rows than were made room for"); CK(cudaMemcpy(lots, hlots.data(), hlots.size() * sizeof(PTask), cudaMemcpyHostToDevice));
     }
     // out [n][stride] = in [n][cols] by the matrix, for the piece's positions a .. a + n; in holds the whole piece unless local.
     void times(const Lin &l, const void *in, const void *scale, float *out, int stride, int a, int n, bool round, bool local = false) {

@@ -49,6 +49,7 @@ struct Server5 {
     Shared sh; Tok tok; m5::Engine e; int ctx = 0; long long ncalls = 0; bool keep_use = true, spec = false, host_head = false;
     std::vector<Outgoing> pend;
     std::unique_ptr<m5::LongRead> lr; int long_from = 0, long_way = m5::LongRead::AS_NEEDED;   // --long-read [n, 384]: a prompt of n tokens or more is read by it; --long-close 0, 1, 2: the experts back first, behind the reply, as needed (2)
+    bool read_long_spec(const std::vector<int> &ids) { if (!lr || (int)ids.size() < long_from || !lr->prompt_spec(ids, long_way)) return false; e.logits_host = true; return true; }   // the drafter's rows too
     bool read_long(const std::vector<int> &ids) { if (!lr || (int)ids.size() < long_from || !lr->prompt(ids, long_way)) return false; e.logits_host = true; return true; }
 
     struct Run {
@@ -192,7 +193,7 @@ struct Server5 {
         };
         if (lr) lr->refill.stop(e); e.reset();
         if (spec) {
-            e.spec_reset(); e.pick_c = C; e.spec_read(job->prompt);
+            e.spec_reset(); e.pick_c = C; if (!read_long_spec(job->prompt)) e.spec_read(job->prompt);
             e.spec_write(job->prompt, [&](const float *h, uint64_t ix) { return draw_all(h, sp, warm, ix); },
                          [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit);
             if (left) return;
@@ -292,8 +293,7 @@ int main(int argc, char **argv) {
     const auto t0 = clk::now();
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));
     sv.e.load(argv[1], "", false); sv.e.setup(sv.ctx + (sv.spec ? m5::bVR + 2 : 0)); if (sv.spec) { sv.e.scr_on = true; sv.e.screen_make(); } if (warm_g) sv.e.warm_graphs();
-    if (sv.long_from && sv.spec) { fprintf(stderr, "[serve] --long-read is off with --spec (the MTP block reads the prompt one position at a time)\n"); sv.long_from = 0; }
-    if (sv.long_from) { sv.lr = std::make_unique<m5::LongRead>(sv.e); if (!sv.lr->prepare(std::min(sv.ctx, 32768))) { fprintf(stderr, "[serve] --long-read needs the release's formats, the experts' places in one block and in locked host memory: left off\n"); sv.lr.reset(); } else { sv.lr->warm(); fprintf(stderr, "[serve] prompts of %d tokens or more are read in wide pieces\n", sv.long_from); } }
+    if (sv.long_from) { sv.lr = std::make_unique<m5::LongRead>(sv.e); sv.lr->mtp = sv.spec; if (!sv.lr->prepare(std::min(sv.ctx, 32768))) { fprintf(stderr, "[serve] --long-read needs the release's formats, the experts' places in one block and in locked host memory: left off\n"); sv.lr.reset(); } else { sv.lr->warm(); fprintf(stderr, "[serve] prompts of %d tokens or more are read in wide pieces\n", sv.long_from); } }
     fprintf(stderr, "[serve] ready in %.1f s: one request at a time, context %d\n", ms(t0, clk::now()) / 1e3, sv.ctx);
     if (!script.empty()) {
         std::ifstream f(script); std::string line; int n = 0;
