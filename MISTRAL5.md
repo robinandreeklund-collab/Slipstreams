@@ -1057,5 +1057,5 @@ another order, so the two differ by the model's own rounding noise. Over the 2,6
 other at 98.19 to 98.30 %, 0.0060 to 0.0084 ("The rule for a build"). A reply after it can therefore differ from one after
 `--no-long-read`, a word here and there. With and without `--spec` it is the same reply.
 
-**The card's memory.** The places leave `ENGINE_MEMFLOOR` MB (2200) of the card unused, counted with every program on it
+**The card's memory.** The places leave `ENGINE_MEMFLOOR` MB (2600) of the card unused, counted with every program on it
 as the driver counts it. What other programs take after the start is not followed.

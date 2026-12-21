@@ -21,7 +21,7 @@
 // A prompt of 384 tokens or more is read in wide pieces (m5_prompt.cuh and the rest; --long-read <n>: from n tokens;
 // --no-long-read: a token or a batch at a time, whatever its length). The same rounding, another order of addition: the last
 // bits of the logits are not the token path's.
-// ENGINE_MEMFLOOR: MB of the card the experts' places leave unused, all programs counted (2200).
+// ENGINE_MEMFLOOR: MB of the card the experts' places leave unused, all programs counted (2600).
 // ENGINE_CTX: the positions a text may have (8192). --ids <file>: no network; a line of prompt ids a request,
 // "<max tokens> <id> <id> ...", the reply's ids to stdout, to set the server's replies beside the command's.
 #define M5_NO_MAIN

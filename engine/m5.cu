@@ -14,7 +14,7 @@
 //   --release dir  where the release's shards are (the routed experts are read from them); default: the directory the
 //                  pack was made from, which the pack records
 //   --expert-cache-gb g  how much of the card the routed experts may take (default: what is free less 2 GB, and never
-//                  so much that less than ENGINE_MEMFLOOR MB, 2200, of the card is unused by all programs together; 0: none,
+//                  so much that less than ENGINE_MEMFLOOR MB, 2600, of the card is unused by all programs together; 0: none,
 //                  every chosen expert is copied from the release's files, as the first version did)
 //   --lock-experts   a page-locked copy in host memory of every routed expert (48 GB), read at the start
 //   --expert-use f   a record of how often each expert is chosen: read to fill the card at the start, written at the end
@@ -2012,7 +2012,7 @@ struct Engine {
     // by all layers: a layer that keeps choosing the same experts leaves places to one that spreads its choices. A chosen
     // expert that has no place takes the one used longest ago of them all (never one the same layer is using now). The
     // numbers do not depend on what is cached: a place holds the release's bytes, wherever they were read.
-    double efloor_mb = getenv("ENGINE_MEMFLOOR") ? atof(getenv("ENGINE_MEMFLOOR")) : 2200;     // MB the places leave unused, all programs counted (card_mem)
+    double efloor_mb = getenv("ENGINE_MEMFLOOR") ? atof(getenv("ENGINE_MEMFLOOR")) : 2600;     // MB the places leave unused, all programs counted (card_mem)
     int ecap = 0, ecap_max = 1 << 30, etot = 0; double ecache_gb = -1, ereserve_gb = 2.0;      // --expert-cache-gb: -1 what the card has free, 0 none
     uint8_t *ebase = nullptr; std::vector<uint8_t *> epool; std::vector<std::vector<int>> eplace; std::vector<int> eowner_l, eowner_e; std::vector<long long> eused;
     long long eclock = 0, ehit = 0, emiss = 0;
