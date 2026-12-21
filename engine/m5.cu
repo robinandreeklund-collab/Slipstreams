@@ -3037,7 +3037,7 @@ struct Engine {
             bench1("cold: experts, second product", 1, cold, [&] { for (int i = 0; i < ne; ++i) k_exp2<<<mEL, 32 * mEK, 0, sm>>>(d + i, ehall, r); });
             fprintf(stderr, "m5: bench cold experts: the floor from bytes at 1.70 TB/s, 1 position: %.1f us a layer (%.1f MB)\n", mEK * eBYTES / 1.70e6, mEK * eBYTES / 1e6);
             {   // the activations of up to GP positions: values of either sign, so that the three forms are compared on real sums
-                std::vector<float> hz((size_t)W * mEL); uint32_t q = 4242u;
+                std::vector<float> hz((size_t)GP * mEL); uint32_t q = 4242u;
                 for (float &f : hz) { q = q * 1664525u + 1013904223u; f = ((int)(q >> 8) - (1 << 23)) * 2e-7f; }
                 CK(cudaMemcpy(zq, hz.data(), hz.size() * 4, cudaMemcpyHostToDevice));
             }
