@@ -7,8 +7,8 @@
                                 whole conversation, as clients do); greedy, 300 tokens; every request and reply kept.
   replay <port> <file.json>     every turn of the recorded chats sent again, as a cold request to a server started
                                 afresh, the last turns first; each reply set beside the recorded one.
-  load <port> <n> <out> <ids>.. the memory check: a prompt of n ids (the texts given, repeated) with 512 tokens to write,
-                                and at the same time three requests of 1,200 tokens of the first text; every reply must
+  load <port> <n> <out> <k> <ids>..  the memory check: a prompt of n ids (the texts given, repeated) with 512 tokens to
+                                write, and at the same time k requests of 1,200 tokens of the first text; every reply must
                                 come back whole. The card's memory is logged by the caller.
 
 Exit status 1 when a reply is missing or, for same and replay, when a reply differs.
@@ -80,7 +80,7 @@ def replay(port, path):
     print("replay: %d of %d turns the same as continued" % (len(rec) - bad, len(rec))); return 1 if bad else 0
 
 
-def load(port, n, out, files):
+def load(port, n, out, k, files):
     txt = [[int(t) for t in open(f).read().split(",") if t.strip()] for f in files]
     long_ids = []
     while len(long_ids) < n:
@@ -91,7 +91,7 @@ def load(port, n, out, files):
             j = post(port, "/v1/completions", {"prompt": ids, "max_tokens": mt, "temperature": 0})
             got[name] = (j.get("usage", {}).get("prompt_tokens"), j.get("usage", {}).get("completion_tokens"), j["choices"][0].get("finish_reason"))
         except Exception as e: got[name] = ("ERROR", str(e)[:200], None)
-    jobs = [("long", long_ids, 512)] + [("short%d" % i, txt[0], 1200) for i in range(3)]
+    jobs = [("long", long_ids, 512)] + [("short%d" % i, txt[0], 1200) for i in range(k)]
     th = [threading.Thread(target=go, args=j) for j in jobs]; [t.start() for t in th]; [t.join() for t in th]
     open(out, "w").write(json.dumps(got) + "\n")
     ok = True
@@ -106,5 +106,5 @@ if __name__ == "__main__":
     if m == "same": sys.exit(same(port, sys.argv[3]))
     if m == "record": sys.exit(record(port, sys.argv[3]))
     if m == "replay": sys.exit(replay(port, sys.argv[3]))
-    if m == "load": sys.exit(load(port, int(sys.argv[3]), sys.argv[4], sys.argv[5:]))
+    if m == "load": sys.exit(load(port, int(sys.argv[3]), sys.argv[4], int(sys.argv[5]), sys.argv[6:]))
     sys.exit("modes: same, record, replay, load")
