@@ -252,7 +252,8 @@ int main(int argc, char **argv) {
         else if (a == "--no-tok-head1") sv.e.tok_head1 = false;
         else if (a == "--head-graph") sv.e.head_graph = true;
         else if (a == "--no-head-graph") sv.e.head_graph = false;   // the window's batched head captured once a width
-        else if (a == "--mtp-graph") sv.e.mtp_graph = true;      // the drafter's step as one graph
+        else if (a == "--mtp-graph") sv.e.mtp_graph = true;
+        else if (a == "--pick-warp") sv.e.pick_warp_on = true;      // the card's choice by one warp      // the drafter's step as one graph
         else if (a == "--draft-skip") sv.e.draft_skip = true;
         else if (a == "--place-clock") sv.e.place_clock = true;
         else if (a == "--lin-pdl") sv.e.lin_pdl = true;      // the batched products launched in the shadow of the kernel before   // a greedy row's first choice from the batched head, as before      // every token's logits to the host, as before
