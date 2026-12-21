@@ -417,6 +417,9 @@ template <class T> __device__ __forceinline__ T warp_sum(T a) {
 }
 #ifndef M5_AHEAD
 #define M5_AHEAD 24
+#ifndef M5_LIN4_BLOCKS
+#define M5_LIN4_BLOCKS 5
+#endif
 // the copy's starting acceptance by match length (set from a measurement, see spec_reset)
 #ifndef CPQ0_A
 #define CPQ0_A 0.514
@@ -522,7 +525,8 @@ __global__ void k_lins(LinSet L) {
 // x: [P][xs], y: [P][ys]. The grid's second dimension is the group of LB positions.
 constexpr int LB = 8;
 struct LinSetB { LinSet L; int xs[6], ys[6], P; };
-template <int NPT> __global__ void k_linsbt(LinSetB S) {
+// Four positions: at most 48 registers a thread (5 blocks of 256 threads on an SM, against 4 at the 62 the compiler chose).
+template <int NPT> __global__ void __launch_bounds__(BT, NPT == 4 ? M5_LIN4_BLOCKS : 1) k_linsbt(LinSetB S) {
     const LinSet &L = S.L;
     int r = blockIdx.x * (BT / 32) + (threadIdx.x >> 5); const int lane = threadIdx.x & 31;
     int j = 0; while (j < L.n && r >= L.end[j]) ++j;
@@ -2991,10 +2995,11 @@ struct Engine {
     static constexpr int SPB = 8; const double spb_edge[SPB + 1] = {0, .3, .5, .7, .8, .9, .95, .99, 1.01};
     double spq[3][SPB] = {{.13, .30, .47, .60, .70, .76, .88, .98}, {.10, .22, .35, .58, .60, .75, .85, .95}, {.08, .25, .32, .40, .55, .77, .80, .95}}, spn[3][SPB] = {};
     double cw[5] = {0, 6.5, 7.4, 0, 10.7}, cdraft = 1.0, cqm[3] = {.62, .52, .45}; int cw_out[5] = {}, cd_out = 0;
-    // The windows' costs are the card's time, not the text's: measured at the warm-up (spec_calibrate), each reply begins
-    // from them, and they change only by a re-measurement every 256 rounds (three rounds of windows 1, 2 and 4 whatever
-    // the rule says), each cost the median of its last three measurements, so no slow round can hold a cost up.
-    double cal_w[5] = {0, 6.5, 7.4, 0, 10.7}, cal_d = 1.0, cring[5][3] = {}, cw0[5] = {};
+    // The windows' costs: measured at the warm-up (spec_calibrate), where each reply begins; then only re-measured, in
+    // rounds 16, 17, 18 of every 128 (windows 1, 2 and 4 whatever the rule says): the first measurement replaces the
+    // warm-up's (whose rows share fewer experts than a text's), two give the lower, more the median of the last three,
+    // so no slow round can hold a cost up. A text's rows share experts, so its windows cost less than made-up rows.
+    double cal_w[5] = {0, 6.5, 7.4, 0, 10.7}, cal_d = 1.0, cring[5][3] = {}, cw0[5] = {}; int cn[5] = {};
     static double med3(const double *r) { return std::max(std::min(r[0], r[1]), std::min(std::max(r[0], r[1]), r[2])); }
     // a cost counts on unless a time is more than three times it (a capture, a stall), which counts only the third time in a row
     static void cost_add(double &c, int &out, double x) { if (x > 3 * c && ++out < 3) return; out = 0; c = 0.9 * c + 0.1 * x; }
@@ -3068,7 +3073,7 @@ struct Engine {
     // the copy's acceptance a draft by its match's length (<8, <16, <32, more), from the copy on s37's struct answer (MIN 3)
     double cpq0[4] = {CPQ0_A, CPQ0_B, CPQ0_C, CPQ0_D};
     long long sp_cxr = 0, sp_cxw = 0;                        // the rounds that try the copy whatever the rule says, their words
-    void spec_reset() { for (int w : {1, 2, 4}) { cw[w] = cal_w[w]; for (int i = 0; i < 3; ++i) cring[w][i] = cal_w[w]; cw0[w] = cw[w]; } cdraft = cal_d; cd_out = 0; np_rows = 0; sp_deferred = 0; sp_xr = sp_xw = sp_cxr = sp_cxw = 0; sp_xt = 0; memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = cpq0[i]; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn[0] = gn[1] = gpause[0] = gpause[1] = 0; sp_cpaused = 0; }
+    void spec_reset() { for (int w : {1, 2, 4}) { cw[w] = cal_w[w]; for (int i = 0; i < 3; ++i) cring[w][i] = cal_w[w]; cw0[w] = cw[w]; cn[w] = 0; } cdraft = cal_d; cd_out = 0; np_rows = 0; sp_deferred = 0; sp_xr = sp_xw = sp_cxr = sp_cxw = 0; sp_xt = 0; memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = cpq0[i]; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn[0] = gn[1] = gpause[0] = gpause[1] = 0; sp_cpaused = 0; }
     static int spbin(const double *edge, float c) { int b = 0; while (b < SPB - 1 && c >= edge[b + 1]) ++b; return b; }
     // The batch of n tokens read as a round, the trunk's pick after each into chosen (index of the draw: position + 2).
     int pick_c = 0;                                          // > 0: the window's picks from the best pick_c logits of each row (head_best)
@@ -3114,8 +3119,8 @@ struct Engine {
             const bool paused = pause_test ? sp_rounds % 128 >= 64 : gpause[0] > 0, cpaused = gpause[1] > 0; if (paused) { --gpause[0]; ++sp_paused; } if (cpaused) { --gpause[1]; ++sp_cpaused; }
             // every 32nd round (by the rule) three drafts whatever the rule says: the tables of depth 2 and 3 keep learning
             const bool explore = spec_fixed < 0 && sp_rounds % 32 == 31;
-            // the re-measurement of the windows' costs: rounds 128, 129, 130 of every 256 take windows 1, 2, 4
-            const int rm = spec_fixed < 0 ? (int)(sp_rounds % 256) - 128 : -1; const bool remeasure = rm >= 0 && rm < 3;
+            // the re-measurement of the windows' costs: rounds 16, 17, 18 of every 128 take windows 1, 2, 4
+            const int rm = spec_fixed < 0 ? (int)(sp_rounds % 128) - 16 : -1; const bool remeasure = rm >= 0 && rm < 3;
             // and every 32nd, sixteen rounds later, the copy where it has three tokens: its table keeps learning too
             const bool cexplore = spec_fixed < 0 && sp_rounds % 32 == 15; bool ctried = false;
             if (copy_min > 0 && (!cpaused || cexplore) && !explore && !remeasure) {
@@ -3160,7 +3165,8 @@ struct Engine {
                 if (pick_c > 0) picks(L, 1, chosen, pick, pickc); else { chosen[0] = pick(hlogits, (uint64_t)(L + 2)); spt[4] += sp_clock() - c1; }
             } else { mark(); k = verify_pick(tok, n + 1, chosen, pick, pickc); keep(k); }
             const double dv = ms(tv); const int w = n + 1; sp_tver += dv;
-            if (remeasure) { double *r = cring[w]; r[0] = r[1]; r[1] = r[2]; r[2] = dv; cw[w] = med3(r); } ++sp_win[w]; ++sp_rounds; sp_words += k;
+            if (remeasure) { double *r = cring[w]; r[0] = r[1]; r[1] = r[2]; r[2] = dv; ++cn[w];
+                cw[w] = cn[w] == 1 ? r[2] : cn[w] == 2 ? std::min(r[1], r[2]) : med3(r); } ++sp_win[w]; ++sp_rounds; sp_words += k;
             if (explore) { ++sp_xr; sp_xw += k; }
             if (ctried) { ++sp_cxr; sp_cxw += k; }
             // what stood: the tables count on
