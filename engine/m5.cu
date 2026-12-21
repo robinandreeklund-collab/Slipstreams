@@ -1873,6 +1873,7 @@ struct Engine {
         pt.place = card_from(pl); pt.owner = card_from(ow); pt.used = card_from(us); pt.clock = card_from(ck); pt.pool = card_from(pp); pt.host = card_from(hp);
         pt.use = card<unsigned long long>((size_t)nL * mE, true); pt.stat = card<int>(4, true); pt.ecap = ecap; pt.etot = etot;
         pt.hand = card<uint32_t>(1, true); pt.ref = card<uint8_t>(etot, true);
+        if (place_clock) { const int one = 1; CK(cudaMemcpyToSymbol(g_place_clock, &one, sizeof one)); }
         dfsrc = card<const uint8_t *>(mE); dfdst = card<uint8_t *>(mE); dfn = card<int>(1, true);
         card_on = card_side = true; fprintf(stderr, "m5: the card chooses, places and fetches the experts itself (%d places)\n", etot);
     }
@@ -3140,6 +3141,7 @@ struct Engine {
         }
         head_best_copy(n, C); CK(cudaStreamSynchronize(sm));
     }
+    bool place_clock = false;                                 // --place-clock: see place_core
     bool draft_skip = false;                                  // --draft-skip: the drafter's experts without a place add nothing (place_core mode 1)
     bool head_graph = true;                                   // --no-head-graph: launched one by one (s51: the same text, 0.05 ms less a round)
     std::map<int, std::map<int, cudaGraphExec_t>> hgx;
@@ -3336,6 +3338,10 @@ int main(int argc, char **argv) {
     std::vector<int> prompt; std::string dump, release, mtp_check; double temp = 0, top_p = 1; int top_k = 0; unsigned long long seed = 1; bool stop_end = false, spec = false, no_screen = false, host_head = false; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, bench_win = false, bench_fe = false, round_test = false, row = false, warm = false; std::string rrec_file;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
+        // a second chain (the compiler's limit on nested blocks): flags taken here go no further
+        if (a == "--draft-skip") { e.draft_skip = true; continue; }
+        if (a == "--place-clock") { e.place_clock = true; continue; }
+        if (a == "--mtp-graph") { e.mtp_graph = true; continue; }
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
             std::string ids = argv[++i]; if (!ids.empty() && ids[0] == '@') { std::ifstream f(ids.substr(1)); ids.assign(std::istreambuf_iterator<char>(f), {}); }
             for (char *p = strtok(&ids[0], ", \r\n\t"); p; p = strtok(nullptr, ", \r\n\t")) prompt.push_back(atoi(p)); }
@@ -3397,15 +3403,12 @@ int main(int argc, char **argv) {
         else if (a == "--bench-lin") bench_li = true;
         else if (a == "--bench-window") bench_win = true;
         else if (a == "--bench-fetch") bench_fe = true;
-        else if (a == "--draft-skip") e.draft_skip = true;
-        else if (a == "--place-clock") { const int one = 1; CK(cudaMemcpyToSymbol(g_place_clock, &one, sizeof one)); }
         else if (a == "--route-record" && i + 1 < argc) rrec_file = argv[++i];
         else if (a == "--fetch-skip") { const int one = 1; CK(cudaMemcpyToSymbol(g_fetch_skip, &one, sizeof one)); fprintf(stderr, "m5: --fetch-skip: no expert is brought to the card; a measurement of time only, the text is wrong\n"); }
         else if (a == "--no-rows-wait") e.rows_wait = false;
         else if (a == "--lin-pdl") e.lin_pdl = true;
         else if (a == "--head-graph") e.head_graph = true;
         else if (a == "--no-head-graph") e.head_graph = false;
-        else if (a == "--mtp-graph") e.mtp_graph = true;
         else if (a == "--spec-record" && i + 1 < argc) { e.sp_recf = fopen(argv[++i], "w"); if (!e.sp_recf) die("--spec-record: cannot write %s", argv[i]); }
         else if (a == "--pause-test") e.pause_test = 1;   // the batched products of a round against their bytes' floor
         else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream (the default)
