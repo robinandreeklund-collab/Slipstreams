@@ -15,6 +15,8 @@ def settings(total,limit):
                M5_ROUTE_EARLY='1',M5_SINGLE_BUFFER='1',M5_SELECT_MAX='8192',
                M5_STATIC_WALK='1',M5_SHARED_REDUCE='1',M5_I16_REG='1',
                M5_FIT_PIECES='1',M5_I16_FIXED='2',M5_GQ_FIT='1')
+    if limit == 16384:
+        env.update(M5_FIT_PIECES='2', M5_SELECT_MAX='16384')
     return env,['--soft-bits','--mix-group','--fetch-stats']
 
 def run(root,source,label,api,labels):
@@ -30,7 +32,7 @@ def run(root,source,label,api,labels):
             raise ValueError('Prompt mismatch or cache hit')
         with (root/(label+'.jsonl')).open('a') as f:
             print(json.dumps(dict(r,case=case)),file=f)
-        print(f"Fas 2/5 VRAM | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
+        print(f"Fas 3/5 VRAM | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
 
 def summarize(root,api,labels):
     def rows(name):

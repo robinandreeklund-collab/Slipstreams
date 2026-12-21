@@ -117,7 +117,20 @@ struct LongRead {
         const int initial = std::min(n, widest);
         if (open(initial, n)) return initial;
         const char *fit = getenv("M5_FIT_PIECES");
-        if (!fit || atoi(fit) != 1) return 0;
+        const int mode = fit ? atoi(fit) : 0;
+        if (mode != 1 && mode != 2) return 0;
+        // A power-of-two fallback can skip a viable three-piece read. Size
+        // balanced pieces in whole pG groups before trying the old ladder.
+        if (mode == 2) {
+            for (int parts : {2, 3}) {
+                const int width = ((n / pG + parts - 1) / parts) * pG;
+                if (width >= initial || width < 1024) continue;
+                if (open(width, n)) {
+                    fprintf(stderr, "m5: fit-pieces: %d positions, limit %d per piece\n", n, width);
+                    return width;
+                }
+            }
+        }
         for (int width = 16384; width >= 1024; width /= 2) {
             if (width >= initial) continue;
             if (open(width, n)) {

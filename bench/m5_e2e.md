@@ -7,14 +7,14 @@
 Kör från den isolerade arbetskopian med en aktuell server kompilerad med stöd för M5_FIT_PIECES.
 
 ~~~powershell
-./bench/m5_e2e_run.ps1 -Mode vram -Binary bench/results/codex-vram-piece/serve.exe
+./bench/m5_e2e_run.ps1 -Mode vram -Binary bench/results/codex-balanced/serve.exe
 ~~~
 
 Testet kör full budget, begränsad budget, begränsad budget och full budget. Varje server får en uppvärmning och fyra mätningar. Andra gången körs de fyra i omvänd ordning. Vi använder en ström, adaptiv MTP, temperatur 0, samma startsituation för expertval och 32 800 tokens kontext utan promptcache. De tre korta frågorna genererar 512 token och den med 32 368 token genererar 64. Jämför varje ny version mot samma budget. Använd samma minnesinställningar även vid riktade A/B-test. Isolerade kärntester utan expertcache behöver bara köras en gång.
 
 Hela kortets budget är 31 300 respektive 16 384 MiB. ENGINE_MEMFLOOR räknas om från kortets totalminne och lämnar 1 152 MiB inom budgeten för senare allokeringar. Den verkliga expertcachen varierar med ledigt minne. Övervakaren avbryter vid uppmätt överskridande. Stickprov med cirka 250 ms mellan mätkommandon kan missa korta toppar. Detta är ett test på 5090, utan fysisk begränsning av RAM, PCIe eller GPU-kapacitet.
 
-M5_FIT_PIECES=1 låter långläsningen försöka med mindre delar om expertcachen inte kan låna ut tillräckligt med arbetsminne. 16 GB-profilen fick ingen första data inom 120 sekunder för 32k i det första försöket. Vid omtestet höjdes även M5_SELECT_MAX från 4 096 till 8 192 för att tillåta enkelbuffring för större delar. Båda profilerna använder samma inställningar. 16 GB-profilen använde fyra delar vid 32k. Inga standardvärden för servern ändrades.
+M5_FIT_PIECES=1 låter långläsningen försöka med mindre delar om expertcachen inte kan låna ut tillräckligt med arbetsminne. 16 GB-profilen fick ingen första data inom 120 sekunder för 32k i det första försöket. Vid omtestet höjdes även M5_SELECT_MAX från 4 096 till 8 192 för att tillåta enkelbuffring för större delar. Vid den ursprungliga mätningen använde båda profilerna samma inställningar. 16 GB-profilen använde fyra delar vid 32k. Inga standardvärden för servern ändrades.
 
 [Verifierade anrop](measurements/m5-2026-12-21/codex-vram/verified.json) visar två körningar per mätpunkt. Tabellen visar medelvärden. Hastighet är genererade token/s, första data och hela svarstiden anges i ms.
 
@@ -24,6 +24,22 @@ M5_FIT_PIECES=1 låter långläsningen försöka med mindre delar om expertcache
 | prose | 178.7 | 166.5 | 3013.3 | 109.0 | 255.7 | 4926.6 |
 | struct | 208.1 | 452.6 | 2897.3 | 105.5 | 768.1 | 5591.3 |
 | 32k | 104.8 | 1881.3 | 2482.6 | 73.0 | 3661.2 | 4524.3 |
+
+## Färre promptdelar med begränsat grafikminne
+
+Med M5_FIT_PIECES=2 prövar motorn först hela frågan och därefter två och tre jämna delar om hela frågan inte får plats. Den gamla sökningen med halverad storlek finns kvar som reserv. Delgränser följer grupper om åtta token. Testprofilen för 16 GB använder nu läge 2 och M5_SELECT_MAX=16384. Full profil behåller läge 1 och 8192. Serverns grundinställningar är oförändrade.
+
+[Parat försök](measurements/m5-2026-12-21/codex-piece-ab/paired.txt) med 32 368 token och 64 genererade token. Samma process inom varje budget. 0 betyder referens, 1 kandidat. Körordning 0101101001 vid full budget och 1010010110 vid 16 GB. De två första anropen per process värmer upp. Alla 20 anrop matchade för indata, text, tokenantal, utdata-ID, första logitvärden och avslut. Tider i ms och hastighet i genererade token/s. Räknaren summerar expertbyte som skickas till kopieringskön under promptinläsningen. Den räknar samma expert i samma lager efter första överföringen inom frågan som upprepning. Den mäter inte fysisk busstrafik eller generering.
+
+- Vid 16 GB minskade tiden till första data från 3 644 till 2 997 ms och hela svaret från 4 511 till 3 856 ms. Tre delar vann alla fyra par. Expertdata sjönk från 154,38 till 119,17 GB, varav upprepade överföringar från 112,94 till 77,36 GB. Hastighet 72,7 till 73,4 token/s. Topp 15 881 MiB och expertcache 7,17 GB.
+- Vid full budget använde båda en del med 32,79 GB expertdata. Första data tog 1 894 respektive 1 884 ms och hastigheten var 117,6 respektive 116,4 token/s. Topp 30 586 MiB och expertcache 22,78 GB. Skillnaden visar variation med samma beräkningsväg.
+
+[Standardtest med den nya binären](measurements/m5-2026-12-21/codex-piece-ab/verified.json). Alla 20 signaturer matchade även den föregående versionen. Vid 16 GB valde båda körningarna 10 792, 10 792 och 10 784 positioner. Medelvärden för 32k och två anrop per profil följer nedan. Mätningarna gjordes i separata körningar. Använd det parade försöket ovan för slutsatser om effekten.
+
+| Budget | Första data i ms | Hela svaret i ms | Token/s | Topp MiB | Expertcache GB |
+|---|---:|---:|---:|---:|---:|
+| Full | 1881,8 | 2482,3 | 104,9 | 30777 | 22,68–22,78 |
+| 16 GB | 3014,1 | 3882,7 | 72,5 | 15882 | 7,17 |
 
 ## Beslut
 
