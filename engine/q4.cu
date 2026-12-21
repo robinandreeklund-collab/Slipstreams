@@ -3065,7 +3065,7 @@ struct Engine4 {
     int fewsegs = getenv("Q4_FEWSEGS") ? atoi(getenv("Q4_FEWSEGS")) : 4, mmwide_w = 0, mixunw_w = 0, finw_w = 0;
     void few_limits(int segs) { if (!mmwide_w) { mmwide_w = mmwide; mixunw_w = mixunw; finw_w = finw; } const bool few = fewsegs > 0 && segs <= fewsegs;
         mmwide = few ? std::min(32, mmwide_w) : mmwide_w; mixunw = few ? std::min(32, mixunw_w) : mixunw_w; finw = few ? std::min(32, finw_w) : finw_w; }
-    int partw = getenv("Q4_PARTW") ? atoi(getenv("Q4_PARTW")) : 8;   // launches wider than this: the prompt's form of the attention
+    int partw = getenv("Q4_PARTW") ? atoi(getenv("Q4_PARTW")) : 16;   // launches wider than this: the prompt's form of the attention
     int gdnl = getenv("Q4_GDNL") ? atoi(getenv("Q4_GDNL")) : 8;            // threads a column of the state in a wide launch (4: k4_gdn_lazyr)
     int mi2 = getenv("Q4_MI2") ? atoi(getenv("Q4_MI2")) : 32;   // wider than that: the gate's norm two pieces a block
     int nww = getenv("Q4_NWW") ? atoi(getenv("Q4_NWW")) : 128;   // wider than that: the gate's norm a block a rotation group
