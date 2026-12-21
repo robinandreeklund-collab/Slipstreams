@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('combined','combinedcache','longcache','softbits','prefix','holdout','revisit','width','capacity','overhead','browser')][string]$Mode='capacity',
+    [ValidateSet('vram','combined','combinedcache','longcache','softbits','prefix','holdout','revisit','width','capacity','overhead','browser')][string]$Mode='capacity',
     [string]$Binary='bench/results/codex-e2e1/serve.exe',
     [string]$Reference='bench/results/codex-e2e1'
 )
@@ -11,8 +11,16 @@ try {
     $bash='C:/Program Files/Git/bin/bash.exe'
     $lock='../slipstream-handoff/engine/tools/gpu-lock.sh'
     $live='bench/results/codex-policy/live.log'
+    function Write-SlipstreamProgress([string]$line) {
+        for ($i=0; $i -lt 12; ++$i) {
+            try { Add-Content -LiteralPath $live -Value $line -ErrorAction Stop; return }
+            catch [System.IO.IOException] { Start-Sleep -Milliseconds 100 }
+        }
+        Add-Content -LiteralPath "$dir/progress-fallback.log" -Value $line
+    }
     $id="codex-e2e-$Mode-$(Get-Date -Format yyyyMMdd-HHmmss)"
     $dir="bench/results/$id"
+    if ($Mode -eq 'vram' -and !$PSBoundParameters.ContainsKey('Binary')) {throw 'Pass -Binary with the current Mistral server build'}
     if (!(Test-Path -LiteralPath $Binary -PathType Leaf)) {throw 'Missing profiling build'}
     if ($Mode -eq 'prefix' -and (!(Test-Path "$Reference/21base-a.jsonl") -or !(Test-Path "$Reference/21base-a.stderr"))) {throw 'Prefix test needs -Reference pointing to the holdout results'}
     if ($Mode -eq 'browser' -and !(Test-Path "$Reference/21a.jsonl")) {throw 'Missing reference'}
@@ -24,13 +32,13 @@ try {
     if ($LASTEXITCODE) {throw 'GPU lock unavailable'}
     try {
         New-Item -ItemType Directory -Path $dir | Out-Null
-        Add-Content $live "$(Get-Date -Format T) Starting $id"
+        Write-SlipstreamProgress "$(Get-Date -Format T) Starting $id"
         python -I -u bench/m5_e2e_run.py $Mode $dir $Binary $Reference $id 2>&1 |
-            Tee-Object "$dir.log" | ForEach-Object {Add-Content $live "$_"; Write-Output $_}
+            Tee-Object "$dir.log" | ForEach-Object {Write-SlipstreamProgress "$_"; Write-Output $_}
         if ($LASTEXITCODE) {throw "Test failed: $id"}
         Add-Content "bench/results/queue-day-$(Get-Date -Format yyyy-MM-dd).txt" "$id passed, see $dir.log"
     } finally {
         & $bash $lock free $id
-        Add-Content $live "$(Get-Date -Format T) Released $id"
+        Write-SlipstreamProgress "$(Get-Date -Format T) Released $id"
     }
 } finally { Pop-Location }

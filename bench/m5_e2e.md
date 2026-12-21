@@ -2,6 +2,29 @@
 
 21 december 2026 · Lokal körning · En GPU · En HTTP-plats · Temperatur 0 · Seed 421 · Låg resonemangsnivå
 
+## Två VRAM-budgetar för Mistral
+
+Kör från den isolerade arbetskopian med en aktuell server kompilerad med stöd för M5_FIT_PIECES.
+
+~~~powershell
+./bench/m5_e2e_run.ps1 -Mode vram -Binary bench/results/codex-vram-piece/serve.exe
+~~~
+
+Testet kör full budget, begränsad budget, begränsad budget och full budget. Varje server får en uppvärmning och fyra mätningar. Andra gången körs de fyra i omvänd ordning. Vi använder en ström, adaptiv MTP, temperatur 0, samma startsituation för expertval och 32 800 tokens kontext utan promptcache. De tre korta frågorna genererar 512 token och den med 32 368 token genererar 64. Jämför varje ny version mot samma budget. Använd samma minnesinställningar även vid riktade A/B-test. Isolerade kärntester utan expertcache behöver bara köras en gång.
+
+Hela kortets budget är 31 300 respektive 16 384 MiB. ENGINE_MEMFLOOR räknas om från kortets totalminne och lämnar 1 152 MiB inom budgeten för senare allokeringar. Den verkliga expertcachen varierar med ledigt minne. Övervakaren avbryter vid uppmätt överskridande. Stickprov med cirka 250 ms mellan mätkommandon kan missa korta toppar. Detta är ett test på 5090, utan fysisk begränsning av RAM, PCIe eller GPU-kapacitet.
+
+M5_FIT_PIECES=1 låter långläsningen försöka med mindre delar om expertcachen inte kan låna ut tillräckligt med arbetsminne. 16 GB-profilen fick ingen första data inom 120 sekunder för 32k i det första försöket. Vid omtestet höjdes även M5_SELECT_MAX från 4 096 till 8 192 för att tillåta enkelbuffring för större delar. Båda profilerna använder samma inställningar. 16 GB-profilen använde fyra delar vid 32k. Inga standardvärden för servern ändrades.
+
+[Verifierade anrop](measurements/m5-2026-12-21/codex-vram/verified.json) visar två körningar per mätpunkt. Tabellen visar medelvärden. Hastighet är genererade token/s, första data och hela svarstiden anges i ms.
+
+| Fall | Full hastighet | Första | Totalt | 16 GB hastighet | Första | Totalt |
+|---|---:|---:|---:|---:|---:|---:|
+| conv | 172.9 | 165.5 | 3117.5 | 100.0 | 398.2 | 5487.2 |
+| prose | 178.7 | 166.5 | 3013.3 | 109.0 | 255.7 | 4926.6 |
+| struct | 208.1 | 452.6 | 2897.3 | 105.5 | 768.1 | 5591.3 |
+| 32k | 104.8 | 1881.3 | 2482.6 | 73.0 | 3661.2 | 4524.3 |
+
 ## Beslut
 
 1. Prioritera inläsningen av nya frågor mellan 128 och 383 token. En okänd sekvens på 256 token tog i genomsnitt 937 ms att läsa med 21 GB expertcache. Hela vägen till första strömdata tog 957 ms. En omedelbar upprepning tog 18 ms, varav motorns läsning tog 0,51 ms. Mät nästa gång samma prefix vid 128, 192, 256, 320, 383 och 384 token, inklusive redigeringar. Profilera den korta läsvägen skilt från genereringen. Tidigare försök att sänka gränsen direkt ändrade svar eller kontrollvärden i flera fall (codex-shortwide). Behåll gränsen tills exakthet är verifierad.

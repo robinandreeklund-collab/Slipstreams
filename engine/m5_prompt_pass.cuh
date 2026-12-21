@@ -110,6 +110,23 @@ struct LongRead {
         nlots = (size_t)(mats + (int)extra.size()) * (widest / bR); CK(cudaMalloc((void **)&lots, nlots * sizeof(PTask))); feed.make(nx);
         void *h; CK(cudaHostAlloc(&h, (size_t)widest * nD * 2, cudaHostAllocDefault)); hemb = (uint16_t *)h; CK(cudaMemGetInfo(&f1, &all)); fixed = f0 - f1; return true;
     }
+    // A small expert cache may not be able to lend scratch space for a whole
+    // prompt. Keep the full context and try smaller pieces before token fallback.
+    int open_prompt(int n) {
+        if (n < 8 || !widest || n > e.ctx) return 0;
+        const int initial = std::min(n, widest);
+        if (open(initial, n)) return initial;
+        const char *fit = getenv("M5_FIT_PIECES");
+        if (!fit || atoi(fit) != 1) return 0;
+        for (int width = 16384; width >= 1024; width /= 2) {
+            if (width >= initial) continue;
+            if (open(width, n)) {
+                fprintf(stderr, "m5: fit-pieces: %d positions, limit %d per piece\n", n, width);
+                return width;
+            }
+        }
+        return 0;
+    }
     // Before a read: P the most positions a piece, N the most there will be. false: the card has no places to lend.
     bool open(int P, int N) {
         if (!widest || P > widest || N > e.ctx) return false;
@@ -142,8 +159,8 @@ struct LongRead {
     // A prompt from nothing: opened, read in whole groups, closed, its last 1 to 7 tokens by the token path, so that the
     // numbers do not depend on how a text is cut. The last logits are the engine's as after forward(). false: nothing was read.
     bool prompt(const std::vector<int> &ids, int way) {
-        const int n = whole((int)ids.size()); if (n < 8 || !open(std::min(n, widest), n)) return false;
-        const int np = (n + widest - 1) / widest, even = std::min(widest, (n / np + 7) / 8 * 8);   // every piece brings the experts again: as few as can be, and of one size
+        const int n = whole((int)ids.size()); const int width = open_prompt(n); if (!width) return false;
+        const int np = (n + width - 1) / width, even = std::min(width, (n / np + 7) / 8 * 8);   // every piece brings the experts again: as few as can be, and of one size
         for (int a = 0; a < n;) { const int k = std::min(even, n - a); piece(ids.data() + a, k, false, nullptr, a + k == n); a += k; }
         close(way); if ((int)ids.size() > n) e.forward(std::vector<int>(ids.begin() + n, ids.end()), "", false); return true;
     }
@@ -178,12 +195,13 @@ struct LongRead {
         route_sync_ms = route_submit_ms = 0;
         const double t0 = measure ? e.sp_clock() : 0;
         const int T = (int)ids.size(), n = whole(T);
-        if (also.empty() || n < 8 || !open(std::min(n, widest), n)) { profile_route = false; return false; }
+        const int width = also.empty() ? 0 : open_prompt(n);
+        if (!width) { profile_route = false; return false; }
         const double t1 = measure ? e.sp_clock() : 0;
         const bool previous = stamps;
         if (measure) stamps = true;
         last_rows = [&](const uint16_t *rows, int p0, int P) { mtp_keys(rows, p0, P, p0 + P < T ? ids[p0 + P] : -1); };
-        const int np = (n + widest - 1) / widest, even = std::min(widest, (n / np + 7) / 8 * 8);
+        const int np = (n + width - 1) / width, even = std::min(width, (n / np + 7) / 8 * 8);
         for (int a = 0; a < n;) { const int k = std::min(even, n - a); piece(ids.data() + a, k, false, nullptr, a + k == n);
             if (measure) {
                 if (a + k != n) CK(cudaStreamSynchronize(sm));

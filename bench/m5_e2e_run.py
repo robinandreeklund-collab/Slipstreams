@@ -34,13 +34,15 @@ def main():
     if mode=='prefix': prefix=runpy.run_path('bench/m5_prefix_check.py')
     if mode=='holdout': holdout=runpy.run_path('bench/m5_revisit.py')
     if mode in ('longcache','combinedcache'): longcache=runpy.run_path('bench/m5_long_cache.py')
-    labels={'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}[mode]
+    if mode=='vram': vram=runpy.run_path('bench/m5_vram.py')
+    labels={'vram':['full-a','16-a','16-b','full-b'],'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}[mode]
     if mode=='browser': ui['fixture'](ROOT,SOURCE)
     shutil.copyfile(SOURCE.parent/'ref/use.bin',ROOT/'use.bin')
     paths=[binary,ROOT/'use.bin',Path('ui/app.js'),Path('bench/m5_e2e.py'),Path('bench/m5_browser.py'),Path('bench/m5_e2e_run.py')]
     if mode in ('longcache','combinedcache'): paths.append(Path('bench/m5_long_cache.py'))
     if mode=='prefix': paths.extend([Path('bench/m5_prefix_check.py'),Path('bench/m5_revisit.py')])
     if mode=='holdout': paths.append(Path('bench/m5_revisit.py'))
+    if mode=='vram': paths.append(Path('bench/m5_vram.py'))
     meta=dict(mode=mode,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
               gpu=subprocess.check_output(['nvidia-smi','--query-gpu=name,driver_version','--format=csv,noheader'],text=True).strip())
@@ -87,10 +89,18 @@ def main():
         if mode=='holdout': environment['M5_PROFILE']='short'
         if label.startswith('plain'):
             for key in ('M5_PROFILE','M5_LOGIT_CHECK','ENGINE_STAMPS'): environment.pop(key,None)
+        limit=31300
+        cache_args=['--expert-cache-gb',cap]
+        if mode=='vram':
+            total=int(subprocess.check_output(['nvidia-smi','--query-gpu=memory.total','--format=csv,noheader,nounits'],text=True))
+            limit=16384 if label.startswith('16-') else 31300
+            environment,flags=vram['settings'](total,limit)
+            cache_args=[]
+            print(f'{label} VRAM limit {limit} MiB, reserve {environment["ENGINE_MEMFLOOR"]} MB',flush=True)
         environment['M5_UI_DIR']=str((ROOT/'ui' if mode=='browser' else Path('ui')).resolve())
         with (ROOT / f'{label}.stdout').open('w') as stdout, (ROOT / f'{label}.stderr').open('w') as stderr:
             launched=time.perf_counter()
-            server = subprocess.Popen([str(binary), str(PACK), str(PORT), '--expert-use', str(ROOT/'use.bin'), '--use-fixed', '--spec', '--expert-cache-gb', cap, *flags], env=environment, stdout=stdout, stderr=stderr)
+            server = subprocess.Popen([str(binary), str(PACK), str(PORT), '--expert-use', str(ROOT/'use.bin'), '--use-fixed', '--spec', *cache_args, *flags], env=environment, stdout=stdout, stderr=stderr)
             def watch():
                 try:
                     with (ROOT / f'{label}.memory.csv').open('w') as log:
@@ -101,11 +111,11 @@ def main():
                             peak[0] = max(peak[0], current)
                             log.write(f'{time.time()},{fields}\n')
                             log.flush()
-                            if current<=0 or current > 31300 or (ROOT.parent/'codex-chat'/'interactive.flag').exists():
+                            if current<=0 or current > limit or (ROOT.parent/'codex-chat'/'interactive.flag').exists():
                                 exceeded.set()
                                 server.terminate()
                                 return
-                            stop.wait(1)
+                            stop.wait(.25 if mode=="vram" else 1)
                 except Exception as error:
                     monitor_error.append(repr(error))
                     exceeded.set()
@@ -134,7 +144,8 @@ def main():
                     c.close()
                 ready=time.perf_counter()-launched
                 print(label,'ready with UI',round(ready,2),'seconds',flush=True)
-                if mode=='prefix': prefix['run'](ROOT,label,reference)
+                if mode=='vram': vram['run'](ROOT,SOURCE,label,api,labels)
+                elif mode=='prefix': prefix['run'](ROOT,label,reference)
                 elif mode in ('longcache','combinedcache'): longcache['run'](ROOT,SOURCE,label,api)
                 elif mode=='holdout': holdout['run'](ROOT,label)
                 elif mode=='browser':
@@ -144,7 +155,7 @@ def main():
                     if mode=='overhead': api['controls'](ROOT,SOURCE,label)
                 if exceeded.is_set(): raise RuntimeError('VRAM exceeded')
                 with RESULTS.open('a') as log:
-                    print(json.dumps(dict(arm=label,ready_s=ready,peak=peak[0],flags=flags)),file=log)
+                    print(json.dumps(dict(arm=label,ready_s=ready,peak=peak[0],limit=limit,flags=flags)),file=log)
             finally:
                 if server.poll() is None:
                     server.terminate()
@@ -155,7 +166,8 @@ def main():
         time.sleep(3)
 
 
-    if mode=='browser': ui['summarize'](ROOT)
+    if mode=='vram': vram['summarize'](ROOT,api,labels)
+    elif mode=='browser': ui['summarize'](ROOT)
     elif mode=='prefix': prefix['analyze'](ROOT,reference)
     elif mode in ('longcache','combinedcache'): longcache['analyze'](ROOT,api,combined=mode=='combinedcache')
     elif mode=='holdout': holdout['analyze'](ROOT)
