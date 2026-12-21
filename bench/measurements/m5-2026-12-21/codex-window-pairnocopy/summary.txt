@@ -1,0 +1,61 @@
+a 28800 MiB
+a shared startup costs 1/2/4/draft 6.555500000 9.228999999 12.903999999 0.826800002
+a 0 width 1/2/4 copy paused calls trials used [157, 1169, 36, 0, 0, 0, 0, 0]
+a 1 width 1/2/4 copy paused calls trials used [130, 964, 163, 0, 0, 956, 291, 131]
+b 28799 MiB
+b shared startup costs 1/2/4/draft 7.032000001 8.985400000 13.609300000 0.892100001
+b 0 width 1/2/4 copy paused calls trials used [357, 885, 156, 0, 128, 0, 0, 0]
+b 1 width 1/2/4 copy paused calls trials used [363, 769, 197, 0, 145, 887, 306, 138]
+60 matched on prompt size, outputs, finish, initial logits and token ids.
+Distinct draft hash/count and round combinations per prompt across both widths: {'cuda': 4, 'python': 7, 'notes': 7, 'plan': 7, 'records': 2, 'dialogue': 4}
+dialogue first 128.724 -> 121.499 (-5.61%, process A +21.09% B -25.85%)
+dialogue verify 7.343 -> 7.402 (+0.82%, process A +3.72% B -2.02%)
+dialogue rounds 121.750 -> 121.250 (-0.41%, process A +0.00% B -0.83%)
+dialogue decode 1126.882 -> 1132.303 (+0.48%, process A +3.34% B -2.35%)
+dialogue wall 1255.524 -> 1253.723 (-0.14%, process A +4.93% B -5.04%)
+dialogue fetch 10.655 -> 10.675 (+0.18%, process A +24.23% B -19.51%)
+cuda first 965.799 -> 965.526 (-0.03%, process A +0.63% B -0.68%)
+cuda verify 9.505 -> 10.033 (+5.55%, process A +4.77% B +6.35%)
+cuda rounds 114.000 -> 105.000 (-7.89%, process A -7.89% B -7.89%)
+cuda decode 1371.972 -> 1373.368 (+0.10%, process A -0.45% B +0.67%)
+cuda wall 2337.638 -> 2338.727 (+0.05%, process A -0.01% B +0.10%)
+cuda fetch 16.785 -> 17.136 (+2.09%, process A +1.20% B +3.06%)
+python first 856.841 -> 861.710 (+0.57%, process A -0.87% B +2.03%)
+python verify 10.895 -> 11.223 (+3.01%, process A +13.59% B -5.80%)
+python rounds 97.250 -> 86.000 (-11.57%, process A -16.35% B -6.08%)
+python decode 1323.650 -> 1253.685 (-5.29%, process A -2.06% B -8.36%)
+python wall 2180.348 -> 2115.249 (-2.99%, process A -1.58% B -4.36%)
+python fetch 19.509 -> 18.715 (-4.07%, process A +4.86% B -11.66%)
+notes first 1187.509 -> 1184.556 (-0.25%, process A -0.38% B -0.12%)
+notes verify 9.447 -> 9.123 (-3.44%, process A -0.44% B -6.26%)
+notes rounds 135.500 -> 137.500 (+1.48%, process A -4.72% B +6.94%)
+notes decode 1611.065 -> 1569.033 (-2.61%, process A -3.50% B -1.86%)
+notes wall 2798.431 -> 2753.436 (-1.61%, process A -2.10% B -1.16%)
+notes fetch 16.301 -> 14.741 (-9.57%, process A -7.96% B -10.98%)
+plan first 1084.230 -> 1088.760 (+0.42%, process A +0.81% B +0.03%)
+plan verify 9.555 -> 9.610 (+0.58%, process A +0.62% B +0.53%)
+plan rounds 125.500 -> 119.750 (-4.58%, process A -1.28% B -7.49%)
+plan decode 1500.895 -> 1462.983 (-2.53%, process A +0.18% B -4.99%)
+plan wall 2584.956 -> 2551.601 (-1.29%, process A +0.45% B -2.93%)
+plan fetch 18.247 -> 17.705 (-2.97%, process A +2.03% B -7.71%)
+records first 701.261 -> 709.679 (+1.20%, process A +0.82% B +1.58%)
+records verify 8.005 -> 9.232 (+15.33%, process A +8.36% B +22.76%)
+records rounds 96.000 -> 77.000 (-19.79%, process A -19.79% B -19.79%)
+records decode 988.220 -> 985.840 (-0.24%, process A -4.92% B +4.68%)
+records wall 1689.345 -> 1695.374 (+0.36%, process A -2.57% B +3.37%)
+records fetch 4.678 -> 5.173 (+10.57%, process A -38.63% B +101.99%)
+long first 959.128 -> 962.046 (+0.30%, process A +0.18% B +0.43%)
+long verify 9.482 -> 9.844 (+3.82%, process A +5.40% B +2.30%)
+long rounds 113.650 -> 105.050 (-7.57%, process A -9.40% B -5.80%)
+long decode 1359.160 -> 1328.982 (-2.22%, process A -2.00% B -2.43%)
+long wall 2318.144 -> 2290.878 (-1.18%, process A -1.08% B -1.27%)
+long fetch 15.104 -> 14.694 (-2.72%, process A -2.85% B -2.58%)
+all first 820.727 -> 821.955 (+0.15%, process A +0.65% B -0.35%)
+all verify 9.125 -> 9.437 (+3.42%, process A +5.18% B +1.72%)
+all rounds 115.000 -> 107.750 (-6.30%, process A -7.71% B -4.94%)
+all decode 1320.447 -> 1296.202 (-1.84%, process A -1.22% B -2.42%)
+all wall 2141.041 -> 2118.019 (-1.08%, process A -0.49% B -1.64%)
+all fetch 14.363 -> 14.024 (-2.36%, process A +0.24% B -4.83%)
+decode wins 16 of 24 median paired delta ms -17.345
+wall wins 17 of 24 median paired delta ms -11.428
+All outputs match prior adaptive comparison.
