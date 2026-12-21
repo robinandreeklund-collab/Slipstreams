@@ -26,7 +26,7 @@ once, measured against other engines on the same model and the same machine.
 | | |
 |---|---|
 | **Hardware** | One NVIDIA RTX 5090, 32 GB. The kernels are written for sm_120 and nothing else. |
-| **Models** | Qwen3.5-2B and Qwen3.5-9B (complete), Qwen4-35B-A3B (the target, in progress). |
+| **Models** | Qwen3.5-2B and Qwen3.5-9B (complete), Qwen4-35B-A3B (the target, in progress), Mistral 5 Nano (95B, experts partly in host memory; first version). |
 | **Engine** | A decode step is a fixed chain of kernels captured as one CUDA graph. All streams take their step together and share one read of the weights. |
 | **Weights** | Either an MLX 4-bit checkpoint read as is, or Slipstream's own format: 3 to 4 bits per weight, coded from the float original. |
 | **Server** | OpenAI-compatible HTTP, own tokenizer, continuous batching, streaming, greedy or seeded sampling. |
@@ -40,6 +40,7 @@ once, measured against other engines on the same model and the same machine.
 | Qwen3.5-2B | done | done | done |
 | Qwen3.5-9B | done | done | done |
 | Qwen4-35B-A3B | done for text, checked on the real weights | 4 bits, calibrated through the engine: KL 0.065 to the float model, 91 % top-1 on held-out text | done (greedy decoding, DFlash2 block drafter) |
+| Mistral 5 Nano | done for text | no: the release's own numbers | done, one request at a time |
 
 Still missing for Qwen4: images and video. A request with a `temperature` is drawn with it, `top_p`, `top_k` and `seed`,
 drafted as a greedy one is and about as fast; a request that names no temperature is greedy.
@@ -238,6 +239,32 @@ The engine alone, without HTTP and without the drafter, a different prompt in ev
 The floor for one stream is 1.10 ms per token (1.98 GB of weights read per token at the card's memory
 bandwidth), so the step is twice that. The model is ready 20 seconds after start: the n-gram table of 41 GB
 stays in its files and the host looks up the 16 rows a token needs.
+
+### Mistral 5 Nano
+
+95.2B parameters, 6.7B active a token. The release is 63 GB, so it does not fit the card: 49.6 GB of routed experts lie
+page-locked in host memory, the card holds as many as there is room for and fetches the rest as they are chosen. The
+engine multiplies with the release's own numbers; nothing is coded again.
+
+One stream over HTTP with `--spec`, the RTX 5090 at its own clocks, the middle of three runs that gave the same text:
+
+| Written text | Tokens | Tokens/s | The three runs |
+|---|---|---|---|
+| Conversation, temperature 0.6 | 1,200 | 178.5 | 175.1 to 179.2 |
+| Prose, temperature 0.6 | 1,200 | 185.2 | 182.7 to 186.0 |
+| Structured text, greedy | 6,640 | 251.6 | 251.2 to 264.6 |
+
+| Prompt | First token after |
+|---|---|
+| 1,304 tokens | 0.50 s |
+| 4,425 tokens | 0.54 s |
+| 15,064 tokens | 0.96 s |
+| 31,744 tokens | 1.98 s |
+
+The prompts are one run each. All of it is from the build of commit 4585967. The most card memory was 30,537 MiB, all
+programs together.
+
+The details, step by step, are in [MISTRAL5.md](MISTRAL5.md).
 
 ## How it works
 
@@ -515,6 +542,41 @@ Other figures in this file are at the card's own clocks.
 Model dimensions are compile-time constants. `dims.txt` in a packed directory holds the flags for that model; the
 defaults are Qwen3.5-2B.
 
+**Mistral 5 Nano**
+
+```
+python -I tools/make_tok.py <release dir> <packed dir>
+python -I engine/pack_m5.py <release dir> <packed dir>
+python -I tools/check_pack_m5.py <release dir> <packed dir> --all
+nvcc -O3 -std=c++17 -gencode arch=compute_120a,code=sm_120a -fmad=false -DM5_FLOAT_SUMS <flags from m5-dims.txt> -I engine -o engine\serve-m5.exe engine\serve_m5.cu
+engine\serve-m5.exe <packed dir> 8213 --spec
+```
+
+The packed directory is 9 GB and points into the release's files, so keep the release where it was packed from. The
+packer needs no GPU. `ENGINE_CTX` is the longest text, prompt and reply together (8192 unless set).
+
+| Flag | What |
+|---|---|
+| `--spec` | Write with drafts: the release's own MTP block, and a copy of earlier text. The same text as without. |
+| `--long-read <n>` | Read prompts of `n` tokens or more in wide pieces; 384 unless given. |
+| `--no-long-read` | Read every prompt by the token path, whatever its length. |
+| `--expert-use <file>` | Fill the card at the start with the experts used most so far, and keep that record. |
+
+Limits of this version:
+
+- One request at a time. Others wait in a queue; nothing is batched.
+- Nothing is kept between requests: every prompt is read from its first token, a continued chat too.
+- The experts take 50 GB of page-locked host memory. It was run on a machine with 128 GB.
+- The experts fill what is left of the card, less a margin of 2600 MB. What other programs hold at the start is counted;
+  a program started after the server takes from the margin, and when it is used up Windows moves memory out and the
+  engine slows down. `set ENGINE_MEMFLOOR=<MB>` before the start changes the margin: more leaves room for other
+  programs, less puts more experts on the card (100 MB is about 30 of its some 7,200).
+- Text only.
+- A prompt read in wide pieces is added up in another order than by the token path, so the two are equal within the
+  model's own rounding noise and not bit for bit, and now and then a word differs. Over 2,645 positions the first
+  choice was the same at 98.2 to 98.3 %. For scale: on another text, of 912 positions, two runs of the reference with
+  different numbers of threads agree at 94.9 %.
+
 ## The interface
 
 The engine comes with a face. `engine/serve.exe` hands out `ui/` itself, so there is one command and no second
@@ -553,9 +615,11 @@ without a GPU.
 | `engine/serve_q4.cu` | The HTTP server on `q4.cu`: slots, the model's chat protocol, reasoning and tool calls in the reply |
 | `engine/net.h` | The network thread both servers share |
 | `engine/q4.cu` | The Qwen4 forward pass |
-| `engine/tok.h`, `engine/chat_q4.h`, `engine/json.h` | Tokenizer, Qwen4 chat protocol, JSON |
+| `engine/m5.cu`, `engine/serve_m5.cu`, `engine/m5_prompt*.cuh` | Mistral 5 Nano: the forward pass, its HTTP server, the reading of long prompts |
+| `engine/tok.h`, `engine/chat_q4.h`, `engine/chat_m5.h`, `engine/json.h` | Tokenizer, the chat protocols, JSON |
 | `tools/drafter/` | The drafter's second weight set, for tool calls: data, training, packing |
 | `engine/pack.py`, `engine/pack_q.py`, `engine/pack_q4.py` | Packers: MLX 4-bit, own format for Qwen3.5, own format for Qwen4 |
+| `engine/pack_m5.py`, `tools/m5_ref.py`, `tools/check_pack_m5.py` | Mistral 5 Nano: packer, reference, check of the pack |
 | `engine/qformat.py` | The weight format in Python |
 | `ref/` | Numpy reference of Qwen3.5 and reference token files |
 | `tools/` | Reference and checks for Qwen4 (`q4_ref.py`, `q4_truth.py`, `check_chat.py`), quality evaluation, the trellis encoder |
