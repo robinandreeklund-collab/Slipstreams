@@ -2940,7 +2940,7 @@ struct Engine {
     int *dposr = nullptr; uint8_t *maskr = nullptr; bool rows_mode = false;
     // --mtp-sparse: the drafter's token step past aTOPK attends the aTOPK chosen positions only, listed (as Basalt's sdsa);
     // the drafts' last bits may move (another order of the same sum), the trunk's code is untouched
-    bool mtp_sparse = true; int *mcnt = nullptr, *midx = nullptr, *dtop1 = nullptr;
+    bool mtp_sparse = false; int *mcnt = nullptr, *midx = nullptr, *dtop1 = nullptr;
     // --attn-list: the trunk's token past aTOPK reads the chosen keys only (k_ascore_li) and, from a bucket of amix_from on,
     // mixes over the list (k_amix_li); the bits of the masked path. --attn-check runs both and counts the layers that differ.
     bool attn_list = true, attn_check = false; int amix_from = 4 * aTOPK, *tcnt = nullptr, *tidx = nullptr, *tcntr = nullptr, *tidxr = nullptr; long long ac_n = 0, ac_bad = 0;
@@ -3987,7 +3987,7 @@ int main(int argc, char **argv) {
         if (a == "--no-mtp-graph") { e.mtp_graph = false; continue; }
         if (a == "--pick-warp") { e.pick_warp_on = true; continue; }
         if (a == "--pick-two") { e.pick_two_on = true; continue; }
-        if (a == "--mtp-sparse") { e.mtp_sparse = true; continue; }   // the default (s65, s66: the same text)
+        if (a == "--mtp-sparse") { e.mtp_sparse = true; continue; }   // off: the same text, but with the rule on 12K took 3.09 s for 2.96 (s65)
         if (a == "--no-mtp-sparse") { e.mtp_sparse = false; continue; }
         if (a == "--attn-list") { e.attn_list = true; continue; }    // the default (s66: 0 of 78,496 layers differ, 32K 16.65 -> 12.91 ms a round)
         if (a == "--no-attn-list") { e.attn_list = false; continue; }    // the trunk's token past 2,048: the chosen keys only, the same bits
