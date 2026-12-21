@@ -7,7 +7,12 @@ inline bool lend(Engine &e, int n, Loan &l) {
     if (!e.ebase || n <= 0 || e.etot - n < 2 * mE) return false;
     e.places_side(false); CK(cudaStreamSynchronize(e.sm)); l = Loan(); l.n = n;
     for (int i = e.etot - n; i < e.etot; ++i) if (e.eowner_l[i] >= 0) { l.was.push_back({i, e.eowner_l[i], e.eowner_e[i], e.eused[i]}); e.eplace[e.eowner_l[i]][e.eowner_e[i]] = -1; e.eowner_l[i] = e.eowner_e[i] = -1; }
-    e.etot -= n; e.pt.etot = e.etot; l.base = e.ebase + (size_t)e.etot * eBYTES; l.bytes = (size_t)n * eBYTES; return true;
+    e.etot -= n; e.pt.etot = e.etot; l.base = e.ebase + (size_t)e.etot * eBYTES; l.bytes = (size_t)n * eBYTES;
+    // the clock's hand (--place-clock) walks places 0 .. etot - 1: kept inside, and the lent places' reference bits cleared,
+    // so that no place the read writes is taken and none comes back marked
+    if (e.pt.hand) { uint32_t h; CK(cudaMemcpy(&h, e.pt.hand, 4, cudaMemcpyDeviceToHost)); if (h >= (uint32_t)e.etot) { h = 0; CK(cudaMemcpy(e.pt.hand, &h, 4, cudaMemcpyHostToDevice)); } }
+    if (e.pt.ref) CK(cudaMemset(e.pt.ref + e.etot, 0, (size_t)n));
+    return true;
 }
 inline void fetch_all(std::vector<void *> &to, std::vector<const void *> &from, cudaStream_t s) {
     if (to.empty()) return; std::vector<size_t> size(to.size(), eBYTES); cudaMemcpyAttributes a = {}; a.srcAccessOrder = cudaMemcpySrcAccessOrderStream; a.flags = cudaMemcpyFlagPreferOverlapWithCompute; size_t first = 0;
