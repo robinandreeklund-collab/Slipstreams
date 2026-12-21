@@ -3060,6 +3060,11 @@ struct Engine4 {
     bool xgrp() const { return grouped && xgrp_on && B <= 8 && !calf; }
     bool bkskip = !getenv("Q4_BKSKIP") || atoi(getenv("Q4_BKSKIP"));   // the chunk's block keys only where the selection can run
     int mmwide = getenv("Q4_MMWIDE") ? atoi(getenv("Q4_MMWIDE")) : 56;   // the experts' products too, over this many columns
+    // Q4_FEWSEGS: a launch of this many sequences or fewer (a prompt's piece, a round of few replies) keeps the limits of 32 for
+    // the three below; more, and they are 56 (rounds of many replies, where most launches have 33 to 56 columns). 0: always 56.
+    int fewsegs = getenv("Q4_FEWSEGS") ? atoi(getenv("Q4_FEWSEGS")) : 4, mmwide_w = 0, mixunw_w = 0, finw_w = 0;
+    void few_limits(int segs) { if (!mmwide_w) { mmwide_w = mmwide; mixunw_w = mixunw; finw_w = finw; } const bool few = fewsegs > 0 && segs <= fewsegs;
+        mmwide = few ? std::min(32, mmwide_w) : mmwide_w; mixunw = few ? std::min(32, mixunw_w) : mixunw_w; finw = few ? std::min(32, finw_w) : finw_w; }
     int partw = getenv("Q4_PARTW") ? atoi(getenv("Q4_PARTW")) : 8;   // launches wider than this: the prompt's form of the attention
     int gdnl = getenv("Q4_GDNL") ? atoi(getenv("Q4_GDNL")) : 8;            // threads a column of the state in a wide launch (4: k4_gdn_lazyr)
     int mi2 = getenv("Q4_MI2") ? atoi(getenv("Q4_MI2")) : 32;   // wider than that: the gate's norm two pieces a block
@@ -3522,6 +3527,7 @@ struct Engine4 {
             if (lazy) CK(cudaMemcpyAsync(pendd, hpend, csegs * sizeof(Pend), cudaMemcpyHostToDevice, s));
         }
         k4_cbegin<<<(B + 255) / 256, 256, 0, s>>>(ccol, tok, B);
+        few_limits(csegs);
         stamp_begin();
         stateonly = !with_head && !calf && exit_at <= 0 && !getenv("Q4_WHOLE") && !keep_hs;
         layers([](int) {}, ccol);
