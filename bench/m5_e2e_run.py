@@ -34,15 +34,17 @@ def main():
     if mode=='prefix': prefix=runpy.run_path('bench/m5_prefix_check.py')
     if mode=='holdout': holdout=runpy.run_path('bench/m5_revisit.py')
     if mode in ('longcache','combinedcache'): longcache=runpy.run_path('bench/m5_long_cache.py')
-    if mode=='vram': vram=runpy.run_path('bench/m5_vram.py')
-    labels={'vram':['full-a','16-a','16-b','full-b'],'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}[mode]
+    dual_profile = mode in ('vram', 'tailvisible')
+    if dual_profile: vram=runpy.run_path('bench/m5_vram.py')
+    labels={'vram':['full-a','16-a','16-b','full-b'],'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}['vram' if dual_profile else mode]
     if mode=='browser': ui['fixture'](ROOT,SOURCE)
     shutil.copyfile(SOURCE.parent/'ref/use.bin',ROOT/'use.bin')
     paths=[binary,ROOT/'use.bin',Path('ui/app.js'),Path('bench/m5_e2e.py'),Path('bench/m5_browser.py'),Path('bench/m5_e2e_run.py')]
     if mode in ('longcache','combinedcache'): paths.append(Path('bench/m5_long_cache.py'))
     if mode=='prefix': paths.extend([Path('bench/m5_prefix_check.py'),Path('bench/m5_revisit.py')])
     if mode=='holdout': paths.append(Path('bench/m5_revisit.py'))
-    if mode=='vram': paths.append(Path('bench/m5_vram.py'))
+    if dual_profile: paths.append(Path('bench/m5_vram.py'))
+    if mode=='tailvisible': paths.append(vram['TAIL_QUESTIONS'])
     meta=dict(mode=mode,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
               gpu=subprocess.check_output(['nvidia-smi','--query-gpu=name,driver_version','--format=csv,noheader'],text=True).strip())
@@ -91,11 +93,13 @@ def main():
             for key in ('M5_PROFILE','M5_LOGIT_CHECK','ENGINE_STAMPS'): environment.pop(key,None)
         limit=31300
         cache_args=['--expert-cache-gb',cap]
-        if mode=='vram':
+        if dual_profile:
             total=int(subprocess.check_output(['nvidia-smi','--query-gpu=memory.total','--format=csv,noheader,nounits'],text=True))
             limit=16384 if label.startswith('16-') else 31300
             environment,flags=vram['settings'](total,limit)
             cache_args=[]
+            if mode=='tailvisible':
+                cache_args=vram['tail_settings'](environment,flags,label)
             print(f'{label} VRAM limit {limit} MiB, reserve {environment["ENGINE_MEMFLOOR"]} MB',flush=True)
         environment['M5_UI_DIR']=str((ROOT/'ui' if mode=='browser' else Path('ui')).resolve())
         with (ROOT / f'{label}.stdout').open('w') as stdout, (ROOT / f'{label}.stderr').open('w') as stderr:
@@ -115,7 +119,7 @@ def main():
                                 exceeded.set()
                                 server.terminate()
                                 return
-                            stop.wait(.25 if mode=="vram" else 1)
+                            stop.wait(.25 if dual_profile else 1)
                 except Exception as error:
                     monitor_error.append(repr(error))
                     exceeded.set()
@@ -144,7 +148,10 @@ def main():
                     c.close()
                 ready=time.perf_counter()-launched
                 print(label,'ready with UI',round(ready,2),'seconds',flush=True)
-                if mode=='vram': vram['run'](ROOT,SOURCE,label,api,labels)
+                if mode=='tailvisible':
+                    vram['check_capacity']((ROOT / f'{label}.stderr').read_text(errors='replace'),label)
+                    vram['run_tail'](ROOT,label,api,labels)
+                elif mode=='vram': vram['run'](ROOT,SOURCE,label,api,labels)
                 elif mode=='prefix': prefix['run'](ROOT,label,reference)
                 elif mode in ('longcache','combinedcache'): longcache['run'](ROOT,SOURCE,label,api)
                 elif mode=='holdout': holdout['run'](ROOT,label)
@@ -166,7 +173,7 @@ def main():
         time.sleep(3)
 
 
-    if mode=='vram': vram['summarize'](ROOT,api,labels)
+    if dual_profile: vram['summarize'](ROOT,api,labels,tail=mode=='tailvisible')
     elif mode=='browser': ui['summarize'](ROOT)
     elif mode=='prefix': prefix['analyze'](ROOT,reference)
     elif mode in ('longcache','combinedcache'): longcache['analyze'](ROOT,api,combined=mode=='combinedcache')

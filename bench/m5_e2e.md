@@ -279,3 +279,16 @@ Behåll standarden vid full budget. Gå vidare endast som kandidat för 16 GB. T
 | 16 GB | 996 → 861 | 6554 → 6331 | 91,6 → 93,0 | 15526 → 15522 | 2001 / 6,69 GB |
 
 28/28 matchade inklusive uppvärmning, strömmade kanaler, token-ID och inläsningens logits. Inget av de 24 mätta svaren nådde synlig svarstext inom 512 token. B vann 6/6 till tokenstoppet vid 16 GB och 3/6 med full budget. Genomsnittlig experttrafik vid inläsning var 33,08 → 26,45 GB respektive 9,10 → 8,81 GB. Ett försök per fråga och arm. Behåll standarden och mät synlig text i en längre körning med referensen först. Qwen4 tillåter avstängt resonemang men Mistrals chattmall stöder som lägst low.
+
+#### Synlig svarstext, första försök med 4096 token
+
+[Underkänd tidsjämförelse](measurements/m5-2026-12-21/codex-longtail/visible-unequal.txt) med samma frågor som vid 512 token och referensen först. Begärd storlek var ett tak. Faktisk cache skilde sig inom båda profilerna. Sista kontrollen avbröt sammanställningen. Separat kontroll av sparade loggar bekräftade 28/28 matchande signaturer inklusive uppvärmning. Logits efter inläsning matchade 512-testet. Endast redigerad prosa gav synlig text inom gränsen, efterföljande stopp vid 3530 token. De fem övriga stannade under resonemanget.
+
+| Arm | Första data ms | Token/s | Synlig prosa ms | Slut prosa ms | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---|
+| Full A | 547 | 165,35 | 18052 | 21915 | 30441 | 6699 / 22,39 |
+| Full B | 521 | 166,50 | 17909 | 21753 | 30907 | 6583 / 22,00 |
+| 16 A | 976 | 95,23 | 29878 | 37104 | 15958 | 2001 / 6,69 |
+| 16 B | 844 | 92,87 | 30628 | 38480 | 16050 | 1943 / 6,49 |
+
+Första data och token/s är medel över sex frågor. A är referens och B använder `--short-tail`. Ingen slutsats om prestanda. Nytt omtest med `bench/m5_e2e_run.ps1 -Mode tailvisible -Binary <sökväg>` delar gränser och övervakning med vram. Läget kräver 6438 respektive 1769 platser före första frågan i varje arm (begärt 21,6 och 6,0 GB). Frågorna och kapacitetskontrollen har testats offline. Standardläget vram är oförändrat.

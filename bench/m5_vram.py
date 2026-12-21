@@ -4,6 +4,59 @@ import math
 import os
 import re
 import statistics
+from pathlib import Path
+
+TAIL_QUESTIONS = Path(__file__).parent / 'measurements/m5-2026-12-21/codex-longtail/questions.json'
+
+
+def tail_budget(label):
+    return '6.0' if label.startswith('16-') else '21.6'
+
+
+def check_capacity(log, label):
+    # m5.cu allocates an equal whole number of expert slots per layer.
+    expected = int(float(tail_budget(label)) * 1e9) // (29 * 3342336) * 29
+    match = re.search(r'm5: (\d+) of the 14848 experts of 29 layers have a place', log)
+    actual = int(match[1]) if match else None
+    if actual != expected:
+        raise ValueError(f'{label}: expected {expected} expert slots, got {actual}')
+
+
+def tail_settings(env, flags, label):
+    env.update(M5_PROFILE='short', ENGINE_STAMPS='1', M5_REPEAT_CACHE='1',
+               M5_APPEND_CACHE='1', M5_PREFIX_ANCHOR='1', M5_BRANCH_CACHE='1', M5_TWO_ANCHORS='1')
+    if label.endswith('-b'):
+        flags.append('--short-tail')
+    return ['--expert-cache-gb', tail_budget(label)]
+
+
+def run_tail(root, label, api, labels):
+    cases = json.loads(TAIL_QUESTIONS.read_text(encoding='utf8'))
+    for i, (name, prompt) in enumerate(cases, 1):
+        if (root.parent/'codex-chat'/'interactive.flag').exists():
+            raise RuntimeError('Chat reserved')
+        r = api['request'](dict(messages=[dict(role='user', content=prompt)],
+                                reasoning_effort='low', max_tokens=32 if name=='warm' else 4096))
+        with (root/(label+'.jsonl')).open('a') as log:
+            print(json.dumps(dict(r, case=name)), file=log)
+        u = r['usage']
+        print(f"Fas 3/5 Synlig text | Steg 3/4 HTTP {labels.index(label)*len(cases)+i}/{len(labels)*len(cases)}"
+              f" | {label} {name} {u['completion_tokens']} token {u['tokens_per_second']} tok/s"
+              f" first={r['first']:.1f} ms text={r['first_visible']} stop={r['finish']}", flush=True)
+        check_tail(r, name)
+
+
+def check_tail(r, name):
+    u = r['usage']
+    n = u['prompt_tokens']
+    expected = 128 if name.endswith('edit') else 0
+    if name != 'warm' and not (193 <= n <= 255 and n % 2):
+        raise ValueError(f'{name} does not exercise tail grouping')
+    if u['prompt_tokens_details']['cached_tokens'] != expected:
+        raise ValueError(f'{name} unexpected prefix length')
+    if r['channels']['text']['first'] != r['first_visible']:
+        raise ValueError(f'{name} first visible event was not answer text')
+
 
 def settings(total,limit):
     # card_mem counts the desktop. Reserve room for graphs allocated after the cache.
@@ -34,7 +87,7 @@ def run(root,source,label,api,labels):
             print(json.dumps(dict(r,case=case)),file=f)
         print(f"Fas 3/5 VRAM | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
 
-def summarize(root,api,labels):
+def summarize(root,api,labels,tail=False):
     def rows(name):
         return [json.loads(x) for x in (root/name).read_text().splitlines()]
     stats=rows('measurements.jsonl')
@@ -47,7 +100,16 @@ def summarize(root,api,labels):
         cache=re.search(r'(\d+) of the (\d+) experts .*have a place on the card \(([\d.]+) GB\)',log)
         if not cache or not 0<arm['peak']<=arm['limit']: raise ValueError('Invalid VRAM data')
         results=rows(label+'.jsonl')
-        if len(results)!=5 or {r['case'] for r in results}!={'warm','conv','prose','struct','32k'}: raise ValueError('Missing case')
+        if tail:
+            check_capacity(log, label)
+            names = [name for name, _ in json.loads(TAIL_QUESTIONS.read_text(encoding='utf8'))]
+            if [r['case'] for r in results] != names:
+                raise ValueError('Missing or reordered case')
+            if ('--short-tail' in arm['flags']) != label.endswith('-b'):
+                raise ValueError('Unexpected tail flag')
+            for r in results:
+                check_tail(r, r['case'])
+        elif len(results)!=5 or {r['case'] for r in results}!={'warm','conv','prose','struct','32k'}: raise ValueError('Missing case')
         for r in results:
             e=events[r['id']]
             u=r['usage']
@@ -57,6 +119,23 @@ def summarize(root,api,labels):
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
+            if tail:
+                out[-1].update(text=r['first_visible'], finish=r['finish'],
+                               cached=u['prompt_tokens_details']['cached_tokens'])
+    if tail:
+        for profile in ('full-', '16-'):
+            group = [r for r in out if r['arm'].startswith(profile)]
+            if len({r['experts'] for r in group}) != 1:
+                raise ValueError('Unequal cache capacity')
+        for label in labels:
+            group = [r for r in out if r['arm']==label and r['case']!='warm']
+            visible = [r['text'] for r in group if r['text'] is not None]
+            print(label, 'visible', len(visible), '/', len(group), 'mean ms',
+                  statistics.mean(visible) if visible else None,
+                  'complete', sum(r['finish']=='stop' for r in group))
+        (root/'verified.json').write_text(json.dumps(out,indent=2))
+        print(f'PASS {len(out)} matching HTTP signatures and equal cache capacity')
+        return
     (root/'verified.json').write_text(json.dumps(out,indent=2))
     print('PASS 20/20 HTTP, matching requests, content, finish, lengths, token and initial logit digests')
     for prefix in ('full','16'):
