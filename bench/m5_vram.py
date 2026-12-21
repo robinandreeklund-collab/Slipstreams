@@ -9,8 +9,26 @@ from pathlib import Path
 TAIL_QUESTIONS = Path(__file__).parent / 'measurements/m5-2026-12-21/codex-longtail/questions.json'
 
 
-def tail_questions(fixed):
-    return TAIL_QUESTIONS.with_name('short-answers.json') if fixed else TAIL_QUESTIONS
+def tail_questions(short):
+    return TAIL_QUESTIONS.with_name('short-answers.json') if short else TAIL_QUESTIONS
+
+
+def check_fixed_reference(reference, meta):
+    prior = json.loads((reference/'manifest.json').read_text())
+    if prior['mode'] != 'tailfixed' or prior['sha256'] != meta['sha256'] or prior['gpu'] != meta['gpu']:
+        raise ValueError('Fixed comparison needs identical binaries, fixtures, scripts and GPU')
+    if not (reference/'verified.json').is_file():
+        raise ValueError('Missing verified fixed results')
+
+
+def compare_fixed(reference, rows):
+    old = json.loads((reference/'verified.json').read_text())
+    if len(old) != len(rows):
+        raise ValueError('Incomplete fixed reference')
+    for a, b in zip(old, rows):
+        for key in ('arm', 'case', 'limit', 'experts', 'cached', 'signature'):
+            if a[key] != b[key]:
+                raise ValueError(f"{b['arm']} {b['case']} differs from fixed reference in {key}")
 
 
 def tail_budget(label):
@@ -26,11 +44,13 @@ def check_capacity(log, label):
         raise ValueError(f'{label}: expected {expected} expert slots, got {actual}')
 
 
-def tail_settings(env, flags, label, fixed=False):
+def tail_settings(env, flags, label, fixed=False, adaptive=False):
     env.update(M5_PROFILE='short', ENGINE_STAMPS='1', M5_REPEAT_CACHE='1',
                M5_APPEND_CACHE='1', M5_PREFIX_ANCHOR='1', M5_BRANCH_CACHE='1', M5_TWO_ANCHORS='1')
     if fixed:
-        flags.extend(['--spec-fixed', '1', '--copy-min', '0'])
+        flags.extend(['--spec-fixed', '1'])
+    if fixed or adaptive:
+        flags.extend(['--copy-min', '0'])
     if label.endswith('-b'):
         flags.append('--short-tail')
     return ['--expert-cache-gb', tail_budget(label)]
@@ -51,9 +71,11 @@ def check_windows(log, label, results, refs):
             raise ValueError(f'Unexpected MTP schedule {label} {name}')
 
 
-def run_tail(root, label, api, labels, fixed=False):
+def run_tail(root, label, api, labels, fixed=False, adaptive=False):
     title = 'Fast MTP' if fixed else 'Synlig text'
-    cases = json.loads(tail_questions(fixed).read_text(encoding='utf8'))
+    if adaptive:
+        title = 'Adaptiv MTP'
+    cases = json.loads(tail_questions(fixed or adaptive).read_text(encoding='utf8'))
     for i, (name, prompt) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
             raise RuntimeError('Chat reserved')
@@ -65,13 +87,13 @@ def run_tail(root, label, api, labels, fixed=False):
         print(f"Fas 3/5 {title} | Steg 3/4 HTTP {labels.index(label)*len(cases)+i}/{len(labels)*len(cases)}"
               f" | {label} {name} {u['completion_tokens']} token {u['tokens_per_second']} tok/s"
               f" first={r['first']:.1f} ms text={r['first_visible']} stop={r['finish']}", flush=True)
-        check_tail(r, name, fixed)
+        check_tail(r, name, fixed or adaptive)
 
 
-def check_tail(r, name, fixed=False):
+def check_tail(r, name, short=False):
     u = r['usage']
     n = u['prompt_tokens']
-    if fixed and name != 'warm' and n != FIXED_LENGTHS[name]:
+    if short and name != 'warm' and n != FIXED_LENGTHS[name]:
         raise ValueError(f'{name} prompt length changed')
     expected = 128 if name.endswith('edit') else 0
     if name != 'warm' and not (193 <= n <= 255 and n % 2):
@@ -111,7 +133,7 @@ def run(root,source,label,api,labels):
             print(json.dumps(dict(r,case=case)),file=f)
         print(f"Fas 3/5 VRAM | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
 
-def summarize(root,api,labels,tail=False,fixed=False):
+def summarize(root,api,labels,tail=False,fixed=False,baseline=None):
     def rows(name):
         return [json.loads(x) for x in (root/name).read_text().splitlines()]
     stats=rows('measurements.jsonl')
@@ -127,7 +149,7 @@ def summarize(root,api,labels,tail=False,fixed=False):
         results=rows(label+'.jsonl')
         if tail:
             check_capacity(log, label)
-            names = [name for name, _ in json.loads(tail_questions(fixed).read_text(encoding='utf8'))]
+            names = [name for name, _ in json.loads(tail_questions(fixed or baseline is not None).read_text(encoding='utf8'))]
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             if ('--short-tail' in arm['flags']) != label.endswith('-b'):
@@ -135,13 +157,13 @@ def summarize(root,api,labels,tail=False,fixed=False):
             if fixed:
                 check_windows(log, label, results, window_refs)
             for r in results:
-                check_tail(r, r['case'], fixed)
+                check_tail(r, r['case'], fixed or baseline is not None)
         elif len(results)!=5 or {r['case'] for r in results}!={'warm','conv','prose','struct','32k'}: raise ValueError('Missing case')
         for r in results:
             e=events[r['id']]
             u=r['usage']
-            sig=(r['request_sha'],r['finish'],u['completion_tokens'],e['output-ids'],e['prefill-logits'],
-                 tuple(x['hash'] for x in r['channels'].values()))
+            sig=[r['request_sha'],r['finish'],u['completion_tokens'],e['output-ids'],e['prefill-logits'],
+                 [x['hash'] for x in r['channels'].values()]]
             if refs.setdefault(r['case'],sig)!=sig: raise ValueError(f"Mismatch {label} {r['case']}")
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
@@ -150,6 +172,8 @@ def summarize(root,api,labels,tail=False,fixed=False):
                 out[-1].update(text=r['first_visible'], finish=r['finish'],
                                cached=u['prompt_tokens_details']['cached_tokens'])
     if tail:
+        if baseline is not None:
+            compare_fixed(baseline, out)
         for profile in ('full-', '16-'):
             group = [r for r in out if r['arm'].startswith(profile)]
             if len({r['experts'] for r in group}) != 1:

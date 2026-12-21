@@ -311,3 +311,9 @@ B vann 5/6 till stopp i varje profil. Vid 16 GB minskade experthämtningar under
 Kör `bench/m5_e2e_run.ps1 -Mode tailfixed -Binary <sökväg>`. Samma VRAM-gränser, expertplatser och ordning som tailvisible. [Sex läsförståelsefrågor](measurements/m5-2026-12-21/codex-longtail/short-answers.json) har samma längder som tidigare och ber om korta faktasvar. Frågorna skiljer sig från föregående test, så jämför endast A mot B inom profilen. För att isolera skillnaden mellan adaptiv och fast MTP behöver även adaptiv MTP köras på dessa nya frågor.
 
 Båda armarna använder `--spec-fixed 1 --copy-min 0`. Endast B använder `--short-tail`. Kontrollera identiska token, logits, återanvänt prefix och antal verifieringsrundor per fönsterbredd. Räkneverken visar fördelningen av fönster, inte ordningen på enskilda rundor. Förkontrollen använder 6438 och 1769 platser. Ett test med syntetiska loggrader avvisade felaktig fördelning, fel totalsumma, kopiering och bredd fyra. Inga prestandaslutsatser från dessa kontroller.
+
+#### Adaptiv kontroll på samma korta frågor
+
+Efter godkänd tailfixed körs `bench/m5_e2e_run.ps1 -Mode tailadaptive -Binary <samma server> -Reference <resultatmappen från tailfixed>`. Båda använder `--copy-min 0` så att växling av MTP-fönster är den enda skillnaden mellan lägena för respektive arm. Den adaptiva kontrollen är därför skild från standardprofilen. Behåll samma binär, frågor och mätskript mellan körningarna. Före serverstart kontrolleras referensens manifest och att den har verifierade resultat. Efteråt jämförs varje arm mot motsvarande fast körning med samma minnesgräns, expertplatser, återanvänt prefix och HTTP-signatur. Endast jämförelser inom samma budget används för beslut.
+
+Offline verifierades identiska anropskroppar för 28 par, avvisning av sex ändrade resultatfält och återspelning av 20 standardanrop samt 28 tidigare tailvisible-anrop. Detta mäter testverktygets funktion.

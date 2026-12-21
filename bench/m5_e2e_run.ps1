@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('vram','tailvisible','tailfixed','combined','combinedcache','longcache','softbits','prefix','holdout','revisit','width','capacity','overhead','browser')][string]$Mode='capacity',
+    [ValidateSet('vram','tailvisible','tailfixed','tailadaptive','combined','combinedcache','longcache','softbits','prefix','holdout','revisit','width','capacity','overhead','browser')][string]$Mode='capacity',
     [string]$Binary='bench/results/codex-e2e1/serve.exe',
     [string]$Reference='bench/results/codex-e2e1'
 )
@@ -20,8 +20,9 @@ try {
     }
     $id="codex-e2e-$Mode-$(Get-Date -Format yyyyMMdd-HHmmss)"
     $dir="bench/results/$id"
-    if ($Mode -in @('vram','tailvisible','tailfixed') -and !$PSBoundParameters.ContainsKey('Binary')) {throw 'Pass -Binary with the current Mistral server build'}
+    if ($Mode -in @('vram','tailvisible','tailfixed','tailadaptive') -and !$PSBoundParameters.ContainsKey('Binary')) {throw 'Pass -Binary with the current Mistral server build'}
     if (!(Test-Path -LiteralPath $Binary -PathType Leaf)) {throw 'Missing profiling build'}
+    if ($Mode -eq 'tailadaptive' -and !(Test-Path "$Reference/verified.json")) {throw 'Use -Reference with a verified tailfixed directory'}
     if ($Mode -eq 'prefix' -and (!(Test-Path "$Reference/21base-a.jsonl") -or !(Test-Path "$Reference/21base-a.stderr"))) {throw 'Prefix test needs -Reference pointing to the holdout results'}
     if ($Mode -eq 'browser' -and !(Test-Path "$Reference/21a.jsonl")) {throw 'Missing reference'}
     if (Test-Path 'bench/results/codex-chat/interactive.flag') {throw 'Reserved for chat'}
