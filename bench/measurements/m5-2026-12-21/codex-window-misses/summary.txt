@@ -1,0 +1,69 @@
+off-a 29081 MiB
+off-a measured widths 1/2/4, copy, paused [0, 1280, 0, 0, 0]
+on-a 29081 MiB
+on-a measured widths 1/2/4, copy, paused [0, 568, 434, 0, 0]
+on-b 29081 MiB
+on-b measured widths 1/2/4, copy, paused [0, 568, 434, 0, 0]
+off-b 29081 MiB
+off-b measured widths 1/2/4, copy, paused [0, 1280, 0, 0, 0]
+72 matched on prompt size, outputs, finish, initial logits and token ids.
+Distinct draft hash/count and round combinations per prompt across both widths: {'8192': 2, '14336': 2, '16384': 2, '21505': 2, '28679': 2, 'struct': 1}
+struct first 465.330 -> 461.201 (-0.89%, forward +0.53% reverse -2.31%)
+struct engine 441.130 -> 442.855 (+0.39%, forward +0.59% reverse +0.19%)
+struct verify 7.975 -> 7.967 (-0.09%, forward +0.13% reverse -0.31%)
+struct rounds 117.000 -> 117.000 (+0.00%, forward +0.00% reverse +0.00%)
+struct decode 1168.387 -> 1168.287 (-0.01%, forward +0.07% reverse -0.09%)
+struct wall 1622.049 -> 1618.412 (-0.22%, forward +0.23% reverse -0.68%)
+struct fetch 14.263 -> 14.265 (+0.02%, forward -0.07% reverse +0.11%)
+8192 first 659.460 -> 651.615 (-1.19%, forward -0.19% reverse -2.17%)
+8192 engine 641.220 -> 638.652 (-0.40%, forward -0.82% reverse +0.02%)
+8192 verify 9.627 -> 11.672 (+21.24%, forward +21.91% reverse +20.57%)
+8192 rounds 107.000 -> 84.000 (-21.50%, forward -21.50% reverse -21.50%)
+8192 decode 1278.255 -> 1272.140 (-0.48%, forward -0.02% reverse -0.94%)
+8192 wall 1937.567 -> 1923.616 (-0.72%, forward -0.08% reverse -1.36%)
+8192 fetch 17.361 -> 19.017 (+9.54%, forward +9.59% reverse +9.48%)
+14336 first 938.678 -> 937.881 (-0.08%, forward +0.51% reverse -0.68%)
+14336 engine 920.330 -> 917.342 (-0.32%, forward -0.22% reverse -0.43%)
+14336 verify 9.453 -> 11.680 (+23.57%, forward +23.17% reverse +23.97%)
+14336 rounds 108.000 -> 81.000 (-25.00%, forward -25.00% reverse -25.00%)
+14336 decode 1289.605 -> 1262.010 (-2.14%, forward -2.05% reverse -2.23%)
+14336 wall 2228.140 -> 2199.748 (-1.27%, forward -0.97% reverse -1.58%)
+14336 fetch 15.658 -> 17.252 (+10.18%, forward +9.09% reverse +11.28%)
+16384 first 1046.492 -> 1047.354 (+0.08%, forward +0.63% reverse -0.47%)
+16384 engine 1030.428 -> 1023.755 (-0.65%, forward -0.78% reverse -0.51%)
+16384 verify 9.898 -> 12.475 (+26.04%, forward +26.31% reverse +25.78%)
+16384 rounds 103.000 -> 80.000 (-22.33%, forward -22.33% reverse -22.33%)
+16384 decode 1290.082 -> 1328.990 (+3.02%, forward +3.04% reverse +2.99%)
+16384 wall 2336.439 -> 2376.221 (+1.70%, forward +1.96% reverse +1.44%)
+16384 fetch 17.595 -> 20.519 (+16.62%, forward +16.42% reverse +16.82%)
+21505 first 1347.782 -> 1349.520 (+0.13%, forward +0.27% reverse -0.01%)
+21505 engine 1327.067 -> 1332.582 (+0.42%, forward +0.25% reverse +0.58%)
+21505 verify 9.168 -> 11.660 (+27.19%, forward +27.45% reverse +26.93%)
+21505 rounds 106.000 -> 74.000 (-30.19%, forward -30.19% reverse -30.19%)
+21505 decode 1265.273 -> 1211.710 (-4.23%, forward -4.10% reverse -4.37%)
+21505 wall 2612.931 -> 2561.092 (-1.98%, forward -1.85% reverse -2.12%)
+21505 fetch 12.993 -> 13.978 (+7.58%, forward +10.02% reverse +5.21%)
+28679 first 1853.854 -> 1859.752 (+0.32%, forward +0.68% reverse -0.04%)
+28679 engine 1841.648 -> 1843.200 (+0.08%, forward +0.44% reverse -0.27%)
+28679 verify 10.055 -> 13.910 (+38.34%, forward +38.42% reverse +38.26%)
+28679 rounds 99.000 -> 65.000 (-34.34%, forward -34.34% reverse -34.34%)
+28679 decode 1306.193 -> 1272.500 (-2.58%, forward -2.55% reverse -2.61%)
+28679 wall 3159.903 -> 3132.129 (-0.88%, forward -0.65% reverse -1.10%)
+28679 fetch 17.014 -> 19.815 (+16.46%, forward +16.84% reverse +16.09%)
+long first 1169.253 -> 1169.224 (-0.00%, forward +0.45% reverse -0.46%)
+long engine 1152.139 -> 1151.106 (-0.09%, forward -0.07% reverse -0.11%)
+long verify 9.640 -> 12.280 (+27.38%, forward +27.54% reverse +27.22%)
+long rounds 104.600 -> 76.800 (-26.58%, forward -26.58% reverse -26.58%)
+long decode 1285.881 -> 1269.470 (-1.28%, forward -1.13% reverse -1.43%)
+long wall 2454.996 -> 2438.561 (-0.67%, forward -0.38% reverse -0.96%)
+long fetch 16.124 -> 18.116 (+12.35%, forward +12.55% reverse +12.16%)
+all first 1051.933 -> 1051.221 (-0.07%, forward +0.46% reverse -0.59%)
+all engine 1033.637 -> 1033.065 (-0.06%, forward -0.02% reverse -0.09%)
+all verify 9.363 -> 11.561 (+23.48%, forward +23.65% reverse +23.31%)
+all rounds 106.667 -> 83.500 (-21.72%, forward -21.72% reverse -21.72%)
+all decode 1266.299 -> 1252.606 (-1.08%, forward -0.94% reverse -1.22%)
+all wall 2316.172 -> 2301.870 (-0.62%, forward -0.30% reverse -0.93%)
+all fetch 15.814 -> 17.474 (+10.50%, forward +10.66% reverse +10.34%)
+All outputs match prior fixed width four run.
+decode wins 17 of 24 median paired delta ms -13.345
+wall wins 17 of 24 median paired delta ms -22.689
