@@ -2809,8 +2809,8 @@ struct Engine {
     // is decided on the card (k_asoft, k_amix: past aTOPK), and the choice is always launched (k_imask: nothing up to it).
     int *dposr = nullptr; uint8_t *maskr = nullptr; bool rows_mode = false;
     float *qinr = nullptr, *iqbr = nullptr, *iqsr = nullptr, *iwbr = nullptr, *ilogr = nullptr; int *ihistr = nullptr; ISel *iselr = nullptr; int istr = 0, hstr = 0;
-    bool win_rows = false, win_check = false; long long wc_n = 0, wc_bad = 0;   // --win-rows: attention_rows; --win-check: both, compared
-    void attention_rows(Block &B, int pos, int P) {          // x -> u
+    bool win_rows = false, win_check = false; long long wc_n = 0, wc_bad = 0, wc_r = 0, wc_q = 0, wc_w = 0, wc_l = 0, wc_m = 0, wc_u = 0;   // --win-rows: attention_rows; --win-check: both, compared
+    void attention_rows(Block &B, int pos, int P, const std::function<void(int)> &after = nullptr) {   // x -> u
         if (P > bVR) die("attention past %d positions: %d rows in a window, at most %d", aTOPK, P, bVR);
         k_posrows<<<1, 32, 0, sm>>>(dpos, dposr, P);
         float *x0 = x, *u0 = u; int *d0 = dpos; uint8_t *m0 = mask; const bool hm = have_mask; rows_mode = true;
@@ -2818,6 +2818,7 @@ struct Engine {
             x = x0 + (size_t)r * nD; u = u0 + (size_t)r * nD; dpos = dposr + r; mask = maskr + (size_t)r * ctx;
             have_mask = pos + r + 1 > aTOPK;                 // what the token's indexer layer before this one left for it
             attention(B, pos + r);
+            if (after) after(r);
         }
         x = x0; u = u0; dpos = d0; mask = m0; have_mask = hm; rows_mode = false;
     }
@@ -2828,9 +2829,24 @@ struct Engine {
         if (abucket > aTOPK && (win_rows || !mask_on())) { attention_rows(B, pos, P); return; }
         if (abucket > aTOPK && win_check) {
             cudaStreamCaptureStatus cs; CK(cudaStreamIsCapturing(sm, &cs)); if (cs != cudaStreamCaptureStatusNone) die("--win-check runs without graphs (--no-graphs, --no-mtp-graph)");
-            std::vector<float> a((size_t)P * nD), b(a.size());
-            attention_bb(B, pos, P); CK(cudaMemcpyAsync(a.data(), u, a.size() * 4, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
-            attention_rows(B, pos, P); CK(cudaMemcpyAsync(b.data(), u, b.size() * 4, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
+            std::vector<float> a((size_t)P * nD), b(a.size()), qb((size_t)P * iH * iD), wb((size_t)P * iH), lb((size_t)P * istr); std::vector<uint8_t> mb((size_t)P * ctx);
+            const auto get = [&](void *h, const void *d, size_t n) { CK(cudaMemcpyAsync(h, d, n, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm)); };
+            attention_bb(B, pos, P); get(a.data(), u, a.size() * 4);
+            if (B.index == 1) { get(qb.data(), iqbr, qb.size() * 4); get(wb.data(), iwbr, wb.size() * 4); get(lb.data(), ilogr, lb.size() * 4); }
+            if (B.index != 0) get(mb.data(), maskr, mb.size());
+            // each row's steps by the token's code against the batch's, where they first part: the query, the weights, the scores, the mask, the output
+            attention_rows(B, pos, P, [&](int r) {
+                const int n = pos + r + 1; ++wc_r;
+                std::vector<float> t((size_t)std::max(n, iH * iD)); std::vector<uint8_t> tm(n);
+                if (B.index == 1 && n > aTOPK) {
+                    get(t.data(), iqb, iH * iD * 4); if (memcmp(t.data(), &qb[(size_t)r * iH * iD], iH * iD * 4)) ++wc_q;
+                    get(t.data(), iwb, iH * 4); if (memcmp(t.data(), &wb[(size_t)r * iH], iH * 4)) ++wc_w;
+                    get(t.data(), ilog, (size_t)n * 4); if (memcmp(t.data(), &lb[(size_t)r * istr], (size_t)n * 4)) ++wc_l;
+                }
+                if (B.index != 0 && n > aTOPK) { get(tm.data(), mask, n); if (memcmp(tm.data(), &mb[(size_t)r * ctx], n)) ++wc_m; }
+                get(t.data(), u, nD * 4); if (memcmp(t.data(), &a[(size_t)r * nD], nD * 4)) ++wc_u;
+            });
+            get(b.data(), u, b.size() * 4);
             ++wc_n; if (memcmp(a.data(), b.data(), a.size() * 4)) ++wc_bad;
             return;
         }
@@ -3978,7 +3994,7 @@ int main(int argc, char **argv) {
                 for (int c = 0; c < 8; ++c) fprintf(stderr, " %s %.2f%s", pn[c], t[c] / (a1 - a0), c < 7 ? "," : "\n");
             }
         }
-        if (e.win_check) fprintf(stderr, "m5: win-check: %lld of %lld window attentions past %d differ from a row at a time\n", e.wc_bad, e.wc_n, aTOPK);
+        if (e.win_check) fprintf(stderr, "m5: win-check: %lld of %lld window attentions past %d differ from a row at a time; of %lld rows, those whose step differs: query %lld, weights %lld, scores %lld, mask %lld, output %lld\n", e.wc_bad, e.wc_n, aTOPK, e.wc_r, e.wc_q, e.wc_w, e.wc_l, e.wc_m, e.wc_u);
         fprintf(stderr, "m5: spec: the windows' cost at the end, ms: 1 %.2f, 2 %.2f, 4 %.2f; a draft step %.2f\n", e.cw[1], e.cw[2], e.cw[4], e.cdraft);
         greedy = 0;                                          // the loop below writes nothing more
     }
