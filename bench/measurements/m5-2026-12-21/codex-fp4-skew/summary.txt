@@ -1,0 +1,8 @@
+PASS 4/4 mode=1 positions=32368 experts in tasks=2749 median_ms group=1,2,4,8,16 5.8754 6.0939 5.9286 5.9478 6.1120
+PASS 4/4 mode=1 positions=32368 experts out tasks=2749 median_ms group=1,2,4,8,16 4.7988 4.8663 4.8317 4.7909 4.7941
+PASS 4/4 mode=2 positions=32368 experts in tasks=2772 median_ms group=1,2,4,8,16 6.3064 5.7852 5.7682 5.9115 5.7452
+PASS 4/4 mode=2 positions=32368 experts out tasks=2772 median_ms group=1,2,4,8,16 4.9208 4.9074 4.7916 4.8836 4.9013
+PASS 4/4 mode=3 positions=32368 experts in tasks=2839 median_ms group=1,2,4,8,16 5.9183 5.8948 5.8123 5.8997 5.8104
+PASS 4/4 mode=3 positions=32368 experts out tasks=2839 median_ms group=1,2,4,8,16 4.8925 4.9312 4.9122 4.9199 4.8371
+PASS 4/4 mode=4 positions=32368 experts in tasks=2894 median_ms group=1,2,4,8,16 5.9584 5.9143 5.9871 5.8299 5.8680
+PASS 4/4 mode=4 positions=32368 experts out tasks=2894 median_ms group=1,2,4,8,16 4.9764 4.9377 4.9652 5.0058 5.0086

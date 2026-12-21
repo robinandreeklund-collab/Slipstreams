@@ -1,0 +1,6 @@
+PASS 4/4 positions=2048 experts in tasks=515 median_ms group=1,2,4,8,16 0.7303 0.7257 0.7252 0.7221 0.7253
+PASS 4/4 positions=2048 experts out tasks=515 median_ms group=1,2,4,8,16 0.8194 0.8195 0.8190 0.8294 0.8243
+PASS 4/4 positions=8192 experts in tasks=853 median_ms group=1,2,4,8,16 1.5906 1.5827 1.5757 1.5742 1.5716
+PASS 4/4 positions=8192 experts out tasks=853 median_ms group=1,2,4,8,16 1.3745 1.3856 1.3888 1.3911 1.3862
+PASS 4/4 positions=32368 experts in tasks=2779 median_ms group=1,2,4,8,16 5.8865 5.9993 5.7727 5.7732 5.7850
+PASS 4/4 positions=32368 experts out tasks=2779 median_ms group=1,2,4,8,16 4.9024 4.9265 4.9210 4.9271 4.8448

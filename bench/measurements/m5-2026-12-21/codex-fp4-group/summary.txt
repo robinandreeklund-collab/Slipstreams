@@ -1,0 +1,6 @@
+PASS 3/3 positions=2048 experts in tasks=515 median_ms base,prod4,turn,reg 0.7282 0.9640 0.7264 0.9865
+PASS 3/3 positions=2048 experts out tasks=515 median_ms base,prod4,turn,reg 0.8219 1.5426 1.0257 0.8761
+PASS 3/3 positions=8192 experts in tasks=853 median_ms base,prod4,turn,reg 1.5734 1.9783 1.5526 1.9346
+PASS 3/3 positions=8192 experts out tasks=853 median_ms base,prod4,turn,reg 1.3559 2.0962 2.0199 1.4971
+PASS 3/3 positions=32368 experts in tasks=2779 median_ms base,prod4,turn,reg 5.8764 7.1141 5.9095 6.8284
+PASS 3/3 positions=32368 experts out tasks=2779 median_ms base,prod4,turn,reg 4.8190 6.1469 6.2481 5.1688
