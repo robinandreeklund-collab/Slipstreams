@@ -328,3 +328,14 @@ Offline verifierades identiska anropskroppar för 28 par, avvisning av sex ändr
 | 16 GB | 974 → 824 | 1373 → 1228 | 1413 → 1268 | 91,6 → 89,7 | 15444 → 15435 | 1769 / 5,91 |
 
 B med `--short-tail` vann 6/6 till synlig text i 16 GB, med 6–300 ms per fråga. Hämtade expertvikter vid inläsning minskade från 33,53 till 26,07 GB per fråga. Full budget vann 3/6. Mätvärdena gäller en begränsad RTX 5090 och en observation per fall. Behåll standarden inför adaptiv kontroll.
+
+#### Korta faktasvar med adaptiv MTP
+
+[Mätvärden](measurements/m5-2026-12-21/codex-longtail/adaptive.txt) för samma sex frågor, ordning och cache som fast MTP. Kopiering avstängd i båda lägen. Två väntestopp före kandidatarmarna krävde återstart. Färdiga armar behölls efter kontroll av binär, frågor, mätskript, GPU och cache. Samtliga 28 anrop matchade fast MTP i HTTP-signatur, inklusive fyra uppvärmningar. Alla 24 mätta svar avslutades självmant. A är referens och B har `--short-tail`.
+
+| A → B | Första data ms | Synlig text ms | Slut ms | Token/s | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---|
+| Full | 477 → 466 | 679 → 669 | 700 → 689 | 187,6 → 186,9 | 30365 → 30244 | 6438 / 21,52 |
+| 16 GB | 973 → 824 | 1364 → 1221 | 1400 → 1258 | 94,6 → 92,3 | 15669 → 15757 | 1769 / 5,91 |
+
+B vann 6/6 till synlig text vid 16 GB och 4/6 vid full budget. Vid 16 GB minskade medelvärdet för hämtade expertvikter från 33,55 till 26,07 GB vid inläsning och ökade från 14,49 till 15,03 GB under genereringen. För 65 och 67 kvarvarande token sparades 7–11 ms, för 89 och 91 sparades 130–153 ms och för 117 sparades 259–297 ms. Ämne, grupplängd och antal separata grupper samvarierar. Ett prov per fråga och arm med begränsad RTX 5090. Ingen ändrad standard. Nästa kontroll varierar längden inom samma text och jämför bredder runt gränser där antalet grupper ändras.
