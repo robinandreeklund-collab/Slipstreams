@@ -1,4 +1,4 @@
-// Compare fixed and masked I16 Q/K/V tiles on synthetic inputs, including a guard row.
+// Compare fixed and masked I16 GDP tiles on synthetic inputs, including a guard row.
 // Build as m5_prompt_prod.cu. Timings are CUDA event medians in microseconds.
 #define M5_NO_MAIN
 #include <cuda_fp8.h>
@@ -17,7 +17,8 @@ __global__ void compare_bits(const unsigned *a,const unsigned *b,size_t n,unsign
 }
 int main() {
     using namespace m5;
-    constexpr int M=7168,K=3072,N=9216;
+    constexpr int M=7168,maxK=nD,N=gKK;
+    static_assert(gOUT <= maxK && gQ <= N && gVV <= N && gOUT <= N && nD <= N && bR <= N);
     auto bytes=[](size_t n,int seed) {
         auto z=allocate<uint64_t>(n/8);
         k_bits<<<(n/8+255)/256,256>>>(z,n/8,(uint64_t)seed<<40); return (uint8_t*)z;
@@ -25,13 +26,17 @@ int main() {
     auto scales=[](int n) {
         auto x=allocate<float>(n); k_scalesf<<<(n+255)/256,256>>>(x,n); return (uint32_t*)x;
     };
-    auto A=bytes(M*K*2,3),W=bytes(N*K,5);
-    auto AS=scales(M*K/32),WS=scales(N*K/32);
+    auto A=bytes(M*maxK*2,3),W=bytes(N*maxK,5);
+    auto AS=scales(M*maxK/32),WS=scales(N*maxK/32);
     auto ref=allocate<float>((M+1)*N),out=allocate<float>((M+1)*N);
     auto bad=allocate<unsigned>(1);
     auto tasks=allocate<PTask>(M/128);
     cudaEvent_t a,b; CK(cudaEventCreate(&a)); CK(cudaEventCreate(&b));
-    for(int m:{1,15,16,17,63,64,65,127,128,129,3679,3696,4096,7168}) for(int n:{3072,4608,9216}) {
+    struct Shape { int cols, rows; bool qkv; };
+    const Shape shapes[] = {{nD,gQ,true}, {nD,gVV,true}, {nD,gKK,true},
+                            {nD,gOUT,false}, {gOUT,nD,false}, {nD,bR,false}};
+    for(int m:{1,15,16,17,63,64,65,127,128,129,3679,3696,4096,7168}) for (const Shape &shape : shapes) {
+        const int K = shape.cols, n = shape.rows;
         int gx=n/128,gy=(m+127)/128;
         std::vector<PTask> ts;
         for(int i=0;i<gy;++i) ts.push_back({W,(uint8_t*)WS,i*128,std::min(128,m-i*128)});
@@ -39,6 +44,7 @@ int main() {
         constexpr int num = 2;
         auto launch=[&](int v,float *dst,int bf){
             if (v) k_prod<P_I16,false,false,false,0,1,true><<<dim3(gx,gy),256>>>(tasks,A,AS,nullptr,K*2,dst,n,bf);
+            else if (!shape.qkv) k_prod<P_I16,false><<<dim3(gx,gy),256>>>(tasks,A,AS,nullptr,K*2,dst,n,bf);
             else k_prod<P_I16,false,false,false,0,1><<<dim3(gx,gy),256>>>(tasks,A,AS,nullptr,K*2,dst,n,bf);
         };
         for(int bf:{0,1}){
@@ -68,7 +74,7 @@ int main() {
             CK(cudaEventRecord(a)); launch(k,out,1); CK(cudaEventRecord(b));
             CK(cudaEventSynchronize(b)); float ms; CK(cudaEventElapsedTime(&ms,a,b)); timings[k].push_back(ms*1000);
         }
-        printf("median_us %d %d",m,n);
+        printf("median_us %d %d %d",m,K,n);
         for(int k=0;k<num;++k) {
             auto &t=timings[k]; std::sort(t.begin(),t.end());
             printf(" %d=%.2f",k,(t[3*num]+t[3*num-1])/2);
