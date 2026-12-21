@@ -62,6 +62,14 @@ __device__ __forceinline__ float mx_inverse(uint32_t e) { return e < 254u ? bits
 // Launch: <<<dim3(rows / bR, tasks), 256>>>, or the two turned round with TURN (a tile of weight for all its tasks in a row).
 // MANY: several matrices of one input in one launch (not with TURN): part s has the tiles of weight from[s] .., its tasks at
 // tasks + lot[s], its results in y[s] with the stride ys[s]. Every tile is computed as in a launch of its own.
+// The expert's soft clamp in the read: tanhf. The token path (m5.cu k_relu2, k_exp1) takes tanh in double and rounds it; the
+// read does not, for its speed (not measured). M5_TANHSW builds a switch for a probe: m5_tanhd = 1 gives the token path's.
+#ifdef M5_TANHSW
+__device__ int m5_tanhd = 0;
+__device__ __forceinline__ float m5_tanh(float x) { return m5_tanhd ? (float)tanh((double)x) : tanhf(x); }
+#else
+__device__ __forceinline__ float m5_tanh(float x) { return tanhf(x); }
+#endif
 struct Parts { int n = 0; int from[6] = {}, lot[6] = {}, ys[6] = {}; float *y[6] = {}; };
 // MODE, for m5_prompt_xpart only: 1 the copies alone (no products, nothing written), 2 the products and the writing alone
 // (nothing copied, the stages as they lie), 3 all but the writing, 4 all but the storing (the end's arithmetic
@@ -203,7 +211,7 @@ __global__ void __launch_bounds__(256, 2) k_prod(const PTask *tasks, const uint8
         for (int i = 0; i < 8; ++i) {                        // a row: tile i >> 1, its upper or lower half
             const int m = i >> 1, r = tm * 64 + m * 16 + g + 8 * (i & 1); float v[8], top = 0;
             #pragma unroll
-            for (int j = 0; j < 8; ++j) { const float4 d = c[m][j >> 1]; const float u = i & 1 ? (j & 1 ? d.w : d.z) : (j & 1 ? d.y : d.x), z = fmaxf(clampc * tanhf(u / clampc), 0.0f); v[j] = bf16r(z * z, bf); top = fmaxf(top, v[j]); }
+            for (int j = 0; j < 8; ++j) { const float4 d = c[m][j >> 1]; const float u = i & 1 ? (j & 1 ? d.w : d.z) : (j & 1 ? d.y : d.x), z = fmaxf(clampc * m5_tanh(u / clampc), 0.0f); v[j] = bf16r(z * z, bf); top = fmaxf(top, v[j]); }
             top = fmaxf(top, __shfl_xor_sync(0xffffffffu, top, 1)); top = fmaxf(top, __shfl_xor_sync(0xffffffffu, top, 2));
             const uint32_t e = mx_scale(top); const float inv = mx_inverse(e); if (r >= T.n) continue;
             const size_t at = (size_t)(T.a0 + r) * ys + wt * bR + wn * 32;
@@ -345,7 +353,7 @@ __global__ void __launch_bounds__(256, 2) k_prod4(const PTask *tasks, const uint
         for (int i = 0; i < 8; ++i) {
             const int m = i >> 1, r = tm * 64 + m * 16 + g + 8 * (i & 1); float v[8], top = 0;
             #pragma unroll
-            for (int j = 0; j < 8; ++j) { const float4 d = c[m][j >> 1]; const float u = i & 1 ? (j & 1 ? d.w : d.z) : (j & 1 ? d.y : d.x), z = fmaxf(clampc * tanhf(u / clampc), 0.0f); v[j] = bf16r(z * z, bf); top = fmaxf(top, v[j]); }
+            for (int j = 0; j < 8; ++j) { const float4 d = c[m][j >> 1]; const float u = i & 1 ? (j & 1 ? d.w : d.z) : (j & 1 ? d.y : d.x), z = fmaxf(clampc * m5_tanh(u / clampc), 0.0f); v[j] = bf16r(z * z, bf); top = fmaxf(top, v[j]); }
             top = fmaxf(top, __shfl_xor_sync(0xffffffffu, top, 1)); top = fmaxf(top, __shfl_xor_sync(0xffffffffu, top, 2));
             const uint32_t e = mx_scale(top); const float inv = mx_inverse(e); if (r >= T.n) continue;
             const size_t at = (size_t)(T.a0 + r) * ys + wt * bR + wn * 32;

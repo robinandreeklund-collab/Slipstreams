@@ -16,6 +16,7 @@ __global__ void k_columns(const float *x, int xs, int from, int cols, float f, f
     const size_t i = (size_t)blockIdx.x * 256 + threadIdx.x; if (i < (size_t)P * cols) y[i] = x[i / cols * xs + from + i % cols] * f;
 }
 struct LongRead {
+    int gdpvb = getenv("M5_GDPVB") ? atoi(getenv("M5_GDPVB")) : 16;   // rows of V a block in the GDP walk (a probe may change it between reads)
     static int whole(int n) { return n / pG * pG; }
     Engine &e; const cudaStream_t sm; int cap = 0, reach = 0, most = 0; Loan loan; Feeder feed; std::vector<uint8_t *> joined;   // joined: a GDP block's decay and beta matrices as one of bR rows (the rest zero), an indexer's head weights likewise
     uint16_t *hemb = nullptr; PTask *lots = nullptr; size_t nlots = 0; std::vector<PTask> hlots; int lotsP = 0; float *hfinal = nullptr;
@@ -144,7 +145,7 @@ struct LongRead {
             else { times(B.wq, x, xs, qkv, gC, a, n, true); times(B.wk, x, xs, qkv + gQ, gC, a, n, true); times(B.wv, x, xs, qkv + gQ + gKK, gC, a, n, true); times(B.wgate, x, xs, gate, gOUT, a, n, true); times(db, x, xs, two, bR, a, n, true); }
             k_columns<<<g256((size_t)n * gH), 256, 0, sm>>>(two, bR, 0, gH, 1.0f, dec, n); k_columns<<<g256((size_t)n * gH * gHH), 256, 0, sm>>>(two, bR, gH, gH * gHH, 1.0f, bet, n); at(S_GIN);
             k_convw<<<dim3((gC / 4 + 255) / 256, (n + CP - 1) / CP), 256, 0, sm>>>(B.hist, qkv, B.cw, cv, n); conv_kept(B.hist, qkv, n, sm); at(S_CONV);
-            { static const int vb = getenv("M5_GDPVB") ? atoi(getenv("M5_GDPVB")) : 16;   /* M5_GDPVB=8 or 4: rows of V a block in the GDP walk */ (vb == 8 ? gdp_prompt<8> : vb == 4 ? gdp_prompt<4> : vb == 32 ? gdp_prompt<32> : gdp_prompt<16>)(B.S, cv, dec, bet, B.alog, B.dtb, co, go, e.oscale, 1, n, sm); } at(S_STATE);
+            { const int vb = gdpvb;   /* M5_GDPVB=8 or 4: rows of V a block in the GDP walk */ (vb == 8 ? gdp_prompt<8> : vb == 4 ? gdp_prompt<4> : vb == 32 ? gdp_prompt<32> : gdp_prompt<16>)(B.S, cv, dec, bet, B.alog, B.dtb, co, go, e.oscale, 1, n, sm); } at(S_STATE);
             RowOut o; o.code = gy; o.scale = gys; k_gatew<<<(unsigned)(((size_t)n * gH + 7) / 8), 256, 0, sm>>>(go, gate, B.onorm, o, n); at(S_GATE); times(B.wo, gy, gys, u + (size_t)a * nD, nD, a, n, true, true); at(S_GOUT);
         }
     }
