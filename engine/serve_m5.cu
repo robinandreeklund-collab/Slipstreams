@@ -1,6 +1,6 @@
 // Mistral 5 Nano over HTTP: one request at a time, the engine of m5.cu as it is.
 //
-//   serve-m5.exe <packed dir> [port] [--expert-use <file>] [--use-fixed] [--no-lock] [--ids <file>]
+//   serve-m5.exe <packed dir> [port] [--spec] [--no-long-read] [--expert-use <file>] [--use-fixed] [--no-lock] [--ids <file>]
 //       POST /v1/completions, /v1/chat/completions; GET /health, /v1/models, /v1/info
 //
 // The network thread (net.h) reads a request, turns it into ids by the model's chat protocol (chat_m5.h) and hands it
@@ -18,6 +18,10 @@
 //
 // --expert-use <file>: the record of which experts are chosen, read at the start to fill the card and written after
 // every request, so that a start is filled from what the server was asked and not from a text chosen beforehand.
+// A prompt of 384 tokens or more is read in wide pieces (m5_prompt.cuh and the rest; --long-read <n>: from n tokens;
+// --no-long-read: a token or a batch at a time, whatever its length). The same rounding, another order of addition: the last
+// bits of the logits are not the token path's.
+// ENGINE_MEMFLOOR: MB of the card the experts' places leave unused, all programs counted (2200).
 // ENGINE_CTX: the positions a text may have (8192). --ids <file>: no network; a line of prompt ids a request,
 // "<max tokens> <id> <id> ...", the reply's ids to stdout, to set the server's replies beside the command's.
 #define M5_NO_MAIN
@@ -48,7 +52,7 @@ static double ms(clk::time_point a, clk::time_point b) { return std::chrono::dur
 struct Server5 {
     Shared sh; Tok tok; m5::Engine e; int ctx = 0; long long ncalls = 0; bool keep_use = true, spec = false, host_head = false;
     std::vector<Outgoing> pend;
-    std::unique_ptr<m5::LongRead> lr; int long_from = 0, long_way = m5::LongRead::AS_NEEDED;   // --long-read [n, 384]: a prompt of n tokens or more is read by it; --long-close 0, 1, 2: the experts back first, behind the reply, as needed (2)
+    std::unique_ptr<m5::LongRead> lr; int long_from = 384, long_way = m5::LongRead::AS_NEEDED; bool long_said = false;   // --long-read [n, 384]: a prompt of n tokens or more is read by it (--no-long-read: none is); --long-close 0, 1, 2: the experts back first, behind the reply, as needed (2)
     bool read_long_spec(const std::vector<int> &ids) { if (!lr || (int)ids.size() < long_from || !lr->prompt_spec(ids, long_way)) return false; e.logits_host = true; return true; }   // the drafter's rows too
     bool read_long(const std::vector<int> &ids) { if (!lr || (int)ids.size() < long_from || !lr->prompt(ids, long_way)) return false; e.logits_host = true; return true; }
 
@@ -260,7 +264,8 @@ int main(int argc, char **argv) {
         else if (a == "--no-step") sv.e.rstep = false;         // the write, the reads and the norms each a launch
         else if (a == "--merge") sv.e.merge = true;            // the read and the norm as one launch: no quicker
         else if (a == "--gdp-old") sv.e.gdp_rec = false;       // the GDP state kernel with the waits, to set the new one against
-        else if (a == "--long-read") sv.long_from = i + 1 < argc && isdigit((unsigned char)argv[i + 1][0]) ? std::max(8, atoi(argv[++i])) : 384;   // give the port before it, or a number with it
+        else if (a == "--no-long-read") { sv.long_from = 0; sv.long_said = true; }   // every prompt by the token path
+        else if (a == "--long-read") sv.long_said = true, sv.long_from = i + 1 < argc && isdigit((unsigned char)argv[i + 1][0]) ? std::max(8, atoi(argv[++i])) : 384;   // give the port before it, or a number with it
         else if (a == "--long-close" && i + 1 < argc) sv.long_way = std::min(2, std::max(0, atoi(argv[++i])));
         else if (a == "--ids" && i + 1 < argc) script = argv[++i];
         else if (a == "--spec") { sv.spec = true; sv.e.mtp_on = true; }   // write with drafts: the drafter (the release's MTP block) and the copy of earlier text
@@ -283,6 +288,7 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
     }
     // the default: the card chooses, places and fetches the experts; a token's routed experts on a second stream (--side-pick)
+    if (row && !sv.long_said) sv.long_from = 0;             // --row is what the defaults are checked against
     if (row) { sv.e.map_experts = sv.e.card_experts = sv.e.side_on = sv.e.side_pick = false; sv.e.card_write = true; }
     else if (sv.e.lock_experts && !sv.e.card_experts) sv.e.map_experts = sv.e.card_experts = sv.e.side_on = sv.e.side_pick = true;
     if (port == 1234 || port < 1 || port > 65535) { fprintf(stderr, "refusing port %d\n", port); return 2; }
@@ -293,7 +299,8 @@ int main(int argc, char **argv) {
     const auto t0 = clk::now();
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));
     sv.e.load(argv[1], "", false); sv.e.setup(sv.ctx + (sv.spec ? m5::bVR + 2 : 0)); if (sv.spec) { sv.e.scr_on = true; sv.e.screen_make(); } if (warm_g) sv.e.warm_graphs();
-    if (sv.long_from) { sv.lr = std::make_unique<m5::LongRead>(sv.e); sv.lr->mtp = sv.spec; if (!sv.lr->prepare(std::min(sv.ctx, 32768))) { fprintf(stderr, "[serve] --long-read needs the release's formats, the experts' places in one block and in locked host memory: left off\n"); sv.lr.reset(); } else { sv.lr->warm(); fprintf(stderr, "[serve] prompts of %d tokens or more are read in wide pieces\n", sv.long_from); } }
+    if (sv.long_from) { sv.lr = std::make_unique<m5::LongRead>(sv.e); sv.lr->mtp = sv.spec; if (!sv.lr->prepare(std::min(sv.ctx, 32768))) { fprintf(stderr, "[serve] reading in wide pieces (--long-read) needs the release's formats, the experts' places in one block and in locked host memory: left off\n"); sv.lr.reset(); } else { sv.lr->warm(); fprintf(stderr, "[serve] prompts of %d tokens or more are read in wide pieces\n", sv.long_from); } }
+    { const m5::CardMem c = m5::card_mem(); if (c.total) fprintf(stderr, "[serve] %.0f of the card's %.0f MiB in use after the start, all programs together\n", c.used / 1048576.0, c.total / 1048576.0); }
     fprintf(stderr, "[serve] ready in %.1f s: one request at a time, context %d\n", ms(t0, clk::now()) / 1e3, sv.ctx);
     if (!script.empty()) {
         std::ifstream f(script); std::string line; int n = 0;
