@@ -3067,9 +3067,18 @@ struct Engine {
         if (n == 1 && C == 1 && tok_head1) {                 // a row's first choice: the token's head (0.54 ms against 0.59, s42)
             head_alloc(); head_pick(hf); CK(cudaStreamSynchronize(sm)); hci[0] = *htok; hcv[0] = 0; return;
         }
+        if (head_graph && C <= 64) {                         // --head-graph: the same launches and copies, captured once a width
+            head_alloc(); cudaGraphExec_t &g = hgx[n][C];
+            if (!g) { cudaGraph_t gr; CK(cudaStreamBeginCapture(sm, cudaStreamCaptureModeThreadLocal)); head_best_copy(n, C); CK(cudaStreamEndCapture(sm, &gr));
+                CK(cudaGraphInstantiate(&g, gr, 0)); CK(cudaGraphDestroy(gr)); }
+            CK(cudaGraphLaunch(g, sm)); CK(cudaStreamSynchronize(sm)); return;
+        }
+        head_best_copy(n, C); CK(cudaStreamSynchronize(sm));
+    }
+    bool head_graph = false; std::map<int, std::map<int, cudaGraphExec_t>> hgx;
+    void head_best_copy(int n, int C) {
         const int *ix; const float *v; head_best_launch(n, C, v, ix);
         CK(cudaMemcpyAsync(hcv, v, (size_t)n * C * sizeof(float), cudaMemcpyDeviceToHost, sm)); CK(cudaMemcpyAsync(hci, ix, (size_t)n * C * sizeof(int), cudaMemcpyDeviceToHost, sm));
-        CK(cudaStreamSynchronize(sm));
     }
     bool tok_head1 = true;                                    // --no-tok-head1: a row's first choice from the batched head too
     void head_alloc() { head_best_alloc(); }
@@ -3322,6 +3331,7 @@ int main(int argc, char **argv) {
         else if (a == "--bench-window") bench_win = true;
         else if (a == "--no-rows-wait") e.rows_wait = false;
         else if (a == "--lin-pdl") e.lin_pdl = true;
+        else if (a == "--head-graph") e.head_graph = true;
         else if (a == "--spec-record" && i + 1 < argc) { e.sp_recf = fopen(argv[++i], "w"); if (!e.sp_recf) die("--spec-record: cannot write %s", argv[i]); }
         else if (a == "--pause-test") e.pause_test = 1;   // the batched products of a round against their bytes' floor
         else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream (the default)
