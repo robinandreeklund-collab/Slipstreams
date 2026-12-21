@@ -34,7 +34,8 @@ def main():
     if mode=='prefix': prefix=runpy.run_path('bench/m5_prefix_check.py')
     if mode=='holdout': holdout=runpy.run_path('bench/m5_revisit.py')
     if mode in ('longcache','combinedcache'): longcache=runpy.run_path('bench/m5_long_cache.py')
-    decode = mode == 'taildecode'
+    edge = mode == 'tailedge'
+    decode = edge or mode == 'taildecode'
     sweep = decode or mode == 'tailwidth'
     fixed = sweep or mode == 'tailfixed'
     adaptive = mode == 'tailadaptive'
@@ -159,7 +160,7 @@ def main():
                 print(label,'ready with UI',round(ready,2),'seconds',flush=True)
                 if tail:
                     vram['check_capacity']((ROOT / f'{label}.stderr').read_text(errors='replace'),label)
-                    if sweep: vram['run_widths'](ROOT,SOURCE,label,api,labels,decode)
+                    if sweep: vram['run_widths'](ROOT,SOURCE,label,api,labels,decode,edge)
                     else: vram['run_tail'](ROOT,label,api,labels,fixed,adaptive)
                 elif mode=='vram': vram['run'](ROOT,SOURCE,label,api,labels)
                 elif mode=='prefix': prefix['run'](ROOT,label,reference)
@@ -183,7 +184,7 @@ def main():
         time.sleep(3)
 
 
-    if dual_profile: vram['summarize'](ROOT,api,labels,tail=tail,fixed=fixed,sweep=sweep,decode=decode,baseline=reference if adaptive else None)
+    if dual_profile: vram['summarize'](ROOT,api,labels,tail=tail,fixed=fixed,sweep=sweep,decode=decode,edge=edge,baseline=reference if adaptive else None)
     elif mode=='browser': ui['summarize'](ROOT)
     elif mode=='prefix': prefix['analyze'](ROOT,reference)
     elif mode in ('longcache','combinedcache'): longcache['analyze'](ROOT,api,combined=mode=='combinedcache')

@@ -368,3 +368,14 @@ Vid 16 GB gick hämtade expertvikter från 31,14 till 19,85 GB under inläsninge
 | 16 GB | 14,27 ms | 0,44 ms | 1,28 ms | 1,79 ms |
 
 Intervallen är skillnader mellan motorns tidsstämplar för de angivna token. Vid 16 GB hämtades i snitt 31,18 → 19,89 GB expertvikter vid inläsning och 56,36 → 57,06 GB under generering. Räknarna gäller hela respektive del, så de visar inte när de extra hämtningarna skedde. B vann 16/18 till stopp vid 16 GB, men förlorade 22 och 9 ms vid 65 nya token. Full budget vann 12/18 med liten nettoskillnad och tidigare varierande resultat. Behåll standarden. Mät udda längder 65–79 i fler passager innan val av nedre gräns. En mätning per kombination, begränsad RTX 5090.
+
+#### Nedre gräns för sista gruppen
+
+[Mätvärden](measurements/m5-2026-12-21/codex-longtail/edge.txt) från `-Mode tailedge` med fast MTP och samma profilinställningar som taildecode. Fyra nya passager från L32 med startindex 3200, 9200, 17200 och 25200. Udda bredder 65–79 i stigande, fallande och två roterade ordningar. A ordinarie och B med `--short-tail`. Alla 148 anrop matchade inklusive uppvärmning och prefix. 32 mätfall per arm med 128 återanvända token. Ett svar per arm avslutades efter 123 token och räknas med för tid till stopp men saknar intervallet 64–128.
+
+| A → B | Första data ms | Slut ms | Token/s | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---|
+| Full | 275 → 276 | 996 → 1001 | 178,2 → 176,9 | 30203 → 30190 | 6438 / 21,52 |
+| 16 GB | 519 → 469 | 2012 → 1986 | 86,3 → 85,0 | 15318 → 15314 | 1769 / 5,91 |
+
+B vann 10/32 till stopp med full budget och 27/32 vid 16 GB. Vid 16 GB låg alla fem förluster mellan 65 och 69 token. Vid 71–79 vann B 20/20 men minsta marginal var 0,67 ms. Vid 75–79 vann B 12/12 med 46,8 ms i snitt och minst 6,9 ms. Hämtade expertvikter vid 16 GB gick från 19,52 till 16,79 GB under inläsning och 52,04 till 53,00 GB under generering. Den lägre gränsen 75 väljs för separat validering vid 16 GB på nya passager med omvänd armordning. Gränsen har valts på dessa data och är ännu inte införd. Full budget behåller standarden.

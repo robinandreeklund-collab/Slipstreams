@@ -104,7 +104,17 @@ def check_tail(r, name, short=False):
         raise ValueError(f'{name} first visible event was not answer text')
 
 
-def width_cases():
+def width_cases(edge=False):
+    if edge:
+        # Reverse each order on a separate passage and rotate the second pair.
+        yield 'warm', 0, 0
+        widths = list(range(65, 80, 2))
+        rotated = widths[4:] + widths[:4]
+        for start, order in zip((3200, 9200, 17200, 25200),
+                                (widths, widths[::-1], rotated, rotated[::-1])):
+            for width in [0, *order]:
+                yield f'{start}-{width}', start, width
+        return
     widths = [65, 79, 81, 95, 97, 111, 113, 117, 127]
     yield 'warm', 0, 0
     for start, order in [(1500, widths), (6500, reversed(widths))]:
@@ -118,10 +128,11 @@ def check_width(r, width):
         raise ValueError(f"Unexpected prefix for {r['id']} at width {width}")
 
 
-def run_widths(root, source, label, api, labels, decode=False):
+def run_widths(root, source, label, api, labels, decode=False, edge=False):
     title = 'Generering' if decode else 'Gruppbredd'
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
-    cases = list(width_cases())
+    if edge: title = '65-79 token'
+    cases = list(width_cases(edge))
     for i, (name, start, width) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
             raise RuntimeError('Chat reserved')
@@ -163,7 +174,7 @@ def run(root,source,label,api,labels):
             print(json.dumps(dict(r,case=case)),file=f)
         print(f"Fas 3/5 VRAM | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
 
-def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,decode=False):
+def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,decode=False,edge=False):
     def rows(name):
         return [json.loads(x) for x in (root/name).read_text().splitlines()]
     stats=rows('measurements.jsonl')
@@ -180,7 +191,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
         if tail:
             check_capacity(log, label)
             if sweep:
-                names = [name for name, _, _ in width_cases()]
+                names = [name for name, _, _ in width_cases(edge)]
             else:
                 names = [name for name, _ in json.loads(tail_questions(fixed or baseline is not None).read_text(encoding='utf8'))]
             if [r['case'] for r in results] != names:
@@ -190,7 +201,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if fixed:
                 check_windows(log, label, results, window_refs)
             if sweep:
-                for r, (_, _, width) in zip(results, width_cases()):
+                for r, (_, _, width) in zip(results, width_cases(edge)):
                     check_width(r, width)
             else:
                 for r in results:
