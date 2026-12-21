@@ -24,8 +24,10 @@ static void against(const char *what, const std::vector<float> &a, const std::ve
         double rn = 0, rd = 0; for (int c = 0; c < cols; ++c) { const size_t i = r * cols + c; same += a[i] == b[i]; const double d = (double)a[i] - b[i]; rn += d * d; rd += (double)b[i] * b[i]; }
         num += rn; den += rd; const double q = rd > 0 ? sqrt(rn / rd) : 0; rel.push_back(q); if (q > worst) { worst = q; wr = r; }
     }
-    std::sort(rel.begin(), rel.end());
-    printf("  %-40s %6.2f %% the same bits; relative error %.2e over all, median row %.2e, 99th %.2e, worst %.2e (row %zu)\n", what, 100.0 * same / n, den > 0 ? sqrt(num / den) : 0.0, rel[rel.size() / 2], rel[rel.size() * 99 / 100], worst, wr);
+    std::vector<size_t> ord(rel.size()); for (size_t i = 0; i < ord.size(); ++i) ord[i] = i; std::sort(ord.begin(), ord.end(), [&](size_t x, size_t y) { return rel[x] > rel[y]; });
+    std::string top; for (size_t k = 0; k < std::min<size_t>(12, ord.size()); ++k) { char t[48]; snprintf(t, sizeof t, " %zu:%.2f", ord[k], rel[ord[k]]); top += t; }
+    size_t over = 0; for (double q : rel) over += q > 0.3; std::vector<double> srt = rel; std::sort(srt.begin(), srt.end());
+    printf("  %-40s %6.2f %% the same bits; relative error %.2e over all, median row %.2e, 99th %.2e, worst %.2e (row %zu); rows over 0.3: %zu\n      the worst rows (position:error):%s\n", what, 100.0 * same / n, den > 0 ? sqrt(num / den) : 0.0, srt[srt.size() / 2], srt[srt.size() * 99 / 100], worst, wr, over, top.c_str());
 }
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "m5_prompt_spec2 <packed dir> <ids file> [T]\n"); return 1; }
@@ -65,5 +67,10 @@ int main(int argc, char **argv) {
     printf("%d positions; the drafter's rows from the token path's own states, wide against spec_read's (%d rows):\n", T, m);
     against("the trunk's state rounded to BF16 (its input)", hr, hf, nD);
     against("the drafter's keys", wK, cut(tK, mm * aHD), aHD); against("the drafter's values", wV, cut(tV, mm * aHD), aHD); against("the drafter's indexer keys", wI, cut(tI, mm * iD), iD);
+    // and the whole of (b), as m5_prompt_spec compared it, with the worst rows' positions: pieces of 2,048 here (m5_prompt_spec: one of 4,096)
+    e.reset(); if (!lr.prompt_spec(ids, LongRead::ALL_FIRST)) die("prompt_spec refused"); CK(cudaDeviceSynchronize());
+    const auto bK = rows(e.mb.K, (size_t)n * aHD), bI = rows(e.mb.IK, (size_t)n * iD);
+    printf("%d positions read by prompt_spec in pieces of 2,048 (the last %d a position at a time), against spec_read's:\n", T, T - LongRead::whole(T));
+    against("the drafter's keys", bK, tK, aHD); against("the drafter's indexer keys", bI, tI, iD);
     return 0;
 }
