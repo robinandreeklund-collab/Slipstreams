@@ -1568,12 +1568,13 @@ __global__ void k_ascore(const float *q, const float *K, const int *posp, float 
     }
 }
 // Softmax over the positions, a block a head; with a mask only its positions count.
-__global__ void k_asoft(const uint8_t *mask, const int *posp, float *sc, int ctx, int mstr = 0) {
+// W: a window's rows past aTOPK, or attention_rows' row: whether the mask counts is decided here by the row's n, a row's
+// mask mstr apart. Without W the kernel is as it was (s62: the test in every launch cost 0.48 ms a round below 2,048).
+template <bool W = false> __global__ void k_asoft(const uint8_t *mask, const int *posp, float *sc, int ctx, int mstr = 0) {
     __shared__ lin_t sh[BT];
     __shared__ float shm[BT];
     const int n = *posp + 1 + blockIdx.y, h = blockIdx.x, t = threadIdx.x, bd = blockDim.x;
-    if (n <= aTOPK) mask = nullptr;                          // the indexer chooses nothing: every position (as the host decides for a token)
-    else if (mask) mask += (size_t)blockIdx.y * mstr;        // a window's row: its own mask
+    if (W) { if (n <= aTOPK) mask = nullptr; else if (mask) mask += (size_t)blockIdx.y * mstr; }   // the indexer chose nothing: every position
     float *s = sc + ((size_t)blockIdx.y * aQH + h) * ctx;
     float mx = bitsf(0xFF800000u);                           // -inf
     for (int i = t; i < n; i += bd) if (!mask || mask[i]) mx = fmaxf(mx, s[i]);
@@ -1594,10 +1595,10 @@ __global__ void k_asoft(const uint8_t *mask, const int *posp, float *sc, int ctx
 // their sums are added in their order.
 constexpr int aMT = 4;
 static_assert(aHD * aMT <= 1024, "a block has a thread for every part of every value dimension");
-__global__ void k_amix(const float *V, const uint8_t *mask, const int *posp, const float *sc, int ctx, float *o, int bf, int mstr = 0) {
+template <bool W = false> __global__ void k_amix(const float *V, const uint8_t *mask, const int *posp, const float *sc, int ctx, float *o, int bf, int mstr = 0) {
     __shared__ lin_t part[aMT][aHD];
     const int n = *posp + 1 + blockIdx.y, h = blockIdx.x, d = threadIdx.x % aHD, j = threadIdx.x / aHD;
-    if (n <= aTOPK) mask = nullptr; else if (mask) mask += (size_t)blockIdx.y * mstr;
+    if (W) { if (n <= aTOPK) mask = nullptr; else if (mask) mask += (size_t)blockIdx.y * mstr; }
     const float *s = sc + ((size_t)blockIdx.y * aQH + h) * ctx; o += (size_t)blockIdx.y * aOUT;
     lin_t acc = 0;
     for (int i = j; i < n; i += aMT) if (!mask || mask[i]) acc += (lin_t)s[i] * (lin_t)V[(size_t)i * aHD + d];
@@ -1618,10 +1619,10 @@ constexpr int IMT = 1024, ISEG = 4096, IBIN = 2048;
 static_assert(ISEG == IMT * 4, "a thread has four positions side by side");
 struct ISel { uint32_t T; int need; };
 // A window's rows (grid y): row y at position *posp + y, with its own scores, counts, digits and mask (sstr, hstr, mstr apart).
-__global__ void k_imask(const float *score, const int *posp, int d, int *hist, ISel *st, uint8_t *mask, int sstr = 0, int hstr = 0, int mstr = 0) {
+template <bool W = false> __global__ void k_imask(const float *score, const int *posp, int d, int *hist, ISel *st, uint8_t *mask, int sstr = 0, int hstr = 0, int mstr = 0) {
     __shared__ int h[IBIN]; __shared__ int part[IBIN / 32]; __shared__ ISel now; __shared__ int cnt[IMT / 32];
-    score += (size_t)blockIdx.y * sstr; hist += (size_t)blockIdx.y * hstr; st += blockIdx.y * 3; mask += (size_t)blockIdx.y * mstr;
-    const int n = *posp + 1 + blockIdx.y, t = threadIdx.x, wi = t >> 5, lane = t & 31, b = blockIdx.x, i0 = b * ISEG + t * 4; if (n <= aTOPK || b * ISEG >= n) return;
+    if (W) { score += (size_t)blockIdx.y * sstr; hist += (size_t)blockIdx.y * hstr; st += blockIdx.y * 3; mask += (size_t)blockIdx.y * mstr; }
+    const int n = *posp + 1 + (W ? blockIdx.y : 0), t = threadIdx.x, wi = t >> 5, lane = t & 31, b = blockIdx.x, i0 = b * ISEG + t * 4; if (n <= aTOPK || b * ISEG >= n) return;
     const int rows = (n + ISEG - 1) / ISEG;
     const auto order = [](float f) { const uint32_t u = fbits(f + 0.0f); return u >> 31 ? ~u : u | 0x80000000u; };   // a larger score, a larger number; -0 is 0
     const auto shift = [](int k) { return k == 0 ? 21 : k == 1 ? 10 : 0; };
@@ -1666,12 +1667,12 @@ __global__ void k_imask(const float *score, const int *posp, int d, int *hist, I
     for (int k = 0; k < 4; ++k) if (i0 + k < n) mask[i0 + k] = u[k] > T || (u[k] == T && e++ < need);
 }
 // logit[s] = sum_h relu(q_h . key_s) * w_h for the positions s < n, the heads in order. iH threads per position.
-__global__ void k_ilog(const float *q, const float *w, const float *keys, const int *posp, float *out, int ostr = 0) {
+template <bool W = false> __global__ void k_ilog(const float *q, const float *w, const float *keys, const int *posp, float *out, int ostr = 0) {
     // A thread a position and head (the iH threads of a position side by side in a warp): each head's sum is the chain it
     // was, and the heads' terms are added in the heads' order by the first of them, so the bits are those of one thread.
     // A window's rows: grid y, row y at position *posp + y with its own query, weights and scores (ostr apart).
-    q += (size_t)blockIdx.y * iH * iD; w += (size_t)blockIdx.y * iH; out += (size_t)blockIdx.y * ostr;
-    const int n = *posp + 1 + blockIdx.y, u = blockIdx.x * blockDim.x + threadIdx.x, i = u / iH, h = u % iH, lane = threadIdx.x & 31;
+    if (W) { q += (size_t)blockIdx.y * iH * iD; w += (size_t)blockIdx.y * iH; out += (size_t)blockIdx.y * ostr; }
+    const int n = *posp + 1 + (W ? blockIdx.y : 0), u = blockIdx.x * blockDim.x + threadIdx.x, i = u / iH, h = u % iH, lane = threadIdx.x & 31;
     const float *k = keys + (size_t)(i < n ? i : n - 1) * iD;   // past the last position: the last one again, never written
     lin_t d = 0;
     for (int j = 0; j < iD; ++j) d += (lin_t)q[h * iD + j] * (lin_t)k[j];
@@ -2565,8 +2566,13 @@ struct Engine {
         }
         const bool sel = B.index != 0 && (rows_mode || (have_mask && n > aTOPK));   // in a window's rows the card decides by the row's position
         k_ascore<<<grid(abucket, BT / 32), BT, 0, sm>>>(aq, B.K, dpos, ascale, scores, ctx);
-        k_asoft<<<aQH, BT, 0, sm>>>(sel ? mask : nullptr, dpos, scores, ctx);
-        k_amix<<<aQH, aHD * aMT, 0, sm>>>(B.V, sel ? mask : nullptr, dpos, scores, ctx, ao, bf);
+        if (rows_mode) {                                     // the row's n decides on the card
+            k_asoft<true><<<aQH, BT, 0, sm>>>(sel ? mask : nullptr, dpos, scores, ctx);
+            k_amix<true><<<aQH, aHD * aMT, 0, sm>>>(B.V, sel ? mask : nullptr, dpos, scores, ctx, ao, bf);
+        } else {
+            k_asoft<<<aQH, BT, 0, sm>>>(sel ? mask : nullptr, dpos, scores, ctx);
+            k_amix<<<aQH, aHD * aMT, 0, sm>>>(B.V, sel ? mask : nullptr, dpos, scores, ctx, ao, bf);
+        }
         mul(B.wo, ao, u, true);
     }
     void dense(Block &B, const float *in, float *out) {      // w2 relu2(w1 in); also the shared expert
@@ -2753,6 +2759,7 @@ struct Engine {
     struct MulSetB { LinSetB S; const float *qin = nullptr; MulSetB(int P) { S.L.n = 0; S.P = P; } };
     void maddb(MulSetB &m, const Lin &l, const float *in, float *out, bool round, int ys) {
         LinSet &L = m.S.L; int &n = L.n; if (n == 6) die("more than six products in one launch");
+        if (l.rows % (BT / 32)) die("a batched product of %d rows: the kernel works in whole groups of %d (its rows past the matrix would write into the next position)", l.rows, BT / 32);
         const float *xin = in;
         if (l.kind == W_E4M3 && act_quant) {
             if (m.qin && m.qin != in) die("the products of one launch quantise one input");
@@ -2871,20 +2878,28 @@ struct Engine {
             else CK(cudaMemcpyAsync(B.IK + (size_t)pos * iD, ikb, (size_t)P * iD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
             if (sp) {                                        // indexer(): the rows' queries and weights, then each row's scores over its own positions and its choice
                 k_lnorm<<<P, BT, 0, sm>>>(x, B.iqn_w, B.iqn_b, qinr, nD, ieps, bf);
-                mulb(B.iq, qinr, iqbr, true, P); mulb(B.iw, x, iwbr, true, P);
+                mulb(B.iq, qinr, iqbr, true, P);
+                // the weights a row at a time by the token's product: the batched one works in whole groups of BT / 32 rows and
+                // has no bound of its own, so the four rows past iw's four wrote into the next position's weights (s62/s63)
+                for (int r = 0; r < P; ++r) mul(B.iw, x + (size_t)r * nD, iwbr + (size_t)r * iH, true);
                 k_scale<<<1, BT, 0, sm>>>(iwbr, iscale, nullptr, P * iH);
                 if (kv_quant && fp8_idx) {
                     k_pow2fp8<<<gridw(P * iH), BT, 0, sm>>>(iqbr, iqbr, iqsr, P * iH * iD, iD, 0, nullptr);
                     k_scale<<<1, BT, 0, sm>>>(iwbr, 1.0f, iqsr, P * iH);
                 }
-                k_ilog<<<dim3(grid((size_t)abucket * iH), P), BT, 0, sm>>>(iqbr, iwbr, B.IK, dpos, ilogr, istr);
-                for (int d = 0; d < 4; ++d) k_imask<<<dim3(grid(abucket, ISEG), P), IMT, 0, sm>>>(ilogr, dpos, d, ihistr, iselr, maskr, istr, hstr, ctx);
+                k_ilog<true><<<dim3(grid((size_t)abucket * iH), P), BT, 0, sm>>>(iqbr, iwbr, B.IK, dpos, ilogr, istr);
+                for (int d = 0; d < 4; ++d) k_imask<true><<<dim3(grid(abucket, ISEG), P), IMT, 0, sm>>>(ilogr, dpos, d, ihistr, iselr, maskr, istr, hstr, ctx);
             }
         }
         const uint8_t *ms = sp && B.index != 0 ? maskr : nullptr;   // a layer that shares the choice: the rows' masks of the layer before
         k_ascore<<<dim3(grid(abucket, BT / 32), P), BT, 0, sm>>>(aq, B.K, dpos, ascale, scores, ctx);
-        k_asoft<<<dim3(aQH, P), BT, 0, sm>>>(ms, dpos, scores, ctx, ctx);
-        k_amix<<<dim3(aQH, P), aHD * aMT, 0, sm>>>(B.V, ms, dpos, scores, ctx, ao, bf, ctx);
+        if (sp) {
+            k_asoft<true><<<dim3(aQH, P), BT, 0, sm>>>(ms, dpos, scores, ctx, ctx);
+            k_amix<true><<<dim3(aQH, P), aHD * aMT, 0, sm>>>(B.V, ms, dpos, scores, ctx, ao, bf, ctx);
+        } else {
+            k_asoft<<<dim3(aQH, P), BT, 0, sm>>>(nullptr, dpos, scores, ctx);
+            k_amix<<<dim3(aQH, P), aHD * aMT, 0, sm>>>(B.V, nullptr, dpos, scores, ctx, ao, bf);
+        }
         mulb(B.wo, ao, u, true, P);
     }
     void experts_b(Block &B, int P) {
@@ -3215,9 +3230,9 @@ struct Engine {
             if (I) {                                         // a window past aTOPK: a row at a time against its 4 rows in one launch (time only; not in the sums)
                 double tw = 0;
                 bench1("window: indexer logits, 1 row (k_ilog)", nI, tw, [&] { k_ilog<<<grid((size_t)abucket * iH), BT, 0, sm>>>(iqb, iwb, I->IK, dpos, ilog); });
-                bench1("window: indexer logits, 4 rows (k_ilog)", nI, tw, [&] { k_ilog<<<dim3(grid((size_t)abucket * iH), 4), BT, 0, sm>>>(iqbr, iwbr, I->IK, dpos, ilogr, istr); });
+                bench1("window: indexer logits, 4 rows (k_ilog)", nI, tw, [&] { k_ilog<true><<<dim3(grid((size_t)abucket * iH), 4), BT, 0, sm>>>(iqbr, iwbr, I->IK, dpos, ilogr, istr); });
                 bench1("window: the choice, 1 row (k_imask x4)", nI, tw, [&] { choose(abucket); });
-                bench1("window: the choice, 4 rows (k_imask x4)", nI, tw, [&] { for (int d = 0; d < 4; ++d) k_imask<<<dim3(grid(abucket, ISEG), 4), IMT, 0, sm>>>(ilogr, dpos, d, ihistr, iselr, maskr, istr, hstr, ctx); });
+                bench1("window: the choice, 4 rows (k_imask x4)", nI, tw, [&] { for (int d = 0; d < 4; ++d) k_imask<true><<<dim3(grid(abucket, ISEG), 4), IMT, 0, sm>>>(ilogr, dpos, d, ihistr, iselr, maskr, istr, hstr, ctx); });
             }
         }
         bench1("one residual step, a write and two reads", nM, tot, [&] { pend_u = u; pend_wr = G->wr_a; pend_ret = G->ret_a; step_launch(2, G->rd_a, G->norm_a, x, G->rd_a, G->norm_a, y); });
