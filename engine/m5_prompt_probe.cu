@@ -99,6 +99,11 @@ int main(int argc, char **argv) {
         if (!last.empty()) { const bool same = host(S, nS_) == last; good &= same; printf("  the engine's own last state: the token path here has %s\n", same ? "its bits" : "OTHER BITS"); say("the engine's", last, host(o, nO)); }
         zero(); groups(16, 0, P, 0); const auto s1 = host(S, nS_), o1 = host(o, nO); const double e1 = say("groups of 8", s1, o1);
         good &= e1 <= 2 * e0;
+        for (int vb : {8, 4}) {                              // 8 or 4 rows a block: the parts of a row summed in another order
+            zero(); groups(vb, 0, P, 0); char nm[24]; snprintf(nm, sizeof nm, "%d rows a block", vb); const auto sv = host(S, nS_), ov = host(o, nO); const double ev = say(nm, sv, ov); good &= ev <= 2 * e0;
+            CK(cudaMemset(o, 0, nO * 4)); zero(); for (int a = 0; a < P; a += 512) groups(vb, a, std::min(512, P - a), 0);
+            const bool same = host(S, nS_) == sv && host(o, nO) == ov; good &= same; printf("    in pieces of 512: %s\n", same ? "the same bits" : "OTHER BITS");
+        }
         if (!last.empty()) { const Far a = apart(s1, std::vector<double>(last.begin(), last.end())); printf("  groups of 8 from the engine's own last state: rms %.2e top %.2e\n", a.rms, a.top); }
         for (int cut : {4096, 512, 8}) {
             CK(cudaMemset(o, 0, nO * 4)); zero(); for (int a = 0; a < P; a += cut) groups(16, a, std::min(cut, P - a), 0);
@@ -109,9 +114,9 @@ int main(int argc, char **argv) {
     for (int n : {512, 4096, 16384}) {
         if (n > P) break;
         const int c = std::min(n, PW);
-        const double a = ms_of([&] { old_way(n, 1); }), b = ms_of([&] { groups(32, 0, n, 1); }), d = ms_of([&] { groups(16, 0, n, 1); });
+        const double a = ms_of([&] { old_way(n, 1); }), b = ms_of([&] { groups(32, 0, n, 1); }), d = ms_of([&] { groups(16, 0, n, 1); }), d8 = ms_of([&] { groups(8, 0, n, 1); }), d4 = ms_of([&] { groups(4, 0, n, 1); });
         const double e = ms_of([&] { k_gdp_coef<<<dim3(gH, (c + pG - 1) / pG), 128, 0, sm>>>(cv, dec, bet, alog, dtb, co, c); });
-        printf("  %5d rows: token path %.3f | groups, 32 rows a block %.3f, 16 rows %.3f (the scalars alone %.3f)\n", n, a * 1e3 / n, b * 1e3 / n, d * 1e3 / n, e * 1e3 / c);
+        printf("  %5d rows: token path %.3f | groups, 32 rows a block %.3f, 16 rows %.3f, 8 rows %.3f, 4 rows %.3f (the scalars alone %.3f)\n", n, a * 1e3 / n, b * 1e3 / n, d * 1e3 / n, d8 * 1e3 / n, d4 * 1e3 / n, e * 1e3 / c);
     }
     printf(good ? "PASSED: at most twice the token path's distance, and the cut does not show\n" : "NOT PASSED\n");
     return good ? 0 : 2;
