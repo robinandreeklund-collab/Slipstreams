@@ -379,3 +379,14 @@ Intervallen är skillnader mellan motorns tidsstämplar för de angivna token. V
 | 16 GB | 519 → 469 | 2012 → 1986 | 86,3 → 85,0 | 15318 → 15314 | 1769 / 5,91 |
 
 B vann 10/32 till stopp med full budget och 27/32 vid 16 GB. Vid 16 GB låg alla fem förluster mellan 65 och 69 token. Vid 71–79 vann B 20/20 men minsta marginal var 0,67 ms. Vid 75–79 vann B 12/12 med 46,8 ms i snitt och minst 6,9 ms. Hämtade expertvikter vid 16 GB gick från 19,52 till 16,79 GB under inläsning och 52,04 till 53,00 GB under generering. Den lägre gränsen 75 väljs för separat validering vid 16 GB på nya passager med omvänd armordning. Gränsen har valts på dessa data och är ännu inte införd. Full budget behåller standarden.
+
+#### Validering av gränsen 75 med omvänd körordning
+
+[Mätvärden](measurements/m5-2026-12-21/codex-longtail/validate.txt) från `-Mode tailvalidate`. Samma villkor som tailedge, men full B, 16 B, 16 A, full A och fyra andra L32-passager vid index 4700, 11400, 20200 och 28300. 148/148 anrop matchade inklusive uppvärmning och prefix. Alla 128 mätfall återanvände 128 token och genererade 128. Tabellen avser de 24 fallen per arm vid de förvalda bredderna 75, 77, 79, 81, 95 och 127. Toppminne gäller hela armen.
+
+| A → B | Första data ms | Slut ms | Token/s | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---|
+| Full | 329 → 321 | 1087 → 1097 | 168,0 → 164,3 | 30220 → 30190 | 6438 / 21,52 |
+| 16 GB | 702 → 536 | 2275 → 2124 | 80,9 → 80,1 | 15320 → 15310 | 1769 / 5,91 |
+
+B vann 24/24 till stopp vid 16 GB och 7/24 vid full budget. Vid 16 GB minskade experthämtningarna under inläsning från 27,34 till 18,88 GB och ökade under generering från 55,26 till 56,04 GB. B var aktiv även vid 71 och 73 token. Där vann B 8/8 vid 16 GB med 49 ms i snitt och 3/8 vid full budget. Resultaten stöder 75 som försiktig gräns men fastställer inte en optimal gräns. Ingen automatisk väljare testades. Nästa steg är ett separat tillval för 75 med blandade längder och kontroll av prefix, även på samma server efter växling. Full budget behåller standarden. Begränsad RTX 5090, ett prov per kombination.

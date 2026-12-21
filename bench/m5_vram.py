@@ -108,9 +108,14 @@ def width_cases(edge=False):
     if edge:
         # Reverse each order on a separate passage and rotate the second pair.
         yield 'warm', 0, 0
-        widths = list(range(65, 80, 2))
+        if edge == 'tailvalidate':
+            widths = [71, 73, 75, 77, 79, 81, 95, 127]
+            starts = (4700, 11400, 20200, 28300)
+        else:
+            widths = list(range(65, 80, 2))
+            starts = (3200, 9200, 17200, 25200)
         rotated = widths[4:] + widths[:4]
-        for start, order in zip((3200, 9200, 17200, 25200),
+        for start, order in zip(starts,
                                 (widths, widths[::-1], rotated, rotated[::-1])):
             for width in [0, *order]:
                 yield f'{start}-{width}', start, width
@@ -131,7 +136,7 @@ def check_width(r, width):
 def run_widths(root, source, label, api, labels, decode=False, edge=False):
     title = 'Generering' if decode else 'Gruppbredd'
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
-    if edge: title = '65-79 token'
+    if edge: title = 'Validering 75' if edge == 'tailvalidate' else '65-79 token'
     cases = list(width_cases(edge))
     for i, (name, start, width) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():

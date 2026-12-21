@@ -34,8 +34,8 @@ def main():
     if mode=='prefix': prefix=runpy.run_path('bench/m5_prefix_check.py')
     if mode=='holdout': holdout=runpy.run_path('bench/m5_revisit.py')
     if mode in ('longcache','combinedcache'): longcache=runpy.run_path('bench/m5_long_cache.py')
-    edge = mode == 'tailedge'
-    decode = edge or mode == 'taildecode'
+    edge = mode if mode in ('tailedge','tailvalidate') else None
+    decode = bool(edge) or mode == 'taildecode'
     sweep = decode or mode == 'tailwidth'
     fixed = sweep or mode == 'tailfixed'
     adaptive = mode == 'tailadaptive'
@@ -43,6 +43,7 @@ def main():
     dual_profile = tail or mode == 'vram'
     if dual_profile: vram=runpy.run_path('bench/m5_vram.py')
     labels={'vram':['full-a','16-a','16-b','full-b'],'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}['vram' if dual_profile else mode]
+    if mode=='tailvalidate': labels.reverse()
     if mode=='browser': ui['fixture'](ROOT,SOURCE)
     shutil.copyfile(SOURCE.parent/'ref/use.bin',ROOT/'use.bin')
     paths=[binary,ROOT/'use.bin',Path('ui/app.js'),Path('bench/m5_e2e.py'),Path('bench/m5_browser.py'),Path('bench/m5_e2e_run.py')]
