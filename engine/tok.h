@@ -70,35 +70,41 @@ struct Tok {
     bool load(const char *path) {
         static std::atomic<int> loads{0}; uid = ++loads;
         FILE *f = fopen(path, "rb"); if (!f) return false;
-        fseek(f, 0, SEEK_END); const long n = ftell(f); fseek(f, 0, SEEK_SET);
+        fseek(f, 0, SEEK_END); const long n = ftell(f); fseek(f, 0, SEEK_SET); if (n < 12) { fclose(f); return false; }
         std::vector<unsigned char> d(n); if (fread(d.data(), 1, n, f) != (size_t)n) { fclose(f); return false; } fclose(f);
-        if (n < 12 || memcmp(d.data(), "SLTK", 4)) return false;
-        size_t p = 4;
-        auto u = [&]() { uint32_t v; memcpy(&v, d.data() + p, 4); p += 4; return v; };
+        if (memcmp(d.data(), "SLTK", 4)) return false;
+        size_t p = 4; bool whole_file = true;                 // false when the file ends before what it says it holds
+        const auto left = [&]() { return p < (size_t)n ? (size_t)n - p : (size_t)0; };
+        auto u = [&]() { uint32_t v = 0; if (left() < 4) { whole_file = false; return v; } memcpy(&v, d.data() + p, 4); p += 4; return v; };
+        auto count = [&](size_t bytes) { const uint32_t v = u(); if (v > left() / bytes) { whole_file = false; return 0u; } return v; };   // of entries of so many bytes
         auto pad = [&]() { p = (p + 3) & ~(size_t)3; };
         const uint32_t ver = u(); if (ver != 1 && ver != 2) return false;
         if (ver == 2) { const uint32_t fl = u(); norm = fl & 1; tik = fl & 2; tek = fl & 4; }
-        const uint32_t n_ids = u();
+        const uint32_t n_ids = count(4);
         offs.resize(n_ids + 1); for (uint32_t &v : offs) v = u();
-        blob.assign(d.begin() + p, d.begin() + p + offs[n_ids]); p += offs[n_ids]; pad();
+        if (!whole_file || !std::is_sorted(offs.begin(), offs.end()) || (size_t)offs[n_ids] + n_ids > left()) return false;
+        blob.assign(d.begin() + p, d.begin() + p + offs[n_ids]); p += offs[n_ids]; pad(); if (left() < n_ids) return false;
         flags.assign(d.begin() + p, d.begin() + p + n_ids); p += n_ids; pad();
         for (uint32_t &v : byte_id) v = u();
-        const uint32_t nm = u(); merge.reserve(nm * 2);
+        const uint32_t nm = count(12); merge.reserve(nm * 2);
         for (uint32_t r = 0; r < nm; ++r) { const uint64_t a = u(), b = u(); const uint32_t m = u(); merge.emplace(a << 32 | b, Merge{tik ? m : r, m}); }
-        added.resize(u()); for (uint32_t &v : added) v = u();
-        eos.resize(u()); for (uint32_t &v : eos) v = u();
-        ranges.resize(u()); for (Range &r : ranges) { r.lo = u(); r.hi = u(); r.c = u(); }
-        const uint32_t nc = u(); for (uint32_t i = 0; i < nc; ++i) { const uint32_t cp = u(); ccc[cp] = u(); }
-        const uint32_t nd = u(); for (uint32_t i = 0; i < nd; ++i) { const uint32_t cp = u(); Dec e; e.off = u(); e.len = u(); dec[cp] = e; }
-        seq.resize(u()); for (uint32_t &v : seq) v = u();
-        const uint32_t nk = u(); for (uint32_t i = 0; i < nk; ++i) { const uint64_t a = u(), b = u(); comp[a << 32 | b] = u(); }
+        added.resize(count(4)); for (uint32_t &v : added) v = u();
+        eos.resize(count(4)); for (uint32_t &v : eos) v = u();
+        ranges.resize(count(12)); for (Range &r : ranges) { r.lo = u(); r.hi = u(); r.c = u(); }
+        const uint32_t nc = count(8); for (uint32_t i = 0; i < nc; ++i) { const uint32_t cp = u(); ccc[cp] = u(); }
+        const uint32_t nd = count(12); for (uint32_t i = 0; i < nd; ++i) { const uint32_t cp = u(); Dec e; e.off = u(); e.len = u(); dec[cp] = e; }
+        seq.resize(count(4)); for (uint32_t &v : seq) v = u();
+        const uint32_t nk = count(12); for (uint32_t i = 0; i < nk; ++i) { const uint64_t a = u(), b = u(); comp[a << 32 | b] = u(); }
+        if (!whole_file || p != (size_t)n) return false;
+        for (uint32_t v : added) if (v >= n_ids) return false;
+        for (const auto &e : dec) if ((size_t)e.second.off + e.second.len > seq.size()) return false;
         // Longest added token first, so that a scan takes the longest match at a position.
         std::sort(added.begin(), added.end(), [&](uint32_t a, uint32_t b) { return offs[a + 1] - offs[a] > offs[b + 1] - offs[b]; });
         if (tik) {
             whole.reserve(n_ids * 2);
             for (uint32_t i = 0; i < n_ids; ++i) if (!flags[i] && offs[i + 1] > offs[i]) whole.emplace(std::string((const char *)blob.data() + offs[i], offs[i + 1] - offs[i]), (int)i);
         }
-        return p == (size_t)n;
+        return true;
     }
     int n_ids() const { return (int)offs.size() - 1; }
     bool is_eos(int id) const { return std::find(eos.begin(), eos.end(), (uint32_t)id) != eos.end(); }
