@@ -647,12 +647,17 @@ struct EP { const uint8_t *p[mEK]; float w[mEK]; };
 // place used longest ago (of equal ticks the lower place), which by the touching is never one this layer uses in this
 // round as long as there are more places than a layer has experts. The experts to fetch go to a list that k_fetchl
 // copies from the host's memory. Which place an expert gets changes no number: a place holds the release's bytes.
-struct PlaceTab { int *place, *owner; uint32_t *used, *clock; uint8_t *const *pool, *const *host; unsigned long long *use; int *stat; int ecap, etot; };
+struct PlaceTab { int *place, *owner; uint32_t *used, *clock, *hand; uint8_t *ref; uint8_t *const *pool, *const *host; unsigned long long *use; int *stat; int ecap, etot; };
 static_assert(eBYTES % 16 == 0, "an expert is fetched in units of 16 bytes");
 // --route-record <file>: every choice that asks the places for an expert, in order (layer * 512 + expert, -1 between
 // rounds of the layer), on the card while the text is written, to the file at the end: for simulating placements
 __device__ int *g_rrec = nullptr; __device__ unsigned long long g_rrec_n = 0, g_rrec_cap = 0;
-__device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn) {
+// mode 1 (--draft-skip, the drafter's layer): an expert without a place is not brought; it adds nothing to the draft
+// (weight 0, its pointer one with a place), as Basalt's drafter does: a draft only has to be likely, the window verifies it.
+// mode 2 (--place-clock): the place given up is the next from a hand around all places not used this round and not
+// touched since the hand last passed (a second chance), not the least recently used of all (a search of every place).
+__device__ int g_place_clock = 0;
+__device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn, int mode = 0) {
     if (g_rrec && threadIdx.x == 0) { const unsigned long long at = atomicAdd(&g_rrec_n, (unsigned long long)(N + 1)); if (at + N + 1 <= g_rrec_cap) { for (int n = 0; n < N; ++n) g_rrec[at + n] = li * mE + pix[n]; g_rrec[at + N] = -1; } }
     __shared__ int miss[mE], mlist[mE]; __shared__ unsigned long long wbest[mE / 32]; __shared__ uint32_t clk; __shared__ unsigned wmask[mE / 32];
     const int tid = threadIdx.x; int *place = t.place + (size_t)li * mE;
@@ -661,7 +666,7 @@ __device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, c
     __syncthreads();
     for (int n = tid; n < N; n += blockDim.x) {
         const int e = pix[n], pl = place[e]; atomicAdd(t.use + (size_t)li * mE + e, 1ull);
-        if (pl >= 0) t.used[pl] = clk; else miss[e] = 1;
+        if (pl >= 0) { t.used[pl] = clk; if (t.ref) t.ref[pl] = 1; } else if (!(mode & 1)) miss[e] = 1;
     }
     __syncthreads();
     const unsigned mk = __ballot_sync(0xffffffffu, miss[tid] != 0);   // the experts without a place, listed in the order of their index
@@ -670,6 +675,19 @@ __device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, c
     int M = 0, before = 0; for (int w = 0; w < mE / 32; ++w) { const int c = __popc(wmask[w]); M += c; if (w < (tid >> 5)) before += c; }
     if (miss[tid]) mlist[before + __popc(mk & ((1u << (tid & 31)) - 1u))] = tid;
     __syncthreads();
+    if (g_place_clock && t.ref) {                            // the hand: one thread, a place at a time
+        if (tid == 0) for (int m = 0; m < M; ++m) {
+            uint32_t h = *t.hand; int pl = -1;
+            for (int s = 0; s < 3 * t.etot; ++s) { const int c = (int)h; h = h + 1 == (uint32_t)t.etot ? 0 : h + 1;
+                if (t.used[c] == clk) continue; if (t.ref[c]) { t.ref[c] = 0; continue; } pl = c; break; }
+            if (pl < 0) { t.stat[0] = 1; break; }
+            *t.hand = h; const int e = mlist[m], old = t.owner[pl];
+            if (old >= 0) t.place[old] = -1;
+            t.owner[pl] = li * mE + e; t.used[pl] = clk; t.ref[pl] = 1; place[e] = pl;
+            fsrc[m] = t.host[li] + (size_t)e * eBYTES; fdst[m] = t.pool[pl / t.ecap] + (size_t)(pl % t.ecap) * eBYTES;
+        }
+        __syncthreads(); M = M;
+    } else
     for (int m = 0; m < M; ++m) {                            // M is the block's: every thread walks the same rounds
         unsigned long long b = ~0ull;
         for (int i = tid; i < t.etot; i += blockDim.x) { const unsigned long long k = ((unsigned long long)t.used[i] << 32) | (unsigned)i; b = k < b ? k : b; }
@@ -687,12 +705,13 @@ __device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, c
         __syncthreads();
     }
     if (tid == 0) { *fn = M; t.stat[1] += M; t.stat[2] += M > 0; t.stat[3] += N; }
-    for (int n = tid; n < N; n += blockDim.x) { const int pl = place[pix[n]]; ep[n / mEK].p[n % mEK] = t.pool[pl / t.ecap] + (size_t)(pl % t.ecap) * eBYTES; ep[n / mEK].w[n % mEK] = pw[n]; }
+    for (int n = tid; n < N; n += blockDim.x) { const int pl0 = place[pix[n]], pl = pl0 >= 0 ? pl0 : 0;   // mode 1: a place's expert, weighed 0
+        ep[n / mEK].p[n % mEK] = t.pool[pl / t.ecap] + (size_t)(pl % t.ecap) * eBYTES; ep[n / mEK].w[n % mEK] = pl0 >= 0 ? pw[n] : 0.0f; }
 }
 __global__ void k_place(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn) { place_core(t, li, pix, pw, N, ep, fsrc, fdst, fn); }
 // A token by itself: its choice and its places in one launch (a small launch costs about 5 us whatever it does).
-__global__ void k_pickplace(const float *lg, const float *bias, int *pix, float *pw, PlaceTab t, int li, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn) {
-    pick_core(lg, bias, pix, pw, 1); __syncthreads(); place_core(t, li, pix, pw, mEK, ep, fsrc, fdst, fn);
+__global__ void k_pickplace(const float *lg, const float *bias, int *pix, float *pw, PlaceTab t, int li, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn, int mode = 0) {
+    pick_core(lg, bias, pix, pw, 1); __syncthreads(); place_core(t, li, pix, pw, mEK, ep, fsrc, fdst, fn, mode);
 }
 // The listed experts, from memory of the host that the card sees into their places. Nothing listed: nothing read.
 // --fetch-skip (a measurement of time only, the text is wrong): the listed experts are not brought, their places keep what they held
@@ -1853,6 +1872,7 @@ struct Engine {
         std::vector<uint8_t *> hp(edev.begin(), edev.end()), pp(epool.begin(), epool.end());
         pt.place = card_from(pl); pt.owner = card_from(ow); pt.used = card_from(us); pt.clock = card_from(ck); pt.pool = card_from(pp); pt.host = card_from(hp);
         pt.use = card<unsigned long long>((size_t)nL * mE, true); pt.stat = card<int>(4, true); pt.ecap = ecap; pt.etot = etot;
+        pt.hand = card<uint32_t>(1, true); pt.ref = card<uint8_t>(etot, true);
         dfsrc = card<const uint8_t *>(mE); dfdst = card<uint8_t *>(mE); dfn = card<int>(1, true);
         card_on = card_side = true; fprintf(stderr, "m5: the card chooses, places and fetches the experts itself (%d places)\n", etot);
     }
@@ -2988,9 +3008,9 @@ struct Engine {
         k_addr<<<grid(nD), BT, 0, sm>>>(mx, u, nullptr, mres, nD, bf);           // r = x + attention
         k_rms<<<1, BT, 0, sm>>>(mx, mb.norm_s, shc, nD, eps, bf); k_rms<<<1, BT, 0, sm>>>(mres, mb.norm_f, y, nD, eps, bf);
         { MulSet m; madd(m, mb.gate, shc, drc, false); madd(m, mb.down, shc, z, true); mrun(m); }
-        k_pickplace<<<1, mE, 0, sm>>>(drc, mb.dbias, dpix, dpw, pt, mb.layer, dep, dfsrc, dfdst, dfn);
+        k_pickplace<<<1, mE, 0, sm>>>(drc, mb.dbias, dpix, dpw, pt, mb.layer, dep, dfsrc, dfdst, dfn, draft_skip ? 1 : 0);
         if (mtp_count) { CK(cudaMemcpyAsync(&mfn_h, dfn, sizeof(int), cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm)); ++mtp_steps; mtp_fetched += mfn_h; }
-        k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
+        if (!draft_skip) k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);   // --draft-skip lists nothing to bring
         if (act_quant) k_mxfp8<<<grid(mEL), BT, 0, sm>>>(z, zq, mEL); else CK(cudaMemcpyAsync(zq, z, mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
         dense(mb, y, shared); expert_products(1);
         k_rms<<<1, BT, 0, sm>>>(r, mb.rnorm, rn, mEL, eps, bf); mul(mb.up, rn, routed, true);
@@ -3101,6 +3121,7 @@ struct Engine {
         }
         head_best_copy(n, C); CK(cudaStreamSynchronize(sm));
     }
+    bool draft_skip = false;                                  // --draft-skip: the drafter's experts without a place add nothing (place_core mode 1)
     bool head_graph = true;                                   // --no-head-graph: launched one by one (s51: the same text, 0.05 ms less a round)
     std::map<int, std::map<int, cudaGraphExec_t>> hgx;
     void head_best_copy(int n, int C) {
@@ -3357,6 +3378,8 @@ int main(int argc, char **argv) {
         else if (a == "--bench-lin") bench_li = true;
         else if (a == "--bench-window") bench_win = true;
         else if (a == "--bench-fetch") bench_fe = true;
+        else if (a == "--draft-skip") e.draft_skip = true;
+        else if (a == "--place-clock") { const int one = 1; CK(cudaMemcpyToSymbol(g_place_clock, &one, sizeof one)); }
         else if (a == "--route-record" && i + 1 < argc) rrec_file = argv[++i];
         else if (a == "--fetch-skip") { const int one = 1; CK(cudaMemcpyToSymbol(g_fetch_skip, &one, sizeof one)); fprintf(stderr, "m5: --fetch-skip: no expert is brought to the card; a measurement of time only, the text is wrong\n"); }
         else if (a == "--no-rows-wait") e.rows_wait = false;
