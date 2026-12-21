@@ -928,6 +928,139 @@ __global__ void k_exp2(const EP *epp, const float *h, float *r) {
     r[row] = acc;
 }
 
+// --exp-v2 (step 1): k_exp1 and k_exp2 with every word of a thread loaded before any is used (the loads in flight
+// together, not one after another) and k_exp1's activations in shared memory. Each thread has the same words, in the
+// same order, and the sums are added in the same tree: the same bits.
+static_assert((mEL / 8) % ET == 0 && (mEH / 8) % 32 == 0 && mEL % 4 == 0, "a thread's words in whole steps");
+constexpr int NW1 = mEL / 8 / ET, NW2 = mEH / 8 / 32;
+__device__ __forceinline__ float exp1_act(lin_t a, int bf) {
+    const float tn = (float)tanh((double)((float)a / clampc));
+    float y = clampc * tn; y = y > 0 ? y : 0.0f; return bf16r(y * y, bf);
+}
+__device__ __forceinline__ float exp1_quant(float y, const float *v) {   // a group of 32 rows (as k_exp1)
+    float amax = 0;
+    for (int i = 0; i < 32; ++i) amax = fmaxf(amax, fabsf(v[i]));
+    if (!(amax > 0)) return 0;
+    const float pp = amax * bitsf(0x3b124925u);
+    int e; const float m = frexpf(pp, &e);
+    int ex = m > 0.5f ? e : e - 1;
+    ex = ex < -127 ? -127 : ex > 127 ? 127 : ex;
+    const float s = ldexpf(1.0f, ex);
+    return e4m3_rne(y / s) * s;
+}
+__global__ void k_exp1b(const EP *epp, const float *z, float *h, int bf, int aq) {
+    __shared__ float v[32]; __shared__ lin_t part[32][ET]; __shared__ float4 zs[mEL / 4];
+    const EP &ep = epp[blockIdx.y]; z += (size_t)blockIdx.y * mEL; h += (size_t)blockIdx.y * mEK * mEH;
+    const int k = blockIdx.x / (mEH / 32), row = threadIdx.x / ET, j = threadIdx.x % ET, r = (blockIdx.x % (mEH / 32)) * 32 + row;
+    const uint8_t *w = ep.p[k] + (size_t)r * (mEL / 2), *sc = ep.p[k] + e1c + (size_t)r * (mEL / 32);
+    uint32_t q[NW1]; uint8_t s8[NW1];
+#pragma unroll
+    for (int s = 0; s < NW1; ++s) { const int g = j + ET * s; q[s] = ((const uint32_t *)w)[g]; s8[s] = sc[g >> 2]; }
+    for (int i = threadIdx.x; i < mEL / 4; i += blockDim.x) zs[i] = ((const float4 *)z)[i];
+    __syncthreads();
+    lin_t a = 0;
+#pragma unroll
+    for (int s = 0; s < NW1; ++s) { const int g = j + ET * s; a = fp4_word(a, q[s], e8m0_val(s8[s]), zs + 2 * g); }
+    part[row][j] = a;
+    __syncthreads();
+    float y = 0;
+    if (j == 0) { a = 0; for (int i = 0; i < ET; ++i) a += part[row][i]; y = exp1_act(a, bf); v[row] = y; }
+    __syncthreads();
+    if (j) return;
+    if (aq) y = exp1_quant(y, v);
+    h[(size_t)k * mEH + r] = y;
+}
+__global__ void k_exp2b(const EP *epp, const float *h, float *r) {
+    const EP &ep = epp[blockIdx.y]; h += (size_t)blockIdx.y * mEK * mEH; r += (size_t)blockIdx.y * mEL;
+    __shared__ float part[mEK];
+    const int row = blockIdx.x, k = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const uint8_t *w = ep.p[k] + e1c + e1s + (size_t)row * (mEH / 2), *sc = ep.p[k] + e1c + e1s + e2c + (size_t)row * (mEH / 32);
+    const float4 *x = (const float4 *)(h + (size_t)k * mEH);
+    uint32_t q[NW2]; uint8_t s8[NW2];
+#pragma unroll
+    for (int s = 0; s < NW2; ++s) { const int g = lane + 32 * s; q[s] = ((const uint32_t *)w)[g]; s8[s] = sc[g >> 2]; }
+    lin_t a = 0;
+#pragma unroll
+    for (int s = 0; s < NW2; ++s) { const int g = lane + 32 * s; a = fp4_word(a, q[s], e8m0_val(s8[s]), x + 2 * g); }
+    a = warp_sum(a);
+    if (lane == 0) part[k] = (float)a;
+    __syncthreads();
+    if (threadIdx.x) return;
+    float acc = 0;
+    for (int i = 0; i < mEK; ++i) acc = acc + part[i] * ep.w[i];
+    r[row] = acc;
+}
+// --exp-group (step 2): the window's P positions' choices grouped by expert (k_plan: an expert is its place, the
+// first to choose it first), and each expert's words read once for every position that chose it: k_exp1g a block a
+// tile of 32 rows of an expert, k_exp2g a block a latent row and a warp an expert. Each position's sums have the
+// words, the order and the tree they had in k_exp1b and k_exp2b: the same bits.
+constexpr int GP = 8;
+struct GPlan { const uint8_t *up[GP * mEK]; int n[GP * mEK]; int8_t pp[GP * mEK][GP], kk[GP * mEK][GP]; int nu; };
+__global__ void k_plan(const EP *ep, int P, GPlan *g) {
+    if (threadIdx.x) return;
+    int nu = 0;
+    for (int p = 0; p < P; ++p) for (int k = 0; k < mEK; ++k) {
+        const uint8_t *a = ep[p].p[k]; int u = 0; while (u < nu && g->up[u] != a) ++u;
+        if (u == nu) { g->up[u] = a; g->n[u] = 0; ++nu; }
+        const int i = g->n[u]++; g->pp[u][i] = (int8_t)p; g->kk[u][i] = (int8_t)k;
+    }
+    g->nu = nu;
+}
+__global__ void k_exp1g(const GPlan *g, const float *z, float *h, int bf, int aq) {
+    __shared__ float v[32]; __shared__ lin_t part[32][ET]; __shared__ float4 zs[GP][mEL / 4];
+    const int u = blockIdx.x / (mEH / 32); if (u >= g->nu) return;
+    const int n = g->n[u], row = threadIdx.x / ET, j = threadIdx.x % ET, r = (blockIdx.x % (mEH / 32)) * 32 + row;
+    const uint8_t *e = g->up[u], *w = e + (size_t)r * (mEL / 2), *sc = e + e1c + (size_t)r * (mEL / 32);
+    uint32_t q[NW1]; uint8_t s8[NW1];
+#pragma unroll
+    for (int s = 0; s < NW1; ++s) { const int gw = j + ET * s; q[s] = ((const uint32_t *)w)[gw]; s8[s] = sc[gw >> 2]; }
+    for (int i = 0; i < n; ++i) for (int t = threadIdx.x; t < mEL / 4; t += blockDim.x) zs[i][t] = ((const float4 *)(z + (size_t)g->pp[u][i] * mEL))[t];
+    __syncthreads();
+    lin_t a[GP];
+#pragma unroll
+    for (int i = 0; i < GP; ++i) a[i] = 0;
+#pragma unroll
+    for (int s = 0; s < NW1; ++s) {
+        const int gw = j + ET * s; const float scv = e8m0_val(s8[s]);
+#pragma unroll
+        for (int i = 0; i < GP; ++i) if (i < n) a[i] = fp4_word(a[i], q[s], scv, zs[i] + 2 * gw);
+    }
+    for (int i = 0; i < n; ++i) {                            // a position at a time, the steps of k_exp1b
+        part[row][j] = a[i];
+        __syncthreads();
+        float y = 0;
+        if (j == 0) { lin_t b = 0; for (int t = 0; t < ET; ++t) b += part[row][t]; y = exp1_act(b, bf); v[row] = y; }
+        __syncthreads();
+        if (j == 0) { if (aq) y = exp1_quant(y, v); h[(size_t)g->pp[u][i] * mEK * mEH + (size_t)g->kk[u][i] * mEH + r] = y; }
+        __syncthreads();
+    }
+}
+__global__ void k_exp2g(const EP *epp, const GPlan *g, int P, const float *h, float *r) {
+    __shared__ float part[GP][mEK];
+    const int row = blockIdx.x, wp = threadIdx.x >> 5, nw = blockDim.x >> 5, lane = threadIdx.x & 31, nu = g->nu;
+    for (int u = wp; u < nu; u += nw) {
+        const uint8_t *e = g->up[u], *w = e + e1c + e1s + (size_t)row * (mEH / 2), *sc = e + e1c + e1s + e2c + (size_t)row * (mEH / 32);
+        uint32_t q[NW2]; uint8_t s8[NW2];
+#pragma unroll
+        for (int s = 0; s < NW2; ++s) { const int gw = lane + 32 * s; q[s] = ((const uint32_t *)w)[gw]; s8[s] = sc[gw >> 2]; }
+        const int n = g->n[u];
+        for (int i = 0; i < n; ++i) {
+            const int p = g->pp[u][i], k = g->kk[u][i];
+            const float4 *x = (const float4 *)(h + (size_t)p * mEK * mEH + (size_t)k * mEH);
+            lin_t a = 0;
+#pragma unroll
+            for (int s = 0; s < NW2; ++s) { const int gw = lane + 32 * s; a = fp4_word(a, q[s], e8m0_val(s8[s]), x + 2 * gw); }
+            a = warp_sum(a);
+            if (lane == 0) part[p][k] = (float)a;
+        }
+    }
+    __syncthreads();
+    if ((int)threadIdx.x >= P) return;
+    const int p = threadIdx.x; float acc = 0;
+    for (int i = 0; i < mEK; ++i) acc = acc + part[p][i] * epp[p].w[i];
+    r[(size_t)p * mEL + row] = acc;
+}
+
 // THE SAME TWO PRODUCTS FOR 2 TO SP POSITIONS, AN EXPERT READ ONCE. Neighbouring positions choose many of the same
 // experts. The blocks are those of k_exp1 and k_exp2, a set a position; the work on an expert is done by the first
 // position that chose it, for all that did, and the others' blocks or warps end at once. Equal experts have equal places.
@@ -2010,7 +2143,7 @@ struct Engine {
         qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(W * iD); iwb = card<float>(iH); ilog = card<float>(ctx + 4);   // read four at a time
         ihist = card<int>((size_t)grid(ctx, ISEG) * 3 * IBIN); isel = card<ISel>(3);
         rl = card<float>(mE); z = card<float>(W * mEL); zq = card<float>(W * mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(W * mEL); rn = card<float>(W * mEL);
-        routed = card<float>(W * nD); shared = card<float>(W * nD); hf = card<float>(W * nD); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>(W * mEK * mEH); dep = card<EP>(W); epart = card<float>((size_t)SP * mEL * mEK); dpos = card<int>(1, true);
+        routed = card<float>(W * nD); shared = card<float>(W * nD); hf = card<float>(W * nD); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>(W * mEK * mEH); dep = card<EP>(W); gplan = card<GPlan>(1, true); epart = card<float>((size_t)SP * mEL * mEK); dpos = card<int>(1, true);
         { void *h = nullptr, *d = nullptr; const size_t rb = (W * mE * sizeof(float) + 63) / 64 * 64, eb = W * 128;   // a batch's router logits and tables
           CK(cudaHostAlloc(&h, rb + eb + 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
           hrl = (float *)h; drl = (float *)d; hep = (EP *)((uint8_t *)h + rb); dhep = (EP *)((uint8_t *)d + rb);
@@ -2340,9 +2473,21 @@ struct Engine {
             k_exp1s<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dep, P, zq, ehall, bf, act_quant);
             k_exp2s<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dep, P, ehall, epart);
             k_exp2w<<<dim3(grid(mEL), P), BT, 0, sm>>>(dep, epart, r);
+        } else exps(dep, P);
+    }
+    // the routed experts' two products for P positions from the table d (zq -> ehall -> r): --exp-group, --exp-v2 or as before
+    int exp_mode = 0; GPlan *gplan = nullptr;
+    void exps(const EP *d, int P) {
+        if (exp_mode == 2 && P <= GP) {
+            k_plan<<<1, 32, 0, sm>>>(d, P, gplan);
+            k_exp1g<<<P * mEK * (mEH / 32), 32 * ET, 0, sm>>>(gplan, zq, ehall, bf, act_quant);
+            k_exp2g<<<mEL, 32 * std::min(P * mEK, 32), 0, sm>>>(d, gplan, P, ehall, r);
+        } else if (exp_mode >= 1) {
+            k_exp1b<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(d, zq, ehall, bf, act_quant);
+            k_exp2b<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(d, ehall, r);
         } else {
-            k_exp1<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant);
-            k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dep, ehall, r);
+            k_exp1<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(d, zq, ehall, bf, act_quant);
+            k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(d, ehall, r);
         }
     }
     void experts_fork_b(Block &B, int P) {                   // experts_fork for P positions
@@ -2375,8 +2520,7 @@ struct Engine {
         std::swap(sm, side); std::swap(tq, tq2);             // what follows is issued on the side
         if (side_pick) k_pickplace<<<1, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, pt, B.layer, dep, dfsrc, dfdst, dfn);
         k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
-        k_exp1<<<mEK * (mEH / 32), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant);
-        k_exp2<<<mEL, 32 * mEK, 0, sm>>>(dep, ehall, r);
+        exps(dep, 1);
         k_rms<<<1, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);
         mul(B.up, rn, routed, true);
         std::swap(sm, side); std::swap(tq, tq2);
@@ -2446,10 +2590,8 @@ struct Engine {
         tk(T_BRING);
         if (gopen()) {
             k_table<<<1, 32, 0, sm>>>(dhep, dep);
-            k_exp1<<<mEK * (mEH / 32), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant);   // the hidden activations are quantised again before w2
-            tk(T_EXPERT);
-            k_exp2<<<mEL, 32 * mEK, 0, sm>>>(dep, ehall, r);
-            tk(T_EXPERT2);
+            exps(dep, 1);                                    // the hidden activations are quantised again before w2
+            tk(T_EXPERT); tk(T_EXPERT2);
             k_rms<<<1, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);   // rounds its input to BF16 first, as the reference rounds the sum
             mul(B.up, rn, routed, true); tk(T_ROUTE);
             k_add<<<grid(nD), BT, 0, sm>>>(routed, shared, u2, nD);  // added in float32, rounded only by the write
@@ -2580,8 +2722,7 @@ struct Engine {
         tok_miss += emiss != miss0; tk(T_BRING);
         if (gopen()) {
             k_table<<<P, 32, 0, sm>>>(dhep, dep);
-            k_exp1<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant); tk(T_EXPERT);
-            k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dep, ehall, r); tk(T_EXPERT2);
+            exps(dep, P); tk(T_EXPERT); tk(T_EXPERT2);
             k_rms<<<P, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);
             mulb(B.up, rn, routed, true, P);
             k_add<<<grid((size_t)P * nD), BT, 0, sm>>>(routed, shared, u2, P * nD);
@@ -2895,7 +3036,12 @@ struct Engine {
             bench1("cold: experts, first product", 1, cold, [&] { for (int i = 0; i < ne; ++i) k_exp1<<<mEK * (mEH / 32), 32 * ET, 0, sm>>>(d + i, zq, ehall, bf, act_quant); });
             bench1("cold: experts, second product", 1, cold, [&] { for (int i = 0; i < ne; ++i) k_exp2<<<mEL, 32 * mEK, 0, sm>>>(d + i, ehall, r); });
             fprintf(stderr, "m5: bench cold experts: the floor from bytes at 1.70 TB/s, 1 position: %.1f us a layer (%.1f MB)\n", mEK * eBYTES / 1.70e6, mEK * eBYTES / 1e6);
-            for (int P : {2, 4}) for (int same = 0; same < 2; ++same) {   // P positions a layer: each its own ten experts, or all the first's
+            {   // the activations of up to GP positions: values of either sign, so that the three forms are compared on real sums
+                std::vector<float> hz((size_t)W * mEL); uint32_t q = 4242u;
+                for (float &f : hz) { q = q * 1664525u + 1013904223u; f = ((int)(q >> 8) - (1 << 23)) * 2e-7f; }
+                CK(cudaMemcpy(zq, hz.data(), hz.size() * 4, cudaMemcpyHostToDevice));
+            }
+            for (int P : {1, 2, 4}) for (int same = 0; same < 2; ++same) {   // P positions a layer: each its own ten experts, or all the first's
                 std::vector<EP> ev; int nl = 0;
                 for (Block &B : blocks) if (B.ffn == 2) {
                     std::vector<EP> one(P); int k = 0, p = 0;
@@ -2904,17 +3050,26 @@ struct Engine {
                     if (same) for (int q = 1; q < P; ++q) one[q] = one[0];
                     ev.insert(ev.end(), one.begin(), one.end()); ++nl;
                 }
-                if (!nl) continue;
+                if (!nl || (P == 1 && same)) continue;
                 EP *dv = card<EP>(ev.size()); CK(cudaMemcpy(dv, ev.data(), ev.size() * sizeof(EP), cudaMemcpyHostToDevice));
+                {   // the bits: --exp-v2 and --exp-group against the kernels as before, on the first layer's table
+                    const int keep = exp_mode; std::vector<uint32_t> h0((size_t)P * mEK * mEH), r0((size_t)P * mEL), h1(h0.size()), r1(r0.size()); long long off[3] = {0, 0, 0};
+                    for (int m = 0; m < 3; ++m) {
+                        CK(cudaMemset(ehall, 0, h0.size() * 4)); CK(cudaMemset(r, 0, r0.size() * 4)); exp_mode = m; exps(dv, P); CK(cudaStreamSynchronize(sm));
+                        CK(cudaMemcpy(m ? h1.data() : h0.data(), ehall, h0.size() * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(m ? r1.data() : r0.data(), r, r0.size() * 4, cudaMemcpyDeviceToHost));
+                        if (m) { for (size_t i = 0; i < h0.size(); ++i) off[m] += h0[i] != h1[i]; for (size_t i = 0; i < r0.size(); ++i) off[m] += r0[i] != r1[i]; }
+                    }
+                    exp_mode = keep; long long nz = 0; for (uint32_t b : r0) nz += (b & 0x7fffffffu) != 0;
+                    fprintf(stderr, "m5: experts' bits, %d positions, %s: --exp-v2 %lld values differ, --exp-group %lld (of %zu; %lld sums not zero)\n", P, same ? "the same ten" : "ten each", off[1], off[2], h0.size() + r0.size(), nz);
+                }
                 const double mb = (same ? 1 : P) * mEK * eBYTES / 1e6; char nm[96]; double t = 0;
                 fprintf(stderr, "m5: bench cold experts, %d positions, %s, %d layers: the floor %.1f us a layer (%.1f MB)\n", P, same ? "the same ten" : "ten each", nl, mb / 1.70, mb);
-                snprintf(nm, sizeof nm, "cold: P%d %s, first", P, same ? "same" : "each"); bench1(nm, 1, t, [&] { for (int i = 0; i < nl; ++i) k_exp1<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dv + (size_t)i * P, zq, ehall, bf, act_quant); });
-                snprintf(nm, sizeof nm, "cold: P%d %s, second", P, same ? "same" : "each"); bench1(nm, 1, t, [&] { for (int i = 0; i < nl; ++i) k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dv + (size_t)i * P, ehall, r); });
-                if (epart && P <= SP) {
-                    snprintf(nm, sizeof nm, "cold: P%d %s, shared, three", P, same ? "same" : "each");
-                    bench1(nm, 1, t, [&] { for (int i = 0; i < nl; ++i) { EP *q = dv + (size_t)i * P;
-                        k_exp1s<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(q, P, zq, ehall, bf, act_quant); k_exp2s<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(q, P, ehall, epart); k_exp2w<<<dim3(grid(mEL), P), BT, 0, sm>>>(q, epart, r); } });
+                const int keep = exp_mode; const char *mn[3] = {"as before", "--exp-v2", "--exp-group"};
+                for (int m = 0; m < 3; ++m) {
+                    exp_mode = m; snprintf(nm, sizeof nm, "cold: P%d %s, %s", P, same ? "same" : "each", mn[m]);
+                    bench1(nm, 1, t, [&] { for (int i = 0; i < nl; ++i) exps(dv + (size_t)i * P, P); });
                 }
+                exp_mode = keep;
             }
         }
         bench1("head", 1, tot, [&] { headmul(hf); });
@@ -3422,6 +3577,8 @@ int main(int argc, char **argv) {
         if (a == "--place-clock") { e.place_clock = true; continue; }
         if (a == "--mtp-graph") { e.mtp_graph = true; continue; }
         if (a == "--pick-warp") { e.pick_warp_on = true; continue; }
+        if (a == "--exp-v2") { e.exp_mode = std::max(e.exp_mode, 1); continue; }
+        if (a == "--exp-group") { e.exp_mode = 2; continue; }
         if (a == "--ids" && i + 1 < argc) {                  // ids, or @<file of ids>
             std::string ids = argv[++i]; if (!ids.empty() && ids[0] == '@') { std::ifstream f(ids.substr(1)); ids.assign(std::istreambuf_iterator<char>(f), {}); }
             for (char *p = strtok(&ids[0], ", \r\n\t"); p; p = strtok(nullptr, ", \r\n\t")) prompt.push_back(atoi(p)); }
