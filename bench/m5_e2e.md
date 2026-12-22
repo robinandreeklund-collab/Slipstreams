@@ -978,3 +978,24 @@ Med 1769 platser fick B plats med 8192 rader i en del i båda lägena. A behövd
 | 16-b | 948,6 | 970,9 | 1432,1 | 67,2 | 154,7 | 15612 | 1943 / 6,49 |
 
 Båda 8192-läsningarna rymdes i en del i alla åtta processer. Loggarna visar ordinarie gräns för lån även i B. Tidsskillnaderna kan därför inte tillskrivas ett större lån. Vinsten på 41 % i föregående test gäller den mindre cachen. Behåll tillvalet.
+
+### Redigering vid cachegränsen
+
+`-Mode wideedit` och `-Mode wideeditauto` kör fast och adaptiv MTP i motsatt ordning med samma binär. B lägger till `M5_WIDE_EDIT=1` till A:s `M5_WIDE_TAIL=1` med aktiverad prefix- och grencache. Sparat tillstånd täcker hela grupper om åtta. B jämför alla token fram till gränsen och läser om allt efter den när minst en ny hel grupp kan behandlas. Qwen4 jämför också hela den sparade nyckeln i Keep4. Mistrals gruppgräns och återanslutning av utkastaren är modellspecifika.
+
+200/200 HTTP-anrop inklusive uppvärmning matchade för indata, första logiter, utdata-ID, svarskanaler, längd och stopp. Utkasten matchade med fast MTP. Ändringar i det sparade prefixet gav noll återanvändning. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/wide-edit-boundary.json).
+
+Medel över 16 riktade ändringar per rad, åtta per MTP-läge. De ersätter 1–7 token efter gränsen och förlänger indata. Första data och slut mäts vid HTTP-klienten, svaren begränsas till 32 token. Toppminne gäller hela serien på RTX 5090.
+
+| Profil | Starthistorik | Första data ms | Slut ms | Token/s | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---|
+| full-a | 384 | 330,6 | 534,4 | 153,2 | 30060 | 6438 / 21,52 |
+| full-a | 8192 | 670,3 | 889,0 | 144,0 | 30060 | 6438 / 21,52 |
+| full-b | 384 | 91,0 | 297,2 | 151,1 | 30061 | 6438 / 21,52 |
+| full-b | 8192 | 105,7 | 319,1 | 146,3 | 30061 | 6438 / 21,52 |
+| 16-a | 384 | 605,1 | 1007,2 | 77,3 | 15177 | 1769 / 5,91 |
+| 16-a | 8192 | 3215,0 | 3616,3 | 77,4 | 15177 | 1769 / 5,91 |
+| 16-b | 384 | 185,0 | 592,7 | 76,4 | 15179 | 1769 / 5,91 |
+| 16-b | 8192 | 200,3 | 603,4 | 77,2 | 15179 | 1769 / 5,91 |
+
+Alla 64 par gav både första data och slut tidigare med B. Vid 16 GB delades flera omläsningar av den långa historiken upp i fem delar med 1769 platser. Referensen använder varken utökat lån eller mindre GDP-grupper. Resultatet gäller dessa riktade redigeringar. Frekvensen i vanlig chatt är ännu inte mätt.

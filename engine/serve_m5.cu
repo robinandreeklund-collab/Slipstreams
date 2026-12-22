@@ -70,6 +70,7 @@ struct Server5 {
             if (limit && !strcmp(limit, "1024")) return 1024;
             return 256;
         }();
+        const bool edit_tail = getenv("M5_WIDE_EDIT") && !strcmp(getenv("M5_WIDE_EDIT"), "1");
         const bool append_tail = getenv("M5_WIDE_TAIL") && !strcmp(getenv("M5_WIDE_TAIL"), "1");
         const bool append_groups = getenv("M5_WIDE_APPEND") && !strcmp(getenv("M5_WIDE_APPEND"), "1");
         const bool append16 = getenv("M5_WIDE_APPEND16") && !strcmp(getenv("M5_WIDE_APPEND16"), "1");
@@ -508,11 +509,16 @@ struct Server5 {
             const size_t boundary = repeat_cache.wide ? repeat_cache.ids.size() : repeat_cache.anchor_pos;
             const bool tail_ok = save && boundary && boundary % 8 == 0 && boundary <= repeat_cache.ids.size() &&
                 length >= boundary + 8 && length < boundary + repeat_cache.wide_limit + 8 && (repeat_cache.wide || repeat_cache.wide_anchor);
+            // The saved state ends before the 1..7 trailing rows. append_spec
+            // rejoins the draft at boundary - 1 and overwrites the entire suffix.
+            const bool edit_tail = tail_ok && repeat_cache.edit_tail && repeat_cache.branch_enabled &&
+                !repeat_cache.wide && repeat_cache.ids.size() - boundary < 8;
             if (!repeat && !short_prompt && repeat_cache.append_enabled &&
                 (tail_ok || (repeat_cache.wide &&
                     ((repeat_cache.append_groups && length % 8 == 0 && length <= repeat_cache.ids.size()+256) ||
                      (repeat_cache.append16 && length == repeat_cache.ids.size()+16)))) &&
-                repeat_cache.prefix_of(job->prompt)) {
+                (edit_tail ? std::equal(repeat_cache.ids.begin(), repeat_cache.ids.begin() + boundary, job->prompt.begin())
+                           : repeat_cache.prefix_of(job->prompt))) {
                 if (repeat_cache.wide) repeat_cache.restore(e);
                 else repeat_cache.restore_anchor(e);
                 const int start = e.n_seen;

@@ -46,7 +46,7 @@ def main():
     if mode=='tailswitchauto': edge='tailswitch'
     decode = bool(edge) or mode == 'taildecode'
     sweep = decode or mode == 'tailwidth'
-    fixed = (sweep and mode!='tailswitchauto') or mode in ('widecheck','widechain','wideodd','wideedge','widepieces','widecap','widehalf','tailfixed','bonusfixed','bonusfixedrev')
+    fixed = (sweep and mode!='tailswitchauto') or mode in ('widecheck','widechain','wideodd','wideedit','wideedge','widepieces','widecap','widehalf','tailfixed','bonusfixed','bonusfixedrev')
     adaptive = mode == 'tailadaptive'
     long75 = mode == 'tail512'
     medium = mode if mode in ('tailmedium','tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus') else None
@@ -54,7 +54,7 @@ def main():
     if mode in ('tailpauserev','tailcostrev','tailbonusrev'): medium=mode[:-3]
     mixed = mode in ('bonusmix','bonusmixrev','bonusfixed','bonusfixedrev')
     if mixed: medium='bonusmix'
-    if mode in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'): medium=mode
+    if mode in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedit','wideeditauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'): medium=mode
     if mode in ('anchorchat','anchorchatrev','anchordeep','anchordeeprev','wideturn','wideturnrev','widelimit','widelimitrev'): medium=mode.removesuffix('rev')
     chat75 = mode == 'tailchat75'
     tail = sweep or fixed or adaptive or chat75 or long75 or medium or mode == 'tailvisible'
@@ -66,7 +66,7 @@ def main():
     if medium in ('anchorchat','anchordeep','anchorcross'):
         labels=['full-cold','16-cold','16-a','full-a','full-b','16-b']
         if mode.endswith('rev'): labels.reverse()
-    if mode in ('widelimitrev','wideturnrev','widehalfauto','widecapauto','widepiecesauto','wideedgeauto','wideoddauto','wideauto','tailvalidate','tailswitchauto','tail512','tailpauserev','tailcostrev','tailbonusrev','bonusmixrev','bonusfixedrev'): labels.reverse()
+    if mode in ('widelimitrev','wideturnrev','widehalfauto','widecapauto','widepiecesauto','wideedgeauto','wideeditauto','wideoddauto','wideauto','tailvalidate','tailswitchauto','tail512','tailpauserev','tailcostrev','tailbonusrev','bonusmixrev','bonusfixedrev'): labels.reverse()
     if mode=='browser': ui['fixture'](ROOT,SOURCE)
     shutil.copyfile(SOURCE.parent/'ref/use.bin',ROOT/'use.bin')
     paths=[binary,ROOT/'use.bin',Path('ui/app.js'),Path('bench/m5_e2e.py'),Path('bench/m5_browser.py'),Path('bench/m5_e2e_run.py')]
@@ -76,7 +76,7 @@ def main():
     if mode=='vram': paths.extend(SOURCE.parent/'prompts'/(case+'.ids') for case in ('conv','prose','struct','L32'))
     if dual_profile: paths.append(Path('bench/m5_vram.py'))
     if mode in ('tailreplay','tailbonuscheck'): paths.append(Path('bench/m5_decode_replay.py'))
-    if sweep or mode in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'): paths.append(SOURCE.parent/'prompts/L32.ids')
+    if sweep or mode in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedit','wideeditauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'): paths.append(SOURCE.parent/'prompts/L32.ids')
     elif tail and medium not in ('wideturn','widelimit'): paths.append(vram['tail_questions'](fixed or adaptive or chat75,medium))
     meta=dict(mode=mode,variant=variant,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
@@ -229,7 +229,7 @@ def main():
                         pending.insert(0,label)
                         continue
                 if tail:
-                    if mode in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'): vram['run_anchor'](ROOT,SOURCE,label,api,labels,mode)
+                    if mode in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedit','wideeditauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'): vram['run_anchor'](ROOT,SOURCE,label,api,labels,mode)
                     elif sweep: vram['run_widths'](ROOT,SOURCE,label,api,labels,decode,edge)
                     else: vram['run_tail'](ROOT,label,api,labels,fixed,adaptive,chat75,long75,medium)
                 elif mode=='vram':
