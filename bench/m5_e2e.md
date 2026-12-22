@@ -621,3 +621,20 @@ Kör `-Mode anchorchat` för [kontrollfrågor](measurements/m5-2026-12-21/codex-
 | 16 GB | B | 88,5 | 120,8 | 316,0 | 329,1 | 15169 | 1769 / 5,91 |
 
 B gav tidigare synlig text i 24/24 par mot A. Frågorna ändrar sista delen av samma meddelande. Resultatet gäller denna typ av redigering. Kontrollera även växling över 128 token och mellan olika samtal innan aktivering som standard.
+
+### Samtalsbyten och gränsen vid 128 token
+
+Kör `-Mode anchorcross -Binary <sökväg>`. [114/114 matchande signaturer](measurements/m5-2026-12-21/codex-longtail/anchor-cross.json) mot kall promptinläsning. Varje anrop använde en sekvens av token från L32 och genererade 32 token. Samma fråga före samtalsbytet, efter återgång och vid upprepning gav identiska signaturer. Efter återgång lästes frågan om, vid direkt upprepning återanvändes alla 106 token. Schemat 127 → 128 → 129 → 127 gav 0, 128 och 0 återanvända token vid de tre övergångarna. En förgrening vid 256 följd av en vid 128 återställde rätt tillstånd för båda.
+
+Medel på de fem fallen per arm där B återanvände 96 token och A 64. Kall avser avstängd promptcache. Toppminne gäller hela armen. En körordning på RTX 5090.
+
+| Profil | Cache | Token/s | Första data ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---|
+| Full | Kall | 159,6 | 494,0 | 694,4 | 29973 | 6438 / 21,52 |
+| Full | A | 166,6 | 152,0 | 341,7 | 30067 | 6438 / 21,52 |
+| Full | B | 172,2 | 83,1 | 266,4 | 30064 | 6438 / 21,52 |
+| 16 GB | Kall | 93,8 | 947,6 | 1310,3 | 15090 | 1769 / 5,91 |
+| 16 GB | A | 93,6 | 480,4 | 840,5 | 15281 | 1769 / 5,91 |
+| 16 GB | B | 93,0 | 201,8 | 564,7 | 15264 | 1769 / 5,91 |
+
+Tidigare första data i alla tio par. Behåll tillvalet medan längre redigeringar utvärderas. Qwen4 väljer mellan sparade tillstånd i Keep4. Kontrollera Mistrals verkliga träfflängder vid redigering i mitten av ett längre samtal innan fler kontrollpunkter reserveras.

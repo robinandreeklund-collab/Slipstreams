@@ -59,7 +59,7 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, cha
         flags.extend(['--spec-fixed', '1'])
     if fixed or adaptive:
         flags.extend(['--copy-min', '0'])
-    if chat75 in ('shortanchor','anchorchat','anchordeep'):
+    if chat75 in ('shortanchor','anchorcross','anchorchat','anchordeep'):
         if label.endswith('-cold'):
             for key in ('M5_REPEAT_CACHE','M5_APPEND_CACHE','M5_PREFIX_ANCHOR','M5_BRANCH_CACHE','M5_TWO_ANCHORS'):
                 env.pop(key,None)
@@ -204,7 +204,32 @@ def width_cases(edge=False):
             yield f'{start}-{width}', start, width
 
 
-def anchor_cases():
+def anchor_cases(mode='shortanchor'):
+    if mode == 'anchorcross':
+        # Rebuild the previous conversation after a switch, using the same IDs.
+        for name,size,prefix,a,b in (
+            ('warm',25,0,0,0),
+            ('base',64,0,0,0),
+            ('extend',109,64,64,64),
+            ('deep',127,96,64,96),
+            ('to128',128,127,0,0),
+            ('to129',129,128,128,128),
+            ('to127',127,127,0,0),
+            ('deep2',118,96,64,96),
+            ('large',265,118,0,0),
+            ('branch256',270,256,256,256),
+            ('branch128',150,128,128,128),
+            ('back',127,127,0,0),
+            ('save',106,96,64,96),
+            ('switch',106,0,0,0),
+            ('other',110,96,64,96),
+            ('return',106,0,0,0),
+            ('repeat',106,106,106,106),
+            ('before',104,63,0,0),
+            ('after',107,96,64,96),
+        ):
+            yield name,12000,size,prefix,a,b
+        return
     # name, source index, total width, common prefix, stock hit, extended hit
     yield 'warm', 100, 25, 0, 0, 0
     for start, first in ((1600, 32), (7400, 64)):
@@ -224,25 +249,36 @@ def anchor_cases():
             yield f'{first}-{name}', start, size, prefix, a, b
 
 
-def run_anchor(root, source, label, api, labels):
+def expected_anchor(label,a,b):
+    if label.endswith('-cold'):
+        return 0
+    return b if label.endswith('-b') else a
+
+
+def run_anchor(root, source, label, api, labels, mode='shortanchor'):
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
-    cases = list(anchor_cases())
+    cases = list(anchor_cases(mode))
+    saved = None
     prompt = []
     for i,(name,start,size,prefix,a,b) in enumerate(cases,1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
             raise RuntimeError('Chat reserved')
         old = prompt
         j = start+i*157
-        if not prefix:
+        if name == 'return':
+            prompt = saved
+        elif not prefix:
             prompt = [ids[0]] + ids[j:j+size-1]
         else:
             while prefix < len(old) and ids[j] == old[prefix]:
                 j += 1
             prompt = old[:prefix] + ids[j:j+size-prefix]
+        if name == 'save':
+            saved = prompt.copy()
         r = api['request'](dict(prompt=prompt,max_tokens=32))
         u = r['usage']
         cached = u['prompt_tokens_details']['cached_tokens']
-        if u['prompt_tokens']!=size or cached!=(b if label.endswith('-b') else a):
+        if u['prompt_tokens']!=size or cached!=expected_anchor(label,a,b):
             raise ValueError(f'{label} {name} unexpected length or cache hit {cached}')
         with (root/(label+'.jsonl')).open('a') as log:
             print(json.dumps(dict(r,case=name)),file=log)
@@ -319,8 +355,8 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
         results=rows(label+'.jsonl')
         if tail:
             check_capacity(log, label)
-            if medium == 'shortanchor':
-                names = [c[0] for c in anchor_cases()]
+            if medium in ('shortanchor','anchorcross'):
+                names = [c[0] for c in anchor_cases(medium)]
             elif sweep:
                 names = [name for name, _, _ in width_cases(edge)]
             else:
@@ -328,7 +364,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             flag = '--short-tail-75' if chat75 or long75 or medium or edge == 'tailswitch' else '--short-tail'
-            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix','shortanchor','anchorchat','anchordeep') else []):
+            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix','shortanchor','anchorcross','anchorchat','anchordeep') else []):
                 raise ValueError('Unexpected tail flag')
             if medium=='tailcost' and arm['flags'].count('--mtp-full-cost') != int(label.endswith('-b')):
                 raise ValueError('Unexpected MTP history cost flag')
@@ -342,10 +378,10 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if medium == 'bonusmix' and arm['flags'][-4:] != ['--spec-fixed','1','--copy-min','0']:
                     raise ValueError('Expected fixed one-draft schedule without copying')
                 check_windows(log, label, results, window_refs)
-            if medium == 'shortanchor':
-                for r, (_,_,size,_,a,b) in zip(results,anchor_cases()):
+            if medium in ('shortanchor','anchorcross'):
+                for r, (_,_,size,_,a,b) in zip(results,anchor_cases(medium)):
                     u=r['usage']
-                    if u['prompt_tokens']!=size or u['prompt_tokens_details']['cached_tokens']!=(b if label.endswith('-b') else a):
+                    if u['prompt_tokens']!=size or u['prompt_tokens_details']['cached_tokens']!=expected_anchor(label,a,b):
                         raise ValueError('Short checkpoint mismatch')
             elif medium in ('anchorchat','anchordeep'):
                 for r in results:
@@ -380,7 +416,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                                visible_engine_ms=e['emitted'][mid['token']-1])
             if medium in ('anchorchat','anchordeep'):
                 out[-1]['prompt_tokens']=u['prompt_tokens']
-            if medium in ('bonusmix','shortanchor','anchorchat','anchordeep'):
+            if medium in ('bonusmix','shortanchor','anchorcross','anchorchat','anchordeep'):
                 out[-1].update(rounds=e['rounds'],fetch_bytes=e['fetch']['fetch_bytes'])
             if medium in ('taillayers','tailbonus','bonusmix'):
                 active = medium in ('tailbonus','bonusmix') or json.loads((root/'manifest.json').read_text())['mode']=='tailbonuscheck'
@@ -426,6 +462,9 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if tail:
                 out[-1].update(text=r['first_visible'], finish=r['finish'],
                                cached=u['prompt_tokens_details']['cached_tokens'])
+    if medium == 'anchorcross':
+        if not refs['save'] == refs['return'] == refs['repeat']:
+            raise ValueError('Answer changed across conversation switch')
     if tail:
         if baseline is not None:
             compare_fixed(baseline, out)

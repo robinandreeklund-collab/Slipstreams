@@ -46,14 +46,14 @@ def main():
     if mode in ('tailpauserev','tailcostrev','tailbonusrev'): medium=mode[:-3]
     mixed = mode in ('bonusmix','bonusmixrev','bonusfixed','bonusfixedrev')
     if mixed: medium='bonusmix'
-    if mode=='shortanchor': medium=mode
+    if mode in ('shortanchor','anchorcross'): medium=mode
     if mode in ('anchorchat','anchorchatrev','anchordeep','anchordeeprev'): medium=mode.removesuffix('rev')
     chat75 = mode == 'tailchat75'
     tail = sweep or fixed or adaptive or chat75 or long75 or medium or mode == 'tailvisible'
     dual_profile = tail or mode == 'vram'
     if dual_profile: vram=runpy.run_path('bench/m5_vram.py')
     labels={'vram':['full-a','16-a','16-b','full-b'],'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}['vram' if dual_profile else mode]
-    if medium in ('anchorchat','anchordeep'):
+    if medium in ('anchorchat','anchordeep','anchorcross'):
         labels=['full-cold','16-cold','16-a','full-a','full-b','16-b']
         if mode.endswith('rev'): labels.reverse()
     if mode in ('tailvalidate','tailswitchauto','tail512','tailpauserev','tailcostrev','tailbonusrev','bonusmixrev','bonusfixedrev'): labels.reverse()
@@ -65,7 +65,7 @@ def main():
     if mode=='holdout': paths.append(Path('bench/m5_revisit.py'))
     if dual_profile: paths.append(Path('bench/m5_vram.py'))
     if mode in ('tailreplay','tailbonuscheck'): paths.append(Path('bench/m5_decode_replay.py'))
-    if sweep or mode=='shortanchor': paths.append(SOURCE.parent/'prompts/L32.ids')
+    if sweep or mode in ('shortanchor','anchorcross'): paths.append(SOURCE.parent/'prompts/L32.ids')
     elif tail: paths.append(vram['tail_questions'](fixed or adaptive or chat75,medium))
     meta=dict(mode=mode,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
@@ -185,7 +185,7 @@ def main():
                 print(label,'ready with UI',round(ready,2),'seconds',flush=True)
                 if tail:
                     vram['check_capacity']((ROOT / f'{label}.stderr').read_text(errors='replace'),label)
-                    if mode=='shortanchor': vram['run_anchor'](ROOT,SOURCE,label,api,labels)
+                    if mode in ('shortanchor','anchorcross'): vram['run_anchor'](ROOT,SOURCE,label,api,labels,mode)
                     elif sweep: vram['run_widths'](ROOT,SOURCE,label,api,labels,decode,edge)
                     else: vram['run_tail'](ROOT,label,api,labels,fixed,adaptive,chat75,long75,medium)
                 elif mode=='vram': vram['run'](ROOT,SOURCE,label,api,labels)
