@@ -2,7 +2,7 @@
 
 Qwen4-35B-A3B on the Radeon 8060S of a Ryzen AI Max+ 395, on the same weight files as the CUDA engine. It is a command
 line program that takes tokens and gives tokens: one stream, a token a step, and
-prompts up to 1,024 tokens a launch. There is no server and no drafter yet, but `--serve` keeps it loaded behind one. What is checked and what is not: the last table of [Z13-PLAN.md](../Z13-PLAN.md).
+prompts up to 1,024 tokens a launch. There is no drafter yet. `--serve` keeps it loaded, and [serve.py](serve.py) is the chat page and an OpenAI-style API on it, with images. What is checked and what is not: the last table of [Z13-PLAN.md](../Z13-PLAN.md).
 
 ## What it needs
 
@@ -46,11 +46,37 @@ token at a time: the state and the logits must be the same, bit for bit. `--widt
 
 Speed depends on ASUS's profile (Silent, Performance, Turbo) and on the charger. Say which when you give a number.
 
+## Chat page, API and images
+
+```
+python tools/get_visual_q4.py qwen4-visual
+python vk/serve.py --weights packed-q4 --vision qwen4-visual --vision-python <a Python with torch, Pillow and safetensors> --vision-device cuda
+```
+
+The page is at http://127.0.0.1:8212 and the API at `/v1/chat/completions`. The server itself needs only the package `regex`; without `--vision` it
+reads text. User messages take PNG, JPEG or WebP as `image_url` with a `data:` URI: 16 images and 4,096 rows of 32 x 32 pixels a prompt at most, which is
+two full 1080 x 1920 frames. `--vision-edge` (1920) makes larger images smaller first.
+
+[see.py](see.py) encodes the images with `engine/vision_q4.py` in a process of its own, and the engine puts the rows in the place of the image tokens' embeddings, with the
+rotary positions of `engine/q4.cu`. Keys and values stay where the token is. What was read with other images is never used again, even if the token ids are the same.
+`--vision-device cuda` is also the name of a Radeon in PyTorch for ROCm; `cpu` works but is slow.
+
+| Radeon 8060S, PyTorch 2.9.1 for ROCm 7.2.1 | |
+|---|---|
+| Encoding 448 x 796 (350 rows) | 2.6 s, on the processor 32 s |
+| Encoding 1080 x 1920 (2,040 rows) | 9.3 s |
+
+`python tools/see_check.py 8212` asks about pictures with known answers: numbers, order, place, colour, six random codes from 96 down to 28 pixels in a full frame, a
+follow-up, and what must be refused. `--see` with `--read --same` compares the widths on a prompt with images, as it does for text.
+
+Not compared with a reference implementation layer by layer for images; mixed-precision differences of the encoder between cards are not measured.
+
 ## The files
 
 | | |
 |---|---|
 | `vk.h` | The base: device, memory by address, kernels, recorded command buffers |
+| `serve.py`, `see.py` | The chat page and API, and the image encoder beside it |
 | `qwen4.h` | The model: files, the recorded step, the n-gram rows |
 | `shaders/mmq.comp` | The product: trellis tiles decoded and multiplied, one subgroup of 32 for 16 rows |
 | `shaders/emit.comp` | What feeds a product: signs, rotation, int8 |

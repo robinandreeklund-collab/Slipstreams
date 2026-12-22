@@ -15,7 +15,7 @@
 #include <map>
 #include <thread>
 
-struct ColIn { int pos, tok, done, n, base, odd, p0, p1; float c[64], s[64], bc[64], bs[64]; };
+struct ColIn { int pos, tok, done, n, base, odd, see, p1; float c[64], s[64], bc[64], bs[64]; };
 
 static void die(const char *a, const std::string &b = "") { fprintf(stderr, "%s%s\n", a, b.c_str()); exit(1); }
 
@@ -100,10 +100,29 @@ struct Ngram {
     }
 };
 
+// The images of a prompt: where each one's rows stand, as merged height x width, and the rows themselves, H floats each. As in engine/q4.cu a
+// row takes the place of its image token's embedding, and text after an image goes on at the larger of its two sides: rotary positions run by
+// time, height and width there, while keys and values stay where the token is.
+struct Images {
+    struct Grid { int start, h, w, off; }; std::vector<Grid> grids; std::vector<float> rows;
+    bool same(const Images &o) const { return grids.size() == o.grids.size() && rows.size() == o.rows.size() && (grids.empty() || !memcmp(grids.data(), o.grids.data(), grids.size() * sizeof(Grid))) && (rows.empty() || !memcmp(rows.data(), o.rows.data(), rows.size() * 4)); }
+    int row(int p) const { for (auto &g : grids) if (p >= g.start && p < g.start + g.h * g.w) return g.off + p - g.start; return -1; }
+    int rotary(int p, int pair) const {                      // pair: which of the ROT / 2 rotated pairs, dealt out to time, height and width in turn
+        int d = 0;
+        for (auto &g : grids) {
+            const int k = p - g.start; if (k < 0) break;
+            if (k < g.h * g.w) { const int axis = pair % 3; return g.start + d + (axis == 1 ? k / g.w : axis == 2 && pair < 30 ? k % g.w : 0); }
+            d += std::max(g.h, g.w) - g.h * g.w;
+        }
+        return p + d;
+    }
+};
+
 struct Qwen4 {
     Gpu &g; std::map<std::string, double> dim; Blob w, d; Ngram ng; Arena mem{g, false}, back{g, true}; std::map<std::string, Kernel> kern;
     int H, HC, R, L, V, KH, VH, LD, QH, KVH, HD, ROT, IH, ID, BB, RATIO, E, TOPK, I, SI, PLE, NGRAM, HEADS, EOS, ctx = 0, pos = 0; uint32_t eps = 0; double theta = 0;
     std::vector<int> hist; std::vector<float> inv; std::vector<Arena::At> state;
+    static constexpr int SEE = 4096; Images images; Arena::At seen_at;     // SEE: rows of all the images of a prompt together
     Arena::At st, ind, args, hs, l, pick, router, alljobs, lists; bool rbf = false; int sl_min = 160, sl_experts = 0, odd = 0, RN = 0; ColIn *in = nullptr; float *emb = nullptr;
     struct Launch { int B, NO; std::vector<Rec *> body, tail; std::vector<std::string> lab, tlab; }; std::vector<Launch> launches;      // widths, ascending; tail: the logits of the last column
     bool trace = false, prof = false, merge = false; int gate1[3] = {1, 1, 256}; bool gdn1 = true;    // one column: values h a subgroup sums at once, how many times, lanes a workgroup; the state's two last parts in one
@@ -141,6 +160,13 @@ struct Qwen4 {
             for (size_t k = 0; k < n; ++k) { rbf = rbf && !(w[k] & 0xFFFF); v[i * n + k] = (uint16_t)(w[k] >> 16); }
         }
         if (rbf) { router = mem.get(v.size() * 2); memcpy(router.p, v.data(), v.size() * 2); }
+    }
+    // The images of the prompt that comes next. What was read before is kept only if it was read with the same ones.
+    void see(Images &&v) {
+        if (v.same(images)) return;
+        images = std::move(v); reset(); mark = -1; if (images.rows.empty()) return;
+        if (!seen_at.p || images.rows.size() > (size_t)SEE * H) die("more image rows than there is room for");
+        memcpy(seen_at.p, images.rows.data(), images.rows.size() * 4);
     }
     void reset() { for (auto &s : state) memset(s.p, 0, s.n); hist.assign(NGRAM - 1, EOS); pos = odd = 0; }
 
@@ -233,7 +259,7 @@ struct Qwen4 {
     void room(int widest) {
         M = (size_t)(widest + 7) / 8 * 8; RN = (int)M + 12; Arena &o = trace ? back : mem; const size_t W = HC * H, C = (2 * KH + VH) * LD, in_rows = std::max({C + VH * LD + 2 * VH, (size_t)(QH * 2 * HD + 2 * KVH * HD + (IH + 1) * ID), (size_t)5 * H, (size_t)R + 16});
         st = mem.get(M * sizeof(ColIn)); in = (ColIn *)st.p; ind = mem.get(32); args = mem.get(32); lists = mem.get((M * TOPK + E) * 2 * 4 + E * 64);
-        hs = o.get(M * W * 4); l = o.get((size_t)V * 4); pick = back.get(4); alljobs = o.get(L * M * TOPK * 4);
+        seen_at = mem.get((size_t)SEE * H * 4); hs = o.get(M * W * 4); l = o.get((size_t)V * 4); pick = back.get(4); alljobs = o.get(L * M * TOPK * 4);
         const auto a = [&](size_t n) { return mem.get(M * n * 4).a; };
         t.hn = a(W); t.rot = a(W); t.mx = a(16); t.x8 = a(std::max(W, (size_t)2 * H) / 4); t.xt = a(2); t.y = a(in_rows + 16); t.x = a(H); t.inj = a(HC); t.o = a(std::max(VH * LD, QH * HD)); t.yg = a((size_t)TOPK * 2 * I); t.yg2 = a(2 * SI);
         t.x8b = a((size_t)TOPK * I / 4); t.xtb = a(2 * TOPK); t.x8s = a(SI / 4); t.xts = a(2); t.yd = a((size_t)TOPK * H); t.ysh = a(H); t.sg = a(1); t.we = a(TOPK); t.qkv = a(C); t.qn = a(QH * HD); t.iq = a(IH * ID);
@@ -242,7 +268,7 @@ struct Qwen4 {
     }
     void record(int columns, int at_once) {
         launches.push_back({columns, at_once}); Launch &u = launches.back(); B = columns; NO = at_once; into = &u.body; lab = &u.lab; const uint32_t h = H, hc = HC;
-        begin(); r->run(KN(q4_embed, PA<3>, 64, h, hc, 0), PA<3>{d.a("embed"), hs.a, st.a}, (H + 63) / 64, B); then("embed");
+        begin(); r->run(KN(q4_embed, PA<4>, 64, h, hc, 0), PA<4>{d.a("embed"), hs.a, st.a, seen_at.a}, (H + 63) / 64, B); then("embed");
         for (int i = 0; i < L; ++i) {
             const std::string n = "L" + std::to_string(i) + ".";
             if (i == PLE) {
@@ -254,7 +280,7 @@ struct Qwen4 {
         }
         // The logits: of the last column, which first becomes column 0, and then as for one.
         if (B > 1) flush();
-        if (B > 1) { r->end(); into = &u.tail; lab = &u.tlab; begin(); r->run(KN(q4_embed, PA<3>, 64, h, hc, 1), PA<3>{0, hs.a, st.a}, (H * HC + 63) / 64); then("head"); B = NO = 1; }
+        if (B > 1) { r->end(); into = &u.tail; lab = &u.tlab; begin(); r->run(KN(q4_embed, PA<4>, 64, h, hc, 1), PA<4>{0, hs.a, st.a, 0}, (H * HC + 63) / 64); then("head"); B = NO = 1; }
         gate("mixer.", false); emit("head", t.x, t.x8, t.xt); then("emit"); mm("head", t.x8, t.xt, l.a); then("head");
         const PA<3> q = {l.a, t.best, pick.a};
         r->run(KN(q4_pick, PA<3>, 256, (uint32_t)V, 0), q, (V + 8191) / 8192); then("pick"); r->run(KN(q4_pick, PA<3>, 256, (uint32_t)V, 1), q, 1); then("pick"); r->end();
@@ -281,8 +307,8 @@ struct Qwen4 {
     int launch(const int *tok, int n, bool logits, const Seen &seen = nullptr, const std::function<void(const Launch &, bool)> &timed = nullptr) {
         if (pos + n > ctx) die("the context is full"); const Launch *u = nullptr; for (auto &v : launches) if (v.B >= n) { u = &v; break; } if (!u) die("a launch wider than any recorded"); rows(tok, n);
         for (int c = 0; c < n; ++c) {
-            ColIn &q = in[c]; const int p = pos + c, bp = p / RATIO * RATIO; q.pos = p; q.tok = tok[c]; q.done = (p + 1) / RATIO; q.n = n; q.base = pos; q.odd = odd;
-            for (int i = 0; i < ROT / 2; ++i) { const float a = (float)p * inv[i], b = (float)bp * inv[i]; q.c[i] = cosf(a); q.s[i] = sinf(a); q.bc[i] = cosf(b); q.bs[i] = sinf(b); }
+            ColIn &q = in[c]; const int p = pos + c, bp = p / RATIO * RATIO; q.pos = p; q.tok = tok[c]; q.done = (p + 1) / RATIO; q.n = n; q.base = pos; q.odd = odd; q.see = images.row(p) + 1;
+            for (int i = 0; i < ROT / 2; ++i) { const float a = (float)images.rotary(p, i) * inv[i], b = (float)images.rotary(bp, i) * inv[i]; q.c[i] = cosf(a); q.s[i] = sinf(a); q.bc[i] = cosf(b); q.bs[i] = sinf(b); }
         }
         const int most = (pos + n) / RATIO; const bool sel = most > BB; uint32_t *x = (uint32_t *)ind.p;     // few blocks: the attention reads them all
         x[0] = sel ? (most + 63) / 64 : 0; x[1] = (n + u->NO - 1) / u->NO; x[2] = 1; x[4] = sel; x[5] = n; x[6] = 1;

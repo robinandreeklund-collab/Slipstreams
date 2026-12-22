@@ -13,7 +13,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer U4 { uvec4 
 // sin and cos is too low for this.
 struct Col {
     int pos, tok, done, n;                                   // done: finished blocks of the attention's index, this position's included
-    int base, odd, p0, p1;                                   // odd: which half of the DeltaNet's ring holds the launch before
+    int base, odd, see, p1;                                  // odd: which half of the DeltaNet's ring holds the launch before; see: 1 + the image row that
+                                                             // stands in for the token's embedding, 0: none
     float c[64], s[64], bc[64], bs[64];                      // this position's rotation, and that of the block it finishes
 };
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer Step { Col c[]; };

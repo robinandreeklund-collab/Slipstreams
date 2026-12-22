@@ -6,6 +6,9 @@
 //        gen <at most so many new tokens> <all ids of the prompt>    gives "start <ids of it already read>", a line an id as it comes, the stop id
 //                                    included, and "end stop|length|cancel|full <prompt ids read> <seconds> <new ids> <seconds>", or "error <why>"
 //                                    (--turn 248045,248046: the ids that begin and end a turn)
+//        see <file>                  the images of the next gen, and of that one only: int32 images, then start, height, width of each (after the spatial
+//                                    merge; start: the index of its first <|image_pad|> in the prompt), then all their rows as floats, H a row.
+//                                    vk/see.py makes the rows, vk/serve.py does all of it. No answer of its own: gen gives the error
 //        cancel                      ends the reply being written;   the end of stdin ends the program
 //        A prompt that goes on from the last conversation, or parts from it after its last <|im_start|>, is not read from the beginning. Greedy.
 //        [--same 2500]       those up to this long are also read a token at a time: the state and the logits must be the same, bit for bit
@@ -15,6 +18,7 @@
 //        [--sl-min 160] [--sl-experts 0]   subgroups that share a set of 16 rows: enough for this many in a product; a fixed number for the experts
 //        [--merge]           a sublayer's output added to the streams by the next gate, not by a stage of its own
 //        [--gate 1,1,256] [--gdn 1]   how a launch of one token does two of its stages: the same bits, only the time differs (qwen4.h, gate1 and gdn1)
+//        [--see file]        the images of the tokens given, in the form of the line `see` above
 //        [--profile]         time by stage
 //        [--kernels dir]     registers and memory of every kernel as the driver compiled it, and its machine code into dir
 #include "qwen4.h"
@@ -27,18 +31,31 @@
 static std::vector<int> numbers(const char *v) { std::vector<int> r; for (const char *p = v; *p;) { char *e; r.push_back((int)strtol(p, &e, 10)); if (e == p) die("bad numbers: ", v); p = e + strspn(e, ", \r\n\t"); } return r; }
 static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
+// Reads what `see` names. Nothing, or why it cannot be used.
+static const char *look(const char *path, int H, int most, Images &im) {
+    FILE *f = fopen(path, "rb"); if (!f) return "the image rows cannot be opened"; const auto end = [&](const char *w) { fclose(f); return w; };
+    int32_t n = 0; if (fread(&n, 4, 1, f) != 1 || n < 1 || n > 64) return end("1 to 64 images");
+    size_t all = 0; int free_from = 0;
+    for (int i = 0; i < n; ++i) { int32_t v[3]; if (fread(v, 4, 3, f) != 3 || v[0] < free_from || v[1] < 1 || v[2] < 1 || v[1] > most || v[2] > most || all + (size_t)v[1] * v[2] > (size_t)most) return end("an image's place or size is out of range"); im.grids.push_back({v[0], v[1], v[2], (int)all}); all += (size_t)v[1] * v[2]; free_from = v[0] + v[1] * v[2]; }
+    im.rows.resize(all * H); if (fread(im.rows.data(), 4, im.rows.size(), f) != im.rows.size() || fgetc(f) != EOF) return end("the image rows are not of the size that was given");
+    for (float x : im.rows) if (!std::isfinite(x)) return end("an image row is not a number"); return end(nullptr);
+}
+
 static void answer_lines(Qwen4 &m, int START, int STOP) {
     std::mutex mu; std::condition_variable cv; std::deque<std::string> q; bool over = false; std::atomic<long long> asked{0}, gone{0}; long long me = 0;    // replies asked for, and cancelled up to which
     std::thread in([&] { std::string s; while (std::getline(std::cin, s)) { while (!s.empty() && (s.back() == '\r' || s.back() == ' ')) s.pop_back(); if (s == "cancel") { gone = asked.load(); continue; } if (s.empty()) continue; { std::lock_guard<std::mutex> k(mu); q.push_back(s); ++asked; } cv.notify_one(); } { std::lock_guard<std::mutex> k(mu); over = true; gone = 1ll << 60; } cv.notify_one(); });
-    printf("ready %d\n", m.ctx); fflush(stdout);
+    printf("ready %d\n", m.ctx); fflush(stdout); Images next_images; const char *blind = nullptr;
     for (;;) {
         std::string s; { std::unique_lock<std::mutex> k(mu); cv.wait(k, [&] { return over || !q.empty(); }); if (over) break; s = q.front(); q.pop_front(); ++me; }
         const auto no = [](const char *w) { printf("error %s\n", w); fflush(stdout); };
+        if (!s.compare(0, 4, "see ")) { next_images = Images(); blind = look(s.c_str() + 4, m.H, Qwen4::SEE, next_images); continue; }
+        Images im = std::move(next_images); next_images = Images(); const char *bad_images = blind; blind = nullptr; if (bad_images) { no(bad_images); continue; }
         if (s.compare(0, 4, "gen ")) { no("unknown command"); continue; }
         std::vector<int> t; bool ok = true; for (const char *p = s.c_str() + 4; *p;) { char *e; t.push_back((int)strtol(p, &e, 10)); if (e == p) { ok = false; break; } p = e + strspn(e, ", "); }
         if (!ok || t.size() < 2) { no("gen <at most so many new tokens> <ids>"); continue; } const int most = t[0]; t.erase(t.begin());
         for (int x : t) ok = ok && x >= 0 && x < m.V; if (!ok || most < 1) { no("a number out of range"); continue; } if ((int)t.size() > m.ctx) { no("the prompt is longer than the context"); continue; }
-        const int had = m.resume(t); printf("start %d\n", had); fflush(stdout); double t0 = now(); int next = 0, cut = 0; const char *why = nullptr;
+        if (!im.grids.empty() && im.grids.back().start + im.grids.back().h * im.grids.back().w >= (int)t.size()) { no("an image past the prompt"); continue; }
+        m.see(std::move(im)); const int had = m.resume(t); printf("start %d\n", had); fflush(stdout); double t0 = now(); int next = 0, cut = 0; const char *why = nullptr;
         for (int i = (int)t.size() - 1; i > had; --i) if (t[i] == START) { cut = i; break; }
         while (m.pos < (int)t.size()) { if (gone >= me) { why = "cancel"; break; } const int to = m.pos < cut ? cut : (int)t.size(), n = std::min(m.launches.back().B, to - m.pos); next = m.launch(&t[m.pos], n, m.pos + n == (int)t.size()); if (m.pos == cut) m.set_mark(); }
         const int rd = m.pos - had; const double s1 = now() - t0; t0 = now(); int out = 0;
@@ -50,7 +67,7 @@ static void answer_lines(Qwen4 &m, int START, int STOP) {
 
 int main(int argc, char **argv) {
     if (argc < 3) die("q4vk <packed dir> <tag> --test | --read lengths | --tokens 1,2,3 | --file ids.txt [--new n] [--ctx n] [--widths 1,8,64] [--device name] [--profile]");
-    std::vector<int> toks, lens, widths = {1, 8, 64, 256, 1024}, turn = {248045, 248046}, gate1 = {1, 1, 256}; int gdn1 = 1; int n_new = 8, ctx = 0, slm = 160, sle = 0, at_once = 8, same = 0; const char *dev = nullptr, *hsf = nullptr, *df = nullptr, *kd = nullptr; bool prof = false, test = false, merge = false, serve = false;
+    std::vector<int> toks, lens, widths = {1, 8, 64, 256, 1024}, turn = {248045, 248046}, gate1 = {1, 1, 256}; int gdn1 = 1; int n_new = 8, ctx = 0, slm = 160, sle = 0, at_once = 8, same = 0; const char *dev = nullptr, *hsf = nullptr, *sf = nullptr, *df = nullptr, *kd = nullptr; bool prof = false, test = false, merge = false, serve = false;
     for (int i = 3; i < argc; ++i) {
         const std::string a = argv[i]; const char *v = i + 1 < argc ? argv[i + 1] : nullptr;
         if (a == "--profile") { prof = true; continue; }
@@ -61,7 +78,7 @@ int main(int argc, char **argv) {
         if (a == "--tokens") toks = numbers(v); else if (a == "--read") lens = numbers(v); else if (a == "--widths") widths = numbers(v); else if (a == "--turn") { turn = numbers(v); if (turn.size() != 2) die("--turn takes two ids"); }
         else if (a == "--file") { FILE *f = fopen(v, "rb"); if (!f) die("cannot open ", v); std::string s; char b[65536]; for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;) s.append(b, n); fclose(f); toks = numbers(s.c_str()); }
         else if (a == "--gate") gate1 = numbers(v); else if (a == "--gdn") gdn1 = atoi(v); else if (a == "--new") n_new = atoi(v); else if (a == "--ctx") ctx = atoi(v); else if (a == "--same") same = atoi(v); else if (a == "--at-once") at_once = atoi(v); else if (a == "--sl-min") slm = atoi(v); else if (a == "--sl-experts") sle = atoi(v);
-        else if (a == "--device") dev = v; else if (a == "--hs") hsf = v; else if (a == "--dump") df = v; else if (a == "--kernels") kd = v; else die("unknown option ", a);
+        else if (a == "--device") dev = v; else if (a == "--hs") hsf = v; else if (a == "--see") sf = v; else if (a == "--dump") df = v; else if (a == "--kernels") kd = v; else die("unknown option ", a);
         ++i;
     }
     // "What is the capital of Sweden? Answer in one sentence.", reasoning off, and tools/q4_ref.py's greedy answer to the end of the turn.
@@ -83,6 +100,7 @@ int main(int argc, char **argv) {
         for (auto &u : m.launches) printf(" %d", u.B); printf("\n"); fflush(stdout); if (kd) for (auto &k : m.kern) g.describe(k.first, k.second, kd);
         if (!lens.empty() && (int)toks.size() < longest) { if (!toks.empty()) printf("the prompt is repeated: it has %zu tokens\n", toks.size()); uint64_t x = 1; const size_t k = toks.size(); for (size_t i = k; (int)i < longest; ++i) { x = x * 6364136223846793005ull + 1442695040888963407ull; toks.push_back(k ? toks[i % k] : (int)((x >> 33) % (uint64_t)std::min(m.V, 200000))); } }
         for (int t : toks) if (t < 0 || t >= m.V) die("a token past the vocabulary");
+        if (sf) { Images im; if (const char *w = look(sf, m.H, Qwen4::SEE, im)) die(w); m.see(std::move(im)); }
         std::map<std::string, double> by; double in_all = 0;
         const auto timed = !prof ? std::function<void(const Qwen4::Launch &, bool)>() : [&](const Qwen4::Launch &u, bool tail) {
             size_t at = 0; for (Rec *r : tail ? u.tail : u.body) { for (uint32_t k = 1; k < r->nq; ++k) { const double v = r->us(k - 1, k); by[(tail ? u.tlab : u.lab)[at + k]] += v; in_all += v; } at += r->nq; } };
