@@ -2625,3 +2625,42 @@ Oberoende kontroll med python -I bench/m5_periodic_holdout.py --eight A1 B1 B2 A
 JSON sparade 598 ms i snitt. CSV och prosa tog något längre tid utan
 breda rundor. Två svar per arm räcker inte för slutsatser om små skillnader.
 Behåll tillvalet avstängt som standard.
+
+### Åtta positioner med 16 GB och separata profiler, 2026-12-22
+
+RTX 5090 med totalgräns 16 384 MiB inklusive skrivbordet, expertcache
+6,00 GB och M5_DECODE_BONUS=232. Samma B/A/A/B som ovan. Alla 12 texter
+och 24 signaturer matchade. Toppen var 15 344 MiB i sista B.
+
+| Serie | Token/s A → B | Första delen ms A → B |
+|---|---:|---:|
+| Chatt | 90,40 → 90,49 | 404,5 → 409,5 |
+| Struktur | 124,65 → 123,10 | 757 → 751,5 |
+| Prosa | 102,44 → 102,30 | 242 → 241 |
+
+Struktur blev 1,24 % långsammare trots att alla sju förslag gick igenom
+i 1 507 av 1 587 breda rundor. Fyra positioner var snabbare i båda paren.
+
+Separat A/B med --fetch-stats och M5_TIME_FORKS=1 per budget, samma
+texter och signaturer. Topp 30 265 respektive 14 957 MiB. Tabellen
+gäller enbart struktur. Trafik räknas som hämtningar i verifierarens
+28 expertlager gånger 3 342 336 byte. Väntan är ett övre estimat
+för exponerad hämtning och ingår redan i tiden per runda.
+
+| Budget | Positioner | Rundor | Hämtningar | GB | Väntan s | Summa rundtid s, cirka |
+|---|---:|---:|---:|---:|---:|---:|
+| Full | 4 | 1 803 | 28 749 | 96,09 | 0,280 | 21,67 |
+| Full | 8 | 1 031 | 28 869 | 96,49 | 0,256 | 17,14 |
+| 16 GB | 4 | 1 886 | 557 460 | 1 863,22 | 25,729 | 52,90 |
+| 16 GB | 8 | 1 079 | 629 502 | 2 104,01 | 32,395 | 53,65 |
+
+Med 16 GB krävdes cirka 241 GB mer experttrafik för samma svar.
+Väntan ökade med 6,67 s, tillräckligt för att förklara varför färre
+rundor inte gav kortare svarstid. Profilen är ett enskilt par.
+Prioritera färre hämtningar vid begränsad budget. Behåll bredd åtta
+som separat tillval.
+
+Bredd åtta har nu en egen räknare i fork-width. m5_fork_width.py
+kontrollerar histogrammet, antal kopieringar och lagersummorna.
+Fyra tidigare matchedForkHistory-körningar med totalt 27 268 rundor
+klarade kontrollen. Den gamla okända bredden noll avvisas vid analys.

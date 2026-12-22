@@ -18,8 +18,15 @@ def widths(log, uid, row):
         if recorded != [(str(total), str(total))]:
             raise ValueError(f'{uid}: inconsistent fixed depth')
         three = total
-    expected = {w: n for w, n in [(1, one), (2, two), (3, three), (4, four)] if n}
-    if total != row['rounds'] or total != one + two + three + four or copies > four:
+    wide = re.findall(prefix + r'wide rounds ([^\r\n]+)', log)
+    eight = 0
+    if wide:
+        mark = re.fullmatch(r'(\d+) kept ((?:\d+ ){7}\d+)', wide[0])
+        if len(wide) != 1 or not mark or sum(map(int, mark[2].split())) != int(mark[1]):
+            raise ValueError(f'{uid}: inconsistent wide rounds')
+        eight = int(mark[1])
+    expected = {w: n for w, n in [(1, one), (2, two), (3, three), (4, four), (8, eight)] if n}
+    if total != row['rounds'] or total != sum(expected.values()) or not eight <= copies <= four + eight:
         raise ValueError(f'{uid}: invalid window counts')
     bins = {}
     for line in re.findall(prefix + r'fork-width ([^\r\n]+)', log):
@@ -30,7 +37,7 @@ def widths(log, uid, row):
         if (w not in expected or w in bins or layers != expected[w] * 28
                 or exposed > fetch or misses > layers * w * 10):
             raise ValueError(f'{uid}: invalid width {w}')
-        bins[w] = dict(rounds=expected[w], copies=copies if w == 4 else 0,
+        bins[w] = dict(rounds=expected[w], copies={4: copies - eight, 8: eight}.get(w, 0),
                        layers=layers, misses=misses, fetch_ns=fetch, exposed_ns=exposed)
     if set(bins) != set(expected) or any(
             sum(b[k] for b in bins.values()) != row['fork'][k]

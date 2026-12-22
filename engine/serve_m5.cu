@@ -783,7 +783,7 @@ struct Server5 {
 #endif
                 if (e.time_forks) {
                     const auto &a = after.forks, &b = before.forks;
-                    for (int i = 0; i < 5; ++i) {
+                    for (int i = 0; i <= m5::bWideVR; ++i) {
                         const auto &x = a.width[i], &y = b.width[i];
                         if (x.layers != y.layers)
                             fprintf(stderr, "[serve] %s: fork-width width=%d layers=%llu misses=%llu fetch_ns=%llu exposed_ns=%llu\n",

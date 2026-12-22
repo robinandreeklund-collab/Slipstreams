@@ -907,10 +907,11 @@ __global__ void k_pickplace(const float *lg, const float *bias, int *pix, float 
 __device__ int g_fetch_skip = 0;
 // Opt-in timing for the single-stream server. Both branches finish before the
 // next fork. Use the same device-wide clock as Qwen's k4_stamp, including in graphs.
+constexpr int bWideVR = 8; // One anchor and seven verified periodic drafts.
 struct ForkWidth { unsigned long long layers, misses, exposed, fetch; };
 struct ForkTimes { unsigned long long layers, fetch, late, exposed, bad, serial_layers, serial_fetch;
     unsigned long long shared_ns, overlap_ns, tail_ns, routed_last;
-    ForkWidth width[5]; };
+    ForkWidth width[bWideVR + 1]; };
 __device__ ForkTimes g_fork_times;
 __device__ unsigned long long g_fork_stamp[5];
 __global__ void k_fork_stamp(int pos) {
@@ -949,7 +950,7 @@ __global__ void k_fork_sum(int width, const int *count) {
     g_fork_times.exposed += fetch < late ? fetch : late;
     // After the join, dfn still holds this layer's transfer count.
     // Bucket zero catches widths outside the single-stream verifier.
-    auto &w = g_fork_times.width[width >= 1 && width <= 4 ? width : 0];
+    auto &w = g_fork_times.width[width >= 1 && width <= bWideVR ? width : 0];
     ++w.layers;
     w.misses += *count;
     w.exposed += fetch < late ? fetch : late;
@@ -1599,7 +1600,6 @@ __global__ void k_gdp_b(float *S, const float *c0, const float *decay0, const fl
 // pre, per position and head: decay, gHH betas (after the sigmoid), gHH keys of gK, the query of gK.
 constexpr int gPRE = 1 + gHH + (gHH + 1) * gK;
 constexpr int bVR = 4;
-constexpr int bWideVR = 8; // One anchor and seven verified periodic drafts.
 static_assert(gRT <= 32 && 32 % gRT == 0, "a row's threads sit in one warp");
 __global__ void k_gdp_pre(const float *c0, const float *decay0, const float *beta0, const float *alog, const float *dtb, float *pre0) {
     __shared__ lin_t part[BT];
