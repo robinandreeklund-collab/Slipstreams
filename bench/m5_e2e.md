@@ -1270,7 +1270,7 @@ Medel per fråga från HTTP-klienten i ms utom hastighet och minne. Synlig text 
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | 16384 | A | 646,0 | 1122,1 | 1887,3 | 1580,7 | 91,74 | 15631 | 1943 / 6,49 |
 | 16384 | B | 338,4 | 814,1 | 1387,1 | 1272,6 | 91,92 | 15732 | 1943 / 6,49 |
-| 31300 | A | 400,7 | 671,7 | 1160,8 | 907,7 | 165,07 | 30519 | 6612 / 22,10 |
+| 31300 | A | 400,7 | 671,6 | 1160,8 | 907,7 | 165,07 | 30519 | 6612 / 22,10 |
 | 31300 | B | 199,4 | 470,8 | 869,1 | 699,9 | 165,62 | 30504 | 6612 / 22,10 |
 
 Vid alla 132 träffar kom första data, synlig text och hela svaret tidigare. Tiden till synlig text vid träff gick från 1142 till 768 ms vid 16 GB och från 681 till 438 ms med full budget. Vid de 14 missarna per profil blev motsvarande tider 1028 → 1034 och 626 → 627 ms. Över samtliga par vann B i 72/80 per profil till första synliga text. Den största vinsten följer av att läsningen av tidigare text kan hoppas över. Den genomsnittliga genereringshastigheten var nära oförändrad.
