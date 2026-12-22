@@ -47,7 +47,7 @@ def main():
     mixed = mode in ('bonusmix','bonusmixrev','bonusfixed','bonusfixedrev')
     if mixed: medium='bonusmix'
     if mode in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto'): medium=mode
-    if mode in ('anchorchat','anchorchatrev','anchordeep','anchordeeprev','wideturn','wideturnrev'): medium=mode.removesuffix('rev')
+    if mode in ('anchorchat','anchorchatrev','anchordeep','anchordeeprev','wideturn','wideturnrev','widelimit','widelimitrev'): medium=mode.removesuffix('rev')
     chat75 = mode == 'tailchat75'
     tail = sweep or fixed or adaptive or chat75 or long75 or medium or mode == 'tailvisible'
     dual_profile = tail or mode == 'vram'
@@ -57,7 +57,7 @@ def main():
     if medium in ('anchorchat','anchordeep','anchorcross'):
         labels=['full-cold','16-cold','16-a','full-a','full-b','16-b']
         if mode.endswith('rev'): labels.reverse()
-    if mode in ('wideturnrev','wideoddauto','wideauto','tailvalidate','tailswitchauto','tail512','tailpauserev','tailcostrev','tailbonusrev','bonusmixrev','bonusfixedrev'): labels.reverse()
+    if mode in ('widelimitrev','wideturnrev','wideoddauto','wideauto','tailvalidate','tailswitchauto','tail512','tailpauserev','tailcostrev','tailbonusrev','bonusmixrev','bonusfixedrev'): labels.reverse()
     if mode=='browser': ui['fixture'](ROOT,SOURCE)
     shutil.copyfile(SOURCE.parent/'ref/use.bin',ROOT/'use.bin')
     paths=[binary,ROOT/'use.bin',Path('ui/app.js'),Path('bench/m5_e2e.py'),Path('bench/m5_browser.py'),Path('bench/m5_e2e_run.py')]
@@ -67,7 +67,7 @@ def main():
     if dual_profile: paths.append(Path('bench/m5_vram.py'))
     if mode in ('tailreplay','tailbonuscheck'): paths.append(Path('bench/m5_decode_replay.py'))
     if sweep or mode in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto'): paths.append(SOURCE.parent/'prompts/L32.ids')
-    elif tail and medium!='wideturn': paths.append(vram['tail_questions'](fixed or adaptive or chat75,medium))
+    elif tail and medium not in ('wideturn','widelimit'): paths.append(vram['tail_questions'](fixed or adaptive or chat75,medium))
     meta=dict(mode=mode,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
               gpu=subprocess.check_output(['nvidia-smi','--query-gpu=name,driver_version','--format=csv,noheader'],text=True).strip())

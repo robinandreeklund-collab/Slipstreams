@@ -727,3 +727,18 @@ Medel per variant över 16 följdfrågor inklusive upprepning. Första data kan 
 | full | B | 164,9 | 129,9 | 474,1 | 530,3 | 30083 | 6438 / 21,52 |
 | 16 | A | 88,7 | 878,2 | 1506,5 | 1608,1 | 15203 | 1769 / 5,91 |
 | 16 | B | 88,2 | 230,6 | 865,2 | 965,0 | 15241 | 1769 / 5,91 |
+
+### Följdfrågor efter långa svar
+
+`-Mode widelimit` och `-Mode widelimitrev` använder samma två svenska orderlistor och verklig svarshistorik. Modellen producerar först en tabell och senare en JSON-lista. Båda varianterna kör `M5_WIDE_TAIL=1`. A har gränsen 256 token i hela grupper och B aktiverar `M5_WIDE_LIMIT=1024`. De fyra berörda följdfrågorna per körning kräver 280 eller 664 token i hela grupper räknat från föregående gruppgräns. Själva taket 1024 prövas inte här.
+
+88/88 anrop inklusive åtta uppvärmningar matchade mellan varianter och körordningar för frågehash, första logiter, genererade token och svarskanaler. Samtliga 80 ordinarie svar nådde naturligt stopp. Tabellen visar medel för de åtta berörda följdfrågorna per variant inklusive upprepning. Toppminne gäller hela körningen på RTX 5090 med 31300 eller 16384 MiB total budget. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/wide-limit.json).
+
+| Budget | Läge | Token/s | Första data ms | Synlig text ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---|
+| full | A | 140,0 | 416,3 | 557,1 | 567,5 | 29942 | 6438 / 21,52 |
+| full | B | 142,7 | 219,7 | 356,3 | 366,7 | 30027 | 6438 / 21,52 |
+| 16 | A | 82,8 | 918,6 | 1162,5 | 1178,6 | 15174 | 1769 / 5,91 |
+| 16 | B | 83,3 | 452,5 | 694,7 | 710,9 | 15173 | 1769 / 5,91 |
+
+Synlig text kom tidigare i 16/16 par efter de långa svaren. Över samtliga 20 ordinarie frågor per variant inklusive upprepning sjönk medeltiden till synlig text från 766 till 682 ms vid full budget och från 1399 till 1209 ms vid 16 GB. Tid till avslutad ström sjönk från 1581 till 1523 ms respektive från 3172 till 2982 ms. Genomsnittlig generering var 169,0 → 168,9 respektive 94,2 → 94,4 token/s.

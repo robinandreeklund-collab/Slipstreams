@@ -257,7 +257,7 @@ struct LongRead {
     }
     bool append_spec(const std::vector<int> &ids, int way, const Checkpoint &save) {
         const int start = e.n_seen, T = (int)ids.size(), n = whole(T), added = n - start;
-        if (start <= 0 || whole(start) != start || added < 8 || added > 256 ||
+        if (start <= 0 || whole(start) != start || added < 8 || added > 1024 ||
             also.empty() || !open(added, n)) return false;
         last_rows = [&](const uint16_t *rows, int p0, int P) {
             if (n == T) { mtp_keys(rows, p0-1, P, -1, true); return; }

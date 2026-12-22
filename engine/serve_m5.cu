@@ -64,6 +64,7 @@ struct Server5 {
     // the last trunk state for the drafter, and the first-token logits need separate storage.
     struct RepeatCache {
         bool wide = false, wide_anchor = false;
+        const size_t wide_limit = getenv("M5_WIDE_LIMIT") && !strcmp(getenv("M5_WIDE_LIMIT"), "1024") ? 1024 : 256;
         const bool append_tail = getenv("M5_WIDE_TAIL") && !strcmp(getenv("M5_WIDE_TAIL"), "1");
         const bool append_groups = getenv("M5_WIDE_APPEND") && !strcmp(getenv("M5_WIDE_APPEND"), "1");
         const bool append16 = getenv("M5_WIDE_APPEND16") && !strcmp(getenv("M5_WIDE_APPEND16"), "1");
@@ -501,7 +502,7 @@ struct Server5 {
                 save = [&]() { repeat_cache.capture_anchor(e, e.hf); repeat_cache.wide_anchor = true; };
             const size_t boundary = repeat_cache.wide ? repeat_cache.ids.size() : repeat_cache.anchor_pos;
             const bool tail_ok = save && boundary && boundary % 8 == 0 && boundary <= repeat_cache.ids.size() &&
-                length >= boundary + 8 && length < boundary + 264 && (repeat_cache.wide || repeat_cache.wide_anchor);
+                length >= boundary + 8 && length < boundary + repeat_cache.wide_limit + 8 && (repeat_cache.wide || repeat_cache.wide_anchor);
             if (!repeat && !short_prompt && repeat_cache.append_enabled &&
                 (tail_ok || (repeat_cache.wide &&
                     ((repeat_cache.append_groups && length % 8 == 0 && length <= repeat_cache.ids.size()+256) ||
