@@ -11,9 +11,11 @@
 #include <mutex>
 #include <random>
 #include "mcp.h"
+#include "vision.h"
 
 // ---------------------------------------------------------------- shared between the two threads
 struct Job {
+    ImageRows images;
     int conn = -1; uint32_t gen = 0;
     std::vector<int> prompt; int max_tokens = 256;
     Samp sp{1.0f, 1.0f, 0, 0};                               // the API's defaults: temperature 1, no cut; temperature 0 = greedy
@@ -165,7 +167,7 @@ struct Net {
         if (const JVal *v = j.get("stream_options")) if (const JVal *u = v->get("include_usage")) job->usage = u->t == JVal::Bool && u->b;
         job->id = (chat ? "chatcmpl-" : "cmpl-") + std::to_string(++seq); job->created = (long long)time(nullptr);
         if (job->stream) c.out += "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n";
-        job->first = c.first; job->hit = c.hit; job->parts = c.parts; job->tokms = tokms; c.parts = 0; c.line = stamps;
+        job->first = c.first; job->hit = c.hit; job->parts = c.parts; job->tokms = chat ? tokms : 0; c.parts = 0; c.line = stamps;
         job->at[0] = whole; job->at[1] = read; job->at[2] = std::chrono::steady_clock::now();
         c.job = job; c.busy = true;
         { std::lock_guard<std::mutex> g(sh.mx); sh.jobs.push_back(job); }
@@ -180,7 +182,7 @@ struct Net {
             for (size_t p = c.in.find("\r\n"); p < he; p = c.in.find("\r\n", p + 2)) {
                 if (he - p >= 17 && !_strnicmp(c.in.data() + p + 2, "content-length:", 15)) clen = (size_t)strtoull(c.in.data() + p + 17, nullptr, 10);
             }
-            if (clen > (8u << 20)) { drop(c); return; }
+            if (clen > ((ImageRows::enabled("q4") || ImageRows::enabled("m5") ? 18u : 8u) << 20)) { drop(c); return; }
             if (c.in.size() < he + 4 + clen) return;
             c.hit = std::chrono::steady_clock::now();
             const std::string line = c.in.substr(0, c.in.find("\r\n")), body = c.in.substr(he + 4, clen);
@@ -248,9 +250,9 @@ struct Net {
                         const auto got = std::chrono::steady_clock::now(); flush(c); if (c.s == INVALID_SOCKET) continue;
                         const auto out = std::chrono::steady_clock::now(); const Job &j = *c.job; c.line = false;
                         const auto d = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-                        fprintf(stderr, "[net] first %.3f  prompt %zu  reads %d  body %.3f  copy %.3f  json %.3f  tokenizer %.3f  template %.3f  queue %.3f  engine %.3f  reply %.3f  wake %.3f  write %.3f  out %.3f\n",
+                        fprintf(stderr, "[net] first %.3f  prompt %zu  reads %d  body %.3f  copy %.3f  json %.3f  tokenizer %.3f  template %.3f  queue %.3f  engine %.3f  reply %.3f  wake %.3f  write %.3f  out %.3f  id %s\n",
                                 std::chrono::duration<double, std::milli>(j.first.time_since_epoch()).count(), j.prompt.size(), j.parts, d(j.first, j.hit), d(j.hit, j.at[0]), d(j.at[0], j.at[1]), j.tokms,
-                                d(j.at[1], j.at[2]) - j.tokms, d(j.at[2], j.taken), d(j.taken, j.token), d(j.token, j.sent), d(j.sent, got), d(got, out), std::chrono::duration<double, std::milli>(out.time_since_epoch()).count());
+                                d(j.at[1], j.at[2]) - j.tokms, d(j.at[2], j.taken), d(j.taken, j.token), d(j.token, j.sent), d(j.sent, got), d(got, out), std::chrono::duration<double, std::milli>(out.time_since_epoch()).count(), j.id.c_str());
                     }
                     if (x.end) { c.busy = false; c.job.reset(); }
                 }

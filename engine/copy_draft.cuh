@@ -6,18 +6,16 @@
 // most LONG tokens) is taken, the latest of the longest. The proposal is checked by the trunk like any draft, so the
 // text is the same with it and without it.
 //
-// The same logic as Copy4 in engine/serve_q4.cu (the Qwen4 server), written once here for the Mistral engine. When the
-// Mistral work reaches main, serve_q4.cu is to take this file in place of its own copy, its fixed checks showing that
-// nothing changed. Which block a round verifies (this one or the drafter's) is decided outside, by the expected tokens
-// a millisecond of each window.
+// Shared by Qwen4 and Mistral. Each engine decides when to use a match and how many tokens to verify.
+// Qwen4 indexes eight tokens and applies ENGINE_COPY as a separate acceptance threshold.
 #pragma once
 
 #include <algorithm>
 #include <vector>
 
 struct CopyDraft {
-    static constexpr int BITS = 16, TRY = 64, LONG = 64;
-    int MIN = 8;                                             // the shortest match (Copy4's 8; set before the first index)
+    static constexpr int DEFAULT_MIN = 8, BITS = 16, TRY = 64, LONG = 64;
+    int MIN = DEFAULT_MIN;                                    // set before the first index
     std::vector<int> head, prev; int n = 0;
     template <class At> unsigned key(At &&at, int i) const {
         unsigned h = 0;

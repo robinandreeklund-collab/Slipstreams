@@ -70,7 +70,7 @@ __global__ void __launch_bounds__(128) k_gdp_coef(const float *cv, const float *
 }
 // The walk: a block per (head, VB rows of the state), 128 threads. A lane has one row and KP of its columns in registers for
 // the whole piece. The next group is asked for before this one is worked on.
-template <int VB, int FEED = 0>   // FEED = 1, for a test only: the next group is never fetched, the first one's keys, scalars and values serve every group
+template <int VB, int FEED = 0, bool STATIC_OUT = false, bool SHARED_REDUCE = false>   // FEED = 1, for a test only: the next group is never fetched, the first one's keys, scalars and values serve every group
 __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, const GdCo *co, float *out, float oscale, int bf, int P) {
     constexpr int SD = 32 / VB, KP = gK / (4 * SD), KQ = KP / 4, NV = (pST * VB + 127) / 128, NC = (int)(sizeof(GdCo) / 16), NCT = (NC + 127) / 128;
     static_assert(32 % VB == 0 && gV % VB == 0 && KP % 4 == 0, "rows a block");
@@ -114,15 +114,27 @@ __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, con
         #pragma unroll
         for (int s = 0; s < pCO; s += 4) *(float4 *)part[w][s / 4][lane] = make_float4(y[s], y[s + 1], y[s + 2], y[s + 3]);
         __syncthreads();
-        #pragma unroll
-        for (int s = 0; s < pCO; s += 4) {                   // every warp adds the same parts in the same order
+        const auto reduce = [&](int s) {
             float4 a = make_float4(0, 0, 0, 0);
             #pragma unroll
             for (int n = 0; n < 4; ++n)
                 #pragma unroll
                 for (int z = 0; z < SD; ++z) { const float4 b = *(const float4 *)part[n][s / 4][v + z * VB]; if (n + z == 0) a = b; else { a.x += b.x; a.y += b.y; a.z += b.z; a.w += b.w; } }
             const float4 f = *(const float4 *)&C.p[s];
-            y[s] = a.x * f.x; y[s + 1] = a.y * f.y; y[s + 2] = a.z * f.z; y[s + 3] = a.w * f.w;
+            return make_float4(a.x * f.x, a.y * f.y, a.z * f.z, a.w * f.w);
+        };
+        if constexpr (SHARED_REDUCE) {
+            // Eight half-warps each own four columns. Only the owner reads the partial
+            // sums for (s,v), so it can reuse the first partial after the ordered sum.
+            static_assert(VB == 16 && pCO == 32, "one float4 per thread");
+            const int j = w + 4 * (lane / VB);
+            *(float4 *)part[0][j][v] = reduce(4 * j);
+            __syncthreads();
+        }
+        #pragma unroll
+        for (int s = 0; s < pCO; s += 4) {
+            const float4 a = SHARED_REDUCE ? *(const float4 *)part[0][s / 4][v] : reduce(s);
+            y[s] = a.x; y[s + 1] = a.y; y[s + 2] = a.z; y[s + 3] = a.w;
         }
         #pragma unroll
         for (int i = 0; i < pST; ++i) {
@@ -136,9 +148,15 @@ __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, con
             }
             e[i] = C.w[i] * d;
         }
-        if (lane < VB)
+        if constexpr (STATIC_OUT) {
+            // Fixed indices keep y in registers. Warp ownership and arithmetic are unchanged.
+            #pragma unroll
+            for (int p = 0; p < pG; ++p) if (lane < VB && w == (p & 3) && m * pG + p < P)
+                out[(size_t)(m * pG + p) * gOUT + h * gV + u0 + v] = bf16r(y[pST + p] * oscale, bf);
+        } else if (lane < VB) {
             #pragma unroll
             for (int p = w; p < pG; p += 4) if (m * pG + p < P) out[(size_t)(m * pG + p) * gOUT + h * gV + u0 + v] = bf16r(y[pST + p] * oscale, bf);
+        }
         const float pe = C.pe;
         #pragma unroll
         for (int q = 0; q < KQ; ++q) { r[q].x *= pe; r[q].y *= pe; r[q].z *= pe; r[q].w *= pe; }
@@ -155,11 +173,11 @@ __global__ void __launch_bounds__(128) k_gdp_walk(float *S, const float *cv, con
 // P positions from the state S, in stretches of at most PW so the scalars' room stays small (10 KB a position).
 constexpr int PW = 4096;
 inline size_t gdp_coefs(int P) { return (size_t)((std::min(P, PW) + pG - 1) / pG) * gH; }
-template <int VB, int FEED = 0>
+template <int VB, int FEED = 0, bool STATIC_OUT = false, bool SHARED_REDUCE = false>
 void gdp_prompt(float *S, const float *cv, const float *decay, const float *beta, const float *alog, const float *dtb, GdCo *co, float *out, float oscale, int bf, int P, cudaStream_t sm) {
     for (int a = 0; a < P; a += PW) {
         const int n = std::min(PW, P - a); const float *c = cv + (size_t)a * gC;
         k_gdp_coef<<<dim3(gH, (n + pG - 1) / pG), 128, 0, sm>>>(c, decay + (size_t)a * gH, beta + (size_t)a * gH * gHH, alog, dtb, co, n);
-        k_gdp_walk<VB, FEED><<<gH * gV / VB, 128, 0, sm>>>(S, c, co, out + (size_t)a * gOUT, oscale, bf, n);
+        k_gdp_walk<VB, FEED, STATIC_OUT, SHARED_REDUCE><<<gH * gV / VB, 128, 0, sm>>>(S, c, co, out + (size_t)a * gOUT, oscale, bf, n);
     }
 }

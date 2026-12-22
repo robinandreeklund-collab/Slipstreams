@@ -31,13 +31,22 @@ __global__ void k_quant8cat(const float *a, const float *b, uint8_t *code, uint3
     if (lane == 0) scale[wx] = s;
 }
 struct LongRead {
+    // With I16 register tuning, 1 selects Q/K/V and 2 also covers the other GDP products.
+    const int fixed_tile = getenv("M5_I16_FIXED") ? atoi(getenv("M5_I16_FIXED")) : 0;
+    const bool i16_reg = getenv("M5_I16_REG") && atoi(getenv("M5_I16_REG")) == 1;
+    const bool shared_reduce = getenv("M5_SHARED_REDUCE") && atoi(getenv("M5_SHARED_REDUCE")) == 1;
+    const bool static_walk = getenv("M5_STATIC_WALK") && atoi(getenv("M5_STATIC_WALK")) == 1;
     int gdpvb = getenv("M5_GDPVB") ? atoi(getenv("M5_GDPVB")) : 16;   // rows of V a block in the GDP walk (a probe may change it between reads)
     static int whole(int n) { return n / pG * pG; }
     Engine &e; const cudaStream_t sm; int cap = 0, reach = 0, most = 0; Loan loan; Feeder feed; std::vector<uint8_t *> joined;   // joined: a GDP block's decay and beta matrices as one of bR rows (the rest zero), an indexer's head weights likewise
     uint16_t *hemb = nullptr; PTask *lots = nullptr; size_t nlots = 0; std::vector<PTask> hlots; int lotsP = 0; float *hfinal = nullptr;
     // Positions of a GDP block's products at a time (M5_GQ, a multiple of bR; the state's own stretches stay PW). Wider leaves
     // less of a launch's last wave empty: at 4,096 a 3,072-row product is 768 blocks, 2.3 waves of the card's 340.
-    const int Q = getenv("M5_GQ") ? std::max(bR, atoi(getenv("M5_GQ")) / bR * bR) : PW;   // today's width until one launch has been measured by itself
+    const int requested_q = getenv("M5_GQ") ? std::max(bR, atoi(getenv("M5_GQ")) / bR * bR) : PW;
+    const bool fit_q = !getenv("M5_GQ") && getenv("M5_GQ_FIT") && atoi(getenv("M5_GQ_FIT")) == 1;
+    const bool cap_q = !getenv("M5_GQ") && getenv("M5_GQ_CAP") && !strcmp(getenv("M5_GQ_CAP"), "1");
+    const bool half_q = !getenv("M5_GQ") && getenv("M5_GQ_HALF") && !strcmp(getenv("M5_GQ_HALF"), "1");
+    int Q = requested_q;
     // the read's own memory, in the lent places
     uint16_t *st, *xh, *sh, *rnh; float *u, *u2; uint8_t *x, *y; float *xs; uint32_t *ys; float *lg, *wt, *z; int *ix, *count, *tot, *start, *pos, *seat; PTask *tin, *tout; uint8_t *lat; uint32_t *lats;
     float *qkv, *cv, *gate, *two, *dec, *bet, *go; GdCo *co; uint8_t *gy; float *gys;
@@ -46,6 +55,8 @@ struct LongRead {
     // Where a piece's time goes (stamps): the card's clock at the end of every part, with nothing waited for.
     enum { S_EMBED, S_STREAM, S_GIN, S_CONV, S_STATE, S_GATE, S_GOUT, S_AIN, S_ISCORE, S_SCORE, S_ATTN, S_AOUT, S_SHARED, S_ROUTE, S_WAIT, S_EXPERT1, S_EXPERT, S_GATHER, S_N };
     static const char *part_name(int k) { static const char *const n[S_N] = {"embedding to the card", "streams and norms", "GDP products in", "convolution", "GDP state", "gate", "GDP product out", "attention products in", "scores", "choice", "attention", "attention product out", "shared and dense", "router, latent, order", "waiting for experts", "experts, first product", "experts, second product", "sum and up"}; return n[k]; }
+    bool profile_route = false;
+    double route_sync_ms = 0, route_submit_ms = 0;
     bool stamps = false; std::vector<cudaEvent_t> marks; std::vector<int> kinds; size_t nmarks = 0; double host_ms = 0;   // host_ms: the rows of the embedding gathered, before anything is launched
     void at(int kind) { if (!stamps) return; if (nmarks == marks.size()) { cudaEvent_t v; CK(cudaEventCreate(&v)); marks.push_back(v); kinds.push_back(0); } kinds[nmarks] = kind; CK(cudaEventRecord(marks[nmarks++], sm)); }
     std::vector<double> parts() const { std::vector<double> t(S_N, 0); for (size_t i = 1; i < nmarks; ++i) { float f; CK(cudaEventElapsedTime(&f, marks[i - 1], marks[i])); t[kinds[i]] += f; } return t; }
@@ -56,14 +67,41 @@ struct LongRead {
     // the room for a step's scores, 1,024 x 16,384 floats (64 MB: a step of 256 positions at 64K, inside L2); M5_SCB=2 doubles it
     static size_t scb() { const int m = getenv("M5_SCB") ? std::max(1, atoi(getenv("M5_SCB"))) : 1; return (size_t)1024 * 16384 * m; }
     static unsigned g256(size_t n) { return (unsigned)((n + 255) / 256); }
+    const bool compact = getenv("M5_COMPACT_SCRATCH") && atoi(getenv("M5_COMPACT_SCRATCH")) == 1;
     size_t layout(uint8_t *base) {
         size_t at = 0, top = 0; const size_t R = cap, N = reach, X = R * mEK; const auto a = [&](auto *&p, size_t n) { p = (std::remove_reference_t<decltype(p)>)(base + at); at += (n * sizeof *p + 4095) / 4096 * 4096; top = std::max(top, at); };
-        a(st, R * nS * nD); a(u, R * nD); a(u2, R * nD); a(x, R * nD * 2); a(xs, R * nD / 32); a(xh, R * nD); a(sh, R * nD); a(y, R * nD); a(ys, R * nD / 128); a(rnh, R * mEL);
+        if (compact) {
+            // After W1, x, xh, sh and the mixer output u are dead. W2 writes
+            // yx here. Gather consumes yx before B.up overwrites u on sm.
+            const size_t start_yx = at;
+            a(yx, X * mEL); const size_t end_yx = at;
+            at = start_yx;
+            a(u, R * nD); a(x, R * nD * 2); a(xh, R * nD); a(sh, R * nD);
+            at = std::max(at, end_yx);
+            a(st, R * nS * nD); a(u2, R * nD); a(xs, R * nD / 32);
+            a(y, R * nD); a(ys, R * nD / 128); a(rnh, R * mEL);
+        } else {
+            a(st, R * nS * nD); a(u, R * nD); a(u2, R * nD); a(x, R * nD * 2); a(xs, R * nD / 32); a(xh, R * nD); a(sh, R * nD); a(y, R * nD); a(ys, R * nD / 128); a(rnh, R * mEL);
+        }
         a(lg, R * mE); a(wt, X); a(ix, X); a(count, (size_t)mE * groups_of(cap)); a(tot, mE); a(start, mE); a(pos, X); a(seat, X); a(tin, most); a(tout, most);
         const size_t from = at;                              // from here a mixer and the experts after it take turns
         a(qkv, (size_t)Q * gC); a(cv, (size_t)Q * gC); a(gate, (size_t)Q * gOUT); a(two, (size_t)Q * bR); a(dec, (size_t)Q * gH); a(bet, (size_t)Q * gH * gHH); a(go, (size_t)Q * gOUT); a(co, gdp_coefs(Q)); a(gy, (size_t)Q * gOUT * 2); a(gys, (size_t)Q * gOUT / 32);
-        at = from; a(af, R * aOUT); a(xf, R * nD); a(wi, R * iH); a(sc, scb()); a(qh, R * aOUT); a(Kh, N * aHD); a(Vh, N * aHD); a(Ih, N * iD); a(I8, N * iD); a(S8, N); a(iqh, R * iH * iD); a(oh, R * aOUT); a(ids, R * aTOPK); a(o8, R * aOUT); a(o8s, R * aOUT / 128);
-        at = from; a(hid, std::max(X * mEH, R * fFF)); a(hids, std::max(X * mEH, R * fFF) / 128); a(yx, X * mEL); a(z, R * mEL); a(lat, R * mEL); a(lats, R * mEL / 128);
+        if (compact) {
+            at = from; a(af, R * aOUT); a(wi, R * iH); a(qh, R * aOUT); a(Kh, N * aHD); a(Vh, N * aHD);
+            a(Ih, N * iD); a(I8, N * iD); a(S8, N); a(iqh, R * iH * iD);
+            // sparse() uses xf, then ids, then o8/o8s. Scores end before
+            // attention writes oh. af stays separate for the final conversion.
+            const size_t tmp = at;
+            a(xf, R * nD); const size_t end_xf = at;
+            at = tmp; a(o8, R * aOUT); a(o8s, R * aOUT / 128); const size_t end_o8 = at;
+            at = tmp; a(ids, R * aTOPK);
+            const size_t score = std::max(at, std::max(end_xf, end_o8));
+            at = score; a(sc, scb());
+            at = score; a(oh, R * aOUT);
+        } else {
+            at = from; a(af, R * aOUT); a(xf, R * nD); a(wi, R * iH); a(sc, scb()); a(qh, R * aOUT); a(Kh, N * aHD); a(Vh, N * aHD); a(Ih, N * iD); a(I8, N * iD); a(S8, N); a(iqh, R * iH * iD); a(oh, R * aOUT); a(ids, R * aTOPK); a(o8, R * aOUT); a(o8s, R * aOUT / 128);
+        }
+        at = from; a(hid, std::max(X * mEH, R * fFF)); a(hids, std::max(X * mEH, R * fFF) / 128); if (!compact) a(yx, X * mEL); a(z, R * mEL); a(lat, R * mEL); a(lats, R * mEL / 128);
         return top;
     }
     Lin joint(const Lin &a, const Lin *b) {                  // whole tiles of rows for k_prod
@@ -75,7 +113,25 @@ struct LongRead {
     // Once, at the start: what every read uses and no place pays for (it comes out of the memory the places leave free).
     // R: the most positions a piece. false: this engine's formats or memory are not the long read's.
     int widest = 0; size_t fixed = 0; Refill refill; enum { ALL_FIRST, BEHIND, AS_NEEDED };
+    const bool extra_loan = getenv("M5_EXTRA_LOAN") && !strcmp(getenv("M5_EXTRA_LOAN"), "1");
+    int restore_slots = 0;
+    const bool trace_loans = getenv("M5_TRACE_LOANS") && !strcmp(getenv("M5_TRACE_LOANS"), "1");
+    bool select_fetch_all = false, route_early = false, single_buffer_requested = false; long select_fetch_max = 0;
     bool prepare(int R) {
+        select_fetch_all = getenv("M5_SELECT_FETCH") && atoi(getenv("M5_SELECT_FETCH")) == 1;
+        route_early = getenv("M5_ROUTE_EARLY") && atoi(getenv("M5_ROUTE_EARLY")) == 1;
+        single_buffer_requested = getenv("M5_SINGLE_BUFFER") && atoi(getenv("M5_SINGLE_BUFFER")) == 1;
+        if (const char *v = getenv("M5_PREFETCH_EXPERTS")) {
+            char *end = nullptr;
+            const long n = strtol(v, &end, 10);
+            if (v == end || *end || n < 0 || n > 64) die("M5_PREFETCH_EXPERTS: expected 0..64");
+            feed.prefetch_limit = (int)n;
+        }
+        select_fetch_max = 0;
+        if (const char *limit = getenv("M5_SELECT_MAX")) {
+            char *end = nullptr; select_fetch_max = strtol(limit, &end, 10);
+            if (end == limit || *end || select_fetch_max <= 0) die("M5_SELECT_MAX: expected a positive integer");
+        }
         feed.wait_each = getenv("M5_SERIAL") && atoi(getenv("M5_SERIAL")) != 0;   // a probe: every copy of experts alone, the card doing nothing else
         if (!(e.bf && e.act_quant && e.kv_quant && e.fp8_kv && e.fp8_idx && e.gdp_i8) || !e.ebase || !e.lock_experts) return false;
         size_t f0, f1, all; CK(cudaMemGetInfo(&f0, &all)); widest = (R + bR - 1) / bR * bR; int nx = 0, mats = 0;
@@ -86,15 +142,84 @@ struct LongRead {
         nlots = (size_t)(mats + (int)extra.size()) * (widest / bR); CK(cudaMalloc((void **)&lots, nlots * sizeof(PTask))); feed.make(nx);
         void *h; CK(cudaHostAlloc(&h, (size_t)widest * nD * 2, cudaHostAllocDefault)); hemb = (uint16_t *)h; CK(cudaMemGetInfo(&f1, &all)); fixed = f0 - f1; return true;
     }
+    // A small expert cache may not be able to lend scratch space for a whole
+    // prompt. Keep the full context and try smaller pieces before token fallback.
+    int open_prompt(int n, int start = 0, int way = ALL_FIRST) {
+        // Scratch for attention spans all n positions. Only new rows need tiles.
+        const int count = n - start;
+        if (count < 8 || !widest || n > e.ctx) return 0;
+        const int initial = std::min(count, widest);
+        if (open(initial, n, way)) return initial;
+        const char *fit = getenv("M5_FIT_PIECES");
+        const int mode = fit ? atoi(fit) : 0;
+        if (mode != 1 && mode != 2) return 0;
+        // A power-of-two fallback can skip a viable three-piece read. Size
+        // balanced pieces in whole pG groups before trying the old ladder.
+        if (mode == 2) {
+            for (int parts : {2, 3}) {
+                const int width = ((count / pG + parts - 1) / parts) * pG;
+                if (width >= initial || width < 1024) continue;
+                if (open(width, n, way)) {
+                    fprintf(stderr, "m5: fit-pieces: %d positions, limit %d per piece\n", n, width);
+                    return width;
+                }
+            }
+        }
+        for (int width = 16384; width >= 1024; width /= 2) {
+            if (width >= initial) continue;
+            if (open(width, n, way)) {
+                fprintf(stderr, "m5: fit-pieces: %d positions, limit %d per piece\n", n, width);
+                return width;
+            }
+        }
+        return 0;
+    }
     // Before a read: P the most positions a piece, N the most there will be. false: the card has no places to lend.
-    bool open(int P, int N) {
+    bool open(int P, int N, int way = ALL_FIRST) {
         if (!widest || P > widest || N > e.ctx) return false;
-        refill.stop(e); cap = (P + bR - 1) / bR * bR; reach = (N + 31) / 32 * 32; most = tasks_most(cap); const size_t work = layout(nullptr); e.places_side(false); const int n = loan_for(e, work); if (!n || !lend(e, n, loan)) return false;
-        layout(loan.base); feed.plan(e, loan.base + work, loan.bytes - work); return true;
+        // P is the maximum piece size of this read; do not shrink a loan that might contain an eager piece.
+        const bool single = single_buffer_requested && (select_fetch_all || (select_fetch_max > 0 && P <= select_fetch_max));
+        refill.stop(e); cap = (P + bR - 1) / bR * bR; reach = (N + 31) / 32 * 32; most = tasks_most(cap);
+        Q = requested_q;
+        size_t work = layout(nullptr);
+        // Try 56 tiles only when the existing scratch overlay can hold them.
+        // Preserve the explicit width and the baseline expert loan.
+        if (fit_q && P >= 56 * bR) {
+            Q = 56 * bR;
+            if (layout(nullptr) > work) Q = requested_q;
+        }
+        e.places_side(false);
+        LoanTrace trace;
+        int n = loan_for(e, work, single, trace_loans ? &trace : nullptr);
+        // A piece cannot produce more than cap rows. Drop only unused GDP
+        // scratch, preserving every stretch and the explicit M5_GQ override.
+        if (!n && cap_q && cap < requested_q) {
+            Q = cap;
+            work = layout(nullptr);
+            n = loan_for(e, work, single, trace_loans ? &trace : nullptr);
+        }
+        // Prefer another GDP stretch to another complete pass over the experts.
+        if (!n && half_q && Q > 2048) {
+            static_assert(2048 % bR == 0, "GDP stretch must contain whole tiles");
+            Q = 2048;
+            work = layout(nullptr);
+            n = loan_for(e, work, single, trace_loans ? &trace : nullptr);
+        }
+        const bool extended = !n && extra_loan && single && way == AS_NEEDED;
+        if (extended) n = loan_for(e, work, single, trace_loans ? &trace : nullptr, true);
+        if (trace_loans)
+            fprintf(stderr, "m5: loan-plan context=%d rows=%d work=%zu slot=%zu buffers=%d missing=%d layer=%d available=%d loan=%d q=%d\n",
+                    N, P, work, (size_t)eBYTES, single ? 1 : 2, trace.top, trace.layer, e.etot - loan_floor(extended), n, Q);
+        if (!n || !lend(e, n, loan, extended)) return false;
+        restore_slots = extended ? e.etot + n : 0;
+        layout(loan.base); feed.plan(e, loan.base + work, loan.bytes - work, single); return true;
     }
     // After a read. The lent memory is somebody else's from here on.
     void close(int way = ALL_FIRST) {
         CK(cudaStreamSynchronize(sm)); CK(cudaStreamSynchronize(feed.cp)); if (way == ALL_FIRST) give_back(e, loan); else if (way == AS_NEEDED) give_empty(e, loan); else refill.begin(e, loan);
+        if (restore_slots && (way != AS_NEEDED || e.etot != restore_slots || e.pt.etot != restore_slots || loan.n))
+            die("extended prefill loan was not returned before decode");
+        restore_slots = 0;
     }
     // Once at the start, after prepare(): a short read of nothing, so that no request pays for what the first launch of every
     // kernel sets up. The experts come back to their places and the state is reset.
@@ -107,8 +232,8 @@ struct LongRead {
     // A prompt from nothing: opened, read in whole groups, closed, its last 1 to 7 tokens by the token path, so that the
     // numbers do not depend on how a text is cut. The last logits are the engine's as after forward(). false: nothing was read.
     bool prompt(const std::vector<int> &ids, int way) {
-        const int n = whole((int)ids.size()); if (n < 8 || !open(std::min(n, widest), n)) return false;
-        const int np = (n + widest - 1) / widest, even = std::min(widest, (n / np + 7) / 8 * 8);   // every piece brings the experts again: as few as can be, and of one size
+        const int n = whole((int)ids.size()); const int width = open_prompt(n, 0, way); if (!width) return false;
+        const int np = (n + width - 1) / width, even = std::min(width, (n / np + 7) / 8 * 8);   // every piece brings the experts again: as few as can be, and of one size
         for (int a = 0; a < n;) { const int k = std::min(even, n - a); piece(ids.data() + a, k, false, nullptr, a + k == n); a += k; }
         close(way); if ((int)ids.size() > n) e.forward(std::vector<int>(ids.begin() + n, ids.end()), "", false); return true;
     }
@@ -118,11 +243,21 @@ struct LongRead {
     // piece's own rows 1 .. P - 1, still in hemb, then the next piece's first token, or nothing at the prompt's end).
     // The mixers' and experts' rooms are free here: u, u2 the floats, x and xs the joined codes, af, xf, y, ys, sh.
     bool mtp = false; std::vector<const Lin *> also;
-    void mtp_keys(const uint16_t *rows, int p0, int P, int next) {
-        const size_t D = (size_t)P * nD; Block &B = e.mb; const int nk = next >= 0 ? P : P - 1;
-        CK(cudaMemcpyAsync(sh, hemb + nD, (size_t)(P - 1) * nD * 2, cudaMemcpyHostToDevice, sm));
-        if (next >= 0) CK(cudaMemcpyAsync(sh + (size_t)(P - 1) * nD, e.emb + (size_t)next * nD, nD * 2, cudaMemcpyHostToDevice, sm)); else CK(cudaMemsetAsync(sh + (size_t)(P - 1) * nD, 0, nD * 2, sm));
-        k_floats<<<g256(D), 256, 0, sm>>>(sh, u, D); k_floats<<<g256(D), 256, 0, sm>>>(rows, u2, D);
+    void mtp_keys(const uint16_t *rows, int p0, int P, int next, bool append = false) {
+        const size_t D = (size_t)P * nD; Block &B = e.mb; const int nk = append || next >= 0 ? P : P - 1;
+        if (append) {
+            // Position p0 is the prefix's deferred last row. Pair it with the
+            // first new embedding and leave the new final row to spec_write.
+            CK(cudaMemcpyAsync(e.dpos, &p0, sizeof p0, cudaMemcpyHostToDevice, sm));
+            CK(cudaMemcpyAsync(sh, hemb, D * sizeof(uint16_t), cudaMemcpyHostToDevice, sm));
+            k_floats<<<g256(D), 256, 0, sm>>>(sh, u, D);
+            CK(cudaMemcpyAsync(u2, e.mstate, nD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+            k_floats<<<g256(D-nD), 256, 0, sm>>>(rows, u2+nD, D-nD);
+        } else {
+            CK(cudaMemcpyAsync(sh, hemb + nD, (size_t)(P - 1) * nD * 2, cudaMemcpyHostToDevice, sm));
+            if (next >= 0) CK(cudaMemcpyAsync(sh + (size_t)(P - 1) * nD, e.emb + (size_t)next * nD, nD * 2, cudaMemcpyHostToDevice, sm)); else CK(cudaMemsetAsync(sh + (size_t)(P - 1) * nD, 0, nD * 2, sm));
+            k_floats<<<g256(D), 256, 0, sm>>>(sh, u, D); k_floats<<<g256(D), 256, 0, sm>>>(rows, u2, D);
+        }
         k_rms<<<P, BT, 0, sm>>>(u, e.mn_e, u, nD, eps, e.bf); k_rms<<<P, BT, 0, sm>>>(u2, e.mn_h, u2, nD, eps, e.bf);
         k_quant8cat<<<(unsigned)(((size_t)P * (2 * nD / 128) + 7) / 8), 256, 0, sm>>>(u, u2, x, (uint32_t *)xs, P);
         times(e.mlin, x, xs, af, nD, 0, P, true); k_rms<<<P, BT, 0, sm>>>(af, B.norm_a, xf, nD, eps, e.bf);   // the drafter's x
@@ -135,13 +270,11 @@ struct LongRead {
             if (e.mtp_fp8_idx) keep(af, B.IK, iD, iD, nk); else CK(cudaMemcpyAsync(B.IK + (size_t)p0 * iD, af, (size_t)nk * iD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
         }
     }
-    // prompt() with the drafter's rows; the positions past the last whole group as spec_read reads them. false: not read.
-    bool prompt_spec(const std::vector<int> &ids, int way) {
-        const int T = (int)ids.size(), n = whole(T); if (also.empty() || n < 8 || !open(std::min(n, widest), n)) return false;
-        last_rows = [&](const uint16_t *rows, int p0, int P) { mtp_keys(rows, p0, P, p0 + P < T ? ids[p0 + P] : -1); };
-        const int np = (n + widest - 1) / widest, even = std::min(widest, (n / np + 7) / 8 * 8);
-        for (int a = 0; a < n;) { const int k = std::min(even, n - a); piece(ids.data() + a, k, false, nullptr, a + k == n); a += k; }
-        close(way); last_rows = nullptr;
+    using Checkpoint = std::function<void()>;
+    // Finish the same token schedule on a cache hit as on a fresh long read.
+    bool finish_spec(const std::vector<int> &ids, int n, const Checkpoint &save) {
+        const int T = (int)ids.size();
+        if (n < T && save) save();
         for (int j = n; j < T;) {                            // as Engine::forward reads them (prompt() leaves them to it), then the drafter a row at a time
             int P = e.batch_width(T - j); const bool last = j + std::max(P, 1) == T;
             if (P) e.step_batch(ids.data() + j, P, false, last); else { e.step(ids[j], last); P = 1; }
@@ -154,6 +287,73 @@ struct LongRead {
         // brought into a place the host thinks another's is read for it. M5_NOSYNC=1 leaves it out (the fault, for the probe).
         if (e.card_on && !getenv("M5_NOSYNC")) e.places_side(true);
         CK(cudaMemcpyAsync(e.mstate, e.hf, nD * sizeof(float), cudaMemcpyDeviceToDevice, e.sm)); return true;
+    }
+    bool append_spec(const std::vector<int> &ids, int way, const Checkpoint &save) {
+        const int start = e.n_seen, T = (int)ids.size(), n = whole(T), added = n - start;
+        if (start <= 0 || whole(start) != start || added < 8 || added > 8192 || also.empty()) return false;
+        const int width = open_prompt(n, start, way);
+        if (!width) return false;
+        last_rows = [&](const uint16_t *rows, int p0, int P) {
+            if (p0 == start) {
+                if (p0 + P == T) { mtp_keys(rows, p0-1, P, -1, true); return; }
+                // Join the deferred prefix row once. Later pieces have a key
+                // for their predecessor, just as on a fresh long read.
+                mtp_keys(rows, p0-1, 8, -1, true);
+                CK(cudaMemcpyAsync(e.dpos, &p0, sizeof p0, cudaMemcpyHostToDevice, sm));
+            }
+            mtp_keys(rows, p0, P, p0 + P < T ? ids[p0 + P] : -1);
+        };
+        const int np = (added + width - 1) / width;
+        const int even = std::min(width, ((added / pG + np - 1) / np) * pG);
+        if (added > 1024 && getenv("M5_PROFILE"))
+            fprintf(stderr, "m5: append-pieces start=%d added=%d width=%d pieces=%d\n", start, added, even, np);
+        for (int a = start; a < n;) {
+            const int k = std::min(even, n - a);
+            piece(ids.data()+a, k, false, nullptr, a+k == n);
+            a += k;
+        }
+        close(way); last_rows = nullptr;
+        return finish_spec(ids, n, save);
+    }
+    // prompt() with the drafter's rows; the positions past the last whole group as spec_read reads them. false: not read.
+    int branch_pos = 0;
+    bool prompt_spec(const std::vector<int> &ids, int way, const Checkpoint &save = {}, float *branch = nullptr) {
+        branch_pos = 0;
+        const char *profile = getenv("M5_PROFILE");
+        const bool measure = profile && !strcmp(profile, "1");
+        profile_route = measure || (profile && !strcmp(profile, "host"));
+        route_sync_ms = route_submit_ms = 0;
+        const double t0 = measure ? e.sp_clock() : 0;
+        const int T = (int)ids.size(), n = whole(T);
+        const int width = also.empty() ? 0 : open_prompt(n, 0, way);
+        if (!width) { profile_route = false; return false; }
+        const double t1 = measure ? e.sp_clock() : 0;
+        const bool previous = stamps;
+        if (measure) stamps = true;
+        last_rows = [&](const uint16_t *rows, int p0, int P) { mtp_keys(rows, p0, P, p0 + P < T ? ids[p0 + P] : -1); };
+        const int np = (n + width - 1) / width, even = std::min(width, (n / np + 7) / 8 * 8);
+        for (int a = 0; a < n;) { const int k = std::min(even, n - a);
+            // Split only the last GDP walk, never attention or expert routing.
+            // Keep at least one full group before the saved boundary in this tile.
+            const bool snapshot = branch && a + k == n && (k - 1) % Q + 1 >= 40;
+            piece(ids.data() + a, k, false, nullptr, a + k == n, snapshot ? branch : nullptr);
+            if (snapshot) branch_pos = n - 32;
+            if (measure) {
+                if (a + k != n) CK(cudaStreamSynchronize(sm));
+                auto times = parts();
+                fprintf(stderr, "m5: profile-piece pos=%d tokens=%d host_ms=%.4f", a, k, host_ms);
+                for (double v : times) fprintf(stderr, " %.4f", v);
+                fprintf(stderr, "\n");
+            }
+            a += k;
+        }
+        stamps = previous;
+        const double t2 = measure ? e.sp_clock() : 0;
+        close(way); last_rows = nullptr;
+        if (profile_route) fprintf(stderr, "m5: profile-route tokens=%d host_sync_ms=%.4f host_submit_ms=%.4f\n", T, route_sync_ms, route_submit_ms);
+        profile_route = false;
+        if (measure) fprintf(stderr, "m5: profile-read tokens=%d wide=%d open_ms=%.4f pieces_ms=%.4f close_ms=%.4f\n", T, n, t1-t0, t2-t1, e.sp_clock()-t2);
+        return finish_spec(ids, n, save);
     }
     // every matrix's rows in lots of bR, uploaded once a width of piece
     std::map<const uint8_t *, size_t> where;
@@ -169,7 +369,14 @@ struct LongRead {
         if (l.rows % bR || a % bR) die("a product that is not whole tiles");
         if (local) { i -= (size_t)a * cb; if (s) s -= l.kind == W_E4M3 ? (size_t)a * (l.cols / 128) : (size_t)a * (l.cols / 32); }
         if (l.kind == W_E4M3) k_prod<P_FP8, false><<<grid, 256, 0, sm>>>(t, i, s, nullptr, cb, o, stride, round);
-        else if (l.kind == W_I8) k_prod<P_I16, false><<<grid, 256, 0, sm>>>(t, i, s, nullptr, cb, o, stride, round);
+        else if (l.kind == W_I8) {
+            const bool qkv = l.cols == nD && l.rows >= nD;
+            const bool extra = (l.cols == nD && (l.rows == gOUT || l.rows == bR)) || (l.cols == gOUT && l.rows == nD);
+            if (i16_reg && ((fixed_tile == 1 && qkv) || (fixed_tile == 2 && (qkv || extra))))
+                k_prod<P_I16, false, false, false, 0, 1, true><<<grid, 256, 0, sm>>>(t, i, s, nullptr, cb, o, stride, round);
+            else if (i16_reg && qkv) k_prod<P_I16, false, false, false, 0, 1><<<grid, 256, 0, sm>>>(t, i, s, nullptr, cb, o, stride, round);
+            else k_prod<P_I16, false><<<grid, 256, 0, sm>>>(t, i, s, nullptr, cb, o, stride, round);
+        }
         else if (l.kind == W_BF16) k_prod<P_BF16, false><<<grid, 256, 0, sm>>>(t, i, nullptr, nullptr, cb, o, stride, round);
         else die("a matrix stored in a form the long read does not have");
     }
@@ -197,7 +404,7 @@ struct LongRead {
     void ffn(const Lin &f1, const Lin &f2, float *out, int P) {
         k_prod<P_FP8, false, true><<<dim3(f1.rows / bR, (P + bR - 1) / bR), 256, 0, sm>>>(lots + where.at(f1.w), y, ys, nullptr, f1.cols, nullptr, f1.rows, 1, hid, (uint8_t *)hids); times(f2, hid, hids, out, nD, 0, P, true);
     }
-    void gdp(Block &B, const Lin &db, int P) {
+    void gdp(Block &B, const Lin &db, int P, float *snapshot = nullptr) {
         for (int a = 0, next; a < P; a = next) {
             int n = std::min(Q, P - a); if (P - a > n && P - a - n < 8) n -= bR;   // no stretch shorter than the convolution's window
             next = a + n;
@@ -205,7 +412,20 @@ struct LongRead {
             else { times(B.wq, x, xs, qkv, gC, a, n, true); times(B.wk, x, xs, qkv + gQ, gC, a, n, true); times(B.wv, x, xs, qkv + gQ + gKK, gC, a, n, true); times(B.wgate, x, xs, gate, gOUT, a, n, true); times(db, x, xs, two, bR, a, n, true); }
             k_columns<<<g256((size_t)n * gH), 256, 0, sm>>>(two, bR, 0, gH, 1.0f, dec, n); k_columns<<<g256((size_t)n * gH * gHH), 256, 0, sm>>>(two, bR, gH, gH * gHH, 1.0f, bet, n); at(S_GIN);
             k_convw<<<dim3((gC / 4 + 255) / 256, (n + CP - 1) / CP), 256, 0, sm>>>(B.hist, qkv, B.cw, cv, n); conv_kept(B.hist, qkv, n, sm); at(S_CONV);
-            { const int vb = gdpvb;   /* M5_GDPVB=8 or 4: rows of V a block in the GDP walk */ (vb == 8 ? gdp_prompt<8> : vb == 4 ? gdp_prompt<4> : vb == 32 ? gdp_prompt<32> : gdp_prompt<16>)(B.S, cv, dec, bet, B.alog, B.dtb, co, go, e.oscale, 1, n, sm); } at(S_STATE);
+            {
+                auto walk = gdpvb == 8 ? gdp_prompt<8> : gdpvb == 4 ? gdp_prompt<4> : gdpvb == 32 ? gdp_prompt<32>
+                          : static_walk && shared_reduce ? gdp_prompt<16,0,true,true>
+                          : static_walk ? gdp_prompt<16,0,true> : gdp_prompt<16>;
+                if (snapshot && next == P) {
+                    const int cut = n - 32;
+                    const size_t state = (size_t)gH * gV * gK;
+                    walk(B.S, cv, dec, bet, B.alog, B.dtb, co, go, e.oscale, 1, cut, sm);
+                    CK(cudaMemcpyAsync(snapshot, B.S, state * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+                    conv_kept(snapshot + state, qkv, cut, sm);
+                    walk(B.S, cv + (size_t)cut * gC, dec + (size_t)cut * gH, bet + (size_t)cut * gH * gHH,
+                         B.alog, B.dtb, co, go + (size_t)cut * gOUT, e.oscale, 1, 32, sm);
+                } else walk(B.S, cv, dec, bet, B.alog, B.dtb, co, go, e.oscale, 1, n, sm);
+            } at(S_STATE);
             RowOut o; o.code = gy; o.scale = gys; k_gatew<<<(unsigned)(((size_t)n * gH + 7) / 8), 256, 0, sm>>>(go, gate, B.onorm, o, n); at(S_GATE); times(B.wo, gy, gys, u + (size_t)a * nD, nD, a, n, true, true); at(S_GOUT);
         }
     }
@@ -236,16 +456,38 @@ struct LongRead {
         }
         at(S_SCORE); k_attn<<<P, 256, 0, sm>>>(qh, Kh, Vh, ids, p0, e.ascale, oh); at(S_ATTN); k_floats<<<g256((size_t)P * aOUT), 256, 0, sm>>>(oh, af, (size_t)P * aOUT); k_quant8<<<g256((size_t)P * aOUT / 4), 256, 0, sm>>>(af, o8, o8s, (size_t)P * aOUT); times(B.wo, o8, o8s, u, nD, 0, P, true); at(S_AOUT);
     }
-    void experts(Block &B, int i, int P) {                   // the shared expert into u2, the routed ones into u
-        const int G = groups_of(P), T = tasks_most(P); const size_t L = (size_t)P * mEL; ffn(B.f1, B.f2, u2, P); at(S_SHARED);
-        times(B.gate, sh, nullptr, lg, mE, 0, P, false); times(B.down, sh, nullptr, z, mEL, 0, P, true); k_quant8<<<g256(L / 4), 256, 0, sm>>>(z, lat, lats, L);
-        k_pickw<<<(P + 7) / 8, 256, 0, sm>>>(lg, B.dbias, ix, wt, P); k_mark<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, G, P); k_spread<<<mE / 8, 256, 0, sm>>>(count, tot, G); k_tasks<<<1, mE, 0, sm>>>(tot, start, feed.tab + (size_t)i * mE, tin, tout, T); k_seat<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, start, pos, seat, G, P);
-        if (getenv("M5_COUNTS")) {                           // for a test: what tasks of 128, 96 and 64 rows leave empty, summed over the experts
+    void route_choose(Block &B, int P) {
+        const int G = groups_of(P);
+        k_pickw<<<(P + 7) / 8, 256, 0, sm>>>(lg, B.dbias, ix, wt, P); k_mark<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, G, P); k_spread<<<mE / 8, 256, 0, sm>>>(count, tot, G);
+    }
+    void route_fetch(int i, int P) {
+        const bool counts = getenv("M5_COUNTS") != nullptr;
+        if (counts || feed.select_fetch) {
+            const double start_read = profile_route ? e.sp_clock() : 0;
             std::vector<int> c(mE); CK(cudaMemcpyAsync(c.data(), tot, mE * sizeof(int), cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
-            long long n = 0, t[3] = {0, 0, 0}; int used = 0, top = 0; const int R[3] = {128, 96, 64};
-            for (int v : c) { n += v; used += v > 0; top = std::max(top, v); for (int k = 0; k < 3; ++k) t[k] += (long long)(v + R[k] - 1) / R[k] * R[k]; }
-            fprintf(stderr, "counts: layer %d, %d positions, %lld rows over %d experts (most %d), filled rows of 128 %lld, of 96 %lld, of 64 %lld\n", i, P, n, used, top, t[0], t[1], t[2]);
+            if (profile_route) route_sync_ms += e.sp_clock() - start_read;
+            if (counts) {                                  // what tasks of 128, 96 and 64 rows leave empty, summed over experts
+                long long n = 0, t[3] = {0, 0, 0}; int used = 0, top = 0; const int R[3] = {128, 96, 64};
+                for (int v : c) { n += v; used += v > 0; top = std::max(top, v); for (int k = 0; k < 3; ++k) t[k] += (long long)(v + R[k] - 1) / R[k] * R[k]; }
+                // The feeder plans all nonresident experts after lending; count those selected by the actual router.
+                int selected_nonresident = 0;
+                for (int x : feed.out[i]) selected_nonresident += c[x] > 0;
+                fprintf(stderr, "counts: layer %d, %d positions, %lld rows over %d experts (most %d), filled rows of 128 %lld, of 96 %lld, of 64 %lld, nonresident %zu, selected nonresident %d\n", i, P, n, used, top, t[0], t[1], t[2], feed.out[i].size(), selected_nonresident);
+            }
+            if (feed.select_fetch) {
+                const double start_submit = profile_route ? e.sp_clock() : 0;
+                feed.copy(i, c.data());
+                if (profile_route) route_submit_ms += e.sp_clock() - start_submit;
+            }
         }
+    }
+    void experts(Block &B, int i, int P, bool early) {        // the shared expert into u2, the routed ones into u
+        const int G = groups_of(P), T = tasks_most(P); const size_t L = (size_t)P * mEL; ffn(B.f1, B.f2, u2, P); at(S_SHARED);
+        if (!early) times(B.gate, sh, nullptr, lg, mE, 0, P, false);
+        times(B.down, sh, nullptr, z, mEL, 0, P, true); k_quant8<<<g256(L / 4), 256, 0, sm>>>(z, lat, lats, L);
+        if (!early) route_choose(B, P);
+        k_tasks<<<1, mE, 0, sm>>>(tot, start, feed.tab + (size_t)i * mE, tin, tout, T); k_seat<<<(G + 3) / 4, 128, 0, sm>>>(ix, count, start, pos, seat, G, P);
+        if (!early) route_fetch(i, P);
         at(S_ROUTE); feed.ready(i, sm); at(S_WAIT);
         if (prod4) { k_prod4<true><<<dim3(mEH / bR, T), 256, 0, sm>>>(tin, lat, lats, pos, mEL, nullptr, mEH, 1, hid, (uint8_t *)hids); at(S_EXPERT1); k_prod4<false><<<dim3(mEL / bR, T), 256, 0, sm>>>(tout, hid, hids, nullptr, mEH, yx, mEL, 0); }
         else { k_prod<P_FP4, false, true><<<dim3(mEH / bR, T), 256, 0, sm>>>(tin, lat, lats, pos, mEL, nullptr, mEH, 1, hid, (uint8_t *)hids); at(S_EXPERT1); k_prod<P_FP4, false><<<dim3(mEL / bR, T), 256, 0, sm>>>(tout, hid, hids, nullptr, mEH, yx, mEL, 0); }
@@ -262,20 +504,40 @@ struct LongRead {
         if (W == 0) go(std::integral_constant<int, 0>()); else if (W == 1) go(std::integral_constant<int, 1>()); else go(std::integral_constant<int, 2>());
     }
     // P positions after the ones read. each: called with a position's logits (on the host) for every position, or only the last.
-    void piece(const int *tok, int P, bool all, const std::function<void(int, const float *)> &each, bool logits = true) {
+    void piece(const int *tok, int P, bool all, const std::function<void(int, const float *)> &each, bool logits = true, float *snapshot = nullptr) {
         const int p0 = e.n_seen; if (P < 8 || P > cap || p0 + P > reach) die("a piece of %d positions does not fit the long read", P);
         CK(cudaStreamSynchronize(sm)); lots_for(P);
+        // Choose before begin(): both feeder modes keep used[] and ran valid across complete pieces.
+        feed.select_fetch = select_fetch_all || (select_fetch_max > 0 && P <= select_fetch_max);
+        if (feed.single_buffer && !feed.select_fetch) die("single-buffer: an eager piece cannot use this loan");
+        const bool early = route_early && feed.select_fetch;
         nmarks = 0; const auto h0 = std::chrono::steady_clock::now();
         { const int nt = 8; std::vector<std::thread> th; for (int t = 0; t < nt; ++t) th.emplace_back([&, t] { for (int p = (int)((long long)P * t / nt); p < (int)((long long)P * (t + 1) / nt); ++p) { if (tok[p] < 0 || tok[p] >= nV) die("token id %d is outside the vocabulary of %d", tok[p], nV); memcpy(hemb + (size_t)p * nD, e.emb + (size_t)tok[p] * nD, (size_t)nD * 2); } }); for (auto &t : th) t.join(); }
         host_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - h0).count(); at(S_EMBED); CK(cudaMemcpyAsync(xh, hemb, (size_t)P * nD * 2, cudaMemcpyHostToDevice, sm)); CK(cudaStreamSynchronize(sm)); feed.begin();   // before the experts: behind two layers of them it waited 20 ms
         k_embedw<<<g256((size_t)P * nD / 8), 256, 0, sm>>>(xh, st, P); CK(cudaMemcpy(e.dpos, &p0, 4, cudaMemcpyHostToDevice)); at(S_EMBED);
         FS wr = {}, ret = {}; int W = 0, i = 0;
         for (size_t b = 0; b < e.blocks.size(); ++b) {
-            Block &B = e.blocks[b]; streams(W, wr, ret, &B, P); at(S_STREAM); if (B.gdp) gdp(B, extra[b], P); else sparse(B, extra[b], p0, P); wr = B.wr_a; ret = B.ret_a; W = 1; if (!B.ffn) continue;
+            Block &B = e.blocks[b]; streams(W, wr, ret, &B, P); at(S_STREAM);
+            if (early && B.ffn == 2) {
+                // The router reads the pre-mixer shortcut sh. Its input, logits, choices and row counts live
+                // before the scratch overlay in layout(), so the mixer may run while the exact DMA completes.
+                times(B.gate, sh, nullptr, lg, mE, 0, P, false); route_choose(B, P); route_fetch(i, P); at(S_ROUTE);
+            }
+            if (B.gdp) {
+                gdp(B, extra[b], P, snapshot);
+                if (snapshot) snapshot += (size_t)gH * gV * gK + (size_t)(gCONV - 1) * gC;
+            } else sparse(B, extra[b], p0, P);
+            wr = B.wr_a; ret = B.ret_a; W = 1; if (!B.ffn) continue;
             StreamStep S; S.wr = wr; S.ret = ret; S.rd[0] = S.rd[1] = B.rd_f; S.norm[0] = S.norm[1] = B.norm_f; S.out[0].code = y; S.out[0].scale = ys; k_stream<1, R_FP8, R_NONE><<<(P + 3) / 4, 256, 0, sm>>>(st, u, u2, S, P);
-            at(S_STREAM); if (B.ffn == 2) experts(B, i++, P); else { ffn(B.f1, B.f2, u, P); at(S_SHARED); } wr = B.wr_f; ret = B.ret_f; W = B.ffn == 2 ? 2 : 1;
+            at(S_STREAM); if (B.ffn == 2) experts(B, i++, P, early); else { ffn(B.f1, B.f2, u, P); at(S_SHARED); } wr = B.wr_f; ret = B.ret_f; W = B.ffn == 2 ? 2 : 1;
         }
-        streams(W, wr, ret, nullptr, P); at(S_STREAM); if (last_rows) last_rows(xh, p0, P); e.n_seen += P; if (!logits) return;                  // the streams' norm is made all the same: a later piece does not need it
+        if (feed.select_fetch) fprintf(stderr, "m5: selective-fetch: %d positions, %zu experts, %zu bytes\n", P, feed.moved / eBYTES, feed.moved);
+        if (feed.predicted) fprintf(stderr, "m5: prefetch: %d of %d useful\n", feed.useful, feed.predicted);
+        if (feed.single_buffer) fprintf(stderr, "m5: single-buffer: %d positions, %d slots lent\n", P, loan.n);
+        if (early) fprintf(stderr, "m5: route-early: %d positions\n", P);
+        streams(W, wr, ret, nullptr, P); at(S_STREAM);
+        if (snapshot) k_floats<<<g256(nD), 256, 0, sm>>>(xh + (size_t)(P - 33) * nD, snapshot, nD);
+        if (last_rows) last_rows(xh, p0, P); e.n_seen += P; if (!logits) return;                  // the streams' norm is made all the same: a later piece does not need it
         for (int p = all ? 0 : P - 1; p < P; ++p) { k_floats<<<g256(nD), 256, 0, sm>>>(xh + (size_t)p * nD, e.hf, nD); e.headmul(e.hf); CK(cudaStreamSynchronize(sm)); if (each) each(p0 + p, e.hlogits); }
     }
 };
