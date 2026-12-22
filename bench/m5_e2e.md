@@ -1904,3 +1904,45 @@ för långa orderlistor. Den förutsatte att 48 av 51 token i den korta
 första frågan skulle återanvändas. Vi kontrollerade därför sparade
 anrop mot referensarmens exakta indatasignaturer, frågelängder och
 uppmätta cachelängder. Samma värden krävdes i omvänd ordning.
+
+### Acceptansstyrd MTP i den integrerade servern
+
+Tillvalet `M5_VISIBLE_GATE=1` gäller strömmande chatt med `--spec` i
+adaptivt läge utan `--exp-tile`. Det är avstängt som standard.
+När första synliga text har skickats följer väljaren hela rundor
+från nästa fönster. Flera token i samma runda räknas bara en gång.
+Om minst 15 av 16 första förslag godkändes får nästa fönster två förslag.
+För att fortsätta krävs dessutom minst 43 behållna positioner på 16
+rundor inklusive starttoken. Paus, kopiering eller en runda utan utkast
+nollställer observationerna. Tillståndet tillhör ett enskilt svar.
+
+Kör `-VramVariant matchedGate` med `widelimit` och `widelimitrev` i
+`bench/m5_e2e_run.ps1`. I jämförelsen krävs ett serverbygge med
+`-DM5_REUSE_EXPERIMENT` för träffbonus 116 på båda armar vid 16 GB.
+Båda armar använder LRU med full budget. Bara B får den nya väljaren.
+Mätningen saknar GPU-tidmätning och tokenstämplar. Kontrollera per svar
+med `m5_chat_pair.py --by-case` och en verifierad `matchedFork` som
+referens. CPU-testet `bench/m5_visible_gate_test.cpp` kan byggas med en
+C++17-kompilator utan CUDA. Kör med aktiverade assert-kontroller.
+
+| Orderchatt, 20 svar per arm, A → B | 16 GB | Full budget |
+| --- | ---: | ---: |
+| Token/s efter första text, utan EOS | 122,96 → 134,48 | 212,75 → 234,41 |
+| Synliga tecken/s inklusive väntan | 139,92 → 146,10 | 237,30 → 248,82 |
+| Första synliga text, ms | 1 118 → 1 134 | 676 → 684 |
+| Tid för alla anrop, s | 51,57 → 49,39 | 30,41 → 29,00 |
+| Topp inklusive skrivbord, MiB | 15 556 → 15 696 | 30 495 → 30 561 |
+
+Samtliga 88 signaturer inklusive uppvärmning matchade referensprofilen.
+Totaltiden sjönk i båda ordningarna, men första text kom i medel
+16 respektive 8 ms senare. Förbättringen gällde främst tabeller och JSON.
+
+Oberoende kontroll med samma svenska prosa- och Python-samtal som
+i försöket med fast byte, två ordningar. Alla 88 signaturer matchade
+tidigare referenssvar, med samma cachade prefix. Totaltiden för de
+20 svaren gick från 87,34 till 87,06 s vid 16 GB och från 47,76 till
+47,38 s vid full budget. Python vid 16 GB tog 0,14 s längre över tio
+svar. Skillnaderna är små och ordningarna gav olika utfall med full
+budget. Väljaren använde två förslag i bara 85 respektive 87 rundor i
+kontrollen, mot 1 117 respektive 1 089 rundor i orderchatten.
+Ingen generell hastighetsvinst för prosa eller kod är belagd.

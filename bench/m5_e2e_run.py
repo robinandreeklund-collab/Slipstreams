@@ -32,7 +32,7 @@ def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
     cache_loan=variant in ('extraloan','matchedextraloan')
-    depth_pair = variant in ('matcheddepth13','matcheddepth12')
+    depth_pair = variant in ('matcheddepth13','matcheddepth12','matchedgate')
     combined_chat=depth_pair or variant in ('matchedslotchat','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedblocks','matchedblocksfixed')
     if combined_chat:
         if (depth_pair or variant in ('matchedslotchat','matchedforkslot','matchedforkdepth')) and mode.removesuffix('rev')!='widelimit':
@@ -213,7 +213,9 @@ def main():
                         environment.pop('M5_PROFILE')
                         enabled = label.startswith('16-') if depth_pair else label=='16-b'
                         environment['M5_DECODE_BONUS']='116' if enabled else '0'
-                        if depth_pair:
+                        if variant=='matchedgate':
+                            environment['M5_VISIBLE_GATE']='1' if label.endswith('-b') else '0'
+                        elif depth_pair:
                             depth = variant[-1] if label.endswith('-b') else '1'
                             flags.extend(['--spec-fixed',depth,'--copy-min','0'])
                     elif variant=='matchedforkdepth':

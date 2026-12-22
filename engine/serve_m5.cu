@@ -31,6 +31,7 @@
 #include <cuda_fp8.h>
 #include <functional>
 #include "m5.cu"
+#include "m5_visible_gate.h"
 namespace m5 {   // --long-read
 #include "m5_prompt.cuh"
 #include "m5_prompt_prod.cuh"
@@ -700,9 +701,20 @@ struct Server5 {
             // verification round can include a few tokens beyond that boundary.
             const bool trace_visible = fetch_stats && job->chat && job->stream && getenv("M5_PROFILE_VISIBLE") &&
                                        !strcmp(getenv("M5_PROFILE_VISIBLE"), "1");
+            const char *gate_env = getenv("M5_VISIBLE_GATE");
+            const bool gate = gate_env && !strcmp(gate_env, "1") && job->chat && job->stream &&
+                              e.exp_mode != 3 && e.spec_fixed < 0;
+            m5::VisibleDraftGate policy;
             bool reported = false;
             const auto emit_profiled = [&](int t) {
                 const bool more = emit(t);
+                if (gate && !r.acc[1].empty()) {
+                    if (e.sp_rec.empty()) policy.observe(e.sp_rounds, 0, 0, false, false);
+                    else {
+                        const auto &last = e.sp_rec.back();
+                        policy.observe(e.sp_rounds, last.n, last.k, last.copied, e.gpause[0] > 0);
+                    }
+                }
                 if (trace_visible && !reported && !r.acc[1].empty()) {
                     reported = true;
                     const auto mid = fetch_snapshot();
@@ -731,7 +743,9 @@ struct Server5 {
             }
 #endif
             e.spec_write(job->prompt, [&](const float *h, uint64_t ix) { return draw_all(h, sp, warm, ix); },
-                         [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit_profiled);
+                         [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit_profiled, gate ? &policy.use_two : nullptr);
+            if (gate) fprintf(stderr, "[serve] %s: gate-depth boundary=%lld width3=%lld observed=%lld\n",
+                              job->id.c_str(), policy.boundary, e.sp_win[3], policy.extended);
 #ifdef M5_REUSE_EXPERIMENT
             if (bonus) {
                 const unsigned off = 0;

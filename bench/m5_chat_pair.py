@@ -42,6 +42,11 @@ def window_counts(root, arm, group):
         three = total if r.get('fixed_depth') == 2 else 0
         if extra != ([(str(total), str(total))] if three else []):
             raise ValueError(f'Unexpected width three for {arm} {case}')
+        if 'width3' in r:
+            gate = re.findall(prefix + r'gate-depth boundary=(\d+) width3=(\d+) observed=(\d+)', log)
+            three = r['width3']
+            if gate != [(str(r['phase_round']), str(three), str(three))]:
+                raise ValueError(f'Invalid gate counters for {arm} {case}')
         if total != r['rounds'] or single + two + three + four != total or copies > four:
             raise ValueError(f'Invalid window counts for {arm} {case}')
         out[case] = dict(rounds=total, single=single, mtp1=two, mtp2=three, mtp3=four-copies,

@@ -4263,8 +4263,8 @@ struct Engine {
         if (pick_c > 0) { head_best(n, pick_c); c0 = sp_clock(); spt[3] += c0 - c1; for (int r = 0; r < n; ++r) chosen[r] = pickc(hcv + (size_t)r * pick_c, hci + (size_t)r * pick_c, pick_c, (uint64_t)(L + r + 2)); spt[4] += sp_clock() - c0; return; }
         for (int r = 0; r < n; ++r) { headmul(hf + (size_t)r * nD); CK(cudaStreamSynchronize(sm)); c0 = sp_clock(); spt[3] += c0 - c1; chosen[r] = pick(hlogits, (uint64_t)(L + r + 2)); c1 = sp_clock(); spt[4] += c1 - c0; }
     }
-    template <class F, class G> int verify_pick(const int *tok, int n, int *chosen, F &&pick, G &&pickc) {
-        if (round_pos != n_seen || n < 2 || n > bVR || (n == 3 && spec_fixed != 2))
+    template <class F, class G> int verify_pick(const int *tok, int n, int depth, int *chosen, F &&pick, G &&pickc) {
+        if (round_pos != n_seen || n < 2 || n > bVR || (n == 3 && depth != 2))
             die("verify_pick: mark() first, width three only in the two-draft experiment");
 #ifdef M5_NSYS_VERIFY
         // Diagnostic build only. Capture a warmed target-model pass, excluding MTP and the output head.
@@ -4304,7 +4304,7 @@ struct Engine {
     }
     // Writes after `text` (the prompt, already read with spec_read and its logits on the host): each token as it becomes
     // known to emit, which says whether to go on. Ends too where the context has no room for another round.
-    template <class F, class G, class E> void spec_write(std::vector<int> text, F &&pick, G &&pickc, E &&emit) {
+    template <class F, class G, class E> void spec_write(std::vector<int> text, F &&pick, G &&pickc, E &&emit, const bool *use_two = nullptr) {
         const auto t0 = std::chrono::steady_clock::now();
         const auto tnow = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
         const auto ms = [&](double a) { return (tnow() - a) * 1e3; };
@@ -4312,6 +4312,8 @@ struct Engine {
         const auto put = [&](int t) -> bool { text.push_back(t); return emit(t); };
         int a = pick(hlogits, (uint64_t)(n_seen + 1)); if (!put(a)) return;
         while (true) {
+            // The stream callback can change the next window, never this one.
+            const int depth = spec_fixed < 0 && use_two && *use_two ? 2 : spec_fixed;
             const int L = n_seen;                            // the anchor a is at position L; the trunk has read 0 .. L - 1
             if (adaptive_cost) reset_cost(L);
             const double r0 = sp_clock(); if (sp_rec.empty()) for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i];
@@ -4321,27 +4323,27 @@ struct Engine {
             // the copy: where the text's last tokens stood before, the three after them
             const bool paused = pause_test ? sp_rounds % 128 >= 64 : gpause[0] > 0, cpaused = gpause[1] > 0; if (paused) { --gpause[0]; ++sp_paused; } if (cpaused) { --gpause[1]; ++sp_cpaused; }
             // every 32nd round (by the rule) three drafts whatever the rule says: the tables of depth 2 and 3 keep learning
-            const bool explore = spec_fixed < 0 && sp_rounds % 32 == 31;
+            const bool explore = depth < 0 && sp_rounds % 32 == 31;
             // the re-measurement of the windows' costs: rounds 16, 17, 18 of every 128 take windows 1, 2, 4
-            const int rm = spec_fixed < 0 ? (int)(sp_rounds % 128) - 16 : -1; const bool remeasure = rm >= 0 && rm < 3;
+            const int rm = depth < 0 ? (int)(sp_rounds % 128) - 16 : -1; const bool remeasure = rm >= 0 && rm < 3;
             // and every 32nd, sixteen rounds later, the copy where it has three tokens: its table keeps learning too
-            const bool cexplore = spec_fixed < 0 && sp_rounds % 32 == 15; bool ctried = false;
+            const bool cexplore = depth < 0 && sp_rounds % 32 == 15; bool ctried = false;
             const bool recording = sp_recf != nullptr;   // --spec-record: three drafts at every position, the window of one
             if (copy_min > 0 && (!cpaused || cexplore) && !explore && !remeasure && !recording) {
                 const int m = cd.propose([&](int i) { return text[i]; }, (int)text.size(), 3, pc, plen);
                 if (m == 3) {
                     const int cb = plen < 8 ? 0 : plen < 16 ? 1 : plen < 32 ? 2 : 3; const double q = cpq[cb];
                     const double ec = (1 + q + q * q + q * q * q) / cw[4], em = (1 + cqm[0] + cqm[0] * cqm[1] + cqm[0] * cqm[1] * cqm[2]) / (cw[4] + 3 * cdraft);
-                    if (spec_fixed < 0 ? cexplore || (ec > em && ec > (1 + cqm[0]) / (cw[2] + cdraft)) : false) { copy = true; ctried = cexplore; n = 3; for (int j = 0; j < 3; ++j) tok[1 + j] = pc[j]; }
+                    if (depth < 0 ? cexplore || (ec > em && ec > (1 + cqm[0]) / (cw[2] + cdraft)) : false) { copy = true; ctried = cexplore; n = 3; for (int j = 0; j < 3; ++j) tok[1 + j] = pc[j]; }
                 }
             }
             bool row_done = false;                           // the drafter's row of L - 1 (from the trunk's state and a) written
             const bool forced = explore || (remeasure && rm > 0) || recording;   // drafts whatever the rule and the guard say
-            if (!copy && spec_fixed != 0 && (!paused || forced) && (recording || !(remeasure && rm == 0))) {   // the drafter, a step at a time, as long as more drafts pay
+            if (!copy && depth != 0 && (!paused || forced) && (recording || !(remeasure && rm == 0))) {   // the drafter, a step at a time, as long as more drafts pay
                 if (np_rows) rows_flush();
                 double t = tnow(); const float *in = mstate;
                 // explore: one draft and three in turn (windows 2 and 4 both kept alive); re-measure: 1 or 3
-                int want = recording ? 3 : spec_fixed > 0 ? spec_fixed : remeasure ? (rm == 1 ? 1 : 3) : explore ? ((sp_rounds / 32) % 2 ? 1 : 3) : 3;
+                int want = recording ? 3 : depth > 0 ? depth : remeasure ? (rm == 1 ? 1 : 3) : explore ? ((sp_rounds / 32) % 2 ? 1 : 3) : 3;
                 for (int j = 0; j < want; ++j) {
                     float *o = mout + (size_t)(j & 1) * nD; double c0 = sp_clock(); mtp_step(in, tok[j], L - 1 + j, true, o); in = o; row_done = true;
                     CK(cudaStreamSynchronize(sm)); double c1 = sp_clock(); spt[0] += c1 - c0;
@@ -4352,7 +4354,7 @@ struct Engine {
                         for (uint32_t word : words) for (int k = 0; k < 4; ++k) { draft_check_hash ^= (word >> (8 * k)) & 255u; draft_check_hash *= 1099511628211ull; }
                         ++draft_check_count;
                     }
-                    if (spec_fixed > 0 || forced || j == 2) continue;
+                    if (depth > 0 || forced || j == 2) continue;
                     if (j == 0) {                            // one draft made: stop at 0 or 1, or go on to 3
                         const double q1 = spq[0][spbin(spb_edge, conf[0])];
                         // Optional throughput estimate for repeated rounds: charge the first
@@ -4373,7 +4375,7 @@ struct Engine {
                     }
                 }
                 const double td = ms(t); cost_add(cdraft, cd_out, td / std::max(n, 1)); sp_tdraft += td;
-                if (spec_fixed < 0 && !forced) {             // the drafts made: the window with the most expected tokens a ms
+                if (depth < 0 && !forced) {             // the drafts made: the window with the most expected tokens a ms
                     double q[3]; for (int j = 0; j < n; ++j) q[j] = spq[j][spbin(spb_edge, conf[j])];
                     double best = 1 / cw[1]; int bn = 0;
                     if (n >= 1 && (1 + q[0]) / cw[2] > best) { best = (1 + q[0]) / cw[2]; bn = 1; }
@@ -4390,7 +4392,7 @@ struct Engine {
             if (n == 0) {
                 double c0 = sp_clock(); step(a, pick_c == 0); CK(cudaStreamSynchronize(sm)); double c1 = sp_clock(); spt[2] += c1 - c0;
                 if (pick_c > 0) picks(L, 1, chosen, pick, pickc); else { chosen[0] = pick(hlogits, (uint64_t)(L + 2)); spt[4] += sp_clock() - c1; }
-            } else { mark(); k = verify_pick(tok, n + 1, chosen, pick, pickc); keep(k); }
+            } else { mark(); k = verify_pick(tok, n + 1, depth, chosen, pick, pickc); keep(k); }
             const double dv = ms(tv); const int w = n + 1; sp_tver += dv;
             if (recording) { fprintf(sp_recf, " %d %.4f\n", chosen[0], dv); fflush(sp_recf); }
             if (remeasure) { double *r = cring[w]; r[0] = r[1]; r[1] = r[2]; r[2] = dv; ++cn[w];
@@ -4419,16 +4421,16 @@ struct Engine {
               for (int i = 0; i < 6; ++i) q.t[i] = spt[i] - sp_acc[i]; q.t[7] = sp_clock() - r0; double sum = 0; for (int i = 0; i < 6; ++i) sum += q.t[i]; q.t[6] = q.t[7] - sum;
               for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i]; sp_rec.push_back(q);
               // Round 16 is a forced window of one, without drafting; sample only immediate, backlog-free history work.
-              if (adaptive_cost && !copy && !recording && !paused && spec_fixed < 0 && (w != 1 || !row_done))
+              if (adaptive_cost && !copy && !recording && !paused && depth < 0 && (w != 1 || !row_done))
                   cost[w].add(q.t[7], k);
               if ((mtp_full_cost || adaptive_cost) && rm == 0 && w == 1 && !paused && !recording && !row_done && !np_rows) {
                   double *r = chist_ring; r[0] = r[1]; r[1] = r[2]; r[2] = q.t[5]; ++chist_n;
                   chist = chist_n == 1 ? r[2] : chist_n == 2 ? std::min(r[1], r[2]) : med3(r);
               }
               if (explore || ctried || remeasure) sp_xt += explore ? q.t[7] : 0;                   // the exploring rounds: in the tables, not in the guard
-              else if (copy || n > 0 || (!paused && spec_fixed != 0)) {   // the guard of the block this round drafted with (or for)
+              else if (copy || n > 0 || (!paused && depth != 0)) {   // the guard of the block this round drafted with (or for)
                   const int g = copy ? 1 : 0; gw[g][gn[g] % 32] = k; gt[g][gn[g] % 32] = q.t[7]; ++gn[g];
-                  if (spec_fixed < 0 && gn[g] >= 32) { double sw = 0, st = 0; for (int i = 0; i < 32; ++i) { sw += gw[g][i]; st += gt[g][i]; } const double baseline = g == 0 && adaptive_cost && cost[1].samples ? cost[1].per_token() : cw[1] + (g == 0 && (mtp_full_cost || adaptive_cost) ? chist : 0);
+                  if (depth < 0 && gn[g] >= 32) { double sw = 0, st = 0; for (int i = 0; i < 32; ++i) { sw += gw[g][i]; st += gt[g][i]; } const double baseline = g == 0 && adaptive_cost && cost[1].samples ? cost[1].per_token() : cw[1] + (g == 0 && (mtp_full_cost || adaptive_cost) ? chist : 0);
                       if (sw / st < 0.9 / baseline) {
                           gpause[g] = g == 0 ? mtp_pause_rounds : 64;
                           if (adaptive_cost && g == 0) {
