@@ -3425,10 +3425,16 @@ struct Engine {
     // The same schedule must be used for checking saved prefix boundaries.
     // A separate ceiling for visual prefill. Zero inherits the text policy.
     int visual_bmax = 0;
+    bool visual_tail = false;
     bool short_tail = false;
     int batch_width_at(size_t left, int pos) const {
         if (!batch || !dumps.light() || (timing && !btime) || htime || !ecap) return 0;
         const int limit = visual && visual_bmax ? visual_bmax : bmax;
+        // Consume a visual suffix in one expert pass instead of 32 + smaller
+        // launches. Keep the same rule for prefix compatibility checks.
+        if (visual && visual_tail && left > 32 && left < 64 && left <= (size_t)limit &&
+            (int)left >= bsmall && etot >= 2 * mE && pos + (int)left <= aTOPK &&
+            pos + (int)left <= ctx) return (int)left;
         if (short_tail && limit == 128 && left > 64 && left < 128 && (int)left >= bsmall &&
             etot >= 2 * mE && pos + (int)left <= aTOPK && pos + (int)left <= ctx) return (int)left;
         for (int P = bB; P >= 2 && P >= bsmall; P /= 2) if (P <= limit)
@@ -3458,6 +3464,8 @@ struct Engine {
         k_embed_b<<<grid((size_t)P * nD), BT, 0, sm>>>(demb, st, dpos, pos, P);
         have_mask = false;
         guse = graphs && kv_quant && fp8_kv && fp8_idx && !timing && P < 64; gseg = 0; gstate = 0;   // a copy into the stores has the position in its address: not for a graph. A wide piece has few launches a position and a graph of its own to capture for every width and bucket: measured slower with graphs (204 against 313 tok/s at 512)
+        // Avoid capturing a new graph for each non-power-of-two visual tail.
+        if (visual && visual_tail && (P & (P-1))) guse = false;
         while (abucket < pos + P) abucket *= 2;
         if (abucket > aTOPK && (!mask_on() || win_check)) guse = false;     // attention_rows with the host's sort waits for the card
         places_side(card_layer(true));

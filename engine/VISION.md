@@ -203,6 +203,16 @@ The smaller profile peaked at 12759 MiB with the wider batch. Its example uses 2
 
 Qwen4 limitation on this suite: the 448 x 448 Arial fixture containing 683 was read as 633 with both native prefill modes and with the FP32 Python reference. The BF16 Python launcher read it correctly. All other cases passed in these runs. This difference merits precision testing before changing encoder arithmetic. It does not show that BF16 is generally more accurate.
 
+#### Experimental single-batch visual suffix
+
+Add `--vision-tail` to try processing the last 33–63 image-prompt positions as one batch when the normal memory, attention and context limits permit it. This avoids rereading experts for a series of smaller launches. The same schedule is used for prefix validation. Irregular widths bypass CUDA graph capture to avoid retaining a separate graph for each width. Text requests keep the normal schedule.
+
+On the RTX 5090, a 300-token request in the smaller profile used 256 + 44 positions instead of 256 + 32 + 8 + 4. In a diagnostic pass the median estimated expert payload for new 448-pixel solid images fell from 27.59 to 25.35 GB. On an edited question reusing 256 tokens it fell from 11.46 to 9.58 GB. With 14 GB of experts and a 128-position ceiling the new-image payload increased from 14.67 to 15.03 GB, so the option is off by default.
+
+For a correctness check, enable `M5_LOGIT_CHECK=1` with `--spec`. The server prints the same first-token logits checksum for comparison on both text and image paths. Run `tools/vision_latency.py` and `tools/vision_check.py --ocr` sequentially against each fresh server and compare the `prefill-logits` values in request order. All 31 accepted requests had matching checksums across five runs (both profiles with and without the option, plus the smaller profile with the option and `SLIP_VISION_NO_REUSE=1`). The two rejected requests per run never reached the model. This check covers the tested prompts only.
+
+Four separate uninstrumented runs of the 448-pixel portion of the streaming test used off/on/on/off order with 4.5 GB of experts, 256-position visual batches and streamed vision weights. Median time to visible content across six requests per condition changed from 1525 to 1489 ms for new images and from 567 to 540 ms for edited questions. Exact repeats, which skip prefill, measured 218 and 222 ms. The differences are modest and may vary with the workload.
+
 ### Profiling Mistral expert transfers
 
 For a diagnostic run, set `ENGINE_STAMPS=1` and `M5_TIME_FORKS=1` before launch, add `--fetch-stats` to the server command and run `tools/vision_latency.py`. Each image request logs separate `image-prefill` and `image-decode` records to stderr. Match them by request ID to the server's `e2e` record. `read` is measured in milliseconds. Profiling synchronizes the stream at phase boundaries and adds device timestamps. Use ordinary runs to compare user-visible latency.

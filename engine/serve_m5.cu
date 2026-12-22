@@ -457,6 +457,16 @@ struct Server5 {
                 a.exposed-b.exposed, a.serial_layers-b.serial_layers, a.serial_fetch-b.serial_fetch, a.bad-b.bad);
     }
 
+    void check_logits(const std::string &id) {
+        if (!logit_check) return;
+        CK(cudaStreamSynchronize(e.sm));
+        if (!e.logits_host) m5::die("M5_LOGIT_CHECK: first-token host logits unavailable");
+        const uint8_t *raw = (const uint8_t *)e.hlogits;
+        uint64_t hash = 14695981039346656037ull;
+        for (size_t i = 0; i < (size_t)m5::nV * sizeof(float); ++i) { hash ^= raw[i]; hash *= 1099511628211ull; }
+        fprintf(stderr, "[serve] %s: prefill-logits: %016llx\n", id.c_str(), (unsigned long long)hash);
+    }
+
     struct Turn {
         Run r;
         ChatM5 cq;
@@ -650,14 +660,7 @@ struct Server5 {
                 fprintf(stderr, "[serve] %s: repeat-cache %s, cached_tokens=%d\n", job->id.c_str(), how, r.cached_tokens);
             }
             if (r.stamps) r.read_done = clk::now();
-            if (logit_check) {
-                CK(cudaStreamSynchronize(e.sm));
-                if (!e.logits_host) m5::die("M5_LOGIT_CHECK: first-token host logits unavailable");
-                const uint8_t *raw = (const uint8_t *)e.hlogits;
-                uint64_t hash = 14695981039346656037ull;
-                for (size_t i = 0; i < (size_t)m5::nV * sizeof(float); ++i) { hash ^= raw[i]; hash *= 1099511628211ull; }
-                fprintf(stderr, "[serve] %s: prefill-logits: %016llx\n", job->id.c_str(), (unsigned long long)hash);
-            }
+            check_logits(job->id);
             FetchStats before = {}; if (fetch_stats) before = fetch_snapshot();
 #ifdef M5_TRACE_DECODE
             if (fetch_stats) trace_decode(true);
@@ -792,6 +795,7 @@ struct Server5 {
                 if (cache_image) r.cached_tokens = repeat_cache.read_image(e, job->prompt, job->images);
                 else e.forward(job->prompt, "", false);
                 e.visual = nullptr;
+                check_logits(job->id);
                 if (fetch_stats) {
                     visual_read = fetch_snapshot();
                     image_stats(job->id, "prefill", visual_start, visual_read, (int)job->prompt.size(), r.cached_tokens);
@@ -974,6 +978,7 @@ int main(int argc, char **argv) {
             }
             sv.slots = atoi(argv[i]);
         }
+        else if (a == "--vision-tail") sv.e.visual_tail = true;
         else if (a == "--revisit-experts") sv.e.revisit_enabled = true;
         else if (a == "--short-tail" || a == "--short-tail-75") {
             sv.short_tail_enabled = true;
