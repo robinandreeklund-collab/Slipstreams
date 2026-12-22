@@ -816,3 +816,22 @@ Medel för sex anrop per variant efter uppvärmning, 32 genererade token. De tv�
 | Adaptiv | 16 GB | B | 73,3 | 1289,9 | 1715,3 | 2226 | 2320 | 15057 | 1769 / 5,91 |
 
 Med adaptiv MTP vid 16 GB krävde tre delar 195 arbetsplatser plus 489 expertplatser, vilket lämnade 61 platser lediga. Inläsningen gick från fyra till tre delar både vid start och vid tillägget. Vid full budget rymdes hela tillägget redan i en del. En körning per variant ger inget säkert besked om små skillnader i genereringshastighet.
+
+### Två delar med mindre GDP-grupper
+
+`-Mode widehalf` och `-Mode widehalfauto` jämför samma långa kedja med `M5_GQ_CAP=1` i båda varianterna. B prövar även `M5_GQ_HALF=1`. Om utrymmet fortfarande är otillräckligt körs GDP i grupper om 2048 rader före nästa försök att dela upp inläsningen. Ett explicit `M5_GQ` har företräde. 56/56 HTTP-anrop matchade tidigare referens för indata, första logiter, genererade token och svarskanaler. Fast MTP matchade även utkastkontrollen mellan A och B.
+
+Medel för sex anrop per variant efter uppvärmning, 32 genererade token. De två 8192-kolumnerna visar första data i ms vid inläsning från början respektive tillägg. Toppminne gäller hela serien på RTX 5090 med total gräns 31300 eller 16384 MiB. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/wide-half.json).
+
+| MTP | Budget | Läge | Token/s | Första data ms | Slut ms | Start 8192 | Tillägg 8192 | Topp MiB | Platser / GB |
+|---|---|---|---:|---:|---:|---:|---:|---:|---|
+| Fast | Full | A | 129,0 | 516,2 | 758,5 | 708 | 714 | 30116 | 6438 / 21,52 |
+| Fast | Full | B | 129,2 | 510,5 | 752,8 | 707 | 705 | 29937 | 6438 / 21,52 |
+| Fast | 16 GB | A | 75,6 | 1301,0 | 1712,8 | 2247 | 2351 | 15059 | 1769 / 5,91 |
+| Fast | 16 GB | B | 75,6 | 973,2 | 1384,9 | 1618 | 1664 | 15228 | 1769 / 5,91 |
+| Adaptiv | Full | A | 155,9 | 515,9 | 733,4 | 702 | 702 | 29937 | 6438 / 21,52 |
+| Adaptiv | Full | B | 158,4 | 502,9 | 713,0 | 706 | 691 | 29935 | 6438 / 21,52 |
+| Adaptiv | 16 GB | A | 74,2 | 1293,2 | 1714,3 | 2235 | 2336 | 15052 | 1769 / 5,91 |
+| Adaptiv | 16 GB | B | 73,5 | 968,2 | 1392,4 | 1605 | 1673 | 15056 | 1769 / 5,91 |
+
+Vid 16 GB rymdes 4096 hela rader i en del och 8192 i två. Vid full budget rymdes redan hela tillägget. En mätning per variant och fall ger begränsad precision för små skillnader.

@@ -45,6 +45,7 @@ struct LongRead {
     const int requested_q = getenv("M5_GQ") ? std::max(bR, atoi(getenv("M5_GQ")) / bR * bR) : PW;
     const bool fit_q = !getenv("M5_GQ") && getenv("M5_GQ_FIT") && atoi(getenv("M5_GQ_FIT")) == 1;
     const bool cap_q = !getenv("M5_GQ") && getenv("M5_GQ_CAP") && !strcmp(getenv("M5_GQ_CAP"), "1");
+    const bool half_q = !getenv("M5_GQ") && getenv("M5_GQ_HALF") && !strcmp(getenv("M5_GQ_HALF"), "1");
     int Q = requested_q;
     // the read's own memory, in the lent places
     uint16_t *st, *xh, *sh, *rnh; float *u, *u2; uint8_t *x, *y; float *xs; uint32_t *ys; float *lg, *wt, *z; int *ix, *count, *tot, *start, *pos, *seat; PTask *tin, *tout; uint8_t *lat; uint32_t *lats;
@@ -192,6 +193,13 @@ struct LongRead {
         // scratch, preserving every stretch and the explicit M5_GQ override.
         if (!n && cap_q && cap < requested_q) {
             Q = cap;
+            work = layout(nullptr);
+            n = loan_for(e, work, single, trace_loans ? &trace : nullptr);
+        }
+        // Prefer another GDP stretch to another complete pass over the experts.
+        if (!n && half_q && Q > 2048) {
+            static_assert(2048 % bR == 0, "GDP stretch must contain whole tiles");
+            Q = 2048;
             work = layout(nullptr);
             n = loan_for(e, work, single, trace_loans ? &trace : nullptr);
         }

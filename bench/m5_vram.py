@@ -68,11 +68,15 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, cha
         if label.endswith('-b'):
             env['M5_WIDE_TAIL']='1'
         return ['--expert-cache-gb', tail_budget(label)]
-    if chat75 in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','anchorchat','anchordeep'):
-        if chat75 in ('widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto'):
+    if chat75 in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto','anchorchat','anchordeep'):
+        if chat75 in ('widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'):
             if fixed:
                 env['M5_DRAFT_CHECK']='1'
-            if chat75.startswith('widecap'):
+            if chat75.startswith('widehalf'):
+                env.update(M5_WIDE_TAIL='1',M5_WIDE_LIMIT='8192',M5_TRACE_LOANS='1',M5_GQ_CAP='1')
+                if label.endswith('-b'):
+                    env['M5_GQ_HALF']='1'
+            elif chat75.startswith('widecap'):
                 env.update(M5_WIDE_TAIL='1',M5_WIDE_LIMIT='8192',M5_TRACE_LOANS='1')
                 if label.endswith('-b'):
                     env['M5_GQ_CAP']='1'
@@ -273,13 +277,13 @@ def width_cases(edge=False):
 
 
 def anchor_cases(mode='shortanchor'):
-    if mode in ('widepieces','widepiecesauto','widecap','widecapauto'):
+    if mode in ('widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'):
         yield 'warm', 700, 25, 0, 0, 0
         pos=8192
         yield 'seed8192',1200,pos,0,0,0
         for span in (1032,2048,4103,8192,17):
             boundary=pos//8*8
-            yield f'add{span}',1200,boundary+span,pos,boundary if mode.startswith('widecap') else 0,boundary
+            yield f'add{span}',1200,boundary+span,pos,boundary if mode.startswith(('widecap','widehalf')) else 0,boundary
             pos=boundary+span
         return
     if mode in ('wideedge','wideedgeauto'):
@@ -383,7 +387,8 @@ def expected_anchor(label,a,b):
 
 def run_anchor(root, source, label, api, labels, mode='shortanchor'):
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
-    title = 'Fas 4/5 Redigering' if mode in ('longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto') else 'Fas 3/5 Korta prefix'
+    title = 'Fas 4/5 Redigering' if mode in ('longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto') else 'Fas 3/5 Korta prefix'
+    if mode.startswith('widehalf'): title='Fas 4/5 Två delar'
     if mode.startswith('widecap'): title='Fas 4/5 GDP-arbetsminne'
     if mode.startswith('widepieces'): title='Fas 4/5 Långa tillägg'
     if mode.startswith('wideedge'): title='Fas 4/5 Cachegräns'
@@ -486,7 +491,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
         results=rows(label+'.jsonl')
         if tail:
             check_capacity(log, label)
-            if medium in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto'):
+            if medium in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'):
                 names = [c[0] for c in anchor_cases(medium)]
             elif medium in ('wideturn','widelimit'):
                 names=[name for name,_ in turns(medium=='widelimit')]
@@ -497,7 +502,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             flag = '--short-tail-75' if chat75 or long75 or medium or edge == 'tailswitch' else '--short-tail'
-            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix','shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','anchorchat','anchordeep','wideturn','widelimit') else []):
+            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix','shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto','anchorchat','anchordeep','wideturn','widelimit') else []):
                 raise ValueError('Unexpected tail flag')
             if medium=='tailcost' and arm['flags'].count('--mtp-full-cost') != int(label.endswith('-b')):
                 raise ValueError('Unexpected MTP history cost flag')
@@ -511,7 +516,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if medium == 'bonusmix' and arm['flags'][-4:] != ['--spec-fixed','1','--copy-min','0']:
                     raise ValueError('Expected fixed one-draft schedule without copying')
                 check_windows(log, label, results, window_refs)
-            if medium in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto'):
+            if medium in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'):
                 for r, (_,_,size,_,a,b) in zip(results,anchor_cases(medium)):
                     u=r['usage']
                     if u['prompt_tokens']!=size or u['prompt_tokens_details']['cached_tokens']!=expected_anchor(label,a,b):
@@ -560,14 +565,14 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     raise ValueError('Inconsistent counters at visible boundary')
                 out[-1].update(boundary=mid, rounds=e['rounds'], fetch_bytes=e['fetch']['fetch_bytes'],
                                visible_engine_ms=e['emitted'][mid['token']-1])
-            if medium in ('widecheck','widechain','wideodd','wideedge','widepieces','widecap'):
+            if medium in ('widecheck','widechain','wideodd','wideedge','widepieces','widecap','widehalf'):
                 drafts = re.findall(r'\[serve\] '+re.escape(r['id'])+r': draft-check: ([0-9a-f]{16}) drafts=(\d+)',log)
                 if len(drafts)!=1 or int(drafts[0][1])<=0 or draft_refs.setdefault(r['case'],drafts[0])!=drafts[0]:
                     raise ValueError(f"Different draft decisions {label} {r['case']}")
                 out[-1]['draft']=drafts[0]
             if medium in ('anchorchat','anchordeep','wideturn','widelimit'):
                 out[-1]['prompt_tokens']=u['prompt_tokens']
-            if medium in ('bonusmix','shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','anchorchat','anchordeep'):
+            if medium in ('bonusmix','shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto','anchorchat','anchordeep'):
                 out[-1].update(rounds=e['rounds'],fetch_bytes=e['fetch']['fetch_bytes'])
             if medium in ('taillayers','tailbonus','bonusmix'):
                 active = medium in ('tailbonus','bonusmix') or json.loads((root/'manifest.json').read_text())['mode']=='tailbonuscheck'
