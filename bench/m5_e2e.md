@@ -2295,3 +2295,31 @@ Python i båda ordningarna. Behåll ordinarie väntan som standard.
 Prova direkt köning av tokenval som tillval vid full budget. Håll
 isär profilering och tidsprov eftersom värdens delmätningar annars
 kan hänföra återstående GPU-arbete till nästa moment.
+
+### Kedjat tokenval med adaptiv väljare, 22 december
+
+Försöket med fast djup ovan räckte inte för att ändra motorn. I en lokal
+serverversion fick GPU:n köa tokenval på samma CUDA-ström direkt efter
+utkast och verifiering. Värden väntade fortfarande innan den läste resultat.
+Bara full B använde ändringen. Båda 16 GB-armarna körde samma kontroll
+med historik 232. Alla fyra använde adaptivt djup med synlighetsvillkoret.
+1 769 respektive 6 438 expertplatser. Två ordningar per uppgiftsgrupp,
+176/176 matchande signaturer och cachelängder inklusive uppvärmning.
+Tider utan uppvärmning, 20 svar per rad och arm. Första text är medelvärde
+i ms. Efter första text räknas återstående token utan EOS per sekund.
+
+| Uppgift | Budget | Första text A → B | Token/s A → B | Totalt s A → B | Max MiB |
+|---|---|---:|---:|---:|---:|
+| Orderchatt | Full | 666 → 668 | 249,14 → 245,89 | 27,734 → 27,966 | 29 522 |
+| Prosa och Python | Full | 1 987 → 1 991 | 245,08 → 214,69 | 47,296 → 48,455 | 30 019 |
+| Orderchatt | 16 GB | 1 122 → 1 125 | 128,91 → 128,51 | 50,313 → 50,454 | 14 661 |
+| Prosa och Python | 16 GB | 3 563 → 3 585 | 113,01 → 107,94 | 87,660 → 88,881 | 15 129 |
+
+Full budget tog sammanlagt 1,85 % längre tid. Prosa och Python krävde
+4 210 → 4 416 rundor, men även den oförändrade 16 GB-kontrollen varierade
+från 4 970 till 5 189. På full budget låg nästan hela tidstappet för
+prosa och Python i första ordningen (+1 175 ms mot −16 ms i andra).
+Det går därför inte att tillskriva hela skillnaden de borttagna väntetiderna.
+Första prosasvaret krävde fler rundor i båda ordningarna (696 → 722
+och 696 → 730). Behåll ordinarie synkronisering. Nästa kontroll är att
+skilja variation i väljarens beslut från tid per verifieringsrunda.
