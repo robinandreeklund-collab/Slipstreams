@@ -1610,3 +1610,27 @@ Vid 16 GB avslutades 16 av 20 anrop tidigare. Summerad tid minskade
 För övriga 16 svar var minskningen 2,47 %. Vid full budget använde båda
 LRU. Mätningarna gäller samma RTX 5090 med två budgetar och en enda
 samtidig ström. De beskriver de här två konversationerna.
+
+### Oanvända kopieringsförslag i Mistral, isolerat försök
+
+När historiken matchade minst åtta token och den adaptiva väljaren valde
+bort kopiering fick B ändå uppdatera sin träffskattning. Jämför högst tre
+förslag med de token som faktiskt accepterades, inklusive eventuell bonus.
+Avsluta vid första avvikelsen. Ingen extra modellkörning krävs. A och B
+använde samma försöksbinär, med cachebonus 116 enbart vid 16 GB. Samma
+fall som i `matchedSlot384Release`, två ordningar, utan hämtstatistik
+eller tidsstämplar per token. Alla 56 HTTP-anrop inklusive uppvärmning
+matchade referensens signaturer.
+
+| RTX 5090, A → B | Motorns tok/s, medel | Hela anropet, ms | Första synliga text, ms |
+| --- | ---: | ---: | ---: |
+| 16 GB, 32k-alt | 95,60 → 119,95 | 7090 → 6265 | 3084 → 3072 |
+| 16 GB, fem övriga fall | 95,89 → 95,96 | 6042 → 6036 | 1261 → 1256 |
+| Full budget, alla sex fall | 178,41 → 176,23 | 3518 → 3559 | 924 → 928 |
+
+I 32k-alt vid 16 GB steg antalet kopieringsrundor från 6 i båda
+körningarna till 90 respektive 91. Hela anropet blev 11,6 % kortare.
+Vid full budget valde A redan kopiering 90 respektive 93 gånger.
+VRAM-toppen inklusive skrivbord var 15 515 respektive 30 393 MiB.
+Vinsten är koncentrerad till en enda fortsättning. Behåll försöket
+utanför standardmotorn tills fler texter visar en upprepbar förbättring.
