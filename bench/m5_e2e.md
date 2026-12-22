@@ -1274,3 +1274,29 @@ Medel per fråga från HTTP-klienten i ms utom hastighet och minne. Synlig text 
 | 31300 | B | 199,4 | 470,8 | 869,1 | 699,9 | 165,62 | 30504 | 6612 / 22,10 |
 
 Vid alla 132 träffar kom första data, synlig text och hela svaret tidigare. Tiden till synlig text vid träff gick från 1142 till 768 ms vid 16 GB och från 681 till 438 ms med full budget. Vid de 14 missarna per profil blev motsvarande tider 1028 → 1034 och 626 → 627 ms. Över samtliga par vann B i 72/80 per profil till första synliga text. Den största vinsten följer av att läsningen av tidigare text kan hoppas över. Den genomsnittliga genereringshastigheten var nära oförändrad.
+
+### Efter första synliga texten
+
+Kör `python -I bench/m5_visible_split.py KATALOG` på en verifierad körning av
+`widelimit` eller `widelimitrev` med `-VramVariant matchedFork`. A saknar
+tidsstämplar för hämtning men räknar experttrafik. B mäter även GPU-grenarna.
+`post_tps` räknar alla motortoken efter första synliga token inklusive
+styrtoken. `e2e_chars_s` räknar bara svarstext, delat med hela klienttiden.
+`first_visible_ms` mäts hos klienten. En verifieringsrunda som korsar gränsen
+till synlig text bokförs på den tidiga sidan när räknarna redan uppdaterats.
+
+Tre körningar med samma svarssignaturer (44 anrop per körning inklusive
+uppvärmning) gav följande andelar efter första synliga token. Varje andel är
+summan av exponerad hämtning i B delad med summan av återstående avkodningstid
+för tio svar. Det är en uppskattad övre gräns vid oförändrat övrigt arbete.
+
+| Expertlager | Omvänd ordning | Normal ordning | Normal med bildkapabel server |
+| --- | ---: | ---: | ---: |
+| 6,49 GB | 33,71 % | 33,68 % | 34,59 % |
+| 22,1 GB | 1,64 % | 1,84 % | 1,46 % |
+
+Alla frågor var text på RTX 5090. Den senaste körningens A-arm gav i snitt
+96,0 respektive 163,6 motortoken/s efter första synliga token. För hela
+avkodningen var motsvarande värden 100,0 och 167,6. Topparna i A var
+15 496 och 30 368 MiB inklusive skrivbord. Testa minskad experttrafik först
+med liten cache och mät verifieringskostnad per accepterad token med stor cache.
