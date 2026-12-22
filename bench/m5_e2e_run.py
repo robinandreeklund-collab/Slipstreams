@@ -19,6 +19,15 @@ PACK=Path.home()/'.cache/inferensmotor/mistral5-nano-packed'
 def memory():
     return int(subprocess.check_output(['nvidia-smi','--query-gpu=memory.used','--format=csv,noheader,nounits'],text=True).strip())
 
+def stop_reason(label, current, limit, chat_flag):
+    if current <= 0:
+        return f'{label}: invalid GPU memory reading {current} MiB'
+    if current > limit:
+        return f'{label}: GPU memory {current} MiB exceeds {limit} MiB by {current-limit} MiB'
+    if chat_flag.exists():
+        return f'{label}: GPU reserved for interactive chat'
+    return None
+
 def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
@@ -239,7 +248,9 @@ def main():
                             peak[0] = max(peak[0], current)
                             log.write(f'{time.time()},{fields}\n')
                             log.flush()
-                            if current<=0 or current > limit or (ROOT.parent/'codex-chat'/'interactive.flag').exists():
+                            reason = stop_reason(label, current, limit, ROOT.parent/'codex-chat'/'interactive.flag')
+                            if reason:
+                                monitor_error.append(reason)
                                 exceeded.set()
                                 server.terminate()
                                 return
@@ -298,7 +309,7 @@ def main():
                 else:
                     api['run'](ROOT,SOURCE,label)
                     if mode=='overhead': api['controls'](ROOT,SOURCE,label)
-                if exceeded.is_set(): raise RuntimeError('VRAM exceeded')
+                if exceeded.is_set(): raise RuntimeError('GPU watchdog stopped this run')
                 with RESULTS.open('a') as log:
                     print(json.dumps(dict(arm=label,ready_s=ready,peak=peak[0],limit=limit,flags=flags)),file=log)
             finally:
@@ -307,7 +318,10 @@ def main():
                 server.wait(timeout=30)
                 stop.set()
                 monitor.join(timeout=10)
-                if monitor.is_alive() or monitor_error or exceeded.is_set(): raise RuntimeError(f'GPU watchdog: {monitor_error}')
+                if monitor.is_alive():
+                    monitor_error.append(f'{label}: GPU monitor did not stop in 10 seconds')
+                if monitor_error or exceeded.is_set():
+                    raise RuntimeError('GPU watchdog: ' + '; '.join(monitor_error))
         time.sleep(3)
 
 
