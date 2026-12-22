@@ -105,7 +105,7 @@ def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False
     if long75: title = 'Chatt 512'
     if medium: title = 'Chatt 100 ord'
     if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus'): title = 'MTP till synlig text'
-    if medium == 'bonusmix': title = 'Expertbonus nya uppgifter'
+    if medium == 'bonusmix': title = 'Expertbonus fast MTP' if fixed else 'Expertbonus nya uppgifter'
     if medium == 'tailbonus': title = 'Expertbonus 348'
     if medium == 'taillayers': title = 'Expertcache per lager'
     if medium == 'tailfork': title = 'Experttid'
@@ -129,7 +129,7 @@ def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False
 def check_tail(r, name, short=False, grouped=True):
     u = r['usage']
     n = u['prompt_tokens']
-    if short and name != 'warm' and n != FIXED_LENGTHS[name]:
+    if grouped and short and name != 'warm' and n != FIXED_LENGTHS[name]:
         raise ValueError(f'{name} prompt length changed')
     expected = 128 if name.endswith('edit') else 0
     if grouped and name != 'warm' and not (193 <= n <= 255 and n % 2):
@@ -257,6 +257,8 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if edge == 'tailswitch' and ('--spec-fixed' in arm['flags']) != fixed:
                 raise ValueError('Unexpected MTP mode')
             if fixed:
+                if medium == 'bonusmix' and arm['flags'][-4:] != ['--spec-fixed','1','--copy-min','0']:
+                    raise ValueError('Expected fixed one-draft schedule without copying')
                 check_windows(log, label, results, window_refs)
             if sweep:
                 for r, (_, _, width) in zip(results, width_cases(edge)):

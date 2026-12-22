@@ -572,3 +572,18 @@ Medel per anrop utan uppvärmning och högsta observerade minne. Total svarstid 
 | JSON och CSV | 777,2 → 778,9 | 1533,0 → 1519,2 |
 
 Vid 16 GB minskade hämtningarna från 167998 till 161086. Python-svaret på 530 token tog 299 rundor i båda referenserna mot 327 och 400 med bonus. Varje runda gick snabbare men det räckte inte för att minska svarstiden. Behåll standarden. Jämför fast utkastlängd med samma kopieringsinställningar för att isolera effekten på verifieringen.
+
+### Expertbonus med fast MTP
+
+Kör `-Mode bonusfixed` och `-Mode bonusfixedrev` med samma binärer och sex frågor som bonusmix. Båda byggena använder `--spec-fixed 1 --copy-min 0`. [56/56 signaturer](measurements/m5-2026-12-21/codex-longtail/bonus-fixed.json) matchade även den adaptiva körningen. Samtliga 48 ordinarie svar nådde naturligt stopp. Antal verifieringsrundor i frågeordning var 18, 7, 294, 71, 56 och 40 i samtliga armar. Medel per anrop utan uppvärmning och högsta observerade minne.
+
+| RTX 5090 | Bygge | Token/s | Första data ms | Synlig ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---|
+| Full | Standard | 189,2 | 256,4 | 852,7 | 1030,1 | 30166 | 6438 / 21,52 |
+| Full | Bonus | 186,7 | 256,0 | 858,7 | 1038,4 | 30162 | 6438 / 21,52 |
+| 16 GB | Standard | 99,7 | 543,6 | 1680,2 | 2015,0 | 15278 | 1769 / 5,91 |
+| 16 GB | Bonus | 99,6 | 541,6 | 1676,8 | 2008,6 | 15283 | 1769 / 5,91 |
+
+Vid 16 GB sjönk antal hämtningar under generering från 170428 till 166096. Total svarstid minskade 6,4 ms i snitt. På Python kom synlig text 52 och 64 ms tidigare men på JSON 25 och 30 ms senare. Med full budget ökade svarstiden 8,3 ms. Detta test ändrar även kopieringsinställningen jämfört med adaptiv MTP. Ingen generell vinst som motiverar ny standard.
+
+Referensens korta frågor på 57 och 46 token krävde vid 16 GB i snitt 17,81 GB hämtade expertvikter under inläsning och 7,23 GB under generering. Inläsningen tog 460,2 ms av 704,1 ms total svarstid. Med full budget var motsvarande siffror 2,98 GB, 1,25 GB och 173,8 ms av 306,8 ms. Detta är trafik per anrop. Nästa test gäller återanvändning av gemensamma promptdelar under 128 token.
