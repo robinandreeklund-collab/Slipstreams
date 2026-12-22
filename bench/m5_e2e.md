@@ -1167,3 +1167,20 @@ Med `-VramVariant matchedFork` kör båda armarna med konversationscache och rä
 | 16-b | Alla | 398,0 | 1134,1 | 759,3 | 2841,4 | 97,4 | 399,6 | 215,4 | 214,5 | 28,2 | 15850 | 1943 / 6,49 |
 
 För JSON återstår uppskattningsvis högst 471,7 ms vid 16 GB och 42,8 ms vid full budget. Över hela serien flyttade tidmätningen medeltiden till synlig text med 1,5 respektive 1,6 ms. Hela svaret tog 25,6 respektive 8,5 ms längre. Begränsat urval och adaptiv verifiering gör att skillnaderna även inkluderar körvariation. Behåll mätningen avstängd normalt.
+
+### GPU-väntan vid korta chattsvar
+
+Samma metod med `wideturnrev` och `wideturn`, samma 88/88 signaturer som tidigare, 80/80 naturliga avslut utöver uppvärmning. 64 följdfrågor med återanvändning. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/fork-visible-wideturn.json).
+
+| Profil | Urval | Första data | Synlig text | Motor | Slut | Token/s | Hämtning ms | Sen ms | Exponerad ms | Andel % | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| full-a | Följdfrågor | 124,2 | 461,8 | 351,9 | 518,2 | 166,5 | – | – | – | – | 30503 | 6612 / 22,1 |
+| full-a | Alla | 180,6 | 478,2 | 311,9 | 525,5 | 163,4 | – | – | – | – | 30503 | 6612 / 22,1 |
+| full-b | Följdfrågor | 126,2 | 467,3 | 355,7 | 524,6 | 164,9 | 64,7 | 16,8 | 16,6 | 4,7 | 30530 | 6612 / 22,1 |
+| full-b | Alla | 183,0 | 483,5 | 315,1 | 531,6 | 161,8 | 58,4 | 15,4 | 15,2 | 4,8 | 30530 | 6612 / 22,1 |
+| 16-a | Följdfrågor | 221,1 | 828,5 | 628,9 | 920,8 | 92,7 | – | – | – | – | 15621 | 1943 / 6,49 |
+| 16-a | Alla | 307,5 | 840,1 | 554,4 | 917,6 | 92,0 | – | – | – | – | 15621 | 1943 / 6,49 |
+| 16-b | Följdfrågor | 225,9 | 831,9 | 626,9 | 925,9 | 92,8 | 346,0 | 189,4 | 188,6 | 30,1 | 15648 | 1943 / 6,49 |
+| 16-b | Alla | 312,4 | 843,6 | 552,8 | 922,5 | 92,1 | 305,8 | 167,3 | 166,6 | 30,1 | 15648 | 1943 / 6,49 |
+
+För följdfrågor uppskattas högst 188,6 ms vid 16 GB och 16,6 ms vid full budget. Tidtagningen flyttade snittet för synlig text i hela serien med 3,5 respektive 5,3 ms. Det motiverar ett separat HTTP-test av blockantalet för hämtning utan extra GPU-tidtagning.
