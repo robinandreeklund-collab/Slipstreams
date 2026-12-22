@@ -44,7 +44,7 @@ def main():
     elif cache_loan:
         if mode not in ('widehalf','widehalfauto'):
             raise ValueError('Cache loan comparison requires widehalf or widehalfauto')
-    elif variant!='standard' and (mode!='vram' or variant not in ('matchedone','matchedonereverse','matchedone384','matchedone384reverse','matchedpause384','matchedpause384reverse','matchedslot384fixed','matchedslot384fixedreverse','matchedslot384','matchedslot384reverse','matchedslot384release','matchedslot384releasereverse','half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse','matchedloan384','matchedloan384reverse','matchedloan384fixed','matchedloan384fixedreverse')):
+    elif variant!='standard' and (mode!='vram' or variant not in ('matchedone','matchedonereverse','matchedone384','matchedone384reverse','matchedpause384','matchedpause384reverse','matchedslot384fixed','matchedslot384fixedreverse','matchedslot384','matchedslot384reverse','matchedslot384release','matchedslot384releasereverse','matchedslot384history','matchedslot384historyreverse','half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse','matchedloan384','matchedloan384reverse','matchedloan384fixed','matchedloan384fixedreverse')):
         raise ValueError('Invalid VRAM comparison')
     compare_gdp=variant!='standard' and not (cache_loan or combined_chat)
     lock=Path('../slipstream-handoff/engine/tools/gpu-lock.sh')
@@ -102,9 +102,16 @@ def main():
               git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
               gpu=subprocess.check_output(['nvidia-smi','--query-gpu=name,driver_version','--format=csv,noheader'],text=True).strip())
     meta['profile_routes'] = mode == 'vram' and os.getenv('M5_PROFILE_ROUTES') == '1'
+    if os.getenv('M5_PROFILE_HISTORY') == '1':
+        if not meta['profile_routes']:
+            raise ValueError('History verification requires M5_PROFILE_ROUTES=1')
+        meta['history_low'] = 232
     if meta['profile_routes'] and not variant.startswith('matchedone384'):
         raise ValueError('Expert route profiling requires matchedOne384 or its reverse')
     meta['profile_windows'] = mode == 'vram' and os.getenv('M5_PROFILE_WINDOWS') == '1'
+    history_pair = variant.startswith('matchedslot384history')
+    if history_pair and meta['profile_windows']:
+        raise ValueError('History timing requires unprofiled runs')
     release_pair = variant.startswith('matchedslot384release') or variant=='matchedslotchat'
     if release_pair and (not reference.is_file() or meta['profile_windows']):
         raise ValueError('Pass -Reference with the standard server and disable window profiling')
@@ -169,6 +176,8 @@ def main():
             environment,flags=vram['settings'](total,limit)
             if meta['profile_routes']:
                 flags.append('--fetch-layers')
+                if meta.get('history_low') and label.startswith('16-'):
+                    environment['M5_DECODE_BONUS']=str(meta['history_low'])
                 environment['M5_TRACE_DECODE_PATH']=str((ROOT/label).resolve())
             if meta['profile_windows']:
                 environment['M5_PROFILE_WINDOWS']='1'
@@ -176,10 +185,13 @@ def main():
             if compare_gdp:
                 cache_args=['--expert-cache-gb',vram['tail_budget'](label,variant)]
                 if variant.startswith('matchedslot384'):
-                    if release_pair:
+                    if release_pair or history_pair:
                         flags.remove('--fetch-stats')
-                    enabled = label == '16-b' if release_pair else label.endswith('-b')
-                    environment['M5_DECODE_BONUS']='116' if enabled else '0'
+                    if history_pair:
+                        environment['M5_DECODE_BONUS']={'16-a':'116','16-b':'232'}.get(label,'0')
+                    else:
+                        enabled = label == '16-b' if release_pair else label.endswith('-b')
+                        environment['M5_DECODE_BONUS']='116' if enabled else '0'
                     if variant.startswith('matchedslot384fixed'):
                         flags.extend(['--spec-fixed','1','--copy-min','0'])
                         environment['M5_DRAFT_CHECK']='1'
@@ -190,7 +202,7 @@ def main():
                 if variant.startswith('matchedloan384fixed'):
                     flags.extend(['--spec-fixed','1','--copy-min','0'])
                     environment['M5_DRAFT_CHECK']='1'
-                if not release_pair and variant.startswith(('matchedloan384','matchedone384','matchedpause384','matchedslot384')):
+                if not (release_pair or history_pair) and variant.startswith(('matchedloan384','matchedone384','matchedpause384','matchedslot384')):
                     environment['ENGINE_STAMPS']='1'
                 if label.endswith('-b'):
                     if variant.startswith('matchedone'):

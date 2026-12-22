@@ -743,6 +743,10 @@ struct PlaceTab { int *place, *owner; uint32_t *used, *clock, *hand; uint8_t *re
 #ifdef M5_TRACE_REUSE
     unsigned *visits, *touches, *loads;
 #endif
+#ifdef M5_REUSE_EXPERIMENT
+    uint32_t *last_visit;
+    uint8_t *frequency;
+#endif
 };
 static_assert(eBYTES % 16 == 0, "an expert is fetched in units of 16 bytes");
 // --route-record <file>: every choice that asks the places for an expert, in order (layer * 512 + expert, -1 between
@@ -757,6 +761,16 @@ __device__ int *g_rrec = nullptr; __device__ unsigned long long g_rrec_n = 0, g_
 __device__ int g_place_clock = 0;
 #ifdef M5_REUSE_EXPERIMENT
 __device__ unsigned g_decode_bonus = 0;
+// Seed only from the current cache. Visits survive eviction within this decode.
+__global__ void k_history_init(PlaceTab t) {
+    const int id = blockIdx.x * mE + threadIdx.x;
+    const int pl = t.place[id];
+    t.last_visit[id] = pl >= 0 ? t.used[pl] : 0;
+    t.frequency[id] = pl >= 0 ? 1 : 0;
+}
+__device__ __forceinline__ unsigned history_credit(unsigned count) {
+    return count > 4 ? 4 : count - 1; // called only after recording a visit
+}
 #endif
 template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn, int mode = 0, int revisit_layers = 0) {
     if (g_rrec && threadIdx.x == 0) { const unsigned long long at = atomicAdd(&g_rrec_n, (unsigned long long)(N + 1)); if (at + N + 1 <= g_rrec_cap) { for (int n = 0; n < N; ++n) g_rrec[at + n] = li * mE + pix[n]; g_rrec[at + N] = -1; } }
@@ -779,7 +793,7 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
         if (pl >= 0) {
             t.used[pl] = clk;
 #ifdef M5_REUSE_EXPERIMENT
-            if (g_decode_bonus == 116) atomicExch(&miss[e], -1);
+            if (g_decode_bonus == 116 || g_decode_bonus == 232) atomicExch(&miss[e], -1);
             else
 #endif
             if (t.ref) t.ref[pl] = 1;
@@ -787,10 +801,20 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
     }
     __syncthreads();
 #ifdef M5_REUSE_EXPERIMENT
+    // Score each distinct expert once, including a miss before assignment.
+    if (g_decode_bonus == 232 && miss[tid]) {
+        const int id = li * mE + tid;
+        const unsigned decay = (clk - t.last_visit[id]) / 232u;
+        const unsigned old = t.frequency[id];
+        const unsigned next = old > decay ? old - decay + 1 : 1;
+        t.frequency[id] = next > 6 ? 6 : next;
+        t.last_visit[id] = clk;
+    }
     // Each distinct resident expert receives at most one credit per batch.
     if (miss[tid] < 0) {
         const int pl = place[tid];
-        if (t.ref[pl] < 4) ++t.ref[pl];
+        if (g_decode_bonus == 232) t.ref[pl] = history_credit(t.frequency[li * mE + tid]);
+        else if (t.ref[pl] < 4) ++t.ref[pl];
         miss[tid] = 0;
     }
 #endif
@@ -833,7 +857,7 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
             // new loads, even if an older hit outranks the current timestamp.
             if (g_decode_bonus) {
                 if (stamp == clk) continue;
-                stamp += (unsigned)t.ref[i] * g_decode_bonus;
+                stamp += (unsigned)t.ref[i] * (g_decode_bonus == 232 ? 116u : g_decode_bonus);
             }
 #endif
             const unsigned long long k = ((unsigned long long)stamp << 32) | (unsigned)i; b = k < b ? k : b;
@@ -853,7 +877,7 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
             if (old >= 0) t.place[old] = -1;
             t.owner[pl] = li * mE + e; t.used[pl] = clk; place[e] = pl;
 #ifdef M5_REUSE_EXPERIMENT
-            if (g_decode_bonus) t.ref[pl] = 0;
+            if (g_decode_bonus) t.ref[pl] = g_decode_bonus == 232 ? history_credit(t.frequency[li * mE + e]) : 0;
 #endif
             fsrc[m] = t.host[li] + (size_t)e * eBYTES; fdst[m] = t.pool[pl / t.ecap] + (size_t)(pl % t.ecap) * eBYTES;
         }
@@ -2606,6 +2630,10 @@ struct Engine {
 #endif
         pt.layer_stat = fetch_layers ? card<unsigned long long>((size_t)nL * 3, true) : nullptr;
         pt.hand = card<uint32_t>(1, true); pt.ref = card<uint8_t>(etot, true);
+#ifdef M5_REUSE_EXPERIMENT
+        pt.last_visit = card<uint32_t>((size_t)nL * mE);
+        pt.frequency = card<uint8_t>((size_t)nL * mE);
+#endif
         if (place_clock) { const int one = 1; CK(cudaMemcpyToSymbol(g_place_clock, &one, sizeof one)); }
         if (pick_warp_on) { const int one = 1; CK(cudaMemcpyToSymbol(g_pick_warp, &one, sizeof one)); }
         if (pick_two_on) { const int one = 1; CK(cudaMemcpyToSymbol(g_pick_two, &one, sizeof one)); }

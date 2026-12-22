@@ -12,7 +12,7 @@ def compare(roots):
         meta = json.loads((root / 'manifest.json').read_text(encoding='utf8'))
         order = meta['variant']
         family = order.removesuffix('reverse')
-        if (family not in ('matchedone384', 'matchedpause384', 'matchedslot384', 'matchedslot384fixed', 'matchedslot384release') or order in seen
+        if (family not in ('matchedone384', 'matchedpause384', 'matchedslot384', 'matchedslot384fixed', 'matchedslot384release', 'matchedslot384history') or order in seen
                 or references.setdefault('family', family) != family
                 or meta['mode'] != 'vram' or meta['profile_windows'] or meta.get('profile_routes')):
             raise ValueError(f'{root}: expected one timing run per order')
@@ -54,7 +54,7 @@ def compare(roots):
                 r = dict(order=order, profile=profile, policy=policy, case=case,
                          engine_tps=v['speed'], first_text_ms=text['first'], wall_ms=v['wall'],
                          chars_per_s=1000 * text['chars'] / v['wall'], peak_mib=v['peak'])
-                if family == 'matchedslot384release':
+                if family in ('matchedslot384release', 'matchedslot384history'):
                     r.update(rounds=v['rounds'])
                 elif family.startswith('matchedslot384'):
                     r.update(fetch_gb=v['fetch']['fetch_bytes']/1e9, rounds=v['rounds'])

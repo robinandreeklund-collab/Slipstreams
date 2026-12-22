@@ -12,9 +12,13 @@ def compare(root):
         raise ValueError('Expected a matchedOne384 trace run')
     if meta.get('slot_bonus', 0) not in (0, 116):
         raise ValueError('Unknown GPU slot policy')
-    gpu_policy = 'slot' if meta.get('slot_bonus') else None
+    if meta.get('history_low', 0) not in (0, 232) or (meta.get('history_low') and meta.get('slot_bonus')):
+        raise ValueError('Unknown or conflicting history policy')
     results = json.loads((root / 'verified.json').read_text(encoding='utf8'))
     for arm in ('16-a', '16-b', 'full-a', 'full-b'):
+        gpu_policy = 'slot' if meta.get('slot_bonus') else None
+        if meta.get('history_low') and arm.startswith('16-'):
+            gpu_policy = 'history232'
         cases = [r for r in results if r['arm'] == arm]
         names = {'warm', 'conv', 'prose', 'struct', '16k', '32k', '32k-alt'}
         if len(cases) != len(names) or {r['case'] for r in cases} != names:

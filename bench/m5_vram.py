@@ -593,7 +593,8 @@ def run(root,source,label,api,labels,variant='standard'):
     if variant.endswith('reverse') or (variant=='standard' and label.endswith('-b')):
         cases[1:]=reversed(cases[1:])
     title='Fas 3/5 VRAM' if variant=='standard' else 'Fas 4/5 GDP 32k'
-    if variant.startswith('matchedslot384'): title='Fas 4/5 LRU mot träffräknare'
+    if variant.startswith('matchedslot384history'): title='Fas 4/5 Träffräknare mot experthistorik'
+    elif variant.startswith('matchedslot384'): title='Fas 4/5 LRU mot träffräknare'
     if variant.startswith('matchedpause384'): title='Fas 4/5 MTP-pauser 64 mot 16'
     if variant.startswith('matchedone'): title='Fas 4/5 Adaptiv mot fast MTP'
     if variant.startswith('matchedloan'): title='Fas 4/5 Expertlån 32k'
@@ -627,7 +628,8 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
     manifest=json.loads((root/'manifest.json').read_text())
     variant=manifest.get('variant','standard')
     routes=manifest.get('profile_routes',False)
-    release_pair=variant.startswith('matchedslot384release')
+    history_pair=variant.startswith('matchedslot384history')
+    release_pair=history_pair or variant.startswith('matchedslot384release')
     fixed_loan=variant.startswith('matchedloan384fixed')
     for arm in stats:
         label=arm['arm']
@@ -799,7 +801,10 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if variant.startswith('matchedslot384'):
                 bonus = re.findall(r'\[serve\] '+re.escape(r['id'])+r': decode-bonus (\d+)',log)
                 enabled = label == '16-b' if release_pair else label.endswith('-b')
-                if bonus != (['116'] if enabled else []):
+                expected_bonus = ['116'] if enabled else []
+                if history_pair:
+                    expected_bonus = {'16-a':['116'],'16-b':['232']}.get(label,[])
+                if bonus != expected_bonus:
                     raise ValueError(f'Unexpected slot policy for {label}')
                 if release_pair:
                     if 'fetch' in e or 'emitted' in e or '--fetch-stats' in arm['flags']:
@@ -858,6 +863,10 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 bonus = re.findall(r'\[serve\] '+re.escape(r['id'])+r': decode-bonus (\d+)',log)
                 if bonus != (['348'] if active and label.endswith('-b') else []):
                     raise ValueError('Unexpected GPU reuse bonus')
+            if routes and manifest.get('history_low'):
+                bonus = re.findall(r'\[serve\] '+re.escape(r['id'])+r': decode-bonus (\d+)',log)
+                if bonus != (['232'] if label.startswith('16-') else []):
+                    raise ValueError(f'Unexpected expert history for {label}')
             if medium == 'taillayers' or routes:
                 enabled = routes or label.endswith('-b')
                 lines = re.findall(r'\[serve\] '+re.escape(r['id'])+r': fetch-layer ([^\r\n]+)',log)

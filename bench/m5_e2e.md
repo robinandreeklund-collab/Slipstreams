@@ -2082,3 +2082,49 @@ Vid 16 GB sjönk hämtningarna mot slot i 24 av 24 jämförelser,
 sammanlagt 2,7 %. Vid full budget blev summan sämre. Parametrarna
 valdes på dessa spår, som återanvänder samma frågor. Detta är ett
 urval inför nya GPU-test och säger inget om faktisk tidsvinst.
+
+### Experthistorik på GPU, 22 december 17.30
+
+Prototyp bakom `-DM5_REUSE_EXPERIMENT`. `M5_DECODE_BONUS=232`
+väljer historik per expert. En träff ger 116 steg i bonus, upp till
+fyra enheter. Räknaren tappar en enhet per 232 hela steg sedan senaste
+besök och överlever utbyte. Vid varje ny avkodning börjar bara redan
+inlästa experter på ett, med sina befintliga tidsstämplar. Varje unik
+expert får ett besök per grupp, även om flera positioner väljer den.
+
+För kontroll av placeringen, bygg även med `-DM5_TRACE_DECODE`, sätt
+`M5_PROFILE_ROUTES=1` och `M5_PROFILE_HISTORY=1`, kör `-Mode vram`
+med `-VramVariant matchedOne384` och jämför med `m5_route_compare.py`.
+Endast 16 GB använder historik. Full budget kör LRU. Alla 28 svar
+inklusive uppvärmning matchade tidigare referens. Simuleringen
+återskapade GPU:ns ägare och tidsstämplar för varje plats samt antalet
+hämtningar per lager i samtliga fall.
+
+Utan uppvärmning hämtade historik på GPU 221 078 experter med adaptiv
+MTP och 227 559 med ett fast förslag vid 16 GB. Med träffräknaren
+skulle samma val ha krävt 227 246 respektive 234 732 hämtningar enligt
+simuleringen. Det motsvarar 2,9 % mindre trafik totalt.
+
+Separat tidsprov byggt utan spårning. Ta bort båda profilvariablerna
+och kör `-Mode vram` med `matchedSlot384History` respektive
+`matchedSlot384HistoryReverse`. Jämför katalogerna med
+`m5_one_compare.py`. Samma binär i båda armar, vid 16 GB träffräknare
+116 i A och historik 232 i B. Full budget kör LRU i båda som kontroll.
+56/56 signaturer matchade spårningsprovet. Sex fall per ordning,
+512 genererade token för korta och 384 för långa frågor.
+
+| 16 GB, två ordningar | Träffräknare | Historik |
+| --- | ---: | ---: |
+| Tid för 12 svar, s | 73,533 | 72,676 |
+| Första text i medel, ms | 1 547 | 1 546 |
+| Synliga tecken/s inklusive väntan | 257,52 | 260,55 |
+| Chatt, motorns token/s | 100,35 | 101,55 |
+| Prosa, motorns token/s | 109,70 | 109,55 |
+| Struktur, motorns token/s | 110,35 | 114,00 |
+| Topp inklusive skrivbord, MiB | 15 463 | 15 452 |
+
+Totaltiden sjönk med 483 respektive 374 ms i de två ordningarna,
+1,17 % sammantaget. Prosa tog 12 ms längre totalt. Full budget
+gav 41,723 mot 41,709 s och 30 329 MiB som mest i båda armarna.
+Detta är samma frågefamilj som i den tidigare simuleringen.
+Behåll historiken som tillval tills oberoende samtal har testats.
