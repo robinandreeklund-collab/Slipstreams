@@ -407,7 +407,7 @@ function redraw() {
   syncContinueControl();
 }
 function canContinue(turn) {
-  return !live && !sw.busy && engine.up && engine.base === cfg.base && folderReady && !root && !mcp && turns[turns.length - 1] === turn
+  return !live && !sw.busy && engine.up && engine.base === cfg.base && folderReady && !root && !mcpServers.size && turns[turns.length - 1] === turn
     && matchingReasoningSource(turn, engine.info, engine.model, cfg.base);
 }
 function syncContinueControl() {
@@ -914,8 +914,36 @@ async function listing(dir, prefix, out, depth) {
   }
 }
 
-// Local MCP client. The endpoint, session and catalogue live only in this tab.
-let mcp = null;
+// Local MCP clients. Connections and catalogues live only in this tab.
+const mcpServers = new Map();
+const mcpAliases = new Map();
+// Reserve the names recorded in chat history, even when their server is disconnected.
+// A legacy call has no recorded source, so its name cannot be safely assigned again.
+for (const turn of turns) {
+  const calls = turn.role === "tool" ? [{ function: { name: turn.name }, mcpSource: turn.mcpSource }] : turn.tool_calls || [];
+  for (const call of calls) {
+    const alias = call.function?.name;
+    if (!alias?.startsWith("mcp_")) continue;
+    const source = call.mcpSource ? JSON.stringify(call.mcpSource) : null;
+    if (mcpAliases.has(alias) && mcpAliases.get(alias) !== source) mcpAliases.set(alias, null);
+    else mcpAliases.set(alias, source);
+  }
+}
+function mcpAlias(url, name) {
+  const source = JSON.stringify([url, name]);
+  for (const [alias, owner] of mcpAliases) if (owner === source) return alias;
+  const base = "mcp_" + name.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60);
+  let alias = base;
+  for (let i = 2; mcpAliases.has(alias); i++) {
+    const suffix = "_" + i;
+    alias = base.slice(0, 64 - suffix.length) + suffix;
+  }
+  mcpAliases.set(alias, source);
+  return alias;
+}
+function mcpServerFor(alias) {
+  return [...mcpServers.values()].find(server => server.tools.has(alias));
+}
 const mcpVersions = ["2025-11-25", "2025-06-18", "2025-03-26"];
 function localMcpURL(value) {
   const url = new URL(value);
@@ -997,23 +1025,31 @@ class LocalMcp {
     if (!mcpVersions.includes(hello.protocolVersion) || !hello.capabilities?.tools) throw Error("No compatible MCP tools capability.");
     this.version = hello.protocolVersion;
     let cursor;
+    const catalogue = new Map();
     await this.request("notifications/initialized");
     for (let page = 0; page < 16; page++) {
       const result = await this.request("tools/list", { cursor });
       if (!Array.isArray(result.tools)) throw Error("Invalid MCP tool list.");
       for (const t of result.tools) {
         if (typeof t.name !== "string" || !t.name || t.name.length > 128 || t.inputSchema?.type !== "object") throw Error("Invalid MCP tool schema.");
-        const alias = "mcp_" + t.name.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60);
-        if (this.tools.has(alias)) throw Error("MCP tool name collision: " + alias);
-        this.tools.set(alias, t.name);
-        this.specs.push({ type: "function", function: { name: alias, description: String(t.description || ""), parameters: t.inputSchema } });
-        if (this.tools.size > 64) throw Error("Limit this MCP server to 64 tools.");
+        if (catalogue.has(t.name)) throw Error("Duplicate MCP tool: " + t.name);
+        catalogue.set(t.name, t);
+        if (catalogue.size > 64) throw Error("Limit this MCP server to 64 tools.");
       }
       cursor = result.nextCursor;
       if (!cursor) break;
       if (typeof cursor !== "string" || page === 15) throw Error("Invalid or excessive MCP pagination.");
     }
-    if (!this.tools.size) throw Error("The server offered no tools.");
+    if (!catalogue.size) throw Error("The server offered no tools.");
+    return catalogue;
+  }
+  register(catalogue) {
+    for (const [name, t] of catalogue) {
+      const alias = mcpAlias(this.url, name);
+      this.tools.set(alias, name);
+      this.specs.push({ type: "function", function: { name: alias,
+        description: `MCP at ${this.url} · ${name}. ${String(t.description || "")}`, parameters: t.inputSchema } });
+    }
   }
   close() {
     if (this.session) fetch(this.url, { method: "DELETE", headers: this.headers(), credentials: "omit",
@@ -1031,30 +1067,62 @@ class LocalMcp {
   }
 }
 
+function drawMcpServers() {
+  const list = $("mcp-servers");
+  list.replaceChildren();
+  for (const server of mcpServers.values()) {
+    const row = document.createElement("div");
+    row.className = "mcp-server";
+    const header = document.createElement("div");
+    header.className = "folder-row";
+    const url = document.createElement("span");
+    url.className = "folder-now num";
+    url.textContent = server.url;
+    const disconnect = document.createElement("button");
+    disconnect.className = "ghost mcp-disconnect";
+    disconnect.type = "button";
+    disconnect.textContent = "Disconnect";
+    disconnect.setAttribute("aria-label", `Disconnect ${server.url}`);
+    disconnect.onclick = () => {
+      if (live) return flash("Finish this turn before changing MCP servers.");
+      server.close();
+      mcpServers.delete(server.url);
+      drawMcpServers();
+      syncContinueControl();
+    };
+    header.append(url, disconnect);
+    const tools = document.createElement("ul");
+    for (const [alias, name] of server.tools) {
+      const tool = document.createElement("li");
+      tool.textContent = `${alias} → ${name}`;
+      tools.append(tool);
+    }
+    row.append(header, tools);
+    list.append(row);
+  }
+  const n = mcpServers.size;
+  $("mcp-status").textContent = n ? `${n} connected MCP server${n === 1 ? "" : "s"}.` : "Disconnected.";
+}
+
 $("mcp-connect").addEventListener("click", async () => {
   const button = $("mcp-connect"), input = $("mcp-url"), status = $("mcp-status");
   if (live) return flash("Finish this turn before changing MCP servers.");
-  if (mcp) {
-    mcp.close(); mcp = null;
-    input.disabled = false; button.textContent = "Connect"; status.textContent = "Disconnected.";
-    syncContinueControl();
-    return;
-  }
   let client;
   button.disabled = input.disabled = true;
   status.textContent = "Discovering tools…";
   try {
     client = new LocalMcp(input.value.trim());
-    await client.open();
+    if (mcpServers.has(client.url)) throw Error("This endpoint is already connected.");
+    const catalogue = await client.open();
     if (live) throw Error("Finish this turn and connect again.");
-    mcp = client;
-    button.textContent = "Disconnect";
-    status.textContent = "Connected · " + [...client.tools.values()].join(", ");
+    client.register(catalogue);
+    mcpServers.set(client.url, client);
+    drawMcpServers();
   } catch (e) {
     client?.close();
     status.textContent = "Connection failed. " + (e instanceof TypeError ? "Check the local URL and server CORS settings." : e.message);
   } finally {
-    button.disabled = false; input.disabled = !!mcp;
+    button.disabled = input.disabled = false;
     syncContinueControl();
   }
 });
@@ -1066,7 +1134,7 @@ function approveMcp(server, alias, args, signal) {
     box.innerHTML = '<p class="ask-h">Allow this MCP tool call?</p><p class="ask-n"></p><pre class="ask-pre"><code></code></pre>' +
       '<p class="ask-n">The server receives these arguments. Its result goes to the model and is saved in this chat.</p>' +
       '<div class="ask-b"><button class="ask-no" autofocus>Refuse</button><button class="ask-yes">Allow once</button></div>';
-    box.querySelector(".ask-n").textContent = server.url + " · " + server.tools.get(alias);
+    box.querySelector(".ask-n").textContent = server.url + " · " + server.tools.get(alias) + " (" + alias + ")";
     box.querySelector("code").textContent = JSON.stringify(args, null, 2);
     const cancel = () => box.close();
     box.querySelector(".ask-no").onclick = cancel;
@@ -1115,7 +1183,8 @@ function checkCalls(calls, offered) {
 // The tools the engine is offered. Nothing is offered that the mode does not allow, so a refusal is a
 // setting rather than a surprise in the middle of an answer.
 function toolSpecs() {
-  if (!root) return mcp?.specs ?? null;
+  const external = [...mcpServers.values()].flatMap(server => server.specs);
+  if (!root) return external.length ? external : null;
   const fn = (name, description, properties, required) =>
     ({ type: "function", function: { name, description, parameters: { type: "object", properties, required } } });
   const out = [
@@ -1128,15 +1197,15 @@ function toolSpecs() {
     out.push(fn("write_file", "Write a text file in the workspace folder. The person is asked first unless they have said otherwise.",
       { path: { type: "string" }, content: { type: "string" } }, ["path", "content"]));
   }
-  return mcp ? out.concat(mcp.specs) : out;
+  return out.concat(external);
 }
 
 async function runTool(name, args, signal) {
   if (name.startsWith("mcp_")) {
-    const server = mcp;
-    if (!server?.tools.has(name)) throw Error("The requested MCP tool is unavailable.");
+    const server = mcpServerFor(name);
+    if (!server) throw Error("The requested MCP tool is unavailable.");
     if (!await approveMcp(server, name, args, signal)) return { ok: false, text: "MCP call refused." };
-    if (server !== mcp || signal.aborted) throw Error("MCP call cancelled.");
+    if (mcpServers.get(server.url) !== server || signal.aborted) throw Error("MCP call cancelled.");
     return server.call(name, args, signal);
   }
   if (!root) return { ok: false, text: "No folder is open. The person has not given this chat one." };
@@ -1222,6 +1291,8 @@ async function runTools(calls, signal) {
   for (const c of calls) {
     const name = c.function?.name || "";
     const args = JSON.parse(c.function.arguments);
+    const server = mcpServerFor(name);
+    if (server) c.mcpSource = [server.url, server.tools.get(name)];
     let r;
     try {
       if (signal.aborted) throw Error("Tool call cancelled.");
@@ -1229,7 +1300,8 @@ async function runTools(calls, signal) {
     }
     catch (err) { r = { ok: false, text: err.message || String(err) }; }
     out.push({ role: "tool", tool_call_id: c.id, name, content: r.text,
-               ok: r.ok, note: r.note, args: name.startsWith("mcp_") ? "MCP" : args.path || args.dir || "" });
+               ok: r.ok, note: r.note, mcpSource: c.mcpSource,
+               args: server ? `${server.url} · ${server.tools.get(name)}` : args.path || args.dir || "" });
   }
   return out;
 }

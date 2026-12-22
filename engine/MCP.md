@@ -11,7 +11,7 @@ that tool with **model-generated arguments**. No interactive confirmation occurs
 private, validate arguments and enforce permissions in the MCP server. Treat prompts and tool results as untrusted.
 Do not expose the engine through a public proxy. This token protects only the MCP route.
 
-The server owner selects one tool and a fixed loopback endpoint. The caller must also name the tool.
+The server owner selects one tool per trusted server. The caller must also name each allowed tool.
 Each request allows zero or one invocation and up to two model completions. A second or incomplete call is refused.
 The server does not automatically retry. A timeout or disconnect cannot undo a submitted call.
 
@@ -42,11 +42,57 @@ $reply.choices[0].message.content
 $reply.mcp
 ```
 
-Expect `42` and `{"calls":1,"tool":"lookup_stock"}`. The model sees the tool as `mcp_lookup_stock`.
+Expect `42` and `{"calls":1,"server":"default","tool":"lookup_stock"}`. The model sees the tool as `mcp_lookup_stock`.
 Usage and token limits apply per completion. The response reports usage for the last completion.
 To repeat the integration checks, stop the demo and leave the engine running with the same configuration.
 Run `python tools/mcp_api_check.py 8212 mistral5` or replace `mistral5` with `qwen4`.
 The check starts its own temporary inventory server on port 8299.
+
+## Run HTTP and stdio together
+
+Use a new PowerShell session without `ENGINE_MCP_PORT` or `ENGINE_MCP_TOOL`. Configure up to eight
+servers before launching the engine. A server ID is unique and uses 1–24 letters, digits, underscores
+or hyphens. Invalid or mixed configurations disable the MCP route.
+
+```powershell
+$python = python -I -c 'import sys; print(sys.executable)'
+$demo = (Resolve-Path ui/mcp_stdio_demo.py).Path
+$env:ENGINE_MCP_TOKEN = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+$env:ENGINE_MCP_SERVERS = ConvertTo-Json -Compress -Depth 5 -InputObject @(
+    @{id='web'; port=8299; tool='lookup_stock'}
+    @{id='pipe'; argv=@($python,'-I','-B',$demo); tool='lookup_stock'}
+)
+```
+
+Only the operator can configure commands. Use an absolute local path to a trusted Windows executable
+and pass each argument separately. The engine starts the stdio process on demand for the request.
+It exchanges newline-delimited JSON-RPC on stdin/stdout. The child runs with your user privileges.
+Review its code and permissions before enabling it. This is not a sandbox.
+
+With the same bearer header as above, add `"mcp_server":"pipe"` alongside `"mcp_tool":"lookup_stock"`
+to select the stdio demo. It returns **73** for A17. Use `"mcp_server":"web"` for the HTTP demo
+on port 8299, which returns **42**. Requests selecting different servers can overlap.
+
+To let the model pick between two identically named tools, send this body to the same endpoint.
+
+```json
+{
+  "messages": [{"role":"user","content":"Call mcp_pipe__lookup_stock for SKU A17. Reply with only the stock quantity."}],
+  "mcp_servers": [
+    {"server":"web","tool":"lookup_stock"},
+    {"server":"pipe","tool":"lookup_stock"}
+  ],
+  "temperature": 0
+}
+```
+
+The engine reserves all selected servers together, discovers their schemas concurrently and offers
+`mcp_<server>__<tool>` aliases. Aliases must be unique and fit 64 characters. A single model-selected
+invocation is permitted. Check `mcp.server` in the reply to see which server ran. If the model uses no tool,
+the response contains `"mcp":{"calls":0}`.
+
+For the integration test, leave port 8299 free and run `python tools/mcp_multi_check.py 8212 qwen4`
+or use `mistral5`. The test holds the HTTP lookup open until the stdio lookup has finished.
 
 ## Interface
 
@@ -54,9 +100,9 @@ The check starts its own temporary inventory server on port 8299.
   `2025-06-18`. JSON and SSE tool responses are supported. Redirects, proxies, cookies and upstream
   authentication are disabled. The API bearer token stays with the engine.
 - Tool names use 1–60 ASCII letters, digits, underscores or hyphens. Tokens must be 32–256 bytes.
-  Remove all three variables and restart the engine to disable the route.
+  Remove the MCP environment variables and restart the engine to disable the route.
 - Only non-streaming model completions are supported here. Input and individual MCP responses are limited
   to 1 MiB. Tool text or structured output is limited to 64 KiB. Discovery reads at most eight pages.
 - HTTP 400 indicates an invalid request, 403 missing or incorrect credentials or a browser Origin header,
-  404 a disabled endpoint, 429 another MCP request in progress and 502 an upstream or model failure.
+  404 a disabled endpoint, 429 a selected server is busy or the worker limit was reached, and 502 an upstream or model failure.
   The ordinary chat and health routes remain available while the worker waits for the tool.

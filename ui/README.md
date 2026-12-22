@@ -184,23 +184,29 @@ the exact scheme, hostname and port shown in the chat address bar, without a tra
 python ui/mcp_demo.py --origin http://127.0.0.1:8212
 ```
 
-1. Open the chat on the same machine. In **Settings → Local MCP server**, keep
+1. Open the chat on the same machine. In **Settings → Local MCP servers**, keep
    `http://127.0.0.1:8299/mcp` and click **Connect**. Look for `lookup_stock`.
 2. Ask “Use mcp_lookup_stock to check stock for SKU A17. Reply with just the quantity.”
 3. Review the endpoint, tool and arguments. **Allow once** runs the lookup and returns **42**.
    **Refuse** sends a refusal to the model. Disconnect in Settings or reload the tab to remove the tools.
 
-The browser is the MCP client. API integrations still handle their own tool loop. Connect only to a trusted
+Enter another URL and click **Connect** again to add a server. Each row shows the endpoint,
+its aliases and a separate **Disconnect** button. If two tools share a name, look for the suffix on the
+second alias, for example `mcp_lookup_stock_2`. The chat preserves alias ownership in its tool history.
+Verify the endpoint and arguments in the approval dialog.
+
+The browser is the MCP client for chat. Connect only to a trusted
 local server. Its descriptions and results go to the configured model. Results are saved in chat history.
 Folder permissions apply only to built-in tools. Each MCP invocation needs approval, including retries.
 Stopping an already submitted request cannot undo its effects.
 
-Use one loopback [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
-endpoint per tab. Allow the chat origin via CORS, including OPTIONS, POST, Content-Type, MCP-Protocol-Version
+Use loopback [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
+endpoints. Allow the chat origin via CORS, including OPTIONS, POST, Content-Type, MCP-Protocol-Version
 and Mcp-Session-Id. For stateful servers expose Mcp-Session-Id and allow DELETE for session cleanup.
-The client accepts JSON or SSE responses, up to 64 tools, 1 MiB per response, 30 seconds per request and
+The client accepts JSON or SSE responses, up to 64 tools per server, 1 MiB per response, 30 seconds per request and
 6,000 characters per tool result. It uses text or falls back to structured data. Reconnect to refresh the list.
-This version does not support stdio, remote endpoints, authentication or binary results.
+For stdio use the [native engine API](../engine/MCP.md#run-http-and-stdio-together). Browser connections
+do not support remote endpoints, authentication or binary results.
 
 Run `python -B -m unittest discover -s ui -p "test_mcp*.py" -v` for the demo and browser tests.
 The browser test uses a temporary Chrome profile and simulated model frames. Set
