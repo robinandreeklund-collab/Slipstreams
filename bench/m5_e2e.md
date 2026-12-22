@@ -742,3 +742,22 @@ Medel per variant över 16 följdfrågor inklusive upprepning. Första data kan 
 | 16 | B | 83,3 | 452,5 | 694,7 | 710,9 | 15173 | 1769 / 5,91 |
 
 Synlig text kom tidigare i 16/16 par efter de långa svaren. Över samtliga 20 ordinarie frågor per variant inklusive upprepning sjönk medeltiden till synlig text från 766 till 682 ms vid full budget och från 1399 till 1209 ms vid 16 GB. Tid till avslutad ström sjönk från 1581 till 1523 ms respektive från 3172 till 2982 ms. Genomsnittlig generering var 169,0 → 168,9 respektive 94,2 → 94,4 token/s.
+
+### Cachegräns vid 1024 token
+
+`-Mode wideedge` kör fast MTP med utkastkontroll och `-Mode wideedgeauto` kör adaptiv MTP i omvänd ordning. A läser om frågan. B använder `M5_WIDE_TAIL=1` och `M5_WIDE_LIMIT=1024`. Kedjorna startar vid 384 och 8192 token. Längderna räknas från senast sparade hela åttagrupp.
+
+B återanvände prefixet vid 1024 och 1031 token, läste om vid 1032, återanvände efter omläsningen, läste om vid redigering och återanvände igen vid 1024. Båda körningarna klarade 60/60 anrop med rätt cachelängd, första logiter, utdata-ID och svarskanaler. Fast MTP matchade även utkastkontrollen.
+
+Medel för de sex tilläggen med 1024 eller 1031 token per variant. 32 genererade token. Toppminne gäller hela serien på RTX 5090 med total gräns 31300 eller 16384 MiB. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/wide-edge.json).
+
+| MTP | Budget | Läge | Token/s | Första data ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---|---:|---:|---:|---:|---|
+| Fast | Full | A | 128,8 | 623,6 | 864,7 | 29939 | 6438 / 21,52 |
+| Fast | Full | B | 132,3 | 435,1 | 670,2 | 30053 | 6438 / 21,52 |
+| Fast | 16 GB | A | 78,8 | 2581,4 | 2976,6 | 15056 | 1769 / 5,91 |
+| Fast | 16 GB | B | 79,2 | 708,3 | 1101,5 | 15056 | 1769 / 5,91 |
+| Adaptiv | Full | A | 129,2 | 615,7 | 856,2 | 30051 | 6438 / 21,52 |
+| Adaptiv | Full | B | 130,2 | 431,1 | 669,9 | 29935 | 6438 / 21,52 |
+| Adaptiv | 16 GB | A | 78,8 | 2489,5 | 2884,9 | 15169 | 1769 / 5,91 |
+| Adaptiv | 16 GB | B | 79,7 | 704,2 | 1094,3 | 15055 | 1769 / 5,91 |
