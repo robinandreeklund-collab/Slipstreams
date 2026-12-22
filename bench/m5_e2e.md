@@ -1521,3 +1521,30 @@ Utan uppvärmning minskade experttrafiken 9,07 % och summerad klienttid
 budget (topp 30 248 MiB) sjönk avkodningshastigheten 0,57 % och
 klienttiden steg 0,47 %. Behåll LRU vid full budget. Resultaten gäller
 den fasta testschemaläggningen. Standardbygget använder fortfarande LRU.
+
+### Träffräknare med adaptiv MTP och kopiering
+
+`matchedSlot384` och `matchedSlot384Reverse` kör samma test med adaptiv
+styrning. Alla 56 anrop matchade tidigare svar och initiala logits.
+MTP kan välja olika verifieringsbredder när rundtiderna ändras.
+Tabellen visar medelvärden för 16 GB-budget, LRU / träffräknare. Toppen
+var 15 548 MiB inklusive skrivbord. Båda armarna använde samma binär
+med experträknare, utan spårning av enskilda expertval.
+
+| Fall | Motortoken/s | Första text ms | Hela anropet ms |
+| --- | ---: | ---: | ---: |
+| Chatt | 98,2 / 100,3 | 390 / 378 | 5573 / 5448 |
+| Struktur | 103,5 / 108,6 | 756 / 782 | 5672 / 5464 |
+| Prosa | 108,0 / 107,4 | 250 / 260 | 4967 / 5000 |
+| 16k | 79,7 / 80,2 | 1843 / 1845 | 6648 / 6619 |
+| 32k | 83,9 / 84,0 | 3002 / 3015 | 7568 / 7576 |
+| 32k alt | 87,2 / 95,7 | 3068 / 3068 | 7462 / 7069 |
+
+Med liten budget minskade experttrafiken i 12 av 12 par, totalt 8,25 %.
+Klienttiden sjönk i 9 av 12 par, totalt 1,89 %. Medelvärdet av svarens
+avkodningshastighet ökade 2,82 %. Första synliga text tog i snitt
+0,41 % längre tid. Den alternativa 32k-frågan tog 184 verifieringsrundor
+i alla fyra körningarna och stod för drygt hälften av tidsvinsten.
+
+Vid full budget (topp 30 249 MiB) blev 6 av 12 anrop snabbare. Summerad
+klienttid minskade 0,14 %. Behåll LRU vid full budget.
