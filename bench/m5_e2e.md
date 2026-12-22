@@ -638,3 +638,24 @@ Medel på de fem fallen per arm där B återanvände 96 token och A 64. Kall avs
 | 16 GB | B | 93,0 | 201,8 | 564,7 | 15264 | 1769 / 5,91 |
 
 Tidigare första data i alla tio par. Behåll tillvalet medan längre redigeringar utvärderas. Qwen4 väljer mellan sparade tillstånd i Keep4. Kontrollera Mistrals verkliga träfflängder vid redigering i mitten av ett längre samtal innan fler kontrollpunkter reserveras.
+
+### Redigeringar vid gränsen för bred inläsning
+
+`-Mode longedit` använder följder av token från L32. [60/60 matchande signaturer](measurements/m5-2026-12-21/codex-longtail/long-edit.json) med 32 genererade token. Kall innebär avstängd promptcache. A använder befintlig cache. Expertcachen är aktiv i båda lägen. Två minnesbudgetar på en RTX 5090.
+
+| Profil | Promptcache | Token/s | Första data ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---|
+| Full | Kall | 125,8 | 414,8 | 663,9 | 30086 | 6438 / 21,52 |
+| Full | A | 131,0 | 421,3 | 660,0 | 30040 | 6438 / 21,52 |
+| 16 GB | Kall | 75,3 | 884,6 | 1302,9 | 15084 | 1769 / 5,91 |
+| 16 GB | A | 73,1 | 878,8 | 1307,3 | 15147 | 1769 / 5,91 |
+
+Medel per anrop vid redigering av de sista 16 eller tillägg av 16 token på 384, 1024 och 4096 token. Toppminne för hela armen. Ingen av de sex ändringarna per profil återanvände prompttoken. Vid 383 token återanvändes däremot 256 av 350 gemensamma token. Exakta upprepningar gav full träff vid samtliga tre längder.
+
+| Längd | Full upprepning ms | Full tillägg ms | 16 GB upprepning ms | 16 GB tillägg ms |
+|---|---:|---:|---:|---:|
+| 384 | 19,0 | 314,0 | 16,0 | 570,6 |
+| 1024 | 22,6 | 412,3 | 25,7 | 652,0 |
+| 4096 | 3,1 | 553,9 | 3,5 | 1434,4 |
+
+Tider till första data med A. En mätning per kombination. Börja med tillägg på hela åttagrupper i den breda inläsningen. Kontrollera återställning av MTP, första logits, token och cachegränser innan beslut.
