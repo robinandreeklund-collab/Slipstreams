@@ -708,8 +708,46 @@ struct Server5 {
             m5::VisibleDraftGate policy;
             bool reported = false;
             size_t visible_rounds = 0;
+#ifdef M5_REUSE_EXPERIMENT
+            // 348 gives a single bonus, 116 accumulates up to four hits per resident expert.
+            const char *bonus_env = getenv("M5_DECODE_BONUS");
+            // 232 selects per-expert history with a 232-step decay and 116-step credit.
+            // 512 uses log-frequency with a half-life of 512 placements and eight steps per unit.
+            const unsigned bonus = bonus_env && !strcmp(bonus_env, "512") ? 512u :
+                                   bonus_env && !strcmp(bonus_env, "232") ? 232u : bonus_env && !strcmp(bonus_env, "348") ? 348u : bonus_env && !strcmp(bonus_env, "116") ? 116u : 0u;
+            const auto select_cache = [&](const unsigned &value) {
+                if (!e.card_on || e.place_clock) m5::die("reuse bonus needs card LRU");
+                CK(cudaMemsetAsync(e.pt.ref, 0, e.pt.etot, e.sm));
+                if (value == 232 || value == 512) {
+                    m5::k_history_init<<<(int)e.layers.size(), m5::mE, 0, e.sm>>>(e.pt);
+                    CK(cudaGetLastError());
+                }
+                CK(cudaMemcpyToSymbolAsync(m5::g_decode_bonus, &value, sizeof value, 0, cudaMemcpyHostToDevice, e.sm));
+            };
+            if (bonus) select_cache(bonus);
+            const unsigned next_bonus = 512;
+            const char *switch_env = getenv("M5_PERIODIC_CACHE");
+            const bool may_switch = switch_env && !strcmp(switch_env, "1") &&
+                                    bonus == 232 && e.wide_period && C == 1;
+            size_t observed = 0, switched = 0;
+            unsigned mask = 0;
+#endif
             const auto emit_profiled = [&](int t) {
                 const bool more = emit(t);
+#ifdef M5_REUSE_EXPERIMENT
+                // A verified round can emit several tokens. Count each round once.
+                if (more && may_switch && !switched && observed < e.sp_rec.size()) {
+                    observed = e.sp_rec.size();
+                    const auto &last = e.sp_rec.back();
+                    mask = ((mask << 1) | unsigned(last.copied && last.k == m5::bWideVR)) & 255u;
+                    unsigned hits = 0;
+                    for (unsigned v = mask; v; v &= v - 1) ++hits;
+                    if (observed >= 8 && hits >= 6) {
+                        select_cache(next_bonus);
+                        switched = observed;
+                    }
+                }
+#endif
                 if (gate && !r.acc[1].empty()) {
                     if (e.sp_rec.empty()) policy.observe(e.sp_rounds, 0, 0, false, false);
                     else {
@@ -736,23 +774,6 @@ struct Server5 {
                 }
                 return more;
             };
-#ifdef M5_REUSE_EXPERIMENT
-            // 348 gives a single bonus, 116 accumulates up to four hits per resident expert.
-            const char *bonus_env = getenv("M5_DECODE_BONUS");
-            // 232 selects per-expert history with a 232-step decay and 116-step credit.
-            // 512 uses log-frequency with a half-life of 512 placements and eight steps per unit.
-            const unsigned bonus = bonus_env && !strcmp(bonus_env, "512") ? 512u :
-                                   bonus_env && !strcmp(bonus_env, "232") ? 232u : bonus_env && !strcmp(bonus_env, "348") ? 348u : bonus_env && !strcmp(bonus_env, "116") ? 116u : 0u;
-            if (bonus) {
-                if (!e.card_on || e.place_clock) m5::die("reuse bonus needs card LRU");
-                CK(cudaMemsetAsync(e.pt.ref, 0, e.pt.etot, e.sm));
-                if (bonus == 232 || bonus == 512) {
-                    m5::k_history_init<<<(int)e.layers.size(), m5::mE, 0, e.sm>>>(e.pt);
-                    CK(cudaGetLastError());
-                }
-                CK(cudaMemcpyToSymbolAsync(m5::g_decode_bonus, &bonus, sizeof bonus, 0, cudaMemcpyHostToDevice, e.sm));
-            }
-#endif
             e.spec_write(job->prompt, [&](const float *h, uint64_t ix) { return draw_all(h, sp, warm, ix); },
                          [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit_profiled, gate ? &policy.use_two : nullptr,
                          C == 1 && e.copy_min > 0 ? periodic.get() : nullptr);
@@ -760,6 +781,7 @@ struct Server5 {
                               job->id.c_str(), policy.boundary, e.sp_win[3], policy.extended);
 #ifdef M5_REUSE_EXPERIMENT
             if (bonus) {
+                if (may_switch) fprintf(stderr, "[serve] %s: periodic-cache switch=%zu\n", job->id.c_str(), switched);
                 const unsigned off = 0;
                 CK(cudaStreamSynchronize(e.sm));
                 CK(cudaMemcpyToSymbol(m5::g_decode_bonus, &off, sizeof off));

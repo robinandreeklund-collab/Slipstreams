@@ -2766,3 +2766,51 @@ i m5_periodic_holdout.collect för lokal räkning efter sista svaret.
 Kör python -I bench/m5_periodic_holdout.py --history512 --eight
 --counts-from visible_counts.json A1 B1 B2 A2 på en rad. Utelämna --eight
 för bredd fyra. Använd enbart räknarfiler från samma tokenizer.
+
+### Fyra positioner med logaritmisk historik, 2026-12-22
+
+Kompletterande B/A/A/B på de tre ID-serierna vid 16 GB. Samma
+inställningar som vid åtta positioner, men M5_PERIODIC_EIGHT=0 i båda
+armarna. A använder historik 232 och B använder 512. Alla 12 texter och
+24 signaturer matchade. Total topp 14 793 MiB.
+
+| Serie | Token/s A → B | Första delen ms A → B |
+|---|---:|---:|
+| Chatt | 92,05 → 92,00 | 398 → 397 |
+| Struktur | 126,70 → 144,80 | 744,5 → 742 |
+| Prosa | 104,95 → 104,64 | 236 → 236 |
+
+Fyra positioner gav +14,3 % på struktur med 512 i denna serie.
+Åtta positioner gav +30,9 % i den separata jämförelsen ovan.
+På chatt och prosa var skillnaderna vid fyra positioner under 0,3 %.
+
+### Selektivt byte av experthistorik, 2026-12-22
+
+I ett bygge med -DM5_REUSE_EXPERIMENT kan M5_PERIODIC_CACHE=1 väljas
+tillsammans med M5_PERIODIC_DRAFT=1, M5_PERIODIC_EIGHT=1 och
+M5_DECODE_BONUS=232. Avstängt som standard. Vid greedy avkodning
+byter B en gång per svar till 512 om minst sex av de senaste åtta
+rundorna accepterade samtliga sju periodiska förslag. Historiken
+startas om från de experter som redan finns på kortet. A använder 232
+hela tiden. Båda använder bredd åtta när mönstret medger det.
+Tröskeln valdes efter att ha sett tidigare resultat på de här frågorna.
+
+16 GB på RTX 5090 med 6,00 GB expertcache. A/B/B/A i HTTP-chatten,
+topp 14 910 MiB. Alla 20 anrop matchade inklusive uppvärmning. CSV och
+JSON klarade facit. Byte endast på JSON, vid runda 334 i båda svaren.
+Kontroll med m5_periodic_holdout.py --periodic-cache och --counts-from
+enligt ovan. Väntan ingår i synliga token/s.
+
+| Fall | Avkodning tok/s A → B | Synliga tok/s A → B | Första text ms A → B | Hela svaret ms A → B |
+|---|---:|---:|---:|---:|
+| CSV | 132,58 → 133,32 | 54,88 → 55,12 | 4 238 → 4 221 | 7 088 → 7 058 |
+| JSON | 128,21 → 151,68 | 84,53 → 98,90 | 4 828 → 4 853 | 13 083 → 11 183 |
+| Tabell | 110,19 → 110,08 | 49,54 → 49,43 | 5 595 → 5 618 | 9 710 → 9 730 |
+| Prosa | 98,26 → 98,50 | 18,49 → 18,54 | 7 438 → 7 434 | 9 033 → 9 008 |
+
+På de tre tidigare ID-serierna i B/A/A/B matchade 12/12 texter
+och 24/24 signaturer. Topp 14 915 MiB. Chatt 91,70 → 91,60 tok/s,
+struktur 124,50 → 163,20 (+31,1 %), prosa 104,95 → 105,05.
+Första delen efter 396,5 → 398 ms, 743,5 → 743 ms respektive
+235 → 236 ms. Endast struktur bytte, vid runda 168 respektive 232.
+Två mätningar per arm räcker inte för att utesluta små regressioner.

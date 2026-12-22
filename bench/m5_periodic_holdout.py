@@ -6,6 +6,8 @@ With --eight, enable periodic drafts in both arms and M5_PERIODIC_EIGHT=1
 only in B. Check the histogram of verified prefixes for every request.
 With --history512, keep periodic drafts enabled in both arms and compare
 M5_DECODE_BONUS=232 vs 512. In this mode --eight sets both arms to eight.
+With --periodic-cache, use eight positions and history 232 in both arms,
+and enable M5_PERIODIC_CACHE=1 only in B. Report switch rounds per answer.
 Call collect() from an existing guarded runner with a ready local server.
 Pass counter=(path_to_m5_visible_count, path_to_tok_bin) to collect() for
 offline counts of visible text. --counts-from accepts the resulting JSON
@@ -75,11 +77,13 @@ def collect(folder, counter=None):
             json.dump(counts, out, sort_keys=True)
 
 
-def read(folder, enabled, eight=False, history512=False):
+def read(folder, enabled, eight=False, history512=False, periodic_cache=False):
     import hashlib
     log = (folder / "engine.log").read_text(encoding="utf8", errors="replace")
-    wide = eight and (enabled or history512)
-    periodic = enabled or eight or history512
+    wide = periodic_cache or (eight and (enabled or history512))
+    periodic = enabled or eight or history512 or periodic_cache
+    if (": periodic-cache switch=" in log) != (periodic_cache and enabled):
+        raise ValueError(f"{folder}: unexpected cache switch setting")
     if ("periodic draft enabled" in log) != periodic or (": wide rounds " in log) != wide:
         raise ValueError(f"{folder}: unexpected periodic setting")
     data = (folder / "rows.jsonl").read_text(encoding="utf8").splitlines()
@@ -101,8 +105,8 @@ def read(folder, enabled, eight=False, history512=False):
                for label in ("prefill-logits", "output-ids")]
         if any(len(x) != 1 for x in sig):
             raise ValueError(f"{folder}: missing or duplicate signatures for {case}")
-        if history512:
-            bonus = "512" if enabled else "232"
+        if history512 or periodic_cache:
+            bonus = "512" if history512 and enabled else "232"
             if re.findall(prefix + r"decode-bonus (\d+)\b", log) != [bonus]:
                 raise ValueError(f"{folder}: wrong cache policy for {case}")
         if wide:
@@ -110,6 +114,15 @@ def read(folder, enabled, eight=False, history512=False):
             if len(marks) != 1 or sum(map(int, marks[0][1].split())) != int(marks[0][0]):
                 raise ValueError(f"{folder}: invalid wide histogram for {case}")
             r["wide_rounds"] = int(marks[0][0])
+            if periodic_cache and enabled:
+                switch = re.findall(prefix + r"periodic-cache switch=(\d+)\r?$", log, re.M)
+                rounds = re.findall(prefix + r"(\d+) rounds,", log)
+                if len(switch) != 1 or len(rounds) != 1:
+                    raise ValueError(f"{folder}: missing switch counters for {case}")
+                at = int(switch[0])
+                if at and (not 8 <= at <= int(rounds[0]) or int(marks[0][1].split()[-1]) < 6):
+                    raise ValueError(f"{folder}: invalid switch for {case}")
+                r["switch"] = at
         cache = u["prompt_tokens_details"]["cached_tokens"]
         r["identity"] = (u["prompt_tokens"], u["completion_tokens"], cache, sig,
                          [r["channels"][c]["hash"] for c in ("text", "reason", "tool")])
@@ -119,8 +132,13 @@ def read(folder, enabled, eight=False, history512=False):
     return out
 
 
-def compare(folders, eight=False, history512=False, counts=None):
-    runs = [read(folder, flag, eight, history512) for folder, flag in zip(folders, (False, True, True, False), strict=True)]
+def compare(folders, eight=False, history512=False, counts=None, periodic_cache=False):
+    if periodic_cache and (history512 or eight):
+        raise ValueError("--periodic-cache already specifies width and initial policy")
+    runs = [read(folder, flag, eight, history512, periodic_cache)
+            for folder, flag in zip(folders, (False, True, True, False), strict=True)]
+    if periodic_cache and any(not any(r["switch"] for r in run.values()) for run in runs[1:3]):
+        raise ValueError("No switch observed in a treatment run")
     result = {}
     for case, _, _ in CASES:
         rows = [run[case] for run in runs]
@@ -138,6 +156,8 @@ def compare(folders, eight=False, history512=False, counts=None):
                                      visible_chars_s=round(1000*chars/wall, 2),
                                      first_visible_ms=round(sum(r["first_visible"] for r in pair)/2, 1),
                                      wall_ms=round(wall/2, 1))
+            if periodic_cache and arm == "B":
+                result[case][arm]["switch_rounds"] = [r["switch"] for r in pair]
             if counts is not None:
                 count = counts.get(rows[0]["channels"]["text"]["hash"])
                 if type(count) is not int or count <= 0:
@@ -152,6 +172,7 @@ if __name__ == "__main__":
     parser.add_argument("--eight", action="store_true", help="compare four vs eight positions")
     parser.add_argument("--history512", action="store_true", help="compare cache policies at fixed width")
     parser.add_argument("--counts-from", type=Path, help="visible_counts.json from a matching collection")
+    parser.add_argument("--periodic-cache", action="store_true", help="compare static 232 vs selective 512")
     args = parser.parse_args()
     counts = json.loads(args.counts_from.read_text("utf8")) if args.counts_from else None
-    print(json.dumps(compare(args.folders, args.eight, args.history512, counts), indent=2))
+    print(json.dumps(compare(args.folders, args.eight, args.history512, counts, args.periodic_cache), indent=2))
