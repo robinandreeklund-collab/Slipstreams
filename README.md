@@ -70,6 +70,9 @@ The chat can connect to a local MCP server over Streamable HTTP. Open **Settings
 and review each proposed call before it runs. The [quick demo](ui/README.md#local-mcp-tools) includes
 a read-only inventory server and instructions for Qwen4 and Mistral 5.
 
+Native clients can also use the optional [engine MCP endpoint](engine/MCP.md) for a single authorized
+local tool call without a browser. This route is disabled by default.
+
 ## Performance
 
 All figures below are measured on one RTX 5090 under Windows 11. Throughput means generated tokens per second. TTFT is time to first token. Numbers from different models or test workloads should be interpreted in the context of their individual measurement conditions.

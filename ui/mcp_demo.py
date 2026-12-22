@@ -12,7 +12,8 @@ def make_server(port=8299, origin="http://127.0.0.1:8212"):
         def _headers(self, status, content_type="application/json"):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
-            self.send_header("Access-Control-Allow-Origin", origin)
+            if origin is not None:
+                self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, MCP-Protocol-Version, MCP-Session-Id")
@@ -73,9 +74,11 @@ def make_server(port=8299, origin="http://127.0.0.1:8212"):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8299)
-    parser.add_argument("--origin", default="http://127.0.0.1:8212")
+    client = parser.add_mutually_exclusive_group()
+    client.add_argument("--origin", default="http://127.0.0.1:8212")
+    client.add_argument("--engine", action="store_true", help="Accept native requests without an Origin header")
     args = parser.parse_args()
-    server = make_server(args.port, args.origin)
+    server = make_server(args.port, None if args.engine else args.origin)
     print(f"MCP demo listening at http://127.0.0.1:{server.server_port}/mcp")
     server.serve_forever()
 
