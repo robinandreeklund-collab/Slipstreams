@@ -56,7 +56,7 @@ struct Server5 {
     size_t short_tail_min = 65;
     std::vector<Outgoing> pend;
     std::unique_ptr<m5::LongRead> lr; int long_from = 384, long_way = m5::LongRead::AS_NEEDED; bool long_said = false;   // --long-read [n, 384]: a prompt of n tokens or more is read by it (--no-long-read: none is); --long-close 0, 1, 2: the experts back first, behind the reply, as needed (2)
-    bool read_long_spec(const std::vector<int> &ids, const std::function<void()> &save) { if (!lr || (int)ids.size() < long_from || !lr->prompt_spec(ids, long_way, save)) return false; e.logits_host = true; return true; }   // the drafter's rows too
+    bool read_long_spec(const std::vector<int> &ids, const std::function<void()> &save, float *branch) { if (!lr || (int)ids.size() < long_from || !lr->prompt_spec(ids, long_way, save, branch)) return false; e.logits_host = true; return true; }   // the drafter's rows too
     bool read_long(const std::vector<int> &ids) { if (!lr || (int)ids.size() < long_from || !lr->prompt(ids, long_way)) return false; e.logits_host = true; return true; }
 
     // A single live prompt prefix: decode appends trunk KV rows and starts the drafter at the prompt's last row.
@@ -70,6 +70,8 @@ struct Server5 {
             if (limit && !strcmp(limit, "1024")) return 1024;
             return 256;
         }();
+        size_t branch_pos = 0;
+        const bool wide_branch = getenv("M5_WIDE_BRANCH") && !strcmp(getenv("M5_WIDE_BRANCH"), "1");
         const bool trace_prefix = getenv("M5_TRACE_PREFIX") && !strcmp(getenv("M5_TRACE_PREFIX"), "1");
         const bool edit_tail = getenv("M5_WIDE_EDIT") && !strcmp(getenv("M5_WIDE_EDIT"), "1");
         const bool append_tail = getenv("M5_WIDE_TAIL") && !strcmp(getenv("M5_WIDE_TAIL"), "1");
@@ -119,7 +121,7 @@ struct Server5 {
             memcpy(logits.data(), e.hlogits, logits.size() * sizeof(float));
             abucket = e.abucket; have_mask = e.have_mask; ids = prompt;
         }
-        void invalidate() { wide = wide_anchor = false; early_valid = false; ids.clear(); widths.clear(); anchor_pos = anchor_width_count = 0; }
+        void invalidate() { branch_pos = 0; wide = wide_anchor = false; early_valid = false; ids.clear(); widths.clear(); anchor_pos = anchor_width_count = 0; }
         bool matches(const std::vector<int> &prompt) const { return !ids.empty() && ids == prompt; }
         bool prefix_of(const std::vector<int> &prompt) const {
             return !ids.empty() && ids.size() < prompt.size() && std::equal(ids.begin(), ids.end(), prompt.begin());
@@ -520,13 +522,24 @@ struct Server5 {
             // rejoins the draft at boundary - 1 and overwrites the entire suffix.
             const bool edit_tail = tail_ok && repeat_cache.edit_tail && repeat_cache.branch_enabled &&
                 !repeat_cache.wide && repeat_cache.ids.size() - boundary < 8;
-            if (!repeat && !short_prompt && repeat_cache.append_enabled &&
+            const bool latest = !repeat && !short_prompt && repeat_cache.append_enabled &&
                 (tail_ok || (repeat_cache.wide &&
                     ((repeat_cache.append_groups && length % 8 == 0 && length <= repeat_cache.ids.size()+256) ||
                      (repeat_cache.append16 && length == repeat_cache.ids.size()+16)))) &&
                 (edit_tail ? std::equal(repeat_cache.ids.begin(), repeat_cache.ids.begin() + boundary, job->prompt.begin())
-                           : repeat_cache.prefix_of(job->prompt))) {
-                if (repeat_cache.wide) repeat_cache.restore(e);
+                           : repeat_cache.prefix_of(job->prompt));
+            // The older checkpoint shares storage with the short-prompt path.
+            // Appends leave its key intact and rewrite the drafter join on restore.
+            const size_t pos = repeat_cache.branch_pos;
+            const bool branch = !latest && !repeat && save && pos && pos <= repeat_cache.ids.size() &&
+                length >= pos + 8 && length < pos + repeat_cache.wide_limit + 8 &&
+                std::equal(repeat_cache.ids.begin(), repeat_cache.ids.begin() + pos, job->prompt.begin());
+            if (latest || branch) {
+                if (branch) {
+                    repeat_cache.transfer(e, repeat_cache.early_state, false);
+                    e.n_seen = (int)pos; e.abucket = 256; e.have_mask = false; e.logits_host = false;
+                    if (repeat_cache.trace_prefix) fprintf(stderr, "[serve] %s: branch-hit %zu\n", job->id.c_str(), pos);
+                } else if (repeat_cache.wide) repeat_cache.restore(e);
                 else repeat_cache.restore_anchor(e);
                 const int start = e.n_seen;
                 repeat_cache.anchor_pos = 0;
@@ -553,10 +566,14 @@ struct Server5 {
                 if (!job->cancelled) repeat_cache.capture(e, job->prompt);
             } else if (!wide_append) {
                 if (repeat_cache.enabled) repeat_cache.invalidate();
-                if (!read_long_spec(job->prompt, save)) {
+                float *snapshot = save && repeat_cache.wide_branch && repeat_cache.two_anchors ? repeat_cache.early_state : nullptr;
+                if (!read_long_spec(job->prompt, save, snapshot)) {
                     if (repeat_cache.append_enabled && short_prompt) repeat_cache.read_short(e, job->prompt, 0);
                     else e.spec_read(job->prompt);
-                } else if (repeat_cache.enabled) repeat_cache.wide = length % 8 == 0;
+                } else if (repeat_cache.enabled) {
+                    repeat_cache.wide = length % 8 == 0;
+                    if (snapshot) repeat_cache.branch_pos = lr->branch_pos;
+                }
                 if (repeat_cache.enabled && !job->cancelled) repeat_cache.capture(e, job->prompt);
             }
             if (repeat_cache.enabled) {

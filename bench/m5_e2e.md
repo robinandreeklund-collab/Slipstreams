@@ -1018,3 +1018,26 @@ Alla 64 par gav både första data och slut tidigare med B. Vid 16 GB delades fl
 | 16-b | Alla | 20/40 | 460,9 | 782,9 | 822,2 | 86,7 | 15179 | 1769 / 5,91 |
 
 I sex av åtta olika förtydliganden ändrades bara en avslutande token utanför sparad gräns. I två låg den i det sparade prefixet. Samtliga fyra omskrivningar skilde sig från och med den 29:e token räknat från slutet. Följdfrågorna gav träff i båda varianterna. Det här är ett konstruerat arbetsflöde med korta svar. Träffandelen beskriver just detta urval.
+
+### Tidigare kontrollpunkt för omskrivningar
+
+`-Mode branchchatrev` och `-Mode branchchat` upprepar orderfrågorna med `M5_WIDE_EDIT=1` i båda varianterna. B använder dessutom `M5_WIDE_BRANCH=1`. Motorn sparar tillståndet 32 token före den sista hela gruppens slut vid en ny lång läsning om den sista GDP-delen har minst 40 rader. Bara den sista GDP-beräkningen delas. Historiken för konvolutionen, GDP-tillståndet och den dolda raden för utkastaren lagras i den redan reserverade bufferten för en andra kontrollpunkt. Detta kräver `M5_TWO_ANCHORS=1`, grencache och `M5_WIDE_TAIL=1`. En träff kräver ett identiskt prefix och att tillägget ryms inom gränsen. Den senaste användbara kontrollpunkten prioriteras.
+
+168/168 HTTP-anrop inklusive uppvärmning matchade föregående signaturer. Alla 160 mätfrågor gav synlig text och naturligt stopp. Tider i ms per anrop på RTX 5090. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/wide-branch-chat.json).
+
+| Profil | Urval | Träffar | Första data | Synlig text | Slut | Token/s | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| full-a | Första fråga | 0/8 | 405,4 | 578,9 | 609,2 | 161,4 | 30063 | 6438 / 21,52 |
+| full-a | Omskrivning | 0/8 | 408,8 | 596,6 | 640,8 | 163,7 | 30063 | 6438 / 21,52 |
+| full-a | Alla | 20/40 | 252,4 | 419,6 | 440,3 | 164,0 | 30063 | 6438 / 21,52 |
+| full-b | Första fråga | 0/8 | 401,1 | 574,0 | 602,7 | 163,2 | 29949 | 6438 / 21,52 |
+| full-b | Omskrivning | 8/8 | 174,4 | 360,9 | 405,5 | 164,1 | 29949 | 6438 / 21,52 |
+| full-b | Alla | 32/40 | 190,8 | 357,0 | 377,3 | 165,0 | 29949 | 6438 / 21,52 |
+| 16-a | Första fråga | 0/8 | 754,9 | 1075,6 | 1136,4 | 86,3 | 15177 | 1769 / 5,91 |
+| 16-a | Omskrivning | 0/8 | 748,4 | 1108,3 | 1197,4 | 85,1 | 15177 | 1769 / 5,91 |
+| 16-a | Alla | 20/40 | 458,1 | 779,6 | 819,7 | 86,6 | 15177 | 1769 / 5,91 |
+| 16-b | Första fråga | 0/8 | 755,9 | 1081,9 | 1135,9 | 86,6 | 15137 | 1769 / 5,91 |
+| 16-b | Omskrivning | 8/8 | 289,9 | 654,0 | 742,8 | 84,5 | 15137 | 1769 / 5,91 |
+| 16-b | Alla | 32/40 | 345,6 | 670,8 | 709,2 | 86,3 | 15137 | 1769 / 5,91 |
+
+I båda ordningarna fick B sex ytterligare träffar på 20 frågor. De fyra omskrivningarna och de två tidigare missade förtydligandena återanvände 424–3512 token. För den första frågan ändrades tiden till synlig text med +6,3 ms vid 16 GB och −4,9 ms vid full budget. Åtta första frågor per rad är för få för att dra slutsatser om små skillnader. Behåll som tillval.

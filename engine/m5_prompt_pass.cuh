@@ -316,7 +316,9 @@ struct LongRead {
         return finish_spec(ids, n, save);
     }
     // prompt() with the drafter's rows; the positions past the last whole group as spec_read reads them. false: not read.
-    bool prompt_spec(const std::vector<int> &ids, int way, const Checkpoint &save = {}) {
+    int branch_pos = 0;
+    bool prompt_spec(const std::vector<int> &ids, int way, const Checkpoint &save = {}, float *branch = nullptr) {
+        branch_pos = 0;
         const char *profile = getenv("M5_PROFILE");
         const bool measure = profile && !strcmp(profile, "1");
         profile_route = measure || (profile && !strcmp(profile, "host"));
@@ -330,7 +332,12 @@ struct LongRead {
         if (measure) stamps = true;
         last_rows = [&](const uint16_t *rows, int p0, int P) { mtp_keys(rows, p0, P, p0 + P < T ? ids[p0 + P] : -1); };
         const int np = (n + width - 1) / width, even = std::min(width, (n / np + 7) / 8 * 8);
-        for (int a = 0; a < n;) { const int k = std::min(even, n - a); piece(ids.data() + a, k, false, nullptr, a + k == n);
+        for (int a = 0; a < n;) { const int k = std::min(even, n - a);
+            // Split only the last GDP walk, never attention or expert routing.
+            // Keep at least one full group before the saved boundary in this tile.
+            const bool snapshot = branch && a + k == n && (k - 1) % Q + 1 >= 40;
+            piece(ids.data() + a, k, false, nullptr, a + k == n, snapshot ? branch : nullptr);
+            if (snapshot) branch_pos = n - 32;
             if (measure) {
                 if (a + k != n) CK(cudaStreamSynchronize(sm));
                 auto times = parts();
@@ -397,7 +404,7 @@ struct LongRead {
     void ffn(const Lin &f1, const Lin &f2, float *out, int P) {
         k_prod<P_FP8, false, true><<<dim3(f1.rows / bR, (P + bR - 1) / bR), 256, 0, sm>>>(lots + where.at(f1.w), y, ys, nullptr, f1.cols, nullptr, f1.rows, 1, hid, (uint8_t *)hids); times(f2, hid, hids, out, nD, 0, P, true);
     }
-    void gdp(Block &B, const Lin &db, int P) {
+    void gdp(Block &B, const Lin &db, int P, float *snapshot = nullptr) {
         for (int a = 0, next; a < P; a = next) {
             int n = std::min(Q, P - a); if (P - a > n && P - a - n < 8) n -= bR;   // no stretch shorter than the convolution's window
             next = a + n;
@@ -409,7 +416,15 @@ struct LongRead {
                 auto walk = gdpvb == 8 ? gdp_prompt<8> : gdpvb == 4 ? gdp_prompt<4> : gdpvb == 32 ? gdp_prompt<32>
                           : static_walk && shared_reduce ? gdp_prompt<16,0,true,true>
                           : static_walk ? gdp_prompt<16,0,true> : gdp_prompt<16>;
-                walk(B.S, cv, dec, bet, B.alog, B.dtb, co, go, e.oscale, 1, n, sm);
+                if (snapshot && next == P) {
+                    const int cut = n - 32;
+                    const size_t state = (size_t)gH * gV * gK;
+                    walk(B.S, cv, dec, bet, B.alog, B.dtb, co, go, e.oscale, 1, cut, sm);
+                    CK(cudaMemcpyAsync(snapshot, B.S, state * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+                    conv_kept(snapshot + state, qkv, cut, sm);
+                    walk(B.S, cv + (size_t)cut * gC, dec + (size_t)cut * gH, bet + (size_t)cut * gH * gHH,
+                         B.alog, B.dtb, co, go + (size_t)cut * gOUT, e.oscale, 1, 32, sm);
+                } else walk(B.S, cv, dec, bet, B.alog, B.dtb, co, go, e.oscale, 1, n, sm);
             } at(S_STATE);
             RowOut o; o.code = gy; o.scale = gys; k_gatew<<<(unsigned)(((size_t)n * gH + 7) / 8), 256, 0, sm>>>(go, gate, B.onorm, o, n); at(S_GATE); times(B.wo, gy, gys, u + (size_t)a * nD, nD, a, n, true, true); at(S_GOUT);
         }
@@ -489,7 +504,7 @@ struct LongRead {
         if (W == 0) go(std::integral_constant<int, 0>()); else if (W == 1) go(std::integral_constant<int, 1>()); else go(std::integral_constant<int, 2>());
     }
     // P positions after the ones read. each: called with a position's logits (on the host) for every position, or only the last.
-    void piece(const int *tok, int P, bool all, const std::function<void(int, const float *)> &each, bool logits = true) {
+    void piece(const int *tok, int P, bool all, const std::function<void(int, const float *)> &each, bool logits = true, float *snapshot = nullptr) {
         const int p0 = e.n_seen; if (P < 8 || P > cap || p0 + P > reach) die("a piece of %d positions does not fit the long read", P);
         CK(cudaStreamSynchronize(sm)); lots_for(P);
         // Choose before begin(): both feeder modes keep used[] and ran valid across complete pieces.
@@ -508,7 +523,11 @@ struct LongRead {
                 // before the scratch overlay in layout(), so the mixer may run while the exact DMA completes.
                 times(B.gate, sh, nullptr, lg, mE, 0, P, false); route_choose(B, P); route_fetch(i, P); at(S_ROUTE);
             }
-            if (B.gdp) gdp(B, extra[b], P); else sparse(B, extra[b], p0, P); wr = B.wr_a; ret = B.ret_a; W = 1; if (!B.ffn) continue;
+            if (B.gdp) {
+                gdp(B, extra[b], P, snapshot);
+                if (snapshot) snapshot += (size_t)gH * gV * gK + (size_t)(gCONV - 1) * gC;
+            } else sparse(B, extra[b], p0, P);
+            wr = B.wr_a; ret = B.ret_a; W = 1; if (!B.ffn) continue;
             StreamStep S; S.wr = wr; S.ret = ret; S.rd[0] = S.rd[1] = B.rd_f; S.norm[0] = S.norm[1] = B.norm_f; S.out[0].code = y; S.out[0].scale = ys; k_stream<1, R_FP8, R_NONE><<<(P + 3) / 4, 256, 0, sm>>>(st, u, u2, S, P);
             at(S_STREAM); if (B.ffn == 2) experts(B, i++, P, early); else { ffn(B.f1, B.f2, u, P); at(S_SHARED); } wr = B.wr_f; ret = B.ret_f; W = B.ffn == 2 ? 2 : 1;
         }
@@ -516,7 +535,9 @@ struct LongRead {
         if (feed.predicted) fprintf(stderr, "m5: prefetch: %d of %d useful\n", feed.useful, feed.predicted);
         if (feed.single_buffer) fprintf(stderr, "m5: single-buffer: %d positions, %d slots lent\n", P, loan.n);
         if (early) fprintf(stderr, "m5: route-early: %d positions\n", P);
-        streams(W, wr, ret, nullptr, P); at(S_STREAM); if (last_rows) last_rows(xh, p0, P); e.n_seen += P; if (!logits) return;                  // the streams' norm is made all the same: a later piece does not need it
+        streams(W, wr, ret, nullptr, P); at(S_STREAM);
+        if (snapshot) k_floats<<<g256(nD), 256, 0, sm>>>(xh + (size_t)(P - 33) * nD, snapshot, nD);
+        if (last_rows) last_rows(xh, p0, P); e.n_seen += P; if (!logits) return;                  // the streams' norm is made all the same: a later piece does not need it
         for (int p = all ? 0 : P - 1; p < P; ++p) { k_floats<<<g256(nD), 256, 0, sm>>>(xh + (size_t)p * nD, e.hf, nD); e.headmul(e.hf); CK(cudaStreamSynchronize(sm)); if (each) each(p0 + p, e.hlogits); }
     }
 };

@@ -65,6 +65,11 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, cha
         flags.extend(['--spec-fixed', '1'])
     if fixed or adaptive:
         flags.extend(['--copy-min', '0'])
+    if chat75 == 'branchchat':
+        env.update(M5_WIDE_TAIL='1',M5_WIDE_EDIT='1',M5_TRACE_PREFIX='1')
+        if label.endswith('-b'):
+            env['M5_WIDE_BRANCH']='1'
+        return ['--expert-cache-gb', tail_budget(label)]
     if chat75 == 'editchat':
         env.update(M5_WIDE_TAIL='1',M5_TRACE_PREFIX='1')
         if label.endswith('-b'):
@@ -179,9 +184,10 @@ def edit_turns():
         yield f'follow{count}', 'På vilken hylla står den ordern? Svara bara med numret.'
 
 
-def run_turns(root, label, api, labels, long_answers, edits=False):
+def run_turns(root, label, api, labels, long_answers, edits=False, branch=False):
     cases = list(edit_turns() if edits else turns(long_answers))
     title = 'Svenska chattredigeringar' if edits else 'Flerturschatt'
+    if branch: title='Tidigare kontrollpunkt'
     for i, (name, question) in enumerate(cases,1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
             raise RuntimeError('Chat reserved')
@@ -209,8 +215,8 @@ def chat_cases(short, medium):
 
 
 def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False, long75=False,medium=False):
-    if medium in ('wideturn','widelimit','editchat'):
-        return run_turns(root,label,api,labels,medium=='widelimit',medium=='editchat')
+    if medium in ('wideturn','widelimit','editchat','branchchat'):
+        return run_turns(root,label,api,labels,medium=='widelimit',medium in ('editchat','branchchat'),medium=='branchchat')
     title = 'Fast MTP' if fixed else 'Synlig text'
     if adaptive:
         title = 'Adaptiv MTP'
@@ -554,8 +560,8 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             check_capacity(log, label, variant)
             if medium in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedit','wideeditauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'):
                 names = [c[0] for c in anchor_cases(medium)]
-            elif medium in ('wideturn','widelimit','editchat'):
-                names=[name for name,_ in (edit_turns() if medium=='editchat' else turns(medium=='widelimit'))]
+            elif medium in ('wideturn','widelimit','editchat','branchchat'):
+                names=[name for name,_ in (edit_turns() if medium in ('editchat','branchchat') else turns(medium=='widelimit'))]
             elif sweep:
                 names = [name for name, _, _ in width_cases(edge)]
             else:
@@ -563,7 +569,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             flag = '--short-tail-75' if chat75 or long75 or medium or edge == 'tailswitch' else '--short-tail'
-            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix','shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedit','wideeditauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto','anchorchat','anchordeep','wideturn','widelimit','editchat') else []):
+            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix','shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedit','wideeditauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto','anchorchat','anchordeep','wideturn','widelimit','editchat','branchchat') else []):
                 raise ValueError('Unexpected tail flag')
             if medium=='tailcost' and arm['flags'].count('--mtp-full-cost') != int(label.endswith('-b')):
                 raise ValueError('Unexpected MTP history cost flag')
@@ -582,8 +588,8 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     u=r['usage']
                     if u['prompt_tokens']!=size or u['prompt_tokens_details']['cached_tokens']!=expected_anchor(label,a,b):
                         raise ValueError('Short checkpoint mismatch')
-            elif medium in ('wideturn','widelimit','editchat'):
-                previous=0
+            elif medium in ('wideturn','widelimit','editchat','branchchat'):
+                previous=older=0
                 for r in results:
                     u=r['usage']
                     name=r['case']
@@ -592,15 +598,23 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     boundary=previous//8*8
                     added=u['prompt_tokens']//8*8-boundary
                     expected=boundary if 8<=added<=limit and name!='warm' and not name.endswith('0') else 0
-                    if medium=='editchat':
+                    if medium in ('editchat','branchchat'):
                         checks=re.findall(r'\[serve\] '+re.escape(r['id'])+r': prefix-check previous=(\d+) common=(\d+) boundary=(\d+) eligible=(\d+)',log)
                         if len(checks)!=1: raise ValueError(f'Missing prefix trace {name}')
                         prior,common,saved,eligible=map(int,checks[0])
                         if prior!=previous or common>min(prior,u['prompt_tokens']) or (not name.startswith('seed') and (saved!=boundary or eligible!=int(boundary>0 and 8<=added<=256))):
                             raise ValueError(f'Unexpected checkpoint {label} {name} {checks}')
-                        needed=boundary if label.endswith('-b') else prior
+                        needed=boundary if medium=='branchchat' or label.endswith('-b') else prior
                         expected=boundary if eligible and common>=needed else 0
                         r['prefix']=dict(previous=prior,common=common,boundary=saved,eligible=eligible)
+                        if medium=='branchchat':
+                            use_old=not expected and older and common>=older and 8<=u['prompt_tokens']//8*8-older<=256
+                            hits=re.findall(r'\[serve\] '+re.escape(r['id'])+r': branch-hit (\d+)',log)
+                            if hits!=([str(older)] if use_old else []): raise ValueError(f'Bad branch {label} {name}')
+                            if use_old: expected=older
+                            r['prefix']['branch']=older if use_old else 0
+                            if not expected:
+                                older=u['prompt_tokens']//8*8-32 if label.endswith('-b') and name!='warm' else 0
                     if cached != expected or (name!='warm' and (r['finish']!='stop' or not r['channels']['text']['chars'])):
                         raise ValueError(f'Invalid chat result {name}')
                     previous=u['prompt_tokens']
@@ -645,9 +659,9 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if len(drafts)!=1 or int(drafts[0][1])<=0 or draft_refs.setdefault(r['case'],drafts[0])!=drafts[0]:
                     raise ValueError(f"Different draft decisions {label} {r['case']}")
                 out[-1]['draft']=drafts[0]
-            if medium in ('anchorchat','anchordeep','wideturn','widelimit','editchat'):
+            if medium in ('anchorchat','anchordeep','wideturn','widelimit','editchat','branchchat'):
                 out[-1]['prompt_tokens']=u['prompt_tokens']
-                if medium=='editchat': out[-1]['prefix']=r['prefix']
+                if medium in ('editchat','branchchat'): out[-1]['prefix']=r['prefix']
             if medium in ('bonusmix','shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedit','wideeditauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto','anchorchat','anchordeep'):
                 out[-1].update(rounds=e['rounds'],fetch_bytes=e['fetch']['fetch_bytes'])
             if medium in ('taillayers','tailbonus','bonusmix'):
