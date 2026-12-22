@@ -33,11 +33,11 @@ def main():
     variant=options[0].lower() if options else 'standard'
     cache_loan=variant in ('extraloan','matchedextraloan')
     depth_pair = variant in ('matcheddepth13','matcheddepth12','matchedgate')
-    combined_chat=depth_pair or variant in ('matchedslotchat','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedblocks','matchedblocksfixed')
+    combined_chat=depth_pair or variant in ('matchedslotchat','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed')
     if combined_chat:
-        if (depth_pair or variant in ('matchedslotchat','matchedforkslot','matchedforkdepth')) and mode.removesuffix('rev')!='widelimit':
+        if (depth_pair or variant in ('matchedslotchat','matchedforkslot','matchedforkdepth','matchedforkgate')) and mode.removesuffix('rev')!='widelimit':
             raise ValueError('Slot chat comparison requires widelimit or widelimitrev')
-        if variant in ('matchedfork','matchedforkslot','matchedforkdepth','matchedblocks','matchedblocksfixed') and mode.removesuffix('rev') not in ('wideturn','widelimit'):
+        if variant in ('matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed') and mode.removesuffix('rev') not in ('wideturn','widelimit'):
             raise ValueError('Fork and block tests need wideturn or widelimit')
         if mode.removesuffix('rev') not in ('branchchat','wideturn','widelimit'):
             raise ValueError('matchedChat needs a multi-turn chat workload')
@@ -218,8 +218,11 @@ def main():
                         elif depth_pair:
                             depth = variant[-1] if label.endswith('-b') else '1'
                             flags.extend(['--spec-fixed',depth,'--copy-min','0'])
-                    elif variant=='matchedforkdepth':
-                        flags.extend(['--spec-fixed','3' if label.endswith('-b') else '1','--copy-min','0'])
+                    elif variant in ('matchedforkdepth','matchedforkgate'):
+                        if variant=='matchedforkgate':
+                            environment['M5_VISIBLE_GATE']='1' if label.endswith('-b') else '0'
+                        else:
+                            flags.extend(['--spec-fixed','3' if label.endswith('-b') else '1','--copy-min','0'])
                         environment.update(M5_PROFILE_VISIBLE='1', M5_TIME_FORKS='1',
                                            M5_DECODE_BONUS='116' if label.startswith('16-') else '0')
                     elif variant=='matchedforkslot':

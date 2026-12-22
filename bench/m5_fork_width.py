@@ -12,8 +12,9 @@ def widths(log, uid, row):
     if len(counts) != 1 or re.findall(prefix + r'output-ids: (\w+)', log) != [row['signature'][3]]:
         raise ValueError(f'{uid}: inconsistent request ID')
     total, one, two, four, copies = map(int, counts[0])
-    expected = {w: n for w, n in [(1, one), (2, two), (4, four)] if n}
-    if total != row['rounds'] or total != one + two + four or copies > four:
+    three = row.get("width3", 0)
+    expected = {w: n for w, n in [(1, one), (2, two), (3, three), (4, four)] if n}
+    if total != row['rounds'] or total != one + two + three + four or copies > four:
         raise ValueError(f'{uid}: invalid window counts')
     bins = {}
     for line in re.findall(prefix + r'fork-width ([^\r\n]+)', log):
@@ -39,7 +40,7 @@ def widths(log, uid, row):
 def analyze(root):
     rows = json.loads((root / 'verified.json').read_text('utf8'))
     variant = json.loads((root / 'manifest.json').read_text('utf8'))['variant']
-    if variant not in ('matchedfork', 'matchedforkslot', 'matchedforkdepth'):
+    if variant not in ('matchedfork', 'matchedforkslot', 'matchedforkdepth', 'matchedforkgate'):
         raise ValueError('Expected a timed chat comparison')
     if not rows:
         raise ValueError('Empty run')
@@ -57,6 +58,8 @@ def analyze(root):
             if req['request_sha'] != r['signature'][0] or req['wall'] != r['wall']:
                 raise ValueError(f'{arm}: different request')
             timed = variant != 'matchedfork' or arm.endswith('-b')
+            if ('width3' in r) != (variant == 'matchedforkgate' and arm.endswith('-b')):
+                raise ValueError(f'{arm}: missing or unexpected gate counters')
             if ('fork' in r) != timed:
                 raise ValueError(f'{arm}: missing or unexpected timing')
             if r['case'] == 'warm' or not timed:

@@ -1946,3 +1946,27 @@ svar. Skillnaderna är små och ordningarna gav olika utfall med full
 budget. Väljaren använde två förslag i bara 85 respektive 87 rundor i
 kontrollen, mot 1 117 respektive 1 089 rundor i orderchatten.
 Ingen generell hastighetsvinst för prosa eller kod är belagd.
+
+### Profil av den integrerade väljaren, 22 december 17.00
+
+Kör `-VramVariant matchedForkGate` med `-Mode widelimit` och
+`widelimitrev`. Samma villkor som för matchedGate med synlighetsräknare
+och GPU-tider aktiverade i båda armarna. Använd `m5_visible_split.py`
+för delen efter första text och `m5_fork_width.py` för hela svarets
+fördelning per bredd. Bredd tre innebär ett ankare och två förslag.
+88/88 signaturer matchade referensen inklusive uppvärmning.
+
+Summor efter första text för 20 svar per arm i orderchatten.
+Profileringens tider ska hållas isär från vanlig körning ovan.
+
+| Budget | Rundor A → B | Hämtade GB | Exponerad väntan, s | Tid efter första text, s |
+| --- | ---: | ---: | ---: | ---: |
+| 16 GB | 1 793 → 1 277 | 764,78 → 756,13 | 8,001 → 8,199 | 29,31 → 26,79 |
+| Full | 1 475 → 1 254 | 78,82 → 76,47 | 0,284 → 0,265 | 16,27 → 15,01 |
+
+Vid 16 GB sjönk antalet rundor med 28,8 % medan trafikvolymen bara
+sjönk med 1,1 %. Väntan ökade i båda ordningarna. Två strukturerade
+svar per ordning stod för 6,58 av 8,20 s väntan i B. Med full budget
+stod väntan för 1,8 % av tiden i B. Profilera härnäst produkterna vid
+bredd tre separat. Väljaren aktiveras selektivt, så ett medelvärde
+per bredd innehåller också skillnader mellan uppgifterna.
