@@ -604,6 +604,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
     manifest=json.loads((root/'manifest.json').read_text())
     variant=manifest.get('variant','standard')
     routes=manifest.get('profile_routes',False)
+    release_pair=variant.startswith('matchedslot384release')
     fixed_loan=variant.startswith('matchedloan384fixed')
     for arm in stats:
         label=arm['arm']
@@ -737,9 +738,18 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                             first=r['first'],wall=r['wall'],signature=sig))
             if variant.startswith('matchedslot384'):
                 bonus = re.findall(r'\[serve\] '+re.escape(r['id'])+r': decode-bonus (\d+)',log)
-                if bonus != (['116'] if label.endswith('-b') else []):
+                enabled = label == '16-b' if release_pair else label.endswith('-b')
+                if bonus != (['116'] if enabled else []):
                     raise ValueError(f'Unexpected slot policy for {label}')
-                out[-1].update(fetch=e['fetch'], rounds=e['rounds'])
+                if release_pair:
+                    if 'fetch' in e or 'emitted' in e or '--fetch-stats' in arm['flags']:
+                        raise ValueError('Unexpected profiling in release comparison')
+                    length = 32 if r['case']=='warm' else 384 if r['case'] in long_cases(variant) else 512
+                    if u['completion_tokens'] != length or r['finish'] != 'length':
+                        raise ValueError('Incomplete release comparison')
+                    out[-1].update(rounds=e['rounds'])
+                else:
+                    out[-1].update(fetch=e['fetch'], rounds=e['rounds'])
             if variant.startswith('matchedpause384'):
                 counters = re.findall(r'\[serve\] ' + re.escape(r['id']) +
                                       r': (\d+) rounds, .*?the copy (\d+) rounds; paused: the drafter (\d+) rounds', log)
@@ -749,7 +759,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if rounds != e['rounds'] or max(copied, paused) > rounds:
                     raise ValueError(f'Invalid pause counters for {label}')
                 out[-1].update(rounds=rounds, copied=copied, paused=paused)
-            if not tail and r['case'] in long_cases(variant) and variant.startswith(('matchedloan384','matchedone384','matchedpause384','matchedslot384')):
+            if not tail and not release_pair and r['case'] in long_cases(variant) and variant.startswith(('matchedloan384','matchedone384','matchedpause384','matchedslot384')):
                 t=e['emitted']
                 if len(t)!=384 or t!=sorted(t) or u['completion_tokens']!=384 or r['finish']!='length':
                     raise ValueError(f'Incomplete long decode {label}')

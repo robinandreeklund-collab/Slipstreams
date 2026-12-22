@@ -1548,3 +1548,34 @@ i alla fyra körningarna och stod för drygt hälften av tidsvinsten.
 
 Vid full budget (topp 30 249 MiB) blev 6 av 12 anrop snabbare. Summerad
 klienttid minskade 0,14 %. Behåll LRU vid full budget.
+
+### Jämförelse med main utan experträknare
+
+Använd `-Mode vram -VramVariant matchedSlot384Release` och därefter
+`matchedSlot384ReleaseReverse`. Ange `-Reference` för servern från
+main (2661441) och `-Binary` för testbygget med `-DM5_REUSE_EXPERIMENT`.
+Jämför körningarna med `python -I bench/m5_one_compare.py KATALOG_A KATALOG_B`.
+B använder träffräknare enbart med liten budget. Båda använder adaptiv MTP
+och kopiering. Inga tidsstämplar per token eller räknare för experttrafik.
+Kontrollsummor för första logits och genererade token är aktiva.
+Samtliga 56 anrop matchade tidigare referens.
+
+| 16 GB-budget | Motortoken/s main / B | Första text ms main / B | Hela anropet ms main / B |
+| --- | ---: | ---: | ---: |
+| Chatt | 96,2 / 99,5 | 398 / 404 | 5688 / 5518 |
+| Struktur | 101,0 / 109,9 | 771 / 758 | 5804 / 5379 |
+| Prosa | 104,8 / 107,8 | 252 / 255 | 5106 / 4977 |
+| 16k | 78,2 / 80,2 | 1852 / 1850 | 6752 / 6627 |
+| 32k | 82,2 / 82,8 | 3031 / 3030 | 7693 / 7652 |
+| 32k alt | 85,5 / 95,2 | 3087 / 3087 | 7569 / 7110 |
+
+Vid 16 GB blev alla tolv anrop efter uppvärmning snabbare. Summerad
+klienttid minskade 3,49 % och medelvärdet av svarens avkodningshastighet
+ökade 5,03 %. Genomsnittlig tid till första text ändrades mindre än 0,1 %.
+Toppen var 15 365 MiB inklusive skrivbord på RTX 5090. Detta är en
+jämförelse mellan två byggen. Testerna ovan med samma binär isolerar
+cachevalet bättre.
+
+Med full budget (30 249 MiB) använde båda LRU. Även där varierade antalet
+verifieringsrundor. På 32k alt tog main 173,6 respektive 239,8 token/s.
+Resultaten vid full budget kan därför inte tillskrivas cachebytet.
