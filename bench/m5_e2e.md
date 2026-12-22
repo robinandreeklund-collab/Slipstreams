@@ -999,3 +999,22 @@ Medel över 16 riktade ändringar per rad, åtta per MTP-läge. De ersätter 1�
 | 16-b | 8192 | 200,3 | 603,4 | 77,2 | 15179 | 1769 / 5,91 |
 
 Alla 64 par gav både första data och slut tidigare med B. Vid 16 GB delades flera omläsningar av den långa historiken upp i fem delar med 1769 platser. Referensen använder varken utökat lån eller mindre GDP-grupper. Resultatet gäller dessa riktade redigeringar. Frekvensen i vanlig chatt är ännu inte mätt.
+
+### Svenska chattredigeringar
+
+`-Mode editchat` och `-Mode editchatrev` använder samma binär i motsatt ordning med adaptiv MTP och `M5_WIDE_TAIL=1`. B aktiverar `M5_WIDE_EDIT=1`. `M5_TRACE_PREFIX=1` loggar längderna före och efter formateringens första avvikelse utan att skriva ut innehåll. Fyra listor med 32, 81, 158 och 270 ordrar ger vardera en fråga, ett tillägg, en omskrivning, ett nytt tillägg och en följdfråga med det faktiska svaret i historiken.
+
+168/168 HTTP-anrop inklusive uppvärmning matchade för indata, första logiter, utdata-ID, svarskanaler, längd och stopp. Alla 160 mätfrågor gav synlig text och naturligt stopp. Medel per anrop, tider i ms. Första data kan vara resonemang. Toppminne gäller hela serien på RTX 5090. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/wide-edit-chat.json).
+
+| Profil | Urval | Träffar | Första data | Synlig text | Slut | Token/s | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| full-a | Förtydliganden | 0/16 | 396,5 | 527,4 | 537,2 | 157,1 | 30063 | 6438 / 21,52 |
+| full-a | Alla | 8/40 | 341,7 | 508,6 | 529,5 | 164,1 | 30063 | 6438 / 21,52 |
+| full-b | Förtydliganden | 12/16 | 164,7 | 295,1 | 305,0 | 157,3 | 30067 | 6438 / 21,52 |
+| full-b | Alla | 20/40 | 247,5 | 414,3 | 435,4 | 163,9 | 30067 | 6438 / 21,52 |
+| 16-a | Förtydliganden | 0/16 | 752,0 | 998,4 | 1012,7 | 85,4 | 15068 | 1769 / 5,91 |
+| 16-a | Alla | 8/40 | 646,0 | 976,5 | 1012,4 | 85,7 | 15068 | 1769 / 5,91 |
+| 16-b | Förtydliganden | 12/16 | 286,9 | 527,7 | 545,5 | 86,0 | 15179 | 1769 / 5,91 |
+| 16-b | Alla | 20/40 | 460,9 | 782,9 | 822,2 | 86,7 | 15179 | 1769 / 5,91 |
+
+I sex av åtta olika förtydliganden ändrades bara en avslutande token utanför sparad gräns. I två låg den i det sparade prefixet. Samtliga fyra omskrivningar skilde sig från och med den 29:e token räknat från slutet. Följdfrågorna gav träff i båda varianterna. Det här är ett konstruerat arbetsflöde med korta svar. Träffandelen beskriver just detta urval.

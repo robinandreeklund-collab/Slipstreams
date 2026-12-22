@@ -70,6 +70,7 @@ struct Server5 {
             if (limit && !strcmp(limit, "1024")) return 1024;
             return 256;
         }();
+        const bool trace_prefix = getenv("M5_TRACE_PREFIX") && !strcmp(getenv("M5_TRACE_PREFIX"), "1");
         const bool edit_tail = getenv("M5_WIDE_EDIT") && !strcmp(getenv("M5_WIDE_EDIT"), "1");
         const bool append_tail = getenv("M5_WIDE_TAIL") && !strcmp(getenv("M5_WIDE_TAIL"), "1");
         const bool append_groups = getenv("M5_WIDE_APPEND") && !strcmp(getenv("M5_WIDE_APPEND"), "1");
@@ -509,6 +510,12 @@ struct Server5 {
             const size_t boundary = repeat_cache.wide ? repeat_cache.ids.size() : repeat_cache.anchor_pos;
             const bool tail_ok = save && boundary && boundary % 8 == 0 && boundary <= repeat_cache.ids.size() &&
                 length >= boundary + 8 && length < boundary + repeat_cache.wide_limit + 8 && (repeat_cache.wide || repeat_cache.wide_anchor);
+            if (repeat_cache.trace_prefix) {
+                const auto &prior = repeat_cache.ids;
+                const auto common = std::mismatch(prior.begin(), prior.end(), job->prompt.begin(), job->prompt.end());
+                fprintf(stderr, "[serve] %s: prefix-check previous=%zu common=%zu boundary=%zu eligible=%d\n",
+                        job->id.c_str(), prior.size(), (size_t)(common.first - prior.begin()), boundary, (int)tail_ok);
+            }
             // The saved state ends before the 1..7 trailing rows. append_spec
             // rejoins the draft at boundary - 1 and overwrites the entire suffix.
             const bool edit_tail = tail_ok && repeat_cache.edit_tail && repeat_cache.branch_enabled &&
