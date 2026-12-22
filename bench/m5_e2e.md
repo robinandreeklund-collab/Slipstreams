@@ -935,3 +935,18 @@ Medel över två långa svar per rad. Första data och slut mäts vid HTTP-klien
 | 16-b | 82,5 | 2343,9 | 6984,1 | 885,7 | 3754,4 | 127,68 | 15787 | 2001 / 6,69 |
 
 Vid 16 GB använde första paret 233 rundor och 128400 expertval vardera. Antalet hämtningar var 38237 respektive 38245. I omvänd ordning använde A 268 rundor och 120390 val mot B:s 233 rundor och 128400 val. Skillnaden i experttrafik går därför inte att tillskriva lånet ensamt. Vid full budget aktiverades inget utökat lån.
+
+### Fast MTP efter 32k
+
+`-Mode vram -VramVariant matchedLoan384Fixed` och `matchedLoan384FixedReverse` upprepar föregående jämförelse med `--spec-fixed 1 --copy-min 0` och `M5_DRAFT_CHECK=1`. B har `M5_EXTRA_LOAN=1`. Alla 40 anrop matchade tidigare referenssignaturer. Utkasten matchade mellan profiler, varianter och ordningar med fast MTP. Samtliga åtta långa svar gav 384 token på 225 rundor med 128250 expertval. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/vram-loan384fixed.json).
+
+16 GB gav 38054 hämtningar i båda fallen i första paret. I omvänd ordning gav B cirka 0,10 GB mer experttrafik under generering. Första data kom 689 respektive 677 ms tidigare och hela svaret blev klart 650 respektive 673 ms tidigare. Vinsten kommer från inläsningen i två delar i stället för tre. Behåll som tillval tills kombinationen med konversationscache är mätt.
+
+Medel för två långa svar per rad, toppminne för hela serien. Samma enheter och mätpunkter som ovan.
+
+| Profil | Token/s | Första data ms | Slut ms | 1–64 ms | 64–384 ms | Expertdata GB | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| full-a | 134,8 | 1869,3 | 4710,8 | 570,2 | 2271,2 | 29,17 | 30586 | 6670 / 22,29 |
+| full-b | 134,6 | 1865,3 | 4709,5 | 575,0 | 2269,2 | 29,17 | 30732 | 6670 / 22,29 |
+| 16-a | 85,2 | 3027,5 | 7526,7 | 825,8 | 3673,5 | 126,97 | 15705 | 2001 / 6,69 |
+| 16-b | 84,7 | 2344,6 | 6865,6 | 832,4 | 3688,6 | 127,02 | 15850 | 2001 / 6,69 |

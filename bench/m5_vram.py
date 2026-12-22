@@ -471,6 +471,7 @@ def run(root,source,label,api,labels,variant='standard'):
     title='Fas 3/5 VRAM' if variant=='standard' else 'Fas 4/5 GDP 32k'
     if variant.startswith('matchedloan'): title='Fas 4/5 Expertlån 32k'
     if variant.startswith('matchedloan384'): title='Fas 4/5 Expertlån 32k + 384'
+    if variant.startswith('matchedloan384fixed'): title='Fas 4/5 Fast MTP 32k + 384'
     for index,(case,prompt,n) in enumerate(cases,1):
         if (root.parent/'codex-chat'/'interactive.flag').exists(): raise RuntimeError('Chat reserved')
         r=api['request'](dict(prompt=prompt,max_tokens=n))
@@ -489,6 +490,8 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
     refs={};out=[]
     window_refs = {}
     draft_refs = {}
+    variant=json.loads((root/'manifest.json').read_text()).get('variant','standard') if not tail else 'standard'
+    fixed_loan=variant.startswith('matchedloan384fixed')
     for arm in stats:
         label=arm['arm']
         log=(root/(label+'.stderr')).read_text(errors='replace')
@@ -496,6 +499,10 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
         cache=re.search(r'(\d+) of the (\d+) experts .*have a place on the card \(([\d.]+) GB\)',log)
         if not cache or not 0<arm['peak']<=arm['limit']: raise ValueError('Invalid VRAM data')
         results=rows(label+'.jsonl')
+        if fixed_loan:
+            if arm['flags'][-4:]!=['--spec-fixed','1','--copy-min','0']:
+                raise ValueError('Expected fixed MTP without copying')
+            check_windows(log,label,results,window_refs)
         if tail:
             check_capacity(log, label)
             if medium in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'):
@@ -562,7 +569,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
-            if not tail and r['case']=='32k' and json.loads((root/'manifest.json').read_text()).get('variant','').startswith('matchedloan384'):
+            if not tail and r['case']=='32k' and variant.startswith('matchedloan384'):
                 t=e['emitted']
                 if len(t)!=384 or t!=sorted(t) or u['completion_tokens']!=384 or r['finish']!='length':
                     raise ValueError(f'Incomplete long decode {label}')
@@ -577,7 +584,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     raise ValueError('Inconsistent counters at visible boundary')
                 out[-1].update(boundary=mid, rounds=e['rounds'], fetch_bytes=e['fetch']['fetch_bytes'],
                                visible_engine_ms=e['emitted'][mid['token']-1])
-            if medium in ('widecheck','widechain','wideodd','wideedge','widepieces','widecap','widehalf'):
+            if fixed_loan or medium in ('widecheck','widechain','wideodd','wideedge','widepieces','widecap','widehalf'):
                 drafts = re.findall(r'\[serve\] '+re.escape(r['id'])+r': draft-check: ([0-9a-f]{16}) drafts=(\d+)',log)
                 if len(drafts)!=1 or int(drafts[0][1])<=0 or draft_refs.setdefault(r['case'],drafts[0])!=drafts[0]:
                     raise ValueError(f"Different draft decisions {label} {r['case']}")
@@ -656,7 +663,6 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
         return
     (root/'verified.json').write_text(json.dumps(out,indent=2))
     print('PASS 20/20 HTTP, matching requests, content, finish, lengths, token and initial logit digests')
-    variant=json.loads((root/'manifest.json').read_text()).get('variant','standard')
     for prefix in (('full','16') if variant=='standard' else labels):
         for case in ('conv','prose','struct','32k'):
             group=[r for r in out if r['arm'].startswith(prefix) and r['case']==case]
