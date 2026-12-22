@@ -2270,3 +2270,28 @@ Prosa och Python krävde 4 400 → 4 265 rundor vid full budget och
 båda armarna. Vissa tidsskillnader överstiger de uppmätta intervallen.
 Kontrollera med fast MTP-djup och jämför utkastens kontrollsummor
 innan någon ändring av ordinarie motor.
+
+### Väntan före tokenval med låst utkastare, 22 december 19.06
+
+Samma lokala prototyp, utan GPU-markörer. Ett fast MTP-förslag per
+runda, ingen kopiering eller synlighetsstyrning. Båda uppgiftsgrupperna
+använde 1 769 platser vid 16 GB och 6 438 vid full budget, med historik
+232 respektive LRU. Två ordningar, 20 svar per arm och profil.
+176/176 signaturer och cachade prefix matchade referensen inklusive
+uppvärmning. Utkastens ID- och konfidenskontrollsummor var identiska
+mellan armar, profiler och ordningar. Varje arm verifierade 2 664
+rundor i orderchatten och 4 288 i prosa och Python utan uppvärmning.
+
+| A → B | Första text, ms | Token/s efter första text | Totaltid, s | Topp A → B, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Orderchatt, 16 GB | 1 116 → 1 116 | 126,52 → 127,34 | 50,70 → 50,53 | 15 356 → 15 609 |
+| Orderchatt, full | 666 → 656 | 212,43 → 215,48 | 30,24 → 29,79 | 30 198 → 29 713 |
+| Prosa och Python, 16 GB | 3 581 → 3 599 | 113,12 → 112,80 | 88,01 → 88,41 | 14 785 → 15 383 |
+| Prosa och Python, full | 1 949 → 1 933 | 208,09 → 210,06 | 47,88 → 47,49 | 29 659 → 29 616 |
+
+Med full budget vann B i båda ordningarna i båda uppgiftsgrupperna,
+1,07 % kortare totaltid sammantaget. Vid 16 GB förlorade prosa och
+Python i båda ordningarna. Behåll ordinarie väntan som standard.
+Prova direkt köning av tokenval som tillval vid full budget. Håll
+isär profilering och tidsprov eftersom värdens delmätningar annars
+kan hänföra återstående GPU-arbete till nästa moment.
