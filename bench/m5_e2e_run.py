@@ -23,8 +23,10 @@ def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
     cache_loan=variant in ('extraloan','matchedextraloan')
-    combined_chat=variant in ('matchedchat','matchedvisible')
+    combined_chat=variant in ('matchedchat','matchedvisible','matchedfork')
     if combined_chat:
+        if variant=='matchedfork' and mode.removesuffix('rev') not in ('wideturn','widelimit'):
+            raise ValueError('matchedFork needs wideturn or widelimit')
         if mode.removesuffix('rev') not in ('branchchat','wideturn','widelimit'):
             raise ValueError('matchedChat needs a multi-turn chat workload')
     elif cache_loan:
@@ -165,8 +167,11 @@ def main():
             if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus'): environment['M5_PROFILE_VISIBLE']='1'
             if tail:
                 if combined_chat:
-                    cache_args=vram['matched_chat'](environment,label,medium)
-                    if variant=='matchedvisible':
+                    cache_args=vram['matched_chat'](environment,label,medium,variant)
+                    if variant=='matchedfork':
+                        # Both arms have the same cache and visible-token counters.
+                        environment.update(M5_PROFILE_VISIBLE='1',M5_TIME_FORKS='1' if label.endswith('-b') else '0')
+                    elif variant=='matchedvisible':
                         environment['M5_PROFILE_VISIBLE']='1'
                 else:
                     cache_args=vram['tail_settings'](environment,flags,label,fixed,adaptive,edge,chat75 or long75 or medium)

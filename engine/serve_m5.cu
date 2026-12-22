@@ -641,6 +641,11 @@ struct Server5 {
                             job->id.c_str(), r.produced, e.sp_rounds, e.sp_words, e.sp_paused, e.sp_copy, bytes,
                             mid.card_fetches - before.card_fetches, mid.card_choices - before.card_choices,
                             mid.host_fetches - before.host_fetches);
+                    if (e.time_forks) {
+                        const auto &a = mid.forks, &b = before.forks;
+                        fprintf(stderr, "[serve] %s: visible-forks layers=%llu fetch_ns=%llu late_ns=%llu exposed_ns=%llu bad=%llu\n",
+                                job->id.c_str(), a.layers-b.layers, a.fetch-b.fetch, a.late-b.late, a.exposed-b.exposed, a.bad-b.bad);
+                    }
                 }
                 return more;
             };

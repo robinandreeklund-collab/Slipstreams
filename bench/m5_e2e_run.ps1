@@ -3,7 +3,7 @@ param(
     [ValidateSet('vram','tailvisible','tailfixed','tailadaptive','tailwidth','taildecode','tailedge','tailvalidate','tailswitch','tailswitchauto','tailchat75','tail512','tailmedium','tailstage','tailpause','tailpauserev','tailcost','tailcostrev','tailfork','taillayers','tailreplay','tailbonuscheck','tailbonus','tailbonusrev','shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedit','wideeditauto','widebranch','widebranchauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto','anchorchat','anchorchatrev','anchordeep','anchordeeprev','wideturn','wideturnrev','widelimit','widelimitrev','editchat','editchatrev','branchchat','branchchatrev','bonusmix','bonusmixrev','bonusfixed','bonusfixedrev','combined','combinedcache','longcache','softbits','prefix','holdout','revisit','width','capacity','overhead','browser')][string]$Mode='capacity',
     [string]$Binary='bench/results/codex-e2e1/serve.exe',
     [string]$Reference='bench/results/codex-e2e1',
-    [ValidateSet('standard','half','halfReverse','matched','matchedReverse','matchedLoan','matchedLoanReverse','matchedLoan384','matchedLoan384Reverse','matchedLoan384Fixed','matchedLoan384FixedReverse','extraLoan','matchedExtraLoan','matchedChat','matchedVisible')][string]$VramVariant='standard'
+    [ValidateSet('standard','half','halfReverse','matched','matchedReverse','matchedLoan','matchedLoanReverse','matchedLoan384','matchedLoan384Reverse','matchedLoan384Fixed','matchedLoan384FixedReverse','extraLoan','matchedExtraLoan','matchedChat','matchedVisible','matchedFork')][string]$VramVariant='standard'
 )
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)

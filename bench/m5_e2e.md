@@ -1147,4 +1147,23 @@ Tider i ms per anrop. HTTP mäter från första innehåll till synlig text. Moto
 | 16-b | JSON | 254,4 | 2204,3 | 1949,9 | 1973,9 | 23,9 | 8636,1 | 105,7 | 247,0 | 130,2 | 48,9 | 375,7 | 15729 | 1943 / 6,49 |
 | 16-b | Alla | 397,6 | 1132,6 | 735,0 | 758,2 | 23,1 | 2824,1 | 97,6 | 81,9 | 45,8 | 21,1 | 534,1 | 15729 | 1943 / 6,49 |
 
-Med konversationscache i JSON-uppgifterna hämtades i snitt 48,9 GB vid 16 GB och 8,6 GB vid full budget. Volymerna visar trafik. Nästa mätning ska skilja arbete som överlappar beräkning från faktisk väntan.
+Med konversationscache i JSON-uppgifterna hämtades i snitt 48,9 GB vid 16 GB och 8,6 GB vid full budget. Volymerna visar trafik.
+
+### GPU-väntan före synlig text
+
+Med `-VramVariant matchedFork` kör båda armarna med konversationscache och räknar experttrafik fram till första synliga text. B lägger till `M5_TIME_FORKS=1`. Samma GPU-klocka som Qwen4:s `k4_stamp` tidsstämplar hämtningen och när respektive gren är klar. Sen är förseningen när grenen med valda experter blir färdig efter huvudgrenen, annars noll. Exponerad är summan av det mindre av hämtning och försening per lager, ett övre estimat av möjlig tidsvinst vid oförändrade övriga tider. Mätningen kan omfatta extra token från samma verifieringsrunda. Andel avser exponerad tid delad med motorintervallet från första genererade token till första synliga text. Tider i ms, medel över båda körordningarna. Toppminne gäller hela serien på RTX 5090.
+
+`widelimitrev` och `widelimit` gav 88/88 identiska signaturer mot tidigare referens, 80/80 naturliga avslut utöver uppvärmning. 28 lager per verifieringsrunda kontrollerades. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/fork-visible-widelimit.json).
+
+| Profil | Urval | Första data | Synlig text | Motor | Slut | Token/s | Hämtning ms | Sen ms | Exponerad ms | Andel % | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| full-a | JSON | 142,1 | 1400,0 | 1274,5 | 4117,7 | 222,4 | – | – | – | – | 30498 | 6612 / 22,1 |
+| full-a | Alla | 221,4 | 670,2 | 466,4 | 1476,9 | 172,2 | – | – | – | – | 30498 | 6612 / 22,1 |
+| full-b | JSON | 146,0 | 1420,3 | 1290,8 | 4172,6 | 219,7 | 174,7 | 43,3 | 42,8 | 3,3 | 30633 | 6612 / 22,1 |
+| full-b | Alla | 218,6 | 671,8 | 470,7 | 1485,4 | 171,5 | 97,8 | 32,9 | 32,7 | 6,9 | 30633 | 6612 / 22,1 |
+| 16-a | JSON | 260,6 | 2204,5 | 1968,0 | 8599,1 | 106,2 | – | – | – | – | 15796 | 1943 / 6,49 |
+| 16-a | Alla | 401,1 | 1132,6 | 755,5 | 2815,8 | 98,0 | – | – | – | – | 15796 | 1943 / 6,49 |
+| 16-b | JSON | 256,2 | 2212,9 | 1981,0 | 8725,2 | 104,7 | 943,3 | 473,8 | 471,7 | 23,8 | 15850 | 1943 / 6,49 |
+| 16-b | Alla | 398,0 | 1134,1 | 759,3 | 2841,4 | 97,4 | 399,6 | 215,4 | 214,5 | 28,2 | 15850 | 1943 / 6,49 |
+
+För JSON återstår uppskattningsvis högst 471,7 ms vid 16 GB och 42,8 ms vid full budget. Över hela serien flyttade tidmätningen medeltiden till synlig text med 1,5 respektive 1,6 ms. Hela svaret tog 25,6 respektive 8,5 ms längre. Begränsat urval och adaptiv verifiering gör att skillnaderna även inkluderar körvariation. Behåll mätningen avstängd normalt.

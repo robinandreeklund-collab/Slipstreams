@@ -40,7 +40,7 @@ def compare_fixed(reference, rows):
 
 
 def tail_budget(label,variant='standard'):
-    if variant in ('matchedextraloan','matchedchat','matchedvisible'):
+    if variant in ('matchedextraloan','matchedchat','matchedvisible','matchedfork'):
         # Leave room for saved conversation state and desktop variability.
         return '6.50' if label.startswith('16-') else '22.11'
     if variant.startswith('matched'):
@@ -58,13 +58,13 @@ def check_capacity(log, label, variant='standard'):
         raise ValueError(f'{label}: expected {expected} expert slots, got {actual}')
 
 
-def matched_chat(env,label,medium):
+def matched_chat(env,label,medium,variant='matchedchat'):
     # A runs the standard single-stream prefill with no conversation state.
     # B budgets the checkpoints before sizing the same expert cache.
     env.update(M5_PROFILE='short',ENGINE_STAMPS='1')
     if medium=='branchchat':
         env['M5_TRACE_PREFIX']='1'
-    if label.endswith('-b'):
+    if variant=='matchedfork' or label.endswith('-b'):
         env.update(M5_REPEAT_CACHE='1',M5_APPEND_CACHE='1',M5_PREFIX_ANCHOR='1',
                    M5_BRANCH_CACHE='1',M5_TWO_ANCHORS='1',M5_SHORT_ANCHOR='1',
                    M5_WIDE_TAIL='1',M5_WIDE_EDIT='1',M5_WIDE_BRANCH='1',M5_WIDE_LIMIT='1024',
@@ -208,7 +208,9 @@ def run_turns(root, label, api, labels, long_answers, edits=False, branch=False)
     title = 'Svenska chattredigeringar' if edits else 'Flerturschatt'
     if branch: title='Tidigare kontrollpunkt'
     variant=json.loads((root/'manifest.json').read_text()).get('variant')
-    if variant=='matchedvisible':
+    if variant=='matchedfork':
+        title='GPU-väntan före synlig text'
+    elif variant=='matchedvisible':
         title='Experttrafik före synlig text'
     elif variant=='matchedchat':
         title='Samlad chattmätning'
@@ -639,8 +641,8 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     name=r['case']
                     cached=u['prompt_tokens_details']['cached_tokens']
                     limit=(1024 if label.endswith('-b') else 256) if medium=='widelimit' else (256 if label.endswith('-b') else 0)
-                    if variant in ('matchedchat','matchedvisible'):
-                        limit=1024 if label.endswith('-b') else 0
+                    if variant in ('matchedchat','matchedvisible','matchedfork'):
+                        limit=1024 if variant=='matchedfork' or label.endswith('-b') else 0
                     boundary=previous//8*8
                     added=u['prompt_tokens']//8*8-boundary
                     expected=boundary if 8<=added<=limit and name!='warm' and not name.endswith('0') else 0
@@ -694,7 +696,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if len(t)!=384 or t!=sorted(t) or u['completion_tokens']!=384 or r['finish']!='length':
                     raise ValueError(f'Incomplete long decode {label}')
                 out[-1].update(fetch=e['fetch'],rounds=e['rounds'],engine_ms={k:t[k-1] for k in (1,64,128,256,384)})
-            if (variant=='matchedvisible' or medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus')) and r['case']!='warm':
+            if (variant in ('matchedvisible','matchedfork') or medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus')) and r['case']!='warm':
                 entries = re.findall(r'\[serve\] '+re.escape(r['id'])+r': visible-boundary ([^\r\n]+)',log)
                 if len(entries)!=1 or r['finish']!='stop' or r['first_visible'] is None:
                     raise ValueError('Expected exactly one visible boundary and a complete response')
@@ -702,7 +704,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if not (1 <= mid['token'] <= mid['words']+1 <= u['completion_tokens']+4 and
                         0 < mid['rounds'] <= e['rounds'] and 0 <= mid['fetch_bytes'] <= e['fetch']['fetch_bytes']):
                     raise ValueError('Inconsistent counters at visible boundary')
-                if variant=='matchedvisible':
+                if variant in ('matchedvisible','matchedfork'):
                     total=e['fetch']
                     if any(not 0<=mid[k]<=total[k] for k in ('card_fetches','card_choices','host_fetches')) or (
                             mid['card_fetches']>mid['card_choices'] or
@@ -741,7 +743,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     if any(not x['card_miss_layers'] <= x['card_fetches'] <= x['card_choices'] for x in layers):
                         raise ValueError('Inconsistent per-layer counts')
                     out[-1]['layers'] = layers
-            if medium == 'tailfork':
+            if medium == 'tailfork' or variant=='matchedfork':
                 entries = re.findall(r'\[serve\] '+re.escape(r['id'])+r': fork-times ([^\r\n]+)',log)
                 if len(entries) != int(label.endswith('-b')):
                     raise ValueError('Unexpected fork profiling state')
@@ -750,6 +752,17 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     if ft['bad'] or ft['layers'] != 28 * e['rounds'] or not 0 <= ft['exposed_ns'] <= min(ft['late_ns'],ft['fetch_ns']):
                         raise ValueError(f'Invalid fork counters {ft}')
                     out[-1]['fork'] = ft
+                if variant=='matchedfork' and r['case']!='warm':
+                    early=re.findall(r'\[serve\] '+re.escape(r['id'])+r': visible-forks ([^\r\n]+)',log)
+                    if len(early)!=int(label.endswith('-b')):
+                        raise ValueError('Unexpected visible fork counters')
+                    if early:
+                        vf={k:int(n) for k,n in re.findall(r'(\w+)=(\d+)',early[0])}
+                        if (vf['bad'] or vf['layers']!=28*mid['rounds'] or
+                                not 0<=vf['exposed_ns']<=min(vf['late_ns'],vf['fetch_ns']) or
+                                any(vf[k]>ft[k] for k in ft)):
+                            raise ValueError(f'Invalid visible fork counters {vf}')
+                        out[-1]['visible_fork']=vf
             if long75 and r['case']!='warm':
                 times = e['emitted']
                 if (len(times)!=512 or u['completion_tokens']!=512 or r['finish']!='length'
