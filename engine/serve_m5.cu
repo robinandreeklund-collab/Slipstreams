@@ -780,6 +780,28 @@ struct Server5 {
             if (turn.left) return;
             fprintf(stderr, "[serve] %s: %lld rounds, %.2f words a round; windows of 1, 2, 4: %lld, %lld, %lld; the copy %lld rounds; paused: the drafter %lld rounds (%lld rows waited), the copy %lld; costs at the start 1 %.2f, 2 %.2f, 4 %.2f, at the end 1 %.2f, 2 %.2f, 4 %.2f, a draft %.2f ms; the rule's recent acceptance (the last 50 or so of its own rounds) %.2f %.2f %.2f\n", job->id.c_str(),
                     e.sp_rounds, (double)e.sp_words / std::max(e.sp_rounds, 1LL), e.sp_win[1], e.sp_win[2], e.sp_win[4], e.sp_copy, e.sp_paused, e.sp_deferred, e.sp_cpaused, e.cw0[1], e.cw0[2], e.cw0[4], e.cw[1], e.cw[2], e.cw[4], e.cdraft, e.cqm[0], e.cqm[1], e.cqm[2]);
+            // Reuse completed round records. No extra device timing or synchronization.
+            const char *profile_windows = getenv("M5_PROFILE_WINDOWS");
+            if (profile_windows && !strcmp(profile_windows, "1")) {
+                struct Totals {
+                    long long rounds = 0, words = 0, drafts = 0;
+                    double batch = 0, proposal = 0, total = 0;
+                } bins[2][2][4] = {};
+                for (const auto &q : e.sp_rec) {
+                    auto &b = bins[q.copied][q.probe][q.n];
+                    ++b.rounds;
+                    b.words += q.k;
+                    b.drafts += q.drafts;
+                    b.batch += q.t[2];
+                    b.proposal += q.t[0] + q.t[1];
+                    b.total += q.t[7];
+                }
+                for (int c = 0; c < 2; ++c) for (int p = 0; p < 2; ++p) for (int n = 0; n < 4; ++n) {
+                    const auto &b = bins[c][p][n];
+                    if (b.rounds) fprintf(stderr, "[serve] %s: window-profile copy=%d probe=%d width=%d rounds=%lld words=%lld drafts=%lld batch_ms=%.4f proposal_ms=%.4f total_ms=%.4f\n",
+                        job->id.c_str(), c, p, n + 1, b.rounds, b.words, b.drafts, b.batch, b.proposal, b.total);
+                }
+            }
             double t[8] = {}; for (const auto &q : e.sp_rec) for (int c = 0; c < 8; ++c) t[c] += q.t[c]; const double R = (double)std::max<size_t>(e.sp_rec.size(), 1);
             fprintf(stderr, "[serve] %s: exploring rounds %lld, %.2f words a round, %.2f ms a round; the copy tried %lld rounds, %.2f words a round; the copy's tables at the end %.2f %.2f %.2f %.2f\n", job->id.c_str(), e.sp_xr, (double)e.sp_xw / std::max(e.sp_xr, 1LL), e.sp_xt / std::max(e.sp_xr, 1LL),
                     e.sp_cxr, (double)e.sp_cxw / std::max(e.sp_cxr, 1LL), e.cpq[0], e.cpq[1], e.cpq[2], e.cpq[3]);

@@ -566,6 +566,7 @@ def run(root,source,label,api,labels,variant='standard'):
     if variant.endswith('reverse') or (variant=='standard' and label.endswith('-b')):
         cases[1:]=reversed(cases[1:])
     title='Fas 3/5 VRAM' if variant=='standard' else 'Fas 4/5 GDP 32k'
+    if variant.startswith('matchedone'): title='Fas 4/5 Adaptiv mot fast MTP'
     if variant.startswith('matchedloan'): title='Fas 4/5 Expertlån 32k'
     if variant.startswith('matchedloan384'): title='Fas 4/5 Expertlån 32k + 384'
     if variant.startswith('matchedloan384fixed'): title='Fas 4/5 Fast MTP 32k + 384'
@@ -600,6 +601,14 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             expected='64' if label.endswith('-b') else '128'
             if re.findall(r'\[serve\] fork-fetch-blocks=(\d+) time-forks=(\d+)',log)!=[(expected,'0')]:
                 raise ValueError(f'Unexpected fetch configuration for {label}')
+        if variant.startswith('matchedone'):
+            check_capacity(log, label, variant)
+            if ('--spec-fixed' in arm['flags']) != label.endswith('-b'):
+                raise ValueError(f'Unexpected draft configuration for {label}')
+            if label.endswith('-b'):
+                if arm['flags'][-4:] != ['--spec-fixed','1','--copy-min','0']:
+                    raise ValueError('Expected fixed MTP without copying')
+                check_windows(log,label,results,window_refs)
         if fixed_loan or variant=='matchedblocksfixed':
             if arm['flags'][-4:]!=['--spec-fixed','1','--copy-min','0']:
                 raise ValueError('Expected fixed MTP without copying')

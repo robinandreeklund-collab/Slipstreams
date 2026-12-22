@@ -32,7 +32,7 @@ def main():
     elif cache_loan:
         if mode not in ('widehalf','widehalfauto'):
             raise ValueError('Cache loan comparison requires widehalf or widehalfauto')
-    elif variant!='standard' and (mode!='vram' or variant not in ('half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse','matchedloan384','matchedloan384reverse','matchedloan384fixed','matchedloan384fixedreverse')):
+    elif variant!='standard' and (mode!='vram' or variant not in ('matchedone','matchedonereverse','half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse','matchedloan384','matchedloan384reverse','matchedloan384fixed','matchedloan384fixedreverse')):
         raise ValueError('Invalid VRAM comparison')
     compare_gdp=variant!='standard' and not (cache_loan or combined_chat)
     lock=Path('../slipstream-handoff/engine/tools/gpu-lock.sh')
@@ -87,6 +87,7 @@ def main():
     meta=dict(mode=mode,variant=variant,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
               gpu=subprocess.check_output(['nvidia-smi','--query-gpu=name,driver_version','--format=csv,noheader'],text=True).strip())
+    meta['profile_windows'] = mode == 'vram' and os.getenv('M5_PROFILE_WINDOWS') == '1'
     if mixed:
         meta['reference_sha256']=hashlib.sha256(reference.read_bytes()).hexdigest()
         if meta['reference_sha256']==meta['sha256'][binary.name]:
@@ -146,17 +147,22 @@ def main():
             total=int(subprocess.check_output(['nvidia-smi','--query-gpu=memory.total','--format=csv,noheader,nounits'],text=True))
             limit=16384 if label.startswith('16-') else 31300
             environment,flags=vram['settings'](total,limit)
+            if meta['profile_windows']:
+                environment['M5_PROFILE_WINDOWS']='1'
             cache_args=[]
             if compare_gdp:
                 cache_args=['--expert-cache-gb',vram['tail_budget'](label,variant)]
-                environment['M5_TRACE_LOANS']='1'
+                if not variant.startswith('matchedone'):
+                    environment['M5_TRACE_LOANS']='1'
                 if variant.startswith('matchedloan384fixed'):
                     flags.extend(['--spec-fixed','1','--copy-min','0'])
                     environment['M5_DRAFT_CHECK']='1'
                 if variant.startswith('matchedloan384'):
                     environment['ENGINE_STAMPS']='1'
                 if label.endswith('-b'):
-                    if variant.startswith('matchedloan'):
+                    if variant.startswith('matchedone'):
+                        flags.extend(['--spec-fixed','1','--copy-min','0'])
+                    elif variant.startswith('matchedloan'):
                         environment['M5_EXTRA_LOAN']='1'
                     else:
                         environment.update(M5_GQ_CAP='1',M5_GQ_HALF='1')

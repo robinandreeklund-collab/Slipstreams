@@ -4215,7 +4215,7 @@ struct Engine {
     // A round's time in parts (ms), each part waited for on its own: the drafter's steps, the screened head (its pick
     // to the host), the window's batch, its head (a product and the logits to the host a row), the pick on the host,
     // the drafter's rows, and the rest (the host between them).
-    struct SpRound { int L, n, k; double t[8]; };            // t: steps, screen, batch, head, pick, rows, rest, all
+    struct SpRound { int L, n, k; uint8_t drafts; bool copied, probe; double t[8]; };            // t: steps, screen, batch, head, pick, rows, rest, all
     std::vector<SpRound> sp_rec; double spt[8] = {}, sp_acc[8] = {};
     bool draft_check = getenv("M5_DRAFT_CHECK") && atoi(getenv("M5_DRAFT_CHECK")) == 1;
     uint64_t draft_check_hash = 14695981039346656037ull; long long draft_check_count = 0;
@@ -4288,6 +4288,7 @@ struct Engine {
             if (adaptive_cost) reset_cost(L);
             const double r0 = sp_clock(); if (sp_rec.empty()) for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i];
             if (L + bVR + 1 >= ctx) { fprintf(stderr, "m5: --spec: the context of %d is full\n", ctx); return; }
+            const auto drafts_before = sp_drafts;
             int tok[bVR] = {a}, n = 0, plen = 0, pc[bVR]; float conf[3] = {0, 0, 0}; bool copy = false;
             // the copy: where the text's last tokens stood before, the three after them
             const bool paused = pause_test ? sp_rounds % 128 >= 64 : gpause[0] > 0, cpaused = gpause[1] > 0; if (paused) { --gpause[0]; ++sp_paused; } if (cpaused) { --gpause[1]; ++sp_cpaused; }
@@ -4386,7 +4387,8 @@ struct Engine {
             } else if (!row_done) mtp_step(mstate, a, L - 1, false, mout + nD);
             mtp_rows(hf, tok + 1, L, k - 1);
             CK(cudaMemcpyAsync(mstate, hf + (size_t)(k - 1) * nD, nD * sizeof(float), cudaMemcpyDeviceToDevice, sm)); CK(cudaStreamSynchronize(sm)); spt[5] += sp_clock() - c0; sp_thist += ms(th);
-            { SpRound q; q.L = L; q.n = n; q.k = k; for (int i = 0; i < 6; ++i) q.t[i] = spt[i] - sp_acc[i]; q.t[7] = sp_clock() - r0; double sum = 0; for (int i = 0; i < 6; ++i) sum += q.t[i]; q.t[6] = q.t[7] - sum;
+            { SpRound q; q.L = L; q.n = n; q.k = k; q.drafts = (uint8_t)(sp_drafts - drafts_before); q.copied = copy; q.probe = explore || remeasure || (copy && cexplore);
+              for (int i = 0; i < 6; ++i) q.t[i] = spt[i] - sp_acc[i]; q.t[7] = sp_clock() - r0; double sum = 0; for (int i = 0; i < 6; ++i) sum += q.t[i]; q.t[6] = q.t[7] - sum;
               for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i]; sp_rec.push_back(q);
               // Round 16 is a forced window of one, without drafting; sample only immediate, backlog-free history work.
               if (adaptive_cost && !copy && !recording && !paused && spec_fixed < 0 && (w != 1 || !row_done))

@@ -1300,3 +1300,57 @@ Alla frågor var text på RTX 5090. Den senaste körningens A-arm gav i snitt
 avkodningen var motsvarande värden 100,0 och 167,6. Topparna i A var
 15 496 och 30 368 MiB inklusive skrivbord. Testa minskad experttrafik först
 med liten cache och mät verifieringskostnad per accepterad token med stor cache.
+
+### MTP per verifieringsbredd
+
+Sätt `$env:M5_PROFILE_WINDOWS='1'` och kör `bench/m5_e2e_run.ps1 -Mode vram -Binary <server>`.
+Kör sedan `python -I bench/m5_windows.py KATALOG` och ta bort miljövariabeln
+före tidsjämförelser. Servern summerar befintliga rundmätningar efter svaret
+utan ytterligare GPU-synkronisering. `copy` skiljer kopierade förslag från
+MTP. `probe` anger schemalagda prov eller ommätningar. Bredden omfattar
+ankartoken. I varje grupp är `words - rounds` antalet godtagna förslag.
+Räkna även bortsorterade utkast i nämnaren `drafts` och uteslut kopiering
+vid beräkning av MTP-utbyte. Den sista verifieringsrundan kan gå förbi
+klientens tokengräns. Använd HTTP-mätningen för levererad hastighet.
+
+RTX 5090, två körordningar med 512 genererade token per fall och 64 efter
+32k. Alla 20 signaturer matchade, inklusive tidigare referens. Andel batch
+är summan av tid i målmodellens beräkningssteg delad med total rundtid,
+inklusive väntan. Sista kolumnen visar hur ofta verifieringen enbart körde
+ankartoken. Adaptiv styrning väljer olika bredd för olika svåra positioner,
+så dessa grupper kan inte direkt användas som ett A/B-test.
+
+| Budget | Fall | Batch % | MTP-utbyte % | Bredd 1 % |
+| --- | --- | ---: | ---: | ---: |
+| Full | Chatt | 81,1 | 53,1 | 45,8 |
+| Full | Prosa | 77,4 | 49,8 | 20,3 |
+| Full | Struktur | 80,6 | 80,5 | 4,1 |
+| Full | 32k | 79,1 | 62,0 | 11,8 |
+| 16 GB | Chatt | 89,6 | 55,5 | 70,5 |
+| 16 GB | Prosa | 86,6 | 54,4 | 42,3 |
+| 16 GB | Struktur | 89,0 | 72,3 | 38,7 |
+| 16 GB | 32k | 84,6 | 54,8 | 27,5 |
+
+### Adaptiv styrning jämfört med ett fast utkast
+
+Kör samma kommando utan fönsterprofilering med `-VramVariant matchedOne`
+och sedan `matchedOneReverse`. B använder `--spec-fixed 1 --copy-min 0`.
+Både kopiering och breddval ändras. Expertlagret är låst till 22,29 respektive
+6,69 GB. Topp inklusive skrivbord var 30 247 respektive 15 363 MiB. Alla
+40 HTTP-signaturer matchade profileringen. Tabellen visar medelvärden för
+två ordningar, adaptiv / fast, med standardräknare för experttrafik.
+
+| Budget | Fall | Motortoken/s | Hela anropet ms |
+| --- | --- | ---: | ---: |
+| Full | Chatt | 177,6 / 176,3 | 3039 / 3062 |
+| Full | Prosa | 175,5 / 177,2 | 3065 / 3047 |
+| Full | Struktur | 205,8 / 197,8 | 2923 / 3031 |
+| Full | 32k | 104,0 / 109,2 | 2490 / 2463 |
+| 16 GB | Chatt | 97,1 / 95,3 | 5637 / 5738 |
+| 16 GB | Prosa | 104,7 / 104,8 | 5117 / 5112 |
+| 16 GB | Struktur | 100,9 / 100,7 | 5801 / 5813 |
+| 16 GB | 32k | 68,4 / 75,7 | 3961 / 3866 |
+
+Fast läge vann i båda ordningarna efter 32k men provet omfattar bara 64
+genererade token per svar. Kontrollera 384 token och fler indata innan
+en automatisk växling övervägs. Behåll adaptiv styrning som standard.
