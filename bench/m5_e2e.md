@@ -761,3 +761,22 @@ Medel för de sex tilläggen med 1024 eller 1031 token per variant. 32 genererad
 | Adaptiv | Full | B | 130,2 | 431,1 | 669,9 | 29935 | 6438 / 21,52 |
 | Adaptiv | 16 GB | A | 78,8 | 2489,5 | 2884,9 | 15169 | 1769 / 5,91 |
 | Adaptiv | 16 GB | B | 79,7 | 704,2 | 1094,3 | 15055 | 1769 / 5,91 |
+
+### Långa tillägg i flera delar
+
+`-Mode widepieces` kör fast MTP med utkastkontroll och `-Mode widepiecesauto` kör adaptiv MTP i omvänd ordning. A läser om hela frågan. B aktiverar `M5_WIDE_TAIL=1` och `M5_WIDE_LIMIT=8192`. Arbetsminnet beräknas utifrån hela historiken för attention och antalet nya rader för matrisoperationerna. Om tillägget behöver delas används befintlig `M5_FIT_PIECES`. Utkastaren ansluter till prefixet en gång.
+
+Kedjan går från 8192 till 23577 token. Tilläggen är 1032, 2048, 4103, 8192 och 17 token räknat från föregående hela grupp. Därför ingår sju tidigare token när motorn läser 8192. Vid 16 GB delades 4096 hela rader i två delar och 8192 i tre delar med fast MTP respektive fyra med adaptiv MTP. Antalet delar beror på hur mycket utrymme expertcachen kan låna ut. Beräkningen i `loan_for` tar hänsyn till expertfördelningen mellan lagren. Testet isolerar inte orsaken till skillnaden mellan körningarna. Vid full budget rymdes varje tillägg i en del. Båda serierna gav 28/28 matchande frågor, första logiter, svarskanaler och utdata-ID. Fast MTP matchade också utkastkontrollen.
+
+Medel för de fyra långa tilläggen per variant. En mätning per fall med 32 genererade token. Toppminne gäller hela serien på RTX 5090 med total gräns 31300 eller 16384 MiB. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/wide-pieces.json).
+
+| MTP | Budget | Läge | Token/s | Första data ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---|
+| Fast | Full | A | 122,6 | 941,1 | 1196,8 | 29936 | 6438 / 21,52 |
+| Fast | Full | B | 132,2 | 570,1 | 806,5 | 29934 | 6438 / 21,52 |
+| Fast | 16 GB | A | 76,6 | 5581,1 | 5988,5 | 15228 | 1769 / 5,91 |
+| Fast | 16 GB | B | 76,1 | 1347,6 | 1758,4 | 15227 | 1769 / 5,91 |
+| Adaptiv | Full | A | 157,7 | 947,3 | 1155,1 | 29937 | 6438 / 21,52 |
+| Adaptiv | Full | B | 172,8 | 569,3 | 761,0 | 29939 | 6438 / 21,52 |
+| Adaptiv | 16 GB | A | 74,8 | 5571,6 | 5988,6 | 15096 | 1769 / 5,91 |
+| Adaptiv | 16 GB | B | 74,8 | 1492,4 | 1908,8 | 15054 | 1769 / 5,91 |

@@ -139,9 +139,11 @@ struct LongRead {
     }
     // A small expert cache may not be able to lend scratch space for a whole
     // prompt. Keep the full context and try smaller pieces before token fallback.
-    int open_prompt(int n) {
-        if (n < 8 || !widest || n > e.ctx) return 0;
-        const int initial = std::min(n, widest);
+    int open_prompt(int n, int start = 0) {
+        // Scratch for attention spans all n positions. Only new rows need tiles.
+        const int count = n - start;
+        if (count < 8 || !widest || n > e.ctx) return 0;
+        const int initial = std::min(count, widest);
         if (open(initial, n)) return initial;
         const char *fit = getenv("M5_FIT_PIECES");
         const int mode = fit ? atoi(fit) : 0;
@@ -150,7 +152,7 @@ struct LongRead {
         // balanced pieces in whole pG groups before trying the old ladder.
         if (mode == 2) {
             for (int parts : {2, 3}) {
-                const int width = ((n / pG + parts - 1) / parts) * pG;
+                const int width = ((count / pG + parts - 1) / parts) * pG;
                 if (width >= initial || width < 1024) continue;
                 if (open(width, n)) {
                     fprintf(stderr, "m5: fit-pieces: %d positions, limit %d per piece\n", n, width);
@@ -257,17 +259,28 @@ struct LongRead {
     }
     bool append_spec(const std::vector<int> &ids, int way, const Checkpoint &save) {
         const int start = e.n_seen, T = (int)ids.size(), n = whole(T), added = n - start;
-        if (start <= 0 || whole(start) != start || added < 8 || added > 1024 ||
-            also.empty() || !open(added, n)) return false;
+        if (start <= 0 || whole(start) != start || added < 8 || added > 8192 || also.empty()) return false;
+        const int width = open_prompt(n, start);
+        if (!width) return false;
         last_rows = [&](const uint16_t *rows, int p0, int P) {
-            if (n == T) { mtp_keys(rows, p0-1, P, -1, true); return; }
-            // One shifted group joins the deferred prefix row. Replay the normal
-            // keys from p0, including the pair with the first token of the tail.
-            mtp_keys(rows, p0-1, 8, -1, true);
-            CK(cudaMemcpyAsync(e.dpos, &p0, sizeof p0, cudaMemcpyHostToDevice, sm));
-            mtp_keys(rows, p0, P, ids[n]);
+            if (p0 == start) {
+                if (p0 + P == T) { mtp_keys(rows, p0-1, P, -1, true); return; }
+                // Join the deferred prefix row once. Later pieces have a key
+                // for their predecessor, just as on a fresh long read.
+                mtp_keys(rows, p0-1, 8, -1, true);
+                CK(cudaMemcpyAsync(e.dpos, &p0, sizeof p0, cudaMemcpyHostToDevice, sm));
+            }
+            mtp_keys(rows, p0, P, p0 + P < T ? ids[p0 + P] : -1);
         };
-        piece(ids.data()+start, added, false, nullptr);
+        const int np = (added + width - 1) / width;
+        const int even = std::min(width, ((added / pG + np - 1) / np) * pG);
+        if (added > 1024 && getenv("M5_PROFILE"))
+            fprintf(stderr, "m5: append-pieces start=%d added=%d width=%d pieces=%d\n", start, added, even, np);
+        for (int a = start; a < n;) {
+            const int k = std::min(even, n - a);
+            piece(ids.data()+a, k, false, nullptr, a+k == n);
+            a += k;
+        }
         close(way); last_rows = nullptr;
         return finish_spec(ids, n, save);
     }

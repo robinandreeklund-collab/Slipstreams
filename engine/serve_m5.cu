@@ -64,7 +64,12 @@ struct Server5 {
     // the last trunk state for the drafter, and the first-token logits need separate storage.
     struct RepeatCache {
         bool wide = false, wide_anchor = false;
-        const size_t wide_limit = getenv("M5_WIDE_LIMIT") && !strcmp(getenv("M5_WIDE_LIMIT"), "1024") ? 1024 : 256;
+        const size_t wide_limit = []() {
+            const char *limit = getenv("M5_WIDE_LIMIT");
+            if (limit && !strcmp(limit, "8192")) return 8192;
+            if (limit && !strcmp(limit, "1024")) return 1024;
+            return 256;
+        }();
         const bool append_tail = getenv("M5_WIDE_TAIL") && !strcmp(getenv("M5_WIDE_TAIL"), "1");
         const bool append_groups = getenv("M5_WIDE_APPEND") && !strcmp(getenv("M5_WIDE_APPEND"), "1");
         const bool append16 = getenv("M5_WIDE_APPEND16") && !strcmp(getenv("M5_WIDE_APPEND16"), "1");
