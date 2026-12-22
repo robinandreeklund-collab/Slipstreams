@@ -53,7 +53,10 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, cha
         flags.extend(['--spec-fixed', '1'])
     if fixed or adaptive:
         flags.extend(['--copy-min', '0'])
-    if chat75 == 'tailpause':
+    if chat75 == 'tailcost':
+        if label.endswith('-b'):
+            flags.append('--mtp-full-cost')
+    elif chat75 == 'tailpause':
         flags.extend(['--mtp-pause-rounds', '16' if label.endswith('-b') else '64'])
     elif label.endswith('-b'):
         flags.append('--short-tail-75' if chat75 or edge == 'tailswitch' else '--short-tail')
@@ -77,7 +80,7 @@ def check_windows(log, label, results, refs):
 
 def chat_cases(short, medium):
     cases = json.loads(tail_questions(short, medium).read_text(encoding='utf8'))
-    if medium in ('tailstage','tailpause'):
+    if medium in ('tailstage','tailpause','tailcost'):
         cases = [(name, text) for name, text in cases if name in ('warm','prose','proseedit')]
         if len(cases) != 3:
             raise ValueError('Missing prose pair')
@@ -91,7 +94,8 @@ def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False
     if chat75: title = 'Chatt 75'
     if long75: title = 'Chatt 512'
     if medium: title = 'Chatt 100 ord'
-    if medium in ('tailstage','tailpause'): title = 'MTP till synlig text'
+    if medium in ('tailstage','tailpause','tailcost'): title = 'MTP till synlig text'
+    if medium == 'tailcost': title = 'MTP historikkostnad'
     if medium == 'tailpause': title = 'MTP paus 64/16'
     cases = chat_cases(fixed or adaptive or chat75, medium)
     for i, (name, prompt) in enumerate(cases, 1):
@@ -228,8 +232,10 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             flag = '--short-tail-75' if chat75 or long75 or medium or edge == 'tailswitch' else '--short-tail'
-            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium!='tailpause' else []):
+            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost') else []):
                 raise ValueError('Unexpected tail flag')
+            if medium=='tailcost' and arm['flags'].count('--mtp-full-cost') != int(label.endswith('-b')):
+                raise ValueError('Unexpected MTP history cost flag')
             if medium=='tailpause':
                 expected = '16' if label.endswith('-b') else '64'
                 if arm['flags'][-2:] != ['--mtp-pause-rounds', expected]:
@@ -254,7 +260,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
-            if medium in ('tailstage','tailpause') and r['case']!='warm':
+            if medium in ('tailstage','tailpause','tailcost') and r['case']!='warm':
                 entries = re.findall(r'\[serve\] '+re.escape(r['id'])+r': visible-boundary ([^\r\n]+)',log)
                 if len(entries)!=1 or r['finish']!='stop' or r['first_visible'] is None:
                     raise ValueError('Expected exactly one visible boundary and a complete response')

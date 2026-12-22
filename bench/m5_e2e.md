@@ -462,3 +462,16 @@ Kör `bench/m5_e2e_run.ps1 -Mode tailpause -Binary <sökväg>` och sedan `tailpa
 | 16 GB | 16 | 94,8 | 1008 | 11445 | 12576 | 15466 | 1769 / 5,91 |
 
 Vid full budget utlöstes inga MTP-pauser före synlig text. Vid 16 GB var kort paus snabbare till text i två av fyra par. Båda frågorna bytte vinnare när ordningen vändes. Behåll 64 rundor.
+
+### Historikkostnad i MTP
+
+Kör `bench/m5_e2e_run.ps1 -Mode tailcost -Binary <sökväg>` följt av `tailcostrev`. Bara B har `--mtp-full-cost`. Pauslängd 64 i båda. [24/24 HTTP-signaturer](measurements/m5-2026-12-21/codex-longtail/cost-pair.json) matchade tailstage. Två prosafrågor i två ordningar på RTX 5090. Medel per anrop utan uppvärmning och högsta observerade minne. 16 GB är en begränsad RTX 5090.
+
+| Profil | Historik i beslut | Token/s | Första data ms | Synlig ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---|
+| Full | Nej | 191,6 | 513,5 | 5700,3 | 6190,5 | 30083 | 6438 / 21,52 |
+| Full | Ja | 191,5 | 508,6 | 5672,6 | 6191,7 | 30079 | 6438 / 21,52 |
+| 16 GB | Nej | 96,5 | 982,6 | 11208,0 | 12333,0 | 15365 | 1769 / 5,91 |
+| 16 GB | Ja | 96,1 | 990,3 | 11214,4 | 12331,5 | 15378 | 1769 / 5,91 |
+
+Behåll standarden. Total svarstid skiljde under 2 ms i båda profilerna. För referensen stod `window batch` för cirka 80,1 respektive 88,2 % av rundornas tid, viktat med antal rundor och beräknat från avrundade servervärden. Qwen4 begränsar utkastarens ordförråd i v2.cu. Mistrals tvåbitarsurval och efterkontroll (`screened head`) tog 3,9 respektive 2,0 %. Prioritera uppdelning av verifieringstiden. Experttrafik i byte räcker inte för att avgöra hur mycket tid som går åt till att vänta på överföringar.
