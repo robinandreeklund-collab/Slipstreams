@@ -13,6 +13,11 @@ def widths(log, uid, row):
         raise ValueError(f'{uid}: inconsistent request ID')
     total, one, two, four, copies = map(int, counts[0])
     three = row.get("width3", 0)
+    if row.get('fixed_depth') == 2:
+        recorded = re.findall(prefix + r'width three rounds (\d+) of (\d+)', log)
+        if recorded != [(str(total), str(total))]:
+            raise ValueError(f'{uid}: inconsistent fixed depth')
+        three = total
     expected = {w: n for w, n in [(1, one), (2, two), (3, three), (4, four)] if n}
     if total != row['rounds'] or total != one + two + three + four or copies > four:
         raise ValueError(f'{uid}: invalid window counts')
@@ -40,7 +45,7 @@ def widths(log, uid, row):
 def analyze(root):
     rows = json.loads((root / 'verified.json').read_text('utf8'))
     variant = json.loads((root / 'manifest.json').read_text('utf8'))['variant']
-    if variant not in ('matchedfork', 'matchedforkslot', 'matchedforkdepth', 'matchedforkgate'):
+    if variant not in ('matchedfork', 'matchedforkslot', 'matchedforkdepth', 'matchedforkgate', 'matchedforkfp8'):
         raise ValueError('Expected a timed chat comparison')
     if not rows:
         raise ValueError('Empty run')

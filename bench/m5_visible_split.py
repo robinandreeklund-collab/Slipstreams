@@ -49,6 +49,15 @@ def summarize(root):
                 rest = r['fork']['exposed_ns'] / 1e6 - first
                 data.update(before_pct=100 * first / before, post_pct=100 * rest / after,
                             post_exposed_ms=rest)
+                if 'shared_ns' in r['fork']:
+                    delta = {k: v - r['visible_fork'][k] for k, v in r['fork'].items()}
+                    if (min(delta.values()) < 0 or delta['routed_last'] > delta['layers']
+                            or delta['overlap_ns'] > delta['fetch_ns']
+                            or delta['tail_ns'] + delta['overlap_ns'] > delta['shared_ns']):
+                        raise ValueError(f'Invalid shared expert timing {key}')
+                    for field in ('shared', 'overlap', 'tail', 'late', 'fetch'):
+                        data[f'post_{field}_ms'] = delta[field + '_ns'] / 1e6
+                    data.update(post_layers=delta['layers'], post_routed_last=delta['routed_last'])
             yield data
     if len(seen) != 4 * len(signatures) or len(seen) != len(rows):
         raise ValueError('Missing cases or unexpected arms')

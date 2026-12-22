@@ -726,8 +726,9 @@ struct Server5 {
                             mid.host_fetches - before.host_fetches);
                     if (e.time_forks) {
                         const auto &a = mid.forks, &b = before.forks;
-                        fprintf(stderr, "[serve] %s: visible-forks layers=%llu fetch_ns=%llu late_ns=%llu exposed_ns=%llu bad=%llu\n",
-                                job->id.c_str(), a.layers-b.layers, a.fetch-b.fetch, a.late-b.late, a.exposed-b.exposed, a.bad-b.bad);
+                        fprintf(stderr, "[serve] %s: visible-forks layers=%llu fetch_ns=%llu late_ns=%llu exposed_ns=%llu bad=%llu shared_ns=%llu overlap_ns=%llu tail_ns=%llu routed_last=%llu\n",
+                                job->id.c_str(), a.layers-b.layers, a.fetch-b.fetch, a.late-b.late, a.exposed-b.exposed, a.bad-b.bad,
+                            a.shared_ns-b.shared_ns, a.overlap_ns-b.overlap_ns, a.tail_ns-b.tail_ns, a.routed_last-b.routed_last);
                     }
                 }
                 return more;
@@ -774,8 +775,9 @@ struct Server5 {
                             fprintf(stderr, "[serve] %s: fork-width width=%d layers=%llu misses=%llu fetch_ns=%llu exposed_ns=%llu\n",
                                     job->id.c_str(), i, x.layers-y.layers, x.misses-y.misses, x.fetch-y.fetch, x.exposed-y.exposed);
                     }
-                    fprintf(stderr, "[serve] %s: fork-times layers=%llu fetch_ns=%llu late_ns=%llu exposed_ns=%llu bad=%llu\n",
-                            job->id.c_str(), a.layers-b.layers, a.fetch-b.fetch, a.late-b.late, a.exposed-b.exposed, a.bad-b.bad);
+                    fprintf(stderr, "[serve] %s: fork-times layers=%llu fetch_ns=%llu late_ns=%llu exposed_ns=%llu bad=%llu shared_ns=%llu overlap_ns=%llu tail_ns=%llu routed_last=%llu\n",
+                            job->id.c_str(), a.layers-b.layers, a.fetch-b.fetch, a.late-b.late, a.exposed-b.exposed, a.bad-b.bad,
+                            a.shared_ns-b.shared_ns, a.overlap_ns-b.overlap_ns, a.tail_ns-b.tail_ns, a.routed_last-b.routed_last);
                 }
                 const long long card = after.card_fetches - before.card_fetches, host = after.host_fetches - before.host_fetches;
                 const long long miss_layers = after.card_miss_layers - before.card_miss_layers, choices = after.card_choices - before.card_choices;

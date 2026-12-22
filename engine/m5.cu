@@ -883,9 +883,11 @@ __device__ int g_fetch_skip = 0;
 // Opt-in timing for the single-stream server. Both branches finish before the
 // next fork. Use the same device-wide clock as Qwen's k4_stamp, including in graphs.
 struct ForkWidth { unsigned long long layers, misses, exposed, fetch; };
-struct ForkTimes { unsigned long long layers, fetch, late, exposed, bad, serial_layers, serial_fetch; ForkWidth width[5]; };
+struct ForkTimes { unsigned long long layers, fetch, late, exposed, bad, serial_layers, serial_fetch;
+    unsigned long long shared_ns, overlap_ns, tail_ns, routed_last;
+    ForkWidth width[5]; };
 __device__ ForkTimes g_fork_times;
-__device__ unsigned long long g_fork_stamp[4];
+__device__ unsigned long long g_fork_stamp[5];
 __global__ void k_fork_stamp(int pos) {
     unsigned long long v;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(v));
@@ -904,8 +906,18 @@ __global__ void k_fork_sum(int width, const int *count) {
     const auto start = g_fork_stamp[0], end = g_fork_stamp[1];
     const auto routed = g_fork_stamp[2], main_ready = g_fork_stamp[3];
     ++g_fork_times.layers;
-    if (end < start || routed < end) { ++g_fork_times.bad; return; }
+    const auto shared_start = g_fork_stamp[4];
+    if (end < start || routed < end || main_ready < shared_start) { ++g_fork_times.bad; return; }
     const auto fetch = end - start, late = routed > main_ready ? routed - main_ready : 0ULL;
+    // Intersection of the transfer and the main stream's shared expert.
+    // The part after the routed result is ready cannot be hidden by that stream.
+    const auto lo = start > shared_start ? start : shared_start;
+    const auto hi = end < main_ready ? end : main_ready;
+    const auto ready = routed > shared_start ? routed : shared_start;
+    g_fork_times.shared_ns += main_ready - shared_start;
+    if (hi > lo) g_fork_times.overlap_ns += hi - lo;
+    if (main_ready > ready) g_fork_times.tail_ns += main_ready - ready;
+    if (routed > main_ready) ++g_fork_times.routed_last;
     g_fork_times.fetch += fetch;
     g_fork_times.late += late;
     // Upper estimate for removing fetch with all other durations held fixed.
@@ -3129,7 +3141,9 @@ struct Engine {
     }
     void experts_join_b(Block &B, int P) {
         if (gopen()) {
-            read_norm_b(B.rd_f, B.norm_f, y, P); dense_b(B, y, shared, P);
+            read_norm_b(B.rd_f, B.norm_f, y, P);
+            if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(4);
+            dense_b(B, y, shared, P);
             if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(3);
             CK(cudaStreamWaitEvent(sm, ev_join, 0));
             if (time_forks) k_fork_sum<<<1, 1, 0, sm>>>(P, dfn);
@@ -3157,7 +3171,9 @@ struct Engine {
     }
     void experts_join(Block &B) {
         if (gopen()) {
-            read_norm(B.rd_f, B.norm_f, y); dense(B, y, shared);
+            read_norm(B.rd_f, B.norm_f, y);
+            if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(4);
+            dense(B, y, shared);
             if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(3);
             CK(cudaStreamWaitEvent(sm, ev_join, 0));
             if (time_forks) k_fork_sum<<<1, 1, 0, sm>>>(1, dfn);

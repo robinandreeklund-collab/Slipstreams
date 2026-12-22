@@ -40,7 +40,7 @@ def compare_fixed(reference, rows):
 
 
 def tail_budget(label,variant='standard'):
-    if variant in ('matchedextraloan','matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed'):
+    if variant in ('matchedextraloan','matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8','matchedblocks','matchedblocksfixed'):
         # Leave room for saved conversation state and desktop variability.
         return '6.50' if label.startswith('16-') else '22.11'
     if variant.startswith('matched'):
@@ -64,7 +64,7 @@ def matched_chat(env,label,medium,variant='matchedchat'):
     env.update(M5_PROFILE='short',ENGINE_STAMPS='1')
     if medium=='branchchat':
         env['M5_TRACE_PREFIX']='1'
-    if variant in ('matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed') or label.endswith('-b'):
+    if variant in ('matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8','matchedblocks','matchedblocksfixed') or label.endswith('-b'):
         env.update(M5_REPEAT_CACHE='1',M5_APPEND_CACHE='1',M5_PREFIX_ANCHOR='1',
                    M5_BRANCH_CACHE='1',M5_TWO_ANCHORS='1',M5_SHORT_ANCHOR='1',
                    M5_WIDE_TAIL='1',M5_WIDE_EDIT='1',M5_WIDE_BRANCH='1',M5_WIDE_LIMIT='1024',
@@ -218,6 +218,8 @@ def run_turns(root, label, api, labels, long_answers, edits=False, branch=False)
         title='MTP efter verifierad acceptans'
     elif variant in ('matcheddepth13','matcheddepth12'):
         title=f'MTP 1 mot {variant[-1]} utan profilering'
+    elif variant=='matchedforkfp8':
+        title='FP8 och experttrafik vid fast bredd tre'
     elif variant=='matchedforkgate':
         title='Experttrafik med adaptivt MTP-val'
     elif variant=='matchedforkdepth':
@@ -607,6 +609,13 @@ def run(root,source,label,api,labels,variant='standard'):
             print(json.dumps(dict(r,case=case)),file=f)
         print(f"{title} | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
 
+def check_overlap(f):
+    if (f['shared_ns'] <= 0 or not 0 <= f['routed_last'] <= f['layers']
+            or not 0 <= f['overlap_ns'] <= f['fetch_ns']
+            or not 0 <= f['tail_ns'] <= f['shared_ns'] - f['overlap_ns']):
+        raise ValueError(f'Inconsistent shared expert timings {f}')
+
+
 def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,decode=False,edge=False,chat75=False,long75=False,medium=False):
     def rows(name):
         return [json.loads(x) for x in (root/name).read_text().splitlines()]
@@ -697,8 +706,8 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     name=r['case']
                     cached=u['prompt_tokens_details']['cached_tokens']
                     limit=(1024 if label.endswith('-b') else 256) if medium=='widelimit' else (256 if label.endswith('-b') else 0)
-                    if variant in ('matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed'):
-                        limit=1024 if variant in ('matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed') or label.endswith('-b') else 0
+                    if variant in ('matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8','matchedblocks','matchedblocksfixed'):
+                        limit=1024 if variant in ('matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8','matchedblocks','matchedblocksfixed') or label.endswith('-b') else 0
                     boundary=previous//8*8
                     added=u['prompt_tokens']//8*8-boundary
                     expected=boundary if 8<=added<=limit and name!='warm' and not name.endswith('0') else 0
@@ -815,7 +824,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if len(t)!=384 or t!=sorted(t) or u['completion_tokens']!=384 or r['finish']!='length':
                     raise ValueError(f'Incomplete long decode {label}')
                 out[-1].update(fetch=e['fetch'],rounds=e['rounds'],engine_ms={k:t[k-1] for k in (1,64,128,256,384)})
-            if (variant in ('matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed') or medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus')) and r['case']!='warm':
+            if (variant in ('matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8','matchedblocks','matchedblocksfixed') or medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus')) and r['case']!='warm':
                 entries = re.findall(r'\[serve\] '+re.escape(r['id'])+r': visible-boundary ([^\r\n]+)',log)
                 if len(entries)!=1 or r['finish']!='stop' or r['first_visible'] is None:
                     raise ValueError('Expected exactly one visible boundary and a complete response')
@@ -823,7 +832,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if not (1 <= mid['token'] <= mid['words']+1 <= u['completion_tokens']+4 and
                         0 < mid['rounds'] <= e['rounds'] and 0 <= mid['fetch_bytes'] <= e['fetch']['fetch_bytes']):
                     raise ValueError('Inconsistent counters at visible boundary')
-                if variant in ('matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed'):
+                if variant in ('matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8','matchedblocks','matchedblocksfixed'):
                     if 'phase_round' in out[-1] and mid['rounds']!=out[-1]['phase_round']:
                         raise ValueError('Gate and profile disagree on visible boundary')
                     total=e['fetch']
@@ -834,7 +843,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     out[-1].update(fetch=total,first_engine_ms=e['emitted'][0])
                 out[-1].update(boundary=mid, rounds=e['rounds'], fetch_bytes=e['fetch']['fetch_bytes'],
                                visible_engine_ms=e['emitted'][mid['token']-1])
-            if fixed_loan or variant.startswith('matchedslot384fixed') or medium in ('widecheck','widechain','wideodd','wideedit','widebranch','wideedge','widepieces','widecap','widehalf'):
+            if fixed_loan or variant=='matchedforkfp8' or variant.startswith('matchedslot384fixed') or medium in ('widecheck','widechain','wideodd','wideedit','widebranch','wideedge','widepieces','widecap','widehalf'):
                 drafts = re.findall(r'\[serve\] '+re.escape(r['id'])+r': draft-check: ([0-9a-f]{16}) drafts=(\d+)',log)
                 if len(drafts)!=1 or int(drafts[0][1])<=0 or draft_refs.setdefault(r['case'],drafts[0])!=drafts[0]:
                     raise ValueError(f"Different draft decisions {label} {r['case']}")
@@ -864,16 +873,21 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     if any(not x['card_miss_layers'] <= x['card_fetches'] <= x['card_choices'] for x in layers):
                         raise ValueError('Inconsistent per-layer counts')
                     out[-1]['layers'] = layers
-            if medium == 'tailfork' or variant in ('matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate'):
-                timed = variant in ('matchedforkslot','matchedforkdepth','matchedforkgate') or label.endswith('-b')
-                if variant in ('matchedforkslot','matchedforkdepth','matchedforkgate'):
+            if medium == 'tailfork' or variant in ('matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8'):
+                timed = variant in ('matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8') or label.endswith('-b')
+                if variant in ('matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8'):
                     bonus = re.findall(r'\[serve\] '+re.escape(r['id'])+r': decode-bonus (\d+)',log)
                     enabled = label.startswith('16-') if variant!='matchedforkslot' else label=='16-b'
                     if bonus != (['116'] if enabled else []):
                         raise ValueError(f'Unexpected slot bonus for {label}')
                     out[-1]['decode_bonus'] = int(bonus[0]) if bonus else 0
-                if variant=='matchedforkdepth':
+                if variant in ('matchedforkdepth','matchedforkfp8'):
                     depth = 3 if label.endswith('-b') else 1
+                    if variant=='matchedforkfp8':
+                        depth = 2
+                        if ('--fp8-three' in arm['flags']) != label.endswith('-b'):
+                            raise ValueError(f'Unexpected FP8 setting for {label}')
+                        out[-1]['fixed_depth'] = depth
                     if arm['flags'][-4:]!=['--spec-fixed',str(depth),'--copy-min','0']:
                         raise ValueError('Wrong draft depth')
                     audit = re.findall(r'\[serve\] '+re.escape(r['id'])+r': fork-width width=(\d+) layers=(\d+)',log)
@@ -886,8 +900,10 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     ft = {k:int(v) for k,v in re.findall(r'(\w+)=(\d+)',entries[0])}
                     if ft['bad'] or ft['layers'] != 28 * e['rounds'] or not 0 <= ft['exposed_ns'] <= min(ft['late_ns'],ft['fetch_ns']):
                         raise ValueError(f'Invalid fork counters {ft}')
+                    if variant=='matchedforkfp8':
+                        check_overlap(ft)
                     out[-1]['fork'] = ft
-                if variant in ('matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate') and r['case']!='warm':
+                if variant in ('matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8') and r['case']!='warm':
                     early=re.findall(r'\[serve\] '+re.escape(r['id'])+r': visible-forks ([^\r\n]+)',log)
                     if len(early)!=int(timed):
                         raise ValueError('Unexpected visible fork counters')
@@ -897,6 +913,10 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                                 not 0<=vf['exposed_ns']<=min(vf['late_ns'],vf['fetch_ns']) or
                                 any(vf[k]>ft[k] for k in ft)):
                             raise ValueError(f'Invalid visible fork counters {vf}')
+                        if variant=='matchedforkfp8':
+                            check_overlap(vf)
+                            if ft['layers']>vf['layers']:
+                                check_overlap({k:ft[k]-vf[k] for k in ft})
                         out[-1]['visible_fork']=vf
             if long75 and r['case']!='warm':
                 times = e['emitted']

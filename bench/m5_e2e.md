@@ -2024,3 +2024,40 @@ Vid 16 GB bytte skillnaden tecken. Den adaptiva väljaren tog delvis
 olika beslut trots samma svar. Den isolerade vinsten på 15,5 % kan
 därför inte överföras till chatt. Kontrollera härnäst en fast sekvens
 av verifieringar och hur mycket av arbetet som överlappar experthämtning.
+
+### Samtidig experthämtning och beräkning, 22 december 17.20
+
+`-VramVariant matchedForkFp8` med `widelimit` och `widelimitrev`
+låser båda armarna till två MTP-förslag utan kopiering. Bara B har
+`--fp8-three`. Bonus 116 vid 16 GB. Samtliga 88 signaturer inklusive
+uppvärmning matchade tidigare referens. Kontrollsummor för utkastens
+token-ID och konfidens samt antalet utkast matchade mellan armar,
+budgetar och ordningar. Inom varje budget matchade även hämtade byte
+och antal rundor per svar.
+
+Med `M5_TIME_FORKS=1` mäter motorn nu även start och slut för den
+delade experten på huvudströmmen. `m5_visible_split.py` redovisar
+överlappet med hämtningen som tidsintervallens skärning. `tail_ns`
+är delen av den delade expertens arbete som återstår när den routade
+grenen är klar. `late_ns` är väntan i andra riktningen. Överlapp
+är inte samma sak som sparad tid. Båda grenarna kan använda samma
+GPU-resurser och mätpunkterna har egen kostnad.
+
+Summor efter första text, 20 svar och 34 440 lager per arm och budget.
+Profilerade körningar med fast djup, avsedda att förklara tidsåtgången.
+
+| Mått A → B | 16 GB | Full budget |
+| --- | ---: | ---: |
+| Hämtade GB | 777,23 → 777,23 | 76,06 → 76,06 |
+| Delad expert, ms | 3 786 → 3 794 | 1 816 → 1 671 |
+| Samtidigt med hämtning, ms | 3 235 → 3 281 | 227 → 224 |
+| Delad expert kvar efter routad gren, ms | 176 → 150 | 952 → 820 |
+| Routad gren sist, andel lager | 81,55 → 81,57 % | 10,78 → 10,80 % |
+| Väntan på routad gren, ms | 8 316 → 8 270 | 200 → 208 |
+| Hela tiden efter första text, ms | 26 788 → 26 693 | 14 727 → 14 541 |
+
+I 16 GB-profilen överlappade 85,4 % av den delade expertens tid
+med hämtning i A. Hela den delade expertens intervall krympte inte.
+Vid full budget överlappade bara 12,5 % och intervallet krympte med
+145 ms. Fokusera vid 16 GB på hämtade byte och väntan på den routade
+grenen. Vid full budget är matrisprodukterna fortsatt relevanta.
