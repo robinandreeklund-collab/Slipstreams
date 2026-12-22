@@ -1,0 +1,42 @@
+[
+  [
+    "warm",
+    "Give two words for winter."
+  ],
+  [
+    "desk0",
+    "Read the note and reply with just one word. The blue folder belongs to Eva, the red folder to Ben and the green folder to Sam. Who owns the blue folder?"
+  ],
+  [
+    "desk1",
+    "Read the note and reply with just one word. The blue folder belongs to Eva, the red folder to Ben and the green folder to Sam. Who owns the red folder?"
+  ],
+  [
+    "desk2",
+    "Read the note and reply with just one word. The blue folder belongs to Eva, the red folder to Ben and the green folder to Sam. Who owns the green folder?"
+  ],
+  [
+    "train0",
+    "Use the departure board below. Reply only with the name of the city. The first train travels to Oslo. The second train travels to Bern. The third train travels to Rome. All trains leave from the same station and none require a change. What is the destination of the first train?"
+  ],
+  [
+    "train1",
+    "Use the departure board below. Reply only with the name of the city. The first train travels to Oslo. The second train travels to Bern. The third train travels to Rome. All trains leave from the same station and none require a change. What is the destination of the second train?"
+  ],
+  [
+    "train2",
+    "Use the departure board below. Reply only with the name of the city. The first train travels to Oslo. The second train travels to Bern. The third train travels to Rome. All trains leave from the same station and none require a change. What is the destination of the third train?"
+  ],
+  [
+    "shop0",
+    "Answer the question with only the requested color. This morning the shop received a shipment of supplies. The delivery included pens with black ink, pencils with blue paint and folders with yellow covers. The labels were checked against the order before the staff put everything on the shelves. Nothing was returned or exchanged. The manager then wrote the final list on the board. According to this list, what color is associated with the pens?"
+  ],
+  [
+    "shop1",
+    "Answer the question with only the requested color. This morning the shop received a shipment of supplies. The delivery included pens with black ink, pencils with blue paint and folders with yellow covers. The labels were checked against the order before the staff put everything on the shelves. Nothing was returned or exchanged. The manager then wrote the final list on the board. According to this list, what color is associated with the pencils?"
+  ],
+  [
+    "shop2",
+    "Answer the question with only the requested color. This morning the shop received a shipment of supplies. The delivery included pens with black ink, pencils with blue paint and folders with yellow covers. The labels were checked against the order before the staff put everything on the shelves. Nothing was returned or exchanged. The manager then wrote the final list on the board. According to this list, what color is associated with the folders?"
+  ]
+]

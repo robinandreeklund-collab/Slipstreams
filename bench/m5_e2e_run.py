@@ -47,11 +47,15 @@ def main():
     mixed = mode in ('bonusmix','bonusmixrev','bonusfixed','bonusfixedrev')
     if mixed: medium='bonusmix'
     if mode=='shortanchor': medium=mode
+    if mode in ('anchorchat','anchorchatrev','anchordeep','anchordeeprev'): medium=mode.removesuffix('rev')
     chat75 = mode == 'tailchat75'
     tail = sweep or fixed or adaptive or chat75 or long75 or medium or mode == 'tailvisible'
     dual_profile = tail or mode == 'vram'
     if dual_profile: vram=runpy.run_path('bench/m5_vram.py')
     labels={'vram':['full-a','16-a','16-b','full-b'],'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}['vram' if dual_profile else mode]
+    if medium in ('anchorchat','anchordeep'):
+        labels=['full-cold','16-cold','16-a','full-a','full-b','16-b']
+        if mode.endswith('rev'): labels.reverse()
     if mode in ('tailvalidate','tailswitchauto','tail512','tailpauserev','tailcostrev','tailbonusrev','bonusmixrev','bonusfixedrev'): labels.reverse()
     if mode=='browser': ui['fixture'](ROOT,SOURCE)
     shutil.copyfile(SOURCE.parent/'ref/use.bin',ROOT/'use.bin')

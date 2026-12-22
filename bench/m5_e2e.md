@@ -602,3 +602,22 @@ Kör `-Mode shortanchor -Binary <sökväg>`. Bara B sätter `M5_SHORT_ANCHOR=1` 
 | 16 GB | På | 83,0 | 94,6 | 473,6 | 3,17 | 15277 | 1769 / 5,91 |
 
 Tidigare första data i alla tolv par. Övriga tolv fall per arm utan uppvärmning kontrollerade bland annat kortare prefix, identisk upprepning, förkortning, förlängning och ändring före första gränsen. Första data på dessa kontroller tog 173,5 → 166,1 ms med full budget och 343,6 → 344,5 ms vid 16 GB. En körordning och begränsad svarslängd. Behåll tillval tills kontroll mot kall inläsning och fullständiga chattsvar.
+
+### Färdiga chattsvar med korta prefix
+
+Kör `-Mode anchorchat` för [kontrollfrågor](measurements/m5-2026-12-21/codex-longtail/anchor-chat.json) och `anchordeeprev` följt av `anchordeep` för [längre gemensam inledning](measurements/m5-2026-12-21/codex-longtail/anchor-deep.json). Samma binär i alla armar. Kall innebär att promptcachen är avstängd, expertcachen är aktiv. A använder befintliga två kontrollpunkter. B lägger till `M5_SHORT_ANCHOR=1`. Samtliga 180 signaturer matchade inom respektive frågeuppsättning, inklusive första logits och genererade token. 162/162 anrop utöver uppvärmning gav synlig text och naturligt stopp. Alla träfflängder kontrollerades.
+
+[Kontrollfall](measurements/m5-2026-12-21/codex-longtail/anchor-control.json) på 50, 73 och 98 token gav samma prefix i A och B. De sex följdfrågorna gav synlig text efter 151 → 144 ms vid full budget och 372 → 380 ms vid 16 GB. En ordning. Ingen extra träff.
+
+[Längre gemensamma inledningar](measurements/m5-2026-12-21/codex-longtail/anchor-deep-pair.json) på frågor med 57, 88 och 108 token. Träffarna ökade från 32, 64 och 64 till 48, 80 och 96. Medel per anrop på sex följdfrågor i två ordningar, högsta minnesanvändning per arm. Full budget och 16 GB är två profiler på samma RTX 5090.
+
+| Profil | Promptcache | Token/s | Första data ms | Synlig ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---|
+| Full | Kall | 183,8 | 250,0 | 343,4 | 353,4 | 30077 | 6438 / 21,52 |
+| Full | A | 198,3 | 88,3 | 175,7 | 184,5 | 30056 | 6438 / 21,52 |
+| Full | B | 195,1 | 41,5 | 129,7 | 139,2 | 30072 | 6438 / 21,52 |
+| 16 GB | Kall | 85,9 | 695,5 | 893,3 | 908,1 | 15201 | 1769 / 5,91 |
+| 16 GB | A | 86,0 | 290,2 | 487,3 | 502,2 | 15291 | 1769 / 5,91 |
+| 16 GB | B | 88,5 | 120,8 | 316,0 | 329,1 | 15169 | 1769 / 5,91 |
+
+B gav tidigare synlig text i 24/24 par mot A. Frågorna ändrar sista delen av samma meddelande. Resultatet gäller denna typ av redigering. Kontrollera även växling över 128 token och mellan olika samtal innan aktivering som standard.

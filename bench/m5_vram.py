@@ -10,6 +10,10 @@ TAIL_QUESTIONS = Path(__file__).parent / 'measurements/m5-2026-12-21/codex-longt
 
 
 def tail_questions(short, medium=False):
+    if medium == 'anchordeep':
+        return TAIL_QUESTIONS.with_name('anchor-deep.json')
+    if medium == 'anchorchat':
+        return TAIL_QUESTIONS.with_name('anchor-chat.json')
     if medium == 'bonusmix':
         return TAIL_QUESTIONS.with_name('bonus-holdout.json')
     if medium:
@@ -55,7 +59,10 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, cha
         flags.extend(['--spec-fixed', '1'])
     if fixed or adaptive:
         flags.extend(['--copy-min', '0'])
-    if chat75 == 'shortanchor':
+    if chat75 in ('shortanchor','anchorchat','anchordeep'):
+        if label.endswith('-cold'):
+            for key in ('M5_REPEAT_CACHE','M5_APPEND_CACHE','M5_PREFIX_ANCHOR','M5_BRANCH_CACHE','M5_TWO_ANCHORS'):
+                env.pop(key,None)
         if label.endswith('-b'):
             env['M5_SHORT_ANCHOR'] = '1'
         return ['--expert-cache-gb', tail_budget(label)]
@@ -110,6 +117,7 @@ def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False
     if medium: title = 'Chatt 100 ord'
     if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus'): title = 'MTP till synlig text'
     if medium == 'bonusmix': title = 'Expertbonus fast MTP' if fixed else 'Expertbonus nya uppgifter'
+    if medium in ('anchorchat','anchordeep'): title = 'Korta prefix chatt'
     if medium == 'tailbonus': title = 'Expertbonus 348'
     if medium == 'taillayers': title = 'Expertcache per lager'
     if medium == 'tailfork': title = 'Experttid'
@@ -127,7 +135,29 @@ def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False
         print(f"Fas 3/5 {title} | Steg 3/4 HTTP {labels.index(label)*len(cases)+i}/{len(labels)*len(cases)}"
               f" | {label} {name} {u['completion_tokens']} token {u['tokens_per_second']} tok/s"
               f" first={r['first']:.1f} ms text={r['first_visible']} stop={r['finish']}", flush=True)
-        check_tail(r, name, fixed or adaptive or chat75, medium != "bonusmix")
+        if medium in ('anchorchat','anchordeep'):
+            check_anchor_chat(r,label,medium,name)
+        else:
+            check_tail(r, name, fixed or adaptive or chat75, medium != "bonusmix")
+
+
+def check_anchor_chat(r,label,medium,name):
+    u = r['usage']
+    n = u['prompt_tokens']
+    cached = u['prompt_tokens_details']['cached_tokens']
+    deep = medium == 'anchordeep'
+    expected = 0
+    if name != 'warm':
+        group = ('desk','train','shop').index(name[:-1])
+        lengths = (57,88,108) if deep else (50,73,98)
+        if n != lengths[group]:
+            raise ValueError(f'Changed prompt length {name} {n}')
+        if not label.endswith('-cold') and not name.endswith('0'):
+            expected = ((48,80,96) if deep and label.endswith('-b') else (32,64,64))[group]
+    if cached != expected:
+        raise ValueError(f'Unexpected short chat prefix {cached}/{n} for {name}, expected {expected}')
+    if r['channels']['text']['first'] != r['first_visible']:
+        raise ValueError('Wrong visible channel')
 
 
 def check_tail(r, name, short=False, grouped=True):
@@ -298,7 +328,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             flag = '--short-tail-75' if chat75 or long75 or medium or edge == 'tailswitch' else '--short-tail'
-            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix','shortanchor') else []):
+            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix','shortanchor','anchorchat','anchordeep') else []):
                 raise ValueError('Unexpected tail flag')
             if medium=='tailcost' and arm['flags'].count('--mtp-full-cost') != int(label.endswith('-b')):
                 raise ValueError('Unexpected MTP history cost flag')
@@ -317,6 +347,11 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     u=r['usage']
                     if u['prompt_tokens']!=size or u['prompt_tokens_details']['cached_tokens']!=(b if label.endswith('-b') else a):
                         raise ValueError('Short checkpoint mismatch')
+            elif medium in ('anchorchat','anchordeep'):
+                for r in results:
+                    check_anchor_chat(r,label,medium,r['case'])
+                    if r['case']!='warm' and (r['finish']!='stop' or r['first_visible'] is None):
+                        raise ValueError('Expected complete chat answers')
             elif sweep:
                 for r, (_, _, width) in zip(results, width_cases(edge)):
                     check_width(r, width)
@@ -343,7 +378,9 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     raise ValueError('Inconsistent counters at visible boundary')
                 out[-1].update(boundary=mid, rounds=e['rounds'], fetch_bytes=e['fetch']['fetch_bytes'],
                                visible_engine_ms=e['emitted'][mid['token']-1])
-            if medium in ('bonusmix','shortanchor'):
+            if medium in ('anchorchat','anchordeep'):
+                out[-1]['prompt_tokens']=u['prompt_tokens']
+            if medium in ('bonusmix','shortanchor','anchorchat','anchordeep'):
                 out[-1].update(rounds=e['rounds'],fetch_bytes=e['fetch']['fetch_bytes'])
             if medium in ('taillayers','tailbonus','bonusmix'):
                 active = medium in ('tailbonus','bonusmix') or json.loads((root/'manifest.json').read_text())['mode']=='tailbonuscheck'
