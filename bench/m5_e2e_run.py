@@ -33,11 +33,11 @@ def main():
     variant=options[0].lower() if options else 'standard'
     cache_loan=variant in ('extraloan','matchedextraloan')
     depth_pair = variant in ('matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedhistorychat')
-    combined_chat=depth_pair or variant in ('matchedslotchat','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8','matchedblocks','matchedblocksfixed')
+    combined_chat=depth_pair or variant in ('matchedslotchat','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8','matchedforkhistory','matchedblocks','matchedblocksfixed')
     if combined_chat:
-        if (depth_pair or variant in ('matchedslotchat','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8')) and mode.removesuffix('rev')!='widelimit':
+        if (depth_pair or variant in ('matchedslotchat','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8','matchedforkhistory')) and mode.removesuffix('rev')!='widelimit':
             raise ValueError('Slot chat comparison requires widelimit or widelimitrev')
-        if variant in ('matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8','matchedblocks','matchedblocksfixed') and mode.removesuffix('rev') not in ('wideturn','widelimit'):
+        if variant in ('matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8','matchedforkhistory','matchedblocks','matchedblocksfixed') and mode.removesuffix('rev') not in ('wideturn','widelimit'):
             raise ValueError('Fork and block tests need wideturn or widelimit')
         if mode.removesuffix('rev') not in ('branchchat','wideturn','widelimit'):
             raise ValueError('matchedChat needs a multi-turn chat workload')
@@ -108,7 +108,7 @@ def main():
         meta['history_low'] = 232
     if meta['profile_routes'] and not variant.startswith('matchedone384'):
         raise ValueError('Expert route profiling requires matchedOne384 or its reverse')
-    meta['profile_windows'] = mode == 'vram' and os.getenv('M5_PROFILE_WINDOWS') == '1'
+    meta['profile_windows'] = variant=='matchedforkhistory' or (mode == 'vram' and os.getenv('M5_PROFILE_WINDOWS') == '1')
     history_pair = variant.startswith('matchedslot384history')
     if history_pair and meta['profile_windows']:
         raise ValueError('History timing requires unprofiled runs')
@@ -238,8 +238,10 @@ def main():
                         elif depth_pair:
                             depth = variant[-1] if label.endswith('-b') else '1'
                             flags.extend(['--spec-fixed',depth,'--copy-min','0'])
-                    elif variant in ('matchedforkdepth','matchedforkgate','matchedforkfp8'):
-                        if variant=='matchedforkfp8':
+                    elif variant in ('matchedforkdepth','matchedforkgate','matchedforkfp8','matchedforkhistory'):
+                        if variant=='matchedforkhistory':
+                            environment.update(M5_VISIBLE_GATE='1', M5_PROFILE_WINDOWS='1')
+                        elif variant=='matchedforkfp8':
                             environment['M5_DRAFT_CHECK']='1'
                             if label.endswith('-b'):
                                 flags.append('--fp8-three')
@@ -250,6 +252,8 @@ def main():
                             flags.extend(['--spec-fixed','3' if label.endswith('-b') else '1','--copy-min','0'])
                         environment.update(M5_PROFILE_VISIBLE='1', M5_TIME_FORKS='1',
                                            M5_DECODE_BONUS='116' if label.startswith('16-') else '0')
+                        if variant=='matchedforkhistory' and label=='16-b':
+                            environment['M5_DECODE_BONUS']='232'
                     elif variant=='matchedforkslot':
                         # Instrument both sides. Full VRAM is the unchanged LRU control.
                         environment.update(M5_PROFILE_VISIBLE='1', M5_TIME_FORKS='1',

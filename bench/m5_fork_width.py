@@ -45,7 +45,7 @@ def widths(log, uid, row):
 def analyze(root):
     rows = json.loads((root / 'verified.json').read_text('utf8'))
     variant = json.loads((root / 'manifest.json').read_text('utf8'))['variant']
-    if variant not in ('matchedfork', 'matchedforkslot', 'matchedforkdepth', 'matchedforkgate', 'matchedforkfp8'):
+    if variant not in ('matchedfork', 'matchedforkslot', 'matchedforkdepth', 'matchedforkgate', 'matchedforkfp8', 'matchedforkhistory'):
         raise ValueError('Expected a timed chat comparison')
     if not rows:
         raise ValueError('Empty run')
@@ -63,7 +63,7 @@ def analyze(root):
             if req['request_sha'] != r['signature'][0] or req['wall'] != r['wall']:
                 raise ValueError(f'{arm}: different request')
             timed = variant != 'matchedfork' or arm.endswith('-b')
-            if ('width3' in r) != (variant == 'matchedforkgate' and arm.endswith('-b')):
+            if ('width3' in r) != (variant == 'matchedforkhistory' or (variant == 'matchedforkgate' and arm.endswith('-b'))):
                 raise ValueError(f'{arm}: missing or unexpected gate counters')
             if ('fork' in r) != timed:
                 raise ValueError(f'{arm}: missing or unexpected timing')

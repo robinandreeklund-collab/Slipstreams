@@ -706,6 +706,7 @@ struct Server5 {
                               e.exp_mode != 3 && e.spec_fixed < 0;
             m5::VisibleDraftGate policy;
             bool reported = false;
+            size_t visible_rounds = 0;
             const auto emit_profiled = [&](int t) {
                 const bool more = emit(t);
                 if (gate && !r.acc[1].empty()) {
@@ -717,6 +718,7 @@ struct Server5 {
                 }
                 if (trace_visible && !reported && !r.acc[1].empty()) {
                     reported = true;
+                    visible_rounds = e.sp_rec.size();
                     const auto mid = fetch_snapshot();
                     const auto bytes = (mid.card_fetches - before.card_fetches + mid.host_fetches - before.host_fetches)
                                        * (long long)m5::eBYTES;
@@ -814,20 +816,31 @@ struct Server5 {
                 struct Totals {
                     long long rounds = 0, words = 0, drafts = 0;
                     double batch = 0, proposal = 0, total = 0;
-                } bins[2][2][4] = {};
-                for (const auto &q : e.sp_rec) {
-                    auto &b = bins[q.copied][q.probe][q.n];
-                    ++b.rounds;
-                    b.words += q.k;
-                    b.drafts += q.drafts;
-                    b.batch += q.t[2];
-                    b.proposal += q.t[0] + q.t[1];
-                    b.total += q.t[7];
+                    double head = 0, history = 0;
+                    void add(const m5::Engine::SpRound &q) {
+                        ++rounds;
+                        words += q.k;
+                        drafts += q.drafts;
+                        batch += q.t[2];
+                        proposal += q.t[0] + q.t[1];
+                        head += q.t[3];
+                        history += q.t[5];
+                        total += q.t[7];
+                    }
+                } bins[2][2][4] = {}, early[2][2][4] = {};
+                // The first visible token can fall inside an already verified round.
+                for (size_t i = 0; i < e.sp_rec.size(); ++i) {
+                    const auto &q = e.sp_rec[i];
+                    bins[q.copied][q.probe][q.n].add(q);
+                    if (i < visible_rounds) early[q.copied][q.probe][q.n].add(q);
                 }
                 for (int c = 0; c < 2; ++c) for (int p = 0; p < 2; ++p) for (int n = 0; n < 4; ++n) {
                     const auto &b = bins[c][p][n];
                     if (b.rounds) fprintf(stderr, "[serve] %s: window-profile copy=%d probe=%d width=%d rounds=%lld words=%lld drafts=%lld batch_ms=%.4f proposal_ms=%.4f total_ms=%.4f\n",
                         job->id.c_str(), c, p, n + 1, b.rounds, b.words, b.drafts, b.batch, b.proposal, b.total);
+                    const auto &v = early[c][p][n];
+                    if (v.rounds) fprintf(stderr, "[serve] %s: visible-window copy=%d probe=%d width=%d rounds=%lld words=%lld drafts=%lld batch_ms=%.4f proposal_ms=%.4f head_ms=%.4f history_ms=%.4f total_ms=%.4f\n",
+                        job->id.c_str(), c, p, n + 1, v.rounds, v.words, v.drafts, v.batch, v.proposal, v.head, v.history, v.total);
                 }
             }
             double t[8] = {}; for (const auto &q : e.sp_rec) for (int c = 0; c < 8; ++c) t[c] += q.t[c]; const double R = (double)std::max<size_t>(e.sp_rec.size(), 1);

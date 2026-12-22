@@ -2159,3 +2159,38 @@ ordningarna matchade tidigare referens i 88/88 anrop. Vid 16 GB gick
 totaltiden från 87,09 till 86,48 s och första text från 3 527 till
 3 512 ms. Kontrollarmarna med oförändrad full budget skilde mer
 (47,49 mot 46,63 s). Ingen säker vinst för prosa eller Python.
+
+### Var går tiden före första synliga texten? 22 december 17.58
+
+Kör `-VramVariant matchedForkHistory` med `widelimit` och
+`widelimitrev`. Samma cacheval och MTP-väljare som matchedHistoryChat.
+Båda armarna profileras. Vid första synliga text sparas antalet redan
+verifierade rundor. Efter svaret summerar servern deras befintliga
+tider per bredd, kopiering och provrunda. Inga nya GPU-synkroniseringar
+behövs för denna uppdelning. `m5_visible_split.py` kontrollerar
+rundor, kopieringar och antal godkända positioner mot gränsen.
+En runda kan även omfatta någon position efter första synliga token.
+
+88/88 signaturer för orderchatt och 88/88 i den separata lokala
+kontrollen med prosa och Python matchade tidigare referenser, inklusive
+uppvärmning. Tabellen gäller B, med historik vid 16 GB och LRU vid
+full budget. Summor i sekunder över 20 mätta svar per rad. Kolumnen
+för verifiering ingår i genereringstiden. Väntan på experter är ett
+övre estimat inom verifieringen och ska inte adderas separat.
+
+| Uppgift | Budget | Till första motortoken | Generering därifrån till synlig text | Varav verifiering | Varav expertväntan | Till första synliga text, klient |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Prosa och Python | 16 GB | 15,08 | 55,45 | 48,46 | 14,98 | 70,76 |
+| Prosa och Python | Full | 7,64 | 32,14 | 25,60 | 1,29 | 40,01 |
+| Orderchatt | 16 GB | 7,29 | 14,76 | 12,80 | 4,04 | 22,27 |
+| Orderchatt | Full | 3,87 | 9,38 | 7,66 | 0,62 | 13,48 |
+
+Före synlig text i prosa och Python vid 16 GB var alla 106
+MTP-rundor med tre förslag tvingade prov. De tog 3,35 s för 209
+godkända positioner inklusive ankare. Samtidigt skapade motorn
+1 267 utkast i rundor där bara ankaret verifierades. I orderchatten
+var 27 av 31 breda MTP-rundor tvingade prov. När ett förslag
+verifierades utanför provrundor i orderchatten godkändes 646 av 674.
+Detta är ett selekterat urval. Nästa jämförelse bör pröva glesare
+breda prov före första text, med oförändrad kalibrering och
+kontroll av eventuella förluster efter första text.
