@@ -65,7 +65,14 @@ __global__ void expand_bf16(const unsigned short *src, float *dst, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) dst[i] = __uint_as_float(unsigned(src[i]) << 16);
 }
-Tensor Encoder::weight(const string &key) { return loader(key); }
+Tensor Encoder::weight(const string &key) {
+    auto packed = loader(key);
+    Tensor weight(packed.rows, packed.cols, stream);
+    expand_bf16<<<(weight.size()+255)/256,256,0,stream>>>(
+        (const unsigned short*)packed.buffer.data(),weight.data(),int(weight.size()));
+    check(cudaGetLastError());
+    return weight;
+}
 
 struct Model {
     Encoder engine;
@@ -97,7 +104,7 @@ struct Model {
         engine.loader = [this](const string &name){ return load(name); };
     }
     ~Model() { cudaStreamSynchronize(engine.stream); }
-    Tensor load(const string &name) {
+    PackedMatrix load(const string &name) {
         auto it = files.find(name);
         if (it == files.end()) throw runtime_error("missing tensor " + name);
         const auto &file = it->second;
@@ -120,7 +127,6 @@ struct Model {
         if (b < a || b-a != 2*count || b > shard.bytes-shard.start)
             throw runtime_error("invalid tensor bounds");
         int rows = shape.size()==1 ? 1 : int(number(shape[0]));
-        Tensor weight(rows,int(count/rows),engine.stream);
         Tensor staging;
         auto found = resident.find(name);
         if (found != resident.end()) {
@@ -133,10 +139,7 @@ struct Model {
                 remaining -= staging.size()*4;
             }
         }
-        expand_bf16<<<(count+255)/256,256,0,engine.stream>>>(
-            (const unsigned short*)staging.data(),weight.data(),int(count));
-        check(cudaGetLastError());
-        return weight;
+        return {staging, rows, int(count/rows)};
     }
     void encode(const string &uri, uint32_t *header, std::vector<float> &rows) {
         for (auto it=recent.begin(); it!=recent.end(); ++it) {

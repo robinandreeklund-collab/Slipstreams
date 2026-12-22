@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cuda_runtime.h>
+#include <cuda_bf16.h>
+#include <cstdlib>
 #include <cublas_v2.h>
 #include <math_constants.h>
 #include <cmath>
@@ -133,17 +135,33 @@ inline unsigned blocks_for(size_t count) {
     return static_cast<unsigned>(blocks > 65535 ? 65535 : blocks);
 }
 
+// Original checkpoint bytes stay packed until the GEMM consumes them.
+struct PackedMatrix {
+    Tensor buffer;
+    int rows, cols;
+};
+
+static __global__ void cast_bf16(const float *src, __nv_bfloat16 *dst, size_t count) {
+    for (size_t i = size_t(blockIdx.x)*blockDim.x + threadIdx.x; i < count;
+         i += size_t(gridDim.x)*blockDim.x)
+        dst[i] = __float2bfloat16_rn(src[i]);
+}
+
 struct Encoder {
     cudaStream_t stream = nullptr;
     cublasHandle_t blas = nullptr;
-    std::function<Tensor(const std::string&)> loader;
+    std::function<PackedMatrix(const std::string&)> loader;
+    const bool bf16 = [] {
+        const char *mode = std::getenv("SLIP_VISION_BF16");
+        return mode && std::string(mode) == "1";
+    }();
 
     Encoder() {
         check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
         try {
             check(cublasCreate(&blas));
             check(cublasSetStream(blas, stream));
-            check(cublasSetMathMode(blas, CUBLAS_PEDANTIC_MATH));
+            check(cublasSetMathMode(blas, bf16 ? CUBLAS_DEFAULT_MATH : CUBLAS_PEDANTIC_MATH));
         } catch (...) {
             if (blas) cublasDestroy(blas);
             cudaStreamDestroy(stream);
@@ -162,21 +180,36 @@ struct Encoder {
     Tensor weight(const std::string& key);
 
     Tensor linear(const Tensor& x, const std::string& fullkey, const std::string& biaskey = "") {
-        Tensor w = weight(fullkey);
-        if (!x.data() || !w.data() || x.d != w.d)
+        PackedMatrix packed{};
+        Tensor w;
+        if (bf16) packed = loader(fullkey);
+        else w = weight(fullkey);
+        const int rows = bf16 ? packed.rows : w.n;
+        const int cols = bf16 ? packed.cols : w.d;
+        if (!x.data() || x.d != cols || rows <= 0)
             throw std::runtime_error("vision: incompatible linear weight " + fullkey);
         Tensor b;
         if (!biaskey.empty()) {
             b = weight(biaskey);
-            if (!b.data() || b.size() != size_t(w.n))
+            if (!b.data() || b.size() != size_t(rows))
                 throw std::runtime_error("vision: incompatible linear bias " + biaskey);
         }
-        Tensor y(x.n, w.n, stream);
+        Tensor y(x.n, rows, stream);
         float alpha = 1.0f, beta = 0.0f;
         // Row-major y = x * w^T, interpreted as column-major y^T = w * x^T.
-        check(cublasSgemm(blas, CUBLAS_OP_T, CUBLAS_OP_N, w.n, x.n, x.d,
-                          &alpha, w.data(), w.d, x.data(), x.d,
-                          &beta, y.data(), y.d));
+        if (bf16) {
+            Tensor input(1, int((x.size()+1)/2), stream);
+            cast_bf16<<<blocks_for(x.size()), 256, 0, stream>>>(
+                x.data(), reinterpret_cast<__nv_bfloat16*>(input.data()), x.size());
+            check(cudaGetLastError());
+            check(cublasGemmEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, rows, x.n, cols,
+                               &alpha, packed.buffer.data(), CUDA_R_16BF, cols,
+                               input.data(), CUDA_R_16BF, cols, &beta, y.data(), CUDA_R_32F,
+                               rows, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
+        } else {
+            check(cublasSgemm(blas, CUBLAS_OP_T, CUBLAS_OP_N, rows, x.n, cols,
+                              &alpha, w.data(), cols, x.data(), cols, &beta, y.data(), rows));
+        }
         if (b.data()) {
             bias_kernel<<<blocks_for(y.size()), 256, 0, stream>>>(y.data(), b.data(), y.size(), y.d);
             check(cudaGetLastError());

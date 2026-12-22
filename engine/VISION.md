@@ -47,6 +47,23 @@ python tools/vision_parity.py engine/parity.exe q4 path/to/qwen4
 python tools/vision_parity.py engine/parity.exe m5 path/to/release
 ```
 
+### Experimental BF16 linear layers
+
+Set `$env:SLIP_VISION_BF16 = "1"` before launching a native server to test mixed-precision image encoding. Leave it unset or use `"0"` for FP32. The option feeds packed BF16 checkpoint matrices directly to cuBLAS and rounds input activations to BF16 for each linear layer. Accumulation, outputs, bias, attention and residual arithmetic remain FP32. This differs from running the entire PyTorch encoder in BF16. The language engine is unchanged.
+
+Run the parity probe above with `--report-bf16` to validate FP32 and then measure mixed-precision drift against the same reference. FP32 always uses the original strict tolerance. The additional diagnostic checks shapes and finite output and reports relative L2 distance without certifying mixed-precision equivalence. Across four synthetic PNGs, distances were 0.021–0.041 for Qwen4 and 0.025–0.136 for Mistral. Use the default FP32 path for fidelity-sensitive work.
+
+Median encoder milliseconds on the RTX 5090 for the 448 x 336 patterned fixture with projected-result reuse disabled. Each weight budget used fresh processes in FP32, BF16, BF16, FP32 order, three measured calls per process after warm-up. These numbers exclude language prefill and generation.
+
+| Encoder | BF16 weight cache | FP32 | Mixed |
+| --- | ---: | ---: | ---: |
+| Qwen4 | 0 MiB | 74.3 | 64.9 |
+| Qwen4 | 4096 MiB | 26.9 | 17.6 |
+| Mistral 5 Nano | 0 MiB | 243.7 | 206.0 |
+| Mistral 5 Nano | 4096 MiB | 69.8 | 31.5 |
+
+With mixed precision, Mistral passed the 14 HTTP checks and 15 varied streams in both memory profiles. The smaller profile used 256-position image batches and peaked at 12760 MiB including the desktop. Qwen4 passed 28 of 29 checks. The 448-pixel OCR case still produced 633 for 683, as in native FP32. The BF16 Python launcher answered that fixture correctly. The mixed mode remains opt-in.
+
 ## Optional Python reference build and launch
 
 Follow the [text build instructions](../README.md#build-from-source) to prepare the packs. Keep the matching original checkpoints including the model index, configuration, processor files and visual shards. A text pack alone cannot process images.
