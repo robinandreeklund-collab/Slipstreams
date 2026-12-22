@@ -32,7 +32,7 @@ $dims = (Get-Content packed-m5/m5-dims.txt -TotalCount 1) -split '\s+'
 nvcc -O3 -std=c++17 -gencode "arch=compute_120a,code=sm_120a" -fmad=false -DM5_FLOAT_SUMS @dims -I engine -o engine/native-m5.exe engine/serve_m5.cu @vision
 $env:SLIP_VISION_WEIGHTS = (Resolve-Path path/to/release).Path
 $env:M5_UI_DIR = (Resolve-Path ui).Path
-& engine/native-m5.exe packed-m5 8213 --use-fixed --spec --expert-cache-gb 4.5
+& engine/native-m5.exe packed-m5 8213 --use-fixed --spec --expert-cache-gb 4.5 --vision-batch-max 256
 ```
 
 - Vision initializes on the first image. Set `SLIP_VISION_WEIGHTS` to a trusted local checkpoint directory before launch. The fixed architectures match the two checkpoints above. An incompatible checkpoint can fail on the first request.
@@ -168,6 +168,23 @@ For Mistral, `--vision-batch-max 256` allows up to 256 prompt positions per batc
 On the RTX 5090 with 4.5 GB of expert storage, streamed image weights and a 4096-token context, four fresh servers ran in order 128, 256, 256, 128. Each ran `tools/vision_latency.py` followed by `tools/vision_check.py --ocr` without timing instrumentation. For new 448 x 448 solid images (300 prompt tokens), median time to visible content across six requests per setting fell from 1665 to 1517 ms. The two 128 runs had medians of 1664 and 1665 ms, the two 256 runs 1518 and 1512 ms. Peak sampled total GPU usage increased from 12631 to 12744 MiB. A separate instrumented comparison using the global batch limit measured median expert payloads of 34.83 and 27.59 GB. The 138-token inputs never enter a 256-position batch. These measurements do not establish an advantage on arbitrary photographs or a physical 16 GB card.
 
 With 14 GB of expert storage and a 4096 MiB vision weight cache, the same 448-pixel test measured 1044 ms at 128 and 1055 ms at 256 (three requests each). Keep the default for this profile. All six runs passed the stream and HTTP checks, including text controls before and after the image questions.
+
+#### Mixed image validation
+
+Run `python tools/vision_latency.py 8213 --varied` with Windows Arial installed. This suite checks streamed text before and after the image sequence, a warm-up, colored shapes on grid backgrounds, three printed numbers, three two-image prompts and the same pairs in reverse order. A wrong answer fails the suite even when later cases succeed. Reversed pairs exercise the encoder cache while requiring a fresh language read because image order changes.
+
+On the same RTX 5090, all 90 Mistral checks passed across six fresh server runs. Values below are medians to first visible answer content in milliseconds. Each low-memory setting has six samples per column in 128/256/256/128 run order. Each 14 GB setting has three samples per column in 128/256 order. All fixtures are synthetic 448 x 448 PNGs except the warm-up.
+
+| Expert storage | Visual limit | Shapes | Digits | Two fresh images | Reversed pair |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4.5 GB | 128 | 1816 | 1813 | 3353 | 2852 |
+| 4.5 GB | 256 | 1617 | 1601 | 2960 | 2447 |
+| 14 GB | 128 | 1218 | 1253 | 2241 | 2066 |
+| 14 GB | 256 | 1176 | 1167 | 2388 | 2220 |
+
+The smaller profile peaked at 12759 MiB with the wider batch. Its example uses 256. The 14 GB profile keeps 128 because two-image requests became slower at 256. The engine default is unchanged.
+
+Qwen4 limitation on this suite: the 448 x 448 Arial fixture containing 683 was read as 633 with both native prefill modes and with the FP32 Python reference. The BF16 Python launcher read it correctly. All other cases passed in these runs. This difference merits precision testing before changing encoder arithmetic. It does not show that BF16 is generally more accurate.
 
 ### Profiling Mistral expert transfers
 
