@@ -674,3 +674,22 @@ Kör `-Mode widecheck -Binary <sökväg>`. B använder `M5_WIDE_APPEND16=1` med 
 | 16 GB | B | 78,1 | 131,2 | 539,8 | 15088 | 1769 / 5,91 |
 
 Med 4096 sparade token kom första data efter 540,9 → 68,0 ms med full budget och 1445,2 → 124,7 ms vid 16 GB. Tillvalet behöver fler längder, kedjade tillägg, ändrade prefix och adaptiv MTP före bredare användning.
+
+### Kedjade tillägg i hela grupper
+
+`-Mode widechain` prövar fast MTP med utkastkontroll. `-Mode wideauto` kör standardinställningarna i omvänd ordning. A läser om frågan. B använder `M5_WIDE_APPEND=1` tillsammans med upprepnings- och tilläggscache. Tidigare och ny längd måste vara delbara med åtta, prefixets token måste stämma exakt och tillägget måste vara 8–256 token. Tillvalet är av som standard.
+
+Båda serierna gav 84/84 godkända HTTP-anrop. Samma indata, första logiter, utdata-ID och svarskanaler i båda serierna. Även utkastkontrollen matchade inom fast MTP. Varje kedja började vid 384 eller 4096 token och växte med 8, 24, 64, 128 och 256. Efter ett ändrat prefix och sedan tillägg på 7 och 1 läste motorn om frågan alla tre gångerna. Nästa 16 token gav cacheträff igen.
+
+Tabellen visar medel för de tolv möjliga träffarna per variant, 32 genererade token per anrop. Första data avser HTTP-strömmen och kan inkludera resonemang. Toppminne gäller hela körningen. Båda profilerna kördes på samma RTX 5090. 16 GB är en total minnesgräns på 16384 MiB. Varje fall mättes en gång per variant. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/wide-chain.json).
+
+| MTP | Budget | Läge | Token/s | Första data ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---|---:|---:|---:|---:|---|
+| Fast | Full | A | 143,0 | 448,4 | 665,9 | 30059 | 6438 / 21,52 |
+| Fast | Full | B | 144,4 | 134,5 | 349,9 | 30058 | 6438 / 21,52 |
+| Fast | 16 GB | A | 77,7 | 1016,0 | 1417,5 | 15187 | 1769 / 5,91 |
+| Fast | 16 GB | B | 77,8 | 266,6 | 667,0 | 15179 | 1769 / 5,91 |
+| Adaptiv | Full | A | 147,8 | 445,2 | 655,6 | 29945 | 6438 / 21,52 |
+| Adaptiv | Full | B | 172,3 | 137,1 | 320,7 | 29948 | 6438 / 21,52 |
+| Adaptiv | 16 GB | A | 79,4 | 1013,4 | 1404,5 | 15096 | 1769 / 5,91 |
+| Adaptiv | 16 GB | B | 78,0 | 268,7 | 666,9 | 15202 | 1769 / 5,91 |

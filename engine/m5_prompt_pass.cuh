@@ -238,12 +238,13 @@ struct LongRead {
         }
     }
     // Single aligned suffix only. The caller has restored a wide prefix.
-    bool append_spec16(const std::vector<int> &ids, int way) {
+    bool append_spec_aligned(const std::vector<int> &ids, int way) {
         const int start = e.n_seen;
-        if (start <= 0 || whole(start) != start || ids.size() != (size_t)start + 16 ||
-            also.empty() || !open(16, start + 16)) return false;
+        const int added = (int)ids.size() - start;
+        if (start <= 0 || whole(start) != start || added < 8 || added > 256 || whole(added) != added ||
+            also.empty() || !open(added, start + added)) return false;
         last_rows = [&](const uint16_t *rows, int p0, int P) { mtp_keys(rows, p0-1, P, -1, true); };
-        piece(ids.data()+start, 16, false, nullptr);
+        piece(ids.data()+start, added, false, nullptr);
         close(way); last_rows = nullptr;
         if (e.card_on) e.places_side(true);
         CK(cudaMemcpyAsync(e.mstate, e.hf, nD * sizeof(float), cudaMemcpyDeviceToDevice, e.sm));

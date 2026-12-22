@@ -64,6 +64,8 @@ struct Server5 {
     // the last trunk state for the drafter, and the first-token logits need separate storage.
     struct RepeatCache {
         bool wide = false;
+        const bool append_groups = getenv("M5_WIDE_APPEND") && !strcmp(getenv("M5_WIDE_APPEND"), "1");
+        const bool append16 = getenv("M5_WIDE_APPEND16") && !strcmp(getenv("M5_WIDE_APPEND16"), "1");
         bool enabled = false, append_enabled = false, anchor_enabled = false, branch_enabled = false;
         std::vector<int> ids, widths;
         std::vector<float> logits;
@@ -494,11 +496,12 @@ struct Server5 {
             const bool early = !repeat && short_prompt && !full_append && !anchor_append && repeat_cache.can_use_early(e, job->prompt);
             bool wide_append = false;
             if (!repeat && !short_prompt && repeat_cache.append_enabled && repeat_cache.wide &&
-                length == repeat_cache.ids.size()+16 && repeat_cache.prefix_of(job->prompt) &&
-                getenv("M5_WIDE_APPEND16") && !strcmp(getenv("M5_WIDE_APPEND16"), "1")) {
+                ((repeat_cache.append_groups && length % 8 == 0 && length <= repeat_cache.ids.size()+256) ||
+                 (repeat_cache.append16 && length == repeat_cache.ids.size()+16)) &&
+                repeat_cache.prefix_of(job->prompt)) {
                 repeat_cache.restore(e);
                 const int start = e.n_seen;
-                wide_append = lr->append_spec16(job->prompt, long_way);
+                wide_append = lr->append_spec_aligned(job->prompt, long_way);
                 if (wide_append) {
                     e.logits_host = true;
                     r.cached_tokens = start;

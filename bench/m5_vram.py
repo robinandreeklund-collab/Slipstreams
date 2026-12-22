@@ -59,7 +59,13 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, cha
         flags.extend(['--spec-fixed', '1'])
     if fixed or adaptive:
         flags.extend(['--copy-min', '0'])
-    if chat75 in ('shortanchor','anchorcross','longedit','widecheck','anchorchat','anchordeep'):
+    if chat75 in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','anchorchat','anchordeep'):
+        if chat75 in ('widechain','wideauto'):
+            if fixed:
+                env['M5_DRAFT_CHECK']='1'
+            if label.endswith('-b'):
+                env['M5_WIDE_APPEND']='1'
+            return ['--expert-cache-gb', tail_budget(label)]
         if chat75 == 'widecheck':
             env['M5_DRAFT_CHECK']='1'
             if label.endswith('-b'):
@@ -210,6 +216,20 @@ def width_cases(edge=False):
 
 
 def anchor_cases(mode='shortanchor'):
+    if mode in ('widechain','wideauto'):
+        yield 'warm', 700, 25, 0, 0, 0
+        for start,n in ((1200,384),(6800,4096)):
+            yield f'seed{n}',start,n,0,0,0
+            pos = n
+            for width in (8,24,64,128,256):
+                yield f'add{n}-{width}',start,pos+width,pos,0,pos
+                pos += width
+            yield f'edit{n}',start,pos+16,pos-1,0,0
+            pos += 16
+            yield f'odd{n}',start,pos+7,pos,0,0
+            yield f'align{n}',start,pos+8,pos+7,0,0
+            yield f'resume{n}',start,pos+24,pos+8,0,pos+8
+        return
     if mode in ('longedit','widecheck'):
         yield 'warm', 700, 25, 0, 0, 0
         yield 'seed383', 1800, 383, 0, 0, 0
@@ -274,7 +294,7 @@ def expected_anchor(label,a,b):
 
 def run_anchor(root, source, label, api, labels, mode='shortanchor'):
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
-    title = 'Fas 4/5 Redigering' if mode in ('longedit','widecheck') else 'Fas 3/5 Korta prefix'
+    title = 'Fas 4/5 Redigering' if mode in ('longedit','widecheck','widechain','wideauto') else 'Fas 3/5 Korta prefix'
     cases = list(anchor_cases(mode))
     saved = None
     prompt = []
@@ -374,7 +394,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
         results=rows(label+'.jsonl')
         if tail:
             check_capacity(log, label)
-            if medium in ('shortanchor','anchorcross','longedit','widecheck'):
+            if medium in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto'):
                 names = [c[0] for c in anchor_cases(medium)]
             elif sweep:
                 names = [name for name, _, _ in width_cases(edge)]
@@ -383,7 +403,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             flag = '--short-tail-75' if chat75 or long75 or medium or edge == 'tailswitch' else '--short-tail'
-            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix','shortanchor','anchorcross','longedit','widecheck','anchorchat','anchordeep') else []):
+            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix','shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','anchorchat','anchordeep') else []):
                 raise ValueError('Unexpected tail flag')
             if medium=='tailcost' and arm['flags'].count('--mtp-full-cost') != int(label.endswith('-b')):
                 raise ValueError('Unexpected MTP history cost flag')
@@ -397,7 +417,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if medium == 'bonusmix' and arm['flags'][-4:] != ['--spec-fixed','1','--copy-min','0']:
                     raise ValueError('Expected fixed one-draft schedule without copying')
                 check_windows(log, label, results, window_refs)
-            if medium in ('shortanchor','anchorcross','longedit','widecheck'):
+            if medium in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto'):
                 for r, (_,_,size,_,a,b) in zip(results,anchor_cases(medium)):
                     u=r['usage']
                     if u['prompt_tokens']!=size or u['prompt_tokens_details']['cached_tokens']!=expected_anchor(label,a,b):
@@ -433,14 +453,14 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     raise ValueError('Inconsistent counters at visible boundary')
                 out[-1].update(boundary=mid, rounds=e['rounds'], fetch_bytes=e['fetch']['fetch_bytes'],
                                visible_engine_ms=e['emitted'][mid['token']-1])
-            if medium == 'widecheck':
+            if medium in ('widecheck','widechain'):
                 drafts = re.findall(r'\[serve\] '+re.escape(r['id'])+r': draft-check: ([0-9a-f]{16}) drafts=(\d+)',log)
                 if len(drafts)!=1 or int(drafts[0][1])<=0 or draft_refs.setdefault(r['case'],drafts[0])!=drafts[0]:
                     raise ValueError(f"Different draft decisions {label} {r['case']}")
                 out[-1]['draft']=drafts[0]
             if medium in ('anchorchat','anchordeep'):
                 out[-1]['prompt_tokens']=u['prompt_tokens']
-            if medium in ('bonusmix','shortanchor','anchorcross','longedit','widecheck','anchorchat','anchordeep'):
+            if medium in ('bonusmix','shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','anchorchat','anchordeep'):
                 out[-1].update(rounds=e['rounds'],fetch_bytes=e['fetch']['fetch_bytes'])
             if medium in ('taillayers','tailbonus','bonusmix'):
                 active = medium in ('tailbonus','bonusmix') or json.loads((root/'manifest.json').read_text())['mode']=='tailbonuscheck'
