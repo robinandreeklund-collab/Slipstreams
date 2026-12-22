@@ -2061,3 +2061,24 @@ med hämtning i A. Hela den delade expertens intervall krympte inte.
 Vid full budget överlappade bara 12,5 % och intervallet krympte med
 145 ms. Fokusera vid 16 GB på hämtade byte och väntan på den routade
 grenen. Vid full budget är matrisprodukterna fortsatt relevanta.
+
+### Längre experthistorik vid 16 GB, lokal simulering
+
+`m5_route_compare.py` redovisar också `history232`. Samma regel som
+`history`, med ett avdrag per 232 placeringssteg i stället för 174.
+Historiken följer experten även efter utbyte. Körningen på de två
+tidigare matchedOne384-spåren reproducerade GPU:ns referensplacering
+inklusive uppvärmning. Tabellen utesluter uppvärmning. Varje rad
+omfattar sex fall med både adaptiv och fast MTP.
+
+| Ursprungligt spår | Budget | slot | history | history232 |
+| --- | --- | ---: | ---: | ---: |
+| 14.18 | 16 GB | 462 693 | 457 733 | 451 475 |
+| 14.23 | 16 GB | 462 743 | 459 224 | 448 727 |
+| 14.18 | Full | 86 620 | 87 178 | 87 106 |
+| 14.23 | Full | 86 602 | 87 124 | 87 034 |
+
+Vid 16 GB sjönk hämtningarna mot slot i 24 av 24 jämförelser,
+sammanlagt 2,7 %. Vid full budget blev summan sämre. Parametrarna
+valdes på dessa spår, som återanvänder samma frågor. Detta är ett
+urval inför nya GPU-test och säger inget om faktisk tidsvinst.

@@ -30,7 +30,8 @@ def compare(root):
             yield dict(arm=arm, case=row['case'], lru=baseline,
                        single_hit=simulate(*args, bonus=348)['loads'],
                        slot=slot,
-                       history=simulate(*args, policy='history')['loads'])
+                       history=simulate(*args, policy='history')['loads'],
+                       history232=simulate(*args, policy='history232')['loads'])
 
 
 if __name__ == '__main__':

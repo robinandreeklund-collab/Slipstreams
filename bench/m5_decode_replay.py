@@ -19,12 +19,13 @@ def simulate(start, end, expected, bonus=0, gpu_bonus=0, policy=None, gpu_policy
     # Mark all hits before selecting victims. CUDA sorts simultaneous misses
     # by expert ID and breaks ties between timestamps by physical slot.
     clock, initial, stamps, empty = start
-    if policy not in (None, 'slot', 'history') or (policy and bonus):
+    if policy not in (None, 'slot', 'history', 'history232') or (policy and bonus):
         raise ValueError('Choose a single eviction policy')
     owner, used = initial.copy(), stamps.copy()
     if policy == 'slot':
         hits = [0] * len(initial)
-    elif policy == 'history':
+    elif policy in ('history', 'history232'):
+        decay = 232 if policy == 'history232' else 174
         last = [-10**9] * (29 * 512)
         count = [0] * len(last)
         for expert, timestamp in zip(initial, stamps):
@@ -82,11 +83,11 @@ def simulate(start, end, expected, bonus=0, gpu_bonus=0, policy=None, gpu_policy
             # Score a distinct expert once per batch, even for repeated rows.
             if policy == 'slot':
                 extra = 116 * hits[i]
-            elif policy == 'history':
+            elif policy in ('history', 'history232'):
                 expert = owner[i]
                 age = clock - last[expert]
                 last[expert] = clock
-                count[expert] = min(6, max(0, count[expert] - age // 174) + 1)
+                count[expert] = min(6, max(0, count[expert] - age // decay) + 1)
                 extra = 116 * min(4, count[expert] - 1)
             used[i] = clock
             version[i] = serial
