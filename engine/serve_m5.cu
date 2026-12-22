@@ -121,7 +121,58 @@ struct Server5 {
             memcpy(logits.data(), e.hlogits, logits.size() * sizeof(float));
             abucket = e.abucket; have_mask = e.have_mask; ids = prompt;
         }
-        void invalidate() { branch_pos = 0; wide = wide_anchor = false; early_valid = false; ids.clear(); widths.clear(); anchor_pos = anchor_width_count = 0; }
+        // Token IDs alone cannot distinguish images. A visual snapshot owns
+        // the same buffers as the text cache, with a separate key and lifetime.
+        ImageRows visual_key;
+        bool same_visual(const ImageRows &v) const {
+            if (v.empty() || v.grids.size() != visual_key.grids.size()) return false;
+            for (size_t i = 0; i < v.grids.size(); ++i) {
+                auto a = v.grids[i], b = visual_key.grids[i];
+                if (a.start != b.start || a.h != b.h || a.w != b.w || a.offset != b.offset) return false;
+            }
+            return v.rows == visual_key.rows;
+        }
+        int read_image(m5::Engine &e, const std::vector<int> &prompt, const ImageRows &v) {
+            const bool same = same_visual(v);
+            if (same && matches(prompt)) {
+                restore(e);
+                return (int)ids.size();
+            }
+            // Reuse a complete batch only if cold execution would make the
+            // same cuts. Nothing in the draft model is queried on this path.
+            size_t start = 0;
+            if (same && anchor_pos && anchor_pos < prompt.size() && anchor_pos <= ids.size() &&
+                std::equal(ids.begin(), ids.begin()+anchor_pos, prompt.begin()) &&
+                schedule_matches(e, prompt, anchor_width_count, anchor_pos)) {
+                restore_anchor(e);
+                start = anchor_pos;
+                ids.clear();
+            } else {
+                invalidate();
+                visual_key = v;
+            }
+            const auto &last = v.grids.back();
+            const size_t end = last.start + last.h * (last.w + 1);
+            size_t target = 0;
+            if (anchor_enabled) {
+                for (size_t pos = start; pos < end;) {
+                    int width = e.batch_width_at(prompt.size()-pos, (int)pos);
+                    if (!width || pos+width > end || pos+width >= prompt.size()) break;
+                    pos += width; target = pos;
+                }
+            }
+            for (size_t i = start; i < prompt.size();) {
+                int width = e.batch_width(prompt.size()-i);
+                if (width) e.step_batch(prompt.data()+i, width, false, i+width == prompt.size());
+                else { e.step(prompt[i], i+1 == prompt.size()); width = 1; }
+                i += width;
+                widths.push_back(width);
+                if (i == target) capture_anchor(e, e.mstate);
+            }
+            capture(e, prompt);
+            return (int)start;
+        }
+        void invalidate() { visual_key = {}; branch_pos = 0; wide = wide_anchor = false; early_valid = false; ids.clear(); widths.clear(); anchor_pos = anchor_width_count = 0; }
         bool matches(const std::vector<int> &prompt) const { return !ids.empty() && ids == prompt; }
         bool prefix_of(const std::vector<int> &prompt) const {
             return !ids.empty() && ids.size() < prompt.size() && std::equal(ids.begin(), ids.end(), prompt.begin());
@@ -477,7 +528,9 @@ struct Server5 {
         if (lr) lr->refill.stop(e); e.reset();
         if (r.stamps) r.reset_done = clk::now();
         const bool image = !job->images.empty();
-        if (image && repeat_cache.enabled) repeat_cache.invalidate();
+        const bool cache_image = image && repeat_cache.enabled && job->prompt.size() <= m5::aTOPK &&
+            !getenv("SLIP_VISION_NO_CACHE") && !getenv("SLIP_VISION_NO_REUSE");
+        if (!cache_image && (image || !repeat_cache.visual_key.empty())) repeat_cache.invalidate();
         if (spec && !image) {
             e.spec_reset(); e.pick_c = C;
             const bool short_prompt = !lr || (int)job->prompt.size() < long_from;
@@ -720,8 +773,12 @@ struct Server5 {
                 // Visual prompts bypass token-only KV reuse and the text-only long reader.
                 e.visual = &job->images;
                 e.visual_row = [](const void *p, int pos) { return static_cast<const ImageRows *>(p)->m5_row(pos); };
-                e.forward(job->prompt, "", false);
+                e.short_tail = false;
+                if (cache_image) r.cached_tokens = repeat_cache.read_image(e, job->prompt, job->images);
+                else e.forward(job->prompt, "", false);
                 e.visual = nullptr;
+                if (r.stamps) r.read_done = r.checks_done = clk::now();
+                if (job->cancelled) { repeat_cache.invalidate(); return; }
             } else if (!read_long(job->prompt)) e.forward(job->prompt, "", false);   // --long-read (only without --spec)
             int t = draw_all(e.hlogits, sp, warm, (uint64_t)(e.n_seen + 1));
             while (emit(t)) {

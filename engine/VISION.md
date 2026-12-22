@@ -65,7 +65,7 @@ $env:ENGINE_CTX = "4096"
 python engine/vision_server.py --family q4 --weights path/to/qwen4 --device cuda -- engine/vision-q4.exe packed-q4 t4 1 8212
 ```
 
-Open [local Qwen chat](http://127.0.0.1:8212/). Text-only requests can still use the configured drafter. Image prompts use single-column prefill and preserve the original token IDs for the n-gram embedding. The image rows replace the image pad embeddings. Temporal, height and width rotary positions advance independently from physical KV offsets.
+Open [local Qwen chat](http://127.0.0.1:8212/). Text-only requests can still use the configured drafter. Image prompts use chunked prefill when enabled and preserve the original token IDs for the n-gram embedding. The image rows replace the image pad embeddings. Temporal, height and width rotary positions advance independently from physical KV offsets.
 
 ### Mistral 5 Nano
 
@@ -78,6 +78,23 @@ python engine/vision_server.py --family m5 --weights path/to/release --device cu
 ```
 
 Open [local Mistral chat](http://127.0.0.1:8213/). The example leaves space for the separate vision encoder on a 32 GB card. The 14 GB setting is for expert weights alone. Image rows use token 10 with row separators 12 and a final 13. Only the image rows replace the language embedding. These requests skip the long reader and speculative generation.
+
+## Language prefill and follow-up questions
+
+Qwen4 uses the existing mixed prompt reader for image inputs when chunking is enabled and the prompt fits the context. Both narrow and wide kernels use the physical column for KV storage and the merged image layout for rotary positions. Set `SLIP_VISION_STEPWISE=1` to return to single-column reading. Image requests never draft or use text-only snapshots.
+
+Mistral can reuse one visual prompt on the single-slot server. Enable the existing checkpoint buffers before launching with `--spec`:
+
+```powershell
+$env:M5_REPEAT_CACHE = "1"
+$env:M5_APPEND_CACHE = "1"
+$env:M5_PREFIX_ANCHOR = "1"
+$env:ENGINE_STAMPS = "1"
+```
+
+The repeat cache can restore the full prompt and its first-token logits. Prefix anchors can restore an earlier batch boundary for an edited question when the image precedes the edited text. Both require equal projected rows, image geometry and positions. Prefix restore additionally checks token IDs through the boundary and the cold batch schedule. A text request evicts the visual state. Changing or adding an image forces a fresh read. Requests longer than the indexer's top-k threshold bypass visual reuse. Image generation steps still run without speculative decoding. Set `SLIP_VISION_NO_REUSE=1` to bypass Mistral visual state reuse while keeping the encoder cache. `SLIP_VISION_NO_CACHE=1` disables both native projected-result caching and visual state reuse. With the Python launcher use both `--no-cache` and `SLIP_VISION_NO_REUSE=1` to disable both layers.
+
+Run `python tools/vision_latency.py 8212` against a fresh server, substituting the actual port. It reports milliseconds to the first streamed text or reasoning delta, first nonblank answer content and stream completion. The first request warms up the encoder. Each subsequent triplet uses a new solid color, repeats the same request and edits the question with the image fixed. The next color uses identical image dimensions and the original question. Use the server's `ENGINE_STAMPS=1` log to separate template processing (including image encoding) from the language engine. Mistral logs the number of restored tokens in `cached=`.
 
 ## API and tests
 
@@ -106,7 +123,7 @@ with urllib.request.urlopen(req, timeout=120) as response:
 
 The GPU smoke suite on one RTX 5090 verified solid colors, square-canvas shapes, ordered pairs, two large printed numbers, streaming and a follow-up, text before and after images, and invalid input handling on both models. An earlier Qwen4 test identified a circle on a rectangular canvas as an oval. These small fixtures do not establish general OCR, document or photo accuracy.
 
-## Local validation on one RTX 5090
+## Original encoder validation on one RTX 5090 (before chunked image prefill)
 
 For each family, four PNG fixtures (solid, patterned, transparent 32:1 and portrait) were compared with the FP32 PyTorch reference. Maximum relative L2 error was 0.000013 for Qwen4 and 0.000047 for Mistral. The ordinary Python CUDA launcher uses BF16 and its outputs can differ more. These checks cover projections, not generated answer equivalence.
 
@@ -128,3 +145,18 @@ The HTTP test used a single local slot, context 4096, Qwen4 with DFlash configur
 | Mistral native, 4.5 GB experts, streamed vision weights | 2249 | 1063 | 12769 |
 
 The smaller Mistral profile was monitored against 16384 MiB on the same RTX 5090. It has not been validated on a physical 16 GB device. The tested Qwen4 language pack exceeds that budget.
+
+## Streaming latency after language prefill changes
+
+One RTX 5090, context 4096, single slot, fresh server per run. The baseline was commit `d7c71e5`. The two standard profiles kept up to 4096 MiB of visual weights on the card. Mistral used 14 GB of experts, or 4.5 GB with streamed visual weights for the smaller profile. Both Mistral profiles enabled the repeat, append and anchor options. Qwen4 had DFlash attached for text. The table shows median milliseconds to the first nonblank answer content for three colors per cell after one warm-up, measured from the HTTP client. Each new image was followed by an exact repeat and a changed question. These small fixtures test specific paths. They cannot establish general latency or accuracy.
+
+| Model and size | New image before / after | Exact repeat before / after | Edited question before / after |
+| --- | ---: | ---: | ---: |
+| Qwen4 256 x 256 | 330 / 122 | 315 / 106 | 341 / 129 |
+| Qwen4 448 x 448 | 602 / 142 | 582 / 114 | 591 / 136 |
+| Mistral 256 x 256 | 636 / 644 | 589 / 112 | 655 / 657 |
+| Mistral 448 x 448 | 1027 / 1027 | 944 / 116 | 960 / 259 |
+| Mistral low VRAM 256 x 256 | n/a / 1023 | n/a / 217 | n/a / 869 |
+| Mistral low VRAM 448 x 448 | n/a / 1646 | n/a / 212 | n/a / 539 |
+
+For Qwen4 on new 448-pixel inputs, the median server engine stage fell from 501 to 32 ms. For Mistral, every color change restored zero tokens. Exact repeats restored all 138 or 300 prompt tokens. Edited 448-pixel requests restored 256 tokens. Edited 256-pixel inputs had no complete compatible batch inside the image prefix, so the engine reread them. New Mistral images still require a full prompt read.

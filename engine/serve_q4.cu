@@ -196,7 +196,7 @@ struct Server4 {
     }
     bool toolmtp = !getenv("ENGINE_TOOLMTP") || atoi(getenv("ENGINE_TOOLMTP")), mtp_all = false, smtp = false;
     static bool has_tools(const Job &j) { return j.tools.t == JVal::Arr && !j.tools.a.empty(); }
-    bool wants_mtp(const Job &j) const { return mtping && (mtp_all || has_tools(j)); }
+    bool wants_mtp(const Job &j) const { return j.images.empty() && mtping && (mtp_all || has_tools(j)); }
     // Several requests that draft together (ENGINE_LANES of them, 0: only one alone does); see lane_round.
     int NLANE = getenv("ENGINE_LANES") ? std::min(std::max(atoi(getenv("ENGINE_LANES")), 0), (int)q4::dNL) : q4::dNL, LC = 0; std::vector<int> lcols[3], lheads[3], lwide, lfew; std::map<int, cudaGraphExec_t> lgraphs;
     float lthr = getenv("ENGINE_LTHR") ? (float)atof(getenv("ENGINE_LTHR")) : 0.5f, lthrw = getenv("ENGINE_LTHR") ? lthr : 0.4f; const bool lwideon = !getenv("ENGINE_LWIDE") || atoi(getenv("ENGINE_LWIDE")); long long nlane = 0;
@@ -1263,7 +1263,7 @@ struct Server4 {
             const bool need = e.each < ctx && big(*j), others = e.each < ctx && !need && run + (slots[0].run ? 0 : 1) < Bmax;   // others: one of them is free, and the long slot is left for who needs it
             const std::vector<int> &p = j->prompt; const bool whole = CH && (int)p.size() < ctx && j->images.empty();
 #ifdef SLIPSTREAM_VISION
-            // Image prompts use the single-column path, without text-only drafts or snapshots.
+            // Image prompts may use mixed prefill but never text-only drafts or snapshots.
             if (Bmax == 1 && ImageRows::enabled("q4")) {
                 q4::Vision4Layout layout = {};
                 for (const auto &g : j->images.grids)
@@ -1298,6 +1298,10 @@ struct Server4 {
             if (axb == b && from != &ax) ax.ok = false; if (said && said->slot == b) said.reset();   // the slot's keys are written over
             Slot4 &s = slots[b]; s.from = from; s.run = r; s.fed = s.pos = 0; s.p1 = s.p2 = q4::tEOS; s.resumed = false; s.mark = 0; s.lane = -1; s.held = 0; s.prop = -1; s.force = -1;
             s.stepwise = !whole;
+#ifdef SLIPSTREAM_VISION
+            if (!j->images.empty() && CH && (int)p.size() < ctx && !getenv("SLIP_VISION_STEPWISE"))
+                s.stepwise = false;
+#endif
             if (again) { const int n = (int)from->ids.size(); keep_move(b, from->state, false); s.fed = s.pos = n; s.p1 = p[n - 1]; s.p2 = p[n - 2]; s.resumed = true; keeps[b].used = ++nkeep; ++nresumed; nspared += n; r->reused = n; }
             if (dlog) { r->seq = ++dlog_seq; fprintf(dlog, "R %lld %s %d %d\n", r->seq, j->id.c_str(), (int)p.size(), r->reused); fflush(dlog); }
             // A short turn behind a kept state is read in one launch and the state is left where it was: the next turn reads those tokens

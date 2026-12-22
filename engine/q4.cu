@@ -544,11 +544,11 @@ __device__ __forceinline__ int visual_index(int pos, int pair, bool row) {
     return row ? -1 : pos + delta;
 }
 #endif
-__global__ void k4_embed(const uint16_t *embed, const int *tok, float *hs, bool h16 = false, const int *position = nullptr) { PDL_WAIT();
+__global__ void k4_embed(const uint16_t *embed, const int *tok, float *hs, bool h16 = false, const int *position = nullptr, const Col *cc = nullptr) { PDL_WAIT();
     const int b = blockIdx.x; const uint16_t *e = embed + (size_t)tok[b] * nH;
 #ifdef SLIPSTREAM_VISION
-    if (position && visual_layout.count) {
-        int row = visual_index(position[b], 0, true);
+    if (visual_layout.count && (cc ? cc[b].slot >= 0 : position != nullptr)) {
+        int row = visual_index(cc ? cc[b].pos : position[b], 0, true);
         if (row >= 0) {
             for (int i = threadIdx.x; i < nH; i += blockDim.x)
                 for (int s = 0; s < nHC; ++s) hsp(hs, (size_t)b * K4 + s * nH + i, hsr(visual_rows[row*nH+i]), h16);
@@ -1921,7 +1921,7 @@ __global__ void k4_attn_prep(const float *proj, int stride, const float *q_norm,
     if (d < aROT) {                                          // the first aROT values are rotated by the position
         const int j = d < aROT / 2 ? d : d - aROT / 2;
 #ifdef SLIPSTREAM_VISION
-        if (!cc && visual_layout.count) rp = visual_index(rp, j, false);
+        if (visual_layout.count) rp = visual_index(rp, j, false);
 #endif
         const float f = (float)rp * invf[j], c = cosf(f), sn = sinf(f);
         x = d < aROT / 2 ? sv[d] * c - sv[d + aROT / 2] * sn : sv[d] * c + sv[j] * sn;
@@ -1937,7 +1937,14 @@ __global__ void __launch_bounds__(256) k4_attn_prepw(const float *proj, int stri
     const int pos = c0.pos, sb = c0.slot; const float *const p = proj + (size_t)b * stride; const size_t y = (rm.at(sb) + pos) * aKVH;
     float cs[R1], sn[R1];
     #pragma unroll
-    for (int i = 0; i < R1; ++i) { const float f = (float)pos * invf[lane + 32 * i]; cs[i] = cosf(f); sn[i] = sinf(f); }
+    for (int i = 0; i < R1; ++i) {
+        const int j = lane + 32 * i;
+        int rp = pos;
+#ifdef SLIPSTREAM_VISION
+        if (visual_layout.count) rp = visual_index(pos, j, false);
+#endif
+        const float f = (float)rp * invf[j]; cs[i] = cosf(f); sn[i] = sinf(f);
+    }
     #pragma unroll 1
     for (int vid = warp; vid < aVEC; vid += blockDim.x / 32) {
         if (vid == aVEC - 1) {                               // the block keys' raw values
@@ -3613,7 +3620,7 @@ struct Engine4 {
         if (warming) CK(cudaStreamWaitEvent(s3, mark(s0)));
         fuse = gate_grp && !calf && !prof && !nofuse;
         bool owed = false;                                   // the MLP's write-back is still to be done, by the next gate
-        run("embed", [&] { k4_embed<<<B, 256, 0, s>>>(embed, tok, hs, hsw(), cc ? nullptr : pos); });
+        run("embed", [&] { k4_embed<<<B, 256, 0, s>>>(embed, tok, hs, hsw(), cc ? nullptr : pos, cc); });
         const bool pp = sw && own.size() && !prof && !calf;
         for (int i = 0; i < nLuse; ++i) {
             if (warmp && warm > 0 && warming && (warmp & 1)) { pace(); warm_one(L[i].in); }
