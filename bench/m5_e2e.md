@@ -2814,3 +2814,59 @@ struktur 124,50 → 163,20 (+31,1 %), prosa 104,95 → 105,05.
 Första delen efter 396,5 → 398 ms, 743,5 → 743 ms respektive
 235 → 236 ms. Endast struktur bytte, vid runda 168 respektive 232.
 Två mätningar per arm räcker inte för att utesluta små regressioner.
+
+### Nya frågor efter cachevalet, 2026-12-22
+
+Test på f8862b1 med tre nya frågor som inte användes för att välja
+tröskeln. Svensk kundservice, 60 JSON-objekt med två undantag och
+engelsk prosa om busshållplatser. A är adaptiv spekulation utan
+periodiska förslag. B aktiverar M5_PERIODIC_DRAFT och M5_PERIODIC_EIGHT.
+Full budget använder LRU med 21,60 GB expertcache. Vid 16 GB används
+6,00 GB expertcache med historik 232 i båda armarna och selektivt byte
+till 512 i B. Samma binär och RTX 5090. A/B/B/A per budget, två svar
+per arm. Total topp 29 780 respektive 14 903 MiB.
+
+32/32 anrop inklusive uppvärmning matchade på signaturer, innehåll och
+cachelängd även mellan budgetarna. JSON klarade facit i alla åtta svar.
+Fritexten kontrollerades för likhet, inte sakriktighet. De synliga
+svaren innehöll 48, 1 022 och 148 omkodade token. Tiden för synlig
+hastighet börjar när anropet startar och omfattar hela väntan.
+
+| Fall | Budget | Avkodning tok/s A → B | Synliga tok/s A → B | Första text ms A → B | Hela svaret ms A → B |
+|---|---|---:|---:|---:|---:|
+| Chatt | Full | 198,14 → 196,14 | 32,56 → 32,44 | 1 290 → 1 295 | 1 474 → 1 480 |
+| JSON | Full | 259,91 → 332,19 | 182,82 → 228,06 | 2 073 → 2 091 | 5 590 → 4 481 |
+| Prosa | Full | 194,90 → 194,39 | 59,32 → 59,02 | 1 975 → 1 995 | 2 495 → 2 508 |
+| Chatt | 16 GB | 100,60 → 102,31 | 16,02 → 16,34 | 2 597 → 2 537 | 2 997 → 2 938 |
+| JSON | 16 GB | 126,68 → 161,05 | 90,11 → 112,45 | 3 454 → 3 456 | 11 342 → 9 089 |
+| Prosa | 16 GB | 97,50 → 97,80 | 30,41 → 30,45 | 3 604 → 3 595 | 4 867 → 4 861 |
+
+På JSON minskade svarstiden med omkring 20 % vid båda budgetarna.
+Endast JSON bytte cache vid 16 GB, i runda 248 respektive 247.
+Chatt och prosa visar ingen säker vinst. Första synliga texten kom
+fortfarande sent i förhållande till hela svaret.
+
+Använd m5_periodic_holdout.collect med combined=True och counter enligt
+ovan. Kör kontrollen med --combined full eller --combined 16 tillsammans
+med --counts-from och fyra kataloger i A/B/B/A-ordning.
+
+Separata profiler av B med M5_TIME_FORKS, M5_PROFILE_VISIBLE,
+M5_PROFILE_WINDOWS och --fetch-stats. Alla åtta svar matchade den
+oprofilerade referensen inklusive uppvärmning. Tabellen gäller hela
+rundor fram till första synliga text. Expertväntan är ett övre estimat
+inom verifieringen. MTP-kolumnen räknar accepterade förslag av prövade
+vid bredd två utanför kopiering och provrundor. Urvalet är adaptivt.
+
+| Fall | Budget | Första synliga position | Verifiering ms | Varav expertväntan ms | MTP |
+|---|---|---:|---:|---:|---:|
+| Chatt | Full | 198 | 861 | 39 | 62/78 |
+| JSON | Full | 320 | 1 330 | 67 | 126/152 |
+| Prosa | Full | 279 | 1 354 | 58 | 81/119 |
+| Chatt | 16 GB | 198 | 1 747 | 709 | 65/82 |
+| JSON | 16 GB | 320 | 2 744 | 614 | 6/7 |
+| Prosa | 16 GB | 279 | 2 728 | 866 | 30/32 |
+
+De första synliga positionerna är lika mellan budgetarna. På full
+budget motsvarar expertväntan högst cirka 5 % av verifieringen i dessa
+tre anrop. Vid 16 GB motsvarar den 22–41 %. Nästa förbättring av
+svarstarten behöver därför mätas separat per budget.

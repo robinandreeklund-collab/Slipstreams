@@ -8,6 +8,9 @@ With --history512, keep periodic drafts enabled in both arms and compare
 M5_DECODE_BONUS=232 vs 512. In this mode --eight sets both arms to eight.
 With --periodic-cache, use eight positions and history 232 in both arms,
 and enable M5_PERIODIC_CACHE=1 only in B. Report switch rounds per answer.
+With --combined full or --combined 16, compare ordinary adaptive decode
+against periodic drafts at width eight on COMBINED_CASES. Use LRU in full,
+history 232 in 16 and selective switching only in the 16 treatment arm.
 Call collect() from an existing guarded runner with a ready local server.
 Pass counter=(path_to_m5_visible_count, path_to_tok_bin) to collect() for
 offline counts of visible text. --counts-from accepts the resulting JSON
@@ -36,19 +39,37 @@ CASES = (
 )
 
 
+COMBINED_CASES = (
+    ("warm", "Reply with OK.", 256),
+    ("chat", "En kund har beställt fyra blå muggar och fått två gröna. Skriv ett kort svar till kunden på "
+     "svenska. Erbjud en konkret lösning och fråga om ordernummer. Max 65 ord.", 1024),
+    ("records", "Output a single JSON array of 60 objects, one per line, without markdown. Fields in order: id, "
+     "group, state, level. The id starts at 101 and increases by one. The group cycles red, gold, "
+     "green, blue, starting with red. State is ok except for ids 112 and 149 where it is hold. Level "
+     "is 7 for every object. No other text.", 4096),
+    ("prose", "In 160 words or fewer, explain to a city council why shaded bus stops matter on very hot days. "
+     "Include the tradeoff between shade and visibility. Use continuous prose.", 1536),
+)
+
+
 def body(prompt, limit):
     return dict(messages=[dict(role="user", content=prompt)], max_tokens=limit, reasoning_effort="low")
 
 
-def valid(case, text):
+def valid(case, text, combined=False):
     if case == "csv":
         zones = ["East", "North", "West", "South"]
         expected = [f"{21+i},{zones[i%4]},{402-3*i}" for i in range(64)]
         return text.strip().splitlines() == ["rack,zone,stock"] + expected
     if case == "records":
-        expected = [dict(seq=40+2*i, region=["us", "eu", "jp"][i%3],
-                         online=(i+1)%5 != 0, limit=17 if i+1 in (9, 23) else 320)
-                    for i in range(48)]
+        if combined:
+            expected = [dict(id=i, group=["red", "gold", "green", "blue"][(i-101)%4],
+                             state="hold" if i in (112, 149) else "ok", level=7)
+                        for i in range(101, 161)]
+        else:
+            expected = [dict(seq=40+2*i, region=["us", "eu", "jp"][i%3],
+                             online=(i+1)%5 != 0, limit=17 if i+1 in (9, 23) else 320)
+                        for i in range(48)]
         try:
             actual = json.loads(text)
         except ValueError:
@@ -57,16 +78,16 @@ def valid(case, text):
     return None
 
 
-def collect(folder, counter=None):
+def collect(folder, counter=None, combined=False):
     import subprocess
     replies = {}
     api = runpy.run_path(str(Path(__file__).with_name("m5_e2e.py")))
     with (folder / "rows.jsonl").open("x", encoding="utf8") as out:
-        for case, prompt, limit in CASES:
+        for case, prompt, limit in (COMBINED_CASES if combined else CASES):
             history = []
             row = api["request"](body(prompt, limit), history=history)
             row.pop("frame_times")
-            row.update(case=case, valid=valid(case, history[-1]["content"]))
+            row.update(case=case, valid=valid(case, history[-1]["content"], combined))
             print(json.dumps(row), file=out, flush=True)
             if counter:
                 replies[row["channels"]["text"]["hash"]] = history[-1]["content"]
@@ -77,18 +98,19 @@ def collect(folder, counter=None):
             json.dump(counts, out, sort_keys=True)
 
 
-def read(folder, enabled, eight=False, history512=False, periodic_cache=False):
+def read(folder, enabled, eight=False, history512=False, periodic_cache=False, combined=None):
     import hashlib
     log = (folder / "engine.log").read_text(encoding="utf8", errors="replace")
-    wide = periodic_cache or (eight and (enabled or history512))
+    wide = enabled if combined else periodic_cache or (eight and (enabled or history512))
+    switching = enabled and (periodic_cache or combined == "16")
     periodic = enabled or eight or history512 or periodic_cache
-    if (": periodic-cache switch=" in log) != (periodic_cache and enabled):
+    if (": periodic-cache switch=" in log) != switching:
         raise ValueError(f"{folder}: unexpected cache switch setting")
     if ("periodic draft enabled" in log) != periodic or (": wide rounds " in log) != wide:
         raise ValueError(f"{folder}: unexpected periodic setting")
     data = (folder / "rows.jsonl").read_text(encoding="utf8").splitlines()
     out = {}
-    for (case, prompt, limit), line in zip(CASES, data, strict=True):
+    for (case, prompt, limit), line in zip(COMBINED_CASES if combined else CASES, data, strict=True):
         r = json.loads(line)
         u = r["usage"]
         payload = dict(body(prompt, limit), stream=True, temperature=0, seed=421,
@@ -105,7 +127,9 @@ def read(folder, enabled, eight=False, history512=False, periodic_cache=False):
                for label in ("prefill-logits", "output-ids")]
         if any(len(x) != 1 for x in sig):
             raise ValueError(f"{folder}: missing or duplicate signatures for {case}")
-        if history512 or periodic_cache:
+        if combined == "full" and re.search(prefix + "decode-bonus ", log):
+            raise ValueError(f"{folder}: unexpected decode bonus for {case}")
+        if history512 or periodic_cache or combined == "16":
             bonus = "512" if history512 and enabled else "232"
             if re.findall(prefix + r"decode-bonus (\d+)\b", log) != [bonus]:
                 raise ValueError(f"{folder}: wrong cache policy for {case}")
@@ -114,7 +138,7 @@ def read(folder, enabled, eight=False, history512=False, periodic_cache=False):
             if len(marks) != 1 or sum(map(int, marks[0][1].split())) != int(marks[0][0]):
                 raise ValueError(f"{folder}: invalid wide histogram for {case}")
             r["wide_rounds"] = int(marks[0][0])
-            if periodic_cache and enabled:
+            if switching:
                 switch = re.findall(prefix + r"periodic-cache switch=(\d+)\r?$", log, re.M)
                 rounds = re.findall(prefix + r"(\d+) rounds,", log)
                 if len(switch) != 1 or len(rounds) != 1:
@@ -132,15 +156,18 @@ def read(folder, enabled, eight=False, history512=False, periodic_cache=False):
     return out
 
 
-def compare(folders, eight=False, history512=False, counts=None, periodic_cache=False):
+def compare(folders, eight=False, history512=False, counts=None, periodic_cache=False, combined=None):
+    if combined and (combined not in ("16", "full") or eight or history512 or periodic_cache):
+        raise ValueError("--combined selects both the test suite and the policy comparison")
     if periodic_cache and (history512 or eight):
         raise ValueError("--periodic-cache already specifies width and initial policy")
-    runs = [read(folder, flag, eight, history512, periodic_cache)
+    runs = [read(folder, flag, eight, history512, periodic_cache, combined)
             for folder, flag in zip(folders, (False, True, True, False), strict=True)]
-    if periodic_cache and any(not any(r["switch"] for r in run.values()) for run in runs[1:3]):
+    switching = periodic_cache or combined == "16"
+    if switching and any(not any(r["switch"] for r in run.values()) for run in runs[1:3]):
         raise ValueError("No switch observed in a treatment run")
     result = {}
-    for case, _, _ in CASES:
+    for case, _, _ in (COMBINED_CASES if combined else CASES):
         rows = [run[case] for run in runs]
         if any(r["identity"] != rows[0]["identity"] for r in rows):
             raise ValueError(f"Different outputs, initial logits or cache for {case}")
@@ -156,7 +183,7 @@ def compare(folders, eight=False, history512=False, counts=None, periodic_cache=
                                      visible_chars_s=round(1000*chars/wall, 2),
                                      first_visible_ms=round(sum(r["first_visible"] for r in pair)/2, 1),
                                      wall_ms=round(wall/2, 1))
-            if periodic_cache and arm == "B":
+            if switching and arm == "B":
                 result[case][arm]["switch_rounds"] = [r["switch"] for r in pair]
             if counts is not None:
                 count = counts.get(rows[0]["channels"]["text"]["hash"])
@@ -173,6 +200,7 @@ if __name__ == "__main__":
     parser.add_argument("--history512", action="store_true", help="compare cache policies at fixed width")
     parser.add_argument("--counts-from", type=Path, help="visible_counts.json from a matching collection")
     parser.add_argument("--periodic-cache", action="store_true", help="compare static 232 vs selective 512")
+    parser.add_argument("--combined", choices=("16", "full"), help="test periodic optimizations together")
     args = parser.parse_args()
     counts = json.loads(args.counts_from.read_text("utf8")) if args.counts_from else None
-    print(json.dumps(compare(args.folders, args.eight, args.history512, counts, args.periodic_cache), indent=2))
+    print(json.dumps(compare(args.folders, args.eight, args.history512, counts, args.periodic_cache, args.combined), indent=2))
