@@ -1129,3 +1129,22 @@ Samtliga 32 följdfrågor gav tidigare första data, synlig text och slut. För 
 | 16-b | Alla | 16/20 | 400,9 | 1131,3 | 2820,6 | 98,0 | 15732 | 1943 / 6,49 |
 
 Alla 32 följdfrågor gav tidigare första data, synlig text och slut. För frågorna direkt efter tabell eller JSON kom synlig text vid 16 GB efter 907,6 → 685,9 ms och vid full budget efter 553,1 → 350,3 ms. Själva JSON-svaren gav med tillvalen första data efter 254,3 respektive 153,2 ms och synlig text efter 2206,7 respektive 1425,4 ms. Tiden mellan dessa mätpunkter behöver profileras separat.
+
+### Experttrafik före synlig text
+
+`-Mode widelimit` och `-Mode widelimitrev` med `-VramVariant matchedVisible` kör samma tabeller och JSON som `matchedChat`. `M5_PROFILE_VISIBLE=1` med `--fetch-stats` fungerar även för långa chattfrågor. 88/88 anrop inklusive uppvärmning matchade tidigare signaturer. Alla 80 mätfrågor gav synlig text och naturligt stopp. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/visible-widelimit.json).
+
+Tider i ms per anrop. HTTP mäter från första innehåll till synlig text. Motor mäter från första genererade token till token som ger synlig text. Sändkö är tiden från första genererade token till första strömmade innehåll i kön. När den tiden dras från motorintervallet blir den absoluta skillnaden mot HTTP i snitt 0,10 ms och högst 0,17 ms. Token och rundor avser positionen vid första synliga text. GB räknar hämtade experter under genereringen multiplicerat med expertstorleken. Avläsning sker efter att första synliga texten köats och kan omfatta några extra token i samma verifieringsrunda. MB per runda är medel av kvoten per fråga. Toppminne gäller hela serien på RTX 5090.
+
+| Profil | Urval | Första data | Synlig text | HTTP | Motor | Sändkö | Slut | Token/s | Token | Rundor | GB | MB/runda | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| full-a | JSON | 424,8 | 1680,8 | 1256,1 | 1272,7 | 16,6 | 4667,9 | 209,6 | 247,0 | 127,5 | 8,5 | 66,5 | 30517 | 6612 / 22,1 |
+| full-a | Alla | 417,7 | 869,3 | 451,6 | 469,9 | 18,2 | 1733,7 | 167,2 | 81,9 | 43,3 | 5,1 | 173,6 | 30517 | 6612 / 22,1 |
+| full-b | JSON | 158,4 | 1418,9 | 1260,5 | 1277,1 | 16,5 | 4277,5 | 215,5 | 247,0 | 126,8 | 8,6 | 67,9 | 30610 | 6612 / 22,1 |
+| full-b | Alla | 225,9 | 674,7 | 448,8 | 466,5 | 17,6 | 1504,8 | 171,7 | 81,9 | 42,9 | 5,1 | 173,1 | 30610 | 6612 / 22,1 |
+| 16-a | JSON | 689,4 | 2629,4 | 1940,0 | 1964,2 | 24,1 | 9070,5 | 105,7 | 247,0 | 130,0 | 48,9 | 376,4 | 15633 | 1943 / 6,49 |
+| 16-a | Alla | 679,8 | 1415,5 | 735,8 | 758,2 | 22,3 | 3106,0 | 97,2 | 81,9 | 45,9 | 21,1 | 529,4 | 15633 | 1943 / 6,49 |
+| 16-b | JSON | 254,4 | 2204,3 | 1949,9 | 1973,9 | 23,9 | 8636,1 | 105,7 | 247,0 | 130,2 | 48,9 | 375,7 | 15729 | 1943 / 6,49 |
+| 16-b | Alla | 397,6 | 1132,6 | 735,0 | 758,2 | 23,1 | 2824,1 | 97,6 | 81,9 | 45,8 | 21,1 | 534,1 | 15729 | 1943 / 6,49 |
+
+Med konversationscache i JSON-uppgifterna hämtades i snitt 48,9 GB vid 16 GB och 8,6 GB vid full budget. Volymerna visar trafik. Nästa mätning ska skilja arbete som överlappar beräkning från faktisk väntan.

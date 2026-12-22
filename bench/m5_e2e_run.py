@@ -23,7 +23,7 @@ def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
     cache_loan=variant in ('extraloan','matchedextraloan')
-    combined_chat=variant=='matchedchat'
+    combined_chat=variant in ('matchedchat','matchedvisible')
     if combined_chat:
         if mode.removesuffix('rev') not in ('branchchat','wideturn','widelimit'):
             raise ValueError('matchedChat needs a multi-turn chat workload')
@@ -166,6 +166,8 @@ def main():
             if tail:
                 if combined_chat:
                     cache_args=vram['matched_chat'](environment,label,medium)
+                    if variant=='matchedvisible':
+                        environment['M5_PROFILE_VISIBLE']='1'
                 else:
                     cache_args=vram['tail_settings'](environment,flags,label,fixed,adaptive,edge,chat75 or long75 or medium)
                 if cache_loan:

@@ -40,7 +40,7 @@ def compare_fixed(reference, rows):
 
 
 def tail_budget(label,variant='standard'):
-    if variant in ('matchedextraloan','matchedchat'):
+    if variant in ('matchedextraloan','matchedchat','matchedvisible'):
         # Leave room for saved conversation state and desktop variability.
         return '6.50' if label.startswith('16-') else '22.11'
     if variant.startswith('matched'):
@@ -207,7 +207,10 @@ def run_turns(root, label, api, labels, long_answers, edits=False, branch=False)
     cases = list(edit_turns() if edits else turns(long_answers))
     title = 'Svenska chattredigeringar' if edits else 'Flerturschatt'
     if branch: title='Tidigare kontrollpunkt'
-    if json.loads((root/'manifest.json').read_text()).get('variant')=='matchedchat':
+    variant=json.loads((root/'manifest.json').read_text()).get('variant')
+    if variant=='matchedvisible':
+        title='Experttrafik före synlig text'
+    elif variant=='matchedchat':
         title='Samlad chattmätning'
     for i, (name, question) in enumerate(cases,1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
@@ -636,17 +639,17 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     name=r['case']
                     cached=u['prompt_tokens_details']['cached_tokens']
                     limit=(1024 if label.endswith('-b') else 256) if medium=='widelimit' else (256 if label.endswith('-b') else 0)
-                    if variant=='matchedchat':
+                    if variant in ('matchedchat','matchedvisible'):
                         limit=1024 if label.endswith('-b') else 0
                     boundary=previous//8*8
                     added=u['prompt_tokens']//8*8-boundary
                     expected=boundary if 8<=added<=limit and name!='warm' and not name.endswith('0') else 0
                     if medium in ('editchat','branchchat'):
-                        if variant!='matchedchat': limit=256
+                        if variant not in ('matchedchat','matchedvisible'): limit=256
                         checks=re.findall(r'\[serve\] '+re.escape(r['id'])+r': prefix-check previous=(\d+) common=(\d+) boundary=(\d+) eligible=(\d+)',log)
                         if len(checks)!=1: raise ValueError(f'Missing prefix trace {name}')
                         prior,common,saved,eligible=map(int,checks[0])
-                        cold=variant=='matchedchat' and label.endswith('-a')
+                        cold=variant in ('matchedchat','matchedvisible') and label.endswith('-a')
                         if cold:
                             if prior or common or saved or eligible: raise ValueError('Unexpected cold state')
                         elif prior!=previous or common>min(prior,u['prompt_tokens']) or (not name.startswith('seed') and (saved!=boundary or eligible!=int(boundary>0 and 8<=added<=limit))):
@@ -691,7 +694,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if len(t)!=384 or t!=sorted(t) or u['completion_tokens']!=384 or r['finish']!='length':
                     raise ValueError(f'Incomplete long decode {label}')
                 out[-1].update(fetch=e['fetch'],rounds=e['rounds'],engine_ms={k:t[k-1] for k in (1,64,128,256,384)})
-            if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus') and r['case']!='warm':
+            if (variant=='matchedvisible' or medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus')) and r['case']!='warm':
                 entries = re.findall(r'\[serve\] '+re.escape(r['id'])+r': visible-boundary ([^\r\n]+)',log)
                 if len(entries)!=1 or r['finish']!='stop' or r['first_visible'] is None:
                     raise ValueError('Expected exactly one visible boundary and a complete response')
@@ -699,6 +702,13 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if not (1 <= mid['token'] <= mid['words']+1 <= u['completion_tokens']+4 and
                         0 < mid['rounds'] <= e['rounds'] and 0 <= mid['fetch_bytes'] <= e['fetch']['fetch_bytes']):
                     raise ValueError('Inconsistent counters at visible boundary')
+                if variant=='matchedvisible':
+                    total=e['fetch']
+                    if any(not 0<=mid[k]<=total[k] for k in ('card_fetches','card_choices','host_fetches')) or (
+                            mid['card_fetches']>mid['card_choices'] or
+                            mid['fetch_bytes']!=(mid['card_fetches']+mid['host_fetches'])*total['expert_bytes']):
+                        raise ValueError('Invalid expert counters before visible text')
+                    out[-1].update(fetch=total,first_engine_ms=e['emitted'][0])
                 out[-1].update(boundary=mid, rounds=e['rounds'], fetch_bytes=e['fetch']['fetch_bytes'],
                                visible_engine_ms=e['emitted'][mid['token']-1])
             if fixed_loan or medium in ('widecheck','widechain','wideodd','wideedit','widebranch','wideedge','widepieces','widecap','widehalf'):

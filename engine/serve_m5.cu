@@ -627,7 +627,7 @@ struct Server5 {
             }
             // Snapshot only after the first visible frame has been queued. The
             // verification round can include a few tokens beyond that boundary.
-            const bool trace_visible = profile_short && job->chat && job->stream && getenv("M5_PROFILE_VISIBLE") &&
+            const bool trace_visible = fetch_stats && job->chat && job->stream && getenv("M5_PROFILE_VISIBLE") &&
                                        !strcmp(getenv("M5_PROFILE_VISIBLE"), "1");
             bool reported = false;
             const auto emit_profiled = [&](int t) {
@@ -637,8 +637,10 @@ struct Server5 {
                     const auto mid = fetch_snapshot();
                     const auto bytes = (mid.card_fetches - before.card_fetches + mid.host_fetches - before.host_fetches)
                                        * (long long)m5::eBYTES;
-                    fprintf(stderr, "[serve] %s: visible-boundary token=%d rounds=%lld words=%lld paused=%lld copy=%lld fetch_bytes=%lld\n",
-                            job->id.c_str(), r.produced, e.sp_rounds, e.sp_words, e.sp_paused, e.sp_copy, bytes);
+                    fprintf(stderr, "[serve] %s: visible-boundary token=%d rounds=%lld words=%lld paused=%lld copy=%lld fetch_bytes=%lld card_fetches=%lld card_choices=%lld host_fetches=%lld\n",
+                            job->id.c_str(), r.produced, e.sp_rounds, e.sp_words, e.sp_paused, e.sp_copy, bytes,
+                            mid.card_fetches - before.card_fetches, mid.card_choices - before.card_choices,
+                            mid.host_fetches - before.host_fetches);
                 }
                 return more;
             };
