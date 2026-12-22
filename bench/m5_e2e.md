@@ -1831,3 +1831,49 @@ summerar de 28 verifieringslagren under avkodningen.
 Tre förslag sparade 39,7 % av rundorna. Vid 16 GB ökade samtidigt
 väntan med 6,77 s, vid full budget med 0,50 s. Det motiverar separata
 hastighetsprov per minnesbudget utan profilering.
+
+### Ett eller tre MTP-förslag utan profilering
+
+`-VramVariant matchedDepth13` i lägena `widelimit` och `widelimitrev`
+behåller inställningarna från `matchedForkDepth` utan GPU-tidmätning,
+hämtstatistik eller tidsstämplar för enskilda token. En binär i alla
+armar, kopiering avstängd, bonus 116 bara vid 16 GB. Kör
+`bench/m5_chat_pair.py` med tidigare `matchedFork` som profil och
+de två vanliga körningarna. Alla 88 signaturer matchade.
+
+| 20 svar per arm, ett → tre förslag | 16 GB | Full budget |
+| --- | ---: | ---: |
+| Token/s efter första text, utan EOS | 124,79 → 122,56 | 208,26 → 243,25 |
+| Synliga tecken/s inklusive väntan | 142,53 → 133,20 | 236,31 → 250,58 |
+| Första synliga text, ms | 1 092 → 1 243 | 664 → 702 |
+| Hela anropen, summa s | 50,63 → 54,18 | 30,54 → 28,80 |
+| Topp inklusive skrivbord, MiB | 15 515 → 15 846 | 30 398 → 30 334 |
+
+Vid 16 GB gick ett förslag snabbast i båda ordningarna. Vid full budget
+gav tre förslag 16,8 % högre takt efter första text och 5,7 % kortare
+total tid. Första text kom dock 37 ms senare i medel. De fyra JSON-svaren
+sparade 1,82 s medan de tolv korta svaren tillsammans tog 0,50 s längre.
+Jämförelsen gäller två fasta djup. Den visar ännu ingen vinst mot
+den adaptiva väljaren.
+
+### Ett eller två MTP-förslag utan profilering
+
+`-VramVariant matchedDepth12` byter B till två förslag. Samma upplägg
+som ovan, med nya mätningar för båda armarna. Alla 88 signaturer matchade.
+Med `--by-case` visar `m5_chat_pair.py` även `mtp2`, antalet rundor
+med två förslag och tre verifierade positioner.
+
+| 20 svar per arm, ett → två förslag | 16 GB | Full budget |
+| --- | ---: | ---: |
+| Token/s efter första text, utan EOS | 124,31 → 133,50 | 207,11 → 244,37 |
+| Synliga tecken/s inklusive väntan | 141,88 → 144,79 | 234,53 → 257,03 |
+| Första synliga text, ms | 1 098 → 1 147 | 671 → 669 |
+| Hela anropen, summa s | 50,86 → 49,84 | 30,77 → 28,07 |
+| Topp inklusive skrivbord, MiB | 15 541 → 15 540 | 30 296 → 30 313 |
+
+Två förslag minskade totaltiden i båda körordningarna vid båda
+budgetarna. Med 16 GB tog de tolv korta svaren tillsammans 457 ms
+längre och första text kom i medel 48 ms senare över alla svar.
+Med full budget minskade totaltiden 8,8 %. Nästa test börjar med
+ett förslag och byter till två när första synliga text skickats.
+Referensen är då den adaptiva väljaren.

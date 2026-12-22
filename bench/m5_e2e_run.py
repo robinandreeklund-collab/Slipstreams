@@ -32,9 +32,10 @@ def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
     cache_loan=variant in ('extraloan','matchedextraloan')
-    combined_chat=variant in ('matchedslotchat','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedblocks','matchedblocksfixed')
+    depth_pair = variant in ('matcheddepth13','matcheddepth12')
+    combined_chat=depth_pair or variant in ('matchedslotchat','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedblocks','matchedblocksfixed')
     if combined_chat:
-        if variant in ('matchedslotchat','matchedforkslot','matchedforkdepth') and mode.removesuffix('rev')!='widelimit':
+        if (depth_pair or variant in ('matchedslotchat','matchedforkslot','matchedforkdepth')) and mode.removesuffix('rev')!='widelimit':
             raise ValueError('Slot chat comparison requires widelimit or widelimitrev')
         if variant in ('matchedfork','matchedforkslot','matchedforkdepth','matchedblocks','matchedblocksfixed') and mode.removesuffix('rev') not in ('wideturn','widelimit'):
             raise ValueError('Fork and block tests need wideturn or widelimit')
@@ -206,11 +207,15 @@ def main():
             if tail:
                 if combined_chat:
                     cache_args=vram['matched_chat'](environment,label,medium,variant)
-                    if variant=='matchedslotchat':
+                    if depth_pair or variant=='matchedslotchat':
                         flags.remove('--fetch-stats')
                         environment.pop('ENGINE_STAMPS')
                         environment.pop('M5_PROFILE')
-                        environment['M5_DECODE_BONUS']='116' if label=='16-b' else '0'
+                        enabled = label.startswith('16-') if depth_pair else label=='16-b'
+                        environment['M5_DECODE_BONUS']='116' if enabled else '0'
+                        if depth_pair:
+                            depth = variant[-1] if label.endswith('-b') else '1'
+                            flags.extend(['--spec-fixed',depth,'--copy-min','0'])
                     elif variant=='matchedforkdepth':
                         flags.extend(['--spec-fixed','3' if label.endswith('-b') else '1','--copy-min','0'])
                         environment.update(M5_PROFILE_VISIBLE='1', M5_TIME_FORKS='1',

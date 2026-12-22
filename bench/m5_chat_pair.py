@@ -38,9 +38,13 @@ def window_counts(root, arm, group):
                 or req['wall'] != r['wall'] or req['first_visible'] != r['text']):
             raise ValueError(f'Cannot match round summary for {arm} {case}')
         total, single, two, four, copies = map(int, found[0])
-        if total != r['rounds'] or single + two + four != total or copies > four:
+        extra = re.findall(prefix + r'width three rounds (\d+) of (\d+)', log)
+        three = total if r.get('fixed_depth') == 2 else 0
+        if extra != ([(str(total), str(total))] if three else []):
+            raise ValueError(f'Unexpected width three for {arm} {case}')
+        if total != r['rounds'] or single + two + three + four != total or copies > four:
             raise ValueError(f'Invalid window counts for {arm} {case}')
-        out[case] = dict(rounds=total, single=single, mtp1=two, mtp3=four-copies,
+        out[case] = dict(rounds=total, single=single, mtp1=two, mtp2=three, mtp3=four-copies,
                          copy3=copies, engine_tps=r['speed'], wall_ms=r['wall'],
                          first_text_ms=r['text'])
     return out
