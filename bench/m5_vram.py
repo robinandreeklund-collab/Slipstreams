@@ -560,7 +560,7 @@ def settings(total,limit):
     return env,['--soft-bits','--mix-group','--fetch-stats']
 
 def long_cases(variant):
-    return ('32k', '16k', '32k-alt') if variant.startswith(('matchedone384','matchedpause384')) else ('32k',)
+    return ('32k', '16k', '32k-alt') if variant.startswith(('matchedone384','matchedpause384','matchedslot384')) else ('32k',)
 
 
 def run(root,source,label,api,labels,variant='standard'):
@@ -568,15 +568,16 @@ def run(root,source,label,api,labels,variant='standard'):
         return [int(x) for x in (source.parent/'prompts'/(name+'.ids')).read_text().split(',') if x.strip()]
     cases=[('warm',ids('conv'),32)]+[(k,ids(k),512) for k in ('conv','prose','struct')]
     prompts={'32k':ids('L32')}
-    if variant.startswith(('matchedone384','matchedpause384')):
+    if variant.startswith(('matchedone384','matchedpause384','matchedslot384')):
         prompts.update({'16k':ids('L16'), '32k-alt':ids('L64')[:len(prompts['32k'])]})
         if len(prompts['32k-alt'])!=32368 or len(prompts['32k'])!=32368 or len(prompts['16k'])!=15984:
             raise ValueError('Unexpected long prompt length')
-    length=384 if variant.startswith(('matchedloan384','matchedone384','matchedpause384')) else 64
+    length=384 if variant.startswith(('matchedloan384','matchedone384','matchedpause384','matchedslot384')) else 64
     cases.extend((name,prompts[name],length) for name in long_cases(variant))
     if variant.endswith('reverse') or (variant=='standard' and label.endswith('-b')):
         cases[1:]=reversed(cases[1:])
     title='Fas 3/5 VRAM' if variant=='standard' else 'Fas 4/5 GDP 32k'
+    if variant.startswith('matchedslot384'): title='Fas 4/5 LRU mot träffräknare'
     if variant.startswith('matchedpause384'): title='Fas 4/5 MTP-pauser 64 mot 16'
     if variant.startswith('matchedone'): title='Fas 4/5 Adaptiv mot fast MTP'
     if variant.startswith('matchedloan'): title='Fas 4/5 Expertlån 32k'
@@ -632,7 +633,9 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if arm['flags'][-4:] != ['--spec-fixed','1','--copy-min','0']:
                     raise ValueError('Expected fixed MTP without copying')
                 check_windows(log,label,results,window_refs)
-        if fixed_loan or variant=='matchedblocksfixed':
+        if variant.startswith('matchedslot384'):
+            check_capacity(log, label, variant)
+        if fixed_loan or variant.startswith('matchedslot384fixed') or variant=='matchedblocksfixed':
             if arm['flags'][-4:]!=['--spec-fixed','1','--copy-min','0']:
                 raise ValueError('Expected fixed MTP without copying')
             check_windows(log,label,results,window_refs)
@@ -732,6 +735,11 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
+            if variant.startswith('matchedslot384'):
+                bonus = re.findall(r'\[serve\] '+re.escape(r['id'])+r': decode-bonus (\d+)',log)
+                if bonus != (['116'] if label.endswith('-b') else []):
+                    raise ValueError(f'Unexpected slot policy for {label}')
+                out[-1].update(fetch=e['fetch'], rounds=e['rounds'])
             if variant.startswith('matchedpause384'):
                 counters = re.findall(r'\[serve\] ' + re.escape(r['id']) +
                                       r': (\d+) rounds, .*?the copy (\d+) rounds; paused: the drafter (\d+) rounds', log)
@@ -741,7 +749,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if rounds != e['rounds'] or max(copied, paused) > rounds:
                     raise ValueError(f'Invalid pause counters for {label}')
                 out[-1].update(rounds=rounds, copied=copied, paused=paused)
-            if not tail and r['case'] in long_cases(variant) and variant.startswith(('matchedloan384','matchedone384','matchedpause384')):
+            if not tail and r['case'] in long_cases(variant) and variant.startswith(('matchedloan384','matchedone384','matchedpause384','matchedslot384')):
                 t=e['emitted']
                 if len(t)!=384 or t!=sorted(t) or u['completion_tokens']!=384 or r['finish']!='length':
                     raise ValueError(f'Incomplete long decode {label}')
@@ -763,7 +771,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     out[-1].update(fetch=total,first_engine_ms=e['emitted'][0])
                 out[-1].update(boundary=mid, rounds=e['rounds'], fetch_bytes=e['fetch']['fetch_bytes'],
                                visible_engine_ms=e['emitted'][mid['token']-1])
-            if fixed_loan or medium in ('widecheck','widechain','wideodd','wideedit','widebranch','wideedge','widepieces','widecap','widehalf'):
+            if fixed_loan or variant.startswith('matchedslot384fixed') or medium in ('widecheck','widechain','wideodd','wideedit','widebranch','wideedge','widepieces','widecap','widehalf'):
                 drafts = re.findall(r'\[serve\] '+re.escape(r['id'])+r': draft-check: ([0-9a-f]{16}) drafts=(\d+)',log)
                 if len(drafts)!=1 or int(drafts[0][1])<=0 or draft_refs.setdefault(r['case'],drafts[0])!=drafts[0]:
                     raise ValueError(f"Different draft decisions {label} {r['case']}")

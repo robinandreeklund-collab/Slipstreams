@@ -32,7 +32,7 @@ def main():
     elif cache_loan:
         if mode not in ('widehalf','widehalfauto'):
             raise ValueError('Cache loan comparison requires widehalf or widehalfauto')
-    elif variant!='standard' and (mode!='vram' or variant not in ('matchedone','matchedonereverse','matchedone384','matchedone384reverse','matchedpause384','matchedpause384reverse','half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse','matchedloan384','matchedloan384reverse','matchedloan384fixed','matchedloan384fixedreverse')):
+    elif variant!='standard' and (mode!='vram' or variant not in ('matchedone','matchedonereverse','matchedone384','matchedone384reverse','matchedpause384','matchedpause384reverse','matchedslot384fixed','matchedslot384fixedreverse','matchedslot384','matchedslot384reverse','half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse','matchedloan384','matchedloan384reverse','matchedloan384fixed','matchedloan384fixedreverse')):
         raise ValueError('Invalid VRAM comparison')
     compare_gdp=variant!='standard' and not (cache_loan or combined_chat)
     lock=Path('../slipstream-handoff/engine/tools/gpu-lock.sh')
@@ -80,7 +80,7 @@ def main():
     if mode=='prefix': paths.extend([Path('bench/m5_prefix_check.py'),Path('bench/m5_revisit.py')])
     if mode=='holdout': paths.append(Path('bench/m5_revisit.py'))
     if mode=='vram': paths.extend(SOURCE.parent/'prompts'/(case+'.ids') for case in ('conv','prose','struct','L32'))
-    if variant.startswith(('matchedone384','matchedpause384')):
+    if variant.startswith(('matchedone384','matchedpause384','matchedslot384')):
         paths.extend(SOURCE.parent/'prompts'/(case+'.ids') for case in ('L16','L64'))
     if dual_profile: paths.append(Path('bench/m5_vram.py'))
     if mode in ('tailreplay','tailbonuscheck'): paths.append(Path('bench/m5_decode_replay.py'))
@@ -160,21 +160,26 @@ def main():
             cache_args=[]
             if compare_gdp:
                 cache_args=['--expert-cache-gb',vram['tail_budget'](label,variant)]
-                if variant.startswith('matchedpause384'):
+                if variant.startswith('matchedslot384'):
+                    environment['M5_DECODE_BONUS']='116' if label.endswith('-b') else '0'
+                    if variant.startswith('matchedslot384fixed'):
+                        flags.extend(['--spec-fixed','1','--copy-min','0'])
+                        environment['M5_DRAFT_CHECK']='1'
+                elif variant.startswith('matchedpause384'):
                     flags.extend(['--mtp-pause-rounds','16' if label.endswith('-b') else '64'])
                 elif not variant.startswith('matchedone'):
                     environment['M5_TRACE_LOANS']='1'
                 if variant.startswith('matchedloan384fixed'):
                     flags.extend(['--spec-fixed','1','--copy-min','0'])
                     environment['M5_DRAFT_CHECK']='1'
-                if variant.startswith(('matchedloan384','matchedone384','matchedpause384')):
+                if variant.startswith(('matchedloan384','matchedone384','matchedpause384','matchedslot384')):
                     environment['ENGINE_STAMPS']='1'
                 if label.endswith('-b'):
                     if variant.startswith('matchedone'):
                         flags.extend(['--spec-fixed','1','--copy-min','0'])
                     elif variant.startswith('matchedloan'):
                         environment['M5_EXTRA_LOAN']='1'
-                    elif not variant.startswith('matchedpause384'):
+                    elif not variant.startswith(('matchedpause384','matchedslot384')):
                         environment.update(M5_GQ_CAP='1',M5_GQ_HALF='1')
             if (mixed or mode in ('tailbonuscheck','tailbonus','tailbonusrev')) and label.endswith('-b'):
                 environment['M5_DECODE_BONUS']='348'

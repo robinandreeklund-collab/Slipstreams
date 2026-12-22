@@ -39,7 +39,7 @@ def analyze(root):
     verified = json.loads((root / 'verified.json').read_text(encoding='utf8'))
     variant = json.loads((root / 'manifest.json').read_text(encoding='utf8'))['variant']
     expected = {'warm', 'conv', 'prose', 'struct', '32k'}
-    if variant.startswith(('matchedone384','matchedpause384')):
+    if variant.startswith(('matchedone384','matchedpause384','matchedslot384')):
         expected.update(('16k', '32k-alt'))
     result = []
     for arm in ('full-a', 'full-b', '16-a', '16-b'):

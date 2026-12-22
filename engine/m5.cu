@@ -769,9 +769,24 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
         if (visit < 32) atomicOr(t.touches + (size_t)li * mE + e, 1u << visit);
 #endif
         atomicAdd(t.use + (size_t)li * mE + e, 1ull);
-        if (pl >= 0) { t.used[pl] = clk; if (t.ref) t.ref[pl] = 1; } else if (!(mode & 1)) miss[e] = 1;
+        if (pl >= 0) {
+            t.used[pl] = clk;
+#ifdef M5_REUSE_EXPERIMENT
+            if (g_decode_bonus == 116) atomicExch(&miss[e], -1);
+            else
+#endif
+            if (t.ref) t.ref[pl] = 1;
+        } else if (!(mode & 1)) miss[e] = 1;
     }
     __syncthreads();
+#ifdef M5_REUSE_EXPERIMENT
+    // Each distinct resident expert receives at most one credit per batch.
+    if (miss[tid] < 0) {
+        const int pl = place[tid];
+        if (t.ref[pl] < 4) ++t.ref[pl];
+        miss[tid] = 0;
+    }
+#endif
 #ifdef M5_TRACE_REUSE
     if (visit < 32 && miss[tid]) atomicOr(t.loads + (size_t)li * mE + tid, 1u << visit);
 #endif
@@ -811,7 +826,7 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
             // new loads, even if an older hit outranks the current timestamp.
             if (g_decode_bonus) {
                 if (stamp == clk) continue;
-                if (t.ref[i]) stamp += g_decode_bonus;
+                stamp += (unsigned)t.ref[i] * g_decode_bonus;
             }
 #endif
             const unsigned long long k = ((unsigned long long)stamp << 32) | (unsigned)i; b = k < b ? k : b;
@@ -822,7 +837,12 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
         if (tid == 0) {
             for (int w = 1; w < mE / 32; ++w) b = wbest[w] < b ? wbest[w] : b;
             const int pl = (int)(b & 0xffffffffu), e = mlist[m], old = t.owner[pl];
-            if ((uint32_t)(b >> 32) == clk) t.stat[0] = 1;  // no place but one of this round's: the host ends the run
+#ifdef M5_REUSE_EXPERIMENT
+            // A boosted eviction key can equal clk even for an old slot.
+            if (t.used[pl] == clk) t.stat[0] = 1;
+#else
+            if ((uint32_t)(b >> 32) == clk) t.stat[0] = 1;
+#endif
             if (old >= 0) t.place[old] = -1;
             t.owner[pl] = li * mE + e; t.used[pl] = clk; place[e] = pl;
 #ifdef M5_REUSE_EXPERIMENT

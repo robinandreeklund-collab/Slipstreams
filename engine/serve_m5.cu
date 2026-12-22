@@ -721,8 +721,9 @@ struct Server5 {
                 return more;
             };
 #ifdef M5_REUSE_EXPERIMENT
+            // 348 gives a single bonus, 116 accumulates up to four hits per resident expert.
             const char *bonus_env = getenv("M5_DECODE_BONUS");
-            const unsigned bonus = bonus_env && !strcmp(bonus_env, "348") ? 348u : 0u;
+            const unsigned bonus = bonus_env && !strcmp(bonus_env, "348") ? 348u : bonus_env && !strcmp(bonus_env, "116") ? 116u : 0u;
             if (bonus) {
                 if (!e.card_on || e.place_clock) m5::die("reuse bonus needs card LRU");
                 CK(cudaMemsetAsync(e.pt.ref, 0, e.pt.etot, e.sm));

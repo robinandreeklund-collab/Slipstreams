@@ -1487,5 +1487,37 @@ Ett separat experiment med `slot` i CUDA gav exakt samma slutlägen och
 hämtningar per lager som simuleringen för alla 28 anrop. På dessa nya
 spår skulle LRU ha krävt 250 562 respektive 258 111 hämtningar vid
 16 GB. GPU:n gjorde 227 975 respektive 234 768, cirka 9 % färre.
-Alla kontrollsvar matchade. CUDA-varianten är fortfarande ett lokalt
-experiment. Ingen ändring av standardpolicyn.
+Alla kontrollsvar matchade. CUDA-varianten kräver ett särskilt
+testbygge. Ingen ändring av standardpolicyn.
+
+### Träffräknare på GPU med ett fast utkast
+
+Testbygget kräver `-DM5_REUSE_EXPERIMENT`. Kör `-Mode vram` med
+`-VramVariant matchedSlot384Fixed` och `matchedSlot384FixedReverse`.
+Jämför körningarna med `python -I bench/m5_one_compare.py KATALOG_A KATALOG_B`.
+A använder LRU och B får `M5_DECODE_BONUS=116`. B höjer prioriteten för en
+plats med 116 klocksteg per träff, högst fyra. Flera token som väljer samma
+expert i gruppen ger en träff. Räknaren nollställs vid byte av expert och
+före avkodningen av varje nytt svar. Testet behåller ett fast MTP-utkast
+och stänger av kopiering i båda fallen.
+
+Alla 56 anrop matchade på svar, initiala logits och utkastens kontrollsummor.
+Samma testbinär i båda armarna, ingen spårning av expertval eller
+fönsterprofilering. Tabellen anger medelvärden över två ordningar med
+16 GB-budget på RTX 5090. Toppen var 15 363 MiB inklusive skrivbord.
+
+| Fall | Motortoken/s A / B | Första text ms A / B | Hela anropet ms A / B |
+| --- | ---: | ---: | ---: |
+| Chatt | 95,2 / 99,0 | 394 / 394 | 5740 / 5536 |
+| Struktur | 100,5 / 107,5 | 761 / 780 | 5819 / 5509 |
+| Prosa | 104,8 / 107,8 | 254 / 261 | 5110 / 4980 |
+| 16k | 83,3 / 84,5 | 1858 / 1855 | 6455 / 6386 |
+| 32k | 84,2 / 86,5 | 3019 / 3030 | 7568 / 7458 |
+| 32k alt | 85,0 / 94,4 | 3079 / 3080 | 7589 / 7136 |
+
+Utan uppvärmning minskade experttrafiken 9,07 % och summerad klienttid
+3,33 % vid 16 GB. Medelvärdet av svarens avkodningshastighet ökade
+4,83 %. Första synliga text tog i snitt 0,35 % längre tid. Med full
+budget (topp 30 248 MiB) sjönk avkodningshastigheten 0,57 % och
+klienttiden steg 0,47 %. Behåll LRU vid full budget. Resultaten gäller
+den fasta testschemaläggningen. Standardbygget använder fortfarande LRU.
