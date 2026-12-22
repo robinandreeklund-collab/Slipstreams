@@ -2551,3 +2551,37 @@ Begränsning: en enda repetitiv strukturuppgift, två körningar per arm
 och budget. En start avbröts av minneskontrollen innan modellstart och
 kördes om. Tillvalet förblir avstängt som standard. Kontrollera andra
 radformat, avbrutna mönster och varierande kontext innan bredare bruk.
+
+### Oberoende kontroll av periodiska utkast i chatt, 22 december
+
+Fyra nya frågor med temperatur noll, låg resonemangsnivå, en ström och
+ordningen A/B/B/A för varje minnesbudget. Samma inställningar som i
+föregående serverprov. 40/40 anrop inklusive uppvärmning matchade på
+indata, cachad längd, hash för initiala logits och utdata-ID samt alla
+svarskanaler. CSV-rader och JSON-värden jämfördes även mot facit.
+Ingen bedömning av sakinnehållet i fritext. Total topp 30 163 respektive
+15 131 MiB. Kolumnen token/s omfattar även resonemang. Synliga tecken/s
+inkluderar väntetiden. Millisekunderna är medelvärden för två svar per arm.
+
+| Fråga | Budget | Token/s A → B | Synliga tecken/s A → B | Första text ms A → B | Hela svaret ms A → B |
+|---|---|---:|---:|---:|---:|
+| CSV | Full | 202,0 → 201,4 | 177,3 → 177,6 | 2 869 → 2 863 | 4 597 → 4 589 |
+| JSON med undantag | Full | 235,8 → 277,0 | 402,4 → 467,0 | 2 897 → 2 888 | 7 104 → 6 121 |
+| Oregelbunden tabell | Full | 177,4 → 182,3 | 183,2 → 188,0 | 3 483 → 3 352 | 6 072 → 5 916 |
+| Prosa | Full | 175,8 → 186,4 | 151,4 → 160,2 | 4 257 → 4 084 | 5 046 → 4 770 |
+| CSV | 16 GB | 132,4 → 128,3 | 114,8 → 111,3 | 4 238 → 4 404 | 7 102 → 7 322 |
+| JSON med undantag | 16 GB | 124,8 → 123,8 | 212,7 → 210,8 | 4 933 → 5 069 | 13 443 → 13 560 |
+| Oregelbunden tabell | 16 GB | 107,4 → 107,5 | 111,7 → 111,8 | 5 773 → 5 786 | 9 957 → 9 948 |
+| Prosa | 16 GB | 96,9 → 96,7 | 83,5 → 83,3 | 7 599 → 7 569 | 9 145 → 9 177 |
+
+Med full budget vann JSON i båda ordningarna, cirka 0,98 s per svar.
+Vid 16 GB minskade antalet rundor från 1 626 till 1 188 för JSON men
+totaltiden ökade. CSV tog längre tid i båda ordningarna vid 16 GB.
+Enbart två svar per arm och en fråga per typ ger begränsad säkerhet.
+Behåll tillvalet avstängt som standard. Undersök bredare verifiering
+med full budget först och profilera experttrafiken separat vid 16 GB.
+
+Frågorna och kontrollen finns i bench/m5_periodic_holdout.py. Kör collect
+från en bevakad lokal serverkörning med M5_LOGIT_CHECK=1. Jämför fyra
+kataloger med python -I bench/m5_periodic_holdout.py A1 B1 B2 A2.
+Varje katalog innehåller engine.log och rows.jsonl. Inga svarstexter behövs.
