@@ -1087,3 +1087,24 @@ Fyra startlängder på 512, 4096, 8192 och 24000 hela token plus fem per start. 
 | 16-b | Alla | 34/40 | 322,6 | 642,5 | 676,6 | 88,7 | 15728 | 1943 / 6,49 |
 
 I vardera profilen kom synlig text tidigare för 36 av 40 frågor. Alla 34 träffar per profil gav både tidigare synlig text och tidigare slut. Första frågan om 81 ordrar återanvände 424 token från föregående lista. De 20 frågorna upprepades i motsatt ordning mellan varianterna, med identisk ordning inom varje samtal. Vinsten är uppmätt för ett redigeringstungt frågeurval.
+
+### Samlad chattmätning utan redigeringar
+
+`-Mode wideturn` och `-Mode wideturnrev` med `-VramVariant matchedChat` använder samma två varianter som ovan. Två samtal om fem frågor med 32 respektive 280 ordrar. Varje följdfråga innehåller historiken med det faktiska synliga svaret. 88/88 anrop inklusive uppvärmning matchade tidigare signaturer. Alla 80 mätfrågor avslutades naturligt med synlig text. Medel per anrop i ms, toppminne för hela serien på RTX 5090. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/matched-wideturn.json).
+
+| Profil | Samtal | Träffar | Första data | Synlig text | Slut | Token/s | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| full-a | Kort | 0/10 | 304,0 | 532,0 | 573,0 | 176,1 | 30406 | 6612 / 22,1 |
+| full-a | Lång | 0/10 | 499,4 | 870,0 | 921,3 | 151,5 | 30406 | 6612 / 22,1 |
+| full-a | Alla | 0/20 | 401,7 | 701,0 | 747,2 | 163,8 | 30406 | 6612 / 22,1 |
+| full-b | Kort | 8/10 | 168,2 | 398,4 | 441,4 | 173,6 | 30503 | 6612 / 22,1 |
+| full-b | Lång | 8/10 | 205,9 | 572,2 | 623,5 | 152,4 | 30503 | 6612 / 22,1 |
+| full-b | Alla | 16/20 | 187,0 | 485,3 | 532,4 | 163,0 | 30503 | 6612 / 22,1 |
+| 16-a | Kort | 0/10 | 537,2 | 965,8 | 1036,4 | 95,0 | 15524 | 1943 / 6,49 |
+| 16-a | Lång | 0/10 | 751,2 | 1398,1 | 1480,2 | 87,5 | 15524 | 1943 / 6,49 |
+| 16-a | Alla | 0/20 | 644,2 | 1182,0 | 1258,3 | 91,2 | 15524 | 1943 / 6,49 |
+| 16-b | Kort | 8/10 | 282,3 | 707,0 | 778,2 | 96,0 | 15621 | 1943 / 6,49 |
+| 16-b | Lång | 8/10 | 332,6 | 973,0 | 1054,9 | 88,5 | 15621 | 1943 / 6,49 |
+| 16-b | Alla | 16/20 | 307,5 | 840,0 | 916,5 | 92,2 | 15621 | 1943 / 6,49 |
+
+Samtliga 32 följdfrågor gav tidigare första data, synlig text och slut. För följdfrågor kom synlig text vid 16 GB efter 1254,6 → 828,4 ms och vid full budget efter 739,6 → 469,8 ms. För de fyra första frågorna per profil var motsvarande tider 891,4 → 886,3 och 546,5 → 547,4 ms. Efter cacheträff återstod i snitt 608 respektive 339 ms mellan första data och synlig text.
