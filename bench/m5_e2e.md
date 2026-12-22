@@ -2452,3 +2452,42 @@ fönstret. Det är en annan prioritering än på full budget. Båda har
 cirka 0,48 ms ensamtid i RMS-normalisering med två eller tre block.
 Profilen avser kort kontext och saknar utkast, slutligt tokenval och
 HTTP. Använd separata försök utan spårning för beslut om skrivhastighet.
+
+### Lokal jämförelse med Basalt, 22 december 2026
+
+Första mätningen på samma RTX 5090 med 600 W effektgräns. En körning
+per konfiguration, en förfrågan i taget, ordning conv, struct, prose.
+Samma ursprungliga Mistral 5 Nano-vikter med respektive motors packning,
+32 768 positioner och matchande prompt-ID:n (39, 97, 22). Temperatur
+0,6 för conv och prose, 0 för struct. Seed 1, top-k 20 och top-p 0,95
+vid sampling. Basalt 99e5a4d20 kördes med basalt-bench, int8 KV, 3 456 MiB
+reserverade och --spec 0 respektive 4. Slipstream adab8fd byggdes med
+M5_REUSE_EXPERIMENT och kördes via HTTP med 21,60 GB expertcache,
+--soft-bits och --mix-group, utan respektive med --spec. Inga extra
+väljarregler. Samtliga siffror avser rapporterad genereringshastighet,
+inte tid till första text eller total svarstid.
+
+| Uppgift | Slipstream utan / med | Basalt utan / med | Ökning som krävs från Slipstream med utkast |
+|---|---:|---:|---:|
+| Konversation | 149,2 / 159,4 | 192,6 / 223,3 | 40,1 % |
+| Struktur | 136,4 / 240,6 | 209,2 / 463,9 | 92,8 % |
+| Prosa | 158,9 / 171,5 | 197,2 / 217,7 | 26,9 % |
+
+Toppminne inklusive skrivbord för Slipstream 29 442 / 29 838 MiB och för
+Basalt 29 530 / 29 502 MiB. Basalt varnade om att expertcachen inte fick
+tillbaka allt utlånat minne. Reservationen var högre än standard för att
+hålla totalen under 31 300 MiB. Ingen separat mätning på ett 16 GB-kort.
+
+Slipstream gav byte-identiska svar med och utan utkast. Struktur gav
+6 640 token, inklusive text före JSON-listan. Listans 200 objekt klarade
+fältkontrollen, hela svaret var inte ren JSON. Basalt gav 7 447 respektive
+7 450 token på struktur. Övriga svar var 1 200 token. Det finns ingen
+kontroll av identisk uttext mellan motorerna. Körverktyg, KV-format,
+expertutrymme och samplingsimplementation skiljer sig. Det här är en
+första mätpunkt för prioritering, inte en rangordning vid lika kvalitet.
+
+För att kontrollera en serie används python bench/m5_decode_compare.py
+med --basalt och --slipstream följt av vardera två loggfiler (utan, med),
+--texts följt av två kataloger med Slipstreams svar (utan, med), och
+--prompts följt av båda katalogerna med .ids-filer. Verktyget läser
+enbart lokala filer. Testas med python -I bench/test_m5_decode_compare.py.
