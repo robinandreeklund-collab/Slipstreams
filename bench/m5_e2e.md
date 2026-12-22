@@ -1212,3 +1212,33 @@ Med 64 block ökade hastigheten i 16/20 par i vardera profilen. Hela svaret kom 
 | 16 | 64 | 307,49 | 829,95 | 544,78 | 902,37 | 93,00 | 28,60 | 16,99 | 15620 | 1943 / 6,49 |
 
 Med 64 block kom hela svaret tidigare i 14/20 par i vardera profilen. Motorintervallet blev kortare i 18/20 vid 16 GB och 17/20 vid full budget. Första data ändrades mindre än 1 ms i snitt. Behåll 128 som standard tills fler uppgifter och kort har provats.
+
+### Blockantal vid längre svar
+
+`-Mode widelimitrev` och `-Mode widelimit` med `-VramVariant matchedBlocks` och adaptiv MTP. Samma enheter och mätmetod som för korta svar. 88/88 signaturer matchade tidigare referens. 80/80 naturliga avslut utöver uppvärmning. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/fetch-blocks-widelimit.json).
+
+| Profil | Block | Första data | Synlig text | Motor | Slut | Token/s | Rundor | GB | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| full | 128 | 221,10 | 666,31 | 462,73 | 1504,52 | 172,00 | 42,50 | 5,04 | 30497 | 6612 / 22,1 |
+| full | 64 | 218,52 | 664,48 | 463,43 | 1491,72 | 171,72 | 43,25 | 5,05 | 30498 | 6612 / 22,1 |
+| 16 | 128 | 399,51 | 1132,92 | 757,56 | 2825,25 | 97,55 | 45,30 | 21,11 | 15731 | 1943 / 6,49 |
+| 16 | 64 | 400,13 | 1116,09 | 739,68 | 2784,77 | 100,09 | 45,15 | 20,98 | 15728 | 1943 / 6,49 |
+
+Med 64 block vid 16 GB ökade hastigheten i 19/20 par och 17/20 svar blev klara tidigare. JSON-svaren tog 8638 → 8522 ms i snitt. Med full budget blev 16/20 svar klara tidigare och JSON tog 4268 → 4222 ms. Där bytte snittskillnaden i token/s tecken mellan körordningarna (+1,86 och −2,42). Korta följdfrågor väger lika mycket som långa svar i snittet av token/s. Behåll 64 block som tillval för 16 GB på RTX 5090. Ingen ändrad standard för andra kort eller Qwen4.
+
+### Slutkontroll av standardläget 22 december
+
+`-Mode vram -VramVariant standard` med senaste servern utan inställningen för 64 block. [Tidigare mätning 04.24](measurements/m5-2026-12-21/codex-longtail/vram-gdp.json) jämförs med [slutkontrollen 06.42](measurements/m5-2026-12-21/codex-longtail/vram-night.json). Samma frågehash, första logiter, utdata-ID, kanaler, längd och stopp i 20/20 anrop inklusive fyra uppvärmningar. Två mätningar per rad med omvänd frågeordning. 512 genererade token för de korta fallen och 64 för 32k. Tid i ms, topp i MiB för hela serien. RTX 5090 med totalgränser på 31300 respektive 16384 MiB.
+
+| Profil | Fall | Tidigare tok/s | Första | Slut | Topp | Platser / GB | Nu tok/s | Första | Slut | Topp | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| full | conv | 170,7 | 165,6 | 3151,1 | 30761 | 6670 / 22,29 | 178,8 | 162,6 | 3011,3 | 30497 | 6641 / 22,2 |
+| full | prose | 171,3 | 170,1 | 3140,9 | 30761 | 6670 / 22,29 | 176,1 | 176,8 | 3069,4 | 30497 | 6641 / 22,2 |
+| full | struct | 206,1 | 449,1 | 2916,6 | 30761 | 6670 / 22,29 | 207,3 | 441,8 | 2895,1 | 30497 | 6641 / 22,2 |
+| full | 32k | 105,1 | 1884,4 | 2483,8 | 30761 | 6670 / 22,29 | 105,7 | 1878,5 | 2474,9 | 30497 | 6641 / 22,2 |
+| 16 | conv | 96,2 | 398,4 | 5688,4 | 15705 | 2001 / 6,69 | 97,4 | 385,2 | 5609,0 | 15819 | 2001 / 6,69 |
+| 16 | prose | 105,9 | 247,1 | 5050,7 | 15705 | 2001 / 6,69 | 106,4 | 243,9 | 5027,0 | 15819 | 2001 / 6,69 |
+| 16 | struct | 100,8 | 757,3 | 5803,7 | 15705 | 2001 / 6,69 | 101,5 | 758,0 | 5768,8 | 15819 | 2001 / 6,69 |
+| 16 | 32k | 70,2 | 3012,2 | 3909,8 | 15705 | 2001 / 6,69 | 70,7 | 3025,2 | 3916,1 | 15819 | 2001 / 6,69 |
+
+Med full budget varierade antalet platser mellan tidpunkterna. Skillnader i hastighet kan inte tillskrivas någon enskild ändring. Vid 16 GB var expertkapaciteten densamma. Tiden till första data efter 32k ökade 13 ms, under en halv procent. Ingen tydlig försämring i det lilla urvalet.
