@@ -7,30 +7,42 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <iterator>
 
 int main(int argc, char **argv) {
     if (argc != 4) {
-        std::cerr << "usage: replay tok.bin full.ids prompt_count\n";
+        std::cerr << "usage: replay tok.bin full.ids prompt_count | replay tok.bin --text[8] reply.txt\n";
         return 2;
     }
     Tok tok;
     if (!tok.load(argv[1])) return 2;
-    std::ifstream f(argv[2]);
     std::vector<int> ids;
-    std::string s;
-    while (std::getline(f, s, ',')) {
-        std::istringstream part(s);
-        int id;
-        if (!(part >> id) || id < 0 || id >= tok.n_ids() || !(part >> std::ws).eof()) return 2;
-        ids.push_back(id);
-    }
     int prompt = 0;
-    std::istringstream count(argv[3]);
-    if (!(count >> prompt) || !(count >> std::ws).eof() || prompt <= 0 || prompt >= (int)ids.size()) return 2;
+    const bool index8 = std::string(argv[2]) == "--text8";
+    if (index8 || std::string(argv[2]) == "--text") {
+        // Compare tokenizers on identical text. No request prefix is available.
+        std::ifstream f(argv[3], std::ios::binary);
+        if (!f) return 2;
+        const std::string text(std::istreambuf_iterator<char>(f), {});
+        ids = tok.encode(text, false);
+        if (ids.empty() || tok.decode(ids, false) != text) return 2;
+        std::cout << "tokens=" << ids.size() << '\n';
+    } else {
+        std::ifstream f(argv[2]);
+        std::string s;
+        while (std::getline(f, s, ',')) {
+            std::istringstream part(s);
+            int id;
+            if (!(part >> id) || id < 0 || id >= tok.n_ids() || !(part >> std::ws).eof()) return 2;
+            ids.push_back(id);
+        }
+        std::istringstream count(argv[3]);
+        if (!(count >> prompt) || !(count >> std::ws).eof() || prompt <= 0 || prompt >= (int)ids.size()) return 2;
+    }
     PeriodicProposal model(tok);
     for (int width : {4, 8, 16, 32}) for (bool periodic : {false, true}) {
         CopyDraft copy;
-        copy.MIN = 3;
+        copy.MIN = index8 ? CopyDraft::DEFAULT_MIN : 3;
         std::vector<int> prefix(ids.begin(), ids.begin()+prompt);
         int rounds = 0, hits = 0, attempts = 0, triggered = 0;
         while (prefix.size() < ids.size()) {

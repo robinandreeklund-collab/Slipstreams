@@ -2870,3 +2870,22 @@ De första synliga positionerna är lika mellan budgetarna. På full
 budget motsvarar expertväntan högst cirka 5 % av verifieringen i dessa
 tre anrop. Vid 16 GB motsvarar den 22–41 %. Nästa förbättring av
 svarstarten behöver därför mätas separat per budget.
+
+### Gemensam CPU-kontroll av periodiska förslag, 2026-12-22
+
+Bygg m5_periodic_replay.cpp med C++17. Alternativet --text efter tok.bin
+kodar om en lokal svarsfil utan specialtoken och använder tre token
+för suffixindex. --text8 använder åtta som i Qwen4. Båda kräver exakt
+återställning av texten. Den gamla ID-baserade körningen är kvar.
+
+Samma tre sparade svar från Mistral kodades om med båda modellernas
+tokenizer utan prompt. Vid bredd åtta minskade antalet simulerade rundor
+för struktursvaret med periodiska förslag från 3 224 till 1 150 med
+Mistrals tokenizer (7 043 token) och från 5 544 till 1 725 med Qwen4:s
+(7 821 token). Förslagen aktiverades aldrig på chatt eller prosa med
+någon av de två modellerna.
+
+Detta jämför bara suffixkopiering med och utan periodiska förslag på
+fast text. MTP, DFlash, valet mellan dem, cache och GPU-kostnad ingår
+inte. Inga slutsatser om Qwen4:s verkliga hastighet eller genererade
+svar kan dras från dessa antal. Qwen4-servern är oförändrad.
