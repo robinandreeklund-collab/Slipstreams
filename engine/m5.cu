@@ -172,12 +172,25 @@ __device__ __forceinline__ float e4m3_bits(uint32_t b) {       // the bits of th
     const uint32_t n = e ? ((e + 120u) << 23) | (m << 20) : fbits((float)m * bitsf((127u - 9u) << 23));
     return bitsf(n | ((b & 0x80u) << 24));
 }
+#ifdef M5_LIFT_WEIGHTS
+// Lift the exponent and mantissa into binary32, then shift the bias.
+// The product must preserve subnormals even when the caller uses FTZ.
+__device__ __forceinline__ float lift_bits(uint32_t bits, uint32_t bias) {
+    float out;
+    asm("mul.rn.f32 %0, %1, %2;" : "=f"(out) : "f"(bitsf(bits)), "f"(bitsf((127u + bias) << 23)));
+    return out;
+}
+#endif
 // -DM5_E4TAB: the 256 values from a table on the card, filled at the start by e4m3_bits itself: the same floats, one load
 // in place of the bit work.
 #ifdef M5_E4TAB
 __device__ float e4tab[256];
 __device__ __forceinline__ float e4m3_val(uint32_t b) { return e4tab[b & 255u]; }
 __global__ void k_e4tab() { e4tab[threadIdx.x] = e4m3_bits(threadIdx.x); }
+#elif defined(M5_LIFT_WEIGHTS)
+__device__ __forceinline__ float e4m3_val(uint32_t b) {
+    return lift_bits(((b & 127u) << 20) | ((b & 128u) << 24), 120u);
+}
 #else
 __device__ __forceinline__ float e4m3_val(uint32_t b) { return e4m3_bits(b); }
 #endif
@@ -186,10 +199,25 @@ __device__ __forceinline__ float e8m0_val(uint32_t b) { return bitsf(b << 23); }
 // FP4 E2M1 by code, bit 3 is the sign.
 // The eight magnitudes 0, 0.5, 1, 1.5, 2, 3, 4, 6 are doubled in the hex digits of one constant: a table in a register, where
 // an array would be written to the thread's local memory at every call.
-__device__ __forceinline__ float e2m1_val(uint32_t c) {
+__device__ __forceinline__ float e2m1_reference(uint32_t c) {
     const float v = (float)((0xC8643210u >> ((c & 7u) * 4u)) & 15u) * 0.5f;
     return bitsf(fbits(v) | ((c & 8u) << 28));
 }
+__device__ __forceinline__ float e2m1_val(uint32_t c) {
+#ifdef M5_LIFT_WEIGHTS
+    return lift_bits(((c & 7u) << 22) | ((c & 8u) << 28), 126u);
+#else
+    return e2m1_reference(c);
+#endif
+}
+#ifdef M5_LIFT_WEIGHTS
+// Verify every byte and nibble, including signed zeros and subnormals.
+__global__ void k_lift_check(unsigned *bad) {
+    const unsigned i = threadIdx.x;
+    if (fbits(e4m3_val(i)) != fbits(e4m3_bits(i)) ||
+        fbits(e2m1_val(i)) != fbits(e2m1_reference(i))) atomicAdd(bad, 1u);
+}
+#endif
 // PyTorch's float32 sigmoid and SiLU on the CPU are 1 / (1 + exp(-x)) and x / (1 + exp(-x)); exp is taken in double
 // and rounded, the additions and divisions are float32 as there.
 __host__ __device__ inline float sigm(float x) { return 1.0f / (1.0f + (float)exp(-(double)x)); }
@@ -2466,6 +2494,15 @@ struct Engine {
     void load(const std::string &dir, const std::string &release_arg, bool verify) {
 #ifdef M5_E4TAB
         k_e4tab<<<1, 256>>>(); CK(cudaDeviceSynchronize());
+#endif
+#ifdef M5_LIFT_WEIGHTS
+        unsigned *bad = card_own<unsigned>(1, true), mismatches = 0;
+        k_lift_check<<<1, 256>>>(bad);
+        CK(cudaGetLastError());
+        CK(cudaMemcpy(&mismatches, bad, sizeof mismatches, cudaMemcpyDeviceToHost));
+        CK(cudaFree(bad));
+        if (mismatches) die("FP4/FP8 conversion mismatch on %u codes", mismatches);
+        fprintf(stderr, "m5: lift check passed\n");
 #endif
         if (!pack.open(dir + "\\m5.bin")) die("cannot open %s\\m5.bin", dir.c_str());
         const uint8_t *p = pack.p;

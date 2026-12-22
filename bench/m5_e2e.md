@@ -2889,3 +2889,78 @@ Detta jämför bara suffixkopiering med och utan periodiska förslag på
 fast text. MTP, DFlash, valet mellan dem, cache och GPU-kostnad ingår
 inte. Inga slutsatser om Qwen4:s verkliga hastighet eller genererade
 svar kan dras från dessa antal. Qwen4-servern är oförändrad.
+
+### Kostnad före första synliga text, lokal prototyp 2026-12-22
+
+A använder den kombinerade optimeringen i föregående prov. B räknar
+även kostnaden för det första utkastet vid slutval mellan ett, två och
+fyra verifierade steg före synlig text. Den första kostnaden har redan
+betalats när valet görs, men återkommer vid nästa runda. Hypotesen var
+att fler godkända förslag per runda skulle minska antalet sådana utkast.
+A/B/B/A med samma tre frågor per budget, 32/32 anrop matchade referensen.
+Total topp 14 808 respektive 29 697 MiB.
+
+| Fall | Budget | Första text ms A → B | Hela svaret ms A → B |
+|---|---|---:|---:|
+| Chatt | 16 GB | 2 498 → 2 561 | 2 893 → 2 969 |
+| JSON | 16 GB | 3 391 → 3 411 | 8 914 → 8 897 |
+| Prosa | 16 GB | 3 550 → 3 484 | 4 888 → 4 749 |
+| Chatt | Full | 1 283 → 1 258 | 1 467 → 1 441 |
+| JSON | Full | 2 062 → 2 059 | 4 431 → 4 411 |
+| Prosa | Full | 1 961 → 1 934 | 2 472 → 2 527 |
+
+Vid 16 GB fick chatt längre väntan i båda ordningarna och prosa kortare
+väntan. Med full budget var skillnaderna små och varierade med ordningen.
+Ingen generell förbättring. Prototypen lämnas utanför motorn.
+
+### Avkodning av FP4- och FP8-vikter, lokal prototyp 2026-12-22
+
+B placerar tecken, exponent och mantissa i ett float32-ord och justerar
+exponenten med en exakt multiplikation med en tvåpotens. Den explicita
+PTX-instruktionen mul.rn.f32 bevarar subnormala indata. Ingen ändring
+av viktfiler, skalor eller ackumuleringsordning. B kontrollerade alla
+256 bytevärden för E4M3 och alla 16 koder för E2M1 mot motorns tidigare
+bitmönster vid start. Ingen annan ändring av algoritmen i denna jämförelse.
+
+B/A/A/B på de nya frågorna med periodiska förslag, samma inställningar
+som för den kombinerade optimeringen. 32/32 anrop matchade tidigare
+referens, inklusive uppvärmning. Total topp 29 698 och 14 839 MiB.
+
+| Fall | Budget | Avkodning tok/s A → B | Första text ms A → B | Hela svaret ms A → B |
+|---|---|---:|---:|---:|
+| Chatt | Full | 197,34 → 203,32 | 1 294 → 1 258 | 1 471 → 1 436 |
+| JSON | Full | 333,21 → 343,70 | 2 071 → 2 027 | 4 462 → 4 329 |
+| Prosa | Full | 194,95 → 211,20 | 1 962 → 1 914 | 2 482 → 2 328 |
+| Chatt | 16 GB | 102,86 → 104,23 | 2 531 → 2 511 | 2 929 → 2 890 |
+| JSON | 16 GB | 162,97 → 161,96 | 3 421 → 3 543 | 8 984 → 9 023 |
+| Prosa | 16 GB | 96,29 → 97,65 | 3 582 → 3 507 | 4 931 → 4 868 |
+
+Med full budget vann B i båda ordningarna i alla tre fallen. Vid 16 GB
+var JSON långsammare i första jämförelsen och snabbare i andra. Även
+adaptiv spekulation påverkas av uppmätta körningstider. Dessa skillnader
+kan inte tolkas som isolerad acceleration av en enskild kärna.
+
+### Integrerad konvertering, full budget 2026-12-22
+
+Tillvalet -DM5_LIFT_WEIGHTS styr konverteringen i engine/m5.cu.
+Standardbygget behåller den tidigare vägen. Om M5_E4TAB anges samtidigt
+har tabellen företräde för E4M3. Vid start jämför B alla kodvärden
+bitvis med referensen på GPU:n och stoppar vid avvikelse.
+
+Två ombyggda serverbinärer utan respektive med flaggan. A/B/B/A på
+samma tre ID-serier, full budget och 21,60 GB expertcache med LRU.
+Periodiska förslag och åtta positioner i båda. Inga profileringsräknare.
+Topp 29 722 MiB. Alla 12 texter och 24 signaturer matchade referensen.
+
+| Serie | Token/s A → B | Förändring | Första delen ms A → B |
+|---|---:|---:|---:|
+| Chatt | 169,70 → 175,40 | +3,36 % | 210,5 → 209 |
+| Struktur | 403,15 → 419,25 | +3,99 % | 429 → 417 |
+| Prosa | 179,90 → 185,80 | +3,28 % | 150,5 → 149 |
+
+B var snabbare i båda ordningarna i samtliga tre fall. På struktur
+hade andra paret samma antal rundor och samma fördelning av bredder.
+Båda B-körningarna översteg 419 token/s på detta svar med 6 640 token.
+Jämfört med den tidigare Basalt-körningen på 463,9 token/s återstår
+9,6 % av dess uppmätta hastighet. Svarens olika längd och innehåll
+begränsar jämförelsen. Det är ingen mätning av synlig chatthastighet.
