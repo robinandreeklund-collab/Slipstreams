@@ -1598,7 +1598,8 @@ __global__ void k_gdp_b(float *S, const float *c0, const float *decay0, const fl
 // in their order through the warp. Every number is made by the operations of k_gdp in k_gdp's order.
 // pre, per position and head: decay, gHH betas (after the sigmoid), gHH keys of gK, the query of gK.
 constexpr int gPRE = 1 + gHH + (gHH + 1) * gK;
-constexpr int bVR = 4;                                       // positions of a round that can be taken back: the trunk's own token and three drafts
+constexpr int bVR = 4;
+constexpr int bWideVR = 8; // One anchor and seven verified periodic drafts.
 static_assert(gRT <= 32 && 32 % gRT == 0, "a row's threads sit in one warp");
 __global__ void k_gdp_pre(const float *c0, const float *decay0, const float *beta0, const float *alog, const float *dtb, float *pre0) {
     __shared__ lin_t part[BT];
@@ -2731,11 +2732,11 @@ struct Engine {
         tq = card<float>(W * big); tq2 = card<float>(W * big); h1 = card<float>(W * big);
         qkv = card<float>(W * gC); cv = card<float>(W * gC); gate = card<float>(W * gOUT); dec = card<float>(W * gH); bet = card<float>(W * gH * gHH); go = card<float>(W * gOUT); gy = card<float>(W * gOUT); gpre = card<float>(W * gH * gPRE);
         aq = card<float>(W * aOUT); ak = card<float>(W * aHD); av = card<float>(W * aHD); ao = card<float>(W * aOUT); scores = card<float>(W * aQH * ctx); mask = card<uint8_t>(ctx);
-        tcnt = card<int>(grid(ctx, ISEG)); tidx = card<int>(aTOPK); tcntr = card<int>((size_t)bVR * grid(ctx, ISEG)); tidxr = card<int>((size_t)bVR * aTOPK); mcnt = card<int>(grid(ctx, ISEG)); midx = card<int>(aTOPK); dtop1 = card<int>(1); { const int v = aTOPK - 1; CK(cudaMemcpy(dtop1, &v, sizeof v, cudaMemcpyHostToDevice)); }
-        dposr = card<int>(bVR); maskr = card<uint8_t>((size_t)bVR * ctx);   // attention_rows (allocated here: a window's rows may be captured in a graph)
+        tcnt = card<int>(grid(ctx, ISEG)); tidx = card<int>(aTOPK); tcntr = card<int>((size_t)round_capacity() * grid(ctx, ISEG)); tidxr = card<int>((size_t)round_capacity() * aTOPK); mcnt = card<int>(grid(ctx, ISEG)); midx = card<int>(aTOPK); dtop1 = card<int>(1); { const int v = aTOPK - 1; CK(cudaMemcpy(dtop1, &v, sizeof v, cudaMemcpyHostToDevice)); }
+        dposr = card<int>(round_capacity()); maskr = card<uint8_t>((size_t)round_capacity() * ctx);   // attention_rows (allocated here: a window's rows may be captured in a graph)
         istr = grid(ctx, ISEG) * ISEG; hstr = grid(ctx, ISEG) * 3 * IBIN;   // the window's indexer, a row each (k_imask reads whole stretches)
-        qinr = card<float>((size_t)bVR * nD); iqbr = card<float>((size_t)bVR * iH * iD); iqsr = card<float>((size_t)bVR * iH); iwbr = card<float>((size_t)bVR * iH);
-        ilogr = card<float>((size_t)bVR * istr); ihistr = card<int>((size_t)bVR * hstr); iselr = card<ISel>((size_t)bVR * 3);
+        qinr = card<float>((size_t)round_capacity() * nD); iqbr = card<float>((size_t)round_capacity() * iH * iD); iqsr = card<float>((size_t)round_capacity() * iH); iwbr = card<float>((size_t)round_capacity() * iH);
+        ilogr = card<float>((size_t)round_capacity() * istr); ihistr = card<int>((size_t)round_capacity() * hstr); iselr = card<ISel>((size_t)round_capacity() * 3);
         qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(W * iD); iwb = card<float>(iH); ilog = card<float>(ctx + 4);   // read four at a time
         ihist = card<int>((size_t)grid(ctx, ISEG) * 3 * IBIN); isel = card<ISel>(3);
         rl = card<float>(mE); z = card<float>(W * mEL); zq = card<float>(W * mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(W * mEL); rn = card<float>(W * mEL);
@@ -3361,7 +3362,7 @@ struct Engine {
     float *qinr = nullptr, *iqbr = nullptr, *iqsr = nullptr, *iwbr = nullptr, *ilogr = nullptr; int *ihistr = nullptr; ISel *iselr = nullptr; int istr = 0, hstr = 0;
     bool win_rows = false, win_check = false; long long wc_n = 0, wc_bad = 0, wc_r = 0, wc_q = 0, wc_w = 0, wc_l = 0, wc_m = 0, wc_u = 0;   // --win-rows: attention_rows; --win-check: both, compared
     void attention_rows(Block &B, int pos, int P, const std::function<void(int)> &after = nullptr) {   // x -> u
-        if (P > bVR) die("attention past %d positions: %d rows in a window, at most %d", aTOPK, P, bVR);
+        if (P > round_capacity()) die("attention past %d positions: %d rows in a window, at most %d", aTOPK, P, round_capacity());
         k_posrows<<<1, 32, 0, sm>>>(dpos, dposr, P);
         float *x0 = x, *u0 = u; int *d0 = dpos; uint8_t *m0 = mask; const bool hm = have_mask; rows_mode = true;
         for (int r = 0; r < P; ++r) {
@@ -3405,7 +3406,7 @@ struct Engine {
     // No position of the batch has more than aTOPK positions to see, so the indexer chooses nothing: only its key is
     // stored, for the tokens that come later. Past that (sp), the indexer's choice for every row too.
     void attention_bb(Block &B, int pos, int P) {            // x -> u
-        const bool sp = abucket > aTOPK; if (sp && P > bVR) die("a window past %d positions: %d rows, at most %d", aTOPK, P, bVR);
+        const bool sp = abucket > aTOPK; if (sp && P > round_capacity()) die("a window past %d positions: %d rows, at most %d", aTOPK, P, round_capacity());
         { MulSetB m(P); maddb(m, B.wq, x, aq, true, aOUT); maddb(m, B.wk, x, ak, true, aHD); maddb(m, B.wv, x, av, true, aHD); mrunb(m); }
         if (kv_quant && fp8_kv) {
             k_pow2fp8<<<gridw((size_t)P * aHD / aKVG), BT, 0, sm>>>(ak, B.K, nullptr, P * aHD, aKVG, 1, dpos, aHD);
@@ -4072,7 +4073,7 @@ struct Engine {
     void mark() {
         if (!gdp_rec) die("a round that can be taken back needs the GDP state kernel without the waits");
         round_pos = n_seen;
-        for (Block &B : blocks) if (B.gdp && !B.Ssnap) { B.Ssnap = card<float>((size_t)bVR * gH * gV * gK); B.Hsnap = card<float>((size_t)bVR * (gCONV - 1) * gC); }
+        for (Block &B : blocks) if (B.gdp && !B.Ssnap) { B.Ssnap = card<float>((size_t)round_capacity() * gH * gV * gK); B.Hsnap = card<float>((size_t)round_capacity() * (gCONV - 1) * gC); }
     }
     int verify(const int *tok, int n, int *chosen) {
         if (round_pos != n_seen || n < 2 || n > bVR || (n & (n - 1))) die("verify: mark() first, and 2 or 4 tokens");
@@ -4197,6 +4198,8 @@ struct Engine {
     // draft of that chance stood (a table per depth, its bins those of tools' prob_table.py, begun from the drafter's
     // measured acceptance on the three answers of s38 and counted on in the run); the round taken is the one with the
     // most expected tokens a millisecond, its cost the measured time of each window (ms, counted on in the run).
+    bool wide_period = false;  // Fixed before allocating verifier scratch.
+    int round_capacity() const { return wide_period ? bWideVR : bVR; }
     int spec_fixed = -1, copy_min = 3; bool spec_log = false;
     static constexpr int SPB = 8; const double spb_edge[SPB + 1] = {0, .3, .5, .7, .8, .9, .95, .99, 1.01};
     double spq[3][SPB] = {{.13, .30, .47, .60, .70, .76, .88, .98}, {.10, .22, .35, .58, .60, .75, .85, .95}, {.08, .25, .32, .40, .55, .77, .80, .95}}, spn[3][SPB] = {};
@@ -4258,7 +4261,7 @@ struct Engine {
     void mtp_rows(const float *H, const int *toks, int pos, int n) {
         if (n <= 0) return;
         if (n == 1 || !draft_rows_b) { for (int r = 0; r < n; ++r) mtp_step(H + (size_t)r * nD, toks[r], pos + r, false, mout + nD); return; }
-        if (!mre) { mre = card<float>((size_t)bVR * nD); mrt = card<float>((size_t)bVR * nD); mrc = card<float>((size_t)bVR * 2 * nD); mrx = card<float>((size_t)bVR * nD); void *h = nullptr; CK(cudaHostAlloc(&h, (size_t)bVR * nD * sizeof(float), cudaHostAllocDefault)); hre = (float *)h; }
+        if (!mre) { mre = card<float>((size_t)round_capacity() * nD); mrt = card<float>((size_t)round_capacity() * nD); mrc = card<float>((size_t)round_capacity() * 2 * nD); mrx = card<float>((size_t)round_capacity() * nD); void *h = nullptr; CK(cudaHostAlloc(&h, (size_t)round_capacity() * nD * sizeof(float), cudaHostAllocDefault)); hre = (float *)h; }
         CK(cudaStreamSynchronize(sm));                        // hre is the host's: the last rows' copy has left it
         for (int r = 0; r < n; ++r) for (int i = 0; i < nD; ++i) hre[(size_t)r * nD + i] = bitsf((uint32_t)emb[(size_t)toks[r] * nD + i] << 16);
         CK(cudaMemcpyAsync(mre, hre, (size_t)n * nD * sizeof(float), cudaMemcpyHostToDevice, sm));
@@ -4299,8 +4302,8 @@ struct Engine {
     bool tok_head1 = true;                                    // --no-tok-head1: a row's first choice from the batched head too
     void head_alloc() { head_best_alloc(); }
     void head_best_alloc() {
-        if (!dlogb) { dlogb = card<float>((size_t)bVR * nV); const int nb = (nV + 1023) / 1024; for (int k = 0; k < 2; ++k) { dcv[k] = card<float>((size_t)bVR * nb * 64); dcx[k] = card<int>((size_t)bVR * nb * 64); }
-            void *h = nullptr; CK(cudaHostAlloc(&h, (size_t)bVR * 64 * (sizeof(float) + sizeof(int)), cudaHostAllocDefault)); hcv = (float *)h; hci = (int *)(hcv + bVR * 64); }
+        if (!dlogb) { dlogb = card<float>((size_t)round_capacity() * nV); const int nb = (nV + 1023) / 1024; for (int k = 0; k < 2; ++k) { dcv[k] = card<float>((size_t)round_capacity() * nb * 64); dcx[k] = card<int>((size_t)round_capacity() * nb * 64); }
+            void *h = nullptr; CK(cudaHostAlloc(&h, (size_t)round_capacity() * 64 * (sizeof(float) + sizeof(int)), cudaHostAllocDefault)); hcv = (float *)h; hci = (int *)(hcv + round_capacity() * 64); }
     }
     void head_best_launch(int n, int C, const float *&vo, const int *&io) {   // launches only: the best C of each row at vo, io [n][C] on the card
         head_best_alloc();
@@ -4310,7 +4313,7 @@ struct Engine {
         vo = v; io = ix;
     }   // ms a window of 1, 2, 4 rows; a draft step; the mean acceptance a depth
     double cpq[4] = {.6, .6, .6, .6}, cpn[4] = {};          // the copy: how often its token stood, by the match's length (<8, <16, <32, more)
-    long long sp_rounds = 0, sp_words = 0, sp_win[5] = {}, sp_copy = 0, sp_copy_words = 0, sp_drafts = 0; double sp_tdraft = 0, sp_tver = 0, sp_thist = 0;
+    long long sp_rounds = 0, sp_words = 0, sp_win[bWideVR + 1] = {}, sp_copy = 0, sp_copy_words = 0, sp_drafts = 0; double sp_tdraft = 0, sp_tver = 0, sp_thist = 0;
     // A round's time in parts (ms), each part waited for on its own: the drafter's steps, the screened head (its pick
     // to the host), the window's batch, its head (a product and the logits to the host a row), the pick on the host,
     // the drafter's rows, and the rest (the host between them).
@@ -4335,7 +4338,8 @@ struct Engine {
         for (int r = 0; r < n; ++r) { headmul(hf + (size_t)r * nD); CK(cudaStreamSynchronize(sm)); c0 = sp_clock(); spt[3] += c0 - c1; chosen[r] = pick(hlogits, (uint64_t)(L + r + 2)); c1 = sp_clock(); spt[4] += c1 - c0; }
     }
     template <class F, class G> int verify_pick(const int *tok, int n, int depth, int *chosen, F &&pick, G &&pickc) {
-        if (round_pos != n_seen || n < 2 || n > bVR || (n == 3 && depth != 2))
+        if (round_pos != n_seen || n < 2 || n > round_capacity() || (n == 3 && depth != 2) ||
+            (n > bVR && (n != bWideVR || depth >= 0)))
             die("verify_pick: mark() first, width three only in the two-draft experiment");
 #ifdef M5_NSYS_VERIFY
         // Diagnostic build only. Capture a warmed target-model pass, excluding MTP and the output head.
@@ -4391,7 +4395,7 @@ struct Engine {
             const double r0 = sp_clock(); if (sp_rec.empty()) for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i];
             if (L + bVR + 1 >= ctx) { fprintf(stderr, "m5: --spec: the context of %d is full\n", ctx); return; }
             const auto drafts_before = sp_drafts;
-            int tok[bVR] = {a}, n = 0, plen = 0, pc[bVR]; float conf[3] = {0, 0, 0}; bool copy = false;
+            int tok[bWideVR] = {a}, n = 0, plen = 0, pc[bVR]; float conf[3] = {0, 0, 0}; bool copy = false;
             // the copy: where the text's last tokens stood before, the three after them
             const bool paused = pause_test ? sp_rounds % 128 >= 64 : gpause[0] > 0, cpaused = gpause[1] > 0; if (paused) { --gpause[0]; ++sp_paused; } if (cpaused) { --gpause[1]; ++sp_cpaused; }
             // every 32nd round (by the rule) three drafts whatever the rule says: the tables of depth 2 and 3 keep learning
@@ -4401,11 +4405,12 @@ struct Engine {
             // and every 32nd, sixteen rounds later, the copy where it has three tokens: its table keeps learning too
             const bool cexplore = depth < 0 && sp_rounds % 32 == 15; bool ctried = false;
             const bool recording = sp_recf != nullptr;   // --spec-record: three drafts at every position, the window of one
-            // A periodic proposal uses the same four-position verification as a
+            // A periodic proposal can verify a longer prefix than a
             // suffix copy. Keep it out of the suffix-length probability table.
+            const int count = wide_period && bmax >= bWideVR && L + bWideVR + 2 < ctx ? bWideVR - 1 : bVR - 1;
             const bool patterned = periodic && depth < 0 && !cpaused && !explore && !remeasure &&
-                                   !recording && periodic->propose(text, 3, tok + 1) == 3;
-            if (patterned) { copy = true; n = 3; }
+                                   !recording && periodic->propose(text, count, tok + 1) == count;
+            if (patterned) { copy = true; n = count; }
             if (!copy && copy_min > 0 && (!cpaused || cexplore) && !explore && !remeasure && !recording) {
                 const int m = cd.propose([&](int i) { return text[i]; }, (int)text.size(), 3, pc, plen);
                 if (m == 3) {
@@ -4465,7 +4470,7 @@ struct Engine {
             }
             if (recording) { fprintf(sp_recf, "%d %d %d %d %d %.6f %.6f %.6f", L, a, tok[1], tok[2], tok[3], conf[0], conf[1], conf[2]); n = 0; }
             // the round: the anchor and n drafts
-            int chosen[bVR], k = 1; const double tv = tnow();
+            int chosen[bWideVR], k = 1; const double tv = tnow();
             if (n == 0) {
                 double c0 = sp_clock(); step(a, pick_c == 0); CK(cudaStreamSynchronize(sm)); double c1 = sp_clock(); spt[2] += c1 - c0;
                 if (pick_c > 0) picks(L, 1, chosen, pick, pickc); else { chosen[0] = pick(hlogits, (uint64_t)(L + 2)); spt[4] += sp_clock() - c1; }

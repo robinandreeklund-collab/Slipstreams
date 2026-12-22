@@ -765,6 +765,11 @@ struct Server5 {
             }
 #endif
             if (repeat_cache.enabled && job->cancelled) repeat_cache.invalidate();
+            if (e.wide_period) {
+                long long kept[m5::bWideVR + 1] = {};
+                for (const auto &q : e.sp_rec) if (q.n == m5::bWideVR - 1 && q.k > 0 && q.k <= m5::bWideVR) ++kept[q.k];
+                fprintf(stderr,"[serve] %s: wide rounds %lld kept %lld %lld %lld %lld %lld %lld %lld %lld\n",job->id.c_str(),e.sp_win[8],kept[1],kept[2],kept[3],kept[4],kept[5],kept[6],kept[7],kept[8]);
+            }
             if (e.spec_fixed == 2) fprintf(stderr, "[serve] %s: width three rounds %lld of %lld\n", job->id.c_str(), e.sp_win[3], e.sp_rounds);
             if (e.adaptive_cost) fprintf(stderr, "[serve] %s: adaptive cost: rounds 1/2/4 %d/%d/%d, ms per token %.3f/%.3f/%.3f\n",
                 job->id.c_str(), e.cost[1].samples, e.cost[2].samples, e.cost[4].samples,
@@ -829,14 +834,14 @@ struct Server5 {
                         history += q.t[5];
                         total += q.t[7];
                     }
-                } bins[2][2][4] = {}, early[2][2][4] = {};
+                } bins[2][2][m5::bWideVR] = {}, early[2][2][m5::bWideVR] = {};
                 // The first visible token can fall inside an already verified round.
                 for (size_t i = 0; i < e.sp_rec.size(); ++i) {
                     const auto &q = e.sp_rec[i];
                     bins[q.copied][q.probe][q.n].add(q);
                     if (i < visible_rounds) early[q.copied][q.probe][q.n].add(q);
                 }
-                for (int c = 0; c < 2; ++c) for (int p = 0; p < 2; ++p) for (int n = 0; n < 4; ++n) {
+                for (int c = 0; c < 2; ++c) for (int p = 0; p < 2; ++p) for (int n = 0; n < m5::bWideVR; ++n) {
                     const auto &b = bins[c][p][n];
                     if (b.rounds) fprintf(stderr, "[serve] %s: window-profile copy=%d probe=%d width=%d rounds=%lld words=%lld drafts=%lld batch_ms=%.4f proposal_ms=%.4f total_ms=%.4f\n",
                         job->id.c_str(), c, p, n + 1, b.rounds, b.words, b.drafts, b.batch, b.proposal, b.total);
@@ -1151,6 +1156,9 @@ int main(int argc, char **argv) {
     const char *periodic_env = getenv("M5_PERIODIC_DRAFT");
     if (periodic_env && !strcmp(periodic_env, "1")) {
         sv.periodic.reset(new PeriodicProposal(sv.tok));
+        const char *eight = getenv("M5_PERIODIC_EIGHT");
+        sv.e.wide_period = eight && !strcmp(eight, "1") && sv.spec && sv.e.spec_fixed < 0 &&
+                           sv.e.bmax >= m5::bWideVR && !sv.host_head && sv.e.copy_min > 0 && sv.e.exp_mode != 3;
         fprintf(stderr, "[serve] periodic draft enabled for greedy adaptive decode\n");
     }
     { ChatM5 cq(sv.tok); if (!cq.has_tokens()) { fprintf(stderr, "%s/tok.bin lacks a control token of the chat protocol\n", argv[1]); return 1; } }

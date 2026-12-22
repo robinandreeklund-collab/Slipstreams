@@ -2,6 +2,8 @@
 
 Each directory contains engine.log and rows.jsonl from m5_e2e.request. Use
 M5_LOGIT_CHECK=1 for all runs and M5_PERIODIC_DRAFT=1 only in the B arms.
+With --eight, enable periodic drafts in both arms and M5_PERIODIC_EIGHT=1
+only in B. Check the histogram of verified prefixes for every request.
 Call collect() from an existing guarded runner with a ready local server.
 """
 import argparse
@@ -59,10 +61,10 @@ def collect(folder):
             print(json.dumps(row), file=out, flush=True)
 
 
-def read(folder, enabled):
+def read(folder, enabled, eight=False):
     import hashlib
     log = (folder / "engine.log").read_text(encoding="utf8", errors="replace")
-    if ("periodic draft enabled" in log) != enabled:
+    if ("periodic draft enabled" in log) != (enabled or eight) or (": wide rounds " in log) != (eight and enabled):
         raise ValueError(f"{folder}: unexpected periodic setting")
     data = (folder / "rows.jsonl").read_text(encoding="utf8").splitlines()
     out = {}
@@ -83,15 +85,22 @@ def read(folder, enabled):
                for label in ("prefill-logits", "output-ids")]
         if any(len(x) != 1 for x in sig):
             raise ValueError(f"{folder}: missing or duplicate signatures for {case}")
+        if eight and enabled:
+            marks = re.findall(prefix + r"wide rounds (\d+) kept ((?:\d+ ){7}\d+)\r?$", log, re.M)
+            if len(marks) != 1 or sum(map(int, marks[0][1].split())) != int(marks[0][0]):
+                raise ValueError(f"{folder}: invalid wide histogram for {case}")
+            r["wide_rounds"] = int(marks[0][0])
         cache = u["prompt_tokens_details"]["cached_tokens"]
         r["identity"] = (u["prompt_tokens"], u["completion_tokens"], cache, sig,
                          [r["channels"][c]["hash"] for c in ("text", "reason", "tool")])
         out[case] = r
+    if eight and enabled and not any(r["wide_rounds"] for r in out.values()):
+        raise ValueError(f"{folder}: no eight-position verification")
     return out
 
 
-def compare(folders):
-    runs = [read(folder, flag) for folder, flag in zip(folders, (False, True, True, False), strict=True)]
+def compare(folders, eight=False):
+    runs = [read(folder, flag, eight) for folder, flag in zip(folders, (False, True, True, False), strict=True)]
     result = {}
     for case, _, _ in CASES:
         rows = [run[case] for run in runs]
@@ -115,4 +124,6 @@ def compare(folders):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folders", type=Path, nargs=4)
-    print(json.dumps(compare(parser.parse_args().folders), indent=2))
+    parser.add_argument("--eight", action="store_true", help="compare four vs eight positions")
+    args = parser.parse_args()
+    print(json.dumps(compare(args.folders, args.eight), indent=2))

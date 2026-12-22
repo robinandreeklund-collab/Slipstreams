@@ -2585,3 +2585,43 @@ Frågorna och kontrollen finns i bench/m5_periodic_holdout.py. Kör collect
 från en bevakad lokal serverkörning med M5_LOGIT_CHECK=1. Jämför fyra
 kataloger med python -I bench/m5_periodic_holdout.py A1 B1 B2 A2.
 Varje katalog innehåller engine.log och rows.jsonl. Inga svarstexter behövs.
+
+### Åtta positioner vid repetition, full budget 2026-12-22
+
+Samma serverbinär med M5_PERIODIC_DRAFT=1 i båda armar. A verifierar
+fyra positioner. B har även M5_PERIODIC_EIGHT=1 och kan verifiera sju
+förslag efter ankaret vid greedy adaptiv avkodning. Modellen kontrollerar
+varje förslag. Nära kontextgränsen används det mindre fönstret. Förstorade
+GPU-buffertar kräver tillvalet. Vanlig MTP och suffixkopiering är oförändrade.
+
+B/A/A/B på samma tre ID-serier som ovan, två svar per arm. Alla 12 texter
+och 24 signaturer matchade referensen. Total topp 29 723 MiB. Serverns
+token/s väger samman båda körningarnas avkodningstid. Första delen kan
+innehålla resonemang.
+
+| Serie | Token/s A → B | Första delen ms A → B |
+|---|---:|---:|
+| Chatt | 164,85 → 164,74 | 219,5 → 219,5 |
+| Struktur | 310,50 → 392,55 | 442,5 → 441,5 |
+| Prosa | 175,99 → 175,55 | 156 → 156,5 |
+
+Struktur gav +26,4 % vid 6 640 token. Antalet rundor gick från 1 803 i
+båda A till 1 031 och 1 036 i B. I 1 527 av 1 623 breda rundor accepterades
+alla sju förslag. Övriga behöll mellan en och sju positioner inklusive
+ankaret. Chatt och prosa hade noll breda rundor. Den tidigare lokala
+Basalt-mätningen gav 463,9 token/s med ett annat svar på 7 450 token.
+Det observerade gapet på 15,4 % gäller därför olika utdata.
+
+Oberoende kontroll med python -I bench/m5_periodic_holdout.py --eight A1 B1 B2 A2.
+20/20 anrop inklusive uppvärmning matchade. CSV och JSON klarade facit.
+
+| Fråga | Token/s A → B | Synliga tecken/s A → B | Första text ms A → B | Hela svaret ms A → B |
+|---|---:|---:|---:|---:|
+| CSV | 208,23 → 205,17 | 182,86 → 180,91 | 2 753 → 2 780 | 4 457 → 4 505 |
+| JSON med undantag | 276,47 → 308,75 | 466,95 → 517,48 | 2 888 → 2 883 | 6 123 → 5 525 |
+| Oregelbunden tabell | 180,70 → 182,81 | 186,42 → 188,81 | 3 403 → 3 343 | 5 965 → 5 889 |
+| Prosa | 179,88 → 178,36 | 154,69 → 153,36 | 4 140 → 4 225 | 4 939 → 4 982 |
+
+JSON sparade 598 ms i snitt. CSV och prosa tog något längre tid utan
+breda rundor. Två svar per arm räcker inte för slutsatser om små skillnader.
+Behåll tillvalet avstängt som standard.
