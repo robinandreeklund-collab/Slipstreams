@@ -693,3 +693,22 @@ Tabellen visar medel för de tolv möjliga träffarna per variant, 32 genererade
 | Adaptiv | Full | B | 172,3 | 137,1 | 320,7 | 29948 | 6438 / 21,52 |
 | Adaptiv | 16 GB | A | 79,4 | 1013,4 | 1404,5 | 15096 | 1769 / 5,91 |
 | Adaptiv | 16 GB | B | 78,0 | 268,7 | 666,9 | 15202 | 1769 / 5,91 |
+
+### Ojämna tillägg
+
+`-Mode wideodd` kör fast MTP med utkastkontroll och `-Mode wideoddauto` kör adaptiv MTP i omvänd ordning. B aktiverar `M5_WIDE_TAIL=1` med upprepningscache, tilläggscache och prefixankare. Efter en bred inläsning sparas tillståndet vid sista hela åttagruppen i det befintliga ankaret. Nästa anrop måste förlänga exakt samma tokenföljd. Motorn läser om den gamla resten tillsammans med de nya token om det bildar 1–32 hela grupper. De sista 0–7 token följer samma schema som vid omläsning. Övriga fall använder tidigare beteende.
+
+Två kedjor från 384 och 4096 token växer med 9, 10, 11, 12, 13, 14, 15 och 20 token, följt av en ändring i prefixet och ett tillägg på 18. Alla åtta rester förekommer. 92/92 HTTP-anrop per serie matchade förväntad cachelängd, första logiter, utdata-ID och svarskanaler. Fast MTP matchade även utkastkontrollen.
+
+Medel för 18 möjliga träffar per variant, en mätning per fall och 32 genererade token. Första data kan vara resonemang. Toppminne gäller hela körningen på RTX 5090, inklusive övrig användning. 16 GB simuleras med ett tak på 16384 MiB. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/wide-odd.json).
+
+| MTP | Budget | Läge | Token/s | Första data ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---|---:|---:|---:|---:|---|
+| Fast | Full | A | 150,1 | 455,7 | 663,2 | 29944 | 6438 / 21,52 |
+| Fast | Full | B | 150,6 | 96,8 | 303,4 | 30023 | 6438 / 21,52 |
+| Fast | 16 GB | A | 77,8 | 1038,0 | 1437,2 | 15069 | 1769 / 5,91 |
+| Fast | 16 GB | B | 78,1 | 180,5 | 578,4 | 15230 | 1769 / 5,91 |
+| Adaptiv | Full | A | 162,8 | 455,0 | 647,6 | 29950 | 6438 / 21,52 |
+| Adaptiv | Full | B | 154,0 | 94,8 | 297,3 | 29951 | 6438 / 21,52 |
+| Adaptiv | 16 GB | A | 80,6 | 1043,3 | 1429,1 | 15062 | 1769 / 5,91 |
+| Adaptiv | 16 GB | B | 80,7 | 180,0 | 565,3 | 15062 | 1769 / 5,91 |

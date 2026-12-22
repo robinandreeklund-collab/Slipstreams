@@ -237,21 +237,42 @@ struct LongRead {
             if (e.mtp_fp8_idx) keep(af, B.IK, iD, iD, nk); else CK(cudaMemcpyAsync(B.IK + (size_t)p0 * iD, af, (size_t)nk * iD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
         }
     }
-    // Single aligned suffix only. The caller has restored a wide prefix.
-    bool append_spec_aligned(const std::vector<int> &ids, int way) {
-        const int start = e.n_seen;
-        const int added = (int)ids.size() - start;
-        if (start <= 0 || whole(start) != start || added < 8 || added > 256 || whole(added) != added ||
-            also.empty() || !open(added, start + added)) return false;
-        last_rows = [&](const uint16_t *rows, int p0, int P) { mtp_keys(rows, p0-1, P, -1, true); };
+    using Checkpoint = std::function<void()>;
+    // Finish the same token schedule on a cache hit as on a fresh long read.
+    bool finish_spec(const std::vector<int> &ids, int n, const Checkpoint &save) {
+        const int T = (int)ids.size();
+        if (n < T && save) save();
+        for (int j = n; j < T;) {                            // as Engine::forward reads them (prompt() leaves them to it), then the drafter a row at a time
+            int P = e.batch_width(T - j); const bool last = j + std::max(P, 1) == T;
+            if (P) e.step_batch(ids.data() + j, P, false, last); else { e.step(ids[j], last); P = 1; }
+            for (int r = 0; r < P; ++r) if (j + r + 1 < T) e.mtp_step(e.hf + (size_t)r * nD, ids[j + r + 1], j + r, false, e.mout);
+            j += P;
+        }
+        // the places back on the card before the drafter places its experts there: close() leaves the host's tables the newer
+        // (places_side(false)), a step or a batch of the trunk puts them back first, but spec_write may begin with mtp_step,
+        // which places on the card's old tables; the next batch then writes the host's over them, and an expert the drafter
+        // brought into a place the host thinks another's is read for it. M5_NOSYNC=1 leaves it out (the fault, for the probe).
+        if (e.card_on && !getenv("M5_NOSYNC")) e.places_side(true);
+        CK(cudaMemcpyAsync(e.mstate, e.hf, nD * sizeof(float), cudaMemcpyDeviceToDevice, e.sm)); return true;
+    }
+    bool append_spec(const std::vector<int> &ids, int way, const Checkpoint &save) {
+        const int start = e.n_seen, T = (int)ids.size(), n = whole(T), added = n - start;
+        if (start <= 0 || whole(start) != start || added < 8 || added > 256 ||
+            also.empty() || !open(added, n)) return false;
+        last_rows = [&](const uint16_t *rows, int p0, int P) {
+            if (n == T) { mtp_keys(rows, p0-1, P, -1, true); return; }
+            // One shifted group joins the deferred prefix row. Replay the normal
+            // keys from p0, including the pair with the first token of the tail.
+            mtp_keys(rows, p0-1, 8, -1, true);
+            CK(cudaMemcpyAsync(e.dpos, &p0, sizeof p0, cudaMemcpyHostToDevice, sm));
+            mtp_keys(rows, p0, P, ids[n]);
+        };
         piece(ids.data()+start, added, false, nullptr);
         close(way); last_rows = nullptr;
-        if (e.card_on) e.places_side(true);
-        CK(cudaMemcpyAsync(e.mstate, e.hf, nD * sizeof(float), cudaMemcpyDeviceToDevice, e.sm));
-        return true;
+        return finish_spec(ids, n, save);
     }
     // prompt() with the drafter's rows; the positions past the last whole group as spec_read reads them. false: not read.
-    bool prompt_spec(const std::vector<int> &ids, int way) {
+    bool prompt_spec(const std::vector<int> &ids, int way, const Checkpoint &save = {}) {
         const char *profile = getenv("M5_PROFILE");
         const bool measure = profile && !strcmp(profile, "1");
         profile_route = measure || (profile && !strcmp(profile, "host"));
@@ -281,18 +302,7 @@ struct LongRead {
         if (profile_route) fprintf(stderr, "m5: profile-route tokens=%d host_sync_ms=%.4f host_submit_ms=%.4f\n", T, route_sync_ms, route_submit_ms);
         profile_route = false;
         if (measure) fprintf(stderr, "m5: profile-read tokens=%d wide=%d open_ms=%.4f pieces_ms=%.4f close_ms=%.4f\n", T, n, t1-t0, t2-t1, e.sp_clock()-t2);
-        for (int j = n; j < T;) {                            // as Engine::forward reads them (prompt() leaves them to it), then the drafter a row at a time
-            int P = e.batch_width(T - j); const bool last = j + std::max(P, 1) == T;
-            if (P) e.step_batch(ids.data() + j, P, false, last); else { e.step(ids[j], last); P = 1; }
-            for (int r = 0; r < P; ++r) if (j + r + 1 < T) e.mtp_step(e.hf + (size_t)r * nD, ids[j + r + 1], j + r, false, e.mout);
-            j += P;
-        }
-        // the places back on the card before the drafter places its experts there: close() leaves the host's tables the newer
-        // (places_side(false)), a step or a batch of the trunk puts them back first, but spec_write may begin with mtp_step,
-        // which places on the card's old tables; the next batch then writes the host's over them, and an expert the drafter
-        // brought into a place the host thinks another's is read for it. M5_NOSYNC=1 leaves it out (the fault, for the probe).
-        if (e.card_on && !getenv("M5_NOSYNC")) e.places_side(true);
-        CK(cudaMemcpyAsync(e.mstate, e.hf, nD * sizeof(float), cudaMemcpyDeviceToDevice, e.sm)); return true;
+        return finish_spec(ids, n, save);
     }
     // every matrix's rows in lots of bR, uploaded once a width of piece
     std::map<const uint8_t *, size_t> where;
