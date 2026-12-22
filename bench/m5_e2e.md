@@ -2218,3 +2218,24 @@ För prosa och Python kom första text tidigare i båda ordningarna.
 Vid full budget bytte skillnaden i totaltid tecken mellan ordningarna.
 Vid 16 GB sjönk skrivhastigheten något i båda uppgiftsgrupperna.
 Vi behåller ordinarie provschema och låter prototypen stanna lokalt.
+
+### Separat MTP-val före första text, lokal prototyp 22 december 18.28
+
+B kör en extra instans av samma acceptansregel med 16 rundor
+redan före synlig text. När första texten skickas börjar den
+ordinarie väljaren med tom historik i båda armarna. Samma inställningar
+och kontroll som i föregående prov med ordinarie provschema i båda.
+176/176 signaturer och cachade prefix matchade referenserna.
+
+| A → B | Svar med två tidiga förslag | Första text, ms | Token/s efter första text | Totaltid, s | Topp B, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prosa och Python, 16 GB | 1/20 | 3 567 → 3 520 | 112,94 → 112,63 | 87,75 → 86,86 | 15 465 |
+| Prosa och Python, full | 4/20 | 2 017 → 1 999 | 224,32 → 232,47 | 48,60 → 47,95 | 30 349 |
+| Orderchatt, 16 GB | 4/20 | 1 112 → 1 114 | 141,33 → 141,47 | 47,65 → 47,67 | 15 695 |
+| Orderchatt, full | 4/20 | 676 → 668 | 241,60 → 239,90 | 28,39 → 28,34 | 30 792 |
+
+Prosa och Python vid 16 GB såg ut att vinna 887 ms, men 782 ms av
+skillnaden kom i de 19 svar där B aldrig växlade till två tidiga
+förslag. Vid full budget tog de fyra svar där B växlade 78 ms längre
+sammanlagt. Orderchatten gav olika tecken på skillnaden i totaltid
+beroende på ordning. Resultaten räcker inte för att ändra motorn.
