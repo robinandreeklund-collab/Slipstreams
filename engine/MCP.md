@@ -12,7 +12,13 @@ private, validate arguments and enforce permissions in the MCP server. Treat pro
 Do not expose the engine through a public proxy. This token protects only the MCP route.
 
 The server owner selects one tool per trusted server. The caller must also name each allowed tool.
-Each request allows zero or one invocation and up to two model completions. A second or incomplete call is refused.
+Set `mcp_max_calls` to an integer from 1 through 8. The default is 1 for compatibility.
+This is a total invocation budget across all servers and rounds. Each model turn can request multiple
+tools. The engine verifies call IDs, names, JSON argument objects and the remaining budget before
+starting any tool in that turn. Each server must still validate arguments against its own schema.
+Calls in one turn run concurrently across servers and sequentially on each individual server.
+The engine returns results in the model's original order and lets it request dependent calls.
+An over-budget turn fails with HTTP 502. Earlier rounds and other calls already submitted may have run.
 The server does not automatically retry. A timeout or disconnect cannot undo a submitted call.
 
 ## Try the read-only inventory demo
@@ -42,7 +48,7 @@ $reply.choices[0].message.content
 $reply.mcp
 ```
 
-Expect `42` and `{"calls":1,"server":"default","tool":"lookup_stock"}`. The model sees the tool as `mcp_lookup_stock`.
+Expect `42`, `mcp.calls = 1` and `mcp.server = "default"`. The model sees the tool as `mcp_lookup_stock`.
 Usage and token limits apply per completion. The response reports usage for the last completion.
 To repeat the integration checks, stop the demo and leave the engine running with the same configuration.
 Run `python tools/mcp_api_check.py 8212 mistral5` or replace `mistral5` with `qwen4`.
@@ -77,7 +83,8 @@ To let the model pick between two identically named tools, send this body to the
 
 ```json
 {
-  "messages": [{"role":"user","content":"Call mcp_pipe__lookup_stock for SKU A17. Reply with only the stock quantity."}],
+  "messages": [{"role":"user","content":"First call mcp_web__lookup_stock for SKU A17. Then use the returned stock quantity converted to a string as the SKU for mcp_pipe__lookup_stock. Reply with only the quantity returned by the second tool."}],
+  "mcp_max_calls": 2,
   "mcp_servers": [
     {"server":"web","tool":"lookup_stock"},
     {"server":"pipe","tool":"lookup_stock"}
@@ -87,9 +94,15 @@ To let the model pick between two identically named tools, send this body to the
 ```
 
 The engine reserves all selected servers together, discovers their schemas concurrently and offers
-`mcp_<server>__<tool>` aliases. Aliases must be unique and fit 64 characters. A single model-selected
-invocation is permitted. Check `mcp.server` in the reply to see which server ran. If the model uses no tool,
-the response contains `"mcp":{"calls":0}`.
+`mcp_<server>__<tool>` aliases. Aliases must be unique and fit 64 characters.
+In this example the first lookup returns `42`. The stdio server uses SKU `"42"` to return `91`.
+For two independent lookups, ask for SKU A17 on both servers in one turn. Expect `42` and `73`.
+The model decides whether to issue both calls together or one at a time.
+
+`mcp.calls` reports the number of invocations. Each entry in `mcp.trace` contains the call ID,
+server, tool and one-based model round. Calls in the same round share the same round number.
+The trace omits arguments and tool results. Single-call replies retain `mcp.server` and `mcp.tool`.
+With no calls the trace is empty. Allow for up to `mcp_max_calls + 1` completions.
 
 For the integration test, leave port 8299 free and run `python tools/mcp_multi_check.py 8212 qwen4`
 or use `mistral5`. The test holds the HTTP lookup open until the stdio lookup has finished.

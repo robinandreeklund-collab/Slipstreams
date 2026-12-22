@@ -6,7 +6,7 @@ import sys
 
 
 PROTOCOL_VERSION = "2025-06-18"
-INVENTORY = {"A17": 73}
+INVENTORY = {"A17": 73, "42": 91}
 
 
 def handle(message):

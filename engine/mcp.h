@@ -182,7 +182,7 @@ struct Routes {
     }
 };
 
-// One worker, two model jobs at most. Only the network thread touches Conn and tokenizes.
+// One coordinator per request. Only the network thread touches Conn and tokenizes.
 struct Loop {
     std::mutex mx;
     std::condition_variable cv;
@@ -246,16 +246,72 @@ struct Loop {
         require(!out.empty() && out.size() <= 65536,"Missing or oversized MCP result");
         return out;
     }
+    struct Invocation {
+        Routes::Route *route;
+        string id, params;
+        JVal result;
+    };
+    // Validate the entire turn before dispatch. Independent servers can overlap,
+    // but no two calls share a transport concurrently. Preserve model order.
+    void execute(Routes &routes, const std::vector<JVal> &calls, const JVal &msg,
+                 JVal &req, JVal &trace, int round, std::set<string> &seen) {
+        std::vector<Invocation> batch;
+        for (auto &call : calls) {
+            auto &fn = field(call,"function",JVal::Obj);
+            auto &id = field(call,"id",JVal::Str).s;
+            auto &alias = field(fn,"name",JVal::Str).s;
+            Routes::Route *chosen = nullptr;
+            for (auto &r : routes.all) if (alias==r.alias) chosen=&r;
+            require(chosen && !id.empty() && id!="null" && seen.insert(id).second &&
+                    field(call,"type",JVal::Str).s=="function","Invalid MCP call or duplicate ID");
+            auto args = parse_json(field(fn,"arguments",JVal::Str).s);
+            auto params = "{\"name\":"+quote(chosen->server->name)+",\"arguments\":"+dump(args)+"}";
+            require(params.size() < 1048448,"MCP arguments too large");
+            batch.push_back({chosen,id,std::move(params),{}});
+        }
+        const int base = 10 + (int)trace.a.size();
+        std::vector<std::future<void>> workers;
+        for (auto &route : routes.all) {
+            if (std::none_of(batch.begin(),batch.end(),[&](const Invocation &x){return x.route==&route;})) continue;
+            workers.push_back(std::async(calls.size()==1 || routes.all.size()==1 ? std::launch::deferred : std::launch::async,
+                [this,&batch,r=&route,base] {
+                    for (size_t i=0; i<batch.size(); ++i) {
+                        auto &call=batch[i];
+                        if (call.route!=r) continue;
+                        active();
+                        auto result=rpc(*r->session,base+(int)i,"tools/call",call.params);
+                        call.result=parse_json("{\"role\":\"tool\",\"tool_call_id\":"+quote(call.id)+
+                            ",\"name\":"+quote(r->alias)+",\"content\":"+quote(text(result))+"}");
+                    }
+                }));
+        }
+        for (auto &f : workers) f.get();
+        for (auto &kv : req.o) if (kv.first=="messages") {
+            kv.second.a.push_back(msg);
+            for (auto &call : batch) {
+                kv.second.a.push_back(std::move(call.result));
+                auto &server=*call.route->server;
+                trace.a.push_back(parse_json("{\"id\":"+quote(call.id)+",\"round\":"+std::to_string(round)+
+                    ",\"server\":"+quote(server.id)+",\"tool\":"+quote(server.name)+"}"));
+            }
+        }
+    }
     string run(Config &cfg, const string &body, const std::function<void(string)> &submit) {
         Routes routes(cfg);
+        size_t limit = 1;
         JVal req;
         try {
             req = parse_json(body);
             require(!field(req,"messages",JVal::Arr).a.empty());
             routes.select(req);
+            if (req.has("mcp_max_calls")) {
+                auto &value=field(req,"mcp_max_calls",JVal::Num).s;
+                require(value.size()==1 && value[0]>='1' && value[0]<='8');
+                limit=(size_t)(value[0]-'0');
+            }
             if (req.has("stream")) require(!field(req,"stream",JVal::Bool).b);
             for (auto key : {"tools","tool_choice","continue_final_message","mcp_url","functions","argv","command","port","mcp_argv"}) require(!req.has(key));
-        } catch (const Error &) { throw Error{400,"Invalid MCP server, tool or completion parameters"}; }
+        } catch (const Error &) { throw Error{400,"Invalid MCP server, tool, call limit (1-8) or completion parameters"}; }
         active();
         routes.acquire();
         JVal tools; tools.t=JVal::Arr;
@@ -269,9 +325,10 @@ struct Loop {
                 }));
         }
         for (auto &f : pending) tools.a.push_back(f.get());
-        Routes::Route *chosen=nullptr;
+        JVal trace; trace.t=JVal::Arr;
+        std::set<string> seen;
         req.o.emplace_back("tools", std::move(tools));
-        for (int round=0; round<2; ++round) {
+        for (int round=1; round<=(int)limit+1; ++round) {
             active();
             string prompt = dump(req);
             require(prompt.size() <= (8u<<20),"MCP prompt too large");
@@ -286,26 +343,19 @@ struct Loop {
             auto why = field(choices[0],"finish_reason",JVal::Str).s;
             if (!msg.has("tool_calls")) {
                 require(why != "tool_calls");
-                string meta = "{\"calls\":"+std::to_string(round);
-                if (chosen) meta += ",\"server\":"+quote(chosen->server->id)+",\"tool\":"+quote(chosen->server->name);
+                string meta = "{\"calls\":"+std::to_string(trace.a.size())+",\"trace\":"+dump(trace);
+                if (trace.a.size()==1) {
+                    auto &entry=trace.a.front();
+                    meta += ",\"server\":"+quote(field(entry,"server",JVal::Str).s)+
+                            ",\"tool\":"+quote(field(entry,"tool",JVal::Str).s);
+                }
                 response.o.emplace_back("mcp",parse_json(meta+"}"));
                 return dump(response);
             }
             auto &calls = field(msg,"tool_calls",JVal::Arr).a;
-            require(!round && why=="tool_calls" && calls.size()==1,"Repeated, partial or multiple MCP calls refused");
-            auto &fn = field(calls[0],"function",JVal::Obj);
-            auto id = field(calls[0],"id",JVal::Str).s;
-            auto &alias=field(fn,"name",JVal::Str).s;
-            for (auto &r : routes.all) if (alias==r.alias) chosen=&r;
-            require(chosen && !id.empty() && field(calls[0],"type",JVal::Str).s=="function","Unexpected MCP tool");
-            auto args = parse_json(field(fn,"arguments",JVal::Str).s);
-            active();
-            auto result = rpc(*chosen->session,10,"tools/call","{\"name\":"+quote(chosen->server->name)+",\"arguments\":"+dump(args)+"}");
-            for (auto &kv : req.o) if (kv.first=="messages") {
-                kv.second.a.push_back(msg);
-                kv.second.a.push_back(parse_json("{\"role\":\"tool\",\"tool_call_id\":"+quote(id)+
-                    ",\"name\":"+quote(alias)+",\"content\":"+quote(text(result))+"}"));
-            }
+            require(why=="tool_calls" && !calls.empty(),"Incomplete MCP turn");
+            require(calls.size()<=limit-trace.a.size(),"MCP call limit exceeded");
+            execute(routes,calls,msg,req,trace,round,seen);
         }
         throw Error{502,"MCP loop exhausted"};
     }
