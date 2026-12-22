@@ -978,6 +978,7 @@ int main(int argc, char **argv) {
             }
             sv.slots = atoi(argv[i]);
         }
+        else if (a == "--vision-side") sv.e.visual_side = true;
         else if (a == "--vision-tail") sv.e.visual_tail = true;
         else if (a == "--revisit-experts") sv.e.revisit_enabled = true;
         else if (a == "--short-tail" || a == "--short-tail-75") {

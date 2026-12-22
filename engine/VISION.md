@@ -32,7 +32,7 @@ $dims = (Get-Content packed-m5/m5-dims.txt -TotalCount 1) -split '\s+'
 nvcc -O3 -std=c++17 -gencode "arch=compute_120a,code=sm_120a" -fmad=false -DM5_FLOAT_SUMS @dims -I engine -o engine/native-m5.exe engine/serve_m5.cu @vision
 $env:SLIP_VISION_WEIGHTS = (Resolve-Path path/to/release).Path
 $env:M5_UI_DIR = (Resolve-Path ui).Path
-& engine/native-m5.exe packed-m5 8213 --use-fixed --spec --expert-cache-gb 4.5 --vision-batch-max 256
+& engine/native-m5.exe packed-m5 8213 --use-fixed --spec --expert-cache-gb 4.5 --vision-batch-max 256 --vision-tail --vision-side
 ```
 
 - Vision initializes on the first image. Set `SLIP_VISION_WEIGHTS` to a trusted local checkpoint directory before launch. The fixed architectures match the two checkpoints above. An incompatible checkpoint can fail on the first request.
@@ -212,6 +212,21 @@ On the RTX 5090, a 300-token request in the smaller profile used 256 + 44 positi
 For a correctness check, enable `M5_LOGIT_CHECK=1` with `--spec`. The server prints the same first-token logits checksum for comparison on both text and image paths. Run `tools/vision_latency.py` and `tools/vision_check.py --ocr` sequentially against each fresh server and compare the `prefill-logits` values in request order. All 31 accepted requests had matching checksums across five runs (both profiles with and without the option, plus the smaller profile with the option and `SLIP_VISION_NO_REUSE=1`). The two rejected requests per run never reached the model. This check covers the tested prompts only.
 
 Four separate uninstrumented runs of the 448-pixel portion of the streaming test used off/on/on/off order with 4.5 GB of experts, 256-position visual batches and streamed vision weights. Median time to visible content across six requests per condition changed from 1525 to 1489 ms for new images and from 567 to 540 ms for edited questions. Exact repeats, which skip prefill, measured 218 and 222 ms. The differences are modest and may vary with the workload.
+
+#### Overlap visual prefill with expert transfers
+
+The optional Mistral server switch `--vision-side` extends the existing routed-expert side stream to uncaptured visual batches of at least 64 positions within the attention top-k window. It requires the GPU-managed expert path with side batching enabled. The main stream computes attention or GDP and the shared expert, then waits for the routed result before combining the outputs. The two streams use separate quantization buffers. Text scheduling, graph-captured widths and the number of experts selected are unchanged.
+
+Four diagnostic runs compared the option on and off in both profiles. All 31 accepted requests per run had matching first-token logits checksums. The two invalid requests were rejected in each run. For new 448-pixel solid images, the median instrumented prefill time fell from 1007 to 919 ms with 4.5 GB of experts, and from 797 to 733 ms with 14 GB. Estimated payload stayed at 25.35 and 14.67 GB respectively. The benefit came from overlapping work.
+
+The separate client measurements below use the same RTX 5090, fresh servers, FP32 vision, context 4096 and no profiling flags. Each cell reports median milliseconds to the first nonblank answer over six requests. Each run warmed up with a yellow image, then used three fresh colors at each size and three fresh pairs from the varied suite. The 4.5 GB profile used streamed visual weights, 256-position batches and `--vision-tail` in off/on/on/off order for `--vision-side`. The 14 GB profile used a 4096 MiB vision cache and 128-position batches without tail merging, in on/off/off/on order.
+
+| Expert storage | 256 x 256 off / on | 448 x 448 off / on | Two 448 x 448 images off / on |
+| --- | ---: | ---: | ---: |
+| 4.5 GB | 1031 / 996 | 1497 / 1406 | 2943 / 2783 |
+| 14 GB | 648 / 609 | 1042 / 974 | 2226 / 2050 |
+
+Peak sampled GPU usage with overlap in the smaller profile was 12757 MiB including the desktop. These are short synthetic tests on a 32 GB GPU, not measurements on a 16 GB device.
 
 ### Profiling Mistral expert transfers
 

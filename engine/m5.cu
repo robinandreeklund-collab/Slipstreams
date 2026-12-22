@@ -3034,7 +3034,13 @@ struct Engine {
     // batches of 2 and 4; --no-side-batch as before). share_exp (--share-experts): an expert that several of
     // 2 to SP positions chose is read once for them.
     bool side_batch = true, share_exp = false; float *epart = nullptr;
-    bool side_layer_b(const Block &B, int P) const { return side_on && side_batch && P <= LB && B.ffn == 2 && card_layer(true) && !place_check; }
+    bool visual_side = false;
+    bool side_layer_b(const Block &B, int P) const {
+        // Only uncaptured visual batches can change the stream topology.
+        // The text and image readers share captured graphs for smaller widths.
+        const bool wide = visual_side && visual && P >= 64 && !guse && abucket <= aTOPK;
+        return side_on && side_batch && (P <= LB || wide) && B.ffn == 2 && card_layer(true) && !place_check;
+    }
     void expert_products(int P) {
         if (share_exp && P >= 2 && P <= SP) {
             k_exp1s<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dep, P, zq, ehall, bf, act_quant);
