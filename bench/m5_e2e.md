@@ -1661,3 +1661,36 @@ I kopieringsförsöket användes samma binär i A och B med cachebonus
 enbart vid 16 GB. Endast sista svaret i varje konversation gav extra
 observationer till väljaren. Alla 88 signaturer inklusive uppvärmning
 matchade. Ingen tydlig chattvinst. Jämför A och B inom varje rad.
+
+### Kopiering efter sex verifierade förslag
+
+Tre nya avbrottspunkter i samma L64-text prövades med två körordningar.
+Prefixen överlappar och är därför inga oberoende dokument. Vid 15 984
+och 30 320 token avslutade modellen själv svaret efter 363 respektive
+190 token. Första körningens längdkontroll förväntade 384 i båda fallen.
+Vi kontrollerade därför de sparade svaren igen med exakta stopporsaker
+och längder från referensarmen. Samma krav gällde i följande körningar.
+
+Med uppdatering av träffskattningen för oanvända förslag tappade
+16 GB-profilen fart vid 15 984 token i båda ordningarna. Trots 267
+träffar på 268 oanvända förslag valde motorn kopiering i bara 17 rundor
+mot 80 för referensen. I nästa försök behöll vi den ursprungliga
+skattningen. Efter sex rätt i följd vid minst 32 matchande historiska
+token fick kopiering förtur. Fel, saknat förslag eller en runda för
+omkalibrering nollställde räknaren. Motorn verifierade fortfarande
+varje förslag med huvudmodellen.
+
+| 16 GB på RTX 5090, ordinarie väljare → försöket | Motorns tok/s | Hela anropet, ms |
+| --- | ---: | ---: |
+| 15 984 token | 105,95 → 107,65 | 5303 → 5262 |
+| 24 176 token | 104,40 → 107,25 | 5805 → 5706 |
+| 30 320 token | 93,35 → 118,60 | 5045 → 4626 |
+| Chatt, struktur och prosa i medel | 105,15 → 105,07 | 5320 → 5323 |
+
+Båda försöken matchade referensens signaturer i 56 av 56 anrop vardera.
+Vid 30 320 token steg antalet kopieringsrundor från 3 till 43 i båda
+ordningarna vid 16 GB. Tiden till första synliga text gick från 3021
+till 3032 ms. Vid full budget varierade referensen mellan 9 och 43
+kopieringsrundor på samma text. Försöket nådde 46 i båda ordningarna.
+VRAM-toppen för försöket var 15 366 respektive 30 250 MiB. Nästa kontroll
+behöver andra dokument med både exakta och avbrutna upprepningar.
