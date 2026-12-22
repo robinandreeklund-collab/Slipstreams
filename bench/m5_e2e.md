@@ -797,3 +797,22 @@ Samma två serier med `M5_TRACE_LOANS=1` i B. 56/56 matchade även föregående 
 | Adaptiv | 16 GB | B | 75,3 | 1500,7 | 1914,6 | 15226 | 1769 / 5,91 |
 
 Med 23560 token i kontexten och 8192 rader att läsa fanns 745 platser att låna av 1769 vid 16 GB. En plats motsvarar 3342336 byte. För tre delar med högst 2736 rader behövdes 857284608 byte, avrundat till 257 platser. Mest saknades 487 experter i lager 15 med fast MTP och 489 i lager 22 med adaptiv MTP. Det gav 744 respektive 746 platser totalt. Den andra körningen saknade alltså en plats och valde fyra delar. Detta förklarar beslutet för de två givna cachetillstånden. Det isolerar inte MTP som orsak till hur experterna fördelades.
+
+### Begränsat arbetsminne för GDP
+
+`-Mode widecap` och `-Mode widecapauto` jämför samma långa kedja med återanvändning i båda varianterna. B aktiverar `M5_GQ_CAP=1`. Om första minnesförfrågan misslyckas krymper GDP-bufferten till delens avrundade radantal när det är mindre än 4096. Ett explicit `M5_GQ` har företräde. 56/56 HTTP-anrop matchade referensens frågor, första logiter, genererade token och svarskanaler. Fast MTP matchade även utkastkontrollen.
+
+Medel för sex anrop per variant efter uppvärmning, 32 genererade token. De två 8192-kolumnerna visar första data i ms vid inläsning från början respektive tillägg. Toppminne gäller hela serien på RTX 5090 med total gräns 31300 eller 16384 MiB. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/wide-cap.json).
+
+| MTP | Budget | Läge | Token/s | Första data ms | Slut ms | Start 8192 | Tillägg 8192 | Topp MiB | Platser / GB |
+|---|---|---|---:|---:|---:|---:|---:|---:|---|
+| Fast | Full | A | 126,4 | 513,8 | 761,1 | 703 | 729 | 30139 | 6438 / 21,52 |
+| Fast | Full | B | 129,7 | 511,3 | 752,5 | 689 | 719 | 29938 | 6438 / 21,52 |
+| Fast | 16 GB | A | 74,7 | 1401,1 | 1818,1 | 2869 | 2336 | 15065 | 1769 / 5,91 |
+| Fast | 16 GB | B | 75,2 | 1298,2 | 1712,0 | 2236 | 2329 | 15235 | 1769 / 5,91 |
+| Adaptiv | Full | A | 155,5 | 508,0 | 727,5 | 688 | 701 | 29938 | 6438 / 21,52 |
+| Adaptiv | Full | B | 155,3 | 509,8 | 729,4 | 713 | 693 | 29940 | 6438 / 21,52 |
+| Adaptiv | 16 GB | A | 73,5 | 1499,3 | 1924,0 | 2862 | 2966 | 15056 | 1769 / 5,91 |
+| Adaptiv | 16 GB | B | 73,3 | 1289,9 | 1715,3 | 2226 | 2320 | 15057 | 1769 / 5,91 |
+
+Med adaptiv MTP vid 16 GB krävde tre delar 195 arbetsplatser plus 489 expertplatser, vilket lämnade 61 platser lediga. Inläsningen gick från fyra till tre delar både vid start och vid tillägget. Vid full budget rymdes hela tillägget redan i en del. En körning per variant ger inget säkert besked om små skillnader i genereringshastighet.

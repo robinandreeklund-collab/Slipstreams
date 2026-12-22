@@ -44,6 +44,7 @@ struct LongRead {
     // less of a launch's last wave empty: at 4,096 a 3,072-row product is 768 blocks, 2.3 waves of the card's 340.
     const int requested_q = getenv("M5_GQ") ? std::max(bR, atoi(getenv("M5_GQ")) / bR * bR) : PW;
     const bool fit_q = !getenv("M5_GQ") && getenv("M5_GQ_FIT") && atoi(getenv("M5_GQ_FIT")) == 1;
+    const bool cap_q = !getenv("M5_GQ") && getenv("M5_GQ_CAP") && !strcmp(getenv("M5_GQ_CAP"), "1");
     int Q = requested_q;
     // the read's own memory, in the lent places
     uint16_t *st, *xh, *sh, *rnh; float *u, *u2; uint8_t *x, *y; float *xs; uint32_t *ys; float *lg, *wt, *z; int *ix, *count, *tot, *start, *pos, *seat; PTask *tin, *tout; uint8_t *lat; uint32_t *lats;
@@ -177,7 +178,7 @@ struct LongRead {
         const bool single = single_buffer_requested && (select_fetch_all || (select_fetch_max > 0 && P <= select_fetch_max));
         refill.stop(e); cap = (P + bR - 1) / bR * bR; reach = (N + 31) / 32 * 32; most = tasks_most(cap);
         Q = requested_q;
-        const size_t work = layout(nullptr);
+        size_t work = layout(nullptr);
         // Try 56 tiles only when the existing scratch overlay can hold them.
         // Preserve the explicit width and the baseline expert loan.
         if (fit_q && P >= 56 * bR) {
@@ -186,10 +187,17 @@ struct LongRead {
         }
         e.places_side(false);
         LoanTrace trace;
-        const int n = loan_for(e, work, single, trace_loans ? &trace : nullptr);
+        int n = loan_for(e, work, single, trace_loans ? &trace : nullptr);
+        // A piece cannot produce more than cap rows. Drop only unused GDP
+        // scratch, preserving every stretch and the explicit M5_GQ override.
+        if (!n && cap_q && cap < requested_q) {
+            Q = cap;
+            work = layout(nullptr);
+            n = loan_for(e, work, single, trace_loans ? &trace : nullptr);
+        }
         if (trace_loans)
-            fprintf(stderr, "m5: loan-plan context=%d rows=%d work=%zu slot=%zu buffers=%d missing=%d layer=%d available=%d loan=%d\n",
-                    N, P, work, (size_t)eBYTES, single ? 1 : 2, trace.top, trace.layer, e.etot - 2*mE, n);
+            fprintf(stderr, "m5: loan-plan context=%d rows=%d work=%zu slot=%zu buffers=%d missing=%d layer=%d available=%d loan=%d q=%d\n",
+                    N, P, work, (size_t)eBYTES, single ? 1 : 2, trace.top, trace.layer, e.etot - 2*mE, n, Q);
         if (!n || !lend(e, n, loan)) return false;
         layout(loan.base); feed.plan(e, loan.base + work, loan.bytes - work, single); return true;
     }
