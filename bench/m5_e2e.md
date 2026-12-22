@@ -2664,3 +2664,60 @@ Bredd åtta har nu en egen räknare i fork-width. m5_fork_width.py
 kontrollerar histogrammet, antal kopieringar och lagersummorna.
 Fyra tidigare matchedForkHistory-körningar med totalt 27 268 rundor
 klarade kontrollen. Den gamla okända bredden noll avvisas vid analys.
+
+### Oberoende kontroll av åtta positioner vid 16 GB, 2026-12-22
+
+A/B/B/A med samma fyra frågor och inställningar som vid full budget,
+men 6,00 GB expertcache och historik 232. 20/20 anrop inklusive
+uppvärmning matchade med --eight. CSV och JSON klarade facit.
+Total topp 16 211 MiB på en RTX 5090 med gränsen 16 384 MiB.
+
+| Fråga | Token/s A → B | Synliga tecken/s A → B | Första text ms A → B | Hela svaret ms A → B |
+|---|---:|---:|---:|---:|
+| CSV | 132,52 → 132,52 | 114,90 → 114,67 | 4 246 → 4 293 | 7 093 → 7 107 |
+| JSON med undantag | 128,51 → 125,19 | 218,73 → 213,11 | 4 905 → 5 004 | 13 071 → 13 416 |
+| Oregelbunden tabell | 110,68 → 109,13 | 115,02 → 113,52 | 5 591 → 5 735 | 9 668 → 9 795 |
+| Prosa | 97,84 → 96,43 | 84,33 → 83,13 | 7 410 → 7 535 | 9 060 → 9 190 |
+
+JSON tog omkring 345 ms längre tid med åtta positioner. Även prosa
+utan breda rundor tog längre tid. Denna lilla serie ger inget stöd
+för att öka bredden vid 16 GB. Nästa jämförelse behåller fyra.
+
+### Logaritmisk experthistorik, begränsad budget 2026-12-22
+
+Tillval i bygge med -DM5_REUSE_EXPERIMENT. M5_DECODE_BONUS=512
+lagrar en logaritmisk besöksräknare per expert. Ett besök per distinkt
+expert och placering, även när flera rader väljer samma expert.
+Halveringstiden är 512 placeringar. Tiden avrundas till 16 steg och
+en tabell summerar tidigare värde och nytt besök. Varje enhet över
+grundvärdet ger åtta stegs förtur när en plats ska ersättas.
+Aktiva platser skyddas som tidigare. Valet är manuellt.
+
+Urval på sex lokala spår från chatt, struktur och prosa vid bredd
+fyra och åtta. 15 kombinationer av halveringstid och prioritet prövades
+i simulering. Valet 512 med halv prioritet höll antalet hämtningar i
+chatt nära referensen och sänkte det på struktur. Dessa data ingår i
+urvalet och utgör därför ingen oberoende kontroll.
+
+Separat GPU-spår med den nya policyn, bredd åtta, 1 769 platser.
+m5_decode_replay.simulate med policy och gpu_policy satta till
+history512 reproducerade ägare, tidsstämplar, klocka och hämtningar
+per lager i alla tre fallen. Historik 232 simulerades på samma expertval.
+På struktur blev det 432 309 hämtningar mot simulerade 630 910
+(−31,5 %). På chatt 117 624 mot 118 055, på prosa 88 198 mot 89 187.
+
+Oprofilerad B/A/A/B på samma tre ID-serier, med båda periodiska
+tillvalen aktiva och 6,00 GB expertcache. A använder historik 232,
+B använder 512. Alla 12 texter och 24 signaturer matchade. Total
+topp 15 220 MiB på en RTX 5090 med gränsen 16 384 MiB.
+
+| Serie | Token/s A → B | Första delen ms A → B |
+|---|---:|---:|
+| Chatt | 92,05 → 91,44 | 398,5 → 398,5 |
+| Struktur | 124,15 → 162,55 | 744,5 → 759,5 |
+| Prosa | 105,25 → 103,90 | 237 → 237,5 |
+
+På struktur vann 512 i båda ordningarna, +30,9 % sammanlagt och cirka
+12,6 s kortare avkodning för 6 640 token. Första delen kom i snitt
+15 ms senare. Chatt och prosa tappade 0,7 respektive 1,3 % i denna
+lilla serie. Ingen ändring av standardvalet.

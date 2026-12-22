@@ -769,7 +769,35 @@ __global__ void k_history_init(PlaceTab t) {
     t.last_visit[id] = pl >= 0 ? t.used[pl] : 0;
     t.frequency[id] = pl >= 0 ? 1 : 0;
 }
+// Log-frequency counter. An empty history is zero, one visit is encoded as 1.
+// Entry i = round(32 * log2(1 + 2^(-i/32))). No floating-point work per eviction.
+__device__ __constant__ uint8_t history_add[256] = {
+    32, 32, 31, 31, 30, 30, 29, 29, 28, 28, 27, 27, 26, 26, 26, 25,
+    25, 24, 24, 23, 23, 23, 22, 22, 22, 21, 21, 20, 20, 20, 19, 19,
+    19, 18, 18, 18, 17, 17, 17, 17, 16, 16, 16, 15, 15, 15, 15, 14,
+    14, 14, 13, 13, 13, 13, 12, 12, 12, 12, 12, 11, 11, 11, 11, 11,
+    10, 10, 10, 10, 10, 9, 9, 9, 9, 9, 8, 8, 8, 8, 8, 8,
+    8, 7, 7, 7, 7, 7, 7, 7, 6, 6, 6, 6, 6, 6, 6, 6,
+    5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+};
+__device__ __forceinline__ unsigned history512(unsigned old, unsigned age) {
+    if (!old) return 1;
+    // One half-life per 512 placements. Round elapsed time to 16-step units.
+    const int d = (int)old - 1 - (int)((age >> 4) + ((age >> 3) & 1));
+    const int score = max(0, d) + history_add[min(255, abs(d))];
+    return 1 + min(254, score);
+}
 __device__ __forceinline__ unsigned history_credit(unsigned count) {
+    if (g_decode_bonus == 512) return count - 1;
     return count > 4 ? 4 : count - 1; // called only after recording a visit
 }
 #endif
@@ -794,7 +822,7 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
         if (pl >= 0) {
             t.used[pl] = clk;
 #ifdef M5_REUSE_EXPERIMENT
-            if (g_decode_bonus == 116 || g_decode_bonus == 232) atomicExch(&miss[e], -1);
+            if (g_decode_bonus == 116 || g_decode_bonus == 232 || g_decode_bonus == 512) atomicExch(&miss[e], -1);
             else
 #endif
             if (t.ref) t.ref[pl] = 1;
@@ -803,18 +831,20 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
     __syncthreads();
 #ifdef M5_REUSE_EXPERIMENT
     // Score each distinct expert once, including a miss before assignment.
-    if (g_decode_bonus == 232 && miss[tid]) {
+    const bool history = g_decode_bonus == 232 || g_decode_bonus == 512;
+    if (history && miss[tid]) {
         const int id = li * mE + tid;
         const unsigned decay = (clk - t.last_visit[id]) / 232u;
         const unsigned old = t.frequency[id];
         const unsigned next = old > decay ? old - decay + 1 : 1;
-        t.frequency[id] = next > 6 ? 6 : next;
+        t.frequency[id] = g_decode_bonus == 512 ? history512(old, clk - t.last_visit[id])
+                                               : (next > 6 ? 6 : next);
         t.last_visit[id] = clk;
     }
     // Each distinct resident expert receives at most one credit per batch.
     if (miss[tid] < 0) {
         const int pl = place[tid];
-        if (g_decode_bonus == 232) t.ref[pl] = history_credit(t.frequency[li * mE + tid]);
+        if (history) t.ref[pl] = history_credit(t.frequency[li * mE + tid]);
         else if (t.ref[pl] < 4) ++t.ref[pl];
         miss[tid] = 0;
     }
@@ -858,7 +888,7 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
             // new loads, even if an older hit outranks the current timestamp.
             if (g_decode_bonus) {
                 if (stamp == clk) continue;
-                stamp += (unsigned)t.ref[i] * (g_decode_bonus == 232 ? 116u : g_decode_bonus);
+                stamp += (unsigned)t.ref[i] * (g_decode_bonus == 512 ? 8u : g_decode_bonus == 232 ? 116u : g_decode_bonus);
             }
 #endif
             const unsigned long long k = ((unsigned long long)stamp << 32) | (unsigned)i; b = k < b ? k : b;
@@ -878,7 +908,7 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
             if (old >= 0) t.place[old] = -1;
             t.owner[pl] = li * mE + e; t.used[pl] = clk; place[e] = pl;
 #ifdef M5_REUSE_EXPERIMENT
-            if (g_decode_bonus) t.ref[pl] = g_decode_bonus == 232 ? history_credit(t.frequency[li * mE + e]) : 0;
+            if (g_decode_bonus) t.ref[pl] = history ? history_credit(t.frequency[li * mE + e]) : 0;
 #endif
             fsrc[m] = t.host[li] + (size_t)e * eBYTES; fdst[m] = t.pool[pl / t.ecap] + (size_t)(pl % t.ecap) * eBYTES;
         }

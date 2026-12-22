@@ -740,11 +740,13 @@ struct Server5 {
             // 348 gives a single bonus, 116 accumulates up to four hits per resident expert.
             const char *bonus_env = getenv("M5_DECODE_BONUS");
             // 232 selects per-expert history with a 232-step decay and 116-step credit.
-            const unsigned bonus = bonus_env && !strcmp(bonus_env, "232") ? 232u : bonus_env && !strcmp(bonus_env, "348") ? 348u : bonus_env && !strcmp(bonus_env, "116") ? 116u : 0u;
+            // 512 uses log-frequency with a half-life of 512 placements and eight steps per unit.
+            const unsigned bonus = bonus_env && !strcmp(bonus_env, "512") ? 512u :
+                                   bonus_env && !strcmp(bonus_env, "232") ? 232u : bonus_env && !strcmp(bonus_env, "348") ? 348u : bonus_env && !strcmp(bonus_env, "116") ? 116u : 0u;
             if (bonus) {
                 if (!e.card_on || e.place_clock) m5::die("reuse bonus needs card LRU");
                 CK(cudaMemsetAsync(e.pt.ref, 0, e.pt.etot, e.sm));
-                if (bonus == 232) {
+                if (bonus == 232 || bonus == 512) {
                     m5::k_history_init<<<(int)e.layers.size(), m5::mE, 0, e.sm>>>(e.pt);
                     CK(cudaGetLastError());
                 }

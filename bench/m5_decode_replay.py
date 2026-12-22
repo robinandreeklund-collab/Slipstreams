@@ -2,8 +2,20 @@
 from array import array
 import heapq
 import json
+from math import log2
 from pathlib import Path
 import sys
+
+
+# Mirror the integer log-frequency update in m5.cu. Zero is an unseen expert.
+HISTORY_ADD = tuple(round(32 * log2(1 + 2**(-i/32))) for i in range(256))
+
+
+def history512(old, age):
+    if not old:
+        return 1
+    d = old - 1 - (age + 8) // 16
+    return 1 + min(254, max(0, d) + HISTORY_ADD[min(255, abs(d))])
 
 
 def read(path):
@@ -19,12 +31,12 @@ def simulate(start, end, expected, bonus=0, gpu_bonus=0, policy=None, gpu_policy
     # Mark all hits before selecting victims. CUDA sorts simultaneous misses
     # by expert ID and breaks ties between timestamps by physical slot.
     clock, initial, stamps, empty = start
-    if policy not in (None, 'slot', 'history', 'history232') or (policy and bonus):
+    if policy not in (None, 'slot', 'history', 'history232', 'history512') or (policy and bonus):
         raise ValueError('Choose a single eviction policy')
     owner, used = initial.copy(), stamps.copy()
     if policy == 'slot':
         hits = [0] * len(initial)
-    elif policy in ('history', 'history232'):
+    elif policy in ('history', 'history232', 'history512'):
         decay = 232 if policy == 'history232' else 174
         last = [-10**9] * (29 * 512)
         count = [0] * len(last)
@@ -83,12 +95,16 @@ def simulate(start, end, expected, bonus=0, gpu_bonus=0, policy=None, gpu_policy
             # Score a distinct expert once per batch, even for repeated rows.
             if policy == 'slot':
                 extra = 116 * hits[i]
-            elif policy in ('history', 'history232'):
+            elif policy in ('history', 'history232', 'history512'):
                 expert = owner[i]
                 age = clock - last[expert]
                 last[expert] = clock
-                count[expert] = min(6, max(0, count[expert] - age // decay) + 1)
-                extra = 116 * min(4, count[expert] - 1)
+                if policy == 'history512':
+                    count[expert] = history512(count[expert], age)
+                    extra = 8 * (count[expert] - 1)
+                else:
+                    count[expert] = min(6, max(0, count[expert] - age // decay) + 1)
+                    extra = 116 * min(4, count[expert] - 1)
             used[i] = clock
             version[i] = serial
             heapq.heappush(queue,(clock+extra,i,serial))
