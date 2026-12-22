@@ -32,11 +32,11 @@ def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
     cache_loan=variant in ('extraloan','matchedextraloan')
-    combined_chat=variant in ('matchedslotchat','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedblocks','matchedblocksfixed')
+    combined_chat=variant in ('matchedslotchat','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedblocks','matchedblocksfixed')
     if combined_chat:
-        if variant in ('matchedslotchat','matchedforkslot') and mode.removesuffix('rev')!='widelimit':
+        if variant in ('matchedslotchat','matchedforkslot','matchedforkdepth') and mode.removesuffix('rev')!='widelimit':
             raise ValueError('Slot chat comparison requires widelimit or widelimitrev')
-        if variant in ('matchedfork','matchedforkslot','matchedblocks','matchedblocksfixed') and mode.removesuffix('rev') not in ('wideturn','widelimit'):
+        if variant in ('matchedfork','matchedforkslot','matchedforkdepth','matchedblocks','matchedblocksfixed') and mode.removesuffix('rev') not in ('wideturn','widelimit'):
             raise ValueError('Fork and block tests need wideturn or widelimit')
         if mode.removesuffix('rev') not in ('branchchat','wideturn','widelimit'):
             raise ValueError('matchedChat needs a multi-turn chat workload')
@@ -211,6 +211,10 @@ def main():
                         environment.pop('ENGINE_STAMPS')
                         environment.pop('M5_PROFILE')
                         environment['M5_DECODE_BONUS']='116' if label=='16-b' else '0'
+                    elif variant=='matchedforkdepth':
+                        flags.extend(['--spec-fixed','3' if label.endswith('-b') else '1','--copy-min','0'])
+                        environment.update(M5_PROFILE_VISIBLE='1', M5_TIME_FORKS='1',
+                                           M5_DECODE_BONUS='116' if label.startswith('16-') else '0')
                     elif variant=='matchedforkslot':
                         # Instrument both sides. Full VRAM is the unchanged LRU control.
                         environment.update(M5_PROFILE_VISIBLE='1', M5_TIME_FORKS='1',

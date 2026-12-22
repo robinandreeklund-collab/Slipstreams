@@ -1809,3 +1809,25 @@ Vid 16 GB med bonus var 30 av 107 breda rundor kopiering.
 Den adaptiva väljaren använde olika bredder vid olika positioner.
 För att isolera effekten av MTP-djup behöver båda djupen därför
 även köras separat på samma svar med kopiering avstängd.
+
+### Fast MTP-djup och experttrafik
+
+Kör `-VramVariant matchedForkDepth` i lägena `widelimit` och
+`widelimitrev` med samma server byggd med `-DM5_REUSE_EXPERIMENT`.
+A använder ett förslag och B tre. Kopiering är avstängd, båda har
+träffbonus 116 vid 16 GB och LRU vid full budget. Läs varje resultat
+med `python -I bench/m5_fork_width.py KATALOG`.
+
+Alla 88 HTTP-signaturer inklusive uppvärmning matchade referensprofilen.
+Varje arm genererade 5 250 token över 20 svar efter uppvärmning. Tabellen
+summerar de 28 verifieringslagren under avkodningen.
+
+| Mått, ett → tre förslag | 16 GB | Full budget |
+| --- | ---: | ---: |
+| Rundor | 2 664 → 1 606 | 2 664 → 1 606 |
+| Hämtade expertvikter, GB | 1 117 → 1 371 | 166 → 205 |
+| Exponerad väntan, s | 11,81 → 18,58 | 0,87 → 1,37 |
+
+Tre förslag sparade 39,7 % av rundorna. Vid 16 GB ökade samtidigt
+väntan med 6,77 s, vid full budget med 0,50 s. Det motiverar separata
+hastighetsprov per minnesbudget utan profilering.
