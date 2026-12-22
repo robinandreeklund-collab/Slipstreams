@@ -712,3 +712,18 @@ Medel för 18 möjliga träffar per variant, en mätning per fall och 32 generer
 | Adaptiv | Full | B | 154,0 | 94,8 | 297,3 | 29951 | 6438 / 21,52 |
 | Adaptiv | 16 GB | A | 80,6 | 1043,3 | 1429,1 | 15062 | 1769 / 5,91 |
 | Adaptiv | 16 GB | B | 80,7 | 180,0 | 565,3 | 15062 | 1769 / 5,91 |
+
+### Flerturschatt med synlig svarshistorik
+
+`-Mode wideturn` och `-Mode wideturnrev` kör samma två svenska femtursdialoger i motsatt ordning mellan varianterna. Via `/v1/chat/completions` läggs det faktiska synliga svaret in i nästa anrop. Uppgifterna gäller lagerlistor med 32 eller 280 order. Första frågan har 461 respektive 3685 token. A använder befintlig cache, B lägger till `M5_WIDE_TAIL=1`. Adaptiv MTP, temperatur 0, en ström.
+
+88/88 anrop har samma frågehash, första logiter, genererade token och svarskanaler mellan varianterna och båda körningarna. 80 svar nådde naturligt stopp. Åtta uppvärmningar hade en gräns på 32 token. Alla 32 följdfrågor i B återanvände föregående hela grupper. Jämförelsen avser likhet mot A. Faktasvaren har inte betygsatts.
+
+Medel per variant över 16 följdfrågor inklusive upprepning. Första data kan vara resonemang. Synlig text mäts när första textfragmentet når HTTP-klienten. Toppminne gäller hela körningen på RTX 5090. 16 GB innebär en total gräns på 16384 MiB. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/wide-turn.json).
+
+| Budget | Läge | Token/s | Första data ms | Synlig text ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---|
+| full | A | 164,4 | 408,3 | 752,5 | 809,5 | 29960 | 6438 / 21,52 |
+| full | B | 164,9 | 129,9 | 474,1 | 530,3 | 30083 | 6438 / 21,52 |
+| 16 | A | 88,7 | 878,2 | 1506,5 | 1608,1 | 15203 | 1769 / 5,91 |
+| 16 | B | 88,2 | 230,6 | 865,2 | 965,0 | 15241 | 1769 / 5,91 |

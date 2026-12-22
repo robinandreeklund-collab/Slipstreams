@@ -30,7 +30,7 @@ def cases(source):
     for name,p in [('short',raw[:256]),('repeat',raw[:256]),('append',raw[:320]),('edit',raw[:160]+raw[176:320]),('wide',raw),('12k',ids('long/nat.ids')),('32k',ids('long/L32.ids'))]:
         yield name,dict(prompt=p,max_tokens=96)
 
-def request(body,connection=None):
+def request(body,connection=None,*,history=None):
     body=dict(body,stream=True,temperature=0,seed=421,stream_options={'include_usage':True})
     start=time.perf_counter_ns()
     def now(): return (time.perf_counter_ns()-start)/1e6
@@ -78,6 +78,8 @@ def request(body,connection=None):
     if not (uid and finish and usage and done and frames): raise ValueError('incomplete stream')
     if usage['total_tokens']!=usage['prompt_tokens']+usage['completion_tokens']: raise ValueError('usage mismatch')
     visible=[t for k in ('text','tool') for t in times[k]]
+    if history is not None:
+        history.append(dict(role='assistant', content=''.join(channel['text'])))
     return dict(id=uid,request_sha=sha(payload),bytes_in=len(payload.encode()),usage=usage,finish=finish,
                 prepared=prepared,connected=connected,sent=sent,headers=headers,first=frames[0],last=frames[-1],done=done,wall=end,
                 first_visible=min(visible,default=None),frame_gaps=gaps(frames),frame_times=frames,
