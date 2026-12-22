@@ -965,3 +965,16 @@ Medel över de två MTP-lägena. Start, tillägg och nästa anger ms till först
 | 16-b | 961,0 | 982,3 | 1460,6 | 64,8 | 165,9 | 15056 | 1769 / 5,91 |
 
 Med 1769 platser fick B plats med 8192 rader i en del i båda lägena. A behövde två. Första data för tillägget kom 41 % tidigare. Den korta följdfrågan tog i snitt 14,5 ms längre. Full budget behövde bara en del redan i A. Urvalet är för litet för att avgöra små skillnader. Behåll tillvalet och kontrollera större expertcache innan beslut om standard.
+
+### Expertlån med större expertcache och historik
+
+`-Mode widehalf` och `-Mode widehalfauto` med `-VramVariant matchedExtraLoan` upprepar föregående jämförelse med större expertcache. Fyra starter med historik gav 6641 av 6670 begärda platser före mätning. Därför används 6612 respektive 1943 platser. En start med 1914 platser gjordes om före mätning. 56/56 anrop matchade tidigare referens. Samma enheter och två MTP-lägen som ovan. [Mätvärden och minnesplaner](measurements/m5-2026-12-21/codex-longtail/wide-matched-extra-loan.json).
+
+| Profil | Start ms | Tillägg ms | Slut ms | Token/s | Nästa ms | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---:|---|
+| full-a | 692,5 | 708,2 | 1000,0 | 106,5 | 83,1 | 30608 | 6612 / 22,1 |
+| full-b | 676,8 | 697,5 | 973,4 | 112,3 | 79,2 | 30494 | 6612 / 22,1 |
+| 16-a | 950,8 | 973,7 | 1432,4 | 67,6 | 160,1 | 15784 | 1943 / 6,49 |
+| 16-b | 948,6 | 970,9 | 1432,1 | 67,2 | 154,7 | 15612 | 1943 / 6,49 |
+
+Båda 8192-läsningarna rymdes i en del i alla åtta processer. Loggarna visar ordinarie gräns för lån även i B. Tidsskillnaderna kan därför inte tillskrivas ett större lån. Vinsten på 41 % i föregående test gäller den mindre cachen. Behåll tillvalet.

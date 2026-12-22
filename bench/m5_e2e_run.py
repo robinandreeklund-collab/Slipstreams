@@ -22,10 +22,10 @@ def memory():
 def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
-    cache_loan=variant=='extraloan'
+    cache_loan=variant in ('extraloan','matchedextraloan')
     if cache_loan:
         if mode not in ('widehalf','widehalfauto'):
-            raise ValueError('extraLoan requires widehalf or widehalfauto')
+            raise ValueError('Cache loan comparison requires widehalf or widehalfauto')
     elif variant!='standard' and (mode!='vram' or variant not in ('half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse','matchedloan384','matchedloan384reverse','matchedloan384fixed','matchedloan384fixedreverse')):
         raise ValueError('Invalid VRAM comparison')
     compare_gdp=variant!='standard' and not cache_loan
@@ -162,6 +162,7 @@ def main():
             if tail:
                 cache_args=vram['tail_settings'](environment,flags,label,fixed,adaptive,edge,chat75 or long75 or medium)
                 if cache_loan:
+                    cache_args=['--expert-cache-gb',vram['tail_budget'](label,variant)]
                     # Use the same GDP settings in both arms. Only vary the loan.
                     environment['M5_GQ_HALF']='1'
                     if label.endswith('-b'):
@@ -215,24 +216,23 @@ def main():
                     c.close()
                 ready=time.perf_counter()-launched
                 print(label,'ready with UI',round(ready,2),'seconds',flush=True)
+                if tail or compare_gdp:
+                    try:
+                        vram['check_capacity']((ROOT / f'{label}.stderr').read_text(errors='replace'),label,variant)
+                    except ValueError as exc:
+                        # No measured request has run yet. Retry only this server
+                        # after shutdown, watchdog checks and a fresh preflight.
+                        if not variant.startswith('matched') or retries.get(label,0)>=3:
+                            raise
+                        retries[label]=retries.get(label,0)+1
+                        print(f'{label} fel cachekapacitet, nytt försök {retries[label]}/3 ({exc})',flush=True)
+                        pending.insert(0,label)
+                        continue
                 if tail:
-                    vram['check_capacity']((ROOT / f'{label}.stderr').read_text(errors='replace'),label)
                     if mode in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'): vram['run_anchor'](ROOT,SOURCE,label,api,labels,mode)
                     elif sweep: vram['run_widths'](ROOT,SOURCE,label,api,labels,decode,edge)
                     else: vram['run_tail'](ROOT,label,api,labels,fixed,adaptive,chat75,long75,medium)
                 elif mode=='vram':
-                    if compare_gdp:
-                        try:
-                            vram['check_capacity']((ROOT / f'{label}.stderr').read_text(errors='replace'),label,variant)
-                        except ValueError as exc:
-                            # No measured request has run yet. Retry only this server
-                            # after shutdown, watchdog checks and a fresh preflight.
-                            if not variant.startswith('matched') or retries.get(label,0)>=3:
-                                raise
-                            retries[label]=retries.get(label,0)+1
-                            print(f'{label} fel cachekapacitet, nytt försök {retries[label]}/3 ({exc})',flush=True)
-                            pending.insert(0,label)
-                            continue
                     vram['run'](ROOT,SOURCE,label,api,labels,variant)
                 elif mode=='prefix': prefix['run'](ROOT,label,reference)
                 elif mode in ('longcache','combinedcache'): longcache['run'](ROOT,SOURCE,label,api)

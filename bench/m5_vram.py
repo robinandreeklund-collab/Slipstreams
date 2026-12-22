@@ -40,6 +40,9 @@ def compare_fixed(reference, rows):
 
 
 def tail_budget(label,variant='standard'):
+    if variant=='matchedextraloan':
+        # Leave room for saved conversation state and desktop variability.
+        return '6.50' if label.startswith('16-') else '22.11'
     if variant.startswith('matched'):
         # Match the 2001 / 6670 slots observed with automatic sizing.
         return '6.70' if label.startswith('16-') else '22.30'
@@ -392,7 +395,7 @@ def run_anchor(root, source, label, api, labels, mode='shortanchor'):
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
     title = 'Fas 4/5 Redigering' if mode in ('longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto') else 'Fas 3/5 Korta prefix'
     if mode.startswith('widehalf'): title='Fas 4/5 Två delar'
-    if mode.startswith('widehalf') and json.loads((root/'manifest.json').read_text()).get('variant')=='extraloan':
+    if mode.startswith('widehalf') and json.loads((root/'manifest.json').read_text()).get('variant') in ('extraloan','matchedextraloan'):
         title='Fas 4/5 Expertlån med historik'
     if mode.startswith('widecap'): title='Fas 4/5 GDP-arbetsminne'
     if mode.startswith('widepieces'): title='Fas 4/5 Långa tillägg'
@@ -492,7 +495,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
     refs={};out=[]
     window_refs = {}
     draft_refs = {}
-    variant=json.loads((root/'manifest.json').read_text()).get('variant','standard') if not tail else 'standard'
+    variant=json.loads((root/'manifest.json').read_text()).get('variant','standard')
     fixed_loan=variant.startswith('matchedloan384fixed')
     for arm in stats:
         label=arm['arm']
@@ -506,7 +509,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 raise ValueError('Expected fixed MTP without copying')
             check_windows(log,label,results,window_refs)
         if tail:
-            check_capacity(log, label)
+            check_capacity(log, label, variant)
             if medium in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'):
                 names = [c[0] for c in anchor_cases(medium)]
             elif medium in ('wideturn','widelimit'):
