@@ -2239,3 +2239,34 @@ skillnaden kom i de 19 svar där B aldrig växlade till två tidiga
 förslag. Vid full budget tog de fyra svar där B växlade 78 ms längre
 sammanlagt. Orderchatten gav olika tecken på skillnaden i totaltid
 beroende på ordning. Resultaten räcker inte för att ändra motorn.
+
+### Väntan före tokenval, lokal prototyp 22 december 18.44
+
+A väntar på GPU:n efter utkastarens steg och efter verifieringen.
+B köar tokenvalet direkt på samma CUDA-ström och väntar fortfarande
+före läsning på CPU. Den separata profilen använder två markörer
+med GPU:ns globala klocka runt respektive vänteställe i båda armarna.
+44/44 signaturer matchade. Summan av intervallen över tio orderchattsvar
+gick från 77,09 till 5,95 ms vid 16 GB och från 79,49 till 5,73 ms vid
+full budget. Intervallen inkluderar markörkostnad. I B kan värdtid för
+beräkning flytta till nästa delmoment. Jämför därför hela svar.
+
+Utan markörer matchade 176/176 signaturer och cachade prefix i de
+godkända körningarna. Två ordningar, 20 svar per arm och profil.
+Första försöket med prosa och Python uteslöts före jämförelsen då
+16 GB gav 1 856 av begärda 1 943 expertplatser. Dessa samtal kördes
+sedan i båda ordningarna med 1 769 respektive 6 438 platser i båda
+armarna. Orderchatten behöll sin tidigare kapacitet.
+
+| A → B | Första text, ms | Token/s efter första text | Totaltid, s | Topp A → B, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Orderchatt, 16 GB | 1 146 → 1 129 | 136,24 → 138,78 | 49,28 → 48,46 | 15 921 → 15 458 |
+| Orderchatt, full | 682 → 681 | 237,05 → 238,24 | 28,80 → 28,70 | 30 632 → 30 346 |
+| Prosa och Python, 16 GB | 3 610 → 3 616 | 110,54 → 110,30 | 88,98 → 89,13 | 16 121 → 15 712 |
+| Prosa och Python, full | 2 022 → 1 993 | 225,28 → 248,85 | 48,66 → 47,30 | 30 472 → 30 187 |
+
+Prosa och Python krävde 4 400 → 4 265 rundor vid full budget och
+4 920 → 5 169 vid 16 GB. Orderchatten vid 16 GB krävde 2 195 i
+båda armarna. Vissa tidsskillnader överstiger de uppmätta intervallen.
+Kontrollera med fast MTP-djup och jämför utkastens kontrollsummor
+innan någon ändring av ordinarie motor.
