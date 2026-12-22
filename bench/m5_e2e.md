@@ -2420,3 +2420,35 @@ respektive 29 742 MiB. Python med full budget vann i alla fyra körningar
 men en skillnad var bara 4 ms på nästan nio sekunder. Den stora vinsten
 på prosa upprepades inte. Avstå från att integrera ändringen och gå
 vidare till att fördela verifieringstiden på GPU-arbetet i varje runda.
+
+### GPU-tid med aktiva CUDA-grafer, 22 december
+
+Nsight Systems 2026.5.2 med CUDA-spårning per grafnod i en separat
+lokal version. Två markörkärnor avgränsar step_batch i verify_pick,
+runda 24 till 31 räknat från noll. Åtta rundor per fall, 1 000 körda
+grafnoder per runda. Fast ett eller två MTP-utkast, ingen kopiering.
+Samma 22 token långa prosaprompt via --ids och 96 genererade token.
+Alla fyra körningar gav samma hash för initiala logits och genererade
+token. Positionerna matchade mellan minnesbudgetarna för samma bredd.
+Olika bredder tog olika steg genom texten. Ett första spår utan
+serverlogg uteslöts och togs om med separat loggfil.
+
+Medelvärden i ms per verifieringsfönster. För en namngiven kärna
+räknas bara tiden då ingen annan CUDA-kärna kördes samtidigt.
+Överlapp räknas en gång oavsett antal kärnor. Övriga kärnor och luckor
+ingår i hela fönstret. Ensamtid är inte en garanterad tidsbesparing.
+
+| Budget | Positioner | Hela fönstret | Överlapp | k_fetchl | k_linsbt | k_exp1 + k_exp2 | k_rms | Max MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Full | 2 | 7,380 | 3,230 | 0,121 | 1,855 | 0,979 | 0,487 | 29 758 |
+| Full | 3 | 9,288 | 3,813 | 0,397 | 2,121 | 1,635 | 0,487 | 29 740 |
+| 16 GB | 2 | 12,995 | 5,396 | 3,477 | 1,532 | 1,458 | 0,472 | 14 857 |
+| 16 GB | 3 | 19,628 | 7,049 | 7,387 | 1,809 | 2,176 | 0,469 | 14 852 |
+
+Med full budget står matrisprodukterna i k_linsbt för mest ensamtid.
+Grid X 2 316 står för 0,749 respektive 0,898 ms av denna tid. Vid
+16 GB står experthämtningen ensam för 27 respektive 38 procent av
+fönstret. Det är en annan prioritering än på full budget. Båda har
+cirka 0,48 ms ensamtid i RMS-normalisering med två eller tre block.
+Profilen avser kort kontext och saknar utkast, slutligt tokenval och
+HTTP. Använd separata försök utan spårning för beslut om skrivhastighet.
