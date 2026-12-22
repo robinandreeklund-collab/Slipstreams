@@ -41,7 +41,7 @@ def main():
     fixed = (sweep and mode!='tailswitchauto') or mode == 'tailfixed'
     adaptive = mode == 'tailadaptive'
     long75 = mode == 'tail512'
-    medium = mode == 'tailmedium'
+    medium = mode if mode in ('tailmedium','tailstage') else None
     chat75 = mode == 'tailchat75'
     tail = sweep or fixed or adaptive or chat75 or long75 or medium or mode == 'tailvisible'
     dual_profile = tail or mode == 'vram'
@@ -113,6 +113,7 @@ def main():
             limit=16384 if label.startswith('16-') else 31300
             environment,flags=vram['settings'](total,limit)
             cache_args=[]
+            if mode=='tailstage': environment['M5_PROFILE_VISIBLE']='1'
             if tail:
                 cache_args=vram['tail_settings'](environment,flags,label,fixed,adaptive,edge,chat75 or long75 or medium)
             print(f'{label} VRAM limit {limit} MiB, reserve {environment["ENGINE_MEMFLOOR"]} MB',flush=True)

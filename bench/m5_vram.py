@@ -73,6 +73,15 @@ def check_windows(log, label, results, refs):
             raise ValueError(f'Unexpected MTP schedule {label} {name}')
 
 
+def chat_cases(short, medium):
+    cases = json.loads(tail_questions(short, medium).read_text(encoding='utf8'))
+    if medium == 'tailstage':
+        cases = [(name, text) for name, text in cases if name in ('warm','prose','proseedit')]
+        if len(cases) != 3:
+            raise ValueError('Missing prose pair')
+    return cases
+
+
 def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False, long75=False,medium=False):
     title = 'Fast MTP' if fixed else 'Synlig text'
     if adaptive:
@@ -80,7 +89,8 @@ def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False
     if chat75: title = 'Chatt 75'
     if long75: title = 'Chatt 512'
     if medium: title = 'Chatt 100 ord'
-    cases = json.loads(tail_questions(fixed or adaptive or chat75, medium).read_text(encoding='utf8'))
+    if medium == 'tailstage': title = 'MTP till synlig text'
+    cases = chat_cases(fixed or adaptive or chat75, medium)
     for i, (name, prompt) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
             raise RuntimeError('Chat reserved')
@@ -149,7 +159,7 @@ def run_widths(root, source, label, api, labels, decode=False, edge=False):
     title = 'Generering' if decode else 'Gruppbredd'
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
     if edge: title = 'Validering 75' if edge == 'tailvalidate' else '65-79 token'
-    if edge == 'tailswitch': title = 'VÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¤xling 75'
+    if edge == 'tailswitch': title = 'VÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¤xling 75'
     cases = list(width_cases(edge))
     for i, (name, start, width) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
@@ -211,7 +221,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if sweep:
                 names = [name for name, _, _ in width_cases(edge)]
             else:
-                names = [name for name, _ in json.loads(tail_questions(chat75 or fixed or baseline is not None, medium).read_text(encoding='utf8'))]
+                names = [name for name, _ in chat_cases(chat75 or fixed or baseline is not None, medium)]
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             flag = '--short-tail-75' if chat75 or long75 or medium or edge == 'tailswitch' else '--short-tail'
@@ -237,6 +247,16 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
+            if medium == 'tailstage' and r['case']!='warm':
+                entries = re.findall(r'\[serve\] '+re.escape(r['id'])+r': visible-boundary ([^\r\n]+)',log)
+                if len(entries)!=1 or r['finish']!='stop' or r['first_visible'] is None:
+                    raise ValueError('Expected exactly one visible boundary and a complete response')
+                mid = {k:int(v) for k,v in re.findall(r'(\w+)=(\d+)',entries[0])}
+                if not (1 <= mid['token'] <= mid['words']+1 <= u['completion_tokens']+4 and
+                        0 < mid['rounds'] <= e['rounds'] and 0 <= mid['fetch_bytes'] <= e['fetch']['fetch_bytes']):
+                    raise ValueError('Inconsistent counters at visible boundary')
+                out[-1].update(boundary=mid, rounds=e['rounds'], fetch_bytes=e['fetch']['fetch_bytes'],
+                               visible_engine_ms=e['emitted'][mid['token']-1])
             if long75 and r['case']!='warm':
                 times = e['emitted']
                 if (len(times)!=512 or u['completion_tokens']!=512 or r['finish']!='length'

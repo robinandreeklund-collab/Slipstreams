@@ -438,3 +438,14 @@ På de fyra frågorna över gränsen vid 16 GB var försprånget 128 ms vid 512 
 | 16 GB | 1008 → 872 | 13516 → 13414 | 16433 → 16362 | 90,5 → 90,2 | 15389 → 15403 | 1769 / 5,91 |
 
 Medel på de två färdiga svaren vid 16 GB med B var 863 ms till första data, sedan ytterligare 10479 ms till synlig text och 1156 ms tills svaret var klart. Vid full budget var motsvarande tider 508, 5237 och 507 ms. Den dominerande väntan ligger efter första data. En observation per fråga och arm på begränsad RTX 5090.
+
+### Experttrafik före första synliga text
+
+`bench/m5_e2e_run.ps1 -Mode tailstage -Binary <sökväg>`. [12/12 identiska HTTP-signaturer](measurements/m5-2026-12-21/codex-longtail/stage75.json), även mot motsvarande anrop i tailmedium. Två prosafrågor och en uppvärmning per arm. B har `--short-tail-75`. Instrumenteringen med `M5_PROFILE_VISIBLE=1` läser räknarna efter att första synliga texten köats. Räknarna inkluderar hela verifieringsrundan med den token som utlöste texten. Synkronisering kan påverka fortsättningen. Experttrafiken gäller generering utan inläsning.
+
+| Profil | Första data ms | Synlig ms | Slut ms | Token/s | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---|
+| Full | 522 → 505 | 5762 → 5754 | 6314 → 6290 | 188,2 → 187,8 | 30145 → 30299 | 6438 / 21,52 |
+| 16 GB | 988 → 862 | 11473 → 11158 | 12575 → 12321 | 93,5 → 95,3 | 15358 → 15411 | 1769 / 5,91 |
+
+Första synliga text vid token 1288 respektive 657. Vid 16 GB var utkastaren pausad 128 → 256 rundor för originalet och 384 → 64 för redigeringen. Full budget hade inga pauser. Mät pauslängden separat innan orsak tillskrivs inläsningsvalet. Begränsad RTX 5090.

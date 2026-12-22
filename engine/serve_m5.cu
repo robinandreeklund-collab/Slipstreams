@@ -504,8 +504,25 @@ struct Server5 {
                 const auto bytes = (before.card_fetches - input_start.card_fetches + before.host_fetches - input_start.host_fetches) * (long long)m5::eBYTES;
                 fprintf(stderr, "[serve] %s: short-read limit=%d fetch_bytes=%lld\n", job->id.c_str(), e.bmax, bytes);
             }
+            // Snapshot only after the first visible frame has been queued. The
+            // verification round can include a few tokens beyond that boundary.
+            const bool trace_visible = profile_short && job->chat && job->stream && getenv("M5_PROFILE_VISIBLE") &&
+                                       !strcmp(getenv("M5_PROFILE_VISIBLE"), "1");
+            bool reported = false;
+            const auto emit_profiled = [&](int t) {
+                const bool more = emit(t);
+                if (trace_visible && !reported && !r.acc[1].empty()) {
+                    reported = true;
+                    const auto mid = fetch_snapshot();
+                    const auto bytes = (mid.card_fetches - before.card_fetches + mid.host_fetches - before.host_fetches)
+                                       * (long long)m5::eBYTES;
+                    fprintf(stderr, "[serve] %s: visible-boundary token=%d rounds=%lld words=%lld paused=%lld copy=%lld fetch_bytes=%lld\n",
+                            job->id.c_str(), r.produced, e.sp_rounds, e.sp_words, e.sp_paused, e.sp_copy, bytes);
+                }
+                return more;
+            };
             e.spec_write(job->prompt, [&](const float *h, uint64_t ix) { return draw_all(h, sp, warm, ix); },
-                         [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit);
+                         [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit_profiled);
             if (repeat_cache.enabled && job->cancelled) repeat_cache.invalidate();
             if (e.spec_fixed == 2) fprintf(stderr, "[serve] %s: width three rounds %lld of %lld\n", job->id.c_str(), e.sp_win[3], e.sp_rounds);
             if (e.adaptive_cost) fprintf(stderr, "[serve] %s: adaptive cost: rounds 1/2/4 %d/%d/%d, ms per token %.3f/%.3f/%.3f\n",
