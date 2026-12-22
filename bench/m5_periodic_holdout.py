@@ -4,7 +4,12 @@ Each directory contains engine.log and rows.jsonl from m5_e2e.request. Use
 M5_LOGIT_CHECK=1 for all runs and M5_PERIODIC_DRAFT=1 only in the B arms.
 With --eight, enable periodic drafts in both arms and M5_PERIODIC_EIGHT=1
 only in B. Check the histogram of verified prefixes for every request.
+With --history512, keep periodic drafts enabled in both arms and compare
+M5_DECODE_BONUS=232 vs 512. In this mode --eight sets both arms to eight.
 Call collect() from an existing guarded runner with a ready local server.
+Pass counter=(path_to_m5_visible_count, path_to_tok_bin) to collect() for
+offline counts of visible text. --counts-from accepts the resulting JSON
+for runs with identical text hashes. Rates use full client wall time.
 """
 import argparse
 import json
@@ -50,7 +55,9 @@ def valid(case, text):
     return None
 
 
-def collect(folder):
+def collect(folder, counter=None):
+    import subprocess
+    replies = {}
     api = runpy.run_path(str(Path(__file__).with_name("m5_e2e.py")))
     with (folder / "rows.jsonl").open("x", encoding="utf8") as out:
         for case, prompt, limit in CASES:
@@ -59,12 +66,21 @@ def collect(folder):
             row.pop("frame_times")
             row.update(case=case, valid=valid(case, history[-1]["content"]))
             print(json.dumps(row), file=out, flush=True)
+            if counter:
+                replies[row["channels"]["text"]["hash"]] = history[-1]["content"]
+    if counter:
+        counts = {h: int(subprocess.check_output(counter, input=text.encode("utf8")))
+                  for h, text in replies.items()}
+        with (folder / "visible_counts.json").open("x", encoding="utf8") as out:
+            json.dump(counts, out, sort_keys=True)
 
 
-def read(folder, enabled, eight=False):
+def read(folder, enabled, eight=False, history512=False):
     import hashlib
     log = (folder / "engine.log").read_text(encoding="utf8", errors="replace")
-    if ("periodic draft enabled" in log) != (enabled or eight) or (": wide rounds " in log) != (eight and enabled):
+    wide = eight and (enabled or history512)
+    periodic = enabled or eight or history512
+    if ("periodic draft enabled" in log) != periodic or (": wide rounds " in log) != wide:
         raise ValueError(f"{folder}: unexpected periodic setting")
     data = (folder / "rows.jsonl").read_text(encoding="utf8").splitlines()
     out = {}
@@ -85,7 +101,11 @@ def read(folder, enabled, eight=False):
                for label in ("prefill-logits", "output-ids")]
         if any(len(x) != 1 for x in sig):
             raise ValueError(f"{folder}: missing or duplicate signatures for {case}")
-        if eight and enabled:
+        if history512:
+            bonus = "512" if enabled else "232"
+            if re.findall(prefix + r"decode-bonus (\d+)\b", log) != [bonus]:
+                raise ValueError(f"{folder}: wrong cache policy for {case}")
+        if wide:
             marks = re.findall(prefix + r"wide rounds (\d+) kept ((?:\d+ ){7}\d+)\r?$", log, re.M)
             if len(marks) != 1 or sum(map(int, marks[0][1].split())) != int(marks[0][0]):
                 raise ValueError(f"{folder}: invalid wide histogram for {case}")
@@ -94,13 +114,13 @@ def read(folder, enabled, eight=False):
         r["identity"] = (u["prompt_tokens"], u["completion_tokens"], cache, sig,
                          [r["channels"][c]["hash"] for c in ("text", "reason", "tool")])
         out[case] = r
-    if eight and enabled and not any(r["wide_rounds"] for r in out.values()):
+    if wide and not any(r["wide_rounds"] for r in out.values()):
         raise ValueError(f"{folder}: no eight-position verification")
     return out
 
 
-def compare(folders, eight=False):
-    runs = [read(folder, flag, eight) for folder, flag in zip(folders, (False, True, True, False), strict=True)]
+def compare(folders, eight=False, history512=False, counts=None):
+    runs = [read(folder, flag, eight, history512) for folder, flag in zip(folders, (False, True, True, False), strict=True)]
     result = {}
     for case, _, _ in CASES:
         rows = [run[case] for run in runs]
@@ -118,6 +138,11 @@ def compare(folders, eight=False):
                                      visible_chars_s=round(1000*chars/wall, 2),
                                      first_visible_ms=round(sum(r["first_visible"] for r in pair)/2, 1),
                                      wall_ms=round(wall/2, 1))
+            if counts is not None:
+                count = counts.get(rows[0]["channels"]["text"]["hash"])
+                if type(count) is not int or count <= 0:
+                    raise ValueError(f"No valid visible token count for {case}")
+                result[case][arm].update(visible_tokens=count, visible_tps=round(1000*count*len(pair)/wall, 2))
     return result
 
 
@@ -125,5 +150,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folders", type=Path, nargs=4)
     parser.add_argument("--eight", action="store_true", help="compare four vs eight positions")
+    parser.add_argument("--history512", action="store_true", help="compare cache policies at fixed width")
+    parser.add_argument("--counts-from", type=Path, help="visible_counts.json from a matching collection")
     args = parser.parse_args()
-    print(json.dumps(compare(args.folders, args.eight), indent=2))
+    counts = json.loads(args.counts_from.read_text("utf8")) if args.counts_from else None
+    print(json.dumps(compare(args.folders, args.eight, args.history512, counts), indent=2))

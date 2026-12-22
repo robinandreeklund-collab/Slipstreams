@@ -2721,3 +2721,48 @@ På struktur vann 512 i båda ordningarna, +30,9 % sammanlagt och cirka
 12,6 s kortare avkodning för 6 640 token. Första delen kom i snitt
 15 ms senare. Chatt och prosa tappade 0,7 respektive 1,3 % i denna
 lilla serie. Ingen ändring av standardvalet.
+
+### Synlig text med olika cachepolicyer, 2026-12-22
+
+Oberoende av de tre ID-serier som användes för att välja cacheparametrar.
+Samma RTX 5090 med budget 16 384 MiB, 6,00 GB expertcache. A/B/B/A
+med 232 i A och 512 i B, först åtta positioner och sedan fyra. Topp
+14 948 respektive 14 830 MiB. Alla 40 anrop inklusive uppvärmning
+matchade inom respektive serie på signaturer, kanaler och cachelängd.
+CSV och JSON klarade facit. Inga profileringsräknare för experttrafik.
+
+Synliga token/s räknas genom att koda om den färdiga svarstexten med
+modellens tok.bin utan specialtoken och dividera med klientens hela
+väntetid. Resonemang räknas bara i kolumnen för avkodning. Räknaren
+kontrollerar att avkodning till UTF-8 återger exakt samma text. Antal
+token i den omkodade texten kan skilja sig från antalet genererade ID.
+Alla fyra körningar vid bredd fyra gav samma kontrollsummor för text
+och samma antal. Bredd åtta och tidigare serier använder dessa antal
+enbart när textens SHA-256 matchar.
+
+| Fall | Bredd | Avkodning tok/s A → B | Synliga tok/s A → B | Första text ms A → B | Hela svaret ms A → B |
+|---|---:|---:|---:|---:|---:|
+| CSV | 4 | 132,89 → 128,00 | 54,98 → 53,15 | 4 232 → 4 317 | 7 075 → 7 319 |
+| JSON | 4 | 128,92 → 141,17 | 84,86 → 92,43 | 4 891 → 4 818 | 13 033 → 11 966 |
+| Tabell | 4 | 108,84 → 107,86 | 48,92 → 48,54 | 5 544 → 5 570 | 9 832 → 9 909 |
+| Prosa | 4 | 98,02 → 97,54 | 18,45 → 18,37 | 7 451 → 7 449 | 9 051 → 9 093 |
+| CSV | 8 | 135,86 → 132,49 | 56,15 → 54,83 | 4 244 → 4 258 | 6 928 → 7 095 |
+| JSON | 8 | 128,05 → 152,99 | 84,40 → 99,62 | 4 849 → 4 838 | 13 104 → 11 102 |
+| Tabell | 8 | 110,16 → 108,19 | 49,54 → 48,64 | 5 603 → 5 763 | 9 710 → 9 889 |
+| Prosa | 8 | 97,29 → 98,42 | 18,31 → 18,53 | 7 496 → 7 380 | 9 121 → 9 012 |
+
+JSON med 1 106 synliga token sparade 2,00 s vid bredd åtta och 1,07 s
+vid fyra. Vid åtta var tiden till första synliga text nästan oförändrad.
+CSV och tabell tog längre tid med 512 i båda serierna. Två svar per arm
+och en fråga per typ. Behåll 512 som tillval för repetitiva svar.
+
+Tidigare körning med full budget, fyra → åtta positioner med LRU,
+gav 87,28 → 86,35 synliga tok/s på CSV (389 token), 180,64 → 200,19
+på JSON, 80,64 → 81,67 på tabell (481) och 33,81 → 33,52 på prosa (167).
+Detta är en ny beräkning på tidigare tider.
+
+Bygg bench/m5_visible_count.cpp med C++17. Ange counter=(program, tok_bin)
+i m5_periodic_holdout.collect för lokal räkning efter sista svaret.
+Kör python -I bench/m5_periodic_holdout.py --history512 --eight
+--counts-from visible_counts.json A1 B1 B2 A2 på en rad. Utelämna --eight
+för bredd fyra. Använd enbart räknarfiler från samma tokenizer.
