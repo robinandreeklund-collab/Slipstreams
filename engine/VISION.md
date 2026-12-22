@@ -160,3 +160,11 @@ One RTX 5090, context 4096, single slot, fresh server per run. The baseline was 
 | Mistral low VRAM 448 x 448 | n/a / 1646 | n/a / 212 | n/a / 539 |
 
 For Qwen4 on new 448-pixel inputs, the median server engine stage fell from 501 to 32 ms. For Mistral, every color change restored zero tokens. Exact repeats restored all 138 or 300 prompt tokens. Edited 448-pixel requests restored 256 tokens. Edited 256-pixel inputs had no complete compatible batch inside the image prefix, so the engine reread them. New Mistral images still require a full prompt read.
+
+### Profiling Mistral expert transfers
+
+For a diagnostic run, set `ENGINE_STAMPS=1` and `M5_TIME_FORKS=1` before launch, add `--fetch-stats` to the server command and run `tools/vision_latency.py`. Each image request logs separate `image-prefill` and `image-decode` records to stderr. Match them by request ID to the server's `e2e` record. `read` is measured in milliseconds. Profiling synchronizes the stream at phase boundaries and adds device timestamps. Use ordinary runs to compare user-visible latency.
+
+- `fetch_bytes` estimates expert payload from card-managed and host-managed fetch counts. It excludes other PCIe traffic.
+- `serial_fetch_ns` covers inline GPU fetches, including wide prefill batches. `fork_fetch_ns` covers the fetches scheduled on the side stream. The latter can overlap useful work. `exposed_ns` estimates an upper bound on the removable side-stream wait if all other durations stay fixed.
+- The two layer counts are counts of timed invocations. Timing counters require `M5_TIME_FORKS=1`. Discard runs with nonzero `bad`. Zero expert transfers on an exact cache hit are expected.

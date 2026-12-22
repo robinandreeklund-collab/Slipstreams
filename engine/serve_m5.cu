@@ -444,6 +444,19 @@ struct Server5 {
         return result;
     }
 
+    // Diagnostic only. Snapshot boundaries synchronize the engine stream.
+    void image_stats(const std::string &id, const char *phase, const FetchStats &before,
+                     const FetchStats &after, int tokens, int cached) {
+        const auto card = after.card_fetches - before.card_fetches;
+        const auto host = after.host_fetches - before.host_fetches;
+        const auto &a = after.forks, &b = before.forks;
+        fprintf(stderr, "[serve] %s: image-%s tokens=%d cached=%d card_fetches=%lld host_fetches=%lld "
+                "card_choices=%lld fetch_bytes=%lld fork_layers=%llu fork_fetch_ns=%llu exposed_ns=%llu serial_layers=%llu serial_fetch_ns=%llu bad=%llu\n",
+                id.c_str(), phase, tokens, cached, card, host, after.card_choices - before.card_choices,
+                (card + host) * (long long)m5::eBYTES, a.layers-b.layers, a.fetch-b.fetch,
+                a.exposed-b.exposed, a.serial_layers-b.serial_layers, a.serial_fetch-b.serial_fetch, a.bad-b.bad);
+    }
+
     struct Turn {
         Run r;
         ChatM5 cq;
@@ -769,7 +782,9 @@ struct Server5 {
                     e.sp_cxr, (double)e.sp_cxw / std::max(e.sp_cxr, 1LL), e.cpq[0], e.cpq[1], e.cpq[2], e.cpq[3]);
             fprintf(stderr, "[serve] %s: ms a round: drafter steps %.2f, screened head %.2f, window batch %.2f, window head %.2f, host pick %.2f, drafter rows %.2f, rest %.2f, all %.2f\n", job->id.c_str(), t[0] / R, t[1] / R, t[2] / R, t[3] / R, t[4] / R, t[5] / R, t[6] / R, t[7] / R);
         } else {
+            FetchStats visual_start = {}, visual_read = {};
             if (image) {
+                if (fetch_stats) visual_start = fetch_snapshot();
                 // Visual prompts bypass token-only KV reuse and the text-only long reader.
                 e.visual = &job->images;
                 e.visual_row = [](const void *p, int pos) { return static_cast<const ImageRows *>(p)->m5_row(pos); };
@@ -777,6 +792,10 @@ struct Server5 {
                 if (cache_image) r.cached_tokens = repeat_cache.read_image(e, job->prompt, job->images);
                 else e.forward(job->prompt, "", false);
                 e.visual = nullptr;
+                if (fetch_stats) {
+                    visual_read = fetch_snapshot();
+                    image_stats(job->id, "prefill", visual_start, visual_read, (int)job->prompt.size(), r.cached_tokens);
+                }
                 if (r.stamps) r.read_done = r.checks_done = clk::now();
                 if (job->cancelled) { repeat_cache.invalidate(); return; }
             } else if (!read_long(job->prompt)) e.forward(job->prompt, "", false);   // --long-read (only without --spec)
@@ -786,6 +805,8 @@ struct Server5 {
                 if (C > 0) { e.step(t, false); e.head_best(1, C); t = draw(e.hcv, e.hci, C, sp, warm, (uint64_t)(e.n_seen + 1)); }
                 else { e.forward({t}, "", false); t = draw_all(e.hlogits, sp, warm, (uint64_t)(e.n_seen + 1)); }
             }
+            if (image && fetch_stats)
+                image_stats(job->id, "decode", visual_read, fetch_snapshot(), r.produced, 0);
             if (turn.left) return;
         }
         end_turn(turn);

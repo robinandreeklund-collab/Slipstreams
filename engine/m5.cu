@@ -855,13 +855,22 @@ __global__ void k_pickplace(const float *lg, const float *bias, int *pix, float 
 __device__ int g_fetch_skip = 0;
 // Opt-in timing for the single-stream server. Both branches finish before the
 // next fork. Use the same device-wide clock as Qwen's k4_stamp, including in graphs.
-struct ForkTimes { unsigned long long layers, fetch, late, exposed, bad; };
+struct ForkTimes { unsigned long long layers, fetch, late, exposed, bad, serial_layers, serial_fetch; };
 __device__ ForkTimes g_fork_times;
 __device__ unsigned long long g_fork_stamp[4];
 __global__ void k_fork_stamp(int pos) {
     unsigned long long v;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(v));
     g_fork_stamp[pos] = v;
+}
+// Wider batches run their fetch inline, with no side stream to hide it.
+__global__ void k_serial_fetch_sum() {
+    unsigned long long end;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(end));
+    const auto start = g_fork_stamp[0];
+    ++g_fork_times.serial_layers;
+    if (end < start) ++g_fork_times.bad;
+    else g_fork_times.serial_fetch += end - start;
 }
 __global__ void k_fork_sum() {
     const auto start = g_fork_stamp[0], end = g_fork_stamp[1];
@@ -3006,7 +3015,9 @@ struct Engine {
             else { read_norm(B.rd_f, B.norm_f, y); MulSet m; madd(m, B.gate, shc, drc, false); madd(m, B.down, shc, z, true); mrun(m); }
             if (P) { k_pick<<<Q, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, 1); batch_place(B, Q); }
             else k_pickplace<<<1, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, pt, B.layer, dep, dfsrc, dfdst, dfn);
+            if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(0);
             k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
+            if (time_forks) k_serial_fetch_sum<<<1, 1, 0, sm>>>();
             if (place_check) place_check_layer(B.layer, Q * mEK);
             if (act_quant) k_mxfp8<<<grid((size_t)Q * mEL), BT, 0, sm>>>(z, zq, Q * mEL); else CK(cudaMemcpyAsync(zq, z, (size_t)Q * mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
             if (P) dense_b(B, y, shared, P); else dense(B, y, shared);
