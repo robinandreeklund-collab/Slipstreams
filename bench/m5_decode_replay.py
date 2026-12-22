@@ -75,6 +75,54 @@ def simulate(start, end, expected, bonus=0, gpu_bonus=0):
         raise ValueError('Replay differs from GPU placement')
     return dict(bonus=bonus, loads=sum(loads), reloads_within_29_58_116=again)
 
+def offline_minimum(initial, trace):
+    """Farthest-next-use eviction with all experts of a batch pinned together."""
+    batches, current = [], set()
+    for e in trace:
+        if e == -1:
+            if len(current) > len(initial):
+                raise ValueError('Batch exceeds expert capacity')
+            batches.append(current)
+            current = set()
+        else:
+            current.add(e)
+    if current:
+        raise ValueError('Incomplete route batch')
+
+    never = len(batches)
+    future = {}
+    next_use = [None] * never
+    for t in reversed(range(never)):
+        next_use[t] = {e: future.get(e, never) for e in batches[t]}
+        for e in batches[t]:
+            future[e] = t
+
+    resident = {e: future.get(e, never) for e in initial if e >= 0}
+    queue = [(-t, e) for e, t in resident.items()]
+    heapq.heapify(queue)
+    loads = 0
+    for t, batch in enumerate(batches):
+        missing = batch.difference(resident)
+        loads += len(missing)
+        # Existing hits have next use t, so every eligible victim ranks
+        # ahead of them. Insert the newly loaded experts only after eviction.
+        for _ in range(max(0, len(resident) + len(missing) - len(initial))):
+            while True:
+                negative, e = heapq.heappop(queue)
+                if resident.get(e) == -negative:
+                    break
+            if e in batch:
+                raise ValueError('Eviction would invalidate a current hit')
+            del resident[e]
+        for e, when in next_use[t].items():
+            resident[e] = when
+            heapq.heappush(queue, (-when, e))
+        if len(queue) > 3 * len(initial):
+            queue = [(-when, e) for e, when in resident.items()]
+            heapq.heapify(queue)
+    return loads
+
+
 def replay(root, gpu_bonus=0):
     rows = json.loads((root/'verified.json').read_text('utf8'))
     results = []
@@ -89,7 +137,10 @@ def replay(root, gpu_bonus=0):
                 raise ValueError('Capacity mismatch')
             policies = [simulate(start,end,row['layers'],b,gpu_bonus) for b in ((0,348) if gpu_bonus else (0,29,58,116,174,232,348,464,696))]
             print(arm,row['case'],[x['loads'] for x in policies],policies[0]['reloads_within_29_58_116'],flush=True)
-            results.append(dict(arm=arm,case=row['case'],policies=policies))
+            minimum = offline_minimum(start[1], end[3])
+            if minimum > min(x['loads'] for x in policies):
+                raise ValueError('Invalid offline minimum')
+            results.append(dict(arm=arm,case=row['case'],policies=policies,offline_minimum=minimum))
     (root/'replay.json').write_text(json.dumps(results,indent=2)+'\n',encoding='utf8')
 
 

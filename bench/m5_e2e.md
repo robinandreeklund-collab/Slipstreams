@@ -1408,3 +1408,38 @@ På 16k med liten budget halverades antalet pausade rundor utan lägre
 svarstid. På 32k med samma budget utlöstes ingen paus i B. Där kan
 skillnaden inte tillskrivas pauslängden eftersom beslutet att pausa
 beror på observerade rundtider. Behåll 64 som standard.
+
+### Warp-reduktion för expertval
+
+Vi provade Qwens DFlash-princip för sortering av flyttal med heltalsnycklar.
+Varje warp valde högsta nyckeln och lägsta expertindex vid lika värden.
+10 241 rader matchade referensens index och vikter. Två positioner i ett
+isolerat CUDA-test tog i snitt 12,65 respektive 9,37 mikrosekunder.
+
+Vi upprepade 384-sviten i båda ordningarna med ett fast utkast och utan
+kopiering i båda armarna. Alla 56 anrop matchade på svar, initiala logits,
+utkast och fönsterfördelning. Summerad klienttid utan uppvärmning minskade
+bara 0,02 % vid full budget och 0,07 % vid 16 GB. Genomsnittlig avkodning
+ändrades med +0,01 % respektive +0,04 %. Vi behöll befintlig kernel.
+
+### Nedre gräns för antal experthämtningar
+
+`python -I bench/m5_decode_replay.py KATALOG` rapporterar nu
+`offline_minimum` i replay.json. Beräkningen använder hela den framtida
+sekvensen och väljer bort experten vars nästa användning ligger längst fram.
+Alla experter i den aktuella gruppen måste finnas samtidigt. Startinnehåll,
+kapacitet, expertstorlek och anropsföljd hålls fasta. Kontrollera mot
+uttömmande sökning med `python -B -m unittest discover -s bench -p test_m5_decode_replay.py`.
+
+| Budget | Fall | Uppmätta hämtningar | Minst med känd framtid |
+| --- | --- | ---: | ---: |
+| 16 GB | Prosa | 134 518 | 67 825 |
+| 16 GB | Redigering | 69 366 | 35 353 |
+| Full | Prosa | 19 273 | 7 941 |
+| Full | Redigering | 10 454 | 4 352 |
+
+Baslinjen återgav GPU:ns placeringar och hämtningar per lager i samtliga
+sex sparade spår inklusive uppvärmning. Tabellen beskriver endast trafik.
+En körande motor saknar framtida expertval och vissa hämtningar sker
+parallellt med beräkning. Nästa steg är att pröva strategier som bara
+använder tidigare val och räkna både missar och kostnaden för urvalet.
