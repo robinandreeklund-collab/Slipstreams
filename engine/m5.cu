@@ -3605,7 +3605,7 @@ struct Engine {
         const double us = 1e6 * best / R; total += us * per_token / 1e3;
         fprintf(stderr, "m5: bench %-34s %8.1f us  x %4d = %6.2f ms a token\n", what, us, per_token, us * per_token / 1e3);
     }
-    // --bench-window: the batched products of a round (k_linsbt) as a round launches them, every block in turn, at 1, 2
+    // --bench-window: the batched products of a round (k_linsbt) as a round launches them, every block in turn, at 1, 2, 3
     // and 4 positions, against the time their bytes take at the memory's ceiling (1.70 TB/s, measured by itself). By
     // kind of matrix: GDP (six and wo), attention (four), shared expert (two), router, down and up, dense ffn (two).
     static double lin_bytes(const Lin &l) {
@@ -3634,7 +3634,7 @@ struct Engine {
     }
     void bench_window() {
         size_t big = 0; for (Block &B : blocks) for (const Lin *l : {&B.ik, &B.wq, &B.wk, &B.wv, &B.wgate, &B.wdecay, &B.wbeta, &B.wo, &B.f1, &B.f2, &B.gate, &B.down, &B.up}) if (l->w) big = std::max(big, (size_t)std::max(l->rows, l->cols));
-        float *bi = card<float>(big * bVR), *bo = card<float>(big * bVR); CK(cudaMemset(bi, 0, big * bVR * 4));
+        float *bi = card<float>(big * bVR), *bo = card<float>(6 * big * bVR); CK(cudaMemset(bi, 0, big * bVR * 4));
         const char *kname[5] = {"gdp, seven", "attention, five", "shared expert, two", "router, down, up", "dense ffn, two"};
         // the launches as a batch makes them (step_batch): products of one launch in a group
         using Grp = std::vector<std::vector<const Lin *>>;
@@ -3647,9 +3647,21 @@ struct Engine {
             if (k == 4 && B.ffn == 1) v = {{&B.f1}, {&B.f2}};
         };
         const auto launch = [&](const std::vector<const Lin *> &g, int P) {
-            MulSetB m(P); int n = 0; for (const Lin *l : g) if (l->w) { maddb(m, *l, bi, bo, true, (int)big); ++n; } if (n) mrunb(m);
+            // Up to six products run concurrently. Give each its own output rows.
+            MulSetB m(P);
+            for (const Lin *l : g) if (l->w) maddb(m, *l, bi, bo + m.S.L.n * big * bVR, true, (int)big);
+            if (m.S.L.n) mrunb(m);
         };
-        double all[3] = {0, 0, 0}, allb = 0;
+        const auto report = [](const double *times, double floor_us) {
+            fprintf(stderr, "; at");
+            for (int i = 1; i <= bVR; ++i) fprintf(stderr, "%s%d", i == 1 ? " " : ", ", i);
+            fprintf(stderr, " positions");
+            for (int i = 0; i < bVR; ++i) fprintf(stderr, " %7.1f", times[i]);
+            fprintf(stderr, " us =");
+            for (int i = 0; i < bVR; ++i) fprintf(stderr, " %.2f", times[i] / floor_us);
+            fprintf(stderr, " of the floor\n");
+        };
+        double all[bVR] = {}, allb = 0;
         for (int k = 0; k < 5; ++k) for (Block &B : blocks) { Grp v; mats(B, k, v); if (v.empty()) continue;
             fprintf(stderr, "m5: window %-20s the launches of a block, rows (thread blocks of %d threads, 8 rows each):", kname[k], BT);
             for (const auto &g : v) { int r = 0; for (const Lin *l : g) if (l->w) r += (l->rows + BT / 32 - 1) / (BT / 32) * (BT / 32); fprintf(stderr, " %d (%d)", r, r / (BT / 32)); }
@@ -3658,17 +3670,19 @@ struct Engine {
             double bytes = 0; int n = 0, nl = 0; Grp v;
             for (Block &B : blocks) { mats(B, k, v); for (const auto &g : v) { int c = 0; for (const Lin *l : g) if (l->w) { bytes += lin_bytes(*l); ++n; ++c; } nl += c > 0; } }
             if (!n) continue;
-            double t[3]; int i = 0;
-            for (int P : {1, 2, 4}) {
+            double t[bVR];
+            for (int P = 1; P <= bVR; ++P) {
                 char nm[96]; snprintf(nm, sizeof nm, "window: %s, %d positions", kname[k], P); double tt = 0;
                 bench1(nm, 1, tt, [&] { for (Block &B : blocks) { mats(B, k, v); for (const auto &g : v) launch(g, P); } });
-                t[i] = tt * 1e3; all[i] += t[i]; ++i;
+                t[P - 1] = tt * 1e3; all[P - 1] += t[P - 1];
             }
             allb += bytes; const double fl = bytes / 1.70e12 * 1e6;
-            fprintf(stderr, "m5: window %-20s %4d products in %3d launches, %7.1f MB, floor %7.1f us; at 1, 2, 4 positions %7.1f %7.1f %7.1f us = %.2f %.2f %.2f of the floor\n", kname[k], n, nl, bytes / 1e6, fl, t[0], t[1], t[2], t[0] / fl, t[1] / fl, t[2] / fl);
+            fprintf(stderr, "m5: window %-20s %4d products in %3d launches, %7.1f MB, floor %7.1f us", kname[k], n, nl, bytes / 1e6, fl);
+            report(t, fl);
         }
         const double fl = allb / 1.70e12 * 1e6;
-        fprintf(stderr, "m5: window, all its products: %.1f MB, floor %.1f us; at 1, 2, 4 positions %.1f %.1f %.1f us = %.2f %.2f %.2f of the floor\n", allb / 1e6, fl, all[0], all[1], all[2], all[0] / fl, all[1] / fl, all[2] / fl);
+        fprintf(stderr, "m5: window, all its products: %.1f MB, floor %.1f us", allb / 1e6, fl);
+        report(all, fl);
     }
     // --bench-lin: the batched product by itself at 1, 2, 4 and 8 positions. The same kernel on rows that stay in the card's
     // cache (the same few MB every launch), on one whole matrix, and on the matrices of all GDP blocks in turn, which no

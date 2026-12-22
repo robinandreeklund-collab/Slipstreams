@@ -1970,3 +1970,22 @@ svar per ordning stod för 6,58 av 8,20 s väntan i B. Med full budget
 stod väntan för 1,8 % av tiden i B. Profilera härnäst produkterna vid
 bredd tre separat. Väljaren aktiveras selektivt, så ett medelvärde
 per bredd innehåller också skillnader mellan uppgifterna.
+
+### Isolerade matrisprodukter vid bredd tre
+
+`--bench-window` mäter nu även tre positioner. Produkter i samma
+GPU-start fick tidigare samma utdataadress. Nu har de egna ytor.
+Jämför endast inom den nya mätningen. Median av tre processer på
+RTX 5090, där varje deltest tar bästa tiden av tre CUDA-grafkörningar
+med 200 upprepningar. Nollindata och inga expertöverföringar.
+
+| Tid i µs | 1 | 2 | 3 | 4 |
+| --- | ---: | ---: | ---: | ---: |
+| Delad expert | 760,9 | 793,0 | 967,1 | 821,9 |
+| Attention | 258,0 | 277,1 | 337,0 | 297,6 |
+| Alla uppmätta matrisprodukter | 3 077,3 | 3 209,9 | 3 645,2 | 3 646,8 |
+
+Den delade experten tog längre tid vid tre än vid fyra positioner
+i alla tre körningarna. Nästa test är att ändra arbetets fördelning
+i just den kärnan och jämföra utdata bit för bit. Mätningen säger
+inget om hur mycket snabbare en hel chatt skulle bli.
