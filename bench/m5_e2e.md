@@ -587,3 +587,18 @@ Kör `-Mode bonusfixed` och `-Mode bonusfixedrev` med samma binärer och sex fr�
 Vid 16 GB sjönk antal hämtningar under generering från 170428 till 166096. Total svarstid minskade 6,4 ms i snitt. På Python kom synlig text 52 och 64 ms tidigare men på JSON 25 och 30 ms senare. Med full budget ökade svarstiden 8,3 ms. Detta test ändrar även kopieringsinställningen jämfört med adaptiv MTP. Ingen generell vinst som motiverar ny standard.
 
 Referensens korta frågor på 57 och 46 token krävde vid 16 GB i snitt 17,81 GB hämtade expertvikter under inläsning och 7,23 GB under generering. Inläsningen tog 460,2 ms av 704,1 ms total svarstid. Med full budget var motsvarande siffror 2,98 GB, 1,25 GB och 173,8 ms av 306,8 ms. Detta är trafik per anrop. Nästa test gäller återanvändning av gemensamma promptdelar under 128 token.
+
+### Två kontrollpunkter under 128 token
+
+Kör `-Mode shortanchor -Binary <sökväg>`. Bara B sätter `M5_SHORT_ANCHOR=1` tillsammans med befintliga två kontrollpunkter och förgrening. För korta frågor sparas tillståndet efter den första och den andra naturliga gruppen. Ingen ny GPU-buffert behövs. Den sparade tokenföljden och gruppindelningen måste matcha vid återställning.
+
+[76/76 matchande HTTP-signaturer](measurements/m5-2026-12-21/codex-longtail/short-anchor.json) med 32 genererade token. Testet använder token från två L32-passager. Under varje profil kan sex ändringar använda 48 i stället för 32 respektive 96 i stället för 64 token. Medel per anrop på just dessa sex fall. Toppminne för hela armen.
+
+| RTX 5090 | Extra punkt | Token/s | Första data ms | Slut ms | Inlästa expertvikter GB | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---|
+| Full | Av | 148,7 | 94,6 | 305,7 | 0,83 | 30163 | 6438 / 21,52 |
+| Full | På | 156,7 | 42,9 | 242,6 | 0,83 | 30054 | 6438 / 21,52 |
+| 16 GB | Av | 86,5 | 303,5 | 671,5 | 11,88 | 15252 | 1769 / 5,91 |
+| 16 GB | På | 83,0 | 94,6 | 473,6 | 3,17 | 15277 | 1769 / 5,91 |
+
+Tidigare första data i alla tolv par. Övriga tolv fall per arm utan uppvärmning kontrollerade bland annat kortare prefix, identisk upprepning, förkortning, förlängning och ändring före första gränsen. Första data på dessa kontroller tog 173,5 → 166,1 ms med full budget och 343,6 → 344,5 ms vid 16 GB. En körordning och begränsad svarslängd. Behåll tillval tills kontroll mot kall inläsning och fullständiga chattsvar.

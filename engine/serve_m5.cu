@@ -68,10 +68,10 @@ struct Server5 {
         std::vector<float> logits;
         float *state = nullptr, *anchor_state = nullptr;
         int abucket = 256, anchor_abucket = 256;
-        bool two_anchors = false, early_valid = false, early_mask = false;
+        bool short_anchor = false, two_anchors = false, early_valid = false, early_mask = false;
         int early_bucket = 256;
         float *early_state = nullptr;
-        size_t early_count = 0;
+        size_t early_count = 0, early_pos = 0;
         bool have_mask = false, anchor_have_mask = false;
         size_t anchor_pos = 0, anchor_width_count = 0;
         static constexpr size_t S = (size_t)m5::gH * m5::gV * m5::gK;
@@ -136,13 +136,13 @@ struct Server5 {
             return schedule_matches(e, prompt, anchor_width_count, anchor_pos);
         }
         bool can_use_early(const m5::Engine &e, const std::vector<int> &prompt) const {
-            return early_valid && ids.size() >= 128 && prompt.size() > 128 &&
-                std::equal(ids.begin(), ids.begin() + 128, prompt.begin()) &&
-                schedule_matches(e, prompt, early_count, 128);
+            return early_valid && early_pos && ids.size() >= early_pos && prompt.size() > early_pos &&
+                std::equal(ids.begin(), ids.begin() + early_pos, prompt.begin()) &&
+                schedule_matches(e, prompt, early_count, early_pos);
         }
         void restore_early(m5::Engine &e) {
             transfer(e, early_state, false);
-            e.n_seen = 128; e.abucket = early_bucket; e.have_mask = early_mask;
+            e.n_seen = (int)early_pos; e.abucket = early_bucket; e.have_mask = early_mask;
             e.logits_host = false; widths.resize(early_count);
             anchor_pos = anchor_width_count = 0;  // any later checkpoint belonged to the old suffix
         }
@@ -165,7 +165,19 @@ struct Server5 {
         }
         void read_short(m5::Engine &e, const std::vector<int> &prompt, size_t start) {
             if (!anchor_enabled) { e.spec_read(prompt, start, &widths); return; }
-            const size_t target = prompt.size() >= 128 ? prompt.size() / 128 * 128 : (size_t)std::max(e.batch_width_at(prompt.size(), 0), 1);
+            size_t target = prompt.size() >= 128 ? prompt.size() / 128 * 128 : (size_t)std::max(e.batch_width_at(prompt.size(), 0), 1);
+            // Reuse the existing second checkpoint at a natural batch boundary.
+            // Never split a batch, and keep the first boundary for shorter edits.
+            size_t first = two_anchors && prompt.size() >= 128 ? 128 : 0;
+            if (short_anchor && prompt.size() < 128 && target < prompt.size()) {
+                first = target;
+                target += std::max(e.batch_width_at(prompt.size() - first, (int)first), 1);
+                if (start == first && !early_valid) {
+                    transfer(e, early_state, true, e.mstate);
+                    early_count = widths.size(); early_bucket = e.abucket;
+                    early_mask = e.have_mask; early_pos = first; early_valid = true;
+                }
+            }
             if (target <= start) {
                 // If the whole prefix already includes the desired checkpoint, retain it only at that boundary.
                 if (anchor_pos != target) {
@@ -176,13 +188,13 @@ struct Server5 {
             } else {
                 anchor_pos = anchor_width_count = 0;
                 e.spec_read(prompt, start, &widths, target, [&](const float *last) {
-                    if (two_anchors && e.n_seen == 128) {
+                    if (first && (size_t)e.n_seen == first) {
                         transfer(e, early_state, true, last);
                         early_count = widths.size(); early_bucket = e.abucket;
-                        early_mask = e.have_mask; early_valid = true;
+                        early_mask = e.have_mask; early_pos = first; early_valid = true;
                     }
                     if ((size_t)e.n_seen == target) capture_anchor(e, last);
-                }, two_anchors ? 128 : 0);
+                }, first);
             }
         }
     } repeat_cache;
@@ -915,6 +927,7 @@ int main(int argc, char **argv) {
     if (sv.repeat_cache.branch_enabled && !sv.repeat_cache.anchor_enabled) { fprintf(stderr, "M5_BRANCH_CACHE=1 requires M5_PREFIX_ANCHOR=1\n"); return 2; }
     sv.repeat_cache.two_anchors = getenv("M5_TWO_ANCHORS") && atoi(getenv("M5_TWO_ANCHORS")) == 1;
     if (sv.repeat_cache.two_anchors && !sv.repeat_cache.branch_enabled) { fprintf(stderr, "M5_TWO_ANCHORS=1 requires M5_BRANCH_CACHE=1\n"); return 2; }
+    sv.repeat_cache.short_anchor = sv.repeat_cache.two_anchors && getenv("M5_SHORT_ANCHOR") && !strcmp(getenv("M5_SHORT_ANCHOR"), "1");
     sv.logit_check = sv.spec && getenv("M5_LOGIT_CHECK") && atoi(getenv("M5_LOGIT_CHECK")) == 1;
     sv.e.load(argv[1], "", false);
     if (sv.slots == 2) sv.prepare_slots();
