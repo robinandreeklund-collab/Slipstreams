@@ -1634,3 +1634,30 @@ Vid full budget valde A redan kopiering 90 respektive 93 gånger.
 VRAM-toppen inklusive skrivbord var 15 515 respektive 30 393 MiB.
 Vinsten är koncentrerad till en enda fortsättning. Behåll försöket
 utanför standardmotorn tills fler texter visar en upprepbar förbättring.
+
+### Skrivhastighet efter första synliga text i svensk chatt
+
+Kör `python -I bench/m5_chat_pair.py PROFIL NORMAL OMVÄND` med katalogerna
+för en verifierad `matchedFork` i läget `widelimit` och två vanliga mätningar
+i lägena `widelimit` och `widelimitrev`. Verktyget hämtar enbart positionen
+för första synliga text från profilen. Indata, utdata inklusive tokenföljd
+och längd på återanvänt prefix måste matcha. Tiderna kommer från HTTP-klienten
+i de vanliga körningarna.
+
+För varje svar räknar vi genererade token efter första synliga text fram
+till och med sista token före EOS. Vi delar summan med sammanlagd tid från
+första synliga text tills anropet avslutas. Kontrolltoken och buffring av
+UTF-8 kan påverka måttet. Tecken/s räknar enbart synlig text men inkluderar
+hela väntetiden. Varje kolumn bygger på 20 svar per arm.
+
+| Jämförelse, A → B | Token/s efter första text | Synliga tecken/s | Första text, ms |
+| --- | ---: | ---: | ---: |
+| Cachebonus mot main, 16 GB | 106,25 → 122,11 | 127,19 → 139,06 | 1146 → 1124 |
+| Samma jämförelse, full budget, LRU i båda | 206,62 → 207,27 | 232,74 → 234,21 | 681 → 674 |
+| Oanvända kopieringsförslag, 16 GB | 125,18 → 123,56 | 142,26 → 140,67 | 1101 → 1111 |
+| Oanvända kopieringsförslag, full budget | 213,80 → 214,23 | 237,33 → 238,81 | 680 → 672 |
+
+I kopieringsförsöket användes samma binär i A och B med cachebonus
+enbart vid 16 GB. Endast sista svaret i varje konversation gav extra
+observationer till väljaren. Alla 88 signaturer inklusive uppvärmning
+matchade. Ingen tydlig chattvinst. Jämför A och B inom varje rad.
