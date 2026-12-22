@@ -88,7 +88,7 @@ input, textarea { font: inherit; color: inherit; }
 @media (prefers-color-scheme: dark) { :root[data-theme="auto"] .i-sun { display: none; } :root[data-theme="auto"] .i-moon { display: block; } }
 
 /* ---------------------------------------------------------------- settings */
-.sheet { border-top: 1px solid var(--ln2); background: var(--well); }
+.sheet { max-height: 76dvh; overflow-y: auto; border-top: 1px solid var(--ln2); background: var(--well); }
 .sheet-in { width: var(--col); margin-inline: auto; padding: 20px 0 22px; display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px 24px; }
 .f { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .f-wide { grid-column: 1 / -1; }
@@ -101,6 +101,9 @@ input, textarea { font: inherit; color: inherit; }
 .f input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--ac); flex: none; }
 .f select { width: 100%; padding: 7px 10px; background: var(--field); border: 1px solid var(--ln); border-radius: 8px; font: inherit; font-size: 14px; color: inherit; }
 .folder-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+#mcp-url { flex: 1 1 220px; min-width: 0; }
+.mcp-dialog { margin: auto; color: var(--ink); overflow-wrap: anywhere; }
+.mcp-dialog::backdrop { background: color-mix(in srgb, var(--ink) 45%, transparent); }
 .folder-now { font-size: 13px; color: var(--ink3); overflow-wrap: anywhere; }
 .folder-now.num { color: var(--ink); font-family: var(--mono); font-size: 12.5px; }
 

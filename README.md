@@ -64,6 +64,12 @@ Invoke-RestMethod "$base/v1/chat/completions" -Method Post -ContentType 'applica
 
 The servers also expose `GET /v1/info` and `POST /v1/completions`. Set `stream` to `true` in a client that reads server-sent events.
 
+### Local MCP tools
+
+The chat can connect to a local MCP server over Streamable HTTP. Open **Settings → Local MCP server**
+and review each proposed call before it runs. The [quick demo](ui/README.md#local-mcp-tools) includes
+a read-only inventory server and instructions for Qwen4 and Mistral 5.
+
 ## Performance
 
 All figures below are measured on one RTX 5090 under Windows 11. Throughput means generated tokens per second. TTFT is time to first token. Numbers from different models or test workloads should be interpreted in the context of their individual measurement conditions.
