@@ -44,7 +44,7 @@ def check_capacity(log, label):
         raise ValueError(f'{label}: expected {expected} expert slots, got {actual}')
 
 
-def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None):
+def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, chat75=False):
     env.update(M5_PROFILE='short', ENGINE_STAMPS='1', M5_REPEAT_CACHE='1',
                M5_APPEND_CACHE='1', M5_PREFIX_ANCHOR='1', M5_BRANCH_CACHE='1', M5_TWO_ANCHORS='1')
     if fixed:
@@ -52,7 +52,7 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None):
     if fixed or adaptive:
         flags.extend(['--copy-min', '0'])
     if label.endswith('-b'):
-        flags.append('--short-tail-75' if edge == 'tailswitch' else '--short-tail')
+        flags.append('--short-tail-75' if chat75 or edge == 'tailswitch' else '--short-tail')
     return ['--expert-cache-gb', tail_budget(label)]
 
 
@@ -71,11 +71,12 @@ def check_windows(log, label, results, refs):
             raise ValueError(f'Unexpected MTP schedule {label} {name}')
 
 
-def run_tail(root, label, api, labels, fixed=False, adaptive=False):
+def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False):
     title = 'Fast MTP' if fixed else 'Synlig text'
     if adaptive:
         title = 'Adaptiv MTP'
-    cases = json.loads(tail_questions(fixed or adaptive).read_text(encoding='utf8'))
+    if chat75: title = 'Chatt 75'
+    cases = json.loads(tail_questions(fixed or adaptive or chat75).read_text(encoding='utf8'))
     for i, (name, prompt) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
             raise RuntimeError('Chat reserved')
@@ -87,7 +88,7 @@ def run_tail(root, label, api, labels, fixed=False, adaptive=False):
         print(f"Fas 3/5 {title} | Steg 3/4 HTTP {labels.index(label)*len(cases)+i}/{len(labels)*len(cases)}"
               f" | {label} {name} {u['completion_tokens']} token {u['tokens_per_second']} tok/s"
               f" first={r['first']:.1f} ms text={r['first_visible']} stop={r['finish']}", flush=True)
-        check_tail(r, name, fixed or adaptive)
+        check_tail(r, name, fixed or adaptive or chat75)
 
 
 def check_tail(r, name, short=False):
@@ -144,7 +145,7 @@ def run_widths(root, source, label, api, labels, decode=False, edge=False):
     title = 'Generering' if decode else 'Gruppbredd'
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
     if edge: title = 'Validering 75' if edge == 'tailvalidate' else '65-79 token'
-    if edge == 'tailswitch': title = 'VÃ¤xling 75'
+    if edge == 'tailswitch': title = 'VÃƒÂ¤xling 75'
     cases = list(width_cases(edge))
     for i, (name, start, width) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
@@ -187,7 +188,7 @@ def run(root,source,label,api,labels):
             print(json.dumps(dict(r,case=case)),file=f)
         print(f"Fas 3/5 VRAM | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
 
-def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,decode=False,edge=False):
+def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,decode=False,edge=False,chat75=False):
     def rows(name):
         return [json.loads(x) for x in (root/name).read_text().splitlines()]
     stats=rows('measurements.jsonl')
@@ -206,10 +207,10 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if sweep:
                 names = [name for name, _, _ in width_cases(edge)]
             else:
-                names = [name for name, _ in json.loads(tail_questions(fixed or baseline is not None).read_text(encoding='utf8'))]
+                names = [name for name, _ in json.loads(tail_questions(chat75 or fixed or baseline is not None).read_text(encoding='utf8'))]
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
-            flag = '--short-tail-75' if edge == 'tailswitch' else '--short-tail'
+            flag = '--short-tail-75' if chat75 or edge == 'tailswitch' else '--short-tail'
             if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') else []):
                 raise ValueError('Unexpected tail flag')
             if edge == 'tailswitch' and ('--spec-fixed' in arm['flags']) != fixed:
@@ -221,7 +222,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     check_width(r, width)
             else:
                 for r in results:
-                    check_tail(r, r['case'], fixed or baseline is not None)
+                    check_tail(r, r['case'], chat75 or fixed or baseline is not None)
         elif len(results)!=5 or {r['case'] for r in results}!={'warm','conv','prose','struct','32k'}: raise ValueError('Missing case')
         for r in results:
             e=events[r['id']]

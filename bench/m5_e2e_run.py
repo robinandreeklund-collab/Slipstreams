@@ -40,7 +40,8 @@ def main():
     sweep = decode or mode == 'tailwidth'
     fixed = (sweep and mode!='tailswitchauto') or mode == 'tailfixed'
     adaptive = mode == 'tailadaptive'
-    tail = sweep or fixed or adaptive or mode == 'tailvisible'
+    chat75 = mode == 'tailchat75'
+    tail = sweep or fixed or adaptive or chat75 or mode == 'tailvisible'
     dual_profile = tail or mode == 'vram'
     if dual_profile: vram=runpy.run_path('bench/m5_vram.py')
     labels={'vram':['full-a','16-a','16-b','full-b'],'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}['vram' if dual_profile else mode]
@@ -53,7 +54,7 @@ def main():
     if mode=='holdout': paths.append(Path('bench/m5_revisit.py'))
     if dual_profile: paths.append(Path('bench/m5_vram.py'))
     if sweep: paths.append(SOURCE.parent/'prompts/L32.ids')
-    elif tail: paths.append(vram['tail_questions'](fixed or adaptive))
+    elif tail: paths.append(vram['tail_questions'](fixed or adaptive or chat75))
     meta=dict(mode=mode,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
               gpu=subprocess.check_output(['nvidia-smi','--query-gpu=name,driver_version','--format=csv,noheader'],text=True).strip())
@@ -111,7 +112,7 @@ def main():
             environment,flags=vram['settings'](total,limit)
             cache_args=[]
             if tail:
-                cache_args=vram['tail_settings'](environment,flags,label,fixed,adaptive,edge)
+                cache_args=vram['tail_settings'](environment,flags,label,fixed,adaptive,edge,chat75)
             print(f'{label} VRAM limit {limit} MiB, reserve {environment["ENGINE_MEMFLOOR"]} MB',flush=True)
         environment['M5_UI_DIR']=str((ROOT/'ui' if mode=='browser' else Path('ui')).resolve())
         with (ROOT / f'{label}.stdout').open('w') as stdout, (ROOT / f'{label}.stderr').open('w') as stderr:
@@ -163,7 +164,7 @@ def main():
                 if tail:
                     vram['check_capacity']((ROOT / f'{label}.stderr').read_text(errors='replace'),label)
                     if sweep: vram['run_widths'](ROOT,SOURCE,label,api,labels,decode,edge)
-                    else: vram['run_tail'](ROOT,label,api,labels,fixed,adaptive)
+                    else: vram['run_tail'](ROOT,label,api,labels,fixed,adaptive,chat75)
                 elif mode=='vram': vram['run'](ROOT,SOURCE,label,api,labels)
                 elif mode=='prefix': prefix['run'](ROOT,label,reference)
                 elif mode in ('longcache','combinedcache'): longcache['run'](ROOT,SOURCE,label,api)
@@ -186,7 +187,7 @@ def main():
         time.sleep(3)
 
 
-    if dual_profile: vram['summarize'](ROOT,api,labels,tail=tail,fixed=fixed,sweep=sweep,decode=decode,edge=edge,baseline=reference if adaptive else None)
+    if dual_profile: vram['summarize'](ROOT,api,labels,tail=tail,fixed=fixed,sweep=sweep,decode=decode,edge=edge,chat75=chat75,baseline=reference if adaptive else None)
     elif mode=='browser': ui['summarize'](ROOT)
     elif mode=='prefix': prefix['analyze'](ROOT,reference)
     elif mode in ('longcache','combinedcache'): longcache['analyze'](ROOT,api,combined=mode=='combinedcache')

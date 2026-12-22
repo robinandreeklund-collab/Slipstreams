@@ -405,3 +405,14 @@ Medianer för de sex fortsättningarna per arm där gränsen uppnås. Hämtade e
 | Adaptiv 16 GB | 580 → 505 | 2295 → 2158 | 81,8 → 80,6 | 15324 → 15320 | 1769 / 5,91 | 28,10 → 19,41 |
 
 Vid 16 GB vann B 6/6 till slut i båda lägena över gränsen. Vinsten kom vid inläsning. Genereringen tappade något. Full budget behåller standarden. Ingen ändring av Qwen4 som har en annan schemaläggare. Mät redigerade chattfrågor innan ett automatiskt val införs.
+
+### Chatt 75 med adaptiv MTP
+
+`bench/m5_e2e_run.ps1 -Mode tailchat75 -Binary <sökväg>` kör sex chattfrågor per arm med vanlig adaptiv MTP och kopieringsinställning. B använder `--short-tail-75`. [28/28 exakta HTTP-signaturer](measurements/m5-2026-12-21/codex-longtail/chat75.json) inklusive uppvärmning. Alla 24 mätta svar nådde naturligt stopp, med 26–68 token. Alla 12 redigeringar återanvände 128 token.
+
+| A → B, snitt | Första data ms | Synlig text ms | Slut ms | Token/s | Topp MiB | Expertplatser / GB |
+|---|---:|---:|---:|---:|---:|---|
+| Full | 506 → 485 | 717 → 696 | 737 → 716 | 179,8 → 180,8 | 30299 → 30195 | 6438 / 21,52 |
+| 16 GB | 1015 → 861 | 1418 → 1278 | 1458 → 1316 | 90,9 → 87,9 | 15314 → 15434 | 1769 / 5,91 |
+
+Dialogparet ligger under 75 och fungerar som kontroll. De fyra övriga frågorna vann till synlig text vid båda budgetarna. Vid 16 GB kom den i snitt 208 ms tidigare på dessa fyra, vid full budget 38 ms tidigare. En observation per fall på RTX 5090. Behåll tillvalet avstängt som standard tills längre svar är kontrollerade.
