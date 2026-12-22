@@ -1722,3 +1722,35 @@ JSON-svaren stod för 3,30 av de 3,60 sekunderna i minskad väntan.
 Antalet rundor ändrades från 1 814 till 1 791. Även vid full budget
 varierade rundorna, från 1 712 till 1 578 med samma policy.
 Använd de separata körningarna utan profilering för upplevd hastighet.
+
+### MTP-djup per svar och snabbare skattning
+
+Lägg till `--by-case` till `bench/m5_chat_pair.py` för att se varje
+svars två körningar i ordningen normal, omvänd. Fälten `single`, `mtp1`,
+`mtp3` och `copy3` räknar verifieringsrundor med noll förslag, ett eller
+tre MTP-förslag respektive tre kopierade förslag. De mäter valda bredder.
+Hur många förslag som godkändes kräver separata räknare. Verktyget
+kontrollerar summan mot antalet rundor, kopplar serverloggen till
+HTTP-anropet och kontrollerar indatans och utdatatokens signaturer.
+
+Ett separat försök gav varje ny observation av andra och tredje
+MTP-förslaget vikten 1/6 i stället för 1/50 i beslutet att fortsätta
+efter första förslaget. Den snabbare skattningen användes bara när
+första förslagets skattade acceptans var minst 90 %. Båda armarna
+körde samma binär utan tidsprofilering. För att ge skrivbordet mer
+utrymme minskade vi expertcachen lika för A och B. Vid 16 GB hade
+båda träffbonus 116. Alla 88 HTTP-signaturer inklusive uppvärmning
+matchade den tidigare profilen.
+
+| 20 svar per arm, A → B | 16 GB, 1 624 platser | Full, 6 293 platser |
+| --- | ---: | ---: |
+| Verifieringsrundor | 2 700 → 2 469 | 2 426 → 2 270 |
+| Token/s efter första text, utan EOS | 110,20 → 111,15 | 218,55 → 224,95 |
+| Första text, ms | 1 151 → 1 167 | 690 → 684 |
+| Tid för alla anrop, s | 55,61 → 55,66 | 30,23 → 29,64 |
+| Topp inklusive skrivbord, MiB | 14 780 → 14 752 | 29 715 → 29 605 |
+
+Vid 16 GB sparade B 231 rundor utan att spara tid. Med full budget
+tog B 136 ms längre i ena ordningen och 721 ms kortare i den andra.
+Vi behåller ordinarie skattning. Nästa jämförelse bör väga in vad
+en extra verifierad position kostar i hämtade expertvikter.

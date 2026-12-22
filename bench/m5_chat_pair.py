@@ -1,6 +1,7 @@
 """Join verified, uninstrumented Swedish chat pairs to matching token boundaries."""
 import argparse
 import json
+import re
 from pathlib import Path
 from statistics import mean
 
@@ -18,7 +19,34 @@ def load(root, mode):
     return meta, rows
 
 
-def compare(profile, normal, reverse):
+def window_counts(root, arm, group):
+    """Count verified widths, separating width-four copies from MTP."""
+    raw = [json.loads(line) for line in (root / f'{arm}.jsonl').read_text('utf8').splitlines()]
+    requests = {r['case']: r for r in raw}
+    if set(requests) != CASES or len(requests) != len(raw) or len({r['id'] for r in raw}) != len(raw):
+        raise ValueError(f'Invalid request list for {arm}')
+    log = (root / f'{arm}.stderr').read_text('utf8', errors='replace')
+    out = {}
+    for r in group:
+        case = r['case']
+        req = requests[case]
+        prefix = r'\[serve\] ' + re.escape(req['id']) + ': '
+        found = re.findall(prefix + r'(\d+) rounds, [\d.]+ words a round; windows of 1, 2, 4: '
+                           r'(\d+), (\d+), (\d+); the copy (\d+) rounds', log)
+        if (len(found) != 1 or req['request_sha'] != r['signature'][0]
+                or re.findall(prefix + r'output-ids: (\w+)', log) != [r['signature'][3]]
+                or req['wall'] != r['wall'] or req['first_visible'] != r['text']):
+            raise ValueError(f'Cannot match round summary for {arm} {case}')
+        total, single, two, four, copies = map(int, found[0])
+        if total != r['rounds'] or single + two + four != total or copies > four:
+            raise ValueError(f'Invalid window counts for {arm} {case}')
+        out[case] = dict(rounds=total, single=single, mtp1=two, mtp3=four-copies,
+                         copy3=copies, engine_tps=r['speed'], wall_ms=r['wall'],
+                         first_text_ms=r['text'])
+    return out
+
+
+def compare(profile, normal, reverse, by_case=False):
     variant, reference = load(profile, 'widelimit')
     if variant['variant'] != 'matchedfork':
         raise ValueError('Expected matchedFork for token boundaries')
@@ -64,6 +92,11 @@ def compare(profile, normal, reverse):
             chars_per_s=1000 * sum(r['chars'] for r in group) / elapsed,
             post_first_non_eos_tps=1000 * tail / sum(r['wall'] - r['text'] for r in group),
             peak_mib=max(r['peak'] for r in group))
+        if by_case:
+            orders = [window_counts(root, arm, [r for r in batch if r['arm'] == arm and r['case'] != 'warm'])
+                      for root, batch in ((normal, forward), (reverse, backward))]
+            result[arm]['by_case'] = {case: [order[case] for order in orders]
+                                      for case in sorted(CASES - {'warm'})}
     return result
 
 
@@ -71,4 +104,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('profile', 'normal', 'reverse'):
         parser.add_argument(name, type=Path)
+    parser.add_argument('--by-case', action='store_true',
+                        help='include per-request windows and timings in normal, reverse order')
     print(json.dumps(compare(**vars(parser.parse_args())), indent=2))
