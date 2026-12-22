@@ -1383,3 +1383,28 @@ På full budget gav adaptiv styrning 185,4 respektive 239,3 token/s på
 körningarna. Flera faktorer varierar samtidigt. Behåll adaptiv styrning
 och testa en ändring som bevarar kopiering. Längden ensam räcker inte för
 att välja strategi.
+
+### Isolerad ändring av MTP-pausen
+
+Kör samma 384-test med `matchedPause384` och `matchedPause384Reverse`.
+Båda armarna behåller adaptiv verifiering och kopiering. A använder
+`--mtp-pause-rounds 64` och B använder 16. Kör `bench/m5_one_compare.py`
+med båda katalogerna. Alla 56 anrop matchade över båda ordningarna.
+VRAM-topparna var 30 248 och 15 364 MiB inklusive skrivbord. Tabellen
+visar medelvärden för A / B på samma RTX 5090.
+
+| Budget | Fall | Pausade rundor | Motortoken/s | Första text ms | Hela anropet ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Full | Chatt | 64 / 16 | 172,3 / 178,4 | 167 / 171 | 3123 / 3026 |
+| Full | 16k | 0 / 8 | 133,4 / 130,6 | 973 / 975 | 3848 / 3914 |
+| Full | 32k | 0 / 0 | 130,8 / 133,2 | 1896 / 1886 | 4824 / 4761 |
+| Full | 32k alt | 0 / 0 | 239,8 / 237,9 | 1884 / 1877 | 3481 / 3487 |
+| 16 GB | Chatt | 192 / 88 | 97,7 / 97,7 | 398 / 399 | 5608 / 5611 |
+| 16 GB | 16k | 128 / 60 | 78,9 / 78,5 | 1851 / 1845 | 6707 / 6722 |
+| 16 GB | 32k | 181,5 / 0 | 76,9 / 82,5 | 3034 / 3023 | 8012 / 7665 |
+| 16 GB | 32k alt | 0 / 0 | 85,4 / 85,4 | 3084 / 3080 | 7568 / 7566 |
+
+På 16k med liten budget halverades antalet pausade rundor utan lägre
+svarstid. På 32k med samma budget utlöstes ingen paus i B. Där kan
+skillnaden inte tillskrivas pauslängden eftersom beslutet att pausa
+beror på observerade rundtider. Behåll 64 som standard.

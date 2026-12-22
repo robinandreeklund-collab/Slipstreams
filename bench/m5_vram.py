@@ -560,7 +560,7 @@ def settings(total,limit):
     return env,['--soft-bits','--mix-group','--fetch-stats']
 
 def long_cases(variant):
-    return ('32k', '16k', '32k-alt') if variant.startswith('matchedone384') else ('32k',)
+    return ('32k', '16k', '32k-alt') if variant.startswith(('matchedone384','matchedpause384')) else ('32k',)
 
 
 def run(root,source,label,api,labels,variant='standard'):
@@ -568,15 +568,16 @@ def run(root,source,label,api,labels,variant='standard'):
         return [int(x) for x in (source.parent/'prompts'/(name+'.ids')).read_text().split(',') if x.strip()]
     cases=[('warm',ids('conv'),32)]+[(k,ids(k),512) for k in ('conv','prose','struct')]
     prompts={'32k':ids('L32')}
-    if variant.startswith('matchedone384'):
+    if variant.startswith(('matchedone384','matchedpause384')):
         prompts.update({'16k':ids('L16'), '32k-alt':ids('L64')[:len(prompts['32k'])]})
         if len(prompts['32k-alt'])!=32368 or len(prompts['32k'])!=32368 or len(prompts['16k'])!=15984:
             raise ValueError('Unexpected long prompt length')
-    length=384 if variant.startswith(('matchedloan384','matchedone384')) else 64
+    length=384 if variant.startswith(('matchedloan384','matchedone384','matchedpause384')) else 64
     cases.extend((name,prompts[name],length) for name in long_cases(variant))
     if variant.endswith('reverse') or (variant=='standard' and label.endswith('-b')):
         cases[1:]=reversed(cases[1:])
     title='Fas 3/5 VRAM' if variant=='standard' else 'Fas 4/5 GDP 32k'
+    if variant.startswith('matchedpause384'): title='Fas 4/5 MTP-pauser 64 mot 16'
     if variant.startswith('matchedone'): title='Fas 4/5 Adaptiv mot fast MTP'
     if variant.startswith('matchedloan'): title='Fas 4/5 Expertlån 32k'
     if variant.startswith('matchedloan384'): title='Fas 4/5 Expertlån 32k + 384'
@@ -612,6 +613,11 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             expected='64' if label.endswith('-b') else '128'
             if re.findall(r'\[serve\] fork-fetch-blocks=(\d+) time-forks=(\d+)',log)!=[(expected,'0')]:
                 raise ValueError(f'Unexpected fetch configuration for {label}')
+        if variant.startswith('matchedpause384'):
+            check_capacity(log, label, variant)
+            pause = '16' if label.endswith('-b') else '64'
+            if arm['flags'] != ['--soft-bits','--mix-group','--fetch-stats','--mtp-pause-rounds',pause]:
+                raise ValueError(f'Unexpected pause configuration for {label}')
         if variant.startswith('matchedone'):
             check_capacity(log, label, variant)
             if ('--spec-fixed' in arm['flags']) != label.endswith('-b'):
@@ -720,7 +726,16 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
-            if not tail and r['case'] in long_cases(variant) and variant.startswith(('matchedloan384','matchedone384')):
+            if variant.startswith('matchedpause384'):
+                counters = re.findall(r'\[serve\] ' + re.escape(r['id']) +
+                                      r': (\d+) rounds, .*?the copy (\d+) rounds; paused: the drafter (\d+) rounds', log)
+                if len(counters) != 1:
+                    raise ValueError(f'Missing pause counters for {label}')
+                rounds, copied, paused = map(int, counters[0])
+                if rounds != e['rounds'] or max(copied, paused) > rounds:
+                    raise ValueError(f'Invalid pause counters for {label}')
+                out[-1].update(rounds=rounds, copied=copied, paused=paused)
+            if not tail and r['case'] in long_cases(variant) and variant.startswith(('matchedloan384','matchedone384','matchedpause384')):
                 t=e['emitted']
                 if len(t)!=384 or t!=sorted(t) or u['completion_tokens']!=384 or r['finish']!='length':
                     raise ValueError(f'Incomplete long decode {label}')

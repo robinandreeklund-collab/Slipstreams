@@ -1,4 +1,4 @@
-"""Compare verified matchedOne384 runs, retaining arm order and client timings."""
+"""Compare verified matchedOne384 or matchedPause384 runs, retaining arm order and client timings."""
 import json
 import sys
 from pathlib import Path
@@ -11,7 +11,9 @@ def compare(roots):
     for root in roots:
         meta = json.loads((root / 'manifest.json').read_text(encoding='utf8'))
         order = meta['variant']
-        if (order not in ('matchedone384', 'matchedone384reverse') or order in seen
+        family = order.removesuffix('reverse')
+        if (family not in ('matchedone384', 'matchedpause384') or order in seen
+                or references.setdefault('family', family) != family
                 or meta['mode'] != 'vram' or meta['profile_windows']):
             raise ValueError(f'{root}: expected one timing run per order')
         seen.add(order)
@@ -48,6 +50,9 @@ def compare(roots):
                 r = dict(order=order, profile=profile, policy=policy, case=case,
                          engine_tps=v['speed'], first_text_ms=text['first'], wall_ms=v['wall'],
                          chars_per_s=1000 * text['chars'] / v['wall'], peak_mib=v['peak'])
+                if family == 'matchedpause384':
+                    r.update(pause_limit=64 if policy == 'a' else 16, paused=v['paused'],
+                             copied=v['copied'], rounds=v['rounds'])
                 if 'engine_ms' in v:
                     t = v['engine_ms']
                     r.update(first64_tps=63000 / (t['64'] - t['1']),
