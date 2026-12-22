@@ -390,3 +390,18 @@ B vann 10/32 till stopp med full budget och 27/32 vid 16 GB. Vid 16 GB låg alla
 | 16 GB | 702 → 536 | 2275 → 2124 | 80,9 → 80,1 | 15320 → 15310 | 1769 / 5,91 |
 
 B vann 24/24 till stopp vid 16 GB och 7/24 vid full budget. Vid 16 GB minskade experthämtningarna under inläsning från 27,34 till 18,88 GB och ökade under generering från 55,26 till 56,04 GB. B var aktiv även vid 71 och 73 token. Där vann B 8/8 vid 16 GB med 49 ms i snitt och 3/8 vid full budget. Resultaten stöder 75 som försiktig gräns men fastställer inte en optimal gräns. Ingen automatisk väljare testades. Nästa steg är ett separat tillval för 75 med blandade längder och kontroll av prefix, även på samma server efter växling. Full budget behåller standarden. Begränsad RTX 5090, ett prov per kombination.
+
+### Växling över gränsen 75 med gemensamt prefix
+
+Kör `bench/m5_e2e_run.ps1 -Mode tailswitch -Binary <sökväg>` för fast MTP och `-Mode tailswitchauto` för adaptiv MTP med omvänd ordning och ordinarie kopieringsinställning. B använder `--short-tail-75`. A har ingen gruppering. Två olika prefix på 128 token följs av 73, 75, 65, 127, 71 och 77 token i motsatt ordning på andra passagen. Alla 120 anrop matchade över både lägen och profiler för samma indata, inklusive token-ID, kanaler och första logits. Varje fortsättning återanvände 128 token. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/switch75.json).
+
+Medianer för de sex fortsättningarna per arm där gränsen uppnås. Hämtade expertvikter är medel per inläsning. Begränsad RTX 5090.
+
+| MTP och profil | Första data ms | Slut ms | Token/s | Topp MiB | Platser / GB | Hämtat GB |
+|---|---:|---:|---:|---:|---|---:|
+| Fast full | 333 → 330 | 1057 → 1059 | 188,8 → 186,2 | 30204 → 30203 | 6438 / 21,52 | 8,91 → 9,23 |
+| Fast 16 GB | 578 → 507 | 2263 → 2115 | 80,4 → 79,7 | 15322 → 15324 | 1769 / 5,91 | 28,11 → 19,39 |
+| Adaptiv full | 325 → 344 | 1055 → 1063 | 185,8 → 185,2 | 30204 → 30205 | 6438 / 21,52 | 8,98 → 9,25 |
+| Adaptiv 16 GB | 580 → 505 | 2295 → 2158 | 81,8 → 80,6 | 15324 → 15320 | 1769 / 5,91 | 28,10 → 19,41 |
+
+Vid 16 GB vann B 6/6 till slut i båda lägena över gränsen. Vinsten kom vid inläsning. Genereringen tappade något. Full budget behåller standarden. Ingen ändring av Qwen4 som har en annan schemaläggare. Mät redigerade chattfrågor innan ett automatiskt val införs.

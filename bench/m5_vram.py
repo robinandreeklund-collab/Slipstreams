@@ -44,7 +44,7 @@ def check_capacity(log, label):
         raise ValueError(f'{label}: expected {expected} expert slots, got {actual}')
 
 
-def tail_settings(env, flags, label, fixed=False, adaptive=False):
+def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None):
     env.update(M5_PROFILE='short', ENGINE_STAMPS='1', M5_REPEAT_CACHE='1',
                M5_APPEND_CACHE='1', M5_PREFIX_ANCHOR='1', M5_BRANCH_CACHE='1', M5_TWO_ANCHORS='1')
     if fixed:
@@ -52,7 +52,7 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False):
     if fixed or adaptive:
         flags.extend(['--copy-min', '0'])
     if label.endswith('-b'):
-        flags.append('--short-tail')
+        flags.append('--short-tail-75' if edge == 'tailswitch' else '--short-tail')
     return ['--expert-cache-gb', tail_budget(label)]
 
 
@@ -105,6 +105,13 @@ def check_tail(r, name, short=False):
 
 
 def width_cases(edge=False):
+    if edge == 'tailswitch':
+        yield 'warm', 0, 0
+        widths = [73, 75, 65, 127, 71, 77]
+        for start, order in [(5400, widths), (21500, widths[::-1])]:
+            for width in [0, *order]:
+                yield f'{start}-{width}', start, width
+        return
     if edge:
         # Reverse each order on a separate passage and rotate the second pair.
         yield 'warm', 0, 0
@@ -137,6 +144,7 @@ def run_widths(root, source, label, api, labels, decode=False, edge=False):
     title = 'Generering' if decode else 'Gruppbredd'
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
     if edge: title = 'Validering 75' if edge == 'tailvalidate' else '65-79 token'
+    if edge == 'tailswitch': title = 'VÃ¤xling 75'
     cases = list(width_cases(edge))
     for i, (name, start, width) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
@@ -201,8 +209,11 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 names = [name for name, _ in json.loads(tail_questions(fixed or baseline is not None).read_text(encoding='utf8'))]
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
-            if ('--short-tail' in arm['flags']) != label.endswith('-b'):
+            flag = '--short-tail-75' if edge == 'tailswitch' else '--short-tail'
+            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') else []):
                 raise ValueError('Unexpected tail flag')
+            if edge == 'tailswitch' and ('--spec-fixed' in arm['flags']) != fixed:
+                raise ValueError('Unexpected MTP mode')
             if fixed:
                 check_windows(log, label, results, window_refs)
             if sweep:
