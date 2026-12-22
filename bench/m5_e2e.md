@@ -1257,3 +1257,20 @@ Median i ms från att gränssnittet läser första svarstexten. DOM mäts med Mu
 | qwen4 | Direkt | 0,40 | 7,10 | 24,15 | 13,30 | 24/24 |
 
 Behåll nuvarande schemaläggning. Direkt uppdatering flyttar DOM-ändringen till före bildrutans callback. Det gör att dubbel callback kan se en hel bildruta snabbare ut även när båda varianterna kan visas i samma bildruta. Ingen stabil förbättring av rendering uppmättes. Testet använder Chrome utan GPU-rendering och mäter varken fysisk skärm, mobilnät eller modellhastighet.
+
+### Samlad kontroll av konversationscachen 22 december
+
+Kör `python -I bench/m5_chat_audit.py` utan modell. Skriptet läser tre sparade jämförelser med `-VramVariant matchedChat` i båda ordningarna. [Redigeringar](measurements/m5-2026-12-21/codex-longtail/matched-branchchat.json), [växande historik](measurements/m5-2026-12-21/codex-longtail/matched-wideturn.json) och [tabeller och JSON](measurements/m5-2026-12-21/codex-longtail/matched-widelimit.json) använde samma binär och expertrankning. A läser hela frågan och B använder alla tillval i `matched_chat` med högst 1024 nya token i hela grupper. Expertkapaciteten är lika inom varje profil. Resultaten gäller kombinationen av tillval. Separata försök med 64 GPU-block eller extra tidsstämplar ingår inte.
+
+344/344 signaturer stämde mot tidigare mätningar inklusive 24 uppvärmningar. De 320 återstående svaren avslutades naturligt och gav synlig text. Varje profil har 80 jämförelsepar för 40 svenska testfall i två ordningar. Redigeringarna står för hälften av paren. Denna fördelning är konstruerad. Upprepade körningar är beroende av samma frågeunderlag. En matchande signatur visar överensstämmelse med referensen. Den avgör inte om modellen hade sakligt rätt.
+
+Medel per fråga från HTTP-klienten i ms utom hastighet och minne. Synlig text är första innehåll i svarskanalen. P95 är värde 76 i sorterad ordning av 80 observationer. Toppminne inkluderar övrig användning på en RTX 5090.
+
+| Budget MiB | Läge | Första data | Synlig text | P95 synlig | Slut | Token/s | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 16384 | A | 646,0 | 1122,1 | 1887,3 | 1580,7 | 91,74 | 15631 | 1943 / 6,49 |
+| 16384 | B | 338,4 | 814,1 | 1387,1 | 1272,6 | 91,92 | 15732 | 1943 / 6,49 |
+| 31300 | A | 400,7 | 671,7 | 1160,8 | 907,7 | 165,07 | 30519 | 6612 / 22,10 |
+| 31300 | B | 199,4 | 470,8 | 869,1 | 699,9 | 165,62 | 30504 | 6612 / 22,10 |
+
+Vid alla 132 träffar kom första data, synlig text och hela svaret tidigare. Tiden till synlig text vid träff gick från 1142 till 768 ms vid 16 GB och från 681 till 438 ms med full budget. Vid de 14 missarna per profil blev motsvarande tider 1028 → 1034 och 626 → 627 ms. Över samtliga par vann B i 72/80 per profil till första synliga text. Den största vinsten följer av att läsningen av tidigare text kan hoppas över. Den genomsnittliga genereringshastigheten var nära oförändrad.
