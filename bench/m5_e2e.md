@@ -1108,3 +1108,24 @@ I vardera profilen kom synlig text tidigare för 36 av 40 frågor. Alla 34 träf
 | 16-b | Alla | 16/20 | 307,5 | 840,0 | 916,5 | 92,2 | 15621 | 1943 / 6,49 |
 
 Samtliga 32 följdfrågor gav tidigare första data, synlig text och slut. För följdfrågor kom synlig text vid 16 GB efter 1254,6 → 828,4 ms och vid full budget efter 739,6 → 469,8 ms. För de fyra första frågorna per profil var motsvarande tider 891,4 → 886,3 och 546,5 → 547,4 ms. Efter cacheträff återstod i snitt 608 respektive 339 ms mellan första data och synlig text.
+
+### Samlad chattmätning med tabeller och JSON
+
+`-Mode widelimit` och `-Mode widelimitrev` med `-VramVariant matchedChat` kör två samtal med fem frågor vardera. Modellen får skapa en tabell och en JSON-array med korta frågor däremellan. Referensen läser om historiken. B använder samma tillval som i föregående jämförelse. 88/88 HTTP-anrop inklusive uppvärmning matchade tidigare signaturer. Alla 80 mätfrågor avslutades naturligt med synlig text. Jämförelsen gäller exakt överensstämmelse med referensen. Den utvärderar inte innehållets sakriktighet. Medel per anrop i ms, toppminne för hela serien på RTX 5090. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/matched-widelimit.json).
+
+| Profil | Samtal | Träffar | Första data | Synlig text | Slut | Token/s | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| full-a | Kort | 0/10 | 337,9 | 749,2 | 1554,1 | 178,0 | 30484 | 6612 / 22,1 |
+| full-a | Lång | 0/10 | 502,3 | 994,2 | 1903,4 | 157,8 | 30484 | 6612 / 22,1 |
+| full-a | Alla | 0/20 | 420,1 | 871,7 | 1728,7 | 167,9 | 30484 | 6612 / 22,1 |
+| full-b | Kort | 8/10 | 204,9 | 624,7 | 1427,9 | 175,5 | 30497 | 6612 / 22,1 |
+| full-b | Lång | 8/10 | 236,4 | 727,6 | 1582,8 | 161,6 | 30497 | 6612 / 22,1 |
+| full-b | Alla | 16/20 | 220,7 | 676,2 | 1505,3 | 168,6 | 30497 | 6612 / 22,1 |
+| 16-a | Kort | 0/10 | 598,1 | 1285,3 | 2946,2 | 100,5 | 15631 | 1943 / 6,49 |
+| 16-a | Lång | 0/10 | 766,3 | 1544,4 | 3258,8 | 94,9 | 15631 | 1943 / 6,49 |
+| 16-a | Alla | 0/20 | 682,2 | 1414,8 | 3102,5 | 97,7 | 15631 | 1943 / 6,49 |
+| 16-b | Kort | 8/10 | 378,2 | 1067,2 | 2731,3 | 100,5 | 15732 | 1943 / 6,49 |
+| 16-b | Lång | 8/10 | 423,6 | 1195,4 | 2909,8 | 95,5 | 15732 | 1943 / 6,49 |
+| 16-b | Alla | 16/20 | 400,9 | 1131,3 | 2820,6 | 98,0 | 15732 | 1943 / 6,49 |
+
+Alla 32 följdfrågor gav tidigare första data, synlig text och slut. För frågorna direkt efter tabell eller JSON kom synlig text vid 16 GB efter 907,6 → 685,9 ms och vid full budget efter 553,1 → 350,3 ms. Själva JSON-svaren gav med tillvalen första data efter 254,3 respektive 153,2 ms och synlig text efter 2206,7 respektive 1425,4 ms. Tiden mellan dessa mätpunkter behöver profileras separat.
