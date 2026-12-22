@@ -1754,3 +1754,58 @@ Vid 16 GB sparade B 231 rundor utan att spara tid. Med full budget
 tog B 136 ms längre i ena ordningen och 721 ms kortare i den andra.
 Vi behåller ordinarie skattning. Nästa jämförelse bör väga in vad
 en extra verifierad position kostar i hämtade expertvikter.
+
+### Kopieringskontroll med en annan källtext
+
+Tre separata avsnitt på 4 096 token ur L32 fick syntetiska upprepningar.
+I första fallet upprepades början exakt, i andra ersattes slutet av
+upprepningen. I tredje fallet fanns två tidigare versioner med olika
+fortsättningar. Vi jämförde ordinarie val med försöket som ger kopiering
+förtur efter sex träffar i följd vid minst 32 matchande token.
+
+| RTX 5090 med 16 GB-budget, två ordningar | Motorns tok/s | Hela anropet, ms |
+| --- | ---: | ---: |
+| Exakt upprepning | 91,50 → 105,90 | 5046 → 4481 |
+| Avbruten upprepning | 85,10 → 80,45 | 5364 → 5617 |
+| Två möjliga fortsättningar | 90,45 → 94,40 | 5250 → 5069 |
+| Chatt, struktur och prosa i medel | 105,83 → 106,37 | 5289 → 5270 |
+
+Alla 56 svar inklusive uppvärmning matchade mellan armar och ordningar.
+Två avbrutna körningar uteslöts. Den första nådde 16 414 MiB, den andra
+fick för få expertplatser. Omkörningen behöll exakt samma kapacitet
+som första ordningen. Högsta uppmätta minne i de godkända körningarna
+var 15 502 respektive 31 268 MiB. Med full budget minskade medeltiden
+för alla sex fall med 0,42 %. I det avbrutna upprepningsfallet med
+16 GB pausade MTP i 192 rundor i båda försöken mot 64 och 0 i
+referensen. Försämringen behöver undersökas före ett standardbyte.
+
+### Experttrafik per verifieringsbredd
+
+Kör `python -I bench/m5_fork_width.py KATALOG` efter en verifierad
+`matchedForkSlot` med den nya servern. Samma GPU-kärna som summerar
+tider vid återföreningen av strömmarna räknar nu även hur många
+experter de 28 verifieringslagren hämtade vid respektive bredd.
+Räknarna används när `M5_TIME_FORKS=1`. Ingen ny synkronisering krävs.
+Verktyget kontrollerar antal lager mot antalet rundor, samt hämtningstid
+och exponerad väntan mot totalsummorna. Hämtningar utanför de 28 lagren
+ingår bara i serverns övergripande statistik.
+
+Resultat per runda för två svenska konversationer i två ordningar.
+Alla 88 HTTP-signaturer inklusive uppvärmning matchade referensen.
+Uppvärmningen ingår inte i tabellen. Mätningen avser hela avkodningen.
+
+| Profil | Bredd | Rundor | Expertvikter, MB | Exponerad väntan, ms |
+| --- | ---: | ---: | ---: | ---: |
+| 16 GB LRU | 2 | 2 398 | 514 | 5,79 |
+| 16 GB LRU | 4 | 103 | 1 140 | 16,41 |
+| 16 GB bonus 116 | 2 | 2 364 | 408 | 4,30 |
+| 16 GB bonus 116 | 4 | 107 | 946 | 13,17 |
+| Full LRU A | 2 | 2 084 | 66 | 0,36 |
+| Full LRU A | 4 | 302 | 87 | 0,42 |
+
+Bredd två verifierar ett MTP-förslag tillsammans med starttoken.
+Bredd fyra kan verifiera tre MTP-förslag eller tre kopierade token.
+Vid 16 GB med bonus var 30 av 107 breda rundor kopiering.
+Den adaptiva väljaren använde olika bredder vid olika positioner.
+För att isolera effekten av MTP-djup behöver båda djupen därför
+även köras separat på samma svar med kopiering avstängd.

@@ -875,7 +875,8 @@ __global__ void k_pickplace(const float *lg, const float *bias, int *pix, float 
 __device__ int g_fetch_skip = 0;
 // Opt-in timing for the single-stream server. Both branches finish before the
 // next fork. Use the same device-wide clock as Qwen's k4_stamp, including in graphs.
-struct ForkTimes { unsigned long long layers, fetch, late, exposed, bad, serial_layers, serial_fetch; };
+struct ForkWidth { unsigned long long layers, misses, exposed, fetch; };
+struct ForkTimes { unsigned long long layers, fetch, late, exposed, bad, serial_layers, serial_fetch; ForkWidth width[5]; };
 __device__ ForkTimes g_fork_times;
 __device__ unsigned long long g_fork_stamp[4];
 __global__ void k_fork_stamp(int pos) {
@@ -892,7 +893,7 @@ __global__ void k_serial_fetch_sum() {
     if (end < start) ++g_fork_times.bad;
     else g_fork_times.serial_fetch += end - start;
 }
-__global__ void k_fork_sum() {
+__global__ void k_fork_sum(int width, const int *count) {
     const auto start = g_fork_stamp[0], end = g_fork_stamp[1];
     const auto routed = g_fork_stamp[2], main_ready = g_fork_stamp[3];
     ++g_fork_times.layers;
@@ -902,6 +903,13 @@ __global__ void k_fork_sum() {
     g_fork_times.late += late;
     // Upper estimate for removing fetch with all other durations held fixed.
     g_fork_times.exposed += fetch < late ? fetch : late;
+    // After the join, dfn still holds this layer's transfer count.
+    // Bucket zero catches widths outside the single-stream verifier.
+    auto &w = g_fork_times.width[width >= 1 && width <= 4 ? width : 0];
+    ++w.layers;
+    w.misses += *count;
+    w.exposed += fetch < late ? fetch : late;
+    w.fetch += fetch;
 }
 __global__ void k_fetchl(const uint8_t *const *fsrc, uint8_t *const *fdst, const int *fn) {
     const int n = g_fetch_skip ? 0 : *fn; const size_t all = (size_t)gridDim.x * blockDim.x, first = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -3117,7 +3125,7 @@ struct Engine {
             read_norm_b(B.rd_f, B.norm_f, y, P); dense_b(B, y, shared, P);
             if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(3);
             CK(cudaStreamWaitEvent(sm, ev_join, 0));
-            if (time_forks) k_fork_sum<<<1, 1, 0, sm>>>();
+            if (time_forks) k_fork_sum<<<1, 1, 0, sm>>>(P, dfn);
             k_add<<<grid((size_t)P * nD), BT, 0, sm>>>(routed, shared, u2, P * nD);
             k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf);
         }
@@ -3145,7 +3153,7 @@ struct Engine {
             read_norm(B.rd_f, B.norm_f, y); dense(B, y, shared);
             if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(3);
             CK(cudaStreamWaitEvent(sm, ev_join, 0));
-            if (time_forks) k_fork_sum<<<1, 1, 0, sm>>>();
+            if (time_forks) k_fork_sum<<<1, 1, 0, sm>>>(1, dfn);
             k_add<<<grid(nD), BT, 0, sm>>>(routed, shared, u2, nD);
             write(u2, B.wr_f, B.ret_f);
         }

@@ -1,0 +1,76 @@
+"""Audit timed Mistral verification widths against per-answer totals."""
+import argparse
+import json
+from pathlib import Path
+import re
+
+
+def widths(log, uid, row):
+    prefix = r'\[serve\] ' + re.escape(uid) + ': '
+    counts = re.findall(prefix + r'(\d+) rounds, [\d.]+ words a round; windows of 1, 2, 4: '
+                        r'(\d+), (\d+), (\d+); the copy (\d+) rounds', log)
+    if len(counts) != 1 or re.findall(prefix + r'output-ids: (\w+)', log) != [row['signature'][3]]:
+        raise ValueError(f'{uid}: inconsistent request ID')
+    total, one, two, four, copies = map(int, counts[0])
+    expected = {w: n for w, n in [(1, one), (2, two), (4, four)] if n}
+    if total != row['rounds'] or total != one + two + four or copies > four:
+        raise ValueError(f'{uid}: invalid window counts')
+    bins = {}
+    for line in re.findall(prefix + r'fork-width ([^\r\n]+)', log):
+        match = re.fullmatch(r'width=(\d+) layers=(\d+) misses=(\d+) fetch_ns=(\d+) exposed_ns=(\d+)', line)
+        if not match:
+            raise ValueError(f'{uid}: malformed width counters')
+        w, layers, misses, fetch, exposed = map(int, match.groups())
+        if (w not in expected or w in bins or layers != expected[w] * 28
+                or exposed > fetch or misses > layers * w * 10):
+            raise ValueError(f'{uid}: invalid width {w}')
+        bins[w] = dict(rounds=expected[w], copies=copies if w == 4 else 0,
+                       layers=layers, misses=misses, fetch_ns=fetch, exposed_ns=exposed)
+    if set(bins) != set(expected) or any(
+            sum(b[k] for b in bins.values()) != row['fork'][k]
+            for k in ('layers', 'fetch_ns', 'exposed_ns')):
+        raise ValueError(f'{uid}: widths disagree with fork totals')
+    # The card totals also include work outside the 28 verification layers.
+    if sum(b['misses'] for b in bins.values()) > row['fetch']['card_fetches']:
+        raise ValueError(f'{uid}: too many verification misses')
+    return bins
+
+
+def analyze(root):
+    rows = json.loads((root / 'verified.json').read_text('utf8'))
+    variant = json.loads((root / 'manifest.json').read_text('utf8'))['variant']
+    if variant not in ('matchedfork', 'matchedforkslot', 'matchedforkdepth'):
+        raise ValueError('Expected a timed chat comparison')
+    if not rows:
+        raise ValueError('Empty run')
+    results = []
+    for arm in sorted({r['arm'] for r in rows}):
+        log = (root / f'{arm}.stderr').read_text('utf8', errors='replace')
+        requests = [json.loads(line) for line in (root / f'{arm}.jsonl').read_text('utf8').splitlines()]
+        by_case = {r['case']: r for r in requests}
+        verified = [r for r in rows if r['arm'] == arm]
+        if (len(requests) != len(verified) or len({r['id'] for r in requests}) != len(verified)
+                or len(by_case) != len(verified) or set(by_case) != {r['case'] for r in verified}):
+            raise ValueError(f'{arm}: missing or duplicate request')
+        for r in verified:
+            req = by_case[r['case']]
+            if req['request_sha'] != r['signature'][0] or req['wall'] != r['wall']:
+                raise ValueError(f'{arm}: different request')
+            timed = variant != 'matchedfork' or arm.endswith('-b')
+            if ('fork' in r) != timed:
+                raise ValueError(f'{arm}: missing or unexpected timing')
+            if r['case'] == 'warm' or not timed:
+                continue
+            bins = widths(log, req['id'], r)
+            for w, b in bins.items():
+                results.append(dict(arm=arm, case=r['case'], width=w,
+                                    fetch_bytes=b['misses'] * r['fetch']['expert_bytes'], **b))
+    if not results:
+        raise ValueError('No timed requests')
+    return results
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('root', type=Path)
+    print(json.dumps(analyze(parser.parse_args().root), indent=2))

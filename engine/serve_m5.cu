@@ -754,6 +754,12 @@ struct Server5 {
 #endif
                 if (e.time_forks) {
                     const auto &a = after.forks, &b = before.forks;
+                    for (int i = 0; i < 5; ++i) {
+                        const auto &x = a.width[i], &y = b.width[i];
+                        if (x.layers != y.layers)
+                            fprintf(stderr, "[serve] %s: fork-width width=%d layers=%llu misses=%llu fetch_ns=%llu exposed_ns=%llu\n",
+                                    job->id.c_str(), i, x.layers-y.layers, x.misses-y.misses, x.fetch-y.fetch, x.exposed-y.exposed);
+                    }
                     fprintf(stderr, "[serve] %s: fork-times layers=%llu fetch_ns=%llu late_ns=%llu exposed_ns=%llu bad=%llu\n",
                             job->id.c_str(), a.layers-b.layers, a.fetch-b.fetch, a.late-b.late, a.exposed-b.exposed, a.bad-b.bad);
                 }
