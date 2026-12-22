@@ -1694,3 +1694,31 @@ till 3032 ms. Vid full budget varierade referensen mellan 9 och 43
 kopieringsrundor på samma text. Försöket nådde 46 i båda ordningarna.
 VRAM-toppen för försöket var 15 366 respektive 30 250 MiB. Nästa kontroll
 behöver andra dokument med både exakta och avbrutna upprepningar.
+
+### Hur mycket väntan på experter återstår med träffräknaren?
+
+Kör `bench/m5_e2e_run.ps1` med `-VramVariant matchedForkSlot` i lägena
+`widelimit` och `widelimitrev`. Använd samma binär byggd med
+`-DM5_REUSE_EXPERIMENT` i båda körningarna. Kör sedan
+`python -I bench/m5_visible_split.py KATALOG` för varje resultatkatalog.
+Båda armarna mäter GPU-tider. Endast 16-b ger 116 i bonus per cacheträff.
+Vid full budget använder båda LRU för att visa variationen mellan körningar.
+Behåll `matchedFork` för jämförelsen med och utan GPU-tidmätning.
+
+Alla 88 HTTP-anrop inklusive uppvärmning matchade tidigare `matchedFork`.
+Tabellen summerar perioden efter första synliga text över 20 svar per arm.
+Väntan är den del av experthämtningen som inte överlappade annat GPU-arbete.
+Andelen beräknas på summerad tid. Trafiken avser hämtade expertvikter.
+
+| Profil | Tid efter första text | Väntan | Andel | Trafik | MB/runda | Topp MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 GB A | 33,44 s | 11,57 s | 34,60 % | 1 022 GB | 564 | 15 425 |
+| 16 GB B | 28,85 s | 7,97 s | 27,64 % | 766 GB | 428 | 15 300 |
+| Full A | 17,30 s | 0,27 s | 1,57 % | 77 GB | 45 | 30 183 |
+| Full B | 16,19 s | 0,27 s | 1,64 % | 78 GB | 49 | 30 308 |
+
+Vid 16 GB minskade väntan med 31,1 % och trafiken med 25,1 %.
+JSON-svaren stod för 3,30 av de 3,60 sekunderna i minskad väntan.
+Antalet rundor ändrades från 1 814 till 1 791. Även vid full budget
+varierade rundorna, från 1 712 till 1 578 med samma policy.
+Använd de separata körningarna utan profilering för upplevd hastighet.

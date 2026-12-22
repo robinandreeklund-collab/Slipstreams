@@ -42,7 +42,9 @@ def summarize(root):
                         e2e_chars_s=1000 * raw['channels']['text']['chars'] / r['wall'],
                         post_gb=(r['fetch_bytes'] - mid['fetch_bytes']) / 1e9,
                         post_rounds=r['rounds'] - mid['rounds'])
-            if arm.endswith('-b'):
+            if 'decode_bonus' in r:
+                data['decode_bonus'] = r['decode_bonus']
+            if 'decode_bonus' in r or arm.endswith('-b'):
                 first = r['visible_fork']['exposed_ns'] / 1e6
                 rest = r['fork']['exposed_ns'] / 1e6 - first
                 data.update(before_pct=100 * first / before, post_pct=100 * rest / after,
