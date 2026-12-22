@@ -475,3 +475,23 @@ Kör `bench/m5_e2e_run.ps1 -Mode tailcost -Binary <sökväg>` följt av `tailcos
 | 16 GB | Ja | 96,1 | 990,3 | 11214,4 | 12331,5 | 15378 | 1769 / 5,91 |
 
 Behåll standarden. Total svarstid skiljde under 2 ms i båda profilerna. För referensen stod `window batch` för cirka 80,1 respektive 88,2 % av rundornas tid, viktat med antal rundor och beräknat från avrundade servervärden. Qwen4 begränsar utkastarens ordförråd i v2.cu. Mistrals tvåbitarsurval och efterkontroll (`screened head`) tog 3,9 respektive 2,0 %. Prioritera uppdelning av verifieringstiden. Experttrafik i byte räcker inte för att avgöra hur mycket tid som går åt till att vänta på överföringar.
+
+### Expertväntan vid verifiering
+
+Kör `bench/m5_e2e_run.ps1 -Mode tailfork -Binary <sökväg>`. [12/12 exakta HTTP-signaturer](measurements/m5-2026-12-21/codex-longtail/fork-times.json) mot tailstage. A utan klocka, B med `M5_TIME_FORKS=1` och `--fetch-stats`. Endast en samtidig generering stöds för mätningen eftersom klockvärdena delas på GPU:n. Mätpunkterna ligger i CUDA-grafen och är avstängda som standard. Två prosasvar per arm utan uppvärmning. RTX 5090 med två budgetar.
+
+| Profil | Klocka | Token/s | Första data ms | Synlig ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---|
+| Full | Av | 193,7 | 506,5 | 5640 | 6113 | 30078 | 6438 / 21,52 |
+| Full | På | 189,5 | 523,4 | 5756 | 6261 | 30100 | 6438 / 21,52 |
+| 16 GB | Av | 94,9 | 1005,6 | 11313 | 12423 | 15201 | 1769 / 5,91 |
+| 16 GB | På | 96,7 | 989,0 | 11152 | 12295 | 15394 | 1769 / 5,91 |
+
+Samma GPU-klocka som Qwen4 använder i k4_stamp. Per lager mäts intervallet runt k_fetchl och hur mycket senare expertsidan är klar än huvudströmmen före sammanfogning. Minsta värdet av dessa två tider per lager uppskattar hur mycket som högst kan sparas om hämtningen blir gratis och alla andra tider är oförändrade. Beräkningen inkluderar mätpåverkan och bortser från ändrad resurskonkurrens. Nämnaren är summerad tid för window batch från serverns avrundade rundmedel.
+
+| Profil | Lagerpassager | Hämtning | Expertsidan sen | Möjlig besparing av verifieringstiden |
+|---|---:|---:|---:|---:|
+| Full | 34440 | 20,6 % | 4,6 % | högst 4,5 % |
+| 16 GB | 43120 | 62,9 % | 32,9 % | högst 32,8 % |
+
+Alla 28 lager per runda registrerades. Adaptiv MTP valde olika pauser mellan armarna vid 16 GB. Tidsskillnaden mellan A och B kan därför inte isolera mätkostnaden. Nästa mätning gäller fördelningen av cachemissar per lager.

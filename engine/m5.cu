@@ -839,6 +839,27 @@ __global__ void k_pickplace(const float *lg, const float *bias, int *pix, float 
 // The listed experts, from memory of the host that the card sees into their places. Nothing listed: nothing read.
 // --fetch-skip (a measurement of time only, the text is wrong): the listed experts are not brought, their places keep what they held
 __device__ int g_fetch_skip = 0;
+// Opt-in timing for the single-stream server. Both branches finish before the
+// next fork. Use the same device-wide clock as Qwen's k4_stamp, including in graphs.
+struct ForkTimes { unsigned long long layers, fetch, late, exposed, bad; };
+__device__ ForkTimes g_fork_times;
+__device__ unsigned long long g_fork_stamp[4];
+__global__ void k_fork_stamp(int pos) {
+    unsigned long long v;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(v));
+    g_fork_stamp[pos] = v;
+}
+__global__ void k_fork_sum() {
+    const auto start = g_fork_stamp[0], end = g_fork_stamp[1];
+    const auto routed = g_fork_stamp[2], main_ready = g_fork_stamp[3];
+    ++g_fork_times.layers;
+    if (end < start || routed < end) { ++g_fork_times.bad; return; }
+    const auto fetch = end - start, late = routed > main_ready ? routed - main_ready : 0ULL;
+    g_fork_times.fetch += fetch;
+    g_fork_times.late += late;
+    // Upper estimate for removing fetch with all other durations held fixed.
+    g_fork_times.exposed += fetch < late ? fetch : late;
+}
 __global__ void k_fetchl(const uint8_t *const *fsrc, uint8_t *const *fdst, const int *fn) {
     const int n = g_fetch_skip ? 0 : *fn; const size_t all = (size_t)gridDim.x * blockDim.x, first = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
     for (int j = 0; j < n; ++j) { const uint4 *s = (const uint4 *)fsrc[j]; uint4 *d = (uint4 *)fdst[j]; for (size_t i = first; i < eBYTES / 16; i += all) d[i] = s[i]; }
@@ -3021,23 +3042,29 @@ struct Engine {
             k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(d, ehall, r);
         }
     }
+    bool time_forks = getenv("M5_TIME_FORKS") && atoi(getenv("M5_TIME_FORKS")) == 1;
     void experts_fork_b(Block &B, int P) {                   // experts_fork for P positions
         { MulSetB m(P); maddb(m, B.gate, shc, drc, false, mE); maddb(m, B.down, shc, z, true, mEL); mrunb(m); }
         if (act_quant) k_mxfp8<<<grid((size_t)P * mEL), BT, 0, sm>>>(z, zq, P * mEL); else CK(cudaMemcpyAsync(zq, z, (size_t)P * mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
         CK(cudaEventRecord(ev_fork, sm)); CK(cudaStreamWaitEvent(side, ev_fork, 0));
         std::swap(sm, side); std::swap(tq, tq2);             // what follows is issued on the side
         k_pick<<<P, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, 1); batch_place(B, P);
+        if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(0);
         k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
+        if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(1);
         expert_products(P);
         k_rms<<<P, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);
         mulb(B.up, rn, routed, true, P);
         std::swap(sm, side); std::swap(tq, tq2);
+        if (time_forks) k_fork_stamp<<<1, 1, 0, side>>>(2);
         CK(cudaEventRecord(ev_join, side)); ++nfork;
     }
     void experts_join_b(Block &B, int P) {
         if (gopen()) {
             read_norm_b(B.rd_f, B.norm_f, y, P); dense_b(B, y, shared, P);
+            if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(3);
             CK(cudaStreamWaitEvent(sm, ev_join, 0));
+            if (time_forks) k_fork_sum<<<1, 1, 0, sm>>>();
             k_add<<<grid((size_t)P * nD), BT, 0, sm>>>(routed, shared, u2, P * nD);
             k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf);
         }
@@ -3050,17 +3077,22 @@ struct Engine {
         CK(cudaEventRecord(ev_fork, sm)); CK(cudaStreamWaitEvent(side, ev_fork, 0));
         std::swap(sm, side); std::swap(tq, tq2);             // what follows is issued on the side
         if (side_pick) k_pickplace<<<1, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, pt, B.layer, dep, dfsrc, dfdst, dfn);
+        if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(0);
         k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
+        if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(1);
         exps(dep, 1);
         k_rms<<<1, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);
         mul(B.up, rn, routed, true);
         std::swap(sm, side); std::swap(tq, tq2);
+        if (time_forks) k_fork_stamp<<<1, 1, 0, side>>>(2);
         CK(cudaEventRecord(ev_join, side)); ++nfork;
     }
     void experts_join(Block &B) {
         if (gopen()) {
             read_norm(B.rd_f, B.norm_f, y); dense(B, y, shared);
+            if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(3);
             CK(cudaStreamWaitEvent(sm, ev_join, 0));
+            if (time_forks) k_fork_sum<<<1, 1, 0, sm>>>();
             k_add<<<grid(nD), BT, 0, sm>>>(routed, shared, u2, nD);
             write(u2, B.wr_f, B.ret_f);
         }

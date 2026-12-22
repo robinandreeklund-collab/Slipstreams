@@ -53,7 +53,10 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, cha
         flags.extend(['--spec-fixed', '1'])
     if fixed or adaptive:
         flags.extend(['--copy-min', '0'])
-    if chat75 == 'tailcost':
+    if chat75 == 'tailfork':
+        if label.endswith('-b'):
+            env['M5_TIME_FORKS'] = '1'
+    elif chat75 == 'tailcost':
         if label.endswith('-b'):
             flags.append('--mtp-full-cost')
     elif chat75 == 'tailpause':
@@ -80,7 +83,7 @@ def check_windows(log, label, results, refs):
 
 def chat_cases(short, medium):
     cases = json.loads(tail_questions(short, medium).read_text(encoding='utf8'))
-    if medium in ('tailstage','tailpause','tailcost'):
+    if medium in ('tailstage','tailpause','tailcost','tailfork'):
         cases = [(name, text) for name, text in cases if name in ('warm','prose','proseedit')]
         if len(cases) != 3:
             raise ValueError('Missing prose pair')
@@ -94,7 +97,8 @@ def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False
     if chat75: title = 'Chatt 75'
     if long75: title = 'Chatt 512'
     if medium: title = 'Chatt 100 ord'
-    if medium in ('tailstage','tailpause','tailcost'): title = 'MTP till synlig text'
+    if medium in ('tailstage','tailpause','tailcost','tailfork'): title = 'MTP till synlig text'
+    if medium == 'tailfork': title = 'Experttid'
     if medium == 'tailcost': title = 'MTP historikkostnad'
     if medium == 'tailpause': title = 'MTP paus 64/16'
     cases = chat_cases(fixed or adaptive or chat75, medium)
@@ -232,7 +236,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             flag = '--short-tail-75' if chat75 or long75 or medium or edge == 'tailswitch' else '--short-tail'
-            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost') else []):
+            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork') else []):
                 raise ValueError('Unexpected tail flag')
             if medium=='tailcost' and arm['flags'].count('--mtp-full-cost') != int(label.endswith('-b')):
                 raise ValueError('Unexpected MTP history cost flag')
@@ -260,7 +264,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
-            if medium in ('tailstage','tailpause','tailcost') and r['case']!='warm':
+            if medium in ('tailstage','tailpause','tailcost','tailfork') and r['case']!='warm':
                 entries = re.findall(r'\[serve\] '+re.escape(r['id'])+r': visible-boundary ([^\r\n]+)',log)
                 if len(entries)!=1 or r['finish']!='stop' or r['first_visible'] is None:
                     raise ValueError('Expected exactly one visible boundary and a complete response')
@@ -270,6 +274,15 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     raise ValueError('Inconsistent counters at visible boundary')
                 out[-1].update(boundary=mid, rounds=e['rounds'], fetch_bytes=e['fetch']['fetch_bytes'],
                                visible_engine_ms=e['emitted'][mid['token']-1])
+            if medium == 'tailfork':
+                entries = re.findall(r'\[serve\] '+re.escape(r['id'])+r': fork-times ([^\r\n]+)',log)
+                if len(entries) != int(label.endswith('-b')):
+                    raise ValueError('Unexpected fork profiling state')
+                if entries:
+                    ft = {k:int(v) for k,v in re.findall(r'(\w+)=(\d+)',entries[0])}
+                    if ft['bad'] or ft['layers'] != 28 * e['rounds'] or not 0 <= ft['exposed_ns'] <= min(ft['late_ns'],ft['fetch_ns']):
+                        raise ValueError(f'Invalid fork counters {ft}')
+                    out[-1]['fork'] = ft
             if long75 and r['case']!='warm':
                 times = e['emitted']
                 if (len(times)!=512 or u['completion_tokens']!=512 or r['finish']!='length'

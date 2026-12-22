@@ -312,6 +312,7 @@ struct Server5 {
     struct FetchStats {
         long long card_fetches, card_miss_layers, card_choices, host_fetches;
         std::vector<unsigned long long> layers;
+        m5::ForkTimes forks = {};
     };
     FetchStats fetch_snapshot() {
         int st[4] = {};
@@ -325,6 +326,7 @@ struct Server5 {
             result.layers.resize(e.layers.size() * 3);
             CK(cudaMemcpy(result.layers.data(), e.pt.layer_stat, result.layers.size() * sizeof(unsigned long long), cudaMemcpyDeviceToHost));
         }
+        if (e.time_forks) CK(cudaMemcpyFromSymbol(&result.forks, m5::g_fork_times, sizeof result.forks));
         return result;
     }
 
@@ -532,6 +534,11 @@ struct Server5 {
             if (e.draft_check) fprintf(stderr, "[serve] %s: draft-check: %016llx drafts=%lld\n", job->id.c_str(), (unsigned long long)e.draft_check_hash, e.draft_check_count);
             if (fetch_stats) {
                 const FetchStats after = fetch_snapshot();
+                if (e.time_forks) {
+                    const auto &a = after.forks, &b = before.forks;
+                    fprintf(stderr, "[serve] %s: fork-times layers=%llu fetch_ns=%llu late_ns=%llu exposed_ns=%llu bad=%llu\n",
+                            job->id.c_str(), a.layers-b.layers, a.fetch-b.fetch, a.late-b.late, a.exposed-b.exposed, a.bad-b.bad);
+                }
                 const long long card = after.card_fetches - before.card_fetches, host = after.host_fetches - before.host_fetches;
                 const long long miss_layers = after.card_miss_layers - before.card_miss_layers, choices = after.card_choices - before.card_choices;
                 const long long bytes = (card + host) * (long long)m5::eBYTES;
