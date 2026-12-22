@@ -748,6 +748,9 @@ __device__ int *g_rrec = nullptr; __device__ unsigned long long g_rrec_n = 0, g_
 // Both tried in s52 and left off: --draft-skip cut the drafts' acceptance (nothing was ever brought for the drafter's
 // layer: struct's third draft 0.85 -> 0.41), --place-clock brought more experts and was no quicker (the search is 2 us).
 __device__ int g_place_clock = 0;
+#ifdef M5_REUSE_EXPERIMENT
+__device__ unsigned g_decode_bonus = 0;
+#endif
 template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceTab t, int li, const int *pix, const float *pw, int N, EP *ep, const uint8_t **fsrc, uint8_t **fdst, int *fn, int mode = 0, int revisit_layers = 0) {
     if (g_rrec && threadIdx.x == 0) { const unsigned long long at = atomicAdd(&g_rrec_n, (unsigned long long)(N + 1)); if (at + N + 1 <= g_rrec_cap) { for (int n = 0; n < N; ++n) g_rrec[at + n] = li * mE + pix[n]; g_rrec[at + N] = -1; } }
     __shared__ int miss[mE], mlist[mE]; __shared__ unsigned long long wbest[mE / 32]; __shared__ uint32_t clk; __shared__ unsigned wmask[mE / 32];
@@ -803,6 +806,14 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
                 const uint32_t age = clk - stamp;
                 if (stamp && age > (unsigned)li && age < (unsigned)revisit_layers) stamp = clk - 1;
             }
+#ifdef M5_REUSE_EXPERIMENT
+            // A hit gets extra lifetime. Protect every current slot, including
+            // new loads, even if an older hit outranks the current timestamp.
+            if (g_decode_bonus) {
+                if (stamp == clk) continue;
+                if (t.ref[i]) stamp += g_decode_bonus;
+            }
+#endif
             const unsigned long long k = ((unsigned long long)stamp << 32) | (unsigned)i; b = k < b ? k : b;
         }
         for (int o = 16; o; o >>= 1) { const unsigned long long x = __shfl_xor_sync(0xffffffffu, b, o); b = x < b ? x : b; }
@@ -814,6 +825,9 @@ template<bool Revisit = false> __device__ __forceinline__ void place_core(PlaceT
             if ((uint32_t)(b >> 32) == clk) t.stat[0] = 1;  // no place but one of this round's: the host ends the run
             if (old >= 0) t.place[old] = -1;
             t.owner[pl] = li * mE + e; t.used[pl] = clk; place[e] = pl;
+#ifdef M5_REUSE_EXPERIMENT
+            if (g_decode_bonus) t.ref[pl] = 0;
+#endif
             fsrc[m] = t.host[li] + (size_t)e * eBYTES; fdst[m] = t.pool[pl / t.ecap] + (size_t)(pl % t.ecap) * eBYTES;
         }
         __syncthreads();

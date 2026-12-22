@@ -563,8 +563,25 @@ struct Server5 {
                 }
                 return more;
             };
+#ifdef M5_REUSE_EXPERIMENT
+            const char *bonus_env = getenv("M5_DECODE_BONUS");
+            const unsigned bonus = bonus_env && !strcmp(bonus_env, "348") ? 348u : 0u;
+            if (bonus) {
+                if (!e.card_on || e.place_clock) m5::die("reuse bonus needs card LRU");
+                CK(cudaMemsetAsync(e.pt.ref, 0, e.pt.etot, e.sm));
+                CK(cudaMemcpyToSymbolAsync(m5::g_decode_bonus, &bonus, sizeof bonus, 0, cudaMemcpyHostToDevice, e.sm));
+            }
+#endif
             e.spec_write(job->prompt, [&](const float *h, uint64_t ix) { return draw_all(h, sp, warm, ix); },
                          [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit_profiled);
+#ifdef M5_REUSE_EXPERIMENT
+            if (bonus) {
+                const unsigned off = 0;
+                CK(cudaStreamSynchronize(e.sm));
+                CK(cudaMemcpyToSymbol(m5::g_decode_bonus, &off, sizeof off));
+                fprintf(stderr, "[serve] %s: decode-bonus %u\n", job->id.c_str(), bonus);
+            }
+#endif
             if (repeat_cache.enabled && job->cancelled) repeat_cache.invalidate();
             if (e.spec_fixed == 2) fprintf(stderr, "[serve] %s: width three rounds %lld of %lld\n", job->id.c_str(), e.sp_win[3], e.sp_rounds);
             if (e.adaptive_cost) fprintf(stderr, "[serve] %s: adaptive cost: rounds 1/2/4 %d/%d/%d, ms per token %.3f/%.3f/%.3f\n",

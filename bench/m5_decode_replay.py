@@ -15,7 +15,7 @@ def read(path):
     return clock, list(data[2:2+n]), list(data[2+n:2+2*n]), data[2+2*n:]
 
 
-def simulate(start, end, expected, bonus=0):
+def simulate(start, end, expected, bonus=0, gpu_bonus=0):
     # Mark all hits before selecting victims. CUDA sorts simultaneous misses
     # by expert ID and breaks ties between timestamps by physical slot.
     clock, initial, stamps, empty = start
@@ -71,11 +71,11 @@ def simulate(start, end, expected, bonus=0):
         batch.clear()
     if batch or empty or clock != end[0] or choices != [x['card_choices'] for x in expected]:
         raise ValueError('Incomplete route trace')
-    if not bonus and (owner != end[1] or used != end[2] or loads != [x['card_fetches'] for x in expected]):
+    if bonus == gpu_bonus and (owner != end[1] or used != end[2] or loads != [x['card_fetches'] for x in expected]):
         raise ValueError('Replay differs from GPU placement')
     return dict(bonus=bonus, loads=sum(loads), reloads_within_29_58_116=again)
 
-def replay(root):
+def replay(root, gpu_bonus=0):
     rows = json.loads((root/'verified.json').read_text('utf8'))
     results = []
     for arm in ('16-b','full-b'):
@@ -87,11 +87,12 @@ def replay(root):
             start,end = read(p.with_suffix('.start')),read(p)
             if len(start[1]) != row['experts']:
                 raise ValueError('Capacity mismatch')
-            policies = [simulate(start,end,row['layers'],b) for b in (0,29,58,116,174,232,348,464,696)]
+            policies = [simulate(start,end,row['layers'],b,gpu_bonus) for b in ((0,348) if gpu_bonus else (0,29,58,116,174,232,348,464,696))]
             print(arm,row['case'],[x['loads'] for x in policies],policies[0]['reloads_within_29_58_116'],flush=True)
             results.append(dict(arm=arm,case=row['case'],policies=policies))
     (root/'replay.json').write_text(json.dumps(results,indent=2)+'\n',encoding='utf8')
 
 
 if __name__ == '__main__':
-    replay(Path(sys.argv[1]))
+    root = Path(sys.argv[1])
+    replay(root,348 if json.loads((root/'manifest.json').read_text())['mode']=='tailbonuscheck' else 0)

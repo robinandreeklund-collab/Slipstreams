@@ -1,0 +1,1106 @@
+[
+  {
+    "run": "codex-e2e-tailbonus-20261222-023622",
+    "manifest": {
+      "mode": "tailbonus",
+      "sha256": {
+        "m5.exe": "8567f5c7c5d06942923a703a129f343ba0697f8e3b7e6f4cbe7b7d8e108024c0",
+        "use.bin": "077d757ed9a7c8e6e25b6667615a5eb77fd1529399eac85dae69f7346aed8974",
+        "app.js": "3fe1f3ef443aef7e5b98f411e409a06116872967de989d75065b3c2f18d4aa01",
+        "m5_e2e.py": "28a24b6fba787eed0a97871f3f820b92af657b3be516290ab245e34003ddcf78",
+        "m5_browser.py": "b5f118702c52281eadfbf2d74d6057b9abff649285d158037100522388cb5072",
+        "m5_e2e_run.py": "1c7bf4f9ed1b0be582e3f1851b2b58446a090a255bb7fd76f5b09e9fdb1fde1f",
+        "m5_vram.py": "3acc14b94cc05fc4094c3251c962aa2f66b9d98b4e9bac78978a2bcff5bbbaf9",
+        "medium-answers.json": "ae4b58d8262b08b4231a71d732d92e83ca07778bacca545a945e6aad338ba793"
+      },
+      "git": "05ea92a23f58472e4892db2ee5f5263edc20f5c4",
+      "gpu": "NVIDIA GeForce RTX 5090, 610.88"
+    },
+    "rows": [
+      {
+        "arm": "full-a",
+        "case": "warm",
+        "limit": 31300,
+        "peak": 30052,
+        "experts": 6438,
+        "cache_gb": 21.52,
+        "tokens": 32,
+        "speed": 155.2,
+        "first": 126.8233,
+        "wall": 315.3063,
+        "signature": [
+          "8fac53d516c7861a334a1900bc623dd2b43c81fd279101abc2834828985105b0",
+          "length",
+          32,
+          "67a595877108ed89",
+          "b1c06e9ada818d22",
+          [
+            "a59e13da355f074cf4b661ea4bd7509bc35223811d12ed5be9617633e46ae630",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "text": null,
+        "finish": "length",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.82,
+          "screened head": 0.39,
+          "window batch": 7.73,
+          "window head": 0.72,
+          "host pick": 0.0,
+          "drafter rows": 0.21,
+          "rest": 0.05,
+          "all": 9.93
+        }
+      },
+      {
+        "arm": "full-a",
+        "case": "prose",
+        "limit": 31300,
+        "peak": 30052,
+        "experts": 6438,
+        "cache_gb": 21.52,
+        "tokens": 1408,
+        "speed": 189.1,
+        "first": 724.3868,
+        "wall": 8150.5272,
+        "signature": [
+          "ae22389d50c4a0d7c05e84553bd7c99d08563a2f22c4ddddfdc00215c78e6ce4",
+          "stop",
+          1408,
+          "24615ebd4445822c",
+          "6563e79004eb9ae0",
+          [
+            "a0519fb53112bf8af61b7ebd3dbf343d4ae18ad0a3836e89fdc4a26c6d5bd2e0",
+            "33fe9f32858172e3bdb8b0d2f91c10666d08959615d02bb2254aedbd016df322",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 1288,
+          "rounds": 729,
+          "words": 1287,
+          "paused": 0,
+          "copy": 12,
+          "fetch_bytes": 58527645696
+        },
+        "rounds": 783,
+        "fetch_bytes": 63638077440,
+        "visible_engine_ms": 7593.899,
+        "text": 7609.1572,
+        "finish": "stop",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.47,
+          "screened head": 0.38,
+          "window batch": 7.56,
+          "window head": 0.72,
+          "host pick": 0.0,
+          "drafter rows": 0.25,
+          "rest": 0.09,
+          "all": 9.46
+        }
+      },
+      {
+        "arm": "full-a",
+        "case": "proseedit",
+        "limit": 31300,
+        "peak": 30052,
+        "experts": 6438,
+        "cache_gb": 21.52,
+        "tokens": 778,
+        "speed": 188.2,
+        "first": 292.8762,
+        "wall": 4409.6886,
+        "signature": [
+          "0e64a2d0082860f1b7b40dbd16810f07a33327cf87a57d6d000cadbeca95ee46",
+          "stop",
+          778,
+          "6757fa39a7975c4f",
+          "9f4acebfebfd5157",
+          [
+            "b72d2169a6b44b9db095dd6c2cceac2db6493fa3f2ef069c1be72d63628e227c",
+            "ceb3ddcbd7e595f5edd4adb2ecc1fe91977f2436275ad0eeac66135e561ae48a",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 657,
+          "rounds": 386,
+          "words": 656,
+          "paused": 0,
+          "copy": 6,
+          "fetch_bytes": 30762860544
+        },
+        "rounds": 439,
+        "fetch_bytes": 36367958016,
+        "visible_engine_ms": 3865.399,
+        "text": 3866.1477,
+        "finish": "stop",
+        "cached": 128,
+        "round_ms": {
+          "drafter steps": 0.48,
+          "screened head": 0.37,
+          "window batch": 7.5,
+          "window head": 0.72,
+          "host pick": 0.0,
+          "drafter rows": 0.24,
+          "rest": 0.07,
+          "all": 9.37
+        }
+      },
+      {
+        "arm": "16-a",
+        "case": "warm",
+        "limit": 16384,
+        "peak": 15284,
+        "experts": 1769,
+        "cache_gb": 5.91,
+        "tokens": 32,
+        "speed": 92.2,
+        "first": 245.0189,
+        "wall": 559.5173,
+        "signature": [
+          "8fac53d516c7861a334a1900bc623dd2b43c81fd279101abc2834828985105b0",
+          "length",
+          32,
+          "67a595877108ed89",
+          "b1c06e9ada818d22",
+          [
+            "a59e13da355f074cf4b661ea4bd7509bc35223811d12ed5be9617633e46ae630",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "text": null,
+        "finish": "length",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.81,
+          "screened head": 0.38,
+          "window batch": 13.15,
+          "window head": 0.69,
+          "host pick": 0.0,
+          "drafter rows": 0.16,
+          "rest": 0.05,
+          "all": 15.24
+        }
+      },
+      {
+        "arm": "16-a",
+        "case": "prose",
+        "limit": 16384,
+        "peak": 15284,
+        "experts": 1769,
+        "cache_gb": 5.91,
+        "tokens": 1408,
+        "speed": 96.6,
+        "first": 1330.844,
+        "wall": 15866.7854,
+        "signature": [
+          "ae22389d50c4a0d7c05e84553bd7c99d08563a2f22c4ddddfdc00215c78e6ce4",
+          "stop",
+          1408,
+          "24615ebd4445822c",
+          "6563e79004eb9ae0",
+          [
+            "a0519fb53112bf8af61b7ebd3dbf343d4ae18ad0a3836e89fdc4a26c6d5bd2e0",
+            "33fe9f32858172e3bdb8b0d2f91c10666d08959615d02bb2254aedbd016df322",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 1288,
+          "rounds": 766,
+          "words": 1287,
+          "paused": 64,
+          "copy": 5,
+          "fetch_bytes": 416799326208
+        },
+        "rounds": 824,
+        "fetch_bytes": 453067014144,
+        "visible_engine_ms": 14720.708,
+        "text": 14739.15,
+        "finish": "stop",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.73,
+          "screened head": 0.36,
+          "window batch": 15.54,
+          "window head": 0.71,
+          "host pick": 0.0,
+          "drafter rows": 0.23,
+          "rest": 0.07,
+          "all": 17.63
+        }
+      },
+      {
+        "arm": "16-a",
+        "case": "proseedit",
+        "limit": 16384,
+        "peak": 15284,
+        "experts": 1769,
+        "cache_gb": 5.91,
+        "tokens": 778,
+        "speed": 92.6,
+        "first": 643.883,
+        "wall": 9013.6619,
+        "signature": [
+          "0e64a2d0082860f1b7b40dbd16810f07a33327cf87a57d6d000cadbeca95ee46",
+          "stop",
+          778,
+          "6757fa39a7975c4f",
+          "9f4acebfebfd5157",
+          [
+            "b72d2169a6b44b9db095dd6c2cceac2db6493fa3f2ef069c1be72d63628e227c",
+            "ceb3ddcbd7e595f5edd4adb2ecc1fe91977f2436275ad0eeac66135e561ae48a",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 657,
+          "rounds": 608,
+          "words": 658,
+          "paused": 384,
+          "copy": 3,
+          "fetch_bytes": 199276756992
+        },
+        "rounds": 667,
+        "fetch_bytes": 233081143296,
+        "visible_engine_ms": 7935.741,
+        "text": 7936.7014,
+        "finish": "stop",
+        "cached": 128,
+        "round_ms": {
+          "drafter steps": 0.37,
+          "screened head": 0.18,
+          "window batch": 11.22,
+          "window head": 0.66,
+          "host pick": 0.0,
+          "drafter rows": 0.08,
+          "rest": 0.04,
+          "all": 12.55
+        }
+      },
+      {
+        "arm": "16-b",
+        "case": "warm",
+        "limit": 16384,
+        "peak": 15257,
+        "experts": 1769,
+        "cache_gb": 5.91,
+        "tokens": 32,
+        "speed": 89.0,
+        "first": 251.6664,
+        "wall": 577.8588,
+        "signature": [
+          "8fac53d516c7861a334a1900bc623dd2b43c81fd279101abc2834828985105b0",
+          "length",
+          32,
+          "67a595877108ed89",
+          "b1c06e9ada818d22",
+          [
+            "a59e13da355f074cf4b661ea4bd7509bc35223811d12ed5be9617633e46ae630",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "text": null,
+        "finish": "length",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.89,
+          "screened head": 0.4,
+          "window batch": 13.58,
+          "window head": 0.69,
+          "host pick": 0.0,
+          "drafter rows": 0.15,
+          "rest": 0.08,
+          "all": 15.78
+        }
+      },
+      {
+        "arm": "16-b",
+        "case": "prose",
+        "limit": 16384,
+        "peak": 15257,
+        "experts": 1769,
+        "cache_gb": 5.91,
+        "tokens": 1408,
+        "speed": 99.4,
+        "first": 1340.2939,
+        "wall": 15464.9752,
+        "signature": [
+          "ae22389d50c4a0d7c05e84553bd7c99d08563a2f22c4ddddfdc00215c78e6ce4",
+          "stop",
+          1408,
+          "24615ebd4445822c",
+          "6563e79004eb9ae0",
+          [
+            "a0519fb53112bf8af61b7ebd3dbf343d4ae18ad0a3836e89fdc4a26c6d5bd2e0",
+            "33fe9f32858172e3bdb8b0d2f91c10666d08959615d02bb2254aedbd016df322",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 1288,
+          "rounds": 850,
+          "words": 1287,
+          "paused": 192,
+          "copy": 17,
+          "fetch_bytes": 384208207872
+        },
+        "rounds": 904,
+        "fetch_bytes": 417290649600,
+        "visible_engine_ms": 14402.133,
+        "text": 14420.2184,
+        "finish": "stop",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.64,
+          "screened head": 0.31,
+          "window batch": 13.75,
+          "window head": 0.69,
+          "host pick": 0.0,
+          "drafter rows": 0.18,
+          "rest": 0.04,
+          "all": 15.61
+        }
+      },
+      {
+        "arm": "16-b",
+        "case": "proseedit",
+        "limit": 16384,
+        "peak": 15257,
+        "experts": 1769,
+        "cache_gb": 5.91,
+        "tokens": 778,
+        "speed": 101.0,
+        "first": 666.7522,
+        "wall": 8332.9934,
+        "signature": [
+          "0e64a2d0082860f1b7b40dbd16810f07a33327cf87a57d6d000cadbeca95ee46",
+          "stop",
+          778,
+          "6757fa39a7975c4f",
+          "9f4acebfebfd5157",
+          [
+            "b72d2169a6b44b9db095dd6c2cceac2db6493fa3f2ef069c1be72d63628e227c",
+            "ceb3ddcbd7e595f5edd4adb2ecc1fe91977f2436275ad0eeac66135e561ae48a",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 657,
+          "rounds": 383,
+          "words": 657,
+          "paused": 0,
+          "copy": 2,
+          "fetch_bytes": 197622300672
+        },
+        "rounds": 441,
+        "fetch_bytes": 229872500736,
+        "visible_engine_ms": 7240.805,
+        "text": 7263.9251,
+        "finish": "stop",
+        "cached": 128,
+        "round_ms": {
+          "drafter steps": 0.79,
+          "screened head": 0.39,
+          "window batch": 15.16,
+          "window head": 0.73,
+          "host pick": 0.0,
+          "drafter rows": 0.24,
+          "rest": 0.09,
+          "all": 17.4
+        }
+      },
+      {
+        "arm": "full-b",
+        "case": "warm",
+        "limit": 31300,
+        "peak": 30051,
+        "experts": 6438,
+        "cache_gb": 21.52,
+        "tokens": 32,
+        "speed": 168.0,
+        "first": 126.505,
+        "wall": 299.8369,
+        "signature": [
+          "8fac53d516c7861a334a1900bc623dd2b43c81fd279101abc2834828985105b0",
+          "length",
+          32,
+          "67a595877108ed89",
+          "b1c06e9ada818d22",
+          [
+            "a59e13da355f074cf4b661ea4bd7509bc35223811d12ed5be9617633e46ae630",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "text": null,
+        "finish": "length",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.8,
+          "screened head": 0.36,
+          "window batch": 7.99,
+          "window head": 0.73,
+          "host pick": 0.0,
+          "drafter rows": 0.26,
+          "rest": 0.07,
+          "all": 10.2
+        }
+      },
+      {
+        "arm": "full-b",
+        "case": "prose",
+        "limit": 31300,
+        "peak": 30051,
+        "experts": 6438,
+        "cache_gb": 21.52,
+        "tokens": 1408,
+        "speed": 185.6,
+        "first": 736.9596,
+        "wall": 8306.1626,
+        "signature": [
+          "ae22389d50c4a0d7c05e84553bd7c99d08563a2f22c4ddddfdc00215c78e6ce4",
+          "stop",
+          1408,
+          "24615ebd4445822c",
+          "6563e79004eb9ae0",
+          [
+            "a0519fb53112bf8af61b7ebd3dbf343d4ae18ad0a3836e89fdc4a26c6d5bd2e0",
+            "33fe9f32858172e3bdb8b0d2f91c10666d08959615d02bb2254aedbd016df322",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 1288,
+          "rounds": 774,
+          "words": 1287,
+          "paused": 64,
+          "copy": 13,
+          "fetch_bytes": 57100468224
+        },
+        "rounds": 827,
+        "fetch_bytes": 62381359104,
+        "visible_engine_ms": 7749.718,
+        "text": 7769.0374,
+        "finish": "stop",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.45,
+          "screened head": 0.35,
+          "window batch": 7.34,
+          "window head": 0.71,
+          "host pick": 0.0,
+          "drafter rows": 0.22,
+          "rest": 0.06,
+          "all": 9.14
+        }
+      },
+      {
+        "arm": "full-b",
+        "case": "proseedit",
+        "limit": 31300,
+        "peak": 30051,
+        "experts": 6438,
+        "cache_gb": 21.52,
+        "tokens": 778,
+        "speed": 190.9,
+        "first": 293.0467,
+        "wall": 4352.0607,
+        "signature": [
+          "0e64a2d0082860f1b7b40dbd16810f07a33327cf87a57d6d000cadbeca95ee46",
+          "stop",
+          778,
+          "6757fa39a7975c4f",
+          "9f4acebfebfd5157",
+          [
+            "b72d2169a6b44b9db095dd6c2cceac2db6493fa3f2ef069c1be72d63628e227c",
+            "ceb3ddcbd7e595f5edd4adb2ecc1fe91977f2436275ad0eeac66135e561ae48a",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 657,
+          "rounds": 377,
+          "words": 656,
+          "paused": 0,
+          "copy": 3,
+          "fetch_bytes": 30391861248
+        },
+        "rounds": 420,
+        "fetch_bytes": 35709517824,
+        "visible_engine_ms": 3867.813,
+        "text": 3868.6792,
+        "finish": "stop",
+        "cached": 128,
+        "round_ms": {
+          "drafter steps": 0.48,
+          "screened head": 0.37,
+          "window batch": 7.72,
+          "window head": 0.73,
+          "host pick": 0.0,
+          "drafter rows": 0.26,
+          "rest": 0.1,
+          "all": 9.66
+        }
+      }
+    ]
+  },
+  {
+    "run": "codex-e2e-tailbonusrev-20261222-023903",
+    "manifest": {
+      "mode": "tailbonusrev",
+      "sha256": {
+        "m5.exe": "8567f5c7c5d06942923a703a129f343ba0697f8e3b7e6f4cbe7b7d8e108024c0",
+        "use.bin": "077d757ed9a7c8e6e25b6667615a5eb77fd1529399eac85dae69f7346aed8974",
+        "app.js": "3fe1f3ef443aef7e5b98f411e409a06116872967de989d75065b3c2f18d4aa01",
+        "m5_e2e.py": "28a24b6fba787eed0a97871f3f820b92af657b3be516290ab245e34003ddcf78",
+        "m5_browser.py": "b5f118702c52281eadfbf2d74d6057b9abff649285d158037100522388cb5072",
+        "m5_e2e_run.py": "1c7bf4f9ed1b0be582e3f1851b2b58446a090a255bb7fd76f5b09e9fdb1fde1f",
+        "m5_vram.py": "3acc14b94cc05fc4094c3251c962aa2f66b9d98b4e9bac78978a2bcff5bbbaf9",
+        "medium-answers.json": "ae4b58d8262b08b4231a71d732d92e83ca07778bacca545a945e6aad338ba793"
+      },
+      "git": "05ea92a23f58472e4892db2ee5f5263edc20f5c4",
+      "gpu": "NVIDIA GeForce RTX 5090, 610.88"
+    },
+    "rows": [
+      {
+        "arm": "full-b",
+        "case": "warm",
+        "limit": 31300,
+        "peak": 30053,
+        "experts": 6438,
+        "cache_gb": 21.52,
+        "tokens": 32,
+        "speed": 166.6,
+        "first": 133.4835,
+        "wall": 308.3302,
+        "signature": [
+          "8fac53d516c7861a334a1900bc623dd2b43c81fd279101abc2834828985105b0",
+          "length",
+          32,
+          "67a595877108ed89",
+          "b1c06e9ada818d22",
+          [
+            "a59e13da355f074cf4b661ea4bd7509bc35223811d12ed5be9617633e46ae630",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "text": null,
+        "finish": "length",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.79,
+          "screened head": 0.38,
+          "window batch": 8.05,
+          "window head": 0.74,
+          "host pick": 0.0,
+          "drafter rows": 0.25,
+          "rest": 0.06,
+          "all": 10.26
+        }
+      },
+      {
+        "arm": "full-b",
+        "case": "prose",
+        "limit": 31300,
+        "peak": 30053,
+        "experts": 6438,
+        "cache_gb": 21.52,
+        "tokens": 1408,
+        "speed": 190.6,
+        "first": 718.1998,
+        "wall": 8087.1271,
+        "signature": [
+          "ae22389d50c4a0d7c05e84553bd7c99d08563a2f22c4ddddfdc00215c78e6ce4",
+          "stop",
+          1408,
+          "24615ebd4445822c",
+          "6563e79004eb9ae0",
+          [
+            "a0519fb53112bf8af61b7ebd3dbf343d4ae18ad0a3836e89fdc4a26c6d5bd2e0",
+            "33fe9f32858172e3bdb8b0d2f91c10666d08959615d02bb2254aedbd016df322",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 1288,
+          "rounds": 729,
+          "words": 1287,
+          "paused": 0,
+          "copy": 26,
+          "fetch_bytes": 56030920704
+        },
+        "rounds": 783,
+        "fetch_bytes": 61211541504,
+        "visible_engine_ms": 7533.943,
+        "text": 7546.9456,
+        "finish": "stop",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.47,
+          "screened head": 0.37,
+          "window batch": 7.53,
+          "window head": 0.72,
+          "host pick": 0.0,
+          "drafter rows": 0.24,
+          "rest": 0.06,
+          "all": 9.39
+        }
+      },
+      {
+        "arm": "full-b",
+        "case": "proseedit",
+        "limit": 31300,
+        "peak": 30053,
+        "experts": 6438,
+        "cache_gb": 21.52,
+        "tokens": 778,
+        "speed": 187.1,
+        "first": 292.109,
+        "wall": 4432.9045,
+        "signature": [
+          "0e64a2d0082860f1b7b40dbd16810f07a33327cf87a57d6d000cadbeca95ee46",
+          "stop",
+          778,
+          "6757fa39a7975c4f",
+          "9f4acebfebfd5157",
+          [
+            "b72d2169a6b44b9db095dd6c2cceac2db6493fa3f2ef069c1be72d63628e227c",
+            "ceb3ddcbd7e595f5edd4adb2ecc1fe91977f2436275ad0eeac66135e561ae48a",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 657,
+          "rounds": 382,
+          "words": 656,
+          "paused": 0,
+          "copy": 5,
+          "fetch_bytes": 30064312320
+        },
+        "rounds": 437,
+        "fetch_bytes": 35559112704,
+        "visible_engine_ms": 3871.453,
+        "text": 3872.3145,
+        "finish": "stop",
+        "cached": 128,
+        "round_ms": {
+          "drafter steps": 0.48,
+          "screened head": 0.38,
+          "window batch": 7.57,
+          "window head": 0.73,
+          "host pick": 0.0,
+          "drafter rows": 0.24,
+          "rest": 0.07,
+          "all": 9.47
+        }
+      },
+      {
+        "arm": "16-b",
+        "case": "warm",
+        "limit": 16384,
+        "peak": 15172,
+        "experts": 1769,
+        "cache_gb": 5.91,
+        "tokens": 32,
+        "speed": 88.5,
+        "first": 249.28,
+        "wall": 577.9491,
+        "signature": [
+          "8fac53d516c7861a334a1900bc623dd2b43c81fd279101abc2834828985105b0",
+          "length",
+          32,
+          "67a595877108ed89",
+          "b1c06e9ada818d22",
+          [
+            "a59e13da355f074cf4b661ea4bd7509bc35223811d12ed5be9617633e46ae630",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "text": null,
+        "finish": "length",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.87,
+          "screened head": 0.41,
+          "window batch": 13.62,
+          "window head": 0.69,
+          "host pick": 0.0,
+          "drafter rows": 0.17,
+          "rest": 0.07,
+          "all": 15.84
+        }
+      },
+      {
+        "arm": "16-b",
+        "case": "prose",
+        "limit": 16384,
+        "peak": 15172,
+        "experts": 1769,
+        "cache_gb": 5.91,
+        "tokens": 1408,
+        "speed": 99.5,
+        "first": 1321.0967,
+        "wall": 15437.7841,
+        "signature": [
+          "ae22389d50c4a0d7c05e84553bd7c99d08563a2f22c4ddddfdc00215c78e6ce4",
+          "stop",
+          1408,
+          "24615ebd4445822c",
+          "6563e79004eb9ae0",
+          [
+            "a0519fb53112bf8af61b7ebd3dbf343d4ae18ad0a3836e89fdc4a26c6d5bd2e0",
+            "33fe9f32858172e3bdb8b0d2f91c10666d08959615d02bb2254aedbd016df322",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 1288,
+          "rounds": 800,
+          "words": 1288,
+          "paused": 64,
+          "copy": 6,
+          "fetch_bytes": 382831165440
+        },
+        "rounds": 905,
+        "fetch_bytes": 414446321664,
+        "visible_engine_ms": 14200.376,
+        "text": 14220.1006,
+        "finish": "stop",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.68,
+          "screened head": 0.33,
+          "window batch": 13.66,
+          "window head": 0.7,
+          "host pick": 0.0,
+          "drafter rows": 0.18,
+          "rest": 0.04,
+          "all": 15.59
+        }
+      },
+      {
+        "arm": "16-b",
+        "case": "proseedit",
+        "limit": 16384,
+        "peak": 15172,
+        "experts": 1769,
+        "cache_gb": 5.91,
+        "tokens": 778,
+        "speed": 101.5,
+        "first": 646.9465,
+        "wall": 8274.3952,
+        "signature": [
+          "0e64a2d0082860f1b7b40dbd16810f07a33327cf87a57d6d000cadbeca95ee46",
+          "stop",
+          778,
+          "6757fa39a7975c4f",
+          "9f4acebfebfd5157",
+          [
+            "b72d2169a6b44b9db095dd6c2cceac2db6493fa3f2ef069c1be72d63628e227c",
+            "ceb3ddcbd7e595f5edd4adb2ecc1fe91977f2436275ad0eeac66135e561ae48a",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 657,
+          "rounds": 383,
+          "words": 657,
+          "paused": 0,
+          "copy": 2,
+          "fetch_bytes": 196706500608
+        },
+        "rounds": 441,
+        "fetch_bytes": 228983439360,
+        "visible_engine_ms": 7189.935,
+        "text": 7203.3431,
+        "finish": "stop",
+        "cached": 128,
+        "round_ms": {
+          "drafter steps": 0.78,
+          "screened head": 0.39,
+          "window batch": 15.11,
+          "window head": 0.71,
+          "host pick": 0.0,
+          "drafter rows": 0.23,
+          "rest": 0.08,
+          "all": 17.31
+        }
+      },
+      {
+        "arm": "16-a",
+        "case": "warm",
+        "limit": 16384,
+        "peak": 15282,
+        "experts": 1769,
+        "cache_gb": 5.91,
+        "tokens": 32,
+        "speed": 88.7,
+        "first": 265.5667,
+        "wall": 593.711,
+        "signature": [
+          "8fac53d516c7861a334a1900bc623dd2b43c81fd279101abc2834828985105b0",
+          "length",
+          32,
+          "67a595877108ed89",
+          "b1c06e9ada818d22",
+          [
+            "a59e13da355f074cf4b661ea4bd7509bc35223811d12ed5be9617633e46ae630",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "text": null,
+        "finish": "length",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.84,
+          "screened head": 0.4,
+          "window batch": 13.53,
+          "window head": 0.77,
+          "host pick": 0.0,
+          "drafter rows": 0.21,
+          "rest": 0.06,
+          "all": 15.8
+        }
+      },
+      {
+        "arm": "16-a",
+        "case": "prose",
+        "limit": 16384,
+        "peak": 15282,
+        "experts": 1769,
+        "cache_gb": 5.91,
+        "tokens": 1408,
+        "speed": 94.9,
+        "first": 1325.997,
+        "wall": 16125.5354,
+        "signature": [
+          "ae22389d50c4a0d7c05e84553bd7c99d08563a2f22c4ddddfdc00215c78e6ce4",
+          "stop",
+          1408,
+          "24615ebd4445822c",
+          "6563e79004eb9ae0",
+          [
+            "a0519fb53112bf8af61b7ebd3dbf343d4ae18ad0a3836e89fdc4a26c6d5bd2e0",
+            "33fe9f32858172e3bdb8b0d2f91c10666d08959615d02bb2254aedbd016df322",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 1288,
+          "rounds": 924,
+          "words": 1287,
+          "paused": 256,
+          "copy": 8,
+          "fetch_bytes": 404716781568
+        },
+        "rounds": 981,
+        "fetch_bytes": 439898210304,
+        "visible_engine_ms": 15007.168,
+        "text": 15008.1159,
+        "finish": "stop",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.61,
+          "screened head": 0.3,
+          "window batch": 13.31,
+          "window head": 0.68,
+          "host pick": 0.0,
+          "drafter rows": 0.15,
+          "rest": 0.03,
+          "all": 15.07
+        }
+      },
+      {
+        "arm": "16-a",
+        "case": "proseedit",
+        "limit": 16384,
+        "peak": 15282,
+        "experts": 1769,
+        "cache_gb": 5.91,
+        "tokens": 778,
+        "speed": 99.3,
+        "first": 649.2638,
+        "wall": 8450.2499,
+        "signature": [
+          "0e64a2d0082860f1b7b40dbd16810f07a33327cf87a57d6d000cadbeca95ee46",
+          "stop",
+          778,
+          "6757fa39a7975c4f",
+          "9f4acebfebfd5157",
+          [
+            "b72d2169a6b44b9db095dd6c2cceac2db6493fa3f2ef069c1be72d63628e227c",
+            "ceb3ddcbd7e595f5edd4adb2ecc1fe91977f2436275ad0eeac66135e561ae48a",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 657,
+          "rounds": 419,
+          "words": 656,
+          "paused": 95,
+          "copy": 2,
+          "fetch_bytes": 202448633856
+        },
+        "rounds": 492,
+        "fetch_bytes": 236326551552,
+        "visible_engine_ms": 7307.58,
+        "text": 7321.9533,
+        "finish": "stop",
+        "cached": 128,
+        "round_ms": {
+          "drafter steps": 0.59,
+          "screened head": 0.3,
+          "window batch": 14.03,
+          "window head": 0.7,
+          "host pick": 0.0,
+          "drafter rows": 0.19,
+          "rest": 0.05,
+          "all": 15.87
+        }
+      },
+      {
+        "arm": "full-a",
+        "case": "warm",
+        "limit": 31300,
+        "peak": 30052,
+        "experts": 6438,
+        "cache_gb": 21.52,
+        "tokens": 32,
+        "speed": 169.4,
+        "first": 126.9554,
+        "wall": 298.7769,
+        "signature": [
+          "8fac53d516c7861a334a1900bc623dd2b43c81fd279101abc2834828985105b0",
+          "length",
+          32,
+          "67a595877108ed89",
+          "b1c06e9ada818d22",
+          [
+            "a59e13da355f074cf4b661ea4bd7509bc35223811d12ed5be9617633e46ae630",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "text": null,
+        "finish": "length",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.77,
+          "screened head": 0.35,
+          "window batch": 7.97,
+          "window head": 0.73,
+          "host pick": 0.0,
+          "drafter rows": 0.25,
+          "rest": 0.05,
+          "all": 10.11
+        }
+      },
+      {
+        "arm": "full-a",
+        "case": "prose",
+        "limit": 31300,
+        "peak": 30052,
+        "experts": 6438,
+        "cache_gb": 21.52,
+        "tokens": 1408,
+        "speed": 190.9,
+        "first": 733.9308,
+        "wall": 8091.689,
+        "signature": [
+          "ae22389d50c4a0d7c05e84553bd7c99d08563a2f22c4ddddfdc00215c78e6ce4",
+          "stop",
+          1408,
+          "24615ebd4445822c",
+          "6563e79004eb9ae0",
+          [
+            "a0519fb53112bf8af61b7ebd3dbf343d4ae18ad0a3836e89fdc4a26c6d5bd2e0",
+            "33fe9f32858172e3bdb8b0d2f91c10666d08959615d02bb2254aedbd016df322",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 1288,
+          "rounds": 721,
+          "words": 1288,
+          "paused": 0,
+          "copy": 27,
+          "fetch_bytes": 58781663232
+        },
+        "rounds": 775,
+        "fetch_bytes": 63912148992,
+        "visible_engine_ms": 7544.279,
+        "text": 7556.6915,
+        "finish": "stop",
+        "cached": 0,
+        "round_ms": {
+          "drafter steps": 0.47,
+          "screened head": 0.37,
+          "window batch": 7.59,
+          "window head": 0.72,
+          "host pick": 0.0,
+          "drafter rows": 0.25,
+          "rest": 0.08,
+          "all": 9.48
+        }
+      },
+      {
+        "arm": "full-a",
+        "case": "proseedit",
+        "limit": 31300,
+        "peak": 30052,
+        "experts": 6438,
+        "cache_gb": 21.52,
+        "tokens": 778,
+        "speed": 189.3,
+        "first": 318.3034,
+        "wall": 4411.1372,
+        "signature": [
+          "0e64a2d0082860f1b7b40dbd16810f07a33327cf87a57d6d000cadbeca95ee46",
+          "stop",
+          778,
+          "6757fa39a7975c4f",
+          "9f4acebfebfd5157",
+          [
+            "b72d2169a6b44b9db095dd6c2cceac2db6493fa3f2ef069c1be72d63628e227c",
+            "ceb3ddcbd7e595f5edd4adb2ecc1fe91977f2436275ad0eeac66135e561ae48a",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+        ],
+        "boundary": {
+          "token": 657,
+          "rounds": 386,
+          "words": 656,
+          "paused": 0,
+          "copy": 6,
+          "fetch_bytes": 30772887552
+        },
+        "rounds": 439,
+        "fetch_bytes": 35783049216,
+        "visible_engine_ms": 3857.817,
+        "text": 3882.1658,
+        "finish": "stop",
+        "cached": 128,
+        "round_ms": {
+          "drafter steps": 0.47,
+          "screened head": 0.38,
+          "window batch": 7.46,
+          "window head": 0.71,
+          "host pick": 0.0,
+          "drafter rows": 0.24,
+          "rest": 0.06,
+          "all": 9.32
+        }
+      }
+    ]
+  }
+]

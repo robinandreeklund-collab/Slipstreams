@@ -41,15 +41,15 @@ def main():
     fixed = (sweep and mode!='tailswitchauto') or mode == 'tailfixed'
     adaptive = mode == 'tailadaptive'
     long75 = mode == 'tail512'
-    medium = mode if mode in ('tailmedium','tailstage','tailpause','tailcost','tailfork','taillayers') else None
-    if mode=='tailreplay': medium='taillayers'
-    if mode in ('tailpauserev','tailcostrev'): medium=mode[:-3]
+    medium = mode if mode in ('tailmedium','tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus') else None
+    if mode in ('tailreplay','tailbonuscheck'): medium='taillayers'
+    if mode in ('tailpauserev','tailcostrev','tailbonusrev'): medium=mode[:-3]
     chat75 = mode == 'tailchat75'
     tail = sweep or fixed or adaptive or chat75 or long75 or medium or mode == 'tailvisible'
     dual_profile = tail or mode == 'vram'
     if dual_profile: vram=runpy.run_path('bench/m5_vram.py')
     labels={'vram':['full-a','16-a','16-b','full-b'],'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}['vram' if dual_profile else mode]
-    if mode in ('tailvalidate','tailswitchauto','tail512','tailpauserev','tailcostrev'): labels.reverse()
+    if mode in ('tailvalidate','tailswitchauto','tail512','tailpauserev','tailcostrev','tailbonusrev'): labels.reverse()
     if mode=='browser': ui['fixture'](ROOT,SOURCE)
     shutil.copyfile(SOURCE.parent/'ref/use.bin',ROOT/'use.bin')
     paths=[binary,ROOT/'use.bin',Path('ui/app.js'),Path('bench/m5_e2e.py'),Path('bench/m5_browser.py'),Path('bench/m5_e2e_run.py')]
@@ -57,7 +57,7 @@ def main():
     if mode=='prefix': paths.extend([Path('bench/m5_prefix_check.py'),Path('bench/m5_revisit.py')])
     if mode=='holdout': paths.append(Path('bench/m5_revisit.py'))
     if dual_profile: paths.append(Path('bench/m5_vram.py'))
-    if mode=='tailreplay': paths.append(Path('bench/m5_decode_replay.py'))
+    if mode in ('tailreplay','tailbonuscheck'): paths.append(Path('bench/m5_decode_replay.py'))
     if sweep: paths.append(SOURCE.parent/'prompts/L32.ids')
     elif tail: paths.append(vram['tail_questions'](fixed or adaptive or chat75,medium))
     meta=dict(mode=mode,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
@@ -116,9 +116,11 @@ def main():
             limit=16384 if label.startswith('16-') else 31300
             environment,flags=vram['settings'](total,limit)
             cache_args=[]
-            if mode=='tailreplay' and label.endswith('-b'):
+            if mode in ('tailbonuscheck','tailbonus','tailbonusrev') and label.endswith('-b'):
+                environment['M5_DECODE_BONUS']='348'
+            if mode in ('tailreplay','tailbonuscheck') and label.endswith('-b'):
                 environment['M5_TRACE_DECODE_PATH']=str((ROOT/label).resolve())
-            if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers'): environment['M5_PROFILE_VISIBLE']='1'
+            if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus'): environment['M5_PROFILE_VISIBLE']='1'
             if tail:
                 cache_args=vram['tail_settings'](environment,flags,label,fixed,adaptive,edge,chat75 or long75 or medium)
             print(f'{label} VRAM limit {limit} MiB, reserve {environment["ENGINE_MEMFLOOR"]} MB',flush=True)
@@ -197,8 +199,8 @@ def main():
 
     if dual_profile:
         vram['summarize'](ROOT,api,labels,tail=tail,fixed=fixed,sweep=sweep,decode=decode,edge=edge,chat75=chat75,long75=long75,medium=medium,baseline=reference if adaptive else None)
-        if mode=='tailreplay':
-            runpy.run_path('bench/m5_decode_replay.py')['replay'](ROOT)
+        if mode in ('tailreplay','tailbonuscheck'):
+            runpy.run_path('bench/m5_decode_replay.py')['replay'](ROOT,348 if mode=='tailbonuscheck' else 0)
     elif mode=='browser': ui['summarize'](ROOT)
     elif mode=='prefix': prefix['analyze'](ROOT,reference)
     elif mode in ('longcache','combinedcache'): longcache['analyze'](ROOT,api,combined=mode=='combinedcache')

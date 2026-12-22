@@ -534,3 +534,20 @@ Medel per anrop på två prosasvar utan uppvärmning. Tabellen gäller standardr
 | 696 | 201087 | 28661 |
 
 348 gav 5,52 % färre hämtningar vid 16 GB och 1,96 % färre med full budget. Under uppvärmning vid 16 GB ökade hämtningarna från 2972 till 3093. Simuleringen håller expertvalen fasta och mäter ingen tidsvinst. Kontrollera kostnaden i GPU-koden och testa på andra frågor innan beslut.
+
+### Expertbonus 348 på GPU
+
+Testbygge med `-DM5_REUSE_EXPERIMENT -DM5_TRACE_DECODE`. Kör `bench/m5_e2e_run.ps1 -Mode tailbonuscheck -Binary <sökväg>`, följt av `tailbonus` och `tailbonusrev` med samma binär. En ström. Under spekulativ generering i B sätter testet `M5_DECODE_BONUS=348`. Efter en träff får platsen 348 extra lagerbesök i utkastningsordningen. Urvalet utesluter alla platser i aktuell runda. Den verkliga tidsstämpeln bevaras. Bonusmarkeringarna nollställs före varje generering.
+
+[Kontroll med registrering](measurements/m5-2026-12-21/codex-longtail/bonus-check.json) gav 12/12 exakta svar och 6/6 cacheförlopp som matchade simuleringen med bonus på varje plats. Vid samma expertval på prosa sjönk antalet hämtningar från 200138 till 189428 vid 16 GB och från 29790 till 29194 med full budget.
+
+[HTTP utan registrering av expertval](measurements/m5-2026-12-21/codex-longtail/bonus-pair.json) gav 24/24 exakta signaturer inklusive uppvärmning. Tabellen visar medelvärden per anrop på två prosafrågor i två ordningar utan uppvärmning och högsta observerade minne. RTX 5090 med två budgetar.
+
+| Profil | Bonus | Token/s | Första data ms | Synlig ms | Slut ms | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Full | 0 | 189,4 | 517,4 | 5729 | 6266 | 30052 | 6438 / 21,52 |
+| Full | 348 | 188,6 | 510,1 | 5764 | 6295 | 30053 | 6438 / 21,52 |
+| 16 GB | 0 | 95,8 | 987,5 | 11252 | 12364 | 15284 | 1769 / 5,91 |
+| 16 GB | 348 | 100,3 | 993,8 | 10777 | 11878 | 15257 | 1769 / 5,91 |
+
+Vid 16 GB kom synlig text tidigare i 4/4 par och första data i snitt 6 ms senare. Hämtningarna sjönk från 407611 till 386135. Med full budget sjönk de från 59749 till 58301 utan stabil tidsvinst. Adaptiv MTP valde olika pauser. Båda armarna använde experimentbygget och samma frågor som användes när bonusen valdes. Behåll standarden och testa på oberoende uppgifter samt mot vanligt bygge före införande.
