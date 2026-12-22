@@ -66,9 +66,14 @@ The servers also expose `GET /v1/info` and `POST /v1/completions`. Set `stream` 
 
 ### Local MCP tools
 
-The chat can connect to a local MCP server over Streamable HTTP. Open **Settings → Local MCP server**
+The chat can connect to multiple local MCP servers over Streamable HTTP. Open **Settings → Local MCP servers**
 and review each proposed call before it runs. The [quick demo](ui/README.md#local-mcp-tools) includes
 a read-only inventory server and instructions for Qwen4 and Mistral 5.
+
+Native clients can use [HTTP and stdio servers together](engine/MCP.md#run-http-and-stdio-together).
+The optional engine endpoint supports up to eight configured servers and up to eight tool calls per request.
+Set `mcp_max_calls` above the default of one for parallel lookups or dependent calls.
+It is disabled by default.
 
 ## Performance
 

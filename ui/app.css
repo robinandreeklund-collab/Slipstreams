@@ -102,6 +102,10 @@ input, textarea { font: inherit; color: inherit; }
 .f select { width: 100%; padding: 7px 10px; background: var(--field); border: 1px solid var(--ln); border-radius: 8px; font: inherit; font-size: 14px; color: inherit; }
 .folder-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 #mcp-url { flex: 1 1 220px; min-width: 0; }
+#mcp-servers { display: grid; gap: 8px; }
+.mcp-server { border: 1px solid var(--ln); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+.mcp-server .folder-now { flex: 1 1 220px; min-width: 0; }
+.mcp-server ul { margin: 6px 0 0; padding-left: 18px; font-family: var(--mono); font-size: 12px; color: var(--ink2); overflow-wrap: anywhere; }
 .mcp-dialog { margin: auto; color: var(--ink); overflow-wrap: anywhere; }
 .mcp-dialog::backdrop { background: color-mix(in srgb, var(--ink) 45%, transparent); }
 .folder-now { font-size: 13px; color: var(--ink3); overflow-wrap: anywhere; }
