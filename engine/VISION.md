@@ -4,7 +4,7 @@ This experimental Windows path runs the original vision transformer and projecto
 
 ## Native CUDA build on Windows
 
-The native path requires the matching original BF16 checkpoint shards, their safetensors index and the packed language model. It runs in the server process without Python, PyTorch or a separate encoder service. It uses Windows Imaging Component (WIC), cuBLAS and the CUDA runtime. Use a Visual Studio developer PowerShell with NVCC and the CUDA DLLs on PATH. The examples target an RTX 5090. Run one server at a time with a single slot.
+The native path requires the matching original BF16 checkpoint shards, their safetensors index and the packed language model. It runs in the server process without Python, PyTorch or a separate encoder service. It uses Windows Imaging Component (WIC), cuBLAS and the CUDA runtime. Use a Visual Studio developer PowerShell with NVCC and the CUDA DLLs on PATH. The examples target an RTX 5090. Run one server at a time. Native Qwen4 supports one to four slots with images. Use one slot for Mistral.
 
 Compile the shared encoder once from the repository root.
 
@@ -38,7 +38,7 @@ $env:M5_UI_DIR = (Resolve-Path ui).Path
 - Vision initializes on the first image. Set `SLIP_VISION_WEIGHTS` to a trusted local checkpoint directory before launch. The fixed architectures match the two checkpoints above. An incompatible checkpoint can fail on the first request.
 - The default streams BF16 tensors from memory-mapped shards and computes in FP32. Set `SLIP_VISION_CACHE_MIB=4096` before launch to reuse up to 4096 MiB of BF16 weights on the GPU. This budget excludes activations, cuBLAS, CUDA allocator overhead and the language engine. Leave headroom. It does not impose a total VRAM cap.
 - The native encoder keeps the four most recent inline image strings and projected rows in host memory for chat history. Set `SLIP_VISION_NO_CACHE=1` to disable this independently of the GPU weight cache.
-- Native preprocessing uses a fixed 448-pixel thumbnail edge. WebP requires the Windows WebP codec or an explicit absolute path to a trusted libwebp DLL in `SLIP_VISION_WEBP_DLL`. Codec rounding and resizing can differ from Pillow, especially for JPEG and transparency.
+- Native preprocessing defaults to a 448-pixel thumbnail edge. For Qwen4 screenshots, set `SLIP_VISION_EDGE=1920` (range 448–1920). WebP requires the Windows WebP codec or an explicit absolute path to a trusted libwebp DLL in `SLIP_VISION_WEBP_DLL`. Codec rounding and resizing can differ from Pillow, especially for JPEG and transparency.
 - To compare native projections against the optional FP32 PyTorch reference below, build the test probe and run it with each original checkpoint. This tests deterministic PNG fixtures before language generation. It does not require the server.
 
 ```powershell
@@ -46,6 +46,25 @@ nvcc -std=c++17 tools/vision_parity.cpp engine/vision_native.obj -lcublas -lole3
 python tools/vision_parity.py engine/parity.exe q4 path/to/qwen4
 python tools/vision_parity.py engine/parity.exe m5 path/to/release
 ```
+
+### Four Qwen4 slots with screenshots
+
+Set these variables in the same shell after building the native Qwen4 binary and setting `SLIP_VISION_WEIGHTS` as shown above. Substitute your actual model directories and pack tag.
+
+```powershell
+$env:ENGINE_CTX = "32768"
+$env:ENGINE_DRAFTER = (Resolve-Path packed-drafter).Path
+$env:ENGINE_LANES = "4"
+$env:ENGINE_MTP = "0"
+$env:ENGINE_TOOLMTP = "0"
+$env:SLIP_VISION_EDGE = "1920"
+$env:SLIP_VISION_CACHE_MIB = "0"
+& engine/native-q4.exe packed-q4 s4 4 8212
+```
+
+The encoder processes one new image at a time. Each conversation has its own projected rows and spatial positions. Image requests bypass drafting and prompt snapshots. Text-only requests can still use DFlash. Reusing a slot for text clears its image layout. At 1920 × 1080 a screenshot consumes 2040 projected rows. The encoder divides attention into query tiles to keep score storage within 256 MiB.
+
+Run `python tools/see_check.py 8212` and `python tools/check_q4_slots.py 8212` from a second shell with Pillow installed.
 
 ### Experimental BF16 linear layers
 

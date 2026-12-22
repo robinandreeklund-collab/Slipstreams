@@ -239,24 +239,29 @@ struct Encoder {
             q.d != k.d || k.d != v.d || k.n != v.n || q.n > 2147483647 / heads)
             throw std::runtime_error("vision: incompatible attention tensors");
         int head_dim = q.d / heads;
-        Tensor scores(heads * q.n, k.n, stream);
+        // Bound the score workspace for screenshots. Each tile still sees all keys.
+        const int tile = (std::min)(q.n, (std::max)(1, (64*1024*1024 / heads) / k.n));
+        Tensor scores(heads * tile, k.n, stream);
         Tensor packed(q.n, q.d, stream);
         Tensor out(q.n, q.d, stream);
         float scale = 1.0f / std::sqrt(float(head_dim)), one = 1.0f, zero = 0.0f;
         // Each score matrix is column-major [keys, queries], contiguous per head.
         // Q, K and V are row-major [tokens, heads * head_dim].
-        check(cublasSgemmStridedBatched(
-            blas, CUBLAS_OP_T, CUBLAS_OP_N, k.n, q.n, head_dim,
-            &scale, k.data(), k.d, head_dim, q.data(), q.d, head_dim,
-            &zero, scores.data(), k.n, static_cast<long long>(k.n) * q.n, heads));
-        softmax_kernel<<<scores.n, 256, 0, stream>>>(scores.data(), k.n);
-        check(cudaGetLastError());
-        // Keep the batched outputs disjoint, then restore interleaved row-major head order.
-        check(cublasSgemmStridedBatched(
-            blas, CUBLAS_OP_N, CUBLAS_OP_N, head_dim, q.n, k.n,
-            &one, v.data(), v.d, head_dim, scores.data(), k.n,
-            static_cast<long long>(k.n) * q.n, &zero, packed.data(), head_dim,
-            static_cast<long long>(q.n) * head_dim, heads));
+        for (int first = 0; first < q.n; first += tile) {
+            const int count = (std::min)(tile, q.n - first);
+            check(cublasSgemmStridedBatched(
+                blas, CUBLAS_OP_T, CUBLAS_OP_N, k.n, count, head_dim,
+                &scale, k.data(), k.d, head_dim, q.data() + first*q.d, q.d, head_dim,
+                &zero, scores.data(), k.n, static_cast<long long>(k.n) * count, heads));
+            softmax_kernel<<<heads * count, 256, 0, stream>>>(scores.data(), k.n);
+            check(cudaGetLastError());
+            // Keep the batched outputs disjoint, then restore interleaved row-major head order.
+            check(cublasSgemmStridedBatched(
+                blas, CUBLAS_OP_N, CUBLAS_OP_N, head_dim, count, k.n,
+                &one, v.data(), v.d, head_dim, scores.data(), k.n,
+                static_cast<long long>(k.n) * count, &zero, packed.data() + first*head_dim, head_dim,
+                static_cast<long long>(q.n) * head_dim, heads));
+        }
         interleave_heads_kernel<<<blocks_for(out.size()), 256, 0, stream>>>(
             out.data(), packed.data(), out.size(), q.n, q.d, head_dim);
         check(cudaGetLastError());

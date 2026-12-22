@@ -183,7 +183,7 @@ See the [profiling notes](https://github.com/robinandreeklund-collab/Slipstreams
 
 ## Image input
 
-Qwen4-35B-A3B and Mistral 5 Nano now have an optional [native CUDA vision build](engine/VISION.md) for Windows. The server can encode images in-process without Python. A PyTorch reference launcher is also available. Attach PNG, JPEG or WebP images in the shared chat or use inline OpenAI-style `image_url` parts. This experimental path needs the original vision weights and one server slot. The ordinary text builds remain text-only. The [Vulkan engine for Radeon](vk/README.md#chat-page-api-and-images) reads images with Qwen4 as well.
+Qwen4-35B-A3B and Mistral 5 Nano now have an optional [native CUDA vision build](engine/VISION.md) for Windows. The server can encode images in-process without Python. A PyTorch reference launcher is also available. Attach PNG, JPEG or WebP images in the shared chat or use inline OpenAI-style `image_url` parts. The native build needs matching vision weights. Qwen4 supports up to four slots with images. Mistral uses one. The ordinary text builds remain text-only. The [Vulkan engine for Radeon](vk/README.md#chat-page-api-and-images) reads images with Qwen4 as well.
 
 ## Build from source
 

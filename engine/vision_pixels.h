@@ -3,6 +3,7 @@
 #include <wincodec.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -236,14 +237,14 @@ inline Image reduce(const Image& im, int fx, int fy) {
     }
     return out;
 }
-inline Image thumbnail(Image im, bool nearest, bool alpha_mode) {
-    if ((std::max)(im.w,im.h)>448) {
+inline Image thumbnail(Image im, bool nearest, bool alpha_mode, int edge) {
+    if ((std::max)(im.w,im.h)>edge) {
         int w=im.w, h=im.h;
         double aspect=double(w)/h;
         if(w>h) {
-            double raw=448/aspect; int lo=int(std::floor(raw)), hi=int(std::ceil(raw));
-            h=(std::max)(1, std::abs(aspect-448./lo)<=std::abs(aspect-448./hi)?lo:hi); w=448;
-        } else { w=(std::max)(1,int(std::ceil(448*aspect-.5))); h=448; }
+            double raw=edge/aspect; int lo=int(std::floor(raw)), hi=int(std::ceil(raw));
+            h=(std::max)(1, std::abs(aspect-double(edge)/lo)<=std::abs(aspect-double(edge)/hi)?lo:hi); w=edge;
+        } else { w=(std::max)(1,int(std::ceil(edge*aspect-.5))); h=edge; }
         if(nearest) {
             Image out{w,h,std::vector<Byte>(size_t(w)*h*4)};
             for(int y=0;y<h;++y) for(int x=0;x<w;++x) {
@@ -319,7 +320,9 @@ inline Pixels pixels(const std::string& uri,bool q4) {
     bool nearest=format==1 && (bytes[25]==3 || (bytes[24]==1 && bytes[25]==0));
     bool alpha_mode=format==1 && (bytes[25]==4 || bytes[25]==6);
     if(format==2) for(size_t i=3;i<im.rgba.size();i+=4) if(im.rgba[i]!=255) { alpha_mode=true; break; }
-    im=thumbnail(std::move(im),nearest,alpha_mode);
+    const char *limit = q4 ? std::getenv("SLIP_VISION_EDGE") : nullptr;
+    const int edge = limit ? std::clamp(std::atoi(limit),448,1920) : 448;
+    im=thumbnail(std::move(im),nearest,alpha_mode,edge);
     const int patch=q4?16:14, stride=2*patch;
     int gh,gw;
     if(q4) {
@@ -330,7 +333,7 @@ inline Pixels pixels(const std::string& uri,bool q4) {
         }
     } else { gh=(im.h+stride-1)/stride; gw=(im.w+stride-1)/stride; }
     const int height=gh*stride,width=gw*stride;
-    check(gh>0 && gw>0 && gh*gw<=1024,"Invalid image token grid");
+    check(gh>0 && gw>0 && gh*gw<=(q4?4096:1024),"Invalid image token grid");
     std::vector<float> rgb;
     if(q4) {
         im=resize(std::move(im),width,height,false);

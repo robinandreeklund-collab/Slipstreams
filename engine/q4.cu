@@ -522,13 +522,15 @@ __global__ void k4_tap(const float *hs, const float *xf, float *dst, int B, int 
 __global__ void k4_begin(const int *ctl, const int *pick, int *tok, int n) { PDL_WAIT(); const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b < n) tok[b] = ctl[b] >= 0 ? ctl[b] : pick[b]; }
 __global__ void k4_advance(int *posd, const int *hold, int n) { PDL_WAIT(); const int b = blockIdx.x * blockDim.x + threadIdx.x; if (b < n && !hold[b]) posd[b] += 1; }   // a held stream (an empty server slot) stays where it is
 #ifdef SLIPSTREAM_VISION
-// A vision request owns the single slot. Physical KV positions remain unchanged.
+// A mixed launch can contain tokens from distinct conversations. Physical KV positions remain unchanged.
 // Each image advances text positions by max(height,width) after spatial merging.
 struct Vision4Grid { int start, h, w, offset; };
 struct Vision4Layout { int count; Vision4Grid grid[4]; };
-__device__ Vision4Layout visual_layout;
-__device__ float visual_rows[1024 * nH];
-__device__ __forceinline__ int visual_index(int pos, int pair, bool row) {
+constexpr int visual_slots = 4, visual_capacity = 4096;
+__device__ Vision4Layout visual_layouts[visual_slots];
+__device__ float visual_rows[visual_slots][visual_capacity * nH];
+__device__ __forceinline__ int visual_index(int slot, int pos, int pair, bool row) {
+    const auto &visual_layout = visual_layouts[slot];
     int delta = 0;
     for (int i = 0; i < visual_layout.count; ++i) {
         const auto g = visual_layout.grid[i];
@@ -547,11 +549,12 @@ __device__ __forceinline__ int visual_index(int pos, int pair, bool row) {
 __global__ void k4_embed(const uint16_t *embed, const int *tok, float *hs, bool h16 = false, const int *position = nullptr, const Col *cc = nullptr) { PDL_WAIT();
     const int b = blockIdx.x; const uint16_t *e = embed + (size_t)tok[b] * nH;
 #ifdef SLIPSTREAM_VISION
-    if (visual_layout.count && (cc ? cc[b].slot >= 0 : position != nullptr)) {
-        int row = visual_index(cc ? cc[b].pos : position[b], 0, true);
+    const int slot = cc ? cc[b].slot : (position ? b : -1);
+    if ((unsigned)slot < visual_slots && visual_layouts[slot].count) {
+        int row = visual_index(slot, cc ? cc[b].pos : position[b], 0, true);
         if (row >= 0) {
             for (int i = threadIdx.x; i < nH; i += blockDim.x)
-                for (int s = 0; s < nHC; ++s) hsp(hs, (size_t)b * K4 + s * nH + i, hsr(visual_rows[row*nH+i]), h16);
+                for (int s = 0; s < nHC; ++s) hsp(hs, (size_t)b * K4 + s * nH + i, hsr(visual_rows[slot][row*nH+i]), h16);
             return;
         }
     }
@@ -1921,7 +1924,7 @@ __global__ void k4_attn_prep(const float *proj, int stride, const float *q_norm,
     if (d < aROT) {                                          // the first aROT values are rotated by the position
         const int j = d < aROT / 2 ? d : d - aROT / 2;
 #ifdef SLIPSTREAM_VISION
-        if (visual_layout.count) rp = visual_index(rp, j, false);
+        if ((unsigned)sb < visual_slots && visual_layouts[sb].count) rp = visual_index(sb, rp, j, false);
 #endif
         const float f = (float)rp * invf[j], c = cosf(f), sn = sinf(f);
         x = d < aROT / 2 ? sv[d] * c - sv[d + aROT / 2] * sn : sv[d] * c + sv[j] * sn;
@@ -1941,7 +1944,7 @@ __global__ void __launch_bounds__(256) k4_attn_prepw(const float *proj, int stri
         const int j = lane + 32 * i;
         int rp = pos;
 #ifdef SLIPSTREAM_VISION
-        if (visual_layout.count) rp = visual_index(pos, j, false);
+        if ((unsigned)sb < visual_slots && visual_layouts[sb].count) rp = visual_index(sb, pos, j, false);
 #endif
         const float f = (float)rp * invf[j]; cs[i] = cosf(f); sn[i] = sinf(f);
     }

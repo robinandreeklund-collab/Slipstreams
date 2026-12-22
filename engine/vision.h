@@ -51,7 +51,7 @@ struct ImageRows {
         return false;
 #endif
     }
-    bool prepare(const JVal &messages, std::vector<int> &ids, bool qwen, bool single, std::string &err) {
+    bool prepare(const JVal &messages, std::vector<int> &ids, bool qwen, bool slots_ok, std::string &err) {
         std::vector<const std::string *> urls;
         size_t total = 0;
         for (const auto &msg : messages.a) {
@@ -60,8 +60,8 @@ struct ImageRows {
             for (const auto &part : c->a) {
                 const auto *type = part.get("type");
                 if (!type || (type->s != "image_url" && type->s != "image")) continue;
-                if (!single || !enabled(qwen ? "q4" : "m5")) {
-                    err = "Images require a configured vision encoder and one server slot"; return false;
+                if (!slots_ok || !enabled(qwen ? "q4" : "m5")) {
+                    err = "Images require a configured vision encoder and a supported slot count"; return false;
                 }
                 const auto *role = msg.get("role"), *url = part.get("image_url");
                 if (url && url->t == JVal::Obj) url = url->get("url");
@@ -107,7 +107,7 @@ struct ImageRows {
                 if (!transfer(rows.data() + (size_t)offset*dim, (size_t)h*w*dim*sizeof(float), false)) return false;
             }
             const int h = (int)header[0], w = (int)header[1];
-            if (offset + h*w > 1024) { err = "Too many image tokens. Use smaller images."; return false; }
+            if (offset + h*w > (qwen ? 4096 : 1024)) { err = "Too many image tokens. Use smaller images."; return false; }
             grids.push_back({(int)out.size(), h, w, offset});
             for (int y = 0; y < h; ++y) {
                 out.insert(out.end(), w, pad);

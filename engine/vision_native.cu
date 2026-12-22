@@ -1,4 +1,4 @@
-// Optional in-process image encoder for the Windows single-slot servers.
+// Optional in-process image encoder for the Windows servers.
 #define NOMINMAX
 #include <windows.h>
 #include <fstream>
@@ -151,7 +151,7 @@ struct Model {
         }
         auto p = pixels(uri,q4);
         int dim = q4 ? 1536 : 588;
-        if (p.gh <= 0 || p.gw <= 0 || p.gh > 1024 / p.gw ||
+        if (p.gh <= 0 || p.gw <= 0 || p.gh > (q4 ? 4096 : 1024) / p.gw ||
             p.patches.size()!=size_t(4*p.gh*p.gw*dim)) throw runtime_error("invalid pixel grid");
         Tensor input(4*p.gh*p.gw,dim,engine.stream);
         check(cudaMemcpyAsync(input.data(),p.patches.data(),input.size()*4,cudaMemcpyHostToDevice,engine.stream));

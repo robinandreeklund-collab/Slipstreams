@@ -196,6 +196,12 @@ struct Server4 {
     }
     bool toolmtp = !getenv("ENGINE_TOOLMTP") || atoi(getenv("ENGINE_TOOLMTP")), mtp_all = false, smtp = false;
     static bool has_tools(const Job &j) { return j.tools.t == JVal::Arr && !j.tools.a.empty(); }
+#ifdef SLIPSTREAM_VISION
+    bool visual_active[q4::visual_slots] = {};
+    bool vision_slots() const { return Bmax <= q4::visual_slots; }
+#else
+    bool vision_slots() const { return false; }
+#endif
     bool wants_mtp(const Job &j) const { return j.images.empty() && mtping && (mtp_all || has_tools(j)); }
     // Several requests that draft together (ENGINE_LANES of them, 0: only one alone does); see lane_round.
     int NLANE = getenv("ENGINE_LANES") ? std::min(std::max(atoi(getenv("ENGINE_LANES")), 0), (int)q4::dNL) : q4::dNL, LC = 0; std::vector<int> lcols[3], lheads[3], lwide, lfew; std::map<int, cudaGraphExec_t> lgraphs;
@@ -1262,18 +1268,6 @@ struct Server4 {
             if (j->cancelled) continue;
             const bool need = e.each < ctx && big(*j), others = e.each < ctx && !need && run + (slots[0].run ? 0 : 1) < Bmax;   // others: one of them is free, and the long slot is left for who needs it
             const std::vector<int> &p = j->prompt; const bool whole = CH && (int)p.size() < ctx && j->images.empty();
-#ifdef SLIPSTREAM_VISION
-            // Image prompts may use mixed prefill but never text-only drafts or snapshots.
-            if (Bmax == 1 && ImageRows::enabled("q4")) {
-                q4::Vision4Layout layout = {};
-                for (const auto &g : j->images.grids)
-                    layout.grid[layout.count++] = {g.start, g.h, g.w, g.offset};
-                if (layout.count) CK(cudaMemcpyToSymbolAsync(q4::visual_rows, j->images.rows.data(),
-                    j->images.rows.size()*sizeof(float), 0, cudaMemcpyHostToDevice, e.s));
-                CK(cudaMemcpyToSymbolAsync(q4::visual_layout, &layout, sizeof layout, 0, cudaMemcpyHostToDevice, e.s));
-                CK(cudaStreamSynchronize(e.s));
-            }
-#endif
             const Keep4 *from = nullptr;
             for (int i = 0; i < Bmax; ++i) {
                 if (slots[i].run || (need && i)) continue;
@@ -1291,6 +1285,19 @@ struct Server4 {
             }
             const bool again = b >= 0;
             if (b < 0) { b = drafting ? old : low; keeps[b].ok = false; }   // one with nothing kept, or kept the longest ago; without the drafter the lowest, for the narrowest step
+#ifdef SLIPSTREAM_VISION
+            // Image prompts may use mixed prefill but never text-only drafts or snapshots.
+            if (Bmax <= q4::visual_slots && (visual_active[b] || !j->images.empty())) {
+                q4::Vision4Layout layout = {};
+                for (const auto &g : j->images.grids)
+                    layout.grid[layout.count++] = {g.start, g.h, g.w, g.offset};
+                if (layout.count) CK(cudaMemcpyToSymbolAsync(q4::visual_rows, j->images.rows.data(),
+                    j->images.rows.size()*sizeof(float), size_t(b)*sizeof(q4::visual_rows[0]), cudaMemcpyHostToDevice, e.s));
+                CK(cudaMemcpyToSymbolAsync(q4::visual_layouts, &layout, sizeof layout, b*sizeof layout, cudaMemcpyHostToDevice, e.s));
+                CK(cudaStreamSynchronize(e.s));
+                visual_active[b] = layout.count != 0;
+            }
+#endif
             auto r = std::make_shared<Run4>(); r->job = j; r->slot = b; r->t0 = clk::now(); j->taken = r->t0;
             // A chat reply starts as reasoning when the prompt ends inside an open think block.
             if (j->chat) { r->phase = !j->prefix.empty() && j->prefix.back() != TC ? 0 : 1; r->thought = r->phase == 1; } else r->started[1] = true;
@@ -1540,7 +1547,7 @@ int main(int argc, char **argv) {
         if (old) habit = job.echo; else job.echo = habit;
         if (pt && pt->t == JVal::Bool && !pt->b) job.echo = false;
         job.prompt = cq.ids;
-        if (!job.images.prepare(*m, job.prompt, true, sv.Bmax == 1, err)) return false;
+        if (!job.images.prepare(*m, job.prompt, true, sv.vision_slots(), err)) return false;
         if (const JVal *tl = j.get("tools")) job.tools = *tl;
         const int TO = sv.tok.encode("<think>")[0];
         job.prefix.push_back(TO); if (eff == "off") job.prefix.push_back(sv.TC);
@@ -1566,7 +1573,7 @@ int main(int argc, char **argv) {
                  MODEL, tag.c_str(), q4::nH, q4::nL, q4::nV, sv.ctx, slots, sv.drafting || sv.mtping ? "true" : "false",
                  pr.name, pr.multiProcessorCount, pr.totalGlobalMem / 1073741824.0);
         net.info = b;
-        if (sv.Bmax == 1 && ImageRows::enabled("q4")) net.info.insert(net.info.size()-1, ",\"vision\":true");
+        if (sv.vision_slots() && ImageRows::enabled("q4")) net.info.insert(net.info.size()-1, ",\"vision\":true");
     }
     if (!net.open(port)) { fprintf(stderr, "cannot listen on 127.0.0.1:%d (error %d)\n", port, WSAGetLastError()); return 1; }
     fprintf(stderr, "[serve] listening on http://127.0.0.1:%d/ (the interface) and /v1 (the API)\n", port);
