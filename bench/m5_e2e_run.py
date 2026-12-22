@@ -32,7 +32,7 @@ def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
     cache_loan=variant in ('extraloan','matchedextraloan')
-    depth_pair = variant in ('matcheddepth13','matcheddepth12','matchedgate','matchedfp8three')
+    depth_pair = variant in ('matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedhistorychat')
     combined_chat=depth_pair or variant in ('matchedslotchat','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8','matchedblocks','matchedblocksfixed')
     if combined_chat:
         if (depth_pair or variant in ('matchedslotchat','matchedforkslot','matchedforkdepth','matchedforkgate','matchedforkfp8')) and mode.removesuffix('rev')!='widelimit':
@@ -225,7 +225,11 @@ def main():
                         environment.pop('M5_PROFILE')
                         enabled = label.startswith('16-') if depth_pair else label=='16-b'
                         environment['M5_DECODE_BONUS']='116' if enabled else '0'
-                        if variant=='matchedfp8three':
+                        if variant=='matchedhistorychat':
+                            environment['M5_VISIBLE_GATE']='1'
+                            if label=='16-b':
+                                environment['M5_DECODE_BONUS']='232'
+                        elif variant=='matchedfp8three':
                             environment['M5_VISIBLE_GATE']='1'
                             if label.endswith('-b'):
                                 flags.append('--fp8-three')

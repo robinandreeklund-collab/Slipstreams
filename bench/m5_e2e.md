@@ -2128,3 +2128,34 @@ Totaltiden sjönk med 483 respektive 374 ms i de två ordningarna,
 gav 41,723 mot 41,709 s och 30 329 MiB som mest i båda armarna.
 Detta är samma frågefamilj som i den tidigare simuleringen.
 Behåll historiken som tillval tills oberoende samtal har testats.
+
+### Experthistorik med MTP-väljaren i chatt, 22 december 17.43
+
+`-VramVariant matchedHistoryChat` med `widelimit` och `widelimitrev`.
+Samma experimentbygge utan spårning i båda armarna och
+`M5_VISIBLE_GATE=1` i båda. Vid 16 GB jämförs träffräknare 116 i A
+med historik 232 i B. Full budget kör LRU i båda som kontroll.
+Orderchatten gav 88/88 matchande signaturer inklusive uppvärmning.
+20 mätta svar per arm och profil.
+
+| Orderchatt A → B | 16 GB | Full budget, kontroll |
+| --- | ---: | ---: |
+| Tid för alla svar, s | 48,650 → 47,612 | 28,215 → 28,199 |
+| Första text, ms | 1 111 → 1 109 | 670 → 671 |
+| Token/s efter första text, utan EOS | 135,95 → 141,22 | 242,37 → 243,19 |
+| Synliga tecken/s inklusive väntan | 148,33 → 151,56 | 255,75 → 255,89 |
+| Topp inklusive skrivbord, MiB | 15 369 → 15 376 | 30 251 → 30 252 |
+
+Vid 16 GB minskade totaltiden med 2,1 % och båda ordningarna vann tid.
+Båda armarna använde tre positioner i 1 117 rundor. Tabell- och
+JSON-svaren stod för 782 av totalt 1 038 ms i tidsvinst.
+
+Separat lokal kontroll med tidigare prosa- och Python-samtal.
+Första ordningens summering använde först orderchattens prefixregel.
+Efter återställning av den tidigare referenskontrollen granskades samma
+rådata på nytt. Enda ändringen mellan körskriptens kontrollsummor var
+valideringen av frågehash, frågelängd och cachat prefix. Båda
+ordningarna matchade tidigare referens i 88/88 anrop. Vid 16 GB gick
+totaltiden från 87,09 till 86,48 s och första text från 3 527 till
+3 512 ms. Kontrollarmarna med oförändrad full budget skilde mer
+(47,49 mot 46,63 s). Ingen säker vinst för prosa eller Python.
