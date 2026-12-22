@@ -1,0 +1,30 @@
+[
+  [
+    "warm",
+    "Give two words for winter."
+  ],
+  [
+    "short-sv",
+    "På vilken veckodag har butiken stängt enligt skylten? Skylten säger öppet måndag till lördag. Svara bara med veckodagen."
+  ],
+  [
+    "short-en",
+    "A courier left a green envelope at reception and a white one in the mailbox. Which color envelope was left at reception? Answer with only the color."
+  ],
+  [
+    "code-python",
+    "Write one Python function named unique_ids(rows) returning a list of the first occurrence of each integer id from a list of dictionaries. Skip missing ids. Keep input order. Return only code, no markdown."
+  ],
+  [
+    "code-js",
+    "Write a JavaScript function countByTeam(players) that returns a Map of team names to counts. Ignore players without a team. Give only the function, no examples or commentary."
+  ],
+  [
+    "data-json",
+    "Extract the following inventory as a JSON array with keys sku, units and zone in that order. One object per item in the original order. No explanation. B17 has 3 units in west. K92 has 8 units in east. X03 has 0 units in south."
+  ],
+  [
+    "data-csv",
+    "Convert to CSV with columns name,city,day. Hugo goes to Lima on Friday. Lena goes to Oslo on Monday. Omar goes to Bern on Tuesday. Output just the header and the three rows in input order."
+  ]
+]

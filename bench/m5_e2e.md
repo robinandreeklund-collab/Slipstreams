@@ -551,3 +551,24 @@ Testbygge med `-DM5_REUSE_EXPERIMENT -DM5_TRACE_DECODE`. Kör `bench/m5_e2e_run.
 | 16 GB | 348 | 100,3 | 993,8 | 10777 | 11878 | 15257 | 1769 / 5,91 |
 
 Vid 16 GB kom synlig text tidigare i 4/4 par och första data i snitt 6 ms senare. Hämtningarna sjönk från 407611 till 386135. Med full budget sjönk de från 59749 till 58301 utan stabil tidsvinst. Adaptiv MTP valde olika pauser. Båda armarna använde experimentbygget och samma frågor som användes när bonusen valdes. Behåll standarden och testa på oberoende uppgifter samt mot vanligt bygge före införande.
+
+### Expertbonus på oberoende uppgifter
+
+Kör `-Mode bonusmix` och `-Mode bonusmixrev` med `-Reference` för den vanliga serverbinären och `-Binary` för testbygget från föregående avsnitt. B använder bonus 348. [Sex nya frågor](measurements/m5-2026-12-21/codex-longtail/bonus-holdout.json) per arm i två ordningar. Inga återanvända prompttoken. [56/56 identiska signaturer](measurements/m5-2026-12-21/codex-longtail/bonus-mix.json) inklusive uppvärmning. 48/48 övriga svar nådde naturligt stopp. Ett tidigare försök avbröts efter två anrop då en kontroll av promptlängd för ett annat test aktiverades. Det ingår inte i resultaten.
+
+| RTX 5090 | Bygge | Token/s | Första data ms | Synlig ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---|
+| Full | Standard | 188,4 | 256,8 | 847,7 | 1019,2 | 30170 | 6438 / 21,52 |
+| Full | Bonus | 183,2 | 256,5 | 864,5 | 1045,4 | 30163 | 6438 / 21,52 |
+| 16 GB | Standard | 95,2 | 548,4 | 1698,1 | 2038,4 | 15282 | 1769 / 5,91 |
+| 16 GB | Bonus | 95,3 | 547,2 | 1714,3 | 2060,3 | 15283 | 1769 / 5,91 |
+
+Medel per anrop utan uppvärmning och högsta observerade minne. Total svarstid i ms för standard → bonus.
+
+| Uppgift | Full | 16 GB |
+|---|---:|---:|
+| Kort svar på svenska och engelska | 317,9 → 320,7 | 714,2 → 716,9 |
+| Python och JavaScript | 1962,5 → 2036,6 | 3868,0 → 3944,9 |
+| JSON och CSV | 777,2 → 778,9 | 1533,0 → 1519,2 |
+
+Vid 16 GB minskade hämtningarna från 167998 till 161086. Python-svaret på 530 token tog 299 rundor i båda referenserna mot 327 och 400 med bonus. Varje runda gick snabbare men det räckte inte för att minska svarstiden. Behåll standarden. Jämför fast utkastlängd med samma kopieringsinställningar för att isolera effekten på verifieringen.

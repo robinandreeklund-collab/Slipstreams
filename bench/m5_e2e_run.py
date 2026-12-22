@@ -44,12 +44,14 @@ def main():
     medium = mode if mode in ('tailmedium','tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus') else None
     if mode in ('tailreplay','tailbonuscheck'): medium='taillayers'
     if mode in ('tailpauserev','tailcostrev','tailbonusrev'): medium=mode[:-3]
+    mixed = mode in ('bonusmix','bonusmixrev')
+    if mixed: medium='bonusmix'
     chat75 = mode == 'tailchat75'
     tail = sweep or fixed or adaptive or chat75 or long75 or medium or mode == 'tailvisible'
     dual_profile = tail or mode == 'vram'
     if dual_profile: vram=runpy.run_path('bench/m5_vram.py')
     labels={'vram':['full-a','16-a','16-b','full-b'],'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}['vram' if dual_profile else mode]
-    if mode in ('tailvalidate','tailswitchauto','tail512','tailpauserev','tailcostrev','tailbonusrev'): labels.reverse()
+    if mode in ('tailvalidate','tailswitchauto','tail512','tailpauserev','tailcostrev','tailbonusrev','bonusmixrev'): labels.reverse()
     if mode=='browser': ui['fixture'](ROOT,SOURCE)
     shutil.copyfile(SOURCE.parent/'ref/use.bin',ROOT/'use.bin')
     paths=[binary,ROOT/'use.bin',Path('ui/app.js'),Path('bench/m5_e2e.py'),Path('bench/m5_browser.py'),Path('bench/m5_e2e_run.py')]
@@ -63,6 +65,10 @@ def main():
     meta=dict(mode=mode,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
               gpu=subprocess.check_output(['nvidia-smi','--query-gpu=name,driver_version','--format=csv,noheader'],text=True).strip())
+    if mixed:
+        meta['reference_sha256']=hashlib.sha256(reference.read_bytes()).hexdigest()
+        if meta['reference_sha256']==meta['sha256'][binary.name]:
+            raise ValueError('Expected distinct standard and experiment builds')
     if adaptive:
         vram['check_fixed_reference'](reference, meta)
         meta['fixed_run'] = reference.name
@@ -116,7 +122,7 @@ def main():
             limit=16384 if label.startswith('16-') else 31300
             environment,flags=vram['settings'](total,limit)
             cache_args=[]
-            if mode in ('tailbonuscheck','tailbonus','tailbonusrev') and label.endswith('-b'):
+            if (mixed or mode in ('tailbonuscheck','tailbonus','tailbonusrev')) and label.endswith('-b'):
                 environment['M5_DECODE_BONUS']='348'
             if mode in ('tailreplay','tailbonuscheck') and label.endswith('-b'):
                 environment['M5_TRACE_DECODE_PATH']=str((ROOT/label).resolve())
@@ -127,7 +133,8 @@ def main():
         environment['M5_UI_DIR']=str((ROOT/'ui' if mode=='browser' else Path('ui')).resolve())
         with (ROOT / f'{label}.stdout').open('w') as stdout, (ROOT / f'{label}.stderr').open('w') as stderr:
             launched=time.perf_counter()
-            server = subprocess.Popen([str(binary), str(PACK), str(PORT), '--expert-use', str(ROOT/'use.bin'), '--use-fixed', '--spec', *cache_args, *flags], env=environment, stdout=stdout, stderr=stderr)
+            server_binary = reference if mixed and label.endswith('-a') else binary
+            server = subprocess.Popen([str(server_binary), str(PACK), str(PORT), '--expert-use', str(ROOT/'use.bin'), '--use-fixed', '--spec', *cache_args, *flags], env=environment, stdout=stdout, stderr=stderr)
             def watch():
                 try:
                     with (ROOT / f'{label}.memory.csv').open('w') as log:

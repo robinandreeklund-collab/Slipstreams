@@ -10,6 +10,8 @@ TAIL_QUESTIONS = Path(__file__).parent / 'measurements/m5-2026-12-21/codex-longt
 
 
 def tail_questions(short, medium=False):
+    if medium == 'bonusmix':
+        return TAIL_QUESTIONS.with_name('bonus-holdout.json')
     if medium:
         return TAIL_QUESTIONS.with_name('medium-answers.json')
     return TAIL_QUESTIONS.with_name('short-answers.json') if short else TAIL_QUESTIONS
@@ -53,7 +55,7 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, cha
         flags.extend(['--spec-fixed', '1'])
     if fixed or adaptive:
         flags.extend(['--copy-min', '0'])
-    if chat75 == 'tailbonus':
+    if chat75 in ('tailbonus','bonusmix'):
         return ['--expert-cache-gb', tail_budget(label)]
     if chat75 == 'taillayers':
         if label.endswith('-b'):
@@ -103,6 +105,7 @@ def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False
     if long75: title = 'Chatt 512'
     if medium: title = 'Chatt 100 ord'
     if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus'): title = 'MTP till synlig text'
+    if medium == 'bonusmix': title = 'Expertbonus nya uppgifter'
     if medium == 'tailbonus': title = 'Expertbonus 348'
     if medium == 'taillayers': title = 'Expertcache per lager'
     if medium == 'tailfork': title = 'Experttid'
@@ -113,23 +116,23 @@ def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False
         if (root.parent/'codex-chat'/'interactive.flag').exists():
             raise RuntimeError('Chat reserved')
         r = api['request'](dict(messages=[dict(role='user', content=prompt)],
-                                reasoning_effort='low', max_tokens=32 if name=='warm' else (512 if long75 else 1536 if medium else 4096)))
+                                reasoning_effort='low', max_tokens=32 if name=='warm' else (2048 if medium=='bonusmix' else 512 if long75 else 1536 if medium else 4096)))
         with (root/(label+'.jsonl')).open('a') as log:
             print(json.dumps(dict(r, case=name)), file=log)
         u = r['usage']
         print(f"Fas 3/5 {title} | Steg 3/4 HTTP {labels.index(label)*len(cases)+i}/{len(labels)*len(cases)}"
               f" | {label} {name} {u['completion_tokens']} token {u['tokens_per_second']} tok/s"
               f" first={r['first']:.1f} ms text={r['first_visible']} stop={r['finish']}", flush=True)
-        check_tail(r, name, fixed or adaptive or chat75)
+        check_tail(r, name, fixed or adaptive or chat75, medium != "bonusmix")
 
 
-def check_tail(r, name, short=False):
+def check_tail(r, name, short=False, grouped=True):
     u = r['usage']
     n = u['prompt_tokens']
     if short and name != 'warm' and n != FIXED_LENGTHS[name]:
         raise ValueError(f'{name} prompt length changed')
     expected = 128 if name.endswith('edit') else 0
-    if name != 'warm' and not (193 <= n <= 255 and n % 2):
+    if grouped and name != 'warm' and not (193 <= n <= 255 and n % 2):
         raise ValueError(f'{name} does not exercise tail grouping')
     if u['prompt_tokens_details']['cached_tokens'] != expected:
         raise ValueError(f'{name} unexpected prefix length')
@@ -243,7 +246,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             flag = '--short-tail-75' if chat75 or long75 or medium or edge == 'tailswitch' else '--short-tail'
-            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus') else []):
+            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix') else []):
                 raise ValueError('Unexpected tail flag')
             if medium=='tailcost' and arm['flags'].count('--mtp-full-cost') != int(label.endswith('-b')):
                 raise ValueError('Unexpected MTP history cost flag')
@@ -260,7 +263,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     check_width(r, width)
             else:
                 for r in results:
-                    check_tail(r, r['case'], chat75 or fixed or baseline is not None)
+                    check_tail(r, r['case'], chat75 or fixed or baseline is not None, medium != 'bonusmix')
         elif len(results)!=5 or {r['case'] for r in results}!={'warm','conv','prose','struct','32k'}: raise ValueError('Missing case')
         for r in results:
             e=events[r['id']]
@@ -281,8 +284,10 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     raise ValueError('Inconsistent counters at visible boundary')
                 out[-1].update(boundary=mid, rounds=e['rounds'], fetch_bytes=e['fetch']['fetch_bytes'],
                                visible_engine_ms=e['emitted'][mid['token']-1])
-            if medium in ('taillayers','tailbonus'):
-                active = medium == 'tailbonus' or json.loads((root/'manifest.json').read_text())['mode']=='tailbonuscheck'
+            if medium == 'bonusmix':
+                out[-1].update(rounds=e['rounds'],fetch_bytes=e['fetch']['fetch_bytes'])
+            if medium in ('taillayers','tailbonus','bonusmix'):
+                active = medium in ('tailbonus','bonusmix') or json.loads((root/'manifest.json').read_text())['mode']=='tailbonuscheck'
                 bonus = re.findall(r'\[serve\] '+re.escape(r['id'])+r': decode-bonus (\d+)',log)
                 if bonus != (['348'] if active and label.endswith('-b') else []):
                     raise ValueError('Unexpected GPU reuse bonus')
