@@ -2,7 +2,52 @@
 
 This experimental Windows path runs the original vision transformer and projector alongside the packed CUDA language engine. It answers questions about still images. It does not generate images. No external model service is used.
 
-## Build and launch
+## Native CUDA build on Windows
+
+The native path requires the matching original BF16 checkpoint shards, their safetensors index and the packed language model. It runs in the server process without Python, PyTorch or a separate encoder service. It uses Windows Imaging Component (WIC), cuBLAS and the CUDA runtime. Use a Visual Studio developer PowerShell with NVCC and the CUDA DLLs on PATH. The examples target an RTX 5090. Run one server at a time with a single slot.
+
+Compile the shared encoder once from the repository root.
+
+```powershell
+nvcc -std=c++17 -arch=sm_120 -O3 -c engine/vision_native.cu -o engine/vision_native.obj
+$vision = @("-DSLIPSTREAM_VISION", "-DSLIPSTREAM_NATIVE_VISION", "engine/vision_native.obj", "-lcublas", "-lole32", "-lwindowscodecs", "-lws2_32")
+$env:ENGINE_CTX = "4096"
+$env:SLIP_VISION_CACHE_MIB = "0"
+```
+
+For Qwen4-35B-A3B, substitute the actual tag of the text pack.
+
+```powershell
+$dims = (Get-Content packed-q4/dims.txt -TotalCount 1) -split '\s+'
+$draftDims = (Get-Content packed-drafter/dims.txt -TotalCount 1) -split '\s+'
+nvcc -O3 -std=c++17 -arch=sm_120 @dims @draftDims -I engine -o engine/native-q4.exe engine/serve_q4.cu @vision
+$env:SLIP_VISION_WEIGHTS = (Resolve-Path path/to/qwen4).Path
+& engine/native-q4.exe packed-q4 t4 1 8212
+```
+
+For Mistral 5 Nano, start with a small expert cache if memory is constrained.
+
+```powershell
+$dims = (Get-Content packed-m5/m5-dims.txt -TotalCount 1) -split '\s+'
+nvcc -O3 -std=c++17 -gencode "arch=compute_120a,code=sm_120a" -fmad=false -DM5_FLOAT_SUMS @dims -I engine -o engine/native-m5.exe engine/serve_m5.cu @vision
+$env:SLIP_VISION_WEIGHTS = (Resolve-Path path/to/release).Path
+$env:M5_UI_DIR = (Resolve-Path ui).Path
+& engine/native-m5.exe packed-m5 8213 --use-fixed --spec --expert-cache-gb 4.5
+```
+
+- Vision initializes on the first image. Set `SLIP_VISION_WEIGHTS` to a trusted local checkpoint directory before launch. The fixed architectures match the two checkpoints above. An incompatible checkpoint can fail on the first request.
+- The default streams BF16 tensors from memory-mapped shards and computes in FP32. Set `SLIP_VISION_CACHE_MIB=4096` before launch to reuse up to 4096 MiB of BF16 weights on the GPU. This budget excludes activations, cuBLAS, CUDA allocator overhead and the language engine. Leave headroom. It does not impose a total VRAM cap.
+- The native encoder keeps the four most recent inline image strings and projected rows in host memory for chat history. Set `SLIP_VISION_NO_CACHE=1` to disable this independently of the GPU weight cache.
+- Native preprocessing uses a fixed 448-pixel thumbnail edge. WebP requires the Windows WebP codec or an explicit absolute path to a trusted libwebp DLL in `SLIP_VISION_WEBP_DLL`. Codec rounding and resizing can differ from Pillow, especially for JPEG and transparency.
+- To compare native projections against the optional FP32 PyTorch reference below, build the test probe and run it with each original checkpoint. This tests deterministic PNG fixtures before language generation. It does not require the server.
+
+```powershell
+nvcc -std=c++17 tools/vision_parity.cpp engine/vision_native.obj -lcublas -lole32 -lwindowscodecs -o engine/parity.exe
+python tools/vision_parity.py engine/parity.exe q4 path/to/qwen4
+python tools/vision_parity.py engine/parity.exe m5 path/to/release
+```
+
+## Optional Python reference build and launch
 
 Follow the [text build instructions](../README.md#build-from-source) to prepare the packs. Keep the matching original checkpoints including the model index, configuration, processor files and visual shards. A text pack alone cannot process images.
 
@@ -55,8 +100,31 @@ with urllib.request.urlopen(req, timeout=120) as response:
 ```
 
 - Up to four images including previous turns, 4 MiB each, 12 MiB total, 16 million pixels per image, at most 32:1 aspect ratio. Remote URLs, local paths and animations are rejected. The separate managed MCP endpoint has its own smaller request limit.
-- Inputs are thumbnailed to a maximum edge of 448 pixels before model preprocessing. Adjust with `--edge` (224–896). The total limit is 1024 projected rows plus the normal context limit. Small details can be lost when resizing.
-- Text-only prefix caches and drafting are bypassed for image requests. The encoder retains up to four projected results in memory by content hash. Use `--no-cache` to disable this. No image bytes are written by the encoder. Encoding is synchronous on the server's request path and can delay other clients. This mode is intended for one trusted local user.
+- Inputs are thumbnailed to a maximum edge of 448 pixels before model preprocessing. In the Python launcher, adjust with `--edge` (224–896). The total limit is 1024 projected rows plus the normal context limit. Small details can be lost when resizing.
+- Text-only prefix caches and drafting are bypassed for image requests. The Python encoder retains up to four projected results in memory by content hash. Use `--no-cache` to disable this. No image bytes are written by the encoder. Encoding is synchronous on the server's request path and can delay other clients. This mode is intended for one trusted local user.
 - Run `python tools/vision_check.py 8212 --ocr` or substitute the Mistral port. The optional digits check uses the Windows Arial font. Run `python -m unittest discover -s ui -p test_vision_chat.py` for an independent Chrome UI test with a simulated engine.
 
 The GPU smoke suite on one RTX 5090 verified solid colors, square-canvas shapes, ordered pairs, two large printed numbers, streaming and a follow-up, text before and after images, and invalid input handling on both models. An earlier Qwen4 test identified a circle on a rectangular canvas as an oval. These small fixtures do not establish general OCR, document or photo accuracy.
+
+## Local validation on one RTX 5090
+
+For each family, four PNG fixtures (solid, patterned, transparent 32:1 and portrait) were compared with the FP32 PyTorch reference. Maximum relative L2 error was 0.000013 for Qwen4 and 0.000047 for Mistral. The ordinary Python CUDA launcher uses BF16 and its outputs can differ more. These checks cover projections, not generated answer equivalence.
+
+The encoder-only benchmark decoded a 448 by 336 patterned PNG three times with projected-result reuse disabled after a separate warm-up image. Median wall time in milliseconds includes preprocessing and returning host rows. The CUDA path uses FP32 arithmetic with BF16 checkpoint weights. The Python baseline uses its usual CUDA precision.
+
+| Encoder | Python CUDA | Native streaming weights | Native 4096 MiB weight budget |
+| --- | ---: | ---: | ---: |
+| Qwen4 | 409 | 76 | 25 |
+| Mistral 5 Nano | 1272 | 241 | 69 |
+
+The HTTP test used a single local slot, context 4096, Qwen4 with DFlash configured for text, and Mistral with fixed weights and speculation configured for text. Image requests bypass drafting. Each configuration ran the same `vision_check.py --ocr` sequence once. The warm median covers the seven non-streaming image questions after the first image, including a two-image request. Times include complete responses. Peak sampled GPU usage includes the desktop and other applications. These are small, sequential smoke runs with different server starts, not throughput or tail-latency estimates.
+
+| Configuration | First valid image (ms) | Warm median (ms) | Sampled peak (MiB) |
+| --- | ---: | ---: | ---: |
+| Qwen4 Python | 1092 | 822 | 25181 |
+| Qwen4 native, 4096 MiB vision budget | 695 | 380 | 25633 |
+| Mistral Python, 14 GB experts | 2887 | 2036 | 22241 |
+| Mistral native, 14 GB experts, 4096 MiB vision budget | 2013 | 694 | 25371 |
+| Mistral native, 4.5 GB experts, streamed vision weights | 2249 | 1063 | 12769 |
+
+The smaller Mistral profile was monitored against 16384 MiB on the same RTX 5090. It has not been validated on a physical 16 GB device. The tested Qwen4 language pack exceeds that budget.

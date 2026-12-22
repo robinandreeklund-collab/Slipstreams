@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import sys
+import time
 from PIL import Image, ImageDraw, ImageFont
 
 
@@ -44,13 +45,15 @@ def check(port, ocr=False):
     def ask(images, text, expected=200):
         parts = [dict(type="image_url", image_url=dict(url=u)) for u in images]
         parts.append(dict(type="text", text=text))
+        started = time.perf_counter()
         reply = request("/v1/chat/completions",
                         dict(messages=[dict(role="user", content=parts)], max_tokens=384,
                              temperature=0, reasoning_effort="low"), expected)
         if expected != 200:
             return
         answer = reply["choices"][0]["message"]["content"].strip().lower()
-        print(reply["usage"]["prompt_tokens"], "tokens:", answer[:120], flush=True)
+        print(reply["usage"]["prompt_tokens"], "tokens:", answer[:120],
+              f"({1000*(time.perf_counter()-started):.1f} ms HTTP)", flush=True)
         return answer
     for bad in ["https://example.invalid/x.png", "data:image/png;base64,ABCD"]:
         ask([bad], "test", 400)

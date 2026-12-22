@@ -1,9 +1,13 @@
-// Optional local vision bridge. Only the server network thread uses these
-// inherited anonymous pipes. No client-supplied filenames, commands or URLs.
+// Optional in-process CUDA encoder or inherited pipes to the reference launcher.
+// No client-supplied filenames, commands or external URLs.
 #pragma once
 #include <cmath>
 #ifdef SLIPSTREAM_VISION
 #include <windows.h>
+#ifdef SLIPSTREAM_NATIVE_VISION
+bool native_image(const char *path, bool qwen, const std::string &uri,
+                  uint32_t *header, std::vector<float> &rows) noexcept;
+#endif
 #endif
 
 struct ImageRows {
@@ -37,6 +41,10 @@ struct ImageRows {
 #endif
     static bool enabled(const char *model) {
 #ifdef SLIPSTREAM_VISION
+#ifdef SLIPSTREAM_NATIVE_VISION
+        const char *path = getenv("SLIP_VISION_WEIGHTS");
+        if (path && *path) return true;
+#endif
         const char *m = getenv("SLIP_VISION_MODEL");
         return m && !strcmp(m, model) && pipe("SLIP_VISION_WRITE") && pipe("SLIP_VISION_READ");
 #else
@@ -53,7 +61,7 @@ struct ImageRows {
                 const auto *type = part.get("type");
                 if (!type || (type->s != "image_url" && type->s != "image")) continue;
                 if (!single || !enabled(qwen ? "q4" : "m5")) {
-                    err = "Images require the vision launcher and one server slot"; return false;
+                    err = "Images require a configured vision encoder and one server slot"; return false;
                 }
                 const auto *role = msg.get("role"), *url = part.get("image_url");
                 if (url && url->t == JVal::Obj) url = url->get("url");
@@ -79,14 +87,26 @@ struct ImageRows {
             const auto &uri = *urls[grids.size()];
             uint32_t len = (uint32_t)uri.size(), header[2] = {};
             err = "Local image encoder unavailable";
-            if (!transfer(&len, sizeof len, true) || !transfer((void *)uri.data(), len, true) ||
-                !transfer(header, sizeof header, false)) return false;
-            if (!header[0] || header[0] > 1024 || !header[1] || header[1] > 1024 || header[0]*header[1] > 1024) {
-                err = "Invalid image or encoder failure. Use a single-frame PNG, JPEG or WebP."; return false;
+            const int offset = (int)(rows.size()/dim);
+#ifdef SLIPSTREAM_NATIVE_VISION
+            const char *path = getenv("SLIP_VISION_WEIGHTS");
+            if (path && *path) {
+                if (!native_image(path, qwen, uri, header, rows)) {
+                    err = "Invalid image or native encoder failure. Check the server log."; return false;
+                }
+            } else
+#endif
+            {
+                if (!transfer(&len, sizeof len, true) || !transfer((void *)uri.data(), len, true) ||
+                    !transfer(header, sizeof header, false)) return false;
+                if (!header[0] || header[0] > 1024 || !header[1] || header[1] > 1024 || header[0]*header[1] > 1024) {
+                    err = "Invalid image or encoder failure. Use a single-frame PNG, JPEG or WebP."; return false;
+                }
+                const int h = (int)header[0], w = (int)header[1];
+                rows.resize(rows.size() + h*w*dim);
+                if (!transfer(rows.data() + (size_t)offset*dim, (size_t)h*w*dim*sizeof(float), false)) return false;
             }
-            const int h = (int)header[0], w = (int)header[1], offset = (int)(rows.size()/dim);
-            rows.resize(rows.size() + h*w*dim);
-            if (!transfer(rows.data() + (size_t)offset*dim, (size_t)h*w*dim*sizeof(float), false)) return false;
+            const int h = (int)header[0], w = (int)header[1];
             if (offset + h*w > 1024) { err = "Too many image tokens. Use smaller images."; return false; }
             grids.push_back({(int)out.size(), h, w, offset});
             for (int y = 0; y < h; ++y) {

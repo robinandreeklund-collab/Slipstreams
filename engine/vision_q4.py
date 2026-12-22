@@ -151,7 +151,7 @@ def _block(x, weights, name, num_heads, cos, sin):
 
 
 @torch.inference_mode()
-def encode(model_dir: Path, image: Image.Image, device: str) -> tuple[torch.Tensor, int, int]:
+def encode(model_dir: Path, image: Image.Image, device: str, *, fp32=False) -> tuple[torch.Tensor, int, int]:
     """Encode a still image and return CPU float32 embeddings and merged dimensions."""
     model_dir = Path(model_dir)
     config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))["vision_config"]
@@ -163,7 +163,7 @@ def encode(model_dir: Path, image: Image.Image, device: str) -> tuple[torch.Tens
     device = torch.device(device)
     # CPU float32 avoids requiring accelerated BF16 instructions. CUDA can use
     # the original BF16 weight dtype on compatible cards.
-    dtype = torch.bfloat16 if device.type == "cuda" and torch.cuda.is_bf16_supported() else torch.float32
+    dtype = torch.bfloat16 if not fp32 and device.type == "cuda" and torch.cuda.is_bf16_supported() else torch.float32
     patches, grid_h, grid_w = _image_patches(image, config, processor)
     patches = patches.to(device=device, dtype=dtype)
 

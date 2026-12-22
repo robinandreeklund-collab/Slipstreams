@@ -22,9 +22,10 @@ from PIL import Image
 class _VisionWeights:
     """Selective BF16 reads from a sharded Mistral safetensors checkpoint."""
 
-    def __init__(self, model_dir: Path, device: torch.device):
+    def __init__(self, model_dir: Path, device: torch.device, dtype=torch.bfloat16):
         self.model_dir = model_dir
         self.device = device
+        self.dtype = dtype
         index = model_dir / "consolidated.safetensors.index.json"
         self.locations = json.loads(index.read_text(encoding="utf-8"))["weight_map"]
         self.headers = {}
@@ -47,7 +48,7 @@ class _VisionWeights:
             if f.readinto(data) != len(data):
                 raise IOError(f"Incomplete Mistral vision tensor: {name}")
         weight = torch.frombuffer(data, dtype=torch.bfloat16).reshape(shape)
-        return weight.to(self.device)
+        return weight.to(self.device, dtype=self.dtype)
 
 
 def _preprocess(image: Image.Image, config: dict) -> tuple[torch.Tensor, int, int]:
@@ -120,7 +121,7 @@ def _attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tenso
 
 @torch.inference_mode()
 def encode(
-    model_dir: Path, image: Image.Image, device: str
+    model_dir: Path, image: Image.Image, device: str, *, fp32=False
 ) -> tuple[torch.Tensor, int, int]:
     """Encode a single image into CPU float32 text embeddings and merged grid.
 
@@ -134,9 +135,10 @@ def encode(
     if config["mm_projector_id"] != "patch_merge" or config["adapter_bias"]:
         raise ValueError("Unsupported Mistral vision projector configuration")
     target = torch.device(device)
-    weights = _VisionWeights(model_dir, target)
+    dtype = torch.float32 if fp32 else torch.bfloat16
+    weights = _VisionWeights(model_dir, target, dtype)
     pixels, grid_h, grid_w = _preprocess(image, config)
-    pixels = pixels.unsqueeze(0).to(device=target, dtype=torch.bfloat16)
+    pixels = pixels.unsqueeze(0).to(device=target, dtype=dtype)
 
     size = config["hidden_size"]
     heads = config["num_attention_heads"]
