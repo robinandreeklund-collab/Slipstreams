@@ -950,3 +950,18 @@ Medel för två långa svar per rad, toppminne för hela serien. Samma enheter o
 | full-b | 134,6 | 1865,3 | 4709,5 | 575,0 | 2269,2 | 29,17 | 30732 | 6670 / 22,29 |
 | 16-a | 85,2 | 3027,5 | 7526,7 | 825,8 | 3673,5 | 126,97 | 15705 | 2001 / 6,69 |
 | 16-b | 84,7 | 2344,6 | 6865,6 | 832,4 | 3688,6 | 127,02 | 15850 | 2001 / 6,69 |
+
+### Expertlån med konversationscache
+
+`-Mode widehalf -VramVariant extraLoan` och `-Mode widehalfauto -VramVariant extraLoan` kör fast respektive adaptiv MTP i motsatt ordning. Både A och B använder `M5_WIDE_TAIL=1`, gräns 8192, `M5_GQ_CAP=1` och `M5_GQ_HALF=1`. B får dessutom `M5_EXTRA_LOAN=1`. 56/56 HTTP-anrop inklusive uppvärmning matchade tidigare referenssignaturer. Varje svar stoppades efter 32 token. [Mätvärden och minnesplaner](measurements/m5-2026-12-21/codex-longtail/wide-extra-loan.json).
+
+Medel över de två MTP-lägena. Start, tillägg och nästa anger ms till första data för första 8192 token, ytterligare 8192 efter 15368 återanvända och 17 efter 23560 återanvända. Slut och token/s gäller tillägget. Topp avser hela serien på RTX 5090.
+
+| Profil | Start ms | Tillägg ms | Slut ms | Token/s | Nästa ms | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---:|---|
+| full-a | 694,5 | 704,6 | 997,5 | 106,2 | 89,4 | 29938 | 6438 / 21,52 |
+| full-b | 696,5 | 714,7 | 1007,7 | 106,0 | 88,8 | 29938 | 6438 / 21,52 |
+| 16-a | 1618,1 | 1662,7 | 2134,7 | 65,7 | 151,4 | 15204 | 1769 / 5,91 |
+| 16-b | 961,0 | 982,3 | 1460,6 | 64,8 | 165,9 | 15056 | 1769 / 5,91 |
+
+Med 1769 platser fick B plats med 8192 rader i en del i båda lägena. A behövde två. Första data för tillägget kom 41 % tidigare. Den korta följdfrågan tog i snitt 14,5 ms längre. Full budget behövde bara en del redan i A. Urvalet är för litet för att avgöra små skillnader. Behåll tillvalet och kontrollera större expertcache innan beslut om standard.

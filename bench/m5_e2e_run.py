@@ -22,9 +22,13 @@ def memory():
 def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
-    if variant!='standard' and (mode!='vram' or variant not in ('half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse','matchedloan384','matchedloan384reverse','matchedloan384fixed','matchedloan384fixedreverse')):
+    cache_loan=variant=='extraloan'
+    if cache_loan:
+        if mode not in ('widehalf','widehalfauto'):
+            raise ValueError('extraLoan requires widehalf or widehalfauto')
+    elif variant!='standard' and (mode!='vram' or variant not in ('half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse','matchedloan384','matchedloan384reverse','matchedloan384fixed','matchedloan384fixedreverse')):
         raise ValueError('Invalid VRAM comparison')
-    compare_gdp=variant!='standard'
+    compare_gdp=variant!='standard' and not cache_loan
     lock=Path('../slipstream-handoff/engine/tools/gpu-lock.sh')
     who=subprocess.check_output(['C:/Program Files/Git/bin/bash.exe',str(lock),'who'],text=True)
     if who.splitlines()[0]!=owner or not owner.startswith('codex-e2e-'): raise RuntimeError('GPU lock required')
@@ -157,6 +161,11 @@ def main():
             if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus'): environment['M5_PROFILE_VISIBLE']='1'
             if tail:
                 cache_args=vram['tail_settings'](environment,flags,label,fixed,adaptive,edge,chat75 or long75 or medium)
+                if cache_loan:
+                    # Use the same GDP settings in both arms. Only vary the loan.
+                    environment['M5_GQ_HALF']='1'
+                    if label.endswith('-b'):
+                        environment['M5_EXTRA_LOAN']='1'
             print(f'{label} VRAM limit {limit} MiB, reserve {environment["ENGINE_MEMFLOOR"]} MB',flush=True)
         environment['M5_UI_DIR']=str((ROOT/'ui' if mode=='browser' else Path('ui')).resolve())
         with (ROOT / f'{label}.stdout').open('w') as stdout, (ROOT / f'{label}.stderr').open('w') as stderr:
