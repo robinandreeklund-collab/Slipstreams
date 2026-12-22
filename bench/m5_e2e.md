@@ -2491,3 +2491,63 @@ med --basalt och --slipstream följt av vardera två loggfiler (utan, med),
 --texts följt av två kataloger med Slipstreams svar (utan, med), och
 --prompts följt av båda katalogerna med .ids-filer. Verktyget läser
 enbart lokala filer. Testas med python -I bench/test_m5_decode_compare.py.
+
+### Från matrisprodukter till återkommande rader, 22 december
+
+Första försöket var en specialisering av de sex samtidiga INT8-produkterna
+i GDP med samma indata, 3 072 kolumner och fyra delsteg per slinga.
+Alla 32 block matchade bit för bit vid bredd 2, 3 och 4. Enbart bredd fyra
+vann isolerat, 1 600 → 1 462 µs. I servern A/B/B/A med specialisering
+enbart vid bredd fyra gav struktur 253,0 / 252,9 / 251,1 / 253,4 token/s.
+Ingen påvisad vinst. Koden stannade lokalt.
+
+### Periodiska utkast i Mistrals server
+
+M5_PERIODIC_DRAFT=1 aktiverar ett frivilligt tillval för adaptiv
+spekulation med ett enda tokenval, aktiverad kopiering och textindata.
+Standard är av. Perioden söks i redan kända token. Tre rader på 8–128
+positioner ska överensstämma på minst tre fjärdedelar av positionerna.
+Konstanta fält kopieras. Heltal med samma differens i de två föregående
+stegen kan räknas fram om resultatet är en enskild token för 0–999.
+För varierande fält kan en cykel på 2–8 rader upprepas när två tidigare
+cykler stämmer överens. Huvudmodellen verifierar upp till tre förslag i
+samma fönster som för befintlig kopiering. Periodiska förslag räknas
+inte in i skattningen av träffar per suffixlängd.
+
+Bygg bench/m5_periodic_test.cpp och bench/m5_periodic_replay.cpp separat
+med C++17 och aktiverade assert-kontroller. Replay tar tok.bin, en
+kommaseparerad fil med prompt och svar samt antalet prompttoken.
+På det sparade struktursvaret med samma ID-hash som serverns gick
+simulerad återspelning vid bredd fyra från 3 668 till 1 890 rundor.
+Denna CPU-kontroll jämför mot suffixkopiering utan MTP. Bredd 8, 16
+och 32 är enbart simulering. De körs inte i servern.
+
+#### Serverprov med och utan tillvalet
+
+Samma serverbinär i ordningen A/B/B/A, omstart mellan varje körning.
+Samma tre prompt-ID-serier som i den lokala jämförelsen. Slipstream
+med --spec i båda fallen, endast B sätter M5_PERIODIC_DRAFT=1.
+Full budget med 21,60 GB expertcache. Begränsad profil på samma 5090
+med 6,00 GB expertcache och M5_DECODE_BONUS=232 i experimentbygget.
+24/24 svar matchade uttext, initial logithash och utdata-ID-hash.
+Struktur gav samma 6 640 token inklusive texten före JSON i alla fall.
+Hastigheterna är totalt antal token delat med sammanlagd genereringstid
+beräknad från serverns avrundade värden. Första textstycke mäts av
+HTTP-klienten och kan omfatta resonemang.
+
+| Budget | Struktur A → B, token/s | Förändring | Första stycke A → B, ms | Rundor totalt A → B | Max MiB |
+|---|---:|---:|---:|---:|---:|
+| Full | 247,95 → 315,13 | +27,1 % | 429 → 440 | 4 563 → 3 583 | 29 866 |
+| 16 GB | 115,01 → 123,28 | +7,2 % | 766,5 → 761 | 5 790 → 3 707 | 15 181 |
+
+Full budget gav 244,4 / 312,7 / 317,6 / 251,6 token/s på struktur,
+16 GB gav 117,2 / 121,9 / 124,7 / 112,9. Vid 16 GB blev varje
+runda dyrare. I första paret steg den från 18,96 till 28,82 ms.
+Samplad konversation och prosa gick utanför den nya vägen. Som kontroll
+gav de 169,30 → 165,38 och 177,58 → 179,83 med full budget, respektive
+91,00 → 89,70 och 101,93 → 101,47 med 16 GB.
+
+Begränsning: en enda repetitiv strukturuppgift, två körningar per arm
+och budget. En start avbröts av minneskontrollen innan modellstart och
+kördes om. Tillvalet förblir avstängt som standard. Kontrollera andra
+radformat, avbrutna mönster och varierande kontext innan bredare bruk.

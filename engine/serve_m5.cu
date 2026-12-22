@@ -52,6 +52,7 @@ using clk = std::chrono::steady_clock;
 static double ms(clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
 
 struct Server5 {
+    std::unique_ptr<PeriodicProposal> periodic;
     Shared sh; Tok tok; m5::Engine e; int ctx = 0; long long ncalls = 0; bool keep_use = true, spec = false, host_head = false, fetch_stats = false, logit_check = false;
     bool short_tail_enabled = false;
     size_t short_tail_min = 65;
@@ -751,7 +752,8 @@ struct Server5 {
             }
 #endif
             e.spec_write(job->prompt, [&](const float *h, uint64_t ix) { return draw_all(h, sp, warm, ix); },
-                         [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit_profiled, gate ? &policy.use_two : nullptr);
+                         [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit_profiled, gate ? &policy.use_two : nullptr,
+                         C == 1 && e.copy_min > 0 ? periodic.get() : nullptr);
             if (gate) fprintf(stderr, "[serve] %s: gate-depth boundary=%lld width3=%lld observed=%lld\n",
                               job->id.c_str(), policy.boundary, e.sp_win[3], policy.extended);
 #ifdef M5_REUSE_EXPERIMENT
@@ -1146,6 +1148,11 @@ int main(int argc, char **argv) {
     }
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin\n", argv[1]); return 1; }
     if (sv.tok.n_ids() != m5::nV) { fprintf(stderr, "%s/tok.bin has %d ids, the model %d\n", argv[1], sv.tok.n_ids(), m5::nV); return 1; }
+    const char *periodic_env = getenv("M5_PERIODIC_DRAFT");
+    if (periodic_env && !strcmp(periodic_env, "1")) {
+        sv.periodic.reset(new PeriodicProposal(sv.tok));
+        fprintf(stderr, "[serve] periodic draft enabled for greedy adaptive decode\n");
+    }
     { ChatM5 cq(sv.tok); if (!cq.has_tokens()) { fprintf(stderr, "%s/tok.bin lacks a control token of the chat protocol\n", argv[1]); return 1; } }
     const auto t0 = clk::now();
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));

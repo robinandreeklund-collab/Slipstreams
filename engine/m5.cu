@@ -83,6 +83,7 @@
 #include <vector>
 #include "json.h"
 #include "copy_draft.cuh"
+#include "periodic_draft.h"
 
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { fprintf(stderr, "CUDA error: %s (line %d)\n", cudaGetErrorString(e_), __LINE__); exit(1); } } while (0)
 
@@ -4374,7 +4375,8 @@ struct Engine {
     }
     // Writes after `text` (the prompt, already read with spec_read and its logits on the host): each token as it becomes
     // known to emit, which says whether to go on. Ends too where the context has no room for another round.
-    template <class F, class G, class E> void spec_write(std::vector<int> text, F &&pick, G &&pickc, E &&emit, const bool *use_two = nullptr) {
+    template <class F, class G, class E> void spec_write(std::vector<int> text, F &&pick, G &&pickc, E &&emit, const bool *use_two = nullptr,
+                                                        const PeriodicProposal *periodic = nullptr) {
         const auto t0 = std::chrono::steady_clock::now();
         const auto tnow = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
         const auto ms = [&](double a) { return (tnow() - a) * 1e3; };
@@ -4399,7 +4401,12 @@ struct Engine {
             // and every 32nd, sixteen rounds later, the copy where it has three tokens: its table keeps learning too
             const bool cexplore = depth < 0 && sp_rounds % 32 == 15; bool ctried = false;
             const bool recording = sp_recf != nullptr;   // --spec-record: three drafts at every position, the window of one
-            if (copy_min > 0 && (!cpaused || cexplore) && !explore && !remeasure && !recording) {
+            // A periodic proposal uses the same four-position verification as a
+            // suffix copy. Keep it out of the suffix-length probability table.
+            const bool patterned = periodic && depth < 0 && !cpaused && !explore && !remeasure &&
+                                   !recording && periodic->propose(text, 3, tok + 1) == 3;
+            if (patterned) { copy = true; n = 3; }
+            if (!copy && copy_min > 0 && (!cpaused || cexplore) && !explore && !remeasure && !recording) {
                 const int m = cd.propose([&](int i) { return text[i]; }, (int)text.size(), 3, pc, plen);
                 if (m == 3) {
                     const int cb = plen < 8 ? 0 : plen < 16 ? 1 : plen < 32 ? 2 : 3; const double q = cpq[cb];
@@ -4471,7 +4478,7 @@ struct Engine {
             if (ctried) { ++sp_cxr; sp_cxw += k; }
             // what stood: the tables count on
             if (copy) { const int cb = plen < 8 ? 0 : plen < 16 ? 1 : plen < 32 ? 2 : 3; ++sp_copy; sp_copy_words += k;
-                for (int j = 0; j < n && j < k; ++j) { const bool st = j + 1 < k; cpq[cb] = (cpq[cb] * (20 + cpn[cb]) + st) / (21 + cpn[cb]); cpn[cb] += 1; if (!st) break; } }
+                for (int j = 0; !patterned && j < n && j < k; ++j) { const bool st = j + 1 < k; cpq[cb] = (cpq[cb] * (20 + cpn[cb]) + st) / (21 + cpn[cb]); cpn[cb] += 1; if (!st) break; } }
             else for (int j = 0; j < n; ++j) {
                 if (j >= k) break; const bool st = j + 1 < k; const int b = spbin(spb_edge, conf[j]);
                 spq[j][b] = (spq[j][b] * (20 + spn[j][b]) + st) / (21 + spn[j][b]); spn[j][b] += 1; cqm[j] = 0.98 * cqm[j] + 0.02 * st; if (!st) break;
