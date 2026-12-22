@@ -465,11 +465,12 @@ def settings(total,limit):
 def run(root,source,label,api,labels,variant='standard'):
     def ids(name):
         return [int(x) for x in (source.parent/'prompts'/(name+'.ids')).read_text().split(',') if x.strip()]
-    cases=[('warm',ids('conv'),32)]+[(k,ids(k),512) for k in ('conv','prose','struct')]+[('32k',ids('L32'),64)]
+    cases=[('warm',ids('conv'),32)]+[(k,ids(k),512) for k in ('conv','prose','struct')]+[('32k',ids('L32'),384 if variant.startswith('matchedloan384') else 64)]
     if variant.endswith('reverse') or (variant=='standard' and label.endswith('-b')):
         cases[1:]=reversed(cases[1:])
     title='Fas 3/5 VRAM' if variant=='standard' else 'Fas 4/5 GDP 32k'
     if variant.startswith('matchedloan'): title='Fas 4/5 Expertlån 32k'
+    if variant.startswith('matchedloan384'): title='Fas 4/5 Expertlån 32k + 384'
     for index,(case,prompt,n) in enumerate(cases,1):
         if (root.parent/'codex-chat'/'interactive.flag').exists(): raise RuntimeError('Chat reserved')
         r=api['request'](dict(prompt=prompt,max_tokens=n))
@@ -561,6 +562,11 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
+            if not tail and r['case']=='32k' and json.loads((root/'manifest.json').read_text()).get('variant','').startswith('matchedloan384'):
+                t=e['emitted']
+                if len(t)!=384 or t!=sorted(t) or u['completion_tokens']!=384 or r['finish']!='length':
+                    raise ValueError(f'Incomplete long decode {label}')
+                out[-1].update(fetch=e['fetch'],rounds=e['rounds'],engine_ms={k:t[k-1] for k in (1,64,128,256,384)})
             if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus') and r['case']!='warm':
                 entries = re.findall(r'\[serve\] '+re.escape(r['id'])+r': visible-boundary ([^\r\n]+)',log)
                 if len(entries)!=1 or r['finish']!='stop' or r['first_visible'] is None:

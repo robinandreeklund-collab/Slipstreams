@@ -920,3 +920,18 @@ Två mätningar per rad med omvänd ordning mellan serierna. RTX 5090 med total 
 | 16 | b | 32k | 68,2 | 2346,8 | 3271,4 | 15820 | 2001 / 6,69 |
 
 Med 32368 token gick inläsningen vid 16 GB från tre delar till två. Vid full budget rymdes hela frågan redan i en del. Endast 64 token genererades efter den långa frågan. Ett längre svar behövs för att bedöma effekten av att tidigare lagrade experter kan behöva hämtas igen.
+
+### Längre svar efter 32k
+
+`-Mode vram -VramVariant matchedLoan384` och `matchedLoan384Reverse` jämför standarden A mot B med `M5_EXTRA_LOAN=1`. Samma 32368 token som i förra testet följs av 384 genererade token. 40/40 anrop matchade mellan varianter och körordningar för indata, första logiter, utdata-ID, svarskanaler, stoppskäl och svarslängd. Varje långt svar kontrollerades för 384 tidsstämplar i rätt ordning. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/vram-loan384.json).
+
+Medel över två långa svar per rad. Första data och slut mäts vid HTTP-klienten. Intervallen mellan token mäts i motorn. Expertdata avser räknade hämtningar under generering multiplicerade med expertstorleken. Toppminne gäller hela serien på RTX 5090 med total gräns 31300 eller 16384 MiB.
+
+| Profil | Token/s | Första data ms | Slut ms | 1–64 ms | 64–384 ms | Expertdata GB | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| full-a | 130,8 | 1884,7 | 4814,1 | 602,6 | 2326,8 | 29,62 | 30595 | 6670 / 22,29 |
+| full-b | 133,3 | 1861,7 | 4733,5 | 601,1 | 2270,7 | 29,70 | 30693 | 6670 / 22,29 |
+| 16-a | 82,3 | 3026,1 | 7677,7 | 890,7 | 3760,7 | 123,75 | 15724 | 2001 / 6,69 |
+| 16-b | 82,5 | 2343,9 | 6984,1 | 885,7 | 3754,4 | 127,68 | 15787 | 2001 / 6,69 |
+
+Vid 16 GB använde första paret 233 rundor och 128400 expertval vardera. Antalet hämtningar var 38237 respektive 38245. I omvänd ordning använde A 268 rundor och 120390 val mot B:s 233 rundor och 128400 val. Skillnaden i experttrafik går därför inte att tillskriva lånet ensamt. Vid full budget aktiverades inget utökat lån.
