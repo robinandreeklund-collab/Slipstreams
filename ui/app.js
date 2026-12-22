@@ -407,7 +407,7 @@ function redraw() {
   syncContinueControl();
 }
 function canContinue(turn) {
-  return !live && !sw.busy && engine.up && engine.base === cfg.base && folderReady && !root && turns[turns.length - 1] === turn
+  return !live && !sw.busy && engine.up && engine.base === cfg.base && folderReady && !root && !mcp && turns[turns.length - 1] === turn
     && matchingReasoningSource(turn, engine.info, engine.model, cfg.base);
 }
 function syncContinueControl() {
@@ -887,7 +887,7 @@ $("folder-drop")?.addEventListener("click", async () => {
   root = null; grants = [];
   await folderRemember();
   folderDraw();
-  flash("The folder is closed. The model has no way to any file now.");
+  flash("The workspace folder is closed.");
 });
 
 // Walking the path, and refusing to leave the folder however the path is spelled.
@@ -914,10 +914,208 @@ async function listing(dir, prefix, out, depth) {
   }
 }
 
+// Local MCP client. The endpoint, session and catalogue live only in this tab.
+let mcp = null;
+const mcpVersions = ["2025-11-25", "2025-06-18", "2025-03-26"];
+function localMcpURL(value) {
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol) || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
+      || url.username || url.password || url.hash || url.search || url.port === "1234") {
+    throw Error("Use a local MCP endpoint without credentials or query parameters.");
+  }
+  return url.href;
+}
+
+async function rpcResult(res, id) {
+  const mime = res.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  const stream = mime === "text/event-stream";
+  if (!stream && mime !== "application/json") throw Error("Expected MCP JSON or an event stream.");
+  const reader = res.body.getReader(), decoder = new TextDecoder();
+  let buf = "", bytes = 0;
+  function unpack(raw) {
+    const msg = JSON.parse(raw);
+    if (msg?.jsonrpc !== "2.0") throw Error("Invalid MCP response.");
+    if (msg.id !== id || msg.method) {
+      if (stream && msg.method && msg.id === undefined) return;
+      throw Error("Unexpected MCP response ID.");
+    }
+    if (msg.error) throw Error(String(msg.error.message || "MCP request failed.").slice(0, 500));
+    if (!msg.result || typeof msg.result !== "object") throw Error("Missing MCP result.");
+    return msg.result;
+  }
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      bytes += value?.length || 0;
+      if (bytes > 1048576) throw Error("MCP response exceeded 1 MiB.");
+      buf += decoder.decode(value, { stream: !done });
+      if (stream) {
+        const events = buf.split(/\r?\n\r?\n/);
+        buf = events.pop();
+        for (const event of events) {
+          const raw = event.split(/\r?\n/).filter(s => s.startsWith("data:")).map(s => s.slice(5)).join("\n");
+          if (raw) { const result = unpack(raw); if (result) return result; }
+        }
+      }
+      if (done) break;
+    }
+    if (stream) throw Error("MCP stream ended without a result.");
+    return unpack(buf);
+  } finally { reader.cancel().catch(() => {}); }
+}
+
+class LocalMcp {
+  constructor(url) {
+    this.url = localMcpURL(url);
+    this.next = 0;
+    this.tools = new Map();
+    this.specs = [];
+  }
+  headers() {
+    const h = { Accept: "application/json, text/event-stream", "Content-Type": "application/json" };
+    if (this.version) h["MCP-Protocol-Version"] = this.version;
+    if (this.session) h["Mcp-Session-Id"] = this.session;
+    return h;
+  }
+  async request(method, params, signal) {
+    const id = method === "notifications/initialized" ? undefined : ++this.next;
+    const timeout = AbortSignal.timeout(30000);
+    const res = await fetch(this.url, {
+      method: "POST", headers: this.headers(), credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+    });
+    if (!res.ok) throw Error("MCP HTTP " + res.status + (res.status === 404 ? ". Check the URL or reconnect." : ""));
+    if (method === "initialize") this.session = res.headers.get("Mcp-Session-Id");
+    if (id === undefined) { await res.body?.cancel(); return; }
+    return rpcResult(res, id);
+  }
+  async open() {
+    const hello = await this.request("initialize", {
+      protocolVersion: mcpVersions[0], capabilities: {}, clientInfo: { name: "Slipstream", version: "1.0" },
+    });
+    if (!mcpVersions.includes(hello.protocolVersion) || !hello.capabilities?.tools) throw Error("No compatible MCP tools capability.");
+    this.version = hello.protocolVersion;
+    let cursor;
+    await this.request("notifications/initialized");
+    for (let page = 0; page < 16; page++) {
+      const result = await this.request("tools/list", { cursor });
+      if (!Array.isArray(result.tools)) throw Error("Invalid MCP tool list.");
+      for (const t of result.tools) {
+        if (typeof t.name !== "string" || !t.name || t.name.length > 128 || t.inputSchema?.type !== "object") throw Error("Invalid MCP tool schema.");
+        const alias = "mcp_" + t.name.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60);
+        if (this.tools.has(alias)) throw Error("MCP tool name collision: " + alias);
+        this.tools.set(alias, t.name);
+        this.specs.push({ type: "function", function: { name: alias, description: String(t.description || ""), parameters: t.inputSchema } });
+        if (this.tools.size > 64) throw Error("Limit this MCP server to 64 tools.");
+      }
+      cursor = result.nextCursor;
+      if (!cursor) break;
+      if (typeof cursor !== "string" || page === 15) throw Error("Invalid or excessive MCP pagination.");
+    }
+    if (!this.tools.size) throw Error("The server offered no tools.");
+  }
+  close() {
+    if (this.session) fetch(this.url, { method: "DELETE", headers: this.headers(), credentials: "omit",
+      redirect: "error", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(3000) }).catch(() => {});
+  }
+  async call(alias, args, signal) {
+    const name = this.tools.get(alias);
+    if (!name) throw Error("Unknown MCP tool.");
+    const result = await this.request("tools/call", { name, arguments: args }, signal);
+    const parts = (result.content || []).filter(p => p.type === "text" && typeof p.text === "string").map(p => p.text);
+    if (!parts.length && result.structuredContent !== undefined) parts.push(JSON.stringify(result.structuredContent));
+    if (!parts.length) throw Error("MCP returned no supported text or structured data.");
+    const text = parts.join("\n");
+    return { ok: !result.isError, text: text.length > READ_CHARS ? text.slice(0, READ_CHARS) + "\n[truncated]" : text, note: "MCP" };
+  }
+}
+
+$("mcp-connect").addEventListener("click", async () => {
+  const button = $("mcp-connect"), input = $("mcp-url"), status = $("mcp-status");
+  if (live) return flash("Finish this turn before changing MCP servers.");
+  if (mcp) {
+    mcp.close(); mcp = null;
+    input.disabled = false; button.textContent = "Connect"; status.textContent = "Disconnected.";
+    syncContinueControl();
+    return;
+  }
+  let client;
+  button.disabled = input.disabled = true;
+  status.textContent = "Discovering tools…";
+  try {
+    client = new LocalMcp(input.value.trim());
+    await client.open();
+    if (live) throw Error("Finish this turn and connect again.");
+    mcp = client;
+    button.textContent = "Disconnect";
+    status.textContent = "Connected · " + [...client.tools.values()].join(", ");
+  } catch (e) {
+    client?.close();
+    status.textContent = "Connection failed. " + (e instanceof TypeError ? "Check the local URL and server CORS settings." : e.message);
+  } finally {
+    button.disabled = false; input.disabled = !!mcp;
+    syncContinueControl();
+  }
+});
+
+function approveMcp(server, alias, args, signal) {
+  return new Promise(resolve => {
+    const box = document.createElement("dialog");
+    box.className = "ask-in mcp-dialog";
+    box.innerHTML = '<p class="ask-h">Allow this MCP tool call?</p><p class="ask-n"></p><pre class="ask-pre"><code></code></pre>' +
+      '<p class="ask-n">The server receives these arguments. Its result goes to the model and is saved in this chat.</p>' +
+      '<div class="ask-b"><button class="ask-no" autofocus>Refuse</button><button class="ask-yes">Allow once</button></div>';
+    box.querySelector(".ask-n").textContent = server.url + " · " + server.tools.get(alias);
+    box.querySelector("code").textContent = JSON.stringify(args, null, 2);
+    const cancel = () => box.close();
+    box.querySelector(".ask-no").onclick = cancel;
+    box.querySelector(".ask-yes").onclick = () => box.close("allow");
+    box.onclose = () => {
+      signal.removeEventListener("abort", cancel);
+      box.remove(); resolve(box.returnValue === "allow");
+    };
+    document.body.append(box);
+    box.showModal();
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
+
+// Both engines can stream a call in pieces. An index belongs to a single assistant turn.
+function collectCalls(calls, deltas) {
+  if (!Array.isArray(deltas)) throw Error("Invalid tool call stream.");
+  for (const [pos, d] of deltas.entries()) {
+    const i = d.index ?? pos;
+    if (!Number.isInteger(i) || i < 0 || i > 31) throw Error("Invalid tool call index.");
+    const c = calls[i] ??= { id: "", type: "function", function: { name: "", arguments: "" } };
+    if (d.id && c.id && d.id !== c.id) throw Error("Tool call ID changed.");
+    if (d.type && d.type !== "function") throw Error("Unsupported tool call type.");
+    if (d.function && ["name", "arguments"].some(k => d.function[k] !== undefined && typeof d.function[k] !== "string")) {
+      throw Error("Invalid tool call fragment.");
+    }
+    if (d.id) c.id = d.id;
+    c.function.name += d.function?.name ?? "";
+    c.function.arguments += d.function?.arguments ?? "";
+    if (c.function.name.length > 64 || c.function.arguments.length > 1048576) throw Error("Tool call is too large.");
+  }
+  return calls;
+}
+
+function checkCalls(calls, offered) {
+  const ids = new Set();
+  for (const c of calls) {
+    if (!c?.id || typeof c.id !== "string" || ids.has(c.id)) throw Error("Incomplete or duplicate tool call.");
+    ids.add(c.id);
+    if (!offered?.some(t => t.function.name === c.function.name)) throw Error("The model requested a tool that was not offered.");
+    const args = JSON.parse(c.function.arguments);
+    if (!args || typeof args !== "object" || Array.isArray(args)) throw Error("Expected a JSON object for tool arguments.");
+  }
+}
+
 // The tools the engine is offered. Nothing is offered that the mode does not allow, so a refusal is a
 // setting rather than a surprise in the middle of an answer.
 function toolSpecs() {
-  if (!root) return null;
+  if (!root) return mcp?.specs ?? null;
   const fn = (name, description, properties, required) =>
     ({ type: "function", function: { name, description, parameters: { type: "object", properties, required } } });
   const out = [
@@ -930,10 +1128,17 @@ function toolSpecs() {
     out.push(fn("write_file", "Write a text file in the workspace folder. The person is asked first unless they have said otherwise.",
       { path: { type: "string" }, content: { type: "string" } }, ["path", "content"]));
   }
-  return out;
+  return mcp ? out.concat(mcp.specs) : out;
 }
 
-async function runTool(name, args) {
+async function runTool(name, args, signal) {
+  if (name.startsWith("mcp_")) {
+    const server = mcp;
+    if (!server?.tools.has(name)) throw Error("The requested MCP tool is unavailable.");
+    if (!await approveMcp(server, name, args, signal)) return { ok: false, text: "MCP call refused." };
+    if (server !== mcp || signal.aborted) throw Error("MCP call cancelled.");
+    return server.call(name, args, signal);
+  }
   if (!root) return { ok: false, text: "No folder is open. The person has not given this chat one." };
   if (name === "list_files") {
     if (!(await folderAsk("read"))) return { ok: false, text: "The person did not allow reading the folder." };
@@ -1012,17 +1217,19 @@ function askWrite(rel, content) {
 }
 
 // One round of calls, turned into the tool turns the next request carries.
-async function runTools(calls) {
+async function runTools(calls, signal) {
   const out = [];
   for (const c of calls) {
     const name = c.function?.name || "";
-    let args = {};
-    try { args = JSON.parse(c.function?.arguments || "{}"); } catch { /* the model wrote something that is not JSON */ }
+    const args = JSON.parse(c.function.arguments);
     let r;
-    try { r = await runTool(name, args); }
+    try {
+      if (signal.aborted) throw Error("Tool call cancelled.");
+      r = await runTool(name, args, signal);
+    }
     catch (err) { r = { ok: false, text: err.message || String(err) }; }
     out.push({ role: "tool", tool_call_id: c.id, name, content: r.text,
-               ok: r.ok, note: r.note, args: args.path || args.dir || "" });
+               ok: r.ok, note: r.note, args: name.startsWith("mcp_") ? "MCP" : args.path || args.dir || "" });
   }
   return out;
 }
@@ -1170,13 +1377,16 @@ async function send(text, round = 0, continuing = null) {
     if (!live.thought && thinkBox) thinkBox.remove();
   }
 
+  const chat = turns, base = cfg.base, folder = root;
   abort = new AbortController();
+  const request = body(continuing);
+  let streamDone = false;
   let failure = null;
   try {
     const res = await fetch(api("/v1/chat/completions"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body(continuing)),
+      body: JSON.stringify(request),
       signal: abort.signal,
     });
     if (!res.ok) {
@@ -1197,16 +1407,18 @@ async function send(text, round = 0, continuing = null) {
         buf = buf.slice(cut + 2);
         if (!frame.startsWith("data:")) continue;
         const payload = frame.slice(5).trim();
-        if (payload === "[DONE]") continue;
+        if (payload === "[DONE]") { streamDone = true; continue; }
+        if (streamDone) throw Error("Unexpected data after stream end.");
         let ev;
-        try { ev = JSON.parse(payload); } catch { continue; }
+        try { ev = JSON.parse(payload); } catch { if (request.tools) throw Error("Invalid tool stream."); continue; }
         if (ev.usage) live.usage = ev.usage;
         const choice = ev.choices?.[0];
         if (!choice) continue;
         if (choice.finish_reason) live.why = choice.finish_reason;
-        // The Qwen4 server sends its tool calls whole, in the last frame, beside the finish reason -
-        // not as fragments to be stitched together, the way the OpenAI wire does it.
-        if (choice.delta?.tool_calls) live.calls = choice.delta.tool_calls;
+        if (choice.delta?.tool_calls?.length) {
+          live.calls = collectCalls(live.calls || [], choice.delta.tool_calls);
+          if (live.inThink) shutThink(performance.now());
+        }
         // Two servers, two ways of marking the reasoning. serve.cu opens <think> in the prompt and the
         // model closes it in the content; serve_q4.cu puts it on a channel of its own. Reading only the
         // first means the Qwen4 server appears to think in silence.
@@ -1242,6 +1454,14 @@ async function send(text, round = 0, continuing = null) {
   } catch (err) {
     if (err.name === "AbortError") live.why = "abort";
     else failure = err;
+  }
+
+  if (live.calls?.length && !failure) {
+    try {
+      if (!streamDone || live.why !== "tool_calls" || abort.signal.aborted) throw Error("Incomplete tool call. Nothing ran.");
+      if (folder !== root || base !== cfg.base || chat !== turns) throw Error("Workspace or engine changed. Nothing ran.");
+      checkCalls(live.calls, request.tools);
+    } catch (err) { failure = err; }
   }
 
   // settle
@@ -1287,18 +1507,21 @@ async function send(text, round = 0, continuing = null) {
 
   const think_s = live.thought || exhausted ? ((live.tThink || live.tLast) - live.t0) / 1000 : undefined;
 
-  // The model asked for a file. Keep the turn, run the calls, and come back with what they said.
+  // Keep the turn busy until every tool result is paired with its original call.
   if (live.calls?.length && !failure) {
     const calls = live.calls;
-    turns.push({ role: "assistant", content: live.answer, think: live.thought || undefined, think_s, tool_calls: calls, meter: m });
-    saveChat();
+    const said = await runTools(calls, abort.signal);
+    const stopped = abort.signal.aborted || base !== cfg.base;
+    if (chat === turns) {
+      turns.push({ role: "assistant", content: live.answer, think: live.thought || undefined, think_s, tool_calls: calls, meter: m }, ...said);
+      saveChat();
+    }
     live = null; abort = null;
     el.statsNow.hidden = true;
     document.body.dataset.live = "0";
-    const said = await runTools(calls);
-    turns.push(...said);
-    saveChat(); redraw(); ctxDraw(); toBottom(wasPinned);
-    if (round < TOOL_ROUNDS) return send(null, round + 1);
+    redraw(); ctxDraw(); toBottom(wasPinned);
+    if (stopped || chat !== turns) { el.send.disabled = !canSend(); return; }
+    if (round + 1 < TOOL_ROUNDS) return send(null, round + 1);
     flash(`Stopped after ${TOOL_ROUNDS} rounds of tool calls without an answer.`);
     settleHint();
     el.send.disabled = !canSend();
@@ -1479,7 +1702,7 @@ $("new-chat").addEventListener("click", () => {
   flash("A new conversation. The engine keeps nothing of the old one.");
 });
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape" && live) { abort?.abort(); }
+  if (ev.key === "Escape" && live && !document.querySelector(".mcp-dialog")) { abort?.abort(); }
   if (ev.key === "Escape" && !el.sheet.hidden) el.sheetToggle.click();
 });
 
