@@ -2323,3 +2323,34 @@ Det går därför inte att tillskriva hela skillnaden de borttagna väntetiderna
 Första prosasvaret krävde fler rundor i båda ordningarna (696 → 722
 och 696 → 730). Behåll ordinarie synkronisering. Nästa kontroll är att
 skilja variation i väljarens beslut från tid per verifieringsrunda.
+
+### Varför antalet rundor ändras vid identiska svar
+
+Lokal diagnostik på samma prosa och Python som ovan. A använde ordinarie
+tidsmätning. B låste väljarens uppskattningar för fönster 1/2/4 och per
+utkast till 6,25/7,7/11/0,8 ms respektive 10/16/24/1 ms vid 16 GB.
+Pausregeln i B använde fönsterkostnad plus antalet utförda utkast gånger
+utkastkostnaden. Sannolikhetstabeller och verifiering var fortsatt aktiva.
+Besluten sparades i minnet och skrevs till loggen efter genereringen.
+
+88/88 anrop matchade referensens signatur och cachelängd. Vid omvänd
+körordning ändrades beslutssekvensen för 19 av 20 uppgifter med A och
+0 av 20 med B, exklusive uppvärmning. Första skillnaden med A var 18
+gånger ett annat verifieringsfönster och en gång ett annat antal utkast.
+På första prosasvaret vid 16 GB skilde sig redan runda två. Samma
+konfidens 0,85215 gav uppskattad träffsannolikhet 0,70. För att verifiera
+ett utkast måste den överstiga kostnadskvoten fönster 2 / fönster 1
+minus ett. Gränsen var 0,787 i ena körningen och 0,633 i den andra.
+Resultatet blev 862 respektive 769 rundor, varav 256 respektive 64
+med paus. Med låsta kostnader blev det 812 rundor och 128 med paus båda gångerna.
+
+| Budget | Första text ms A → B | Token/s efter första text A → B | Totalt s A → B | Max MiB |
+|---|---:|---:|---:|---:|
+| Full | 2 014 → 1 990 | 225,13 → 234,64 | 48,507 → 47,702 | 29 692 |
+| 16 GB | 3 638 → 3 598 | 110,20 → 110,45 | 89,575 → 88,752 | 14 818 |
+
+Det här isolerar effekten av tidsberoende beslut. Profileringen omfattar
+loggning och två körordningar på ett kort. Kostnaderna är valda för
+diagnostik och saknar validering på annan hårdvara. Nästa test bör
+stabilisera kvoten med flera mätningar per fönster och behålla möjligheten
+att anpassa sig till minnestryck. Ingen ändring i motorns standardläge.
