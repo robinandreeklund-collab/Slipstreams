@@ -868,3 +868,28 @@ Vid 16 GB rymdes 4096 hela rader i en del och 8192 i två. Vid full budget rymde
 | 16 | b | prose | 100,2 | 248,4 | 5326,2 | 15142 | 1769 / 5,91 |
 | 16 | b | struct | 95,8 | 765,4 | 6076,0 | 15142 | 1769 / 5,91 |
 | 16 | b | 32k | 68,1 | 6315,5 | 7240,2 | 15142 | 1769 / 5,91 |
+
+### GDP vid standardens uppmätta kapacitet
+
+`-Mode vram -VramVariant matched` och `matchedReverse` håller 2001 respektive 6670 expertplatser konstanta, samma som vid föregående standardmätning. A använder standardens inläsning och B lägger till `M5_GQ_CAP=1` och `M5_GQ_HALF=1`. Samma RTX 5090 med total gräns 16384 eller 31300 MiB. Två mätningar per rad med omvänd ordning mellan serierna. Två ofullständiga serier uteslöts när tillgänglig kapacitet ändrades. Inför sista körningen fick testskriptet möjlighet att starta om en server vid kapacitetsfel före mätning. Binär, indata och mätkod var desamma. 40/40 anrop matchade även föregående standardtest för indata, första logiter, utdata-ID, svarskanaler, stoppskäl och svarslängd. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/vram-matched.json).
+
+| Budget | Variant | Fråga | Token/s | Första data ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---|---:|---:|---:|---:|---|
+| full | a | conv | 173,1 | 159,3 | 3103,1 | 30601 | 6670 / 22,29 |
+| full | a | prose | 176,6 | 160,1 | 3042,1 | 30601 | 6670 / 22,29 |
+| full | a | struct | 213,8 | 455,4 | 2837,6 | 30601 | 6670 / 22,29 |
+| full | a | 32k | 101,1 | 1887,0 | 2513,0 | 30601 | 6670 / 22,29 |
+| full | b | conv | 174,5 | 158,9 | 3078,7 | 30599 | 6670 / 22,29 |
+| full | b | prose | 176,1 | 169,9 | 3061,4 | 30599 | 6670 / 22,29 |
+| full | b | struct | 203,2 | 468,8 | 2971,4 | 30599 | 6670 / 22,29 |
+| full | b | 32k | 103,9 | 1895,6 | 2501,6 | 30599 | 6670 / 22,29 |
+| 16 | a | conv | 96,7 | 384,8 | 5647,7 | 15721 | 2001 / 6,69 |
+| 16 | a | prose | 105,1 | 249,6 | 5092,5 | 15721 | 2001 / 6,69 |
+| 16 | a | struct | 100,5 | 775,4 | 5832,6 | 15721 | 2001 / 6,69 |
+| 16 | a | 32k | 68,3 | 3023,4 | 3946,1 | 15721 | 2001 / 6,69 |
+| 16 | b | conv | 95,2 | 400,2 | 5746,1 | 15898 | 2001 / 6,69 |
+| 16 | b | prose | 104,8 | 253,0 | 5106,4 | 15898 | 2001 / 6,69 |
+| 16 | b | struct | 100,8 | 765,2 | 5808,1 | 15898 | 2001 / 6,69 |
+| 16 | b | 32k | 69,5 | 3032,3 | 3938,6 | 15898 | 2001 / 6,69 |
+
+Med 32368 token behövde båda varianterna tre delar vid 16 GB och en del vid full budget. För två delar på 16184 rader krävdes 1913581568 byte arbetsminne även med mindre GDP-grupper. Det motsvarar 573 expertplatser före bufferten för saknade experter. Ingen påvisad tidsvinst vid dessa kapaciteter.

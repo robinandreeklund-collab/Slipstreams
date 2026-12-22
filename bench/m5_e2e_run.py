@@ -22,7 +22,7 @@ def memory():
 def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
-    if variant!='standard' and (mode!='vram' or variant not in ('half','halfreverse')):
+    if variant!='standard' and (mode!='vram' or variant not in ('half','halfreverse','matched','matchedreverse')):
         raise ValueError('Invalid VRAM comparison')
     compare_gdp=variant!='standard'
     lock=Path('../slipstream-handoff/engine/tools/gpu-lock.sh')
@@ -57,7 +57,7 @@ def main():
     dual_profile = tail or mode == 'vram'
     if dual_profile: vram=runpy.run_path('bench/m5_vram.py')
     labels={'vram':['full-a','16-a','16-b','full-b'],'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}['vram' if dual_profile else mode]
-    if variant=='halfreverse': labels.reverse()
+    if variant.endswith('reverse'): labels.reverse()
     if mode=='longedit': labels=['full-cold','16-cold','16-a','full-a']
     if medium in ('anchorchat','anchordeep','anchorcross'):
         labels=['full-cold','16-cold','16-a','full-a','full-b','16-b']
@@ -85,7 +85,10 @@ def main():
         vram['check_fixed_reference'](reference, meta)
         meta['fixed_run'] = reference.name
     (ROOT/'manifest.json').write_text(json.dumps(meta,indent=2))
-    for label in labels:
+    pending=list(labels)
+    retries={}
+    while pending:
+        label=pending.pop(0)
         cap=label[:2] if mode=='capacity' else '21'
         flags=[] if label.startswith('plain') else ['--fetch-stats']
         if mode in ('combined','combinedcache') and 'both' in label: flags.extend(['--soft-bits','--mix-group'])
@@ -135,7 +138,7 @@ def main():
             environment,flags=vram['settings'](total,limit)
             cache_args=[]
             if compare_gdp:
-                cache_args=['--expert-cache-gb',vram['tail_budget'](label)]
+                cache_args=['--expert-cache-gb',vram['tail_budget'](label,variant)]
                 environment['M5_TRACE_LOANS']='1'
                 if label.endswith('-b'):
                     environment.update(M5_GQ_CAP='1',M5_GQ_HALF='1')
@@ -201,7 +204,18 @@ def main():
                     elif sweep: vram['run_widths'](ROOT,SOURCE,label,api,labels,decode,edge)
                     else: vram['run_tail'](ROOT,label,api,labels,fixed,adaptive,chat75,long75,medium)
                 elif mode=='vram':
-                    if compare_gdp: vram['check_capacity']((ROOT / f'{label}.stderr').read_text(errors='replace'),label)
+                    if compare_gdp:
+                        try:
+                            vram['check_capacity']((ROOT / f'{label}.stderr').read_text(errors='replace'),label,variant)
+                        except ValueError as exc:
+                            # No measured request has run yet. Retry only this server
+                            # after shutdown, watchdog checks and a fresh preflight.
+                            if not variant.startswith('matched') or retries.get(label,0)>=3:
+                                raise
+                            retries[label]=retries.get(label,0)+1
+                            print(f'{label} fel cachekapacitet, nytt försök {retries[label]}/3 ({exc})',flush=True)
+                            pending.insert(0,label)
+                            continue
                     vram['run'](ROOT,SOURCE,label,api,labels,variant)
                 elif mode=='prefix': prefix['run'](ROOT,label,reference)
                 elif mode in ('longcache','combinedcache'): longcache['run'](ROOT,SOURCE,label,api)

@@ -39,13 +39,16 @@ def compare_fixed(reference, rows):
                 raise ValueError(f"{b['arm']} {b['case']} differs from fixed reference in {key}")
 
 
-def tail_budget(label):
+def tail_budget(label,variant='standard'):
+    if variant.startswith('matched'):
+        # Match the 2001 / 6670 slots observed with automatic sizing.
+        return '6.70' if label.startswith('16-') else '22.30'
     return '6.0' if label.startswith('16-') else '21.6'
 
 
-def check_capacity(log, label):
+def check_capacity(log, label, variant='standard'):
     # m5.cu allocates an equal whole number of expert slots per layer.
-    expected = int(float(tail_budget(label)) * 1e9) // (29 * 3342336) * 29
+    expected = int(float(tail_budget(label,variant)) * 1e9) // (29 * 3342336) * 29
     match = re.search(r'm5: (\d+) of the 14848 experts of 29 layers have a place', log)
     actual = int(match[1]) if match else None
     if actual != expected:
@@ -463,7 +466,7 @@ def run(root,source,label,api,labels,variant='standard'):
     def ids(name):
         return [int(x) for x in (source.parent/'prompts'/(name+'.ids')).read_text().split(',') if x.strip()]
     cases=[('warm',ids('conv'),32)]+[(k,ids(k),512) for k in ('conv','prose','struct')]+[('32k',ids('L32'),64)]
-    if variant=='halfreverse' or (variant=='standard' and label.endswith('-b')):
+    if variant.endswith('reverse') or (variant=='standard' and label.endswith('-b')):
         cases[1:]=reversed(cases[1:])
     title='Fas 3/5 VRAM' if variant=='standard' else 'Fas 4/5 GDP 32k'
     for index,(case,prompt,n) in enumerate(cases,1):
