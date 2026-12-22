@@ -23,8 +23,10 @@ def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
     cache_loan=variant in ('extraloan','matchedextraloan')
-    combined_chat=variant in ('matchedchat','matchedvisible','matchedfork','matchedblocks','matchedblocksfixed')
+    combined_chat=variant in ('matchedslotchat','matchedchat','matchedvisible','matchedfork','matchedblocks','matchedblocksfixed')
     if combined_chat:
+        if variant=='matchedslotchat' and mode.removesuffix('rev')!='widelimit':
+            raise ValueError('Slot chat comparison requires widelimit or widelimitrev')
         if variant in ('matchedfork','matchedblocks','matchedblocksfixed') and mode.removesuffix('rev') not in ('wideturn','widelimit'):
             raise ValueError('Fork and block tests need wideturn or widelimit')
         if mode.removesuffix('rev') not in ('branchchat','wideturn','widelimit'):
@@ -93,7 +95,7 @@ def main():
     if meta['profile_routes'] and not variant.startswith('matchedone384'):
         raise ValueError('Expert route profiling requires matchedOne384 or its reverse')
     meta['profile_windows'] = mode == 'vram' and os.getenv('M5_PROFILE_WINDOWS') == '1'
-    release_pair = variant.startswith('matchedslot384release')
+    release_pair = variant.startswith('matchedslot384release') or variant=='matchedslotchat'
     if release_pair and (not reference.is_file() or meta['profile_windows']):
         raise ValueError('Pass -Reference with the standard server and disable window profiling')
     if mixed or release_pair:
@@ -195,7 +197,12 @@ def main():
             if tail:
                 if combined_chat:
                     cache_args=vram['matched_chat'](environment,label,medium,variant)
-                    if variant=='matchedfork':
+                    if variant=='matchedslotchat':
+                        flags.remove('--fetch-stats')
+                        environment.pop('ENGINE_STAMPS')
+                        environment.pop('M5_PROFILE')
+                        environment['M5_DECODE_BONUS']='116' if label=='16-b' else '0'
+                    elif variant=='matchedfork':
                         # Both arms have the same cache and visible-token counters.
                         environment.update(M5_PROFILE_VISIBLE='1',M5_TIME_FORKS='1' if label.endswith('-b') else '0')
                     elif variant in ('matchedblocks','matchedblocksfixed'):

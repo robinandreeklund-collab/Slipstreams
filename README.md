@@ -274,9 +274,15 @@ $env:ENGINE_CTX = "8192"
 
 Mistral's packer runs on the CPU. Keep the original release shards at the paths used during packing. Use `--spec` to enable MTP and copy-based speculation. `--long-read` controls the minimum prompt length for wide prefill (384 by default), and `--no-long-read` selects token-based reading.
 
-The published server processes one request at a time and queues concurrent requests. It has no cross-request model state cache. Wide prompt reading uses a different floating-point summation order and can change individual token choices, within the measured variability of the reference implementation.
+By default the server processes one request at a time, queues concurrent requests and disables cross-request prompt reuse. The [optional prompt cache](bench/m5_cache.md) is for a private single-user server. It retains state across requests without session isolation. Wide prompt reading uses a different floating-point summation order and can change individual token choices, within the measured variability of the reference implementation.
 
 The server leaves a 2,600 MB VRAM margin by default, configurable via `ENGINE_MEMFLOOR`. Less VRAM means fewer resident experts and potentially much lower speed, while other programs consuming VRAM after startup may cause Windows to move GPU allocations to host memory. Context length also consumes memory. More tests and build flags are documented in [MISTRAL5.md](MISTRAL5.md).
+
+#### Optional expert cache for limited VRAM
+
+For single-stream Mistral text generation, add `-DM5_REUSE_EXPERIMENT` to the server build above. In the server process, set `$env:M5_DECODE_BONUS = "116"` and run with `--spec`. This favors frequently used experts during generation. The counter resets for each response. Remove the variable and restart to restore normal eviction. Keep the default policy when most active experts fit in VRAM.
+
+The [multi-turn benchmark](bench/m5_e2e.md#svensk-flerturschatt-mot-main) used 6.5 GB of expert storage within a 16 GB total budget on an RTX 5090. The setting `--expert-cache-gb 6.5` limits expert storage only. Leave room for the rest of the model, context, and other applications. The two Swedish conversations completed 8.5% sooner in aggregate, with most of the gain coming from long JSON responses. Physical 16 GB cards remain untested.
 
 ## Design and validation
 

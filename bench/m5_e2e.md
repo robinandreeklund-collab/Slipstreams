@@ -1579,3 +1579,34 @@ cachevalet bättre.
 Med full budget (30 249 MiB) använde båda LRU. Även där varierade antalet
 verifieringsrundor. På 32k alt tog main 173,6 respektive 239,8 token/s.
 Resultaten vid full budget kan därför inte tillskrivas cachebytet.
+
+### Svensk flerturschatt mot main
+
+Kör `-Mode widelimit` och `-Mode widelimitrev` med
+`-VramVariant matchedSlotChat`, `-Reference` för main (2661441) och
+`-Binary` för bygget med `-DM5_REUSE_EXPERIMENT`. Granska med
+`python -B bench/m5_chat_audit.py KATALOG_A KATALOG_B`. Samma återanvändning
+av konversationen i båda armarna. Bara B vid 16 GB fick
+`M5_DECODE_BONUS=116`. Ingen expertspårning eller motorloggning per token.
+
+Två svenska orderlistor med fem turer vardera gav 20 par per budget
+över de två körordningarna. Uppvärmningen ingår bara i kontrollerna.
+Alla 88 HTTP-anrop matchade de tidigare signaturerna för frågor, svar,
+token och initiala logits. Båda armarna återanvände samma antal prompttoken.
+Motortoken/s inkluderar resonemang. Synliga tecken/s räknar endast
+svarstext, dividerat med hela klienttiden inklusive väntan.
+
+| Mått | 16 GB main / B | Full main / B |
+| --- | ---: | ---: |
+| Medel av motortoken/s | 96,78 / 102,21 | 166,88 / 168,71 |
+| Första synliga text, medel ms | 1146 / 1124 | 681 / 674 |
+| Hela anropet, median ms | 881 / 862 | 503 / 496 |
+| Alla anrop, summa s | 56,73 / 51,89 | 31,00 / 30,81 |
+| Synliga tecken/s | 127,19 / 139,06 | 232,74 / 234,21 |
+| Topp inklusive skrivbord, MiB | 15 276 / 15 274 | 30 158 / 30 155 |
+
+Vid 16 GB avslutades 16 av 20 anrop tidigare. Summerad tid minskade
+8,53 %. Fyra JSON-svar stod för 4,30 av de 4,84 sparade sekunderna.
+För övriga 16 svar var minskningen 2,47 %. Vid full budget använde båda
+LRU. Mätningarna gäller samma RTX 5090 med två budgetar och en enda
+samtidig ström. De beskriver de här två konversationerna.
