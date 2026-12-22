@@ -1443,3 +1443,49 @@ sex sparade spår inklusive uppvärmning. Tabellen beskriver endast trafik.
 En körande motor saknar framtida expertval och vissa hämtningar sker
 parallellt med beräkning. Nästa steg är att pröva strategier som bara
 använder tidigare val och räkna både missar och kostnaden för urvalet.
+
+### Expertcache med tidigare träffar
+
+Kompilera servern med `-DM5_TRACE_DECODE`, sätt `$env:M5_PROFILE_ROUTES='1'`
+och kör `-Mode vram -VramVariant matchedOne384`. Ta bort miljövariabeln
+före tidsmätning. Kör `python -B bench/m5_route_compare.py KATALOG` med
+körningens katalog. Behåll råa spår lokalt. Varje jämförelse utgår från
+samma GPU-innehåll precis före avkodning, med alla experter i en grupp
+låsta under bytet. Referensen måste återge varje lagers antal hämtningar,
+alla ägare och tidsstämplar i slutläget.
+
+Vi valde inställningarna på ett tidigare prosaspår. En placering av en
+grupp i ett lager ökar klockan ett steg. Vid lika prioritet väljs lägsta
+platsnummer. Samma expert räknas en gång per grupp.
+
+- `single_hit` lägger 348 steg till tidsstämpeln vid träff.
+- `slot` lägger till 116 steg per träff, högst fyra träffar. Räknaren
+  nollställs när en ny expert tar platsen.
+- `history` behåller historik även efter utbyte. För varje besök minskar
+  räknaren med ett per 174 hela steg sedan senaste besöket, lägst till
+  noll, och ökar sedan med ett till högst sex. För varje enhet över ett
+  tillkommer 116 steg, högst 464. Befintliga experter börjar på ett.
+
+Tabellen summerar hämtningar på sex separata testfall utan uppvärmning
+per rad. Båda MTP-lägena kördes med samma 16k- och 32k-underlag, chatt,
+prosa och struktur. LRU kördes på GPU. Övriga kolumner är simuleringar
+av samma val. Samtliga 28 svar matchade den tidigare 384-körningen.
+
+| Budget | MTP | LRU | single_hit | slot | history |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 16 GB | Adaptiv | 251 655 | 230 147 | 227 910 | 224 644 |
+| 16 GB | Fast | 258 146 | 238 035 | 234 783 | 233 089 |
+| Full | Adaptiv | 43 670 | 43 415 | 43 312 | 43 569 |
+| Full | Fast | 43 728 | 43 446 | 43 308 | 43 609 |
+
+Vid 16 GB minskade `slot` antalet hämtningar i samtliga tolv fall.
+Vid full budget var den sammanlagda minskningen under en procent.
+Hämtningar kan överlappa annat arbete. Kör separata tidsprov utan
+spårning innan en strategi väljs för produktion.
+
+Ett separat experiment med `slot` i CUDA gav exakt samma slutlägen och
+hämtningar per lager som simuleringen för alla 28 anrop. På dessa nya
+spår skulle LRU ha krävt 250 562 respektive 258 111 hämtningar vid
+16 GB. GPU:n gjorde 227 975 respektive 234 768, cirka 9 % färre.
+Alla kontrollsvar matchade. CUDA-varianten är fortfarande ett lokalt
+experiment. Ingen ändring av standardpolicyn.

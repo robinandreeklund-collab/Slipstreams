@@ -89,6 +89,9 @@ def main():
     meta=dict(mode=mode,variant=variant,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
               gpu=subprocess.check_output(['nvidia-smi','--query-gpu=name,driver_version','--format=csv,noheader'],text=True).strip())
+    meta['profile_routes'] = mode == 'vram' and os.getenv('M5_PROFILE_ROUTES') == '1'
+    if meta['profile_routes'] and not variant.startswith('matchedone384'):
+        raise ValueError('Expert route profiling requires matchedOne384 or its reverse')
     meta['profile_windows'] = mode == 'vram' and os.getenv('M5_PROFILE_WINDOWS') == '1'
     if mixed:
         meta['reference_sha256']=hashlib.sha256(reference.read_bytes()).hexdigest()
@@ -149,6 +152,9 @@ def main():
             total=int(subprocess.check_output(['nvidia-smi','--query-gpu=memory.total','--format=csv,noheader,nounits'],text=True))
             limit=16384 if label.startswith('16-') else 31300
             environment,flags=vram['settings'](total,limit)
+            if meta['profile_routes']:
+                flags.append('--fetch-layers')
+                environment['M5_TRACE_DECODE_PATH']=str((ROOT/label).resolve())
             if meta['profile_windows']:
                 environment['M5_PROFILE_WINDOWS']='1'
             cache_args=[]

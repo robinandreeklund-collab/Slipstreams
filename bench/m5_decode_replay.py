@@ -15,11 +15,21 @@ def read(path):
     return clock, list(data[2:2+n]), list(data[2+n:2+2*n]), data[2+2*n:]
 
 
-def simulate(start, end, expected, bonus=0, gpu_bonus=0):
+def simulate(start, end, expected, bonus=0, gpu_bonus=0, policy=None, gpu_policy=None):
     # Mark all hits before selecting victims. CUDA sorts simultaneous misses
     # by expert ID and breaks ties between timestamps by physical slot.
     clock, initial, stamps, empty = start
+    if policy not in (None, 'slot', 'history') or (policy and bonus):
+        raise ValueError('Choose a single eviction policy')
     owner, used = initial.copy(), stamps.copy()
+    if policy == 'slot':
+        hits = [0] * len(initial)
+    elif policy == 'history':
+        last = [-10**9] * (29 * 512)
+        count = [0] * len(last)
+        for expert, timestamp in zip(initial, stamps):
+            if expert >= 0:
+                last[expert], count[expert] = timestamp, 1
     pos = {e:i for i,e in enumerate(owner) if e >= 0}
     queue = [(v,i,i) for i,v in enumerate(used)]
     heapq.heapify(queue)
@@ -46,6 +56,8 @@ def simulate(start, end, expected, bonus=0, gpu_bonus=0):
             else:
                 i = pos[e]
                 version[i] = -1
+                if policy == 'slot':
+                    hits[i] = min(4, hits[i] + 1)
                 pending.append((i,bonus))
         for e in sorted(misses):
             loads[e//512] += 1
@@ -62,8 +74,20 @@ def simulate(start, end, expected, bonus=0, gpu_bonus=0):
                 del pos[owner[i]]
             owner[i] = e
             pos[e] = i
+            if policy == 'slot':
+                hits[i] = 0
             pending.append((i,0))
         for i,extra in pending:
+            # The cache clock ticks once per placement, including the draft layer.
+            # Score a distinct expert once per batch, even for repeated rows.
+            if policy == 'slot':
+                extra = 116 * hits[i]
+            elif policy == 'history':
+                expert = owner[i]
+                age = clock - last[expert]
+                last[expert] = clock
+                count[expert] = min(6, max(0, count[expert] - age // 174) + 1)
+                extra = 116 * min(4, count[expert] - 1)
             used[i] = clock
             version[i] = serial
             heapq.heappush(queue,(clock+extra,i,serial))
@@ -71,9 +95,12 @@ def simulate(start, end, expected, bonus=0, gpu_bonus=0):
         batch.clear()
     if batch or empty or clock != end[0] or choices != [x['card_choices'] for x in expected]:
         raise ValueError('Incomplete route trace')
-    if bonus == gpu_bonus and (owner != end[1] or used != end[2] or loads != [x['card_fetches'] for x in expected]):
+    if policy == gpu_policy and bonus == gpu_bonus and (owner != end[1] or used != end[2] or loads != [x['card_fetches'] for x in expected]):
         raise ValueError('Replay differs from GPU placement')
-    return dict(bonus=bonus, loads=sum(loads), reloads_within_29_58_116=again)
+    result = dict(bonus=bonus, loads=sum(loads), reloads_within_29_58_116=again)
+    if policy:
+        result['policy'] = policy
+    return result
 
 def offline_minimum(initial, trace):
     """Farthest-next-use eviction with all experts of a batch pinned together."""

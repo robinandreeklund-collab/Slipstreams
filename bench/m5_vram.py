@@ -600,7 +600,9 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
     refs={};out=[]
     window_refs = {}
     draft_refs = {}
-    variant=json.loads((root/'manifest.json').read_text()).get('variant','standard')
+    manifest=json.loads((root/'manifest.json').read_text())
+    variant=manifest.get('variant','standard')
+    routes=manifest.get('profile_routes',False)
     fixed_loan=variant.startswith('matchedloan384fixed')
     for arm in stats:
         label=arm['arm']
@@ -613,6 +615,10 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             expected='64' if label.endswith('-b') else '128'
             if re.findall(r'\[serve\] fork-fetch-blocks=(\d+) time-forks=(\d+)',log)!=[(expected,'0')]:
                 raise ValueError(f'Unexpected fetch configuration for {label}')
+        if routes:
+            for ext in ('start','end'):
+                if len(list(root.glob(f'{label}.*.{ext}'))) != len(results):
+                    raise ValueError('Missing decode traces. Compile with -DM5_TRACE_DECODE')
         if variant.startswith('matchedpause384'):
             check_capacity(log, label, variant)
             pause = '16' if label.endswith('-b') else '64'
@@ -772,8 +778,8 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 bonus = re.findall(r'\[serve\] '+re.escape(r['id'])+r': decode-bonus (\d+)',log)
                 if bonus != (['348'] if active and label.endswith('-b') else []):
                     raise ValueError('Unexpected GPU reuse bonus')
-            if medium == 'taillayers':
-                enabled = label.endswith('-b')
+            if medium == 'taillayers' or routes:
+                enabled = routes or label.endswith('-b')
                 lines = re.findall(r'\[serve\] '+re.escape(r['id'])+r': fetch-layer ([^\r\n]+)',log)
                 if len(lines) != 29 * enabled or arm['flags'].count('--fetch-layers') != int(enabled):
                     raise ValueError('Unexpected expert layer profiling state')

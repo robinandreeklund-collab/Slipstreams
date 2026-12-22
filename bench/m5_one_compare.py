@@ -14,7 +14,7 @@ def compare(roots):
         family = order.removesuffix('reverse')
         if (family not in ('matchedone384', 'matchedpause384') or order in seen
                 or references.setdefault('family', family) != family
-                or meta['mode'] != 'vram' or meta['profile_windows']):
+                or meta['mode'] != 'vram' or meta['profile_windows'] or meta.get('profile_routes')):
             raise ValueError(f'{root}: expected one timing run per order')
         seen.add(order)
         for key in ('gpu', 'sha256'):
