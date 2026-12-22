@@ -2194,3 +2194,27 @@ verifierades utanför provrundor i orderchatten godkändes 646 av 674.
 Detta är ett selekterat urval. Nästa jämförelse bör pröva glesare
 breda prov före första text, med oförändrad kalibrering och
 kontroll av eventuella förluster efter första text.
+
+### Smalare prov före synlig text, lokal prototyp 22 december 18.14
+
+A använder vanliga provrundor. B ersätter de extra breda MTP-proven
+med ett förslag i runda 32, 96, 160 och så vidare fram till första
+synliga text. Ordinarie kostnadskalibrering var 128:e runda bevaras.
+Båda armarna använder den synliga MTP-väljaren, historik 232 vid
+16 GB och LRU vid full budget. Samma binär per jämförelse, utan
+tidsprofilering. Två ordningar, 20 svar per arm och profil.
+176/176 signaturer och cachade prefix matchade referensproven
+inklusive uppvärmning. Token/s efter första text beräknades från
+referensens tokengräns och exkluderar EOS.
+
+| A → B | Ändrade prov | Första text, ms | Token/s efter första text | Totaltid, s | Topp B, MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prosa och Python, 16 GB | 63 | 3 502 → 3 463 | 112,78 → 111,69 | 86,47 → 85,87 | 15 387 |
+| Prosa och Python, full | 57 | 1 982 → 1 964 | 228,45 → 230,63 | 47,76 → 47,33 | 30 269 |
+| Orderchatt, 16 GB | 16 | 1 105 → 1 103 | 141,97 → 141,62 | 47,40 → 47,42 | 15 376 |
+| Orderchatt, full | 12 | 666 → 662 | 242,40 → 243,89 | 28,14 → 27,97 | 30 251 |
+
+För prosa och Python kom första text tidigare i båda ordningarna.
+Vid full budget bytte skillnaden i totaltid tecken mellan ordningarna.
+Vid 16 GB sjönk skrivhastigheten något i båda uppgiftsgrupperna.
+Vi behåller ordinarie provschema och låter prototypen stanna lokalt.
