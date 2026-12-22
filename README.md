@@ -1,517 +1,308 @@
 # Slipstream
 
-An LLM inference engine written from scratch for one GPU generation. Hand-written CUDA kernels, no framework in the
-hot path, one captured CUDA graph per decode step, and its own weight format that the tensor cores multiply directly.
+Slipstream runs language models on a single NVIDIA GPU using handwritten CUDA kernels and CUDA graphs. It serves streaming text through a local HTTP API with OpenAI-compatible completion and chat endpoints.
 
-The goal is the fastest inference we can reach on a single RTX 5090 (sm_120), for one request and for hundreds at
-once, measured against other engines on the same model and the same machine.
+The main target is a 32 GB GeForce RTX 5090. Qwen4 supports continuous batching and reuses conversation state. Mistral 5 Nano runs a 95.2B-parameter model on the same card by keeping most routed experts in host memory.
 
-> Research code. Everything stated here is measured; the full log of measurements, dead ends and decisions is in
-> [ANALYSIS-AND-MVP-PLAN.md](ANALYSIS-AND-MVP-PLAN.md).
+**Research project · Windows · NVIDIA CUDA**
 
-## Contents
+[Quick start](#quick-start) · [Supported models](#supported-models) · [Performance](#performance) · [Mistral development](#mistral-development-snapshot) · [Build from source](#build-from-source) · [Design and validation](#design-and-validation)
 
-- [What it is](#what-it-is)
-- [Status](#status)
-- [Results](#results)
-- [How it works](#how-it-works)
-- [The weight format](#the-weight-format)
-- [How correctness is checked](#how-correctness-is-checked)
-- [Build and run](#build-and-run)
-- [The interface](#the-interface)
-- [Repository layout](#repository-layout)
+## Supported models
 
-## What it is
+The table describes `main` at [9d55d0d](https://github.com/robinandreeklund-collab/Slipstreams/tree/9d55d0de2e361de24427fa9d77e323b966ac2a1b). For the experimental Mistral UI, attention kernels and cache, see the [development snapshot](#mistral-development-snapshot).
 
-| | |
-|---|---|
-| **Hardware** | One NVIDIA RTX 5090, 32 GB. The kernels are written for sm_120 and nothing else. |
-| **Models** | Qwen3.5-2B and Qwen3.5-9B (complete), Qwen4-35B-A3B (the target, in progress). |
-| **Engine** | A decode step is a fixed chain of kernels captured as one CUDA graph. All streams take their step together and share one read of the weights. |
-| **Weights** | Either an MLX 4-bit checkpoint read as is, or Slipstream's own format: 3 to 4 bits per weight, coded from the float original. |
-| **Server** | OpenAI-compatible HTTP, own tokenizer, continuous batching, streaming, greedy or seeded sampling. |
-| **Interface** | A chat page the server hands out itself: three files, no build step, no framework. |
-| **Method** | Every piece is checked against an independent implementation before it is timed, and every design decision has a microbenchmark behind it in `bench/`. |
+| Model | Weight format | Serving capabilities |
+| --- | --- | --- |
+| Qwen3.5-2B | Slipstream 3–4-bit or MLX 4-bit | Continuous batching, streaming, sampling, conversation state reuse in Slipstream format, MTP drafting for a lone greedy request |
+| Qwen3.5-9B | Slipstream 3–4-bit or MLX 4-bit | Continuous batching, streaming, sampling, conversation state reuse in Slipstream format |
+| Qwen4-35B-A3B | Slipstream 4-bit, with embedding data in host memory | Continuous batching, streaming, sampling, DFlash2 block drafting, long conversation state reuse, reasoning and tool calls |
+| Mistral 5 Nano (95.2B, 6.7B active) | Release-format weights, with routed experts split between VRAM and host memory | Experimental text server, streaming, sampling, reasoning and tool calls, optional MTP and copy-based drafting. Requests are processed sequentially. |
 
-## Status
+All four models have been run using real checkpoints. Current model support is text-only. Mistral rereads the complete prompt for each request on `main`.
 
-| Model | Engine | Own format | Server |
-|---|---|---|---|
-| Qwen3.5-2B | done | done | done |
-| Qwen3.5-9B | done | done | done |
-| Qwen4-35B-A3B | done for text, checked on the real weights | 4 bits, calibrated through the engine: KL 0.065 to the float model, 91 % top-1 on held-out text | done (greedy decoding, DFlash2 block drafter) |
+The Qwen3.5 server's 2B build has also been compiled for Ampere and Ada (sm_86 and sm_89). Execution has been checked on Blackwell (RTX 5090 and RTX 5060 Ti). Build the Mistral server for `sm_120a`. See [running on another card](RUNNING-ON-ANOTHER-CARD.md) for portability checks and VRAM measurements.
 
-Still missing for Qwen4: images and video. A request with a `temperature` is drawn with it, `top_p`, `top_k` and `seed`,
-drafted as a greedy one is and about as fast; a request that names no temperature is greedy.
+## Quick start
 
-## Results
+### Qwen3.5-2B on Windows
 
-All numbers are from one RTX 5090 under Windows 11, greedy decoding unless stated.
+The [2B packed weights](https://huggingface.co/raess1/Slipstream-Qwen3.5-2B) are available on Hugging Face (about 2 GB on disk). Download them with the Hugging Face CLI.
 
-### Throughput through HTTP
+```powershell
+hf download raess1/Slipstream-Qwen3.5-2B --local-dir weights
+```
 
-Slipstream with its own format at 3.5 bits, tokens per second at 1 / 8 / 32 / 64 concurrent requests, measured with
-`bench/loadgen.cpp`. The KL column is against the float original, with the MLX 4-bit file of the same model beside it
-for scale.
+With a prebuilt Windows package or a server built as described below, run the server from the directory containing the executable and `ui/`.
 
-| Model | Loaded from disk | KL, own format | KL, MLX 4-bit | 1 | 8 | 32 | 64 |
-|---|---|---|---|---|---|---|---|
-| Qwen3.5-2B | 1.11 GB | 0.096 | 0.178 | 1,621 | 7,099 | 18,064 | 26,309 |
-| Qwen3.5-9B | 4.07 GB | 0.188 | 0.249 | 361 | 2,451 | 5,753 | 8,891 |
+```powershell
+$env:V2_Q = "s3p5h"
+$env:ENGINE_CTX = "4096"
+.\serve.exe weights 8 8212
+```
 
-What the table does and does not say:
+From a source checkout, use `.\engine\serve.exe` instead. The Windows package also includes a `start.bat` launcher. Allow about 3 GB of free VRAM for this configuration.
 
-- **One request on 2B.** A lone greedy request is decoded by passes over the known token and a draft of the next
-  one from the model's own draft head (`mtp.*`, packed by `tools/pack_mtp.py`); a draft that holds gives two
-  tokens in one pass, and the tokens are the same as without drafts. Without it (`SERVE_PAIR=0`) the figure is
-  961, so the drafts are worth 56 %. 9B does not have this yet.
-- **Size.** Everything the engine reads: the coded matrices (0.83 GB and 3.48 GB) plus the embedding table, which
-  is still taken from the MLX file (0.29 GB and 0.57 GB). On 2B the output layer shares the embedding in the MLX
-  file and is coded separately in the own format, which is why the own format is not smaller there.
-- **Quality.** 2B: KL on 5,120 positions of text that neither pack has seen (160 documents); the next token agrees
-  with the float model's on 86.0 % of the positions for the own format and 81.3 % for MLX 4-bit, and the paired
-  difference in KL is 0.081 +- 0.007. The own-format file is the pack calibrated on 39,445 positions
-  (`s3p5h`). 9B: the same measurement, on 5,120 held-out positions - KL 0.188 for the own format at 3.5 bits
-  against 0.249 for MLX 4-bit, a paired difference of 0.061 +- 0.011, with the next token agreeing with the float
-  model's on 84.2 % of positions against MLX's 84.0 %. Both models are therefore measurably closer to the float
-  original than the MLX 4-bit file is, in a smaller file, on text neither pack has seen. The earlier 9B figure of
-  0.089 came from 288 positions the calibration had seen and was optimistic; this one replaces it.
+Open [http://127.0.0.1:8212/](http://127.0.0.1:8212/) for the chat interface. For compatible clients set the API base URL to `http://127.0.0.1:8212/v1`. The available model name is reported by `GET /v1/models`.
 
-Slipstream also reads the MLX 4-bit file as it is: through HTTP 664 tok/s (2B) and 198 tok/s (9B) at one request, and
-on 9B 1,679 / 4,235 / 5,065 at 8 / 32 / 64. Inside the process, without HTTP, that file runs at 1,289 tok/s (2B) and
-319 tok/s (9B) for one stream.
+The Qwen servers provide a browser chat interface that streams answers, exposes sampling settings, and reports time to first token and generation speed from both the server and browser clocks. The UI exposes reasoning controls and Qwen4 tool interactions. The [UI documentation](ui/README.md) covers its features and the optional model-switching launcher.
 
-### By concurrency, through HTTP
+The Mistral server on `main` is API-only and defaults to port 8213. To check a running server, use its port in this PowerShell example.
 
-`bench/loadgen.cpp`, 256 tokens per request. Each cell is tokens per second / time to first token.
+```powershell
+$base = 'http://127.0.0.1:8212'
+Invoke-RestMethod "$base/health"
+$model = (Invoke-RestMethod "$base/v1/models").data[0].id
+$body = @{
+    model = $model
+    messages = @(@{ role = 'user'; content = 'What is the capital of Sweden?' })
+    max_tokens = 512
+    temperature = 0
+} | ConvertTo-Json -Depth 5
+Invoke-RestMethod "$base/v1/chat/completions" -Method Post -ContentType 'application/json' -Body $body
+```
 
-| Concurrent requests | 1 | 8 | 32 | 64 | 128 |
-|---|---|---|---|---|---|
-| Slipstream 2B, own format 3.5 bits | 1,502 / 2.8 ms | 6,700 / 5.3 ms | 17,629 / 10.4 ms | 25,876 / 13.1 ms | 29,502 / 25.9 ms |
-| Slipstream 9B, own format 4.0 bits | 329 / 7.3 ms | 2,219 / 15.7 ms | 5,282 / 31.6 ms | 8,776 / 38.5 ms | 9,526 / 71.3 ms |
-| Slipstream 9B, MLX 4-bit | 198 / 22.7 ms | 1,679 / 29.1 ms | 4,235 / 44.7 ms | 5,065 / 65.8 ms | |
+The servers also expose `GET /v1/info` and `POST /v1/completions`. Set `stream` to `true` in a client that reads server-sent events.
 
-### Own format against MLX 4-bit
+### Local MCP tools
 
-Qwen3.5-9B. Quality is measured against the float original on 288 positions; speed is inside the process.
+The chat can connect to multiple local MCP servers over Streamable HTTP. Open **Settings → Local MCP servers**
+and review each proposed call before it runs. The [quick demo](ui/README.md#local-mcp-tools) includes
+a read-only inventory server and instructions for Qwen4 and Mistral 5.
 
-| Weights | File | KL to the original | Same top-1 | 64 streams | 128 streams |
-|---|---|---|---|---|---|
-| MLX 4-bit (4.5 bits per weight) | 5.04 GB | 0.141 | 87.8 % | 5,369 tok/s | 5,753 tok/s |
-| Own format, 3.5 bits | 3.48 GB | 0.130 | 89.2 % | 9,053 tok/s | 10,238 tok/s |
-| Own format, 4.0 bits | 3.98 GB | 0.058 | 93.8 % | 8,860 tok/s | 9,944 tok/s |
+Native clients can use [HTTP and stdio servers together](engine/MCP.md#run-http-and-stdio-together).
+The optional engine endpoint supports up to eight configured servers and up to eight tool calls per request.
+Set `mcp_max_calls` above the default of one for parallel lookups or dependent calls.
+It is disabled by default.
 
-Smaller, closer to the original, and about 1.7 times faster at 64 streams. Packing with calibration data (work in
-progress) brings the 3.5-bit file to KL 0.089 and the 4.0-bit file to 0.038.
+## Performance
 
-### Latency and saturation
+All figures below are measured on one RTX 5090 under Windows 11. Throughput means generated tokens per second. TTFT is time to first token. Numbers from different models or test workloads should be interpreted in the context of their individual measurement conditions.
 
-| | Qwen3.5-2B | Qwen3.5-9B |
-|---|---|---|
-| Time to first token, 900-token prompt | 33 ms | 95 ms |
-| The same prompt fed one token per step | 965 ms | 3,177 ms |
-| Time to first token, 16,384-token prompt | 0.47 s | 1.38 s |
-| Time to first token, 32,000-token prompt | 1.28 s | 3.82 s |
-| Peak throughput, 256 streams, in process | 34,800 tok/s | 11,800 tok/s |
-| Peak throughput, 256 streams, through HTTP | 31,000 tok/s | 10,500 tok/s |
+### Dense Qwen models
 
-Sampling (temperature, top_p, top_k, seed) costs 3 to 8 % per step, and a seeded request repeats exactly whatever
-else is in the batch.
+Aggregate HTTP throughput with Slipstream's calibrated 3.5-bit format, measured using [`bench/loadgen.cpp`](bench/loadgen.cpp) with greedy decoding.
+
+| Model | 1 request | 8 requests | 32 requests | 64 requests |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-2B | 1,621 | 7,099 | 18,064 | 26,309 |
+| Qwen3.5-9B | 361 | 2,451 | 5,753 | 8,891 |
+
+The 2B single-request result uses MTP speculative decoding on predictable text. With drafting disabled (`SERVE_PAIR=0`), the same workload measured 961 tok/s. Recorded chat answers measured 1,435–1,534 tok/s. Sampling disables the lone-request pair pass. The 9B figures do not rely on an MTP drafter.
 
 ### Qwen4-35B-A3B
 
-The real weights in the own format at 4 bits (17.3 GB of coded matrices), answering through HTTP. Measured
-2026-12-15 with `bench/loadgen.cpp`: a different prompt per request, 256 tokens each, greedy, median of three runs,
-32 slots at context 2048. Tokens per second in total / time to first token:
+HTTP results from 2026-12-21 (commit `63f06f7`), median of three runs. Each request uses a different short prompt, with 256 generated tokens, greedy decoding, 16 slots and a 2,048-token context. The 4-bit matrices occupy 17.3 GB.
 
-| Concurrent requests | No drafter | Server with the DFlash2 drafter |
-|---|---|---|
-| 1 | 435 / 7.2 ms | 801 / 9.4 ms |
-| 2 | 674 / 7.9 ms | 1,005 / 12.7 ms |
-| 4 | 1,043 / 9.7 ms | 1,344 / 15.5 ms |
-| 8 | 1,527 / 11.8 ms | 1,816 / 16.8 ms |
-| 16 | 2,080 / 17.1 ms | 2,052 / 17.9 ms |
-| 32 | 2,932 / 27.7 ms | 2,851 / 28.4 ms |
+| Concurrent requests | Without drafter | With DFlash2 | TTFT with DFlash2 |
+| ---: | ---: | ---: | ---: |
+| 1 | 466 | 873 | 5.2 ms |
+| 2 | 762 | 1,139 | 9.2 ms |
+| 4 | 1,169 | 1,553 | 9.8 ms |
+| 8 | 1,746 | 2,133 | 11.3 ms |
+| 16 | 2,404 | 2,891 | 18.9 ms |
 
-Up to eight requests draft side by side (`ENGINE_LANES`): one launch checks every request's guesses, and the drafter
-proposes all their next blocks in one batch. With more requests than lanes the server decodes without it. With different
-prompts the requests choose different experts, so at 32 the step reads nearly every expert; that is where drafting has
-the most left to give.
+Speculative decoding verifies predicted tokens against the target model. In single-request greedy tests with longer replies (best of four, 2026-12-19), rates ranged from 631 tok/s for a story to 1,417 tok/s for a code continuation, depending on how many predictions were accepted.
 
-**The next turn of a conversation (2026-12-16).** A conversation that goes on is not read again: the server keeps the state
-where the last reply began. Time to the first token of the second turn, over HTTP, about 35 new tokens:
+**Conversation reuse.** The Qwen4 server can keep a conversation's existing model state for later turns. With DFlash2, eight slots and `ENGINE_LONG=262144`, the team measured median HTTP TTFT across six conversations.
 
-| Conversation so far | Read cold | Next turn |
-|---|---|---|
-| 32,000 tokens | 0.98 s | 12.7 ms |
-| 129,000 tokens | 4.06 s | 12.1 ms |
+| Existing conversation | Cold read | Next turn with state retained |
+| ---: | ---: | ---: |
+| 51,000 tokens | 1.58 s | 15.1 ms |
+| 130,000 tokens | 4.26 s | 15.1 ms |
+| 260,000 tokens | 9.46 s | 18.1 ms |
 
-The ids of a long message are kept, so a conversation's length costs next to nothing; what is new is read in one launch,
-which also picks the first token; and that token is sent before the drafter has finished. The replies are the same, token
-for token, as from a server that takes none of these shortcuts. `ENGINE_STAMPS=1` prints where the time of a request went.
+These measurements compare cold and retained conversation state on the same setup. Retained state depends on available memory, slots and matching conversation content.
 
-The reply itself is also part of the next prompt, written differently from how it was generated. It is read between the turns,
-once the server has been idle for 10 ms, so a long reply no longer delays the question after it:
+### Mistral 5 Nano
 
-| The reply before | Read when the question comes | Read ahead |
-|---|---|---|
-| 1,000-1,900 tokens | 59-73 ms | 11-12 ms |
-| A few sentences | 14-22 ms | 10-11 ms |
-| A tool call | 32 ms | 12 ms |
+Mistral's 63.3 GB checkpoint is larger than the GPU's memory. Slipstream keeps approximately 49.6 GB of routed expert weights in page-locked host memory and places as many experts as possible on the GPU. Experts are moved as needed. The generated packed directory is approximately 9 GB and retains references into the original checkpoint shards.
 
-A question that comes while the reply is being read waits for what is left of it; another conversation waits for one launch.
-`ENGINE_AHEAD=0` turns it off.
+Single-request HTTP results with `--spec`, from commit `4585967` (2026-12-21), at stock GPU clocks. Each decode result is the median of three runs that produced the same text.
 
-Qwen3.5-2B and 9B do the same in the own format. Time to the first token of the next turn, over HTTP:
+| Workload | Generated tokens | Decode rate |
+| --- | ---: | ---: |
+| Conversation, temperature 0.6 | 1,200 | 178.5 tok/s |
+| Prose, temperature 0.6 | 1,200 | 185.2 tok/s |
+| Structured text, greedy | 6,640 | 251.6 tok/s |
 
-| | 2B, read again | 2B, kept | 9B, read again | 9B, kept |
-|---|---|---|---|---|
-| After a reply of 800-1,900 tokens | 20-61 ms | 4-5 ms | 73-265 ms | 10-26 ms |
-| After a short reply | 20-45 ms | 4-5 ms | 78-132 ms | 10-15 ms |
-| A conversation of 15,000 tokens | 432-455 ms | 7-11 ms | 1,294-1,347 ms | 15-24 ms |
+| Prompt length | TTFT (one run each) |
+| ---: | ---: |
+| 1,304 tokens | 0.50 s |
+| 4,425 tokens | 0.54 s |
+| 15,064 tokens | 0.96 s |
+| 31,744 tokens | 1.98 s |
 
-Every reply is the one a full read gives, alone and with eight at once. The MLX file read as it is keeps nothing: its
-sums are floats and depend on how the prompt was cut.
+Peak total VRAM use during these measurements was 30,537 MiB, including other programs. The test machine has 128 GB of system RAM.
 
-**One stream, longer replies (2026-12-15).** One request over HTTP, 512 tokens
-asked, greedy, best of three (`bench/one_stream.py`), with the weights calibrated through the engine (KL 0.065 to the
-float model, 91 % top-1 on held-out text):
+The engine uses the checkpoint's MXFP4 routed experts directly. The packer also precomputes the release's FP8 linear-weight rounding. At startup, the engine converts BF16 weights in the GDP mixers and output head to int8 by default. The release's BF16 values can be used via `--gdp-bf16 --head-bf16`.
 
-| Reply | No drafter | With the DFlash2 block drafter |
-|---|---|---|
-| A short story | 427 tok/s | 545 tok/s |
-| How a transformer picks a token | 427 tok/s | 730 tok/s |
-| A Python function | 429 tok/s | 1,005 tok/s |
-| `def quicksort(arr):` continued | 423 tok/s | 1,179 tok/s |
+See [MISTRAL5.md](MISTRAL5.md) for the model revision, validation, prefill and decode measurements, and complete development history.
 
-The drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it agrees with, so every
-reply is the same text with and without it (the hashes are compared in the run, and between the runs). What decides the rate is how much
-of a text the drafter can call. The step is 2.31 ms at every position of the context; the floor at the card's bandwidth is 0.82.
-`bench/results/q4-where-we-stand.txt` has each change with its measurement.
+### Quantization fidelity
 
-What the table does and does not say:
+The calibrated Slipstream format was evaluated against the floating-point checkpoint on held-out text. Lower KL divergence and higher top-1 agreement indicate closer output distributions. These metrics measure next-token distribution fidelity.
 
-- **Quality.** Calibrated through the engine, the file is at KL 0.065 to the float model and agrees with its next
-  token on 91 % of held-out positions.
-- **Context.** Every figure in the table was taken at a 1,024-token context, which `bench/serve-bench.ps1` now pins
-  rather than inherits. The server's own default is **4,096**, because a reasoning model cannot answer inside 1,024:
-  asked for one sentence about CUDA graphs, the 2B spent all 1,005 tokens the smaller context leaves and produced
-  nothing after its thinking block. 4,096 costs 0.33 GB more at eight slots, measured, and removes that
-  floor - though not reliably: the same question has been answered in 1,699 tokens and has twice here run to 2,400
-  and 3,800 without closing its thinking block at all, with nothing repeated. `enable_thinking: false` answers it in
-  31. So the shipped default and the measured configuration differ on purpose, the table says which it is, and a
-  reasoning model's token budget is the model's property rather than this engine's.
-- **Drafting on 2B.** The 2B figures are with its draft head: on this prompt it leaves 1.958 tokens per pass, so
-  1,621 tok/s is a 1,208 microsecond step emitting almost two tokens. With the head off (`SERVE_PAIR=0`) the same
-  request is 961.
-- **What the prompt does to the rate.** The continuation measured above repeats itself -
-  " Paris.\n\nThe capital of France is London.\n\nThe capital of France is Berlin." - which is the text a draft
-  head predicts best, and 1.958 tokens a pass is near the structural ceiling of 2. Three recorded chat answers on
-  the same card, at the same 1.19 to 1.20 millisecond step, run 1,435 to 1,534 tok/s because they accept 1.71 to
-  1.84 (`bench/results/chat-recording-rates.txt`). The step does not move; the tokens a step do. Read 1,621 as this
-  engine's rate on predictable text and about 1,500 as its rate on an argument.
-- **Same prompt in every request.** The client sends one prompt to all concurrent requests, so with greedy decoding
-  they choose the same experts and Slipstream reads each expert once for eight of them. With different prompts the
-  engine alone ran 32 streams at 2,433 tok/s in the build of that day, where this run shows 2,900.
-- **Prompts.** A prompt goes in beside the decoding: a launch carries one column per decoding request and up to 128
-  consecutive prompt positions of the requests that are starting, with the same arithmetic as one token per step
-  (the tokens are identical). Fed one token per step, the same server measures 174 / 516 / 1,020 / 2,865 tok/s and
-  255 / 358 / 374-382 / 515-526 ms.
+| Model | Slipstream format | KL divergence | Top-1 agreement | MLX 4-bit KL |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3.5-2B | 3.5 bits | 0.096 | 86.0% | 0.178 |
+| Qwen3.5-9B | 3.5 bits | 0.188 | 84.2% | 0.249 |
+| Qwen4-35B-A3B | 4 bits | 0.065 | 91% | — |
 
-The engine alone, without HTTP and without the drafter, a different prompt in every stream (2026-12-17):
+The Qwen3.5 comparison uses 5,120 held-out positions per model. The reported effective bit rates describe the matrix codes. Embeddings, scales and remaining tensors add to the model's total footprint.
 
-| Streams | Per step | Throughput |
-|---|---|---|
-| 1 | 2.2 ms | 452 tok/s |
-| 8 | 4.6 ms | 1,748 tok/s |
-| 16 | 6.8 ms | 2,367 tok/s |
-| 32 | 9.7 ms | 3,287 tok/s |
-| 64 | 14.3 ms | 4,475 tok/s |
-| 128 | 27.2 ms | 4,707 tok/s |
+The [benchmark directory](bench/results/) contains raw measurements and historical experiments. For the complete measurement tables above, additional latency figures, benchmark methodology, and the settings used, see the [detailed README at 9d55d0d](https://github.com/robinandreeklund-collab/Slipstreams/blob/9d55d0de2e361de24427fa9d77e323b966ac2a1b/README.md). Draft acceptance, context size, prompt length, concurrent expert choices and GPU memory pressure all affect the observed rates.
 
-128 streams fit on the card only with `Q4_G16=0`, the older form of the DeltaNet state, and a short context (256 here).
+## Mistral development snapshot
 
-The floor for one stream is 0.82 ms per token (1.475 GB of weights read per token at the card's memory
-bandwidth), so the step is 2.7 times above it. The model is ready 20 seconds after start: the n-gram table of 41 GB
-stays in its files and the host looks up the 16 rows a token needs.
+**[Development branch](https://github.com/robinandreeklund-collab/Slipstreams/tree/codex/mistral-next) · 2026-12-21.** The development server can serve the chat UI, reuse prompt state for a single trusted user and test two concurrent requests in a separate, non-speculative mode. The default is still one active request.
 
-## How it works
+Two experimental CUDA kernels speed up attention over long contexts. One visits selected scores through a bitmap. The other groups the selected values while preserving the original summation order. We compared both kernels together against the same development build with both disabled.
 
-**One graph per step.** Tokens, positions and all state live on the device, so a decode step is the same chain of
-kernels every time. It is captured once as a CUDA graph and launched once per token. A kernel inside the graph costs
-0.8 microseconds to start on this machine (`bench/gridsync.cu`), so the step time is the kernels' own latency. That
-figure is awaiting a retake on a quiet host: a second card of the same architecture measures 0.40 microseconds a
-node, flat from 64 to 1,024 nodes, and the launch share of a step was corrected from a third to about 18 % when the
-first measurement here turned out to have been taken while the machine was packing a model (see
-`bench/results/what-a-launch-costs.txt`, where every number carries the same mark, and `bench/quiet-machine.ps1`,
-which refuses to measure above 12 % processor or 5 % card load). If 0.40 is what a quiet host gives here as well,
-the launch share is half of 18 %.
+| Prompt | Generated tokens | Mean HTTP time, baseline | Both kernels enabled |
+|---|---:|---:|---:|
+| 11,760 tokens, exact repeat | 192 | 1,581 ms | 1,409 ms |
+| 32,368 tokens, exact repeat | 192 | 1,713 ms | 1,482 ms |
+| 32,368 tokens, fresh prompt | 96 | 3,063 ms | 2,994 ms |
 
-**All streams share one read of the weights.** A matrix product is `y[stream] = W x[stream]` for every stream in the
-batch at once, so the weights cross the memory bus once per step regardless of how many requests are running.
+One RTX 5090, one HTTP stream, adaptive MTP, 21 GB expert cache, four server starts per suite in A/B/B/A order. The repeat rows cover six cache hits per setting and prompt. The fresh row covers two requests per setting. The two suites matched on response text, output token IDs and initial logit checksums across 84 requests. The repeat test reused identical inputs. Adding a new turn changes the input.
 
-**Integer tensor cores.** Activations are rotated, scaled so that the largest is 127 and rounded to int8. Weights
-are decoded from their codes into unsigned bytes inside the kernel and multiplied with `mma` (u8 x s8, 32 columns per
-instruction). Sums are exact integers, so a request gets the same tokens whether it runs alone or in a batch of 256.
+Fresh prompts still spend most of their time reading the input. At 32,368 tokens, the first streamed data took about 2.11 seconds with either setting. An optional prompt reader setting, `M5_GQ_FIT=1`, uses wider groups only when they fit the existing memory budget. It is separate from the attention measurements above.
 
-**Continuous batching.** The server keeps a fixed number of slots. Requests join and leave between steps, prompts
-are ingested in chunks of up to 256 columns that carry several requests at once.
+To try the two attention kernels, build the Mistral server from `codex/mistral-next` using the [source instructions](#build-from-source). From the repository root, use the following launch command in place of the standard one.
 
-**Qwen4 specifics.** Four residual streams with learned gates between layers, 256 routed experts per layer with
-eight chosen per token, sparse attention with a learned index, and a hashed n-gram embedding of 160 million rows.
-The router runs on the device and writes a job table, so the host never sees a choice; streams that chose the same
-expert share one read of it. The n-gram table (41 GB) stays in host memory, mapped for the device.
-
-## The weight format
-
-Slipstream codes weights from the float original into tiles that the product kernel reads directly. There is no
-decompression step and no intermediate float matrix: the bytes in the file are the bytes the kernel multiplies.
-
-The format builds on published work. The trellis code inside each tile is [FITQ](https://github.com/Morrowmake/fitq)'s
-(t3p5 / t4), used under the Apache-2.0 licence, as `engine/qformat.py` says. Rotating the weights with a Hadamard
-transform before coding them with a trellis was introduced by [QTIP](https://arxiv.org/abs/2406.11235) (NeurIPS 2024).
-What is Slipstream's own is the container - which weights form a tile and how its words are laid out for the
-kernel - and the search that packs each row.
-
-### The idea
-
-| Step | What | Why |
-|---|---|---|
-| 1. Rotate | Columns are multiplied by a fixed vector of signs and passed through a Walsh-Hadamard transform in blocks of up to 4,096 columns | Spreads outliers, so every weight of a row has about the same size |
-| 2. Scale | Each row gets one float scale | The rotated row then fits a fixed integer grid |
-| 3. Code | The scaled weights are coded with a trellis code at 3, 3.5 or 4 bits per weight | A trellis code spends its bits on the sequence, not on each weight alone, and reaches a lower error than rounding at the same size |
-
-At run time the input vector takes the same rotation (once per vector, shared by every matrix that reads it), is
-rounded to int8, and the product is an integer sum:
-
-```
-y[row] = (sum(code[row][k] * x8[k]) - centre * sum(x8)) * x_scale * row_scale[row]
+```powershell
+$env:M5_UI_DIR = (Resolve-Path .\ui).Path
+$env:ENGINE_CTX = "8192"
+.\engine\serve-m5.exe packed-m5 8213 --spec --soft-bits --mix-group
 ```
 
-### Codes
+Open [the local chat](http://127.0.0.1:8213/). Set `ENGINE_CTX` to `32800` before launch to accommodate the 32k workload if memory permits. Prompt caching is off by default. Only enable it for a single trusted user because cached state is shared across requests. The two-slot experiment requires a separate launch with `ENGINE_CTX` at most 2048, `--slots 2 --no-long-read` and no `--spec`. Add `--batch-slots` to batch live decode rows.
 
-| Name | Bits per weight | Bytes per tile | Squared weight error |
-|---|---|---|---|
-| `t3` | 3.0 | 3,072 | |
-| `t3p5` | 3.5 | 3,584 | |
-| `t4` | 4.0 | 4,096 | 0.51 % |
+See the [profiling notes](https://github.com/robinandreeklund-collab/Slipstreams/blob/codex/mistral-next/bench/m5_profiling.md), [cache settings](https://github.com/robinandreeklund-collab/Slipstreams/blob/codex/mistral-next/bench/m5_cache.md) and [end-to-end measurements](https://github.com/robinandreeklund-collab/Slipstreams/blob/codex/mistral-next/bench/m5_e2e.md).
 
-### Tiles
+## Image input
 
-A tile is 16 rows by 512 columns, laid out for one warp: each of the 32 lanes owns 256 weights (two rows, 128
-columns each) as 16-byte words, a few coarse words that hold the trellis path and fine words that hold two more bits
-per weight. A lane decodes four weights with a few multiplications and masks, so decoding costs little more than
-reading.
+Qwen4-35B-A3B and Mistral 5 Nano now have an optional [native CUDA vision build](engine/VISION.md) for Windows. The server can encode images in-process without Python. A PyTorch reference launcher is also available. Attach PNG, JPEG or WebP images in the shared chat or use inline OpenAI-style `image_url` parts. This experimental path needs the original vision weights and one server slot. The ordinary text builds remain text-only.
 
-```
-matrix [N rows][K columns]  ->  [N / 16][K / 512] tiles  ->  [words][32 lanes][16 bytes]
-```
+## Build from source
 
-Rows are padded to a multiple of 16 and columns to a multiple of 512.
+Builds and benchmark measurements in this document use Windows, Visual Studio 2022 C++ Build Tools, and CUDA 13.5. For source builds, start in a Visual Studio Developer PowerShell (with `cl.exe` available), at the repository root. Packing requires Python and NumPy. Mistral's packer and pack checker also require PyTorch. The Qwen trellis encoder requires the CUDA toolkit and GPU.
 
-### Files
+Replace the paths in the examples with the locations of your downloaded checkpoints and packed directories. The engines compile model-specific dimensions into the executable.
 
-A packed model is a directory:
+### Qwen3.5
 
-| File | Content |
-|---|---|
-| `q-<tag>.bin` | Every coded matrix, one after the other |
-| `q-<tag>.txt` | Manifest: `name offset size` per entry |
-| `q4-dense.bin`, `q4-dense.txt` | What stays as floats: embeddings, norm weights, small tables (Qwen4) |
-| `dims.txt` | The model's dimensions as compiler flags; the engine is built for one model |
-| `tok.bin` | The tokenizer table |
+Build the server and run it using the published 2B pack.
 
-Each matrix has three manifest entries:
-
-| Entry | Type | Content |
-|---|---|---|
-| `<name>.Q` | bytes | The tiles. The code is read from the size |
-| `<name>.R` | float32 `[N]` | Row scales, with the code's unit folded in |
-| `<name>.G` | float32 `[K]` | The sign vector of the rotation |
-
-Matrices that read the same vector share their sign vector, so the vector is rotated and rounded once. In Qwen4 the
-256 experts of a layer are one matrix, expert `e` being a range of rows.
-
-### Packing a model
-
-```
-python engine\pack_q.py  <float model dir> <packed dir> <tag>          Qwen3.5
-python engine\pack_q4.py <float model dir> <packed dir> <tag>          Qwen4 (resumable)
+```powershell
+nvcc -O3 -std=c++17 -arch=sm_120 -I engine -o engine/serve.exe engine/serve.cu
+$env:V2_Q = "s3p5h"
+$env:ENGINE_CTX = "4096"
+.\engine\serve.exe weights 8 8212
 ```
 
-The encoder (`tools/trellis_enc.cu`) runs on the GPU. `engine/qformat.py` is the format in plain Python: it codes,
-decodes and is what the reference implementations use.
+For another Qwen3.5 checkpoint (for example 9B), first prepare the MLX 4-bit weights and tokenizer. The optional second pack adds trellis-coded matrices from the float checkpoint.
 
-## How correctness is checked
+```powershell
+python engine/pack.py path/to/mlx-model packed
+python tools/make_tok.py path/to/model packed
 
-Nothing is timed before it matches an independent implementation.
-
-| What | Against | Result |
-|---|---|---|
-| Qwen3.5 engines | A numpy reference (`ref/qwen35_ref.py`) and TensorFold's output | Same tokens on the reference prompts |
-| Server under load | Each request run alone | Identical tokens, whatever else is in the batch |
-| Qwen4 reference (`tools/q4_ref.py`) | transformers, on the real checkpoint | Same tokens, residual norms within 1.3e-6 |
-| Tokenizer (`tools/tok_suite.py`) | The models' own tokenizers, 13,742 strings each for Qwen4 and Qwen3.5 | 1.1 million tokens each, 0 mismatches |
-| Tokenizer, text that never splits | The plain merge rule, 1,440 pieces; and the time for 100 kB | 0 differ; at most 20 ms |
-| Qwen4 chat protocol | The model's chat template, 3,000 conversations | 500,983 tokens, 0 mismatches |
-| Qwen4 engine (`engine/q4.cu`) | The reference with the engine's integer arithmetic, layer by layer on the same input | Median relative difference 6e-8, all generated tokens equal |
-| Qwen4 batching | 40 streams with different prompts against runs alone | Identical tokens |
-
-## Build and run
-
-Windows, MSVC 2022 build tools, CUDA 13.5. `nvcc` drives the host compiler, so run `vcvars64.bat` from the
-build tools in the shell first, or every command below ends in `nvcc fatal : Cannot find compiler 'cl.exe' in
-PATH`. The 2B weights in this format are published at
-[raess1/Slipstream-Qwen3.5-2B](https://huggingface.co/raess1/Slipstream-Qwen3.5-2B) (2.0 GB), so a machine can run
-the engine without packing anything itself. For another card - what to install, how to prove the engine computes the
-right thing there, what to measure and which knobs to sweep - see
-[RUNNING-ON-ANOTHER-CARD.md](RUNNING-ON-ANOTHER-CARD.md). Note that the products are Ampere instructions: sm_80 or
-newer is required, and Turing (sm_75) cannot build the engine at all.
-
-**Qwen3.5 from an MLX 4-bit checkpoint**
-
-```
-nvcc -O3 -std=c++17 -arch=sm_120 -I engine -o engine\v2.exe engine\v2.cu
-python engine\pack.py <MLX 4-bit model dir> <packed dir>
-engine\v2.exe <packed dir> <new tokens> <streams, multiple of 8> <prompt token ids...>
+nvcc -O3 -std=c++17 -arch=sm_120 -o tools/trellis_enc.exe tools/trellis_enc.cu
+python engine/pack_q.py path/to/float-model packed t3p5
 ```
 
-**The server**
+Compile using the dimension flags written by the packer.
 
-```
-nvcc -O3 -std=c++17 -arch=sm_120 -I engine -o engine\serve.exe engine\serve.cu
-python tools\make_tok.py <model dir with tokenizer.json> <packed dir>
-engine\serve.exe <packed dir> <slots> [port, default 8212]
-```
-
-The tokenizer has a test suite of its own, which needs the processor only: the ids against the model's tokenizer, text that
-never splits, and that the code is plain 64-bit x86, for AMD and Intel alike. It has been run on an AMD processor.
-
-```
-python tools\tok_suite.py <model dir> <packed dir> [<model dir> <packed dir> ...]
+```powershell
+$dims = (Get-Content packed/dims.txt -TotalCount 1) -split '\s+'
+nvcc -O3 -std=c++17 -arch=sm_120 @dims -I engine -o engine/serve.exe engine/serve.cu
+$env:V2_Q = "t3p5"
+.\engine\serve.exe packed 8 8212
 ```
 
-**Qwen4**
+Omit the `V2_Q` environment variable to use the packed MLX matrices. The plain `pack_q.py` encoder does not apply the calibration used in the published benchmark packs. The 2B MTP draft head can be packed separately using [`tools/pack_mtp.py`](tools/pack_mtp.py).
 
-```
-python engine\pack_q4.py <model dir> <packed dir> t4
-nvcc -O3 -std=c++17 -arch=sm_120 <flags from dims.txt> -I engine -o engine\q4.exe engine\q4.cu
-engine\q4.exe <packed dir> t4 --tokens a,b,c --new 32 [--streams n]
-engine\q4.exe random t4 --tokens a,b,c --new 32 [--streams n]        (random weights, for timing)
-engine\q4.exe <packed dir> t4 --docs docs.txt --logits out.bin         (float32 logits after every position; one document per line)
-engine\v2.exe <weights dir> 1 <streams> --docs docs.txt --logits out.bin   (the same for 2B and 9B; streams at least the document count)
-```
+### Qwen4-35B-A3B
 
-**The Qwen4 server**
+Prepare a Qwen4 float checkpoint and the matching DFlash2 checkpoint. The server requires the drafter's dimension flags at compile time. This example packs and enables the 4-bit drafter at runtime.
 
-```
-nvcc -O3 -std=c++17 -arch=sm_120 <flags from dims.txt> <flags from the drafter's dims.txt> -I engine -o engine\serve-q4.exe engine\serve_q4.cu
-engine\serve-q4.exe <packed dir> <tag> <slots> [port, default 8212]
-```
+```powershell
+nvcc -O3 -std=c++17 -arch=sm_120 -o tools/trellis_enc.exe tools/trellis_enc.cu
+python engine/pack_q4.py path/to/qwen4 packed-q4 t4
+python tools/make_tok.py path/to/qwen4 packed-q4
+python tools/pack_dflash.py path/to/dflash2 packed-drafter t4
 
-The tag names the weight file inside the packed directory, `q-<tag>.bin`, so a directory packed with more than one
-layout can be served either way. The server hands out `ui/` and answers `GET /v1/info` as `engine\serve.exe` does.
-`ENGINE_CTX` sets the context of every slot, default 2,048. A prompt alone is read `ENGINE_WIDE` tokens a launch, default
-4,096. `ENGINE_LONG=131072` gives the first slot that much instead,
-for one long conversation beside short ones: with eight slots of 8,192 it takes 27.8 GB of the card, the drafter
-included. `usage.prompt_tokens_details.cached_tokens` is the number of prompt tokens a request did not have to read again.
-`ENGINE_DRAFTER=<packed drafter dir>` loads a draft model, and the
-server proposes blocks for up to `ENGINE_LANES` requests at a time, default 8 (0: only for one that is alone). The drafter's flags have to be
-on the command line that builds the server: without them it does not compile.
+$dims = (Get-Content packed-q4/dims.txt -TotalCount 1) -split '\s+'
+$draftDims = (Get-Content packed-drafter/dims.txt -TotalCount 1) -split '\s+'
+nvcc -O3 -std=c++17 -arch=sm_120 @dims @draftDims -I engine -o engine/serve-q4.exe engine/serve_q4.cu
 
-Tool calls: the model writes every argument as text, so the tool's JSON schema decides its type (`True` for a boolean is
-`true`, `12345` for a string stays a string). With `"stream": true` a call goes out as it is written: the name, strings as
-they grow, any other value when it is whole. `tools/check_call_types.py` checks both.
-
-Room for the answer: a chat reply that still reasons when `ENGINE_RESERVE` tokens are left (default 1,024, at most
-`ENGINE_RESERVE_SHARE` = 50 % of what it may write; 0: off) has its reasoning closed there, so that it answers instead of
-running out. **This changes such replies**, and the server says at start that it is on. `ENGINE_RESERVE_SAY` is text to put before the close.
-
-Short replies (Qwen4): a chat request that allows at most `ENGINE_BRIEF` tokens (default 2,048, reasoning included; 0: off), brings
-no tools and says nothing of how much to reason is run at the model's **low** reasoning effort instead of high. **This changes such
-replies**: at high effort the reasoning often takes the room of the answer, which is then cut off. `reasoning_effort` or
-`enable_thinking` in the request goes before it. Requests with tools keep high effort, because at low one a reply that needs several
-calls now and then leaves one out.
-On questions of our own (2026-12-16), high against low: 240 writing tasks with a checkable demand 72.5 % against 81.2 %, 240 MATH
-problems 83.3 against 85.4, 240 MMLU-Pro STEM questions 90.8 against 90.4, 40 programming tasks 34 right against 33.
-
-A reply that ends while it still reasons is returned with that text as its `content` too (Qwen4): the model now and then writes its
-whole answer there, and the client would otherwise get an empty one.
-
-**Clock tuner** (tried on Windows with an RTX 5090)
-
-Finds the highest core and memory clock offsets at which every reply is still the same as at the card's own clocks:
-
-```
-python -I tools\clocks\helper.py                                          (as administrator, in its own window)
-python tools\clocks\tune.py engine\serve-q4.exe <packed dir> <tag>        (search, about 25 minutes, then back to the card's own clocks)
-python tools\clocks\tune.py engine\serve-q4.exe <packed dir> <tag> --hold 225 2000        (keeps a setting until Ctrl-C)
+$env:ENGINE_CTX = "2048"
+$env:ENGINE_DRAFTER = "packed-drafter"
+.\engine\serve-q4.exe packed-q4 t4 8 8212
 ```
 
-Only the helper needs administrator rights. It sets the two offsets and nothing else, at most +300 MHz core and +3,000 memory,
-and puts the card back when the tuner stops asking. Greedy replies are the same at every clock, so one that differs is a fault
-of the card, and the search steps back from it. **An overclock can still crash the driver, with everything that runs on the
-card, or give wrong results without a sign:** save your work first, and run your own long job at a setting before trusting it.
+The 41 GB n-gram embedding table remains in the original checkpoint files and is accessed from the host. Keep those files at their original paths. The encoder can resume after the last complete matrix. The example uses its ordinary, uncalibrated `t4` pack. The published performance and quantization measurements use a calibrated pack.
 
-On our RTX 5090 (2026-12-16) with Qwen4-35B-A3B, the same engine and the whole truetok suite, one run each:
+The following settings control runtime behavior.
 
-| | Card's own clocks | Core +225, memory +2,000 |
-|---|---|---|
-| Quality | 87.4 % | 87.4 %, every one of 1,892 tasks with the same outcome |
-| One stream | 1,070 tok/s | 1,111 tok/s |
-| Four / eight at once | 1,188 / 1,697 tok/s | 1,290 / 1,724 tok/s |
-| Cold prefill | 31,797 tok/s | 32,638 tok/s |
-| Mean power | 399 W | 417 W |
+- `ENGINE_CTX` controls the context per ordinary slot (default 2,048).
+- `ENGINE_LONG` gives the first slot a larger context, subject to available memory.
+- `ENGINE_DRAFTER` enables block drafting. Remove it for plain decoding.
+- `ENGINE_TOOLDRAFT` can select an additional weight set trained on tool calls. The [released tools drafter](https://github.com/robinandreeklund-collab/Slipstreams/releases/tag/drafter-tools-1) and [training scripts](tools/drafter/) are available.
+- `ENGINE_RESERVE` and `ENGINE_BRIEF` affect reasoning behavior for limited reply budgets and can change the generated text. Set both to 0 to disable these policies.
 
-Other figures in this file are at the card's own clocks.
+For a request with tools, Qwen4 can use a separate set of DFlash2 weights. Without that set, a tool request running alone can use the model's multi-token prediction (MTP) head if its files are available. The [server implementation](engine/serve_q4.cu) also handles transitions when another request arrives.
 
-Model dimensions are compile-time constants. `dims.txt` in a packed directory holds the flags for that model; the
-defaults are Qwen3.5-2B.
+See the [detailed Qwen4 build and tuning reference](https://github.com/robinandreeklund-collab/Slipstreams/blob/9d55d0de2e361de24427fa9d77e323b966ac2a1b/README.md#build-and-run) for scheduling, drafting, context and memory controls.
 
-## The interface
+### Mistral 5 Nano
 
-The engine comes with a face. `engine/serve.exe` hands out `ui/` itself, so there is one command and no second
-process:
+The validated checkpoint is [`mistralai/NemoChonk-Nano-95B-A7B-Preview`](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview), revision `9cd610c3f4de49ebdaed5ca745acee74757713d6`.
 
+```powershell
+python -I tools/make_tok.py path/to/release packed-m5
+python -I engine/pack_m5.py path/to/release packed-m5
+python -I tools/check_pack_m5.py path/to/release packed-m5 --all
+
+$dims = (Get-Content packed-m5/m5-dims.txt -TotalCount 1) -split '\s+'
+nvcc -O3 -std=c++17 -gencode "arch=compute_120a,code=sm_120a" -fmad=false -DM5_FLOAT_SUMS @dims -I engine -o engine/serve-m5.exe -lws2_32 engine/serve_m5.cu
+
+$env:ENGINE_CTX = "8192"
+.\engine\serve-m5.exe packed-m5 8213 --spec
 ```
-engine\serve.exe <packed dir> 8 8212
-```
 
-Then open `http://127.0.0.1:8212/`. Three files -- `ui/index.html`, `ui/app.css`, `ui/app.js`, 45 kB together --
-read once at start and answered from memory. No build step, no framework, no dependency, nothing fetched from
-the web. A request never names a file: three paths map to three fixed names, so there is nothing to traverse.
+Mistral's packer runs on the CPU. Keep the original release shards at the paths used during packing. Use `--spec` to enable MTP and copy-based speculation. `--long-read` controls the minimum prompt length for wide prefill (384 by default), and `--no-long-read` selects token-based reading.
 
-It is a chat window, in light and dark, that works in a narrow window as well as a wide one. What makes it this
-project's rather than any other's is where the numbers are. Under every answer, in one grey line, is the rate and
-the time to first token as the page received them, and under that, dimmer, the same two as the engine's own clock
-measured them -- the second excludes the socket, so it reads a little better, and the two are labelled rather
-than silently merged. While an answer streams, the rate ticks live. The first screen, before anything is asked,
-says what is loaded: the weight format, the shape, the context, the slots and the card, from `GET /v1/info`. If
-the engine is not running, that same line becomes the command that starts it.
+The published server processes one request at a time and queues concurrent requests. It has no cross-request model state cache. Wide prompt reading uses a different floating-point summation order and can change individual token choices, within the measured variability of the reference implementation.
 
-Tokens arrive faster than a screen can refresh -- at 1,571 tok/s one lands every 0.64 ms, against a repaint every
-8 to 16 ms -- so the page collects what arrives and writes the DOM once per animation frame. The stream is still
-token by token; the painting cannot be, and a page that tried would stutter and make the engine look slow.
+The server leaves a 2,600 MB VRAM margin by default, configurable via `ENGINE_MEMFLOOR`. Less VRAM means fewer resident experts and potentially much lower speed, while other programs consuming VRAM after startup may cause Windows to move GPU allocations to host memory. Context length also consumes memory. More tests and build flags are documented in [MISTRAL5.md](MISTRAL5.md).
 
-`ui/README.md` has the rest, and `ui/mock-engine.py` stands in for the engine so the page can be worked on
-without a GPU.
+## Design and validation
 
-## Repository layout
+- **Decode and prefill.** CUDA graphs reduce kernel launch overhead. Qwen servers continuously batch requests and share matrix reads across them. In Qwen4, requests routed to the same expert share its weights, while different expert routes increase the memory traffic.
+- **Weight layout.** Slipstream applies a signed block Hadamard rotation, row scaling and trellis coding, storing 16 × 512 tiles. The matrix kernels decode values into integer tensor-core registers without materializing a decompressed floating-point matrix. Activations use the corresponding rotation and int8 quantization.
+- **Specialization.** Qwen4 implements the model's residual mixing, gated DeltaNet, sparse attention and learned routing, with its large n-gram table in host memory. Mistral uses a separate execution engine with GPU expert residency and host-backed transfers.
+- **Validation.** Qwen engines have been checked against independent reference forward passes, including layer activations and output token comparisons. The Qwen4 batch test compared 40 streams with isolated runs and obtained identical tokens. Tokenizer checks compared over one million tokens each for Qwen3.5, Qwen4 and Mistral with zero mismatches.
+- **Mistral reference.** Validation compares the engine with a reference implementation and accounts for differences caused by floating-point accumulation order. The pack-check suite verifies all tensors and routed experts against the release's decoding.
 
-| Path | What |
-|---|---|
-| `engine/v1.cu` | Single-stream engine for Qwen3.5 |
-| `engine/v2.cu` | Many-stream engine for Qwen3.5: the product kernels, the own format, prompt ingestion |
-| `engine/serve.cu` | The HTTP server on `v2.cu` |
-| `engine/serve_q4.cu` | The HTTP server on `q4.cu`: slots, the model's chat protocol, reasoning and tool calls in the reply |
-| `engine/net.h` | The network thread both servers share |
-| `engine/q4.cu` | The Qwen4 forward pass |
-| `engine/tok.h`, `engine/chat_q4.h`, `engine/json.h` | Tokenizer, Qwen4 chat protocol, JSON |
-| `engine/pack.py`, `engine/pack_q.py`, `engine/pack_q4.py` | Packers: MLX 4-bit, own format for Qwen3.5, own format for Qwen4 |
-| `engine/qformat.py` | The weight format in Python |
-| `ref/` | Numpy reference of Qwen3.5 and reference token files |
-| `tools/` | Reference and checks for Qwen4 (`q4_ref.py`, `q4_truth.py`, `check_chat.py`), quality evaluation, the trellis encoder |
-| `tools/clocks/` | The clock tuner: `tune.py` searches and checks, `helper.py` sets the offsets as administrator |
-| `ui/` | The chat interface the server hands out: three files, plus a stand-in server for working without a GPU |
-| `bench/` | Microbenchmarks behind the design decisions, the load generator, results in `bench/results/` |
-| `ANALYSIS-AND-MVP-PLAN.md` | The full log: every measurement, decision and dead end, in order |
+The project's full technical and experimental history is recorded in [ANALYSIS-AND-MVP-PLAN.md](ANALYSIS-AND-MVP-PLAN.md), [MISTRAL5.md](MISTRAL5.md) and [bench/results](bench/results/).
+
+## Repository guide
+
+| Path | Purpose |
+| --- | --- |
+| [engine/v2.cu](engine/v2.cu), [engine/serve.cu](engine/serve.cu) | Qwen3.5 engine and HTTP server |
+| [engine/q4.cu](engine/q4.cu), [engine/serve_q4.cu](engine/serve_q4.cu) | Qwen4 engine and HTTP server |
+| [engine/m5.cu](engine/m5.cu), [engine/serve_m5.cu](engine/serve_m5.cu) | Mistral engine and HTTP server |
+| [engine/qformat.py](engine/qformat.py), [engine/](engine/) | Weight format, packers and CUDA kernels |
+| [ref/](ref/), [tools/](tools/) | Reference forward passes, tokenizer, chat, quality and correctness tools |
+| [bench/](bench/), [bench/results/](bench/results/) | Microbenchmarks, HTTP load generator and measurement records |
+| [ui/](ui/) | Local browser chat and model-switching tools |
+| [RUNNING-ON-ANOTHER-CARD.md](RUNNING-ON-ANOTHER-CARD.md) | Build, validation and performance guidance for other GPUs |
+
+## Attribution and model licenses
+
+The Slipstream weight format uses the trellis codes from [FITQ](https://github.com/Morrowmake/fitq) (`t3p5` and `t4`, Apache-2.0) and the Hadamard rotation approach from [QTIP](https://arxiv.org/abs/2406.11235) (NeurIPS 2024). The kernel-oriented tile container and row-packing search are developed in Slipstream.
+
+Model weights remain subject to the licenses of their original checkpoints. The Mistral checkpoint documented here is released under the Mistral 5 Ecosystem Open-Weight License. The FITQ attribution applies to the reused code. The published repository currently has no top-level license file.

@@ -7,7 +7,7 @@
 <meta name="description" content="Slipstream is an LLM inference engine written from scratch in CUDA and compiled for one model and one graphics card. Every number on this page is measured.">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/home.css?v=13">
+<link rel="stylesheet" href="/home.css?v=14">
 <script src="/home.js?v=12" defer></script>
 <script src="/self.js?v=1" defer></script>
 <script src="/changes.js?v=1" defer></script>
@@ -60,9 +60,9 @@ Slipstream</a>
 <p class="mono sn">no drafts yet</p>
 </div>
 <div class="so">
-<p class="disp sl"><span data-count="1211" data-dec="0">1,211</span></p>
+<p class="disp sl"><span data-count="1417" data-dec="0">1,417</span></p>
 <p class="sm">tok/s, one request, Qwen4-35B-A3B</p>
-<p class="mono sn">drafted, on code; 447 without</p>
+<p class="mono sn">drafted, on code; 461 without</p>
 </div>
 <div class="so">
 <p class="disp sl"><span data-count="31000" data-dec="0">31,000</span></p>
@@ -367,10 +367,10 @@ Slipstream</a>
 </div>
 <div class="card s26">
 <h3>Qwen4-35B-A3B</h3>
-<p class="s1c"><span class="disp s3d">1,211</span> <span class="mono s16">tok/s</span></p>
+<p class="s1c"><span class="disp s3d">1,417</span> <span class="mono s16">tok/s</span></p>
 <p class="s3e">One request through HTTP, drafted, on code</p>
 <div class="s3f">
-<div class="s3g"><span class="s16">Without drafts</span><span class="mono s3h">447 to 456 tok/s</span></div>
+<div class="s3g"><span class="s16">Without drafts</span><span class="mono s3h">461 to 463 tok/s</span></div>
 <div class="s3g"><span class="s16">A step</span><span class="mono s3h">2.21 ms</span></div>
 <div class="s3g"><span class="s16">Floor at peak bandwidth</span><span class="mono s3h">0.82 ms</span></div>
 <div class="s3g"><span class="s16">KL to the float model</span><span class="mono s3h">0.065</span></div>
@@ -390,9 +390,9 @@ Slipstream</a>
 <div class="wrap split">
 <div>
 <p class="eye">The large model</p>
-<h2 class="s1c">Qwen4-35B-A3B at up to 1,211 tokens per second.</h2>
+<h2 class="s1c">Qwen4-35B-A3B at up to 1,417 tokens per second.</h2>
 <p class="s3j">One request through HTTP on the RTX 5090. A block drafter proposes seven tokens, the model checks them in one launch and keeps the prefix it agrees with, so every reply is the same text with and without it. What decides the rate is how much of a text the drafter can call.</p>
-<p class="s3k">Without the drafter the model runs at 447 to 456 tokens per second, whatever the text.</p>
+<p class="s3k">Without the drafter the model runs at 461 to 463 tokens per second, whatever the text.</p>
 <p class="s3k">With 32 requests at once, each with its own prompt, the server gives 2,932 tokens per second in total and the first token after 27.7 ms. Up to eight requests draft side by side: at eight it is 1,816 with the drafter and 1,527 without.</p>
 <p class="s3k">It reads long prompts too. One slot takes a context of 131,072 tokens: a new text of about 30,600 tokens gets its first token in 0.93 to 0.95 s and one of about 126,000 in 3.97 to 4.00 s.</p>
 </div>
@@ -400,12 +400,12 @@ Slipstream</a>
 <div class="s3m"><p class="s2r">Tokens per second, one request</p>
 <div class="s3n"><span class="s2t"><span class="s2u"></span>With the block drafter</span><span class="s2t"><span class="s3o"></span>No drafter</span></div></div>
 <div class="s3p">
-<span>A short story</span><div class="s3q"><div class="s3r"><div class="mtr s3s"></div></div><div class="s3r"><div class="mtr s3t"></div></div></div><span class="mono s3u">561<br><span class="s3v">454</span></span>
-<span>How a transformer picks a token</span><div class="s3q"><div class="s3r"><div class="mtr s3w"></div></div><div class="s3r"><div class="mtr s3x"></div></div></div><span class="mono s3u">704<br><span class="s3v">455</span></span>
-<span>A Python function</span><div class="s3q"><div class="s3r"><div class="mtr s3y"></div></div><div class="s3r"><div class="mtr s3z"></div></div></div><span class="mono s3u">1,037<br><span class="s3v">456</span></span>
-<span>A quicksort, continued</span><div class="s3q"><div class="s3r"><div class="mtr s40"></div></div><div class="s3r"><div class="mtr s41"></div></div></div><span class="mono s3u">1,211<br><span class="s3v">447</span></span>
+<span>A short story</span><div class="s3q"><div class="s3r"><div class="mtr s3s"></div></div><div class="s3r"><div class="mtr s3t"></div></div></div><span class="mono s3u">631<br><span class="s3v">463</span></span>
+<span>How a transformer picks a token</span><div class="s3q"><div class="s3r"><div class="mtr s3w"></div></div><div class="s3r"><div class="mtr s3x"></div></div></div><span class="mono s3u">774<br><span class="s3v">463</span></span>
+<span>A Python function</span><div class="s3q"><div class="s3r"><div class="mtr s3y"></div></div><div class="s3r"><div class="mtr s3z"></div></div></div><span class="mono s3u">1,146<br><span class="s3v">463</span></span>
+<span>A quicksort, continued</span><div class="s3q"><div class="s3r"><div class="mtr s40"></div></div><div class="s3r"><div class="mtr s41"></div></div></div><span class="mono s3u">1,417<br><span class="s3v">461</span></span>
 </div>
-<p class="s2m">Measured on 16 December: up to 512 tokens, greedy decoding, best of three runs; the quicksort reply ends after 138 tokens. The weights are calibrated through the engine: KL 0.065 to the float model and 91 % of next tokens the same on held-out text. A step is now 2.21 ms; the floor at this card's memory bandwidth is 0.82 ms. The model's n-gram table is coded at 4 bits, 41 GB down to 11.5 GB, with no measurable change in KL.</p>
+<p class="s2m">Measured on 19 December: up to 512 tokens, greedy decoding, best of four runs; the quicksort reply ends after 138 tokens. The weights are calibrated through the engine: KL 0.065 to the float model and 91 % of next tokens the same on held-out text. A step is now 2.21 ms; the floor at this card's memory bandwidth is 0.82 ms. The model's n-gram table is coded at 4 bits, 41 GB down to 11.5 GB, with no measurable change in KL.</p>
 </div>
 </div>
 </section>

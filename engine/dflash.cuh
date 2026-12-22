@@ -35,7 +35,7 @@ static constexpr int dWIN = 2048, dMAXC = dWIN + 64;                 // the slid
 static_assert(dMAXC >= dWIN + 64, "the ring holds the window and what a launch writes ahead of it");
 // Several sequences may draft in one round (the server's lanes). A batch is then dBLOCK positions for each of them, one
 // after the other, and posd holds where each block sits and, dNL further on, whose context it reads.
-static constexpr int dNL = 8;
+static constexpr int dNL = 32;                               // at most 64: Q4Engine::lpar (q4.cu)
 static constexpr int dSPL = dH / 256, dNSPL = D_NSPL;                    // blocks a position in the elementwise kernels
 static constexpr int dKV = dKVH * dHD, dQKV = dH + 2 * dKV, dCW = 2 * 2 * (dH / dCG);
 
@@ -658,6 +658,10 @@ __global__ void d_add(float *dst, const float *src, int n) { PDL_WAIT();
 }
 
 
+// Two places of the card change contents: a block a piece of at most 64 KB.
+struct DSwap { uint4 *a, *b; int n; };
+__global__ void d_swap(const DSwap *t) { const DSwap w = t[blockIdx.x]; for (int i = threadIdx.x; i < w.n; i += blockDim.x) { const uint4 x = w.a[i]; w.a[i] = w.b[i]; w.b[i] = x; } }
+
 // One round of the drafter: the block's eight positions are the engine's eight streams, so every product is the
 // engine's own mm and the only new kernels are the ones above.
 struct Drafter {
@@ -695,7 +699,15 @@ struct Drafter {
         CK(cudaMemsetAsync(hotd + nhot0, 0xff, hcap * sizeof(int), e->s)); CK(cudaMemsetAsync(hcnt, 0, sizeof(int), e->s));
         CK(cudaMemcpyAsync(hmark, hmark0.data(), hmark0.size() * sizeof(int), cudaMemcpyHostToDevice, e->s));
     }
-    Top *tops = nullptr; bool toph_want = !getenv("D_TOPH") || atoi(getenv("D_TOPH"));   // D_TOPH=0: the head writes its logits and the candidates are picked from them
+    // ENGINE_DRAFTLOG only: the last proposal's dTOPK candidates a position (cand: dBLOCK * dTOPK) and, a set of sixteen
+    // rows each, whether the head reads it now (mark; empty when it reads the whole head). Copies and one wait.
+    void snap(int *cand, std::vector<int> &mark) {
+        CK(cudaMemcpyAsync(cand, candd, (size_t)dBLOCK * dTOPK * sizeof(int), cudaMemcpyDeviceToHost, e->s));
+        mark.resize(nhot ? hmark0.size() : 0);
+        if (nhot) CK(cudaMemcpyAsync(mark.data(), hmark, mark.size() * sizeof(int), cudaMemcpyDeviceToHost, e->s));
+        CK(cudaStreamSynchronize(e->s));
+    }
+    int topn = 0; Top *tops = nullptr; bool toph_want = !getenv("D_TOPH") || atoi(getenv("D_TOPH"));   // D_TOPH=0: the head writes its logits and the candidates are picked from them
     signed char *a8 = nullptr; float *at = nullptr;
     int *tokd = nullptr, *posd = nullptr, *pickd = nullptr;
     float *confd = nullptr, *hconf = nullptr;               // a guess's share among its candidates
@@ -764,7 +776,7 @@ struct Drafter {
             CK(cudaEventCreateWithFlags(&fev, cudaEventDisableTiming)); CK(cudaEventCreateWithFlags(&jev, cudaEventDisableTiming));
         }
         for (int i = 0; i < dL; ++i) { ctxK[i] = z<float>((size_t)lanes * dMAXC * dKV); ctxV[i] = z<float>((size_t)lanes * dMAXC * dKV); }
-        logits = z<float>((size_t)dBLOCK * (size_t)nV); tops = z<Top>((size_t)nP * (nV / 16));
+        logits = z<float>((size_t)dBLOCK * (size_t)nV); topn = nP; tops = z<Top>((size_t)nP * (nV / 16));
         x8 = z<signed char>((size_t)nP * dH); xt = z<float>((size_t)nP * 2); xtw = z<float>((size_t)nP * XTW);
         a8 = z<signed char>((size_t)nP * dI); at = z<float>((size_t)nP * 2);
         confd = z<float>(nP);
@@ -782,6 +794,30 @@ struct Drafter {
             CK(cudaHostAlloc(&hround, sizeof(DRound), cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&hround_d, hround, 0)); memset(hround, 0, sizeof(DRound));
         }
         f.big.finish(); printf("drafter: %d layers, block %d, taps %d, tiles and codebooks loaded\n", dL, dBLOCK, dTAPN);
+    }
+
+    // A SECOND SET OF WEIGHTS of the same shape (a drafter trained on tool calls), for the requests it guesses better for. The graphs
+    // hold the addresses of the first set, so the two change places on the card (135 MB, once a change of request) and every graph is
+    // both sets'. The codebooks of the selector are the first one's: the second was trained with them. Whatever set is on, the
+    // target decides; a context read with the other set gives other guesses, never another reply.
+    Files f2; DSwap *swaps = nullptr; int nswaps = 0, worn = 0; long long nwear = 0;
+    bool load_second(const std::string &dir, const std::string &tag) {
+        f2.open(dir, tag, "d-dense"); std::vector<DSwap> t; size_t sum = 0;
+        for (const Files::Up &u : f.ups) {
+            if (u.name == "pred" || u.name == "succ") continue;
+            const auto &m = u.tiles ? f2.q : f2.d; const auto it = m.find(u.name);
+            if (u.n % 16 || it == m.end() || it->second.second != u.n) { fprintf(stderr, "[serve] %s: %s has another shape than the first drafter's: not used\n", dir.c_str(), u.name.c_str()); return false; }
+        }
+        for (const Files::Up &u : f.ups) if (u.name != "pred" && u.name != "succ") {
+            char *a = (char *)u.p, *b = (char *)f2.up(u.tiles, u.name, u.n); sum += u.n;
+            for (size_t o = 0; o < u.n; o += 65536) t.push_back(DSwap{(uint4 *)(a + o), (uint4 *)(b + o), (int)(std::min<size_t>(65536, u.n - o) / 16)});
+        }
+        f2.big.finish(); nswaps = (int)t.size(); CK(cudaMalloc(&swaps, nswaps * sizeof(DSwap))); CK(cudaMemcpy(swaps, t.data(), nswaps * sizeof(DSwap), cudaMemcpyHostToDevice));
+        printf("drafter: a second set of weights, %.0f MB\n", sum / 1e6); return true;
+    }
+    void wear(int set) {                                     // nothing of the drafter's may be in flight on another stream than e->s
+        if (!nswaps || set == worn) return;
+        d_swap<<<nswaps, 256, 0, e->s>>>(swaps); CK(cudaGetLastError()); worn = set; ++nwear;
     }
 
     // x [block][dH] -> rounded into x8/xt with the sign vector of M, then y = M x.
@@ -1095,7 +1131,7 @@ struct Drafter {
         if (fz && toph) d_emit_f<0><<<blk * (dH / 512), 128, 0, s>>>(hd, outn, nullptr, hn, e->head.sign, x8, xtw);
         else d_norm<<<dim3(blk, dNSPL), 512, 0, s>>>(hd, outn, hn, dH);
         if (dm) dump("final.bin", hn, (size_t)dBLOCK * dH);
-        if (toph) { if (!fz) k4_emit_w<dH><<<blk * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, blk, voc, hotd, nhot); }
+        if (toph) { if (!fz) k4_emit_w<dH><<<blk * (dH / 512), 128, 0, s>>>(hn, dH, e->head.sign, x8, xtw); e->head_top(x8, xtw, tops, blk, voc, hotd, nhot, topn); }
         else prod(e->head, hn, blk, logits, nV);            // the target's own head, shared
         tick(3);
         if (selector) {                                     // top candidates a position, then the walk through them
@@ -1118,7 +1154,7 @@ struct Drafter {
 #else
 namespace q4 {
 // Built without the drafter pack's dims: the flag is refused at load and the rest are never reached.
-static constexpr int dBLOCK = 8;
+static constexpr int dBLOCK = 8, dTOPK = 16;
 struct Drafter {
     Engine4 *e = nullptr; std::vector<int> hpick = std::vector<int>(dBLOCK, 0);
     std::vector<float> hconf = std::vector<float>(dBLOCK, 1.0f);
@@ -1128,6 +1164,7 @@ struct Drafter {
     bool tail(int, int, int, const int *, int) { return false; }
     bool br() const { return false; } bool tail_ctl(int, int, const int *, int, bool) { return false; } void absorb_branch(int) {} cudaEvent_t jev = nullptr;
     void hot_reset() {} size_t keep_bytes() const { return 0; } void keep(char *, bool) {}
+    void snap(int *, std::vector<int> &mark) { mark.clear(); }
     void absorb(int, int, int, int = 0) {}
     void propose(int) {}
 };

@@ -205,8 +205,18 @@ __device__ __forceinline__ void top_merge(Top &a, const Top &b) {
     if (b.v > a.v || (b.v == a.v && b.i < a.i)) { a.s = fmaxf(a.v, b.s); a.v = b.v; a.i = b.i; } else a.s = fmaxf(a.s, b.v);
 }
 // The pick as a token. Where no logit is a number nothing wins and the index is still the one the search started from;
-// it addresses the embedding in the next step, so it must not leave the card as it is.
-__device__ __forceinline__ int picked(int i) { return i == 0x7fffffff ? 0 : i; }
+// it addresses the embedding in the next step, so it must not leave the card as it is. A server asks for a word of the host's
+// memory that tells it so (lost_word): a reply that goes on from there is nothing the model wrote.
+#ifndef LOST_AT
+#define LOST_AT -1                                           // a token that counts as lost, to try the servers' way out
+#endif
+__device__ int *lostp = nullptr;
+__device__ __forceinline__ int picked(int i) { if (i != 0x7fffffff && (LOST_AT < 0 || i != LOST_AT)) return i; if (lostp) *(volatile int *)lostp = 1; return 0; }
+volatile int *lost_word() {
+    static int *host = nullptr; if (host) return host; int *dev = nullptr;
+    if (cudaHostAlloc(&host, 64, cudaHostAllocMapped) != cudaSuccess || cudaHostGetDevicePointer(&dev, host, 0) != cudaSuccess) { fprintf(stderr, "no host memory for the word of lost picks\n"); exit(1); }
+    *host = 0; if (cudaMemcpyToSymbol(lostp, &dev, sizeof dev) != cudaSuccess) { fprintf(stderr, "the word of lost picks did not reach the card\n"); exit(1); } return host;
+}
 // The matrix has N rows ([K/8][N] layout); map (optional) turns a row into its token id, which is how the same
 // kernel serves a compact "hot vocabulary" matrix. snap (optional, two buffers of H) receives the normalized
 // input, indexed by position parity; with direct = 1 the kernel instead reads the snapshot the previous step

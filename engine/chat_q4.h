@@ -13,8 +13,15 @@ struct SegIds {
     std::vector<Kept> all; size_t bytes = 0; long long now = 0; static constexpr size_t LEAST = 1024, MOST = 64u << 20;
     const std::vector<int> &of(Tok &tok, const std::string &s, bool special, std::vector<int> &room) {
         if (s.size() < LEAST || s.size() > MOST / 4) return room = tok.encode(s, special);
-        for (Kept &k : all) if (k.special == special && k.text.size() == s.size() && !memcmp(k.text.data(), s.data(), s.size())) { k.used = ++now; return k.ids; }
-        all.push_back(Kept{s, special, tok.encode(s, special), ++now}); bytes += cost(all.back());
+        if (const std::vector<int> *v = find(s, special)) return *v;
+        return keep(std::string(s), special, tok.encode(s, special));
+    }
+    const std::vector<int> *find(const std::string &s, bool special) {
+        for (Kept &k : all) if (k.special == special && k.text.size() == s.size() && !memcmp(k.text.data(), s.data(), s.size())) { k.used = ++now; return &k.ids; }
+        return nullptr;
+    }
+    const std::vector<int> &keep(std::string &&s, bool special, std::vector<int> &&ids) {
+        all.push_back(Kept{std::move(s), special, std::move(ids), ++now}); bytes += cost(all.back());
         while (bytes > MOST && all.size() > 1) {               // the one not asked for the longest goes; the newest is never that one
             size_t o = 0; for (size_t i = 1; i < all.size(); ++i) if (all[i].used < all[o].used) o = i;
             bytes -= cost(all[o]); all.erase(all.begin() + o);
@@ -30,7 +37,28 @@ struct ChatQ4 {
 
     void sp(const std::string &s) { if (s.empty()) return; if (keep_text) rendered += s; add(s, true); }
     void dt(const std::string &s) { if (s.empty()) return; if (keep_text) rendered += s; add(s, false); }
-    void add(const std::string &s, bool special) { std::vector<int> room; const std::vector<int> &v = kept ? kept->of(tok, s, special, room) : (room = tok.encode(s, special)); ids.insert(ids.end(), v.begin(), v.end()); }
+    double tokms = 0;                                        // what the tokenizer took of encode, in ms
+    void add(const std::string &s, bool special) {
+        const auto t0 = std::chrono::steady_clock::now(); std::vector<int> room; const std::vector<int> *v = nullptr;
+        if (wait && s.size() >= 256) { if (kept && s.size() >= SegIds::LEAST) v = kept->find(s, special); if (!v) late.push_back(Late{s, special, ids.size()}); }
+        else v = kept ? &kept->of(tok, s, special, room) : &(room = tok.encode(s, special));
+        tokms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); if (v) ids.insert(ids.end(), v->begin(), v->end());
+    }
+    // SEGMENTS FROM 256 BYTES WAIT FOR EACH OTHER while a request is encoded: those that are not kept are noted with their place in ids, and
+    // settle() encodes them together, on many threads when they are long enough together (Tok::encode_all), and puts every one in its place.
+    struct Late { std::string text; bool special; size_t at; }; std::vector<Late> late; bool wait = false;
+    void settle() {
+        wait = false; if (late.empty()) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<Tok::Text> t(late.size()); for (size_t i = 0; i < t.size(); ++i) { t[i].s = late[i].text.data(); t[i].n = late[i].text.size(); t[i].special = late[i].special; }
+        if (!tok.encode_all(t)) for (size_t i = 0; i < t.size(); ++i) t[i].ids = tok.encode(late[i].text, late[i].special);
+        size_t n = ids.size(), from = 0; for (const Tok::Text &x : t) n += x.ids.size();
+        std::vector<int> o; o.reserve(n);
+        for (size_t i = 0; i < t.size(); ++i) { o.insert(o.end(), ids.begin() + from, ids.begin() + late[i].at); from = late[i].at; o.insert(o.end(), t[i].ids.begin(), t[i].ids.end()); }
+        o.insert(o.end(), ids.begin() + from, ids.end()); ids.swap(o);
+        if (kept) for (size_t i = 0; i < t.size(); ++i) if (late[i].text.size() >= SegIds::LEAST && late[i].text.size() <= SegIds::MOST / 4 && !kept->find(late[i].text, late[i].special)) kept->keep(std::move(late[i].text), late[i].special, std::move(t[i].ids));
+        late.clear(); tokms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
     bool fail(const std::string &m) { if (err.empty()) err = m; return false; }
 
     struct Seg { std::string text; bool special; };
@@ -154,7 +182,7 @@ struct ChatQ4 {
     // messages (+ tools, thinking controls) -> ids, ending with the generation prefix. effort_out is the effective
     // reasoning effort: with "off" the prefix closes the think block and the reply starts as content.
     bool encode(const JVal &messages, const JVal *tools, const JVal *enable_thinking, const JVal *reasoning_effort, const JVal *preserve_thinking, std::string &effort_out) {
-        ids.clear(); err.clear(); rendered.clear();
+        ids.clear(); err.clear(); rendered.clear(); late.clear(); wait = tok.threads() > 1;
         if (messages.t != JVal::Arr) return fail("messages must be an array");
         int think = -1;                                                       // -1 unset
         if (enable_thinking && enable_thinking->t != JVal::Null) { if (enable_thinking->t != JVal::Bool) return fail("enable_thinking must be true, false or null"); think = enable_thinking->b; }
@@ -231,6 +259,7 @@ struct ChatQ4 {
         }
         sp("<|im_start|>assistant\n"); sp("<think>");
         if (effort == "off") sp("</think>");
+        settle();
         return true;
     }
 

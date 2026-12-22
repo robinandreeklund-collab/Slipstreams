@@ -10,9 +10,12 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include "mcp.h"
+#include "vision.h"
 
 // ---------------------------------------------------------------- shared between the two threads
 struct Job {
+    ImageRows images;
     int conn = -1; uint32_t gen = 0;
     std::vector<int> prompt; int max_tokens = 256;
     Samp sp{1.0f, 1.0f, 0, 0};                               // the API's defaults: temperature 1, no cut; temperature 0 = greedy
@@ -24,8 +27,9 @@ struct Job {
     std::atomic<bool> cancelled{false};
     std::string id; long long created = 0;
     std::chrono::steady_clock::time_point at[3];             // the request is whole, its JSON is read, its ids are there
+    std::chrono::steady_clock::time_point first, hit, taken, token, sent; int parts = 0; double tokms = 0;   // ENGINE_STAMPS: its first bytes are read, (parse found it whole), the engine has it, its first token, its reply handed over
 };
-struct Outgoing { int conn; uint32_t gen; std::string bytes; bool end; };
+struct Outgoing { int conn; uint32_t gen; std::string bytes; bool end; bool mcp_prompt = false; };
 struct Shared {
     std::mutex mx; std::condition_variable cv;
     std::deque<std::shared_ptr<Job>> jobs;                   // network -> engine
@@ -37,7 +41,8 @@ static const char *MODEL = "slipstream";
 
 // ---------------------------------------------------------------- network thread
 struct Net {
-    struct Conn { SOCKET s = INVALID_SOCKET; uint32_t gen = 0; std::string in, out; std::shared_ptr<Job> job; bool busy = false, close_after = false; };
+    const bool stamps = getenv("ENGINE_STAMPS") && atoi(getenv("ENGINE_STAMPS")); double tokms = 0;
+    struct Conn { std::chrono::steady_clock::time_point first, hit; int parts = 0; bool line = false; SOCKET s = INVALID_SOCKET; uint32_t gen = 0; std::string in, out; std::shared_ptr<Job> job; std::shared_ptr<slip_mcp::Loop> mcp; bool busy = false, close_after = false; };
     Shared &sh; Tok &tok; int ctx, vocab = 0; SOCKET ls = INVALID_SOCKET, wake_rx = INVALID_SOCKET;
     // A model with its own chat protocol builds the prompt of a chat request itself (false: err goes back as a 400).
     std::function<bool(const JVal &, Job &, std::string &)> chat_fn;
@@ -48,7 +53,41 @@ struct Net {
     std::string ui_html, ui_css, ui_js, info;
     Net(Shared &s, Tok &t, int c) : sh(s), tok(t), ctx(c) {}
 
+    slip_mcp::Config mcp_config;
+    std::atomic<int> mcp_workers{0};
+    void start_mcp(Conn &c, int ci, const std::string &headers, const std::string &body) {
+        if (mcp_config.servers.empty()) return fail(c,404,"Not Found","MCP disabled");
+        if (!mcp_config.authorized(headers)) return fail(c,403,"Forbidden","MCP authorization required");
+        if (body.size() > 1048576) return fail(c,400,"Bad Request","MCP input exceeds 1 MiB");
+        if (mcp_workers.load()>=16) return fail(c,429,"Too Many Requests","MCP worker limit reached");
+        ++mcp_workers;
+        c.busy = true;
+        try {
+            c.mcp = std::make_shared<slip_mcp::Loop>();
+            std::thread([this, ci, gen=c.gen, loop=c.mcp, body] {
+                auto post = [&](std::string bytes, bool prompt) {
+                    { std::lock_guard<std::mutex> g(sh.mx);
+                      sh.out.push_back({ci,gen,std::move(bytes),true,prompt}); }
+                    sh.wake();
+                };
+                Conn result;
+                try {
+                    auto output = loop->run(mcp_config, body, [&](std::string prompt){ post(std::move(prompt),true); });
+                    reply(result,200,"OK",output);
+                } catch (const slip_mcp::Error &e) {
+                    fail(result,e.code,e.code==400 ? "Bad Request" : e.code==429 ? "Too Many Requests" : "Bad Gateway",e.reason);
+                } catch (...) { fail(result,502,"Bad Gateway","MCP transport failed"); }
+                --mcp_workers;
+                post(std::move(result.out),false);
+            }).detach();
+        } catch (...) {
+            c.busy = false; c.mcp.reset(); --mcp_workers;
+            fail(c,503,"Service Unavailable","Cannot start MCP worker");
+        }
+    }
+
     bool open(int port) {
+        if (chat_fn) mcp_config.load(port);
         WSADATA w; if (WSAStartup(MAKEWORD(2, 2), &w)) return false;
         sockaddr_in a = {}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         wake_rx = socket(AF_INET, SOCK_DGRAM, 0); a.sin_port = 0;
@@ -62,6 +101,7 @@ struct Net {
         return true;
     }
     void drop(Conn &c) {
+        if (c.mcp) c.mcp->stop();
         if (c.job) c.job->cancelled = true;
         closesocket(c.s); c = Conn(); c.gen = ++seq > 0 ? (uint32_t)seq : 1;
     }
@@ -127,6 +167,7 @@ struct Net {
         if (const JVal *v = j.get("stream_options")) if (const JVal *u = v->get("include_usage")) job->usage = u->t == JVal::Bool && u->b;
         job->id = (chat ? "chatcmpl-" : "cmpl-") + std::to_string(++seq); job->created = (long long)time(nullptr);
         if (job->stream) c.out += "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n";
+        job->first = c.first; job->hit = c.hit; job->parts = c.parts; job->tokms = chat ? tokms : 0; c.parts = 0; c.line = stamps;
         job->at[0] = whole; job->at[1] = read; job->at[2] = std::chrono::steady_clock::now();
         c.job = job; c.busy = true;
         { std::lock_guard<std::mutex> g(sh.mx); sh.jobs.push_back(job); }
@@ -141,13 +182,18 @@ struct Net {
             for (size_t p = c.in.find("\r\n"); p < he; p = c.in.find("\r\n", p + 2)) {
                 if (he - p >= 17 && !_strnicmp(c.in.data() + p + 2, "content-length:", 15)) clen = (size_t)strtoull(c.in.data() + p + 17, nullptr, 10);
             }
-            if (clen > (8u << 20)) { drop(c); return; }
+            if (clen > ((ImageRows::enabled("q4") || ImageRows::enabled("m5") ? 18u : 8u) << 20)) { drop(c); return; }
             if (c.in.size() < he + 4 + clen) return;
+            c.hit = std::chrono::steady_clock::now();
             const std::string line = c.in.substr(0, c.in.find("\r\n")), body = c.in.substr(he + 4, clen);
-            c.in.erase(0, he + 4 + clen);
             const size_t sp1 = line.find(' '), sp2 = line.find(' ', sp1 + 1);
             const std::string method = line.substr(0, sp1), path = sp2 == std::string::npos ? "" : line.substr(sp1 + 1, sp2 - sp1 - 1);
-            if (method == "GET" && (path == "/" || path == "/index.html") && !ui_html.empty()) reply(c, 200, "OK", ui_html, "text/html; charset=utf-8");
+            const bool managed = method == "POST" && path == "/v1/mcp/chat/completions";
+            std::string headers;
+            if (managed) headers = c.in.substr(0,he+2);
+            c.in.erase(0, he + 4 + clen);
+            if (managed) start_mcp(c,ci,headers,body);
+            else if (method == "GET" && (path == "/" || path == "/index.html") && !ui_html.empty()) reply(c, 200, "OK", ui_html, "text/html; charset=utf-8");
             else if (method == "GET" && path == "/app.css" && !ui_css.empty()) reply(c, 200, "OK", ui_css, "text/css; charset=utf-8");
             else if (method == "GET" && path == "/app.js" && !ui_js.empty()) reply(c, 200, "OK", ui_js, "text/javascript; charset=utf-8");
             else if (method == "GET" && path == "/v1/info" && !info.empty()) reply(c, 200, "OK", info);
@@ -182,7 +228,32 @@ struct Net {
                 for (Outgoing &x : o) {
                     if (x.conn < 0 || x.conn >= (int)conns.size()) continue;
                     Conn &c = conns[x.conn]; if (c.s == INVALID_SOCKET || c.gen != x.gen) continue;
+                    if (c.mcp) {
+                        if (x.mcp_prompt) {
+                            // Keep normal tokenization, scheduling and context checks on their owning thread.
+                            c.busy = false;
+                            std::string pending; pending.swap(c.out);
+                            post_job(c,x.conn,x.bytes,true);
+                            if (!c.busy) { c.busy = true; c.mcp->deliver(std::move(c.out)); }
+                            c.out.swap(pending);
+                            continue;
+                        }
+                        if (c.job) {
+                            // Non-streaming model jobs post one complete HTTP response.
+                            if (x.end) { c.job.reset(); c.mcp->deliver(std::move(x.bytes)); }
+                            continue;
+                        }
+                        c.mcp.reset();
+                    }
                     c.out += x.bytes;
+                    if (c.line && c.job && !x.bytes.empty()) {   // ENGINE_STAMPS: the request's way through the server, each leg in ms; the first number is the clock itself (the performance counter), for a client on this machine
+                        const auto got = std::chrono::steady_clock::now(); flush(c); if (c.s == INVALID_SOCKET) continue;
+                        const auto out = std::chrono::steady_clock::now(); const Job &j = *c.job; c.line = false;
+                        const auto d = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+                        fprintf(stderr, "[net] first %.3f  prompt %zu  reads %d  body %.3f  copy %.3f  json %.3f  tokenizer %.3f  template %.3f  queue %.3f  engine %.3f  reply %.3f  wake %.3f  write %.3f  out %.3f  id %s\n",
+                                std::chrono::duration<double, std::milli>(j.first.time_since_epoch()).count(), j.prompt.size(), j.parts, d(j.first, j.hit), d(j.hit, j.at[0]), d(j.at[0], j.at[1]), j.tokms,
+                                d(j.at[1], j.at[2]) - j.tokms, d(j.at[2], j.taken), d(j.taken, j.token), d(j.token, j.sent), d(j.sent, got), d(got, out), std::chrono::duration<double, std::milli>(out.time_since_epoch()).count(), j.id.c_str());
+                    }
                     if (x.end) { c.busy = false; c.job.reset(); }
                 }
                 for (int i = 0; i < (int)conns.size(); ++i) { Conn &c = conns[i]; if (c.s == INVALID_SOCKET) continue; if (!c.out.empty()) flush(c); if (c.s != INVALID_SOCKET && !c.busy && !c.in.empty()) { parse(c, i); if (c.s != INVALID_SOCKET) flush(c); } }
@@ -192,7 +263,7 @@ struct Net {
                 if (fds[k].revents & (POLLERR | POLLHUP | POLLNVAL)) { drop(c); continue; }
                 if (fds[k].revents & POLLRDNORM) {
                     const int n = recv(c.s, buf, sizeof buf, 0);
-                    if (n > 0) { c.in.append(buf, n); parse(c, who[k]); }
+                    if (n > 0) { if (c.in.empty()) { c.first = std::chrono::steady_clock::now(); c.parts = 0; } ++c.parts; c.in.append(buf, n); parse(c, who[k]); }
                     else if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) { drop(c); continue; }
                 }
                 if (c.s != INVALID_SOCKET && !c.out.empty()) flush(c);

@@ -104,16 +104,25 @@
           appears only while it answers.</span>
       </label>
       <div class="f f-wide">
+        <label class="f-k" for="mcp-url">Local MCP servers</label>
+        <div class="folder-row">
+          <input id="mcp-url" type="text" value="http://127.0.0.1:8299/mcp" spellcheck="false" autocomplete="off">
+          <button class="ghost" id="mcp-connect" type="button">Connect</button>
+        </div>
+        <span class="folder-now" role="status" id="mcp-status">Disconnected.</span>
+        <div id="mcp-servers"></div>
+        <span class="f-h">Streamable HTTP · This tab only. Review each call before it runs. The folder settings below apply only to built-in tools.</span>
+      </div>
+      <div class="f f-wide">
         <span class="f-k">Folder the model may work in</span>
         <div class="folder-row">
           <span class="folder-now" id="folder-now">none chosen</span>
           <button class="ghost" id="folder-pick" type="button">Choose folder</button>
           <button class="ghost" id="folder-drop" type="button" hidden>Forget it</button>
         </div>
-        <span class="f-h">The folder is the boundary, and nothing outside it can be reached whatever is
-          allowed. <span class="num">.git</span>, <span class="num">.env</span>, keys and
+        <span class="f-h">Built-in file tools stay inside this folder. <span class="num">.git</span>, <span class="num">.env</span>, keys and
           <span class="num">node_modules</span> stay closed inside it too. Only a server with tool calling
-          can use this; today that is the Qwen4 one.</span>
+          can use this, including Qwen4 and Mistral 5.</span>
       </div>
       <label class="f">
         <span class="f-k">What it may do there</span>
@@ -133,10 +142,10 @@
           <option value="high">high</option>
           <option value="xhigh">as hard as it can</option>
         </select>
-        <span class="f-h">Only the Qwen4 server reads this; the others ignore the field rather than
+        <span class="f-h" id="s-effort-help">Only the Qwen4 server reads this; the others ignore the field rather than
           refusing it. To stop it thinking at all, use the switch below.</span>
       </label>
-      <label class="f f-row">
+      <label class="f f-row" id="s-think-row">
         <input id="s-think" type="checkbox">
         <span class="f-k">Let the model think before answering</span>
       </label>

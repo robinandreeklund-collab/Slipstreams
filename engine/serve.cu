@@ -140,6 +140,7 @@ struct Server {
     struct PfMail { PfTab tab; int tok[PF_COLS], mtok[PF_COLS]; };   // mtok: the token after each column's, for the draft head
     int pf_min = 4, pf_cols = PF_COLS; std::map<int, cudaGraphExec_t> pf_graphs; PfMail *pf_mail[PFR] = {}; cudaEvent_t pf_ev[PFR] = {}; long long nchunks = 0, chunk_tokens = 0;
     std::deque<Scripted> script; bool scripted = false;
+    volatile int *lost = nullptr;                            // v1's lost_word
     std::vector<Kept> pool; std::vector<ResetTab> rtab; std::vector<uint16_t *> caches; long long nused = 0, nresumed = 0, nspared = 0, nread = 0; int IMS = -1;
     std::shared_ptr<Run> last_reply; double ahead_ms = getenv("ENGINE_AHEAD_MS") ? atof(getenv("ENGINE_AHEAD_MS")) : 10.0; bool ahead = envi("ENGINE_AHEAD", 1) != 0;
     static constexpr int MARK_LEAST = 512, AHEAD_COLS = 256;   // MARK_LEAST: fewer new tokens than this are not worth a chunk that ends at the mark
@@ -317,6 +318,7 @@ struct Server {
         }
         DEPTH = std::max(1, std::min((int)MAXD, envi("SERVE_DEPTH", DEPTH)));
         mapped = envi("SERVE_MAPPED", mapped) != 0;
+        lost = ::lost_word();
         const unsigned hf = mapped ? cudaHostAllocMapped : cudaHostAllocDefault;
         for (int k = 0; k < DEPTH; ++k) {                    // picks: [0] the step counter (mapped mode), [16..] one int per slot
             CK(cudaHostAlloc(&mail_ctl[k], Bmax * sizeof(Ctl), hf)); CK(cudaHostAlloc(&mail_tok[k], (16 + Bmax) * sizeof(int), hf));
@@ -454,6 +456,16 @@ struct Server {
         return ",\"usage\":{\"prompt_tokens\":" + std::to_string(p) + ",\"completion_tokens\":" + std::to_string(r.produced) + ",\"total_tokens\":" + std::to_string(p + r.produced) +
             ",\"prompt_tokens_details\":{\"cached_tokens\":" + std::to_string(r.reused) + "}" + t + "}";      // the prompt tokens not read again (Kept)
     }
+    // The model's numbers are gone (lost_word): the client is told, and nothing that slot has kept is used again.
+    void fail(Run &r) {
+        r.finished = true; fprintf(stderr, "[serve] %s: no logit was a number after %d tokens\n", r.job->id.c_str(), r.produced);
+        if (r.job->conn < 0) { printf("REQ %s: lost\n", r.job->id.c_str()); return; }
+        const std::string body = "{\"error\":{\"message\":\"the model's output was not a number; the reply ends here\",\"type\":\"server_error\"}}";
+        std::string o;
+        if (r.job->stream) { frame(o, body); o += "0\r\n\r\n"; }
+        else { char h[160]; snprintf(h, sizeof h, "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: keep-alive\r\n\r\n", body.size()); o = h; o += body; }
+        post(r, std::move(o), true);
+    }
     void finish(Run &r, std::string piece, const char *why) {
         r.finished = true;
         r.u8.push("", piece, true);
@@ -487,6 +499,11 @@ struct Server {
             if (r.finished) continue;
             if (r.job->cancelled) { r.finished = true; if (slots[r.slot].run == rp) slots[r.slot].run.reset(); continue; }
             const int t = rec.tok[b];
+            if (!t && *lost) {
+                *lost = 0; const std::vector<int> &p = r.job->prompt;
+                for (Kept &o : pool) if (o.ids.size() <= p.size() && std::equal(o.ids.begin(), o.ids.end(), p.begin())) o.ids.clear();
+                fail(r); if (slots[r.slot].run == rp) slots[r.slot].run.reset(); continue;
+            }
             if (!r.produced) r.t1 = clk::now();                  // once a request, not once a token
             ++r.produced; ++ntok; r.ids.push_back(t);
             const bool eos = !r.job->ignore_eos && tok.is_eos(t);

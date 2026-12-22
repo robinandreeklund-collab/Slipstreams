@@ -1,7 +1,7 @@
 # The Slipstream chat interface
 
 The face of the engine: the page a person opens after installing it. Three files the server hands out as they
-are -- `index.html`, `app.css`, `app.js`, 45 kB together. No build step, no framework, no dependency, nothing
+are -- `index.html`, `app.css`, `app.js`. No build step, no framework, no dependency, nothing
 fetched from the web at runtime. Open it and it is already the thing.
 
 ## Running it
@@ -76,7 +76,7 @@ that has never heard of them:
 | | |
 |---|---|
 | `reasoning_effort` | `off`, `low`, `high`, `xhigh`. Validated by `serve_q4.cu`; the OpenAI names are mapped onto it there |
-| `tools` | offered only while a folder is open. `serve_q4.cu` encodes them, returns `tool_calls` whole in the last frame, and takes the results back as `tool` messages |
+| `tools` | available with an open folder or connected MCP server. The chat assembles complete or fragmented `tool_calls` by index and returns `tool` messages with matching IDs |
 | `delta.reasoning_content` | read as thinking. `serve.cu` opens `<think>` in the prompt and the model closes it in the content; `serve_q4.cu` puts reasoning on a channel of its own. The page reads both, because reading only the first makes the Qwen4 server look as though it thinks in silence |
 
 Nothing else is asked of it. One request per message, no polling while a request is in flight, no warm-up call,
@@ -134,7 +134,7 @@ ask again -- or, when one message is too long by itself, to take it back into th
 
 **One conversation.** No sidebar of saved chats: this ships with a local engine that remembers nothing between
 requests, and a list of conversations would promise storage that is not there. The current conversation is kept
-in `localStorage` so a reload does not lose it, and *new* clears it.
+in `localStorage`, with image data in IndexedDB, so a reload restores the conversation. *New* clears it.
 
 **The palette and the type are the project's**, as on the site: cool near-neutrals, one teal accent, IBM Plex if
 it is installed and the system face otherwise. Light and dark both built, following the system unless told
@@ -150,9 +150,12 @@ never told a file was involved. What the page owes in return is honesty about th
 - A file too large is **cut on purpose**, against the room genuinely left after the conversation and the reply
   limit, and the chip afterwards reads *first 2,746 of 25,000 tokens*. A prompt silently missing its last two
   thirds is worse than one that says where it stops.
-- Images, and anything whose text cannot be read here, are kept but not read. Their names go into the prompt
-  with a line saying they were not read, so the model answers that it cannot see rather than inventing what is
-  in it. No model on this machine can see.
+- When the engine reports `"vision": true` in `/v1/info`, attach PNG, JPEG or WebP images using the paperclip,
+  drag-and-drop or paste. The page shows previews and sends the original image bytes as OpenAI-style
+  `image_url` data URLs. Each request can contain up to four images, including history, of at most 4 MiB each
+  and 12 MiB combined. The engine counts their context tokens. If vision is unavailable, the page asks you
+  to switch engines or remove image attachments from the draft. Earlier sent images stay in the conversation.
+- Other files whose text cannot be read here are named in the prompt with a note that they could not be read.
 - The header bar is the same arithmetic made visible: exact where the engine has counted, estimated only for
   what has been typed since, and the characters-per-token ratio behind that estimate is calibrated against the
   engine's own `prompt_tokens` rather than guessed at. It fills while an answer arrives, because the answer
@@ -173,10 +176,45 @@ purpose: a dialog on every read is one nobody reads by the tenth time, and then 
 through too. The write dialog shows what would be written and lets the scope be widened before the answer is
 given, which is the difference between one dialog and twenty.
 
-Three settings, and `read only` is the default. Only a server with tool calling can use any of it, so this is a
-**Qwen4 feature**. Asking for it on the 2B and 9B is filed, and queued behind the Qwen4 speed work; nobody has
-costed it, so nothing here assumes it is coming. The control says which servers can use it rather than offering
-a folder that silently does nothing.
+The default folder mode is read only. File tools require a tool-capable engine such as Qwen4 or Mistral 5.
+
+## Local MCP tools
+
+Start the inventory demo from the repository root with Python 3. Replace the origin with
+the exact scheme, hostname and port shown in the chat address bar, without a trailing slash.
+
+```sh
+python ui/mcp_demo.py --origin http://127.0.0.1:8212
+```
+
+1. Open the chat on the same machine. In **Settings → Local MCP servers**, keep
+   `http://127.0.0.1:8299/mcp` and click **Connect**. Look for `lookup_stock`.
+2. Ask “Use mcp_lookup_stock to check stock for SKU A17. Reply with just the quantity.”
+3. Review the endpoint, tool and arguments. **Allow once** runs the lookup and returns **42**.
+   **Refuse** sends a refusal to the model. Disconnect in Settings or reload the tab to remove the tools.
+
+Enter another URL and click **Connect** again to add a server. Each row shows the endpoint,
+its aliases and a separate **Disconnect** button. If two tools share a name, look for the suffix on the
+second alias, for example `mcp_lookup_stock_2`. The chat preserves alias ownership in its tool history.
+Verify the endpoint and arguments in the approval dialog.
+
+The browser is the MCP client for chat. Connect only to a trusted
+local server. Its descriptions and results go to the configured model. Results are saved in chat history.
+Folder permissions apply only to built-in tools. Each MCP invocation needs approval, including retries.
+Stopping an already submitted request cannot undo its effects.
+
+Use loopback [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
+endpoints. Allow the chat origin via CORS, including OPTIONS, POST, Content-Type, MCP-Protocol-Version
+and Mcp-Session-Id. For stateful servers expose Mcp-Session-Id and allow DELETE for session cleanup.
+The client accepts JSON or SSE responses, up to 64 tools per server, 1 MiB per response, 30 seconds per request and
+6,000 characters per tool result. It uses text or falls back to structured data. Reconnect to refresh the list.
+For stdio use the [native engine API](../engine/MCP.md#run-http-and-stdio-together). Browser connections
+do not support remote endpoints, authentication or binary results.
+
+Run `python -B -m unittest discover -s ui -p "test_mcp*.py" -v` for the demo and browser tests.
+The browser test uses a temporary Chrome profile and simulated model frames. Set
+`SLIPSTREAM_TEST_MISTRAL_PORT` to an existing local Mistral test server port to exercise live completions
+instead. Only the test fixture approves the demo lookup for A17 automatically in live mode.
 
 ## Tested against the real Qwen4 server
 
