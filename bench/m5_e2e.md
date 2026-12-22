@@ -2381,3 +2381,32 @@ från 61 till 144. På full budget sjönk samma mått från 75 till 59 men
 tidsvinsten höll bara i en körordning. Försöket väljs bort. Separera
 nästa gång valet mellan en och två positioner från kostnaderna som styr
 pauser, kopiering och bredare fönster.
+
+### Val efter ett enda beräknat utkast, 22 december
+
+Lokal prototyp B ändrar bara beslutet att verifiera en eller två positioner
+när ett utkast redan har beräknats i en vanlig adaptiv runda. Den jämför
+förväntade token per ms utifrån hela rundans tid. Startvärdet är
+kalibrerad verifieringstid plus ett utkast. Två separata glidande medelvärden
+uppdateras med vikt 1/8, där en observation begränsas till ±25 % av
+nuvarande medelvärde. Pauser, kopiering, tvingade prov och bredare fönster
+bidrar inte till dessa värden. De ordinarie kostnaderna finns kvar för
+övriga beslut. A använder ordinarie val. Samma inställningar som i
+medianprovet ovan. Utan profilering, två ordningar, 176/176 signaturer
+och cachelängder matchade. Uppvärmningen ingår inte i tiderna.
+
+| Uppgift | Budget | Första text ms A → B | Token/s efter första text A → B | Totalt s A → B | Max MiB för serien |
+|---|---|---:|---:|---:|---:|
+| Orderchatt | 16 GB | 1 144 → 1 153 | 125,32 → 124,46 | 51,552 → 51,926 | 14 761 |
+| Orderchatt | Full | 680 → 689 | 241,75 → 240,26 | 28,465 → 28,723 | 29 650 |
+| Prosa | 16 GB | 4 645 → 4 589 | 110,76 → 122,03 | 57,795 → 56,178 | 14 869 |
+| Python | 16 GB | 2 691 → 2 677 | 99,92 → 98,83 | 32,900 → 32,822 | 14 869 |
+| Prosa | Full | 2 619 → 2 590 | 241,66 → 242,00 | 31,392 → 31,089 | 29 778 |
+| Python | Full | 1 446 → 1 444 | 187,23 → 200,76 | 17,657 → 17,421 | 29 778 |
+
+Tio svar per arm för prosa respektive Python, tjugo för orderchatt.
+På 16 GB stod prosa för 1,62 av 1,69 s kortare totaltid i den kombinerade
+serien och vann i båda ordningarna. Samtidigt ökade summan av absoluta
+rundskillnader mellan ordningarna för prosa och Python från 109 till 185.
+Orderchatt tog längre tid på båda budgetarna. Behåll försöket lokalt tills
+en upprepning visar om vinsten på prosa är stabil. Ingen ändring av standard.
