@@ -36,6 +36,7 @@
 #include "json.h"
 #include "chat_q4.h"
 #include "net.h"
+#include "copy_draft.cuh"
 #include <immintrin.h>
 #include <thread>
 #include <array>
@@ -77,29 +78,13 @@ __global__ void k4s_mail_out(const int *pick, int *mail, int n, int *counter) { 
 // Never wider than a block, so the rest of the round is queued behind the launch as ever; the text is the same either
 // way. ENGINE_COPY: the shortest match (8, the least; 0: off).
 static int copy_wide() { const char *v = getenv("ENGINE_COPYWIDE"); return v ? std::min(atoi(v), 16) : 16; }   // Server4::copywide
-struct Copy4 {
-    static constexpr int MIN = 8, BITS = 16, TRY = 64, LONG = 64; std::vector<int> head, prev; int n = 0; float score = 0;
-    template <class At> static unsigned key(At &&at, int i) { unsigned h = 0; for (int k = 0; k < MIN; ++k) h = (h ^ (unsigned)at(i - k)) * 0x9E3779B1u, h ^= h >> 15; return h >> (32 - BITS); }
-    template <class At> void index(At &&at, int to) {        // every position before to is known by the MIN tokens that end there
-        if (head.empty()) head.assign((size_t)1 << BITS, -1);
-        if ((int)prev.size() < to) prev.resize(std::max((size_t)to, prev.size() * 2), -1);
-        for (; n < to; ++n) if (n >= MIN - 1) { const unsigned h = key(at, n); prev[n] = head[h]; head[h] = n; }
-    }
-    template <class At> int find(At &&at, int L, int &len) {   // where the longest earlier match of the last tokens ends, the latest of them; -1: none
-        len = 0; int best = -1; if (L < MIN + 1) return -1;
-        index(at, L - 1);
-        int j = head[key(at, L - 1)];
-        for (int c = 0; j >= 0 && c < TRY && len < LONG; ++c, j = prev[j]) { int l = 0; while (l < LONG && j - l >= 0 && at(j - l) == at(L - 1 - l)) ++l; if (l > len) { len = l; best = j; } }
-        return best;
-    }
-};
 struct Run4 {                                                // a request in a slot
     std::shared_ptr<Job> job; int slot = 0, produced = 0, scheduled = 0, reused = 0; bool closing = false, finished = false, first = true;
     ChatQ4::CallStream call; bool in_call = false, thought = false; std::string times; int ncall = 0, nwhole = 0;   // times: ENGINE_STAMPS; streamed calls: the one being written, how many began and how many were whole
     int cut = -1;                                            // the token at which its reasoning is closed if it still goes on (Server4::answer_at)
     int phase = 1; bool started[2] = {false, false};         // phase: 0 reasoning, 1 content, 2 inside tool calls (held back until the end)
     bool quiet = false; int end = 0; std::vector<ChatQ4::Call> called;   // quiet: no request, a reply read ahead up to position end (Server4::read_ahead)
-    Utf8Stream u8; std::string acc[2]; std::vector<int> ids; clk::time_point t0, t1; Copy4 copy;   // t1: the first token
+    Utf8Stream u8; std::string acc[2]; std::vector<int> ids; clk::time_point t0, t1; CopyDraft copy; float copy_score = 0;   // t1: the first token
     long long seq = 0;                                       // ENGINE_DRAFTLOG: the request's number in the log
 };
 struct Keep4;
@@ -211,7 +196,7 @@ struct Server4 {
     }
     bool toolmtp = !getenv("ENGINE_TOOLMTP") || atoi(getenv("ENGINE_TOOLMTP")), mtp_all = false, smtp = false;
     static bool has_tools(const Job &j) { return j.tools.t == JVal::Arr && !j.tools.a.empty(); }
-    bool wants_mtp(const Job &j) const { return mtping && (mtp_all || has_tools(j)); }
+    bool wants_mtp(const Job &j) const { return j.images.empty() && mtping && (mtp_all || has_tools(j)); }
     // Several requests that draft together (ENGINE_LANES of them, 0: only one alone does); see lane_round.
     int NLANE = getenv("ENGINE_LANES") ? std::min(std::max(atoi(getenv("ENGINE_LANES")), 0), (int)q4::dNL) : q4::dNL, LC = 0; std::vector<int> lcols[3], lheads[3], lwide, lfew; std::map<int, cudaGraphExec_t> lgraphs;
     float lthr = getenv("ENGINE_LTHR") ? (float)atof(getenv("ENGINE_LTHR")) : 0.5f, lthrw = getenv("ENGINE_LTHR") ? lthr : 0.4f; const bool lwideon = !getenv("ENGINE_LWIDE") || atoi(getenv("ENGINE_LWIDE")); long long nlane = 0;
@@ -219,7 +204,7 @@ struct Server4 {
     bool firstq = !getenv("ENGINE_FIRST") || atoi(getenv("ENGINE_FIRST")); cudaEvent_t fdone = nullptr; bool loose = false;   // loose: the drafter's work behind a first token has not been waited for
     bool giveup = false, tailed = false; int wfail = 0, wrounds = 0; double wtok = 0, wms = 0, stepms = getenv("ENGINE_STEPMS") ? atof(getenv("ENGINE_STEPMS")) : 4.3; long long ngiveup = 0;
     float dthr = getenv("ENGINE_DTHR") ? (float)atof(getenv("ENGINE_DTHR")) : 0.3f;   // 0.3 against 0.2, four runs of five texts each: story 516 -> 527, explain 691 -> 701, table 647 -> 661, code 974 -> 980, quicksort 1,131 -> 1,125 tok/s
-    int copymin = getenv("ENGINE_COPY") ? atoi(getenv("ENGINE_COPY")) : Copy4::MIN; float copyneed = getenv("ENGINE_COPYNEED") ? (float)atof(getenv("ENGINE_COPYNEED")) : 0.25f; int copysure = getenv("ENGINE_COPYSURE") ? atoi(getenv("ENGINE_COPYSURE")) : 16;   // Copy4
+    int copymin = getenv("ENGINE_COPY") ? atoi(getenv("ENGINE_COPY")) : CopyDraft::DEFAULT_MIN; float copyneed = getenv("ENGINE_COPYNEED") ? (float)atof(getenv("ENGINE_COPYNEED")) : 0.25f; int copysure = getenv("ENGINE_COPYSURE") ? atoi(getenv("ENGINE_COPYSURE")) : 16;   // CopyDraft
     // ENGINE_COPYWIDE: a copy whose match is ENGINE_COPYWLEN tokens or longer may be that many columns wide (16, and at most that), wider than
     // the drafter's block; 0: never wider than the block. Past eight columns a launch takes the wide kernels: 1.2 ms more at nine.
     int copywide = copy_wide(), copywlen = getenv("ENGINE_COPYWLEN") ? atoi(getenv("ENGINE_COPYWLEN")) : 16;
@@ -784,7 +769,7 @@ struct Server4 {
             }
         }
         const char *why = eos ? "stop" : limit ? "length" : nullptr;
-        if (why) { finish(r, why); if (ax.state && r.job->chat && r.job->conn >= 0) said = rp; if (slots[r.slot].run == rp) slots[r.slot].run.reset(); }
+        if (why) { finish(r, why); if (ax.state && r.job->chat && r.job->images.empty() && r.job->conn >= 0) said = rp; if (slots[r.slot].run == rp) slots[r.slot].run.reset(); }
         return why != nullptr;
     }
     void send() {
@@ -922,7 +907,7 @@ struct Server4 {
                 int cw = copywide > DW && len >= copywlen ? copywide : DW;   // columns the copy may fill
                 if (cw > DW) { const int fit = gslot == b && gnext == s.pos ? std::min(GLOG - (s.pos - gbase), GLOG - DW + (s.pos + 1) / GG * GG - s.pos) : DW; if (fit < cw) { cw = std::max(fit, DW); ++nlogcap; } }
                 if (len >= copymin) while (nc < cw - 1 && nc < room && j + 1 + nc < L) { cp[nc] = at(j + 1 + nc); ++nc; }
-                copied = nc && r.copy.score >= (len >= copysure ? 0.0f : copyneed);
+                copied = nc && r.copy_score >= (len >= copysure ? 0.0f : copyneed);
             }
             ng = copied ? nc : nd; std::copy(copied ? cp : dg, (copied ? cp : dg) + ng, col + 1);
         }
@@ -949,7 +934,7 @@ struct Server4 {
         const bool first = !r.produced; int k = 0; while (k < ng && e.hpick[k] == col[1 + k]) ++k;
         if (nc) {                                            // both blocks against what came: the k that held and the pick after them
             const auto held = [&](const int *g, int n) { int i = 0; while (i < n && i <= k && g[i] == e.hpick[i]) ++i; return i; };
-            const int nb = std::min(nc, DW - 1), hc = std::min(held(cp, nc), nb + 1), hd = held(dg, nd); r.copy.score = 0.8f * r.copy.score + 1.4f * (hc - hd) - 0.31f * (nb - nd);   // ms: a token of a reply, a column of a launch
+            const int nb = std::min(nc, DW - 1), hc = std::min(held(cp, nc), nb + 1), hd = held(dg, nd); r.copy_score = 0.8f * r.copy_score + 1.4f * (hc - hd) - 0.31f * (nb - nd);   // ms: a token of a reply, a column of a launch
             if (copied) { ++ncopy; copyg += ng; copyc += k; copyless += hd > hc; if (ng > DW - 1) { ++nwide; wideg += ng; widec += k; } }
         }
         if (tailed) { dr.nctx = s.pos + k + 1; s.held = ng ? k + 1 : 0; sguess += ng; sconf += k; }
@@ -1276,7 +1261,19 @@ struct Server4 {
             std::shared_ptr<Job> j = *it; waiting.erase(it);
             if (j->cancelled) continue;
             const bool need = e.each < ctx && big(*j), others = e.each < ctx && !need && run + (slots[0].run ? 0 : 1) < Bmax;   // others: one of them is free, and the long slot is left for who needs it
-            const std::vector<int> &p = j->prompt; const bool whole = CH && (int)p.size() < ctx;
+            const std::vector<int> &p = j->prompt; const bool whole = CH && (int)p.size() < ctx && j->images.empty();
+#ifdef SLIPSTREAM_VISION
+            // Image prompts may use mixed prefill but never text-only drafts or snapshots.
+            if (Bmax == 1 && ImageRows::enabled("q4")) {
+                q4::Vision4Layout layout = {};
+                for (const auto &g : j->images.grids)
+                    layout.grid[layout.count++] = {g.start, g.h, g.w, g.offset};
+                if (layout.count) CK(cudaMemcpyToSymbolAsync(q4::visual_rows, j->images.rows.data(),
+                    j->images.rows.size()*sizeof(float), 0, cudaMemcpyHostToDevice, e.s));
+                CK(cudaMemcpyToSymbolAsync(q4::visual_layout, &layout, sizeof layout, 0, cudaMemcpyHostToDevice, e.s));
+                CK(cudaStreamSynchronize(e.s));
+            }
+#endif
             const Keep4 *from = nullptr;
             for (int i = 0; i < Bmax; ++i) {
                 if (slots[i].run || (need && i)) continue;
@@ -1301,6 +1298,10 @@ struct Server4 {
             if (axb == b && from != &ax) ax.ok = false; if (said && said->slot == b) said.reset();   // the slot's keys are written over
             Slot4 &s = slots[b]; s.from = from; s.run = r; s.fed = s.pos = 0; s.p1 = s.p2 = q4::tEOS; s.resumed = false; s.mark = 0; s.lane = -1; s.held = 0; s.prop = -1; s.force = -1;
             s.stepwise = !whole;
+#ifdef SLIPSTREAM_VISION
+            if (!j->images.empty() && CH && (int)p.size() < ctx && !getenv("SLIP_VISION_STEPWISE"))
+                s.stepwise = false;
+#endif
             if (again) { const int n = (int)from->ids.size(); keep_move(b, from->state, false); s.fed = s.pos = n; s.p1 = p[n - 1]; s.p2 = p[n - 2]; s.resumed = true; keeps[b].used = ++nkeep; ++nresumed; nspared += n; r->reused = n; }
             if (dlog) { r->seq = ++dlog_seq; fprintf(dlog, "R %lld %s %d %d\n", r->seq, j->id.c_str(), (int)p.size(), r->reused); fflush(dlog); }
             // A short turn behind a kept state is read in one launch and the state is left where it was: the next turn reads those tokens
@@ -1538,7 +1539,9 @@ int main(int argc, char **argv) {
         for (const JVal &x : m->a) if (ChatQ4::role_of(x) == "assistant") { old = true; for (const char *f : {"reasoning_content", "reasoning"}) { const JVal *r = x.get(f); if (r && r->t != JVal::Null && !(r->t == JVal::Str && r->s.empty())) job.echo = true; } }
         if (old) habit = job.echo; else job.echo = habit;
         if (pt && pt->t == JVal::Bool && !pt->b) job.echo = false;
-        job.prompt = cq.ids; if (const JVal *tl = j.get("tools")) job.tools = *tl;
+        job.prompt = cq.ids;
+        if (!job.images.prepare(*m, job.prompt, true, sv.Bmax == 1, err)) return false;
+        if (const JVal *tl = j.get("tools")) job.tools = *tl;
         const int TO = sv.tok.encode("<think>")[0];
         job.prefix.push_back(TO); if (eff == "off") job.prefix.push_back(sv.TC);
         return true;
@@ -1563,6 +1566,7 @@ int main(int argc, char **argv) {
                  MODEL, tag.c_str(), q4::nH, q4::nL, q4::nV, sv.ctx, slots, sv.drafting || sv.mtping ? "true" : "false",
                  pr.name, pr.multiProcessorCount, pr.totalGlobalMem / 1073741824.0);
         net.info = b;
+        if (sv.Bmax == 1 && ImageRows::enabled("q4")) net.info.insert(net.info.size()-1, ",\"vision\":true");
     }
     if (!net.open(port)) { fprintf(stderr, "cannot listen on 127.0.0.1:%d (error %d)\n", port, WSAGetLastError()); return 1; }
     fprintf(stderr, "[serve] listening on http://127.0.0.1:%d/ (the interface) and /v1 (the API)\n", port);

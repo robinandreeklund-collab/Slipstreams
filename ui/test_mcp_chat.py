@@ -25,7 +25,7 @@ DRIVER = r"""
     }
     throw Error(msg+" "+document.body.innerText.slice(-400));
   }
-  await until(()=>engine.up, "startup");
+  await until(()=>engine.up && folderReady, "startup");
   const firstUrl = "http://127.0.0.1:PORT/mcp", secondUrl = "http://127.0.0.1:PORT2/mcp";
   async function connect(url) {
     $("mcp-url").value = url;
@@ -57,7 +57,7 @@ DRIVER = r"""
   checkCalls(calls,toolSpecs());
   check(JSON.parse(calls[1].function.arguments).sku==="A11","indices");
   if (LIVE_ENGINE) {
-    cfg.effort = "low";
+    cfg.mistralEffort = "low";
     cfg.temp = 0;
     const task = send("Call mcp_lookup_stock once for SKU A17. Reply with only the stock quantity returned by the tool.");
     await until(()=>document.querySelector(".mcp-dialog"),"real tool call");
