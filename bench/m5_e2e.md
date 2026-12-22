@@ -2354,3 +2354,30 @@ loggning och två körordningar på ett kort. Kostnaderna är valda för
 diagnostik och saknar validering på annan hårdvara. Nästa test bör
 stabilisera kvoten med flera mätningar per fönster och behålla möjligheten
 att anpassa sig till minnestryck. Ingen ändring i motorns standardläge.
+
+### Rullande median i den adaptiva väljaren, 22 december
+
+Lokal prototyp B ersatte de glesa kostnadsproven med medianen av upp till
+nio senaste verifieringstider per fönster (1, 2 och 4 positioner). Varje
+svar började med tre kopior av startkalibreringen. A använde ordinarie
+kostnadsprov. Båda använde synlighetsvillkoret, historik 232 vid 16 GB och
+LRU vid full budget. Utan profilering i två ordningar. 176/176 signaturer
+och cachelängder matchade referensen, inklusive uppvärmning. 20 mätta
+svar per arm och rad efter uppvärmning.
+
+| Uppgift | Budget | Första text ms A → B | Token/s efter första text A → B | Totalt s A → B | Max MiB |
+|---|---|---:|---:|---:|---:|
+| Orderchatt | 16 GB | 1 133 → 1 150 | 126,54 → 123,81 | 51,043 → 52,015 | 14 764 |
+| Orderchatt | Full | 675 → 683 | 243,89 → 239,51 | 28,218 → 28,660 | 29 643 |
+| Prosa och Python | 16 GB | 3 580 → 3 603 | 114,28 → 109,83 | 87,830 → 88,948 | 14 799 |
+| Prosa och Python | Full | 1 996 → 1 982 | 225,56 → 227,86 | 48,141 → 47,771 | 29 677 |
+
+Orderchatt tog längre tid i båda körordningarna på båda budgetarna.
+Fönster med fyra positioner ökade från 38 till 79 vid 16 GB och från
+72 till 96 vid full budget. På prosa och Python vid 16 GB ökade antalet
+rundor med pausad utkastare från 877 till 1 659. Summan av de absoluta
+skillnaderna i antal rundor per uppgift mellan körordningarna steg där
+från 61 till 144. På full budget sjönk samma mått från 75 till 59 men
+tidsvinsten höll bara i en körordning. Försöket väljs bort. Separera
+nästa gång valet mellan en och två positioner från kostnaderna som styr
+pauser, kopiering och bredare fönster.
