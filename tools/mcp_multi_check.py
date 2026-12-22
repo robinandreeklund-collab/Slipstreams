@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import threading
 
@@ -38,6 +39,28 @@ def assert_reply(status, raw, server_id, quantity):
     assert result["mcp"]["calls"] == 1, f"{server_id}: expected one reported MCP call"
 
 
+def assert_two_calls(status, raw, label, quantities):
+    assert status == 200, f"{label}: expected HTTP 200, got {status} {raw[:160]}"
+    result = json.loads(raw)
+    content = result["choices"][0]["message"]["content"]
+    assert isinstance(content, str) and re.findall(r"\b\d+\b", content) == quantities, \
+        f"{label}: expected final quantities {quantities}, got {content!r}"
+    mcp = result["mcp"]
+    assert mcp["calls"] == 2, f"{label}: expected two reported MCP calls"
+    trace = mcp["trace"]
+    assert isinstance(trace, list) and len(trace) == 2, f"{label}: expected two trace entries"
+    for entry in trace:
+        assert isinstance(entry, dict) and {"server", "tool", "round", "id"} <= entry.keys(), \
+            f"{label}: invalid trace entry {entry!r}"
+        assert entry["tool"] == "lookup_stock", f"{label}: unexpected tool {entry['tool']}"
+        assert type(entry["round"]) is int, f"{label}: round must be an integer"
+        assert isinstance(entry["id"], str) and entry["id"], f"{label}: invalid tool call ID"
+    assert trace[0]["id"] != trace[1]["id"], f"{label}: duplicate call IDs"
+    assert {entry["server"] for entry in trace} == {"web", "pipe"}, \
+        f"{label}: expected calls to both servers, got {trace!r}"
+    return [(entry["round"], entry["server"]) for entry in trace]
+
+
 def check(port, family):
     if not 1 <= port <= 65535 or port in (1234, 8299):
         raise ValueError("Invalid engine test port")
@@ -60,6 +83,14 @@ def check(port, family):
     joint["messages"] = [{"role": "user", "content":
                           "Call only mcp_pipe__lookup_stock once for SKU A17. "
                           "Reply with only the stock quantity returned by that tool."}]
+    both = {**joint, "mcp_max_calls": 2, "messages": [{"role": "user", "content":
+            "Call both mcp_web__lookup_stock and mcp_pipe__lookup_stock once each "
+            "for SKU A17 before responding. Reply with the two returned stock quantities "
+            "in web then pipe order, separated by a space."}]}
+    dependent = {**joint, "mcp_max_calls": 2, "messages": [{"role": "user", "content":
+                 "First call mcp_web__lookup_stock for SKU A17. Then use the returned stock "
+                 "quantity converted to a string as the SKU for mcp_pipe__lookup_stock. "
+                 "Reply with only the quantity returned by the second tool."}]}
 
     demo_path = Path(__file__).resolve().parents[1] / "ui" / "mcp_demo.py"
     make_server = runpy.run_path(str(demo_path))["make_server"]
@@ -97,6 +128,11 @@ def check(port, family):
             status, _ = request(port, payload, auth, timeout=3)
             assert status == 400, f"{label}: expected HTTP 400, got {status}"
         print(f"{family}: rejected all five invalid server selections", flush=True)
+        for limit in (0, 9, -1, True, False, 1.5, "2", None, [], {}):
+            status, _ = request(port, {**joint, "mcp_max_calls": limit}, auth, timeout=3)
+            assert status == 400, f"mcp_max_calls={limit!r}: expected HTTP 400, got {status}"
+        assert not calls, "An invalid request reached the HTTP tool"
+        print(f"{family}: rejected invalid MCP call limits", flush=True)
 
         with ThreadPoolExecutor(max_workers=1) as executor:
             web_result = executor.submit(request, port, web_body, auth)
@@ -130,6 +166,21 @@ def check(port, family):
         assert_reply(status, raw, "pipe", "73")
         assert len(calls) == 1, "The model called the wrong server"
         print(f"{family}: both tools offered together, pipe selected correctly", flush=True)
+
+        status, raw = request(port, both, auth)
+        schedule = assert_two_calls(status, raw, "joint lookup", ["42", "73"])
+        assert [round_number for round_number, _ in schedule] in ([1, 1], [1, 2]), \
+            f"joint lookup: unexpected round schedule {schedule!r}"
+        expected_web_call = {"name": "lookup_stock", "arguments": {"sku": "A17"}}
+        assert calls == [expected_web_call] * 2, "Expected one additional HTTP lookup for A17"
+        print(f"{family}: joint lookup returned 42 and 73, schedule {schedule}", flush=True)
+
+        status, raw = request(port, dependent, auth)
+        schedule = assert_two_calls(status, raw, "dependent lookup", ["91"])
+        assert schedule == [(1, "web"), (2, "pipe")], \
+            f"dependent lookup: expected web then pipe in two rounds, got {schedule!r}"
+        assert calls == [expected_web_call] * 3, "Expected one additional HTTP lookup for A17"
+        print(f"{family}: dependent lookup returned 91, schedule {schedule}", flush=True)
     finally:
         release_web.set()
         demo.shutdown()

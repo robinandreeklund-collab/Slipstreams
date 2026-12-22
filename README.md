@@ -71,7 +71,8 @@ and review each proposed call before it runs. The [quick demo](ui/README.md#loca
 a read-only inventory server and instructions for Qwen4 and Mistral 5.
 
 Native clients can use [HTTP and stdio servers together](engine/MCP.md#run-http-and-stdio-together).
-The optional engine endpoint supports up to eight configured servers and one tool invocation per request.
+The optional engine endpoint supports up to eight configured servers and up to eight tool calls per request.
+Set `mcp_max_calls` above the default of one for parallel lookups or dependent calls.
 It is disabled by default.
 
 ## Performance
