@@ -427,3 +427,14 @@ Dialogparet ligger under 75 och fungerar som kontroll. De fyra övriga frågorna
 | 16 GB | 1013 → 884 | 2375 → 2250 | 3829 → 3728 | 6770 → 6726 | 6785 → 6740 | 88,2 → 86,9 | 15324 → 15424 | 1769 / 5,91 |
 
 På de fyra frågorna över gränsen vid 16 GB var försprånget 128 ms vid 512 token, men även kontrollparet under gränsen varierade. En körning per fall. Behåll standardläget.
+
+### Chatt med 100 ord eller 10 poster
+
+`bench/m5_e2e_run.ps1 -Mode tailmedium -Binary <sökväg>`. [28/28 exakta HTTP-signaturer](measurements/m5-2026-12-21/codex-longtail/medium75.json). B använder `--short-tail-75`. Medel över sex frågor efter uppvärmning. Första synliga text avser endast tre frågor per arm, varav en avbruten dialog. Bara de två prosasvaren per arm nådde naturligt stopp. Inga ändrade standardinställningar.
+
+| Profil | Första data ms | Synlig ms | HTTP totalt ms | Token/s | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---|
+| Full | 552 → 532 | 6817 → 6841 | 8456 → 8369 | 177,1 → 178,6 | 30268 → 30270 | 6438 / 21,52 |
+| 16 GB | 1008 → 872 | 13516 → 13414 | 16433 → 16362 | 90,5 → 90,2 | 15389 → 15403 | 1769 / 5,91 |
+
+Medel på de två färdiga svaren vid 16 GB med B var 863 ms till första data, sedan ytterligare 10479 ms till synlig text och 1156 ms tills svaret var klart. Vid full budget var motsvarande tider 508, 5237 och 507 ms. Den dominerande väntan ligger efter första data. En observation per fråga och arm på begränsad RTX 5090.

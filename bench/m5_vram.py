@@ -9,7 +9,9 @@ from pathlib import Path
 TAIL_QUESTIONS = Path(__file__).parent / 'measurements/m5-2026-12-21/codex-longtail/questions.json'
 
 
-def tail_questions(short):
+def tail_questions(short, medium=False):
+    if medium:
+        return TAIL_QUESTIONS.with_name('medium-answers.json')
     return TAIL_QUESTIONS.with_name('short-answers.json') if short else TAIL_QUESTIONS
 
 
@@ -71,18 +73,19 @@ def check_windows(log, label, results, refs):
             raise ValueError(f'Unexpected MTP schedule {label} {name}')
 
 
-def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False, long75=False):
+def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False, long75=False,medium=False):
     title = 'Fast MTP' if fixed else 'Synlig text'
     if adaptive:
         title = 'Adaptiv MTP'
     if chat75: title = 'Chatt 75'
     if long75: title = 'Chatt 512'
-    cases = json.loads(tail_questions(fixed or adaptive or chat75).read_text(encoding='utf8'))
+    if medium: title = 'Chatt 100 ord'
+    cases = json.loads(tail_questions(fixed or adaptive or chat75, medium).read_text(encoding='utf8'))
     for i, (name, prompt) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
             raise RuntimeError('Chat reserved')
         r = api['request'](dict(messages=[dict(role='user', content=prompt)],
-                                reasoning_effort='low', max_tokens=32 if name=='warm' else (512 if long75 else 4096)))
+                                reasoning_effort='low', max_tokens=32 if name=='warm' else (512 if long75 else 1536 if medium else 4096)))
         with (root/(label+'.jsonl')).open('a') as log:
             print(json.dumps(dict(r, case=name)), file=log)
         u = r['usage']
@@ -146,7 +149,7 @@ def run_widths(root, source, label, api, labels, decode=False, edge=False):
     title = 'Generering' if decode else 'Gruppbredd'
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
     if edge: title = 'Validering 75' if edge == 'tailvalidate' else '65-79 token'
-    if edge == 'tailswitch': title = 'VÃƒÆ’Ã‚Â¤xling 75'
+    if edge == 'tailswitch': title = 'VÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¤xling 75'
     cases = list(width_cases(edge))
     for i, (name, start, width) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
@@ -189,7 +192,7 @@ def run(root,source,label,api,labels):
             print(json.dumps(dict(r,case=case)),file=f)
         print(f"Fas 3/5 VRAM | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
 
-def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,decode=False,edge=False,chat75=False,long75=False):
+def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,decode=False,edge=False,chat75=False,long75=False,medium=False):
     def rows(name):
         return [json.loads(x) for x in (root/name).read_text().splitlines()]
     stats=rows('measurements.jsonl')
@@ -208,10 +211,10 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if sweep:
                 names = [name for name, _, _ in width_cases(edge)]
             else:
-                names = [name for name, _ in json.loads(tail_questions(chat75 or fixed or baseline is not None).read_text(encoding='utf8'))]
+                names = [name for name, _ in json.loads(tail_questions(chat75 or fixed or baseline is not None, medium).read_text(encoding='utf8'))]
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
-            flag = '--short-tail-75' if chat75 or long75 or edge == 'tailswitch' else '--short-tail'
+            flag = '--short-tail-75' if chat75 or long75 or medium or edge == 'tailswitch' else '--short-tail'
             if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') else []):
                 raise ValueError('Unexpected tail flag')
             if edge == 'tailswitch' and ('--spec-fixed' in arm['flags']) != fixed:
