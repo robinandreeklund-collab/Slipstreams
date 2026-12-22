@@ -2,7 +2,8 @@
 param(
     [ValidateSet('vram','tailvisible','tailfixed','tailadaptive','tailwidth','taildecode','tailedge','tailvalidate','tailswitch','tailswitchauto','tailchat75','tail512','tailmedium','tailstage','tailpause','tailpauserev','tailcost','tailcostrev','tailfork','taillayers','tailreplay','tailbonuscheck','tailbonus','tailbonusrev','shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto','anchorchat','anchorchatrev','anchordeep','anchordeeprev','wideturn','wideturnrev','widelimit','widelimitrev','bonusmix','bonusmixrev','bonusfixed','bonusfixedrev','combined','combinedcache','longcache','softbits','prefix','holdout','revisit','width','capacity','overhead','browser')][string]$Mode='capacity',
     [string]$Binary='bench/results/codex-e2e1/serve.exe',
-    [string]$Reference='bench/results/codex-e2e1'
+    [string]$Reference='bench/results/codex-e2e1',
+    [ValidateSet('standard','half','halfReverse')][string]$VramVariant='standard'
 )
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
@@ -42,7 +43,7 @@ try {
         # Windows PowerShell can terminate a redirected native stderr pipeline on
         # its first line under Stop. Send Python tracebacks through stdout instead.
         $launch = "import sys,runpy; sys.stdout.reconfigure(encoding='$([Console]::OutputEncoding.WebName)',errors='replace'); sys.stderr=sys.stdout; sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
-        python -I -u -c $launch bench/m5_e2e_run.py $Mode $dir $Binary $Reference $id 2>&1 |
+        python -I -u -c $launch bench/m5_e2e_run.py $Mode $dir $Binary $Reference $id $VramVariant 2>&1 |
             Tee-Object "$dir.log" | ForEach-Object {Write-SlipstreamProgress "$_"; Write-Output $_}
         if ($LASTEXITCODE) {
             $failure = "$(Get-Date -Format T) FAILED $id (exit $LASTEXITCODE), see $dir.log"

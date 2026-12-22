@@ -20,7 +20,11 @@ def memory():
     return int(subprocess.check_output(['nvidia-smi','--query-gpu=memory.used','--format=csv,noheader,nounits'],text=True).strip())
 
 def main():
-    mode,folder,exe,base,owner=sys.argv[1:]
+    mode,folder,exe,base,owner,*options=sys.argv[1:]
+    variant=options[0].lower() if options else 'standard'
+    if variant!='standard' and (mode!='vram' or variant not in ('half','halfreverse')):
+        raise ValueError('Invalid VRAM comparison')
+    compare_gdp=variant!='standard'
     lock=Path('../slipstream-handoff/engine/tools/gpu-lock.sh')
     who=subprocess.check_output(['C:/Program Files/Git/bin/bash.exe',str(lock),'who'],text=True)
     if who.splitlines()[0]!=owner or not owner.startswith('codex-e2e-'): raise RuntimeError('GPU lock required')
@@ -53,6 +57,7 @@ def main():
     dual_profile = tail or mode == 'vram'
     if dual_profile: vram=runpy.run_path('bench/m5_vram.py')
     labels={'vram':['full-a','16-a','16-b','full-b'],'combined':api['COMBINED_ARMS'],'combinedcache':api['COMBINED_ARMS'],'longcache':api['SOFT_ARMS'],'softbits':api['SOFT_ARMS'],'prefix':['adaptive','fixed0'],'holdout':api['REVISIT_ARMS'],'revisit':api['REVISIT_ARMS'],'width':api['WIDTH_ARMS'],'capacity':api['ARMS'],'overhead':['plain-a','trace-a','trace-b','plain-b'],'browser':['21ui']}['vram' if dual_profile else mode]
+    if variant=='halfreverse': labels.reverse()
     if mode=='longedit': labels=['full-cold','16-cold','16-a','full-a']
     if medium in ('anchorchat','anchordeep','anchorcross'):
         labels=['full-cold','16-cold','16-a','full-a','full-b','16-b']
@@ -64,11 +69,12 @@ def main():
     if mode in ('longcache','combinedcache'): paths.append(Path('bench/m5_long_cache.py'))
     if mode=='prefix': paths.extend([Path('bench/m5_prefix_check.py'),Path('bench/m5_revisit.py')])
     if mode=='holdout': paths.append(Path('bench/m5_revisit.py'))
+    if mode=='vram': paths.extend(SOURCE.parent/'prompts'/(case+'.ids') for case in ('conv','prose','struct','L32'))
     if dual_profile: paths.append(Path('bench/m5_vram.py'))
     if mode in ('tailreplay','tailbonuscheck'): paths.append(Path('bench/m5_decode_replay.py'))
     if sweep or mode in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'): paths.append(SOURCE.parent/'prompts/L32.ids')
     elif tail and medium not in ('wideturn','widelimit'): paths.append(vram['tail_questions'](fixed or adaptive or chat75,medium))
-    meta=dict(mode=mode,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
+    meta=dict(mode=mode,variant=variant,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
               git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
               gpu=subprocess.check_output(['nvidia-smi','--query-gpu=name,driver_version','--format=csv,noheader'],text=True).strip())
     if mixed:
@@ -128,6 +134,11 @@ def main():
             limit=16384 if label.startswith('16-') else 31300
             environment,flags=vram['settings'](total,limit)
             cache_args=[]
+            if compare_gdp:
+                cache_args=['--expert-cache-gb',vram['tail_budget'](label)]
+                environment['M5_TRACE_LOANS']='1'
+                if label.endswith('-b'):
+                    environment.update(M5_GQ_CAP='1',M5_GQ_HALF='1')
             if (mixed or mode in ('tailbonuscheck','tailbonus','tailbonusrev')) and label.endswith('-b'):
                 environment['M5_DECODE_BONUS']='348'
             if mode in ('tailreplay','tailbonuscheck') and label.endswith('-b'):
@@ -189,7 +200,9 @@ def main():
                     if mode in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'): vram['run_anchor'](ROOT,SOURCE,label,api,labels,mode)
                     elif sweep: vram['run_widths'](ROOT,SOURCE,label,api,labels,decode,edge)
                     else: vram['run_tail'](ROOT,label,api,labels,fixed,adaptive,chat75,long75,medium)
-                elif mode=='vram': vram['run'](ROOT,SOURCE,label,api,labels)
+                elif mode=='vram':
+                    if compare_gdp: vram['check_capacity']((ROOT / f'{label}.stderr').read_text(errors='replace'),label)
+                    vram['run'](ROOT,SOURCE,label,api,labels,variant)
                 elif mode=='prefix': prefix['run'](ROOT,label,reference)
                 elif mode in ('longcache','combinedcache'): longcache['run'](ROOT,SOURCE,label,api)
                 elif mode=='holdout': holdout['run'](ROOT,label)

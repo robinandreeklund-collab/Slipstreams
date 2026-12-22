@@ -835,3 +835,36 @@ Medel för sex anrop per variant efter uppvärmning, 32 genererade token. De tv�
 | Adaptiv | 16 GB | B | 73,5 | 968,2 | 1392,4 | 1605 | 1673 | 15056 | 1769 / 5,91 |
 
 Vid 16 GB rymdes 4096 hela rader i en del och 8192 i två. Vid full budget rymdes redan hela tillägget. En mätning per variant och fall ger begränsad precision för små skillnader.
+
+### Standardprofil och mindre GDP-grupper vid 32k
+
+`-Mode vram` använder automatisk expertcache. `-VramVariant half` och `-VramVariant halfReverse` låser kapaciteten per profil och kör samma frågor i samma ordning för A och B inom respektive serie. Den andra serien vänder både frågeordningen efter uppvärmning och ordningen mellan varianterna. A är ordinarie inläsning. B lägger till `M5_GQ_CAP=1` och `M5_GQ_HALF=1`. Standard och A har olika kapacitet och ska särredovisas.
+
+60/60 anrop matchade för frågehash, första logiter, utdata-ID, svarskanaler, stoppskäl och svarslängd. Inga cacheträffar för tidigare frågor. Två mätningar per rad efter uppvärmning, 512 genererade token för de korta fallen och 64 efter 32368 inlästa token. Toppminne gäller hela serien inklusive övrig användning på RTX 5090, total gräns 31300 eller 16384 MiB. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/vram-gdp.json).
+
+| Budget | Variant | Fråga | Token/s | Första data ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---|---:|---:|---:|---:|---|
+| full | standard | conv | 170,7 | 165,6 | 3151,1 | 30761 | 6670 / 22,29 |
+| full | standard | prose | 171,3 | 170,1 | 3140,9 | 30761 | 6670 / 22,29 |
+| full | standard | struct | 206,1 | 449,1 | 2916,6 | 30761 | 6670 / 22,29 |
+| full | standard | 32k | 105,1 | 1884,4 | 2483,8 | 30761 | 6670 / 22,29 |
+| full | a | conv | 169,8 | 166,1 | 3165,8 | 29845 | 6438 / 21,52 |
+| full | a | prose | 174,4 | 183,1 | 3100,8 | 29845 | 6438 / 21,52 |
+| full | a | struct | 196,9 | 465,2 | 3048,5 | 29845 | 6438 / 21,52 |
+| full | a | 32k | 101,3 | 1875,8 | 2497,8 | 29845 | 6438 / 21,52 |
+| full | b | conv | 177,3 | 169,9 | 3042,5 | 30018 | 6438 / 21,52 |
+| full | b | prose | 173,4 | 182,3 | 3116,5 | 30018 | 6438 / 21,52 |
+| full | b | struct | 212,0 | 448,3 | 2848,8 | 30018 | 6438 / 21,52 |
+| full | b | 32k | 105,8 | 1872,8 | 2468,3 | 30018 | 6438 / 21,52 |
+| 16 | standard | conv | 96,2 | 398,4 | 5688,4 | 15705 | 2001 / 6,69 |
+| 16 | standard | prose | 105,9 | 247,1 | 5050,7 | 15705 | 2001 / 6,69 |
+| 16 | standard | struct | 100,8 | 757,3 | 5803,7 | 15705 | 2001 / 6,69 |
+| 16 | standard | 32k | 70,2 | 3012,2 | 3909,8 | 15705 | 2001 / 6,69 |
+| 16 | a | conv | 92,1 | 406,7 | 5934,4 | 15140 | 1769 / 5,91 |
+| 16 | a | prose | 102,3 | 257,0 | 5232,5 | 15140 | 1769 / 5,91 |
+| 16 | a | struct | 97,5 | 768,5 | 5983,5 | 15140 | 1769 / 5,91 |
+| 16 | a | 32k | 68,0 | 11187,1 | 12112,6 | 15140 | 1769 / 5,91 |
+| 16 | b | conv | 91,4 | 408,0 | 5976,9 | 15142 | 1769 / 5,91 |
+| 16 | b | prose | 100,2 | 248,4 | 5326,2 | 15142 | 1769 / 5,91 |
+| 16 | b | struct | 95,8 | 765,4 | 6076,0 | 15142 | 1769 / 5,91 |
+| 16 | b | 32k | 68,1 | 6315,5 | 7240,2 | 15142 | 1769 / 5,91 |

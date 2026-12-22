@@ -459,11 +459,13 @@ def settings(total,limit):
         env.update(M5_FIT_PIECES='2', M5_SELECT_MAX='16384')
     return env,['--soft-bits','--mix-group','--fetch-stats']
 
-def run(root,source,label,api,labels):
+def run(root,source,label,api,labels,variant='standard'):
     def ids(name):
         return [int(x) for x in (source.parent/'prompts'/(name+'.ids')).read_text().split(',') if x.strip()]
     cases=[('warm',ids('conv'),32)]+[(k,ids(k),512) for k in ('conv','prose','struct')]+[('32k',ids('L32'),64)]
-    if label.endswith('-b'): cases[1:]=reversed(cases[1:])
+    if variant=='halfreverse' or (variant=='standard' and label.endswith('-b')):
+        cases[1:]=reversed(cases[1:])
+    title='Fas 3/5 VRAM' if variant=='standard' else 'Fas 4/5 GDP 32k'
     for index,(case,prompt,n) in enumerate(cases,1):
         if (root.parent/'codex-chat'/'interactive.flag').exists(): raise RuntimeError('Chat reserved')
         r=api['request'](dict(prompt=prompt,max_tokens=n))
@@ -472,7 +474,7 @@ def run(root,source,label,api,labels):
             raise ValueError('Prompt mismatch or cache hit')
         with (root/(label+'.jsonl')).open('a') as f:
             print(json.dumps(dict(r,case=case)),file=f)
-        print(f"Fas 3/5 VRAM | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
+        print(f"{title} | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
 
 def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,decode=False,edge=False,chat75=False,long75=False,medium=False):
     def rows(name):
@@ -644,7 +646,8 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
         return
     (root/'verified.json').write_text(json.dumps(out,indent=2))
     print('PASS 20/20 HTTP, matching requests, content, finish, lengths, token and initial logit digests')
-    for prefix in ('full','16'):
+    variant=json.loads((root/'manifest.json').read_text()).get('variant','standard')
+    for prefix in (('full','16') if variant=='standard' else labels):
         for case in ('conv','prose','struct','32k'):
             group=[r for r in out if r['arm'].startswith(prefix) and r['case']==case]
             print(prefix,case,'mean tok/s %.1f first %.1f ms wall %.1f ms peak %d MiB cache GB %s'%(
