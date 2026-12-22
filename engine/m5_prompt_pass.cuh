@@ -210,11 +210,21 @@ struct LongRead {
     // piece's own rows 1 .. P - 1, still in hemb, then the next piece's first token, or nothing at the prompt's end).
     // The mixers' and experts' rooms are free here: u, u2 the floats, x and xs the joined codes, af, xf, y, ys, sh.
     bool mtp = false; std::vector<const Lin *> also;
-    void mtp_keys(const uint16_t *rows, int p0, int P, int next) {
-        const size_t D = (size_t)P * nD; Block &B = e.mb; const int nk = next >= 0 ? P : P - 1;
-        CK(cudaMemcpyAsync(sh, hemb + nD, (size_t)(P - 1) * nD * 2, cudaMemcpyHostToDevice, sm));
-        if (next >= 0) CK(cudaMemcpyAsync(sh + (size_t)(P - 1) * nD, e.emb + (size_t)next * nD, nD * 2, cudaMemcpyHostToDevice, sm)); else CK(cudaMemsetAsync(sh + (size_t)(P - 1) * nD, 0, nD * 2, sm));
-        k_floats<<<g256(D), 256, 0, sm>>>(sh, u, D); k_floats<<<g256(D), 256, 0, sm>>>(rows, u2, D);
+    void mtp_keys(const uint16_t *rows, int p0, int P, int next, bool append = false) {
+        const size_t D = (size_t)P * nD; Block &B = e.mb; const int nk = append || next >= 0 ? P : P - 1;
+        if (append) {
+            // Position p0 is the prefix's deferred last row. Pair it with the
+            // first new embedding and leave the new final row to spec_write.
+            CK(cudaMemcpyAsync(e.dpos, &p0, sizeof p0, cudaMemcpyHostToDevice, sm));
+            CK(cudaMemcpyAsync(sh, hemb, D * sizeof(uint16_t), cudaMemcpyHostToDevice, sm));
+            k_floats<<<g256(D), 256, 0, sm>>>(sh, u, D);
+            CK(cudaMemcpyAsync(u2, e.mstate, nD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+            k_floats<<<g256(D-nD), 256, 0, sm>>>(rows, u2+nD, D-nD);
+        } else {
+            CK(cudaMemcpyAsync(sh, hemb + nD, (size_t)(P - 1) * nD * 2, cudaMemcpyHostToDevice, sm));
+            if (next >= 0) CK(cudaMemcpyAsync(sh + (size_t)(P - 1) * nD, e.emb + (size_t)next * nD, nD * 2, cudaMemcpyHostToDevice, sm)); else CK(cudaMemsetAsync(sh + (size_t)(P - 1) * nD, 0, nD * 2, sm));
+            k_floats<<<g256(D), 256, 0, sm>>>(sh, u, D); k_floats<<<g256(D), 256, 0, sm>>>(rows, u2, D);
+        }
         k_rms<<<P, BT, 0, sm>>>(u, e.mn_e, u, nD, eps, e.bf); k_rms<<<P, BT, 0, sm>>>(u2, e.mn_h, u2, nD, eps, e.bf);
         k_quant8cat<<<(unsigned)(((size_t)P * (2 * nD / 128) + 7) / 8), 256, 0, sm>>>(u, u2, x, (uint32_t *)xs, P);
         times(e.mlin, x, xs, af, nD, 0, P, true); k_rms<<<P, BT, 0, sm>>>(af, B.norm_a, xf, nD, eps, e.bf);   // the drafter's x
@@ -226,6 +236,18 @@ struct LongRead {
             k_halves<<<g256(D), 256, 0, sm>>>(xf, sh, D); times(B.ik, sh, nullptr, af, iD, 0, P, true); k_lnorm<<<P, 256, 0, sm>>>(af, B.ikn_w, B.ikn_b, af, iD, ieps, 1);
             if (e.mtp_fp8_idx) keep(af, B.IK, iD, iD, nk); else CK(cudaMemcpyAsync(B.IK + (size_t)p0 * iD, af, (size_t)nk * iD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
         }
+    }
+    // Single aligned suffix only. The caller has restored a wide prefix.
+    bool append_spec16(const std::vector<int> &ids, int way) {
+        const int start = e.n_seen;
+        if (start <= 0 || whole(start) != start || ids.size() != (size_t)start + 16 ||
+            also.empty() || !open(16, start + 16)) return false;
+        last_rows = [&](const uint16_t *rows, int p0, int P) { mtp_keys(rows, p0-1, P, -1, true); };
+        piece(ids.data()+start, 16, false, nullptr);
+        close(way); last_rows = nullptr;
+        if (e.card_on) e.places_side(true);
+        CK(cudaMemcpyAsync(e.mstate, e.hf, nD * sizeof(float), cudaMemcpyDeviceToDevice, e.sm));
+        return true;
     }
     // prompt() with the drafter's rows; the positions past the last whole group as spec_read reads them. false: not read.
     bool prompt_spec(const std::vector<int> &ids, int way) {

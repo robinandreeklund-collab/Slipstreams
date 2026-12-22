@@ -59,7 +59,12 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, cha
         flags.extend(['--spec-fixed', '1'])
     if fixed or adaptive:
         flags.extend(['--copy-min', '0'])
-    if chat75 in ('shortanchor','anchorcross','longedit','anchorchat','anchordeep'):
+    if chat75 in ('shortanchor','anchorcross','longedit','widecheck','anchorchat','anchordeep'):
+        if chat75 == 'widecheck':
+            env['M5_DRAFT_CHECK']='1'
+            if label.endswith('-b'):
+                env['M5_WIDE_APPEND16']='1'
+            return ['--expert-cache-gb', tail_budget(label)]
         if label.endswith('-cold'):
             for key in ('M5_REPEAT_CACHE','M5_APPEND_CACHE','M5_PREFIX_ANCHOR','M5_BRANCH_CACHE','M5_TWO_ANCHORS'):
                 env.pop(key,None)
@@ -205,7 +210,7 @@ def width_cases(edge=False):
 
 
 def anchor_cases(mode='shortanchor'):
-    if mode == 'longedit':
+    if mode in ('longedit','widecheck'):
         yield 'warm', 700, 25, 0, 0, 0
         yield 'seed383', 1800, 383, 0, 0, 0
         yield 'edit383', 1800, 383, 350, 256, 256
@@ -215,7 +220,7 @@ def anchor_cases(mode='shortanchor'):
                 yield f'seed{n}', 3100+n, n, 0, 0, 0
             yield f'edit{n}', 1800, n, n-16, 0, 0
             yield f'repeat{n}', 1800, n, n, n, n
-            yield f'append{n}', 1800, n+16, n, 0, 0
+            yield f'append{n}', 1800, n+16, n, 0, n if mode=='widecheck' else 0
         return
     if mode == 'anchorcross':
         # Rebuild the previous conversation after a switch, using the same IDs.
@@ -269,7 +274,7 @@ def expected_anchor(label,a,b):
 
 def run_anchor(root, source, label, api, labels, mode='shortanchor'):
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
-    title = 'Fas 4/5 Redigering' if mode=='longedit' else 'Fas 3/5 Korta prefix'
+    title = 'Fas 4/5 Redigering' if mode in ('longedit','widecheck') else 'Fas 3/5 Korta prefix'
     cases = list(anchor_cases(mode))
     saved = None
     prompt = []
@@ -359,6 +364,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
     if [x['arm'] for x in stats]!=labels: raise ValueError('Incomplete run')
     refs={};out=[]
     window_refs = {}
+    draft_refs = {}
     for arm in stats:
         label=arm['arm']
         log=(root/(label+'.stderr')).read_text(errors='replace')
@@ -368,7 +374,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
         results=rows(label+'.jsonl')
         if tail:
             check_capacity(log, label)
-            if medium in ('shortanchor','anchorcross','longedit'):
+            if medium in ('shortanchor','anchorcross','longedit','widecheck'):
                 names = [c[0] for c in anchor_cases(medium)]
             elif sweep:
                 names = [name for name, _, _ in width_cases(edge)]
@@ -377,7 +383,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             flag = '--short-tail-75' if chat75 or long75 or medium or edge == 'tailswitch' else '--short-tail'
-            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix','shortanchor','anchorcross','longedit','anchorchat','anchordeep') else []):
+            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers','tailbonus','bonusmix','shortanchor','anchorcross','longedit','widecheck','anchorchat','anchordeep') else []):
                 raise ValueError('Unexpected tail flag')
             if medium=='tailcost' and arm['flags'].count('--mtp-full-cost') != int(label.endswith('-b')):
                 raise ValueError('Unexpected MTP history cost flag')
@@ -391,7 +397,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if medium == 'bonusmix' and arm['flags'][-4:] != ['--spec-fixed','1','--copy-min','0']:
                     raise ValueError('Expected fixed one-draft schedule without copying')
                 check_windows(log, label, results, window_refs)
-            if medium in ('shortanchor','anchorcross','longedit'):
+            if medium in ('shortanchor','anchorcross','longedit','widecheck'):
                 for r, (_,_,size,_,a,b) in zip(results,anchor_cases(medium)):
                     u=r['usage']
                     if u['prompt_tokens']!=size or u['prompt_tokens_details']['cached_tokens']!=expected_anchor(label,a,b):
@@ -427,9 +433,14 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     raise ValueError('Inconsistent counters at visible boundary')
                 out[-1].update(boundary=mid, rounds=e['rounds'], fetch_bytes=e['fetch']['fetch_bytes'],
                                visible_engine_ms=e['emitted'][mid['token']-1])
+            if medium == 'widecheck':
+                drafts = re.findall(r'\[serve\] '+re.escape(r['id'])+r': draft-check: ([0-9a-f]{16}) drafts=(\d+)',log)
+                if len(drafts)!=1 or int(drafts[0][1])<=0 or draft_refs.setdefault(r['case'],drafts[0])!=drafts[0]:
+                    raise ValueError(f"Different draft decisions {label} {r['case']}")
+                out[-1]['draft']=drafts[0]
             if medium in ('anchorchat','anchordeep'):
                 out[-1]['prompt_tokens']=u['prompt_tokens']
-            if medium in ('bonusmix','shortanchor','anchorcross','longedit','anchorchat','anchordeep'):
+            if medium in ('bonusmix','shortanchor','anchorcross','longedit','widecheck','anchorchat','anchordeep'):
                 out[-1].update(rounds=e['rounds'],fetch_bytes=e['fetch']['fetch_bytes'])
             if medium in ('taillayers','tailbonus','bonusmix'):
                 active = medium in ('tailbonus','bonusmix') or json.loads((root/'manifest.json').read_text())['mode']=='tailbonuscheck'
@@ -475,7 +486,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if tail:
                 out[-1].update(text=r['first_visible'], finish=r['finish'],
                                cached=u['prompt_tokens_details']['cached_tokens'])
-    if medium == 'longedit':
+    if medium in ('longedit','widecheck'):
         for n in (384,1024,4096):
             if refs[f'edit{n}'] != refs[f'repeat{n}']:
                 raise ValueError(f'Exact repeat changed output at {n}')

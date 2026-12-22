@@ -63,6 +63,7 @@ struct Server5 {
     // These prefixes stay in their engine arrays until any different prompt is read. Only the recurrent state,
     // the last trunk state for the drafter, and the first-token logits need separate storage.
     struct RepeatCache {
+        bool wide = false;
         bool enabled = false, append_enabled = false, anchor_enabled = false, branch_enabled = false;
         std::vector<int> ids, widths;
         std::vector<float> logits;
@@ -107,7 +108,7 @@ struct Server5 {
             memcpy(logits.data(), e.hlogits, logits.size() * sizeof(float));
             abucket = e.abucket; have_mask = e.have_mask; ids = prompt;
         }
-        void invalidate() { early_valid = false; ids.clear(); widths.clear(); anchor_pos = anchor_width_count = 0; }
+        void invalidate() { wide = false; early_valid = false; ids.clear(); widths.clear(); anchor_pos = anchor_width_count = 0; }
         bool matches(const std::vector<int> &prompt) const { return !ids.empty() && ids == prompt; }
         bool prefix_of(const std::vector<int> &prompt) const {
             return !ids.empty() && ids.size() < prompt.size() && std::equal(ids.begin(), ids.end(), prompt.begin());
@@ -491,22 +492,37 @@ struct Server5 {
                  (length > 128 && (length & 1) && (!full_append || repeat_cache.ids.size() % 128 == 0)));
             const bool anchor_append = !repeat && short_prompt && !full_append && repeat_cache.can_anchor(e, job->prompt);
             const bool early = !repeat && short_prompt && !full_append && !anchor_append && repeat_cache.can_use_early(e, job->prompt);
+            bool wide_append = false;
+            if (!repeat && !short_prompt && repeat_cache.append_enabled && repeat_cache.wide &&
+                length == repeat_cache.ids.size()+16 && repeat_cache.prefix_of(job->prompt) &&
+                getenv("M5_WIDE_APPEND16") && !strcmp(getenv("M5_WIDE_APPEND16"), "1")) {
+                repeat_cache.restore(e);
+                const int start = e.n_seen;
+                wide_append = lr->append_spec16(job->prompt, long_way);
+                if (wide_append) {
+                    e.logits_host = true;
+                    r.cached_tokens = start;
+                    if (!job->cancelled) repeat_cache.capture(e, job->prompt);
+                } else {
+                    e.reset();
+                }
+            }
             if (repeat) {
                 repeat_cache.restore(e);
                 r.cached_tokens = (int)job->prompt.size();
-            } else if (full_append || anchor_append || early) {
+            } else if (!wide_append && (full_append || anchor_append || early)) {
                 if (early) repeat_cache.restore_early(e);
                 else if (anchor_append) repeat_cache.restore_anchor(e); else repeat_cache.restore(e);
                 r.cached_tokens = e.n_seen;
                 repeat_cache.ids.clear();   // the old key is invalid until the extended prefill is captured
                 repeat_cache.read_short(e, job->prompt, (size_t)r.cached_tokens);
                 if (!job->cancelled) repeat_cache.capture(e, job->prompt);
-            } else {
+            } else if (!wide_append) {
                 if (repeat_cache.enabled) repeat_cache.invalidate();
                 if (!read_long_spec(job->prompt)) {
                     if (repeat_cache.append_enabled && short_prompt) repeat_cache.read_short(e, job->prompt, 0);
                     else e.spec_read(job->prompt);
-                }
+                } else if (repeat_cache.enabled) repeat_cache.wide = length % 8 == 0;
                 if (repeat_cache.enabled && !job->cancelled) repeat_cache.capture(e, job->prompt);
             }
             if (repeat_cache.enabled) {

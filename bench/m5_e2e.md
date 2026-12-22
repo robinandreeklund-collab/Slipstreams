@@ -659,3 +659,18 @@ Medel per anrop vid redigering av de sista 16 eller tillägg av 16 token på 384
 | 4096 | 3,1 | 553,9 | 3,5 | 1434,4 |
 
 Tider till första data med A. En mätning per kombination. Börja med tillägg på hela åttagrupper i den breda inläsningen. Kontrollera återställning av MTP, första logits, token och cachegränser innan beslut.
+
+### Bred inläsning med 16 nya token
+
+Kör `-Mode widecheck -Binary <sökväg>`. B använder `M5_WIDE_APPEND16=1` med befintliga återanvändningsflaggor. Endast ett tidigare brett prefix i hela grupper om åtta och ett tillägg på exakt 16 token får användas. Den sista sparade dolda raden paras ihop med första nya token för MTP. Den nya slutraden lämnas till genereringen.
+
+[60/60 exakta HTTP-signaturer](measurements/m5-2026-12-21/codex-longtail/wide-check.json) även mot tidigare longedit. Samma antal och kontrollsumma för utkast inklusive sannolikheter i alla armar med fast MTP och kopiering avstängd. 32 genererade token. En mätning per kombination. A läser om hela frågan vid tillägg. B återanvände 384, 1024 respektive 4096 token. Genomsnitt per tillägg och högsta observerade minne för hela armen.
+
+| RTX 5090 | Läge | Token/s | Första data ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---|
+| Full | A | 140,8 | 419,0 | 642,5 | 29971 | 6438 / 21,52 |
+| Full | B | 140,8 | 73,3 | 297,1 | 29951 | 6438 / 21,52 |
+| 16 GB | A | 79,0 | 882,2 | 1286,4 | 15189 | 1769 / 5,91 |
+| 16 GB | B | 78,1 | 131,2 | 539,8 | 15088 | 1769 / 5,91 |
+
+Med 4096 sparade token kom första data efter 540,9 → 68,0 ms med full budget och 1445,2 → 124,7 ms vid 16 GB. Tillvalet behöver fler längder, kedjade tillägg, ändrade prefix och adaptiv MTP före bredare användning.
