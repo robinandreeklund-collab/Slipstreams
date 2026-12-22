@@ -1,7 +1,7 @@
 # The Slipstream chat interface
 
 The face of the engine: the page a person opens after installing it. Three files the server hands out as they
-are -- `index.html`, `app.css`, `app.js`, 45 kB together. No build step, no framework, no dependency, nothing
+are -- `index.html`, `app.css`, `app.js`. No build step, no framework, no dependency, nothing
 fetched from the web at runtime. Open it and it is already the thing.
 
 ## Running it
@@ -76,7 +76,7 @@ that has never heard of them:
 | | |
 |---|---|
 | `reasoning_effort` | `off`, `low`, `high`, `xhigh`. Validated by `serve_q4.cu`; the OpenAI names are mapped onto it there |
-| `tools` | offered only while a folder is open. `serve_q4.cu` encodes them, returns `tool_calls` whole in the last frame, and takes the results back as `tool` messages |
+| `tools` | available with an open folder or connected MCP server. The chat assembles complete or fragmented `tool_calls` by index and returns `tool` messages with matching IDs |
 | `delta.reasoning_content` | read as thinking. `serve.cu` opens `<think>` in the prompt and the model closes it in the content; `serve_q4.cu` puts reasoning on a channel of its own. The page reads both, because reading only the first makes the Qwen4 server look as though it thinks in silence |
 
 Nothing else is asked of it. One request per message, no polling while a request is in flight, no warm-up call,
@@ -173,10 +173,39 @@ purpose: a dialog on every read is one nobody reads by the tenth time, and then 
 through too. The write dialog shows what would be written and lets the scope be widened before the answer is
 given, which is the difference between one dialog and twenty.
 
-Three settings, and `read only` is the default. Only a server with tool calling can use any of it, so this is a
-**Qwen4 feature**. Asking for it on the 2B and 9B is filed, and queued behind the Qwen4 speed work; nobody has
-costed it, so nothing here assumes it is coming. The control says which servers can use it rather than offering
-a folder that silently does nothing.
+The default folder mode is read only. File tools require a tool-capable engine such as Qwen4 or Mistral 5.
+
+## Local MCP tools
+
+Start the inventory demo from the repository root with Python 3. Replace the origin with
+the exact scheme, hostname and port shown in the chat address bar, without a trailing slash.
+
+```sh
+python ui/mcp_demo.py --origin http://127.0.0.1:8212
+```
+
+1. Open the chat on the same machine. In **Settings → Local MCP server**, keep
+   `http://127.0.0.1:8299/mcp` and click **Connect**. Look for `lookup_stock`.
+2. Ask “Use mcp_lookup_stock to check stock for SKU A17. Reply with just the quantity.”
+3. Review the endpoint, tool and arguments. **Allow once** runs the lookup and returns **42**.
+   **Refuse** sends a refusal to the model. Disconnect in Settings or reload the tab to remove the tools.
+
+The browser is the MCP client. API integrations still handle their own tool loop. Connect only to a trusted
+local server. Its descriptions and results go to the configured model. Results are saved in chat history.
+Folder permissions apply only to built-in tools. Each MCP invocation needs approval, including retries.
+Stopping an already submitted request cannot undo its effects.
+
+Use one loopback [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
+endpoint per tab. Allow the chat origin via CORS, including OPTIONS, POST, Content-Type, MCP-Protocol-Version
+and Mcp-Session-Id. For stateful servers expose Mcp-Session-Id and allow DELETE for session cleanup.
+The client accepts JSON or SSE responses, up to 64 tools, 1 MiB per response, 30 seconds per request and
+6,000 characters per tool result. It uses text or falls back to structured data. Reconnect to refresh the list.
+This version does not support stdio, remote endpoints, authentication or binary results.
+
+Run `python -B -m unittest discover -s ui -p "test_mcp*.py" -v` for the demo and browser tests.
+The browser test uses a temporary Chrome profile and simulated model frames. Set
+`SLIPSTREAM_TEST_MISTRAL_PORT` to an existing local Mistral test server port to exercise live completions
+instead. Only the test fixture approves the demo lookup for A17 automatically in live mode.
 
 ## Tested against the real Qwen4 server
 
