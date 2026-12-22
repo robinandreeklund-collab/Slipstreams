@@ -161,6 +161,14 @@ One RTX 5090, context 4096, single slot, fresh server per run. The baseline was 
 
 For Qwen4 on new 448-pixel inputs, the median server engine stage fell from 501 to 32 ms. For Mistral, every color change restored zero tokens. Exact repeats restored all 138 or 300 prompt tokens. Edited 448-pixel requests restored 256 tokens. Edited 256-pixel inputs had no complete compatible batch inside the image prefix, so the engine reread them. New Mistral images still require a full prompt read.
 
+### Independent image batch size
+
+For Mistral, `--vision-batch-max 256` allows up to 256 prompt positions per batch only while reading an image request. The alternative is `128`. Omitting the option inherits `--batch-max` (default 128). The engine allocates scratch buffers for the larger of the two limits at startup. The visual prefix cache checks the same batch schedule as the image reader. The text reader and speculative decoder keep their own settings.
+
+On the RTX 5090 with 4.5 GB of expert storage, streamed image weights and a 4096-token context, four fresh servers ran in order 128, 256, 256, 128. Each ran `tools/vision_latency.py` followed by `tools/vision_check.py --ocr` without timing instrumentation. For new 448 x 448 solid images (300 prompt tokens), median time to visible content across six requests per setting fell from 1665 to 1517 ms. The two 128 runs had medians of 1664 and 1665 ms, the two 256 runs 1518 and 1512 ms. Peak sampled total GPU usage increased from 12631 to 12744 MiB. A separate instrumented comparison using the global batch limit measured median expert payloads of 34.83 and 27.59 GB. The 138-token inputs never enter a 256-position batch. These measurements do not establish an advantage on arbitrary photographs or a physical 16 GB card.
+
+With 14 GB of expert storage and a 4096 MiB vision weight cache, the same 448-pixel test measured 1044 ms at 128 and 1055 ms at 256 (three requests each). Keep the default for this profile. All six runs passed the stream and HTTP checks, including text controls before and after the image questions.
+
 ### Profiling Mistral expert transfers
 
 For a diagnostic run, set `ENGINE_STAMPS=1` and `M5_TIME_FORKS=1` before launch, add `--fetch-stats` to the server command and run `tools/vision_latency.py`. Each image request logs separate `image-prefill` and `image-decode` records to stderr. Match them by request ID to the server's `e2e` record. `read` is measured in milliseconds. Profiling synchronizes the stream at phase boundaries and adds device timestamps. Use ordinary runs to compare user-visible latency.

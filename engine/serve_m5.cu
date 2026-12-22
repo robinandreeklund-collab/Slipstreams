@@ -979,11 +979,12 @@ int main(int argc, char **argv) {
             sv.short_tail_enabled = true;
             sv.short_tail_min = a == "--short-tail-75" ? 75 : 65;
         }
-        else if (a == "--batch-max") {
+        else if (a == "--batch-max" || a == "--vision-batch-max") {
             if (++i >= argc || (strcmp(argv[i], "128") && strcmp(argv[i], "256"))) {
-                fprintf(stderr, "--batch-max: 128 or 256\n"); return 2;
+                fprintf(stderr, "%s: 128 or 256\n", a.c_str()); return 2;
             }
-            sv.e.bmax = atoi(argv[i]);
+            if (a == "--vision-batch-max") sv.e.visual_bmax = atoi(argv[i]);
+            else sv.e.bmax = atoi(argv[i]);
         }
         else if (a == "--fetch-stats") sv.fetch_stats = true;
         else if (a == "--fetch-layers") { sv.fetch_stats = true; sv.e.fetch_layers = true; }

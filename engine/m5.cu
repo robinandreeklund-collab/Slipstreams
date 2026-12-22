@@ -2650,7 +2650,7 @@ struct Engine {
             if (out != 0x1p-11f) die("this build contracts a * b + c into one operation: build with -fmad=false");
         }
         const size_t big = std::max({(size_t)nD, (size_t)aOUT, (size_t)fFF, (size_t)mSH, (size_t)mEH});
-        const size_t W = std::max(bmax, bDEF);               // every scratch vector has room for a batch's positions, one after another
+        const size_t W = std::max(std::max(bmax, visual_bmax), bDEF);               // every scratch vector has room for a batch's positions, one after another
         st = card<float>(W * nS * nD); x = card<float>(W * nD); shc = card<float>(W * nD); y = card<float>(W * nD); u = card<float>(W * nD); u2 = card<float>(W * nD);
         tq = card<float>(W * big); tq2 = card<float>(W * big); h1 = card<float>(W * big);
         qkv = card<float>(W * gC); cv = card<float>(W * gC); gate = card<float>(W * gOUT); dec = card<float>(W * gH); bet = card<float>(W * gH * gHH); go = card<float>(W * gOUT); gy = card<float>(W * gOUT); gpre = card<float>(W * gH * gPRE);
@@ -3423,12 +3423,15 @@ struct Engine {
     // Keep power-of-two widths by default. A short prompt can optionally
     // finish in one 65..127 row batch. These widths bypass graph capture.
     // The same schedule must be used for checking saved prefix boundaries.
+    // A separate ceiling for visual prefill. Zero inherits the text policy.
+    int visual_bmax = 0;
     bool short_tail = false;
     int batch_width_at(size_t left, int pos) const {
         if (!batch || !dumps.light() || (timing && !btime) || htime || !ecap) return 0;
-        if (short_tail && bmax == 128 && left > 64 && left < 128 && (int)left >= bsmall &&
+        const int limit = visual && visual_bmax ? visual_bmax : bmax;
+        if (short_tail && limit == 128 && left > 64 && left < 128 && (int)left >= bsmall &&
             etot >= 2 * mE && pos + (int)left <= aTOPK && pos + (int)left <= ctx) return (int)left;
-        for (int P = bB; P >= 2 && P >= bsmall; P /= 2) if (P <= bmax)
+        for (int P = bB; P >= 2 && P >= bsmall; P /= 2) if (P <= limit)
             if (left >= (size_t)P && etot >= std::min(2 * P * mEK, 2 * mE) && pos + P <= aTOPK && pos + P <= ctx) return P;   // room for a batch's experts beside each other; the indexer chooses nothing
         return 0;
     }
