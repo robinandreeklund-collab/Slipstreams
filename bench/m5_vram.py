@@ -71,17 +71,18 @@ def check_windows(log, label, results, refs):
             raise ValueError(f'Unexpected MTP schedule {label} {name}')
 
 
-def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False):
+def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False, long75=False):
     title = 'Fast MTP' if fixed else 'Synlig text'
     if adaptive:
         title = 'Adaptiv MTP'
     if chat75: title = 'Chatt 75'
+    if long75: title = 'Chatt 512'
     cases = json.loads(tail_questions(fixed or adaptive or chat75).read_text(encoding='utf8'))
     for i, (name, prompt) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
             raise RuntimeError('Chat reserved')
         r = api['request'](dict(messages=[dict(role='user', content=prompt)],
-                                reasoning_effort='low', max_tokens=32 if name=='warm' else 4096))
+                                reasoning_effort='low', max_tokens=32 if name=='warm' else (512 if long75 else 4096)))
         with (root/(label+'.jsonl')).open('a') as log:
             print(json.dumps(dict(r, case=name)), file=log)
         u = r['usage']
@@ -145,7 +146,7 @@ def run_widths(root, source, label, api, labels, decode=False, edge=False):
     title = 'Generering' if decode else 'Gruppbredd'
     ids = [int(x) for x in (source.parent/'prompts/L32.ids').read_text().split(',') if x.strip()]
     if edge: title = 'Validering 75' if edge == 'tailvalidate' else '65-79 token'
-    if edge == 'tailswitch': title = 'VÃƒÂ¤xling 75'
+    if edge == 'tailswitch': title = 'VÃƒÆ’Ã‚Â¤xling 75'
     cases = list(width_cases(edge))
     for i, (name, start, width) in enumerate(cases, 1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
@@ -188,7 +189,7 @@ def run(root,source,label,api,labels):
             print(json.dumps(dict(r,case=case)),file=f)
         print(f"Fas 3/5 VRAM | Steg 3/4 HTTP {labels.index(label)*len(cases)+index}/{len(labels)*len(cases)} | {label} {case} {u['completion_tokens']} token {u['tokens_per_second']} tok/s first={r['first']:.1f} ms",flush=True)
 
-def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,decode=False,edge=False,chat75=False):
+def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,decode=False,edge=False,chat75=False,long75=False):
     def rows(name):
         return [json.loads(x) for x in (root/name).read_text().splitlines()]
     stats=rows('measurements.jsonl')
@@ -210,7 +211,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 names = [name for name, _ in json.loads(tail_questions(chat75 or fixed or baseline is not None).read_text(encoding='utf8'))]
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
-            flag = '--short-tail-75' if chat75 or edge == 'tailswitch' else '--short-tail'
+            flag = '--short-tail-75' if chat75 or long75 or edge == 'tailswitch' else '--short-tail'
             if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') else []):
                 raise ValueError('Unexpected tail flag')
             if edge == 'tailswitch' and ('--spec-fixed' in arm['flags']) != fixed:
@@ -233,6 +234,12 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
+            if long75 and r['case']!='warm':
+                times = e['emitted']
+                if (len(times)!=512 or u['completion_tokens']!=512 or r['finish']!='length'
+                        or abs(times[0]-u['ttft_ms'])>.02 or times!=sorted(times)):
+                    raise ValueError(f"Expected 512 ordered token timestamps for {label} {r['case']}")
+                out[-1]['engine_ms'] = {k:times[k-1] for k in (1,128,256,512)}
             if decode and r['case']!='warm' and not r['case'].endswith('-0'):
                 times = e['emitted']
                 if len(times) != u['completion_tokens'] or any(a > b for a,b in zip(times,times[1:])):

@@ -416,3 +416,14 @@ Vid 16 GB vann B 6/6 till slut i båda lägena över gränsen. Vinsten kom vid i
 | 16 GB | 1015 → 861 | 1418 → 1278 | 1458 → 1316 | 90,9 → 87,9 | 15314 → 15434 | 1769 / 5,91 |
 
 Dialogparet ligger under 75 och fungerar som kontroll. De fyra övriga frågorna vann till synlig text vid båda budgetarna. Vid 16 GB kom den i snitt 208 ms tidigare på dessa fyra, vid full budget 38 ms tidigare. En observation per fall på RTX 5090. Behåll tillvalet avstängt som standard tills längre svar är kontrollerade.
+
+### Chatt 512 med adaptiv MTP
+
+`bench/m5_e2e_run.ps1 -Mode tail512 -Binary <sökväg>`. [28/28 identiska HTTP-signaturer](measurements/m5-2026-12-21/codex-longtail/chat512.json). Fyra uppvärmningar exkluderade. Alla 24 mätningar bröts vid 512 token utan synlig svarstext. Medel per sex frågor. Tokenpunkterna använder motorns klocka, första data och total tid klientens. B använder `--short-tail-75`. Begränsad RTX 5090.
+
+| Profil | Första data ms | 128 token (ms) | 256 token (ms) | 512 token (ms) | HTTP totalt ms | Token/s | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Full | 533 → 535 | 1258 → 1259 | 2027 → 2030 | 3569 → 3626 | 3577 → 3641 | 167,2 → 163,9 | 30091 → 30273 | 6438 / 21,52 |
+| 16 GB | 1013 → 884 | 2375 → 2250 | 3829 → 3728 | 6770 → 6726 | 6785 → 6740 | 88,2 → 86,9 | 15324 → 15424 | 1769 / 5,91 |
+
+På de fyra frågorna över gränsen vid 16 GB var försprånget 128 ms vid 512 token, men även kontrollparet under gränsen varierade. En körning per fall. Behåll standardläget.
