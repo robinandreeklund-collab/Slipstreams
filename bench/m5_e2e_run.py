@@ -22,7 +22,7 @@ def memory():
 def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
-    if variant!='standard' and (mode!='vram' or variant not in ('half','halfreverse','matched','matchedreverse')):
+    if variant!='standard' and (mode!='vram' or variant not in ('half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse')):
         raise ValueError('Invalid VRAM comparison')
     compare_gdp=variant!='standard'
     lock=Path('../slipstream-handoff/engine/tools/gpu-lock.sh')
@@ -141,7 +141,10 @@ def main():
                 cache_args=['--expert-cache-gb',vram['tail_budget'](label,variant)]
                 environment['M5_TRACE_LOANS']='1'
                 if label.endswith('-b'):
-                    environment.update(M5_GQ_CAP='1',M5_GQ_HALF='1')
+                    if variant.startswith('matchedloan'):
+                        environment['M5_EXTRA_LOAN']='1'
+                    else:
+                        environment.update(M5_GQ_CAP='1',M5_GQ_HALF='1')
             if (mixed or mode in ('tailbonuscheck','tailbonus','tailbonusrev')) and label.endswith('-b'):
                 environment['M5_DECODE_BONUS']='348'
             if mode in ('tailreplay','tailbonuscheck') and label.endswith('-b'):

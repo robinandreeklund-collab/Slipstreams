@@ -113,6 +113,8 @@ struct LongRead {
     // Once, at the start: what every read uses and no place pays for (it comes out of the memory the places leave free).
     // R: the most positions a piece. false: this engine's formats or memory are not the long read's.
     int widest = 0; size_t fixed = 0; Refill refill; enum { ALL_FIRST, BEHIND, AS_NEEDED };
+    const bool extra_loan = getenv("M5_EXTRA_LOAN") && !strcmp(getenv("M5_EXTRA_LOAN"), "1");
+    int restore_slots = 0;
     const bool trace_loans = getenv("M5_TRACE_LOANS") && !strcmp(getenv("M5_TRACE_LOANS"), "1");
     bool select_fetch_all = false, route_early = false, single_buffer_requested = false; long select_fetch_max = 0;
     bool prepare(int R) {
@@ -142,12 +144,12 @@ struct LongRead {
     }
     // A small expert cache may not be able to lend scratch space for a whole
     // prompt. Keep the full context and try smaller pieces before token fallback.
-    int open_prompt(int n, int start = 0) {
+    int open_prompt(int n, int start = 0, int way = ALL_FIRST) {
         // Scratch for attention spans all n positions. Only new rows need tiles.
         const int count = n - start;
         if (count < 8 || !widest || n > e.ctx) return 0;
         const int initial = std::min(count, widest);
-        if (open(initial, n)) return initial;
+        if (open(initial, n, way)) return initial;
         const char *fit = getenv("M5_FIT_PIECES");
         const int mode = fit ? atoi(fit) : 0;
         if (mode != 1 && mode != 2) return 0;
@@ -157,7 +159,7 @@ struct LongRead {
             for (int parts : {2, 3}) {
                 const int width = ((count / pG + parts - 1) / parts) * pG;
                 if (width >= initial || width < 1024) continue;
-                if (open(width, n)) {
+                if (open(width, n, way)) {
                     fprintf(stderr, "m5: fit-pieces: %d positions, limit %d per piece\n", n, width);
                     return width;
                 }
@@ -165,7 +167,7 @@ struct LongRead {
         }
         for (int width = 16384; width >= 1024; width /= 2) {
             if (width >= initial) continue;
-            if (open(width, n)) {
+            if (open(width, n, way)) {
                 fprintf(stderr, "m5: fit-pieces: %d positions, limit %d per piece\n", n, width);
                 return width;
             }
@@ -173,7 +175,7 @@ struct LongRead {
         return 0;
     }
     // Before a read: P the most positions a piece, N the most there will be. false: the card has no places to lend.
-    bool open(int P, int N) {
+    bool open(int P, int N, int way = ALL_FIRST) {
         if (!widest || P > widest || N > e.ctx) return false;
         // P is the maximum piece size of this read; do not shrink a loan that might contain an eager piece.
         const bool single = single_buffer_requested && (select_fetch_all || (select_fetch_max > 0 && P <= select_fetch_max));
@@ -203,15 +205,21 @@ struct LongRead {
             work = layout(nullptr);
             n = loan_for(e, work, single, trace_loans ? &trace : nullptr);
         }
+        const bool extended = !n && extra_loan && single && way == AS_NEEDED;
+        if (extended) n = loan_for(e, work, single, trace_loans ? &trace : nullptr, true);
         if (trace_loans)
             fprintf(stderr, "m5: loan-plan context=%d rows=%d work=%zu slot=%zu buffers=%d missing=%d layer=%d available=%d loan=%d q=%d\n",
-                    N, P, work, (size_t)eBYTES, single ? 1 : 2, trace.top, trace.layer, e.etot - 2*mE, n, Q);
-        if (!n || !lend(e, n, loan)) return false;
+                    N, P, work, (size_t)eBYTES, single ? 1 : 2, trace.top, trace.layer, e.etot - loan_floor(extended), n, Q);
+        if (!n || !lend(e, n, loan, extended)) return false;
+        restore_slots = extended ? e.etot + n : 0;
         layout(loan.base); feed.plan(e, loan.base + work, loan.bytes - work, single); return true;
     }
     // After a read. The lent memory is somebody else's from here on.
     void close(int way = ALL_FIRST) {
         CK(cudaStreamSynchronize(sm)); CK(cudaStreamSynchronize(feed.cp)); if (way == ALL_FIRST) give_back(e, loan); else if (way == AS_NEEDED) give_empty(e, loan); else refill.begin(e, loan);
+        if (restore_slots && (way != AS_NEEDED || e.etot != restore_slots || e.pt.etot != restore_slots || loan.n))
+            die("extended prefill loan was not returned before decode");
+        restore_slots = 0;
     }
     // Once at the start, after prepare(): a short read of nothing, so that no request pays for what the first launch of every
     // kernel sets up. The experts come back to their places and the state is reset.
@@ -224,7 +232,7 @@ struct LongRead {
     // A prompt from nothing: opened, read in whole groups, closed, its last 1 to 7 tokens by the token path, so that the
     // numbers do not depend on how a text is cut. The last logits are the engine's as after forward(). false: nothing was read.
     bool prompt(const std::vector<int> &ids, int way) {
-        const int n = whole((int)ids.size()); const int width = open_prompt(n); if (!width) return false;
+        const int n = whole((int)ids.size()); const int width = open_prompt(n, 0, way); if (!width) return false;
         const int np = (n + width - 1) / width, even = std::min(width, (n / np + 7) / 8 * 8);   // every piece brings the experts again: as few as can be, and of one size
         for (int a = 0; a < n;) { const int k = std::min(even, n - a); piece(ids.data() + a, k, false, nullptr, a + k == n); a += k; }
         close(way); if ((int)ids.size() > n) e.forward(std::vector<int>(ids.begin() + n, ids.end()), "", false); return true;
@@ -283,7 +291,7 @@ struct LongRead {
     bool append_spec(const std::vector<int> &ids, int way, const Checkpoint &save) {
         const int start = e.n_seen, T = (int)ids.size(), n = whole(T), added = n - start;
         if (start <= 0 || whole(start) != start || added < 8 || added > 8192 || also.empty()) return false;
-        const int width = open_prompt(n, start);
+        const int width = open_prompt(n, start, way);
         if (!width) return false;
         last_rows = [&](const uint16_t *rows, int p0, int P) {
             if (p0 == start) {
@@ -315,7 +323,7 @@ struct LongRead {
         route_sync_ms = route_submit_ms = 0;
         const double t0 = measure ? e.sp_clock() : 0;
         const int T = (int)ids.size(), n = whole(T);
-        const int width = also.empty() ? 0 : open_prompt(n);
+        const int width = also.empty() ? 0 : open_prompt(n, 0, way);
         if (!width) { profile_route = false; return false; }
         const double t1 = measure ? e.sp_clock() : 0;
         const bool previous = stamps;

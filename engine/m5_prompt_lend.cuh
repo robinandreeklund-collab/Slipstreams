@@ -3,8 +3,11 @@
 // and m5_prompt_route.cuh. Nothing in m5.cu changes: the places are one block (Engine::ebase) and their tables are its own.
 struct Loan { uint8_t *base = nullptr; size_t bytes = 0; int n = 0; struct Was { int place, layer, expert; long long used; }; std::vector<Was> was; };
 // The last n places, emptied; no token may be computed until they are given back. false: they cannot be lent.
-inline bool lend(Engine &e, int n, Loan &l) {
-    if (!e.ebase || n <= 0 || e.etot - n < 2 * mE) return false;
+// Only the synchronous, single-buffer prefill path may borrow the extra
+// slots. Decode and asynchronous refill retain the original two-layer floor.
+inline int loan_floor(bool extended) { return 2 * mE - (extended ? 128 : 0); }
+inline bool lend(Engine &e, int n, Loan &l, bool extended = false) {
+    if (!e.ebase || n <= 0 || e.etot - n < loan_floor(extended)) return false;
     e.places_side(false); CK(cudaStreamSynchronize(e.sm)); l = Loan(); l.n = n;
     for (int i = e.etot - n; i < e.etot; ++i) if (e.eowner_l[i] >= 0) { l.was.push_back({i, e.eowner_l[i], e.eowner_e[i], e.eused[i]}); e.eplace[e.eowner_l[i]][e.eowner_e[i]] = -1; e.eowner_l[i] = e.eowner_e[i] = -1; }
     e.etot -= n; e.pt.etot = e.etot; l.base = e.ebase + (size_t)e.etot * eBYTES; l.bytes = (size_t)n * eBYTES;
@@ -57,13 +60,13 @@ struct Refill {
 };
 // How many places a read that needs `work` bytes has to borrow: the buffers hold the experts of the layer that misses most.
 struct LoanTrace { int top = 0, layer = -1; };
-inline int loan_for(const Engine &e, size_t work, bool single_buffer = false, LoanTrace *trace = nullptr) {
+inline int loan_for(const Engine &e, size_t work, bool single_buffer = false, LoanTrace *trace = nullptr, bool extended = false) {
     std::vector<int> miss(e.layers.size(), 0); std::vector<char> has(e.layers.size(), 0);
     for (const Block &B : e.blocks) if (B.ffn == 2) { has[B.layer] = 1; for (int x = 0; x < mE; ++x) miss[B.layer] += e.eplace[B.layer][x] < 0; }
-    for (int n = 1; n <= e.etot - 2 * mE; ++n) {
+    for (int n = 1; n <= e.etot - loan_floor(extended); ++n) {
         const int i = e.etot - n; if (e.eowner_l[i] >= 0) ++miss[e.eowner_l[i]]; int top = 0; for (size_t k = 0; k < miss.size(); ++k) if (has[k]) top = std::max(top, miss[k]);
         const bool fits = (size_t)n * eBYTES >= work + (size_t)(single_buffer ? 1 : 2) * top * eBYTES;
-        if (trace && (fits || n == e.etot - 2 * mE)) {
+        if (trace && (fits || n == e.etot - loan_floor(extended))) {
             trace->top = top;
             for (size_t k = 0; k < miss.size(); ++k)
                 if (has[k] && miss[k] == top) { trace->layer = (int)k; break; }

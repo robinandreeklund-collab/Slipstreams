@@ -469,6 +469,7 @@ def run(root,source,label,api,labels,variant='standard'):
     if variant.endswith('reverse') or (variant=='standard' and label.endswith('-b')):
         cases[1:]=reversed(cases[1:])
     title='Fas 3/5 VRAM' if variant=='standard' else 'Fas 4/5 GDP 32k'
+    if variant.startswith('matchedloan'): title='Fas 4/5 Expertlån 32k'
     for index,(case,prompt,n) in enumerate(cases,1):
         if (root.parent/'codex-chat'/'interactive.flag').exists(): raise RuntimeError('Chat reserved')
         r=api['request'](dict(prompt=prompt,max_tokens=n))

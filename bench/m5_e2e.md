@@ -893,3 +893,30 @@ Vid 16 GB rymdes 4096 hela rader i en del och 8192 i två. Vid full budget rymde
 | 16 | b | 32k | 69,5 | 3032,3 | 3938,6 | 15898 | 2001 / 6,69 |
 
 Med 32368 token behövde båda varianterna tre delar vid 16 GB och en del vid full budget. För två delar på 16184 rader krävdes 1913581568 byte arbetsminne även med mindre GDP-grupper. Det motsvarar 573 expertplatser före bufferten för saknade experter. Ingen påvisad tidsvinst vid dessa kapaciteter.
+
+### Tillfälligt lån av fler expertplatser
+
+`-Mode vram -VramVariant matchedLoan` och `matchedLoanReverse` jämför standarden A mot B med `M5_EXTRA_LOAN=1`. När den vanliga gränsen inte räcker får inläsning med en buffert och `AS_NEEDED` tillfälligt låna upp till 128 extra platser. Motorn kontrollerar att antalet platser återställs före generering. Innehållet i de lånade platserna hämtas vid behov.
+
+Två mätningar per rad med omvänd ordning mellan serierna. RTX 5090 med total gräns 16384 eller 31300 MiB. 40/40 anrop matchade även föregående standardtest för indata, första logiter, utdata-ID, svarskanaler, stoppskäl och svarslängd. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/vram-loan.json).
+
+| Budget | Variant | Fråga | Token/s | Första data ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---|---:|---:|---:|---:|---|
+| full | a | conv | 171,1 | 162,9 | 3140,9 | 30594 | 6670 / 22,29 |
+| full | a | prose | 176,9 | 165,5 | 3042,6 | 30594 | 6670 / 22,29 |
+| full | a | struct | 215,6 | 454,1 | 2817,6 | 30594 | 6670 / 22,29 |
+| full | a | 32k | 105,3 | 1877,0 | 2475,2 | 30594 | 6670 / 22,29 |
+| full | b | conv | 173,9 | 162,3 | 3095,2 | 30701 | 6670 / 22,29 |
+| full | b | prose | 175,5 | 166,6 | 3066,8 | 30701 | 6670 / 22,29 |
+| full | b | struct | 205,9 | 458,1 | 2927,7 | 30701 | 6670 / 22,29 |
+| full | b | 32k | 101,3 | 1868,0 | 2491,4 | 30701 | 6670 / 22,29 |
+| 16 | a | conv | 95,8 | 382,0 | 5697,8 | 15826 | 2001 / 6,69 |
+| 16 | a | prose | 105,2 | 241,7 | 5077,5 | 15826 | 2001 / 6,69 |
+| 16 | a | struct | 100,4 | 752,8 | 5819,5 | 15826 | 2001 / 6,69 |
+| 16 | a | 32k | 70,2 | 3034,6 | 3931,5 | 15826 | 2001 / 6,69 |
+| 16 | b | conv | 98,9 | 377,9 | 5523,1 | 15820 | 2001 / 6,69 |
+| 16 | b | prose | 105,1 | 247,5 | 5092,9 | 15820 | 2001 / 6,69 |
+| 16 | b | struct | 101,2 | 750,7 | 5776,0 | 15820 | 2001 / 6,69 |
+| 16 | b | 32k | 68,2 | 2346,8 | 3271,4 | 15820 | 2001 / 6,69 |
+
+Med 32368 token gick inläsningen vid 16 GB från tre delar till två. Vid full budget rymdes hela frågan redan i en del. Endast 64 token genererades efter den långa frågan. Ett längre svar behövs för att bedöma effekten av att tidigare lagrade experter kan behöva hämtas igen.
