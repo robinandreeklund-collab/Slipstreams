@@ -52,12 +52,13 @@ struct Net {
     Net(Shared &s, Tok &t, int c) : sh(s), tok(t), ctx(c) {}
 
     slip_mcp::Config mcp_config;
-    std::atomic<bool> mcp_busy{false};
+    std::atomic<int> mcp_workers{0};
     void start_mcp(Conn &c, int ci, const std::string &headers, const std::string &body) {
-        if (!mcp_config.port) return fail(c,404,"Not Found","MCP disabled");
+        if (mcp_config.servers.empty()) return fail(c,404,"Not Found","MCP disabled");
         if (!mcp_config.authorized(headers)) return fail(c,403,"Forbidden","MCP authorization required");
         if (body.size() > 1048576) return fail(c,400,"Bad Request","MCP input exceeds 1 MiB");
-        if (mcp_busy.exchange(true)) return fail(c,429,"Too Many Requests","Another MCP request is active");
+        if (mcp_workers.load()>=16) return fail(c,429,"Too Many Requests","MCP worker limit reached");
+        ++mcp_workers;
         c.busy = true;
         try {
             c.mcp = std::make_shared<slip_mcp::Loop>();
@@ -72,13 +73,13 @@ struct Net {
                     auto output = loop->run(mcp_config, body, [&](std::string prompt){ post(std::move(prompt),true); });
                     reply(result,200,"OK",output);
                 } catch (const slip_mcp::Error &e) {
-                    fail(result,e.code,e.code==400 ? "Bad Request" : "Bad Gateway",e.reason);
+                    fail(result,e.code,e.code==400 ? "Bad Request" : e.code==429 ? "Too Many Requests" : "Bad Gateway",e.reason);
                 } catch (...) { fail(result,502,"Bad Gateway","MCP transport failed"); }
-                mcp_busy = false;
+                --mcp_workers;
                 post(std::move(result.out),false);
             }).detach();
         } catch (...) {
-            c.busy = false; c.mcp.reset(); mcp_busy = false;
+            c.busy = false; c.mcp.reset(); --mcp_workers;
             fail(c,503,"Service Unavailable","Cannot start MCP worker");
         }
     }

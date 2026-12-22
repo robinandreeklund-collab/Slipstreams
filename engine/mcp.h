@@ -1,6 +1,8 @@
 // The worker owns MCP I/O. Model jobs stay on the normal engine queue.
 #pragma once
 #include "mcp_http.h"
+#include "mcp_stdio.h"
+#include <future>
 #include <thread>
 #include <set>
 #include <stdexcept>
@@ -35,22 +37,83 @@ inline JVal parse_json(const string &s) {
 inline string dump(const JVal &v) { string out; py_dumps(v, out); return out; }
 inline string quote(const string &s) { string out; py_str(s, out); return out; }
 
-struct Config {
+struct Server {
+    string id, name;
     int port = 0;
-    string name, token;
+    std::vector<string> argv;
+    bool busy = false;  // protected by Config::mx
+};
+struct Session {
+    std::unique_ptr<Http> http;
+    std::unique_ptr<Stdio> child;
+    explicit Session(const Server &s) {
+        if (s.port) http.reset(new Http(s.port));
+        else child.reset(new Stdio(s.argv));
+    }
+    string post(const string &body, int id) {
+        return http ? http->post(body,id) : child->post(body,id);
+    }
+};
+struct Config {
+    std::vector<Server> servers;
+    string token;
+    std::mutex mx;
+    static bool valid(const string &s, size_t maxlen) {
+        return !s.empty() && s.size() <= maxlen &&
+            strspn(s.c_str(),"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==s.size();
+    }
+    static int port_number(const string &s, int own) {
+        require(!s.empty() && s.size()<=5 && strspn(s.c_str(),"0123456789")==s.size());
+        int v = atoi(s.c_str());
+        require(v>0 && v<=65535 && v!=own && v!=1234);
+        return v;
+    }
     void load(int own) {
-        const char *p = getenv("ENGINE_MCP_PORT"), *t = getenv("ENGINE_MCP_TOKEN"), *n = getenv("ENGINE_MCP_TOOL");
-        if (!p && !t && !n) return;
-        char *end = nullptr;
-        long value = p ? strtol(p, &end, 10) : 0;
-        if (value < 1 || value > 65535 || value == own || value == 1234 || *end ||
-            !t || strlen(t) < 32 || strlen(t) > 256 || !n || !*n || strlen(n) > 60 ||
-            strspn(n, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(n)) {
-            fprintf(stderr, "MCP disabled: invalid port, tool name or token (32-256 bytes required)\n");
-            return;
+        const char *p=getenv("ENGINE_MCP_PORT"), *t=getenv("ENGINE_MCP_TOKEN"), *n=getenv("ENGINE_MCP_TOOL");
+        const wchar_t *list = _wgetenv(L"ENGINE_MCP_SERVERS");
+        if (!p && !t && !n && !list) return;
+        try {
+            require(t && strlen(t)>=32 && strlen(t)<=256);
+            token=t;
+            if (!list) {
+                require(p && n && valid(n,60));
+                servers.push_back({"default",n,port_number(p,own),{}});
+            } else {
+                require(!p && !n);
+                int bytes = WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,list,-1,nullptr,0,nullptr,nullptr);
+                require(bytes>1 && bytes<=65536);
+                string json(bytes,'\0');
+                require(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,list,-1,json.data(),bytes,nullptr,nullptr)==bytes);
+                json.pop_back();
+                auto root=parse_json("{\"servers\":"+json+"}");
+                auto &entries=field(root,"servers",JVal::Arr).a;
+                require(root.o.size()==1 && !entries.empty() && entries.size()<=8);
+                std::set<string> ids;
+                for (auto &entry : entries) {
+                    Server s;
+                    s.id=field(entry,"id",JVal::Str).s;
+                    s.name=field(entry,"tool",JVal::Str).s;
+                    require(valid(s.id,24) && ids.insert(s.id).second && valid(s.name,60));
+                    require(entry.o.size()==3 && entry.has("port")!=entry.has("argv"));
+                    if (entry.has("port")) s.port=port_number(field(entry,"port",JVal::Num).s,own);
+                    else {
+                        for (auto &arg : field(entry,"argv",JVal::Arr).a) {
+                            require(arg.t==JVal::Str && arg.s.find('\0')==string::npos);
+                            s.argv.push_back(arg.s);
+                        }
+                        require(!s.argv.empty() && s.argv.size()<=64);
+                        auto &exe=s.argv.front();
+                        require(exe.size()>7 && isalpha((unsigned char)exe[0]) && exe[1]==':' &&
+                            (exe[2]=='\\' || exe[2]=='/') && !_stricmp(exe.c_str()+exe.size()-4,".exe"));
+                    }
+                    servers.push_back(std::move(s));
+                }
+            }
+            fprintf(stderr,"MCP enabled for %zu local server(s)\n",servers.size());
+        } catch (...) {
+            servers.clear(); token.clear();
+            fprintf(stderr,"MCP disabled: invalid or conflicting server configuration\n");
         }
-        port = (int)value; token = t; name = n;
-        fprintf(stderr, "MCP enabled for %s on 127.0.0.1:%d/mcp\n", n, port);
     }
     bool authorized(const string &headers) const {
         bool seen = false;
@@ -65,6 +128,57 @@ struct Config {
             i = end+2;
         }
         return seen;
+    }
+};
+
+
+// Resolve the whole allowlist before starting any process. Reserve all or none.
+struct Routes {
+    Config &cfg;
+    struct Route {
+        Server *server;
+        string alias;
+        std::unique_ptr<Session> session;
+    };
+    std::vector<Route> all;
+    bool acquired = false;
+    explicit Routes(Config &c) : cfg(c) {}
+    void select(const JVal &req) {
+        auto add = [&](const string &id, const string &tool, bool qualified) {
+            for (auto &s : cfg.servers) if (s.id==id && s.name==tool) {
+                string alias = qualified ? "mcp_"+id+"__"+tool : "mcp_"+tool;
+                require(alias.size()<=64);
+                for (auto &r : all) require(r.server!=&s && r.alias!=alias);
+                all.push_back({&s,alias,nullptr});
+                return;
+            }
+            throw Error{400,"Unknown MCP server or tool"};
+        };
+        if (req.has("mcp_servers")) {
+            require(!req.has("mcp_server") && !req.has("mcp_tool"));
+            auto &list=field(req,"mcp_servers",JVal::Arr).a;
+            require(!list.empty() && list.size()<=cfg.servers.size());
+            for (auto &item : list) {
+                require(item.o.size()==2);
+                add(field(item,"server",JVal::Str).s,field(item,"tool",JVal::Str).s,true);
+            }
+        } else {
+            require(req.has("mcp_server") || cfg.servers.size()==1);
+            add(req.has("mcp_server") ? field(req,"mcp_server",JVal::Str).s : cfg.servers.front().id,
+                field(req,"mcp_tool",JVal::Str).s,false);
+        }
+    }
+    void acquire() {
+        std::lock_guard<std::mutex> g(cfg.mx);
+        for (auto &r : all) if (r.server->busy) throw Error{429,"Selected MCP server is busy"};
+        for (auto &r : all) r.server->busy=true;
+        acquired=true;
+    }
+    ~Routes() {
+        if (!acquired) return;
+        for (auto &r : all) r.session.reset();
+        std::lock_guard<std::mutex> g(cfg.mx);
+        for (auto &r : all) r.server->busy=false;
     }
 };
 
@@ -87,7 +201,7 @@ struct Loop {
         string result; result.swap(answer);
         return result;
     }
-    static JVal rpc(Http &http, int id, const char *method, const string &params) {
+    static JVal rpc(Session &http, int id, const char *method, const string &params) {
         string msg = "{\"jsonrpc\":\"2.0\",\"method\":" + quote(method) + ",\"params\":" + params;
         if (id) msg += ",\"id\":" + std::to_string(id);
         auto raw = http.post(msg + "}", id);
@@ -97,7 +211,7 @@ struct Loop {
                 && !env.has("error") && !env.has("method"), "MCP request failed");
         return field(env, "result", JVal::Obj);
     }
-    static JVal discover(Http &http, const string &name) {
+    static JVal discover(Session &http, const string &name, const string &alias) {
         auto hello = rpc(http, 1, "initialize",
             R"({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Slipstream","version":"1"}})");
         require(field(hello,"protocolVersion",JVal::Str).s == "2025-06-18", "Unsupported MCP version");
@@ -111,7 +225,7 @@ struct Loop {
                 auto &schema = field(tool,"inputSchema",JVal::Obj);
                 require(field(schema,"type",JVal::Str).s == "object");
                 auto desc = tool.get("description");
-                return parse_json("{\"type\":\"function\",\"function\":{\"name\":" + quote("mcp_"+name) +
+                return parse_json("{\"type\":\"function\",\"function\":{\"name\":" + quote(alias) +
                     ",\"description\":" + quote(desc && desc->t==JVal::Str ? desc->s : "") +
                     ",\"parameters\":" + dump(schema) + "}}");
             }
@@ -132,18 +246,30 @@ struct Loop {
         require(!out.empty() && out.size() <= 65536,"Missing or oversized MCP result");
         return out;
     }
-    string run(const Config &cfg, const string &body, const std::function<void(string)> &submit) {
+    string run(Config &cfg, const string &body, const std::function<void(string)> &submit) {
+        Routes routes(cfg);
         JVal req;
         try {
             req = parse_json(body);
-            require(field(req,"mcp_tool",JVal::Str).s == cfg.name && !field(req,"messages",JVal::Arr).a.empty());
+            require(!field(req,"messages",JVal::Arr).a.empty());
+            routes.select(req);
             if (req.has("stream")) require(!field(req,"stream",JVal::Bool).b);
-            for (auto key : {"tools","tool_choice","continue_final_message","mcp_url","functions"}) require(!req.has(key));
-        } catch (const Error &) { throw Error{400,"Expected messages and configured mcp_tool without streaming or client tools"}; }
+            for (auto key : {"tools","tool_choice","continue_final_message","mcp_url","functions","argv","command","port","mcp_argv"}) require(!req.has(key));
+        } catch (const Error &) { throw Error{400,"Invalid MCP server, tool or completion parameters"}; }
         active();
-        Http http(cfg.port);
+        routes.acquire();
         JVal tools; tools.t=JVal::Arr;
-        tools.a.push_back(discover(http,cfg.name));
+        std::vector<std::future<JVal>> pending;
+        for (auto &route : routes.all) {
+            pending.push_back(std::async(routes.all.size()==1 ? std::launch::deferred : std::launch::async,
+                [this,r=&route] {
+                    active();
+                    r->session.reset(new Session(*r->server));
+                    return discover(*r->session,r->server->name,r->alias);
+                }));
+        }
+        for (auto &f : pending) tools.a.push_back(f.get());
+        Routes::Route *chosen=nullptr;
         req.o.emplace_back("tools", std::move(tools));
         for (int round=0; round<2; ++round) {
             active();
@@ -160,22 +286,25 @@ struct Loop {
             auto why = field(choices[0],"finish_reason",JVal::Str).s;
             if (!msg.has("tool_calls")) {
                 require(why != "tool_calls");
-                response.o.emplace_back("mcp",parse_json("{\"calls\":"+std::to_string(round)+",\"tool\":"+quote(cfg.name)+"}"));
+                string meta = "{\"calls\":"+std::to_string(round);
+                if (chosen) meta += ",\"server\":"+quote(chosen->server->id)+",\"tool\":"+quote(chosen->server->name);
+                response.o.emplace_back("mcp",parse_json(meta+"}"));
                 return dump(response);
             }
             auto &calls = field(msg,"tool_calls",JVal::Arr).a;
             require(!round && why=="tool_calls" && calls.size()==1,"Repeated, partial or multiple MCP calls refused");
             auto &fn = field(calls[0],"function",JVal::Obj);
             auto id = field(calls[0],"id",JVal::Str).s;
-            require(!id.empty() && field(calls[0],"type",JVal::Str).s=="function" &&
-                    field(fn,"name",JVal::Str).s=="mcp_"+cfg.name,"Unexpected MCP tool");
+            auto &alias=field(fn,"name",JVal::Str).s;
+            for (auto &r : routes.all) if (alias==r.alias) chosen=&r;
+            require(chosen && !id.empty() && field(calls[0],"type",JVal::Str).s=="function","Unexpected MCP tool");
             auto args = parse_json(field(fn,"arguments",JVal::Str).s);
             active();
-            auto result = rpc(http,10,"tools/call","{\"name\":"+quote(cfg.name)+",\"arguments\":"+dump(args)+"}");
+            auto result = rpc(*chosen->session,10,"tools/call","{\"name\":"+quote(chosen->server->name)+",\"arguments\":"+dump(args)+"}");
             for (auto &kv : req.o) if (kv.first=="messages") {
                 kv.second.a.push_back(msg);
                 kv.second.a.push_back(parse_json("{\"role\":\"tool\",\"tool_call_id\":"+quote(id)+
-                    ",\"name\":"+quote("mcp_"+cfg.name)+",\"content\":"+quote(text(result))+"}"));
+                    ",\"name\":"+quote(alias)+",\"content\":"+quote(text(result))+"}"));
             }
         }
         throw Error{502,"MCP loop exhausted"};
