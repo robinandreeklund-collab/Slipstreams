@@ -76,6 +76,7 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, cha
                 env['M5_WIDE_TAIL' if chat75.startswith(('wideodd','wideedge','widepieces')) else 'M5_WIDE_APPEND']='1'
                 if chat75.startswith('widepieces'):
                     env['M5_WIDE_LIMIT']='8192'
+                    env['M5_TRACE_LOANS']='1'
                 if chat75.startswith('wideedge'):
                     env['M5_WIDE_LIMIT']='1024'
             return ['--expert-cache-gb', tail_budget(label)]

@@ -780,3 +780,20 @@ Medel för de fyra långa tilläggen per variant. En mätning per fall med 32 ge
 | Adaptiv | Full | B | 172,8 | 569,3 | 761,0 | 29939 | 6438 / 21,52 |
 | Adaptiv | 16 GB | A | 74,8 | 5571,6 | 5988,6 | 15096 | 1769 / 5,91 |
 | Adaptiv | 16 GB | B | 74,8 | 1492,4 | 1908,8 | 15054 | 1769 / 5,91 |
+
+### Minnesmarginal vid tre delar
+
+Samma två serier med `M5_TRACE_LOANS=1` i B. 56/56 matchade även föregående körning utan loggning för indata, första logiter, utdata-ID och svarskanaler. [Mätvärden och minnesbeslut](measurements/m5-2026-12-21/codex-longtail/wide-loan.json). Medel för fyra långa tillägg. Toppminne inkluderar övrig användning på RTX 5090.
+
+| MTP | Budget | Läge | Token/s | Första data ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---|
+| Fast | Full | A | 123,6 | 936,0 | 1188,7 | 29935 | 6438 / 21,52 |
+| Fast | Full | B | 132,5 | 576,1 | 811,8 | 29934 | 6438 / 21,52 |
+| Fast | 16 GB | A | 76,3 | 5574,2 | 5982,8 | 15228 | 1769 / 5,91 |
+| Fast | 16 GB | B | 76,2 | 1344,8 | 1754,6 | 15137 | 1769 / 5,91 |
+| Adaptiv | Full | A | 157,1 | 939,4 | 1148,2 | 29937 | 6438 / 21,52 |
+| Adaptiv | Full | B | 171,6 | 559,2 | 752,9 | 29938 | 6438 / 21,52 |
+| Adaptiv | 16 GB | A | 74,6 | 5580,8 | 5998,9 | 15227 | 1769 / 5,91 |
+| Adaptiv | 16 GB | B | 75,3 | 1500,7 | 1914,6 | 15226 | 1769 / 5,91 |
+
+Med 23560 token i kontexten och 8192 rader att läsa fanns 745 platser att låna av 1769 vid 16 GB. En plats motsvarar 3342336 byte. För tre delar med högst 2736 rader behövdes 857284608 byte, avrundat till 257 platser. Mest saknades 487 experter i lager 15 med fast MTP och 489 i lager 22 med adaptiv MTP. Det gav 744 respektive 746 platser totalt. Den andra körningen saknade alltså en plats och valde fyra delar. Detta förklarar beslutet för de två givna cachetillstånden. Det isolerar inte MTP som orsak till hur experterna fördelades.

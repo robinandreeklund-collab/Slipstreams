@@ -56,12 +56,19 @@ struct Refill {
     void destroy() { if (cp) { CK(cudaStreamDestroy(cp)); CK(cudaEventDestroy(landed)); } cp = nullptr; todo.clear(); at = 0; }
 };
 // How many places a read that needs `work` bytes has to borrow: the buffers hold the experts of the layer that misses most.
-inline int loan_for(const Engine &e, size_t work, bool single_buffer = false) {
+struct LoanTrace { int top = 0, layer = -1; };
+inline int loan_for(const Engine &e, size_t work, bool single_buffer = false, LoanTrace *trace = nullptr) {
     std::vector<int> miss(e.layers.size(), 0); std::vector<char> has(e.layers.size(), 0);
     for (const Block &B : e.blocks) if (B.ffn == 2) { has[B.layer] = 1; for (int x = 0; x < mE; ++x) miss[B.layer] += e.eplace[B.layer][x] < 0; }
     for (int n = 1; n <= e.etot - 2 * mE; ++n) {
         const int i = e.etot - n; if (e.eowner_l[i] >= 0) ++miss[e.eowner_l[i]]; int top = 0; for (size_t k = 0; k < miss.size(); ++k) if (has[k]) top = std::max(top, miss[k]);
-        if ((size_t)n * eBYTES >= work + (size_t)(single_buffer ? 1 : 2) * top * eBYTES) return n;
+        const bool fits = (size_t)n * eBYTES >= work + (size_t)(single_buffer ? 1 : 2) * top * eBYTES;
+        if (trace && (fits || n == e.etot - 2 * mE)) {
+            trace->top = top;
+            for (size_t k = 0; k < miss.size(); ++k)
+                if (has[k] && miss[k] == top) { trace->layer = (int)k; break; }
+        }
+        if (fits) return n;
     }
     return 0;
 }

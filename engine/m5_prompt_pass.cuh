@@ -111,6 +111,7 @@ struct LongRead {
     // Once, at the start: what every read uses and no place pays for (it comes out of the memory the places leave free).
     // R: the most positions a piece. false: this engine's formats or memory are not the long read's.
     int widest = 0; size_t fixed = 0; Refill refill; enum { ALL_FIRST, BEHIND, AS_NEEDED };
+    const bool trace_loans = getenv("M5_TRACE_LOANS") && !strcmp(getenv("M5_TRACE_LOANS"), "1");
     bool select_fetch_all = false, route_early = false, single_buffer_requested = false; long select_fetch_max = 0;
     bool prepare(int R) {
         select_fetch_all = getenv("M5_SELECT_FETCH") && atoi(getenv("M5_SELECT_FETCH")) == 1;
@@ -183,7 +184,13 @@ struct LongRead {
             Q = 56 * bR;
             if (layout(nullptr) > work) Q = requested_q;
         }
-        e.places_side(false); const int n = loan_for(e, work, single); if (!n || !lend(e, n, loan)) return false;
+        e.places_side(false);
+        LoanTrace trace;
+        const int n = loan_for(e, work, single, trace_loans ? &trace : nullptr);
+        if (trace_loans)
+            fprintf(stderr, "m5: loan-plan context=%d rows=%d work=%zu slot=%zu buffers=%d missing=%d layer=%d available=%d loan=%d\n",
+                    N, P, work, (size_t)eBYTES, single ? 1 : 2, trace.top, trace.layer, e.etot - 2*mE, n);
+        if (!n || !lend(e, n, loan)) return false;
         layout(loan.base); feed.plan(e, loan.base + work, loan.bytes - work, single); return true;
     }
     // After a read. The lent memory is somebody else's from here on.
