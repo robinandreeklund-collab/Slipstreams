@@ -449,3 +449,16 @@ Medel på de två färdiga svaren vid 16 GB med B var 863 ms till första data, 
 | 16 GB | 988 → 862 | 11473 → 11158 | 12575 → 12321 | 93,5 → 95,3 | 15358 → 15411 | 1769 / 5,91 |
 
 Första synliga text vid token 1288 respektive 657. Vid 16 GB var utkastaren pausad 128 → 256 rundor för originalet och 384 → 64 för redigeringen. Full budget hade inga pauser. Mät pauslängden separat innan orsak tillskrivs inläsningsvalet. Begränsad RTX 5090.
+
+### MTP-pauser på 64 respektive 16 rundor
+
+Kör `bench/m5_e2e_run.ps1 -Mode tailpause -Binary <sökväg>` och sedan `tailpauserev` för omvänd ordning. Båda använder standardinläsning. [24/24 HTTP-signaturer](measurements/m5-2026-12-21/codex-longtail/pause-pair.json) matchade tailstage. Medel per anrop för två prosafrågor i två körningar per inställning, utan uppvärmning. Maximal uppmätt minnesanvändning per inställning. RTX 5090 med två budgetar.
+
+| Profil | Paus | Token/s | Första data ms | Synlig ms | Slut ms | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---:|---|
+| Full | 64 | 189,9 | 527 | 5731 | 6256 | 30199 | 6438 / 21,52 |
+| Full | 16 | 188,7 | 520 | 5775 | 6292 | 30215 | 6438 / 21,52 |
+| 16 GB | 64 | 93,0 | 1003 | 11597 | 12748 | 15381 | 1769 / 5,91 |
+| 16 GB | 16 | 94,8 | 1008 | 11445 | 12576 | 15466 | 1769 / 5,91 |
+
+Vid full budget utlöstes inga MTP-pauser före synlig text. Vid 16 GB var kort paus snabbare till text i två av fyra par. Båda frågorna bytte vinnare när ordningen vändes. Behåll 64 rundor.
