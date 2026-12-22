@@ -40,7 +40,7 @@ def compare_fixed(reference, rows):
 
 
 def tail_budget(label,variant='standard'):
-    if variant in ('matchedextraloan','matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed'):
+    if variant in ('matchedextraloan','matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed'):
         # Leave room for saved conversation state and desktop variability.
         return '6.50' if label.startswith('16-') else '22.11'
     if variant.startswith('matched'):
@@ -64,7 +64,7 @@ def matched_chat(env,label,medium,variant='matchedchat'):
     env.update(M5_PROFILE='short',ENGINE_STAMPS='1')
     if medium=='branchchat':
         env['M5_TRACE_PREFIX']='1'
-    if variant in ('matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed') or label.endswith('-b'):
+    if variant in ('matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed') or label.endswith('-b'):
         env.update(M5_REPEAT_CACHE='1',M5_APPEND_CACHE='1',M5_PREFIX_ANCHOR='1',
                    M5_BRANCH_CACHE='1',M5_TWO_ANCHORS='1',M5_SHORT_ANCHOR='1',
                    M5_WIDE_TAIL='1',M5_WIDE_EDIT='1',M5_WIDE_BRANCH='1',M5_WIDE_LIMIT='1024',
@@ -212,6 +212,8 @@ def run_turns(root, label, api, labels, long_answers, edits=False, branch=False)
         title='Experthämtning 64 mot 128 block' + (' fast MTP' if variant=='matchedblocksfixed' else '')
     elif variant=='matchedslotchat':
         title='Chatt med träffräknare vid 16 GB'
+    elif variant=='matchedfp8three':
+        title='FP8 vid tre positioner'
     elif variant=='matchedgate':
         title='MTP efter verifierad acceptans'
     elif variant in ('matcheddepth13','matcheddepth12'):
@@ -695,8 +697,8 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     name=r['case']
                     cached=u['prompt_tokens_details']['cached_tokens']
                     limit=(1024 if label.endswith('-b') else 256) if medium=='widelimit' else (256 if label.endswith('-b') else 0)
-                    if variant in ('matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed'):
-                        limit=1024 if variant in ('matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed') or label.endswith('-b') else 0
+                    if variant in ('matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedchat','matchedvisible','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed'):
+                        limit=1024 if variant in ('matchedslotchat','matcheddepth13','matcheddepth12','matchedgate','matchedfp8three','matchedfork','matchedforkslot','matchedforkdepth','matchedforkgate','matchedblocks','matchedblocksfixed') or label.endswith('-b') else 0
                     boundary=previous//8*8
                     added=u['prompt_tokens']//8*8-boundary
                     expected=boundary if 8<=added<=limit and name!='warm' and not name.endswith('0') else 0
@@ -748,11 +750,14 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
-            depth_pair = variant in ('matcheddepth13','matcheddepth12','matchedgate')
-            if variant in ('matchedgate','matchedforkgate'):
+            depth_pair = variant in ('matcheddepth13','matcheddepth12','matchedgate','matchedfp8three')
+            if variant in ('matchedgate','matchedforkgate','matchedfp8three'):
+                fp8 = variant=='matchedfp8three'
+                if ('--fp8-three' in arm['flags']) != (fp8 and label.endswith('-b')):
+                    raise ValueError(f'Unexpected FP8 flag for {label}')
                 prefix = r'\[serve\] '+re.escape(r['id'])+': '
                 gate = re.findall(prefix+r'gate-depth boundary=(-?\d+) width3=(\d+) observed=(\d+)',log)
-                if len(gate) != int(label.endswith('-b')):
+                if len(gate) != int(fp8 or label.endswith('-b')):
                     raise ValueError(f'Unexpected gate state {label} {gate}')
                 if gate:
                     gate_round,width3,observed = map(int,gate[0])
@@ -770,7 +775,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if bonus != (['116'] if enabled else []) or 'fetch' in e or 'emitted' in e:
                     raise ValueError(f'Unexpected slot chat configuration for {label}')
                 out[-1].update(rounds=e['rounds'], chars=r['channels']['text']['chars'])
-                if depth_pair and variant!='matchedgate':
+                if variant in ('matcheddepth13','matcheddepth12'):
                     depth = variant[-1] if label.endswith('-b') else '1'
                     if arm['flags'][-4:] != ['--spec-fixed',depth,'--copy-min','0']:
                         raise ValueError(f'Unexpected draft settings for {label}')

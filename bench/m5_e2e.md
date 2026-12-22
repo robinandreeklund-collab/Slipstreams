@@ -1989,3 +1989,38 @@ Den delade experten tog längre tid vid tre än vid fyra positioner
 i alla tre körningarna. Nästa test är att ändra arbetets fördelning
 i just den kärnan och jämföra utdata bit för bit. Mätningen säger
 inget om hur mycket snabbare en hel chatt skulle bli.
+
+### FP8 med tre positioner, 22 december 17.12
+
+`--fp8-three` väljer fyrfaldig looputrullning för en ensam E4M3-matris
+med tre positioner, fast bredd och PDL av. Ordningen på summeringen
+är oförändrad. Tillvalet är avstängt som standard.
+
+I ett lokalt isolerat försök jämfördes 64, 128 och 256 trådar per
+block och utrullning 1, 2 och 4 på den delade expertens 56 matriser.
+Alla nio kombinationerna gav bitvis identiska utdata på samma
+deterministiska vektor per position, totalt 602 112 flyttal per variant.
+Separat kontroll av den integrerade varianten med 256 trådar och
+utrullning 4 gav samma bitar. Median av 50 alternerande GPU-mätningar
+per variant med CUDA-händelser var 1 027 mot 868 µs. Här användes
+direkta float-indata utan att mäta aktiveringskvantisering.
+
+`-VramVariant matchedFp8Three` med `widelimit` och `widelimitrev`
+aktiverar MTP-väljaren i båda armarna och FP8-tillvalet bara i B.
+88/88 signaturer matchade, inklusive uppvärmning. 20 mätta svar per
+arm och budget. Ingen instrumentering av expertväntan i dessa körningar.
+
+| Mått A → B | 16 GB | Full budget |
+| --- | ---: | ---: |
+| Tid för alla svar, s | 48,871 → 48,814 | 28,259 → 28,113 |
+| Första text, ms | 1 112 → 1 114 | 671 → 674 |
+| Token/s efter första text, utan EOS | 134,87 → 135,35 | 242,02 → 245,58 |
+| Synliga tecken/s inklusive väntan | 147,65 → 147,83 | 255,35 → 256,68 |
+| Topp inklusive skrivbord, MiB | 15 244 → 15 244 | 30 127 → 30 126 |
+| Rundor med tre positioner | 1 118 → 1 117 | 1 063 → 1 080 |
+
+Full budget gav 98 respektive 49 ms kortare tid i de två ordningarna.
+Vid 16 GB bytte skillnaden tecken. Den adaptiva väljaren tog delvis
+olika beslut trots samma svar. Den isolerade vinsten på 15,5 % kan
+därför inte överföras till chatt. Kontrollera härnäst en fast sekvens
+av verifieringar och hur mycket av arbetet som överlappar experthämtning.

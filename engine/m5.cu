@@ -529,7 +529,7 @@ constexpr int LB = 8;
 struct LinSetB { LinSet L; int xs[6], ys[6], P, pdl; };
 // Tried and off (s46): bounds of 256 threads and 5 blocks an SM for four positions held them to 48 registers and made
 // them slower (the window's products at 4 positions 3.55 -> 4.04 ms), and the bound changed the other widths' registers too.
-template <int NPT> __global__ void k_linsbt(LinSetB S) {
+template <int NPT, bool UnrollFP8 = false> __global__ void k_linsbt(LinSetB S) {
     const LinSet &L = S.L;
     int r = blockIdx.x * (BT / 32) + (threadIdx.x >> 5); const int lane = threadIdx.x & 31;
     int j = 0; while (j < L.n && r >= L.end[j]) ++j;
@@ -562,7 +562,7 @@ template <int NPT> __global__ void k_linsbt(LinSetB S) {
         }
     } else if (kind == W_E4M3) {
         const uint32_t *w = (const uint32_t *)(L.w[j] + (size_t)r * cols); const uint8_t *s = L.sc[j] + (size_t)r * (cols / 32);
-        for (int g = lane; g < cols / 4; g += 32) {
+        auto accumulate = [&](int g) {
             const uint32_t q = w[g]; const float sc = e8m0_val(s[g >> 3]);
             const lin_t w0 = (lin_t)(e4m3_val(q & 255u) * sc), w1 = (lin_t)(e4m3_val((q >> 8) & 255u) * sc),
                         w2 = (lin_t)(e4m3_val((q >> 16) & 255u) * sc), w3 = (lin_t)(e4m3_val(q >> 24) * sc);
@@ -570,6 +570,13 @@ template <int NPT> __global__ void k_linsbt(LinSetB S) {
                 const float4 v = ((const float4 *)(x + (size_t)p * xs))[g];
                 a[p] += w0 * (lin_t)v.x; a[p] += w1 * (lin_t)v.y; a[p] += w2 * (lin_t)v.z; a[p] += w3 * (lin_t)v.w;
             }
+        };
+        if constexpr (UnrollFP8) {
+            // Keep each lane's accumulation order but overlap four weight loads.
+            #pragma unroll 4
+            for (int g = lane; g < cols / 4; g += 32) accumulate(g);
+        } else {
+            for (int g = lane; g < cols / 4; g += 32) accumulate(g);
         }
     } else if (kind == W_I8) {
         const uint32_t *w = (const uint32_t *)(L.w[j] + (size_t)r * cols); const float *s = (const float *)L.sc[j] + (size_t)r * (cols / 32);
@@ -3244,6 +3251,7 @@ struct Engine {
         m.S.xs[n] = l.cols; m.S.ys[n] = ys;
         L.end[n] = (n ? L.end[n - 1] : 0) + (l.rows + BT / 32 - 1) / (BT / 32) * (BT / 32); ++n;
     }
+    bool fp8_three = false;
     bool lin_width = true;                                   // a product kernel of fixed width for batches of 1, 2, 3, 4, 8 (the default since it was measured:
                                                              // the same bits, batches of 4 13.9 to 10.7 ms); --no-lin-width: the counted one
     bool lin_pdl = false;                                     // --lin-pdl: the batched products launched in the shadow of the kernel before; tried and off
@@ -3259,6 +3267,10 @@ struct Engine {
         if (lin_pdl) {
             if (fixed && S.P == 2) linsb_pdl<2>(S, gr); else if (fixed && S.P == 3) linsb_pdl<3>(S, gr); else if (fixed && S.P == 4) linsb_pdl<4>(S, gr);
             else if (fixed && S.P == 8) linsb_pdl<8>(S, gr); else if (fixed && S.P == 1) linsb_pdl<1>(S, gr); else linsb_pdl<0>(S, gr);
+            return;
+        }
+        if (fp8_three && fixed && S.P == 3 && S.L.n == 1 && S.L.kind[0] == W_E4M3) {
+            k_linsbt<3, true><<<gr, BT, 0, sm>>>(S);
             return;
         }
         if (fixed && S.P == 2) k_linsbt<2><<<gr, BT, 0, sm>>>(S); else if (fixed && S.P == 3) k_linsbt<3><<<gr, BT, 0, sm>>>(S);
@@ -4579,6 +4591,7 @@ int main(int argc, char **argv) {
         else if (a == "--pause-test") e.pause_test = 1;   // the batched products of a round against their bytes' floor
         else if (a == "--side-batch") e.side_batch = true;    // a batch's routed experts on the side stream (the default)
         else if (a == "--no-side-batch") e.side_batch = false;
+        else if (a == "--fp8-three") e.fp8_three = true;
         else if (a == "--lin-width") e.lin_width = true;      // batches of 1, 2, 3, 4, 8: the product kernel of fixed width (the default)
         else if (a == "--no-lin-width") e.lin_width = false;
         else if (a == "--share-experts") e.share_exp = true;  // an expert several positions of a batch chose, read once
