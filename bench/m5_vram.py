@@ -40,7 +40,7 @@ def compare_fixed(reference, rows):
 
 
 def tail_budget(label,variant='standard'):
-    if variant in ('matchedextraloan','matchedchat','matchedvisible','matchedfork'):
+    if variant in ('matchedextraloan','matchedchat','matchedvisible','matchedfork','matchedblocks','matchedblocksfixed'):
         # Leave room for saved conversation state and desktop variability.
         return '6.50' if label.startswith('16-') else '22.11'
     if variant.startswith('matched'):
@@ -64,7 +64,7 @@ def matched_chat(env,label,medium,variant='matchedchat'):
     env.update(M5_PROFILE='short',ENGINE_STAMPS='1')
     if medium=='branchchat':
         env['M5_TRACE_PREFIX']='1'
-    if variant=='matchedfork' or label.endswith('-b'):
+    if variant in ('matchedfork','matchedblocks','matchedblocksfixed') or label.endswith('-b'):
         env.update(M5_REPEAT_CACHE='1',M5_APPEND_CACHE='1',M5_PREFIX_ANCHOR='1',
                    M5_BRANCH_CACHE='1',M5_TWO_ANCHORS='1',M5_SHORT_ANCHOR='1',
                    M5_WIDE_TAIL='1',M5_WIDE_EDIT='1',M5_WIDE_BRANCH='1',M5_WIDE_LIMIT='1024',
@@ -208,7 +208,9 @@ def run_turns(root, label, api, labels, long_answers, edits=False, branch=False)
     title = 'Svenska chattredigeringar' if edits else 'Flerturschatt'
     if branch: title='Tidigare kontrollpunkt'
     variant=json.loads((root/'manifest.json').read_text()).get('variant')
-    if variant=='matchedfork':
+    if variant in ('matchedblocks','matchedblocksfixed'):
+        title='Experthämtning 64 mot 128 block' + (' fast MTP' if variant=='matchedblocksfixed' else '')
+    elif variant=='matchedfork':
         title='GPU-väntan före synlig text'
     elif variant=='matchedvisible':
         title='Experttrafik före synlig text'
@@ -594,7 +596,11 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
         cache=re.search(r'(\d+) of the (\d+) experts .*have a place on the card \(([\d.]+) GB\)',log)
         if not cache or not 0<arm['peak']<=arm['limit']: raise ValueError('Invalid VRAM data')
         results=rows(label+'.jsonl')
-        if fixed_loan:
+        if variant in ('matchedblocks','matchedblocksfixed'):
+            expected='64' if label.endswith('-b') else '128'
+            if re.findall(r'\[serve\] fork-fetch-blocks=(\d+) time-forks=(\d+)',log)!=[(expected,'0')]:
+                raise ValueError(f'Unexpected fetch configuration for {label}')
+        if fixed_loan or variant=='matchedblocksfixed':
             if arm['flags'][-4:]!=['--spec-fixed','1','--copy-min','0']:
                 raise ValueError('Expected fixed MTP without copying')
             check_windows(log,label,results,window_refs)
@@ -641,8 +647,8 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     name=r['case']
                     cached=u['prompt_tokens_details']['cached_tokens']
                     limit=(1024 if label.endswith('-b') else 256) if medium=='widelimit' else (256 if label.endswith('-b') else 0)
-                    if variant in ('matchedchat','matchedvisible','matchedfork'):
-                        limit=1024 if variant=='matchedfork' or label.endswith('-b') else 0
+                    if variant in ('matchedchat','matchedvisible','matchedfork','matchedblocks','matchedblocksfixed'):
+                        limit=1024 if variant in ('matchedfork','matchedblocks','matchedblocksfixed') or label.endswith('-b') else 0
                     boundary=previous//8*8
                     added=u['prompt_tokens']//8*8-boundary
                     expected=boundary if 8<=added<=limit and name!='warm' and not name.endswith('0') else 0
@@ -696,7 +702,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if len(t)!=384 or t!=sorted(t) or u['completion_tokens']!=384 or r['finish']!='length':
                     raise ValueError(f'Incomplete long decode {label}')
                 out[-1].update(fetch=e['fetch'],rounds=e['rounds'],engine_ms={k:t[k-1] for k in (1,64,128,256,384)})
-            if (variant in ('matchedvisible','matchedfork') or medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus')) and r['case']!='warm':
+            if (variant in ('matchedvisible','matchedfork','matchedblocks','matchedblocksfixed') or medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus')) and r['case']!='warm':
                 entries = re.findall(r'\[serve\] '+re.escape(r['id'])+r': visible-boundary ([^\r\n]+)',log)
                 if len(entries)!=1 or r['finish']!='stop' or r['first_visible'] is None:
                     raise ValueError('Expected exactly one visible boundary and a complete response')
@@ -704,7 +710,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                 if not (1 <= mid['token'] <= mid['words']+1 <= u['completion_tokens']+4 and
                         0 < mid['rounds'] <= e['rounds'] and 0 <= mid['fetch_bytes'] <= e['fetch']['fetch_bytes']):
                     raise ValueError('Inconsistent counters at visible boundary')
-                if variant in ('matchedvisible','matchedfork'):
+                if variant in ('matchedvisible','matchedfork','matchedblocks','matchedblocksfixed'):
                     total=e['fetch']
                     if any(not 0<=mid[k]<=total[k] for k in ('card_fetches','card_choices','host_fetches')) or (
                             mid['card_fetches']>mid['card_choices'] or

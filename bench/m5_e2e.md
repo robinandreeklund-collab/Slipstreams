@@ -1184,3 +1184,31 @@ Samma metod med `wideturnrev` och `wideturn`, samma 88/88 signaturer som tidigar
 | 16-b | Alla | 312,4 | 843,6 | 552,8 | 922,5 | 92,1 | 305,8 | 167,3 | 166,6 | 30,1 | 15648 | 1943 / 6,49 |
 
 För följdfrågor uppskattas högst 188,6 ms vid 16 GB och 16,6 ms vid full budget. Tidtagningen flyttade snittet för synlig text i hela serien med 3,5 respektive 5,3 ms. Det motiverar ett separat HTTP-test av blockantalet för hämtning utan extra GPU-tidtagning.
+
+### Blockantal för experthämtning
+
+`-Mode wideturnrev` och `-Mode wideturn` med `-VramVariant matchedBlocks` kör konversationscache i båda armarna och kontrollerar att servern använder 128 respektive 64 block utan extra GPU-tidtagning. `M5_FORK_FETCH_BLOCKS=64` ändrar bara kopieringen av valda experter på sidoströmmen. Varje tråd kopierar 16 byte åt gången med steglängd lika med hela trådantalet. Samma binär i båda armarna. Samma 88/88 signaturer som tidigare, 80/80 naturliga avslut utöver uppvärmning. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/fetch-blocks-wideturn.json).
+
+Tider i ms per fråga. Motor avser intervallet från första genererade token till första synliga text. Rundor och GB avser verifiering och hämtade expertvikter fram till rundan med synlig text. Medel över båda körordningarna på RTX 5090, topp avser högsta uppmätta totalminne.
+
+| Profil | Block | Första data | Synlig text | Motor | Slut | Token/s | Rundor | GB | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| full | 128 | 182,92 | 481,58 | 313,19 | 528,64 | 162,95 | 27,90 | 2,99 | 30620 | 6612 / 22,1 |
+| full | 64 | 180,47 | 473,18 | 306,91 | 518,77 | 165,56 | 28,15 | 2,96 | 30585 | 6612 / 22,1 |
+| 16 | 128 | 307,67 | 840,09 | 554,40 | 917,64 | 92,02 | 30,80 | 16,52 | 15622 | 1943 / 6,49 |
+| 16 | 64 | 307,75 | 829,45 | 543,81 | 904,33 | 93,58 | 30,55 | 16,62 | 15624 | 1943 / 6,49 |
+
+Med 64 block ökade hastigheten i 16/20 par i vardera profilen. Hela svaret kom tidigare i 13/20 vid 16 GB och 15/20 vid full budget. Båda körordningarna gav kortare svarstid i snitt. Adaptiv verifiering gav delvis olika antal rundor.
+
+### Blockantal med fast MTP
+
+`-VramVariant matchedBlocksFixed` lägger till `--spec-fixed 1 --copy-min 0` i båda armarna. Samma korta chattfrågor och mätmetod som ovan. 88/88 signaturer matchade, inklusive uppvärmning. 80/80 naturliga avslut. Antalet fönster per storlek matchade per fråga. Inom varje minnesprofil stämde alla räknare vid synlig text i båda ordningarna, inklusive antal hämtade byte och rundor. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/fetch-blocks-fixed-wideturn.json).
+
+| Profil | Block | Första data | Synlig text | Motor | Slut | Token/s | Rundor | GB | Topp MiB | Platser / GB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| full | 128 | 181,35 | 481,57 | 314,58 | 528,14 | 161,73 | 28,60 | 2,88 | 30616 | 6612 / 22,1 |
+| full | 64 | 182,34 | 477,13 | 308,79 | 522,24 | 164,47 | 28,60 | 2,88 | 30587 | 6612 / 22,1 |
+| 16 | 128 | 307,65 | 840,77 | 555,62 | 915,35 | 91,38 | 28,60 | 16,99 | 15733 | 1943 / 6,49 |
+| 16 | 64 | 307,49 | 829,95 | 544,78 | 902,37 | 93,00 | 28,60 | 16,99 | 15620 | 1943 / 6,49 |
+
+Med 64 block kom hela svaret tidigare i 14/20 par i vardera profilen. Motorintervallet blev kortare i 18/20 vid 16 GB och 17/20 vid full budget. Första data ändrades mindre än 1 ms i snitt. Behåll 128 som standard tills fler uppgifter och kort har provats.

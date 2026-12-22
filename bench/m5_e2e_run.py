@@ -23,10 +23,10 @@ def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
     cache_loan=variant in ('extraloan','matchedextraloan')
-    combined_chat=variant in ('matchedchat','matchedvisible','matchedfork')
+    combined_chat=variant in ('matchedchat','matchedvisible','matchedfork','matchedblocks','matchedblocksfixed')
     if combined_chat:
-        if variant=='matchedfork' and mode.removesuffix('rev') not in ('wideturn','widelimit'):
-            raise ValueError('matchedFork needs wideturn or widelimit')
+        if variant in ('matchedfork','matchedblocks','matchedblocksfixed') and mode.removesuffix('rev') not in ('wideturn','widelimit'):
+            raise ValueError('Fork and block tests need wideturn or widelimit')
         if mode.removesuffix('rev') not in ('branchchat','wideturn','widelimit'):
             raise ValueError('matchedChat needs a multi-turn chat workload')
     elif cache_loan:
@@ -171,6 +171,10 @@ def main():
                     if variant=='matchedfork':
                         # Both arms have the same cache and visible-token counters.
                         environment.update(M5_PROFILE_VISIBLE='1',M5_TIME_FORKS='1' if label.endswith('-b') else '0')
+                    elif variant in ('matchedblocks','matchedblocksfixed'):
+                        if variant=='matchedblocksfixed':
+                            flags.extend(['--spec-fixed','1','--copy-min','0'])
+                        environment.update(M5_PROFILE_VISIBLE='1',M5_FORK_FETCH_BLOCKS='64' if label.endswith('-b') else '128')
                     elif variant=='matchedvisible':
                         environment['M5_PROFILE_VISIBLE']='1'
                 else:

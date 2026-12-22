@@ -3056,6 +3056,7 @@ struct Engine {
             k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(d, ehall, r);
         }
     }
+    int fork_fetch_blocks = getenv("M5_FORK_FETCH_BLOCKS") && !strcmp(getenv("M5_FORK_FETCH_BLOCKS"), "64") ? 64 : 128;
     bool time_forks = getenv("M5_TIME_FORKS") && atoi(getenv("M5_TIME_FORKS")) == 1;
     void experts_fork_b(Block &B, int P) {                   // experts_fork for P positions
         { MulSetB m(P); maddb(m, B.gate, shc, drc, false, mE); maddb(m, B.down, shc, z, true, mEL); mrunb(m); }
@@ -3064,7 +3065,7 @@ struct Engine {
         std::swap(sm, side); std::swap(tq, tq2);             // what follows is issued on the side
         k_pick<<<P, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, 1); batch_place(B, P);
         if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(0);
-        k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
+        k_fetchl<<<fork_fetch_blocks, BT, 0, sm>>>(dfsrc, dfdst, dfn);
         if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(1);
         expert_products(P);
         k_rms<<<P, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);
@@ -3092,7 +3093,7 @@ struct Engine {
         std::swap(sm, side); std::swap(tq, tq2);             // what follows is issued on the side
         if (side_pick) k_pickplace<<<1, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, pt, B.layer, dep, dfsrc, dfdst, dfn);
         if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(0);
-        k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);
+        k_fetchl<<<fork_fetch_blocks, BT, 0, sm>>>(dfsrc, dfdst, dfn);
         if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(1);
         exps(dep, 1);
         k_rms<<<1, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);

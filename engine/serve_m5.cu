@@ -1052,6 +1052,7 @@ int main(int argc, char **argv) {
         }
     }
     if (!net.open(port)) { fprintf(stderr, "cannot listen on 127.0.0.1:%d (error %d)\n", port, WSAGetLastError()); return 1; }
+    if (getenv("M5_FORK_FETCH_BLOCKS")) fprintf(stderr, "[serve] fork-fetch-blocks=%d time-forks=%d\n", sv.e.fork_fetch_blocks, int(sv.e.time_forks));
     fprintf(stderr, "[serve] listening on http://127.0.0.1:%d/v1\n", port);
     std::thread([] { net.run(); }).detach();
     if (sv.slots == 2) sv.run_two(); else sv.run();
