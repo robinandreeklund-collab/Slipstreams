@@ -1060,3 +1060,30 @@ Fyra startlängder på 512, 4096, 8192 och 24000 hela token plus fem per start. 
 | 16-b | Alla | 32/60 | 735,8 | 1145,3 | 76,2 | 15172 | 1769 / 5,91 |
 
 64 förväntade träffar och inga felaktiga träffar. Vid 16 GB lästes 24000 hela token i tre delar i referensen. Den tidigare kontrollpunkten fungerade även efter denna uppdelning. Måttet token/s gäller korta svar och varierar med MTP-läge. Behåll tillvalet och mät den samlade effekten vid större expertcache.
+
+### Samlad chattmätning med större expertcache
+
+`-Mode branchchat` och `-Mode branchchatrev` med `-VramVariant matchedChat` kör samma svenska orderfrågor i två ordningar. A använder standardinställningarna för en ström utan sparad historik. B använder `matched_chat` i `bench/m5_vram.py` med två kontrollpunkter, korta prefix, tillägg på upp till 1024 hela token, redigeringar, tidigare GDP-tillstånd, anpassad GDP-grupp och utökat lån vid behov. Båda använder adaptiv MTP och samma expertkapacitet. Resultatet visar den samlade effekten. Alla tillval behöver inte aktiveras av just dessa indata.
+
+168/168 HTTP-anrop inklusive uppvärmning matchade tidigare signaturer. Alla 160 mätfrågor gav synlig text och naturligt stopp. Tider i ms per anrop på RTX 5090. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/matched-branchchat.json).
+
+| Profil | Urval | Träffar | Första data | Synlig text | Slut | Token/s | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| full-a | Start | 0/8 | 396,2 | 567,8 | 597,9 | 162,9 | 30519 | 6612 / 22,1 |
+| full-a | Ändring | 0/24 | 390,2 | 539,5 | 560,8 | 159,4 | 30519 | 6612 / 22,1 |
+| full-a | Följdfråga | 0/8 | 385,9 | 598,5 | 607,5 | 180,6 | 30519 | 6612 / 22,1 |
+| full-a | Alla | 0/40 | 390,5 | 556,9 | 577,5 | 164,3 | 30519 | 6612 / 22,1 |
+| full-b | Start | 2/8 | 383,4 | 555,4 | 583,2 | 164,3 | 30504 | 6612 / 22,1 |
+| full-b | Ändring | 24/24 | 157,5 | 306,6 | 327,7 | 160,1 | 30504 | 6612 / 22,1 |
+| full-b | Följdfråga | 8/8 | 118,8 | 329,4 | 338,3 | 182,5 | 30504 | 6612 / 22,1 |
+| full-b | Alla | 34/40 | 194,9 | 360,9 | 380,9 | 165,4 | 30504 | 6612 / 22,1 |
+| 16-a | Start | 0/8 | 636,7 | 952,3 | 1002,5 | 90,0 | 15528 | 1943 / 6,49 |
+| 16-a | Ändring | 0/24 | 624,6 | 899,9 | 937,4 | 88,2 | 15528 | 1943 / 6,49 |
+| 16-a | Följdfråga | 0/8 | 633,3 | 1077,2 | 1089,8 | 90,5 | 15528 | 1943 / 6,49 |
+| 16-a | Alla | 0/40 | 628,7 | 945,9 | 980,9 | 89,0 | 15528 | 1943 / 6,49 |
+| 16-b | Start | 2/8 | 613,6 | 935,8 | 982,2 | 89,2 | 15728 | 1943 / 6,49 |
+| 16-b | Ändring | 24/24 | 262,2 | 539,5 | 575,9 | 88,1 | 15728 | 1943 / 6,49 |
+| 16-b | Följdfråga | 8/8 | 212,9 | 658,2 | 673,0 | 89,9 | 15728 | 1943 / 6,49 |
+| 16-b | Alla | 34/40 | 322,6 | 642,5 | 676,6 | 88,7 | 15728 | 1943 / 6,49 |
+
+I vardera profilen kom synlig text tidigare för 36 av 40 frågor. Alla 34 träffar per profil gav både tidigare synlig text och tidigare slut. Första frågan om 81 ordrar återanvände 424 token från föregående lista. De 20 frågorna upprepades i motsatt ordning mellan varianterna, med identisk ordning inom varje samtal. Vinsten är uppmätt för ett redigeringstungt frågeurval.

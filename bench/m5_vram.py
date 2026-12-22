@@ -40,7 +40,7 @@ def compare_fixed(reference, rows):
 
 
 def tail_budget(label,variant='standard'):
-    if variant=='matchedextraloan':
+    if variant in ('matchedextraloan','matchedchat'):
         # Leave room for saved conversation state and desktop variability.
         return '6.50' if label.startswith('16-') else '22.11'
     if variant.startswith('matched'):
@@ -56,6 +56,20 @@ def check_capacity(log, label, variant='standard'):
     actual = int(match[1]) if match else None
     if actual != expected:
         raise ValueError(f'{label}: expected {expected} expert slots, got {actual}')
+
+
+def matched_chat(env,label,medium):
+    # A runs the standard single-stream prefill with no conversation state.
+    # B budgets the checkpoints before sizing the same expert cache.
+    env.update(M5_PROFILE='short',ENGINE_STAMPS='1')
+    if medium=='branchchat':
+        env['M5_TRACE_PREFIX']='1'
+    if label.endswith('-b'):
+        env.update(M5_REPEAT_CACHE='1',M5_APPEND_CACHE='1',M5_PREFIX_ANCHOR='1',
+                   M5_BRANCH_CACHE='1',M5_TWO_ANCHORS='1',M5_SHORT_ANCHOR='1',
+                   M5_WIDE_TAIL='1',M5_WIDE_EDIT='1',M5_WIDE_BRANCH='1',M5_WIDE_LIMIT='1024',
+                   M5_GQ_CAP='1',M5_GQ_HALF='1',M5_EXTRA_LOAN='1')
+    return ['--expert-cache-gb',tail_budget(label,'matchedchat')]
 
 
 def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, chat75=False):
@@ -193,6 +207,8 @@ def run_turns(root, label, api, labels, long_answers, edits=False, branch=False)
     cases = list(edit_turns() if edits else turns(long_answers))
     title = 'Svenska chattredigeringar' if edits else 'Flerturschatt'
     if branch: title='Tidigare kontrollpunkt'
+    if json.loads((root/'manifest.json').read_text()).get('variant')=='matchedchat':
+        title='Samlad chattmätning'
     for i, (name, question) in enumerate(cases,1):
         if (root.parent/'codex-chat'/'interactive.flag').exists():
             raise RuntimeError('Chat reserved')
@@ -620,20 +636,26 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     name=r['case']
                     cached=u['prompt_tokens_details']['cached_tokens']
                     limit=(1024 if label.endswith('-b') else 256) if medium=='widelimit' else (256 if label.endswith('-b') else 0)
+                    if variant=='matchedchat':
+                        limit=1024 if label.endswith('-b') else 0
                     boundary=previous//8*8
                     added=u['prompt_tokens']//8*8-boundary
                     expected=boundary if 8<=added<=limit and name!='warm' and not name.endswith('0') else 0
                     if medium in ('editchat','branchchat'):
+                        if variant!='matchedchat': limit=256
                         checks=re.findall(r'\[serve\] '+re.escape(r['id'])+r': prefix-check previous=(\d+) common=(\d+) boundary=(\d+) eligible=(\d+)',log)
                         if len(checks)!=1: raise ValueError(f'Missing prefix trace {name}')
                         prior,common,saved,eligible=map(int,checks[0])
-                        if prior!=previous or common>min(prior,u['prompt_tokens']) or (not name.startswith('seed') and (saved!=boundary or eligible!=int(boundary>0 and 8<=added<=256))):
+                        cold=variant=='matchedchat' and label.endswith('-a')
+                        if cold:
+                            if prior or common or saved or eligible: raise ValueError('Unexpected cold state')
+                        elif prior!=previous or common>min(prior,u['prompt_tokens']) or (not name.startswith('seed') and (saved!=boundary or eligible!=int(boundary>0 and 8<=added<=limit))):
                             raise ValueError(f'Unexpected checkpoint {label} {name} {checks}')
                         needed=boundary if medium=='branchchat' or label.endswith('-b') else prior
                         expected=boundary if eligible and common>=needed else 0
                         r['prefix']=dict(previous=prior,common=common,boundary=saved,eligible=eligible)
                         if medium=='branchchat':
-                            use_old=not expected and older and common>=older and 8<=u['prompt_tokens']//8*8-older<=256
+                            use_old=not expected and older and common>=older and 8<=u['prompt_tokens']//8*8-older<=limit
                             hits=re.findall(r'\[serve\] '+re.escape(r['id'])+r': branch-hit (\d+)',log)
                             if hits!=([str(older)] if use_old else []): raise ValueError(f'Bad branch {label} {name}')
                             if use_old: expected=older

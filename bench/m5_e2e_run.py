@@ -23,12 +23,16 @@ def main():
     mode,folder,exe,base,owner,*options=sys.argv[1:]
     variant=options[0].lower() if options else 'standard'
     cache_loan=variant in ('extraloan','matchedextraloan')
-    if cache_loan:
+    combined_chat=variant=='matchedchat'
+    if combined_chat:
+        if mode.removesuffix('rev') not in ('branchchat','wideturn','widelimit'):
+            raise ValueError('matchedChat needs a multi-turn chat workload')
+    elif cache_loan:
         if mode not in ('widehalf','widehalfauto'):
             raise ValueError('Cache loan comparison requires widehalf or widehalfauto')
     elif variant!='standard' and (mode!='vram' or variant not in ('half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse','matchedloan384','matchedloan384reverse','matchedloan384fixed','matchedloan384fixedreverse')):
         raise ValueError('Invalid VRAM comparison')
-    compare_gdp=variant!='standard' and not cache_loan
+    compare_gdp=variant!='standard' and not (cache_loan or combined_chat)
     lock=Path('../slipstream-handoff/engine/tools/gpu-lock.sh')
     who=subprocess.check_output(['C:/Program Files/Git/bin/bash.exe',str(lock),'who'],text=True)
     if who.splitlines()[0]!=owner or not owner.startswith('codex-e2e-'): raise RuntimeError('GPU lock required')
@@ -160,7 +164,10 @@ def main():
                 environment['M5_TRACE_DECODE_PATH']=str((ROOT/label).resolve())
             if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers','tailbonus'): environment['M5_PROFILE_VISIBLE']='1'
             if tail:
-                cache_args=vram['tail_settings'](environment,flags,label,fixed,adaptive,edge,chat75 or long75 or medium)
+                if combined_chat:
+                    cache_args=vram['matched_chat'](environment,label,medium)
+                else:
+                    cache_args=vram['tail_settings'](environment,flags,label,fixed,adaptive,edge,chat75 or long75 or medium)
                 if cache_loan:
                     cache_args=['--expert-cache-gb',vram['tail_budget'](label,variant)]
                     # Use the same GDP settings in both arms. Only vary the loan.
