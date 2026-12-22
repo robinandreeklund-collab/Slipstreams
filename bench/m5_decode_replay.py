@@ -1,0 +1,97 @@
+"""Replay local M5_TRACE_DECODE traces. Never publish raw route files."""
+from array import array
+import heapq
+import json
+from pathlib import Path
+import sys
+
+
+def read(path):
+    data = array('i')
+    data.frombytes(path.read_bytes())
+    n, clock = data[:2]
+    if n <= 512 or len(data) < 2+2*n:
+        raise ValueError('Bad cache snapshot')
+    return clock, list(data[2:2+n]), list(data[2+n:2+2*n]), data[2+2*n:]
+
+
+def simulate(start, end, expected, bonus=0):
+    # Mark all hits before selecting victims. CUDA sorts simultaneous misses
+    # by expert ID and breaks ties between timestamps by physical slot.
+    clock, initial, stamps, empty = start
+    owner, used = initial.copy(), stamps.copy()
+    pos = {e:i for i,e in enumerate(owner) if e >= 0}
+    queue = [(v,i,i) for i,v in enumerate(used)]
+    heapq.heapify(queue)
+    version = list(range(len(owner)))
+    serial = len(owner)
+    evicted = {}
+    again = [0,0,0]
+    loads = [0]*29
+    choices = [0]*29
+    batch = set()
+    for e in end[3]:
+        if e != -1:
+            if not 0 <= e < 29*512:
+                raise ValueError('Expert outside model')
+            choices[e//512] += 1
+            batch.add(e)
+            continue
+        clock += 1
+        pending = []
+        misses = []
+        for e in batch:
+            if e not in pos:
+                misses.append(e)
+            else:
+                i = pos[e]
+                version[i] = -1
+                pending.append((i,bonus))
+        for e in sorted(misses):
+            loads[e//512] += 1
+            if e in evicted:
+                delta = clock - evicted[e]
+                for j,limit in enumerate((29,58,116)):
+                    again[j] += delta <= limit
+            while True:
+                _,i,v = heapq.heappop(queue)
+                if version[i] == v:
+                    break
+            if owner[i] >= 0:
+                evicted[owner[i]] = clock
+                del pos[owner[i]]
+            owner[i] = e
+            pos[e] = i
+            pending.append((i,0))
+        for i,extra in pending:
+            used[i] = clock
+            version[i] = serial
+            heapq.heappush(queue,(clock+extra,i,serial))
+            serial += 1
+        batch.clear()
+    if batch or empty or clock != end[0] or choices != [x['card_choices'] for x in expected]:
+        raise ValueError('Incomplete route trace')
+    if not bonus and (owner != end[1] or used != end[2] or loads != [x['card_fetches'] for x in expected]):
+        raise ValueError('Replay differs from GPU placement')
+    return dict(bonus=bonus, loads=sum(loads), reloads_within_29_58_116=again)
+
+def replay(root):
+    rows = json.loads((root/'verified.json').read_text('utf8'))
+    results = []
+    for arm in ('16-b','full-b'):
+        trace = sorted(root.glob(arm+'.*.end'),key=lambda p:int(p.stem.split('.')[-1]))
+        cases = [r for r in rows if r['arm']==arm]
+        if len(cases)!=3 or len(trace)!=len(cases):
+            raise ValueError(f'Expected three decode traces for {arm}')
+        for p,row in zip(trace,cases):
+            start,end = read(p.with_suffix('.start')),read(p)
+            if len(start[1]) != row['experts']:
+                raise ValueError('Capacity mismatch')
+            policies = [simulate(start,end,row['layers'],b) for b in (0,29,58,116,174,232,348,464,696)]
+            print(arm,row['case'],[x['loads'] for x in policies],policies[0]['reloads_within_29_58_116'],flush=True)
+            results.append(dict(arm=arm,case=row['case'],policies=policies))
+    (root/'replay.json').write_text(json.dumps(results,indent=2)+'\n',encoding='utf8')
+
+
+if __name__ == '__main__':
+    replay(Path(sys.argv[1]))

@@ -42,6 +42,7 @@ def main():
     adaptive = mode == 'tailadaptive'
     long75 = mode == 'tail512'
     medium = mode if mode in ('tailmedium','tailstage','tailpause','tailcost','tailfork','taillayers') else None
+    if mode=='tailreplay': medium='taillayers'
     if mode in ('tailpauserev','tailcostrev'): medium=mode[:-3]
     chat75 = mode == 'tailchat75'
     tail = sweep or fixed or adaptive or chat75 or long75 or medium or mode == 'tailvisible'
@@ -56,6 +57,7 @@ def main():
     if mode=='prefix': paths.extend([Path('bench/m5_prefix_check.py'),Path('bench/m5_revisit.py')])
     if mode=='holdout': paths.append(Path('bench/m5_revisit.py'))
     if dual_profile: paths.append(Path('bench/m5_vram.py'))
+    if mode=='tailreplay': paths.append(Path('bench/m5_decode_replay.py'))
     if sweep: paths.append(SOURCE.parent/'prompts/L32.ids')
     elif tail: paths.append(vram['tail_questions'](fixed or adaptive or chat75,medium))
     meta=dict(mode=mode,sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},
@@ -114,6 +116,8 @@ def main():
             limit=16384 if label.startswith('16-') else 31300
             environment,flags=vram['settings'](total,limit)
             cache_args=[]
+            if mode=='tailreplay' and label.endswith('-b'):
+                environment['M5_TRACE_DECODE_PATH']=str((ROOT/label).resolve())
             if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers'): environment['M5_PROFILE_VISIBLE']='1'
             if tail:
                 cache_args=vram['tail_settings'](environment,flags,label,fixed,adaptive,edge,chat75 or long75 or medium)
@@ -191,7 +195,10 @@ def main():
         time.sleep(3)
 
 
-    if dual_profile: vram['summarize'](ROOT,api,labels,tail=tail,fixed=fixed,sweep=sweep,decode=decode,edge=edge,chat75=chat75,long75=long75,medium=medium,baseline=reference if adaptive else None)
+    if dual_profile:
+        vram['summarize'](ROOT,api,labels,tail=tail,fixed=fixed,sweep=sweep,decode=decode,edge=edge,chat75=chat75,long75=long75,medium=medium,baseline=reference if adaptive else None)
+        if mode=='tailreplay':
+            runpy.run_path('bench/m5_decode_replay.py')['replay'](ROOT)
     elif mode=='browser': ui['summarize'](ROOT)
     elif mode=='prefix': prefix['analyze'](ROOT,reference)
     elif mode in ('longcache','combinedcache'): longcache['analyze'](ROOT,api,combined=mode=='combinedcache')

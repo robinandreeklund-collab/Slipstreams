@@ -308,6 +308,43 @@ struct Server5 {
         post(r, std::move(o), true);
     }
 
+#ifdef M5_TRACE_DECODE
+    // Benchmark-only. Single active decode, local path supplied by the runner.
+    int *trace_buffer = nullptr;
+    unsigned trace_sequence = 0;
+    void trace_decode(bool start) {
+        const char *prefix = getenv("M5_TRACE_DECODE_PATH");
+        if (!prefix || !*prefix) return;
+        if (!e.card_on) m5::die("trace needs card placement");
+        CK(cudaStreamSynchronize(e.sm));
+        const unsigned long long cap = 4ull << 20;
+        unsigned long long n = 0;
+        if (start) {
+            ++trace_sequence;
+            if (!trace_buffer) CK(cudaMalloc((void **)&trace_buffer, cap * sizeof(int)));
+            CK(cudaMemcpyToSymbol(m5::g_rrec_cap, &cap, sizeof cap));
+            CK(cudaMemcpyToSymbol(m5::g_rrec_n, &n, sizeof n));
+            CK(cudaMemcpyToSymbol(m5::g_rrec, &trace_buffer, sizeof trace_buffer));
+        } else {
+            int *off = nullptr;
+            CK(cudaMemcpyToSymbol(m5::g_rrec, &off, sizeof off));
+            CK(cudaMemcpyFromSymbol(&n, m5::g_rrec_n, sizeof n));
+            if (!n || n > cap) m5::die("invalid route trace length");
+        }
+        const int slots = e.pt.etot;
+        std::vector<int> data(2 + 2 * slots + n);
+        data[0] = slots;
+        CK(cudaMemcpy(data.data()+1, e.pt.clock, 4, cudaMemcpyDeviceToHost));
+        CK(cudaMemcpy(data.data()+2, e.pt.owner, slots*4, cudaMemcpyDeviceToHost));
+        CK(cudaMemcpy(data.data()+2+slots, e.pt.used, slots*4, cudaMemcpyDeviceToHost));
+        if (n) CK(cudaMemcpy(data.data()+2+2*slots, trace_buffer, n*4, cudaMemcpyDeviceToHost));
+        const auto path = std::string(prefix) + "." + std::to_string(trace_sequence) + (start ? ".start" : ".end");
+        FILE *f = fopen(path.c_str(), "wb");
+        if (!f || fwrite(data.data(), sizeof(int), data.size(), f) != data.size() || fclose(f))
+            m5::die("cannot save decode trace");
+        fprintf(stderr, "[serve] decode-trace %u %llu entries\n", trace_sequence, n);
+    }
+#endif
     // Snapshot the totals at decode boundaries, including any card counters already collected by the host.
     struct FetchStats {
         long long card_fetches, card_miss_layers, card_choices, host_fetches;
@@ -475,6 +512,9 @@ struct Server5 {
                 fprintf(stderr, "[serve] %s: prefill-logits: %016llx\n", job->id.c_str(), (unsigned long long)hash);
             }
             FetchStats before = {}; if (fetch_stats) before = fetch_snapshot();
+#ifdef M5_TRACE_DECODE
+            if (fetch_stats) trace_decode(true);
+#endif
             if (r.stamps) r.checks_done = clk::now();
             if (profile_short) {
 #ifdef M5_TRACE_REUSE
@@ -534,6 +574,9 @@ struct Server5 {
             if (e.draft_check) fprintf(stderr, "[serve] %s: draft-check: %016llx drafts=%lld\n", job->id.c_str(), (unsigned long long)e.draft_check_hash, e.draft_check_count);
             if (fetch_stats) {
                 const FetchStats after = fetch_snapshot();
+#ifdef M5_TRACE_DECODE
+                trace_decode(false);
+#endif
                 if (e.time_forks) {
                     const auto &a = after.forks, &b = before.forks;
                     fprintf(stderr, "[serve] %s: fork-times layers=%llu fetch_ns=%llu late_ns=%llu exposed_ns=%llu bad=%llu\n",

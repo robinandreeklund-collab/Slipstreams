@@ -510,3 +510,27 @@ Alla 28 lager per runda registrerades. Adaptiv MTP valde olika pauser mellan arm
 Under generering med 16 GB hämtades 92,28 respektive 92,99 experter per utgående token. Med full budget var motsvarande tal 14,13 och 13,42. Vid 16 GB stod lager 0–5 för 21,1 % av expertvalen och 34,8 respektive 35,4 % av hämtningarna. Vid full budget var andelen hämtningar 29,0 % för båda frågorna. Flera token i samma runda kan dela en hämtning. Antalet hämtningar per expertval är alltså ingen ren missfrekvens.
 
 Alla lager delar samma utrymme. Hög trafik räcker inte för att motivera reserverade platser. Mät återanvändning efter utkastning och simulera en ändrad utkastningsregel mot samma följd av expertval innan GPU-koden ändras.
+
+### Simulering av expertcache
+
+Bygg testservern med `-DM5_TRACE_DECODE` och kör `bench/m5_e2e_run.ps1 -Mode tailreplay -Binary <sökväg>`. En aktiv generering åt gången. B sparar startläge, slutläge och expertval lokalt via `M5_TRACE_DECODE_PATH`. Råfilerna stannar i testmappen. Kör om simuleringen med `python -I bench/m5_decode_replay.py <testmapp>`. [Resultat](measurements/m5-2026-12-21/codex-longtail/replay.json) med 12/12 exakta HTTP-signaturer och 6/6 referenser med samma expertval per lager i antal, hämtningar per lager, klocka, ägare och tidsstämpel per cacheplats som GPU:n.
+
+| RTX 5090 | Registrering | Token/s | Första data ms | Synlig ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---|
+| Full | Av | 187,2 | 531,9 | 5813 | 6354 | 30180 | 6438 / 21,52 |
+| Full | På | 188,1 | 525,9 | 5777 | 6321 | 30192 | 6438 / 21,52 |
+| 16 GB | Av | 96,0 | 992,0 | 11197 | 12365 | 15321 | 1769 / 5,91 |
+| 16 GB | På | 93,3 | 997,5 | 11501 | 12605 | 15330 | 1769 / 5,91 |
+
+Medel per anrop på två prosasvar utan uppvärmning. Tabellen gäller standardregeln. Simuleringen startar om från samma GPU-läge för varje svar. Vid cacheträff får platsen en bonus i utkastningsordningen. Nyhämtade experter får ingen bonus. Skydda alltid alla platser som behövs i aktuell runda.
+
+| Bonus i lagerbesök | Hämtningar 16 GB | Hämtningar full |
+|---:|---:|---:|
+| 0 | 203884 | 29727 |
+| 116 | 197387 | 29552 |
+| 232 | 193255 | 29352 |
+| 348 | 192636 | 29145 |
+| 464 | 194175 | 28915 |
+| 696 | 201087 | 28661 |
+
+348 gav 5,52 % färre hämtningar vid 16 GB och 1,96 % färre med full budget. Under uppvärmning vid 16 GB ökade hämtningarna från 2972 till 3093. Simuleringen håller expertvalen fasta och mäter ingen tidsvinst. Kontrollera kostnaden i GPU-koden och testa på andra frågor innan beslut.
