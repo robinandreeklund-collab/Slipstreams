@@ -1041,3 +1041,22 @@ I sex av åtta olika förtydliganden ändrades bara en avslutande token utanför
 | 16-b | Alla | 32/40 | 345,6 | 670,8 | 709,2 | 86,3 | 15137 | 1769 / 5,91 |
 
 I båda ordningarna fick B sex ytterligare träffar på 20 frågor. De fyra omskrivningarna och de två tidigare missade förtydligandena återanvände 424–3512 token. För den första frågan ändrades tiden till synlig text med +6,3 ms vid 16 GB och −4,9 ms vid full budget. Åtta första frågor per rad är för få för att dra slutsatser om små skillnader. Behåll som tillval.
+
+### Långa gränsfall för tidigare kontrollpunkt
+
+`-Mode widebranch` och `-Mode widebranchauto` jämför fast och adaptiv MTP i motsatt ordning. B lägger till `M5_WIDE_BRANCH=1`. Båda använder `M5_WIDE_TAIL=1`, `M5_WIDE_EDIT=1`, `M5_GQ_CAP=1`, `M5_GQ_HALF=1` och `M5_EXTRA_LOAN=1`. 248/248 HTTP-anrop inklusive uppvärmning matchade för indata, första logiter, utdata-ID, svarskanaler, längd och stopp. Utkasten matchade också med fast MTP. [Mätvärden](measurements/m5-2026-12-21/codex-longtail/wide-branch-boundary.json).
+
+Fyra startlängder på 512, 4096, 8192 och 24000 hela token plus fem per start. Vid träff förkortas frågan, utökas till 256 hela token och sju till, eller redigeras igen efter en omläsning. En ändring i sista sparade token, ett tillägg på 264 token och en för kort sista GDP-del gav alla omläsning. Fyra av sju fall per startlängd fick träff i B. A läste om samtliga. Tider i ms per anrop på RTX 5090 med 32 svarstoken. Toppminne gäller hela serien. Urvalet 24k avser de fyra fallen med träff i B. Alla omfattar även missar och nya starter, utom uppvärmningen.
+
+| Profil | Urval | Träffar | Första data | Slut | Token/s | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---|
+| full-a | 24k träffar | 0/8 | 1431,3 | 1683,1 | 123,9 | 30058 | 6438 / 21,52 |
+| full-a | Alla | 0/60 | 747,3 | 983,6 | 132,3 | 30058 | 6438 / 21,52 |
+| full-b | 24k träffar | 8/8 | 155,2 | 379,5 | 147,3 | 30059 | 6438 / 21,52 |
+| full-b | Alla | 32/60 | 421,5 | 641,9 | 146,2 | 30059 | 6438 / 21,52 |
+| 16-a | 24k träffar | 0/8 | 2841,9 | 3264,7 | 73,6 | 15172 | 1769 / 5,91 |
+| 16-a | Alla | 0/60 | 1292,7 | 1701,9 | 76,3 | 15172 | 1769 / 5,91 |
+| 16-b | 24k träffar | 8/8 | 296,8 | 717,2 | 74,0 | 15172 | 1769 / 5,91 |
+| 16-b | Alla | 32/60 | 735,8 | 1145,3 | 76,2 | 15172 | 1769 / 5,91 |
+
+64 förväntade träffar och inga felaktiga träffar. Vid 16 GB lästes 24000 hela token i tre delar i referensen. Den tidigare kontrollpunkten fungerade även efter denna uppdelning. Måttet token/s gäller korta svar och varierar med MTP-läge. Behåll tillvalet och mät den samlade effekten vid större expertcache.
