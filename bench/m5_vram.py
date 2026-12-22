@@ -53,7 +53,10 @@ def tail_settings(env, flags, label, fixed=False, adaptive=False, edge=None, cha
         flags.extend(['--spec-fixed', '1'])
     if fixed or adaptive:
         flags.extend(['--copy-min', '0'])
-    if chat75 == 'tailfork':
+    if chat75 == 'taillayers':
+        if label.endswith('-b'):
+            flags.append('--fetch-layers')
+    elif chat75 == 'tailfork':
         if label.endswith('-b'):
             env['M5_TIME_FORKS'] = '1'
     elif chat75 == 'tailcost':
@@ -83,7 +86,7 @@ def check_windows(log, label, results, refs):
 
 def chat_cases(short, medium):
     cases = json.loads(tail_questions(short, medium).read_text(encoding='utf8'))
-    if medium in ('tailstage','tailpause','tailcost','tailfork'):
+    if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers'):
         cases = [(name, text) for name, text in cases if name in ('warm','prose','proseedit')]
         if len(cases) != 3:
             raise ValueError('Missing prose pair')
@@ -97,7 +100,8 @@ def run_tail(root, label, api, labels, fixed=False, adaptive=False, chat75=False
     if chat75: title = 'Chatt 75'
     if long75: title = 'Chatt 512'
     if medium: title = 'Chatt 100 ord'
-    if medium in ('tailstage','tailpause','tailcost','tailfork'): title = 'MTP till synlig text'
+    if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers'): title = 'MTP till synlig text'
+    if medium == 'taillayers': title = 'Expertcache per lager'
     if medium == 'tailfork': title = 'Experttid'
     if medium == 'tailcost': title = 'MTP historikkostnad'
     if medium == 'tailpause': title = 'MTP paus 64/16'
@@ -236,7 +240,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             if [r['case'] for r in results] != names:
                 raise ValueError('Missing or reordered case')
             flag = '--short-tail-75' if chat75 or long75 or medium or edge == 'tailswitch' else '--short-tail'
-            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork') else []):
+            if [f for f in arm['flags'] if f.startswith('--short-tail')] != ([flag] if label.endswith('-b') and medium not in ('tailpause','tailcost','tailfork','taillayers') else []):
                 raise ValueError('Unexpected tail flag')
             if medium=='tailcost' and arm['flags'].count('--mtp-full-cost') != int(label.endswith('-b')):
                 raise ValueError('Unexpected MTP history cost flag')
@@ -264,7 +268,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
-            if medium in ('tailstage','tailpause','tailcost','tailfork') and r['case']!='warm':
+            if medium in ('tailstage','tailpause','tailcost','tailfork','taillayers') and r['case']!='warm':
                 entries = re.findall(r'\[serve\] '+re.escape(r['id'])+r': visible-boundary ([^\r\n]+)',log)
                 if len(entries)!=1 or r['finish']!='stop' or r['first_visible'] is None:
                     raise ValueError('Expected exactly one visible boundary and a complete response')
@@ -274,6 +278,21 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
                     raise ValueError('Inconsistent counters at visible boundary')
                 out[-1].update(boundary=mid, rounds=e['rounds'], fetch_bytes=e['fetch']['fetch_bytes'],
                                visible_engine_ms=e['emitted'][mid['token']-1])
+            if medium == 'taillayers':
+                enabled = label.endswith('-b')
+                lines = re.findall(r'\[serve\] '+re.escape(r['id'])+r': fetch-layer ([^\r\n]+)',log)
+                if len(lines) != 29 * enabled or arm['flags'].count('--fetch-layers') != int(enabled):
+                    raise ValueError('Unexpected expert layer profiling state')
+                if enabled:
+                    layers = [{k:int(v) for k,v in re.findall(r'(\w+)=(\d+)',line)} for line in lines]
+                    if [x['layer'] for x in layers] != list(range(29)):
+                        raise ValueError('Missing or reordered expert layers')
+                    for key in ('card_fetches','card_miss_layers','card_choices'):
+                        if sum(x[key] for x in layers) != e['fetch'][key]:
+                            raise ValueError(f'Layer totals differ for {key}')
+                    if any(not x['card_miss_layers'] <= x['card_fetches'] <= x['card_choices'] for x in layers):
+                        raise ValueError('Inconsistent per-layer counts')
+                    out[-1]['layers'] = layers
             if medium == 'tailfork':
                 entries = re.findall(r'\[serve\] '+re.escape(r['id'])+r': fork-times ([^\r\n]+)',log)
                 if len(entries) != int(label.endswith('-b')):

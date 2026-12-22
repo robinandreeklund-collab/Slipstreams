@@ -495,3 +495,18 @@ Samma GPU-klocka som Qwen4 använder i k4_stamp. Per lager mäts intervallet run
 | 16 GB | 43120 | 62,9 % | 32,9 % | högst 32,8 % |
 
 Alla 28 lager per runda registrerades. Adaptiv MTP valde olika pauser mellan armarna vid 16 GB. Tidsskillnaden mellan A och B kan därför inte isolera mätkostnaden. Nästa mätning gäller fördelningen av cachemissar per lager.
+
+### Expertcache per lager
+
+`bench/m5_e2e_run.ps1 -Mode taillayers -Binary <sökväg>`. [12/12 exakta HTTP-signaturer](measurements/m5-2026-12-21/codex-longtail/layers.json) mot tailstage. A utan lagerräknare, B med `--fetch-layers`. För varje B-anrop stämde summan av hämtningar, lagerbesök med miss och expertval över alla 29 lager med respektive total. Medel per anrop för två prosasvar utan uppvärmning. RTX 5090 med två budgetar.
+
+| Profil | Räknare | Token/s | Första data ms | Synlig ms | Slut ms | Topp MiB | Platser / GB |
+|---|---|---:|---:|---:|---:|---:|---|
+| Full | Av | 190,2 | 509,3 | 5697 | 6247 | 30077 | 6438 / 21,52 |
+| Full | På | 191,3 | 517,4 | 5706 | 6206 | 30076 | 6438 / 21,52 |
+| 16 GB | Av | 98,2 | 972,3 | 10977 | 12084 | 15201 | 1769 / 5,91 |
+| 16 GB | På | 97,4 | 983,2 | 11168 | 12249 | 15308 | 1769 / 5,91 |
+
+Under generering med 16 GB hämtades 92,28 respektive 92,99 experter per utgående token. Med full budget var motsvarande tal 14,13 och 13,42. Vid 16 GB stod lager 0–5 för 21,1 % av expertvalen och 34,8 respektive 35,4 % av hämtningarna. Vid full budget var andelen hämtningar 29,0 % för båda frågorna. Flera token i samma runda kan dela en hämtning. Antalet hämtningar per expertval är alltså ingen ren missfrekvens.
+
+Alla lager delar samma utrymme. Hög trafik räcker inte för att motivera reserverade platser. Mät återanvändning efter utkastning och simulera en ändrad utkastningsregel mot samma följd av expertval innan GPU-koden ändras.
