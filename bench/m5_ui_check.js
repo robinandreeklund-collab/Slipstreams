@@ -27,6 +27,8 @@ vm.runInContext(section('function isMistral(', 'const store =') + '\n' +
   section('function configureReasoning(', '\nfieldsFromCfg();') + '\n' +
   section('function reasoningLimitNotice(', 'function thinkNode(') + '\n' +
   section('function messages()', 'async function send(') + '\n' +
+  section('const IMAGE_CAP =', 'function kindOf(') + '\n' +
+  section('function visionReady()', 'async function readImage(') + '\n' +
   section('function canContinue(', 'function syncContinueControl(') + '\n' +
   section('const NAMES =', '// tools/selfwork.py'), sandbox);
 assert.match(sandbox.reasoningLimitNotice(true).textContent, /new request and may change/);
@@ -87,6 +89,12 @@ sandbox.mcpServers.set('demo', {});
 assert.equal(sandbox.canContinue(previous), false);
 sandbox.mcpServers.clear();
 assert.equal(sandbox.canContinue(previous), true);
+sandbox.turns[0].images = [{size: 3, url: 'data:image/png;base64,AAAA'}];
+assert.equal(sandbox.canContinue(previous), false);
+sandbox.engine.info.vision = true;
+assert.equal(sandbox.canContinue(previous), true);
+delete sandbox.turns[0].images;
+delete sandbox.engine.info.vision;
 sandbox.root = {};
 assert.equal(sandbox.canContinue(previous), false);
 sandbox.root = null;

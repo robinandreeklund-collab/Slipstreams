@@ -11,9 +11,11 @@
 #include <mutex>
 #include <random>
 #include "mcp.h"
+#include "vision.h"
 
 // ---------------------------------------------------------------- shared between the two threads
 struct Job {
+    ImageRows images;
     int conn = -1; uint32_t gen = 0;
     std::vector<int> prompt; int max_tokens = 256;
     Samp sp{1.0f, 1.0f, 0, 0};                               // the API's defaults: temperature 1, no cut; temperature 0 = greedy
@@ -180,7 +182,7 @@ struct Net {
             for (size_t p = c.in.find("\r\n"); p < he; p = c.in.find("\r\n", p + 2)) {
                 if (he - p >= 17 && !_strnicmp(c.in.data() + p + 2, "content-length:", 15)) clen = (size_t)strtoull(c.in.data() + p + 17, nullptr, 10);
             }
-            if (clen > (8u << 20)) { drop(c); return; }
+            if (clen > ((ImageRows::enabled("q4") || ImageRows::enabled("m5") ? 18u : 8u) << 20)) { drop(c); return; }
             if (c.in.size() < he + 4 + clen) return;
             c.hit = std::chrono::steady_clock::now();
             const std::string line = c.in.substr(0, c.in.find("\r\n")), body = c.in.substr(he + 4, clen);

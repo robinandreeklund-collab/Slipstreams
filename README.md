@@ -181,6 +181,10 @@ Open [the local chat](http://127.0.0.1:8213/). Set `ENGINE_CTX` to `32800` befor
 
 See the [profiling notes](https://github.com/robinandreeklund-collab/Slipstreams/blob/codex/mistral-next/bench/m5_profiling.md), [cache settings](https://github.com/robinandreeklund-collab/Slipstreams/blob/codex/mistral-next/bench/m5_cache.md) and [end-to-end measurements](https://github.com/robinandreeklund-collab/Slipstreams/blob/codex/mistral-next/bench/m5_e2e.md).
 
+## Image input
+
+Qwen4-35B-A3B and Mistral 5 Nano now have an optional [local vision build and launcher](engine/VISION.md) for Windows. Attach PNG, JPEG or WebP images in the shared chat or use inline OpenAI-style `image_url` parts. This experimental path needs the original vision weights and one server slot. The ordinary text builds remain text-only.
+
 ## Build from source
 
 Builds and benchmark measurements in this document use Windows, Visual Studio 2022 C++ Build Tools, and CUDA 13.5. For source builds, start in a Visual Studio Developer PowerShell (with `cl.exe` available), at the repository root. Packing requires Python and NumPy. Mistral's packer and pack checker also require PyTorch. The Qwen trellis encoder requires the CUDA toolkit and GPU.

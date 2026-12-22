@@ -769,7 +769,7 @@ struct Server4 {
             }
         }
         const char *why = eos ? "stop" : limit ? "length" : nullptr;
-        if (why) { finish(r, why); if (ax.state && r.job->chat && r.job->conn >= 0) said = rp; if (slots[r.slot].run == rp) slots[r.slot].run.reset(); }
+        if (why) { finish(r, why); if (ax.state && r.job->chat && r.job->images.empty() && r.job->conn >= 0) said = rp; if (slots[r.slot].run == rp) slots[r.slot].run.reset(); }
         return why != nullptr;
     }
     void send() {
@@ -1261,7 +1261,19 @@ struct Server4 {
             std::shared_ptr<Job> j = *it; waiting.erase(it);
             if (j->cancelled) continue;
             const bool need = e.each < ctx && big(*j), others = e.each < ctx && !need && run + (slots[0].run ? 0 : 1) < Bmax;   // others: one of them is free, and the long slot is left for who needs it
-            const std::vector<int> &p = j->prompt; const bool whole = CH && (int)p.size() < ctx;
+            const std::vector<int> &p = j->prompt; const bool whole = CH && (int)p.size() < ctx && j->images.empty();
+#ifdef SLIPSTREAM_VISION
+            // Image prompts use the single-column path, without text-only drafts or snapshots.
+            if (Bmax == 1 && ImageRows::enabled("q4")) {
+                q4::Vision4Layout layout = {};
+                for (const auto &g : j->images.grids)
+                    layout.grid[layout.count++] = {g.start, g.h, g.w, g.offset};
+                if (layout.count) CK(cudaMemcpyToSymbolAsync(q4::visual_rows, j->images.rows.data(),
+                    j->images.rows.size()*sizeof(float), 0, cudaMemcpyHostToDevice, e.s));
+                CK(cudaMemcpyToSymbolAsync(q4::visual_layout, &layout, sizeof layout, 0, cudaMemcpyHostToDevice, e.s));
+                CK(cudaStreamSynchronize(e.s));
+            }
+#endif
             const Keep4 *from = nullptr;
             for (int i = 0; i < Bmax; ++i) {
                 if (slots[i].run || (need && i)) continue;
@@ -1523,7 +1535,9 @@ int main(int argc, char **argv) {
         for (const JVal &x : m->a) if (ChatQ4::role_of(x) == "assistant") { old = true; for (const char *f : {"reasoning_content", "reasoning"}) { const JVal *r = x.get(f); if (r && r->t != JVal::Null && !(r->t == JVal::Str && r->s.empty())) job.echo = true; } }
         if (old) habit = job.echo; else job.echo = habit;
         if (pt && pt->t == JVal::Bool && !pt->b) job.echo = false;
-        job.prompt = cq.ids; if (const JVal *tl = j.get("tools")) job.tools = *tl;
+        job.prompt = cq.ids;
+        if (!job.images.prepare(*m, job.prompt, true, sv.Bmax == 1, err)) return false;
+        if (const JVal *tl = j.get("tools")) job.tools = *tl;
         const int TO = sv.tok.encode("<think>")[0];
         job.prefix.push_back(TO); if (eff == "off") job.prefix.push_back(sv.TC);
         return true;
@@ -1548,6 +1562,7 @@ int main(int argc, char **argv) {
                  MODEL, tag.c_str(), q4::nH, q4::nL, q4::nV, sv.ctx, slots, sv.drafting || sv.mtping ? "true" : "false",
                  pr.name, pr.multiProcessorCount, pr.totalGlobalMem / 1073741824.0);
         net.info = b;
+        if (sv.Bmax == 1 && ImageRows::enabled("q4")) net.info.insert(net.info.size()-1, ",\"vision\":true");
     }
     if (!net.open(port)) { fprintf(stderr, "cannot listen on 127.0.0.1:%d (error %d)\n", port, WSAGetLastError()); return 1; }
     fprintf(stderr, "[serve] listening on http://127.0.0.1:%d/ (the interface) and /v1 (the API)\n", port);

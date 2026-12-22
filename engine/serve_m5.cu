@@ -476,7 +476,9 @@ struct Server5 {
         const auto emit = [&](int t) { return emit_token(turn, t); };
         if (lr) lr->refill.stop(e); e.reset();
         if (r.stamps) r.reset_done = clk::now();
-        if (spec) {
+        const bool image = !job->images.empty();
+        if (image && repeat_cache.enabled) repeat_cache.invalidate();
+        if (spec && !image) {
             e.spec_reset(); e.pick_c = C;
             const bool short_prompt = !lr || (int)job->prompt.size() < long_from;
             const bool profile_short = short_prompt && fetch_stats && getenv("M5_PROFILE") && !strcmp(getenv("M5_PROFILE"), "short");
@@ -714,7 +716,13 @@ struct Server5 {
                     e.sp_cxr, (double)e.sp_cxw / std::max(e.sp_cxr, 1LL), e.cpq[0], e.cpq[1], e.cpq[2], e.cpq[3]);
             fprintf(stderr, "[serve] %s: ms a round: drafter steps %.2f, screened head %.2f, window batch %.2f, window head %.2f, host pick %.2f, drafter rows %.2f, rest %.2f, all %.2f\n", job->id.c_str(), t[0] / R, t[1] / R, t[2] / R, t[3] / R, t[4] / R, t[5] / R, t[6] / R, t[7] / R);
         } else {
-            if (!read_long(job->prompt)) e.forward(job->prompt, "", false);   // --long-read (only without --spec)
+            if (image) {
+                // Visual prompts bypass token-only KV reuse and the text-only long reader.
+                e.visual = &job->images;
+                e.visual_row = [](const void *p, int pos) { return static_cast<const ImageRows *>(p)->m5_row(pos); };
+                e.forward(job->prompt, "", false);
+                e.visual = nullptr;
+            } else if (!read_long(job->prompt)) e.forward(job->prompt, "", false);   // --long-read (only without --spec)
             int t = draw_all(e.hlogits, sp, warm, (uint64_t)(e.n_seen + 1));
             while (emit(t)) {
                 if (lr) lr->refill.step(e);
@@ -1024,10 +1032,11 @@ int main(int argc, char **argv) {
         const JVal *m = j.get("messages");
         if (!m || m->t != JVal::Arr || m->a.empty()) { err = "messages must be a non-empty array"; return false; }
         static SegIds kept;                                  // the network thread alone comes here
-        ChatM5 cq(sv.tok); cq.kept = &kept; std::string eff;
+        ChatM5 cq(sv.tok); cq.allow_images = true; cq.kept = &kept; std::string eff;
         if (!cq.encode(*m, j.get("tools"), j.get("reasoning_effort"), j.get("response_format"), j.get("continue_final_message"), eff)) { err = cq.err; return false; }
         net.tokms = cq.tokms;
         job.prompt = cq.ids; job.prefix.assign(cq.ids.begin() + cq.prefix_at, cq.ids.end());
+        if (!job.images.prepare(*m, job.prompt, false, sv.slots == 1, err)) return false;
         if (const JVal *tl = j.get("tools")) job.tools = *tl;
         return true;
     };
@@ -1037,6 +1046,7 @@ int main(int argc, char **argv) {
         snprintf(b, sizeof b, "{\"model\":\"%s\",\"family\":\"mistral5\",\"format\":\"the release's own\",\"hidden\":%d,\"vocab\":%d,\"context\":%d,\"slots\":%d,\"drafter\":%s,"
                  "\"device\":\"%s\",\"multiprocessors\":%d,\"memory_gb\":%.1f}", MODEL, m5::nD, m5::nV, sv.ctx, sv.slots, sv.spec ? "true" : "false", pr.name, pr.multiProcessorCount, pr.totalGlobalMem / 1073741824.0);
         net.info = b;
+        if (sv.slots == 1 && ImageRows::enabled("m5")) net.info.insert(net.info.size()-1, ",\"vision\":true");
     }
     // Optional bundled chat. Only these three fixed assets are read, once at startup.
     if (const char *dir = getenv("M5_UI_DIR"); dir && *dir) {

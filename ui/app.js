@@ -112,7 +112,7 @@ function configureReasoning(info) {
   fieldsFromCfg();
 }
 fieldsFromCfg();
-for (const [id] of FIELDS) $(id).addEventListener("change", () => { fieldsToCfg(); fieldsFromCfg(); ctxDraw(); syncContinueControl(); });
+for (const [id] of FIELDS) $(id).addEventListener("change", () => { fieldsToCfg(); fieldsFromCfg(); drawFiles(); settleHint(); ctxDraw(); syncContinueControl(); });
 $("s-reset").addEventListener("click", () => {
   const { theme, stats } = cfg;                                   // neither is a decoding setting; both stay
   cfg = { ...DEFAULTS, theme, stats }; saveCfg(); fieldsFromCfg(); syncContinueControl();
@@ -133,7 +133,6 @@ $("theme").addEventListener("click", () => {
 });
 
 // ---------------------------------------------------------------- small helpers
-const api = (path) => (cfg.base || "") + path;
 const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (n, d = 0) => n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 let hintTimer = 0;
@@ -148,6 +147,8 @@ function used() {
   return 0;
 }
 function rest() {
+  const imageProblem = imageRequestProblem(true);
+  if (imageProblem) return imageProblem;
   const ctx = engine.info?.context, u = used();
   if (!ctx || !u || u / ctx < 0.85) return KEYS;          // under that, the bar in the header says it
   if (u >= ctx) return `The context of ${fmt(ctx)} tokens is full. The oldest exchange has to go.`;
@@ -274,7 +275,39 @@ let turns = store.load("slipstream.chat", []);                    // [{ role, co
 let live = null;                                                  // the turn being streamed
 let abort = null;
 
-const saveChat = () => store.save("slipstream.chat", turns.slice(-200));
+// Keep the existing small text history in localStorage, and keep large image payloads in IndexedDB.
+// The image IDs in the history let us detect a missing attachment after a reload.
+let storedImages = {};
+let imageWrites = Promise.resolve();
+let chatReady = !turns.some(t => t.images?.length);
+function saveChat() {
+  const snapshot = turns.slice(-200);
+  const images = Object.fromEntries(snapshot.flatMap(t => t.images || []).filter(i => i.url).map(i => [i.id, i.url]));
+  const text = snapshot.map(t => t.images?.length ? { ...t, images: t.images.map(({ url, ...image }) => image) } : t);
+  try { localStorage.setItem("slipstream.chat", JSON.stringify(text)); }
+  catch {
+    flash("The browser could not save this conversation.");
+    return imageWrites;
+  }
+  imageWrites = imageWrites.then(async () => {
+    if (Object.keys(images).length === Object.keys(storedImages).length &&
+        Object.keys(images).every(id => images[id] === storedImages[id])) return;
+    try {
+      await idb.set("chatImages", images);
+      storedImages = images;
+    } catch { flash("The browser could not save the image attachments for reload."); }
+  });
+  return imageWrites;
+}
+async function restoreChatImages() {
+  if (chatReady) return;
+  try { storedImages = await idb.get("chatImages") || {}; } catch { /* missing attachments are shown in the chat */ }
+  for (const turn of turns) for (const image of turn.images || []) {
+    const url = storedImages[image.id];
+    if (imageDataUrl(url)) image.url = url;
+  }
+  chatReady = true;
+}
 function setEmpty() { document.body.dataset.empty = turns.length ? "0" : "1"; }
 
 function pinned() { return window.innerHeight + window.scrollY >= document.body.scrollHeight - 90; }
@@ -348,11 +381,31 @@ function reasoningLimitNotice(canResume = false) {
   if (canResume) note.textContent += " Continue sends a new request and may change the answer.";
   return note;
 }
+function imagePreview(image) {
+  const img = document.createElement("img");
+  img.alt = image.name;
+  img.className = "image-preview";
+  img.src = image.url;
+  return img;
+}
 function drawTurn(turn, index) {
   if (turn.role === "tool") return toolNode(turn);
   const node = document.createElement("article");
   node.className = "turn " + (turn.role === "user" ? "me" : "it");
   if (turn.role === "user") {
+    if (turn.images?.length) {
+      const strip = document.createElement("div");
+      strip.className = "sent-images";
+      for (const image of turn.images) {
+        const card = document.createElement("figure");
+        if (imageDataUrl(image.url)) card.append(imagePreview(image));
+        const name = document.createElement("figcaption");
+        name.textContent = image.url ? image.name : image.name + " (image unavailable)";
+        card.append(name);
+        strip.append(card);
+      }
+      node.append(strip);
+    }
     if (turn.files?.length) {
       const strip = document.createElement("div");
       strip.className = "sent-files";
@@ -408,7 +461,7 @@ function redraw() {
 }
 function canContinue(turn) {
   return !live && !sw.busy && engine.up && engine.base === cfg.base && folderReady && !root && !mcpServers.size && turns[turns.length - 1] === turn
-    && matchingReasoningSource(turn, engine.info, engine.model, cfg.base);
+    && !imageRequestProblem(false) && matchingReasoningSource(turn, engine.info, engine.model, cfg.base);
 }
 function syncContinueControl() {
   const turn = turns[turns.length - 1];
@@ -428,6 +481,8 @@ el.thread.addEventListener("click", (ev) => {
   }
   if (!ev.target.closest("[data-again]")) return;
   if (!last || last.role !== "assistant" || live) return;
+  const imageProblem = imageRequestProblem(false);
+  if (imageProblem) return flash(imageProblem);
   turns.pop(); redraw(); saveChat(); ctxDraw(); send(null);
 });
 
@@ -452,7 +507,7 @@ async function probe(byHand) {
     engine.base = checkedBase;
     configureReasoning(engine.info);
     engine.up = true; probeWait = 2000;
-    syncContinueControl();
+    drawFiles(); syncContinueControl();
     el.status.dataset.state = "up";
     el.statusText.innerHTML = describe(true);
     el.helloP.innerHTML = describe(false);
@@ -463,7 +518,7 @@ async function probe(byHand) {
     selfLook();
   } catch {
     engine.up = false;
-    syncContinueControl();
+    drawFiles(); syncContinueControl(); settleHint();
     el.status.dataset.state = "down";
     el.statusText.textContent = "no engine";
     const where = cfg.base || location.origin;
@@ -491,6 +546,7 @@ function describe(short) {
   if (i.format) parts.push(`weights <span class="num">${esc(i.format)}</span>`);
   if (i.layers && i.hidden) parts.push(`<span class="num">${fmt(i.layers)}</span> layers of <span class="num">${fmt(i.hidden)}</span>`);
   if (i.context) parts.push(`<span class="num">${fmt(i.context)}</span> tokens of context`);
+  if (i.vision === true) parts.push("image input available");
   if (i.slots) parts.push(`<span class="num">${fmt(i.slots)}</span> slot${i.slots == 1 ? "" : "s"}`);
   // serve_q4.cu reports whether a drafter is loaded. It matters to a reader because it is the difference
   // between two rates on the same model, and it is safe to say out loud because the proposals are verified
@@ -598,7 +654,8 @@ el.modelMenu.addEventListener("click", async (e) => {
   const m = sw.models.find((x) => x.id === id);
 
   sw.busy = true; sw.error = null; sw.since = Date.now();
-  syncContinueControl();
+  engine.up = false;
+  drawFiles(); syncContinueControl(); settleHint();
   clearTimeout(probeTimer);                                  // the engine is about to go away on purpose
   el.status.dataset.state = "wait";
   el.statusText.textContent = "switching";
@@ -664,29 +721,34 @@ function ctxNow(withPending = true) {
   // jumping at the end. The count is the engine's own: one frame is one token.
   const flying = live ? live.frames : 0;
   if (withPending) for (const f of pending) chars += f.text.length;
-  return { n: base + flying + Math.ceil(chars / perTok), exact: chars === 0 && counted >= 0 && !pending.length };
+  const uncountedImages = turns.slice(counted + 1).some(t => t.images?.length) ||
+    (withPending && pending.some(f => f.kind === "image"));
+  return { n: base + flying + Math.ceil(chars / perTok), uncountedImages,
+    exact: !uncountedImages && chars === 0 && counted >= 0 && !pending.length };
 }
 function ctxLimit() { return engine.info?.context || 0; }
 
 function ctxDraw() {
   const lim = ctxLimit();
   if (!lim) { el.ctx.hidden = true; return; }
-  const { n, exact } = ctxNow(), reply = Math.max(1, Math.round(cfg.max_tokens));
+  const { n, exact, uncountedImages } = ctxNow(), reply = Math.max(1, Math.round(cfg.max_tokens));
   const share = Math.min(100, (n / lim) * 100);
   el.ctx.hidden = false;
   el.ctxFill.style.width = share.toFixed(1) + "%";
-  el.ctxNum.textContent = `${fmt(n)} / ${fmt(lim)}`;
+  el.ctxNum.textContent = `${fmt(n)}${uncountedImages ? "+" : ""} / ${fmt(lim)}`;
   el.ctx.dataset.level = n + reply > lim ? "full" : share > 70 ? "high" : "ok";
   const about = exact ? "" : "about ";
   el.ctx.title = n + reply > lim
     ? `The conversation is ${about}${fmt(n)} tokens of ${fmt(lim)}, and the reply limit is ${fmt(reply)} on top of that. The engine will cut the reply short to fit.`
     : `The conversation is ${about}${fmt(n)} tokens of ${fmt(lim)}, leaving room for ${fmt(lim - n)}.`;
+  if (uncountedImages) el.ctx.title = `About ${fmt(n)} of ${fmt(lim)} tokens, plus the new images the engine has yet to count.`;
 }
 
 function ctxTell() {
   const lim = ctxLimit();
   if (!lim) return flash("The engine has not said how big its context is.");
-  const { n, exact } = ctxNow(), reply = Math.max(1, Math.round(cfg.max_tokens));
+  const { n, exact, uncountedImages } = ctxNow(), reply = Math.max(1, Math.round(cfg.max_tokens));
+  if (uncountedImages) return flash(`About ${fmt(n)} of ${fmt(lim)} tokens, plus the new images the engine has yet to count.`);
   const left = lim - n, about = exact ? "" : "about ";
   if (left <= 0) return flash(`The conversation alone is ${about}${fmt(n)} tokens, past the ${fmt(lim)} this model has. The oldest exchange has to go.`);
   if (n + reply > lim) return flash(`${fmt(n)} of ${fmt(lim)} used${exact ? "" : ", roughly"}, so a reply has ${fmt(left)} tokens, not the ${fmt(reply)} you asked for.`);
@@ -700,55 +762,125 @@ el.ctx.addEventListener("click", ctxTell);
 // pages fill it, so every chip carries its cost and a file too large is cut on purpose, in the open, rather
 // than quietly dropped off the end of a prompt.
 //
-// Two kinds are kept but not read: images, because no model on this machine can see, and anything whose text
-// this page cannot extract. Their names still go into the prompt, with a line saying they were not read, so
-// that the model answers "I cannot see it" instead of inventing what is in it.
+// Image input is available only when the connected engine explicitly advertises vision.
+// The server counts images over the full request, including the conversation history.
 const TEXTY = /\.(txt|md|markdown|rst|log|csv|tsv|json|ya?ml|toml|ini|cfg|conf|env|sql|html?|css|jsx?|tsx?|py|rb|go|rs|java|kt|swift|c|h|cc|cpp|hpp|cu|cuh|cs|sh|bat|ps1|lua|r|m|pl|php|vue|svelte|gitignore|dockerfile|makefile)$/i;
-const SEEABLE = /^image\//;
+const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|tiff?|svg|avif|heic|heif|ico)$/i;
+const IMAGE_MIME = /^image\/(png|jpeg|webp)$/;
 const READ_CAP = 8 << 20;                                         // past this a file is not a document
+const IMAGE_CAP = 4 << 20;
+const IMAGE_TOTAL_CAP = 12 << 20;
+const IMAGE_COUNT_CAP = 4;
 
 let pending = [];                                                 // what will go with the next message
+let fileReads = 0;
+let fileQueue = Promise.resolve();
 
 function kindOf(file) {
-  if (SEEABLE.test(file.type || "")) return "image";
+  if ((file.type || "").startsWith("image/") || IMAGE_EXT.test(file.name)) return "image";
   if (file.size > READ_CAP) return "other";
   if (TEXTY.test(file.name) || (file.type || "").startsWith("text/") || file.type === "application/json") return "text";
   return "other";
 }
 function fileTokens(f) { return f.text ? Math.ceil(f.text.length / perTok) : 0; }
-
-async function addFiles(list) {
-  for (const file of list) {
-    if (pending.length >= 12) { flash("Twelve files is already more than the window holds."); break; }
-    const kind = kindOf(file);
-    const f = { name: file.name, size: file.size, kind, text: "" };
-    if (kind === "text") {
-      try { f.text = await file.text(); }
-      catch { f.kind = "other"; }
-    }
-    pending.push(f);
+function visionReady() {
+  return engine.up && engine.base === cfg.base && !sw.busy && engine.info?.vision === true;
+}
+function imageDataUrl(url) { return typeof url === "string" && /^data:image\/(png|jpeg|webp);base64,/.test(url); }
+function chatImages() { return turns.flatMap(t => t.images || []); }
+function requestImages(withPending) {
+  return [...chatImages(), ...(withPending ? pending.filter(f => f.kind === "image") : [])];
+}
+function imageLimitProblem(images) {
+  if (images.length > IMAGE_COUNT_CAP) return "A request can carry up to four images, including chat history. Start a new conversation or remove a draft image.";
+  if (images.some(i => i.size > IMAGE_CAP)) return "Each image must be 4 MiB or smaller.";
+  if (images.reduce((n, i) => n + i.size, 0) > IMAGE_TOTAL_CAP) return "Images can total at most 12 MiB, including chat history.";
+  return "";
+}
+function imageRequestProblem(withPending) {
+  const images = requestImages(withPending);
+  if (!images.length) return "";
+  if (images.some(i => !imageDataUrl(i.url))) return "A saved image is unavailable. Start a new conversation to send another message.";
+  if (!visionReady()) return chatImages().length
+    ? "This conversation contains images. Switch to a vision-enabled model or start a new conversation."
+    : "Image input is unavailable on the current engine. Switch to a vision-enabled model or remove the draft images.";
+  return imageLimitProblem(images);
+}
+async function readImage(file) {
+  // Determine the actual image format from its signature. Files dropped from the desktop may have no MIME type.
+  const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  let mime = "";
+  if ([137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => bytes[i] === n)) mime = "image/png";
+  else if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) mime = "image/jpeg";
+  else if (String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" && String.fromCharCode(...bytes.slice(8, 12)) === "WEBP") mime = "image/webp";
+  if (!mime || (IMAGE_MIME.test(file.type) && file.type !== mime)) throw Error("Choose a valid PNG, JPEG or WebP image.");
+  const blob = new Blob([file], { type: mime });
+  if (typeof createImageBitmap === "function") {
+    const bitmap = await createImageBitmap(blob).catch(() => { throw Error("The browser could not decode this image."); });
+    bitmap.close();
   }
+  return new Promise((ok, no) => {
+    const reader = new FileReader();
+    reader.onload = () => ok(reader.result);
+    reader.onerror = () => no(Error("The browser could not read this image."));
+    reader.readAsDataURL(blob);
+  });
+}
+function addFiles(list) {
+  const files = [...list];
+  if (!chatReady || !files.length) return Promise.resolve();
+  fileReads++;
   drawFiles();
-  ctxDraw();
+  fileQueue = fileQueue.then(async () => {
+    const problems = [];
+    for (const file of files) {
+      if (pending.length >= 12) { problems.push("Twelve files is already more than the window holds."); break; }
+      const kind = kindOf(file);
+      const f = { name: file.name, size: file.size, kind, text: "" };
+      if (kind === "image") {
+        if (!visionReady()) { problems.push("The current engine does not advertise image input."); continue; }
+        const limit = imageLimitProblem([...requestImages(true), f]);
+        if (limit) { problems.push(limit); continue; }
+        try {
+          f.url = await readImage(file);
+          f.id = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, "0")).join("");
+        } catch (error) { problems.push(`${file.name} - ${error.message}`); continue; }
+      } else if (kind === "text") {
+        try { f.text = await file.text(); }
+        catch { f.kind = "other"; }
+      }
+      pending.push(f);
+    }
+    fileReads--;
+    drawFiles(); ctxDraw();
+    if (problems.length) flash([...new Set(problems)].join(" "));
+    else settleHint();
+  });
+  return fileQueue;
 }
 
 function drawFiles() {
   el.files.replaceChildren();
   el.files.hidden = !pending.length;
+  const supported = visionReady();
+  el.attach.title = supported ? "Attach a document or image (PNG, JPEG or WebP)" : "Attach a document (image input unavailable)";
+  el.attach.setAttribute("aria-label", supported ? "Attach a document or image" : "Attach a document");
   if (!live) el.send.disabled = !canSend();                       // a file on its own is a message
   pending.forEach((f, i) => {
     const chip = document.createElement("div");
     const tok = fileTokens(f);
     const lim = ctxLimit();
     const tight = lim > 0 && tok > lim / 2;
-    chip.className = "file" + (f.kind !== "text" ? " blind" : tight ? " warn" : "");
-    const cost = f.kind === "image" ? "not read &#183; nothing here can see"
+    chip.className = "file" + (f.kind === "other" ? " blind" : tight || (f.kind === "image" && !supported) ? " warn" : "");
+    const cost = f.kind === "image" ? (supported ? `image &#183; ${fmt(f.size / 1024)} KiB` : "image input unavailable")
       : f.kind === "other" ? "not read &#183; no text taken from it"
       : `about ${fmt(tok)} tokens`;
     chip.innerHTML = `<span class="file-n"></span><span class="file-c">${cost}</span>`
       + `<button class="file-x" type="button" data-drop="${i}" aria-label="Remove this file">`
       + `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 5.5 9 9M14.5 5.5l-9 9"/></svg></button>`;
     chip.querySelector(".file-n").textContent = f.name;
+    chip.querySelector(".file-x").setAttribute("aria-label", "Remove " + f.name);
+    if (f.kind === "image") chip.prepend(imagePreview(f));
     el.files.append(chip);
   });
 }
@@ -756,24 +888,28 @@ el.files.addEventListener("click", (ev) => {
   const b = ev.target.closest("[data-drop]");
   if (!b) return;
   pending.splice(Number(b.dataset.drop), 1);
-  drawFiles(); ctxDraw();
+  drawFiles(); ctxDraw(); settleHint();
 });
 
 // What the engine actually receives, and what the page will show was sent. Trimming happens here, once,
 // against the room genuinely left after the conversation and the reply limit.
 function composeUser(text) {
-  if (!pending.length) return { content: text, files: null };
+  if (!pending.length) return { content: text, files: null, images: [] };
   const lim = ctxLimit();
   const reply = Math.max(1, Math.round(cfg.max_tokens));
   const here = ctxNow(false).n;                                   // the conversation and what was typed, not the files
   let room = lim ? Math.max(0, lim - here - reply) : Infinity;
 
-  const parts = [text], shown = [];
+  const parts = [text], shown = [], images = [];
   for (const f of pending) {
+    if (f.kind === "image") {
+      const { id, name, size, url } = f;
+      images.push({ id, name, size, url });
+      continue;
+    }
     if (f.kind !== "text") {
-      const why = f.kind === "image" ? "an image, which this model cannot see" : "its text could not be read here";
-      parts.push(`[attached: ${f.name} \u2014 ${why}]`);
-      shown.push({ name: f.name, note: f.kind === "image" ? "not seen" : "not read" });
+      parts.push(`[attached: ${f.name} \u2014 its text could not be read here]`);
+      shown.push({ name: f.name, note: "not read" });
       continue;
     }
     const want = fileTokens(f);
@@ -790,7 +926,7 @@ function composeUser(text) {
     }
     shown.push({ name: f.name, note });
   }
-  return { content: parts.filter(Boolean).join("\n\n"), files: shown };
+  return { content: parts.filter(Boolean).join("\n\n"), files: shown.length ? shown : null, images };
 }
 
 // Attaching: the button, a drop anywhere on the page, and a paste.
@@ -841,8 +977,13 @@ const idb = {
     r.onupgradeneeded = () => r.result.createObjectStore("h");
     r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
   }),
-  async get(k) { const db = await idb.open(); return new Promise((ok, no) => { const q = db.transaction("h").objectStore("h").get(k); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); }); },
-  async set(k, v) { const db = await idb.open(); return new Promise((ok, no) => { const q = db.transaction("h", "readwrite").objectStore("h").put(v, k); q.onsuccess = () => ok(); q.onerror = () => no(q.error); }); },
+  async get(k) { const db = await idb.open(); return new Promise((ok, no) => { const q = db.transaction("h").objectStore("h").get(k); q.onsuccess = () => { db.close(); ok(q.result); }; q.onerror = () => { db.close(); no(q.error); }; }); },
+  async set(k, v) { const db = await idb.open(); return new Promise((ok, no) => {
+    const tx = db.transaction("h", "readwrite");
+    tx.objectStore("h").put(v, k);
+    tx.oncomplete = () => { db.close(); ok(); };
+    tx.onabort = () => { db.close(); no(tx.error); };
+  }); },
 };
 
 async function folderRemember() { try { await idb.set("folder", root); } catch { /* no memory: pick it again next time */ } }
@@ -1346,7 +1487,11 @@ function messages() {
   const out = cfg.system.trim() ? [{ role: "system", content: cfg.system.trim() }] : [];
   for (const t of turns) {
     if (t.role === "tool") { out.push({ role: "tool", tool_call_id: t.tool_call_id, name: t.name, content: t.content }); continue; }
-    const m = { role: t.role, content: t.content };
+    const content = t.role === "user" && t.images?.length
+      ? [...(t.content ? [{ type: "text", text: t.content }] : []),
+        ...t.images.map(image => ({ type: "image_url", image_url: { url: image.url } }))]
+      : t.content;
+    const m = { role: t.role, content };
     if (t.tool_calls) m.tool_calls = t.tool_calls.map((c) => ({ id: c.id, type: "function", function: c.function }));
     out.push(m);
   }
@@ -1373,12 +1518,17 @@ function body(continuing = null) {
 }
 
 async function send(text, round = 0, continuing = null) {
-  if (live || (continuing && (text != null || !canContinue(continuing)))) return;
+  if (!chatReady || live || (continuing && (text != null || !canContinue(continuing)))) return;
+  if (text != null && fileReads) return flash("Wait for the attachments to finish reading.");
+  const imageProblem = imageRequestProblem(text != null);
+  if (imageProblem) return flash(imageProblem);
+  let saved = Promise.resolve();
   if (text != null) {
-    const { content, files } = composeUser(text);
-    turns.push({ role: "user", content, said: files ? text : undefined, files: files || undefined });
+    const { content, files, images } = composeUser(text);
+    turns.push({ role: "user", content, said: files || images.length ? text : undefined,
+      files: files || undefined, images: images.length ? images : undefined });
     pending = []; drawFiles();
-    saveChat();
+    saved = saveChat();
   }
   setEmpty();
 
@@ -1455,7 +1605,8 @@ async function send(text, round = 0, continuing = null) {
   let streamDone = false;
   let failure = null;
   try {
-    const res = await fetch(api("/v1/chat/completions"), {
+    await saved;
+    const res = await fetch((base || "") + "/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
@@ -1549,7 +1700,7 @@ async function send(text, round = 0, continuing = null) {
     why: live.why === "stop" ? null : live.why,
     off: live.off,
   };
-  if (live.usage?.prompt_tokens > 0 && live.sentChars > 0) {       // teach the meter this tokenizer
+  if (!chatImages().length && live.usage?.prompt_tokens > 0 && live.sentChars > 0) {       // teach the meter this tokenizer
     const r = live.sentChars / live.usage.prompt_tokens;
     if (r >= 2 && r <= 8) perTok = r;                              // outside that, something else is wrong
   }
@@ -1646,7 +1797,11 @@ function failureNode(err) {
         redraw(); saveChat(); send(null);
       } else {
         const last = turns[turns.length - 1];
-        if (last?.role === "user") { el.input.value = last.content; turns.pop(); grow(); }
+        if (last?.role === "user") {
+          el.input.value = last.content;
+          pending = [...(last.images || []).map(image => ({ ...image, kind: "image", text: "" })), ...pending];
+          turns.pop(); grow(); drawFiles();
+        }
         redraw(); saveChat(); el.input.focus();
       }
     });
@@ -1755,7 +1910,7 @@ function grow() {
   el.input.style.height = "auto";
   el.input.style.height = el.input.scrollHeight + "px";
 }
-const canSend = () => !!el.input.value.trim() || pending.length > 0;
+const canSend = () => chatReady && !fileReads && (!!el.input.value.trim() || pending.length > 0);
 el.input.addEventListener("input", () => { grow(); if (!live) el.send.disabled = !canSend(); ctxDraw(); });
 el.input.addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); el.form.requestSubmit(); }
@@ -1765,12 +1920,15 @@ el.form.addEventListener("submit", (ev) => {
   if (live) { abort?.abort(); return; }
   const text = el.input.value.trim();
   if (!canSend()) return;
+  const imageProblem = imageRequestProblem(true);
+  if (imageProblem) return flash(imageProblem);
   el.input.value = ""; grow(); el.send.disabled = true;
   send(text);
 });
 $("new-chat").addEventListener("click", () => {
+  if (!chatReady) return;
   if (live) abort?.abort();
-  turns = []; saveChat(); redraw(); settleHint(); ctxDraw(); el.input.focus();
+  turns = []; saveChat(); redraw(); drawFiles(); settleHint(); ctxDraw(); el.input.focus();
   flash("A new conversation. The engine keeps nothing of the old one.");
 });
 document.addEventListener("keydown", (ev) => {
@@ -1779,7 +1937,8 @@ document.addEventListener("keydown", (ev) => {
 });
 
 // ---------------------------------------------------------------- start
-redraw();
+await restoreChatImages();
+redraw(); drawFiles();
 toBottom(true);
 el.send.disabled = true;
 grow();

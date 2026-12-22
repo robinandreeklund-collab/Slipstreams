@@ -3426,6 +3426,8 @@ struct Engine {
     // A two-client decode step shares the expert and dense layers. Recurrence
     // and attention operate on separate states, never on a causal two-token prefix.
     struct PairRows { Block *blocks[2]; int pos[2]; };
+    const void *visual = nullptr;
+    const float *(*visual_row)(const void *, int) = nullptr;
     void step_batch(const int *ids, int P, bool all_logits, bool want, PairRows *pair = nullptr) {
         if (pair) {
             if (P != 2 || ctx > aTOPK || snapping) die("invalid paired batch");
@@ -3434,6 +3436,9 @@ struct Engine {
         const int pos = n_seen; if (timing && pos == 0) tlast = std::chrono::steady_clock::now();
         for (int p = 0; p < P; ++p) {
             if (ids[p] < 0 || ids[p] >= nV) die("token id %d is outside the vocabulary of %d", ids[p], nV);
+            if (visual) if (const float *v = visual_row(visual, pos+p)) {
+                memcpy(hemb + (size_t)p*nD, v, nD*sizeof(float)); continue;
+            }
             for (int i = 0; i < nD; ++i) hemb[(size_t)p * nD + i] = bitsf((uint32_t)emb[(size_t)ids[p] * nD + i] << 16);
         }
         k_embed_b<<<grid((size_t)P * nD), BT, 0, sm>>>(demb, st, dpos, pos, P);
@@ -3486,7 +3491,9 @@ struct Engine {
         if (n_seen >= ctx) die("the context of %d tokens is full", ctx);
         const int pos = n_seen; char name[64]; if (timing && pos == 0) tlast = std::chrono::steady_clock::now();
         wflush();
-        for (int i = 0; i < nD; ++i) hemb[i] = bitsf((uint32_t)emb[(size_t)id * nD + i] << 16);
+        const float *vision = visual ? visual_row(visual, pos) : nullptr;
+        if (vision) memcpy(hemb, vision, nD*sizeof(float));
+        else for (int i = 0; i < nD; ++i) hemb[i] = bitsf((uint32_t)emb[(size_t)id * nD + i] << 16);
         k_embed<<<grid(nD), BT, 0, sm>>>(demb, st, dpos, pos);
         dumps.host("emb", hemb, nD); wt[1] = now_s();
         have_mask = false;

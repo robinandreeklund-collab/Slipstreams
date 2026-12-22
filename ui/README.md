@@ -134,7 +134,7 @@ ask again -- or, when one message is too long by itself, to take it back into th
 
 **One conversation.** No sidebar of saved chats: this ships with a local engine that remembers nothing between
 requests, and a list of conversations would promise storage that is not there. The current conversation is kept
-in `localStorage` so a reload does not lose it, and *new* clears it.
+in `localStorage`, with image data in IndexedDB, so a reload restores the conversation. *New* clears it.
 
 **The palette and the type are the project's**, as on the site: cool near-neutrals, one teal accent, IBM Plex if
 it is installed and the system face otherwise. Light and dark both built, following the system unless told
@@ -150,9 +150,12 @@ never told a file was involved. What the page owes in return is honesty about th
 - A file too large is **cut on purpose**, against the room genuinely left after the conversation and the reply
   limit, and the chip afterwards reads *first 2,746 of 25,000 tokens*. A prompt silently missing its last two
   thirds is worse than one that says where it stops.
-- Images, and anything whose text cannot be read here, are kept but not read. Their names go into the prompt
-  with a line saying they were not read, so the model answers that it cannot see rather than inventing what is
-  in it. No model on this machine can see.
+- When the engine reports `"vision": true` in `/v1/info`, attach PNG, JPEG or WebP images using the paperclip,
+  drag-and-drop or paste. The page shows previews and sends the original image bytes as OpenAI-style
+  `image_url` data URLs. Each request can contain up to four images, including history, of at most 4 MiB each
+  and 12 MiB combined. The engine counts their context tokens. If vision is unavailable, the page asks you
+  to switch engines or remove image attachments from the draft. Earlier sent images stay in the conversation.
+- Other files whose text cannot be read here are named in the prompt with a note that they could not be read.
 - The header bar is the same arithmetic made visible: exact where the engine has counted, estimated only for
   what has been typed since, and the characters-per-token ratio behind that estimate is calibrated against the
   engine's own `prompt_tokens` rather than guessed at. It fills while an answer arrives, because the answer

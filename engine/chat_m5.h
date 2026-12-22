@@ -54,7 +54,8 @@ struct ChatM5 {
 
     // ---- the request as the library reads it ------------------------------------------------------------------------
     enum Role { System, User, Assistant, Tool };
-    struct Part { bool think = false, closed = true; std::string text; };
+    bool allow_images = false;
+    struct Part { bool think = false, closed = true; std::string text; bool image = false; };
     struct CallIn { std::string id, name, args; };                             // args: the JSON text that goes into the prompt
     struct Msg { Role role = User; int kind = 0; std::string text; std::vector<Part> parts; std::vector<CallIn> calls; bool prefix = false; std::string call_id; };   // kind: 0 no content, 1 a string, 2 parts
 
@@ -166,6 +167,7 @@ struct ChatM5 {
                 part.think = true; part.text = x->s;
                 if (p.has("closed") && !lax_bool(*p.get("closed"), part.closed)) return fail("a thinking part's closed must be true or false");
             }
+            else if (ty->s == "image_url" && allow_images && m.role == User) part.image = true;
             else if (ty->s == "image" || ty->s == "image_url" || ty->s == "input_audio" || ty->s == "audio_url") return fail("images and audio are not supported yet");
             else return fail("unsupported content part type: " + ty->s);
             m.parts.push_back(part);
@@ -282,7 +284,7 @@ struct ChatM5 {
             const Msg &m = *g[i]; bool sep = !cur.empty();
             if (m.kind == 1) { if (m.text.empty()) continue; if (sep) cur += "\n\n"; cur += m.text; }
             else if (m.kind == 2) for (const Part &p : m.parts) {
-                if (p.think) { if (!cur.empty()) { Part t; t.text.swap(cur); all.push_back(std::move(t)); } all.push_back(p); continue; }
+                if (p.think || p.image) { if (!cur.empty()) { Part t; t.text.swap(cur); all.push_back(std::move(t)); } all.push_back(p); continue; }
                 if (p.text.empty()) continue;
                 if (!cur.empty() && sep) cur += "\n\n";
                 cur += p.text; sep = false;
@@ -369,7 +371,10 @@ struct ChatM5 {
             else if (m.role == Tool) { ctl(RESULTS); dt(m.text); ctl(RESULTS_E); }
             else if (m.role == User) {
                 if (i == first_user) { if (!tools_json.empty()) { ctl(TOOLS); dt(tools_json); ctl(TOOLS_E); } ctl(SET); dt(settings); ctl(SET_E); }
-                ctl(INST); dt(m.text); ctl(INST_E);
+                ctl(INST);
+                if (m.kind == 2) { for (const Part &p : m.parts) { if (p.image) ctl(10); else dt(p.text); } }
+                else dt(m.text);
+                ctl(INST_E);
             } else {
                 if (m.prefix) prefix_at = ids.size();
                 if (m.kind == 1) { size_t n = m.text.size(); if (m.prefix) while (n && m.text[n - 1] == ' ') --n; dt(m.text.substr(0, n)); }   // only the spaces at the end of what is continued go
