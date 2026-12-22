@@ -1354,3 +1354,32 @@ två ordningar, adaptiv / fast, med standardräknare för experttrafik.
 Fast läge vann i båda ordningarna efter 32k men provet omfattar bara 64
 genererade token per svar. Kontrollera 384 token och fler indata innan
 en automatisk växling övervägs. Behåll adaptiv styrning som standard.
+
+### Håller vinsten efter 384 token?
+
+Kör `-Mode vram` med `-VramVariant matchedOne384` och `matchedOne384Reverse`
+utan fönsterprofilering. Jämför med
+`python -I bench/m5_one_compare.py KATALOG_A KATALOG_B`. Samma server,
+expertkapacitet, 32 800 positioner och GPU i båda körordningarna. Den
+alternativa 32k-frågan är de första 32 368 token ur L64. L16 har 15 984
+token. Alla långa svar nådde gränsen 384. De tre korta fallen kördes med
+512 token. Alla 56 HTTP-anrop inklusive uppvärmning matchade mellan
+varianterna och båda ordningarna. Topparna på RTX 5090 var 30 248 och
+15 363 MiB. Tabellen visar medelvärden för adaptiv / fast, där fast
+även stänger av kopiering. Hastighet anges i motortoken/s och tider i ms.
+
+| Budget | Fall | Hela avkodningen | Sista 320 | Första text | Hela anropet |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Full | 16k | 130,3 / 138,8 | 137,9 / 147,2 | 983 / 964 | 3929 / 3725 |
+| Full | 32k | 132,8 / 134,4 | 139,1 / 139,6 | 1878 / 1890 | 4762 / 4740 |
+| Full | 32k alt | 212,4 / 160,6 | 232,1 / 171,2 | 1887 / 1887 | 3720 / 4271 |
+| 16 GB | 16k | 76,9 / 83,5 | 79,3 / 87,2 | 1853 / 1861 | 6831 / 6448 |
+| 16 GB | 32k | 81,8 / 84,2 | 84,4 / 86,4 | 3029 / 3030 | 7714 / 7575 |
+| 16 GB | 32k alt | 87,7 / 85,1 | 89,9 / 86,0 | 3080 / 3080 | 7452 / 7581 |
+
+På full budget gav adaptiv styrning 185,4 respektive 239,3 token/s på
+32k alt, med 38 respektive 93 kopieringsrundor. Fast läge gav 161,2 och
+160,1. Vid 16 GB och 16k pausade utkastaren 128 rundor i båda adaptiva
+körningarna. Flera faktorer varierar samtidigt. Behåll adaptiv styrning
+och testa en ändring som bevarar kopiering. Längden ensam räcker inte för
+att välja strategi.

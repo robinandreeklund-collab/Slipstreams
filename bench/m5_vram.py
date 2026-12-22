@@ -559,10 +559,21 @@ def settings(total,limit):
         env.update(M5_FIT_PIECES='2', M5_SELECT_MAX='16384')
     return env,['--soft-bits','--mix-group','--fetch-stats']
 
+def long_cases(variant):
+    return ('32k', '16k', '32k-alt') if variant.startswith('matchedone384') else ('32k',)
+
+
 def run(root,source,label,api,labels,variant='standard'):
     def ids(name):
         return [int(x) for x in (source.parent/'prompts'/(name+'.ids')).read_text().split(',') if x.strip()]
-    cases=[('warm',ids('conv'),32)]+[(k,ids(k),512) for k in ('conv','prose','struct')]+[('32k',ids('L32'),384 if variant.startswith('matchedloan384') else 64)]
+    cases=[('warm',ids('conv'),32)]+[(k,ids(k),512) for k in ('conv','prose','struct')]
+    prompts={'32k':ids('L32')}
+    if variant.startswith('matchedone384'):
+        prompts.update({'16k':ids('L16'), '32k-alt':ids('L64')[:len(prompts['32k'])]})
+        if len(prompts['32k-alt'])!=32368 or len(prompts['32k'])!=32368 or len(prompts['16k'])!=15984:
+            raise ValueError('Unexpected long prompt length')
+    length=384 if variant.startswith(('matchedloan384','matchedone384')) else 64
+    cases.extend((name,prompts[name],length) for name in long_cases(variant))
     if variant.endswith('reverse') or (variant=='standard' and label.endswith('-b')):
         cases[1:]=reversed(cases[1:])
     title='Fas 3/5 VRAM' if variant=='standard' else 'Fas 4/5 GDP 32k'
@@ -696,7 +707,10 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             else:
                 for r in results:
                     check_tail(r, r['case'], chat75 or fixed or baseline is not None, medium != 'bonusmix')
-        elif len(results)!=5 or {r['case'] for r in results}!={'warm','conv','prose','struct','32k'}: raise ValueError('Missing case')
+        else:
+            expected_cases={'warm','conv','prose','struct',*long_cases(variant)}
+            if len(results)!=len(expected_cases) or {r['case'] for r in results}!=expected_cases:
+                raise ValueError('Missing case')
         for r in results:
             e=events[r['id']]
             u=r['usage']
@@ -706,7 +720,7 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
             out.append(dict(arm=label,case=r['case'],limit=arm['limit'],peak=arm['peak'],experts=int(cache[1]),
                             cache_gb=float(cache[3]),tokens=u['completion_tokens'],speed=u['tokens_per_second'],
                             first=r['first'],wall=r['wall'],signature=sig))
-            if not tail and r['case']=='32k' and variant.startswith('matchedloan384'):
+            if not tail and r['case'] in long_cases(variant) and variant.startswith(('matchedloan384','matchedone384')):
                 t=e['emitted']
                 if len(t)!=384 or t!=sorted(t) or u['completion_tokens']!=384 or r['finish']!='length':
                     raise ValueError(f'Incomplete long decode {label}')
@@ -818,9 +832,9 @@ def summarize(root,api,labels,tail=False,fixed=False,baseline=None,sweep=False,d
         print(f'PASS {len(out)} matching HTTP signatures and equal cache capacity')
         return
     (root/'verified.json').write_text(json.dumps(out,indent=2))
-    print('PASS 20/20 HTTP, matching requests, content, finish, lengths, token and initial logit digests')
+    print(f'PASS {len(out)}/{len(labels)*(4+len(long_cases(variant)))} HTTP, matching requests, content, finish, lengths, token and initial logit digests')
     for prefix in (('full','16') if variant=='standard' else labels):
-        for case in ('conv','prose','struct','32k'):
+        for case in ('conv','prose','struct',*long_cases(variant)):
             group=[r for r in out if r['arm'].startswith(prefix) and r['case']==case]
             print(prefix,case,'mean tok/s %.1f first %.1f ms wall %.1f ms peak %d MiB cache GB %s'%(
                 *[statistics.mean(r[k] for r in group) for k in ('speed','first','wall')],

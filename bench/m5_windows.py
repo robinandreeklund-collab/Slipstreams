@@ -37,11 +37,15 @@ def windows(log, uid):
 
 def analyze(root):
     verified = json.loads((root / 'verified.json').read_text(encoding='utf8'))
+    variant = json.loads((root / 'manifest.json').read_text(encoding='utf8'))['variant']
+    expected = {'warm', 'conv', 'prose', 'struct', '32k'}
+    if variant.startswith('matchedone384'):
+        expected.update(('16k', '32k-alt'))
     result = []
     for arm in ('full-a', 'full-b', '16-a', '16-b'):
         log = (root / f'{arm}.stderr').read_text(encoding='utf8', errors='replace')
         cases = {v['case']: v for v in verified if v['arm'] == arm}
-        if set(cases) != {'warm', 'conv', 'prose', 'struct', '32k'}:
+        if set(cases) != expected:
             raise ValueError(f'{arm}: missing verified cases')
         for line in (root / f'{arm}.jsonl').read_text(encoding='utf8').splitlines():
             raw = json.loads(line)

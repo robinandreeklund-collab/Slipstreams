@@ -32,7 +32,7 @@ def main():
     elif cache_loan:
         if mode not in ('widehalf','widehalfauto'):
             raise ValueError('Cache loan comparison requires widehalf or widehalfauto')
-    elif variant!='standard' and (mode!='vram' or variant not in ('matchedone','matchedonereverse','half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse','matchedloan384','matchedloan384reverse','matchedloan384fixed','matchedloan384fixedreverse')):
+    elif variant!='standard' and (mode!='vram' or variant not in ('matchedone','matchedonereverse','matchedone384','matchedone384reverse','half','halfreverse','matched','matchedreverse','matchedloan','matchedloanreverse','matchedloan384','matchedloan384reverse','matchedloan384fixed','matchedloan384fixedreverse')):
         raise ValueError('Invalid VRAM comparison')
     compare_gdp=variant!='standard' and not (cache_loan or combined_chat)
     lock=Path('../slipstream-handoff/engine/tools/gpu-lock.sh')
@@ -80,6 +80,8 @@ def main():
     if mode=='prefix': paths.extend([Path('bench/m5_prefix_check.py'),Path('bench/m5_revisit.py')])
     if mode=='holdout': paths.append(Path('bench/m5_revisit.py'))
     if mode=='vram': paths.extend(SOURCE.parent/'prompts'/(case+'.ids') for case in ('conv','prose','struct','L32'))
+    if variant.startswith('matchedone384'):
+        paths.extend(SOURCE.parent/'prompts'/(case+'.ids') for case in ('L16','L64'))
     if dual_profile: paths.append(Path('bench/m5_vram.py'))
     if mode in ('tailreplay','tailbonuscheck'): paths.append(Path('bench/m5_decode_replay.py'))
     if sweep or mode in ('shortanchor','anchorcross','longedit','widecheck','widechain','wideauto','wideodd','wideoddauto','wideedit','wideeditauto','widebranch','widebranchauto','wideedge','wideedgeauto','widepieces','widepiecesauto','widecap','widecapauto','widehalf','widehalfauto'): paths.append(SOURCE.parent/'prompts/L32.ids')
@@ -157,7 +159,7 @@ def main():
                 if variant.startswith('matchedloan384fixed'):
                     flags.extend(['--spec-fixed','1','--copy-min','0'])
                     environment['M5_DRAFT_CHECK']='1'
-                if variant.startswith('matchedloan384'):
+                if variant.startswith(('matchedloan384','matchedone384')):
                     environment['ENGINE_STAMPS']='1'
                 if label.endswith('-b'):
                     if variant.startswith('matchedone'):
