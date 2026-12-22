@@ -966,10 +966,11 @@ __device__ int g_fetch_skip = 0;
 // Opt-in timing for the single-stream server. Both branches finish before the
 // next fork. Use the same device-wide clock as Qwen's k4_stamp, including in graphs.
 constexpr int bWideVR = 8; // One anchor and seven verified periodic drafts.
+constexpr int bMaxVR = 16; // Two groups of eight, opt-in for long periods.
 struct ForkWidth { unsigned long long layers, misses, exposed, fetch; };
 struct ForkTimes { unsigned long long layers, fetch, late, exposed, bad, serial_layers, serial_fetch;
     unsigned long long shared_ns, overlap_ns, tail_ns, routed_last;
-    ForkWidth width[bWideVR + 1]; };
+    ForkWidth width[bMaxVR + 1]; };
 __device__ ForkTimes g_fork_times;
 __device__ unsigned long long g_fork_stamp[5];
 __global__ void k_fork_stamp(int pos) {
@@ -1008,7 +1009,7 @@ __global__ void k_fork_sum(int width, const int *count) {
     g_fork_times.exposed += fetch < late ? fetch : late;
     // After the join, dfn still holds this layer's transfer count.
     // Bucket zero catches widths outside the single-stream verifier.
-    auto &w = g_fork_times.width[width >= 1 && width <= bWideVR ? width : 0];
+    auto &w = g_fork_times.width[width >= 1 && width <= bMaxVR ? width : 0];
     ++w.layers;
     w.misses += *count;
     w.exposed += fetch < late ? fetch : late;
@@ -3184,7 +3185,7 @@ struct Engine {
         // The text and image readers share captured graphs for smaller widths.
         const bool wide = visual_side && visual && !guse && abucket <= aTOPK &&
                           (P >= 64 || (visual_tail && P > 32));
-        return side_on && side_batch && (P <= LB || wide) && B.ffn == 2 && card_layer(true) && !place_check;
+        return side_on && side_batch && (P <= LB || (snapping && P == bMaxVR && long_period) || wide) && B.ffn == 2 && card_layer(true) && !place_check;
     }
     void expert_products(int P) {
         if (share_exp && P >= 2 && P <= SP) {
@@ -3377,9 +3378,11 @@ struct Engine {
     void linsb(const LinSetB &S0, int rows, bool fixed) {
         LinSetB S = S0; S.pdl = 0;
         const dim3 gr(rows / (BT / 32), (S.P + LB - 1) / LB);
+        // A 16-position verifier has two complete groups, each using the width-eight kernel.
+        const bool groups_of_eight = S.P == LB || (long_period && S.P == 2 * LB);
         if (lin_pdl) {
             if (fixed && S.P == 2) linsb_pdl<2>(S, gr); else if (fixed && S.P == 3) linsb_pdl<3>(S, gr); else if (fixed && S.P == 4) linsb_pdl<4>(S, gr);
-            else if (fixed && S.P == 8) linsb_pdl<8>(S, gr); else if (fixed && S.P == 1) linsb_pdl<1>(S, gr); else linsb_pdl<0>(S, gr);
+            else if (fixed && groups_of_eight) linsb_pdl<8>(S, gr); else if (fixed && S.P == 1) linsb_pdl<1>(S, gr); else linsb_pdl<0>(S, gr);
             return;
         }
         if (fp8_three && fixed && S.P == 3 && S.L.n == 1 && S.L.kind[0] == W_E4M3) {
@@ -3387,7 +3390,7 @@ struct Engine {
             return;
         }
         if (fixed && S.P == 2) k_linsbt<2><<<gr, BT, 0, sm>>>(S); else if (fixed && S.P == 3) k_linsbt<3><<<gr, BT, 0, sm>>>(S);
-        else if (fixed && S.P == 4) k_linsbt<4><<<gr, BT, 0, sm>>>(S); else if (fixed && S.P == 8) k_linsbt<8><<<gr, BT, 0, sm>>>(S);
+        else if (fixed && S.P == 4) k_linsbt<4><<<gr, BT, 0, sm>>>(S); else if (fixed && groups_of_eight) k_linsbt<8><<<gr, BT, 0, sm>>>(S);
         else if (fixed && S.P == 1) k_linsbt<1><<<gr, BT, 0, sm>>>(S); else k_linsbt<0><<<gr, BT, 0, sm>>>(S);
     }
     void mrunb(MulSetB &m) { linsb(m.S, m.S.L.end[m.S.L.n - 1], lin_width); }
@@ -4265,8 +4268,8 @@ struct Engine {
     // draft of that chance stood (a table per depth, its bins those of tools' prob_table.py, begun from the drafter's
     // measured acceptance on the three answers of s38 and counted on in the run); the round taken is the one with the
     // most expected tokens a millisecond, its cost the measured time of each window (ms, counted on in the run).
-    bool wide_period = false;  // Fixed before allocating verifier scratch.
-    int round_capacity() const { return wide_period ? bWideVR : bVR; }
+    bool wide_period = false, long_period = false;  // Fixed before allocating verifier scratch.
+    int round_capacity() const { return long_period ? bMaxVR : wide_period ? bWideVR : bVR; }
     int spec_fixed = -1, copy_min = 3; bool spec_log = false;
     static constexpr int SPB = 8; const double spb_edge[SPB + 1] = {0, .3, .5, .7, .8, .9, .95, .99, 1.01};
     double spq[3][SPB] = {{.13, .30, .47, .60, .70, .76, .88, .98}, {.10, .22, .35, .58, .60, .75, .85, .95}, {.08, .25, .32, .40, .55, .77, .80, .95}}, spn[3][SPB] = {};
@@ -4380,7 +4383,7 @@ struct Engine {
         vo = v; io = ix;
     }   // ms a window of 1, 2, 4 rows; a draft step; the mean acceptance a depth
     double cpq[4] = {.6, .6, .6, .6}, cpn[4] = {};          // the copy: how often its token stood, by the match's length (<8, <16, <32, more)
-    long long sp_rounds = 0, sp_words = 0, sp_win[bWideVR + 1] = {}, sp_copy = 0, sp_copy_words = 0, sp_drafts = 0; double sp_tdraft = 0, sp_tver = 0, sp_thist = 0;
+    long long sp_rounds = 0, sp_words = 0, sp_win[bMaxVR + 1] = {}, sp_copy = 0, sp_copy_words = 0, sp_drafts = 0; double sp_tdraft = 0, sp_tver = 0, sp_thist = 0;
     // A round's time in parts (ms), each part waited for on its own: the drafter's steps, the screened head (its pick
     // to the host), the window's batch, its head (a product and the logits to the host a row), the pick on the host,
     // the drafter's rows, and the rest (the host between them).
@@ -4406,7 +4409,7 @@ struct Engine {
     }
     template <class F, class G> int verify_pick(const int *tok, int n, int depth, int *chosen, F &&pick, G &&pickc) {
         if (round_pos != n_seen || n < 2 || n > round_capacity() || (n == 3 && depth != 2) ||
-            (n > bVR && (n != bWideVR || depth >= 0)))
+            (n > bVR && ((n != bWideVR && n != bMaxVR) || depth >= 0)))
             die("verify_pick: mark() first, width three only in the two-draft experiment");
 #ifdef M5_NSYS_VERIFY
         // Diagnostic build only. Capture a warmed target-model pass, excluding MTP and the output head.
@@ -4462,7 +4465,7 @@ struct Engine {
             const double r0 = sp_clock(); if (sp_rec.empty()) for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i];
             if (L + bVR + 1 >= ctx) { fprintf(stderr, "m5: --spec: the context of %d is full\n", ctx); return; }
             const auto drafts_before = sp_drafts;
-            int tok[bWideVR] = {a}, n = 0, plen = 0, pc[bVR]; float conf[3] = {0, 0, 0}; bool copy = false;
+            int tok[bMaxVR] = {a}, n = 0, plen = 0, pc[bVR]; float conf[3] = {0, 0, 0}; bool copy = false;
             // the copy: where the text's last tokens stood before, the three after them
             const bool paused = pause_test ? sp_rounds % 128 >= 64 : gpause[0] > 0, cpaused = gpause[1] > 0; if (paused) { --gpause[0]; ++sp_paused; } if (cpaused) { --gpause[1]; ++sp_cpaused; }
             // every 32nd round (by the rule) three drafts whatever the rule says: the tables of depth 2 and 3 keep learning
@@ -4474,10 +4477,13 @@ struct Engine {
             const bool recording = sp_recf != nullptr;   // --spec-record: three drafts at every position, the window of one
             // A periodic proposal can verify a longer prefix than a
             // suffix copy. Keep it out of the suffix-length probability table.
-            const int count = wide_period && bmax >= bWideVR && L + bWideVR + 2 < ctx ? bWideVR - 1 : bVR - 1;
-            const bool patterned = periodic && depth < 0 && !cpaused && !explore && !remeasure &&
-                                   !recording && periodic->propose(text, count, tok + 1) == count;
-            if (patterned) { copy = true; n = count; }
+            const int width = long_period && L + bMaxVR + 2 < ctx ? bMaxVR :
+                              wide_period && L + bWideVR + 2 < ctx ? bWideVR : bVR;
+            const int offered = periodic && depth < 0 && !cpaused && !explore && !remeasure && !recording
+                                ? periodic->propose(text, width - 1, tok + 1) : 0;
+            // A short period can still supply an ordinary eight-position proposal.
+            const bool patterned = offered == width - 1 || (width == bMaxVR && offered >= bWideVR - 1);
+            if (patterned) { copy = true; n = offered == width - 1 ? offered : bWideVR - 1; }
             if (!copy && copy_min > 0 && (!cpaused || cexplore) && !explore && !remeasure && !recording) {
                 const int m = cd.propose([&](int i) { return text[i]; }, (int)text.size(), 3, pc, plen);
                 if (m == 3) {
@@ -4537,7 +4543,7 @@ struct Engine {
             }
             if (recording) { fprintf(sp_recf, "%d %d %d %d %d %.6f %.6f %.6f", L, a, tok[1], tok[2], tok[3], conf[0], conf[1], conf[2]); n = 0; }
             // the round: the anchor and n drafts
-            int chosen[bWideVR], k = 1; const double tv = tnow();
+            int chosen[bMaxVR], k = 1; const double tv = tnow();
             if (n == 0) {
                 double c0 = sp_clock(); step(a, pick_c == 0); CK(cudaStreamSynchronize(sm)); double c1 = sp_clock(); spt[2] += c1 - c0;
                 if (pick_c > 0) picks(L, 1, chosen, pick, pickc); else { chosen[0] = pick(hlogits, (uint64_t)(L + 2)); spt[4] += sp_clock() - c1; }

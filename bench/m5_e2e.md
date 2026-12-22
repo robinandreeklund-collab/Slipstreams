@@ -2994,3 +2994,90 @@ Full budget, B/A/A/B på ID-serierna, 12/12 texter och 24/24 signaturer
 matchade. Topp 29 713 MiB. Chatt 173,60 → 175,45 tok/s (+1,07 %),
 struktur 418,25 → 411,65 (−1,58 %) och prosa 185,45 → 187,20 (+0,94 %).
 Struktur förlorade i båda ordningarna. Ingen integrering.
+
+### Sexton positioner med full budget, 2026-12-22
+
+Lokal prototyp med 16 positioner i stället för åtta gav 418,50 →
+455,87 tok/s på struktur. Den nya JSON-frågan tog 4 283 → 4 068 ms.
+Följande separata mätningar gäller den integrerade versionen med
+återgång till åtta när perioden är kort.
+
+M5_PERIODIC_SIXTEEN=1 kräver M5_PERIODIC_DRAFT=1 och M5_PERIODIC_EIGHT=1
+samt plats för minst 16 rader per batch. Avstängt som standard.
+Verifieraren behåller ankaret och godkänd del av högst 15 förslag.
+Produkten delas i två grupper om åtta. När perioden bara ger 7–14
+förslag verifieras sju. Nära kontextgränsen väljs ett kortare fönster.
+Separata histogram redovisar åtta och sexton positioner.
+M5_PERIODIC_CACHE räknar endast helt accepterade breda fönster vid
+val av cache. I fullbudgetproven nedan användes LRU.
+
+Samma serverbinär med -DM5_LIFT_WEIGHTS och 21,60 GB expertcache.
+A har åtta positioner, B får använda sexton. Tre ID-serier, A/B/B/A,
+12/12 texter och 24/24 signaturer matchade referensen. Topp 30 001 MiB.
+
+| Serie | Token/s A → B | Förändring | Första delen ms A → B |
+|---|---:|---:|---:|
+| Chatt | 175,55 → 174,90 | −0,37 % | 209,5 → 211,5 |
+| Struktur | 418,05 → 458,20 | +9,60 % | 418 → 417,5 |
+| Prosa | 186,55 → 185,55 | −0,53 % | 148 → 139,5 |
+
+På struktur gick antalet rundor från 1 036 i båda A till 677 och 668.
+Alla 15 förslag godkändes i 744 av 825 rundor med bredd 16.
+Det tidigare Basalt-resultatet på 463,9 tok/s ligger 5,7 tok/s högre,
+men svaren skiljer sig i längd och innehåll. Ingen direkt rangordning.
+
+Med --sixteen i m5_periodic_holdout.py matchade 20/20 anrop inklusive
+uppvärmning. Den ursprungliga JSON-frågan tog 5 205 → 5 086 ms, CSV
+4 275 → 4 288 ms, oregelbunden tabell 5 638 → 5 622 ms och prosa
+4 445 → 4 451 ms. Tabellen använde återgång till åtta. Topp 30 006 MiB.
+
+Med --sixteen --combined full matchade alla 32 anrop i två ordningar.
+Synliga token/s omfattar hela väntan. Högsta topp 29 997 MiB.
+
+| Fall | Ordning | Synliga tok/s A → B | Första text ms A → B | Hela svaret ms A → B |
+|---|---|---:|---:|---:|
+| Chatt | A/B/B/A | 33,80 → 34,19 | 1 244 → 1 228 | 1 420 → 1 404 |
+| JSON | A/B/B/A | 236,78 → 253,58 | 2 016 → 1 991 | 4 316 → 4 030 |
+| Prosa | A/B/B/A | 64,05 → 60,24 | 1 899 → 1 882 | 2 311 → 2 457 |
+| Chatt | B/A/A/B | 32,97 → 33,69 | 1 278 → 1 246 | 1 456 → 1 425 |
+| JSON | B/A/A/B | 236,67 → 249,74 | 2 021 → 2 021 | 4 318 → 4 092 |
+| Prosa | B/A/A/B | 62,57 → 59,40 | 1 921 → 1 909 | 2 366 → 2 491 |
+
+Prosa efter JSON tog längre tid i båda ordningarna. I första serien
+använde prosa inga breda förslag, men antalet kopieringsrundor sjönk
+från 32 till 6 och totala antalet rundor ökade från 234 till 253.
+En separat B-profil på de nya frågorna matchade referensen. På JSON
+summerade 68 rundor med sexton positioner till 1 904 verifieringslager,
+3 324 hämtningar och cirka 39 ms uppskattad exponerad väntan.
+
+### Sexton positioner med 16 GB, 2026-12-22
+
+RTX 5090 med gräns 16 384 MiB, samma binär i A/B/B/A med 6,00 GB
+expertcache och selektivt byte från 232 till 512 i båda armarna.
+A tillåter högst åtta positioner, B sexton. 12/12 texter och
+24/24 signaturer matchade referensen. Topp 15 146 MiB.
+
+| Serie | Token/s A → B | Förändring | Första delen ms A → B |
+|---|---:|---:|---:|
+| Chatt | 92,95 → 92,80 | −0,16 % | 391 → 397 |
+| Struktur | 164,65 → 174,85 | +6,20 % | 732 → 733 |
+| Prosa | 106,65 → 106,50 | −0,14 % | 235 → 226 |
+
+På struktur accepterades samtliga 15 förslag i 753 av 839 rundor
+med bredd 16. Båda B-körningarna bytte cache, i runda 171 respektive
+225. Ingen mätbar fördel för övriga två serier med detta lilla urval.
+
+### Ordningskontroll för prosa med full budget
+
+Samma A/B/B/A med prosa direkt efter kundservice och före JSON.
+16/16 anrop matchade mellan armarna. Topp 30 079 MiB. Prosa tog
+2 375 → 2 362 ms och JSON 4 347 → 4 104 ms. Förlusten på prosa
+återkom alltså inte när frågorna bytte plats. Ordningen påverkar
+resultatet, men försöket isolerar inte orsaken. Behåll bredd 16
+avstängd som standard. Använd längre blandade samtal för nästa kontroll.
+
+Kontrollbygget utan M5_REUSE_EXPERIMENT och M5_LIFT_WEIGHTS samt utan
+periodiska förslag matchade 4/4 referenssvar från den kombinerade
+seriens A-arm vid full budget. Inga breda rundor eller cachebyten
+loggades. Fyra äldre matchedForkHistory-serier med 27 268 rundor
+klarade den uppdaterade profilkontrollen.

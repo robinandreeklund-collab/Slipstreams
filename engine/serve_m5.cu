@@ -739,7 +739,7 @@ struct Server5 {
                 if (more && may_switch && !switched && observed < e.sp_rec.size()) {
                     observed = e.sp_rec.size();
                     const auto &last = e.sp_rec.back();
-                    mask = ((mask << 1) | unsigned(last.copied && last.k == m5::bWideVR)) & 255u;
+                    mask = ((mask << 1) | unsigned(last.copied && last.k >= m5::bWideVR && last.k == last.n + 1)) & 255u;
                     unsigned hits = 0;
                     for (unsigned v = mask; v; v &= v - 1) ++hits;
                     if (observed >= 8 && hits >= 6) {
@@ -790,9 +790,16 @@ struct Server5 {
 #endif
             if (repeat_cache.enabled && job->cancelled) repeat_cache.invalidate();
             if (e.wide_period) {
-                long long kept[m5::bWideVR + 1] = {};
-                for (const auto &q : e.sp_rec) if (q.n == m5::bWideVR - 1 && q.k > 0 && q.k <= m5::bWideVR) ++kept[q.k];
-                fprintf(stderr,"[serve] %s: wide rounds %lld kept %lld %lld %lld %lld %lld %lld %lld %lld\n",job->id.c_str(),e.sp_win[8],kept[1],kept[2],kept[3],kept[4],kept[5],kept[6],kept[7],kept[8]);
+                for (int width : {m5::bWideVR, m5::bMaxVR}) {
+                    if (width > e.round_capacity()) break;
+                    long long kept[m5::bMaxVR + 1] = {};
+                    for (const auto &q : e.sp_rec)
+                        if (q.n == width - 1 && q.k > 0 && q.k <= width) ++kept[q.k];
+                    fprintf(stderr, "[serve] %s: %s rounds %lld kept", job->id.c_str(),
+                            width == m5::bWideVR ? "wide" : "sixteen", e.sp_win[width]);
+                    for (int j = 1; j <= width; ++j) fprintf(stderr, " %lld", kept[j]);
+                    fprintf(stderr, "\n");
+                }
             }
             if (e.spec_fixed == 2) fprintf(stderr, "[serve] %s: width three rounds %lld of %lld\n", job->id.c_str(), e.sp_win[3], e.sp_rounds);
             if (e.adaptive_cost) fprintf(stderr, "[serve] %s: adaptive cost: rounds 1/2/4 %d/%d/%d, ms per token %.3f/%.3f/%.3f\n",
@@ -807,7 +814,7 @@ struct Server5 {
 #endif
                 if (e.time_forks) {
                     const auto &a = after.forks, &b = before.forks;
-                    for (int i = 0; i <= m5::bWideVR; ++i) {
+                    for (int i = 0; i <= m5::bMaxVR; ++i) {
                         const auto &x = a.width[i], &y = b.width[i];
                         if (x.layers != y.layers)
                             fprintf(stderr, "[serve] %s: fork-width width=%d layers=%llu misses=%llu fetch_ns=%llu exposed_ns=%llu\n",
@@ -858,14 +865,14 @@ struct Server5 {
                         history += q.t[5];
                         total += q.t[7];
                     }
-                } bins[2][2][m5::bWideVR] = {}, early[2][2][m5::bWideVR] = {};
+                } bins[2][2][m5::bMaxVR] = {}, early[2][2][m5::bMaxVR] = {};
                 // The first visible token can fall inside an already verified round.
                 for (size_t i = 0; i < e.sp_rec.size(); ++i) {
                     const auto &q = e.sp_rec[i];
                     bins[q.copied][q.probe][q.n].add(q);
                     if (i < visible_rounds) early[q.copied][q.probe][q.n].add(q);
                 }
-                for (int c = 0; c < 2; ++c) for (int p = 0; p < 2; ++p) for (int n = 0; n < m5::bWideVR; ++n) {
+                for (int c = 0; c < 2; ++c) for (int p = 0; p < 2; ++p) for (int n = 0; n < m5::bMaxVR; ++n) {
                     const auto &b = bins[c][p][n];
                     if (b.rounds) fprintf(stderr, "[serve] %s: window-profile copy=%d probe=%d width=%d rounds=%lld words=%lld drafts=%lld batch_ms=%.4f proposal_ms=%.4f total_ms=%.4f\n",
                         job->id.c_str(), c, p, n + 1, b.rounds, b.words, b.drafts, b.batch, b.proposal, b.total);
@@ -1183,6 +1190,8 @@ int main(int argc, char **argv) {
         const char *eight = getenv("M5_PERIODIC_EIGHT");
         sv.e.wide_period = eight && !strcmp(eight, "1") && sv.spec && sv.e.spec_fixed < 0 &&
                            sv.e.bmax >= m5::bWideVR && !sv.host_head && sv.e.copy_min > 0 && sv.e.exp_mode != 3;
+        const char *sixteen = getenv("M5_PERIODIC_SIXTEEN");
+        sv.e.long_period = sv.e.wide_period && sixteen && !strcmp(sixteen, "1") && sv.e.bmax >= m5::bMaxVR;
         fprintf(stderr, "[serve] periodic draft enabled for greedy adaptive decode\n");
     }
     { ChatM5 cq(sv.tok); if (!cq.has_tokens()) { fprintf(stderr, "%s/tok.bin lacks a control token of the chat protocol\n", argv[1]); return 1; } }

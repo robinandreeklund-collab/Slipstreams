@@ -18,15 +18,19 @@ def widths(log, uid, row):
         if recorded != [(str(total), str(total))]:
             raise ValueError(f'{uid}: inconsistent fixed depth')
         three = total
-    wide = re.findall(prefix + r'wide rounds ([^\r\n]+)', log)
-    eight = 0
-    if wide:
-        mark = re.fullmatch(r'(\d+) kept ((?:\d+ ){7}\d+)', wide[0])
-        if len(wide) != 1 or not mark or sum(map(int, mark[2].split())) != int(mark[1]):
-            raise ValueError(f'{uid}: inconsistent wide rounds')
-        eight = int(mark[1])
-    expected = {w: n for w, n in [(1, one), (2, two), (3, three), (4, four), (8, eight)] if n}
-    if total != row['rounds'] or total != sum(expected.values()) or not eight <= copies <= four + eight:
+    def copied_rounds(label, width):
+        entries = re.findall(prefix + label + r' rounds ([^\r\n]+)', log)
+        if not entries:
+            return 0
+        mark = re.fullmatch(r'(\d+) kept ((?:\d+ ){' + str(width-1) + r'}\d+)', entries[0])
+        if len(entries) != 1 or not mark or sum(map(int, mark[2].split())) != int(mark[1]):
+            raise ValueError(f'{uid}: inconsistent {label} rounds')
+        return int(mark[1])
+
+    eight = copied_rounds('wide', 8)
+    sixteen = copied_rounds('sixteen', 16)
+    expected = {w: n for w, n in [(1, one), (2, two), (3, three), (4, four), (8, eight), (16, sixteen)] if n}
+    if total != row['rounds'] or total != sum(expected.values()) or not 0 <= copies - eight - sixteen <= four:
         raise ValueError(f'{uid}: invalid window counts')
     bins = {}
     for line in re.findall(prefix + r'fork-width ([^\r\n]+)', log):
@@ -37,7 +41,7 @@ def widths(log, uid, row):
         if (w not in expected or w in bins or layers != expected[w] * 28
                 or exposed > fetch or misses > layers * w * 10):
             raise ValueError(f'{uid}: invalid width {w}')
-        bins[w] = dict(rounds=expected[w], copies={4: copies - eight, 8: eight}.get(w, 0),
+        bins[w] = dict(rounds=expected[w], copies={4: copies - eight - sixteen, 8: eight, 16: sixteen}.get(w, 0),
                        layers=layers, misses=misses, fetch_ns=fetch, exposed_ns=exposed)
     if set(bins) != set(expected) or any(
             sum(b[k] for b in bins.values()) != row['fork'][k]

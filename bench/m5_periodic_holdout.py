@@ -11,6 +11,9 @@ and enable M5_PERIODIC_CACHE=1 only in B. Report switch rounds per answer.
 With --combined full or --combined 16, compare ordinary adaptive decode
 against periodic drafts at width eight on COMBINED_CASES. Use LRU in full,
 history 232 in 16 and selective switching only in the 16 treatment arm.
+With --sixteen use width eight in A and enable M5_PERIODIC_SIXTEEN=1
+in B. This is a full-budget LRU test. Add --combined full to use the
+new prompts instead of the original holdout.
 Call collect() from an existing guarded runner with a ready local server.
 Pass counter=(path_to_m5_visible_count, path_to_tok_bin) to collect() for
 offline counts of visible text. --counts-from accepts the resulting JSON
@@ -98,12 +101,14 @@ def collect(folder, counter=None, combined=False):
             json.dump(counts, out, sort_keys=True)
 
 
-def read(folder, enabled, eight=False, history512=False, periodic_cache=False, combined=None):
+def read(folder, enabled, eight=False, history512=False, periodic_cache=False, combined=None, sixteen=False):
     import hashlib
     log = (folder / "engine.log").read_text(encoding="utf8", errors="replace")
-    wide = enabled if combined else periodic_cache or (eight and (enabled or history512))
+    wide = sixteen or (enabled if combined else periodic_cache or (eight and (enabled or history512)))
+    if (": sixteen rounds " in log) != (sixteen and enabled):
+        raise ValueError(f"{folder}: unexpected sixteen-position setting")
     switching = enabled and (periodic_cache or combined == "16")
-    periodic = enabled or eight or history512 or periodic_cache
+    periodic = wide or enabled or eight or history512 or periodic_cache
     if (": periodic-cache switch=" in log) != switching:
         raise ValueError(f"{folder}: unexpected cache switch setting")
     if ("periodic draft enabled" in log) != periodic or (": wide rounds " in log) != wide:
@@ -127,7 +132,7 @@ def read(folder, enabled, eight=False, history512=False, periodic_cache=False, c
                for label in ("prefill-logits", "output-ids")]
         if any(len(x) != 1 for x in sig):
             raise ValueError(f"{folder}: missing or duplicate signatures for {case}")
-        if combined == "full" and re.search(prefix + "decode-bonus ", log):
+        if (combined == "full" or sixteen) and re.search(prefix + "decode-bonus ", log):
             raise ValueError(f"{folder}: unexpected decode bonus for {case}")
         if history512 or periodic_cache or combined == "16":
             bonus = "512" if history512 and enabled else "232"
@@ -138,6 +143,11 @@ def read(folder, enabled, eight=False, history512=False, periodic_cache=False, c
             if len(marks) != 1 or sum(map(int, marks[0][1].split())) != int(marks[0][0]):
                 raise ValueError(f"{folder}: invalid wide histogram for {case}")
             r["wide_rounds"] = int(marks[0][0])
+            if sixteen and enabled:
+                longer = re.findall(prefix + r"sixteen rounds (\d+) kept ((?:\d+ ){15}\d+)\r?$", log, re.M)
+                if len(longer) != 1 or sum(map(int, longer[0][1].split())) != int(longer[0][0]):
+                    raise ValueError(f"{folder}: invalid sixteen-position histogram for {case}")
+                r["sixteen_rounds"] = int(longer[0][0])
             if switching:
                 switch = re.findall(prefix + r"periodic-cache switch=(\d+)\r?$", log, re.M)
                 rounds = re.findall(prefix + r"(\d+) rounds,", log)
@@ -151,17 +161,22 @@ def read(folder, enabled, eight=False, history512=False, periodic_cache=False, c
         r["identity"] = (u["prompt_tokens"], u["completion_tokens"], cache, sig,
                          [r["channels"][c]["hash"] for c in ("text", "reason", "tool")])
         out[case] = r
-    if wide and not any(r["wide_rounds"] for r in out.values()):
+    if sixteen and enabled:
+        if not any(r["sixteen_rounds"] for r in out.values()):
+            raise ValueError(f"{folder}: no sixteen-position verification")
+    elif wide and not any(r["wide_rounds"] for r in out.values()):
         raise ValueError(f"{folder}: no eight-position verification")
     return out
 
 
-def compare(folders, eight=False, history512=False, counts=None, periodic_cache=False, combined=None):
+def compare(folders, eight=False, history512=False, counts=None, periodic_cache=False, combined=None, sixteen=False):
+    if sixteen and (combined == "16" or history512 or periodic_cache or eight):
+        raise ValueError("--sixteen compares eight vs sixteen with LRU at full budget")
     if combined and (combined not in ("16", "full") or eight or history512 or periodic_cache):
         raise ValueError("--combined selects both the test suite and the policy comparison")
     if periodic_cache and (history512 or eight):
         raise ValueError("--periodic-cache already specifies width and initial policy")
-    runs = [read(folder, flag, eight, history512, periodic_cache, combined)
+    runs = [read(folder, flag, eight, history512, periodic_cache, combined, sixteen)
             for folder, flag in zip(folders, (False, True, True, False), strict=True)]
     switching = periodic_cache or combined == "16"
     if switching and any(not any(r["switch"] for r in run.values()) for run in runs[1:3]):
@@ -201,6 +216,7 @@ if __name__ == "__main__":
     parser.add_argument("--counts-from", type=Path, help="visible_counts.json from a matching collection")
     parser.add_argument("--periodic-cache", action="store_true", help="compare static 232 vs selective 512")
     parser.add_argument("--combined", choices=("16", "full"), help="test periodic optimizations together")
+    parser.add_argument("--sixteen", action="store_true", help="compare eight vs sixteen positions with LRU")
     args = parser.parse_args()
     counts = json.loads(args.counts_from.read_text("utf8")) if args.counts_from else None
-    print(json.dumps(compare(args.folders, args.eight, args.history512, counts, args.periodic_cache, args.combined), indent=2))
+    print(json.dumps(compare(args.folders, args.eight, args.history512, counts, args.periodic_cache, args.combined, args.sixteen), indent=2))
