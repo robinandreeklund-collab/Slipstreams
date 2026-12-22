@@ -3038,7 +3038,8 @@ struct Engine {
     bool side_layer_b(const Block &B, int P) const {
         // Only uncaptured visual batches can change the stream topology.
         // The text and image readers share captured graphs for smaller widths.
-        const bool wide = visual_side && visual && P >= 64 && !guse && abucket <= aTOPK;
+        const bool wide = visual_side && visual && !guse && abucket <= aTOPK &&
+                          (P >= 64 || (visual_tail && P > 32));
         return side_on && side_batch && (P <= LB || wide) && B.ffn == 2 && card_layer(true) && !place_check;
     }
     void expert_products(int P) {

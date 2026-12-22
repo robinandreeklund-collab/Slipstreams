@@ -215,7 +215,7 @@ Four separate uninstrumented runs of the 448-pixel portion of the streaming test
 
 #### Overlap visual prefill with expert transfers
 
-The optional Mistral server switch `--vision-side` extends the existing routed-expert side stream to uncaptured visual batches of at least 64 positions within the attention top-k window. It requires the GPU-managed expert path with side batching enabled. The main stream computes attention or GDP and the shared expert, then waits for the routed result before combining the outputs. The two streams use separate quantization buffers. Text scheduling, graph-captured widths and the number of experts selected are unchanged.
+The optional Mistral server switch `--vision-side` extends the existing routed-expert side stream to uncaptured visual batches of at least 64 positions within the attention top-k window. With `--vision-tail`, the side stream also handles merged final batches of 33 to 63 positions. It requires the GPU-managed expert path with side batching enabled. The main stream computes attention or GDP and the shared expert, then waits for the routed result before combining the outputs. The two streams use separate quantization buffers. Text scheduling, graph-captured widths and the number of experts selected are unchanged.
 
 Four diagnostic runs compared the option on and off in both profiles. All 31 accepted requests per run had matching first-token logits checksums. The two invalid requests were rejected in each run. For new 448-pixel solid images, the median instrumented prefill time fell from 1007 to 919 ms with 4.5 GB of experts, and from 797 to 733 ms with 14 GB. Estimated payload stayed at 25.35 and 14.67 GB respectively. The benefit came from overlapping work.
 
@@ -227,6 +227,15 @@ The separate client measurements below use the same RTX 5090, fresh servers, FP3
 | 14 GB | 648 / 609 | 1042 / 974 | 2226 / 2050 |
 
 Peak sampled GPU usage with overlap in the smaller profile was 12757 MiB including the desktop. These are short synthetic tests on a 32 GB GPU, not measurements on a 16 GB device.
+
+The table above predates overlap for merged tails. A follow-up isolated that change with both switches enabled in both profiles. Each variant used two fresh servers and six samples per case after warmup, with the same batch sizes and vision caches as above. The smaller profile ran old/new/new/old and the larger one ran the reverse order. Median milliseconds to first visible text for 448 x 448 inputs were as follows.
+
+| Expert storage | New image before / after | Changed question before / after | Exact repeat before / after |
+| --- | ---: | ---: | ---: |
+| 4.5 GB | 1411.8 / 1402.5 | 538.1 / 523.5 | 218.3 / 215.2 |
+| 14 GB | 976.4 / 964.0 | 239.5 / 233.7 | 123.3 / 126.0 |
+
+Exact repeats skip the merged batch. Small differences there illustrate timing noise. In four separate diagnostic runs, all 31 accepted prompts produced matching first-token logit checksums across both versions and profiles. The change left the estimated median expert payload for new images at 25.35 GB and 15.03 GB respectively.
 
 ### Profiling Mistral expert transfers
 
