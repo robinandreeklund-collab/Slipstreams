@@ -2964,3 +2964,33 @@ Båda B-körningarna översteg 419 token/s på detta svar med 6 640 token.
 Jämfört med den tidigare Basalt-körningen på 463,9 token/s återstår
 9,6 % av dess uppmätta hastighet. Svarens olika längd och innehåll
 begränsar jämförelsen. Det är ingen mätning av synlig chatthastighet.
+
+### Integrerad konvertering med 16 GB, 2026-12-22
+
+Samma A/B/B/A med och utan -DM5_LIFT_WEIGHTS som ovan. RTX 5090
+med totalgräns 16 384 MiB, 6,00 GB expertcache och 232 med selektivt
+byte till 512. Total topp 14 850 MiB. Alla 12 texter och 24 signaturer
+matchade referensen.
+
+| Serie | Token/s A → B | Förändring | Första delen ms A → B |
+|---|---:|---:|---:|
+| Chatt | 93,25 → 94,20 | +1,02 % | 391,5 → 392,5 |
+| Struktur | 165,10 → 166,30 | +0,73 % | 734,5 → 722,5 |
+| Prosa | 104,75 → 108,00 | +3,11 % | 235,5 → 232 |
+
+B vann i båda ordningarna i samtliga tre fall. Skillnaderna är små
+på chatt och struktur. Detta är ett minnestak på en 5090 och ger
+ingen direkt mätning av en RTX 5080.
+
+### Byteomordning av INT8, lokal prototyp 2026-12-22
+
+En lokal variant prövade samma byteomordningsinstruktion som Qwen4
+använder i andra produkter. B vänder teckenbiten, placerar varje byte
+i mantissan för 2²³ och drar av 2²³ + 128. En GPU-kontroll verifierade
+alla 256 värden på var och en av fyra bytepositioner. Både A och B
+använde den nya FP4/FP8-konverteringen.
+
+Full budget, B/A/A/B på ID-serierna, 12/12 texter och 24/24 signaturer
+matchade. Topp 29 713 MiB. Chatt 173,60 → 175,45 tok/s (+1,07 %),
+struktur 418,25 → 411,65 (−1,58 %) och prosa 185,45 → 187,20 (+0,94 %).
+Struktur förlorade i båda ordningarna. Ingen integrering.
