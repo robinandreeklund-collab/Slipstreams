@@ -1877,3 +1877,30 @@ längre och första text kom i medel 48 ms senare över alla svar.
 Med full budget minskade totaltiden 8,8 %. Nästa test börjar med
 ett förslag och byter till två när första synliga text skickats.
 Referensen är då den adaptiva väljaren.
+
+### Byte av MTP-djup vid första synliga text
+
+Försöket började med ett förslag och gick över till två från nästa
+verifieringsrunda efter första synliga text. A använde ordinarie
+adaptivt val, B det fasta bytet. Samma binär i båda armarna med bonus
+116 vid 16 GB, utan tidsprofilering. Två ordningar per test.
+
+| Uppgift, adaptivt → fast byte | 16 GB, summa s | Full budget, summa s |
+| --- | ---: | ---: |
+| Två orderchattar, 20 svar | 51,96 → 49,06 | 29,92 → 28,43 |
+| Svensk förklarande text och följdfrågor, 10 svar | 54,99 → 57,48 | 30,77 → 31,64 |
+| Python med följdfrågor, 10 svar | 32,20 → 31,45 | 17,13 → 17,02 |
+
+I orderchatt ökade takten efter första text från 122,32 till 133,09
+token/s vid 16 GB och från 220,59 till 241,46 vid full budget. Första
+text kom i medel 26 respektive 4 ms tidigare. I de två nya samtalen
+tillsammans blev totaltiden däremot 2,0 respektive 1,6 % längre.
+Det fasta bytet lämnas utanför standardmotorn.
+
+Alla 88 signaturer för orderchatt matchade referensprofilen. De 88
+anropen för de nya samtalen matchade mellan armar och ordningar.
+Första körningen av de nya samtalen underkändes först av kontrollen
+för långa orderlistor. Den förutsatte att 48 av 51 token i den korta
+första frågan skulle återanvändas. Vi kontrollerade därför sparade
+anrop mot referensarmens exakta indatasignaturer, frågelängder och
+uppmätta cachelängder. Samma värden krävdes i omvänd ordning.
