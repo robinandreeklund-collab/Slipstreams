@@ -80,9 +80,13 @@ assert.equal(sandbox.matchingReasoningSource(saved, mistral, 'mistral', ''), fal
 sandbox.turns = [{ role: 'user', content: 'synthetic question' }, previous];
 sandbox.engine = { info: mistral, model: 'mistral', up: true, base: '' };
 sandbox.cfg = { base: '', system: '', temp: 0.7, top_p: 0.95, top_k: 0, max_tokens: 96, seed: '', mistralEffort: 'high' };
-Object.assign(sandbox, { live: null, sw: { busy: false }, root: null, folderReady: true });
+Object.assign(sandbox, { live: null, sw: { busy: false }, root: null, folderReady: true, mcpServers: new Map() });
 assert.equal(sandbox.canContinue(previous), true);
 assert.equal(sandbox.canContinue(saved), false);
+sandbox.mcpServers.set('demo', {});
+assert.equal(sandbox.canContinue(previous), false);
+sandbox.mcpServers.clear();
+assert.equal(sandbox.canContinue(previous), true);
 sandbox.root = {};
 assert.equal(sandbox.canContinue(previous), false);
 sandbox.root = null;

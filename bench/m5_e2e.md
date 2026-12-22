@@ -1242,3 +1242,18 @@ Med 64 block vid 16 GB ökade hastigheten i 19/20 par och 17/20 svar blev klara 
 | 16 | 32k | 70,2 | 3012,2 | 3909,8 | 15705 | 2001 / 6,69 | 70,7 | 3025,2 | 3916,1 | 15819 | 2001 / 6,69 |
 
 Med full budget varierade antalet platser mellan tidpunkterna. Skillnader i hastighet kan inte tillskrivas någon enskild ändring. Vid 16 GB var expertkapaciteten densamma. Tiden till första data efter 32k ökade 13 ms, under en halv procent. Ingen tydlig försämring i det lilla urvalet.
+
+### När första texten visas i Chrome
+
+Kör `python -I bench/m5_ui_frame.py <ny-resultatfil.json>` tre gånger med Chrome på Windows. Varje omgång kör den riktiga chattkoden i tillfälliga profiler på en lokal HTTP-server. Servern skickar samma simulerade resonemang och svar via separata kanaler till båda modellernas gränssnitt. Inga modellvikter används. Testet växlar ABBA och BAAB inom varje omgång. B skriver första svarstexten direkt och avbryter eventuell köad uppdatering. Ändringen finns bara i testsidans minneskopia.
+
+Median i ms från att gränssnittet läser första svarstexten. DOM mäts med MutationObserver. Bildruta är första requestAnimationFrame efter schemalagd uppdatering. Dubbel callback är två requestAnimationFrame efter DOM-ändringen. Rendering är Chromes PerformanceElementTiming.renderTime för det första stycket. Klar räknar anrop där texten redan fanns vid bildrutans kontroll. Alla 96 strömmar gav exakt väntat svar och resonemang i samtalet samt rätt sluttext på sidan. [Tre omgångar](measurements/m5-2026-12-21/codex-longtail/ui-render.json).
+
+| Gränssnitt | Variant | DOM | Bildruta | Dubbel callback | Rendering | Klar |
+|---|---|---:|---:|---:|---:|---:|
+| mistral5 | Standard | 7,85 | 7,85 | 39,95 | 12,90 | 24/24 |
+| mistral5 | Direkt | 0,50 | 8,15 | 25,15 | 15,65 | 24/24 |
+| qwen4 | Standard | 8,00 | 8,00 | 40,60 | 13,35 | 24/24 |
+| qwen4 | Direkt | 0,40 | 7,10 | 24,15 | 13,30 | 24/24 |
+
+Behåll nuvarande schemaläggning. Direkt uppdatering flyttar DOM-ändringen till före bildrutans callback. Det gör att dubbel callback kan se en hel bildruta snabbare ut även när båda varianterna kan visas i samma bildruta. Ingen stabil förbättring av rendering uppmättes. Testet använder Chrome utan GPU-rendering och mäter varken fysisk skärm, mobilnät eller modellhastighet.
