@@ -2410,3 +2410,13 @@ serien och vann i båda ordningarna. Samtidigt ökade summan av absoluta
 rundskillnader mellan ordningarna för prosa och Python från 109 till 185.
 Orderchatt tog längre tid på båda budgetarna. Behåll försöket lokalt tills
 en upprepning visar om vinsten på prosa är stabil. Ingen ändring av standard.
+
+Omprov med omvänd serieordning och samma frågor, 88/88 signaturer och
+cachelängder matchade. Prosa vid 16 GB gick nu från 113,38 till 112,29
+token/s efter första text, med 56,372 → 56,409 s totalt. För prosa och
+Python tillsammans var totaltiden 88,793 → 88,838 s vid 16 GB och
+48,500 → 48,470 s vid full budget. Högsta minnesanvändning var 14 902
+respektive 29 742 MiB. Python med full budget vann i alla fyra körningar
+men en skillnad var bara 4 ms på nästan nio sekunder. Den stora vinsten
+på prosa upprepades inte. Avstå från att integrera ändringen och gå
+vidare till att fördela verifieringstiden på GPU-arbetet i varje runda.
