@@ -154,6 +154,7 @@ struct LongRead {
     int restore_slots = 0;
     const bool trace_loans = getenv("M5_TRACE_LOANS") && !strcmp(getenv("M5_TRACE_LOANS"), "1");
     bool select_fetch_all = false, route_early = false, single_buffer_requested = false, auto_expert_batch = false; long select_fetch_max = 0;
+    const bool fit_auto = getenv("M5_PREFILL_FIT_AUTO") && !strcmp(getenv("M5_PREFILL_FIT_AUTO"), "1");
     bool prepare(int R) {
         if ((direct_ik || direct_kv) && !e.packed_trunk_kv) die("packed wide direct readers require M5_PACKED_KV=1");
         select_fetch_all = getenv("M5_SELECT_FETCH") && atoi(getenv("M5_SELECT_FETCH")) == 1;
@@ -187,7 +188,7 @@ struct LongRead {
         feed.split_plane = getenv("M5_PREFILL_EXPERT_SPLIT") && atoi(getenv("M5_PREFILL_EXPERT_SPLIT")) == 1;
         if (feed.split_plane && (!single_buffer_requested || !(select_fetch_all || select_fetch_max > 0) || feed.prefetch_limit))
             die("M5_PREFILL_EXPERT_SPLIT requires selective single-buffer prefill without predicted copies");
-        if ((feed.batch_early || feed.batch_pinned || feed.batch_pingpong) && !feed.batch_limit && !auto_expert_batch) die("expert subpass variants require M5_PREFILL_EXPERT_BATCH");
+        if ((feed.batch_early || feed.batch_pinned || feed.batch_pingpong) && !feed.batch_limit && !auto_expert_batch && !fit_auto) die("expert subpass variants require M5_PREFILL_EXPERT_BATCH");
         if (feed.batch_early && !route_early) die("M5_PREFILL_EXPERT_BATCH_EARLY requires M5_ROUTE_EARLY=1");
         if (feed.batch_pingpong && feed.split_plane) die("expert ping-pong requires both expert planes per bank");
         if (const char *v = getenv("M5_WIDE_EXPERT_PAGE_TASKS")) {
@@ -212,6 +213,10 @@ struct LongRead {
         };
         attention_tile_rows = tile_option("M5_WIDE_ATTN_TILE_ROWS");
         mtp_tile_rows = tile_option("M5_WIDE_MTP_TILE_ROWS");
+        if (fit_auto && (!compact || !single_buffer_requested || !(select_fetch_all || select_fetch_max > 0) ||
+                         feed.prefetch_limit || feed.split_plane || feed.batch_limit || auto_expert_batch || feed.batch_pingpong ||
+                         expert_page_tasks || dense_tile_rows || attention_tile_rows || mtp_tile_rows || fit_q || cap_q || half_q))
+            die("M5_PREFILL_FIT_AUTO requires compact selective single-buffer prefill without manual batch/tile/width-fitting options");
         feed.wait_each = getenv("M5_SERIAL") && atoi(getenv("M5_SERIAL")) != 0;   // a probe: every copy of experts alone, the card doing nothing else
         if (!(e.bf && e.act_quant && e.kv_quant && e.fp8_kv && e.fp8_idx && e.gdp_i8) || !e.ebase || !e.lock_experts) return false;
         size_t f0, f1, all; CK(cudaMemGetInfo(&f0, &all)); widest = (R + bR - 1) / bR * bR; int nx = 0, mats = 0;
@@ -231,7 +236,7 @@ struct LongRead {
         const int initial = std::min(count, widest);
         if (open(initial, n, way)) return initial;
         const char *fit = getenv("M5_FIT_PIECES");
-        const int mode = fit ? atoi(fit) : auto_expert_batch ? 2 : 0;
+        const int mode = fit ? atoi(fit) : (auto_expert_batch || fit_auto) ? 2 : 0;
         if (mode != 1 && mode != 2) return 0;
         // A power-of-two fallback can skip a viable three-piece read. Size
         // balanced pieces in whole pG groups before trying the old ladder.
@@ -260,86 +265,119 @@ struct LongRead {
         // P is the maximum piece size of this read; do not shrink a loan that might contain an eager piece.
         const bool single = single_buffer_requested && (select_fetch_all || (select_fetch_max > 0 && P <= select_fetch_max));
         if (auto_expert_batch) feed.batch_limit = 0;
+        if (fit_auto) {
+            // Every open starts untiled; retries and later short prompts may
+            // have different capacities from this read's previous attempt.
+            expert_page_tasks = dense_tile_rows = attention_tile_rows = mtp_tile_rows = 0;
+            feed.batch_limit = 0; feed.batch_pingpong = false;
+        }
         if ((feed.batch_limit || feed.split_plane || expert_page_tasks) && !single) return false;
         refill.stop(e); cap = (P + bR - 1) / bR * bR; reach = (N + 31) / 32 * 32; most = tasks_most(cap);
         attention_cap = attention_tile_rows ? m5_wide_query_capacity(attention_tile_rows, cap, P, e.n_seen, N, scb(), bR) : cap;
         Q = requested_q;
         if (auto_expert_batch && !getenv("M5_GQ")) Q = std::min(Q, cap);
         size_t work = layout(nullptr);
-        // Try 56 tiles only when the existing scratch overlay can hold them.
-        // Preserve the explicit width and the baseline expert loan.
-        if (fit_q && P >= 56 * bR) {
-            // The unused-index experiment should not select a different GDP
-            // width when the reference overlay would reject it.
-            const size_t reference_work = compact_attention_scratch() ? layout(nullptr, true) : work;
-            Q = 56 * bR;
-            if (layout(nullptr, true) > reference_work) Q = requested_q;
-            if (compact_attention_scratch()) work = std::max(work, layout(nullptr));
-        }
-        e.places_side(false);
         LoanTrace trace;
-        // Fit a full buffer if possible. Otherwise use the actual top of
-        // the cache's missing layers at the maximum available buffer, and
-        // choose the smallest cap giving that same worst-layer subpass
-        // count. A pathological tiny buffer must not prevent better pieces.
-        const auto find_loan = [&](size_t bytes, bool extended, LoanTrace *report) {
-            if (!auto_expert_batch || !single)
-                return loan_for(e, bytes, single, report, extended, feed.batch_limit, feed.split_plane, feed.batch_pingpong);
-            feed.batch_limit = 0;
-            const int full = loan_for(e, bytes, single, report, extended, 0, feed.split_plane);
-            if (full) return full;
-            const int available = e.etot - loan_floor(extended);
-            if (available <= 0 || (size_t)available * eBYTES <= bytes) return 0;
-            const size_t spare = (size_t)available * eBYTES - bytes;
-            const size_t per = feed.staged_bytes() * m5_expert_buffer_banks(single, 1, feed.batch_pingpong);
-            const int max_buffer = (int)std::min((size_t)mE, spare / per);
-            if (!max_buffer) return 0;
-            LoanTrace bound;
-            if (!loan_for(e, bytes, single, &bound, extended, max_buffer, feed.split_plane, feed.batch_pingpong)) return 0;
-            const int selected = m5_auto_expert_buffer(bound.top, max_buffer, feed.batch_pingpong ? 8 : 4);
-            if (!selected) return 0;
-            const int fitted = loan_for(e, bytes, single, report, extended, selected, feed.split_plane, feed.batch_pingpong);
-            if (fitted) feed.batch_limit = selected;
-            return fitted;
-        };
-        int n = find_loan(work, false, trace_loans ? &trace : nullptr);
-        // A piece cannot produce more than cap rows. Drop only unused GDP
-        // scratch, preserving every stretch and the explicit M5_GQ override.
-        if (!n && cap_q && cap < requested_q) {
-            Q = cap;
-            work = layout(nullptr);
-            n = find_loan(work, false, trace_loans ? &trace : nullptr);
-        }
-        // Prefer another GDP stretch to another complete pass over the experts.
-        if (!n && half_q && Q > 2048) {
-            static_assert(2048 % bR == 0, "GDP stretch must contain whole tiles");
-            Q = 2048;
-            work = layout(nullptr);
-            n = find_loan(work, false, trace_loans ? &trace : nullptr);
-        }
-        // The layout is monotone in Q: only the GDP area grows with it.
-        // Find the widest whole product tile that fits before paying for
-        // another pass over all expert layers. Probe the actual cache table.
-        const auto fit_smaller_q = [&](bool extended) {
-            const int original = Q;
-            const size_t original_work = work;
-            int low = 1, high = std::min(Q, cap) / bR, best = 0;
-            while (low <= high) {
-                const int mid = low + (high - low) / 2;
-                Q = mid * bR;
-                if (find_loan(layout(nullptr), extended, nullptr)) { best = Q; low = mid + 1; }
-                else high = mid - 1;
+        int n = 0;
+        bool extended = false;
+        if (fit_auto && single) {
+            e.places_side(false);
+            const bool fixed_width = getenv("M5_GQ") != nullptr;
+            const int qmax = fixed_width ? requested_q : std::min(requested_q, cap);
+            const auto select = [&](const M5PrefillConfig &config, int q) {
+                expert_page_tasks = config.page_tasks; dense_tile_rows = config.dense_rows;
+                attention_tile_rows = config.attention_rows; mtp_tile_rows = config.mtp_rows;
+                feed.batch_limit = config.bank; feed.batch_pingpong = config.bank != 0;
+                attention_cap = attention_tile_rows ? m5_wide_query_capacity(attention_tile_rows, cap, P, e.n_seen, N, scb(), bR) : cap;
+                Q = q;
+            };
+            const auto probe = [&](const M5PrefillConfig &config, int q, bool borrow_more) {
+                select(config, q);
+                return loan_for(e, layout(nullptr), true, nullptr, borrow_more, feed.batch_limit, false, feed.batch_pingpong);
+            };
+            const M5PrefillPlan plan = m5_prefill_fit(P, qmax, bR, !fixed_width, way == AS_NEEDED, probe);
+            if (!plan.loan) return false;
+            select(plan.config, plan.q); extended = plan.extended; work = layout(nullptr);
+            n = loan_for(e, work, true, &trace, extended, feed.batch_limit, false, feed.batch_pingpong);
+            if (n != plan.loan) die("prefill fit changed after selection");
+            fprintf(stderr, "m5: prefill-fit rows=%d context=%d slots=%d q=%d loan=%d floor=%d bank=%d banks=%d page=%d dense=%d attention=%d mtp=%d\n",
+                    P, N, e.etot, Q, n, loan_floor(extended), feed.batch_limit, m5_expert_buffer_banks(single, feed.batch_limit, feed.batch_pingpong),
+                    expert_page_tasks, dense_tile_rows, attention_tile_rows, mtp_tile_rows);
+        } else {
+            // Try 56 tiles only when the existing scratch overlay can hold them.
+            // Preserve the explicit width and the baseline expert loan.
+            if (fit_q && P >= 56 * bR) {
+                // The unused-index experiment should not select a different GDP
+                // width when the reference overlay would reject it.
+                const size_t reference_work = compact_attention_scratch() ? layout(nullptr, true) : work;
+                Q = 56 * bR;
+                if (layout(nullptr, true) > reference_work) Q = requested_q;
+                if (compact_attention_scratch()) work = std::max(work, layout(nullptr));
             }
-            if (!best) { Q = original; work = original_work; return 0; }
-            Q = best; work = layout(nullptr);
-            return find_loan(work, extended, trace_loans ? &trace : nullptr);
-        };
-        const bool allow_shrink = shrink_q || (auto_expert_batch && !getenv("M5_GQ"));
-        if (!n && allow_shrink) n = fit_smaller_q(false);
-        const bool extended = !n && (extra_loan || auto_expert_batch) && single && way == AS_NEEDED;
-        if (extended) {
-            n = find_loan(work, true, trace_loans ? &trace : nullptr);
-            if (!n && allow_shrink) n = fit_smaller_q(true);
+            e.places_side(false);
+            // Fit a full buffer if possible. Otherwise use the actual top of
+            // the cache's missing layers at the maximum available buffer, and
+            // choose the smallest cap giving that same worst-layer subpass
+            // count. A pathological tiny buffer must not prevent better pieces.
+            const auto find_loan = [&](size_t bytes, bool extended, LoanTrace *report) {
+                if (!auto_expert_batch || !single)
+                    return loan_for(e, bytes, single, report, extended, feed.batch_limit, feed.split_plane, feed.batch_pingpong);
+                feed.batch_limit = 0;
+                const int full = loan_for(e, bytes, single, report, extended, 0, feed.split_plane);
+                if (full) return full;
+                const int available = e.etot - loan_floor(extended);
+                if (available <= 0 || (size_t)available * eBYTES <= bytes) return 0;
+                const size_t spare = (size_t)available * eBYTES - bytes;
+                const size_t per = feed.staged_bytes() * m5_expert_buffer_banks(single, 1, feed.batch_pingpong);
+                const int max_buffer = (int)std::min((size_t)mE, spare / per);
+                if (!max_buffer) return 0;
+                LoanTrace bound;
+                if (!loan_for(e, bytes, single, &bound, extended, max_buffer, feed.split_plane, feed.batch_pingpong)) return 0;
+                const int selected = m5_auto_expert_buffer(bound.top, max_buffer, feed.batch_pingpong ? 8 : 4);
+                if (!selected) return 0;
+                const int fitted = loan_for(e, bytes, single, report, extended, selected, feed.split_plane, feed.batch_pingpong);
+                if (fitted) feed.batch_limit = selected;
+                return fitted;
+            };
+            n = find_loan(work, false, trace_loans ? &trace : nullptr);
+            // A piece cannot produce more than cap rows. Drop only unused GDP
+            // scratch, preserving every stretch and the explicit M5_GQ override.
+            if (!n && cap_q && cap < requested_q) {
+                Q = cap;
+                work = layout(nullptr);
+                n = find_loan(work, false, trace_loans ? &trace : nullptr);
+            }
+            // Prefer another GDP stretch to another complete pass over the experts.
+            if (!n && half_q && Q > 2048) {
+                static_assert(2048 % bR == 0, "GDP stretch must contain whole tiles");
+                Q = 2048;
+                work = layout(nullptr);
+                n = find_loan(work, false, trace_loans ? &trace : nullptr);
+            }
+            // The layout is monotone in Q: only the GDP area grows with it.
+            // Find the widest whole product tile that fits before paying for
+            // another pass over all expert layers. Probe the actual cache table.
+            const auto fit_smaller_q = [&](bool extended) {
+                const int original = Q;
+                const size_t original_work = work;
+                int low = 1, high = std::min(Q, cap) / bR, best = 0;
+                while (low <= high) {
+                    const int mid = low + (high - low) / 2;
+                    Q = mid * bR;
+                    if (find_loan(layout(nullptr), extended, nullptr)) { best = Q; low = mid + 1; }
+                    else high = mid - 1;
+                }
+                if (!best) { Q = original; work = original_work; return 0; }
+                Q = best; work = layout(nullptr);
+                return find_loan(work, extended, trace_loans ? &trace : nullptr);
+            };
+            const bool allow_shrink = shrink_q || (auto_expert_batch && !getenv("M5_GQ"));
+            if (!n && allow_shrink) n = fit_smaller_q(false);
+            extended = !n && (extra_loan || auto_expert_batch) && single && way == AS_NEEDED;
+            if (extended) {
+                n = find_loan(work, true, trace_loans ? &trace : nullptr);
+                if (!n && allow_shrink) n = fit_smaller_q(true);
+            }
         }
         if (trace_loans) {
             fprintf(stderr, "m5: loan-plan context=%d rows=%d work=%zu slot=%zu buffers=%d missing=%d layer=%d available=%d loan=%d q=%d\n",

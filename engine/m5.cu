@@ -90,6 +90,7 @@
 #include "m5_expert_ranges.h"
 #include "m5_score_layout.h"
 #include "m5_wide_tiles.h"
+#include "m5_prefill_plan.h"
 #include "m5_history_snap.h"
 #include "m5_state_snap.h"
 
