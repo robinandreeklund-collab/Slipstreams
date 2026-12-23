@@ -93,6 +93,7 @@
 #include "m5_prefill_plan.h"
 #ifdef M5_ROW2_RESIDENT
 #include "m5_scale_row2.h"
+#include "m5_row2_prepare.h"
 #if defined(M5_NO_MAIN) && !defined(M5_ROW2_RESIDENT_SERVER)
 #error M5_ROW2_RESIDENT is supported only by m5.cu and serve_m5.cu
 #endif
@@ -2716,6 +2717,7 @@ struct Engine {
         if (const char *v = getenv("M5_PROD4")) if (atoi(v)) die("M5_ROW2_RESIDENT currently requires the default wide expert products");
 #else
         if (const char *v = getenv("M5_ROW2_RESIDENT")) if (!strcmp(v, "1")) die("M5_ROW2_RESIDENT=1 requires a build with -DM5_ROW2_RESIDENT");
+        if (const char *v = getenv("M5_ROW2_PREPARE_PAR")) if (!strcmp(v, "1")) die("M5_ROW2_PREPARE_PAR=1 requires a build with -DM5_ROW2_RESIDENT");
 #endif
 #ifdef M5_E4TAB
         k_e4tab<<<1, 256>>>(); CK(cudaDeviceSynchronize());
@@ -2901,6 +2903,13 @@ struct Engine {
     }
     void row2_prepare() {
         if (row2_device_table) die("row2 table already allocated");
+        const char *parallel_env = getenv("M5_ROW2_PREPARE_PAR");
+        if (parallel_env && strcmp(parallel_env,"0") && strcmp(parallel_env,"1")) die("M5_ROW2_PREPARE_PAR must be 0 or 1");
+        const bool parallel = parallel_env && !strcmp(parallel_env,"1");
+        const auto started = std::chrono::steady_clock::now();
+        std::vector<M5Row2CountTask> tasks;
+        std::vector<Row2Plan *> ordered;
+        if (parallel) { tasks.reserve(2*experts.size()); ordered.reserve(experts.size()); }
         row2_plans.resize(experts.size());
         std::vector<uint8_t> seen(layers.size(),0), seen_expert(experts.size(),0);
         size_t rows = 0;
@@ -2917,8 +2926,13 @@ struct Engine {
                 if (seen_expert[index]) die("row2 overlapping ERec ranges for active layers");
                 seen_expert[index] = 1;
                 Row2Plan &plan = row2_plans[index];
+                if (parallel) ordered.push_back(&plan);
                 for (int k = 0; k < 2; ++k) {
                     const int height = k == 0 ? mEH : mEL, words = (k == 0 ? mEL : mEH) / 128;
+                    if (parallel) {
+                        tasks.push_back({raw[2*k+1],height,words});
+                        continue;
+                    }
                     if (!m5_row2_count(raw[2*k+1],height,words,plan.count[k]) ||
                         plan.count[k] > M5_ROW2_MAX_EXCEPTIONS - rows)
                         die("row2 global exception index exceeds uint16");
@@ -2930,6 +2944,30 @@ struct Engine {
             }
         }
         if (!row2_experts) die("row2 has no active expert matrices");
+        const auto enumerated = std::chrono::steady_clock::now();
+        unsigned workers = 1;
+        if (parallel) {
+            // File mapping and authenticated ERec validation are already
+            // complete. Worker threads never mutate Shard::open or plans.
+            workers = (unsigned)std::min<std::size_t>(8,tasks.size());
+            if (!m5_row2_count_tasks(tasks,workers,rows,[](const uint8_t *p,std::size_t bytes) {
+                (void)VirtualUnlock((void*)p,bytes);
+            })) die("row2 prefix scan failed or global exception index exceeds uint16");
+            if (ordered.size()!=row2_experts || tasks.size()!=2*ordered.size()) die("row2 prefix coverage mismatch");
+            for (size_t i = 0; i < ordered.size(); ++i) for (int k = 0; k < 2; ++k) {
+                ordered[i]->first[k] = tasks[2*i+k].first;
+                ordered[i]->count[k] = tasks[2*i+k].count;
+            }
+        }
+        const auto scanned = std::chrono::steady_clock::now();
+        // Independent of the loader's page-locked fill marker. Includes
+        // raw validation, scale counts, prefix assignment and page release;
+        // excludes the subsequent host and device exception allocations.
+        if (getenv("M5_ROW2_PREPARE_TRACE") && !strcmp(getenv("M5_ROW2_PREPARE_TRACE"),"1"))
+            fprintf(stderr,"m5: row2-prefix-scan workers=%u matrices=%zu exceptions=%zu enumerate_ms=%.3f post_enumerate_ms=%.3f total_ms=%.3f\n",
+                    workers,2*row2_experts,rows,std::chrono::duration<double,std::milli>(enumerated-started).count(),
+                    std::chrono::duration<double,std::milli>(scanned-enumerated).count(),
+                    std::chrono::duration<double,std::milli>(scanned-started).count());
         row2_host_table.resize(rows * M5_ROW2_RAW_ROW);
         // Allocate before the expert cache free-byte query, so the actual
         // exception payload is charged against the same card budget.
