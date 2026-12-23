@@ -65,3 +65,23 @@ M5PrefillPlan m5_prefill_fit(int rows, int qmax, int tile, bool shrink, bool may
     }
     return {};
 }
+
+// Last one-pass attempt for compact row2 storage. Keep the 32-expert
+// banks and the usual resident floor; reduce only the expert page area.
+// A further five lendable slots remain free for this optional plan.
+template<class Probe>
+M5PrefillPlan m5_prefill_rescue(int rows, int qmax, int tile, bool shrink,
+                              int normal_available, int extended_available, Probe probe) {
+    if (rows <= 8192 || tile <= 0 || qmax < tile || qmax % tile) return {};
+    const int qmin = shrink ? std::min(qmax, 2 * tile) : qmax;
+    const M5PrefillConfig config{384, 16384, 4096, 4096, 32};
+    for (int q = qmax; q >= qmin; q -= tile) {
+        for (int floor = 0; floor < 2; ++floor) {
+            const int available = floor ? extended_available : normal_available;
+            if (available < 6) continue;
+            const int loan = probe(config, q, floor != 0);
+            if (loan && loan <= available - 5) return {config, q, loan, floor != 0};
+        }
+    }
+    return {};
+}

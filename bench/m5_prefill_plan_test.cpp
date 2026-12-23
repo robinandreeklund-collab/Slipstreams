@@ -86,5 +86,19 @@ int main() {
     assert(tied_plan.q == 2048 && !tied_plan.extended);
     assert(!m5_prefill_fit(32368, 4096, 128, false, true, small_bank).loan);
     assert(!m5_prefill_fit(32368, 4096, 128, true, false, small_bank).loan);
-    std::printf("PASS %d exhaustive monotone prefill plans and directed 32-bank/short/fixed-width/floor checks\n", checks);
+    const auto rescue_probe = [](const M5PrefillConfig &c, int q, bool extended) {
+        assert(c.page_tasks == 384 && c.dense_rows == 16384 && c.attention_rows == 4096 && c.mtp_rows == 4096 && c.bank == 32);
+        if (!extended) return 0;
+        return q <= 2048 ? 864 : q <= 2176 ? 870 : 0;
+    };
+    const auto rescue = m5_prefill_rescue(32368, 4096, 128, true, 745, 873, rescue_probe);
+    assert(rescue.q == 2048 && rescue.loan == 864 && rescue.extended);
+    assert(!m5_prefill_rescue(8192, 4096, 128, true, 745, 873, rescue_probe).loan);
+    assert(!m5_prefill_rescue(32368, 4096, 128, true, 745, 868, rescue_probe).loan);
+    assert(!m5_prefill_rescue(32368, 4096, 128, true, 745, 0, rescue_probe).loan);
+    assert(!m5_prefill_rescue(32368, 2176, 128, false, 745, 873, rescue_probe).loan);
+    assert(m5_prefill_rescue(32368, 2048, 128, false, 745, 873, rescue_probe).loan == 864);
+    const auto tie = [](const M5PrefillConfig &, int q, bool) { return q <= 2048 ? 700 : 0; };
+    assert(!m5_prefill_rescue(32368, 4096, 128, true, 745, 873, tie).extended);
+    std::printf("PASS %d exhaustive monotone prefill plans and directed 32-bank/short/fixed-width/floor/rescue checks\n", checks);
 }

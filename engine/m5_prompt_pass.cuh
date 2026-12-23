@@ -155,7 +155,16 @@ struct LongRead {
     const bool trace_loans = getenv("M5_TRACE_LOANS") && !strcmp(getenv("M5_TRACE_LOANS"), "1");
     bool select_fetch_all = false, route_early = false, single_buffer_requested = false, auto_expert_batch = false; long select_fetch_max = 0;
     const bool fit_auto = getenv("M5_PREFILL_FIT_AUTO") && !strcmp(getenv("M5_PREFILL_FIT_AUTO"), "1");
+    const bool fit_rescue = getenv("M5_PREFILL_FIT_RESCUE") && !strcmp(getenv("M5_PREFILL_FIT_RESCUE"), "1");
     bool prepare(int R) {
+        if (fit_rescue) {
+#ifdef M5_ROW2_RESIDENT
+            if (!fit_auto) die("M5_PREFILL_FIT_RESCUE requires M5_PREFILL_FIT_AUTO=1");
+            fprintf(stderr, "m5: M5_PREFILL_FIT_RESCUE=1: row2 page384 with five spare slots\n");
+#else
+            die("M5_PREFILL_FIT_RESCUE requires a row2 resident build");
+#endif
+        }
         if ((direct_ik || direct_kv) && !e.packed_trunk_kv) die("packed wide direct readers require M5_PACKED_KV=1");
         select_fetch_all = getenv("M5_SELECT_FETCH") && atoi(getenv("M5_SELECT_FETCH")) == 1;
         route_early = getenv("M5_ROUTE_EARLY") && atoi(getenv("M5_ROUTE_EARLY")) == 1;
@@ -295,7 +304,10 @@ struct LongRead {
                 select(config, q);
                 return loan_for(e, layout(nullptr), true, nullptr, borrow_more, feed.batch_limit, false, feed.batch_pingpong);
             };
-            const M5PrefillPlan plan = m5_prefill_fit(P, qmax, bR, !fixed_width, way == AS_NEEDED, probe);
+            M5PrefillPlan plan = m5_prefill_fit(P, qmax, bR, !fixed_width, way == AS_NEEDED, probe);
+            if (!plan.loan && fit_rescue)
+                plan = m5_prefill_rescue(P, qmax, bR, !fixed_width, e.etot - loan_floor(false),
+                                         way == AS_NEEDED ? e.etot - loan_floor(true) : 0, probe);
             if (!plan.loan) return false;
             select(plan.config, plan.q); extended = plan.extended; work = layout(nullptr);
             n = loan_for(e, work, true, &trace, extended, feed.batch_limit, false, feed.batch_pingpong);
@@ -303,6 +315,8 @@ struct LongRead {
             fprintf(stderr, "m5: prefill-fit rows=%d context=%d slots=%d q=%d loan=%d floor=%d bank=%d banks=%d page=%d dense=%d attention=%d mtp=%d\n",
                     P, N, e.etot, Q, n, loan_floor(extended), feed.batch_limit, m5_expert_buffer_banks(single, feed.batch_limit, feed.batch_pingpong),
                     expert_page_tasks, dense_tile_rows, attention_tile_rows, mtp_tile_rows);
+            if (fit_rescue && expert_page_tasks == 384)
+                fprintf(stderr, "m5: prefill-fit-rescue rows=%d q=%d margin=%d\n", P, Q, e.etot - loan_floor(extended) - n);
         } else {
             // Try 56 tiles only when the existing scratch overlay can hold them.
             // Preserve the explicit width and the baseline expert loan.
