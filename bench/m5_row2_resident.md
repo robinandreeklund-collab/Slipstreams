@@ -25,7 +25,7 @@ I `setup()` före cachebudgeten läses endast skalplanen från original-
 mappning. Expertlagrens ERec-intervall valideras för dubbletter och
 alla råa delars metadata kontrolleras. Det tilldelas deterministiska,
 disjunkta uint16-indexintervall per matrisskalplan. Ingen kopierad
-native viktmatris byggs. Prefixplanen använder ~475 KiB och den
+native viktmatris byggs. Prefixplanen använder ~464 KiB och den
 exakta råtabellen ~1,09 MiB för hela 29-lagers modellen.
 GPU-tabellen allokeras före cachegränsens fri-byte-query.
 
