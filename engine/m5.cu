@@ -91,6 +91,12 @@
 #include "m5_score_layout.h"
 #include "m5_wide_tiles.h"
 #include "m5_prefill_plan.h"
+#ifdef M5_ROW2_RESIDENT
+#include "m5_scale_row2.h"
+#if defined(M5_NO_MAIN) && !defined(M5_ROW2_RESIDENT_SERVER)
+#error M5_ROW2_RESIDENT is supported only by m5.cu and serve_m5.cu
+#endif
+#endif
 #include "m5_history_snap.h"
 #include "m5_state_snap.h"
 
@@ -133,7 +139,16 @@ constexpr int iH = M5_IH, iD = M5_ID, aTOPK = M5_TOPK;
 constexpr int fFF = M5_FF, mE = M5_E, mEK = M5_EK, mEH = M5_EH, mEL = M5_EL, mSH = M5_SH;
 constexpr float eps = (float)M5_EPS, ieps = (float)M5_IEPS, clampc = (float)M5_CLAMP;
 // One routed expert on the card: w1 codes [EH][EL / 2], w1 scales [EH][EL / 32], w2 codes [EL][EH / 2], w2 scales [EL][EH / 32].
-constexpr size_t e1c = (size_t)mEH * mEL / 2, e1s = (size_t)mEH * mEL / 32, e2c = (size_t)mEL * mEH / 2, e2s = (size_t)mEL * mEH / 32;
+constexpr size_t e1c = (size_t)mEH * mEL / 2, e1s_raw = (size_t)mEH * mEL / 32, e2c = (size_t)mEL * mEH / 2, e2s_raw = (size_t)mEL * mEH / 32;
+#ifdef M5_ROW2_RESIDENT
+static_assert(mEH == 4096 && mEL == 768 && mE == 512, "row2 requires the released expert dimensions");
+constexpr size_t e1s = m5_row2_scale_plane_bytes(mEH,mEL), e2s = e1s;
+static_assert(e1s == 28672 && e1c + e1s + e2c + e2s == 3203072, "row2 expert stride");
+// Set once before any product launch or graph capture, immutable afterwards.
+__constant__ const uint8_t *g_row2_exceptions;
+#else
+constexpr size_t e1s = e1s_raw, e2s = e2s_raw;
+#endif
 constexpr size_t eBYTES = e1c + e1s + e2c + e2s;
 constexpr int bB = 512, bDEF = 128;                           // the most positions of a prompt read in one batch (--batch-max), and without the switch
 constexpr int BT = 256;                                      // threads of a kernel that is one block per vector, row or head
@@ -1229,13 +1244,21 @@ __global__ void k_embed_b(const float *e, float *st, int *posc, int pos, int P) 
 }
 __global__ void k_table(const EP *from, EP *to) { from += blockIdx.x; to += blockIdx.x; if (threadIdx.x < sizeof(EP) / 4) ((uint32_t *)to)[threadIdx.x] = ((const uint32_t *)from)[threadIdx.x]; }
 // g_exp_fast (--bench only, a measure of time: the numbers are not the release's): k_exp1's tanh in float, not double
+__device__ __forceinline__ auto expert_scale_row(const uint8_t *matrix, int rows, int columns, int row) {
+#ifdef M5_ROW2_RESIDENT
+    return M5Row2ScaleRow(matrix, rows, columns / 4, row, g_row2_exceptions);
+#else
+    (void)rows; return matrix + (size_t)row * columns;
+#endif
+}
 __device__ int g_exp_fast = 0;
 __global__ void k_exp1(const EP *epp, const float *z, float *h, int bf, int aq) {
     __shared__ float v[32];
     __shared__ lin_t part[32][ET];
     const EP &ep = epp[blockIdx.y]; z += (size_t)blockIdx.y * mEL; h += (size_t)blockIdx.y * mEK * mEH;
     const int k = blockIdx.x / (mEH / 32), row = threadIdx.x / ET, j = threadIdx.x % ET, r = (blockIdx.x % (mEH / 32)) * 32 + row;
-    const uint8_t *w = ep.p[k] + (size_t)r * (mEL / 2), *sc = ep.p[k] + e1c + (size_t)r * (mEL / 32);
+    const uint8_t *w = ep.p[k] + (size_t)r * (mEL / 2);
+    const auto sc = expert_scale_row(ep.p[k] + e1c, mEH, mEL / 32, r);
     lin_t a = 0;
     for (int g = j; g < mEL / 8; g += ET) a = fp4_word(a, ((const uint32_t *)w)[g], e8m0_val(sc[g >> 2]), (const float4 *)z + 2 * g);   // a word is eight weights
     part[row][j] = a;
@@ -1273,7 +1296,8 @@ __global__ void k_exp2(const EP *epp, const float *h, float *r) {
     const EP &ep = epp[blockIdx.y]; h += (size_t)blockIdx.y * mEK * mEH; r += (size_t)blockIdx.y * mEL;
     __shared__ float part[mEK];
     const int row = blockIdx.x, k = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const uint8_t *w = ep.p[k] + e1c + e1s + (size_t)row * (mEH / 2), *sc = ep.p[k] + e1c + e1s + e2c + (size_t)row * (mEH / 32);
+    const uint8_t *w = ep.p[k] + e1c + e1s + (size_t)row * (mEH / 2);
+    const auto sc = expert_scale_row(ep.p[k] + e1c + e1s + e2c, mEL, mEH / 32, row);
     const float4 *x = (const float4 *)(h + (size_t)k * mEH);
     lin_t a = 0;
     for (int g = lane; g < mEH / 8; g += 32) a = fp4_word(a, ((const uint32_t *)w)[g], e8m0_val(sc[g >> 2]), x + 2 * g);
@@ -1313,7 +1337,8 @@ __global__ void k_exp1b(const EP *epp, const float *z, float *h, int bf, int aq)
     __shared__ float v[32]; __shared__ lin_t part[32][ET]; __shared__ float4 zs[mEL / 4];
     const EP &ep = epp[blockIdx.y]; z += (size_t)blockIdx.y * mEL; h += (size_t)blockIdx.y * mEK * mEH;
     const int k = blockIdx.x / (mEH / 32), row = threadIdx.x / ET, j = threadIdx.x % ET, r = (blockIdx.x % (mEH / 32)) * 32 + row;
-    const uint8_t *w = ep.p[k] + (size_t)r * (mEL / 2), *sc = ep.p[k] + e1c + (size_t)r * (mEL / 32);
+    const uint8_t *w = ep.p[k] + (size_t)r * (mEL / 2);
+    const auto sc = expert_scale_row(ep.p[k] + e1c, mEH, mEL / 32, r);
     uint32_t q[NW1]; uint8_t s8[NW1];
 #pragma unroll
     for (int s = 0; s < NW1; ++s) { const int g = j + ET * s; q[s] = ((const uint32_t *)w)[g]; s8[s] = sc[g >> 2]; }
@@ -1335,7 +1360,8 @@ __global__ void k_exp2b(const EP *epp, const float *h, float *r) {
     const EP &ep = epp[blockIdx.y]; h += (size_t)blockIdx.y * mEK * mEH; r += (size_t)blockIdx.y * mEL;
     __shared__ float part[mEK];
     const int row = blockIdx.x, k = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const uint8_t *w = ep.p[k] + e1c + e1s + (size_t)row * (mEH / 2), *sc = ep.p[k] + e1c + e1s + e2c + (size_t)row * (mEH / 32);
+    const uint8_t *w = ep.p[k] + e1c + e1s + (size_t)row * (mEH / 2);
+    const auto sc = expert_scale_row(ep.p[k] + e1c + e1s + e2c, mEL, mEH / 32, row);
     const float4 *x = (const float4 *)(h + (size_t)k * mEH);
     uint32_t q[NW2]; uint8_t s8[NW2];
 #pragma unroll
@@ -1372,7 +1398,8 @@ __global__ void k_exp1g(const GPlan *g, const float *z, float *h, int bf, int aq
     __shared__ float v[32]; __shared__ lin_t part[32][ET]; __shared__ float4 zs[NP][mEL / 4];
     const int u = blockIdx.x / (mEH / 32); if (u >= g->nu) return;
     const int n = g->n[u], row = threadIdx.x / ET, j = threadIdx.x % ET, r = (blockIdx.x % (mEH / 32)) * 32 + row;
-    const uint8_t *e = g->up[u], *w = e + (size_t)r * (mEL / 2), *sc = e + e1c + (size_t)r * (mEL / 32);
+    const uint8_t *e = g->up[u], *w = e + (size_t)r * (mEL / 2);
+    const auto sc = expert_scale_row(e + e1c, mEH, mEL / 32, r);
     uint32_t q[NW1]; uint8_t s8[NW1];
 #pragma unroll
     for (int s = 0; s < NW1; ++s) { const int gw = j + ET * s; q[s] = ((const uint32_t *)w)[gw]; s8[s] = sc[gw >> 2]; }
@@ -1402,7 +1429,8 @@ __global__ void __launch_bounds__(G2T) k_exp2g(const EP *epp, const GPlan *g, in
     __shared__ float part[GP][mEK];
     const int row = blockIdx.x, wp = threadIdx.x >> 5, nw = blockDim.x >> 5, lane = threadIdx.x & 31, nu = g->nu;
     for (int u = wp; u < nu; u += nw) {
-        const uint8_t *e = g->up[u], *w = e + e1c + e1s + (size_t)row * (mEH / 2), *sc = e + e1c + e1s + e2c + (size_t)row * (mEH / 32);
+        const uint8_t *e = g->up[u], *w = e + e1c + e1s + (size_t)row * (mEH / 2);
+        const auto sc = expert_scale_row(e + e1c + e1s + e2c, mEL, mEH / 32, row);
         uint32_t q[NW2]; uint8_t s8[NW2];
 #pragma unroll
         for (int s = 0; s < NW2; ++s) { const int gw = lane + 32 * s; q[s] = ((const uint32_t *)w)[gw]; s8[s] = sc[gw >> 2]; }
@@ -1454,7 +1482,8 @@ __global__ void k_exp1s(const EP *ep, int P, const float *z, float *h, int bf, i
     __shared__ float v[SP][32]; __shared__ lin_t part[SP][32][ET];
     const int k = blockIdx.x / (mEH / 32), row = threadIdx.x / ET, j = threadIdx.x % ET, r = (blockIdx.x % (mEH / 32)) * 32 + row;
     int slot[SP]; if (!exp_first(ep, P, blockIdx.y, k, slot)) return;   // every warp of the block the same answer
-    const uint8_t *e = ep[blockIdx.y].p[k], *w = e + (size_t)r * (mEL / 2), *sc = e + e1c + (size_t)r * (mEL / 32);
+    const uint8_t *e = ep[blockIdx.y].p[k], *w = e + (size_t)r * (mEL / 2);
+    const auto sc = expert_scale_row(e + e1c, mEH, mEL / 32, r);
     const float4 *x[SP]; lin_t a[SP];
     for (int p = 0; p < SP; ++p) { a[p] = 0; x[p] = (const float4 *)(z + (size_t)p * mEL); }
     for (int g = j; g < mEL / 8; g += ET) fp4_words(a, slot, ((const uint32_t *)w)[g], e8m0_val(sc[g >> 2]), x, 2 * g);
@@ -1492,7 +1521,8 @@ __global__ void k_exp1s(const EP *ep, int P, const float *z, float *h, int bf, i
 __global__ void k_exp2s(const EP *ep, int P, const float *h, float *part) {
     const int row = blockIdx.x, k = threadIdx.x >> 5, lane = threadIdx.x & 31; int slot[SP];
     if (!exp_first(ep, P, blockIdx.y, k, slot)) return;      // a whole warp
-    const uint8_t *e = ep[blockIdx.y].p[k] + e1c + e1s, *w = e + (size_t)row * (mEH / 2), *sc = e + e2c + (size_t)row * (mEH / 32);
+    const uint8_t *e = ep[blockIdx.y].p[k] + e1c + e1s, *w = e + (size_t)row * (mEH / 2);
+    const auto sc = expert_scale_row(e + e2c, mEL, mEH / 32, row);
     const float4 *x[SP]; lin_t a[SP];
     for (int p = 0; p < SP; ++p) { a[p] = 0; x[p] = (const float4 *)(h + ((size_t)p * mEK + (slot[p] < 0 ? 0 : slot[p])) * mEH); }
     for (int g = lane; g < mEH / 8; g += 32) fp4_words(a, slot, ((const uint32_t *)w)[g], e8m0_val(sc[g >> 2]), x, 2 * g);
@@ -1526,7 +1556,8 @@ __global__ void __launch_bounds__(256) k_exp1t(const GPlan *g, const float *z, f
     uint32_t q[XG][NW1]; uint8_t s8[XG][NW1];
 #pragma unroll
     for (int gr = 0; gr < XG; ++gr) {
-        const int r = r0 + warp * 4 * XG + gr * 4 + rg; const uint8_t *w = e + (size_t)r * (mEL / 2), *sc = e + e1c + (size_t)r * (mEL / 32);
+        const int r = r0 + warp * 4 * XG + gr * 4 + rg; const uint8_t *w = e + (size_t)r * (mEL / 2);
+        const auto sc = expert_scale_row(e + e1c, mEH, mEL / 32, r);
 #pragma unroll
         for (int s = 0; s < NW1; ++s) { const int gw = j + ET * s; q[gr][s] = ((const uint32_t *)w)[gw]; s8[gr][s] = sc[gw >> 2]; }
     }
@@ -1559,7 +1590,8 @@ template <int NP>
 __global__ void __launch_bounds__(32 * X2R) k_exp2t(const GPlan *g, const float *h, float *part) {
     const int u = blockIdx.x / (mEL / X2R); if (u >= g->nu) return;
     const int n = g->n[u], lane = threadIdx.x & 31, row = (blockIdx.x % (mEL / X2R)) * X2R + (threadIdx.x >> 5);
-    const uint8_t *e = g->up[u] + e1c + e1s, *w = e + (size_t)row * (mEH / 2), *sc = e + e2c + (size_t)row * (mEH / 32);
+    const uint8_t *e = g->up[u] + e1c + e1s, *w = e + (size_t)row * (mEH / 2);
+    const auto sc = expert_scale_row(e + e2c, mEL, mEH / 32, row);
     uint32_t q[NW2]; uint8_t s8[NW2];
 #pragma unroll
     for (int s = 0; s < NW2; ++s) { const int gw = lane + 32 * s; q[s] = ((const uint32_t *)w)[gw]; s8[s] = sc[gw >> 2]; }
@@ -2587,6 +2619,13 @@ struct Engine {
     // that a later trip to the card goes at the speed of the bus and not of a mapped file. --expert-use <file>: how
     // often each expert has been chosen, read at the start to fill the places with the most used and written at the end.
     bool lock_experts = false; std::vector<uint8_t *> elock; std::vector<std::vector<uint8_t>> ehave;
+#ifdef M5_ROW2_RESIDENT
+    struct Row2Plan { size_t first[2] = {}, count[2] = {}; };
+    std::vector<Row2Plan> row2_plans;
+    std::vector<uint8_t> row2_host_table;
+    uint8_t *row2_device_table = nullptr;
+    size_t row2_experts = 0; bool row2_ready = false;
+#endif
     std::string use_file; std::vector<std::vector<uint64_t>> euse;
     // --force-experts <file>: A CHECK, not a way to run. The ten experts of every layer and position are taken from the
     // file (int32: positions, then [layer][position][10]) in place of the engine's own choice; the weights are still
@@ -2669,6 +2708,15 @@ struct Engine {
     template <class T> T *card_own(size_t n, bool zero) { T *p; CK(cudaMalloc((void **)&p, std::max<size_t>(n, 1) * sizeof(T))); if (zero) CK(cudaMemset(p, 0, std::max<size_t>(n, 1) * sizeof(T))); return p; }
 
     void load(const std::string &dir, const std::string &release_arg, bool verify) {
+#ifdef M5_ROW2_RESIDENT
+        const char *row2 = getenv("M5_ROW2_RESIDENT");
+        if (!row2 || strcmp(row2, "1")) die("M5_ROW2_RESIDENT build requires M5_ROW2_RESIDENT=1");
+        if (!lock_experts || !map_experts || !card_experts) die("M5_ROW2_RESIDENT requires all experts locked and mapped, with card placement");
+        if (exp_mode || share_exp) die("M5_ROW2_RESIDENT currently requires the default decode expert products");
+        if (const char *v = getenv("M5_PROD4")) if (atoi(v)) die("M5_ROW2_RESIDENT currently requires the default wide expert products");
+#else
+        if (const char *v = getenv("M5_ROW2_RESIDENT")) if (!strcmp(v, "1")) die("M5_ROW2_RESIDENT=1 requires a build with -DM5_ROW2_RESIDENT");
+#endif
 #ifdef M5_E4TAB
         k_e4tab<<<1, 256>>>(); CK(cudaDeviceSynchronize());
 #endif
@@ -2832,13 +2880,105 @@ struct Engine {
         }
         return s.map;
     }
+#ifdef M5_ROW2_RESIDENT
+    // Validate the ORIGINAL ERec part lengths and offsets against the
+    // authenticated release mappings. Storage sizes never enter this check.
+    std::array<const uint8_t *,4> row2_raw_parts(int li, int e) {
+        if (li < 0 || li >= (int)layers.size() || e < 0 || e >= mE) die("row2 invalid expert identity");
+        const ELayer &l = layers[li];
+        if (l.n != mE || l.hidden != mEH || l.latent != mEL || (uint64_t)l.first + e >= experts.size())
+            die("row2 invalid expert layer %s", l.prefix.c_str());
+        const ERec &x = experts[l.first+e];
+        const size_t want[4] = {e1c,e1s_raw,e2c,e2s_raw};
+        std::array<const uint8_t *,4> result{};
+        for (int k = 0; k < 4; ++k) {
+            const Map &m = shard(x.shard[k]);
+            if (!m5_row2_raw_part_valid(x.off[k],x.bytes[k],want[k],shards[x.shard[k]].header,m.n))
+                die("row2 %s expert %d: raw part %d is invalid", l.prefix.c_str(), e, k);
+            result[k] = m.p + x.off[k];
+        }
+        return result;
+    }
+    void row2_prepare() {
+        if (row2_device_table) die("row2 table already allocated");
+        row2_plans.resize(experts.size());
+        std::vector<uint8_t> seen(layers.size(),0), seen_expert(experts.size(),0);
+        size_t rows = 0;
+        // Scan only scales to assign deterministic, disjoint global row
+        // ranges before workers write directly to the pinned expert slots.
+        for (const Block &B : eblocks) if (B.ffn == 2) {
+            const int li = B.layer;
+            if (li < 0 || li >= (int)layers.size() || seen[li]) die("row2 duplicate or invalid active expert layer");
+            seen[li] = 1;
+            const ELayer &l = layers[li];
+            for (int e = 0; e < mE; ++e) {
+                const auto raw = row2_raw_parts(li,e);
+                const size_t index = (size_t)l.first + e;
+                if (seen_expert[index]) die("row2 overlapping ERec ranges for active layers");
+                seen_expert[index] = 1;
+                Row2Plan &plan = row2_plans[index];
+                for (int k = 0; k < 2; ++k) {
+                    const int height = k == 0 ? mEH : mEL, words = (k == 0 ? mEL : mEH) / 128;
+                    if (!m5_row2_count(raw[2*k+1],height,words,plan.count[k]) ||
+                        plan.count[k] > M5_ROW2_MAX_EXCEPTIONS - rows)
+                        die("row2 global exception index exceeds uint16");
+                    plan.first[k] = rows;
+                    rows += plan.count[k];
+                    (void)VirtualUnlock((void*)raw[2*k+1], k == 0 ? e1s_raw : e2s_raw);
+                }
+                ++row2_experts;
+            }
+        }
+        if (!row2_experts) die("row2 has no active expert matrices");
+        row2_host_table.resize(rows * M5_ROW2_RAW_ROW);
+        // Allocate before the expert cache free-byte query, so the actual
+        // exception payload is charged against the same card budget.
+        row2_device_table = card_own<uint8_t>(row2_host_table.size(),false);
+        fprintf(stderr,"m5: row2-plan experts=%zu native_slot=%zu packed_slot=%zu exceptions=%zu table_bytes=%zu\n",
+                row2_experts,e1c+e1s_raw+e2c+e2s_raw,eBYTES,rows,row2_host_table.size());
+    }
+    bool row2_pack_expert(int li, int e, uint8_t *dst) {
+        const auto raw = row2_raw_parts(li,e);
+        const Row2Plan &plan = row2_plans[layers[li].first+e];
+        const size_t table_rows = row2_host_table.size()/M5_ROW2_RAW_ROW;
+        for (int k = 0; k < 2; ++k) {
+            const size_t code = k == 0 ? e1c : e2c, scale = k == 0 ? e1s : e2s;
+            const int height = k == 0 ? mEH : mEL, words = (k == 0 ? mEL : mEH)/128;
+            uint8_t *part = dst + (k == 0 ? 0 : e1c+e1s);
+            memcpy(part,raw[2*k],code);
+            if (!m5_pack_row2_into(raw[2*k+1],height,words,part+code,scale,row2_host_table.data(),
+                                  table_rows,plan.first[k],plan.count[k]) ||
+                !m5_verify_row2_plane(raw[2*k+1],part+code,height,words,row2_host_table.data(),
+                                     table_rows,plan.first[k],plan.count[k])) return false;
+            (void)VirtualUnlock((void*)raw[2*k],code);
+            (void)VirtualUnlock((void*)raw[2*k+1],k == 0 ? e1s_raw : e2s_raw);
+        }
+        return true;
+    }
+    void row2_publish() {
+        if (!row2_device_table) die("row2 missing exception table");
+        if (!row2_host_table.empty()) CK(cudaMemcpy(row2_device_table,row2_host_table.data(),row2_host_table.size(),cudaMemcpyHostToDevice));
+        const uint8_t *table = row2_device_table;
+        CK(cudaMemcpyToSymbol(g_row2_exceptions,&table,sizeof(table)));
+        row2_ready = true;
+        // Every expert was verified against its native scales by the loader
+        // workers. The device pointer and table stay immutable for graphs.
+        fprintf(stderr,"m5: row2-ready experts=%zu matrices=%zu verified_scale_bytes=%zu exceptions=%zu slot=%zu\n",
+                row2_experts,2*row2_experts,row2_experts*(e1s_raw+e2s_raw),row2_host_table.size()/M5_ROW2_RAW_ROW,eBYTES);
+        row2_plans.clear(); row2_plans.shrink_to_fit();
+        row2_host_table.clear(); row2_host_table.shrink_to_fit();
+    }
+#endif
     // One routed expert from its shard into a slot on the card. THIS is the function the resident-expert cache replaces
     // (the slot becomes a place in a table that outlives the token) and where the host-side path branches off.
     void expert_to_card(const ELayer &l, int e, uint8_t *slot) {
-        const ERec &x = experts[l.first + e]; const size_t want[4] = {e1c, e1s, e2c, e2s}; size_t at = 0;
         const int li = (int)(&l - layers.data());
         uint8_t *host = lock_experts && li < (int)elock.size() && elock[li] ? elock[li] + (size_t)e * eBYTES : nullptr;
         if (host && ehave[li][e]) { CK(cudaMemcpy(slot, host, eBYTES, cudaMemcpyHostToDevice)); return; }
+#ifdef M5_ROW2_RESIDENT
+        die("row2 expert %s/%d was not packed into locked memory", l.prefix.c_str(), e);
+#else
+        const ERec &x = experts[l.first + e]; const size_t want[4] = {e1c, e1s_raw, e2c, e2s_raw}; size_t at = 0;
         for (int k = 0; k < 4; ++k) {
             const Map &m = shard(x.shard[k]);
             if (x.bytes[k] != want[k] || x.off[k] + x.bytes[k] > m.n) die("%s expert %d: part %d is not where the pack says", l.prefix.c_str(), e, k);
@@ -2847,6 +2987,7 @@ struct Engine {
             at += want[k];
         }
         if (host) { ehave[li][e] = 1; CK(cudaMemcpy(slot, host, eBYTES, cudaMemcpyHostToDevice)); }
+#endif
     }
     void use_read() {
         euse.assign(layers.size(), std::vector<uint64_t>(mE, 0));
@@ -2859,9 +3000,15 @@ struct Engine {
     }
     template <class T> T *card_from(const std::vector<T> &v) { T *d = card<T>(v.size()); CK(cudaMemcpy(d, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice)); return d; }
     void places_to_card() {
+#ifdef M5_ROW2_RESIDENT
+        if (!card_experts || !row2_device_table || !row2_ready) die("row2 requires ready mapped expert placement");
+#endif
         if (!card_experts) return;
         const int nL = (int)layers.size(); bool ok = ecap && etot > mE && map_experts && (int)edev.size() == nL;
         for (const Block &B : eblocks) if (ok && B.ffn == 2) { ok = edev[B.layer] != nullptr; for (int e = 0; ok && e < mE; ++e) ok = ehave[B.layer][e] != 0; }
+#ifdef M5_ROW2_RESIDENT
+        if (!ok) die("row2 requires all active experts mapped and packed and more than one layer of cache slots");
+#endif
         if (!ok) { fprintf(stderr, "m5: THE TOKEN'S KERNELS GO IN ONE ROW (as --row): the card's own choice needs more places on the card than a layer has experts and every expert in host memory the card sees; the host chooses as before\n"); return; }
         std::vector<int> pl((size_t)nL * mE, -1), ow(etot); std::vector<uint32_t> us(etot), ck(1, (uint32_t)(eclock + 1));
         for (int l = 0; l < nL; ++l) if (!eplace[l].empty()) for (int e = 0; e < mE; ++e) pl[(size_t)l * mE + e] = eplace[l][e];
@@ -3201,6 +3348,9 @@ struct Engine {
                     score_values * sizeof(float), kv_quant && fp8_kv, kv_quant && fp8_idx,
                     kv_quant && mtp_fp8_kv, kv_quant && mtp_fp8_idx, bf, packed_trunk_kv, packed_mtp_kv);
         }
+#ifdef M5_ROW2_RESIDENT
+        row2_prepare();
+#endif
         if (ecache_gb != 0) {                                // last: the expert places take what is left
             int used_layers = 0; for (const Block &B : eblocks) if (B.ffn == 2) ++used_layers;
             size_t fr = 0, tot = 0; CK(cudaMemGetInfo(&fr, &tot));
@@ -3220,15 +3370,24 @@ struct Engine {
                 fprintf(stderr, "m5: %d of the %d experts of %d layers have a place on the card (%.2f GB)\n", etot, mE * used_layers, used_layers, (double)etot * eBYTES / 1e9);
             } else fprintf(stderr, "m5: NO EXPERT HAS A PLACE ON THE CARD: too little of its memory is free (%.1f GB after the margin of %.0f MB): every token fetches its experts from host memory, many times slower. Close what else uses the card and start again.\n", std::max(0.0, avail) / 1e9, efloor_mb);
         }
+#ifdef M5_ROW2_RESIDENT
+        if (!ecap || etot <= mE || !ebase) die("row2 requires one contiguous expert-cache allocation of more than one expert layer");
+#endif
         use_read();
         if (lock_experts) {
             elock.assign(layers.size(), nullptr); ehave.assign(layers.size(), {}); edev.assign(layers.size(), nullptr);
             for (const Block &B : eblocks) if (B.ffn == 2) {
                 void *h = nullptr;
                 if (map_experts && cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocMapped) != cudaSuccess) {
+#ifdef M5_ROW2_RESIDENT
+                    die("row2 could not allocate mapped pinned experts for %s", layers[B.layer].prefix.c_str());
+#endif
                     (void)cudaGetLastError(); h = nullptr; map_experts = false;
                     fprintf(stderr, "m5: THE MAPPING OF THE EXPERTS' HOST MEMORY TO THE CARD WAS REFUSED: the host chooses and brings the experts, the token's kernels in one row (as --row)\n");
                 }
+#ifdef M5_ROW2_RESIDENT
+                if (!h || !map_experts) die("row2 requires mapped pinned experts for %s", layers[B.layer].prefix.c_str());
+#endif
                 if (!h && cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocDefault) != cudaSuccess) { (void)cudaGetLastError(); fprintf(stderr, "m5: no page-locked memory for the experts of %s; they come from the mapped file\n", layers[B.layer].prefix.c_str()); continue; }
                 elock[B.layer] = (uint8_t *)h; ehave[B.layer].assign(mE, 0);
                 if (map_experts) { void *d = nullptr; CK(cudaHostGetDevicePointer(&d, h, 0)); edev[B.layer] = (uint8_t *)d; }
@@ -3242,12 +3401,21 @@ struct Engine {
             for (int t = 0; t < 8; ++t) th.emplace_back([&] {
                 for (size_t i; (i = next.fetch_add(1)) < todo.size();) {
                     const int li = todo[i].first, e = todo[i].second; const ERec &x = experts[layers[li].first + e];
-                    const size_t want[4] = {e1c, e1s, e2c, e2s}; size_t at = 0; bool ok = true;
+#ifdef M5_ROW2_RESIDENT
+                    const bool ok = row2_pack_expert(li,e,elock[li]+(size_t)e*eBYTES);
+                    if (!ok) die("row2 packing/roundtrip failed for %s expert %d", layers[li].prefix.c_str(),e);
+#else
+                    const size_t want[4] = {e1c, e1s_raw, e2c, e2s_raw}; size_t at = 0; bool ok = true;
                     for (int k = 0; k < 4; ++k) { const Map &m = shards[x.shard[k]].map; ok = ok && x.bytes[k] == want[k] && x.off[k] + x.bytes[k] <= m.n; if (ok) { memcpy(elock[li] + (size_t)e * eBYTES + at, m.p + x.off[k], want[k]); (void)VirtualUnlock((void *)(m.p + x.off[k]), want[k]); } at += want[k]; }   // VirtualUnlock of pages that are not locked takes them out of the working set: the file's pages are not held beside the copy
+#endif
                     ehave[li][e] = ok;                           // a part out of place is reported when the expert is used
                 }
             });
             for (std::thread &t : th) t.join();
+#ifdef M5_ROW2_RESIDENT
+            if (todo.size() != row2_experts) die("row2 active expert packing coverage mismatch");
+            row2_publish();
+#endif
             fprintf(stderr, "m5: %zu experts page-locked in host memory (%.1f GB) in %.1f s\n", todo.size(), (double)todo.size() * eBYTES / 1e9, std::chrono::duration<double>(std::chrono::steady_clock::now() - f0).count());
             if (map_experts) {                               // does a kernel read them where they lie? The last expert of every layer, copied by a kernel and compared on the host
                 uint8_t *tmp = card<uint8_t>(eBYTES); std::vector<uint8_t> back(eBYTES); int nl = 0, same = 0, moved = 0; double us = 0;
@@ -3259,6 +3427,9 @@ struct Engine {
                     ++nl; same += memcmp(back.data(), elock[B.layer] + (size_t)(mE - 1) * eBYTES, eBYTES) == 0; moved += edev[B.layer] != elock[B.layer];
                 }
                 if (!in_pool(tmp)) CK(cudaFree(tmp));
+#ifdef M5_ROW2_RESIDENT
+                if (same != nl) die("row2 mapped expert byte check failed");
+#endif
                 fprintf(stderr, "m5: --map-experts: %d layers of experts mapped to the card (%d at another address than the host's); the last expert of each read by a kernel: %d of %d the same bytes, %.0f us each\n", nl, moved, same, nl, us / std::max(nl, 1));
             }
         }
@@ -3589,6 +3760,9 @@ struct Engine {
         return side_on && side_batch && (P <= LB || (snapping && P == bMaxVR && long_period) || wide) && B.ffn == 2 && card_layer(true) && !place_check;
     }
     void expert_products(int P) {
+#ifdef M5_ROW2_RESIDENT
+        if (!row2_ready || share_exp || exp_mode) die("row2 requires ready default expert products");
+#endif
         if (share_exp && P >= 2 && P <= SP) {
             k_exp1s<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dep, P, zq, ehall, bf, act_quant);
             k_exp2s<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dep, P, ehall, epart);
@@ -3598,6 +3772,9 @@ struct Engine {
     // the routed experts' two products for P positions from the table d (zq -> ehall -> r): --exp-group, --exp-v2 or as before
     int exp_mode = 0; GPlan *gplan = nullptr;
     void exps(const EP *d, int P) {
+#ifdef M5_ROW2_RESIDENT
+        if (!row2_ready || exp_mode) die("row2 requires ready default expert products");
+#endif
         if (exp_mode == 3 && P <= SP) {                       // --exp-tile
             k_plan<<<1, 32, 0, sm>>>(d, P, gplan);
             const int n1 = P * mEK * (mEH / XR), n2 = P * mEK * (mEL / X2R);

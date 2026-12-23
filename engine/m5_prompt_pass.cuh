@@ -774,6 +774,9 @@ struct LongRead {
         }
     }
     void expert_product_rows(int layer, int tasks, int task_start = 0, int row_start = 0) {
+#ifdef M5_ROW2_RESIDENT
+        if (prod4 || !e.row2_ready) die("row2 requires ready default wide expert products");
+#endif
         if (prod4) k_prod4<true><<<dim3(mEH / bR, tasks), 256, 0, sm>>>(tin + task_start, lat, lats, pos + row_start, mEL, nullptr, mEH, 1, hid, (uint8_t *)hids);
         else k_prod<P_FP4, false, true><<<dim3(mEH / bR, tasks), 256, 0, sm>>>(tin + task_start, lat, lats, pos + row_start, mEL, nullptr, mEH, 1, hid, (uint8_t *)hids);
         at(S_EXPERT1);

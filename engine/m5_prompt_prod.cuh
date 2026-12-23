@@ -112,7 +112,15 @@ __global__ void __launch_bounds__(256, MIN_BLOCKS) k_prod(const PTask *tasks, co
         asm volatile("cp.async.commit_group;" ::);
         if (MX) {
             if (x < bR) is = x < T.n ? as[(size_t)(ids ? ids[T.a0 + x] : T.a0 + x) * nk + k] : 0x7F7F7F7Fu;
-            else is = ((const uint32_t *)T.sc)[(size_t)(wt * bR + x - bR) * nk + k];
+            else {
+#ifdef M5_ROW2_RESIDENT
+                if constexpr (KIND == P_FP4) {
+                    static_assert(!MANY && MODE == 0, "row2 wide products use only the ordinary expert task path");
+                    is = m5_row2_scale_word(T.sc, HID ? mEH : mEL, nk, wt * bR + x - bR, k, g_row2_exceptions);
+                } else
+#endif
+                is = ((const uint32_t *)T.sc)[(size_t)(wt * bR + x - bR) * nk + k];
+            }
         }
         if (I16) { const int q = x >> 1; is = q < T.n ? as[(size_t)(ids ? ids[T.a0 + q] : T.a0 + q) * nk * 2 + k * 2 + (x & 1)] : 0u; }
         if (KIND == P_I8 || I16) iz[0] = ((const uint32_t *)T.sc)[(size_t)(wt * bR + (x >> 1)) * nk * 2 + k * 2 + (x & 1)];
@@ -308,7 +316,12 @@ __global__ void __launch_bounds__(256, 2) k_prod4(const PTask *tasks, const uint
         for (int i = 0; i < 2; ++i) { const int n = x + 256 * i, r = n >> 2; if (r < T.n) copy16(sa[k % NS] + turned64(r, n & 3), A + (size_t)(ids ? ids[T.a0 + r] : T.a0 + r) * cb + k * 64 + (n & 3) * 16); }
         asm volatile("cp.async.commit_group;" ::);
         const uint4 w = ((const uint4 *)(T.w + (size_t)(wt * bR + (x >> 1)) * (cb / 2) + k * 32))[x & 1];
-        const uint32_t z = x < bR ? (x < T.n ? as[(size_t)(ids ? ids[T.a0 + x] : T.a0 + x) * nw + (k >> 1)] : 0x7F7F7F7Fu) : ((const uint32_t *)T.sc)[(size_t)(wt * bR + x - bR) * nw + (k >> 1)];
+        const uint32_t z = x < bR ? (x < T.n ? as[(size_t)(ids ? ids[T.a0 + x] : T.a0 + x) * nw + (k >> 1)] : 0x7F7F7F7Fu) :
+#ifdef M5_ROW2_RESIDENT
+            m5_row2_scale_word(T.sc, HID ? mEH : mEL, nw, wt * bR + x - bR, k >> 1, g_row2_exceptions);
+#else
+            ((const uint32_t *)T.sc)[(size_t)(wt * bR + x - bR) * nw + (k >> 1)];
+#endif
         if (k & 1) { iw1 = w; is1 = z; } else { iw0 = w; is0 = z; }
     };
     const auto put = [&](int k) {                            // stage k's weight and scales from registers to shared memory

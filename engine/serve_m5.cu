@@ -26,6 +26,7 @@
 // ENGINE_CTX: the positions a text may have (8192). --ids <file>: no network; a line of prompt ids a request,
 // "<max tokens> <id> <id> ...", the reply's ids to stdout, to set the server's replies beside the command's.
 #define M5_NO_MAIN
+#define M5_ROW2_RESIDENT_SERVER
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <cuda_fp8.h>
