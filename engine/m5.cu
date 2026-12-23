@@ -1171,6 +1171,40 @@ __global__ void k_topc(const float *v, const int *ix, int n, int C, float *ov, i
     }
     if (t < C) { ov[blockIdx.x * C + t] = sv[t]; oi[blockIdx.x * C + t] = si[t]; }
 }
+// Exactly k_topc's comparator network. Exchange across warps through
+// shared memory, and within a warp through registers. Both endpoints decide
+// independently whether the original pair would swap; unordered NaNs keep
+// both endpoints where they were, just as in the shared-memory network.
+__global__ void k_topc_warp(const float *v, const int *ix, int n, int C, float *ov, int *oi, int vs = 0, int os = 0) {
+    __shared__ float sv[1024]; __shared__ int si[1024];
+    v += (size_t)blockIdx.y * vs; if (ix) ix += (size_t)blockIdx.y * vs; ov += (size_t)blockIdx.y * os; oi += (size_t)blockIdx.y * os;
+    const int t = threadIdx.x, i = blockIdx.x * 1024 + t;
+    float a = i < n ? v[i] : -INFINITY; int id = i < n ? (ix ? ix[i] : i) : 0x7fffffff;
+    for (int k = 2; k <= 1024; k <<= 1) {
+        int j = k >> 1;
+        if (j >= 32) {
+            sv[t] = a; si[t] = id; __syncthreads();
+            for (; j >= 32; j >>= 1) {
+                const int p = t ^ j;
+                if (p > t) {
+                    const bool pb = sv[p] > sv[t] || (sv[p] == sv[t] && si[p] < si[t]), tb = sv[t] > sv[p] || (sv[t] == sv[p] && si[t] < si[p]);
+                    if ((t & k) == 0 ? pb : tb) { const float b = sv[t]; sv[t] = sv[p]; sv[p] = b; const int q = si[t]; si[t] = si[p]; si[p] = q; }
+                }
+                __syncthreads();
+            }
+            // Every thread reads its own cell, and is the only one that
+            // writes that cell when the next cross-warp phase starts.
+            a = sv[t]; id = si[t];
+        }
+        for (; j; j >>= 1) {
+            const float b = __shfl_xor_sync(0xffffffffu, a, j); const int q = __shfl_xor_sync(0xffffffffu, id, j);
+            const bool better = ((t & j) == 0) == ((t & k) == 0);
+            const bool swap = better ? (b > a || (b == a && q < id)) : (a > b || (a == b && id < q));
+            if (swap) { a = b; id = q; }
+        }
+    }
+    if (t < C) { ov[blockIdx.x * C + t] = a; oi[blockIdx.x * C + t] = id; }
+}
 // The full head's rows of the C candidates (a warp each, the head's own products), then the first of them and its chance.
 __global__ void k_head_rows(int kind, const uint8_t *W, const uint8_t *SC, int cols, const float *x, const int *cand, int C, float *y) {
     const int c = blockIdx.x * (LT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31; if (c >= C) return;   // a whole warp
@@ -4409,7 +4443,7 @@ struct Engine {
             int n = nV, k = 0; const float *v = scr_y; const int *ix = nullptr; char nm[96];
             while (true) {
                 const int nb = (n + 1023) / 1024; snprintf(nm, sizeof nm, "  screened: best %d of %d", scr_c, n);
-                bench1(nm, 1, t2, [&] { k_topc<<<nb, 1024, 0, sm>>>(v, ix, n, scr_c, scr_v[k], scr_i[k]); });
+                bench1(nm, 1, t2, [&] { topc_launch(dim3(nb), v, ix, n, scr_c, scr_v[k], scr_i[k]); });
                 v = scr_v[k]; ix = scr_i[k]; n = nb * scr_c; k ^= 1; if (nb == 1) break;
             }
             bench1("  screened: 8-bit rows and the pick", 1, t2, [&] { k_head_rows<<<(scr_c + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(head.kind, head.w, head.sc, nD, hf, ix, scr_c, scr_ev); k_screen_pick<<<1, 32, 0, sm>>>(scr_ev, ix, scr_c, scr_tok, scr_pr); });
@@ -4485,6 +4519,11 @@ struct Engine {
             tok[r] = b;
         }
     }
+    const bool topc_warp = getenv("M5_TOPC_WARP") && !strcmp(getenv("M5_TOPC_WARP"), "1");
+    void topc_launch(dim3 gr, const float *v, const int *ix, int n, int C, float *ov, int *oi, int vs = 0, int os = 0) {
+        if (topc_warp) k_topc_warp<<<gr, 1024, 0, sm>>>(v, ix, n, C, ov, oi, vs, os);
+        else k_topc<<<gr, 1024, 0, sm>>>(v, ix, n, C, ov, oi, vs, os);
+    }
     // --screen: the screened head (k_screen above). scr_c candidates; made once, after the head is on the card.
     bool scr_on = false; int scr_c = 64; uint32_t *scr_w = nullptr; uint16_t *scr_s = nullptr; float *scr_y = nullptr, *scr_v[2] = {}, *scr_ev = nullptr, *scr_pr = nullptr; int *scr_i[2] = {}, *scr_tok = nullptr;
     void screen_make() {
@@ -4494,13 +4533,14 @@ struct Engine {
         const int nb = (nV + 1023) / 1024; for (int k = 0; k < 2; ++k) { scr_v[k] = card<float>((size_t)nb * scr_c); scr_i[k] = card<int>((size_t)nb * scr_c); }
         scr_ev = card<float>(64); scr_pr = card<float>(1); scr_tok = card<int>(1);
         k_screen_make<<<(nV + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(head.w, head.sc, nV, nD, scr_w, scr_s); CK(cudaStreamSynchronize(sm));
+        if (topc_warp) fprintf(stderr, "m5: M5_TOPC_WARP=1: warp-local bitonic exchanges\n");
         fprintf(stderr, "m5: the screened head: %.0f MB at 2 bits, %d candidates\n", ((double)nV * nD / 4 + (double)nV * (nD / SCR_G) * 2) / 1e6, scr_c);
     }
     // Launches only (on sm): the candidates into scr_i[(levels) & 1], their logits into scr_ev, the pick into scr_tok and scr_pr.
     const int *screen_launch(const float *h) {
         k_screen<<<(nV + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(scr_w, scr_s, nV, nD, h, scr_y);
         int n = nV, k = 0; const float *v = scr_y; const int *ix = nullptr;
-        while (true) { const int nb = (n + 1023) / 1024; k_topc<<<nb, 1024, 0, sm>>>(v, ix, n, scr_c, scr_v[k], scr_i[k]); v = scr_v[k]; ix = scr_i[k]; n = nb * scr_c; k ^= 1; if (nb == 1) break; }
+        while (true) { const int nb = (n + 1023) / 1024; topc_launch(dim3(nb), v, ix, n, scr_c, scr_v[k], scr_i[k]); v = scr_v[k]; ix = scr_i[k]; n = nb * scr_c; k ^= 1; if (nb == 1) break; }
         k_head_rows<<<(scr_c + LT / 32 - 1) / (LT / 32), LT, 0, sm>>>(head.kind, head.w, head.sc, nD, h, ix, scr_c, scr_ev);
         k_screen_pick<<<1, 32, 0, sm>>>(scr_ev, ix, scr_c, scr_tok, scr_pr);
         return ix;
@@ -4786,7 +4826,7 @@ struct Engine {
         head_best_alloc();
         mulb(head, hf, dlogb, false, n);
         int m = nV, k = 0, vs = nV; const float *v = dlogb; const int *ix = nullptr;
-        while (true) { const int nb = (m + 1023) / 1024; k_topc<<<dim3(nb, n), 1024, 0, sm>>>(v, ix, m, C, dcv[k], dcx[k], vs, nb * C); v = dcv[k]; ix = dcx[k]; vs = nb * C; m = nb * C; k ^= 1; if (nb == 1) break; }
+        while (true) { const int nb = (m + 1023) / 1024; topc_launch(dim3(nb, n), v, ix, m, C, dcv[k], dcx[k], vs, nb * C); v = dcv[k]; ix = dcx[k]; vs = nb * C; m = nb * C; k ^= 1; if (nb == 1) break; }
         vo = v; io = ix;
     }   // ms a window of 1, 2, 4 rows; a draft step; the mean acceptance a depth
     double cpq[4] = {.6, .6, .6, .6}, cpn[4] = {};          // the copy: how often its token stood, by the match's length (<8, <16, <32, more)
