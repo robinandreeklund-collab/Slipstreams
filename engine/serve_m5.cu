@@ -31,6 +31,7 @@
 #include <cuda_fp8.h>
 #include <functional>
 #include "m5.cu"
+#include "m5_visible_gate.h"
 namespace m5 {   // --long-read
 #include "m5_prompt.cuh"
 #include "m5_prompt_prod.cuh"
@@ -51,6 +52,7 @@ using clk = std::chrono::steady_clock;
 static double ms(clk::time_point a, clk::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
 
 struct Server5 {
+    std::unique_ptr<PeriodicProposal> periodic;
     Shared sh; Tok tok; m5::Engine e; int ctx = 0; long long ncalls = 0; bool keep_use = true, spec = false, host_head = false, fetch_stats = false, logit_check = false;
     bool short_tail_enabled = false;
     size_t short_tail_min = 65;
@@ -700,11 +702,62 @@ struct Server5 {
             // verification round can include a few tokens beyond that boundary.
             const bool trace_visible = fetch_stats && job->chat && job->stream && getenv("M5_PROFILE_VISIBLE") &&
                                        !strcmp(getenv("M5_PROFILE_VISIBLE"), "1");
+            const char *gate_env = getenv("M5_VISIBLE_GATE");
+            const bool gate = gate_env && !strcmp(gate_env, "1") && job->chat && job->stream &&
+                              e.exp_mode != 3 && e.spec_fixed < 0;
+            m5::VisibleDraftGate policy;
             bool reported = false;
+            size_t visible_rounds = 0;
+#ifdef M5_REUSE_EXPERIMENT
+            // 348 gives a single bonus, 116 accumulates up to four hits per resident expert.
+            const char *bonus_env = getenv("M5_DECODE_BONUS");
+            // 232 selects per-expert history with a 232-step decay and 116-step credit.
+            // 512 uses log-frequency with a half-life of 512 placements and eight steps per unit.
+            const unsigned bonus = bonus_env && !strcmp(bonus_env, "512") ? 512u :
+                                   bonus_env && !strcmp(bonus_env, "232") ? 232u : bonus_env && !strcmp(bonus_env, "348") ? 348u : bonus_env && !strcmp(bonus_env, "116") ? 116u : 0u;
+            const auto select_cache = [&](const unsigned &value) {
+                if (!e.card_on || e.place_clock) m5::die("reuse bonus needs card LRU");
+                CK(cudaMemsetAsync(e.pt.ref, 0, e.pt.etot, e.sm));
+                if (value == 232 || value == 512) {
+                    m5::k_history_init<<<(int)e.layers.size(), m5::mE, 0, e.sm>>>(e.pt);
+                    CK(cudaGetLastError());
+                }
+                CK(cudaMemcpyToSymbolAsync(m5::g_decode_bonus, &value, sizeof value, 0, cudaMemcpyHostToDevice, e.sm));
+            };
+            if (bonus) select_cache(bonus);
+            const unsigned next_bonus = 512;
+            const char *switch_env = getenv("M5_PERIODIC_CACHE");
+            const bool may_switch = switch_env && !strcmp(switch_env, "1") &&
+                                    bonus == 232 && e.wide_period && C == 1;
+            size_t observed = 0, switched = 0;
+            unsigned mask = 0;
+#endif
             const auto emit_profiled = [&](int t) {
                 const bool more = emit(t);
+#ifdef M5_REUSE_EXPERIMENT
+                // A verified round can emit several tokens. Count each round once.
+                if (more && may_switch && !switched && observed < e.sp_rec.size()) {
+                    observed = e.sp_rec.size();
+                    const auto &last = e.sp_rec.back();
+                    mask = ((mask << 1) | unsigned(last.copied && last.k >= m5::bWideVR && last.k == last.n + 1)) & 255u;
+                    unsigned hits = 0;
+                    for (unsigned v = mask; v; v &= v - 1) ++hits;
+                    if (observed >= 8 && hits >= 6) {
+                        select_cache(next_bonus);
+                        switched = observed;
+                    }
+                }
+#endif
+                if (gate && !r.acc[1].empty()) {
+                    if (e.sp_rec.empty()) policy.observe(e.sp_rounds, 0, 0, false, false);
+                    else {
+                        const auto &last = e.sp_rec.back();
+                        policy.observe(e.sp_rounds, last.n, last.k, last.copied, e.gpause[0] > 0);
+                    }
+                }
                 if (trace_visible && !reported && !r.acc[1].empty()) {
                     reported = true;
+                    visible_rounds = e.sp_rec.size();
                     const auto mid = fetch_snapshot();
                     const auto bytes = (mid.card_fetches - before.card_fetches + mid.host_fetches - before.host_fetches)
                                        * (long long)m5::eBYTES;
@@ -714,25 +767,21 @@ struct Server5 {
                             mid.host_fetches - before.host_fetches);
                     if (e.time_forks) {
                         const auto &a = mid.forks, &b = before.forks;
-                        fprintf(stderr, "[serve] %s: visible-forks layers=%llu fetch_ns=%llu late_ns=%llu exposed_ns=%llu bad=%llu\n",
-                                job->id.c_str(), a.layers-b.layers, a.fetch-b.fetch, a.late-b.late, a.exposed-b.exposed, a.bad-b.bad);
+                        fprintf(stderr, "[serve] %s: visible-forks layers=%llu fetch_ns=%llu late_ns=%llu exposed_ns=%llu bad=%llu shared_ns=%llu overlap_ns=%llu tail_ns=%llu routed_last=%llu\n",
+                                job->id.c_str(), a.layers-b.layers, a.fetch-b.fetch, a.late-b.late, a.exposed-b.exposed, a.bad-b.bad,
+                            a.shared_ns-b.shared_ns, a.overlap_ns-b.overlap_ns, a.tail_ns-b.tail_ns, a.routed_last-b.routed_last);
                     }
                 }
                 return more;
             };
-#ifdef M5_REUSE_EXPERIMENT
-            const char *bonus_env = getenv("M5_DECODE_BONUS");
-            const unsigned bonus = bonus_env && !strcmp(bonus_env, "348") ? 348u : 0u;
-            if (bonus) {
-                if (!e.card_on || e.place_clock) m5::die("reuse bonus needs card LRU");
-                CK(cudaMemsetAsync(e.pt.ref, 0, e.pt.etot, e.sm));
-                CK(cudaMemcpyToSymbolAsync(m5::g_decode_bonus, &bonus, sizeof bonus, 0, cudaMemcpyHostToDevice, e.sm));
-            }
-#endif
             e.spec_write(job->prompt, [&](const float *h, uint64_t ix) { return draw_all(h, sp, warm, ix); },
-                         [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit_profiled);
+                         [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit_profiled, gate ? &policy.use_two : nullptr,
+                         C == 1 && e.copy_min > 0 ? periodic.get() : nullptr);
+            if (gate) fprintf(stderr, "[serve] %s: gate-depth boundary=%lld width3=%lld observed=%lld\n",
+                              job->id.c_str(), policy.boundary, e.sp_win[3], policy.extended);
 #ifdef M5_REUSE_EXPERIMENT
             if (bonus) {
+                if (may_switch) fprintf(stderr, "[serve] %s: periodic-cache switch=%zu\n", job->id.c_str(), switched);
                 const unsigned off = 0;
                 CK(cudaStreamSynchronize(e.sm));
                 CK(cudaMemcpyToSymbol(m5::g_decode_bonus, &off, sizeof off));
@@ -740,6 +789,18 @@ struct Server5 {
             }
 #endif
             if (repeat_cache.enabled && job->cancelled) repeat_cache.invalidate();
+            if (e.wide_period) {
+                for (int width : {m5::bWideVR, m5::bMaxVR}) {
+                    if (width > e.round_capacity()) break;
+                    long long kept[m5::bMaxVR + 1] = {};
+                    for (const auto &q : e.sp_rec)
+                        if (q.n == width - 1 && q.k > 0 && q.k <= width) ++kept[q.k];
+                    fprintf(stderr, "[serve] %s: %s rounds %lld kept", job->id.c_str(),
+                            width == m5::bWideVR ? "wide" : "sixteen", e.sp_win[width]);
+                    for (int j = 1; j <= width; ++j) fprintf(stderr, " %lld", kept[j]);
+                    fprintf(stderr, "\n");
+                }
+            }
             if (e.spec_fixed == 2) fprintf(stderr, "[serve] %s: width three rounds %lld of %lld\n", job->id.c_str(), e.sp_win[3], e.sp_rounds);
             if (e.adaptive_cost) fprintf(stderr, "[serve] %s: adaptive cost: rounds 1/2/4 %d/%d/%d, ms per token %.3f/%.3f/%.3f\n",
                 job->id.c_str(), e.cost[1].samples, e.cost[2].samples, e.cost[4].samples,
@@ -753,8 +814,15 @@ struct Server5 {
 #endif
                 if (e.time_forks) {
                     const auto &a = after.forks, &b = before.forks;
-                    fprintf(stderr, "[serve] %s: fork-times layers=%llu fetch_ns=%llu late_ns=%llu exposed_ns=%llu bad=%llu\n",
-                            job->id.c_str(), a.layers-b.layers, a.fetch-b.fetch, a.late-b.late, a.exposed-b.exposed, a.bad-b.bad);
+                    for (int i = 0; i <= m5::bMaxVR; ++i) {
+                        const auto &x = a.width[i], &y = b.width[i];
+                        if (x.layers != y.layers)
+                            fprintf(stderr, "[serve] %s: fork-width width=%d layers=%llu misses=%llu fetch_ns=%llu exposed_ns=%llu\n",
+                                    job->id.c_str(), i, x.layers-y.layers, x.misses-y.misses, x.fetch-y.fetch, x.exposed-y.exposed);
+                    }
+                    fprintf(stderr, "[serve] %s: fork-times layers=%llu fetch_ns=%llu late_ns=%llu exposed_ns=%llu bad=%llu shared_ns=%llu overlap_ns=%llu tail_ns=%llu routed_last=%llu\n",
+                            job->id.c_str(), a.layers-b.layers, a.fetch-b.fetch, a.late-b.late, a.exposed-b.exposed, a.bad-b.bad,
+                            a.shared_ns-b.shared_ns, a.overlap_ns-b.overlap_ns, a.tail_ns-b.tail_ns, a.routed_last-b.routed_last);
                 }
                 const long long card = after.card_fetches - before.card_fetches, host = after.host_fetches - before.host_fetches;
                 const long long miss_layers = after.card_miss_layers - before.card_miss_layers, choices = after.card_choices - before.card_choices;
@@ -780,6 +848,39 @@ struct Server5 {
             if (turn.left) return;
             fprintf(stderr, "[serve] %s: %lld rounds, %.2f words a round; windows of 1, 2, 4: %lld, %lld, %lld; the copy %lld rounds; paused: the drafter %lld rounds (%lld rows waited), the copy %lld; costs at the start 1 %.2f, 2 %.2f, 4 %.2f, at the end 1 %.2f, 2 %.2f, 4 %.2f, a draft %.2f ms; the rule's recent acceptance (the last 50 or so of its own rounds) %.2f %.2f %.2f\n", job->id.c_str(),
                     e.sp_rounds, (double)e.sp_words / std::max(e.sp_rounds, 1LL), e.sp_win[1], e.sp_win[2], e.sp_win[4], e.sp_copy, e.sp_paused, e.sp_deferred, e.sp_cpaused, e.cw0[1], e.cw0[2], e.cw0[4], e.cw[1], e.cw[2], e.cw[4], e.cdraft, e.cqm[0], e.cqm[1], e.cqm[2]);
+            // Reuse completed round records. No extra device timing or synchronization.
+            const char *profile_windows = getenv("M5_PROFILE_WINDOWS");
+            if (profile_windows && !strcmp(profile_windows, "1")) {
+                struct Totals {
+                    long long rounds = 0, words = 0, drafts = 0;
+                    double batch = 0, proposal = 0, total = 0;
+                    double head = 0, history = 0;
+                    void add(const m5::Engine::SpRound &q) {
+                        ++rounds;
+                        words += q.k;
+                        drafts += q.drafts;
+                        batch += q.t[2];
+                        proposal += q.t[0] + q.t[1];
+                        head += q.t[3];
+                        history += q.t[5];
+                        total += q.t[7];
+                    }
+                } bins[2][2][m5::bMaxVR] = {}, early[2][2][m5::bMaxVR] = {};
+                // The first visible token can fall inside an already verified round.
+                for (size_t i = 0; i < e.sp_rec.size(); ++i) {
+                    const auto &q = e.sp_rec[i];
+                    bins[q.copied][q.probe][q.n].add(q);
+                    if (i < visible_rounds) early[q.copied][q.probe][q.n].add(q);
+                }
+                for (int c = 0; c < 2; ++c) for (int p = 0; p < 2; ++p) for (int n = 0; n < m5::bMaxVR; ++n) {
+                    const auto &b = bins[c][p][n];
+                    if (b.rounds) fprintf(stderr, "[serve] %s: window-profile copy=%d probe=%d width=%d rounds=%lld words=%lld drafts=%lld batch_ms=%.4f proposal_ms=%.4f total_ms=%.4f\n",
+                        job->id.c_str(), c, p, n + 1, b.rounds, b.words, b.drafts, b.batch, b.proposal, b.total);
+                    const auto &v = early[c][p][n];
+                    if (v.rounds) fprintf(stderr, "[serve] %s: visible-window copy=%d probe=%d width=%d rounds=%lld words=%lld drafts=%lld batch_ms=%.4f proposal_ms=%.4f head_ms=%.4f history_ms=%.4f total_ms=%.4f\n",
+                        job->id.c_str(), c, p, n + 1, v.rounds, v.words, v.drafts, v.batch, v.proposal, v.head, v.history, v.total);
+                }
+            }
             double t[8] = {}; for (const auto &q : e.sp_rec) for (int c = 0; c < 8; ++c) t[c] += q.t[c]; const double R = (double)std::max<size_t>(e.sp_rec.size(), 1);
             fprintf(stderr, "[serve] %s: exploring rounds %lld, %.2f words a round, %.2f ms a round; the copy tried %lld rounds, %.2f words a round; the copy's tables at the end %.2f %.2f %.2f %.2f\n", job->id.c_str(), e.sp_xr, (double)e.sp_xw / std::max(e.sp_xr, 1LL), e.sp_xt / std::max(e.sp_xr, 1LL),
                     e.sp_cxr, (double)e.sp_cxw / std::max(e.sp_cxr, 1LL), e.cpq[0], e.cpq[1], e.cpq[2], e.cpq[3]);
@@ -1016,6 +1117,7 @@ int main(int argc, char **argv) {
         else if (a == "--card-experts") sv.e.map_experts = sv.e.card_experts = true;   // the card chooses, places and fetches the experts
         else if (a == "--row") row = true;                     // the token's kernels in one row, the host's choice of experts: what the default is checked against
         else if (a == "--step") sv.e.rstep = true;             // the default since step 21
+        else if (a == "--fp8-three") sv.e.fp8_three = true;
         else if (a == "--lin-width") sv.e.lin_width = true;  // batches: the product kernel of fixed width (the default)
         else if (a == "--no-lin-width") sv.e.lin_width = false;
         else if (a == "--no-side-batch") sv.e.side_batch = false;   // a batch's routed experts in line, as before
@@ -1082,6 +1184,16 @@ int main(int argc, char **argv) {
     }
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin\n", argv[1]); return 1; }
     if (sv.tok.n_ids() != m5::nV) { fprintf(stderr, "%s/tok.bin has %d ids, the model %d\n", argv[1], sv.tok.n_ids(), m5::nV); return 1; }
+    const char *periodic_env = getenv("M5_PERIODIC_DRAFT");
+    if (periodic_env && !strcmp(periodic_env, "1")) {
+        sv.periodic.reset(new PeriodicProposal(sv.tok));
+        const char *eight = getenv("M5_PERIODIC_EIGHT");
+        sv.e.wide_period = eight && !strcmp(eight, "1") && sv.spec && sv.e.spec_fixed < 0 &&
+                           sv.e.bmax >= m5::bWideVR && !sv.host_head && sv.e.copy_min > 0 && sv.e.exp_mode != 3;
+        const char *sixteen = getenv("M5_PERIODIC_SIXTEEN");
+        sv.e.long_period = sv.e.wide_period && sixteen && !strcmp(sixteen, "1") && sv.e.bmax >= m5::bMaxVR;
+        fprintf(stderr, "[serve] periodic draft enabled for greedy adaptive decode\n");
+    }
     { ChatM5 cq(sv.tok); if (!cq.has_tokens()) { fprintf(stderr, "%s/tok.bin lacks a control token of the chat protocol\n", argv[1]); return 1; } }
     const auto t0 = clk::now();
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));
