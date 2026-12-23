@@ -84,6 +84,14 @@
 #include "json.h"
 #include "copy_draft.cuh"
 #include "periodic_draft.h"
+#include "periodic_brake.h"
+#include "m5_reasoning_prices.h"
+#include "m5_kv_format.h"
+#include "m5_expert_ranges.h"
+#include "m5_score_layout.h"
+#include "m5_wide_tiles.h"
+#include "m5_history_snap.h"
+#include "m5_state_snap.h"
 
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { fprintf(stderr, "CUDA error: %s (line %d)\n", cudaGetErrorString(e_), __LINE__); exit(1); } } while (0)
 
@@ -404,12 +412,13 @@ __global__ void k_mxfp8(const float *x, float *y, int n) {
 // posp: the result is the row *posp of q (rows of n values), the token's place in a store of keys or values; the position
 // is read from the card so that the launch is the same for every token.
 // rown: the length of a row of q when x holds several positions' rows one after another (n is then all of them).
-__global__ void k_pow2fp8(const float *x, float *q, float *sc, int n, int group, int scaled, const int *posp, int rown = 0) {
+template<bool Packed> __device__ __forceinline__ void pow2fp8(const float *x, float *q, float *sc, int n, int group, int scaled, const int *posp, int rown,
+                                                             uint8_t *codes, float *scales) {
     // A warp a group, a lane every 32nd value of it (group divides by 32): the largest magnitude is the same whatever
     // the order it is found in, and each value is then quantised by itself, so the values are those of a thread a group.
     const int g = blockIdx.x * (blockDim.x / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31; if (g * group >= n) return;   // a whole warp
-    if (posp) q += (size_t)*posp * (rown ? rown : n);
-    const float *p = x + (size_t)g * group; float *o = q + (size_t)g * group;
+    const size_t offset = posp ? (size_t)*posp * (rown ? rown : n) : 0;
+    const float *p = x + (size_t)g * group;
     float amax = 0, pv[8];                                   // group <= 256
     for (int i = lane, k = 0; i < group; i += 32, ++k) { pv[k] = p[i]; amax = fmaxf(amax, fabsf(pv[k])); }
     for (int w = 16; w; w >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, w));
@@ -418,8 +427,58 @@ __global__ void k_pow2fp8(const float *x, float *q, float *sc, int n, int group,
     if (m != 0.5f) s = ldexpf(1.0f, e);
     if (!(amax > 0)) s = 0;
     const float inv = s > 0 ? 1.0f / s : 0.0f;
-    for (int i = lane, k = 0; i < group; i += 32, ++k) { const float v = e4m3_rne(pv[k] * inv); o[i] = scaled ? v * s : v; }
-    if (sc && lane == 0) sc[g] = s;
+    for (int i = lane, k = 0; i < group; i += 32, ++k) {
+        const float v = e4m3_rne(pv[k] * inv);
+        if constexpr (Packed) codes[offset + (size_t)g * group + i] = m5_kv_e4m3_code(fbits(v));
+        else q[offset + (size_t)g * group + i] = scaled ? v * s : v;
+    }
+    if constexpr (Packed) { if (lane == 0) scales[offset / group + g] = s; }
+    else if (sc && lane == 0) sc[g] = s;
+}
+__global__ void k_pow2fp8(const float *x, float *q, float *sc, int n, int group, int scaled, const int *posp, int rown = 0) {
+    pow2fp8<false>(x, q, sc, n, group, scaled, posp, rown, nullptr, nullptr);
+}
+// The identical rounding stores the code and the original float32 scale
+// separately. A later float32 decode must multiply those same operands.
+__global__ void k_pack_pow2fp8(const float *x, uint8_t *codes, float *scales, int n, int group, const int *posp, int rown = 0) {
+    pow2fp8<true>(x, nullptr, nullptr, n, group, 1, posp, rown, codes, scales);
+}
+__device__ __forceinline__ float kv_fp8_value(const uint8_t *codes, const float *scales, size_t i, int group) {
+    return bitsf(m5_kv_e4m3_bits(codes[i])) * scales[i / group];
+}
+// The unquantized drafter matrix products are already rounded to BF16.
+// A packed write must never silently discard unexpected low bits.
+__global__ void k_pack_bf16(const float *x, uint16_t *words, size_t n, const int *posp, int rown) {
+    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const uint32_t bits = fbits(x[i]);
+    if (bits & 0xffffu) asm volatile("trap;");
+    words[(posp ? (size_t)*posp * rown : 0) + i] = (uint16_t)(bits >> 16);
+}
+// Diagnostic only. Exhaust all finite codes, all positive float32 powers of
+// two (including subnormals) and the all-zero group scale.
+__global__ void k_kv_code_check(unsigned *bad) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x, scale_index = i >> 8, code = i & 255u;
+    if (scale_index >= 278 || (code & 127u) == 127u) return;
+    const int exponent = (int)scale_index - 150;
+    const float scale = !scale_index ? 0.0f : exponent < -126 ? bitsf(1u << (exponent + 149)) : bitsf((uint32_t)(exponent + 127) << 23);
+    const float rounded = e4m3_bits(code);
+    const uint8_t packed = m5_kv_e4m3_code(fbits(rounded));
+    if (packed != code || fbits(rounded) != m5_kv_e4m3_bits(packed) ||
+        fbits(rounded * scale) != fbits(bitsf(m5_kv_e4m3_bits(packed)) * scale)) atomicAdd(bad, 1u);
+}
+__global__ void k_kv_test_input(float *x, int n) {
+    const unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < (unsigned)n) x[i] = bitsf(i << 16);    // every BF16 bit pattern
+}
+__global__ void k_kv_storage_check(const float *reference, const uint8_t *codes, const float *scales,
+                                   size_t total, size_t first, size_t last, int group, unsigned *bad) {
+    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= total) return;
+    if (i >= first && i < last) {
+        if (fbits(reference[i]) != fbits(kv_fp8_value(codes, scales, i, group))) atomicAdd(bad, 1u);
+    } else if (fbits(reference[i]) != 0xa5a5a5a5u || codes[i] != 0xa5u ||
+               (i % group == 0 && fbits(scales[i / group]) != 0xa5a5a5a5u)) atomicAdd(bad, 1u);
 }
 
 // ---------------------------------------------------------------- kernels: the matrix product
@@ -1528,9 +1587,11 @@ __global__ void k_conv(float *hist, const float *in, const float *cw, float *y, 
     y[c] = bf16r(silu(a), bf);
 }
 // The convolution for P positions one after another: a thread a channel, the history moving a step a position.
-__global__ void k_conv_b(float *hist, const float *in0, const float *cw, float *y0, int bf, int P, float *hsnap = nullptr) {
+template<bool Compact = false> __global__ void k_conv_b(float *hist, const float *in0, const float *cw, float *y0, int bf, int P, float *hsnap = nullptr) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x; if (c >= gC) return;
     const float *w = cw + (size_t)c * gCONV;
+    if constexpr (Compact) if (hsnap) for (int j = 0; j < gCONV - 2; ++j)
+        hsnap[(size_t)j * gC + c] = hist[(size_t)(j + 1) * gC + c];
     for (int p = 0; p < P; ++p) {
         const float *in = in0 + (size_t)p * gC; float *y = y0 + (size_t)p * gC;
         float a = hist[c] * w[0];
@@ -1539,7 +1600,10 @@ __global__ void k_conv_b(float *hist, const float *in0, const float *cw, float *
         for (int j = 0; j < gCONV - 2; ++j) hist[(size_t)j * gC + c] = hist[(size_t)(j + 1) * gC + c];
         hist[(size_t)(gCONV - 2) * gC + c] = in[c];
         y[c] = bf16r(silu(a), bf);
-        if (hsnap) for (int j = 0; j < gCONV - 1; ++j) hsnap[((size_t)p * (gCONV - 1) + j) * gC + c] = hist[(size_t)j * gC + c];   // the history after this position
+        if (hsnap) {
+            if constexpr (Compact) hsnap[((size_t)p + gCONV - 2) * gC + c] = in[c];
+            else for (int j = 0; j < gCONV - 1; ++j) hsnap[((size_t)p * (gCONV - 1) + j) * gC + c] = hist[(size_t)j * gC + c];   // the history after this position
+        }
     }
 }
 // One token of the recurrence, one block per head. S: [gH][gV][gK] float32, zero at the start. c: the convolved q | k | v.
@@ -1680,30 +1744,50 @@ __global__ void k_gdp_pre(const float *c0, const float *decay0, const float *bet
         __syncthreads();                                     // the parts are rewritten by the next
     }
 }
-__global__ void k_gdp_rec(float *S, const float *pre0, const float *c0, float *o0, float oscale, int bf, int P, float *snap = nullptr) {
+template<bool Checkpoint, bool Replay> __device__ __forceinline__ void gdp_rec(float *S, const float *pre0, const float *c0,
+                                                                               float *o0, float oscale, int bf, int P, float *snap, int capacity) {
     const int h = blockIdx.x, t = threadIdx.x, v = t / gRT, jt = t % gRT, lane0 = (t & 31) - jt;
     float *row = S + ((size_t)h * gV + v) * gK;
     float r[gK / gRT];
     for (int i = 0; i < gK / gRT; ++i) r[i] = row[jt + i * gRT];
     for (int p = 0; p < P; ++p) {
-        const float *pre = pre0 + ((size_t)p * gH + h) * gPRE, *c = c0 + (size_t)p * gC;
+        const float *pre = pre0 + ((size_t)p * gH + h) * gPRE;
+        const float *c = c0 + (size_t)p * (Replay ? gVV : gC);
         const float g = pre[0];
         for (int i = 0; i < gK / gRT; ++i) r[i] = r[i] * g;
-        for (int j = 0; j <= gHH; ++j) {
+        // A rollback needs only the update of its retained state, not the
+        // query product. Its precomputed values and keys are unchanged.
+        for (int j = 0; j < gHH + (Replay ? 0 : 1); ++j) {
             const float *kn = pre + 1 + gHH + (size_t)j * gK + jt;
             lin_t a = 0;
             for (int i = 0; i < gK / gRT; ++i) a += (lin_t)r[i] * (lin_t)kn[i * gRT];
             lin_t d = 0;
             for (int i = 0; i < gRT; ++i) d += __shfl_sync(0xffffffffu, a, lane0 + i);
             if (j < gHH) {
-                const float br = pre[1 + j] * (c[gQ + gKK + (size_t)(h * gHH + j) * gV + v] - (float)d);
+                const float br = pre[1 + j] * (c[(Replay ? 0 : gQ + gKK) + (size_t)(h * gHH + j) * gV + v] - (float)d);
                 for (int i = 0; i < gK / gRT; ++i) r[i] = r[i] + br * kn[i * gRT];
-            } else if (!jt) o0[(size_t)p * gOUT + h * gV + v] = bf16r((float)d * oscale, bf);
+            } else if constexpr (!Replay) { if (!jt) o0[(size_t)p * gOUT + h * gV + v] = bf16r((float)d * oscale, bf); }
         }
-        if (snap) { float *sr = snap + ((size_t)p * gH * gV + (size_t)h * gV + v) * gK; for (int i = 0; i < gK / gRT; ++i) sr[jt + i * gRT] = r[i]; }   // the state after this position
+        if constexpr (!Replay) {
+            const int slot = Checkpoint ? m5_state_snap_index(p + 1, capacity, true) : p;
+            if (snap && slot >= 0) {
+                float *sr = snap + ((size_t)slot * gH * gV + (size_t)h * gV + v) * gK;
+                for (int i = 0; i < gK / gRT; ++i) sr[jt + i * gRT] = r[i];
+            }
+        }
     }
     for (int i = 0; i < gK / gRT; ++i) row[jt + i * gRT] = r[i];
 }
+__global__ void k_gdp_rec(float *S, const float *pre0, const float *c0, float *o0, float oscale, int bf, int P, float *snap = nullptr) {
+    gdp_rec<false, false>(S, pre0, c0, o0, oscale, bf, P, snap, 0);
+}
+__global__ void k_gdp_rec_checkpoint(float *S, const float *pre0, const float *c0, float *o0, float oscale, int bf, int P, float *snap, int capacity) {
+    gdp_rec<true, false>(S, pre0, c0, o0, oscale, bf, P, snap, capacity);
+}
+__global__ void k_gdp_rec_replay(float *S, const float *pre0, const float *values, int P) {
+    gdp_rec<false, true>(S, pre0, values, nullptr, 0.0f, 0, P, nullptr, 0);
+}
+
 // One position, one launch: the three keys' and the query's norms at once (gNP threads each, the parts of
 // gdp_rnorm), three barriers in all, then k_gdp_rec's recurrence out of shared memory. k_gdp's numbers.
 static_assert((gHH + 1) * gNP <= BT, "the norms' parts fit a block");
@@ -1836,6 +1920,30 @@ __global__ void k_gdp_gate(const float *o, const float *gate, const float *w, fl
     for (int i = t; i < gV; i += bd) { const float z = o[h * gV + i] * silu(gate[h * gV + i]); y[h * gV + i] = bf16r(z * r * w[h * gV + i], bf); }
 }
 
+// Compact cache readers. The float32 specialization keeps vector loads and
+// the existing sum order. Group is a compile-time constant for both stores.
+template<int Group> struct KVFP8View {
+    const uint8_t *codes; const float *scales;
+    __device__ __forceinline__ float operator[](size_t i) const { return kv_fp8_value(codes, scales, i, Group); }
+};
+struct KVBF16View {
+    const uint16_t *words;
+    __device__ __forceinline__ float operator[](size_t i) const { return bitsf((uint32_t)words[i] << 16); }
+};
+__device__ __forceinline__ float4 kv4(const float *values, size_t i) { return *(const float4 *)(values + i); }
+__device__ __forceinline__ float4 kv4(float *values, size_t i) { return kv4((const float *)values, i); }
+template<int Group> __device__ __forceinline__ float4 kv4(KVFP8View<Group> values, size_t i) {
+    // Four consecutive dimensions start at a four-byte boundary and share
+    // a scale; both supported group widths are multiples of four.
+    const uint32_t c = *(const uint32_t *)(values.codes + i);
+    const float s = values.scales[i / Group];
+    return make_float4(bitsf(m5_kv_e4m3_bits((uint8_t)c)) * s, bitsf(m5_kv_e4m3_bits((uint8_t)(c >> 8))) * s,
+                       bitsf(m5_kv_e4m3_bits((uint8_t)(c >> 16))) * s, bitsf(m5_kv_e4m3_bits((uint8_t)(c >> 24))) * s);
+}
+__device__ __forceinline__ float4 kv4(KVBF16View values, size_t i) {
+    const uint2 b = *(const uint2 *)(values.words + i);
+    return make_float4(bitsf(b.x << 16), bitsf(b.x & 0xffff0000u), bitsf(b.y << 16), bitsf(b.y & 0xffff0000u));
+}
 // ---------------------------------------------------------------- kernels: sparse attention and its indexer
 // One block per query head: p = softmax over the selected positions of (q . K_s) * scale, o = R(sum_s p_s V_s).
 // K, V: [n][aHD], one key/value head. mask: one byte per position, or null for all of them. sc: [aQH][ctx] scratch.
@@ -1845,16 +1953,16 @@ __global__ void k_gdp_gate(const float *o, const float *gate, const float *w, fl
 // eight of the key's values, and a product is the 32 lanes' sums added by the fixed tree. The launch covers a fixed
 // number of positions; warps beyond the token's own return.
 static_assert(aHD % 4 == 0, "a key is read four values at a time");
-__global__ void k_ascore(const float *q, const float *K, const int *posp, float scale, float *sc, int ctx) {
+template<class KStore> __global__ void k_ascore(const float *q, KStore K, const int *posp, float scale, float *sc, int ctx) {
     const int n = *posp + 1 + blockIdx.y, i = blockIdx.x * (BT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (i >= n) return;                                      // a whole warp
     q += (size_t)blockIdx.y * aOUT; sc += (size_t)blockIdx.y * aQH * ctx;   // a position of a batch sees up to itself
-    const float4 *k = (const float4 *)(K + (size_t)i * aHD);
+    const size_t key = (size_t)i * aHD;
     for (int h = 0; h < aQH; ++h) {
         const float4 *qh = (const float4 *)(q + (size_t)h * aHD);
         lin_t d = 0;
         for (int g = lane; g < aHD / 4; g += 32) {
-            const float4 a = qh[g], b = k[g];
+            const float4 a = qh[g], b = kv4(K, key + (size_t)g * 4);
             d += (lin_t)a.x * (lin_t)b.x; d += (lin_t)a.y * (lin_t)b.y; d += (lin_t)a.z * (lin_t)b.z; d += (lin_t)a.w * (lin_t)b.w;
         }
         d = warp_sum(d);
@@ -1930,7 +2038,7 @@ template <bool W = false> __global__ void k_asoft(const uint8_t *mask, const int
 // their sums are added in their order.
 constexpr int aMT = 4;
 static_assert(aHD * aMT <= 1024, "a block has a thread for every part of every value dimension");
-template <bool W = false> __global__ void k_amix(const float *V, const uint8_t *mask, const int *posp, const float *sc, int ctx, float *o, int bf, int mstr = 0) {
+template<bool W = false, class VStore = const float *> __global__ void k_amix(VStore V, const uint8_t *mask, const int *posp, const float *sc, int ctx, float *o, int bf, int mstr = 0) {
     __shared__ lin_t part[aMT][aHD];
     const int n = *posp + 1 + blockIdx.y, h = blockIdx.x, d = threadIdx.x % aHD, j = threadIdx.x / aHD;
     if (W) { if (n <= aTOPK) mask = nullptr; else if (mask) mask += (size_t)blockIdx.y * mstr; }
@@ -2030,22 +2138,22 @@ __global__ void k_mlist(const uint8_t *mask, const int *posp, const int *cnt, in
     for (int k = 0; k < 4; ++k) if (i0 + k < n && (all || mask[i0 + k])) idx[o++] = i0 + k;
 }
 // k_ascore and k_amix over the aTOPK listed positions (--mtp-sparse, the drafter's block): score j is position idx[j]'s
-__global__ void k_ascore_l(const float *q, const float *K, const int *idx, float scale, float *sc, int ctx) {
+template<class KStore> __global__ void k_ascore_l(const float *q, KStore K, const int *idx, float scale, float *sc, int ctx) {
     const int j = blockIdx.x * (BT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (j >= aTOPK) return;
-    const float4 *k = (const float4 *)(K + (size_t)idx[j] * aHD);
+    const size_t key = (size_t)idx[j] * aHD;
     for (int h = 0; h < aQH; ++h) {
         const float4 *qh = (const float4 *)(q + (size_t)h * aHD);
         lin_t d = 0;
         for (int g = lane; g < aHD / 4; g += 32) {
-            const float4 a = qh[g], b = k[g];
+            const float4 a = qh[g], b = kv4(K, key + (size_t)g * 4);
             d += (lin_t)a.x * (lin_t)b.x; d += (lin_t)a.y * (lin_t)b.y; d += (lin_t)a.z * (lin_t)b.z; d += (lin_t)a.w * (lin_t)b.w;
         }
         d = warp_sum(d);
         if (lane == 0) sc[(size_t)h * ctx + j] = (float)d * scale;
     }
 }
-__global__ void k_amix_l(const float *V, const int *idx, const float *sc, int ctx, float *o, int bf) {
+template<class VStore> __global__ void k_amix_l(VStore V, const int *idx, const float *sc, int ctx, float *o, int bf) {
     __shared__ lin_t part[aMT][aHD];
     const int h = blockIdx.x, d = threadIdx.x % aHD, j = threadIdx.x / aHD;
     const float *s = sc + (size_t)h * ctx;
@@ -2060,17 +2168,17 @@ __global__ void k_amix_l(const float *V, const int *idx, const float *sc, int ct
 // --attn-list, the trunk's token past aTOPK: the same bits as k_ascore and k_amix with the mask. A position's score is
 // made alone (k_ascore's warp), so k_ascore_li makes the listed ones only, each at its own place; k_amix_li's thread j
 // adds the listed positions i with i mod aMT = j in rising order, as k_amix's thread does skipping the unchosen.
-__global__ void k_ascore_li(const float *q, const float *K, const int *idx, float scale, float *sc, int ctx) {
+template<class KStore> __global__ void k_ascore_li(const float *q, KStore K, const int *idx, float scale, float *sc, int ctx) {
     const int j = blockIdx.x * (BT / 32) + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (j >= aTOPK) return;
     q += (size_t)blockIdx.y * aOUT; sc += (size_t)blockIdx.y * aQH * ctx; idx += (size_t)blockIdx.y * aTOPK;   // a window's row
     const int i = idx[j]; if (i < 0) return;
-    const float4 *k = (const float4 *)(K + (size_t)i * aHD);
+    const size_t key = (size_t)i * aHD;
     for (int h = 0; h < aQH; ++h) {
         const float4 *qh = (const float4 *)(q + (size_t)h * aHD);
         lin_t d = 0;
         for (int g = lane; g < aHD / 4; g += 32) {
-            const float4 a = qh[g], b = k[g];
+            const float4 a = qh[g], b = kv4(K, key + (size_t)g * 4);
             d += (lin_t)a.x * (lin_t)b.x; d += (lin_t)a.y * (lin_t)b.y; d += (lin_t)a.z * (lin_t)b.z; d += (lin_t)a.w * (lin_t)b.w;
         }
         d = warp_sum(d);
@@ -2081,7 +2189,7 @@ static_assert((aMT & (aMT - 1)) == 0, "a position's part is its index's low bits
 #if M5_HD == 256 && M5_TOPK == 2048
 // Compact the selected positions by their contribution to the ordered sum.
 // Each warp owns one consecutive chunk. Lane ranks and warp offsets are stable.
-__global__ void k_amix_group(const float *V, const int *idx, const float *sc, int ctx, float *o, int bf) {
+template<class VStore> __global__ void k_amix_group(VStore V, const int *idx, const float *sc, int ctx, float *o, int bf) {
     constexpr int NW = aHD * aMT / 32, Items = aTOPK / (NW * 32);
     static_assert(NW == 32 && aTOPK % (NW * 32) == 0 && aMT == 4);
     __shared__ int li[aMT][aTOPK], offsets[aMT][NW], lengths[aMT];
@@ -2133,7 +2241,7 @@ __global__ void k_amix_group(const float *V, const int *idx, const float *sc, in
     o[h * aHD + d] = bf16r((float)acc, bf);
 }
 #endif
-__global__ void k_amix_li(const float *V, const int *idx, const float *sc, int ctx, float *o, int bf) {
+template<class VStore> __global__ void k_amix_li(VStore V, const int *idx, const float *sc, int ctx, float *o, int bf) {
     __shared__ int li[aTOPK]; __shared__ lin_t part[aMT][aHD];
     const int h = blockIdx.x, d = threadIdx.x % aHD, j = threadIdx.x / aHD;
     idx += (size_t)blockIdx.y * aTOPK; o += (size_t)blockIdx.y * aOUT;   // a window's row
@@ -2149,15 +2257,15 @@ __global__ void k_amix_li(const float *V, const int *idx, const float *sc, int c
     o[h * aHD + d] = bf16r((float)acc, bf);
 }
 // logit[s] = sum_h relu(q_h . key_s) * w_h for the positions s < n, the heads in order. iH threads per position.
-template <bool W = false> __global__ void k_ilog(const float *q, const float *w, const float *keys, const int *posp, float *out, int ostr = 0) {
+template<bool W = false, class KStore = const float *> __global__ void k_ilog(const float *q, const float *w, KStore keys, const int *posp, float *out, int ostr = 0) {
     // A thread a position and head (the iH threads of a position side by side in a warp): each head's sum is the chain it
     // was, and the heads' terms are added in the heads' order by the first of them, so the bits are those of one thread.
     // A window's rows: grid y, row y at position *posp + y with its own query, weights and scores (ostr apart).
     if (W) { q += (size_t)blockIdx.y * iH * iD; w += (size_t)blockIdx.y * iH; out += (size_t)blockIdx.y * ostr; }
     const int n = *posp + 1 + (W ? blockIdx.y : 0), u = blockIdx.x * blockDim.x + threadIdx.x, i = u / iH, h = u % iH, lane = threadIdx.x & 31;
-    const float *k = keys + (size_t)(i < n ? i : n - 1) * iD;   // past the last position: the last one again, never written
+    const size_t key = (size_t)(i < n ? i : n - 1) * iD;   // past the last position: the last one again, never written
     lin_t d = 0;
-    for (int j = 0; j < iD; ++j) d += (lin_t)q[h * iD + j] * (lin_t)k[j];
+    for (int j = 0; j < iD; ++j) d += (lin_t)q[h * iD + j] * (lin_t)keys[key + j];
     float r = (float)d; r = r > 0 ? r : 0.0f;
     const float term = r * w[h];
     float a = term;
@@ -2165,6 +2273,23 @@ template <bool W = false> __global__ void k_ilog(const float *q, const float *w,
     if (h == 0 && i < n) out[i] = a;
 }
 
+// Synthetic exact-reader diagnostics for the compact attention kernels.
+__global__ void k_kv_reader_input(float *v, size_t n, unsigned seed) {
+    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        const unsigned u = (unsigned)i * 1664525u + seed * 1013904223u;
+        v[i] = bf16r((float)((int)((u >> 8) & 4095u) - 2048) / 2048.0f, 1);
+    }
+}
+__global__ void k_kv_reader_index(int *ids, uint8_t *mask, int rows, int ctx) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < rows * aTOPK) ids[i] = i % aTOPK + 2 * (i / aTOPK);
+    if (i < rows * ctx) mask[i] = i % 3 != 0;
+}
+__global__ void k_kv_compare(const float *a, const float *b, size_t n, unsigned *bad) {
+    const size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n && fbits(a[i]) != fbits(b[i])) atomicAdd(bad, 1u);
+}
 // ---------------------------------------------------------------- the host side: files
 static void die(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap); fputc('\n', stderr); exit(1); }
 
@@ -2286,15 +2411,26 @@ struct Dumps {
 // ---------------------------------------------------------------- the host side: the model
 struct Lin { int kind = 0, rows = 0, cols = 0; const uint8_t *w = nullptr, *sc = nullptr; };     // a matrix on the card, in its stored form
 
+struct KVStorage {
+    uint8_t *codes = nullptr; float *scales = nullptr;
+    uint16_t *words = nullptr;
+    size_t bytes(size_t values, int group) const {
+        return codes ? values + values / group * sizeof(float) : words ? values * sizeof(uint16_t) : values * sizeof(float);
+    }
+    template<int Group> KVFP8View<Group> fp8() const { return {codes, scales}; }
+    KVBF16View bf16() const { return {words}; }
+};
 struct Block;
 struct Block {
     bool gdp = false; int m = 0, f = 0, ffn = 0, index = 0;  // ffn: 0 none, 1 dense, 2 experts; index: 0 off, 1 own indexer, 2 the last indexer's choice
     FS rd_a, wr_a, ret_a, rd_s, rd_f, wr_f, ret_f; const float *norm_a = nullptr, *norm_s = nullptr, *norm_f = nullptr;
     Lin wq, wk, wv, wgate, wdecay, wbeta, wo;                // GDP; wq, wk, wv, wo also name the sparse attention's four
     float *Ssnap = nullptr, *Hsnap = nullptr;                // a round that can be taken back: the state and the history after each of its positions
+    float *Psnap = nullptr, *Vsnap = nullptr;                // exact recurrence inputs following the first eight positions
     float *cw = nullptr, *hist = nullptr, *S = nullptr; const float *alog = nullptr, *dtb = nullptr, *onorm = nullptr;
     Lin iq, ik, iw; const float *iqn_w = nullptr, *iqn_b = nullptr, *ikn_w = nullptr, *ikn_b = nullptr;   // indexer
     float *K = nullptr, *V = nullptr, *IK = nullptr;         // [ctx][aHD] twice, [ctx][iD]
+    KVStorage Kpack, Vpack, IKpack;                         // opt-in fixed-address compact arrays
     Lin f1, f2;                                              // the dense feed-forward, or the shared expert
     Lin gate, down, up; const float *bias = nullptr, *dbias = nullptr, *rnorm = nullptr; int layer = -1;   // bias: on the host, or null; dbias: the same on the card
 };
@@ -2329,6 +2465,11 @@ struct Engine {
     double tsum[T_N] = {}; std::chrono::steady_clock::time_point tlast;
     void tk(int c) { if (!timing) return; CK(cudaDeviceSynchronize()); const auto n = std::chrono::steady_clock::now(); tsum[c] += std::chrono::duration<double>(n - tlast).count(); tlast = n; }
     bool bf = true, act_quant = true, kv_quant = true, fp8_kv = false, fp8_idx = false;
+    bool packed_trunk_kv = false;                          // server enables only supported single-slot configurations
+    bool packed_mtp_kv = false;
+    const bool compact_scores = getenv("M5_COMPACT_SCORES") && atoi(getenv("M5_COMPACT_SCORES")) == 1;
+    const bool compact_history_snap = getenv("M5_COMPACT_HISTORY_SNAP") && atoi(getenv("M5_COMPACT_HISTORY_SNAP")) == 1;
+    const bool compact_state_snap = getenv("M5_COMPACT_STATE_SNAP") && atoi(getenv("M5_COMPACT_STATE_SNAP")) == 1;
     int ctx = 0, n_seen = 0; bool have_mask = false;
     FS rd_out; const float *norm_out = nullptr; Lin head; const uint16_t *emb = nullptr;
     float oscale = 0, ascale = 0, iscale = 0;
@@ -2784,10 +2925,185 @@ struct Engine {
         if (ok) MoveFileExA(tmp.c_str(), use_file.c_str(), MOVEFILE_REPLACE_EXISTING); else DeleteFileA(tmp.c_str());
     }
 
+    void save_state_tail(float *pre_tail, float *value_tail, const float *pre, const float *convolved, int P) {
+        const size_t tail = P - 8;
+        CK(cudaMemcpyAsync(pre_tail, pre + (size_t)8 * gH * gPRE, tail * gH * gPRE * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+        CK(cudaMemcpy2DAsync(value_tail, (size_t)gVV * sizeof(float), convolved + (size_t)8 * gC + gQ + gKK,
+                            (size_t)gC * sizeof(float), (size_t)gVV * sizeof(float), tail, cudaMemcpyDeviceToDevice, sm));
+    }
+    void check_state_snap() {
+        constexpr int width = 16;
+        constexpr size_t state = (size_t)gH * gV * gK, inputs = (size_t)width * gC;
+        float *a = card_own<float>(state, false), *b = card_own<float>(state, false), *restored = card_own<float>(state, false);
+        float *in = card_own<float>(inputs, false), *decay = card_own<float>(width * gH, false), *beta = card_own<float>(width * gH * gHH, false);
+        float *alog = card_own<float>(gH, false), *dtb = card_own<float>(gH, false);
+        float *pre = card_own<float>((size_t)width * gH * gPRE, false);
+        float *out_a = card_own<float>((size_t)width * gOUT, false), *out_b = card_own<float>((size_t)width * gOUT, false);
+        float *full = card_own<float>((size_t)width * state, false);
+        float *checkpoints = card_own<float>((size_t)m5_state_snap_count(width, true) * state, false);
+        float *pre_tail = card_own<float>((size_t)(width - 8) * gH * gPRE, false), *value_tail = card_own<float>((size_t)(width - 8) * gVV, false);
+        unsigned *bad = card_own<unsigned>(1, false);
+        CK(cudaMemsetAsync(bad, 0, sizeof(unsigned), sm));
+        k_kv_reader_input<<<grid(state), BT, 0, sm>>>(a, state, 8);
+        CK(cudaMemcpyAsync(b, a, state * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+        k_kv_reader_input<<<grid(inputs), BT, 0, sm>>>(in, inputs, 9);
+        k_kv_reader_input<<<grid(width * gH), BT, 0, sm>>>(decay, width * gH, 10);
+        k_kv_reader_input<<<grid(width * gH * gHH), BT, 0, sm>>>(beta, width * gH * gHH, 11);
+        k_kv_reader_input<<<grid(gH), BT, 0, sm>>>(alog, gH, 12);
+        k_kv_reader_input<<<grid(gH), BT, 0, sm>>>(dtb, gH, 13);
+        k_gdp_pre<<<dim3(gH, width), BT, 0, sm>>>(in, decay, beta, alog, dtb, pre);
+        save_state_tail(pre_tail, value_tail, pre, in, width);
+        k_gdp_rec<<<gH, BT, 0, sm>>>(a, pre, in, out_a, 0.125f, 1, width, full);
+        k_gdp_rec_checkpoint<<<gH, BT, 0, sm>>>(b, pre, in, out_b, 0.125f, 1, width, checkpoints, width);
+        k_kv_compare<<<grid(state), BT, 0, sm>>>(a, b, state, bad);
+        k_kv_compare<<<grid(width * gOUT), BT, 0, sm>>>(out_a, out_b, (size_t)width * gOUT, bad);
+        for (int k = 1; k <= width; ++k) {
+            if (k == width) CK(cudaMemcpyAsync(restored, b, state * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+            else {
+                const int base = m5_state_snap_base(k, true), slot = m5_state_snap_index(base, width, true);
+                CK(cudaMemcpyAsync(restored, checkpoints + (size_t)slot * state, state * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+                if (base < k) k_gdp_rec_replay<<<gH, BT, 0, sm>>>(restored, pre_tail + (size_t)(base - 8) * gH * gPRE,
+                                                                  value_tail + (size_t)(base - 8) * gVV, k - base);
+            }
+            k_kv_compare<<<grid(state), BT, 0, sm>>>(full + (size_t)(k - 1) * state, restored, state, bad);
+        }
+        unsigned failures = 0; CK(cudaMemcpyAsync(&failures, bad, sizeof failures, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
+        CK(cudaFree(a)); CK(cudaFree(b)); CK(cudaFree(restored)); CK(cudaFree(in)); CK(cudaFree(decay)); CK(cudaFree(beta)); CK(cudaFree(alog)); CK(cudaFree(dtb));
+        CK(cudaFree(pre)); CK(cudaFree(out_a)); CK(cudaFree(out_b)); CK(cudaFree(full)); CK(cudaFree(checkpoints)); CK(cudaFree(pre_tail)); CK(cudaFree(value_tail)); CK(cudaFree(bad));
+        if (failures) die("m5: compact state checkpoint check: %u mismatches", failures);
+        fprintf(stderr, "m5: compact state checkpoint check: %d rollback positions, outputs and final state passed\n", width);
+    }
+    void check_history_snap() {
+        constexpr size_t history = (size_t)(gCONV - 1) * gC, inputs = (size_t)bMaxVR * gC;
+        float *seed = card_own<float>(history, false), *a = card_own<float>(history, false), *b = card_own<float>(history, false);
+        float *in = card_own<float>(inputs, false), *weights = card_own<float>((size_t)gC * gCONV, false);
+        float *ya = card_own<float>(inputs, false), *yb = card_own<float>(inputs, false);
+        float *full = card_own<float>(m5_history_snap_rows(bMaxVR, gCONV, false) * gC, false);
+        float *packed = card_own<float>(m5_history_snap_rows(bMaxVR, gCONV, true) * gC, false);
+        unsigned *bad = card_own<unsigned>(1, false);
+        CK(cudaMemsetAsync(bad, 0, sizeof(unsigned), sm));
+        k_kv_reader_input<<<grid(history), BT, 0, sm>>>(seed, history, 5);
+        k_kv_reader_input<<<grid(inputs), BT, 0, sm>>>(in, inputs, 6);
+        k_kv_reader_input<<<grid((size_t)gC * gCONV), BT, 0, sm>>>(weights, (size_t)gC * gCONV, 7);
+        int comparisons = 0;
+        for (int width = 1; width <= bMaxVR; width *= 2) {
+            CK(cudaMemcpyAsync(a, seed, history * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+            CK(cudaMemcpyAsync(b, seed, history * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+            k_conv_b<<<grid(gC), BT, 0, sm>>>(a, in, weights, ya, 1, width, full);
+            k_conv_b<true><<<grid(gC), BT, 0, sm>>>(b, in, weights, yb, 1, width, packed);
+            k_kv_compare<<<grid((size_t)width * gC), BT, 0, sm>>>(ya, yb, (size_t)width * gC, bad);
+            k_kv_compare<<<grid(history), BT, 0, sm>>>(a, b, history, bad);
+            for (int accepted = 1; accepted <= width; ++accepted) {
+                const size_t f = m5_history_snap_offset(accepted, gCONV, false) * gC;
+                const size_t c = m5_history_snap_offset(accepted, gCONV, true) * gC;
+                k_kv_compare<<<grid(history), BT, 0, sm>>>(full + f, packed + c, history, bad);
+                ++comparisons;
+            }
+        }
+        unsigned failures = 0; CK(cudaMemcpyAsync(&failures, bad, sizeof failures, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
+        CK(cudaFree(seed)); CK(cudaFree(a)); CK(cudaFree(b)); CK(cudaFree(in)); CK(cudaFree(weights));
+        CK(cudaFree(ya)); CK(cudaFree(yb)); CK(cudaFree(full)); CK(cudaFree(packed)); CK(cudaFree(bad));
+        if (failures) die("m5: compact history snapshot check: %u mismatches", failures);
+        fprintf(stderr, "m5: compact history snapshot check: %d rollback slices and convolution outputs passed\n", comparisons);
+    }
+    void check_kv_readers() {
+        // The list kernels have release-specific assumptions. The raw
+        // format check above/below is still applicable to tiny model builds.
+        if (aHD != 256 || aKVG != 128 || iD != 128 || aTOPK != 2048) return;
+        constexpr int rows = 2, n = aTOPK + 7, position = n - rows, out_ctx = n;
+        constexpr size_t values = (size_t)n * aHD, score_values = (size_t)rows * aQH * n;
+        float *source = card_own<float>(values, false), *reference = card_own<float>(values, false);
+        uint8_t *codes = card_own<uint8_t>(values, false);
+        float *scales = card_own<float>(values / aKVG, false);
+        uint16_t *words = card_own<uint16_t>(values, false);
+        float *queries = card_own<float>((size_t)rows * aOUT, false);
+        float *weights = card_own<float>(rows * iH, false), *mix_scores = card_own<float>(score_values, false);
+        int *pos = card_own<int>(1, false), *ids = card_own<int>(rows * aTOPK, false);
+        uint8_t *masks = card_own<uint8_t>(rows * n, false);
+        float *a = card_own<float>(score_values, false), *b = card_own<float>(score_values, false);
+        unsigned *bad = card_own<unsigned>(1, false);
+        CK(cudaMemcpyAsync(pos, &position, sizeof position, cudaMemcpyHostToDevice, sm));
+        k_kv_reader_input<<<grid(values), BT, 0, sm>>>(source, values, 1);
+        k_kv_reader_input<<<grid(rows * aOUT), BT, 0, sm>>>(queries, rows * aOUT, 2);
+        k_kv_reader_input<<<grid(rows * iH), BT, 0, sm>>>(weights, rows * iH, 3);
+        k_kv_reader_input<<<grid(score_values), BT, 0, sm>>>(mix_scores, score_values, 4);
+        k_kv_reader_index<<<grid(rows * n), BT, 0, sm>>>(ids, masks, rows, n);
+        k_pow2fp8<<<gridw(values / aKVG), BT, 0, sm>>>(source, reference, nullptr, (int)values, aKVG, 1, nullptr);
+        k_pack_pow2fp8<<<gridw(values / aKVG), BT, 0, sm>>>(source, codes, scales, (int)values, aKVG, nullptr);
+        k_pack_bf16<<<grid(values), BT, 0, sm>>>(source, words, values, nullptr, aHD);
+        int tests = 0;
+        const auto check_view = [&](const char *format, float *full, auto compact) {
+            const auto compare = [&](const char *kernel, size_t count, auto launch) {
+                CK(cudaMemsetAsync(a, 0xa5, count * sizeof(float), sm)); CK(cudaMemsetAsync(b, 0xa5, count * sizeof(float), sm));
+                CK(cudaMemsetAsync(bad, 0, sizeof(unsigned), sm));
+                launch(full, a); launch(compact, b);
+                k_kv_compare<<<grid(count), BT, 0, sm>>>(a, b, count, bad);
+                unsigned failures = 0; CK(cudaMemcpyAsync(&failures, bad, sizeof failures, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
+                if (failures) die("m5: KV reader check %s %s: %u mismatches", format, kernel, failures);
+                ++tests;
+            };
+            compare("score", score_values, [&](auto v, float *out) { k_ascore<<<dim3(grid(n, BT / 32), rows), BT, 0, sm>>>(queries, v, pos, 0.125f, out, out_ctx); });
+            compare("score-list", score_values, [&](auto v, float *out) { k_ascore_li<<<dim3(grid(aTOPK, BT / 32), rows), BT, 0, sm>>>(queries, v, ids, 0.125f, out, out_ctx); });
+            compare("score-mtp-list", aQH * n, [&](auto v, float *out) { k_ascore_l<<<grid(aTOPK, BT / 32), BT, 0, sm>>>(queries, v, ids, 0.125f, out, out_ctx); });
+            compare("mix", aOUT, [&](auto v, float *out) { k_amix<<<aQH, aHD * aMT, 0, sm>>>(v, masks, pos, mix_scores, out_ctx, out, 1); });
+            compare("mix-rows", rows * aOUT, [&](auto v, float *out) { k_amix<true><<<dim3(aQH, rows), aHD * aMT, 0, sm>>>(v, masks, pos, mix_scores, out_ctx, out, 1, n); });
+            compare("mix-list", rows * aOUT, [&](auto v, float *out) { k_amix_li<<<dim3(aQH, rows), aHD * aMT, 0, sm>>>(v, ids, mix_scores, out_ctx, out, 1); });
+#if M5_HD == 256 && M5_TOPK == 2048
+            compare("mix-group", rows * aOUT, [&](auto v, float *out) { k_amix_group<<<dim3(aQH, rows), aHD * aMT, 0, sm>>>(v, ids, mix_scores, out_ctx, out, 1); });
+#endif
+            compare("mix-mtp-list", aOUT, [&](auto v, float *out) { k_amix_l<<<aQH, aHD * aMT, 0, sm>>>(v, ids, mix_scores, out_ctx, out, 1); });
+            compare("index", n, [&](auto v, float *out) { k_ilog<<<grid((size_t)n * iH), BT, 0, sm>>>(queries, weights, v, pos, out); });
+            compare("index-rows", rows * n, [&](auto v, float *out) { k_ilog<true><<<dim3(grid((size_t)n * iH), rows), BT, 0, sm>>>(queries, weights, v, pos, out, n); });
+        };
+        check_view("FP8", reference, KVFP8View<aKVG>{codes, scales});
+        check_view("BF16", source, KVBF16View{words});
+        CK(cudaFree(source)); CK(cudaFree(reference)); CK(cudaFree(codes)); CK(cudaFree(scales)); CK(cudaFree(words));
+        CK(cudaFree(queries)); CK(cudaFree(weights)); CK(cudaFree(mix_scores)); CK(cudaFree(pos)); CK(cudaFree(ids)); CK(cudaFree(masks));
+        CK(cudaFree(a)); CK(cudaFree(b)); CK(cudaFree(bad));
+        fprintf(stderr, "m5: KV reader check: %d FP8/BF16 kernel comparisons passed\n", tests);
+    }
+    void check_kv_format() {
+        constexpr int row = 256, group = 128, prefix = 3, values = 1 << 16;
+        constexpr size_t total = values + (prefix + 2) * row;
+        float *input = card_own<float>(values, false), *reference = card_own<float>(total, false);
+        uint8_t *codes = card_own<uint8_t>(total, false);
+        float *scales = card_own<float>(total / group, false);
+        int *position = card_own<int>(1, false);
+        unsigned *bad = card_own<unsigned>(1, false);
+        CK(cudaMemsetAsync(bad, 0, sizeof(unsigned), sm));
+        CK(cudaMemsetAsync(reference, 0xa5, total * sizeof(float), sm));
+        CK(cudaMemsetAsync(codes, 0xa5, total, sm));
+        CK(cudaMemsetAsync(scales, 0xa5, total / group * sizeof(float), sm));
+        const int offset = prefix; CK(cudaMemcpyAsync(position, &offset, sizeof offset, cudaMemcpyHostToDevice, sm));
+        k_kv_code_check<<<grid(278 * 256), BT, 0, sm>>>(bad);
+        k_kv_test_input<<<grid(values), BT, 0, sm>>>(input, values);
+        k_pow2fp8<<<gridw(values / group), BT, 0, sm>>>(input, reference, nullptr, values, group, 1, position, row);
+        k_pack_pow2fp8<<<gridw(values / group), BT, 0, sm>>>(input, codes, scales, values, group, position, row);
+        k_kv_storage_check<<<grid(total), BT, 0, sm>>>(reference, codes, scales, total, prefix * row, prefix * row + values, group, bad);
+        unsigned failures = 0; CK(cudaMemcpyAsync(&failures, bad, sizeof failures, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
+        CK(cudaFree(input)); CK(cudaFree(reference)); CK(cudaFree(codes)); CK(cudaFree(scales)); CK(cudaFree(position)); CK(cudaFree(bad));
+        if (failures) die("m5: KV format check: %u mismatches", failures);
+        fprintf(stderr, "m5: KV format check: 70612 code/scale pairs, %d BF16 inputs and guard rows passed\n", values);
+        check_kv_readers();
+    }
+    void allocate_kv(float *&full, KVStorage &packed, size_t values, int group, bool compact, bool fp8) {
+        if (!compact) { full = card<float>(values); return; }
+        if (fp8) {
+            packed.codes = card<uint8_t>(values);
+            packed.scales = card<float>(values / group);
+        } else packed.words = card<uint16_t>(values);
+    }
     void setup(int context) {
         ctx = std::max(context, 1);
+        if (packed_trunk_kv && !(bf && kv_quant && fp8_kv && fp8_idx && aHD == 256 && iD == 128))
+            die("M5_PACKED_KV requires the released BF16/FP8 trunk formats");
+        if (packed_mtp_kv && !(packed_trunk_kv && mtp_loaded && bf && kv_quant))
+            die("M5_PACKED_MTP_KV requires a loaded drafter and packed trunk KV");
         CK(cudaStreamCreate(&side)); CK(cudaEventCreateWithFlags(&ev_fork, cudaEventDisableTiming)); CK(cudaEventCreateWithFlags(&ev_join, cudaEventDisableTiming));
         CK(cudaStreamCreate(&sm));                           // a blocking stream: a synchronous copy waits for it
+        if (getenv("M5_KV_FORMAT_CHECK") && atoi(getenv("M5_KV_FORMAT_CHECK")) == 1) check_kv_format();
+        if (getenv("M5_HISTORY_SNAP_CHECK") && atoi(getenv("M5_HISTORY_SNAP_CHECK")) == 1) check_history_snap();
+        if (getenv("M5_STATE_SNAP_CHECK") && atoi(getenv("M5_STATE_SNAP_CHECK")) == 1) check_state_snap();
         { // a build that contracts a * b + c is not this arithmetic
             const float in[3] = {1.0f + 0x1p-12f, 1.0f + 0x1p-12f, -1.0f}; float out = 0;
             float *d = card<float>(4); CK(cudaMemcpy(d, in, sizeof in, cudaMemcpyHostToDevice));
@@ -2799,7 +3115,10 @@ struct Engine {
         st = card<float>(W * nS * nD); x = card<float>(W * nD); shc = card<float>(W * nD); y = card<float>(W * nD); u = card<float>(W * nD); u2 = card<float>(W * nD);
         tq = card<float>(W * big); tq2 = card<float>(W * big); h1 = card<float>(W * big);
         qkv = card<float>(W * gC); cv = card<float>(W * gC); gate = card<float>(W * gOUT); dec = card<float>(W * gH); bet = card<float>(W * gH * gHH); go = card<float>(W * gOUT); gy = card<float>(W * gOUT); gpre = card<float>(W * gH * gPRE);
-        aq = card<float>(W * aOUT); ak = card<float>(W * aHD); av = card<float>(W * aHD); ao = card<float>(W * aOUT); scores = card<float>(W * aQH * ctx); mask = card<uint8_t>(ctx);
+        const size_t score_values = m5_score_elements(W, aQH, ctx, aTOPK, round_capacity(), compact_scores);
+        aq = card<float>(W * aOUT); ak = card<float>(W * aHD); av = card<float>(W * aHD); ao = card<float>(W * aOUT); scores = card<float>(score_values); mask = card<uint8_t>(ctx);
+        if (compact_scores) fprintf(stderr, "m5: compact scores base=%zu bytes=%zu short_stride=%d verifier_rows=%d\n",
+                                    W * aQH * ctx * sizeof(float), score_values * sizeof(float), std::min(ctx, aTOPK), round_capacity());
         tcnt = card<int>(grid(ctx, ISEG)); tidx = card<int>(aTOPK); tcntr = card<int>((size_t)round_capacity() * grid(ctx, ISEG)); tidxr = card<int>((size_t)round_capacity() * aTOPK); mcnt = card<int>(grid(ctx, ISEG)); midx = card<int>(aTOPK); dtop1 = card<int>(1); { const int v = aTOPK - 1; CK(cudaMemcpy(dtop1, &v, sizeof v, cudaMemcpyHostToDevice)); }
         dposr = card<int>(round_capacity()); maskr = card<uint8_t>((size_t)round_capacity() * ctx);   // attention_rows (allocated here: a window's rows may be captured in a graph)
         istr = grid(ctx, ISEG) * ISEG; hstr = grid(ctx, ISEG) * 3 * IBIN;   // the window's indexer, a row each (k_imask reads whole stretches)
@@ -2818,11 +3137,34 @@ struct Engine {
         dpix = card<int>(W * mEK); dpw = card<float>(W * mEK); drc = card<float>(W * mE);
         for (Block &B : blocks) {
             if (B.gdp) { B.hist = card<float>((size_t)(gCONV - 1) * gC, true); B.S = card<float>((size_t)gH * gV * gK, true); }
-            else { B.K = card<float>((size_t)ctx * aHD); B.V = card<float>((size_t)ctx * aHD); if (B.index == 1) B.IK = card<float>((size_t)ctx * iD); }
+            else {
+                allocate_kv(B.K, B.Kpack, (size_t)ctx * aHD, aKVG, packed_trunk_kv, true);
+                allocate_kv(B.V, B.Vpack, (size_t)ctx * aHD, aKVG, packed_trunk_kv, true);
+                if (B.index == 1) allocate_kv(B.IK, B.IKpack, (size_t)ctx * iD, iD, packed_trunk_kv, true);
+            }
         }
         if (mtp_loaded) {
-            mb.K = card<float>((size_t)ctx * aHD); mb.V = card<float>((size_t)ctx * aHD); if (mb.index == 1) mb.IK = card<float>((size_t)ctx * iD);
+            allocate_kv(mb.K, mb.Kpack, (size_t)ctx * aHD, aKVG, packed_mtp_kv, mtp_fp8_kv);
+            allocate_kv(mb.V, mb.Vpack, (size_t)ctx * aHD, aKVG, packed_mtp_kv, mtp_fp8_kv);
+            if (mb.index == 1) allocate_kv(mb.IK, mb.IKpack, (size_t)ctx * iD, iD, packed_mtp_kv, mtp_fp8_idx);
             memb = card<float>(nD); mcat = card<float>(2 * nD); mx = card<float>(nD); mres = card<float>(nD); msum = card<float>(nD); mstate = card<float>(nD); mout = card<float>(2 * nD);
+        }
+        if (packed_trunk_kv || (getenv("M5_KV_LAYOUT_TRACE") && atoi(getenv("M5_KV_LAYOUT_TRACE")) == 1)) {
+            size_t trunk_kv = 0, trunk_ik = 0, draft_kv = 0, draft_ik = 0;
+            int attention_blocks = 0, index_blocks = 0;
+            for (const Block &B : blocks) if (!B.gdp) {
+                ++attention_blocks;
+                trunk_kv += B.Kpack.bytes((size_t)ctx * aHD, aKVG) + B.Vpack.bytes((size_t)ctx * aHD, aKVG);
+                if (B.index == 1) { ++index_blocks; trunk_ik += B.IKpack.bytes((size_t)ctx * iD, iD); }
+            }
+            if (mtp_loaded) {
+                draft_kv = mb.Kpack.bytes((size_t)ctx * aHD, aKVG) + mb.Vpack.bytes((size_t)ctx * aHD, aKVG);
+                if (mb.index == 1) draft_ik = mb.IKpack.bytes((size_t)ctx * iD, iD);
+            }
+            fprintf(stderr, "m5: kv-layout rows=%d trunk_attention=%d trunk_indexers=%d trunk_kv=%zu trunk_ik=%zu draft_kv=%zu draft_ik=%zu scores=%zu trunk_fp8=%d/%d draft_fp8=%d/%d bf=%d packed_trunk=%d packed_mtp=%d\n",
+                    ctx, attention_blocks, index_blocks, trunk_kv, trunk_ik, draft_kv, draft_ik,
+                    score_values * sizeof(float), kv_quant && fp8_kv, kv_quant && fp8_idx,
+                    kv_quant && mtp_fp8_kv, kv_quant && mtp_fp8_idx, bf, packed_trunk_kv, packed_mtp_kv);
         }
         if (ecache_gb != 0) {                                // last: the expert places take what is left
             int used_layers = 0; for (const Block &B : eblocks) if (B.ffn == 2) ++used_layers;
@@ -3058,19 +3400,38 @@ struct Engine {
             fprintf(stderr, "m5: the host's choice of experts: %zu layers, %zu numbers in %s\n", grec_ids.size(), nid, name.c_str());
         }
     }
+    void store_kv_fp8(float *full, const KVStorage &packed, const float *source, int n, int group, int rown = 0, int threads = BT) {
+        const int blocks = grid(n / group, threads / 32);
+        if (packed.codes) k_pack_pow2fp8<<<blocks, threads, 0, sm>>>(source, packed.codes, packed.scales, n, group, dpos, rown);
+        else k_pow2fp8<<<blocks, threads, 0, sm>>>(source, full, nullptr, n, group, 1, dpos, rown);
+    }
+    void store_kv_bf16(const KVStorage &packed, const float *source, size_t n, int rown) {
+        k_pack_bf16<<<grid(n), BT, 0, sm>>>(source, packed.words, n, dpos, rown);
+    }
+    template<int Group, class Call> void read_kv(float *full, const KVStorage &packed, Call call) {
+        if (packed.codes) call(packed.fp8<Group>());
+        else if (packed.words) call(packed.bf16());
+        else call(full);
+    }
+    template<class Call> void read_kv_pair(Block &B, Call call) {
+        // Both stores in a block are created with the same format.
+        if (B.Kpack.codes) call(B.Kpack.fp8<aKVG>(), B.Vpack.fp8<aKVG>());
+        else if (B.Kpack.words) call(B.Kpack.bf16(), B.Vpack.bf16());
+        else call(B.K, B.V);
+    }
     // The indexer's scores of the positions 0 .. pos for the token at pos, into ilog. Its key joins the block's keys.
     void indexer(Block &B, int pos) {
         k_lnorm<<<1, BT, 0, sm>>>(x, B.iqn_w, B.iqn_b, qin, nD, ieps, bf);
         mul(B.iq, qin, iqb, true); mul(B.ik, x, ikb, true); mul(B.iw, x, iwb, true);
         k_lnorm<<<1, BT, 0, sm>>>(ikb, B.ikn_w, B.ikn_b, ikb, iD, ieps, bf);
         k_scale<<<1, BT, 0, sm>>>(iwb, iscale, nullptr, iH);
-        float *key = B.IK + (size_t)pos * iD;
         if (kv_quant && fp8_idx) {                           // q stays as codes, its scale goes into the head's weight; the key is stored decoded
             k_pow2fp8<<<gridw(iH), BT, 0, sm>>>(iqb, iqb, iqs, iH * iD, iD, 0, nullptr);
             k_scale<<<1, BT, 0, sm>>>(iwb, 1.0f, iqs, iH);
-            k_pow2fp8<<<1, 32, 0, sm>>>(ikb, B.IK, nullptr, iD, iD, 1, dpos);
-        } else CK(cudaMemcpy(key, ikb, iD * sizeof(float), cudaMemcpyDeviceToDevice));
-        k_ilog<<<grid((size_t)abucket * iH), BT, 0, sm>>>(iqb, iwb, B.IK, dpos, ilog);
+            store_kv_fp8(B.IK, B.IKpack, ikb, iD, iD, 0, 32);
+        } else if (B.IKpack.words) store_kv_bf16(B.IKpack, ikb, iD, iD);
+        else CK(cudaMemcpy(B.IK + (size_t)pos * iD, ikb, iD * sizeof(float), cudaMemcpyDeviceToDevice));
+        read_kv<iD>(B.IK, B.IKpack, [&](auto keys) { k_ilog<<<grid((size_t)abucket * iH), BT, 0, sm>>>(iqb, iwb, keys, dpos, ilog); });
     }
     // The indexer's choice made on the card (the default): past aTOPK positions the attention blocks then stay in the graphs.
     bool card_mask = true; bool mask_on() const { return card_mask && dumps.light() && !timing; }
@@ -3079,12 +3440,15 @@ struct Engine {
     void attention(Block &B, int pos) {                      // x -> u
         const int n = pos + 1;                               // the positions 0 .. pos are visible, the token's own included
         { MulSet m; madd(m, B.wq, x, aq, true); madd(m, B.wk, x, ak, true); madd(m, B.wv, x, av, true); mrun(m); }
-        float *kc = B.K + (size_t)pos * aHD, *vc = B.V + (size_t)pos * aHD;
         if (kv_quant && fp8_kv) {
-            k_pow2fp8<<<gridw(aHD / aKVG), BT, 0, sm>>>(ak, B.K, nullptr, aHD, aKVG, 1, dpos);
-            k_pow2fp8<<<gridw(aHD / aKVG), BT, 0, sm>>>(av, B.V, nullptr, aHD, aKVG, 1, dpos);
+            store_kv_fp8(B.K, B.Kpack, ak, aHD, aKVG);
+            store_kv_fp8(B.V, B.Vpack, av, aHD, aKVG);
+        } else if (B.Kpack.words) {
+            store_kv_bf16(B.Kpack, ak, aHD, aHD);
+            store_kv_bf16(B.Vpack, av, aHD, aHD);
         } else {
-            CK(cudaMemcpy(kc, ak, aHD * sizeof(float), cudaMemcpyDeviceToDevice)); CK(cudaMemcpy(vc, av, aHD * sizeof(float), cudaMemcpyDeviceToDevice));
+            CK(cudaMemcpy(B.K + (size_t)pos * aHD, ak, aHD * sizeof(float), cudaMemcpyDeviceToDevice));
+            CK(cudaMemcpy(B.V + (size_t)pos * aHD, av, aHD * sizeof(float), cudaMemcpyDeviceToDevice));
         }
         if (B.index == 1) {
             indexer(B, pos);
@@ -3099,46 +3463,48 @@ struct Engine {
                 CK(cudaMemcpy(mask, mk.data(), n, cudaMemcpyHostToDevice));
             }
         }
-        if (mtp_sparse && &B == &mb && !rows_mode && B.index != 0 && have_mask && n > aTOPK && mask_on()) {
-            k_mcount<<<grid(n, ISEG), IMT, 0, sm>>>(mask, dpos, mcnt); k_mlist<<<grid(n, ISEG), IMT, 0, sm>>>(mask, dpos, mcnt, midx);
-            k_ascore_l<<<grid(aTOPK, BT / 32), BT, 0, sm>>>(aq, B.K, midx, ascale, scores, ctx);
-            k_asoft<<<aQH, BT, 0, sm>>>(nullptr, dtop1, scores, ctx);          // the aTOPK listed scores: n = aTOPK
-            k_amix_l<<<aQH, aHD * aMT, 0, sm>>>(B.V, midx, scores, ctx, ao, bf);
+        read_kv_pair(B, [&](auto keys, auto values) {
+            if (mtp_sparse && &B == &mb && !rows_mode && B.index != 0 && have_mask && n > aTOPK && mask_on()) {
+                k_mcount<<<grid(n, ISEG), IMT, 0, sm>>>(mask, dpos, mcnt); k_mlist<<<grid(n, ISEG), IMT, 0, sm>>>(mask, dpos, mcnt, midx);
+                k_ascore_l<<<grid(aTOPK, BT / 32), BT, 0, sm>>>(aq, keys, midx, ascale, scores, ctx);
+                k_asoft<<<aQH, BT, 0, sm>>>(nullptr, dtop1, scores, ctx);          // the aTOPK listed scores: n = aTOPK
+                k_amix_l<<<aQH, aHD * aMT, 0, sm>>>(values, midx, scores, ctx, ao, bf);
+                mul(B.wo, ao, u, true);
+                return;
+            }
+            if ((attn_list || attn_check) && &B != &mb && !rows_mode && B.index != 0 && abucket > aTOPK && mask_on()) {   // by the bucket: the graphs are kept by it
+                // the list of the chosen positions, made by the layer that chooses; a layer that shares the choice uses it
+                if (B.index == 1) { k_mcount<<<grid(abucket, ISEG), IMT, 0, sm>>>(mask, dpos, tcnt); k_mlist<<<grid(abucket, ISEG), IMT, 0, sm>>>(mask, dpos, tcnt, tidx); }
+                const auto listed = [&] {
+                    k_ascore_li<<<grid(aTOPK, BT / 32), BT, 0, sm>>>(aq, keys, tidx, ascale, scores, ctx);
+                    k_asoft<true><<<aQH, BT, 0, sm>>>(mask, dpos, scores, ctx);
+                    if (abucket >= amix_from) k_amix_li<<<aQH, aHD * aMT, 0, sm>>>(values, tidx, scores, ctx, ao, bf);
+                    else k_amix<true><<<aQH, aHD * aMT, 0, sm>>>(values, mask, dpos, scores, ctx, ao, bf);
+                };
+                if (attn_check) {
+                    cudaStreamCaptureStatus cs; CK(cudaStreamIsCapturing(sm, &cs)); if (cs != cudaStreamCaptureStatusNone) die("--attn-check runs without graphs (--no-graphs)");
+                    std::vector<float> a(aOUT), b(aOUT);
+                    listed(); CK(cudaMemcpyAsync(a.data(), ao, aOUT * 4, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
+                    k_ascore<<<grid(abucket, BT / 32), BT, 0, sm>>>(aq, keys, dpos, ascale, scores, ctx);
+                    k_asoft<true><<<aQH, BT, 0, sm>>>(mask, dpos, scores, ctx);
+                    k_amix<true><<<aQH, aHD * aMT, 0, sm>>>(values, mask, dpos, scores, ctx, ao, bf);
+                    CK(cudaMemcpyAsync(b.data(), ao, aOUT * 4, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
+                    ++ac_n; if (memcmp(a.data(), b.data(), aOUT * 4)) ++ac_bad;
+                } else listed();
+                mul(B.wo, ao, u, true);
+                return;
+            }
+            const bool sel = B.index != 0 && (rows_mode || (have_mask && n > aTOPK));   // in a window's rows the card decides by the row's position
+            k_ascore<<<grid(abucket, BT / 32), BT, 0, sm>>>(aq, keys, dpos, ascale, scores, ctx);
+            if (rows_mode) {                                     // the row's n decides on the card
+                k_asoft<true><<<aQH, BT, 0, sm>>>(sel ? mask : nullptr, dpos, scores, ctx);
+                k_amix<true><<<aQH, aHD * aMT, 0, sm>>>(values, sel ? mask : nullptr, dpos, scores, ctx, ao, bf);
+            } else {
+                k_asoft<<<aQH, BT, 0, sm>>>(sel ? mask : nullptr, dpos, scores, ctx);
+                k_amix<<<aQH, aHD * aMT, 0, sm>>>(values, sel ? mask : nullptr, dpos, scores, ctx, ao, bf);
+            }
             mul(B.wo, ao, u, true);
-            return;
-        }
-        if ((attn_list || attn_check) && &B != &mb && !rows_mode && B.index != 0 && abucket > aTOPK && mask_on()) {   // by the bucket: the graphs are kept by it
-            // the list of the chosen positions, made by the layer that chooses; a layer that shares the choice uses it
-            if (B.index == 1) { k_mcount<<<grid(abucket, ISEG), IMT, 0, sm>>>(mask, dpos, tcnt); k_mlist<<<grid(abucket, ISEG), IMT, 0, sm>>>(mask, dpos, tcnt, tidx); }
-            const auto listed = [&] {
-                k_ascore_li<<<grid(aTOPK, BT / 32), BT, 0, sm>>>(aq, B.K, tidx, ascale, scores, ctx);
-                k_asoft<true><<<aQH, BT, 0, sm>>>(mask, dpos, scores, ctx);
-                if (abucket >= amix_from) k_amix_li<<<aQH, aHD * aMT, 0, sm>>>(B.V, tidx, scores, ctx, ao, bf);
-                else k_amix<true><<<aQH, aHD * aMT, 0, sm>>>(B.V, mask, dpos, scores, ctx, ao, bf);
-            };
-            if (attn_check) {
-                cudaStreamCaptureStatus cs; CK(cudaStreamIsCapturing(sm, &cs)); if (cs != cudaStreamCaptureStatusNone) die("--attn-check runs without graphs (--no-graphs)");
-                std::vector<float> a(aOUT), b(aOUT);
-                listed(); CK(cudaMemcpyAsync(a.data(), ao, aOUT * 4, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
-                k_ascore<<<grid(abucket, BT / 32), BT, 0, sm>>>(aq, B.K, dpos, ascale, scores, ctx);
-                k_asoft<true><<<aQH, BT, 0, sm>>>(mask, dpos, scores, ctx);
-                k_amix<true><<<aQH, aHD * aMT, 0, sm>>>(B.V, mask, dpos, scores, ctx, ao, bf);
-                CK(cudaMemcpyAsync(b.data(), ao, aOUT * 4, cudaMemcpyDeviceToHost, sm)); CK(cudaStreamSynchronize(sm));
-                ++ac_n; if (memcmp(a.data(), b.data(), aOUT * 4)) ++ac_bad;
-            } else listed();
-            mul(B.wo, ao, u, true);
-            return;
-        }
-        const bool sel = B.index != 0 && (rows_mode || (have_mask && n > aTOPK));   // in a window's rows the card decides by the row's position
-        k_ascore<<<grid(abucket, BT / 32), BT, 0, sm>>>(aq, B.K, dpos, ascale, scores, ctx);
-        if (rows_mode) {                                     // the row's n decides on the card
-            k_asoft<true><<<aQH, BT, 0, sm>>>(sel ? mask : nullptr, dpos, scores, ctx);
-            k_amix<true><<<aQH, aHD * aMT, 0, sm>>>(B.V, sel ? mask : nullptr, dpos, scores, ctx, ao, bf);
-        } else {
-            k_asoft<<<aQH, BT, 0, sm>>>(sel ? mask : nullptr, dpos, scores, ctx);
-            k_amix<<<aQH, aHD * aMT, 0, sm>>>(B.V, sel ? mask : nullptr, dpos, scores, ctx, ao, bf);
-        }
-        mul(B.wo, ao, u, true);
+        });
     }
     void dense(Block &B, const float *in, float *out) {      // w2 relu2(w1 in); also the shared expert
         mul(B.f1, in, h1, true);
@@ -3404,12 +3770,18 @@ struct Engine {
     void gdp_b(Block &B, int P) {                            // x -> u
         { MulSetB m(P); maddb(m, B.wq, x, qkv, true, gC); maddb(m, B.wk, x, qkv + gQ, true, gC); maddb(m, B.wv, x, qkv + gQ + gKK, true, gC);
           maddb(m, B.wgate, x, gate, true, gOUT); maddb(m, B.wdecay, x, dec, true, gH); maddb(m, B.wbeta, x, bet, true, gH * gHH); mrunb(m); } tk(T_GDPIN);
-        k_conv_b<<<grid(gC), BT, 0, sm>>>(B.hist, qkv, B.cw, cv, bf, P, snapping ? B.Hsnap : nullptr);
+        if (snapping && compact_history_snap) k_conv_b<true><<<grid(gC), BT, 0, sm>>>(B.hist, qkv, B.cw, cv, bf, P, B.Hsnap);
+        else k_conv_b<<<grid(gC), BT, 0, sm>>>(B.hist, qkv, B.cw, cv, bf, P, snapping ? B.Hsnap : nullptr);
         if (gdp_mega && gdp_rec && P <= gMegaWindow) {
             k_gdp_mega<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, gate, B.onorm, gy, oscale, bf, P, snapping ? B.Ssnap : nullptr);
         } else {
-            if (gdp_rec) { k_gdp_pre<<<dim3(gH, P), BT, 0, sm>>>(cv, dec, bet, B.alog, B.dtb, gpre); k_gdp_rec<<<gH, BT, 0, sm>>>(B.S, gpre, cv, go, oscale, bf, P, snapping ? B.Ssnap : nullptr); }
-            else k_gdp_b<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf, P);
+            if (gdp_rec) {
+                k_gdp_pre<<<dim3(gH, P), BT, 0, sm>>>(cv, dec, bet, B.alog, B.dtb, gpre);
+                if (snapping && compact_state_snap && P > 8) {
+                    save_state_tail(B.Psnap, B.Vsnap, gpre, cv, P);
+                    k_gdp_rec_checkpoint<<<gH, BT, 0, sm>>>(B.S, gpre, cv, go, oscale, bf, P, B.Ssnap, round_capacity());
+                } else k_gdp_rec<<<gH, BT, 0, sm>>>(B.S, gpre, cv, go, oscale, bf, P, snapping ? B.Ssnap : nullptr);
+            } else k_gdp_b<<<gH, BT, 0, sm>>>(B.S, cv, dec, bet, B.alog, B.dtb, go, oscale, bf, P);
             k_gdp_gate<<<dim3(gH, P), BT, 0, sm>>>(go, gate, B.onorm, gy, bf);
         } tk(T_GDPST);
         mulb(B.wo, gy, u, true, P);
@@ -3477,10 +3849,15 @@ struct Engine {
     // stored, for the tokens that come later. Past that (sp), the indexer's choice for every row too.
     void attention_bb(Block &B, int pos, int P) {            // x -> u
         const bool sp = abucket > aTOPK; if (sp && P > round_capacity()) die("a window past %d positions: %d rows, at most %d", aTOPK, P, round_capacity());
+        const int score_ctx = m5_score_stride(ctx, aTOPK, sp, compact_scores);
+        if (compact_scores && !sp && pos + P > score_ctx) die("compact score batch exceeds its stride");
         { MulSetB m(P); maddb(m, B.wq, x, aq, true, aOUT); maddb(m, B.wk, x, ak, true, aHD); maddb(m, B.wv, x, av, true, aHD); mrunb(m); }
         if (kv_quant && fp8_kv) {
-            k_pow2fp8<<<gridw((size_t)P * aHD / aKVG), BT, 0, sm>>>(ak, B.K, nullptr, P * aHD, aKVG, 1, dpos, aHD);
-            k_pow2fp8<<<gridw((size_t)P * aHD / aKVG), BT, 0, sm>>>(av, B.V, nullptr, P * aHD, aKVG, 1, dpos, aHD);
+            store_kv_fp8(B.K, B.Kpack, ak, P * aHD, aKVG, aHD);
+            store_kv_fp8(B.V, B.Vpack, av, P * aHD, aKVG, aHD);
+        } else if (B.Kpack.words) {
+            store_kv_bf16(B.Kpack, ak, (size_t)P * aHD, aHD);
+            store_kv_bf16(B.Vpack, av, (size_t)P * aHD, aHD);
         } else {
             CK(cudaMemcpyAsync(B.K + (size_t)pos * aHD, ak, (size_t)P * aHD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
             CK(cudaMemcpyAsync(B.V + (size_t)pos * aHD, av, (size_t)P * aHD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
@@ -3488,7 +3865,8 @@ struct Engine {
         if (B.index == 1) {
             mulb(B.ik, x, ikb, true, P);
             k_lnorm<<<P, BT, 0, sm>>>(ikb, B.ikn_w, B.ikn_b, ikb, iD, ieps, bf);
-            if (kv_quant && fp8_idx) k_pow2fp8<<<gridw(P), BT, 0, sm>>>(ikb, B.IK, nullptr, P * iD, iD, 1, dpos, iD);
+            if (kv_quant && fp8_idx) store_kv_fp8(B.IK, B.IKpack, ikb, P * iD, iD, iD);
+            else if (B.IKpack.words) store_kv_bf16(B.IKpack, ikb, (size_t)P * iD, iD);
             else CK(cudaMemcpyAsync(B.IK + (size_t)pos * iD, ikb, (size_t)P * iD * sizeof(float), cudaMemcpyDeviceToDevice, sm));
             if (sp) {                                        // indexer(): the rows' queries and weights, then each row's scores over its own positions and its choice
                 k_lnorm<<<P, BT, 0, sm>>>(x, B.iqn_w, B.iqn_b, qinr, nD, ieps, bf);
@@ -3501,37 +3879,39 @@ struct Engine {
                     k_pow2fp8<<<gridw(P * iH), BT, 0, sm>>>(iqbr, iqbr, iqsr, P * iH * iD, iD, 0, nullptr);
                     k_scale<<<1, BT, 0, sm>>>(iwbr, 1.0f, iqsr, P * iH);
                 }
-                k_ilog<true><<<dim3(grid((size_t)abucket * iH), P), BT, 0, sm>>>(iqbr, iwbr, B.IK, dpos, ilogr, istr);
+                read_kv<iD>(B.IK, B.IKpack, [&](auto keys) { k_ilog<true><<<dim3(grid((size_t)abucket * iH), P), BT, 0, sm>>>(iqbr, iwbr, keys, dpos, ilogr, istr); });
                 for (int d = 0; d < 4; ++d) k_imask<true><<<dim3(grid(abucket, ISEG), P), IMT, 0, sm>>>(ilogr, dpos, d, ihistr, iselr, maskr, istr, hstr, ctx);
             }
         }
         const uint8_t *ms = sp && B.index != 0 ? maskr : nullptr;   // a layer that shares the choice: the rows' masks of the layer before
-        if (sp && attn_list && &B != &mb && B.index != 0) {  // --attn-list: each row's chosen keys only, the bits of the masked rows
-            if (B.index == 1) {
-                k_mcount<<<dim3(grid(abucket, ISEG), P), IMT, 0, sm>>>(maskr, dpos, tcntr, ctx, grid(ctx, ISEG));
-                k_mlist<<<dim3(grid(abucket, ISEG), P), IMT, 0, sm>>>(maskr, dpos, tcntr, tidxr, ctx, grid(ctx, ISEG));
-            }
-            k_ascore_li<<<dim3(grid(aTOPK, BT / 32), P), BT, 0, sm>>>(aq, B.K, tidxr, ascale, scores, ctx);
-            if (soft_bits && ctx <= 5*32*BT) k_softbits<5><<<dim3(aQH, P), BT, 0, sm>>>(tidxr, scores, ctx);
-            else k_asoft<true><<<dim3(aQH, P), BT, 0, sm>>>(ms, dpos, scores, ctx, ctx);
+        read_kv_pair(B, [&](auto keys, auto values) {
+            if (sp && attn_list && &B != &mb && B.index != 0) {  // --attn-list: each row's chosen keys only, the bits of the masked rows
+                if (B.index == 1) {
+                    k_mcount<<<dim3(grid(abucket, ISEG), P), IMT, 0, sm>>>(maskr, dpos, tcntr, ctx, grid(ctx, ISEG));
+                    k_mlist<<<dim3(grid(abucket, ISEG), P), IMT, 0, sm>>>(maskr, dpos, tcntr, tidxr, ctx, grid(ctx, ISEG));
+                }
+                k_ascore_li<<<dim3(grid(aTOPK, BT / 32), P), BT, 0, sm>>>(aq, keys, tidxr, ascale, scores, ctx);
+                if (soft_bits && ctx <= 5*32*BT) k_softbits<5><<<dim3(aQH, P), BT, 0, sm>>>(tidxr, scores, ctx);
+                else k_asoft<true><<<dim3(aQH, P), BT, 0, sm>>>(ms, dpos, scores, ctx, ctx);
 #if M5_HD == 256 && M5_TOPK == 2048
-            if (abucket >= amix_from && mix_group) k_amix_group<<<dim3(aQH, P), aHD * aMT, 0, sm>>>(B.V, tidxr, scores, ctx, ao, bf);
-            else
+                if (abucket >= amix_from && mix_group) k_amix_group<<<dim3(aQH, P), aHD * aMT, 0, sm>>>(values, tidxr, scores, ctx, ao, bf);
+                else
 #endif
-            if (abucket >= amix_from) k_amix_li<<<dim3(aQH, P), aHD * aMT, 0, sm>>>(B.V, tidxr, scores, ctx, ao, bf);
-            else k_amix<true><<<dim3(aQH, P), aHD * aMT, 0, sm>>>(B.V, ms, dpos, scores, ctx, ao, bf, ctx);
+                if (abucket >= amix_from) k_amix_li<<<dim3(aQH, P), aHD * aMT, 0, sm>>>(values, tidxr, scores, ctx, ao, bf);
+                else k_amix<true><<<dim3(aQH, P), aHD * aMT, 0, sm>>>(values, ms, dpos, scores, ctx, ao, bf, ctx);
+                mulb(B.wo, ao, u, true, P);
+                return;
+            }
+            k_ascore<<<dim3(grid(abucket, BT / 32), P), BT, 0, sm>>>(aq, keys, dpos, ascale, scores, score_ctx);
+            if (sp) {
+                k_asoft<true><<<dim3(aQH, P), BT, 0, sm>>>(ms, dpos, scores, ctx, ctx);
+                k_amix<true><<<dim3(aQH, P), aHD * aMT, 0, sm>>>(values, ms, dpos, scores, ctx, ao, bf, ctx);
+            } else {
+                k_asoft<<<dim3(aQH, P), BT, 0, sm>>>(nullptr, dpos, scores, score_ctx);
+                k_amix<<<dim3(aQH, P), aHD * aMT, 0, sm>>>(values, nullptr, dpos, scores, score_ctx, ao, bf);
+            }
             mulb(B.wo, ao, u, true, P);
-            return;
-        }
-        k_ascore<<<dim3(grid(abucket, BT / 32), P), BT, 0, sm>>>(aq, B.K, dpos, ascale, scores, ctx);
-        if (sp) {
-            k_asoft<true><<<dim3(aQH, P), BT, 0, sm>>>(ms, dpos, scores, ctx, ctx);
-            k_amix<true><<<dim3(aQH, P), aHD * aMT, 0, sm>>>(B.V, ms, dpos, scores, ctx, ao, bf, ctx);
-        } else {
-            k_asoft<<<dim3(aQH, P), BT, 0, sm>>>(nullptr, dpos, scores, ctx);
-            k_amix<<<dim3(aQH, P), aHD * aMT, 0, sm>>>(B.V, nullptr, dpos, scores, ctx, ao, bf);
-        }
-        mulb(B.wo, ao, u, true, P);
+        });
     }
     void experts_b(Block &B, int P) {
         if (card_layer(true)) { experts_card(B, P); return; }
@@ -4143,7 +4523,24 @@ struct Engine {
     void mark() {
         if (!gdp_rec) die("a round that can be taken back needs the GDP state kernel without the waits");
         round_pos = n_seen;
-        for (Block &B : blocks) if (B.gdp && !B.Ssnap) { B.Ssnap = card<float>((size_t)round_capacity() * gH * gV * gK); B.Hsnap = card<float>((size_t)round_capacity() * (gCONV - 1) * gC); }
+        const size_t history_rows = m5_history_snap_rows(round_capacity(), gCONV, compact_history_snap);
+        const bool checkpoints = compact_state_snap && round_capacity() > 8;
+        const size_t state_rows = m5_state_snap_count(round_capacity(), checkpoints);
+        int allocated = 0;
+        for (Block &B : blocks) if (B.gdp && !B.Ssnap) {
+            B.Ssnap = card<float>(state_rows * gH * gV * gK);
+            if (checkpoints) {
+                const size_t tail = round_capacity() - 8;
+                B.Psnap = card<float>(tail * gH * gPRE); B.Vsnap = card<float>(tail * gVV);
+            }
+            B.Hsnap = card<float>(history_rows * gC); ++allocated;
+        }
+        if (checkpoints && allocated) fprintf(stderr, "m5: compact state checkpoints blocks=%d capacity=%d checkpoints=%zu base=%zu bytes=%zu\n",
+                allocated, round_capacity(), state_rows, (size_t)allocated * round_capacity() * gH * gV * gK * sizeof(float),
+                (size_t)allocated * (state_rows * gH * gV * gK + (round_capacity() - 8) * (gH * gPRE + gVV)) * sizeof(float));
+        if (compact_history_snap && allocated) fprintf(stderr, "m5: compact history snapshots blocks=%d capacity=%d base=%zu bytes=%zu\n",
+                allocated, round_capacity(), (size_t)allocated * round_capacity() * (gCONV - 1) * gC * sizeof(float),
+                (size_t)allocated * history_rows * gC * sizeof(float));
     }
     int verify(const int *tok, int n, int *chosen) {
         if (round_pos != n_seen || n < 2 || n > bVR || (n & (n - 1))) die("verify: mark() first, and 2 or 4 tokens");
@@ -4156,8 +4553,12 @@ struct Engine {
         if (k < 1 || k > round_n) die("keep: 1 .. %d", round_n);
         if (k < round_n) {
             for (Block &B : blocks) if (B.gdp) {
-                CK(cudaMemcpyAsync(B.S, B.Ssnap + (size_t)(k - 1) * gH * gV * gK, (size_t)gH * gV * gK * sizeof(float), cudaMemcpyDeviceToDevice, sm));
-                CK(cudaMemcpyAsync(B.hist, B.Hsnap + (size_t)(k - 1) * (gCONV - 1) * gC, (size_t)(gCONV - 1) * gC * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+                const bool checkpoints = compact_state_snap && round_n > 8;
+                const int base = m5_state_snap_base(k, checkpoints), slot = m5_state_snap_index(base, round_capacity(), checkpoints);
+                CK(cudaMemcpyAsync(B.S, B.Ssnap + (size_t)slot * gH * gV * gK, (size_t)gH * gV * gK * sizeof(float), cudaMemcpyDeviceToDevice, sm));
+                if (base < k) k_gdp_rec_replay<<<gH, BT, 0, sm>>>(B.S, B.Psnap + (size_t)(base - 8) * gH * gPRE,
+                                                                  B.Vsnap + (size_t)(base - 8) * gVV, k - base);
+                CK(cudaMemcpyAsync(B.hist, B.Hsnap + m5_history_snap_offset(k, gCONV, compact_history_snap) * gC, (size_t)(gCONV - 1) * gC * sizeof(float), cudaMemcpyDeviceToDevice, sm));
             }
             n_seen = round_pos + k; nbatched -= round_n - k;
         }
@@ -4268,6 +4669,11 @@ struct Engine {
     // draft of that chance stood (a table per depth, its bins those of tools' prob_table.py, begun from the drafter's
     // measured acceptance on the three answers of s38 and counted on in the run); the round taken is the one with the
     // most expected tokens a millisecond, its cost the measured time of each window (ms, counted on in the run).
+    bool periodic_brake = getenv("M5_PERIODIC_BRAKE") && atoi(getenv("M5_PERIODIC_BRAKE")) == 1;
+    PeriodicBrake period_gate;
+    bool reasoning_prices_enabled = getenv("M5_REASONING_PRICES") && atoi(getenv("M5_REASONING_PRICES")) == 1;
+    bool reasoning_prices_trace = getenv("M5_REASONING_PRICE_TRACE") && atoi(getenv("M5_REASONING_PRICE_TRACE")) == 1;
+    ReasoningPrices reasoning_prices;
     bool wide_period = false, long_period = false;  // Fixed before allocating verifier scratch.
     int round_capacity() const { return long_period ? bMaxVR : wide_period ? bWideVR : bVR; }
     int spec_fixed = -1, copy_min = 3; bool spec_log = false;
@@ -4398,7 +4804,7 @@ struct Engine {
     // the copy's acceptance a draft by its match's length (<8, <16, <32, more), from the copy on s37's struct answer (MIN 3)
     double cpq0[4] = {CPQ0_A, CPQ0_B, CPQ0_C, CPQ0_D};
     long long sp_cxr = 0, sp_cxw = 0;                        // the rounds that try the copy whatever the rule says, their words
-    void spec_reset() { cost_band = -1; priced_rounds = 0; for (int w : {1, 2, 4}) { cw[w] = cal_w[w]; for (int i = 0; i < 3; ++i) cring[w][i] = cal_w[w]; cw0[w] = cw[w]; cn[w] = 0; } cdraft = cal_d; cd_out = 0; np_rows = 0; sp_deferred = 0; sp_xr = sp_xw = sp_cxr = sp_cxw = 0; sp_xt = 0; memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = cpq0[i]; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn[0] = gn[1] = gpause[0] = gpause[1] = 0; sp_cpaused = 0; chist = 0; chist_n = 0; memset(chist_ring, 0, sizeof chist_ring); draft_check_hash = 14695981039346656037ull; draft_check_count = 0; }
+    void spec_reset() { period_gate = PeriodicBrake{}; reasoning_prices = ReasoningPrices{}; cost_band = -1; priced_rounds = 0; for (int w : {1, 2, 4}) { cw[w] = cal_w[w]; for (int i = 0; i < 3; ++i) cring[w][i] = cal_w[w]; cw0[w] = cw[w]; cn[w] = 0; } cdraft = cal_d; cd_out = 0; np_rows = 0; sp_deferred = 0; sp_xr = sp_xw = sp_cxr = sp_cxw = 0; sp_xt = 0; memcpy(spq, spq0, sizeof spq); memset(spn, 0, sizeof spn); memcpy(cqm, cqm0, sizeof cqm); for (int i = 0; i < 4; ++i) { cpq[i] = cpq0[i]; cpn[i] = 0; } sp_rounds = sp_words = sp_copy = sp_copy_words = sp_drafts = sp_paused = 0; for (long long &w : sp_win) w = 0; sp_tdraft = sp_tver = sp_thist = 0; sp_rec.clear(); for (int i = 0; i < 8; ++i) spt[i] = sp_acc[i] = 0; gn[0] = gn[1] = gpause[0] = gpause[1] = 0; sp_cpaused = 0; chist = 0; chist_n = 0; memset(chist_ring, 0, sizeof chist_ring); draft_check_hash = 14695981039346656037ull; draft_check_count = 0; }
     static int spbin(const double *edge, float c) { int b = 0; while (b < SPB - 1 && c >= edge[b + 1]) ++b; return b; }
     // The batch of n tokens read as a round, the trunk's pick after each into chosen (index of the draw: position + 2).
     int pick_c = 0;                                          // > 0: the window's picks from the best pick_c logits of each row (head_best)
@@ -4450,7 +4856,7 @@ struct Engine {
     // Writes after `text` (the prompt, already read with spec_read and its logits on the host): each token as it becomes
     // known to emit, which says whether to go on. Ends too where the context has no room for another round.
     template <class F, class G, class E> void spec_write(std::vector<int> text, F &&pick, G &&pickc, E &&emit, const bool *use_two = nullptr,
-                                                        const PeriodicProposal *periodic = nullptr) {
+                                                        const PeriodicProposal *periodic = nullptr, const bool *before_visible = nullptr) {
         const auto t0 = std::chrono::steady_clock::now();
         const auto tnow = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
         const auto ms = [&](double a) { return (tnow() - a) * 1e3; };
@@ -4460,6 +4866,12 @@ struct Engine {
         while (true) {
             // The stream callback can change the next window, never this one.
             const int depth = spec_fixed < 0 && use_two && *use_two ? 2 : spec_fixed;
+            const bool price_phase = (reasoning_prices_enabled || reasoning_prices_trace) && before_visible && *before_visible && depth < 0 && !adaptive_cost && !price_first_draft && !mtp_full_cost;
+            const bool recent_prices = price_phase && reasoning_prices_enabled;
+            const auto verification_price = [&](int width) {
+                return recent_prices ? reasoning_prices.price(width, cw[width], sp_words) : cw[width];
+            };
+            if (price_phase && reasoning_prices.active(sp_words)) ++reasoning_prices.eligible;
             const int L = n_seen;                            // the anchor a is at position L; the trunk has read 0 .. L - 1
             if (adaptive_cost) reset_cost(L);
             const double r0 = sp_clock(); if (sp_rec.empty()) for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i];
@@ -4477,10 +4889,11 @@ struct Engine {
             const bool recording = sp_recf != nullptr;   // --spec-record: three drafts at every position, the window of one
             // A periodic proposal can verify a longer prefix than a
             // suffix copy. Keep it out of the suffix-length probability table.
-            const int width = long_period && L + bMaxVR + 2 < ctx ? bMaxVR :
-                              wide_period && L + bWideVR + 2 < ctx ? bWideVR : bVR;
-            const int offered = periodic && depth < 0 && !cpaused && !explore && !remeasure && !recording
-                                ? periodic->propose(text, width - 1, tok + 1) : 0;
+            const int ordinary_width = long_period && L + bMaxVR + 2 < ctx ? bMaxVR :
+                                       wide_period && L + bWideVR + 2 < ctx ? bWideVR : bVR;
+            const bool may_period = periodic && depth < 0 && !cpaused && !explore && !remeasure && !recording;
+            const int width = may_period && periodic_brake ? period_gate.width(ordinary_width, L) : ordinary_width;
+            const int offered = may_period && width ? periodic->propose(text, width - 1, tok + 1) : 0;
             // A short period can still supply an ordinary eight-position proposal.
             const bool patterned = offered == width - 1 || (width == bMaxVR && offered >= bWideVR - 1);
             if (patterned) { copy = true; n = offered == width - 1 ? offered : bWideVR - 1; }
@@ -4519,7 +4932,7 @@ struct Engine {
                             (price_first_draft == 2 && cqm[0] >= 0.85 && cqm[1] >= 0.70);
                         if (charge) ++priced_rounds;
                         const double first = charge ? cdraft : 0.0;
-                        const double v0 = 1 / (cw[1] + first), v1 = (1 + q1) / (cw[2] + first), v3 = (1 + q1 + q1 * cqm[1] + q1 * cqm[1] * cqm[2]) / (cw[4] + 2 * cdraft + first);
+                        const double v0 = 1 / (verification_price(1) + first), v1 = (1 + q1) / (verification_price(2) + first), v3 = (1 + q1 + q1 * cqm[1] + q1 * cqm[1] * cqm[2]) / (cw[4] + 2 * cdraft + first);
                         if (adaptive_cost) {
                             // Start at width two. Periodic forced probes still sample
                             // the other widths, even when a previous choice was poor.
@@ -4532,8 +4945,8 @@ struct Engine {
                 const double td = ms(t); cost_add(cdraft, cd_out, td / std::max(n, 1)); sp_tdraft += td;
                 if (depth < 0 && !forced) {             // the drafts made: the window with the most expected tokens a ms
                     double q[3]; for (int j = 0; j < n; ++j) q[j] = spq[j][spbin(spb_edge, conf[j])];
-                    double best = 1 / cw[1]; int bn = 0;
-                    if (n >= 1 && (1 + q[0]) / cw[2] > best) { best = (1 + q[0]) / cw[2]; bn = 1; }
+                    double best = 1 / verification_price(1); int bn = 0;
+                    if (n >= 1 && (1 + q[0]) / verification_price(2) > best) { best = (1 + q[0]) / verification_price(2); bn = 1; }
                     if (n >= 3 && (1 + q[0] + q[0] * q[1] + q[0] * q[1] * q[2]) / cw[4] > best) bn = 3;
                     // A first proposal is already available. Compare completion
                     // costs with a one-token step including its history update.
@@ -4550,12 +4963,14 @@ struct Engine {
             } else { mark(); k = verify_pick(tok, n + 1, depth, chosen, pick, pickc); keep(k); }
             const double dv = ms(tv); const int w = n + 1; sp_tver += dv;
             if (recording) { fprintf(sp_recf, " %d %.4f\n", chosen[0], dv); fflush(sp_recf); }
+            if (price_phase && !copy && !recording) reasoning_prices.observe(w, dv);
             if (remeasure) { double *r = cring[w]; r[0] = r[1]; r[1] = r[2]; r[2] = dv; ++cn[w];
                 cw[w] = cn[w] == 1 ? r[2] : cn[w] == 2 ? std::min(r[1], r[2]) : med3(r); } ++sp_win[w]; ++sp_rounds; sp_words += k;
             if (explore) { ++sp_xr; sp_xw += k; }
             if (ctried) { ++sp_cxr; sp_cxw += k; }
             // what stood: the tables count on
             if (copy) { const int cb = plen < 8 ? 0 : plen < 16 ? 1 : plen < 32 ? 2 : 3; ++sp_copy; sp_copy_words += k;
+                if (patterned && periodic_brake) period_gate.observe(w, L, k, ordinary_width);
                 for (int j = 0; !patterned && j < n && j < k; ++j) { const bool st = j + 1 < k; cpq[cb] = (cpq[cb] * (20 + cpn[cb]) + st) / (21 + cpn[cb]); cpn[cb] += 1; if (!st) break; } }
             else for (int j = 0; j < n; ++j) {
                 if (j >= k) break; const bool st = j + 1 < k; const int b = spbin(spb_edge, conf[j]);
@@ -4585,8 +5000,10 @@ struct Engine {
               if (explore || ctried || remeasure) sp_xt += explore ? q.t[7] : 0;                   // the exploring rounds: in the tables, not in the guard
               else if (copy || n > 0 || (!paused && depth != 0)) {   // the guard of the block this round drafted with (or for)
                   const int g = copy ? 1 : 0; gw[g][gn[g] % 32] = k; gt[g][gn[g] % 32] = q.t[7]; ++gn[g];
-                  if (depth < 0 && gn[g] >= 32) { double sw = 0, st = 0; for (int i = 0; i < 32; ++i) { sw += gw[g][i]; st += gt[g][i]; } const double baseline = g == 0 && adaptive_cost && cost[1].samples ? cost[1].per_token() : cw[1] + (g == 0 && (mtp_full_cost || adaptive_cost) ? chist : 0);
-                      if (sw / st < 0.9 / baseline) {
+                  if (depth < 0 && gn[g] >= 32) { double sw = 0, st = 0; for (int i = 0; i < 32; ++i) { sw += gw[g][i]; st += gt[g][i]; } const double baseline = g == 0 && adaptive_cost && cost[1].samples ? cost[1].per_token() : (g == 0 ? verification_price(1) : cw[1]) + (g == 0 && (mtp_full_cost || adaptive_cost) ? chist : 0);
+                      const bool pause = sw / st < 0.9 / baseline;
+                      if (price_phase && g == 0) reasoning_prices.observe_guard(sw / st, cw[1], sp_words, pause);
+                      if (pause) {
                           gpause[g] = g == 0 ? mtp_pause_rounds : 64;
                           if (adaptive_cost && g == 0) {
                               const double loss = st / (baseline * sw) - 1.0;

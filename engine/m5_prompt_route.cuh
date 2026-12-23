@@ -64,12 +64,32 @@ __global__ void k_spread(int *count, int *total, int G) {    // a warp an expert
 // expert). most = tasks_most(P) of them are written, the ones past the last with no rows, which k_prod leaves at once.
 struct ExpertAt { const uint8_t *w1, *s1, *w2, *s2; };
 inline int tasks_most(int P) { return P * mEK / bR + mE; }
-__global__ void k_tasks(const int *total, int *start, const ExpertAt *at, PTask *in, PTask *out, int most) {   // one block of mE threads
-    __shared__ int sn[mE], st[mE]; const int e = threadIdx.x, n = total[e]; sn[e] = n; st[e] = (n + bR - 1) / bR; __syncthreads();
+template<bool Slice> __device__ __forceinline__ void expert_tasks(const int *total, int *start, const ExpertAt *at,
+                                                                   PTask *in, PTask *out, int most, int lo, int hi) {
+    __shared__ int sn[mE], st[mE];
+    const int e = threadIdx.x, n = total[e], active = (!Slice || (e >= lo && e < hi)) ? n : 0;
+    // Row offsets still include *every* expert. Only the task offsets are
+    // per subpass, so k_seat and the final ordered gather remain unchanged.
+    sn[e] = n; st[e] = (active + bR - 1) / bR; __syncthreads();
     for (int o = 1; o < mE; o <<= 1) { const int a = e >= o ? sn[e - o] : 0, b = e >= o ? st[e - o] : 0; __syncthreads(); sn[e] += a; st[e] += b; __syncthreads(); }
-    const int first = sn[e] - n, t0 = st[e] - (n + bR - 1) / bR; start[e] = first; const ExpertAt x = at[e];
-    for (int a = 0; a < n; a += bR) { const int t = t0 + a / bR; PTask q; q.a0 = first + a; q.n = min(bR, n - a); q.w = x.w1; q.sc = x.s1; in[t] = q; q.w = x.w2; q.sc = x.s2; out[t] = q; }
+    if constexpr (Slice) if (st[mE - 1] != most) asm volatile("trap;");
+    const int first = sn[e] - n, t0 = st[e] - (active + bR - 1) / bR; start[e] = first; const ExpertAt x = at[e];
+    for (int a = 0; a < active; a += bR) { const int t = t0 + a / bR; PTask q; q.a0 = first + a; q.n = min(bR, active - a); q.w = x.w1; q.sc = x.s1; in[t] = q; q.w = x.w2; q.sc = x.s2; out[t] = q; }
     for (int t = st[mE - 1] + e; t < most; t += mE) { PTask q; q.w = q.sc = nullptr; q.a0 = q.n = 0; in[t] = q; out[t] = q; }
+}
+__global__ void k_tasks(const int *total, int *start, const ExpertAt *at, PTask *in, PTask *out, int most) {
+    expert_tasks<false>(total, start, at, in, out, most, 0, mE);
+}
+__global__ void k_tasks_range(const int *total, int *start, const ExpertAt *at, PTask *in, PTask *out, int tasks, int lo, int hi) {
+    expert_tasks<true>(total, start, at, in, out, tasks, lo, hi);
+}
+// A hidden page only changes the product task's local row coordinate.
+// W1's original positions and W2's global yx are offset by the page base.
+__global__ void k_rebase_tasks(PTask *in, PTask *out, int tasks, int base) {
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= tasks) return;
+    in[t].a0 -= base;
+    if (out) out[t].a0 -= base;
 }
 __global__ void k_seat(const int *ix, const int *count, const int *start, int *pos, int *seat, int G, int P) {
     __shared__ uint32_t mark[4][mE]; const int wi = threadIdx.x >> 5, lane = threadIdx.x & 31, g = blockIdx.x * 4 + wi, p = g * RGP + lane;

@@ -17,8 +17,8 @@ inline bool lend(Engine &e, int n, Loan &l, bool extended = false) {
     if (e.pt.ref) CK(cudaMemset(e.pt.ref + e.etot, 0, (size_t)n));
     return true;
 }
-inline void fetch_all(std::vector<void *> &to, std::vector<const void *> &from, cudaStream_t s) {
-    if (to.empty()) return; std::vector<size_t> size(to.size(), eBYTES); cudaMemcpyAttributes a = {}; a.srcAccessOrder = cudaMemcpySrcAccessOrderStream; a.flags = cudaMemcpyFlagPreferOverlapWithCompute; size_t first = 0;
+inline void fetch_all(std::vector<void *> &to, std::vector<const void *> &from, cudaStream_t s, size_t bytes = eBYTES) {
+    if (to.empty()) return; std::vector<size_t> size(to.size(), bytes); cudaMemcpyAttributes a = {}; a.srcAccessOrder = cudaMemcpySrcAccessOrderStream; a.flags = cudaMemcpyFlagPreferOverlapWithCompute; size_t first = 0;
     CK(cudaMemcpyBatchAsync(to.data(), from.data(), size.data(), to.size(), &a, &first, 1, s));
 }
 // The places again with the experts they had, from the host's memory.
@@ -59,15 +59,17 @@ struct Refill {
     void destroy() { if (cp) { CK(cudaStreamDestroy(cp)); CK(cudaEventDestroy(landed)); } cp = nullptr; todo.clear(); at = 0; }
 };
 // How many places a read that needs `work` bytes has to borrow: the buffers hold the experts of the layer that misses most.
-struct LoanTrace { int top = 0, layer = -1; };
-inline int loan_for(const Engine &e, size_t work, bool single_buffer = false, LoanTrace *trace = nullptr, bool extended = false) {
+struct LoanTrace { int top = 0, layer = -1, buffer = 0; };
+inline int loan_for(const Engine &e, size_t work, bool single_buffer = false, LoanTrace *trace = nullptr, bool extended = false, int expert_batch = 0, bool split_plane = false, bool pingpong = false) {
     std::vector<int> miss(e.layers.size(), 0); std::vector<char> has(e.layers.size(), 0);
     for (const Block &B : e.blocks) if (B.ffn == 2) { has[B.layer] = 1; for (int x = 0; x < mE; ++x) miss[B.layer] += e.eplace[B.layer][x] < 0; }
     for (int n = 1; n <= e.etot - loan_floor(extended); ++n) {
         const int i = e.etot - n; if (e.eowner_l[i] >= 0) ++miss[e.eowner_l[i]]; int top = 0; for (size_t k = 0; k < miss.size(); ++k) if (has[k]) top = std::max(top, miss[k]);
-        const bool fits = (size_t)n * eBYTES >= work + (size_t)(single_buffer ? 1 : 2) * top * eBYTES;
+        const int buffer = single_buffer && expert_batch ? std::min(top, expert_batch) : top;
+        const size_t staged = split_plane ? e1c + e1s : eBYTES;
+        const bool fits = (size_t)n * eBYTES >= work + (size_t)m5_expert_buffer_banks(single_buffer, expert_batch, pingpong) * buffer * staged;
         if (trace && (fits || n == e.etot - loan_floor(extended))) {
-            trace->top = top;
+            trace->top = top; trace->buffer = buffer;
             for (size_t k = 0; k < miss.size(); ++k)
                 if (has[k] && miss[k] == top) { trace->layer = (int)k; break; }
         }
@@ -82,6 +84,22 @@ inline int loan_for(const Engine &e, size_t work, bool single_buffer = false, Lo
 struct Feeder {
     cudaStream_t cp = nullptr; uint8_t *buf[2] = {nullptr, nullptr}; int room = 0; std::vector<int> layer; std::vector<std::vector<int>> out; std::vector<cudaEvent_t> full, used; ExpertAt *tab = nullptr; const Engine *e = nullptr; bool wait_each = false, ran = false, clock = false, select_fetch = false, single_buffer = false; std::vector<cudaEvent_t> asked, got;   // clock: when the card came to a layer's experts, and when it had them
     size_t moved = 0;
+    int batch_limit = 0, batch_passes = 0, batch_layer = -1;
+    bool batch_early = false, batch_pinned = false, first_queued = false;
+    bool batch_pingpong = false, banked = false;
+    cudaEvent_t bank_full[2] = {nullptr, nullptr}, bank_used[2] = {nullptr, nullptr};
+    bool bank_has_used[2] = {false, false};
+    M5ExpertBankQueue bank_queue;
+    bool split_plane = false;
+    int plane_layer = -1;
+    std::vector<void *> plane_to; std::vector<const void *> plane_from;
+    std::vector<int> batch_counts;
+    std::vector<M5ExpertRange> batch_ranges;
+    // Only the ranged path modifies individual table entries. This host
+    // backing lives through the entire piece; its disjoint ranges remain
+    // valid until the serving stream finishes their asynchronous copies.
+    std::vector<ExpertAt> range_table;
+    ExpertAt *range_pinned = nullptr; size_t range_capacity = 0;
     // Private single-stream experiment. Predictions only schedule copies;
     // the router always supplies the authoritative set and original offsets.
     int prefetch_limit = 0, predicted = 0, useful = 0;
@@ -109,16 +127,58 @@ struct Feeder {
     void make(int n) {                                       // what stays from one read to the next
         if (!tab) CK(cudaMalloc((void **)&tab, (size_t)n * mE * sizeof(ExpertAt))); if (!cp) CK(cudaStreamCreate(&cp));
         while ((int)full.size() < n) { cudaEvent_t a, b; CK(cudaEventCreateWithFlags(&a, cudaEventDisableTiming)); CK(cudaEventCreateWithFlags(&b, cudaEventDisableTiming)); full.push_back(a); used.push_back(b); CK(cudaEventCreate(&a)); CK(cudaEventCreate(&b)); asked.push_back(a); got.push_back(b); }
+        if (batch_pingpong) for (int k = 0; k < 2; ++k) if (!bank_full[k]) {
+            CK(cudaEventCreateWithFlags(&bank_full[k], cudaEventDisableTiming));
+            CK(cudaEventCreateWithFlags(&bank_used[k], cudaEventDisableTiming));
+        }
     }
     static ExpertAt parts(const uint8_t *p) { return {p, p + e1c, p + e1c + e1s, p + e1c + e1s + e2c}; }
+    static_assert(e1c + e1s == e2c + e2s, "split expert staging needs equal planes");
+    size_t staged_bytes() const { return split_plane ? e1c + e1s : eBYTES; }
+    ExpertAt staged_parts(const uint8_t *p) const { return split_plane ? ExpertAt{p, p + e1c, p, p + e2c} : parts(p); }
+    void stage_copy(int i, std::vector<void *> &to, std::vector<const void *> &from, int bank = -1) {
+        if (split_plane) { plane_layer = i; plane_to = to; plane_from = from; }
+        fetch_all(to, from, cp, staged_bytes()); moved += to.size() * staged_bytes();
+        CK(cudaEventRecord(bank >= 0 ? bank_full[bank] : full[i], cp));
+    }
+    // W1's products have finished reading the first plane before W2
+    // overwrites those same borrowed bytes. Resident experts keep their
+    // separate original W1/W2 addresses throughout.
+    void copy_second_plane(int i, cudaStream_t sm) {
+        if (!single_buffer || !split_plane || i != plane_layer) die("expert split-plane copy has no first plane");
+        CK(cudaEventRecord(used[i], sm)); CK(cudaStreamWaitEvent(cp, used[i], 0));
+        std::vector<const void *> second; second.reserve(plane_from.size());
+        for (const void *p : plane_from) second.push_back((const uint8_t *)p + e1c + e1s);
+        fetch_all(plane_to, second, cp, staged_bytes()); moved += plane_to.size() * staged_bytes();
+        CK(cudaEventRecord(full[i], cp)); if (wait_each) CK(cudaStreamSynchronize(cp));
+    }
     void plan(Engine &en, uint8_t *buffers, size_t bytes, bool single = false) {  // after lend(): the tables say where each expert will be
-        if (single_buffer != single) ran = false;           // LongRead closes both streams before changing buffer layout
+        const bool next_banked = batch_pingpong && batch_limit;
+        if (single_buffer != single || banked != next_banked) ran = false; // close() synchronizes both streams before a new layout
         single_buffer = single;
+        banked = next_banked;
+        bank_has_used[0] = bank_has_used[1] = false;
+        bank_queue.reset();
+        if ((batch_limit || split_plane) && !single) die("expert subpasses/split-plane staging require a selective single buffer");
+        if (banked && split_plane) die("expert ping-pong requires both expert planes per bank");
         e = &en; layer.clear(); out.clear(); room = 0; for (const Block &B : en.blocks) if (B.ffn == 2) { layer.push_back(B.layer); out.emplace_back(); for (int x = 0; x < mE; ++x) if (en.eplace[B.layer][x] < 0) out.back().push_back(x); room = std::max(room, (int)out.back().size()); }
-        if ((size_t)(single_buffer ? 1 : 2) * room * eBYTES > bytes) die("the long read's buffers do not hold a layer's experts");
-        buf[0] = buffers; buf[1] = single_buffer ? buf[0] : buffers + (size_t)room * eBYTES; const int n = (int)layer.size(); std::vector<ExpertAt> t((size_t)n * mE);
-        for (int i = 0; i < n; ++i) { for (int x = 0; x < mE; ++x) if (en.eplace[layer[i]][x] >= 0) t[(size_t)i * mE + x] = parts(en.eslot(en.eplace[layer[i]][x])); for (size_t k = 0; k < out[i].size(); ++k) t[(size_t)i * mE + out[i][k]] = parts(buf[i & 1] + k * eBYTES); }
+        if (batch_limit) room = std::min(room, batch_limit);
+        const int banks = m5_expert_buffer_banks(single_buffer, batch_limit, batch_pingpong);
+        if ((size_t)banks * room * staged_bytes() > bytes) die("the long read's buffers do not hold the planned experts");
+        buf[0] = buffers; buf[1] = banks == 1 ? buf[0] : buffers + (size_t)room * staged_bytes(); const int n = (int)layer.size(); std::vector<ExpertAt> t((size_t)n * mE);
+        for (int i = 0; i < n; ++i) {
+            for (int x = 0; x < mE; ++x) if (en.eplace[layer[i]][x] >= 0) t[(size_t)i * mE + x] = parts(en.eslot(en.eplace[layer[i]][x]));
+            if (!batch_limit) for (size_t k = 0; k < out[i].size(); ++k) t[(size_t)i * mE + out[i][k]] = staged_parts(buf[i & 1] + k * staged_bytes());
+        }
         make(n); CK(cudaMemcpy(tab, t.data(), t.size() * sizeof(ExpertAt), cudaMemcpyHostToDevice));
+        if (batch_limit && batch_pinned) {
+            if (t.size() > range_capacity) {
+                if (range_pinned) CK(cudaFreeHost(range_pinned));
+                CK(cudaHostAlloc((void **)&range_pinned, t.size() * sizeof(ExpertAt), cudaHostAllocDefault));
+                range_capacity = t.size();
+            }
+            memcpy(range_pinned, t.data(), t.size() * sizeof(ExpertAt));
+        } else if (batch_limit) range_table = std::move(t);
     }
     void copy(int i, const int *selected = nullptr) {
         if (i >= (int)layer.size()) return; std::vector<void *> to; std::vector<const void *> from; const int n = (int)layer.size();
@@ -132,14 +192,63 @@ struct Feeder {
             const int expert = out[i][k];
             if (selected && selected[expert] <= 0) continue;    // keep the original buffer offset used by the task table
             if (single_buffer && prefetch_limit && in_flight[expert]) { ++useful; continue; }
-            to.push_back(buf[i & 1] + k * eBYTES); from.push_back(e->elock[layer[i]] + (size_t)expert * eBYTES);
+            to.push_back(buf[i & 1] + k * staged_bytes()); from.push_back(e->elock[layer[i]] + (size_t)expert * eBYTES);
         }
         if (single_buffer && prefetch_limit) std::copy(selected, selected + mE, prior[i].begin());
-        fetch_all(to, from, cp); moved += to.size() * eBYTES; CK(cudaEventRecord(full[i], cp)); if (wait_each) CK(cudaStreamSynchronize(cp));
+        stage_copy(i, to, from); if (wait_each) CK(cudaStreamSynchronize(cp));
+    }
+    void copy_range(int i, M5ExpertRange range, cudaStream_t sm, int range_index) {
+        if (!single_buffer || !batch_limit || batch_layer != i || range.missing > room) die("invalid expert subpass");
+        const int bank = banked ? range_index % 2 : 0;
+        if (banked) {
+            if (bank_has_used[bank]) CK(cudaStreamWaitEvent(cp, bank_used[bank], 0));
+        } else if (range_index) CK(cudaStreamWaitEvent(cp, used[i], 0));
+        else if (i) CK(cudaStreamWaitEvent(cp, used[i - 1], 0));
+        else if (ran) CK(cudaStreamWaitEvent(cp, used[layer.size() - 1], 0));
+        std::vector<void *> to; std::vector<const void *> from;
+        const int li = layer[i]; ExpertAt *table = (batch_pinned ? range_pinned : range_table.data()) + (size_t)i * mE;
+        for (int x = range.first; x < range.end; ++x) {
+            if (e->eplace[li][x] >= 0) table[x] = parts(e->eslot(e->eplace[li][x]));
+            else if (batch_counts[x] > 0) {
+                uint8_t *dst = buf[bank] + to.size() * staged_bytes();
+                table[x] = staged_parts(dst); to.push_back(dst); from.push_back(e->elock[li] + (size_t)x * eBYTES);
+            } else table[x] = {};
+        }
+        if ((int)to.size() != range.missing) die("expert subpass misses disagree with the cache table");
+        stage_copy(i, to, from, banked ? bank : -1);
+        // Metadata is consumed on sm before the products; the DMA writes
+        // only the borrowed buffer and waits for its previous use.
+        CK(cudaMemcpyAsync(tab + (size_t)i * mE + range.first, table + range.first,
+                           (size_t)(range.end - range.first) * sizeof(ExpertAt), cudaMemcpyHostToDevice, sm));
+        if (wait_each) CK(cudaStreamSynchronize(cp));
+    }
+    void queue_ranges(int i, cudaStream_t sm) {
+        if (!banked) die("bank queue requires two expert banks");
+        for (int k = bank_queue.enqueue((int)batch_ranges.size(), 2); k >= 0;
+             k = bank_queue.enqueue((int)batch_ranges.size(), 2))
+            copy_range(i, batch_ranges[k], sm, k);
+    }
+    void ready_range(int i, cudaStream_t sm, int range_index) {
+        if (!banked) { ready(i, sm); return; }
+        if (range_index >= bank_queue.queued || range_index != bank_queue.consumed) die("expert bank not queued for this group");
+        if (clock) CK(cudaEventRecord(asked[i], sm));
+        CK(cudaStreamWaitEvent(sm, bank_full[range_index % 2], 0));
+        if (clock) CK(cudaEventRecord(got[i], sm));
+    }
+    void done_range(int i, cudaStream_t sm, bool last_range, int range_index) {
+        if (banked) {
+            if (bank_queue.finish() != range_index) die("expert bank consumed out of order");
+            const int bank = range_index % 2;
+            CK(cudaEventRecord(bank_used[bank], sm)); bank_has_used[bank] = true;
+            if (last_range && bank_queue.consumed != (int)batch_ranges.size()) die("unfinished expert bank queue");
+        } else CK(cudaEventRecord(used[i], sm));
+        if (wait_each) CK(cudaStreamSynchronize(sm));
+        ++batch_passes;
+        if (last_range && i + 1 == (int)layer.size()) ran = true;
     }
     void begin() {
         if (single_buffer && !select_fetch) die("single-buffer: selective fetching required");
-        moved = 0; predicted = useful = 0;
+        moved = 0; predicted = useful = 0; batch_passes = 0; batch_layer = -1; first_queued = false; plane_layer = -1;
         if (single_buffer && prefetch_limit) {
             if (prior.size() != layer.size()) prior.assign(layer.size(), std::vector<int>(mE));
             predict(0);
@@ -155,5 +264,7 @@ struct Feeder {
     }
     // ms the card stood at each layer's experts in the last pass with clock on, which must be over. Two events with nothing between them count too: a microsecond or so.
     std::vector<double> waits() const { std::vector<double> w; for (size_t i = 0; i < layer.size(); ++i) { float ms; CK(cudaEventElapsedTime(&ms, asked[i], got[i])); w.push_back(ms); } return w; }
-    void close() { for (cudaEvent_t v : full) CK(cudaEventDestroy(v)); for (cudaEvent_t v : used) CK(cudaEventDestroy(v)); for (cudaEvent_t v : asked) CK(cudaEventDestroy(v)); for (cudaEvent_t v : got) CK(cudaEventDestroy(v)); asked.clear(); got.clear(); full.clear(); used.clear(); if (cp) CK(cudaStreamDestroy(cp)); cp = nullptr; if (tab) CK(cudaFree(tab)); tab = nullptr; ran = false; single_buffer = false; }
+    void close() { for (cudaEvent_t v : full) CK(cudaEventDestroy(v)); for (cudaEvent_t v : used) CK(cudaEventDestroy(v)); for (cudaEvent_t v : asked) CK(cudaEventDestroy(v)); for (cudaEvent_t v : got) CK(cudaEventDestroy(v)); asked.clear(); got.clear(); full.clear(); used.clear();
+        for (int bank = 0; bank < 2; ++bank) if (bank_full[bank]) { CK(cudaEventDestroy(bank_full[bank])); CK(cudaEventDestroy(bank_used[bank])); bank_full[bank] = bank_used[bank] = nullptr; bank_has_used[bank] = false; }
+        if (cp) CK(cudaStreamDestroy(cp)); cp = nullptr; if (tab) CK(cudaFree(tab)); tab = nullptr; if (range_pinned) CK(cudaFreeHost(range_pinned)); range_pinned = nullptr; range_capacity = 0; ran = false; single_buffer = false; banked = false; bank_queue.reset(); }
 };

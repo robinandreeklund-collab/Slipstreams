@@ -19,9 +19,9 @@ __device__ __forceinline__ uint32_t two8(uint32_t w, float s) {
 }
 // The indexer's keys 0 .. N - 1 as E4M3 codes and a power of two a key, from the engine's rounded floats: a warp a key. A
 // key's values are codes times its power of two, so the codes are exact and code times scale gives the same float back.
-__global__ void k_ik8(const float *IK, uint8_t *codes, float *scales, int N) {
+template<class KStore> __global__ void k_ik8(KStore IK, uint8_t *codes, float *scales, int N) {
     const int r = blockIdx.x * 8 + (threadIdx.x >> 5), lane = threadIdx.x & 31; if (r >= N) return;
-    const float4 v = ((const float4 *)(IK + (size_t)r * iD))[lane]; float amax = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
+    const float4 v = kv4(IK, (size_t)r * iD + lane * 4); float amax = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
     for (int o = 16; o; o >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
     float s = amax / 448.0f; int ex; const float mt = frexpf(s, &ex); if (mt != 0.5f) s = ldexpf(1.0f, ex); if (!(amax > 0)) s = 0;
     const float inv = s > 0 ? 1.0f / s : 0.0f;
@@ -230,10 +230,20 @@ __global__ void __launch_bounds__(256) k_iselect2(const float *score, int pos0, 
         over += __popc(mo); same += __popc(me);
     }
 }
+// Read eight already rounded BF16 values. In packed mode the four pairs
+// are reconstructed from the original E4M3 codes and scale, exactly as
+// k_halves would truncate the decoded float32 store.
+__device__ __forceinline__ uint4 kv8half(const uint16_t *values, size_t i) { return *(const uint4 *)(values + i); }
+template<int Group> __device__ __forceinline__ uint4 kv8half(KVFP8View<Group> values, size_t i) {
+    static_assert(Group % 8 == 0, "an eight-value tile lies within a group");
+    const uint2 b = *(const uint2 *)(values.codes + i);
+    const float s = values.scales[i / Group];
+    return make_uint4(two8(b.x, s), two8(b.x >> 16, s), two8(b.y, s), two8(b.y >> 16, s));
+}
 // A block a position: aQH heads over its chosen keys (the rows of ids), or over all it sees while those are aTOPK or fewer.
 // The keys come ACH at a time. The softmax's largest score is the largest so far: when it grows, the sums so far are scaled.
 // A weight goes into the value product as two BF16 numbers, the second what the first leaves out (16 bits together).
-__global__ void __launch_bounds__(256, 2) k_attn(const uint16_t *q, const uint16_t *K, const uint16_t *V, const int *ids, int pos0, float scale, uint16_t *out) {
+template<class KStore, class VStore> __global__ void __launch_bounds__(256, 2) k_attn(const uint16_t *q, KStore K, VStore V, const int *ids, int pos0, float scale, uint16_t *out) {
     __shared__ uint4 sq[aHD / 16][32]; __shared__ uint4 sc[ACH / 8][32]; __shared__ float sm[8][16];
     const int t = threadIdx.x, wi = t >> 5, lane = t & 31, g = lane >> 2, j = lane & 3, seen = pos0 + blockIdx.x + 1, n = min(seen, aTOPK); const bool all = seen <= aTOPK;
     const float none = bitsf(0xFF800000u);                   // -inf
@@ -252,9 +262,9 @@ __global__ void __launch_bounds__(256, 2) k_attn(const uint16_t *q, const uint16
         const int nc = min(ACH, n - c0); float m0 = none, m1 = none;
         #pragma unroll 1
         for (int b = wi; b * 8 < nc; b += 8) {               // eight keys a tile
-            const uint4 *k = (const uint4 *)(K + (size_t)key(c0 + b * 8 + g) * aHD + j * (aHD / 4)); float4 c = make_float4(0, 0, 0, 0);
+            const size_t k = (size_t)key(c0 + b * 8 + g) * aHD + j * (aHD / 4); float4 c = make_float4(0, 0, 0, 0);
             #pragma unroll
-            for (int u = 0; u < aHD / 32; ++u) { const uint4 v = k[u]; bf_step(c, sq[2 * u][lane], make_uint2(v.x, v.y)); bf_step(c, sq[2 * u + 1][lane], make_uint2(v.z, v.w)); }
+            for (int u = 0; u < aHD / 32; ++u) { const uint4 v = kv8half(K, k + (size_t)u * 8); bf_step(c, sq[2 * u][lane], make_uint2(v.x, v.y)); bf_step(c, sq[2 * u + 1][lane], make_uint2(v.z, v.w)); }
             const int s = b * 8 + 2 * j; c.x = s < nc ? c.x * scale : none; c.z = s < nc ? c.z * scale : none; c.y = s + 1 < nc ? c.y * scale : none; c.w = s + 1 < nc ? c.w * scale : none;
             m0 = fmaxf(m0, fmaxf(c.x, c.y)); m1 = fmaxf(m1, fmaxf(c.z, c.w)); *(float4 *)&sc[b][lane] = c;
         }
@@ -281,7 +291,7 @@ __global__ void __launch_bounds__(256, 2) k_attn(const uint16_t *q, const uint16
         for (int b = wi >> 2; b * 16 < nc; b += 2) {         // sixteen keys a tile; a warp has 64 dimensions and every other tile
             const uint4 x = sc[2 * b][lane], y = b * 16 + 8 < nc ? sc[2 * b + 1][lane] : make_uint4(0, 0, 0, 0); const uint4 hi = make_uint4(x.x, x.y, y.x, y.y), lo = make_uint4(x.z, x.w, y.z, y.w); uint32_t v[4][4];
             #pragma unroll
-            for (int i = 0; i < 4; ++i) { const uint4 z = *(const uint4 *)(V + (size_t)key(c0 + b * 16 + 2 * j + (i & 1) + (i >> 1) * 8) * aHD + (wi & 3) * 64 + g * 8); v[i][0] = z.x; v[i][1] = z.y; v[i][2] = z.z; v[i][3] = z.w; }
+            for (int i = 0; i < 4; ++i) { const uint4 z = kv8half(V, (size_t)key(c0 + b * 16 + 2 * j + (i & 1) + (i >> 1) * 8) * aHD + (wi & 3) * 64 + g * 8); v[i][0] = z.x; v[i][1] = z.y; v[i][2] = z.z; v[i][3] = z.w; }
             #pragma unroll
             for (int i = 0; i < 8; ++i) {
                 const auto pair = [&](int o) { const uint32_t e = v[o][i >> 1], f = v[o + 1][i >> 1]; return i & 1 ? e >> 16 | (f & 0xFFFF0000u) : (e & 0xFFFFu) | f << 16; };

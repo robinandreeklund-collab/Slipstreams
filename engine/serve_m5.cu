@@ -707,6 +707,7 @@ struct Server5 {
                               e.exp_mode != 3 && e.spec_fixed < 0;
             m5::VisibleDraftGate policy;
             bool reported = false;
+            bool before_visible = job->chat;
             size_t visible_rounds = 0;
 #ifdef M5_REUSE_EXPERIMENT
             // 348 gives a single bonus, 116 accumulates up to four hits per resident expert.
@@ -734,6 +735,7 @@ struct Server5 {
 #endif
             const auto emit_profiled = [&](int t) {
                 const bool more = emit(t);
+                if (!r.acc[1].empty()) before_visible = false;
 #ifdef M5_REUSE_EXPERIMENT
                 // A verified round can emit several tokens. Count each round once.
                 if (more && may_switch && !switched && observed < e.sp_rec.size()) {
@@ -776,7 +778,7 @@ struct Server5 {
             };
             e.spec_write(job->prompt, [&](const float *h, uint64_t ix) { return draw_all(h, sp, warm, ix); },
                          [&](const float *v, const int *id, int c, uint64_t ix) { return draw(v, id, c, sp, warm, ix); }, emit_profiled, gate ? &policy.use_two : nullptr,
-                         C == 1 && e.copy_min > 0 ? periodic.get() : nullptr);
+                         C == 1 && e.copy_min > 0 ? periodic.get() : nullptr, &before_visible);
             if (gate) fprintf(stderr, "[serve] %s: gate-depth boundary=%lld width3=%lld observed=%lld\n",
                               job->id.c_str(), policy.boundary, e.sp_win[3], policy.extended);
 #ifdef M5_REUSE_EXPERIMENT
@@ -789,6 +791,8 @@ struct Server5 {
             }
 #endif
             if (repeat_cache.enabled && job->cancelled) repeat_cache.invalidate();
+            if (e.periodic_brake) fprintf(stderr, "[serve] %s: periodic-brake narrow=%lld withheld=%lld recovered=%lld\n",
+                job->id.c_str(), e.period_gate.downshifted, e.period_gate.withheld, e.period_gate.recovered);
             if (e.wide_period) {
                 for (int width : {m5::bWideVR, m5::bMaxVR}) {
                     if (width > e.round_capacity()) break;
@@ -806,6 +810,10 @@ struct Server5 {
                 job->id.c_str(), e.cost[1].samples, e.cost[2].samples, e.cost[4].samples,
                 e.cost[1].per_token(), e.cost[2].per_token(), e.cost[4].per_token());
             if (e.price_first_draft == 2) fprintf(stderr, "[serve] %s: priced rounds %lld of %lld\n", job->id.c_str(), e.priced_rounds, e.sp_rounds);
+            if (e.reasoning_prices_enabled || e.reasoning_prices_trace) fprintf(stderr, "[serve] %s: reasoning-prices enabled=%d eligible=%lld samples1=%d samples2=%d width1=%.3f width2=%.3f guard_checks=%lld original_only=%lld recent_only=%lld pause_triggers=%lld\n",
+                job->id.c_str(), e.reasoning_prices_enabled, e.reasoning_prices.eligible, e.reasoning_prices.windows[0].count, e.reasoning_prices.windows[1].count,
+                e.reasoning_prices.price(1, e.cw[1], e.sp_words), e.reasoning_prices.price(2, e.cw[2], e.sp_words),
+                e.reasoning_prices.guard_checks, e.reasoning_prices.original_only, e.reasoning_prices.recent_only, e.reasoning_prices.pause_triggers);
             if (e.draft_check) fprintf(stderr, "[serve] %s: draft-check: %016llx drafts=%lld\n", job->id.c_str(), (unsigned long long)e.draft_check_hash, e.draft_check_count);
             if (fetch_stats) {
                 const FetchStats after = fetch_snapshot();
@@ -1181,6 +1189,18 @@ int main(int argc, char **argv) {
             return 2;
         }
         sv.long_from = 0;
+    }
+    if (getenv("M5_PACKED_KV") && atoi(getenv("M5_PACKED_KV")) == 1) {
+        if (sv.slots != 1) {
+            fprintf(stderr, "M5_PACKED_KV=1 currently requires --slots 1\n"); return 2;
+        }
+        sv.e.packed_trunk_kv = true;
+    }
+    if (getenv("M5_PACKED_MTP_KV") && atoi(getenv("M5_PACKED_MTP_KV")) == 1) {
+        if (!sv.e.packed_trunk_kv || !sv.spec) {
+            fprintf(stderr, "M5_PACKED_MTP_KV=1 requires M5_PACKED_KV=1 and --spec\n"); return 2;
+        }
+        sv.e.packed_mtp_kv = true;
     }
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin\n", argv[1]); return 1; }
     if (sv.tok.n_ids() != m5::nV) { fprintf(stderr, "%s/tok.bin has %d ids, the model %d\n", argv[1], sv.tok.n_ids(), m5::nV); return 1; }
