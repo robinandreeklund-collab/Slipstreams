@@ -1,4 +1,5 @@
 """Compare fixed-byte block restoration using calibration activations only."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +13,7 @@ import m5_stream_suffix as replay
 
 
 @torch.inference_mode()
-def run():
+def run(split=False):
     torch.set_num_threads(2)
     root = Path.home()/".cache/inferensmotor/mistral5-nano-release"
     model = ref.Model(ref.Store(root), json.loads((root/"params.json").read_bytes()))
@@ -29,8 +30,9 @@ def run():
         inputs.append(step)
     x = inputs[0][2]
     modes = ("adaptive-all","restore","restore-weighted")
+    variants = [("",None),("-w1",0),("-w2",1)] if split else [("",None)]
     payload = {m:len(policy["keep"])*codec.ROW2 for m in modes}
-    sums = [{m:torch.zeros_like(step[2]) for m in modes} for step in inputs]
+    sums = [{name+suffix:torch.zeros_like(step[2]) for name in modes for suffix,_ in variants} for step in inputs]
     records = {}
     for e in plan["selected"]:
         if e in policy["keep"]:
@@ -58,18 +60,35 @@ def run():
             for i,(_,routes,z,weights) in enumerate(inputs):
                 ix,slot = torch.where(routes==e)
                 if len(ix):
-                    error = codec.forward(model,z[ix],decoded)-codec.forward(model,z[ix],original)
-                    sums[i][mode][ix] += error*weights[ix,slot,None]
+                    actual = codec.forward(model,z[ix],original)
+                    for suffix,which in variants:
+                        pair = tuple(d if which is None or which == j else o
+                                     for j,(d,o) in enumerate(zip(decoded,original,strict=True)))
+                        error = codec.forward(model,z[ix],pair)-actual
+                        sums[i][mode+suffix][ix] += error*weights[ix,slot,None]
         print(e,flush=True)
     if payload["adaptive-all"] != policy["payload_bytes"] or max(payload.values()) > .85*32*codec.ROW2:
         raise ValueError("budget")
     errors = [{m:float(v.double().square().sum()) for m,v in group.items()} for group in sums]
+    if split:
+        frozen = json.loads(Path("bench/m5_stream_restore_calibration.json").read_bytes())
+        if frozen["payload"] != payload or frozen["records"] != json.loads(json.dumps(records)):
+            raise ValueError("frozen records drift")
+        for key,row in zip(("calibration","calchat"),errors,strict=True):
+            if any(row[m] != frozen[key][m] for m in modes):
+                raise ValueError("combined replay drift")
+        print(errors)
+        return dict(calibration=errors[0],calchat=errors[1])
     print(payload,errors)
     return dict(payload=payload,calibration=errors[0],calchat=errors[1],records=records)
 
 
 if __name__ == "__main__":
-    report = run()
-    with Path("bench/m5_stream_restore_calibration.json").open("x") as f:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--split",action="store_true")
+    args = parser.parse_args()
+    report = run(args.split)
+    tag = "matrix_split" if args.split else "restore_calibration"
+    with Path(f"bench/m5_stream_{tag}.json").open("x") as f:
         json.dump(report,f,indent=2,allow_nan=False)
         f.write("\n")

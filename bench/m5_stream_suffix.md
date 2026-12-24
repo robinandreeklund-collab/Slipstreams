@@ -414,3 +414,12 @@ fitted trace, but rose from 12.307 to 12.765 on calchat, which was
 excluded from this allocation objective. Reject this allocation before
 language replay. Changing precision based on one trace alone looks
 fragile. Calchat was previously used for expert selection.
+
+### Matrix isolation
+
+Run tools/m5_stream_restore.py --split. Change only W1, only W2, or
+both. All manifest bytes, hashes and combined errors reproduced. With
+weighted restoration, W1-only squared error was 704.939 vs 193.415
+for W2-only on calibration, and 10.099 vs 2.184 on calchat. The
+combined errors were 881.793 and 12.307. These are counterfactuals,
+not additive components. Prioritize input projection sensitivity.

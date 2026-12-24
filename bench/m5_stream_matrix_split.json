@@ -1,0 +1,24 @@
+{
+  "calibration": {
+    "adaptive-all": 1088.0108106131595,
+    "adaptive-all-w1": 832.6620794651217,
+    "adaptive-all-w2": 273.5153033686096,
+    "restore": 950.1440851709556,
+    "restore-w1": 736.4818448475186,
+    "restore-w2": 231.0558026678131,
+    "restore-weighted": 881.7930182520493,
+    "restore-weighted-w1": 704.9389448980389,
+    "restore-weighted-w2": 193.41508489687965
+  },
+  "calchat": {
+    "adaptive-all": 19.169776208740988,
+    "adaptive-all-w1": 16.08617028468537,
+    "adaptive-all-w2": 3.042726222279451,
+    "restore": 13.064633940566589,
+    "restore-w1": 10.495714759168003,
+    "restore-w2": 2.5662943650879413,
+    "restore-weighted": 12.306579234004193,
+    "restore-weighted-w1": 10.09884340194942,
+    "restore-weighted-w2": 2.1843859360612985
+  }
+}
