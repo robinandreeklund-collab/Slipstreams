@@ -1024,3 +1024,12 @@ reduced the PPL increase to 0.0571%. Restoring 442 on transfer_de brought
 it to 0.0149%. Restoring 234 gave 0.1326% on transfer_es and -0.7575%
 on fare_ar. These single-case interventions change the byte budget and
 are diagnostics only. They cannot select a policy using evaluation data.
+
+### Mixed CUDA multilingual answers
+
+All eight mixed outputs reached EOS and matched the frozen target after
+stripping whitespace. Seven reference outputs completed within 192 steps.
+All seven had identical visible tokens across branches. Five matched
+through EOS. The English reference reached the limit without EOS while
+mixed completed correctly in 189 steps, so English pairwise agreement
+remains unknown. Three transfer prompts still exceed the PPL threshold.

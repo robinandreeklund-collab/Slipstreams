@@ -1,0 +1,40 @@
+{
+  "total": 8,
+  "completed": 8,
+  "pending": [],
+  "prompt_failures": [
+    "transfer_sv",
+    "transfer_de",
+    "transfer_es"
+  ],
+  "equal_through_eos": [
+    "transfer_sv",
+    "transfer_de",
+    "transfer_fr",
+    "transfer_es",
+    "transfer_ar"
+  ],
+  "equal_visible": [
+    "transfer_sv",
+    "transfer_de",
+    "transfer_fr",
+    "transfer_es",
+    "transfer_zh",
+    "transfer_ja",
+    "transfer_ar"
+  ],
+  "outcomes": {
+    "reference_truncated": [
+      "transfer_en"
+    ],
+    "both_correct": [
+      "transfer_sv",
+      "transfer_de",
+      "transfer_fr",
+      "transfer_es",
+      "transfer_zh",
+      "transfer_ja",
+      "transfer_ar"
+    ]
+  }
+}
