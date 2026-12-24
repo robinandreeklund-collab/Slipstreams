@@ -50,6 +50,26 @@ class Expand:
         return result
 
 
+def enable_mixed(store):
+    """Use verified device-local expansion only on the faster, compressed path."""
+    check = gpu.load("cuda_expand")
+    timing = gpu.load("cuda_replaytime")
+    manifest = digest(store.records)
+    if (store.mixed_prefix!=gpu.replay.PRE or store.folder!="layer67-moment-v1"
+            or check["records"]!=manifest or timing["records"]!=manifest
+            or check["device"]!=torch.cuda.get_device_name() or timing["device"]!=check["device"]
+            or check["source_sha256"]!=hashlib.sha256(Path("tools/m5_stream_expand.cu").read_bytes()).hexdigest()
+            or check["verified_values"]!=892*gpu.codec.N or timing["median_ratio"]>=1):
+        raise ValueError("unverified accelerated replay")
+    old = store.expert
+    direct = Expand(store)
+    def select(prefix,e):
+        if store.hybrid and prefix==store.mixed_prefix and str(e) in store.records:
+            return direct.expert(prefix,e)
+        return old(prefix,e)
+    store.expert = select
+
+
 def run():
     store = candidate(67)
     ex = Expand(store)

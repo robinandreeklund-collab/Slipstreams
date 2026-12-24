@@ -1208,3 +1208,15 @@ ratio had median 0.673 (one alternating-order comparison per case).
 This accelerates diagnostics. It excludes the prefix and is not an
 inference speedup. Use direct expansion for the validated mixed records
 only, retaining the original CUDA MXFP4 path.
+
+### Full paired development panel and route intervention
+
+39/39 controls reproduced on CUDA (4,894 positions). 65-only passed
+25 cases, 67-only 32, both 29. Both layers together preserved every first
+token but failed 10 per-prompt PPL checks, worst +2.214%. Pooled PPL
+-0.057% hides these tails. Of 48,940 expert selections, 643 changed
+across 601 positions. Fixing sublayer-67 membership to the unperturbed
+top ten, while still using the perturbed gate scores for weighting, cut
+mean KL from 0.003091 to 0.002784 (9.93%). Passes fell from 29 to 28.
+This oracle is diagnostic, not deployable. Prioritize reconstruction
+across weight blocks at constant bytes over a router-only workaround.
