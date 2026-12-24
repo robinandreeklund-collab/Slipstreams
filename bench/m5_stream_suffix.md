@@ -325,3 +325,13 @@ block in any trace. This tests prefixes only. Prompt PPL deltas for
 Swedish arithmetic, English JSON and English Python were -1.1813%,
 +0.2437%, +0.2383%. Mean KL .0015398, .0002155, .0000944 respectively.
 Language and task are confounded. Add matched cross-language tasks.
+
+### Matched language screen
+
+Freeze reserve at e414303. Use eight translations of the same Swedish
+arithmetic task (known Swedish control, seven new translations). Reuse
+the Swedish prefill only. Score each language independently with the
+existing PPL, KL, coverage and size gates. Require the first predicted
+token to agree. Report body-only PPL changes separately from the fixed
+settings. This measures prompt sensitivity, not arithmetic correctness
+or general language proficiency. Do not select policies on these results.

@@ -1,0 +1,10 @@
+{
+  "fare_en": "A museum charges 80 kronor per adult and 35 kronor per child. Two adults and three children enter together. They pay with a 500-krona note. Reply only with the amount of change in whole kronor, without the unit.",
+  "fare_sv": "Ett museum tar 80 kronor per vuxen och 35 kronor per barn. Två vuxna och tre barn går in samtidigt. De betalar med en femhundralapp. Svara endast med beloppet de får tillbaka i hela kronor, utan enhet.",
+  "fare_de": "Ein Museum verlangt 80 Kronen pro Erwachsenem und 35 Kronen pro Kind. Zwei Erwachsene und drei Kinder gehen gemeinsam hinein. Sie bezahlen mit einem 500-Kronen-Schein. Antworte nur mit dem Wechselgeld in ganzen Kronen, ohne Einheit.",
+  "fare_fr": "Un musée facture 80 couronnes par adulte et 35 couronnes par enfant. Deux adultes et trois enfants entrent ensemble. Ils paient avec un billet de 500 couronnes. Réponds uniquement par le montant de la monnaie rendue en couronnes entières, sans unité.",
+  "fare_es": "Un museo cobra 80 coronas por adulto y 35 coronas por niño. Dos adultos y tres niños entran juntos. Pagan con un billete de 500 coronas. Responde solo con el importe del cambio en coronas enteras, sin la unidad.",
+  "fare_zh": "一家博物馆的成人票价为80克朗，儿童票价为35克朗。两名成人和三名儿童一起入馆。他们用一张500克朗的纸币付款。请只回答应找回多少克朗，用整数表示，不要写单位。",
+  "fare_ja": "ある博物館の入館料は大人1人80クローナ、子ども1人35クローナです。大人2人と子ども3人が一緒に入館し、500クローナ紙幣で支払います。お釣りは何クローナですか。単位を付けずに整数だけで答えてください。",
+  "fare_ar": "تبلغ رسوم دخول المتحف 80 كرونة لكل بالغ و35 كرونة لكل طفل. دخل شخصان بالغان وثلاثة أطفال معًا ودفعوا بورقة نقدية من فئة 500 كرونة. أجب فقط بمبلغ الباقي الذي سيستردونه بعدد صحيح من الكرونات دون كتابة الوحدة."
+}
