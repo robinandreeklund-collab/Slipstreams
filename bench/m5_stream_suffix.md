@@ -858,3 +858,10 @@ and 128 wide blocks out of 128) matched the dense decoder bit for bit
 over 768 randomized block reads, including signed zeros. Calibration
 also checks the first and last blocks of each stream and both sides of
 the W1/W2 boundary. See bench/test_m5_mixed_view.py.
+
+For an audited progress summary run bench/report_m5_transfer_answers.py.
+The prompt failures list covers completed pairs only. Pending tasks
+and runs stopped at the token bound are reported separately. An equal
+truncated prefix does not count as equality through EOS. The --save
+option requires all eight paired reports and refuses to overwrite an
+existing summary.
