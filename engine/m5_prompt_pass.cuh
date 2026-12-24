@@ -156,7 +156,12 @@ struct LongRead {
     bool select_fetch_all = false, route_early = false, single_buffer_requested = false, auto_expert_batch = false; long select_fetch_max = 0;
     const bool fit_auto = getenv("M5_PREFILL_FIT_AUTO") && !strcmp(getenv("M5_PREFILL_FIT_AUTO"), "1");
     const bool fit_rescue = getenv("M5_PREFILL_FIT_RESCUE") && !strcmp(getenv("M5_PREFILL_FIT_RESCUE"), "1");
+    const bool fit_qwide = getenv("M5_PREFILL_FIT_QWIDE") && !strcmp(getenv("M5_PREFILL_FIT_QWIDE"), "1");
     bool prepare(int R) {
+        if (fit_qwide) {
+            if (!fit_auto) die("M5_PREFILL_FIT_QWIDE requires M5_PREFILL_FIT_AUTO=1");
+            fprintf(stderr, "m5: M5_PREFILL_FIT_QWIDE=1: unchanged-work full-budget GDP width\n");
+        }
         if (fit_rescue) {
 #ifdef M5_ROW2_RESIDENT
             if (!fit_auto) die("M5_PREFILL_FIT_RESCUE requires M5_PREFILL_FIT_AUTO=1");
@@ -310,6 +315,17 @@ struct LongRead {
                                          way == AS_NEEDED ? e.etot - loan_floor(true) : 0, probe);
             if (!plan.loan) return false;
             select(plan.config, plan.q); extended = plan.extended; work = layout(nullptr);
+            const int base_q = plan.q;
+            if (fit_qwide) {
+                plan.q = m5_prefill_qwide(P, N, e.etot, fixed_width, plan, work, [&](int q) {
+                    select(plan.config, q);
+                    return layout(nullptr);
+                });
+                if (Q != plan.q) {
+                    select(plan.config, plan.q);
+                    if (layout(nullptr) != work) die("prefill qwide restore changed scratch size");
+                }
+            }
             n = loan_for(e, work, true, &trace, extended, feed.batch_limit, false, feed.batch_pingpong);
             if (n != plan.loan) die("prefill fit changed after selection");
             fprintf(stderr, "m5: prefill-fit rows=%d context=%d slots=%d q=%d loan=%d floor=%d bank=%d banks=%d page=%d dense=%d attention=%d mtp=%d\n",
@@ -317,6 +333,8 @@ struct LongRead {
                     expert_page_tasks, dense_tile_rows, attention_tile_rows, mtp_tile_rows);
             if (fit_rescue && expert_page_tasks == 384)
                 fprintf(stderr, "m5: prefill-fit-rescue rows=%d q=%d margin=%d\n", P, Q, e.etot - loan_floor(extended) - n);
+            if (Q != base_q)
+                fprintf(stderr, "m5: prefill-fit-qwide rows=%d q=%d base_q=%d work=%zu loan=%d\n", P, Q, base_q, work, n);
         } else {
             // Try 56 tiles only when the existing scratch overlay can hold them.
             // Preserve the explicit width and the baseline expert loan.

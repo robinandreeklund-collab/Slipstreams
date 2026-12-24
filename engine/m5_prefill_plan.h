@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 
 // A bank capacity of zero chooses the full, single staging buffer. Bounded
 // configurations use two banks and both W1/W2 planes. Tiles only affect the
@@ -84,4 +85,17 @@ M5PrefillPlan m5_prefill_rescue(int rows, int qmax, int tile, bool shrink,
         }
     }
     return {};
+}
+
+// Widen the GDP projection only for the measured long, fresh full-budget
+// shape. The selected base plan, expert staging and resident reserve stay
+// unchanged. The caller must restore its layout if the extra width fails.
+template<class Layout>
+int m5_prefill_qwide(int rows, int context, int slots, bool fixed_width,
+                     const M5PrefillPlan &plan, std::size_t work, Layout layout) {
+    const auto &c = plan.config;
+    if (fixed_width || rows != context || rows < 28672 || slots < 5104 || !plan.loan ||
+        plan.q != 4096 || plan.extended || c.bank || c.page_tasks || c.dense_rows || c.attention_rows || c.mtp_rows)
+        return plan.q;
+    return layout(7168) == work ? 7168 : plan.q;
 }
