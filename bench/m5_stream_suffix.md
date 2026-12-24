@@ -677,3 +677,15 @@ gave identical GPU output bits. Pooled relative L2 error versus original
 GPU expert outputs fell from 24.0139% to 16.0390% at unchanged bytes.
 This measures expert arithmetic before router weighting. Use
 bench/run_m5_cuda_unpack.ps1 -Mode moments to run this diagnostic.
+
+### Moment selector regression suite
+
+All prior reserve controls matched. All three 12-step greedy prefixes
+agreed. Tool prompt PPL rose 0.5073% and plain queue PPL rose 0.5703%.
+Ferry changed its first prediction under both reserve and moments.
+Eight of eleven cases pass with the additional first-token screen on
+single prompts. Historical archive generation is excluded from that
+screen. The short Swedish prefix reuses the fare input. Do not combine
+these counts as independent samples. Full local prefix reports are
+under .stream-lab/moments_hold_*.json. Only the summary and comparison
+metrics are retained in bench/m5_stream_moments_prefixes.json.
