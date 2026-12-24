@@ -87,6 +87,15 @@ def run(mode="moments"):
     model = ref.Model(ref.Store(root),json.loads((root/"params.json").read_bytes()))
     plan = json.loads(Path("bench/m5_stream_reserve_plan.json").read_bytes())
     policy = plan["policies"]["sensitivity"]
+    pending = {}
+    mixed = mode=="mixed"
+    if mixed:
+        from m5_stream_answer import guard
+        from m5_stream_sweep_restore import restore, RESTORE
+        guard(True)
+        sweep = json.loads(Path("bench/m5_stream_sweep_calibration.json").read_bytes())
+        if sweep["payload"]["sweep"]!=policy["payload_bytes"]:
+            raise ValueError("sweep budget drift")
     inputs = []
     for key,digest in zip(("calibration","calchat"),[plan["calibration_ids_sha256"],*plan["additional_calibration_sha256"]],strict=True):
         folder = Path(".stream-lab")/key
@@ -101,16 +110,29 @@ def run(mode="moments"):
     for e in plan["selected"]:
         if e in policy["keep"]:
             continue
+        if mixed:
+            guard()
         def parts(suffix):
             return [model.s.raw(f"{replay.PRE}.experts.{e}.w{i}.weight"+suffix)[0] for i in (1,2)]
         packed = np.concatenate([a.reshape(-1,16) for a in parts("")])
         scales = np.concatenate([a.ravel() for a in parts("_scale")])
         original = model.s.expert(replay.PRE,e)
-        hidden = ref.mxfp8_dynamic(model.relu2(x@original[0].T))
-        base = next(b for name,b in codec.encode(packed,scales,67,e) if name=="adaptive-all")
-        blob,changed = encode(packed,scales,e,x,hidden,sweep=mode=="sweep")
-        if len(blob)!=len(base) or hashlib.sha256(base).hexdigest()!=plan["records"][str(e)]["sha256"]:
-            raise ValueError("budget or baseline drift")
+        pre = x@original[0].T
+        hidden = ref.mxfp8_dynamic(model.relu2(pre))
+        if mixed:
+            base,changed = encode(packed,scales,e,x,hidden,sweep=True)
+            control = sweep["records"][str(e)]["sweep"]
+            if (len(base)!=control["bytes"] or changed!=control["changed"]
+                    or hashlib.sha256(base).hexdigest()!=control["sha256"]):
+                raise ValueError("sweep record drift")
+            gain = codec.output_gain(pre,original[1],model.clamp)
+            grams = [moments(a.numpy()) for a in (x,hidden)]
+            blob,w1 = restore(base,packed,original,grams,gain,e)
+        else:
+            base = next(b for name,b in codec.encode(packed,scales,67,e) if name=="adaptive-all")
+            blob,changed = encode(packed,scales,e,x,hidden,sweep=mode=="sweep")
+            if len(blob)!=len(base) or hashlib.sha256(base).hexdigest()!=plan["records"][str(e)]["sha256"]:
+                raise ValueError("budget or baseline drift")
         row = records[e] = dict(bytes=len(blob),sha256=hashlib.sha256(blob).hexdigest(),changed=changed)
         for name,data in (("baseline",base),("candidate",blob)):
             decoded = codec.decode(data,67,e)
@@ -123,22 +145,40 @@ def run(mode="moments"):
                     row[name].append(float(error.double().square().sum()))
                 else:
                     row[name].append(None)
+        if mixed:
+            if row["baseline"]!=control["candidate"]:
+                raise ValueError("per-expert error drift")
+            row.update(restored_w1=w1,restored_w2=RESTORE-w1)
+            pending[e] = blob
         print(e,changed,flush=True)
     frozen = json.loads(Path("bench/m5_stream_restore_calibration.json").read_bytes())
     results = {}
     for name,group in zip(("calibration","calchat"),sums,strict=True):
         row = results[name] = {k:float(v.double().square().sum()) for k,v in group.items()}
-        if row["baseline"]!=frozen[name]["adaptive-all"]:
+        expected = sweep["errors"][name]["candidate"] if mixed else frozen[name]["adaptive-all"]
+        if row["baseline"]!=expected:
             raise ValueError("control error drift")
     print(results)
-    return dict(errors=results,records={k:{mode:v} for k,v in records.items()},
-                payload={mode:policy["payload_bytes"]})
+    size = len(policy["keep"])*codec.ROW2 + sum(r["bytes"] for r in records.values())
+    if size!=policy["payload_bytes"]+(24*RESTORE*7//2 if mixed else 0) or size>.85*32*codec.ROW2:
+        raise ValueError("unexpected total payload")
+    report = dict(errors=results,records={k:{mode:v} for k,v in records.items()},payload={mode:size})
+    if mixed:
+        report["plan_sha256"] = hashlib.sha256(json.dumps(plan,sort_keys=True).encode()).hexdigest()
+        report["sweep_sha256"] = hashlib.sha256(json.dumps(sweep,sort_keys=True).encode()).hexdigest()
+        report["improved_both"] = all(row["candidate"]<row["baseline"] for row in results.values())
+        if report["improved_both"]:
+            from m5_stream_records import save
+            for expert,blob in pending.items():
+                guard()
+                save(blob,records[expert])
+    return report
 
 
 if __name__=="__main__":
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode",choices=("moments","sweep"),default="moments")
+    parser.add_argument("--mode",choices=("moments","sweep","mixed"),default="moments")
     mode = parser.parse_args().mode
     report = run(mode)
     with Path(f"bench/m5_stream_{mode}_calibration.json").open("x") as f:

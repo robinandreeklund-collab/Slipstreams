@@ -967,3 +967,20 @@ eight tasks, one per language. Five matched at every step including Japanese
 and 130. Arabic used 154 reference steps and 138 hybrid steps. The Chinese
 prompt still fails the +0.5% perplexity limit at +0.9294%. These results
 do not establish equivalence beyond this panel or test the mixed format.
+
+### Mixed blocks on the 32-expert sample
+
+Restoring 282,624 blocks costs an extra 989,184 bytes over sweep. The
+sample occupies 87,100,943 of 102,498,304 bytes, saving 15.02%. Routed
+squared error fell 46.58% on calibration and 21.11% on calchat against
+sweep. Expert 316 matches the frozen random-access probe digest.
+
+On the RTX 5090, direct CUDA projections on 588 paired fare/dispatch
+expert calls with CPU activation between projections reduced pooled
+relative L2 vs original weights from 13.580% (sweep, CPU) to 11.225%
+(mixed, CPU or direct). No individual fixture had higher squared error.
+This is before router weighting. The chained CUDA vs dense mixed CPU
+relative L2 was 1.057e-7, with four changed MXFP8 activation values.
+Highest device-wide memory sample was 1531 MiB. This checks arithmetic
+only. Downstream perplexity, answer quality and speed need separate tests.
+Reproduce the comparison with python bench/report_m5_cuda_direct.py.
