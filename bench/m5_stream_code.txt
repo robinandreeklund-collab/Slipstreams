@@ -1,0 +1,33 @@
+from collections import defaultdict
+from datetime import datetime, timezone
+
+
+def summarize(events):
+    """Count accepted requests per UTC day and ignore repeated event IDs."""
+    totals = defaultdict(int)
+    seen = set()
+    for event in events:
+        if event.get("status") != "accepted":
+            continue
+        key = event["id"]
+        if key in seen:
+            continue
+        stamp = datetime.fromisoformat(event["timestamp"])
+        if stamp.tzinfo is None:
+            raise ValueError("timezone required")
+        day = stamp.astimezone(timezone.utc).date().isoformat()
+        totals[day] += 1
+        seen.add(key)
+    return dict(sorted(totals.items()))
+
+
+def test_across_midnight():
+    records = [
+        {"id": 13, "timestamp": "2026-03-03T00:05:00+01:00", "status": "accepted"},
+        {"id": 42, "timestamp": "2026-03-02T18:20:00-06:00", "status": "accepted"},
+    ]
+    assert summarize(records + records) == {"2026-03-02": 1, "2026-03-03": 1}
+
+
+if __name__ == "__main__":
+    test_across_midnight()

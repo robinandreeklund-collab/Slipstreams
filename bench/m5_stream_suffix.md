@@ -65,3 +65,28 @@ $fields = 'emb,sub65_moe_streams,sub66_gdp_streams,sub67_moe_topk_ids,sub67_moe_
 & $python -B tools/m5_ref.py --threads 2 --release $release --ids '@.stream-lab/sv/ids.txt' --dump .stream-lab/sv --dump-only $fields
 & $python -B tools/m5_stream_suffix.py --dump .stream-lab/sv --out sv.json
 ```
+
+## Fresh Swedish sequence
+
+The 380-token Swedish narrative in m5_stream_sv.txt was encoded with
+the release Tekkenizer. It was written after the codec was frozen and
+was not used for dictionary fitting or expert selection. Both fresh
+hidden-state controls matched exactly. Recomputing the head from saved
+states differed by at most 0.0000091 logits. The original and lossless
+paths produced identical logits. Of 32 selected experts, 12 were used
+in 2425 calls at 379 positions.
+
+| Format | Mean KL across 380 positions | Top-1 changes | Perplexity change over 379 labels |
+|---|---:|---:|---:|
+| Lossless | 0 | 0 | 0 |
+| Fixed 3.75 | 0.001559 | 6 | +0.912% |
+| Fixed 3.35 | 0.003898 | 11 | +1.010% |
+| Adaptive | 0.002152 | 9 | +0.820% |
+| Adaptive all | 0.003399 | 13 | +0.687% |
+
+None of the lossy variants cleared the proposed 0.5% perplexity gate
+on this text. The lower perplexity change for Adaptive all occurred
+alongside higher KL and more top-choice changes. One document cannot
+rank the methods reliably. Keep RC3 unchanged. The next fixtures cover
+Python source and serialized Swedish tool messages as forced text.
+These measure distribution drift, not tool execution or code generation.

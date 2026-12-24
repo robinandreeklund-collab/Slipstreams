@@ -1,0 +1,6 @@
+{"role":"system","content":"Slå upp lagerstatus innan du svarar. Gör inga ändringar."}
+{"role":"user","content":"Finns den gröna ryggsäcken med artikelnummer R-204 i Malmö eller Lund?"}
+{"role":"assistant","tool_calls":[{"id":"call_01","type":"function","function":{"name":"lookup_stock","arguments":"{\"sku\":\"R-204\",\"city\":\"Malmö\"}"}},{"id":"call_02","type":"function","function":{"name":"lookup_stock","arguments":"{\"sku\":\"R-204\",\"city\":\"Lund\"}"}}]}
+{"role":"tool","tool_call_id":"call_01","content":"{\"available\":0,\"expected\":\"2026-04-20\"}"}
+{"role":"tool","tool_call_id":"call_02","content":"{\"available\":3,\"expected\":null}"}
+{"role":"assistant","content":"Butiken i Lund har tre exemplar. I Malmö är ryggsäcken slut och väntas åter den 20 april."}
