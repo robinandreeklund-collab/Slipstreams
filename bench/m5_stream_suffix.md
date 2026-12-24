@@ -473,3 +473,9 @@ The English JSON selection task matched the exact lookup object with
 integer ID 714. All 53 steps including EOS agreed for reserve, frequency
 and adaptive-all. Reserve used 15 compressed expert calls across 10
 predictor positions. This is serialized output only. No tool was invoked.
+
+The Swedish arithmetic reference returned 235 in 51 steps. Reserve
+first differs at step 40 (one-based), frequency at step 18 and
+adaptive-all at step 25. Lossless agrees throughout. These divergences
+do not establish a wrong final answer. The reserve replay exposed 23
+predictor positions to 32 compressed calls along the reference path.
