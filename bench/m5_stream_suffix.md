@@ -897,3 +897,9 @@ first-token gates. Report per-expert calls separately for these eight
 fixtures and compare their union with the previous non-archive census.
 Retain all cases even if they exercise no additional experts. This is
 a prompt-only panel. It cannot certify the generated answers.
+
+The Swedish label-revision task produced the exact visible target in
+both runs. The trajectories first diverged at the third prediction.
+The reference reached EOS after 93 steps, the hybrid after 84, with
+17 compressed experts active. Different sequence lengths do not
+establish a throughput improvement.
