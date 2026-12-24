@@ -20,8 +20,8 @@ def read(path, tag):
     return torch.from_numpy(np.load(path / (tag + ".npy"), allow_pickle=False))
 
 
-def prepare(model, directory, tokens):
-    steps = [directory, *sorted(directory.glob("gen[0-9][0-9][0-9]"))]
+def prepare(model, directory, tokens, prompt_only=False):
+    steps = [directory] if prompt_only else [directory, *sorted(directory.glob("gen[0-9][0-9][0-9]"))]
     if not torch.equal(read(directory, "emb"), model.s.f32("tok_embeddings.weight", rows=tokens)):
         raise ValueError(f"{directory.name} prompt identity mismatch")
     data = []
@@ -184,7 +184,9 @@ def label_diagnostics(a, b, targets, subsets, sequences):
     return {k:summary(v) for k,v in groups.items() if v.any()}
 
 
-def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diagnostics=False):
+def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diagnostics=False, prompt_only=False):
+    if prompt_only and dump is None:
+        raise ValueError("prompt-only requires a single dump")
     torch.set_num_threads(2)
     root = base/"mistral5-ref-out"
     release = base/"mistral5-nano-release"
@@ -200,7 +202,7 @@ def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diag
         text = (folder/"ids.txt").read_text() if dump is not None else lines[i-1]
         tokens = np.array(list(map(int, text.split(","))), np.int64)
         eval_tokens.append(tokens)
-        steps = prepare(model, folder, tokens)
+        steps = prepare(model, folder, tokens, prompt_only)
         data.extend(steps)
         prompt_targets.extend([*tokens[1:], *([-1]*len(steps))])
         subsets.extend([i]*(len(tokens)+len(steps)-1))
@@ -265,6 +267,8 @@ def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diag
         masks.update({f"f{i}": torch.tensor(subsets)==i for i in prompts})
     else:
         counts["fixture"] = dump.name
+        if prompt_only:
+            counts["input_sha256"] = hashlib.sha256(tokens.astype("<i8").tobytes()).hexdigest()
         if not torch.equal(archived, reference):
             raise ValueError("fresh reference tail did not replay exactly")
         if not torch.equal(archived, states[0]):
@@ -305,6 +309,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--base", type=Path, default=Path.home()/".cache/inferensmotor")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--prompt-only", action="store_true")
     ap.add_argument("--diagnostics", action="store_true")
     ap.add_argument("--calibration", type=Path)
     ap.add_argument("--protection", type=Path)
@@ -314,5 +319,5 @@ if __name__ == "__main__":
     args = ap.parse_args()
     with torch.inference_mode():
         report = run(args.base, args.prompts, args.experts, args.dump, args.calibration,
-                     json.loads(args.protection.read_bytes()) if args.protection else None, args.diagnostics)
+                     json.loads(args.protection.read_bytes()) if args.protection else None, args.diagnostics, args.prompt_only)
     args.out.write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")

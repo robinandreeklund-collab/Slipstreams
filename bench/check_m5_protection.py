@@ -16,7 +16,8 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
     if c["selected"] != plan["selected"] or len(set(c["selected"])) != 32:
         raise ValueError("expert selection")
     hold = key in json.loads((folder/"m5_stream_holdout.json").read_bytes())
-    if not hold and tag in {"blend", "header", "reserve"}:
+    paired = json.loads((folder/"m5_stream_fare_ids.json").read_bytes())
+    if not hold and key not in paired and tag in {"blend", "header", "reserve"}:
         old = json.loads((folder/f"m5_stream_protected_{key}.json").read_bytes())
         for name in ("frequency","adaptive-all","lossless"):
             for mask, row in old["results"][name].items():
@@ -37,7 +38,13 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
             d = archive/f"f{i}"
             dirs.extend([d, *sorted(d.glob("gen[0-9][0-9][0-9]"))])
     else:
-        dirs = [dumps/key]
+        fixture = "hold_sv" if key == "fare_sv" else key
+        dirs = [dumps/fixture]
+        if key in paired:
+            tokens = np.array(list(map(int,(dirs[0]/"ids.txt").read_text().split(","))), dtype="<i8")
+            if (c["input_sha256"] != paired[key] or len(tokens) != c["positions"]
+                    or hashlib.sha256(tokens.tobytes()).hexdigest() != paired[key]):
+                raise ValueError("paired prompt mismatch")
         if hold:
             dirs += [dumps/key/f"gen{i:03d}" for i in range(12)]
             tokens = np.array(list(map(int,(dirs[0]/"ids.txt").read_text().split(","))), dtype="<i8")
@@ -50,7 +57,7 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
             saved = [int(np.load(d/"logits.npy")[-1].argmax()) for d in dirs[:-1]]
             if saved != ref:
                 raise ValueError("reference top-1 drift")
-        if c["fixture"] != key or any(c[k]["kl"] != 0 for k in ("current_tail_vs_archived","reconstructed_vs_archived_moe")):
+        if c["fixture"] != fixture or any(c[k]["kl"] != 0 for k in ("current_tail_vs_archived","reconstructed_vs_archived_moe")):
             raise ValueError("fresh reference drift")
     ids = np.concatenate([np.load(d/"sub67_moe_topk_ids.npy") for d in dirs])
     if ids.shape != (c["positions"],10) or results["lossless"]["all"]["kl"] != 0:
@@ -73,6 +80,13 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
         delta = math.expm1(v["nll_b"] - v["nll_a"])
         kl = row["all"]["kl"]
         gate = touched > 0 and kl <= .01 and delta <= .005 and cfg["saving"] >= .15
+        if key in paired:
+            body = report["labels"][policy]["body"]
+            if body["n"] != len(tokens)-len(plan["header"]["tokens"])-1 or row["generation"]["n"] != 1:
+                raise ValueError("paired label coverage")
+            same = row["generation"]["changes"] == 0
+            print(key,policy,"first token",same,"body PPL delta %",round(body["ppl_pct"],4))
+            gate = gate and same
         if hold:
             end = ref.index(2)+1 if 2 in ref else len(ref)
             if len(pred[policy]) != len(ref):

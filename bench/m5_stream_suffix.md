@@ -335,3 +335,25 @@ existing PPL, KL, coverage and size gates. Require the first predicted
 token to agree. Report body-only PPL changes separately from the fixed
 settings. This measures prompt sensitivity, not arithmetic correctness
 or general language proficiency. Do not select policies on these results.
+
+### Matched language result
+
+Reject reserve. One shared arithmetic task, prompt only. The first
+predicted token matched across all languages. Swedish prompt metrics
+reproduced the earlier holdout exactly. All mean KL values are below
+0.01. French and Spanish fail the unchanged +0.5% PPL threshold.
+
+| Language | Prompt PPL delta | Body PPL delta | Mean KL |
+|---|---:|---:|---:|
+| EN | -0.4299% | -0.5760% | .0005863 |
+| SV | -1.1813% | -1.1502% | .0016701 |
+| DE | +0.0890% | +0.4461% | .0014945 |
+| FR | +2.9516% | +3.6737% | .0023930 |
+| ES | +0.5377% | +0.6365% | .0020753 |
+| ZH | -2.0363% | -2.4178% | .0036670 |
+| JA | +0.2887% | +0.2782% | .0026424 |
+| AR | +0.2180% | +0.3385% | .0047342 |
+
+French also failed frequency (+2.4606%) and adaptive-all (+1.7927%).
+This single example cannot establish a systematic language effect.
+Keep the failed cases. No EOS or speed qualification.
