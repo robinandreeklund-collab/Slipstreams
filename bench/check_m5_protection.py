@@ -15,7 +15,7 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
         raise ValueError("plan digest")
     if c["selected"] != plan["selected"] or len(set(c["selected"])) != 32:
         raise ValueError("expert selection")
-    if tag == "blend":
+    if tag in {"blend", "header"}:
         old = json.loads((folder/f"m5_stream_protected_{key}.json").read_bytes())
         for name in ("frequency","adaptive-all","lossless"):
             for mask, row in old["results"][name].items():
@@ -66,12 +66,15 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("keys",nargs="*",default=["sv","code","tools","archive"])
-    p.add_argument("--blend", action="store_true")
+    group = p.add_mutually_exclusive_group()
+    for name in ("blend", "header"):
+        group.add_argument("--"+name, dest="tag", action="store_const", const=name)
+    p.set_defaults(tag="protected")
     p.add_argument("--dumps",type=Path,default=Path(".stream-lab"))
     p.add_argument("--archive",type=Path,default=Path.home()/".cache/inferensmotor/mistral5-ref-out")
     args = p.parse_args()
     folder = Path(__file__).resolve().parent
-    file = "m5_stream_blend_plan.json" if args.blend else "m5_stream_protection.json"
+    file = f"m5_stream_{args.tag}_plan.json" if args.tag != "protected" else "m5_stream_protection.json"
     plan = json.loads((folder/file).read_bytes())
     for key in args.keys:
-        audit(key,folder,args.dumps,args.archive,plan,"blend" if args.blend else "protected")
+        audit(key,folder,args.dumps,args.archive,plan,args.tag)

@@ -278,3 +278,11 @@ replaces 460. The resulting 86,107,362 bytes cover only the selected 32.
 
 Reject. Archive still fails the +0.5% limit. Frequency, lossless and
 adaptive-all controls reproduced across all eight replays.
+
+### Fixed header coverage experiment
+
+Freeze four mandatory experts from the 13 predictor positions of the
+calchat settings prefix, then fill four by blended calibration score.
+The shared template is known. These are development regressions.
+Check all eight cases with the same limits and require fresh validation
+before extrapolating. No change to the original expert sample.
