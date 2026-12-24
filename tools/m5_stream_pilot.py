@@ -91,7 +91,25 @@ def weighted_loss(residual, scales, importance):
     return np.ldexp(np.concatenate(parts), 2 * (scales.astype(np.int32) - 127))
 
 
-def encode(packed, scales, f, e, importance=None, *, repair=False, restore_units=()):
+def output_gain(pre, w2, clamp):
+    """Mean squared smooth activation derivative times downstream column energy."""
+    t = torch.tanh(pre/clamp)
+    derivative = 2*clamp*torch.relu(t)*(1-t.square())
+    return (derivative.square().mean(0)*w2.square().sum(0)).numpy()
+
+
+def propagated_loss(residual, scales, importance, gain):
+    """Diagonal estimate of expert output error in common units for W1 and W2."""
+    if gain.shape != (SHAPES[0][0],) or not np.isfinite(gain).all() or gain.min() < 0:
+        raise ValueError("invalid output gain")
+    score = weighted_loss(residual, scales, importance)
+    first,second = np.split(score,2)
+    first.reshape(len(gain),-1)[:] *= (.25*gain.mean()+.75*gain[:,None])*importance[0].mean()
+    second *= importance[1].mean()
+    return score
+
+
+def encode(packed, scales, f, e, importance=None, *, repair=False, restore_units=(), gain=None):
     codes = nibbles(packed)
     q = MAP[codes]
     diff = ref.E2M1[codes] - BOOK[q]
@@ -124,6 +142,10 @@ def encode(packed, scales, f, e, importance=None, *, repair=False, restore_units
         fraction = (len(scales)-11776)/len(scales)
         variants.extend([("restore", fraction, order),
                          ("restore-weighted", fraction, np.argsort(score, kind="stable"))])
+    if gain is not None:
+        propagated = propagated_loss(residual, scales, importance, gain)
+        variants.append(("propagated", (len(scales)-11776)/len(scales),
+                         np.argsort(propagated,kind="stable")))
     if restore_units:
         if importance is None or any(k not in (0,1,2,4,8,16) for k in restore_units):
             raise ValueError("invalid restoration grid")

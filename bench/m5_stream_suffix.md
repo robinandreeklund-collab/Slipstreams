@@ -423,3 +423,14 @@ weighted restoration, W1-only squared error was 704.939 vs 193.415
 for W2-only on calibration, and 10.099 vs 2.184 on calchat. The
 combined errors were 881.793 and 12.307. These are counterfactuals,
 not additive components. Prioritize input projection sensitivity.
+
+### Propagated sensitivity
+
+Use a diagonal approximation to the squared derivative of clamped
+squared ReLU multiplied by W2 column energy. Scale both matrix scores
+to output units and retain a quarter uniform prior. Fit on calibration
+only. Five tests pass including the gain check against autograd. All
+previous hashes and combined errors match. At 87,100,943 bytes the
+errors are 607.031 and 11.766 versus 881.793 and 12.307 with weighted
+restoration. Freeze for paired replay. Rounding is evaluated in replay
+and omitted from the derivative approximation.

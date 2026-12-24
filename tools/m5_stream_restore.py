@@ -13,7 +13,7 @@ import m5_stream_suffix as replay
 
 
 @torch.inference_mode()
-def run(split=False):
+def run(split=False, propagated=False):
     torch.set_num_threads(2)
     root = Path.home()/".cache/inferensmotor/mistral5-nano-release"
     model = ref.Model(ref.Store(root), json.loads((root/"params.json").read_bytes()))
@@ -30,6 +30,8 @@ def run(split=False):
         inputs.append(step)
     x = inputs[0][2]
     modes = ("adaptive-all","restore","restore-weighted")
+    if propagated:
+        modes += ("propagated",)
     variants = [("",None),("-w1",0),("-w2",1)] if split else [("",None)]
     payload = {m:len(policy["keep"])*codec.ROW2 for m in modes}
     sums = [{name+suffix:torch.zeros_like(step[2]) for name in modes for suffix,_ in variants} for step in inputs]
@@ -43,10 +45,12 @@ def run(split=False):
         packed = np.concatenate([r.reshape(-1,16) for r in parts("")])
         scales = np.concatenate([r.ravel() for r in parts("_scale")])
         original = model.s.expert(replay.PRE,e)
-        hidden = ref.mxfp8_dynamic(model.relu2(x @ original[0].T))
+        pre = x @ original[0].T
+        hidden = ref.mxfp8_dynamic(model.relu2(pre))
+        gain = codec.output_gain(pre,original[1],model.clamp) if propagated else None
         profile = [a.square().mean(0).numpy() for a in (x,hidden)]
         rows = records[e] = {}
-        for mode,blob in codec.encode(packed,scales,67,e,profile,repair=True):
+        for mode,blob in codec.encode(packed,scales,67,e,profile,repair=True,gain=gain):
             if mode not in modes:
                 continue
             digest = hashlib.sha256(blob).hexdigest()
@@ -70,25 +74,31 @@ def run(split=False):
     if payload["adaptive-all"] != policy["payload_bytes"] or max(payload.values()) > .85*32*codec.ROW2:
         raise ValueError("budget")
     errors = [{m:float(v.double().square().sum()) for m,v in group.items()} for group in sums]
-    if split:
+    if split or propagated:
         frozen = json.loads(Path("bench/m5_stream_restore_calibration.json").read_bytes())
-        if frozen["payload"] != payload or frozen["records"] != json.loads(json.dumps(records)):
+        if any(payload[m] != v for m,v in frozen["payload"].items()) or any(
+                records[int(e)][m] != row for e,rows in frozen["records"].items() for m,row in rows.items()):
             raise ValueError("frozen records drift")
         for key,row in zip(("calibration","calchat"),errors,strict=True):
-            if any(row[m] != frozen[key][m] for m in modes):
+            if any(row[m] != frozen[key][m] for m in frozen["payload"]):
                 raise ValueError("combined replay drift")
-        print(errors)
-        return dict(calibration=errors[0],calchat=errors[1])
+        if split:
+            print(errors)
+            return dict(calibration=errors[0],calchat=errors[1])
     print(payload,errors)
     return dict(payload=payload,calibration=errors[0],calchat=errors[1],records=records)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--split",action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--split",action="store_true")
+    group.add_argument("--propagated",action="store_true")
     args = parser.parse_args()
-    report = run(args.split)
+    report = run(args.split,args.propagated)
     tag = "matrix_split" if args.split else "restore_calibration"
+    if args.propagated:
+        tag = "propagated_calibration"
     with Path(f"bench/m5_stream_{tag}.json").open("x") as f:
         json.dump(report,f,indent=2,allow_nan=False)
         f.write("\n")

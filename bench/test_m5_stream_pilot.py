@@ -21,6 +21,14 @@ class PilotTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             allocate([{0:float("nan")}],0)
 
+    @torch.enable_grad()
+    def test_output_gain(self):
+        x = torch.tensor([[-2.,0.,1.,3.]],dtype=torch.float64,requires_grad=True)
+        w = torch.tensor([[2.,3.,1.,4.],[1.,2.,3.,4.]],dtype=torch.float64)
+        y = torch.relu(16*torch.tanh(x/16)).square() @ w.T
+        expected = sum(torch.autograd.grad(v,x,retain_graph=True)[0].square() for v in y[0])
+        np.testing.assert_allclose(pilot.output_gain(x.detach(),w,16),expected[0].numpy())
+
     def test_bits(self):
         q = np.tile(np.arange(8, dtype=np.uint8), 4).reshape(1, 32)
         blob = pilot.pack3(q)
