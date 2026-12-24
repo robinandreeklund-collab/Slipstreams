@@ -76,6 +76,8 @@ For every launch, confirm the listener on port 8298, the row2 plan and ready mar
 
 Compare prefill-logits and output-ID digests, completion count, finish reason and output channels against the fixed reference. Use the normal short requests, mixed reasoning, a long retrieval and a near-context-limit request. The central bs001 suite verified fixed/auto 2349, explicit 1827, floor-limited 1914, simulated physical 1943 and 986-slot fallback. The central fn002 suite matched all 40 signatures across the 16 GiB and full profiles against its older reference. These are prior staging comparison records. Qualify the exact selected RC3 binary and preset before drawing conclusions about the combined candidate.
 
+The combined RC3 binary with SHA-256 `6b2433d666f2a07f1694a6cfa109c10769488998b28dcdc2701359d5c95abfd2` passed the internal 2,349-slot HTTP checks with SIMD, overlap, and trim enabled. That covered 14 tool-policy requests and 124 stop, W8, and prompt-reuse requests. Both SSE and JSON stopped on the second token in the W8 case with six extra verified rows. The warm follow-up reused the 248-token input prefix. Startup reported 184 trim ranges, 7,273,832,448 requested bytes, zero trim errors, and 29 overlapped layers. This qualification covers the fixed 16 GiB test profile.
+
 ## Optional SSE2 scale bounds
 
 On an x64 build, set `M5_ROW2_SIMD_BOUNDS=1` to opt in to SSE2 for the 24-byte and 128-byte row2 scale bounds. Leaving it unset uses the scalar loader. The staged engine retains the existing pack validation and byte-for-byte reconstruction checks.
