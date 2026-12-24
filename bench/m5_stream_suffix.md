@@ -726,3 +726,15 @@ sqrt(sum SSE / sum reference energy) before router weighting went
 from 24.014% (reserve) to 16.039% (moments) to 13.580% (sweep).
 Sampled total device usage reached 1,738 MiB. This checks local error
 and decoding correctness only. No end-to-end speed claim follows.
+
+### Sweep multilingual regression
+
+Run bench/report_m5_moments.py --tag sweep with the frozen suite reports.
+The 16 existing prompt screens across eight languages all pass, versus
+13 for moments and 11 for reserve. The largest PPL increase is +0.2864%
+(dispatch Arabic). All first tokens agree. Across 1,567 positions,
+top-choice differences drop from 24 to 15 to 11 and pooled KL from
+0.00162442 to 0.00098467 to 0.00095152 nats. Fare mean KL rose slightly
+relative to moments. This panel has been evaluated repeatedly and covers
+only two task families. It does not certify fresh tasks or free generation.
+The 15.99% byte reduction applies only to the 32-expert sample.

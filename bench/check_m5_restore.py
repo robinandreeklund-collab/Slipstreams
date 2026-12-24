@@ -11,8 +11,8 @@ def audit(key,tag="restore"):
     def load(name):
         return json.loads((folder/f"m5_stream_{name}.json").read_bytes())
     original = load("reserve_"+key)
-    if key.startswith("hold_") and tag=="moments":
-        new = json.loads((folder.parent/".stream-lab"/f"moments_{key}.json").read_bytes())
+    if key.startswith("hold_") and tag in ("moments","sweep"):
+        new = json.loads((folder.parent/".stream-lab"/f"{tag}_{key}.json").read_bytes())
     else:
         new = load(tag+"_"+key)
     mode = "restore-weighted" if tag == "restore" else tag
@@ -64,10 +64,10 @@ def audit(key,tag="restore"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag",choices=["restore","propagated","moments"],default="restore")
+    parser.add_argument("--tag",choices=["restore","propagated","moments","sweep"],default="restore")
     parser.add_argument("keys",nargs="*")
     args = parser.parse_args()
-    suites = ["fare","dispatch"] if args.tag=="moments" else ["fare"]
+    suites = ["fare","dispatch"] if args.tag in ("moments","sweep") else ["fare"]
     keys = [k for suite in suites for k in json.loads(Path(__file__).with_name(f"m5_stream_{suite}_ids.json").read_bytes())]
     for key in args.keys or keys:
         audit(key,args.tag)
