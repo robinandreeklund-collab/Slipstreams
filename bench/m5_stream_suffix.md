@@ -542,3 +542,13 @@ All 293 compressed calls at fare body predictor positions hit experts
 seen in calibration. The only missing expert (106) never contributed
 at those positions, including in the failed French and Spanish cases.
 This checks expert identity coverage only, not activation similarity.
+
+### Four complete arithmetic answers
+
+English produced 38 identical greedy steps and 11 distinct compressed
+experts. The English, French and Spanish trajectories matched at all
+138 steps combined. The Swedish run differed at step 40. All four
+hybrid answers matched the reference and the expected 235. This is
+one arithmetic problem translated four ways. It supplies no evidence
+of broad task accuracy or production speed. The French and Spanish
+likelihood failures remain in the screen.
