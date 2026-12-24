@@ -647,3 +647,15 @@ The large change is in the compressed weights, not the decoder path.
 This is a local expert-output metric, not a 24% loss of model quality.
 Torch peak allocated bytes were 87,762,944. Highest sampled whole-device
 memory was 1,751 MiB. The shared lock was released.
+
+### Block input moments
+
+Keep all 24 compressed experts, dictionary contents, block sizes and
+record lengths fixed. Select a dictionary per block by minimizing the
+quadratic residual using 50% empirical uncentered input second moment,
+25% diagonal and 25% isotropic prior. Fit on calibration only. This
+changes 39.22% of selectors. Combined routed squared error fell from
+1088.011 to 649.121 on calibration and 19.170 to 11.642 on calchat.
+22/22 active experts improved on calibration and 10/11 on calchat.
+Freeze all hashes before replay on both existing multilingual screens.
+These are regressions, not new unseen inputs.
