@@ -823,3 +823,16 @@ squared routed error on both calibration and calchat, with no expert
 exceptions. The latter was used to select the original protection plan.
 Neither is an independent quality test. Run bench/test_m5_sweep_restore.py
 using the CPU Torch environment. No model results for this variant yet.
+
+### Transfer free generation
+
+Use tools/m5_stream_free_fare.py transfer_LANG, then verify using
+bench/check_m5_free_fare.py transfer_LANG. Each trajectory starts from
+a clean state. Check reference prefill logits bitwise, verify the
+hybrid's first prediction agreement against frozen prefill and score
+only the visible answer after EOS against the frozen target.
+
+Chinese extraction matched through all 53 steps including EOS, with
+seven compressed experts active overall. Both answers were correct.
+This does not reverse the +0.9294% prompt PPL failure. The prompt
+and the generated answer cover different prediction positions.
