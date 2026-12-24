@@ -38,15 +38,22 @@ def prepare(model, directory, tokens, prompt_only=False):
     return data
 
 
+def repair_mode(manifest):
+    return "propagated" if "propagated" in manifest.get("payload",{}) else "restore-weighted"
+
+
 def candidates(model, expert, calibration, records, protection, repair=None):
     store = model.s
     original = store.expert(PRE, expert)
     yield "original", original
-    importance = None
+    importance = gain = None
     if calibration is not None:
         # Project every calibration input through this expert, including those
         # not routed to it. This supplies a common prior for sparse experts.
-        hidden = ref.mxfp8_dynamic(model.relu2(calibration @ original[0].T))
+        pre = calibration @ original[0].T
+        hidden = ref.mxfp8_dynamic(model.relu2(pre))
+        if repair is not None and str(expert) in repair["records"] and repair_mode(repair) == "propagated":
+            gain = codec.output_gain(pre,original[1],model.clamp)
         importance = [x.square().mean(0).numpy() for x in (calibration, hidden)]
     prefix = f"{PRE}.experts.{expert}."
     def parts(suffix):
@@ -54,8 +61,8 @@ def candidates(model, expert, calibration, records, protection, repair=None):
     packed = np.concatenate([r.reshape(-1, 16) for r in parts("")])
     scales = np.concatenate([r.ravel() for r in parts("_scale")])
     restore = repair is not None and str(expert) in repair["records"]
-    for name, blob in codec.encode(packed, scales, 67, expert, importance, repair=restore):
-        if name == "restore-weighted":
+    for name, blob in codec.encode(packed, scales, 67, expert, importance, repair=restore,gain=gain):
+        if restore and name == repair_mode(repair):
             expected = repair["records"][str(expert)][name]
             if len(blob) != expected["bytes"] or hashlib.sha256(blob).hexdigest() != expected["sha256"]:
                 raise ValueError("restored payload mismatch")
@@ -90,7 +97,7 @@ def aggregate(model, data, selected, calibration, records, formats, protection, 
                 if name not in formats:
                     continue
                 if repair is not None and name == "original" and str(e) not in repair["records"]:
-                    destinations.append("restore-weighted")
+                    destinations.append(repair_mode(repair))
                 for policy, cfg in protection["policies"].items():
                     source = "original" if e in cfg["keep"] else "adaptive-all"
                     if source == name:
@@ -270,10 +277,10 @@ def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diag
         expected = set(map(str,set(selected)-set(keep)))
         if set(repair["records"]) != expected:
             raise ValueError("wrong restoration expert set")
-        size = len(keep)*codec.ROW2 + sum(r["restore-weighted"]["bytes"] for r in repair["records"].values())
-        if size != repair["payload"]["restore-weighted"] or size > .85*n*codec.ROW2:
+        size = len(keep)*codec.ROW2 + sum(r[repair_mode(repair)]["bytes"] for r in repair["records"].values())
+        if size != repair["payload"][repair_mode(repair)] or size > .85*n*codec.ROW2:
             raise ValueError("wrong restoration budget")
-        formats += ("restore-weighted",)
+        formats += (repair_mode(repair),)
     sums = aggregate(model, data, set(selected), calibration, records, formats, protection, repair)
     states = []
     for name in formats:

@@ -434,3 +434,18 @@ previous hashes and combined errors match. At 87,100,943 bytes the
 errors are 607.031 and 11.766 versus 881.793 and 12.307 with weighted
 restoration. Freeze for paired replay. Rounding is evaluated in replay
 and omitted from the derivative approximation.
+
+### Propagated restoration result
+
+Reject. All eight first tokens and previous control metrics matched.
+Prompt PPL deltas in percent and mean KL follow.
+
+| EN | SV | DE | FR | ES | ZH | JA | AR |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| -0.1714 | -0.4483 | +0.8834 | +3.0542 | -0.0812 | -1.5767 | +0.8337 | -0.5187 |
+| .000671 | .001058 | .001243 | .002383 | .001879 | .003307 | .001887 | .003269 |
+
+German, French and Japanese exceed the limit. Lower local calibration
+error did not predict improved prompt coverage. Stop selecting further
+variants by this proxy alone. Measure full greedy agreement separately
+on existing holdouts. It cannot override the failed PPL gates.
