@@ -958,3 +958,12 @@ only. No model quality or throughput conclusions follow.
 The Spanish elapsed-time task matched the frozen answer in 64 steps
 on both paths. All predictions including EOS matched. Twelve compressed
 experts were active.
+
+### Eight independent transfer answers (sweep)
+
+Both models reached EOS and gave the same correct visible tokens in all
+eight tasks, one per language. Five matched at every step including Japanese
+(56 steps). Swedish, German and Arabic diverged at zero-based indices 2, 98
+and 130. Arabic used 154 reference steps and 138 hybrid steps. The Chinese
+prompt still fails the +0.5% perplexity limit at +0.9294%. These results
+do not establish equivalence beyond this panel or test the mixed format.
