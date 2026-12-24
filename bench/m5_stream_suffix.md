@@ -699,3 +699,10 @@ teacher-forced predictions cannot establish the candidate's final answer.
 Run bench/check_m5_moments_answer.py with code, tool or sv in the
 tokenizer environment after replaying the respective answer dump with
 diagnostics and the frozen moment manifest. No tool is executed.
+
+The independent CPU run (tools/m5_stream_free.py --moments) rebuilt
+the Swedish prompt state and reproduced the first differing prediction.
+It visited 11 compressed experts and reached EOS after 52 steps, versus
+51 for the reference. The visible answer matched the verified reference
+235 exactly. This is a functional pass and a trajectory mismatch. The
+multilingual quality failures remain disqualifying.

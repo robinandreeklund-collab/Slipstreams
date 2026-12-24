@@ -39,8 +39,37 @@ class Hybrid(ref.Store):
         return self.decoded[e]
 
 
+class MomentHybrid(Hybrid):
+    def __init__(self, release, plan, digest):
+        from m5_stream_suffix import prepare
+        super().__init__(release, plan)
+        self.plan = plan
+        self.manifest = json.loads(Path("bench/m5_stream_moments_calibration.json").read_bytes())
+        if hashlib.sha256(json.dumps(self.manifest,sort_keys=True).encode()).hexdigest()!=digest:
+            raise ValueError("moment manifest drift")
+        if set(map(int,self.manifest["records"])) != self.active:
+            raise ValueError("expert set drift")
+        self.control = ref.Model(ref.Store(release),json.loads((release/"params.json").read_bytes()))
+        folder = LAB/"calibration"
+        ids = np.asarray(list(map(int,(folder/"ids.txt").read_text().split(","))),dtype="<i8")
+        if hashlib.sha256(ids.tobytes()).hexdigest()!=plan["calibration_ids_sha256"]:
+            raise ValueError("calibration drift")
+        step, = prepare(self.control,folder,ids)
+        self.inputs = step[2]
+
+    def expert(self, prefix, e):
+        from m5_stream_suffix import candidates
+        if prefix != PRE or e not in self.active:
+            return ref.Store.expert(self,prefix,e)
+        self.visits += 1
+        if e not in self.decoded:
+            options = candidates(self.control,e,self.inputs,{},self.plan,self.manifest)
+            self.decoded[e] = next(weights for key,weights in options if key=="moments")
+        return self.decoded[e]
+
+
 @torch.inference_mode()
-def run():
+def run(moments=False):
     torch.set_num_threads(2)
     guard(True)
     release = Path.home()/".cache/inferensmotor/mistral5-nano-release"
@@ -52,18 +81,27 @@ def run():
         raise ValueError("input drift")
     if hashlib.sha256(json.dumps(plan,sort_keys=True).encode()).hexdigest()!=summary["plan_sha256"]:
         raise ValueError("plan drift")
-    pos = summary["policies"]["sensitivity"]["first_difference"]
+    policy = "moments" if moments else "sensitivity"
+    if moments:
+        previous = json.loads((LAB/"answer_sv-moments.json").read_bytes())
+        audit = json.loads(Path("bench/m5_stream_moments_answer_sv.json").read_bytes())
+        if audit["input_sha256"] != summary["input_sha256"]:
+            raise ValueError("answer drift")
+        pos = audit["first_difference"]
+        store = MomentHybrid(release,plan,audit["manifest_sha256"])
+    else:
+        pos = summary["policies"]["sensitivity"]["first_difference"]
+        store = Hybrid(release,plan)
     forced = previous["forced_top1"]
-    if pos is None or forced["original"][pos]==forced["sensitivity"][pos]:
+    if pos is None or forced["original"][pos]==forced[policy][pos]:
         raise ValueError("no prior divergence")
-    store = Hybrid(release,plan)
     model = ref.Model(store,json.loads((release/"params.json").read_bytes()),keep_weights=True)
     tokens = []
     for i in range(192):
         guard()
         logits = model.forward(prompt if i==0 else tokens[-1:])
         token = int(logits[-1].argmax())
-        if i <= pos and token != forced["sensitivity"][i]:
+        if i <= pos and token != forced[policy][i]:
             raise ValueError(f"replay mismatch at step {i}")
         tokens.append(token)
         if i==pos or (i+1)%10==0:
@@ -75,6 +113,8 @@ def run():
     result = dict(steps=len(tokens),eos=tokens[-1]==2,first_difference=pos,
                   active_experts=len(store.decoded),input_sha256=summary["input_sha256"],
                   plan_sha256=summary["plan_sha256"],visible_tokens_equal=None)
+    if moments:
+        result["manifest_sha256"] = audit["manifest_sha256"]
     if result["eos"]:
         from check_m5_answer import visible
         result["visible_tokens_equal"] = visible(tokens)==visible(forced["original"])
@@ -84,8 +124,13 @@ def run():
 if __name__ == "__main__":
     import sys
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"bench"))
-    result = run()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--moments",action="store_true")
+    args = parser.parse_args()
+    name = "moments_free" if args.moments else "free"
+    result = run(args.moments)
     print(result)
-    with Path("bench/m5_stream_free_sv.json").open("x") as f:
+    with Path(f"bench/m5_stream_{name}_sv.json").open("x") as f:
         json.dump(result,f,indent=2)
         f.write("\n")
