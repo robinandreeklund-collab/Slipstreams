@@ -11,7 +11,7 @@ import check_m5_cuda_panel as gpu
 from check_m5_cuda_gainpanel import GainStore
 from report_m5_cuda_gain import audit,read
 
-FORMATS = ("mxfp4","mixed","grouped")
+FORMATS = ("mxfp4","mixed","grouped","fast","fast_grouped")
 
 
 def run():
@@ -50,6 +50,10 @@ def run():
                 cols = w.shape[1]
                 expected[cols,i].append(w@inputs[cols][idx])
     buffers = [torch.stack(raw),torch.stack(packed)]
+    for buf in buffers:
+        scales = buf[:,:gpu.codec.N//32]
+        if ((scales==0)|(scales==255)).any():
+            raise ValueError("fast path exponent out of range")
     errors,results = {},{}
     for cols,x in inputs.items():
         out = torch.empty(24,gpu.codec.N//2//cols)
@@ -60,20 +64,20 @@ def run():
                 raise RuntimeError(f"CUDA launch failed {rc}")
         for i,name in enumerate(FORMATS):
             project(24,i,1)
-            ref = torch.stack(expected[cols,i]).double()
+            ref = torch.stack(expected[cols,i if i<3 else i-2]).double()
             err = ((out.double()-ref).norm(dim=1)/ref.norm(dim=1)).max().item()
             if not err<1e-5:
                 raise ValueError((cols,name,err))
             errors[f"{cols}_{name}"] = err
         for count in (1,10,24):
             gpu.check()
-            modes = (0,1) if cols==768 else (0,1,2)
+            modes = (0,1,3) if cols==768 else (0,1,2,3,4)
             for i in modes:
                 project(count,i,24)
             stream.synchronize()
             times = {FORMATS[i]:[] for i in modes}
             start,end = [torch.cuda.Event(enable_timing=True) for _ in range(2)]
-            for trial in range(12):
+            for trial in range(15):
                 for j in range(len(modes)):
                     i = modes[(j+trial)%len(modes)]
                     start.record(stream)
@@ -98,6 +102,6 @@ if __name__=="__main__":
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
         result = run()
-    with Path("bench/m5_stream_cuda_resident.json").open("x") as f:
+    with Path("bench/m5_stream_cuda_fastresident.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")
