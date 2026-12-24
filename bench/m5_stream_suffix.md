@@ -512,3 +512,14 @@ at least one compressed exposure, at least 15% payload saving and
 unchanged first prediction. Report body deltas separately. This initial
 screen covers prompts only. Do not count it as a correct answer test.
 Run bench/prepare_m5_fare.py --suite dispatch with the tokenizer.
+
+### French free-running arithmetic check
+
+tools/m5_stream_free_fare.py fare_fr ran fresh independent greedy
+reference and reserve trajectories. The reference prefill logits
+matched the archived array exactly. Both stopped at 52 steps, with
+identical token choices and correct visible answer 235. The hybrid
+used 12 distinct compressed experts. bench/check_m5_free_fare.py
+checked the frozen plan, prompt, routing coverage and report consistency.
+This confirms a correct answer on the case with +2.9516% prompt PPL.
+The failed likelihood screen stands.
