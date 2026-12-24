@@ -865,3 +865,8 @@ and runs stopped at the token bound are reported separately. An equal
 truncated prefix does not count as equality through EOS. The --save
 option requires all eight paired reports and refuses to overwrite an
 existing summary.
+
+The English Python representation task matched across all 170 greedy
+steps including EOS. Both independent runs gave the exact target.
+The hybrid exercised 12 compressed experts over the full trajectory,
+compared with only two compressed calls during prompt processing.

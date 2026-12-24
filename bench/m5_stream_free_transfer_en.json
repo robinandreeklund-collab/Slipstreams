@@ -1,0 +1,15 @@
+{
+  "input_sha256": "cf1432b9f5c25039d63456c60aa5d0a23136103df3dbeb39bbab4f51bcea06c0",
+  "plan_sha256": "5c0cfa8b626c40306e401ebd813a6488086dc89e9090600ca1dc860c23e738be",
+  "active_experts": 12,
+  "reference_steps": 170,
+  "hybrid_steps": 170,
+  "reference_eos": true,
+  "hybrid_eos": true,
+  "first_difference": null,
+  "visible_tokens_equal": true,
+  "reference_correct": true,
+  "hybrid_correct": true,
+  "manifest_sha256": "7ba0e6d0cc87f5f1da9fdba9881710f503f596016ba2580cec1c08f64e1b5f22",
+  "target_sha256": "7d0f84943fd20ba545907ce6a7abc8bb19d6802be2f8a8e5af7cf397490ed33e"
+}
