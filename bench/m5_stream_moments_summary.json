@@ -1,0 +1,52 @@
+{
+  "fare": {
+    "reserve": {
+      "positions": 602,
+      "failed": [
+        "fr",
+        "es"
+      ],
+      "changes": 11,
+      "mean_kl": 0.0024759369566673055,
+      "prompt_pct": 0.02418532661110113,
+      "body_pct": 0.10932387120693714
+    },
+    "moments": {
+      "positions": 602,
+      "failed": [
+        "ar"
+      ],
+      "changes": 5,
+      "mean_kl": 0.0012437481368096411,
+      "prompt_pct": -0.3523443678841687,
+      "body_pct": -0.4090624192125629
+    },
+    "kl_improvements": 8
+  },
+  "dispatch": {
+    "reserve": {
+      "positions": 965,
+      "failed": [
+        "de",
+        "zh",
+        "ja"
+      ],
+      "changes": 13,
+      "mean_kl": 0.0010932148229305572,
+      "prompt_pct": 0.2353823009692996,
+      "body_pct": 0.2477185155019301
+    },
+    "moments": {
+      "positions": 965,
+      "failed": [
+        "sv",
+        "ja"
+      ],
+      "changes": 10,
+      "mean_kl": 0.0008230533937840003,
+      "prompt_pct": 0.13512460490683978,
+      "body_pct": 0.15971617752688294
+    },
+    "kl_improvements": 8
+  }
+}

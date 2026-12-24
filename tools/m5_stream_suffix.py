@@ -39,6 +39,8 @@ def prepare(model, directory, tokens, prompt_only=False):
 
 
 def repair_mode(manifest):
+    if "moments" in manifest.get("payload",{}):
+        return "moments"
     return "propagated" if "propagated" in manifest.get("payload",{}) else "restore-weighted"
 
 
@@ -61,6 +63,15 @@ def candidates(model, expert, calibration, records, protection, repair=None):
     packed = np.concatenate([r.reshape(-1, 16) for r in parts("")])
     scales = np.concatenate([r.ravel() for r in parts("_scale")])
     restore = repair is not None and str(expert) in repair["records"]
+    if restore and repair_mode(repair) == "moments":
+        from m5_stream_moments import encode
+        blob,changed = encode(packed,scales,expert,calibration,hidden)
+        expected = repair["records"][str(expert)]["moments"]
+        if (len(blob)!=expected["bytes"] or changed!=expected["changed"]
+                or hashlib.sha256(blob).hexdigest()!=expected["sha256"]):
+            raise ValueError("moment payload drift")
+        yield "moments",codec.decode(blob,67,expert)
+        restore = False
     for name, blob in codec.encode(packed, scales, 67, expert, importance, repair=restore,gain=gain):
         if restore and name == repair_mode(repair):
             expected = repair["records"][str(expert)][name]

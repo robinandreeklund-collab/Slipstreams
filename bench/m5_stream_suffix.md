@@ -659,3 +659,12 @@ changes 39.22% of selectors. Combined routed squared error fell from
 22/22 active experts improved on calibration and 10/11 on calchat.
 Freeze all hashes before replay on both existing multilingual screens.
 These are regressions, not new unseen inputs.
+### Block moment replay result
+
+At 86,111,759 bytes for the same 32 experts, the new selectors reduced
+mean KL on all 16 cases. Across 1,567 positions, the position-weighted
+mean fell from .00162442 to .00098467 (-39.38%). Top-1 changes fell
+from 24 to 15. All first predictions agreed. Thirteen cases passed
+versus eleven previously. Reject promotion because the PPL increases
+on fare Arabic (+0.8600%), dispatch Swedish (+0.5143%) and dispatch
+Japanese (+0.7746%) exceed +0.5%. No answer generation in this screen.
