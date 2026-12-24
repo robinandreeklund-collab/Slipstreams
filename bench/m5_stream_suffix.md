@@ -954,3 +954,7 @@ on Gaussian inputs versus float64 was 2.15e-7. The projection wrapper
 uses 2,752,000 device buffer bytes for a single expert and vector pair.
 The wrapper allocates and transfers per call and is for correctness
 only. No model quality or throughput conclusions follow.
+
+The Spanish elapsed-time task matched the frozen answer in 64 steps
+on both paths. All predictions including EOS matched. Twelve compressed
+experts were active.
