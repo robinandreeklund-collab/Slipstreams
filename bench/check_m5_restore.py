@@ -11,12 +11,17 @@ def audit(key,tag="restore"):
     def load(name):
         return json.loads((folder/f"m5_stream_{name}.json").read_bytes())
     original = load("reserve_"+key)
-    if key.startswith("hold_") and tag in ("moments","sweep"):
+    if key.startswith("hold_") and tag in ("moments","sweep","mixed"):
         new = json.loads((folder.parent/".stream-lab"/f"{tag}_{key}.json").read_bytes())
     else:
         new = load(tag+"_"+key)
     mode = "restore-weighted" if tag == "restore" else tag
     manifest = load(tag+"_calibration")
+    if tag=="mixed":
+        from check_m5_mixed import audit as check_mixed
+        verdict = check_mixed(manifest,load("sweep_calibration"),load("reserve_plan"))
+        if not verdict["passed"]:
+            raise ValueError("mixed did not improve both calibration traces")
     expected = dict(payload_bytes=manifest["payload"][mode],
                     calibration_sha256=load("reserve_plan")["calibration_ids_sha256"],
                     manifest_sha256=hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest())
@@ -72,10 +77,10 @@ def audit(key,tag="restore"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag",choices=["restore","propagated","moments","sweep"],default="restore")
+    parser.add_argument("--tag",choices=["restore","propagated","moments","sweep","mixed"],default="restore")
     parser.add_argument("keys",nargs="*")
     args = parser.parse_args()
-    suites = ["fare","dispatch"] if args.tag in ("moments","sweep") else ["fare"]
+    suites = ["fare","dispatch"] if args.tag in ("moments","sweep","mixed") else ["fare"]
     keys = [k for suite in suites for k in json.loads(Path(__file__).with_name(f"m5_stream_{suite}_ids.json").read_bytes())]
     for key in args.keys or keys:
         audit(key,args.tag)
