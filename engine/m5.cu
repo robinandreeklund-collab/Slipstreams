@@ -98,6 +98,7 @@
 #ifdef M5_ROW2_RESIDENT
 #include "m5_scale_row2.h"
 #include "m5_row2_prepare.h"
+#include "m5_load_overlap.h"
 #if defined(M5_NO_MAIN) && !defined(M5_ROW2_RESIDENT_SERVER)
 #error M5_ROW2_RESIDENT is supported only by m5.cu and serve_m5.cu
 #endif
@@ -2631,7 +2632,7 @@ struct Engine {
     std::vector<Row2Plan> row2_plans;
     std::vector<uint8_t> row2_host_table;
     uint8_t *row2_device_table = nullptr;
-    size_t row2_experts = 0; bool row2_ready = false, row2_simd_bounds = false;
+    size_t row2_experts = 0; bool row2_ready = false, row2_simd_bounds = false, row2_overlap_load = false;
 #endif
     std::string use_file; std::vector<std::vector<uint64_t>> euse;
     // --force-experts <file>: A CHECK, not a way to run. The ten experts of every layer and position are taken from the
@@ -3007,19 +3008,33 @@ struct Engine {
 #ifdef M5_ROW2_RESIDENT
     // Validate the ORIGINAL ERec part lengths and offsets against the
     // authenticated release mappings. Storage sizes never enter this check.
+    template<bool Prepared = false>
     std::array<const uint8_t *,4> row2_raw_parts(int li, int e) {
-        if (li < 0 || li >= (int)layers.size() || e < 0 || e >= mE) die("row2 invalid expert identity");
+        if (li < 0 || li >= (int)layers.size() || e < 0 || e >= mE) {
+            if constexpr (Prepared) return {};
+            die("row2 invalid expert identity");
+        }
         const ELayer &l = layers[li];
-        if (l.n != mE || l.hidden != mEH || l.latent != mEL || (uint64_t)l.first + e >= experts.size())
+        if (l.n != mE || l.hidden != mEH || l.latent != mEL || (uint64_t)l.first + e >= experts.size()) {
+            if constexpr (Prepared) return {};
             die("row2 invalid expert layer %s", l.prefix.c_str());
+        }
         const ERec &x = experts[l.first+e];
         const size_t want[4] = {e1c,e1s_raw,e2c,e2s_raw};
         std::array<const uint8_t *,4> result{};
         for (int k = 0; k < 4; ++k) {
-            const Map &m = shard(x.shard[k]);
-            if (!m5_row2_raw_part_valid(x.off[k],x.bytes[k],want[k],shards[x.shard[k]].header,m.n))
+            const Map *m;
+            if constexpr (Prepared) {
+                if (x.shard[k] >= shards.size()) return {};
+                const Shard &source = shards[x.shard[k]];
+                if (!source.open || !source.map.p) return {};
+                m = &source.map;
+            } else m = &shard(x.shard[k]);
+            if (!m5_row2_raw_part_valid(x.off[k],x.bytes[k],want[k],shards[x.shard[k]].header,m->n)) {
+                if constexpr (Prepared) return {};
                 die("row2 %s expert %d: raw part %d is invalid", l.prefix.c_str(), e, k);
-            result[k] = m.p + x.off[k];
+            }
+            result[k] = m->p + x.off[k];
         }
         return result;
     }
@@ -3033,6 +3048,9 @@ struct Engine {
         row2_simd_bounds = simd && !strcmp(simd,"1");
         if (row2_simd_bounds && !M5_ROW2_SSE2_AVAILABLE) die("M5_ROW2_SIMD_BOUNDS requires an SSE2 host build");
         if (row2_simd_bounds) fprintf(stderr, "m5: row2-simd-bounds mode=sse2\n");
+        const char *overlap = getenv("M5_ROW2_OVERLAP_LOAD");
+        if (overlap && strcmp(overlap,"0") && strcmp(overlap,"1")) die("M5_ROW2_OVERLAP_LOAD must be 0 or 1");
+        row2_overlap_load = overlap && !strcmp(overlap,"1");
         const auto started = std::chrono::steady_clock::now();
         std::vector<M5Row2CountTask> tasks;
         std::vector<Row2Plan *> ordered;
@@ -3104,8 +3122,10 @@ struct Engine {
         fprintf(stderr,"m5: row2-plan experts=%zu native_slot=%zu packed_slot=%zu exceptions=%zu table_bytes=%zu\n",
                 row2_experts,e1c+e1s_raw+e2c+e2s_raw,eBYTES,rows,row2_host_table.size());
     }
+    template<bool Prepared = false>
     bool row2_pack_expert(int li, int e, uint8_t *dst) {
-        const auto raw = row2_raw_parts(li,e);
+        const auto raw = row2_raw_parts<Prepared>(li,e);
+        if constexpr (Prepared) if (!raw[0]) return false;
         const Row2Plan &plan = row2_plans[layers[li].first+e];
         const size_t table_rows = row2_host_table.size()/M5_ROW2_RAW_ROW;
         for (int k = 0; k < 2; ++k) {
@@ -3125,6 +3145,50 @@ struct Engine {
             (void)VirtualUnlock((void*)raw[2*k+1],k == 0 ? e1s_raw : e2s_raw);
         }
         return true;
+    }
+    size_t row2_load_overlap() {
+        // Header digests and raw ERec ranges have been verified by
+        // row2_prepare. Open any remaining shards on the main thread as
+        // in the serial path. CPU workers use the read-only Prepared path.
+        for (uint32_t i = 0; i < shards.size(); ++i) (void)shard(i);
+        std::vector<int> active;
+        for (const Block &B : eblocks) if (B.ffn == 2) active.push_back(B.layer);
+        const auto allocate = [&](int li) {
+            void *h = nullptr, *d = nullptr;
+            if (!map_experts || cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocMapped) != cudaSuccess || !h) {
+                fprintf(stderr, "row2 could not allocate mapped pinned experts for %s\n", layers[li].prefix.c_str());
+                return false;
+            }
+            elock[li] = (uint8_t *)h;
+            const cudaError_t mapped = cudaHostGetDevicePointer(&d, h, 0);
+            if (mapped != cudaSuccess || !d) {
+                fprintf(stderr, "row2 missing mapped device pointer for %s (CUDA %d)\n", layers[li].prefix.c_str(), (int)mapped);
+                return false;
+            }
+            edev[li] = (uint8_t *)d;
+            ehave[li].assign(mE, 0);
+            return true;
+        };
+        const auto fill = [&](int li) {
+            std::atomic<int> next{0};
+            auto *dst = elock[li];
+            auto &have = ehave[li];
+            return m5_load_workers(8, [&](const std::atomic<bool> &failed) {
+                for (int e; !failed.load() && (e = next.fetch_add(1)) < mE;) {
+                    if (!row2_pack_expert<true>(li,e,dst+(size_t)e*eBYTES)) {
+                        fprintf(stderr, "row2 packing/roundtrip failed for %s expert %d\n", layers[li].prefix.c_str(),e);
+                        return false;
+                    }
+                    have[e] = 1;
+                }
+                return true;
+            });
+        };
+        const auto result = load_layers_overlapped(active, allocate, fill);
+        if (result.status != LayerLoadOverlap::Ready || result.layers != (int)active.size())
+            die("row2 overlapped host load failed after %d of %zu layers (status %d)", result.layers, active.size(), (int)result.status);
+        fprintf(stderr, "m5: row2-host-overlap layers=%d\n", result.layers);
+        return (size_t)result.layers*mE;
     }
     void row2_publish() {
         if (!row2_device_table) die("row2 missing exception table");
@@ -3567,58 +3631,69 @@ struct Engine {
         use_read();
         if (lock_experts) {
             elock.assign(layers.size(), nullptr); ehave.assign(layers.size(), {}); edev.assign(layers.size(), nullptr);
-            for (const Block &B : eblocks) if (B.ffn == 2) {
-                void *h = nullptr;
+            std::chrono::steady_clock::time_point f0;
+            size_t packed_experts;
 #ifdef M5_ROW2_RESIDENT
-                if (!map_experts || cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocMapped) != cudaSuccess || !h)
-                    die("row2 could not allocate mapped pinned experts for %s", layers[B.layer].prefix.c_str());
+            if (row2_overlap_load) {
+                f0 = std::chrono::steady_clock::now();
+                packed_experts = row2_load_overlap();
+            } else
+#endif
+            {
+                for (const Block &B : eblocks) if (B.ffn == 2) {
+                    void *h = nullptr;
+#ifdef M5_ROW2_RESIDENT
+                    if (!map_experts || cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocMapped) != cudaSuccess || !h)
+                        die("row2 could not allocate mapped pinned experts for %s", layers[B.layer].prefix.c_str());
 #else
-                if (map_experts && cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocMapped) != cudaSuccess) {
-                    (void)cudaGetLastError(); h = nullptr; map_experts = false;
-                    fprintf(stderr, "m5: THE MAPPING OF THE EXPERTS' HOST MEMORY TO THE CARD WAS REFUSED: the host chooses and brings the experts, the token's kernels in one row (as --row)\n");
-                }
-                if (!h && cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocDefault) != cudaSuccess) { (void)cudaGetLastError(); fprintf(stderr, "m5: no page-locked memory for the experts of %s; they come from the mapped file\n", layers[B.layer].prefix.c_str()); continue; }
-#endif
-                elock[B.layer] = (uint8_t *)h; ehave[B.layer].assign(mE, 0);
-                if (map_experts) {
-                    void *d = nullptr;
-                    CK(cudaHostGetDevicePointer(&d, h, 0));
-#ifdef M5_ROW2_RESIDENT
-                    if (!d) die("row2 missing mapped device pointer for %s", layers[B.layer].prefix.c_str());
-#endif
-                    edev[B.layer] = (uint8_t *)d;
-                }
-            }
-            // filled now, by a few threads: a token must not wait for a mapped file
-            const auto f0 = std::chrono::steady_clock::now();
-            for (uint32_t i = 0; i < shards.size(); ++i) (void)shard(i);
-            std::vector<std::pair<int, int>> todo;
-            for (const Block &B : eblocks) if (B.ffn == 2 && elock[B.layer]) for (int e = 0; e < mE; ++e) todo.push_back({B.layer, e});
-            std::atomic<size_t> next{0};
-            const bool filled = m5_load_workers(8, [&](const std::atomic<bool> &failed) {
-                for (size_t i; !failed.load() && (i = next.fetch_add(1)) < todo.size();) {
-                    const int li = todo[i].first, e = todo[i].second;
-#ifdef M5_ROW2_RESIDENT
-                    const bool ok = row2_pack_expert(li,e,elock[li]+(size_t)e*eBYTES);
-                    if (!ok) {
-                        fprintf(stderr, "row2 packing/roundtrip failed for %s expert %d\n", layers[li].prefix.c_str(),e);
-                        return false;
+                    if (map_experts && cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocMapped) != cudaSuccess) {
+                        (void)cudaGetLastError(); h = nullptr; map_experts = false;
+                        fprintf(stderr, "m5: THE MAPPING OF THE EXPERTS' HOST MEMORY TO THE CARD WAS REFUSED: the host chooses and brings the experts, the token's kernels in one row (as --row)\n");
                     }
-#else
-                    const ERec &x = experts[layers[li].first + e];
-                    const size_t want[4] = {e1c, e1s_raw, e2c, e2s_raw}; size_t at = 0; bool ok = true;
-                    for (int k = 0; k < 4; ++k) { const Map &m = shards[x.shard[k]].map; ok = ok && x.bytes[k] == want[k] && x.off[k] >= shards[x.shard[k]].header && m5_pack_range_valid(x.off[k], x.bytes[k], m.n); if (ok) { memcpy(elock[li] + (size_t)e * eBYTES + at, m.p + x.off[k], want[k]); (void)VirtualUnlock((void *)(m.p + x.off[k]), want[k]); } at += want[k]; }   // VirtualUnlock of pages that are not locked takes them out of the working set: the file's pages are not held beside the copy
+                    if (!h && cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocDefault) != cudaSuccess) { (void)cudaGetLastError(); fprintf(stderr, "m5: no page-locked memory for the experts of %s; they come from the mapped file\n", layers[B.layer].prefix.c_str()); continue; }
 #endif
-                    ehave[li][e] = ok;                           // a part out of place is reported when the expert is used
-                }
-                return true;
-            });
-            if (!filled) die("m5: expert loading worker failed");
+                    elock[B.layer] = (uint8_t *)h; ehave[B.layer].assign(mE, 0);
+                    if (map_experts) {
+                        void *d = nullptr;
+                        CK(cudaHostGetDevicePointer(&d, h, 0));
 #ifdef M5_ROW2_RESIDENT
-            if (todo.size() != row2_experts) die("row2 active expert packing coverage mismatch");
+                        if (!d) die("row2 missing mapped device pointer for %s", layers[B.layer].prefix.c_str());
+#endif
+                        edev[B.layer] = (uint8_t *)d;
+                    }
+                }
+                // filled now, by a few threads: a token must not wait for a mapped file
+                f0 = std::chrono::steady_clock::now();
+                for (uint32_t i = 0; i < shards.size(); ++i) (void)shard(i);
+                std::vector<std::pair<int, int>> todo;
+                for (const Block &B : eblocks) if (B.ffn == 2 && elock[B.layer]) for (int e = 0; e < mE; ++e) todo.push_back({B.layer, e});
+                std::atomic<size_t> next{0};
+                const bool filled = m5_load_workers(8, [&](const std::atomic<bool> &failed) {
+                    for (size_t i; !failed.load() && (i = next.fetch_add(1)) < todo.size();) {
+                        const int li = todo[i].first, e = todo[i].second;
+#ifdef M5_ROW2_RESIDENT
+                        const bool ok = row2_pack_expert(li,e,elock[li]+(size_t)e*eBYTES);
+                        if (!ok) {
+                            fprintf(stderr, "row2 packing/roundtrip failed for %s expert %d\n", layers[li].prefix.c_str(),e);
+                            return false;
+                        }
+#else
+                        const ERec &x = experts[layers[li].first + e];
+                        const size_t want[4] = {e1c, e1s_raw, e2c, e2s_raw}; size_t at = 0; bool ok = true;
+                        for (int k = 0; k < 4; ++k) { const Map &m = shards[x.shard[k]].map; ok = ok && x.bytes[k] == want[k] && x.off[k] >= shards[x.shard[k]].header && m5_pack_range_valid(x.off[k], x.bytes[k], m.n); if (ok) { memcpy(elock[li] + (size_t)e * eBYTES + at, m.p + x.off[k], want[k]); (void)VirtualUnlock((void *)(m.p + x.off[k]), want[k]); } at += want[k]; }   // VirtualUnlock of pages that are not locked takes them out of the working set: the file's pages are not held beside the copy
+#endif
+                        ehave[li][e] = ok;                           // a part out of place is reported when the expert is used
+                    }
+                    return true;
+                });
+                if (!filled) die("m5: expert loading worker failed");
+                packed_experts = todo.size();
+            }
+#ifdef M5_ROW2_RESIDENT
+            if (packed_experts != row2_experts) die("row2 active expert packing coverage mismatch");
             row2_publish();
 #endif
-            fprintf(stderr, "m5: %zu experts page-locked in host memory (%.1f GB) in %.1f s\n", todo.size(), (double)todo.size() * eBYTES / 1e9, std::chrono::duration<double>(std::chrono::steady_clock::now() - f0).count());
+            fprintf(stderr, "m5: %zu experts page-locked in host memory (%.1f GB) in %.1f s\n", packed_experts, (double)packed_experts * eBYTES / 1e9, std::chrono::duration<double>(std::chrono::steady_clock::now() - f0).count());
             if (map_experts) {                               // does a kernel read them where they lie? The last expert of every layer, copied by a kernel and compared on the host
                 uint8_t *tmp = card<uint8_t>(eBYTES); std::vector<uint8_t> back(eBYTES); int nl = 0, same = 0, moved = 0; double us = 0;
                 for (const Block &B : eblocks) if (B.ffn == 2 && edev[B.layer]) {
