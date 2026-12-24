@@ -184,6 +184,25 @@ def label_diagnostics(a, b, targets, subsets, sequences):
     return {k:summary(v) for k,v in groups.items() if v.any()}
 
 
+def route_diagnostics(a, b, targets, touched):
+    """Split prompt loss by exposure at the predictor, not the label."""
+    pos = torch.where(targets >= 0)[0]
+    def loss(x):
+        return torch.cat([torch.nn.functional.cross_entropy(
+            x[ix].double(), targets[ix], reduction="none") for ix in pos.split(16)])
+    delta = loss(b)-loss(a)
+    if not torch.isfinite(delta).all():
+        raise ValueError("nonfinite token loss")
+    direct = touched[pos]
+    def summary(v):
+        return dict(n=v.numel(), net=float(v.sum()), absolute=float(v.abs().sum()),
+                    positive=float(v.clamp_min(0).sum()))
+    peak = int(delta.argmax())
+    return dict(exposed=summary(delta[direct]), unexposed=summary(delta[~direct]),
+                peak_position=int(pos[peak]), peak_delta=float(delta[peak]),
+                peak_exposed=bool(direct[peak]))
+
+
 def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diagnostics=False, prompt_only=False):
     if prompt_only and dump is None:
         raise ValueError("prompt-only requires a single dump")
@@ -302,6 +321,10 @@ def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diag
     if diagnostics:
         report["labels"] = {name:label_diagnostics(a, b, targets, subsets, eval_tokens)
                             for name,b in zip(formats[1:], others, strict=True)}
+    if diagnostics and prompt_only and protection is not None:
+        report["locality"] = {name: route_diagnostics(a,b,targets,masks[name+"_touch"])
+                              for name,b in zip(formats[1:],others,strict=True)
+                              if name in protection["policies"]}
     return report
 
 

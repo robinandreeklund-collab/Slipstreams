@@ -7,7 +7,7 @@ import unittest
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from m5_stream_suffix import metrics, label_diagnostics
+from m5_stream_suffix import metrics, label_diagnostics, route_diagnostics
 
 
 class SuffixTests(unittest.TestCase):
@@ -32,6 +32,17 @@ class SuffixTests(unittest.TestCase):
         self.assertEqual(d["deduplicated"]["n"],3)
         self.assertAlmostEqual(d["deduplicated"]["delta_nll"],d["all"]["delta_nll"]*2/3)
         self.assertEqual(d["body"], d["all"])
+
+    def test_predictor_alignment(self):
+        a = torch.zeros(4,2)
+        b = a.clone()
+        b[0,0], b[2,0], b[3,0] = -2, 1, -30
+        r = route_diagnostics(a,b,torch.tensor([0,1,0,-1]),
+                              torch.tensor([True,False,False,True]))
+        self.assertEqual((r["peak_position"],r["peak_exposed"]),(0,True))
+        self.assertEqual((r["exposed"]["n"],r["unexposed"]["n"]),(1,2))
+        self.assertGreater(r["exposed"]["net"],0)
+        self.assertLess(r["unexposed"]["net"],0)
 
     def test_control(self):
         a = torch.tensor([[1000., -1000.], [1., 1.]])

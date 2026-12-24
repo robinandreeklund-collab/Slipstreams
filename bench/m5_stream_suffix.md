@@ -357,3 +357,13 @@ reproduced the earlier holdout exactly. All mean KL values are below
 French also failed frequency (+2.4606%) and adaptive-all (+1.7927%).
 This single example cannot establish a systematic language effect.
 Keep the failed cases. No EOS or speed qualification.
+
+### Predictor exposure
+
+All eight replays reproduced frozen reports exactly before adding the
+split. In French, positions routing to a compressed expert contributed
++1.875 nats net (4.409 absolute) across 32 labels, versus +0.220 net
+(1.332 absolute) across 40 other labels. Spanish totals were +0.269
+(2.290 absolute) across 27 and +0.101 (1.184 absolute) across 42.
+The peak positive change was exposed in both. This is association,
+not attribution. Earlier perturbations can propagate through the tail.

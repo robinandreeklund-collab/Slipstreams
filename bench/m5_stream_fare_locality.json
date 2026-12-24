@@ -1,0 +1,290 @@
+{
+  "fare_en": {
+    "frequency": {
+      "exposed": {
+        "n": 31,
+        "net": -0.37197269911023806,
+        "absolute": 1.3374304058904425,
+        "positive": 0.48272885339010224
+      },
+      "unexposed": {
+        "n": 34,
+        "net": -0.4779045952797797,
+        "absolute": 1.1399178651248552,
+        "positive": 0.3310066349225377
+      },
+      "peak_position": 44,
+      "peak_delta": 0.1944822931536394,
+      "peak_exposed": true
+    },
+    "sensitivity": {
+      "exposed": {
+        "n": 30,
+        "net": 0.05650954167642648,
+        "absolute": 1.4538619069792738,
+        "positive": 0.7551857243278501
+      },
+      "unexposed": {
+        "n": 35,
+        "net": -0.3365571352338064,
+        "absolute": 0.5684795252779323,
+        "positive": 0.115961195022063
+      },
+      "peak_position": 35,
+      "peak_delta": 0.27188051689330095,
+      "peak_exposed": true
+    }
+  },
+  "fare_sv": {
+    "frequency": {
+      "exposed": {
+        "n": 46,
+        "net": -0.036168299493393216,
+        "absolute": 2.838114458598339,
+        "positive": 1.4009730795524729
+      },
+      "unexposed": {
+        "n": 34,
+        "net": -0.4608548886224748,
+        "absolute": 1.2792378995171163,
+        "positive": 0.40919150544732086
+      },
+      "peak_position": 72,
+      "peak_delta": 0.2705241684744346,
+      "peak_exposed": true
+    },
+    "sensitivity": {
+      "exposed": {
+        "n": 45,
+        "net": -0.6065995982115528,
+        "absolute": 2.3291118882304556,
+        "positive": 0.8612561450094512
+      },
+      "unexposed": {
+        "n": 35,
+        "net": -0.3441036915281542,
+        "absolute": 1.0745729316660457,
+        "positive": 0.36523462006894575
+      },
+      "peak_position": 72,
+      "peak_delta": 0.16207185560920956,
+      "peak_exposed": true
+    }
+  },
+  "fare_de": {
+    "frequency": {
+      "exposed": {
+        "n": 45,
+        "net": 0.3435482780911052,
+        "absolute": 3.2049117567187717,
+        "positive": 1.7742300174049384
+      },
+      "unexposed": {
+        "n": 24,
+        "net": -0.6310955623008796,
+        "absolute": 0.8740135683323198,
+        "positive": 0.12145900301572005
+      },
+      "peak_position": 29,
+      "peak_delta": 0.1963504716292075,
+      "peak_exposed": true
+    },
+    "sensitivity": {
+      "exposed": {
+        "n": 23,
+        "net": 0.4770385994972484,
+        "absolute": 1.9926577085236359,
+        "positive": 1.2348481540104421
+      },
+      "unexposed": {
+        "n": 46,
+        "net": -0.4156342774894361,
+        "absolute": 1.4426970485802009,
+        "positive": 0.5135313855453824
+      },
+      "peak_position": 52,
+      "peak_delta": 0.2583771202813594,
+      "peak_exposed": true
+    }
+  },
+  "fare_fr": {
+    "frequency": {
+      "exposed": {
+        "n": 31,
+        "net": 1.564336906565357,
+        "absolute": 4.071974715910882,
+        "positive": 2.8181558112381198
+      },
+      "unexposed": {
+        "n": 41,
+        "net": 0.18585482741513557,
+        "absolute": 1.503471348085506,
+        "positive": 0.8446630877503207
+      },
+      "peak_position": 27,
+      "peak_delta": 0.6935528710951822,
+      "peak_exposed": true
+    },
+    "sensitivity": {
+      "exposed": {
+        "n": 32,
+        "net": 1.8745380290423652,
+        "absolute": 4.409012413194194,
+        "positive": 3.1417752211182797
+      },
+      "unexposed": {
+        "n": 40,
+        "net": 0.21986819001386448,
+        "absolute": 1.3319054092193041,
+        "positive": 0.7758867996165842
+      },
+      "peak_position": 20,
+      "peak_delta": 0.8608300912028106,
+      "peak_exposed": true
+    }
+  },
+  "fare_es": {
+    "frequency": {
+      "exposed": {
+        "n": 30,
+        "net": 0.22375309671776233,
+        "absolute": 2.6064636936089323,
+        "positive": 1.4151083951633472
+      },
+      "unexposed": {
+        "n": 39,
+        "net": 0.02219857475164562,
+        "absolute": 1.331675351648041,
+        "positive": 0.6769369631998434
+      },
+      "peak_position": 44,
+      "peak_delta": 0.5885854598569304,
+      "peak_exposed": true
+    },
+    "sensitivity": {
+      "exposed": {
+        "n": 27,
+        "net": 0.26876165451373224,
+        "absolute": 2.2903556143456205,
+        "positive": 1.2795586344296765
+      },
+      "unexposed": {
+        "n": 42,
+        "net": 0.10123238839392629,
+        "absolute": 1.1843992322397443,
+        "positive": 0.6428158103168353
+      },
+      "peak_position": 44,
+      "peak_delta": 0.5852579385249461,
+      "peak_exposed": true
+    }
+  },
+  "fare_zh": {
+    "frequency": {
+      "exposed": {
+        "n": 29,
+        "net": -1.2763640407369787,
+        "absolute": 3.2220955394023965,
+        "positive": 0.9728657493327089
+      },
+      "unexposed": {
+        "n": 47,
+        "net": -0.3213906144993584,
+        "absolute": 1.5091209533636518,
+        "positive": 0.5938651694321467
+      },
+      "peak_position": 55,
+      "peak_delta": 0.34244618670792093,
+      "peak_exposed": true
+    },
+    "sensitivity": {
+      "exposed": {
+        "n": 29,
+        "net": -1.5420844412243357,
+        "absolute": 3.0646397990613736,
+        "positive": 0.7612776789185189
+      },
+      "unexposed": {
+        "n": 47,
+        "net": -0.02145424443174558,
+        "absolute": 1.154753555645035,
+        "positive": 0.5666496556066447
+      },
+      "peak_position": 55,
+      "peak_delta": 0.40071833756336694,
+      "peak_exposed": true
+    }
+  },
+  "fare_ja": {
+    "frequency": {
+      "exposed": {
+        "n": 20,
+        "net": 0.36906322519577284,
+        "absolute": 2.595343207828975,
+        "positive": 1.482203216512374
+      },
+      "unexposed": {
+        "n": 61,
+        "net": -0.5127390159459879,
+        "absolute": 1.8012761536184434,
+        "positive": 0.6442685688362276
+      },
+      "peak_position": 73,
+      "peak_delta": 0.6222171879032299,
+      "peak_exposed": true
+    },
+    "sensitivity": {
+      "exposed": {
+        "n": 21,
+        "net": 0.5009775414402616,
+        "absolute": 2.424555025191745,
+        "positive": 1.4627662833160033
+      },
+      "unexposed": {
+        "n": 60,
+        "net": -0.26744033042203,
+        "absolute": 1.9400843389563698,
+        "positive": 0.83632200426717
+      },
+      "peak_position": 73,
+      "peak_delta": 0.7048586262304948,
+      "peak_exposed": true
+    }
+  },
+  "fare_ar": {
+    "frequency": {
+      "exposed": {
+        "n": 23,
+        "net": 0.22560264507054023,
+        "absolute": 1.6236262634110392,
+        "positive": 0.9246144542407897
+      },
+      "unexposed": {
+        "n": 59,
+        "net": -0.1523064090976957,
+        "absolute": 1.7543225067920085,
+        "positive": 0.8010080488471563
+      },
+      "peak_position": 51,
+      "peak_delta": 0.2541606444244193,
+      "peak_exposed": true
+    },
+    "sensitivity": {
+      "exposed": {
+        "n": 22,
+        "net": 0.5625552659800022,
+        "absolute": 1.663143000133536,
+        "positive": 1.1128491330567691
+      },
+      "unexposed": {
+        "n": 60,
+        "net": -0.3839640215679737,
+        "absolute": 1.3607493950594312,
+        "positive": 0.4883926867457286
+      },
+      "peak_position": 51,
+      "peak_delta": 0.2308320520616336,
+      "peak_exposed": true
+    }
+  }
+}
