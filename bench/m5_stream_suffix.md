@@ -449,3 +449,22 @@ German, French and Japanese exceed the limit. Lower local calibration
 error did not predict improved prompt coverage. Stop selecting further
 variants by this proxy alone. Measure full greedy agreement separately
 on existing holdouts. It cannot override the failed PPL gates.
+
+### Greedy answer checks
+
+Run tools/m5_stream_answer.py code with the CPU reference environment,
+then tools/m5_stream_suffix.py with --dump .stream-lab/answer_code,
+--protection bench/m5_stream_reserve_plan.json and --diagnostics,
+writing --out .stream-lab/answer_code-replay.json. Run
+bench/check_m5_answer.py code in the tokenizer environment. Stop at
+EOS or 192 steps. The first 12 steps must reproduce prior frozen data.
+Greedy agreement is exact only while every previous token agrees.
+After a mismatch, candidate correctness is unknown. The exposure count
+covers the last prompt position through the prediction of EOS, excluding
+the extra prediction after EOS.
+
+The Python expression matched the expected items[-1]. All 20 steps
+including EOS were identical for reserve, frequency and adaptive-all.
+Reserve touched compressed experts 9 times over 5 prediction positions.
+This checks one short output via reference replay, not live service
+throughput or multilingual quality.
