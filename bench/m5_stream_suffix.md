@@ -805,3 +805,21 @@ predictors and +0.22859 elsewhere. Expert 420 has opposite effects
 on two other tasks. This is diagnostic only. Keep the plan frozen
 and evaluate sensitivity on independent calibration inputs before
 changing selection. No per-task exemptions.
+
+### Prespecified sweep restoration experiment
+
+Use the fixed sweep payload as the starting point. For each block,
+apply the regularized 32-channel calibration moment to the scaled
+residual. Multiply W1 scores by the existing smoothed output gain.
+Restore the highest 11,776 blocks per compressed expert exactly, with
+stable index tie breaks. This adds 41,216 bytes per expert and yields
+87,100,943 bytes for the sample (15.02% saved). Dictionaries, scales
+and every other three-bit index stay fixed. Only the CPU mixed decoder
+supports this layout so far. The small synthetic MSP1 test checks the
+mixed decode against originals and unchanged swept blocks bitwise.
+
+Before downstream testing require a reduction versus sweep in summed
+squared routed error on both calibration and calchat, with no expert
+exceptions. The latter was used to select the original protection plan.
+Neither is an independent quality test. Run bench/test_m5_sweep_restore.py
+using the CPU Torch environment. No model results for this variant yet.
