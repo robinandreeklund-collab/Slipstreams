@@ -88,14 +88,14 @@ class Model(ref.Model):
             raise PrefixReady
         return super().moe(blk,y,shortcut)
 
-    def branch(self,hybrid):
+    def branch(self,hybrid,tail=None):
         self.s.hybrid = hybrid
         blk,y,shortcut = self.inputs
         routed,shared = super().moe(blk,y,shortcut)
         conn = self.name(blk,"ffn_connection.reader.read_logit")[:-len(".reader.read_logit")]
         streams = self.write(self.streams,routed+shared,conn)
         self.wcache.clear()
-        h = replay.dense_tail(self,streams,[{},{}])
+        h = replay.dense_tail(self,streams,[{},{}] if tail is None else tail)
         self.wcache.clear()
         return h,self.routes
 

@@ -1010,3 +1010,17 @@ changes by -0.1087%. Four cases still exceed the individual +0.5% limit:
 transfer_sv +0.5479%, transfer_de +0.9821%, transfer_es +1.1041% and
 fare_ar +0.6226%. Keep the gate closed. Total measured case time was
 650.13 seconds. The 39 cases include seven development inputs.
+
+### CUDA free answers and diagnostics
+
+Both branches reached EOS with identical correct visible answers for code,
+tool JSON and Swedish. Code matched all 20 steps and tool JSON all 69.
+Swedish diverged at zero-based index 17, ending after 52 reference and
+48 mixed steps. No generated code or tool call was executed.
+
+For the four failed prompts, replay reproduced both full controls before
+restoring each active expert individually. Restoring expert 40 on transfer_sv
+reduced the PPL increase to 0.0571%. Restoring 442 on transfer_de brought
+it to 0.0149%. Restoring 234 gave 0.1326% on transfer_es and -0.7575%
+on fare_ar. These single-case interventions change the byte budget and
+are diagnostics only. They cannot select a policy using evaluation data.
