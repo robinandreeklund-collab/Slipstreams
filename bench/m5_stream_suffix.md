@@ -778,3 +778,8 @@ increase from three to five. Pooled prompt PPL rises by 0.0642% vs
 limit at +0.9294% despite just two compressed calls. Spanish and Arabic
 pass with sweep. No threshold was changed. Do not equate prompt
 agreement with complete answers or infer language rankings from this set.
+
+The independent sweep run (tools/m5_stream_free.py --sweep) reproduced
+the first difference at index 39, reached EOS at 52 steps, and used
+11 compressed experts. Its visible answer matched the reference 235
+exactly. The separate Swedish narrative PPL regression is unchanged.

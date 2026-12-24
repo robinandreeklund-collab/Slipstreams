@@ -40,11 +40,12 @@ class Hybrid(ref.Store):
 
 
 class MomentHybrid(Hybrid):
-    def __init__(self, release, plan, digest):
+    def __init__(self, release, plan, digest, policy="moments"):
         from m5_stream_suffix import prepare
         super().__init__(release, plan)
         self.plan = plan
-        self.manifest = json.loads(Path("bench/m5_stream_moments_calibration.json").read_bytes())
+        self.policy = policy
+        self.manifest = json.loads(Path(f"bench/m5_stream_{policy}_calibration.json").read_bytes())
         if hashlib.sha256(json.dumps(self.manifest,sort_keys=True).encode()).hexdigest()!=digest:
             raise ValueError("moment manifest drift")
         if set(map(int,self.manifest["records"])) != self.active:
@@ -64,12 +65,12 @@ class MomentHybrid(Hybrid):
         self.visits += 1
         if e not in self.decoded:
             options = candidates(self.control,e,self.inputs,{},self.plan,self.manifest)
-            self.decoded[e] = next(weights for key,weights in options if key=="moments")
+            self.decoded[e] = next(weights for key,weights in options if key==self.policy)
         return self.decoded[e]
 
 
 @torch.inference_mode()
-def run(moments=False):
+def run(policy="sensitivity"):
     torch.set_num_threads(2)
     guard(True)
     release = Path.home()/".cache/inferensmotor/mistral5-nano-release"
@@ -81,19 +82,21 @@ def run(moments=False):
         raise ValueError("input drift")
     if hashlib.sha256(json.dumps(plan,sort_keys=True).encode()).hexdigest()!=summary["plan_sha256"]:
         raise ValueError("plan drift")
-    policy = "moments" if moments else "sensitivity"
-    if moments:
-        previous = json.loads((LAB/"answer_sv-moments.json").read_bytes())
-        audit = json.loads(Path("bench/m5_stream_moments_answer_sv.json").read_bytes())
+    if policy!="sensitivity":
+        previous = json.loads((LAB/f"answer_sv-{policy}.json").read_bytes())
+        audit = json.loads(Path(f"bench/m5_stream_{policy}_answer_sv.json").read_bytes())
         if audit["input_sha256"] != summary["input_sha256"]:
             raise ValueError("answer drift")
         pos = audit["first_difference"]
-        store = MomentHybrid(release,plan,audit["manifest_sha256"])
+        if (previous["forced_top1"]["original"] != json.loads((LAB/"answer_sv-replay.json").read_bytes())["forced_top1"]["original"]
+                or previous["restoration"]["manifest_sha256"]!=audit["manifest_sha256"]):
+            raise ValueError("reference or manifest changed")
+        store = MomentHybrid(release,plan,audit["manifest_sha256"],policy)
     else:
         pos = summary["policies"]["sensitivity"]["first_difference"]
         store = Hybrid(release,plan)
     forced = previous["forced_top1"]
-    if pos is None or forced["original"][pos]==forced[policy][pos]:
+    if pos is None or forced["original"][:pos]!=forced[policy][:pos] or forced["original"][pos]==forced[policy][pos]:
         raise ValueError("no prior divergence")
     model = ref.Model(store,json.loads((release/"params.json").read_bytes()),keep_weights=True)
     tokens = []
@@ -113,7 +116,7 @@ def run(moments=False):
     result = dict(steps=len(tokens),eos=tokens[-1]==2,first_difference=pos,
                   active_experts=len(store.decoded),input_sha256=summary["input_sha256"],
                   plan_sha256=summary["plan_sha256"],visible_tokens_equal=None)
-    if moments:
+    if policy!="sensitivity":
         result["manifest_sha256"] = audit["manifest_sha256"]
     if result["eos"]:
         from check_m5_answer import visible
@@ -126,10 +129,13 @@ if __name__ == "__main__":
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"bench"))
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument("--moments",action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--moments",dest="policy",action="store_const",const="moments")
+    group.add_argument("--sweep",dest="policy",action="store_const",const="sweep")
+    parser.set_defaults(policy="sensitivity")
     args = parser.parse_args()
-    name = "moments_free" if args.moments else "free"
-    result = run(args.moments)
+    name = args.policy+"_free" if args.policy!="sensitivity" else "free"
+    result = run(args.policy)
     print(result)
     with Path(f"bench/m5_stream_{name}_sv.json").open("x") as f:
         json.dump(result,f,indent=2)
