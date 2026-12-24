@@ -1,0 +1,48 @@
+"""Measure the uncalibrated 512-expert layer against frozen CUDA controls."""
+import hashlib
+import json
+from pathlib import Path
+import sys
+import torch
+
+import check_m5_cuda_panel as gpu
+from report_m5_cuda_panel import KEYS,audit
+from m5_stream_records import verify
+
+
+class LayerStore(gpu.Store):
+    def record(self,e):
+        path = gpu.LAB/"layer67-weight-v1"/f"{e:03d}.msp1"
+        return verify(path.read_bytes(),self.records[str(e)])
+
+
+if __name__=="__main__":
+    gpu.owner = sys.argv[1]
+    gpu.guard(gpu.owner,True)
+    layer = gpu.load("cuda_layerpack")
+    records = layer["experts"]
+    if layer["layer"]!=67 or set(map(int,records))!=set(range(512)):
+        raise ValueError("incomplete layer")
+    gpu.manifest_hash = hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
+    torch.cuda.set_per_process_memory_fraction(.30)
+    torch.set_num_threads(1)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    with torch.inference_mode(),torch.device("cuda"):
+        gpu.store = LayerStore({"records":records})
+        for key in KEYS:
+            path = Path(f"bench/m5_stream_cuda_layerpanel_{key}.json")
+            old = gpu.load("cuda_panel_"+key)
+            if path.exists():
+                result = json.loads(path.read_bytes())
+            else:
+                torch.cuda.reset_peak_memory_stats()
+                result = gpu.run(key)
+            audit(key,result,gpu.manifest_hash,set(range(512)))
+            for field in ("reference_nll","device","route_counts","input_sha256"):
+                if old[field]!=result[field]:
+                    raise ValueError("baseline changed: "+field)
+            if not path.exists():
+                with path.open("x") as f:
+                    json.dump(result,f,indent=2,allow_nan=False)
+                    f.write("\n")
+            print(key,result["passed"],result["ppl_pct"],result["kl"],result["first_equal"],flush=True)

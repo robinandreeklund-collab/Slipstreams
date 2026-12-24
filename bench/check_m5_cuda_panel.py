@@ -49,9 +49,12 @@ class Store(ref.Store):
             return ref.fp8_block_decode(w,upload(self.raw(prefix+".qscale_weight")[0]))
         return w
 
+    def record(self,e):
+        return read(self.records[str(e)]['mixed'])
+
     def expert(self, prefix, e):
         if self.hybrid and prefix==replay.PRE and str(e) in self.records:
-            data = device_input(read(self.records[str(e)]["mixed"]))
+            data = device_input(self.record(e))
             out = np.empty(codec.N,np.float32)
             if self.decode(data,len(data),out.ctypes.data,out.size):
                 raise RuntimeError("CUDA mixed decode")

@@ -1076,3 +1076,24 @@ correct visible tokens after divergence at index 17 (52 vs 48 steps).
 Solving the full regularized 512-group system on CUDA instead of the
 diagonal approximation increased both routed errors (267.657 vs 266.369
 and 6.9557 vs 6.9226). No downstream replay for the joint variant.
+
+### Resident CUDA and 512-expert engineering baseline
+
+On 24 real expert records using seeded random inputs, matched single-warp
+projection kernels were timed with CUDA events, rotating order across
+15 trials of 64 launches. At 10 experts the sum of W1 and W2 medians
+was 41.40 us for raw MXFP4, 55.75 us for Mixed and 54.23 us after the
+exponent shortcut. This is a hot-buffer microbenchmark, not a production
+kernel comparison. Native MXFP4 wins. Compile tools/m5_stream_resident.cu
+with nvcc -std=c++17 -arch=sm_120 --shared --cudart static -O3 into
+.stream-lab/m5_stream_resident.dll and run -Mode fastresident.
+
+The separate weights-only pilot at sublayer 67 packs all 512 experts
+using GPU-learned dictionaries with 11,776 original blocks per expert.
+It ignores activation sensitivity and has no protected experts. The
+read-back CUDA decoder matched all 3,221,225,472 intended quantized
+values bitwise. This does not imply equality with the source model.
+MSP1 files including their headers total 1,306,232,705 bytes versus
+1,639,972,864 ROW2 bytes. The device layout requires 1,399,062,528
+bytes versus 1,711,276,032 raw. The 25.08 s loop includes writes and
+read-back, excluding startup. Only routed W1/W2 tensors are included.
