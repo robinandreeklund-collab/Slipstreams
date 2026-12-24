@@ -10,9 +10,9 @@ def load(name):
     return json.loads(Path(__file__).with_name(f"m5_stream_{name}.json").read_bytes())
 
 
-def compare(suite,tag="moments"):
+def compare(suite,tag="moments",controls=None):
     fixed = load("reserve_plan")["policies"]["sensitivity"]["payload_bytes"]
-    old = load("paired_summary")[suite]["cases"]
+    old = load("paired_summary")[suite]["cases"] if controls is None else controls
     rows = {}
     for lang,control in old.items():
         key = suite+"_"+lang

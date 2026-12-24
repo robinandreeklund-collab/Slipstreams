@@ -20,6 +20,12 @@ def audit(key,tag="restore"):
     expected = dict(payload_bytes=manifest["payload"][mode],
                     calibration_sha256=load("reserve_plan")["calibration_ids_sha256"],
                     manifest_sha256=hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest())
+    if key.startswith("transfer_"):
+        ctl = new["control"]
+        if ctl["fixture"]!=key or ctl["input_sha256"]!=load("transfer_ids")[key]:
+            raise ValueError("transfer identity drift")
+        if any(ctl[k]["kl"]!=0 for k in ("current_tail_vs_archived","reconstructed_vs_archived_moe")):
+            raise ValueError("transfer control drift")
     if new.pop("restoration") != expected:
         raise ValueError("restoration identity")
     if key.startswith("fare_") and "locality" not in original and new.pop("locality") != load("fare_locality")[key]:

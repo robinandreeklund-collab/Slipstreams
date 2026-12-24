@@ -26,9 +26,10 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
         raise ValueError("expert selection")
     hold = key in json.loads((folder/"m5_stream_holdout.json").read_bytes())
     paired = {}
-    for suite in ("fare","dispatch"):
+    suites = ("fare","dispatch","transfer") if key.startswith("transfer_") else ("fare","dispatch")
+    for suite in suites:
         paired.update(json.loads((folder/f"m5_stream_{suite}_ids.json").read_bytes()))
-    if len(paired) != 16 or len(set(paired.values())) != 16:
+    if len(paired) != 8*len(suites) or len(set(paired.values())) != len(paired):
         raise ValueError("paired prompt overlap")
     if not hold and key not in paired and tag in {"blend", "header", "reserve"}:
         old = json.loads((folder/f"m5_stream_protected_{key}.json").read_bytes())

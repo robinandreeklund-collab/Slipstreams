@@ -34,6 +34,11 @@ class PairedTests(unittest.TestCase):
                    reference_eos=True,hybrid_eos=True,reference_correct=True,
                    hybrid_correct=True,visible_tokens_equal=True,first_difference=39)
         validate(row,7)
+        validate(dict(row,first_difference=0),7,True)
+        with self.assertRaises(ValueError):
+            validate(dict(row,first_difference=0),7)
+        with self.assertRaises(ValueError):
+            validate(row,7,True)
         validate(dict(row,hybrid_steps=192,hybrid_eos=False,hybrid_correct=None,
                       visible_tokens_equal=None),7)
         for changes in (dict(active_experts=6),dict(reference_eos=False),
