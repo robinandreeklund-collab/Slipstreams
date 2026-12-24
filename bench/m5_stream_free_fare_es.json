@@ -1,0 +1,13 @@
+{
+  "input_sha256": "ac289cdf4cd3f27a71c37c5a0d338d10811a25f8b925678b00c63cb6f500fa9d",
+  "plan_sha256": "5c0cfa8b626c40306e401ebd813a6488086dc89e9090600ca1dc860c23e738be",
+  "active_experts": 12,
+  "reference_steps": 48,
+  "hybrid_steps": 48,
+  "reference_eos": true,
+  "hybrid_eos": true,
+  "first_difference": null,
+  "visible_tokens_equal": true,
+  "reference_correct": true,
+  "hybrid_correct": true
+}

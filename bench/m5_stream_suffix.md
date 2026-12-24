@@ -532,3 +532,7 @@ count before converting to PPL. The pooled fare delta is +0.0242%
 (+0.1093% body only). This hides the French and Spanish regressions.
 Only 14 of 24 compressed experts were used at positions predicting
 body labels. Keep the individual gates and track coverage separately.
+
+The Spanish free run also reached the correct 235 in both trajectories,
+with 48 identical steps through EOS and 12 distinct compressed experts
+in the hybrid. This does not resolve its +0.5377% prompt PPL failure.
