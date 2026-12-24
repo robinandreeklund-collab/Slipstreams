@@ -258,3 +258,23 @@ about seedlings. Common template tokens are intentionally shared.
 This calibrates for a known format and cannot demonstrate generalization
 to unseen template tokens. Retain the same 32 experts, eight protected,
 fixed byte accounting and all existing evaluation gates.
+
+### Equal calibration blend
+
+Normalize each calibration score vector by its sum, then average the two.
+The independent chat body shares the low-effort template. Expert 316
+replaces 460. The resulting 86,107,362 bytes cover only the selected 32.
+
+| Case | PPL delta | mean KL | top-1 changes |
+|---|---:|---:|---:|
+| queue_chat | +0.3254% | .0005590 | 1 |
+| queue_plain | +0.1801% | .0006151 | 0 |
+| archive | +1.2186% | .0003058 | 3 |
+| sv | +0.4174% | .0004545 | 4 |
+| ferry | +0.1602% | .0004534 | 6 |
+| code | -0.0483% | .0000612 | 0 |
+| tools | -0.0628% | .0002073 | 2 |
+| routes | -0.1313% | .0001395 | 2 |
+
+Reject. Archive still fails the +0.5% limit. Frequency, lossless and
+adaptive-all controls reproduced across all eight replays.

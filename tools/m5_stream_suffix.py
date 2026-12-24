@@ -224,8 +224,9 @@ def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diag
             raise ValueError("incompatible selection")
         if set(protection["policies"]) != {"frequency", "sensitivity"}:
             raise ValueError("unexpected policy")
+        excluded = {protection["calibration_ids_sha256"], *protection.get("additional_calibration_sha256", [])}
         for seq in eval_tokens:
-            if hashlib.sha256(seq.astype("<i8").tobytes()).hexdigest() == protection["calibration_ids_sha256"]:
+            if hashlib.sha256(seq.astype("<i8").tobytes()).hexdigest() in excluded:
                 raise ValueError("calibration sequence used for evaluation")
         for cfg in protection["policies"].values():
             if len(set(cfg["keep"])) != 8 or not set(cfg["keep"]).issubset(selected):

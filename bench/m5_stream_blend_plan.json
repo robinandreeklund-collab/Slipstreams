@@ -1,0 +1,297 @@
+{
+  "selected": [
+    59,
+    316,
+    19,
+    286,
+    397,
+    239,
+    438,
+    228,
+    463,
+    40,
+    26,
+    460,
+    67,
+    61,
+    44,
+    356,
+    128,
+    458,
+    214,
+    234,
+    376,
+    362,
+    155,
+    48,
+    76,
+    420,
+    282,
+    419,
+    106,
+    318,
+    442,
+    439
+  ],
+  "calibration_ids_sha256": "679ffa05f0858e68a756c7e65beca49d821a0ba1dfaf464821e1bdcd2d9f82ea",
+  "records": {
+    "59": {
+      "score": 0.04374921332201672,
+      "frequency": 296,
+      "hits": 174,
+      "bytes": 2520875,
+      "sha256": "fcbedc3372ba7e72c95b6933244adb139e357469a02e13542eafac408bce98a1"
+    },
+    "316": {
+      "score": 0.013565934092252183,
+      "frequency": 279,
+      "hits": 4,
+      "bytes": 2520280,
+      "sha256": "fe530ee3ddc75f462cf78ee2272d5dfbadd4148a41a441a60ece830674688ce4"
+    },
+    "19": {
+      "score": 0.08283114364358168,
+      "frequency": 258,
+      "hits": 163,
+      "bytes": 2519924,
+      "sha256": "b3b145ea4bb98d9146c3bacdaf4571c74147e6c991f32454b5c66d4884a1b715"
+    },
+    "286": {
+      "score": 0.010963969835412096,
+      "frequency": 208,
+      "hits": 16,
+      "bytes": 2518864,
+      "sha256": "c4530ded840b9419145f2afdc4263be6537bc6abab1ba7640d5c112ed1e1f9ca"
+    },
+    "397": {
+      "score": 0.5663597016478561,
+      "frequency": 200,
+      "hits": 148,
+      "bytes": 2521572,
+      "sha256": "091c9e5cd4e3d26cd7772d95c6babcd43b1b9d466e28db0445ef345b067ab3e4"
+    },
+    "239": {
+      "score": 0.005134379631271716,
+      "frequency": 154,
+      "hits": 9,
+      "bytes": 2519887,
+      "sha256": "a7676bcab2dbbb05394b052df11108eb3df39b46c1746cf1cee13b44d2883bea"
+    },
+    "438": {
+      "score": 0.032082192886035504,
+      "frequency": 154,
+      "hits": 107,
+      "bytes": 2520205,
+      "sha256": "eb6a620776acd804fe4afb234847e9235b49869503094bcbbd9e89c2f54bae94"
+    },
+    "228": {
+      "score": 0.007131765234963243,
+      "frequency": 138,
+      "hits": 50,
+      "bytes": 2520154,
+      "sha256": "7f5435df2a6096d94f10e1221d84d66cdec966f1d8f5c3b66add5e8eba7604b7"
+    },
+    "463": {
+      "score": 0.014761574895078842,
+      "frequency": 134,
+      "hits": 111,
+      "bytes": 2521152,
+      "sha256": "ac23c41e60b559e1889fb8c27134ffe5d4b85a133c498e658e8c80741edbdce5"
+    },
+    "40": {
+      "score": 0.0824997851077433,
+      "frequency": 133,
+      "hits": 101,
+      "bytes": 2522304,
+      "sha256": "a9da41dc2a95c22309564ce26671d81df5cffccfb296a27e208f7cf214fac7e8"
+    },
+    "26": {
+      "score": 0.004295841663978784,
+      "frequency": 107,
+      "hits": 9,
+      "bytes": 2520259,
+      "sha256": "a67895ff3d6f689719fc47a3a9a78f28797998f89e328c3f7993743320fc3c2b"
+    },
+    "460": {
+      "score": 0.008730217014068849,
+      "frequency": 106,
+      "hits": 16,
+      "bytes": 2521130,
+      "sha256": "121620ab6d48e4c6de2221d1281875fa0b7e8f52f327c08e6972272a93d11c26"
+    },
+    "67": {
+      "score": 0.0018960536755603054,
+      "frequency": 102,
+      "hits": 1,
+      "bytes": 2519280,
+      "sha256": "328f645910c6a89505653ee64706f45a7f0db6d09e571b2f6fbc1d2c3a88fabb"
+    },
+    "61": {
+      "score": 0.003760133591238347,
+      "frequency": 96,
+      "hits": 1,
+      "bytes": 2519193,
+      "sha256": "3c85572092197bda75f258c04574a04815c7762bb61dcf878e100b257ac4c73e"
+    },
+    "44": {
+      "score": 0.003528255088703822,
+      "frequency": 94,
+      "hits": 10,
+      "bytes": 2522781,
+      "sha256": "55a82ea16afe61f5a1f24f8c1244aaf9ea77fbad478d617109e8f2ef3f055cc3"
+    },
+    "356": {
+      "score": 0.008601326574079412,
+      "frequency": 93,
+      "hits": 32,
+      "bytes": 2519874,
+      "sha256": "99a35d034fc8653ca99b3609f9dc88a825cf1d506daf0fabacf90a0a98bfcb19"
+    },
+    "128": {
+      "score": 0.038763676946567516,
+      "frequency": 91,
+      "hits": 40,
+      "bytes": 2521656,
+      "sha256": "03e580b732d6fff15f2ef5e1f9c02c45614ba8d8dc90236d277288195fc8c70b"
+    },
+    "458": {
+      "score": 0.004462850408935506,
+      "frequency": 91,
+      "hits": 2,
+      "bytes": 2520875,
+      "sha256": "2d686de1ee05807252a305997512224cd6a571e2146b8d732dbf71e9a113e1c7"
+    },
+    "214": {
+      "score": 0.007884612684456555,
+      "frequency": 87,
+      "hits": 6,
+      "bytes": 2520357,
+      "sha256": "f07c2bacefad6a90f1e6a519a5138ba98408cd9021a85c94db561a99c0d80c61"
+    },
+    "234": {
+      "score": 0.006927220160863658,
+      "frequency": 81,
+      "hits": 15,
+      "bytes": 2520374,
+      "sha256": "ed9fd52877092eff1cbc0f4b14600c0dec0011675c6899c89fe9beb8cdaaf8f0"
+    },
+    "376": {
+      "score": 0.010652430456566431,
+      "frequency": 81,
+      "hits": 12,
+      "bytes": 2520148,
+      "sha256": "79fbe6d52e50181a4c8c18705db269068db28ae07034333d6b61a3a117c482f9"
+    },
+    "362": {
+      "score": 0.00494468169105473,
+      "frequency": 80,
+      "hits": 12,
+      "bytes": 2518930,
+      "sha256": "e03563c4b29b59b447e783a7f6cb44b7438ec7cca3c9b56e5b843df3d7045a63"
+    },
+    "155": {
+      "score": 0.002838828696865761,
+      "frequency": 73,
+      "hits": 65,
+      "bytes": 2521584,
+      "sha256": "5a1f3d3877d5d8a78af5c38951c076bd4a20117817d8ba8086b574fddbc5c5e0"
+    },
+    "48": {
+      "score": 0.0035994475055806316,
+      "frequency": 71,
+      "hits": 2,
+      "bytes": 2520535,
+      "sha256": "2c750bad738910cc1ab25c142bde95cf87d31a9cb12911d5044e59d881b194cd"
+    },
+    "76": {
+      "score": 0.0038308433225931852,
+      "frequency": 68,
+      "hits": 3,
+      "bytes": 2520209,
+      "sha256": "1012433e5345db4f5b0f6e5780bc0bd3d9dfe727600791e0eede7bf663cb1342"
+    },
+    "420": {
+      "score": 0.004026316021239408,
+      "frequency": 66,
+      "hits": 10,
+      "bytes": 2520357,
+      "sha256": "b70fad024d710754b90118dc9a397ea5884fb1a1cc8549dcc8ccccab5595b9b9"
+    },
+    "282": {
+      "score": 0.0027115207738617805,
+      "frequency": 65,
+      "hits": 13,
+      "bytes": 2519779,
+      "sha256": "3b407335274fd579b844ed97256865c8b3e37fb3142905d89d3bbc89d3d7c1c7"
+    },
+    "419": {
+      "score": 0.003233757181822682,
+      "frequency": 65,
+      "hits": 10,
+      "bytes": 2519333,
+      "sha256": "1091a1faf019db1d61a6417c6389ee480f10eb74db4f5b02d85f3ee41a91e57e"
+    },
+    "106": {
+      "score": 0.0015550526060284986,
+      "frequency": 63,
+      "hits": 0,
+      "bytes": 2518441,
+      "sha256": "121688b1141bb6400c5c6a63b2b8d7336d97334c499c57402485f9dabfe118bd"
+    },
+    "318": {
+      "score": 0.005099139195736963,
+      "frequency": 62,
+      "hits": 4,
+      "bytes": 2520051,
+      "sha256": "c20df64f48dddb0e94d08b269ef278c9973d4fe797a8458b8c624242cfdb9d41"
+    },
+    "442": {
+      "score": 0.0031725278973934647,
+      "frequency": 62,
+      "hits": 29,
+      "bytes": 2521118,
+      "sha256": "c32eabd11ded86c22914d6c7de7c4c59b19d8a9303e91127cec2e2c0f8f5a2ce"
+    },
+    "439": {
+      "score": 0.006405606546592236,
+      "frequency": 60,
+      "hits": 17,
+      "bytes": 2519273,
+      "sha256": "43f96697d63a10382a8b7bdb6e8f036029b925284bc2f49b3868466516d3bf00"
+    }
+  },
+  "policies": {
+    "frequency": {
+      "keep": [
+        59,
+        316,
+        19,
+        286,
+        397,
+        239,
+        438,
+        228
+      ],
+      "payload_bytes": 86113569,
+      "saving": 0.15985371816493665
+    },
+    "sensitivity": {
+      "keep": [
+        397,
+        19,
+        40,
+        59,
+        128,
+        438,
+        463,
+        316
+      ],
+      "payload_bytes": 86107362,
+      "saving": 0.1599142752644961
+    }
+  },
+  "additional_calibration_sha256": [
+    "ffcfa8449fce8d53e298a9c7b0947b60ae609bc9007fb070e64e0e979f3df643"
+  ],
+  "policy_method": "equal corpus weight, scores normalized by corpus sum"
+}

@@ -8,13 +8,19 @@ from pathlib import Path
 import numpy as np
 
 
-def audit(key, folder, dumps, archive, plan):
-    report = json.loads((folder/f"m5_stream_protected_{key}.json").read_bytes())
+def audit(key, folder, dumps, archive, plan, tag="protected"):
+    report = json.loads((folder/f"m5_stream_{tag}_{key}.json").read_bytes())
     c, results = report["control"], report["results"]
     if c["plan_sha256"] != hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest():
         raise ValueError("plan digest")
     if c["selected"] != plan["selected"] or len(set(c["selected"])) != 32:
         raise ValueError("expert selection")
+    if tag == "blend":
+        old = json.loads((folder/f"m5_stream_protected_{key}.json").read_bytes())
+        for name in ("frequency","adaptive-all","lossless"):
+            for mask, row in old["results"][name].items():
+                if mask != "sensitivity_touch" and results[name][mask] != row:
+                    raise ValueError(f"{name} drift in {mask}")
     if key in {"archive", "sv", "code", "tools"}:
         suffix = "" if key == "archive" else "_"+key
         baseline = json.loads((folder/f"m5_stream_suffix{suffix}.json").read_bytes())
@@ -60,10 +66,12 @@ def audit(key, folder, dumps, archive, plan):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("keys",nargs="*",default=["sv","code","tools","archive"])
+    p.add_argument("--blend", action="store_true")
     p.add_argument("--dumps",type=Path,default=Path(".stream-lab"))
     p.add_argument("--archive",type=Path,default=Path.home()/".cache/inferensmotor/mistral5-ref-out")
     args = p.parse_args()
     folder = Path(__file__).resolve().parent
-    plan = json.loads((folder/"m5_stream_protection.json").read_bytes())
+    file = "m5_stream_blend_plan.json" if args.blend else "m5_stream_protection.json"
+    plan = json.loads((folder/file).read_bytes())
     for key in args.keys:
-        audit(key,folder,args.dumps,args.archive,plan)
+        audit(key,folder,args.dumps,args.archive,plan,"blend" if args.blend else "protected")
