@@ -1,0 +1,49 @@
+{
+  "synthetic": true,
+  "exact_outputs": 14592,
+  "float_checks": [
+    {
+      "layout": 0,
+      "rows": 4096,
+      "cols": 768,
+      "relative_l2": 1.018560501282239e-07
+    },
+    {
+      "layout": 0,
+      "rows": 768,
+      "cols": 4096,
+      "relative_l2": 2.147570611241573e-07
+    },
+    {
+      "layout": 1,
+      "rows": 4096,
+      "cols": 768,
+      "relative_l2": 1.1002690937514182e-07
+    },
+    {
+      "layout": 1,
+      "rows": 768,
+      "cols": 4096,
+      "relative_l2": 2.0901170896669005e-07
+    },
+    {
+      "layout": 2,
+      "rows": 4096,
+      "cols": 768,
+      "relative_l2": 1.0880118125365429e-07
+    },
+    {
+      "layout": 2,
+      "rows": 768,
+      "cols": 4096,
+      "relative_l2": 2.1480212094845025e-07
+    }
+  ],
+  "projection_buffer_bytes": 2752000,
+  "max_sampled_device_mib": 1519,
+  "sources": {
+    "m5_stream_mixed.cuh": "30fe759d873eb935a12117f64743fde03e54fbf545ed71b066e416abca31a4b7",
+    "m5_stream_unpack_mixed.cu": "e4b7a081bce7250bbcd9b8c910d40d25ea51850d433c2d3fa2ebe1fa310bccf5",
+    "m5_stream_gemv.cu": "516941797ad4dc63b4c06e7a06768c0c30fe23670d8f7cde5bd919cc325576dd"
+  }
+}

@@ -935,3 +935,22 @@ wide-prefix, wide-suffix and randomized layouts. It matched 18,874,368
 float bit patterns and rejected two malformed inputs. No mixed model
 weights were evaluated. This diagnostic expands to FP32 and does not
 measure fused inference performance.
+
+### Direct matrix-vector product preflight
+
+The mixed CUDA path now shares unpack8 between a dense decoder and
+a warp-per-row matrix-vector kernel. Each lane unpacks eight values
+and accumulates into a register. The projection allocates no dense
+weight matrix. The two projections are tested independently. This
+does not implement nonlinearities, activation quantization or routing.
+
+Build from an x64 developer prompt in .stream-lab with
+`nvcc -std=c++17 -arch=sm_120 --shared --cudart static -O3 -Xptxas=-v ../tools/m5_stream_unpack_mixed.cu ../tools/m5_stream_gemv.cu -o m5_stream_gemv.dll`.
+Run bench/run_m5_cuda_unpack.ps1 -Mode gemv from the repository root.
+Both specializations compiled without spills. The locked synthetic
+test verified dense unpack bit patterns and 14,592 exact dyadic dot
+products across three layouts. The largest relative L2 deviation
+on Gaussian inputs versus float64 was 2.15e-7. The projection wrapper
+uses 2,752,000 device buffer bytes for a single expert and vector pair.
+The wrapper allocates and transfers per call and is for correctness
+only. No model quality or throughput conclusions follow.
