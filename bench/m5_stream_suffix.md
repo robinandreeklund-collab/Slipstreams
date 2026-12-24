@@ -689,3 +689,13 @@ screen. The short Swedish prefix reuses the fare input. Do not combine
 these counts as independent samples. Full local prefix reports are
 under .stream-lab/moments_hold_*.json. Only the summary and comparison
 metrics are retained in bench/m5_stream_moments_prefixes.json.
+### Complete moment-selector answer replays
+
+The synchronized controls and the first 12 candidate predictions match
+the earlier audit. Code (20 steps) and simulated JSON tool selection
+(53 steps) match the correct reference through EOS. Swedish arithmetic
+first differs at zero-based index 39, as with reserve. Subsequent
+teacher-forced predictions cannot establish the candidate's final answer.
+Run bench/check_m5_moments_answer.py with code, tool or sv in the
+tokenizer environment after replaying the respective answer dump with
+diagnostics and the frozen moment manifest. No tool is executed.
