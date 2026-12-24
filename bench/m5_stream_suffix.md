@@ -552,3 +552,13 @@ hybrid answers matched the reference and the expected 235. This is
 one arithmetic problem translated four ways. It supplies no evidence
 of broad task accuracy or production speed. The French and Spanish
 likelihood failures remain in the screen.
+
+### Dispatch result
+
+Reserve passed five of eight translations (957 prompt labels). German
++1.1735%, Chinese +0.5297% and Japanese +0.7097% exceeded the limit.
+All first-token choices matched. Pooled prompt delta was +0.2354%.
+Twenty of 24 compressed experts participated at body predictor positions,
+including 12 calls to expert 106 absent from the calibration routes.
+Japanese had no such calls. Failure sets differ across the two tasks,
+with 11 of 16 prompt cases passing. No full dispatch answer was scored.
