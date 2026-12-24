@@ -1,0 +1,69 @@
+"""Audit protected-expert replay reports, including route coverage from local dumps."""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+
+def audit(key, folder, dumps, archive, plan):
+    report = json.loads((folder/f"m5_stream_protected_{key}.json").read_bytes())
+    c, results = report["control"], report["results"]
+    if c["plan_sha256"] != hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest():
+        raise ValueError("plan digest")
+    if c["selected"] != plan["selected"] or len(set(c["selected"])) != 32:
+        raise ValueError("expert selection")
+    if key in {"archive", "sv", "code", "tools"}:
+        suffix = "" if key == "archive" else "_"+key
+        baseline = json.loads((folder/f"m5_stream_suffix{suffix}.json").read_bytes())
+        if any(c[k] != v for k,v in baseline["control"].items()):
+            raise ValueError("control drift")
+        for name in ("lossless", "adaptive-all"):
+            for mask, old in baseline["results"][name].items():
+                if results[name][mask] != old:
+                    raise ValueError(f"{name} drift in {mask}")
+    if key == "archive":
+        dirs = []
+        for i in range(1,5):
+            d = archive/f"f{i}"
+            dirs.extend([d, *sorted(d.glob("gen[0-9][0-9][0-9]"))])
+    else:
+        dirs = [dumps/key]
+        if c["fixture"] != key or any(c[k]["kl"] != 0 for k in ("current_tail_vs_archived","reconstructed_vs_archived_moe")):
+            raise ValueError("fresh reference drift")
+    ids = np.concatenate([np.load(d/"sub67_moe_topk_ids.npy") for d in dirs])
+    if ids.shape != (c["positions"],10) or results["lossless"]["all"]["kl"] != 0:
+        raise ValueError("identity or geometry")
+    for policy, cfg in plan["policies"].items():
+        compressed = set(plan["selected"]) - set(cfg["keep"])
+        if len(compressed) != 24:
+            raise ValueError("wrong expert count")
+        size = 8*3203072 + sum(plan["records"][str(e)]["bytes"] for e in compressed)
+        if size != cfg["payload_bytes"] or not math.isclose(1-size/(32*3203072),cfg["saving"]):
+            raise ValueError("wrong payload")
+        count = np.isin(ids,list(compressed))
+        row = results[policy]
+        touched = count.any(1).sum()
+        if c[policy+"_compressed_calls"] != count.sum() or row.get(policy+"_touch",{}).get("n",0) != touched:
+            raise ValueError("incorrect coverage")
+        v = row["prompt_next"]
+        if v["n"] != (81 if key == "archive" else len(ids)-1):
+            raise ValueError("label count")
+        delta = math.expm1(v["nll_b"] - v["nll_a"])
+        kl = row["all"]["kl"]
+        gate = touched > 0 and kl <= .01 and delta <= .005 and cfg["saving"] >= .15
+        print(key,policy,int(count.sum()),int(touched),f"{delta:+.4%}",f"{kl:.7f}",row["all"]["changes"],"pass" if gate else "fail")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("keys",nargs="*",default=["sv","code","tools","archive"])
+    p.add_argument("--dumps",type=Path,default=Path(".stream-lab"))
+    p.add_argument("--archive",type=Path,default=Path.home()/".cache/inferensmotor/mistral5-ref-out")
+    args = p.parse_args()
+    folder = Path(__file__).resolve().parent
+    plan = json.loads((folder/"m5_stream_protection.json").read_bytes())
+    for key in args.keys:
+        audit(key,folder,args.dumps,args.archive,plan)

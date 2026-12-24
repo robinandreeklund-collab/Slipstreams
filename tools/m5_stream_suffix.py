@@ -38,7 +38,7 @@ def prepare(model, directory, tokens):
     return data
 
 
-def candidates(model, expert, calibration, records):
+def candidates(model, expert, calibration, records, protection):
     store = model.s
     original = store.expert(PRE, expert)
     yield "original", original
@@ -56,11 +56,15 @@ def candidates(model, expert, calibration, records):
     for name, blob in codec.encode(packed, scales, 67, expert, importance):
         if name in ("adaptive", "activation") and calibration is not None:
             records.setdefault(expert, {})[name] = dict(bytes=len(blob), sha256=hashlib.sha256(blob).hexdigest())
+        if protection is not None and name == "adaptive-all":
+            expected = protection["records"][str(expert)]
+            if len(blob) != expected["bytes"] or hashlib.sha256(blob).hexdigest() != expected["sha256"]:
+                raise ValueError("frozen protection payload mismatch")
         if name in FORMATS or name == "activation":
             yield name, codec.decode(blob, 67, expert)
 
 
-def aggregate(model, data, selected, calibration, records, formats):
+def aggregate(model, data, selected, calibration, records, formats, protection):
     # Compute each expert once per original forward call, preserving the
     # original matmul shapes, FP32 accumulation order and per-step activations.
     sums = {name: [torch.zeros_like(s[2]) for s in data] for name in formats}
@@ -71,13 +75,21 @@ def aggregate(model, data, selected, calibration, records, formats):
             visits.setdefault(e, []).append((i, rows, z[rows], w[rows, rank, None]))
     for e in sorted(visits):
         if e in selected:
-            variants = candidates(model, e, calibration, records)
+            variants = candidates(model, e, calibration, records, protection)
         else:
             variants = [("shared", model.s.expert(PRE, e))]
         for name, weights in variants:
+            destinations = list(formats) if name == "shared" else [name]
+            if protection is not None and name != "shared":
+                if name not in formats:
+                    continue
+                for policy, cfg in protection["policies"].items():
+                    source = "original" if e in cfg["keep"] else "adaptive-all"
+                    if source == name:
+                        destinations.append(policy)
             for i, rows, x, w in visits[e]:
                 v = codec.forward(model, x, weights) * w
-                for dest in formats if name == "shared" else (name,):
+                for dest in destinations:
                     sums[dest][i][rows] += v
     return sums
 
@@ -133,7 +145,7 @@ def metrics(a, b, targets, mask):
     return result
 
 
-def run(base, prompts, n, dump=None, calibration_dir=None):
+def run(base, prompts, n, dump=None, calibration_dir=None, protection=None):
     torch.set_num_threads(2)
     root = base/"mistral5-ref-out"
     release = base/"mistral5-nano-release"
@@ -168,7 +180,19 @@ def run(base, prompts, n, dump=None, calibration_dir=None):
         cal_step, = prepare(model, calibration_dir, cal_tokens)
         calibration = cal_step[2]
         formats = FORMATS + ("activation",)
-    sums = aggregate(model, data, set(selected), calibration, records, formats)
+    if protection is not None:
+        if calibration is not None or protection["selected"] != selected.tolist():
+            raise ValueError("incompatible selection")
+        if set(protection["policies"]) != {"frequency", "sensitivity"}:
+            raise ValueError("unexpected policy")
+        for seq in eval_tokens:
+            if hashlib.sha256(seq.astype("<i8").tobytes()).hexdigest() == protection["calibration_ids_sha256"]:
+                raise ValueError("calibration sequence used for evaluation")
+        for cfg in protection["policies"].values():
+            if len(set(cfg["keep"])) != 8 or not set(cfg["keep"]).issubset(selected):
+                raise ValueError("invalid protection set")
+        formats = ("original", "lossless", "adaptive-all", "frequency", "sensitivity")
+    sums = aggregate(model, data, set(selected), calibration, records, formats, protection)
     states = []
     for name in formats:
         states.append(suffix(model, data, sums[name]))
@@ -191,6 +215,12 @@ def run(base, prompts, n, dump=None, calibration_dir=None):
                   max_logit_drift=drift, selected=selected.tolist())
     masks = {"all": torch.ones(len(ids), dtype=torch.bool), "hit": torch.from_numpy(hits.any(1)),
              "prompt_next": targets >= 0, "generation": targets < 0}
+    if protection is not None:
+        counts["plan_sha256"] = hashlib.sha256(json.dumps(protection,sort_keys=True).encode()).hexdigest()
+        for policy, cfg in protection["policies"].items():
+            changed = hits & ~np.isin(ids.numpy(), cfg["keep"])
+            counts[policy+"_compressed_calls"] = int(changed.sum())
+            masks[policy+"_touch"] = torch.from_numpy(changed.any(1))
     if dump is None:
         masks.update({f"f{i}": torch.tensor(subsets)==i for i in prompts})
     else:
@@ -220,10 +250,12 @@ if __name__ == "__main__":
     ap.add_argument("--base", type=Path, default=Path.home()/".cache/inferensmotor")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--calibration", type=Path)
+    ap.add_argument("--protection", type=Path)
     ap.add_argument("--dump", type=Path, help="Fresh single-sequence reference directory with ids.txt")
     ap.add_argument("--prompts", type=int, nargs="+", choices=range(1,5), default=[1,2,3,4])
     ap.add_argument("--experts", type=int, choices=range(1,513), default=32, metavar="N")
     args = ap.parse_args()
     with torch.inference_mode():
-        report = run(args.base, args.prompts, args.experts, args.dump, args.calibration)
+        report = run(args.base, args.prompts, args.experts, args.dump, args.calibration,
+                     json.loads(args.protection.read_bytes()) if args.protection else None)
     args.out.write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")

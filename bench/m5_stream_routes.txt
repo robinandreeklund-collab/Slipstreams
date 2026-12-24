@@ -1,0 +1,28 @@
+import heapq
+
+
+def earliest_arrival(routes, origin, destination, start):
+    """Return the earliest reachable arrival time, or None."""
+    best = {origin: start}
+    queue = [(start, origin)]
+    while queue:
+        now, place = heapq.heappop(queue)
+        if now != best[place]:
+            continue
+        if place == destination:
+            return now
+        for departure, arrival, target in routes.get(place, ()):
+            if departure < now or arrival >= best.get(target, float("inf")):
+                continue
+            best[target] = arrival
+            heapq.heappush(queue, (arrival, target))
+    return None
+
+
+network = {
+    "A": [(3, 21, "C"), (5, 9, "B")],
+    "B": [(8, 11, "C"), (10, 14, "C")],
+}
+assert earliest_arrival(network, "A", "C", 0) == 14
+assert earliest_arrival(network, "A", "A", 2) == 2
+assert earliest_arrival(network, "C", "A", 7) is None

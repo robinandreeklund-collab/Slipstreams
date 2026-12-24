@@ -173,3 +173,29 @@ Generate the plan once with tools/m5_stream_protection.py --calibration
 .stream-lab/calibration --out bench/m5_stream_protection.json. Replay
 tools/m5_stream_suffix.py with --protection bench/m5_stream_protection.json,
 the same --dump selection as the control, and a fresh --out path.
+
+## Whole-expert results
+
+Both policies matched the lossless and Adaptive-all controls on all
+existing masks. The independent audit recomputes affected positions
+from the recorded routing IDs. Run python bench/check_m5_protection.py
+from the root with the archived dumps available.
+
+| Fixture | Protected by | Compressed calls | Affected positions | PPL change | Mean KL | Top-1 changes |
+|---|---|---:|---:|---:|---:|---:|
+| Swedish | Frequency | 1012 | 335/380 | +0.3317% | 0.0008443 | 5 |
+| Swedish | Sensitivity | 359 | 216/380 | +0.4174% | 0.0004545 | 4 |
+| Code | Frequency | 34 | 30/274 | -0.0402% | 0.0000996 | 2 |
+| Code | Sensitivity | 28 | 24/274 | -0.0273% | 0.0000881 | 1 |
+| Messages | Frequency | 155 | 59/221 | -0.1729% | 0.0002849 | 3 |
+| Messages | Sensitivity | 57 | 38/221 | -0.0628% | 0.0002073 | 2 |
+| Archive | Frequency | 158 | 106/229 | +0.7298% | 0.0002993 | 2 |
+| Archive | Sensitivity | 138 | 95/229 | +1.2186% | 0.0003079 | 3 |
+
+Both plans clear the two probability thresholds on the three fresh
+fixtures. Both still fail the archive perplexity gate. Keep RC3.
+The protection policies reduce exposure to compressed weights by
+different amounts. A lower average KL here does not establish a
+better codec per accessed expert. The 15.99% savings apply to the
+32 selected payloads only. Measure new Swedish and Python sequences
+(ferry and routes) against the frozen plan before further changes.
