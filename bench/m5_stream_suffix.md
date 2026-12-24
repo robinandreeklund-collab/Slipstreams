@@ -232,3 +232,29 @@ still fail the archive test. The next paired reference uses identical
 Swedish text with and without the same low-effort chat wrapper. Log
 body-only and full-prompt changes separately. The wrapper's inclusion
 can also shift the model's hidden states throughout the subsequent text.
+
+## Technical prompt under two templates
+
+Both runs use the same 74 Swedish body tokens. Plain adds only BOS.
+Chat adds the fixed settings and instruction prefix and the closing
+delimiter. Its 88 labels include 14 wrapper labels. The audit verified
+that weighted body and wrapper log losses sum to the full prompt loss.
+
+| Protection | Plain PPL change | Chat body | Chat wrapper | Whole chat |
+|---|---:|---:|---:|---:|
+| Frequency | -0.6660% | +0.1288% | +1.3253% | +0.3182% |
+| Sensitivity | +0.1801% | +0.1813% | +1.0906% | +0.3254% |
+
+Both full prompts pass. Relative changes compare each hybrid with its
+own template-matched original. Higher wrapper loss replicated on a new
+body, but the settings tokens themselves recur. Exposure also changed
+with context. Frequency used compressed experts 231 times in plain and
+78 in chat. Sensitivity used them 81 and 20 times respectively.
+The aggregate archive failure stands.
+
+The next protection plan will use the equal-weight mean of normalized
+scores from the original calibration and an independent English chat
+about seedlings. Common template tokens are intentionally shared.
+This calibrates for a known format and cannot demonstrate generalization
+to unseen template tokens. Retain the same 32 experts, eight protected,
+fixed byte accounting and all existing evaluation gates.
