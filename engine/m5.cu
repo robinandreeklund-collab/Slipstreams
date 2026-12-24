@@ -85,6 +85,7 @@
 #include "copy_draft.cuh"
 #include "periodic_draft.h"
 #include "m5_context_limit.h"
+#include "m5_expert_budget.h"
 #include "periodic_brake.h"
 #include "m5_reasoning_prices.h"
 #include "m5_kv_format.h"
@@ -2616,6 +2617,8 @@ struct Engine {
     // numbers do not depend on what is cached: a place holds the release's bytes, wherever they were read.
     double efloor_mb = getenv("ENGINE_MEMFLOOR") ? atof(getenv("ENGINE_MEMFLOOR")) : 2600;     // MB the places leave unused, all programs counted (card_mem)
     int ecap = 0, ecap_max = 1 << 30, etot = 0; double ecache_gb = -1, ereserve_gb = 2.0;      // --expert-cache-gb: -1 what the card has free, 0 none
+    bool expert_budget_auto = false;
+    uint64_t expert_budget_total = 0, expert_budget_cap = 0;
     uint8_t *ebase = nullptr; std::vector<uint8_t *> epool; std::vector<std::vector<int>> eplace; std::vector<int> eowner_l, eowner_e; std::vector<long long> eused;
     long long eclock = 0, ehit = 0, emiss = 0;
     uint8_t *eslot(int pl) const { return epool[pl / ecap] + (size_t)(pl % ecap) * eBYTES; }
@@ -2709,7 +2712,78 @@ struct Engine {
         if (pool_at() && want >= 65536 && want <= pool_left()) { T *q = (T *)pool_at(); pool_at() += want; pool_left() -= want; if (zero) CK(cudaMemset(q, 0, want)); return q; }
         return card_own<T>(n, zero);
     }
-    template <class T> T *card_own(size_t n, bool zero) { T *p; CK(cudaMalloc((void **)&p, std::max<size_t>(n, 1) * sizeof(T))); if (zero) CK(cudaMemset(p, 0, std::max<size_t>(n, 1) * sizeof(T))); return p; }
+    bool expert_budget_room(const char *phase, uint64_t extra, uint64_t margin, bool log) const {
+        if (!expert_budget_auto || !expert_budget_cap) return true;
+        const CardMem cm = card_mem();
+        const bool ok = cm.total == expert_budget_total && extra <= expert_budget_cap &&
+                        margin <= expert_budget_cap - extra &&
+                        budget_has_margin(cm.total, cm.used, expert_budget_cap, extra + margin);
+        if (log || !ok) fprintf(stderr, "m5: expert-budget-check phase=%s total=%llu used=%llu cap=%llu extra=%llu margin=%llu ok=%d\n",
+            phase, cm.total, cm.used, (unsigned long long)expert_budget_cap, (unsigned long long)extra,
+            (unsigned long long)margin, (int)ok);
+        return ok;
+    }
+    void expert_budget_check_allocation(size_t bytes) const {
+        if (!expert_budget_room("allocation", bytes, expert_budget_request_margin, false))
+            die("automatic expert budget: a late allocation would exhaust the 16 GiB margin");
+    }
+    template <class T> T *card_own(size_t n, bool zero) {
+        const size_t bytes = std::max<size_t>(n, 1) * sizeof(T);
+        expert_budget_check_allocation(bytes);
+        T *p; CK(cudaMalloc((void **)&p, bytes)); if (zero) CK(cudaMemset(p, 0, bytes)); return p;
+    }
+
+    static uint64_t expert_budget_bytes(double value, double scale, bool round_up) {
+        const long double bytes = (long double)value * scale;
+        if (!std::isfinite(value) || value < 0 || bytes >= (long double)std::numeric_limits<uint64_t>::max())
+            die("invalid automatic expert budget byte limit");
+        return (uint64_t)(round_up ? std::ceil(bytes) : std::floor(bytes));
+    }
+    int allocate_expert_budget(int used_layers) {
+        if (used_layers <= 0) die("automatic expert budget: no routed expert layers");
+        const int minimum = std::max(mEK, mE / used_layers + 1);
+        int ceiling = std::min({mE, ecap_max, expert_budget_max_per_layer});
+        const uint64_t driver_floor = expert_budget_bytes(efloor_mb, 1e6, true);
+        const uint64_t cuda_reserve = expert_budget_bytes(ereserve_gb, 1e9, true);
+        const uint64_t explicit_cap = ecache_gb > 0 ? expert_budget_bytes(ecache_gb, 1e9, false) : std::numeric_limits<uint64_t>::max();
+        for (int attempt = 0; attempt < 8 && ceiling >= minimum; ++attempt) {
+            CK(cudaDeviceSynchronize());
+            size_t free, total; CK(cudaMemGetInfo(&free, &total));
+            const CardMem before = card_mem();
+            const ExpertBudgetPlan plan = expert_budget_plan({before.total, before.used, total, free,
+                driver_floor, cuda_reserve, explicit_cap, eBYTES, used_layers, minimum, ceiling});
+            fprintf(stderr, "m5: expert-budget-plan attempt=%d total=%llu used=%llu cuda_total=%zu cuda_free=%zu cap=%llu reserve=%llu driver_available=%llu cuda_available=%llu physical_available=%llu explicit_cap=%llu available=%llu per_layer=%d slots=%d bytes=%llu\n",
+                attempt + 1, before.total, before.used, total, free, (unsigned long long)plan.limit,
+                (unsigned long long)expert_budget_late, (unsigned long long)plan.driver_available,
+                (unsigned long long)plan.cuda_available, (unsigned long long)plan.physical_available,
+                (unsigned long long)explicit_cap, (unsigned long long)plan.available, plan.per_layer,
+                plan.per_layer * used_layers, (unsigned long long)plan.cache_bytes);
+            if (!plan.telemetry_valid || !plan.per_layer) die("automatic expert budget: invalid telemetry or too little physical memory for row2");
+            uint8_t *candidate = nullptr;
+            const cudaError_t err = cudaMalloc((void **)&candidate, (size_t)plan.cache_bytes);
+            if (err == cudaErrorMemoryAllocation) {
+                (void)cudaGetLastError(); ceiling = plan.per_layer - 1;
+                fprintf(stderr, "m5: expert-budget-retry allocation failure, max_per_layer=%d\n", ceiling);
+                continue;
+            }
+            CK(err);
+            CK(cudaDeviceSynchronize());
+            const CardMem after = card_mem();
+            if (after.total != before.total || !after.used || after.used > after.total) { CK(cudaFree(candidate)); die("automatic expert budget: invalid NVML after allocation"); }
+            if (!budget_has_margin(after.total, after.used, plan.limit, expert_budget_late) ||
+                driver_floor > budget_subtract(after.total, after.used)) {
+                CK(cudaFree(candidate)); ceiling = plan.per_layer - 1;
+                fprintf(stderr, "m5: expert-budget-retry physical pressure used=%llu max_per_layer=%d\n", after.used, ceiling);
+                continue;
+            }
+            ebase = candidate; expert_budget_total = before.total; expert_budget_cap = plan.limit;
+            fprintf(stderr, "m5: expert-budget-selected per_layer=%d slots=%d bytes=%llu used_after=%llu\n",
+                plan.per_layer, plan.per_layer * used_layers, (unsigned long long)plan.cache_bytes, after.used);
+            return plan.per_layer;
+        }
+        die("automatic expert budget: could not reserve contiguous row2 cache safely");
+        return 0;
+    }
 
     void load(const std::string &dir, const std::string &release_arg, bool verify) {
 #ifdef M5_ROW2_RESIDENT
@@ -3426,7 +3500,8 @@ struct Engine {
             // unused by everybody; the graphs and buffers made later come out of that.
             const CardMem cm = card_mem(); if (cm.total) { const double f = (double)cm.total - (double)cm.used - efloor_mb * 1e6; fprintf(stderr, "m5: before the experts %.0f of the card's %.0f MiB are in use, all programs together\n", cm.used / 1048576.0, cm.total / 1048576.0); if (f < avail) avail = f; }
             if (ecache_gb > 0) avail = std::min(avail, ecache_gb * 1e9);
-            ecap = used_layers ? (int)std::min<double>(std::min(mE, ecap_max), std::floor(avail / ((double)used_layers * eBYTES))) : 0;
+            ecap = expert_budget_auto ? allocate_expert_budget(used_layers) :
+                used_layers ? (int)std::min<double>(std::min(mE, ecap_max), std::floor(avail / ((double)used_layers * eBYTES))) : 0;
             if (ecap < mEK) ecap = 0;                        // a token's own experts must fit
 #ifdef M5_ROW2_RESIDENT
             if (!ecap || ecap * used_layers <= mE)
@@ -3435,7 +3510,7 @@ struct Engine {
             if (ecap) {
                 etot = ecap * used_layers; epool.clear(); eplace.assign(layers.size(), {}); eowner_l.assign(etot, -1); eowner_e.assign(etot, -1); eused.assign(etot, -1);
                 // one block for all the places when the card gives it (place i at ebase + i * eBYTES), else a block a layer as before
-                if (cudaMalloc((void **)&ebase, (size_t)etot * eBYTES) != cudaSuccess) {
+                if ((!expert_budget_auto || !ebase) && cudaMalloc((void **)&ebase, (size_t)etot * eBYTES) != cudaSuccess) {
 #ifdef M5_ROW2_RESIDENT
                     die("row2 could not allocate one contiguous expert cache");
 #else

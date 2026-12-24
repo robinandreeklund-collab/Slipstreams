@@ -238,7 +238,9 @@ struct LongRead {
         for (const Block &B : e.blocks) for (const Lin *l : {&B.wq, &B.wk, &B.wv, &B.wgate, &B.wo, &B.iq, &B.ik, &B.f1, &B.f2, &B.gate, &B.down, &B.up}) mats += l->w != nullptr;
         also.clear(); if (mtp && e.mtp_loaded) for (const Lin *l : {&e.mlin, &e.mb.wk, &e.mb.wv, &e.mb.ik}) if (l->w) { if (l->kind != W_E4M3 && l->kind != W_BF16) { also.clear(); break; } also.push_back(l); }
         mats += (int)also.size();
-        nlots = (size_t)(mats + (int)extra.size()) * (widest / bR); CK(cudaMalloc((void **)&lots, nlots * sizeof(PTask))); feed.make(nx);
+        nlots = (size_t)(mats + (int)extra.size()) * (widest / bR);
+        e.expert_budget_check_allocation(nlots * sizeof(PTask) + (size_t)nx * mE * sizeof(ExpertAt));
+        CK(cudaMalloc((void **)&lots, nlots * sizeof(PTask))); feed.make(nx);
         void *h; CK(cudaHostAlloc(&h, (size_t)widest * nD * 2, cudaHostAllocDefault)); hemb = (uint16_t *)h; CK(cudaMemGetInfo(&f1, &all)); fixed = f0 - f1; return true;
     }
     // A small expert cache may not be able to lend scratch space for a whole

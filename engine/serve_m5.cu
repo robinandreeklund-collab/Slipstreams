@@ -559,6 +559,15 @@ struct Server5 {
     }
 
     void serve(const std::shared_ptr<Job> &job) {
+        if (!e.expert_budget_room("request", 0, m5::expert_budget_request_margin, false)) {
+            if (job->conn < 0) m5::die("automatic expert budget: insufficient GPU memory headroom");
+            Run failed; failed.job = job;
+            const std::string body = "{\"error\":{\"message\":\"Insufficient GPU memory headroom\",\"type\":\"server_error\"}}";
+            std::string out;
+            if (job->stream) { frame(out, body); out += "e\r\ndata: [DONE]\n\n\r\n0\r\n\r\n"; }
+            else { out = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: keep-alive\r\n\r\n" + body; }
+            post(failed, std::move(out), true); send(); return;
+        }
         if (!m5::context_completion_limit(ctx, job->prompt.size(), job->max_tokens)) m5::die("request does not fit the context of %d", ctx);
         Turn turn(tok, job); Run &r = turn.r;
         const Samp sp = job->sp; const bool warm = job->warm; const int C = host_head ? 0 : drawn_c(sp, warm);
@@ -1216,6 +1225,20 @@ int main(int argc, char **argv) {
         }
         sv.e.packed_mtp_kv = true;
     }
+    sv.e.expert_budget_auto = getenv("M5_EXPERT_BUDGET_AUTO") && !strcmp(getenv("M5_EXPERT_BUDGET_AUTO"), "1");
+    if (sv.e.expert_budget_auto) {
+#ifndef M5_ROW2_RESIDENT
+        fprintf(stderr, "M5_EXPERT_BUDGET_AUTO requires a row2 build\n"); return 2;
+#else
+        const char *fit = getenv("M5_PREFILL_FIT_AUTO");
+        if (!sv.spec || sv.slots != 1 || sv.ctx > 32768 || !sv.e.packed_trunk_kv || !sv.e.packed_mtp_kv ||
+            !sv.e.compact_scores || !sv.e.compact_state_snap || !sv.e.compact_history_snap ||
+            sv.e.bmax != m5::bDEF || sv.e.visual_bmax != 0 || getenv("M5_POOL") || ImageRows::enabled("m5") ||
+            (sv.long_from && (!fit || strcmp(fit, "1")))) {
+            fprintf(stderr, "M5_EXPERT_BUDGET_AUTO requires a single-slot compact row2 text server, <=32768 context, batch 128, automated long-reader fit if enabled, and no configured vision or debug pool\n"); return 2;
+        }
+#endif
+    }
     if (!sv.tok.load((std::string(argv[1]) + "/tok.bin").c_str())) { fprintf(stderr, "cannot load %s/tok.bin\n", argv[1]); return 1; }
     if (sv.tok.n_ids() != m5::nV) { fprintf(stderr, "%s/tok.bin has %d ids, the model %d\n", argv[1], sv.tok.n_ids(), m5::nV); return 1; }
     const char *periodic_env = getenv("M5_PERIODIC_DRAFT");
@@ -1248,6 +1271,11 @@ int main(int argc, char **argv) {
     sv.e.setup(sv.ctx + (sv.spec ? m5::bVR + 2 : 0)); if (sv.spec) { sv.e.scr_on = true; sv.e.screen_make(); } if (warm_g) sv.e.warm_graphs();
     if (sv.long_from) { sv.lr = std::make_unique<m5::LongRead>(sv.e); sv.lr->mtp = sv.spec; if (!sv.lr->prepare(std::min(sv.ctx, 32768))) { fprintf(stderr, "[serve] reading in wide pieces (--long-read) needs the release's formats, the experts' places in one block and in locked host memory: left off\n"); sv.lr.reset(); } else { sv.lr->warm(); fprintf(stderr, "[serve] prompts of %d tokens or more are read in wide pieces\n", sv.long_from); } }
     { const m5::CardMem c = m5::card_mem(); if (c.total) fprintf(stderr, "[serve] %.0f of the card's %.0f MiB in use after the start, all programs together\n", c.used / 1048576.0, c.total / 1048576.0); }
+    if (sv.e.expert_budget_auto) {
+        CK(cudaDeviceSynchronize());
+        if (!sv.e.expert_budget_room("ready", 0, m5::expert_budget_ready_margin, true))
+            m5::die("automatic expert budget: insufficient GPU memory headroom after warmup");
+    }
     fprintf(stderr, "m5: context emission limit uses logical token counts\n");
     fprintf(stderr, "[serve] ready in %.1f s: %d slot(s), context %d\n", ms(t0, clk::now()) / 1e3, sv.slots, sv.ctx);
     if (!script.empty()) {
