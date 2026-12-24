@@ -1229,3 +1229,12 @@ The original 192-step result remains incomplete. Cross-block discrete
 refinement preserved the exact 380-expert payload and improved calchat
 routed squared error 19.59 to 15.62, but increased calibration error from
 3222.76 to 3237.56. Rejected before evaluation.
+
+### Re-rank on actual moment-quantized records
+
+Use the normalized per-expert routed error of the fitted weights instead
+of the weights-only proxy. With 134 protected experts (two extra fit),
+the 67-only layer projects to 1,393,575,059 bytes including the 64-byte
+mask, saving 15.0245%. Passes rose from 32 to 34/39. Mean KL 0.001195,
+pooled PPL -0.0524%, worst +1.6474%, no first-token flips. This combines
+a reranking with a slight budget change; it is not a pure ranking ablation.

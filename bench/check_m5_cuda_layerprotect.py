@@ -10,10 +10,12 @@ from check_m5_cuda_gain import wide_data
 from check_m5_cuda_layerpanel import LayerStore
 
 
-def run(early=False):
+def run(early=False,moment=False):
     trace = 'cal65' if early else 'calwide'
-    layer = gpu.load("cuda_pack65" if early else "cuda_layerpack")
+    layer = gpu.load("cuda_pack65" if early else "cuda_momentpack" if moment else "cuda_layerpack")
     store = LayerStore({"records":layer["experts"]})
+    if moment:
+        store.folder = "layer67-moment-v1"
     if early:
         store.mixed_prefix = "layers.64"
         store.folder = "layer65-moment-v1"
@@ -41,11 +43,11 @@ def run(early=False):
     for e in range(512):
         scores[e] = impact[r==e].sum()
     ranked = scores.argsort(descending=True,stable=True)
-    keep = ranked[:132]
+    keep = ranked[:134 if moment else 132]
     ids = keep.tolist()
     records = {e:v for e,v in layer["experts"].items() if int(e) not in ids}
     payload = len(ids)*gpu.codec.ROW2+sum(v["bytes"] for v in records.values())+64
-    if len(records)!=380 or payload>.85*layer["row2_bytes"]:
+    if len(records)!=(378 if moment else 380) or payload>.85*layer["row2_bytes"]:
         raise ValueError("invalid byte budget")
     protected = torch.isin(r,keep)
     def loss(x):
@@ -67,8 +69,9 @@ if __name__=="__main__":
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
         early = sys.argv[2:]==["65"]
-        result = run(early)
-    tag = "protect65" if early else "layerprotect"
+        moment = sys.argv[2:]==["moment"]
+        result = run(early,moment)
+    tag = "protect65" if early else "momentprotect" if moment else "layerprotect"
     print({k:v for k,v in result.items() if k not in ("scores","keep")},flush=True)
     with Path(f"bench/m5_stream_cuda_{tag}.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
