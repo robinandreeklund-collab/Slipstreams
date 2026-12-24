@@ -1033,3 +1033,10 @@ All seven had identical visible tokens across branches. Five matched
 through EOS. The English reference reached the limit without EOS while
 mixed completed correctly in 189 steps, so English pairwise agreement
 remains unknown. Three transfer prompts still exceed the PPL threshold.
+### Rejected row gains and extended English reference
+
+The per-output W2 gain trial (one signed byte per row) reduced calibration
+SSE 3.11% but increased calchat SSE 0.82%. It did not enter prompt replay.
+A separate longer English reference run verified the expected answer at
+203 steps. Mixed had answered correctly at 189. The original 192-step
+result is unchanged. Token equality cannot be inferred from separate scores.

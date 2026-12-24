@@ -1,4 +1,4 @@
-param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate')][string]$Mode='unpack',[string[]]$Cases=@())
+param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend')][string]$Mode='unpack',[string[]]$Cases=@())
 $ErrorActionPreference='Stop'
 $bash='C:/Program Files/Git/bin/bash.exe'
 $lock='../slipstream-handoff/engine/tools/gpu-lock.sh'
@@ -9,6 +9,9 @@ if(Get-Process nvcc,cl,serve-q4,serve-m5,serve -ErrorAction SilentlyContinue){th
 $minutes=[Math]::Max(1,$Cases.Count)
 if($Mode -eq 'answers'){$minutes*=10}
 if($Mode -eq 'ablate'){$minutes=6}
+if($Mode -eq 'gain'){$minutes=3}
+if($Mode -eq 'gainpanel'){$minutes=39}
+if($Mode -eq 'extend'){$minutes=30}
 & $bash $lock take $id "M5 CUDA $Mode correctness, up to $minutes min estimated"
 if($LASTEXITCODE){throw 'GPU lock'}
 try {

@@ -1,0 +1,48 @@
+"""Audit gain byte cost, calibration controls, and local cache before replay."""
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+from check_m5_mixed import load
+
+
+def audit(row, manifest):
+    digest = hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()
+    if row["manifest_sha256"]!=digest or digest!=load("cuda_direct")["manifest_sha256"]:
+        raise ValueError("unpaired calibration")
+    order = sorted(map(int,manifest["records"]))
+    if row["order"]!=order or len(order)!=24 or row["scale"]!=1024:
+        raise ValueError("gain layout")
+    size = manifest["payload"]["mixed"]+len(order)*768
+    if row["payload_bytes"]!=size or size>32*3203072*.85:
+        raise ValueError("gain budget")
+    if set(row["errors"])!={"calibration","calchat"}:
+        raise ValueError("missing calibration trace")
+    changes = {}
+    for key,err in row["errors"].items():
+        a,b = err["mixed"],err["gain"]
+        if not (math.isfinite(a) and math.isfinite(b) and a>0 and b>=0):
+            raise ValueError("invalid calibration error")
+        changes[key] = b/a-1
+    passed = all(e["gain"]<e["mixed"] for e in row["errors"].values())
+    if row["passed"] is not passed or not re.fullmatch("[0-9a-f]{64}",row["gain_sha256"]):
+        raise ValueError("invalid gain verdict")
+    return changes
+
+
+def read(row):
+    blob = Path(".stream-lab",row["gain_sha256"]+".gain").read_bytes()
+    if len(blob)!=24*768 or hashlib.sha256(blob).hexdigest()!=row["gain_sha256"]:
+        raise ValueError("gain cache drift")
+    return blob
+
+
+if __name__=="__main__":
+    row = load("cuda_gain")
+    print(audit(row,load("mixed_calibration")))
+    if row["passed"]:
+        read(row)
+    else:
+        print("rejected, no replay")
+        raise SystemExit(3)
