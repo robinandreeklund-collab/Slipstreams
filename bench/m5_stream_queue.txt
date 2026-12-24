@@ -1,0 +1,1 @@
+Förklara varför två samtidiga läsare av en kö ibland kan få samma meddelande när kvittensen fördröjs. Visa ett kort exempel i Python där mottagaren behandlar varje meddelande högst en gång under processens livstid. Beskriv också vad som händer om processen startas om.

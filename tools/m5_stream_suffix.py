@@ -145,7 +145,46 @@ def metrics(a, b, targets, mask):
     return result
 
 
-def run(base, prompts, n, dump=None, calibration_dir=None, protection=None):
+def label_groups(sequences):
+    """Count repeated (prefix, target) pairs, excluding any generated tail."""
+    from collections import Counter
+    labels = [tuple(seq[:end]) for seq in sequences for end in range(2, len(seq)+1)]
+    counts = Counter(labels)
+    return torch.tensor([counts[k] for k in labels], dtype=torch.float64)
+
+
+def label_diagnostics(a, b, targets, subsets, sequences):
+    valid = targets >= 0
+    pos = torch.where(valid)[0]
+    count = label_groups(sequences)
+    if len(pos) != len(count) or not len(pos):
+        raise ValueError("invalid label coverage")
+    prompt = torch.tensor(subsets)[valid]
+    def nll(logits):
+        parts = []
+        for ix in pos.split(32):
+            logp = torch.log_softmax(logits[ix].double(), dim=1)
+            parts.append(-logp.gather(1, targets[ix, None]).flatten())
+        return torch.cat(parts)
+    delta = nll(b)-nll(a)
+    def summary(weights):
+        mass = weights.double().sum()
+        change = (delta*weights).sum()/mass
+        return dict(n=round(float(mass)), delta_nll=float(change), ppl_pct=float(change.expm1()*100))
+    groups = {"all": count>0, "repeated": count>1, "unique": count==1, "deduplicated": 1/count}
+    groups.update({f"prompt_{int(k)}":prompt==k for k in prompt.unique()})
+    # Explicit low-effort settings and instruction delimiters of the frozen fixtures.
+    prefix = [1,36,3745,69242,1322,7435,1719,1449,1557,1418,2358,23665,37,3]
+    body = []
+    for seq in sequences:
+        wrapped = list(seq[:len(prefix)]) == prefix and seq[-1] == 4
+        body.extend([not wrapped or len(prefix) <= t < len(seq)-1 for t in range(1,len(seq))])
+    groups["body"] = torch.tensor(body)
+    groups["wrapper"] = ~groups["body"]
+    return {k:summary(v) for k,v in groups.items() if v.any()}
+
+
+def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diagnostics=False):
     torch.set_num_threads(2)
     root = base/"mistral5-ref-out"
     release = base/"mistral5-nano-release"
@@ -242,13 +281,18 @@ def run(base, prompts, n, dump=None, calibration_dir=None, protection=None):
             raise ValueError("unequal record sizes")
         counts["calibration_ids_sha256"] = hashlib.sha256(cal_tokens.astype("<i8").tobytes()).hexdigest()
         counts["records"] = records
-    return dict(control=counts, results=results)
+    report = dict(control=counts, results=results)
+    if diagnostics:
+        report["labels"] = {name:label_diagnostics(a, b, targets, subsets, eval_tokens)
+                            for name,b in zip(formats[1:], others, strict=True)}
+    return report
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--base", type=Path, default=Path.home()/".cache/inferensmotor")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--diagnostics", action="store_true")
     ap.add_argument("--calibration", type=Path)
     ap.add_argument("--protection", type=Path)
     ap.add_argument("--dump", type=Path, help="Fresh single-sequence reference directory with ids.txt")
@@ -257,5 +301,5 @@ if __name__ == "__main__":
     args = ap.parse_args()
     with torch.inference_mode():
         report = run(args.base, args.prompts, args.experts, args.dump, args.calibration,
-                     json.loads(args.protection.read_bytes()) if args.protection else None)
+                     json.loads(args.protection.read_bytes()) if args.protection else None, args.diagnostics)
     args.out.write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")

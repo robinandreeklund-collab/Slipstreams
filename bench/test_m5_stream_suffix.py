@@ -7,7 +7,7 @@ import unittest
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from m5_stream_suffix import metrics
+from m5_stream_suffix import metrics, label_diagnostics
 
 
 class SuffixTests(unittest.TestCase):
@@ -19,6 +19,19 @@ class SuffixTests(unittest.TestCase):
         self.assertAlmostEqual(r["nll_a"], -math.log(.2))
         self.assertAlmostEqual(r["nll_b"], -math.log(.6))
         self.assertEqual((r["changes"], r["n"]), (1, 1))
+
+    def test_repeated_prefix_and_generated_exclusion(self):
+        a = torch.zeros(7, 3)
+        b = a.clone()
+        b[[0,4], 1] = -1
+        b[3, 0] = 100
+        d = label_diagnostics(a,b,torch.tensor([1,2,-1,-1,1,0,-1]),
+                              [1,1,1,1,2,2,2], [[0,1,2],[0,1,0]])
+        self.assertEqual(d["repeated"]["n"],2)
+        self.assertEqual(d["unique"]["n"],2)
+        self.assertEqual(d["deduplicated"]["n"],3)
+        self.assertAlmostEqual(d["deduplicated"]["delta_nll"],d["all"]["delta_nll"]*2/3)
+        self.assertEqual(d["body"], d["all"])
 
     def test_control(self):
         a = torch.tensor([[1000., -1000.], [1., 1.]])

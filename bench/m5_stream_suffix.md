@@ -199,3 +199,36 @@ different amounts. A lower average KL here does not establish a
 better codec per accessed expert. The 15.99% savings apply to the
 32 selected payloads only. Measure new Swedish and Python sequences
 (ferry and routes) against the frozen plan before further changes.
+
+## Independent replication and archive diagnostics
+
+The protection plan was frozen before writing these two documents.
+All identity and coverage checks passed. Both policies cleared both
+numerical thresholds on both new texts. The Python fixture executed
+its own assertions before tokenization. No generated code was tested.
+
+| Fixture | Protected by | Compressed calls | Affected positions | PPL change | Mean KL | Top-1 changes |
+|---|---|---:|---:|---:|---:|---:|
+| Ferry | Frequency | 888 | 275/294 | +0.0437% | 0.0008574 | 12 |
+| Ferry | Sensitivity | 267 | 183/294 | +0.1602% | 0.0004534 | 6 |
+| Routes | Frequency | 83 | 74/247 | -0.0601% | 0.0001376 | 2 |
+| Routes | Sensitivity | 96 | 72/247 | +0.0511% | 0.0001308 | 2 |
+
+The archive replay with --diagnostics reproduced all prior report fields
+exactly. The files f1, f2 and f3 share 13 scored chat header tokens.
+Together they account for 39 of 81 labels. The remaining 42 labels
+include three closing instruction delimiters with distinct contexts.
+Deduplication assigns each occurrence a weight of one divided by the
+number of identical context/target pairs. Generated positions have no
+label weight. See m5_stream_archive_labels.json.
+
+| Protection | All 81 | Repeated 39 | Unique 42 | Deduplicated 55 |
+|---|---:|---:|---:|---:|
+| Frequency | +0.7298% | +1.7365% | -0.1961% | +0.2574% |
+| Sensitivity | +1.2186% | +1.8113% | +0.6712% | +0.9395% |
+
+These exploratory splits do not replace the original gate. Both policies
+still fail the archive test. The next paired reference uses identical
+Swedish text with and without the same low-effort chat wrapper. Log
+body-only and full-prompt changes separately. The wrapper's inclusion
+can also shift the model's hidden states throughout the subsequent text.
