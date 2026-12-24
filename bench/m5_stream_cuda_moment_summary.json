@@ -1,0 +1,34 @@
+{
+  "completed": 39,
+  "pending": [],
+  "active": 472,
+  "calls": 48940,
+  "compressed_active": 341,
+  "compressed_calls": 15897,
+  "overall": {
+    "positions": 4894,
+    "mean_kl": 0.001242056684631623,
+    "pooled_ppl_pct": -0.054905484031796535,
+    "failed": [
+      "breadth_es",
+      "breadth_ja",
+      "breadth_ar",
+      "transfer_sv",
+      "fare_fr",
+      "dispatch_en",
+      "dispatch_ar"
+    ],
+    "next_changed": [],
+    "worst_ppl_pct": 1.294585412428845
+  },
+  "over_kl": [],
+  "over_ppl": [
+    "breadth_es",
+    "breadth_ja",
+    "breadth_ar",
+    "transfer_sv",
+    "fare_fr",
+    "dispatch_en",
+    "dispatch_ar"
+  ]
+}

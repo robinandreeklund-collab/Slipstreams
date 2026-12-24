@@ -1143,3 +1143,19 @@ loop generated and verified all 512 records in 32.98 seconds. All
 bitwise. The calibration input pass precedes the timed loop. The
 protected panel uses only 380 of these records, with the remaining
 132 served from the original weights.
+
+### Sublayer 67, activation-aware calibration and host traffic
+
+With the same 132 protected experts and the 380 remaining records fitted
+using calibration activations, 32/39 paired CUDA probes pass (19/39 before).
+Mean KL 0.001242, pooled PPL -0.055%, no first-token flips. Seven individual
+PPL regressions exceed 0.5%, worst +1.295%, including a Swedish transfer
+failure. See m5_stream_cuda_moment_summary.json. Reject for full packing.
+
+RTX 5090, 12 rotating trials on the same 843 calibration positions,
+1,582 cold transfers with the 132 protected experts assumed resident.
+Pinned preframed host data to GPU, medians per input position including
+empty positions: copy alone 110.60 -> 90.80 us, copy plus two independent
+projections 178.17 -> 161.22 us (-9.51%). Single stream, no cache management,
+host unpack, protected computation, nonlinearity or overlap. This is a
+cold-path microbenchmark only. Keep MXFP4 resident as the control.

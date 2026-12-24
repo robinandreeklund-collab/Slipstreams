@@ -56,12 +56,12 @@ def predict(model, hybrid, tail, head):
     return int(logits.argmax()),routes
 
 
-def run(key, store, head, gain=None):
+def run(key, store, head, gain=None, panel_tag="panel"):
     transfer = key.startswith("transfer_")
     if transfer:
         ids,digest = gpu.fixture(key)
         if gain is None:
-            panel = gpu.load("cuda_panel_"+key)
+            panel = gpu.load("cuda_"+panel_tag+"_"+key)
         else:
             panel = gpu.load("cuda_groupgainpanel_"+key)
             if panel["gain_sha256"]!=gain["gain_sha256"]:
