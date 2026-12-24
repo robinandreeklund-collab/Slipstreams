@@ -2618,7 +2618,7 @@ struct Engine {
     double efloor_mb = getenv("ENGINE_MEMFLOOR") ? atof(getenv("ENGINE_MEMFLOOR")) : 2600;     // MB the places leave unused, all programs counted (card_mem)
     int ecap = 0, ecap_max = 1 << 30, etot = 0; double ecache_gb = -1, ereserve_gb = 2.0;      // --expert-cache-gb: -1 what the card has free, 0 none
     bool expert_budget_auto = false;
-    uint64_t expert_budget_total = 0, expert_budget_cap = 0;
+    uint64_t expert_budget_total = 0, expert_budget_cap = 0, expert_budget_committed = 0;
     uint8_t *ebase = nullptr; std::vector<uint8_t *> epool; std::vector<std::vector<int>> eplace; std::vector<int> eowner_l, eowner_e; std::vector<long long> eused;
     long long eclock = 0, ehit = 0, emiss = 0;
     uint8_t *eslot(int pl) const { return epool[pl / ecap] + (size_t)(pl % ecap) * eBYTES; }
@@ -2767,16 +2767,36 @@ struct Engine {
                 continue;
             }
             CK(err);
-            CK(cudaDeviceSynchronize());
-            const CardMem after = card_mem();
-            if (after.total != before.total || !after.used || after.used > after.total) { CK(cudaFree(candidate)); die("automatic expert budget: invalid NVML after allocation"); }
-            if (!budget_has_margin(after.total, after.used, plan.limit, expert_budget_late) ||
-                driver_floor > budget_subtract(after.total, after.used)) {
-                CK(cudaFree(candidate)); ceiling = plan.per_layer - 1;
-                fprintf(stderr, "m5: expert-budget-retry physical pressure used=%llu max_per_layer=%d\n", after.used, ceiling);
+            // cudaMalloc alone may not be reflected in WDDM/NVML residency.
+            // Touch even the cache slots that the expert-use seed will not fill.
+            const cudaError_t touch = cudaMemset(candidate, 0, (size_t)plan.cache_bytes);
+            if (touch == cudaErrorMemoryAllocation) {
+                (void)cudaGetLastError(); CK(cudaFree(candidate)); ceiling = plan.per_layer - 1;
+                fprintf(stderr, "m5: expert-budget-retry allocation failure, max_per_layer=%d\n", ceiling);
                 continue;
             }
-            ebase = candidate; expert_budget_total = before.total; expert_budget_cap = plan.limit;
+            CK(touch); CK(cudaDeviceSynchronize());
+            const uint64_t predicted = before.used + plan.cache_bytes;
+            CardMem after;
+            // The driver can report the previous occupancy for a short time.
+            // Charge the full allocation even if background memory fell.
+            int waits = 0;
+            for (;;) {
+                after = card_mem();
+                if (after.total != before.total || !after.used || after.used > after.total) { CK(cudaFree(candidate)); die("automatic expert budget: invalid NVML after allocation"); }
+                if (after.used >= predicted || waits == 5) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(50)); ++waits;
+            }
+            const uint64_t charged = std::max<uint64_t>(predicted, after.used);
+            fprintf(stderr, "m5: expert-budget-resident-probe predicted=%llu observed=%llu charged=%llu wait_ms=%d\n",
+                    (unsigned long long)predicted, after.used, (unsigned long long)charged, 50 * waits);
+            if (!budget_has_margin(after.total, charged, plan.limit, expert_budget_late) ||
+                driver_floor > budget_subtract(after.total, charged)) {
+                CK(cudaFree(candidate)); ceiling = plan.per_layer - 1;
+                fprintf(stderr, "m5: expert-budget-retry physical pressure used=%llu max_per_layer=%d\n", (unsigned long long)charged, ceiling);
+                continue;
+            }
+            ebase = candidate; expert_budget_total = before.total; expert_budget_cap = plan.limit; expert_budget_committed = charged;
             fprintf(stderr, "m5: expert-budget-selected per_layer=%d slots=%d bytes=%llu used_after=%llu\n",
                 plan.per_layer, plan.per_layer * used_layers, (unsigned long long)plan.cache_bytes, after.used);
             return plan.per_layer;
@@ -3614,6 +3634,17 @@ struct Engine {
             if (n) fprintf(stderr, "m5: %lld experts put on the card from the record of use\n", n);
         }
         places_to_card();
+        if (expert_budget_auto) {
+            CK(cudaDeviceSynchronize());
+            const CardMem cm = card_mem();
+            const uint64_t charged = std::max<uint64_t>(expert_budget_committed, cm.used);
+            const bool ok = cm.total == expert_budget_total && cm.used > 0 && cm.used <= cm.total &&
+                            budget_has_margin(cm.total, charged, expert_budget_cap, expert_budget_resident_margin);
+            fprintf(stderr, "m5: expert-budget-resident total=%llu used=%llu charged=%llu cap=%llu margin=%llu ok=%d\n",
+                    cm.total, cm.used, (unsigned long long)charged, (unsigned long long)expert_budget_cap,
+                    (unsigned long long)expert_budget_resident_margin, (int)ok);
+            if (!ok) die("automatic expert budget: insufficient physical memory after filling the cache");
+        }
     }
 
     // ---- the forward pass

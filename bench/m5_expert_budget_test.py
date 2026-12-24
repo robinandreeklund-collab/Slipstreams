@@ -27,6 +27,7 @@ C = constants()
 MIB = C['expert_budget_mib']
 LIMIT = C['expert_budget_limit']
 RESERVE = C['expert_budget_late']
+RESIDENT_MARGIN = C['expert_budget_resident_margin']
 READY_MARGIN = C['expert_budget_ready_margin']
 REQUEST_MARGIN = C['expert_budget_request_margin']
 MAX_LAYER = C['expert_budget_max_per_layer']
@@ -65,7 +66,33 @@ def has_margin(total, used, limit, margin):
     return total > 0 and used > 0 and 0 < limit <= total and used <= limit and margin <= limit-used
 
 
+def warm_rows(context,long_from,slots,normal_floor=1024,group=8):
+    if long_from<=0 or context<=long_from or slots<=normal_floor or group<=0:
+        return 0
+    return min(context-1,1024)//group*group
+
+
+def physical_default_floor():
+    i=Input(total=16376*MIB,used=7942*MIB,cuda_total=16376*MIB,cuda_free=(16376-7942)*MIB,driver_floor=2600*10**6)
+    per=plan(i)
+    assert per==67 and per*29==1943
+    assert i.total-i.used-i.driver_floor < min(i.total-i.used-RESERVE,i.cuda_free-i.cuda_reserve)
+    predicted=i.used+per*GROUP
+    assert has_margin(i.total,max(predicted,i.used),i.total,RESERVE)
+    assert not has_margin(i.total,max(predicted,i.total-RESERVE+1),i.total,RESERVE)
+    assert has_margin(i.total,i.total-RESIDENT_MARGIN,i.total,RESIDENT_MARGIN)
+    assert not has_margin(i.total,i.total-RESIDENT_MARGIN+1,i.total,RESIDENT_MARGIN)
+    used=i.total-i.driver_floor-67*GROUP
+    assert plan(replace(i,used=used))==67 and plan(replace(i,used=used+1))==66
+    assert all(warm_rows(32768,384,slots)==0 for slots in (522,896,1024))
+    assert all(warm_rows(32768,384,slots)==1024 for slots in (1025,1943,2349))
+    for context,long_from,expected in ((512,384,504),(256,384,0),(16,8,8),(16,16,0),(32768,0,0)):
+        assert warm_rows(context,long_from,1943)==expected
+    print(f'physical 16 GiB counterfactual: {per*29} slots, {per*GROUP/MIB:.4f} MiB, driver floor binds; normal warm floor cases passed')
+
+
 def main():
+    physical_default_floor()
     assert (MIB, LIMIT, RESERVE, READY_MARGIN, REQUEST_MARGIN, MAX_LAYER) == (1 << 20, 16 << 30, 1200 << 20, 384 << 20, 256 << 20, 81)
     base = Input()
     assert plan(base) == plan(replace(base, used=7944*MIB)) == 81

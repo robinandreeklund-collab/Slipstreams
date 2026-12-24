@@ -1,6 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <cerrno>
+#include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <limits>
 
@@ -10,6 +13,8 @@ constexpr uint64_t expert_budget_limit = 16ull * 1024 * expert_budget_mib;
 // 16-GiB row2, compact checkpoint and text-only warm/late allocations.
 // Measured peak growth after the cache is 719 MiB; reserve a further 481 MiB.
 constexpr uint64_t expert_budget_late = 1200ull * expert_budget_mib;
+// Cache metadata can consume 48 MiB before the graph and prefill warmup.
+constexpr uint64_t expert_budget_resident_margin = 1152ull * expert_budget_mib;
 constexpr uint64_t expert_budget_ready_margin = 384ull * expert_budget_mib;
 constexpr uint64_t expert_budget_request_margin = 256ull * expert_budget_mib;
 constexpr int expert_budget_max_per_layer = 81;
@@ -27,6 +32,24 @@ struct ExpertBudgetPlan {
     uint64_t cache_bytes = 0;
     int per_layer = 0;
 };
+
+// Only auto mode uses strict parsing of the existing decimal MB floor.
+inline bool parse_expert_budget_floor(const char *text, double &floor) {
+    if (!text) return true; // preserve the configured default
+    char *end = nullptr;
+    errno = 0;
+    const double value = std::strtod(text, &end);
+    if (end == text || *end || errno == ERANGE || !std::isfinite(value) || value < 0) return false;
+    floor = value;
+    return true;
+}
+
+// Warm the normal two-layer reserve. If there is no eligible HTTP prompt
+// or no normal loan capacity, remain on the already warmed token path.
+inline constexpr int expert_budget_warm_rows(int context, int long_from, int slots, int normal_floor, int group) {
+    if (long_from <= 0 || context <= long_from || slots <= normal_floor || group <= 0) return 0;
+    return std::min(context - 1, 1024) / group * group;
+}
 
 inline constexpr uint64_t budget_subtract(uint64_t a, uint64_t b) {
     return a >= b ? a - b : 0;

@@ -45,6 +45,37 @@ int main() {
         ++cfg.driver_used;
         assert(expert_budget_plan(cfg).per_layer == (n > 18 ? n - 1 : 0));
     }
+    // Physical ~16 GiB device: default 2600 decimal MB driver floor is
+    // stricter than the virtual 16 GiB budget on a 32 GiB device.
+    cfg = {16376 * M, 7942 * M, 16376 * M, (16376 - 7942) * M,
+           2600000000ull, 2000000000ull, max64, slot, 29, 18, 81};
+    const auto physical = expert_budget_plan(cfg);
+    assert(physical.limit == 16376 * M && physical.per_layer == 67 && physical.cache_bytes == 1943 * slot);
+    assert(physical.available == physical.driver_available);
+    // NVML may initially still report the pre-allocation occupancy. Charge
+    // the entire reserved slab even when the immediate sample lags or falls.
+    const uint64_t predicted = cfg.driver_used + physical.cache_bytes;
+    assert(budget_has_margin(cfg.driver_total, std::max(predicted, cfg.driver_used), physical.limit, expert_budget_late));
+    assert(!budget_has_margin(cfg.driver_total, std::max(predicted, physical.limit - expert_budget_late + 1), physical.limit, expert_budget_late));
+    assert(budget_has_margin(cfg.driver_total, physical.limit - expert_budget_resident_margin, physical.limit, expert_budget_resident_margin));
+    assert(!budget_has_margin(cfg.driver_total, physical.limit - expert_budget_resident_margin + 1, physical.limit, expert_budget_resident_margin));
+    cfg.driver_used = cfg.driver_total - cfg.driver_floor - 67 * group;
+    assert(expert_budget_plan(cfg).per_layer == 67);
+    ++cfg.driver_used;
+    assert(expert_budget_plan(cfg).per_layer == 66);
+    for (int slots : {522, 896, 1024}) assert(expert_budget_warm_rows(32768, 384, slots, 1024, 8) == 0);
+    for (int slots : {1025, 1943, 2349}) assert(expert_budget_warm_rows(32768, 384, slots, 1024, 8) == 1024);
+    assert(expert_budget_warm_rows(512, 384, 1943, 1024, 8) == 504);
+    assert(expert_budget_warm_rows(256, 384, 1943, 1024, 8) == 0);
+    assert(expert_budget_warm_rows(16, 8, 1943, 1024, 8) == 8);
+    assert(expert_budget_warm_rows(16, 16, 1943, 1024, 8) == 0);
+    assert(expert_budget_warm_rows(32768, 0, 1943, 1024, 8) == 0);
+    double floor = 2600;
+    assert(parse_expert_budget_floor(nullptr, floor) && floor == 2600);
+    assert(parse_expert_budget_floor("0", floor) && floor == 0);
+    assert(parse_expert_budget_floor("2600", floor) && floor == 2600);
+    for (const char *bad : {"", "garbage", "2600oops", "-1", "inf", "nan", "1e9999"})
+        assert(!parse_expert_budget_floor(bad, floor) && floor == 2600);
     cfg = input(7939 * M);
     cfg.max_per_layer = 68;
     assert(expert_budget_plan(cfg).per_layer == 68);

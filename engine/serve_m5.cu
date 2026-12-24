@@ -401,7 +401,7 @@ struct Server5 {
         unsigned long long n = 0;
         if (start) {
             ++trace_sequence;
-            if (!trace_buffer) CK(cudaMalloc((void **)&trace_buffer, cap * sizeof(int)));
+            if (!trace_buffer) trace_buffer = e.card_own<int>((size_t)cap, false);
             CK(cudaMemcpyToSymbol(m5::g_rrec_cap, &cap, sizeof cap));
             CK(cudaMemcpyToSymbol(m5::g_rrec_n, &n, sizeof n));
             CK(cudaMemcpyToSymbol(m5::g_rrec, &trace_buffer, sizeof trace_buffer));
@@ -1231,11 +1231,14 @@ int main(int argc, char **argv) {
         fprintf(stderr, "M5_EXPERT_BUDGET_AUTO requires a row2 build\n"); return 2;
 #else
         const char *fit = getenv("M5_PREFILL_FIT_AUTO");
-        if (!sv.spec || sv.slots != 1 || sv.ctx > 32768 || !sv.e.packed_trunk_kv || !sv.e.packed_mtp_kv ||
+        if (!m5::parse_expert_budget_floor(getenv("ENGINE_MEMFLOOR"), sv.e.efloor_mb)) {
+            fprintf(stderr, "M5_EXPERT_BUDGET_AUTO requires a finite nonnegative ENGINE_MEMFLOOR in decimal MB\n"); return 2;
+        }
+        if (!warm_g || !sv.e.graphs || !sv.spec || sv.slots != 1 || sv.ctx > 32768 || !sv.e.packed_trunk_kv || !sv.e.packed_mtp_kv ||
             !sv.e.compact_scores || !sv.e.compact_state_snap || !sv.e.compact_history_snap ||
             sv.e.bmax != m5::bDEF || sv.e.visual_bmax != 0 || getenv("M5_POOL") || ImageRows::enabled("m5") ||
             (sv.long_from && (!fit || strcmp(fit, "1")))) {
-            fprintf(stderr, "M5_EXPERT_BUDGET_AUTO requires a single-slot compact row2 text server, <=32768 context, batch 128, automated long-reader fit if enabled, and no configured vision or debug pool\n"); return 2;
+            fprintf(stderr, "M5_EXPERT_BUDGET_AUTO requires warm graphs, single-slot compact row2 text serving, <=32768 context, batch 128, automated long-reader fit if enabled, and no configured vision or debug pool\n"); return 2;
         }
 #endif
     }
@@ -1269,7 +1272,42 @@ int main(int argc, char **argv) {
     if (sv.slots == 2) sv.prepare_slots();
     if (sv.repeat_cache.enabled) sv.repeat_cache.prepare(sv.e, sv.ctx);
     sv.e.setup(sv.ctx + (sv.spec ? m5::bVR + 2 : 0)); if (sv.spec) { sv.e.scr_on = true; sv.e.screen_make(); } if (warm_g) sv.e.warm_graphs();
-    if (sv.long_from) { sv.lr = std::make_unique<m5::LongRead>(sv.e); sv.lr->mtp = sv.spec; if (!sv.lr->prepare(std::min(sv.ctx, 32768))) { fprintf(stderr, "[serve] reading in wide pieces (--long-read) needs the release's formats, the experts' places in one block and in locked host memory: left off\n"); sv.lr.reset(); } else { sv.lr->warm(); fprintf(stderr, "[serve] prompts of %d tokens or more are read in wide pieces\n", sv.long_from); } }
+    int warm_rows = 1024;
+    if (sv.e.expert_budget_auto) {
+        if (!sv.e.ncap) m5::die("automatic expert budget: no token graphs captured during warmup");
+        fprintf(stderr, "m5: expert-budget-warm graphs=%lld\n", (long long)sv.e.ncap);
+        warm_rows = m5::expert_budget_warm_rows(sv.ctx, sv.long_from, sv.e.etot, m5::loan_floor(false), m5::pG);
+        if (!warm_rows) {
+            const char *reason = !sv.long_from ? "configured-off" : sv.ctx <= sv.long_from ? "short-context" : "loan-floor";
+            fprintf(stderr, "m5: expert-budget-long-reader enabled=0 reason=%s slots=%d floor=%d rows=0\n", reason, sv.e.etot, m5::loan_floor(false));
+            sv.long_from = 0;
+        }
+    }
+    if (sv.long_from) {
+        sv.lr = std::make_unique<m5::LongRead>(sv.e); sv.lr->mtp = sv.spec;
+        if (!sv.lr->prepare(std::min(sv.ctx, 32768))) {
+            fprintf(stderr, "[serve] reading in wide pieces (--long-read) needs the release's formats, the experts' places in one block and in locked host memory: left off\n");
+            sv.lr.reset();
+            if (sv.e.expert_budget_auto) {
+                fprintf(stderr, "m5: expert-budget-long-reader enabled=0 reason=format slots=%d floor=%d rows=%d\n", sv.e.etot, m5::loan_floor(false), warm_rows);
+                sv.long_from = 0;
+            }
+        } else {
+            const int original_slots = sv.e.etot;
+            const bool warmed = sv.lr->warm(warm_rows);
+            if (sv.e.expert_budget_auto && (sv.e.etot != original_slots || sv.e.pt.etot != original_slots || sv.lr->loan.n || sv.lr->restore_slots))
+                m5::die("automatic expert budget: warmup failed to restore resident cache");
+            if (sv.e.expert_budget_auto && !warmed) {
+                // No live loan is left; release the prepared task table,
+                // joined matrices and feeder before taking the token path.
+                CK(cudaDeviceSynchronize()); sv.lr->destroy(); sv.lr.reset(); sv.long_from = 0;
+                fprintf(stderr, "m5: expert-budget-long-reader enabled=0 reason=no-warm-fit slots=%d floor=%d rows=%d\n", sv.e.etot, m5::loan_floor(false), warm_rows);
+            } else {
+                if (sv.e.expert_budget_auto) fprintf(stderr, "m5: expert-budget-long-reader enabled=1 reason=warm-fit slots=%d floor=%d rows=%d\n", sv.e.etot, m5::loan_floor(false), warm_rows);
+                fprintf(stderr, "[serve] prompts of %d tokens or more are read in wide pieces\n", sv.long_from);
+            }
+        }
+    }
     { const m5::CardMem c = m5::card_mem(); if (c.total) fprintf(stderr, "[serve] %.0f of the card's %.0f MiB in use after the start, all programs together\n", c.used / 1048576.0, c.total / 1048576.0); }
     if (sv.e.expert_budget_auto) {
         CK(cudaDeviceSynchronize());
