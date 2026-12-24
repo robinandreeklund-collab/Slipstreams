@@ -909,3 +909,14 @@ request for booking 409 on both paths. No tool was executed. Four
 compressed experts were active. The first difference was at index 98
 and the reference and sweep runs finished in 111 and 112 greedy steps.
 The visible JSON tokens matched exactly.
+
+### Mixed reader on real data
+
+bench/check_m5_mixed_view.py uses the first non-protected expert in
+the frozen sample (316) and calibration inputs only. It reproduced
+the sweep digest, restored 11,776 blocks and read all 196,608 blocks
+in a seeded random permutation. All 6,291,456 float32 bit patterns
+matched the dense CPU decode of the same mixed record. The reference
+here is the mixed decoder. The result establishes no accuracy or
+throughput improvement. Compare the record digest against the later
+full sample calibration before reusing the result.
