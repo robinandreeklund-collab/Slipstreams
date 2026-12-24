@@ -1,0 +1,17 @@
+{
+  "layer": 67,
+  "records": 512,
+  "bytes": 1389431296,
+  "header_index": 8256,
+  "payload": {
+    "0": 482343379,
+    "3": 477057681,
+    "4": 430005789
+  },
+  "padding": 16191,
+  "sha256": "025652ada157f7289476543bc10027c4a7481e5ec3e9c21d61de4db9f512b8f4",
+  "plan": "639052bf49e944b65692f88237a05736c575c0694a2b4a15687924dd9e71091a",
+  "device": "NVIDIA GeForce RTX 5090",
+  "saved_pct": 15.277177659446927,
+  "passed_budget": true
+}

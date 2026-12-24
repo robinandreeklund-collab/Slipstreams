@@ -1,0 +1,26 @@
+{
+  "completed": 39,
+  "pending": [],
+  "keep": 152,
+  "mixed_calls": 10710,
+  "narrow_calls": 2789,
+  "bytes": 1393930542,
+  "saved_pct": 15.00282885168519,
+  "overall": {
+    "positions": 4894,
+    "mean_kl": 0.001128916851378537,
+    "pooled_ppl_pct": -0.1217729815101309,
+    "failed": [
+      "breadth_es",
+      "breadth_ar",
+      "transfer_sv",
+      "fare_de",
+      "fare_zh",
+      "dispatch_en",
+      "dispatch_fr",
+      "dispatch_ar"
+    ],
+    "next_changed": [],
+    "worst_ppl_pct": 1.3972245459051351
+  }
+}

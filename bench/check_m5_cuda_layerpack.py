@@ -41,7 +41,7 @@ def adaptive(codes,levels):
     return books,sel,q
 
 
-def encode(store,e,fit=None,layer=67):
+def encode(store,e,fit=None,layer=67,refine=None,narrow=False):
     names = [f"layers.{layer-1}.experts.{e}.w{k}.weight" for k in (1,2)]
     parts = [torch.cat([gpu.upload(store.raw(name+s)[0]).flatten() for name in names])
              for s in ("","_scale")]
@@ -56,7 +56,11 @@ def encode(store,e,fit=None,layer=67):
     if fit is None:
         loss = ((original-decoded)*factors).square().sum(1)
     mask = torch.ones(len(codes),dtype=torch.bool)
-    mask[loss.argsort(descending=True,stable=True)[:RESTORE]] = False
+    if not narrow:
+        mask[loss.argsort(descending=True,stable=True)[:RESTORE]] = False
+    if refine is not None:
+        q = refine(books,sel,q,mask,original,factors)
+        decoded = books[sel[:,None],q]
     expected = torch.where(mask[:,None],decoded,original)*factors
     if not torch.isfinite(expected).all():
         raise ValueError("nonfinite weights")
@@ -67,7 +71,9 @@ def encode(store,e,fit=None,layer=67):
     triples = (words[:,None]>>torch.arange(0,24,8))&255
     body = torch.cat([bitmap.byte(),raw.reshape(-1,16)[~mask].flatten(),
                       books.half().view(torch.uint8).flatten(),selectors.byte(),triples.byte().flatten()])
-    blob = codec.record(layer,e,3,zlib.compress(scales.cpu().numpy().tobytes()),body.cpu().numpy().tobytes())
+    if narrow:
+        body = body[len(bitmap):]
+    blob = codec.record(layer,e,4 if narrow else 3,zlib.compress(scales.cpu().numpy().tobytes()),body.cpu().numpy().tobytes())
     return blob,expected,original*factors
 
 

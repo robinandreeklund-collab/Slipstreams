@@ -1238,3 +1238,17 @@ the 67-only layer projects to 1,393,575,059 bytes including the 64-byte
 mask, saving 15.0245%. Passes rose from 32 to 34/39. Mean KL 0.001195,
 pooled PPL -0.0524%, worst +1.6474%, no first-token flips. This combines
 a reranking with a slight budget change; it is not a pure ranking ablation.
+
+### Indexed layer file and unseen-expert experiment
+
+Mode 4 omits the constant bitmap for all-narrow records. Applied to
+173 experts absent from the eight calibration traces, this allowed 152
+experts to remain unmodified. Those 173 still received 2,789 calls on
+the development panel. The candidate passed only 31/39 vs 34/39 for 134
+protected with mixed records, despite lower pooled KL (0.001129).
+
+Actual 512-record sublayer-67 file: 1,389,431,296 bytes, including 8,256
+bytes of header/index and 16,191 padding. All records read back. Saving
+15.2772% vs 512 ROW2 payloads. The protected records use lossless mode 0
+with zlib scales instead of the earlier ROW2 budget estimate. This file
+is a diagnostic artifact, not a deployment format or a full-model ratio.
