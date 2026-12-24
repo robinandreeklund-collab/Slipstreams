@@ -620,3 +620,30 @@ The host validates records, inflates scales and removes the all-ones
 mask. Only the all-narrow mode 3 payload goes through this GPU kernel.
 This is correctness evidence for the decoder only. No inference speed
 or equivalence to original uncompressed weights is implied.
+
+### GPU expert arithmetic check
+
+Run bench/run_m5_cuda_unpack.ps1 -Mode experts with the same DLL
+and shared lock. Across 16 frozen prompts, 20 distinct compressed
+experts were selected for 588 actual calls at sublayer 67. Keep each
+expert's original per-prompt batch shape and use FP32 matmul without
+TF32. Compare outputs before multiplying by router weights. These are
+reference PyTorch forwards. CUDA-decoded weights round trip through
+host memory here, so no fused-kernel performance is implied.
+
+With both forwards on the RTX 5090, all 451,584 output floats matched
+bitwise between CPU-decoded and CUDA-decoded weights. For each comparison
+below, pool squared differences and reference energy across all calls
+before taking the square root of the ratio.
+
+| Comparison | Relative L2 error |
+|---|---:|
+| Original CPU vs GPU | 0.00000267% |
+| Compressed CPU vs GPU | 0.00001082% |
+| Original vs compressed on CPU | 24.013900% |
+| Original vs compressed on GPU | 24.013900% |
+
+The large change is in the compressed weights, not the decoder path.
+This is a local expert-output metric, not a 24% loss of model quality.
+Torch peak allocated bytes were 87,762,944. Highest sampled whole-device
+memory was 1,751 MiB. The shared lock was released.

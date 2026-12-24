@@ -28,7 +28,7 @@ def guard(owner,initial=False):
     return used
 
 
-def run(owner):
+def run(owner, observe=None):
     observed = [guard(owner,True)]
     plan = json.loads(Path("bench/m5_stream_reserve_plan.json").read_bytes())
     store = ref.Store(Path.home()/".cache/inferensmotor/mistral5-nano-release")
@@ -65,6 +65,8 @@ def run(owner):
         errors = np.count_nonzero(expected.view(np.uint32)!=out.view(np.uint32))
         if errors:
             raise ValueError(f"{e}: {errors} bitwise mismatches")
+        if observe is not None:
+            observe(e,store,cpu,out)
         checked.append(e)
         print(e,"exact",flush=True)
     observed.append(guard(owner))
