@@ -1,0 +1,37 @@
+{
+  "completed": 39,
+  "pending": [],
+  "mixed": {
+    "positions": 4894,
+    "mean_kl": 0.0005564556087779897,
+    "pooled_ppl_pct": -0.1086749149389282,
+    "failed": [
+      "transfer_sv",
+      "transfer_de",
+      "transfer_es",
+      "fare_ar"
+    ],
+    "next_changed": [],
+    "worst_ppl_pct": 1.1041154612321888
+  },
+  "candidate": {
+    "positions": 4894,
+    "mean_kl": 0.0005642834790634287,
+    "pooled_ppl_pct": -0.17496531052040357,
+    "failed": [
+      "transfer_fr",
+      "transfer_es"
+    ],
+    "next_changed": [],
+    "worst_ppl_pct": 1.0505301370470157
+  },
+  "payload_bytes": 87113231,
+  "recoveries": [
+    "transfer_sv",
+    "transfer_de",
+    "fare_ar"
+  ],
+  "regressions": [
+    "transfer_fr"
+  ]
+}

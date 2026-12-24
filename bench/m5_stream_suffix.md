@@ -1052,3 +1052,10 @@ SSEs exactly replicated the previous run. Group gains reduced routed SSE
 by 7.05% and 6.55% respectively, costing 12,288 additional bytes across
 24 experts (87,113,231 bytes total). This does not establish a prompt or
 generation improvement. The eight confirmation tasks remain sealed.
+
+Grouped W2 gains passed 37/39 paired CUDA prompts across 4,894 positions.
+The Swedish and German transfer cases and Arabic fare case recovered.
+French transfer newly failed (+0.7923%) and Spanish transfer still failed
+(+1.0505%). All 39 first predictions matched. Pooled perplexity changed
+by -0.1750% relative to original, but mean KL rose from 0.00055646 for
+Mixed to 0.00056428 for grouped gains. This variant does not pass.
