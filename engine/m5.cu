@@ -91,6 +91,8 @@
 #include "m5_score_layout.h"
 #include "m5_wide_tiles.h"
 #include "m5_prefill_plan.h"
+#include "m5_pack_read.h"
+#include "m5_load_workers.h"
 #ifdef M5_ROW2_RESIDENT
 #include "m5_scale_row2.h"
 #include "m5_row2_prepare.h"
@@ -2713,6 +2715,7 @@ struct Engine {
         const char *row2 = getenv("M5_ROW2_RESIDENT");
         if (!row2 || strcmp(row2, "1")) die("M5_ROW2_RESIDENT build requires M5_ROW2_RESIDENT=1");
         if (!lock_experts || !map_experts || !card_experts) die("M5_ROW2_RESIDENT requires all experts locked and mapped, with card placement");
+        if (ecache_gb == 0) die("M5_ROW2_RESIDENT requires a nonzero expert cache");
         if (exp_mode || share_exp) die("M5_ROW2_RESIDENT currently requires the default decode expert products");
         if (const char *v = getenv("M5_PROD4")) if (atoi(v)) die("M5_ROW2_RESIDENT currently requires the default wide expert products");
 #else
@@ -2736,18 +2739,36 @@ struct Engine {
         if (pack.n < 4096 || memcmp(p, "SLIPM5\0\0", 8) || rd<uint32_t>(p + 8) != 1) die("%s\\m5.bin is not a version 1 pack of this model", dir.c_str());
         if (rd<uint32_t>(p + 16) != 1) die("%s\\m5.bin is not complete: the packer is still at work, or stopped", dir.c_str());
         if (rd<uint64_t>(p + 104) != pack.n) die("%s\\m5.bin is %llu bytes, its header says %llu", dir.c_str(), (unsigned long long)pack.n, (unsigned long long)rd<uint64_t>(p + 104));
-        const uint32_t n_rec = rd<uint32_t>(p + 20), n_shard = rd<uint32_t>(p + 40), n_layer = rd<uint32_t>(p + 44), n_exp = rd<uint32_t>(p + 48);
-        const uint64_t o_rec = rd<uint64_t>(p + 24), o_shard = rd<uint64_t>(p + 56), o_layer = rd<uint64_t>(p + 64), o_exp = rd<uint64_t>(p + 72), o_cfg = rd<uint64_t>(p + 80), n_cfg = rd<uint64_t>(p + 88);
-        if (o_rec + (uint64_t)n_rec * 128 > pack.n || o_shard + (uint64_t)n_shard * 128 > pack.n || o_layer + (uint64_t)n_layer * 64 > pack.n || o_exp + (uint64_t)n_exp * 64 > pack.n || o_cfg + n_cfg > pack.n)
-            die("%s\\m5.bin: a section lies outside the file", dir.c_str());
+        M5PackLayout layout;
+        if (!m5_pack_read_layout(p, pack.n, layout))
+            die("%s\\m5.bin: a section lies outside the file or overlaps pack metadata", dir.c_str());
+        const uint32_t n_rec = layout.records, n_shard = layout.shards, n_layer = layout.layers, n_exp = layout.experts;
+        const uint64_t o_rec = layout.sections[0].offset, o_shard = layout.sections[1].offset,
+                       o_layer = layout.sections[2].offset, o_exp = layout.sections[3].offset,
+                       o_cfg = layout.sections[4].offset, n_cfg = layout.sections[4].bytes;
+#ifdef M5_ROW2_RESIDENT
+        try {
+            // Validate the packer's metadata fingerprint before interpreting
+            // any raw ERec. A valid in-range offset can still name wrong data.
+            const auto metadata = m5_pack_fingerprint_input(p, layout);
+            uint8_t fingerprint[32];
+            sha256(metadata.data(), metadata.size(), fingerprint);
+            if (memcmp(p + 112, fingerprint, sizeof fingerprint)) die("%s\\m5.bin: pack metadata fingerprint mismatch", dir.c_str());
+        } catch (...) {
+            die("%s\\m5.bin: pack metadata fingerprint validation failed", dir.c_str());
+        }
+#endif
+        uint64_t previous_blob_end = layout.data_offset;
         recs.resize(n_rec);
         for (uint32_t i = 0; i < n_rec; ++i) {
             const uint8_t *q = p + o_rec + (uint64_t)i * 128; Rec &r = recs[i];
             r.name = zstr(q, 80); r.kind = rd<uint16_t>(q + 80); r.ndim = rd<uint16_t>(q + 82); r.rows = rd<uint32_t>(q + 84); r.cols = rd<uint32_t>(q + 88);
             r.block = rd<int32_t>(q + 92); r.off = rd<uint64_t>(q + 96); r.bytes = rd<uint64_t>(q + 104); r.crc = rd<uint32_t>(q + 112);
             const uint64_t item = r.kind == 1 ? 2 : r.kind == 2 ? 4 : 1;
-            if (r.kind < 1 || r.kind > 4 || r.off % 4096 || r.off + r.bytes > pack.n || r.bytes != (uint64_t)r.rows * r.cols * item) die("%s: a record that does not fit its blob", r.name.c_str());
-            by[r.name] = (int)i;
+            if (r.kind < 1 || r.kind > 4 || !m5_pack_blob_valid(r.off, r.bytes, r.rows, r.cols, item, previous_blob_end, pack.n))
+                die("%s: a record that does not fit its blob", r.name.c_str());
+            previous_blob_end = r.off + r.bytes;
+            if (!by.emplace(r.name, (int)i).second) die("%s: duplicate tensor record", r.name.c_str());
         }
         shards.resize(n_shard);
         for (uint32_t i = 0; i < n_shard; ++i) {
@@ -2764,7 +2785,13 @@ struct Engine {
         experts.resize(n_exp);
         for (uint32_t i = 0; i < n_exp; ++i) {
             const uint8_t *q = p + o_exp + (uint64_t)i * 64;
-            for (int k = 0; k < 4; ++k) { experts[i].off[k] = rd<uint64_t>(q + 16 * k); experts[i].bytes[k] = rd<uint32_t>(q + 16 * k + 8); experts[i].shard[k] = rd<uint32_t>(q + 16 * k + 12); }
+            for (int k = 0; k < 4; ++k) {
+                ERec &x = experts[i];
+                x.off[k] = rd<uint64_t>(q + 16 * k);
+                x.bytes[k] = rd<uint32_t>(q + 16 * k + 8);
+                x.shard[k] = rd<uint32_t>(q + 16 * k + 12);
+                if (x.shard[k] >= shards.size()) die("expert record %u part %d names invalid shard %u", i, k, x.shard[k]);
+            }
         }
         // the config: the block table, the two switches of the sparse attention, where the release was
         JParse jp{(const char *)p + o_cfg, (const char *)p + o_cfg + n_cfg}; const JVal cfg = jp.val();
@@ -3019,7 +3046,7 @@ struct Engine {
         const ERec &x = experts[l.first + e]; const size_t want[4] = {e1c, e1s_raw, e2c, e2s_raw}; size_t at = 0;
         for (int k = 0; k < 4; ++k) {
             const Map &m = shard(x.shard[k]);
-            if (x.bytes[k] != want[k] || x.off[k] + x.bytes[k] > m.n) die("%s expert %d: part %d is not where the pack says", l.prefix.c_str(), e, k);
+            if (x.bytes[k] != want[k] || x.off[k] < shards[x.shard[k]].header || !m5_pack_range_valid(x.off[k], x.bytes[k], m.n)) die("%s expert %d: part %d is not where the pack says", l.prefix.c_str(), e, k);
             if (host) memcpy(host + at, m.p + x.off[k], want[k]);
             else CK(cudaMemcpy(slot + at, m.p + x.off[k], want[k], cudaMemcpyHostToDevice));
             at += want[k];
@@ -3400,11 +3427,30 @@ struct Engine {
             if (ecache_gb > 0) avail = std::min(avail, ecache_gb * 1e9);
             ecap = used_layers ? (int)std::min<double>(std::min(mE, ecap_max), std::floor(avail / ((double)used_layers * eBYTES))) : 0;
             if (ecap < mEK) ecap = 0;                        // a token's own experts must fit
+#ifdef M5_ROW2_RESIDENT
+            if (!ecap || ecap * used_layers <= mE)
+                die("row2 requires one contiguous expert-cache allocation of more than one expert layer");
+#endif
             if (ecap) {
                 etot = ecap * used_layers; epool.clear(); eplace.assign(layers.size(), {}); eowner_l.assign(etot, -1); eowner_e.assign(etot, -1); eused.assign(etot, -1);
                 // one block for all the places when the card gives it (place i at ebase + i * eBYTES), else a block a layer as before
-                if (cudaMalloc((void **)&ebase, (size_t)etot * eBYTES) != cudaSuccess) { (void)cudaGetLastError(); ebase = nullptr; fprintf(stderr, "m5: the places do not fit one block; a block a layer\n"); }
-                for (const Block &B : eblocks) if (B.ffn == 2) { epool.push_back(ebase ? ebase + epool.size() * (size_t)ecap * eBYTES : card<uint8_t>((size_t)ecap * eBYTES)); eplace[B.layer].assign(mE, -1); }
+                if (cudaMalloc((void **)&ebase, (size_t)etot * eBYTES) != cudaSuccess) {
+#ifdef M5_ROW2_RESIDENT
+                    die("row2 could not allocate one contiguous expert cache");
+#else
+                    (void)cudaGetLastError(); ebase = nullptr;
+                    fprintf(stderr, "m5: the places do not fit one block; a block a layer\n");
+#endif
+                }
+                for (const Block &B : eblocks) if (B.ffn == 2) {
+#ifdef M5_ROW2_RESIDENT
+                    if (!ebase) die("row2 missing contiguous expert cache");
+                    epool.push_back(ebase + epool.size() * (size_t)ecap * eBYTES);
+#else
+                    epool.push_back(ebase ? ebase + epool.size() * (size_t)ecap * eBYTES : card<uint8_t>((size_t)ecap * eBYTES));
+#endif
+                    eplace[B.layer].assign(mE, -1);
+                }
                 fprintf(stderr, "m5: %d of the %d experts of %d layers have a place on the card (%.2f GB)\n", etot, mE * used_layers, used_layers, (double)etot * eBYTES / 1e9);
             } else fprintf(stderr, "m5: NO EXPERT HAS A PLACE ON THE CARD: too little of its memory is free (%.1f GB after the margin of %.0f MB): every token fetches its experts from host memory, many times slower. Close what else uses the card and start again.\n", std::max(0.0, avail) / 1e9, efloor_mb);
         }
@@ -3416,40 +3462,51 @@ struct Engine {
             elock.assign(layers.size(), nullptr); ehave.assign(layers.size(), {}); edev.assign(layers.size(), nullptr);
             for (const Block &B : eblocks) if (B.ffn == 2) {
                 void *h = nullptr;
-                if (map_experts && cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocMapped) != cudaSuccess) {
 #ifdef M5_ROW2_RESIDENT
+                if (!map_experts || cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocMapped) != cudaSuccess || !h)
                     die("row2 could not allocate mapped pinned experts for %s", layers[B.layer].prefix.c_str());
-#endif
+#else
+                if (map_experts && cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocMapped) != cudaSuccess) {
                     (void)cudaGetLastError(); h = nullptr; map_experts = false;
                     fprintf(stderr, "m5: THE MAPPING OF THE EXPERTS' HOST MEMORY TO THE CARD WAS REFUSED: the host chooses and brings the experts, the token's kernels in one row (as --row)\n");
                 }
-#ifdef M5_ROW2_RESIDENT
-                if (!h || !map_experts) die("row2 requires mapped pinned experts for %s", layers[B.layer].prefix.c_str());
-#endif
                 if (!h && cudaHostAlloc(&h, (size_t)mE * eBYTES, cudaHostAllocDefault) != cudaSuccess) { (void)cudaGetLastError(); fprintf(stderr, "m5: no page-locked memory for the experts of %s; they come from the mapped file\n", layers[B.layer].prefix.c_str()); continue; }
+#endif
                 elock[B.layer] = (uint8_t *)h; ehave[B.layer].assign(mE, 0);
-                if (map_experts) { void *d = nullptr; CK(cudaHostGetDevicePointer(&d, h, 0)); edev[B.layer] = (uint8_t *)d; }
+                if (map_experts) {
+                    void *d = nullptr;
+                    CK(cudaHostGetDevicePointer(&d, h, 0));
+#ifdef M5_ROW2_RESIDENT
+                    if (!d) die("row2 missing mapped device pointer for %s", layers[B.layer].prefix.c_str());
+#endif
+                    edev[B.layer] = (uint8_t *)d;
+                }
             }
             // filled now, by a few threads: a token must not wait for a mapped file
             const auto f0 = std::chrono::steady_clock::now();
             for (uint32_t i = 0; i < shards.size(); ++i) (void)shard(i);
             std::vector<std::pair<int, int>> todo;
             for (const Block &B : eblocks) if (B.ffn == 2 && elock[B.layer]) for (int e = 0; e < mE; ++e) todo.push_back({B.layer, e});
-            std::atomic<size_t> next{0}; std::vector<std::thread> th;
-            for (int t = 0; t < 8; ++t) th.emplace_back([&] {
-                for (size_t i; (i = next.fetch_add(1)) < todo.size();) {
-                    const int li = todo[i].first, e = todo[i].second; const ERec &x = experts[layers[li].first + e];
+            std::atomic<size_t> next{0};
+            const bool filled = m5_load_workers(8, [&](const std::atomic<bool> &failed) {
+                for (size_t i; !failed.load() && (i = next.fetch_add(1)) < todo.size();) {
+                    const int li = todo[i].first, e = todo[i].second;
 #ifdef M5_ROW2_RESIDENT
                     const bool ok = row2_pack_expert(li,e,elock[li]+(size_t)e*eBYTES);
-                    if (!ok) die("row2 packing/roundtrip failed for %s expert %d", layers[li].prefix.c_str(),e);
+                    if (!ok) {
+                        fprintf(stderr, "row2 packing/roundtrip failed for %s expert %d\n", layers[li].prefix.c_str(),e);
+                        return false;
+                    }
 #else
+                    const ERec &x = experts[layers[li].first + e];
                     const size_t want[4] = {e1c, e1s_raw, e2c, e2s_raw}; size_t at = 0; bool ok = true;
-                    for (int k = 0; k < 4; ++k) { const Map &m = shards[x.shard[k]].map; ok = ok && x.bytes[k] == want[k] && x.off[k] + x.bytes[k] <= m.n; if (ok) { memcpy(elock[li] + (size_t)e * eBYTES + at, m.p + x.off[k], want[k]); (void)VirtualUnlock((void *)(m.p + x.off[k]), want[k]); } at += want[k]; }   // VirtualUnlock of pages that are not locked takes them out of the working set: the file's pages are not held beside the copy
+                    for (int k = 0; k < 4; ++k) { const Map &m = shards[x.shard[k]].map; ok = ok && x.bytes[k] == want[k] && x.off[k] >= shards[x.shard[k]].header && m5_pack_range_valid(x.off[k], x.bytes[k], m.n); if (ok) { memcpy(elock[li] + (size_t)e * eBYTES + at, m.p + x.off[k], want[k]); (void)VirtualUnlock((void *)(m.p + x.off[k]), want[k]); } at += want[k]; }   // VirtualUnlock of pages that are not locked takes them out of the working set: the file's pages are not held beside the copy
 #endif
                     ehave[li][e] = ok;                           // a part out of place is reported when the expert is used
                 }
+                return true;
             });
-            for (std::thread &t : th) t.join();
+            if (!filled) die("m5: expert loading worker failed");
 #ifdef M5_ROW2_RESIDENT
             if (todo.size() != row2_experts) die("row2 active expert packing coverage mismatch");
             row2_publish();
