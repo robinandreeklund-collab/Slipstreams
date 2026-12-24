@@ -41,6 +41,8 @@ def audit(key,tag="restore"):
         continuation = pred==ref
     if new != original:
         raise ValueError("baseline drift")
+    if set(result)!=set(original["results"]["sensitivity"]):
+        raise ValueError("coverage masks changed")
     for mask,row in original["results"]["sensitivity"].items():
         if result[mask]["n"] != row["n"]:
             raise ValueError("exposure mismatch")
@@ -62,7 +64,7 @@ def audit(key,tag="restore"):
     first = result["generation"]["changes"] == 0 if key!="archive" else None
     if continuation is not None:
         first = continuation
-    passed = (first is not False and result["sensitivity_touch"]["n"] > 0 and kl <= .01
+    passed = (first is not False and result.get("sensitivity_touch",{}).get("n",0) > 0 and kl <= .01
               and delta <= .005 and expected["payload_bytes"] <= 32*3203072*.85)
     print(key,f"{delta:+.4%}",f"{kl:.7f}",first,"pass" if passed else "fail")
     return passed
