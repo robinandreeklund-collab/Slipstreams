@@ -1,0 +1,67 @@
+# Mistral STREAM last-layer screening
+
+This is a CPU reference test using frozen earlier layers. It selects the
+32 most frequent experts from a separate meng routing trace at sublayer
+67. Only 23 were used in the archived f1 through f4 replay. These experts
+are a different sample from the four-layer weight pilot. Unselected
+experts use the release weights. The test replays the weighted sum in
+expert order, routed normalization, up projection, stream write, both
+remaining GDP and dense blocks, and the 262144-way output head.
+
+The four prompts and 144 forced continuation tokens cover 229 positions.
+There were 288 selected expert calls at 134 positions. Only 81 next-token
+labels within the prompts contribute to the perplexity column. Repeated
+prompt prefixes are included. Greedy continuations are excluded from
+that column because their labels came from the model.
+
+| Format | Mean KL, nats | KL on hits | Top-1 changes / 229 | Prompt perplexity change |
+|---|---:|---:|---:|---:|
+| Lossless | 0 | 0 | 0 | 0 |
+| Fixed 3.75 | 0.000328 | 0.000472 | 0 | +2.03% |
+| Fixed 3.35 | 0.000473 | 0.000675 | 2 | +3.32% |
+| Adaptive | 0.000374 | 0.000524 | 1 | +0.96% |
+| Adaptive all | 0.000394 | 0.000541 | 2 | +1.05% |
+
+Perplexity change is exp(mean NLL candidate minus mean NLL reference)
+minus one. KL uses the full reference distribution as the first argument.
+The first screen does not clear the proposed 0.5% perplexity threshold.
+The prompt sample is too small for a model-wide decision.
+
+## Controls and scope
+
+Comparisons above use weights decoded through the same local reference
+and identical input states. The lossless control matched all hidden
+states and logits exactly. Head recomputation from the saved final
+states matched saved logits to a maximum absolute error of 0.0000124.
+The original archived downstream blocks did not replay bit-for-bit.
+Running the current tail from saved layer 67 gave KL 0.0000337 and one
+changed top choice relative to the archived states. Reconstructing the
+original expert layer versus using saved layer 67 in the same tail
+gave KL 0.000000191 and zero changed top choices. Do not compare the
+lossy replay directly with historical logits. A new single-sequence
+dump must match the reconstructed and archived states exactly.
+
+This last routed layer cannot measure downstream routing changes.
+Earlier-layer perturbations, novel documents, task tests, server
+correctness and GPU performance still need separate evaluation.
+No global quality or speed conclusion follows from this sample.
+
+## Commands
+
+Use the CPU environment in m5_stream_pilot.md.
+
+```powershell
+& $python -B bench/test_m5_stream_suffix.py
+& $python -B tools/m5_stream_suffix.py --out replay.json
+```
+
+For a new sequence, encode UTF-8 text with the release Tekkenizer,
+strip outer whitespace, use BOS and omit EOS. Store comma-separated
+token IDs at .stream-lab/sv/ids.txt. Use a fresh directory per run.
+
+```powershell
+$release = "$HOME/.cache/inferensmotor/mistral5-nano-release"
+$fields = 'emb,sub65_moe_streams,sub66_gdp_streams,sub67_moe_topk_ids,sub67_moe_topk_weights,sub67_moe_shared,sub67_moe_streams,final_normed,logits'
+& $python -B tools/m5_ref.py --threads 2 --release $release --ids '@.stream-lab/sv/ids.txt' --dump .stream-lab/sv --dump-only $fields
+& $python -B tools/m5_stream_suffix.py --dump .stream-lab/sv --out sv.json
+```

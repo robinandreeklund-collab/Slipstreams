@@ -19,3 +19,5 @@ tools/clocks/state/
 
 # The Vulkan engine: compiled shaders
 vk/build/
+
+.stream-lab/

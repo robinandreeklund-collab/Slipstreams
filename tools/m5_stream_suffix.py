@@ -1,0 +1,200 @@
+"""Replay the last routed layer and all downstream blocks on frozen M5 inputs.
+This is a CPU reference test, independent of the production server.
+"""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import torch
+
+import m5_ref as ref
+import m5_stream_pilot as codec
+
+PRE = "layers.66"
+FORMATS = ("original", "lossless", "3.75", "3.35", "adaptive", "adaptive-all")
+
+
+def read(path, tag):
+    return torch.from_numpy(np.load(path / (tag + ".npy"), allow_pickle=False))
+
+
+def prepare(model, directory, tokens):
+    steps = [directory, *sorted(directory.glob("gen[0-9][0-9][0-9]"))]
+    if not torch.equal(read(directory, "emb"), model.s.f32("tok_embeddings.weight", rows=tokens)):
+        raise ValueError(f"{directory.name} prompt identity mismatch")
+    data = []
+    for path in steps:
+        x = model.read_norm(read(path, "sub65_moe_streams"),
+                            PRE+".shortcut_moe_reader.read_logit", PRE+".shortcut_moe_pre_norm.weight")
+        logits = x @ model.vec(PRE+".gate.weight").T
+        ids = torch.argsort(logits.sigmoid() + model.vec(PRE+".router_biases"),
+                            descending=True, stable=True)[:, :10]
+        if not torch.equal(ids, read(path, "sub67_moe_topk_ids")):
+            raise ValueError("routing mismatch")
+        z = ref.mxfp8_dynamic(model.lin(x, PRE+".routed_expert_down_proj"))
+        data.append((path, ids, z, read(path, "sub67_moe_topk_weights")))
+    return data
+
+
+def candidates(store, expert):
+    yield "original", store.expert(PRE, expert)
+    prefix = f"{PRE}.experts.{expert}."
+    def parts(suffix):
+        return [store.raw(prefix+f"w{i}.weight"+suffix)[0] for i in (1, 2)]
+    packed = np.concatenate([r.reshape(-1, 16) for r in parts("")])
+    scales = np.concatenate([r.ravel() for r in parts("_scale")])
+    for name, blob in codec.encode(packed, scales, 67, expert):
+        if name in FORMATS:
+            yield name, codec.decode(blob, 67, expert)
+
+
+def aggregate(model, data, selected):
+    # Compute each expert once per original forward call, preserving the
+    # original matmul shapes, FP32 accumulation order and per-step activations.
+    sums = {name: [torch.zeros_like(s[2]) for s in data] for name in FORMATS}
+    visits = {}
+    for i, (_, ids, z, w) in enumerate(data):
+        for e in ids.unique().tolist():
+            rows, rank = torch.where(ids == e)
+            visits.setdefault(e, []).append((i, rows, z[rows], w[rows, rank, None]))
+    for e in sorted(visits):
+        if e in selected:
+            variants = candidates(model.s, e)
+        else:
+            variants = [("shared", model.s.expert(PRE, e))]
+        for name, weights in variants:
+            for i, rows, x, w in visits[e]:
+                v = codec.forward(model, x, weights) * w
+                for dest in FORMATS if name == "shared" else (name,):
+                    sums[dest][i][rows] += v
+    return sums
+
+
+def suffix(model, data, sums, archived=False):
+    state = [{}, {}]
+    seq = []
+    b = model.blocks[-3]
+    assert b["f"] == 67
+    for (path, _, _, _), r in zip(data, sums, strict=True):
+        if not path.name.startswith("gen"):
+            state = [{}, {}]
+        if archived:
+            streams = read(path, "sub67_moe_streams")
+        else:
+            norm = model.rms_norm(model.R(r), model.vec(PRE+".routed_expert_norm.weight"), model.eps)
+            routed = model.lin(norm, PRE+".routed_expert_up_proj")
+            conn = model.name(b, "ffn_connection.reader.read_logit")[:-len(".reader.read_logit")]
+            streams = model.write(read(path, "sub66_gdp_streams"), routed + read(path, "sub67_moe_shared"), conn)
+
+        for blk, st in zip(model.blocks[-2:], state, strict=True):
+            m = blk["m"]
+            att = f"layers.{m}.attention_connection"
+            x = model.read_norm(streams, att+".reader.read_logit", f"layers.{m}.attention_norm.weight")
+            streams = model.write(streams, model.gdp(blk, st, x), att)
+            conn = model.name(blk, "ffn_connection.reader.read_logit")[:-len(".reader.read_logit")]
+            y = model.read_norm(streams, conn+".reader.read_logit", model.name(blk, "ffn_norm")+".weight")
+            streams = model.write(streams, model.dense_ffn(blk, y), conn)
+        h = model.read_norm(streams, "wide_residual_readout.read_logit", "norm.weight")
+
+        seq.append(h)
+    return torch.cat(seq)
+
+
+def head(model, all_states):
+    w, _ = model.s.raw("output.weight")
+    logits = torch.empty((len(all_states), len(w)))
+    for i in range(0, len(w), 8192):
+        chunk = torch.from_numpy(ref.bf16_bits_to_f32(w[i:i+8192]))
+        logits[:, i:i+len(chunk)] = all_states @ chunk.T
+    return logits
+
+
+def metrics(a, b, targets, mask):
+    ix = torch.where(mask)[0]
+    p, q = (torch.log_softmax(x[ix].double(), dim=1) for x in (a, b))
+    kl = (p.exp()*(p-q)).sum(1)
+    result = dict(n=len(ix), kl=float(kl.mean()), max_kl=float(kl.max()),
+                  changes=int((p.argmax(1) != q.argmax(1)).sum()))
+    if targets is not None:
+        idx = targets[ix, None]
+        result.update(nll_a=float(-p.gather(1,idx).mean()), nll_b=float(-q.gather(1,idx).mean()))
+    return result
+
+
+def run(base, prompts, n, dump=None):
+    torch.set_num_threads(2)
+    root = base/"mistral5-ref-out"
+    release = base/"mistral5-nano-release"
+    control_ids = np.load(root/"meng/sub67_moe_topk_ids.npy")
+    selected = np.argsort(-np.bincount(control_ids.ravel(), minlength=512), kind="stable")[:n]
+    model = ref.Model(ref.Store(release), json.loads((release/"params.json").read_bytes()), keep_weights=True)
+    lines = (base/"mistral5-nano-packed/fixed-prompts.txt").read_text().splitlines()
+    data, prompt_targets, subsets = [], [], []
+    if dump is not None:
+        prompts = [0]
+    for i in prompts:
+        folder = dump if dump is not None else root/f"f{i}"
+        text = (folder/"ids.txt").read_text() if dump is not None else lines[i-1]
+        tokens = np.array(list(map(int, text.split(","))), np.int64)
+        steps = prepare(model, folder, tokens)
+        data.extend(steps)
+        prompt_targets.extend([*tokens[1:], *([-1]*len(steps))])
+        subsets.extend([i]*(len(tokens)+len(steps)-1))
+    ids = torch.cat([s[1] for s in data])
+    hits = np.isin(ids.numpy(),selected)
+    targets = torch.tensor(prompt_targets)
+    print("prepared", len(ids), "positions", int(hits.sum()), "hits", flush=True)
+    sums = aggregate(model, data, set(selected))
+    states = []
+    for name in FORMATS:
+        states.append(suffix(model, data, sums[name]))
+        print("replayed", name, flush=True)
+    if not torch.equal(states[0], states[1]):
+        raise ValueError("lossless control changed hidden states")
+    archived = suffix(model, data, sums["original"], archived=True)
+    reference = torch.cat([read(path, "final_normed") for path, *_ in data])
+    a, *others, replay, recorded = head(model, torch.cat([*states, archived, reference])).chunk(len(states)+2)
+    if not torch.equal(a, others[0]):
+        raise ValueError("lossless control changed logits")
+    offset, drift = 0, 0.
+    for path, step_ids, _, _ in data:
+        offset += len(step_ids)
+        saved = read(path,"logits")[-1]
+        drift = max(drift,float((recorded[offset-1]-saved).abs().max()))
+        if not torch.allclose(recorded[offset-1], saved, rtol=0, atol=1e-3):
+            raise ValueError(f"head control mismatch {path}, max {drift}")
+    counts = dict(positions=len(ids), hits=int(hits.sum()), active_experts=int(len(np.unique(ids.numpy()[hits]))),
+                  max_logit_drift=drift, selected=selected.tolist())
+    masks = {"all": torch.ones(len(ids), dtype=torch.bool), "hit": torch.from_numpy(hits.any(1)),
+             "prompt_next": targets >= 0, "generation": targets < 0}
+    if dump is None:
+        masks.update({f"f{i}": torch.tensor(subsets)==i for i in prompts})
+    else:
+        counts["fixture"] = dump.name
+        if not torch.equal(archived, reference):
+            raise ValueError("fresh reference tail did not replay exactly")
+        if not torch.equal(archived, states[0]):
+            raise ValueError("fresh reference expert aggregation mismatch")
+    counts.update(reconstructed_vs_archived_moe=metrics(a,replay,None,masks["all"]),
+                  current_tail_vs_archived=metrics(replay,recorded,None,masks["all"]))
+    print("control", counts,flush=True)
+    results = {}
+    for name, b in zip(FORMATS[1:], others, strict=True):
+        results[name] = {k:metrics(a,b,targets if k=="prompt_next" else None,mask)
+                         for k,mask in masks.items() if mask.any()}
+        print(name,results[name]["all"], flush=True)
+    return dict(control=counts, results=results)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--base", type=Path, default=Path.home()/".cache/inferensmotor")
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--dump", type=Path, help="Fresh single-sequence reference directory with ids.txt")
+    ap.add_argument("--prompts", type=int, nargs="+", choices=range(1,5), default=[1,2,3,4])
+    ap.add_argument("--experts", type=int, choices=range(1,513), default=32, metavar="N")
+    args = ap.parse_args()
+    with torch.inference_mode():
+        report = run(args.base, args.prompts, args.experts, args.dump)
+    args.out.write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")
