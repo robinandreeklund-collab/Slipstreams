@@ -47,7 +47,7 @@ def report(mode):
 
 if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode",default="groupgain",choices=["gain","groupgain","tritgain"])
+    parser.add_argument("--mode",default="groupgain",choices=["gain","groupgain","tritgain","jointgain"])
     parser.add_argument("--save",action="store_true")
     args = parser.parse_args()
     result = report(args.mode)

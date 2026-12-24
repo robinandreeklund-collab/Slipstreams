@@ -50,7 +50,7 @@ def read(row):
 
 if __name__=="__main__":
     import sys
-    mode = {"groups":"groupgain","ternary":"tritgain","rows":"gain"}[sys.argv[1] if len(sys.argv)>1 else "rows"]
+    mode = {"joint":"jointgain","groups":"groupgain","ternary":"tritgain","rows":"gain"}[sys.argv[1] if len(sys.argv)>1 else "rows"]
     row = load("cuda_"+mode)
     if width(row) in (512,884):
         baseline = load("cuda_gain")["errors"]
@@ -59,7 +59,7 @@ if __name__=="__main__":
     print(audit(row,load("mixed_calibration")))
     if row["passed"]:
         read(row)
-        if mode=="tritgain":
+        if mode in ("tritgain","jointgain"):
             prior = load("cuda_groupgain")
             if not all(row["errors"][k]["gain"]<v["gain"] for k,v in prior["errors"].items()):
                 print("does not improve both grouped controls")

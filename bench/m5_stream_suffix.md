@@ -1067,3 +1067,12 @@ quantized correction. Compared with Mixed, calibration SSE fell 17.08%
 and chat SSE fell 2.74%. The latter was worse than grouped gains
 (7.2044 versus 6.9226). The two-trace comparison rejected this variant
 before prompt replay. No confirmation data was used.
+### Grouped free answers and joint regression
+
+The two prompts over the perplexity limit still matched reference generation
+exactly through EOS in French (64) and Spanish (95). Grouped gains also
+matched the code (20) and tool (69) traces exactly. Swedish gave identical
+correct visible tokens after divergence at index 17 (52 vs 48 steps).
+Solving the full regularized 512-group system on CUDA instead of the
+diagonal approximation increased both routed errors (267.657 vs 266.369
+and 6.9557 vs 6.9226). No downstream replay for the joint variant.

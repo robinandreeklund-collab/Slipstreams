@@ -42,7 +42,7 @@ def fit(y, target):
     return (1024*delta).round().clamp(-127,127).to(torch.int8)
 
 
-def grouped(model, z, mixed, target):
+def grouped(model, z, mixed, target, joint=False):
     # Project residuals onto the contribution from each group of eight W2 columns.
     # Compute group energies via two tiny Gram matrices instead of materializing
     # a [tokens, groups, output] tensor.
@@ -50,6 +50,22 @@ def grouped(model, z, mixed, target):
     w = mixed[1].double()
     residual = target.double() - h @ w.T
     numer = ((residual @ w)*h).sum(0).reshape(-1,8).sum(1)
+    if joint:
+        # The design column for a group is the sum of h_i outer w_i.
+        # Pairwise Frobenius products reduce to two small GEMMs.
+        gram_full = (h.T @ h)*(w.T @ w)
+        gram_groups = gram_full.reshape(512,8,512,8).sum((1,3))
+        diag = gram_groups.diagonal()
+        diag.add_(diag.mean()*.25)
+        factor,info = torch.linalg.cholesky_ex(gram_groups)
+        if int(info):
+            raise ValueError("group Gram is not positive definite")
+        delta = torch.cholesky_solve(numer[:,None],factor).flatten()
+        if not delta.is_cuda or not torch.isfinite(delta).all():
+            raise ValueError("invalid CUDA joint correction")
+        if not torch.allclose(gram_groups@delta,numer,atol=1e-8,rtol=1e-7):
+            raise ValueError("joint residual")
+        return (1024*delta).round().clamp(-127,127).to(torch.int8)
     def gram(x):
         blocks = x.reshape(len(x),-1,8).transpose(0,1)
         return blocks.transpose(1,2) @ blocks
@@ -91,7 +107,7 @@ def ternary(model,z,mixed,target):
     return row
 
 
-def run(groups=False,trits=False):
+def run(groups=False,trits=False,joint=False):
     manifest = gpu.load("mixed_calibration")
     plan = gpu.load("reserve_plan")
     digest = hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()
@@ -115,7 +131,7 @@ def run(groups=False,trits=False):
             q = ternary(model,z,mixed,target)
             factors = unpack_ternary(q)[None,:]
         else:
-            q = grouped(model,z,mixed,target) if groups else fit(codec.forward(model,z,mixed),target)
+            q = grouped(model,z,mixed,target,joint) if groups else fit(codec.forward(model,z,mixed),target)
             factors = q.float().repeat_interleave(8)[None,:] if groups else q.float()[:,None]
         codes.append(q)
         gain = (mixed[0],mixed[1]*(1+factors/1024))
@@ -158,15 +174,18 @@ if __name__=="__main__":
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
-        groups = sys.argv[2:]==["groups"]
+        joint = sys.argv[2:]==["joint"]
+        groups = joint or sys.argv[2:]==["groups"]
         trits = sys.argv[2:]==["ternary"]
-        result = run(groups,trits)
+        result = run(groups,trits,joint)
         if trits:
             result["layout"] = "w2_ternary64"
+        if joint:
+            result["fit"] = "joint_ridge"
         if groups:
             result["layout"] = "w2_column_groups8"
     print(result["errors"],result["passed"],flush=True)
-    name = "tritgain" if trits else "groupgain" if groups else "gain"
+    name = "jointgain" if joint else "tritgain" if trits else "groupgain" if groups else "gain"
     with Path(f"bench/m5_stream_cuda_{name}.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")

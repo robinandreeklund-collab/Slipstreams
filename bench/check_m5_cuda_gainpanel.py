@@ -36,12 +36,12 @@ if __name__=="__main__":
     gpu.owner = sys.argv[1]
     gpu.guard(gpu.owner,True)
     manifest = gpu.load("mixed_calibration")
-    mode = {"groups":"groupgain","ternary":"tritgain","rows":"gain"}[sys.argv[2] if len(sys.argv)>2 else "rows"]
+    mode = {"joint":"jointgain","groups":"groupgain","ternary":"tritgain","rows":"gain"}[sys.argv[2] if len(sys.argv)>2 else "rows"]
     row = gpu.load("cuda_"+mode)
     audit(row,manifest)
     if not row["passed"]:
         raise ValueError("gain calibration failed")
-    if mode=="tritgain":
+    if mode in ("tritgain","jointgain"):
         prior = gpu.load("cuda_groupgain")
         for key,err in prior["errors"].items():
             if row["errors"][key]["mixed"]!=err["mixed"] or row["errors"][key]["gain"]>=err["gain"]:

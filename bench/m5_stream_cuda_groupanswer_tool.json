@@ -1,0 +1,29 @@
+{
+  "task": "tool",
+  "input_sha256": "d25227947c6b2237e8009823b2286646b73050616079b8ffbe31f83b07540aaa",
+  "manifest_sha256": "9b1284f3a5defa9954bcc06ade5ecb7cb7026df0621653f2fc72a363238d7070",
+  "reference_steps": 69,
+  "mixed_steps": 69,
+  "reference_eos": true,
+  "mixed_eos": true,
+  "first_difference": null,
+  "active": [
+    44,
+    76,
+    239,
+    286,
+    316,
+    318,
+    438,
+    442,
+    460
+  ],
+  "visible_equal": true,
+  "reference_correct": true,
+  "mixed_correct": true,
+  "device": "NVIDIA GeForce RTX 5090",
+  "seconds": 184.48399999999674,
+  "peak_allocated": 7054343680,
+  "gain_sha256": "e7ac08b95d655b471d136e1faab3de20ca805f5ff0ab0faa5164eb8c072af5fb",
+  "cache_bytes": 3221225472
+}

@@ -1,4 +1,4 @@
-param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel','tritgain','tritgainpanel')][string]$Mode='unpack',[string[]]$Cases=@())
+param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel','tritgain','tritgainpanel','groupanswers','jointgain','jointgainpanel')][string]$Mode='unpack',[string[]]$Cases=@())
 $ErrorActionPreference='Stop'
 $bash='C:/Program Files/Git/bin/bash.exe'
 $lock='../slipstream-handoff/engine/tools/gpu-lock.sh'
@@ -7,10 +7,10 @@ if(Test-Path "bench/m5_stream_cuda_$Mode.json"){throw 'duplicate'}
 if((Test-Path ../slipstream-handoff/engine/tools/gpu.lock) -or (Test-Path .stream-lab/pause.flag)){throw 'reserved'}
 if(Get-Process nvcc,cl,serve-q4,serve-m5,serve -ErrorAction SilentlyContinue){throw 'busy'}
 $minutes=[Math]::Max(1,$Cases.Count)
-if($Mode -eq 'answers'){$minutes*=10}
+if($Mode -in 'answers','groupanswers'){$minutes*=10}
 if($Mode -eq 'ablate'){$minutes=6}
-if($Mode -in 'gain','groupgain','tritgain'){$minutes=3}
-if($Mode -in 'gainpanel','groupgainpanel','tritgainpanel'){$minutes=39}
+if($Mode -in 'gain','groupgain','tritgain','jointgain'){$minutes=3}
+if($Mode -in 'gainpanel','groupgainpanel','tritgainpanel','jointgainpanel'){$minutes=39}
 if($Mode -eq 'extend'){$minutes=30}
 & $bash $lock take $id "M5 CUDA $Mode correctness, up to $minutes min estimated"
 if($LASTEXITCODE){throw 'GPU lock'}
@@ -20,11 +20,13 @@ try {
     $env:CUDA_VISIBLE_DEVICES='0'
     $scriptName=$Mode
     $extra=@()
+    if($Mode -eq 'jointgainpanel'){$scriptName='gainpanel';$extra=@('joint')}
+    if($Mode -eq 'jointgain'){$scriptName='gain';$extra=@('joint')}
     if($Mode -eq 'tritgainpanel'){$scriptName='gainpanel';$extra=@('ternary')}
     if($Mode -eq 'tritgain'){$scriptName='gain';$extra=@('ternary')}
     if($Mode -eq 'groupgainpanel'){$scriptName='gainpanel';$extra=@('groups')}
     if($Mode -eq 'groupgain'){$scriptName='gain';$extra=@('groups')}
-    if($Mode -in 'panel','answers'){
+    if($Mode -in 'panel','answers','groupanswers'){
         if(!$Cases.Count -or ($Cases | Where-Object {$_ -notmatch '^[a-z_]+$'})){throw 'invalid panel'}
         $extra=$Cases
     }
