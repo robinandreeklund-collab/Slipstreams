@@ -32,15 +32,16 @@ __device__ __forceinline__ void fast8(const unsigned char* src,int t,float* out)
 }
 
 // Timed projections operate entirely on resident CUDA buffers. No host transfers.
-template<int cols, int offset, int format>
+template<int cols, int offset, int format, bool indexed=false>
 __global__ void resident(const unsigned char* records,const float* input,float* output,
-                        const signed char* gains) {
+                        const signed char* gains,const int* routes=nullptr) {
     constexpr int rows = (n/2)/cols;
     constexpr int stride = format==0 ? n/2+groups : bytes_in;
     int expert = blockIdx.y;
     int row = (blockIdx.x * blockDim.x + threadIdx.x)/32;
     int lane = threadIdx.x%32;
-    auto* src = records + expert*stride;
+    int record = indexed ? routes[expert] : expert;
+    auto* src = records + record*stride;
     auto* x = input + expert*cols;
     float sum = 0.f;
     #pragma unroll 1
@@ -63,7 +64,7 @@ __global__ void resident(const unsigned char* records,const float* input,float* 
         }
         float gain = 1.f;
         if constexpr((format==2 || format==4) && cols==4096)
-            gain += float(gains[expert*512+k/8])*(1.f/1024.f);
+            gain += float(gains[record*512+k/8])*(1.f/1024.f);
         #pragma unroll
         for(int j=0;j<8;j++) sum = fmaf(w[j]*gain,x[k+j],sum);
     }

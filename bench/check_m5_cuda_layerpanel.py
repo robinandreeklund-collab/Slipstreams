@@ -23,21 +23,30 @@ if __name__=="__main__":
     records = layer["experts"]
     if layer["layer"]!=67 or set(map(int,records))!=set(range(512)):
         raise ValueError("incomplete layer")
+    protected = sys.argv[2:]==["protected"]
+    tag = "protectedpanel" if protected else "layerpanel"
+    if protected:
+        plan = gpu.load("cuda_layerprotect")
+        if not plan["passed"] or plan["bytes"]>.85*layer["row2_bytes"]:
+            raise ValueError("calibration rejected")
+        records = {e:v for e,v in records.items() if int(e) not in plan["keep"]}
     gpu.manifest_hash = hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
+    if protected and (gpu.manifest_hash!=plan["records_sha256"] or len(records)!=380):
+        raise ValueError("protection drift")
     torch.cuda.set_per_process_memory_fraction(.30)
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
         gpu.store = LayerStore({"records":records})
         for key in KEYS:
-            path = Path(f"bench/m5_stream_cuda_layerpanel_{key}.json")
+            path = Path(f"bench/m5_stream_cuda_{tag}_{key}.json")
             old = gpu.load("cuda_panel_"+key)
             if path.exists():
                 result = json.loads(path.read_bytes())
             else:
                 torch.cuda.reset_peak_memory_stats()
                 result = gpu.run(key)
-            audit(key,result,gpu.manifest_hash,set(range(512)))
+            audit(key,result,gpu.manifest_hash,set(map(int,records)))
             for field in ("reference_nll","device","route_counts","input_sha256"):
                 if old[field]!=result[field]:
                     raise ValueError("baseline changed: "+field)

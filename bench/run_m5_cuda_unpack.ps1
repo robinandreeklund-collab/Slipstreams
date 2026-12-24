@@ -1,4 +1,4 @@
-param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel','tritgain','tritgainpanel','groupanswers','jointgain','jointgainpanel','calwide','widegain','widegainpanel','fastresident','layerpack','layerpanel')][string]$Mode='unpack',[string[]]$Cases=@())
+param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel','tritgain','tritgainpanel','groupanswers','jointgain','jointgainpanel','calwide','widegain','widegainpanel','fastresident','layerpack','layerpanel','rotate','layerprotect','protectedpanel')][string]$Mode='unpack',[string[]]$Cases=@())
 $ErrorActionPreference='Stop'
 $bash='C:/Program Files/Git/bin/bash.exe'
 $lock='../slipstream-handoff/engine/tools/gpu-lock.sh'
@@ -11,7 +11,9 @@ if($Mode -in 'answers','groupanswers'){$minutes*=10}
 if($Mode -eq 'ablate'){$minutes=6}
 if($Mode -in 'gain','groupgain','tritgain','jointgain','widegain'){$minutes=3}
 if($Mode -in 'gainpanel','groupgainpanel','tritgainpanel','jointgainpanel','widegainpanel'){$minutes=39}
-if($Mode -eq 'layerpanel'){$minutes=39}
+if($Mode -eq 'rotate'){$minutes=3}
+if($Mode -eq 'layerprotect'){$minutes=3}
+if($Mode -in 'layerpanel','protectedpanel'){$minutes=39}
 if($Mode -eq 'layerpack'){$minutes=5}
 if($Mode -eq 'calwide'){$minutes=6}
 if($Mode -eq 'extend'){$minutes=30}
@@ -23,6 +25,7 @@ try {
     $env:CUDA_VISIBLE_DEVICES='0'
     $scriptName=$Mode
     $extra=@()
+    if($Mode -eq 'protectedpanel'){$scriptName='layerpanel';$extra=@('protected')}
     if($Mode -eq 'fastresident'){$scriptName='resident'}
     if($Mode -eq 'widegainpanel'){$scriptName='gainpanel';$extra=@('wide')}
     if($Mode -eq 'widegain'){$scriptName='gain';$extra=@('wide')}

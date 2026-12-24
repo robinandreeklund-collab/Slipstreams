@@ -111,7 +111,7 @@ def ternary(model,z,mixed,target):
     return row
 
 
-def wide_data(plan):
+def wide_data(plan, include_headers=False):
     data = gpu.load("cuda_calwide")
     ids = gpu.load("calwide_ids")
     columns = [[],[],[]]
@@ -127,7 +127,7 @@ def wide_data(plan):
             if hashlib.sha256(raw).hexdigest()!=sha:
                 raise ValueError("activation drift")
             x = gpu.upload(np.frombuffer(raw,dtype=dtype).reshape(row["positions"],width))
-            parts.append(x[len(plan["header"]["tokens"]):-1])
+            parts.append(x if include_headers else x[len(plan["header"]["tokens"]):-1])
     return tuple(torch.cat(parts) for parts in columns)
 
 

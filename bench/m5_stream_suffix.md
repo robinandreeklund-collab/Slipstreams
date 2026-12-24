@@ -1097,3 +1097,33 @@ MSP1 files including their headers total 1,306,232,705 bytes versus
 1,639,972,864 ROW2 bytes. The device layout requires 1,399,062,528
 bytes versus 1,711,276,032 raw. The 25.08 s loop includes writes and
 read-back, excluding startup. Only routed W1/W2 tensors are included.
+
+### Full layer CUDA quality and rotating access
+
+The uncalibrated 512-expert version passed only 8 of 39 prompts despite
+matching the first prediction on all 39. There were 48,940 calls to 472
+distinct experts. Mean KL was 0.01655 and pooled perplexity rose 0.833%.
+Thirty fixtures exceeded the KL limit and twenty exceeded the PPL limit.
+This rejects the weights-only policy for further layer expansion.
+
+With 512 real records resident and ten experts per step, median microseconds
+per pair of independent projections across 12 samples of 843 steps were
+
+| Schedule | MXFP4 | Mixed | Fast Mixed |
+|---|---:|---:|---:|
+| Repeated ten | 42.50 | 56.71 | 57.30 |
+| Rotating through 512 | 45.65 | 62.78 | 62.54 |
+| Recorded routes, 339 experts | 45.92 | 60.80 | 60.37 |
+
+The schedule rotates through more bytes than fit in L2. It does not force
+cache eviction or include PCIe, model routing or activations. Fast Mixed
+is 31.5% slower on recorded routes. The weights-only format saves bytes
+but its current decoder loses on resident projection time in all three tests.
+Compile tools/m5_stream_rotate.cu as a shared library as for the resident
+benchmark and run -Mode rotate.
+
+The next diagnostic retains 132 original experts selected by normalized
+routed squared errors on the eight calibration prompts alone. Its projected
+ROW2 plus mixed file cost including a 64-byte bitmap is 1,392,283,473
+bytes (15.10% saving). The mask covers 6,848 of 8,430 calibration calls.
+This is a budget estimate before assembly, not a measured model size.
