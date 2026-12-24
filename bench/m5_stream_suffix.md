@@ -783,3 +783,25 @@ The independent sweep run (tools/m5_stream_free.py --sweep) reproduced
 the first difference at index 39, reached EOS at 52 steps, and used
 11 compressed experts. Its visible answer matched the reference 235
 exactly. The separate Swedish narrative PPL regression is unchanged.
+
+### Two-call interventions
+
+Run tools/m5_stream_isolate.py for transfer_zh, transfer_en and
+transfer_ja, then bench/check_m5_isolate.py. These are all three
+transfer prompts with exactly two compressed calls on distinct
+predictors. Change one position at a time in the routed sum, retaining
+the original elsewhere, and replay both downstream blocks. Joint and
+reserve prompt scores match the frozen controls. All preceding logits
+are unchanged. Values below sum NLL differences in nats.
+
+| Task | Experts by position | First alone | Second alone | Interaction | Joint |
+| --- | --- | ---: | ---: | ---: | ---: |
+| zh | 420, 420 | +0.20065 | +0.32881 | -0.00214 | +0.52733 |
+| en | 420, 40 | -0.14552 | +0.01327 | -0.12394 | -0.25619 |
+| ja | 420, 356 | +0.32262 | -0.07389 | +0.01325 | +0.26198 |
+
+On Chinese extraction, +0.29874 nats accrue on the two exposed
+predictors and +0.22859 elsewhere. Expert 420 has opposite effects
+on two other tasks. This is diagnostic only. Keep the plan frozen
+and evaluate sensitivity on independent calibration inputs before
+changing selection. No per-task exemptions.
