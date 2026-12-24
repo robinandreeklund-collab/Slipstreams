@@ -84,6 +84,7 @@
 #include "json.h"
 #include "copy_draft.cuh"
 #include "periodic_draft.h"
+#include "m5_context_limit.h"
 #include "periodic_brake.h"
 #include "m5_reasoning_prices.h"
 #include "m5_kv_format.h"
@@ -4856,14 +4857,16 @@ struct Engine {
                 (size_t)allocated * history_rows * gC * sizeof(float));
     }
     int verify(const int *tok, int n, int *chosen) {
-        if (round_pos != n_seen || n < 2 || n > bVR || (n & (n - 1))) die("verify: mark() first, and 2 or 4 tokens");
+        if (round_pos != n_seen || n < 2 || n > bVR || (n & (n - 1)) || !context_rows_fit(ctx, n_seen, n))
+            die("verify: mark() first, 2 or 4 tokens, within physical context");
         snapping = true; step_batch(tok, n, false, false); snapping = false; round_n = n;
         head_top1(hf, n, chosen);
         int k = 1; while (k < n && chosen[k - 1] == tok[k]) ++k;
         return k;
     }
     void keep(int k) {
-        if (k < 1 || k > round_n) die("keep: 1 .. %d", round_n);
+        if (round_n > round_capacity() || !context_rows_fit(ctx, round_pos, round_n) || n_seen != round_pos + round_n || k < 1 || k > round_n)
+            die("keep: invalid verifier state or accepted prefix (position %d, window %d, kept %d, seen %d, context %d)", round_pos, round_n, k, n_seen, ctx);
         if (k < round_n) {
             for (Block &B : blocks) if (B.gdp) {
                 const bool checkpoints = compact_state_snap && round_n > 8;
@@ -5128,8 +5131,8 @@ struct Engine {
     }
     template <class F, class G> int verify_pick(const int *tok, int n, int depth, int *chosen, F &&pick, G &&pickc) {
         if (round_pos != n_seen || n < 2 || n > round_capacity() || (n == 3 && depth != 2) ||
-            (n > bVR && ((n != bWideVR && n != bMaxVR) || depth >= 0)))
-            die("verify_pick: mark() first, width three only in the two-draft experiment");
+            (n > bVR && ((n != bWideVR && n != bMaxVR) || depth >= 0)) || !context_rows_fit(ctx, n_seen, n))
+            die("verify_pick: mark() first, width three only in the two-draft experiment, within physical context");
 #ifdef M5_NSYS_VERIFY
         // Diagnostic build only. Capture a warmed target-model pass, excluding MTP and the output head.
         if (sp_rounds == 24) { CK(cudaStreamSynchronize(sm)); CK(cudaProfilerStart()); }
@@ -5188,7 +5191,7 @@ struct Engine {
             const int L = n_seen;                            // the anchor a is at position L; the trunk has read 0 .. L - 1
             if (adaptive_cost) reset_cost(L);
             const double r0 = sp_clock(); if (sp_rec.empty()) for (int i = 0; i < 6; ++i) sp_acc[i] = spt[i];
-            if (L + bVR + 1 >= ctx) { fprintf(stderr, "m5: --spec: the context of %d is full\n", ctx); return; }
+            if (!context_rows_fit(ctx, L, bVR + 2)) { fprintf(stderr, "m5: --spec: the context of %d is full\n", ctx); return; }
             const auto drafts_before = sp_drafts;
             int tok[bMaxVR] = {a}, n = 0, plen = 0, pc[bVR]; float conf[3] = {0, 0, 0}; bool copy = false;
             // the copy: where the text's last tokens stood before, the three after them
@@ -5202,8 +5205,8 @@ struct Engine {
             const bool recording = sp_recf != nullptr;   // --spec-record: three drafts at every position, the window of one
             // A periodic proposal can verify a longer prefix than a
             // suffix copy. Keep it out of the suffix-length probability table.
-            const int ordinary_width = long_period && L + bMaxVR + 2 < ctx ? bMaxVR :
-                                       wide_period && L + bWideVR + 2 < ctx ? bWideVR : bVR;
+            const int ordinary_width = long_period && context_rows_fit(ctx, L, bMaxVR + 3) ? bMaxVR :
+                                       wide_period && context_rows_fit(ctx, L, bWideVR + 3) ? bWideVR : bVR;
             const bool may_period = periodic && depth < 0 && !cpaused && !explore && !remeasure && !recording;
             const int width = may_period && periodic_brake ? period_gate.width(ordinary_width, L) : ordinary_width;
             const int offered = may_period && width ? periodic->propose(text, width - 1, tok + 1) : 0;

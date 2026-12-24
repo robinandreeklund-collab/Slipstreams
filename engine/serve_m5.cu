@@ -492,6 +492,8 @@ struct Server5 {
     bool emit_token(Turn &turn, int t) {
         Run &r = turn.r; auto &job = r.job;
         auto &st = turn.st; auto &why = turn.why; auto &left = turn.left;
+        const int limit = m5::context_completion_limit(ctx, job->prompt.size(), job->max_tokens);
+        if (r.produced >= limit) return false;
         if (!r.produced) {
             r.t1 = clk::now();
             if (r.stamps) job->token = r.t1;
@@ -505,7 +507,9 @@ struct Server5 {
         }
         send();
         if (eos) { why = "stop"; return false; }
-        if (r.produced >= job->max_tokens || e.n_seen + 1 >= ctx) return false;
+        // Count actual generated IDs, including special tokens. The speculative
+        // engine may already have kept rows that have not yet been emitted.
+        if (r.produced >= limit) return false;
         if (job->cancelled) { fprintf(stderr, "[serve] %s: the client left after %d tokens\n", job->id.c_str(), r.produced); left = true; return false; }
         return true;
     }
@@ -527,6 +531,14 @@ struct Server5 {
             }
             fprintf(stderr, "[serve] %s: output-ids: %016llx\n", job->id.c_str(), (unsigned long long)hash);
         }
+        static const bool trace_limit = getenv("M5_CTX_LIMIT_TRACE") && atoi(getenv("M5_CTX_LIMIT_TRACE")) == 1;
+        if (trace_limit) {
+            const bool round = spec && job->images.empty() && !e.sp_rec.empty();
+            fprintf(stderr, "[serve] %s: context-limit ctx=%d engine_ctx=%d prompt=%zu max_tokens=%d limit=%d produced=%d next_pos=%zu seen=%d anchor=%d width=%d kept=%d reason=%s\n",
+                job->id.c_str(), ctx, e.ctx, job->prompt.size(), job->max_tokens, m5::context_completion_limit(ctx, job->prompt.size(), job->max_tokens),
+                r.produced, job->prompt.size() + (size_t)r.produced, e.n_seen, round ? e.sp_rec.back().L : -1,
+                round ? e.sp_rec.back().n + 1 : 0, round ? e.sp_rec.back().k : 0, why);
+        }
         finish(r, why); send();
         if (r.stamps && r.produced && job->conn >= 0) {
             const auto sent_end = clk::now();
@@ -547,6 +559,7 @@ struct Server5 {
     }
 
     void serve(const std::shared_ptr<Job> &job) {
+        if (!m5::context_completion_limit(ctx, job->prompt.size(), job->max_tokens)) m5::die("request does not fit the context of %d", ctx);
         Turn turn(tok, job); Run &r = turn.r;
         const Samp sp = job->sp; const bool warm = job->warm; const int C = host_head ? 0 : drawn_c(sp, warm);
         e.pick_now = false;
@@ -1235,6 +1248,7 @@ int main(int argc, char **argv) {
     sv.e.setup(sv.ctx + (sv.spec ? m5::bVR + 2 : 0)); if (sv.spec) { sv.e.scr_on = true; sv.e.screen_make(); } if (warm_g) sv.e.warm_graphs();
     if (sv.long_from) { sv.lr = std::make_unique<m5::LongRead>(sv.e); sv.lr->mtp = sv.spec; if (!sv.lr->prepare(std::min(sv.ctx, 32768))) { fprintf(stderr, "[serve] reading in wide pieces (--long-read) needs the release's formats, the experts' places in one block and in locked host memory: left off\n"); sv.lr.reset(); } else { sv.lr->warm(); fprintf(stderr, "[serve] prompts of %d tokens or more are read in wide pieces\n", sv.long_from); } }
     { const m5::CardMem c = m5::card_mem(); if (c.total) fprintf(stderr, "[serve] %.0f of the card's %.0f MiB in use after the start, all programs together\n", c.used / 1048576.0, c.total / 1048576.0); }
+    fprintf(stderr, "m5: context emission limit uses logical token counts\n");
     fprintf(stderr, "[serve] ready in %.1f s: %d slot(s), context %d\n", ms(t0, clk::now()) / 1e3, sv.slots, sv.ctx);
     if (!script.empty()) {
         std::ifstream f(script); std::string line; int n = 0;
