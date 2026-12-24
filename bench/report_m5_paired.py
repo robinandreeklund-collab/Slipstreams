@@ -22,6 +22,15 @@ def pooled_pct(rows):
     return 100*math.expm1(math.fsum(row["n"]*row["delta_nll"] for row in rows)/n)
 
 
+def validate_routes(routes, positions):
+    if (positions <= 0 or routes.shape != (positions,10) or routes.dtype.kind not in "iu"
+            or routes.min()<0 or routes.max()>=512):
+        raise ValueError("invalid top-10 expert routes")
+    if np.any(np.diff(np.sort(routes,axis=1),axis=1)==0):
+        raise ValueError("duplicate expert within a token")
+    return routes.astype(np.int64,copy=False)
+
+
 def calibration_counts(plan):
     counts = np.zeros(512,dtype=np.int64)
     hashes = [plan["calibration_ids_sha256"], *plan["additional_calibration_sha256"]]
@@ -31,8 +40,7 @@ def calibration_counts(plan):
         if hashlib.sha256(tokens.tobytes()).hexdigest() != digest:
             raise ValueError("calibration identity")
         routes = np.load(folder/"sub67_moe_topk_ids.npy")
-        if routes.shape != (len(tokens),10) or routes.min()<0 or routes.max()>=len(counts):
-            raise ValueError("calibration geometry")
+        routes = validate_routes(routes,len(tokens))
         counts += np.bincount(routes.ravel(),minlength=len(counts))
     if any(counts[int(e)] != r["hits"] for e,r in plan["records"].items()):
         raise ValueError("calibration hit count drift")
@@ -54,6 +62,7 @@ def summary(suite,plan):
         labels = r["labels"]["sensitivity"]
         folder = LAB/r["control"]["fixture"]
         routes = np.load(folder/"sub67_moe_topk_ids.npy")
+        routes = validate_routes(routes,r["control"]["positions"])
         # First body label is predicted by the last header position.
         start = len(plan["header"]["tokens"])-1
         body_routes = routes[start:start+labels["body"]["n"]]

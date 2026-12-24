@@ -5,7 +5,7 @@ import numpy as np
 from pathlib import Path
 
 from report_m5_moments import compare, load
-from report_m5_paired import summary
+from report_m5_paired import summary, validate_routes
 
 
 def report(suite="transfer"):
@@ -31,6 +31,7 @@ def route_delta(plan,suite):
     for key in load(suite+"_ids"):
         folder = Path(__file__).resolve().parents[1]/".stream-lab"/key
         routes = np.load(folder/"sub67_moe_topk_ids.npy")
+        routes = validate_routes(routes,load("sweep_"+key)["control"]["positions"])
         counts += np.bincount(routes.ravel(),minlength=512)
     previous = prior["fresh"]
     if set(previous["by_expert"])!=set(map(str,active)):
