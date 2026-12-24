@@ -501,3 +501,14 @@ and terminated at 52 steps, versus 51 for the original. Eleven compressed
 experts were active. The visible token sequence exactly matched the
 verified reference answer 235. This resolves the output on this example,
 while the strict all-token identity check still fails.
+
+### Independent dispatch screen design
+
+Before further policy changes, freeze eight translations of a different
+task with a corrected delivery instruction. Expected destination P.
+Use reserve unchanged, same wrapper, exact routing and reference
+controls, per-language PPL delta at most +0.5%, mean KL at most .01,
+at least one compressed exposure, at least 15% payload saving and
+unchanged first prediction. Report body deltas separately. This initial
+screen covers prompts only. Do not count it as a correct answer test.
+Run bench/prepare_m5_fare.py --suite dispatch with the tokenizer.

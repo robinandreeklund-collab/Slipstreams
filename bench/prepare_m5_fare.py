@@ -1,4 +1,5 @@
 """Prepare and verify the paired fare prompts, reusing the Swedish prefill."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -7,14 +8,22 @@ from mistral_common.tokens.tokenizers.tekken import Tekkenizer
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite",choices=["fare","dispatch"],default="fare")
+    suite = parser.parse_args().suite
     folder = Path(__file__).resolve().parent
     lab = folder.parent/".stream-lab"
     tk = Tekkenizer.from_file(Path.home()/".cache/inferensmotor/mistral5-nano-release/tekken.json")
     plan = json.loads((folder/"m5_stream_reserve_plan.json").read_bytes())
-    prompts = json.loads((folder/"m5_stream_fare.json").read_bytes())
+    prompts = json.loads((folder/f"m5_stream_{suite}.json").read_bytes())
+    if set(prompts) != {suite+"_"+lang for lang in "en sv de fr es zh ja ar".split()}:
+        raise ValueError("language coverage")
     digests = {}
     for key, text in prompts.items():
-        ids = plan["header"]["tokens"] + tk.encode(text, bos=False, eos=False) + [4]
+        body = tk.encode(text, bos=False, eos=False)
+        if tk.decode(body) != text:
+            raise ValueError(f"{key} tokenizer drift")
+        ids = plan["header"]["tokens"] + body + [4]
         d = lab/("hold_sv" if key == "fare_sv" else key)
         if not d.exists() and key != "fare_sv":
             d.mkdir()
@@ -26,7 +35,7 @@ def main():
         print(key, len(ids))
     if len(set(digests.values())) != 8:
         raise ValueError("coverage")
-    file = folder/"m5_stream_fare_ids.json"
+    file = folder/f"m5_stream_{suite}_ids.json"
     if not file.exists():
         with file.open("x") as f:
             json.dump(digests, f, indent=2)
