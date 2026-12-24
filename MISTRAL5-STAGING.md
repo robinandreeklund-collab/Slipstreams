@@ -74,3 +74,9 @@ Compare prefill-logits and output-ID digests, completion count, finish reason an
 On an x64 build, set `M5_ROW2_SIMD_BOUNDS=1` to opt in to SSE2 for the 24-byte and 128-byte row2 scale bounds. Leaving it unset uses the scalar loader. The staged engine retains the existing pack validation and byte-for-byte reconstruction checks.
 
 In the 6815-slot sl001 ABBA on the instrumented build, prefix prepare plus mapped host fill were 204 ms faster on average. The wall-to-listener difference was 722 ms, including 389 ms from the unchanged model-loading phase. The no-profiler staging port passed the CPU parity tests. Its launch performance still requires a separate run.
+
+## Optional overlapped host loading
+
+Set `M5_ROW2_OVERLAP_LOAD=1` to allocate a mapped expert layer on the startup thread while CPU workers fill the previous one. Leaving it unset uses serial allocation and fill. The loader keeps at most one prepared layer ahead, authenticates the shard views before dispatch, and publishes expert tables only after all layers have passed byte verification and joined. Its activation marker is `m5: row2-host-overlap layers=29`.
+
+The profiled ol002 comparison at 6815 fixed places with SSE2 enabled shortened host allocation and fill from 9.79 s to 6.92 s, and process-to-listener from 14.92 s to 11.89 s. Every short and mixed response matched. The clean port contains the loader change without the profiler. Qualify its own binary and measure holdout startup before using it as a production profile. The `page-locked` timing in the overlap path covers allocation and fill together.
