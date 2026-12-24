@@ -870,3 +870,17 @@ The English Python representation task matched across all 170 greedy
 steps including EOS. Both independent runs gave the exact target.
 The hybrid exercised 12 compressed experts over the full trajectory,
 compared with only two compressed calls during prompt processing.
+
+### Sweep route coverage
+
+bench/report_m5_sweep_coverage.py counts calls from the stored routes
+for 33 distinct non-archive prompts, including replayed continuation
+rows (also the post-EOS row). It counts the reused Swedish prefill only
+once. These are execution counts, not counts of independent predictions.
+Of 2,717 compressed calls across 3,940 positions, 1,715 went to just
+three experts (40, 438 and 155). Experts 48, 376 and 439 were absent.
+Adding the older archive gives exactly two calls for each missing expert.
+The fresh fixtures therefore exercise 21/24 compressed experts, and the
+archive fills the gap sparsely. The two translated panels reproduce the
+588-call CUDA sample. Keep separate coverage checks for new prompts and
+archived data. Do not select compression exceptions from these counts.
