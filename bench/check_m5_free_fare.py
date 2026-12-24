@@ -8,13 +8,13 @@ import numpy as np
 
 
 def validate(row, minimum_experts):
-    if not 1 <= minimum_experts <= row["active_experts"] <= 24:
+    if type(row["active_experts"]) is not int or not 1 <= minimum_experts <= row["active_experts"] <= 24:
         raise ValueError("invalid exposure")
     for mode in ("reference","hybrid"):
         n = row[mode+"_steps"]
         eos = row[mode+"_eos"]
         correct = row[mode+"_correct"]
-        if not 1 <= n <= 192 or type(eos) is not bool:
+        if type(n) is not int or not 1 <= n <= 192 or type(eos) is not bool:
             raise ValueError("trace length")
         if eos and type(correct) is not bool:
             raise ValueError("missing answer check")
@@ -33,6 +33,8 @@ def validate(row, minimum_experts):
             raise ValueError("missing divergence")
     elif type(first) is not int or not 1 <= first < min(row["reference_steps"],row["hybrid_steps"]):
         raise ValueError("invalid divergence")
+    elif complete and first+1 == row["reference_steps"] == row["hybrid_steps"]:
+        raise ValueError("shared EOS cannot be the first difference")
 
 
 def audit(key):

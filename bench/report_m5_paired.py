@@ -17,7 +17,7 @@ LAB = FOLDER.parent/".stream-lab"
 
 def pooled_pct(rows):
     n = sum(row["n"] for row in rows)
-    if n <= 0 or any(row["n"] <= 0 or not math.isfinite(row["delta_nll"]) for row in rows):
+    if n <= 0 or any(type(row["n"]) is not int or row["n"] <= 0 or not math.isfinite(row["delta_nll"]) for row in rows):
         raise ValueError("invalid label coverage")
     return 100*math.expm1(math.fsum(row["n"]*row["delta_nll"] for row in rows)/n)
 

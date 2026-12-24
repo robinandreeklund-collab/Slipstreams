@@ -8,6 +8,15 @@ from pathlib import Path
 import numpy as np
 
 
+def check_routes(ids, positions):
+    if (ids.shape != (positions,10) or not np.issubdtype(ids.dtype,np.integer)
+            or np.any(ids<0) or np.any(ids>=512)):
+        raise ValueError("invalid expert IDs")
+    ranked = np.sort(ids, axis=1)
+    if np.any(ranked[:,1:]==ranked[:,:-1]):
+        raise ValueError("repeated expert within a position")
+
+
 def audit(key, folder, dumps, archive, plan, tag="protected"):
     report = json.loads((folder/f"m5_stream_{tag}_{key}.json").read_bytes())
     c, results = report["control"], report["results"]
@@ -64,7 +73,8 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
         if c["fixture"] != fixture or any(c[k]["kl"] != 0 for k in ("current_tail_vs_archived","reconstructed_vs_archived_moe")):
             raise ValueError("fresh reference drift")
     ids = np.concatenate([np.load(d/"sub67_moe_topk_ids.npy") for d in dirs])
-    if ids.shape != (c["positions"],10) or results["lossless"]["all"]["kl"] != 0:
+    check_routes(ids,c["positions"])
+    if results["lossless"]["all"]["kl"] != 0:
         raise ValueError("identity or geometry")
     for policy, cfg in plan["policies"].items():
         compressed = set(plan["selected"]) - set(cfg["keep"])
