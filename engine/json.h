@@ -18,21 +18,45 @@ struct JVal {
 };
 struct JParse {
     const char *p, *e; bool ok = true;
+    bool strict_stop = false, strict_strings = false; // optional strict strings in the top-level stop value
     void ws() { while (p < e && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) ++p; }
     bool lit(const char *w) { const size_t n = strlen(w); if ((size_t)(e - p) >= n && !memcmp(p, w, n)) { p += n; return true; } return false; }
-    unsigned hex4() { unsigned v = 0; for (int i = 0; i < 4; ++i) { if (p >= e) { ok = false; return 0; } const char c = *p++; v = v << 4 | (unsigned)(c <= '9' ? c - '0' : (c | 32) - 'a' + 10); } return v; }
+    unsigned hex4() {
+        unsigned v = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (p >= e) { ok = false; return 0; }
+            const char c = *p++;
+            if (strict_strings && !isxdigit((unsigned char)c)) { ok = false; return 0; }
+            v = v << 4 | (unsigned)(c <= '9' ? c - '0' : (c | 32) - 'a' + 10);
+        }
+        return v;
+    }
     std::string str() {
         std::string o; ++p;
         while (p < e && *p != '"') {
-            if (*p != '\\') { const char *a = p; while (p < e && *p != '"' && *p != '\\') ++p; o.append(a, p - a); continue; }
+            if (*p != '\\') {
+                const char *a = p;
+                while (p < e && *p != '"' && *p != '\\') ++p;
+                if (strict_strings) for (const char *q = a; q < p; ++q) if ((unsigned char)*q < 0x20) ok = false;
+                o.append(a, p - a);
+                continue;
+            }
             if (++p >= e) break;
             const char c = *p++;
             if (c == 'n') o += '\n'; else if (c == 't') o += '\t'; else if (c == 'r') o += '\r'; else if (c == 'b') o += '\b'; else if (c == 'f') o += '\f';
             else if (c == 'u') {
                 unsigned cp = hex4();
-                if (cp >= 0xD800 && cp < 0xDC00 && e - p >= 6 && p[0] == '\\' && p[1] == 'u') { p += 2; const unsigned lo = hex4(); cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00); }
+                if (cp >= 0xD800 && cp < 0xDC00 && e - p >= 6 && p[0] == '\\' && p[1] == 'u') {
+                    p += 2;
+                    const unsigned lo = hex4();
+                    if (strict_strings && (lo < 0xDC00 || lo > 0xDFFF)) ok = false;
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                } else if (strict_strings && cp >= 0xD800 && cp <= 0xDFFF) ok = false;
                 Tok::utf8_put(cp, o);
-            } else o += c;
+            } else {
+                if (strict_strings && (c == '\0' || !strchr("\"\\/", c))) ok = false;
+                o += c;
+            }
         }
         if (p >= e) ok = false; else ++p;
         return o;
@@ -47,7 +71,13 @@ struct JParse {
             while (ok) {
                 ws(); if (p >= e || *p != '"') { ok = false; break; }
                 std::string k = str(); ws(); if (p >= e || *p++ != ':') { ok = false; break; }
-                v.o.emplace_back(std::move(k), val(depth + 1)); ws();
+                if (strict_stop && depth == 0 && k == "stop") {
+                    strict_strings = true;
+                    JVal stopped = val(depth + 1);
+                    strict_strings = false;
+                    v.o.emplace_back(std::move(k), std::move(stopped));
+                } else v.o.emplace_back(std::move(k), val(depth + 1));
+                ws();
                 if (p < e && *p == ',') { ++p; continue; }
                 if (p < e && *p == '}') { ++p; break; }
                 ok = false;
