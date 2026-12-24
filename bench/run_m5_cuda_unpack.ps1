@@ -1,4 +1,4 @@
-param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel','tritgain','tritgainpanel','groupanswers','jointgain','jointgainpanel','calwide','widegain','widegainpanel')][string]$Mode='unpack',[string[]]$Cases=@())
+param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel','tritgain','tritgainpanel','groupanswers','jointgain','jointgainpanel','calwide','widegain','widegainpanel','resident')][string]$Mode='unpack',[string[]]$Cases=@())
 $ErrorActionPreference='Stop'
 $bash='C:/Program Files/Git/bin/bash.exe'
 $lock='../slipstream-handoff/engine/tools/gpu-lock.sh'
