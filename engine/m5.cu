@@ -2900,7 +2900,7 @@ struct Engine {
         // from the mapped file, the drafter's tensors are left alone
         uint64_t total = 0;
         for (Rec &r : recs) {
-            if ((r.block == -2 && !mtp_on) || r.name == "tok_embeddings.weight") continue;
+            if (!m5_pack_upload_tensor(r, mtp_on)) continue;
             if (verify && crc32(p + r.off, r.bytes) != r.crc) die("%s: the blob does not have the recorded CRC", r.name.c_str());
             CK(cudaMalloc((void **)&r.dev, std::max<uint64_t>(r.bytes, 1))); CK(cudaMemcpy(r.dev, p + r.off, r.bytes, cudaMemcpyHostToDevice)); total += r.bytes;
         }
@@ -2986,6 +2986,29 @@ struct Engine {
         if (mtp_loaded) eblocks.push_back(std::cref(mb));    // the drafter's experts share the places
         if (i8_to > 0) fprintf(stderr, "m5: %s%s%s as whole numbers of 8 bits, %.2f GB in place of %.2f GB of BF16\n", gdp_i8 ? "the GDP mixers' matrices" : "", gdp_i8 && head_i8 ? " and " : "", head_i8 ? "the head" : "", i8_to / 1e9, i8_from / 1e9);
         oscale = (float)pow((double)gK, -0.5); ascale = (float)pow((double)aHD, -0.5); iscale = (float)(pow((double)iD, -0.5) * pow((double)iH, -0.5));
+#ifdef M5_ROW2_RESIDENT
+        const char *trim = getenv("M5_PACK_TRIM_UPLOADS");
+        if (trim && strcmp(trim,"0") && strcmp(trim,"1")) die("M5_PACK_TRIM_UPLOADS must be 0 or 1");
+        if (trim && !strcmp(trim,"1")) {
+            SYSTEM_INFO info{};
+            GetSystemInfo(&info);
+            if (info.dwPageSize == 4096) {
+                size_t ranges = 0, errors = 0;
+                uint64_t bytes = 0;
+                const auto started = std::chrono::steady_clock::now();
+                m5_pack_trim_uploaded(recs, mtp_on, [&](uint64_t off, uint64_t count) {
+                    // For a read-only pack view, ERROR_NOT_LOCKED is the
+                    // expected result when Windows removes these pages.
+                    if (!VirtualUnlock((void *)(p + off), (SIZE_T)count) && GetLastError() != ERROR_NOT_LOCKED) ++errors;
+                    ++ranges;
+                    bytes += count;
+                });
+                fprintf(stderr, "m5: pack-trim ranges=%zu bytes=%llu errors=%zu ms=%.3f\n",
+                        ranges, (unsigned long long)bytes, errors,
+                        std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now() - started).count());
+            } else fprintf(stderr, "m5: pack-trim skipped page_size=%lu\n", info.dwPageSize);
+        }
+#endif
     }
 
     // A shard of the release, mapped when an expert in it is first needed and refused when it is not the file the pack

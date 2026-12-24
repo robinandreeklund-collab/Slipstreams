@@ -66,6 +66,29 @@ inline bool m5_pack_blob_valid(uint64_t offset, uint64_t bytes, uint32_t rows, u
            m5_pack_range_valid(offset, bytes, file_size);
 }
 
+template<class Rec>
+inline bool m5_pack_upload_tensor(const Rec &rec, bool drafter) {
+    return (rec.block != -2 || drafter) && rec.name != "tok_embeddings.weight";
+}
+
+// load() has checked disjoint records, all starting on 4 KiB boundaries.
+// Keep F32 blobs for vec_host() and the BF16 token embedding for CPU lookup.
+// The caller checks the system page size before changing page residency.
+template<class Records, class Trim>
+void m5_pack_trim_uploaded(const Records &records, bool drafter, Trim trim) {
+    uint64_t start = 0, end = 0;
+    for (const auto &rec : records) {
+        if (rec.kind == 2 || !m5_pack_upload_tensor(rec, drafter) || !rec.bytes) continue;
+        if (end > start && rec.off - end >= 4096) {
+            trim(start, end - start);
+            start = end = 0;
+        }
+        if (!end) start = rec.off;
+        end = rec.off + rec.bytes;
+    }
+    if (end > start) trim(start, end - start);
+}
+
 // pack_m5.py hashes the five unpadded metadata sections in order, with
 // each tensor CRC's four bytes cleared. Row2 checks that fingerprint,
 // catching accidental in-range ERec edits as well as range corruption.
