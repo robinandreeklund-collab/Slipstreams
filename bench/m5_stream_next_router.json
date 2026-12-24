@@ -1,0 +1,142 @@
+{
+  "compressed": [
+    435,
+    37,
+    22,
+    32,
+    97,
+    85,
+    160,
+    480,
+    471,
+    498,
+    42,
+    225,
+    430,
+    132,
+    393,
+    478,
+    395,
+    294,
+    405,
+    410,
+    158,
+    417,
+    48,
+    201
+  ],
+  "active": [
+    22,
+    32,
+    37,
+    48,
+    97,
+    132,
+    158,
+    160,
+    225,
+    410,
+    435,
+    471,
+    480,
+    498
+  ],
+  "cases": {
+    "f1": {
+      "positions": 28,
+      "calls": 28,
+      "exposed": 14,
+      "changed_streams": 14,
+      "archive_drift": {
+        "set_changes": 0,
+        "slots_replaced": 0,
+        "top1_changes": 0,
+        "rank_changes": 0
+      },
+      "intervention": {
+        "set_changes": 1,
+        "slots_replaced": 1,
+        "top1_changes": 1,
+        "rank_changes": 5
+      },
+      "boundary": {
+        "certified_exposed": 3,
+        "total_variation_sum": 0.12483526207506657,
+        "max_total_variation": 0.07014433294534683,
+        "switch_variation_sum": 0.07014433294534683
+      }
+    },
+    "f2": {
+      "positions": 27,
+      "calls": 11,
+      "exposed": 7,
+      "changed_streams": 7,
+      "archive_drift": {
+        "set_changes": 0,
+        "slots_replaced": 0,
+        "top1_changes": 0,
+        "rank_changes": 0
+      },
+      "intervention": {
+        "set_changes": 1,
+        "slots_replaced": 1,
+        "top1_changes": 0,
+        "rank_changes": 3
+      },
+      "boundary": {
+        "certified_exposed": 1,
+        "total_variation_sum": 0.083135771099478,
+        "max_total_variation": 0.0614931546151638,
+        "switch_variation_sum": 0.0614931546151638
+      }
+    },
+    "f3": {
+      "positions": 24,
+      "calls": 18,
+      "exposed": 10,
+      "changed_streams": 10,
+      "archive_drift": {
+        "set_changes": 0,
+        "slots_replaced": 0,
+        "top1_changes": 0,
+        "rank_changes": 0
+      },
+      "intervention": {
+        "set_changes": 0,
+        "slots_replaced": 0,
+        "top1_changes": 0,
+        "rank_changes": 3
+      },
+      "boundary": {
+        "certified_exposed": 0,
+        "total_variation_sum": 0.03641432384029031,
+        "max_total_variation": 0.0070253415033221245,
+        "switch_variation_sum": 0.0
+      }
+    },
+    "f4": {
+      "positions": 6,
+      "calls": 6,
+      "exposed": 4,
+      "changed_streams": 4,
+      "archive_drift": {
+        "set_changes": 0,
+        "slots_replaced": 0,
+        "top1_changes": 0,
+        "rank_changes": 0
+      },
+      "intervention": {
+        "set_changes": 0,
+        "slots_replaced": 0,
+        "top1_changes": 0,
+        "rank_changes": 2
+      },
+      "boundary": {
+        "certified_exposed": 3,
+        "total_variation_sum": 0.008312627673149109,
+        "max_total_variation": 0.002381483092904091,
+        "switch_variation_sum": 0.0
+      }
+    }
+  }
+}

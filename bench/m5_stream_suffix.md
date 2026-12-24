@@ -562,3 +562,17 @@ Twenty of 24 compressed experts participated at body predictor positions,
 including 12 calls to expert 106 absent from the calibration routes.
 Japanese had no such calls. Failure sets differ across the two tasks,
 with 11 of 16 prompt cases passing. No full dispatch answer was scored.
+
+### Earlier layer routing
+
+Separate frequency experiment at sublayer 65. Preserve the eight most
+frequent meng experts and compress ranks 9 to 32 using adaptive-all.
+Among 85 archived prompt positions, 35 used at least one such expert
+(63 calls to 14 distinct experts). Lossless preserved every stream.
+Reconstructed original routes at sublayer 67 matched archived routes.
+The hybrid changed expert ordering or membership at 13 positions.
+Two positions exchanged one expert each, and one changed the highest
+ranked expert. Seven exposed positions had a score gap exceeding twice
+the maximum score perturbation, sufficient for stable membership.
+The other positions were not necessarily unstable. This test isolates
+the next router and does not measure final output quality.
