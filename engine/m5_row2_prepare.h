@@ -13,7 +13,7 @@ struct M5Row2CountTask {
     std::size_t first = 0, count = 0;
 };
 
-template<class Release>
+template<bool Simd = false, class Release>
 inline bool m5_row2_count_tasks(std::vector<M5Row2CountTask> &tasks, unsigned workers,
                                 std::size_t &total, Release release) {
     if (tasks.empty() || workers == 0 || workers > 8) return false;
@@ -22,7 +22,7 @@ inline bool m5_row2_count_tasks(std::vector<M5Row2CountTask> &tasks, unsigned wo
     if (!m5_load_workers(workers, [&](const std::atomic<bool> &failed) {
         for (std::size_t i; !failed.load() && (i = next.fetch_add(1)) < tasks.size();) {
             M5Row2CountTask &task = tasks[i];
-            if (!m5_row2_count(task.native, task.rows, task.words, task.count)) return false;
+            if (!m5_row2_count<Simd>(task.native, task.rows, task.words, task.count)) return false;
             release(task.native, (std::size_t)task.rows * task.words * 4);
         }
         return true;

@@ -4,6 +4,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+inline constexpr bool M5_ROW2_SSE2_AVAILABLE = true;
+#else
+inline constexpr bool M5_ROW2_SSE2_AVAILABLE = false;
+#endif
 
 // Every row has one base byte and one packed byte per four native E8M0
 // scales. Base zero is reserved for an escape row: the first two packed
@@ -71,27 +77,63 @@ inline bool m5_row2_raw_part_valid(uint64_t offset, uint64_t bytes, uint64_t exp
     return bytes == expected && offset >= header && offset <= file_size && bytes <= file_size - offset;
 }
 
+struct M5Row2Bounds { uint8_t min, max; };
+
+template<bool Simd>
+inline M5Row2Bounds m5_row2_bounds(const uint8_t *p, int columns) {
+#if defined(_M_X64) || defined(__SSE2__)
+    if constexpr (Simd) {
+        if (columns == 24 || columns == 128) {
+            __m128i lo = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p)), hi = lo;
+            if (columns == 24) {
+                // W1 has only eight bytes after the first vector. Duplicate
+                // those bytes to avoid both over-reading and min with zeros.
+                const __m128i tail = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(p + 16));
+                const __m128i v = _mm_unpacklo_epi64(tail, tail);
+                lo = _mm_min_epu8(lo, v); hi = _mm_max_epu8(hi, v);
+            } else {
+                for (int offset = 16; offset < 128; offset += 16) {
+                    const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p + offset));
+                    lo = _mm_min_epu8(lo, v); hi = _mm_max_epu8(hi, v);
+                }
+            }
+            // Only the lowest byte is read. It never uses the zero-filled
+            // bytes introduced beyond the active lanes by these shifts.
+            lo = _mm_min_epu8(lo, _mm_srli_si128(lo, 8)); hi = _mm_max_epu8(hi, _mm_srli_si128(hi, 8));
+            lo = _mm_min_epu8(lo, _mm_srli_si128(lo, 4)); hi = _mm_max_epu8(hi, _mm_srli_si128(hi, 4));
+            lo = _mm_min_epu8(lo, _mm_srli_si128(lo, 2)); hi = _mm_max_epu8(hi, _mm_srli_si128(hi, 2));
+            lo = _mm_min_epu8(lo, _mm_srli_si128(lo, 1)); hi = _mm_max_epu8(hi, _mm_srli_si128(hi, 1));
+            return {static_cast<uint8_t>(_mm_cvtsi128_si32(lo)), static_cast<uint8_t>(_mm_cvtsi128_si32(hi))};
+        }
+    }
+#endif
+    const auto bounds = std::minmax_element(p, p + columns);
+    return {*bounds.first, *bounds.second};
+}
+
 // Production writer: count first, then assign each matrix a disjoint range
 // of a preallocated global raw-row table. No temporary weight matrix and
 // no mutation if the supplied range or count is invalid.
+template<bool Simd = false>
 inline bool m5_row2_count(const uint8_t *native, int rows, int words, std::size_t &count) {
     if (!native || rows <= 0 || words < 2 || words > M5_ROW2_RAW_ROW / 4) return false;
     count = 0;
     const int columns = words * 4;
     for (int r = 0; r < rows; ++r) {
         const uint8_t *p = native + (std::size_t)r * columns;
-        const auto bounds = std::minmax_element(p, p + columns);
-        if (!*bounds.first || *bounds.second - *bounds.first > 3) ++count;
+        const M5Row2Bounds bounds = m5_row2_bounds<Simd>(p, columns);
+        if (!bounds.min || bounds.max - bounds.min > 3) ++count;
     }
     return true;
 }
 
+template<bool Simd = false>
 inline bool m5_pack_row2_into(const uint8_t *native, int rows, int words,
                               uint8_t *packed, std::size_t capacity,
                               uint8_t *exceptions, std::size_t table_rows,
                               std::size_t first, std::size_t count) {
     std::size_t actual = 0;
-    if (!packed || !m5_row2_count(native, rows, words, actual) || actual != count ||
+    if (!packed || !m5_row2_count<Simd>(native, rows, words, actual) || actual != count ||
         capacity < (std::size_t)rows * (1 + words) || table_rows > M5_ROW2_MAX_EXCEPTIONS ||
         first > table_rows || count > table_rows - first || (count && !exceptions)) return false;
     std::fill(packed, packed + capacity, (uint8_t)0);
@@ -99,10 +141,10 @@ inline bool m5_pack_row2_into(const uint8_t *native, int rows, int words,
     std::size_t index = first;
     for (int r = 0; r < rows; ++r) {
         const uint8_t *p = native + (std::size_t)r * columns;
-        const auto bounds = std::minmax_element(p, p + columns);
-        const uint8_t base = *bounds.first;
+        const M5Row2Bounds bounds = m5_row2_bounds<Simd>(p, columns);
+        const uint8_t base = bounds.min;
         uint8_t *delta = packed + rows + (std::size_t)r * words;
-        if (!base || *bounds.second - base > 3) {
+        if (!base || bounds.max - base > 3) {
             if (index - first >= count) return false;
             delta[0] = (uint8_t)index;
             delta[1] = (uint8_t)(index >> 8);

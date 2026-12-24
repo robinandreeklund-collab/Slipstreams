@@ -68,3 +68,9 @@ Before a guarded run, verify the binary and seed hashes and check the loopback p
 For every launch, confirm the listener on port 8298, the row2 plan and ready markers and the actual expert slot count. Auto additionally reports `expert-budget-plan`, `expert-budget-resident-probe`, `expert-budget-selected`, `expert-budget-resident`, graph warmup, long-reader decision and a successful ready check. The normal reserve is 1024 slots. At 986 selected slots the verified fallback used the token reader and returned the same output as an explicit token-reader control.
 
 Compare prefill-logits and output-ID digests, completion count, finish reason and output channels against the fixed reference. Use the normal short requests, mixed reasoning, a long retrieval and a near-context-limit request. The central bs001 suite verified fixed/auto 2349, explicit 1827, floor-limited 1914, simulated physical 1943 and 986-slot fallback. The central fn002 suite matched all 40 signatures across the 16 GiB and full profiles against its older reference. These are comparison records for the staging engine and settings above. Reproduce them with the exact selected binary for a new build.
+
+## Optional SSE2 scale bounds
+
+On an x64 build, set `M5_ROW2_SIMD_BOUNDS=1` to opt in to SSE2 for the 24-byte and 128-byte row2 scale bounds. Leaving it unset uses the scalar loader. The staged engine retains the existing pack validation and byte-for-byte reconstruction checks.
+
+In the 6815-slot sl001 ABBA on the instrumented build, prefix prepare plus mapped host fill were 204 ms faster on average. The wall-to-listener difference was 722 ms, including 389 ms from the unchanged model-loading phase. The no-profiler staging port passed the CPU parity tests. Its launch performance still requires a separate run.

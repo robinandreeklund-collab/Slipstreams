@@ -2631,7 +2631,7 @@ struct Engine {
     std::vector<Row2Plan> row2_plans;
     std::vector<uint8_t> row2_host_table;
     uint8_t *row2_device_table = nullptr;
-    size_t row2_experts = 0; bool row2_ready = false;
+    size_t row2_experts = 0; bool row2_ready = false, row2_simd_bounds = false;
 #endif
     std::string use_file; std::vector<std::vector<uint64_t>> euse;
     // --force-experts <file>: A CHECK, not a way to run. The ten experts of every layer and position are taken from the
@@ -3028,6 +3028,11 @@ struct Engine {
         const char *parallel_env = getenv("M5_ROW2_PREPARE_PAR");
         if (parallel_env && strcmp(parallel_env,"0") && strcmp(parallel_env,"1")) die("M5_ROW2_PREPARE_PAR must be 0 or 1");
         const bool parallel = parallel_env && !strcmp(parallel_env,"1");
+        const char *simd = getenv("M5_ROW2_SIMD_BOUNDS");
+        if (simd && strcmp(simd,"0") && strcmp(simd,"1")) die("M5_ROW2_SIMD_BOUNDS must be 0 or 1");
+        row2_simd_bounds = simd && !strcmp(simd,"1");
+        if (row2_simd_bounds && !M5_ROW2_SSE2_AVAILABLE) die("M5_ROW2_SIMD_BOUNDS requires an SSE2 host build");
+        if (row2_simd_bounds) fprintf(stderr, "m5: row2-simd-bounds mode=sse2\n");
         const auto started = std::chrono::steady_clock::now();
         std::vector<M5Row2CountTask> tasks;
         std::vector<Row2Plan *> ordered;
@@ -3055,8 +3060,9 @@ struct Engine {
                         tasks.push_back({raw[2*k+1],height,words});
                         continue;
                     }
-                    if (!m5_row2_count(raw[2*k+1],height,words,plan.count[k]) ||
-                        plan.count[k] > M5_ROW2_MAX_EXCEPTIONS - rows)
+                    const bool counted = row2_simd_bounds ? m5_row2_count<true>(raw[2*k+1],height,words,plan.count[k])
+                                                          : m5_row2_count(raw[2*k+1],height,words,plan.count[k]);
+                    if (!counted || plan.count[k] > M5_ROW2_MAX_EXCEPTIONS - rows)
                         die("row2 global exception index exceeds uint16");
                     plan.first[k] = rows;
                     rows += plan.count[k];
@@ -3072,9 +3078,10 @@ struct Engine {
             // File mapping and authenticated ERec validation are already
             // complete. Worker threads never mutate Shard::open or plans.
             workers = (unsigned)std::min<std::size_t>(8,tasks.size());
-            if (!m5_row2_count_tasks(tasks,workers,rows,[](const uint8_t *p,std::size_t bytes) {
-                (void)VirtualUnlock((void*)p,bytes);
-            })) die("row2 prefix scan failed or global exception index exceeds uint16");
+            const auto release = [](const uint8_t *p,std::size_t bytes) { (void)VirtualUnlock((void*)p,bytes); };
+            const bool counted = row2_simd_bounds ? m5_row2_count_tasks<true>(tasks,workers,rows,release)
+                                                 : m5_row2_count_tasks(tasks,workers,rows,release);
+            if (!counted) die("row2 prefix scan failed or global exception index exceeds uint16");
             if (ordered.size()!=row2_experts || tasks.size()!=2*ordered.size()) die("row2 prefix coverage mismatch");
             for (size_t i = 0; i < ordered.size(); ++i) for (int k = 0; k < 2; ++k) {
                 ordered[i]->first[k] = tasks[2*i+k].first;
@@ -3106,9 +3113,13 @@ struct Engine {
             const int height = k == 0 ? mEH : mEL, words = (k == 0 ? mEL : mEH)/128;
             uint8_t *part = dst + (k == 0 ? 0 : e1c+e1s);
             memcpy(part,raw[2*k],code);
-            if (!m5_pack_row2_into(raw[2*k+1],height,words,part+code,scale,row2_host_table.data(),
-                                  table_rows,plan.first[k],plan.count[k]) ||
-                !m5_verify_row2_plane(raw[2*k+1],part+code,height,words,row2_host_table.data(),
+            const bool packed = row2_simd_bounds ?
+                m5_pack_row2_into<true>(raw[2*k+1],height,words,part+code,scale,row2_host_table.data(),
+                                       table_rows,plan.first[k],plan.count[k]) :
+                m5_pack_row2_into(raw[2*k+1],height,words,part+code,scale,row2_host_table.data(),
+                                 table_rows,plan.first[k],plan.count[k]);
+            if (!packed) return false;
+            if (!m5_verify_row2_plane(raw[2*k+1],part+code,height,words,row2_host_table.data(),
                                      table_rows,plan.first[k],plan.count[k])) return false;
             (void)VirtualUnlock((void*)raw[2*k],code);
             (void)VirtualUnlock((void*)raw[2*k+1],k == 0 ? e1s_raw : e2s_raw);
