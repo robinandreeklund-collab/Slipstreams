@@ -836,3 +836,18 @@ Chinese extraction matched through all 53 steps including EOS, with
 seven compressed experts active overall. Both answers were correct.
 This does not reverse the +0.9294% prompt PPL failure. The prompt
 and the generated answer cover different prediction positions.
+
+### Mixed block addressing on CPU
+
+For a future mixed decoder, replace the persistent narrow bitmap in
+memory with 6,144 little-endian 32-bit wide masks. Each word gets a
+16-bit exclusive prefix count of wide groups. A lookup needs one
+population count of the lower bits plus the prefix. This adds 12,288
+transient bytes per compressed expert, or 294,912 bytes for the 24
+in the sample. It does not change file size. Include this metadata
+separately from expanded scales in any runtime memory estimate.
+
+Run bench/test_m5_stream_rank.py. Every group in one synthetic
+196,608-block expert matched a sequential cursor. Boundary cases
+verified selector nibbles, packed triples and raw offsets. CPU only.
+No mixed CUDA kernel or throughput claim.
