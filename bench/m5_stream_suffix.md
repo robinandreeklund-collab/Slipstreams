@@ -523,3 +523,12 @@ used 12 distinct compressed experts. bench/check_m5_free_fare.py
 checked the frozen plan, prompt, routing coverage and report consistency.
 This confirms a correct answer on the case with +2.9516% prompt PPL.
 The failed likelihood screen stands.
+
+### Cross-language aggregation
+
+bench/report_m5_paired.py --fare-only recomputes the original reserve
+screen, validating each prompt separately. Weight mean NLL by label
+count before converting to PPL. The pooled fare delta is +0.0242%
+(+0.1093% body only). This hides the French and Spanish regressions.
+Only 14 of 24 compressed experts were used at positions predicting
+body labels. Keep the individual gates and track coverage separately.
