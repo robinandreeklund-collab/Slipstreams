@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 
 
-def validate(row, minimum_experts, first_changed=False):
-    if type(row["active_experts"]) is not int or not 1 <= minimum_experts <= row["active_experts"] <= 24:
+def validate(row, minimum_experts, first_changed=False, *, maximum_experts=24):
+    if type(row["active_experts"]) is not int or not 1 <= minimum_experts <= row["active_experts"] <= maximum_experts:
         raise ValueError("invalid exposure")
     for mode in ("reference","hybrid"):
         n = row[mode+"_steps"]
@@ -27,7 +27,7 @@ def validate(row, minimum_experts, first_changed=False):
     if equal and row["reference_correct"] != row["hybrid_correct"]:
         raise ValueError("identical answers scored differently")
     first = row["first_difference"]
-    if (first==0) != first_changed:
+    if first_changed is not None and (first==0) != first_changed:
         raise ValueError("first prediction disagrees with prefill")
     if first is None:
         if (row["reference_steps"] != row["hybrid_steps"] or row["reference_eos"] != row["hybrid_eos"]
