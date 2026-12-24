@@ -1002,3 +1002,11 @@ in the CPU archive. Never attribute a difference between the old CPU sweep
 scores and the CUDA mixed scores solely to the codec. The timer includes
 weight transfers and the duplicated control, and excludes process startup.
 It is not a production throughput measurement.
+
+The complete CUDA prefill panel covers 4,894 positions across 39 cases,
+with 21 of the 24 modified experts active. All 39 first predictions match.
+Mean position-weighted KL is 0.00055646 nats and pooled prompt perplexity
+changes by -0.1087%. Four cases still exceed the individual +0.5% limit:
+transfer_sv +0.5479%, transfer_de +0.9821%, transfer_es +1.1041% and
+fare_ar +0.6226%. Keep the gate closed. Total measured case time was
+650.13 seconds. The 39 cases include seven development inputs.
