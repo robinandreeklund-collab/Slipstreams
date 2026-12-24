@@ -1,0 +1,47 @@
+{
+  "manifest_sha256": "9b1284f3a5defa9954bcc06ade5ecb7cb7026df0621653f2fc72a363238d7070",
+  "scale": 1024,
+  "order": [
+    26,
+    40,
+    44,
+    48,
+    61,
+    76,
+    106,
+    155,
+    214,
+    228,
+    234,
+    239,
+    286,
+    316,
+    318,
+    356,
+    362,
+    376,
+    420,
+    438,
+    439,
+    442,
+    458,
+    460
+  ],
+  "payload_bytes": 87113231,
+  "gain_sha256": "ec5f210911ba5d1d0e4c6c84855669400257fda4a2085274439b96994223c3dd",
+  "errors": {
+    "calibration": {
+      "mixed": 286.57348995692655,
+      "gain": 239.05619841362645
+    },
+    "calchat": {
+      "mixed": 7.407456757257157,
+      "gain": 7.5682316517192225
+    }
+  },
+  "passed": false,
+  "device": "NVIDIA GeForce RTX 5090",
+  "fit": "wide_routed",
+  "trace_sha256": "82a334a7e0ca56734e8977924774079c05256332cb7a5f16c723ae1d4e0df04c",
+  "layout": "w2_column_groups8"
+}

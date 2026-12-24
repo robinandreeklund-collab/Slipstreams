@@ -21,6 +21,10 @@ def audit(row, manifest):
     digest = hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()
     if row["manifest_sha256"]!=digest or digest!=load("cuda_direct")["manifest_sha256"]:
         raise ValueError("unpaired calibration")
+    if row.get("fit")=="wide_routed":
+        source = hashlib.sha256(json.dumps(load("cuda_calwide"),sort_keys=True).encode()).hexdigest()
+        if row["trace_sha256"]!=source:
+            raise ValueError("wide trace drift")
     order = sorted(map(int,manifest["records"]))
     if row["order"]!=order or len(order)!=24 or row["scale"]!=1024:
         raise ValueError("gain layout")
@@ -50,7 +54,7 @@ def read(row):
 
 if __name__=="__main__":
     import sys
-    mode = {"joint":"jointgain","groups":"groupgain","ternary":"tritgain","rows":"gain"}[sys.argv[1] if len(sys.argv)>1 else "rows"]
+    mode = {"wide":"widegain","joint":"jointgain","groups":"groupgain","ternary":"tritgain","rows":"gain"}[sys.argv[1] if len(sys.argv)>1 else "rows"]
     row = load("cuda_"+mode)
     if width(row) in (512,884):
         baseline = load("cuda_gain")["errors"]
@@ -59,7 +63,7 @@ if __name__=="__main__":
     print(audit(row,load("mixed_calibration")))
     if row["passed"]:
         read(row)
-        if mode in ("tritgain","jointgain"):
+        if mode in ("tritgain","jointgain","widegain"):
             prior = load("cuda_groupgain")
             if not all(row["errors"][k]["gain"]<v["gain"] for k,v in prior["errors"].items()):
                 print("does not improve both grouped controls")

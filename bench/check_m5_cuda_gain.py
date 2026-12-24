@@ -42,13 +42,17 @@ def fit(y, target):
     return (1024*delta).round().clamp(-127,127).to(torch.int8)
 
 
-def grouped(model, z, mixed, target, joint=False):
+def grouped(model, z, mixed, target, joint=False, importance=None):
     # Project residuals onto the contribution from each group of eight W2 columns.
     # Compute group energies via two tiny Gram matrices instead of materializing
     # a [tokens, groups, output] tensor.
     h = ref.mxfp8_dynamic(model.relu2(z @ mixed[0].T)).double()
     w = mixed[1].double()
     residual = target.double() - h @ w.T
+    if importance is not None:
+        root = importance.double().sqrt()[:,None]
+        h = h*root
+        residual = residual*root
     numer = ((residual @ w)*h).sum(0).reshape(-1,8).sum(1)
     if joint:
         # The design column for a group is the sum of h_i outer w_i.
@@ -107,7 +111,27 @@ def ternary(model,z,mixed,target):
     return row
 
 
-def run(groups=False,trits=False,joint=False):
+def wide_data(plan):
+    data = gpu.load("cuda_calwide")
+    ids = gpu.load("calwide_ids")
+    columns = [[],[],[]]
+    if set(data["cases"])!=set(ids) or data["device"]!=torch.cuda.get_device_name():
+        raise ValueError("calibration traces")
+    for key,digest in ids.items():
+        row = data["cases"][key]
+        if row["input_sha256"]!=digest:
+            raise ValueError("calibration input")
+        for parts,(tag,width,dtype) in zip(columns,(("x",768,"<f4"),("routes",10,"<i8"),("weights",10,"<f4")),strict=True):
+            sha = row["cache"][tag]
+            raw = (gpu.LAB/"calwide"/(sha+".bin")).read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=sha:
+                raise ValueError("activation drift")
+            x = gpu.upload(np.frombuffer(raw,dtype=dtype).reshape(row["positions"],width))
+            parts.append(x[len(plan["header"]["tokens"]):-1])
+    return tuple(torch.cat(parts) for parts in columns)
+
+
+def run(groups=False,trits=False,joint=False,wide=False):
     manifest = gpu.load("mixed_calibration")
     plan = gpu.load("reserve_plan")
     digest = hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()
@@ -117,6 +141,9 @@ def run(groups=False,trits=False,joint=False):
     traces = {k:inputs(store,k,h) for k,h in zip(("calibration","calchat"),
               [plan["calibration_ids_sha256"],*plan["additional_calibration_sha256"]],strict=True)}
     errors = {k:{m:torch.zeros_like(x[1]) for m in ("mixed","gain")} for k,x in traces.items()}
+    if wide:
+        extra = wide_data(plan)
+        train = tuple(torch.cat([a,b]) for a,b in zip(traces["calibration"][1:],extra,strict=True))
     codes = []
     order = sorted(map(int,store.records))
     for e in order:
@@ -126,12 +153,18 @@ def run(groups=False,trits=False,joint=False):
         store.hybrid = True
         mixed = store.expert(replay.PRE,e)
         model,z,_,_ = traces["calibration"]
+        importance = None
+        if wide:
+            z,routes,weights = train
+            # Half the mass is a uniform prior, half follows squared routing weights.
+            mass = (weights.square()*(routes==e)).sum(1)
+            importance = .5+.5*mass/mass.mean().clamp_min(1e-20)
         target = codec.forward(model,z,original)
         if trits:
             q = ternary(model,z,mixed,target)
             factors = unpack_ternary(q)[None,:]
         else:
-            q = grouped(model,z,mixed,target,joint) if groups else fit(codec.forward(model,z,mixed),target)
+            q = grouped(model,z,mixed,target,joint,importance) if groups else fit(codec.forward(model,z,mixed),target)
             factors = q.float().repeat_interleave(8)[None,:] if groups else q.float()[:,None]
         codes.append(q)
         gain = (mixed[0],mixed[1]*(1+factors/1024))
@@ -175,9 +208,13 @@ if __name__=="__main__":
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
         joint = sys.argv[2:]==["joint"]
-        groups = joint or sys.argv[2:]==["groups"]
+        wide = sys.argv[2:]==["wide"]
+        groups = wide or joint or sys.argv[2:]==["groups"]
         trits = sys.argv[2:]==["ternary"]
-        result = run(groups,trits,joint)
+        result = run(groups,trits,joint,wide)
+        if wide:
+            result["fit"] = "wide_routed"
+            result["trace_sha256"] = hashlib.sha256(json.dumps(gpu.load("cuda_calwide"),sort_keys=True).encode()).hexdigest()
         if trits:
             result["layout"] = "w2_ternary64"
         if joint:
@@ -185,7 +222,7 @@ if __name__=="__main__":
         if groups:
             result["layout"] = "w2_column_groups8"
     print(result["errors"],result["passed"],flush=True)
-    name = "jointgain" if joint else "tritgain" if trits else "groupgain" if groups else "gain"
+    name = "widegain" if wide else "jointgain" if joint else "tritgain" if trits else "groupgain" if groups else "gain"
     with Path(f"bench/m5_stream_cuda_{name}.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")
