@@ -984,3 +984,21 @@ relative L2 was 1.057e-7, with four changed MXFP8 activation values.
 Highest device-wide memory sample was 1531 MiB. This checks arithmetic
 only. Downstream perplexity, answer quality and speed need separate tests.
 Reproduce the comparison with python bench/report_m5_cuda_direct.py.
+
+### CUDA-only paired prefill panel
+
+Run bench/run_m5_cuda_unpack.ps1 -Mode panel -Cases breadth_sv,transfer_zh
+from the repository root. Repeat with remaining fixture keys. Existing
+reports are skipped. Audit with py -3.13 -B bench/report_m5_cuda_panel.py.
+The CUDA runner evaluates the full prompt prefix once and branches at
+sublayer 67. It repeats the unmodified tail, checking exact routing and
+final hidden states, then compares mixed and original on the same GPU.
+GPU memory is capped for the PyTorch allocator at 30% of total. File I/O,
+record framing, scheduling and metadata checks remain on the host.
+
+These are prompt-only tests. CUDA and CPU trajectories can differ.
+For breadth_sv, the original mean NLL was 7.18013 on GPU and 7.14267
+in the CPU archive. Never attribute a difference between the old CPU sweep
+scores and the CUDA mixed scores solely to the codec. The timer includes
+weight transfers and the duplicated control, and excludes process startup.
+It is not a production throughput measurement.

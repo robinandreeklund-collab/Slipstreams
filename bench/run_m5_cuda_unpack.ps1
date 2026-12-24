@@ -1,4 +1,4 @@
-param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct')][string]$Mode='unpack')
+param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel')][string]$Mode='unpack',[string[]]$Cases=@())
 $ErrorActionPreference='Stop'
 $bash='C:/Program Files/Git/bin/bash.exe'
 $lock='../slipstream-handoff/engine/tools/gpu-lock.sh'
@@ -6,7 +6,8 @@ $id="stream-$Mode-$PID"
 if(Test-Path "bench/m5_stream_cuda_$Mode.json"){throw 'duplicate'}
 if((Test-Path ../slipstream-handoff/engine/tools/gpu.lock) -or (Test-Path .stream-lab/pause.flag)){throw 'reserved'}
 if(Get-Process nvcc,cl,serve-q4,serve-m5,serve -ErrorAction SilentlyContinue){throw 'busy'}
-& $bash $lock take $id "M5 CUDA $Mode correctness, 1min"
+$minutes=[Math]::Max(1,$Cases.Count)
+& $bash $lock take $id "M5 CUDA $Mode correctness, up to $minutes min estimated"
 if($LASTEXITCODE){throw 'GPU lock'}
 try {
     $env:OPENBLAS_NUM_THREADS='1'
@@ -14,6 +15,10 @@ try {
     $env:CUDA_VISIBLE_DEVICES='0'
     $scriptName=$Mode
     $extra=@()
+    if($Mode -eq 'panel'){
+        if(!$Cases.Count -or ($Cases | Where-Object {$_ -notmatch '^[a-z_]+$'})){throw 'invalid panel'}
+        $extra=$Cases
+    }
     if($Mode -eq 'sweep'){$scriptName='moments';$extra=@('--mode','sweep')}
     & "$HOME/.cache/inferensmotor/venv-train/Scripts/python.exe" -B -u "bench/check_m5_cuda_$scriptName.py" $id @extra
     if($LASTEXITCODE){throw "GPU verification stopped $LASTEXITCODE"}

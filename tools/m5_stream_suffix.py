@@ -148,18 +148,21 @@ def suffix(model, data, sums, archived=False):
             conn = model.name(b, "ffn_connection.reader.read_logit")[:-len(".reader.read_logit")]
             streams = model.write(read(path, "sub66_gdp_streams"), routed + read(path, "sub67_moe_shared"), conn)
 
-        for blk, st in zip(model.blocks[-2:], state, strict=True):
-            m = blk["m"]
-            att = f"layers.{m}.attention_connection"
-            x = model.read_norm(streams, att+".reader.read_logit", f"layers.{m}.attention_norm.weight")
-            streams = model.write(streams, model.gdp(blk, st, x), att)
-            conn = model.name(blk, "ffn_connection.reader.read_logit")[:-len(".reader.read_logit")]
-            y = model.read_norm(streams, conn+".reader.read_logit", model.name(blk, "ffn_norm")+".weight")
-            streams = model.write(streams, model.dense_ffn(blk, y), conn)
-        h = model.read_norm(streams, "wide_residual_readout.read_logit", "norm.weight")
-
+        h = dense_tail(model, streams, state)
         seq.append(h)
     return torch.cat(seq)
+
+
+def dense_tail(model, streams, state):
+    for blk, st in zip(model.blocks[-2:], state, strict=True):
+        m = blk["m"]
+        att = f"layers.{m}.attention_connection"
+        x = model.read_norm(streams, att+".reader.read_logit", f"layers.{m}.attention_norm.weight")
+        streams = model.write(streams, model.gdp(blk, st, x), att)
+        conn = model.name(blk, "ffn_connection.reader.read_logit")[:-len(".reader.read_logit")]
+        y = model.read_norm(streams, conn+".reader.read_logit", model.name(blk, "ffn_norm")+".weight")
+        streams = model.write(streams, model.dense_ffn(blk, y), conn)
+    return model.read_norm(streams, "wide_residual_readout.read_logit", "norm.weight")
 
 
 def head(model, all_states):
