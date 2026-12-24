@@ -1,0 +1,12 @@
+A small observatory on a hill records the air temperature and wind every ten minutes. The researchers inspect measurements before sunrise and compare them with the readings from the previous week. If a sensor has stopped responding, the missing values are left blank. The summary describes the number of valid observations, the highest temperature and the time of the strongest gust.
+
+Under våren bytte föreningen ut belysningen i samlingslokalen. Sex gamla lampor ersattes med nya och på väggen monterades två strömbrytare. När allt var klart gick vaktmästaren runt i rummet och kontrollerade att alla stolar stod på plats. Den första gruppen skulle komma klockan halv sju. I köket fanns kaffe, te och några korgar med frukt. En besökare hade glömt sina glasögon i tisdags och ringde för att höra om någon hittat dem.
+
+def weighted_average(items):
+    total = sum(weight for value, weight in items)
+    if total <= 0:
+        return None
+    return sum(value * weight for value, weight in items) / total
+
+{"operation":"find_book","arguments":{"author":"Linnea Berg","year":2024,"language":"sv"}}
+{"matches":[{"title":"Skogen om hösten","available":true}],"page":1}

@@ -90,3 +90,25 @@ alongside higher KL and more top-choice changes. One document cannot
 rank the methods reliably. Keep RC3 unchanged. The next fixtures cover
 Python source and serialized Swedish tool messages as forced text.
 These measure distribution drift, not tool execution or code generation.
+
+## Code and tool-message sequences
+
+The fresh controls had zero KL and unchanged top choices. Python source
+covered 274 positions and 273 next-token labels. Only 65 positions used
+selected experts (82 calls across 14 experts). Serialized tool messages
+covered 221 positions and 220 labels, including 120 positions with
+selected experts (475 calls across 12 experts).
+
+| Format | Code KL | Code changes | Code PPL delta | Messages KL | Message changes | Message PPL delta |
+|---|---:|---:|---:|---:|---:|---:|
+| Lossless | 0 | 0 | 0 | 0 | 0 | 0 |
+| Fixed 3.75 | 0.000097 | 2 | -0.117% | 0.000540 | 4 | -0.348% |
+| Fixed 3.35 | 0.000097 | 2 | -0.152% | 0.000908 | 3 | -0.376% |
+| Adaptive | 0.000067 | 1 | -0.072% | 0.000697 | 6 | -0.323% |
+| Adaptive all | 0.000115 | 2 | -0.150% | 0.001069 | 3 | +0.041% |
+
+PPL on these two documents did not reproduce the Swedish regression.
+Six changed top choices in the tool transcript motivate structural
+checks before any deployment. No generated calls were executed. Keep
+the Swedish and archived failures visible and evaluate each fixture
+separately. The calibration fixture is separate from all scored texts.
