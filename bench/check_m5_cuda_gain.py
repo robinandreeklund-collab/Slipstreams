@@ -58,7 +58,40 @@ def grouped(model, z, mixed, target):
     return (1024*numer/denom.clamp_min(1e-20)).round().clamp(-127,127).to(torch.int8)
 
 
-def run(groups=False):
+def unpack_ternary(row):
+    # 64 scale bytes + 820 bytes holding 4096 trits and four zero pads.
+    if row.shape!=(884,) or row.dtype!=torch.uint8 or not row.is_cuda:
+        raise ValueError("ternary record shape")
+    codes = row[64:].int()
+    if (codes>=243).any() or codes[-1]>=3:
+        raise ValueError("invalid base-3 digits")
+    powers = torch.tensor([1,3,9,27,81],device=row.device)
+    signs = ((codes[:,None]//powers)%3).flatten()[:4096]-1
+    return (signs*row[:64].int().repeat_interleave(64)).float()
+
+
+def ternary(model,z,mixed,target):
+    # Optimize the diagonal quadratic over all 256 scales for each group.
+    h = ref.mxfp8_dynamic(model.relu2(z @ mixed[0].T)).double()
+    w = mixed[1].double()
+    residual = target.double()-h @ w.T
+    numer = ((residual @ w)*h).sum(0).reshape(64,64)
+    energy = (h.square().sum(0)*w.square().sum(0)).reshape(64,64)
+    denom = energy + energy.mean()*.25
+    scale = torch.arange(256,device=h.device,dtype=torch.float64)/1024
+    s = scale[:,None,None]
+    benefit = (2*s*numer.abs()-s.square()*denom).clamp_min(0).sum(2)
+    best = benefit.argmax(0)
+    signs = numer.sign()*(2*numer.abs()>scale[best,None]*denom)
+    digits = torch.nn.functional.pad(signs.int().flatten()+1,(0,4))
+    codes = (digits.reshape(-1,5)*torch.tensor([1,3,9,27,81],device=h.device)).sum(1)
+    row = torch.cat((best,codes)).to(torch.uint8)
+    if not torch.equal(unpack_ternary(row),(signs*best[:,None]).flatten().float()):
+        raise ValueError("ternary roundtrip drift")
+    return row
+
+
+def run(groups=False,trits=False):
     manifest = gpu.load("mixed_calibration")
     plan = gpu.load("reserve_plan")
     digest = hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()
@@ -78,9 +111,13 @@ def run(groups=False):
         mixed = store.expert(replay.PRE,e)
         model,z,_,_ = traces["calibration"]
         target = codec.forward(model,z,original)
-        q = grouped(model,z,mixed,target) if groups else fit(codec.forward(model,z,mixed),target)
+        if trits:
+            q = ternary(model,z,mixed,target)
+            factors = unpack_ternary(q)[None,:]
+        else:
+            q = grouped(model,z,mixed,target) if groups else fit(codec.forward(model,z,mixed),target)
+            factors = q.float().repeat_interleave(8)[None,:] if groups else q.float()[:,None]
         codes.append(q)
-        factors = q.float().repeat_interleave(8)[None,:] if groups else q.float()[:,None]
         gain = (mixed[0],mixed[1]*(1+factors/1024))
         for key,(model,z,routes,weights) in traces.items():
             ix,slot = torch.where(routes==e)
@@ -90,13 +127,13 @@ def run(groups=False):
             for name,w in (("mixed",mixed),("gain",gain)):
                 errors[key][name][ix] += (codec.forward(model,z[ix],w)-base)*weights[ix,slot,None]
     packed = torch.stack(codes)
-    if packed.shape!=(24,512 if groups else 768) or store.used!=set(order):
+    if packed.shape!=(24,884 if trits else 512 if groups else 768) or store.used!=set(order):
         raise ValueError("missing expert")
     size = manifest["payload"]["mixed"]+packed.numel()
     if size>32*codec.ROW2*.85:
         raise ValueError("byte budget")
     stats = {k:{m:float(v.double().square().sum()) for m,v in group.items()} for k,group in errors.items()}
-    if groups:
+    if groups or trits:
         old = gpu.load("cuda_gain")
         if any(stats[k]["mixed"]!=old["errors"][k]["mixed"] for k in stats):
             raise ValueError("CUDA matched baseline drift")
@@ -122,11 +159,14 @@ if __name__=="__main__":
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
         groups = sys.argv[2:]==["groups"]
-        result = run(groups)
+        trits = sys.argv[2:]==["ternary"]
+        result = run(groups,trits)
+        if trits:
+            result["layout"] = "w2_ternary64"
         if groups:
             result["layout"] = "w2_column_groups8"
     print(result["errors"],result["passed"],flush=True)
-    name = "groupgain" if groups else "gain"
+    name = "tritgain" if trits else "groupgain" if groups else "gain"
     with Path(f"bench/m5_stream_cuda_{name}.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")

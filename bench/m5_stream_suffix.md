@@ -1059,3 +1059,11 @@ French transfer newly failed (+0.7923%) and Spanish transfer still failed
 (+1.0505%). All 39 first predictions matched. Pooled perplexity changed
 by -0.1750% relative to original, but mean KL rose from 0.00055646 for
 Mixed to 0.00056428 for grouped gains. This variant does not pass.
+### Rejected ternary column gains
+
+One trit per hidden column and one scale byte per 64 columns cost
+884 bytes per expert, including padding. GPU unpack reproduced every
+quantized correction. Compared with Mixed, calibration SSE fell 17.08%
+and chat SSE fell 2.74%. The latter was worse than grouped gains
+(7.2044 versus 6.9226). The two-trace comparison rejected this variant
+before prompt replay. No confirmation data was used.

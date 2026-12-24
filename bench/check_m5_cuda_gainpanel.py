@@ -13,9 +13,13 @@ from report_m5_cuda_panel import KEYS, audit as audit_panel
 class GainStore(gpu.Store):
     def __init__(self,manifest,row):
         super().__init__(manifest)
-        q = gpu.upload(np.frombuffer(read(row),dtype=np.int8).reshape(24,width(row)))
+        dtype = np.uint8 if width(row)==884 else np.int8
+        q = gpu.upload(np.frombuffer(read(row),dtype=dtype).reshape(24,width(row)))
         factors = 1+q.float()/row["scale"]
-        if width(row)==512:
+        if width(row)==884:
+            from check_m5_cuda_gain import unpack_ternary
+            factors = 1+torch.stack([unpack_ternary(r) for r in q])[:,None,:]/row["scale"]
+        elif width(row)==512:
             factors = factors.repeat_interleave(8,dim=1)[:,None,:]
         else:
             factors = factors[:,:,None]
@@ -32,11 +36,16 @@ if __name__=="__main__":
     gpu.owner = sys.argv[1]
     gpu.guard(gpu.owner,True)
     manifest = gpu.load("mixed_calibration")
-    mode = "groupgain" if sys.argv[2:]==["groups"] else "gain"
+    mode = {"groups":"groupgain","ternary":"tritgain","rows":"gain"}[sys.argv[2] if len(sys.argv)>2 else "rows"]
     row = gpu.load("cuda_"+mode)
     audit(row,manifest)
     if not row["passed"]:
         raise ValueError("gain calibration failed")
+    if mode=="tritgain":
+        prior = gpu.load("cuda_groupgain")
+        for key,err in prior["errors"].items():
+            if row["errors"][key]["mixed"]!=err["mixed"] or row["errors"][key]["gain"]>=err["gain"]:
+                raise ValueError("does not improve grouped calibration")
     gpu.manifest_hash = row["manifest_sha256"]
     torch.cuda.set_per_process_memory_fraction(.30)
     torch.set_num_threads(1)

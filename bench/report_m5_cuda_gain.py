@@ -12,6 +12,8 @@ def width(row):
         return 768
     if row["layout"]=="w2_column_groups8":
         return 512
+    if row["layout"]=="w2_ternary64":
+        return 884
     raise ValueError("unknown gain layout")
 
 
@@ -48,14 +50,20 @@ def read(row):
 
 if __name__=="__main__":
     import sys
-    row = load("cuda_groupgain" if sys.argv[1:]==["groups"] else "cuda_gain")
-    if width(row)==512:
+    mode = {"groups":"groupgain","ternary":"tritgain","rows":"gain"}[sys.argv[1] if len(sys.argv)>1 else "rows"]
+    row = load("cuda_"+mode)
+    if width(row) in (512,884):
         baseline = load("cuda_gain")["errors"]
         if any(row["errors"][k]["mixed"]!=v["mixed"] for k,v in baseline.items()):
             raise ValueError("baseline changed")
     print(audit(row,load("mixed_calibration")))
     if row["passed"]:
         read(row)
+        if mode=="tritgain":
+            prior = load("cuda_groupgain")
+            if not all(row["errors"][k]["gain"]<v["gain"] for k,v in prior["errors"].items()):
+                print("does not improve both grouped controls")
+                raise SystemExit(3)
     else:
         print("rejected, no replay")
         raise SystemExit(3)
