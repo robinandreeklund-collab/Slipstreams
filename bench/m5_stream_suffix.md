@@ -884,3 +884,16 @@ The fresh fixtures therefore exercise 21/24 compressed experts, and the
 archive fills the gap sparsely. The two translated panels reproduce the
 588-call CUDA sample. Keep separate coverage checks for new prompts and
 archived data. Do not select compression exceptions from these counts.
+
+### Prospective coverage panel
+
+The breadth panel freezes eight new prompts before any routing or
+logit inspection. They cover C++, meeting minutes, unsorted event
+logs, a finite automaton, simulated tool selection, document revisions,
+order updates and time arithmetic. Run bench/prepare_m5_fare.py
+--suite breadth to check tokenization and reject repeated inputs.
+Score every case with the existing prompt, exposure, KL, PPL and
+first-token gates. Report per-expert calls separately for these eight
+fixtures and compare their union with the previous non-archive census.
+Retain all cases even if they exercise no additional experts. This is
+a prompt-only panel. It cannot certify the generated answers.

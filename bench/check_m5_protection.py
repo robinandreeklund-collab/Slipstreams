@@ -26,7 +26,11 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
         raise ValueError("expert selection")
     hold = key in json.loads((folder/"m5_stream_holdout.json").read_bytes())
     paired = {}
-    suites = ("fare","dispatch","transfer") if key.startswith("transfer_") else ("fare","dispatch")
+    suites = ("fare","dispatch")
+    if key.startswith(("transfer_","breadth_")):
+        suites += ("transfer",)
+    if key.startswith("breadth_"):
+        suites += ("breadth",)
     for suite in suites:
         paired.update(json.loads((folder/f"m5_stream_{suite}_ids.json").read_bytes()))
     if len(paired) != 8*len(suites) or len(set(paired.values())) != len(paired):
