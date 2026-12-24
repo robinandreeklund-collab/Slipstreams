@@ -39,10 +39,10 @@ def select(codes,levels,books,g):
     return sel.T.flatten(),idx.transpose(0,1).reshape(-1,32),final.T.flatten()
 
 
-def calibrator(store):
+def calibrator(store,trace="calwide"):
     from check_m5_cuda_gain import wide_data
     import json
-    z,_,_ = wide_data(gpu.load("reserve_plan"),include_headers=True)
+    z,_,_ = wide_data(gpu.load("reserve_plan"),include_headers=True,trace=trace)
     model = gpu.Model(store,json.loads((gpu.ROOT/"params.json").read_bytes()))
     gx = gram(z)
     def calibrate(codes,books,original,factors):

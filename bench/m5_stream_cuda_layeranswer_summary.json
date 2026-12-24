@@ -1,0 +1,17 @@
+{
+  "completed": 11,
+  "pending": [],
+  "candidate_correct": 10,
+  "reference_correct": 10,
+  "identical": 10,
+  "changed": [],
+  "incomplete": {
+    "reference": [
+      "transfer_en"
+    ],
+    "mixed": [
+      "transfer_en"
+    ]
+  },
+  "wrong": []
+}

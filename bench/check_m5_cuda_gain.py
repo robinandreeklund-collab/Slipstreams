@@ -10,11 +10,12 @@ import check_m5_cuda_panel as gpu
 from check_m5_cuda_panel import replay, ref, codec
 
 
-def inputs(store, key, digest):
+def inputs(store, key, digest, layer=67):
     ids = list(map(int,(gpu.LAB/key/"ids.txt").read_text().split(",")))
     if hashlib.sha256(np.asarray(ids,dtype="<i8").tobytes()).hexdigest()!=digest:
         raise ValueError("calibration identity")
     model = gpu.Model(store,json.loads((gpu.ROOT/"params.json").read_bytes()))
+    model.stop_at = layer
     model.check = gpu.check
     store.hybrid = False
     try:
@@ -23,12 +24,15 @@ def inputs(store, key, digest):
         model.state.clear()
     else:
         raise ValueError("missing branch")
+    pre = model.name(model.inputs[0], 'gate')[:-5]
+    if pre!=f'layers.{layer-1}':
+        raise ValueError('expert prefix')
     x = model.inputs[2]
-    score = torch.sigmoid(x @ model.vec(replay.PRE+".gate.weight").T)
-    routes = torch.argsort(score+model.vec(replay.PRE+".router_biases"),descending=True,stable=True)[:,:10]
+    score = torch.sigmoid(x @ model.vec(pre+".gate.weight").T)
+    routes = torch.argsort(score+model.vec(pre+".router_biases"),descending=True,stable=True)[:,:10]
     weights = score.gather(1,routes)
     weights = weights/weights.sum(-1,keepdim=True)*model.p["moe"]["routed_scale"]
-    z = ref.mxfp8_dynamic(model.lin(x,replay.PRE+".routed_expert_down_proj"))
+    z = ref.mxfp8_dynamic(model.lin(x,pre+".routed_expert_down_proj"))
     model.wcache.clear()
     return model,z,routes,weights
 
@@ -111,8 +115,8 @@ def ternary(model,z,mixed,target):
     return row
 
 
-def wide_data(plan, include_headers=False):
-    data = gpu.load("cuda_calwide")
+def wide_data(plan, include_headers=False, trace="calwide"):
+    data = gpu.load("cuda_"+trace)
     ids = gpu.load("calwide_ids")
     columns = [[],[],[]]
     if set(data["cases"])!=set(ids) or data["device"]!=torch.cuda.get_device_name():
@@ -123,7 +127,7 @@ def wide_data(plan, include_headers=False):
             raise ValueError("calibration input")
         for parts,(tag,width,dtype) in zip(columns,(("x",768,"<f4"),("routes",10,"<i8"),("weights",10,"<f4")),strict=True):
             sha = row["cache"][tag]
-            raw = (gpu.LAB/"calwide"/(sha+".bin")).read_bytes()
+            raw = (gpu.LAB/trace/(sha+".bin")).read_bytes()
             if hashlib.sha256(raw).hexdigest()!=sha:
                 raise ValueError("activation drift")
             x = gpu.upload(np.frombuffer(raw,dtype=dtype).reshape(row["positions"],width))

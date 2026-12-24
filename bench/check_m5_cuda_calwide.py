@@ -10,7 +10,7 @@ import check_m5_cuda_panel as gpu
 from check_m5_cuda_gain import inputs
 
 
-def run():
+def run(layer=67):
     manifest = gpu.load("mixed_calibration")
     store = gpu.Store(manifest)
     keys = gpu.load("calwide_ids")
@@ -21,11 +21,11 @@ def run():
     if set(keys.values()) & excluded or len(set(keys.values()))!=8:
         raise ValueError("calibration overlap")
     rows = {}
-    folder = gpu.LAB/"calwide"
+    folder = gpu.LAB/("calwide" if layer==67 else "cal65")
     folder.mkdir(exist_ok=True)
     for key,digest in keys.items():
         gpu.check()
-        model,z,r,w = inputs(store,key,digest)
+        model,z,r,w = inputs(store,key,digest,layer)
         if not (z.is_cuda and z.shape==(len(r),768) and r.shape==w.shape==(len(z),10)
                 and torch.isfinite(z).all() and torch.isfinite(w).all()
                 and (r>=0).all() and (r<512).all()
@@ -57,7 +57,9 @@ if __name__=="__main__":
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
-        result = run()
-    with Path("bench/m5_stream_cuda_calwide.json").open("x") as f:
+        early = sys.argv[2:]==["65"]
+        result = run(65 if early else 67)
+    tag = "cal65" if early else "calwide"
+    with Path(f"bench/m5_stream_cuda_{tag}.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")

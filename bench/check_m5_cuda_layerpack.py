@@ -41,8 +41,8 @@ def adaptive(codes,levels):
     return books,sel,q
 
 
-def encode(store,e,fit=None):
-    names = [f"layers.66.experts.{e}.w{k}.weight" for k in (1,2)]
+def encode(store,e,fit=None,layer=67):
+    names = [f"layers.{layer-1}.experts.{e}.w{k}.weight" for k in (1,2)]
     parts = [torch.cat([gpu.upload(store.raw(name+s)[0]).flatten() for name in names])
              for s in ("","_scale")]
     raw,scales = parts
@@ -67,14 +67,14 @@ def encode(store,e,fit=None):
     triples = (words[:,None]>>torch.arange(0,24,8))&255
     body = torch.cat([bitmap.byte(),raw.reshape(-1,16)[~mask].flatten(),
                       books.half().view(torch.uint8).flatten(),selectors.byte(),triples.byte().flatten()])
-    blob = codec.record(67,e,3,zlib.compress(scales.cpu().numpy().tobytes()),body.cpu().numpy().tobytes())
+    blob = codec.record(layer,e,3,zlib.compress(scales.cpu().numpy().tobytes()),body.cpu().numpy().tobytes())
     return blob,expected,original*factors
 
 
-def verify(store,e,blob,expected):
+def verify(store,e,blob,expected,target=67):
     magic,layer,index,mode,size,length,crc = codec.HEADER.unpack_from(blob)
     body = blob[codec.HEADER.size:]
-    if (magic,layer,index,mode,length,crc)!=(b"MSP1",67,e,3,len(body),zlib.crc32(body)):
+    if (magic,layer,index,mode,length,crc)!=(b"MSP1",target,e,3,len(body),zlib.crc32(body)):
         raise ValueError("corrupt layer record")
     data = gpu.device_input(blob)
     out = np.empty(codec.N,np.float32)
@@ -86,13 +86,13 @@ def verify(store,e,blob,expected):
     return len(data)
 
 
-def run(moment=False):
+def run(moment=False,layer=67):
     store = gpu.Store(gpu.load("mixed_calibration"))
     fit = None
     if moment:
         from m5_cuda_moment_fit import calibrator
-        fit = calibrator(store)
-    folder = gpu.LAB/("layer67-moment-v1" if moment else "layer67-weight-v1")
+        fit = calibrator(store,"calwide" if layer==67 else "cal65")
+    folder = gpu.LAB/(f"layer{layer}-moment-v1" if moment else "layer67-weight-v1")
     folder.mkdir(exist_ok=True)
     total = device = 0
     start = time.monotonic()
@@ -101,7 +101,7 @@ def run(moment=False):
         gpu.check()
         if shutil.disk_usage(folder).free<10*2**30:
             raise SystemExit(75)
-        blob,expected,original = encode(store,e,fit)
+        blob,expected,original = encode(store,e,fit,layer)
         path = folder/f"{e:03d}.msp1"
         if not path.exists():
             with path.open("xb") as f:
@@ -109,7 +109,7 @@ def run(moment=False):
         saved = path.read_bytes()
         if saved!=blob:
             raise ValueError("record drift")
-        device += verify(store,e,saved,expected)
+        device += verify(store,e,saved,expected,layer)
         total += len(saved)
         err = (expected-original).double().square().sum()
         energy = original.double().square().sum()
@@ -117,7 +117,7 @@ def run(moment=False):
                             sse=float(err),energy=float(energy))
         if e%32==31 or not e:
             print(e+1,total,round(time.monotonic()-start,2),flush=True)
-    return dict(layer=67,experts=rows,bytes=total,resident_bytes=device,
+    return dict(layer=layer,experts=rows,bytes=total,resident_bytes=device,
                 raw_bytes=512*(codec.N//2+codec.N//32),row2_bytes=512*codec.ROW2,
                 device=torch.cuda.get_device_name(),seconds=time.monotonic()-start,
                 verified_values=512*codec.N,peak_torch_bytes=torch.cuda.max_memory_allocated())
@@ -130,11 +130,12 @@ if __name__=="__main__":
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
-        moment = sys.argv[2:]==["moment"]
-        result = run(moment)
+        early = sys.argv[2:]==["65"]
+        moment = early or sys.argv[2:]==["moment"]
+        result = run(moment,65 if early else 67)
         if moment:
-            result["calibration_sha256"] = hashlib.sha256(json.dumps(gpu.load("cuda_calwide"),sort_keys=True).encode()).hexdigest()
-    mode = "momentpack" if moment else "layerpack"
+            result["calibration_sha256"] = hashlib.sha256(json.dumps(gpu.load("cuda_cal65" if early else "cuda_calwide"),sort_keys=True).encode()).hexdigest()
+    mode = "pack65" if early else "momentpack" if moment else "layerpack"
     with Path(f"bench/m5_stream_cuda_{mode}.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")

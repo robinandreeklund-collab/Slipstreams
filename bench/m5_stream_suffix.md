@@ -1159,3 +1159,20 @@ empty positions: copy alone 110.60 -> 90.80 us, copy plus two independent
 projections 178.17 -> 161.22 us (-9.51%). Single stream, no cache management,
 host unpack, protected computation, nonlinearity or overlap. This is a
 cold-path microbenchmark only. Keep MXFP4 resident as the control.
+
+### Sublayers 65 and 67, first controlled replay
+
+Generation with the protected layer 67 gave 10/10 correct visible answers
+among completed cases, all identical to the CUDA reference. English was
+incomplete on BOTH sides at 192 steps, with no token divergence. Keep this
+as incomplete even if a separate longer diagnostic succeeds.
+
+Sublayer 65: 512 CUDA records packed in 33.469 s, bitwise checked all
+3,221,225,472 intended values. Protected payload estimate 1,392,358,281
+bytes including mask, before any optional corrections. The first eight
+diagnostic cases deliberately include five prior problem prompts.
+Original and 67-only results reproduced. In 215/1431 positions the 67
+top-ten set changed after intervening at 65; 235/14310 slots replaced.
+Both layers: pooled PPL +0.135%, 6/8 pass; fare_fr and dispatch_en fail.
+Mean KL 0.00555 vs 0.00186 for switched vs stable positions. Association
+alone cannot isolate the router contribution. Keep full packing blocked.

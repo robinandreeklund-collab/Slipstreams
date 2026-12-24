@@ -25,6 +25,8 @@ def upload(a):
 
 
 class Store(ref.Store):
+    mixed_prefix = replay.PRE
+
     def __init__(self, manifest):
         super().__init__(ROOT)
         self.records = manifest["records"]
@@ -53,7 +55,7 @@ class Store(ref.Store):
         return read(self.records[str(e)]['mixed'])
 
     def expert(self, prefix, e):
-        if self.hybrid and prefix==replay.PRE and str(e) in self.records:
+        if self.hybrid and prefix==self.mixed_prefix and str(e) in self.records:
             data = device_input(self.record(e))
             out = np.empty(codec.N,np.float32)
             if self.decode(data,len(data),out.ctypes.data,out.size):
@@ -77,6 +79,8 @@ class PrefixReady(Exception):
 
 
 class Model(ref.Model):
+    stop_at = 67
+
     def dump(self,name,x):
         if name=="sub66_gdp_streams":
             self.streams = x
@@ -86,7 +90,7 @@ class Model(ref.Model):
             self.check()
 
     def moe(self,blk,y,shortcut):
-        if blk["f"]==67:
+        if blk["f"]==self.stop_at:
             self.inputs = blk,y,shortcut
             raise PrefixReady
         return super().moe(blk,y,shortcut)
@@ -103,7 +107,7 @@ class Model(ref.Model):
         return h,self.routes
 
 
-def score(store, states, ids):
+def score(store, states, ids, token_kl=None):
     totals = torch.zeros(3,dtype=torch.float64)
     changed = 0
     size = len(ids)
@@ -116,7 +120,11 @@ def score(store, states, ids):
         stop = min(start+32,size)
         logits = full[:,start:stop]
         p,q = logits.double().log_softmax(-1).unbind()
-        totals[0] += (p.exp()*(p-q)).sum()
+        terms = p.exp()*(p-q)
+        totals[0] += terms.sum()
+        if token_kl is not None:
+            token_kl[start:stop] = terms.sum(1)
+        del terms
         idx = targets[start:stop,None]
         for j,r in enumerate((p,q)):
             totals[1+j] -= r[:len(idx)].gather(1,idx).sum()
@@ -155,7 +163,7 @@ def check():
         raise SystemExit(75)
 
 
-def run(key):
+def run(key,cache_prefix=False):
     check()
     start = time.monotonic()
     ids,digest = fixture(key)
@@ -163,12 +171,17 @@ def run(key):
     store.hybrid = False
     model = Model(store,json.loads((ROOT/"params.json").read_bytes()))
     model.check = check
-    try:
-        model.forward(ids)
-    except PrefixReady:
-        model.state.clear()
-    else:
-        raise ValueError("missing branch")
+    hit = False
+    if cache_prefix:
+        import m5_cuda_prefix as prefix
+        hit = prefix.read(model,key,digest,67,len(ids))
+    if not hit:
+        try:
+            model.forward(ids)
+        except PrefixReady:
+            model.state.clear()
+        else:
+            raise ValueError("missing branch")
     a,r = model.branch(False)
     control,rc = model.branch(False)
     if not torch.equal(a,control) or not torch.equal(r,rc):
@@ -184,6 +197,14 @@ def run(key):
                  manifest_sha256=manifest_hash,device=torch.cuda.get_device_name(),
                  peak_allocated=torch.cuda.max_memory_allocated(),seconds=time.monotonic()-start)
     stats["passed"] = bool(store.used and stats["kl"]<=.01 and stats["ppl_pct"]<=.5 and stats["first_equal"])
+    if cache_prefix:
+        old = load("cuda_panel_"+key)
+        if any(stats[k]!=old[k] for k in ("input_sha256","reference_nll","device","route_counts")):
+            raise ValueError("snapshot control mismatch")
+        stats["prefix_hit"] = hit
+        store.hybrid = False
+        if not hit:
+            prefix.save(model,key,digest,model.streams,model.inputs)
     return stats
 
 
