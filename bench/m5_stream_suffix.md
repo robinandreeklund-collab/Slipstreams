@@ -149,3 +149,27 @@ per expert. Verify with python bench/check_m5_activation.py.
 
 Reject promotion. The Swedish and archive deltas remain above 0.5%.
 The Swedish difference from the threshold is small for a single text.
+
+## Frozen whole-expert protection experiment
+
+At approximately the same payload budget as Adaptive, retain eight
+of the 32 experts in original precision. Narrow all blocks of the
+other 24 using Adaptive all. Select the eight either by frequency in
+meng or by squared expert-output error on the separate calibration
+sequence, weighted by squared routing contribution plus a frequency
+prior. No scored text participates in the selection. The frozen plan
+stores payload hashes for all 32 candidates and a calibration token
+digest. Each replay checks active payloads against these hashes.
+
+The limited 32-expert sample costs 86,113,569 bytes by frequency and
+86,106,512 by sensitivity, including row2 strides for retained experts.
+These are payload estimates before outer index and alignment. The
+replay substitutes original MXFP4 reference values for retained experts.
+Neither memory usage during production inference nor speed follows
+from the sample. Count compressed calls and touched positions to avoid
+attributing unchanged predictions to successful compression.
+
+Generate the plan once with tools/m5_stream_protection.py --calibration
+.stream-lab/calibration --out bench/m5_stream_protection.json. Replay
+tools/m5_stream_suffix.py with --protection bench/m5_stream_protection.json,
+the same --dump selection as the control, and a fresh --out path.
