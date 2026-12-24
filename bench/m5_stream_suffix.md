@@ -764,3 +764,17 @@ All three old moments summaries were reproduced. Sweep preserves the
 correct 20-step Python answer and 53-step simulated tool selection
 through EOS. The Swedish sample first differs at zero-based index 39,
 so it requires an independent run. No model output is executed.
+
+### Transfer panel results
+
+Run bench/report_m5_transfer.py after paired reserve and sweep replays
+with diagnostics and prompt-only on each transfer fixture. These eight
+tasks cover 551 positions. The measured body exposure is 85 compressed
+calls at 70 predictors, covering 11 of the 24 compressed experts.
+All first predictions agree. Sweep passes 7/8 versus reserve 6/8.
+Mean KL falls from 0.000418 to 0.000301 nats but top-choice differences
+increase from three to five. Pooled prompt PPL rises by 0.0642% vs
+0.0262% for reserve. Chinese character extraction fails the per-case
+limit at +0.9294% despite just two compressed calls. Spanish and Arabic
+pass with sweep. No threshold was changed. Do not equate prompt
+agreement with complete answers or infer language rankings from this set.

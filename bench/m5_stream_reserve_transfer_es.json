@@ -1,0 +1,387 @@
+{
+  "control": {
+    "positions": 68,
+    "hits": 18,
+    "active_experts": 9,
+    "max_logit_drift": 7.62939453125e-06,
+    "selected": [
+      59,
+      316,
+      19,
+      286,
+      397,
+      239,
+      438,
+      228,
+      463,
+      40,
+      26,
+      460,
+      67,
+      61,
+      44,
+      356,
+      128,
+      458,
+      214,
+      234,
+      376,
+      362,
+      155,
+      48,
+      76,
+      420,
+      282,
+      419,
+      106,
+      318,
+      442,
+      439
+    ],
+    "plan_sha256": "5c0cfa8b626c40306e401ebd813a6488086dc89e9090600ca1dc860c23e738be",
+    "frequency_compressed_calls": 17,
+    "sensitivity_compressed_calls": 13,
+    "fixture": "transfer_es",
+    "input_sha256": "0badeb5f8a2d9e766017ab7c815c86459c86b52d3bda9ed11f8a8ba3ed1e6ca7",
+    "reconstructed_vs_archived_moe": {
+      "n": 68,
+      "kl": 0.0,
+      "max_kl": 0.0,
+      "changes": 0
+    },
+    "current_tail_vs_archived": {
+      "n": 68,
+      "kl": 0.0,
+      "max_kl": 0.0,
+      "changes": 0
+    }
+  },
+  "results": {
+    "lossless": {
+      "all": {
+        "n": 68,
+        "kl": 0.0,
+        "max_kl": 0.0,
+        "changes": 0
+      },
+      "hit": {
+        "n": 16,
+        "kl": 0.0,
+        "max_kl": 0.0,
+        "changes": 0
+      },
+      "prompt_next": {
+        "n": 67,
+        "kl": 0.0,
+        "max_kl": 0.0,
+        "changes": 0,
+        "nll_a": 6.872740080139574,
+        "nll_b": 6.872740080139574
+      },
+      "generation": {
+        "n": 1,
+        "kl": 0.0,
+        "max_kl": 0.0,
+        "changes": 0
+      },
+      "frequency_touch": {
+        "n": 15,
+        "kl": 0.0,
+        "max_kl": 0.0,
+        "changes": 0
+      },
+      "sensitivity_touch": {
+        "n": 12,
+        "kl": 0.0,
+        "max_kl": 0.0,
+        "changes": 0
+      }
+    },
+    "adaptive-all": {
+      "all": {
+        "n": 68,
+        "kl": 0.0008120061811275491,
+        "max_kl": 0.015119054648602867,
+        "changes": 1
+      },
+      "hit": {
+        "n": 16,
+        "kl": 0.002237038548137363,
+        "max_kl": 0.015119054648602867,
+        "changes": 0
+      },
+      "prompt_next": {
+        "n": 67,
+        "kl": 0.0008241256376579307,
+        "max_kl": 0.015119054648602867,
+        "changes": 1,
+        "nll_a": 6.872740080139574,
+        "nll_b": 6.877473287303291
+      },
+      "generation": {
+        "n": 1,
+        "kl": 2.5935919779171853e-09,
+        "max_kl": 2.5935919779171853e-09,
+        "changes": 0
+      },
+      "frequency_touch": {
+        "n": 15,
+        "kl": 0.002366141161623328,
+        "max_kl": 0.015119054648602867,
+        "changes": 0
+      },
+      "sensitivity_touch": {
+        "n": 12,
+        "kl": 0.00271151047229233,
+        "max_kl": 0.015119054648602867,
+        "changes": 0
+      }
+    },
+    "frequency": {
+      "all": {
+        "n": 68,
+        "kl": 0.0008540934184631107,
+        "max_kl": 0.02237593391212276,
+        "changes": 1
+      },
+      "hit": {
+        "n": 16,
+        "kl": 0.002404302345745212,
+        "max_kl": 0.02237593391212276,
+        "changes": 1
+      },
+      "prompt_next": {
+        "n": 67,
+        "kl": 0.0008668410652158806,
+        "max_kl": 0.02237593391212276,
+        "changes": 1,
+        "nll_a": 6.872740080139574,
+        "nll_b": 6.87849602094368
+      },
+      "generation": {
+        "n": 1,
+        "kl": 1.0860275265165745e-09,
+        "max_kl": 1.0860275265165745e-09,
+        "changes": 0
+      },
+      "frequency_touch": {
+        "n": 15,
+        "kl": 0.002564589168794893,
+        "max_kl": 0.02237593391212276,
+        "changes": 1
+      },
+      "sensitivity_touch": {
+        "n": 12,
+        "kl": 0.002901877324076683,
+        "max_kl": 0.02237593391212276,
+        "changes": 1
+      }
+    },
+    "sensitivity": {
+      "all": {
+        "n": 68,
+        "kl": 0.000640842793105371,
+        "max_kl": 0.015170947516280014,
+        "changes": 0
+      },
+      "hit": {
+        "n": 16,
+        "kl": 0.002166647387685272,
+        "max_kl": 0.015170947516280014,
+        "changes": 0
+      },
+      "prompt_next": {
+        "n": 67,
+        "kl": 0.0006504075891636106,
+        "max_kl": 0.015170947516280014,
+        "changes": 0,
+        "nll_a": 6.872740080139574,
+        "nll_b": 6.878984845071581
+      },
+      "generation": {
+        "n": 1,
+        "kl": 1.4572033109360164e-09,
+        "max_kl": 1.4572033109360164e-09,
+        "changes": 0
+      },
+      "frequency_touch": {
+        "n": 15,
+        "kl": 0.002311090546864291,
+        "max_kl": 0.015170947516280014,
+        "changes": 0
+      },
+      "sensitivity_touch": {
+        "n": 12,
+        "kl": 0.002888863183580363,
+        "max_kl": 0.015170947516280014,
+        "changes": 0
+      }
+    }
+  },
+  "labels": {
+    "lossless": {
+      "all": {
+        "n": 67,
+        "delta_nll": 0.0,
+        "ppl_pct": 0.0
+      },
+      "unique": {
+        "n": 67,
+        "delta_nll": 0.0,
+        "ppl_pct": 0.0
+      },
+      "deduplicated": {
+        "n": 67,
+        "delta_nll": 0.0,
+        "ppl_pct": 0.0
+      },
+      "prompt_0": {
+        "n": 67,
+        "delta_nll": 0.0,
+        "ppl_pct": 0.0
+      },
+      "body": {
+        "n": 53,
+        "delta_nll": 0.0,
+        "ppl_pct": 0.0
+      },
+      "wrapper": {
+        "n": 14,
+        "delta_nll": 0.0,
+        "ppl_pct": 0.0
+      }
+    },
+    "adaptive-all": {
+      "all": {
+        "n": 67,
+        "delta_nll": 0.004733207163715711,
+        "ppl_pct": 0.4744426482879523
+      },
+      "unique": {
+        "n": 67,
+        "delta_nll": 0.004733207163715711,
+        "ppl_pct": 0.4744426482879523
+      },
+      "deduplicated": {
+        "n": 67,
+        "delta_nll": 0.004733207163715711,
+        "ppl_pct": 0.4744426482879523
+      },
+      "prompt_0": {
+        "n": 67,
+        "delta_nll": 0.004733207163715711,
+        "ppl_pct": 0.4744426482879523
+      },
+      "body": {
+        "n": 53,
+        "delta_nll": 0.004589437313994239,
+        "ppl_pct": 0.45999849110959257
+      },
+      "wrapper": {
+        "n": 14,
+        "delta_nll": 0.005277478737661275,
+        "ppl_pct": 0.5291429158794793
+      }
+    },
+    "frequency": {
+      "all": {
+        "n": 67,
+        "delta_nll": 0.00575594080410516,
+        "ppl_pct": 0.577253806036986
+      },
+      "unique": {
+        "n": 67,
+        "delta_nll": 0.00575594080410516,
+        "ppl_pct": 0.577253806036986
+      },
+      "deduplicated": {
+        "n": 67,
+        "delta_nll": 0.00575594080410516,
+        "ppl_pct": 0.577253806036986
+      },
+      "prompt_0": {
+        "n": 67,
+        "delta_nll": 0.00575594080410516,
+        "ppl_pct": 0.577253806036986
+      },
+      "body": {
+        "n": 53,
+        "delta_nll": 0.005720707609974753,
+        "ppl_pct": 0.5737102105549949
+      },
+      "wrapper": {
+        "n": 14,
+        "delta_nll": 0.005889323610455989,
+        "ppl_pct": 0.5906699771280794
+      }
+    },
+    "sensitivity": {
+      "all": {
+        "n": 67,
+        "delta_nll": 0.006244764932005404,
+        "ppl_pct": 0.6264304127920534
+      },
+      "unique": {
+        "n": 67,
+        "delta_nll": 0.006244764932005404,
+        "ppl_pct": 0.6264304127920534
+      },
+      "deduplicated": {
+        "n": 67,
+        "delta_nll": 0.006244764932005404,
+        "ppl_pct": 0.6264304127920534
+      },
+      "prompt_0": {
+        "n": 67,
+        "delta_nll": 0.006244764932005404,
+        "ppl_pct": 0.6264304127920534
+      },
+      "body": {
+        "n": 53,
+        "delta_nll": 0.00911727984050197,
+        "ppl_pct": 0.9158968836776143
+      },
+      "wrapper": {
+        "n": 14,
+        "delta_nll": -0.004629755793017308,
+        "ppl_pct": -0.4619054994063827
+      }
+    }
+  },
+  "locality": {
+    "frequency": {
+      "exposed": {
+        "n": 15,
+        "net": 0.579184916699187,
+        "absolute": 0.9153706456440202,
+        "positive": 0.7472777811716036
+      },
+      "unexposed": {
+        "n": 52,
+        "net": -0.1935368828241413,
+        "absolute": 1.7210345312690354,
+        "positive": 0.763748824222447
+      },
+      "peak_position": 40,
+      "peak_delta": 0.1939342621813298,
+      "peak_exposed": true
+    },
+    "sensitivity": {
+      "exposed": {
+        "n": 12,
+        "net": 0.3895140690137945,
+        "absolute": 0.8655249625462634,
+        "positive": 0.627519515780029
+      },
+      "unexposed": {
+        "n": 55,
+        "net": 0.02888518143056762,
+        "absolute": 1.214664274247806,
+        "positive": 0.6217747278391867
+      },
+      "peak_position": 61,
+      "peak_delta": 0.23082832003641585,
+      "peak_exposed": false
+    }
+  }
+}
