@@ -27,6 +27,8 @@ class Probe(ref.Store):
         self.mode = "original"
 
     def expert(self,prefix,e):
+        if prefix=="layers.66":
+            return super().expert(prefix,e)
         if prefix!="layers.64":
             raise ValueError("unexpected layer")
         if e not in self.selected or self.mode=="original":
@@ -75,7 +77,7 @@ def boundary(base,candidate,exposed):
 
 
 @torch.inference_mode()
-def run():
+def run(observer=None):
     torch.set_num_threads(2)
     root = Path.home()/".cache/inferensmotor"
     release = root/"mistral5-nano-release"
@@ -115,6 +117,8 @@ def run():
                            changed_streams=int(changed.sum()),archive_drift=routing_delta(recorded,base[1]),
                            intervention=routing_delta(base[1],candidate[1]),
                            boundary=boundary(base,candidate,torch.from_numpy(touched.any(1))))
+        if observer is not None:
+            observer(model,d,outputs,base,candidate)
         print(case,cases[case],flush=True)
     if not store.cache:
         raise ValueError("no exposure")

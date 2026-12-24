@@ -576,3 +576,21 @@ ranked expert. Seven exposed positions had a score gap exceeding twice
 the maximum score perturbation, sufficient for stable membership.
 The other positions were not necessarily unstable. This test isolates
 the next router and does not measure final output quality.
+
+### Sublayer 65 through the output head
+
+The reference and both interventions use the same local forward path.
+The archive is diagnostic only (PPL +0.2274% vs current original).
+Recompute all subsequent blocks. For the counterfactual, select the
+original layer 67 expert IDs but renormalize their current scores.
+Dynamic and manually reconstructed routed outputs agreed exactly.
+
+| Comparison | PPL delta, 81 labels | Mean KL, 85 positions | Top-1 changes |
+|---|---:|---:|---:|
+| Dynamic vs original | +0.6519% | .0007531 | 0 |
+| Original membership vs original | +1.2718% | .0007509 | 0 |
+| Dynamic vs original membership | -0.6122% | .0000275 | 0 |
+
+Both interventions exceed the PPL gate. Forcing membership back
+increased loss here. The two replacements therefore cannot explain
+the overall regression as a simple penalty. Do not lock expert IDs.
