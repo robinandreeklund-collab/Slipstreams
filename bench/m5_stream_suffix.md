@@ -1199,3 +1199,12 @@ serial raw 218.72 us, mixed 204.52 us; overlapped raw 193.01 us, mixed
 all outputs against their own indexed device controls. No future-token
 lookahead. Preframed pinned inputs, precomputed routing, two independent
 synthetic GEMV inputs per slot. No activation or inference throughput claim.
+
+### Snapshot replay control
+
+Across eight fixed sublayer-67 snapshots, both decoding paths reproduced
+every prior panel metric and expert count. The direct/old elapsed-time
+ratio had median 0.673 (one alternating-order comparison per case).
+This accelerates diagnostics. It excludes the prefix and is not an
+inference speedup. Use direct expansion for the validated mixed records
+only, retaining the original CUDA MXFP4 path.

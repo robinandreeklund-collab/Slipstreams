@@ -1,0 +1,39 @@
+{
+  "records": "733f93deff8d3702bcb81a13406f7ddb07affc873772c0366c0e5302c2017793",
+  "device": "NVIDIA GeForce RTX 5090",
+  "seconds": {
+    "sv": {
+      "direct": 3.7810000000026776,
+      "baseline": 3.8439999999973224
+    },
+    "code": {
+      "baseline": 6.3289999999979045,
+      "direct": 3.8439999999973224
+    },
+    "tools": {
+      "direct": 3.0929999999934807,
+      "baseline": 5.047000000005937
+    },
+    "transfer_sv": {
+      "baseline": 3.5319999999919673,
+      "direct": 2.297000000005937
+    },
+    "dispatch_en": {
+      "direct": 2.686999999990803,
+      "baseline": 4.078000000008615
+    },
+    "breadth_ja": {
+      "baseline": 3.672000000005937,
+      "direct": 2.547000000005937
+    },
+    "fare_fr": {
+      "direct": 2.264999999999418,
+      "baseline": 3.2189999999973224
+    },
+    "breadth_ar": {
+      "baseline": 3.547000000005937,
+      "direct": 2.437999999994645
+    }
+  },
+  "median_ratio": 0.673121418770014
+}
