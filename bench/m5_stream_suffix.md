@@ -748,3 +748,11 @@ transfer to verify the round trip. Compare prompt loss, KL, exposure and
 first prediction per case with the same gates as fare. Score full answers
 separately by visible text stripped at the ends against transfer_expected.
 Record reference mistakes separately. Never invoke a generated tool.
+
+### Sweep development regressions
+
+Nine of eleven screens pass. The three 12-step answer prefixes match
+including mock tool selection. The separate Swedish narrative exceeds
+the PPL gate (+0.6275%). Ferry changes its next token despite a small
+PPL delta (-0.0039%). Do not pool these with the earlier language
+screens or promote the format from the multilingual outcome alone.
