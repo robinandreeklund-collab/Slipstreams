@@ -1,0 +1,37 @@
+{
+  "steps": 53,
+  "eos": true,
+  "input_sha256": "d25227947c6b2237e8009823b2286646b73050616079b8ffbe31f83b07540aaa",
+  "plan_sha256": "5c0cfa8b626c40306e401ebd813a6488086dc89e9090600ca1dc860c23e738be",
+  "reference_correct": true,
+  "policies": {
+    "lossless": {
+      "first_difference": null,
+      "equal_through_eos": true,
+      "compressed_calls": 0,
+      "exposed_steps": 0,
+      "verified_correct": true
+    },
+    "adaptive-all": {
+      "first_difference": null,
+      "equal_through_eos": true,
+      "compressed_calls": 23,
+      "exposed_steps": 16,
+      "verified_correct": true
+    },
+    "frequency": {
+      "first_difference": null,
+      "equal_through_eos": true,
+      "compressed_calls": 12,
+      "exposed_steps": 10,
+      "verified_correct": true
+    },
+    "sensitivity": {
+      "first_difference": null,
+      "equal_through_eos": true,
+      "compressed_calls": 15,
+      "exposed_steps": 10,
+      "verified_correct": true
+    }
+  }
+}

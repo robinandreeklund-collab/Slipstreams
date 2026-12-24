@@ -468,3 +468,8 @@ including EOS were identical for reserve, frequency and adaptive-all.
 Reserve touched compressed experts 9 times over 5 prediction positions.
 This checks one short output via reference replay, not live service
 throughput or multilingual quality.
+
+The English JSON selection task matched the exact lookup object with
+integer ID 714. All 53 steps including EOS agreed for reserve, frequency
+and adaptive-all. Reserve used 15 compressed expert calls across 10
+predictor positions. This is serialized output only. No tool was invoked.
