@@ -25,7 +25,11 @@ from check_m5_answer import correct
 from mistral_common.tokens.tokenizers.tekken import Tekkenizer
 tk=Tekkenizer.from_file(Path.home()/".cache/inferensmotor/mistral5-nano-release/tekken.json")
 key,ids=json.load(sys.stdin)
-print(int(correct(key,tk.decode(ids))))
+if key.startswith("transfer_"):
+    targets=json.loads(Path("bench/m5_stream_transfer_expected.json").read_bytes())
+    print(int(tk.decode(ids).strip()==targets[key]))
+else:
+    print(int(correct(key,tk.decode(ids))))
 """
     return subprocess.check_output([str(exe),"-B","-c",code],text=True,
                                    input=json.dumps([key,visible(tokens)])).strip()=="1"
@@ -53,10 +57,17 @@ def predict(model, hybrid, tail, head):
 
 
 def run(key, store, head):
-    ids = list(map(int,(gpu.LAB/("hold_"+key)/"ids.txt").read_text().split(",")))
-    digest = hashlib.sha256(np.asarray(ids,dtype="<i8").tobytes()).hexdigest()
-    if digest!=gpu.load("reserve_hold_"+key)["control"]["input_sha256"]:
-        raise ValueError("input drift")
+    transfer = key.startswith("transfer_")
+    if transfer:
+        ids,digest = gpu.fixture(key)
+        panel = gpu.load("cuda_panel_"+key)
+        if panel["manifest_sha256"]!=manifest_hash or panel["input_sha256"]!=digest:
+            raise ValueError("unpaired CUDA panel")
+    else:
+        ids = list(map(int,(gpu.LAB/("hold_"+key)/"ids.txt").read_text().split(",")))
+        digest = hashlib.sha256(np.asarray(ids,dtype="<i8").tobytes()).hexdigest()
+        if digest!=gpu.load("reserve_hold_"+key)["control"]["input_sha256"]:
+            raise ValueError("input drift")
     start = time.monotonic()
     store.used.clear()
     def fresh():
@@ -82,6 +93,10 @@ def run(key, store, head):
             b.append(token)
             if shared and not torch.equal(r,s):
                 raise ValueError("unpaired routing")
+        if transfer and step==0:
+            if ((a[0]==b[0])!=panel["first_equal"] or
+                    torch.bincount(r.flatten(),minlength=512).tolist()!=panel["route_counts"]):
+                raise ValueError("prompt replay drift")
         if shared and a[-1]!=b[-1]:
             first = step
             # Fork the recurrent state exactly once. Never force one answer
@@ -123,13 +138,16 @@ if __name__=="__main__":
             raise ValueError("head dtype")
         head = gpu.upload(raw).view(torch.bfloat16)
         for key in sys.argv[2:]:
-            if key not in ("sv","code","tool"):
+            if key not in ("sv","code","tool",*gpu.load("transfer_ids")):
                 raise ValueError("unknown answer")
             path = Path(f"bench/m5_stream_cuda_answer_{key}.json")
             if path.exists():
                 continue
             torch.cuda.reset_peak_memory_stats()
             stats = run(key,store,head)
+            if key.startswith("transfer_"):
+                target = gpu.load("transfer_expected")[key]
+                stats["target_sha256"] = hashlib.sha256(target.encode()).hexdigest()
             print(stats,flush=True)
             with path.open("x") as f:
                 json.dump(stats,f,indent=2,allow_nan=False)
