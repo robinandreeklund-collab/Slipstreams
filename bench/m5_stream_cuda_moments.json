@@ -1,0 +1,504 @@
+{
+  "device": "NVIDIA GeForce RTX 5090",
+  "peak_torch_bytes": 87762944,
+  "decoder": {
+    "experts": [
+      316,
+      286,
+      239,
+      438,
+      228,
+      40,
+      26,
+      460,
+      61,
+      44,
+      356,
+      458,
+      214,
+      234,
+      376,
+      362,
+      155,
+      48,
+      76,
+      420,
+      106,
+      318,
+      442,
+      439
+    ],
+    "values": 150994944,
+    "mismatches": 0,
+    "max_sampled_device_mib": 1672,
+    "device_buffer_bytes": 27820288,
+    "kernel_sha256": "22d8bc63df5ca5f58df03f1b33fe36436821ab154125d3a5a9e2017d37878da0"
+  },
+  "cases": {
+    "fare_en": {
+      "calls": 35,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 5.6399928130557164e-12,
+          "energy": 2930.943868275209,
+          "max_abs": 1.9073486328125e-06,
+          "changed": 905
+        },
+        "compressed_cpu_gpu": {
+          "sse": 4.3463052699644874e-11,
+          "energy": 2762.771555747767,
+          "max_abs": 3.814697265625e-06,
+          "changed": 13422
+        },
+        "cpu_codec": {
+          "sse": 95.40439115590985,
+          "energy": 2930.943868275209,
+          "max_abs": 1.5892057418823242,
+          "changed": 26880
+        },
+        "gpu_codec": {
+          "sse": 95.40438434091055,
+          "energy": 2930.9438187803094,
+          "max_abs": 1.5892066955566406,
+          "changed": 26880
+        }
+      }
+    },
+    "fare_sv": {
+      "calls": 63,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 5.564191468687696e-12,
+          "energy": 10845.257306608712,
+          "max_abs": 9.5367431640625e-07,
+          "changed": 1714
+        },
+        "compressed_cpu_gpu": {
+          "sse": 7.904006509511372e-11,
+          "energy": 11538.882060025444,
+          "max_abs": 3.814697265625e-06,
+          "changed": 23735
+        },
+        "cpu_codec": {
+          "sse": 197.71797223041875,
+          "energy": 10845.257306608712,
+          "max_abs": 2.5100975036621094,
+          "changed": 48384
+        },
+        "gpu_codec": {
+          "sse": 197.71795927486696,
+          "energy": 10845.257387127263,
+          "max_abs": 2.5100936889648438,
+          "changed": 48384
+        }
+      }
+    },
+    "fare_de": {
+      "calls": 28,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 8.752005196954737e-14,
+          "energy": 801.5153867092173,
+          "max_abs": 2.384185791015625e-07,
+          "changed": 160
+        },
+        "compressed_cpu_gpu": {
+          "sse": 4.365950309614952e-12,
+          "energy": 758.7966692412831,
+          "max_abs": 4.76837158203125e-07,
+          "changed": 8452
+        },
+        "cpu_codec": {
+          "sse": 41.64972896949868,
+          "energy": 801.5153867092173,
+          "max_abs": 0.7300558090209961,
+          "changed": 21504
+        },
+        "gpu_codec": {
+          "sse": 41.6497280138602,
+          "energy": 801.5153850416108,
+          "max_abs": 0.7300553321838379,
+          "changed": 21504
+        }
+      }
+    },
+    "fare_fr": {
+      "calls": 47,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 1.2773236244753572e-12,
+          "energy": 2023.0926895737618,
+          "max_abs": 9.5367431640625e-07,
+          "changed": 1072
+        },
+        "compressed_cpu_gpu": {
+          "sse": 2.2299760190786294e-11,
+          "energy": 1902.3895277804056,
+          "max_abs": 2.86102294921875e-06,
+          "changed": 17255
+        },
+        "cpu_codec": {
+          "sse": 69.66125101851601,
+          "energy": 2023.0926895737618,
+          "max_abs": 0.8936576843261719,
+          "changed": 36096
+        },
+        "gpu_codec": {
+          "sse": 69.66125911332975,
+          "energy": 2023.0927065519497,
+          "max_abs": 0.8936567306518555,
+          "changed": 36096
+        }
+      }
+    },
+    "fare_es": {
+      "calls": 30,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 2.455850193344711e-13,
+          "energy": 1107.8692680300098,
+          "max_abs": 2.384185791015625e-07,
+          "changed": 529
+        },
+        "compressed_cpu_gpu": {
+          "sse": 8.753562124826954e-12,
+          "energy": 1095.7821610538213,
+          "max_abs": 9.5367431640625e-07,
+          "changed": 9750
+        },
+        "cpu_codec": {
+          "sse": 49.668143517607085,
+          "energy": 1107.8692680300098,
+          "max_abs": 0.7732272148132324,
+          "changed": 23040
+        },
+        "gpu_codec": {
+          "sse": 49.66814296682707,
+          "energy": 1107.8692699969915,
+          "max_abs": 0.7732276916503906,
+          "changed": 23040
+        }
+      }
+    },
+    "fare_zh": {
+      "calls": 36,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 2.0333734696009742e-13,
+          "energy": 867.7853038021622,
+          "max_abs": 2.384185791015625e-07,
+          "changed": 730
+        },
+        "compressed_cpu_gpu": {
+          "sse": 7.164157332287648e-12,
+          "energy": 823.6436728856115,
+          "max_abs": 9.5367431640625e-07,
+          "changed": 12989
+        },
+        "cpu_codec": {
+          "sse": 51.06517351041307,
+          "energy": 867.7853038021622,
+          "max_abs": 0.7533872127532959,
+          "changed": 27648
+        },
+        "gpu_codec": {
+          "sse": 51.065172678828375,
+          "energy": 867.7853058465737,
+          "max_abs": 0.7533872127532959,
+          "changed": 27648
+        }
+      }
+    },
+    "fare_ja": {
+      "calls": 27,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 3.8158105147845234e-13,
+          "energy": 655.6450197320264,
+          "max_abs": 1.1920928955078125e-07,
+          "changed": 1482
+        },
+        "compressed_cpu_gpu": {
+          "sse": 7.083421637295946e-12,
+          "energy": 637.2184132625581,
+          "max_abs": 4.76837158203125e-07,
+          "changed": 13398
+        },
+        "cpu_codec": {
+          "sse": 41.132959032094256,
+          "energy": 655.6450197320264,
+          "max_abs": 0.41782283782958984,
+          "changed": 20736
+        },
+        "gpu_codec": {
+          "sse": 41.13295871659398,
+          "energy": 655.6450190170738,
+          "max_abs": 0.41782283782958984,
+          "changed": 20736
+        }
+      }
+    },
+    "fare_ar": {
+      "calls": 27,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 4.525026187085501e-14,
+          "energy": 553.3902163973554,
+          "max_abs": 5.960464477539063e-08,
+          "changed": 365
+        },
+        "compressed_cpu_gpu": {
+          "sse": 3.950618627265694e-12,
+          "energy": 554.1089663654868,
+          "max_abs": 4.76837158203125e-07,
+          "changed": 8732
+        },
+        "cpu_codec": {
+          "sse": 31.313599855394482,
+          "energy": 553.3902163973554,
+          "max_abs": 0.5781466960906982,
+          "changed": 20736
+        },
+        "gpu_codec": {
+          "sse": 31.313599614111883,
+          "energy": 553.390216476328,
+          "max_abs": 0.5781465768814087,
+          "changed": 20736
+        }
+      }
+    },
+    "dispatch_en": {
+      "calls": 53,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 7.953567925794713e-12,
+          "energy": 10612.39707884345,
+          "max_abs": 1.9073486328125e-06,
+          "changed": 2270
+        },
+        "compressed_cpu_gpu": {
+          "sse": 4.605525906999021e-11,
+          "energy": 10465.968587118261,
+          "max_abs": 1.9073486328125e-06,
+          "changed": 22459
+        },
+        "cpu_codec": {
+          "sse": 91.38244474387078,
+          "energy": 10612.39707884345,
+          "max_abs": 2.5709543228149414,
+          "changed": 40704
+        },
+        "gpu_codec": {
+          "sse": 91.38245109624074,
+          "energy": 10612.397148459622,
+          "max_abs": 2.5709543228149414,
+          "changed": 40704
+        }
+      }
+    },
+    "dispatch_sv": {
+      "calls": 92,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 2.1713638103260796e-12,
+          "energy": 7551.304715988704,
+          "max_abs": 9.5367431640625e-07,
+          "changed": 2224
+        },
+        "compressed_cpu_gpu": {
+          "sse": 5.6554594431584306e-11,
+          "energy": 7496.272088978223,
+          "max_abs": 1.9073486328125e-06,
+          "changed": 36003
+        },
+        "cpu_codec": {
+          "sse": 230.28394221145822,
+          "energy": 7551.304715988704,
+          "max_abs": 2.5165014266967773,
+          "changed": 70656
+        },
+        "gpu_codec": {
+          "sse": 230.2839376893956,
+          "energy": 7551.304698465361,
+          "max_abs": 2.5165014266967773,
+          "changed": 70656
+        }
+      }
+    },
+    "dispatch_de": {
+      "calls": 14,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 1.4945336634930584e-13,
+          "energy": 2155.844715803505,
+          "max_abs": 1.1920928955078125e-07,
+          "changed": 499
+        },
+        "compressed_cpu_gpu": {
+          "sse": 4.834925862451378e-12,
+          "energy": 2174.5102831128106,
+          "max_abs": 4.76837158203125e-07,
+          "changed": 6747
+        },
+        "cpu_codec": {
+          "sse": 29.28028784297657,
+          "energy": 2155.844715803505,
+          "max_abs": 0.5849592685699463,
+          "changed": 10752
+        },
+        "gpu_codec": {
+          "sse": 29.28028807895984,
+          "energy": 2155.844715911875,
+          "max_abs": 0.5849593877792358,
+          "changed": 10752
+        }
+      }
+    },
+    "dispatch_fr": {
+      "calls": 33,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 1.8197922010444734e-12,
+          "energy": 1392.2620697060108,
+          "max_abs": 9.5367431640625e-07,
+          "changed": 1477
+        },
+        "compressed_cpu_gpu": {
+          "sse": 1.6388812135768405e-11,
+          "energy": 1234.4454860461294,
+          "max_abs": 1.9073486328125e-06,
+          "changed": 15903
+        },
+        "cpu_codec": {
+          "sse": 44.73195822605111,
+          "energy": 1392.2620697060108,
+          "max_abs": 2.385899543762207,
+          "changed": 25344
+        },
+        "gpu_codec": {
+          "sse": 44.73196165432905,
+          "energy": 1392.2620920789657,
+          "max_abs": 2.3859004974365234,
+          "changed": 25344
+        }
+      }
+    },
+    "dispatch_es": {
+      "calls": 25,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 1.7424286297661185e-12,
+          "energy": 751.6844237006616,
+          "max_abs": 9.5367431640625e-07,
+          "changed": 1584
+        },
+        "compressed_cpu_gpu": {
+          "sse": 6.246917049536902e-12,
+          "energy": 661.5046965922193,
+          "max_abs": 9.5367431640625e-07,
+          "changed": 12117
+        },
+        "cpu_codec": {
+          "sse": 30.378833427854868,
+          "energy": 751.6844237006616,
+          "max_abs": 1.417482852935791,
+          "changed": 19200
+        },
+        "gpu_codec": {
+          "sse": 30.37883307817722,
+          "energy": 751.6844405727337,
+          "max_abs": 1.4174838066101074,
+          "changed": 19200
+        }
+      }
+    },
+    "dispatch_zh": {
+      "calls": 21,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 1.829908403624958e-12,
+          "energy": 790.7129921590903,
+          "max_abs": 9.5367431640625e-07,
+          "changed": 1709
+        },
+        "compressed_cpu_gpu": {
+          "sse": 6.583537697207181e-12,
+          "energy": 758.5802526406114,
+          "max_abs": 4.76837158203125e-07,
+          "changed": 10910
+        },
+        "cpu_codec": {
+          "sse": 37.6280779098779,
+          "energy": 790.7129921590903,
+          "max_abs": 1.466597080230713,
+          "changed": 16128
+        },
+        "gpu_codec": {
+          "sse": 37.62807858606896,
+          "energy": 790.7130168065158,
+          "max_abs": 1.466597557067871,
+          "changed": 16128
+        }
+      }
+    },
+    "dispatch_ja": {
+      "calls": 31,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 2.189978450320429e-12,
+          "energy": 1486.375277463932,
+          "max_abs": 4.76837158203125e-07,
+          "changed": 2600
+        },
+        "compressed_cpu_gpu": {
+          "sse": 1.6859286417690274e-11,
+          "energy": 1368.6432335890418,
+          "max_abs": 4.76837158203125e-07,
+          "changed": 16384
+        },
+        "cpu_codec": {
+          "sse": 85.13296680105786,
+          "energy": 1486.375277463932,
+          "max_abs": 0.8359878063201904,
+          "changed": 23808
+        },
+        "gpu_codec": {
+          "sse": 85.13296674867848,
+          "energy": 1486.3752779232243,
+          "max_abs": 0.8359880447387695,
+          "changed": 23808
+        }
+      }
+    },
+    "dispatch_ar": {
+      "calls": 26,
+      "comparisons": {
+        "original_cpu_gpu": {
+          "sse": 8.063055431661859e-13,
+          "energy": 633.6332175924333,
+          "max_abs": 4.76837158203125e-07,
+          "changed": 1582
+        },
+        "compressed_cpu_gpu": {
+          "sse": 8.286902116122832e-12,
+          "energy": 598.38272715,
+          "max_abs": 1.430511474609375e-06,
+          "changed": 13365
+        },
+        "cpu_codec": {
+          "sse": 35.30394965872533,
+          "energy": 633.6332175924333,
+          "max_abs": 0.6690378189086914,
+          "changed": 19968
+        },
+        "gpu_codec": {
+          "sse": 35.30394664789182,
+          "energy": 633.6332109217727,
+          "max_abs": 0.6690359115600586,
+          "changed": 19968
+        }
+      }
+    }
+  },
+  "decoder_output_bit_mismatches": 0
+}

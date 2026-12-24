@@ -28,7 +28,7 @@ def guard(owner,initial=False):
     return used
 
 
-def run(owner, observe=None):
+def run(owner, observe=None, encoder=None):
     observed = [guard(owner,True)]
     plan = json.loads(Path("bench/m5_stream_reserve_plan.json").read_bytes())
     store = ref.Store(Path.home()/".cache/inferensmotor/mistral5-nano-release")
@@ -46,8 +46,14 @@ def run(owner, observe=None):
             return [store.raw(f"layers.66.experts.{e}.w{i}.weight"+suffix)[0] for i in (1,2)]
         packed = np.concatenate([r.reshape(-1,16) for r in parts("")])
         scales = np.concatenate([r.ravel() for r in parts("_scale")])
-        blob = next(b for name,b in codec.encode(packed,scales,67,e) if name=="adaptive-all")
-        if hashlib.sha256(blob).hexdigest()!=plan["records"][str(e)]["sha256"]:
+        if encoder is None:
+            blob = next(b for name,b in codec.encode(packed,scales,67,e) if name=="adaptive-all")
+            expected_record = plan["records"][str(e)]
+        else:
+            blob,expected_record = encoder(e,packed,scales)
+            if len(blob)!=plan["records"][str(e)]["bytes"]:
+                raise ValueError("unequal payload")
+        if hashlib.sha256(blob).hexdigest()!=expected_record["sha256"]:
             raise ValueError("payload drift")
         cpu = codec.decode(blob,67,e)
         expected = np.concatenate([v.numpy().ravel() for v in cpu])

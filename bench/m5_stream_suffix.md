@@ -668,3 +668,12 @@ from 24 to 15. All first predictions agreed. Thirteen cases passed
 versus eleven previously. Reject promotion because the PPL increases
 on fare Arabic (+0.8600%), dispatch Swedish (+0.5143%) and dispatch
 Japanese (+0.7746%) exceed +0.5%. No answer generation in this screen.
+
+### Block moment CUDA check
+
+On the same RTX 5090, all 588 routed calls reproduced the original
+CPU/GPU control metrics. CPU-decoded and GPU-decoded candidate weights
+gave identical GPU output bits. Pooled relative L2 error versus original
+GPU expert outputs fell from 24.0139% to 16.0390% at unchanged bytes.
+This measures expert arithmetic before router weighting. Use
+bench/run_m5_cuda_unpack.ps1 -Mode moments to run this diagnostic.

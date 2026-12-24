@@ -1,4 +1,4 @@
-param([ValidateSet('unpack','experts')][string]$Mode='unpack')
+param([ValidateSet('unpack','experts','moments')][string]$Mode='unpack')
 $ErrorActionPreference='Stop'
 $bash='C:/Program Files/Git/bin/bash.exe'
 $lock='../slipstream-handoff/engine/tools/gpu-lock.sh'

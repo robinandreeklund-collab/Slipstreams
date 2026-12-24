@@ -22,7 +22,7 @@ def contrast(a,b):
 
 
 @torch.inference_mode()
-def run(owner):
+def run(owner, moments=False):
     unpack.guard(owner,True)
     torch.set_num_threads(2)
     torch.cuda.set_per_process_memory_fraction(.03,0)
@@ -70,7 +70,28 @@ def run(owner):
                 for k,v in row.items():
                     total[k] = max(total[k],v) if k=="max_abs" else total[k]+v
 
-    report = unpack.run(owner,observe)
+    encoder = None
+    if moments:
+        from m5_stream_moments import encode
+        manifest = json.loads(Path("bench/m5_stream_moments_calibration.json").read_bytes())
+        plan = json.loads(Path("bench/m5_stream_reserve_plan.json").read_bytes())
+        d = lab/"calibration"
+        tokens = np.array(list(map(int,(d/"ids.txt").read_text().split(","))),dtype="<i8")
+        if hashlib.sha256(tokens.tobytes()).hexdigest()!=plan["calibration_ids_sha256"]:
+            raise ValueError("calibration identity")
+        step, = replay.prepare(model,d,tokens)
+        x = step[2]
+
+        def encoder(e,packed,scales):
+            w1,_ = model.s.expert(replay.PRE,e)
+            hidden = ref.mxfp8_dynamic(model.relu2(x@w1.T))
+            blob,changed = encode(packed,scales,e,x,hidden)
+            expected = manifest["records"][str(e)]["moments"]
+            if changed!=expected["changed"]:
+                raise ValueError("selector count")
+            return blob,expected
+
+    report = unpack.run(owner,observe,encoder)
     for key,row in stats.items():
         old = json.loads(Path(f"bench/m5_stream_reserve_{key}.json").read_bytes())
         if row["calls"]!=old["control"]["sensitivity_compressed_calls"] or not row["calls"]:
