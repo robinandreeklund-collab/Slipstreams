@@ -1176,3 +1176,16 @@ top-ten set changed after intervening at 65; 235/14310 slots replaced.
 Both layers: pooled PPL +0.135%, 6/8 pass; fare_fr and dispatch_en fail.
 Mean KL 0.00555 vs 0.00186 for switched vs stable positions. Association
 alone cannot isolate the router contribution. Keep full packing blocked.
+
+### Expansion and correction ablations
+
+On a recorded 160-call trace (33 mixed), direct CUDA expansion into
+PyTorch output removed the decoded host round trip. All 512 original
+and 380 compressed experts matched prior CUDA decoders bitwise. Median
+time per expert in the protected replay fell from 3831 to 1651 us;
+raw-only went from 1071 to 1091 us. Includes host preparation, no GEMV.
+Do not infer production token speed from diagnostic expansion.
+
+Rejected 4096 signed correction bytes per compressed W2. Routed squared
+error fell 19.59 to 18.26 on calchat but rose 3222.76 to 3235.89 on
+calibration, so the 39-case panel was correctly skipped.
