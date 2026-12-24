@@ -3,10 +3,12 @@ from pathlib import Path
 import math
 import sys
 import unittest
+from unittest.mock import patch, Mock
 
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import m5_stream_suffix as replay
 from m5_stream_suffix import metrics, label_diagnostics, route_diagnostics
 
 
@@ -43,6 +45,24 @@ class SuffixTests(unittest.TestCase):
         self.assertEqual((r["exposed"]["n"],r["unexposed"]["n"]),(1,2))
         self.assertGreater(r["exposed"]["net"],0)
         self.assertLess(r["unexposed"]["net"],0)
+
+    def test_restore_dispatch(self):
+        # Expert 1 stays original, 2 gets restored, 3 is outside the sample.
+        model = Mock()
+        model.s.expert.return_value = 100
+        plan = {"policies":{"sensitivity":{"keep":[1]}}}
+        repair = {"records":{"2":{}}}
+        formats = ("original","adaptive-all","sensitivity","restore-weighted")
+        data = [(None,torch.tensor([[1,2,3]]),torch.ones(1,1),torch.ones(1,3))]
+        def variants(model,e,*args):
+            yield "original", e
+            yield "adaptive-all", e*10
+            if e == 2:
+                yield "restore-weighted", 30
+        with patch.object(replay,"candidates",variants), patch.object(
+                replay.codec,"forward",lambda model,x,w:x*w):
+            totals = replay.aggregate(model,data,{1,2},None,{},formats,plan,repair)
+        self.assertEqual([totals[k][0].item() for k in formats],[103,130,121,131])
 
     def test_control(self):
         a = torch.tensor([[1000., -1000.], [1., 1.]])

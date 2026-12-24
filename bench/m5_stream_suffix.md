@@ -385,3 +385,17 @@ of the combined routed contributions before final rounding and RMS norm.
 
 Freeze restore-weighted for replay. Both inputs previously informed
 expert protection. These are calibration results, not quality evidence.
+
+### Restoration result
+
+Reject activation-weighted restoration. Five unit tests passed. All
+eight replay controls including locality matched exactly. First token
+unchanged throughout. Prompt PPL deltas in percent and mean KL below.
+
+| EN | SV | DE | FR | ES | ZH | JA | AR |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| -0.1777 | -1.5055 | +0.7098 | +2.7000 | -0.6724 | -2.4429 | +0.0061 | +0.1871 |
+| .000681 | .001376 | .001294 | .002044 | .001604 | .003685 | .001590 | .002897 |
+
+German and French exceed the prompt PPL limit. Improving calibration
+error alone does not establish quality. Keep all existing gates.

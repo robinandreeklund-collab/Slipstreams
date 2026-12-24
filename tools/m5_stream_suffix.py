@@ -38,7 +38,7 @@ def prepare(model, directory, tokens, prompt_only=False):
     return data
 
 
-def candidates(model, expert, calibration, records, protection):
+def candidates(model, expert, calibration, records, protection, repair=None):
     store = model.s
     original = store.expert(PRE, expert)
     yield "original", original
@@ -53,7 +53,13 @@ def candidates(model, expert, calibration, records, protection):
         return [store.raw(prefix+f"w{i}.weight"+suffix)[0] for i in (1, 2)]
     packed = np.concatenate([r.reshape(-1, 16) for r in parts("")])
     scales = np.concatenate([r.ravel() for r in parts("_scale")])
-    for name, blob in codec.encode(packed, scales, 67, expert, importance):
+    restore = repair is not None and str(expert) in repair["records"]
+    for name, blob in codec.encode(packed, scales, 67, expert, importance, repair=restore):
+        if name == "restore-weighted":
+            expected = repair["records"][str(expert)][name]
+            if len(blob) != expected["bytes"] or hashlib.sha256(blob).hexdigest() != expected["sha256"]:
+                raise ValueError("restored payload mismatch")
+            yield name, codec.decode(blob, 67, expert)
         if name in ("adaptive", "activation") and calibration is not None:
             records.setdefault(expert, {})[name] = dict(bytes=len(blob), sha256=hashlib.sha256(blob).hexdigest())
         if protection is not None and name == "adaptive-all":
@@ -64,7 +70,7 @@ def candidates(model, expert, calibration, records, protection):
             yield name, codec.decode(blob, 67, expert)
 
 
-def aggregate(model, data, selected, calibration, records, formats, protection):
+def aggregate(model, data, selected, calibration, records, formats, protection, repair=None):
     # Compute each expert once per original forward call, preserving the
     # original matmul shapes, FP32 accumulation order and per-step activations.
     sums = {name: [torch.zeros_like(s[2]) for s in data] for name in formats}
@@ -75,7 +81,7 @@ def aggregate(model, data, selected, calibration, records, formats, protection):
             visits.setdefault(e, []).append((i, rows, z[rows], w[rows, rank, None]))
     for e in sorted(visits):
         if e in selected:
-            variants = candidates(model, e, calibration, records, protection)
+            variants = candidates(model, e, calibration, records, protection, repair)
         else:
             variants = [("shared", model.s.expert(PRE, e))]
         for name, weights in variants:
@@ -83,6 +89,8 @@ def aggregate(model, data, selected, calibration, records, formats, protection):
             if protection is not None and name != "shared":
                 if name not in formats:
                     continue
+                if repair is not None and name == "original" and str(e) not in repair["records"]:
+                    destinations.append("restore-weighted")
                 for policy, cfg in protection["policies"].items():
                     source = "original" if e in cfg["keep"] else "adaptive-all"
                     if source == name:
@@ -203,7 +211,9 @@ def route_diagnostics(a, b, targets, touched):
                 peak_exposed=bool(direct[peak]))
 
 
-def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diagnostics=False, prompt_only=False):
+def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diagnostics=False, prompt_only=False, repair=None):
+    if repair is not None and (protection is None or calibration_dir is None):
+        raise ValueError("restoration requires calibration and protection")
     if prompt_only and dump is None:
         raise ValueError("prompt-only requires a single dump")
     torch.set_num_threads(2)
@@ -241,7 +251,7 @@ def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diag
         calibration = cal_step[2]
         formats = FORMATS + ("activation",)
     if protection is not None:
-        if calibration is not None or protection["selected"] != selected.tolist():
+        if (calibration is not None and repair is None) or protection["selected"] != selected.tolist():
             raise ValueError("incompatible selection")
         if set(protection["policies"]) != {"frequency", "sensitivity"}:
             raise ValueError("unexpected policy")
@@ -253,7 +263,18 @@ def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diag
             if len(set(cfg["keep"])) != 8 or not set(cfg["keep"]).issubset(selected):
                 raise ValueError("invalid protection set")
         formats = ("original", "lossless", "adaptive-all", "frequency", "sensitivity")
-    sums = aggregate(model, data, set(selected), calibration, records, formats, protection)
+    if repair is not None:
+        if hashlib.sha256(cal_tokens.astype("<i8").tobytes()).hexdigest() != protection["calibration_ids_sha256"]:
+            raise ValueError("wrong restoration calibration")
+        keep = protection["policies"]["sensitivity"]["keep"]
+        expected = set(map(str,set(selected)-set(keep)))
+        if set(repair["records"]) != expected:
+            raise ValueError("wrong restoration expert set")
+        size = len(keep)*codec.ROW2 + sum(r["restore-weighted"]["bytes"] for r in repair["records"].values())
+        if size != repair["payload"]["restore-weighted"] or size > .85*n*codec.ROW2:
+            raise ValueError("wrong restoration budget")
+        formats += ("restore-weighted",)
+    sums = aggregate(model, data, set(selected), calibration, records, formats, protection, repair)
     states = []
     for name in formats:
         states.append(suffix(model, data, sums[name]))
@@ -300,12 +321,15 @@ def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diag
         results[name] = {k:metrics(a,b,targets if k=="prompt_next" else None,mask)
                          for k,mask in masks.items() if mask.any()}
         print(name,results[name]["all"], flush=True)
-    if calibration is not None:
+    if calibration is not None and repair is None:
         if not records or any(r["adaptive"]["bytes"] != r["activation"]["bytes"] for r in records.values()):
             raise ValueError("unequal record sizes")
         counts["calibration_ids_sha256"] = hashlib.sha256(cal_tokens.astype("<i8").tobytes()).hexdigest()
         counts["records"] = records
     report = dict(control=counts, results=results)
+    if repair is not None:
+        report["restoration"] = dict(payload_bytes=size, calibration_sha256=protection["calibration_ids_sha256"],
+            manifest_sha256=hashlib.sha256(json.dumps(repair,sort_keys=True).encode()).hexdigest())
     if dump is not None and len(data) > 1:
         steps = len(data)-1
         gen = [step[0] for step in data[1:]]
@@ -336,11 +360,13 @@ if __name__ == "__main__":
     ap.add_argument("--diagnostics", action="store_true")
     ap.add_argument("--calibration", type=Path)
     ap.add_argument("--protection", type=Path)
+    ap.add_argument("--repair", type=Path)
     ap.add_argument("--dump", type=Path, help="Fresh single-sequence reference directory with ids.txt")
     ap.add_argument("--prompts", type=int, nargs="+", choices=range(1,5), default=[1,2,3,4])
     ap.add_argument("--experts", type=int, choices=range(1,513), default=32, metavar="N")
     args = ap.parse_args()
     with torch.inference_mode():
         report = run(args.base, args.prompts, args.experts, args.dump, args.calibration,
-                     json.loads(args.protection.read_bytes()) if args.protection else None, args.diagnostics, args.prompt_only)
+                     json.loads(args.protection.read_bytes()) if args.protection else None, args.diagnostics, args.prompt_only,
+                     json.loads(args.repair.read_bytes()) if args.repair else None)
     args.out.write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")
