@@ -851,3 +851,10 @@ Run bench/test_m5_stream_rank.py. Every group in one synthetic
 196,608-block expert matched a sequential cursor. Boundary cases
 verified selector nibbles, packed triples and raw offsets. CPU only.
 No mixed CUDA kernel or throughput claim.
+
+The independent MixedView CPU reader decodes a single 32-weight block
+directly from either stream. Six synthetic layouts (0, 2, 32, 62, 126
+and 128 wide blocks out of 128) matched the dense decoder bit for bit
+over 768 randomized block reads, including signed zeros. Calibration
+also checks the first and last blocks of each stream and both sides of
+the W1/W2 boundary. See bench/test_m5_mixed_view.py.

@@ -39,21 +39,21 @@ class RestoreTests(unittest.TestCase):
         import m5_stream_pilot as codec
         from m5_stream_sweep_restore import restore
         rng = np.random.default_rng(42)
-        raw = rng.integers(256,size=(16,16),dtype=np.uint8)
-        scales = zlib.compress(bytes([127])*16)
-        with patch.object(codec,"N",512),patch.object(codec,"SHAPES",((4,64),(4,64))):
+        raw = rng.integers(256,size=(32,16),dtype=np.uint8)
+        scales = zlib.compress(bytes([127])*32)
+        with patch.object(codec,"N",1024),patch.object(codec,"SHAPES",((8,64),(8,64))):
             original = codec.decode(codec.record(67,9,0,scales,raw.tobytes()),67,9)
             books = rng.normal(size=(16,8)).astype("<f2").tobytes()
-            data = bytes([255,255])+books+rng.bytes(8+16*12)
+            data = bytes([255])*4+books+rng.bytes(16+32*12)
             blob = codec.record(67,9,3,scales,data)
             grams = [np.stack([np.eye(32)]*2)]*2
-            unchanged,_ = restore(blob,raw,original,grams,np.ones(4),9,count=0)
+            unchanged,_ = restore(blob,raw,original,grams,np.ones(8),9,count=0)
             self.assertEqual(blob,unchanged)
-            restored,k = restore(blob,raw,original,grams,np.ones(4),9,count=4)
+            restored,k = restore(blob,raw,original,grams,np.ones(8),9,count=4)
             self.assertEqual(len(restored),len(blob)+14)
             self.assertTrue(0<=k<=4)
             with self.assertRaises(ValueError):
-                restore(restored,raw,original,grams,np.ones(4),9,count=4)
+                restore(restored,raw,original,grams,np.ones(8),9,count=4)
 
     def test_repack(self):
         mask = narrow_mask(np.array([2,4,0,1,6,9,8,7.]),2)

@@ -73,4 +73,18 @@ def restore(blob,packed,original,grams,gain,expert,count=RESTORE):
         expected = np.where(m[:,None],b.numpy().reshape(-1,32),a.numpy().reshape(-1,32))
         if not np.array_equal(c.numpy().reshape(-1,32).view(np.uint32),expected.view(np.uint32)):
             raise ValueError("restored block mismatch")
+    if n%32==0:
+        from m5_stream_rank import MixedView
+        import zlib
+        view = MixedView(raw,zlib.decompress(body[:size]),count)
+        # Cover the matrix boundary, both widths and both selector parities.
+        probes = {0,n//2-1,n//2,n-1}
+        for stream in (np.flatnonzero(mask),np.flatnonzero(~mask)):
+            probes.update(map(int,stream[:2]))
+            probes.update(map(int,stream[-2:]))
+        for g in sorted(probes):
+            part,offset = divmod(g,n//2)
+            dense = restored[part].numpy().reshape(-1,32)[offset]
+            if not np.array_equal(view.block(g).view(np.uint32),dense.view(np.uint32)):
+                raise ValueError("random access decoder drift")
     return result,int((~mask[:n//2]).sum())

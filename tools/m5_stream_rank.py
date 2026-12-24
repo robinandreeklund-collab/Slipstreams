@@ -30,3 +30,37 @@ def locate(group,flags,bases):
     if mask & (1<<bit):
         return 4,before
     return 3,int(group)-before
+
+
+class MixedView:
+    """Read one 32-weight block from MSP1 mode 3, without matrix expansion."""
+
+    def __init__(self,body,scales,wide_count):
+        self.body = memoryview(body).cast("B")
+        self.scales = memoryview(scales).cast("B")
+        n = len(self.scales)
+        self.flags,self.bases = rank_index(self.body[:n//8],n,wide_count)
+        self.wide = n//8
+        self.books = self.wide+16*wide_count
+        self.selectors = self.books+256
+        self.symbols = self.selectors+(n-wide_count)//2
+        if len(self.body)!=self.symbols+12*(n-wide_count):
+            raise ValueError("invalid mixed body length")
+        self.codebooks = np.frombuffer(self.body,"<f2",128,self.books).reshape(16,8)
+        if not np.isfinite(self.codebooks).all():
+            raise ValueError("nonfinite codebook")
+
+    def block(self,group):
+        width,index = locate(group,self.flags,self.bases)
+        if width==4:
+            start = self.wide+16*index
+            levels = (0.,.5,1.,1.5,2.,3.,4.,6.)
+            table = levels+tuple(-v for v in levels)
+        else:
+            start = self.symbols+12*index
+            pair = self.body[self.selectors+index//2]
+            table = self.codebooks[(pair>>(4*(index&1)))&15]
+        word = int.from_bytes(self.body[start:start+4*width],"little")
+        mask = (1<<width)-1
+        values = np.asarray([table[(word>>(width*j))&mask] for j in range(32)],np.float32)
+        return np.ldexp(values,self.scales[group]-127)
