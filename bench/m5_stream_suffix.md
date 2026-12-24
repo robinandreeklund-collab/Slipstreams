@@ -604,3 +604,19 @@ interaction in mean NLL was -0.00026845 nats. The original 65-only
 report reproduced exactly. All 85 top choices agreed in every arm.
 The combined case fails. Layer and selection strategy vary together,
 so these data do not isolate an intrinsic difference between layers.
+
+### CUDA decoding control
+
+Built tools/m5_stream_unpack.cu with nvcc 13.5 for sm_120 on the RTX
+5090. From a Visual Studio x64 developer prompt in .stream-lab run
+`nvcc -std=c++17 -arch=sm_120 --shared --cudart static -O3 ../tools/m5_stream_unpack.cu -o m5_stream_unpack.dll`.
+Run bench/run_m5_cuda_unpack.ps1 from the pilot root in a fresh worktree
+with the shared GPU lock available and a writable output path. The
+runner refuses to overwrite an existing report. For 24 frozen reserve
+experts both decoded matrices were bitwise identical to CPU decoding
+(150,994,944 float32 values). Explicit device buffers used 27,820,288
+bytes. Highest sampled whole-device use was 1,529 MiB, not a peak bound.
+The host validates records, inflates scales and removes the all-ones
+mask. Only the all-narrow mode 3 payload goes through this GPU kernel.
+This is correctness evidence for the decoder only. No inference speed
+or equivalence to original uncompressed weights is implied.
