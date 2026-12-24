@@ -479,3 +479,15 @@ first differs at step 40 (one-based), frequency at step 18 and
 adaptive-all at step 25. Lossless agrees throughout. These divergences
 do not establish a wrong final answer. The reserve replay exposed 23
 predictor positions to 32 compressed calls along the reference path.
+
+### Lossless coding check
+
+tools/m5_stream_entropy.py counts 201,326,592 values across both
+matrices of the same 32 experts. Preserve both signed zeros. Independent
+zlib level 1 streams for each matrix and its scales round-trip exactly
+in 99,901,787 bytes, saving 2.53% against row2 before container costs.
+Ideal empirical symbol coding conditioned on block scale plus ideal
+scale coding would take about 97,260,691 bytes (5.11% saved) before
+tables, headers and alignment. The 15% threshold is 87,123,558 bytes.
+Neither approach meets it. This estimate applies only to the tested
+histogram model. Other dependencies could change the result.

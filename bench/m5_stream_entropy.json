@@ -1,0 +1,595 @@
+{
+  "summary": {
+    "row2_bytes": 102498304,
+    "target_bytes": 87123558,
+    "estimated_bytes": 97260690.81785437,
+    "zlib_bytes": 99901787
+  },
+  "totals": {
+    "values": 201326592,
+    "raw_bytes": 100663296,
+    "zlib_bytes": 98690934,
+    "scales_zlib_bytes": 1210853,
+    "scales_bits": 4760679.750612275,
+    "symbol_bits": 782880437.1833363,
+    "given_scale_bits": 773324846.7922227
+  },
+  "rows": {
+    "59.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1540775,
+      "scales_zlib_bytes": 18138,
+      "scales_bits": 70151.81702223624,
+      "symbol_bits": 12220211.34358308,
+      "given_scale_bits": 12103436.353092836
+    },
+    "59.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545044,
+      "scales_zlib_bytes": 20210,
+      "scales_bits": 79125.22581107817,
+      "symbol_bits": 12258227.427879537,
+      "given_scale_bits": 12061495.071477149
+    },
+    "316.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1539841,
+      "scales_zlib_bytes": 17757,
+      "scales_bits": 70454.69900611063,
+      "symbol_bits": 12212495.375705577,
+      "given_scale_bits": 12104458.082277823
+    },
+    "316.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545404,
+      "scales_zlib_bytes": 19992,
+      "scales_bits": 77978.58712994911,
+      "symbol_bits": 12261130.485894397,
+      "given_scale_bits": 12069773.17963858
+    },
+    "19.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1539267,
+      "scales_zlib_bytes": 17143,
+      "scales_bits": 64190.597882162016,
+      "symbol_bits": 12207705.154827693,
+      "given_scale_bits": 12103650.588570891
+    },
+    "19.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545908,
+      "scales_zlib_bytes": 20238,
+      "scales_bits": 79623.70849381456,
+      "symbol_bits": 12266455.842154467,
+      "given_scale_bits": 12065835.235692007
+    },
+    "286.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1536127,
+      "scales_zlib_bytes": 16858,
+      "scales_bits": 66883.53636636474,
+      "symbol_bits": 12181419.166384306,
+      "given_scale_bits": 12096679.588728005
+    },
+    "286.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1543727,
+      "scales_zlib_bytes": 19463,
+      "scales_bits": 75034.64541834994,
+      "symbol_bits": 12246264.512914438,
+      "given_scale_bits": 12067281.622499024
+    },
+    "397.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1538227,
+      "scales_zlib_bytes": 18453,
+      "scales_bits": 76231.97496528263,
+      "symbol_bits": 12201236.874510437,
+      "given_scale_bits": 12095978.290723618
+    },
+    "397.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545584,
+      "scales_zlib_bytes": 20611,
+      "scales_bits": 81796.84837433613,
+      "symbol_bits": 12265015.820248507,
+      "given_scale_bits": 12057237.75999565
+    },
+    "239.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1537127,
+      "scales_zlib_bytes": 17364,
+      "scales_bits": 68646.62375956068,
+      "symbol_bits": 12191337.67774192,
+      "given_scale_bits": 12095486.40994228
+    },
+    "239.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545438,
+      "scales_zlib_bytes": 20027,
+      "scales_bits": 78196.98181170755,
+      "symbol_bits": 12262288.680831961,
+      "given_scale_bits": 12068038.504976174
+    },
+    "438.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1541335,
+      "scales_zlib_bytes": 18428,
+      "scales_bits": 71794.66034729403,
+      "symbol_bits": 12225467.87380825,
+      "given_scale_bits": 12100889.992081715
+    },
+    "438.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545110,
+      "scales_zlib_bytes": 19321,
+      "scales_bits": 73484.11319207365,
+      "symbol_bits": 12257433.681772195,
+      "given_scale_bits": 12079659.092374451
+    },
+    "228.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1536191,
+      "scales_zlib_bytes": 17320,
+      "scales_bits": 71556.44273994313,
+      "symbol_bits": 12183406.39335373,
+      "given_scale_bits": 12096200.381932352
+    },
+    "228.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1544845,
+      "scales_zlib_bytes": 20305,
+      "scales_bits": 80345.57811076134,
+      "symbol_bits": 12258164.21844276,
+      "given_scale_bits": 12057633.820322277
+    },
+    "463.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1542885,
+      "scales_zlib_bytes": 18252,
+      "scales_bits": 68296.98740130666,
+      "symbol_bits": 12237317.546674766,
+      "given_scale_bits": 12103128.716567166
+    },
+    "463.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545896,
+      "scales_zlib_bytes": 20396,
+      "scales_bits": 80724.65055708525,
+      "symbol_bits": 12266817.443378527,
+      "given_scale_bits": 12062212.354193844
+    },
+    "40.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1542416,
+      "scales_zlib_bytes": 18784,
+      "scales_bits": 73956.95855435095,
+      "symbol_bits": 12235093.93532804,
+      "given_scale_bits": 12105130.939497871
+    },
+    "40.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1546080,
+      "scales_zlib_bytes": 21044,
+      "scales_bits": 85207.86917265608,
+      "symbol_bits": 12270026.115624782,
+      "given_scale_bits": 12047026.396018578
+    },
+    "26.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1538983,
+      "scales_zlib_bytes": 18746,
+      "scales_bits": 77811.67229614407,
+      "symbol_bits": 12207950.988940727,
+      "given_scale_bits": 12097269.878718745
+    },
+    "26.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1542109,
+      "scales_zlib_bytes": 19061,
+      "scales_bits": 71373.19939035478,
+      "symbol_bits": 12232703.45498724,
+      "given_scale_bits": 12069196.341482513
+    },
+    "460.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1538200,
+      "scales_zlib_bytes": 18931,
+      "scales_bits": 80589.77368960337,
+      "symbol_bits": 12200917.539518818,
+      "given_scale_bits": 12095965.363844043
+    },
+    "460.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1542988,
+      "scales_zlib_bytes": 19723,
+      "scales_bits": 76476.28022570931,
+      "symbol_bits": 12240290.307123948,
+      "given_scale_bits": 12059420.56278823
+    },
+    "67.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1536938,
+      "scales_zlib_bytes": 17261,
+      "scales_bits": 69186.5519814182,
+      "symbol_bits": 12189846.606956223,
+      "given_scale_bits": 12095214.13405461
+    },
+    "67.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545355,
+      "scales_zlib_bytes": 19534,
+      "scales_bits": 74759.27189201738,
+      "symbol_bits": 12259467.130259994,
+      "given_scale_bits": 12078307.872431064
+    },
+    "61.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1538508,
+      "scales_zlib_bytes": 17347,
+      "scales_bits": 68341.35701091721,
+      "symbol_bits": 12200844.714215368,
+      "given_scale_bits": 12101028.927748777
+    },
+    "61.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545335,
+      "scales_zlib_bytes": 19330,
+      "scales_bits": 73662.88364375957,
+      "symbol_bits": 12259583.38988428,
+      "given_scale_bits": 12082435.726732649
+    },
+    "44.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1540313,
+      "scales_zlib_bytes": 18850,
+      "scales_bits": 76702.26200612943,
+      "symbol_bits": 12217572.185142098,
+      "given_scale_bits": 12101713.670968931
+    },
+    "44.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1543071,
+      "scales_zlib_bytes": 21300,
+      "scales_bits": 88639.82796563818,
+      "symbol_bits": 12244945.916488968,
+      "given_scale_bits": 12017006.869397629
+    },
+    "356.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1540562,
+      "scales_zlib_bytes": 17491,
+      "scales_bits": 66522.41712585746,
+      "symbol_bits": 12217969.45346014,
+      "given_scale_bits": 12106422.591427889
+    },
+    "356.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545761,
+      "scales_zlib_bytes": 19961,
+      "scales_bits": 77352.19571148658,
+      "symbol_bits": 12263885.370793808,
+      "given_scale_bits": 12072631.90530946
+    },
+    "128.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1541360,
+      "scales_zlib_bytes": 18499,
+      "scales_bits": 72841.07652195614,
+      "symbol_bits": 12226555.97108737,
+      "given_scale_bits": 12101956.705550402
+    },
+    "128.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545340,
+      "scales_zlib_bytes": 20657,
+      "scales_bits": 82528.06620441336,
+      "symbol_bits": 12263189.836078133,
+      "given_scale_bits": 12052997.74349015
+    },
+    "458.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1539882,
+      "scales_zlib_bytes": 18582,
+      "scales_bits": 76300.38000733076,
+      "symbol_bits": 12214231.437838018,
+      "given_scale_bits": 12100883.946314208
+    },
+    "458.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1544592,
+      "scales_zlib_bytes": 19859,
+      "scales_bits": 76784.6962977502,
+      "symbol_bits": 12253897.21016141,
+      "given_scale_bits": 12066289.23169656
+    },
+    "214.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1540622,
+      "scales_zlib_bytes": 18506,
+      "scales_bits": 73686.33817110473,
+      "symbol_bits": 12220340.411944324,
+      "given_scale_bits": 12102415.496334277
+    },
+    "214.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1544926,
+      "scales_zlib_bytes": 19404,
+      "scales_bits": 73935.38025574137,
+      "symbol_bits": 12256430.273111839,
+      "given_scale_bits": 12078477.404180925
+    },
+    "234.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1539924,
+      "scales_zlib_bytes": 18034,
+      "scales_bits": 69749.65369738895,
+      "symbol_bits": 12213760.430932935,
+      "given_scale_bits": 12102269.979300844
+    },
+    "234.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545167,
+      "scales_zlib_bytes": 19846,
+      "scales_bits": 77100.9762467486,
+      "symbol_bits": 12258800.204831276,
+      "given_scale_bits": 12071218.868822347
+    },
+    "376.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1542681,
+      "scales_zlib_bytes": 17906,
+      "scales_bits": 66998.71807553645,
+      "symbol_bits": 12236146.563753517,
+      "given_scale_bits": 12107199.095086373
+    },
+    "376.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1543968,
+      "scales_zlib_bytes": 19738,
+      "scales_bits": 75906.95313718723,
+      "symbol_bits": 12249220.062116694,
+      "given_scale_bits": 12065474.57309667
+    },
+    "362.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1535414,
+      "scales_zlib_bytes": 17022,
+      "scales_bits": 70193.98362795112,
+      "symbol_bits": 12175847.946850976,
+      "given_scale_bits": 12092349.105758384
+    },
+    "362.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545025,
+      "scales_zlib_bytes": 19366,
+      "scales_bits": 74292.9262567107,
+      "symbol_bits": 12256708.511480626,
+      "given_scale_bits": 12078214.581405755
+    },
+    "155.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1539790,
+      "scales_zlib_bytes": 18342,
+      "scales_bits": 72749.74725852725,
+      "symbol_bits": 12213126.016104197,
+      "given_scale_bits": 12101047.425493373
+    },
+    "155.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545991,
+      "scales_zlib_bytes": 20757,
+      "scales_bits": 83240.32611417834,
+      "symbol_bits": 12268909.0900562,
+      "given_scale_bits": 12055339.256925037
+    },
+    "48.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1538514,
+      "scales_zlib_bytes": 18598,
+      "scales_bits": 77389.95748302764,
+      "symbol_bits": 12203292.15494331,
+      "given_scale_bits": 12095950.388905568
+    },
+    "48.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1544338,
+      "scales_zlib_bytes": 19472,
+      "scales_bits": 74347.23034465278,
+      "symbol_bits": 12251569.67782681,
+      "given_scale_bits": 12072476.546277406
+    },
+    "76.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1539349,
+      "scales_zlib_bytes": 17969,
+      "scales_bits": 72228.66723971808,
+      "symbol_bits": 12209833.737652913,
+      "given_scale_bits": 12102260.349106988
+    },
+    "76.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545350,
+      "scales_zlib_bytes": 19751,
+      "scales_bits": 75980.01296477867,
+      "symbol_bits": 12260154.292870939,
+      "given_scale_bits": 12073321.083224352
+    },
+    "420.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1535877,
+      "scales_zlib_bytes": 18074,
+      "scales_bits": 77853.54266493753,
+      "symbol_bits": 12182083.563656293,
+      "given_scale_bits": 12090082.284687573
+    },
+    "420.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1544351,
+      "scales_zlib_bytes": 19802,
+      "scales_bits": 77237.46051726324,
+      "symbol_bits": 12252330.475396654,
+      "given_scale_bits": 12064916.015646728
+    },
+    "282.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1540561,
+      "scales_zlib_bytes": 17524,
+      "scales_bits": 65022.23520149496,
+      "symbol_bits": 12217739.932465198,
+      "given_scale_bits": 12103733.037177334
+    },
+    "282.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1543624,
+      "scales_zlib_bytes": 19797,
+      "scales_bits": 76061.44182086369,
+      "symbol_bits": 12245803.348177444,
+      "given_scale_bits": 12062056.62709916
+    },
+    "419.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1538322,
+      "scales_zlib_bytes": 17353,
+      "scales_bits": 68123.5067329675,
+      "symbol_bits": 12200222.20439866,
+      "given_scale_bits": 12100374.786843454
+    },
+    "419.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545051,
+      "scales_zlib_bytes": 19477,
+      "scales_bits": 74530.94016760412,
+      "symbol_bits": 12257078.798926858,
+      "given_scale_bits": 12076399.139496164
+    },
+    "106.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1537230,
+      "scales_zlib_bytes": 16831,
+      "scales_bits": 66405.28073938326,
+      "symbol_bits": 12190534.521794833,
+      "given_scale_bits": 12099788.897210134
+    },
+    "106.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1544546,
+      "scales_zlib_bytes": 19117,
+      "scales_bits": 72450.04540434116,
+      "symbol_bits": 12253009.454055905,
+      "given_scale_bits": 12080262.988511654
+    },
+    "318.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1539450,
+      "scales_zlib_bytes": 17867,
+      "scales_bits": 69878.2095052774,
+      "symbol_bits": 12210275.84512665,
+      "given_scale_bits": 12101636.262232723
+    },
+    "318.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545302,
+      "scales_zlib_bytes": 19684,
+      "scales_bits": 75727.29285504248,
+      "symbol_bits": 12259510.18274258,
+      "given_scale_bits": 12075762.019180728
+    },
+    "442.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1539247,
+      "scales_zlib_bytes": 17774,
+      "scales_bits": 70101.73799549445,
+      "symbol_bits": 12207632.434160506,
+      "given_scale_bits": 12100316.749677544
+    },
+    "442.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545675,
+      "scales_zlib_bytes": 20841,
+      "scales_bits": 84439.94845992983,
+      "symbol_bits": 12265634.531148579,
+      "given_scale_bits": 12049124.350534204
+    },
+    "439.w1": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1539022,
+      "scales_zlib_bytes": 17451,
+      "scales_bits": 67926.08438819989,
+      "symbol_bits": 12205831.913335271,
+      "given_scale_bits": 12103428.42147636
+    },
+    "439.w2": {
+      "values": 3145728,
+      "raw_bytes": 1572864,
+      "zlib_bytes": 1545093,
+      "scales_zlib_bytes": 19314,
+      "scales_bits": 73566.73519931373,
+      "symbol_bits": 12257243.51947841,
+      "given_scale_bits": 12078977.205972532
+    }
+  }
+}
