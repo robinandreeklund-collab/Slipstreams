@@ -19,7 +19,7 @@ def routed(model,x,scores,ids):
     out = torch.zeros_like(z)
     for expert in ids.unique(sorted=True).tolist():
         rows,slot = torch.where(ids==expert)
-        w = ref.Store.expert(model.s,PRE,expert)
+        w = model.s.expert(PRE,expert)
         out[rows] += codec.forward(model,z[rows],w)*weights[rows,slot,None]
     norm = model.rms_norm(model.R(out),model.vec(PRE+".routed_expert_norm.weight"),model.eps)
     return model.lin(norm,PRE+".routed_expert_up_proj")

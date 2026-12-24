@@ -594,3 +594,13 @@ Dynamic and manually reconstructed routed outputs agreed exactly.
 Both interventions exceed the PPL gate. Forcing membership back
 increased loss here. The two replacements therefore cannot explain
 the overall regression as a simple penalty. Do not lock expert IDs.
+
+### Two-layer interaction
+
+On the same reconstructed prefix, 81 labels across four prompts,
+the frequency intervention at 65 raised PPL 0.6519%, reserve at 67
+alone raised it 0.0606%, and both together raised it 0.6859%. The
+interaction in mean NLL was -0.00026845 nats. The original 65-only
+report reproduced exactly. All 85 top choices agreed in every arm.
+The combined case fails. Layer and selection strategy vary together,
+so these data do not isolate an intrinsic difference between layers.
