@@ -1,0 +1,53 @@
+"""Run from the repo root with the Mistral reference Python environment."""
+from pathlib import Path
+import sys
+import unittest
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import m5_stream_pilot as pilot
+
+
+class PilotTests(unittest.TestCase):
+    def test_bits(self):
+        q = np.tile(np.arange(8, dtype=np.uint8), 4).reshape(1, 32)
+        blob = pilot.pack3(q)
+        self.assertEqual(len(blob), 12)
+        self.assertEqual(blob[:3], bytes.fromhex("88c6fa"))
+        np.testing.assert_array_equal(q, pilot.unpack3(blob))
+
+    def test_records(self):
+        rng = np.random.default_rng(99)
+        packed = rng.integers(0, 256, (pilot.N//32, 16), dtype=np.uint8)
+        scales = rng.integers(116, 121, len(packed), dtype=np.uint8)
+        reference = pilot.ref.E2M1[pilot.nibbles(packed)]
+        reference = np.ldexp(reference, scales.astype(np.int32)[:, None] - 127)
+        results = dict(pilot.encode(packed, scales, 6, 42))
+        for name, blob in results.items():
+            w1, w2 = pilot.decode(blob, 6, 42)
+            self.assertEqual((tuple(w1.shape), tuple(w2.shape)), pilot.SHAPES)
+            got = torch.cat((w1.flatten(), w2.flatten())).numpy().reshape(-1, 32)
+            self.assertTrue(np.isfinite(got).all())
+            if name == "lossless":
+                self.assertEqual(reference.tobytes(), got.tobytes())
+            elif name.startswith("adaptive"):
+                # Recompute codewords independently of payload unpacking.
+                orig = pilot.nibbles(packed)
+                books, ids, codes = pilot.adaptive(orig)
+                approx = np.ldexp(books[ids[:, None], codes].astype(np.float32),
+                                  scales.astype(np.int32)[:, None] - 127)
+                if name == "adaptive":
+                    loss = ((reference-approx)**2).sum(1)
+                    preserve = np.argsort(loss, kind="stable")[len(orig)*3//4:]
+                    approx[preserve] = reference[preserve]
+                np.testing.assert_array_equal(got, approx)
+            with self.assertRaises(ValueError):
+                pilot.decode(blob, 6, 41)
+            with self.assertRaises(ValueError):
+                pilot.decode(blob[:-1] + bytes([blob[-1] ^ 1]), 6, 42)
+
+
+if __name__ == "__main__":
+    unittest.main()

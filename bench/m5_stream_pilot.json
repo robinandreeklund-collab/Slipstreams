@@ -1,0 +1,1861 @@
+{
+  "row2_bytes": 3203072,
+  "rows": [
+    {
+      "layer": 6,
+      "expert": 364,
+      "band": 0,
+      "frequency": 7,
+      "hits": 4,
+      "results": {
+        "lossless": {
+          "bytes": 3195199,
+          "sha256": "10d104c30f536c8039d3f1c4a9ef89e9dbafecdec8951d974903afa78ed362c3",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000027
+        },
+        "3.75": {
+          "bytes": 3023167,
+          "sha256": "2c0cb9f6a05b2d2c163815eef761720d58c37c10d10502c17248a621be3352a3",
+          "weight_rel": 0.05671320962911041,
+          "output_rel": 0.11376778736548912,
+          "cosine": 0.993564837770929
+        },
+        "3.50": {
+          "bytes": 2826559,
+          "sha256": "a3f1904c6aff92fe3b506f991e7aa6261299b3d647103c97fa16ef150ccb5b69",
+          "weight_rel": 0.10947602590692443,
+          "output_rel": 0.22037404886584022,
+          "cosine": 0.9756748693608254
+        },
+        "3.35": {
+          "bytes": 2708595,
+          "sha256": "267555e545b8b2d7084b6b2ef18021a8b722b23a84dcb5164c58b0cb80a058ea",
+          "weight_rel": 0.13981677335115691,
+          "output_rel": 0.31190131403923144,
+          "cosine": 0.9516731920643786
+        },
+        "3.00": {
+          "bytes": 2408767,
+          "sha256": "c9057da26886eddfd3327c8067a86004b6c249e046c04dab109fe1af8980e616",
+          "weight_rel": 0.21307036567346904,
+          "output_rel": 0.437812677372012,
+          "cosine": 0.9096531729396331
+        },
+        "adaptive": {
+          "bytes": 2703935,
+          "sha256": "cb45c9d5b879bec081e39bb0833c990119e05ffcc892e3bb93e8a38e74919efa",
+          "weight_rel": 0.09974965028265845,
+          "output_rel": 0.2475082405995342,
+          "cosine": 0.9713636380945454
+        },
+        "adaptive-all": {
+          "bytes": 2531903,
+          "sha256": "1cacd78cf38eab53501d17867db57ff5156922bf5e7bec005ddd7f9c01af09fc",
+          "weight_rel": 0.14360860086931254,
+          "output_rel": 0.3390065084620496,
+          "cosine": 0.9479060104298385
+        }
+      }
+    },
+    {
+      "layer": 6,
+      "expert": 284,
+      "band": 0,
+      "frequency": 3,
+      "hits": 3,
+      "results": {
+        "lossless": {
+          "bytes": 3192078,
+          "sha256": "9d170f1fadeccc1ad16b12fd7873a31de947ba648180964d665b5dc635a4474b",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000009
+        },
+        "3.75": {
+          "bytes": 3020046,
+          "sha256": "f40b2caec1bfaf2346ba80fa34e305fc584aff10c79300ca29390986712c4c32",
+          "weight_rel": 0.06613681095885042,
+          "output_rel": 0.0390122611244072,
+          "cosine": 0.9992433510277455
+        },
+        "3.50": {
+          "bytes": 2823438,
+          "sha256": "c3c9879f299e141d20ceb1e0c53e60f92794199ed56ff9ba11791e5d993d197d",
+          "weight_rel": 0.11339889976454304,
+          "output_rel": 0.08873790301431585,
+          "cosine": 0.9960730911408531
+        },
+        "3.35": {
+          "bytes": 2705474,
+          "sha256": "afe4836250564eda028d4836d7086fa83262928f96090b5b81496c90ff8babb1",
+          "weight_rel": 0.14061198154916,
+          "output_rel": 0.11700282896624724,
+          "cosine": 0.9932003709795638
+        },
+        "3.00": {
+          "bytes": 2405646,
+          "sha256": "7419c437f351fa0f6dbc20fab148b53d34572237edfa92ded1e9e26ff303e92b",
+          "weight_rel": 0.20874126334324222,
+          "output_rel": 0.19959522924028086,
+          "cosine": 0.9799285932665478
+        },
+        "adaptive": {
+          "bytes": 2700814,
+          "sha256": "68a1463bb4d01e0a93711a982e0531cc2c0061e63364e7492fdb4235a1661307",
+          "weight_rel": 0.10256548633106444,
+          "output_rel": 0.05322718084925549,
+          "cosine": 0.9985865300583545
+        },
+        "adaptive-all": {
+          "bytes": 2528782,
+          "sha256": "5d1f51cd2ba86366efed0cff6a389fbf3d20026bf40f185a572eeaa7d09febc2",
+          "weight_rel": 0.14326533280358256,
+          "output_rel": 0.081254577009983,
+          "cosine": 0.9967271734455941
+        }
+      }
+    },
+    {
+      "layer": 6,
+      "expert": 56,
+      "band": 1,
+      "frequency": 14,
+      "hits": 3,
+      "results": {
+        "lossless": {
+          "bytes": 3197330,
+          "sha256": "24b190457a828b97b17aba950d824649b1417b452e2d3c5b877863fd99b0860c",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000013
+        },
+        "3.75": {
+          "bytes": 3025298,
+          "sha256": "9bdebf459fe355463af5ef04ad71809dcf319985a9d52f79acc42ecdb9207fa1",
+          "weight_rel": 0.045080589433932464,
+          "output_rel": 0.07397214823581508,
+          "cosine": 0.9973802124558737
+        },
+        "3.50": {
+          "bytes": 2828690,
+          "sha256": "e830450f7ffb152026818e2eebe3f6554af07af958b084de5d8c17568f6e7e7d",
+          "weight_rel": 0.10322523402553883,
+          "output_rel": 0.1744113310055709,
+          "cosine": 0.9860094944292292
+        },
+        "3.35": {
+          "bytes": 2710726,
+          "sha256": "f06e23a0168495d2e1da4574700c2c6ef81c0b5b7daffd97bc6f565cbafc7484",
+          "weight_rel": 0.13685799407765462,
+          "output_rel": 0.25894435529074966,
+          "cosine": 0.9691408334546674
+        },
+        "3.00": {
+          "bytes": 2410898,
+          "sha256": "9adfddf979b752b6852563a5ce2ec7eb276554b63e7d232e165a05b310817a36",
+          "weight_rel": 0.2185831558519129,
+          "output_rel": 0.4908635458628241,
+          "cosine": 0.8818069764020469
+        },
+        "adaptive": {
+          "bytes": 2706066,
+          "sha256": "8a159132700baa53f2a3efd89b7893f6199dbb601e8026c1514f86e75caaaf20",
+          "weight_rel": 0.09575145547957727,
+          "output_rel": 0.19236194782938523,
+          "cosine": 0.9823528471011491
+        },
+        "adaptive-all": {
+          "bytes": 2534034,
+          "sha256": "e21ae025533d2e7282a38186232276efde058af242841d01530aa68e62e1c832",
+          "weight_rel": 0.14373737428739444,
+          "output_rel": 0.372966379519611,
+          "cosine": 0.9309007432445728
+        }
+      }
+    },
+    {
+      "layer": 6,
+      "expert": 228,
+      "band": 1,
+      "frequency": 14,
+      "hits": 3,
+      "results": {
+        "lossless": {
+          "bytes": 3194404,
+          "sha256": "e40907cfd817139eada8c880b6573e32e1870ae4e49f8e13091e2ff96a23bc7a",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000007
+        },
+        "3.75": {
+          "bytes": 3022372,
+          "sha256": "46d1016d6ac66a3d982f6f80f832e3476589f1cb3ebf28ed16f1a12c5a92ab8d",
+          "weight_rel": 0.05840616314316314,
+          "output_rel": 0.1605499779383805,
+          "cosine": 0.9882074769511278
+        },
+        "3.50": {
+          "bytes": 2825764,
+          "sha256": "42ad6ae5761fc356b66ec1acdd1aba41bd73a64358f0b4daa021c9e2d6f82d9d",
+          "weight_rel": 0.10915904195156133,
+          "output_rel": 0.294610927015178,
+          "cosine": 0.960634479355468
+        },
+        "3.35": {
+          "bytes": 2707800,
+          "sha256": "a8020eda8895ab13740927a8c81629a13225db9d62749e99f70cff00378ef513",
+          "weight_rel": 0.13880241667948856,
+          "output_rel": 0.36523200221518864,
+          "cosine": 0.9393073001183015
+        },
+        "3.00": {
+          "bytes": 2407972,
+          "sha256": "676b68e6e7c64d086601feb5e6a0b477579dca299bce6fdf490f6f4ddc835a6c",
+          "weight_rel": 0.211540790649276,
+          "output_rel": 0.5023938693054923,
+          "cosine": 0.889986401835939
+        },
+        "adaptive": {
+          "bytes": 2703140,
+          "sha256": "7041c29cde92d71af3c686ae09633ff5e1144a44ca1373e302e09d099cf18eeb",
+          "weight_rel": 0.10161502249865491,
+          "output_rel": 0.2788324449362843,
+          "cosine": 0.9644886617522769
+        },
+        "adaptive-all": {
+          "bytes": 2531108,
+          "sha256": "5684bbfed5bf16ecfc31bbf74723caa2941162d4d974d6af9a844ef94be2bfa9",
+          "weight_rel": 0.14630469875760022,
+          "output_rel": 0.3889712549450771,
+          "cosine": 0.9377767370748773
+        }
+      }
+    },
+    {
+      "layer": 6,
+      "expert": 263,
+      "band": 2,
+      "frequency": 20,
+      "hits": 2,
+      "results": {
+        "lossless": {
+          "bytes": 3196546,
+          "sha256": "077003385b44495da5cd048a0fcaa40223d860cdab771245ed8f667282e4e5c3",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000007
+        },
+        "3.75": {
+          "bytes": 3024514,
+          "sha256": "eeca3f21bf14f3d8e8b5df90047719e22b394740eed192074ffecd6a588fca9f",
+          "weight_rel": 0.049371699097706966,
+          "output_rel": 0.05745918958449177,
+          "cosine": 0.9983878401944632
+        },
+        "3.50": {
+          "bytes": 2827906,
+          "sha256": "7afe7e05d2c6e1fcab3247314e0707791082cec7d27e3952d4cac1611134f673",
+          "weight_rel": 0.1061602639593414,
+          "output_rel": 0.12610183820125376,
+          "cosine": 0.9920312856572979
+        },
+        "3.35": {
+          "bytes": 2709942,
+          "sha256": "ec5996870aa948cb82664194510e5af9a3b854556bc12ae6d0a19812b5c39186",
+          "weight_rel": 0.13876859764856905,
+          "output_rel": 0.16616447465996648,
+          "cosine": 0.9861608726353908
+        },
+        "3.00": {
+          "bytes": 2410114,
+          "sha256": "a00c11280f777ceda04a545cf7cd5d381a370f60e1de2d8066f1fdb602e54fa0",
+          "weight_rel": 0.21602401424184814,
+          "output_rel": 0.32627022692887525,
+          "cosine": 0.9497042098714643
+        },
+        "adaptive": {
+          "bytes": 2705282,
+          "sha256": "5b152a6422478d8de6fd9008cb9d448c10006fa9ff201d3a4a5aa37af721b75f",
+          "weight_rel": 0.0976105516193466,
+          "output_rel": 0.12461758911189486,
+          "cosine": 0.9922145528293556
+        },
+        "adaptive-all": {
+          "bytes": 2533250,
+          "sha256": "a6fd5c7cbaa1d6d53dbdfb20034fa6e56876536a7cb1233ff34eac52d7c08c62",
+          "weight_rel": 0.14375038749329824,
+          "output_rel": 0.20013308289502738,
+          "cosine": 0.9797979065828952
+        }
+      }
+    },
+    {
+      "layer": 6,
+      "expert": 366,
+      "band": 2,
+      "frequency": 17,
+      "hits": 5,
+      "results": {
+        "lossless": {
+          "bytes": 3193788,
+          "sha256": "1df0451fe1877c6d663458380e3536975e71c46314c2da743ecf91ef2d6d54dd",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000027
+        },
+        "3.75": {
+          "bytes": 3021756,
+          "sha256": "2bc5b18506d8c25d12fe9451a9b31265f0009dc8b6ebf1a9e5dd10b0ae8a7395",
+          "weight_rel": 0.0605763103090661,
+          "output_rel": 0.13569993933733426,
+          "cosine": 0.9909488398969126
+        },
+        "3.50": {
+          "bytes": 2825148,
+          "sha256": "bc3ec45ede7134f5cdad3f76591e2343aba334383f4d59d2178330271904750a",
+          "weight_rel": 0.11013598913149678,
+          "output_rel": 0.23952513071181525,
+          "cosine": 0.9724784181333889
+        },
+        "3.35": {
+          "bytes": 2707184,
+          "sha256": "eb2a155479cb5aa996caf422535737420ee0b919abdab686a047eaea48c34e6d",
+          "weight_rel": 0.13897285701273612,
+          "output_rel": 0.27805174448823233,
+          "cosine": 0.9618549718931018
+        },
+        "3.00": {
+          "bytes": 2407356,
+          "sha256": "ad176b0742a103106cd35fee8cf1b9593fdfd8a57cc885c7d4b1bec5f4a3679f",
+          "weight_rel": 0.2106348804691729,
+          "output_rel": 0.463888568381188,
+          "cosine": 0.904992566187323
+        },
+        "adaptive": {
+          "bytes": 2702524,
+          "sha256": "ccb7f75f51ac0fd601008a7d4113641b123a5c6bcd84c968d2783022f1cd6bd9",
+          "weight_rel": 0.10115800759228452,
+          "output_rel": 0.22580517550273305,
+          "cosine": 0.9752202404094799
+        },
+        "adaptive-all": {
+          "bytes": 2530492,
+          "sha256": "d40677b03952aa59904dbe4656d4588fd14daa93bb858d66c7602f4173379c2c",
+          "weight_rel": 0.14372194503083666,
+          "output_rel": 0.351340677817838,
+          "cosine": 0.9397626852884152
+        }
+      }
+    },
+    {
+      "layer": 6,
+      "expert": 131,
+      "band": 3,
+      "frequency": 32,
+      "hits": 1,
+      "results": {
+        "lossless": {
+          "bytes": 3191956,
+          "sha256": "ea19136f4948cb5303059a8024d88c8e766bce391242ab223508159a6aaa215f",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000007
+        },
+        "3.75": {
+          "bytes": 3019924,
+          "sha256": "59b00dcd9e33979c906120d0a8e1a0db30e38dc3c0515438f51b11bdad597bad",
+          "weight_rel": 0.06652911285687518,
+          "output_rel": 0.059490664561302885,
+          "cosine": 0.9982763735258589
+        },
+        "3.50": {
+          "bytes": 2823316,
+          "sha256": "67511939ee0ff63927802228dd2d85bc1891c74d2559276b7f656a37323507ae",
+          "weight_rel": 0.11388453919653971,
+          "output_rel": 0.10248266502988529,
+          "cosine": 0.9947388768532313
+        },
+        "3.35": {
+          "bytes": 2705352,
+          "sha256": "4905fc880fc4199ad26e06778cc82ae8dc02126aa44e8fd3fc8252a5a210f53a",
+          "weight_rel": 0.14122439818247487,
+          "output_rel": 0.12458930900672383,
+          "cosine": 0.9922101285475292
+        },
+        "3.00": {
+          "bytes": 2405524,
+          "sha256": "b5fa67db7d7398a2514b95fd0ddf2bc3550ba5d5a4d5c81b40f30f4e6dd76cfb",
+          "weight_rel": 0.208446854885793,
+          "output_rel": 0.18191877437889215,
+          "cosine": 0.9857077573532818
+        },
+        "adaptive": {
+          "bytes": 2700692,
+          "sha256": "7f9fe35f09b604b1126dceab8459bcb0c4b1aac09a3fd37c63ee1f892dbc1c4e",
+          "weight_rel": 0.10384981032531766,
+          "output_rel": 0.08234284589611768,
+          "cosine": 0.9966728588483672
+        },
+        "adaptive-all": {
+          "bytes": 2528660,
+          "sha256": "7bce747ea60964d946fc2fceb8a97e9758e3269613c3f5314c81a26a3f463190",
+          "weight_rel": 0.14411294052182017,
+          "output_rel": 0.10275933491267003,
+          "cosine": 0.9947363407259743
+        }
+      }
+    },
+    {
+      "layer": 6,
+      "expert": 85,
+      "band": 3,
+      "frequency": 28,
+      "hits": 3,
+      "results": {
+        "lossless": {
+          "bytes": 3195678,
+          "sha256": "a5cd79d8a9970c72f005606205c8c45b1a36d47d782ddd359e04e44b1c2ebc67",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000022
+        },
+        "3.75": {
+          "bytes": 3023646,
+          "sha256": "a1caf5a633612ef45625cb012d5ea63116877e4fa0cfbf8f625f289d9bb2eaae",
+          "weight_rel": 0.05308601336023215,
+          "output_rel": 0.20503865508222552,
+          "cosine": 0.98209465679058
+        },
+        "3.50": {
+          "bytes": 2827038,
+          "sha256": "e70aa3b872174edb8883dbb2a064c173d14184ff09b887fa07ef0a57a196927d",
+          "weight_rel": 0.10733667801322617,
+          "output_rel": 0.29636496890557423,
+          "cosine": 0.9564179244824765
+        },
+        "3.35": {
+          "bytes": 2709074,
+          "sha256": "dc01c448478f7011bf60e234be62368df5e91a6bf8581b316c1afb61a5d136f6",
+          "weight_rel": 0.13865522298689448,
+          "output_rel": 0.3825624759871504,
+          "cosine": 0.9257060045476679
+        },
+        "3.00": {
+          "bytes": 2409246,
+          "sha256": "61468524933f6fd4b2f26b3eb2c4069eb0161d1e1a5271d76eacfabbb959155c",
+          "weight_rel": 0.2145765835150775,
+          "output_rel": 0.7732382173557463,
+          "cosine": 0.7628371691142246
+        },
+        "adaptive": {
+          "bytes": 2704414,
+          "sha256": "f5690dfd2731bd3bb771250dd4554eb17819e36bdb3cf3d368ff056279d9390c",
+          "weight_rel": 0.09946671951025451,
+          "output_rel": 0.3113049518338321,
+          "cosine": 0.9633436897172587
+        },
+        "adaptive-all": {
+          "bytes": 2532382,
+          "sha256": "cc91721dd5c79698cf5d9df3193e0befdfa3b6f45790eb2e396e7061ea30580f",
+          "weight_rel": 0.14478814499046735,
+          "output_rel": 0.4876374456092183,
+          "cosine": 0.9046074307849484
+        }
+      }
+    },
+    {
+      "layer": 24,
+      "expert": 77,
+      "band": 0,
+      "frequency": 1,
+      "hits": 1,
+      "results": {
+        "lossless": {
+          "bytes": 3185688,
+          "sha256": "298bb5b90aa4487a24efe97fede00d3356592a943f062ec6a49f2fa05c70f4ab",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000009
+        },
+        "3.75": {
+          "bytes": 3013656,
+          "sha256": "b2a31ccdeaf58a3f4d50b321c7ddfdda82510c626b46aae837b09eb37964b7ce",
+          "weight_rel": 0.07469709806092983,
+          "output_rel": 0.07799214799594925,
+          "cosine": 0.9970100099125316
+        },
+        "3.50": {
+          "bytes": 2817048,
+          "sha256": "382e5c551e3fad475871bcd9c245ab4fc1836b514d6ab069034a54ff9436c26a",
+          "weight_rel": 0.11827042918902868,
+          "output_rel": 0.15193253764646683,
+          "cosine": 0.9908647503045203
+        },
+        "3.35": {
+          "bytes": 2699084,
+          "sha256": "7b0b2176ecc218ab61889948794747c48b6cd921ec8c28dcec0786b12b455298",
+          "weight_rel": 0.142778123115851,
+          "output_rel": 0.15534726800184484,
+          "cosine": 0.987864532651882
+        },
+        "3.00": {
+          "bytes": 2399256,
+          "sha256": "e6238706174ebd6782dc01370aeb0efd3d689cb5e90ba5c34c2db93fad4d0f65",
+          "weight_rel": 0.20385505493314973,
+          "output_rel": 0.29228345266299766,
+          "cosine": 0.9641542773945415
+        },
+        "adaptive": {
+          "bytes": 2694424,
+          "sha256": "f4b87e49a4cdee7fb75e8fe48e557240f56a099e0025aa0e87e5d2c037e83e1c",
+          "weight_rel": 0.10617633410989319,
+          "output_rel": 0.12718823473425547,
+          "cosine": 0.9920434264744259
+        },
+        "adaptive-all": {
+          "bytes": 2522392,
+          "sha256": "9805b6324aa31af3014325e9293ef22ce1646e186d62c7f7a051666d3c4a3787",
+          "weight_rel": 0.14056421739938005,
+          "output_rel": 0.21715149185827992,
+          "cosine": 0.976785301477588
+        }
+      }
+    },
+    {
+      "layer": 24,
+      "expert": 344,
+      "band": 0,
+      "frequency": 2,
+      "hits": 3,
+      "results": {
+        "lossless": {
+          "bytes": 3186760,
+          "sha256": "79d7a9051ca02eafaf1c66037e22dcd500b5682bc84a535f8c1430294256b564",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.000000000000001
+        },
+        "3.75": {
+          "bytes": 3014728,
+          "sha256": "2da1c38f6ad0acbce47cd18ff1689cbf803d4103913f405bed916dc2985d722d",
+          "weight_rel": 0.07418409025386062,
+          "output_rel": 0.08025411593891606,
+          "cosine": 0.9971700809124471
+        },
+        "3.50": {
+          "bytes": 2818120,
+          "sha256": "9b4159e4d9d490cd4cc3b8bbe4e97c3d4267af991f4f789113b18eda6d6b2404",
+          "weight_rel": 0.11713064513731093,
+          "output_rel": 0.1114725879656771,
+          "cosine": 0.9938095433591991
+        },
+        "3.35": {
+          "bytes": 2700156,
+          "sha256": "a695c52e7531dbca7485975997c139e07a6ef98ad0be33263d3091ce7b14e9e1",
+          "weight_rel": 0.14173599270331524,
+          "output_rel": 0.13953864490143228,
+          "cosine": 0.9904030856011862
+        },
+        "3.00": {
+          "bytes": 2400328,
+          "sha256": "8219dcbefc4037aeb936abfcfe026bb110e70c2cf530e057ceb8535120883dfb",
+          "weight_rel": 0.2041364430349635,
+          "output_rel": 0.1947151886089159,
+          "cosine": 0.9810445232604919
+        },
+        "adaptive": {
+          "bytes": 2695496,
+          "sha256": "7c6fb3646956ffd435e227184de8a05960cae226e319dbaebbeda8d1d3379c33",
+          "weight_rel": 0.10520671308786106,
+          "output_rel": 0.11290583601116673,
+          "cosine": 0.9940430154599872
+        },
+        "adaptive-all": {
+          "bytes": 2523464,
+          "sha256": "c83ef78d0ad5520208cf4aaeb6234a182209aa7d121a6d1495b90741a4140e76",
+          "weight_rel": 0.14095051716831974,
+          "output_rel": 0.14114334447307916,
+          "cosine": 0.9900482447720687
+        }
+      }
+    },
+    {
+      "layer": 24,
+      "expert": 262,
+      "band": 1,
+      "frequency": 4,
+      "hits": 3,
+      "results": {
+        "lossless": {
+          "bytes": 3185243,
+          "sha256": "8c5bae9266346e3db5212c9a7f4f16d630a52f16237265f857f4097f7e65ec11",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000018
+        },
+        "3.75": {
+          "bytes": 3013211,
+          "sha256": "dde535a03093df9fd692313a4c53a867ef1b37ca4d7c1ccc0b9c57761b8298a6",
+          "weight_rel": 0.07477270126359417,
+          "output_rel": 0.11431438609008988,
+          "cosine": 0.9944614843094768
+        },
+        "3.50": {
+          "bytes": 2816603,
+          "sha256": "c040efdb30ca94f40f6668da78194e61847ea2801dd2acb38d154d8d22dc9543",
+          "weight_rel": 0.11833855396104327,
+          "output_rel": 0.1947038557152374,
+          "cosine": 0.9829461387080318
+        },
+        "3.35": {
+          "bytes": 2698639,
+          "sha256": "f420fcde8c9b2d5b6655914154ea77fefd518f11e9fe19f1019d9d0b1d0976c6",
+          "weight_rel": 0.1427101374823139,
+          "output_rel": 0.23408636923467807,
+          "cosine": 0.9724269124928508
+        },
+        "3.00": {
+          "bytes": 2398811,
+          "sha256": "2b77fe57f6d7edd1b6d41e8804e268b05628fba318452a0764afd61af282578e",
+          "weight_rel": 0.2036803537267956,
+          "output_rel": 0.3246482922547617,
+          "cosine": 0.9496291124024974
+        },
+        "adaptive": {
+          "bytes": 2693979,
+          "sha256": "b8f10656d79a511382a9edf15f50b7f1ad5508e084479e7ad6653a8c573dff54",
+          "weight_rel": 0.10498409272883144,
+          "output_rel": 0.14977537718154094,
+          "cosine": 0.9893409292426667
+        },
+        "adaptive-all": {
+          "bytes": 2521947,
+          "sha256": "a4f5b4d9799928674d9dce9dd16094ce723245e8a924a160bef27e7e8b9860d2",
+          "weight_rel": 0.13870804189422878,
+          "output_rel": 0.22041883085827624,
+          "cosine": 0.9770034041449447
+        }
+      }
+    },
+    {
+      "layer": 24,
+      "expert": 57,
+      "band": 1,
+      "frequency": 14,
+      "hits": 3,
+      "results": {
+        "lossless": {
+          "bytes": 3184094,
+          "sha256": "3770cec1ed3e4027de483bc8fa378b22bb4ccd3a22db7bf004c31b779e7b0c7c",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000013
+        },
+        "3.75": {
+          "bytes": 3012062,
+          "sha256": "c5e3c45c7cf77fe619b7c9ecf2135eb4ef3880742f92128a88842278d8b99a6e",
+          "weight_rel": 0.07585832450567191,
+          "output_rel": 0.07658842574103532,
+          "cosine": 0.9971874793763098
+        },
+        "3.50": {
+          "bytes": 2815454,
+          "sha256": "4e84befd2a65494e6a21ed5c91cf5a2930f6f5ca4d44c102a59d1b767c6d12b8",
+          "weight_rel": 0.1187876620069542,
+          "output_rel": 0.11304104767071059,
+          "cosine": 0.9938682404222702
+        },
+        "3.35": {
+          "bytes": 2697490,
+          "sha256": "b08419f2a3cfe3a399f65a83c27075823809be2b1059a28e27e659992b03e310",
+          "weight_rel": 0.14274166887798445,
+          "output_rel": 0.12710195391332932,
+          "cosine": 0.9921372614018866
+        },
+        "3.00": {
+          "bytes": 2397662,
+          "sha256": "24534dbcc68864465420b03b8ff36d6476037aa53f20e587cf64964dfdf8606d",
+          "weight_rel": 0.20312601167109598,
+          "output_rel": 0.19194910748706667,
+          "cosine": 0.9814079113713892
+        },
+        "adaptive": {
+          "bytes": 2692830,
+          "sha256": "b528f0aa06e2668df1036610106c690e7fc4e4f5c8e75ddaf260ee28c55a890c",
+          "weight_rel": 0.10633552491854338,
+          "output_rel": 0.10224139935905284,
+          "cosine": 0.9947602669904968
+        },
+        "adaptive-all": {
+          "bytes": 2520798,
+          "sha256": "31a9c3edf51dffda15372b3eab0e564a5034fabed8ca8bfd85f5077be41d6f81",
+          "weight_rel": 0.13970757482153387,
+          "output_rel": 0.14451814634667812,
+          "cosine": 0.9899653910563334
+        }
+      }
+    },
+    {
+      "layer": 24,
+      "expert": 498,
+      "band": 2,
+      "frequency": 20,
+      "hits": 4,
+      "results": {
+        "lossless": {
+          "bytes": 3182211,
+          "sha256": "c5d8b23993dd7cbaf13a6a342428e1863fc472dc15f032be350b8e343a83d157",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000027
+        },
+        "3.75": {
+          "bytes": 3010179,
+          "sha256": "1d78956407f0e6521a1b8c2e166360741e868c1afa124d7ff2481055076fa908",
+          "weight_rel": 0.07700547674494204,
+          "output_rel": 0.11961249972202291,
+          "cosine": 0.9933903147601373
+        },
+        "3.50": {
+          "bytes": 2813571,
+          "sha256": "f28630223cd0225473c52745c0d21c6428c30b5086509aa5a6f01a2f80cbe7f3",
+          "weight_rel": 0.11968487778507848,
+          "output_rel": 0.17229327142789033,
+          "cosine": 0.9856869170866411
+        },
+        "3.35": {
+          "bytes": 2695607,
+          "sha256": "60fa0729c20e8858f90011674f8dcd68fb5a59049b96242e50b3b5a8e1cb1abf",
+          "weight_rel": 0.1431904916306401,
+          "output_rel": 0.21108115989295695,
+          "cosine": 0.9776466298940446
+        },
+        "3.00": {
+          "bytes": 2395779,
+          "sha256": "456bcb5a4c101d43603926079a2014e3688aa062cd5a28b3db71eb373b349ff2",
+          "weight_rel": 0.20207341928398292,
+          "output_rel": 0.2881083666636286,
+          "cosine": 0.9579707719728098
+        },
+        "adaptive": {
+          "bytes": 2690947,
+          "sha256": "97f2a603cbcdd11b83fd0779cee41dba5cb619f9667c6b1327fb29a8fd736c1e",
+          "weight_rel": 0.10549872210635908,
+          "output_rel": 0.16451274549297118,
+          "cosine": 0.9868790582963222
+        },
+        "adaptive-all": {
+          "bytes": 2518915,
+          "sha256": "a14b4485404ea929856d1902e87b6676e43f5a8c4705f492a829386949e62dff",
+          "weight_rel": 0.1378458117115328,
+          "output_rel": 0.229807918253355,
+          "cosine": 0.9749168435091284
+        }
+      }
+    },
+    {
+      "layer": 24,
+      "expert": 72,
+      "band": 2,
+      "frequency": 18,
+      "hits": 8,
+      "results": {
+        "lossless": {
+          "bytes": 3183432,
+          "sha256": "6baf2b3163758389212f744e7cf4c4179c7e51aa73383c4aa59ad458937fdda0",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.000000000000002
+        },
+        "3.75": {
+          "bytes": 3011400,
+          "sha256": "5b3d64788994a362539594ceb77d8528c07b409839be7f62f0c4a90b2fae8df0",
+          "weight_rel": 0.07646480251891825,
+          "output_rel": 0.12471414845716972,
+          "cosine": 0.9927825915692498
+        },
+        "3.50": {
+          "bytes": 2814792,
+          "sha256": "af48f32924c3320dc52d273f5d0951664f83bad43055c01ae2b24203f5edcfd0",
+          "weight_rel": 0.11923459907999995,
+          "output_rel": 0.18976027862988645,
+          "cosine": 0.9844244829196523
+        },
+        "3.35": {
+          "bytes": 2696828,
+          "sha256": "4ddd7c2abb45e71a656a5add7ae2fb1221db33956c1070fca3a73c2937a6df85",
+          "weight_rel": 0.14305125306081332,
+          "output_rel": 0.2254572967343205,
+          "cosine": 0.976761513022365
+        },
+        "3.00": {
+          "bytes": 2397000,
+          "sha256": "d03516cf8c8f36f0aa1228a703d180877f43f51cfe5ea44742674b5cec7d58b0",
+          "weight_rel": 0.20261230099968694,
+          "output_rel": 0.31940992585570055,
+          "cosine": 0.9530941494190581
+        },
+        "adaptive": {
+          "bytes": 2692168,
+          "sha256": "e5e0f20c0a3e91d9df2c77d4518d1b45ceb1183d7305477f46bbd6e435d3addf",
+          "weight_rel": 0.10601330324953526,
+          "output_rel": 0.18129142762391146,
+          "cosine": 0.9835382045709176
+        },
+        "adaptive-all": {
+          "bytes": 2520136,
+          "sha256": "855e9fe12da5bc7d6071feedbc6b432eac5564c8f00e90bd1952eaa3a4509bc4",
+          "weight_rel": 0.13894138785586896,
+          "output_rel": 0.2596421135424296,
+          "cosine": 0.9662639521639574
+        }
+      }
+    },
+    {
+      "layer": 24,
+      "expert": 320,
+      "band": 3,
+      "frequency": 26,
+      "hits": 1,
+      "results": {
+        "lossless": {
+          "bytes": 3181172,
+          "sha256": "0dc5754d4ff4ee31049fdc72248ffc701eeea371a25b77965917d124e41315c5",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.000000000000001
+        },
+        "3.75": {
+          "bytes": 3009140,
+          "sha256": "8748a963bd5d0f66ce72229f1ce4252fe04a4778ff44c80882115838cc0de4af",
+          "weight_rel": 0.07732747318674144,
+          "output_rel": 0.10488049181670958,
+          "cosine": 0.9944987727544548
+        },
+        "3.50": {
+          "bytes": 2812532,
+          "sha256": "fef4235bc9f9756853aa4c2651c66376311acea79fd159cdc5143dbeaac6ecdb",
+          "weight_rel": 0.11987852106453749,
+          "output_rel": 0.15362934838618225,
+          "cosine": 0.9882276526364959
+        },
+        "3.35": {
+          "bytes": 2694568,
+          "sha256": "86941a24a0506367fc0e0874c72032d6508ded5c1c7d773e4897538ecf10c6ee",
+          "weight_rel": 0.14314415604949987,
+          "output_rel": 0.18367491863362745,
+          "cosine": 0.9832760032427978
+        },
+        "3.00": {
+          "bytes": 2394740,
+          "sha256": "f348005519523402fa8a07e8bf23f046b618442f333a754ca9b68ce78065bfd2",
+          "weight_rel": 0.20185135426535492,
+          "output_rel": 0.30411899265636777,
+          "cosine": 0.9526873950009216
+        },
+        "adaptive": {
+          "bytes": 2689908,
+          "sha256": "8fd5bbca45e2f536bafa11dbc973a1922e980e4eb0f3468a6dff9307b2defeb4",
+          "weight_rel": 0.10749142221790954,
+          "output_rel": 0.16497641620773168,
+          "cosine": 0.9863530548201167
+        },
+        "adaptive-all": {
+          "bytes": 2517876,
+          "sha256": "09cbd0ffb2db15d4ee80c31a141a57c0296c6dc7879b5b7b2a34f1b6ebf65f49",
+          "weight_rel": 0.13902262400105994,
+          "output_rel": 0.21092943160808508,
+          "cosine": 0.9777668597428646
+        }
+      }
+    },
+    {
+      "layer": 24,
+      "expert": 96,
+      "band": 3,
+      "frequency": 86,
+      "hits": 6,
+      "results": {
+        "lossless": {
+          "bytes": 3182288,
+          "sha256": "d5cbe5895abbb58e8fa027345b793fb0da00324e016dff9b928908c43ac6b6a5",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000009
+        },
+        "3.75": {
+          "bytes": 3010256,
+          "sha256": "3f933720b0a8a059aa370afdbdc9130a1a0d0062347436932a2a45e93ea68e84",
+          "weight_rel": 0.07695774005586663,
+          "output_rel": 0.13897800984440817,
+          "cosine": 0.991985582397156
+        },
+        "3.50": {
+          "bytes": 2813648,
+          "sha256": "20aa95834b5b306e51be588ad74404deec535365b32a0cc51a986891227f351c",
+          "weight_rel": 0.1198769304248214,
+          "output_rel": 0.22305080087730234,
+          "cosine": 0.9794475009748678
+        },
+        "3.35": {
+          "bytes": 2695684,
+          "sha256": "befea5eb9eeaabe1ab3b156b1f3749854b9cef9e206a770a49d526925da3234f",
+          "weight_rel": 0.14346101134052747,
+          "output_rel": 0.262862004036936,
+          "cosine": 0.9680588312481252
+        },
+        "3.00": {
+          "bytes": 2395856,
+          "sha256": "d8533e09c170eda15218171bb89bc97cca418434d574a040fdac97637b1a593c",
+          "weight_rel": 0.20225275383131994,
+          "output_rel": 0.35461217433408404,
+          "cosine": 0.9485272704936754
+        },
+        "adaptive": {
+          "bytes": 2691024,
+          "sha256": "119565024f12c4e88bbee92ad1c0afc88c35f9826c65fcca9fd716b08bcdb752",
+          "weight_rel": 0.10488355764719198,
+          "output_rel": 0.18633952942277354,
+          "cosine": 0.9825128084838464
+        },
+        "adaptive-all": {
+          "bytes": 2518992,
+          "sha256": "4977cf14a051939c5574fc7863213f1b829a06fa2b73d435d117a0a07bb634ae",
+          "weight_rel": 0.13760116300164496,
+          "output_rel": 0.23788467566901905,
+          "cosine": 0.9742220701160053
+        }
+      }
+    },
+    {
+      "layer": 46,
+      "expert": 88,
+      "band": 0,
+      "frequency": 0,
+      "hits": 1,
+      "results": {
+        "lossless": {
+          "bytes": 3183707,
+          "sha256": "b242f9daafe95862513257dd4f60aefe1f2aeb8b1c8c95f1d21821303df4ce53",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000009
+        },
+        "3.75": {
+          "bytes": 3011675,
+          "sha256": "7ced95a6549ed3f1fde3d61b7d5a1f892ab3940a60b44ca6d37b937cdc66d4ec",
+          "weight_rel": 0.07697240297666662,
+          "output_rel": 0.11382198375351858,
+          "cosine": 0.9940165312070789
+        },
+        "3.50": {
+          "bytes": 2815067,
+          "sha256": "87c3c9413adcde9802846fd662e1b910ebdb9e3346e0c48fd531a2810ff6e442",
+          "weight_rel": 0.11978377104598921,
+          "output_rel": 0.16092629129739705,
+          "cosine": 0.9869692170380648
+        },
+        "3.35": {
+          "bytes": 2697103,
+          "sha256": "5962e652da23ec05ceb602c0fd9d2bc3ca6029a6c8fe941a976e807346c07b07",
+          "weight_rel": 0.1437903617222849,
+          "output_rel": 0.2116729697988566,
+          "cosine": 0.9774720456453665
+        },
+        "3.00": {
+          "bytes": 2397275,
+          "sha256": "6b0a41fadbeebcf7ae7c43041b1038bbbfe36e5a3aeab4864f490c3f0243d382",
+          "weight_rel": 0.20271518130052052,
+          "output_rel": 0.31802817525609955,
+          "cosine": 0.9484653010794016
+        },
+        "adaptive": {
+          "bytes": 2692443,
+          "sha256": "29740f4334192d70acc5acb81e82f8419f2e13eccd4c781fc1fadd8a431467ea",
+          "weight_rel": 0.1040720238142829,
+          "output_rel": 0.15870463464435694,
+          "cosine": 0.9874186105570886
+        },
+        "adaptive-all": {
+          "bytes": 2520411,
+          "sha256": "e4ffc9ba8e24cc2d928620b079c81301f755746580a4a774b14db2001bd4109a",
+          "weight_rel": 0.13780277725264112,
+          "output_rel": 0.19250701950631235,
+          "cosine": 0.9812988362307182
+        }
+      }
+    },
+    {
+      "layer": 46,
+      "expert": 407,
+      "band": 0,
+      "frequency": 1,
+      "hits": 7,
+      "results": {
+        "lossless": {
+          "bytes": 3183158,
+          "sha256": "c62c711931fe23ce8324681d23f4dd728475ba698cb186a3db7641ba0e4d544e",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000004
+        },
+        "3.75": {
+          "bytes": 3011126,
+          "sha256": "3210b242a58177df3a02abf978e2888095c76229ff7d4b3970b6cd6d267b42db",
+          "weight_rel": 0.07727026222318603,
+          "output_rel": 0.08715452507997057,
+          "cosine": 0.9977393544691444
+        },
+        "3.50": {
+          "bytes": 2814518,
+          "sha256": "e07077d0f4a87a4e0241e50b489fc16c342777db0492099ac0f4ad4531a958a7",
+          "weight_rel": 0.12002864031111651,
+          "output_rel": 0.11374319754283474,
+          "cosine": 0.9951349869818542
+        },
+        "3.35": {
+          "bytes": 2696554,
+          "sha256": "3f593ce2274dbc2d39207c07273105c8dedb79f73e6d99bb6394ca5fe7c0b06a",
+          "weight_rel": 0.1439491633102409,
+          "output_rel": 0.12891040419935534,
+          "cosine": 0.9927976249314375
+        },
+        "3.00": {
+          "bytes": 2396726,
+          "sha256": "5ab7ccfcc93fbb772bed300b5216318141b8791a0aee17d8a078ab5441255bb7",
+          "weight_rel": 0.20250769410373162,
+          "output_rel": 0.1871779975334629,
+          "cosine": 0.9830211808468149
+        },
+        "adaptive": {
+          "bytes": 2691894,
+          "sha256": "3daa1aa99327609ddd752a61302fdacbc0294e613a37a6aa0e1ec447a582c414",
+          "weight_rel": 0.10626176786371377,
+          "output_rel": 0.09257638602040417,
+          "cosine": 0.9958242795865639
+        },
+        "adaptive-all": {
+          "bytes": 2519862,
+          "sha256": "9e482c81524ef8b4f28cab5f14398782df3e859e2646df694b4a49f7b995b5c0",
+          "weight_rel": 0.1390481953418571,
+          "output_rel": 0.11957871513069283,
+          "cosine": 0.993087539004933
+        }
+      }
+    },
+    {
+      "layer": 46,
+      "expert": 68,
+      "band": 1,
+      "frequency": 10,
+      "hits": 2,
+      "results": {
+        "lossless": {
+          "bytes": 3183103,
+          "sha256": "ccd6fd2553ab8a3eb236f33fe4c9eb772da5397635b4f36a4da275f0b3878636",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000013
+        },
+        "3.75": {
+          "bytes": 3011071,
+          "sha256": "1384b46949aa6e4258ad07d2f42a9e14c5032a17367820a7bd1fd6b3c2e3049e",
+          "weight_rel": 0.07705213341720697,
+          "output_rel": 0.13375019185581813,
+          "cosine": 0.9917302514944462
+        },
+        "3.50": {
+          "bytes": 2814463,
+          "sha256": "5d788cfe84290a91f4974e6aa06689ed6ba1136e62ec7a1a921ad54d2195d374",
+          "weight_rel": 0.11979548192904858,
+          "output_rel": 0.1987887077470517,
+          "cosine": 0.9813778090653299
+        },
+        "3.35": {
+          "bytes": 2696499,
+          "sha256": "ace93df2e4816c090597f064a279dc5f1a1a9d2741ecc993c763f09fecd71e39",
+          "weight_rel": 0.14364759526123214,
+          "output_rel": 0.23087439962566741,
+          "cosine": 0.9734113084843712
+        },
+        "3.00": {
+          "bytes": 2396671,
+          "sha256": "64c8d186e1c13851a34c7c9f67cea382495db5529f8ec1f40635d0d0815c3d92",
+          "weight_rel": 0.20248792673990396,
+          "output_rel": 0.31020418010797707,
+          "cosine": 0.9509446449305825
+        },
+        "adaptive": {
+          "bytes": 2691839,
+          "sha256": "b298f5e5d41c5a422f3d6696fc590af25a3c5d0b244ebeb684ddfb8f89075d27",
+          "weight_rel": 0.10647854949564779,
+          "output_rel": 0.17267239497429357,
+          "cosine": 0.9850618189152012
+        },
+        "adaptive-all": {
+          "bytes": 2519807,
+          "sha256": "e9926cd47ce35a593812bca95257cc39c75501dc20da744939ce50a6d2843102",
+          "weight_rel": 0.1397650059500216,
+          "output_rel": 0.21409773210339667,
+          "cosine": 0.9768721457641306
+        }
+      }
+    },
+    {
+      "layer": 46,
+      "expert": 169,
+      "band": 1,
+      "frequency": 9,
+      "hits": 2,
+      "results": {
+        "lossless": {
+          "bytes": 3181814,
+          "sha256": "18e5ce66484778dd6b471dd35b9f1018cd4cb0a4bb6cb17adde88bb74edebef5",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000009
+        },
+        "3.75": {
+          "bytes": 3009782,
+          "sha256": "b10e231632c9660e0eac43f784ca1d8ba86983ddd20287f226ecaca0ff7b1998",
+          "weight_rel": 0.07706086438355982,
+          "output_rel": 0.1299181426852475,
+          "cosine": 0.991821766239744
+        },
+        "3.50": {
+          "bytes": 2813174,
+          "sha256": "2194efe2359a1d41e5771ac949676318fe7364172296d7ab84eb4ae4022597f3",
+          "weight_rel": 0.11974823385832156,
+          "output_rel": 0.20099799709485483,
+          "cosine": 0.9799328544089547
+        },
+        "3.35": {
+          "bytes": 2695210,
+          "sha256": "16feaa09c9a999c57174ed73ba08ace9d008501171d81980f599da1f865d7abf",
+          "weight_rel": 0.14332368919844019,
+          "output_rel": 0.2340767942208432,
+          "cosine": 0.9722727300096647
+        },
+        "3.00": {
+          "bytes": 2395382,
+          "sha256": "074b30da804c0f297b5a75b94a5c132d8bdc19142a0988aa811d57afc051526b",
+          "weight_rel": 0.20213739810394632,
+          "output_rel": 0.3288883497893921,
+          "cosine": 0.9461274385742897
+        },
+        "adaptive": {
+          "bytes": 2690550,
+          "sha256": "acb0ee55319cab6a5f618740096e1514837db978df506bb909734bcf3075c2c2",
+          "weight_rel": 0.10545713127928266,
+          "output_rel": 0.1853322710012322,
+          "cosine": 0.9832747556236603
+        },
+        "adaptive-all": {
+          "bytes": 2518518,
+          "sha256": "9d833da8570459ffbce4c3ed67c37b8a884929ee17f8989f5d28902718664b71",
+          "weight_rel": 0.13734404868979444,
+          "output_rel": 0.23086364430549672,
+          "cosine": 0.9746668294638485
+        }
+      }
+    },
+    {
+      "layer": 46,
+      "expert": 43,
+      "band": 2,
+      "frequency": 17,
+      "hits": 1,
+      "results": {
+        "lossless": {
+          "bytes": 3184431,
+          "sha256": "b9c160c0aa0a3e6e14635ee07af30cbf44e54859529b511e47a845020e6df67f",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000007
+        },
+        "3.75": {
+          "bytes": 3012399,
+          "sha256": "70664d59ea8e6f8670e3e07bdfca9e65bfc1834449037488d81ea5cfa15bad3d",
+          "weight_rel": 0.07725324026382217,
+          "output_rel": 0.16691181568401667,
+          "cosine": 0.9883272187439193
+        },
+        "3.50": {
+          "bytes": 2815791,
+          "sha256": "d06924ebecf5efd0c1c59699381ca4faf92f701c3a029c8cb6b968f111f1c256",
+          "weight_rel": 0.12018439598602601,
+          "output_rel": 0.23122232479030197,
+          "cosine": 0.9753905331008732
+        },
+        "3.35": {
+          "bytes": 2697827,
+          "sha256": "c3e4c054b00c72e89bed0cfcf7ef4881061895b0148e197ce7dafa69e0bf3db6",
+          "weight_rel": 0.14427392203440312,
+          "output_rel": 0.261414758237426,
+          "cosine": 0.966415054030612
+        },
+        "3.00": {
+          "bytes": 2397999,
+          "sha256": "7ff8d13480a1fbe415ab6a4fc76f2c3ac4fcde29270acc1cae3737d283cc3f8b",
+          "weight_rel": 0.20292341985371978,
+          "output_rel": 0.34635602160309836,
+          "cosine": 0.9426705295025408
+        },
+        "adaptive": {
+          "bytes": 2693167,
+          "sha256": "6e786b6970253760741e3c131a504b0dd79015dffbb7e0773d30f10ba9e45ac9",
+          "weight_rel": 0.10592453546992775,
+          "output_rel": 0.19627387700024407,
+          "cosine": 0.9806254676695386
+        },
+        "adaptive-all": {
+          "bytes": 2521135,
+          "sha256": "78aeeec43b5c4c9fb6806c6fcd8054fe0ceb4f800b4b603888096275b301ae34",
+          "weight_rel": 0.13897876669966475,
+          "output_rel": 0.23758493938559905,
+          "cosine": 0.971893678506178
+        }
+      }
+    },
+    {
+      "layer": 46,
+      "expert": 110,
+      "band": 2,
+      "frequency": 22,
+      "hits": 2,
+      "results": {
+        "lossless": {
+          "bytes": 3182808,
+          "sha256": "4c96343c8360f39ffc8392cc73a3977284dcb1b48f4694473767f8754176f168",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000016
+        },
+        "3.75": {
+          "bytes": 3010776,
+          "sha256": "11fc2fcbb44ca73cc95ffdfb762450985b68c3669fd6ea411b1499160cf8ecd6",
+          "weight_rel": 0.07646844783550993,
+          "output_rel": 0.15962250416468482,
+          "cosine": 0.988225468607283
+        },
+        "3.50": {
+          "bytes": 2814168,
+          "sha256": "dbe44ba808633dcae9072c795f9738cd75d4ff2759bdb816527ebb7748cb4f3d",
+          "weight_rel": 0.11913497606966525,
+          "output_rel": 0.22859773919471033,
+          "cosine": 0.974584519311115
+        },
+        "3.35": {
+          "bytes": 2696204,
+          "sha256": "07a94ae2cc79407b40f1ddf83033a80a977d749c5ca5634e6fde0cc6c20ebdae",
+          "weight_rel": 0.142917729675436,
+          "output_rel": 0.2670597106604419,
+          "cosine": 0.9644342344141206
+        },
+        "3.00": {
+          "bytes": 2396376,
+          "sha256": "fc78acc9860163f769431e4c08550f57738058e132e63d951ef34d488b0c4bdc",
+          "weight_rel": 0.20250734983718893,
+          "output_rel": 0.35707878517076586,
+          "cosine": 0.9361503386250143
+        },
+        "adaptive": {
+          "bytes": 2691544,
+          "sha256": "a411e9cf7ba446e7379331454366e21b8fefd869a33e44a3ac5d85e0125a8ae7",
+          "weight_rel": 0.10652463578392372,
+          "output_rel": 0.1982581598379468,
+          "cosine": 0.9812000430304436
+        },
+        "adaptive-all": {
+          "bytes": 2519512,
+          "sha256": "2be43f958c3c166492c54748c35a7ddfb95ba8befa8eec849035fda072913b03",
+          "weight_rel": 0.14007786631480137,
+          "output_rel": 0.25351308209269385,
+          "cosine": 0.9691209867949823
+        }
+      }
+    },
+    {
+      "layer": 46,
+      "expert": 444,
+      "band": 3,
+      "frequency": 137,
+      "hits": 1,
+      "results": {
+        "lossless": {
+          "bytes": 3182439,
+          "sha256": "b27f98494ffe36dd831be57efd38e6130524c7e94b989d2bc3ceb0f40e4b5d9b",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000009
+        },
+        "3.75": {
+          "bytes": 3010407,
+          "sha256": "5c0b17d6c12a4015a46b13a5d3698b887a9efb36844c88fedf0fb6b95490842a",
+          "weight_rel": 0.07624525842146662,
+          "output_rel": 0.1428224201982718,
+          "cosine": 0.9911237534884804
+        },
+        "3.50": {
+          "bytes": 2813799,
+          "sha256": "b21c0fb94f83cd3a9c77f123104d5ffe2ee1959a43c858efd12225adecac0eb4",
+          "weight_rel": 0.1187468360668762,
+          "output_rel": 0.19780774269649642,
+          "cosine": 0.9817554780322917
+        },
+        "3.35": {
+          "bytes": 2695835,
+          "sha256": "8358aa12119c72177f6d4d373ed7bb8b50a0aee05872d604b934473b78b82d1d",
+          "weight_rel": 0.1422954106027765,
+          "output_rel": 0.2286631611029959,
+          "cosine": 0.9750426853226416
+        },
+        "3.00": {
+          "bytes": 2396007,
+          "sha256": "b9f04852ecc771e35aaa2f372a10c9b0f573d90ec2e5bd13378488fba2c8501d",
+          "weight_rel": 0.20236735081733542,
+          "output_rel": 0.29833798260292466,
+          "cosine": 0.9555216969775712
+        },
+        "adaptive": {
+          "bytes": 2691175,
+          "sha256": "1359395431c9a89852645bef3f3868fc310b7998a516a91f3001856224248a66",
+          "weight_rel": 0.10658166201802076,
+          "output_rel": 0.17433504301333796,
+          "cosine": 0.9853499768276291
+        },
+        "adaptive-all": {
+          "bytes": 2519143,
+          "sha256": "063b55ccea14468c3aa41cddd738e1855462b74345cfd65b4f582a768e73ae18",
+          "weight_rel": 0.13979232241293973,
+          "output_rel": 0.20156141950051606,
+          "cosine": 0.9796930107183648
+        }
+      }
+    },
+    {
+      "layer": 46,
+      "expert": 22,
+      "band": 3,
+      "frequency": 55,
+      "hits": 1,
+      "results": {
+        "lossless": {
+          "bytes": 3182407,
+          "sha256": "a89487c0f9b8fc7b1ebe81e5b798342ba591775138acb16147bd12a00e321205",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.000000000000001
+        },
+        "3.75": {
+          "bytes": 3010375,
+          "sha256": "f9115899d95c911869e87b8b26eb5d548ae3f0e7150da5b24f5a29e1e00b4bbb",
+          "weight_rel": 0.07694686445152678,
+          "output_rel": 0.16260264876453864,
+          "cosine": 0.9888491378647559
+        },
+        "3.50": {
+          "bytes": 2813767,
+          "sha256": "e9919f0d8aa79d0c5464d381c33bf085439b0a024ed2314786d18c0f1828361c",
+          "weight_rel": 0.11965495247650763,
+          "output_rel": 0.23945979684126537,
+          "cosine": 0.973112861451862
+        },
+        "3.35": {
+          "bytes": 2695803,
+          "sha256": "db7da9d7ebd2852e63e61aaccb80029e82493cbf9e5b85d0ea4c6d3d2e80faad",
+          "weight_rel": 0.1433704267909943,
+          "output_rel": 0.2689701986225818,
+          "cosine": 0.9643482080468107
+        },
+        "3.00": {
+          "bytes": 2395975,
+          "sha256": "04dbd3d576801815c9f050c2bf7fd400457fb70384e1adc328d8a3b4e2b5d4b4",
+          "weight_rel": 0.20225841796253563,
+          "output_rel": 0.39063985863098977,
+          "cosine": 0.9272505042755621
+        },
+        "adaptive": {
+          "bytes": 2691143,
+          "sha256": "00236a40785af611ababacc335d639baaf59918a3c63d012a9cdc7ebcec5fdbd",
+          "weight_rel": 0.1067065410290309,
+          "output_rel": 0.20988025201798347,
+          "cosine": 0.9779389748525709
+        },
+        "adaptive-all": {
+          "bytes": 2519111,
+          "sha256": "4e275dc36ba63aa75b7e0219d5b8b83bf38b31a91243fbfa50d46ea2afa90890",
+          "weight_rel": 0.13945748142383488,
+          "output_rel": 0.24912403328547603,
+          "cosine": 0.9687717640456281
+        }
+      }
+    },
+    {
+      "layer": 67,
+      "expert": 42,
+      "band": 0,
+      "frequency": 1,
+      "hits": 2,
+      "results": {
+        "lossless": {
+          "bytes": 3186114,
+          "sha256": "c6ecca5f38fb71dc1a5139cf2dff1ea539c4fac53b56f69136751cec7ac7a05b",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000004
+        },
+        "3.75": {
+          "bytes": 3014082,
+          "sha256": "90865f1eb0db58ebd8d8191d5e17ea903085f2d70ffda23b605e857d04cd5363",
+          "weight_rel": 0.0766574444247494,
+          "output_rel": 0.043854092482756235,
+          "cosine": 0.999079507761371
+        },
+        "3.50": {
+          "bytes": 2817474,
+          "sha256": "1988882438e5ed6bccb96948c47b1786866a521a5a8c40a7dc900844003cd187",
+          "weight_rel": 0.12003063466646903,
+          "output_rel": 0.06923329213102157,
+          "cosine": 0.9980075653909615
+        },
+        "3.35": {
+          "bytes": 2699510,
+          "sha256": "be7eab1c4966fdb26765dc28a9c7c58de0c345b6efbe2cb95a117331ccd6cb71",
+          "weight_rel": 0.14440429239494654,
+          "output_rel": 0.06958043062572553,
+          "cosine": 0.9976641861741259
+        },
+        "3.00": {
+          "bytes": 2399682,
+          "sha256": "0ff9459356cbb643906fd443133c0386030ade9ba9edb3c82afa6e8d7e89c7a4",
+          "weight_rel": 0.20412426245754145,
+          "output_rel": 0.19048682806020142,
+          "cosine": 0.9949002300469564
+        },
+        "adaptive": {
+          "bytes": 2694850,
+          "sha256": "50d26cdc71d8ea40d346f88df0effa3d28a517171e7fa7b8e17c47e1c68cd7c2",
+          "weight_rel": 0.10571754893444285,
+          "output_rel": 0.05811675417064219,
+          "cosine": 0.9983484030447639
+        },
+        "adaptive-all": {
+          "bytes": 2522818,
+          "sha256": "4ec9e08f1d2a21a2b875454dc356a34095fec14225d007dc002992d137740072",
+          "weight_rel": 0.14027915474821653,
+          "output_rel": 0.07543464927126915,
+          "cosine": 0.9971533642728225
+        }
+      }
+    },
+    {
+      "layer": 67,
+      "expert": 415,
+      "band": 0,
+      "frequency": 5,
+      "hits": 3,
+      "results": {
+        "lossless": {
+          "bytes": 3184013,
+          "sha256": "f56b673e63c76439c3011f73ebcdac2c67a8805adc474f99308c000a5108ae16",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000016
+        },
+        "3.75": {
+          "bytes": 3011981,
+          "sha256": "f4ccb068b9dca9fb4e5963fc48274ba3508825751e8170e61dea5c6f838ce1c1",
+          "weight_rel": 0.07720774784040738,
+          "output_rel": 0.228102020030603,
+          "cosine": 0.9744785428789811
+        },
+        "3.50": {
+          "bytes": 2815373,
+          "sha256": "481f893b6580be40f6bea2de86b3a6669f6c4c39cdd3a087e7957360ae9a6202",
+          "weight_rel": 0.12004502318994736,
+          "output_rel": 0.3565054562572192,
+          "cosine": 0.9353535776285522
+        },
+        "3.35": {
+          "bytes": 2697409,
+          "sha256": "41b2de1aa402b5e15ffc55e4a47f2c5caa6bb7d6cd70de7cba775d3babd8abeb",
+          "weight_rel": 0.14408842685660078,
+          "output_rel": 0.3971706924076759,
+          "cosine": 0.9204237024228707
+        },
+        "3.00": {
+          "bytes": 2397581,
+          "sha256": "91785573abb6f46510b54d6e72e8b06fcf97e0e4d75a263afbbec0ebbc8595e7",
+          "weight_rel": 0.2029816142749799,
+          "output_rel": 0.5631014301708629,
+          "cosine": 0.8408784373414665
+        },
+        "adaptive": {
+          "bytes": 2692749,
+          "sha256": "280583ccf1a165f59830aea997e64b64ba233570cc19c1cfc49fcefc85b696c0",
+          "weight_rel": 0.10586093456681751,
+          "output_rel": 0.3098908554393222,
+          "cosine": 0.9559068216396726
+        },
+        "adaptive-all": {
+          "bytes": 2520717,
+          "sha256": "f8541b178612d5cd030df7a3c3137b4769f0d93307b4ed56ca16043936712508",
+          "weight_rel": 0.13911902805343965,
+          "output_rel": 0.35286333299462685,
+          "cosine": 0.943369750762917
+        }
+      }
+    },
+    {
+      "layer": 67,
+      "expert": 414,
+      "band": 1,
+      "frequency": 7,
+      "hits": 3,
+      "results": {
+        "lossless": {
+          "bytes": 3183310,
+          "sha256": "1efa970b834ea1be1f8090c55c1ab798eb5472e78502569eca3fbe0a1d14589f",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000009
+        },
+        "3.75": {
+          "bytes": 3011278,
+          "sha256": "9ae208a9a71e7441b12c427d4b8e6fc01de83fafd911bd5ac561473a999a4dab",
+          "weight_rel": 0.07644836329880265,
+          "output_rel": 0.21318864338164947,
+          "cosine": 0.9827083327352902
+        },
+        "3.50": {
+          "bytes": 2814670,
+          "sha256": "6e9a462cdd88d8bca4fbd6c11b49f9afc70cb5b7ad316373bd0b28af97971db2",
+          "weight_rel": 0.11904338710339323,
+          "output_rel": 0.3130622156837909,
+          "cosine": 0.9571056149473438
+        },
+        "3.35": {
+          "bytes": 2696706,
+          "sha256": "a18b936162e383031e570ccb65c9e0b96fc85e33e163210a6f37864439f26ce2",
+          "weight_rel": 0.14285079252613556,
+          "output_rel": 0.36435880178084257,
+          "cosine": 0.9429483015906928
+        },
+        "3.00": {
+          "bytes": 2396878,
+          "sha256": "3352db5dda87c4cb34ba7cc693172913868a651723f1a4c48c44c97d7587dc96",
+          "weight_rel": 0.2026042554627085,
+          "output_rel": 0.5080016022714947,
+          "cosine": 0.9224537249024356
+        },
+        "adaptive": {
+          "bytes": 2692046,
+          "sha256": "5c84369fb1ff518396d4f9a00b0dddadb82d7197ab2c87df2b17e779eb4ff16d",
+          "weight_rel": 0.10617907719610377,
+          "output_rel": 0.2511232788374832,
+          "cosine": 0.9714327809032504
+        },
+        "adaptive-all": {
+          "bytes": 2520014,
+          "sha256": "67e8a3203505823fa2aaea4f38b5888f47eb4069d6ee6699c35f503b12b9700e",
+          "weight_rel": 0.13992288316709464,
+          "output_rel": 0.3286394672972678,
+          "cosine": 0.9479992913997007
+        }
+      }
+    },
+    {
+      "layer": 67,
+      "expert": 431,
+      "band": 1,
+      "frequency": 7,
+      "hits": 3,
+      "results": {
+        "lossless": {
+          "bytes": 3183590,
+          "sha256": "07a0e0bb0061b18dc35779bf560d84aa1ab46c60a2655214df862c88d2d178fc",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000044
+        },
+        "3.75": {
+          "bytes": 3011558,
+          "sha256": "81f6270ab9a15d4b7cc8bb0f7c0c1067a5a6093e3c1e84a158e33f333de40dbe",
+          "weight_rel": 0.07668682227771748,
+          "output_rel": 0.18853368273925675,
+          "cosine": 0.9820669729627586
+        },
+        "3.50": {
+          "bytes": 2814950,
+          "sha256": "5a08458569caca3e46b5f3dbc5bba104a921b003a61239651f75cff379d8725a",
+          "weight_rel": 0.11945899874777709,
+          "output_rel": 0.31579694330685615,
+          "cosine": 0.950797089820354
+        },
+        "3.35": {
+          "bytes": 2696986,
+          "sha256": "a13642abc74888de477ac0cfbe2bd4287f7ea6f0b5f738b276c0e74a31fadb6e",
+          "weight_rel": 0.143366199403541,
+          "output_rel": 0.3783858344865873,
+          "cosine": 0.930267629786711
+        },
+        "3.00": {
+          "bytes": 2397158,
+          "sha256": "351e8a32a33cecd9a9f8322635121bbb0a911dae5b06812d332b0945c97aa24b",
+          "weight_rel": 0.20294698471613587,
+          "output_rel": 0.4937856995505974,
+          "cosine": 0.8918521144430909
+        },
+        "adaptive": {
+          "bytes": 2692326,
+          "sha256": "7ed9239f8718fedd85e028d81aaa5eb787ec0d33dfe2cd042db28066439fc9c2",
+          "weight_rel": 0.10491117472511725,
+          "output_rel": 0.28887713382219354,
+          "cosine": 0.9675765323487058
+        },
+        "adaptive-all": {
+          "bytes": 2520294,
+          "sha256": "a43d9f172cea59736ebf916e2a85a96fd087594785149047b0e5ffb0569d6a0d",
+          "weight_rel": 0.13862087511399782,
+          "output_rel": 0.3780257082774475,
+          "cosine": 0.9472897921522947
+        }
+      }
+    },
+    {
+      "layer": 67,
+      "expert": 27,
+      "band": 2,
+      "frequency": 14,
+      "hits": 1,
+      "results": {
+        "lossless": {
+          "bytes": 3185009,
+          "sha256": "f31dff1d76cb14d2d748a07e7eab80f40773b76c082cd281aaf4cfc3e16e528b",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0000000000000002
+        },
+        "3.75": {
+          "bytes": 3012977,
+          "sha256": "29cb6e55fd2c1dc3b9afc989c362e0d2edf255318180e7a6bc3097d568b9a828",
+          "weight_rel": 0.07618645002405347,
+          "output_rel": 0.03276945225557725,
+          "cosine": 0.9995380974835893
+        },
+        "3.50": {
+          "bytes": 2816369,
+          "sha256": "78df5daf57ac3905979a4153df3186b1cec0ee70d9321acb46ca70d2266e7c7f",
+          "weight_rel": 0.11927896397563721,
+          "output_rel": 0.044521614090653354,
+          "cosine": 0.9990087260798267
+        },
+        "3.35": {
+          "bytes": 2698405,
+          "sha256": "57260aff598075e2d2c77660e328398babf9d6eb68cb09ef1720bd0f5120bde4",
+          "weight_rel": 0.14362139895876258,
+          "output_rel": 0.0533127705705172,
+          "cosine": 0.9985903722667557
+        },
+        "3.00": {
+          "bytes": 2398577,
+          "sha256": "d5a7245073f614ebbe626003b8e51de7f471d428a3c88e318a91f7c0e56b19a1",
+          "weight_rel": 0.20342369096031215,
+          "output_rel": 0.1491980895699915,
+          "cosine": 0.9970048108868728
+        },
+        "adaptive": {
+          "bytes": 2693745,
+          "sha256": "f140321228a8b210ebdfecd5e4f9562a56f95ce4e2baeebc0065e6d47c594725",
+          "weight_rel": 0.10454905925004872,
+          "output_rel": 0.045360973191176074,
+          "cosine": 0.9989833565000299
+        },
+        "adaptive-all": {
+          "bytes": 2521713,
+          "sha256": "228db6e63feea82a96b2007d53c3a50450e9acb3e93ea2a1c5195e6c6babd44e",
+          "weight_rel": 0.13886283541266453,
+          "output_rel": 0.06086590341506707,
+          "cosine": 0.9981559407838831
+        }
+      }
+    },
+    {
+      "layer": 67,
+      "expert": 408,
+      "band": 2,
+      "frequency": 13,
+      "hits": 2,
+      "results": {
+        "lossless": {
+          "bytes": 3183684,
+          "sha256": "41665d9c0fe470ece2378b0a599f6914cfe79b1b7180f3f96b4db757652c8358",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0
+        },
+        "3.75": {
+          "bytes": 3011652,
+          "sha256": "28b7251725fd0f7876d6ffce896c4889605e518ec8a3f767acf7e665b21893ba",
+          "weight_rel": 0.07536901994085138,
+          "output_rel": 0.10718060398582348,
+          "cosine": 0.9947230012010344
+        },
+        "3.50": {
+          "bytes": 2815044,
+          "sha256": "6e0ca3c39b6b0c5f5fef8c267e6fe4c89578d2090455f85b35f1c15c0840c96b",
+          "weight_rel": 0.11768110883803287,
+          "output_rel": 0.1582558266948947,
+          "cosine": 0.9877590558991776
+        },
+        "3.35": {
+          "bytes": 2697080,
+          "sha256": "01c3a0869a2dd735dd37a65e30e6881a638875d773a7fe329f520cbb766aac12",
+          "weight_rel": 0.1415429982295487,
+          "output_rel": 0.1757787467674427,
+          "cosine": 0.9857850694396129
+        },
+        "3.00": {
+          "bytes": 2397252,
+          "sha256": "a33fdc612360867adeae4242b715949af1df872ffe6a04b10fa1ad34df716792",
+          "weight_rel": 0.2030918364251393,
+          "output_rel": 0.21226973445345687,
+          "cosine": 0.9777140887031135
+        },
+        "adaptive": {
+          "bytes": 2692420,
+          "sha256": "a422b31d534c57f30330e4a1c437ea6158398dd2b40f9dda653f6f1e3e3028fd",
+          "weight_rel": 0.1056021723281669,
+          "output_rel": 0.13546176206350863,
+          "cosine": 0.9908099288701067
+        },
+        "adaptive-all": {
+          "bytes": 2520388,
+          "sha256": "955c0a00c229c9b867002b7e35ccb8c6ad375288ce29b31e519b935a5d7de8f2",
+          "weight_rel": 0.14023104887209129,
+          "output_rel": 0.16097118508544464,
+          "cosine": 0.9876158327008888
+        }
+      }
+    },
+    {
+      "layer": 67,
+      "expert": 286,
+      "band": 3,
+      "frequency": 208,
+      "hits": 3,
+      "results": {
+        "lossless": {
+          "bytes": 3182160,
+          "sha256": "8bc14e88fb19284ad75285a5ca4c95be1df8611c21d78b073c6c4640292f0452",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 1.0
+        },
+        "3.75": {
+          "bytes": 3010128,
+          "sha256": "793026fda92037b9b8222f58147d25edd1bf95b4538658d479544b4c07b5b4b7",
+          "weight_rel": 0.0755219054325898,
+          "output_rel": 0.1180918518367606,
+          "cosine": 0.9934018297468268
+        },
+        "3.50": {
+          "bytes": 2813520,
+          "sha256": "b970a257fc4ddbf9d820298178f679e757806879790c42274b4ca9edf8980cc2",
+          "weight_rel": 0.11758388115930543,
+          "output_rel": 0.17972122353175263,
+          "cosine": 0.9850879861284725
+        },
+        "3.35": {
+          "bytes": 2695556,
+          "sha256": "e5f76ccbeafa10c3bad9d119add746ab4626fa78bf2394ebd0d00a357664fd63",
+          "weight_rel": 0.1409877365316968,
+          "output_rel": 0.19430916149213487,
+          "cosine": 0.9821947789863094
+        },
+        "3.00": {
+          "bytes": 2395728,
+          "sha256": "368840a9ccfd28f77174a0384ab2863ca48ef177256f8daf905132a0309679fa",
+          "weight_rel": 0.2023190116234918,
+          "output_rel": 0.275961805980986,
+          "cosine": 0.9628910945553076
+        },
+        "adaptive": {
+          "bytes": 2690896,
+          "sha256": "013c992238122f523f77fb9868b379dff82507d3a0ac25d9bb450e72e5bbed06",
+          "weight_rel": 0.10621854920394974,
+          "output_rel": 0.16411349274965073,
+          "cosine": 0.9868598504039694
+        },
+        "adaptive-all": {
+          "bytes": 2518864,
+          "sha256": "c4530ded840b9419145f2afdc4263be6537bc6abab1ba7640d5c112ed1e1f9ca",
+          "weight_rel": 0.13999902437331282,
+          "output_rel": 0.20386796991657047,
+          "cosine": 0.9789987692423947
+        }
+      }
+    },
+    {
+      "layer": 67,
+      "expert": 137,
+      "band": 3,
+      "frequency": 45,
+      "hits": 7,
+      "results": {
+        "lossless": {
+          "bytes": 3183859,
+          "sha256": "338b29480e864197b1b40b67c989a3254f83b5a9ebb86e625bc64bd530712ba9",
+          "weight_rel": 0.0,
+          "output_rel": 0.0,
+          "cosine": 0.999999999999999
+        },
+        "3.75": {
+          "bytes": 3011827,
+          "sha256": "29b0c496cac4fc01229e9f090fc4f37e81b6690d2b3bf71916b2e86774d3f72f",
+          "weight_rel": 0.07591642494400737,
+          "output_rel": 0.04654663606797605,
+          "cosine": 0.9989265657001402
+        },
+        "3.50": {
+          "bytes": 2815219,
+          "sha256": "b8c06a91d89e9065df8c0d20a0c1f7cb8885352c07667a712c7bef2408251867",
+          "weight_rel": 0.11869845091199588,
+          "output_rel": 0.06663385170977146,
+          "cosine": 0.9978987356055753
+        },
+        "3.35": {
+          "bytes": 2697255,
+          "sha256": "ce19f87adbe88de498b3ab91326d44da436743728b7f5d4df33cdb272a3abd16",
+          "weight_rel": 0.14274185929108096,
+          "output_rel": 0.07836687729830649,
+          "cosine": 0.9973230260446236
+        },
+        "3.00": {
+          "bytes": 2397427,
+          "sha256": "60301a1d8815dd69f6a3b847f3c59745946338dfef35c08203110191ab7822eb",
+          "weight_rel": 0.20306023673172863,
+          "output_rel": 0.19342334715526324,
+          "cosine": 0.9948184291858797
+        },
+        "adaptive": {
+          "bytes": 2692595,
+          "sha256": "63e0c2ac4d7036817bc933c4d8af6cfa5696dbc3c682ed2904ad936558bed4e1",
+          "weight_rel": 0.105873531025709,
+          "output_rel": 0.06760530898893709,
+          "cosine": 0.9978597653025598
+        },
+        "adaptive-all": {
+          "bytes": 2520563,
+          "sha256": "2e288012fca1c2c562b567a0fa25ffd2cafb4f1255b4d3c161ebd7a8d3da8e82",
+          "weight_rel": 0.13964299832033158,
+          "output_rel": 0.12390215672613496,
+          "cosine": 0.9964146231100459
+        }
+      }
+    }
+  ]
+}
