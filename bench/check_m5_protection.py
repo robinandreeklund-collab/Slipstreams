@@ -15,7 +15,7 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
         raise ValueError("plan digest")
     if c["selected"] != plan["selected"] or len(set(c["selected"])) != 32:
         raise ValueError("expert selection")
-    if tag in {"blend", "header"}:
+    if tag in {"blend", "header", "reserve"}:
         old = json.loads((folder/f"m5_stream_protected_{key}.json").read_bytes())
         for name in ("frequency","adaptive-all","lossless"):
             for mask, row in old["results"][name].items():
@@ -67,7 +67,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("keys",nargs="*",default=["sv","code","tools","archive"])
     group = p.add_mutually_exclusive_group()
-    for name in ("blend", "header"):
+    for name in ("blend", "header", "reserve"):
         group.add_argument("--"+name, dest="tag", action="store_const", const=name)
     p.set_defaults(tag="protected")
     p.add_argument("--dumps",type=Path,default=Path(".stream-lab"))
