@@ -1,0 +1,117 @@
+"""Replay all 8430 projections pairs, no lookahead, equal 132-expert resident set."""
+import ctypes
+import json
+from pathlib import Path
+import statistics
+import sys
+import torch
+
+import check_m5_cuda_panel as gpu
+from check_m5_cuda_expand import Expand
+from check_m5_cuda_pairpanel import candidate,digest
+from check_m5_cuda_rotate import schedules
+
+
+def run():
+    store = candidate(67)
+    ex = Expand(store)
+    trace = schedules()["recorded"]
+    keep = gpu.load("cuda_layerprotect")["keep"]
+    is_hot = torch.isin(trace,torch.tensor(keep))
+    reorder = (~is_hot).int().argsort(dim=1,stable=True)
+    sorted_ids = trace.gather(1,reorder)
+    counts = is_hot.sum(1).int().contiguous().cpu()
+    cold_ids = sorted(map(int,store.records))
+    sent = sorted_ids[~is_hot.gather(1,reorder)].unique().tolist()
+    if len(keep)!=132 or len(sent)!=207 or int((~is_hot).sum())!=1582 or not set(sent)<=set(cold_ids):
+        raise ValueError("unexpected calibration trace")
+    remap = torch.full((512,),-1,dtype=torch.int32)
+    remap[keep] = torch.arange(len(keep),dtype=torch.int32)
+    remap[sent] = torch.arange(len(sent),dtype=torch.int32)
+    ids = remap[sorted_ids.long()].contiguous()
+    if not ((ids>=0)&(ids<torch.where(is_hot.gather(1,reorder),len(keep),len(sent)))).all():
+        raise ValueError("invalid index")
+    host_ids = ids.cpu()
+    layer = gpu.load("cuda_momentpack")
+    strides = [layer[k]//512 for k in ("raw_bytes","resident_bytes")]
+    hot = torch.empty(len(keep),strides[0],dtype=torch.uint8)
+    host = [torch.empty(len(sent),n,device="cpu",dtype=torch.uint8,pin_memory=True) for n in strides]
+    stage = [torch.empty(10,n,dtype=torch.uint8) for n in strides]
+    for buf,experts,mixed in ((hot,keep,False),(host[0],sent,False),(host[1],sent,True)):
+        for j,e in enumerate(experts):
+            if j%16==0:
+                gpu.check()
+            raw = ex.frame(store.mixed_prefix,e,mixed)
+            buf[j].copy_(torch.frombuffer(bytearray(raw),dtype=torch.uint8))
+    resident = [x.to("cuda") for x in host]
+    for buf in [hot,*resident]:
+        scales = buf[:,:gpu.codec.N//32]
+        if ((scales==0)|(scales==255)).any():
+            raise ValueError("fast path exponent")
+    torch.manual_seed(127)
+    inputs = [torch.randn(10,k) for k in (768,4096)]
+    outputs = [torch.empty(len(trace),10,k) for k in (4096,768)]
+    stream = torch.cuda.current_stream()
+    copy = torch.cuda.Stream()
+    dll = ctypes.CDLL(str((gpu.LAB/"m5_stream_overlap.dll").resolve()))
+    fn = dll.project_overlap
+    ptr = ctypes.c_void_p
+    fn.argtypes = [ptr]*2+[ctypes.c_int]*3+[ptr]*10
+    fn.restype = ctypes.c_int
+    def launch(i,mode):
+        src = resident[i] if mode==0 else host[i]
+        args = [counts,host_ids,ids,hot,src,stage[i],*inputs,*outputs]
+        rc = fn(stream.cuda_stream,copy.cuda_stream,3*i,mode,len(trace),*[a.data_ptr() for a in args])
+        if rc:
+            copy.synchronize()
+            raise RuntimeError(f"CUDA overlap {rc}")
+    for i in (0,1):
+        gpu.check()
+        launch(i,0)
+        ref = [x.clone() for x in outputs]
+        if not all(torch.isfinite(x).all() for x in ref):
+            raise ValueError("nonfinite reference")
+        for mode in (1,2):
+            for x in outputs:
+                x.fill_(torch.nan)
+            launch(i,mode)
+            if not all(torch.equal(x.view(torch.int32),y.view(torch.int32))
+                       for x,y in zip(outputs,ref,strict=True)):
+                raise ValueError(f"projection drift {i} {mode}")
+    # Release the fully resident cold verification copy before timing.
+    del resident,ref,buf,scales
+    start,end = [torch.cuda.Event(enable_timing=True) for _ in range(2)]
+    modes = [(0,1),(1,1),(0,2),(1,2)]
+    samples = {k:[] for k in modes}
+    for trial in range(12):
+        gpu.check()
+        for j in range(4):
+            k = modes[(trial+j)%4]
+            start.record(stream)
+            launch(*k)
+            end.record(stream)
+            end.synchronize()
+            samples[k].append(start.elapsed_time(end)*1000/len(trace))
+    names = ("raw_serial","mixed_serial","raw_overlap","mixed_overlap")
+    times = dict(zip(names,samples.values(),strict=True))
+    medians = {k:statistics.median(v) for k,v in times.items()}
+    return dict(device=torch.cuda.get_device_name(),records=digest(store.records),
+                positions=len(trace),calls=trace.numel(),resident_experts=len(keep),
+                cold_calls=1582,hot_calls=int(is_hot.sum()),strides=strides,
+                resident_weight_bytes=hot.numel(),staging_bytes=[x.numel() for x in stage],
+                checked_output_values=4*trace.numel()*(768+4096),
+                median_us=medians,samples_us=times)
+
+
+if __name__=="__main__":
+    gpu.owner = sys.argv[1]
+    gpu.guard(gpu.owner,True)
+    torch.cuda.set_per_process_memory_fraction(.15)
+    torch.set_num_threads(1)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    with torch.inference_mode(),torch.device("cuda"):
+        result = run()
+    print(result["median_us"],flush=True)
+    with Path("bench/m5_stream_cuda_overlap.json").open("x") as f:
+        json.dump(result,f,indent=2,allow_nan=False)
+        f.write("\n")

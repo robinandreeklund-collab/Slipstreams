@@ -1189,3 +1189,13 @@ Do not infer production token speed from diagnostic expansion.
 Rejected 4096 signed correction bytes per compressed W2. Routed squared
 error fell 19.59 to 18.26 on calchat but rose 3222.76 to 3235.89 on
 calibration, so the 39-case panel was correctly skipped.
+
+### Same-position transfer overlap
+
+With 132 MXFP4 experts resident and 1,582/8,430 selections transferred,
+12 interleaved runs on 843 calibration positions gave medians per position:
+serial raw 218.72 us, mixed 204.52 us; overlapped raw 193.01 us, mixed
+177.04 us. Mixed cut time 8.27% vs equally overlapped MXFP4. Verified
+all outputs against their own indexed device controls. No future-token
+lookahead. Preframed pinned inputs, precomputed routing, two independent
+synthetic GEMV inputs per slot. No activation or inference throughput claim.
