@@ -706,3 +706,14 @@ It visited 11 compressed experts and reached EOS after 52 steps, versus
 51 for the reference. The visible answer matched the verified reference
 235 exactly. This is a functional pass and a trajectory mismatch. The
 multilingual quality failures remain disqualifying.
+
+### Fixed-book coordinate sweep
+
+With the same moment selectors, minimize the quadratic residual over
+the eight existing reconstruction choices for each coordinate once,
+in ascending order. Ties keep the current value. The scalar exhaustive
+oracle in bench/test_m5_stream_sweep.py checks the vectorized decisions.
+Run tools/m5_stream_moments.py --mode sweep. The summed squared error
+of weighted expert contributions fell from 649.12 to 536.27 on calibration
+and 11.64 to 8.47 on calchat at identical payload size. These are local
+calibration measurements, not downstream quality or throughput results.

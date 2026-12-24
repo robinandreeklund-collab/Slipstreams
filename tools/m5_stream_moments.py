@@ -44,10 +44,35 @@ def choose(codes,books,gram):
     return ids,nearest[ids[:,None],codes].astype(np.uint8)
 
 
-def encode(packed,scales,e,x,h):
+def refine(codes,books,gram,ids,q):
+    """One exact coordinate sweep per block, freezing its selected book."""
+    blocks = codes.reshape(-1,len(gram),32).transpose(1,0,2)
+    selected = books[ids].astype(np.float32).reshape(*blocks.shape[:2][::-1],8).transpose(1,0,2)
+    indices = q.reshape(-1,len(gram),32).transpose(1,0,2).copy()
+    err = ref.E2M1[blocks]-np.take_along_axis(selected,indices,axis=2)
+    for j in range(32):
+        # Minimize (err - delta * unit_j)' G (err - delta * unit_j).
+        dot = np.einsum("ijk,ik->ij",err,gram[:,:,j])
+        current = np.take_along_axis(selected,indices[:,:,j,None],axis=2)
+        delta = selected-current
+        change = delta*(delta*gram[:,None,j,j,None]-2*dot[:,:,None])
+        best = change.argmin(2)
+        take = change.min(2)<0
+        err[:,:,j] -= np.where(take,np.take_along_axis(delta,best[:,:,None],axis=2)[:,:,0],0)
+        indices[:,:,j][take] = best[take]
+    return indices.transpose(1,0,2).reshape(q.shape)
+
+
+def encode(packed,scales,e,x,h,sweep=False):
     codes = codec.nibbles(packed)
     books,old,_ = codec.adaptive(codes)
-    pairs = [choose(part,books,moments(a.numpy())) for part,a in zip(np.split(codes,2),(x,h))]
+    pairs = []
+    for part,a in zip(np.split(codes,2),(x,h)):
+        gram = moments(a.numpy())
+        idx,quant = choose(part,books,gram)
+        if sweep:
+            quant = refine(part,books,gram,idx,quant)
+        pairs.append((idx,quant))
     ids = np.concatenate([p[0] for p in pairs])
     q = np.concatenate([p[1] for p in pairs])
     payload = (bytes([255])*(len(ids)//8) + books.tobytes() +
@@ -56,7 +81,7 @@ def encode(packed,scales,e,x,h):
 
 
 @torch.inference_mode()
-def run():
+def run(mode="moments"):
     torch.set_num_threads(2)
     root = Path.home()/".cache/inferensmotor/mistral5-nano-release"
     model = ref.Model(ref.Store(root),json.loads((root/"params.json").read_bytes()))
@@ -83,7 +108,7 @@ def run():
         original = model.s.expert(replay.PRE,e)
         hidden = ref.mxfp8_dynamic(model.relu2(x@original[0].T))
         base = next(b for name,b in codec.encode(packed,scales,67,e) if name=="adaptive-all")
-        blob,changed = encode(packed,scales,e,x,hidden)
+        blob,changed = encode(packed,scales,e,x,hidden,sweep=mode=="sweep")
         if len(blob)!=len(base) or hashlib.sha256(base).hexdigest()!=plan["records"][str(e)]["sha256"]:
             raise ValueError("budget or baseline drift")
         row = records[e] = dict(bytes=len(blob),sha256=hashlib.sha256(blob).hexdigest(),changed=changed)
@@ -106,12 +131,16 @@ def run():
         if row["baseline"]!=frozen[name]["adaptive-all"]:
             raise ValueError("control error drift")
     print(results)
-    return dict(errors=results,records={k:{"moments":v} for k,v in records.items()},
-                payload={"moments":policy["payload_bytes"]})
+    return dict(errors=results,records={k:{mode:v} for k,v in records.items()},
+                payload={mode:policy["payload_bytes"]})
 
 
 if __name__=="__main__":
-    report = run()
-    with Path("bench/m5_stream_moments_calibration.json").open("x") as f:
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode",choices=("moments","sweep"),default="moments")
+    mode = parser.parse_args().mode
+    report = run(mode)
+    with Path(f"bench/m5_stream_{mode}_calibration.json").open("x") as f:
         json.dump(report,f,indent=2,allow_nan=False)
         f.write("\n")
