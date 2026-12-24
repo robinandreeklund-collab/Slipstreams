@@ -23,6 +23,8 @@ struct Job {
     bool warm = false;                                       // the request names a temperature (serve_q4.cu is greedy where it does not)
     bool stream = false, ignore_eos = false, usage = false, chat = false;
     std::vector<std::string> stop;
+    bool managed_mcp = false;                                // set by the network transport, not request JSON
+    bool m5_suppress_tools = false;                          // Mistral's explicit tool_choice=none
     std::vector<int> prefix;                                 // chat hook: the ids the prompt ends with that belong to the reply (the think prefix)
     bool echo = false;                                       // chat hook: the client sends the reasoning of earlier replies back
     JVal tools;                                              // chat hook: the request's tools, whose schemas type the arguments of its calls
@@ -127,6 +129,7 @@ struct Net {
         const JVal j = jp.val(); const auto read = std::chrono::steady_clock::now();
         if (!jp.ok || j.t != JVal::Obj) return fail(c, 400, "Bad Request", "the body is not a JSON object");
         auto job = std::make_shared<Job>(); job->chat = chat; job->conn = ci; job->gen = c.gen;
+        job->managed_mcp = bool(c.mcp);
         if (text_stop && !TextStop::read(j.get("stop"), job->stop))
             return fail(c, 400, "Bad Request", "stop must contain at most four nonempty UTF-8 strings of at most 1024 bytes each");
         if (chat && chat_fn) { std::string err; if (!chat_fn(j, *job, err)) return fail(c, 400, "Bad Request", err.c_str()); }

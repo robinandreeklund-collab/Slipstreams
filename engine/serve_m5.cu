@@ -356,6 +356,7 @@ struct Server5 {
 
     // A piece of a tool call: its name once, when its arguments begin, then the arguments as the model writes them.
     void call_piece(Run &r, const ChatM5::Stream::Piece &p) {
+        if (r.job->m5_suppress_tools) return;
         const bool named = p.kind == ChatM5::Stream::Name;
         if (named) { r.calls.push_back(ChatM5::Call{p.text, ""}); ++r.ncall; } else if (!r.calls.empty()) r.calls.back().arguments += p.text;
         if (!r.job->stream || r.job->conn < 0 || r.calls.empty()) return;
@@ -380,7 +381,7 @@ struct Server5 {
         // What the client gets as calls is what the reply reads as when it is whole (chat_m5.h, parse): a call that is
         // cut off or whose arguments are no JSON object is left out there, and was streamed as the model wrote it.
         std::vector<ChatM5::Call> calls;
-        if (r.job->chat) { ChatM5 cq(tok); ChatM5::Reply rep; cq.parse(r.job->prefix, r.ids, rep); calls = rep.calls; }
+        if (r.job->chat && !r.job->m5_suppress_tools) { ChatM5 cq(tok); ChatM5::Reply rep; cq.parse(r.job->prefix, r.ids, rep); calls = rep.calls; }
         if (!calls.empty() && !strcmp(why, "stop") && !stopped(r)) why = "tool_calls";
         std::string o;
         if (r.job->stream) {
@@ -527,7 +528,8 @@ struct Server5 {
         if (r.stamps) r.emission_ms.push_back(ms(r.t0, r.produced ? clk::now() : r.t1));
         ++r.produced; r.ids.push_back(t);
         const bool eos = tok.is_eos(t) && !job->ignore_eos;
-        if (!eos) {
+        const bool forbidden_call = job->m5_suppress_tools && t == turn.cq.CALLS;
+        if (!eos && !forbidden_call) {
             if (job->chat) {
                 const int channel = st.state;
                 std::vector<ChatM5::Stream::Piece> ps;
@@ -540,7 +542,7 @@ struct Server5 {
             }
         }
         send();
-        if (eos || stopped(r)) { why = "stop"; return false; }
+        if (eos || forbidden_call || stopped(r)) { why = "stop"; return false; }
         // Count actual generated IDs, including special tokens. The speculative
         // engine may already have kept rows that have not yet been emitted.
         if (r.produced >= limit) return false;
@@ -1369,16 +1371,41 @@ int main(int argc, char **argv) {
     static Net net(sv.sh, sv.tok, sv.ctx); net.vocab = m5::nV;
     net.text_stop = true;
     fprintf(stderr, "m5: HTTP visible-text stop enabled\n");
+    fprintf(stderr, "m5: HTTP tool-choice policy enabled\n");
     net.chat_fn = [](const JVal &j, Job &job, std::string &err) {
         const JVal *m = j.get("messages");
         if (!m || m->t != JVal::Arr || m->a.empty()) { err = "messages must be a non-empty array"; return false; }
+        const JVal *tools = j.get("tools");
+        if (!job.managed_mcp) {
+            if (const JVal *choice = j.get("tool_choice"); choice && choice->t != JVal::Null) {
+                if (choice->t == JVal::Obj || (choice->t == JVal::Str && choice->s == "required")) {
+                    err = "Mistral does not support required or named tool_choice; use auto or none"; return false;
+                }
+                if (choice->t != JVal::Str || (choice->s != "auto" && choice->s != "none")) {
+                    err = "Mistral tool_choice must be auto or none"; return false;
+                }
+                job.m5_suppress_tools = choice->s == "none";
+            }
+            if (const JVal *parallel = j.get("parallel_tool_calls"); parallel && parallel->t != JVal::Null) {
+                if (parallel->t != JVal::Bool) { err = "parallel_tool_calls must be a boolean"; return false; }
+                if (!parallel->b) { err = "Mistral does not support parallel_tool_calls=false"; return false; }
+            }
+        }
         static SegIds kept;                                  // the network thread alone comes here
         ChatM5 cq(sv.tok); cq.allow_images = true; cq.kept = &kept; std::string eff;
-        if (!cq.encode(*m, j.get("tools"), j.get("reasoning_effort"), j.get("response_format"), j.get("continue_final_message"), eff)) { err = cq.err; return false; }
+        if (job.m5_suppress_tools) {
+            std::string validated;
+            if (!cq.tools_text(tools, validated)) { err = cq.err; return false; }
+            tools = nullptr;
+        }
+        if (!cq.encode(*m, tools, j.get("reasoning_effort"), j.get("response_format"), j.get("continue_final_message"), eff)) { err = cq.err; return false; }
+        if (job.m5_suppress_tools && std::find(cq.ids.begin() + cq.prefix_at, cq.ids.end(), cq.CALLS) != cq.ids.end()) {
+            err = "tool_choice=none cannot continue an assistant tool call"; return false;
+        }
         net.tokms = cq.tokms;
         job.prompt = cq.ids; job.prefix.assign(cq.ids.begin() + cq.prefix_at, cq.ids.end());
         if (!job.images.prepare(*m, job.prompt, false, sv.slots == 1, err)) return false;
-        if (const JVal *tl = j.get("tools")) job.tools = *tl;
+        if (tools) job.tools = *tools;
         return true;
     };
     {
