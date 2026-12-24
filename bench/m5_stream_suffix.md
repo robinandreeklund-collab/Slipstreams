@@ -920,3 +920,18 @@ matched the dense CPU decode of the same mixed record. The reference
 here is the mixed decoder. The result establishes no accuracy or
 throughput improvement. Compare the record digest against the later
 full sample calibration before reusing the result.
+
+The French dependency-order task completed correctly in 70 steps on
+both paths, with no greedy difference and 13 compressed experts active.
+
+### Mixed CUDA decoder preflight
+
+Build from a VS x64 developer prompt in .stream-lab using
+`nvcc -std=c++17 -arch=sm_120 --shared --cudart static -O3 ../tools/m5_stream_unpack_mixed.cu -o m5_stream_unpack_mixed.dll`.
+Run bench/run_m5_cuda_unpack.ps1 -Mode mixed at the repository root.
+This separate decoder consumes 11,776 wide groups per expert, using
+the transient rank index. The locked RTX 5090 check covered synthetic
+wide-prefix, wide-suffix and randomized layouts. It matched 18,874,368
+float bit patterns and rejected two malformed inputs. No mixed model
+weights were evaluated. This diagnostic expands to FP32 and does not
+measure fused inference performance.

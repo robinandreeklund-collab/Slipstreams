@@ -1,0 +1,13 @@
+{
+  "synthetic_layouts": [
+    "wide_prefix",
+    "wide_suffix",
+    "random"
+  ],
+  "values": 18874368,
+  "mismatches": 0,
+  "invalid_inputs_rejected": 2,
+  "device_buffer_bytes": 27898368,
+  "max_sampled_device_mib": 1519,
+  "kernel_sha256": "16348d77fe054ca0b61fc65bc222531ef0f86377bf5282141cd9796b1c4deb8e"
+}
