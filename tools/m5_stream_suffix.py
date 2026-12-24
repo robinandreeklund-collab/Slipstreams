@@ -39,6 +39,10 @@ def prepare(model, directory, tokens, prompt_only=False):
 
 
 def repair_mode(manifest):
+    if "mixed" in manifest.get("payload",{}):
+        if set(manifest["payload"])!={"mixed"} or manifest.get("improved_both") is not True:
+            raise ValueError("mixed calibration not approved")
+        return "mixed"
     if "sweep" in manifest.get("payload",{}):
         return "sweep"
     if "moments" in manifest.get("payload",{}):
@@ -65,6 +69,11 @@ def candidates(model, expert, calibration, records, protection, repair=None):
     packed = np.concatenate([r.reshape(-1, 16) for r in parts("")])
     scales = np.concatenate([r.ravel() for r in parts("_scale")])
     restore = repair is not None and str(expert) in repair["records"]
+    if restore and repair_mode(repair)=="mixed":
+        from m5_stream_records import read as read_record
+        row = repair["records"][str(expert)]["mixed"]
+        yield "mixed",codec.decode(read_record(row),67,expert)
+        restore = False
     if restore and repair_mode(repair) in ("moments","sweep"):
         from m5_stream_moments import encode
         mode = repair_mode(repair)
@@ -287,6 +296,11 @@ def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diag
     if repair is not None:
         if hashlib.sha256(cal_tokens.astype("<i8").tobytes()).hexdigest() != protection["calibration_ids_sha256"]:
             raise ValueError("wrong restoration calibration")
+        if repair_mode(repair)=="mixed":
+            from m5_stream_mixed_gate import audit
+            sweep = json.loads(Path("bench/m5_stream_sweep_calibration.json").read_bytes())
+            if not audit(repair,sweep,protection)["passed"]:
+                raise ValueError("mixed calibration failed")
         keep = protection["policies"]["sensitivity"]["keep"]
         expected = set(map(str,set(selected)-set(keep)))
         if set(repair["records"]) != expected:

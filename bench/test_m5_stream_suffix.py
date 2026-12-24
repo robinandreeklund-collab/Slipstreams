@@ -64,6 +64,24 @@ class SuffixTests(unittest.TestCase):
             totals = replay.aggregate(model,data,{1,2},None,{},formats,plan,repair)
         self.assertEqual([totals[k][0].item() for k in formats],[103,130,121,131])
 
+    def test_mixed_cache(self):
+        import numpy as np
+        model = Mock()
+        model.s.expert.return_value = "original"
+        model.s.raw.return_value = (np.zeros(16,dtype=np.uint8),)
+        row = {"sha256":"0"*64}
+        manifest = dict(payload={"mixed":100},records={"2":{"mixed":row}},improved_both=True)
+        for bad in (dict(manifest,improved_both=False),dict(manifest,payload={"mixed":1,"sweep":2})):
+            with self.assertRaises(ValueError):
+                replay.repair_mode(bad)
+        with patch("m5_stream_records.read",return_value=b"record") as read, patch.object(
+                replay.codec,"decode",return_value="decoded") as decode, patch.object(
+                replay.codec,"encode",return_value=[]):
+            variants = list(replay.candidates(model,2,None,{},None,manifest))
+            self.assertEqual(variants,[("original","original"),("mixed","decoded")])
+            read.assert_called_once_with(row)
+            decode.assert_called_once_with(b"record",67,2)
+
     def test_control(self):
         a = torch.tensor([[1000., -1000.], [1., 1.]])
         r = metrics(a, a, None, torch.tensor([True, True]))

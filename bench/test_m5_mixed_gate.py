@@ -1,5 +1,6 @@
 """Exercise mixed calibration gates using synthetic records, without weights."""
 import hashlib
+import json
 import unittest
 
 from check_m5_mixed import audit,load
@@ -10,6 +11,8 @@ class GateTests(unittest.TestCase):
         self.plan = load("reserve_plan")
         self.control = load("sweep_calibration")
         self.mixed = dict(payload={"mixed":87100943},records={},errors={},improved_both=True)
+        for key,source in (("plan_sha256",self.plan),("sweep_sha256",self.control)):
+            self.mixed[key] = hashlib.sha256(json.dumps(source,sort_keys=True).encode()).hexdigest()
         for key,record in self.control["records"].items():
             source = record["sweep"]
             self.mixed["records"][key] = {"mixed":dict(source,baseline=source["candidate"],
@@ -42,6 +45,14 @@ class GateTests(unittest.TestCase):
             one["mixed"] = dict(old,**change)
             with self.assertRaises(ValueError):
                 self.run_audit()
+
+    def test_stale_manifest(self):
+        for key in ("plan_sha256","sweep_sha256"):
+            old = self.mixed[key]
+            self.mixed[key] = "0"*64
+            with self.assertRaises(ValueError):
+                self.run_audit()
+            self.mixed[key] = old
 
     def test_missing(self):
         self.mixed["records"].popitem()
