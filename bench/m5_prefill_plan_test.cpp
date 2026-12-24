@@ -100,5 +100,23 @@ int main() {
     assert(m5_prefill_rescue(32368, 2048, 128, false, 745, 873, rescue_probe).loan == 864);
     const auto tie = [](const M5PrefillConfig &, int q, bool) { return q <= 2048 ? 700 : 0; };
     assert(!m5_prefill_rescue(32368, 4096, 128, true, 745, 873, tie).extended);
-    std::printf("PASS %d exhaustive monotone prefill plans and directed 32-bank/short/fixed-width/floor/rescue checks\n", checks);
+    const M5PrefillPlan full{{}, 4096, 1688, false};
+    const auto same_work = [](int q) -> std::size_t { assert(q == 7168); return 3766689792ull; };
+    const auto bigger_work = [](int) -> std::size_t { return 3766689793ull; };
+    const auto no_probe = [](int) -> std::size_t { assert(false); return 0; };
+    assert(m5_prefill_qwide(32368, 32368, 5307, false, full, 3766689792ull, same_work) == 7168);
+    assert(m5_prefill_qwide(28672, 28672, 5104, false, full, 3766689792ull, same_work) == 7168);
+    assert(m5_prefill_qwide(32368, 32368, 5307, false, full, 3766689792ull, bigger_work) == 4096);
+    assert(m5_prefill_qwide(28664, 28664, 5307, false, full, 3766689792ull, no_probe) == 4096);
+    assert(m5_prefill_qwide(8192, 32368, 5307, false, full, 3766689792ull, no_probe) == 4096);
+    assert(m5_prefill_qwide(28672, 32368, 5307, false, full, 3766689792ull, no_probe) == 4096);
+    assert(m5_prefill_qwide(32368, 32368, 5103, false, full, 3766689792ull, no_probe) == 4096);
+    assert(m5_prefill_qwide(32368, 32368, 5307, true, full, 3766689792ull, no_probe) == 4096);
+    auto ineligible = full; ineligible.config.bank = 32;
+    assert(m5_prefill_qwide(32368, 32368, 5307, false, ineligible, 3766689792ull, no_probe) == 4096);
+    ineligible = full; ineligible.config.page_tasks = 512;
+    assert(m5_prefill_qwide(32368, 32368, 5307, false, ineligible, 3766689792ull, no_probe) == 4096);
+    ineligible = full; ineligible.extended = true;
+    assert(m5_prefill_qwide(32368, 32368, 5307, false, ineligible, 3766689792ull, no_probe) == 4096);
+    std::printf("PASS %d exhaustive monotone plans and directed rescue/full-budget qwide checks\n", checks);
 }
