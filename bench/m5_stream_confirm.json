@@ -1,0 +1,10 @@
+{
+  "confirm_en": "Read the Python 3 snippet without executing it.\nvalues = [9, 2, 2, 7, 4, 9]\nseen = {}\nfor i, v in enumerate(values):\n    seen.setdefault(v, i)\nprint([seen[v] for v in values[::-2]])\nReturn only the printed line, preserving Python list spacing.",
+  "confirm_sv": "Du ska välja en simulerad verktygsfunktion. Funktionen visa tar ett ärendenummer som heltal och ändrar inget. Funktionen stäng avslutar ett ärende. Meddelandet lyder ”Stäng inte ärende 630. Jag skrev fel tidigare, det är 603 jag vill se.” Svara med ett enda kompakt JSON-objekt med nycklarna namn och nummer i den ordningen. Anropa ingenting.",
+  "confirm_de": "Die Lesung beginnt um 20:05 Uhr. Der Einlass beginnt 35 Minuten vorher. Der Weg von der Haltestelle dauert acht Minuten. Die Busse kommen um 19:09, 19:21, 19:24 und 19:36 Uhr an. Welche ist die späteste Ankunft, mit der man zum Beginn des Einlasses dort sein kann? Antworte nur im Format HH:MM.",
+  "confirm_fr": "On lit les événements dans cet ordre : ouvrir A, ouvrir B, fermer A, ouvrir C, rouvrir A, fermer C, fermer C. Fermer un dossier déjà fermé ne change rien. Donne les identifiants encore ouverts dans l’ordre de leur ouverture la plus récente, du plus ancien au plus récent. Sépare-les par une virgule sans espace.",
+  "confirm_es": "Hay tres cajas con etiquetas J, K y L. La roja pesa más que la azul y menos que la blanca. J pesa 11 kg, K pesa 6 kg y L pesa 9 kg. Escribe las etiquetas en el orden azul, roja, blanca, sin espacios ni separadores.",
+  "confirm_zh": "只读下面的记录。订单甲已发货，数量为12。订单乙已取消，数量为18。订单丙已发货，数量为7，其中退回2。订单丁待发货，数量为9。只统计已发货且未退回的件数。仅输出一个阿拉伯数字表示的整数，不要写单位。",
+  "confirm_ja": "架空の図書館で、本を検索する関数は find、予約する関数は hold です。利用者は「予約せず、番号が 0081 の本を検索してください」と言いました。実際には実行せず、関数名と番号をこの順でキー fn と id に入れた空白なしの JSON オブジェクトだけを返してください。番号は先頭のゼロを含む文字列です。",
+  "confirm_ar": "تبدأ الورشة يوم الثلاثاء. تُعقد جلسة كل يومين، ولا تُلغى الجلسات في عطلة نهاية الأسبوع. إذا كانت جلسة الثلاثاء هي الأولى، ففي أي يوم تُعقد الجلسة الرابعة؟ اكتب اسم اليوم فقط من بين السبت والأحد والاثنين والثلاثاء والأربعاء والخميس والجمعة."
+}

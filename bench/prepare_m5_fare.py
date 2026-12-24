@@ -9,7 +9,7 @@ from mistral_common.tokens.tokenizers.tekken import Tekkenizer
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite",choices=["fare","dispatch","transfer","breadth"],default="fare")
+    parser.add_argument("--suite",choices=["fare","dispatch","transfer","breadth","confirm"],default="fare")
     suite = parser.parse_args().suite
     folder = Path(__file__).resolve().parent
     lab = folder.parent/".stream-lab"
@@ -35,7 +35,7 @@ def main():
         print(key, len(ids))
     if len(set(digests.values())) != 8:
         raise ValueError("coverage")
-    if suite=="breadth":
+    if suite in ("breadth","confirm"):
         excluded = {plan["calibration_ids_sha256"],*plan["additional_calibration_sha256"]}
         for prior in ("fare","dispatch","transfer"):
             excluded.update(json.loads((folder/f"m5_stream_{prior}_ids.json").read_bytes()).values())
@@ -45,7 +45,7 @@ def main():
             ids = list(map(int,path.read_text().split(",")))
             excluded.add(hashlib.sha256(b"".join(i.to_bytes(8,"little") for i in ids)).hexdigest())
         if excluded.intersection(digests.values()):
-            raise ValueError("duplicate breadth fixture")
+            raise ValueError(f"duplicate {suite} fixture")
     file = folder/f"m5_stream_{suite}_ids.json"
     if not file.exists():
         with file.open("x") as f:
