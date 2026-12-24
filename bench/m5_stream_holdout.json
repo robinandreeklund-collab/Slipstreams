@@ -1,0 +1,5 @@
+{
+  "hold_sv": "Ett museum tar 80 kronor per vuxen och 35 kronor per barn. Två vuxna och tre barn går in samtidigt. De betalar med en femhundralapp. Svara endast med beloppet de får tillbaka i hela kronor, utan enhet.",
+  "hold_tool": "Return exactly one JSON object with keys name and id in that order. Available actions are lookup and cancel. A customer wants to check the status of parcel 714 without changing it. The id must be an integer. Omit whitespace and Markdown.",
+  "hold_code": "Complete the Python expression below so that it returns the last item in a nonempty list called items. Reply with the expression only, no quotes or explanation. Use negative indexing and no function calls."
+}

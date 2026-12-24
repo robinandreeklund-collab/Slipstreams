@@ -301,3 +301,18 @@ Next development trial includes the first runner-up at every header
 position. In calibration, 67 is rank 11 with gap about 0.00033, and 128
 also enters the mandatory set. The hypothesis was prompted by archive
 analysis, so use fresh data before claiming generalization.
+
+### Runner-up result
+
+All eight development cases pass the preset quantitative screen. The
+32 sampled experts take 86,111,759 bytes versus 102,498,304 in row2
+(-15.987%). Other layers and experts remain unchanged. The archive
+delta is +0.0559%, repeated labels 0%, but prompt 3 alone is +0.6972%.
+Worst case-level delta +0.3688% (sv), worst mean KL .0010559 (queue
+chat). There were 22 changed top-1 positions across these replays.
+This is no evidence of unchanged generated answers or server throughput.
+
+Freeze the reserve plan at e414303. Use the three new prompts below,
+same low-effort settings, 12 greedy steps each. Require unchanged greedy
+tokens through EOS or the measured prefix and the existing per-case
+limits. Report reference answer errors separately. Never execute calls.
