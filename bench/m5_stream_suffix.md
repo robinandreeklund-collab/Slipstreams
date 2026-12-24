@@ -316,3 +316,12 @@ Freeze the reserve plan at e414303. Use the three new prompts below,
 same low-effort settings, 12 greedy steps each. Require unchanged greedy
 tokens through EOS or the measured prefix and the existing per-case
 limits. Report reference answer errors separately. Never execute calls.
+
+### Frozen prefix validation
+
+All three prompts retokenized exactly. All 12 greedy predictions per
+case matched the original under reserve. No EOS or closed reasoning
+block in any trace. This tests prefixes only. Prompt PPL deltas for
+Swedish arithmetic, English JSON and English Python were -1.1813%,
++0.2437%, +0.2383%. Mean KL .0015398, .0002155, .0000944 respectively.
+Language and task are confounded. Add matched cross-language tasks.

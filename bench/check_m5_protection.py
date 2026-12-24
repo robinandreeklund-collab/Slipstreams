@@ -15,7 +15,8 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
         raise ValueError("plan digest")
     if c["selected"] != plan["selected"] or len(set(c["selected"])) != 32:
         raise ValueError("expert selection")
-    if tag in {"blend", "header", "reserve"}:
+    hold = key in json.loads((folder/"m5_stream_holdout.json").read_bytes())
+    if not hold and tag in {"blend", "header", "reserve"}:
         old = json.loads((folder/f"m5_stream_protected_{key}.json").read_bytes())
         for name in ("frequency","adaptive-all","lossless"):
             for mask, row in old["results"][name].items():
@@ -37,6 +38,18 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
             dirs.extend([d, *sorted(d.glob("gen[0-9][0-9][0-9]"))])
     else:
         dirs = [dumps/key]
+        if hold:
+            dirs += [dumps/key/f"gen{i:03d}" for i in range(12)]
+            tokens = np.array(list(map(int,(dirs[0]/"ids.txt").read_text().split(","))), dtype="<i8")
+            if c["input_sha256"] != hashlib.sha256(tokens.tobytes()).hexdigest():
+                raise ValueError("prompt digest")
+            pred = report["forced_top1"]
+            ref = pred["original"]
+            if len(ref) != 12 or ref != pred["lossless"] or len(tokens)+12 != c["positions"]:
+                raise ValueError("invalid generation")
+            saved = [int(np.load(d/"logits.npy")[-1].argmax()) for d in dirs[:-1]]
+            if saved != ref:
+                raise ValueError("reference top-1 drift")
         if c["fixture"] != key or any(c[k]["kl"] != 0 for k in ("current_tail_vs_archived","reconstructed_vs_archived_moe")):
             raise ValueError("fresh reference drift")
     ids = np.concatenate([np.load(d/"sub67_moe_topk_ids.npy") for d in dirs])
@@ -55,11 +68,18 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
         if c[policy+"_compressed_calls"] != count.sum() or row.get(policy+"_touch",{}).get("n",0) != touched:
             raise ValueError("incorrect coverage")
         v = row["prompt_next"]
-        if v["n"] != (81 if key == "archive" else len(ids)-1):
+        if v["n"] != (81 if key == "archive" else len(ids)-len(dirs)):
             raise ValueError("label count")
         delta = math.expm1(v["nll_b"] - v["nll_a"])
         kl = row["all"]["kl"]
         gate = touched > 0 and kl <= .01 and delta <= .005 and cfg["saving"] >= .15
+        if hold:
+            end = ref.index(2)+1 if 2 in ref else len(ref)
+            if len(pred[policy]) != len(ref):
+                raise ValueError("short predictions")
+            same = pred[policy][:end] == ref[:end]
+            print(key,policy,"greedy match",same,"through",end,"EOS",2 in ref)
+            gate = gate and same
         print(key,policy,int(count.sum()),int(touched),f"{delta:+.4%}",f"{kl:.7f}",row["all"]["changes"],"pass" if gate else "fail")
 
 

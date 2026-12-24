@@ -283,6 +283,18 @@ def run(base, prompts, n, dump=None, calibration_dir=None, protection=None, diag
         counts["calibration_ids_sha256"] = hashlib.sha256(cal_tokens.astype("<i8").tobytes()).hexdigest()
         counts["records"] = records
     report = dict(control=counts, results=results)
+    if dump is not None and len(data) > 1:
+        steps = len(data)-1
+        gen = [step[0] for step in data[1:]]
+        if gen != [dump/f"gen{i:03d}" for i in range(steps)] or any(len(s[1]) != 1 for s in data[1:]):
+            raise ValueError("noncontiguous generation trace")
+        predictions = {name: logits[-steps-1:-1].argmax(1).tolist()
+                       for name, logits in zip(formats, [a,*others], strict=True)}
+        for path, token in zip(gen, predictions["original"], strict=True):
+            if not torch.equal(read(path,"emb"), model.s.f32("tok_embeddings.weight",rows=np.array([token]))):
+                raise ValueError("greedy token replay drift")
+        report["forced_top1"] = predictions
+        counts["input_sha256"] = hashlib.sha256(tokens.astype("<i8").tobytes()).hexdigest()
     if diagnostics:
         report["labels"] = {name:label_diagnostics(a, b, targets, subsets, eval_tokens)
                             for name,b in zip(formats[1:], others, strict=True)}
