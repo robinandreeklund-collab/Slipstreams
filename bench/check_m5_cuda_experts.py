@@ -22,7 +22,7 @@ def contrast(a,b):
 
 
 @torch.inference_mode()
-def run(owner, moments=False):
+def run(owner, moments=False, sweep=False):
     unpack.guard(owner,True)
     torch.set_num_threads(2)
     torch.cuda.set_per_process_memory_fraction(.03,0)
@@ -71,9 +71,10 @@ def run(owner, moments=False):
                     total[k] = max(total[k],v) if k=="max_abs" else total[k]+v
 
     encoder = None
-    if moments:
+    if moments or sweep:
+        mode = "sweep" if sweep else "moments"
         from m5_stream_moments import encode
-        manifest = json.loads(Path("bench/m5_stream_moments_calibration.json").read_bytes())
+        manifest = json.loads(Path(f"bench/m5_stream_{mode}_calibration.json").read_bytes())
         plan = json.loads(Path("bench/m5_stream_reserve_plan.json").read_bytes())
         d = lab/"calibration"
         tokens = np.array(list(map(int,(d/"ids.txt").read_text().split(","))),dtype="<i8")
@@ -85,8 +86,8 @@ def run(owner, moments=False):
         def encoder(e,packed,scales):
             w1,_ = model.s.expert(replay.PRE,e)
             hidden = ref.mxfp8_dynamic(model.relu2(x@w1.T))
-            blob,changed = encode(packed,scales,e,x,hidden)
-            expected = manifest["records"][str(e)]["moments"]
+            blob,changed = encode(packed,scales,e,x,hidden,sweep=sweep)
+            expected = manifest["records"][str(e)][mode]
             if changed!=expected["changed"]:
                 raise ValueError("selector count")
             return blob,expected

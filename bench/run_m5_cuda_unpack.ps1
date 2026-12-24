@@ -1,4 +1,4 @@
-param([ValidateSet('unpack','experts','moments')][string]$Mode='unpack')
+param([ValidateSet('unpack','experts','moments','sweep')][string]$Mode='unpack')
 $ErrorActionPreference='Stop'
 $bash='C:/Program Files/Git/bin/bash.exe'
 $lock='../slipstream-handoff/engine/tools/gpu-lock.sh'
@@ -12,7 +12,10 @@ try {
     $env:OPENBLAS_NUM_THREADS='1'
     $env:OMP_NUM_THREADS='2'
     $env:CUDA_VISIBLE_DEVICES='0'
-    & "$HOME/.cache/inferensmotor/venv-train/Scripts/python.exe" -B -u "bench/check_m5_cuda_$Mode.py" $id
+    $scriptName=$Mode
+    $extra=@()
+    if($Mode -eq 'sweep'){$scriptName='moments';$extra=@('--mode','sweep')}
+    & "$HOME/.cache/inferensmotor/venv-train/Scripts/python.exe" -B -u "bench/check_m5_cuda_$scriptName.py" $id @extra
     if($LASTEXITCODE){throw "GPU verification stopped $LASTEXITCODE"}
 } finally {
     & $bash $lock free $id

@@ -717,3 +717,12 @@ Run tools/m5_stream_moments.py --mode sweep. The summed squared error
 of weighted expert contributions fell from 649.12 to 536.27 on calibration
 and 11.64 to 8.47 on calchat at identical payload size. These are local
 calibration measurements, not downstream quality or throughput results.
+
+The locked RTX 5090 check (bench/run_m5_cuda_unpack.ps1 -Mode sweep)
+matched all 150,994,944 decoded values bitwise against the CPU unpacker.
+The two decoder paths produced identical outputs with GPU arithmetic
+on 588 routed calls. Using the original experts as the reference,
+sqrt(sum SSE / sum reference energy) before router weighting went
+from 24.014% (reserve) to 16.039% (moments) to 13.580% (sweep).
+Sampled total device usage reached 1,738 MiB. This checks local error
+and decoding correctness only. No end-to-end speed claim follows.
