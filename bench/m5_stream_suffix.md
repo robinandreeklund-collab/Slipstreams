@@ -286,3 +286,18 @@ calchat settings prefix, then fill four by blended calibration score.
 The shared template is known. These are development regressions.
 Check all eight cases with the same limits and require fresh validation
 before extrapolating. No change to the original expert sample.
+
+### Fixed header result
+
+Reject. Eight audits passed, but archive PPL rose 0.9102% (KL .0003090,
+two top-1 changes). Queue chat, plain, sv, ferry, code, tools and routes
+deltas were -0.7152%, +0.1047%, +0.3229%, +0.0076%, -0.1041%, -0.1846%
+and -0.0901%. The repeated labels still rose 1.5886%. At zero-based
+position 9 the archived routes include 67 where current calibration
+includes 419 despite identical input tokens. These are frozen upstream
+differences, not caused by changing expert weights at this layer.
+
+Next development trial includes the first runner-up at every header
+position. In calibration, 67 is rank 11 with gap about 0.00033, and 128
+also enters the mandatory set. The hypothesis was prompted by archive
+analysis, so use fresh data before claiming generalization.
