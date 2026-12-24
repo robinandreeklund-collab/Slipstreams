@@ -1127,3 +1127,19 @@ routed squared errors on the eight calibration prompts alone. Its projected
 ROW2 plus mixed file cost including a 64-byte bitmap is 1,392,283,473
 bytes (15.10% saving). The mask covers 6,848 of 8,430 calibration calls.
 This is a budget estimate before assembly, not a measured model size.
+### Protected layer and CUDA activation-aware packing
+
+Holding 132 calibration-selected experts at original precision improved
+the weights-only policy from 8 to 19 passes over 39 prompts. Of 48,940
+routed calls, 15,897 used 341 distinct compressed experts. Mean KL fell
+to 0.002505 and pooled PPL rose 0.351%. No first answer token changed,
+but twenty per-case PPL failures remain. Aggregate scores hide failures.
+
+The next pack keeps that same mask and uses 843 calibration positions
+to select dictionaries by regularized 32-column Gram loss, refine each
+code by coordinate descent and restore high-impact blocks. The GPU pack
+loop generated and verified all 512 records in 32.98 seconds. All
+3,221,225,472 decoded values matched the intended quantized tensors
+bitwise. The calibration input pass precedes the timed loop. The
+protected panel uses only 380 of these records, with the remaining
+132 served from the original weights.
