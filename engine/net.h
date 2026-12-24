@@ -11,6 +11,7 @@
 #include <mutex>
 #include <random>
 #include "mcp.h"
+#include "text_stop.h"
 #include "vision.h"
 
 // ---------------------------------------------------------------- shared between the two threads
@@ -21,6 +22,7 @@ struct Job {
     Samp sp{1.0f, 1.0f, 0, 0};                               // the API's defaults: temperature 1, no cut; temperature 0 = greedy
     bool warm = false;                                       // the request names a temperature (serve_q4.cu is greedy where it does not)
     bool stream = false, ignore_eos = false, usage = false, chat = false;
+    std::vector<std::string> stop;
     std::vector<int> prefix;                                 // chat hook: the ids the prompt ends with that belong to the reply (the think prefix)
     bool echo = false;                                       // chat hook: the client sends the reasoning of earlier replies back
     JVal tools;                                              // chat hook: the request's tools, whose schemas type the arguments of its calls
@@ -46,6 +48,7 @@ struct Net {
     Shared &sh; Tok &tok; int ctx, vocab = 0; SOCKET ls = INVALID_SOCKET, wake_rx = INVALID_SOCKET;
     // A model with its own chat protocol builds the prompt of a chat request itself (false: err goes back as a 400).
     std::function<bool(const JVal &, Job &, std::string &)> chat_fn;
+    bool text_stop = false;
     std::vector<Conn> conns; long long seq = 0; std::mt19937 rng{std::random_device{}()};
     // The interface the engine ships with, held in memory. A request never names a file: the three paths below map
     // to three fixed names, read once at start, so there is no path from the network to the file system at all and
@@ -120,9 +123,12 @@ struct Net {
     }
     void post_job(Conn &c, int ci, const std::string &body, bool chat) {
         const auto whole = std::chrono::steady_clock::now();
-        JParse jp{body.data(), body.data() + body.size()}; const JVal j = jp.val(); const auto read = std::chrono::steady_clock::now();
+        JParse jp{body.data(), body.data() + body.size()}; jp.strict_stop = text_stop;
+        const JVal j = jp.val(); const auto read = std::chrono::steady_clock::now();
         if (!jp.ok || j.t != JVal::Obj) return fail(c, 400, "Bad Request", "the body is not a JSON object");
         auto job = std::make_shared<Job>(); job->chat = chat; job->conn = ci; job->gen = c.gen;
+        if (text_stop && !TextStop::read(j.get("stop"), job->stop))
+            return fail(c, 400, "Bad Request", "stop must contain at most four nonempty UTF-8 strings of at most 1024 bytes each");
         if (chat && chat_fn) { std::string err; if (!chat_fn(j, *job, err)) return fail(c, 400, "Bad Request", err.c_str()); }
         else if (chat) {
             const JVal *m = j.get("messages");

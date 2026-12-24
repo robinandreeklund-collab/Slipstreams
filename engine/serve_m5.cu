@@ -272,6 +272,7 @@ struct Server5 {
         clk::time_point reset_done, read_done, checks_done;
         std::vector<double> emission_ms;
         std::shared_ptr<Job> job; std::vector<int> ids; clk::time_point t0, t1; int produced = 0, cached_tokens = 0; bool first = true;
+        std::unique_ptr<TextStop> stop;
         Utf8Stream u8; std::string acc[2]; std::vector<ChatM5::Call> calls; int ncall = 0;   // acc: reasoning, content
     };
 
@@ -333,6 +334,26 @@ struct Server5 {
         else { d += "\"delta\":{" + role(r); d += ch == 0 ? "\"reasoning_content\":\"" : "\"content\":\""; jesc(piece, d); d += "\"}"; }
         std::string o; frame(o, head_json(r) + d + finish_json(nullptr) + "}]}"); post(r, std::move(o), false);
     }
+    bool stopped(const Run &r) const { return r.stop && r.stop->matched; }
+
+    void visible(Run &r, const std::string &piece) {
+        if (r.stop) text(r, 1, r.stop->push(piece));
+        else text(r, 1, piece);
+    }
+
+    void stop_boundary(Run &r) {
+        if (r.stop) text(r, 1, r.stop->boundary());
+    }
+
+    void raw_text(Run &r, const std::string &bytes, bool last = false) {
+        std::string piece;
+        if (r.stop) {
+            r.stop->raw += bytes;
+            ChatM5::utf8(r.stop->raw, piece, last);
+        } else r.u8.push(bytes, piece, last);
+        visible(r, piece);
+    }
+
     // A piece of a tool call: its name once, when its arguments begin, then the arguments as the model writes them.
     void call_piece(Run &r, const ChatM5::Stream::Piece &p) {
         const bool named = p.kind == ChatM5::Stream::Name;
@@ -345,9 +366,13 @@ struct Server5 {
     }
     void pieces(Run &r, const std::vector<ChatM5::Stream::Piece> &ps) {
         for (const ChatM5::Stream::Piece &p : ps) {
-            if (p.kind == ChatM5::Stream::Content) text(r, 1, p.text);
-            else if (p.kind == ChatM5::Stream::Reasoning) text(r, 0, p.text);
-            else call_piece(r, p);
+            if (stopped(r)) break;
+            if (p.kind == ChatM5::Stream::Content) visible(r, p.text);
+            else {
+                stop_boundary(r);
+                if (p.kind == ChatM5::Stream::Reasoning) text(r, 0, p.text);
+                else call_piece(r, p);
+            }
         }
     }
     void finish(Run &r, const char *why) {
@@ -356,7 +381,7 @@ struct Server5 {
         // cut off or whose arguments are no JSON object is left out there, and was streamed as the model wrote it.
         std::vector<ChatM5::Call> calls;
         if (r.job->chat) { ChatM5 cq(tok); ChatM5::Reply rep; cq.parse(r.job->prefix, r.ids, rep); calls = rep.calls; }
-        if (!calls.empty() && !strcmp(why, "stop")) why = "tool_calls";
+        if (!calls.empty() && !strcmp(why, "stop") && !stopped(r)) why = "tool_calls";
         std::string o;
         if (r.job->stream) {
             std::string c = ",\"choices\":[{\"index\":0,";
@@ -480,6 +505,7 @@ struct Server5 {
         Turn(Tok &tok, const std::shared_ptr<Job> &job) : cq(tok), st(cq) {
             static const bool trace = getenv("ENGINE_STAMPS") && atoi(getenv("ENGINE_STAMPS"));
             r.job = job; r.t0 = clk::now(); r.stamps = trace;
+            if (!job->stop.empty()) r.stop = std::make_unique<TextStop>(job->stop);
             if (trace) job->taken = r.t0;
             if (job->chat) {
                 std::vector<ChatM5::Stream::Piece> ps;
@@ -502,11 +528,19 @@ struct Server5 {
         ++r.produced; r.ids.push_back(t);
         const bool eos = tok.is_eos(t) && !job->ignore_eos;
         if (!eos) {
-            if (job->chat) { std::vector<ChatM5::Stream::Piece> ps; st.push(t, ps); pieces(r, ps); }
-            else { std::string b, piece; if (!tok.is_special(t)) tok.bytes(t, b); r.u8.push(b, piece); text(r, 1, piece); }
+            if (job->chat) {
+                const int channel = st.state;
+                std::vector<ChatM5::Stream::Piece> ps;
+                st.push(t, ps); pieces(r, ps);
+                if (channel == 0 && st.state != 0) stop_boundary(r);
+            } else {
+                std::string bytes;
+                if (!tok.is_special(t)) tok.bytes(t, bytes);
+                raw_text(r, bytes);
+            }
         }
         send();
-        if (eos) { why = "stop"; return false; }
+        if (eos || stopped(r)) { why = "stop"; return false; }
         // Count actual generated IDs, including special tokens. The speculative
         // engine may already have kept rows that have not yet been emitted.
         if (r.produced >= limit) return false;
@@ -516,8 +550,12 @@ struct Server5 {
     void end_turn(Turn &turn) {
         Run &r = turn.r; auto &job = r.job;
         auto &st = turn.st; auto &why = turn.why;
-        if (job->chat) { std::vector<ChatM5::Stream::Piece> ps; st.end(ps); pieces(r, ps); }
-        else { std::string piece; r.u8.push("", piece, true); text(r, 1, piece); }
+        if (!stopped(r)) {
+            if (job->chat) { std::vector<ChatM5::Stream::Piece> ps; st.end(ps); pieces(r, ps); }
+            else raw_text(r, "", true);
+            stop_boundary(r);
+        }
+        if (stopped(r)) why = "stop";
         if (logit_check) {
             uint64_t hash = 14695981039346656037ull;
             const char *check = getenv("M5_PREFIX_CHECK");
@@ -533,6 +571,7 @@ struct Server5 {
         }
         static const bool trace_limit = getenv("M5_CTX_LIMIT_TRACE") && atoi(getenv("M5_CTX_LIMIT_TRACE")) == 1;
         if (trace_limit) {
+            if (stopped(r)) fprintf(stderr, "[serve] %s: text-stop produced=%d\n", job->id.c_str(), r.produced);
             const bool round = spec && job->images.empty() && !e.sp_rec.empty();
             fprintf(stderr, "[serve] %s: context-limit ctx=%d engine_ctx=%d prompt=%zu max_tokens=%d limit=%d produced=%d next_pos=%zu seen=%d anchor=%d width=%d kept=%d reason=%s\n",
                 job->id.c_str(), ctx, e.ctx, job->prompt.size(), job->max_tokens, m5::context_completion_limit(ctx, job->prompt.size(), job->max_tokens),
@@ -813,6 +852,8 @@ struct Server5 {
                 fprintf(stderr, "[serve] %s: decode-bonus %u\n", job->id.c_str(), bonus);
             }
 #endif
+            // RepeatCache owns the input-only snapshot, captured before spec_write.
+            // Committed decode rows past a text stop never become part of it.
             if (repeat_cache.enabled && job->cancelled) repeat_cache.invalidate();
             if (e.periodic_brake) fprintf(stderr, "[serve] %s: periodic-brake narrow=%lld withheld=%lld recovered=%lld\n",
                 job->id.c_str(), e.period_gate.downshifted, e.period_gate.withheld, e.period_gate.recovered);
@@ -1326,6 +1367,8 @@ int main(int argc, char **argv) {
         sv.e.use_write(); return 0;
     }
     static Net net(sv.sh, sv.tok, sv.ctx); net.vocab = m5::nV;
+    net.text_stop = true;
+    fprintf(stderr, "m5: HTTP visible-text stop enabled\n");
     net.chat_fn = [](const JVal &j, Job &job, std::string &err) {
         const JVal *m = j.get("messages");
         if (!m || m->t != JVal::Arr || m->a.empty()) { err = "messages must be a non-empty array"; return false; }
