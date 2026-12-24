@@ -903,3 +903,9 @@ both runs. The trajectories first diverged at the third prediction.
 The reference reached EOS after 93 steps, the hybrid after 84, with
 17 compressed experts active. Different sequence lengths do not
 establish a throughput improvement.
+
+The German simulated tool-selection case produced the exact status
+request for booking 409 on both paths. No tool was executed. Four
+compressed experts were active. The first difference was at index 98
+and the reference and sweep runs finished in 111 and 112 greedy steps.
+The visible JSON tokens matched exactly.
