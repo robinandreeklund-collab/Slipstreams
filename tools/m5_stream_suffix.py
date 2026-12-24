@@ -2,6 +2,7 @@
 This is a CPU reference test, independent of the production server.
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -37,22 +38,32 @@ def prepare(model, directory, tokens):
     return data
 
 
-def candidates(store, expert):
-    yield "original", store.expert(PRE, expert)
+def candidates(model, expert, calibration, records):
+    store = model.s
+    original = store.expert(PRE, expert)
+    yield "original", original
+    importance = None
+    if calibration is not None:
+        # Project every calibration input through this expert, including those
+        # not routed to it. This supplies a common prior for sparse experts.
+        hidden = ref.mxfp8_dynamic(model.relu2(calibration @ original[0].T))
+        importance = [x.square().mean(0).numpy() for x in (calibration, hidden)]
     prefix = f"{PRE}.experts.{expert}."
     def parts(suffix):
         return [store.raw(prefix+f"w{i}.weight"+suffix)[0] for i in (1, 2)]
     packed = np.concatenate([r.reshape(-1, 16) for r in parts("")])
     scales = np.concatenate([r.ravel() for r in parts("_scale")])
-    for name, blob in codec.encode(packed, scales, 67, expert):
-        if name in FORMATS:
+    for name, blob in codec.encode(packed, scales, 67, expert, importance):
+        if name in ("adaptive", "activation") and calibration is not None:
+            records.setdefault(expert, {})[name] = dict(bytes=len(blob), sha256=hashlib.sha256(blob).hexdigest())
+        if name in FORMATS or name == "activation":
             yield name, codec.decode(blob, 67, expert)
 
 
-def aggregate(model, data, selected):
+def aggregate(model, data, selected, calibration, records, formats):
     # Compute each expert once per original forward call, preserving the
     # original matmul shapes, FP32 accumulation order and per-step activations.
-    sums = {name: [torch.zeros_like(s[2]) for s in data] for name in FORMATS}
+    sums = {name: [torch.zeros_like(s[2]) for s in data] for name in formats}
     visits = {}
     for i, (_, ids, z, w) in enumerate(data):
         for e in ids.unique().tolist():
@@ -60,13 +71,13 @@ def aggregate(model, data, selected):
             visits.setdefault(e, []).append((i, rows, z[rows], w[rows, rank, None]))
     for e in sorted(visits):
         if e in selected:
-            variants = candidates(model.s, e)
+            variants = candidates(model, e, calibration, records)
         else:
             variants = [("shared", model.s.expert(PRE, e))]
         for name, weights in variants:
             for i, rows, x, w in visits[e]:
                 v = codec.forward(model, x, weights) * w
-                for dest in FORMATS if name == "shared" else (name,):
+                for dest in formats if name == "shared" else (name,):
                     sums[dest][i][rows] += v
     return sums
 
@@ -122,7 +133,7 @@ def metrics(a, b, targets, mask):
     return result
 
 
-def run(base, prompts, n, dump=None):
+def run(base, prompts, n, dump=None, calibration_dir=None):
     torch.set_num_threads(2)
     root = base/"mistral5-ref-out"
     release = base/"mistral5-nano-release"
@@ -130,13 +141,14 @@ def run(base, prompts, n, dump=None):
     selected = np.argsort(-np.bincount(control_ids.ravel(), minlength=512), kind="stable")[:n]
     model = ref.Model(ref.Store(release), json.loads((release/"params.json").read_bytes()), keep_weights=True)
     lines = (base/"mistral5-nano-packed/fixed-prompts.txt").read_text().splitlines()
-    data, prompt_targets, subsets = [], [], []
+    data, prompt_targets, subsets, eval_tokens = [], [], [], []
     if dump is not None:
         prompts = [0]
     for i in prompts:
         folder = dump if dump is not None else root/f"f{i}"
         text = (folder/"ids.txt").read_text() if dump is not None else lines[i-1]
         tokens = np.array(list(map(int, text.split(","))), np.int64)
+        eval_tokens.append(tokens)
         steps = prepare(model, folder, tokens)
         data.extend(steps)
         prompt_targets.extend([*tokens[1:], *([-1]*len(steps))])
@@ -145,9 +157,20 @@ def run(base, prompts, n, dump=None):
     hits = np.isin(ids.numpy(),selected)
     targets = torch.tensor(prompt_targets)
     print("prepared", len(ids), "positions", int(hits.sum()), "hits", flush=True)
-    sums = aggregate(model, data, set(selected))
+    formats = FORMATS
+    calibration, records = None, {}
+    if calibration_dir is not None:
+        if dump is not None and dump.resolve() == calibration_dir.resolve():
+            raise ValueError("calibration and evaluation overlap")
+        cal_tokens = np.array(list(map(int, (calibration_dir/"ids.txt").read_text().split(","))), np.int64)
+        if any(np.array_equal(cal_tokens, seq) for seq in eval_tokens):
+            raise ValueError("duplicate calibration text")
+        cal_step, = prepare(model, calibration_dir, cal_tokens)
+        calibration = cal_step[2]
+        formats = FORMATS + ("activation",)
+    sums = aggregate(model, data, set(selected), calibration, records, formats)
     states = []
-    for name in FORMATS:
+    for name in formats:
         states.append(suffix(model, data, sums[name]))
         print("replayed", name, flush=True)
     if not torch.equal(states[0], states[1]):
@@ -180,10 +203,15 @@ def run(base, prompts, n, dump=None):
                   current_tail_vs_archived=metrics(replay,recorded,None,masks["all"]))
     print("control", counts,flush=True)
     results = {}
-    for name, b in zip(FORMATS[1:], others, strict=True):
+    for name, b in zip(formats[1:], others, strict=True):
         results[name] = {k:metrics(a,b,targets if k=="prompt_next" else None,mask)
                          for k,mask in masks.items() if mask.any()}
         print(name,results[name]["all"], flush=True)
+    if calibration is not None:
+        if not records or any(r["adaptive"]["bytes"] != r["activation"]["bytes"] for r in records.values()):
+            raise ValueError("unequal record sizes")
+        counts["calibration_ids_sha256"] = hashlib.sha256(cal_tokens.astype("<i8").tobytes()).hexdigest()
+        counts["records"] = records
     return dict(control=counts, results=results)
 
 
@@ -191,10 +219,11 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--base", type=Path, default=Path.home()/".cache/inferensmotor")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--calibration", type=Path)
     ap.add_argument("--dump", type=Path, help="Fresh single-sequence reference directory with ids.txt")
     ap.add_argument("--prompts", type=int, nargs="+", choices=range(1,5), default=[1,2,3,4])
     ap.add_argument("--experts", type=int, choices=range(1,513), default=32, metavar="N")
     args = ap.parse_args()
     with torch.inference_mode():
-        report = run(args.base, args.prompts, args.experts, args.dump)
+        report = run(args.base, args.prompts, args.experts, args.dump, args.calibration)
     args.out.write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")

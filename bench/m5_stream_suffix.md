@@ -112,3 +112,23 @@ Six changed top choices in the tool transcript motivate structural
 checks before any deployment. No generated calls were executed. Keep
 the Swedish and archived failures visible and evaluate each fixture
 separately. The calibration fixture is separate from all scored texts.
+
+## Activation-weighted candidate
+
+Use --calibration .stream-lab/calibration to add a paired experiment.
+Encode m5_stream_calibration.txt as above and produce its own reference
+dump. The calibration input must differ from each scored sequence.
+The added candidate changes which blocks keep the original four bits.
+It preserves the adaptive dictionaries, compression ratio and record
+layout. Rank each block by squared weight error times the empirical
+second moment of each input channel, normalized to mean one within
+each matrix and blended with a 25% uniform prior. W1 uses the projected
+calibration inputs. W2 uses those inputs after the original expert's
+first product, activation and MXFP8 rounding. Every selected expert sees
+every calibration position to avoid unreliable estimates for rare routes.
+
+Check original and lossless equality, identical byte counts and stable
+per-expert hashes across sequences. Compare all four documents or sets
+separately. Do not waive the 0.5% perplexity or 0.01 mean KL gate for
+a regression on a single fixture. Further held-out sequences are needed
+for model-wide conclusions.

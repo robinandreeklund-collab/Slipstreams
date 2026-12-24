@@ -76,7 +76,22 @@ def record(f, e, mode, compressed, payload):
     return HEADER.pack(b"MSP1", f, e, mode, len(compressed), len(body), zlib.crc32(body)) + body
 
 
-def encode(packed, scales, f, e):
+def weighted_loss(residual, scales, importance):
+    """Diagonal activation second moment, normalized independently per matrix."""
+    if len(importance) != 2:
+        raise ValueError("two input profiles required")
+    parts = []
+    for err, profile, (rows, cols) in zip(np.split(residual, 2), importance, SHAPES):
+        v = np.asarray(profile, dtype=np.float32)
+        if v.shape != (cols,) or not np.isfinite(v).all() or v.min() < 0 or v.mean() <= 0:
+            raise ValueError("invalid input importance")
+        # A quarter uniform prior avoids abandoning unseen channels.
+        weights = .25 + .75 * (v / v.mean())
+        parts.append(((err.reshape(rows, cols)**2) * weights).reshape(-1, 32).sum(1))
+    return np.ldexp(np.concatenate(parts), 2 * (scales.astype(np.int32) - 127))
+
+
+def encode(packed, scales, f, e, importance=None):
     codes = nibbles(packed)
     q = MAP[codes]
     diff = ref.E2M1[codes] - BOOK[q]
@@ -99,7 +114,11 @@ def encode(packed, scales, f, e):
     residual = ref.E2M1[codes] - books[selectors[:, None], q].astype(np.float32)
     loss = np.ldexp((residual**2).sum(1), 2 * (scales.astype(np.int32) - 127))
     order = np.argsort(loss, kind="stable")
-    for name, fraction in (("adaptive", .75), ("adaptive-all", 1)):
+    variants = [("adaptive", .75, order), ("adaptive-all", 1, order)]
+    if importance is not None:
+        score = weighted_loss(residual, scales, importance)
+        variants.append(("activation", .75, np.argsort(score, kind="stable")))
+    for name, fraction, order in variants:
         mask = np.zeros(len(scales), bool)
         mask[order[:int(fraction * len(scales))]] = True
         sel = selectors[mask]

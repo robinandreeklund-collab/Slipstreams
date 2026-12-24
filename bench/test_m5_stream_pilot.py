@@ -18,6 +18,20 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(blob[:3], bytes.fromhex("88c6fa"))
         np.testing.assert_array_equal(q, pilot.unpack3(blob))
 
+    def test_weighted_loss(self):
+        residual = np.ones((pilot.N//32, 32), np.float32)
+        scale = np.full(len(residual), 127, np.uint8)
+        profile = [np.ones(cols, np.float32) for _, cols in pilot.SHAPES]
+        np.testing.assert_array_equal(pilot.weighted_loss(residual, scale, profile), 32)
+        profile[0][:32] *= 3
+        score = pilot.weighted_loss(residual, scale, profile)
+        self.assertGreater(score[0], score[1])
+        self.assertEqual(score[0], score[24])
+        self.assertEqual(score[len(score)//2], 32)
+        profile[0][0] = np.nan
+        with self.assertRaises(ValueError):
+            pilot.weighted_loss(residual, scale, profile)
+
     def test_records(self):
         rng = np.random.default_rng(99)
         packed = rng.integers(0, 256, (pilot.N//32, 16), dtype=np.uint8)
@@ -25,6 +39,10 @@ class PilotTests(unittest.TestCase):
         reference = pilot.ref.E2M1[pilot.nibbles(packed)]
         reference = np.ldexp(reference, scales.astype(np.int32)[:, None] - 127)
         results = dict(pilot.encode(packed, scales, 6, 42))
+        uniform = [np.ones(cols, np.float32) for _, cols in pilot.SHAPES]
+        weighted = dict(pilot.encode(packed, scales, 6, 42, uniform))
+        self.assertEqual(weighted.pop("activation"), results["adaptive"])
+        self.assertEqual(weighted, results)
         for name, blob in results.items():
             w1, w2 = pilot.decode(blob, 6, 42)
             self.assertEqual((tuple(w1.shape), tuple(w2.shape)), pilot.SHAPES)
