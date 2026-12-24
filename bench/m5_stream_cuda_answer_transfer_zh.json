@@ -1,0 +1,25 @@
+{
+  "task": "transfer_zh",
+  "input_sha256": "f326cb6577bfb24ee358100c48cefc13df3d5aa7a0975785d22f2e6e105bf4de",
+  "manifest_sha256": "9b1284f3a5defa9954bcc06ade5ecb7cb7026df0621653f2fc72a363238d7070",
+  "reference_steps": 66,
+  "mixed_steps": 54,
+  "reference_eos": true,
+  "mixed_eos": true,
+  "first_difference": 4,
+  "active": [
+    44,
+    76,
+    318,
+    420,
+    438,
+    460
+  ],
+  "visible_equal": true,
+  "reference_correct": true,
+  "mixed_correct": true,
+  "device": "NVIDIA GeForce RTX 5090",
+  "seconds": 317.9059999999881,
+  "peak_allocated": 3846906368,
+  "target_sha256": "de6b9d5b9a7c9e99a9421d284164b52c8a53000380d39e9e52117f4c3da4caf9"
+}
