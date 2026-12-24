@@ -1220,3 +1220,12 @@ top ten, while still using the perturbed gate scores for weighting, cut
 mean KL from 0.003091 to 0.002784 (9.93%). Passes fell from 29 to 28.
 This oracle is diagnostic, not deployable. Prioritize reconstruction
 across weight blocks at constant bytes over a router-only workaround.
+
+### English control and cross-block reconstruction
+
+The separate 384-step replay completed at step 203 for both the unmodified
+and protected layer-67 variants, correct with identical token trajectories.
+The original 192-step result remains incomplete. Cross-block discrete
+refinement preserved the exact 380-expert payload and improved calchat
+routed squared error 19.59 to 15.62, but increased calibration error from
+3222.76 to 3237.56. Rejected before evaluation.

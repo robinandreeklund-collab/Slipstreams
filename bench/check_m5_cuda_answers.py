@@ -56,7 +56,7 @@ def predict(model, hybrid, tail, head):
     return int(logits.argmax()),routes
 
 
-def run(key, store, head, gain=None, panel_tag="panel"):
+def run(key, store, head, gain=None, panel_tag="panel",limit=192):
     transfer = key.startswith("transfer_")
     if transfer:
         ids,digest = gpu.fixture(key)
@@ -84,7 +84,7 @@ def run(key, store, head, gain=None, panel_tag="panel"):
     a,b = [],[]
     ta,tb = [{},{}],[{},{}]
     first = None
-    for step in range(192):
+    for step in range(limit):
         gpu.check()
         shared = candidate is reference
         if not a or a[-1]!=2:
