@@ -132,3 +132,20 @@ per-expert hashes across sequences. Compare all four documents or sets
 separately. Do not waive the 0.5% perplexity or 0.01 mean KL gate for
 a regression on a single fixture. Further held-out sequences are needed
 for model-wide conclusions.
+
+## Activation result
+
+All earlier controls and candidate metrics reproduced exactly. The 26
+distinct experts reached by any of the four sets had consistent encoded
+hashes across repeats. Activation and Adaptive used the same byte count
+per expert. Verify with python bench/check_m5_activation.py.
+
+| Sequence | Labels | Activation PPL change | KL | Top choice changes |
+|---|---:|---:|---:|---:|
+| Swedish | 379 | +0.5168% | 0.002035 | 9 |
+| Code | 273 | -0.0837% | 0.000094 | 1 |
+| Tool messages | 220 | -0.3207% | 0.000609 | 5 |
+| Archive | 81 | +0.8338% | 0.000365 | 0 |
+
+Reject promotion. The Swedish and archive deltas remain above 0.5%.
+The Swedish difference from the threshold is small for a single text.
