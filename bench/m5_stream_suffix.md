@@ -399,3 +399,18 @@ unchanged throughout. Prompt PPL deltas in percent and mean KL below.
 
 German and French exceed the prompt PPL limit. Improving calibration
 error alone does not establish quality. Keep all existing gates.
+
+### Per-expert restoration budget
+
+Test a discrete allocation with 0, 1, 2, 4, 8 or 16 units per expert,
+each 11,776 blocks. Dynamic programming spends exactly 24 units at
+87,100,943 bytes. The objective uses only the first calibration trace
+and the existing frequency prior. The uniform control reproduced all
+24 payload hashes and both combined squared errors exactly.
+
+The proxy fell from 6.5662 to 5.3367. Experts 438 and 40 took 16 of 24
+units together. Routed squared error fell from 881.793 to 665.187 on the
+fitted trace, but rose from 12.307 to 12.765 on calchat, which was
+excluded from this allocation objective. Reject this allocation before
+language replay. Changing precision based on one trace alone looks
+fragile. Calchat was previously used for expert selection.

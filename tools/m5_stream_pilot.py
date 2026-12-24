@@ -91,7 +91,7 @@ def weighted_loss(residual, scales, importance):
     return np.ldexp(np.concatenate(parts), 2 * (scales.astype(np.int32) - 127))
 
 
-def encode(packed, scales, f, e, importance=None, *, repair=False):
+def encode(packed, scales, f, e, importance=None, *, repair=False, restore_units=()):
     codes = nibbles(packed)
     q = MAP[codes]
     diff = ref.E2M1[codes] - BOOK[q]
@@ -124,6 +124,12 @@ def encode(packed, scales, f, e, importance=None, *, repair=False):
         fraction = (len(scales)-11776)/len(scales)
         variants.extend([("restore", fraction, order),
                          ("restore-weighted", fraction, np.argsort(score, kind="stable"))])
+    if restore_units:
+        if importance is None or any(k not in (0,1,2,4,8,16) for k in restore_units):
+            raise ValueError("invalid restoration grid")
+        ranked = np.argsort(score, kind="stable")
+        for k in restore_units:
+            variants.append((f"units-{k}", (len(scales)-11776*k)/len(scales), ranked))
     for name, fraction, order in variants:
         mask = np.zeros(len(scales), bool)
         mask[order[:int(fraction * len(scales))]] = True

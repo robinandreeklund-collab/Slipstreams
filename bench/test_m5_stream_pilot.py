@@ -8,9 +8,19 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import m5_stream_pilot as pilot
+from m5_stream_allocate import allocate
 
 
 class PilotTests(unittest.TestCase):
+    def test_allocation(self):
+        curves = [{0:9,1:7,2:0},{0:5,1:1,2:0}]
+        self.assertEqual(allocate(curves,2),(5,(2,0)))
+        self.assertEqual(allocate(curves,3),(1,(2,1)))
+        with self.assertRaises(ValueError):
+            allocate(curves,5)
+        with self.assertRaises(ValueError):
+            allocate([{0:float("nan")}],0)
+
     def test_bits(self):
         q = np.tile(np.arange(8, dtype=np.uint8), 4).reshape(1, 32)
         blob = pilot.pack3(q)
