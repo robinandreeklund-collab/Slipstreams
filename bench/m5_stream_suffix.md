@@ -1040,3 +1040,15 @@ SSE 3.11% but increased calchat SSE 0.82%. It did not enter prompt replay.
 A separate longer English reference run verified the expected answer at
 203 steps. Mixed had answered correctly at 189. The original 192-step
 result is unchanged. Token equality cannot be inferred from separate scores.
+
+### W2 column-group calibration
+
+Fit one signed byte per group of eight adjacent W2 input columns, with a
+fixed scale of 1/1024 around unity. Estimate each contribution by projecting
+the full mixed residual onto that group's output, regularized by one quarter
+of the mean group energy. The training trace supplies the coefficients.
+The separate chat calibration trace is a selection gate. Both mixed control
+SSEs exactly replicated the previous run. Group gains reduced routed SSE
+by 7.05% and 6.55% respectively, costing 12,288 additional bytes across
+24 experts (87,113,231 bytes total). This does not establish a prompt or
+generation improvement. The eight confirmation tasks remain sealed.

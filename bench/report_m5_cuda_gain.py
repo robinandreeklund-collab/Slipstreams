@@ -7,6 +7,14 @@ import re
 from check_m5_mixed import load
 
 
+def width(row):
+    if "layout" not in row:
+        return 768
+    if row["layout"]=="w2_column_groups8":
+        return 512
+    raise ValueError("unknown gain layout")
+
+
 def audit(row, manifest):
     digest = hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()
     if row["manifest_sha256"]!=digest or digest!=load("cuda_direct")["manifest_sha256"]:
@@ -14,7 +22,7 @@ def audit(row, manifest):
     order = sorted(map(int,manifest["records"]))
     if row["order"]!=order or len(order)!=24 or row["scale"]!=1024:
         raise ValueError("gain layout")
-    size = manifest["payload"]["mixed"]+len(order)*768
+    size = manifest["payload"]["mixed"]+len(order)*width(row)
     if row["payload_bytes"]!=size or size>32*3203072*.85:
         raise ValueError("gain budget")
     if set(row["errors"])!={"calibration","calchat"}:
@@ -33,13 +41,18 @@ def audit(row, manifest):
 
 def read(row):
     blob = Path(".stream-lab",row["gain_sha256"]+".gain").read_bytes()
-    if len(blob)!=24*768 or hashlib.sha256(blob).hexdigest()!=row["gain_sha256"]:
+    if len(blob)!=24*width(row) or hashlib.sha256(blob).hexdigest()!=row["gain_sha256"]:
         raise ValueError("gain cache drift")
     return blob
 
 
 if __name__=="__main__":
-    row = load("cuda_gain")
+    import sys
+    row = load("cuda_groupgain" if sys.argv[1:]==["groups"] else "cuda_gain")
+    if width(row)==512:
+        baseline = load("cuda_gain")["errors"]
+        if any(row["errors"][k]["mixed"]!=v["mixed"] for k,v in baseline.items()):
+            raise ValueError("baseline changed")
     print(audit(row,load("mixed_calibration")))
     if row["passed"]:
         read(row)

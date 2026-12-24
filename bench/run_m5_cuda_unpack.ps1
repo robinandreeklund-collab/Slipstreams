@@ -1,4 +1,4 @@
-param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend')][string]$Mode='unpack',[string[]]$Cases=@())
+param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel')][string]$Mode='unpack',[string[]]$Cases=@())
 $ErrorActionPreference='Stop'
 $bash='C:/Program Files/Git/bin/bash.exe'
 $lock='../slipstream-handoff/engine/tools/gpu-lock.sh'
@@ -9,8 +9,8 @@ if(Get-Process nvcc,cl,serve-q4,serve-m5,serve -ErrorAction SilentlyContinue){th
 $minutes=[Math]::Max(1,$Cases.Count)
 if($Mode -eq 'answers'){$minutes*=10}
 if($Mode -eq 'ablate'){$minutes=6}
-if($Mode -eq 'gain'){$minutes=3}
-if($Mode -eq 'gainpanel'){$minutes=39}
+if($Mode -in 'gain','groupgain'){$minutes=3}
+if($Mode -in 'gainpanel','groupgainpanel'){$minutes=39}
 if($Mode -eq 'extend'){$minutes=30}
 & $bash $lock take $id "M5 CUDA $Mode correctness, up to $minutes min estimated"
 if($LASTEXITCODE){throw 'GPU lock'}
@@ -20,6 +20,8 @@ try {
     $env:CUDA_VISIBLE_DEVICES='0'
     $scriptName=$Mode
     $extra=@()
+    if($Mode -eq 'groupgainpanel'){$scriptName='gainpanel';$extra=@('groups')}
+    if($Mode -eq 'groupgain'){$scriptName='gain';$extra=@('groups')}
     if($Mode -in 'panel','answers'){
         if(!$Cases.Count -or ($Cases | Where-Object {$_ -notmatch '^[a-z_]+$'})){throw 'invalid panel'}
         $extra=$Cases

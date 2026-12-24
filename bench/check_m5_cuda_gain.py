@@ -42,7 +42,23 @@ def fit(y, target):
     return (1024*delta).round().clamp(-127,127).to(torch.int8)
 
 
-def run():
+def grouped(model, z, mixed, target):
+    # Project residuals onto the contribution from each group of eight W2 columns.
+    # Compute group energies via two tiny Gram matrices instead of materializing
+    # a [tokens, groups, output] tensor.
+    h = ref.mxfp8_dynamic(model.relu2(z @ mixed[0].T)).double()
+    w = mixed[1].double()
+    residual = target.double() - h @ w.T
+    numer = ((residual @ w)*h).sum(0).reshape(-1,8).sum(1)
+    def gram(x):
+        blocks = x.reshape(len(x),-1,8).transpose(0,1)
+        return blocks.transpose(1,2) @ blocks
+    energy = (gram(h)*gram(w)).sum((1,2))
+    denom = energy + energy.mean()*.25
+    return (1024*numer/denom.clamp_min(1e-20)).round().clamp(-127,127).to(torch.int8)
+
+
+def run(groups=False):
     manifest = gpu.load("mixed_calibration")
     plan = gpu.load("reserve_plan")
     digest = hashlib.sha256(json.dumps(manifest,sort_keys=True).encode()).hexdigest()
@@ -61,9 +77,11 @@ def run():
         store.hybrid = True
         mixed = store.expert(replay.PRE,e)
         model,z,_,_ = traces["calibration"]
-        q = fit(codec.forward(model,z,mixed),codec.forward(model,z,original))
+        target = codec.forward(model,z,original)
+        q = grouped(model,z,mixed,target) if groups else fit(codec.forward(model,z,mixed),target)
         codes.append(q)
-        gain = (mixed[0],mixed[1]*(1+q.float()[:,None]/1024))
+        factors = q.float().repeat_interleave(8)[None,:] if groups else q.float()[:,None]
+        gain = (mixed[0],mixed[1]*(1+factors/1024))
         for key,(model,z,routes,weights) in traces.items():
             ix,slot = torch.where(routes==e)
             if not len(ix):
@@ -72,12 +90,16 @@ def run():
             for name,w in (("mixed",mixed),("gain",gain)):
                 errors[key][name][ix] += (codec.forward(model,z[ix],w)-base)*weights[ix,slot,None]
     packed = torch.stack(codes)
-    if packed.shape!=(24,768) or store.used!=set(order):
+    if packed.shape!=(24,512 if groups else 768) or store.used!=set(order):
         raise ValueError("missing expert")
     size = manifest["payload"]["mixed"]+packed.numel()
     if size>32*codec.ROW2*.85:
         raise ValueError("byte budget")
     stats = {k:{m:float(v.double().square().sum()) for m,v in group.items()} for k,group in errors.items()}
+    if groups:
+        old = gpu.load("cuda_gain")
+        if any(stats[k]["mixed"]!=old["errors"][k]["mixed"] for k in stats):
+            raise ValueError("CUDA matched baseline drift")
     passed = all(row["gain"]<row["mixed"] for row in stats.values())
     blob = packed.cpu().numpy().tobytes()
     sha = hashlib.sha256(blob).hexdigest()
@@ -99,8 +121,12 @@ if __name__=="__main__":
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
-        result = run()
+        groups = sys.argv[2:]==["groups"]
+        result = run(groups)
+        if groups:
+            result["layout"] = "w2_column_groups8"
     print(result["errors"],result["passed"],flush=True)
-    with Path("bench/m5_stream_cuda_gain.json").open("x") as f:
+    name = "groupgain" if groups else "gain"
+    with Path(f"bench/m5_stream_cuda_{name}.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")
