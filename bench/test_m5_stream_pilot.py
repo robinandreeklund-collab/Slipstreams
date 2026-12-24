@@ -40,7 +40,16 @@ class PilotTests(unittest.TestCase):
         reference = np.ldexp(reference, scales.astype(np.int32)[:, None] - 127)
         results = dict(pilot.encode(packed, scales, 6, 42))
         uniform = [np.ones(cols, np.float32) for _, cols in pilot.SHAPES]
-        weighted = dict(pilot.encode(packed, scales, 6, 42, uniform))
+        weighted = dict(pilot.encode(packed, scales, 6, 42, uniform, repair=True))
+        restored = weighted.pop("restore")
+        self.assertEqual(restored, weighted.pop("restore-weighted"))
+        self.assertEqual(len(restored)-len(results["adaptive-all"]), 41216)
+        def blocks(blob):
+            return np.concatenate([w.numpy().reshape(-1,32) for w in pilot.decode(blob,6,42)])
+        narrow = blocks(results["adaptive-all"])
+        order = np.argsort(((reference-narrow)**2).sum(1),kind="stable")
+        narrow[order[-11776:]] = reference[order[-11776:]]
+        np.testing.assert_array_equal(blocks(restored),narrow)
         self.assertEqual(weighted.pop("activation"), results["adaptive"])
         self.assertEqual(weighted, results)
         for name, blob in results.items():

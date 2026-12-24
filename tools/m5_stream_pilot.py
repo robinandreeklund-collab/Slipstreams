@@ -91,7 +91,7 @@ def weighted_loss(residual, scales, importance):
     return np.ldexp(np.concatenate(parts), 2 * (scales.astype(np.int32) - 127))
 
 
-def encode(packed, scales, f, e, importance=None):
+def encode(packed, scales, f, e, importance=None, *, repair=False):
     codes = nibbles(packed)
     q = MAP[codes]
     diff = ref.E2M1[codes] - BOOK[q]
@@ -118,6 +118,12 @@ def encode(packed, scales, f, e, importance=None):
     if importance is not None:
         score = weighted_loss(residual, scales, importance)
         variants.append(("activation", .75, np.argsort(score, kind="stable")))
+    if repair:
+        if importance is None:
+            raise ValueError("repair comparison requires calibration")
+        fraction = (len(scales)-11776)/len(scales)
+        variants.extend([("restore", fraction, order),
+                         ("restore-weighted", fraction, np.argsort(score, kind="stable"))])
     for name, fraction, order in variants:
         mask = np.zeros(len(scales), bool)
         mask[order[:int(fraction * len(scales))]] = True

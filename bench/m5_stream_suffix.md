@@ -367,3 +367,21 @@ split. In French, positions routing to a compressed expert contributed
 (2.290 absolute) across 27 and +0.101 (1.184 absolute) across 42.
 The peak positive change was exposed in both. This is association,
 not attribution. Earlier perturbations can propagate through the tail.
+
+### Fixed-byte restoration calibration
+
+Keep reserve expert selection fixed. Restore 11,776 of 196,608 blocks
+per compressed expert to original precision. The existing bitmap handles
+this without an extra index. Added bytes = 24 x 41,216 = 989,184.
+Both candidates total 87,100,943 bytes (15.02% saved on the sample).
+Rank by scaled squared error or by that error weighted using activation
+second moments from calibration only. Compare the sum of squared errors
+of the combined routed contributions before final rounding and RMS norm.
+
+| Corpus | Reserve | Restore | Activation-weighted restore |
+|---|---:|---:|---:|
+| calibration | 1088.011 | 950.144 | 881.793 |
+| calchat | 19.170 | 13.065 | 12.307 |
+
+Freeze restore-weighted for replay. Both inputs previously informed
+expert protection. These are calibration results, not quality evidence.
