@@ -536,3 +536,9 @@ body labels. Keep the individual gates and track coverage separately.
 The Spanish free run also reached the correct 235 in both trajectories,
 with 48 identical steps through EOS and 12 distinct compressed experts
 in the hybrid. This does not resolve its +0.5377% prompt PPL failure.
+
+The two calibration traces routed to 23 of the 24 compressed experts.
+All 293 compressed calls at fare body predictor positions hit experts
+seen in calibration. The only missing expert (106) never contributed
+at those positions, including in the failed French and Spanish cases.
+This checks expert identity coverage only, not activation similarity.
