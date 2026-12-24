@@ -756,3 +756,11 @@ including mock tool selection. The separate Swedish narrative exceeds
 the PPL gate (+0.6275%). Ferry changes its next token despite a small
 PPL delta (-0.0039%). Do not pool these with the earlier language
 screens or promote the format from the multilingual outcome alone.
+
+### Full sweep trace controls
+
+Run bench/check_m5_moments_answer.py KEY --tag sweep with the tokenizer.
+All three old moments summaries were reproduced. Sweep preserves the
+correct 20-step Python answer and 53-step simulated tool selection
+through EOS. The Swedish sample first differs at zero-based index 39,
+so it requires an independent run. No model output is executed.

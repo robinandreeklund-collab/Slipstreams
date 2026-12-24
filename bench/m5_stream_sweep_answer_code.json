@@ -1,0 +1,11 @@
+{
+  "first_difference": null,
+  "equal_through_eos": true,
+  "reference_steps": 20,
+  "reference_correct": true,
+  "verified_correct": true,
+  "input_sha256": "46821cc4755d3fecc221b6448bb021f62e75e2b63adaae8043a45a07a401a6f5",
+  "manifest_sha256": "7ba0e6d0cc87f5f1da9fdba9881710f503f596016ba2580cec1c08f64e1b5f22",
+  "exposed_steps": 5,
+  "compressed_calls": 9
+}
