@@ -491,3 +491,13 @@ scale coding would take about 97,260,691 bytes (5.11% saved) before
 tables, headers and alignment. The 15% threshold is 87,123,558 bytes.
 Neither approach meets it. This estimate applies only to the tested
 histogram model. Other dependencies could change the result.
+
+### Free-running Swedish answer
+
+tools/m5_stream_free.py uses the same reserve manifest and checks the
+actual compressed record digests. The CPU hybrid followed its own tokens
+from the start. It reproduced the predicted first divergence at step 40
+and terminated at 52 steps, versus 51 for the original. Eleven compressed
+experts were active. The visible token sequence exactly matched the
+verified reference answer 235. This resolves the output on this example,
+while the strict all-token identity check still fails.
