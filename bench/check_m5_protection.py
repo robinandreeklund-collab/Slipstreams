@@ -16,7 +16,11 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
     if c["selected"] != plan["selected"] or len(set(c["selected"])) != 32:
         raise ValueError("expert selection")
     hold = key in json.loads((folder/"m5_stream_holdout.json").read_bytes())
-    paired = json.loads((folder/"m5_stream_fare_ids.json").read_bytes())
+    paired = {}
+    for suite in ("fare","dispatch"):
+        paired.update(json.loads((folder/f"m5_stream_{suite}_ids.json").read_bytes()))
+    if len(paired) != 16 or len(set(paired.values())) != 16:
+        raise ValueError("paired prompt overlap")
     if not hold and key not in paired and tag in {"blend", "header", "reserve"}:
         old = json.loads((folder/f"m5_stream_protected_{key}.json").read_bytes())
         for name in ("frequency","adaptive-all","lossless"):
@@ -84,6 +88,11 @@ def audit(key, folder, dumps, archive, plan, tag="protected"):
             body = report["labels"][policy]["body"]
             if body["n"] != len(tokens)-len(plan["header"]["tokens"])-1 or row["generation"]["n"] != 1:
                 raise ValueError("paired label coverage")
+            wrapper = report["labels"][policy]["wrapper"]
+            net = sum(r["n"]*r["delta_nll"] for r in (body,wrapper))
+            if body["n"]+wrapper["n"] != v["n"] or not math.isclose(
+                    net, v["n"]*(v["nll_b"]-v["nll_a"]), abs_tol=1e-9):
+                raise ValueError("paired NLL mismatch")
             same = row["generation"]["changes"] == 0
             print(key,policy,"first token",same,"body PPL delta %",round(body["ppl_pct"],4))
             gate = gate and same
