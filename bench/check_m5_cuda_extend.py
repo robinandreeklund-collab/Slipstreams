@@ -11,10 +11,10 @@ from check_m5_cuda_answers import advance, predict, score
 from report_m5_cuda_answers import report
 
 
-class CachedStore(gpu.Store):
+class DenseCache:
     """Cache only invariant dense tensors, never switched expert weights."""
-    def __init__(self, manifest):
-        super().__init__(manifest)
+    def __init__(self, *args):
+        super().__init__(*args)
         self.fixed = {}
         self.size = 0
 
@@ -27,6 +27,10 @@ class CachedStore(gpu.Store):
             self.fixed[prefix] = w
             self.size += size
         return w
+
+
+class CachedStore(DenseCache,gpu.Store):
+    pass
 
 
 def rerun(key,side,prior,store,head):

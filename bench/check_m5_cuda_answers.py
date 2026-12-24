@@ -56,11 +56,16 @@ def predict(model, hybrid, tail, head):
     return int(logits.argmax()),routes
 
 
-def run(key, store, head):
+def run(key, store, head, gain=None):
     transfer = key.startswith("transfer_")
     if transfer:
         ids,digest = gpu.fixture(key)
-        panel = gpu.load("cuda_panel_"+key)
+        if gain is None:
+            panel = gpu.load("cuda_panel_"+key)
+        else:
+            panel = gpu.load("cuda_groupgainpanel_"+key)
+            if panel["gain_sha256"]!=gain["gain_sha256"]:
+                raise ValueError("unpaired gain manifest")
         if panel["manifest_sha256"]!=manifest_hash or panel["input_sha256"]!=digest:
             raise ValueError("unpaired CUDA panel")
     else:
