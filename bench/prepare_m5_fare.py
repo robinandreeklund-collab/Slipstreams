@@ -9,7 +9,7 @@ from mistral_common.tokens.tokenizers.tekken import Tekkenizer
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite",choices=["fare","dispatch"],default="fare")
+    parser.add_argument("--suite",choices=["fare","dispatch","transfer"],default="fare")
     suite = parser.parse_args().suite
     folder = Path(__file__).resolve().parent
     lab = folder.parent/".stream-lab"

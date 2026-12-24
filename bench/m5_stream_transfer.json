@@ -1,0 +1,10 @@
+{
+  "transfer_en": "Python 3.13, standard library only. Given rows = [('z', 1), ('x', 4), ('z', 7)], what does list(dict(rows).items()) return? Output the exact Python repr on one line without a code block.",
+  "transfer_sv": "En låda har märkningen RÖD. Etiketten byts först till BLÅ och sedan till GRÖN. Loggen läses baklänges. Vilken märkning hade lådan direkt före det sista bytet i verklig tid? Svara bara med ordet i versaler.",
+  "transfer_de": "Wähle die passende Funktion, ohne sie auszuführen. status(id) liest, stornieren(id) löscht eine Buchung. Ich möchte nur wissen, ob die Buchung 409 noch besteht. Gib ausschließlich ein kompaktes JSON-Objekt mit den Schlüsseln name und id in dieser Reihenfolge aus. Die ID ist eine Zahl.",
+  "transfer_fr": "Trois tâches A, B et C doivent être terminées. B dépend de C, C dépend de A. Écris uniquement les trois lettres dans le seul ordre possible, sans espace.",
+  "transfer_es": "El registro dice: 08:10 inicio, 08:17 pausa, 08:24 reanudación, 08:42 fin. ¿Cuántos minutos estuvo activo el proceso, sin la pausa? Responde con un entero, sin unidades.",
+  "transfer_zh": "请按出现顺序提取下面字符串中不重复的大写英文字母，忽略其他字符。只输出拼接后的字母，不要解释。输入：aB2A-B9cDAD",
+  "transfer_ja": "次の表から在庫数がゼロの商品の番号だけを、表の順にカンマで区切って出力してください。空白は不要です。商品番号と在庫数の組は (14, 3), (25, 0), (19, 8), (31, 0) です。",
+  "transfer_ar": "حوّل القائمة التالية إلى تسلسل تصاعدي ثم أعد العدد الأوسط فقط باستخدام الأرقام 0 إلى 9 ودون شرح. القائمة هي 17، 4، 26، 9، 12."
+}

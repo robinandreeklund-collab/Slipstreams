@@ -738,3 +738,13 @@ top-choice differences drop from 24 to 15 to 11 and pooled KL from
 relative to moments. This panel has been evaluated repeatedly and covers
 only two task families. It does not certify fresh tasks or free generation.
 The 15.99% byte reduction applies only to the 32-expert sample.
+
+### Frozen transfer tasks
+
+The transfer panel is frozen before inference with sweep calibration
+450c698. Each language tests a different task, so do not interpret
+differences as language rankings. Use bench/prepare_m5_fare.py --suite
+transfer to verify the round trip. Compare prompt loss, KL, exposure and
+first prediction per case with the same gates as fare. Score full answers
+separately by visible text stripped at the ends against transfer_expected.
+Record reference mistakes separately. Never invoke a generated tool.
