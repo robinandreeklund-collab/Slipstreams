@@ -19,9 +19,10 @@ class Trace(gpu.Model):
             self.all_ids[int(name[3:5])] = x
 
 
-def capture(store,head,key,sha,ref,limit=48):
+def capture(store,head,key,sha,ref,limit=48,answer=False):
     start = time.monotonic()
-    ids = list(map(int,(gpu.LAB/key/"ids.txt").read_text().split(",")))
+    folder = "hold_"+key if answer and not key.startswith("transfer_") else key
+    ids = list(map(int,(gpu.LAB/folder/"ids.txt").read_text().split(",")))
     if hashlib.sha256(struct.pack(f"<{len(ids)}q",*ids)).hexdigest()!=sha or sha!=ref["input_sha256"]:
         raise ValueError("input drift")
     model = Trace(store,json.loads((gpu.ROOT/"params.json").read_bytes()))
@@ -29,12 +30,14 @@ def capture(store,head,key,sha,ref,limit=48):
     layers = gpu.load("cuda_allroutes")["layers"]
     tail = [{},{}]
     parts = []
+    tokens = []
     for step in range(limit+1):
         gpu.check()
         model.all_ids = {}
         batch = [token] if step else ids
         advance(model,batch)
         token,_ = predict(model,False,tail,head)
+        tokens.append(token)
         if list(model.all_ids)!=layers or store.used:
             raise ValueError("layer coverage")
         r = torch.stack(list(model.all_ids.values()),dim=1)
@@ -42,13 +45,26 @@ def capture(store,head,key,sha,ref,limit=48):
                 or (r>=512).any() or (r.sort(2).values.diff(dim=2)<=0).any()):
             raise ValueError("invalid trace")
         if not step:
-            if hashlib.sha256(r.short().contiguous().cpu().numpy().tobytes()).hexdigest()!=ref["routes"]:
+            data = r.short().contiguous().cpu().numpy().tobytes()
+            prefill = hashlib.sha256(data).hexdigest()
+            if answer:
+                dest = gpu.LAB/"allroutes"/(prefill+".bin")
+                if not dest.exists():
+                    with dest.open("xb") as f:
+                        f.write(data)
+                if dest.read_bytes()!=data:
+                    raise ValueError("answer prompt persistence")
+            elif prefill!=ref["routes"]:
                 raise ValueError("prefill drift")
             print(key,"prefill verified",flush=True)
         else:
             parts.append(r.short())
         if token==2:
             break
+    if answer:
+        from check_m5_cuda_answers import score
+        if not score(key,tokens) or len(tokens)!=limit+1:
+            raise ValueError("answer correctness or length drift")
     if not parts:
         raise ValueError("no decode")
     raw = torch.cat(parts).contiguous().cpu().numpy().tobytes()
@@ -59,7 +75,7 @@ def capture(store,head,key,sha,ref,limit=48):
             f.write(raw)
     if path.read_bytes()!=raw:
         raise ValueError("trace persistence")
-    return dict(device=torch.cuda.get_device_name(),input_sha256=sha,prefill=ref["routes"],
+    return dict(device=torch.cuda.get_device_name(),input_sha256=sha,prefill=prefill,prompt_length=len(ids),
                 routes=digest,positions=len(parts),limit=limit,eos=token==2,
                 diagnostic_seconds=round(time.monotonic()-start,2))
 

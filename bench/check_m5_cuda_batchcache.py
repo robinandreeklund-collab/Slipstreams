@@ -11,7 +11,7 @@ import check_m5_cuda_panel as gpu
 from check_m5_cuda_globalcache import traces, check, simulate as serial
 
 
-def simulate(parts,policies,bonus):
+def simulate(parts,policies,bonus,ordered=False,activate=0):
     gpu.check()
     trace = torch.cat([x for x,_ in parts])
     sizes = torch.cat([y for _,y in parts])
@@ -37,14 +37,23 @@ def simulate(parts,policies,bonus):
     stamps = torch.zeros_like(tags)
     misses = torch.full((p,len(sizes)),-1,dtype=torch.int32)
     status = torch.zeros(1,dtype=torch.int32)
-    dll = ctypes.CDLL(str((gpu.LAB/"m5_stream_batch.dll").resolve()))
+    if ordered and any(len(seed)!=cap for cap,_,seed in policies):
+        raise ValueError("ordered seed must fill all slots")
+    name = "m5_stream_seed.dll" if ordered else "m5_stream_batch.dll"
+    if activate:
+        if ordered or not 0<activate<len(sizes):
+            raise ValueError("activation boundary")
+        name = "m5_stream_delayed.dll"
+    dll = ctypes.CDLL(str((gpu.LAB/name).resolve()))
     fn = dll.simulate_batch
     fn.argtypes = [ctypes.c_void_p,ctypes.c_int,ctypes.c_int]+[ctypes.c_void_p]*10
     fn.restype = ctypes.c_int
+    if activate:
+        fn.argtypes = fn.argtypes+[ctypes.c_int]
     args = (trace,offsets,bonus,caps,pins,tags,index,stamps,misses,status)
     if any(v.dtype!=torch.int32 or not v.is_contiguous() or not v.is_cuda for v in args):
         raise ValueError("CUDA ABI")
-    rc = fn(torch.cuda.current_stream().cuda_stream,p,len(sizes),*[v.data_ptr() for v in args])
+    rc = fn(torch.cuda.current_stream().cuda_stream,p,len(sizes),*[v.data_ptr() for v in args],*([activate] if activate else []))
     if rc or int(status) or misses.min()<0 or (misses>sizes).any():
         raise ValueError(f"CUDA cache replay {rc}, {int(status)}")
     for i,(cap,pin,seed) in enumerate(policies):
@@ -53,6 +62,18 @@ def simulate(parts,policies,bonus):
                 or not torch.equal(index[i,tags[i,used].long()].long(),torch.where(used)[0])):
             raise ValueError("placement invariants")
     return misses.reshape(p,-1,28)
+
+
+def pack(part,n,chunk):
+    seq,sz = [],[]
+    for block in part[:-n].split(chunk):
+        x = block.transpose(0,1).reshape(28,-1).sort(1).values
+        keep = torch.nn.functional.pad(x.diff(dim=1)!=0,(1,0),value=True)
+        seq.append(x[keep])
+        sz.append(keep.sum(1,dtype=torch.int32))
+    seq.append(part[-n:].flatten())
+    sz.append(torch.full((n*28,),10,dtype=torch.int32))
+    return torch.cat(seq),torch.cat(sz)
 
 
 def run():
@@ -97,17 +118,6 @@ def run():
                     policies.append((cap,0,rank[:0]))
                     labels.append(f"{per}_{order}_{fraction}_{steps}")
     bonus = torch.stack(credits)
-
-    def pack(part,n,chunk):
-        seq,sz = [],[]
-        for block in part[:-n].split(chunk):
-            x = block.transpose(0,1).reshape(28,-1).sort(1).values
-            keep = torch.nn.functional.pad(x.diff(dim=1)!=0,(1,0),value=True)
-            seq.append(x[keep])
-            sz.append(keep.sum(1,dtype=torch.int32))
-        seq.append(part[-n:].flatten())
-        sz.append(torch.full((n*28,),10,dtype=torch.int32))
-        return torch.cat(seq),torch.cat(sz)
 
     base = policies[::25]
     zero = bonus[::25].contiguous()

@@ -1323,3 +1323,33 @@ credit on access at 4032 slots. At chunk 32 decode misses 18546 -> 17689
 (7/8 improve), total 64985 -> 63606. At chunk 256 decode 21385 -> 19052
 (8/8), total 62044 -> 58962. These are exploratory minima on calplus, no
 wall-clock gain established. Default LRU reference, no speculative decode.
+
+### Answer traces, placement and mapped-host transfer
+All 11 original CUDA answers passed the existing scorer (956 decode inputs,
+including the 203-step English answer). Confirm remains unused. The frozen
+calwide-frequency retention rule loses on chunk 32 (36666 -> 37751 misses,
+continuous). On default chunk 128, empty 4032-slot reset, misses fall from
+40689 to 39499. After token 16 only 29754 -> 29412. Ordered calwide preload
+and other budgets are in cuda_seedcache. Neither 2016 nor 5964 slots is an
+actual memory-limited serving test. No draft routes are present.
+
+Isolated place_core from engine/m5.cu, exact per-visit CUDA simulator checks,
+default chunk 128. Position-weighted per-case medians in us/decode token:
+original 106.06 vs credited 139.71. Preload eight eviction keys per thread
+once per layer visit, remove selected winners in registers, CUDA warp mins:
+88.91 LRU and 104.72 credited. Diagnostic only: fixed 4032 slots, bounded
+20-bit visit stamp, rejects overflow. No production kernel edits.
+
+Real k_fetchl transfers with 4032 physical GPU slots; one 512-expert layer
+of pinned original MXFP4 payload reused across 28 logical layers, metadata
+only during prefill. Check changed resident bytes on GPU. Two ABBA cycles
+after warmup. Original vs naive credited 2991.92 -> 2952.27 us; paired
+original vs register credited 3016.85 -> 2952.56 us (-2.13%, 8/11 faster).
+No projection math, concurrent mixer, draft, or E2E timing. Rebuild DLLs
+with bench/build_m5_stream_replay.cmd in an x64 MSVC + CUDA environment.
+
+Next freeze a different rule on calplus: rank by prompt count, tie by
+calwide, top 3360 receive credit 224 only AFTER prefill. Chunk 32 reset
+18548 -> 16478, chunk 128 reset 21264 -> 19072. The same 11 answer traces
+are diagnostic reuse, not a new independent quality set. Exclude ranking
+and initial credit installation from decode timing.

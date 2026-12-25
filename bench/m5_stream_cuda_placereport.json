@@ -1,0 +1,105 @@
+{
+  "device": "NVIDIA GeForce RTX 5090",
+  "positions": 956,
+  "chunk": 128,
+  "slots": 4032,
+  "policies": [
+    "LRU",
+    "frequency_top3360_credit112"
+  ],
+  "misses": [
+    40689,
+    39499
+  ],
+  "weighted_case_median_us_per_token": [
+    106.06036911948455,
+    139.70907038724573
+  ],
+  "abba_delta_us_per_token": [
+    34.510744540761216,
+    34.15293735939089,
+    33.66467157168369,
+    32.34225785881904
+  ],
+  "min_unhidden_us_per_saved_miss": 27.032065892419894,
+  "scope": "Placement only. No DMA, expert math, logits, draft or serving.",
+  "cases": {
+    "code": {
+      "median_us_per_token": [
+        111.59410602168033,
+        150.34526272823936
+      ],
+      "saved_misses": -4
+    },
+    "tool": {
+      "median_us_per_token": [
+        107.62023575165692,
+        141.75999865812412
+      ],
+      "saved_misses": 156
+    },
+    "sv": {
+      "median_us_per_token": [
+        109.28219907424028,
+        149.412706786511
+      ],
+      "saved_misses": 28
+    },
+    "transfer_en": {
+      "median_us_per_token": [
+        104.74091237134272,
+        136.81869223566338
+      ],
+      "saved_misses": 105
+    },
+    "transfer_sv": {
+      "median_us_per_token": [
+        108.14687533256335,
+        142.05702757224057
+      ],
+      "saved_misses": 188
+    },
+    "transfer_de": {
+      "median_us_per_token": [
+        109.08014557578348,
+        142.9573796012185
+      ],
+      "saved_misses": 355
+    },
+    "transfer_fr": {
+      "median_us_per_token": [
+        110.05053822956388,
+        146.36038220117962
+      ],
+      "saved_misses": 118
+    },
+    "transfer_es": {
+      "median_us_per_token": [
+        102.39557509726666,
+        135.880505785029
+      ],
+      "saved_misses": -1
+    },
+    "transfer_zh": {
+      "median_us_per_token": [
+        107.14781834528996,
+        144.57575724675104
+      ],
+      "saved_misses": 14
+    },
+    "transfer_ja": {
+      "median_us_per_token": [
+        108.86761827288933,
+        147.12302189952922
+      ],
+      "saved_misses": -20
+    },
+    "transfer_ar": {
+      "median_us_per_token": [
+        101.28732132755853,
+        129.5034745160271
+      ],
+      "saved_misses": 251
+    }
+  }
+}
