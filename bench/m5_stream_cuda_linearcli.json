@@ -1,0 +1,50 @@
+{
+  "linear16_exact_0": {
+    "mean_ttft_s": 0.66861080625,
+    "decode_tps": 98.07370111047423,
+    "request_tps": 49.339439480477026,
+    "misses": 194746
+  },
+  "linear16_exact_8": {
+    "mean_ttft_s": 0.6586822999999999,
+    "decode_tps": 99.23268375457977,
+    "request_tps": 50.00343833394089,
+    "misses": 194050
+  },
+  "linear16_linear_0": {
+    "mean_ttft_s": 0.6835646375,
+    "decode_tps": 99.21424150890567,
+    "request_tps": 49.065116506690536,
+    "misses": 189394
+  },
+  "linear16_linear_8": {
+    "mean_ttft_s": 0.65935575625,
+    "decode_tps": 102.52722237111342,
+    "request_tps": 50.787042574617566,
+    "misses": 188704
+  },
+  "linearfull_exact_0": {
+    "mean_ttft_s": 0.54943588125,
+    "decode_tps": 155.8287753416546,
+    "request_tps": 67.91858011520199,
+    "misses": 106644
+  },
+  "linearfull_exact_8": {
+    "mean_ttft_s": 0.526424425,
+    "decode_tps": 158.4084131538717,
+    "request_tps": 70.0838896789258,
+    "misses": 102806
+  },
+  "linearfull_linear_0": {
+    "mean_ttft_s": 0.5498613812500001,
+    "decode_tps": 159.76263801184672,
+    "request_tps": 68.61335119781856,
+    "misses": 103956
+  },
+  "linearfull_linear_8": {
+    "mean_ttft_s": 0.52701569375,
+    "decode_tps": 162.76088990448875,
+    "request_tps": 70.86455509216806,
+    "misses": 100212
+  }
+}

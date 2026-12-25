@@ -1563,3 +1563,11 @@ request counts, used only after the layer was visited. Cold decode
 loads 46669 -> 43987 for scale 16 at 2436 slots, 15929 -> 14623
 for scale 32 at 5974. Selected on these prompts. Verify live timing
 and a separate panel before recommending either setting.
+### In-kernel prompt weighting on the one-pass panel
+128 resident calls, paired fixed MTP. With 2436 slots, the second pass
+improves from 99.23 to 102.53 decode tokens/s and 50.00 to 50.79 with
+prefill. First pass with prefill falls slightly (49.34 -> 49.07).
+At 5974 slots second pass improves from 158.41 to 162.76 decode and
+70.08 to 70.86 including prefill. Both first cold requests match the
+independent per-layer simulation. Greedy hashes and choices match all
+controls. These are development results on the selection panel.
