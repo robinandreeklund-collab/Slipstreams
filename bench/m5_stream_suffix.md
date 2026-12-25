@@ -2335,3 +2335,13 @@ token 24.490 -> 19.186 s (-21.66%, 6/8). Retain the two slower
 startups. OS file cache not flushed, generation capped at 96, no
 additional resident retention policy. These numbers include initial
 GPU cache misses, unlike the repeated resident panel.
+
+### Combined CLI fresh process, 16 GiB budget on RTX 5090
+
+Same 16 launches, same controls, 1885 slots. Peak 14235 MiB across
+the card. Matched outputs and miss counts. The ordered route audit
+above is separate from these timings. Prompt 2.284 -> 2.051 s
+(-10.19%, 8/8), decode 86.65 -> 89.78 tokens/s (+3.61%, 8/8).
+Expert fill 15.238 -> 9.938 s. Process start to first token
+24.280 -> 18.685 s (-23.05%, 6/8), to last token 25.377 -> 19.743 s
+(-22.20%, 6/8). Two slower startups included. No claim for RTX 5080.
