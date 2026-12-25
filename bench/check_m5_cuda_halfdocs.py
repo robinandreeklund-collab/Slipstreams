@@ -4,12 +4,12 @@ import json
 from pathlib import Path
 import sys
 import time
-from check_m5_cuda_prefside import parse
-from check_m5_cuda_warmcli import LAB, launch
 
 
-def verify(row, ref, control, binary, enabled, compact):
-    if (row["arm"]!="halfdocs" or row["binary"]!=binary or row["slots"]!=(1885 if compact else 5974)
+def verify(row, ref, control, binary, enabled, compact, *, balanced=False):
+    if balanced and not (compact and enabled):
+        raise ValueError("unexpected budget")
+    if (row["arm"]!="halfdocs" or row["binary"]!=binary or row["slots"]!=(2262 if balanced else 1885 if compact else 5974)
             or not row["side"] or row["profile"] or row["halves"]!=enabled
             or row["coverage"]!=ref["coverage"] or len(row["rows"])!=16
             or not 0<max(t[1] for t in row["telemetry"])<=row["peak_mib"]<(16384 if compact else 29000)):
@@ -23,6 +23,8 @@ def verify(row, ref, control, binary, enabled, compact):
 
 
 def run(owner, compact):
+    from check_m5_cuda_prefside import parse
+    from check_m5_cuda_warmcli import LAB, launch
     budget="compact" if compact else "full"
     binary=hashlib.sha256((LAB/"m5_resident_halfdocs.exe").read_bytes()).hexdigest()
     ref=json.loads(Path("bench/m5_stream_cuda_prefsidefull_3.json").read_bytes())

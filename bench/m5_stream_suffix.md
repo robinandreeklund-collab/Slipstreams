@@ -2457,3 +2457,15 @@ MXFP4 records on Windows. The option implies --file-order. Omit both
 for the original loader. The switches are CLI-only and disabled by
 default. No change to weights, the HTTP service or cache policy.
 The I/O diagnostic now reuses the same reader and scoped handles.
+
+### Cache budget, 16 resident document requests
+
+Fixed halfdocs binary, 65/78/78/65 slots per layer, retention enabled,
+no KV reuse, 16 documents x 256 output tokens per process. All 32
+paired generations matched and improved. Decode 94.59 -> 102.20 tok/s
+(+8.05%), decode misses -12.10%, prompt misses -0.73%, mean TTFT
+2.349 -> 2.342 s, overall 50.75 -> 52.93 tok/s (+4.30%). Peak whole
+card 14254 -> 15456 MiB under 16384 MiB. This is a capped RTX 5090
+resident diagnostic. The first reporting attempt imported Torch from
+system Python after all four GPU runs had finished. Moved GPU imports
+inside the runner and verified the unchanged records with the reporter.

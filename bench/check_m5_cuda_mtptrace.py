@@ -24,6 +24,8 @@ BUDGETS = {"fixedtime": (206, "20", 29000), "fixed16": (65, "6.4", 16384),
 def guarded_cli(cmd,environ,log,owner,mode,limit,telemetry=None):
     import tempfile
     peak = guard(owner,True)
+    if mode=="balanced16" and (peak>=2100 or limit!=16384):
+        raise SystemExit(75)
     if (mode=="fixed16" and peak>=2200) or (mode in ("fit16","adaptive16","fork16","resident16") and peak>=1750):
         raise SystemExit(75)
     with log.open("xb") as err, tempfile.TemporaryFile() as out:

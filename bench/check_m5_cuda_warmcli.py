@@ -10,7 +10,7 @@ import time
 from check_m5_cuda_mtptrace import BASE, LAB, KEYS, guarded_cli
 
 
-def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None,load4=False,weighted=False,partial=False,pre_side=False,pre_trace=False,compact=False,telemetry=None,halves=False):
+def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None,load4=False,weighted=False,partial=False,pre_side=False,pre_trace=False,compact=False,telemetry=None,halves=False,balanced=False):
     mem = (ctypes.c_ulonglong*8)()
     mem[0] = ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
@@ -43,6 +43,10 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
             raise ValueError("compact mode requires the independent 16 GiB check")
         mode="fixed16"
         slots,gb,limit=BUDGETS[mode]
+    if balanced:
+        if not (small and compact and split_arm=="halfdocs" and halves and telemetry is not None):
+            raise ValueError("unexpected balanced cache configuration")
+        slots,gb,mode,limit=78,"7.6","balanced16",16384
     functional = judge is not None
     if variant=="prefcheck" and functional:
         arm="eoscombo"
