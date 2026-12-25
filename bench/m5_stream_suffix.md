@@ -2054,3 +2054,14 @@ No reliable end-to-end gain. Stop tuning this threshold. Prefill
 averaged 2.5 seconds compared with ~1.68 seconds generating the other
 255 tokens. Investigate overlapping wider prefill on the original
 dense path next. 16 GiB comparison awaits its own demand profile.
+
+### Wide text prefill overlap, instrumented pair
+Standalone CLI only. Reuse the existing wide visual fork for text
+when not capturing a graph, width >=64, within attention bucket and
+not verifying drafts. Fixed combo schedule. Both runs matched 16
+reference hashes, draft counts, choice and miss counters. 868 matched
+MoE blocks per run over 12463 wide prompt tokens, 244389 fetches.
+GPU stamps on both streams. Total block intervals 32672.61 ms serial
+vs 29130.47 ms overlapped (-10.84%). Fetch stage itself 15601.91 ->
+15917.64 ms. This only describes the instrumented MoE blocks. Wait
+for the separate uninstrumented ABBA before judging request time.

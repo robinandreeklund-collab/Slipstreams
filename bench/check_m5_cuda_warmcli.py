@@ -10,14 +10,14 @@ import time
 from check_m5_cuda_mtptrace import BASE, LAB, KEYS, guarded_cli
 
 
-def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None,load4=False,weighted=False,partial=False):
+def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None,load4=False,weighted=False,partial=False,pre_side=False,pre_trace=False):
     mem = (ctypes.c_ulonglong*8)()
     mem[0] = ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
         raise SystemExit(75)
     profile_doc = arm in ("forkdocbase","forkdoccombo","binsdocbase","binsdoccombo")
     profile_prefix = "bins" if arm.startswith("binsdoc") else "fork"
-    variant = arm if arm in ("latepub","gridoc","load4","costdoc","costbins","w2cli","w2map","w2target","w2clock","w2gate") else None
+    variant = arm if arm in ("latepub","gridoc","load4","costdoc","costbins","w2cli","w2map","w2target","w2clock","w2gate","prefside") else None
     fixed_doc = variant is not None or profile_doc or arm in ("fixdocbase","fixdoccombo")
     exe = LAB/f"m5_resident_{arm}.exe"
     if policy is not None or arm=="policy":
@@ -56,6 +56,12 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     if profile_doc or variant in ("costbins","w2clock"):
         env["M5_TIME_FORKS"]="1"
+    if (pre_side or pre_trace) and variant!="prefside":
+        raise ValueError("unexpected prefill settings")
+    if pre_side:
+        env["M5_PREF_SIDE"]="1"
+    if pre_trace:
+        env["M5_PREF_TRACE"]="1"
     if partial:
         if variant not in ("w2cli","w2target","w2clock","w2gate"):
             raise ValueError("unexpected partial mode")
