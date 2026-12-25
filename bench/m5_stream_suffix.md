@@ -1909,3 +1909,16 @@ Exact agreement between arms, max abs vs torch matmul 1.53e-5.
 These are independent cold visits, excluding cache persistence and
 concurrent work. No inference throughput claim. Missing pairs cannot
 be reused without a validity mask or bypass.
+
+### Repeated expert visits, separate validity per adjacent channel pair
+Replay 842 calibration positions per layer, ten routed experts each.
+Per-layer LRU with 84 or 206 slots, same schedule for both arms. Counts
+exclude the LRU calculation, include all W1/W2 projections, conditional
+refills, validity reset on eviction and restore. Timed outputs matched
+uncached full transfers. All prompts concatenated. Each visit uses
+one position. Slot counts are analogues, not a whole-engine VRAM test.
+Median us per position, dense -> partial:
+65: 84 slots 178.23 -> 157.94, 206 slots 96.21 -> 101.15.
+67: 84 slots 152.95 -> 133.13, 206 slots 80.90 -> 88.55.
+Despite lower transfer volumes in all cases, full-cache replay regresses.
+Investigate avoiding the complete layout restore on every hit.
