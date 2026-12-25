@@ -2085,3 +2085,15 @@ wide path (tool, Swedish, English, Swedish transfer, German, Spanish,
 Japanese). Four shorter prompts stayed on the standard path including
 code, French, Chinese and Arabic. The scoring gate alone does not
 validate longer code. The independent 16-source code panel follows.
+
+### Wide text overlap, second panel (full budget)
+
+BAAB on 16 source tasks, 256 output tokens each. All output hashes
+and cache schedules match across the four runs. Peak 27156 MiB.
+TTFT 2077.05 -> 1957.56 ms (-5.75%, -9.79/-1.76 by pair, 27/32 wins).
+Prompt tokens per second including TTFT 323.03 -> 342.74. Decode
+152.03 -> 145.27, overall output tokens per second including prompt
+68.19 -> 68.95. The final six tasks in run 5 had elevated decode times.
+No samples excluded. No telemetry to attribute the slowdown. Repeat
+in reverse order with clocks, utilization and power before interpreting
+throughput. No default change.
