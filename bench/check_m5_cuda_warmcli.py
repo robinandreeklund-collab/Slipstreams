@@ -10,7 +10,7 @@ import time
 from check_m5_cuda_mtptrace import BASE, LAB, KEYS, guarded_cli
 
 
-def launch(owner,arm,small,blocks=128):
+def launch(owner,arm,small,blocks=128,record=None):
     mem = (ctypes.c_ulonglong*8)()
     mem[0] = ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
@@ -20,6 +20,10 @@ def launch(owner,arm,small,blocks=128):
     cmd = [str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
            "--ids","1","--greedy","96","--stop-end","--mtp","--spec","--side-pick",
            "--spec-fixed","1","--copy-min","0","--expert-places",str(slots),"--expert-cache-gb",gb]
+    if record is not None:
+        if arm!="audit" or record.exists() or record.parent!=LAB/"mtptraces":
+            raise ValueError("unexpected record target")
+        cmd.extend(["--route-record",str(record)])
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     if blocks not in (64,128):
         raise ValueError(blocks)
@@ -41,7 +45,7 @@ def launch(owner,arm,small,blocks=128):
         if (digest!=ref["output_sha256"] or int(seq)!=i or chosen!=ref["choices"]
                 or float(ttft)<=0 or float(decode)<=0):
             raise ValueError(f"resident drift {i} {key} {log}")
-        if i==0:
+        if i==0 and arm in ("base","credit"):
             control = "fit16" if small else "fixedtime"
             trial = 0 if arm=="base" else 1
             prev = json.loads(Path(f"bench/m5_stream_cuda_{control}_{key}_{trial}.json").read_bytes())

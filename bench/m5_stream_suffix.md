@@ -1548,3 +1548,18 @@ ABBA, same credit binary and exact choices, misses and outputs across
 decode from 101.76 to 102.47 (2436) and 158.39 to 160.51 (5974).
 Including prompt, 45.13 -> 45.29 and 68.03 -> 68.45 tokens/s.
 Small effect, no default change.
+### Exact-width prefill for 114?158 tokens
+128 resident requests, ABBA, identical output hashes and choice counts.
+Second pass at 2436 slots: mean first token 806.19 -> 652.01 ms,
+decode 102.53 -> 100.56 tokens/s, including prompt 45.59 -> 50.59.
+At 5974: 552.48 -> 529.45 ms, 156.95 -> 157.94 and 67.91 -> 69.77.
+An independent 16-request CUDA audit at 2436 matched 954700 ordered
+expert IDs and 18022 normalized visits against the original fixed CLI,
+after regrouping only the prefill segments. No long-context claim.
+
+### Causal credit during single-pass prefill
+GPU replay replaced the post-prompt global ranking with per-layer
+request counts, used only after the layer was visited. Cold decode
+loads 46669 -> 43987 for scale 16 at 2436 slots, 15929 -> 14623
+for scale 32 at 5974. Selected on these prompts. Verify live timing
+and a separate panel before recommending either setting.
