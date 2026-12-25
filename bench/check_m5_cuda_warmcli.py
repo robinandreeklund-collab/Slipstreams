@@ -10,21 +10,22 @@ import time
 from check_m5_cuda_mtptrace import BASE, LAB, KEYS, guarded_cli
 
 
-def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None):
+def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None,load4=False):
     mem = (ctypes.c_ulonglong*8)()
     mem[0] = ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
         raise SystemExit(75)
-    profile_doc = arm in ("forkdocbase","forkdoccombo")
-    latepub = arm=="latepub"
-    fixed_doc = latepub or profile_doc or arm in ("fixdocbase","fixdoccombo")
+    profile_doc = arm in ("forkdocbase","forkdoccombo","binsdocbase","binsdoccombo")
+    profile_prefix = "bins" if arm.startswith("binsdoc") else "fork"
+    variant = arm if arm in ("latepub","gridoc","load4") else None
+    fixed_doc = variant is not None or profile_doc or arm in ("fixdocbase","fixdoccombo")
     exe = LAB/f"m5_resident_{arm}.exe"
     if policy is not None or arm=="policy":
         if arm!="policy" or policy not in ("auto","nocopy","fixed") or not (second and onepass and keep):
             raise ValueError("invalid policy experiment")
         arm = "doccombo"
     if fixed_doc:
-        arm = "doccombo" if latepub else arm.removeprefix("fork" if profile_doc else "fix")
+        arm = "doccombo" if variant else arm.removeprefix(profile_prefix if profile_doc else "fix")
     slots,gb,mode,limit = (84,"8.2","resident16",16384) if small else (206,"20","residentfull",29000)
     functional = judge is not None
     scored_adaptive = arm in ("eosbase","eoscombo")
@@ -55,7 +56,14 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     if profile_doc:
         env["M5_TIME_FORKS"]="1"
-    if blocks not in (64,128):
+    if load4:
+        if variant!="load4" or blocks!=16:
+            raise ValueError("unexpected four-load mode")
+        env["M5_PILOT_LOAD4"]="1"
+    if variant=="load4":
+        if blocks not in (16,32):
+            raise ValueError(blocks)
+    elif blocks not in (64,128) and not (variant=="gridoc" and blocks==32):
         raise ValueError(blocks)
     env["M5_FORK_FETCH_BLOCKS"] = str(blocks)
     if keep and arm not in ("keep","dockeep","doccombo","eoscombo"):
@@ -65,6 +73,10 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     log = LAB/"mtptraces"/f"{mode}-{arm}-{time.time_ns()}.log"
     peak,out,rc = guarded_cli(cmd,env,log,owner,mode,limit)
     status = log.read_text(errors="replace")
+    if variant=="load4" and f"load4 verified {int(load4)}\n" not in status:
+        raise ValueError(f"unverified GPU copy {log}")
+    if variant in ("gridoc","load4") and f"side grid {blocks}\n" not in status:
+        raise ValueError(f"unverified grid {log}")
     if policy is not None:
         fixed,copy = {"auto":(-1,3),"nocopy":(-1,0),"fixed":(1,0)}[policy]
         if f"policy fixed={fixed} copy={copy}\n" not in status:
@@ -129,7 +141,7 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
             if rounds!=w1+w2+w4 or words<generated-1:
                 raise ValueError("inconsistent adaptive counters")
             rows[-1].update(windows=[w1,w2,w4],drafts=drafts,paused=paused,copies=copies)
-    if arm in ("dockeep","doccombo","eoscombo"):
+    if arm in ("dockeep","doccombo","eoscombo") or (profile_doc and profile_prefix=="bins"):
         prompt_stats = re.findall(r"prompt stats (\d+) (\d+) (\d+)",status)
         for i,(r,stats) in enumerate(zip(rows,prompt_stats,strict=True)):
             seq,misses,choices = map(int,stats)
@@ -140,7 +152,7 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         scores = judge(keys,[list(map(int,x.split(b","))) for x in ids])
         for r,score in zip(rows,scores,strict=True):
             r.update(score)
-    label = "latepub" if latepub else ("fork" if profile_doc else "fix")+arm if fixed_doc else arm
+    label = variant if variant else (profile_prefix if profile_doc else "fix")+arm if fixed_doc else arm
     return dict(arm=policy or label,blocks=blocks,slots=slots*29,peak_mib=peak,log=log.name,rows=rows,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest())
 

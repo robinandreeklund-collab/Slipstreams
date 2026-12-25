@@ -1785,3 +1785,14 @@ split traffic. Full budget decode 154.72 -> 152.00, incl prompt 62.68
 -> 61.41 tokens/s. At 2436 slots 99.61 -> 101.07, incl prompt 49.37 ->
 50.21, but the first pair was essentially tied and the final control
 slowed to 98.17. Reject this change. No production kernel edits.
+
+### Fixed-window side-stream grid, 192 matched calls
+
+Mirrored controls in one diagnostic binary. At 2436 slots 128/64/32
+blocks delivered 101.06/100.64/102.11 tokens/s decode and
+50.18/49.68/50.42 including prompt. 32 won 16/16 vs 128. At 5974
+slots 128/64/32 delivered 152.69/156.72/154.86 decode and
+61.64/63.00/61.78 including prompt. 64 won 16/16 vs 128. The
+full-budget 32 runs ranged from 151.87 to 157.97 and 128 from
+150.62 to 154.81, so do not claim a unique optimum. All non-time
+request counters and token hashes matched fixed combo controls.
