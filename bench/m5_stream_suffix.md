@@ -1432,3 +1432,13 @@ Frozen schedules exclude policy feedback on speculation, not E2E.
 Exploratory sweep: simply tie-break on ID, with no draft bonus, gives
 26498 at 4031, 49345 vs 51372 at 2030, 15033 vs 16325 at 5974. Reducing
 draft misses by preferential retention often costs more trunk misses.
+
+### Adaptive draft cache budgets
+Same recorded 523 generated tokens. ID tie break without corpus dependencies.
+At 5974 physical slots, 16325 -> 15033 misses and 2156.39 -> 2026.61
+us per generated token, including setup (-6.02%, 7/8). At 2030 slots,
+51372 -> 49345 misses and 6348.16 -> 6149.21 us (-3.13%, 8/8).
+Draft misses increased 1356 -> 1382 and 1806 -> 1972 respectively.
+Measured placement and mapped transfers only, not service performance
+or whole-model memory limits. Next verify actual unchanged-weight CLI
+token and route parity with deterministic single-draft windows.

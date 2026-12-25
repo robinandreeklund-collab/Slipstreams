@@ -6,7 +6,7 @@ from statistics import median
 
 
 def summarize(run):
-    mtp = run["slots"]==4031
+    mtp = run["slots"] in (4031,5974,2030)
     if ((not mtp and (run["slots"] not in (2016,4032) or run["chunk"]!=128)) or len(run["cases"])!=8 or
             run["policies"]!=["LRU",f"prompt_top{run['slots']*5//6}_credit224_after_prefill" ]):
         raise ValueError("unmatched experiment")
@@ -51,7 +51,7 @@ def summarize(run):
 
 
 if __name__=="__main__":
-    tag = sys.argv[1] if len(sys.argv)==2 and sys.argv[1] in ("small","wide","matched","mtp") else "eval"
+    tag = sys.argv[1] if len(sys.argv)==2 and sys.argv[1] in ("small","wide","matched","mtp","mtpbig","mtpsmall") else "eval"
     result = summarize(json.loads(Path("bench/m5_stream_cuda_"+tag+"traffic.json").read_bytes()))
     print({k:v for k,v in result.items() if k!="cases"})
     with Path("bench/m5_stream_cuda_"+tag+"report.json").open("x") as f:

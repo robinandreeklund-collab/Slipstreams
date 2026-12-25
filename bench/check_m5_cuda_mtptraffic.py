@@ -20,7 +20,7 @@ def measure(fn,key,prior,payload):
     bonus = torch.zeros((2,29*512),dtype=torch.int32)
     bonus[1,order[:cap*5//6]]=224
     expected = simulate([part],[(cap,0,bonus[0,:0])]*2,bonus,activate=cut,mtp=True)
-    if int(expected[0].sum())!=row["misses"] or len(expected[0])!=len(visits):
+    if (cap==4031 and int(expected[0].sum())!=row["misses"]) or len(expected[0])!=len(visits):
         raise ValueError("unmatched CLI")
     def ints(n):
         return torch.empty(n,dtype=torch.int32)
@@ -73,14 +73,20 @@ def measure(fn,key,prior,payload):
                        reset,launch,verify,payload,visits=True)
     case["rank_install_us"] = setup[2:]
     case["draft_misses"] = expected[:,cut:][:,layers==28].sum(1).tolist()
-    if case["misses"]!=gpu.load("cuda_mtpcache")["cases"][key]["decode"][:2]:
+    if cap==4031:
+        control = gpu.load("cuda_mtpcache")["cases"][key]["decode"][:2]
+    else:
+        sweep = gpu.load("cuda_mtpcredit")
+        control = [sweep["cases"][key]["decode"][sweep["labels"].index(f"{cap}_{mode}_0")]
+                   for mode in ("lru","id")]
+    if case["misses"]!=control:
         raise ValueError("different trace")
     return case
 
 
-def run():
+def run(cap):
     gpu.check()
-    if torch.cuda.mem_get_info()[0]<24*2**30:
+    if torch.cuda.mem_get_info()[0]<(28 if cap==5974 else 24)*2**30:
         raise SystemExit(75)
     dll = ctypes.CDLL(str((gpu.LAB/"m5_stream_mtptraffic.dll").resolve()))
     fn = dll.launch_traffic
@@ -88,6 +94,8 @@ def run():
     fn.restype = ctypes.c_int
     train = torch.cat(traces("calwide"))
     rank = torch.bincount(train.flatten().long(),minlength=29*512).argsort(descending=True,stable=True)
+    if cap!=4031:
+        rank = torch.arange(29*512)
     stride = 3342336
     store = gpu.Store({"records":{}})
     ex = Expand(store)
@@ -96,25 +104,27 @@ def run():
         if e%16==0:
             gpu.check()
         host[e].copy_(torch.frombuffer(bytearray(ex.frame(store.mixed_prefix,e,False)),dtype=torch.uint8))
-    storage = torch.zeros(4031,stride,dtype=torch.uint8)
+    storage = torch.zeros(cap,stride,dtype=torch.uint8)
     cases = {}
     for key in KEYS:
         gpu.check()
         cases[key] = measure(fn,key,rank,(storage,host))
         print(key,cases[key]["misses"],flush=True)
-    return dict(device=torch.cuda.get_device_name(),slots=4031,stride=stride,
+    return dict(device=torch.cuda.get_device_name(),slots=cap,stride=stride,ties="calwide" if cap==4031 else "id",
                 scope="MTP adaptive CLI schedule, decode placement + fetch only, layer67 bytes reused",
-                policies=["LRU","prompt_top3359_credit224_after_prefill"],placement=["original","wide_credit"],
+                policies=["LRU",f"prompt_top{cap*5//6}_credit224_after_prefill"],placement=["original","wide_credit"],
                 peak_reserved=torch.cuda.max_memory_reserved(),cases=cases)
 
 
 if __name__=="__main__":
     gpu.owner = sys.argv[1]
     gpu.guard(gpu.owner,True)
-    torch.cuda.set_per_process_memory_fraction(.55)
+    tag = sys.argv[2] if len(sys.argv)>2 else "mtp"
+    cap = {"mtp":4031,"mtpbig":5974,"mtpsmall":2030}[tag]
+    torch.cuda.set_per_process_memory_fraction(.72 if cap==5974 else .55)
     torch.set_num_threads(1)
     with torch.inference_mode(),torch.device("cuda"),torch.cuda.stream(torch.cuda.Stream()):
-        result = run()
-    with Path("bench/m5_stream_cuda_mtptraffic.json").open("x") as f:
+        result = run(cap)
+    with Path("bench/m5_stream_cuda_"+tag+"traffic.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")
