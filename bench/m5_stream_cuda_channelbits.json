@@ -1,0 +1,16 @@
+[
+  {
+    "layer": 65,
+    "ideal_saved_pct": 16.53973319095867,
+    "metadata_estimate_bytes": 575168,
+    "contexts": 8758,
+    "mask_sha256": "6785a71689fa6f580becf5b6f1df907ea41e762d26800ca77d8b224291557a77"
+  },
+  {
+    "layer": 67,
+    "ideal_saved_pct": 16.572071310634364,
+    "metadata_estimate_bytes": 576352,
+    "contexts": 8795,
+    "mask_sha256": "13ca6e78582638931a7ac76381d937c1dcbd49298e29e6d6faaebdf542208ca9"
+  }
+]

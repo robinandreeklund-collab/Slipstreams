@@ -32,7 +32,7 @@ def audit(tag):
 
 if __name__=="__main__":
     tag = sys.argv[1]
-    if tag not in ("ratepanel","ratehot","rateimpact","ratetier","ratefloor","ratemid"):
+    if tag not in ("ratepanel","ratehot","rateimpact","ratetier","ratefloor","ratemid","ratechannel"):
         raise ValueError(tag)
     result = audit(tag)
     print(tag,result["both"])

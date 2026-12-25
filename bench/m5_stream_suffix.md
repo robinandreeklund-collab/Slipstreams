@@ -1412,3 +1412,11 @@ gave 28/39 at estimated 16.5% savings (355 route changes, mean KL .001839,
 worst +1.762% PPL). Diagnostic 10% savings gave 30/39 (129 changed, mean
 KL .001374, worst +1.790%). Neither passed. At 16.5%, no W1 took the
 coarsest quantizer, suggesting a W2-only experiment with finer assignment.
+
+### Channel precision screen
+Kept W1 exact, compressed about 56% of W2 input channels by calibration
+energy after weighted squared ReLU and MXFP8, smoothed with W1 row norm
+to the fourth power. Independent recomputation reproduced both masks.
+Actual masked histograms imply 16.54/16.57% ideal savings including
+estimated metadata. No file was built. Both layers passed 23/39, mean
+KL .003328, worst +3.420% PPL, 440 route changes. Reject.
