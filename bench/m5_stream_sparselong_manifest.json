@@ -1,0 +1,14 @@
+[
+  {
+    "length": 2499,
+    "source": "tools/check_chat_m5.py",
+    "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+    "input_sha256": "c591c0957ec3fdc9836fd5e3ef904a151f874a50b04a5a7c734438bc5f7d09d2"
+  },
+  {
+    "length": 2560,
+    "source": "engine/mcp.h",
+    "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+    "input_sha256": "a9dd45678ec1b1d7c56b4bfb453cf3bc2cb91b4418807df5d548cd1cfab66841"
+  }
+]

@@ -1,6 +1,6 @@
 """Tokenize pinned natural code and documentation excerpts for sparse prefill."""
 from pathlib import Path
-import hashlib,json,struct,subprocess
+import hashlib,json,struct,subprocess,sys
 from mistral_common.tokens.tokenizers.tekken import Tekkenizer
 
 tk=Tekkenizer.from_file(Path.home()/".cache/inferensmotor/mistral5-nano-release/tekken.json")
@@ -8,8 +8,16 @@ header=json.loads(Path("bench/m5_stream_reserve_plan.json").read_bytes())["heade
 assert header[0]==1 and header[-1]==3
 revision="f7bc9d687e6d43099dd0a02a9b66609b6f370d7b"
 rows=[]
-for n,name,question in [(2112,"tools/m5_ref.py","Describe the implementation and one limitation in English."),
-                        (2305,"README.md","Sammanfatta projektet och en teknisk begränsning på svenska.")]:
+cases=[(2112,"tools/m5_ref.py","Describe the implementation and one limitation in English."),
+                        (2305,"README.md","Sammanfatta projektet och en teknisk begränsning på svenska.")]
+panel="sparseprobe"
+if sys.argv[1:]==["--long"]:
+    panel="sparselong"
+    cases=[(2499,"tools/check_chat_m5.py","Explain two checks in this code in English."),
+           (2560,"engine/mcp.h","Beskriv på svenska hur koden hanterar verktyg och fel.")]
+elif sys.argv[1:]:
+    raise ValueError("unexpected option")
+for n,name,question in cases:
     data=subprocess.check_output(["git","cat-file","blob",revision+":"+name])
     def encode(text):
         return tk.encode(text,bos=False,eos=False)
@@ -26,7 +34,7 @@ for n,name,question in [(2112,"tools/m5_ref.py","Describe the implementation and
         raise ValueError("input drift")
     if not path.exists():
         path.write_text(content)
-p=Path("bench/m5_stream_sparseprobe_manifest.json")
+p=Path(f"bench/m5_stream_{panel}_manifest.json")
 content=json.dumps(rows,indent=2)+"\n"
 if p.exists() and p.read_text()!=content:
     raise ValueError("manifest drift")
