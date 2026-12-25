@@ -2502,3 +2502,11 @@ arm, chunks and output hashes matched the buffered reader. Peak
 27258 MiB. Full-cache misses decreased on all four prompts. Compiler
 reported unused shared wbest from the replaced eviction implementation.
 No engine change. Compare timings to both zero-credit and stock.
+
+### Isolated retention, 78 slots per layer
+
+Same wide-key placement binary both arms. With prompt credit enabled,
+mean total misses 23289 -> 22958 (-1.42%), decode 95.14 -> 96.91 tok/s
+(+1.86%, 8/8), prefill -0.10% (3/8). Peak 15515 MiB. Matched outputs
+and choice counts, same miss schedule per arm in both repetitions.
+No claim against the original eviction kernel from this comparison.
