@@ -2469,3 +2469,13 @@ card 14254 -> 15456 MiB under 16384 MiB. This is a capped RTX 5090
 resident diagnostic. The first reporting attempt imported Torch from
 system Python after all four GPU runs had finished. Moved GPU imports
 inside the runner and verified the unchanged records with the reporter.
+
+### Independent cache crossover
+
+The second 16-document panel reversed the budget order to 78/65/65/78.
+The 78-slot arm first matched all 11 scored EOS responses (794 tokens).
+Decode 94.52 -> 101.96 tok/s (+7.87%), 32/32 faster. Across both disjoint
+panels, 64/64 faster, pooled decode 94.55 -> 102.08 (+7.96%), overall
+52.51 -> 54.81 (+4.38%), TTFT -0.25%, decode misses -11.88%. Peak
+15456 MiB. These resident diagnostics include retention. Follow up with
+the actual standalone reader without retention.

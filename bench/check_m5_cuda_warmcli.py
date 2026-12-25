@@ -44,7 +44,7 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         mode="fixed16"
         slots,gb,limit=BUDGETS[mode]
     if balanced:
-        if not (small and compact and split_arm=="halfdocs" and halves and telemetry is not None):
+        if not (small and compact and split_test and halves and telemetry is not None):
             raise ValueError("unexpected balanced cache configuration")
         slots,gb,mode,limit=78,"7.6","balanced16",16384
     functional = judge is not None

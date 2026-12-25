@@ -4,7 +4,7 @@ from pathlib import Path
 from check_m5_cuda_halfdocs import verify
 
 
-def report():
+def collect():
     ref=json.loads(Path("bench/m5_stream_cuda_halfdocscompact_0.json").read_bytes())
     arms=[[],[]]
     logs=set()
@@ -17,6 +17,10 @@ def report():
         logs.add(row["log"])
         print(i,row["slots"],row["peak_mib"])
         arms[balanced].extend(row["rows"])
+    return arms
+
+
+def summarize(arms):
     def metrics(rows):
         ttft=sum(x["ttft"] for x in rows)
         decode=sum(x["decode"] for x in rows)
@@ -28,8 +32,8 @@ def report():
     for k in a:
         print(k,round(a[k],4),round(b[k],4),round(100*(b[k]/a[k]-1),2),"%")
     for k in ("ttft","decode","decode_misses"):
-        print(k,"wins",sum(y[k]<x[k] for x,y in zip(*arms,strict=True)),"/32")
+        print(k,"wins",sum(y[k]<x[k] for x,y in zip(*arms,strict=True)),"/",len(arms[0]))
 
 
 if __name__=="__main__":
-    report()
+    summarize(collect())

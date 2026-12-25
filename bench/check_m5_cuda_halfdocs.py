@@ -6,15 +6,19 @@ import sys
 import time
 
 
-def verify(row, ref, control, binary, enabled, compact, *, balanced=False):
+def verify(row, ref, control, binary, enabled, compact, *, balanced=False, panel="halfdocs", scored=False):
+    if panel not in ("halfdocs","halves") or (scored and panel!="halves"):
+        raise ValueError("unexpected panel")
     if balanced and not (compact and enabled):
         raise ValueError("unexpected budget")
-    if (row["arm"]!="halfdocs" or row["binary"]!=binary or row["slots"]!=(2262 if balanced else 1885 if compact else 5974)
+    if (row["arm"]!=panel or row["binary"]!=binary or row["slots"]!=(2262 if balanced else 1885 if compact else 5974)
             or not row["side"] or row["profile"] or row["halves"]!=enabled
-            or row["coverage"]!=ref["coverage"] or len(row["rows"])!=16
+            or row["coverage"]!=ref["coverage"] or len(row["rows"])!=(11 if scored else 16)
             or not 0<max(t[1] for t in row["telemetry"])<=row["peak_mib"]<(16384 if compact else 29000)):
         raise ValueError("configuration drift")
     for x,y,z in zip(row["rows"],ref["rows"],control["rows"],strict=True):
+        if scored and not (x["correct"] and x["eos"] and y["correct"] and y["eos"]):
+            raise ValueError("incorrect or incomplete answer")
         if any(x[k]!=y[k] for k in ("task","generated","choices","drafts","output_sha256",
                     "prompt_choices","windows","paused","copies")):
             raise ValueError(f"unmatched task {x['task']}")
