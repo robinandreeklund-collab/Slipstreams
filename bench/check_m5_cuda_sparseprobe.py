@@ -15,7 +15,9 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False):
+    if balanced and not compact:
+        raise ValueError("compact cache required")
     if cap not in (64,256):
         raise ValueError('invalid decode cap')
     n=item["length"]
@@ -27,12 +29,13 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
         from check_m5_cuda_unpack import guard
         # Desktop allocations can briefly outlive a comparison process.
         # Wait only for idle memory pressure, never past a pause or busy GPU.
+        idle_limit=2100 if balanced else 2200
         for retry in range(13):
             used=guard(owner,True)
-            if used<2200:
+            if used<idle_limit:
                 break
             if retry==0:
-                print("compact preflight:",used,"MiB; waiting up to 60s for <2200",flush=True)
+                print("compact preflight:",used,f"MiB; waiting up to 60s for <{idle_limit}",flush=True)
             if retry==12:
                 print("compact guard:",used,"MiB",flush=True)
                 raise SystemExit(75)
@@ -44,6 +47,8 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     log=DIR/f"sparseprobe-{time.time_ns()}.log"
     route=log.with_suffix(".bin")
     places,gb,mode,limit=(65,"6.4","fixed16",16384) if compact else (206,"20","residentfull",29000)
+    if balanced:
+        places,gb,mode=78,"7.6","balanced16"
     cmd=[str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
          "--ids","@"+str(inp),"--greedy",str(cap),"--stop-end","--mtp","--spec","--side-pick",
          "--spec-fixed","1","--copy-min","0","--expert-places",str(places),"--expert-cache-gb",gb,

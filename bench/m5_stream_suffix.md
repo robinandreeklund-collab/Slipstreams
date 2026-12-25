@@ -2772,3 +2772,15 @@ joins per round. Intervals overlap and include instrumentation and stream
 synchronization. They cannot be added as independent speedups.
 Next test whether extra cache actually reduces exposed transfer time
 with the longer sparse prompts, at unchanged tokens and routes.
+
+### Sparse 256-token decode with more cache inside the compact budget
+
+The 78-place traced runs matched the 65-place route bytes and emitted
+tokens. For 2499 and 2560 tokens, 16 mirrored fresh CLI launches with
+the same optimized path at both capacities yielded decode 88.59 to
+95.53 and 87.70 to 93.59 tokens/s. Prefill rose 278.43 to 290.63 and
+275.62 to 288.24 tokens/s. Paired median start to last token fell 2.82%
+and 2.36%. All eight pairs improved on all measured time metrics.
+Peak sampled usage 15717 MiB timed, 15811 MiB traced. Only 573 MiB
+remaining at the highest sample on this capped RTX 5090. Do not select
+78 unconditionally or extrapolate to concurrent requests or other GPUs.
