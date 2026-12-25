@@ -2682,3 +2682,19 @@ the simpler stock-scratch candidate for overlap testing. No HTTP claim.
 The first standalone report imported torch via the CLI runner and failed
 under system Python after the GPU runs. Rechecked in the training venv
 and deferred runner imports so the same report passes under Python 3.13.
+
+### Combining wide overlap, split refill and four-row sparse prefill
+
+All eight compact traces matched frozen scalar outputs and ordered GPU
+choices on 2112 and 2305 tokens. Overlap arms required 112 wide forks
+plus split refill counters. In 16 balanced untraced launches on the
+2305-token Swedish README prompt, aggregate prefill throughput was
+245.02 scalar, 275.82 width 4, 263.32 overlap with scalar, and 298.73
+width 4 with overlap. Combined versus scalar: paired median prefill
+time -17.92%, process-start to first token -7.49%, decode time -2.94%.
+Versus width 4 alone: -7.66%, -3.02%, -3.14%, respectively. All four
+pairs improved for each comparison. Peak 14624 MiB. The guard stopped
+before the last measurement was saved; resumed with controls rechecked.
+One timed prompt on a 5090 under a compact ceiling. No server claim,
+no change in defaults, and no separate attribution of decode gains
+to the two overlap flags.

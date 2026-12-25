@@ -1,0 +1,21 @@
+{
+  "length": 2112,
+  "source": "tools/m5_ref.py",
+  "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+  "input_sha256": "74f9eb978a4755ac3a5302977a49e1068f4a94e78c2c44402ec9f3e46a4d99c5",
+  "slots": 1885,
+  "width": 4,
+  "log": "sparseprobe-1798221195918276200.log",
+  "peak_mib": 14570,
+  "generated": 64,
+  "output_sha256": "cd507b6fd2bcf64aab233e9eced32c399a33600436699e892ae257fb7eb9eba3",
+  "choices": 611880,
+  "misses": 52613,
+  "prefill_s": 6.912,
+  "cold_s": 22.885,
+  "decode_s": 0.687,
+  "record": "sparseprobe-1798221195918276200.bin",
+  "digest": "82637fc5d095307d45b512d9e30d9f9b5d434d8ffb84976338bcfac0783f3ee9",
+  "binary": "a7631888b461662949212dfd2a83e5a662414fd4951c3729cb227892fe6b0267",
+  "overlap": false
+}

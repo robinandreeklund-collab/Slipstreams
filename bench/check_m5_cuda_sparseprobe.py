@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False):
     n=item["length"]
     inp=LAB/f"sparseprobe-{n}.txt"
     ids=list(map(int,inp.read_text().split(",")))
@@ -46,6 +46,8 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False):
          "--ids","@"+str(inp),"--greedy","64","--stop-end","--mtp","--spec","--side-pick",
          "--spec-fixed","1","--copy-min","0","--expert-places",str(places),"--expert-cache-gb",gb,
          "--batch-max","512","--file-read"]
+    if overlap:
+        cmd+=["--exact-tail","--prefill-side","--split-refill"]
     if trace:
         cmd+=["--route-record",str(route)]
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
@@ -53,6 +55,13 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False):
     samples=[]
     peak,out,rc=guarded_cli(cmd,env,log,owner,mode,limit,telemetry=samples,commit_gib=72 if compact else 90)
     s=log.read_text(errors="replace")
+    forks=re.findall(r"wide text forks (\d+)",s)
+    sites=re.findall(r"split refill sites (\d+)",s)
+    if overlap:
+        if forks!=["112"] or len(sites)!=1 or int(sites[0])<28:
+            raise ValueError(f"missing overlap {log} {forks} {sites}")
+    elif forks or sites:
+        raise ValueError(f"unexpected overlap {log}")
     emitted=re.findall(rb"greedy: ([0-9,]+)",out)
     counts=re.findall(r"experts, by the card: (\d+) chosen, (\d+) brought",s)
     widths=re.findall(r"GPU mask probe ([0-9 ]+)",s)
@@ -70,6 +79,8 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False):
     row=dict(**item,slots=places*29,width=width,log=log.name,peak_mib=peak,generated=int(printed)+1,
              output_sha256=hashlib.sha256(emitted[0]).hexdigest(),choices=int(counts[0][0]),
              misses=int(counts[0][1]),prefill_s=float(prefill),cold_s=float(cold),decode_s=float(decode))
+    if overlap:
+        row.update(wide_forks=int(forks[0]),split_sites=int(sites[0]))
     if trace:
         row.update(record=route.name,digest=hashlib.sha256(route.read_bytes()).hexdigest())
     else:
