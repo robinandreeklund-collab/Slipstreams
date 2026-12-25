@@ -1,0 +1,62 @@
+{
+  "auto16_autobase": {
+    "ttft_s": 0.801704196875,
+    "emitted": 2176,
+    "windows": [
+      697,
+      721,
+      55
+    ],
+    "pauses": 218,
+    "drafts": 1327,
+    "misses": 450819,
+    "peak_mib": 15122,
+    "decode_tps": 99.09454943742028,
+    "request_tps": 46.01353152655492
+  },
+  "auto16_autolinear": {
+    "ttft_s": 0.66742545625,
+    "emitted": 2176,
+    "windows": [
+      639,
+      758,
+      50
+    ],
+    "pauses": 163,
+    "drafts": 1357,
+    "misses": 371549,
+    "peak_mib": 15170,
+    "decode_tps": 100.50848809886446,
+    "request_tps": 50.973143962825034
+  },
+  "autofull_autobase": {
+    "ttft_s": 0.538578271875,
+    "emitted": 2176,
+    "windows": [
+      272,
+      982,
+      54
+    ],
+    "pauses": 31,
+    "drafts": 1340,
+    "misses": 204293,
+    "peak_mib": 26392,
+    "decode_tps": 155.99013504998732,
+    "request_tps": 70.2412136214912
+  },
+  "autofull_autolinear": {
+    "ttft_s": 0.52462303125,
+    "emitted": 2176,
+    "windows": [
+      227,
+      1012,
+      56
+    ],
+    "pauses": 0,
+    "drafts": 1355,
+    "misses": 196533,
+    "peak_mib": 26432,
+    "decode_tps": 161.0377706579988,
+    "request_tps": 72.28855512911584
+  }
+}

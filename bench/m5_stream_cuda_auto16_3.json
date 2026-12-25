@@ -1,0 +1,282 @@
+{
+  "arm": "autobase",
+  "blocks": 128,
+  "slots": 2436,
+  "peak_mib": 15114,
+  "log": "resident16-autobase-1798177281605159000.log",
+  "rows": [
+    {
+      "task": "breadth_en",
+      "ttft": 0.8468402,
+      "decode": 1.0232692,
+      "generated": 96,
+      "output_sha256": "c612b27448eb522890ab4707cbf128b29a3bc7cc45bb24914c36681904b4f707",
+      "misses": 18545,
+      "choices": 72290,
+      "windows": [
+        9,
+        47,
+        3
+      ],
+      "drafts": 61,
+      "paused": 0,
+      "copies": 1
+    },
+    {
+      "task": "dispatch_sv",
+      "ttft": 0.7073128,
+      "decode": 0.3612205,
+      "generated": 35,
+      "output_sha256": "8f0d955340ff3027704395df520b3601737e618a038152aa0e19ec0493e01cfa",
+      "misses": 10281,
+      "choices": 48140,
+      "windows": [
+        18,
+        6,
+        1
+      ],
+      "drafts": 26,
+      "paused": 0,
+      "copies": 0
+    },
+    {
+      "task": "breadth_de",
+      "ttft": 0.8733761,
+      "decode": 0.7772064,
+      "generated": 96,
+      "output_sha256": "add86b1f398ed89c585f18599e7e4ed6abaf64cca82158bc32ce2fc60cf40beb",
+      "misses": 15169,
+      "choices": 73930,
+      "windows": [
+        12,
+        40,
+        3
+      ],
+      "drafts": 57,
+      "paused": 0,
+      "copies": 1
+    },
+    {
+      "task": "dispatch_fr",
+      "ttft": 0.8269753,
+      "decode": 0.6648128,
+      "generated": 67,
+      "output_sha256": "194ccb6be618cad8a517c401780b9949300040b33da708e97ec556bf39e0f1a9",
+      "misses": 15271,
+      "choices": 54470,
+      "windows": [
+        10,
+        28,
+        2
+      ],
+      "drafts": 43,
+      "paused": 0,
+      "copies": 0
+    },
+    {
+      "task": "breadth_es",
+      "ttft": 0.7925083,
+      "decode": 0.7697652,
+      "generated": 84,
+      "output_sha256": "2a7a02f17a588bcf399333d714ffb1840173533d036887e5c07a3310378120ba",
+      "misses": 14864,
+      "choices": 65780,
+      "windows": [
+        17,
+        32,
+        2
+      ],
+      "drafts": 54,
+      "paused": 0,
+      "copies": 0
+    },
+    {
+      "task": "dispatch_zh",
+      "ttft": 0.760278,
+      "decode": 0.2203596,
+      "generated": 22,
+      "output_sha256": "1e79564612c78c966198bc325c75a7fe105bbc87769cdf24024b3fd7bfb197df",
+      "misses": 10437,
+      "choices": 38230,
+      "windows": [
+        8,
+        7,
+        0
+      ],
+      "drafts": 15,
+      "paused": 0,
+      "copies": 0
+    },
+    {
+      "task": "breadth_ja",
+      "ttft": 0.8033166,
+      "decode": 0.941306,
+      "generated": 96,
+      "output_sha256": "81b20a46589484a6ed580f438149275f6a261eeeb493330bf289d8b1c024dcea",
+      "misses": 15414,
+      "choices": 70960,
+      "windows": [
+        61,
+        16,
+        2
+      ],
+      "drafts": 40,
+      "paused": 43,
+      "copies": 0
+    },
+    {
+      "task": "dispatch_ar",
+      "ttft": 0.8365258,
+      "decode": 0.3036274,
+      "generated": 27,
+      "output_sha256": "63c9b3b2ae5ec84c623e0ad4d07bc769d0278f89fbe762522b690ef9d44e9dd1",
+      "misses": 12208,
+      "choices": 43040,
+      "windows": [
+        11,
+        7,
+        1
+      ],
+      "drafts": 20,
+      "paused": 0,
+      "copies": 0
+    },
+    {
+      "task": "dispatch_en",
+      "ttft": 0.7462482,
+      "decode": 0.2536395,
+      "generated": 25,
+      "output_sha256": "4d0a4b2fd185687c32e152b0cc45955f152e9c799b5103a44d00d516f61ae421",
+      "misses": 11048,
+      "choices": 36280,
+      "windows": [
+        7,
+        9,
+        0
+      ],
+      "drafts": 16,
+      "paused": 0,
+      "copies": 0
+    },
+    {
+      "task": "breadth_sv",
+      "ttft": 1.0279682,
+      "decode": 0.9438766,
+      "generated": 96,
+      "output_sha256": "dc30532132a15f43ede49c33473f98e78d512d6489a6cf65095661ef76925f59",
+      "misses": 18368,
+      "choices": 81640,
+      "windows": [
+        39,
+        28,
+        2
+      ],
+      "drafts": 72,
+      "paused": 0,
+      "copies": 0
+    },
+    {
+      "task": "dispatch_de",
+      "ttft": 0.738892,
+      "decode": 0.5780034,
+      "generated": 54,
+      "output_sha256": "30b6422e0b452cc90472c6ae260b0d66dcceb38ce9a0436af5b666ac77529f86",
+      "misses": 13411,
+      "choices": 48290,
+      "windows": [
+        18,
+        18,
+        2
+      ],
+      "drafts": 41,
+      "paused": 0,
+      "copies": 0
+    },
+    {
+      "task": "breadth_fr",
+      "ttft": 0.6948787,
+      "decode": 0.9165233,
+      "generated": 96,
+      "output_sha256": "7cd74f5004216c5b472e0c61f8f005691e50d21739791a23b9de12d5bbc3aab6",
+      "misses": 15021,
+      "choices": 65080,
+      "windows": [
+        39,
+        26,
+        2
+      ],
+      "drafts": 40,
+      "paused": 31,
+      "copies": 0
+    },
+    {
+      "task": "dispatch_es",
+      "ttft": 0.7963927,
+      "decode": 0.7035425,
+      "generated": 65,
+      "output_sha256": "99bd0552899a298af1ec62a464add83b57064f470a0fdbde4685bea8daa9b9d0",
+      "misses": 14796,
+      "choices": 53590,
+      "windows": [
+        42,
+        12,
+        2
+      ],
+      "drafts": 39,
+      "paused": 20,
+      "copies": 0
+    },
+    {
+      "task": "breadth_zh",
+      "ttft": 0.6749675,
+      "decode": 0.9394035,
+      "generated": 96,
+      "output_sha256": "3ee9047086e6165fb350455181e337c4850912fe6364e6811d571f2f6520e3c7",
+      "misses": 15084,
+      "choices": 68090,
+      "windows": [
+        14,
+        42,
+        2
+      ],
+      "drafts": 61,
+      "paused": 0,
+      "copies": 0
+    },
+    {
+      "task": "dispatch_ja",
+      "ttft": 0.6986672,
+      "decode": 0.3996304,
+      "generated": 37,
+      "output_sha256": "6321465ce8ee772adc5038a5eb6cb4285d98bf5da1772817844f0d745216bc20",
+      "misses": 10487,
+      "choices": 52070,
+      "windows": [
+        11,
+        14,
+        1
+      ],
+      "drafts": 27,
+      "paused": 0,
+      "copies": 0
+    },
+    {
+      "task": "breadth_ar",
+      "ttft": 0.8112955,
+      "decode": 0.8406867,
+      "generated": 96,
+      "output_sha256": "a2b318226912c790ea5595573239d6698a1f0caa221b7f804506e7252084e442",
+      "misses": 15333,
+      "choices": 71430,
+      "windows": [
+        16,
+        38,
+        3
+      ],
+      "drafts": 59,
+      "paused": 0,
+      "copies": 1
+    }
+  ],
+  "binary": "e70ad208d765c1fb99619a6f3b519b941af4117f38fa42b5589cc33f563edf00"
+}

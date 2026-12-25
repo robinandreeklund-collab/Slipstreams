@@ -10,7 +10,7 @@ import time
 from check_m5_cuda_mtptrace import BASE, LAB, KEYS, guarded_cli
 
 
-def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None):
+def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False):
     mem = (ctypes.c_ulonglong*8)()
     mem[0] = ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
@@ -24,6 +24,18 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None):
     cmd = [str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
            "--ids","1","--greedy",str(max_tokens),"--stop-end","--mtp","--spec","--side-pick",
            "--spec-fixed","1","--copy-min","0","--expert-places",str(slots),"--expert-cache-gb",gb]
+    if arm=="onepass":
+        cmd.extend(["--batch-max","384"])
+        if onepass:
+            cmd.append("--one-pass")
+    elif onepass:
+        raise ValueError("unexpected one-pass mode")
+    adaptive = arm in ("autobase","autolinear")
+    if adaptive:
+        if not second or functional or record is not None:
+            raise ValueError("unexpected adaptive configuration")
+        k = cmd.index("--spec-fixed")
+        del cmd[k:k+4]
     if record is not None:
         if arm not in ("audit","linearaudit") or record.exists() or record.parent!=LAB/"mtptraces":
             raise ValueError("unexpected record target")
@@ -43,13 +55,18 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None):
     rows = []
     keys = KEYS
     if second:
-        if arm not in ("secondbase","secondlinear","widebase","widelinear"):
+        if not adaptive and arm not in ("secondbase","secondlinear","widebase","widelinear","onepass"):
             raise ValueError("unexpected panel")
         keys = "dispatch_en breadth_sv dispatch_de breadth_fr dispatch_es breadth_zh dispatch_ja breadth_ar".split()
-        if arm in ("widebase","widelinear"):
+        if arm in ("widebase","widelinear","onepass"):
             keys = "code ferry routes sv tools code255 ferry256 sv257".split()
     keys = (["code","tool","sv",*json.loads(Path("bench/m5_stream_transfer_ids.json").read_bytes())]
             if functional else keys*2)
+    if adaptive:
+        keys = KEYS+keys[:8]
+        decisions = re.findall(r"m5: spec: (\d+) rounds, (\d+) words .*?windows of 1, 2, 4: (\d+), (\d+), (\d+); the copy (\d+) rounds, (\d+) words; (\d+) drafts; (\d+) rounds paused",status)
+        if len(decisions)!=len(keys):
+            raise ValueError("missing adaptive counters")
     for i,key in enumerate(keys):
         digest = hashlib.sha256(ids[i]).hexdigest()
         seq,ttft,decode = times[i]
@@ -69,6 +86,11 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None):
                 raise ValueError("first request cache drift")
         rows.append(dict(task=key,ttft=float(ttft),decode=float(decode),generated=generated,
                          output_sha256=digest,misses=misses,choices=chosen))
+        if adaptive:
+            rounds,words,w1,w2,w4,copies,copied,drafts,paused = map(int,decisions[i])
+            if rounds!=w1+w2+w4 or words<generated-1:
+                raise ValueError("inconsistent adaptive counters")
+            rows[-1].update(windows=[w1,w2,w4],drafts=drafts,paused=paused,copies=copies)
     if functional:
         scores = judge(keys,[list(map(int,x.split(b","))) for x in ids])
         for r,score in zip(rows,scores,strict=True):

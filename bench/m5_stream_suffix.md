@@ -1602,3 +1602,12 @@ decode 95.86 -> 98.36, request throughput 38.25 -> 48.80 tokens/s.
 At 5974 slots 1080.72 -> 882.20 ms, 152.24 -> 157.43 and 56.31 ->
 64.62. Whole-device peaks 15351 / 26571 MiB for the candidate.
 CLI only, the server can use a separate long reader at 384.
+
+### Adaptive MTP, 16 distinct prompts, ABBA (128 requests)
+
+Both arms use adaptive speculation. Same greedy outputs within the test
+limits despite different window decisions. Exact prefill + layer retention
+at 2436 slots: mean TTFT 801.7 -> 667.4 ms, decode 99.09 -> 100.51,
+including prompt 46.01 -> 50.97 tokens/s (+10.8%), sampled peak 15170 MiB.
+5974 slots: 538.6 -> 524.6 ms, 155.99 -> 161.04 decode, 70.24 -> 72.29
+including prompt, peak 26432 MiB. Sequential CLI, no HTTP or KV reuse.
