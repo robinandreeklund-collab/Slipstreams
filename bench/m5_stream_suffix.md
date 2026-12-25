@@ -2599,3 +2599,12 @@ checks before and during sparse CLI launches, in addition to the
 physical RAM and GPU guards. Require 90 GiB commit headroom for full
 or 72 GiB for compact and stop below 6 GiB while running. Evaluate
 the smaller budget separately at 1885 slots with fresh controls.
+
+### Compact sparse width audit
+
+With 1885 slots on RTX 5090, all ten fresh CLI runs (scalar, 4, 8,
+16 and 32 at both lengths) matched the frozen reference outputs and
+ordered GPU expert choices, 611880 per run at 2112 input tokens and
+665920 at 2305. Peak sampled total GPU memory was 14337 MiB under
+the 16384 MiB cap. This tests scheduling on unchanged weights. It
+does not qualify a new quantization or establish a timing winner.
