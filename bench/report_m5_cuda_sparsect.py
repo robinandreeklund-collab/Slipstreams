@@ -31,15 +31,15 @@ def check(row,item,k,w,ref,logs):
             or not 0<max(t[1] for t in row["telemetry"])<=row["peak_mib"]<limit
             or not 0<row["prefill_s"]<row["cold_s"] or row["decode_s"]<=0):
         raise ValueError((item["length"],k,w))
-    if any(row.get(key)!=ref.get(key) for key in ("wide_forks","split_sites")):
+    if any(row.get(key)!=ref.get(key) for key in ("wide_forks","split_sites","cli","sparse_groups")):
         raise ValueError("overlap path mismatch")
     logs.add(row["log"])
 
 
-def report():
+def report(schedule=trials):
     data={}
     logs=set()
-    for tag,item,k,w,ref in trials():
+    for tag,item,k,w,ref in schedule():
         row=load(tag)
         check(row,item,k,w,ref,logs)
         data.setdefault(item["length"],{0:[],4:[]})[w].append(row)

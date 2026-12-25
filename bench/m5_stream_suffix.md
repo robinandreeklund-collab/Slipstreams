@@ -2732,3 +2732,14 @@ matched 64 generated tokens per prompt and all 3927790 ordered expert
 choices per arm, including MTP. Four pairs also matched prior frozen trace
 digests and misses. Sampled whole-card peak 14534 MiB on RTX 5090.
 These are parity checks on six excerpts, not a general quality guarantee.
+
+### Timed engine CLI with sparse prefill and overlap enabled together
+
+Sixteen untraced compact launches using the audited binary and mirrored
+ABBA/BAAB orders. On 2499 and 2560 tokens, aggregate prompt tokens/s
+rose 219.03 to 277.72 and 213.11 to 275.45. Paired median prefill times
+fell 21.02% and 22.66%. Mean process-start to first token fell 26.960
+to 24.573 s and 27.734 to 24.923 s (includes loading). Time for the
+remaining 63 tokens fell 3.11% and 3.18% by paired median. All eight
+pairs improved on all three measures. Peak 14551 MiB. Short decode
+samples warrant a longer test before extrapolating. No live server test.
