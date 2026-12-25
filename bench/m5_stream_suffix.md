@@ -2385,3 +2385,15 @@ launches matched outputs, expert choice counts and misses. Peak 27268 MiB.
 Median paired TTFT versus stock: sorted mapping -14.22% (4/6), buffered
 reads -25.53% (6/6). Read versus sorted -12.18% but only 3/6 wins.
 Read fill median 8.811 s (-39.58% paired vs stock). No OS cache flush.
+
+### Loader crossover with CUDA split refill, compact cache
+
+Reverse the two experimental methods in the mirrored schedule at 1885
+slots. Both CUDA byte audits verified 49,627,004,928 bytes each. All
+18 timing launches matched outputs, choice counts and misses. Peak
+14234 MiB. Median paired TTFT versus stock: read -35.51% (6/6),
+sorted mapping +1.23% (2/6). Read versus sorted -36.11% (4/6).
+Read median fill 6.540 s (-57.75% paired vs stock). Read beat stock
+in 12/12 across the two budgets with both overlap paths enabled.
+Only 7/12 versus sorted, so keep both optional. Test the separate
+--file-read build against the reference before considering promotion.
