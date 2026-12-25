@@ -2245,3 +2245,12 @@ by -0.13% and +0.15% median paired. This is a startup improvement on
 this Windows system with its current file cache, not a decode gain
 or a test with an explicitly purged OS cache. Repeat with process
 page fault and read counters before selecting the loader.
+
+### Standalone split transfer routing validation
+
+On the isolated CLI build with --prefill-side --spec-fixed 1
+--copy-min 0, compare --split-refill disabled/enabled. Ordered GPU
+routing traces match for all 991550 choices per arm, plus prompt
+chunks, token hashes and misses for 511/513/767/1280 tokens. Both
+arms match the earlier standalone wide prefill audit. Peak 27273 MiB.
+The engine source is still staged in the lab pending replication.

@@ -13,7 +13,7 @@ EXE = LAB/"m5_exacttail.exe"
 CASES = (1,3,4,7)
 
 
-def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify_fill=False):
+def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify_fill=False,split=False):
     ref = json.loads(Path("bench/m5_stream_cuda_maxchunk16_0.json").read_bytes())
     if hashlib.sha256((LAB/"m5_resident_maxchunk.exe").read_bytes()).hexdigest()!=ref["binary"]:
         raise ValueError("panel build drift")
@@ -47,6 +47,10 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
         cmd.append("--exact-tail")
     if pre_side:
         cmd.append("--prefill-side")
+    if split:
+        if exe!=LAB/"m5_halfaudit.exe" or not pre_side or not enabled:
+            raise ValueError("unexpected split configuration")
+        cmd.append("--split-refill")
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     if fill is not None:
         if fill not in ("stock","single","sorted") or exe!=LAB/"m5_ioorder.exe" or not timing or not pre_side:
@@ -58,6 +62,12 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
     samples = [] if timing else None
     peak,out,rc = guarded_cli(cmd,env,log,owner,mode,29000 if mode=="residentfull" else 16384,telemetry=samples)
     status = log.read_text(errors="replace")
+    if exe==LAB/"m5_halfaudit.exe":
+        sites=re.findall(r"m5: split refill sites (\d+)",status)
+        if ((split and (len(sites)!=1 or int(sites[0])<28)) or (not split and sites)
+                or "the card chooses, places and fetches the experts itself" not in status
+                or "29 of 29 the same bytes" not in status):
+            raise ValueError(f"unverified GPU split {log}")
     emitted = re.search(rb"greedy: ([0-9,]+)",out)
     counts = re.search(r"experts, by the card: (\d+) chosen, (\d+) brought",status)
     forks=re.findall(r"m5: wide text forks (\d+)",status)

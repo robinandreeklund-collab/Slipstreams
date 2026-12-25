@@ -1,0 +1,16 @@
+{
+  "task": "sv513",
+  "prompt": 513,
+  "enabled": true,
+  "choices": 176700,
+  "misses": 11942,
+  "output_sha256": "62120d88d084227af8d13611f70a27391246d285283a3d6b66282b25074974ad",
+  "peak_mib": 27207,
+  "log": "exacttail-1798200970059483200.log",
+  "record": "exacttail-1798200970059483200.bin",
+  "entries": 178438,
+  "digest": "2c038972f9fd6a404a660c6dd02af46bee7fa0d4232c9dd3466792f35ca062ae",
+  "binary": "269bf679d0f8b45c59806bc251e80e61bf256cdecdf85abdf43fba90f2db6060",
+  "side": true,
+  "split": false
+}

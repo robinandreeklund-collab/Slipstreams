@@ -1,6 +1,15 @@
 """Diagnostic split transfers: start the normal W1 kernel while W2 is in flight."""
 from pathlib import Path
-from build_m5_stream_prefcheck import src
+import sys
+
+standalone = __name__=="__main__" and sys.argv[1:]==["--standalone"]
+docs = __name__=="__main__" and sys.argv[1:]==["--docs"]
+if docs:
+    from build_m5_stream_prefside import src
+elif standalone:
+    src=Path("engine/m5.cu").read_text(encoding="utf-8")
+else:
+    from build_m5_stream_prefcheck import src
 
 
 def once(anchor, replacement):
@@ -39,7 +48,8 @@ once(anchor, """        CK(cudaStreamCreate(&refill));
         CK(cudaEventCreateWithFlags(&w1_ready, cudaEventDisableTiming));
         CK(cudaEventCreateWithFlags(&w2_ready, cudaEventDisableTiming));
 """ + anchor)
-a = src.index("        pre_mark(2); k_fetchl<<<fork_fetch_blocks")
+a = src.index("        k_fetchl<<<fork_fetch_blocks" if standalone else
+              "        pre_mark(2); k_fetchl<<<fork_fetch_blocks",src.index("    void experts_fork_b("))
 b = src.index("        k_rms<<<",a)
 old = src[a:b]
 once(old, """        if (halves && P==2) {
@@ -54,8 +64,30 @@ once(old, """        if (halves && P==2) {
             CK(cudaStreamWaitEvent(sm,w2_ready,0));
             k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dep, ehall, r);
         } else {
-""" + old + "        }\n")
-anchor = '    if (at.size()<2) die("short response");'
-once(anchor, r'''    fprintf(stderr,"half sites %d %d\n",int(e.halves),e.half_sites);
+""" + ("".join("    "+line for line in old.splitlines(True)) if standalone else old) + "        }\n")
+if not standalone:
+    anchor = '    if (at.size()<2) die("short response");'
+    once(anchor, r'''    fprintf(stderr,"half sites %d %d\n",int(e.halves),e.half_sites);
 ''' + anchor)
-Path(".stream-lab/m5_resident_halves.cu").write_text(src,encoding="utf-8")
+    name="halfdocs" if docs else "halves"
+    Path(f".stream-lab/m5_resident_{name}.cu").write_text(src,encoding="utf-8")
+
+else:
+    once('bool halves = getenv("M5_HALVES") != nullptr;', 'bool halves = false;')
+    once('const int n = *count;\n    for (int j=0; j<n; ++j)', 'const int n = g_fetch_skip ? 0 : *count;\n    for (int j=0; j<n; ++j)')
+    once('            if (exp_mode || share_exp || time_forks || pre_trace) die("unsupported halves configuration");\n','')
+    a=src.index("        CK(cudaStreamCreate(&refill));")
+    b=src.index("        CK(cudaStreamCreate(&side));",a)
+    once(src[a:b],"        if (halves) {\n"+"".join("    "+s for s in src[a:b].splitlines(True))+"        }\n")
+    anchor="//   --prefill-side"
+    once(anchor,"//   --split-refill  overlap W2 transfer with W1 on two-position MTP batches\n"+anchor)
+    anchor='        if (a == "--prefill-side")'
+    once(anchor,'        if (a == "--split-refill") { e.halves = true; continue; }\n'+anchor)
+    anchor='    if (e.prefill_side && (!e.exact_tail'
+    once(anchor,'''    if (e.halves && (!e.prefill_side || e.spec_fixed!=1 || e.copy_min!=0 || e.time_forks))
+        die("--split-refill requires --prefill-side --spec-fixed 1 --copy-min 0 without fork profiling");
+'''+anchor)
+    anchor='    if (e.prefill_side) fprintf(stderr,'
+    once(anchor,r'''    if (e.halves) fprintf(stderr, "m5: split refill sites %d\n",e.half_sites);
+'''+anchor)
+    Path(".stream-lab/m5_halfaudit.cu").write_text(src,encoding="utf-8")
