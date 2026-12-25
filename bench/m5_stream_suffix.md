@@ -1300,3 +1300,12 @@ and the static seed are outside the timer. The 30% reduction vs no reuse
 on the second set is NOT a comparison to the engine: its place_core
 already manages a shared LRU. Test global capacity and online scheduling
 before inferring any end-to-end benefit.
+
+### Shared CUDA cache replay (original weights)
+Rank on calwide, replay 842 calplus prompt positions as serial tokens over 28 layers.
+With 4032 global slots and identical equal-layer seed sets, fixing 96/layer
+cuts continuous misses from 44235 to 41939. Resetting per prompt reverses it
+(39211 to 40600). Including initial load, 45971 transfers exceed empty LRU
+(45671). At 2016 and 6048 slots the same fixed fraction also loses against
+seeded LRU. Do not deploy this policy based on isolated-layer timings.
+This measures transfers, not throughput or real decode. Validate on generated routes.

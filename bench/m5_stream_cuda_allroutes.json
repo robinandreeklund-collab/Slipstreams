@@ -1,0 +1,115 @@
+{
+  "device": "NVIDIA GeForce RTX 5090",
+  "layers": [
+    6,
+    8,
+    10,
+    13,
+    15,
+    17,
+    19,
+    22,
+    24,
+    26,
+    28,
+    31,
+    33,
+    35,
+    37,
+    40,
+    42,
+    44,
+    46,
+    49,
+    51,
+    53,
+    55,
+    58,
+    60,
+    62,
+    65,
+    67
+  ],
+  "cases": {
+    "calwide_en": {
+      "input_sha256": "61843e2f605115efbbfe1977d4459bff1b711f64f83aeed85da3c9137fd48066",
+      "positions": 94,
+      "routes": "ac55a07082955c16628c69182dbbd7cb0d0f72279e970066cf722bdc7af69e92"
+    },
+    "calwide_sv": {
+      "input_sha256": "6e0f744a4337518c5ad551f580282e2157ce4a10ff25655398e7c2c61d5ffbed",
+      "positions": 147,
+      "routes": "08654508cbfebe1706ab5c747e2d05062b76f52f77eb83e6589f830ee7920178"
+    },
+    "calwide_de": {
+      "input_sha256": "aae64895c0789b6c957fde677d67525dcef435ff44dfc7be6f7c9889e63bac2f",
+      "positions": 92,
+      "routes": "bcaf478304814932e9a19294b9ee8b440265df2df11e77cdfd4f170d1f58606a"
+    },
+    "calwide_fr": {
+      "input_sha256": "2126350d58f8d0e24939db76fc7bff68ba96487f2b23148f2de0b822e7eb2bff",
+      "positions": 96,
+      "routes": "6acb978ee2c8d56ddafff3dc5fe7de1f67f2dfdeb25ac52086957bd30c8ace04"
+    },
+    "calwide_es": {
+      "input_sha256": "cbf9529ea43154508024a76d40246530566d0b9120322a62841baa5d732c5671",
+      "positions": 98,
+      "routes": "766f638d2aaaaef5fe3901fec2b7bc1bc8c2bfcc24ffe8933964b91e45f1b3bd"
+    },
+    "calwide_zh": {
+      "input_sha256": "076e586a51b5daeca36a6089bba12154c365d8270209e2e46b3ea2f4ec18aabf",
+      "positions": 99,
+      "routes": "b7105af71a53307c9a6e79524bce09050dadbe8f81b7c075c91e2526d553d3de"
+    },
+    "calwide_ja": {
+      "input_sha256": "285e0d21923a53c7e5b41ab1798a2a838b32810d8288e92663026c64e34ba871",
+      "positions": 113,
+      "routes": "c7163fa9d96d770e14e67e777d306622dc537e371c85f3b7cb70827223c41c72"
+    },
+    "calwide_ar": {
+      "input_sha256": "4221d59c8347a53c113e8d3a81d1d0b58c623fb5db4656c5e578f9c05ce69ad1",
+      "positions": 104,
+      "routes": "baf20be747d274fb2eef863fc4be68e60d2a9c6e07278b54c56d1a8dccdfdbd2"
+    },
+    "calplus_en": {
+      "input_sha256": "56dfffee49c5e243540cff930ae59b7eb956ce1884c82527a2c5e2bc541bc4be",
+      "positions": 100,
+      "routes": "0a50861b6670e7cf8c07d9df220559c09092319aac0b1f08a7a9efb49690c65b"
+    },
+    "calplus_sv": {
+      "input_sha256": "510e280bf2c45902cb6318a8f350168ce945dee6537b5a942439b0dc3633e07c",
+      "positions": 132,
+      "routes": "6ca54cec301d3b97a5108d9e856cc90d0b61a9788630ceab8d0128f0e5c1805f"
+    },
+    "calplus_de": {
+      "input_sha256": "6e88c698cf839333e0e028482ea710eb02bc86ada0ce5de6b6a65419c25e63e9",
+      "positions": 99,
+      "routes": "e474b7ff5b89baad3c5f1c6ea8aa2b3b8647b3538c0547dcc10372b2642fc944"
+    },
+    "calplus_fr": {
+      "input_sha256": "829b91536ba936f7560fbdfe6256e1897f50871a0fa86e4c5e2d8cde9a713ee1",
+      "positions": 98,
+      "routes": "8b694f661f7178f3368eb0ba8d42621adae382acb9dae294c0ef4a8bb7acd416"
+    },
+    "calplus_es": {
+      "input_sha256": "16fe71fe8a8b08c1fdef274fd6ef5470f9813daae613a053bb292bbf5945ddfe",
+      "positions": 94,
+      "routes": "c95597fecbb6a0f6e9f218e2f88446eac94ee52891e46bed5648291669d0f8a5"
+    },
+    "calplus_zh": {
+      "input_sha256": "3836a0a15251fb46c611d27a0f40611de2a2a96546afbd9f1993c19cc9f2b3e5",
+      "positions": 98,
+      "routes": "826483abc3cdc56ee985d895aaf704183e5ef531bde0024846a72477f36c5fa2"
+    },
+    "calplus_ja": {
+      "input_sha256": "bc64f4901644a6269040546c45e0c352c59aa782a2eb071b7e2ac99671b6e046",
+      "positions": 111,
+      "routes": "82fbf4da06a5d00cd35f1bb77c9e0c8913ea38700ac2f2aadbd85c43b33d9bcf"
+    },
+    "calplus_ar": {
+      "input_sha256": "dd09924d1b5e6ac72d3011166c9430ad915210dfd4f7077c40b3a9f9f5769cba",
+      "positions": 110,
+      "routes": "87d15dfcc1f49f87539b442d6db280e90dd73a2c445ef94209d5cea5e10d8fef"
+    }
+  }
+}
