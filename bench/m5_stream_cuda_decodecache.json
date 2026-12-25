@@ -1,0 +1,1149 @@
+{
+  "device": "NVIDIA GeForce RTX 5090",
+  "positions": 384,
+  "decode_lengths": {
+    "calplus_en": 48,
+    "calplus_sv": 48,
+    "calplus_de": 48,
+    "calplus_fr": 48,
+    "calplus_es": 48,
+    "calplus_zh": 48,
+    "calplus_ja": 48,
+    "calplus_ar": 48
+  },
+  "train": "calwide",
+  "evaluate": "calplus",
+  "policies": {
+    "72_empty": {
+      "slots": 2016,
+      "pinned": 0,
+      "seed": 0,
+      "decode": 32978,
+      "decode_by_case": [
+        4543,
+        4330,
+        4498,
+        3728,
+        4069,
+        3720,
+        3766,
+        4324
+      ],
+      "reset_decode": 32977,
+      "reset_decode_by_case": [
+        4543,
+        4329,
+        4499,
+        3728,
+        4069,
+        3720,
+        3766,
+        4323
+      ],
+      "all_with_seed": 103938,
+      "reset_all_with_seed": 105077
+    },
+    "72_freq_0": {
+      "slots": 2016,
+      "pinned": 0,
+      "seed": 2016,
+      "decode": 32977,
+      "decode_by_case": [
+        4542,
+        4330,
+        4498,
+        3728,
+        4069,
+        3720,
+        3766,
+        4324
+      ],
+      "reset_decode": 32976,
+      "reset_decode_by_case": [
+        4542,
+        4330,
+        4499,
+        3727,
+        4069,
+        3720,
+        3766,
+        4323
+      ],
+      "all_with_seed": 105533,
+      "reset_all_with_seed": 117876
+    },
+    "72_freq_1": {
+      "slots": 2016,
+      "pinned": 336,
+      "seed": 2016,
+      "decode": 34089,
+      "decode_by_case": [
+        4806,
+        4289,
+        4595,
+        3881,
+        4156,
+        4029,
+        3925,
+        4408
+      ],
+      "reset_decode": 34090,
+      "reset_decode_by_case": [
+        4806,
+        4291,
+        4596,
+        3880,
+        4156,
+        4029,
+        3924,
+        4408
+      ],
+      "all_with_seed": 106594,
+      "reset_all_with_seed": 119275
+    },
+    "72_freq_2": {
+      "slots": 2016,
+      "pinned": 672,
+      "seed": 2016,
+      "decode": 35810,
+      "decode_by_case": [
+        5040,
+        4346,
+        4927,
+        4183,
+        4355,
+        4180,
+        4181,
+        4598
+      ],
+      "reset_decode": 35809,
+      "reset_decode_by_case": [
+        5040,
+        4346,
+        4926,
+        4184,
+        4355,
+        4181,
+        4181,
+        4596
+      ],
+      "all_with_seed": 110377,
+      "reset_all_with_seed": 123380
+    },
+    "72_freq_3": {
+      "slots": 2016,
+      "pinned": 1008,
+      "seed": 2016,
+      "decode": 38066,
+      "decode_by_case": [
+        5650,
+        4481,
+        5259,
+        4414,
+        4601,
+        4343,
+        4557,
+        4761
+      ],
+      "reset_decode": 38067,
+      "reset_decode_by_case": [
+        5650,
+        4481,
+        5259,
+        4416,
+        4601,
+        4343,
+        4557,
+        4760
+      ],
+      "all_with_seed": 114872,
+      "reset_all_with_seed": 128249
+    },
+    "72_freq_4": {
+      "slots": 2016,
+      "pinned": 1344,
+      "seed": 2016,
+      "decode": 41632,
+      "decode_by_case": [
+        6147,
+        4557,
+        5618,
+        5383,
+        4835,
+        4715,
+        5316,
+        5061
+      ],
+      "reset_decode": 41634,
+      "reset_decode_by_case": [
+        6147,
+        4558,
+        5618,
+        5382,
+        4835,
+        4716,
+        5317,
+        5061
+      ],
+      "all_with_seed": 122163,
+      "reset_all_with_seed": 135919
+    },
+    "72_freq_5": {
+      "slots": 2016,
+      "pinned": 1680,
+      "seed": 2016,
+      "decode": 49793,
+      "decode_by_case": [
+        7113,
+        5028,
+        6785,
+        6809,
+        5413,
+        5393,
+        7149,
+        6103
+      ],
+      "reset_decode": 49791,
+      "reset_decode_by_case": [
+        7113,
+        5028,
+        6784,
+        6808,
+        5413,
+        5393,
+        7149,
+        6103
+      ],
+      "all_with_seed": 138323,
+      "reset_all_with_seed": 152360
+    },
+    "72_equal_0": {
+      "slots": 2016,
+      "pinned": 0,
+      "seed": 2016,
+      "decode": 32977,
+      "decode_by_case": [
+        4542,
+        4330,
+        4498,
+        3728,
+        4069,
+        3720,
+        3766,
+        4324
+      ],
+      "reset_decode": 32975,
+      "reset_decode_by_case": [
+        4542,
+        4330,
+        4498,
+        3727,
+        4069,
+        3720,
+        3766,
+        4323
+      ],
+      "all_with_seed": 105518,
+      "reset_all_with_seed": 117733
+    },
+    "72_equal_1": {
+      "slots": 2016,
+      "pinned": 336,
+      "seed": 2016,
+      "decode": 33850,
+      "decode_by_case": [
+        4763,
+        4260,
+        4554,
+        3848,
+        4134,
+        3983,
+        3910,
+        4398
+      ],
+      "reset_decode": 33849,
+      "reset_decode_by_case": [
+        4763,
+        4260,
+        4554,
+        3848,
+        4134,
+        3983,
+        3910,
+        4397
+      ],
+      "all_with_seed": 105810,
+      "reset_all_with_seed": 118445
+    },
+    "72_equal_2": {
+      "slots": 2016,
+      "pinned": 672,
+      "seed": 2016,
+      "decode": 35320,
+      "decode_by_case": [
+        4970,
+        4296,
+        4822,
+        4138,
+        4324,
+        4086,
+        4124,
+        4560
+      ],
+      "reset_decode": 35320,
+      "reset_decode_by_case": [
+        4970,
+        4295,
+        4822,
+        4138,
+        4323,
+        4087,
+        4125,
+        4560
+      ],
+      "all_with_seed": 108513,
+      "reset_all_with_seed": 121558
+    },
+    "72_equal_3": {
+      "slots": 2016,
+      "pinned": 1008,
+      "seed": 2016,
+      "decode": 37394,
+      "decode_by_case": [
+        5540,
+        4419,
+        5122,
+        4323,
+        4560,
+        4277,
+        4488,
+        4665
+      ],
+      "reset_decode": 37396,
+      "reset_decode_by_case": [
+        5540,
+        4420,
+        5123,
+        4323,
+        4560,
+        4277,
+        4488,
+        4665
+      ],
+      "all_with_seed": 112478,
+      "reset_all_with_seed": 125875
+    },
+    "72_equal_4": {
+      "slots": 2016,
+      "pinned": 1344,
+      "seed": 2016,
+      "decode": 41036,
+      "decode_by_case": [
+        6074,
+        4490,
+        5535,
+        5329,
+        4788,
+        4616,
+        5210,
+        4994
+      ],
+      "reset_decode": 41035,
+      "reset_decode_by_case": [
+        6074,
+        4490,
+        5535,
+        5329,
+        4788,
+        4614,
+        5211,
+        4994
+      ],
+      "all_with_seed": 120173,
+      "reset_all_with_seed": 133956
+    },
+    "72_equal_5": {
+      "slots": 2016,
+      "pinned": 1680,
+      "seed": 2016,
+      "decode": 49416,
+      "decode_by_case": [
+        7046,
+        5005,
+        6729,
+        6766,
+        5385,
+        5324,
+        7109,
+        6052
+      ],
+      "reset_decode": 49415,
+      "reset_decode_by_case": [
+        7046,
+        5005,
+        6729,
+        6766,
+        5385,
+        5324,
+        7109,
+        6051
+      ],
+      "all_with_seed": 136912,
+      "reset_all_with_seed": 150942
+    },
+    "144_empty": {
+      "slots": 4032,
+      "pinned": 0,
+      "seed": 0,
+      "decode": 18276,
+      "decode_by_case": [
+        2308,
+        2468,
+        2591,
+        2271,
+        2354,
+        1722,
+        2058,
+        2504
+      ],
+      "reset_decode": 18276,
+      "reset_decode_by_case": [
+        2308,
+        2469,
+        2591,
+        2271,
+        2353,
+        1722,
+        2058,
+        2504
+      ],
+      "all_with_seed": 64443,
+      "reset_all_with_seed": 70941
+    },
+    "144_freq_0": {
+      "slots": 4032,
+      "pinned": 0,
+      "seed": 4032,
+      "decode": 18278,
+      "decode_by_case": [
+        2309,
+        2468,
+        2591,
+        2271,
+        2354,
+        1722,
+        2058,
+        2505
+      ],
+      "reset_decode": 18279,
+      "reset_decode_by_case": [
+        2309,
+        2469,
+        2591,
+        2271,
+        2354,
+        1722,
+        2058,
+        2505
+      ],
+      "all_with_seed": 67073,
+      "reset_all_with_seed": 89983
+    },
+    "144_freq_1": {
+      "slots": 4032,
+      "pinned": 672,
+      "seed": 4032,
+      "decode": 19187,
+      "decode_by_case": [
+        2598,
+        2515,
+        2713,
+        2380,
+        2479,
+        1809,
+        2098,
+        2595
+      ],
+      "reset_decode": 19190,
+      "reset_decode_by_case": [
+        2598,
+        2515,
+        2714,
+        2380,
+        2479,
+        1810,
+        2098,
+        2596
+      ],
+      "all_with_seed": 67660,
+      "reset_all_with_seed": 91137
+    },
+    "144_freq_2": {
+      "slots": 4032,
+      "pinned": 1344,
+      "seed": 4032,
+      "decode": 20022,
+      "decode_by_case": [
+        2818,
+        2564,
+        2834,
+        2445,
+        2514,
+        1991,
+        2194,
+        2662
+      ],
+      "reset_decode": 20021,
+      "reset_decode_by_case": [
+        2818,
+        2564,
+        2834,
+        2445,
+        2513,
+        1991,
+        2194,
+        2662
+      ],
+      "all_with_seed": 67759,
+      "reset_all_with_seed": 92244
+    },
+    "144_freq_3": {
+      "slots": 4032,
+      "pinned": 2016,
+      "seed": 4032,
+      "decode": 20768,
+      "decode_by_case": [
+        2935,
+        2591,
+        2943,
+        2579,
+        2513,
+        2119,
+        2363,
+        2725
+      ],
+      "reset_decode": 20766,
+      "reset_decode_by_case": [
+        2935,
+        2591,
+        2944,
+        2579,
+        2511,
+        2119,
+        2362,
+        2725
+      ],
+      "all_with_seed": 67511,
+      "reset_all_with_seed": 93250
+    },
+    "144_freq_4": {
+      "slots": 4032,
+      "pinned": 2688,
+      "seed": 4032,
+      "decode": 22302,
+      "decode_by_case": [
+        3232,
+        2639,
+        3120,
+        2841,
+        2472,
+        2286,
+        2886,
+        2826
+      ],
+      "reset_decode": 22302,
+      "reset_decode_by_case": [
+        3232,
+        2639,
+        3120,
+        2841,
+        2472,
+        2286,
+        2886,
+        2826
+      ],
+      "all_with_seed": 68350,
+      "reset_all_with_seed": 95222
+    },
+    "144_freq_5": {
+      "slots": 4032,
+      "pinned": 3360,
+      "seed": 4032,
+      "decode": 25576,
+      "decode_by_case": [
+        3812,
+        2745,
+        3553,
+        3413,
+        2589,
+        2573,
+        3744,
+        3147
+      ],
+      "reset_decode": 25576,
+      "reset_decode_by_case": [
+        3812,
+        2745,
+        3554,
+        3412,
+        2589,
+        2572,
+        3745,
+        3147
+      ],
+      "all_with_seed": 72966,
+      "reset_all_with_seed": 100790
+    },
+    "144_equal_0": {
+      "slots": 4032,
+      "pinned": 0,
+      "seed": 4032,
+      "decode": 18277,
+      "decode_by_case": [
+        2309,
+        2468,
+        2591,
+        2271,
+        2354,
+        1722,
+        2058,
+        2504
+      ],
+      "reset_decode": 18279,
+      "reset_decode_by_case": [
+        2309,
+        2469,
+        2591,
+        2271,
+        2354,
+        1722,
+        2058,
+        2505
+      ],
+      "all_with_seed": 67042,
+      "reset_all_with_seed": 89746
+    },
+    "144_equal_1": {
+      "slots": 4032,
+      "pinned": 672,
+      "seed": 4032,
+      "decode": 18967,
+      "decode_by_case": [
+        2553,
+        2477,
+        2693,
+        2373,
+        2462,
+        1763,
+        2083,
+        2563
+      ],
+      "reset_decode": 18967,
+      "reset_decode_by_case": [
+        2553,
+        2476,
+        2693,
+        2373,
+        2463,
+        1763,
+        2083,
+        2563
+      ],
+      "all_with_seed": 67035,
+      "reset_all_with_seed": 90423
+    },
+    "144_equal_2": {
+      "slots": 4032,
+      "pinned": 1344,
+      "seed": 4032,
+      "decode": 19710,
+      "decode_by_case": [
+        2769,
+        2515,
+        2796,
+        2429,
+        2493,
+        1937,
+        2164,
+        2607
+      ],
+      "reset_decode": 19709,
+      "reset_decode_by_case": [
+        2769,
+        2515,
+        2796,
+        2429,
+        2493,
+        1936,
+        2164,
+        2607
+      ],
+      "all_with_seed": 66909,
+      "reset_all_with_seed": 91349
+    },
+    "144_equal_3": {
+      "slots": 4032,
+      "pinned": 2016,
+      "seed": 4032,
+      "decode": 20544,
+      "decode_by_case": [
+        2915,
+        2554,
+        2937,
+        2547,
+        2480,
+        2085,
+        2325,
+        2701
+      ],
+      "reset_decode": 20544,
+      "reset_decode_by_case": [
+        2915,
+        2554,
+        2937,
+        2547,
+        2481,
+        2085,
+        2325,
+        2700
+      ],
+      "all_with_seed": 66671,
+      "reset_all_with_seed": 92463
+    },
+    "144_equal_4": {
+      "slots": 4032,
+      "pinned": 2688,
+      "seed": 4032,
+      "decode": 22288,
+      "decode_by_case": [
+        3219,
+        2638,
+        3110,
+        2839,
+        2480,
+        2297,
+        2891,
+        2814
+      ],
+      "reset_decode": 22287,
+      "reset_decode_by_case": [
+        3219,
+        2639,
+        3110,
+        2839,
+        2480,
+        2297,
+        2890,
+        2813
+      ],
+      "all_with_seed": 68309,
+      "reset_all_with_seed": 95143
+    },
+    "144_equal_5": {
+      "slots": 4032,
+      "pinned": 3360,
+      "seed": 4032,
+      "decode": 25882,
+      "decode_by_case": [
+        3810,
+        2783,
+        3564,
+        3439,
+        2692,
+        2650,
+        3743,
+        3201
+      ],
+      "reset_decode": 25883,
+      "reset_decode_by_case": [
+        3810,
+        2782,
+        3564,
+        3439,
+        2692,
+        2650,
+        3743,
+        3203
+      ],
+      "all_with_seed": 74172,
+      "reset_all_with_seed": 101813
+    },
+    "216_empty": {
+      "slots": 6048,
+      "pinned": 0,
+      "seed": 0,
+      "decode": 7555,
+      "decode_by_case": [
+        822,
+        1188,
+        957,
+        1103,
+        832,
+        557,
+        1082,
+        1014
+      ],
+      "reset_decode": 7568,
+      "reset_decode_by_case": [
+        822,
+        1188,
+        957,
+        1112,
+        833,
+        557,
+        1085,
+        1014
+      ],
+      "all_with_seed": 39151,
+      "reset_all_with_seed": 56500
+    },
+    "216_freq_0": {
+      "slots": 6048,
+      "pinned": 0,
+      "seed": 6048,
+      "decode": 7556,
+      "decode_by_case": [
+        823,
+        1188,
+        957,
+        1103,
+        832,
+        557,
+        1082,
+        1014
+      ],
+      "reset_decode": 7561,
+      "reset_decode_by_case": [
+        823,
+        1188,
+        957,
+        1112,
+        832,
+        555,
+        1082,
+        1012
+      ],
+      "all_with_seed": 42504,
+      "reset_all_with_seed": 78013
+    },
+    "216_freq_1": {
+      "slots": 6048,
+      "pinned": 1008,
+      "seed": 6048,
+      "decode": 8017,
+      "decode_by_case": [
+        1059,
+        1253,
+        1003,
+        1147,
+        856,
+        555,
+        1096,
+        1048
+      ],
+      "reset_decode": 8016,
+      "reset_decode_by_case": [
+        1059,
+        1253,
+        1003,
+        1147,
+        856,
+        555,
+        1095,
+        1048
+      ],
+      "all_with_seed": 42773,
+      "reset_all_with_seed": 78451
+    },
+    "216_freq_2": {
+      "slots": 6048,
+      "pinned": 2016,
+      "seed": 6048,
+      "decode": 8517,
+      "decode_by_case": [
+        1072,
+        1313,
+        1165,
+        1204,
+        979,
+        552,
+        1131,
+        1101
+      ],
+      "reset_decode": 8520,
+      "reset_decode_by_case": [
+        1072,
+        1313,
+        1165,
+        1205,
+        980,
+        553,
+        1131,
+        1101
+      ],
+      "all_with_seed": 42027,
+      "reset_all_with_seed": 78812
+    },
+    "216_freq_3": {
+      "slots": 6048,
+      "pinned": 3024,
+      "seed": 6048,
+      "decode": 10064,
+      "decode_by_case": [
+        1301,
+        1331,
+        1425,
+        1296,
+        1234,
+        810,
+        1207,
+        1460
+      ],
+      "reset_decode": 10065,
+      "reset_decode_by_case": [
+        1301,
+        1331,
+        1425,
+        1298,
+        1233,
+        810,
+        1207,
+        1460
+      ],
+      "all_with_seed": 41936,
+      "reset_all_with_seed": 80029
+    },
+    "216_freq_4": {
+      "slots": 6048,
+      "pinned": 4032,
+      "seed": 6048,
+      "decode": 11434,
+      "decode_by_case": [
+        1610,
+        1393,
+        1638,
+        1555,
+        1315,
+        973,
+        1397,
+        1553
+      ],
+      "reset_decode": 11434,
+      "reset_decode_by_case": [
+        1610,
+        1394,
+        1638,
+        1555,
+        1315,
+        973,
+        1396,
+        1553
+      ],
+      "all_with_seed": 41221,
+      "reset_all_with_seed": 80784
+    },
+    "216_freq_5": {
+      "slots": 6048,
+      "pinned": 5040,
+      "seed": 6048,
+      "decode": 13128,
+      "decode_by_case": [
+        1880,
+        1477,
+        1843,
+        1853,
+        1354,
+        1151,
+        1888,
+        1682
+      ],
+      "reset_decode": 13127,
+      "reset_decode_by_case": [
+        1880,
+        1477,
+        1843,
+        1853,
+        1354,
+        1151,
+        1887,
+        1682
+      ],
+      "all_with_seed": 41234,
+      "reset_all_with_seed": 82445
+    },
+    "216_equal_0": {
+      "slots": 6048,
+      "pinned": 0,
+      "seed": 6048,
+      "decode": 7556,
+      "decode_by_case": [
+        823,
+        1188,
+        957,
+        1103,
+        832,
+        557,
+        1082,
+        1014
+      ],
+      "reset_decode": 7556,
+      "reset_decode_by_case": [
+        823,
+        1188,
+        957,
+        1112,
+        832,
+        554,
+        1079,
+        1011
+      ],
+      "all_with_seed": 42441,
+      "reset_all_with_seed": 77879
+    },
+    "216_equal_1": {
+      "slots": 6048,
+      "pinned": 1008,
+      "seed": 6048,
+      "decode": 7941,
+      "decode_by_case": [
+        1054,
+        1247,
+        982,
+        1141,
+        852,
+        547,
+        1088,
+        1030
+      ],
+      "reset_decode": 7938,
+      "reset_decode_by_case": [
+        1054,
+        1246,
+        982,
+        1141,
+        852,
+        547,
+        1087,
+        1029
+      ],
+      "all_with_seed": 42507,
+      "reset_all_with_seed": 78247
+    },
+    "216_equal_2": {
+      "slots": 6048,
+      "pinned": 2016,
+      "seed": 6048,
+      "decode": 8382,
+      "decode_by_case": [
+        1060,
+        1289,
+        1151,
+        1192,
+        939,
+        548,
+        1113,
+        1090
+      ],
+      "reset_decode": 8380,
+      "reset_decode_by_case": [
+        1060,
+        1289,
+        1151,
+        1192,
+        938,
+        547,
+        1113,
+        1090
+      ],
+      "all_with_seed": 41689,
+      "reset_all_with_seed": 78560
+    },
+    "216_equal_3": {
+      "slots": 6048,
+      "pinned": 3024,
+      "seed": 6048,
+      "decode": 10120,
+      "decode_by_case": [
+        1296,
+        1332,
+        1431,
+        1311,
+        1247,
+        845,
+        1199,
+        1459
+      ],
+      "reset_decode": 10118,
+      "reset_decode_by_case": [
+        1296,
+        1332,
+        1431,
+        1311,
+        1247,
+        845,
+        1198,
+        1458
+      ],
+      "all_with_seed": 42031,
+      "reset_all_with_seed": 79971
+    },
+    "216_equal_4": {
+      "slots": 6048,
+      "pinned": 4032,
+      "seed": 6048,
+      "decode": 12006,
+      "decode_by_case": [
+        1672,
+        1485,
+        1721,
+        1613,
+        1374,
+        1028,
+        1490,
+        1623
+      ],
+      "reset_decode": 12005,
+      "reset_decode_by_case": [
+        1672,
+        1484,
+        1721,
+        1613,
+        1374,
+        1028,
+        1490,
+        1623
+      ],
+      "all_with_seed": 42267,
+      "reset_all_with_seed": 81594
+    },
+    "216_equal_5": {
+      "slots": 6048,
+      "pinned": 5040,
+      "seed": 6048,
+      "decode": 14254,
+      "decode_by_case": [
+        2059,
+        1638,
+        1989,
+        1971,
+        1488,
+        1301,
+        2028,
+        1780
+      ],
+      "reset_decode": 14255,
+      "reset_decode_by_case": [
+        2059,
+        1638,
+        1989,
+        1971,
+        1489,
+        1301,
+        2028,
+        1780
+      ],
+      "all_with_seed": 44011,
+      "reset_all_with_seed": 84645
+    }
+  }
+}

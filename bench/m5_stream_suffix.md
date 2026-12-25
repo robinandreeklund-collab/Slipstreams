@@ -1309,3 +1309,17 @@ cuts continuous misses from 44235 to 41939. Resetting per prompt reverses it
 (45671). At 2016 and 6048 slots the same fixed fraction also loses against
 seeded LRU. Do not deploy this policy based on isolated-layer timings.
 This measures transfers, not throughput or real decode. Validate on generated routes.
+
+### Demand-loaded retention, calibration only
+All eight calplus CUDA prefill traces match their earlier hashes. Captured 48
+actual greedy decode positions each, 384 total. With serialized prefill,
+permanent 96/layer pinning in 4032 slots increases decode misses from 18276
+to 22288. Reject. For batched layer-major prefill the new CUDA replay uses
+one stamp per distinct layer visit, matching serial CUDA at chunk 1 and
+independent PyTorch GPU placement on two batched prompts. Start empty.
+Freeze the following policy before separate answer traces: rank globally by
+calwide frequency, give the top 3360 of 14336 experts 112 visits of eviction
+credit on access at 4032 slots. At chunk 32 decode misses 18546 -> 17689
+(7/8 improve), total 64985 -> 63606. At chunk 256 decode 21385 -> 19052
+(8/8), total 62044 -> 58962. These are exploratory minima on calplus, no
+wall-clock gain established. Default LRU reference, no speculative decode.

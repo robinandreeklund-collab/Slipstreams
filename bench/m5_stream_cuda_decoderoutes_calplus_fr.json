@@ -1,0 +1,10 @@
+{
+  "device": "NVIDIA GeForce RTX 5090",
+  "input_sha256": "829b91536ba936f7560fbdfe6256e1897f50871a0fa86e4c5e2d8cde9a713ee1",
+  "prefill": "8b694f661f7178f3368eb0ba8d42621adae382acb9dae294c0ef4a8bb7acd416",
+  "routes": "7240fac33c3a10b798e30ceb21d86ba7ae8d54d8bb15351d22234a4e11fc6687",
+  "positions": 48,
+  "limit": 48,
+  "eos": false,
+  "diagnostic_seconds": 122.06
+}

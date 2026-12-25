@@ -1,0 +1,76 @@
+#include <cuda_runtime.h>
+
+// Replay pre-sorted, distinct, global expert IDs for a single layer visit (one or many tokens).
+// One block per policy. Add a bounded retention credit, never evict a current request.
+constexpr int experts=28*512, threads=256, width=8192;
+
+__global__ void replay_batch(const int* trace,const int* offsets,const int* bonus,int begin,int end,int steps,
+                            const int* capacities,const int* pins,int* tags,int* index,
+                            int* stamps,int* misses,int* status) {
+    int b=blockIdx.x, t=threadIdx.x;
+    int cap=capacities[b], fixed=pins[b];
+    bonus+=b*experts;
+    tags+=b*width; index+=b*experts; stamps+=b*width;
+    __shared__ int requests[512], missing[512];
+    __shared__ unsigned best[8];
+    for(int row=begin;row<end;++row) {
+        int size=offsets[row+1]-offsets[row];
+        for(int j=t;j<size;j+=threads) {
+            int id=trace[offsets[row]+j], slot=index[id];
+            requests[j]=id;
+            missing[j]=(slot<0);
+            if(slot>=0) {
+                if(slot>=cap || tags[slot]!=id) atomicOr(status,1);
+                stamps[slot]=row+1;
+            }
+        }
+        __syncthreads();
+        int n=0;
+        for(int j=0;j<size;++j) {
+            if(!missing[j]) continue;
+            ++n;
+            unsigned key=~0u;
+            for(int i=t+fixed;i<cap;i+=threads) {
+                if(stamps[i]==row+1) continue;
+                unsigned score=stamps[i];
+                if(tags[i]>=0) score+=bonus[tags[i]];
+                key=min(key,(score<<13)|unsigned(i));
+            }
+            key=__reduce_min_sync(0xffffffff,key);
+            if((t&31)==0) best[t>>5]=key;
+            __syncthreads();
+            if(t<32) {
+                unsigned k=__reduce_min_sync(0xffffffff,t<8 ? best[t] : ~0u);
+                if(!t) {
+                    int slot=k&8191, old=tags[slot];
+                    if(slot<fixed || slot>=cap || stamps[slot]==row+1) atomicOr(status,2);
+                    if(old>=0) index[old]=-1;
+                    tags[slot]=requests[j];
+                    index[requests[j]]=slot;
+                    stamps[slot]=row+1;
+                }
+            }
+            __syncthreads();
+        }
+        if(!t) misses[b*steps+row]=n;
+        for(int j=t;j<size;j+=threads) {
+            int slot=index[requests[j]];
+            if(slot<0 || slot>=cap || tags[slot]!=requests[j]) atomicOr(status,4);
+        }
+        __syncthreads();
+    }
+}
+
+extern "C" __declspec(dllexport) int simulate_batch(cudaStream_t stream,int count,int steps,
+        const int* trace,const int* offsets,const int* bonus,const int* caps,const int* fixed,int* tags,int* index,int* stamps,
+        int* misses,int* status) {
+    if(count<1 || count>128 || steps<1 || steps>100000 || !trace || !offsets || !bonus || !caps || !fixed ||
+       !tags || !index || !stamps || !misses || !status) return -1;
+    for(int r=0;r<steps;r+=64) {
+        replay_batch<<<count,threads,0,stream>>>(trace,offsets,bonus,r,min(steps,r+64),steps,
+            caps,fixed,tags,index,stamps,misses,status);
+        auto rc=cudaGetLastError();
+        if(rc!=cudaSuccess) return int(rc);
+    }
+    return 0;
+}
