@@ -10,7 +10,7 @@ import time
 from check_m5_cuda_mtptrace import BASE, LAB, KEYS, guarded_cli
 
 
-def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False):
+def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False):
     mem = (ctypes.c_ulonglong*8)()
     mem[0] = ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
@@ -20,12 +20,12 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     functional = judge is not None
     if functional and (second or arm not in ("funcbase","funclinear")):
         raise ValueError("unexpected functional panel")
-    max_tokens = 256 if functional else 96
+    max_tokens = 256 if functional or arm=="keep" else 96
     cmd = [str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
            "--ids","1","--greedy",str(max_tokens),"--stop-end","--mtp","--spec","--side-pick",
            "--spec-fixed","1","--copy-min","0","--expert-places",str(slots),"--expert-cache-gb",gb]
-    if arm=="onepass":
-        cmd.extend(["--batch-max","384"])
+    if arm in ("onepass","chunk","maxchunk"):
+        cmd.extend(["--batch-max","512" if arm=="maxchunk" else "384"])
         if onepass:
             cmd.append("--one-pass")
     elif onepass:
@@ -44,9 +44,17 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     if blocks not in (64,128):
         raise ValueError(blocks)
     env["M5_FORK_FETCH_BLOCKS"] = str(blocks)
+    if keep and arm!="keep":
+        raise ValueError("unexpected retention test")
+    if keep:
+        env["M5_PILOT_KEEP"]="1"
     log = LAB/"mtptraces"/f"{mode}-{arm}-{time.time_ns()}.log"
     peak,out,rc = guarded_cli(cmd,env,log,owner,mode,limit)
     status = log.read_text(errors="replace")
+    if arm=="keep":
+        scale = (16 if small else 32) if keep else 0
+        if f"pilot retention {scale}\n" not in status:
+            raise ValueError(f"unverified retention {log}")
     ids = re.findall(rb"greedy: ([0-9,]+)",out)
     times = re.findall(r"resident (\d+) ([\d.]+) ([\d.]+)",status)
     counts = re.findall(r"experts, by the card: (\d+) chosen, (\d+) brought",status)
@@ -55,11 +63,13 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     rows = []
     keys = KEYS
     if second:
-        if not adaptive and arm not in ("secondbase","secondlinear","widebase","widelinear","onepass"):
+        if not adaptive and arm not in ("secondbase","secondlinear","widebase","widelinear","onepass","chunk","keep","maxchunk"):
             raise ValueError("unexpected panel")
         keys = "dispatch_en breadth_sv dispatch_de breadth_fr dispatch_es breadth_zh dispatch_ja breadth_ar".split()
-        if arm in ("widebase","widelinear","onepass"):
+        if arm in ("widebase","widelinear","onepass","keep"):
             keys = "code ferry routes sv tools code255 ferry256 sv257".split()
+        if arm in ("chunk","maxchunk"):
+            keys = "code385 ferry511 routes512 sv513 tools767 code768 ferry1024 sv1280".split()
     keys = (["code","tool","sv",*json.loads(Path("bench/m5_stream_transfer_ids.json").read_bytes())]
             if functional else keys*2)
     if adaptive:
@@ -67,6 +77,11 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         decisions = re.findall(r"m5: spec: (\d+) rounds, (\d+) words .*?windows of 1, 2, 4: (\d+), (\d+), (\d+); the copy (\d+) rounds, (\d+) words; (\d+) drafts; (\d+) rounds paused",status)
         if len(decisions)!=len(keys):
             raise ValueError("missing adaptive counters")
+    if arm=="keep":
+        prior = json.loads(Path("bench/m5_stream_cuda_onepass16_0.json").read_bytes())["rows"]
+        for output,ref in zip(ids,prior,strict=True):
+            if hashlib.sha256(b",".join(output.split(b",")[:ref["generated"]])).hexdigest()!=ref["output_sha256"]:
+                raise ValueError(f"retention prefix drift {log}")
     for i,key in enumerate(keys):
         digest = hashlib.sha256(ids[i]).hexdigest()
         seq,ttft,decode = times[i]

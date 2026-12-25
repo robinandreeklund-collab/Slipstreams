@@ -1,0 +1,26 @@
+{
+  "chunk16_False": {
+    "ttft_s": 2.81648574375,
+    "misses": 1028382,
+    "decode_tps": 94.90602346240487,
+    "request_tps": 25.14750616830998
+  },
+  "chunk16_True": {
+    "ttft_s": 2.41152876875,
+    "misses": 858700,
+    "decode_tps": 95.95091736873016,
+    "request_tps": 28.22186123799567
+  },
+  "chunkfull_False": {
+    "ttft_s": 2.5257259625,
+    "misses": 701598,
+    "decode_tps": 143.86844404455746,
+    "request_tps": 30.131340187290583
+  },
+  "chunkfull_True": {
+    "ttft_s": 2.290147134375,
+    "misses": 620698,
+    "decode_tps": 142.20754773389302,
+    "request_tps": 32.45233346961482
+  }
+}

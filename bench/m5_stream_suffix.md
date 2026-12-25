@@ -1626,3 +1626,17 @@ incl prompt 42.01 -> 47.69 (+13.5%), peak candidate 15487 MiB.
 59.03 -> 61.89 (+4.8%), peak candidate 26572 MiB. The decode regression
 matters for longer outputs. Keep opt-in pending more workloads. No change
 to server policy. These comparisons do not include layer retention.
+
+### Balanced chunks at --batch-max 384 (generated CLI only)
+
+Eight repeated excerpts 385..1280 tokens, two cycles per process, ABBA
+per budget. Fixed MTP, same binary and allocation. All 128 capped
+outputs and choice counts match. No comparison to server LongRead.
+2436 slots: mean TTFT 2.816 -> 2.412 s, misses 1028382 -> 858700,
+decode 94.91 -> 95.95, including prompt 25.15 -> 28.22 tokens/s
+(+12.2%), sampled candidate peak 15370 MiB. Largest TTFT reduction
+on tools767 (3.477 -> 2.389 s), little change at 512.
+5974 slots: mean TTFT 2.526 -> 2.290 s, misses 701598 -> 620698,
+decode 143.87 -> 142.21, including prompt 30.13 -> 32.45 (+7.7%),
+candidate peak 26648 MiB. Compare to the stronger 512 baseline before
+considering promotion. No claims of generalization to natural conversations.
