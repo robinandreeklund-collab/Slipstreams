@@ -1922,3 +1922,13 @@ Median us per position, dense -> partial:
 67: 84 slots 152.95 -> 133.13, 206 slots 80.90 -> 88.55.
 Despite lower transfer volumes in all cases, full-cache replay regresses.
 Investigate avoiding the complete layout restore on every hit.
+
+### Refill in the engine's native cache layout
+Each variant checked every routed projection against forced misses.
+Merging changed pairs via temporary storage regresses 10.5-12.6% at
+206 slots. Direct scatter of 8 channels at a time breaks even to 2.7%
+faster there. Four-channel transfers (w2half, 16-bit words) cut median
+time 12.73% / 17.79% at 84 slots and 0.75% / 4.11% at 206 for layers
+65 / 67 respectively. Bytes fell 25.37 / 32.42 and 20.68 / 29.82%.
+The 0.75% difference is too small to rely on. Same schedule across
+arms. All variants use a validity bitmap, never a partial slot as full.

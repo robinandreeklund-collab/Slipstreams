@@ -28,7 +28,7 @@ def schedule(ids,cap):
     return slots,misses
 
 
-def test(layer,call):
+def test(layer,call,columns=2048):
     z,r,_ = extra(layer)
     ids = r.int().contiguous()
     assert ids.shape==(len(z),10) and 0<=ids.min() and ids.max()<512
@@ -44,7 +44,7 @@ def test(layer,call):
             return gpu.upload(store.raw(f"layers.{layer-1}.experts.{e}."+k)[0]).view(torch.uint8).flatten()
         a,b,c,d = [raw(k) for k in ("w1.weight","w1.weight_scale","w2.weight","w2.weight_scale")]
         dense[e].copy_(torch.cat((a,b,c,d)))
-        split[e].copy_(torch.cat((a,b,d,c.view(768,2048).T.flatten())))
+        split[e].copy_(torch.cat((a,b,d,c.view(768,columns,-1).transpose(0,1).flatten())))
     stream = torch.cuda.current_stream().cuda_stream
     out = torch.empty_like(inputs)
     tmp = torch.empty((10,step),dtype=torch.uint8)
@@ -100,16 +100,20 @@ def test(layer,call):
     return report
 
 
-if __name__=="__main__":
+def main(name):
     gpu.owner = sys.argv[1]
     gpu.guard(gpu.owner,True)
     torch.cuda.set_per_process_memory_fraction(.30)
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
-    call = ct.CDLL(str((gpu.LAB/"w2cache.dll").resolve())).replay
+    call = ct.CDLL(str((gpu.LAB/(name+".dll")).resolve())).replay
     call.argtypes = [ct.c_void_p]*3+[ct.c_int]*2+[ct.c_void_p]*9
     with torch.inference_mode(),torch.device("cuda"):
-        rows = {layer:test(layer,call) for layer in (65,67)}
-    with Path("bench/m5_stream_cuda_w2cache.json").open("x") as f:
+        rows = {layer:test(layer,call,{'w2scatter':512,'w2half':1024}.get(name,2048)) for layer in (65,67)}
+    with Path(f"bench/m5_stream_cuda_{name}.json").open("x") as f:
         json.dump(rows,f,indent=2,allow_nan=False)
         f.write("\n")
+
+
+if __name__=="__main__":
+    main("w2cache")
