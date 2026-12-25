@@ -1,0 +1,50 @@
+[
+  {
+    "layer": 65,
+    "positions": 842,
+    "best_dynamic_slots": 48,
+    "dynamic_us": 190.2668425136394,
+    "split_us": 184.2555682619507,
+    "no_reuse_us": 265.1930602882367,
+    "vs_dynamic_pct": 3.159391395932676,
+    "vs_no_reuse_pct": 30.52021494767455,
+    "dynamic_misses": 1213,
+    "split_misses": 1245
+  },
+  {
+    "layer": 67,
+    "positions": 842,
+    "best_dynamic_slots": 48,
+    "dynamic_us": 171.8295226470875,
+    "split_us": 156.2389364718258,
+    "no_reuse_us": 223.57960608113123,
+    "vs_dynamic_pct": 9.073287253019057,
+    "vs_no_reuse_pct": 30.119325635124895,
+    "dynamic_misses": 1092,
+    "split_misses": 1008
+  },
+  {
+    "layer": 65,
+    "positions": 843,
+    "best_dynamic_slots": 48,
+    "dynamic_us": 176.16916353309423,
+    "split_us": 174.36061691700493,
+    "no_reuse_us": 233.4092525966368,
+    "vs_dynamic_pct": 1.0265965846795622,
+    "vs_no_reuse_pct": 25.298326875531373,
+    "dynamic_misses": 1103,
+    "split_misses": 1163
+  },
+  {
+    "layer": 67,
+    "positions": 843,
+    "best_dynamic_slots": 48,
+    "dynamic_us": 160.7694433535828,
+    "split_us": 151.3170488929975,
+    "no_reuse_us": 197.66604603397465,
+    "vs_dynamic_pct": 5.879472033623023,
+    "vs_no_reuse_pct": 23.448132884193342,
+    "dynamic_misses": 994,
+    "split_misses": 959
+  }
+]

@@ -1282,3 +1282,21 @@ Median CUDA time with same-position overlap: MXFP4 218.49 us, hybrid
 CUDA control was below 2.1e-7. This checks kernel arithmetic, not the
 quality of lossy weights. Excludes routing, host scheduling, framing,
 shared experts, residuals and the rest of the model.
+### Cache-only acceleration with unchanged MXFP4 weights
+
+Use 144 raw expert slots per layer (481,296,384 bytes of weights). Compare
+a 144-slot dynamic LRU against fixed admission for 96 calibration-ranked
+experts and a 48-slot LRU for the rest. On the 842-position second set,
+median linked times fell 190.27 to 184.26 us (65) and 171.83 to 156.24 us
+(67). On the 843 calibration positions they fell 1.03% and 5.88%. The
+96+48 split won among six tested splits in all four replays. With 65,
+the split fetched more records but allowed overlap of transfers and
+fixed expert execution. Individual W2 outputs matched resident control
+bitwise; aggregate relative L2 below 6e-8 vs the reordered control.
+
+These tests replay per-position routing from prefill and preserve cache
+across prompts. Plans use only current and past positions; their creation
+and the static seed are outside the timer. The 30% reduction vs no reuse
+on the second set is NOT a comparison to the engine: its place_core
+already manages a shared LRU. Test global capacity and online scheduling
+before inferring any end-to-end benefit.

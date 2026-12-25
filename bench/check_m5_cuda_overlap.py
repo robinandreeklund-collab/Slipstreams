@@ -41,7 +41,7 @@ def reference(store,x,ids,weights,mixed,outputs):
     return result
 
 
-def run(linked=False):
+def run(linked=False,lru=False):
     store = candidate(67)
     ex = Expand(store)
     if linked:
@@ -95,15 +95,36 @@ def run(linked=False):
     stream = torch.cuda.current_stream()
     copy = torch.cuda.Stream()
     name = "m5_stream_linked.dll" if linked else "m5_stream_overlap.dll"
+    if lru:
+        name = "m5_stream_lru.dll"
     dll = ctypes.CDLL(str((gpu.LAB/name).resolve()))
     fn = dll.project_linked if linked else dll.project_overlap
     drift = []
     ptr = ctypes.c_void_p
     fn.argtypes = [ptr]*2+[ctypes.c_int]*3+[ptr]*10
     fn.restype = ctypes.c_int
+    policy = {}
+    if lru:
+        plan = dll.make_lru10
+        plan.argtypes = [ptr,ctypes.c_int]+[ptr]*4
+        plan.restype = ctypes.c_int
+        sizes = counts.to("cuda")
+        slots,cmd = torch.empty_like(ids),torch.empty_like(ids)
+        if plan(stream.cuda_stream,len(ids),sizes.data_ptr(),ids.data_ptr(),slots.data_ptr(),cmd.data_ptr()):
+            raise RuntimeError("CUDA LRU plan failed")
+        cold = ~is_hot.gather(1,reorder)
+        miss = cmd>=0
+        if (not torch.equal(slots[~cold],ids[~cold]) or (slots[cold]<0).any() or (slots[cold]>=10).any()
+                or (cmd[~cold]!=-1).any() or (cmd<-1).any() or not torch.equal(cmd[miss]%512,ids[miss])
+                or not torch.equal(cmd[miss]//512,slots[miss])):
+            raise ValueError("invalid LRU schedule")
+        commands = cmd.cpu()
+        policy = dict(slots=10,misses=int(miss.sum()),hits=int(cold.sum()-miss.sum()),
+                      per_position_plan_timed=False)
     def launch(i,mode):
         src = resident[i] if mode==0 else host[i]
-        args = [counts,host_ids,ids,hot,src,stage[i],*inputs,*outputs]
+        args = [counts,commands if mode==3 else host_ids,slots if mode==3 else ids,
+                hot,src,stage[i],*inputs,*outputs]
         rc = fn(stream.cuda_stream,copy.cuda_stream,3*i,mode,len(trace),*[a.data_ptr() for a in args])
         if rc:
             copy.synchronize()
@@ -116,7 +137,8 @@ def run(linked=False):
         ref = [x.clone() for x in outputs]
         if not all(torch.isfinite(x).all() for x in ref):
             raise ValueError("nonfinite reference")
-        for mode in (1,2):
+        for mode in ((2,3) if lru else (1,2)):
+            stage[i].fill_(255)
             for x in outputs:
                 x.fill_(torch.nan)
             launch(i,mode)
@@ -127,6 +149,8 @@ def run(linked=False):
     del resident,ref,buf,scales
     start,end = [torch.cuda.Event(enable_timing=True) for _ in range(2)]
     modes = [(0,1),(1,1),(0,2),(1,2)]
+    if lru:
+        modes = [(0,2),(1,2),(0,3),(1,3)]
     samples = {k:[] for k in modes}
     for trial in range(12):
         gpu.check()
@@ -138,6 +162,8 @@ def run(linked=False):
             end.synchronize()
             samples[k].append(start.elapsed_time(end)*1000/len(trace))
     names = ("raw_serial","mixed_serial","raw_overlap","mixed_overlap")
+    if lru:
+        names = ("raw_overlap","mixed_overlap","raw_lru","mixed_lru")
     times = dict(zip(names,samples.values(),strict=True))
     medians = {k:statistics.median(v) for k,v in times.items()}
     return dict(device=torch.cuda.get_device_name(),records=digest(store.records),
@@ -145,19 +171,20 @@ def run(linked=False):
                 cold_calls=int((~is_hot).sum()),hot_calls=int(is_hot.sum()),strides=strides,
                 resident_weight_bytes=hot.numel(),staging_bytes=[x.numel() for x in stage],
                 checked_output_values=4*sum(x.numel() for x in outputs),drift=drift,
-                median_us=medians,samples_us=times)
+                median_us=medians,samples_us=times,policy=policy)
 
 
 if __name__=="__main__":
     gpu.owner = sys.argv[1]
     gpu.guard(gpu.owner,True)
-    linked = sys.argv[2:]==["linked"]
+    lru = sys.argv[2:]==["lru"]
+    linked = lru or sys.argv[2:]==["linked"]
     torch.cuda.set_per_process_memory_fraction(.25 if linked else .15)
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
-        result = run(linked)
-    tag = "linked" if linked else "overlap"
+        result = run(linked,lru)
+    tag = "lru" if lru else "linked" if linked else "overlap"
     print(result["median_us"],flush=True)
     with Path(f"bench/m5_stream_cuda_{tag}.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
