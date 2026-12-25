@@ -1,0 +1,31 @@
+import hashlib
+import json
+from pathlib import Path
+import sys
+import time
+from check_m5_cuda_sparseprobe import capture,EXE
+from report_m5_cuda_sparsect import trials,check,load
+
+
+def run(owner):
+    logs=set()
+    for tag,item,k,w,ref in trials():
+        if hashlib.sha256(EXE.read_bytes()).hexdigest()!=ref["binary"]:
+            raise ValueError("unverified sparse CLI")
+        path=Path(f"bench/m5_stream_cuda_{tag}.json")
+        if path.exists():
+            row=load(tag)
+        else:
+            row=capture(owner,item,w,False)
+            row.update(position=k,binary=ref["binary"])
+        check(row,item,k,w,ref,logs)
+        print(tag,w,row["prefill_s"],row["peak_mib"],flush=True)
+        if not path.exists():
+            with path.open("x") as f:
+                json.dump(row,f,indent=2,allow_nan=False)
+                f.write("\n")
+            time.sleep(6)
+
+
+if __name__=="__main__":
+    run(sys.argv[1])

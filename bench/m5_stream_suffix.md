@@ -2575,3 +2575,13 @@ outputs matched. CUDA stable grouping by layer preserved all ordered
 expert IDs within each layer, including draft visits: 611880 and
 665920 choices per arm. Peak 27349 MiB. No speed inference from
 route-recording runs. Keep confirm sealed.
+
+### Four-row sparse prefill, no route recording
+
+ABBA and BAAB per input, same binary, 16 launches. All outputs,
+choice counts and per-arm misses matched traced runs. At 2112 tokens
+mean prompt time 7.103 -> 6.845 s (median paired -3.61%, 4/4).
+At 2305 tokens 8.954 -> 7.703 s (median paired -12.43%, 4/4).
+Corresponding aggregate rates 297.34 -> 308.56 and 257.44 -> 299.23
+tokens/s. Full process startup was noisy (first token only 2/4 faster
+for each length). Misses rose 0.07% and 0.10%. Peak 27308 MiB.
