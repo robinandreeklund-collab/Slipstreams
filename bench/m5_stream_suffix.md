@@ -2397,3 +2397,14 @@ Read median fill 6.540 s (-57.75% paired vs stock). Read beat stock
 in 12/12 across the two budgets with both overlap paths enabled.
 Only 7/12 versus sorted, so keep both optional. Test the separate
 --file-read build against the reference before considering promotion.
+
+### Standalone buffered reader audit
+
+Generate with bench/build_m5_stream_fileread.py and compile with
+bench/build_m5_stream_fileread.cmd. The --file-read candidate implies
+--file-order, reopens each mapped object for overlapped reads and
+owns one event per worker. Fail on missing handles or short reads.
+The CUDA audit matched all 991550 ordered choices per arm and all
+output hashes, chunks and miss counts in the previous combined audit.
+Peak 27367 MiB. No changes to the pilot engine yet.
+Source SHA256 29ede9878084ed0024d6fa70616d05655422e73dd04907fe196b6908d8ffd513.

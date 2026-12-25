@@ -7,8 +7,10 @@ import time
 from check_m5_cuda_exacttail import CASES,LAB,capture,verify
 
 
-def run(owner, combined=False):
-    tag="combined" if combined else "halfaudit"
+def run(owner, combined=False, *, file_read=False):
+    if file_read and not combined:
+        raise ValueError("file reader requires combined path")
+    tag="fileread" if file_read else "combined" if combined else "halfaudit"
     exe=LAB/f"m5_{tag}.exe"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     prior=json.loads(Path("bench/m5_stream_cuda_prefaudit.json").read_bytes())["rows"]
