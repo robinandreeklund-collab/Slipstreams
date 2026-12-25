@@ -2,10 +2,10 @@
 setlocal
 cd /d "%~dp0.."
 if not exist ".stream-lab" mkdir ".stream-lab"
-py -3.13 -B bench\build_m5_stream_fastplace.py || exit /b 1
+py -3.13 -B bench\build_m5_stream_wideplace.py || exit /b 1
 pushd ".stream-lab"
 set "opts=-std=c++17 -arch=sm_120 --shared --cudart static -O3 -Xptxas=-v"
-for %%M in (place traffic fastplace abtraffic) do (
+for %%M in (place traffic fastplace fasttraffic abtraffic wideplace) do (
     nvcc %opts% m5_stream_%%M.cu -o m5_stream_%%M.dll || exit /b 1
 )
 for %%M in (cache batch) do (

@@ -1,0 +1,103 @@
+{
+  "placement": [
+    "register_lru",
+    "register_credit"
+  ],
+  "device": "NVIDIA GeForce RTX 5090",
+  "scope": "placement + decode fetch only, layer 67 bytes repeated, prefill metadata only",
+  "positions": 493,
+  "misses": [
+    23218,
+    22054
+  ],
+  "after16": [
+    14329,
+    13647
+  ],
+  "mean_case_rank_us": 189.68200124800205,
+  "mean_case_install_us": 120.3080010600388,
+  "weighted_us_per_token": [
+    3182.952076619827,
+    3055.8601421498624
+  ],
+  "reduction_pct": 3.9928950047193768,
+  "abba_reduction_pct": [
+    4.063273294395254,
+    3.953709314765874
+  ],
+  "wins": 8,
+  "cases": {
+    "breadth_en": {
+      "positions": 96,
+      "eos": false,
+      "us_per_token": [
+        3322.2586711247764,
+        3209.4684737191224
+      ],
+      "reduction_pct": 3.394985417179086
+    },
+    "dispatch_sv": {
+      "positions": 34,
+      "eos": true,
+      "us_per_token": [
+        3685.725583749659,
+        3574.693573967499
+      ],
+      "reduction_pct": 3.0124871550855414
+    },
+    "breadth_de": {
+      "positions": 96,
+      "eos": false,
+      "us_per_token": [
+        2797.6751625537872,
+        2658.8588586697974
+      ],
+      "reduction_pct": 4.9618449540537295
+    },
+    "dispatch_fr": {
+      "positions": 27,
+      "eos": true,
+      "us_per_token": [
+        4514.309423941153,
+        4201.132967102307
+      ],
+      "reduction_pct": 6.937416721546574
+    },
+    "breadth_es": {
+      "positions": 96,
+      "eos": false,
+      "us_per_token": [
+        2615.0088409582772,
+        2585.3544959099963
+      ],
+      "reduction_pct": 1.134005536953142
+    },
+    "dispatch_zh": {
+      "positions": 21,
+      "eos": true,
+      "us_per_token": [
+        4075.5854561215356,
+        3780.9432193282105
+      ],
+      "reduction_pct": 7.229445682479119
+    },
+    "breadth_ja": {
+      "positions": 96,
+      "eos": false,
+      "us_per_token": [
+        2920.909643173218,
+        2832.238332252018
+      ],
+      "reduction_pct": 3.035743030546778
+    },
+    "dispatch_ar": {
+      "positions": 27,
+      "eos": true,
+      "us_per_token": [
+        4349.823421902127,
+        4026.6939049793614
+      ],
+      "reduction_pct": 7.428566302157257
+    }
+  }
+}

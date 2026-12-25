@@ -10,11 +10,16 @@ import check_m5_cuda_panel as gpu
 from check_m5_cuda_answercache import read, tasks, traces, simulate, pack
 
 
-def measure(fn,key,bonus,payload=None,timed_fetch=None,local=False):
+def measure(fn,key,bonus,payload=None,timed_fetch=None,local=False,evaluation=False):
     gpu.check()
-    r = gpu.load("cuda_answertrace_"+key)
+    r = gpu.load(("cuda_evaltrace_" if evaluation else "cuda_answertrace_")+key)
     n = r["positions"]
-    if not r["correct"] or not r["eos"] or not 1<=n<=512:
+    if evaluation:
+        if (not local or not 1<=n<=r["limit"]==96 or (n<96 and not r["eos"])
+                or r["device"]!=torch.cuda.get_device_name()
+                or r["input_sha256"]!=gpu.load("cuda_panel_"+key)["input_sha256"]):
+            raise ValueError("unmatched independent trace")
+    elif not r["correct"] or not r["eos"] or not 1<=n<=512:
         raise ValueError("answer drift")
     prompt = read(r["prefill"],r["prompt_length"])
     decode = read(r["routes"],n)
@@ -51,6 +56,8 @@ def measure(fn,key,bonus,payload=None,timed_fetch=None,local=False):
         rc = fn(stream.cuda_stream,policy,count,*[v.data_ptr() for v in args])
         if rc:
             raise ValueError("launch failed "+str(rc))
+    setup_us = []
+    rank_events = [torch.cuda.Event(enable_timing=True) for _ in range(3)] if evaluation else []
     def reset(policy):
         place.fill_(-1)
         owner.fill_(-1)
@@ -60,7 +67,22 @@ def measure(fn,key,bonus,payload=None,timed_fetch=None,local=False):
         for j,x in enumerate(blocks):
             launch(0 if local else policy,x.shape[1],x,misses[28*j:])
         if local and policy:
+            if evaluation:
+                # Read only actual prefill counters from place_core. These are
+                # reset per case. Long-lived engines would need counter deltas.
+                t0,t1,t2 = rank_events
+                t0.record()
+                idx = prior[use[prior].argsort(descending=True,stable=True)]
+                credits.zero_()
+                credits[idx[:3360]] = 224
+                t1.record()
             ref.copy_(torch.where(owner>=0,credits[owner.long()],0))
+            if evaluation:
+                t2.record()
+                t2.synchronize()
+                if not torch.equal(use,freq) or not torch.equal(credits,bonus[1].byte()):
+                    raise ValueError("prompt counters or credit assignment drift")
+                setup_us.append([t0.elapsed_time(t1)*1000,t1.elapsed_time(t2)*1000])
     def verify(policy):
         if int(stat[0]) or not torch.equal(misses,expected[policy]) or int(stat[1])!=int(misses.sum()):
             raise ValueError("per-visit misses mismatch")
@@ -71,7 +93,15 @@ def measure(fn,key,bonus,payload=None,timed_fetch=None,local=False):
         if (slots<0).any() or not torch.equal(ep[0,:10],pool+slots*stride):
             raise ValueError("bad expert pointers")
     if payload is not None:
-        return timed_fetch(n,stream,ids,misses,expected,owner,reset,launch,verify,payload)
+        case = timed_fetch(n,stream,ids,misses,expected,owner,reset,launch,verify,payload)
+        if evaluation:
+            case["rank_install_us"] = setup_us[2:]
+            case["after16"] = expected[:,-28*n:][:,16*28:].sum(1).tolist()
+            case["eos"] = r["eos"]
+            case["prompt_length"] = len(prompt)
+            if len(case["rank_install_us"])!=4:
+                raise ValueError("unexpected setup sample count")
+        return case
     graphs = []
     for policy in (0,1):
         reset(policy)

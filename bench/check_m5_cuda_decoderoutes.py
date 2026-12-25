@@ -19,7 +19,7 @@ class Trace(gpu.Model):
             self.all_ids[int(name[3:5])] = x
 
 
-def capture(store,head,key,sha,ref,limit=48,answer=False):
+def capture(store,head,key,sha,ref,limit=48,answer=False,panel=False):
     start = time.monotonic()
     folder = "hold_"+key if answer and not key.startswith("transfer_") else key
     ids = list(map(int,(gpu.LAB/folder/"ids.txt").read_text().split(",")))
@@ -47,7 +47,9 @@ def capture(store,head,key,sha,ref,limit=48,answer=False):
         if not step:
             data = r.short().contiguous().cpu().numpy().tobytes()
             prefill = hashlib.sha256(data).hexdigest()
-            if answer:
+            if panel and torch.bincount(r[:,-1].flatten().long(),minlength=512).tolist()!=ref["route_counts"]:
+                raise ValueError("unmatched initial routing")
+            if answer or panel:
                 dest = gpu.LAB/"allroutes"/(prefill+".bin")
                 if not dest.exists():
                     with dest.open("xb") as f:

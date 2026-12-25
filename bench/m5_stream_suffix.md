@@ -1361,3 +1361,17 @@ top 3360 by prompt count, tie by calwide). 956 decode positions, misses
 arm 3008.00 -> 2812.48 us (-6.50%), lower on 11/11 cases. Same transfer
 limitations above. Ranking and installation are not timed. Next independent
 decode routes from eight breadth/dispatch prompts. No quality promotion.
+
+### Fresh decode prompts and longer clocks
+Eight different inputs (four breadth, four dispatch), all SHA distinct from
+calwide/calplus and previous answers. 493 generated decode visits per layer
+(4 capped at 96, 4 reached EOS, no answer quality claim). Credit 224, top
+3360 ranked on actual prompt usage, installed after prefill. Including CUDA
+ranking + installation (~311 us per prompt), weighted medians 3212.52 ->
+3061.80 us per token for placement and transfer only (-4.69%, 8/8; ABBA
+cycles -4.66/-4.72%). Against register LRU: 3182.95 -> 3055.86 (-3.99%,
+8/8). Misses 23218 -> 22054; after 16 tokens 14329 -> 13647.
+Independent simulator parity on every visit. No draft or E2E result.
+Full-clock variant validated on two traces at 512,2016,4032,5964,8192 slots,
+three clock origins through UINT32_MAX including the former 20-bit limit.
+Swedish misses increased 5693 -> 5773 at 512 slots. Avoid universal enable.

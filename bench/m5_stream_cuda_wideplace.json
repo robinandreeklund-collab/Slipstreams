@@ -1,0 +1,50 @@
+{
+  "device": "NVIDIA GeForce RTX 5090",
+  "clocks": [
+    "zero",
+    "20bit_boundary",
+    "end_at_uint32_max"
+  ],
+  "decode_misses": {
+    "breadth_en_512": [
+      16892,
+      16606
+    ],
+    "breadth_en_2016": [
+      8433,
+      8316
+    ],
+    "breadth_en_4032": [
+      4720,
+      4516
+    ],
+    "breadth_en_5964": [
+      2939,
+      2744
+    ],
+    "breadth_en_8192": [
+      1148,
+      1085
+    ],
+    "dispatch_sv_512": [
+      5693,
+      5773
+    ],
+    "dispatch_sv_2016": [
+      3300,
+      3164
+    ],
+    "dispatch_sv_4032": [
+      1871,
+      1790
+    ],
+    "dispatch_sv_5964": [
+      957,
+      912
+    ],
+    "dispatch_sv_8192": [
+      588,
+      588
+    ]
+  }
+}
