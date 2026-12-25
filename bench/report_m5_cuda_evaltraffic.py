@@ -6,8 +6,8 @@ from statistics import median
 
 
 def summarize(run):
-    if (run["slots"]!=4032 or run["chunk"]!=128 or len(run["cases"])!=8 or
-            run["policies"]!=["LRU","prompt_top3360_credit224_after_prefill"]):
+    if (run["slots"] not in (2016,4032) or run["chunk"]!=128 or len(run["cases"])!=8 or
+            run["policies"]!=["LRU",f"prompt_top{run['slots']*5//6}_credit224_after_prefill" ]):
         raise ValueError("unmatched experiment")
     total = [0.,0.]
     abba = [[0.,0.],[0.,0.]]
@@ -38,7 +38,7 @@ def summarize(run):
                 abba[k][j] += sum(values[k*2:k*2+2])/2
         cases[key] = dict(positions=n,eos=c["eos"],us_per_token=[x/n for x in times],
                           reduction_pct=100*(1-times[1]/times[0]))
-    return dict(placement=run["placement"],device=run["device"],scope=run["scope"],positions=positions,misses=misses,
+    return dict(slots=run["slots"],placement=run["placement"],device=run["device"],scope=run["scope"],positions=positions,misses=misses,
                 after16=tail,mean_case_rank_us=rank/8,mean_case_install_us=install/8,
                 weighted_us_per_token=[x/positions for x in total],
                 reduction_pct=100*(1-total[1]/total[0]),
@@ -47,7 +47,7 @@ def summarize(run):
 
 
 if __name__=="__main__":
-    tag = "matched" if sys.argv[1:]==["matched"] else "eval"
+    tag = sys.argv[1] if len(sys.argv)==2 and sys.argv[1] in ("small","wide","matched") else "eval"
     result = summarize(json.loads(Path("bench/m5_stream_cuda_"+tag+"traffic.json").read_bytes()))
     print({k:v for k,v in result.items() if k!="cases"})
     with Path("bench/m5_stream_cuda_"+tag+"report.json").open("x") as f:

@@ -1,0 +1,127 @@
+{
+  "device": "NVIDIA GeForce RTX 5090",
+  "layers": {
+    "67": {
+      "frontier": [
+        {
+          "lam": 0.0,
+          "ideal_saving_pct": 7.4489012226347295,
+          "relative_l2": 0.0
+        },
+        {
+          "lam": 0.001,
+          "ideal_saving_pct": 7.466579318681021,
+          "relative_l2": 2.2601852836783252e-05
+        },
+        {
+          "lam": 0.002,
+          "ideal_saving_pct": 7.4665838579483506,
+          "relative_l2": 2.425765794094767e-05
+        },
+        {
+          "lam": 0.004,
+          "ideal_saving_pct": 7.466667154533424,
+          "relative_l2": 5.196886057925476e-05
+        },
+        {
+          "lam": 0.008,
+          "ideal_saving_pct": 7.466673093311893,
+          "relative_l2": 5.5875057263200024e-05
+        },
+        {
+          "lam": 0.016,
+          "ideal_saving_pct": 7.555027353150889,
+          "relative_l2": 0.0029659542246149757
+        },
+        {
+          "lam": 0.032,
+          "ideal_saving_pct": 7.555029107711519,
+          "relative_l2": 0.002966026530380759
+        },
+        {
+          "lam": 0.064,
+          "ideal_saving_pct": 19.584020753372243,
+          "relative_l2": 0.06938733045920033
+        },
+        {
+          "lam": 0.128,
+          "ideal_saving_pct": 19.58406876857196,
+          "relative_l2": 0.06938771923760884
+        },
+        {
+          "lam": 0.256,
+          "ideal_saving_pct": 40.46022134723029,
+          "relative_l2": 0.19908015565432513
+        },
+        {
+          "lam": 0.512,
+          "ideal_saving_pct": 40.58188061839676,
+          "relative_l2": 0.20049761321684653
+        }
+      ],
+      "live_scale_contexts": 5728,
+      "estimated_metadata_bytes": 124416
+    },
+    "65": {
+      "frontier": [
+        {
+          "lam": 0.0,
+          "ideal_saving_pct": 7.419643509782614,
+          "relative_l2": 0.0
+        },
+        {
+          "lam": 0.001,
+          "ideal_saving_pct": 7.426807506592425,
+          "relative_l2": 2.9108675937233428e-05
+        },
+        {
+          "lam": 0.002,
+          "ideal_saving_pct": 7.4268168549184495,
+          "relative_l2": 3.173358607198317e-05
+        },
+        {
+          "lam": 0.004,
+          "ideal_saving_pct": 7.4269123571315205,
+          "relative_l2": 5.852567848978876e-05
+        },
+        {
+          "lam": 0.008,
+          "ideal_saving_pct": 7.426917941797506,
+          "relative_l2": 6.159201953669998e-05
+        },
+        {
+          "lam": 0.016,
+          "ideal_saving_pct": 7.48372447345329,
+          "relative_l2": 0.0023526113887886104
+        },
+        {
+          "lam": 0.032,
+          "ideal_saving_pct": 7.483726821903003,
+          "relative_l2": 0.002352733714318397
+        },
+        {
+          "lam": 0.064,
+          "ideal_saving_pct": 19.24689647252219,
+          "relative_l2": 0.06783768786411623
+        },
+        {
+          "lam": 0.128,
+          "ideal_saving_pct": 19.24693800714936,
+          "relative_l2": 0.06783802897109104
+        },
+        {
+          "lam": 0.256,
+          "ideal_saving_pct": 40.112253167202326,
+          "relative_l2": 0.19655839034740624
+        },
+        {
+          "lam": 0.512,
+          "ideal_saving_pct": 40.194387523959776,
+          "relative_l2": 0.19750736343903336
+        }
+      ],
+      "live_scale_contexts": 5747,
+      "estimated_metadata_bytes": 124720
+    }
+  }
+}

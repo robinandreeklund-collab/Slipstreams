@@ -1,4 +1,4 @@
-param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel','tritgain','tritgainpanel','groupanswers','layeranswers','jointgain','jointgainpanel','calwide','widegain','widegainpanel','fastresident','layerpack','layerpanel','rotate','layerprotect','protectedpanel','momentpack','momentpanel','offload','cal65','pack65','protect65','pairpanel','layergain','expand','overlap','replaytime','oracle','layerextend','refine','refinepanel','momentprotect','rerankpanel','coldpack','coldpanel','container','budgetpair','budgetfiles','calplus','jointrank','jointpair','linked','lru','split','split65','splitrepeat','allroutes','globalcache','decoderoutes','decodecache','batchcache','answertrace','answercache','placetime','seedcache','traffic','fastplace','abtraffic','localcache','localtraffic','evaltrace','evaltraffic','matchedtraffic','wideplace')][string]$Mode='unpack',[string[]]$Cases=@())
+param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel','tritgain','tritgainpanel','groupanswers','layeranswers','jointgain','jointgainpanel','calwide','widegain','widegainpanel','fastresident','layerpack','layerpanel','rotate','layerprotect','protectedpanel','momentpack','momentpanel','offload','cal65','pack65','protect65','pairpanel','layergain','expand','overlap','replaytime','oracle','layerextend','refine','refinepanel','momentprotect','rerankpanel','coldpack','coldpanel','container','budgetpair','budgetfiles','calplus','jointrank','jointpair','linked','lru','split','split65','splitrepeat','allroutes','globalcache','decoderoutes','decodecache','batchcache','answertrace','answercache','placetime','seedcache','traffic','fastplace','abtraffic','localcache','localtraffic','evaltrace','evaltraffic','matchedtraffic','wideplace','widetraffic','smalltraffic','entropy','ratecurve','ratepanel')][string]$Mode='unpack',[string[]]$Cases=@())
 $ErrorActionPreference='Stop'
 $bash='C:/Program Files/Git/bin/bash.exe'
 $lock='../slipstream-handoff/engine/tools/gpu-lock.sh'
@@ -9,16 +9,16 @@ if(Get-Process nvcc,cl,serve-q4,serve-m5,serve -ErrorAction SilentlyContinue){th
 $minutes=[Math]::Max(1,$Cases.Count)
 if($Mode -in 'answers','groupanswers','layeranswers'){$minutes*=10}
 if($Mode -eq 'fastplace'){$minutes=3}
-if($Mode -in 'traffic','abtraffic','localtraffic','evaltraffic','matchedtraffic'){$minutes=8}
+if($Mode -in 'traffic','abtraffic','localtraffic','evaltraffic','matchedtraffic','widetraffic','smalltraffic'){$minutes=8}
 if($Mode -in 'answertrace','evaltrace'){$minutes=65}
 if($Mode -eq 'decoderoutes'){$minutes=40}
 if($Mode -eq 'allroutes'){$minutes=16}
 if($Mode -eq 'ablate'){$minutes=6}
 if($Mode -in 'gain','groupgain','tritgain','jointgain','widegain'){$minutes=3}
 if($Mode -in 'gainpanel','groupgainpanel','tritgainpanel','jointgainpanel','widegainpanel'){$minutes=39}
-if($Mode -in 'rotate','offload','overlap','linked','lru','split','split65','splitrepeat','globalcache','decodecache','batchcache','answercache','placetime','seedcache','localcache','wideplace'){$minutes=3}
+if($Mode -in 'rotate','offload','overlap','linked','lru','split','split65','splitrepeat','globalcache','decodecache','batchcache','answercache','placetime','seedcache','localcache','wideplace','entropy','ratecurve'){$minutes=3}
 if($Mode -in 'layerprotect','momentprotect'){$minutes=3}
-if($Mode -in 'layerpanel','protectedpanel','momentpanel','refinepanel','rerankpanel','coldpanel','budgetpair','jointpair'){$minutes=39}
+if($Mode -in 'layerpanel','protectedpanel','momentpanel','refinepanel','rerankpanel','coldpanel','budgetpair','jointpair','ratepanel'){$minutes=39}
 if($Mode -in 'layerpack','momentpack'){$minutes=5}
 if($Mode -in 'calwide','cal65','pack65','protect65','layergain','expand','replaytime','refine','coldpack','container','budgetfiles','calplus','jointrank'){$minutes=6}
 if($Mode -in 'extend','layerextend'){$minutes=30}
@@ -35,6 +35,8 @@ try {
     if($Mode -eq 'localtraffic'){$scriptName='traffic';$extra=@('local')}
     if($Mode -eq 'evaltraffic'){$scriptName='traffic';$extra=@('eval')}
     if($Mode -eq 'matchedtraffic'){$scriptName='traffic';$extra=@('matched')}
+    if($Mode -eq 'widetraffic'){$scriptName='traffic';$extra=@('wide')}
+    if($Mode -eq 'smalltraffic'){$scriptName='traffic';$extra=@('small')}
     if($Mode -eq 'cal65'){$scriptName='calwide';$extra=@('65')}
     if($Mode -eq 'pack65'){$scriptName='layerpack';$extra=@('65')}
     if($Mode -eq 'splitrepeat'){$scriptName='split';$extra=@('repeat')}

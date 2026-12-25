@@ -1375,3 +1375,20 @@ Independent simulator parity on every visit. No draft or E2E result.
 Full-clock variant validated on two traces at 512,2016,4032,5964,8192 slots,
 three clock origins through UINT32_MAX including the former 20-bit limit.
 Swedish misses increased 5693 -> 5773 at 512 slots. Avoid universal enable.
+
+### Full clock and variable capacity
+The same eight traces using 46-bit keys against original LRU gave -3.47%
+at 4032 physical slots, -2.69% at 2016, both 8/8. The 2016-slot test
+reserved 8774483968 bytes in PyTorch at peak. These are isolated replay
+budgets, not whole-model VRAM or token throughput.
+
+### Scale-conditioned entropy screening
+CUDA joint histograms over all 512 experts each at 65 and 67. Ideal
+empirical entropy coding conditioned on block exponent saves ~5.1% vs
+ROW2 preserving every nibble, ~7.4% merging signed zero. This applies
+only to the tested contexts. Enumerated 64 symmetric magnitude partitions
+per exponent, matrix and expert, with FP16 centroids and 16 bytes estimated
+metadata per live context plus 64 per expert. At lambda .064 the estimated
+savings are 19.25/19.58% at 6.78/6.94% relative weight L2. No encoded file
+or GPU decode speed is implied. Check reconstruction quality before any
+physical encoder work.

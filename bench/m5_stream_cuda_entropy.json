@@ -1,0 +1,111 @@
+{
+  "device": "NVIDIA GeForce RTX 5090",
+  "layers": {
+    "67": {
+      "w1": {
+        "weights": 1610612736,
+        "negative_zero_fraction": 0.04681318253278732,
+        "scale_bits_per_block": 0.7586939521561653,
+        "bits_per_weight": {
+          "symbol": 3.908831386334988,
+          "byte_pair": 3.9075374743722238,
+          "scale_conditioned": 3.8702597623981227,
+          "fold_signed_zero": 3.776621606698518
+        },
+        "ideal_saving_vs_row2_pct": [
+          4.0286923048187155,
+          4.060460987280445,
+          4.975719388690603,
+          7.274763620701352
+        ]
+      },
+      "w2": {
+        "weights": 1610612736,
+        "negative_zero_fraction": 0.04828347638249397,
+        "scale_bits_per_block": 0.7959648451673301,
+        "bits_per_weight": {
+          "symbol": 3.9190617196223796,
+          "byte_pair": 3.917095209670623,
+          "scale_conditioned": 3.8582974857176415,
+          "fold_signed_zero": 3.761723691633528
+        },
+        "ideal_saving_vs_row2_pct": [
+          3.777512766304758,
+          3.825795363585738,
+          5.269422345551522,
+          7.640543632527197
+        ]
+      },
+      "both": {
+        "weights": 3221225472,
+        "negative_zero_fraction": 0.04754832945764065,
+        "scale_bits_per_block": 0.7773293986617477,
+        "bits_per_weight": {
+          "symbol": 3.9139465529786834,
+          "byte_pair": 3.9123163420214233,
+          "scale_conditioned": 3.864278624057882,
+          "fold_signed_zero": 3.7691726491660233
+        },
+        "ideal_saving_vs_row2_pct": [
+          3.903102535561742,
+          3.943128175433097,
+          5.122570867121068,
+          7.457653626614269
+        ]
+      }
+    },
+    "65": {
+      "w1": {
+        "weights": 1610612736,
+        "negative_zero_fraction": 0.046562070647875466,
+        "scale_bits_per_block": 0.7556385190738306,
+        "bits_per_weight": {
+          "symbol": 3.914706734303997,
+          "byte_pair": 3.9132825572423178,
+          "scale_conditioned": 3.869894527091126,
+          "fold_signed_zero": 3.7767740997255346
+        },
+        "ideal_saving_vs_row2_pct": [
+          3.884438237037424,
+          3.9194052441783978,
+          4.984686802877736,
+          7.271019546380741
+        ]
+      },
+      "w2": {
+        "weights": 1610612736,
+        "negative_zero_fraction": 0.04787517090638478,
+        "scale_bits_per_block": 0.7965801316033352,
+        "bits_per_weight": {
+          "symbol": 3.921081663527791,
+          "byte_pair": 3.9190757428982232,
+          "scale_conditioned": 3.8597295704098187,
+          "fold_signed_zero": 3.763992949246492
+        },
+        "ideal_saving_vs_row2_pct": [
+          3.7279182356348084,
+          3.777168460810898,
+          5.234261186868904,
+          7.584827844587416
+        ]
+      },
+      "both": {
+        "weights": 3221225472,
+        "negative_zero_fraction": 0.04721862077713013,
+        "scale_bits_per_block": 0.7761093253385829,
+        "bits_per_weight": {
+          "symbol": 3.9178941989158944,
+          "byte_pair": 3.916179150070271,
+          "scale_conditioned": 3.8648120487504727,
+          "fold_signed_zero": 3.7703835244860135
+        },
+        "ideal_saving_vs_row2_pct": [
+          3.8061782363360996,
+          3.848286852494631,
+          5.109473994873315,
+          7.427923695484074
+        ]
+      }
+    }
+  }
+}

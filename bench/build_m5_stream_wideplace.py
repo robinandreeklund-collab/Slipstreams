@@ -55,3 +55,9 @@ kernels = body[:body.index("template<bool Revisit = false>")]+helper+wide(core,F
 wrapper = wrapper.replace("int* misses) {","int* misses,int cap) {").replace(
     "t.ecap=4032; t.etot=4032;","t.ecap=cap; t.etot=cap;")
 Path(".stream-lab/m5_stream_wideplace.cu").write_text(header+kernels+wrapper,encoding="utf-8")
+
+from build_m5_stream_place import real,fetch,traffic
+traffic = traffic.replace("int* misses) {","int* misses,int cap) {").replace(
+    "t.ecap=4032; t.etot=4032;","t.ecap=cap; t.etot=cap;")
+Path(".stream-lab/m5_stream_widetraffic.cu").write_text(
+    real+body+helper+wide(credit,True)+fetch+traffic,encoding="utf-8")

@@ -10,7 +10,10 @@ import check_m5_cuda_panel as gpu
 from check_m5_cuda_answercache import read, tasks, traces, simulate, pack
 
 
-def measure(fn,key,bonus,payload=None,timed_fetch=None,local=False,evaluation=False):
+def measure(fn,key,bonus,payload=None,timed_fetch=None,local=False,evaluation=False,widecap=0):
+    cap = widecap or 4032
+    if cap not in (2016,4032):
+        raise ValueError("unapproved capacity")
     gpu.check()
     r = gpu.load(("cuda_evaltrace_" if evaluation else "cuda_answertrace_")+key)
     n = r["positions"]
@@ -30,16 +33,16 @@ def measure(fn,key,bonus,payload=None,timed_fetch=None,local=False,evaluation=Fa
         bonus = torch.zeros((2,28*512),dtype=torch.int32)
         freq = torch.bincount(prompt.flatten().long(),minlength=28*512)
         order = prior[freq[prior].argsort(descending=True,stable=True)]
-        bonus[1,order[:3360]] = 224
-    expected = simulate([part],[(4032,0,bonus[0,:0])]*2,bonus,
+        bonus[1,order[:cap*5//6]] = 224
+    expected = simulate([part],[(cap,0,bonus[0,:0])]*2,bonus,
                         activate=len(part[1])-28*n if local else 0).flatten(1)
     def ints(count):
         return torch.empty(count,dtype=torch.int32)
-    place,owner,used,clock,stat = map(ints,[14336,4032,4032,1,4])
-    ref = torch.empty(4032,dtype=torch.uint8)
+    place,owner,used,clock,stat = map(ints,[14336,cap,cap,1,4])
+    ref = torch.empty(cap,dtype=torch.uint8)
     use = torch.empty(14336,dtype=torch.int64)
     stride = 16 if payload is None else 3342336
-    storage = torch.empty(4032,stride,dtype=torch.uint8) if payload is None else payload[0]
+    storage = torch.empty(cap,stride,dtype=torch.uint8) if payload is None else payload[0]
     pool = torch.tensor([storage.data_ptr()])
     base = pool if payload is None else torch.tensor([payload[1].data_ptr()])
     host = base.expand(28).contiguous()
@@ -53,7 +56,7 @@ def measure(fn,key,bonus,payload=None,timed_fetch=None,local=False,evaluation=Fa
     stream = torch.cuda.current_stream()
     def launch(policy,count,x,out):
         args = (place,owner,used,clock,ref,pool,host,use,stat,credits,x,w,ep,src,dst,out)
-        rc = fn(stream.cuda_stream,policy,count,*[v.data_ptr() for v in args])
+        rc = fn(stream.cuda_stream,policy,count,*[v.data_ptr() for v in args],*([cap] if widecap else []))
         if rc:
             raise ValueError("launch failed "+str(rc))
     setup_us = []
@@ -74,7 +77,7 @@ def measure(fn,key,bonus,payload=None,timed_fetch=None,local=False,evaluation=Fa
                 t0.record()
                 idx = prior[use[prior].argsort(descending=True,stable=True)]
                 credits.zero_()
-                credits[idx[:3360]] = 224
+                credits[idx[:cap*5//6]] = 224
                 t1.record()
             ref.copy_(torch.where(owner>=0,credits[owner.long()],0))
             if evaluation:

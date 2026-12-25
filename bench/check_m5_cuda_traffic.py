@@ -61,7 +61,8 @@ def timed_fetch(n,stream,ids,misses,expected,owner,reset,launch,verify,payload):
                 slots_checked=checked,us_per_token=samples)
 
 
-def run(ab,local,evaluation=False,matched=False):
+def run(ab,local,evaluation=False,matched=False,widecap=0):
+    cap = widecap or 4032
     prior = gpu.load("cuda_placetime")
     seeded = gpu.load("cuda_seedcache")["results"]["4032_empty"]["reset"]
     if (prior["device"]!=torch.cuda.get_device_name() or prior["slots"]!=4032
@@ -73,9 +74,13 @@ def run(ab,local,evaluation=False,matched=False):
     name = "m5_stream_abtraffic.dll" if ab else "m5_stream_traffic.dll"
     if matched:
         name = "m5_stream_fasttraffic.dll"
+    if widecap:
+        name = "m5_stream_widetraffic.dll"
     dll = ctypes.CDLL(str((gpu.LAB/name).resolve()))
     fn = dll.launch_traffic
     fn.argtypes = [ctypes.c_void_p,ctypes.c_int,ctypes.c_int]+[ctypes.c_void_p]*16
+    if widecap:
+        fn.argtypes = fn.argtypes+[ctypes.c_int]
     fn.restype = ctypes.c_int
     train = torch.cat(traces("calwide"))
     rank = torch.bincount(train.flatten().long(),minlength=28*512).argsort(descending=True,stable=True)
@@ -94,7 +99,7 @@ def run(ab,local,evaluation=False,matched=False):
         host[e].copy_(torch.frombuffer(bytearray(raw),dtype=torch.uint8))
     if not host.is_pinned() or host.data_ptr()%16:
         raise ValueError("mapped host memory required")
-    storage = torch.empty(4032,stride,dtype=torch.uint8)
+    storage = torch.empty(cap,stride,dtype=torch.uint8)
     storage.zero_()
     torch.cuda.synchronize()
     gpu.check()
@@ -109,8 +114,8 @@ def run(ab,local,evaluation=False,matched=False):
         if len(digests)!=8 or excluded & digests:
             raise ValueError("overlapping inputs")
     for i,key in enumerate(keys):
-        case = measure(fn,key,rank if local else bonus,(storage,host),timed_fetch,local,evaluation)
-        if matched and case["misses"]!=gpu.load("cuda_evaltraffic")["cases"][key]["misses"]:
+        case = measure(fn,key,rank if local else bonus,(storage,host),timed_fetch,local,evaluation,widecap)
+        if (matched or widecap==4032) and case["misses"]!=gpu.load("cuda_evaltraffic")["cases"][key]["misses"]:
             raise ValueError("unmatched fast LRU counts")
         if not evaluation and case["misses"][0]!=prior["cases"][key]["misses"][0]:
             raise ValueError("unmatched control")
@@ -119,7 +124,7 @@ def run(ab,local,evaluation=False,matched=False):
             raise ValueError("unmatched transfer trace")
         print(key,case["misses"],flush=True)
         cases[key] = case
-    return dict(device=prior["device"],chunk=128,slots=4032,stride=stride,
+    return dict(device=prior["device"],chunk=128,slots=cap,stride=stride,
                 scope="placement + decode fetch only, layer 67 bytes repeated, prefill metadata only",
                 policies=prior["policies"],peak_reserved=torch.cuda.max_memory_reserved(),cases=cases)
 
@@ -131,14 +136,18 @@ if __name__=="__main__":
     torch.set_num_threads(1)
     with torch.inference_mode(),torch.device("cuda"),torch.cuda.stream(torch.cuda.Stream()):
         matched = len(sys.argv)>2 and sys.argv[2]=="matched"
-        evaluation = matched or (len(sys.argv)>2 and sys.argv[2]=="eval")
+        widecap = {"wide":4032,"small":2016}.get(sys.argv[2],0) if len(sys.argv)>2 else 0
+        evaluation = bool(widecap) or matched or (len(sys.argv)>2 and sys.argv[2]=="eval")
         local = evaluation or (len(sys.argv)>2 and sys.argv[2]=="local")
         ab = local or (len(sys.argv)>2 and sys.argv[2]=="ab")
-        result = run(ab,local,evaluation,matched)
+        result = run(ab,local,evaluation,matched,widecap)
         if local:
             result["policies"] = ["LRU","prompt_top3360_credit224_after_prefill"]
         result["placement"] = ["register_lru" if matched else "original","register_credit" if ab else "credit"]
-    tag = "matchedtraffic" if matched else "evaltraffic" if evaluation else "localtraffic" if local else "abtraffic" if ab else "traffic"
+        if widecap:
+            result["placement"] = ["original","wide_credit"]
+            result["policies"][1] = f"prompt_top{widecap*5//6}_credit224_after_prefill"
+    tag = sys.argv[2]+"traffic" if widecap else "matchedtraffic" if matched else "evaltraffic" if evaluation else "localtraffic" if local else "abtraffic" if ab else "traffic"
     with Path("bench/m5_stream_cuda_"+tag+".json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")
