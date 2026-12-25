@@ -2793,3 +2793,14 @@ Mean exposed W2 waits per round fell 3.979 to 3.230 ms and 3.682 to
 3.083 ms. The summed late portion of routed work fell 5.656 to 4.507
 and 5.215 to 4.295 ms. Instrumentation overhead included, separate
 from the 16 uninstrumented launches.
+
+### Prompt coverage versus frequency, CUDA replay only
+
+On the frozen 256-token sparse CLI traces, all four stock replays
+matched actual total misses and the separately instrumented verifier
+misses. Ranking experts by distinct 32-token prompt blocks, breaking
+ties by frequency, gave 26653 vs 27053 and 26086 vs 26441 decode fetches
+at 1885 slots with credit 112. At 2262, 22983 vs 23144 and 22860 vs
+23134. These reductions are only 0.70 to 1.48 percent before setup.
+Credit 224 and suffix-only ranking did not consistently improve the
+result. Do not promote this policy or infer a speedup from fetch counts.
