@@ -1420,3 +1420,15 @@ to the fourth power. Independent recomputation reproduced both masks.
 Actual masked histograms imply 16.54/16.57% ideal savings including
 estimated metadata. No file was built. Both layers passed 23/39, mean
 KL .003328, worst +3.420% PPL, 440 route changes. Reject.
+### Real adaptive MTP schedules
+Rebuilt the unmodified CLI and recorded the same eight prompts, 523 generated
+tokens. The first replay incorrectly counted prefill history as expert work.
+spec_read passes experts=false. After correcting that boundary, CUDA replay
+matched every CLI aggregate transfer count and choice count. At 4031 empty
+slots 27330 -> 26576 decode loads, but draft loads 1423 -> 1471. With the
+same real mapped-host transfer protocol, placement and fetch 3569.74 ->
+3498.74 us/token including setup, -1.99% (5/8; ABBA -1.84%, -2.23%).
+Frozen schedules exclude policy feedback on speculation, not E2E.
+Exploratory sweep: simply tie-break on ID, with no draft bonus, gives
+26498 at 4031, 49345 vs 51372 at 2030, 15033 vs 16325 at 5974. Reducing
+draft misses by preferential retention often costs more trunk misses.

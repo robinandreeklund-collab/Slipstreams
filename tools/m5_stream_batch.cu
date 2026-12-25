@@ -2,7 +2,12 @@
 
 // Replay pre-sorted, distinct, global expert IDs for a single layer visit (one or many tokens).
 // One block per policy. Add a bounded retention credit, never evict a current request.
-constexpr int experts=28*512, threads=256, width=8192;
+#ifdef M5_TRACE_MTP
+constexpr int experts=29*512;
+#else
+constexpr int experts=28*512;
+#endif
+constexpr int  threads=256, width=8192;
 
 __global__ void replay_batch(const int* trace,const int* offsets,const int* bonus,int activate,int begin,int end,int steps,
                             const int* capacities,const int* pins,int* tags,int* index,

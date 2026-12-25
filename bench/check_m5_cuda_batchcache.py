@@ -11,13 +11,16 @@ import check_m5_cuda_panel as gpu
 from check_m5_cuda_globalcache import traces, check, simulate as serial
 
 
-def simulate(parts,policies,bonus,ordered=False,activate=0):
+def simulate(parts,policies,bonus,ordered=False,activate=0,mtp=False):
+    experts = (29 if mtp else 28)*512
+    if mtp and not activate:
+        raise ValueError("MTP prefill boundary required")
     gpu.check()
     trace = torch.cat([x for x,_ in parts])
     sizes = torch.cat([y for _,y in parts])
     offsets = torch.nn.functional.pad(sizes.cumsum(0,dtype=torch.int32),(1,0))
     if (sizes.min()<1 or sizes.max()>512 or int(offsets[-1])!=len(trace)
-            or trace.min()<0 or trace.max()>=28*512 or bonus.shape!=(len(policies),28*512)
+            or trace.min()<0 or trace.max()>=experts or bonus.shape!=(len(policies),experts)
             or bonus.min()<0 or bonus.max()>200000):
         raise ValueError("invalid batch")
     distinct = trace.diff()>0
@@ -26,7 +29,7 @@ def simulate(parts,policies,bonus,ordered=False,activate=0):
         raise ValueError("duplicates or unsorted")
     p = len(policies)
     tags = torch.full((p,8192),-1,dtype=torch.int32)
-    index = torch.full((p,28*512),-1,dtype=torch.int32)
+    index = torch.full((p,experts),-1,dtype=torch.int32)
     caps = torch.tensor([a for a,_,_ in policies],dtype=torch.int32)
     pins = torch.tensor([b for _,b,_ in policies],dtype=torch.int32)
     for i,(cap,pin,seed) in enumerate(policies):
@@ -43,7 +46,7 @@ def simulate(parts,policies,bonus,ordered=False,activate=0):
     if activate:
         if ordered or not 0<activate<len(sizes):
             raise ValueError("activation boundary")
-        name = "m5_stream_delayed.dll"
+        name = "m5_stream_mtp.dll" if mtp else "m5_stream_delayed.dll"
     dll = ctypes.CDLL(str((gpu.LAB/name).resolve()))
     fn = dll.simulate_batch
     fn.argtypes = [ctypes.c_void_p,ctypes.c_int,ctypes.c_int]+[ctypes.c_void_p]*10
@@ -61,7 +64,7 @@ def simulate(parts,policies,bonus,ordered=False,activate=0):
         if (not torch.equal(tags[i,:pin],seed[:pin]) or int(used.sum())>cap
                 or not torch.equal(index[i,tags[i,used].long()].long(),torch.where(used)[0])):
             raise ValueError("placement invariants")
-    return misses.reshape(p,-1,28)
+    return misses if mtp else misses.reshape(p,-1,28)
 
 
 def pack(part,n,chunk):

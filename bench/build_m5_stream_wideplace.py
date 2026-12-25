@@ -61,3 +61,16 @@ traffic = traffic.replace("int* misses) {","int* misses,int cap) {").replace(
     "t.ecap=4032; t.etot=4032;","t.ecap=cap; t.etot=cap;")
 Path(".stream-lab/m5_stream_widetraffic.cu").write_text(
     real+body+helper+wide(credit,True)+fetch+traffic,encoding="utf-8")
+
+# One recorded visit per row. Host launch descriptors supply a static
+# graph schedule only. All expert IDs and cache decisions remain on GPU.
+mtp = traffic.replace("int* misses,int cap)","int* misses,int cap,const int* visits)")
+a = mtp.index("    int rounds=")
+b = mtp.index("        if(credit)",a)
+mtp = mtp[:a]+"""    int rounds=tokens<0 ? -tokens : tokens;
+    for(int r=0;r<rounds;++r) {
+        const int li=visits[3*r], off=visits[3*r+1], n=visits[3*r+2];
+        if(li<0 || li>=29 || off<0 || n<10 || n>1280 || n%10) return -2;
+"""+mtp[b:].replace("r%28,ids+r*n","li,ids+off")
+Path(".stream-lab/m5_stream_mtptraffic.cu").write_text(
+    real+body+helper+wide(credit,True)+fetch+mtp,encoding="utf-8")

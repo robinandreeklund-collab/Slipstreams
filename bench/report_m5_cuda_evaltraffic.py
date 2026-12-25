@@ -6,7 +6,8 @@ from statistics import median
 
 
 def summarize(run):
-    if (run["slots"] not in (2016,4032) or run["chunk"]!=128 or len(run["cases"])!=8 or
+    mtp = run["slots"]==4031
+    if ((not mtp and (run["slots"] not in (2016,4032) or run["chunk"]!=128)) or len(run["cases"])!=8 or
             run["policies"]!=["LRU",f"prompt_top{run['slots']*5//6}_credit224_after_prefill" ]):
         raise ValueError("unmatched experiment")
     total = [0.,0.]
@@ -33,21 +34,24 @@ def summarize(run):
             times.append(median(values))
             total[j] += times[j]
             misses[j] += c["misses"][j]
-            tail[j] += c["after16"][j]
+            tail[j] += c["draft_misses" if mtp else "after16"][j]
             for k in (0,1):
                 abba[k][j] += sum(values[k*2:k*2+2])/2
-        cases[key] = dict(positions=n,eos=c["eos"],us_per_token=[x/n for x in times],
+        cases[key] = dict(positions=n,eos=c.get("eos"),us_per_token=[x/n for x in times],
                           reduction_pct=100*(1-times[1]/times[0]))
-    return dict(slots=run["slots"],placement=run["placement"],device=run["device"],scope=run["scope"],positions=positions,misses=misses,
+    result = dict(slots=run["slots"],placement=run["placement"],device=run["device"],scope=run["scope"],positions=positions,misses=misses,
                 after16=tail,mean_case_rank_us=rank/8,mean_case_install_us=install/8,
                 weighted_us_per_token=[x/positions for x in total],
                 reduction_pct=100*(1-total[1]/total[0]),
                 abba_reduction_pct=[100*(1-b/a) for a,b in abba],
                 wins=sum(v["reduction_pct"]>0 for v in cases.values()),cases=cases)
+    if mtp:
+        result["draft_misses"] = result.pop("after16")
+    return result
 
 
 if __name__=="__main__":
-    tag = sys.argv[1] if len(sys.argv)==2 and sys.argv[1] in ("small","wide","matched") else "eval"
+    tag = sys.argv[1] if len(sys.argv)==2 and sys.argv[1] in ("small","wide","matched","mtp") else "eval"
     result = summarize(json.loads(Path("bench/m5_stream_cuda_"+tag+"traffic.json").read_bytes()))
     print({k:v for k,v in result.items() if k!="cases"})
     with Path("bench/m5_stream_cuda_"+tag+"report.json").open("x") as f:

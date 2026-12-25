@@ -10,22 +10,23 @@ from check_m5_cuda_placetime import measure, tasks, traces
 from check_m5_cuda_expand import Expand
 
 
-def timed_fetch(n,stream,ids,misses,expected,owner,reset,launch,verify,payload):
+def timed_fetch(n,stream,ids,misses,expected,owner,reset,launch,verify,payload,visits=False):
     storage,host = payload
+    units,step,rows = (len(ids),128,1) if visits else (n,16,28)
     samples = [[],[]]
     checked = []
     graphs = []
     for policy in (0,1):
         reset(policy)
-        launch(policy,-1,ids[:1],misses[-28*n:])
+        launch(policy,-1,ids[:1],misses[-rows*units:])
         stream.synchronize()
         arm = []
-        for offset in range(0,n,16):
+        for offset in range(0,units,step):
             gpu.check()
-            group = ids[offset:offset+16]
+            group = ids[offset:offset+step]
             g = torch.cuda.CUDAGraph()
             with torch.cuda.graph(g,stream=stream):
-                launch(policy,-len(group),group,misses[-28*(n-offset):])
+                launch(policy,-len(group),group,misses[-rows*(units-offset):])
             arm.append(g)
         graphs.append(arm)
     start,end = [torch.cuda.Event(enable_timing=True) for _ in range(2)]
@@ -57,7 +58,7 @@ def timed_fetch(n,stream,ids,misses,expected,owner,reset,launch,verify,payload):
             checked.append(len(changed))
         else:
             samples[policy].append(elapsed*1000/n)
-    return dict(positions=n,misses=expected[:,-28*n:].sum(1).tolist(),
+    return dict(positions=n,misses=expected[:,-rows*units:].sum(1).tolist(),
                 slots_checked=checked,us_per_token=samples)
 
 
