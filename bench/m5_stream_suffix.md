@@ -2430,3 +2430,11 @@ choice counts and misses. Mean fill 14.813 -> 5.425 s, prompt
 (-40.42%), aggregate decode 86.61 -> 89.59 tokens/s (+3.44%),
 start to last token 24.881 -> 15.230 s (-38.79%). The same OS cache
 and 96-token cap caveats apply. This is not a native 5080 test.
+
+### Standalone reader answers to EOS
+
+Both budgets matched the two earlier references for all eleven tasks
+each, with 794 generated tokens per budget including end markers.
+All scored answers passed, covering code, tool use, Swedish and the
+eight-language transfer panel. Peak 27190 / 14156 MiB. Verify with
+bench/report_m5_cuda_combined.py full --file-read --eos and compact.

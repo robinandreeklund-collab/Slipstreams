@@ -13,7 +13,7 @@ from check_m5_cuda_functional import judge
 from check_m5_cuda_mtptrace import BASE, LAB, BUDGETS, guarded_cli
 
 
-def capture(owner,exe,key,small):
+def capture(owner,exe,key,small,file_read):
     folder=key if key.startswith("transfer_") else "hold_"+key
     ids=list(map(int,(LAB/folder/"ids.txt").read_text().split(",")))
     ref=json.loads(Path(f"bench/m5_stream_cuda_answer_{key}.json").read_bytes())["input_sha256"]
@@ -30,7 +30,7 @@ def capture(owner,exe,key,small):
     cmd=[str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
          "--ids",",".join(map(str,ids)),"--greedy","256","--stop-end","--mtp","--spec","--side-pick",
          "--spec-fixed","1","--copy-min","0","--expert-places",str(places),"--expert-cache-gb",gb,
-         "--batch-max","512","--exact-tail","--prefill-side","--split-refill","--file-order"]
+         "--batch-max","512","--exact-tail","--prefill-side","--split-refill","--file-read" if file_read else "--file-order"]
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     peak,out,rc=guarded_cli(cmd,env,log,owner,mode,limit)
     status=log.read_text(errors="replace")
@@ -39,6 +39,7 @@ def capture(owner,exe,key,small):
     sites=re.findall(r"m5: split refill sites (\d+)",status)
     if (rc or len(emitted)!=1 or len(counts)!=1 or len(sites)!=1 or int(sites[0])<28
             or re.findall(r"wide text forks (\d+)",status)!=[str(28 if len(ids)>=64 else 0)]
+            or re.findall(r"file-read experts (\d+)",status)!=(["14848"] if file_read else [])
             or "file-order experts 14848" not in status or "29 of 29 the same bytes" not in status
             or f"the card chooses, places and fetches the experts itself ({places*29} places)" not in status):
         raise ValueError(f"unverified GPU path {log}")
@@ -49,10 +50,12 @@ def capture(owner,exe,key,small):
                 output_sha256=hashlib.sha256(emitted[0]).hexdigest(),**score)
 
 
-def run(owner,small):
+def run(owner,small, *, file_read=False):
     budget="compact" if small else "full"
-    exe=LAB/"m5_combined.exe"
-    audit=json.loads(Path("bench/m5_stream_cuda_combined.json").read_bytes())
+    tag="fileread" if file_read else "combined"
+    series="readeos" if file_read else "comboeos"
+    audit=json.loads(Path(f"bench/m5_stream_cuda_{tag}.json").read_bytes())
+    exe=LAB/f"m5_{tag}.exe"
     original=json.loads(Path("bench/m5_stream_cuda_func16_funcbase.json").read_bytes())["rows"]
     prior=json.loads(Path(f"bench/m5_stream_cuda_halves{budget}_1.json").read_bytes())["rows"]
     keys=["code","tool","sv",*json.loads(Path("bench/m5_stream_transfer_ids.json").read_bytes())]
@@ -61,11 +64,11 @@ def run(owner,small):
     for key,a,b in zip(keys,original,prior,strict=True):
         if hashlib.sha256(exe.read_bytes()).hexdigest()!=audit["binary"]:
             raise ValueError("combined binary drift")
-        path=Path(f"bench/m5_stream_cuda_comboeos{budget}_{key}.json")
+        path=Path(f"bench/m5_stream_cuda_{series}{budget}_{key}.json")
         if path.exists():
             row=json.loads(path.read_bytes())
         else:
-            row=capture(owner,exe,key,small)
+            row=capture(owner,exe,key,small,file_read)
             row["binary"]=audit["binary"]
         if (row["binary"]!=audit["binary"] or row["task"]!=key or not row["correct"] or not row["eos"]
                 or row["slots"]!=(1885 if small else 5974) or row["prompt"]*280!=b["prompt_choices"]
