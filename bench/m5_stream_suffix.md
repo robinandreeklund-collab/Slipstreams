@@ -1493,3 +1493,12 @@ observed peaks 15157 / 15107 MiB. Independent CUDA replay exact,
 46414 -> 44347 decode loads. Window batch 86.45 -> 85.94% of round
 time. Candidate 91.40 -> 101.54 tokens/s across separate 1885 -> 2436
 slot series, not an interleaved comparison. CLI decode on 5090 only.
+
+### Adaptive CLI at 2436 slots
+32 ABBA/BAAB launches on RTX 5090, all greedy outputs identical.
+100.04 -> 102.44 tokens/s (+2.40%, 7/8), peak 15308 / 15110 MiB.
+Rounds 702 -> 685, guard pauses 103 -> 52, drafts 632 -> 664.
+Windows of width 1/2/4: 327/348/27 -> 286/371/28. Batch verification
+86.18 -> 85.40% of round time. Unlike the fixed-depth test, wall time
+feeds back into scheduling, so the change includes different decisions.
+No direct paired adaptive vs fixed comparison or 5080 inference.

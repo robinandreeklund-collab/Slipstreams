@@ -18,8 +18,15 @@ def run(owner,mode):
             fresh = not path.exists()
             capture(key,owner,arm,trial,mode)
             r = json.loads(path.read_bytes())
+            # Adaptive scheduling can change expert visits, never the greedy text.
+            if mode=="adaptive16":
+                if r["schedule"]!="adaptive" or r["choices"]<=0:
+                    raise ValueError(f"missing schedule: {path}")
+            elif r["choices"]!=ref["choices"]:
+                raise ValueError(f"choice drift: {path}")
+            arm_ref = json.loads(Path(f"bench/m5_stream_cuda_{arm}_{key}.json").read_bytes())
             if r["arm"]!=arm or r["slots"]!=29*places or r["peak_mib"]>=limit or r["trial"]!=trial or any(
-                ref[k]!=r[k] for k in ("input_sha256","output_sha256","generated","choices","task")):
+                arm_ref[k]!=r[k] for k in ("input_sha256","output_sha256","generated","task","binary")):
                 raise ValueError(f"drift: {path}")
             rows[arm].append(r)
             print(key,arm,r["tps"],flush=True)
@@ -34,6 +41,10 @@ def run(owner,mode):
                          prefill_s=sum(r["prefill_s"] for r in data),
                          cold_first_s=sum(r["cold_first_s"] for r in data)/len(data),
                          misses=sum(r["misses"] for r in data))
+        if mode=="adaptive16":
+            result[a].update(windows=list(map(sum,zip(*(r["windows"] for r in data)))),
+                             drafts=sum(r["drafts"] for r in data),paused=sum(r["paused"] for r in data),
+                             copies=sum(r["copies"] for r in data))
     result["paired_decode_gain_pct"] = {key:100*(sum(r["decode_s"] for r in rows[arms[0]] if r["task"]==key)/
         sum(r["decode_s"] for r in rows[arms[1]] if r["task"]==key)-1) for key in KEYS}
     return result

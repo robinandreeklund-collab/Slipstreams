@@ -1,0 +1,31 @@
+{
+  "task": "breadth_es",
+  "input_sha256": "1df7f8c26e5e05f019554055b9d03f4f02a657cb8d96d1bd915f8f5c8b196b8b",
+  "prompt": 144,
+  "output_sha256": "2a7a02f17a588bcf399333d714ffb1840173533d036887e5c07a3310378120ba",
+  "generated": 84,
+  "choices": 65510,
+  "misses": 15145,
+  "peak_mib": 15088,
+  "log": "breadth_es-1798171848090891300.log",
+  "binary": "e74a0978a2b54efcca8766a36afadbfabdd8e1326b4787d126dd61f11ccdce18",
+  "arm": "fixedbase",
+  "trial": 0,
+  "slots": 2436,
+  "prefill_s": 0.821,
+  "cold_first_s": 22.457,
+  "decode_s": 0.7714973555301489,
+  "tps": 107.583,
+  "schedule": "adaptive",
+  "rounds": 52,
+  "words": 83,
+  "windows": [
+    20,
+    30,
+    2
+  ],
+  "copies": 0,
+  "copied": 0,
+  "drafts": 55,
+  "paused": 0
+}
