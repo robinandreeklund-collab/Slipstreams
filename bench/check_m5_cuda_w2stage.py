@@ -8,7 +8,7 @@ import check_m5_cuda_panel as gpu
 from check_m5_cuda_jointrank import extra
 
 
-def test(layer,stage):
+def test(layer,stage,project=False,cold=False):
     store = gpu.Store({"records":{}})
     model = gpu.Model(store,json.loads((gpu.ROOT/"params.json").read_bytes()))
     z,r,_ = extra(layer)
@@ -18,7 +18,12 @@ def test(layer,stage):
     host = torch.empty((n,step),device="cpu",dtype=torch.uint8,pin_memory=True)
     dst = torch.empty_like(host,device="cuda")
     h = torch.empty(n,4096)
+    if project:
+        tmp = torch.empty(n,64,768)
+        out = torch.empty(n,768)
+        reference = torch.empty_like(out)
     indices = torch.linspace(0,r.numel()-1,n).round().long()
+    inputs = z[indices//10].contiguous()
     experts = r.flatten()[indices].tolist()
     for i,e in enumerate(experts):
         if i%16==0:
@@ -27,6 +32,8 @@ def test(layer,stage):
         a,b = store.expert(name,e)
         x = z[indices[i]//10].view(1,-1)
         h[i] = gpu.ref.mxfp8_dynamic(model.relu2(x@a.T))[0]
+        if project:
+            reference[i] = h[i]@b.T
         def raw(k):
             return gpu.upload(store.raw(f"{name}.experts.{e}."+k)[0]).view(torch.uint8)
         row = torch.cat([raw(k).flatten() for k in ("w1.weight","w1.weight_scale","w2.weight_scale")]+
@@ -37,25 +44,47 @@ def test(layer,stage):
     mask = h.reshape(n,2048,2).ne(0).any(2)
     stream = torch.cuda.current_stream().cuda_stream
     def call(i,count,mode):
-        rc = stage(host[i].data_ptr(),dst[i].data_ptr(),h[i].data_ptr(),count,mode,stream)
+        args = (tmp.data_ptr(),out[i].data_ptr()) if project else ()
+        if cold:
+            args += (inputs[i].data_ptr(),)
+        rc = stage(host[i].data_ptr(),dst[i].data_ptr(),h[i].data_ptr(),count,mode,stream,*args)
         if rc:
             raise RuntimeError(f"stage {rc}")
     ref = host.to("cuda")
     def verify(mode):
         dst.fill_(173)
         call(0,n,mode)
+        if cold:
+            if mode==0:
+                mask.copy_(h.reshape(n,2048,2).ne(0).any(2))
+                for i,e in enumerate(experts):
+                    if i%16==0:
+                        gpu.check()
+                    _,b = store.expert(f"layers.{layer-1}",e)
+                    reference[i] = h[i]@b.T
+            elif not torch.equal(mask,h.reshape(n,2048,2).ne(0).any(2)):
+                raise ValueError("mask drift")
         expected = ref.clone()
-        if mode:
+        if mode==2:
+            expected[:,pre:].fill_(173)
+        elif mode:
             expected[:,pre:].view(n,2048,768).masked_fill_(~mask[:,:,None],173)
         torch.cuda.synchronize()
         if not torch.equal(dst,expected):
             raise ValueError("transfer mismatch")
-    for mode in (0,1):
+    modes = (0,1,2) if project else (0,1)
+    for mode in modes:
         verify(mode)
+        if project:
+            if mode==0:
+                baseline = out.clone()
+                torch.testing.assert_close(out,reference,atol=2e-5,rtol=2e-5)
+            elif not torch.equal(out,baseline):
+                raise ValueError("projection mismatch")
     times = {}
     for batch in (1,4,8):
-        rows = [[],[]]
-        for mode in (0,1,1,0)*3:
+        rows = [[] for _ in modes]
+        for mode in (modes+modes[::-1])*3:
             gpu.check()
             start,end = torch.cuda.Event(enable_timing=True),torch.cuda.Event(enable_timing=True)
             with torch.cuda.stream(torch.cuda.current_stream()):
@@ -64,10 +93,12 @@ def test(layer,stage):
                     call(i,batch,mode)
                 end.record()
             end.synchronize()
+            if project and not torch.equal(out,baseline):
+                raise ValueError("batch mismatch")
             rows[mode].append(start.elapsed_time(end)*1000/n)
         times[batch] = rows
     return dict(experts=experts,bytes_per_visit=step,skipped_bytes=int((~mask).sum())*768,
-                us_per_expert=times)
+                us_per_expert=times,max_abs=float((baseline-reference).abs().max()) if project else None)
 
 
 if __name__=="__main__":

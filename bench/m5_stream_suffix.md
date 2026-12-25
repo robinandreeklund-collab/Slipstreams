@@ -1873,3 +1873,21 @@ for full vs prefix + conditional W2 copies at batch 1/4/8 respectively:
 Activation was already available. No projection, cache refill,
 current engine layout conversion, or end-to-end speedup implied.
 A partially fetched expert cannot be marked resident as complete.
+
+### Transposed W2 projection and complete cold expert path
+The same transposed payload in all three modes. Full staging, selective
+staging or direct pinned W2 reads. 64 visits per layer, six observations
+per mode and group size. All modes produce identical GPU output inside
+this pilot, with maximum absolute error vs CUDA matmul 1.53e-5 at 65
+and 3.82e-6 at 67. Transposed W2 uses a different accumulation order
+from the engine. With precomputed hidden, median batch-four us/expert
+70.45 / 45.63 / 95.08 and 68.35 / 41.19 / 67.24.
+
+Including W1 from engine k_exp1 (independent pointer and stride, bf=0,
+aq=1) and activation-dependent fetch, batch 1/4/8 median us/expert:
+65 full 86.64/74.24/70.89, selective 65.19/48.73/47.34,
+direct 156.77/108.40/98.78. 67 full 84.48/71.95/68.41,
+selective 61.96/44.04/40.76, direct 100.61/71.66/66.85.
+Reject direct. Compare selective against original layout with exact
+engine W2 accumulation before any CLI trial. No cache hit or refill
+costs, MTP overlap, routing, weighted sum or serving included.
