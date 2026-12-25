@@ -13,10 +13,10 @@ from report_m5_cuda_panel import KEYS
 
 
 class Store(gpu.Store):
-    def __init__(self,layer):
+    def __init__(self,layer,protect=False):
         super().__init__({"records":{}})
         self.mixed_prefix = f"layers.{layer-1}"
-        self.table = run(self,layer,build=True)
+        self.table = run(self,layer,build=True,protect=protect)
         self.sha = hashlib.sha256(self.table.cpu().numpy().tobytes()).hexdigest()
 
     def expert(self,name,e):
@@ -81,12 +81,16 @@ if __name__=="__main__":
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
-        early,late = Store(65),Store(67)
+        hot = sys.argv[2:]==["hot"]
+        tag = "ratehot" if hot else "ratepanel"
+        early,late = Store(65,hot),Store(67,hot)
         for key in KEYS:
-            path = Path("bench/m5_stream_cuda_ratepanel_"+key+".json")
+            path = Path("bench/m5_stream_cuda_"+tag+"_"+key+".json")
             if path.exists():
                 continue
             row = score(key,early,late)
+            if hot:
+                row["plans"] = [early.plan,late.plan]
             print(key,row["results"]["both"],flush=True)
             with path.open("x") as f:
                 json.dump(row,f,indent=2,allow_nan=False)

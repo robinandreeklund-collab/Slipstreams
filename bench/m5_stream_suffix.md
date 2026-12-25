@@ -1398,3 +1398,11 @@ Same table digests on all 39 inputs, reference NLL exactly matched. At
 lambda .064 only 23/39 pass each single-layer test and 10/39 pass both.
 Both layers: mean KL 0.012115, worst PPL +6.090%, 1111 changed routing
 positions, no greedy first-token change. No physical pack warranted.
+
+### Fixed 16.5% empirical savings target
+Calwide frequency protection chose 117/130 exact experts: 21/39 pass
+both, mean KL 0.004214, worst PPL +3.383%. Independent W1/W2 protection
+by measured routed calibration error improved this to 24/39, KL 0.003343,
+worst +3.265%, 522 switched positions. W1-only protection chosen 95/112
+times vs W2-only 2/2. Neither candidate meets the gate. These are ideal
+rates from histograms with estimated metadata, not on-disk results.

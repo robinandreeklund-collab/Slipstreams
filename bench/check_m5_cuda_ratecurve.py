@@ -35,7 +35,7 @@ def collect(store,layer):
     return torch.stack(stats)
 
 
-def run(store,layer,build=False):
+def run(store,layer,build=False,protect=False):
     hist = collect(store,layer)
     # Merge +/-zero, preserve zero. Enumerate all contiguous partitions of
     # positive MXFP4 levels, with symmetric negative reconstruction.
@@ -73,6 +73,29 @@ def run(store,layer,build=False):
         gpu.check()
         chosen = (sse/total+lam*rates/target).argmin(1)
         if build and lam==.064:
+            store.rate_price = torch.zeros(512,2,dtype=torch.float64)
+            store.rate_price.index_put_((ids[0],ids[1]),rates[:,63]-rates[rows,chosen],accumulate=True)
+            store.base_bits = rates[rows,chosen].sum()+scale_rate+overhead
+            store.target_bits = target
+            if protect:
+                from check_m5_cuda_globalcache import traces
+                layer_index = gpu.load("cuda_allroutes")["layers"].index(layer)
+                routes = torch.cat(traces("calwide"))[:,layer_index]%512
+                calls = torch.bincount(routes.flatten().long(),minlength=512)
+                order = calls.argsort(descending=True,stable=True)
+                price = torch.zeros(512,dtype=torch.float64)
+                price.scatter_add_(0,ids[0],rates[:,63]-rates[rows,chosen])
+                remaining = target*.835-scale_rate-overhead-rates[rows,chosen].sum()
+                if remaining<=0 or price.min() < -1e-5:
+                    raise ValueError("invalid protection budget")
+                keep = order[price[order].cumsum(0)<=remaining]
+                chosen[torch.isin(ids[0],keep)] = 63
+                saved = 100*(1-(rates[rows,chosen].sum()+scale_rate+overhead)/target)
+                if saved<16.5 or not len(keep):
+                    raise ValueError("protection overflow")
+                store.plan = dict(layer=layer,ideal_saved_pct=float(saved),keep=keep.tolist(),
+                                  calls=int(calls[keep].sum()),total=int(calls.sum()))
+                print(layer,len(keep),float(saved),flush=True)
             values = centers[rows,chosen].gather(1,group[chosen])
             values = torch.nn.functional.pad(values,(1,0))
             err = ((values-levels).square()*h*factors[:,None]).sum()

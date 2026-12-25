@@ -1,0 +1,71 @@
+{
+  "cases": 39,
+  "positions": 4894,
+  "switched": 580,
+  "only65": {
+    "passed": 29,
+    "changed_first": 0,
+    "mean_case_kl": 0.0035233093111172197,
+    "worst_ppl_pct": 5.083341401102748,
+    "failures": [
+      "breadth_fr",
+      "breadth_zh",
+      "breadth_ja",
+      "transfer_en",
+      "transfer_de",
+      "transfer_fr",
+      "transfer_zh",
+      "fare_ja",
+      "dispatch_sv",
+      "dispatch_es"
+    ]
+  },
+  "only67": {
+    "passed": 25,
+    "changed_first": 0,
+    "mean_case_kl": 0.0015537976691527555,
+    "worst_ppl_pct": 3.1273259192720095,
+    "failures": [
+      "breadth_sv",
+      "breadth_es",
+      "breadth_ja",
+      "breadth_ar",
+      "transfer_sv",
+      "transfer_es",
+      "transfer_ar",
+      "fare_sv",
+      "fare_fr",
+      "fare_es",
+      "fare_zh",
+      "dispatch_sv",
+      "dispatch_fr",
+      "dispatch_ja"
+    ]
+  },
+  "both": {
+    "passed": 21,
+    "changed_first": 0,
+    "mean_case_kl": 0.00421412745021681,
+    "worst_ppl_pct": 3.3833418218150233,
+    "failures": [
+      "breadth_fr",
+      "breadth_ja",
+      "breadth_ar",
+      "transfer_en",
+      "transfer_sv",
+      "transfer_de",
+      "transfer_fr",
+      "transfer_es",
+      "transfer_zh",
+      "fare_sv",
+      "fare_fr",
+      "fare_es",
+      "fare_zh",
+      "fare_ja",
+      "fare_ar",
+      "dispatch_sv",
+      "dispatch_es",
+      "dispatch_ja"
+    ]
+  }
+}
