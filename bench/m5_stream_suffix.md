@@ -2617,3 +2617,14 @@ Width 8 saved only 0.27% paired median time versus 4 (3/4 wins).
 Widths 16 and 32 lost every pair (+9.33% and +1.62% time); misses
 were 69688/71695/80291/71910. Peak 14260 MiB. Keep 4 and 8 for
 independent longer inputs versus scalar. No clear winner yet.
+
+### Dense overlap plus sparse prefill diagnostic build
+
+The separate sparsefork executable keeps the original attention scratch
+and limits sparse batches to four. It allows overlap on the four initial
+512-row batches and split refill in decode together, restricted to the
+diagnostic text path above 2048 through 2560 tokens. CUDA compilation
+passed on sm_120a (SHA256 a7631888b461662949212dfd2a83e5a662414fd4951c3729cb227892fe6b0267).
+No runtime claim. Check 112 wide forks and at least 28 split sites with
+overlap enabled, neither counter without it, and all ordered choices
+versus the frozen compact scalar trace before timing.
