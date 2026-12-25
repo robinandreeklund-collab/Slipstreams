@@ -2759,3 +2759,16 @@ Sixteen fresh compact CLI runs. At 2499 tokens, decode rose 85.96 to
 median decode time fell 3.05% and 3.19%, 8/8 wins. Timed peak 14561
 MiB. The verification batch accounted for 87.02% and 86.74% of optimized
 round time. Profile the two projection refills and exposed waits separately.
+
+### Verifier timing with split refill, 256-token runs
+
+Separate instrumented CUDA build. Two repetitions each matched the
+unmodified CLI outputs, rounds, choices and fetch counts. The GPU clock
+samples covered 4284 and 4452 two-row expert visits per run, with 26070
+and 25477 misses. Per round, first projection refill took 5.21 to 5.53 ms,
+and after its product the remaining wait for W2 took 3.68 to 3.98 ms.
+Routed work finished 5.21 to 5.66 ms after the main branch summed over
+joins per round. Intervals overlap and include instrumentation and stream
+synchronization. They cannot be added as independent speedups.
+Next test whether extra cache actually reduces exposed transfer time
+with the longer sparse prompts, at unchanged tokens and routes.

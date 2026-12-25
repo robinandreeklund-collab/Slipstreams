@@ -1,0 +1,48 @@
+"""Profile fork stages on the GPU. Instrumented launches are excluded from E2E."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import time
+from check_m5_cuda_sparseprobe import capture,LAB,DIR
+from report_m5_cuda_sparsect import load
+
+EXE=LAB/"m5_verifierticks.exe"
+FIELDS="layers misses setup w1_fetch w2_ready exp1 wait_w2 exp2 post main tail bad".split()
+
+
+def run(owner):
+    binary=hashlib.sha256(EXE.read_bytes()).hexdigest()
+    for item in json.loads(Path("bench/m5_stream_sparselong_manifest.json").read_bytes()):
+        n=item["length"]
+        ref=load(f"sparsedecode16_{n}_4")
+        for idx in range(2):
+            path=Path(f"bench/m5_stream_cuda_verifierticks_{n}_{idx}.json")
+            if hashlib.sha256(EXE.read_bytes()).hexdigest()!=binary:
+                raise ValueError("binary drift")
+            if path.exists():
+                row=json.loads(path.read_bytes())
+            else:
+                row=capture(owner,item,4,False,exe=EXE,compact=True,overlap=True,cli=True,cap=256)
+                log=(DIR/row["log"]).read_text(errors="replace")
+                line,=re.findall(r"m5: verifier ticks ([0-9 ]+)",log)
+                row.update(binary=binary,ticks=dict(zip(FIELDS,map(int,line.split()),strict=True)))
+            if (row["binary"]!=binary or row["peak_mib"]>=16384 or any(row[k]!=ref[k] for k in
+                    ("input_sha256","choices","misses","generated","output_sha256","rounds","eos",
+                     "verified_words","slots","split_sites","wide_forks","sparse_groups"))):
+                raise ValueError("unmatched verifier run")
+            v=row["ticks"]
+            if v["bad"] or v["layers"]!=28*row["rounds"] or not 0<v["misses"]<=row["misses"]:
+                raise ValueError(v)
+            print(n,idx,v["layers"],v["misses"],
+                  {k:round(v[k]/row["rounds"]/1e6,3) for k in FIELDS[2:-1]},flush=True)
+            if not path.exists():
+                with path.open("x") as f:
+                    json.dump(row,f,indent=2,allow_nan=False)
+                    f.write("\n")
+                time.sleep(6)
+
+
+if __name__=="__main__":
+    run(sys.argv[1])
