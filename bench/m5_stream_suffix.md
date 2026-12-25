@@ -2490,3 +2490,15 @@ hashes and choice counts matched, misses fell 4.79% and decode rose
 (3/8 faster), prefill -0.27%. Peak 14457 -> 15595 MiB on the capped
 5090. This leaves 789 MiB at the measured peak, with only 1280 input
 tokens and one request. No general 16 GiB default recommendation.
+
+### Prompt-frequency retention, standalone diagnostic audit
+
+Extracted the original halfdocs prompt normalization into a shared
+generator. The diagnostic uses wide eviction keys in both arms. The
+control gives zero credit, matching prior stock miss counts. The
+candidate weights by prompt usage after all chunks with a scale of
+16 below 4096 slots and 32 otherwise. All 991550 ordered choices per
+arm, chunks and output hashes matched the buffered reader. Peak
+27258 MiB. Full-cache misses decreased on all four prompts. Compiler
+reported unused shared wbest from the replaced eviction implementation.
+No engine change. Compare timings to both zero-credit and stock.

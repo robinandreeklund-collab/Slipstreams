@@ -13,7 +13,7 @@ EXE = LAB/"m5_exacttail.exe"
 CASES = (1,3,4,7)
 
 
-def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify_fill=False,split=False,balanced=False):
+def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify_fill=False,split=False,balanced=False,retain=None):
     ref = json.loads(Path("bench/m5_stream_cuda_maxchunk16_0.json").read_bytes())
     if hashlib.sha256((LAB/"m5_resident_maxchunk.exe").read_bytes()).hexdigest()!=ref["binary"]:
         raise ValueError("panel build drift")
@@ -36,7 +36,7 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
            "--ids","@"+str(inp),"--greedy","96","--stop-end","--mtp","--spec","--side-pick",
            "--spec-fixed","1","--copy-min","0","--expert-places","206" if full else "84","--expert-cache-gb","20" if full else "8.2",
            "--batch-max","512","--route-record",str(route)]
-    if balanced and not (timing=="compact" and split and exe==LAB/"m5_fileread.exe"):
+    if balanced and not (timing=="compact" and split and exe in (LAB/"m5_fileread.exe",LAB/"m5_promptkeep.exe")):
         raise ValueError("unexpected cache experiment")
     if timing is not None:
         if timing not in ("full","compact") or not full or not enabled:
@@ -52,14 +52,21 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
     if pre_side:
         cmd.append("--prefill-side")
     if split:
-        if exe not in (LAB/"m5_halfaudit.exe", LAB/"m5_combined.exe", LAB/"m5_splitread.exe", LAB/"m5_fileread.exe", LAB/"m5_readbytes.exe") or not pre_side or not enabled:
+        if exe not in (LAB/"m5_halfaudit.exe", LAB/"m5_combined.exe", LAB/"m5_splitread.exe", LAB/"m5_fileread.exe", LAB/"m5_readbytes.exe", LAB/"m5_promptkeep.exe") or not pre_side or not enabled:
             raise ValueError("unexpected split configuration")
         cmd.append("--split-refill")
         if exe==LAB/"m5_combined.exe":
             cmd.append("--file-order")
-        elif exe in (LAB/"m5_fileread.exe", LAB/"m5_readbytes.exe"):
+        elif exe in (LAB/"m5_fileread.exe", LAB/"m5_readbytes.exe", LAB/"m5_promptkeep.exe"):
             cmd.append("--file-read")
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
+    if exe==LAB/"m5_promptkeep.exe":
+        if not (split and type(retain) is bool and (timing!="compact" or balanced)):
+            raise ValueError("unexpected retention configuration")
+        if retain:
+            env["M5_PILOT_KEEP"]="1"
+    elif retain is not None:
+        raise ValueError("unsupported retention executable")
     if fill is not None:
         loaders={LAB/"m5_ioorder.exe":("stock","single","sorted"),LAB/"m5_ioread.exe":("stock","sorted","read")}
         if split:
@@ -77,7 +84,11 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
     samples = [] if timing else None
     peak,out,rc = guarded_cli(cmd,env,log,owner,mode,29000 if mode=="residentfull" else 16384,telemetry=samples)
     status = log.read_text(errors="replace")
-    if exe in (LAB/"m5_fileread.exe", LAB/"m5_readbytes.exe"):
+    if retain is not None:
+        scale=(16 if balanced else 32) if retain else 0
+        if re.findall(r"prompt retention ([0-9]+)",status)!=[str(scale)]:
+            raise ValueError(f"unverified retention {log}")
+    if exe in (LAB/"m5_fileread.exe", LAB/"m5_readbytes.exe", LAB/"m5_promptkeep.exe"):
         for kind in ("read","order"):
             if re.findall(rf"m5: file-{kind} experts (\d+)",status)!= (["14848"] if split else []):
                 raise ValueError(f"unverified reader {log}")
@@ -85,7 +96,7 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
         loaded=re.findall(r"m5: file-order experts (\d+)",status)
         if loaded!=(["14848"] if split else []):
             raise ValueError(f"unverified load order {log}")
-    if exe in (LAB/"m5_halfaudit.exe", LAB/"m5_combined.exe", LAB/"m5_splitread.exe", LAB/"m5_fileread.exe", LAB/"m5_readbytes.exe"):
+    if exe in (LAB/"m5_halfaudit.exe", LAB/"m5_combined.exe", LAB/"m5_splitread.exe", LAB/"m5_fileread.exe", LAB/"m5_readbytes.exe", LAB/"m5_promptkeep.exe"):
         sites=re.findall(r"m5: split refill sites (\d+)",status)
         if ((split and (len(sites)!=1 or int(sites[0])<28)) or (not split and sites)
                 or "the card chooses, places and fetches the experts itself" not in status
