@@ -1821,3 +1821,16 @@ hashes, draft counts, choices and misses. Sampled peaks 15749 / 26949 MiB.
 against 32 blocks, and full repeats vary from 151.59 to 156.73.
 Reject a general switch. Only reconsider for constrained cache with a
 fresh panel. Benchmark variants only, no engine default change.
+
+### Replacing equal miss prices with measured layer costs
+CUDA cache trace replay over eight languages. Uniform, square-root and
+linear weighting of per-layer prompt reuse by exposure per miss.
+Uniform matched prior trunk + draft controls. Total misses rose
+43987 / 44026 / 44442 (16) and 14623 / 14663 / 15004 (full).
+Trunk-only estimated exposed ms using baseline costs fell
+1544.58 / 1519.73 / 1505.11 and 298.89 / 272.62 / 253.55.
+With combo costs: 1563.78 / 1537.59 / 1521.61 and
+319.47 / 291.26 / 270.67. Both sets of costs derive from the same
+source panel. This model ignores overlap changes, draft costs and
+incremental eviction work. No throughput inference. Test linear vs
+uniform in an independent document ABBA before considering adoption.
