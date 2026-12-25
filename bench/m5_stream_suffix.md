@@ -2448,3 +2448,12 @@ bytes matched for each budget, peak 27202 and 14168 MiB. The output
 hash and miss counts also matched the uninstrumented reader. Exclude
 these diagnostic launches from timing. Extracting the shared audit
 helper reproduced the previous I/O diagnostic source byte for byte.
+
+### Reader promotion
+
+The exact audited source is now in the pilot engine. Add --file-read
+to activate buffered overlapped reads of the validated contiguous
+MXFP4 records on Windows. The option implies --file-order. Omit both
+for the original loader. The switches are CLI-only and disabled by
+default. No change to weights, the HTTP service or cache policy.
+The I/O diagnostic now reuses the same reader and scoped handles.

@@ -10,6 +10,7 @@
 //   --greedy n     continue with n greedy tokens (prints what the reference prints, so the two outputs can be diffed)
 //   --one-pass      with --spec, read fresh text prompts of 64..384 tokens in one batch when they fit
 //                   --batch-max (default 128). Other lengths keep the ordinary batch schedule.
+//   --file-read     read ordered MXFP4 spans into pinned memory with buffered ReadFile
 //   --file-order    read contiguous MXFP4 experts in shard order into their original slots
 //   --split-refill  overlap W2 transfer with W1 on two-position MTP batches
 //   --prefill-side  with --exact-tail --side-pick, overlap routed experts and mixer on wide text batches
@@ -86,6 +87,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include "json.h"
@@ -2389,15 +2391,28 @@ __global__ void k_kv_compare(const float *a, const float *b, size_t n, unsigned 
 // ---------------------------------------------------------------- the host side: files
 static void die(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap); fputc('\n', stderr); exit(1); }
 
+struct M5HandleCloser {
+    void operator()(HANDLE h) const noexcept { CloseHandle(h); }
+};
+using M5Handle = std::unique_ptr<void, M5HandleCloser>;
+
 struct Map {                                                 // a whole file, read-only, in the address space
     const uint8_t *p = nullptr; uint64_t n = 0;
-    bool open(const std::string &path) {
+    bool open(const std::string &path, M5Handle *reader = nullptr) {
         const HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f == INVALID_HANDLE_VALUE) return false;
         LARGE_INTEGER sz; if (!GetFileSizeEx(f, &sz)) { CloseHandle(f); return false; }
         n = (uint64_t)sz.QuadPart;
         const HANDLE m = CreateFileMappingA(f, nullptr, PAGE_READONLY, 0, 0, nullptr);
         if (m) { p = (const uint8_t *)MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0); CloseHandle(m); }   // the view keeps the mapping
+        // Reopen the mapped object rather than resolving the path a second time.
+        if (reader && p) {
+            HANDLE h = ReOpenFile(f, GENERIC_READ, FILE_SHARE_READ, FILE_FLAG_OVERLAPPED);
+            if (h == INVALID_HANDLE_VALUE) {
+                UnmapViewOfFile(p);
+                p = nullptr;
+            } else reader->reset(h);
+        }
         CloseHandle(f);
         return p != nullptr;
     }
@@ -2548,7 +2563,7 @@ inline CardMem card_mem() {
 }
 struct Engine {
     struct Rec { std::string name; int kind = 0, ndim = 0, block = 0; uint32_t rows = 0, cols = 0, crc = 0; uint64_t off = 0, bytes = 0; uint8_t *dev = nullptr; };
-    struct Shard { std::string name; uint64_t size = 0, header = 0; uint32_t crc = 0; uint8_t sha[32]; Map map; bool open = false; };
+    struct Shard { std::string name; uint64_t size = 0, header = 0; uint32_t crc = 0; uint8_t sha[32]; Map map; M5Handle reader; bool open = false; };
     struct ELayer { std::string prefix; int block = 0; uint32_t n = 0, hidden = 0, latent = 0, first = 0, flags = 0; };
     struct ERec { uint64_t off[4]; uint32_t bytes[4], shard[4]; };
 
@@ -2606,7 +2621,7 @@ struct Engine {
     // before the fork (dep, zq, the list to fetch) and writes its own (the places, ehall, r, rn, routed); the one scratch
     // both would use, a product's quantised input, the side has for itself (tq2). The same kernels on the same inputs:
     // the same bits.
-    bool file_order = false;
+    bool file_order = false, file_read = false;
     bool split_refill = false;
     cudaStream_t refill = nullptr;
     cudaEvent_t w1_ready = nullptr, w2_ready = nullptr;
@@ -3046,7 +3061,7 @@ struct Engine {
         Shard &s = shards[i];
         if (!s.open) {
             const std::string path = release + "\\" + s.name;
-            if (!s.map.open(path)) die("cannot open %s (the routed experts are read from the release; --release <dir> says where it is)", path.c_str());
+            if (!s.map.open(path, file_read ? &s.reader : nullptr)) die("cannot open %s (the routed experts are read from the release; --release <dir> says where it is)", path.c_str());
             uint8_t sha[32];
             if (s.map.n != s.size || s.header > s.size) die("%s is %llu bytes, the pack was made from one of %llu", path.c_str(), (unsigned long long)s.map.n, (unsigned long long)s.size);
             if (crc32(s.map.p, s.header) != s.crc) die("%s: the header's CRC is not the one the pack recorded", path.c_str());
@@ -3752,6 +3767,11 @@ struct Engine {
 #endif
                 std::atomic<size_t> next{0};
                 const bool filled = m5_load_workers(8, [&](const std::atomic<bool> &failed) {
+                    M5Handle event;
+                    if (file_read) {
+                        event.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+                        if (!event) return false;
+                    }
                     for (size_t i; !failed.load() && (i = next.fetch_add(1)) < todo.size();) {
                         const int li = todo[i].first, e = todo[i].second;
 #ifdef M5_ROW2_RESIDENT
@@ -3763,6 +3783,22 @@ struct Engine {
 #else
                         const ERec &x = experts[layers[li].first + e];
                         if (file_order) {
+                            if (file_read) {
+                                // Each worker owns its event. Never reuse a destination before completion.
+                                static_assert(eBYTES <= MAXDWORD);
+                                HANDLE h = shards[x.shard[0]].reader.get();
+                                OVERLAPPED ov{};
+                                ov.Offset = static_cast<DWORD>(x.off[0]);
+                                ov.OffsetHigh = static_cast<DWORD>(x.off[0] >> 32);
+                                ov.hEvent = event.get();
+                                DWORD bytes = 0;
+                                if (!h || !ResetEvent(ov.hEvent)) return false;
+                                if (!ReadFile(h, elock[li] + (size_t)e * eBYTES, (DWORD)eBYTES, nullptr, &ov)
+                                    && GetLastError() != ERROR_IO_PENDING) return false;
+                                if (!GetOverlappedResult(h, &ov, &bytes, TRUE) || bytes != eBYTES) return false;
+                                ehave[li][e] = 1;
+                                continue;
+                            }
                             const auto *p = shards[x.shard[0]].map.p + x.off[0];
                             memcpy(elock[li] + (size_t)e * eBYTES, p, eBYTES);
                             (void)VirtualUnlock((void *)p, eBYTES);
@@ -3777,6 +3813,10 @@ struct Engine {
                     return true;
                 });
                 if (!filled) die("m5: expert loading worker failed");
+                if (file_read) {
+                    for (auto &s : shards) s.reader.reset();
+                    fprintf(stderr, "m5: file-read experts %zu\n", todo.size());
+                }
                 if (file_order) fprintf(stderr, "m5: file-order experts %zu\n", todo.size());
                 packed_experts = todo.size();
             }
@@ -5677,6 +5717,7 @@ int main(int argc, char **argv) {
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         // a second chain (the compiler's limit on nested blocks): flags taken here go no further
+        if (a == "--file-read") { e.file_order = e.file_read = true; continue; }
         if (a == "--file-order") { e.file_order = true; continue; }
         if (a == "--split-refill") { e.split_refill = true; continue; }
         if (a == "--prefill-side") { e.prefill_side = true; continue; }
