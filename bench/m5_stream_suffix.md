@@ -1514,3 +1514,13 @@ token). At 5974 slots 14140 misses, 952.12 ms fetch, 226.40 ms overlap,
 368.71 ms exposed upper estimate (0.70 ms/token). The two fractions
 are not complementary. Instrumentation affects scheduling. Excludes MTP
 draft transfers, prefill and any savings from changes to compute.
+
+### Offline future visits diagnostic
+Same LRU prefill followed by prompt224. After protecting all requested
+experts, favor the nearest future visit within the horizon. CUDA next
+indices via stable sorting. Small eviction self-test, LRU and prompt224
+controls passed. Fixed schedules, no answer information used in engine.
+At 2436 slots current/29/116/all visits: 44347/42340/38598/27589
+decode transfers. At 5974: 15453/15226/14753/12409. Perfect prediction
+of just one next visit saves only 98 and 7 loads respectively. This is
+a diagnostic, never a causal policy or measured speedup.

@@ -14,10 +14,18 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
                             int* stamps,int* misses,int* status
 #ifdef M5_REUSE
                             ,const int* strength
+#elif defined(M5_FUTURE)
+        ,int* future
 #endif
                             ) {
     int b=blockIdx.x, t=threadIdx.x;
     int cap=capacities[b], fixed=pins[b];
+#ifdef M5_FUTURE
+    // Diagnostic only. One next-visit timestamp per request on a frozen trace.
+    const int horizon=future[b];
+    const int* next_row=future+gridDim.x;
+    int* next_slot=future+gridDim.x+offsets[steps]+b*width;
+#endif
     bonus+=b*experts;
     tags+=b*width; index+=b*experts; stamps+=b*width;
 #ifdef M5_ORDERED_SEED
@@ -42,6 +50,10 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
             missing[j]=(slot<0);
             if(slot>=0) {
                 if(slot>=cap || tags[slot]!=id) atomicOr(status,1);
+#ifdef M5_FUTURE
+                if(next_slot[slot]!=row) atomicOr(status,8);
+                next_slot[slot]=next_row[offsets[row]+j];
+#endif
 #ifdef M5_REUSE
                 // Repeated visits after prefill only. Eviction removes all evidence.
                 int hits=min(3,(stamps[slot]>>18)+(row>=activate));
@@ -66,6 +78,12 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
                     credit=min(255,credit+(stamps[i]>>18)*strength[b]);
 #endif
                     score+=credit;
+#ifdef M5_FUTURE
+                    // Earlier uses have larger scores. Keep current requests
+                    // protected via the stamp test even at the full horizon.
+                    int next=next_slot[i];
+                    if(next<steps && next-row<=horizon) score=400000u-unsigned(next);
+#endif
                 }
                 key=min(key,(score<<13)|unsigned(i));
             }
@@ -79,6 +97,9 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
                     if(slot<fixed || slot>=cap || (stamps[slot]&0x3ffff)==base+row+1) atomicOr(status,2);
                     if(old>=0) index[old]=-1;
                     tags[slot]=requests[j];
+#ifdef M5_FUTURE
+                    next_slot[slot]=next_row[offsets[row]+j];
+#endif
                     index[requests[j]]=slot;
                     stamps[slot]=base+row+1;
                 }
@@ -102,6 +123,8 @@ extern "C" __declspec(dllexport) int simulate_batch(cudaStream_t stream,int coun
 #endif
 #ifdef M5_REUSE
         ,const int* strength
+#elif defined(M5_FUTURE)
+        ,int* future
 #endif
         ) {
 #ifndef M5_DELAYED
@@ -114,6 +137,8 @@ extern "C" __declspec(dllexport) int simulate_batch(cudaStream_t stream,int coun
             caps,fixed,tags,index,stamps,misses,status
 #ifdef M5_REUSE
             ,strength
+#elif defined(M5_FUTURE)
+            ,future
 #endif
             );
         auto rc=cudaGetLastError();

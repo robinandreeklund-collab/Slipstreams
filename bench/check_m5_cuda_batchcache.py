@@ -11,7 +11,7 @@ import check_m5_cuda_panel as gpu
 from check_m5_cuda_globalcache import traces, check, simulate as serial
 
 
-def simulate(parts,policies,bonus,ordered=False,activate=0,mtp=False,reuse=None):
+def simulate(parts,policies,bonus,ordered=False,activate=0,mtp=False,reuse=None,horizons=None):
     experts = (29 if mtp else 28)*512
     if mtp and not activate:
         raise ValueError("MTP prefill boundary required")
@@ -51,19 +51,35 @@ def simulate(parts,policies,bonus,ordered=False,activate=0,mtp=False,reuse=None)
         if (not mtp or reuse.shape!=(p,) or reuse.min()<0 or reuse.max()>255 or bonus.max()>255):
             raise ValueError("invalid reuse credit")
         name = "m5_stream_reuse.dll"
+    if horizons is not None:
+        if (reuse is not None or not mtp or horizons.shape!=(p,) or horizons.min()<0
+                or horizons.max()>100000 or bonus.max()>255 or any(len(v) for _,_,v in policies)):
+            raise ValueError("invalid future replay")
+        # Stable by global expert ID, then take the following distinct visit.
+        rows = torch.arange(len(sizes),dtype=torch.int32).repeat_interleave(sizes)
+        order = trace.argsort(stable=True)
+        a,b = order[:-1],order[1:]
+        nxt = torch.full_like(trace,len(sizes))
+        nxt[a] = torch.where(trace[a]==trace[b],rows[b],len(sizes))
+        if (nxt<=rows).any():
+            raise ValueError("future index")
+        extra = torch.cat((horizons,nxt,torch.full((p*8192,),-1,dtype=torch.int32)))
+        name = "m5_stream_future.dll"
+    else:
+        extra = reuse
     dll = ctypes.CDLL(str((gpu.LAB/name).resolve()))
     fn = dll.simulate_batch
     fn.argtypes = [ctypes.c_void_p,ctypes.c_int,ctypes.c_int]+[ctypes.c_void_p]*10
     fn.restype = ctypes.c_int
     if activate:
         fn.argtypes = fn.argtypes+[ctypes.c_int]
-    if reuse is not None:
+    if extra is not None:
         fn.argtypes = fn.argtypes+[ctypes.c_void_p]
     args = (trace,offsets,bonus,caps,pins,tags,index,stamps,misses,status)
-    if any(v.dtype!=torch.int32 or not v.is_contiguous() or not v.is_cuda for v in (args if reuse is None else (*args,reuse))):
+    if any(v.dtype!=torch.int32 or not v.is_contiguous() or not v.is_cuda for v in (args if extra is None else (*args,extra))):
         raise ValueError("CUDA ABI")
     rc = fn(torch.cuda.current_stream().cuda_stream,p,len(sizes),*[v.data_ptr() for v in args],*([activate] if activate else []),
-            *([reuse.data_ptr()] if reuse is not None else []))
+            *([extra.data_ptr()] if extra is not None else []))
     if rc or int(status) or misses.min()<0 or (misses>sizes).any():
         raise ValueError(f"CUDA cache replay {rc}, {int(status)}")
     for i,(cap,pin,seed) in enumerate(policies):
