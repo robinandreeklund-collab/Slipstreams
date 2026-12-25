@@ -1541,3 +1541,10 @@ All CUDA replay controls exact. Eight temporal bins plus a rank ramp
 gave 44105 vs 44347 transfers at 2436, 15257 vs 15453 at 5974.
 At 1885 the best candidate was a different rule (53304 vs 53538).
 No promotion. Focus on prompt processing latency.
+
+### Side-stream transfer grid
+ABBA, same credit binary and exact choices, misses and outputs across
+128 requests. Switching M5_FORK_FETCH_BLOCKS from 128 to 64 increased
+decode from 101.76 to 102.47 (2436) and 158.39 to 160.51 (5974).
+Including prompt, 45.13 -> 45.29 and 68.03 -> 68.45 tokens/s.
+Small effect, no default change.
