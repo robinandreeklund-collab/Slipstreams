@@ -1,0 +1,110 @@
+"""Audit the standalone exact-tail CLI on GPU against default ordered routes."""
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+from check_m5_cuda_warmcli import BASE, LAB, guarded_cli
+
+EXE = LAB/"m5_exacttail.exe"
+CASES = (1,3,4,7)
+
+
+def capture(owner,i,enabled):
+    ref = json.loads(Path("bench/m5_stream_cuda_maxchunk16_0.json").read_bytes())
+    if hashlib.sha256((LAB/"m5_resident_maxchunk.exe").read_bytes()).hexdigest()!=ref["binary"]:
+        raise ValueError("panel build drift")
+    task = ref["rows"][i]
+    src = (LAB/"m5_resident_maxchunk.cu").read_text(encoding="utf-8")
+    panel = src.split("    const std::vector<std::vector<int>> panel = ",1)[1].split(";",1)[0]
+    ids = json.loads(panel.replace("{","[").replace("}","]"))[i]
+    if len(ids)!=int(re.search(r"\d+$",task["task"])[0]):
+        raise ValueError("width drift")
+    mem = (ctypes.c_ulonglong*8)()
+    mem[0] = ctypes.sizeof(mem)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
+        raise SystemExit(75)
+    log = LAB/"mtptraces"/f"exacttail-{time.time_ns()}.log"
+    route = log.with_suffix(".bin")
+    inp = log.with_suffix(".txt")
+    inp.write_text(",".join(map(str,ids)))
+    cmd = [str(EXE),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
+           "--ids","@"+str(inp),"--greedy","96","--stop-end","--mtp","--spec","--side-pick",
+           "--spec-fixed","1","--copy-min","0","--expert-places","84","--expert-cache-gb","8.2",
+           "--batch-max","512","--route-record",str(route)]
+    if enabled:
+        cmd.append("--exact-tail")
+    env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
+    peak,out,rc = guarded_cli(cmd,env,log,owner,"resident16",16384)
+    status = log.read_text(errors="replace")
+    emitted = re.search(rb"greedy: ([0-9,]+)",out)
+    counts = re.search(r"experts, by the card: (\d+) chosen, (\d+) brought",status)
+    if (rc or not emitted or not counts or "2436 of the 14848 experts" not in status
+            or hashlib.sha256(emitted[1]).hexdigest()!=task["output_sha256"]
+            or int(counts[1])!=task["choices"] or not route.exists()
+            or not 0<route.stat().st_size<4*(12<<20)):
+        raise ValueError(f"unmatched run {log}")
+    return dict(task=task["task"],prompt=len(ids),enabled=enabled,choices=int(counts[1]),
+                misses=int(counts[2]),output_sha256=task["output_sha256"],peak_mib=peak,
+                log=log.name,record=route.name,entries=route.stat().st_size//4,
+                digest=hashlib.sha256(route.read_bytes()).hexdigest())
+
+
+def verify(owner,runs):
+    import torch
+    import numpy as np
+    import check_m5_cuda_panel as gpu
+    gpu.owner = owner
+    gpu.guard(owner,True)
+    torch.cuda.set_per_process_memory_fraction(.10)
+    with torch.inference_mode(),torch.device("cuda"):
+        for no,row in enumerate(runs):
+            gpu.check()
+            raw = (LAB/"mtptraces"/row["record"]).read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=row["digest"]:
+                raise ValueError("changed route")
+            x = gpu.upload(np.frombuffer(raw,"<i4"))
+            end = torch.where(x==-1)[0]
+            sizes = torch.diff(torch.nn.functional.pad(end,(1,0),value=-1))-1
+            n = row["prompt"]
+            chunks = []
+            while n:
+                width = n if row["enabled"] and 64<=n<512 else min(512,1<<(n.bit_length()-1))
+                chunks.append(width)
+                n -= width
+            widths = torch.tensor(chunks).repeat_interleave(28)*10
+            cut = widths.numel()
+            boundary = row["prompt"]*280+cut
+            if (not torch.equal(sizes[:cut],widths) or x[-1]!=-1 or
+                    len(x)-len(end)!=row["choices"] or x.min()<-1 or x.max()>=29*512):
+                raise ValueError(f"invalid route {row}")
+            pre = x[:boundary]
+            ordered = torch.cat([z.view(28,-1) for z in pre[pre>=0].split([280*w for w in chunks])],dim=1)
+            if not (ordered//512==torch.arange(28)[:,None]).all():
+                raise ValueError("layer order")
+            if no%2==0:
+                expected,decode = ordered,x[boundary:]
+            elif not torch.equal(ordered,expected) or not torch.equal(x[boundary:],decode):
+                raise ValueError("expert order changed")
+            row["chunks"] = chunks
+
+
+if __name__=="__main__":
+    owner = sys.argv[1]
+    binary = hashlib.sha256(EXE.read_bytes()).hexdigest()
+    rows = []
+    for i in CASES:
+        for enabled in (False,True):
+            row = capture(owner,i,enabled)
+            rows.append(row)
+            print(row["task"],enabled,row["misses"],flush=True)
+            time.sleep(5)
+    verify(owner,rows)
+    if binary!=hashlib.sha256(EXE.read_bytes()).hexdigest():
+        raise ValueError("binary drift")
+    with Path("bench/m5_stream_cuda_exacttail.json").open("x") as f:
+        json.dump(dict(binary=binary,rows=rows),f,indent=2)
+        f.write("\n")

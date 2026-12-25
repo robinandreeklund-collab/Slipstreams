@@ -1725,3 +1725,12 @@ and passed on original and combined builds at both budgets. All 44
 output hashes matched the fixed-window reference, 794 tokens in each
 11-task group. This panel checks completion and task scoring separately
 from the capped long document benchmark. No server or sealed split.
+
+### Standalone opt-in --exact-tail
+
+Direct m5 CLI, --spec --batch-max 512, default off. On CUDA, 991550
+ordered expert choices across 511/513/767/1280-token inputs matched the
+ordinary CLI after regrouping prompt chunks by layer. Decode traces
+including boundaries identical. All greedy hashes matched the fixed
+control through 96 tokens. Fetch counts 33184 -> 17529, 16779 -> 16779,
+34847 -> 25358, 31425 -> 31425. No change to HTTP behavior.

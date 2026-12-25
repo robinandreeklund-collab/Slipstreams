@@ -10,6 +10,8 @@
 //   --greedy n     continue with n greedy tokens (prints what the reference prints, so the two outputs can be diffed)
 //   --one-pass      with --spec, read fresh text prompts of 64..384 tokens in one batch when they fit
 //                   --batch-max (default 128). Other lengths keep the ordinary batch schedule.
+//   --exact-tail    experimental --spec --batch-max 512 CLI text prefill up to 1280 tokens:
+//                   preserve full chunks, combine the final 64..511 tokens into one pass.
 //   --dump-only a,b  dump only these names (a long text is 13 GB otherwise)
 //   --dump dir     the tensors of the pass over --ids as .npy, [tokens][...]; the greedy steps in dir\gen000, gen001, ...
 //   --no-bf16, --no-act-quant, --no-kv-quant   the reference's three switches, to bisect a difference
@@ -4495,6 +4497,7 @@ struct Engine {
     int visual_bmax = 0;
     bool visual_tail = false;
     bool short_tail = false;
+    bool exact_tail = false;
     bool one_pass = false;  // Opt-in CLI policy. For a fresh text prefix only.
     int batch_width_at(size_t left, int pos) const {
         if (!batch || !dumps.light() || (timing && !btime) || htime || !ecap) return 0;
@@ -4503,6 +4506,10 @@ struct Engine {
         if (one_pass && pos == 0 && !visual && left >= 64 && left <= 384 &&
             left <= (size_t)limit && (int)left >= bsmall && etot >= 2 * mE &&
             (int)left <= aTOPK && (int)left <= ctx) return (int)left;
+        // Only fresh CLI reads with full 512-token chunks before this tail.
+        if (exact_tail && !visual && limit == 512 && pos % 512 == 0 &&
+            left >= 64 && left < 512 && (int)left >= bsmall && etot >= 2 * mE &&
+            pos + (int)left <= std::min(1280, std::min(aTOPK, ctx))) return (int)left;
         // Consume a visual suffix in one expert pass instead of 32 + smaller
         // launches. Keep the same rule for prefix compatibility checks.
         if (visual && visual_tail && left > 32 && left < 64 && left <= (size_t)limit &&
@@ -5587,6 +5594,7 @@ int main(int argc, char **argv) {
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         // a second chain (the compiler's limit on nested blocks): flags taken here go no further
+        if (a == "--exact-tail") { e.exact_tail = true; continue; }
         if (a == "--one-pass") { e.one_pass = true; continue; }
         if (a == "--draft-skip") { e.draft_skip = true; continue; }
         if (a == "--place-clock") { e.place_clock = true; continue; }
@@ -5697,6 +5705,8 @@ int main(int argc, char **argv) {
         else if (a == "--expert-places" && i + 1 < argc) e.ecap_max = atoi(argv[++i]);   // at most this many a layer (to test the replacement)
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
     }
+    if (e.exact_tail && (!spec || !e.batch || e.bmax != 512 || e.one_pass))
+        die("--exact-tail requires --spec --batch-max 512 with batching and without --one-pass");
     if (e.one_pass && (!spec || !e.batch)) die("--one-pass requires --spec with batching enabled");
     if (prompt.empty()) { fprintf(stderr, "no token ids (--ids a,b,c)\n"); return 1; }
     const auto t0 = std::chrono::steady_clock::now();
