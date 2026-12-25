@@ -5,7 +5,7 @@ import sys
 
 
 def report(budget,arm="w2cli"):
-    if arm not in ("w2cli","w2target"):
+    if arm not in ("w2cli","w2target","w2gate"):
         raise ValueError(arm)
     if budget not in ("full","16"):
         raise ValueError(budget)

@@ -2042,3 +2042,15 @@ One or two misses: +14.80 / +16.87 us. At least three misses:
 57 ms across both layers are smaller than the 77 ms repair cost
 in the first uninstrumented trial. Try dense fills below three
 misses. Keep refilling prior partial hits even in dense rounds.
+
+### Three-miss threshold on layers 2 and 4
+Full BAAB complete. Each sparse count exactly matched the CUDA profile
+for rounds with three or more misses. Group repairs stayed within the
+prior dense demand envelope. All 64 requests matched original token
+hashes, draft decisions and aggregate counts. Dense -> gated decode
+151.58 -> 152.68 (+0.29 / +1.16%). Including prompt and 3.44 ms
+mean repair 60.99 -> 61.30 (-0.11 / +1.10%). Peak 27331 MiB.
+No reliable end-to-end gain. Stop tuning this threshold. Prefill
+averaged 2.5 seconds compared with ~1.68 seconds generating the other
+255 tokens. Investigate overlapping wider prefill on the original
+dense path next. 16 GiB comparison awaits its own demand profile.
