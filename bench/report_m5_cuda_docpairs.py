@@ -32,8 +32,9 @@ def report(name):
         runs = [load(f"cuda_{name}{budget}_{i}") for i in range(4)]
         for trial,run in enumerate(runs):
             enabled = trial in (1,2)
-            if name=="doccombo":
-                if run["arm"]!=("doccombo" if enabled else "docbase"):
+            if name in ("doccombo","fixdoc"):
+                prefix = "fixdoc" if name=="fixdoc" else "doc"
+                if run["arm"]!=prefix+("combo" if enabled else "base"):
                     raise ValueError("unexpected binary")
             elif run["arm"]!=name or run["enabled"]!=enabled:
                 raise ValueError("unexpected order")
@@ -42,7 +43,7 @@ def report(name):
             for m,r,b in zip(manifest,run["rows"],ref,strict=True):
                 if m["task"]!=r["task"] or any(r[k]!=b[k] for k in ("task","generated","output_sha256")):
                     raise ValueError("unmatched output")
-                if name=="dockeep" or run["arm"]=="doccombo":
+                if name=="dockeep" or run["arm"] in ("doccombo","fixdoccombo"):
                     if (r["prompt_choices"]!=280*m["length"] or
                             r["prompt_misses"]+r["decode_misses"]!=r["misses"]):
                         raise ValueError("invalid split counters")
@@ -57,13 +58,13 @@ def report(name):
             median_task_pct={k:median(r[k] for r in per_task) for k in per_task[0]},
             faster_total=sum(r["total_tps"]>0 for r in per_task),
             faster_decode=sum(r["decode_tps"]>0 for r in per_task),
-            cap_hits=sum(r["generated"]==(256 if name=="doccombo" else 96) for r in ref))
+            cap_hits=sum(r["generated"]==(256 if name in ("doccombo","fixdoc") else 96) for r in ref))
     return result
 
 
 if __name__=="__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("name",choices=("docs","dockeep","doctail","doccombo"))
+    parser.add_argument("name",choices=("docs","dockeep","doctail","doccombo","fixdoc"))
     name = parser.parse_args().name
     data = json.dumps(report(name),indent=2,allow_nan=False)+"\n"
     path = Path(f"bench/m5_stream_cuda_{name}_pairs.json")

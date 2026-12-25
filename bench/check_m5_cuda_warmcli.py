@@ -10,12 +10,19 @@ import time
 from check_m5_cuda_mtptrace import BASE, LAB, KEYS, guarded_cli
 
 
-def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False):
+def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None):
     mem = (ctypes.c_ulonglong*8)()
     mem[0] = ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
         raise SystemExit(75)
+    fixed_doc = arm in ("fixdocbase","fixdoccombo")
     exe = LAB/f"m5_resident_{arm}.exe"
+    if policy is not None or arm=="policy":
+        if arm!="policy" or policy not in ("auto","nocopy","fixed") or not (second and onepass and keep):
+            raise ValueError("invalid policy experiment")
+        arm = "doccombo"
+    if fixed_doc:
+        arm = arm.removeprefix("fix")
     slots,gb,mode,limit = (84,"8.2","resident16",16384) if small else (206,"20","residentfull",29000)
     functional = judge is not None
     scored_adaptive = arm in ("eosbase","eoscombo")
@@ -34,11 +41,11 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     elif onepass:
         raise ValueError("unexpected one-pass mode")
     adaptive = scored_adaptive or arm in ("autobase","autolinear","docs","dockeep","doctail","docbase","doccombo")
-    if adaptive:
+    if adaptive and not fixed_doc and policy!="fixed":
         if (not scored_adaptive and (not second or functional)) or record is not None:
             raise ValueError("unexpected adaptive configuration")
         k = cmd.index("--spec-fixed")
-        del cmd[k:k+4]
+        del cmd[k:k+(2 if policy=="nocopy" else 4)]
     if record is not None:
         if arm not in ("audit","linearaudit") or record.exists() or record.parent!=LAB/"mtptraces":
             raise ValueError("unexpected record target")
@@ -54,6 +61,10 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     log = LAB/"mtptraces"/f"{mode}-{arm}-{time.time_ns()}.log"
     peak,out,rc = guarded_cli(cmd,env,log,owner,mode,limit)
     status = log.read_text(errors="replace")
+    if policy is not None:
+        fixed,copy = {"auto":(-1,3),"nocopy":(-1,0),"fixed":(1,0)}[policy]
+        if f"policy fixed={fixed} copy={copy}\n" not in status:
+            raise ValueError(f"unverified policy {log}")
     if arm in ("keep","dockeep","doccombo","eoscombo"):
         scale = (16 if small else 32) if keep else 0
         if f"pilot retention {scale}\n" not in status:
@@ -125,7 +136,7 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         scores = judge(keys,[list(map(int,x.split(b","))) for x in ids])
         for r,score in zip(rows,scores,strict=True):
             r.update(score)
-    return dict(arm=arm,blocks=blocks,slots=slots*29,peak_mib=peak,log=log.name,rows=rows,
+    return dict(arm=policy or ("fix"+arm if fixed_doc else arm),blocks=blocks,slots=slots*29,peak_mib=peak,log=log.name,rows=rows,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest())
 
 

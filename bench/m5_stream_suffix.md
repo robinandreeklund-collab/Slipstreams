@@ -1734,3 +1734,15 @@ ordinary CLI after regrouping prompt chunks by layer. Decode traces
 including boundaries identical. All greedy hashes matched the fixed
 control through 96 tokens. Fetch counts 33184 -> 17529, 16779 -> 16779,
 34847 -> 25358, 31425 -> 31425. No change to HTTP behavior.
+
+### Combined document panel with MTP fixed at one draft
+
+Same 16 English/Swedish document requests. All 128 runs matched adaptive
+256-token hashes. Controlled choice counts and 4828 two-position windows
+per arm per budget. At 2436 slots mean TTFT 2966 -> 2578 ms, decode
+99.19 -> 101.00 tokens/s, incl prompt 46.23 -> 50.17 (+8.52%), 16/16
+faster overall, candidate peak 15471 MiB. Pair decode gains +3.51% and
++0.14%. At 5974 slots TTFT 2580 -> 2435 ms, decode 154.66 -> 154.80
+(+0.09%), incl prompt 60.53 -> 62.71 (+3.61%), 14/16 faster overall,
+peak 26747 MiB. No meaningful full-budget decode gain despite 9.08%
+fewer total fetches. Compare speculation strategies in one binary next.

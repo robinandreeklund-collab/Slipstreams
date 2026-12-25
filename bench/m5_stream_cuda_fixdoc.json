@@ -1,0 +1,62 @@
+{
+  "fixdocfull_fixdocbase": {
+    "ttft_s": 2.580447390625,
+    "emitted": 8192,
+    "windows": [
+      0,
+      4828,
+      0
+    ],
+    "pauses": 0,
+    "drafts": 4828,
+    "misses": 823942,
+    "peak_mib": 26769,
+    "decode_tps": 154.6577753406206,
+    "request_tps": 60.5308402625019
+  },
+  "fixdocfull_fixdoccombo": {
+    "ttft_s": 2.434699190625,
+    "emitted": 8192,
+    "windows": [
+      0,
+      4828,
+      0
+    ],
+    "pauses": 0,
+    "drafts": 4828,
+    "misses": 749148,
+    "peak_mib": 26747,
+    "decode_tps": 154.79955361499896,
+    "request_tps": 62.71449762988041
+  },
+  "fixdoc16_fixdocbase": {
+    "ttft_s": 2.966270671875,
+    "emitted": 8192,
+    "windows": [
+      0,
+      4828,
+      0
+    ],
+    "pauses": 0,
+    "drafts": 4828,
+    "misses": 1464886,
+    "peak_mib": 15635,
+    "decode_tps": 99.19037642131559,
+    "request_tps": 46.233716670668436
+  },
+  "fixdoc16_fixdoccombo": {
+    "ttft_s": 2.577642765625,
+    "emitted": 8192,
+    "windows": [
+      0,
+      4828,
+      0
+    ],
+    "pauses": 0,
+    "drafts": 4828,
+    "misses": 1295590,
+    "peak_mib": 15471,
+    "decode_tps": 101.0023582961421,
+    "request_tps": 50.173094327469705
+  }
+}
