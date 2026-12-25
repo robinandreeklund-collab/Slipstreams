@@ -1810,3 +1810,14 @@ policy actually increases misses there. A miss in layer 1 averages
 about 41 us exposed vs 2 us in layer 15. Use baseline costs to test
 causal credit weighting on independent short traces. Timing proxies
 exclude draft cost and do not establish end-to-end speedup.
+
+### Four vector reads per transfer thread (load4)
+Mirrored 32 / 16 / 16x4 grid crossover with fixed combo, 16 documents
+and a 256-token limit. All 192 requests matched the reference token
+hashes, draft counts, choices and misses. Sampled peaks 15749 / 26949 MiB.
+16 GiB decode 100.46 / 100.76 / 101.59 tok/s, including prompt
+49.66 / 49.91 / 50.30. Full 157.33 / 157.54 / 154.12, including prompt
+62.89 / 63.13 / 61.81. Vector unroll wins 10/16 small but 0/16 full
+against 32 blocks, and full repeats vary from 151.59 to 156.73.
+Reject a general switch. Only reconsider for constrained cache with a
+fresh panel. Benchmark variants only, no engine default change.
