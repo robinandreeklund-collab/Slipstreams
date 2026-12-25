@@ -1524,3 +1524,20 @@ At 2436 slots current/29/116/all visits: 44347/42340/38598/27589
 decode transfers. At 5974: 15453/15226/14753/12409. Perfect prediction
 of just one next visit saves only 98 and 7 loads respectively. This is
 a diagnostic, never a causal policy or measured speedup.
+
+### Loaded model, sequential CLI
+Eight prompts twice in each process, ABBA, 128 requests with exact
+greedy output and choice counts. Expert residency across requests,
+no KV reuse. Second pass 2436 slots: mean first token 809.23 -> 809.29
+ms, decode 100.14 -> 102.50 tokens/s, including prompt 45.02 -> 45.48.
+5974 slots: mean first token 541.52 -> 539.27 ms, decode 156.72 ->
+160.07, including prompt 68.65 -> 69.44. Most latency remains in
+prefill for these short responses. No service, queue or networking.
+The first runner name collided with an existing microbenchmark, so
+use warmcli for this run. The old microbenchmark remains unchanged.
+
+### Prompt temporal feature screen
+All CUDA replay controls exact. Eight temporal bins plus a rank ramp
+gave 44105 vs 44347 transfers at 2436, 15257 vs 15453 at 5974.
+At 1885 the best candidate was a different rule (53304 vs 53538).
+No promotion. Focus on prompt processing latency.

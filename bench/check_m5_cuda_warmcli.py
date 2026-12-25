@@ -1,0 +1,91 @@
+"""ABBA with real resident expert state, no KV reuse, sequential requests."""
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+from check_m5_cuda_mtptrace import BASE, LAB, KEYS, guarded_cli
+
+
+def launch(owner,arm,small,blocks=128):
+    mem = (ctypes.c_ulonglong*8)()
+    mem[0] = ctypes.sizeof(mem)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
+        raise SystemExit(75)
+    exe = LAB/f"m5_resident_{arm}.exe"
+    slots,gb,mode,limit = (84,"8.2","resident16",16384) if small else (206,"20","residentfull",29000)
+    cmd = [str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
+           "--ids","1","--greedy","96","--stop-end","--mtp","--spec","--side-pick",
+           "--spec-fixed","1","--copy-min","0","--expert-places",str(slots),"--expert-cache-gb",gb]
+    env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
+    if blocks not in (64,128):
+        raise ValueError(blocks)
+    env["M5_FORK_FETCH_BLOCKS"] = str(blocks)
+    log = LAB/"mtptraces"/f"{mode}-{arm}-{time.time_ns()}.log"
+    peak,out,rc = guarded_cli(cmd,env,log,owner,mode,limit)
+    status = log.read_text(errors="replace")
+    ids = re.findall(rb"greedy: ([0-9,]+)",out)
+    times = re.findall(r"resident (\d+) ([\d.]+) ([\d.]+)",status)
+    counts = re.findall(r"experts, by the card: (\d+) chosen, (\d+) brought",status)
+    if rc or not len(ids)==len(times)==len(counts)==16 or f"{slots*29} of the 14848 experts" not in status:
+        raise ValueError(f"failed resident run {log} {rc} {len(ids)} {len(times)} {len(counts)}")
+    rows = []
+    for i,key in enumerate(KEYS*2):
+        ref = json.loads(Path(f"bench/m5_stream_cuda_fixedbase_{key}.json").read_bytes())
+        digest = hashlib.sha256(ids[i]).hexdigest()
+        seq,ttft,decode = times[i]
+        chosen,misses = map(int,counts[i])
+        if (digest!=ref["output_sha256"] or int(seq)!=i or chosen!=ref["choices"]
+                or float(ttft)<=0 or float(decode)<=0):
+            raise ValueError(f"resident drift {i} {key} {log}")
+        if i==0:
+            control = "fit16" if small else "fixedtime"
+            trial = 0 if arm=="base" else 1
+            prev = json.loads(Path(f"bench/m5_stream_cuda_{control}_{key}_{trial}.json").read_bytes())
+            if misses!=prev["misses"]:
+                raise ValueError("first request cache drift")
+        rows.append(dict(task=key,ttft=float(ttft),decode=float(decode),generated=ref["generated"],
+                         output_sha256=digest,misses=misses,choices=chosen))
+    return dict(arm=arm,blocks=blocks,slots=slots*29,peak_mib=peak,log=log.name,rows=rows,
+                binary=hashlib.sha256(exe.read_bytes()).hexdigest())
+
+
+def run(owner):
+    result = {}
+    for small in (True,False):
+        tag = "resident16" if small else "residentfull"
+        runs = []
+        for i,arm in enumerate(("base","credit","credit","base")):
+            path = Path(f"bench/m5_stream_cuda_{tag}_{i}.json")
+            if not path.exists():
+                row = launch(owner,arm,small)
+                with path.open("x") as f:
+                    json.dump(row,f,indent=2,allow_nan=False)
+                    f.write("\n")
+                print(tag,arm,i,row["peak_mib"],flush=True)
+                time.sleep(5)
+            row = json.loads(path.read_bytes())
+            if row["arm"]!=arm or row["binary"]!=hashlib.sha256((LAB/f"m5_resident_{arm}.exe").read_bytes()).hexdigest():
+                raise ValueError("resident build drift")
+            runs.append(row)
+        for arm in ("base","credit"):
+            for start in (0,8):
+                rows = [r for q in runs if q["arm"]==arm for r in q["rows"][start:start+8]]
+                decode = sum(r["decode"] for r in rows)
+                ttft = sum(r["ttft"] for r in rows)
+                emitted = sum(r["generated"] for r in rows)
+                result[f"{tag}_{arm}_{start}"] = dict(mean_ttft_s=ttft/len(rows),
+                    decode_tps=(emitted-len(rows))/decode,request_tps=emitted/(ttft+decode),
+                    misses=sum(r["misses"] for r in rows))
+    return result
+
+
+if __name__=="__main__":
+    report = run(sys.argv[1])
+    print(report)
+    with Path("bench/m5_stream_cuda_warmcli.json").open("x") as f:
+        json.dump(report,f,indent=2,allow_nan=False)
+        f.write("\n")

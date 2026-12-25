@@ -11,7 +11,7 @@ from check_m5_cuda_batchcache import traces, simulate
 from check_m5_cuda_mtptrace import KEYS
 
 
-def parse(row,schedule=False):
+def parse(row,schedule=False,prompt_ids=False):
     raw = (gpu.LAB/"mtptraces"/(row["routes"]+".bin")).read_bytes()
     if hashlib.sha256(raw).hexdigest()!=row["routes"]:
         raise ValueError("route drift")
@@ -41,6 +41,13 @@ def parse(row,schedule=False):
     unique = torch.unique(visits*16384+ids,sorted=True)
     sizes = torch.bincount(unique//16384,minlength=len(end)).int()
     result = (unique.remainder(16384).int(),sizes),counts,cut,layers[cut:]
+    if prompt_ids:
+        # Stable by layer preserves actual token order within prefill.
+        pre = ids[:boundary].reshape(-1,10)
+        seq = pre[(pre[:,0]//512).argsort(stable=True)].reshape(28,row["prompt"],10)
+        if not (seq//512==torch.arange(28)[:,None,None]).all():
+            raise ValueError("invalid prompt order")
+        return (*result,seq)
     if schedule:
         visits = torch.stack((layers,widths.cumsum(0)-widths,widths),1).int().contiguous()
         return (*result,visits.cpu(),ids.remainder(512).int())
