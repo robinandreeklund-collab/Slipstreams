@@ -8,34 +8,51 @@ import time
 from check_m5_cuda_warmcli import LAB,launch
 
 
-def run(owner):
-    binary=hashlib.sha256((LAB/"m5_resident_w2cli.exe").read_bytes()).hexdigest()
+def run(owner,arm="w2cli"):
+    target=arm=="w2target"
+    binary=hashlib.sha256((LAB/f"m5_resident_{arm}.exe").read_bytes()).hexdigest()
     result={}
     for small in (False,True):
         budget="16" if small else "full"
+        if target and not Path(f"bench/m5_stream_cuda_w2map{budget}.json").exists():
+            raise SystemExit(75)
         prior=json.loads(Path(f"bench/m5_stream_cuda_fixdoc{budget}_1.json").read_bytes())
         assert prior["arm"]=="fixdoccombo"
         runs=[]
         for i,partial in enumerate((True,False,False,True)):
-            path=Path(f"bench/m5_stream_cuda_w2cli{budget}_{i}.json")
+            path=Path(f"bench/m5_stream_cuda_{arm}{budget}_{i}.json")
             if path.exists():
                 row=json.loads(path.read_bytes())
             else:
-                row=launch(owner,"w2cli",small,second=True,onepass=True,keep=True,partial=partial)
+                row=launch(owner,arm,small,second=True,onepass=True,keep=True,partial=partial)
                 log=(LAB/"mtptraces"/row["log"]).read_text(errors="replace")
                 marker=re.findall(r"^w2cli (\d+) (\d+) (\d+)$",log,re.M)
-                if marker!=[(str(int(partial)),"26","27")]:
+                layers=(2,4) if target else (26,27)
+                if marker!=[(str(int(partial)),*map(str,layers))]:
                     raise ValueError(f"mapping {marker}")
                 row["partial"]=partial
                 repairs=[l.split()[1:] for l in log.splitlines() if l.startswith("w2repair ")]
                 if len(repairs)!=(16 if partial else 0):
                     raise ValueError("missing repair")
+                if target and partial:
+                    groups=[list(map(int,l.split()[1:])) for l in log.splitlines() if l.startswith("repair_groups ")]
+                    if len(groups)!=16:
+                        raise ValueError("unverified group counters")
+                    profile=json.loads(Path(f"bench/m5_stream_cuda_w2map{budget}.json").read_bytes())["records"]
                 for j,rec in enumerate(repairs):
                     seq,a,b,c,d,e,f=map(int,rec[:-1])
                     if (j!=seq or a!=d or a!=row["rows"][j]["drafts"] or not 0<=c<=b or not 0<=f<=e):
                         raise ValueError(f"unexpected sparse counters {rec}")
+                    if target:
+                        if groups[j][0]!=j:
+                            raise ValueError("group index")
+                        for k,li in enumerate(layers):
+                            r=profile[28*j+li]
+                            if (r[3],r[6],r[7])!=((b,e)[k],(c,f)[k],groups[j][1+k]):
+                                raise ValueError(f"unmatched demand {j} {li} {groups[j]} {r}")
+                        row["rows"][j]["groups"]=groups[j][1:]
                     row["rows"][j].update(repair=float(rec[-1]),partial_misses=[b,e],restored=[c,f])
-            if row["binary"]!=binary or row["arm"]!="w2cli" or row["partial"]!=partial or row["slots"]!=prior["slots"]:
+            if row["binary"]!=binary or row["arm"]!=arm or row["partial"]!=partial or row["slots"]!=prior["slots"]:
                 raise ValueError("build drift")
             for x,y in zip(row["rows"],prior["rows"],strict=True):
                 if any(x[k]!=y[k] for k in ("task","output_sha256","generated","choices","drafts","windows","prompt_misses","decode_misses")):

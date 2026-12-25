@@ -2012,3 +2012,11 @@ layers 2 and 4 highest. With missing-group-only repairs, estimated
 net payload drops 6.63% / 7.17% there. This is a byte model and
 selection heuristic. The timing trial is exploratory on the same
 panel. No timing data taken from instrumented mask kernels.
+
+### Profile-targeted repair trial
+First full arm on experts at layers.9 and layers.14 (MoE indices 2,4).
+Matched 4096 generated tokens and cache schedule. All per-request
+partial loads, repairs and remaining group counts matched dense profile.
+15505 partial loads. 9361 resident repairs took 77.36 ms together.
+BAAB comparisons pending. This tests a combined change of layers
+and repair algorithm, not an isolated comparison of repair kernels.

@@ -17,7 +17,7 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         raise SystemExit(75)
     profile_doc = arm in ("forkdocbase","forkdoccombo","binsdocbase","binsdoccombo")
     profile_prefix = "bins" if arm.startswith("binsdoc") else "fork"
-    variant = arm if arm in ("latepub","gridoc","load4","costdoc","costbins","w2cli") else None
+    variant = arm if arm in ("latepub","gridoc","load4","costdoc","costbins","w2cli","w2map","w2target") else None
     fixed_doc = variant is not None or profile_doc or arm in ("fixdocbase","fixdoccombo")
     exe = LAB/f"m5_resident_{arm}.exe"
     if policy is not None or arm=="policy":
@@ -57,7 +57,7 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     if profile_doc or variant=="costbins":
         env["M5_TIME_FORKS"]="1"
     if partial:
-        if variant!="w2cli":
+        if variant not in ("w2cli","w2target"):
             raise ValueError("unexpected partial mode")
         env["M5_W2_CLI"]="1"
     if weighted:

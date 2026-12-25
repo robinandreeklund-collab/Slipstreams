@@ -4,10 +4,12 @@ from pathlib import Path
 import sys
 
 
-def report(budget):
+def report(budget,arm="w2cli"):
+    if arm not in ("w2cli","w2target"):
+        raise ValueError(arm)
     if budget not in ("full","16"):
         raise ValueError(budget)
-    runs=[json.loads(Path(f"bench/m5_stream_cuda_w2cli{budget}_{i}.json").read_bytes()) for i in range(4)]
+    runs=[json.loads(Path(f"bench/m5_stream_cuda_{arm}{budget}_{i}.json").read_bytes()) for i in range(4)]
     if (len({r["binary"] for r in runs})!=1 or [r["partial"] for r in runs]!=[True,False,False,True]
         or any(len(r["rows"])!=16 or r["slots"]!=(5974 if budget=="full" else 2436) for r in runs)):
         raise ValueError("unmatched quartet")
@@ -36,4 +38,4 @@ def report(budget):
 
 
 if __name__=="__main__":
-    print(json.dumps(report(sys.argv[1]),indent=2,allow_nan=False))
+    print(json.dumps(report(*sys.argv[1:]),indent=2,allow_nan=False))
