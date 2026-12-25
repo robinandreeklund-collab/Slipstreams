@@ -5,10 +5,12 @@ import sys
 from statistics import median
 
 
-def report(budget):
+def report(budget, combined=False):
+    tag = "combined" if combined else "prefaudit"
+    series = "comboct" if combined else "prefcold"
     if budget not in ("full", "compact"):
         raise ValueError(budget)
-    audit = json.loads(Path("bench/m5_stream_cuda_prefaudit.json").read_bytes())
+    audit = json.loads(Path(f"bench/m5_stream_cuda_{tag}.json").read_bytes())
     refs = [r for r in audit["rows"] if not r["side"]]
     if len(refs) != 4:
         raise ValueError("unexpected route audit")
@@ -16,7 +18,7 @@ def report(budget):
     for j, (i, ref) in enumerate(zip((1, 3, 4, 7), refs, strict=True)):
         rows = []
         for k in range(4):
-            path = Path(f"bench/m5_stream_cuda_prefcold{budget}_{i}_{k}.json")
+            path = Path(f"bench/m5_stream_cuda_{series}{budget}_{i}_{k}.json")
             r = json.loads(path.read_bytes())
             side = (k in (1, 2)) ^ bool(j % 2)
             if ((r["binary"], r["budget"], r["index"], r["position"], r["side"]) !=
@@ -28,6 +30,13 @@ def report(budget):
                 raise ValueError(f"unmatched record {path}")
             if rows and any(rows[0][x] != r[x] for x in ("n", "misses")):
                 raise ValueError(f"unmatched pair {path}")
+            if combined:
+                e=r["evidence"]
+                if (e["file_order"]!=side or (e["wide_forks"]>0)!=side or (e["split_sites"]>0)!=side
+                        or not 0<e["fill_s"]<r["cold"]-r["prefill"]):
+                    raise ValueError(f"missing combined evidence {path}")
+                r["fill_s"]=e["fill_s"]
+                r["end_to_end"]=r["cold"]+r["decode"]
             rows.append(r)
         pairs.extend(sorted(rows[k:k+2], key=lambda r: r["side"]) for k in (0, 2))
     if len({r["log"] for pair in pairs for r in pair}) != 16:
@@ -36,7 +45,10 @@ def report(budget):
     for k in range(0, 8, 2):
         print(pairs[k][0]["task"], "prefill %", [round(100*(b["prefill"]/a["prefill"]-1), 2)
                                                    for a,b in pairs[k:k+2]])
-    for metric in ("prefill", "cold", "decode"):
+    metrics=("prefill", "cold", "decode")
+    if combined:
+        metrics+=("fill_s","end_to_end")
+    for metric in metrics:
         values = []
         for arm in zip(*pairs):
             elapsed = sum(r[metric] for r in arm)

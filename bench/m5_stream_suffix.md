@@ -2320,3 +2320,18 @@ Ordered routing, chunks, output hashes and cache misses matched for
 511, 513, 767 and 1280 input tokens. Both arms had 991550 choices
 matching the earlier exact-tail audit. Peak 27273 MiB. No HTTP traffic.
 Source SHA256 79e70dd8c9b8616ed27cbfebd0f96f1ef3b83049955a6645d2af9c7970b7551a.
+
+### Combined CLI fresh process, full cache
+
+16 launches, rotating ABBA and BAAB for 511/513/767/1280 tokens.
+The same executable in both arms. CLI flags as in the combined audit.
+No route recording during timings. Peak 27225 MiB. Matched outputs,
+choices and misses. All eight paired prefill and decode comparisons
+improved. Mean prompt time 2.280 -> 2.045 s (-10.31%). Aggregate
+decode after first token 139.55 -> 144.29 tokens/s (+3.40%). Mean
+expert fill 14.950 -> 9.888 s. Mean process start to first token
+23.809 -> 18.528 s (-22.18%, 6/8). Mean elapsed to last generated
+token 24.490 -> 19.186 s (-21.66%, 6/8). Retain the two slower
+startups. OS file cache not flushed, generation capped at 96, no
+additional resident retention policy. These numbers include initial
+GPU cache misses, unlike the repeated resident panel.
