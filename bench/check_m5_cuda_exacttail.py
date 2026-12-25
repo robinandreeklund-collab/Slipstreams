@@ -13,7 +13,7 @@ EXE = LAB/"m5_exacttail.exe"
 CASES = (1,3,4,7)
 
 
-def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify_fill=False,split=False):
+def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify_fill=False,split=False,balanced=False):
     ref = json.loads(Path("bench/m5_stream_cuda_maxchunk16_0.json").read_bytes())
     if hashlib.sha256((LAB/"m5_resident_maxchunk.exe").read_bytes()).hexdigest()!=ref["binary"]:
         raise ValueError("panel build drift")
@@ -36,13 +36,17 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
            "--ids","@"+str(inp),"--greedy","96","--stop-end","--mtp","--spec","--side-pick",
            "--spec-fixed","1","--copy-min","0","--expert-places","206" if full else "84","--expert-cache-gb","20" if full else "8.2",
            "--batch-max","512","--route-record",str(route)]
+    if balanced and not (timing=="compact" and split and exe==LAB/"m5_fileread.exe"):
+        raise ValueError("unexpected cache experiment")
     if timing is not None:
         if timing not in ("full","compact") or not full or not enabled:
             raise ValueError("unexpected timing configuration")
         del cmd[-2:]  # no route tracing in timed runs
         if timing=="compact":
-            cmd[cmd.index("--expert-places")+1]="65"
-            cmd[cmd.index("--expert-cache-gb")+1]="6.4"
+            from check_m5_cuda_mtptrace import BUDGETS
+            places,gb,_=BUDGETS["balanced16" if balanced else "fixed16"]
+            cmd[cmd.index("--expert-places")+1]=str(places)
+            cmd[cmd.index("--expert-cache-gb")+1]=gb
     if enabled:
         cmd.append("--exact-tail")
     if pre_side:
@@ -69,7 +73,7 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
         if fill is None and exe!=LAB/"m5_readbytes.exe":
             raise ValueError("unexpected fill audit")
         env["M5_VERIFY_FILL"]="1"
-    mode = "fixed16" if timing=="compact" else ("residentfull" if full else "resident16")
+    mode = "balanced16" if balanced else "fixed16" if timing=="compact" else ("residentfull" if full else "resident16")
     samples = [] if timing else None
     peak,out,rc = guarded_cli(cmd,env,log,owner,mode,29000 if mode=="residentfull" else 16384,telemetry=samples)
     status = log.read_text(errors="replace")
@@ -96,7 +100,7 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
     if timing:
         result=re.findall(r"prompt of (\d+) tokens in ([\d.]+) s .*?first token ([\d.]+) s after start; then (\d+) tokens in ([\d.]+) s",status)
         if (rc or not emitted or not counts or len(result)!=1 or not samples or
-                f"{1885 if timing=='compact' else 5974} of the 14848 experts" not in status or
+                f"{2262 if balanced else 1885 if timing=='compact' else 5974} of the 14848 experts" not in status or
                 int(result[0][0])!=len(ids) or route.exists() or
                 hashlib.sha256(emitted[1]).hexdigest()!=task["output_sha256"] or
                 int(counts[1])!=task["choices"]):

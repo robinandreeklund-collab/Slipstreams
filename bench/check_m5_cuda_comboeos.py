@@ -13,7 +13,7 @@ from check_m5_cuda_functional import judge
 from check_m5_cuda_mtptrace import BASE, LAB, BUDGETS, guarded_cli
 
 
-def capture(owner,exe,key,small,file_read):
+def capture(owner,exe,key,small,file_read,balanced=False):
     folder=key if key.startswith("transfer_") else "hold_"+key
     ids=list(map(int,(LAB/folder/"ids.txt").read_text().split(",")))
     ref=json.loads(Path(f"bench/m5_stream_cuda_answer_{key}.json").read_bytes())["input_sha256"]
@@ -25,7 +25,7 @@ def capture(owner,exe,key,small,file_read):
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
         raise SystemExit(75)
     log=LAB/"mtptraces"/f"comboeos-{time.time_ns()}.log"
-    mode="fixed16" if small else "fixedtime"
+    mode="balanced16" if balanced else "fixed16" if small else "fixedtime"
     places,gb,limit=BUDGETS[mode]
     cmd=[str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
          "--ids",",".join(map(str,ids)),"--greedy","256","--stop-end","--mtp","--spec","--side-pick",
@@ -50,10 +50,12 @@ def capture(owner,exe,key,small,file_read):
                 output_sha256=hashlib.sha256(emitted[0]).hexdigest(),**score)
 
 
-def run(owner,small, *, file_read=False):
+def run(owner,small, *, file_read=False, balanced=False):
+    if balanced and not (file_read and small):
+        raise ValueError("unexpected reader budget")
     budget="compact" if small else "full"
     tag="fileread" if file_read else "combined"
-    series="readeos" if file_read else "comboeos"
+    series="cacheeos" if balanced else "readeos" if file_read else "comboeos"
     audit=json.loads(Path(f"bench/m5_stream_cuda_{tag}.json").read_bytes())
     exe=LAB/f"m5_{tag}.exe"
     original=json.loads(Path("bench/m5_stream_cuda_func16_funcbase.json").read_bytes())["rows"]
@@ -68,10 +70,10 @@ def run(owner,small, *, file_read=False):
         if path.exists():
             row=json.loads(path.read_bytes())
         else:
-            row=capture(owner,exe,key,small,file_read)
+            row=capture(owner,exe,key,small,file_read,balanced)
             row["binary"]=audit["binary"]
         if (row["binary"]!=audit["binary"] or row["task"]!=key or not row["correct"] or not row["eos"]
-                or row["slots"]!=(1885 if small else 5974) or row["prompt"]*280!=b["prompt_choices"]
+                or row["slots"]!=(2262 if balanced else 1885 if small else 5974) or row["prompt"]*280!=b["prompt_choices"]
                 or not 0<row["peak_mib"]<(16384 if small else 29000)
                 or any(row[k]!=a[k] or row[k]!=b[k] for k in ("task","generated","choices","output_sha256","correct","eos"))):
             raise ValueError(f"EOS mismatch {key} {row['log']}")

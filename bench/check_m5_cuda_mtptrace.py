@@ -16,7 +16,7 @@ KEYS = "breadth_en dispatch_sv breadth_de dispatch_fr breadth_es dispatch_zh bre
 
 
 # Per-layer slots, decimal cache GB and observed whole-card MiB ceiling.
-BUDGETS = {"fixedtime": (206, "20", 29000), "fixed16": (65, "6.4", 16384),
+BUDGETS = {"balanced16": (78, "7.6", 16384), "fixedtime": (206, "20", 29000), "fixed16": (65, "6.4", 16384),
            "fit16": (84, "8.2", 16384), "adaptive16": (84, "8.2", 16384),
            "fork16": (84, "8.2", 16384), "forkfull": (206, "20", 29000)}
 

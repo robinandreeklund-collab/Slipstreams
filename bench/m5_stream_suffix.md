@@ -2479,3 +2479,14 @@ panels, 64/64 faster, pooled decode 94.55 -> 102.08 (+7.96%), overall
 52.51 -> 54.81 (+4.38%), TTFT -0.25%, decode misses -11.88%. Peak
 15456 MiB. These resident diagnostics include retention. Follow up with
 the actual standalone reader without retention.
+
+### Standalone 78-slot cache, no diagnostic retention
+
+Same promoted CLI and flags for both arms, only changing
+--expert-places 65 --expert-cache-gb 6.4 to 78 and 7.6. All 11
+answers matched to EOS (794 tokens). In 16 fresh launches, output
+hashes and choice counts matched, misses fell 4.79% and decode rose
+88.58 -> 95.19 tok/s (+7.46%, 8/8). Mean TTFT 18.691 -> 18.688 s
+(3/8 faster), prefill -0.27%. Peak 14457 -> 15595 MiB on the capped
+5090. This leaves 789 MiB at the measured peak, with only 1280 input
+tokens and one request. No general 16 GiB default recommendation.
