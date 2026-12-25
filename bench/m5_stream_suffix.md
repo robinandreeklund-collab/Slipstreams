@@ -2554,3 +2554,11 @@ Misses -2.67% (8/8), decode 157.57 -> 158.93 tok/s (+0.86%, 6/8).
 Prompt plus decode 3.984 -> 3.992 s (+0.20%, median paired -1.58%).
 Peak 27227 MiB. Keep retention experimental, since average request
 time did not improve at full capacity.
+
+### Retention versus stock at 256 generated tokens, compact cache
+
+16 launches, same four pinned document prompts, 78 slots/layer. Matched
+outputs and choices. Decode 100.42 -> 101.26 tok/s (+0.83%, 7/8),
+prompt plus decode 4.880 -> 4.853 s (-0.54%, 6/8), total misses
+-1.05%. Peak 15377 MiB. Retention stays isolated. Prioritize the
+single-step prefill path after the sparse attention threshold.
