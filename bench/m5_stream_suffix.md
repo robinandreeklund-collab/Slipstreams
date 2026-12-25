@@ -2653,3 +2653,15 @@ This checks routing and scheduling, not execution of an MCP request.
 During desktop memory fluctuations, compact probes may now wait for
 up to a minute before launching, keeping the 2200 MiB idle threshold
 and all in-run limits. No timed comparison inferred from these traces.
+
+### Reconstructing alternative sparse widths on CUDA
+
+Regrouped only prompt rows beyond 2048 from each scalar trace. Kept all
+decode visits and the first four batches unchanged. Coalesced request IDs,
+visit sizes and total misses matched all 16 available CLI controls. At
+1885 slots, width 10 reduced sparse fetches versus width 4 on all four
+excerpts (6091 to 6084, 24293 to 23640, 38650 to 36590, 45047 to 43784).
+Width 12 reduced fetches to 40321 on MCP source but increased them to
+39012 on Python. These are replay estimates conditioned on unchanged
+routes. Width 10 needs actual GPU parity and timing tests because the
+generic projection path and partial groups can outweigh fewer fetches.
