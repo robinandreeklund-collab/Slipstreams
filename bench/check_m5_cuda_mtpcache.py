@@ -11,7 +11,7 @@ from check_m5_cuda_batchcache import traces, simulate
 from check_m5_cuda_mtptrace import KEYS
 
 
-def parse(row,schedule=False,prompt_ids=False,*,record=None):
+def parse(row,schedule=False,prompt_ids=False,*,record=None,paired=False):
     name = record if record is not None else row["routes"]+".bin"
     if Path(name).name!=name or not name.endswith(".bin"):
         raise ValueError("invalid trace name")
@@ -41,9 +41,17 @@ def parse(row,schedule=False,prompt_ids=False,*,record=None):
             or not (layers[cut:]==28).any()):
         raise ValueError("prefill split")
     # Coalesce duplicate batch requests exactly like place_core.
-    unique = torch.unique(visits*16384+ids,sorted=True)
+    if paired:
+        unique,multiplicity = torch.unique(visits*16384+ids,sorted=True,return_counts=True)
+    else:
+        unique = torch.unique(visits*16384+ids,sorted=True)
     sizes = torch.bincount(unique//16384,minlength=len(end)).int()
     result = (unique.remainder(16384).int(),sizes),counts,cut,layers[cut:]
+    if paired:
+        active=unique//16384>=cut
+        if multiplicity[active].max()>2 or (widths[cut:]>20).any():
+            raise ValueError("expected at most two decode rows")
+        return (*result,(active & (multiplicity==2)).int())
     if prompt_ids:
         # Stable by layer preserves actual token order within prefill.
         pre = ids[:boundary].reshape(-1,10)

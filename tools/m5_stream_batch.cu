@@ -55,8 +55,13 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
                 next_slot[slot]=next_row[offsets[row]+j];
 #endif
 #ifdef M5_REUSE
+#ifdef M5_PAIR
+                // Credit only the latest visit, when both verifier rows chose this expert.
+                int hits=row>=activate && strength[gridDim.x+offsets[row]+j];
+#else
                 // Repeated visits after prefill only. Eviction removes all evidence.
                 int hits=min(3,(stamps[slot]>>18)+(row>=activate));
+#endif
                 stamps[slot]=(hits<<18)|(base+row+1);
 #else
                 stamps[slot]=base+row+1;
@@ -102,6 +107,9 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
 #endif
                     index[requests[j]]=slot;
                     stamps[slot]=base+row+1;
+#ifdef M5_PAIR
+                    if(row>=activate && strength[gridDim.x+offsets[row]+j]) stamps[slot]|=1<<18;
+#endif
                 }
             }
             __syncthreads();

@@ -2804,3 +2804,13 @@ at 1885 slots with credit 112. At 2262, 22983 vs 23144 and 22860 vs
 23134. These reductions are only 0.70 to 1.48 percent before setup.
 Credit 224 and suffix-only ranking did not consistently improve the
 result. Do not promote this policy or infer a speedup from fetch counts.
+
+### Repeated choices within a verifier pair
+
+CUDA replay gave temporary retention credit when both rows in the most
+recent verifier visit chose the same expert. The 2499 and 2560 traces
+had 12857 and 14088 such choices. Stock and whole-prompt controls matched
+for total and draft misses at both capacities. At 2262 slots all four
+positive pair-only credits increased misses on Python, while the best
+saved 107 of 23134 on MCP source. Combined with prompt credit 112 the
+best incremental savings were 20 and 70 fetches. Reject promotion.
