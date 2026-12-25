@@ -1834,3 +1834,13 @@ With combo costs: 1563.78 / 1537.59 / 1521.61 and
 source panel. This model ignores overlap changes, draft costs and
 incremental eviction work. No throughput inference. Test linear vs
 uniform in an independent document ABBA before considering adoption.
+
+### Measured cost weighting on unseen documents, full cache
+Fresh pinned 16-source English/Swedish panel. Same binary, uniform /
+linear / linear / uniform, four sequential runs. 64 matching output
+hashes, draft counts and choice totals (not a semantic quality score).
+Full decode 152.30 / 152.55 / 152.54 / 150.55 tok/s. Pooled uniform
+151.42 vs linear 152.55 (+0.74%), including prefill 68.45 vs 69.01.
+Decode misses rose from 267128 to 267562. Within uniform repeat spread.
+Do not promote based on proxy savings. 16 GiB start deferred by guard
+(exit 75, background VRAM observed above 1750 MiB). Preserve full runs.

@@ -10,14 +10,14 @@ import time
 from check_m5_cuda_mtptrace import BASE, LAB, KEYS, guarded_cli
 
 
-def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None,load4=False):
+def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None,load4=False,weighted=False):
     mem = (ctypes.c_ulonglong*8)()
     mem[0] = ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
         raise SystemExit(75)
     profile_doc = arm in ("forkdocbase","forkdoccombo","binsdocbase","binsdoccombo")
     profile_prefix = "bins" if arm.startswith("binsdoc") else "fork"
-    variant = arm if arm in ("latepub","gridoc","load4") else None
+    variant = arm if arm in ("latepub","gridoc","load4","costdoc","costbins") else None
     fixed_doc = variant is not None or profile_doc or arm in ("fixdocbase","fixdoccombo")
     exe = LAB/f"m5_resident_{arm}.exe"
     if policy is not None or arm=="policy":
@@ -54,8 +54,12 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
             raise ValueError("unexpected record target")
         cmd.extend(["--route-record",str(record)])
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
-    if profile_doc:
+    if profile_doc or variant=="costbins":
         env["M5_TIME_FORKS"]="1"
+    if weighted:
+        if variant not in ("costdoc","costbins"):
+            raise ValueError("unexpected layer cost")
+        env["M5_LAYER_COST"]="1"
     if load4:
         if variant!="load4" or blocks!=16:
             raise ValueError("unexpected four-load mode")
@@ -73,6 +77,8 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     log = LAB/"mtptraces"/f"{mode}-{arm}-{time.time_ns()}.log"
     peak,out,rc = guarded_cli(cmd,env,log,owner,mode,limit)
     status = log.read_text(errors="replace")
+    if variant in ("costdoc","costbins") and f"weighted layer cost {int(weighted)}\n" not in status:
+        raise ValueError(f"unverified layer cost {log}")
     if variant=="load4" and f"load4 verified {int(load4)}\n" not in status:
         raise ValueError(f"unverified GPU copy {log}")
     if variant in ("gridoc","load4") and f"side grid {blocks}\n" not in status:
@@ -106,13 +112,14 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         if not functional:
             keys = KEYS+keys[:8]
         if arm in ("docs","dockeep","doctail","docbase","doccombo"):
-            keys = [r["task"] for r in json.loads(Path("bench/m5_stream_docs_manifest.json").read_bytes())]
+            panel = "costdoc" if variant in ("costdoc","costbins") else "docs"
+            keys = [r["task"] for r in json.loads(Path(f"bench/m5_stream_{panel}_manifest.json").read_bytes())]
             if len(set(keys))!=16:
                 raise ValueError("invalid docs panel")
         decisions = re.findall(r"m5: spec: (\d+) rounds, (\d+) words .*?windows of 1, 2, 4: (\d+), (\d+), (\d+); the copy (\d+) rounds, (\d+) words; (\d+) drafts; (\d+) rounds paused",status)
         if len(decisions)!=len(keys):
             raise ValueError("missing adaptive counters")
-    if arm in ("keep","docbase","doccombo"):
+    if variant not in ("costdoc","costbins") and arm in ("keep","docbase","doccombo"):
         prior = json.loads(Path("bench/m5_stream_cuda_onepass16_0.json" if arm=="keep" else "bench/m5_stream_cuda_docs16_0.json").read_bytes())["rows"]
         for output,ref in zip(ids,prior,strict=True):
             if hashlib.sha256(b",".join(output.split(b",")[:ref["generated"]])).hexdigest()!=ref["output_sha256"]:

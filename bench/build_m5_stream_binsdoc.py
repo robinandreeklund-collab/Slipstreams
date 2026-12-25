@@ -2,17 +2,7 @@
 from pathlib import Path
 import build_m5_stream_forkdoc
 
-for arm in ("base","combo"):
-    src = Path(f".stream-lab/m5_resident_forkdoc{arm}.cu").read_text(encoding="utf-8")
-    if arm=="base":
-        mark = "e.spec_reset(); e.spec_read(prompt);"
-        if src.count(mark)!=1:
-            raise ValueError("unmatched prefill end")
-        src = src.replace(mark,mark+r"""
-        CK(cudaDeviceSynchronize());
-        int read_stats[4];
-        CK(cudaMemcpy(read_stats,e.pt.stat,sizeof read_stats,cudaMemcpyDeviceToHost));
-        fprintf(stderr,"prompt stats %d %d %d\n",seq,read_stats[1],read_stats[3]);""")
+def instrument_bins(src):
     for old,new in (
         ("ForkWidth width[bMaxVR + 1];", "ForkWidth by_layer[28], by_misses[21], width[bMaxVR + 1];"),
         ("void k_fork_sum(int width, const int *count)", "void k_fork_sum(int width, const int *count, int layer)"),
@@ -34,4 +24,19 @@ for arm in ("base","combo"):
         if src.count(old)!=1:
             raise ValueError(old)
         src = src.replace(old,new)
+    return src
+
+
+for arm in ("base","combo"):
+    src = Path(f".stream-lab/m5_resident_forkdoc{arm}.cu").read_text(encoding="utf-8")
+    if arm=="base":
+        mark = "e.spec_reset(); e.spec_read(prompt);"
+        if src.count(mark)!=1:
+            raise ValueError("unmatched prefill end")
+        src = src.replace(mark,mark+r"""
+        CK(cudaDeviceSynchronize());
+        int read_stats[4];
+        CK(cudaMemcpy(read_stats,e.pt.stat,sizeof read_stats,cudaMemcpyDeviceToHost));
+        fprintf(stderr,"prompt stats %d %d %d\n",seq,read_stats[1],read_stats[3]);""")
+    src = instrument_bins(src)
     Path(f".stream-lab/m5_resident_binsdoc{arm}.cu").write_text(src,encoding="utf-8")

@@ -5,7 +5,7 @@ import sys
 from check_m5_cuda_forkdoc import run, LAB
 
 
-def buckets(row,times):
+def buckets(row,times,panel="docs"):
     log = (LAB/"mtptraces"/row["log"]).read_text(errors="replace")
     records = [list(map(int,l.split()[1:])) for l in log.splitlines() if l.startswith("pilot_bucket ")]
     if len(records)!=49*len(times):
@@ -23,7 +23,7 @@ def buckets(row,times):
         for part in (group[:28],group[28:]):
             if any(sum(r[j+1] for r in part)!=ft["widths"]["2"][k] for j,k in enumerate(fields)):
                 raise ValueError("width conservation failed")
-    manifest = json.loads(Path("bench/m5_stream_docs_manifest.json").read_bytes())
+    manifest = json.loads(Path(f"bench/m5_stream_{panel}_manifest.json").read_bytes())
     split = dict(prompt=0,trunk=0,draft=0)
     for r,m,ft in zip(row["rows"],manifest,times,strict=True):
         draft = r["decode_misses"]-ft["side_misses"]

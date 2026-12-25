@@ -1,0 +1,98 @@
+[
+  {
+    "task": "tools/ahead_check.py",
+    "language": "sv",
+    "length": 293,
+    "sha256": "7af85a210d6cb65518ac587cc4a6f902c8000c5e480a8a00d624585d6c412d4e"
+  },
+  {
+    "task": "tools/best_check.py",
+    "language": "en",
+    "length": 329,
+    "sha256": "5c04f03b40aa8449ff4ba73b081a60d3e084bd95a1f1c69c5fcaeb65d79f0d9d"
+  },
+  {
+    "task": "tools/burst_check.py",
+    "language": "sv",
+    "length": 412,
+    "sha256": "9b963d6fb1c713ffa587fc295331b07fb9215fbb0e4fb069053b0aa09e4981ea"
+  },
+  {
+    "task": "tools/burst_pair.py",
+    "language": "en",
+    "length": 451,
+    "sha256": "137866d5d4e63eeeda2c442afb148079fbc53b27ec021130ecf9d74ddce2e2da"
+  },
+  {
+    "task": "tools/check_call_types.py",
+    "language": "sv",
+    "length": 482,
+    "sha256": "c7d96b35a8e45deb57bf1d844ef1df00328e7ed277f6088ffd7d6df3b2b43481"
+  },
+  {
+    "task": "tools/dflash_accept.py",
+    "language": "en",
+    "length": 550,
+    "sha256": "d36c29c404e2b2eb2058ee2d8ff82244c7c8c7e47cd795f9f05d81c51bdb02d6"
+  },
+  {
+    "task": "tools/drafter/collect.py",
+    "language": "sv",
+    "length": 464,
+    "sha256": "158439ae53c21439870ce892611375131da35a65c74cc844b5b2ff046bd772cf"
+  },
+  {
+    "task": "tools/drafter/docs.py",
+    "language": "en",
+    "length": 653,
+    "sha256": "b4060d2ea6f84f3d8c481244ffd57b84563f37a3543d5c5c38f8b5c71e355865"
+  },
+  {
+    "task": "tools/floatgpu.py",
+    "language": "sv",
+    "length": 724,
+    "sha256": "282da8439cb27cac2e2a9d190b7f7a3d62d7224f18ab6211b8cedb3c7729523c"
+  },
+  {
+    "task": "tools/fmt_decode_merge.py",
+    "language": "en",
+    "length": 746,
+    "sha256": "5970bc778225451c38fd67b3134868308070e87706c5b3ca9f16e0d76e8064e1"
+  },
+  {
+    "task": "tools/fmt_logits.py",
+    "language": "sv",
+    "length": 836,
+    "sha256": "852cec26e4f1dfa6d8c6a79675320cdc9fecaadca4670e708af45ac6928cc39c"
+  },
+  {
+    "task": "tools/fmt_quality.py",
+    "language": "en",
+    "length": 890,
+    "sha256": "b6155560d1d9484dcc8f121c4bf11dcac21ae036c9a75fc644882bcbe58c70ef"
+  },
+  {
+    "task": "tools/head_analysis.py",
+    "language": "sv",
+    "length": 946,
+    "sha256": "80c7142bd2df3669cc83466d009e92c6efd42bcac3b150b01936fb13cf159280"
+  },
+  {
+    "task": "tools/keep_check.py",
+    "language": "en",
+    "length": 980,
+    "sha256": "16fbab1eb4e02b56642c777b18d1f6ebb3abfdc9dd1b2a07fa12b98151c0ff10"
+  },
+  {
+    "task": "tools/m5_pairs.py",
+    "language": "sv",
+    "length": 887,
+    "sha256": "063cab542c8a507e27a499be6dfff16cad0aaa555a86b8f6329835ddf400f9f4"
+  },
+  {
+    "task": "tools/m5_server_checks.py",
+    "language": "en",
+    "length": 1092,
+    "sha256": "c2f866eb82e878a17a6ceb707b7e347edf5bd5ce7c9a723827caafd77c55ed64"
+  }
+]
