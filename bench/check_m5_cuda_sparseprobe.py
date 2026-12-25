@@ -1,0 +1,135 @@
+"""Audit sparse-mask prefill in a fresh CUDA CLI. Do not time traced launches."""
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import time
+from check_m5_cuda_mtptrace import BASE, LAB, guarded_cli
+
+EXE=LAB/"m5_sparseprobe.exe"
+DIR=LAB/"mtptraces"
+
+
+def capture(owner,item,width,trace):
+    n=item["length"]
+    inp=LAB/f"sparseprobe-{n}.txt"
+    ids=list(map(int,inp.read_text().split(",")))
+    if hashlib.sha256(struct.pack(f"<{n}q",*ids)).hexdigest()!=item["input_sha256"]:
+        raise ValueError("input drift")
+    mem=(ctypes.c_ulonglong*8)()
+    mem[0]=ctypes.sizeof(mem)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
+        raise SystemExit(75)
+    log=DIR/f"sparseprobe-{time.time_ns()}.log"
+    route=log.with_suffix(".bin")
+    cmd=[str(EXE),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
+         "--ids","@"+str(inp),"--greedy","64","--stop-end","--mtp","--spec","--side-pick",
+         "--spec-fixed","1","--copy-min","0","--expert-places","206","--expert-cache-gb","20",
+         "--batch-max","512","--file-read"]
+    if trace:
+        cmd+=["--route-record",str(route)]
+    env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
+    env["M5_PROBE_WIDTH"]=str(width)
+    samples=[]
+    peak,out,rc=guarded_cli(cmd,env,log,owner,"residentfull",29000,telemetry=samples)
+    s=log.read_text(errors="replace")
+    emitted=re.findall(rb"greedy: ([0-9,]+)",out)
+    counts=re.findall(r"experts, by the card: (\d+) chosen, (\d+) brought",s)
+    widths=re.findall(r"GPU mask probe ([0-9 ]+)",s)
+    p=width or 1
+    expected=[width]+[512]*4+[p]*((n-2048)//p)+[1]*((n-2048)%p)
+    timings=re.findall(r"prompt of (\d+) tokens in ([\d.]+) s .*?first token ([\d.]+) s after start; then (\d+) tokens in ([\d.]+) s",s)
+    if (rc or len(emitted)!=1 or len(counts)!=1 or len(timings)!=1 or len(widths)!=1
+            or list(map(int,widths[0].split()))!=expected or route.exists()!=trace or "FULL:" in s
+            or "file-read experts 14848" not in s or "29 of 29 the same bytes" not in s
+            or "the card chooses, places and fetches the experts itself (5974 places)" not in s):
+        raise ValueError(f"unverified GPU path {log}")
+    length,prefill,cold,printed,decode=timings[0]
+    if int(length)!=n or int(printed)!=emitted[0].count(b",") or not 0<int(printed)<64:
+        raise ValueError(f"unexpected length {log}")
+    row=dict(**item,width=width,log=log.name,peak_mib=peak,generated=int(printed)+1,
+             output_sha256=hashlib.sha256(emitted[0]).hexdigest(),choices=int(counts[0][0]),
+             misses=int(counts[0][1]),prefill_s=float(prefill),cold_s=float(cold),decode_s=float(decode))
+    if trace:
+        row.update(record=route.name,digest=hashlib.sha256(route.read_bytes()).hexdigest())
+    else:
+        row.update(telemetry=samples,telemetry_fields="seconds mib sm_mhz mem_mhz temp_c power_w util_pct pcie_gen pcie_width".split())
+    return row
+
+
+def compare(owner,paths):
+    import torch
+    import numpy as np
+    import check_m5_cuda_panel as gpu
+    gpu.owner=owner
+    gpu.guard(owner,True)
+    torch.cuda.set_per_process_memory_fraction(.10)
+    ordered=[]
+    with torch.inference_mode(),torch.device("cuda"):
+        for path in paths:
+            gpu.check()
+            r=json.loads(Path(path).read_bytes())
+            raw=(DIR/r["record"]).read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=r["digest"]:
+                raise ValueError("route drift")
+            x=gpu.upload(np.frombuffer(raw,"<i4"))
+            stops=torch.where(x==-1)[0]
+            sizes=torch.diff(torch.nn.functional.pad(stops,(1,0),value=-1))-1
+            if (x[-1]!=-1 or x.min()<-1 or x.max()>=29*512 or (sizes<=0).any()
+                    or (sizes%10!=0).any() or x.numel()-stops.numel()!=r["choices"]):
+                raise ValueError("invalid route record")
+            ids=x[x>=0]
+            layers=ids//512
+            if (torch.bincount(layers,minlength=29)[:28]<r["length"]*10).any():
+                raise ValueError("missing prompt choices")
+            # Preserve order within every layer, including all MTP visits.
+            ordered.append(ids[torch.argsort(layers,stable=True)])
+        if len(ordered)!=2:
+            raise ValueError("expected two arms")
+        a,b=ordered
+        if not torch.equal(a,b):
+            size=min(a.numel(),b.numel())
+            print("route drift",a.numel(),b.numel(),int((a[:size]!=b[:size]).sum()),flush=True)
+            raise ValueError("ordered CUDA choices differ")
+        print("verified ordered CUDA choices",a.numel(),flush=True)
+
+
+def run(owner):
+    binary=hashlib.sha256(EXE.read_bytes()).hexdigest()
+    for item in json.loads(Path("bench/m5_stream_sparseprobe_manifest.json").read_bytes()):
+        paths=[]
+        rows=[]
+        for width in (0,4):
+            path=Path(f"bench/m5_stream_cuda_sparseprobe_{item['length']}_{width}.json")
+            if binary!=hashlib.sha256(EXE.read_bytes()).hexdigest():
+                raise ValueError("binary drift")
+            if path.exists():
+                row=json.loads(path.read_bytes())
+            else:
+                row=capture(owner,item,width,True)
+                row["binary"]=binary
+                with path.open("x") as f:
+                    json.dump(row,f,indent=2,allow_nan=False)
+                    f.write("\n")
+                time.sleep(6)
+            if row["binary"]!=binary or row["width"]!=width or any(row[k]!=v for k,v in item.items()):
+                raise ValueError("audit drift")
+            paths.append(str(path))
+            rows.append(row)
+            print(item["length"],width,row["choices"],row["peak_mib"],flush=True)
+        subprocess.run([sys.executable,"-B",__file__,owner,"compare",*paths],check=True)
+        if any(rows[0][k]!=rows[1][k] for k in ("output_sha256","generated","choices")):
+            raise ValueError("unmatched response")
+        time.sleep(5)
+
+
+if __name__=="__main__":
+    if len(sys.argv)==5 and sys.argv[2]=="compare":
+        compare(sys.argv[1],sys.argv[3:])
+    else:
+        run(sys.argv[1])

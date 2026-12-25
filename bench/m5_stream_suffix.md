@@ -2562,3 +2562,16 @@ outputs and choices. Decode 100.42 -> 101.26 tok/s (+0.83%, 7/8),
 prompt plus decode 4.880 -> 4.853 s (-0.54%, 6/8), total misses
 -1.05%. Peak 15377 MiB. Retention stays isolated. Prioritize the
 single-step prefill path after the sparse attention threshold.
+
+### Sparse attention prefill pilot, full cache
+
+After position 2048 batch_width_at falls through to individual steps.
+In a separate binary compare that schedule to four positions at once
+using the existing GPU sparse mask and window capacity. No changes to
+the initial four 512-token chunks. No prefill-side or split-refill.
+English code (2112 tokens) and Swedish documentation request (2305
+tokens, one scalar tail) use pinned revision f7bc9d6. The 64-token
+outputs matched. CUDA stable grouping by layer preserved all ordered
+expert IDs within each layer, including draft visits: 611880 and
+665920 choices per arm. Peak 27349 MiB. No speed inference from
+route-recording runs. Keep confirm sealed.
