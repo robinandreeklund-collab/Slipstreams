@@ -2665,3 +2665,20 @@ Width 12 reduced fetches to 40321 on MCP source but increased them to
 39012 on Python. These are replay estimates conditioned on unchanged
 routes. Width 10 needs actual GPU parity and timing tests because the
 generic projection path and partial groups can outweigh fewer fetches.
+
+### Balanced longer prompt timings under the compact ceiling
+
+All 36 fresh launches passed, six permutations per prompt, RTX 5090
+with 1885 slots. Aggregate prefill tokens/s (scalar / 4 / 8):
+2499 English code 217.58 / 257.29 / 254.42, 2560 Swedish MCP source
+207.22 / 249.21 / 247.60. Both widths won all 12 prefill pairs each
+against scalar. Paired median time at width 4 fell 15.41% and 17.20%.
+Process start to first token fell 6.43% and 8.25% (5/6 wins on each).
+No consistent decode gain. Peak sampled total was 14866 MiB.
+Width 8 beat 4 in five English pairs but lost one by 14.98%, retained
+in full. Swedish paired median difference was 0.02%. Use width 4 as
+the simpler stock-scratch candidate for overlap testing. No HTTP claim.
+
+The first standalone report imported torch via the CLI runner and failed
+under system Python after the GPU runs. Rechecked in the training venv
+and deferred runner imports so the same report passes under Python 3.13.

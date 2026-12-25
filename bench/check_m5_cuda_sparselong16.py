@@ -5,9 +5,6 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-import check_m5_cuda_sparseprobe as base
-from check_m5_cuda_sparsewide import EXE
-from check_m5_cuda_sparsect import run
 from report_m5_cuda_sparsect import load
 
 PANEL=json.loads(Path("bench/m5_stream_sparselong_manifest.json").read_bytes())
@@ -15,6 +12,8 @@ WIDTHS=(0,4,8)
 
 
 def audit(owner):
+    import check_m5_cuda_sparseprobe as base
+    from check_m5_cuda_sparsewide import EXE
     binary=load("sparsewide16_2305_0")["binary"]
     for item in PANEL:
         n=item["length"]
@@ -52,5 +51,7 @@ def schedule():
 
 
 if __name__=="__main__":
+    from check_m5_cuda_sparsewide import EXE
+    from check_m5_cuda_sparsect import run
     audit(sys.argv[1])
     run(sys.argv[1],exe=EXE,schedule=schedule,compact=True)
