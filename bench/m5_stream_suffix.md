@@ -2097,3 +2097,14 @@ Prompt tokens per second including TTFT 323.03 -> 342.74. Decode
 No samples excluded. No telemetry to attribute the slowdown. Repeat
 in reverse order with clocks, utilization and power before interpreting
 throughput. No default change.
+
+### Standalone experimental --prefill-side
+
+Opt-in only on top of --exact-tail and --side-pick. Confirmed wide
+fork counts and identical ordered expert choices (991550 per arm),
+miss counts and generated token hashes on ferry511, sv513, tools767
+and sv1280. Both arms also match the prior exact-tail routing and
+outputs. Sampled peak 27339 MiB. This checks standalone CLI parity.
+Timing panels used the separate instrumented cache variant. No HTTP
+speed claim. New compact and reverse-order runners record telemetry
+via the existing memory monitor.

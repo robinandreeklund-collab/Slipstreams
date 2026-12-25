@@ -13,7 +13,7 @@ EXE = LAB/"m5_exacttail.exe"
 CASES = (1,3,4,7)
 
 
-def capture(owner,i,enabled):
+def capture(owner,i,enabled,*,exe=EXE,pre_side=None):
     ref = json.loads(Path("bench/m5_stream_cuda_maxchunk16_0.json").read_bytes())
     if hashlib.sha256((LAB/"m5_resident_maxchunk.exe").read_bytes()).hexdigest()!=ref["binary"]:
         raise ValueError("panel build drift")
@@ -31,18 +31,25 @@ def capture(owner,i,enabled):
     route = log.with_suffix(".bin")
     inp = log.with_suffix(".txt")
     inp.write_text(",".join(map(str,ids)))
-    cmd = [str(EXE),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
+    full = pre_side is not None
+    cmd = [str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
            "--ids","@"+str(inp),"--greedy","96","--stop-end","--mtp","--spec","--side-pick",
-           "--spec-fixed","1","--copy-min","0","--expert-places","84","--expert-cache-gb","8.2",
+           "--spec-fixed","1","--copy-min","0","--expert-places","206" if full else "84","--expert-cache-gb","20" if full else "8.2",
            "--batch-max","512","--route-record",str(route)]
     if enabled:
         cmd.append("--exact-tail")
+    if pre_side:
+        cmd.append("--prefill-side")
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
-    peak,out,rc = guarded_cli(cmd,env,log,owner,"resident16",16384)
+    peak,out,rc = guarded_cli(cmd,env,log,owner,"residentfull" if full else "resident16",29000 if full else 16384)
     status = log.read_text(errors="replace")
     emitted = re.search(rb"greedy: ([0-9,]+)",out)
     counts = re.search(r"experts, by the card: (\d+) chosen, (\d+) brought",status)
-    if (rc or not emitted or not counts or "2436 of the 14848 experts" not in status
+    forks=re.findall(r"m5: wide text forks (\d+)",status)
+    expected=28*(len(ids)//512+int(len(ids)%512>=64))
+    if forks!=([str(expected)] if pre_side else []):
+        raise ValueError(f"unmatched prefill forks {forks}")
+    if (rc or not emitted or not counts or f"{5974 if full else 2436} of the 14848 experts" not in status
             or hashlib.sha256(emitted[1]).hexdigest()!=task["output_sha256"]
             or int(counts[1])!=task["choices"] or not route.exists()
             or not 0<route.stat().st_size<4*(12<<20)):

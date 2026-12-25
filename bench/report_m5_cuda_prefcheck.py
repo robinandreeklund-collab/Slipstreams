@@ -5,7 +5,7 @@ import sys
 
 
 def report(budget,panel):
-    if budget not in ("16","full") or panel not in ("prefside","prefcheck"):
+    if budget not in ("16","full","compact","repeat") or panel not in ("prefside","prefcheck"):
         raise ValueError("unknown experiment")
     def read(i):
         return json.loads(Path(f"bench/m5_stream_cuda_{panel}{budget}_{i}.json").read_bytes())
@@ -16,7 +16,8 @@ def report(budget,panel):
             if (gate["binary"]!=rows[0]["binary"] or gate["side"]!=bool(i) or len(gate["rows"])!=11
                     or any(not r["eos"] or not r["correct"] for r in gate["rows"])):
                 raise ValueError("missing EOS evidence")
-        rows=[rows[i] for i in (1,0,3,2)]
+        if budget!="repeat":
+            rows=[rows[i] for i in (1,0,3,2)]
     if ([r["side"] for r in rows]!=[False,True,True,False] or
             any(r["profile"] or r["binary"]!=rows[0]["binary"] or len(r["rows"])!=16 for r in rows)):
         raise ValueError("invalid quartet")

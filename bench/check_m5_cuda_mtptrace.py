@@ -21,7 +21,7 @@ BUDGETS = {"fixedtime": (206, "20", 29000), "fixed16": (65, "6.4", 16384),
            "fork16": (84, "8.2", 16384), "forkfull": (206, "20", 29000)}
 
 
-def guarded_cli(cmd,environ,log,owner,mode,limit):
+def guarded_cli(cmd,environ,log,owner,mode,limit,telemetry=None):
     import tempfile
     peak = guard(owner,True)
     if (mode=="fixed16" and peak>=2200) or (mode in ("fit16","adaptive16","fork16","resident16") and peak>=1750):
@@ -31,8 +31,14 @@ def guarded_cli(cmd,environ,log,owner,mode,limit):
         start = time.monotonic()
         try:
             while proc.poll() is None:
-                used = int(subprocess.check_output(["nvidia-smi","-i","0","--query-gpu=memory.used",
-                          "--format=csv,noheader,nounits"],text=True,timeout=5).strip())
+                fields="memory.used"
+                if telemetry is not None:
+                    fields+=",clocks.sm,clocks.mem,temperature.gpu,power.draw,utilization.gpu,pcie.link.gen.current,pcie.link.width.current"
+                sample=subprocess.check_output(["nvidia-smi","-i","0","--query-gpu="+fields,
+                          "--format=csv,noheader,nounits"],text=True,timeout=5).strip().split(",")
+                used=int(sample[0])
+                if telemetry is not None:
+                    telemetry.append([round(time.monotonic()-start,3),used,*[float(v) for v in sample[1:]]])
                 peak = max(peak,used)
                 if (not 0<used<limit or time.monotonic()-start>180 or (LAB/"pause.flag").exists()
                         or Path("../slipstream-handoff/engine/tools/gpu.lock/owner").read_text().strip()!=owner

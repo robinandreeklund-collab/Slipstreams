@@ -1,0 +1,15 @@
+{
+  "task": "sv1280",
+  "prompt": 1280,
+  "enabled": true,
+  "choices": 393740,
+  "misses": 25900,
+  "output_sha256": "4e70ada71ee7625a0605e89058f105d5f99c2022dd3ccbfbe5acec409adb757f",
+  "peak_mib": 27181,
+  "log": "exacttail-1798196823970219600.log",
+  "record": "exacttail-1798196823970219600.bin",
+  "entries": 395622,
+  "digest": "e8b8f62eb6968a58a2485fb50692115e9e37bfdc3ac6d05f2454c3ee92e37548",
+  "binary": "ac4adb0cf3e9744d4921c039295f64e6ef30a5fc9f1c2e309f6a0357ee8f9d2a",
+  "side": true
+}

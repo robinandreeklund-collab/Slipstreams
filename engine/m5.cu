@@ -10,6 +10,7 @@
 //   --greedy n     continue with n greedy tokens (prints what the reference prints, so the two outputs can be diffed)
 //   --one-pass      with --spec, read fresh text prompts of 64..384 tokens in one batch when they fit
 //                   --batch-max (default 128). Other lengths keep the ordinary batch schedule.
+//   --prefill-side  with --exact-tail --side-pick, overlap routed experts and mixer on wide text batches
 //   --exact-tail    experimental --spec --batch-max 512 CLI text prefill up to 1280 tokens:
 //                   preserve full chunks, combine the final 64..511 tokens into one pass.
 //   --dump-only a,b  dump only these names (a long text is 13 GB otherwise)
@@ -4067,12 +4068,16 @@ struct Engine {
     // 2 to SP positions chose is read once for them.
     bool side_batch = true, share_exp = false; float *epart = nullptr;
     bool visual_side = false;
+    bool prefill_side = false;
+    int prefill_forks = 0;
     bool side_layer_b(const Block &B, int P) const {
-        // Only uncaptured visual batches can change the stream topology.
+        // Only uncaptured wide batches can change the stream topology.
+        const bool text_wide = prefill_side && !visual && !snapping && !guse &&
+                               abucket <= aTOPK && P >= 64 && P <= 512;
         // The text and image readers share captured graphs for smaller widths.
         const bool wide = visual_side && visual && !guse && abucket <= aTOPK &&
                           (P >= 64 || (visual_tail && P > 32));
-        return side_on && side_batch && (P <= LB || (snapping && P == bMaxVR && long_period) || wide) && B.ffn == 2 && card_layer(true) && !place_check;
+        return side_on && side_batch && (P <= LB || (snapping && P == bMaxVR && long_period) || wide || text_wide) && B.ffn == 2 && card_layer(true) && !place_check;
     }
     void expert_products(int P) {
 #ifdef M5_ROW2_RESIDENT
@@ -4115,6 +4120,7 @@ struct Engine {
     int fork_fetch_blocks = getenv("M5_FORK_FETCH_BLOCKS") && !strcmp(getenv("M5_FORK_FETCH_BLOCKS"), "64") ? 64 : 128;
     bool time_forks = getenv("M5_TIME_FORKS") && atoi(getenv("M5_TIME_FORKS")) == 1;
     void experts_fork_b(Block &B, int P) {                   // experts_fork for P positions
+        if (prefill_side && P >= 64 && !visual) ++prefill_forks;
         { MulSetB m(P); maddb(m, B.gate, shc, drc, false, mE); maddb(m, B.down, shc, z, true, mEL); mrunb(m); }
         if (act_quant) k_mxfp8<<<grid((size_t)P * mEL), BT, 0, sm>>>(z, zq, P * mEL); else CK(cudaMemcpyAsync(zq, z, (size_t)P * mEL * sizeof(float), cudaMemcpyDeviceToDevice, sm));
         CK(cudaEventRecord(ev_fork, sm)); CK(cudaStreamWaitEvent(side, ev_fork, 0));
@@ -5594,6 +5600,7 @@ int main(int argc, char **argv) {
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         // a second chain (the compiler's limit on nested blocks): flags taken here go no further
+        if (a == "--prefill-side") { e.prefill_side = true; continue; }
         if (a == "--exact-tail") { e.exact_tail = true; continue; }
         if (a == "--one-pass") { e.one_pass = true; continue; }
         if (a == "--draft-skip") { e.draft_skip = true; continue; }
@@ -5705,6 +5712,9 @@ int main(int argc, char **argv) {
         else if (a == "--expert-places" && i + 1 < argc) e.ecap_max = atoi(argv[++i]);   // at most this many a layer (to test the replacement)
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
     }
+    if (e.prefill_side && (!e.exact_tail || !e.side_pick || !e.side_batch || row ||
+                           e.place_check || e.share_exp || e.exp_mode || !e.card_write || prompt.size() > 1280))
+        die("--prefill-side requires --exact-tail --side-pick with default batched expert kernels and at most 1280 prompt tokens");
     if (e.exact_tail && (!spec || !e.batch || e.bmax != 512 || e.one_pass))
         die("--exact-tail requires --spec --batch-max 512 with batching and without --one-pass");
     if (e.one_pass && (!spec || !e.batch)) die("--one-pass requires --spec with batching enabled");
@@ -5722,7 +5732,7 @@ int main(int argc, char **argv) {
     if (!rrec_file.empty()) { CK(cudaMalloc((void **)&rrec_d, rrec_cap * sizeof(int))); CK(cudaMemcpyToSymbol(g_rrec, &rrec_d, sizeof rrec_d)); CK(cudaMemcpyToSymbol(g_rrec_cap, &rrec_cap, sizeof rrec_cap)); }
     const auto t1 = std::chrono::steady_clock::now();
     if (spec && (!e.mtp_loaded || !e.scr_on || !dump.empty() || all_logits || round_test || e.pick_card)) die("--spec: needs --mtp, the screened head, the host's pick; no --dump, --all-logits, --round-test, --card-pick");
-    if (round_test) e.round_test(prompt, dump); else if (spec) { e.spec_reset(); e.spec_read(prompt); } else e.forward(prompt, dump, all_logits);
+    if (round_test) e.round_test(prompt, dump); else if (spec) { e.prefill_forks = 0; e.spec_reset(); e.spec_read(prompt); } else e.forward(prompt, dump, all_logits);
     if (bench_li) { e.bench_lin(); return 0; }
     if (bench_win) { e.bench_window(); return 0; }
     if (bench_fe) { e.bench_fetch(); return 0; }
@@ -5845,6 +5855,7 @@ int main(int argc, char **argv) {
                 1e3 * e.hsum[3] / n, 1e3 * e.hsum[0] / n, 1e3 * e.hsum[1] / n, 1e3 * e.hsum[2] / n);
         fprintf(stderr, "m5: host, ms a token: launching graphs %.2f (%.1f a token, %.1f us each)\n", 1e3 * e.hsum[4] / n, (double)e.hlaunch / n, 1e6 * e.hsum[4] / std::max(1LL, e.hlaunch));
     }
+    if (e.prefill_side) fprintf(stderr, "m5: wide text forks %d\n", e.prefill_forks);
     if (e.nbatched) fprintf(stderr, "m5: %lld positions were read in batches\n", e.nbatched);
     fprintf(stderr, "m5: loaded in %.1f s, %d tokens in %.1f s\n", std::chrono::duration<double>(t1 - t0).count(), e.n_seen, std::chrono::duration<double>(t2 - t1).count());
     return 0;

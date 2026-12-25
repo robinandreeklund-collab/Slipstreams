@@ -10,7 +10,7 @@ import time
 from check_m5_cuda_mtptrace import BASE, LAB, KEYS, guarded_cli
 
 
-def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None,load4=False,weighted=False,partial=False,pre_side=False,pre_trace=False):
+def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None,load4=False,weighted=False,partial=False,pre_side=False,pre_trace=False,compact=False,telemetry=None):
     mem = (ctypes.c_ulonglong*8)()
     mem[0] = ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
@@ -27,6 +27,12 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     if fixed_doc:
         arm = "doccombo" if variant else arm.removeprefix(profile_prefix if profile_doc else "fix")
     slots,gb,mode,limit = (84,"8.2","resident16",16384) if small else (206,"20","residentfull",29000)
+    if compact:
+        from check_m5_cuda_mtptrace import BUDGETS
+        if not small or variant!="prefcheck":
+            raise ValueError("compact mode requires the independent 16 GiB check")
+        mode="fixed16"
+        slots,gb,limit=BUDGETS[mode]
     functional = judge is not None
     if variant=="prefcheck" and functional:
         arm="eoscombo"
@@ -89,7 +95,7 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     if keep:
         env["M5_PILOT_KEEP"]="1"
     log = LAB/"mtptraces"/f"{mode}-{arm}-{time.time_ns()}.log"
-    peak,out,rc = guarded_cli(cmd,env,log,owner,mode,limit)
+    peak,out,rc = guarded_cli(cmd,env,log,owner,mode,limit,telemetry=telemetry)
     status = log.read_text(errors="replace")
     if variant in ("costdoc","costbins") and f"weighted layer cost {int(weighted)}\n" not in status:
         raise ValueError(f"unverified layer cost {log}")
