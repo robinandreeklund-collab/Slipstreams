@@ -1,0 +1,14 @@
+[
+  {
+    "length": 2052,
+    "source": "engine/chat_m5.h",
+    "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+    "input_sha256": "8d8c020306bb1b977f0c049808bc30be4c99516cfca1c359d134cbc227208658"
+  },
+  {
+    "length": 2054,
+    "source": "engine/chat_q4.h",
+    "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+    "input_sha256": "c15443ead98bd6283814302e4df101c0a679b1941320e0c52a1a614ff0e6ae5a"
+  }
+]

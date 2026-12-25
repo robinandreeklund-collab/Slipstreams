@@ -15,6 +15,10 @@ if sys.argv[1:]==["--long"]:
     panel="sparselong"
     cases=[(2499,"tools/check_chat_m5.py","Explain two checks in this code in English."),
            (2560,"engine/mcp.h","Beskriv på svenska hur koden hanterar verktyg och fel.")]
+elif sys.argv[1:]==["--edge"]:
+    panel="sparseedge"
+    cases=[(2052,"engine/chat_m5.h","Describe how this chat template handles special tokens."),
+           (2054,"engine/chat_q4.h","Erkläre die wichtigsten Schritte der Eingabeverarbeitung.")]
 elif sys.argv[1:]:
     raise ValueError("unexpected option")
 for n,name,question in cases:
