@@ -1655,3 +1655,15 @@ candidate peak 15321 MiB. At 5974 slots, misses 401736 -> 366148, decode
 ms, peak 26794 MiB. Mean decode time fell on 8/8 prompts at each budget.
 This isolates the retention effect on this panel only, not a comparison
 against the default HTTP engine or a semantic evaluation.
+
+### Balanced chunks against --batch-max 512
+
+ABBA, same binary, 128 requests. Generated IDs (96-token cap) and
+choice counts matched 384 control. At 2436 slots mean TTFT 2392 -> 2179
+ms, decode 96.59 -> 95.99, incl prompt 28.44 -> 30.30 tokens/s (+6.5%),
+candidate peak 15455 MiB. At 5974 slots TTFT 2115 -> 2118 ms, decode
+144.61 -> 137.11, incl prompt 34.63 -> 34.15 (-1.4%), peak 26926 MiB.
+Reject unconditional balancing. At 513 tokens, splitting 512+1 into
+257+256 increases expert reloads and full-budget TTFT by about 0.37 s.
+At 511 tokens the single pass saves about 0.40 s. Test preserving
+complete 512 chunks and consolidating only the final partial chunk.
