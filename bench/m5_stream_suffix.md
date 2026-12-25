@@ -2545,3 +2545,12 @@ equal-capacity buffered CLI through EOS (794 tokens per budget). Total
 misses 77967 -> 77347 at full capacity and 131590 -> 128184 at 78
 slots per layer. Peak 27160 / 15332 MiB. Keep isolated pending longer
 response measurements.
+
+### Retention versus stock at 256 generated tokens, full cache
+
+16 fresh launches, four pinned English and Swedish documents, 256 tokens
+each. All outputs and choice counts matched the frozen trajectories.
+Misses -2.67% (8/8), decode 157.57 -> 158.93 tok/s (+0.86%, 6/8).
+Prompt plus decode 3.984 -> 3.992 s (+0.20%, median paired -1.58%).
+Peak 27227 MiB. Keep retention experimental, since average request
+time did not improve at full capacity.

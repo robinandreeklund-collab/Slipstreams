@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import struct
 import time
 from check_m5_cuda_warmcli import BASE, LAB, guarded_cli
 
@@ -13,15 +14,25 @@ EXE = LAB/"m5_exacttail.exe"
 CASES = (1,3,4,7)
 
 
-def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify_fill=False,split=False,balanced=False,retain=None):
-    ref = json.loads(Path("bench/m5_stream_cuda_maxchunk16_0.json").read_bytes())
-    if hashlib.sha256((LAB/"m5_resident_maxchunk.exe").read_bytes()).hexdigest()!=ref["binary"]:
+def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify_fill=False,split=False,balanced=False,retain=None,docs=False):
+    if docs and not (timing and split and pre_side and exe in (LAB/"m5_fileread.exe",LAB/"m5_promptkeep.exe")):
+        raise ValueError("unexpected document mode")
+    build="halfdocs" if docs else "maxchunk"
+    panel_tag="halfdocscompact_0" if docs else "maxchunk16_0"
+    ref = json.loads(Path(f"bench/m5_stream_cuda_{panel_tag}.json").read_bytes())
+    if hashlib.sha256((LAB/f"m5_resident_{build}.exe").read_bytes()).hexdigest()!=ref["binary"]:
         raise ValueError("panel build drift")
     task = ref["rows"][i]
-    src = (LAB/"m5_resident_maxchunk.cu").read_text(encoding="utf-8")
+    src = (LAB/f"m5_resident_{build}.cu").read_text(encoding="utf-8")
     panel = src.split("    const std::vector<std::vector<int>> panel = ",1)[1].split(";",1)[0]
     ids = json.loads(panel.replace("{","[").replace("}","]"))[i]
-    if len(ids)!=int(re.search(r"\d+$",task["task"])[0]):
+    if docs:
+        item=json.loads(Path("bench/m5_stream_docs_manifest.json").read_bytes())[i]
+        digest=hashlib.sha256(struct.pack(f"<{len(ids)}q",*ids)).hexdigest()
+        if (item["sha256"]!=digest or task["task"]!=item["task"]
+                or task["generated"]!=256 or item["length"]!=len(ids)):
+            raise ValueError("document drift")
+    elif len(ids)!=int(re.search(r"\d+$",task["task"])[0]):
         raise ValueError("width drift")
     mem = (ctypes.c_ulonglong*8)()
     mem[0] = ctypes.sizeof(mem)
@@ -33,7 +44,7 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
     inp.write_text(",".join(map(str,ids)))
     full = pre_side is not None
     cmd = [str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
-           "--ids","@"+str(inp),"--greedy","96","--stop-end","--mtp","--spec","--side-pick",
+           "--ids","@"+str(inp),"--greedy","256" if docs else "96","--stop-end","--mtp","--spec","--side-pick",
            "--spec-fixed","1","--copy-min","0","--expert-places","206" if full else "84","--expert-cache-gb","20" if full else "8.2",
            "--batch-max","512","--route-record",str(route)]
     if balanced and not (timing=="compact" and split and exe in (LAB/"m5_fileread.exe",LAB/"m5_promptkeep.exe")):
