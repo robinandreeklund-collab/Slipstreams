@@ -26,14 +26,15 @@ def counters(log):
     return records
 
 
-def run(owner):
+def run(owner,buckets=None):
+    prefix = "binsdoc" if buckets else "forkdoc"
     results = {}
     for small,combo in ((False,False),(False,True),(True,True),(True,False)):
         budget = "16" if small else "full"
-        arm = "forkdoccombo" if combo else "forkdocbase"
+        arm = prefix+("combo" if combo else "base")
         ref = json.loads(Path(f"bench/m5_stream_cuda_fixdoc{budget}_{int(combo)}.json").read_bytes())
         key = budget+("_combo" if combo else "_base")
-        path = Path(f"bench/m5_stream_cuda_forkdoc{key}.json")
+        path = Path(f"bench/m5_stream_cuda_{prefix}{key}.json")
         if not path.exists():
             row = launch(owner,arm,small,second=True,keep=combo,onepass=combo)
             with path.open("x") as f:
@@ -53,7 +54,9 @@ def run(owner):
         results[key] = dict(totals=sums,decode_tokens=tokens,
             exposed_ms_per_token=sums["exposed"]/tokens/1e6,
             overlap_fraction=sums["overlap"]/sums["fetch"])
-        print(key,results[key],flush=True)
+        if buckets:
+            results[key]["breakdown"] = buckets(row,times)
+        print(key,results[key]["exposed_ms_per_token"],flush=True)
     return results
 
 

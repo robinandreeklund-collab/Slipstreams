@@ -1796,3 +1796,17 @@ slots 128/64/32 delivered 152.69/156.72/154.86 decode and
 full-budget 32 runs ranged from 151.87 to 157.97 and 128 from
 150.62 to 154.81, so do not claim a unique optimum. All non-time
 request counters and token hashes matched fixed combo controls.
+
+### Layer and miss-count breakdown of side-stream latency
+
+All 49 counters per request reconcile with aggregate kernel timings.
+Per group, 2414 fixed rounds and 67592 trunk visits. At 2436 slots,
+prefill/trunk/drafter fetch counts were 366904/351968/13571 originally,
+285787/347514/14494 combined. At 5974 slots 283356/121952/6663 vs
+249479/118187/6908. Layer indices 1, 2 and 4 (zero-based) account for
+about 28% of the combined exposed transfer estimate at 2436 and 33.5%
+at 5974, despite representing 3 of 28 layers. At 5974 the combined
+policy actually increases misses there. A miss in layer 1 averages
+about 41 us exposed vs 2 us in layer 15. Use baseline costs to test
+causal credit weighting on independent short traces. Timing proxies
+exclude draft cost and do not establish end-to-end speedup.
