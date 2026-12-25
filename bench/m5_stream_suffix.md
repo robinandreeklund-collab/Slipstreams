@@ -1844,3 +1844,12 @@ Full decode 152.30 / 152.55 / 152.54 / 150.55 tok/s. Pooled uniform
 Decode misses rose from 267128 to 267562. Within uniform repeat spread.
 Do not promote based on proxy savings. 16 GiB start deferred by guard
 (exit 75, background VRAM observed above 1750 MiB). Preserve full runs.
+
+### Full cache profile of priced retention on new inputs
+32 additional instrumented requests matched their uninstrumented
+controls including output hashes, prompt/decode misses and draft counts.
+Per arm: 66808 trunk visits and 4080 decoded tokens. Trunk fetches
+126443 -> 126677, draft 7121 -> 7104. Layers 1/2/4 together shed 828
+misses. Exposed transfer upper estimate fell 0.7871 -> 0.7612 ms/token
+(-3.29%), much less than the short-trace cost model implied. Total
+fetch time slightly increased. Keep default unchanged.

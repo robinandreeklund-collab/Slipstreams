@@ -1,0 +1,650 @@
+{
+  "full_base": {
+    "totals": {
+      "layers": 66808,
+      "fetch": 8336136384,
+      "late": 3211217888,
+      "exposed": 3211217888,
+      "bad": 0,
+      "serial_layers": 0,
+      "serial_fetch": 0,
+      "shared": 3794854368,
+      "overlap": 1797825248,
+      "tail": 854215648,
+      "routed_last": 24496,
+      "side_misses": 126443
+    },
+    "decode_tokens": 4080,
+    "exposed_ms_per_token": 0.7870632078431372,
+    "overlap_fraction": 0.21566648686922443,
+    "breakdown": {
+      "by_layer": [
+        {
+          "layers": 2386,
+          "misses": 8849,
+          "exposed": 177580384,
+          "fetch": 571112320
+        },
+        {
+          "layers": 2386,
+          "misses": 8936,
+          "exposed": 372186496,
+          "fetch": 575011552
+        },
+        {
+          "layers": 2386,
+          "misses": 8522,
+          "exposed": 349356448,
+          "fetch": 549226528
+        },
+        {
+          "layers": 2386,
+          "misses": 6953,
+          "exposed": 78213216,
+          "fetch": 450273184
+        },
+        {
+          "layers": 2386,
+          "misses": 8240,
+          "exposed": 331078144,
+          "fetch": 531551424
+        },
+        {
+          "layers": 2386,
+          "misses": 7148,
+          "exposed": 274936800,
+          "fetch": 462411648
+        },
+        {
+          "layers": 2386,
+          "misses": 5246,
+          "exposed": 167351360,
+          "fetch": 343193216
+        },
+        {
+          "layers": 2386,
+          "misses": 4657,
+          "exposed": 29047008,
+          "fetch": 305256928
+        },
+        {
+          "layers": 2386,
+          "misses": 5567,
+          "exposed": 181798240,
+          "fetch": 363955872
+        },
+        {
+          "layers": 2386,
+          "misses": 3324,
+          "exposed": 85203392,
+          "fetch": 221835296
+        },
+        {
+          "layers": 2386,
+          "misses": 3681,
+          "exposed": 94191264,
+          "fetch": 245376192
+        },
+        {
+          "layers": 2386,
+          "misses": 3289,
+          "exposed": 8149664,
+          "fetch": 219464480
+        },
+        {
+          "layers": 2386,
+          "misses": 3834,
+          "exposed": 101218144,
+          "fetch": 255213280
+        },
+        {
+          "layers": 2386,
+          "misses": 3303,
+          "exposed": 83211520,
+          "fetch": 220955936
+        },
+        {
+          "layers": 2386,
+          "misses": 3806,
+          "exposed": 100606080,
+          "fetch": 253972704
+        },
+        {
+          "layers": 2386,
+          "misses": 2435,
+          "exposed": 4949248,
+          "fetch": 164653760
+        },
+        {
+          "layers": 2386,
+          "misses": 3586,
+          "exposed": 91313856,
+          "fetch": 240008640
+        },
+        {
+          "layers": 2386,
+          "misses": 2742,
+          "exposed": 64532192,
+          "fetch": 185410080
+        },
+        {
+          "layers": 2386,
+          "misses": 3765,
+          "exposed": 106551360,
+          "fetch": 250809088
+        },
+        {
+          "layers": 2386,
+          "misses": 3864,
+          "exposed": 18973088,
+          "fetch": 256168608
+        },
+        {
+          "layers": 2386,
+          "misses": 3393,
+          "exposed": 85799904,
+          "fetch": 228058464
+        },
+        {
+          "layers": 2386,
+          "misses": 2054,
+          "exposed": 44197024,
+          "fetch": 141150752
+        },
+        {
+          "layers": 2386,
+          "misses": 2656,
+          "exposed": 59730848,
+          "fetch": 180986912
+        },
+        {
+          "layers": 2386,
+          "misses": 2559,
+          "exposed": 5844512,
+          "fetch": 173124832
+        },
+        {
+          "layers": 2386,
+          "misses": 3042,
+          "exposed": 73293440,
+          "fetch": 207092352
+        },
+        {
+          "layers": 2386,
+          "misses": 3054,
+          "exposed": 77986496,
+          "fetch": 208407424
+        },
+        {
+          "layers": 2386,
+          "misses": 3494,
+          "exposed": 9788384,
+          "fetch": 236514176
+        },
+        {
+          "layers": 2386,
+          "misses": 4444,
+          "exposed": 134129376,
+          "fetch": 294940736
+        }
+      ],
+      "by_misses": [
+        {
+          "layers": 18776,
+          "misses": 0,
+          "exposed": 0,
+          "fetch": 40982816
+        },
+        {
+          "layers": 17764,
+          "misses": 17764,
+          "exposed": 16864,
+          "fetch": 1218634624
+        },
+        {
+          "layers": 12116,
+          "misses": 24232,
+          "exposed": 374825472,
+          "fetch": 1667287520
+        },
+        {
+          "layers": 7468,
+          "misses": 22404,
+          "exposed": 477403392,
+          "fetch": 1454726560
+        },
+        {
+          "layers": 4223,
+          "misses": 16892,
+          "exposed": 483482464,
+          "fetch": 1087510688
+        },
+        {
+          "layers": 2446,
+          "misses": 12230,
+          "exposed": 418490688,
+          "fetch": 782117088
+        },
+        {
+          "layers": 1517,
+          "misses": 9102,
+          "exposed": 329364512,
+          "fetch": 579331040
+        },
+        {
+          "layers": 769,
+          "misses": 5383,
+          "exposed": 216433024,
+          "fetch": 341678944
+        },
+        {
+          "layers": 501,
+          "misses": 4008,
+          "exposed": 176214176,
+          "fetch": 253820736
+        },
+        {
+          "layers": 324,
+          "misses": 2916,
+          "exposed": 135072032,
+          "fetch": 184707584
+        },
+        {
+          "layers": 223,
+          "misses": 2230,
+          "exposed": 104947712,
+          "fetch": 140703136
+        },
+        {
+          "layers": 156,
+          "misses": 1716,
+          "exposed": 84234816,
+          "fetch": 108311904
+        },
+        {
+          "layers": 133,
+          "misses": 1596,
+          "exposed": 82081408,
+          "fetch": 100717184
+        },
+        {
+          "layers": 91,
+          "misses": 1183,
+          "exposed": 62530560,
+          "fetch": 74579904
+        },
+        {
+          "layers": 76,
+          "misses": 1064,
+          "exposed": 57075328,
+          "fetch": 67000864
+        },
+        {
+          "layers": 77,
+          "misses": 1155,
+          "exposed": 63140352,
+          "fetch": 72642368
+        },
+        {
+          "layers": 46,
+          "misses": 736,
+          "exposed": 41107328,
+          "fetch": 46239776
+        },
+        {
+          "layers": 40,
+          "misses": 680,
+          "exposed": 38164672,
+          "fetch": 42757152
+        },
+        {
+          "layers": 34,
+          "misses": 612,
+          "exposed": 35169408,
+          "fetch": 38471744
+        },
+        {
+          "layers": 20,
+          "misses": 380,
+          "exposed": 22079296,
+          "fetch": 23874016
+        },
+        {
+          "layers": 8,
+          "misses": 160,
+          "exposed": 9384384,
+          "fetch": 10040736
+        }
+      ],
+      "fetches": {
+        "prompt": 203090,
+        "trunk": 126443,
+        "draft": 7121
+      }
+    }
+  },
+  "full_combo": {
+    "totals": {
+      "layers": 66808,
+      "fetch": 8349173696,
+      "late": 3105698400,
+      "exposed": 3105698400,
+      "bad": 0,
+      "serial_layers": 0,
+      "serial_fetch": 0,
+      "shared": 3779722624,
+      "overlap": 1739916544,
+      "tail": 856033504,
+      "routed_last": 24248,
+      "side_misses": 126677
+    },
+    "decode_tokens": 4080,
+    "exposed_ms_per_token": 0.7612005882352941,
+    "overlap_fraction": 0.20839386115940736,
+    "breakdown": {
+      "by_layer": [
+        {
+          "layers": 2386,
+          "misses": 9025,
+          "exposed": 183484032,
+          "fetch": 581714080
+        },
+        {
+          "layers": 2386,
+          "misses": 8686,
+          "exposed": 362846336,
+          "fetch": 559502880
+        },
+        {
+          "layers": 2386,
+          "misses": 8244,
+          "exposed": 332023616,
+          "fetch": 531768128
+        },
+        {
+          "layers": 2386,
+          "misses": 7294,
+          "exposed": 86185728,
+          "fetch": 471919904
+        },
+        {
+          "layers": 2386,
+          "misses": 7940,
+          "exposed": 314231456,
+          "fetch": 512772032
+        },
+        {
+          "layers": 2386,
+          "misses": 6935,
+          "exposed": 265438848,
+          "fetch": 449473632
+        },
+        {
+          "layers": 2386,
+          "misses": 5043,
+          "exposed": 160993056,
+          "fetch": 330917760
+        },
+        {
+          "layers": 2386,
+          "misses": 5191,
+          "exposed": 35832448,
+          "fetch": 339173984
+        },
+        {
+          "layers": 2386,
+          "misses": 5201,
+          "exposed": 162530496,
+          "fetch": 339996256
+        },
+        {
+          "layers": 2386,
+          "misses": 3174,
+          "exposed": 79305952,
+          "fetch": 211964544
+        },
+        {
+          "layers": 2386,
+          "misses": 3494,
+          "exposed": 88266912,
+          "fetch": 233036544
+        },
+        {
+          "layers": 2386,
+          "misses": 3959,
+          "exposed": 14041216,
+          "fetch": 261628224
+        },
+        {
+          "layers": 2386,
+          "misses": 3680,
+          "exposed": 95483424,
+          "fetch": 245022208
+        },
+        {
+          "layers": 2386,
+          "misses": 3173,
+          "exposed": 77115264,
+          "fetch": 212387200
+        },
+        {
+          "layers": 2386,
+          "misses": 3651,
+          "exposed": 94249824,
+          "fetch": 243448000
+        },
+        {
+          "layers": 2386,
+          "misses": 2853,
+          "exposed": 6043968,
+          "fetch": 190882464
+        },
+        {
+          "layers": 2386,
+          "misses": 3477,
+          "exposed": 87934976,
+          "fetch": 233065600
+        },
+        {
+          "layers": 2386,
+          "misses": 2672,
+          "exposed": 61817440,
+          "fetch": 180579328
+        },
+        {
+          "layers": 2386,
+          "misses": 3524,
+          "exposed": 96534688,
+          "fetch": 235127680
+        },
+        {
+          "layers": 2386,
+          "misses": 4357,
+          "exposed": 26610272,
+          "fetch": 287757152
+        },
+        {
+          "layers": 2386,
+          "misses": 3265,
+          "exposed": 81990240,
+          "fetch": 219617280
+        },
+        {
+          "layers": 2386,
+          "misses": 2044,
+          "exposed": 44164992,
+          "fetch": 140540384
+        },
+        {
+          "layers": 2386,
+          "misses": 2586,
+          "exposed": 56652256,
+          "fetch": 176204384
+        },
+        {
+          "layers": 2386,
+          "misses": 2990,
+          "exposed": 8144224,
+          "fetch": 201139328
+        },
+        {
+          "layers": 2386,
+          "misses": 2981,
+          "exposed": 70515264,
+          "fetch": 202633376
+        },
+        {
+          "layers": 2386,
+          "misses": 2963,
+          "exposed": 72701728,
+          "fetch": 201978336
+        },
+        {
+          "layers": 2386,
+          "misses": 4081,
+          "exposed": 15681344,
+          "fetch": 274769472
+        },
+        {
+          "layers": 2386,
+          "misses": 4194,
+          "exposed": 124878400,
+          "fetch": 280153536
+        }
+      ],
+      "by_misses": [
+        {
+          "layers": 18761,
+          "misses": 0,
+          "exposed": 0,
+          "fetch": 42509568
+        },
+        {
+          "layers": 17702,
+          "misses": 17702,
+          "exposed": 49664,
+          "fetch": 1213013408
+        },
+        {
+          "layers": 12147,
+          "misses": 24294,
+          "exposed": 369812640,
+          "fetch": 1669277824
+        },
+        {
+          "layers": 7465,
+          "misses": 22395,
+          "exposed": 459529216,
+          "fetch": 1454532864
+        },
+        {
+          "layers": 4260,
+          "misses": 17040,
+          "exposed": 452851200,
+          "fetch": 1096914592
+        },
+        {
+          "layers": 2463,
+          "misses": 12315,
+          "exposed": 398727488,
+          "fetch": 787628064
+        },
+        {
+          "layers": 1484,
+          "misses": 8904,
+          "exposed": 310321056,
+          "fetch": 566723296
+        },
+        {
+          "layers": 787,
+          "misses": 5509,
+          "exposed": 208867104,
+          "fetch": 349364160
+        },
+        {
+          "layers": 503,
+          "misses": 4024,
+          "exposed": 170606816,
+          "fetch": 254787744
+        },
+        {
+          "layers": 335,
+          "misses": 3015,
+          "exposed": 137091520,
+          "fetch": 190566432
+        },
+        {
+          "layers": 219,
+          "misses": 2190,
+          "exposed": 102638944,
+          "fetch": 138546368
+        },
+        {
+          "layers": 159,
+          "misses": 1749,
+          "exposed": 85168768,
+          "fetch": 110336320
+        },
+        {
+          "layers": 132,
+          "misses": 1584,
+          "exposed": 81396416,
+          "fetch": 100109216
+        },
+        {
+          "layers": 91,
+          "misses": 1183,
+          "exposed": 62782016,
+          "fetch": 74649632
+        },
+        {
+          "layers": 75,
+          "misses": 1050,
+          "exposed": 56629856,
+          "fetch": 66063008
+        },
+        {
+          "layers": 77,
+          "misses": 1155,
+          "exposed": 63403552,
+          "fetch": 72663296
+        },
+        {
+          "layers": 46,
+          "misses": 736,
+          "exposed": 40913312,
+          "fetch": 46478848
+        },
+        {
+          "layers": 40,
+          "misses": 680,
+          "exposed": 38119360,
+          "fetch": 42724096
+        },
+        {
+          "layers": 34,
+          "misses": 612,
+          "exposed": 35228192,
+          "fetch": 38404352
+        },
+        {
+          "layers": 20,
+          "misses": 380,
+          "exposed": 22185952,
+          "fetch": 23839136
+        },
+        {
+          "layers": 8,
+          "misses": 160,
+          "exposed": 9375328,
+          "fetch": 10041472
+        }
+      ],
+      "fetches": {
+        "prompt": 203130,
+        "trunk": 126677,
+        "draft": 7104
+      }
+    }
+  }
+}
