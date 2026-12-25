@@ -1946,3 +1946,18 @@ Median reductions in time over matched dense, layer 65 / 67:
 Both panels are calibration data. Paired replay is not speculative
 decoding, excludes GPU placement, shared computation and cache contention
 between layers. Prioritize constrained cache, where results repeat.
+
+### Repeated paired positions with unmodified engine projections
+w2sum extracts k_exp1 and k_exp2 directly from engine/m5.cu, including
+the ten weighted contributions in engine order and real traced weights.
+Replayed the same 3360 layer positions (two panels x two layers x 840).
+Bitwise equality to uncached dense on every weighted 768-vector at
+both capacities, including slot reuse within a pair. Median us per
+position dense -> four-channel scatter, 84 / 206 slots:
+plus 65 170.40 -> 142.87 / 86.69 -> 81.39
+plus 67 146.76 -> 114.72 / 75.74 -> 67.87
+wide 65 158.00 -> 132.13 / 80.15 -> 77.27
+wide 67 148.59 -> 117.40 / 75.81 -> 69.43
+Range 16.16-21.83% less time at 84 slots, 3.60-10.39% at 206.
+This is isolated per-layer replay. The global LRU, real generated
+tokens, other layers and side-stream overlap remain untested.

@@ -33,23 +33,23 @@ def schedule(ids,cap):
     return slots,misses
 
 
-def test(layer,call,columns=2048,duo=False,wide=False):
+def test(layer,call,columns=2048,duo=False,wide=False,weighted=False):
     trace = "calplus"
     if wide:
         from check_m5_cuda_gain import wide_data
         trace = "cal65" if layer==65 else "calwide"
-        z,r,_ = wide_data(gpu.load("reserve_plan"),True,trace)
+        z,r,w = wide_data(gpu.load("reserve_plan"),True,trace)
     else:
-        z,r,_ = extra(layer)
+        z,r,w = extra(layer)
     width = 20 if duo else 10
     if duo:
         cases = gpu.load("cuda_"+trace)["cases"]
         sizes = [cases[k]["positions"] for k in gpu.load("calwide_ids" if wide else "calplus_ids")]
-        z,r = [torch.cat([chunk[:len(chunk)//2*2] for chunk in x.split(sizes)]) for x in (z,r)]
+        z,r,w = [torch.cat([chunk[:len(chunk)//2*2] for chunk in x.split(sizes)]) for x in (z,r,w)]
     ids = r.int().contiguous()
     assert ids.shape==(len(z),10) and 0<=ids.min() and ids.max()<512
     ids = ids.view(-1,width)
-    inputs = z.repeat_interleave(10,dim=0).contiguous()
+    inputs = z.contiguous() if weighted else z.repeat_interleave(10,dim=0).contiguous()
     store = gpu.Store({"records":{}})
     step = 3342336
     dense = torch.empty((512,step),device="cpu",dtype=torch.uint8,pin_memory=True)
@@ -81,7 +81,7 @@ def test(layer,call,columns=2048,duo=False,wide=False):
             host = split if mode else dense
             rc = call(host.data_ptr(),cache.data_ptr(),h.data_ptr(),len(ids),mode,stream,tmp.data_ptr(),
                       out.data_ptr(),inputs.data_ptr(),ids.data_ptr(),slots.data_ptr(),miss.data_ptr(),
-                      valid.data_ptr(),counts.data_ptr() if instrument else None)
+                      valid.data_ptr(),counts.data_ptr() if instrument else None,*((w.data_ptr(),) if weighted else ()))
             if rc:
                 raise RuntimeError(rc)
         if cap==width:
@@ -93,7 +93,7 @@ def test(layer,call,columns=2048,duo=False,wide=False):
         cache.fill_(157)
         valid.fill_(-1)
         run(1,True)
-        if not torch.equal(ref,out) or not (counts<=2048).all():
+        if not torch.equal(ref.view(torch.int32),out.view(torch.int32)) or not (counts<=2048).all():
             raise ValueError("refill mismatch")
         times = [[],[]]
         for mode in (0,1,1,0)*2:
@@ -106,7 +106,7 @@ def test(layer,call,columns=2048,duo=False,wide=False):
             run(mode)
             end.record()
             end.synchronize()
-            if not torch.equal(ref,out):
+            if not torch.equal(ref.view(torch.int32),out.view(torch.int32)):
                 raise ValueError("cache drift")
             times[mode].append(start.elapsed_time(end)*1000/len(z))
         m = int(miss.sum())
@@ -124,10 +124,15 @@ def main(name):
     torch.cuda.set_per_process_memory_fraction(.30)
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
-    call = ct.CDLL(str((gpu.LAB/(name.removesuffix("_wide")+".dll")).resolve())).replay
-    call.argtypes = [ct.c_void_p]*3+[ct.c_int]*2+[ct.c_void_p]*9
+    binary = name.removesuffix("_wide")
+    weighted = binary=="w2sum"
+    duo = binary in ("w2duo","w2sum")
+    columns = 1024 if duo or binary=="w2half" else 512 if binary=="w2scatter" else 2048
+    call = ct.CDLL(str((gpu.LAB/(binary+".dll")).resolve())).replay
+    call.argtypes = [ct.c_void_p]*3+[ct.c_int]*2+[ct.c_void_p]*(10 if weighted else 9)
     with torch.inference_mode(),torch.device("cuda"):
-        rows = {layer:test(layer,call,{'w2scatter':512,'w2half':1024,'w2duo':1024}.get(name.removesuffix('_wide'),2048),name.startswith('w2duo'),name.endswith('_wide')) for layer in (65,67)}
+        rows = {layer:test(layer,call,columns,duo,name.endswith("_wide"),weighted)
+                for layer in (65,67)}
     with Path(f"bench/m5_stream_cuda_{name}.json").open("x") as f:
         json.dump(rows,f,indent=2,allow_nan=False)
         f.write("\n")
