@@ -2519,3 +2519,13 @@ control took 1.172 s versus 0.666 s for the other control, inflating
 the pooled gain to 14.50%. Retained both. Dropping each pair once
 gives gains of 6.18% to 15.99%. Mean misses fell 4.03%. Peak 27204
 MiB. Use the paired median and the separate stock comparison.
+
+### Against the promoted buffered reader, full cache
+
+Reversed arm order relative to the wide-key crossover. The diagnostic
+with prompt retention won 7/8 decodes against the original eviction
+kernel. Median paired +6.31%, pooled 141.87 -> 147.17 tok/s (+3.74%),
+leave-one-pair-out +2.82 to +6.99%. Retain the single slower pair.
+Misses -4.03%. Prefill +0.95%, prompt plus decode 2.773 -> 2.769 s
+(-0.15%). Peak 27250 MiB. No meaningful net gain established at this
+short 96-token cap. Test longer responses before rollout.

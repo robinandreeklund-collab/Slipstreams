@@ -46,6 +46,7 @@ def report(budget,stock=False):
                 if prior["retain"]!=keep or any(r[x]!=prior[x] for x in ("misses","n","output_sha256")):
                     raise ValueError("cache schedule drift")
             logs.add(r["log"])
+            r["prompt_plus_decode"]=r["prefill"]+r["decode"]
             arms[keep].append(r)
     print("ordered choices per arm",sum(r["choices"] for r in audit["rows"][::2]),
           "audit peak",max(r["peak_mib"] for r in audit["rows"]))
@@ -63,7 +64,7 @@ def report(budget,stock=False):
          for i in range(len(pairs))]
     print("decode paired median %",round(median(effects),2),"leave-one-out range %",
           round(min(loo),2),round(max(loo),2),"paired %",[round(x,2) for x in effects])
-    for key in ("prefill","decode","misses"):
+    for key in ("prefill","decode","misses","prompt_plus_decode"):
         totals=[sum(r[key] for r in arm) for arm in arms]
         vals=[sum(r["n"] for r in arm)/t if key=="decode" else t/len(arm)
               for arm,t in zip(arms,totals)]
