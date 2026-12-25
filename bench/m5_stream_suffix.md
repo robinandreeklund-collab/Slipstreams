@@ -2065,3 +2065,15 @@ GPU stamps on both streams. Total block intervals 32672.61 ms serial
 vs 29130.47 ms overlapped (-10.84%). Fetch stage itself 15601.91 ->
 15917.64 ms. This only describes the instrumented MoE blocks. Wait
 for the separate uninstrumented ABBA before judging request time.
+
+### Uninstrumented wide text prefill ABBA, full cache
+64 measured requests across 16 pinned English/Swedish documents. All
+outputs, choice counts, MTP decisions, prefill and decode misses matched.
+Mean TTFT 2496.41 -> 2255.19 ms (-9.66%). Paired reductions 9.60%
+and 9.72%, faster on all 32 comparisons. Aggregate prompt tokens
+per TTFT 314.45 -> 348.09. Decode 152.44 -> 152.64 tok/s, request
+61.40 -> 65.21 tok/s. Peak 27300 MiB. TTFT gains by length:
+357..512 8.81%, 513..1024 9.81%, 1025..1258 9.69%.
+Generated CLI, fixed one-draft MTP, 256-token limit. No claim for
+HTTP, complete answer quality, real 16 GiB hardware, or long contexts.
+Guard deferred the 16 GiB series. Validate independently before opt-in.
