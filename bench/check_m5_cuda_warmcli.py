@@ -17,7 +17,7 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         raise SystemExit(75)
     profile_doc = arm in ("forkdocbase","forkdoccombo","binsdocbase","binsdoccombo")
     profile_prefix = "bins" if arm.startswith("binsdoc") else "fork"
-    variant = arm if arm in ("latepub","gridoc","load4","costdoc","costbins","w2cli","w2map","w2target","w2clock","w2gate","prefside") else None
+    variant = arm if arm in ("latepub","gridoc","load4","costdoc","costbins","w2cli","w2map","w2target","w2clock","w2gate","prefside","prefcheck") else None
     fixed_doc = variant is not None or profile_doc or arm in ("fixdocbase","fixdoccombo")
     exe = LAB/f"m5_resident_{arm}.exe"
     if policy is not None or arm=="policy":
@@ -28,6 +28,8 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         arm = "doccombo" if variant else arm.removeprefix(profile_prefix if profile_doc else "fix")
     slots,gb,mode,limit = (84,"8.2","resident16",16384) if small else (206,"20","residentfull",29000)
     functional = judge is not None
+    if variant=="prefcheck" and functional:
+        arm="eoscombo"
     scored_adaptive = arm in ("eosbase","eoscombo")
     if scored_adaptive and not functional:
         raise ValueError("scoring required")
@@ -56,8 +58,10 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     if profile_doc or variant in ("costbins","w2clock"):
         env["M5_TIME_FORKS"]="1"
-    if (pre_side or pre_trace) and variant!="prefside":
+    if (pre_side or pre_trace) and variant not in ("prefside","prefcheck"):
         raise ValueError("unexpected prefill settings")
+    if variant=="prefcheck" and functional:
+        env["M5_PREF_SCORE"]="1"
     if pre_side:
         env["M5_PREF_SIDE"]="1"
     if pre_trace:
@@ -122,14 +126,14 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         if not functional:
             keys = KEYS+keys[:8]
         if arm in ("docs","dockeep","doctail","docbase","doccombo"):
-            panel = "costdoc" if variant in ("costdoc","costbins") else "docs"
+            panel = "costdoc" if variant in ("costdoc","costbins","prefcheck") else "docs"
             keys = [r["task"] for r in json.loads(Path(f"bench/m5_stream_{panel}_manifest.json").read_bytes())]
             if len(set(keys))!=16:
                 raise ValueError("invalid docs panel")
         decisions = re.findall(r"m5: spec: (\d+) rounds, (\d+) words .*?windows of 1, 2, 4: (\d+), (\d+), (\d+); the copy (\d+) rounds, (\d+) words; (\d+) drafts; (\d+) rounds paused",status)
         if len(decisions)!=len(keys):
             raise ValueError("missing adaptive counters")
-    if variant not in ("costdoc","costbins") and arm in ("keep","docbase","doccombo"):
+    if variant not in ("costdoc","costbins","prefcheck") and arm in ("keep","docbase","doccombo"):
         prior = json.loads(Path("bench/m5_stream_cuda_onepass16_0.json" if arm=="keep" else "bench/m5_stream_cuda_docs16_0.json").read_bytes())["rows"]
         for output,ref in zip(ids,prior,strict=True):
             if hashlib.sha256(b",".join(output.split(b",")[:ref["generated"]])).hexdigest()!=ref["output_sha256"]:

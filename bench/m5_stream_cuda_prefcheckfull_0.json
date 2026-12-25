@@ -1,0 +1,334 @@
+{
+  "arm": "prefcheck",
+  "blocks": 128,
+  "slots": 5974,
+  "peak_mib": 27055,
+  "log": "residentfull-eoscombo-1798196084460525300.log",
+  "rows": [
+    {
+      "task": "code",
+      "ttft": 0.429796,
+      "decode": 0.1249183,
+      "generated": 20,
+      "output_sha256": "c5e24656b9e5e2298ac29e31503201c8ba09dc550e9019de1c2dc1fadeb3748b",
+      "misses": 5335,
+      "choices": 20820,
+      "windows": [
+        0,
+        10,
+        0
+      ],
+      "drafts": 10,
+      "paused": 0,
+      "copies": 0,
+      "prompt_misses": 4590,
+      "prompt_choices": 15120,
+      "decode_misses": 745,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "tool",
+      "ttft": 0.2776949,
+      "decode": 0.3721097,
+      "generated": 69,
+      "output_sha256": "b1ec5da241fb3f6dda0160526ddff3e232bf6ad39458edf57b2466b7ecaab291",
+      "misses": 3938,
+      "choices": 38440,
+      "windows": [
+        0,
+        36,
+        0
+      ],
+      "drafts": 36,
+      "paused": 0,
+      "copies": 0,
+      "prompt_misses": 2397,
+      "prompt_choices": 17920,
+      "decode_misses": 1541,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "sv",
+      "ttft": 0.361559,
+      "decode": 0.3254298,
+      "generated": 50,
+      "output_sha256": "b5139baa12d67a70f724f698e31b8790a5c85bf0818b139115a4efc62c7ebb2f",
+      "misses": 4711,
+      "choices": 39780,
+      "windows": [
+        0,
+        30,
+        0
+      ],
+      "drafts": 30,
+      "paused": 0,
+      "copies": 0,
+      "prompt_misses": 3224,
+      "prompt_choices": 22680,
+      "decode_misses": 1487,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_en",
+      "ttft": 0.3475408,
+      "decode": 0.9073374,
+      "generated": 155,
+      "output_sha256": "fa12d6ba8a9a908fad02e26c1f00a2313afd22c8cb10830fb8bc775bc81f4d29",
+      "misses": 7111,
+      "choices": 68910,
+      "windows": [
+        0,
+        87,
+        0
+      ],
+      "drafts": 87,
+      "paused": 0,
+      "copies": 0,
+      "prompt_misses": 3338,
+      "prompt_choices": 19320,
+      "decode_misses": 3773,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_sv",
+      "ttft": 0.3529303,
+      "decode": 0.4788219,
+      "generated": 83,
+      "output_sha256": "c5c6c816408d51d3c61215c82e41a00201898e20c2f183959582965260fc25ab",
+      "misses": 5040,
+      "choices": 48340,
+      "windows": [
+        0,
+        46,
+        0
+      ],
+      "drafts": 46,
+      "paused": 0,
+      "copies": 0,
+      "prompt_misses": 3082,
+      "prompt_choices": 22120,
+      "decode_misses": 1958,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_de",
+      "ttft": 0.3820421,
+      "decode": 0.4686386,
+      "generated": 83,
+      "output_sha256": "9516fd3f5252fe3e2e62a36d8004ba36de93c785cc65aacd418148655ca667a7",
+      "misses": 5686,
+      "choices": 48030,
+      "windows": [
+        0,
+        43,
+        0
+      ],
+      "drafts": 43,
+      "paused": 0,
+      "copies": 0,
+      "prompt_misses": 3413,
+      "prompt_choices": 23520,
+      "decode_misses": 2273,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_fr",
+      "ttft": 0.2732449,
+      "decode": 0.3839898,
+      "generated": 60,
+      "output_sha256": "94810d34e34c0569ce83bb8139d8826fd66f6513d5958e0f3b80d854bfed4a0e",
+      "misses": 4161,
+      "choices": 35640,
+      "windows": [
+        0,
+        36,
+        0
+      ],
+      "drafts": 36,
+      "paused": 0,
+      "copies": 0,
+      "prompt_misses": 2431,
+      "prompt_choices": 15120,
+      "decode_misses": 1730,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_es",
+      "ttft": 0.302053,
+      "decode": 0.3634544,
+      "generated": 56,
+      "output_sha256": "f627ae6970995dde2dac7cacc396b84deef6749b7bfdf64b80dc0aaeabf06fd1",
+      "misses": 4323,
+      "choices": 38420,
+      "windows": [
+        0,
+        34,
+        0
+      ],
+      "drafts": 34,
+      "paused": 0,
+      "copies": 0,
+      "prompt_misses": 2638,
+      "prompt_choices": 19040,
+      "decode_misses": 1685,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_zh",
+      "ttft": 0.2914757,
+      "decode": 0.2876778,
+      "generated": 53,
+      "output_sha256": "05b6bcf71787b8f2a8e4ee59d3790cea76c76ffec50884b8078c7940bd1aa4a1",
+      "misses": 3804,
+      "choices": 32200,
+      "windows": [
+        0,
+        28,
+        0
+      ],
+      "drafts": 28,
+      "paused": 0,
+      "copies": 0,
+      "prompt_misses": 2581,
+      "prompt_choices": 16240,
+      "decode_misses": 1223,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_ja",
+      "ttft": 0.3228479,
+      "decode": 0.3219563,
+      "generated": 55,
+      "output_sha256": "3808394a70c30676f06613d0ec6bf3b32c93d11dbba3e031ad94b22c3a79da3c",
+      "misses": 3919,
+      "choices": 40070,
+      "windows": [
+        0,
+        31,
+        0
+      ],
+      "drafts": 31,
+      "paused": 0,
+      "copies": 0,
+      "prompt_misses": 2609,
+      "prompt_choices": 22400,
+      "decode_misses": 1310,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_ar",
+      "ttft": 0.2894002,
+      "decode": 0.5753236,
+      "generated": 110,
+      "output_sha256": "e363e0e4e3b229442ad583dc271c348374dd02cf73acc1a655eb018a08e5dbd5",
+      "misses": 4367,
+      "choices": 50150,
+      "windows": [
+        0,
+        59,
+        0
+      ],
+      "drafts": 59,
+      "paused": 0,
+      "copies": 0,
+      "prompt_misses": 2339,
+      "prompt_choices": 16520,
+      "decode_misses": 2028,
+      "eos": true,
+      "correct": true
+    }
+  ],
+  "binary": "39807bde605a69d7d66193581e345a1a74cbdfda31bbb54b1611fcde281126e3",
+  "side": false,
+  "profile": false,
+  "coverage": [
+    [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      1,
+      0,
+      0,
+      28,
+      1792
+    ],
+    [
+      2,
+      0,
+      0,
+      28,
+      2268
+    ],
+    [
+      3,
+      0,
+      0,
+      28,
+      1932
+    ],
+    [
+      4,
+      0,
+      0,
+      28,
+      2212
+    ],
+    [
+      5,
+      0,
+      0,
+      28,
+      2352
+    ],
+    [
+      6,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      7,
+      0,
+      0,
+      28,
+      1904
+    ],
+    [
+      8,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      9,
+      0,
+      0,
+      28,
+      2240
+    ],
+    [
+      10,
+      0,
+      0,
+      0,
+      0
+    ]
+  ],
+  "stamps": []
+}

@@ -2077,3 +2077,11 @@ per TTFT 314.45 -> 348.09. Decode 152.44 -> 152.64 tok/s, request
 Generated CLI, fixed one-draft MTP, 256-token limit. No claim for
 HTTP, complete answer quality, real 16 GiB hardware, or long contexts.
 Guard deferred the 16 GiB series. Validate independently before opt-in.
+
+### Scored prefill validation
+11/11 complete EOS answers passed in each mode, matching the prior
+fixed unmodified functional output hashes. Seven tasks exercised the
+wide path (tool, Swedish, English, Swedish transfer, German, Spanish,
+Japanese). Four shorter prompts stayed on the standard path including
+code, French, Chinese and Arabic. The scoring gate alone does not
+validate longer code. The independent 16-source code panel follows.

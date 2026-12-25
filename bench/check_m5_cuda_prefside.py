@@ -13,7 +13,7 @@ def parse(row,side,trace):
         return [list(map(int,l.split()[1:])) for l in log if l.startswith(prefix+" ")]
     meta=values("pre_topology")
     stamps=values("pre_times")
-    if len(meta)!=16 or len(stamps)!=(sum(x[3] for x in meta) if trace else 0):
+    if len(meta)!=len(row['rows']) or len(stamps)!=(sum(x[3] for x in meta) if trace else 0):
         raise ValueError("coverage")
     for j,(m,r) in enumerate(zip(meta,row["rows"],strict=True)):
         seq,actual,profile,count,rows=m
