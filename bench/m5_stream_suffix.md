@@ -2162,3 +2162,15 @@ not establish faster process startup or decode. Expert fill (49.6 GB
 to pinned RAM, excluding allocation) alone took 16.4 s median and
 64.87% of pooled time until first token. Capture-ahead 645.5 ms median.
 See report_m5_cuda_coldphase.py for log validation and phase extraction.
+
+### Standalone fresh-process CLI, constrained budget
+
+Same 16 starts, 1885 slots, sampled whole-board peak 14177 MiB.
+All token hashes and expert choices match the route audit, misses
+matched between arms, GPU placement and 29 sampled reads verified.
+Prefill 2.2954 -> 2.0639 s, faster 8/8, median paired -10.26%.
+Decode 86.25 -> 86.20 tokens/s. First token including startup 25.496
+-> 24.011 s. Median paired -0.98%, 7/8 faster. Keep the 16.159 s
+startup with 8.2 s expert fill. The pooled mean difference is sensitive
+to this single observation. Expert fill median 16.1 s, 63.80% of
+pooled TTFT. This confirms startup cost on both memory budgets.
