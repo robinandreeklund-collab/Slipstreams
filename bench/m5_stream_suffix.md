@@ -1961,3 +1961,26 @@ wide 67 148.59 -> 117.40 / 75.81 -> 69.43
 Range 16.16-21.83% less time at 84 slots, 3.60-10.39% at 206.
 This is isolated per-layer replay. The global LRU, real generated
 tokens, other layers and side-stream overlap remain untested.
+
+### W2 generated CLI, validation protocol
+Standalone fixed-window document pilot. Select by original tensor
+prefix layers.64 and layers.66, verify MoE indices 26 and 27. Extra
+mapped host memory 1.5 GiB for transposed W2 codes across these two
+layers only, populated by CUDA. The same binary allocates both arms.
+The first attempt installed the selector after graph capture. The
+counter guard rejected all-zero activity, no timings retained. Capture
+before warmup with dense fallback during calibration and prompt, then
+enable only during two-position decode. Count one kernel per layer
+per draft. Any other consumer of those layers during partial residency
+traps before reading. Each partial miss resets its own validity bitmap.
+Eviction makes its expert entry unreachable. Reloading a previously
+evicted expert resets its bitmap before refill. Restore every still
+resident partial from original host weights after generation, including
+the last request. Charge this separately measured time to request rate.
+Require matching hashes, choices, draft widths and prompt/decode misses
+against fixed combo before accepting results. No serving changes.
+
+First active full-cache pass: all 16 output hashes matched through
+4096 generated tokens. Both layers invoked for every one of 2414
+drafts. 7449 partial misses, 4384 resident repairs in 131.44 ms.
+Peak 27517 MiB, decode 155.09 tok/s. No speed conclusion from one arm.
