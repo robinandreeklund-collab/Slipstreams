@@ -18,11 +18,14 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     profile_doc = arm in ("forkdocbase","forkdoccombo","binsdocbase","binsdoccombo")
     profile_prefix = "bins" if arm.startswith("binsdoc") else "fork"
     variant = arm if arm in ("latepub","gridoc","load4","costdoc","costbins","w2cli","w2map","w2target","w2clock","w2gate","prefside","prefcheck") else None
-    split_test = arm=="halves"
+    split_test = arm in ("halves","halfdocs")
+    split_arm = arm
     if split_test:
         if not (pre_side and onepass and keep) or pre_trace or blocks!=128:
             raise ValueError("unexpected split-transfer control")
-        variant="prefcheck"
+        if arm=="halfdocs" and (not second or judge is not None):
+            raise ValueError("unexpected document settings")
+        variant="prefside" if arm=="halfdocs" else "prefcheck"
     elif halves:
         raise ValueError("split transfer requires the diagnostic executable")
     fixed_doc = variant is not None or profile_doc or arm in ("fixdocbase","fixdoccombo")
@@ -36,7 +39,7 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     slots,gb,mode,limit = (84,"8.2","resident16",16384) if small else (206,"20","residentfull",29000)
     if compact:
         from check_m5_cuda_mtptrace import BUDGETS
-        if not small or variant!="prefcheck":
+        if not small or (variant!="prefcheck" and split_arm!="halfdocs"):
             raise ValueError("compact mode requires the independent 16 GiB check")
         mode="fixed16"
         slots,gb,limit=BUDGETS[mode]
@@ -196,7 +199,7 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         if (len(sites)!=len(rows) or any(int(v)!=int(halves) for v,_ in sites)
                 or (int(sites[-1][1])>0)!=halves):
             raise ValueError(f"unverified split sites {log}")
-        variant="halves"
+        variant=split_arm
     label = variant if variant else (profile_prefix if profile_doc else "fix")+arm if fixed_doc else arm
     return dict(arm=policy or label,blocks=blocks,slots=slots*29,peak_mib=peak,log=log.name,rows=rows,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest())

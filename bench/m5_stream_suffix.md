@@ -2254,3 +2254,14 @@ routing traces match for all 991550 choices per arm, plus prompt
 chunks, token hashes and misses for 511/513/767/1280 tokens. Both
 arms match the earlier standalone wide prefill audit. Peak 27273 MiB.
 The engine source is still staged in the lab pending replication.
+
+### Reversed split refill replication on separate documents
+
+BAAB on 16 English/Swedish repository prompts (357 to 1258 tokens).
+No shared source paths or prompt hashes with the preceding source
+panel. All 64 capped outputs and cache counters match their reference.
+Peak 27245 MiB. Full cache decode 155.365 -> 162.195 tokens/s
+(+4.40%, paired +4.46/+4.33, 32/32 faster). Overall 66.710 -> 67.974
+(+1.89%), TTFT 2.196 -> 2.194 s. Across both full-budget panels, the
+two-position split refill won all 64 decode comparisons. This is a
+resident CLI benchmark with fixed MTP and the diagnostic retention policy.
