@@ -2359,3 +2359,19 @@ The apparent effect depends on launch order and OS cache. Read was
 faster than stock in all 12 comparisons across both budgets, while
 sorted mapping was inconsistent. Test explicit reads with both CUDA
 overlap flags before making a loader choice. No default changes.
+
+### CLI promotion: opt-in split refill and file ordering
+
+The standalone combined CLI matched both GPU references to EOS on
+11/11 scored tasks per budget, 794 generated tokens each, including
+code, tool use, Swedish and eight transfer languages. Peak whole-card
+27189 / 14156 MiB. No changes to weights, defaults or server.
+Promoted the audited source byte-for-byte to engine/m5.cu. Stage with
+py -3.13 -B bench/build_m5_stream_combined.py before the CMD build.
+
+For standard mapped MXFP4 with --mtp --spec --side-pick --spec-fixed 1
+--copy-min 0 --batch-max 512 --exact-tail --prefill-side, add
+--split-refill to overlap second projection transfers with the first
+projection on two-position batches. Optional --file-order checks
+contiguous spans before sorting mapped expert reads. It has variable
+startup performance and does not enable explicit ReadFile I/O.

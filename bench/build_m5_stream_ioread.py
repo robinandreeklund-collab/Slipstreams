@@ -23,7 +23,7 @@ once(anchor,'''        if (keep_reader && p) {
 '''+anchor)
 once("if (!s.map.open(path))", "if (!s.map.open(path,true))")
 once('strcmp(layout,"single")','strcmp(layout,"read")')
-once('if (!strcmp(layout,"sorted")) {','if (single) {')
+once('if (!strcmp(layout,"sorted")) std::sort','if (single) std::sort')
 anchor='                const char *layout = getenv("M5_PILOT_FILL");'
 once(anchor,'''                PROCESS_MEMORY_COUNTERS before{},after{};
                 IO_COUNTERS io0{},io1{};
@@ -38,7 +38,7 @@ once(anchor,'''                const bool read_mode=!strcmp(layout,"read");
                         ~Event(){ if(h) CloseHandle(h); }
                     } event;
                     if (read_mode && !(event.h=CreateEventW(nullptr,TRUE,FALSE,nullptr))) return false;''')
-anchor="                            const auto *p=shards[x.shard[0]].map.p+x.off[0];"
+anchor="                            const auto *p = shards[x.shard[0]].map.p + x.off[0];"
 once(anchor,'''                            if (read_mode) {
                                 const HANDLE file=shards[x.shard[0]].map.reader;
                                 OVERLAPPED ov{};

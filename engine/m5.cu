@@ -10,6 +10,8 @@
 //   --greedy n     continue with n greedy tokens (prints what the reference prints, so the two outputs can be diffed)
 //   --one-pass      with --spec, read fresh text prompts of 64..384 tokens in one batch when they fit
 //                   --batch-max (default 128). Other lengths keep the ordinary batch schedule.
+//   --file-order    read contiguous MXFP4 experts in shard order into their original slots
+//   --split-refill  overlap W2 transfer with W1 on two-position MTP batches
 //   --prefill-side  with --exact-tail --side-pick, overlap routed experts and mixer on wide text batches
 //   --exact-tail    experimental --spec --batch-max 512 CLI text prefill up to 1280 tokens:
 //                   preserve full chunks, combine the final 64..511 tokens into one pass.
@@ -1100,6 +1102,22 @@ __global__ void k_fork_sum(int width, const int *count) {
     w.misses += *count;
     w.exposed += fetch < late ? fetch : late;
     w.fetch += fetch;
+}
+
+// The two half-open intervals cover the full cached record including scales.
+static_assert((e1c+e1s)%16==0 && eBYTES%16==0);
+template<bool second>
+__global__ void k_fetch_part(const uint8_t *const *src, uint8_t *const *dst, const int *count) {
+    constexpr int start = second ? (e1c+e1s)/16 : 0;
+    constexpr int stop = second ? eBYTES/16 : (e1c+e1s)/16;
+    const int first = blockDim.x*blockIdx.x+threadIdx.x;
+    const int step = blockDim.x*gridDim.x;
+    const int n = g_fetch_skip ? 0 : *count;
+    for (int j=0; j<n; ++j) {
+        const auto *s = reinterpret_cast<const uint4 *>(src[j]);
+        auto *d = reinterpret_cast<uint4 *>(dst[j]);
+        for (int i=start+first; i<stop; i+=step) d[i]=s[i];
+    }
 }
 __global__ void k_fetchl(const uint8_t *const *fsrc, uint8_t *const *fdst, const int *fn) {
     const int n = g_fetch_skip ? 0 : *fn; const size_t all = (size_t)gridDim.x * blockDim.x, first = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
@@ -2588,6 +2606,11 @@ struct Engine {
     // before the fork (dep, zq, the list to fetch) and writes its own (the places, ehall, r, rn, routed); the one scratch
     // both would use, a product's quantised input, the side has for itself (tq2). The same kernels on the same inputs:
     // the same bits.
+    bool file_order = false;
+    bool split_refill = false;
+    cudaStream_t refill = nullptr;
+    cudaEvent_t w1_ready = nullptr, w2_ready = nullptr;
+    int half_sites = 0;
     cudaStream_t side = nullptr; cudaEvent_t ev_fork = nullptr, ev_join = nullptr; float *tq2 = nullptr; bool side_on = false, side_pick = false; long long nfork = 0;   // side_pick (--side-pick): the choice is the side's first kernel, not the main stream's last before the fork
     cudaStream_t sm = nullptr; bool graphs = true, guse = false, agraph = false; std::map<int, std::vector<cudaGraphExec_t>> gall; std::vector<cudaGraphExec_t> *gx = nullptr; int gseg = 0, gstate = 0;
     void gset(int key) { if (key != gkey || !gx) { gx = &gall[key]; gkey = key; } }
@@ -3544,6 +3567,11 @@ struct Engine {
             die("M5_PACKED_KV requires the released BF16/FP8 trunk formats");
         if (packed_mtp_kv && !(packed_trunk_kv && mtp_loaded && bf && kv_quant))
             die("M5_PACKED_MTP_KV requires a loaded drafter and packed trunk KV");
+        if (split_refill) {
+            CK(cudaStreamCreate(&refill));
+            CK(cudaEventCreateWithFlags(&w1_ready, cudaEventDisableTiming));
+            CK(cudaEventCreateWithFlags(&w2_ready, cudaEventDisableTiming));
+        }
         CK(cudaStreamCreate(&side)); CK(cudaEventCreateWithFlags(&ev_fork, cudaEventDisableTiming)); CK(cudaEventCreateWithFlags(&ev_join, cudaEventDisableTiming));
         CK(cudaStreamCreate(&sm));                           // a blocking stream: a synchronous copy waits for it
         if (getenv("M5_KV_FORMAT_CHECK") && atoi(getenv("M5_KV_FORMAT_CHECK")) == 1) check_kv_format();
@@ -3695,6 +3723,33 @@ struct Engine {
                 for (uint32_t i = 0; i < shards.size(); ++i) (void)shard(i);
                 std::vector<std::pair<int, int>> todo;
                 for (const Block &B : eblocks) if (B.ffn == 2 && elock[B.layer]) for (int e = 0; e < mE; ++e) todo.push_back({B.layer, e});
+#ifndef M5_ROW2_RESIDENT
+                // The release uses lexical IDs. Visit adjacent file ranges together,
+                // keeping layer and expert IDs as the destination, never the loop index.
+                if (file_order) {
+                    if (!map_experts || todo.empty()) die("--file-order requires all experts mapped");
+                    const size_t want[4] = {e1c, e1s_raw, e2c, e2s_raw};
+                    static_assert(e1c + e1s_raw + e2c + e2s_raw == eBYTES);
+                    for (const auto &t : todo) {
+                        const ERec &x = experts[layers[t.first].first + t.second];
+                        if (x.shard[0] >= shards.size()) die("invalid expert shard");
+                        const auto &s = shards[x.shard[0]];
+                        if (!s.open || x.off[0] < s.header || !m5_pack_range_valid(x.off[0], eBYTES, s.map.n))
+                            die("invalid expert range");
+                        size_t at = 0;
+                        for (int k = 0; k < 4; ++k) {
+                            if (x.shard[k] != x.shard[0] || x.bytes[k] != want[k] || x.off[k] != x.off[0] + at)
+                                die("--file-order requires contiguous expert tensors");
+                            at += want[k];
+                        }
+                    }
+                    std::sort(todo.begin(), todo.end(), [&](const auto &a, const auto &b) {
+                        const ERec &x = experts[layers[a.first].first + a.second];
+                        const ERec &y = experts[layers[b.first].first + b.second];
+                        return std::make_pair(x.shard[0], x.off[0]) < std::make_pair(y.shard[0], y.off[0]);
+                    });
+                }
+#endif
                 std::atomic<size_t> next{0};
                 const bool filled = m5_load_workers(8, [&](const std::atomic<bool> &failed) {
                     for (size_t i; !failed.load() && (i = next.fetch_add(1)) < todo.size();) {
@@ -3707,6 +3762,13 @@ struct Engine {
                         }
 #else
                         const ERec &x = experts[layers[li].first + e];
+                        if (file_order) {
+                            const auto *p = shards[x.shard[0]].map.p + x.off[0];
+                            memcpy(elock[li] + (size_t)e * eBYTES, p, eBYTES);
+                            (void)VirtualUnlock((void *)p, eBYTES);
+                            ehave[li][e] = 1;
+                            continue;
+                        }
                         const size_t want[4] = {e1c, e1s_raw, e2c, e2s_raw}; size_t at = 0; bool ok = true;
                         for (int k = 0; k < 4; ++k) { const Map &m = shards[x.shard[k]].map; ok = ok && x.bytes[k] == want[k] && x.off[k] >= shards[x.shard[k]].header && m5_pack_range_valid(x.off[k], x.bytes[k], m.n); if (ok) { memcpy(elock[li] + (size_t)e * eBYTES + at, m.p + x.off[k], want[k]); (void)VirtualUnlock((void *)(m.p + x.off[k]), want[k]); } at += want[k]; }   // VirtualUnlock of pages that are not locked takes them out of the working set: the file's pages are not held beside the copy
 #endif
@@ -3715,6 +3777,7 @@ struct Engine {
                     return true;
                 });
                 if (!filled) die("m5: expert loading worker failed");
+                if (file_order) fprintf(stderr, "m5: file-order experts %zu\n", todo.size());
                 packed_experts = todo.size();
             }
 #ifdef M5_ROW2_RESIDENT
@@ -4127,9 +4190,23 @@ struct Engine {
         std::swap(sm, side); std::swap(tq, tq2);             // what follows is issued on the side
         k_pick<<<P, mE, 0, sm>>>(drc, B.dbias, dpix, dpw, 1); batch_place(B, P);
         if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(0);
-        k_fetchl<<<fork_fetch_blocks, BT, 0, sm>>>(dfsrc, dfdst, dfn);
-        if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(1);
-        expert_products(P);
+        if (split_refill && P == 2) {
+            // The projections read disjoint byte ranges. Start W2 transfer
+            // once W1 weights are resident and join it before the second product.
+            ++half_sites;
+            k_fetch_part<false><<<fork_fetch_blocks,BT,0,sm>>>(dfsrc,dfdst,dfn);
+            CK(cudaEventRecord(w1_ready,sm));
+            CK(cudaStreamWaitEvent(refill,w1_ready,0));
+            k_fetch_part<true><<<fork_fetch_blocks,BT,0,refill>>>(dfsrc,dfdst,dfn);
+            CK(cudaEventRecord(w2_ready,refill));
+            k_exp1<<<dim3(mEK * (mEH / 32), P), 32 * ET, 0, sm>>>(dep, zq, ehall, bf, act_quant);
+            CK(cudaStreamWaitEvent(sm,w2_ready,0));
+            k_exp2<<<dim3(mEL, P), 32 * mEK, 0, sm>>>(dep, ehall, r);
+        } else {
+            k_fetchl<<<fork_fetch_blocks, BT, 0, sm>>>(dfsrc, dfdst, dfn);
+            if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(1);
+            expert_products(P);
+        }
         k_rms<<<P, BT, 0, sm>>>(r, B.rnorm, rn, mEL, eps, bf);
         mulb(B.up, rn, routed, true, P);
         std::swap(sm, side); std::swap(tq, tq2);
@@ -5600,6 +5677,8 @@ int main(int argc, char **argv) {
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         // a second chain (the compiler's limit on nested blocks): flags taken here go no further
+        if (a == "--file-order") { e.file_order = true; continue; }
+        if (a == "--split-refill") { e.split_refill = true; continue; }
         if (a == "--prefill-side") { e.prefill_side = true; continue; }
         if (a == "--exact-tail") { e.exact_tail = true; continue; }
         if (a == "--one-pass") { e.one_pass = true; continue; }
@@ -5712,6 +5791,13 @@ int main(int argc, char **argv) {
         else if (a == "--expert-places" && i + 1 < argc) e.ecap_max = atoi(argv[++i]);   // at most this many a layer (to test the replacement)
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 1; }
     }
+#ifdef M5_ROW2_RESIDENT
+    if (e.file_order || e.split_refill) die("--file-order and --split-refill require the standard MXFP4 layout");
+#endif
+    if (e.file_order && (row || !e.side_pick || !e.lock_experts || !e.map_experts))
+        die("--file-order requires --side-pick and mapped experts");
+    if (e.split_refill && (!e.prefill_side || e.spec_fixed != 1 || e.copy_min != 0 || e.time_forks))
+        die("--split-refill requires --prefill-side --spec-fixed 1 --copy-min 0 without fork profiling");
     if (e.prefill_side && (!e.exact_tail || !e.side_pick || !e.side_batch || row ||
                            e.place_check || e.share_exp || e.exp_mode || !e.card_write || prompt.size() > 1280))
         die("--prefill-side requires --exact-tail --side-pick with default batched expert kernels and at most 1280 prompt tokens");
@@ -5726,7 +5812,10 @@ int main(int argc, char **argv) {
     else if (e.lock_experts && !e.card_experts) { e.map_experts = e.card_experts = e.side_on = e.side_pick = true; }
     CK(cudaSetDeviceFlags(cudaDeviceMapHost));               // before the first call that touches the card
     e.load(argv[1], release, verify);                        // after the switches: the residual factors depend on --no-bf16
-    e.setup((int)prompt.size() + std::max(greedy, 0) + (mtp_check.empty() ? 0 : e.mtp_depth + 1) + (spec ? bVR + 2 : 0)); if (spec) warm = true; if (e.mtp_on && !no_screen) e.scr_on = true; if (e.scr_on) e.screen_make(); if (warm) e.warm_graphs();
+    e.setup((int)prompt.size() + std::max(greedy, 0) + (mtp_check.empty() ? 0 : e.mtp_depth + 1) + (spec ? bVR + 2 : 0));
+    if ((e.file_order || e.split_refill) && (!e.card_layer(true) || !e.map_experts))
+        die("requested GPU expert path unavailable");
+    if (spec) warm = true; if (e.mtp_on && !no_screen) e.scr_on = true; if (e.scr_on) e.screen_make(); if (warm) e.warm_graphs();
     if (!mtp_check.empty()) { e.mtp_check(prompt, mtp_check); e.use_write(); return 0; }
     int *rrec_d = nullptr; const unsigned long long rrec_cap = 12ull << 20;
     if (!rrec_file.empty()) { CK(cudaMalloc((void **)&rrec_d, rrec_cap * sizeof(int))); CK(cudaMemcpyToSymbol(g_rrec, &rrec_d, sizeof rrec_d)); CK(cudaMemcpyToSymbol(g_rrec_cap, &rrec_cap, sizeof rrec_cap)); }
@@ -5855,6 +5944,7 @@ int main(int argc, char **argv) {
                 1e3 * e.hsum[3] / n, 1e3 * e.hsum[0] / n, 1e3 * e.hsum[1] / n, 1e3 * e.hsum[2] / n);
         fprintf(stderr, "m5: host, ms a token: launching graphs %.2f (%.1f a token, %.1f us each)\n", 1e3 * e.hsum[4] / n, (double)e.hlaunch / n, 1e6 * e.hsum[4] / std::max(1LL, e.hlaunch));
     }
+    if (e.split_refill) fprintf(stderr, "m5: split refill sites %d\n",e.half_sites);
     if (e.prefill_side) fprintf(stderr, "m5: wide text forks %d\n", e.prefill_forks);
     if (e.nbatched) fprintf(stderr, "m5: %lld positions were read in batches\n", e.nbatched);
     fprintf(stderr, "m5: loaded in %.1f s, %d tokens in %.1f s\n", std::chrono::duration<double>(t1 - t0).count(), e.n_seen, std::chrono::duration<double>(t2 - t1).count());

@@ -46,7 +46,9 @@ new=old.replace("        k_fetchl<<<",'''        const int idx=pilot_index(B.lay
             w2_prime<<<fork_fetch_blocks,BT,0,sm>>>(dfsrc,dfdst,dfn,edev[B.layer],idx);
         else {
             if(idx>=0) w2_guard<<<1,1,0,sm>>>(idx);
-            k_fetchl<<<''').replace("dfdst, dfn);\n        if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(1);","dfdst, dfn);\n        }\n        if (time_forks) k_fork_stamp<<<1, 1, 0, sm>>>(1);")
+            k_fetchl<<<''').replace("dfdst, dfn);\n            if (time_forks)","dfdst, dfn);\n        }\n            if (time_forks)")
+if new.count("{")!=new.count("}"):
+    raise ValueError("unmatched diagnostic fork")
 new=new.replace("        expert_products(P);",'''        if(idx>=0 && P==2){
             k_exp1<<<dim3(1280,2),256,0,sm>>>(dep,zq,ehall,bf,act_quant);
             w2_patch<<<dim3(1024,20),128,0,sm>>>(idx,pilot_dev[idx],dpix,dep,(float2*)ehall);

@@ -2,53 +2,30 @@
 from pathlib import Path
 
 src=Path("engine/m5.cu").read_text(encoding="utf-8")
-a=src.index("                std::atomic<size_t> next{0};",src.index("// filled now, by a few threads"))
-b=src.index("                packed_experts = todo.size();",a)
-body=src[a:b]
-assert body.count("VirtualUnlock(")==1
-src=src[:a]+r'''
-                const char *layout = getenv("M5_PILOT_FILL");
+
+def once(a,b):
+    global src
+    if src.count(a)!=1:
+        raise ValueError(a)
+    src=src.replace(a,b)
+
+
+anchor="                // The release uses lexical IDs."
+once(anchor,'''                const char *layout = getenv("M5_PILOT_FILL");
                 if (!layout || (strcmp(layout,"stock") && strcmp(layout,"single") && strcmp(layout,"sorted")))
                     die("invalid fill mode");
-                if (todo.size()!=14848 || !map_experts) die("unsupported fill layout");
+                if (todo.size()!=14848 || !map_experts || file_order) die("unsupported fill layout");
                 const bool single = strcmp(layout,"stock")!=0;
-                if (single) {
-                    const size_t want[4] = {e1c, e1s_raw, e2c, e2s_raw};
-                    static_assert(e1c+e1s_raw+e2c+e2s_raw==eBYTES);
-                    for (const auto &t : todo) {
-                        const ERec &x = experts[layers[t.first].first + t.second];
-                        if (x.shard[0]>=shards.size()) die("invalid fill shard");
-                        const auto &s=shards[x.shard[0]];
-                        if (!s.open || x.off[0]<s.header || !m5_pack_range_valid(x.off[0],eBYTES,s.map.n))
-                            die("invalid fill span");
-                        size_t at=0;
-                        for(int k=0;k<4;++k) {
-                            if (x.shard[k]!=x.shard[0] || x.bytes[k]!=want[k] || x.off[k]!=x.off[0]+at)
-                                die("non-contiguous expert");
-                            at+=want[k];
-                        }
-                    }
-                    if (!strcmp(layout,"sorted")) {
-                        std::sort(todo.begin(),todo.end(),[&](const auto &a, const auto &b) {
-                            const ERec &x=experts[layers[a.first].first+a.second];
-                            const ERec &y=experts[layers[b.first].first+b.second];
-                            return std::make_pair(x.shard[0],x.off[0])<std::make_pair(y.shard[0],y.off[0]);
-                        });
-                    }
-                }
-''' + body.replace("                        const size_t want[4]",'''                        if (single) {
-                            const auto *p=shards[x.shard[0]].map.p+x.off[0];
-                            memcpy(elock[li]+(size_t)e*eBYTES,p,eBYTES);
-                            (void)VirtualUnlock((void*)p,eBYTES);
-                            ehave[li][e]=1;
-                            continue;
-                        }
-                        const size_t want[4]''') + r'''
-                fprintf(stderr,"pilot fill %s %zu %.6f\n",layout,todo.size(),
+'''+anchor)
+if src.count("if (file_order) {")!=2:
+    raise ValueError("unexpected file order branches")
+src=src.replace("if (file_order) {","if (single) {")
+anchor="                    std::sort(todo.begin(), todo.end(),"
+once(anchor,'                    if (!strcmp(layout,"sorted")) '+anchor.lstrip())
+anchor="                packed_experts = todo.size();"
+once(anchor,r'''                fprintf(stderr,"pilot fill %s %zu %.6f\n",layout,todo.size(),
                         std::chrono::duration<double>(std::chrono::steady_clock::now()-f0).count());
-''' +src[b:]
-assert src.count("if (single) {")==2
-
+'''+anchor)
 anchor="__global__ void k_fetchl("
 assert src.count(anchor)==1
 src=src.replace(anchor,r'''
