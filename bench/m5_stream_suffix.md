@@ -1252,3 +1252,18 @@ bytes of header/index and 16,191 padding. All records read back. Saving
 15.2772% vs 512 ROW2 payloads. The protected records use lossless mode 0
 with zlib scales instead of the earlier ROW2 budget estimate. This file
 is a diagnostic artifact, not a deployment format or a full-model ratio.
+
+### Reallocation at measured byte limits
+
+Two actual indexed layer files with lossless protected records and mode 3
+mixed weights measured 1,393,455,872 bytes (65, 140 protected) and
+1,389,615,872 bytes (67, 134 protected). Savings relative to ROW2 were
+15.032% and 15.266%. Both files were read back. Joint CUDA evaluation
+passed 28/39, KL 0.003058, worst PPL +1.827%, no first-token changes.
+This did not improve the prior 29/39 pass count.
+
+Added a separate set of eight calibration inputs (842 positions). The
+16-prompt policy swaps 21 protected experts per layer at unchanged byte
+counts. Combined normalized calibration error improved in both layers,
+while the original eight inputs alone got worse. Hold quality conclusions
+until the independently scored development panel completes.

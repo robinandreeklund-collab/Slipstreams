@@ -9,7 +9,7 @@ from mistral_common.tokens.tokenizers.tekken import Tekkenizer
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite",choices=["fare","dispatch","transfer","breadth","confirm","calwide"],default="fare")
+    parser.add_argument("--suite",choices=["fare","dispatch","transfer","breadth","confirm","calwide","calplus"],default="fare")
     suite = parser.parse_args().suite
     folder = Path(__file__).resolve().parent
     lab = folder.parent/".stream-lab"
@@ -35,7 +35,7 @@ def main():
         print(key, len(ids))
     if len(set(digests.values())) != 8:
         raise ValueError("coverage")
-    if suite in ("breadth","confirm","calwide"):
+    if suite in ("breadth","confirm","calwide","calplus"):
         excluded = {plan["calibration_ids_sha256"],*plan["additional_calibration_sha256"]}
         for prior in ("fare","dispatch","transfer"):
             excluded.update(json.loads((folder/f"m5_stream_{prior}_ids.json").read_bytes()).values())

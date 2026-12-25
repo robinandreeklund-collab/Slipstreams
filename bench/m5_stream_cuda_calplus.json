@@ -1,0 +1,137 @@
+{
+  "device": "NVIDIA GeForce RTX 5090",
+  "cases": {
+    "calplus_en": {
+      "input_sha256": "56dfffee49c5e243540cff930ae59b7eb956ce1884c82527a2c5e2bc541bc4be",
+      "positions": 100,
+      "cache": {
+        "65": {
+          "x": "513c36cd48b1966a04bfecd6c0fdfe18a808a21e1aa6686d750e9a8095c3f0f6",
+          "routes": "fc10f8bebc69f5156912fe6286f841abf3fbb94a2953ac49e3c013705a0acaa6",
+          "weights": "4e9855a3c4bd8341abe132f51e16078918b1434c825ff81c2eb5d436150fc89c"
+        },
+        "67": {
+          "x": "0c024acdd90584954c849e5783471bf289bc1b07f48db156c1f38f7ae2e568d8",
+          "routes": "a72f937a8335c3b27ba4ecc3b0c7d997503028b89cc833d170acbded0da3549f",
+          "weights": "1809b4e8e0c6f6c144d2856179d31563f925d9b60d4ecf837b42324c0647f9bf"
+        }
+      }
+    },
+    "calplus_sv": {
+      "input_sha256": "510e280bf2c45902cb6318a8f350168ce945dee6537b5a942439b0dc3633e07c",
+      "positions": 132,
+      "cache": {
+        "65": {
+          "x": "22bdb9c34816b830380b1879d6c9ae8ba72f4b8cdc026a7ea0653c0b671d7fed",
+          "routes": "84aa52cd5e0ef83ce30af2cd194c89676d7a96d5aa0ade6791765090855a67b8",
+          "weights": "36d6628d7b38d46849cdbf898ee7cc50060968b1560ce789923e43969b9696cc"
+        },
+        "67": {
+          "x": "d1d6cbe0b0aca67e6f0f2c739b846918795f61a278a99ecc7a3c0fc536800fc2",
+          "routes": "af61018dd6537637a58525da4e4762b9ad1553178ceb3cf070be182685bd20ba",
+          "weights": "b6b4148cee50afcf9afd331f919813c3dbb428f4b969439b208e917a2463994e"
+        }
+      }
+    },
+    "calplus_de": {
+      "input_sha256": "6e88c698cf839333e0e028482ea710eb02bc86ada0ce5de6b6a65419c25e63e9",
+      "positions": 99,
+      "cache": {
+        "65": {
+          "x": "91e29251efececc85d3616f7598a0c441936860d65d16ba0aa2af8de660c6b0d",
+          "routes": "145b9fbe955fae2abcc6885886075d2492761ce52edf2ff9c1d06ed6c2042dfb",
+          "weights": "8ae10177b609804bd56abcc3d1594d73373439631e70def5352ab343ce3b0fe0"
+        },
+        "67": {
+          "x": "5c69d5c56236a00ff60a7c0ab89ebe495245be58cdedcbf54796a5a8390f8931",
+          "routes": "816a1532568b8dc75efc2ca401cab9a186f83cabf55b7193eaa681ae3d97fb68",
+          "weights": "87c06b08b9ddaaa5548289b7ac8960d6674de9d749b99da84ab3c3c4f62c7730"
+        }
+      }
+    },
+    "calplus_fr": {
+      "input_sha256": "829b91536ba936f7560fbdfe6256e1897f50871a0fa86e4c5e2d8cde9a713ee1",
+      "positions": 98,
+      "cache": {
+        "65": {
+          "x": "a6b601b8c2affeed9d188ada3050524cf909982f6898ae93c1b6d0619f0422e0",
+          "routes": "270d875c0291954c77260206789bd9b804f5eac89e0f726a643bf27c25332d4a",
+          "weights": "9d4665bf5911dffd5d9b6170dd3fbbebe5c7b100996912eb776b012e663d6d5f"
+        },
+        "67": {
+          "x": "1b8cf010d695404cfdd8f9462ebbd7ef60c2968c82250b8b140d6f7d808fb9c7",
+          "routes": "1687b09e5a87e64d8b46d1b8a8a9a6a7b9e7effbf300a0de1a347c8acb533f7b",
+          "weights": "53cf93d3db16252457f270011a9663224c6a80c65d9caf32c29ab9610907aa54"
+        }
+      }
+    },
+    "calplus_es": {
+      "input_sha256": "16fe71fe8a8b08c1fdef274fd6ef5470f9813daae613a053bb292bbf5945ddfe",
+      "positions": 94,
+      "cache": {
+        "65": {
+          "x": "1f749e2f7553245cb699630558abea5662b461447f326f1efede84b874442cdf",
+          "routes": "abe4e2b53161065a4a698438aa5374755ee0b98271f87bacf31d19a2af9c8f9e",
+          "weights": "f7ef7c04eebc1755ec15ec5c7f441623dae13066f253e42c71ba6f9a8ca5ff82"
+        },
+        "67": {
+          "x": "8a59b02b911f67486a8644d144bd72ea5afa59eb92b4a57778935a36ca94509f",
+          "routes": "4a4be990601fbfac952a85bd56806d57b8a0679cc3ba0e6df8cfb92851e51acf",
+          "weights": "66a591be6c0041ed93788ee587ef78b32ab171b7f684b5edd4ab6d5e8996d2e3"
+        }
+      }
+    },
+    "calplus_zh": {
+      "input_sha256": "3836a0a15251fb46c611d27a0f40611de2a2a96546afbd9f1993c19cc9f2b3e5",
+      "positions": 98,
+      "cache": {
+        "65": {
+          "x": "14e5fda71f96fa07c4f9855a2ab7e1a5e5c6a1311d882538db45c790ac2fb438",
+          "routes": "159fffbbce294a486dabe09f567c136b52f78fb95d660c8e567a9f377f4bc792",
+          "weights": "984432293cb123e1339725334d5f973d63de86f22abae1e4ddd30b52c616cfce"
+        },
+        "67": {
+          "x": "84e453d44ee8c6b5bdf011e21d4e70d232abb5ad63e9edbcb302323f1fb56f8a",
+          "routes": "e1f20c32597e1de2df262b7ad325d3f6880452c73bc115d9c526b8a4649c9623",
+          "weights": "680158de71ee74637ce343d3780c1f6f86e1f2c02e4a308d0d23d72645699011"
+        }
+      }
+    },
+    "calplus_ja": {
+      "input_sha256": "bc64f4901644a6269040546c45e0c352c59aa782a2eb071b7e2ac99671b6e046",
+      "positions": 111,
+      "cache": {
+        "65": {
+          "x": "9591bfbcfccc4c9dc66fcd8550adef0137988e9d5e06abda2c995ecf68c2e41c",
+          "routes": "6395764e818a49a565ec1c2724865c043f56c922333788b8953a38f095388a0d",
+          "weights": "8c735407984f2c46ac9e320972f42e24e5aded252d1aa3b3529f6db7ef191f0a"
+        },
+        "67": {
+          "x": "5fcd753e2dcec111fbbd4197bf2c653537a7908c2a08795d020464d1f2080946",
+          "routes": "8d6e215e8c63b8062179c144c23ec3e536c6047ffc5588596801e1417f57d08a",
+          "weights": "616623324c8508cad72abc7b3c494346c852464f2d7e7b6ce82e81889dc59aeb"
+        }
+      }
+    },
+    "calplus_ar": {
+      "input_sha256": "dd09924d1b5e6ac72d3011166c9430ad915210dfd4f7077c40b3a9f9f5769cba",
+      "positions": 110,
+      "cache": {
+        "65": {
+          "x": "39cfa639a1db265010f1b6f84a1db01cbc4947a1deaa94054d97140618d7cb5a",
+          "routes": "27d05a12b1c82b590f4a969fe5e7deb96a13efbe05964f545ac9ab3c5599037b",
+          "weights": "d23259d72ba30def7e69173c465e7bd991a92d55cc8dd8bbe67ca5cdfb6e048f"
+        },
+        "67": {
+          "x": "e0bea4aa2eacb33cab8a28b849955386ee7104a4372fd619bc9dc2352fad5da3",
+          "routes": "46ec2df42c84f18b2447e2e5466150ddbc92d3efa0a050872b91898b59611bf1",
+          "weights": "268633ad99906b49e915e173b9c8c38303f86dd6d8d426a11056624f986d7c2e"
+        }
+      }
+    }
+  },
+  "active": {
+    "65": 386,
+    "67": 375
+  }
+}

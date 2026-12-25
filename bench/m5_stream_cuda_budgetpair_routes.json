@@ -1,0 +1,64 @@
+{
+  "task": "routes",
+  "input_sha256": "41f01c2b5e6197b62fb650ec8066df50970be825686612904ad493d39edeadf3",
+  "positions": 247,
+  "device": "NVIDIA GeForce RTX 5090",
+  "prefix_hit": true,
+  "records65": "58e03bc4f4b2c112376d5c3f1ef08aec9083fa21dedd801bcbf30e35a7ea0655",
+  "records67": "f8f8bd6ccbbd8a171f5593f9cee4e379443bd7356f7fb117aa00589c134fb951",
+  "calls65": 1797,
+  "calls67": 1707,
+  "calls67_after65": 1708,
+  "switched": 102,
+  "replaced": 116,
+  "overlap_histogram": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    2,
+    10,
+    90,
+    145
+  ],
+  "results": {
+    "only67": {
+      "kl": 0.0003328108653830041,
+      "ppl_pct": 0.013615404739339906,
+      "first_equal": true,
+      "changed": 2,
+      "reference_nll": 0.7318176961217369,
+      "mixed_nll": 0.7319538409010091,
+      "passed": true,
+      "switched_kl_sum": 0.020468998047875386,
+      "stable_kl_sum": 0.06173528570172666
+    },
+    "only65": {
+      "kl": 0.00054995712918584,
+      "ppl_pct": -0.13652123344473405,
+      "first_equal": true,
+      "changed": 2,
+      "reference_nll": 0.7318176961217369,
+      "mixed_nll": 0.730451551035898,
+      "passed": true,
+      "switched_kl_sum": 0.04919057064600006,
+      "stable_kl_sum": 0.08664884026290234
+    },
+    "both": {
+      "kl": 0.0007018360928631278,
+      "ppl_pct": -0.03290500257254465,
+      "first_equal": true,
+      "changed": 3,
+      "reference_nll": 0.7318176961217369,
+      "mixed_nll": 0.7314885919471729,
+      "passed": true,
+      "switched_kl_sum": 0.05671945042366488,
+      "stable_kl_sum": 0.1166340645135277
+    }
+  },
+  "keep65": 140,
+  "bytes65": 1393455872
+}

@@ -24,20 +24,29 @@ def align(n):
     return (n+63)//64*64
 
 
-def run():
-    mode = "cold"
-    plan = gpu.load("cuda_coldpack")
-    summary = report(mode)
-    if summary["pending"]:
-        raise ValueError("incomplete allocation")
-    store = candidate(67)
+def run(layer=67,budget=False):
+    variant = "cold"
+    if budget:
+        from report_m5_cuda_pairpanel import allocation,report as paired
+        if paired(True)["pending"]:
+            raise ValueError("incomplete paired diagnostics")
+        identity,active,expected_size = allocation(layer==65)
+        pack = gpu.load("cuda_pack65" if layer==65 else "cuda_momentpack")
+        records = {e:r for e,r in pack["experts"].items() if int(e) in active}
+        plan = dict(keep=sorted(set(range(512))-active),narrow=[],records=records,manifest_sha256=identity)
+        variant = "budget"
+    else:
+        plan = gpu.load("cuda_coldpack")
+        if layer!=67 or report("cold")["pending"]:
+            raise ValueError("incomplete allocation")
+    store = candidate(layer)
     store.records = plan["records"]
     compact = Narrow()
     expand = Expand(store)
     layout = []
     c = gpu.codec
     folder = gpu.LAB
-    file = folder/"layer67-cold-v1.msl"
+    file = folder/f"layer{layer}-{variant}-v1.msl"
     if shutil.disk_usage(folder).free<10*2**30:
         raise SystemExit(75)
 
@@ -45,7 +54,7 @@ def run():
         if e in plan["keep"]:
             frame = expand.frame(store.mixed_prefix,e,False)
             n = c.N//32
-            return c.record(67,e,0,zlib.compress(frame[:n]),frame[n:]),0
+            return c.record(layer,e,0,zlib.compress(frame[:n]),frame[n:]),0
         if e in plan["narrow"]:
             blob = (folder/"layer67-cold-v1"/f"{e:03d}.msp1").read_bytes()
             if hashlib.sha256(blob).hexdigest()!=store.records[str(e)]["sha256"]:
@@ -66,7 +75,7 @@ def run():
                 f.write(bytes(align(len(blob))-len(blob)))
             index = b"".join(layout)
             f.seek(0)
-            f.write(HEADER.pack(b"MSLAB001",67,512,ENTRY.size,64,hashlib.sha256(index).digest()))
+            f.write(HEADER.pack(b"MSLAB001",layer,512,ENTRY.size,64,hashlib.sha256(index).digest()))
             f.write(index)
         temp.rename(file)
     totals = {0:0,3:0,4:0}
@@ -75,7 +84,7 @@ def run():
     with file.open("rb") as f:
         header = f.read(HEADER.size)
         index = f.read(512*ENTRY.size)
-        if HEADER.unpack(header)!=(b"MSLAB001",67,512,ENTRY.size,64,hashlib.sha256(index).digest()):
+        if HEADER.unpack(header)!=(b"MSLAB001",layer,512,ENTRY.size,64,hashlib.sha256(index).digest()):
             raise ValueError("bad layer header")
         digest.update(header+index)
         for e,(pos,size,kind) in enumerate(ENTRY.iter_unpack(index)):
@@ -111,7 +120,9 @@ def run():
     size = file.stat().st_size
     if offset!=size:
         raise ValueError("container length")
-    return dict(layer=67,records=512,bytes=size,header_index=START,payload=totals,
+    if budget and expected_size!=size:
+        raise ValueError("indexed size mismatch")
+    return dict(layer=layer,records=512,bytes=size,header_index=START,payload=totals,
                 padding=size-START-sum(totals.values()),sha256=digest.hexdigest(),
                 plan=plan["manifest_sha256"],device=torch.cuda.get_device_name(),
                 saved_pct=100*(1-size/(512*c.ROW2)),passed_budget=size<=.85*512*c.ROW2)
@@ -124,8 +135,10 @@ if __name__=="__main__":
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
-        result = run()
+        budget = sys.argv[2:]==["budget"]
+        result = [run(65,True),run(67,True)] if budget else run()
+    tag = "budgetfiles" if budget else "container"
     print(result,flush=True)
-    with Path("bench/m5_stream_cuda_container.json").open("x") as f:
+    with Path(f"bench/m5_stream_cuda_{tag}.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")

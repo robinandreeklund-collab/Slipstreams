@@ -22,17 +22,39 @@ def manifest(early):
     return identity,set(map(int,active))
 
 
-def report():
+def allocation(early):
+    pack = load("cuda_pack65" if early else "cuda_momentpack")
+    plan = load("cuda_protect65" if early else "cuda_momentprotect")
+    rank = sorted(range(512),key=lambda e:-plan["scores"][e])
+    keep = rank[:140 if early else 134]
+    records = {e:r for e,r in pack["experts"].items() if int(e) not in keep}
+    size = 8256+sum((r["bytes"]+63)//64*64 for r in pack["experts"].values())+622080*len(keep)
+    identity = hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
+    if (size>.85*pack["row2_bytes"] or not plan["passed"]
+            or pack["calibration_sha256"]!=plan["calibration_sha256"]
+            or (early and size+622080<=.85*pack["row2_bytes"])
+            or (not early and identity!=plan["records_sha256"])):
+        raise ValueError("budget identity")
+    return identity,set(map(int,records)),size
+
+
+def report(budget=False):
     left,_ = manifest(True)
     right,active = manifest(False)
+    tag = "budgetpair" if budget else "pairpanel"
+    if budget:
+        left,_,size = allocation(True)
+        right,active,_ = allocation(False)
     cases = {}
     groups = {name:{} for name in ("only65","only67","both")}
     for key in KEYS:
-        path = Path(f"bench/m5_stream_cuda_pairpanel_{key}.json")
+        path = Path(f"bench/m5_stream_cuda_{tag}_{key}.json")
         if not path.exists():
             continue
         row = cases[key] = json.loads(path.read_bytes())
-        old = load("cuda_momentpanel_"+key)
+        old = load(("cuda_rerankpanel_" if budget else "cuda_momentpanel_")+key)
+        if budget and (row["bytes65"]!=size or row["keep65"]!=140 or not row["prefix_hit"]):
+            raise ValueError("budget drift")
         audit(key,old,right,active)
         n = old["positions"]
         h = row["overlap_histogram"]
@@ -74,12 +96,14 @@ def report():
 if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--save",action="store_true")
+    parser.add_argument("--budget",action="store_true")
     args = parser.parse_args()
-    result = report()
+    result = report(args.budget)
     print(json.dumps(result,indent=2))
     if args.save:
         if result["pending"]:
             parser.error("incomplete")
-        with Path("bench/m5_stream_cuda_pair_summary.json").open("x") as f:
+        tag = "budgetpair" if args.budget else "pair"
+        with Path(f"bench/m5_stream_cuda_{tag}_summary.json").open("x") as f:
             json.dump(result,f,indent=2,allow_nan=False)
             f.write("\n")

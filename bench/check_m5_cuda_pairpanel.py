@@ -76,9 +76,9 @@ def exposure(store,route):
     return int(mask.sum())
 
 
-def run(key,early,late):
+def run(key,early,late,control='momentpanel'):
     gpu.check()
-    old = gpu.load("cuda_momentpanel_"+key)
+    old = gpu.load("cuda_"+control+"_"+key)
     gpu.store = early
     ids,sha = gpu.fixture(key)
     if sha!=old["input_sha256"] or digest(late.records)!=old["manifest_sha256"]:

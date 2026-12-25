@@ -1,0 +1,36 @@
+[
+  {
+    "layer": 65,
+    "records": 512,
+    "bytes": 1393455872,
+    "header_index": 8256,
+    "payload": {
+      "0": 444288888,
+      "3": 949142475,
+      "4": 0
+    },
+    "padding": 16253,
+    "sha256": "749e418b1799280755e493f3edabaa9f4ff817c695c57f0859c14828d9579e7d",
+    "plan": "58e03bc4f4b2c112376d5c3f1ef08aec9083fa21dedd801bcbf30e35a7ea0655",
+    "device": "NVIDIA GeForce RTX 5090",
+    "saved_pct": 15.031772623281647,
+    "passed_budget": true
+  },
+  {
+    "layer": 67,
+    "records": 512,
+    "bytes": 1389615872,
+    "header_index": 8256,
+    "payload": {
+      "0": 425228078,
+      "3": 964363347,
+      "4": 0
+    },
+    "padding": 16191,
+    "sha256": "33544f85603f771b91311db864f9cdd2b13fdf60d617992eb9a85b7925ad1688",
+    "plan": "f8f8bd6ccbbd8a171f5593f9cee4e379443bd7356f7fb117aa00589c134fb951",
+    "device": "NVIDIA GeForce RTX 5090",
+    "saved_pct": 15.265922839074486,
+    "passed_budget": true
+  }
+]
