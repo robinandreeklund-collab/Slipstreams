@@ -21,8 +21,18 @@ BUDGETS = {"balanced16": (78, "7.6", 16384), "fixedtime": (206, "20", 29000), "f
            "fork16": (84, "8.2", 16384), "forkfull": (206, "20", 29000)}
 
 
-def guarded_cli(cmd,environ,log,owner,mode,limit,telemetry=None):
+def guarded_cli(cmd,environ,log,owner,mode,limit,telemetry=None,*,commit_gib=None):
     import tempfile
+    def commit_guard(minimum):
+        import ctypes
+        mem=(ctypes.c_ulonglong*8)()
+        mem[0]=ctypes.sizeof(mem)
+        # MEMORYSTATUSEX.ullAvailPageFile: remaining process/system commit.
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[4]<minimum*2**30:
+            print("commit guard",mem[4]//2**20,"MiB remaining",flush=True)
+            raise SystemExit(75)
+    if commit_gib is not None:
+        commit_guard(commit_gib)
     peak = guard(owner,True)
     if mode=="balanced16" and (peak>=2100 or limit!=16384):
         raise SystemExit(75)
@@ -33,6 +43,8 @@ def guarded_cli(cmd,environ,log,owner,mode,limit,telemetry=None):
         start = time.monotonic()
         try:
             while proc.poll() is None:
+                if commit_gib is not None:
+                    commit_guard(6)
                 fields="memory.used"
                 if telemetry is not None:
                     fields+=",clocks.sm,clocks.mem,temperature.gpu,power.draw,utilization.gpu,pcie.link.gen.current,pcie.link.width.current"

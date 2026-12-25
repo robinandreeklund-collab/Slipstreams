@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False):
     n=item["length"]
     inp=LAB/f"sparseprobe-{n}.txt"
     ids=list(map(int,inp.read_text().split(",")))
@@ -27,16 +27,17 @@ def capture(owner,item,width,trace):
         raise SystemExit(75)
     log=DIR/f"sparseprobe-{time.time_ns()}.log"
     route=log.with_suffix(".bin")
-    cmd=[str(EXE),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
+    places,gb,mode,limit=(65,"6.4","fixed16",16384) if compact else (206,"20","residentfull",29000)
+    cmd=[str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
          "--ids","@"+str(inp),"--greedy","64","--stop-end","--mtp","--spec","--side-pick",
-         "--spec-fixed","1","--copy-min","0","--expert-places","206","--expert-cache-gb","20",
+         "--spec-fixed","1","--copy-min","0","--expert-places",str(places),"--expert-cache-gb",gb,
          "--batch-max","512","--file-read"]
     if trace:
         cmd+=["--route-record",str(route)]
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     env["M5_PROBE_WIDTH"]=str(width)
     samples=[]
-    peak,out,rc=guarded_cli(cmd,env,log,owner,"residentfull",29000,telemetry=samples)
+    peak,out,rc=guarded_cli(cmd,env,log,owner,mode,limit,telemetry=samples,commit_gib=72 if compact else 90)
     s=log.read_text(errors="replace")
     emitted=re.findall(rb"greedy: ([0-9,]+)",out)
     counts=re.findall(r"experts, by the card: (\d+) chosen, (\d+) brought",s)
@@ -47,12 +48,12 @@ def capture(owner,item,width,trace):
     if (rc or len(emitted)!=1 or len(counts)!=1 or len(timings)!=1 or len(widths)!=1
             or list(map(int,widths[0].split()))!=expected or route.exists()!=trace or "FULL:" in s
             or "file-read experts 14848" not in s or "29 of 29 the same bytes" not in s
-            or "the card chooses, places and fetches the experts itself (5974 places)" not in s):
+            or f"the card chooses, places and fetches the experts itself ({places*29} places)" not in s):
         raise ValueError(f"unverified GPU path {log}")
     length,prefill,cold,printed,decode=timings[0]
     if int(length)!=n or int(printed)!=emitted[0].count(b",") or not 0<int(printed)<64:
         raise ValueError(f"unexpected length {log}")
-    row=dict(**item,width=width,log=log.name,peak_mib=peak,generated=int(printed)+1,
+    row=dict(**item,slots=places*29,width=width,log=log.name,peak_mib=peak,generated=int(printed)+1,
              output_sha256=hashlib.sha256(emitted[0]).hexdigest(),choices=int(counts[0][0]),
              misses=int(counts[0][1]),prefill_s=float(prefill),cold_s=float(cold),decode_s=float(decode))
     if trace:

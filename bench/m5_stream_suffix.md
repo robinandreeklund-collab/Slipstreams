@@ -2585,3 +2585,17 @@ At 2305 tokens 8.954 -> 7.703 s (median paired -12.43%, 4/4).
 Corresponding aggregate rates 297.34 -> 308.56 and 257.44 -> 299.23
 tokens/s. Full process startup was noisy (first token only 2/4 faster
 for each length). Misses rose 0.07% and 0.10%. Peak 27308 MiB.
+
+### Sparse attention scratch separated from verifier capacity
+
+The isolated sparsewide build provisions 32 attention rows only,
+leaving verifier and state snapshots unchanged. At 2112 input tokens
+all five widths (scalar, 4, 8, 16, 32) matched the scalar baseline's
+611880 ordered choices and 64-token output. The 2305 control launch
+was interrupted by nvidia-smi exit 0xC000012D. The guarded launcher
+stopped the child and saved no timing or audit for the failed arm.
+Do not infer a complete full-budget result. Added Windows commit
+checks before and during sparse CLI launches, in addition to the
+physical RAM and GPU guards. Require 90 GiB commit headroom for full
+or 72 GiB for compact and stop below 6 GiB while running. Evaluate
+the smaller budget separately at 1885 slots with fresh controls.
