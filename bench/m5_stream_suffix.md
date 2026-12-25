@@ -2438,3 +2438,13 @@ each, with 794 generated tokens per budget including end markers.
 All scored answers passed, covering code, tool use, Swedish and the
 eight-language transfer panel. Peak 27190 / 14156 MiB. Verify with
 bench/report_m5_cuda_combined.py full --file-read --eos and compact.
+
+### Reader byte gate
+
+The readbytes build injects only the CUDA byte comparison into the
+staged reader (43 inserted lines). It compares every pinned record
+against the four original mapped tensor spans. Exactly 49,627,004,928
+bytes matched for each budget, peak 27202 and 14168 MiB. The output
+hash and miss counts also matched the uninstrumented reader. Exclude
+these diagnostic launches from timing. Extracting the shared audit
+helper reproduced the previous I/O diagnostic source byte for byte.

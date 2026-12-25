@@ -48,12 +48,12 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
     if pre_side:
         cmd.append("--prefill-side")
     if split:
-        if exe not in (LAB/"m5_halfaudit.exe", LAB/"m5_combined.exe", LAB/"m5_splitread.exe", LAB/"m5_fileread.exe") or not pre_side or not enabled:
+        if exe not in (LAB/"m5_halfaudit.exe", LAB/"m5_combined.exe", LAB/"m5_splitread.exe", LAB/"m5_fileread.exe", LAB/"m5_readbytes.exe") or not pre_side or not enabled:
             raise ValueError("unexpected split configuration")
         cmd.append("--split-refill")
         if exe==LAB/"m5_combined.exe":
             cmd.append("--file-order")
-        elif exe==LAB/"m5_fileread.exe":
+        elif exe in (LAB/"m5_fileread.exe", LAB/"m5_readbytes.exe"):
             cmd.append("--file-read")
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     if fill is not None:
@@ -63,13 +63,17 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
         if fill not in loaders.get(exe,()) or not timing or not pre_side:
             raise ValueError("unexpected file I/O experiment")
         env["M5_PILOT_FILL"]=fill
-        if verify_fill:
-            env["M5_VERIFY_FILL"]="1"
+    if exe==LAB/"m5_readbytes.exe" and not (verify_fill and split and timing):
+        raise ValueError("unverified reader byte mode")
+    if verify_fill:
+        if fill is None and exe!=LAB/"m5_readbytes.exe":
+            raise ValueError("unexpected fill audit")
+        env["M5_VERIFY_FILL"]="1"
     mode = "fixed16" if timing=="compact" else ("residentfull" if full else "resident16")
     samples = [] if timing else None
     peak,out,rc = guarded_cli(cmd,env,log,owner,mode,29000 if mode=="residentfull" else 16384,telemetry=samples)
     status = log.read_text(errors="replace")
-    if exe==LAB/"m5_fileread.exe":
+    if exe in (LAB/"m5_fileread.exe", LAB/"m5_readbytes.exe"):
         for kind in ("read","order"):
             if re.findall(rf"m5: file-{kind} experts (\d+)",status)!= (["14848"] if split else []):
                 raise ValueError(f"unverified reader {log}")
@@ -77,7 +81,7 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
         loaded=re.findall(r"m5: file-order experts (\d+)",status)
         if loaded!=(["14848"] if split else []):
             raise ValueError(f"unverified load order {log}")
-    if exe in (LAB/"m5_halfaudit.exe", LAB/"m5_combined.exe", LAB/"m5_splitread.exe", LAB/"m5_fileread.exe"):
+    if exe in (LAB/"m5_halfaudit.exe", LAB/"m5_combined.exe", LAB/"m5_splitread.exe", LAB/"m5_fileread.exe", LAB/"m5_readbytes.exe"):
         sites=re.findall(r"m5: split refill sites (\d+)",status)
         if ((split and (len(sites)!=1 or int(sites[0])<28)) or (not split and sites)
                 or "the card chooses, places and fetches the experts itself" not in status
