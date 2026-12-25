@@ -1996,3 +1996,19 @@ pairs +2.55% / -0.02%. TTFT moved 36 ms despite dense prefill on both
 arms. Treat the effect as inconclusive. The 16 GiB start was deferred
 by guard. Next, measure actual group demand in all layers on unchanged
 weights before choosing where to apply the optimization.
+
+### Demand during real generation in all 28 trunk layers
+Full-cache dense probe matches all 16 output hashes plus visits and
+misses from prior CUDA fork profiles for every layer. For 26/27, also
+reproduces physical partial load and repair counts per request. The
+bitmap records newly requested 1536-byte W2 groups, including overlap
+of the two positions and revisits. Restoring whole W2 payloads would
+increase net bytes at 27 of 28 layers, including +11.8% and +6.3%
+for 26/27. The earlier exposed estimates for those two layers sum
+to only 138.6 ms per panel, comparable to the 131 ms repair bill.
+Do not infer a 1.45% decode gain from these two layers alone.
+Prior exposure times measured byte reduction during decode ranks
+layers 2 and 4 highest. With missing-group-only repairs, estimated
+net payload drops 6.63% / 7.17% there. This is a byte model and
+selection heuristic. The timing trial is exploratory on the same
+panel. No timing data taken from instrumented mask kernels.
