@@ -1,0 +1,78 @@
+{
+  "full_base": {
+    "totals": {
+      "layers": 67592,
+      "fetch": 8292821632,
+      "late": 2796343040,
+      "exposed": 2768124256,
+      "bad": 0,
+      "serial_layers": 0,
+      "serial_fetch": 0,
+      "shared": 3954177344,
+      "overlap": 1772467296,
+      "tail": 904584800,
+      "routed_last": 24420,
+      "side_misses": 121952
+    },
+    "decode_tokens": 4080,
+    "exposed_ms_per_token": 0.6784618274509804,
+    "overlap_fraction": 0.21373512836215794
+  },
+  "full_combo": {
+    "totals": {
+      "layers": 67592,
+      "fetch": 7820731168,
+      "late": 2855065216,
+      "exposed": 2853528672,
+      "bad": 0,
+      "serial_layers": 0,
+      "serial_fetch": 0,
+      "shared": 3707666368,
+      "overlap": 1650203232,
+      "tail": 907038560,
+      "routed_last": 22839,
+      "side_misses": 118187
+    },
+    "decode_tokens": 4080,
+    "exposed_ms_per_token": 0.6993942823529412,
+    "overlap_fraction": 0.21100370240983585
+  },
+  "16_combo": {
+    "totals": {
+      "layers": 67592,
+      "fetch": 22276523584,
+      "late": 12845054560,
+      "exposed": 12842326880,
+      "bad": 0,
+      "serial_layers": 0,
+      "serial_fetch": 0,
+      "shared": 5315804608,
+      "overlap": 4409336032,
+      "tail": 272913792,
+      "routed_last": 52167,
+      "side_misses": 347514
+    },
+    "decode_tokens": 4080,
+    "exposed_ms_per_token": 3.1476291372549023,
+    "overlap_fraction": 0.19793645159099166
+  },
+  "16_base": {
+    "totals": {
+      "layers": 67592,
+      "fetch": 22536235072,
+      "late": 12736787968,
+      "exposed": 12733456608,
+      "bad": 0,
+      "serial_layers": 0,
+      "serial_fetch": 0,
+      "shared": 5347651072,
+      "overlap": 4391929824,
+      "tail": 267118880,
+      "routed_last": 52585,
+      "side_misses": 351968
+    },
+    "decode_tokens": 4080,
+    "exposed_ms_per_token": 3.120945247058824,
+    "overlap_fraction": 0.194883032146604
+  }
+}

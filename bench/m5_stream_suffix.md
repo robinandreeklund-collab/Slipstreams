@@ -1764,3 +1764,15 @@ prompt 50.21 / 49.06 / 50.04. Fixed beat auto on 13/16 tasks. Auto
 varied 96.50 to 100.46, fixed 101.07 to 101.04. No-copy had fewer
 decode misses than fixed (678726 vs 724016). Peak observed 15726 MiB.
 These are document workloads, insufficient to set a universal policy.
+
+### Fork profiling, fixed-window document requests
+
+Per-request GPU timestamps, matching uninstrumented outputs, windows
+and misses on all 64 calls. Each group covers 4080 decoded tokens
+and 67592 trunk visits. At 5974 slots, side misses 121952 -> 118187,
+estimated exposed fetch 0.678 -> 0.699 ms/token. At 2436 slots,
+351968 -> 347514, 3.121 -> 3.148 ms/token. Shared-expert intersection
+is about 20-21% of fetch time. Exposure is an upper estimate with
+other durations held fixed. Instrumentation affects scheduling.
+Fewer misses did not translate to less exposed fetch. Sweep the
+side-stream grid while keeping placement and draft decisions fixed.

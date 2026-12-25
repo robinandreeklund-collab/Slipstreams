@@ -15,14 +15,16 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     mem[0] = ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
         raise SystemExit(75)
-    fixed_doc = arm in ("fixdocbase","fixdoccombo")
+    profile_doc = arm in ("forkdocbase","forkdoccombo")
+    latepub = arm=="latepub"
+    fixed_doc = latepub or profile_doc or arm in ("fixdocbase","fixdoccombo")
     exe = LAB/f"m5_resident_{arm}.exe"
     if policy is not None or arm=="policy":
         if arm!="policy" or policy not in ("auto","nocopy","fixed") or not (second and onepass and keep):
             raise ValueError("invalid policy experiment")
         arm = "doccombo"
     if fixed_doc:
-        arm = arm.removeprefix("fix")
+        arm = "doccombo" if latepub else arm.removeprefix("fork" if profile_doc else "fix")
     slots,gb,mode,limit = (84,"8.2","resident16",16384) if small else (206,"20","residentfull",29000)
     functional = judge is not None
     scored_adaptive = arm in ("eosbase","eoscombo")
@@ -51,6 +53,8 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
             raise ValueError("unexpected record target")
         cmd.extend(["--route-record",str(record)])
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
+    if profile_doc:
+        env["M5_TIME_FORKS"]="1"
     if blocks not in (64,128):
         raise ValueError(blocks)
     env["M5_FORK_FETCH_BLOCKS"] = str(blocks)
@@ -136,7 +140,8 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         scores = judge(keys,[list(map(int,x.split(b","))) for x in ids])
         for r,score in zip(rows,scores,strict=True):
             r.update(score)
-    return dict(arm=policy or ("fix"+arm if fixed_doc else arm),blocks=blocks,slots=slots*29,peak_mib=peak,log=log.name,rows=rows,
+    label = "latepub" if latepub else ("fork" if profile_doc else "fix")+arm if fixed_doc else arm
+    return dict(arm=policy or label,blocks=blocks,slots=slots*29,peak_mib=peak,log=log.name,rows=rows,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest())
 
 
