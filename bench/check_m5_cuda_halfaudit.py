@@ -7,22 +7,24 @@ import time
 from check_m5_cuda_exacttail import CASES,LAB,capture,verify
 
 
-def run(owner):
-    exe=LAB/"m5_halfaudit.exe"
+def run(owner, combined=False):
+    tag="combined" if combined else "halfaudit"
+    exe=LAB/f"m5_{tag}.exe"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     prior=json.loads(Path("bench/m5_stream_cuda_prefaudit.json").read_bytes())["rows"]
     ref={r["task"]:r for r in prior if r["side"]}
     rows=[]
     for i in CASES:
         for split in (False,True):
-            path=Path(f"bench/m5_stream_cuda_halfaudit_{i}_{int(split)}.json")
+            side=split or not combined
+            path=Path(f"bench/m5_stream_cuda_{tag}_{i}_{int(split)}.json")
             if path.exists():
                 row=json.loads(path.read_bytes())
             else:
-                row=capture(owner,i,True,exe=exe,pre_side=True,split=split)
-                row.update(binary=binary,side=True,split=split)
+                row=capture(owner,i,True,exe=exe,pre_side=side,split=split)
+                row.update(binary=binary,side=side,split=split)
             old=ref[row["task"]]
-            if not row["side"] or row["split"]!=split or row["binary"]!=binary or any(row[k]!=old[k] for k in
+            if row["side"]!=side or row["split"]!=split or row["binary"]!=binary or any(row[k]!=old[k] for k in
                     ("digest","misses","choices","entries","output_sha256","prompt")):
                 raise ValueError("unmatched routing")
             if split and row["misses"]!=rows[-1]["misses"]:
@@ -37,7 +39,7 @@ def run(owner):
     verify(owner,rows)
     if binary!=hashlib.sha256(exe.read_bytes()).hexdigest():
         raise ValueError("binary drift")
-    with Path("bench/m5_stream_cuda_halfaudit.json").open("x") as f:
+    with Path(f"bench/m5_stream_cuda_{tag}.json").open("x") as f:
         json.dump(dict(binary=binary,rows=rows),f,indent=2,allow_nan=False)
         f.write("\n")
 

@@ -2308,3 +2308,15 @@ reads were slightly slower on decode in all six pairs (+0.29% median
 paired duration, times rounded to ms). Test each candidate under the
 smaller cache before settling on a loader. The staged combined
 executable uses the simpler sorted mapping.
+
+### Combined standalone CUDA candidate, ordered routing
+
+Build with py -3.13 -B bench/build_m5_stream_combined.py and
+bench/build_m5_stream_combined.cmd from a CUDA developer shell.
+Regeneration from the checkout reproduced the compiled source exactly.
+Control --exact-tail with fixed one-draft MTP and --side-pick.
+Experimental arm adds --file-order --prefill-side --split-refill.
+Ordered routing, chunks, output hashes and cache misses matched for
+511, 513, 767 and 1280 input tokens. Both arms had 991550 choices
+matching the earlier exact-tail audit. Peak 27273 MiB. No HTTP traffic.
+Source SHA256 79e70dd8c9b8616ed27cbfebd0f96f1ef3b83049955a6645d2af9c7970b7551a.

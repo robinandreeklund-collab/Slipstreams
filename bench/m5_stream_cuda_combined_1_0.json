@@ -1,0 +1,16 @@
+{
+  "task": "ferry511",
+  "prompt": 511,
+  "enabled": true,
+  "choices": 174430,
+  "misses": 12446,
+  "output_sha256": "654b4ed1b73d384bebcf2d67ee48276e3a2b552c9248102a1272dddfbeeefbda",
+  "peak_mib": 27207,
+  "log": "exacttail-1798202786381454000.log",
+  "record": "exacttail-1798202786381454000.bin",
+  "entries": 176053,
+  "digest": "dc8e8b85a5804d1b9853f21be47873a71f43ea3140c6df5768de6e79070dd378",
+  "binary": "ada4b653550b73db8e7dbe50cf03a529dc6b9fba255a56a5113378a680ae4783",
+  "side": false,
+  "split": false
+}

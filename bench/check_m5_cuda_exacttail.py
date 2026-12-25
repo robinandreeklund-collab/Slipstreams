@@ -48,9 +48,11 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
     if pre_side:
         cmd.append("--prefill-side")
     if split:
-        if exe!=LAB/"m5_halfaudit.exe" or not pre_side or not enabled:
+        if exe not in (LAB/"m5_halfaudit.exe", LAB/"m5_combined.exe") or not pre_side or not enabled:
             raise ValueError("unexpected split configuration")
         cmd.append("--split-refill")
+        if exe==LAB/"m5_combined.exe":
+            cmd.append("--file-order")
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     if fill is not None:
         loaders={LAB/"m5_ioorder.exe":("stock","single","sorted"),LAB/"m5_ioread.exe":("stock","sorted","read")}
@@ -63,7 +65,11 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
     samples = [] if timing else None
     peak,out,rc = guarded_cli(cmd,env,log,owner,mode,29000 if mode=="residentfull" else 16384,telemetry=samples)
     status = log.read_text(errors="replace")
-    if exe==LAB/"m5_halfaudit.exe":
+    if exe==LAB/"m5_combined.exe":
+        loaded=re.findall(r"m5: file-order experts (\d+)",status)
+        if loaded!=(["14848"] if split else []):
+            raise ValueError(f"unverified load order {log}")
+    if exe in (LAB/"m5_halfaudit.exe", LAB/"m5_combined.exe"):
         sites=re.findall(r"m5: split refill sites (\d+)",status)
         if ((split and (len(sites)!=1 or int(sites[0])<28)) or (not split and sites)
                 or "the card chooses, places and fetches the experts itself" not in status
