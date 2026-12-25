@@ -1755,3 +1755,12 @@ prompt 61.92 / 61.03 / 62.67. Fixed won 11/16 tasks vs auto with
 154.75 and 154.77 in the two runs. Disabling copy alone varied 146.82
 to 152.21 and won only 3/16. The fixed arm had 250190 decode misses
 vs 249591 adaptive despite faster decode. Do not select by misses alone.
+
+### Same-binary speculation crossover, 2436 slots
+
+Mirrored fixed / auto / no-copy. All 96 runs matched 256-token hashes.
+Fixed 101.06, auto 98.44, no-copy 100.44 tokens/s decode; including
+prompt 50.21 / 49.06 / 50.04. Fixed beat auto on 13/16 tasks. Auto
+varied 96.50 to 100.46, fixed 101.07 to 101.04. No-copy had fewer
+decode misses than fixed (678726 vs 724016). Peak observed 15726 MiB.
+These are document workloads, insufficient to set a universal policy.
