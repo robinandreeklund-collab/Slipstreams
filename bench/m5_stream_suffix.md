@@ -1611,3 +1611,18 @@ at 2436 slots: mean TTFT 801.7 -> 667.4 ms, decode 99.09 -> 100.51,
 including prompt 46.01 -> 50.97 tokens/s (+10.8%), sampled peak 15170 MiB.
 5974 slots: 538.6 -> 524.6 ms, 155.99 -> 161.04 decode, 70.24 -> 72.29
 including prompt, peak 26432 MiB. Sequential CLI, no HTTP or KV reuse.
+
+### Isolating --one-pass in the pilot CLI
+
+Default off. Rebuild the wide panel with build_m5_stream_widecli.py before
+build_m5_stream_onepass.cmd. MSVC initially hit C1061 in the main argument
+chain, fixed by parsing the flag before the chain. Direct CLI smoke matched
+the greedy hash and 74,250 route entries including boundaries. ABBA, same
+resident binary, both with --batch-max 384, ordinary cache, fixed MTP,
+128 requests. Generated IDs (96-token cap) and choice counts match controls.
+2436 slots: mean TTFT 1298 -> 1018 ms, decode 96.25 -> 95.45 tokens/s,
+incl prompt 42.01 -> 47.69 (+13.5%), peak candidate 15487 MiB.
+5974 slots: 993 -> 881 ms, decode 149.99 -> 141.75, incl prompt
+59.03 -> 61.89 (+4.8%), peak candidate 26572 MiB. The decode regression
+matters for longer outputs. Keep opt-in pending more workloads. No change
+to server policy. These comparisons do not include layer retention.

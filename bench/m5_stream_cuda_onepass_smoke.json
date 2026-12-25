@@ -1,0 +1,12 @@
+{
+  "binary": "9e5ccdcd0573e926ae63c57745c9671386d51f47899da564da84afd505d829e0",
+  "log": "onepass-1798177777240353400.log",
+  "output_sha256": "c612b27448eb522890ab4707cbf128b29a3bc7cc45bb24914c36681904b4f707",
+  "task": "breadth_en",
+  "peak_mib": 15332,
+  "miss_visits": 1653,
+  "route_entries": 74250,
+  "misses": 17183,
+  "rounds": 58,
+  "drafts": 58
+}
