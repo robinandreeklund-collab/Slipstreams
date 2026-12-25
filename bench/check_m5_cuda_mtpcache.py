@@ -11,8 +11,11 @@ from check_m5_cuda_batchcache import traces, simulate
 from check_m5_cuda_mtptrace import KEYS
 
 
-def parse(row,schedule=False,prompt_ids=False):
-    raw = (gpu.LAB/"mtptraces"/(row["routes"]+".bin")).read_bytes()
+def parse(row,schedule=False,prompt_ids=False,*,record=None):
+    name = record if record is not None else row["routes"]+".bin"
+    if Path(name).name!=name or not name.endswith(".bin"):
+        raise ValueError("invalid trace name")
+    raw = (gpu.LAB/"mtptraces"/name).read_bytes()
     if hashlib.sha256(raw).hexdigest()!=row["routes"]:
         raise ValueError("route drift")
     x = gpu.upload(np.frombuffer(raw,"<i4"))

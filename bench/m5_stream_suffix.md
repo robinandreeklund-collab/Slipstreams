@@ -2628,3 +2628,17 @@ passed on sm_120a (SHA256 a7631888b461662949212dfd2a83e5a662414fd4951c3729cb2278
 No runtime claim. Check 112 wide forks and at least 28 split sites with
 overlap enabled, neither counter without it, and all ordered choices
 versus the frozen compact scalar trace before timing.
+
+### Sparse cache traffic on CUDA
+
+Replay of 13 route traces exactly reproduced total cache misses for all
+13 compact CLI launches and all five available 2112 full-budget launches.
+The four 512-row blocks account for 112 layer visits. Separate the rest
+of prompt processing from decode. On the 2305 README excerpt with 1885
+slots the sparse portion required 24293 fetches at width 4 and 34916 at
+16 (+43.7%). The same traces replayed at 2262 slots give 21279 and
+20355 respectively. The crossover is at 2204 slots (76 per layer).
+At 2499 tokens width 8 still needed more fetches than 4 at every tested
+capacity from 1885 to 2262. The README result cannot choose a universal
+width. Larger simulated capacities are traffic estimates only. No live
+16 GiB fit or timing inference. Keep the 1885-slot timing series intact.
