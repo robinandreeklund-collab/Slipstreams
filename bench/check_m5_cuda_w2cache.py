@@ -17,21 +17,38 @@ def schedule(ids,cap):
         same = row[:,None]==tags
         hit = same.any(1)
         order = torch.where(same.any(0),t,age).argsort(stable=True)
-        dst = torch.where(hit,same.int().argmax(1),order[(~hit).cumsum(0)-1])
+        first = (row[:,None]==row).int().argmax(1)
+        fresh = (~hit)&(first==torch.arange(len(row)))
+        dst = torch.where(hit,same.int().argmax(1),order[fresh.cumsum(0)-1])[first]
         slots[t] = dst
-        misses[t] = ~hit
-        tags[dst] = row
-        age[dst] = t
+        misses[t] = fresh
+        # Each duplicate addresses its first occurrence. Avoid overlapping writes.
+        touched = dst[:,None]==torch.arange(cap)
+        update = touched.any(0)
+        tags = torch.where(update,row[touched.int().argmax(0)],tags)
+        age = torch.where(update,t,age)
         audit[t] = tags[dst]
-    if not torch.equal(audit,ids) or not slots.sort(1).values.diff(dim=1).gt(0).all():
+    if not torch.equal(audit,ids) or not torch.equal(slots[:,:,None]==slots[:,None,:],ids[:,:,None]==ids[:,None,:]):
         raise ValueError("invalid LRU")
     return slots,misses
 
 
-def test(layer,call,columns=2048):
-    z,r,_ = extra(layer)
+def test(layer,call,columns=2048,duo=False,wide=False):
+    trace = "calplus"
+    if wide:
+        from check_m5_cuda_gain import wide_data
+        trace = "cal65" if layer==65 else "calwide"
+        z,r,_ = wide_data(gpu.load("reserve_plan"),True,trace)
+    else:
+        z,r,_ = extra(layer)
+    width = 20 if duo else 10
+    if duo:
+        cases = gpu.load("cuda_"+trace)["cases"]
+        sizes = [cases[k]["positions"] for k in gpu.load("calwide_ids" if wide else "calplus_ids")]
+        z,r = [torch.cat([chunk[:len(chunk)//2*2] for chunk in x.split(sizes)]) for x in (z,r)]
     ids = r.int().contiguous()
     assert ids.shape==(len(z),10) and 0<=ids.min() and ids.max()<512
+    ids = ids.view(-1,width)
     inputs = z.repeat_interleave(10,dim=0).contiguous()
     store = gpu.Store({"records":{}})
     step = 3342336
@@ -47,27 +64,27 @@ def test(layer,call,columns=2048):
         split[e].copy_(torch.cat((a,b,d,c.view(768,columns,-1).transpose(0,1).flatten())))
     stream = torch.cuda.current_stream().cuda_stream
     out = torch.empty_like(inputs)
-    tmp = torch.empty((10,step),dtype=torch.uint8)
-    h = torch.empty(10,4096)
+    tmp = torch.empty((width,step),dtype=torch.uint8)
+    h = torch.empty(width,4096)
     report = {}
-    for cap in (10,84,206):
+    for cap in (width,84,206):
         gpu.check()
         cache = torch.empty((cap,step),dtype=torch.uint8)
         valid = torch.empty((cap,64),dtype=torch.int32)
-        if cap==10:
-            slots = torch.arange(10,dtype=torch.int32).repeat(len(z),1)
+        if cap==width:
+            slots = torch.arange(width,dtype=torch.int32).repeat(len(ids),1)
             miss = torch.ones_like(ids)
         else:
             slots,miss = schedule(ids,cap)
         counts = torch.zeros_like(ids)
         def run(mode,instrument=False):
             host = split if mode else dense
-            rc = call(host.data_ptr(),cache.data_ptr(),h.data_ptr(),len(z),mode,stream,tmp.data_ptr(),
+            rc = call(host.data_ptr(),cache.data_ptr(),h.data_ptr(),len(ids),mode,stream,tmp.data_ptr(),
                       out.data_ptr(),inputs.data_ptr(),ids.data_ptr(),slots.data_ptr(),miss.data_ptr(),
                       valid.data_ptr(),counts.data_ptr() if instrument else None)
             if rc:
                 raise RuntimeError(rc)
-        if cap==10:
+        if cap==width:
             run(0)
             ref = out.clone()
             if not torch.isfinite(ref).all():
@@ -95,7 +112,8 @@ def test(layer,call,columns=2048):
         m = int(miss.sum())
         report[cap] = dict(positions=len(z),misses=m,dense_bytes=m*step,
               partial_bytes=m*1769472+int(counts.sum())*768,
-              refills_on_hits=int(counts[miss==0].sum()),us_per_position=times)
+              refills_on_hits=int(counts[~((slots[:,:,None]==slots[:,None,:])&miss[:,None,:].bool()).any(2)].sum()),
+              duplicates=int((ids.sort(1).values.diff(dim=1)==0).sum()),us_per_position=times)
         print(layer,cap,report[cap],flush=True)
     return report
 
@@ -106,10 +124,10 @@ def main(name):
     torch.cuda.set_per_process_memory_fraction(.30)
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
-    call = ct.CDLL(str((gpu.LAB/(name+".dll")).resolve())).replay
+    call = ct.CDLL(str((gpu.LAB/(name.removesuffix("_wide")+".dll")).resolve())).replay
     call.argtypes = [ct.c_void_p]*3+[ct.c_int]*2+[ct.c_void_p]*9
     with torch.inference_mode(),torch.device("cuda"):
-        rows = {layer:test(layer,call,{'w2scatter':512,'w2half':1024}.get(name,2048)) for layer in (65,67)}
+        rows = {layer:test(layer,call,{'w2scatter':512,'w2half':1024,'w2duo':1024}.get(name.removesuffix('_wide'),2048),name.startswith('w2duo'),name.endswith('_wide')) for layer in (65,67)}
     with Path(f"bench/m5_stream_cuda_{name}.json").open("x") as f:
         json.dump(rows,f,indent=2,allow_nan=False)
         f.write("\n")

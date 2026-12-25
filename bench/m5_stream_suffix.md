@@ -1932,3 +1932,17 @@ time 12.73% / 17.79% at 84 slots and 0.75% / 4.11% at 206 for layers
 65 / 67 respectively. Bytes fell 25.37 / 32.42 and 20.68 / 29.82%.
 The 0.75% difference is too small to rely on. Same schedule across
 arms. All variants use a validity bitmap, never a partial slot as full.
+
+### Paired consecutive positions sharing slots
+w2duo: two positions, 20 routes, repeated experts share a slot.
+One prime per absent expert and atomic first-writer per missing word.
+Both readers wait for kernel completion. 840 positions per panel and
+layer, never pair across a prompt boundary. Repeated routes within
+pairs range from 1638 to 1862 per 8400 visits. Dense and partial
+results matched all independent uncached projections (33600 visits).
+Median reductions in time over matched dense, layer 65 / 67:
+84 slots: plus 17.23 / 22.07%, wide 15.30 / 21.83%.
+206 slots: plus 7.98 / 9.32%, wide 0.20 / 8.12%.
+Both panels are calibration data. Paired replay is not speculative
+decoding, excludes GPU placement, shared computation and cache contention
+between layers. Prioritize constrained cache, where results repeat.
