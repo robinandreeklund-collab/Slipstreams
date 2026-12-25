@@ -1392,3 +1392,9 @@ metadata per live context plus 64 per expert. At lambda .064 the estimated
 savings are 19.25/19.58% at 6.78/6.94% relative weight L2. No encoded file
 or GPU decode speed is implied. Check reconstruction quality before any
 physical encoder work.
+
+### Reject unprotected scale-conditioned centroids
+Same table digests on all 39 inputs, reference NLL exactly matched. At
+lambda .064 only 23/39 pass each single-layer test and 10/39 pass both.
+Both layers: mean KL 0.012115, worst PPL +6.090%, 1111 changed routing
+positions, no greedy first-token change. No physical pack warranted.
