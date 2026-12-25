@@ -12,19 +12,25 @@ EXE=LAB/"m5_verifierticks.exe"
 FIELDS="layers misses setup w1_fetch w2_ready exp1 wait_w2 exp2 post main tail bad".split()
 
 
-def run(owner):
+def run(owner,*,balanced=False):
+    series="verifierfit" if balanced else "verifierticks"
     binary=hashlib.sha256(EXE.read_bytes()).hexdigest()
     for item in json.loads(Path("bench/m5_stream_sparselong_manifest.json").read_bytes()):
         n=item["length"]
-        ref=load(f"sparsedecode16_{n}_4")
+        ref=load(f"sparsefit16_{n}" if balanced else f"sparsedecode16_{n}_4")
         for idx in range(2):
-            path=Path(f"bench/m5_stream_cuda_verifierticks_{n}_{idx}.json")
+            path=Path(f"bench/m5_stream_cuda_{series}_{n}_{idx}.json")
             if hashlib.sha256(EXE.read_bytes()).hexdigest()!=binary:
                 raise ValueError("binary drift")
+            if balanced:
+                old=load(f"verifierticks_{n}_{idx}")
+                if old["binary"]!=binary or old["slots"]!=1885 or ref["slots"]!=2262 or any(
+                        old[k]!=ref[k] for k in ("input_sha256","output_sha256","rounds","choices","generated")):
+                    raise ValueError("unmatched capacity controls")
             if path.exists():
                 row=json.loads(path.read_bytes())
             else:
-                row=capture(owner,item,4,False,exe=EXE,compact=True,overlap=True,cli=True,cap=256)
+                row=capture(owner,item,4,False,exe=EXE,compact=True,overlap=True,cli=True,cap=256,balanced=balanced)
                 log=(DIR/row["log"]).read_text(errors="replace")
                 line,=re.findall(r"m5: verifier ticks ([0-9 ]+)",log)
                 row.update(binary=binary,ticks=dict(zip(FIELDS,map(int,line.split()),strict=True)))

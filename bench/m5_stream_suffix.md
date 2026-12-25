@@ -2784,3 +2784,12 @@ and 2.36%. All eight pairs improved on all measured time metrics.
 Peak sampled usage 15717 MiB timed, 15811 MiB traced. Only 573 MiB
 remaining at the highest sample on this capped RTX 5090. Do not select
 78 unconditionally or extrapolate to concurrent requests or other GPUs.
+
+### Verifier replication with increased cache
+
+Two profiles per input at 78 places versus prior matched controls at
+65 places. Verifier misses fell 26070 to 22260 and 25477 to 22267.
+Mean exposed W2 waits per round fell 3.979 to 3.230 ms and 3.682 to
+3.083 ms. The summed late portion of routed work fell 5.656 to 4.507
+and 5.215 to 4.295 ms. Instrumentation overhead included, separate
+from the 16 uninstrumented launches.
