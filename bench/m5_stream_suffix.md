@@ -2142,3 +2142,23 @@ Mean TTFT 2074.10 -> 1912.43 ms (-7.79%, 59/64 faster), decode 152.21
 -> 148.52 tokens/s (-2.43%), total throughput 68.28 -> 70.54 (+3.31%).
 No samples discarded. Keep the optimization optional pending direct
 standalone measurement. These are process-resident CLI timings.
+
+### Standalone fresh-process CLI, full budget
+
+Audited executable, exact tail versus exact tail plus --prefill-side.
+New process each request, no route recording or additional retention.
+Two mirrored pairs per prompt, 96 output cap. Cold here means process
+startup, not an empty Windows file cache. All 16 outputs and expert
+counts match the prior route audit. GPU placement and 29 of 29 sampled
+expert reads confirmed per launch. Peak 27136 MiB.
+
+Prefill alone 2.3922 -> 2.0894 s, 8/8 faster, median paired -10.16%.
+Mean -12.66% includes one -21.18% pair. Including load, first token
+27.811 -> 25.373 s, 5/8 faster, median paired -0.47%. Both 1280-token
+controls had long startup delays (37.502 and 36.567 s total), and
+account for over 20 s of the total difference across all pairs. Decode
+134.37 -> 137.46 tokens/s (5/8). Retain every sample. These data do
+not establish faster process startup or decode. Expert fill (49.6 GB
+to pinned RAM, excluding allocation) alone took 16.4 s median and
+64.87% of pooled time until first token. Capture-ahead 645.5 ms median.
+See report_m5_cuda_coldphase.py for log validation and phase extraction.

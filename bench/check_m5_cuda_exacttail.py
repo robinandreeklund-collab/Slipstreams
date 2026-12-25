@@ -13,7 +13,7 @@ EXE = LAB/"m5_exacttail.exe"
 CASES = (1,3,4,7)
 
 
-def capture(owner,i,enabled,*,exe=EXE,pre_side=None):
+def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None):
     ref = json.loads(Path("bench/m5_stream_cuda_maxchunk16_0.json").read_bytes())
     if hashlib.sha256((LAB/"m5_resident_maxchunk.exe").read_bytes()).hexdigest()!=ref["binary"]:
         raise ValueError("panel build drift")
@@ -36,12 +36,21 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None):
            "--ids","@"+str(inp),"--greedy","96","--stop-end","--mtp","--spec","--side-pick",
            "--spec-fixed","1","--copy-min","0","--expert-places","206" if full else "84","--expert-cache-gb","20" if full else "8.2",
            "--batch-max","512","--route-record",str(route)]
+    if timing is not None:
+        if timing not in ("full","compact") or not full or not enabled:
+            raise ValueError("unexpected timing configuration")
+        del cmd[-2:]  # no route tracing in timed runs
+        if timing=="compact":
+            cmd[cmd.index("--expert-places")+1]="65"
+            cmd[cmd.index("--expert-cache-gb")+1]="6.4"
     if enabled:
         cmd.append("--exact-tail")
     if pre_side:
         cmd.append("--prefill-side")
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
-    peak,out,rc = guarded_cli(cmd,env,log,owner,"residentfull" if full else "resident16",29000 if full else 16384)
+    mode = "fixed16" if timing=="compact" else ("residentfull" if full else "resident16")
+    samples = [] if timing else None
+    peak,out,rc = guarded_cli(cmd,env,log,owner,mode,29000 if mode=="residentfull" else 16384,telemetry=samples)
     status = log.read_text(errors="replace")
     emitted = re.search(rb"greedy: ([0-9,]+)",out)
     counts = re.search(r"experts, by the card: (\d+) chosen, (\d+) brought",status)
@@ -49,6 +58,21 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None):
     expected=28*(len(ids)//512+int(len(ids)%512>=64))
     if forks!=([str(expected)] if pre_side else []):
         raise ValueError(f"unmatched prefill forks {forks}")
+    if timing:
+        result=re.findall(r"prompt of (\d+) tokens in ([\d.]+) s .*?first token ([\d.]+) s after start; then (\d+) tokens in ([\d.]+) s",status)
+        if (rc or not emitted or not counts or len(result)!=1 or not samples or
+                f"{1885 if timing=='compact' else 5974} of the 14848 experts" not in status or
+                int(result[0][0])!=len(ids) or route.exists() or
+                hashlib.sha256(emitted[1]).hexdigest()!=task["output_sha256"] or
+                int(counts[1])!=task["choices"]):
+            raise ValueError(f"unmatched timing {log}")
+        _,read,cold,n,decode=result[0]
+        if min(float(read),float(cold),int(n),float(decode))<=0:
+            raise ValueError("invalid times")
+        return dict(task=task["task"],prompt=len(ids),side=pre_side,choices=int(counts[1]),
+                    misses=int(counts[2]),output_sha256=task["output_sha256"],peak_mib=peak,
+                    log=log.name,prefill=float(read),cold=float(cold),n=int(n),decode=float(decode),
+                    telemetry=samples)
     if (rc or not emitted or not counts or f"{5974 if full else 2436} of the 14848 experts" not in status
             or hashlib.sha256(emitted[1]).hexdigest()!=task["output_sha256"]
             or int(counts[1])!=task["choices"] or not route.exists()
