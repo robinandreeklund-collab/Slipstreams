@@ -2174,3 +2174,15 @@ Decode 86.25 -> 86.20 tokens/s. First token including startup 25.496
 startup with 8.2 s expert fill. The pooled mean difference is sensitive
 to this single observation. Expert fill median 16.1 s, 63.80% of
 pooled TTFT. This confirms startup cost on both memory budgets.
+
+### W1 execution during W2 refill, diagnostic GPU CLI
+
+Only on two-position MTP batches, transfer the first half of each
+missing expert (codes and scales), then release a third stream for
+the remaining bytes while the unchanged first projection runs.
+Join before k_exp2. Keep the same cache and wide prefill in both
+arms. Same binary through EOS, all 11 answers correct in each arm,
+matching reference token hashes, miss and speculation counters.
+The launch-site counter rose from 0 to 84 in the enabled arm.
+This counts host submissions including graph capture, not graph
+replays. No timing conclusion until the mirrored panel completes.

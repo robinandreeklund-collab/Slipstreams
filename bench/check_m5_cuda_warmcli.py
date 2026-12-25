@@ -10,7 +10,7 @@ import time
 from check_m5_cuda_mtptrace import BASE, LAB, KEYS, guarded_cli
 
 
-def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None,load4=False,weighted=False,partial=False,pre_side=False,pre_trace=False,compact=False,telemetry=None):
+def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepass=False,keep=False,policy=None,load4=False,weighted=False,partial=False,pre_side=False,pre_trace=False,compact=False,telemetry=None,halves=False):
     mem = (ctypes.c_ulonglong*8)()
     mem[0] = ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
@@ -18,6 +18,13 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     profile_doc = arm in ("forkdocbase","forkdoccombo","binsdocbase","binsdoccombo")
     profile_prefix = "bins" if arm.startswith("binsdoc") else "fork"
     variant = arm if arm in ("latepub","gridoc","load4","costdoc","costbins","w2cli","w2map","w2target","w2clock","w2gate","prefside","prefcheck") else None
+    split_test = arm=="halves"
+    if split_test:
+        if not (pre_side and onepass and keep) or pre_trace or blocks!=128:
+            raise ValueError("unexpected split-transfer control")
+        variant="prefcheck"
+    elif halves:
+        raise ValueError("split transfer requires the diagnostic executable")
     fixed_doc = variant is not None or profile_doc or arm in ("fixdocbase","fixdoccombo")
     exe = LAB/f"m5_resident_{arm}.exe"
     if policy is not None or arm=="policy":
@@ -68,6 +75,8 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         raise ValueError("unexpected prefill settings")
     if variant=="prefcheck" and functional:
         env["M5_PREF_SCORE"]="1"
+    if halves:
+        env["M5_HALVES"]="1"
     if pre_side:
         env["M5_PREF_SIDE"]="1"
     if pre_trace:
@@ -179,6 +188,15 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
         scores = judge(keys,[list(map(int,x.split(b","))) for x in ids])
         for r,score in zip(rows,scores,strict=True):
             r.update(score)
+    if split_test:
+        if (f"the card chooses, places and fetches the experts itself ({slots*29} places)" not in status
+                or "29 of 29 the same bytes" not in status or "14848 experts page-locked" not in status):
+            raise ValueError(f"unverified GPU path {log}")
+        sites=re.findall(r"^half sites (\d+) (\d+)$",status,re.M)
+        if (len(sites)!=len(rows) or any(int(v)!=int(halves) for v,_ in sites)
+                or (int(sites[-1][1])>0)!=halves):
+            raise ValueError(f"unverified split sites {log}")
+        variant="halves"
     label = variant if variant else (profile_prefix if profile_doc else "fix")+arm if fixed_doc else arm
     return dict(arm=policy or label,blocks=blocks,slots=slots*29,peak_mib=peak,log=log.name,rows=rows,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest())
