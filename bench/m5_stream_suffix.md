@@ -2198,3 +2198,15 @@ matched the reference. Under >90% GPU utilization at >95% peak
 allocation, median SM/memory MHz by pass were 2572/14001, 2572/14001,
 2632/13801 and 2572/14001. No timing samples excluded. Test constrained
 memory, independent prompts and ordered routing before adoption.
+
+### W1/W2 overlap with fixed16 compact cache
+
+With 1885 slots under a 16 GiB limit, capped output decode 92.251
+-> 95.834 tokens/s (+3.88%, +3.87/+3.90 by pair). All 32 matched
+comparisons faster. Including prompt 53.989 -> 55.182 (+2.21%).
+TTFT 1.978 s both arms. Peak whole board 14263 MiB. All 11 scored
+answers correct to EOS in both modes. All token hashes, miss and
+speculation counts match prior compact references. Median SM/memory
+2572/14001 MHz across all four runs (>90% utilization and >95% peak
+allocation), median GPU temperature 60 C. No timing exclusions. This
+is a 5090 with constrained cache, not a 5080 or a service benchmark.

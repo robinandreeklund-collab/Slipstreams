@@ -19,13 +19,17 @@ def report(budget):
             if any(r[k]!=q[k] for k in q if k not in ("ttft","decode")):
                 raise ValueError(f"unmatched task {r['task']}")
         runs.append(row)
+    summarize(budget,runs,(2,3,4,5))
+
+
+def summarize(budget,runs,order):
     print(budget,"peak MiB",max(r["peak_mib"] for r in runs))
     def metrics(rows):
         decode=sum(r["decode"] for r in rows)
         ttft=sum(r["ttft"] for r in rows)
         n=sum(r["generated"] for r in rows)
         return [(n-len(rows))/decode,n/(ttft+decode),ttft/len(rows)]
-    a,b,c,d=[row["rows"] for row in runs[2:]]
+    a,b,c,d=[runs[i]["rows"] for i in order]
     for x,y in ((a,b),(d,c),(a+d,b+c)):
         u,v=metrics(x),metrics(y)
         print("decode tok/s, overall tok/s, TTFT s", [round(k,3) for k in u],
