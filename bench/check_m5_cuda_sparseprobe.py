@@ -21,6 +21,20 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False):
     ids=list(map(int,inp.read_text().split(",")))
     if hashlib.sha256(struct.pack(f"<{n}q",*ids)).hexdigest()!=item["input_sha256"]:
         raise ValueError("input drift")
+    if compact:
+        from check_m5_cuda_unpack import guard
+        # Desktop allocations can briefly outlive a comparison process.
+        # Wait only for idle memory pressure, never past a pause or busy GPU.
+        for retry in range(13):
+            used=guard(owner,True)
+            if used<2200:
+                break
+            if retry==0:
+                print("compact preflight:",used,"MiB; waiting up to 60s for <2200",flush=True)
+            if retry==12:
+                print("compact guard:",used,"MiB",flush=True)
+                raise SystemExit(75)
+            time.sleep(5)
     mem=(ctypes.c_ulonglong*8)()
     mem[0]=ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:

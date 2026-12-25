@@ -2642,3 +2642,14 @@ At 2499 tokens width 8 still needed more fetches than 4 at every tested
 capacity from 1885 to 2262. The README result cannot choose a universal
 width. Larger simulated capacities are traffic estimates only. No live
 16 GiB fit or timing inference. Keep the 1885-slot timing series intact.
+
+### Longer compact controls
+
+Both new fixtures matched the scalar CLI at widths 4 and 8: the
+2499-token Python excerpt had 720810 ordered choices per run, the
+2560-token Swedish question on MCP source had 737320. Generated token
+hashes also matched for each input. Peak 14917 MiB across six audits.
+This checks routing and scheduling, not execution of an MCP request.
+During desktop memory fluctuations, compact probes may now wait for
+up to a minute before launching, keeping the 2200 MiB idle threshold
+and all in-run limits. No timed comparison inferred from these traces.
