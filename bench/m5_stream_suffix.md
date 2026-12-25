@@ -2028,3 +2028,17 @@ tok/s decode (-0.04% / +0.75%). Including prompt and 4.80 ms mean
 repair: 61.27 vs 61.16 (-0.76% / +0.42%). Reject a default change.
 A byte saving on a layer does not establish a generation speedup.
 The 16 GiB run requires its own measured W2 demand profile first.
+
+### CUDA critical path by miss count, layers 2 and 4
+Dense vs partial profiling, 16 requests each, matched token hashes,
+draft schedules, decisions and exact per-request/layer miss totals.
+Timestamps inserted in both arms. Joint interval is shared branch
+duration plus time routed branch finished later. It excludes time
+before the shared branch starts, and cannot predict total runtime.
+Layer 2 / 4 delta per visit with no misses: +1.25 / +0.57 us.
+One or two misses: +14.80 / +16.87 us. At least three misses:
+-37.80 / -35.60 us. 4828 total visits. Initial fetch savings
+465 ms partly spent in a 411 ms longer patch stage. Joint savings
+57 ms across both layers are smaller than the 77 ms repair cost
+in the first uninstrumented trial. Try dense fills below three
+misses. Keep refilling prior partial hits even in dense rounds.
