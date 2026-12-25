@@ -1476,3 +1476,11 @@ At 1885, adding 28 per hit to initial 224 reduces 53538 -> 52945
 decode transfers, late half 25566 -> 24983. At 5974 it regresses
 15453 -> 15460. Zero increment matches prior fixed CLI controls.
 Do not promote this incremental change without real timing.
+
+### CLI phase attribution
+Summed rounded milliseconds per round times the corresponding round
+counts, 606 rounds per arm, not end-to-end request time. With prompt
+credit the window batch accounts for 87.14% at 1885 slots and 80.18%
+at 5974. The window batch saves 197.62 / 124.93 ms over each panel
+versus unmodified LRU, while draft steps cost 17.01 / 4.94 ms extra.
+This does not isolate fetch time from GPU compute or stream overlap.

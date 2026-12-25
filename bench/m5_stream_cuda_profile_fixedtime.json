@@ -1,0 +1,42 @@
+{
+  "fixedbase": {
+    "rounds": 606,
+    "words": 1038,
+    "windows": [
+      0,
+      606,
+      0
+    ],
+    "window_batch_pct": 80.61604804719596,
+    "total_ms": {
+      "drafter steps": 472.59,
+      "screened head": 219.82,
+      "window batch": 5455.03,
+      "window head": 417.22,
+      "host pick": 0.0,
+      "drafter rows": 123.47,
+      "rest": 75.41,
+      "all": 6766.68
+    }
+  },
+  "fixedcredit": {
+    "rounds": 606,
+    "words": 1038,
+    "windows": [
+      0,
+      606,
+      0
+    ],
+    "window_batch_pct": 80.1784048858269,
+    "total_ms": {
+      "drafter steps": 477.53,
+      "screened head": 219.67,
+      "window batch": 5330.1,
+      "window head": 416.98,
+      "host pick": 0.0,
+      "drafter rows": 125.38,
+      "rest": 76.48,
+      "all": 6647.8
+    }
+  }
+}
