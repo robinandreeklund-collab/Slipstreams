@@ -2825,3 +2825,15 @@ Start to last token fell 1.51% and 0.69% with 7/8 wins. Peak 15871 MiB.
 Desktop memory intermittently interrupted this series between launches,
 and baseline performance varied. Keep all samples. Replicate with
 reversed order and independent inputs before any default change.
+
+### Fixed three-draft verification after sparse prefill
+
+Isolated CLI at 65 places with split refill extended to four-row
+verification. Fixed one reproduced the original traces. Both depths
+produced identical 256-token outputs and prompt routes on 2499 and
+2560 tokens. Three drafts reduced rounds from 153 to 115 and 159 to
+123, but increased total cache misses by 9755 and 8854. In 16 mirrored
+fresh launches decode fell from 87.58 to 71.62 and 87.65 to 71.56
+tokens/s. Paired median verification batch time rose 56.67% and 50.28%.
+Three drafts lost all eight decode and start-to-last pairs. Reject
+for these workloads. The production flag remains fixed at one draft.

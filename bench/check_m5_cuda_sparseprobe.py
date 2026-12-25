@@ -15,7 +15,9 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None):
+    if depth is not None and (depth not in (1,3) or cap!=256 or not cli or not overlap):
+        raise ValueError('invalid depth probe')
     if balanced and not compact:
         raise ValueError("compact cache required")
     if cap not in (64,256):
@@ -51,7 +53,7 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
         places,gb,mode=78,"7.6","balanced16"
     cmd=[str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
          "--ids","@"+str(inp),"--greedy",str(cap),"--stop-end","--mtp","--spec","--side-pick",
-         "--spec-fixed","1","--copy-min","0","--expert-places",str(places),"--expert-cache-gb",gb,
+         "--spec-fixed",str(depth or 1),"--copy-min","0","--expert-places",str(places),"--expert-cache-gb",gb,
          "--batch-max","512","--file-read"]
     if overlap:
         cmd+=["--exact-tail","--prefill-side","--split-refill"]
@@ -109,9 +111,16 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
             raise ValueError("unexpected EOS")
         rounds=re.findall(r"spec: (\d+) rounds, (\d+) words",s)
         profile=re.findall(r"spec, ms a round, all .*?window batch ([\d.]+), window head .*?, all ([\d.]+)",s)
-        # sp_words includes the full final two-row window even if emit stops early.
-        if len(rounds)!=1 or int(rounds[0][1])-int(printed) not in (0,1) or len(profile)!=1:
+        # sp_words includes the full final verification window even if emit stops early.
+        if len(rounds)!=1 or int(rounds[0][1])-int(printed) not in range((depth or 1)+1) or len(profile)!=1:
             raise ValueError(f"incomplete profile {log}")
+        if depth is not None:
+            wins=re.findall(r"windows of 1, 2, 4: (\d+), (\d+), (\d+); the copy 0 rounds, 0 words; (\d+) drafts",s)
+            nr=int(rounds[0][0])
+            expected=(0,nr,0,nr) if depth==1 else (0,0,nr,3*nr)
+            if len(wins)!=1 or tuple(map(int,wins[0]))!=expected:
+                raise ValueError(f"unexpected draft windows {wins} {log}")
+            row.update(depth=depth)
         row.update(cap=cap,verified_words=int(rounds[0][1]),eos=tokens[-1]==2,rounds=int(rounds[0][0]),
                    window_ms=float(profile[0][0]),round_ms=float(profile[0][1]),
                    first64=hashlib.sha256(b",".join(emitted[0].split(b",")[:64])).hexdigest())
