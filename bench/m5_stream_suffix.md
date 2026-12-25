@@ -2186,3 +2186,15 @@ matching reference token hashes, miss and speculation counters.
 The launch-site counter rose from 0 to 84 in the enabled arm.
 This counts host submissions including graph capture, not graph
 replays. No timing conclusion until the mirrored panel completes.
+
+### W1/W2 overlap on the full expert cache
+
+Matched ABBA (5974 slots) over 16 source tasks at 256 tokens each.
+Decode 154.204 -> 161.151 tokens/s (+4.51%). Both pairs positive
+(+4.56%, +4.45%), faster on all 32 comparisons. Overall output rate
+including prompt 73.328 -> 74.880 (+2.12%). TTFT 1.838 -> 1.836 s.
+Peak 27184 MiB. All outputs, placement counters and MTP windows
+matched the reference. Under >90% GPU utilization at >95% peak
+allocation, median SM/memory MHz by pass were 2572/14001, 2572/14001,
+2632/13801 and 2572/14001. No timing samples excluded. Test constrained
+memory, independent prompts and ordered routing before adoption.
