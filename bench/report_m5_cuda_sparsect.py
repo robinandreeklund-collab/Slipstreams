@@ -21,10 +21,14 @@ def trials():
 
 
 def check(row,item,k,w,ref,logs):
+    slots=ref.get("slots",5974)
+    if slots not in (1885,5974) or row.get("slots",5974)!=slots:
+        raise ValueError("unmatched capacity")
+    limit=16384 if slots==1885 else 29000
     if (row["position"]!=k or row["width"]!=w or row["log"] in logs or "record" in row
             or any(row[x]!=ref[x] for x in ("width","binary","output_sha256","choices","generated","misses"))
             or any(row[key]!=value or ref[key]!=value for key,value in item.items())
-            or not 0<max(t[1] for t in row["telemetry"])<=row["peak_mib"]<29000
+            or not 0<max(t[1] for t in row["telemetry"])<=row["peak_mib"]<limit
             or not 0<row["prefill_s"]<row["cold_s"] or row["decode_s"]<=0):
         raise ValueError((item["length"],k,w))
     logs.add(row["log"])

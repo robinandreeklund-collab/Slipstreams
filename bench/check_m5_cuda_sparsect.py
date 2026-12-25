@@ -7,16 +7,16 @@ from check_m5_cuda_sparseprobe import capture,EXE
 from report_m5_cuda_sparsect import trials,check,load
 
 
-def run(owner):
+def run(owner,*,exe=EXE,schedule=trials,compact=False):
     logs=set()
-    for tag,item,k,w,ref in trials():
-        if hashlib.sha256(EXE.read_bytes()).hexdigest()!=ref["binary"]:
+    for tag,item,k,w,ref in schedule():
+        if hashlib.sha256(exe.read_bytes()).hexdigest()!=ref["binary"]:
             raise ValueError("unverified sparse CLI")
         path=Path(f"bench/m5_stream_cuda_{tag}.json")
         if path.exists():
             row=load(tag)
         else:
-            row=capture(owner,item,w,False)
+            row=capture(owner,item,w,False,exe=exe,compact=compact)
             row.update(position=k,binary=ref["binary"])
         check(row,item,k,w,ref,logs)
         print(tag,w,row["prefill_s"],row["peak_mib"],flush=True)

@@ -2608,3 +2608,12 @@ ordered GPU expert choices, 611880 per run at 2112 input tokens and
 665920 at 2305. Peak sampled total GPU memory was 14337 MiB under
 the 16384 MiB cap. This tests scheduling on unchanged weights. It
 does not qualify a new quantization or establish a timing winner.
+
+### Compact width selection at 2305 tokens
+
+Four balanced orders, untraced fresh launches at 1885 slots. Aggregate
+prompt tokens/s for widths 4/8/16/32 were 271.26/271.82/247.92/266.27.
+Width 8 saved only 0.27% paired median time versus 4 (3/4 wins).
+Widths 16 and 32 lost every pair (+9.33% and +1.62% time); misses
+were 69688/71695/80291/71910. Peak 14260 MiB. Keep 4 and 8 for
+independent longer inputs versus scalar. No clear winner yet.
