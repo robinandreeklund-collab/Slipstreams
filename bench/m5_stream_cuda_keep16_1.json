@@ -1,0 +1,155 @@
+{
+  "arm": "keep",
+  "blocks": 128,
+  "slots": 2436,
+  "peak_mib": 15321,
+  "log": "resident16-keep-1798179103887189800.log",
+  "rows": [
+    {
+      "task": "code",
+      "ttft": 1.098392,
+      "decode": 2.0876725,
+      "generated": 206,
+      "output_sha256": "d608eb79e1a3a2bc1be5d3818c937bfb8e1699ac824c2910f813255697b5eff1",
+      "misses": 28802,
+      "choices": 147290
+    },
+    {
+      "task": "ferry",
+      "ttft": 1.0627608,
+      "decode": 2.5090257,
+      "generated": 256,
+      "output_sha256": "61aaf0e77b6582747204024c9231005cb35ba75f201a0841c4f858cf6c7be2a8",
+      "misses": 30531,
+      "choices": 171700
+    },
+    {
+      "task": "routes",
+      "ttft": 0.9890272,
+      "decode": 2.5957787,
+      "generated": 256,
+      "output_sha256": "453786fedabacbfe6bc8caa4da0b2117f7881b581b5234d458a16e65a1b4c637",
+      "misses": 32307,
+      "choices": 159110
+    },
+    {
+      "task": "sv",
+      "ttft": 1.1728319,
+      "decode": 2.3665313,
+      "generated": 256,
+      "output_sha256": "f7e2274b9b4ead5775f5a827397fce31b1d6981db4ce50a5a93234127b87bfd1",
+      "misses": 26661,
+      "choices": 197580
+    },
+    {
+      "task": "tools",
+      "ttft": 0.9343647,
+      "decode": 2.1045772,
+      "generated": 219,
+      "output_sha256": "ae128e196e53c87a1b36a87b9eace6638c62c1a5d82f308db5dbf3384f385469",
+      "misses": 27921,
+      "choices": 135300
+    },
+    {
+      "task": "code255",
+      "ttft": 0.9702259,
+      "decode": 2.5717529,
+      "generated": 256,
+      "output_sha256": "8710eac461b65f62955c5ab30e1bc16ff7895ad3e88d47c98f860b0692a700aa",
+      "misses": 32066,
+      "choices": 156330
+    },
+    {
+      "task": "ferry256",
+      "ttft": 0.9213924,
+      "decode": 2.6769707,
+      "generated": 256,
+      "output_sha256": "d8fc360b09d1cddb6794720cf299a7f95da21808312ff8c99e17e74851a225c3",
+      "misses": 32398,
+      "choices": 158890
+    },
+    {
+      "task": "sv257",
+      "ttft": 0.8848583,
+      "decode": 2.3614753,
+      "generated": 256,
+      "output_sha256": "f331f74368f74bfaa20ddbd1e994bad5431a8dfc15d2d7591191e409b5bd7348",
+      "misses": 26417,
+      "choices": 160310
+    },
+    {
+      "task": "code",
+      "ttft": 1.0582875,
+      "decode": 2.0553247,
+      "generated": 206,
+      "output_sha256": "d608eb79e1a3a2bc1be5d3818c937bfb8e1699ac824c2910f813255697b5eff1",
+      "misses": 28424,
+      "choices": 147290
+    },
+    {
+      "task": "ferry",
+      "ttft": 1.0456407,
+      "decode": 2.47334,
+      "generated": 256,
+      "output_sha256": "61aaf0e77b6582747204024c9231005cb35ba75f201a0841c4f858cf6c7be2a8",
+      "misses": 30531,
+      "choices": 171700
+    },
+    {
+      "task": "routes",
+      "ttft": 0.986831,
+      "decode": 2.572098,
+      "generated": 256,
+      "output_sha256": "453786fedabacbfe6bc8caa4da0b2117f7881b581b5234d458a16e65a1b4c637",
+      "misses": 32307,
+      "choices": 159110
+    },
+    {
+      "task": "sv",
+      "ttft": 1.1527678,
+      "decode": 2.3394762,
+      "generated": 256,
+      "output_sha256": "f7e2274b9b4ead5775f5a827397fce31b1d6981db4ce50a5a93234127b87bfd1",
+      "misses": 26664,
+      "choices": 197580
+    },
+    {
+      "task": "tools",
+      "ttft": 0.935508,
+      "decode": 2.0893305,
+      "generated": 219,
+      "output_sha256": "ae128e196e53c87a1b36a87b9eace6638c62c1a5d82f308db5dbf3384f385469",
+      "misses": 27920,
+      "choices": 135300
+    },
+    {
+      "task": "code255",
+      "ttft": 0.9694971,
+      "decode": 2.5571823,
+      "generated": 256,
+      "output_sha256": "8710eac461b65f62955c5ab30e1bc16ff7895ad3e88d47c98f860b0692a700aa",
+      "misses": 32066,
+      "choices": 156330
+    },
+    {
+      "task": "ferry256",
+      "ttft": 0.9263034,
+      "decode": 2.6698036,
+      "generated": 256,
+      "output_sha256": "d8fc360b09d1cddb6794720cf299a7f95da21808312ff8c99e17e74851a225c3",
+      "misses": 32398,
+      "choices": 158890
+    },
+    {
+      "task": "sv257",
+      "ttft": 0.8867292,
+      "decode": 2.3410961,
+      "generated": 256,
+      "output_sha256": "f331f74368f74bfaa20ddbd1e994bad5431a8dfc15d2d7591191e409b5bd7348",
+      "misses": 26417,
+      "choices": 160310
+    }
+  ],
+  "binary": "a265dcf539b73621dd48894d650131fbdd83f4753704b929a2264408cfaa1bff",
+  "enabled": true
+}

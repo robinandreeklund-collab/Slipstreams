@@ -1640,3 +1640,18 @@ on tools767 (3.477 -> 2.389 s), little change at 512.
 decode 143.87 -> 142.21, including prompt 30.13 -> 32.45 (+7.7%),
 candidate peak 26648 MiB. Compare to the stronger 512 baseline before
 considering promotion. No claims of generalization to natural conversations.
+
+### Isolating per-layer retention on longer generations
+
+Same generated resident binary, exact prefill, wide eviction kernel and
+fixed MTP. Only the credit scale changes (zero vs 16/32). ABBA on both
+budgets. All 128 requests matched token hashes and expert choice counts,
+including the first 96 tokens against the separate one-pass control.
+Six of eight prompts hit the 256-token cap, two emitted 206 and 219.
+At 2436 slots, misses 968542 -> 947660, decode 100.07 -> 101.81 (+1.7%),
+including prompt 71.24 -> 72.14 tokens/s, TTFT 1001 -> 1000 ms, sampled
+candidate peak 15321 MiB. At 5974 slots, misses 401736 -> 366148, decode
+158.62 -> 166.55 (+5.0%), incl prompt 100.67 -> 103.89, TTFT 896 -> 894
+ms, peak 26794 MiB. Mean decode time fell on 8/8 prompts at each budget.
+This isolates the retention effect on this panel only, not a comparison
+against the default HTTP engine or a semantic evaluation.
