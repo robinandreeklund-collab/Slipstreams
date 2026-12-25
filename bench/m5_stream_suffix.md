@@ -1590,3 +1590,15 @@ The combined one-pass and causal credit builds at 2436 and 5974 slots
 each matched all 954700 IDs and 18022 visit boundaries of the earlier
 one-pass audit on the original performance panel. Separate captures,
 same SHA-256. The baseline uses normalized prefill boundaries only.
+
+### Wider chat panel
+The first raw text trial ended immediately with EOS on the original
+engine, yielding no decode sample. Replaced with identical chat turns
+asking both arms to summarize verified English/Swedish excerpts.
+Lengths 296,316,269,384,243,255,256,257. All 128 fixed-MTP continuations
+matched for 96 tokens, all reached the cap. No completed-answer or
+quality claim. At 2436 slots mean first token 1518.72 -> 1001.31 ms,
+decode 95.86 -> 98.36, request throughput 38.25 -> 48.80 tokens/s.
+At 5974 slots 1080.72 -> 882.20 ms, 152.24 -> 157.43 and 56.31 ->
+64.62. Whole-device peaks 15351 / 26571 MiB for the candidate.
+CLI only, the server can use a separate long reader at 384.

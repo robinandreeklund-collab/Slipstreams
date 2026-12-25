@@ -7,13 +7,14 @@ import time
 from check_m5_cuda_warmcli import LAB, launch
 
 
-def run(owner):
+def run(owner,wide=False):
+    prefix = 'wide' if wide else 'second'
     results = {}
     control = None
     for small in (True,False):
-        tag = "second16" if small else "secondfull"
+        tag = prefix+("16" if small else "full")
         runs = []
-        for i,arm in enumerate(("secondbase","secondlinear","secondlinear","secondbase")):
+        for i,arm in enumerate((prefix+"base",prefix+"linear",prefix+"linear",prefix+"base")):
             path = Path(f"bench/m5_stream_cuda_{tag}_{i}.json")
             if not path.exists():
                 row = launch(owner,arm,small,second=True)
@@ -31,7 +32,7 @@ def run(owner):
                 raise ValueError(f"output drift {path}")
             runs.append(row)
             print(tag,i,arm,row["peak_mib"],flush=True)
-        for arm in ("secondbase","secondlinear"):
+        for arm in (prefix+"base",prefix+"linear"):
             data = [r for q in runs if q["arm"]==arm for r in q["rows"]]
             decode = sum(r["decode"] for r in data)
             ttft = sum(r["ttft"] for r in data)
@@ -43,8 +44,9 @@ def run(owner):
 
 
 if __name__=="__main__":
-    report = run(sys.argv[1])
+    mode = "widecli" if sys.argv[2:]==["wide"] else "secondcli"
+    report = run(sys.argv[1],mode=="widecli")
     print(report)
-    with Path("bench/m5_stream_cuda_secondcli.json").open("x") as f:
+    with Path(f"bench/m5_stream_cuda_{mode}.json").open("x") as f:
         json.dump(report,f,indent=2,allow_nan=False)
         f.write("\n")

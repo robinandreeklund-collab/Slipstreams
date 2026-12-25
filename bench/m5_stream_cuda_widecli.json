@@ -1,0 +1,34 @@
+{
+  "wide16_widebase": {
+    "ttft_s": 1.518722728125,
+    "emitted": 3072,
+    "misses": 772186,
+    "peak_mib": 15131,
+    "decode_tps": 95.85840059413542,
+    "request_tps": 38.25054979468837
+  },
+  "wide16_widelinear": {
+    "ttft_s": 1.001308728125,
+    "emitted": 3072,
+    "misses": 531558,
+    "peak_mib": 15351,
+    "decode_tps": 98.36433442802053,
+    "request_tps": 48.80265877774654
+  },
+  "widefull_widebase": {
+    "ttft_s": 1.080723084375,
+    "emitted": 3072,
+    "misses": 381514,
+    "peak_mib": 26403,
+    "decode_tps": 152.24081070835823,
+    "request_tps": 56.31375525505226
+  },
+  "widefull_widelinear": {
+    "ttft_s": 0.882197875,
+    "emitted": 3072,
+    "misses": 276936,
+    "peak_mib": 26571,
+    "decode_tps": 157.43486078257948,
+    "request_tps": 64.61939657120142
+  }
+}
