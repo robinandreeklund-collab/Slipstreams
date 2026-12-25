@@ -1,0 +1,148 @@
+{
+  "65": {
+    "checked": 414,
+    "wide": {
+      "visits": 8430,
+      "blocks": {
+        "1": {
+          "groups": 2650801,
+          "bytes_saved": 12241335936,
+          "pct_of_mxfp4_pair": 43.44613376378131
+        },
+        "2": {
+          "groups": 2523868,
+          "bytes_saved": 11320912896,
+          "pct_of_mxfp4_pair": 40.17942964552369
+        },
+        "4": {
+          "groups": 2299503,
+          "bytes_saved": 9727206912,
+          "pct_of_mxfp4_pair": 34.52315456876701
+        },
+        "8": {
+          "groups": 1937329,
+          "bytes_saved": 7307768832,
+          "pct_of_mxfp4_pair": 25.936246162165933
+        },
+        "16": {
+          "groups": 1452127,
+          "bytes_saved": 4337375232,
+          "pct_of_mxfp4_pair": 15.393923138650479
+        },
+        "32": {
+          "groups": 935713,
+          "bytes_saved": 1761202176,
+          "pct_of_mxfp4_pair": 6.250741399762752
+        }
+      }
+    },
+    "plus": {
+      "visits": 8420,
+      "blocks": {
+        "1": {
+          "groups": 2675236,
+          "bytes_saved": 12216224256,
+          "pct_of_mxfp4_pair": 43.40850194739416
+        },
+        "2": {
+          "groups": 2545823,
+          "bytes_saved": 11288322816,
+          "pct_of_mxfp4_pair": 40.11134477172698
+        },
+        "4": {
+          "groups": 2317920,
+          "bytes_saved": 9683189760,
+          "pct_of_mxfp4_pair": 34.40774765963393
+        },
+        "8": {
+          "groups": 1950788,
+          "bytes_saved": 7250694144,
+          "pct_of_mxfp4_pair": 25.764243048763447
+        },
+        "16": {
+          "groups": 1458870,
+          "bytes_saved": 4280217600,
+          "pct_of_mxfp4_pair": 15.209104722649155
+        },
+        "32": {
+          "groups": 937778,
+          "bytes_saved": 1720098816,
+          "pct_of_mxfp4_pair": 6.112110521168087
+        }
+      }
+    }
+  },
+  "67": {
+    "checked": 407,
+    "wide": {
+      "visits": 8430,
+      "blocks": {
+        "1": {
+          "groups": 1264016,
+          "bytes_saved": 12773861376,
+          "pct_of_mxfp4_pair": 45.336137568906565
+        },
+        "2": {
+          "groups": 1225965,
+          "bytes_saved": 12317702400,
+          "pct_of_mxfp4_pair": 43.71716852888842
+        },
+        "4": {
+          "groups": 1157180,
+          "bytes_saved": 11481815040,
+          "pct_of_mxfp4_pair": 40.75049281278348
+        },
+        "8": {
+          "groups": 1041531,
+          "bytes_saved": 10059660288,
+          "pct_of_mxfp4_pair": 35.70307593678041
+        },
+        "16": {
+          "groups": 868267,
+          "bytes_saved": 7924611072,
+          "pct_of_mxfp4_pair": 28.125501535133626
+        },
+        "32": {
+          "groups": 650554,
+          "bytes_saved": 5265235968,
+          "pct_of_mxfp4_pair": 18.687024631916824
+        }
+      }
+    },
+    "plus": {
+      "visits": 8420,
+      "blocks": {
+        "1": {
+          "groups": 1226297,
+          "bytes_saved": 12772616832,
+          "pct_of_mxfp4_pair": 45.38555866415747
+        },
+        "2": {
+          "groups": 1190500,
+          "bytes_saved": 12329210880,
+          "pct_of_mxfp4_pair": 43.80998279656281
+        },
+        "4": {
+          "groups": 1125731,
+          "bytes_saved": 11514392064,
+          "pct_of_mxfp4_pair": 40.91464759151879
+        },
+        "8": {
+          "groups": 1015848,
+          "bytes_saved": 10122829824,
+          "pct_of_mxfp4_pair": 35.96994201481068
+        },
+        "16": {
+          "groups": 849380,
+          "bytes_saved": 8024924160,
+          "pct_of_mxfp4_pair": 28.515352102836385
+        },
+        "32": {
+          "groups": 639321,
+          "bytes_saved": 5387538432,
+          "pct_of_mxfp4_pair": 19.14380152298449
+        }
+      }
+    }
+  }
+}

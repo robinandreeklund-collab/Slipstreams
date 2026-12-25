@@ -1853,3 +1853,23 @@ Per arm: 66808 trunk visits and 4080 decoded tokens. Trunk fetches
 misses. Exposed transfer upper estimate fell 0.7871 -> 0.7612 ms/token
 (-3.29%), much less than the short-trace cost model implied. Total
 fetch time slightly increased. Keep default unchanged.
+
+### Lossless activation-dependent W2 traffic screen
+CUDA real routed MXFP8 hidden activations on two calibration sets,
+16850 visits per layer. Exact equality on one masked W2 projection
+per visited expert (414 + 407). Pairing adjacent input channels into
+768-byte slabs, keeping both scale matrices, could avoid 40.1-40.2%
+of combined cold expert bytes at 65, 43.8% (plus) at 67. Does not
+shrink weights. 16 GiB costdoc paused after A/B at 15653/16282 MiB
+(exit 75), no incomplete comparison used.
+
+### Measured pinned host transfer with a GPU activation mask
+CUDA events on 64 evenly sampled visits per layer. All transferred
+bytes matched, skipped bytes retained a sentinel. Six measurements
+per arm per batch, mirrored order. Median microseconds per expert
+for full vs prefix + conditional W2 copies at batch 1/4/8 respectively:
+65: 66.40/45.62, 65.38/40.31, 65.03/39.03.
+67: 71.02/43.43, 74.64/38.46, 63.75/36.92.
+Activation was already available. No projection, cache refill,
+current engine layout conversion, or end-to-end speedup implied.
+A partially fetched expert cannot be marked resident as complete.
