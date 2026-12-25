@@ -8,15 +8,17 @@ import time
 from check_m5_cuda_exacttail import LAB, capture
 
 
-def run(owner, budget):
-    exe=LAB/"m5_ioorder.exe"
+def run(owner, budget, read=False):
+    tag="ioread" if read else "ioorder"
+    audit="readcheck" if read else "ioaudit"
+    exe=LAB/f"m5_{tag}.exe"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
-    layouts=["stock","single","sorted"]
+    layouts=["stock","sorted","read"] if read else ["stock","single","sorted"]
     # Separate correctness launches: no byte-check time in the mirrored trials.
     expected=29*512*2*(4096*768//2+4096*768//32)
     ref=json.loads(Path(f"bench/m5_stream_cuda_prefcold{budget}_1_1.json").read_bytes())
     for mode in layouts[1:]:
-        path=Path(f"bench/m5_stream_cuda_ioaudit{budget}_{mode}.json")
+        path=Path(f"bench/m5_stream_cuda_{audit}{budget}_{mode}.json")
         if path.exists():
             row=json.loads(path.read_bytes())
         else:
@@ -41,7 +43,7 @@ def run(owner, budget):
         ref=json.loads(Path(f"bench/m5_stream_cuda_prefcold{budget}_{i}_{0 if i==7 else 1}.json").read_bytes())
         order=layouts[j:]+layouts[:j]
         for k,mode in enumerate(order+order[::-1]):
-            path=Path(f"bench/m5_stream_cuda_ioorder{budget}_{i}_{k}.json")
+            path=Path(f"bench/m5_stream_cuda_{tag}{budget}_{i}_{k}.json")
             if hashlib.sha256(exe.read_bytes()).hexdigest()!=binary or not ref["side"]:
                 raise ValueError("reference mismatch")
             if path.exists():
@@ -56,6 +58,14 @@ def run(owner, budget):
                         or f"the card chooses, places and fetches the experts itself ({slots} places)" not in status
                         or "29 of 29 the same bytes" not in status):
                     raise ValueError(f"unverified GPU path or fill {row['log']}")
+                if read:
+                    metrics=re.findall(r"io metrics (\d+) (\d+) (\d+)",status)
+                    if len(metrics)!=1:
+                        raise ValueError(f"missing I/O metrics {path}")
+                    faults,ops,volume=map(int,metrics[0])
+                    if mode=="read" and (ops<14848 or volume<expected):
+                        raise ValueError(f"missing read operations {metrics}")
+                    row.update(page_faults=faults,read_ops=ops,read_bytes=volume)
                 row.update(binary=binary,budget=budget,layout=mode,fill_s=float(matches[0][1]),
                            telemetry_fields=ref["telemetry_fields"])
             if ((row["binary"],row["budget"],row["layout"])!=(binary,budget,mode)

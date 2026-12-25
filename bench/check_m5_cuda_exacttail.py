@@ -53,7 +53,8 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify
         cmd.append("--split-refill")
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     if fill is not None:
-        if fill not in ("stock","single","sorted") or exe!=LAB/"m5_ioorder.exe" or not timing or not pre_side:
+        loaders={LAB/"m5_ioorder.exe":("stock","single","sorted"),LAB/"m5_ioread.exe":("stock","sorted","read")}
+        if fill not in loaders.get(exe,()) or not timing or not pre_side:
             raise ValueError("unexpected file I/O experiment")
         env["M5_PILOT_FILL"]=fill
         if verify_fill:

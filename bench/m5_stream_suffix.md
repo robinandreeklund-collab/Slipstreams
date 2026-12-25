@@ -2277,3 +2277,13 @@ and time per budget, full decode 154.78 -> 161.67 (+4.45%), compact
 The 128 matched comparisons cover 32 distinct prompts repeated twice
 at each of two cache budgets on one RTX 5090. All 128 improved decode.
 No claim for unbounded generation, adaptive drafting or live services.
+
+### Buffered file reads into pinned memory, correctness gate
+
+The second loader trial adds explicit offset reads from the original
+validated file using ReOpenFile and one OVERLAPPED operation per load
+worker at a time. Both sorted mapped and explicit reads passed CUDA
+comparison for 49,627,004,928 bytes each, with matched inference on
+ferry511. Peak 27159 MiB. The process read counters cover explicit
+ReadFile operations. They do not measure physical disk bytes or the
+disk activity from memory mapping. Page fault counts include soft faults.
