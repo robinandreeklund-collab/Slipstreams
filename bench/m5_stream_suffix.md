@@ -1694,3 +1694,14 @@ At 5974 slots decode misses 145431 -> 129183 (-11.2%), decode 134.32
 Mean decode improved on 16/16 prompts for each budget. Sampled candidate
 peaks 15450 and 26725 MiB. This isolates retention versus zero bonus,
 not versus the original scheduler. See report_m5_cuda_docpairs.py.
+
+### Exact final partial chunk, natural requests
+
+Preserve 512-token chunks and read a final 64..511 tokens at exact width.
+Against regular 512, same binary, adaptive MTP, all 128 capped 96-token
+prefixes matched. At 2436 slots TTFT 2906 -> 2603 ms, decode 101.70 ->
+99.92, including prompt 25.00 -> 27.02 tokens/s (+8.05%), 12/16 tasks
+faster overall but 0/16 faster decode, sampled peak 15658 MiB. At 5974
+TTFT 2654 -> 2435 ms, decode 138.02 -> 136.36, incl prompt 28.73 ->
+30.66 (+6.72%), 16/16 faster overall, 8/16 faster decode, candidate
+peak 26742 MiB. Validate longer generations with retention before adoption.
