@@ -2265,3 +2265,15 @@ Peak 27245 MiB. Full cache decode 155.365 -> 162.195 tokens/s
 (+1.89%), TTFT 2.196 -> 2.194 s. Across both full-budget panels, the
 two-position split refill won all 64 decode comparisons. This is a
 resident CLI benchmark with fixed MTP and the diagnostic retention policy.
+
+### Reversed split refill replication under 16 GiB
+
+Independent BAAB decode 91.111 -> 94.705 (+3.94%, +4.00/+3.89
+by pair), all 32 faster. Including prompt 49.762 -> 50.793 (+2.07%),
+TTFT 2.346 -> 2.347 s. Peak 14211 MiB. All 64 capped outputs and
+cache counts matched. Pooling both disjoint panels by summed tokens
+and time per budget, full decode 154.78 -> 161.67 (+4.45%), compact
+91.68 -> 95.27 (+3.91%). Overall 69.86 -> 71.26 and 51.79 -> 52.90.
+The 128 matched comparisons cover 32 distinct prompts repeated twice
+at each of two cache budgets on one RTX 5090. All 128 improved decode.
+No claim for unbounded generation, adaptive drafting or live services.
