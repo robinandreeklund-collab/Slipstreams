@@ -1,0 +1,19 @@
+{
+  "task": "dispatch_fr",
+  "input_sha256": "b12c3fca7097d4604f6790c9eb5d1a35e90cf69d7625d779d45bff995c696711",
+  "prompt": 119,
+  "output_sha256": "194ccb6be618cad8a517c401780b9949300040b33da708e97ec556bf39e0f1a9",
+  "generated": 67,
+  "choices": 53840,
+  "misses": 15426,
+  "peak_mib": 15065,
+  "log": "dispatch_fr-1798170726030815200.log",
+  "binary": "e74a0978a2b54efcca8766a36afadbfabdd8e1326b4787d126dd61f11ccdce18",
+  "arm": "fixedbase",
+  "trial": 1,
+  "slots": 2436,
+  "prefill_s": 0.863,
+  "cold_first_s": 22.476,
+  "decode_s": 0.640795362971737,
+  "tps": 102.997
+}

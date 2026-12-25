@@ -1,0 +1,26 @@
+{
+  "fixedbase": {
+    "tps": 99.67888799540161,
+    "peak_mib": 15157,
+    "prefill_s": 13.408999999999999,
+    "cold_first_s": 22.5505,
+    "misses": 233724
+  },
+  "fixedcredit": {
+    "tps": 101.54202022155069,
+    "peak_mib": 15107,
+    "prefill_s": 13.449,
+    "cold_first_s": 22.594625,
+    "misses": 229590
+  },
+  "paired_decode_gain_pct": {
+    "breadth_en": 1.3741043608640258,
+    "dispatch_sv": 2.2258025705792717,
+    "breadth_de": 1.3793635214085276,
+    "dispatch_fr": 2.549411498536025,
+    "breadth_es": 3.0295841206933405,
+    "dispatch_zh": 5.317788455703676,
+    "breadth_ja": -0.06649429825286157,
+    "dispatch_ar": 3.321353997893639
+  }
+}

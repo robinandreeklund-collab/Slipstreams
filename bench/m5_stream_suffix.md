@@ -1484,3 +1484,12 @@ credit the window batch accounts for 87.14% at 1885 slots and 80.18%
 at 5974. The window batch saves 197.62 / 124.93 ms over each panel
 versus unmodified LRU, while draft steps cost 17.01 / 4.94 ms extra.
 This does not isolate fetch time from GPU compute or stream overlap.
+
+### Fixed single draft at 2436 slots (16 GiB guard)
+8.2 decimal GB expert budget, same 32 balanced CLI launches.
+99.68 -> 101.54 tokens/s (+1.87%, 7/8 prompts, AB +1.88%, BA +1.86%).
+Omit-one gains +1.67 to +2.33%. All greedy hashes matched. Whole-card
+observed peaks 15157 / 15107 MiB. Independent CUDA replay exact,
+46414 -> 44347 decode loads. Window batch 86.45 -> 85.94% of round
+time. Candidate 91.40 -> 101.54 tokens/s across separate 1885 -> 2436
+slot series, not an interleaved comparison. CLI decode on 5090 only.
