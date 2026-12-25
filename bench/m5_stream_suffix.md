@@ -2287,3 +2287,24 @@ comparison for 49,627,004,928 bytes each, with matched inference on
 ferry511. Peak 27159 MiB. The process read counters cover explicit
 ReadFile operations. They do not measure physical disk bytes or the
 disk activity from memory mapping. Page fault counts include soft faults.
+
+### Repeated Windows I/O crossover with explicit offset reads
+
+18 timed processes after the two byte audits. All outputs, choices and
+miss counts match. Peak 27225 MiB. Stock / sorted mapping / sorted
+ReadFile median expert fill 14.240 / 11.681 / 8.705 s. Process-start
+TTFT medians 23.601 / 20.767 / 16.641 s. Relative to stock, sorted
+mapping won 4/6 (-13.65% median paired TTFT), explicit reads 6/6
+(-24.59%). The direct comparison between new loaders splits 3/6.
+The mapped variant clustered near 8 or 15.5 s depending on order.
+Explicit reads ranged from 4.288 to 9.380 s. This crossover does
+not isolate filesystem cache state. No forced eviction. Report both
+series and do not assume the initial 27% mapped gain generalizes.
+
+Median process faults 12198872 / 12140619 / 76. Only the explicit
+path charged 14848 read operations and 49627004928 read bytes to the
+process. These counters do not measure physical disk bytes. Explicit
+reads were slightly slower on decode in all six pairs (+0.29% median
+paired duration, times rounded to ms). Test each candidate under the
+smaller cache before settling on a loader. The staged combined
+executable uses the simpler sorted mapping.
