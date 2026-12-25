@@ -5,9 +5,11 @@ from statistics import median
 import sys
 
 
-def report(budget, read=False):
-    tag="ioread" if read else "ioorder"
-    audit_tag="readcheck" if read else "ioaudit"
+def report(budget, read=False, *, split=False):
+    if split and not read:
+        raise ValueError("split requires read crossover")
+    tag="splitread" if split else "ioread" if read else "ioorder"
+    audit_tag="splitcheck" if split else "readcheck" if read else "ioaudit"
     if budget not in ("full","compact"):
         raise ValueError(budget)
     layouts=["stock","sorted","read"] if read else ["stock","single","sorted"]
@@ -40,6 +42,11 @@ def report(budget, read=False):
             raise ValueError(f"unmatched GPU audit {mode}")
         print(mode,"GPU verified bytes",audit["verified_bytes"])
     print("peak MiB",max(r["peak_mib"] for r in runs))
+    if read:
+        for field in ("fill_s","cold"):
+            change=[100*(g["read"][field]/g["sorted"][field]-1) for g in groups]
+            print("read vs sorted",field,"median paired %",round(median(change),2),
+                  "wins",sum(x<0 for x in change),"/6")
     for mode in layouts:
         if read:
             print(mode,"median process counters (page faults, read operations, read bytes)",

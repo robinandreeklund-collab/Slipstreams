@@ -8,9 +8,11 @@ import time
 from check_m5_cuda_exacttail import LAB, capture
 
 
-def run(owner, budget, read=False):
-    tag="ioread" if read else "ioorder"
-    audit="readcheck" if read else "ioaudit"
+def run(owner, budget, read=False, *, split=False):
+    if split and not read:
+        raise ValueError("split requires read crossover")
+    tag="splitread" if split else "ioread" if read else "ioorder"
+    audit="splitcheck" if split else "readcheck" if read else "ioaudit"
     exe=LAB/f"m5_{tag}.exe"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     layouts=["stock","sorted","read"] if read else ["stock","single","sorted"]
@@ -22,7 +24,7 @@ def run(owner, budget, read=False):
         if path.exists():
             row=json.loads(path.read_bytes())
         else:
-            row=capture(owner,1,True,exe=exe,pre_side=True,timing=budget,fill=mode,verify_fill=True)
+            row=capture(owner,1,True,exe=exe,pre_side=True,timing=budget,split=split,fill=mode,verify_fill=True)
             status=(LAB/"mtptraces"/row["log"]).read_text(errors="replace")
             marker=f"GPU fill verification 14848 {expected} bytes identical"
             if (status.count(marker)!=1 or f"pilot fill {mode} 14848 " not in status
@@ -52,7 +54,7 @@ def run(owner, budget, read=False):
             if path.exists():
                 row=json.loads(path.read_bytes())
             else:
-                row=capture(owner,i,True,exe=exe,pre_side=True,timing=budget,fill=mode)
+                row=capture(owner,i,True,exe=exe,pre_side=True,timing=budget,split=split,fill=mode)
                 status=(LAB/"mtptraces"/row["log"]).read_text(errors="replace")
                 pattern=r"pilot fill (\w+) 14848 ([\d.]+)"
                 matches=re.findall(pattern,status)

@@ -2375,3 +2375,13 @@ For standard mapped MXFP4 with --mtp --spec --side-pick --spec-fixed 1
 projection on two-position batches. Optional --file-order checks
 contiguous spans before sorting mapped expert reads. It has variable
 startup performance and does not enable explicit ReadFile I/O.
+
+### Loader crossover with CUDA split refill, full cache
+
+All arms use --exact-tail --prefill-side --split-refill. Build via
+bench/build_m5_stream_ioread.py then bench/build_m5_stream_splitread.cmd.
+Two CUDA byte checks each verified 49,627,004,928 bytes. All 18 timed
+launches matched outputs, expert choice counts and misses. Peak 27268 MiB.
+Median paired TTFT versus stock: sorted mapping -14.22% (4/6), buffered
+reads -25.53% (6/6). Read versus sorted -12.18% but only 3/6 wins.
+Read fill median 8.811 s (-39.58% paired vs stock). No OS cache flush.
