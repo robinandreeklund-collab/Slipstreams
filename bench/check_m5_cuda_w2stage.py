@@ -8,21 +8,29 @@ import check_m5_cuda_panel as gpu
 from check_m5_cuda_jointrank import extra
 
 
-def test(layer,stage,project=False,cold=False):
+def test(layer,stage,project=False,cold=False,exact=False,wide=None):
     store = gpu.Store({"records":{}})
     model = gpu.Model(store,json.loads((gpu.ROOT/"params.json").read_bytes()))
-    z,r,_ = extra(layer)
+    if wide is None:
+        z,r,_ = extra(layer)
+    else:
+        from check_m5_cuda_gain import wide_data
+        z,r,_ = wide_data(gpu.load("reserve_plan"),True,"cal65" if layer==65 else "calwide")
     n = 64
     step = 3342336
     pre = 1769472
     host = torch.empty((n,step),device="cpu",dtype=torch.uint8,pin_memory=True)
+    if exact:
+        dense = torch.empty_like(host,pin_memory=True)
     dst = torch.empty_like(host,device="cuda")
     h = torch.empty(n,4096)
     if project:
-        tmp = torch.empty(n,64,768)
+        tmp = torch.empty_like(dst) if exact else torch.empty(n,64,768)
         out = torch.empty(n,768)
         reference = torch.empty_like(out)
     indices = torch.linspace(0,r.numel()-1,n).round().long()
+    if wide is not None:
+        indices = torch.linspace(0,r.numel()-1,n*8).round().long()[wide::8]
     inputs = z[indices//10].contiguous()
     experts = r.flatten()[indices].tolist()
     for i,e in enumerate(experts):
@@ -39,6 +47,8 @@ def test(layer,stage,project=False,cold=False):
         row = torch.cat([raw(k).flatten() for k in ("w1.weight","w1.weight_scale","w2.weight_scale")]+
                         [raw("w2.weight").reshape(768,2048).T.flatten()])
         host[i].copy_(row)
+        if exact:
+            dense[i].copy_(torch.cat([raw(k).flatten() for k in ("w1.weight","w1.weight_scale","w2.weight","w2.weight_scale")]))
     if not torch.isfinite(h).all():
         raise ValueError("nonfinite")
     mask = h.reshape(n,2048,2).ne(0).any(2)
@@ -47,12 +57,14 @@ def test(layer,stage,project=False,cold=False):
         args = (tmp.data_ptr(),out[i].data_ptr()) if project else ()
         if cold:
             args += (inputs[i].data_ptr(),)
-        rc = stage(host[i].data_ptr(),dst[i].data_ptr(),h[i].data_ptr(),count,mode,stream,*args)
+        src = dense if exact and mode==0 else host
+        rc = stage(src[i].data_ptr(),dst[i].data_ptr(),h[i].data_ptr(),count,mode,stream,*args)
         if rc:
             raise RuntimeError(f"stage {rc}")
     ref = host.to("cuda")
     def verify(mode):
-        dst.fill_(173)
+        sentinel = 173 if wide is None else 255-31*wide
+        dst.fill_(sentinel)
         call(0,n,mode)
         if cold:
             if mode==0:
@@ -64,15 +76,15 @@ def test(layer,stage,project=False,cold=False):
                     reference[i] = h[i]@b.T
             elif not torch.equal(mask,h.reshape(n,2048,2).ne(0).any(2)):
                 raise ValueError("mask drift")
-        expected = ref.clone()
+        expected = dense.to("cuda") if exact and mode==0 else ref.clone()
         if mode==2:
-            expected[:,pre:].fill_(173)
+            expected[:,pre:].fill_(sentinel)
         elif mode:
-            expected[:,pre:].view(n,2048,768).masked_fill_(~mask[:,:,None],173)
+            expected[:,pre:].view(n,2048,768).masked_fill_(~mask[:,:,None],sentinel)
         torch.cuda.synchronize()
         if not torch.equal(dst,expected):
             raise ValueError("transfer mismatch")
-    modes = (0,1,2) if project else (0,1)
+    modes = (0,1,2) if project and not exact else (0,1)
     for mode in modes:
         verify(mode)
         if project:

@@ -1891,3 +1891,21 @@ selective 61.96/44.04/40.76, direct 100.61/71.66/66.85.
 Reject direct. Compare selective against original layout with exact
 engine W2 accumulation before any CLI trial. No cache hit or refill
 costs, MTP overlap, routing, weighted sum or serving included.
+
+### Engine-order cold expert test
+Extract k_exp1 and k_exp2 arithmetic from engine/m5.cu with one
+independent expert per visit, before weighted summation. Matched raw
+MXFP4 layout vs transposed host W2 slabs, retaining the same stale
+bytes for skipped pairs during a visit. Naive restore barely wins at
+batch one (80.63 -> 80.24 and 80.64 -> 78.48 us). Shared-memory 32x32
+transpose reduces this to 65.60 and 64.06 us. Both paths give equal
+float outputs by torch.equal. Eight separate wide calibration strata
+per layer, 64 visits each, varying stale-byte sentinels. Same tiled
+binary. Pooled median us per expert over 48 times per arm, batch 1/4/8:
+65: 81.38/71.12/68.05 -> 65.73/49.20/46.12.
+67: 81.28/71.14/68.06 -> 63.49/46.36/43.78.
+Wins in 8/8 strata at each width for each layer. 1024 visits total.
+Exact agreement between arms, max abs vs torch matmul 1.53e-5.
+These are independent cold visits, excluding cache persistence and
+concurrent work. No inference throughput claim. Missing pairs cannot
+be reused without a validity mask or bypass.
