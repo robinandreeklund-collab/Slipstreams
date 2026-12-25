@@ -2227,3 +2227,21 @@ matched all 49,627,004,928 bytes each plus reference GPU output, choice
 counts and cache misses for ferry511. Peak 27161 MiB. This checks the
 existing MXFP4 representation without any weight repacking. No startup
 claim from these validation runs.
+
+### Physical read order on the original release, full cache
+
+18 fresh GPU processes in one binary. Three prompts (511/767/1280),
+rotating stock / single / sorted order, mirrored for six matched
+triples. No verification rereads during the timed trials. Peak 27225
+MiB. All generated token hashes, expert choices and misses match.
+
+Median expert fill 15.076 s stock, 15.598 s single, 8.002 s sorted.
+One copy per expert alone won 3/6 and was 4.04% slower by median
+paired change. Sorting the coalesced reads by shard and offset won
+6/6 vs stock (-43.50% median paired), including a 15.637 s sorted
+run. First token from process start 24.095 -> 17.364 s median
+(-27.02% median paired, 6/6 wins). Prefill and decode times changed
+by -0.13% and +0.15% median paired. This is a startup improvement on
+this Windows system with its current file cache, not a decode gain
+or a test with an explicitly purged OS cache. Repeat with process
+page fault and read counters before selecting the loader.
