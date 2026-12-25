@@ -2108,3 +2108,18 @@ outputs. Sampled peak 27339 MiB. This checks standalone CLI parity.
 Timing panels used the separate instrumented cache variant. No HTTP
 speed claim. New compact and reverse-order runners record telemetry
 via the existing memory monitor.
+
+### Fixed16 compact cache, wide prefill BAAB
+
+On the 5090 with 1885 expert slots (6.4 GB setting), peak whole-board
+usage was 14265 MiB. All 11 scored answers correct to EOS in both
+modes. All 64 capped source tasks match in output and cache schedule
+across modes. TTFT 2221.29 -> 2016.97 ms (-9.20%, pairs -8.50/-9.89,
+32/32 faster), effective prompt rate 302.05 -> 332.65 tokens/s.
+Decode 90.80 -> 90.69 tokens/s. Including prompt, 50.90 -> 53.02
+(+4.17%). The final six tasks had 89.33-90.11 decode tokens/s across
+all four passes. No corresponding late drop on this budget. Median
+SM and memory clocks changed on pass 5 (2947/13801 vs 2595/14001 MHz
+on pass 4). Both pairs improved despite different clock conditions.
+Clock windows approximate, inferred from last resident sample. This
+is a constrained 5090 test, not a 5080 measurement or HTTP result.
