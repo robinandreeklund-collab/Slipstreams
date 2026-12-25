@@ -15,7 +15,9 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64):
+    if cap not in (64,256):
+        raise ValueError('invalid decode cap')
     n=item["length"]
     inp=LAB/f"sparseprobe-{n}.txt"
     ids=list(map(int,inp.read_text().split(",")))
@@ -43,7 +45,7 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     route=log.with_suffix(".bin")
     places,gb,mode,limit=(65,"6.4","fixed16",16384) if compact else (206,"20","residentfull",29000)
     cmd=[str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
-         "--ids","@"+str(inp),"--greedy","64","--stop-end","--mtp","--spec","--side-pick",
+         "--ids","@"+str(inp),"--greedy",str(cap),"--stop-end","--mtp","--spec","--side-pick",
          "--spec-fixed","1","--copy-min","0","--expert-places",str(places),"--expert-cache-gb",gb,
          "--batch-max","512","--file-read"]
     if overlap:
@@ -85,11 +87,23 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
             or f"the card chooses, places and fetches the experts itself ({places*29} places)" not in s):
         raise ValueError(f"unverified GPU path {log}")
     length,prefill,cold,printed,decode=timings[0]
-    if int(length)!=n or int(printed)!=emitted[0].count(b",") or not 0<int(printed)<64:
+    if int(length)!=n or int(printed)!=emitted[0].count(b",") or not 0<int(printed)<cap:
         raise ValueError(f"unexpected length {log}")
     row=dict(**item,slots=places*29,width=width,log=log.name,peak_mib=peak,generated=int(printed)+1,
              output_sha256=hashlib.sha256(emitted[0]).hexdigest(),choices=int(counts[0][0]),
              misses=int(counts[0][1]),prefill_s=float(prefill),cold_s=float(cold),decode_s=float(decode))
+    if cap==256:
+        tokens=list(map(int,emitted[0].split(b",")))
+        if 2 in tokens[:-1] or (len(tokens)<cap and tokens[-1]!=2):
+            raise ValueError("unexpected EOS")
+        rounds=re.findall(r"spec: (\d+) rounds, (\d+) words",s)
+        profile=re.findall(r"spec, ms a round, all .*?window batch ([\d.]+), window head .*?, all ([\d.]+)",s)
+        # sp_words includes the full final two-row window even if emit stops early.
+        if len(rounds)!=1 or int(rounds[0][1])-int(printed) not in (0,1) or len(profile)!=1:
+            raise ValueError(f"incomplete profile {log}")
+        row.update(cap=cap,verified_words=int(rounds[0][1]),eos=tokens[-1]==2,rounds=int(rounds[0][0]),
+                   window_ms=float(profile[0][0]),round_ms=float(profile[0][1]),
+                   first64=hashlib.sha256(b",".join(emitted[0].split(b",")[:64])).hexdigest())
     if cli:
         row.update(cli=True,sparse_groups=int(groups[0]) if groups else 0)
     if overlap:

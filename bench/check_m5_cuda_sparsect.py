@@ -17,7 +17,7 @@ def run(owner,*,exe=EXE,schedule=trials,compact=False):
             row=load(tag)
         else:
             row=capture(owner,item,w,False,exe=exe,compact=compact,overlap=ref.get('overlap',False),
-                        cli=ref.get('cli',False))
+                        cli=ref.get('cli',False),cap=ref.get('cap',64))
             row.update(position=k,binary=ref["binary"])
         check(row,item,k,w,ref,logs)
         print(tag,w,row["prefill_s"],row["peak_mib"],flush=True)

@@ -2743,3 +2743,19 @@ to 24.573 s and 27.734 to 24.923 s (includes loading). Time for the
 remaining 63 tokens fell 3.11% and 3.18% by paired median. All eight
 pairs improved on all three measures. Peak 14551 MiB. Short decode
 samples warrant a longer test before extrapolating. No live server test.
+
+### 256-token decode replication
+
+Four GPU audits matched the earlier first 64 tokens and each pair
+matched all 256 emitted tokens plus 786930 and 807430 ordered choices.
+Neither prompt reached EOS. The first parser rejected a complete final
+verification window when emission stopped after its first token. Record
+both counts, allowing at most one extra verified word with fixed draft 1.
+Only 255 emitted tokens after the first count toward decode throughput.
+
+Sixteen fresh compact CLI runs. At 2499 tokens, decode rose 85.96 to
+88.67 tokens/s and mean process-start to last token fell 29.985 to
+27.610 s. At 2560, 85.04 to 87.78 and 30.613 to 27.888 s. Paired
+median decode time fell 3.05% and 3.19%, 8/8 wins. Timed peak 14561
+MiB. The verification batch accounted for 87.02% and 86.74% of optimized
+round time. Profile the two projection refills and exposed waits separately.
