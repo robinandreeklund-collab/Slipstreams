@@ -1,0 +1,14 @@
+{
+  "task": "dispatch_ar",
+  "input_sha256": "40fd586db6adb03d68e1cb5d38b30cfec417715d1c6184527f2491349d5059b9",
+  "prompt": 124,
+  "routes": "4a18751cc4489923a674a8ab30be3a6a48d59342c68c7ab43706d868bdc73dba",
+  "entries": 45043,
+  "output_sha256": "63c9b3b2ae5ec84c623e0ad4d07bc769d0278f89fbe762522b690ef9d44e9dd1",
+  "generated": 27,
+  "choices": 44410,
+  "misses": 9427,
+  "peak_mib": 20195,
+  "log": "dispatch_ar-1798168042448779400.log",
+  "binary": "eaff7a4db1be75fc16d3f64c885d7e450580e5994d4837db57c02afcc6926260"
+}

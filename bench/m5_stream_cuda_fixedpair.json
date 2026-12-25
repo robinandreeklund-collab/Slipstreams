@@ -1,0 +1,78 @@
+{
+  "spec_fixed": 1,
+  "slots": 4031,
+  "cases": {
+    "breadth_en": {
+      "generated": 96,
+      "misses": [
+        14678,
+        14371
+      ],
+      "choices": 72540,
+      "routes": "721fc919a49aeb67af30bccbbe3a75a40adbc268d655254c26b968c904c29dbe"
+    },
+    "dispatch_sv": {
+      "generated": 35,
+      "misses": [
+        9330,
+        9381
+      ],
+      "choices": 50330,
+      "routes": "0a2fa541eb18b2810f6ecde59c6c65df8c6986d9630184a7bc1fc1bb3396230c"
+    },
+    "breadth_de": {
+      "generated": 96,
+      "misses": [
+        12367,
+        12184
+      ],
+      "choices": 74450,
+      "routes": "56bb9ac03949daa247a1bfb5c6409a509f0f1e1ab4b9bbcc20b3b4f7178b48b6"
+    },
+    "dispatch_fr": {
+      "generated": 67,
+      "misses": [
+        11284,
+        11006
+      ],
+      "choices": 53840,
+      "routes": "1d42837be3e496b013bddc142d7e7cba963da818fbee254a2fe5d9d1845d68d6"
+    },
+    "breadth_es": {
+      "generated": 84,
+      "misses": [
+        12111,
+        12091
+      ],
+      "choices": 66540,
+      "routes": "56e5bdab4ccf4ec6be8f707a8e094320aedb4fe986d28ea037b7819fa88290da"
+    },
+    "dispatch_zh": {
+      "generated": 22,
+      "misses": [
+        8219,
+        8233
+      ],
+      "choices": 39900,
+      "routes": "4be44361599b02858dc7792787f88fc1ea5b03950f718116fa905ca24ed795dc"
+    },
+    "breadth_ja": {
+      "generated": 96,
+      "misses": [
+        12320,
+        12237
+      ],
+      "choices": 75340,
+      "routes": "3c83865218c0b8ab33ada388a9061e027a8c5bf9491f87c70b9516ce9de6b8a8"
+    },
+    "dispatch_ar": {
+      "generated": 27,
+      "misses": [
+        9395,
+        9427
+      ],
+      "choices": 44410,
+      "routes": "4a18751cc4489923a674a8ab30be3a6a48d59342c68c7ab43706d868bdc73dba"
+    }
+  }
+}

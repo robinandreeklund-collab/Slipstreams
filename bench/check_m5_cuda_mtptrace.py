@@ -15,8 +15,11 @@ BASE = Path.home()/".cache/inferensmotor"
 KEYS = "breadth_en dispatch_sv breadth_de dispatch_fr breadth_es dispatch_zh breadth_ja dispatch_ar".split()
 
 
-def capture(key,owner):
-    path = Path("bench/m5_stream_cuda_mtptrace_"+key+".json")
+def capture(key,owner,arm="mtptrace"):
+    if arm not in ("mtptrace","fixedbase","fixedcredit"):
+        raise ValueError("unexpected capture")
+    binary = LAB/("m5_credit.exe" if arm=="fixedcredit" else "m5_route.exe")
+    path = Path("bench/m5_stream_cuda_"+arm+"_"+key+".json")
     if path.exists():
         return
     ids = LAB/key/"ids.txt"
@@ -30,10 +33,12 @@ def capture(key,owner):
     tag = key+"-"+str(time.time_ns())
     route = folder/(tag+".bin")
     log = folder/(tag+".log")
-    cmd = [str(LAB/"m5_route.exe"),str(BASE/"mistral5-nano-packed"),"--release",
+    cmd = [str(binary),str(BASE/"mistral5-nano-packed"),"--release",
            str(BASE/"mistral5-nano-release"),"--ids","@"+str(ids),"--greedy","96",
            "--stop-end","--mtp","--spec","--side-pick","--expert-places","139",
            "--expert-cache-gb","14","--route-record",str(route)]
+    if arm!="mtptrace":
+        cmd.extend(["--spec-fixed","1","--copy-min","0"])
     environ = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     peak = guard(owner,True)
     with log.open("xb") as err:
@@ -73,7 +78,7 @@ def capture(key,owner):
     result = dict(task=key,input_sha256=digest,prompt=len(tokens),routes=trace,entries=len(raw)//4,
                   output_sha256=hashlib.sha256(generated[1]).hexdigest(),generated=generated[1].count(b",")+1,
                   choices=int(card[1]),misses=int(card[2]),peak_mib=peak,log=log.name,
-                  binary=hashlib.sha256((LAB/"m5_route.exe").read_bytes()).hexdigest())
+                  binary=hashlib.sha256(binary.read_bytes()).hexdigest())
     print(key,result["generated"],result["choices"],result["misses"],peak,flush=True)
     with path.open("x") as f:
         json.dump(result,f,indent=2)

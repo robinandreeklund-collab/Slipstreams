@@ -1442,3 +1442,9 @@ Draft misses increased 1356 -> 1382 and 1806 -> 1972 respectively.
 Measured placement and mapped transfers only, not service performance
 or whole-model memory limits. Next verify actual unchanged-weight CLI
 token and route parity with deterministic single-draft windows.
+
+### Fixed single draft, real CUDA CLI
+Fresh processes at 4031 slots, unchanged MXFP4. All 523 emitted IDs
+and all routed expert sequences matched across eight prompts. Both
+CLI counts independently reproduced in CUDA replay. Total transfers
+89704 -> 88930 (-0.86%, includes prompt). No speed claim from traces.

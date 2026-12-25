@@ -1,0 +1,101 @@
+{
+  "device": "NVIDIA GeForce RTX 5090",
+  "cases": {
+    "breadth_en": {
+      "prefill": 8571,
+      "decode": [
+        6107,
+        5800
+      ],
+      "draft": [
+        279,
+        293
+      ],
+      "generated": 96
+    },
+    "dispatch_sv": {
+      "prefill": 6996,
+      "decode": [
+        2334,
+        2385
+      ],
+      "draft": [
+        115,
+        125
+      ],
+      "generated": 35
+    },
+    "breadth_de": {
+      "prefill": 8459,
+      "decode": [
+        3908,
+        3725
+      ],
+      "draft": [
+        166,
+        175
+      ],
+      "generated": 96
+    },
+    "dispatch_fr": {
+      "prefill": 7638,
+      "decode": [
+        3646,
+        3368
+      ],
+      "draft": [
+        173,
+        181
+      ],
+      "generated": 67
+    },
+    "breadth_es": {
+      "prefill": 7944,
+      "decode": [
+        4167,
+        4147
+      ],
+      "draft": [
+        195,
+        212
+      ],
+      "generated": 84
+    },
+    "dispatch_zh": {
+      "prefill": 6800,
+      "decode": [
+        1419,
+        1433
+      ],
+      "draft": [
+        100,
+        103
+      ],
+      "generated": 22
+    },
+    "breadth_ja": {
+      "prefill": 7592,
+      "decode": [
+        4728,
+        4645
+      ],
+      "draft": [
+        210,
+        220
+      ],
+      "generated": 96
+    },
+    "dispatch_ar": {
+      "prefill": 7474,
+      "decode": [
+        1921,
+        1953
+      ],
+      "draft": [
+        122,
+        126
+      ],
+      "generated": 27
+    }
+  }
+}

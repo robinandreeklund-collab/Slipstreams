@@ -1,4 +1,4 @@
-param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel','tritgain','tritgainpanel','groupanswers','layeranswers','jointgain','jointgainpanel','calwide','widegain','widegainpanel','fastresident','layerpack','layerpanel','rotate','layerprotect','protectedpanel','momentpack','momentpanel','offload','cal65','pack65','protect65','pairpanel','layergain','expand','overlap','replaytime','oracle','layerextend','refine','refinepanel','momentprotect','rerankpanel','coldpack','coldpanel','container','budgetpair','budgetfiles','calplus','jointrank','jointpair','linked','lru','split','split65','splitrepeat','allroutes','globalcache','decoderoutes','decodecache','batchcache','answertrace','answercache','placetime','seedcache','traffic','fastplace','abtraffic','localcache','localtraffic','evaltrace','evaltraffic','matchedtraffic','wideplace','widetraffic','smalltraffic','entropy','ratecurve','ratepanel','ratehot','rateimpact','ratetier','ratefloor','ratemid','ratechannel','channelbits','mtptrace','mtpcache','mtptraffic','mtpcredit')][string]$Mode='unpack',[string[]]$Cases=@())
+param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel','tritgain','tritgainpanel','groupanswers','layeranswers','jointgain','jointgainpanel','calwide','widegain','widegainpanel','fastresident','layerpack','layerpanel','rotate','layerprotect','protectedpanel','momentpack','momentpanel','offload','cal65','pack65','protect65','pairpanel','layergain','expand','overlap','replaytime','oracle','layerextend','refine','refinepanel','momentprotect','rerankpanel','coldpack','coldpanel','container','budgetpair','budgetfiles','calplus','jointrank','jointpair','linked','lru','split','split65','splitrepeat','allroutes','globalcache','decoderoutes','decodecache','batchcache','answertrace','answercache','placetime','seedcache','traffic','fastplace','abtraffic','localcache','localtraffic','evaltrace','evaltraffic','matchedtraffic','wideplace','widetraffic','smalltraffic','entropy','ratecurve','ratepanel','ratehot','rateimpact','ratetier','ratefloor','ratemid','ratechannel','channelbits','mtptrace','mtpcache','mtptraffic','mtpcredit','mtpbigtraffic','mtpsmalltraffic','fixedpair','fixedreplay')][string]$Mode='unpack',[string[]]$Cases=@())
 $ErrorActionPreference='Stop'
 $bash='C:/Program Files/Git/bin/bash.exe'
 $lock='../slipstream-handoff/engine/tools/gpu-lock.sh'
@@ -9,15 +9,15 @@ if(Get-Process nvcc,cl,serve-q4,serve-m5,serve -ErrorAction SilentlyContinue){th
 $minutes=[Math]::Max(1,$Cases.Count)
 if($Mode -in 'answers','groupanswers','layeranswers'){$minutes*=10}
 if($Mode -eq 'fastplace'){$minutes=3}
-if($Mode -in 'traffic','abtraffic','localtraffic','evaltraffic','matchedtraffic','widetraffic','smalltraffic','mtptraffic'){$minutes=8}
+if($Mode -in 'traffic','abtraffic','localtraffic','evaltraffic','matchedtraffic','widetraffic','smalltraffic','mtptraffic','mtpbigtraffic','mtpsmalltraffic'){$minutes=8}
 if($Mode -in 'answertrace','evaltrace'){$minutes=65}
 if($Mode -eq 'decoderoutes'){$minutes=40}
-if($Mode -eq 'mtptrace'){$minutes=30}
+if($Mode -in 'mtptrace','fixedpair'){$minutes=30}
 if($Mode -eq 'allroutes'){$minutes=16}
 if($Mode -eq 'ablate'){$minutes=6}
 if($Mode -in 'gain','groupgain','tritgain','jointgain','widegain'){$minutes=3}
 if($Mode -in 'gainpanel','groupgainpanel','tritgainpanel','jointgainpanel','widegainpanel'){$minutes=39}
-if($Mode -in 'rotate','offload','overlap','linked','lru','split','split65','splitrepeat','globalcache','decodecache','batchcache','answercache','placetime','seedcache','localcache','wideplace','entropy','ratecurve','channelbits','mtpcache','mtpcredit'){$minutes=3}
+if($Mode -in 'rotate','offload','overlap','linked','lru','split','split65','splitrepeat','globalcache','decodecache','batchcache','answercache','placetime','seedcache','localcache','wideplace','entropy','ratecurve','channelbits','mtpcache','mtpcredit','fixedreplay'){$minutes=3}
 if($Mode -in 'layerprotect','momentprotect'){$minutes=3}
 if($Mode -in 'layerpanel','protectedpanel','momentpanel','refinepanel','rerankpanel','coldpanel','budgetpair','jointpair','ratepanel','ratehot','rateimpact','ratetier','ratefloor','ratemid','ratechannel'){$minutes=39}
 if($Mode -in 'layerpack','momentpack'){$minutes=5}
@@ -40,6 +40,7 @@ try {
     if($Mode -eq 'smalltraffic'){$scriptName='traffic';$extra=@('small')}
     if($Mode -eq 'ratehot'){$scriptName='ratepanel';$extra=@('hot')}
     if($Mode -in 'ratefloor','ratemid'){$scriptName='ratetier';$extra=@($Mode)}
+    if($Mode -in 'mtpbigtraffic','mtpsmalltraffic'){$scriptName='mtptraffic';$extra=@($Mode.Replace('traffic',''))}
     if($Mode -eq 'cal65'){$scriptName='calwide';$extra=@('65')}
     if($Mode -eq 'pack65'){$scriptName='layerpack';$extra=@('65')}
     if($Mode -eq 'splitrepeat'){$scriptName='split';$extra=@('repeat')}
