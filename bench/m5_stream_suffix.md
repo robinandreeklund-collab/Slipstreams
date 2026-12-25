@@ -2510,3 +2510,12 @@ mean total misses 23289 -> 22958 (-1.42%), decode 95.14 -> 96.91 tok/s
 (+1.86%, 8/8), prefill -0.10% (3/8). Peak 15515 MiB. Matched outputs
 and choice counts, same miss schedule per arm in both repetitions.
 No claim against the original eviction kernel from this comparison.
+
+### Isolated retention, 206 slots per layer
+
+All eight paired decodes improved with retention on the same wide-key
+kernel. Median paired gain 6.58%, range 4.55% to 66.24%. One sv513
+control took 1.172 s versus 0.666 s for the other control, inflating
+the pooled gain to 14.50%. Retained both. Dropping each pair once
+gives gains of 6.18% to 15.99%. Mean misses fell 4.03%. Peak 27204
+MiB. Use the paired median and the separate stock comparison.
