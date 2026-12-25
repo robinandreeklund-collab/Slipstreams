@@ -18,21 +18,24 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     exe = LAB/f"m5_resident_{arm}.exe"
     slots,gb,mode,limit = (84,"8.2","resident16",16384) if small else (206,"20","residentfull",29000)
     functional = judge is not None
-    if functional and (second or arm not in ("funcbase","funclinear")):
+    scored_adaptive = arm in ("eosbase","eoscombo")
+    if scored_adaptive and not functional:
+        raise ValueError("scoring required")
+    if functional and (second or (not scored_adaptive and arm not in ("funcbase","funclinear"))):
         raise ValueError("unexpected functional panel")
-    max_tokens = 256 if functional or arm=="keep" else 96
+    max_tokens = 256 if functional or arm in ("keep","docbase","doccombo") else 96
     cmd = [str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
            "--ids","1","--greedy",str(max_tokens),"--stop-end","--mtp","--spec","--side-pick",
            "--spec-fixed","1","--copy-min","0","--expert-places",str(slots),"--expert-cache-gb",gb]
-    if arm in ("onepass","chunk","maxchunk","docs","dockeep","doctail"):
-        cmd.extend(["--batch-max","512" if arm in ("maxchunk","docs","dockeep","doctail") else "384"])
+    if scored_adaptive or arm in ("onepass","chunk","maxchunk","docs","dockeep","doctail","docbase","doccombo"):
+        cmd.extend(["--batch-max","512" if scored_adaptive or arm in ("maxchunk","docs","dockeep","doctail","docbase","doccombo") else "384"])
         if onepass:
             cmd.append("--one-pass")
     elif onepass:
         raise ValueError("unexpected one-pass mode")
-    adaptive = arm in ("autobase","autolinear","docs","dockeep","doctail")
+    adaptive = scored_adaptive or arm in ("autobase","autolinear","docs","dockeep","doctail","docbase","doccombo")
     if adaptive:
-        if not second or functional or record is not None:
+        if (not scored_adaptive and (not second or functional)) or record is not None:
             raise ValueError("unexpected adaptive configuration")
         k = cmd.index("--spec-fixed")
         del cmd[k:k+4]
@@ -44,14 +47,14 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     if blocks not in (64,128):
         raise ValueError(blocks)
     env["M5_FORK_FETCH_BLOCKS"] = str(blocks)
-    if keep and arm not in ("keep","dockeep"):
+    if keep and arm not in ("keep","dockeep","doccombo","eoscombo"):
         raise ValueError("unexpected retention test")
     if keep:
         env["M5_PILOT_KEEP"]="1"
     log = LAB/"mtptraces"/f"{mode}-{arm}-{time.time_ns()}.log"
     peak,out,rc = guarded_cli(cmd,env,log,owner,mode,limit)
     status = log.read_text(errors="replace")
-    if arm in ("keep","dockeep"):
+    if arm in ("keep","dockeep","doccombo","eoscombo"):
         scale = (16 if small else 32) if keep else 0
         if f"pilot retention {scale}\n" not in status:
             raise ValueError(f"unverified retention {log}")
@@ -73,16 +76,17 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     keys = (["code","tool","sv",*json.loads(Path("bench/m5_stream_transfer_ids.json").read_bytes())]
             if functional else keys*2)
     if adaptive:
-        keys = KEYS+keys[:8]
-        if arm in ("docs","dockeep","doctail"):
+        if not functional:
+            keys = KEYS+keys[:8]
+        if arm in ("docs","dockeep","doctail","docbase","doccombo"):
             keys = [r["task"] for r in json.loads(Path("bench/m5_stream_docs_manifest.json").read_bytes())]
             if len(set(keys))!=16:
                 raise ValueError("invalid docs panel")
         decisions = re.findall(r"m5: spec: (\d+) rounds, (\d+) words .*?windows of 1, 2, 4: (\d+), (\d+), (\d+); the copy (\d+) rounds, (\d+) words; (\d+) drafts; (\d+) rounds paused",status)
         if len(decisions)!=len(keys):
             raise ValueError("missing adaptive counters")
-    if arm=="keep":
-        prior = json.loads(Path("bench/m5_stream_cuda_onepass16_0.json").read_bytes())["rows"]
+    if arm in ("keep","docbase","doccombo"):
+        prior = json.loads(Path("bench/m5_stream_cuda_onepass16_0.json" if arm=="keep" else "bench/m5_stream_cuda_docs16_0.json").read_bytes())["rows"]
         for output,ref in zip(ids,prior,strict=True):
             if hashlib.sha256(b",".join(output.split(b",")[:ref["generated"]])).hexdigest()!=ref["output_sha256"]:
                 raise ValueError(f"retention prefix drift {log}")
@@ -110,7 +114,7 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
             if rounds!=w1+w2+w4 or words<generated-1:
                 raise ValueError("inconsistent adaptive counters")
             rows[-1].update(windows=[w1,w2,w4],drafts=drafts,paused=paused,copies=copies)
-    if arm=="dockeep":
+    if arm in ("dockeep","doccombo","eoscombo"):
         prompt_stats = re.findall(r"prompt stats (\d+) (\d+) (\d+)",status)
         for i,(r,stats) in enumerate(zip(rows,prompt_stats,strict=True)):
             seq,misses,choices = map(int,stats)

@@ -1,0 +1,330 @@
+{
+  "arm": "doccombo",
+  "blocks": 128,
+  "slots": 2436,
+  "peak_mib": 15469,
+  "log": "resident16-doccombo-1798182718832049000.log",
+  "rows": [
+    {
+      "task": "tools/check_tok.py",
+      "ttft": 1.2461768,
+      "decode": 2.5838121,
+      "generated": 256,
+      "output_sha256": "53c99ff7c3b18a4b1e7c8218672df273c0254711c97dc3899f700bd7f126ab6b",
+      "misses": 31400,
+      "choices": 179660,
+      "windows": [
+        96,
+        80,
+        6
+      ],
+      "drafts": 130,
+      "paused": 64,
+      "copies": 1,
+      "prompt_misses": 9227,
+      "prompt_choices": 99960,
+      "decode_misses": 22173
+    },
+    {
+      "task": "tools/check_chat.py",
+      "ttft": 1.4175052,
+      "decode": 2.4578824,
+      "generated": 256,
+      "output_sha256": "4b4ccd2247ecee98491d8979ea0551e27fea0b2c0795ffefecac453ac0158389",
+      "misses": 30838,
+      "choices": 205890,
+      "windows": [
+        73,
+        90,
+        8
+      ],
+      "drafts": 121,
+      "paused": 60,
+      "copies": 3,
+      "prompt_misses": 9520,
+      "prompt_choices": 124880,
+      "decode_misses": 21318
+    },
+    {
+      "task": "tools/m5_mtp.py",
+      "ttft": 1.5367179,
+      "decode": 2.5897677,
+      "generated": 256,
+      "output_sha256": "e7f8bc09f2413e9c739f6525462fc037810bfe2149683386874760d9ec91defb",
+      "misses": 32700,
+      "choices": 215310,
+      "windows": [
+        120,
+        64,
+        7
+      ],
+      "drafts": 83,
+      "paused": 121,
+      "copies": 2,
+      "prompt_misses": 9949,
+      "prompt_choices": 137200,
+      "decode_misses": 22751
+    },
+    {
+      "task": "tools/dflash_ref.py",
+      "ttft": 1.8930498,
+      "decode": 2.5598333,
+      "generated": 256,
+      "output_sha256": "3aeaa4897979e75774a1130d4af264d5b01f3a1c575fc6b6f36fece7cc520584",
+      "misses": 35497,
+      "choices": 232120,
+      "windows": [
+        131,
+        57,
+        8
+      ],
+      "drafts": 84,
+      "paused": 125,
+      "copies": 3,
+      "prompt_misses": 13605,
+      "prompt_choices": 153720,
+      "decode_misses": 21892
+    },
+    {
+      "task": "engine/MCP.md",
+      "ttft": 2.105924,
+      "decode": 2.462995,
+      "generated": 256,
+      "output_sha256": "f906fccf35c616b68f283654de857cff960ed5b8124eecb882456a046a26ed5e",
+      "misses": 35477,
+      "choices": 252270,
+      "windows": [
+        95,
+        74,
+        10
+      ],
+      "drafts": 167,
+      "paused": 28,
+      "copies": 1,
+      "prompt_misses": 15343,
+      "prompt_choices": 171360,
+      "decode_misses": 20134
+    },
+    {
+      "task": "engine/VISION.md",
+      "ttft": 2.2833674,
+      "decode": 2.4229809,
+      "generated": 256,
+      "output_sha256": "cdcbb63f300ff990cdd9935ffc53fd274ac88b2df5dc90fdff0ce8d81e81fd76",
+      "misses": 37170,
+      "choices": 271070,
+      "windows": [
+        65,
+        96,
+        7
+      ],
+      "drafts": 115,
+      "paused": 64,
+      "copies": 2,
+      "prompt_misses": 16379,
+      "prompt_choices": 190120,
+      "decode_misses": 20791
+    },
+    {
+      "task": "tools/check_chat_m5.py",
+      "ttft": 2.424405,
+      "decode": 2.5067429,
+      "generated": 256,
+      "output_sha256": "93c847b4a803a0d64d1bc31662fb8ad13cf0151ef42d8fb8d3dde8db1415e9f8",
+      "misses": 38624,
+      "choices": 284320,
+      "windows": [
+        81,
+        86,
+        5
+      ],
+      "drafts": 180,
+      "paused": 0,
+      "copies": 0,
+      "prompt_misses": 17120,
+      "prompt_choices": 206080,
+      "decode_misses": 21504
+    },
+    {
+      "task": "tools/check_pack_m5.py",
+      "ttft": 2.5699744,
+      "decode": 2.4923265,
+      "generated": 256,
+      "output_sha256": "a0368471ed6ae69cb042e76d6c2ad84be475378bf146adbe307cdcbd0410f867",
+      "misses": 38635,
+      "choices": 291240,
+      "windows": [
+        154,
+        42,
+        7
+      ],
+      "drafts": 88,
+      "paused": 128,
+      "copies": 2,
+      "prompt_misses": 18265,
+      "prompt_choices": 215880,
+      "decode_misses": 20370
+    },
+    {
+      "task": "tools/check_q4_slots.py",
+      "ttft": 2.0176986,
+      "decode": 2.6448512,
+      "generated": 256,
+      "output_sha256": "a0aa6165eadf8a5c1e9dcf203f4d02928933714842dc57c9fd58550f2e9d36a1",
+      "misses": 36684,
+      "choices": 240500,
+      "windows": [
+        176,
+        25,
+        11
+      ],
+      "drafts": 110,
+      "paused": 128,
+      "copies": 1,
+      "prompt_misses": 14697,
+      "prompt_choices": 163800,
+      "decode_misses": 21987
+    },
+    {
+      "task": "tools/compare_m5.py",
+      "ttft": 2.9035158,
+      "decode": 2.4902056,
+      "generated": 256,
+      "output_sha256": "ccd72035e688f2e53aa414a42b0bf0e1cabd28340a2aff08dd17fe0d7d232e30",
+      "misses": 40769,
+      "choices": 337220,
+      "windows": [
+        76,
+        92,
+        7
+      ],
+      "drafts": 122,
+      "paused": 64,
+      "copies": 2,
+      "prompt_misses": 19440,
+      "prompt_choices": 255360,
+      "decode_misses": 21329
+    },
+    {
+      "task": "tools/compare_q4.py",
+      "ttft": 2.5005822,
+      "decode": 2.6509644,
+      "generated": 256,
+      "output_sha256": "b9804e7ec0124b3e108aae31d95322b054a53db197008a61cae4bac138dea177",
+      "misses": 37996,
+      "choices": 293210,
+      "windows": [
+        203,
+        21,
+        7
+      ],
+      "drafts": 117,
+      "paused": 128,
+      "copies": 1,
+      "prompt_misses": 17317,
+      "prompt_choices": 215600,
+      "decode_misses": 20679
+    },
+    {
+      "task": "tools/drafter/train.py",
+      "ttft": 3.0401517,
+      "decode": 2.5762575,
+      "generated": 256,
+      "output_sha256": "fd827e133e10c734ff5c5cb331b1f014a8e68a8c8af0fe078518a208c9cf4bc0",
+      "misses": 40858,
+      "choices": 358540,
+      "windows": [
+        113,
+        69,
+        8
+      ],
+      "drafts": 126,
+      "paused": 74,
+      "copies": 3,
+      "prompt_misses": 19150,
+      "prompt_choices": 278040,
+      "decode_misses": 21708
+    },
+    {
+      "task": "tools/drafter/dmodel.py",
+      "ttft": 3.5864266,
+      "decode": 2.5226893,
+      "generated": 256,
+      "output_sha256": "c42ea1f7a87edc9013b778e8ec2ba537d2f1926e480b53921601779578b03c9c",
+      "misses": 46370,
+      "choices": 384720,
+      "windows": [
+        90,
+        82,
+        8
+      ],
+      "drafts": 112,
+      "paused": 76,
+      "copies": 3,
+      "prompt_misses": 24846,
+      "prompt_choices": 303520,
+      "decode_misses": 21524
+    },
+    {
+      "task": "tools/m5_experts.py",
+      "ttft": 3.7346617,
+      "decode": 2.5587013,
+      "generated": 256,
+      "output_sha256": "d25362706b3f7958aad127ee06c3cb773238d0354f6427ba21bd107028038956",
+      "misses": 47659,
+      "choices": 395270,
+      "windows": [
+        126,
+        62,
+        7
+      ],
+      "drafts": 103,
+      "paused": 102,
+      "copies": 2,
+      "prompt_misses": 26217,
+      "prompt_choices": 316400,
+      "decode_misses": 21442
+    },
+    {
+      "task": "tools/m5_ref.py",
+      "ttft": 3.9370392,
+      "decode": 2.5303212,
+      "generated": 256,
+      "output_sha256": "333ff6a7718153fb177f32d27400d2b0af0e260e1bf92200b86872ce36590e8d",
+      "misses": 48095,
+      "choices": 414170,
+      "windows": [
+        132,
+        64,
+        7
+      ],
+      "drafts": 89,
+      "paused": 128,
+      "copies": 2,
+      "prompt_misses": 27694,
+      "prompt_choices": 332640,
+      "decode_misses": 20401
+    },
+    {
+      "task": "README.md",
+      "ttft": 4.038434,
+      "decode": 2.5553198,
+      "generated": 256,
+      "output_sha256": "a713c01b6901958f0ae0e7e7623c5fb7de42abfcb6f3f2ed6ada0bfff8c8738f",
+      "misses": 47757,
+      "choices": 436650,
+      "windows": [
+        108,
+        79,
+        8
+      ],
+      "drafts": 97,
+      "paused": 108,
+      "copies": 3,
+      "prompt_misses": 26937,
+      "prompt_choices": 352240,
+      "decode_misses": 20820
+    }
+  ],
+  "binary": "fab6eac4b22d2600442bae04a554854c65688c56738cc4349434319eb70ecad7"
+}

@@ -1705,3 +1705,15 @@ faster overall but 0/16 faster decode, sampled peak 15658 MiB. At 5974
 TTFT 2654 -> 2435 ms, decode 138.02 -> 136.36, incl prompt 28.73 ->
 30.66 (+6.72%), 16/16 faster overall, 8/16 faster decode, candidate
 peak 26742 MiB. Validate longer generations with retention before adoption.
+
+### Combined exact tail and whole-prompt retention, adaptive MTP
+
+Original schedule and placement vs exact tail, wide eviction and prompt
+retention. Same 16 English/Swedish tasks. Every output reached 256 tokens
+and matched the control hash. 2436 slots: mean TTFT 2961 -> 2576 ms,
+decode 98.82 -> 100.20, incl prompt 46.19 -> 50.00 (+8.23%), 16/16
+faster overall, +10.06/+6.40% in the two pairs. Peak 15469 MiB.
+5974 slots: TTFT 2583 -> 2497 ms, decode 150.27 -> 148.23, incl prompt
+59.82 -> 60.71 (+1.49%), only 8/16 faster overall, median task -0.46%.
+Peak 27022 MiB. No default promotion. Investigate full-budget decode
+with fixed windows, since adaptive draft counts differ between arms.

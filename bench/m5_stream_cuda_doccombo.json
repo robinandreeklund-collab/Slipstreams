@@ -1,0 +1,62 @@
+{
+  "doccombo16_docbase": {
+    "ttft_s": 2.9614586125,
+    "emitted": 8192,
+    "windows": [
+      3457,
+      2336,
+      221
+    ],
+    "pauses": 2546,
+    "drafts": 3819,
+    "misses": 1424396,
+    "peak_mib": 15653,
+    "decode_tps": 98.82344476213235,
+    "request_tps": 46.19422752387872
+  },
+  "doccombo16_doccombo": {
+    "ttft_s": 2.575561175,
+    "emitted": 8192,
+    "windows": [
+      3838,
+      2093,
+      234
+    ],
+    "pauses": 2910,
+    "drafts": 3643,
+    "misses": 1252981,
+    "peak_mib": 15469,
+    "decode_tps": 100.20473398993107,
+    "request_tps": 49.99657128006041
+  },
+  "doccombofull_docbase": {
+    "ttft_s": 2.582675628125,
+    "emitted": 8192,
+    "windows": [
+      1907,
+      3235,
+      244
+    ],
+    "pauses": 1076,
+    "drafts": 4640,
+    "misses": 822093,
+    "peak_mib": 26775,
+    "decode_tps": 150.27360292786017,
+    "request_tps": 59.81894803748873
+  },
+  "doccombofull_doccombo": {
+    "ttft_s": 2.49659015625,
+    "emitted": 8192,
+    "windows": [
+      1637,
+      3339,
+      292
+    ],
+    "pauses": 960,
+    "drafts": 4709,
+    "misses": 749111,
+    "peak_mib": 27022,
+    "decode_tps": 148.23058916847148,
+    "request_tps": 60.70834996288465
+  }
+}
