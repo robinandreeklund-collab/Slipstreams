@@ -1717,3 +1717,11 @@ faster overall, +10.06/+6.40% in the two pairs. Peak 15469 MiB.
 59.82 -> 60.71 (+1.49%), only 8/16 faster overall, median task -0.46%.
 Peak 27022 MiB. No default promotion. Investigate full-budget decode
 with fixed windows, since adaptive draft counts differ between arms.
+
+### Adaptive functional check through EOS
+
+All 11 tasks (code, tool, Swedish and eight transfer tasks) completed
+and passed on original and combined builds at both budgets. All 44
+output hashes matched the fixed-window reference, 794 tokens in each
+11-task group. This panel checks completion and task scoring separately
+from the capped long document benchmark. No server or sealed split.

@@ -1,0 +1,219 @@
+{
+  "arm": "eosbase",
+  "blocks": 128,
+  "slots": 5974,
+  "peak_mib": 26647,
+  "log": "residentfull-eosbase-1798183516766403700.log",
+  "rows": [
+    {
+      "task": "code",
+      "ttft": 0.4266847,
+      "decode": 0.1201082,
+      "generated": 20,
+      "output_sha256": "c5e24656b9e5e2298ac29e31503201c8ba09dc550e9019de1c2dc1fadeb3748b",
+      "misses": 5308,
+      "choices": 20540,
+      "windows": [
+        1,
+        9,
+        0
+      ],
+      "drafts": 10,
+      "paused": 0,
+      "copies": 0,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "tool",
+      "ttft": 0.2755335,
+      "decode": 0.3731694,
+      "generated": 69,
+      "output_sha256": "b1ec5da241fb3f6dda0160526ddff3e232bf6ad39458edf57b2466b7ecaab291",
+      "misses": 4025,
+      "choices": 39290,
+      "windows": [
+        1,
+        31,
+        3
+      ],
+      "drafts": 37,
+      "paused": 0,
+      "copies": 1,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "sv",
+      "ttft": 0.3755142,
+      "decode": 0.3059237,
+      "generated": 50,
+      "output_sha256": "b5139baa12d67a70f724f698e31b8790a5c85bf0818b139115a4efc62c7ebb2f",
+      "misses": 4757,
+      "choices": 38380,
+      "windows": [
+        5,
+        23,
+        1
+      ],
+      "drafts": 30,
+      "paused": 0,
+      "copies": 0,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_en",
+      "ttft": 0.3436694,
+      "decode": 0.911791,
+      "generated": 155,
+      "output_sha256": "fa12d6ba8a9a908fad02e26c1f00a2313afd22c8cb10830fb8bc775bc81f4d29",
+      "misses": 7308,
+      "choices": 69210,
+      "windows": [
+        5,
+        79,
+        3
+      ],
+      "drafts": 89,
+      "paused": 0,
+      "copies": 1,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_sv",
+      "ttft": 0.3601766,
+      "decode": 0.4781637,
+      "generated": 83,
+      "output_sha256": "c5c6c816408d51d3c61215c82e41a00201898e20c2f183959582965260fc25ab",
+      "misses": 5142,
+      "choices": 47830,
+      "windows": [
+        10,
+        36,
+        2
+      ],
+      "drafts": 51,
+      "paused": 0,
+      "copies": 0,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_de",
+      "ttft": 0.3845757,
+      "decode": 0.4740726,
+      "generated": 83,
+      "output_sha256": "9516fd3f5252fe3e2e62a36d8004ba36de93c785cc65aacd418148655ca667a7",
+      "misses": 5752,
+      "choices": 48620,
+      "windows": [
+        2,
+        39,
+        2
+      ],
+      "drafts": 46,
+      "paused": 0,
+      "copies": 0,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_fr",
+      "ttft": 0.269829,
+      "decode": 0.3879984,
+      "generated": 60,
+      "output_sha256": "94810d34e34c0569ce83bb8139d8826fd66f6513d5958e0f3b80d854bfed4a0e",
+      "misses": 4218,
+      "choices": 36230,
+      "windows": [
+        2,
+        32,
+        2
+      ],
+      "drafts": 39,
+      "paused": 0,
+      "copies": 0,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_es",
+      "ttft": 0.2998995,
+      "decode": 0.3492108,
+      "generated": 56,
+      "output_sha256": "f627ae6970995dde2dac7cacc396b84deef6749b7bfdf64b80dc0aaeabf06fd1",
+      "misses": 4234,
+      "choices": 37330,
+      "windows": [
+        8,
+        24,
+        2
+      ],
+      "drafts": 37,
+      "paused": 0,
+      "copies": 0,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_zh",
+      "ttft": 0.284474,
+      "decode": 0.3248068,
+      "generated": 53,
+      "output_sha256": "05b6bcf71787b8f2a8e4ee59d3790cea76c76ffec50884b8078c7940bd1aa4a1",
+      "misses": 3973,
+      "choices": 35400,
+      "windows": [
+        5,
+        15,
+        8
+      ],
+      "drafts": 40,
+      "paused": 0,
+      "copies": 1,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_ja",
+      "ttft": 0.3242133,
+      "decode": 0.3190321,
+      "generated": 55,
+      "output_sha256": "3808394a70c30676f06613d0ec6bf3b32c93d11dbba3e031ad94b22c3a79da3c",
+      "misses": 3969,
+      "choices": 40070,
+      "windows": [
+        4,
+        25,
+        2
+      ],
+      "drafts": 31,
+      "paused": 0,
+      "copies": 1,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_ar",
+      "ttft": 0.2676693,
+      "decode": 0.5449005,
+      "generated": 110,
+      "output_sha256": "e363e0e4e3b229442ad583dc271c348374dd02cf73acc1a655eb018a08e5dbd5",
+      "misses": 4231,
+      "choices": 50110,
+      "windows": [
+        2,
+        48,
+        5
+      ],
+      "drafts": 55,
+      "paused": 0,
+      "copies": 3,
+      "eos": true,
+      "correct": true
+    }
+  ],
+  "binary": "acedf2a36d24ae39d15d0e4cf8f605c13bbc1ff3279b578b7fdaa07e77981f32"
+}

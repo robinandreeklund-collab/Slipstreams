@@ -1,0 +1,30 @@
+{
+  "eos16_eosbase": {
+    "changed": [],
+    "failed": [],
+    "ttft_s": 0.4985239636363636,
+    "peak_mib": 15371,
+    "emissions": 794
+  },
+  "eos16_eoscombo": {
+    "changed": [],
+    "failed": [],
+    "ttft_s": 0.46397051818181817,
+    "peak_mib": 15371,
+    "emissions": 794
+  },
+  "eosfull_eoscombo": {
+    "changed": [],
+    "failed": [],
+    "ttft_s": 0.3247183727272727,
+    "peak_mib": 26647,
+    "emissions": 794
+  },
+  "eosfull_eosbase": {
+    "changed": [],
+    "failed": [],
+    "ttft_s": 0.32838538181818183,
+    "peak_mib": 26647,
+    "emissions": 794
+  }
+}
