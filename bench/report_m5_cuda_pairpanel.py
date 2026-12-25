@@ -38,13 +38,30 @@ def allocation(early):
     return identity,set(map(int,records)),size
 
 
-def report(budget=False):
+def joined(early):
+    f = 65 if early else 67
+    rank = load("cuda_jointrank")[str(f)]
+    pack = load("cuda_pack65" if early else "cuda_momentpack")
+    keep = sorted(range(512),key=lambda e:-rank["scores"][e])[:140 if early else 134]
+    records = {e:r for e,r in pack["experts"].items() if int(e) not in keep}
+    sha = hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
+    if (rank["keep"]!=keep or sha!=rank["manifest_sha256"] or rank["positions"]!=1685
+            or rank["bytes"]!=allocation(early)[2] or rank["candidate"]["total"]>=rank["original"]["total"]):
+        raise ValueError("unmatched joined policy")
+    return sha,set(map(int,records))
+
+
+def report(budget=False,joint=False):
     left,_ = manifest(True)
     right,active = manifest(False)
     tag = "budgetpair" if budget else "pairpanel"
     if budget:
         left,_,size = allocation(True)
         right,active,_ = allocation(False)
+    if joint:
+        tag = "jointpair"
+        left,_ = joined(True)
+        right,active = joined(False)
     cases = {}
     groups = {name:{} for name in ("only65","only67","both")}
     for key in KEYS:
@@ -52,7 +69,12 @@ def report(budget=False):
         if not path.exists():
             continue
         row = cases[key] = json.loads(path.read_bytes())
-        old = load(("cuda_rerankpanel_" if budget else "cuda_momentpanel_")+key)
+        old = load(("cuda_jointcontrol_" if joint else "cuda_rerankpanel_" if budget else "cuda_momentpanel_")+key)
+        if joint:
+            reference = load("cuda_panel_"+key)
+            if (not row["prefix_hit"] or not old["prefix_hit"] or
+                    any(old[k]!=reference[k] for k in ("input_sha256","reference_nll","device","route_counts"))):
+                raise ValueError("unmatched joined reference")
         if budget and (row["bytes65"]!=size or row["keep65"]!=140 or not row["prefix_hit"]):
             raise ValueError("budget drift")
         audit(key,old,right,active)
@@ -96,14 +118,16 @@ def report(budget=False):
 if __name__=="__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--save",action="store_true")
-    parser.add_argument("--budget",action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--budget",action="store_true")
+    modes.add_argument("--joint",action="store_true")
     args = parser.parse_args()
-    result = report(args.budget)
+    result = report(args.budget,args.joint)
     print(json.dumps(result,indent=2))
     if args.save:
         if result["pending"]:
             parser.error("incomplete")
-        tag = "budgetpair" if args.budget else "pair"
+        tag = "jointpair" if args.joint else "budgetpair" if args.budget else "pair"
         with Path(f"bench/m5_stream_cuda_{tag}_summary.json").open("x") as f:
             json.dump(result,f,indent=2,allow_nan=False)
             f.write("\n")

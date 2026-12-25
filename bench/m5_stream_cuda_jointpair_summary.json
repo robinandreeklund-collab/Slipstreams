@@ -1,0 +1,75 @@
+{
+  "completed": 39,
+  "pending": [],
+  "positions": 4894,
+  "switched": 583,
+  "replaced": 618,
+  "top10_overlap": 0.9873722926031876,
+  "results": {
+    "only65": {
+      "positions": 4894,
+      "mean_kl": 0.002599437112247272,
+      "pooled_ppl_pct": -0.008419369818536191,
+      "failed": [
+        "breadth_es",
+        "transfer_de",
+        "transfer_fr",
+        "transfer_ar",
+        "fare_sv",
+        "fare_de",
+        "fare_fr",
+        "fare_ja",
+        "dispatch_en",
+        "dispatch_fr",
+        "dispatch_zh"
+      ],
+      "next_changed": [],
+      "worst_ppl_pct": 3.501717848501678,
+      "switched_mean_kl": 0.00787512778323838,
+      "stable_mean_kl": 0.0018859767408281546
+    },
+    "only67": {
+      "positions": 4894,
+      "mean_kl": 0.0011542482441072354,
+      "pooled_ppl_pct": 0.02052981167547688,
+      "failed": [
+        "breadth_de",
+        "breadth_es",
+        "breadth_ar",
+        "transfer_en",
+        "transfer_sv",
+        "fare_fr",
+        "dispatch_en",
+        "dispatch_fr",
+        "dispatch_ar"
+      ],
+      "next_changed": [],
+      "worst_ppl_pct": 1.552495758585154,
+      "switched_mean_kl": 0.0009232936338077446,
+      "stable_mean_kl": 0.0011854814934240073
+    },
+    "both": {
+      "positions": 4894,
+      "mean_kl": 0.002928845645902546,
+      "pooled_ppl_pct": -0.11576672210802405,
+      "failed": [
+        "breadth_fr",
+        "breadth_es",
+        "breadth_zh",
+        "breadth_ar",
+        "transfer_en",
+        "transfer_sv",
+        "transfer_de",
+        "fare_de",
+        "fare_fr",
+        "fare_ja",
+        "dispatch_en",
+        "dispatch_ja"
+      ],
+      "next_changed": [],
+      "worst_ppl_pct": 2.4822941016757163,
+      "switched_mean_kl": 0.0076484678549320366,
+      "stable_mean_kl": 0.002290585439949358
+    }
+  }
+}

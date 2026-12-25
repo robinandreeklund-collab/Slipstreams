@@ -1267,3 +1267,18 @@ Added a separate set of eight calibration inputs (842 positions). The
 counts. Combined normalized calibration error improved in both layers,
 while the original eight inputs alone got worse. Hold quality conclusions
 until the independently scored development panel completes.
+
+### Sixteen-prompt allocation and linked CUDA microbenchmark
+
+Joint protection calibrated on 16 prompts achieved 27/39 on both layers
+vs 28/39 at the same bytes with eight calibration prompts. KL decreased
+from 0.003058 to 0.002929, worst per-prompt PPL rose to +2.482%. Rejected.
+
+For the earlier 134-resident policy, replaying 842 new input positions
+(8420 routed calls, 1866 host transfers) now links actual W1, clamped
+squared ReLU, BF16 rounding, MXFP8 quantization, W2 and weighted sum.
+Median CUDA time with same-position overlap: MXFP4 218.49 us, hybrid
+200.49 us, -8.24%. Weighted output relative L2 vs each respective Torch
+CUDA control was below 2.1e-7. This checks kernel arithmetic, not the
+quality of lossy weights. Excludes routing, host scheduling, framing,
+shared experts, residuals and the rest of the model.

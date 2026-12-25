@@ -12,18 +12,55 @@ from check_m5_cuda_pairpanel import candidate,digest
 from check_m5_cuda_rotate import schedules
 
 
-def run():
+def reference(store,x,ids,weights,mixed,outputs):
+    # Independent batched Torch CUDA reference for every routed call.
+    store.hybrid = mixed
+    model = gpu.Model(store,json.loads((gpu.ROOT/"params.json").read_bytes()))
+    y = torch.zeros(len(ids),10,768)
+    h = torch.zeros(len(ids),10,4096)
+    for i,e in enumerate(ids.unique().tolist()):
+        if i%16==0:
+            gpu.check()
+        rows,slots = torch.where(ids==e)
+        w1,w2 = store.expert(store.mixed_prefix,e)
+        hidden = gpu.ref.mxfp8_dynamic(model.relu2(x[rows]@w1.T))
+        h[rows,slots] = hidden
+        y[rows,slots] = hidden@w2.T
+    total = (y*weights[:,:,None]).sum(1)
+    actual = outputs[1][:10*len(ids)].view_as(y)
+    reduced = outputs[1][10*len(ids):]
+    def relative(a,b):
+        return float((a-b).double().norm()/b.double().norm())
+    # FMA vs sum over sorted hot/cold slots, same kernel outputs.
+    reduction = relative(reduced,(actual*weights[:,:,None]).sum(1))
+    result = dict(activation=relative(outputs[0],h),projection=relative(actual,y),
+                  weighted=relative(reduced,total),reduction=reduction)
+    print("relative L2",mixed,result,flush=True)
+    if not (reduction<1e-6 and all(0<=v<.005 for v in result.values())):
+        raise ValueError("linked numerical drift")
+    return result
+
+
+def run(linked=False):
     store = candidate(67)
     ex = Expand(store)
-    trace = schedules()["recorded"]
-    keep = gpu.load("cuda_layerprotect")["keep"]
+    if linked:
+        from check_m5_cuda_jointrank import extra
+        z,trace,weights = extra(67)
+        keep = gpu.load("cuda_momentprotect")["keep"]
+        store.records = {e:r for e,r in gpu.load("cuda_momentpack")["experts"].items() if int(e) not in keep}
+        if digest(store.records)!=gpu.load("cuda_momentprotect")["records_sha256"] or len(z)!=842:
+            raise ValueError("linked trace")
+    else:
+        trace = schedules()["recorded"]
+        keep = gpu.load("cuda_layerprotect")["keep"]
     is_hot = torch.isin(trace,torch.tensor(keep))
     reorder = (~is_hot).int().argsort(dim=1,stable=True)
     sorted_ids = trace.gather(1,reorder)
     counts = is_hot.sum(1).int().contiguous().cpu()
     cold_ids = sorted(map(int,store.records))
     sent = sorted_ids[~is_hot.gather(1,reorder)].unique().tolist()
-    if len(keep)!=132 or len(sent)!=207 or int((~is_hot).sum())!=1582 or not set(sent)<=set(cold_ids):
+    if (not linked and (len(keep)!=132 or len(sent)!=207 or int((~is_hot).sum())!=1582)) or not set(sent)<=set(cold_ids):
         raise ValueError("unexpected calibration trace")
     remap = torch.full((512,),-1,dtype=torch.int32)
     remap[keep] = torch.arange(len(keep),dtype=torch.int32)
@@ -49,12 +86,18 @@ def run():
         if ((scales==0)|(scales==255)).any():
             raise ValueError("fast path exponent")
     torch.manual_seed(127)
-    inputs = [torch.randn(10,k) for k in (768,4096)]
-    outputs = [torch.empty(len(trace),10,k) for k in (4096,768)]
+    if linked:
+        inputs = [z[:,None,:].expand(-1,10,-1).contiguous(),weights.gather(1,reorder).contiguous()]
+        outputs = [torch.empty(len(trace),10,4096),torch.empty(len(trace)*11,768)]
+    else:
+        inputs = [torch.randn(10,k) for k in (768,4096)]
+        outputs = [torch.empty(len(trace),10,k) for k in (4096,768)]
     stream = torch.cuda.current_stream()
     copy = torch.cuda.Stream()
-    dll = ctypes.CDLL(str((gpu.LAB/"m5_stream_overlap.dll").resolve()))
-    fn = dll.project_overlap
+    name = "m5_stream_linked.dll" if linked else "m5_stream_overlap.dll"
+    dll = ctypes.CDLL(str((gpu.LAB/name).resolve()))
+    fn = dll.project_linked if linked else dll.project_overlap
+    drift = []
     ptr = ctypes.c_void_p
     fn.argtypes = [ptr]*2+[ctypes.c_int]*3+[ptr]*10
     fn.restype = ctypes.c_int
@@ -68,6 +111,8 @@ def run():
     for i in (0,1):
         gpu.check()
         launch(i,0)
+        if linked:
+            drift.append(reference(store,z,sorted_ids,inputs[1],bool(i),outputs))
         ref = [x.clone() for x in outputs]
         if not all(torch.isfinite(x).all() for x in ref):
             raise ValueError("nonfinite reference")
@@ -97,21 +142,23 @@ def run():
     medians = {k:statistics.median(v) for k,v in times.items()}
     return dict(device=torch.cuda.get_device_name(),records=digest(store.records),
                 positions=len(trace),calls=trace.numel(),resident_experts=len(keep),
-                cold_calls=1582,hot_calls=int(is_hot.sum()),strides=strides,
+                cold_calls=int((~is_hot).sum()),hot_calls=int(is_hot.sum()),strides=strides,
                 resident_weight_bytes=hot.numel(),staging_bytes=[x.numel() for x in stage],
-                checked_output_values=4*trace.numel()*(768+4096),
+                checked_output_values=4*sum(x.numel() for x in outputs),drift=drift,
                 median_us=medians,samples_us=times)
 
 
 if __name__=="__main__":
     gpu.owner = sys.argv[1]
     gpu.guard(gpu.owner,True)
-    torch.cuda.set_per_process_memory_fraction(.15)
+    linked = sys.argv[2:]==["linked"]
+    torch.cuda.set_per_process_memory_fraction(.25 if linked else .15)
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
-        result = run()
+        result = run(linked)
+    tag = "linked" if linked else "overlap"
     print(result["median_us"],flush=True)
-    with Path("bench/m5_stream_cuda_overlap.json").open("x") as f:
+    with Path(f"bench/m5_stream_cuda_{tag}.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")
