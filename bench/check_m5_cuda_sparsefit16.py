@@ -48,13 +48,13 @@ def schedule():
             yield f"sparsefittime16_{item['length']}_{k}",item,k,4,refs[idx]
 
 
-def report():
+def report(schedule=schedule,field="slots",arms_order=(1885,2262)):
     logs=set()
     results={}
     for tag,item,k,w,ref in schedule():
         row=load(tag)
         check(row,item,k,w,ref,logs)
-        results.setdefault(item["length"],{1885:[],2262:[]})[row["slots"]].append(row)
+        results.setdefault(item["length"],{arm:[] for arm in arms_order})[row[field]].append(row)
     for n,arms in results.items():
         for slots,rows in arms.items():
             if len(rows)!=4:

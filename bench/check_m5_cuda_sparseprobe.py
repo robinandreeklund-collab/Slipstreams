@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None):
     if balanced and not compact:
         raise ValueError("compact cache required")
     if cap not in (64,256):
@@ -65,6 +65,10 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
             cmd.append("--sparse-prefill")
     else:
         env["M5_PROBE_WIDTH"]=str(width)
+    if blocks is not None:
+        if blocks not in (64,128):
+            raise ValueError("invalid fetch grid")
+        env["M5_FORK_FETCH_BLOCKS"]=str(blocks)
     samples=[]
     peak,out,rc=guarded_cli(cmd,env,log,owner,mode,limit,telemetry=samples,commit_gib=72 if compact else 90)
     s=log.read_text(errors="replace")
@@ -97,6 +101,8 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     row=dict(**item,slots=places*29,width=width,log=log.name,peak_mib=peak,generated=int(printed)+1,
              output_sha256=hashlib.sha256(emitted[0]).hexdigest(),choices=int(counts[0][0]),
              misses=int(counts[0][1]),prefill_s=float(prefill),cold_s=float(cold),decode_s=float(decode))
+    if blocks is not None:
+        row["blocks"]=blocks
     if cap==256:
         tokens=list(map(int,emitted[0].split(b",")))
         if 2 in tokens[:-1] or (len(tokens)<cap and tokens[-1]!=2):

@@ -2814,3 +2814,14 @@ for total and draft misses at both capacities. At 2262 slots all four
 positive pair-only credits increased misses on Python, while the best
 saved 107 of 23134 on MCP source. Combined with prompt credit 112 the
 best incremental savings were 20 and 70 fetches. Reject promotion.
+
+### Split refill launch grid at 78 places per layer
+
+Both 64-block audits matched the 128-block route bytes and token hashes.
+Sixteen mirrored launches, 256 tokens each. Decode rose 92.86 to 97.23
+and 89.80 to 92.27 tokens/s on 2499 and 2560 inputs. Paired median
+decode time fell 4.12% and 2.61% with 8/8 wins. Same miss counts.
+Start to last token fell 1.51% and 0.69% with 7/8 wins. Peak 15871 MiB.
+Desktop memory intermittently interrupted this series between launches,
+and baseline performance varied. Keep all samples. Replicate with
+reversed order and independent inputs before any default change.
