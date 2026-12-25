@@ -2408,3 +2408,15 @@ The CUDA audit matched all 991550 ordered choices per arm and all
 output hashes, chunks and miss counts in the previous combined audit.
 Peak 27367 MiB. No changes to the pilot engine yet.
 Source SHA256 29ede9878084ed0024d6fa70616d05655422e73dd04907fe196b6908d8ffd513.
+
+### Standalone buffered reader and both overlap paths, full cache
+
+16 fresh processes, four widths, mirrored pairs, identical executable.
+Baseline --exact-tail, candidate adds --file-read --prefill-side
+--split-refill. Output hashes, choice counts and misses matched.
+All eight pairs improved on every metric. Mean fill 14.813 -> 5.513 s,
+prompt 2.281 -> 2.050 s (-10.15%), start to first token 23.669 ->
+14.125 s (-40.32%), aggregate decode 139.35 -> 144.16 tokens/s
+(+3.45%), start to last token 24.350 -> 14.784 s (-39.29%).
+Peak 27268 MiB. Most of the gain comes from loading. OS file cache
+not flushed. No inference about persistent HTTP latency or disk speed.

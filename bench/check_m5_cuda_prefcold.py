@@ -8,9 +8,11 @@ import time
 from check_m5_cuda_exacttail import CASES, LAB, capture
 
 
-def run(owner, budget, combined=False):
-    tag = "combined" if combined else "prefaudit"
-    series = "comboct" if combined else "prefcold"
+def run(owner, budget, combined=False, *, file_read=False):
+    if file_read and not combined:
+        raise ValueError("file reader requires combined path")
+    tag = "fileread" if file_read else "combined" if combined else "prefaudit"
+    series = "readct" if file_read else "comboct" if combined else "prefcold"
     exe = LAB/f"m5_{tag}.exe"
     audit = json.loads(Path(f"bench/m5_stream_cuda_{tag}.json").read_bytes())
     binary = audit["binary"]
@@ -41,6 +43,11 @@ def run(owner, budget, combined=False):
                     raise ValueError(f"unmatched combined CLI log {path}")
                 evidence=dict(fill_s=float(fill[0]),wide_forks=int(forks[0]) if forks else 0,
                               split_sites=int(sites[0]) if sites else 0,file_order=bool(ordered))
+                if file_read:
+                    reader=re.findall(r"file-read experts (\d+)",status)
+                    if reader!=(["14848"] if side else []):
+                        raise ValueError(f"unmatched reader log {path}")
+                    evidence["file_read"]=bool(reader)
                 if path.exists() and row["evidence"]!=evidence:
                     raise ValueError(f"combined evidence drift {path}")
                 row["evidence"]=evidence

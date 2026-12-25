@@ -5,9 +5,11 @@ import sys
 from statistics import median
 
 
-def report(budget, combined=False):
-    tag = "combined" if combined else "prefaudit"
-    series = "comboct" if combined else "prefcold"
+def report(budget, combined=False, *, file_read=False):
+    if file_read and not combined:
+        raise ValueError("file reader requires combined path")
+    tag = "fileread" if file_read else "combined" if combined else "prefaudit"
+    series = "readct" if file_read else "comboct" if combined else "prefcold"
     if budget not in ("full", "compact"):
         raise ValueError(budget)
     audit = json.loads(Path(f"bench/m5_stream_cuda_{tag}.json").read_bytes())
@@ -32,7 +34,7 @@ def report(budget, combined=False):
                 raise ValueError(f"unmatched pair {path}")
             if combined:
                 e=r["evidence"]
-                if (e["file_order"]!=side or (e["wide_forks"]>0)!=side or (e["split_sites"]>0)!=side
+                if (e.get("file_read",False)!=(file_read and side) or e["file_order"]!=side or (e["wide_forks"]>0)!=side or (e["split_sites"]>0)!=side
                         or not 0<e["fill_s"]<r["cold"]-r["prefill"]):
                     raise ValueError(f"missing combined evidence {path}")
                 r["fill_s"]=e["fill_s"]
