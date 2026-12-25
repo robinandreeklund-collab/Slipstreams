@@ -1,0 +1,30 @@
+{
+  "func16_funcbase": {
+    "changed": [],
+    "failed": [],
+    "ttft_s": 0.49854726363636365,
+    "peak_mib": 15111,
+    "emissions": 794
+  },
+  "func16_funclinear": {
+    "changed": [],
+    "failed": [],
+    "ttft_s": 0.4340162727272727,
+    "peak_mib": 15123,
+    "emissions": 794
+  },
+  "funcfull_funclinear": {
+    "changed": [],
+    "failed": [],
+    "ttft_s": 0.31977394545454546,
+    "peak_mib": 26404,
+    "emissions": 794
+  },
+  "funcfull_funcbase": {
+    "changed": [],
+    "failed": [],
+    "ttft_s": 0.32828915454545454,
+    "peak_mib": 26389,
+    "emissions": 794
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "second16_secondbase": {
+    "ttft_s": 0.78480669375,
+    "emitted": 2260,
+    "misses": 460564,
+    "peak_mib": 15125,
+    "decode_tps": 99.78386134880192,
+    "request_tps": 47.63704028775369
+  },
+  "second16_secondlinear": {
+    "ttft_s": 0.640388003125,
+    "emitted": 2260,
+    "misses": 381002,
+    "peak_mib": 15166,
+    "decode_tps": 103.07385337358524,
+    "request_tps": 53.67153021607882
+  },
+  "secondfull_secondbase": {
+    "ttft_s": 0.519322825,
+    "emitted": 2260,
+    "misses": 196478,
+    "peak_mib": 26390,
+    "decode_tps": 160.3656763527127,
+    "request_tps": 74.07024383403156
+  },
+  "secondfull_secondlinear": {
+    "ttft_s": 0.507192771875,
+    "emitted": 2260,
+    "misses": 189808,
+    "peak_mib": 26432,
+    "decode_tps": 164.13458617626395,
+    "request_tps": 75.82774310912113
+  }
+}

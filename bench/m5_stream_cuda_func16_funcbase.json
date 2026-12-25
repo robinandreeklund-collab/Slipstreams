@@ -1,0 +1,131 @@
+{
+  "arm": "funcbase",
+  "blocks": 128,
+  "slots": 2436,
+  "peak_mib": 15111,
+  "log": "resident16-funcbase-1798175649919675400.log",
+  "rows": [
+    {
+      "task": "code",
+      "ttft": 0.4902727,
+      "decode": 0.172807,
+      "generated": 20,
+      "output_sha256": "c5e24656b9e5e2298ac29e31503201c8ba09dc550e9019de1c2dc1fadeb3748b",
+      "misses": 7256,
+      "choices": 20820,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "tool",
+      "ttft": 0.4390484,
+      "decode": 0.6022956,
+      "generated": 69,
+      "output_sha256": "b1ec5da241fb3f6dda0160526ddff3e232bf6ad39458edf57b2466b7ecaab291",
+      "misses": 10413,
+      "choices": 38440,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "sv",
+      "ttft": 0.5624844,
+      "decode": 0.4744308,
+      "generated": 50,
+      "output_sha256": "b5139baa12d67a70f724f698e31b8790a5c85bf0818b139115a4efc62c7ebb2f",
+      "misses": 10329,
+      "choices": 39780,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_en",
+      "ttft": 0.4880394,
+      "decode": 1.4141097,
+      "generated": 155,
+      "output_sha256": "fa12d6ba8a9a908fad02e26c1f00a2313afd22c8cb10830fb8bc775bc81f4d29",
+      "misses": 17969,
+      "choices": 68910,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_sv",
+      "ttft": 0.5496608,
+      "decode": 0.7743175,
+      "generated": 83,
+      "output_sha256": "c5c6c816408d51d3c61215c82e41a00201898e20c2f183959582965260fc25ab",
+      "misses": 13115,
+      "choices": 48340,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_de",
+      "ttft": 0.6001357,
+      "decode": 0.7365711,
+      "generated": 83,
+      "output_sha256": "9516fd3f5252fe3e2e62a36d8004ba36de93c785cc65aacd418148655ca667a7",
+      "misses": 13654,
+      "choices": 48030,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_fr",
+      "ttft": 0.4587862,
+      "decode": 0.6235614,
+      "generated": 60,
+      "output_sha256": "94810d34e34c0569ce83bb8139d8826fd66f6513d5958e0f3b80d854bfed4a0e",
+      "misses": 11247,
+      "choices": 35640,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_es",
+      "ttft": 0.4541616,
+      "decode": 0.5343888,
+      "generated": 56,
+      "output_sha256": "f627ae6970995dde2dac7cacc396b84deef6749b7bfdf64b80dc0aaeabf06fd1",
+      "misses": 9737,
+      "choices": 38420,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_zh",
+      "ttft": 0.4465695,
+      "decode": 0.4592942,
+      "generated": 53,
+      "output_sha256": "05b6bcf71787b8f2a8e4ee59d3790cea76c76ffec50884b8078c7940bd1aa4a1",
+      "misses": 9292,
+      "choices": 32200,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_ja",
+      "ttft": 0.5428987,
+      "decode": 0.5036141,
+      "generated": 55,
+      "output_sha256": "3808394a70c30676f06613d0ec6bf3b32c93d11dbba3e031ad94b22c3a79da3c",
+      "misses": 10537,
+      "choices": 40070,
+      "eos": true,
+      "correct": true
+    },
+    {
+      "task": "transfer_ar",
+      "ttft": 0.4519625,
+      "decode": 0.9277783,
+      "generated": 110,
+      "output_sha256": "e363e0e4e3b229442ad583dc271c348374dd02cf73acc1a655eb018a08e5dbd5",
+      "misses": 13287,
+      "choices": 50150,
+      "eos": true,
+      "correct": true
+    }
+  ],
+  "binary": "b4310917568a246d61585fbdd70c36d2a862af09e71dabf50796112f09eabd2c"
+}

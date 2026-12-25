@@ -10,15 +10,19 @@ import time
 from check_m5_cuda_mtptrace import BASE, LAB, KEYS, guarded_cli
 
 
-def launch(owner,arm,small,blocks=128,record=None):
+def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None):
     mem = (ctypes.c_ulonglong*8)()
     mem[0] = ctypes.sizeof(mem)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)) or mem[2]<60*2**30:
         raise SystemExit(75)
     exe = LAB/f"m5_resident_{arm}.exe"
     slots,gb,mode,limit = (84,"8.2","resident16",16384) if small else (206,"20","residentfull",29000)
+    functional = judge is not None
+    if functional and (second or arm not in ("funcbase","funclinear")):
+        raise ValueError("unexpected functional panel")
+    max_tokens = 256 if functional else 96
     cmd = [str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
-           "--ids","1","--greedy","96","--stop-end","--mtp","--spec","--side-pick",
+           "--ids","1","--greedy",str(max_tokens),"--stop-end","--mtp","--spec","--side-pick",
            "--spec-fixed","1","--copy-min","0","--expert-places",str(slots),"--expert-cache-gb",gb]
     if record is not None:
         if arm!="audit" or record.exists() or record.parent!=LAB/"mtptraces":
@@ -34,16 +38,26 @@ def launch(owner,arm,small,blocks=128,record=None):
     ids = re.findall(rb"greedy: ([0-9,]+)",out)
     times = re.findall(r"resident (\d+) ([\d.]+) ([\d.]+)",status)
     counts = re.findall(r"experts, by the card: (\d+) chosen, (\d+) brought",status)
-    if rc or not len(ids)==len(times)==len(counts)==16 or f"{slots*29} of the 14848 experts" not in status:
+    if rc or not len(ids)==len(times)==len(counts)==(11 if functional else 16) or f"{slots*29} of the 14848 experts" not in status:
         raise ValueError(f"failed resident run {log} {rc} {len(ids)} {len(times)} {len(counts)}")
     rows = []
-    for i,key in enumerate(KEYS*2):
-        ref = json.loads(Path(f"bench/m5_stream_cuda_fixedbase_{key}.json").read_bytes())
+    keys = KEYS
+    if second:
+        if arm not in ("secondbase","secondlinear"):
+            raise ValueError("unexpected panel")
+        keys = "dispatch_en breadth_sv dispatch_de breadth_fr dispatch_es breadth_zh dispatch_ja breadth_ar".split()
+    keys = (["code","tool","sv",*json.loads(Path("bench/m5_stream_transfer_ids.json").read_bytes())]
+            if functional else keys*2)
+    for i,key in enumerate(keys):
         digest = hashlib.sha256(ids[i]).hexdigest()
         seq,ttft,decode = times[i]
         chosen,misses = map(int,counts[i])
-        if (digest!=ref["output_sha256"] or int(seq)!=i or chosen!=ref["choices"]
-                or float(ttft)<=0 or float(decode)<=0):
+        generated = ids[i].count(b",")+1
+        if not second and not functional:
+            ref = json.loads(Path(f"bench/m5_stream_cuda_fixedbase_{key}.json").read_bytes())
+            if digest!=ref["output_sha256"] or chosen!=ref["choices"] or generated!=ref["generated"]:
+                raise ValueError(f"reference drift {i} {key} {log}")
+        if (not 2<=generated<=max_tokens or int(seq)!=i or chosen<=0 or float(ttft)<=0 or float(decode)<=0):
             raise ValueError(f"resident drift {i} {key} {log}")
         if i==0 and arm in ("base","credit"):
             control = "fit16" if small else "fixedtime"
@@ -51,8 +65,12 @@ def launch(owner,arm,small,blocks=128,record=None):
             prev = json.loads(Path(f"bench/m5_stream_cuda_{control}_{key}_{trial}.json").read_bytes())
             if misses!=prev["misses"]:
                 raise ValueError("first request cache drift")
-        rows.append(dict(task=key,ttft=float(ttft),decode=float(decode),generated=ref["generated"],
+        rows.append(dict(task=key,ttft=float(ttft),decode=float(decode),generated=generated,
                          output_sha256=digest,misses=misses,choices=chosen))
+    if functional:
+        scores = judge(keys,[list(map(int,x.split(b","))) for x in ids])
+        for r,score in zip(rows,scores,strict=True):
+            r.update(score)
     return dict(arm=arm,blocks=blocks,slots=slots*29,peak_mib=peak,log=log.name,rows=rows,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest())
 

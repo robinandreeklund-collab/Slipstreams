@@ -1571,3 +1571,16 @@ At 5974 slots second pass improves from 158.41 to 162.76 decode and
 70.08 to 70.86 including prefill. Both first cold requests match the
 independent per-layer simulation. Greedy hashes and choices match all
 controls. These are development results on the selection panel.
+
+### Separate eight-prompt performance panel and scored functions
+New performance prompts 104?186 tokens, including Swedish. Stock vs
+one-pass plus layer credit, ABBA, 128 requests across both budgets.
+All greedy IDs and choice counts match. At 2436 slots mean first token
+784.81 -> 640.39 ms, decode 99.78 -> 103.07 tokens/s, including
+prompt 47.64 -> 53.67 (+12.67%). At 5974 slots 519.32 -> 507.19 ms,
+160.37 -> 164.13 decode, 74.07 -> 75.83 including prompt (+2.37%).
+Separately, 11 functional prompts including code, tool JSON and Swedish,
+extended one-pass floor to 48 with non-power-of-two graph capture off.
+All four arm/budget combinations passed exact visible answers and EOS.
+All 44 generation hashes and choice counts match the original per task.
+No sealed confirm, prefix reuse, long-context or HTTP claim.

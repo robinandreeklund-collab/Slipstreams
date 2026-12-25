@@ -1,0 +1,154 @@
+{
+  "arm": "secondbase",
+  "blocks": 128,
+  "slots": 5974,
+  "peak_mib": 26390,
+  "log": "residentfull-secondbase-1798175418836080700.log",
+  "rows": [
+    {
+      "task": "dispatch_en",
+      "ttft": 0.6018116,
+      "decode": 0.1617334,
+      "generated": 25,
+      "output_sha256": "4d0a4b2fd185687c32e152b0cc45955f152e9c799b5103a44d00d516f61ae421",
+      "misses": 6884,
+      "choices": 37670
+    },
+    {
+      "task": "breadth_sv",
+      "ttft": 0.6886932,
+      "decode": 0.5815624,
+      "generated": 96,
+      "output_sha256": "dc30532132a15f43ede49c33473f98e78d512d6489a6cf65095661ef76925f59",
+      "misses": 7427,
+      "choices": 84000
+    },
+    {
+      "task": "dispatch_de",
+      "ttft": 0.4233595,
+      "decode": 0.3724194,
+      "generated": 54,
+      "output_sha256": "30b6422e0b452cc90472c6ae260b0d66dcceb38ce9a0436af5b666ac77529f86",
+      "misses": 4911,
+      "choices": 50470
+    },
+    {
+      "task": "breadth_fr",
+      "ttft": 0.522074,
+      "decode": 0.6085013,
+      "generated": 96,
+      "output_sha256": "7cd74f5004216c5b472e0c61f8f005691e50d21739791a23b9de12d5bbc3aab6",
+      "misses": 7349,
+      "choices": 68310
+    },
+    {
+      "task": "dispatch_es",
+      "ttft": 0.4775334,
+      "decode": 0.4111707,
+      "generated": 65,
+      "output_sha256": "99bd0552899a298af1ec62a464add83b57064f470a0fdbde4685bea8daa9b9d0",
+      "misses": 5613,
+      "choices": 55280
+    },
+    {
+      "task": "breadth_zh",
+      "ttft": 0.4907509,
+      "decode": 0.5638033,
+      "generated": 96,
+      "output_sha256": "3ee9047086e6165fb350455181e337c4850912fe6364e6811d571f2f6520e3c7",
+      "misses": 6207,
+      "choices": 68010
+    },
+    {
+      "task": "dispatch_ja",
+      "ttft": 0.4847541,
+      "decode": 0.2380874,
+      "generated": 37,
+      "output_sha256": "6321465ce8ee772adc5038a5eb6cb4285d98bf5da1772817844f0d745216bc20",
+      "misses": 4775,
+      "choices": 51730
+    },
+    {
+      "task": "breadth_ar",
+      "ttft": 0.5901711,
+      "decode": 0.5658075,
+      "generated": 96,
+      "output_sha256": "a2b318226912c790ea5595573239d6698a1f0caa221b7f804506e7252084e442",
+      "misses": 7158,
+      "choices": 72500
+    },
+    {
+      "task": "dispatch_en",
+      "ttft": 0.4318545,
+      "decode": 0.158347,
+      "generated": 25,
+      "output_sha256": "4d0a4b2fd185687c32e152b0cc45955f152e9c799b5103a44d00d516f61ae421",
+      "misses": 4480,
+      "choices": 37670
+    },
+    {
+      "task": "breadth_sv",
+      "ttft": 0.6636763,
+      "decode": 0.569456,
+      "generated": 96,
+      "output_sha256": "dc30532132a15f43ede49c33473f98e78d512d6489a6cf65095661ef76925f59",
+      "misses": 7418,
+      "choices": 84000
+    },
+    {
+      "task": "dispatch_de",
+      "ttft": 0.4126838,
+      "decode": 0.3659647,
+      "generated": 54,
+      "output_sha256": "30b6422e0b452cc90472c6ae260b0d66dcceb38ce9a0436af5b666ac77529f86",
+      "misses": 4913,
+      "choices": 50470
+    },
+    {
+      "task": "breadth_fr",
+      "ttft": 0.5161136,
+      "decode": 0.5947972,
+      "generated": 96,
+      "output_sha256": "7cd74f5004216c5b472e0c61f8f005691e50d21739791a23b9de12d5bbc3aab6",
+      "misses": 7348,
+      "choices": 68310
+    },
+    {
+      "task": "dispatch_es",
+      "ttft": 0.4713416,
+      "decode": 0.406962,
+      "generated": 65,
+      "output_sha256": "99bd0552899a298af1ec62a464add83b57064f470a0fdbde4685bea8daa9b9d0",
+      "misses": 5615,
+      "choices": 55280
+    },
+    {
+      "task": "breadth_zh",
+      "ttft": 0.4813536,
+      "decode": 0.5521687,
+      "generated": 96,
+      "output_sha256": "3ee9047086e6165fb350455181e337c4850912fe6364e6811d571f2f6520e3c7",
+      "misses": 6213,
+      "choices": 68010
+    },
+    {
+      "task": "dispatch_ja",
+      "ttft": 0.4800528,
+      "decode": 0.235724,
+      "generated": 37,
+      "output_sha256": "6321465ce8ee772adc5038a5eb6cb4285d98bf5da1772817844f0d745216bc20",
+      "misses": 4776,
+      "choices": 51730
+    },
+    {
+      "task": "breadth_ar",
+      "ttft": 0.5784451,
+      "decode": 0.5554964,
+      "generated": 96,
+      "output_sha256": "a2b318226912c790ea5595573239d6698a1f0caa221b7f804506e7252084e442",
+      "misses": 7152,
+      "choices": 72500
+    }
+  ],
+  "binary": "50b9181df9a4864cdfcb61d0fb0fd3fc7a27d888f3cfa9db53e146fd143c9273"
+}
