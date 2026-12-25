@@ -1,0 +1,26 @@
+{
+  "docs16_False": {
+    "ttft_s": 2.907013940625,
+    "misses": 999916,
+    "decode_tps": 101.29879213352899,
+    "request_tps": 24.968570730315314
+  },
+  "docs16_True": {
+    "ttft_s": 2.61776123125,
+    "misses": 869247,
+    "decode_tps": 100.06081722802914,
+    "request_tps": 26.911985722574844
+  },
+  "docsfull_False": {
+    "ttft_s": 2.624918034375,
+    "misses": 696200,
+    "decode_tps": 138.8547493223009,
+    "request_tps": 29.011030241122477
+  },
+  "docsfull_True": {
+    "ttft_s": 2.4989608,
+    "misses": 681138,
+    "decode_tps": 134.02873259472128,
+    "request_tps": 29.927388294213618
+  }
+}

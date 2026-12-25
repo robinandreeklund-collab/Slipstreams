@@ -1667,3 +1667,15 @@ Reject unconditional balancing. At 513 tokens, splitting 512+1 into
 257+256 increases expert reloads and full-budget TTFT by about 0.37 s.
 At 511 tokens the single pass saves about 0.40 s. Test preserving
 complete 512 chunks and consolidating only the final partial chunk.
+
+### Natural project excerpts, normal adaptive MTP
+
+16 distinct code and documentation inputs pinned to f7bc9d6, 357..1258
+tokens. Eight Swedish requests and eight English. Same binary ABBA,
+balanced vs ordinary 512. All 128 responses reached the 96-token cap,
+with matching greedy hashes. This is prefix parity only. At 2436 slots
+mean TTFT 2907 -> 2618 ms, decode 101.30 -> 100.06, including prompt
+24.97 -> 26.91 tokens/s (+7.8%), sampled candidate peak 15451 MiB.
+5974 slots: 2625 -> 2499 ms, 138.85 -> 134.03 decode, 29.01 -> 29.93
+including prompt (+3.2%), candidate peak 26918 MiB. Do not extrapolate
+to long answers. Test exact tail and decode retention separately.

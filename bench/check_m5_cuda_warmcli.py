@@ -24,13 +24,13 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     cmd = [str(exe),str(BASE/"mistral5-nano-packed"),"--release",str(BASE/"mistral5-nano-release"),
            "--ids","1","--greedy",str(max_tokens),"--stop-end","--mtp","--spec","--side-pick",
            "--spec-fixed","1","--copy-min","0","--expert-places",str(slots),"--expert-cache-gb",gb]
-    if arm in ("onepass","chunk","maxchunk"):
-        cmd.extend(["--batch-max","512" if arm=="maxchunk" else "384"])
+    if arm in ("onepass","chunk","maxchunk","docs","dockeep","doctail"):
+        cmd.extend(["--batch-max","512" if arm in ("maxchunk","docs","dockeep","doctail") else "384"])
         if onepass:
             cmd.append("--one-pass")
     elif onepass:
         raise ValueError("unexpected one-pass mode")
-    adaptive = arm in ("autobase","autolinear")
+    adaptive = arm in ("autobase","autolinear","docs","dockeep","doctail")
     if adaptive:
         if not second or functional or record is not None:
             raise ValueError("unexpected adaptive configuration")
@@ -44,14 +44,14 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
     if blocks not in (64,128):
         raise ValueError(blocks)
     env["M5_FORK_FETCH_BLOCKS"] = str(blocks)
-    if keep and arm!="keep":
+    if keep and arm not in ("keep","dockeep"):
         raise ValueError("unexpected retention test")
     if keep:
         env["M5_PILOT_KEEP"]="1"
     log = LAB/"mtptraces"/f"{mode}-{arm}-{time.time_ns()}.log"
     peak,out,rc = guarded_cli(cmd,env,log,owner,mode,limit)
     status = log.read_text(errors="replace")
-    if arm=="keep":
+    if arm in ("keep","dockeep"):
         scale = (16 if small else 32) if keep else 0
         if f"pilot retention {scale}\n" not in status:
             raise ValueError(f"unverified retention {log}")
@@ -74,6 +74,10 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
             if functional else keys*2)
     if adaptive:
         keys = KEYS+keys[:8]
+        if arm in ("docs","dockeep","doctail"):
+            keys = [r["task"] for r in json.loads(Path("bench/m5_stream_docs_manifest.json").read_bytes())]
+            if len(set(keys))!=16:
+                raise ValueError("invalid docs panel")
         decisions = re.findall(r"m5: spec: (\d+) rounds, (\d+) words .*?windows of 1, 2, 4: (\d+), (\d+), (\d+); the copy (\d+) rounds, (\d+) words; (\d+) drafts; (\d+) rounds paused",status)
         if len(decisions)!=len(keys):
             raise ValueError("missing adaptive counters")
@@ -106,6 +110,13 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None,onepas
             if rounds!=w1+w2+w4 or words<generated-1:
                 raise ValueError("inconsistent adaptive counters")
             rows[-1].update(windows=[w1,w2,w4],drafts=drafts,paused=paused,copies=copies)
+    if arm=="dockeep":
+        prompt_stats = re.findall(r"prompt stats (\d+) (\d+) (\d+)",status)
+        for i,(r,stats) in enumerate(zip(rows,prompt_stats,strict=True)):
+            seq,misses,choices = map(int,stats)
+            if seq!=i or not 0<misses<r["misses"] or not misses<=choices<r["choices"]:
+                raise ValueError(f"prompt stats drift {log}")
+            r.update(prompt_misses=misses,prompt_choices=choices,decode_misses=r["misses"]-misses)
     if functional:
         scores = judge(keys,[list(map(int,x.split(b","))) for x in ids])
         for r,score in zip(rows,scores,strict=True):

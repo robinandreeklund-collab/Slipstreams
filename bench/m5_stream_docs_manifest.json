@@ -1,0 +1,98 @@
+[
+  {
+    "task": "tools/check_tok.py",
+    "language": "en",
+    "length": 357,
+    "sha256": "f0c0a2e618a49f219f3100010bf5d584e486f75c023d09d921c3ee895522ec37"
+  },
+  {
+    "task": "tools/check_chat.py",
+    "language": "sv",
+    "length": 446,
+    "sha256": "4392d36e40d3ee7ce258ba8f5ba59ff823c12fc1942bf7c0863317747bbc1af4"
+  },
+  {
+    "task": "tools/m5_mtp.py",
+    "language": "en",
+    "length": 490,
+    "sha256": "802bb7e8b7226b61727934eb8cd55e60e2dd92a4d49c2d22f0c263815256f834"
+  },
+  {
+    "task": "tools/dflash_ref.py",
+    "language": "sv",
+    "length": 549,
+    "sha256": "9e8c04133ab7c9f66ef0c9994ca1efa784e3c872a0c690cfc3886a56b2d1a39f"
+  },
+  {
+    "task": "engine/MCP.md",
+    "language": "en",
+    "length": 612,
+    "sha256": "9c3e1e77cfd3be8ddcb9f2783989b58b8b507773e2ed70087b7771893a546cb2"
+  },
+  {
+    "task": "engine/VISION.md",
+    "language": "sv",
+    "length": 679,
+    "sha256": "0b2184d23ec8382d1957c5c670b2116177b36fd13a35c044b4daa2f020cff238"
+  },
+  {
+    "task": "tools/check_chat_m5.py",
+    "language": "en",
+    "length": 736,
+    "sha256": "0811ce897683fe7c926cea3eb1233daba1e0f1b72666fd37c8eea103cd11cdb3"
+  },
+  {
+    "task": "tools/check_pack_m5.py",
+    "language": "sv",
+    "length": 771,
+    "sha256": "06a567ba32781e72d1cd2177f6d9abdc6d3469a47b2595f3cafed6fcf4ab3644"
+  },
+  {
+    "task": "tools/check_q4_slots.py",
+    "language": "en",
+    "length": 585,
+    "sha256": "6804740f654d70580f4392f1331362b141bc1e89339d4634e628fd9c2ba1b573"
+  },
+  {
+    "task": "tools/compare_m5.py",
+    "language": "sv",
+    "length": 912,
+    "sha256": "10a7dc88a392f54e30d1b8b911dcd4a163c7feef43bffb85160d06bd55d450e9"
+  },
+  {
+    "task": "tools/compare_q4.py",
+    "language": "en",
+    "length": 770,
+    "sha256": "0566f7ec096c6a0c6a1b5493645ace771962997d3e5e3c54670f6944ab6599ae"
+  },
+  {
+    "task": "tools/drafter/train.py",
+    "language": "sv",
+    "length": 993,
+    "sha256": "2d793288bd7930644b15ed9ace9e1821b4a43dfe9deb57fd572618e8af5a9985"
+  },
+  {
+    "task": "tools/drafter/dmodel.py",
+    "language": "en",
+    "length": 1084,
+    "sha256": "0b58fe1593ebe86e0117b45528f715f81a808d5bd0bfc425826f7c8aed0d0207"
+  },
+  {
+    "task": "tools/m5_experts.py",
+    "language": "sv",
+    "length": 1130,
+    "sha256": "dd20f162a056398ce8ceaa112acd4951de7b7ae38742df3edf877dd8070d4a02"
+  },
+  {
+    "task": "tools/m5_ref.py",
+    "language": "en",
+    "length": 1188,
+    "sha256": "6092f3a44ec95c76aa31e9901c06a38f8cb42ae0de9c0df77b87dd51e3cbf507"
+  },
+  {
+    "task": "README.md",
+    "language": "sv",
+    "length": 1258,
+    "sha256": "a3a3e93ec60c147429b7f1ef12b42f9c1bde693c57351be346bc4f30f4b15006"
+  }
+]
