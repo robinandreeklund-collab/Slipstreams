@@ -2020,3 +2020,11 @@ partial loads, repairs and remaining group counts matched dense profile.
 15505 partial loads. 9361 resident repairs took 77.36 ms together.
 BAAB comparisons pending. This tests a combined change of layers
 and repair algorithm, not an isolated comparison of repair kernels.
+
+### Full target quartet
+Four runs complete, matched all 64 requests across two modes and
+both repetitions. Peak 27967 MiB. Dense 151.72 vs selective 152.26
+tok/s decode (-0.04% / +0.75%). Including prompt and 4.80 ms mean
+repair: 61.27 vs 61.16 (-0.76% / +0.42%). Reject a default change.
+A byte saving on a layer does not establish a generation speedup.
+The 16 GiB run requires its own measured W2 demand profile first.
