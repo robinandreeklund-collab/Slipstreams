@@ -1,0 +1,55 @@
+{
+  "cases": 39,
+  "positions": 4894,
+  "switched": 355,
+  "only65": {
+    "passed": 31,
+    "changed_first": 0,
+    "mean_case_kl": 0.0016483650962502417,
+    "worst_ppl_pct": 1.9831374766696954,
+    "failures": [
+      "queue_plain",
+      "breadth_es",
+      "breadth_zh",
+      "transfer_zh",
+      "fare_en",
+      "fare_sv",
+      "dispatch_fr",
+      "dispatch_zh"
+    ]
+  },
+  "only67": {
+    "passed": 32,
+    "changed_first": 0,
+    "mean_case_kl": 0.00078555009336448,
+    "worst_ppl_pct": 1.4420225594292886,
+    "failures": [
+      "breadth_ja",
+      "breadth_ar",
+      "transfer_sv",
+      "fare_es",
+      "fare_ja",
+      "dispatch_fr",
+      "dispatch_ja"
+    ]
+  },
+  "both": {
+    "passed": 28,
+    "changed_first": 0,
+    "mean_case_kl": 0.00183870067165643,
+    "worst_ppl_pct": 1.7615326220776353,
+    "failures": [
+      "breadth_es",
+      "breadth_zh",
+      "transfer_sv",
+      "transfer_zh",
+      "fare_en",
+      "fare_sv",
+      "fare_ja",
+      "dispatch_en",
+      "dispatch_sv",
+      "dispatch_ja",
+      "dispatch_ar"
+    ]
+  }
+}

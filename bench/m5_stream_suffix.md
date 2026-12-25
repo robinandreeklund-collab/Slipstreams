@@ -1406,3 +1406,9 @@ by measured routed calibration error improved this to 24/39, KL 0.003343,
 worst +3.265%, 522 switched positions. W1-only protection chosen 95/112
 times vs W2-only 2/2. Neither candidate meets the gate. These are ideal
 rates from histograms with estimated metadata, not on-disk results.
+### Tiered expert allocation
+Allowing three reconstruction rates per W1 and W2 on 16 calibration inputs
+gave 28/39 at estimated 16.5% savings (355 route changes, mean KL .001839,
+worst +1.762% PPL). Diagnostic 10% savings gave 30/39 (129 changed, mean
+KL .001374, worst +1.790%). Neither passed. At 16.5%, no W1 took the
+coarsest quantizer, suggesting a W2-only experiment with finer assignment.

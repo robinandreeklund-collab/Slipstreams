@@ -13,10 +13,10 @@ from report_m5_cuda_panel import KEYS
 
 
 class Store(gpu.Store):
-    def __init__(self,layer,protect=False):
+    def __init__(self,layer,protect=False,penalty=.064):
         super().__init__({"records":{}})
         self.mixed_prefix = f"layers.{layer-1}"
-        self.table = run(self,layer,build=True,protect=protect)
+        self.table = run(self,layer,build=True,protect=protect,penalty=penalty)
         self.sha = hashlib.sha256(self.table.cpu().numpy().tobytes()).hexdigest()
 
     def expert(self,name,e):

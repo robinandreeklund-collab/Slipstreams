@@ -35,7 +35,7 @@ def collect(store,layer):
     return torch.stack(stats)
 
 
-def run(store,layer,build=False,protect=False):
+def run(store,layer,build=False,protect=False,penalty=.064):
     hist = collect(store,layer)
     # Merge +/-zero, preserve zero. Enumerate all contiguous partitions of
     # positive MXFP4 levels, with symmetric negative reconstruction.
@@ -72,7 +72,7 @@ def run(store,layer,build=False,protect=False):
     for lam in (0.,.001,.002,.004,.008,.016,.032,.064,.128,.256,.512):
         gpu.check()
         chosen = (sse/total+lam*rates/target).argmin(1)
-        if build and lam==.064:
+        if build and lam==penalty:
             store.rate_price = torch.zeros(512,2,dtype=torch.float64)
             store.rate_price.index_put_((ids[0],ids[1]),rates[:,63]-rates[rows,chosen],accumulate=True)
             store.base_bits = rates[rows,chosen].sum()+scale_rate+overhead

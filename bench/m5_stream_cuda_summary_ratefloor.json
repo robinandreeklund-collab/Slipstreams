@@ -1,0 +1,49 @@
+{
+  "cases": 39,
+  "positions": 4894,
+  "switched": 129,
+  "only65": {
+    "passed": 31,
+    "changed_first": 0,
+    "mean_case_kl": 0.0013535279707887996,
+    "worst_ppl_pct": 1.6720767728852952,
+    "failures": [
+      "breadth_es",
+      "breadth_ar",
+      "transfer_sv",
+      "transfer_es",
+      "transfer_zh",
+      "fare_de",
+      "dispatch_sv",
+      "dispatch_fr"
+    ]
+  },
+  "only67": {
+    "passed": 36,
+    "changed_first": 0,
+    "mean_case_kl": 0.0005239174014195052,
+    "worst_ppl_pct": 1.282464009442165,
+    "failures": [
+      "transfer_sv",
+      "fare_ja",
+      "dispatch_fr"
+    ]
+  },
+  "both": {
+    "passed": 30,
+    "changed_first": 0,
+    "mean_case_kl": 0.001373545512095805,
+    "worst_ppl_pct": 1.7901221300042975,
+    "failures": [
+      "breadth_zh",
+      "transfer_en",
+      "transfer_sv",
+      "transfer_es",
+      "transfer_zh",
+      "fare_sv",
+      "fare_ja",
+      "dispatch_sv",
+      "dispatch_fr"
+    ]
+  }
+}
