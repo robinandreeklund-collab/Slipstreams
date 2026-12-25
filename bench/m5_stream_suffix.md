@@ -1679,3 +1679,18 @@ mean TTFT 2907 -> 2618 ms, decode 101.30 -> 100.06, including prompt
 5974 slots: 2625 -> 2499 ms, 138.85 -> 134.03 decode, 29.01 -> 29.93
 including prompt (+3.2%), candidate peak 26918 MiB. Do not extrapolate
 to long answers. Test exact tail and decode retention separately.
+
+### Whole-prompt retention on natural inputs
+
+Read counts observed after all chunks, then normalize by prompt length.
+Checks on all 128 requests: 28 x 10 choices per input token, split miss
+totals and greedy hashes matched. All answers capped at 96. ABBA, same
+binary and balanced prefill, adaptive MTP. At 2436 slots decode misses
+269819 -> 263385, decode 98.01 -> 101.52, incl prompt 26.34 -> 26.98
+tokens/s. The last control was slower, so report both pairs: +1.31%
+and +5.85% decode. Do not assign the TTFT change to retention.
+At 5974 slots decode misses 145431 -> 129183 (-11.2%), decode 134.32
+-> 140.63 (+4.79% and +4.60% per pair), incl prompt 29.97 -> 30.30.
+Mean decode improved on 16/16 prompts for each budget. Sampled candidate
+peaks 15450 and 26725 MiB. This isolates retention versus zero bonus,
+not versus the original scheduler. See report_m5_cuda_docpairs.py.

@@ -1,0 +1,30 @@
+{
+  "dockeep16_False": {
+    "ttft_s": 2.675572053125,
+    "misses": 869755,
+    "decode_tps": 98.00957164700704,
+    "request_tps": 26.338423063259363,
+    "decode_misses": 269819
+  },
+  "dockeep16_True": {
+    "ttft_s": 2.62229461875,
+    "misses": 863327,
+    "decode_tps": 101.5177474277782,
+    "request_tps": 26.980755757264458,
+    "decode_misses": 263385
+  },
+  "dockeepfull_False": {
+    "ttft_s": 2.495918984375,
+    "misses": 681227,
+    "decode_tps": 134.32260458776645,
+    "request_tps": 29.970296626328,
+    "decode_misses": 145431
+  },
+  "dockeepfull_True": {
+    "ttft_s": 2.49259848125,
+    "misses": 665220,
+    "decode_tps": 140.63066729445924,
+    "request_tps": 30.30181734557698,
+    "decode_misses": 129183
+  }
+}
