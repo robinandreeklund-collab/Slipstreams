@@ -2345,3 +2345,17 @@ above is separate from these timings. Prompt 2.284 -> 2.051 s
 Expert fill 15.238 -> 9.938 s. Process start to first token
 24.280 -> 18.685 s (-23.05%, 6/8), to last token 25.377 -> 19.743 s
 (-22.20%, 6/8). Two slower startups included. No claim for RTX 5080.
+
+### Reversed loader order, compact GPU budget
+
+Two isolated CUDA audits each matched 49,627,004,928 bytes. Eighteen
+fresh launches, peak 14234 MiB, matched outputs and misses. Reverse
+the relative placement of read and sorted versus the full run.
+Median paired TTFT versus stock: buffered ReadFile -34.43% (6/6),
+sorted mapping +5.15% (2/6). Respective median fill times 6.661 and
+15.300 s versus stock 14.218 s. Median process faults 77 versus
+12.14 million sorted (includes soft faults). Read beat sorted in 4/6.
+The apparent effect depends on launch order and OS cache. Read was
+faster than stock in all 12 comparisons across both budgets, while
+sorted mapping was inconsistent. Test explicit reads with both CUDA
+overlap flags before making a loader choice. No default changes.

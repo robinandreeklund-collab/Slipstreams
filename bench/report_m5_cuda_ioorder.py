@@ -12,6 +12,9 @@ def report(budget, read=False):
         raise ValueError(budget)
     layouts=["stock","sorted","read"] if read else ["stock","single","sorted"]
     groups=[]
+    # Reverse the relative order of the two experimental paths at 16 GiB.
+    if read and budget=="compact":
+        layouts=["stock","read","sorted"]
     for j,i in enumerate((1,4,7)):
         ref=json.loads(Path(f"bench/m5_stream_cuda_prefcold{budget}_{i}_{0 if i==7 else 1}.json").read_bytes())
         order=layouts[j:]+layouts[:j]
