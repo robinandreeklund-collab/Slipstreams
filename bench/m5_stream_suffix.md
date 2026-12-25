@@ -2210,3 +2210,20 @@ speculation counts match prior compact references. Median SM/memory
 2572/14001 MHz across all four runs (>90% utilization and >95% peak
 allocation), median GPU temperature 60 C. No timing exclusions. This
 is a 5090 with constrained cache, not a 5080 or a service benchmark.
+
+### File-order diagnostic, GPU verification
+
+The 14,848 routed expert records here are each four adjacent tensors
+on one shard. The release sorts IDs lexically, so visiting numeric IDs
+in order jumps through the file. Compare the original four copies per
+expert, one copy per contiguous expert, and the same coalesced copy in
+(shard, offset) order. Preserve the numeric destination. Reject layouts
+with unexpected offsets or sizes in the experimental paths.
+
+Before timing, in separate launches, reconstruct a one-expert device
+reference from the four individual mapped spans and compare every
+uint4 with the mapped pinned destination on CUDA. Both new loaders
+matched all 49,627,004,928 bytes each plus reference GPU output, choice
+counts and cache misses for ferry511. Peak 27161 MiB. This checks the
+existing MXFP4 representation without any weight repacking. No startup
+claim from these validation runs.

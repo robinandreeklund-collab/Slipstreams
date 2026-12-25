@@ -13,7 +13,7 @@ EXE = LAB/"m5_exacttail.exe"
 CASES = (1,3,4,7)
 
 
-def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None):
+def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None,fill=None,verify_fill=False):
     ref = json.loads(Path("bench/m5_stream_cuda_maxchunk16_0.json").read_bytes())
     if hashlib.sha256((LAB/"m5_resident_maxchunk.exe").read_bytes()).hexdigest()!=ref["binary"]:
         raise ValueError("panel build drift")
@@ -48,6 +48,12 @@ def capture(owner,i,enabled,*,exe=EXE,pre_side=None,timing=None):
     if pre_side:
         cmd.append("--prefill-side")
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
+    if fill is not None:
+        if fill not in ("stock","single","sorted") or exe!=LAB/"m5_ioorder.exe" or not timing or not pre_side:
+            raise ValueError("unexpected file I/O experiment")
+        env["M5_PILOT_FILL"]=fill
+        if verify_fill:
+            env["M5_VERIFY_FILL"]="1"
     mode = "fixed16" if timing=="compact" else ("residentfull" if full else "resident16")
     samples = [] if timing else None
     peak,out,rc = guarded_cli(cmd,env,log,owner,mode,29000 if mode=="residentfull" else 16384,telemetry=samples)
