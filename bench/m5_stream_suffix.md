@@ -1776,3 +1776,12 @@ is about 20-21% of fetch time. Exposure is an upper estimate with
 other durations held fixed. Instrumentation affects scheduling.
 Fewer misses did not translate to less exposed fetch. Sweep the
 side-stream grid while keeping placement and draft decisions fixed.
+
+### Moving the placement barrier after all victims
+
+One block barrier per list instead of one per victim in the generated
+wide placement loop. All 128 runs matched hashes, choices, windows and
+split traffic. Full budget decode 154.72 -> 152.00, incl prompt 62.68
+-> 61.41 tokens/s. At 2436 slots 99.61 -> 101.07, incl prompt 49.37 ->
+50.21, but the first pair was essentially tied and the final control
+slowed to 98.17. Reject this change. No production kernel edits.
