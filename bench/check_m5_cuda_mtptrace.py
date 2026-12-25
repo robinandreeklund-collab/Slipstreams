@@ -17,13 +17,46 @@ KEYS = "breadth_en dispatch_sv breadth_de dispatch_fr breadth_es dispatch_zh bre
 
 # Per-layer slots, decimal cache GB and observed whole-card MiB ceiling.
 BUDGETS = {"fixedtime": (206, "20", 29000), "fixed16": (65, "6.4", 16384),
-           "fit16": (84, "8.2", 16384)}
+           "fit16": (84, "8.2", 16384), "adaptive16": (84, "8.2", 16384),
+           "fork16": (84, "8.2", 16384), "forkfull": (206, "20", 29000)}
+
+
+def guarded_cli(cmd,environ,log,owner,mode,limit):
+    import tempfile
+    peak = guard(owner,True)
+    if (mode=="fixed16" and peak>=2200) or (mode in ("fit16","adaptive16","fork16","resident16") and peak>=1750):
+        raise SystemExit(75)
+    with log.open("xb") as err, tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(cmd,stdout=out,stderr=err,env=environ)
+        start = time.monotonic()
+        try:
+            while proc.poll() is None:
+                used = int(subprocess.check_output(["nvidia-smi","-i","0","--query-gpu=memory.used",
+                          "--format=csv,noheader,nounits"],text=True,timeout=5).strip())
+                peak = max(peak,used)
+                if (not 0<used<limit or time.monotonic()-start>180 or (LAB/"pause.flag").exists()
+                        or Path("../slipstream-handoff/engine/tools/gpu.lock/owner").read_text().strip()!=owner
+                        or any(Path("..").glob("slip*/bench/results/codex-chat/interactive.flag"))):
+                    raise SystemExit(75)
+                time.sleep(.25)
+            out.seek(0)
+            output = out.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    return peak,output,proc.returncode
 
 
 def capture(key,owner,arm="mtptrace", trial=None, mode="fixedtime"):
     if arm not in ("mtptrace","fixedbase","fixedcredit"):
         raise ValueError("unexpected capture")
     binary = LAB/("m5_credit.exe" if arm=="fixedcredit" else "m5_route.exe")
+    profile = mode in ("fork16","forkfull")
+    if profile:
+        if arm!="fixedcredit" or trial!=0:
+            raise ValueError("unexpected profiler invocation")
+        binary = LAB/"m5_fork.exe"
     path = Path("bench/m5_stream_cuda_"+arm+"_"+key+".json")
     if trial is not None:
         places,gb,limit = BUDGETS[mode]
@@ -46,7 +79,7 @@ def capture(key,owner,arm="mtptrace", trial=None, mode="fixedtime"):
            str(BASE/"mistral5-nano-release"),"--ids","@"+str(ids),"--greedy","96",
            "--stop-end","--mtp","--spec","--side-pick","--expert-places","139",
            "--expert-cache-gb","14","--route-record",str(route)]
-    if arm!="mtptrace":
+    if arm!="mtptrace" and mode!="adaptive16":
         cmd.extend(["--spec-fixed","1","--copy-min","0"])
     if trial is not None:
         import ctypes
@@ -59,29 +92,11 @@ def capture(key,owner,arm="mtptrace", trial=None, mode="fixedtime"):
         i = cmd.index("--route-record")
         del cmd[i:i+2]
     environ = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
-    peak = guard(owner,True)
-    if (mode=="fixed16" and peak>=2200) or (mode=="fit16" and peak>=1750):
-        raise SystemExit(75)
-    with log.open("xb") as err:
-        proc = subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=err,env=environ)
-        start = time.monotonic()
-        try:
-            while proc.poll() is None:
-                used = int(subprocess.check_output(["nvidia-smi","-i","0","--query-gpu=memory.used",
-                          "--format=csv,noheader,nounits"],text=True,timeout=5).strip())
-                peak = max(peak,used)
-                if (not 0<used<(limit if trial is not None else 26500) or time.monotonic()-start>180 or (LAB/"pause.flag").exists()
-                        or Path("../slipstream-handoff/engine/tools/gpu.lock/owner").read_text().strip()!=owner
-                        or any(Path("..").glob("slip*/bench/results/codex-chat/interactive.flag"))):
-                    raise SystemExit(75)
-                time.sleep(.25)
-            output = proc.stdout.read()
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
+    if profile:
+        environ["M5_TIME_FORKS"] = "1"
+    peak,output,rc = guarded_cli(cmd,environ,log,owner,mode,limit if trial is not None else 26500)
     status = log.read_text(errors="replace")
-    if proc.returncode or (trial is None and not route.exists()) or "FULL:" in status:
+    if rc or (trial is None and not route.exists()) or "FULL:" in status:
         print(log,status[-640:],flush=True)
         raise ValueError("route capture failed")
     raw,trace = b"",None
@@ -108,6 +123,31 @@ def capture(key,owner,arm="mtptrace", trial=None, mode="fixedtime"):
             raise ValueError(f"unexpected timing or cache: {log}")
         result.update(arm=arm,trial=trial,slots=slots,prefill_s=float(timing[2]),cold_first_s=float(timing[3]),
                       decode_s=int(timing[4])/float(timing[6]),tps=float(timing[6]))
+        if mode=="adaptive16":
+            counters = re.search(r"m5: spec: (\d+) rounds, (\d+) words .*?windows of 1, 2, 4: (\d+), (\d+), (\d+); the copy (\d+) rounds, (\d+) words; (\d+) drafts; (\d+) rounds paused",status)
+            if not counters:
+                raise ValueError(f"missing MTP counters: {log}")
+            rounds,words,w1,w2,w4,copies,copied,drafts,paused = map(int,counters.groups())
+            if rounds!=w1+w2+w4 or not rounds or words<result["generated"]-1:
+                raise ValueError(f"inconsistent adaptive schedule: {log}")
+            result.update(schedule="adaptive",rounds=rounds,words=words,windows=[w1,w2,w4],
+                          copies=copies,copied=copied,drafts=drafts,paused=paused)
+        if profile:
+            lines = [l.split() for l in status.splitlines() if l.startswith("pilot_fork ")]
+            fields = "layers fetch late exposed bad serial_layers serial_fetch shared overlap tail routed_last".split()
+            if len(lines)!=1:
+                raise ValueError(f"fork timestamps missing: {log}")
+            ft = dict(zip(fields,map(int,lines[0][1:]),strict=True))
+            widths = {}
+            for line in status.splitlines():
+                if line.startswith("pilot_width "):
+                    index,*values = line.split()[1:]
+                    widths[index] = dict(zip(["layers","misses","exposed","fetch"],map(int,values),strict=True))
+            if (not ft["layers"] or ft["bad"] or ft["exposed"]>min(ft["fetch"],ft["late"])
+                    or ft["overlap"]>min(ft["shared"],ft["fetch"]) or ft["routed_last"]>ft["layers"]
+                    or any(sum(w[k] for w in widths.values())!=ft[k] for k in ("layers","fetch","exposed"))):
+                raise ValueError(f"invalid fork timestamps: {log}")
+            result.update(fork_ns=ft,widths=widths)
         del result["routes"],result["entries"]
     print(key,result["generated"],result["choices"],result["misses"],peak,flush=True)
     with path.open("x") as f:

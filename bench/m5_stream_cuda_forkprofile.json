@@ -1,0 +1,40 @@
+{
+  "fork16": {
+    "totals": {
+      "layers": 8484,
+      "fetch": 2742160832,
+      "late": 1719526656,
+      "exposed": 1717618144,
+      "bad": 0,
+      "serial_layers": 0,
+      "serial_fetch": 0,
+      "shared": 719223488,
+      "overlap": 623142848,
+      "tail": 18898816,
+      "routed_last": 7110
+    },
+    "generated": 523,
+    "side_misses": 42529,
+    "exposed_fraction": 0.6263739617151676,
+    "overlap_fraction": 0.2272451858870399
+  },
+  "forkfull": {
+    "totals": {
+      "layers": 8484,
+      "fetch": 952122144,
+      "late": 369564800,
+      "exposed": 368713984,
+      "bad": 0,
+      "serial_layers": 0,
+      "serial_fetch": 0,
+      "shared": 493346464,
+      "overlap": 226398528,
+      "tail": 103984704,
+      "routed_last": 3188
+    },
+    "generated": 523,
+    "side_misses": 14140,
+    "exposed_fraction": 0.38725491925960287,
+    "overlap_fraction": 0.23778307166438511
+  }
+}

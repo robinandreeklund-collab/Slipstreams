@@ -1,0 +1,40 @@
+{
+  "task": "dispatch_zh",
+  "input_sha256": "a383d5f43b5c486cb244aee89f01f693bb6bf41ffb62e1c9ebaa7ef2abd0755c",
+  "prompt": 114,
+  "output_sha256": "1e79564612c78c966198bc325c75a7fe105bbc87769cdf24024b3fd7bfb197df",
+  "generated": 22,
+  "choices": 39900,
+  "misses": 6573,
+  "peak_mib": 26376,
+  "log": "dispatch_zh-1798172697312937900.log",
+  "binary": "150f454ddac1c502f46052f84efd28374d48ef9dbdfb1f2d567c3b235d9b5fb7",
+  "arm": "fixedcredit",
+  "trial": 0,
+  "slots": 5974,
+  "prefill_s": 0.612,
+  "cold_first_s": 22.146,
+  "decode_s": 0.15845827642669041,
+  "tps": 132.527,
+  "fork_ns": {
+    "layers": 392,
+    "fetch": 43260256,
+    "late": 14444000,
+    "exposed": 14444000,
+    "bad": 0,
+    "serial_layers": 0,
+    "serial_fetch": 0,
+    "shared": 23875168,
+    "overlap": 11376832,
+    "tail": 3977568,
+    "routed_last": 171
+  },
+  "widths": {
+    "2": {
+      "layers": 392,
+      "misses": 644,
+      "exposed": 14444000,
+      "fetch": 43260256
+    }
+  }
+}

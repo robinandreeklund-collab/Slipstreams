@@ -1502,3 +1502,15 @@ Windows of width 1/2/4: 327/348/27 -> 286/371/28. Batch verification
 86.18 -> 85.40% of round time. Unlike the fixed-depth test, wall time
 feeds back into scheduling, so the change includes different decisions.
 No direct paired adaptive vs fixed comparison or 5080 inference.
+
+### Fixed single draft, measured side stream
+Generated credit diagnostic CLI only. CUDA global timer stamps reset
+after prefill. Both capacities 8484 trunk visits, zero invalid stamps,
+identical output hashes, choices and transfers to uninstrumented builds.
+At 2436 slots 42529 trunk misses, 2742.16 ms fetch summed, of which
+623.14 ms intersects the shared expert. Removing transfers while holding
+other durations fixed would save at most 1717.62 ms (3.28 ms/generated
+token). At 5974 slots 14140 misses, 952.12 ms fetch, 226.40 ms overlap,
+368.71 ms exposed upper estimate (0.70 ms/token). The two fractions
+are not complementary. Instrumentation affects scheduling. Excludes MTP
+draft transfers, prefill and any savings from changes to compute.
