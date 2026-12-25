@@ -1984,3 +1984,15 @@ First active full-cache pass: all 16 output hashes matched through
 4096 generated tokens. Both layers invoked for every one of 2414
 drafts. 7449 partial misses, 4384 resident repairs in 131.44 ms.
 Peak 27517 MiB, decode 155.09 tok/s. No speed conclusion from one arm.
+
+### Fixed two-layer W2 pilot in real CLI generation, full cache
+BAAB, with a GPU guard interruption between pairs. 64 requests across
+16 sources. All 16384 tokens, draft schedules, aggregate choices and
+prompt/decode miss counts matched fixed combo. Physical partial and
+repair counts reproduced exactly. Peak whole-card sample 28528 MiB.
+Dense 152.37 vs partial 154.58 decode tok/s, pairs +2.24% / +0.66%.
+Including prefill and 8.28 ms average repair, 61.41 vs 62.19 tok/s,
+pairs +2.55% / -0.02%. TTFT moved 36 ms despite dense prefill on both
+arms. Treat the effect as inconclusive. The 16 GiB start was deferred
+by guard. Next, measure actual group demand in all layers on unchanged
+weights before choosing where to apply the optimization.
