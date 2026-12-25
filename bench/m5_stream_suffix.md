@@ -2420,3 +2420,13 @@ prompt 2.281 -> 2.050 s (-10.15%), start to first token 23.669 ->
 (+3.45%), start to last token 24.350 -> 14.784 s (-39.29%).
 Peak 27268 MiB. Most of the gain comes from loading. OS file cache
 not flushed. No inference about persistent HTTP latency or disk speed.
+
+### Standalone buffered reader and both overlap paths, 16 GiB cap
+
+Same mirrored 16 launches, RTX 5090 at 1885 slots, peak 14234 MiB.
+All eight pairs improved on every metric, with matched output hashes,
+choice counts and misses. Mean fill 14.813 -> 5.425 s, prompt
+2.280 -> 2.051 s (-10.04%), start to first token 23.784 -> 14.170 s
+(-40.42%), aggregate decode 86.61 -> 89.59 tokens/s (+3.44%),
+start to last token 24.881 -> 15.230 s (-38.79%). The same OS cache
+and 96-token cap caveats apply. This is not a native 5080 test.
