@@ -1584,3 +1584,9 @@ extended one-pass floor to 48 with non-power-of-two graph capture off.
 All four arm/budget combinations passed exact visible answers and EOS.
 All 44 generation hashes and choice counts match the original per task.
 No sealed confirm, prefix reuse, long-context or HTTP claim.
+
+### Ordered routing audit with per-layer credit
+The combined one-pass and causal credit builds at 2436 and 5974 slots
+each matched all 954700 IDs and 18022 visit boundaries of the earlier
+one-pass audit on the original performance panel. Separate captures,
+same SHA-256. The baseline uses normalized prefill boundaries only.

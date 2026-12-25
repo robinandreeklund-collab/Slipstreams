@@ -25,7 +25,7 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None):
            "--ids","1","--greedy",str(max_tokens),"--stop-end","--mtp","--spec","--side-pick",
            "--spec-fixed","1","--copy-min","0","--expert-places",str(slots),"--expert-cache-gb",gb]
     if record is not None:
-        if arm!="audit" or record.exists() or record.parent!=LAB/"mtptraces":
+        if arm not in ("audit","linearaudit") or record.exists() or record.parent!=LAB/"mtptraces":
             raise ValueError("unexpected record target")
         cmd.extend(["--route-record",str(record)])
     env = {k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
@@ -43,9 +43,11 @@ def launch(owner,arm,small,blocks=128,record=None,second=False,judge=None):
     rows = []
     keys = KEYS
     if second:
-        if arm not in ("secondbase","secondlinear"):
+        if arm not in ("secondbase","secondlinear","widebase","widelinear"):
             raise ValueError("unexpected panel")
         keys = "dispatch_en breadth_sv dispatch_de breadth_fr dispatch_es breadth_zh dispatch_ja breadth_ar".split()
+        if arm in ("widebase","widelinear"):
+            keys = "code ferry routes sv tools code255 ferry256 sv257".split()
     keys = (["code","tool","sv",*json.loads(Path("bench/m5_stream_transfer_ids.json").read_bytes())]
             if functional else keys*2)
     for i,key in enumerate(keys):

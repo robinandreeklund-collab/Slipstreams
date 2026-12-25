@@ -1,0 +1,22 @@
+{
+  "runs": {
+    "linear16": {
+      "binary": "f32b7965c426e5a3c5179095e020753c019c44ba21bd5cc4483e0161a3ba457f",
+      "log": "resident16-linearaudit-1798175977181836100.log",
+      "peak_mib": 15180,
+      "record": "linear16-1798175977181836100.bin",
+      "sha256": "3b31595437fccca4d96e2c426c75a1aa565ec97868e873f170c9186672675475"
+    },
+    "linearfull": {
+      "binary": "f32b7965c426e5a3c5179095e020753c019c44ba21bd5cc4483e0161a3ba457f",
+      "log": "residentfull-linearaudit-1798176029603747000.log",
+      "peak_mib": 26455,
+      "record": "linearfull-1798176029603747000.bin",
+      "sha256": "3b31595437fccca4d96e2c426c75a1aa565ec97868e873f170c9186672675475"
+    }
+  },
+  "reference": "3b31595437fccca4d96e2c426c75a1aa565ec97868e873f170c9186672675475",
+  "matched_ids_per_budget": 954700,
+  "visits_per_budget": 18022,
+  "device": "NVIDIA GeForce RTX 5090"
+}

@@ -1,4 +1,4 @@
-param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel','tritgain','tritgainpanel','groupanswers','layeranswers','jointgain','jointgainpanel','calwide','widegain','widegainpanel','fastresident','layerpack','layerpanel','rotate','layerprotect','protectedpanel','momentpack','momentpanel','offload','cal65','pack65','protect65','pairpanel','layergain','expand','overlap','replaytime','oracle','layerextend','refine','refinepanel','momentprotect','rerankpanel','coldpack','coldpanel','container','budgetpair','budgetfiles','calplus','jointrank','jointpair','linked','lru','split','split65','splitrepeat','allroutes','globalcache','decoderoutes','decodecache','batchcache','answertrace','answercache','placetime','seedcache','traffic','fastplace','abtraffic','localcache','localtraffic','evaltrace','evaltraffic','matchedtraffic','wideplace','widetraffic','smalltraffic','entropy','ratecurve','ratepanel','ratehot','rateimpact','ratetier','ratefloor','ratemid','ratechannel','channelbits','mtptrace','mtpcache','mtptraffic','mtpcredit','mtpbigtraffic','mtpsmalltraffic','fixedpair','fixedreplay','fixedtime','fixed16','budgetreplay','reuse','fit16','fitreplay','adaptive16','forkprofile','future','warmcli','tailcredit','fetchgrid','exactwidth','exactaudit','layercredit','linearcli','secondcli','functional')][string]$Mode='unpack',[string[]]$Cases=@())
+param([ValidateSet('unpack','experts','moments','sweep','mixed','gemv','direct','panel','answers','ablate','gain','gainpanel','extend','groupgain','groupgainpanel','tritgain','tritgainpanel','groupanswers','layeranswers','jointgain','jointgainpanel','calwide','widegain','widegainpanel','fastresident','layerpack','layerpanel','rotate','layerprotect','protectedpanel','momentpack','momentpanel','offload','cal65','pack65','protect65','pairpanel','layergain','expand','overlap','replaytime','oracle','layerextend','refine','refinepanel','momentprotect','rerankpanel','coldpack','coldpanel','container','budgetpair','budgetfiles','calplus','jointrank','jointpair','linked','lru','split','split65','splitrepeat','allroutes','globalcache','decoderoutes','decodecache','batchcache','answertrace','answercache','placetime','seedcache','traffic','fastplace','abtraffic','localcache','localtraffic','evaltrace','evaltraffic','matchedtraffic','wideplace','widetraffic','smalltraffic','entropy','ratecurve','ratepanel','ratehot','rateimpact','ratetier','ratefloor','ratemid','ratechannel','channelbits','mtptrace','mtpcache','mtptraffic','mtpcredit','mtpbigtraffic','mtpsmalltraffic','fixedpair','fixedreplay','fixedtime','fixed16','budgetreplay','reuse','fit16','fitreplay','adaptive16','forkprofile','future','warmcli','tailcredit','fetchgrid','exactwidth','exactaudit','layercredit','linearcli','secondcli','functional','linearaudit','widecli')][string]$Mode='unpack',[string[]]$Cases=@())
 $ErrorActionPreference='Stop'
 $bash='C:/Program Files/Git/bin/bash.exe'
 $lock='../slipstream-handoff/engine/tools/gpu-lock.sh'
@@ -9,8 +9,8 @@ if(Get-Process nvcc,cl,serve-q4,serve-m5,serve -ErrorAction SilentlyContinue){th
 $minutes=[Math]::Max(1,$Cases.Count)
 if($Mode -in 'answers','groupanswers','layeranswers'){$minutes*=10}
 if($Mode -in 'fixedtime','fixed16','fit16','adaptive16'){$minutes=40}
-if($Mode -in 'warmcli','forkprofile','fetchgrid','exactwidth','linearcli','secondcli','functional'){$minutes=20}
-if($Mode -eq 'exactaudit'){$minutes=5}
+if($Mode -in 'warmcli','forkprofile','fetchgrid','exactwidth','linearcli','secondcli','functional','widecli'){$minutes=20}
+if($Mode -in 'exactaudit','linearaudit'){$minutes=5}
 if($Mode -eq 'fastplace'){$minutes=3}
 if($Mode -in 'traffic','abtraffic','localtraffic','evaltraffic','matchedtraffic','widetraffic','smalltraffic','mtptraffic','mtpbigtraffic','mtpsmalltraffic'){$minutes=8}
 if($Mode -in 'answertrace','evaltrace'){$minutes=65}
@@ -34,6 +34,7 @@ try {
     $env:CUDA_VISIBLE_DEVICES='0'
     $scriptName=$Mode
     $extra=@()
+    if($Mode -eq 'widecli'){$scriptName='secondcli';$extra=@('wide')}
     if($Mode -eq 'linearcli'){$scriptName='exactwidth';$extra=@('linear')}
     if($Mode -eq 'budgetreplay'){$scriptName='fixedreplay';$extra=@('budgets')}
     if($Mode -eq 'fitreplay'){$scriptName='fixedreplay';$extra=@('fit16')}
