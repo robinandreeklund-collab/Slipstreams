@@ -43,11 +43,12 @@ def audit(owner):
             print(n,w,row["choices"],row["peak_mib"],flush=True)
 
 
-def schedule():
+def schedule(widths=WIDTHS,series="sparselong"):
     for item in PANEL:
         n=item["length"]
-        for k,w in enumerate((0,4,8,4,8,0,8,0,4,4,0,8,0,8,4,8,4,0)):
-            yield f"sparselongtime16_{n}_{k}",item,k,w,load(f"sparselong16_{n}_{w}")
+        for k,index in enumerate((0,1,2,1,2,0,2,0,1,1,0,2,0,2,1,2,1,0)):
+            w=widths[index]
+            yield f"{series}time16_{n}_{k}",item,k,w,load(f"{series}16_{n}_{w}")
 
 
 if __name__=="__main__":

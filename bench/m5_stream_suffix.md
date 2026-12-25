@@ -2698,3 +2698,14 @@ before the last measurement was saved; resumed with controls rechecked.
 One timed prompt on a 5090 under a compact ceiling. No server claim,
 no change in defaults, and no separate attribution of decode gains
 to the two overlap flags.
+
+### Intermediate widths on real compact CUDA runs
+
+All six traced CLI launches reproduced the predicted fetch counts exactly,
+with matching output and ordered routes. In 36 untraced balanced launches
+at widths 4/10/12, aggregate prefill rates on 2499 tokens were
+259.02/256.95/253.24 tokens/s and on 2560 tokens 257.49/252.56/258.49.
+Although 10 required fewer fetches than 4 on both prompts, it lost all
+12 pairs. Width 12 lost 6/6 on Python (+2.29% paired median time) and
+won 6/6 on MCP source (-0.33%). Peak 14557 MiB in timed launches.
+Keep width 4. Replay predicts traffic, not overall execution time.

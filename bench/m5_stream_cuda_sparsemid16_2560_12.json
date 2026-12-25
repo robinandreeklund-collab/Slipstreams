@@ -1,0 +1,20 @@
+{
+  "length": 2560,
+  "source": "engine/mcp.h",
+  "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+  "input_sha256": "a9dd45678ec1b1d7c56b4bfb453cf3bc2cb91b4418807df5d548cd1cfab66841",
+  "slots": 1885,
+  "width": 12,
+  "log": "sparseprobe-1798222754769104300.log",
+  "peak_mib": 14536,
+  "generated": 64,
+  "output_sha256": "1520046af645f3d28564a5d1690c98d970c5b0fffefb1a8feabaa5009a5837b0",
+  "choices": 737320,
+  "misses": 81189,
+  "prefill_s": 9.923,
+  "cold_s": 25.532,
+  "decode_s": 0.691,
+  "record": "sparseprobe-1798222754769104300.bin",
+  "digest": "befe6fb9cd43f964cb002d6d45c48f801972878a25c09f3df4dbe16e4cbf031b",
+  "binary": "fa20bfc08c3c2fa004fae72b1ceee22023a264314cbaab80cf44a67d4632a809"
+}
