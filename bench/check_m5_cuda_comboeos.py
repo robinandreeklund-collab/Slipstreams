@@ -13,7 +13,7 @@ from check_m5_cuda_functional import judge
 from check_m5_cuda_mtptrace import BASE, LAB, BUDGETS, guarded_cli
 
 
-def capture(owner,exe,key,small,file_read,balanced=False):
+def capture(owner,exe,key,small,file_read,balanced=False, retain=False):
     folder=key if key.startswith("transfer_") else "hold_"+key
     ids=list(map(int,(LAB/folder/"ids.txt").read_text().split(",")))
     ref=json.loads(Path(f"bench/m5_stream_cuda_answer_{key}.json").read_bytes())["input_sha256"]
@@ -32,8 +32,12 @@ def capture(owner,exe,key,small,file_read,balanced=False):
          "--spec-fixed","1","--copy-min","0","--expert-places",str(places),"--expert-cache-gb",gb,
          "--batch-max","512","--exact-tail","--prefill-side","--split-refill","--file-read" if file_read else "--file-order"]
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
+    if retain:
+        env["M5_PILOT_KEEP"]="1"
     peak,out,rc=guarded_cli(cmd,env,log,owner,mode,limit)
     status=log.read_text(errors="replace")
+    if retain and re.findall(r"prompt retention ([0-9]+)",status)!=[str(16 if small else 32)]:
+        raise ValueError(f"unverified retention {log}")
     emitted=re.findall(rb"greedy: ([0-9,]+)",out)
     counts=re.findall(r"experts, by the card: (\d+) chosen, (\d+) brought",status)
     sites=re.findall(r"m5: split refill sites (\d+)",status)
@@ -50,12 +54,14 @@ def capture(owner,exe,key,small,file_read,balanced=False):
                 output_sha256=hashlib.sha256(emitted[0]).hexdigest(),**score)
 
 
-def run(owner,small, *, file_read=False, balanced=False):
+def run(owner,small, *, file_read=False, balanced=False, retain=False):
     if balanced and not (file_read and small):
         raise ValueError("unexpected reader budget")
     budget="compact" if small else "full"
-    tag="fileread" if file_read else "combined"
-    series="cacheeos" if balanced else "readeos" if file_read else "comboeos"
+    if retain and (not file_read or balanced!=small):
+        raise ValueError("unexpected retention configuration")
+    tag="promptkeep" if retain else "fileread" if file_read else "combined"
+    series="keepeos" if retain else "cacheeos" if balanced else "readeos" if file_read else "comboeos"
     audit=json.loads(Path(f"bench/m5_stream_cuda_{tag}.json").read_bytes())
     exe=LAB/f"m5_{tag}.exe"
     original=json.loads(Path("bench/m5_stream_cuda_func16_funcbase.json").read_bytes())["rows"]
@@ -70,7 +76,7 @@ def run(owner,small, *, file_read=False, balanced=False):
         if path.exists():
             row=json.loads(path.read_bytes())
         else:
-            row=capture(owner,exe,key,small,file_read,balanced)
+            row=capture(owner,exe,key,small,file_read,balanced,retain)
             row["binary"]=audit["binary"]
         if (row["binary"]!=audit["binary"] or row["task"]!=key or not row["correct"] or not row["eos"]
                 or row["slots"]!=(2262 if balanced else 1885 if small else 5974) or row["prompt"]*280!=b["prompt_choices"]

@@ -2537,3 +2537,11 @@ All eight decodes improved with retention. Pooled 95.14 -> 97.01 tok/s
 Total cache misses -1.42%, prefill +0.05%, prompt plus decode
 3.083 -> 3.065 s (-0.59%, 6/8). Peak 15406 MiB. Short generations
 only. Keep the candidate isolated while evaluating longer responses.
+
+### Prompt retention answer gate
+
+All 11 scored answers per budget matched the original reference and
+equal-capacity buffered CLI through EOS (794 tokens per budget). Total
+misses 77967 -> 77347 at full capacity and 131590 -> 128184 at 78
+slots per layer. Peak 27160 / 15332 MiB. Keep isolated pending longer
+response measurements.

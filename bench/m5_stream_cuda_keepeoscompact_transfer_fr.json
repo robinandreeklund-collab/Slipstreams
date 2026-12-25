@@ -1,0 +1,15 @@
+{
+  "task": "transfer_fr",
+  "prompt": 54,
+  "input_sha256": "9e0e9e37b5bf67604a5dfcf52fc69190ee667e8bca40f64f807e9412c06cd792",
+  "generated": 60,
+  "slots": 2262,
+  "choices": 35640,
+  "misses": 11784,
+  "peak_mib": 15324,
+  "log": "comboeos-1798213663618781100.log",
+  "output_sha256": "94810d34e34c0569ce83bb8139d8826fd66f6513d5958e0f3b80d854bfed4a0e",
+  "eos": true,
+  "correct": true,
+  "binary": "41ee3df0419cf124f7bd882074f13c227deef7dff8aa252d394b25b987648671"
+}
