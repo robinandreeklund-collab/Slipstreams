@@ -1746,3 +1746,12 @@ faster overall, candidate peak 15471 MiB. Pair decode gains +3.51% and
 (+0.09%), incl prompt 60.53 -> 62.71 (+3.61%), 14/16 faster overall,
 peak 26747 MiB. No meaningful full-budget decode gain despite 9.08%
 fewer total fetches. Compare speculation strategies in one binary next.
+
+### Same-binary speculation crossover, 5974 slots
+
+Mirrored auto / no-copy / single-draft order. Identical 256-token hashes
+on all 96 runs. Decode 150.42 / 149.47 / 154.76 tokens/s, including
+prompt 61.92 / 61.03 / 62.67. Fixed won 11/16 tasks vs auto with
+154.75 and 154.77 in the two runs. Disabling copy alone varied 146.82
+to 152.21 and won only 3/16. The fixed arm had 250190 decode misses
+vs 249591 adaptive despite faster decode. Do not select by misses alone.
