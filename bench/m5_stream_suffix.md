@@ -2529,3 +2529,11 @@ leave-one-pair-out +2.82 to +6.99%. Retain the single slower pair.
 Misses -4.03%. Prefill +0.95%, prompt plus decode 2.773 -> 2.769 s
 (-0.15%). Peak 27250 MiB. No meaningful net gain established at this
 short 96-token cap. Test longer responses before rollout.
+
+### Against the promoted buffered reader, 78 slots per layer
+
+All eight decodes improved with retention. Pooled 95.14 -> 97.01 tok/s
+(+1.97%), median paired +1.78%, leave-one-out +1.71 to +2.18%.
+Total cache misses -1.42%, prefill +0.05%, prompt plus decode
+3.083 -> 3.065 s (-0.59%, 6/8). Peak 15406 MiB. Short generations
+only. Keep the candidate isolated while evaluating longer responses.
