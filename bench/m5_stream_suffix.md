@@ -1353,3 +1353,11 @@ calwide, top 3360 receive credit 224 only AFTER prefill. Chunk 32 reset
 18548 -> 16478, chunk 128 reset 21264 -> 19072. The same 11 answer traces
 are diagnostic reuse, not a new independent quality set. Exclude ranking
 and initial credit installation from decode timing.
+
+### Frozen prompt-local policy on reused answer traces
+Original placement vs register credit applied only after prefill (224 visits,
+top 3360 by prompt count, tie by calwide). 956 decode positions, misses
+40689 -> 37762. Position-weighted per-case median of 4 CUDA samples per
+arm 3008.00 -> 2812.48 us (-6.50%), lower on 11/11 cases. Same transfer
+limitations above. Ranking and installation are not timed. Next independent
+decode routes from eight breadth/dispatch prompts. No quality promotion.
