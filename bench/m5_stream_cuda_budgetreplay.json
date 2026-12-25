@@ -1,0 +1,242 @@
+{
+  "fixedtime": {
+    "device": "NVIDIA GeForce RTX 5090",
+    "cases": {
+      "breadth_en": {
+        "prefill": 8031,
+        "decode": [
+          3631,
+          3364
+        ],
+        "draft": [
+          238,
+          252
+        ],
+        "generated": 96
+      },
+      "dispatch_sv": {
+        "prefill": 6568,
+        "decode": [
+          1311,
+          1219
+        ],
+        "draft": [
+          115,
+          115
+        ],
+        "generated": 35
+      },
+      "breadth_de": {
+        "prefill": 7469,
+        "decode": [
+          2426,
+          2196
+        ],
+        "draft": [
+          160,
+          163
+        ],
+        "generated": 96
+      },
+      "dispatch_fr": {
+        "prefill": 6225,
+        "decode": [
+          1724,
+          1702
+        ],
+        "draft": [
+          165,
+          170
+        ],
+        "generated": 67
+      },
+      "breadth_es": {
+        "prefill": 7311,
+        "decode": [
+          2733,
+          2449
+        ],
+        "draft": [
+          191,
+          193
+        ],
+        "generated": 84
+      },
+      "dispatch_zh": {
+        "prefill": 5829,
+        "decode": [
+          787,
+          744
+        ],
+        "draft": [
+          100,
+          100
+        ],
+        "generated": 22
+      },
+      "breadth_ja": {
+        "prefill": 6829,
+        "decode": [
+          3042,
+          2684
+        ],
+        "draft": [
+          192,
+          198
+        ],
+        "generated": 96
+      },
+      "dispatch_ar": {
+        "prefill": 6141,
+        "decode": [
+          1151,
+          1095
+        ],
+        "draft": [
+          122,
+          122
+        ],
+        "generated": 27
+      }
+    },
+    "stability": {
+      "order_ab_ba_gain_pct": [
+        1.5843357403003688,
+        1.9746244878388275
+      ],
+      "pooled_gain_pct": 1.7782140726247064,
+      "omit_one_range_pct": [
+        1.452079266622941,
+        2.162050175375496
+      ],
+      "decode_misses": [
+        16805,
+        15453
+      ],
+      "payload_bytes_per_emitted_token": [
+        107395710.28680688,
+        98755484.14531548
+      ]
+    }
+  },
+  "fixed16": {
+    "device": "NVIDIA GeForce RTX 5090",
+    "cases": {
+      "breadth_en": {
+        "prefill": 9217,
+        "decode": [
+          11155,
+          10792
+        ],
+        "draft": [
+          390,
+          406
+        ],
+        "generated": 96
+      },
+      "dispatch_sv": {
+        "prefill": 7601,
+        "decode": [
+          4316,
+          4056
+        ],
+        "draft": [
+          150,
+          159
+        ],
+        "generated": 35
+      },
+      "breadth_de": {
+        "prefill": 9593,
+        "decode": [
+          8138,
+          8144
+        ],
+        "draft": [
+          249,
+          282
+        ],
+        "generated": 96
+      },
+      "dispatch_fr": {
+        "prefill": 10219,
+        "decode": [
+          7057,
+          6694
+        ],
+        "draft": [
+          226,
+          245
+        ],
+        "generated": 67
+      },
+      "breadth_es": {
+        "prefill": 8769,
+        "decode": [
+          7963,
+          7634
+        ],
+        "draft": [
+          287,
+          306
+        ],
+        "generated": 84
+      },
+      "dispatch_zh": {
+        "prefill": 9466,
+        "decode": [
+          3004,
+          2728
+        ],
+        "draft": [
+          106,
+          113
+        ],
+        "generated": 22
+      },
+      "breadth_ja": {
+        "prefill": 8449,
+        "decode": [
+          10451,
+          10093
+        ],
+        "draft": [
+          337,
+          365
+        ],
+        "generated": 96
+      },
+      "dispatch_ar": {
+        "prefill": 10573,
+        "decode": [
+          3560,
+          3397
+        ],
+        "draft": [
+          133,
+          136
+        ],
+        "generated": 27
+      }
+    },
+    "stability": {
+      "order_ab_ba_gain_pct": [
+        1.0376923681059136,
+        2.125346686772178
+      ],
+      "pooled_gain_pct": 1.5812420546926997,
+      "omit_one_range_pct": [
+        1.3530009235082519,
+        2.0281414093415773
+      ],
+      "decode_misses": [
+        55644,
+        53538
+      ],
+      "payload_bytes_per_emitted_token": [
+        355604100.16061187,
+        342145286.3632887
+      ]
+    }
+  }
+}

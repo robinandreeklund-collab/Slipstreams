@@ -1448,3 +1448,24 @@ Fresh processes at 4031 slots, unchanged MXFP4. All 523 emitted IDs
 and all routed expert sequences matched across eight prompts. Both
 CLI counts independently reproduced in CUDA replay. Total transfers
 89704 -> 88930 (-0.86%, includes prompt). No speed claim from traces.
+
+### Fixed single draft at 5974 slots, 32 independent CLI processes
+ABBA/BAAB balanced across eight prompts, two samples per arm per prompt,
+identical output digests and choice counts to the 4031-slot control.
+Pooled decode after first token 152.22 -> 154.93 tokens/s (+1.78%),
+7/8 prompts faster, French -1.08%. Prefill sum 11.363 -> 11.378 s,
+cold first token mean 22.463 -> 22.511 s including process model setup.
+Peak whole-device samples 26524 -> 26388 MiB. Short generations and
+low repeat count, exploratory only. No server or long-context claim.
+
+### Fixed single draft at 1885 slots and replay controls
+32 fresh CUDA processes, observed whole-device peak 13498 MiB on
+RTX 5090. Pooled decode 89.98 -> 91.40 tokens/s (+1.58%, 6/8 wins).
+Order AB +1.04%, BA +2.13%. Omitting any one prompt +1.35 to +2.03%.
+Cold first token mean 22.592 -> 22.667 s. Mixed result, small decode
+benefit only. Identical output digests and choice counts for both budgets.
+Independent GPU replay matches all 64 CLI transfer counts including
+prefill. Decode loads 55644 -> 53538 (1885), 16805 -> 15453 (5974).
+At 5974 AB +1.58%, BA +1.97%, omit-one +1.45 to +2.16%. Payload is
+the logical MXFP4 fetch size, not a hardware PCIe counter. A memory
+budget on 5090 cannot predict throughput on a different GPU.
