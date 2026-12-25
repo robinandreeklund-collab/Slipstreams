@@ -1,7 +1,9 @@
 """Diagnostic GPU prefill crossover immediately past M5's 2048-position top-k."""
 from pathlib import Path
+import subprocess
 
-src=Path("engine/m5.cu").read_text(encoding="utf-8")
+# Reproduce the original diagnostic independently of later CLI changes.
+src=subprocess.check_output(["git","cat-file","blob","f1a8f7b6c4c741352b23105242ee46fb55ee2346:engine/m5.cu"]).decode("utf-8")
 a="            int P = batch_width(ids.size() - i); const bool last = i + std::max(P, 1) == ids.size();"
 if src.count(a)!=1:
     raise ValueError("spec_read scheduler drift")
