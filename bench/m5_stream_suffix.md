@@ -2123,3 +2123,22 @@ SM and memory clocks changed on pass 5 (2947/13801 vs 2595/14001 MHz
 on pass 4). Both pairs improved despite different clock conditions.
 Clock windows approximate, inferred from last resident sample. This
 is a constrained 5090 test, not a 5080 measurement or HTTP result.
+
+### Reversed order on second full-budget panel
+
+ABBA repeat, same executable. TTFT 2071.15 -> 1867.30 ms (-9.84%,
+pairs -9.52/-10.16, 32/32 faster), effective prompt rate 323.94 ->
+359.31 tokens/s. Decode 152.39 -> 151.92 tokens/s. Including prompt,
+68.37 -> 72.20 (+5.60%). Peak 27134 MiB. All 11 scored answers match
+through EOS in both modes. The last six requests run at 148.69-149.57
+decode tokens/s across all four passes. Median SM and memory clocks
+2595/14001 MHz across both approximate windows in every pass. The
+slowdown to 120.56 on the previous final six did not repeat. Its
+cause remains unknown.
+
+Pool BAAB and ABBA including the slowdown, 64 matched comparisons on
+the same 16 tasks, with matching token hashes and cache misses.
+Mean TTFT 2074.10 -> 1912.43 ms (-7.79%, 59/64 faster), decode 152.21
+-> 148.52 tokens/s (-2.43%), total throughput 68.28 -> 70.54 (+3.31%).
+No samples discarded. Keep the optimization optional pending direct
+standalone measurement. These are process-resident CLI timings.
