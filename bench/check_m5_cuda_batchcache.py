@@ -11,7 +11,7 @@ import check_m5_cuda_panel as gpu
 from check_m5_cuda_globalcache import traces, check, simulate as serial
 
 
-def simulate(parts,policies,bonus,ordered=False,activate=0,mtp=False):
+def simulate(parts,policies,bonus,ordered=False,activate=0,mtp=False,reuse=None):
     experts = (29 if mtp else 28)*512
     if mtp and not activate:
         raise ValueError("MTP prefill boundary required")
@@ -47,16 +47,23 @@ def simulate(parts,policies,bonus,ordered=False,activate=0,mtp=False):
         if ordered or not 0<activate<len(sizes):
             raise ValueError("activation boundary")
         name = "m5_stream_mtp.dll" if mtp else "m5_stream_delayed.dll"
+    if reuse is not None:
+        if (not mtp or reuse.shape!=(p,) or reuse.min()<0 or reuse.max()>255 or bonus.max()>255):
+            raise ValueError("invalid reuse credit")
+        name = "m5_stream_reuse.dll"
     dll = ctypes.CDLL(str((gpu.LAB/name).resolve()))
     fn = dll.simulate_batch
     fn.argtypes = [ctypes.c_void_p,ctypes.c_int,ctypes.c_int]+[ctypes.c_void_p]*10
     fn.restype = ctypes.c_int
     if activate:
         fn.argtypes = fn.argtypes+[ctypes.c_int]
+    if reuse is not None:
+        fn.argtypes = fn.argtypes+[ctypes.c_void_p]
     args = (trace,offsets,bonus,caps,pins,tags,index,stamps,misses,status)
-    if any(v.dtype!=torch.int32 or not v.is_contiguous() or not v.is_cuda for v in args):
+    if any(v.dtype!=torch.int32 or not v.is_contiguous() or not v.is_cuda for v in (args if reuse is None else (*args,reuse))):
         raise ValueError("CUDA ABI")
-    rc = fn(torch.cuda.current_stream().cuda_stream,p,len(sizes),*[v.data_ptr() for v in args],*([activate] if activate else []))
+    rc = fn(torch.cuda.current_stream().cuda_stream,p,len(sizes),*[v.data_ptr() for v in args],*([activate] if activate else []),
+            *([reuse.data_ptr()] if reuse is not None else []))
     if rc or int(status) or misses.min()<0 or (misses>sizes).any():
         raise ValueError(f"CUDA cache replay {rc}, {int(status)}")
     for i,(cap,pin,seed) in enumerate(policies):

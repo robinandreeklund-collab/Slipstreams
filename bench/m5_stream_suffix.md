@@ -1469,3 +1469,10 @@ prefill. Decode loads 55644 -> 53538 (1885), 16805 -> 15453 (5974).
 At 5974 AB +1.58%, BA +1.97%, omit-one +1.45 to +2.16%. Payload is
 the logical MXFP4 fetch size, not a hardware PCIe counter. A memory
 budget on 5090 cannot predict throughput on a different GPU.
+
+### Reuse credit diagnostic (GPU replay only)
+Three saturating hit increments after prefill, reset on eviction.
+At 1885, adding 28 per hit to initial 224 reduces 53538 -> 52945
+decode transfers, late half 25566 -> 24983. At 5974 it regresses
+15453 -> 15460. Zero increment matches prior fixed CLI controls.
+Do not promote this incremental change without real timing.

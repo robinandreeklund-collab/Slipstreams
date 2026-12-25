@@ -11,7 +11,11 @@ constexpr int  threads=256, width=8192;
 
 __global__ void replay_batch(const int* trace,const int* offsets,const int* bonus,int activate,int begin,int end,int steps,
                             const int* capacities,const int* pins,int* tags,int* index,
-                            int* stamps,int* misses,int* status) {
+                            int* stamps,int* misses,int* status
+#ifdef M5_REUSE
+                            ,const int* strength
+#endif
+                            ) {
     int b=blockIdx.x, t=threadIdx.x;
     int cap=capacities[b], fixed=pins[b];
     bonus+=b*experts;
@@ -38,7 +42,13 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
             missing[j]=(slot<0);
             if(slot>=0) {
                 if(slot>=cap || tags[slot]!=id) atomicOr(status,1);
+#ifdef M5_REUSE
+                // Repeated visits after prefill only. Eviction removes all evidence.
+                int hits=min(3,(stamps[slot]>>18)+(row>=activate));
+                stamps[slot]=(hits<<18)|(base+row+1);
+#else
                 stamps[slot]=base+row+1;
+#endif
             }
         }
         __syncthreads();
@@ -48,9 +58,15 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
             ++n;
             unsigned key=~0u;
             for(int i=t+fixed;i<cap;i+=threads) {
-                if(stamps[i]==base+row+1) continue;
-                unsigned score=stamps[i];
-                if(row>=activate && tags[i]>=0) score+=bonus[tags[i]];
+                unsigned score=stamps[i]&0x3ffff;
+                if(score==base+row+1) continue;
+                if(row>=activate && tags[i]>=0) {
+                    int credit=bonus[tags[i]];
+#ifdef M5_REUSE
+                    credit=min(255,credit+(stamps[i]>>18)*strength[b]);
+#endif
+                    score+=credit;
+                }
                 key=min(key,(score<<13)|unsigned(i));
             }
             key=__reduce_min_sync(0xffffffff,key);
@@ -60,7 +76,7 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
                 unsigned k=__reduce_min_sync(0xffffffff,t<8 ? best[t] : ~0u);
                 if(!t) {
                     int slot=k&8191, old=tags[slot];
-                    if(slot<fixed || slot>=cap || stamps[slot]==base+row+1) atomicOr(status,2);
+                    if(slot<fixed || slot>=cap || (stamps[slot]&0x3ffff)==base+row+1) atomicOr(status,2);
                     if(old>=0) index[old]=-1;
                     tags[slot]=requests[j];
                     index[requests[j]]=slot;
@@ -84,6 +100,9 @@ extern "C" __declspec(dllexport) int simulate_batch(cudaStream_t stream,int coun
 #ifdef M5_DELAYED
         ,int activate
 #endif
+#ifdef M5_REUSE
+        ,const int* strength
+#endif
         ) {
 #ifndef M5_DELAYED
     constexpr int activate=0;
@@ -92,7 +111,11 @@ extern "C" __declspec(dllexport) int simulate_batch(cudaStream_t stream,int coun
        !tags || !index || !stamps || !misses || !status) return -1;
     for(int r=0;r<steps;r+=64) {
         replay_batch<<<count,threads,0,stream>>>(trace,offsets,bonus,activate,r,min(steps,r+64),steps,
-            caps,fixed,tags,index,stamps,misses,status);
+            caps,fixed,tags,index,stamps,misses,status
+#ifdef M5_REUSE
+            ,strength
+#endif
+            );
         auto rc=cudaGetLastError();
         if(rc!=cudaSuccess) return int(rc);
     }
