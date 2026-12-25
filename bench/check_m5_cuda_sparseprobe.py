@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False):
     n=item["length"]
     inp=LAB/f"sparseprobe-{n}.txt"
     ids=list(map(int,inp.read_text().split(",")))
@@ -51,7 +51,13 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False):
     if trace:
         cmd+=["--route-record",str(route)]
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
-    env["M5_PROBE_WIDTH"]=str(width)
+    if cli:
+        if width not in (0,4) or overlap!=bool(width):
+            raise ValueError("invalid CLI arm")
+        if width:
+            cmd.append("--sparse-prefill")
+    else:
+        env["M5_PROBE_WIDTH"]=str(width)
     samples=[]
     peak,out,rc=guarded_cli(cmd,env,log,owner,mode,limit,telemetry=samples,commit_gib=72 if compact else 90)
     s=log.read_text(errors="replace")
@@ -67,9 +73,14 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False):
     widths=re.findall(r"GPU mask probe ([0-9 ]+)",s)
     p=width or 1
     expected=[width]+[512]*4+[p]*((n-2048)//p)+[1]*((n-2048)%p)
+    if cli:
+        groups=re.findall(r"sparse prefill (\d+) four-row groups",s)
+        valid=not widths and groups==([str((n-2048)//4)] if width else [])
+    else:
+        valid=len(widths)==1 and list(map(int,widths[0].split()))==expected
     timings=re.findall(r"prompt of (\d+) tokens in ([\d.]+) s .*?first token ([\d.]+) s after start; then (\d+) tokens in ([\d.]+) s",s)
-    if (rc or len(emitted)!=1 or len(counts)!=1 or len(timings)!=1 or len(widths)!=1
-            or list(map(int,widths[0].split()))!=expected or route.exists()!=trace or "FULL:" in s
+    if (rc or len(emitted)!=1 or len(counts)!=1 or len(timings)!=1 or not valid
+            or route.exists()!=trace or "FULL:" in s
             or "file-read experts 14848" not in s or "29 of 29 the same bytes" not in s
             or f"the card chooses, places and fetches the experts itself ({places*29} places)" not in s):
         raise ValueError(f"unverified GPU path {log}")
@@ -79,6 +90,8 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False):
     row=dict(**item,slots=places*29,width=width,log=log.name,peak_mib=peak,generated=int(printed)+1,
              output_sha256=hashlib.sha256(emitted[0]).hexdigest(),choices=int(counts[0][0]),
              misses=int(counts[0][1]),prefill_s=float(prefill),cold_s=float(cold),decode_s=float(decode))
+    if cli:
+        row.update(cli=True,sparse_groups=int(groups[0]) if groups else 0)
     if overlap:
         row.update(wide_forks=int(forks[0]),split_sites=int(sites[0]))
     if trace:

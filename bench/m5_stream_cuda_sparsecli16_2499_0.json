@@ -1,0 +1,22 @@
+{
+  "length": 2499,
+  "source": "tools/check_chat_m5.py",
+  "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+  "input_sha256": "c591c0957ec3fdc9836fd5e3ef904a151f874a50b04a5a7c734438bc5f7d09d2",
+  "slots": 1885,
+  "width": 0,
+  "log": "sparseprobe-1798224422335834800.log",
+  "peak_mib": 14528,
+  "generated": 64,
+  "output_sha256": "2d28975631b68615846642e5c1394fea85ba38ed0e4a2281d19341f5ca00a576",
+  "choices": 720810,
+  "misses": 83113,
+  "prefill_s": 11.422,
+  "cold_s": 27.169,
+  "decode_s": 0.74,
+  "cli": true,
+  "sparse_groups": 0,
+  "record": "sparseprobe-1798224422335834800.bin",
+  "digest": "42c1e3a180efd4dc4dccc5788245194be5e0642c75c7257bea797585cc420b10",
+  "binary": "4cfdd5446692d45fe1fc482d769a386700c7ca8b321036e66fde146aa5a75321"
+}

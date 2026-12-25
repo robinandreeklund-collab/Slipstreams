@@ -2709,3 +2709,26 @@ Although 10 required fewer fetches than 4 on both prompts, it lost all
 12 pairs. Width 12 lost 6/6 on Python (+2.29% paired median time) and
 won 6/6 on MCP source (-0.33%). Peak 14557 MiB in timed launches.
 Keep width 4. Replay predicts traffic, not overall execution time.
+
+### CLI opt-in for fresh M5 text prompts
+
+The actual engine now accepts --sparse-prefill for 2052 through 2560
+tokens. For the compact experiment, append the following options to the
+packed-model CLI with --release and --ids already supplied:
+
+    --greedy 64 --stop-end --mtp --spec --side-pick --spec-fixed 1 --copy-min 0
+    --expert-places 65 --expert-cache-gb 6.4 --batch-max 512 --file-read
+    --exact-tail --prefill-side --split-refill --sparse-prefill
+
+The control omits the final line. This tests the combination of wide
+overlap, split refill and four-row sparse prefill. The first 2048 tokens
+use four 512-row batches. Zero to three trailing tokens step individually.
+No flag is enabled by default. Server reads, restored prefixes, images,
+model files and verifier scratch remain unchanged.
+
+Seven invalid CLI combinations were rejected before model loading. Twelve
+traced CLI launches paired at 2052, 2054, 2112, 2305, 2499 and 2560 tokens
+matched 64 generated tokens per prompt and all 3927790 ordered expert
+choices per arm, including MTP. Four pairs also matched prior frozen trace
+digests and misses. Sampled whole-card peak 14534 MiB on RTX 5090.
+These are parity checks on six excerpts, not a general quality guarantee.

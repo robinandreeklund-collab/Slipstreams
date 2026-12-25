@@ -13,6 +13,8 @@
 //   --file-read     read ordered MXFP4 spans into pinned memory with buffered ReadFile
 //   --file-order    read contiguous MXFP4 experts in shard order into their original slots
 //   --split-refill  overlap W2 transfer with W1 on two-position MTP batches
+//   --sparse-prefill  CLI only, 2052..2560 tokens: four-row GPU masks after position 2048.
+//                   Requires --file-read --split-refill and their normal dependencies.
 //   --prefill-side  with --exact-tail --side-pick, overlap routed experts and mixer on wide text batches
 //   --exact-tail    experimental --spec --batch-max 512 CLI text prefill up to 1280 tokens:
 //                   preserve full chunks, combine the final 64..511 tokens into one pass.
@@ -5501,14 +5503,19 @@ struct Engine {
     // The prompt, with the drafter's rows of its positions (each from the trunk's state there and the token after it;
     // the last position's waits for the first pick). The state of the last position into mstate.
     void spec_read(const std::vector<int> &ids, size_t start = 0, std::vector<int> *widths = nullptr,
-                   size_t checkpoint_pos = 0, const std::function<void(const float *)> &checkpoint = {}, size_t early_pos = 0) {
+                   size_t checkpoint_pos = 0, const std::function<void(const float *)> &checkpoint = {}, size_t early_pos = 0,
+                   bool sparse4 = false) {
+        if (sparse4 && (start || checkpoint || visual || n_seen)) die("sparse prefill requires fresh text");
         if (start) {
             if (start >= ids.size() || start != (size_t)n_seen) die("spec_read: append needs the restored prefix state and a suffix");
             // Prefill left the prefix's final drafter row waiting for its following token.
             mtp_step(mstate, ids[start], (int)start - 1, false, mout);
         }
         for (size_t i = start; i < ids.size();) {
-            int P = batch_width(ids.size() - i); const bool last = i + std::max(P, 1) == ids.size();
+            // Only the fresh CLI path opts in. Keep prefix reuse and decode schedules unchanged.
+            const size_t left = ids.size() - i;
+            int P = sparse4 && i >= aTOPK && left >= 4 ? 4 : batch_width(left);
+            const bool last = i + std::max(P, 1) == ids.size();
             // Width 128 bypasses CUDA graph capture. A restored prefix has
             // unrelated cache history and must retain the ordinary policy.
             revisit_active = revisit_enabled && start == 0 && i == 128 && P == 128 && bmax == 128;
@@ -5713,6 +5720,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
+    bool sparse4 = false;
     std::vector<int> prompt; std::string dump, release, mtp_check; double temp = 0, top_p = 1; int top_k = 0; unsigned long long seed = 1; bool stop_end = false, spec = false, no_screen = false, host_head = false; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, bench_win = false, bench_fe = false, round_test = false, row = false, warm = false; std::string rrec_file;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
@@ -5720,6 +5728,7 @@ int main(int argc, char **argv) {
         if (a == "--file-read") { e.file_order = e.file_read = true; continue; }
         if (a == "--file-order") { e.file_order = true; continue; }
         if (a == "--split-refill") { e.split_refill = true; continue; }
+        if (a == "--sparse-prefill") { sparse4 = true; continue; }
         if (a == "--prefill-side") { e.prefill_side = true; continue; }
         if (a == "--exact-tail") { e.exact_tail = true; continue; }
         if (a == "--one-pass") { e.one_pass = true; continue; }
@@ -5839,9 +5848,13 @@ int main(int argc, char **argv) {
         die("--file-order requires --side-pick and mapped experts");
     if (e.split_refill && (!e.prefill_side || e.spec_fixed != 1 || e.copy_min != 0 || e.time_forks))
         die("--split-refill requires --prefill-side --spec-fixed 1 --copy-min 0 without fork profiling");
+    if (sparse4 && (!e.split_refill || !e.file_read || !e.mtp_on || !e.card_mask || e.win_rows ||
+                    e.win_check || e.bsmall > 4 || !mtp_check.empty() || prompt.size() < aTOPK + 4 ||
+                    prompt.size() > aTOPK + 512 || aTOPK != 2048))
+        die("--sparse-prefill requires 2052..2560 tokens, --mtp --file-read --split-refill, GPU masks and batch-min <= 4");
     if (e.prefill_side && (!e.exact_tail || !e.side_pick || !e.side_batch || row ||
-                           e.place_check || e.share_exp || e.exp_mode || !e.card_write || prompt.size() > 1280))
-        die("--prefill-side requires --exact-tail --side-pick with default batched expert kernels and at most 1280 prompt tokens");
+                           e.place_check || e.share_exp || e.exp_mode || !e.card_write || (!sparse4 && prompt.size() > 1280)))
+        die("--prefill-side requires --exact-tail --side-pick with default batched expert kernels and at most 1280 prompt tokens unless --sparse-prefill is set");
     if (e.exact_tail && (!spec || !e.batch || e.bmax != 512 || e.one_pass))
         die("--exact-tail requires --spec --batch-max 512 with batching and without --one-pass");
     if (e.one_pass && (!spec || !e.batch)) die("--one-pass requires --spec with batching enabled");
@@ -5856,13 +5869,26 @@ int main(int argc, char **argv) {
     e.setup((int)prompt.size() + std::max(greedy, 0) + (mtp_check.empty() ? 0 : e.mtp_depth + 1) + (spec ? bVR + 2 : 0));
     if ((e.file_order || e.split_refill) && (!e.card_layer(true) || !e.map_experts))
         die("requested GPU expert path unavailable");
+    if (sparse4 && (!e.card_layer(false) || !e.mask_on() || e.round_capacity() < 4 ||
+                    e.batch_width_at(prompt.size(), 0) != 512 || e.visual))
+        die("requested sparse GPU path unavailable");
     if (spec) warm = true; if (e.mtp_on && !no_screen) e.scr_on = true; if (e.scr_on) e.screen_make(); if (warm) e.warm_graphs();
     if (!mtp_check.empty()) { e.mtp_check(prompt, mtp_check); e.use_write(); return 0; }
     int *rrec_d = nullptr; const unsigned long long rrec_cap = 12ull << 20;
     if (!rrec_file.empty()) { CK(cudaMalloc((void **)&rrec_d, rrec_cap * sizeof(int))); CK(cudaMemcpyToSymbol(g_rrec, &rrec_d, sizeof rrec_d)); CK(cudaMemcpyToSymbol(g_rrec_cap, &rrec_cap, sizeof rrec_cap)); }
     const auto t1 = std::chrono::steady_clock::now();
     if (spec && (!e.mtp_loaded || !e.scr_on || !dump.empty() || all_logits || round_test || e.pick_card)) die("--spec: needs --mtp, the screened head, the host's pick; no --dump, --all-logits, --round-test, --card-pick");
-    if (round_test) e.round_test(prompt, dump); else if (spec) { e.prefill_forks = 0; e.spec_reset(); e.spec_read(prompt); } else e.forward(prompt, dump, all_logits);
+    if (round_test) e.round_test(prompt, dump);
+    else if (spec) {
+        e.prefill_forks = 0;
+        e.spec_reset();
+        if (sparse4) {
+            std::vector<int> widths;
+            e.spec_read(prompt, 0, &widths, 0, {}, 0, true);
+            const auto groups = std::count(widths.begin(), widths.end(), 4);
+            fprintf(stderr, "m5: sparse prefill %d four-row groups\n", (int)groups);
+        } else e.spec_read(prompt);
+    } else e.forward(prompt, dump, all_logits);
     if (bench_li) { e.bench_lin(); return 0; }
     if (bench_win) { e.bench_window(); return 0; }
     if (bench_fe) { e.bench_fetch(); return 0; }
