@@ -2863,3 +2863,13 @@ fetchrepeat16 and verifiergrid still pending when idle below 2100 MiB.
 2254 MiB. Started sparsefetchfull PID 5692 session 19192. Check lock and
 collect on exit. Compare blocks and verify all timing rows before commit.
 Compact priority when <2100 MiB remains fetchrepeat16 then verifiergrid.
+
+## 2026-12-26 10:29 CET - full grid comparison complete
+19192 exited 0, 64 won 8/8 for decode at full budget and 6/8 total,
+59bba97. Idle 2273 MiB. Started guarded fetchrepeatfull session 53567
+PID 16048 at 10:28. Four EN/DE traces checked against compact then
+16 BAAB ABBA timings. Check process, lock, files and session. On success
+run py -3.13 -B bench/check_m5_cuda_fetchrepeatfull.py and document.
+If compact eligible resume fetchrepeat16 then verifiergrid. If desktop
+still >2100 MiB investigate full verifier timing or weight traffic.
+No defaults changed.

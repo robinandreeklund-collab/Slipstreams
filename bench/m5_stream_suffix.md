@@ -2872,3 +2872,13 @@ Across 16 fresh runs (ABBA BAAB per input), 128 to 64 blocks raised decode
 median time reductions 3.79% and 3.42%. Start through last token improved
 in six pairs with median reductions of 1.41% and 0.81%. Peak sampled 27934
 MiB. Keep the default pending an independent reversed-order replication.
+
+### Reversed full-budget grid replication, 26 Dec 2026
+
+BAAB ABBA on two additional inputs, 256 tokens each. Both grid sizes
+matched the compact controls including route digests. Decode rose from
+141.02 to 145.40 and 133.72 to 136.31 tok/s at 64 blocks. All eight
+decode pairs improved, bringing full-budget decode to 16/16 across four
+inputs. Start-to-last improved only 4/8 here. For 2054 the median total
+time increased 1.14% with cold first token up 1.51%. Prefer 64 for further
+decode experiments, leave the general default unchanged.
