@@ -2977,3 +2977,16 @@ as labels, stock first). Collect result and rerun py -3.13 -B
 bench/check_m5_cuda_smoothstock.py before committing the new records.
 If compact idle <2100 MiB resume payload16, fetchrepeat16, verifiergrid.
 Otherwise favor a different bottleneck if this comparison also fails.
+
+## 2026-12-26 12:11 CET - exact I8 vocabulary projection
+45596 passed, smooth retention rejected vs stock (2/8 total wins), f325f36.
+Diagnostic m5_headtwo.exe built via .stream-lab/build-headtwo.cmd (60521).
+Specializes W_I8 head for n=2 C=1, with fixed strides and unrolling.
+Session 88589 PID 11920 headtwofull started at idle 2216 MiB. On 2499
+all 153 rounds passed on-GPU bitwise checks against reference projection
+before top-1 (2 x 262144 logits per round). Check session and lock. Traces
+run both kernels, so ONLY use head_ms from headtwotimefull for speed.
+Verify 16 timings via py -3.13 -B bench/check_m5_cuda_headtwofull.py.
+Compare against stock, document and commit. If useful test additional
+inputs at the same precision. Compact priority payload16, fetchrepeat16,
+verifiergrid when idle <2100. No production changes to the head.

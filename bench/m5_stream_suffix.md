@@ -2986,3 +2986,12 @@ Including all placement overhead, decode for 2052 rose 145.69 to 146.55
 tok/s and for 2054 stayed 137.65. Matched route hashes and outputs. The
 500 and 341 fewer misses were insufficient. Prefill slowed in 8/8 pairs,
 total time improved only 2/8, median total +0.18% and +0.51%. No promotion.
+
+### Specialized two-row I8 output, 26 Dec 2026
+
+All 163577856 logits across 312 verifier rounds matched bit for bit
+against the stock CUDA projection. In 16 separate untraced launches,
+median reported head time was 0.69 vs 0.69 ms and 0.705 vs 0.695 ms.
+Paired median decode time changed by -0.20% and -0.13%, with total
+time -0.06% and +0.02%. The size of the gain does not justify adding
+a separate production kernel. No default or precision change.

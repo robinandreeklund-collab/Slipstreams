@@ -20,7 +20,7 @@ def run(owner,*,exe=EXE,schedule=trials,compact=False):
             row=capture(owner,item,w,False,exe=selected,compact=compact,overlap=ref.get('overlap',False),
                         cli=ref.get('cli',False),cap=ref.get('cap',64),balanced=ref.get('slots')==2262,
                         blocks=ref.get('blocks'),depth=ref.get('depth'),split_grid=ref.get('split_grid'),
-                        skip_cal=ref.get('skip_cal'),smooth=ref.get('smooth'))
+                        skip_cal=ref.get('skip_cal'),smooth=ref.get('smooth'),headtwo=ref.get('headtwo'))
             row.update(position=k,binary=ref["binary"])
         check(row,item,k,w,ref,logs)
         print(tag,w,row["prefill_s"],row["peak_mib"],flush=True)

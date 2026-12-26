@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None):
     if depth is not None and (depth not in (1,3) or cap!=256 or not cli or not overlap):
         raise ValueError('invalid depth probe')
     if balanced and not compact:
@@ -87,6 +87,10 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
         if smooth not in (0,1) or not cli or not overlap or blocks!=64:
             raise ValueError("invalid smooth retention")
         env["M5_SMOOTH"]=str(smooth)
+    if headtwo is not None:
+        if headtwo not in (0,1) or not cli or not overlap or blocks!=64 or cap!=256:
+            raise ValueError("invalid head comparison")
+        env["M5_HEAD2"]=str(2 if headtwo and trace else headtwo)
     samples=[]
     peak,out,rc=guarded_cli(cmd,env,log,owner,mode,limit,telemetry=samples,commit_gib=72 if compact else 90)
     s=log.read_text(errors="replace")
@@ -150,6 +154,13 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
         # sp_words includes the full final verification window even if emit stops early.
         if len(rounds)!=1 or int(rounds[0][1])-int(printed) not in range((depth or 1)+1) or len(profile)!=1:
             raise ValueError(f"incomplete profile {log}")
+        if headtwo is not None:
+            checked=int(rounds[0][0]) if headtwo and trace else 0
+            marker=f"m5: head2 {2 if checked else headtwo} {headtwo} {checked} 0"
+            if s.splitlines().count(marker)!=1:
+                raise ValueError(f"unverified head {log} expected {marker}")
+            head_ms,=re.findall(r"spec, ms a round, all .*?window head ([\d.]+),",s)
+            row.update(headtwo=headtwo,head_checks=checked,head_ms=float(head_ms))
         if depth is not None:
             wins=re.findall(r"windows of 1, 2, 4: (\d+), (\d+), (\d+); the copy 0 rounds, 0 words; (\d+) drafts",s)
             nr=int(rounds[0][0])
