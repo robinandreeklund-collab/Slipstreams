@@ -2848,3 +2848,18 @@ commit headroom >90 GiB and no other work, launch
 This mode compares 5974 slots sparse off/on to frozen 1885-slot controls
 on 2499 and 2560 with 256-token decode. Four traces then 16 fresh timings.
 Keep all GPU guards, no defaults changed. Commit verified results separately.
+
+## 2026-12-26 10:08 CET - full CLI controls
+76021 exited 0, both widths panels passed, d27efa8. At 2256 MiB idle
+and 99.7 GiB available commit, launched sparsedecodefull session 18503
+PID 53564. First 2499 scalar trace matched compact (786930 choices,
+27918 MiB peak). Check lock and session before more work. On success
+run py -3.13 -B bench/check_m5_cuda_sparsedecodefull.py for report.
+If interrupted resume with same guarded wrapper when eligible. Compact
+fetchrepeat16 and verifiergrid still pending when idle below 2100 MiB.
+
+## 2026-12-26 10:19 CET - full CLI passed
+18503 exited 0, repeated report ok, see m5_stream_suffix.md. Idle about
+2254 MiB. Started sparsefetchfull PID 5692 session 19192. Check lock and
+collect on exit. Compare blocks and verify all timing rows before commit.
+Compact priority when <2100 MiB remains fetchrepeat16 then verifiergrid.

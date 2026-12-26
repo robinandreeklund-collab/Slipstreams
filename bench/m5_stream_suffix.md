@@ -2845,3 +2845,20 @@ The 5974-slot CUDA audit passed for both prompts at widths 0, 4, 8,
 the ordered expert selections (611880 for 2112 input tokens, 665920
 for 2305). The 2305 runs peaked at 27753 MiB on the RTX 5090.
 These are traced correctness runs. Do not rank speed from them.
+
+### Full-budget actual sparse CLI, 26 Dec 2026
+
+RTX 5090, 5974 slots, fixed one draft, 256 generated tokens. Four
+traced controls matched frozen compact token hashes and route digests.
+CUDA also verified 786930 and 807430 ordered selections across arms.
+16 untraced launches (ABBA BAAB per input), baseline vs opt-in path:
+
+| Input | Prefill tok/s | Decode tok/s | Cold first token s | Start to last s |
+| --- | --- | --- | --- | --- |
+| 2499 | 257.18 to 349.29 | 136.36 to 140.44 | 20.466 to 16.805 | 22.336 to 18.621 |
+| 2560 | 254.90 to 353.85 | 127.95 to 131.65 | 21.007 to 17.239 | 23.000 to 19.176 |
+
+Both stages won 8/8 pairs. Cold times include launch variability. Misses
+rose 0.15-0.17%, so do not attribute gains to fewer cache misses.
+Peak sampled usage 27883 MiB untraced, 28004 MiB traced. CLI only,
+no server or 16 GiB performance claim. Defaults unchanged.
