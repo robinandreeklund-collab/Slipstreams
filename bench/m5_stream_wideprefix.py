@@ -3,7 +3,8 @@ from pathlib import Path
 import sys
 timing=sys.argv[1:]==["--timing"]
 if timing:
-    src=Path("engine/m5.cu").read_text(encoding="utf-8")
+    from m5_stream_grouped_source import grouped_source
+    src=grouped_source()
 else:
     from m5_stream_payload import src
 

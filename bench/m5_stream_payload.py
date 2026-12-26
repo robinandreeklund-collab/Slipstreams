@@ -4,6 +4,9 @@ import sys
 fixed=sys.argv[1:]==["--fixed"]
 if fixed:
     from m5_stream_fixedcal import src
+elif __name__!='__main__':
+    from m5_stream_grouped_source import grouped_source
+    src=grouped_source()
 else:
     src=Path("engine/m5.cu").read_text(encoding="utf-8")
 def inject(anchor,text):

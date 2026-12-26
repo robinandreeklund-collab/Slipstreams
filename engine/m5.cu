@@ -16,6 +16,8 @@
 //   --fixed-warmup   CLI only, with --sparse-prefill: capture graphs without adaptive cost calibration.
 //   --sparse-prefill  CLI only, 2052..2560 tokens: four-row GPU masks after position 2048.
 //                   Requires --file-read --split-refill and their normal dependencies.
+//   --prefix-rows 1024|2048  optional grouped sparse CLI prefix, keeps --batch-max 512 for other batches.
+//                   Reuses main-stream scratch. Larger prefixes require additional device memory.
 //   --prefill-side  with --exact-tail --side-pick, overlap routed experts and mixer on wide text batches
 //   --exact-tail    experimental --spec --batch-max 512 CLI text prefill up to 1280 tokens:
 //                   preserve full chunks, combine the final 64..511 tokens into one pass.
@@ -2581,7 +2583,8 @@ struct Engine {
     bool bf = true, act_quant = true, kv_quant = true, fp8_kv = false, fp8_idx = false;
     bool packed_trunk_kv = false;                          // server enables only supported single-slot configurations
     bool packed_mtp_kv = false;
-    const bool compact_scores = getenv("M5_COMPACT_SCORES") && atoi(getenv("M5_COMPACT_SCORES")) == 1;
+    int prefix_rows = 0;  // fresh grouped CLI only, does not change graph keys or server scheduling
+    bool compact_scores = getenv("M5_COMPACT_SCORES") && atoi(getenv("M5_COMPACT_SCORES")) == 1;
     const bool compact_history_snap = getenv("M5_COMPACT_HISTORY_SNAP") && atoi(getenv("M5_COMPACT_HISTORY_SNAP")) == 1;
     const bool compact_state_snap = getenv("M5_COMPACT_STATE_SNAP") && atoi(getenv("M5_COMPACT_STATE_SNAP")) == 1;
     int ctx = 0, n_seen = 0; bool have_mask = false;
@@ -3602,12 +3605,27 @@ struct Engine {
             if (out != 0x1p-11f) die("this build contracts a * b + c into one operation: build with -fmad=false");
         }
         const size_t big = std::max({(size_t)nD, (size_t)aOUT, (size_t)fFF, (size_t)mSH, (size_t)mEH});
-        const size_t W = std::max(std::max(bmax, visual_bmax), bDEF);               // every scratch vector has room for a batch's positions, one after another
+        const size_t W = std::max({bmax, visual_bmax, bDEF, prefix_rows});               // every scratch vector has room for a batch's positions, one after another
         st = card<float>(W * nS * nD); x = card<float>(W * nD); shc = card<float>(W * nD); y = card<float>(W * nD); u = card<float>(W * nD); u2 = card<float>(W * nD);
-        tq = card<float>(W * big); tq2 = card<float>(W * big); h1 = card<float>(W * big);
-        qkv = card<float>(W * gC); cv = card<float>(W * gC); gate = card<float>(W * gOUT); dec = card<float>(W * gH); bet = card<float>(W * gH * gHH); go = card<float>(W * gOUT); gy = card<float>(W * gOUT); gpre = card<float>(W * gH * gPRE);
+        tq = card<float>(W * big); tq2 = card<float>(W * big);
         const size_t score_values = m5_score_elements(W, aQH, ctx, aTOPK, round_capacity(), compact_scores);
-        aq = card<float>(W * aOUT); ak = card<float>(W * aHD); av = card<float>(W * aHD); ao = card<float>(W * aOUT); scores = card<float>(score_values); mask = card<uint8_t>(ctx);
+        if (prefix_rows) {
+            // GDP and attention are mutually exclusive. Dense follows their final writes on sm.
+            // Keep the concurrent expert stream and both quantization buffers separate.
+            const size_t gsize = W * (2*gC + 3*gOUT + gH + gH*gHH + gH*gPRE);
+            const size_t asize = W * (2*aOUT + 2*aHD) + score_values;
+            h1 = card<float>(std::max({gsize, asize, W*big}));
+            qkv = h1; cv = qkv + W*gC; gate = cv + W*gC; dec = gate + W*gOUT;
+            bet = dec + W*gH; go = bet + W*gH*gHH; gy = go + W*gOUT; gpre = gy + W*gOUT;
+            aq = h1; ak = aq + W*aOUT; av = ak + W*aHD; ao = av + W*aHD; scores = ao + W*aOUT;
+            if (gpre + W*gH*gPRE != h1 + gsize || scores + score_values != h1 + asize)
+                die("invalid prefix scratch extent");
+        } else {
+            h1 = card<float>(W * big);
+            qkv = card<float>(W * gC); cv = card<float>(W * gC); gate = card<float>(W * gOUT); dec = card<float>(W * gH); bet = card<float>(W * gH * gHH); go = card<float>(W * gOUT); gy = card<float>(W * gOUT); gpre = card<float>(W * gH * gPRE);
+            aq = card<float>(W * aOUT); ak = card<float>(W * aHD); av = card<float>(W * aHD); ao = card<float>(W * aOUT); scores = card<float>(score_values);
+        }
+        mask = card<uint8_t>(ctx);
         if (compact_scores) fprintf(stderr, "m5: compact scores base=%zu bytes=%zu short_stride=%d verifier_rows=%d\n",
                                     W * aQH * ctx * sizeof(float), score_values * sizeof(float), std::min(ctx, aTOPK), round_capacity());
         tcnt = card<int>(grid(ctx, ISEG)); tidx = card<int>(aTOPK); tcntr = card<int>((size_t)round_capacity() * grid(ctx, ISEG)); tidxr = card<int>((size_t)round_capacity() * aTOPK); mcnt = card<int>(grid(ctx, ISEG)); midx = card<int>(aTOPK); dtop1 = card<int>(1); { const int v = aTOPK - 1; CK(cudaMemcpy(dtop1, &v, sizeof v, cudaMemcpyHostToDevice)); }
@@ -3618,7 +3636,7 @@ struct Engine {
         qin = card<float>(nD); iqb = card<float>(iH * iD); iqs = card<float>(iH); ikb = card<float>(W * iD); iwb = card<float>(iH); ilog = card<float>(ctx + 4);   // read four at a time
         ihist = card<int>((size_t)grid(ctx, ISEG) * 3 * IBIN); isel = card<ISel>(3);
         rl = card<float>(mE); z = card<float>(W * mEL); zq = card<float>(W * mEL); eh = card<float>(mEH); eh2 = card<float>(mEH); ey = card<float>(mEL); r = card<float>(W * mEL); rn = card<float>(W * mEL);
-        routed = card<float>(W * nD); shared = card<float>(W * nD); hf = card<float>(W * nD); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>(W * mEK * mEH); dep = card<EP>(W); gplan = card<GPlan>(1, true); epart = card<float>((size_t)SP * mEL * mEK); dpos = card<int>(1, true);
+        routed = card<float>(W * nD); shared = card<float>(W * nD); hf = card<float>(W * nD); ew = card<uint8_t>((size_t)mEK * eBYTES); ehall = card<float>((prefix_rows ? bDEF : W) * mEK * mEH); dep = card<EP>(W); gplan = card<GPlan>(1, true); epart = card<float>((size_t)SP * mEL * mEK); dpos = card<int>(1, true);
         { void *h = nullptr, *d = nullptr; const size_t rb = (W * mE * sizeof(float) + 63) / 64 * 64, eb = W * 128;   // a batch's router logits and tables
           CK(cudaHostAlloc(&h, rb + eb + 64, cudaHostAllocMapped)); CK(cudaHostGetDevicePointer(&d, h, 0));
           hrl = (float *)h; drl = (float *)d; hep = (EP *)((uint8_t *)h + rb); dhep = (EP *)((uint8_t *)d + rb);
@@ -4179,7 +4197,7 @@ struct Engine {
     bool side_layer_b(const Block &B, int P) const {
         // Only uncaptured wide batches can change the stream topology.
         const bool text_wide = prefill_side && !visual && !snapping && !guse &&
-                               abucket <= aTOPK && P >= 64 && P <= 512;
+                               abucket <= aTOPK && P >= 64 && P <= std::max(512, prefix_rows);
         // The text and image readers share captured graphs for smaller widths.
         const bool wide = visual_side && visual && !guse && abucket <= aTOPK &&
                           (P >= 64 || (visual_tail && P > 32));
@@ -4198,6 +4216,17 @@ struct Engine {
     // the routed experts' two products for P positions from the table d (zq -> ehall -> r): --exp-group, --exp-v2 or as before
     int exp_mode = 0; GPlan *gplan = nullptr;
     void exps(const EP *d, int P) {
+        if (prefix_rows && P > bDEF) {
+            // Expert placement spans the entire prefix batch. Only tile the hidden activations.
+            if (share_exp || exp_mode || P > prefix_rows) die("unsupported prefix expert tile");
+            for (int i = 0; i < P; i += bDEF) {
+                const int count = std::min(P - i, bDEF);
+                k_exp1<<<dim3(mEK * (mEH / 32), count), 32 * ET, 0, sm>>>(d+i, zq+i*mEL, ehall, bf, act_quant);
+                k_exp2<<<dim3(mEL, count), 32 * mEK, 0, sm>>>(d+i, ehall, r+i*mEL);
+            }
+            return;
+        }
+
 #ifdef M5_ROW2_RESIDENT
         if (!row2_ready || exp_mode) die("row2 requires ready default expert products");
 #endif
@@ -4632,6 +4661,8 @@ struct Engine {
         if (one_pass && pos == 0 && !visual && left >= 64 && left <= 384 &&
             left <= (size_t)limit && (int)left >= bsmall && etot >= 2 * mE &&
             (int)left <= aTOPK && (int)left <= ctx) return (int)left;
+        if (prefix_rows && !visual && pos % prefix_rows == 0 && left >= (size_t)prefix_rows &&
+            etot >= 2 * mE && pos + prefix_rows <= std::min(ctx, aTOPK)) return prefix_rows;
         // Only fresh CLI reads with full 512-token chunks before this tail.
         if (exact_tail && !visual && limit == 512 && pos % 512 == 0 &&
             left >= 64 && left < 512 && (int)left >= bsmall && etot >= 2 * mE &&
@@ -5732,6 +5763,13 @@ int main(int argc, char **argv) {
         if (a == "--file-order") { e.file_order = true; continue; }
         if (a == "--split-refill") { e.split_refill = true; continue; }
         if (a == "--fixed-warmup") { fixed_warmup = true; continue; }
+        if (a == "--prefix-rows") {
+            if (++i >= argc || e.prefix_rows || (std::string(argv[i]) != "1024" && std::string(argv[i]) != "2048"))
+                die("--prefix-rows requires exactly one width, 1024 or 2048");
+            e.prefix_rows = atoi(argv[i]);
+            e.compact_scores = true;
+            continue;
+        }
         if (a == "--sparse-prefill") { sparse4 = true; continue; }
         if (a == "--prefill-side") { e.prefill_side = true; continue; }
         if (a == "--exact-tail") { e.exact_tail = true; continue; }
@@ -5857,6 +5895,9 @@ int main(int argc, char **argv) {
 #endif
     if (e.file_order && (row || !e.side_pick || !e.lock_experts || !e.map_experts))
         die("--file-order requires --side-pick and mapped experts");
+    if (e.prefix_rows && (!sparse4 || !e.mix_group || e.amix_from != 4096 || do_bench || bench_ch ||
+                          bench_li || bench_win || bench_fe || round_test || !dump.empty() || all_logits))
+        die("--prefix-rows requires --sparse-prefill --mix-group --amix-from 4096 without benchmarks or dumps");
     if (fixed_warmup && (!sparse4 || !e.graphs || !spec || e.spec_fixed != 1 || e.copy_min != 0 || no_screen))
         die("--fixed-warmup requires --sparse-prefill --spec --spec-fixed 1 --copy-min 0 with graphs and screening");
     if (e.mix_group && (!e.attn_list || e.win_rows || e.win_check))
@@ -5885,7 +5926,7 @@ int main(int argc, char **argv) {
     if ((e.file_order || e.split_refill) && (!e.card_layer(true) || !e.map_experts))
         die("requested GPU expert path unavailable");
     if (sparse4 && (!e.card_layer(false) || !e.mask_on() || e.round_capacity() < 4 ||
-                    e.batch_width_at(prompt.size(), 0) != 512 || e.visual))
+                    e.batch_width_at(prompt.size(), 0) != (e.prefix_rows ? e.prefix_rows : 512) || e.visual))
         die("requested sparse GPU path unavailable");
     if (spec) warm = true; if (e.mtp_on && !no_screen) e.scr_on = true; if (e.scr_on) e.screen_make(); if (warm) e.warm_graphs(fixed_warmup);
     if (fixed_warmup) fprintf(stderr, "m5: fixed warmup without adaptive calibration\n");

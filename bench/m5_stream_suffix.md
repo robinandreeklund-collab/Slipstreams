@@ -3373,3 +3373,15 @@ prefill 421.73 to 436.38 tok/s (+3.47%), faster 16/16. Mean cold TTFT
 won 14/16. Decode 152.42 vs 152.48 tok/s. Peak 28136 vs 28572 MiB.
 Use 2048 when a further 436 MiB is affordable, keep 1024 for tighter
 budgets pending actual compact measurements. No default changes.
+
+## 2026-12-26 18:25 CET - Opt-in grouped sparse CLI prefix
+Session 97615 passed 12 full-budget CUDA controls (4 prompts at each
+of 512, 1024 and 2048) plus nine invalid CLI cases. Outputs, ordered
+route hashes, misses and execution counts matched each independent
+reference. Source promoted byte-for-byte to engine/m5.cu. No changes
+to default width, server, or weights. Original pilot generators pinned
+to 5bcabfe and verified to regenerate five identical CUDA sources.
+For grouped --sparse-prefill --mix-group --amix-from 4096 with existing
+--batch-max 512 dependencies, optionally add --prefix-rows 1024 or
+--prefix-rows 2048. Only the first 2048 tokens use the new width.
+No 16 GiB claim. Full-budget controls peaked at 28584 MiB.
