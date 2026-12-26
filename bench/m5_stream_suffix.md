@@ -2960,3 +2960,11 @@ graphs. At the default fetch grid, 12 traced launches at 2052, 2054,
 2112, 2305, 2499 and 2560 tokens matched frozen outputs and ordered
 expert traces, including all four remainders. Each pair kept 15 graphs
 and identical miss counts. This validation is CLI only.
+
+### Smooth prompt retention replay, 26 Dec 2026
+
+Frozen 256-token CUDA traces at four lengths, with stock miss counts
+matching both CLI capacities. At 2262 slots the log112 rule reduced
+aggregate decode misses 92548 to 91195, and at 5974 slots 30423 to 29405.
+The scale comes from the current prompt only. Screening results selected
+on these traces require a real timing check including eviction overhead.
