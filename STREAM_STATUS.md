@@ -3537,3 +3537,9 @@ Same 3332 bytes per expert. Fold in FP32 before W2 in both calibration
 and development. Routed calibration errors 3222.757 to 3181.029 and
 19.592 to 17.372. Both controls passed. No confirm or full repack.
 Session 82605 PID 3084 holds stream-rankridgepanel-3084. Collect and run py -3.13 -B bench/report_m5_cuda_rankonepanel.py rankridge and commit. If no gain, stop rank-one tuning and investigate calibration coverage or bit allocation. Desktop 2584 MiB. Prefer payload16 then prefixe2e16 below 2100 or sparsefetchsmall below 2200.
+
+## 2026-12-26 19:19 CET - Reject regularized rank correction
+Session 82605 completed all 39 development controls. Routed references,
+inputs and active expert sets matched. First tokens 39/39, but only
+31/39 passed. Mean KL .0013332 and worst PPL +1.441%, both worse than
+moment. Stop rank-one tuning. No confirm use, no repack.

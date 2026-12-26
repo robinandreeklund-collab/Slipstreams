@@ -3416,3 +3416,9 @@ Session 98677 fit rankridge to combined W1/W2 errors on calwide only.
 Same 3332 bytes per expert. Fold in FP32 before W2 in both calibration
 and development. Routed calibration errors 3222.757 to 3181.029 and
 19.592 to 17.372. Both controls passed. No confirm or full repack.
+
+## 2026-12-26 19:19 CET - Reject regularized rank correction
+Session 82605 completed all 39 development controls. Routed references,
+inputs and active expert sets matched. First tokens 39/39, but only
+31/39 passed. Mean KL .0013332 and worst PPL +1.441%, both worse than
+moment. Stop rank-one tuning. No confirm use, no repack.
