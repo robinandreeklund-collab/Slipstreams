@@ -10,7 +10,7 @@ from check_m5_cuda_gain import wide_data
 from check_m5_cuda_layerpanel import LayerStore
 
 
-def run(early=False,moment=False):
+def run(early=False,moment=False,*,return_errors=False):
     trace = 'cal65' if early else 'calwide'
     layer = gpu.load("cuda_pack65" if early else "cuda_momentpack" if moment else "cuda_layerpack")
     store = LayerStore({"records":layer["experts"]})
@@ -36,6 +36,8 @@ def run(early=False,moment=False):
         control[ix,slot] = a*w[ix,slot,None]
         error[ix,slot] = (b-a)*w[ix,slot,None]
     energy = control.double().sum(1).square().sum(1).clamp_min(1e-20)
+    if return_errors:
+        return r,error.double(),energy
     impact = error.double().square().sum(2)/energy[:,None]
     if not torch.isfinite(impact).all():
         raise ValueError("invalid calibration")

@@ -3177,3 +3177,18 @@ Desktop 2626 MiB, no lock. Prioritize payload16 then gatehit16 below
 2100, sparsefetchsmall below 2200. Otherwise return to STREAM quality:
 review momentpanel and gain failures for an activation-aware outlier
 protection test on development only. No confirm or whole packing.
+
+## 2026-12-26 15:03 CET - robust calibration on layer 67
+GPU robustkeep performed 17 swaps at constant 132 exact experts and
+1392271466 bytes. Objective mean plus max per-prompt relative squared
+error across eight calwide cases, using within-token cross terms.
+Each accepted step matched direct residual recomputation. Both mean
+and worst calibration residual fell. All 39 development controls
+matched reference NLL, input and route counts. Mean KL .001324 to
+.001250, worst PPL +1.295% to +1.049%, but pass count 32 to 31 of 39.
+First tokens matched 39/39. Reject for promotion. No confirm use.
+Sessions 25503 and 32749 exited 0. No running tests. Desktop 2630 MiB.
+Next prioritize payload16 then gatehit16 <2100 or sparsefetchsmall
+<2200. Otherwise inspect actual W1 quantization error under moment
+fit, test low-cost per-channel correction before nonlinearity against
+independent calibration activations. Review existing gain work first.
