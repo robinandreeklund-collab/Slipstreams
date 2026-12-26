@@ -3226,3 +3226,17 @@ Next prioritize payload16 then gatehit16 <2100 or sparsefetchsmall
 <2200. Otherwise inspect actual W1 quantization error under moment
 fit, test low-cost per-channel correction before nonlinearity against
 independent calibration activations. Review existing gain work first.
+
+## 2026-12-26 15:11 CET - W1 preactivation corrections rejected
+Guarded CUDA pregain 47326 and preblock 97675 exited 0. Fit W1 gains
+on calwide using derivative of the softened squared ReLU. Second arm
+also required each 32-channel MXFP8 activation block to improve before
+applying it, with exact recomputation after selection. Both consumed
+1556480 bytes in addition to the moment candidate. Same routed-error
+controls as layergain. Calibration squared error 3222.757 to 3240.291
+and 3240.612, calchat 19.592 to 18.571 and 18.570. Both fail the
+two-control gate. No development run, confirm or full repack.
+No active jobs, desktop 2625 MiB. Prioritize payload16 then gatehit16
+below 2100, sparsefetchsmall below 2200. Otherwise inspect profiling
+of actual attention/output projection and non-expert work for decode
+opportunities beyond transfer optimization. Avoid more scalar gains.

@@ -45,7 +45,7 @@ def solve(model,z,mixed,target,regularization=.25):
     return torch.where(benefit>0,q,0)
 
 
-def run(regularization=.25):
+def run(regularization=.25,*,pre_solver=None):
     store = candidate(67)
     plan = gpu.load("reserve_plan")
     z,_,_ = wide_data(plan,include_headers=True)
@@ -61,9 +61,15 @@ def run(regularization=.25):
         store.hybrid = True
         mixed = store.expert(store.mixed_prefix,e)
         model = traces["calibration"][0]
-        q = solve(model,z,mixed,gpu.codec.forward(model,z,original),regularization)
+        if pre_solver is None:
+            q = solve(model,z,mixed,gpu.codec.forward(model,z,original),regularization)
+        else:
+            q = pre_solver(model,z,mixed[0],original[0],regularization)
         codes.append(q)
-        updated = (mixed[0],mixed[1]*(1+q.float()[None,:]/1024))
+        if pre_solver is None:
+            updated = (mixed[0],mixed[1]*(1+q.float()[None,:]/1024))
+        else:
+            updated = (mixed[0]*(1+q.float()[:,None]/1024),mixed[1])
         for key,(m,x,routes,weights) in traces.items():
             ix,slot = torch.where(routes==e)
             if not len(ix):
