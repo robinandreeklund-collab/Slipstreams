@@ -1,0 +1,83 @@
+{
+  "completed": 39,
+  "pending": [],
+  "positions": 4894,
+  "switched": 635,
+  "replaced": 674,
+  "top10_overlap": 0.9862280343277483,
+  "results": {
+    "only65": {
+      "positions": 4894,
+      "mean_kl": 0.0025914397739713593,
+      "pooled_ppl_pct": 0.11199497649920011,
+      "failed": [
+        "queue_chat",
+        "breadth_sv",
+        "breadth_fr",
+        "breadth_es",
+        "breadth_ar",
+        "transfer_en",
+        "transfer_de",
+        "transfer_fr",
+        "fare_sv",
+        "fare_de",
+        "fare_fr",
+        "fare_ja",
+        "dispatch_en",
+        "dispatch_ja"
+      ],
+      "next_changed": [],
+      "worst_ppl_pct": 2.984792597847177,
+      "switched_mean_kl": 0.007424323468678776,
+      "stable_mean_kl": 0.0018708759922997915
+    },
+    "only67": {
+      "positions": 4894,
+      "mean_kl": 0.0011542482441072354,
+      "pooled_ppl_pct": 0.02052981167547688,
+      "failed": [
+        "breadth_de",
+        "breadth_es",
+        "breadth_ar",
+        "transfer_en",
+        "transfer_sv",
+        "fare_fr",
+        "dispatch_en",
+        "dispatch_fr",
+        "dispatch_ar"
+      ],
+      "next_changed": [],
+      "worst_ppl_pct": 1.552495758585154,
+      "switched_mean_kl": 0.0008880206442968523,
+      "stable_mean_kl": 0.001193941722829845
+    },
+    "both": {
+      "positions": 4894,
+      "mean_kl": 0.0029990186026823897,
+      "pooled_ppl_pct": -0.03231901528293155,
+      "failed": [
+        "queue_chat",
+        "queue_plain",
+        "breadth_sv",
+        "breadth_fr",
+        "breadth_es",
+        "breadth_ar",
+        "transfer_en",
+        "transfer_de",
+        "transfer_fr",
+        "fare_sv",
+        "fare_de",
+        "fare_fr",
+        "fare_ja",
+        "dispatch_en",
+        "dispatch_es",
+        "dispatch_zh",
+        "dispatch_ja"
+      ],
+      "next_changed": [],
+      "worst_ppl_pct": 2.5363228617459312,
+      "switched_mean_kl": 0.0072247250967614595,
+      "stable_mean_kl": 0.0023689825323043173
+    }
+  }
+}

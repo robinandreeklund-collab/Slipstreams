@@ -3554,3 +3554,10 @@ At 65 repeated-token inclusive training loss rose from .000417 to
 .000437. Test only layer 65 allocation at unchanged aligned bytes,
 keeping 67 fixed to prior joint policy. No promotion or confirm use.
 Session 13031 PID 53472 holds stream-distinctpair-53472. First replay passed integrity. Collect and run py -3.13 -B bench/report_m5_cuda_pairpanel.py --distinct --save then compare --joint, commit. Prefer payload16 then prefixe2e16 below 2100 MiB or sparsefetchsmall below 2200. Desktop 2580 MiB.
+
+## 2026-12-26 19:29 CET - Reject deduplicated layer 65 ranking
+Session 13031 complete. All 39 matched cases audited against joint.
+Both-layer passes fell 27 to 22, mean KL .002929 to .002999, worst
+PPL +2.482 to +2.536%, changed routing positions 583 to 635 of 4894.
+Layer 67 alone stayed identical. Calibration error on unseen rows did
+not transfer to development quality. Retain the joint reference.

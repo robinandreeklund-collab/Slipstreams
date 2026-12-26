@@ -3432,3 +3432,10 @@ layer 65 from .000874 to .000796 (16/16 folds); on 67 only 9/16.
 At 65 repeated-token inclusive training loss rose from .000417 to
 .000437. Test only layer 65 allocation at unchanged aligned bytes,
 keeping 67 fixed to prior joint policy. No promotion or confirm use.
+
+## 2026-12-26 19:29 CET - Reject deduplicated layer 65 ranking
+Session 13031 complete. All 39 matched cases audited against joint.
+Both-layer passes fell 27 to 22, mean KL .002929 to .002999, worst
+PPL +2.482 to +2.536%, changed routing positions 583 to 635 of 4894.
+Layer 67 alone stayed identical. Calibration error on unseen rows did
+not transfer to development quality. Retain the joint reference.
