@@ -3426,3 +3426,9 @@ CLI runs on four prompts. 2x1024 vs 4x512 won 16/16 prefill, cold TTFT
 and total. Pooled prefill 365.72 to 422.44 tok/s (+15.5%), mean cold
 TTFT 16.204 to 15.327 s, median paired reduction 838 ms. Decode flat
 152.735 vs 152.740 tok/s. Peak 28088 vs 28510 MiB. No compact claim.
+
+## 2026-12-26 17:54 CET - Bounded scratch verified
+Session 34749 verified four 1024-row scratch controls, all 2916750
+ordered choices, output and fetch bytes unchanged vs 1024-row pilot.
+Peak fell by 369-401 MiB to 28137-28147 MiB. No timed speed claim.
+Session 59451 PID 13304 stream-singleprefix-13304 testing one 2048-row prefix with bounded scratch. First 2499 prompt matched output, 68.05 GB vs 151.154 original, peak 28583 MiB. Collect all four and ordered GPU checks before timing. Next compare 1024 vs 2048 bounded scratch with same uninstrumented binary and mirror timings if safe. Compact priorities unchanged.

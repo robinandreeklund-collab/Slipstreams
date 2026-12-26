@@ -39,4 +39,12 @@ change(anchor,anchor+"""
             return;
         }
 """)
-Path(".stream-lab/m5_widescratch.cu").write_text(pilot.src,encoding="utf-8")
+import sys
+single=sys.argv[1:]==["--single"]
+if single:
+    for old in ("e.bmax=1024;", "P >= 64 && P <= 1024;", "e.batch_width_at(prompt.size(), 0) != 1024",
+                "W!=1024", "exp_mode || P>1024"):
+        change(old,old.replace("1024","2048"))
+    change("limit==1024 && (pos==0 || pos==1024) && left>=1024","limit==2048 && pos==0 && left>=2048")
+    change("pos+1024<=ctx && pos+1024<=aTOPK) return 1024;", "pos+2048<=ctx && pos+2048<=aTOPK) return 2048;")
+Path(".stream-lab/m5_singleprefix.cu" if single else ".stream-lab/m5_widescratch.cu").write_text(pilot.src,encoding="utf-8")
