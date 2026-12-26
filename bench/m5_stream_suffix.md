@@ -3385,3 +3385,12 @@ For grouped --sparse-prefill --mix-group --amix-from 4096 with existing
 --batch-max 512 dependencies, optionally add --prefix-rows 1024 or
 --prefix-rows 2048. Only the first 2048 tokens use the new width.
 No 16 GiB claim. Full-budget controls peaked at 28584 MiB.
+
+## 2026-12-26 18:39 CET - Final grouped CLI result
+Session 3109 and report passed. Same binary, 5974 slots, 64-block
+split refill and grouped attention throughout. 512 to 2048 prefix:
+pooled prefill 365.84 to 436.19 tok/s (+19.23%), mean cold TTFT
+16.124 to 15.166 s, median paired 989 ms saved. Prefill, cold and
+total improved 16/16 matched pairs. Decode 153.04 to 152.50 tok/s
+(-0.35%), 3/16 decode wins. Overall peak 28034 vs 28498 MiB.
+This width change helps reading. The 16 GiB target remains open.
