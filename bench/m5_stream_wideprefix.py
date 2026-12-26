@@ -27,4 +27,5 @@ change(anchor,"""        if (!visual && limit==1024 && (pos==0 || pos==1024) && 
 if timing:
     change("    e.bmax=1024;",'    if (getenv("M5_WIDE_PREFIX")) e.bmax=1024;')
     change("e.batch_width_at(prompt.size(), 0) != 1024","e.batch_width_at(prompt.size(), 0) != e.bmax")
-Path(".stream-lab/m5_widetime.cu" if timing else ".stream-lab/m5_wideprefix.cu").write_text(src,encoding="utf-8")
+if __name__=="__main__":
+    Path(".stream-lab/m5_widetime.cu" if timing else ".stream-lab/m5_wideprefix.cu").write_text(src,encoding="utf-8")

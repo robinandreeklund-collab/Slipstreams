@@ -3406,3 +3406,16 @@ GB 151.154 to 99.525, 144.833 to 96.731, 127.717 to 73.809, 123.760 to
 72.362. Decode MiB/token 85.03/96.96/101.24/98.92, slightly higher.
 Peak 28548 MiB. No speed claim from traces. Keep compact guards.
 Session 17629 PID 58964 stream-widetime-58964 in progress. First two same-binary controls passed. Collect remaining controls then 32 mirrored timings. Resume -Mode widetime on 75 only if safe. Report py -3.13 -B bench/check_m5_cuda_widetime.py after completion. For compact budget prefer payload16 then groupcli16 below 2100 MiB. Consider scratch reuse before wide compact trial.
+
+## 2026-12-26 17:40 CET - Wide memory follow-up staged
+Session 17629 PID 58964 remains active under stream-widetime-58964.
+8/8 same-binary controls passed, 9/32 timing files so far. No duplicate
+GPU jobs. Collect before proceeding. After completion validate via
+py -3.13 -B bench/check_m5_cuda_widetime.py and commit timing files.
+Built isolated -Mode widescratch (nvcc success, GPU validation pending).
+Reuses main-stream memory between GDP, attention and dense, enables
+compact score stride, caps expert hidden tile at 128 after placement.
+Side scratch separate. Check matched ordered routes, byte counts and
+peak memory on full budget before considering 2048 or compact. If
+desktop <2100 MiB prioritize payload16 then groupcli16, below 2200
+sparsefetchsmall. All existing memory guards unchanged.

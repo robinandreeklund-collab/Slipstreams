@@ -134,7 +134,7 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     forks=re.findall(r"wide text forks (\d+)",s)
     sites=re.findall(r"split refill sites (\d+)",s)
     if overlap:
-        if forks!=(["56"] if wideprefix or exe.name=="m5_wideprefix.exe" else ["112"]) or len(sites)!=1 or int(sites[0])<28:
+        if forks!=(["56"] if wideprefix or exe.name in ("m5_wideprefix.exe","m5_widescratch.exe") else ["112"]) or len(sites)!=1 or int(sites[0])<28:
             raise ValueError(f"missing overlap {log} {forks} {sites}")
     elif forks or sites:
         raise ValueError(f"unexpected overlap {log}")

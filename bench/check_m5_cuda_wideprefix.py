@@ -9,15 +9,15 @@ import time
 from check_m5_cuda_groupcli import PANEL,EDGE,controls,load
 from check_m5_cuda_sparseprobe import capture,DIR,LAB
 
-def run(owner):
-    exe=LAB/"m5_wideprefix.exe"
+def run(owner,series="wideprefix"):
+    exe=LAB/f"m5_{series}.exe"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     pairs=[]
     for item in PANEL+EDGE:
         n=item["length"]
         ref=controls(item,"full")[1]
         stock=load(f"groupbytesfull_{n}")
-        path=Path(f"bench/m5_stream_cuda_wideprefix_{n}.json")
+        path=Path(f"bench/m5_stream_cuda_{series}_{n}.json")
         if path.exists():
             row=json.loads(path.read_bytes())
         else:
@@ -36,6 +36,13 @@ def run(owner):
                 "eos","sparse_groups","grouped","amix","blocks"))):
             raise ValueError((n,row["log"],phases,{k:(ref[k],row[k]) for k in ref if k in row and ref[k]!=row[k]}))
         row.update(prompt_bytes=prompt-warm,decode_bytes=end-first)
+        if series=="widescratch":
+            wide=load(f"wideprefix_{n}")
+            marker=re.findall(r"m5: scratch pilot 1024 (\d+) 128",(DIR/row["log"]).read_text(errors="replace"))
+            if (len(marker)!=1 or int(marker[0])!=1024*4*(2*16896+3*1536+24+72+24*516)
+                    or any(row[k]!=wide[k] for k in ("digest","misses","prompt_bytes","decode_bytes","split_sites"))):
+                raise ValueError((n,marker,row["log"]))
+            print(n,"observed peak difference MiB",row["peak_mib"]-wide["peak_mib"],flush=True)
         print(n,"GB",round((sum(base["prompt"])-warm)/1e9,3),round((prompt-warm)/1e9,3),
               "decode MiB/token",round((end-first)/255/2**20,2),row["peak_mib"],row["prefill_s"],flush=True)
         if not path.exists():
