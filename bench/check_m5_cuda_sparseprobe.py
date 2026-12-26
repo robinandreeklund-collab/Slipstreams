@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None):
     if depth is not None and (depth not in (1,3) or cap!=256 or not cli or not overlap):
         raise ValueError('invalid depth probe')
     if balanced and not compact:
@@ -71,9 +71,15 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
         if blocks not in (64,128):
             raise ValueError("invalid fetch grid")
         env["M5_FORK_FETCH_BLOCKS"]=str(blocks)
+    if split_grid is not None:
+        if split_grid not in (32,64) or blocks!=64 or not overlap or not cli:
+            raise ValueError("invalid split-only grid")
+        env["M5_SPLIT_GRID"]=str(split_grid)
     samples=[]
     peak,out,rc=guarded_cli(cmd,env,log,owner,mode,limit,telemetry=samples,commit_gib=72 if compact else 90)
     s=log.read_text(errors="replace")
+    if split_grid is not None and s.splitlines().count(f"m5: split grid {split_grid} base 64")!=1:
+        raise ValueError("unconfirmed split grid")
     forks=re.findall(r"wide text forks (\d+)",s)
     sites=re.findall(r"split refill sites (\d+)",s)
     if overlap:
@@ -105,6 +111,8 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
              misses=int(counts[0][1]),prefill_s=float(prefill),cold_s=float(cold),decode_s=float(decode))
     if blocks is not None:
         row["blocks"]=blocks
+    if split_grid is not None:
+        row["split_grid"]=split_grid
     if cap==256:
         tokens=list(map(int,emitted[0].split(b",")))
         if 2 in tokens[:-1] or (len(tokens)<cap and tokens[-1]!=2):

@@ -2892,3 +2892,11 @@ W2 wait also rose 0.551 to 0.817 and 0.636 to 0.913 ms. W1 transfer
 changed by at most 0.010 ms in the rounded means. This suggests less
 contention for concurrent work, with more visible waiting. Do not sum
 overlapping intervals or infer PCIe throughput from the stage counters.
+
+### Split-only 32 vs 64, full cache, 26 Dec 2026
+
+The diagnostic build fixed whole-expert launches at 64. Switching both
+halves from 64 to 32 blocks improved decode in 7/8 pairs (144.31 to
+146.34 and 135.53 to 136.53 tok/s). Cold first token won only 2/8 and
+total duration won 3/8, median total +0.03% and +0.37%. No promotion.
+Four matching traced controls, 16 untraced launches. Production unchanged.
