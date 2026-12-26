@@ -3365,3 +3365,11 @@ Prompt fetch GB 68.050/68.448/41.071/41.258 vs two-pass bounded
 99.525/96.731/73.809/72.362. Peak 28583 vs 28147 MiB. Decode MiB
 per subsequent token 85.01/96.94/102.29/99.65, including a small
 increase on edge prompts. Fetch payload only. No timing inference.
+
+## 2026-12-26 18:18 CET - Bounded 2048 vs 1024 timing
+Session 20154 complete. Report validated 32 same-binary timings. Pooled
+prefill 421.73 to 436.38 tok/s (+3.47%), faster 16/16. Mean cold TTFT
+15.356 to 15.231 s, median paired reduction 163.5 ms. Cold and total
+won 14/16. Decode 152.42 vs 152.48 tok/s. Peak 28136 vs 28572 MiB.
+Use 2048 when a further 436 MiB is affordable, keep 1024 for tighter
+budgets pending actual compact measurements. No default changes.

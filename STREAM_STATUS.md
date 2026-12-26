@@ -3455,3 +3455,11 @@ consider promotion after controls and timing review. If promoting,
 preserve older pilot builders against their original source revision.
 Prioritize payload16 then groupcli16 below 2100 MiB and sparsefetchsmall
 below 2200. No compact wide CLI enabled.
+
+## 2026-12-26 18:18 CET - Bounded 2048 vs 1024 timing
+Session 20154 complete. Report validated 32 same-binary timings. Pooled
+prefill 421.73 to 436.38 tok/s (+3.47%), faster 16/16. Mean cold TTFT
+15.356 to 15.231 s, median paired reduction 163.5 ms. Cold and total
+won 14/16. Decode 152.42 vs 152.48 tok/s. Peak 28136 vs 28572 MiB.
+Use 2048 when a further 436 MiB is affordable, keep 1024 for tighter
+budgets pending actual compact measurements. No default changes.
