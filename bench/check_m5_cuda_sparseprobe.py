@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None,sidefour=None,draft_log=False,amix=None):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None,sidefour=None,draft_log=False,amix=None,grouped=False):
     if depth is not None and (depth not in (1,3) or cap!=256 or not cli or not overlap):
         raise ValueError('invalid depth probe')
     if balanced and not compact:
@@ -61,6 +61,10 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
         if amix not in (4096,8192) or not cli or blocks!=64:
             raise ValueError("invalid amix profile")
         cmd+=["--amix-from",str(amix)]
+    if grouped:
+        if amix!=4096:
+            raise ValueError("group profile requires 4096")
+        cmd+=["--mix-group"]
     if draft_log:
         if not trace or depth not in (None,1):
             raise ValueError("fixed one draft traces only")
@@ -150,6 +154,8 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
              misses=int(counts[0][1]),prefill_s=float(prefill),cold_s=float(cold),decode_s=float(decode))
     if amix is not None:
         row["amix"]=amix
+    if grouped:
+        row["grouped"]=True
     if blocks is not None:
         row["blocks"]=blocks
     if smooth is not None:

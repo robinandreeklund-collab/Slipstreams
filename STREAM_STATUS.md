@@ -3283,3 +3283,17 @@ output hashes, routes, misses, rounds. Diagnostic only, still need
 direct comparison against early list, compact results and broader
 numerical checks before rollout. No default changes.
 Session 44783 PID 54896 stream-mixdirect-54896 active. Same 4096 threshold, two new inputs 2052/2054, reversed order. Collect, resume via guarded -Mode mixdirect if 75, check py -3.13 -B bench/check_m5_cuda_mixdirect.py. Commit harness and new controls/timings on success. Next add opt-in grouped flag with parity checks on actual mix values and compact guard when eligible.
+
+## 2026-12-26 16:05 CET - opt-in grouped attention and parity
+Use --mix-group --amix-from 4096 on the M5 CLI for the tested bucket.
+Defaults unchanged. Requires HD 256, TOPK 2048 and batched attention
+lists. The threshold still controls when grouping is eligible.
+Session 44783 exited 0. On additional prompts 2052 and 2054, direct
+4096 list vs grouped ABBA reversal improved decode 147.53 to 157.72
+and 139.80 to 149.25 tok/s. All eight decode and 7/8 total wins.
+Prefill and cold 4/8 each. Full budget, diagnostic binaries only.
+First audit reset counters after prefill and was rejected. Moved reset
+before prefill. Session 65753 passed full GPU comparison of 31719424
+prompt values and 40304640 verifier values, zero bit mismatches. Output
+and ordered routes matched on all four prompts. No server changes.
+No active jobs. Next build uninstrumented engine/m5.cu in a fresh .stream-lab binary, test CLI flag conflicts and same-binary grouped vs stock, adding grouped forwarding to sparsect. Prioritize payload16 then gatehit16 below 2100 and sparsefetchsmall below 2200. Do not overwrite any historical binaries.

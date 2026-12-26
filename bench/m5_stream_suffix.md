@@ -3246,3 +3246,16 @@ tok/s (+8.75% and +8.74%), 8/8 wins. Prefill 351.32 to 356.05 and
 output hashes, routes, misses, rounds. Diagnostic only, still need
 direct comparison against early list, compact results and broader
 numerical checks before rollout. No default changes.
+
+## 2026-12-26 16:05 CET - opt-in grouped attention and parity
+Use --mix-group --amix-from 4096 on the M5 CLI for the tested bucket.
+Defaults unchanged. Requires HD 256, TOPK 2048 and batched attention
+lists. The threshold still controls when grouping is eligible.
+Session 44783 exited 0. On additional prompts 2052 and 2054, direct
+4096 list vs grouped ABBA reversal improved decode 147.53 to 157.72
+and 139.80 to 149.25 tok/s. All eight decode and 7/8 total wins.
+Prefill and cold 4/8 each. Full budget, diagnostic binaries only.
+First audit reset counters after prefill and was rejected. Moved reset
+before prefill. Session 65753 passed full GPU comparison of 31719424
+prompt values and 40304640 verifier values, zero bit mismatches. Output
+and ordered routes matched on all four prompts. No server changes.

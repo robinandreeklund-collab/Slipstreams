@@ -5744,6 +5744,13 @@ int main(int argc, char **argv) {
         if (a == "--pick-two") { e.pick_two_on = true; continue; }
         if (a == "--mtp-sparse") { e.mtp_sparse = true; continue; }   // off: the same text, but with the rule on 12K took 3.09 s for 2.96 (s65)
         if (a == "--no-mtp-sparse") { e.mtp_sparse = false; continue; }
+        if (a == "--mix-group") {
+#if M5_HD == 256 && M5_TOPK == 2048
+            e.mix_group = true; continue;  // same --amix-from threshold as the ordinary list path
+#else
+            die("--mix-group requires M5_HD=256 and M5_TOPK=2048");
+#endif
+        }
         if (a == "--attn-list") { e.attn_list = true; continue; }    // the default (s66: 0 of 78,496 layers differ, 32K 16.65 -> 12.91 ms a round)
         if (a == "--no-attn-list") { e.attn_list = false; continue; }    // the trunk's token past 2,048: the chosen keys only, the same bits
         if (a == "--attn-check") { e.attn_check = true; continue; }  // both, compared layer by layer (with --no-graphs)
@@ -5852,6 +5859,8 @@ int main(int argc, char **argv) {
         die("--file-order requires --side-pick and mapped experts");
     if (fixed_warmup && (!sparse4 || !e.graphs || !spec || e.spec_fixed != 1 || e.copy_min != 0 || no_screen))
         die("--fixed-warmup requires --sparse-prefill --spec --spec-fixed 1 --copy-min 0 with graphs and screening");
+    if (e.mix_group && (!e.attn_list || e.win_rows || e.win_check))
+        die("--mix-group requires batched list attention");
     if (e.split_refill && (!e.prefill_side || e.spec_fixed != 1 || e.copy_min != 0 || e.time_forks))
         die("--split-refill requires --prefill-side --spec-fixed 1 --copy-min 0 without fork profiling");
     if (sparse4 && (!e.split_refill || !e.file_read || !e.mtp_on || !e.card_mask || e.win_rows ||
