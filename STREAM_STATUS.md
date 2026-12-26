@@ -3166,3 +3166,17 @@ one-row vs two-row cost comparison with matched output and per-round
 confidence before tuning a causal gate. Preserve graph state and greedy
 verification. Prioritize payload16 then hitpilot16 <2100 MiB and
 sparsefetchsmall <2200. No GPU job outstanding.
+
+## 2026-12-26 14:32 CET - confidence gate timing active
+Guarded session 10285 PID 59532 holds stream-gate50-59532. No duplicate.
+Isolated m5_gate50 narrows verification to anchor after paying for a
+draft below 0.50 confidence. Full-budget controls matched all four
+256-token outputs. Rounds increased 153->160,159->166,146->152,157->166
+while misses fell by 71/407/228/350 respectively. Timing ABBA BAAB
+on 2499 and 2560 in progress, 2/16 saved. No speed claim.
+Collect session, on guard 75 resume & bench/run_m5_cuda_unpack.ps1
+-Mode gate50 when eligible. At completion run py -3.13 -B
+bench/check_m5_cuda_gate50.py and commit timings. Next replay actual
+gate50 route traces at 2262 with paired stock on CUDA, checking full
+miss parity and position continuity in gate_log. Prioritize payload16
+and hitpilot16 when desktop <2100 MiB, sparsefetchsmall <2200.
