@@ -3130,3 +3130,19 @@ Do not promote. Next prioritize actual payload16 then hitpilot16 <2100
 or sparsefetchsmall <2200. Desktop 2631 MiB. No active run. If blocked,
 focus on a separate lever: profile speculative draft acceptance by
 round and rejected work on existing 256-token traces before new sweeps.
+
+## 2026-12-26 14:22 CET - MTP acceptance and rejected work
+Four stock CUDA --spec-log controls matched both budgets for ordered
+routes and generated outputs. GPU position and miss checks passed.
+Of 615 depth-one drafts, 406 stood (66.0%). Among 141 with logged
+confidence below .50, 37 stood. Below .30, 5 of 31 stood. Confidence
+is rounded to two decimals. Offline replay omitting only second rows
+of rejected drafts reduces compact misses by 11367 of 92548 (12.28%).
+This uses hindsight. It freezes all later routes and all MTP calls.
+Dropping all rows below .50 would also lose 37 useful drafts and
+require new rounds. No speed claim. Do not time traced launches.
+Next inspect historical depth-zero and brake paths. Build a controlled
+one-row vs two-row cost comparison with matched output and per-round
+confidence before tuning a causal gate. Preserve graph state and greedy
+verification. Prioritize payload16 then hitpilot16 <2100 MiB and
+sparsefetchsmall <2200. No GPU job outstanding.

@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None,sidefour=None):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None,sidefour=None,draft_log=False):
     if depth is not None and (depth not in (1,3) or cap!=256 or not cli or not overlap):
         raise ValueError('invalid depth probe')
     if balanced and not compact:
@@ -57,6 +57,10 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
          "--batch-max","512","--file-read"]
     if overlap:
         cmd+=["--exact-tail","--prefill-side","--split-refill"]
+    if draft_log:
+        if not trace or depth not in (None,1):
+            raise ValueError("fixed one draft traces only")
+        cmd+=["--spec-log"]
     if trace:
         cmd+=["--route-record",str(route)]
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}

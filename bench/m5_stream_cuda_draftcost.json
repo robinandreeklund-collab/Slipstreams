@@ -1,0 +1,158 @@
+{
+  "device": "NVIDIA GeForce RTX 5090",
+  "slots": [
+    2262,
+    5974
+  ],
+  "offline_only": true,
+  "cases": {
+    "2499": {
+      "digest": "c0c4bdfedaa40370558227b86e27e146bee05a5ab56acfb73e9fa47fd1898ded",
+      "rounds": 153,
+      "accepted": 103,
+      "after_reject": [
+        50,
+        34
+      ],
+      "after_accept": [
+        102,
+        68
+      ],
+      "rejected_only": {
+        "rounds": 50,
+        "accepted": 0,
+        "net_misses_saved": [
+          1755,
+          363
+        ]
+      },
+      "below_30": {
+        "rounds": 4,
+        "accepted": 1,
+        "net_misses_saved": [
+          134,
+          51
+        ]
+      },
+      "below_50": {
+        "rounds": 30,
+        "accepted": 11,
+        "net_misses_saved": [
+          1182,
+          273
+        ]
+      }
+    },
+    "2560": {
+      "digest": "a0c315df560a13d1ad55bb2730e6aef017d950bc4239878c9c791107bc4ed783",
+      "rounds": 159,
+      "accepted": 96,
+      "after_reject": [
+        63,
+        35
+      ],
+      "after_accept": [
+        95,
+        60
+      ],
+      "rejected_only": {
+        "rounds": 63,
+        "accepted": 0,
+        "net_misses_saved": [
+          3538,
+          752
+        ]
+      },
+      "below_30": {
+        "rounds": 12,
+        "accepted": 2,
+        "net_misses_saved": [
+          550,
+          106
+        ]
+      },
+      "below_50": {
+        "rounds": 42,
+        "accepted": 8,
+        "net_misses_saved": [
+          2279,
+          464
+        ]
+      }
+    },
+    "2052": {
+      "digest": "4c8780ee2bc5ad15f6af203038d25adc4b0c7d660ac05e3d9c341b061fa0fa25",
+      "rounds": 146,
+      "accepted": 109,
+      "after_reject": [
+        36,
+        25
+      ],
+      "after_accept": [
+        109,
+        83
+      ],
+      "rejected_only": {
+        "rounds": 37,
+        "accepted": 0,
+        "net_misses_saved": [
+          2342,
+          598
+        ]
+      },
+      "below_30": {
+        "rounds": 8,
+        "accepted": 1,
+        "net_misses_saved": [
+          478,
+          93
+        ]
+      },
+      "below_50": {
+        "rounds": 31,
+        "accepted": 7,
+        "net_misses_saved": [
+          1871,
+          427
+        ]
+      }
+    },
+    "2054": {
+      "digest": "32d7ef81e27b6f7f10518b270dade01593e0a55a616e00d9545efee9421e80de",
+      "rounds": 157,
+      "accepted": 98,
+      "after_reject": [
+        59,
+        35
+      ],
+      "after_accept": [
+        97,
+        62
+      ],
+      "rejected_only": {
+        "rounds": 59,
+        "accepted": 0,
+        "net_misses_saved": [
+          3732,
+          635
+        ]
+      },
+      "below_30": {
+        "rounds": 7,
+        "accepted": 1,
+        "net_misses_saved": [
+          526,
+          117
+        ]
+      },
+      "below_50": {
+        "rounds": 38,
+        "accepted": 11,
+        "net_misses_saved": [
+          2881,
+          593
+        ]
+      }
+    }
+  }
+}
