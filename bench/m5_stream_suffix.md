@@ -3304,3 +3304,18 @@ budget improved grouped decode 157.63 to 158.19 and 148.39 to 149.12,
 normalized query projection with separate scratch for quantization,
 leaving four-row IW untouched. Four controls matched 6297600 actual
 key and query output values bitwise plus ordered routes and answers.
+
+## 2026-12-26 17:02 CET - IQ decision and GDP attribution
+IQ and IK co-launch passed 16 timings. Decode improved 157.72 to
+158.43 and 148.06 to 149.14 tok/s over grouped baseline. 8/8 decode
+wins but total only 5/8. Keep diagnostic pending broader evidence.
+Four grouped GPU profiles (gdptick) matched stock outputs, choices
+and misses. Exactly 20 routed and 12 other GDP blocks per round.
+Combined six input projections cost 1.506-1.517 ms per round vs
+0.411-0.415 recurrent update, 0.375-0.379 output projection. Timing
+overhead included. All four prior/current stage reports passed.
+Sessions 7224 and 91333 complete, no locks. Desktop 2626 MiB.
+Next inspect actual weight types in GDP projection bundle and prior
+unroll experiments. Test specialized P=2 paths only on supported
+shapes, with bitwise comparison and same grouped baseline. Prefer
+payload16 then groupcli16 below 2100 MiB, sparsefetchsmall below 2200.

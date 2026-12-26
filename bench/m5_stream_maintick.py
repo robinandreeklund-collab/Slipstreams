@@ -30,7 +30,19 @@ def tick(x):
 import sys
 index_profile=sys.argv[1:]==["index"]
 attention=index_profile or sys.argv[1:]==["attention"]
-if attention:
+gdp_profile=sys.argv[1:]==["gdp"]
+if gdp_profile:
+    start=src.index("    void gdp_b(")
+    stop=src.index("    void attention_b(",start)
+    body=src[start:stop]
+    body=body.replace("        { MulSetB m(P);", "        "+tick("-1")+"\n        { MulSetB m(P);",1)
+    for i,anchor in enumerate(("tk(T_GDPIN);","snapping ? B.Hsnap : nullptr);",
+            "B.dtb, gpre);","go, oscale, bf, P, snapping ? B.Ssnap : nullptr);","B.onorm, gy, bf);","mulb(B.wo, gy, u, true, P);")):
+        if body.count(anchor)!=1:
+            raise ValueError(anchor)
+        body=body.replace(anchor,anchor+"\n        "+tick(f"{i}+(B.ffn==2?0:6)"))
+    src=src[:start]+body+src[stop:]
+elif attention:
     start=src.index("    void attention_bb(")
     stop=src.index("    void experts_b(",start)
     body=src[start:stop]
@@ -96,8 +108,10 @@ change(anchor,r'''    CK(cudaDeviceSynchronize());
     for (int i=0;i<11;++i)
         fprintf(stderr,"m5: maintick %d %llu %llu %llu\n",i,mt_host[i][0],mt_host[i][1],mt_host[i][2]);
 '''+anchor)
-if attention:
+if attention or gdp_profile:
     change("for (int i=0;i<11;++i)\n        fprintf(stderr,\"m5: maintick", "for (int i=0;i<12;++i)\n        fprintf(stderr,\"m5: attick")
 if index_profile:
     change("m5: attick %d","m5: idxtick %d")
-Path(".stream-lab/m5_idxtick.cu" if index_profile else ".stream-lab/m5_attick.cu" if attention else ".stream-lab/m5_maintick.cu").write_text(src,encoding="utf-8")
+if gdp_profile:
+    change("m5: attick %d","m5: gdptick %d")
+Path(".stream-lab/m5_gdptick.cu" if gdp_profile else ".stream-lab/m5_idxtick.cu" if index_profile else ".stream-lab/m5_attick.cu" if attention else ".stream-lab/m5_maintick.cu").write_text(src,encoding="utf-8")

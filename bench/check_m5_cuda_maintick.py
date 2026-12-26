@@ -13,7 +13,8 @@ FIELDS="setup_routed setup_other attn_routed gdp_routed attn_other gdp_other mix
 
 def profile(item,i,owner,attention=False):
     index=attention=="index"
-    series="idxtick" if index else "attick" if attention else "maintick"
+    gdp=attention=="gdp"
+    series="gdptick" if gdp else "idxtick" if index else "attick" if attention else "maintick"
     exe=Path(f".stream-lab/m5_{series}.exe")
     n=item["length"]
     ref=load(f"sparsefetchfull_{n}")
@@ -25,7 +26,7 @@ def profile(item,i,owner,attention=False):
     else:
         from check_m5_cuda_sparseprobe import capture,DIR
         row=capture(owner,item,4,False,exe=exe,overlap=True,cli=True,cap=256,blocks=64,
-                    grouped=index,amix=4096 if index else None)
+                    grouped=index or gdp,amix=4096 if index or gdp else None)
         row["binary"]=binary
     text=(Path(".stream-lab/mtptraces")/row["log"]).read_text(errors="replace")
     matches=re.findall(rf"m5: {series} (\d+) (\d+) (\d+) (\d+)",text)
@@ -34,7 +35,12 @@ def profile(item,i,owner,attention=False):
             "verified_words","slots","split_sites","wide_forks","blocks","sparse_groups")):
         raise ValueError("unmatched control")
     fields=ATT_FIELDS if attention else FIELDS
-    if index:
+    if gdp:
+        fields=[f"{branch}_{stage}" for branch in ("routed","other")
+                for stage in ("in","conv","pre","rec","gate","out")]
+        if not row["grouped"] or row["amix"]!=4096:
+            raise ValueError("GDP profile drift")
+    elif index:
         fields=ATT_FIELDS[:8]+["index_key","index_query","index_weight_quant","out"]
         if not row["grouped"] or row["amix"]!=4096:
             raise ValueError("group profile drift")
@@ -44,7 +50,10 @@ def profile(item,i,owner,attention=False):
             raise ValueError((key,matches))
         ticks[key]=[int(count)//row["rounds"],int(ns)]
     c=[v[0] for v in ticks.values()]
-    if index:
+    if gdp:
+        if c!=[20]*6+[12]*6:
+            raise ValueError(c)
+    elif index:
         if c!=[8]*12:
             raise ValueError(c)
     elif attention:
