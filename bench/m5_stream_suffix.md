@@ -3357,3 +3357,11 @@ TTFT 16.204 to 15.327 s, median paired reduction 838 ms. Decode flat
 Session 34749 verified four 1024-row scratch controls, all 2916750
 ordered choices, output and fetch bytes unchanged vs 1024-row pilot.
 Peak fell by 369-401 MiB to 28137-28147 MiB. No timed speed claim.
+
+## 2026-12-26 18:00 CET - Single 2048-row prefix traffic
+Session 59451 complete. Four 5974-slot grouped GPU captures matched
+all four output digests and 2916750 ordered per-layer expert choices.
+Prompt fetch GB 68.050/68.448/41.071/41.258 vs two-pass bounded
+99.525/96.731/73.809/72.362. Peak 28583 vs 28147 MiB. Decode MiB
+per subsequent token 85.01/96.94/102.29/99.65, including a small
+increase on edge prompts. Fetch payload only. No timing inference.

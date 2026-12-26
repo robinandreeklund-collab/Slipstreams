@@ -73,7 +73,7 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
         cmd+=["--route-record",str(route)]
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     if wideprefix:
-        if exe.name!="m5_widetime.exe" or not cli or not grouped or compact:
+        if exe.name not in ("m5_widetime.exe","m5_singletime.exe") or not cli or not grouped or compact:
             raise ValueError("unexpected wide prefix profile")
         env["M5_WIDE_PREFIX"]="1"
     if trace and exe.name == 'm5_gdpair.exe':
@@ -135,6 +135,8 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     sites=re.findall(r"split refill sites (\d+)",s)
     if overlap:
         expected_forks=56 if wideprefix or exe.name in ("m5_wideprefix.exe","m5_widescratch.exe") else 112
+        if exe.name=='m5_singletime.exe':
+            expected_forks=28 if wideprefix else 56
         if exe.name=="m5_singleprefix.exe":
             expected_forks=28
         if forks!=[str(expected_forks)] or len(sites)!=1 or int(sites[0])<28:

@@ -6,16 +6,19 @@ import json
 from pathlib import Path
 from check_m5_cuda_groupcli import PANEL,EDGE,controls,load,report
 
-exe=Path(".stream-lab/m5_widetime.exe")
+from functools import partial
 
-def arms(item,owner=None):
+def arms(item,owner=None,series="widetime"):
+    exe=Path(f".stream-lab/m5_{series}.exe")
     n=item["length"]
     stock=controls(item,"full")[1]
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     rows=[]
     for wide in (False,True):
         ref=load(f"wideprefix_{n}") if wide else stock
-        tag=f"widetimecheck_{n}_{int(wide)}"
+        if series=="singletime":
+            ref=load(f"singleprefix_{n}" if wide else f"widescratch_{n}")
+        tag=f"{series}check_{n}_{int(wide)}"
         path=Path(f"bench/m5_stream_cuda_{tag}.json")
         if path.exists() or not owner:
             row=load(tag)
@@ -38,16 +41,21 @@ def arms(item,owner=None):
         rows.append(dict(row,overlap=True,wideprefix=wide))
     return rows
 
-def trials():
+def trials(series="widetime"):
     for item in PANEL+EDGE:
-        refs=arms(item)
+        refs=arms(item,series=series)
         for k,idx in enumerate((0,1,1,0,1,0,0,1)):
-            yield f"widetime_{item['length']}_{k}",item,k,4,refs[idx]
+            yield f"{series}_{item['length']}_{k}",item,k,4,refs[idx]
 
-if __name__=="__main__":
+def main(series="widetime"):
+    exe=Path(f".stream-lab/m5_{series}.exe")
+    schedule=partial(trials,series)
     if len(sys.argv)>1:
         from check_m5_cuda_sparsect import run
         for item in PANEL+EDGE:
-            arms(item,sys.argv[1])
-        run(sys.argv[1],exe=exe,schedule=trials)
-    report(trials,"wide_forks",(112,56))
+            arms(item,sys.argv[1],series)
+        run(sys.argv[1],exe=exe,schedule=schedule)
+    report(schedule,"wide_forks",(56,28) if series=="singletime" else (112,56))
+
+if __name__=="__main__":
+    main()

@@ -3432,3 +3432,12 @@ Session 34749 verified four 1024-row scratch controls, all 2916750
 ordered choices, output and fetch bytes unchanged vs 1024-row pilot.
 Peak fell by 369-401 MiB to 28137-28147 MiB. No timed speed claim.
 Session 59451 PID 13304 stream-singleprefix-13304 testing one 2048-row prefix with bounded scratch. First 2499 prompt matched output, 68.05 GB vs 151.154 original, peak 28583 MiB. Collect all four and ordered GPU checks before timing. Next compare 1024 vs 2048 bounded scratch with same uninstrumented binary and mirror timings if safe. Compact priorities unchanged.
+
+## 2026-12-26 18:00 CET - Single 2048-row prefix traffic
+Session 59451 complete. Four 5974-slot grouped GPU captures matched
+all four output digests and 2916750 ordered per-layer expert choices.
+Prompt fetch GB 68.050/68.448/41.071/41.258 vs two-pass bounded
+99.525/96.731/73.809/72.362. Peak 28583 vs 28147 MiB. Decode MiB
+per subsequent token 85.01/96.94/102.29/99.65, including a small
+increase on edge prompts. Fetch payload only. No timing inference.
+Session 20154 PID 54232 holds stream-singletime-54232. Same binary 1024 vs 2048 bounded scratch, first two controls passed. Collect remaining controls and 32 timings, resume -Mode singletime if eligible after 75. After completion run py -3.13 -B bench/check_m5_cuda_singletime.py and commit. Prior widetime report passes after refactor. Desktop 2669 MiB. Compact priorities and thresholds unchanged.

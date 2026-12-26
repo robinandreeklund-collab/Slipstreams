@@ -47,4 +47,16 @@ if single:
         change(old,old.replace("1024","2048"))
     change("limit==1024 && (pos==0 || pos==1024) && left>=1024","limit==2048 && pos==0 && left>=2048")
     change("pos+1024<=ctx && pos+1024<=aTOPK) return 1024;", "pos+2048<=ctx && pos+2048<=aTOPK) return 2048;")
-Path(".stream-lab/m5_singleprefix.cu" if single else ".stream-lab/m5_widescratch.cu").write_text(pilot.src,encoding="utf-8")
+if pilot.timing:
+    change('if (getenv("M5_WIDE_PREFIX")) e.bmax=1024;', 'e.bmax=getenv("M5_WIDE_PREFIX") ? 2048 : 1024;')
+    change("P >= 64 && P <= 1024;", "P >= 64 && P <= 2048;")
+    change("W!=1024","(W!=1024 && W!=2048)")
+    change("exp_mode || P>1024","exp_mode || P>2048")
+    anchor="        if (!visual && limit==1024"
+    change(anchor,"""        if (!visual && limit==2048 && pos==0 && left>=2048 &&
+            etot>=2*mE && 2048<=ctx && 2048<=aTOPK) return 2048;
+"""+anchor)
+    line=next(v for v in pilot.src.splitlines() if "m5: scratch pilot" in v)
+    change(line,"")
+name="singletime" if pilot.timing else "singleprefix" if single else "widescratch"
+Path(f".stream-lab/m5_{name}.cu").write_text(pilot.src,encoding="utf-8")
