@@ -3336,3 +3336,12 @@ sparsefetchsmall <2200. Otherwise inspect B.ik and B.iq projection
 kernels for low occupancy at P=2. Check exact accumulation and BF16
 rounding, beware four-row B.iw overrun noted in attention_bb. Plan
 a small parity-checked generated CLI fork. No changes to defaults.
+
+## 2026-12-26 16:42 CET - join index key into QKV
+Diagnostic fork uses the existing batched linear kernel and one more
+matrix in its descriptor at P=2 verifier only. Each index-key product
+has only 128 rows (16 blocks) alone. Same x input, no change to IQ,
+IW, softmax or rounding. Four controls matched every one of 1259520
+pre-normalization key values bitwise against a separate CUDA launch,
+plus ordered expert routes and output hashes. Shadow disabled in timings.
+Session 85747 PID 46204 holds stream-ikjoin-46204. 2/16 timings saved. Collect, resume guarded -Mode ikjoin on 75 if eligible. After completion run py -3.13 -B bench/check_m5_cuda_ikjoin.py and commit timing results. Next consider pre-normalizing IQ then including it in same launch with separate quantized input, or inspect B.iw. Never pass four-row B.iw to unbounded maddb. Prefer payload16 then groupcli16 below 2100 MiB.

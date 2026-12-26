@@ -3288,3 +3288,11 @@ sparsefetchsmall <2200. Otherwise inspect B.ik and B.iq projection
 kernels for low occupancy at P=2. Check exact accumulation and BF16
 rounding, beware four-row B.iw overrun noted in attention_bb. Plan
 a small parity-checked generated CLI fork. No changes to defaults.
+
+## 2026-12-26 16:42 CET - join index key into QKV
+Diagnostic fork uses the existing batched linear kernel and one more
+matrix in its descriptor at P=2 verifier only. Each index-key product
+has only 128 rows (16 blocks) alone. Same x input, no change to IQ,
+IW, softmax or rounding. Four controls matched every one of 1259520
+pre-normalization key values bitwise against a separate CUDA launch,
+plus ordered expert routes and output hashes. Shadow disabled in timings.

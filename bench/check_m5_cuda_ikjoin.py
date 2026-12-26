@@ -1,0 +1,65 @@
+"""Compare grouped baseline to grouped QKV plus index key. Shadow only on traces."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import time
+from check_m5_cuda_groupcli import EXE,PANEL,EDGE,controls as baseline,load,report
+
+JOIN=Path(".stream-lab/m5_ikjoin.exe")
+HASHES=tuple(hashlib.sha256(p.read_bytes()).hexdigest() for p in (EXE,JOIN))
+
+
+def log(row):
+    return (Path(".stream-lab/mtptraces")/row["log"]).read_text(errors="replace")
+
+
+def controls(item,owner=None):
+    n=item["length"]
+    ref=baseline(item,"full")[1]
+    tag=f"ikjoin_{n}"
+    path=Path(f"bench/m5_stream_cuda_{tag}.json")
+    if path.exists() or not owner:
+        row=load(tag)
+    else:
+        from check_m5_cuda_sparsect import capture
+        row=capture(owner,item,4,True,exe=JOIN,overlap=True,cli=True,cap=256,blocks=64,amix=4096,grouped=True)
+        row["binary"]=HASHES[1]
+    matches=re.findall(r"m5: ik audit (\d+) (\d+) (\d+)",log(row))
+    if len(matches)!=1:
+        raise ValueError("missing IK audit")
+    width,checked,bad=map(int,matches[0])
+    if (bad or width<=0 or checked!=row["rounds"]*8*2*width or row.get("checked",checked)!=checked
+            or row["binary"]!=HASHES[1] or HASHES[0]==HASHES[1] or not 0<row["peak_mib"]<29000
+            or any(row[k]!=v for k,v in item.items())
+            or any(row[k]!=ref[k] for k in ("slots","choices","misses","generated","digest","grouped","amix",
+                    "output_sha256","rounds","eos","verified_words","split_sites","wide_forks","blocks","sparse_groups"))):
+        raise ValueError((n,matches,row["log"]))
+    if not path.exists():
+        row.update(checked=checked,bad=bad,index_width=width)
+        with path.open("x") as f:
+            json.dump(row,f,indent=2,allow_nan=False)
+            f.write("\n")
+        print(n,checked,"verified",flush=True)
+        time.sleep(6)
+    return ref,dict(row,overlap=True)
+
+
+def schedule():
+    for item in PANEL:
+        refs=controls(item)
+        for k,idx in enumerate((0,1,1,0,1,0,0,1)):
+            tag=f"ikjointime_{item['length']}_{k}"
+            if Path(f"bench/m5_stream_cuda_{tag}.json").exists() and "m5: ik audit" in log(load(tag)):
+                raise ValueError("timed shadow work")
+            yield tag,item,k,4,refs[idx]
+
+
+if __name__=="__main__":
+    for item in PANEL+EDGE:
+        controls(item,sys.argv[1] if len(sys.argv)>1 else None)
+    if len(sys.argv)>1:
+        from check_m5_cuda_sparsect import run
+        run(sys.argv[1],exe=lambda r:JOIN if r["binary"]==HASHES[1] else EXE,schedule=schedule)
+    report(schedule,"binary",HASHES)
