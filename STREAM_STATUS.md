@@ -2999,3 +2999,22 @@ replay agreement. Session 41574 PID 56272 running sparsefetchsmall at
 via wrapper if exit 75 when eligible. At <2100 MiB prioritize payload16
 (78 places), fetchrepeat16, verifiergrid. If waiting for memory investigate
 reducing transferred weight bytes with exact, GPU-decodable scale packing.
+
+## 2026-12-26 12:30 CET - compact timing and lossless transport
+41574 stopped at idle guard; 61572 PID 45596 resumed sparsefetchsmall,
+both traces matched, timings in progress with idle guard retries.
+Session 6305 PID 52852 waits outside lock for 45596 to release it, then
+launches rowfetch via shared wrapper. Check both sessions before any
+new GPU job. New rowfetch diagnostic DLL built cleanly. One-layer
+pilot packs scales on CUDA and uses existing row2 device decoder while
+copying from mapped host memory to native GPU layout. Check for exact
+byte equality W1/W2 on all 512 experts and both block counts, then
+inspect timings. Standalone transfer results only, no E2E claim.
+If guard interrupts small, resume with wrapper when eligible. At <2100
+prioritize payload16 then fetchrepeat16 then verifiergrid.
+
+## 2026-12-26 12:32 CET - debrief
+61572 stopped at idle guard 2301 MiB, both traces passed, 2/16 times.
+6305 exited 0, byte-exact but slower rowfetch rejected. Retry guarded
+sparsefetchsmall. If desktop stays above guard, prioritize a coalesced
+scale-read pilot and investigate W2 exception overhead, no relaxed limits.

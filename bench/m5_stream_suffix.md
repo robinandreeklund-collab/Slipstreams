@@ -3007,3 +3007,13 @@ Payload ratios 3.98 and 3.41. These are expert payload bytes, not measured
 wire traffic or DDR bandwidth. This is the smaller 16 GiB configuration,
 distinct from 78 places per layer. At 100 tok/s the measured schedules
 would demand approximately 33 and 32 GiB/s for expert data alone.
+
+### Exact row2 transport pilot, 26 Dec 2026
+
+Layer 66, 512 experts. CUDA packing and on-fetch reconstruction matched
+1711276032 raw bytes, including 178 escape rows in W2. The main transfer
+shrunk 1671168 to 1601536 bytes per half, excluding the separate exception
+table. All 12 paired median transfer measurements were slower at 64 or
+128 blocks and batches of 1, 4 and 8. W2 at 64 blocks and 4 experts
+rose from 126.62 to 165.65 microseconds. Reject this implementation for
+the hot path. Microbenchmark only, no inference timing claim.
