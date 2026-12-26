@@ -3573,3 +3573,14 @@ Session 41304 PID 34712 holds stream-projectpair-34712. First three
 GPU replays verified. Collect then py -3.13 -B bench/report_m5_cuda_pairpanel.py --project --save and compare --joint. Commit results.
 No full repack or confirm. Prefer payload16 then prefixe2e16 below 2100
 or sparsefetchsmall below 2200. Desktop 2580 MiB.
+
+## 2026-12-26 19:33 CET - Priority reset to 16 GiB E2E
+Robin flagged slow progress. Session 41304 still running, collect once
+and audit --project --save. Pause new lossy packing variants after it.
+First eligible GPU job is now -Mode stack16 below 2100 MiB desktop.
+Four stored reference checks passed via --plan. The actual compact GPU
+comparison is pending. Masked 512 vs grouped 1024 + fixed warmup,
+same binary and 2262 slots. Check outputs, decode, prefill, TTFT and
+peak per prompt. Keep existing guards. If blocked by desktop memory
+prioritize profiling decode under expert cache pressure via guarded
+GPU replay and reduce scratch or traffic. Do not count replay as E2E.
