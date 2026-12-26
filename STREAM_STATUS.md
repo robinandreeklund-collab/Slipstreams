@@ -3369,3 +3369,12 @@ Next inspect actual weight types in GDP projection bundle and prior
 unroll experiments. Test specialized P=2 paths only on supported
 shapes, with bitwise comparison and same grouped baseline. Prefer
 payload16 then groupcli16 below 2100 MiB, sparsefetchsmall below 2200.
+
+## 2026-12-26 17:12 CET - Paired GDP input pilot
+Default GDP BF16 matrices are recoded to I8 on GPU. Built an isolated
+3072-column six-matrix P2 verifier using the original I8 accumulation
+order with four-way loop unrolling. First trace 2499 matched grouped
+routing, misses and output with 181426176 bitwise checks, zero mismatches.
+Session 85618 PID 54716 stream-gdpair-54716 runs four controls then
+16 mirrored timings with audit disabled. Collect before starting more.
+No speed claim. Compact gates remain unchanged, desktop 2627 MiB.

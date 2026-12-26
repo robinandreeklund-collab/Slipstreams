@@ -26,18 +26,19 @@ def controls(item,series,owner=None):
         from check_m5_cuda_sparsect import capture
         row=capture(owner,item,4,True,exe=join,overlap=True,cli=True,cap=256,blocks=64,amix=4096,grouped=True)
         row["binary"]=hashlib.sha256(join.read_bytes()).hexdigest()
-    matches=re.findall(r"m5: ik audit (\d+) (\d+) (\d+)",log(row))
+    label='gd' if series=='gdpair' else 'ik'
+    matches=re.findall(rf"m5: {label} audit (\d+) (\d+) (\d+)",log(row))
     if len(matches)!=1:
-        raise ValueError("missing IK audit")
+        raise ValueError("missing projection audit")
     width,checked,bad=map(int,matches[0])
-    if (bad or width!={"ikjoin":128,"iqjoin":640}[series] or checked!=row["rounds"]*8*2*width or row.get("checked",checked)!=checked
+    if (bad or width!={"ikjoin":128,"iqjoin":640,"gdpair":18528}[series] or checked!=row["rounds"]*(32 if series=="gdpair" else 8)*2*width or row.get("checked",checked)!=checked
             or row["binary"]!=hashlib.sha256(join.read_bytes()).hexdigest() or ref["binary"]==row["binary"] or not 0<row["peak_mib"]<29000
             or any(row[k]!=v for k,v in item.items())
             or any(row[k]!=ref[k] for k in ("slots","choices","misses","generated","digest","grouped","amix",
                     "output_sha256","rounds","eos","verified_words","split_sites","wide_forks","blocks","sparse_groups"))):
         raise ValueError((n,matches,row["log"]))
     if not path.exists():
-        row.update(checked=checked,bad=bad,index_width=width)
+        row.update(checked=checked,bad=bad,**{("projection_width" if series=="gdpair" else "index_width"):width})
         with path.open("x") as f:
             json.dump(row,f,indent=2,allow_nan=False)
             f.write("\n")
@@ -51,7 +52,7 @@ def schedule(series):
         refs=controls(item,series)
         for k,idx in enumerate((0,1,1,0,1,0,0,1)):
             tag=f"{series}time_{item['length']}_{k}"
-            if Path(f"bench/m5_stream_cuda_{tag}.json").exists() and "m5: ik audit" in log(load(tag)):
+            if Path(f"bench/m5_stream_cuda_{tag}.json").exists() and re.search(r"m5: (ik|gd) audit",log(load(tag))):
                 raise ValueError("timed shadow work")
             yield tag,item,k,4,refs[idx]
 
