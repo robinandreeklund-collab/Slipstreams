@@ -3500,3 +3500,4 @@ pooled prefill 365.84 to 436.19 tok/s (+19.23%), mean cold TTFT
 total improved 16/16 matched pairs. Decode 153.04 to 152.50 tok/s
 (-0.35%), 3/16 decode wins. Overall peak 28034 vs 28498 MiB.
 This width change helps reading. The 16 GiB target remains open.
+18:40 CET. Session 56996 PID 22320 stream-stacke2e-22320 active. First two controls matched. Compare masked 512 vs grouped 2048 plus fixed warmup, same CLI, 64-block refill. Collect 8 controls and 32 timings, resume -Mode stacke2e if eligible on 75, report py -3.13 -B bench/check_m5_cuda_stacke2e.py and commit. Desktop 2585 MiB. Compact priorities and guards unchanged.
