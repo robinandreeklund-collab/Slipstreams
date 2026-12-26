@@ -1,0 +1,89 @@
+"""Mistral server --ids comparison. No network or service. One process per arm."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import time
+from check_m5_cuda_prefixcli import PANEL,EDGE
+
+LAB=Path(".stream-lab")
+EXE=LAB/"m5_offline.exe"
+
+def parser(exe):
+    for args in ([],["0"],["4096x"],["4096","--amix-from","8192"],["4096"],
+                 ["4096","--spec"],["4096","--mix-group"],["4096","--spec","--mix-group","--row"]):
+        p=subprocess.run([str(exe),"no-model","--amix-from",*args,"--ids","no-file"],capture_output=True,timeout=10)
+        if p.returncode!=2 or b"--amix-from" not in p.stderr:
+            raise ValueError((args,p.returncode,p.stderr[:150]))
+
+def capture(owner,threshold):
+    from check_m5_cuda_mtptrace import guarded_cli,BASE
+    fixture=LAB/"offline-amix.txt"
+    prompts=EDGE+PANEL
+    lines=[]
+    for item in prompts:
+        n=item["length"]
+        ids=list(map(int,(LAB/f"sparseprobe-{n}.txt").read_text().split(",")))
+        if hashlib.sha256(struct.pack(f"<{n}q",*ids)).hexdigest()!=item["input_sha256"]:
+            raise ValueError("input drift")
+        lines.append("256 "+" ".join(map(str,ids)))
+    data=("\n".join(lines)+"\n").encode()
+    if not fixture.exists():
+        with fixture.open("xb") as f:
+            f.write(data)
+    if fixture.read_bytes()!=data:
+        raise ValueError("fixture changed")
+    log=LAB/"mtptraces"/f"offline-{time.time_ns()}.log"
+    cmd=[str(EXE),str(BASE/"mistral5-nano-packed"),"--ids",str(fixture),"--spec","--spec-fixed","1",
+         "--copy-min","0","--mix-group","--amix-from",str(threshold),"--expert-cache-gb","20",
+         "--no-long-read","--batch-max","256","--fetch-stats"]
+    env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
+    env["ENGINE_CTX"]="4096"
+    samples=[]
+    peak,out,rc=guarded_cli(cmd,env,log,owner,"residentfull",29000,telemetry=samples,commit_gib=90)
+    s=log.read_text(errors="replace")
+    if rc or "ready in" not in s or "listening on" in s or "the card chooses" not in s:
+        raise ValueError((rc,log,s[-450:]))
+    rows=[]
+    for i,item in enumerate(prompts):
+        prefix=rf"\[serve\] {i}: "
+        token,=re.findall(rf"^REQ {i}: ([0-9 ]+)$",out.decode().replace("\r",""),re.M)
+        n,first,count,rate=re.findall(prefix+r"(\d+) prompt tokens, first token after ([\d.]+) ms, (\d+) tokens, ([\d.]+) tokens/s",s)[0]
+        misses,choices,host,size,total=map(int,re.findall(prefix+r"fetch-stats card_fetches=(\d+) card_miss_layers=\d+ card_choices=(\d+) host_fetches=(\d+) expert_bytes=(\d+) fetch_bytes=(\d+)",s)[0])
+        if (int(n)!=item["length"] or int(count)!=256 or len(token.split())!=256 or host
+                or not 0<misses<=choices or size*misses!=total or float(rate)<=0):
+            raise ValueError((log,i,n,count,misses,host))
+        rows.append(dict(length=int(n),first_ms=float(first),rate=float(rate),choices=choices,misses=misses,
+                         fetch_bytes=total,digest=hashlib.sha256(token.encode()).hexdigest()))
+    return dict(threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
+                binary=hashlib.sha256(EXE.read_bytes()).hexdigest(),input_sha256=hashlib.sha256(data).hexdigest())
+
+def main(owner=None):
+    for exe in (EXE,LAB/"serve-amix/serve-m5-stage.exe"):
+        parser(exe)
+    print("both parser checks passed",flush=True)
+    ref=None
+    for i,t in enumerate((8192,4096,4096,8192)):
+        path=Path(f"bench/m5_stream_cuda_offline_{i}.json")
+        if path.exists() or not owner:
+            row=json.loads(path.read_bytes())
+        else:
+            row=capture(owner,t)
+        ref=ref or row
+        if (row["threshold"]!=t or not 0<row["peak_mib"]<29000 or row["binary"]!=hashlib.sha256(EXE.read_bytes()).hexdigest()
+                or row["input_sha256"]!=ref["input_sha256"] or any(a[k]!=b[k] for a,b in zip(row["rows"],ref["rows"],strict=True)
+                for k in ("length","digest","choices","misses","fetch_bytes"))):
+            raise ValueError(("unmatched offline control",i,row["log"]))
+        print(i,t,row["peak_mib"],[r["rate"] for r in row["rows"]],flush=True)
+        if not path.exists():
+            with path.open("x") as f:
+                json.dump(row,f,indent=2,allow_nan=False)
+                f.write("\n")
+            time.sleep(6)
+
+if __name__=="__main__":
+    main(sys.argv[1] if len(sys.argv)>1 else None)

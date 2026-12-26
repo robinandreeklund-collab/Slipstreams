@@ -1,5 +1,7 @@
 // Mistral 5 Nano over HTTP: one request by default. Experimental --slots 2 interleaves plain decode up to aTOPK.
 //
+//   --mix-group --amix-from 4096 enables grouped speculative attention above 2048 tokens.
+//   The default threshold is 8192. Neither switch changes prefill scheduling.
 //   serve-m5.exe <packed dir> [port] [--slots 1|2] [--batch-slots] [--spec] [--no-long-read] [--expert-use <file>] [--use-fixed] [--no-lock] [--ids <file>]
 //       POST /v1/completions, /v1/chat/completions; GET /health, /v1/models, /v1/info
 //
@@ -1142,7 +1144,7 @@ struct Server5 {
 
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: serve-m5 <packed dir> [port] [--expert-use <file>] [--no-lock] [--ids <file>]\n"); return 2; }
-    static Server5 sv; int port = 8213; std::string script; sv.e.lock_experts = true; bool row = false, warm_g = true;
+    static Server5 sv; int port = 8213; std::string script; sv.e.lock_experts = true; bool row = false, warm_g = true, amix_set = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--expert-use" && i + 1 < argc) sv.e.use_file = argv[++i];
@@ -1230,11 +1232,21 @@ int main(int argc, char **argv) {
         else if (a == "--place-clock") sv.e.place_clock = true;
 #if M5_HD == 256 && M5_TOPK == 2048
         else if (a == "--mix-group") sv.e.mix_group = true;
+        else if (a == "--amix-from") {
+            if (++i >= argc || amix_set || (strcmp(argv[i], "4096") && strcmp(argv[i], "8192"))) {
+                fprintf(stderr, "--amix-from: expected one threshold, 4096 or 8192\n"); return 2;
+            }
+            sv.e.amix_from = atoi(argv[i]);
+            amix_set = true;
+        }
 #endif
         else if (a == "--soft-bits") sv.e.soft_bits = true;
         else if (a == "--lin-pdl") sv.e.lin_pdl = true;      // the batched products launched in the shadow of the kernel before   // a greedy row's first choice from the batched head, as before      // every token's logits to the host, as before
         else if (isdigit((unsigned char)a[0])) port = atoi(a.c_str());
         else { fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
+    }
+    if (amix_set && (!sv.spec || !sv.e.mix_group || row)) {
+        fprintf(stderr, "--amix-from requires --spec and --mix-group without --row\n"); return 2;
     }
     // the default: the card chooses, places and fetches the experts; a token's routed experts on a second stream (--side-pick)
     if (row && !sv.long_said) sv.long_from = 0;             // --row is what the defaults are checked against

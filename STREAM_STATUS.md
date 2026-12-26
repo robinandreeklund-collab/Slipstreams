@@ -3596,3 +3596,17 @@ resident-hit credit 116 predicts 23144 to 22712, 23132 to 22164,
 21670 to 21072 and 24602 to 23232 decode misses. These are replay
 counts, not measured 16 GiB speed. Full capacity effect negligible.
 Session 2774 PID 51876 stream-stackhit-51876 active. Both 2499 controls passed. Collect, verify py -3.13 -B bench/check_m5_cuda_stackhit.py and commit. No full timing for credit alone. First priority stack16 when desktop <2100 MiB (2580 before test). Otherwise address actual server integration: serve_m5.cu already parses --mix-group but lacks --amix-from and defaults to 8192; test 4096 via isolated offline harness without launching services. Respect locks and memory.
+## 2026-12-26 19:55 CET - Mistral server offline ABBA
+All eight stackhit controls match replay. Added opt-in --amix-from 4096
+to serve_m5 under --spec --mix-group, default remains 8192. Both stage
+and plain builds reject eight malformed or unsupported configurations.
+Run bench/build_m5_stream_offline.cmd from the CUDA/MSVC shell and
+bench/run_m5_cuda_unpack.ps1 -Mode offline with existing fixtures.
+Text server --ids, no network, fixed 1, 20 GB expert cache, no long reader,
+batch 256, four sequential prompts 2052/2054/2499/2560 per launch,
+256 generated each. Pooled decode 133.69 -> 144.73 tok/s (+8.26%),
+8/8 wins. Mean first token 9380 -> 9345 ms, effectively unchanged.
+All token hashes, expert choices counts, misses and bytes match.
+Peak device use 27904 MiB in both arms. No HTTP, vision or 16 GiB claim.
+Next stack16 when idle below 2100 MiB (2580 after release). Otherwise
+target first token via server prefill integration. No service changes.
