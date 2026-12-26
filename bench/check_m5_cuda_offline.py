@@ -20,7 +20,7 @@ def parser(exe):
         if p.returncode!=2 or b"--amix-from" not in p.stderr:
             raise ValueError((args,p.returncode,p.stderr[:150]))
 
-def capture(owner,threshold,exe=EXE,sparse=False):
+def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False):
     from check_m5_cuda_mtptrace import guarded_cli,BASE
     fixture=LAB/"offline-amix.txt"
     prompts=EDGE+PANEL
@@ -45,6 +45,16 @@ def capture(owner,threshold,exe=EXE,sparse=False):
         cmd.append('--sparse-ids')
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     env["ENGINE_CTX"]="4096"
+    if wide:
+        if sparse:
+            raise ValueError("incompatible schedules")
+        cmd.remove("--no-long-read")
+    if wide:
+        env['M5_LOGIT_CHECK']='1'
+    if select:
+        env.update(M5_SELECT_FETCH="1",M5_ROUTE_EARLY="1")
+    if profile:
+        env["M5_PROFILE"]="1"
     samples=[]
     peak,out,rc=guarded_cli(cmd,env,log,owner,"residentfull",29000,telemetry=samples,commit_gib=90)
     s=log.read_text(errors="replace")
@@ -61,7 +71,19 @@ def capture(owner,threshold,exe=EXE,sparse=False):
             raise ValueError((log,i,n,count,misses,host))
         rows.append(dict(length=int(n),first_ms=float(first),rate=float(rate),choices=choices,misses=misses,
                          fetch_bytes=total,digest=hashlib.sha256(token.encode()).hexdigest()))
-    return dict(sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
+        if wide:
+            checksum,=re.findall(prefix+r"prefill-logits: ([a-f0-9]{16})",s)
+            rows[-1]["logits"]=checksum
+    if wide and ("prompts of 384 tokens or more are read in wide pieces" not in s or
+                 "5974 of the 14848 experts" not in s):
+        raise ValueError(("wide reader not available",log))
+    detail=[line for line in s.splitlines() if "profile-read " in line or "profile-piece " in line or "profile-route " in line]
+    if wide and profile and [int(n) for n in re.findall(r"profile-read tokens=(\d+)",s)] != [r["length"] for r in rows]:
+        raise ValueError(("wide path fallback",log))
+    transfers=[int(x) for x in re.findall(r"selective-fetch: \d+ positions, \d+ experts, (\d+) bytes",s.split("[serve] ready in")[-1])]
+    if len(transfers)!=(4 if select else 0):
+        raise ValueError(("unexpected selective fetch",log,transfers))
+    return dict(transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest(),input_sha256=hashlib.sha256(data).hexdigest())
 
 def main(owner=None):

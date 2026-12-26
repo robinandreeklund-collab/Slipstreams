@@ -3627,3 +3627,21 @@ per panel (101.09 -> 102.63 GB). No claim against default long reader.
 Next compare against default long reader with matched capacity and
 guarded VRAM, check token agreement before promoting. stack16 remains
 first priority when idle below 2100 MiB (2580 after this run).
+
+## 2026-12-26 20:15 CET - prefer the existing wide reader
+srvlong stopped on all four mismatched token hashes against sparse-ids.
+Do not promote sparse-ids. Default wide reader was already much faster.
+Profile confirms actual wide dispatch for all four prompts. Waiting for
+experts consumed 368..632 ms of 584..863 ms piece time. Compared only
+within the default wide path from here, offline --ids 5974 slots, fixed 1.
+wideamix ABBA 8192 vs 4096 grouped, pooled decode 134.29 -> 145.96/s
+(+8.7%), 8/8 wins. Mean TTFT 698.0 -> 697.8 ms. wideselect ABBA at
+4096 adding M5_SELECT_FETCH=1 and M5_ROUTE_EARLY=1 lowered mean TTFT
+697.4 -> 629.5 ms (-9.7%), 8/8 wins, decode 145.86 -> 146.00/s.
+Exact prefill logit hashes, generated tokens and decode fetch counters
+match throughout both comparisons. Peak 27898 MiB. Selective wide
+transfers 39.63/23.93/25.10/23.13 GB per request, excluding warmup.
+Parser initially counted 1024 warmup too, corrected and reran.
+Next measure selective alone vs early routing and instrument eager
+transfer volume. Prioritize stack16 when below 2100 MiB (2564 now).
+No change to live services or defaults. No cross-reader quality claim.
