@@ -52,7 +52,7 @@ __global__ void fetch(const unsigned char *src, unsigned char *dst, const unsign
 
 extern "C" __declspec(dllexport) int rowfetch(cudaStream_t stream,const unsigned char *src,
     unsigned char *dst,const unsigned char *esc,int count,int rows,int packed,int blocks) {
-    if(!src || !dst || !esc || count<1 || count>512 || (blocks!=64 && blocks!=128)) return -1;
+    if(!src || !dst || !esc || count<0 || count>512 || (blocks!=64 && blocks!=128)) return -1;
     if(rows==4096) {
         if(packed) fetch<true,4096><<<blocks,256,0,stream>>>(src,dst,esc,count);
         else fetch<false,4096><<<blocks,256,0,stream>>>(src,dst,esc,count);

@@ -3018,3 +3018,11 @@ prioritize payload16 then fetchrepeat16 then verifiergrid.
 6305 exited 0, byte-exact but slower rowfetch rejected. Retry guarded
 sparsefetchsmall. If desktop stays above guard, prioritize a coalesced
 scale-read pilot and investigate W2 exception overhead, no relaxed limits.
+
+## 2026-12-26 12:41 CET - exact scale transport win, isolated only
+94301 stopped idle 2211. Early metadata version f36b5b6 passed two
+microbenchmarks. Verifier replay 78357 passed after handling zero-miss
+visits. See m5_stream_suffix.md. First check lock and sessions. Retrying
+sparsefetchsmall under original 2200 guard. Next validate noncontiguous
+fetch list (device pointer arrays, same real miss counts) and evaluate
+overlap. Prioritize payload16 then fetchrepeat16 when idle below 2100.

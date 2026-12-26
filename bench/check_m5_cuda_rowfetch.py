@@ -32,7 +32,7 @@ def pack(raw,rows):
     return out,esc,len(ids)
 
 
-def measure(fn,store,k,rows,reverse=False):
+def measure(fn,store,k,rows,reverse=False,replay=None):
     host=torch.empty(512,C+S,device="cpu",dtype=torch.uint8,pin_memory=True)
     for e in range(512):
         if e%32==0:
@@ -70,6 +70,9 @@ def measure(fn,store,k,rows,reverse=False):
             launch(arm,0,512,blocks)
             if not torch.equal(raw,out):
                 raise ValueError((k,arm,blocks,"byte mismatch"))
+        if replay:
+            results=replay(launch,stream,out,raw,k)
+            break
         for count in (1,4,8):
             graphs=[]
             for arm in (0,1):
@@ -94,10 +97,10 @@ def measure(fn,store,k,rows,reverse=False):
                 raise ValueError("graph output")
             results[f"{blocks}_{count}"]=samples
             print(k,blocks,count,[round(statistics.median(x),2) for x in samples],flush=True)
-    return dict(exceptions=n,verified_bytes=raw.numel(),samples_us=results)
+    return dict(exceptions=n,verified_bytes=raw.numel(),**({"traces":results} if replay else {"samples_us":results}))
 
 
-def main(series="rowfetch",reverse=False):
+def main(series="rowfetch",reverse=False,replay=None):
     gpu.owner=sys.argv[1]
     gpu.guard(gpu.owner,True)
     torch.cuda.set_per_process_memory_fraction(.25)
@@ -110,7 +113,9 @@ def main(series="rowfetch",reverse=False):
         result=dict(device=torch.cuda.get_device_name(),prefix=store.mixed_prefix,
                     native=C+S,packed=C+P)
         for k,rows in (("w1",4096),("w2",768)):
-            result[k]=measure(fn,store,k,rows,reverse)
+            result[k]=measure(fn,store,k,rows,reverse,replay)
+    if replay:
+        series+="trace"
     if reverse:
         series+="rev"
         result["reverse"]=True

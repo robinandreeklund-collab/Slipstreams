@@ -3027,3 +3027,14 @@ At 64 blocks and four experts, W2 fell 126.41 to 120.70 us, then 126.49
 to 120.74 us with reversed arms and permuted groups. W1 improved in
 groups of four or eight but regressed for a single expert in both runs.
 These are isolated pinned-memory transfers without model execution.
+
+### Replayed verifier transfers at 2262 slots, 26 Dec 2026
+
+Replayed the real per-visit CUDA miss counts, including zero misses,
+with rotating contiguous expert groups from layer 66. Both 4284 and
+4452 visits matched the verifier counters (22260 and 22267 misses).
+All 1711276032 output bytes verified. Median isolated milliseconds per
+round fell 4.7253 to 4.6133 and 4.5542 to 4.4413 for W1, 4.7315 to
+4.5269 and 4.5516 to 4.3514 for W2. These timings omit graph joins,
+model compute, and real slot scatter. Test noncontiguous addresses and
+overlap before considering any engine change.
