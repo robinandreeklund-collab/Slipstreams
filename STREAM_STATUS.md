@@ -3441,3 +3441,17 @@ Prompt fetch GB 68.050/68.448/41.071/41.258 vs two-pass bounded
 per subsequent token 85.01/96.94/102.29/99.65, including a small
 increase on edge prompts. Fetch payload only. No timing inference.
 Session 20154 PID 54232 holds stream-singletime-54232. Same binary 1024 vs 2048 bounded scratch, first two controls passed. Collect remaining controls and 32 timings, resume -Mode singletime if eligible after 75. After completion run py -3.13 -B bench/check_m5_cuda_singletime.py and commit. Prior widetime report passes after refactor. Desktop 2669 MiB. Compact priorities and thresholds unchanged.
+
+## 2026-12-26 18:10 CET - Candidate prefix CLI staged
+Session 20154 PID 54232 still owns stream-singletime-54232. All eight
+controls and 17/32 timings saved. Do not duplicate. Collect and rerun
+py -3.13 -B bench/check_m5_cuda_singletime.py when complete.
+Built an isolated candidate from unchanged engine/m5.cu with optional
+--prefix-rows 1024 or 2048 for grouped sparse text only, ordinary
+scheduling and default scratch otherwise. Nine CLI rejection checks
+passed. Next run guarded -Mode prefixcli for 12 GPU controls including
+stock, compare each against prior capture digest and output. Only
+consider promotion after controls and timing review. If promoting,
+preserve older pilot builders against their original source revision.
+Prioritize payload16 then groupcli16 below 2100 MiB and sparsefetchsmall
+below 2200. No compact wide CLI enabled.

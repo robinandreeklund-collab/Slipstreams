@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None,sidefour=None,draft_log=False,amix=None,grouped=False,wideprefix=False):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None,sidefour=None,draft_log=False,amix=None,grouped=False,wideprefix=False,prefix_rows=None):
     if depth is not None and (depth not in (1,3) or cap!=256 or not cli or not overlap):
         raise ValueError('invalid depth probe')
     if balanced and not compact:
@@ -72,6 +72,12 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     if trace:
         cmd+=["--route-record",str(route)]
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
+    if prefix_rows is not None:
+        if (exe.name!="m5_prefixcli.exe" or not cli or not grouped or wideprefix
+                or prefix_rows not in (512,1024,2048) or compact):
+            raise ValueError("unapproved CLI prefix profile")
+        if prefix_rows!=512:
+            cmd+=["--prefix-rows",str(prefix_rows)]
     if wideprefix:
         if exe.name not in ("m5_widetime.exe","m5_singletime.exe") or not cli or not grouped or compact:
             raise ValueError("unexpected wide prefix profile")
@@ -139,6 +145,8 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
             expected_forks=28 if wideprefix else 56
         if exe.name=="m5_singleprefix.exe":
             expected_forks=28
+        if prefix_rows is not None:
+            expected_forks=28*(2048//prefix_rows)
         if forks!=[str(expected_forks)] or len(sites)!=1 or int(sites[0])<28:
             raise ValueError(f"missing overlap {log} {forks} {sites}")
     elif forks or sites:
