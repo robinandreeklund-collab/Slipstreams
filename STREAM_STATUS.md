@@ -2873,3 +2873,14 @@ run py -3.13 -B bench/check_m5_cuda_fetchrepeatfull.py and document.
 If compact eligible resume fetchrepeat16 then verifiergrid. If desktop
 still >2100 MiB investigate full verifier timing or weight traffic.
 No defaults changed.
+
+## 2026-12-26 10:39 CET - full replication complete
+53567 exited 0, repeated report ok, 930d42b. Full budget 64 vs 128 won
+16/16 decode but 10/16 total across four prompts. No general change.
+Idle 2235 MiB. Started verifiergridfull PID 8680 session 36373, first
+2499 profile passed. Inspect lock, status and session. On success rerun
+py -3.13 -B bench/check_m5_cuda_verifiergridfull.py and document stage
+differences as instrumented only. Commit harness and eight records.
+Resume fetchrepeat16 then verifiergrid if idle <2100. Otherwise inspect
+the actual split refill implementation for a narrower CUDA grid trial
+or measure verifier transfer bytes. Preserve existing limits.

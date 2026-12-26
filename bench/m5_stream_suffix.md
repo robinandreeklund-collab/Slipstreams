@@ -2882,3 +2882,13 @@ decode pairs improved, bringing full-budget decode to 16/16 across four
 inputs. Start-to-last improved only 4/8 here. For 2054 the median total
 time increased 1.14% with cold first token up 1.51%. Prefer 64 for further
 decode experiments, leave the general default unchanged.
+
+### Verifier grid profile, full cache, 26 Dec 2026
+
+Eight instrumented ABBA runs (64/128/128/64 per input). Identical output,
+rounds and misses. Per round, main fell 7.278 to 6.470 ms and 7.356 to
+6.360 ms, while tail rose 0.624 to 1.181 and 0.755 to 1.365 ms. Exposed
+W2 wait also rose 0.551 to 0.817 and 0.636 to 0.913 ms. W1 transfer
+changed by at most 0.010 ms in the rounded means. This suggests less
+contention for concurrent work, with more visible waiting. Do not sum
+overlapping intervals or infer PCIe throughput from the stage counters.
