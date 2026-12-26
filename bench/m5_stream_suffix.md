@@ -3206,3 +3206,17 @@ No active jobs, desktop 2625 MiB. Prioritize payload16 then gatehit16
 below 2100, sparsefetchsmall below 2200. Otherwise inspect profiling
 of actual attention/output projection and non-expert work for decode
 opportunities beyond transfer optimization. Avoid more scalar gains.
+
+## 2026-12-26 15:22 CET - main stream verifier attribution
+Session 5712 exited 0. Four full-budget graph profiles ABBA at 64
+blocks matched output, rounds, choices, miss and layer counts. All
+globaltimer intervals monotone. Per round 8 attention blocks consumed
+2.912-2.923 ms, 32 GDP blocks 2.727-2.741 ms, shared dense 1.532-1.549
+ms, exposed join 1.082-1.268 ms. Main work overlaps routed work.
+Timer overhead included. Do not sum with side-stream timings or
+infer E2E gain. No production changes.
+Next split attention_b into QKV, index/mask, score, softmax, mix and
+out projection on both sparse branches. Reuse main timer harness and
+check --attn-list, amix_from, soft_bits defaults before changes.
+Prefer payload16 then gatehit16 if idle <2100, sparsefetchsmall <2200.
+No running jobs.
