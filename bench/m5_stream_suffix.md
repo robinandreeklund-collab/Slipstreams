@@ -2920,3 +2920,13 @@ factor from 0.25 to 1.0 reduced routed squared error relative to
 the uncorrected mix on both calibration (3222.76 to 3202.07) and
 calchat (19.5924 to 18.6160). This qualifies the pilot for the 39-case
 development panel only. The independent confirm set remains sealed.
+
+### Reject regularized W2 correction, 26 Dec 2026
+
+All 39 development cases were audited against the same inputs, reference
+NLLs, route counts and active expert sets as momentpanel. The regularized
+pilot passed 30/39 vs 32/39 for momentpanel. Mean KL increased from
+0.001324 to 0.001343 and worst perplexity change rose from +1.295% to
++1.397%. All first tokens matched. The routed-error calibration improvement
+did not transfer to language-model quality. Do not promote this correction.
+No confirm use and no full repack.
