@@ -11,7 +11,7 @@ import torch
 from check_m5_cuda_rowoverlap import Product, gpu, measure, replay
 
 
-def joined(fn,store,product):
+def joined(fn,store,product,replay=replay):
     def stage(first,stream,out,raw,k):
         def second(launch,current,dst,ref,name):
             if current!=stream or out.data_ptr()!=product.weights.data_ptr():
@@ -26,7 +26,7 @@ def joined(fn,store,product):
     return dict(w2=data.pop("traces"),w1=data)
 
 
-if __name__=="__main__":
+def main(series="rowjoined",trial=replay):
     gpu.owner=sys.argv[1]
     gpu.guard(gpu.owner,True)
     torch.cuda.set_per_process_memory_fraction(.30)
@@ -39,7 +39,11 @@ if __name__=="__main__":
         store=gpu.Store({"records":{}})
         product=Product(store)
         result=dict(device=torch.cuda.get_device_name(),prefix=store.mixed_prefix,
-                    calibration_pairs=product.pairs,**joined(fn,store,product))
-    with Path("bench/m5_stream_cuda_rowjoined.json").open("x") as f:
+                    calibration_pairs=product.pairs,**joined(fn,store,product,trial))
+    with Path(f"bench/m5_stream_cuda_{series}.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")
+
+
+if __name__=='__main__':
+    main()

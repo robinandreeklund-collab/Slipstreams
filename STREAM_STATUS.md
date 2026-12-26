@@ -3196,3 +3196,18 @@ No jobs pending. Below 2100 MiB prioritize payload16 then gatehit16
 run sparsefetchsmall. Otherwise inspect 65-slot small trace availability
 for combined controls and screen real 16 GiB payload on those traces.
 Never raise idle guards. No engine default changes.
+
+## 2026-12-26 14:50 CET - combined transport stress
+GPU gatepayload matched stock CUDA payload counters exactly at 1885
+and 5974 slots on 2499/2560. At 1885 predicted gatehit decode traffic
+84.87/78.11 GB vs measured stock 90.42/88.37 GB. At 2262 predicted
+74.01/68.84 GB vs predicted stock 77.36/77.32 GB. Expert payload only.
+Guarded gatejoin 4232 exited 0. Native transfers with two-row W1
+compute on every visit including narrow visits, using 2262-slot miss
+counts and rotating one layer. Median total 1421.14 to 1359.69 ms and
+1424.47 to 1270.50 ms, faster 8/8. Extra verifier visits included but
+MTP, placement, W2 math and other work excluded. No E2E gain inferred.
+Desktop 2626 MiB, no lock. Prioritize payload16 then gatehit16 below
+2100, sparsefetchsmall below 2200. Otherwise return to STREAM quality:
+review momentpanel and gain failures for an activation-aware outlier
+protection test on development only. No confirm or whole packing.
