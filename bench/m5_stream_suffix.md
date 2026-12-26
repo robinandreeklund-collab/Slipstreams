@@ -2979,3 +2979,10 @@ improved in 3/8 pairs. Neither arm established an advantage over historical
 stock 64-block runs (144.23 and 136.05 tok/s), which were not interleaved.
 No promotion. The next comparison charges all extra work against stock
 on the two prompts with the largest predicted savings.
+
+### Reject smooth retention versus stock, 26 Dec 2026
+
+Including all placement overhead, decode for 2052 rose 145.69 to 146.55
+tok/s and for 2054 stayed 137.65. Matched route hashes and outputs. The
+500 and 341 fewer misses were insufficient. Prefill slowed in 8/8 pairs,
+total time improved only 2/8, median total +0.18% and +0.51%. No promotion.
