@@ -3422,3 +3422,13 @@ Session 82605 completed all 39 development controls. Routed references,
 inputs and active expert sets matched. First tokens 39/39, but only
 31/39 passed. Mean KL .0013332 and worst PPL +1.441%, both worse than
 moment. Stop rank-one tuning. No confirm use, no repack.
+
+## 2026-12-26 19:20 CET - Cross-validation of expert allocation
+GPU routecv 31774 reproduced joint scores and keep lists on 1685
+positions (1505 unique activations per layer). Fit 15 prompts, audit
+only activations absent from training in the 16th. Equal weight per
+distinct activation reduced mean relative routed squared error on
+layer 65 from .000874 to .000796 (16/16 folds); on 67 only 9/16.
+At 65 repeated-token inclusive training loss rose from .000417 to
+.000437. Test only layer 65 allocation at unchanged aligned bytes,
+keeping 67 fixed to prior joint policy. No promotion or confirm use.

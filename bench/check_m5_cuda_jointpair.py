@@ -10,8 +10,8 @@ from check_m5_cuda_expand import Expand
 from report_m5_cuda_panel import KEYS,audit
 
 
-def prepare(f):
-    rank = gpu.load("cuda_jointrank")[str(f)]
+def prepare(f,series="jointrank"):
+    rank = gpu.load("cuda_"+series)[str(f)]
     pack = gpu.load("cuda_pack65" if f==65 else "cuda_momentpack")
     keep = sorted(range(512),key=lambda e:-rank["scores"][e])[:140 if f==65 else 134]
     records = {e:v for e,v in pack["experts"].items() if int(e) not in keep}
@@ -37,14 +37,27 @@ def prepare(f):
     return store
 
 
-if __name__=="__main__":
+def main(distinct=False):
     gpu.owner = sys.argv[1]
     gpu.guard(gpu.owner,True)
     torch.cuda.set_per_process_memory_fraction(.30)
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
-        early,late = prepare(65),prepare(67)
+        tag="jointpair"
+        if distinct:
+            from check_m5_cuda_jointrank import run as fit
+            tag="distinctpair"
+            cv=gpu.load("cuda_routecv")[0]
+            if cv["layer"]!=65 or len(cv["rows"])!=16 or not all(r["distinct"]<r["raw"] for r in cv["rows"]):
+                raise ValueError("calibration transfer gate")
+            path=Path("bench/m5_stream_cuda_distinctrank.json")
+            if not path.exists():
+                rank=fit(65,distinct=True)
+                with path.open("x") as f:
+                    json.dump({"65":rank},f,indent=2,allow_nan=False)
+                    f.write("\n")
+        early,late = prepare(65,"distinctrank" if distinct else "jointrank"),prepare(67)
         gpu.manifest_hash = digest(late.records)
         for key in KEYS:
             gpu.store = late
@@ -62,7 +75,7 @@ if __name__=="__main__":
                 with control.open("x") as f:
                     json.dump(row,f,indent=2,allow_nan=False)
                     f.write("\n")
-            path = Path(f"bench/m5_stream_cuda_jointpair_{key}.json")
+            path = Path(f"bench/m5_stream_cuda_{tag}_{key}.json")
             if path.exists():
                 continue
             row = run(key,early,late,control="jointcontrol")
@@ -72,3 +85,6 @@ if __name__=="__main__":
                 json.dump(row,f,indent=2,allow_nan=False)
                 f.write("\n")
             print(key,row["switched"],row["results"]["both"]["ppl_pct"],flush=True)
+
+if __name__=='__main__':
+    main()

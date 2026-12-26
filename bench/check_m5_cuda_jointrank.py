@@ -30,7 +30,7 @@ def extra(f):
     return tuple(torch.cat(parts) for parts in columns)
 
 
-def run(f):
+def run(f,*,return_errors=False,distinct=False):
     pack = gpu.load("cuda_pack65" if f==65 else "cuda_momentpack")
     store = candidate(f)
     store.records = pack["experts"]
@@ -52,7 +52,12 @@ def run(f):
         original[ix,slot] = a*w[ix,slot,None]
         error[ix,slot] = (b-a)*w[ix,slot,None]
     energy = original.double().sum(1).square().sum(1).clamp_min(1e-20)
+    if return_errors:
+        return z,r,error.double(),energy
     impact = error.double().square().sum(2)/energy[:,None]
+    if distinct:
+        _,idx,counts=torch.unique(z,dim=0,return_inverse=True,return_counts=True)
+        impact=impact/counts[idx,None]
     scores = torch.stack([impact[r==i].sum() for i in range(512)])
     if not torch.isfinite(scores).all():
         raise ValueError("nonfinite error")

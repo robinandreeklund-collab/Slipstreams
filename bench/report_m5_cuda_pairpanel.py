@@ -38,9 +38,9 @@ def allocation(early):
     return identity,set(map(int,records)),size
 
 
-def joined(early):
+def joined(early,distinct=False):
     f = 65 if early else 67
-    rank = load("cuda_jointrank")[str(f)]
+    rank = load("cuda_distinctrank" if distinct else "cuda_jointrank")[str(f)]
     pack = load("cuda_pack65" if early else "cuda_momentpack")
     keep = sorted(range(512),key=lambda e:-rank["scores"][e])[:140 if early else 134]
     records = {e:r for e,r in pack["experts"].items() if int(e) not in keep}
@@ -51,7 +51,8 @@ def joined(early):
     return sha,set(map(int,records))
 
 
-def report(budget=False,joint=False):
+def report(budget=False,joint=False,distinct=False):
+    joint=joint or distinct
     left,_ = manifest(True)
     right,active = manifest(False)
     tag = "budgetpair" if budget else "pairpanel"
@@ -59,8 +60,8 @@ def report(budget=False,joint=False):
         left,_,size = allocation(True)
         right,active,_ = allocation(False)
     if joint:
-        tag = "jointpair"
-        left,_ = joined(True)
+        tag = "distinctpair" if distinct else "jointpair"
+        left,_ = joined(True,distinct)
         right,active = joined(False)
     cases = {}
     groups = {name:{} for name in ("only65","only67","both")}
@@ -121,13 +122,14 @@ if __name__=="__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--budget",action="store_true")
     modes.add_argument("--joint",action="store_true")
+    modes.add_argument('--distinct',action='store_true')
     args = parser.parse_args()
-    result = report(args.budget,args.joint)
+    result = report(args.budget,args.joint,args.distinct)
     print(json.dumps(result,indent=2))
     if args.save:
         if result["pending"]:
             parser.error("incomplete")
-        tag = "jointpair" if args.joint else "budgetpair" if args.budget else "pair"
+        tag = "distinctpair" if args.distinct else "jointpair" if args.joint else "budgetpair" if args.budget else "pair"
         with Path(f"bench/m5_stream_cuda_{tag}_summary.json").open("x") as f:
             json.dump(result,f,indent=2,allow_nan=False)
             f.write("\n")
