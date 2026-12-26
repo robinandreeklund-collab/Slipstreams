@@ -3394,3 +3394,15 @@ to masked controls at all four boundaries. Prompt alone after warmup
 151.15/144.83/127.72/123.76 GB, cold TTFT 17.025/16.977/15.539/15.420 s.
 Instrumented runs only, peak 28072 MiB. No PCIe wire-byte claim.
 No jobs or locks. Next inspect batch-max limits, memory scaling, prefill chunk reuse and capture plan. Target fewer prompt fetches within unchanged budgets. Preserve routing and output. Prefer payload16 then groupcli16 then groupbytes16 below 2100 MiB or sparsefetchsmall below 2200.
+
+## 2026-12-26 17:33 CET - Two 1024-row passes through first 2048 tokens
+Isolated generated CLI only. Scratch follows bmax, wide forks 112 to
+56. No change to graph keys or sparse tail. Same outputs on four full
+5974-slot controls. Session 5517 finished captures, then second GPU
+comparison preflight stopped at 75 with prior CUDA context still live.
+Session 95684 reran comparisons in separate processes using same lock,
+all 2916750 per-layer ordered choices matched exactly. Prompt fetch
+GB 151.154 to 99.525, 144.833 to 96.731, 127.717 to 73.809, 123.760 to
+72.362. Decode MiB/token 85.03/96.96/101.24/98.92, slightly higher.
+Peak 28548 MiB. No speed claim from traces. Keep compact guards.
+Session 17629 PID 58964 stream-widetime-58964 in progress. First two same-binary controls passed. Collect remaining controls then 32 mirrored timings. Resume -Mode widetime on 75 only if safe. Report py -3.13 -B bench/check_m5_cuda_widetime.py after completion. For compact budget prefer payload16 then groupcli16 below 2100 MiB. Consider scratch reuse before wide compact trial.

@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None,sidefour=None,draft_log=False,amix=None,grouped=False):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None,sidefour=None,draft_log=False,amix=None,grouped=False,wideprefix=False):
     if depth is not None and (depth not in (1,3) or cap!=256 or not cli or not overlap):
         raise ValueError('invalid depth probe')
     if balanced and not compact:
@@ -72,6 +72,10 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     if trace:
         cmd+=["--route-record",str(route)]
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
+    if wideprefix:
+        if exe.name!="m5_widetime.exe" or not cli or not grouped or compact:
+            raise ValueError("unexpected wide prefix profile")
+        env["M5_WIDE_PREFIX"]="1"
     if trace and exe.name == 'm5_gdpair.exe':
         env['M5_GDP_AUDIT']='1'
     if trace and exe.name in ("m5_ikjoin.exe","m5_iqjoin.exe"):
@@ -130,7 +134,7 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     forks=re.findall(r"wide text forks (\d+)",s)
     sites=re.findall(r"split refill sites (\d+)",s)
     if overlap:
-        if forks!=["112"] or len(sites)!=1 or int(sites[0])<28:
+        if forks!=(["56"] if wideprefix or exe.name=="m5_wideprefix.exe" else ["112"]) or len(sites)!=1 or int(sites[0])<28:
             raise ValueError(f"missing overlap {log} {forks} {sites}")
     elif forks or sites:
         raise ValueError(f"unexpected overlap {log}")
