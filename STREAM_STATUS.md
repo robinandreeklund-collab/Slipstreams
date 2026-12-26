@@ -3110,3 +3110,29 @@ but caps hits at 4 and multiplies by 116 without saturating at 255.
 Match simulation exactly, activate only after spec_read. Use isolated
 generated fork like m5_stream_smooth.py. Include overhead against stock.
 Desktop ~2698 MiB. Prioritize payload16 <2100, sparsefetchsmall <2200.
+
+## 2026-12-26 13:50 CET - hitpilot16 compiled, not timed
+Isolated generated m5_hitpilot.exe built successfully (47541).
+Uncommitted generator, build script, runner and hitpilot16 wrapper.
+Only run & bench/run_m5_cuda_unpack.ps1 -Mode hitpilot16 below 2100
+after payload16. Four trace controls require exact predicted misses,
+output and routes, then compare against stock for 2560 and 2054.
+No process pending. Desktop 2741 MiB. If compact still unavailable,
+extend compactreuse GPU replay to holdout lengths using existing
+matched long traces or evaluate combined prompt and causal credit.
+No edits to engine sources. Commit pilot after validation.
+
+## 2026-12-26 14:01 CET - hitpilot full controls passed
+jointreuse CUDA replay matched previous compact stock, hit and smooth
+counters. At 2262 slots log56 plus hit116 gave 88742 misses vs 89183
+hit only, a further 441 saves unlikely to justify prompt ranking.
+On two additional 1885-slot 64-token traces hit116 reduced misses
+6095 to 5817 and 6667 to 6538. At 5974 slots only 73 fewer in 30423
+and one prompt regressed. Skip full timing. Guarded hitpilotfull
+session 17239 exited 0. Real CLI matched predicted misses exactly on
+all four 256-token traces, ordered choices and output hashes identical.
+Peak 28119 MiB. No claim of faster generation. No production change.
+Next payload16 then hitpilot16 <2100 MiB, sparsefetchsmall <2200.
+No running jobs. Desktop 2631 MiB. If still blocked, investigate
+causal history surviving eviction on these compact traces. Check
+earlier history experiments before coding. No guard changes.

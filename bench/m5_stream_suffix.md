@@ -3101,3 +3101,18 @@ but caps hits at 4 and multiplies by 116 without saturating at 255.
 Match simulation exactly, activate only after spec_read. Use isolated
 generated fork like m5_stream_smooth.py. Include overhead against stock.
 Desktop ~2698 MiB. Prioritize payload16 <2100, sparsefetchsmall <2200.
+
+## 2026-12-26 14:01 CET - hitpilot full controls passed
+jointreuse CUDA replay matched previous compact stock, hit and smooth
+counters. At 2262 slots log56 plus hit116 gave 88742 misses vs 89183
+hit only, a further 441 saves unlikely to justify prompt ranking.
+On two additional 1885-slot 64-token traces hit116 reduced misses
+6095 to 5817 and 6667 to 6538. At 5974 slots only 73 fewer in 30423
+and one prompt regressed. Skip full timing. Guarded hitpilotfull
+session 17239 exited 0. Real CLI matched predicted misses exactly on
+all four 256-token traces, ordered choices and output hashes identical.
+Peak 28119 MiB. No claim of faster generation. No production change.
+Next payload16 then hitpilot16 <2100 MiB, sparsefetchsmall <2200.
+No running jobs. Desktop 2631 MiB. If still blocked, investigate
+causal history surviving eviction on these compact traces. Check
+earlier history experiments before coding. No guard changes.
