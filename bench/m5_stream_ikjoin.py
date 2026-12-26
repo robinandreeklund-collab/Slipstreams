@@ -48,4 +48,5 @@ change(a,r'''    if(e.ik_audit) {
         fprintf(stderr,"m5: ik audit %d %llu %llu\n",iD,ik_host[0],ik_host[1]);
     }
 '''+a)
-Path(".stream-lab/m5_ikjoin.cu").write_text(src,encoding="utf-8")
+if __name__=="__main__":
+    Path(".stream-lab/m5_ikjoin.cu").write_text(src,encoding="utf-8")

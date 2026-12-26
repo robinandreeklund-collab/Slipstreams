@@ -3345,3 +3345,12 @@ IW, softmax or rounding. Four controls matched every one of 1259520
 pre-normalization key values bitwise against a separate CUDA launch,
 plus ordered expert routes and output hashes. Shadow disabled in timings.
 Session 85747 PID 46204 holds stream-ikjoin-46204. 2/16 timings saved. Collect, resume guarded -Mode ikjoin on 75 if eligible. After completion run py -3.13 -B bench/check_m5_cuda_ikjoin.py and commit timing results. Next consider pre-normalizing IQ then including it in same launch with separate quantized input, or inspect B.iw. Never pass four-row B.iw to unbounded maddb. Prefer payload16 then groupcli16 below 2100 MiB.
+
+## 2026-12-26 16:52 CET - IK timing and IQ controls
+Session 85747 passed 16 launches. Key projection co-launch at full
+budget improved grouped decode 157.63 to 158.19 and 148.39 to 149.12,
+7/8 wins. Total only 3/8. No promotion. IQ extension also includes
+normalized query projection with separate scratch for quantization,
+leaving four-row IW untouched. Four controls matched 6297600 actual
+key and query output values bitwise plus ordered routes and answers.
+Session 7224 PID 57168 holds stream-iqjoin-57168. Timings underway. Collect, resume guarded -Mode iqjoin on 75 if eligible. After completion run py -3.13 -B bench/check_m5_cuda_iqjoin.py and commit 16 timings. Next evaluate bounded B.iw projection or profile remaining GDP costs. Prefer payload16 then groupcli16 below 2100 MiB.

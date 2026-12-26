@@ -3296,3 +3296,11 @@ has only 128 rows (16 blocks) alone. Same x input, no change to IQ,
 IW, softmax or rounding. Four controls matched every one of 1259520
 pre-normalization key values bitwise against a separate CUDA launch,
 plus ordered expert routes and output hashes. Shadow disabled in timings.
+
+## 2026-12-26 16:52 CET - IK timing and IQ controls
+Session 85747 passed 16 launches. Key projection co-launch at full
+budget improved grouped decode 157.63 to 158.19 and 148.39 to 149.12,
+7/8 wins. Total only 3/8. No promotion. IQ extension also includes
+normalized query projection with separate scratch for quantization,
+leaving four-row IW untouched. Four controls matched 6297600 actual
+key and query output values bitwise plus ordered routes and answers.

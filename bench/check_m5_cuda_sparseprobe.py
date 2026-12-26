@@ -72,7 +72,7 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     if trace:
         cmd+=["--route-record",str(route)]
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
-    if trace and exe.name=="m5_ikjoin.exe":
+    if trace and exe.name in ("m5_ikjoin.exe","m5_iqjoin.exe"):
         env["M5_IK_AUDIT"]="1"
     if cli:
         if width not in (0,4) or overlap!=bool(width):
