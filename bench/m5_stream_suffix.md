@@ -3439,3 +3439,14 @@ Both-layer passes fell 27 to 22, mean KL .002929 to .002999, worst
 PPL +2.482 to +2.536%, changed routing positions 583 to 635 of 4894.
 Layer 67 alone stayed identical. Calibration error on unseen rows did
 not transfer to development quality. Retain the joint reference.
+
+## 2026-12-26 19:40 CET - Stop lossy experiments and profile cache pressure
+Session 41304 passed integrity. Projected ranking 26/39 vs joint
+27/39, worst PPL +3.274% vs +2.482%. Rejected. Lossy work paused.
+CUDA prefixpressure validated all 12 full-budget route schedules
+against measured prompt and decode bytes and all four 512-row controls
+against 2262-slot miss counts. At 2262 slots, changing prefix width
+alone changed decode misses by at most two per prompt. 1024-row
+resident-hit credit 116 predicts 23144 to 22712, 23132 to 22164,
+21670 to 21072 and 24602 to 23232 decode misses. These are replay
+counts, not measured 16 GiB speed. Full capacity effect negligible.

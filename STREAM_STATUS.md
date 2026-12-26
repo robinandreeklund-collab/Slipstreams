@@ -3584,3 +3584,14 @@ same binary and 2262 slots. Check outputs, decode, prefill, TTFT and
 peak per prompt. Keep existing guards. If blocked by desktop memory
 prioritize profiling decode under expert cache pressure via guarded
 GPU replay and reduce scratch or traffic. Do not count replay as E2E.
+
+## 2026-12-26 19:40 CET - Stop lossy experiments and profile cache pressure
+Session 41304 passed integrity. Projected ranking 26/39 vs joint
+27/39, worst PPL +3.274% vs +2.482%. Rejected. Lossy work paused.
+CUDA prefixpressure validated all 12 full-budget route schedules
+against measured prompt and decode bytes and all four 512-row controls
+against 2262-slot miss counts. At 2262 slots, changing prefix width
+alone changed decode misses by at most two per prompt. 1024-row
+resident-hit credit 116 predicts 23144 to 22712, 23132 to 22164,
+21670 to 21072 and 24602 to 23232 decode misses. These are replay
+counts, not measured 16 GiB speed. Full capacity effect negligible.
