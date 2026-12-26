@@ -3038,3 +3038,15 @@ round fell 4.7253 to 4.6133 and 4.5542 to 4.4413 for W1, 4.7315 to
 4.5269 and 4.5516 to 4.3514 for W2. These timings omit graph joins,
 model compute, and real slot scatter. Test noncontiguous addresses and
 overlap before considering any engine change.
+
+### Scattered row2 loads with concurrent W1, 26 Dec 2026
+
+CUDA pointer lists permuted the 512 source and destination slots together.
+The same 2262-slot miss counts gave lower isolated transfer times in 16/16
+pairs. W2 then ran on a side stream alongside the engine k_exp1 kernel
+using 128 pairs of layer-66 calibration activations and their routed W1
+weights. The joined interval improved in 8/8 pairs. Medians in ms per
+round fell 4.8530 to 4.6437 and 4.6804 to 4.4572. The native W2 plane
+and the concurrent W1 output buffer matched byte for byte. This reuses
+one layer and rotates synthetic addresses. It excludes other model work,
+packing cost and cache management. No end-to-end speed claim.

@@ -32,7 +32,7 @@ def pack(raw,rows):
     return out,esc,len(ids)
 
 
-def measure(fn,store,k,rows,reverse=False,replay=None):
+def load_plane(store,k,rows):
     host=torch.empty(512,C+S,device="cpu",dtype=torch.uint8,pin_memory=True)
     for e in range(512):
         if e%32==0:
@@ -46,6 +46,11 @@ def measure(fn,store,k,rows,reverse=False,replay=None):
             if len(buf)!=len(dst):
                 raise ValueError("layout")
             dst.copy_(torch.frombuffer(bytearray(buf),dtype=torch.uint8))
+    return host
+
+
+def measure(fn,store,k,rows,reverse=False,replay=None,scatter=False):
+    host=load_plane(store,k,rows)
     raw=host.to("cuda")
     coded,esc,n=pack(raw,rows)
     packed=torch.empty(coded.shape,dtype=torch.uint8,device="cpu",pin_memory=True)
@@ -55,11 +60,20 @@ def measure(fn,store,k,rows,reverse=False,replay=None):
     stream=torch.cuda.current_stream()
     if not (host.is_pinned() and packed.is_pinned() and out.is_cuda and esc.is_cuda):
         raise ValueError("bad CUDA buffers")
-    def launch(arm,start,count,blocks):
+    if scatter:
+        # Mirrored permutation keeps each native slot comparable to raw.
+        ids=(torch.arange(512,dtype=torch.int64)*179+71)%512
+        if ids.unique().numel()!=512:
+            raise ValueError("invalid permutation")
+        ptrs=[(ids*t.stride(0)+t.data_ptr()).contiguous() for t in (host,packed,out)]
+        if not all(t.is_cuda and t.dtype==torch.int64 for t in ptrs):
+            raise ValueError("CUDA list required")
+    def launch(arm,start,count,blocks,transfer=None):
         src=(host,packed)[arm]
         if start+count>512:
             raise ValueError("bad CUDA buffers")
-        rc=fn(stream.cuda_stream,src[start].data_ptr(),out[start].data_ptr(),esc.data_ptr(),count,rows,arm,blocks)
+        sp,dp=(ptrs[arm],ptrs[2]) if scatter else (src,out)
+        rc=fn((stream if transfer is None else transfer).cuda_stream,sp[start].data_ptr(),dp[start].data_ptr(),esc.data_ptr(),count,rows,arm,blocks)
         if rc:
             raise ValueError(rc)
     results={}
@@ -113,7 +127,7 @@ def main(series="rowfetch",reverse=False,replay=None):
         result=dict(device=torch.cuda.get_device_name(),prefix=store.mixed_prefix,
                     native=C+S,packed=C+P)
         for k,rows in (("w1",4096),("w2",768)):
-            result[k]=measure(fn,store,k,rows,reverse,replay)
+            result[k]=measure(fn,store,k,rows,reverse,replay,scatter=series=="rowlist")
     if replay:
         series+="trace"
     if reverse:

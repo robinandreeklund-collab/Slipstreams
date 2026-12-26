@@ -3026,3 +3026,14 @@ visits. See m5_stream_suffix.md. First check lock and sessions. Retrying
 sparsefetchsmall under original 2200 guard. Next validate noncontiguous
 fetch list (device pointer arrays, same real miss counts) and evaluate
 overlap. Prioritize payload16 then fetchrepeat16 when idle below 2100.
+
+## 2026-12-26 12:51 CET - scattered and concurrent row2
+96436 idle stop 2204 MiB. Sessions 80887 and 62276 exited 0, verifier
+replay pointer-list and concurrent W1 tests passed (see suffix). No jobs.
+Idle 2375 MiB. Next try a bounded actual CLI pilot for W2 only on four
+trunk layers. Keep original mapped raw data and native slots intact,
+CUDA-pack scale sidecars only for the selected layers, verify every
+scale byte on GPU before use. Compare at same cache capacity with native
+controls, accounting for preparation and decode separately. Do not pack
+whole model. If idle <2200 resume sparsefetchsmall or below 2100
+prioritize payload16, fetchrepeat16 then verifiergrid. Keep guards intact.

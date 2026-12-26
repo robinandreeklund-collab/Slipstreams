@@ -7,8 +7,13 @@ template<bool packed, int rows>
 __global__ void fetch(const unsigned char *src, unsigned char *dst, const unsigned char *esc, int count) {
     int i=blockDim.x*blockIdx.x+threadIdx.x, step=blockDim.x*gridDim.x;
     for(int e=0;e<count;e++) {
+#ifdef ROWFETCH_LIST
+        const auto *s=reinterpret_cast<const unsigned char *const *>(src)[e];
+        auto *d=reinterpret_cast<unsigned char *const *>(dst)[e];
+#else
         const auto *s=src+size_t(e)*(codes+(packed?compact:scales));
         auto *d=dst+size_t(e)*(codes+scales);
+#endif
 #ifdef ROWFETCH_EARLY
         // Issue independent metadata reads before the much longer code copy.
         // One thread restores four 32-bit words. 4096-row planes use six

@@ -5,7 +5,7 @@ from check_m5_cuda_rowfetch import main
 from check_m5_cuda_sparsecache import gpu,parse,simulate,load
 
 
-def replay(launch,stream,out,raw,k):
+def replay(launch,stream,out,raw,k,product=None):
     result={}
     for n in (2499,2560):
         gpu.check()
@@ -26,7 +26,14 @@ def replay(launch,stream,out,raw,k):
             graph=torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph,stream=stream):
                 for i,count in enumerate(chunk,offset):
-                    launch(arm,(i*157)%(513-max(1,count)),count,64)
+                    start=(i*157)%(513-max(1,count))
+                    if product is None:
+                        launch(arm,start,count,64)
+                    else:
+                        product.side.wait_stream(stream)
+                        launch(arm,start,count,64,product.side)
+                        product.launch(i,stream)
+                        stream.wait_stream(product.side)
             return graph
         graphs=[[],[]]
         for offset in range(0,len(visits),256):
@@ -47,6 +54,8 @@ def replay(launch,stream,out,raw,k):
                 b.record()
                 b.synchronize()
                 elapsed+=a.elapsed_time(b)
+            if product is not None and i<2:
+                product.check()
             if i<2 and not torch.equal(out,raw):
                 raise ValueError("native output drift")
             if i>=2:
