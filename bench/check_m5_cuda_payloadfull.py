@@ -6,12 +6,35 @@ import re
 import sys
 import time
 from check_m5_cuda_sparsefit16 import PANEL,load
-from check_m5_cuda_sparseprobe import capture,LAB,DIR
+LAB=Path('.stream-lab')
+DIR=LAB/'mtptraces'
 
 EXE=LAB/"m5_payload.exe"
 
 
+def payload(row):
+    log=(DIR/row["log"]).read_text(errors="replace")
+    phases=re.findall(r"m5: payload (\w+) (\d+) (\d+) (\d+) (\d+)",log)
+    if [a[0] for a in phases]!=["warm","prompt","first","end"]:
+        raise ValueError((row["log"],phases))
+    totals={}
+    prev=[0]*3
+    stride=2*(4096*768//2+4096*768//32)
+    for phase,whole,w1,w2,size in phases:
+        b=list(map(int,(whole,w1,w2)))
+        if (int(size)!=stride or b[0]%stride or b[1]!=b[2] or b[1]%(stride//2)
+                or any(x<y for x,y in zip(b,prev))):
+            raise ValueError((row["log"],phases))
+        totals[phase]=b
+        prev=b
+    delta=sum(prev)-sum(totals["first"])
+    if sum(prev)-sum(totals["warm"])!=stride*row["misses"] or not 0<delta<sum(prev) or not prev[1]:
+        raise ValueError((row["log"],phases,row["misses"]))
+    return totals,delta
+
+
 def run(owner,compact=False,skip_cal=None,small=False,grouped=False):
+    from check_m5_cuda_sparseprobe import capture
     if small and (not compact or skip_cal is not None):
         raise ValueError("small requires stock compact mode")
     exe=EXE if skip_cal is None else LAB/"m5_calbytes.exe"
@@ -45,23 +68,7 @@ def run(owner,compact=False,skip_cal=None,small=False,grouped=False):
             raise ValueError("grouped budget or dispatch drift")
         if skip_cal is not None and row["skip_cal"]!=skip_cal:
             raise ValueError("calibration arm drift")
-        log=(DIR/row["log"]).read_text(errors="replace")
-        phases=re.findall(r"m5: payload (\w+) (\d+) (\d+) (\d+) (\d+)",log)
-        if [a[0] for a in phases]!=["warm","prompt","first","end"]:
-            raise ValueError((row["log"],phases))
-        totals={}
-        prev=[0]*3
-        stride=2*(4096*768//2+4096*768//32)
-        for phase,whole,w1,w2,size in phases:
-            b=list(map(int,(whole,w1,w2)))
-            if (int(size)!=stride or b[0]%stride or b[1]!=b[2] or b[1]%(stride//2)
-                    or any(x<y for x,y in zip(b,prev))):
-                raise ValueError((row["log"],phases))
-            totals[phase]=b
-            prev=b
-        delta=sum(prev)-sum(totals["first"])
-        if sum(prev)-sum(totals["warm"])!=stride*row["misses"] or not 0<delta<sum(prev) or not prev[1]:
-            raise ValueError((row["log"],phases,row["misses"]))
+        totals,delta=payload(row)
         if skip_cal is not None:
             base=load(f"payload{budget}_{n}") if not skip_cal else load(f"calbytes0{budget}_{n}")
             if skip_cal and (base["binary"]!=binary or row["warm_graphs"]!=base["warm_graphs"]):

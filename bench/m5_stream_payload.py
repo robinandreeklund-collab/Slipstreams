@@ -31,4 +31,6 @@ inject('    if (spec && greedy > 0) {','        print_payload("prompt");')
 anchor=next(line for line in src.splitlines() if 'if (e.card_on) fprintf(stderr, "m5: experts, by the card:' in line)
 inject(anchor,'    print_payload("end");')
 if __name__=="__main__":
-    Path(".stream-lab/m5_calbytes.cu" if fixed else ".stream-lab/m5_groupbytes.cu" if sys.argv[1:]==["--grouped"] else ".stream-lab/m5_payload.cu").write_text(src,encoding="utf-8")
+    names={(): "payload", ("--fixed",): "calbytes", ("--grouped",): "groupbytes", ("--stack",): "stackbytes"}
+    name=names[tuple(sys.argv[1:])]
+    Path(f".stream-lab/m5_{name}.cu").write_text(src,encoding="utf-8")
