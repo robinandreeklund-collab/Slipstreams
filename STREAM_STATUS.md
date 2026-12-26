@@ -3315,3 +3315,12 @@ py -3.13 -B bench/check_m5_cuda_groupcli.py and also
 py -3.13 -B bench/report_m5_cuda_groupcli.py (new offline audit).
 Commit remaining 2054 timings and summary. If 75 resume guarded
 groupcli. Prioritize payload16 then groupcli16 below 2100 MiB.
+
+## 2026-12-26 16:29 CET - grouped CLI 32/32 complete
+Session 14672 exited 0. Both CLI and saved-evidence audits passed.
+At 5974 slots on RTX 5090, same uninstrumented binary 8192 masked
+vs 4096 grouped, four prompts and 16 adjacent pairs. Pooled generation
+140.90 to 153.10 tok/s (+8.66%), 16/16 faster. Prefill 363.33 to
+366.16 tok/s (11/16). Paired median cold TTFT delta -60 ms (11/16),
+but marginal medians 16.1765 vs 16.262 s. Total -205.5 ms paired
+median (15/16). Peak board 28114 vs 28113 MiB. No 16 GiB inference.
