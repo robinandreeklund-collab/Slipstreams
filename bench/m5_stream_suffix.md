@@ -2900,3 +2900,15 @@ halves from 64 to 32 blocks improved decode in 7/8 pairs (144.31 to
 146.34 and 135.53 to 136.53 tok/s). Cold first token won only 2/8 and
 total duration won 3/8, median total +0.03% and +0.37%. No promotion.
 Four matching traced controls, 16 untraced launches. Production unchanged.
+
+### CUDA expert payload, full cache, 26 Dec 2026
+
+Counters at the whole, W1 and W2 fetch kernels measured 85.01 and
+96.94 MiB per subsequent token for 2499 and 2560 at 64 blocks. Both
+runs generated 256 identical tokens versus their frozen references.
+Initial accounting exceeded the engine miss count by 4863 experts.
+Sampling immediately after graph warm-up confirmed 16253779968 bytes
+before prompt processing in both runs. Subtracting these bytes exactly
+reconciles all later payload with recorded misses. This counts requested
+expert data, excluding other transfers and PCIe protocol overhead.
+No timings from instrumented launches are used.

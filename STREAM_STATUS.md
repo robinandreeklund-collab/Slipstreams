@@ -2884,3 +2884,30 @@ differences as instrumented only. Commit harness and eight records.
 Resume fetchrepeat16 then verifiergrid if idle <2100. Otherwise inspect
 the actual split refill implementation for a narrower CUDA grid trial
 or measure verifier transfer bytes. Preserve existing limits.
+
+## 2026-12-26 10:50 CET - split grid experiment
+36373 exited 0, eight profiles in bf692ef. Main got faster at 64 while
+tail and exposed W2 wait grew. Generated a diagnostic EXE in .stream-lab
+(build-splitgrid.cmd exited 0). Production source untouched. Testing 32
+vs 64 only for k_fetch_part, keeping k_fetchl at 64. Idle 2220 MiB.
+Session 1398 PID 14884 splitgridfull holds lock. 2499 grid64 matched
+786930 ordered choices. Check status and session, resume same guarded
+mode if interrupted. Four traces then 16 timings. On success rerun
+py -3.13 -B bench/check_m5_cuda_splitgridfull.py and document/commit.
+If compact eligible resume fetchrepeat16 then verifiergrid. If still
+blocked prioritize direct transfer accounting and a small STREAM pilot.
+
+## 2026-12-26 11:01 CET - payload counters
+1398 passed, 32 split-only rejected for general use d98d8cd. First
+payloadfull diagnostic 18003 saw 56888 payloads vs 52025 reported.
+Graph warm-up resets placement stats. Built explicit warm snapshot
+and require end minus warm exactly equals miss bytes. CUDA counters
+measure expert payload only, not wire traffic. Session 48974 PID
+46728 running payloadfull, 2499 passed at 85.01 MiB per subsequent
+token, 4863 extra expert payloads in warm-up. Inspect session/lock.
+Document and commit on completion. If idle <2100 MiB run payload16
+then resume fetchrepeat16 and verifiergrid using shared guards.
+Otherwise prioritize STREAM pilot. Previous layergain.passed false,
+do not run layergainpanel. Test more regularized W2 gains in separate
+diagnostic against calibration and calchat, no held-out confirm.
+48974 exited 0, both payload checks passed, 2560 at 96.94 MiB per subsequent token.
