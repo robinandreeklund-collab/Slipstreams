@@ -76,9 +76,9 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
             raise ValueError("invalid split-only grid")
         env["M5_SPLIT_GRID"]=str(split_grid)
     if skip_cal is not None:
-        if skip_cal not in (0,1) or not cli or not overlap or blocks!=64 or depth not in (None,1):
+        if skip_cal not in (0,1) or not cli or not overlap or blocks not in (None,64) or depth not in (None,1):
             raise ValueError("invalid calibration toggle")
-        if exe.name=="m5_fixedwarm.exe":
+        if exe.name in ("m5_fixedwarm.exe","m5_warmedge.exe"):
             if skip_cal:
                 cmd.append("--fixed-warmup")
         else:
@@ -91,7 +91,7 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     if skip_cal is not None:
         warm=re.findall(r"graphs captured ahead: (\d+) graphs in (\d+) ms; (\d+) places",s)
         marker=(s.splitlines().count("m5: fixed warmup without adaptive calibration")==skip_cal
-                if exe.name=="m5_fixedwarm.exe" else
+                if exe.name in ("m5_fixedwarm.exe","m5_warmedge.exe") else
                 s.splitlines().count(f"m5: fixed calibration skipped {skip_cal}")==1)
         if (len(warm)!=1 or int(warm[0][0])<=0 or
                 not marker or

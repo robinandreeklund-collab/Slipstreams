@@ -2945,3 +2945,18 @@ Separate CUDA payload counters on both inputs measured 16253779968 vs
 1430519808 bytes of expert data during warm-up, a reduction of 14823260160
 bytes. Subsequent prompt and decode payload totals were unchanged. No
 server, adaptive-depth, or 16 GiB inference is implied by these measurements.
+
+### CLI --fixed-warmup, 26 Dec 2026
+
+Initial CLI build at 64 blocks, four traced controls and 16 timings.
+Identical 256-token histories and expert routes. Median paired cold first
+token time improved 3.11% and 3.28% (7/8 wins), start to last token
+2.82% and 2.95% (7/8). Decode 144.39 to 144.44 and 134.72 to 134.19
+tok/s. Use this flag for cold start only. No server or default change.
+A subsequent build also rejects --no-graphs explicitly.
+
+The final guard rejects six invalid combinations including disabled
+graphs. At the default fetch grid, 12 traced launches at 2052, 2054,
+2112, 2305, 2499 and 2560 tokens matched frozen outputs and ordered
+expert traces, including all four remainders. Each pair kept 15 graphs
+and identical miss counts. This validation is CLI only.

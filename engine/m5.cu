@@ -13,6 +13,7 @@
 //   --file-read     read ordered MXFP4 spans into pinned memory with buffered ReadFile
 //   --file-order    read contiguous MXFP4 experts in shard order into their original slots
 //   --split-refill  overlap W2 transfer with W1 on two-position MTP batches
+//   --fixed-warmup   CLI only, with --sparse-prefill: capture graphs without adaptive cost calibration.
 //   --sparse-prefill  CLI only, 2052..2560 tokens: four-row GPU masks after position 2048.
 //                   Requires --file-read --split-refill and their normal dependencies.
 //   --prefill-side  with --exact-tail --side-pick, overlap routed experts and mixer on wide text batches
@@ -5110,7 +5111,7 @@ struct Engine {
         fprintf(stderr, "m5: the windows' costs on the card (medians of five): 1 %.2f, 2 %.2f, 4 %.2f ms; a draft %.2f ms\n", cal_w[1], cal_w[2], cal_w[4], cal_d);
         reset();
     }
-    void warm_graphs() {
+    void warm_graphs(bool fixed_warmup = false) {
         if (!graphs) return;
         const double t0 = now_s(); const long long c0 = ncap; const bool log = cap_log; cap_log = false;
         places_side(false); CK(cudaDeviceSynchronize());
@@ -5123,7 +5124,9 @@ struct Engine {
                 const int tw[bVR] = {1, 1, 1, 1}; mark(); snapping = true; step_batch(tw, P, false, false); snapping = false; round_n = P; keep(1); }
             if (b >= ctx) break;
         }
-        if (mtp_on && scr_on) spec_calibrate();
+        // A fixed one-draft CLI never consults adaptive window prices.
+        // Server callers retain calibration even if the first request uses fixed depth.
+        if (mtp_on && scr_on && !fixed_warmup) spec_calibrate();
         CK(cudaDeviceSynchronize()); places_side(false); int back = 0;
         for (int i = 0; i < etot && i < (int)s_ol.size(); ++i) if (eowner_l[i] != s_ol[i] || eowner_e[i] != s_oe[i]) { if (s_ol[i] >= 0) expert_to_card(layers[s_ol[i]], s_oe[i], eslot(i)); ++back; }
         eplace = s_place; eowner_l = s_ol; eowner_e = s_oe; eused = s_used; euse = s_use; eclock = s_clock; ehit = s_hit; emiss = s_miss;
@@ -5720,7 +5723,7 @@ int main(int argc, char **argv) {
     using namespace m5;
     if (argc < 2) { fprintf(stderr, "usage: m5 <packed dir> --ids a,b,c [--greedy n] [--dump dir] [--all-logits] [--no-bf16] [--no-act-quant] [--no-kv-quant] [--release dir] [--verify]\n"); return 1; }
     static Engine e;
-    bool sparse4 = false;
+    bool sparse4 = false, fixed_warmup = false;
     std::vector<int> prompt; std::string dump, release, mtp_check; double temp = 0, top_p = 1; int top_k = 0; unsigned long long seed = 1; bool stop_end = false, spec = false, no_screen = false, host_head = false; int greedy = 0; bool all_logits = false, verify = false, do_bench = false, bench_ch = false, bench_li = false, bench_win = false, bench_fe = false, round_test = false, row = false, warm = false; std::string rrec_file;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
@@ -5728,6 +5731,7 @@ int main(int argc, char **argv) {
         if (a == "--file-read") { e.file_order = e.file_read = true; continue; }
         if (a == "--file-order") { e.file_order = true; continue; }
         if (a == "--split-refill") { e.split_refill = true; continue; }
+        if (a == "--fixed-warmup") { fixed_warmup = true; continue; }
         if (a == "--sparse-prefill") { sparse4 = true; continue; }
         if (a == "--prefill-side") { e.prefill_side = true; continue; }
         if (a == "--exact-tail") { e.exact_tail = true; continue; }
@@ -5846,6 +5850,8 @@ int main(int argc, char **argv) {
 #endif
     if (e.file_order && (row || !e.side_pick || !e.lock_experts || !e.map_experts))
         die("--file-order requires --side-pick and mapped experts");
+    if (fixed_warmup && (!sparse4 || !e.graphs || !spec || e.spec_fixed != 1 || e.copy_min != 0 || no_screen))
+        die("--fixed-warmup requires --sparse-prefill --spec --spec-fixed 1 --copy-min 0 with graphs and screening");
     if (e.split_refill && (!e.prefill_side || e.spec_fixed != 1 || e.copy_min != 0 || e.time_forks))
         die("--split-refill requires --prefill-side --spec-fixed 1 --copy-min 0 without fork profiling");
     if (sparse4 && (!e.split_refill || !e.file_read || !e.mtp_on || !e.card_mask || e.win_rows ||
@@ -5872,7 +5878,8 @@ int main(int argc, char **argv) {
     if (sparse4 && (!e.card_layer(false) || !e.mask_on() || e.round_capacity() < 4 ||
                     e.batch_width_at(prompt.size(), 0) != 512 || e.visual))
         die("requested sparse GPU path unavailable");
-    if (spec) warm = true; if (e.mtp_on && !no_screen) e.scr_on = true; if (e.scr_on) e.screen_make(); if (warm) e.warm_graphs();
+    if (spec) warm = true; if (e.mtp_on && !no_screen) e.scr_on = true; if (e.scr_on) e.screen_make(); if (warm) e.warm_graphs(fixed_warmup);
+    if (fixed_warmup) fprintf(stderr, "m5: fixed warmup without adaptive calibration\n");
     if (!mtp_check.empty()) { e.mtp_check(prompt, mtp_check); e.use_write(); return 0; }
     int *rrec_d = nullptr; const unsigned long long rrec_cap = 12ull << 20;
     if (!rrec_file.empty()) { CK(cudaMalloc((void **)&rrec_d, rrec_cap * sizeof(int))); CK(cudaMemcpyToSymbol(g_rrec, &rrec_d, sizeof rrec_d)); CK(cudaMemcpyToSymbol(g_rrec_cap, &rrec_cap, sizeof rrec_cap)); }

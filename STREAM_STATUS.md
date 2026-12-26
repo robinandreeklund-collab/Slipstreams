@@ -2946,3 +2946,14 @@ fixedwarmfull under GPU lock, verify four traces and 16 timing records
 with py -3.13 -B bench/check_m5_cuda_fixedwarmfull.py. Commit engine and
 fixedwarm harness only after validation. If compact eligible run payload16,
 fetchrepeat16 and verifiergrid. Keep defaults unchanged, no publication.
+
+## 2026-12-26 11:40 CET - CLI result and default grid audit
+73893 passed, repeated report ok, cold improved 7/8. Added explicit
+--no-graphs guard after review. New warmedge build passed 6 argument
+checks after moving the CUDA import inside run. Idle 2202 MiB.
+Session 59850 PID 40344 warmedge under lock checks flag off/on at
+default grid against frozen controls across 6 prompts. Verify session
+and all 12 results before committing engine, CLI tests and timings.
+No publication. Compact payload16, fetchrepeat16, verifiergrid pending
+when idle <2100. If still blocked, investigate prompt and verifier cache
+miss reduction from CUDA payload and placement traces.
