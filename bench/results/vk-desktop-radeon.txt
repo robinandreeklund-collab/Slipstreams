@@ -1,0 +1,62 @@
+The Vulkan probe (vk/probe.cpp) on the Radeon inside a desktop Ryzen 9 9950X3D: 2 compute units, RDNA 2, dual-channel
+DDR5 shared with the processor, 2026-12-17. One run, on a desktop in use. It shows that the shaders are right on AMD's own driver and what
+decoding costs a lane; it says nothing about the speed of a ROG Flow Z13.
+
+AMD Radeon(TM) Graphics, AMD proprietary driver 2026.04.17 (AMD proprietary shader compiler), subgroups 32-64, largest allocation 2.0 GiB
+  heap 0: 68.2 GiB, device
+  heap 1: 34.1 GiB
+  heap 2: 0.2 GiB, device
+
+ANSWERS against plain C++
+  t4     256 x  512, 1 subgroup , 1 column : 0 of 512 int8 values and 0 of 256 sums differ, scale off by 0.0e+00  ok
+  t4     512 x 2048, 1 subgroup , 1 column : 0 of 2048 int8 values and 0 of 512 sums differ, scale off by 0.0e+00  ok
+  t4     512 x 2048, 2 subgroups, 1 column : 0 of 2048 int8 values and 0 of 512 sums differ, scale off by 0.0e+00  ok
+  t4     512 x 4096, 4 subgroups, 1 column : 0 of 4096 int8 values and 0 of 512 sums differ, scale off by 0.0e+00  ok
+  t4     512 x 2048, 1 subgroup , 4 columns: 0 of 8192 int8 values and 0 of 2048 sums differ, scale off by 0.0e+00  ok
+  t4     256 x 2048, 4 subgroups, 8 columns: 0 of 16384 int8 values and 0 of 2048 sums differ, scale off by 0.0e+00  ok
+  t3p5   256 x  512, 1 subgroup , 1 column : 0 of 512 int8 values and 0 of 256 sums differ, scale off by 0.0e+00  ok
+  t3p5   512 x 2048, 1 subgroup , 1 column : 0 of 2048 int8 values and 0 of 512 sums differ, scale off by 0.0e+00  ok
+  t3p5   512 x 2048, 2 subgroups, 1 column : 0 of 2048 int8 values and 0 of 512 sums differ, scale off by 0.0e+00  ok
+  t3p5   512 x 4096, 4 subgroups, 1 column : 0 of 4096 int8 values and 0 of 512 sums differ, scale off by 0.0e+00  ok
+  t3p5   512 x 2048, 1 subgroup , 4 columns: 0 of 8192 int8 values and 0 of 2048 sums differ, scale off by 0.0e+00  ok
+  t3p5   256 x 2048, 4 subgroups, 8 columns: 0 of 16384 int8 values and 0 of 2048 sums differ, scale off by 0.0e+00  ok
+all right
+
+BANDWIDTH, plain reads (GB/s; device memory)
+   32 lanes a group:  1 MB 63  8 MB 59  24 MB 58  128 MB 59  128 MB 60
+   64 lanes a group:  1 MB 63  8 MB 58  24 MB 58  128 MB 58  128 MB 59
+  128 lanes a group:  1 MB 62  8 MB 58  24 MB 58  128 MB 58  128 MB 61
+
+PRODUCT, weights read once from memory (GB/s of weights; the tiles are decoded and multiplied)
+  t4  ,  512 columns wide:  1 subgroup 29
+  t4  , 2048 columns wide:  1 subgroup 30  2 subgroups 30  4 subgroups 28
+  t4  , 4096 columns wide:  1 subgroup 31  2 subgroups 30  4 subgroups 30
+  t3p5,  512 columns wide:  1 subgroup 31
+  t3p5, 2048 columns wide:  1 subgroup 34  2 subgroups 33  4 subgroups 31
+  t3p5, 4096 columns wide:  1 subgroup 34  2 subgroups 34  4 subgroups 33
+
+PRODUCT by vectors at once, 2048 wide, one subgroup (GB/s of weights)
+  t4  :  1 30  2 27  4 22  8 14  16 2
+  t3p5:  1 34  2 30  4 21  8 13  16 2
+
+PRODUCT from the cache, 8 MB over and over: what the arithmetic alone allows (GB/s of weights)
+  t4  :  1 30  4 22  8 14  16 2
+  t3p5:  1 34  4 21  8 13  16 2
+
+A DISPATCH (us each, 512 in a chain)
+     1 groups, each waits for the one before: 0.65
+     1 groups, none waits: 0.16
+    64 groups, each waits for the one before: 0.89
+    64 groups, none waits: 0.24
+  1024 groups, each waits for the one before: 8.77
+  1024 groups, none waits: 3.75
+  a submit and the wait for it, seen from the processor: 52
+
+OVER TIME: t4, 2048 wide, one vector, from memory (GB/s, mean of each 5 s)
+  30 30
+
+Reading it. 30 GB/s of t4 weights with one vector is 15 billion groups of four weights a second; 128 lanes at the
+part's rated 2.2 GHz give 282 billion lane cycles, so about 19 a group, fetching and multiplying included. Here the
+arithmetic is the limit (30 from memory and 30 from the cache, against 61 for plain reads). Forty compute units at 2.0 to
+2.9 GHz would decode 540 to 790 GB/s at the same cost a lane, above what their memory delivers. RDNA 3.5 may differ.
+Sixteen vectors at once collapse (2 GB/s): probably too many registers. Eight is the widest shape to use.

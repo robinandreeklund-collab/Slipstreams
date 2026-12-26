@@ -1,0 +1,12 @@
+sign1: 1.00 bits, weight error 36.36 %, coarse copy 63.6 MB   (173 s)
+  within  6.0 of the coarse best: rows mean     114 median     13 max   8369  arg max exact 100.000 %  KL mean 0.031385  p99 0.42081  max 1.1351     63.8 MB = 22 % of today
+  within  9.0 of the coarse best: rows mean    1930 median    184 max 111890  arg max exact 100.000 %  KL mean 0.003526  p99 0.04283  max 0.3511     67.5 MB = 24 % of today
+  within 12.0 of the coarse best: rows mean   19654 median   3783 max 241255  arg max exact 100.000 %  KL mean 0.000287  p99 0.00331  max 0.0475    103.8 MB = 36 % of today
+lm3: 1.58 bits, weight error 19.03 %, coarse copy 100.8 MB   (186 s)
+  within  6.0 of the coarse best: rows mean      35 median      4 max   2590  arg max exact 100.000 %  KL mean 0.020327  p99 0.20795  max 1.0412    100.8 MB = 35 % of today
+  within  9.0 of the coarse best: rows mean     337 median     24 max  29583  arg max exact 100.000 %  KL mean 0.003769  p99 0.03702  max 0.2676    101.4 MB = 35 % of today
+  within 12.0 of the coarse best: rows mean    2756 median    215 max 164250  arg max exact 100.000 %  KL mean 0.000580  p99 0.00639  max 0.0351    106.4 MB = 37 % of today
+lm4: 2.00 bits, weight error 11.76 %, coarse copy 127.1 MB   (214 s)
+  within  6.0 of the coarse best: rows mean      29 median      3 max   2910  arg max exact 100.000 %  KL mean 0.011017  p99 0.10264  max 0.1555    127.2 MB = 44 % of today
+  within  9.0 of the coarse best: rows mean     234 median     14 max  23710  arg max exact 100.000 %  KL mean 0.002210  p99 0.01987  max 0.0366    127.6 MB = 45 % of today
+  within 12.0 of the coarse best: rows mean    1681 median     94 max 142881  arg max exact 100.000 %  KL mean 0.000424  p99 0.00377  max 0.0058    130.6 MB = 46 % of today

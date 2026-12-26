@@ -1,0 +1,21 @@
+Qwen4-35B-A3B on a ROG Flow Z13 (Ryzen AI Max+ 395, Radeon 8060S), Turbo, charger, 2026-12-17. Third build (z13-engine-3) against the second.
+Third build: a sublayer's output is added to the streams by the next gate instead of a stage of its own (about 80 stages fewer), and
+barriers no longer wait for indirect arguments. 200 steps a run, the answer right in every run, variants in turns.
+
+median ms / best ms / tokens/s      round 1                 round 2                 round 3
+  second build                      13.88 / 13.55 / 71.9    13.85 / 13.51 / 72.1    13.85 / 13.57 / 72.1
+  third                             14.46 / 14.04 / 68.3    14.34 / 14.05 / 69.6    14.42 / 14.02 / 69.3
+  third --no-merge                  13.92 / 13.52 / 71.7    13.84 / 13.53 / 72.1    13.83 / 13.55 / 71.9
+  third --old-wait                  14.34 / 14.02 / 69.4    14.48 / 14.10 / 69.0    14.33 / 14.06 / 69.6
+
+The merge costs 3.5 %: the stage it removes took 0.63 ms, and the products before it grew by 1.1. Why is not known. It is off from the fourth build.
+The barriers make no difference.
+
+vk-probe --chain, us a link, median of 9: a product in a chain where each waits for the one before, alone and after an emit.
+  emit 2048 alone 1.93, emit 4096 alone 3.32
+  product 1.1 MB (272 x 8192)     8.57 (130 GB/s)   with emit 10.78
+  product 1.0 MB (2048 x 1024)    7.02 (149 GB/s)   with emit  9.27
+  product 4.2 MB (2048 x 4096)   22.09 (190 GB/s)   with emit 24.36
+  product 8.4 MB (8192 x 2048)   40.33 (208 GB/s)   with emit 42.54
+  product 12.6 MB (12352 x 2048) 59.28 (213 GB/s)   with emit 61.97
+A product is about 3.6 us and then its bytes at 227 GB/s. The fixed part is what a small product pays most for, and wide launches spread it.

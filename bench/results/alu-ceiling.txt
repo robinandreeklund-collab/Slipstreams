@@ -1,0 +1,15 @@
+weights per second (x 1e12), whole GPU, long kernels (launch cost negligible)
+warps per SM (170 blocks)                 1        2        4        8       16       32
+extract+convert+fma, 4 chains          2.48     4.95     9.80    10.51    10.77    10.63
+fma only                               7.31    14.64    28.88    34.36    33.21    34.77
+extract+convert only                   2.57     5.17    10.27    11.01    11.29    11.15
+extract+convert+fma, 16 chains         2.30     4.59     9.06    10.14    10.45    10.59
+shift+and+or+sub+fma (no convert)      2.82     5.64    11.19    12.57    12.01    12.10
+mask+or+sub+fma (in place)             2.97     5.94    11.74    12.83    13.22    13.26
+340 / 680 blocks x 256, 1360 x 128      340      680     1360         
+extract+convert+fma, 4 chains         10.46    10.55    10.45
+fma only                              34.75    35.05    34.76
+extract+convert only                  10.91    11.05    11.05
+extract+convert+fma, 16 chains        10.31    10.42    10.53
+shift+and+or+sub+fma (no convert)     12.28    12.25    12.57
+mask+or+sub+fma (in place)            12.88    13.09    13.06

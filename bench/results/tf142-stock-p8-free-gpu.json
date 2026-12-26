@@ -1,0 +1,138 @@
+{
+ "label": "tensorfold-1.4.2-orig qwen3.5-2b mlx4 parallel=8 ",
+ "model": "qwen2b",
+ "max_tokens": 256,
+ "temperature": 0.0,
+ "repeats": 5,
+ "gpu_before": "5046 MiB, 5 %",
+ "started": "2026-12-11 23:52:43",
+ "cells": [
+  {
+   "prompt": "kod",
+   "streams": 8,
+   "per_stream_tps": 498.26,
+   "aggregate_tps_decode": 3584.54,
+   "aggregate_tps_wall": 3490.55,
+   "ttft_ms": 74.62,
+   "ttft_ms_max": 131.67,
+   "tokens_per_round": 2048,
+   "token_count_source": "usage",
+   "rounds": [
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 504.4601079408103,
+     "aggregate_tps_decode": 3625.051021593812,
+     "aggregate_tps_wall": 3527.161902212933,
+     "ttft_ms_median": 74.6196499967482,
+     "ttft_ms_max": 130.77310001244769,
+     "token_count_source": "usage",
+     "first_text": "```python\n\"\"\"\nA complete Binary Search Tree (BST) implementation in Python.\n\nThi"
+    },
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 500.22806447925603,
+     "aggregate_tps_decode": 3597.218080856063,
+     "aggregate_tps_wall": 3501.9573685392375,
+     "ttft_ms_median": 74.6048499859171,
+     "ttft_ms_max": 132.88670001202263,
+     "token_count_source": "usage",
+     "first_text": "```python\n\"\"\"\nA complete Binary Search Tree (BST) implementation in Python.\n\nThi"
+    },
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 498.0783719716641,
+     "aggregate_tps_decode": 3584.3238542858185,
+     "aggregate_tps_wall": 3488.0829511221073,
+     "ttft_ms_median": 74.79075001901947,
+     "ttft_ms_max": 131.66760001331568,
+     "token_count_source": "usage",
+     "first_text": "```python\n\"\"\"\nA complete Binary Search Tree (BST) implementation in Python.\n\nThi"
+    },
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 497.64372096135526,
+     "aggregate_tps_decode": 3577.4962857665155,
+     "aggregate_tps_wall": 3482.731400091594,
+     "ttft_ms_median": 75.06894999823999,
+     "ttft_ms_max": 132.78250000439584,
+     "token_count_source": "usage",
+     "first_text": "```python\n\"\"\"\nA complete Binary Search Tree (BST) implementation in Python.\n\nThi"
+    },
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 498.25518004564134,
+     "aggregate_tps_decode": 3584.540509249337,
+     "aggregate_tps_wall": 3490.5536890094154,
+     "ttft_ms_median": 74.36700000835117,
+     "ttft_ms_max": 131.54999999096617,
+     "token_count_source": "usage",
+     "first_text": "```python\n\"\"\"\nA complete Binary Search Tree (BST) implementation in Python.\n\nThi"
+    }
+   ]
+  },
+  {
+   "prompt": "chatt",
+   "streams": 8,
+   "per_stream_tps": 477.32,
+   "aggregate_tps_decode": 3453.21,
+   "aggregate_tps_wall": 3363.56,
+   "ttft_ms": 74.28,
+   "ttft_ms_max": 130.86,
+   "tokens_per_round": 2048,
+   "token_count_source": "usage",
+   "rounds": [
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 477.3517029248677,
+     "aggregate_tps_decode": 3453.2064292122145,
+     "aggregate_tps_wall": 3366.9208899966357,
+     "ttft_ms_median": 73.6808499932522,
+     "ttft_ms_max": 129.99610000406392,
+     "token_count_source": "usage",
+     "first_text": "A transformer language model generates text token by token through a process kno"
+    },
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 477.32106312859366,
+     "aggregate_tps_decode": 3454.67483553991,
+     "aggregate_tps_wall": 3363.561591268142,
+     "ttft_ms_median": 74.1740499943262,
+     "ttft_ms_max": 130.07569999899715,
+     "token_count_source": "usage",
+     "first_text": "A transformer language model generates text token by token through a process kno"
+    },
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 476.90333619994874,
+     "aggregate_tps_decode": 3445.450662513336,
+     "aggregate_tps_wall": 3356.4851045431774,
+     "ttft_ms_median": 74.98014999146108,
+     "ttft_ms_max": 131.56650000019,
+     "token_count_source": "usage",
+     "first_text": "A transformer language model generates text token by token through a process kno"
+    },
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 478.3312191283092,
+     "aggregate_tps_decode": 3457.139603424464,
+     "aggregate_tps_wall": 3369.6436569668435,
+     "ttft_ms_median": 74.2822000029264,
+     "ttft_ms_max": 130.8566000079736,
+     "token_count_source": "usage",
+     "first_text": "A transformer language model generates text token by token through a process kno"
+    },
+    {
+     "tokens_total": 2048,
+     "per_stream_tps_median": 476.6536577645478,
+     "aggregate_tps_decode": 3439.944057170693,
+     "aggregate_tps_wall": 3349.095997530039,
+     "ttft_ms_median": 76.0001500020735,
+     "ttft_ms_max": 132.2329999820795,
+     "token_count_source": "usage",
+     "first_text": "A transformer language model generates text token by token through a process kno"
+    }
+   ]
+  }
+ ],
+ "gpu_after": "5054 MiB, 90 %"
+}

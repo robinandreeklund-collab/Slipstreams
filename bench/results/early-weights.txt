@@ -1,0 +1,15 @@
+Early weight requests in k_qmv2 (2026-12-12). us/step, 250 tokens, minimum of 5. Baseline = weights requested
+after the input stage (four-row kernel) / first group before the input stage, then pipelined (one-row kernel).
+
+                                                     full step   hot chain (ENGINE_ALIAS, no head)
+baseline, PDL off                                       836         665
+baseline, PDL on                                        912         668
+weights before the dependency wait, PDL off             943         736
+weights before the dependency wait, PDL on              910         650
+input first, weights right after, PDL off               913-927     689-691
+same, at most 84 registers per thread                   916         676
+
+Without the conveyor PDL gains 55 us (914 -> 859, layers only, weights straight from DRAM); with it PDL loses 75.
+Sweeps with PDL on: conveyor lead 4-12 flat (909-912); 16/32/64/128 prefetch blocks 1034/912/911/950; carveout
+-1/100/0 all worse (940-1076). Register counts matter for the hot chain: gate+up has 384 blocks of 256 threads,
+which needs 3 blocks per SM, i.e. at most 85 registers per thread (it had 90 with the weights held in registers).

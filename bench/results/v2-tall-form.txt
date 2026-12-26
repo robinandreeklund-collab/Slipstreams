@@ -1,0 +1,50 @@
+k_mmtall (a warp owns 128 rows) in the engine, us/step, best of 2. GPU load at start: 0 %
+2B 16 streams, default: 1828.1
+   tall only for in        slices 2: 3409,9  slices 4: 2578,9  slices 8: 2215
+   tall only for in-attn   slices 2: 2378,6  slices 4: 2107,7  slices 8: 1983
+   tall only for out       slices 2: 4104,9  slices 4: 2960,6  slices 8: 2421
+   tall only for gate+up   slices 2: 3785,6  slices 4: 2704,3  slices 8: 2229,8
+   tall only for down      slices 2: 8558,2  slices 4: 5133,5  slices 8: 3461,6
+   tall only for head      slices 2: 1939,4  slices 4: 1876  slices 8: 1992,6
+   tall everywhere, slices 2: 14941.3
+   tall everywhere, slices 4: 8130.2
+   tall everywhere, slices 8: 5092.5
+2B 64 streams, default: 3990.4
+   tall only for in        slices 2: 4532,3  slices 4: 4533,5  slices 8: 4529,6
+   tall only for in-attn   slices 2: 4237,6  slices 4: 4240,8  slices 8: 4249,5
+   tall only for out       slices 2: 5056,1  slices 4: 5057,1  slices 8: 5055,6
+   tall only for gate+up   slices 2: 4527,3  slices 4: 4535,9  slices 8: 4531,7
+   tall only for down      slices 2: FAIL  slices 4: FAIL  slices 8: FAIL
+   tall only for head      slices 2: 4502,3  slices 4: 4501,8  slices 8: 4500,2
+   tall everywhere, slices 2: FAIL
+   tall everywhere, slices 4: FAIL
+   tall everywhere, slices 8: FAIL
+
+Second round (V2_LAYOUT now also applies at 64 streams). GPU load: 
+0 %
+2B 16 streams, default: 1828.7
+   tall everywhere, 16 streams per warp, slices 8: 5095.2
+   tall everywhere, 16 streams per warp, slices 11: 4448.3
+   tall everywhere, 8 streams per warp, slices 8: 3448
+   tall everywhere, 8 streams per warp, slices 16: 3047.1
+   tall everywhere, 8 streams per warp, slices 23: 3266
+   default form, 8 streams per warp: 2107.8
+   tall only for shape 3 (3 = gate+up, 5 = head), 8 streams per warp, 16 slices: 2264.8
+   tall only for shape 5 (3 = gate+up, 5 = head), 8 streams per warp, 16 slices: 1877.9
+2B 64 streams, default: 4006.3
+   tall everywhere, 16 streams per warp, slices 8: 8673.8
+   tall everywhere, 16 streams per warp, slices 11: 7729.9
+   tall everywhere, 8 streams per warp, slices 8: 5546.3
+   tall everywhere, 8 streams per warp, slices 16: 6256.3
+   tall everywhere, 8 streams per warp, slices 23: 6845.6
+   default form, 8 streams per warp: 5467.8
+   tall only for shape 3 (3 = gate+up, 5 = head), 8 streams per warp, 16 slices: 4145.8
+   tall only for shape 5 (3 = gate+up, 5 = head), 8 streams per warp, 16 slices: 4177.2
+
+Third round: the 8 row sets reduced by 8 warps in parallel. us/step, 60 tokens, best of 2
+2B 8 streams: default 1593.6 | tall NO=1 SL=8: 3095.7 | tall NO=1 SL=16: 2267.4
+2B 16 streams: default 1764.1 | tall NO=1 SL=8: 3286.1 | tall NO=2 SL=8: 4796.7 | tall NO=1 SL=16: 2700.5 | tall NO=2 SL=16: FAIL
+2B 64 streams: default 3726.5 | tall NO=1 SL=8: 5102.9 | tall NO=2 SL=8: 7986.8 | tall NO=1 SL=16: 5350.6 | tall NO=2 SL=16: FAIL
+9B 8 streams: default 4614.3 | tall NO=1 SL=8: 7723 | tall NO=1 SL=16: 6098.4
+9B 16 streams: default 5490.1 | tall NO=1 SL=8: 8166.4 | tall NO=2 SL=8: 13173.3 | tall NO=1 SL=16: 7143.5 | tall NO=2 SL=16: FAIL
+9B 64 streams: default 11968.8 | tall NO=1 SL=8: 14706.6 | tall NO=2 SL=8: 23673.2 | tall NO=1 SL=16: 17202 | tall NO=2 SL=16: FAIL

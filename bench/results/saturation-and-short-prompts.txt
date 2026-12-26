@@ -1,0 +1,58 @@
+GPU at start: 0 %, 917 MiB
+=== 9B, engine alone, own format: step time against streams
+  s3p5, 64 streams: 6641.9 us/step = 9636 tok/s
+  s3p5, 128 streams: 11831.5 us/step = 10819 tok/s
+  s3p5, 192 streams: 17996.2 us/step = 10669 tok/s
+  s3p5, 256 streams: 23486.6 us/step = 10900 tok/s
+  s4, 64 streams: 6781 us/step = 9438 tok/s
+  s4, 128 streams: 12155 us/step = 10531 tok/s
+  s4, 192 streams: 18520 us/step = 10367 tok/s
+  s4, 256 streams: 24109 us/step = 10618 tok/s
+=== 2B, engine alone: step time against streams
+  64 streams: 2275.5 us/step = 28126 tok/s
+  128 streams: 3917.7 us/step = 32672 tok/s
+  192 streams: 5819.6 us/step = 32992 tok/s
+  256 streams: 7704.8 us/step = 33226 tok/s
+=== 9B s3p5 through HTTP, 256 slots
+  c=64: 8945.5 tok/s, TTFT 40.8 ms (median of 3 runs; tokens/request 256-256, GPU before: 0, 26981)
+  c=128: 9959.4 tok/s, TTFT 69.3 ms (median of 3 runs; tokens/request 256-256, GPU before: 0, 26981)
+  c=256: 9953.6 tok/s, TTFT 149.1 ms (median of 3 runs; tokens/request 256-256, GPU before: 0, 26981)
+    engine side, batches of  16384 tokens: best   8960 tok/s,  6927 us/step
+    engine side, batches of  32768 tokens: best   9968 tok/s, 12452 us/step
+    engine side, batches of  65536 tokens: best   9973 tok/s, 24812 us/step
+=== 2B s3p5 through HTTP, 256 slots
+  c=128: 29552.0 tok/s, TTFT 26.3 ms (median of 3 runs; tokens/request 256-256, GPU before: 0, 10195)
+  c=256: 30274.9 tok/s, TTFT 49.8 ms (median of 3 runs; tokens/request 256-256, GPU before: 0, 10195)
+    engine side, batches of  32768 tokens: best  29587 tok/s,  4164 us/step
+    engine side, batches of  65536 tokens: best  30308 tok/s,  8099 us/step
+=== 2B s3p5, SERVE_PREFILL=16 : short prompts alone, with 32 background streams, and in a burst
+prompt    8 tokens: TTFT median     9.1 ms (min 9.0)
+prompt   32 tokens: TTFT median     3.3 ms (min 3.3)
+prompt   64 tokens: TTFT median     3.7 ms (min 3.6)
+prompt    8 tokens: TTFT median    22.4 ms (min 21.8), 32 background streams
+prompt   32 tokens: TTFT median     7.9 ms (min 7.8), 32 background streams
+prompt   64 tokens: TTFT median     8.4 ms (min 8.2), 32 background streams
+  16 requests at once, 8 prompt tokens each: TTFT median 13.4 ms, worst 13.8 ms
+  64 requests at once, 8 prompt tokens each: TTFT median 22.4 ms, worst 26.9 ms
+  64 requests at once, 12 prompt tokens each: TTFT median 30.6 ms, worst 33.8 ms
+=== 2B s3p5, SERVE_PREFILL=8 : short prompts alone, with 32 background streams, and in a burst
+prompt    8 tokens: TTFT median     9.4 ms (min 9.3)
+prompt   32 tokens: TTFT median     3.7 ms (min 3.6)
+prompt   64 tokens: TTFT median     3.9 ms (min 3.9)
+prompt    8 tokens: TTFT median    22.2 ms (min 22.1), 32 background streams
+prompt   32 tokens: TTFT median     7.9 ms (min 7.8), 32 background streams
+prompt   64 tokens: TTFT median     8.4 ms (min 8.3), 32 background streams
+  16 requests at once, 8 prompt tokens each: TTFT median 13.4 ms, worst 14.4 ms
+  64 requests at once, 8 prompt tokens each: TTFT median 22.7 ms, worst 26.1 ms
+  64 requests at once, 12 prompt tokens each: TTFT median 19.0 ms, worst 27.4 ms
+=== 2B s3p5, SERVE_PREFILL=4 : short prompts alone, with 32 background streams, and in a burst
+prompt    8 tokens: TTFT median     3.1 ms (min 3.0)
+prompt   32 tokens: TTFT median     3.3 ms (min 3.2)
+prompt   64 tokens: TTFT median     3.8 ms (min 3.7)
+prompt    8 tokens: TTFT median     7.5 ms (min 7.2), 32 background streams
+prompt   32 tokens: TTFT median     7.8 ms (min 7.8), 32 background streams
+prompt   64 tokens: TTFT median     8.4 ms (min 8.3), 32 background streams
+  16 requests at once, 8 prompt tokens each: TTFT median 8.4 ms, worst 8.7 ms
+  64 requests at once, 8 prompt tokens each: TTFT median 14.8 ms, worst 20.8 ms
+  64 requests at once, 12 prompt tokens each: TTFT median 18.3 ms, worst 26.6 ms
+GPU at end: 0 %, 917 MiB

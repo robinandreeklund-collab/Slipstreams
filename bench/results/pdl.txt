@@ -1,0 +1,4 @@
+plain chain                    1.60 us per kernel   (a[0] = 42240)
+PDL chain                      1.21 us per kernel   (a[0] = 84480)
+plain chain                    1.59 us per kernel   (a[0] = 126720)
+PDL chain                      1.21 us per kernel   (a[0] = 168960)

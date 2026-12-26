@@ -1,0 +1,11 @@
+in: nothing (one store per row)                                    0.66 us per kernel
+in: scalar x load                                                  2.31 us per kernel
+in: float4 x load                                                  1.54 us per kernel
+in: float4 x load + group sums                                     1.93 us per kernel
+in: float4 x load + combine                                        0.76 us per kernel
+in: float4 x load + group sums + combine                           1.94 us per kernel
+in: x read from global in the loop + combine (no prologue)         2.71 us per kernel
+in: x read from global in the loop, no combine                     0.65 us per kernel
+down: float4 x load                                                1.40 us per kernel
+down: float4 x load + group sums + combine                         2.05 us per kernel
+down: x read from global in the loop + combine (no prologue)       3.08 us per kernel

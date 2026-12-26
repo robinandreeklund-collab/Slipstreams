@@ -1,0 +1,58 @@
+empty kernel in a graph: 0.60 us
+empty kernel, 129 blocks x 256: 0.59 us
+in: 8224 x 2048, 9.47 MB, DRAM floor 5.92 us, 16 matrices for cold
+  64x4 engine (smem x, in-loop sums, pipe)     hot   5.29 us   cold   8.49 us   y[0..2] -0.333984 0.746094 2.45312
+  64x4 no pipelining                           hot   5.02 us   cold   8.85 us   y[0..2] -0.333984 0.746094 2.45312
+  64x4 hoisted sums                            hot   5.40 us   cold   8.62 us   y[0..2] -0.333984 0.746094 2.45312
+  64x4 no bias term (bound)                    hot   4.13 us   cold   7.54 us   y[0..2] -2.59375 -1.0625 -0.169922
+  64x4 x from global memory                    hot   8.98 us   cold  11.87 us   y[0..2] -0.333984 0.746094 2.45312
+  64x4 prologue + epilogue only                hot   0.69 us   cold   0.76 us   y[0..2] 0 0 0
+  64x4 epilogue only                           hot   0.67 us   cold   0.76 us   y[0..2] 0 0 0
+  64x8 engine                                  hot   4.62 us   cold   8.30 us   y[0..2] -0.333984 0.746094 2.45312
+  64x16 engine                                 hot   4.63 us   cold   8.94 us   y[0..2] -0.333984 0.746094 2.45312
+  32x8 engine                                  hot   5.02 us   cold   8.11 us   y[0..2] -0.333984 0.746094 2.45312
+  32x16 engine                                 hot   4.90 us   cold   7.90 us   y[0..2] -0.333984 0.746094 2.45312
+  16x16 engine                                 hot   5.28 us   cold   8.59 us   y[0..2] -0.333984 0.746094 2.45312
+  16x32 engine                                 hot   5.13 us   cold   8.29 us   y[0..2] -0.333984 0.746094 2.45312
+out: 2048 x 2048, 2.36 MB, DRAM floor 1.47 us, 60 matrices for cold
+  64x4 engine (smem x, in-loop sums, pipe)     hot   4.90 us   cold   6.82 us   y[0..2] -2.67188 -0.173828 1.30469
+  64x4 no pipelining                           hot   4.64 us   cold   7.60 us   y[0..2] -2.67188 -0.173828 1.30469
+  64x4 hoisted sums                            hot   4.90 us   cold   6.85 us   y[0..2] -2.67188 -0.173828 1.30469
+  64x4 no bias term (bound)                    hot   3.66 us   cold   5.28 us   y[0..2] 1.4375 2.29688 2.20312
+  64x4 x from global memory                    hot   8.83 us   cold  10.84 us   y[0..2] -2.67188 -0.173828 1.30469
+  64x4 prologue + epilogue only                hot   0.67 us   cold   0.68 us   y[0..2] 0 0 0
+  64x4 epilogue only                           hot   0.67 us   cold   0.68 us   y[0..2] 0 0 0
+  64x8 engine                                  hot   3.89 us   cold   5.34 us   y[0..2] -2.67188 -0.173828 1.30469
+  64x16 engine                                 hot   4.00 us   cold   4.91 us   y[0..2] -2.67188 -0.173828 1.30469
+  32x8 engine                                  hot   3.21 us   cold   4.48 us   y[0..2] -2.67188 -0.173828 1.30469
+  32x16 engine                                 hot   2.85 us   cold   4.05 us   y[0..2] -2.67188 -0.173828 1.30469
+  16x16 engine                                 hot   2.58 us   cold   3.76 us   y[0..2] -2.67188 -0.173828 1.30469
+  16x32 engine                                 hot   2.34 us   cold   3.34 us   y[0..2] -2.67188 -0.173828 1.30469
+gate+up: 12288 x 2048, 14.16 MB, DRAM floor 8.85 us, 12 matrices for cold
+  64x4 engine (smem x, in-loop sums, pipe)     hot   7.70 us   cold  11.20 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  64x4 no pipelining                           hot   7.59 us   cold  11.15 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  64x4 hoisted sums                            hot   7.72 us   cold  11.38 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  64x4 no bias term (bound)                    hot   6.69 us   cold  10.17 us   y[0..2] -0.470703 0.980469 -0.267578
+  64x4 x from global memory                    hot   9.63 us   cold  12.95 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  64x4 prologue + epilogue only                hot   0.74 us   cold   0.85 us   y[0..2] 0 0 0
+  64x4 epilogue only                           hot   0.71 us   cold   0.85 us   y[0..2] 0 0 0
+  64x8 engine                                  hot   7.31 us   cold  11.73 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  64x16 engine                                 hot   8.35 us   cold  13.59 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  32x8 engine                                  hot   6.31 us   cold  10.84 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  32x16 engine                                 hot   6.36 us   cold  11.24 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  16x16 engine                                 hot   6.49 us   cold  10.90 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  16x32 engine                                 hot   6.82 us   cold  11.07 us   y[0..2] 0.443359 -0.484375 -0.0588379
+down: 2048 x 6144, 7.08 MB, DRAM floor 4.42 us, 20 matrices for cold
+  64x4 engine (smem x, in-loop sums, pipe)     hot  12.41 us   cold  17.45 us   y[0..2] -5.4375 -5.46875 -8.5625
+  64x4 no pipelining                           hot  11.85 us   cold  20.31 us   y[0..2] -5.4375 -5.46875 -8.5625
+  64x4 hoisted sums                            hot  12.32 us   cold  17.64 us   y[0..2] -5.4375 -5.46875 -8.5625
+  64x4 no bias term (bound)                    hot   8.98 us   cold  13.02 us   y[0..2] 2.85938 1.53906 3.04688
+  64x4 x from global memory                    hot  27.62 us   cold  33.58 us   y[0..2] -5.4375 -5.46875 -8.5625
+  64x4 prologue + epilogue only                hot   0.67 us   cold   0.98 us   y[0..2] 0 0 0
+  64x4 epilogue only                           hot   0.67 us   cold   0.97 us   y[0..2] 0 0 0
+  64x8 engine                                  hot   9.24 us   cold  12.14 us   y[0..2] -5.4375 -5.46875 -8.5625
+  64x16 engine                                 hot   9.29 us   cold  10.12 us   y[0..2] -5.4375 -5.46875 -8.5625
+  32x8 engine                                  hot   7.45 us   cold  10.41 us   y[0..2] -5.4375 -5.46875 -8.5625
+  32x16 engine                                 hot   5.92 us   cold   8.24 us   y[0..2] -5.4375 -5.46875 -8.5625
+  16x16 engine                                 hot   5.29 us   cold   8.01 us   y[0..2] -5.4375 -5.46875 -8.5625
+  16x32 engine                                 hot   4.76 us   cold   7.57 us   y[0..2] -5.4375 -5.46875 -8.5625

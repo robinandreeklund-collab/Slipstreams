@@ -1,0 +1,14 @@
+lead / prefetch blocks sweep, engine v1 with split-K matvec and 8 loads in flight per prefetch thread (us per step, 200 tokens)
+no conveyor: 1343
+blocks   8: lead 2 1308, lead 4 1302, lead 8 1299
+blocks  16: lead 2 1198, lead 4 1189, lead 8 1306
+blocks  32: lead 2 1152, lead 4 1153, lead 8 1484
+blocks  64: lead 2 1266, lead 4 1280, lead 8 1539
+blocks 128: lead 2 1407, lead 4 1459, lead 8 1660
+head prefetch (lead 4, 32 blocks): 0 MB 1170, 24 MB 1151, 48 MB 1153, 72 MB 1161, 96 MB 1181
+re-sweep with layouts 5,4,6,4 (median of 3, us per step)
+blocks  16: lead 1 = 1 110   lead 2 = 1 056   lead 3 = 1 045   lead 4 = 1 049   lead 6 = 1 048
+blocks  24: lead 1 = 999   lead 2 = 968   lead 3 = 969   lead 4 = 969   lead 6 = 1 018
+blocks  32: lead 1 = 990   lead 2 = 971   lead 3 = 980   lead 4 = 972   lead 6 = 1 054
+blocks  48: lead 1 = 1 073   lead 2 = 1 053   lead 3 = 1 079   lead 4 = 1 067   lead 6 = 1 215
+head MB (lead 3, 32 blocks): 0 = 995   12 = 989   24 = 986   36 = 979   48 = 984

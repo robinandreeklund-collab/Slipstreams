@@ -1,0 +1,285 @@
+What a recorded chat answer runs at, and a prediction registered before the measurement
+=======================================================================================
+Registered 2026-12-14, before the quiet re-record. Written down first on purpose: once the number is in, either
+answer is easy to read as confirmation of whatever one expected.
+
+THE QUESTION
+Three answers were captured through the chat page while this machine was packing a model. Their rates:
+
+  take 0   426 tokens   1,436 tok/s   2.6 ms to the first token
+  take 1   564 tokens   1,435 tok/s   2.5 ms
+  take 2   547 tokens   1,528 tok/s   6.3 ms
+
+The engine's own one-request figure at the same commit is 1,620.9 tok/s (bench/results/serve/today_c1.json, three
+runs, median). So the recorded answers sit 6 to 11 % below it, and there are two candidate explanations:
+
+  (a) the card was busy. A model pack was running on it, and that is exactly the contamination that cost us the
+      launch-cost figure the same morning.
+  (b) an answer's rate depends on what it is answering, and the engine's figure is measured on a different kind of
+      work: 256 tokens, a short prompt, greedy with EOS ignored, through bench/loadgen.cpp.
+
+THE PREDICTION
+(b) is the larger part, and the quiet re-record will come back within about 2 % of the rates above - roughly 1,410
+to 1,560 for the same three prompts - rather than at 1,621.
+
+The reason is the spread, not the level. Four rounds of take 0 taken while the pack was running came in between
+1,430 and 1,436 tok/s: four tenths of a per cent. A card contended by another process does not hold a rate that
+steady; it produces the 603 tok/s outlier that one unwarmed attempt gave. Steadiness at a lower level is what a
+different kind of work looks like, not what interference looks like.
+
+Two mechanisms are available for (b) and they pull in opposite directions, which is itself worth testing. A longer
+answer should be slower, because attention over the context grows with position - 564 tokens against the engine's
+256. But take 2 is both shorter than take 1 and faster, 547 tokens at 1,528 against 564 at 1,435, so length is not
+doing the work. What is left is the draft head: its hit rate depends on the text, and at 1.7 to 1.95 tokens a pass
+the difference between a well-drafted answer and a badly-drafted one is several per cent of the rate.
+
+WHAT WOULD FALSIFY IT
+A quiet re-record at or above 1,600 on the same three prompts. That would mean the packing cost about 12 % after
+all, the four-round steadiness was luck, and every figure taken on this machine while anything else ran needs
+re-taking rather than merely marking - including the ones already marked.
+
+Either outcome is publishable and only one of them is a defect. If the prediction holds, the chat page should pace
+each take at its own measured rate and say that an answer's rate depends on what it is answering, with the engine's
+one-request figure named beside it - which is what the interface session proposed, and it is better than quoting
+either number alone.
+
+Raised by the chat-interface session, which read chat-recording-README.md more carefully than I read my own note.
+
+
+THE VERDICT, AND IT CAME FROM THE CAPTURE ITSELF
+================================================
+Settled before the quiet re-record, from the arrival times already in the file. The interface session separated each
+take's gaps into those under 50 microseconds - a token that arrived with the one before it, which is what a draft
+pass looks like from outside - and the real ones. Recomputed here independently, from the same file, counting only
+frames that carry a token:
+
+  take   tokens   passes   tokens a pass   ms a pass   rate       frames in a clump
+     0      426      249           1.711       1.191   1,443 tok/s          41.6 %
+     1      564      328           1.720       1.198   1,440               41.9 %
+     2      547      298           1.836       1.201   1,534               45.6 %
+
+The two readings agree to a token and to a per cent (theirs: 1.708 / 1.717 / 1.833 and 1.200 / 1.210 / 1.210), which
+is as close as two different ways of counting a boundary come.
+
+The one-token difference is settled and against the counts above: the engine's own usage frame reports 427, 565 and
+548 completion tokens, and that is also the number of frames carrying content. Each take has one frame whose content
+is the empty string - the engine counts it, the filter here drops it. It moves the rate by a tenth of a per cent and
+the tokens a pass by five thousandths, and it is recorded because the file would otherwise state two counts without
+saying which is right. 427 / 565 / 548 is right.
+
+**The step period is 1.191 to 1.201 ms. The quiet bench run reports 1,208 us a step.** The card was stepping at its
+quiet speed while a model pack had it at 100 % utilisation. There was no contamination to find, and prediction (a) -
+my own - is refuted by the data that was already on disk when I made it.
+
+**The whole gap is draft acceptance.** 1.711 to 1.836 tokens a pass in the chat answers against 1.958 in the bench
+run. Hold the step at 1.2 ms and give take 2 take 0's acceptance and it computes to 1,430 tok/s against its measured
+1,534: the 6.5 % between two takes of the same model on the same card is drafting alone, with nothing left over.
+Length was already refused - take 2 is shorter than take 1 and faster.
+
+WHAT THIS SAYS ABOUT THE HEADLINE FIGURE, WHICH IS THE PART THAT MATTERS
+The 1,620.9 tok/s in serve/today_c1.json is a real measurement of one HTTP request, and its continuation is
+" Paris.\n\nThe capital of France is London.\n\nThe capital of France is Berlin." - text that repeats itself, which
+is exactly what a draft head predicts best. 1.958 tokens a pass is near the structural ceiling of 2.
+
+A chat answer on the same card, at the same step period, runs 1,435 to 1,534 tok/s because it accepts 1.71 to 1.84.
+So the headline figure is not wrong, but it is measured on the friendliest text in the benchmark, and anyone quoting
+it should say so. The engine's step is the same either way; what varies is how many tokens leave per step.
+
+That is also the honest form of the claim and the better one: the draft head is worth 7 to 14 % more on predictable
+text than on an argument, and a page that shows three answers at three rates with one step period behind them
+demonstrates the mechanism instead of asserting a single number.
+
+Found by the chat-interface session, from a capture taken for a different purpose. The confounder it checked before
+concluding: 711a833 restored the draft head's 65,536 rows at 11:14 and the capture's build is 12:32, so the
+acceptance figures are not an artefact of the halved table.
+
+
+HOW THE PASSES WERE COUNTED, AND WHY THE COUNT IS NOT A JUDGEMENT CALL
+======================================================================
+Written by the chat-interface session. The numbers in this section are that session's; the recomputation in the
+verdict above is the engine session's, taken independently from the same file.
+
+The method, in full, so it can be redone. Read chat-recording.jsonl; keep the lines that have `t` and whose frame
+carries `choices[0].delta.content`; that is one token each, and their `t` is when it reached the socket. Sort the
+gaps between consecutive arrivals into two kinds: a gap below a threshold means the token arrived with the one
+before it, so the two left the engine on the same pass; a gap above it is a new pass. Tokens divided by passes is
+how many tokens a pass produced. The step period is the median of the gaps that are real passes.
+
+The threshold looks like the one free choice, and it is not, because the two populations do not touch. Every gap
+in the capture, in milliseconds:
+
+                   < 0.01    0.01-0.05    0.05-0.9    0.9-1.1    1.1-1.3    > 1.3
+      take 0          177            0           0         23        225         1
+      take 1          235            1           0         27        300         1
+      take 2          249            0           0         10        288         0
+
+Nothing at all lands between 50 microseconds and 0.9 ms - an empty band eighteen times wider than the clump it
+separates from the step. Tokens a pass therefore comes out at 1.708 / 1.717 / 1.833 for any threshold from 10
+microseconds to 600, which is the whole span, and the only movement across that range is one frame in take 1.
+The split is a count, not a model.
+
+On the one-token difference between the two recomputations: the engine settles it. Its own usage frame reports
+427, 565 and 548 completion tokens, and the number of frames carrying content is 427, 565 and 548 - the same,
+exactly. Each take contains one frame whose content is the empty string, which the engine counts as a token;
+dropping it is what gives 426 / 564 / 547. Neither reading changes anything that matters: the rates differ by a
+tenth of a per cent and tokens a pass by five thousandths.
+
+TWO LIMITS ON THE COMPARISON, SO NOBODY LEANS ON IT HARDER THAN IT HOLDS
+The step periods here and the bench run's 1,208 us are not from the same binary. The capture's build is f1ff639,
+12:32; the quiet one-request figure is 0afc1d0, 12:53, one commit later. The conclusion survives that - 0afc1d0's
+own message reports the step unchanged, and the draft head's row count was restored at 11:14, before both - but
+"the same step, to a thousandth of a millisecond" is a comparison across a commit boundary and should be written
+as what it is.
+
+And the step during the pack reads slightly faster than the quiet bench run, not merely equal: 1.191 to 1.201 ms
+against 1.208. Between half a per cent and one and a half. That is the wrong direction for a contended card and
+too small to explain anything, but it is unexplained, and rounding it to "the same" would be tidying the one
+number in this file that nobody predicted. Most likely it is the commit boundary above or the difference between
+timing a step at the socket and timing it inside the engine.
+
+
+THE ONE NUMBER NOBODY PREDICTED, EXPLAINED: THE STEP IS NOT A CONSTANT
+======================================================================
+The interface session left one result standing because it did not fit: the step period during the pack reads half to
+one and a half per cent FASTER than the quiet bench run, 1.191 to 1.201 ms against 1,208 us - the wrong direction for
+a card that was supposed to be busy, far too small to matter, and unexplained. Leaving it there rather than rounding
+it into agreement is what made it findable.
+
+It is not noise. Put all four measurements in the order of how much they accept:
+
+  take 0   1.711 tokens a pass   1.191 ms a pass
+  take 1   1.720                 1.198
+  take 2   1.836                 1.201
+  bench    1.954                 1.208
+
+Monotonic, and a straight line through the four sits within 3 microseconds of every point:
+
+  a pass costs 1.096 ms, plus 57 microseconds for every token it accepts
+
+CORRECTED BELOW. The 57 microseconds is wrong: the four points vary acceptance, answer length and build together,
+and the controlled measurement gives 8.4. The paragraphs that follow are kept as they were written, because the
+mechanism they name is right and only its price was not. Read on to the correction before quoting any number here.
+
+So the step period is not a property of the card to be compared across runs - it is a function of acceptance. A pass
+that accepts two tokens does the second token's DeltaNet and attention columns; a pass whose draft is rejected does
+not. v2-step-profile.txt measured the third column's marginal cost independently at about 100 microseconds, the same
+order as the 57 this fit gives for the second, from four measurements none of which were taken to answer this.
+
+The anomaly was therefore the mechanism: the chat answers step faster than the benchmark because they accept less,
+and the benchmark steps slowest of all because it accepts most. The card was never the variable.
+
+WHAT THE FIT IS WORTH BEYOND EXPLAINING AN ODDITY
+Throughput is (tokens a pass) / (1.096 ms + 0.057 ms x tokens a pass), which reproduces 1,437, 1,440, 1,529 and 1,618
+tok/s. Because the fixed 1.096 ms dominates, acceptance is the cheapest thing left to buy:
+
+  accept 1.95 (today, on predictable text)   1,618 tok/s
+  accept 2.00 (this draft head's ceiling)    1,653
+  accept 2.50                                2,027
+  accept 3.00                                2,368
+
+A third accepted token is worth 46 % at one stream, against the 2.1 times the whole structure has left (plan section
+48). That is the case for a second draft, and plan section 48 priced one at 3 % because it assumed the draft head
+must run again on its own output. The fit says what the prize is if it does not have to.
+
+Fitted here from the interface session's separation of the arrival times; the 1,208 us and 1.954 are the HTTP bench
+run's own engine-side report in serve/today_c1.json and 0afc1d0.
+
+
+THE 57 MICROSECONDS A TOKEN IS A CONFOUND, AND THE CAPTURE MEASURES THE REAL FIGURE DIRECTLY
+=============================================================================================
+Written by the chat-interface session, checking the four-point fit above before anyone builds on it.
+
+The fit says a pass costs 1.096 ms plus 57 us for every token it accepts, and it passes within 3 us of all four
+points. It should not be believed, because the capture measures that marginal cost directly and gets a sixth of
+it.
+
+Inside a single take, sort the passes by how many tokens they emitted and compare their durations. No run, build
+or prompt varies; only the thing in question does:
+
+  a pass emitting 1 token    213 passes   median 1.200 ms   mean 1.1906
+  a pass emitting 2 tokens   662 passes   median 1.210 ms   mean 1.1990
+  the marginal cost of the second token: 8.4 us by the means, 10 us by the medians
+
+Eight microseconds, not fifty-seven. Every take says the same thing on its own (1.200 against 1.200, 1.200
+against 1.210, 1.210 against 1.210), and the medians sit one quantisation bin apart, which is why the means are
+the number to read.
+
+WHAT THE FOUR-POINT SLOPE WAS ACTUALLY PICKING UP
+The step period grows with the context, and the four points differ in how long their answers are. Least squares
+of pass duration on tokens already generated, within each take:
+
+  take 0   +0.051 us per token of context   over 426 tokens
+  take 1   +0.107                           over 564
+  take 2   +0.054                           over 547
+
+Across a 550-token answer that is about 28 us of step growth - the same order as the 17 us between the fastest
+and slowest take, and six times what an accepted token costs. The four points are ordered by acceptance, but they
+are also ordered by mean context and one of them is a different build, and with three of the four inside a
+0.13-token span the slope is set by the fourth. The quartile tables show the two are not coupled: the step rises
+monotonically through every take while acceptance falls in take 0, rises in take 1 and peaks mid-answer in take 2.
+
+WHAT THIS DOES TO THE EXTRAPOLATION, WHICH IS THE PART THAT MATTERS
+No pass anywhere in the capture emits more than two tokens. The capture prices the second accepted token and says
+nothing whatever about a third, so the 2.5 and 3.0 rows are extrapolated past every measurement in it.
+
+What the bracket really is:
+
+  a third token costing 8 us, as the second does      accept 3.0 -> about 2,485 tok/s
+  a third token costing 100 us, as v2-step-profile
+  priced the third column's margin                    accept 3.0 -> about 2,290 tok/s
+
+Both are above the 2,368 the 57 us slope gives, so the prize for a second draft is real and the question is worth
+reopening. But it is the third column's cost that decides it, and that number is in a step profile, not here. The
+honest form is: this capture says an accepted token is nearly free at the second position, and is silent past it.
+
+
+THE CORRECTION: AN ACCEPTED TOKEN COSTS 8.4 MICROSECONDS, NOT 57
+================================================================
+The four-point fit above is confounded, and the capture settles the question directly. Sort passes by how many
+tokens they emitted and compare their durations INSIDE one take, so that no run, no build and no prompt varies:
+
+  a pass emitting 1 token    213 passes   mean 1.1906 ms
+  a pass emitting 2 tokens   662 passes   mean 1.1990 ms
+
+  an accepted token costs 8.4 microseconds
+
+Recomputed here independently from the same file; every take says it separately (take 0: 1.1896 against 1.1912,
+take 1: 1.1884 against 1.2019, take 2: 1.1963 against 1.2017). The medians differ by exactly one quantisation bin of
+the arrival times, which is why the means carry the number.
+
+WHAT THE SLOPE WAS ACTUALLY MEASURING
+The context. Within each take the step grows with the tokens already generated, which is visible without leaving a
+single answer - one-token passes only, so acceptance cannot vary inside the comparison:
+
+  take 0   first quarter 1.1680 ms   last quarter 1.1972   the step rises 0.085 us a pass across the answer
+  take 1                 1.1646                   1.2038                      0.179
+  take 2                 1.1828                   1.2238                      0.103
+
+Across 300 passes that is 25 to 54 microseconds, against the 17 that separate the fastest and slowest take - the
+effect the four-point slope was fitting is bigger than the spread it was fitted to. And the four points vary three
+things at once: acceptance, answer length (426 to 564 tokens, so context) and build (the bench run is 0afc1d0, the
+takes are f1ff639). Three of the four sit inside a 0.13-token span, so the fourth set the slope. A line through four
+points can pass within 3 microseconds of all of them and still measure the wrong variable.
+
+So the mechanism proposed above is right and its price was wrong by a factor of seven, in the direction that makes
+the draft head look better: a pass that accepts a second token does run that token's DeltaNet and attention columns,
+and it costs almost nothing.
+
+WHAT THE CAPTURE CANNOT SAY
+No pass anywhere in the file emits more than two tokens, so it prices the second accepted token and is silent about
+a third. Taking pass(n) = 1.1822 ms + 0.0084n from the two columns above, which reproduces the measured 1,618 tok/s
+at 1.954 tokens a pass:
+
+  accept 2.00, the ceiling of this draft head          1,668 tok/s
+  accept 3.00, if a third token costs 8 us like the second   2,485
+  accept 3.00, if it costs the 100 us v2-step-profile.txt priced for the third column's margin   2,309
+
+Both are above the 2,368 the bad fit gave, so the prize is real and slightly larger than that fit suggested - but
+which of the two it is depends on the third column, and that number lives in a step profile rather than in a chat
+recording. Plan section 48 is worth reopening on the strength of this; it is not worth sizing from this file.
+
+The line for the page is unchanged and better founded than when the fit supported it: the step is nearly fixed, an
+accepted token is nearly free, and what varies between answers is how often the draft is taken.
+
+Found by the chat-interface session, which refused the fit it had just been handed and replaced it with a comparison
+that holds everything else still. The 17 microseconds between takes, which it had read as noise, is the context.

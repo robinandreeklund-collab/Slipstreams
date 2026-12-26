@@ -1,0 +1,15 @@
+{
+  "engine": "rtx5060ti-65a6a03",
+  "client": "bench/loadgen.cpp",
+  "concurrency": 32,
+  "max_new_tokens": 256,
+  "decoding": "greedy (temperature=0), EOS ignored",
+  "runs": [
+    {"wall_s": 1.470489, "total_completion_tokens": 8192, "tokens_per_s": 5570.93, "ttft_median_s": 0.016172, "ttft_mean_s": 0.016202, "ttft_max_s": 0.022082, "min_tokens_per_request": 256, "max_tokens_per_request": 256, "token_count_source": "usage", "gpu_util_mem_before": "0, 5633", "sample_output": " Paris. The capital of France is Paris.\n\nThe capital of France is Paris.\n\nTh"},
+    {"wall_s": 1.472700, "total_completion_tokens": 8192, "tokens_per_s": 5562.57, "ttft_median_s": 0.025143, "ttft_mean_s": 0.019230, "ttft_max_s": 0.025646, "min_tokens_per_request": 256, "max_tokens_per_request": 256, "token_count_source": "usage", "gpu_util_mem_before": "0, 5633", "sample_output": " Paris.\n\nThe capital of France is London.\n\nThe capital of France is Berlin."},
+    {"wall_s": 1.479241, "total_completion_tokens": 8192, "tokens_per_s": 5537.98, "ttft_median_s": 0.020394, "ttft_mean_s": 0.021039, "ttft_max_s": 0.031274, "min_tokens_per_request": 256, "max_tokens_per_request": 256, "token_count_source": "usage", "gpu_util_mem_before": "0, 5590", "sample_output": " Paris.\n\nThe capital of France is London.\n\nThe capital of France is Berlin."}
+  ],
+  "median_tokens_per_s": 5562.57,
+  "median_ttft_s": 0.020394,
+  "median_wall_s": 1.472700
+}

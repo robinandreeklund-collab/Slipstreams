@@ -1,0 +1,30 @@
+q4vk.exe (release z13-engine-1) on a ROG Flow Z13: Ryzen AI Max+ 395, Radeon 8060S, 128 GB, driver 26.11.2, 2026-12-17.
+Windows power scheme "Turbo", on the charger. Qwen4-35B-A3B, tag s4, 4-bit n-gram table, one stream, no drafter, context 4096.
+q4vk packed-q4 s4 --test: 35 tokens of prompt one at a time, then 200 generated.
+
+  run 1   step median 18.59 ms, best 17.76; 54.0 tokens/s over the last 200
+  run 2   step median 18.05 ms, best 17.65; 55.4 tokens/s over the last 200
+  Both: the reference's answer, all 8 tokens.
+
+  run 3, with time stamps: median 18.84 ms. By stage, ms a step (a short stage's end can be counted to the next one):
+    attention         0.403   2.2 %
+    attention in      0.492   2.7 %
+    attention out     0.015   0.1 %
+    embed             0.014   0.1 %
+    emit              1.547   8.3 %
+    experts down      1.204   6.5 %
+    experts up        2.136  11.5 %
+    gate down         0.118   0.6 %
+    gate in           1.181   6.4 %
+    gate up           1.884  10.1 %
+    head              1.379   7.4 %
+    linear in         1.876  10.1 %
+    linear out        0.081   0.4 %
+    linear state      0.771   4.2 %
+    n-gram            0.115   0.6 %
+    router            4.345  23.4 %
+    write             1.002   5.4 %
+    all              18.564
+
+The bytes of a step take 9.1 ms at the 234 GB/s the probe read. The router reads 84 MB and should take 0.4 ms: all of it was
+in one workgroup, which is one corner of the graphics part.

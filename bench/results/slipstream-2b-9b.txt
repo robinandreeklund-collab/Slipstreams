@@ -1,0 +1,11 @@
+Slipstream on an idle GPU, 100 tokens, best of 3, in process (2026-12-12):
+2B v1 single stream: 776 us/step = 1 289 tok/s
+2B v2  8 streams: 1639,4 us/step = 4 880 tok/s in total
+2B v2 16 streams: 1836,5 us/step = 8 712 tok/s in total
+2B v2 32 streams: 2508 us/step = 12 759 tok/s in total
+2B v2 64 streams: 3998,2 us/step = 16 007 tok/s in total
+9B v1 single stream: 3132,4 us/step = 319 tok/s
+9B v2  8 streams: 5014,2 us/step = 1 595 tok/s in total
+9B v2 16 streams: 5836,2 us/step = 2 742 tok/s in total
+9B v2 32 streams: 7946,3 us/step = 4 027 tok/s in total
+9B v2 64 streams: 12773 us/step = 5 011 tok/s in total

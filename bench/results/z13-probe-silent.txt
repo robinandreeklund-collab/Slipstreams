@@ -1,0 +1,35 @@
+vk-probe.exe (release z13-probe-1) on a ROG Flow Z13: Ryzen AI Max+ 395, Radeon 8060S, 128 GB, driver 26.11.2, 2026-12-17.
+Windows power scheme "Silent", on the charger. One run. All twelve answer checks are right.
+
+BANDWIDTH, plain reads (GB/s; device memory)
+   32 lanes a group:  1 MB 489  8 MB 793  24 MB 803  128 MB 232  1536 MB 234
+   64 lanes a group:  1 MB 505  8 MB 789  24 MB 814  128 MB 231  1536 MB 234
+  128 lanes a group:  1 MB 512  8 MB 787  24 MB 811  128 MB 227  1536 MB 234
+
+PRODUCT, weights read once from memory (GB/s of weights; the tiles are decoded and multiplied)
+  t4  ,  512 columns wide:  1 subgroup 230
+  t4  , 2048 columns wide:  1 subgroup 234  2 subgroups 238  4 subgroups 242
+  t4  , 4096 columns wide:  1 subgroup 236  2 subgroups 238  4 subgroups 237
+  t3p5,  512 columns wide:  1 subgroup 228
+  t3p5, 2048 columns wide:  1 subgroup 232  2 subgroups 237  4 subgroups 244
+  t3p5, 4096 columns wide:  1 subgroup 224  2 subgroups 235  4 subgroups 239
+
+PRODUCT by vectors at once, 2048 wide, one subgroup (GB/s of weights)
+  t4  :  1 235  2 232  4 222  8 163  16 104
+  t3p5:  1 232  2 230  4 225  8 149  16 96
+
+PRODUCT from the cache, 8 MB over and over: what the arithmetic alone allows (GB/s of weights)
+  t4  :  1 386  4 246  8 168  16 102
+  t3p5:  1 414  4 275  8 156  16 97
+
+A DISPATCH (us each, 512 in a chain)
+     1 groups, each waits for the one before: 0.52
+     1 groups, none waits: 0.10
+    64 groups, each waits for the one before: 0.57
+    64 groups, none waits: 0.10
+  1024 groups, each waits for the one before: 1.04
+  1024 groups, none waits: 0.45
+  a submit and the wait for it, seen from the processor: 52
+
+OVER TIME: t4, 2048 wide, one vector, from memory (GB/s, mean of each 5 s)
+  233 228 226 227 226 226 224 223 221 223 222 222

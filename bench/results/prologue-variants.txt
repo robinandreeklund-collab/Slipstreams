@@ -1,0 +1,10 @@
+K = 2048                                129x256    192x512    512x512   (us per kernel, 64 kernels in a graph)
+copy                                       1.43       1.44       1.44
+residual add + copy                        1.50       1.56       1.58
+norm, plain fp32                           2.07       2.08       2.21
+pass 1 only (sum of squares)               1.55       1.57       1.62
+same, fp32 sqrt instead of fp64            2.21       2.22       2.44
+residual + norm (engine)                   2.85       3.23       4.64
+K = 6144                                128x512    512x256
+copy                                       1.82       2.48
+silu * up                                  2.97       4.15

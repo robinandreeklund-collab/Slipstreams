@@ -1,0 +1,7 @@
+512 positions against the float model, 354 with margin > 1.0
+RESULT mlx        top-1  92.19 %  firm  98.31 %  KL mean 0.06782  median 0.03532  p95 0.23603   (build 25 s, trace 119 s)
+RESULT lm3        top-1  81.84 %  firm  92.37 %  KL mean 0.27630  median 0.12339  p95 0.92430   (build 165 s, trace 127 s)
+RESULT lm3f16     top-1  84.38 %  firm  93.50 %  KL mean 0.18370  median 0.07016  p95 0.67698   (build 572 s, trace 126 s)
+RESULT lm3f512    top-1  85.55 %  firm  94.07 %  KL mean 0.19515  median 0.09215  p95 0.79063   (build 340 s, trace 127 s)
+RESULT lm4        top-1  91.02 %  firm  99.15 %  KL mean 0.05757  median 0.03222  p95 0.20808   (build 192 s, trace 133 s)
+RESULT lm4f16     top-1  92.19 %  firm  98.87 %  KL mean 0.03765  median 0.01667  p95 0.14138   (build 841 s, trace 126 s)

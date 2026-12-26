@@ -1,0 +1,7 @@
+#version 460
+// As little as a kernel can do that the next one depends on: what a dispatch and a barrier cost.
+#extension GL_EXT_buffer_reference : require
+layout(local_size_x_id = 0) in;
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Ints { uint v[]; };
+layout(push_constant, std430) uniform Push { Ints p; };
+void main() { p.v[gl_GlobalInvocationID.x] += 1u; }
