@@ -10,14 +10,14 @@ from check_m5_cuda_gain import inputs,wide_data
 from check_m5_cuda_pairpanel import candidate,digest
 
 
-def solve(model,z,mixed,target):
+def solve(model,z,mixed,target,regularization=.25):
     # Map a column correction u to (H * u) @ W.T without a 4096-square Gram.
     h = gpu.ref.mxfp8_dynamic(model.relu2(z @ mixed[0].T))
     w = mixed[1]
     residual = target-h@w.T
     rhs = ((residual@w)*h).sum(0)
     diag = h.square().sum(0)*w.square().sum(0)
-    ridge = diag.mean()*.25
+    ridge = diag.mean()*regularization
     def normal(u):
         return ((((h*u)@w.T)@w)*h).sum(0)+ridge*u
     u = torch.zeros_like(rhs)
@@ -45,7 +45,7 @@ def solve(model,z,mixed,target):
     return torch.where(benefit>0,q,0)
 
 
-def run():
+def run(regularization=.25):
     store = candidate(67)
     plan = gpu.load("reserve_plan")
     z,_,_ = wide_data(plan,include_headers=True)
@@ -61,7 +61,7 @@ def run():
         store.hybrid = True
         mixed = store.expert(store.mixed_prefix,e)
         model = traces["calibration"][0]
-        q = solve(model,z,mixed,gpu.codec.forward(model,z,original))
+        q = solve(model,z,mixed,gpu.codec.forward(model,z,original),regularization)
         codes.append(q)
         updated = (mixed[0],mixed[1]*(1+q.float()[None,:]/1024))
         for key,(m,x,routes,weights) in traces.items():

@@ -2912,3 +2912,11 @@ before prompt processing in both runs. Subtracting these bytes exactly
 reconciles all later payload with recorded misses. This counts requested
 expert data, excluding other transfers and PCIe protocol overhead.
 No timings from instrumented launches are used.
+
+### W2 correction with stronger regularization, 26 Dec 2026
+
+At the same 380 x 4096 additional int8 bytes, increasing the ridge
+factor from 0.25 to 1.0 reduced routed squared error relative to
+the uncorrected mix on both calibration (3222.76 to 3202.07) and
+calchat (19.5924 to 18.6160). This qualifies the pilot for the 39-case
+development panel only. The independent confirm set remains sealed.

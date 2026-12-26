@@ -39,18 +39,18 @@ class Adjusted(LayerStore):
         return w1,w2
 
 
-if __name__=="__main__":
+def main(series="layergain"):
     gpu.owner = sys.argv[1]
     gpu.guard(gpu.owner,True)
     torch.cuda.set_per_process_memory_fraction(.30)
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     with torch.inference_mode(),torch.device("cuda"):
-        row = gpu.load("cuda_layergain")
+        row = gpu.load("cuda_"+series)
         gpu.store = Adjusted(candidate(67),row)
         gpu.manifest_hash = digest(gpu.store.records)
         for key in KEYS:
-            path = Path(f"bench/m5_stream_cuda_layergainpanel_{key}.json")
+            path = Path(f"bench/m5_stream_cuda_{series}panel_{key}.json")
             old = gpu.load("cuda_momentpanel_"+key)
             if path.exists():
                 result = json.loads(path.read_bytes())
@@ -69,3 +69,7 @@ if __name__=="__main__":
                     json.dump(result,f,indent=2,allow_nan=False)
                     f.write("\n")
             print(key,result["passed"],result["ppl_pct"],flush=True)
+
+
+if __name__=="__main__":
+    main()
