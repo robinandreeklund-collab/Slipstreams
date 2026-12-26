@@ -3272,3 +3272,14 @@ Matched outputs and routes. Decode improved 144.72 to 146.85 and
 136.60 to 139.33 tok/s. All eight decode and prefill pairs won.
 Cold TTFT and total only 5/8 wins. Keep opt-in pending more prompts.
 Session 35624 PID 44252 stream-mixgroup-44252 active. Two grouped verifier controls passed. Collect and verify py -3.13 -B bench/check_m5_cuda_mixgroup.py after 16 timings. On guard 75 resume -Mode mixgroup. Next interleave winner vs earlier list directly, or extend amixfull to 2052 and 2054. Prefer compact when eligible. No default changes.
+
+## 2026-12-26 15:50 CET - grouped CUDA attention first timing
+Session 35624 exited 0, independent mixgroup report passed. Same
+5974 slots, 64 refill blocks, 256 output tokens, grouped mix at 4096
+versus masked stock 8192. Decode 144.72 to 157.38 and 136.62 to 148.56
+tok/s (+8.75% and +8.74%), 8/8 wins. Prefill 351.32 to 356.05 and
+360.72 to 365.96, 8/8 wins. Cold TTFT 6/8 and total 7/8 wins. Same
+output hashes, routes, misses, rounds. Diagnostic only, still need
+direct comparison against early list, compact results and broader
+numerical checks before rollout. No default changes.
+Session 44783 PID 54896 stream-mixdirect-54896 active. Same 4096 threshold, two new inputs 2052/2054, reversed order. Collect, resume via guarded -Mode mixdirect if 75, check py -3.13 -B bench/check_m5_cuda_mixdirect.py. Commit harness and new controls/timings on success. Next add opt-in grouped flag with parity checks on actual mix values and compact guard when eligible.

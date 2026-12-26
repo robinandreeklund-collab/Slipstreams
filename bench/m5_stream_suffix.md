@@ -3236,3 +3236,13 @@ executable, --amix-from 8192 vs 4096, 64 refill blocks, 5974 slots.
 Matched outputs and routes. Decode improved 144.72 to 146.85 and
 136.60 to 139.33 tok/s. All eight decode and prefill pairs won.
 Cold TTFT and total only 5/8 wins. Keep opt-in pending more prompts.
+
+## 2026-12-26 15:50 CET - grouped CUDA attention first timing
+Session 35624 exited 0, independent mixgroup report passed. Same
+5974 slots, 64 refill blocks, 256 output tokens, grouped mix at 4096
+versus masked stock 8192. Decode 144.72 to 157.38 and 136.62 to 148.56
+tok/s (+8.75% and +8.74%), 8/8 wins. Prefill 351.32 to 356.05 and
+360.72 to 365.96, 8/8 wins. Cold TTFT 6/8 and total 7/8 wins. Same
+output hashes, routes, misses, rounds. Diagnostic only, still need
+direct comparison against early list, compact results and broader
+numerical checks before rollout. No default changes.
