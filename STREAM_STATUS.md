@@ -2957,3 +2957,23 @@ and all 12 results before committing engine, CLI tests and timings.
 No publication. Compact payload16, fetchrepeat16, verifiergrid pending
 when idle <2100. If still blocked, investigate prompt and verifier cache
 miss reduction from CUDA payload and placement traces.
+
+## 2026-12-26 11:50 CET - default graph guard verified, retention trial
+59850 exited 0, all 12 traces verified, 4194550 ordered choices per
+arm. Opt-in CLI committed 6030077. Smooth prompt-only CUDA replay
+de15977 reduced misses on 4 prompts by 1.46% at 2262 and 3.35% at
+5974. Diagnostic build 99282 passed. Idle 2207 MiB. Started guarded
+smoothfull session 64059 PID 40872, same binary zero vs log112. Require
+exact miss counts vs replay, identical output, routes and rounds. Check
+session and lock, rerun py -3.13 -B bench/check_m5_cuda_smoothfull.py
+on completion. Compare against previous unmodified 64-block CLI as well
+as paired zero arm to identify overhead. Compact priority pending <2100.
+
+## 2026-12-26 12:00 CET - retention mostly neutral
+64059 passed, only 3/8 total wins. Idle 2203 MiB. Started smoothstock
+session 45596 PID 14416 under shared lock. Reversed pairs on 2052 and
+2054 with the original 64-block CLI against the candidate (binary hashes
+as labels, stock first). Collect result and rerun py -3.13 -B
+bench/check_m5_cuda_smoothstock.py before committing the new records.
+If compact idle <2100 MiB resume payload16, fetchrepeat16, verifiergrid.
+Otherwise favor a different bottleneck if this comparison also fails.

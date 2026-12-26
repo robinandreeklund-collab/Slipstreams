@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None):
     if depth is not None and (depth not in (1,3) or cap!=256 or not cli or not overlap):
         raise ValueError('invalid depth probe')
     if balanced and not compact:
@@ -83,6 +83,10 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
                 cmd.append("--fixed-warmup")
         else:
             env["M5_FIXED_SKIP_CAL"]=str(skip_cal)
+    if smooth is not None:
+        if smooth not in (0,1) or not cli or not overlap or blocks!=64:
+            raise ValueError("invalid smooth retention")
+        env["M5_SMOOTH"]=str(smooth)
     samples=[]
     peak,out,rc=guarded_cli(cmd,env,log,owner,mode,limit,telemetry=samples,commit_gib=72 if compact else 90)
     s=log.read_text(errors="replace")
@@ -97,6 +101,8 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
                 not marker or
                 s.count("windows' costs on the card")!=1-skip_cal):
             raise ValueError(f"unverified calibration toggle {log}")
+    if smooth is not None and s.splitlines().count(f"m5: smooth retention {smooth}")!=1:
+        raise ValueError("unconfirmed retention")
     forks=re.findall(r"wide text forks (\d+)",s)
     sites=re.findall(r"split refill sites (\d+)",s)
     if overlap:
@@ -128,6 +134,8 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
              misses=int(counts[0][1]),prefill_s=float(prefill),cold_s=float(cold),decode_s=float(decode))
     if blocks is not None:
         row["blocks"]=blocks
+    if smooth is not None:
+        row["smooth"]=smooth
     if skip_cal is not None:
         graphs,ms,places=map(int,warm[0])
         row.update(skip_cal=skip_cal,warm_ms=ms,warm_graphs=graphs,warm_places=places)

@@ -2968,3 +2968,14 @@ matching both CLI capacities. At 2262 slots the log112 rule reduced
 aggregate decode misses 92548 to 91195, and at 5974 slots 30423 to 29405.
 The scale comes from the current prompt only. Screening results selected
 on these traces require a real timing check including eviction overhead.
+
+### Smooth credit in real CLI, 26 Dec 2026
+
+At 5974 slots, four controls matched token hashes, ordered routes,
+rounds and predicted miss counts. 16 launches comparing zero vs log112
+on the same diagnostic binary reduced misses by 62 and 115. Decode
+rose 143.58 to 143.97 and 133.74 to 133.82 tok/s (5/8 wins). Total time
+improved in 3/8 pairs. Neither arm established an advantage over historical
+stock 64-block runs (144.23 and 136.05 tok/s), which were not interleaved.
+No promotion. The next comparison charges all extra work against stock
+on the two prompts with the largest predicted savings.
