@@ -3180,3 +3180,19 @@ bench/check_m5_cuda_gate50.py and commit timings. Next replay actual
 gate50 route traces at 2262 with paired stock on CUDA, checking full
 miss parity and position continuity in gate_log. Prioritize payload16
 and hitpilot16 when desktop <2100 MiB, sparsefetchsmall <2200.
+
+## 2026-12-26 14:42 CET - 0.50 MTP gate decision and combined pilot
+Gate50 full 16 untraced trials and metadata audit passed. Verification
+window time improved 8/8 but decode only 4/8. 2499 fell 144.78 to
+143.10 tok/s and 2560 rose 136.44 to 138.17. No global promotion.
+CUDA gatecost checked positions, actual verification widths and CLI
+miss totals. At 2262 slots predicted decode misses 92548 stock, 87296
+gate, 84091 gate+hit116, 83217 gate+history464. More rounds remain
+a cost. Selected simpler gate+hit116 for CLI. Session 93327 exited 0.
+All four full-capacity gatehit controls matched stock output, gate
+routes and predicted total misses exactly. No compact timing claim.
+No jobs pending. Below 2100 MiB prioritize payload16 then gatehit16
+(4 traces and 32 timings, all prompts) and hitpilot16. Below 2200
+run sparsefetchsmall. Otherwise inspect 65-slot small trace availability
+for combined controls and screen real 16 GiB payload on those traces.
+Never raise idle guards. No engine default changes.
