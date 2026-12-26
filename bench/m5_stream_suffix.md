@@ -2995,3 +2995,15 @@ median reported head time was 0.69 vs 0.69 ms and 0.705 vs 0.695 ms.
 Paired median decode time changed by -0.20% and -0.13%, with total
 time -0.06% and +0.02%. The size of the gain does not justify adding
 a separate production kernel. No default or precision change.
+
+### Measured compact GPU weight payload, 26 Dec 2026
+
+At 65 places per layer (1885 slots, default 128 blocks) with 14620 MiB
+peak on RTX 5090, CUDA fetch sites counted 338.16 and 330.51 MiB of
+expert data per subsequent generated token. These totals agree exactly
+with independent CUDA cache replay. Same inputs, tokens, choices and
+round counts as the full-cache 64-block controls (85.01 and 96.94 MiB).
+Payload ratios 3.98 and 3.41. These are expert payload bytes, not measured
+wire traffic or DDR bandwidth. This is the smaller 16 GiB configuration,
+distinct from 78 places per layer. At 100 tok/s the measured schedules
+would demand approximately 33 and 32 GiB/s for expert data alone.

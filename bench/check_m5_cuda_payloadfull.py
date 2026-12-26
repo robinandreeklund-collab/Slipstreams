@@ -11,20 +11,22 @@ from check_m5_cuda_sparseprobe import capture,LAB,DIR
 EXE=LAB/"m5_payload.exe"
 
 
-def run(owner,compact=False,skip_cal=None):
+def run(owner,compact=False,skip_cal=None,small=False):
+    if small and (not compact or skip_cal is not None):
+        raise ValueError("small requires stock compact mode")
     exe=EXE if skip_cal is None else LAB/"m5_calbytes.exe"
     series="payload" if skip_cal is None else f"calbytes{skip_cal}"
-    budget="16" if compact else "full"
+    budget="small" if small else "16" if compact else "full"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     for item in PANEL:
         n=item["length"]
-        ref=load(f"sparsefetch{budget}_{n}")
+        ref=dict(load(f"sparsedecode16_{n}_4"),blocks=128) if small else load(f"sparsefetch{budget}_{n}")
         path=Path(f"bench/m5_stream_cuda_{series}{budget}_{n}.json")
         if path.exists():
             row=json.loads(path.read_bytes())
         else:
             row=capture(owner,item,4,False,exe=exe,compact=compact,skip_cal=skip_cal,overlap=True,cli=True,
-                        cap=256,balanced=compact,blocks=64)
+                        cap=256,balanced=compact and not small,blocks=ref["blocks"])
             row["binary"]=binary
         if row["binary"]!=binary or any(row[k]!=ref[k] for k in (
                 "slots","choices","misses","generated","input_sha256","output_sha256","rounds",

@@ -2990,3 +2990,12 @@ Verify 16 timings via py -3.13 -B bench/check_m5_cuda_headtwofull.py.
 Compare against stock, document and commit. If useful test additional
 inputs at the same precision. Compact priority payload16, fetchrepeat16,
 verifiergrid when idle <2100. No production changes to the head.
+
+## 2026-12-26 12:21 CET - compact payload measured
+88589 exited 0, headtwo rejected (ca591d5). 83293 payloadsmall passed
+both 65-place controls, 338.16 and 330.51 MiB per token, exact CUDA
+replay agreement. Session 41574 PID 56272 running sparsefetchsmall at
+65 places (fixed16 guards unchanged). Check lock and session, resume
+via wrapper if exit 75 when eligible. At <2100 MiB prioritize payload16
+(78 places), fetchrepeat16, verifiergrid. If waiting for memory investigate
+reducing transferred weight bytes with exact, GPU-decodable scale packing.
