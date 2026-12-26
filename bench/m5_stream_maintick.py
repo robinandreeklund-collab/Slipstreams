@@ -28,7 +28,8 @@ __global__ void mt_step(int segment) {
 def tick(x):
     return "if (snapping && P==2) mt_step<<<1,1,0,sm>>>("+x+");"
 import sys
-attention=sys.argv[1:]==["attention"]
+index_profile=sys.argv[1:]==["index"]
+attention=index_profile or sys.argv[1:]==["attention"]
 if attention:
     start=src.index("    void attention_bb(")
     stop=src.index("    void experts_b(",start)
@@ -52,11 +53,16 @@ if attention:
     mark("k_ascore_li<<<",5,True)
     mark("else k_asoft<true>",6,True)
     mark("else k_amix<true>",7,True)
-    mark("k_ascore<<<",8,True)
-    mark("k_asoft<true>",9,True)
-    mark("k_asoft<<<",9,True)
-    mark("k_amix<true>",10,True)
-    mark("k_amix<<<",10,True)
+    if index_profile:
+        mark("k_lnorm<<<P, BT, 0, sm>>>(x, B.iqn_w",8)
+        mark("mulb(B.iq,",9,True)
+        mark("read_kv<iD>",10)
+    else:
+        mark("k_ascore<<<",8,True)
+        mark("k_asoft<true>",9,True)
+        mark("k_asoft<<<",9,True)
+        mark("k_amix<true>",10,True)
+        mark("k_amix<<<",10,True)
     mark("mulb(B.wo,",11,True,2)
     src=src[:start]+body+src[stop:]
 else:
@@ -92,4 +98,6 @@ change(anchor,r'''    CK(cudaDeviceSynchronize());
 '''+anchor)
 if attention:
     change("for (int i=0;i<11;++i)\n        fprintf(stderr,\"m5: maintick", "for (int i=0;i<12;++i)\n        fprintf(stderr,\"m5: attick")
-Path(".stream-lab/m5_attick.cu" if attention else ".stream-lab/m5_maintick.cu").write_text(src,encoding="utf-8")
+if index_profile:
+    change("m5: attick %d","m5: idxtick %d")
+Path(".stream-lab/m5_idxtick.cu" if index_profile else ".stream-lab/m5_attick.cu" if attention else ".stream-lab/m5_maintick.cu").write_text(src,encoding="utf-8")

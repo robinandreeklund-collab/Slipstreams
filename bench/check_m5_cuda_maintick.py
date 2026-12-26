@@ -12,7 +12,8 @@ FIELDS="setup_routed setup_other attn_routed gdp_routed attn_other gdp_other mix
 
 
 def profile(item,i,owner,attention=False):
-    series="attick" if attention else "maintick"
+    index=attention=="index"
+    series="idxtick" if index else "attick" if attention else "maintick"
     exe=Path(f".stream-lab/m5_{series}.exe")
     n=item["length"]
     ref=load(f"sparsefetchfull_{n}")
@@ -23,7 +24,8 @@ def profile(item,i,owner,attention=False):
         row=load(tag)
     else:
         from check_m5_cuda_sparseprobe import capture,DIR
-        row=capture(owner,item,4,False,exe=exe,overlap=True,cli=True,cap=256,blocks=64)
+        row=capture(owner,item,4,False,exe=exe,overlap=True,cli=True,cap=256,blocks=64,
+                    grouped=index,amix=4096 if index else None)
         row["binary"]=binary
     text=(Path(".stream-lab/mtptraces")/row["log"]).read_text(errors="replace")
     matches=re.findall(rf"m5: {series} (\d+) (\d+) (\d+) (\d+)",text)
@@ -31,13 +33,21 @@ def profile(item,i,owner,attention=False):
             "input_sha256","choices","misses","generated","output_sha256","rounds","eos",
             "verified_words","slots","split_sites","wide_forks","blocks","sparse_groups")):
         raise ValueError("unmatched control")
+    fields=ATT_FIELDS if attention else FIELDS
+    if index:
+        fields=ATT_FIELDS[:8]+["index_key","index_query","index_weight_quant","out"]
+        if not row["grouped"] or row["amix"]!=4096:
+            raise ValueError("group profile drift")
     ticks={}
-    for j,(key,(idx,count,ns,bad)) in enumerate(zip(ATT_FIELDS if attention else FIELDS,matches,strict=True)):
+    for j,(key,(idx,count,ns,bad)) in enumerate(zip(fields,matches,strict=True)):
         if int(idx)!=j or int(bad) or int(count)%row["rounds"] or bool(int(ns))!=bool(int(count)):
             raise ValueError((key,matches))
         ticks[key]=[int(count)//row["rounds"],int(ns)]
     c=[v[0] for v in ticks.values()]
-    if attention:
+    if index:
+        if c!=[8]*12:
+            raise ValueError(c)
+    elif attention:
         if (c[:2]!=[8,8] or c[11]!=8 or c[2:5]!=[c[2]]*3 or not 0<c[2]<=c[5]
                 or c[5:8]!=[c[5]]*3 or c[8:11]!=[8-c[5]]*3):
             raise ValueError(c)

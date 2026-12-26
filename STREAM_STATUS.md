@@ -3324,3 +3324,15 @@ vs 4096 grouped, four prompts and 16 adjacent pairs. Pooled generation
 366.16 tok/s (11/16). Paired median cold TTFT delta -60 ms (11/16),
 but marginal medians 16.1765 vs 16.262 s. Total -205.5 ms paired
 median (15/16). Peak board 28114 vs 28113 MiB. No 16 GiB inference.
+
+## 2026-12-26 16:31 CET - grouped attention detail
+Session 29645 exited 0. ABBA profiles passed controls, eight of each
+segment per round. Grouped mix 0.435-0.440 ms vs prior masked
+1.456-1.470 ms. Index costs per round: key 0.223-0.236, normalized
+query 0.287-0.291, weights and quantization 0.161-0.165, logits
+0.099-0.104 ms. Instrumentation overhead included, not E2E timing.
+No active jobs. Prioritize payload16 then groupcli16 if desktop <2100,
+sparsefetchsmall <2200. Otherwise inspect B.ik and B.iq projection
+kernels for low occupancy at P=2. Check exact accumulation and BF16
+rounding, beware four-row B.iw overrun noted in attention_bb. Plan
+a small parity-checked generated CLI fork. No changes to defaults.
