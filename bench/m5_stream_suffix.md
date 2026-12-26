@@ -3407,3 +3407,12 @@ Eight separate instrumented launches matched all controls. Expert
 payload during graph warmup 16.254 to 1.431 GB. Prompt 123.76-151.15
 to 41.07-68.45 GB. Decode unchanged on two, up 0.36-0.60 GB on two.
 No PCIe wire measurement. No changes to defaults or services.
+
+## 2026-12-26 19:10 CET - Reject first rank correction, test ridge
+Session 31987 passed integrity audit on all 39 cases. Rankone passed
+32/39, same as moment, mean KL .001334 vs .001324 and worst PPL
++1.510% vs +1.295%. All first tokens matched. Reject for promotion.
+Session 98677 fit rankridge to combined W1/W2 errors on calwide only.
+Same 3332 bytes per expert. Fold in FP32 before W2 in both calibration
+and development. Routed calibration errors 3222.757 to 3181.029 and
+19.592 to 17.372. Both controls passed. No confirm or full repack.

@@ -40,7 +40,7 @@ def fit(model,z,original,mixed):
     error=target-(h@r)[:,None]*l
     return torch.where(error.square().sum()<target.square().sum(),record,0)
 
-def run():
+def run(solver=fit,fold=False):
     store=candidate(67)
     plan=gpu.load("reserve_plan")
     z,_,_=wide_data(plan,include_headers=True)
@@ -55,7 +55,7 @@ def run():
         original=store.expert(store.mixed_prefix,e)
         store.hybrid=True
         mixed=store.expert(store.mixed_prefix,e)
-        record=fit(traces["calibration"][0],z,original,mixed)
+        record=solver(traces["calibration"][0],z,original,mixed)
         codes.append(record)
         right,left=unpack(record)
         for key,(model,x,routes,weights) in traces.items():
@@ -65,7 +65,8 @@ def run():
             base=gpu.codec.forward(model,x[ix],original)
             h=gpu.ref.mxfp8_dynamic(model.relu2(x[ix]@mixed[0].T))
             y=h@mixed[1].T
-            for name,value in (("mixed",y),("rank",y+(h@right)[:,None]*left)):
+            corrected=h@(mixed[1]+left[:,None]*right[None,:]).T if fold else y+(h@right)[:,None]*left
+            for name,value in (("mixed",y),("rank",corrected)):
                 errors[key][name][ix]+=(value-base)*weights[ix,slot,None]
         if len(codes)%50==0:
             print(len(codes),flush=True)

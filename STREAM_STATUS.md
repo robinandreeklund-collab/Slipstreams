@@ -3527,3 +3527,13 @@ Replay folds outer product in FP32 before W2, calibration applies
 separate correction after W2, so no bitwise equivalence claim.
 Collect, verify KL/PPL/pass count vs momentpanel, commit results.
 No confirm, no full repack. Desktop 2566 MiB, compact guards unchanged.
+
+## 2026-12-26 19:10 CET - Reject first rank correction, test ridge
+Session 31987 passed integrity audit on all 39 cases. Rankone passed
+32/39, same as moment, mean KL .001334 vs .001324 and worst PPL
++1.510% vs +1.295%. All first tokens matched. Reject for promotion.
+Session 98677 fit rankridge to combined W1/W2 errors on calwide only.
+Same 3332 bytes per expert. Fold in FP32 before W2 in both calibration
+and development. Routed calibration errors 3222.757 to 3181.029 and
+19.592 to 17.372. Both controls passed. No confirm or full repack.
+Session 82605 PID 3084 holds stream-rankridgepanel-3084. Collect and run py -3.13 -B bench/report_m5_cuda_rankonepanel.py rankridge and commit. If no gain, stop rank-one tuning and investigate calibration coverage or bit allocation. Desktop 2584 MiB. Prefer payload16 then prefixe2e16 below 2100 or sparsefetchsmall below 2200.
