@@ -5,7 +5,7 @@ from check_m5_cuda_rowfetch import main
 from check_m5_cuda_sparsecache import gpu,parse,simulate,load
 
 
-def replay(launch,stream,out,raw,k,product=None):
+def replay(launch,stream,out,raw,k,product=None,first=None):
     result={}
     for n in (2499,2560):
         gpu.check()
@@ -27,6 +27,8 @@ def replay(launch,stream,out,raw,k,product=None):
             with torch.cuda.graph(graph,stream=stream):
                 for i,count in enumerate(chunk,offset):
                     start=(i*157)%(513-max(1,count))
+                    if first is not None:
+                        first(arm,start,count,64)
                     if product is None:
                         launch(arm,start,count,64)
                     else:

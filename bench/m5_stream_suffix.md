@@ -3074,3 +3074,16 @@ despite isolated overlap result. Keep off. Do not extrapolate to 16 GiB.
 Next prioritize payload16 and fetchrepeat16 below 2100 MiB, sparsefetchsmall
 below 2200. Otherwise inspect compact verifier W1/W2 wait attribution
 for a targeted GPU replay. Preserve all guards and sealed confirm.
+
+## 2026-12-26 13:30 CET - combined transfer replay
+Guarded rowjoined exited 0 (72604). Serial W1 refill into the actual
+exp1 buffer then concurrent exp1 and W2 on compact verifier counts.
+Layer 66 rotating source addresses, independent 128 calibration pairs.
+Both planes matched all 1711276032 bytes and exp1 matched bitwise.
+Native vs packed median ms/round 9.3073 vs 8.9793 and 8.9836 vs 8.6659
+(8/8 faster, ~3.5%). Isolated transport only. This magnitude alone
+is unlikely to close the compact decode gap. No promotion or repack.
+No lock held. Desktop 2554 MiB. Prioritize payload16 <2100 MiB then
+fetchrepeat16, or sparsefetchsmall <2200. Otherwise inspect actual
+compact route reuse across rounds for a larger miss reduction than
+packing alone. Compare with prior smoothcredit results before coding.

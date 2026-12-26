@@ -49,14 +49,16 @@ def load_plane(store,k,rows):
     return host
 
 
-def measure(fn,store,k,rows,reverse=False,replay=None,scatter=False):
+def measure(fn,store,k,rows,reverse=False,replay=None,scatter=False,destination=None):
     host=load_plane(store,k,rows)
     raw=host.to("cuda")
     coded,esc,n=pack(raw,rows)
     packed=torch.empty(coded.shape,dtype=torch.uint8,device="cpu",pin_memory=True)
     packed.copy_(coded)
     del coded
-    out=torch.empty_like(raw)
+    out=torch.empty_like(raw) if destination is None else destination
+    if out.shape!=raw.shape or out.dtype!=raw.dtype or not out.is_contiguous():
+        raise ValueError('invalid native destination')
     stream=torch.cuda.current_stream()
     if not (host.is_pinned() and packed.is_pinned() and out.is_cuda and esc.is_cuda):
         raise ValueError("bad CUDA buffers")
