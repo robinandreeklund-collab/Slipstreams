@@ -3085,3 +3085,28 @@ No lock held. Desktop 2554 MiB. Prioritize payload16 <2100 MiB then
 fetchrepeat16, or sparsefetchsmall <2200. Otherwise inspect actual
 compact route reuse across rounds for a larger miss reduction than
 packing alone. Compare with prior smoothcredit results before coding.
+
+## 2026-12-26 13:44 CET - compact reuse experiment pending
+New uncommitted compactreuse mode compares causal hit credits with
+offline next-use horizons on four matched 2262-slot traces, including
+stock and verifier counter checks. Smooth prompt credits previously
+saved only 1.46% of compact misses. No GPU results yet. Guard 75,
+session 55653 expired outside lock, desktop 2720 MiB. No active run.
+Next: below 2100 prioritize payload16 then fetchrepeat16, below 2200
+sparsefetchsmall, otherwise below 2700 run
+& bench/run_m5_cuda_unpack.ps1 -Mode compactreuse
+Review and commit only after GPU validation. Do not change guards.
+
+## 2026-12-26 13:49 CET - compact causal reuse validated in replay
+compactreuse passed four CUDA traces at 2262 slots. Stock CLI counters
+and verifier checks matched. Saturating credit min(255,116*hits) per
+resident slot after prefill (reset on eviction) reduced decode misses
+23144/23134/21669/24601 to 22706/22164/21074/23239. Aggregate 92548
+to 89183 (-3.64%). Increment selected on these traces. Offline knowledge
+of the next 29 visits reached 88088, diagnostic only. No timing claim.
+Next test a diagnostic CLI against stock with route and miss parity.
+engine/m5.cu M5_REUSE_EXPERIMENT already coalesces via miss[e]=-1,
+but caps hits at 4 and multiplies by 116 without saturating at 255.
+Match simulation exactly, activate only after spec_read. Use isolated
+generated fork like m5_stream_smooth.py. Include overhead against stock.
+Desktop ~2698 MiB. Prioritize payload16 <2100, sparsefetchsmall <2200.
