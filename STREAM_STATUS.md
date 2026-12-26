@@ -3385,3 +3385,12 @@ values, matched output and ordered routing) and 16 full-budget timings.
 P2 fixed-width INT8 unroll lost all eight matched decode pairs against
 grouped CLI. 157.24 to 155.84 and 148.54 to 146.64 tok/s. Window time
 rose 1.29% and 1.32%. No production changes.
+
+## 2026-12-26 17:22 CET - Grouped CUDA fetch accounting
+Session 73108 complete. At 5974 slots, grouped CLI matched outputs and
+miss counts for 2499/2560/2052/2054. Actual expert fetch payload after
+first token 85.01/96.94/100.04/98.30 MiB per token. First two identical
+to masked controls at all four boundaries. Prompt alone after warmup
+151.15/144.83/127.72/123.76 GB, cold TTFT 17.025/16.977/15.539/15.420 s.
+Instrumented runs only, peak 28072 MiB. No PCIe wire-byte claim.
+No jobs or locks. Next inspect batch-max limits, memory scaling, prefill chunk reuse and capture plan. Target fewer prompt fetches within unchanged budgets. Preserve routing and output. Prefer payload16 then groupcli16 then groupbytes16 below 2100 MiB or sparsefetchsmall below 2200.
