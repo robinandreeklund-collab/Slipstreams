@@ -3229,3 +3229,10 @@ score 0.107-0.113, softmax 0.172-0.182. Instrumentation overhead included.
 At bucket 4096 default --amix-from 8192 uses masked k_amix even though
 the score path uses a list. All four 4096 vs 8192 controls matched
 ordered routes, miss counts, rounds and output. No speed claim.
+
+## 2026-12-26 15:43 CET - earlier attention list mixing
+Session 78812 and standalone amixfull report passed. Same stock
+executable, --amix-from 8192 vs 4096, 64 refill blocks, 5974 slots.
+Matched outputs and routes. Decode improved 144.72 to 146.85 and
+136.60 to 139.33 tok/s. All eight decode and prefill pairs won.
+Cold TTFT and total only 5/8 wins. Keep opt-in pending more prompts.
