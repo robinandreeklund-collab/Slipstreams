@@ -9,7 +9,7 @@ from check_m5_cuda_sparsefit16 import PANEL,EXE,load,report
 
 def controls(item,owner=None):
     n=item["length"]
-    ref=load(f"sparsefetchfull_{n}")
+    ref=load(f"sparsefetchfull_{n}" if n>2100 else f"fetchrepeatfull_{n}_64")
     binary=hashlib.sha256(EXE.read_bytes()).hexdigest()
     rows=[]
     for threshold in (8192,4096):
