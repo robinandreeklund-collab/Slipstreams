@@ -3037,3 +3037,25 @@ scale byte on GPU before use. Compare at same cache capacity with native
 controls, accounting for preparation and decode separately. Do not pack
 whole model. If idle <2200 resume sparsefetchsmall or below 2100
 prioritize payload16, fetchrepeat16 then verifiergrid. Keep guards intact.
+
+## 2026-12-26 12:59 CET - four layer W2 pilot prepared
+Built diagnostic .stream-lab/m5_sidefour.exe (27759 exited 0), based
+on current CLI source. CUDA packs only W2 scales of layers 24..27 in
+a temporary mapped buffer. Validates 201326592 bytes before use and
+keeps native weights and slots. No original file changes. Desktop idle
+2775 MiB, above 2700. Session 34518 PID 17528 waits outside lock for
+up to 8 minutes then invokes guarded sidefourfull if eligible.
+Check PID/session and lock before retry. Capture preparation time and
+actual calls/loads, validate output and routes. If 75, resume via
+& bench/run_m5_cuda_unpack.ps1 -Mode sidefourfull when idle. At <2100
+prioritize payload16 then fetchrepeat16, at <2200 sparsefetchsmall.
+Do not raise any limits. No performance claim until measurements pass.
+
+## 2026-12-26 13:09 CET - sidefour controls passed
+34518 exited 75 after first control. Resumed session 31163 PID 54544
+sidefourfull. All four traces passed. report_m5_cuda_sidefour.py passed
+counter checks. On completion run both py -3.13 -B
+bench/check_m5_cuda_sidefourfull.py and py -3.13 -B
+bench/report_m5_cuda_sidefour.py --timed. Record total, decode, prep
+and commit timing files separately. No speed claims from traces. Keep
+original limits and prioritize compact when eligible.

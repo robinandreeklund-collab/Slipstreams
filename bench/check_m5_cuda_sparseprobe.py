@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None,sidefour=None):
     if depth is not None and (depth not in (1,3) or cap!=256 or not cli or not overlap):
         raise ValueError('invalid depth probe')
     if balanced and not compact:
@@ -91,6 +91,10 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
         if headtwo not in (0,1) or not cli or not overlap or blocks!=64 or cap!=256:
             raise ValueError("invalid head comparison")
         env["M5_HEAD2"]=str(2 if headtwo and trace else headtwo)
+    if sidefour is not None:
+        if sidefour not in (0,1) or not cli or not overlap or blocks!=64 or cap!=256:
+            raise ValueError("invalid W2 sidecar comparison")
+        env["M5_SIDE_W2"]=str(sidefour)
     samples=[]
     peak,out,rc=guarded_cli(cmd,env,log,owner,mode,limit,telemetry=samples,commit_gib=72 if compact else 90)
     s=log.read_text(errors="replace")
@@ -154,6 +158,19 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
         # sp_words includes the full final verification window even if emit stops early.
         if len(rounds)!=1 or int(rounds[0][1])-int(printed) not in range((depth or 1)+1) or len(profile)!=1:
             raise ValueError(f"incomplete profile {log}")
+        if sidefour is not None:
+            prep=re.findall(r"m5: sidecar verified (\d+) bytes (\d+) escapes ([\d.]+) ms",s)
+            counters=re.findall(r"m5: sidecar counts (\d+) (\d+) (\d+)",s)
+            if len(counters)!=1 or len(prep)!=sidefour:
+                raise ValueError(f"missing W2 audit {log}")
+            bad,calls,loads=map(int,counters[0])
+            if bad or (not sidefour and (calls or loads)) or (sidefour and
+                    (int(prep[0][0])!=201326592 or float(prep[0][2])<=0 or
+                     calls<4*int(rounds[0][0]) or not 0<loads<=20*calls)):
+                raise ValueError(f"invalid W2 counters {log} {prep} {counters}")
+            row.update(sidefour=sidefour,side_calls=calls,side_loads=loads,
+                       side_escapes=int(prep[0][1]) if prep else 0,
+                       side_ms=float(prep[0][2]) if prep else 0.)
         if headtwo is not None:
             checked=int(rounds[0][0]) if headtwo and trace else 0
             marker=f"m5: head2 {2 if checked else headtwo} {headtwo} {checked} 0"

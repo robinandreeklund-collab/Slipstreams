@@ -3050,3 +3050,14 @@ round fell 4.8530 to 4.6437 and 4.6804 to 4.4572. The native W2 plane
 and the concurrent W1 output buffer matched byte for byte. This reuses
 one layer and rotates synthetic addresses. It excludes other model work,
 packing cost and cache management. No end-to-end speed claim.
+
+### Four-layer W2 transport controls, 26 Dec 2026
+
+Diagnostic CLI with native slots and temporary CUDA-generated scales on
+expert layers 24 through 27. The two candidate runs verified 201326592
+scale bytes each before generation. Both matched baseline outputs, round
+counts and ordered route digests (786930 and 807430 choices). The cache
+replay predicts 838 and 935 W2 fetches for these layers during generation.
+Both cumulative counters include 40 additional calls and 25 additional
+fetches beyond that replay. Nominal payload savings during generation are
+61.1 and 68.2 MB, a small fraction of all expert data. Timing pending.
