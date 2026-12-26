@@ -3306,3 +3306,12 @@ ordered routes and counters for masked 8192 vs grouped 4096 on four
 prompts. Added amix and grouped checks to paired timing validation.
 Prior amixfull, mixgroup and mixdirect metadata reports passed again.
 Session 14672 PID 8452 holds stream-groupcli-8452. 32 timings in progress. Do not duplicate. On 75 resume guarded -Mode groupcli when eligible. At completion run py -3.13 -B bench/check_m5_cuda_groupcli.py and commit timing results. Compact mode groupcli16 ready below 2100 MiB after payload16. Never overwrite historical binaries.
+
+## 2026-12-26 16:24 CET - same binary 24/32 validated
+Session 14672 PID 8452 still running under stream-groupcli-8452.
+No duplicate. Partial saved-file audit passed first three inputs,
+12/12 decode wins. No pooled figures until complete. Collect, run
+py -3.13 -B bench/check_m5_cuda_groupcli.py and also
+py -3.13 -B bench/report_m5_cuda_groupcli.py (new offline audit).
+Commit remaining 2054 timings and summary. If 75 resume guarded
+groupcli. Prioritize payload16 then groupcli16 below 2100 MiB.
