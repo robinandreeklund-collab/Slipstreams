@@ -3220,3 +3220,12 @@ out projection on both sparse branches. Reuse main timer harness and
 check --attn-list, amix_from, soft_bits defaults before changes.
 Prefer payload16 then gatehit16 if idle <2100, sparsefetchsmall <2200.
 No running jobs.
+
+## 2026-12-26 15:34 CET - attention breakdown and active mix test
+attick ABBA profiles passed CLI controls and timer audit. Eight listed
+attention layers per round. Value mix 1.456-1.470 ms, index projection
+through logits 0.727-0.734 ms, mask 0.152-0.157 ms, list 0.065-0.066,
+score 0.107-0.113, softmax 0.172-0.182. Instrumentation overhead included.
+At bucket 4096 default --amix-from 8192 uses masked k_amix even though
+the score path uses a list. All four 4096 vs 8192 controls matched
+ordered routes, miss counts, rounds and output. No speed claim.

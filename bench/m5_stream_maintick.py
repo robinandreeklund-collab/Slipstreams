@@ -27,25 +27,58 @@ __global__ void mt_step(int segment) {
 """+anchor)
 def tick(x):
     return "if (snapping && P==2) mt_step<<<1,1,0,sm>>>("+x+");"
-anchor="                read_norm_b(B.rd_a, B.norm_a, x, P);"
-change(anchor,"                "+tick("-1")+"\n"+anchor)
-anchor="                if (side_layer_b(B, P)) experts_fork_b(B, P);"
-change(anchor,anchor+"\n                "+tick("B.ffn==2 ? 0 : 1"))
-anchor="                } else if (B.gdp) gdp_b(B, P); else attention_b(B, pos, P);"
-change(anchor,anchor+"\n                "+tick("(B.ffn==2 ? 2 : 4)+int(B.gdp)"))
-anchor="                k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u, B.wr_a, B.ret_a, bf);"
-change(anchor,anchor+"\n                "+tick("6"))
-anchor="            dense_b(B, y, shared, P);"
-change(anchor,anchor+"\n            "+tick("7"))
-anchor="            CK(cudaStreamWaitEvent(sm, ev_join, 0));"
-start=src.index("    void experts_join_b(")
-i=src.index(anchor,start)+len(anchor)
-src=src[:i]+"\n            "+tick("8")+src[i:]
-anchor="            k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf);"
-i=src.index(anchor,start)+len(anchor)
-src=src[:i]+"\n            "+tick("9")+src[i:]
-anchor="            else if (B.ffn == 1 && gopen()) { read_norm_b(B.rd_f, B.norm_f, y, P); tk(T_REST); dense_b(B, y, u2, P); tk(T_DENSE); k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf); }"
-change(anchor,anchor[:-1]+tick("10")+" }")
+import sys
+attention=sys.argv[1:]==["attention"]
+if attention:
+    start=src.index("    void attention_bb(")
+    stop=src.index("    void experts_b(",start)
+    body=src[start:stop]
+    def mark(anchor,idx,after=False,count=1):
+        global body
+        lines=body.splitlines(keepends=True)
+        hits=[i for i,line in enumerate(lines) if line.strip().startswith(anchor)]
+        if len(hits)!=count:
+            raise ValueError(anchor)
+        for i in reversed(hits):
+            lines.insert(i+int(after),"            "+tick(str(idx))+"\n")
+        body="".join(lines)
+    mark("{ MulSetB m(P);",-1)
+    mark("if (kv_quant && fp8_kv)",0)
+    i=body.index("        if (B.index == 1)")
+    body=body[:i]+"        "+tick("1")+"\n"+body[i:]
+    mark("read_kv<iD>",2,True)
+    mark("for (int d = 0; d < 4;",3,True)
+    mark("k_mlist<<<",4,True)
+    mark("k_ascore_li<<<",5,True)
+    mark("else k_asoft<true>",6,True)
+    mark("else k_amix<true>",7,True)
+    mark("k_ascore<<<",8,True)
+    mark("k_asoft<true>",9,True)
+    mark("k_asoft<<<",9,True)
+    mark("k_amix<true>",10,True)
+    mark("k_amix<<<",10,True)
+    mark("mulb(B.wo,",11,True,2)
+    src=src[:start]+body+src[stop:]
+else:
+    anchor="                read_norm_b(B.rd_a, B.norm_a, x, P);"
+    change(anchor,"                "+tick("-1")+"\n"+anchor)
+    anchor="                if (side_layer_b(B, P)) experts_fork_b(B, P);"
+    change(anchor,anchor+"\n                "+tick("B.ffn==2 ? 0 : 1"))
+    anchor="                } else if (B.gdp) gdp_b(B, P); else attention_b(B, pos, P);"
+    change(anchor,anchor+"\n                "+tick("(B.ffn==2 ? 2 : 4)+int(B.gdp)"))
+    anchor="                k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u, B.wr_a, B.ret_a, bf);"
+    change(anchor,anchor+"\n                "+tick("6"))
+    anchor="            dense_b(B, y, shared, P);"
+    change(anchor,anchor+"\n            "+tick("7"))
+    anchor="            CK(cudaStreamWaitEvent(sm, ev_join, 0));"
+    start=src.index("    void experts_join_b(")
+    i=src.index(anchor,start)+len(anchor)
+    src=src[:i]+"\n            "+tick("8")+src[i:]
+    anchor="            k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf);"
+    i=src.index(anchor,start)+len(anchor)
+    src=src[:i]+"\n            "+tick("9")+src[i:]
+    anchor="            else if (B.ffn == 1 && gopen()) { read_norm_b(B.rd_f, B.norm_f, y, P); tk(T_REST); dense_b(B, y, u2, P); tk(T_DENSE); k_write<<<dim3(grid(nD), P), BT, 0, sm>>>(st, u2, B.wr_f, B.ret_f, bf); }"
+    change(anchor,anchor[:-1]+tick("10")+" }")
 anchor="    const long long miss_p = e.emiss,"
 change(anchor,"""    CK(cudaDeviceSynchronize());
     MainTick mt_host[16][3]={};
@@ -57,4 +90,6 @@ change(anchor,r'''    CK(cudaDeviceSynchronize());
     for (int i=0;i<11;++i)
         fprintf(stderr,"m5: maintick %d %llu %llu %llu\n",i,mt_host[i][0],mt_host[i][1],mt_host[i][2]);
 '''+anchor)
-Path(".stream-lab/m5_maintick.cu").write_text(src,encoding="utf-8")
+if attention:
+    change("for (int i=0;i<11;++i)\n        fprintf(stderr,\"m5: maintick", "for (int i=0;i<12;++i)\n        fprintf(stderr,\"m5: attick")
+Path(".stream-lab/m5_attick.cu" if attention else ".stream-lab/m5_maintick.cu").write_text(src,encoding="utf-8")
