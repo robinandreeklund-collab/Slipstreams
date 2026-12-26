@@ -3061,3 +3061,16 @@ replay predicts 838 and 935 W2 fetches for these layers during generation.
 Both cumulative counters include 40 additional calls and 25 additional
 fetches beyond that replay. Nominal payload savings during generation are
 61.1 and 68.2 MB, a small fraction of all expert data. Timing pending.
+
+## 2026-12-26 13:24 CET - four-layer lossless W2 E2E decision
+Sessions 31163 (guard 75) and 21079 (resumed, exit 0) complete.
+check_m5_cuda_sidefourfull and report_m5_cuda_sidefour --timed passed
+four trace controls and 16 timings. At 5974 slots, 2499/2560 input,
+256 generated, median decode tok/s native vs packed 144.31 vs 144.44
+and 136.56 vs 136.35. Paired total time +0.03% and +0.71% (3/8 wins).
+Median setup 29.90/29.14 ms. Nominal 61.14/68.22 MB saved during
+verification excluding warm-up, not PCIe telemetry. No convincing gain
+despite isolated overlap result. Keep off. Do not extrapolate to 16 GiB.
+Next prioritize payload16 and fetchrepeat16 below 2100 MiB, sparsefetchsmall
+below 2200. Otherwise inspect compact verifier W1/W2 wait attribution
+for a targeted GPU replay. Preserve all guards and sealed confirm.

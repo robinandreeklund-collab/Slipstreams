@@ -3059,3 +3059,16 @@ bench/check_m5_cuda_sidefourfull.py and py -3.13 -B
 bench/report_m5_cuda_sidefour.py --timed. Record total, decode, prep
 and commit timing files separately. No speed claims from traces. Keep
 original limits and prioritize compact when eligible.
+
+## 2026-12-26 13:24 CET - four-layer lossless W2 E2E decision
+Sessions 31163 (guard 75) and 21079 (resumed, exit 0) complete.
+check_m5_cuda_sidefourfull and report_m5_cuda_sidefour --timed passed
+four trace controls and 16 timings. At 5974 slots, 2499/2560 input,
+256 generated, median decode tok/s native vs packed 144.31 vs 144.44
+and 136.56 vs 136.35. Paired total time +0.03% and +0.71% (3/8 wins).
+Median setup 29.90/29.14 ms. Nominal 61.14/68.22 MB saved during
+verification excluding warm-up, not PCIe telemetry. No convincing gain
+despite isolated overlap result. Keep off. Do not extrapolate to 16 GiB.
+Next prioritize payload16 and fetchrepeat16 below 2100 MiB, sparsefetchsmall
+below 2200. Otherwise inspect compact verifier W1/W2 wait attribution
+for a targeted GPU replay. Preserve all guards and sealed confirm.
