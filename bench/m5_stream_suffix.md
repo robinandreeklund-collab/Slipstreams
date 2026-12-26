@@ -2837,3 +2837,11 @@ fresh launches decode fell from 87.58 to 71.62 and 87.65 to 71.56
 tokens/s. Paired median verification batch time rose 56.67% and 50.28%.
 Three drafts lost all eight decode and start-to-last pairs. Reject
 for these workloads. The production flag remains fixed at one draft.
+
+### Full-budget wider mask audit, 26 Dec 2026
+
+The 5974-slot CUDA audit passed for both prompts at widths 0, 4, 8,
+16 and 32. Each width reproduced the scalar output (64 tokens) and
+the ordered expert selections (611880 for 2112 input tokens, 665920
+for 2305). The 2305 runs peaked at 27753 MiB on the RTX 5090.
+These are traced correctness runs. Do not rank speed from them.

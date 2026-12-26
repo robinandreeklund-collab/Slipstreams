@@ -1,0 +1,20 @@
+{
+  "length": 2305,
+  "source": "README.md",
+  "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+  "input_sha256": "fb168acc79700ca6247791846c1fb23c039a7e8714da4638474eba9c66165954",
+  "slots": 5974,
+  "width": 16,
+  "log": "sparseprobe-1798275632104508500.log",
+  "peak_mib": 27753,
+  "generated": 64,
+  "output_sha256": "dedbfac502dd26be11f12ad597cb96b149451cfff831696b93321c7f6b2100b9",
+  "choices": 665920,
+  "misses": 48704,
+  "prefill_s": 7.358,
+  "cold_s": 17.475,
+  "decode_s": 0.492,
+  "record": "sparseprobe-1798275632104508500.bin",
+  "digest": "1ab78d9ff2f60b82fc0163935ec5c7dcaf650b19ae64426c6745839c5b3dc1ed",
+  "binary": "00c58c8e1e133deb908df0d023868d77ca6ee3cdb12b7511497c406fdc4feb62"
+}
