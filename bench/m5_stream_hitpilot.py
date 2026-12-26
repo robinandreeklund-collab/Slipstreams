@@ -34,4 +34,5 @@ replace(anchor,anchor+r"""
             int active=1;
             CK(cudaMemcpyToSymbol(hit_active,&active,sizeof(active)));
             fprintf(stderr,"m5: resident hit credit 116\n");""")
-Path(".stream-lab/m5_hitpilot.cu").write_text(src,encoding="utf-8")
+if __name__=="__main__":
+    Path(".stream-lab/m5_hitpilot.cu").write_text(src,encoding="utf-8")

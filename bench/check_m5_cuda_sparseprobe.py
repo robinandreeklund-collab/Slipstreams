@@ -15,7 +15,7 @@ EXE=LAB/"m5_sparseprobe.exe"
 DIR=LAB/"mtptraces"
 
 
-def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None,sidefour=None,draft_log=False,amix=None,grouped=False,wideprefix=False,prefix_rows=None):
+def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=False,cap=64,balanced=False,blocks=None,depth=None,split_grid=None,skip_cal=None,smooth=None,headtwo=None,sidefour=None,draft_log=False,amix=None,grouped=False,wideprefix=False,prefix_rows=None,hit_credit=None):
     if depth is not None and (depth not in (1,3) or cap!=256 or not cli or not overlap):
         raise ValueError('invalid depth probe')
     if balanced and not compact:
@@ -73,11 +73,18 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
         cmd+=["--route-record",str(route)]
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     if prefix_rows is not None:
-        if (exe.name not in ("m5_prefixcli.exe","m5_stackbytes.exe") or not cli or not grouped or wideprefix
+        if (exe.name not in ("m5_prefixcli.exe","m5_stackbytes.exe","m5_stackhit.exe") or not cli or not grouped or wideprefix
                 or prefix_rows not in (512,1024,2048) or (compact and (not balanced or prefix_rows>1024))):
             raise ValueError("unapproved CLI prefix profile")
         if prefix_rows!=512:
             cmd+=["--prefix-rows",str(prefix_rows)]
+    if exe.name=="m5_stackhit.exe":
+        if hit_credit not in (0,116) or prefix_rows!=1024 or skip_cal!=1:
+            raise ValueError("invalid credit profile")
+        if hit_credit:
+            env["M5_STACK_HIT"]="1"
+    elif hit_credit is not None:
+        raise ValueError("unexpected credit binary")
     if wideprefix:
         if exe.name not in ("m5_widetime.exe","m5_singletime.exe") or not cli or not grouped or compact:
             raise ValueError("unexpected wide prefix profile")
@@ -104,7 +111,7 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     if skip_cal is not None:
         if skip_cal not in (0,1) or not cli or not overlap or blocks not in (None,64) or depth not in (None,1):
             raise ValueError("invalid calibration toggle")
-        if exe.name in ("m5_fixedwarm.exe","m5_warmedge.exe","m5_prefixcli.exe","m5_stackbytes.exe"):
+        if exe.name in ("m5_fixedwarm.exe","m5_warmedge.exe","m5_prefixcli.exe","m5_stackbytes.exe","m5_stackhit.exe"):
             if skip_cal:
                 cmd.append("--fixed-warmup")
         else:
@@ -124,12 +131,14 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     samples=[]
     peak,out,rc=guarded_cli(cmd,env,log,owner,mode,limit,telemetry=samples,commit_gib=72 if compact else 90)
     s=log.read_text(errors="replace")
+    if hit_credit is not None and s.splitlines().count(f"m5: resident hit credit {hit_credit}")!=1:
+        raise ValueError("missing credit marker")
     if split_grid is not None and s.splitlines().count(f"m5: split grid {split_grid} base 64")!=1:
         raise ValueError("unconfirmed split grid")
     if skip_cal is not None:
         warm=re.findall(r"graphs captured ahead: (\d+) graphs in (\d+) ms; (\d+) places",s)
         marker=(s.splitlines().count("m5: fixed warmup without adaptive calibration")==skip_cal
-                if exe.name in ("m5_fixedwarm.exe","m5_warmedge.exe","m5_prefixcli.exe","m5_stackbytes.exe") else
+                if exe.name in ("m5_fixedwarm.exe","m5_warmedge.exe","m5_prefixcli.exe","m5_stackbytes.exe","m5_stackhit.exe") else
                 s.splitlines().count(f"m5: fixed calibration skipped {skip_cal}")==1)
         if (len(warm)!=1 or int(warm[0][0])<=0 or
                 not marker or

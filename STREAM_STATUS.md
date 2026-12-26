@@ -3595,3 +3595,4 @@ alone changed decode misses by at most two per prompt. 1024-row
 resident-hit credit 116 predicts 23144 to 22712, 23132 to 22164,
 21670 to 21072 and 24602 to 23232 decode misses. These are replay
 counts, not measured 16 GiB speed. Full capacity effect negligible.
+Session 2774 PID 51876 stream-stackhit-51876 active. Both 2499 controls passed. Collect, verify py -3.13 -B bench/check_m5_cuda_stackhit.py and commit. No full timing for credit alone. First priority stack16 when desktop <2100 MiB (2580 before test). Otherwise address actual server integration: serve_m5.cu already parses --mix-group but lacks --amix-from and defaults to 8192; test 4096 via isolated offline harness without launching services. Respect locks and memory.
