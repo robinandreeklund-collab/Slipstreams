@@ -3394,3 +3394,16 @@ pooled prefill 365.84 to 436.19 tok/s (+19.23%), mean cold TTFT
 total improved 16/16 matched pairs. Decode 153.04 to 152.50 tok/s
 (-0.35%), 3/16 decode wins. Overall peak 28034 vs 28498 MiB.
 This width change helps reading. The 16 GiB target remains open.
+
+## 2026-12-26 19:02 CET - Combined production CLI and expert fetch counters
+Sessions 56996 and 31933 complete. Both reports passed. Same binary
+and 5974 slots, sparse prefill, one fixed draft and split 64. Masked
+512 vs grouped 2048 plus fixed warmup. Across 16 mirrored pairs on
+four prompts, every pair improved prefill, cold TTFT, decode and total
+with unchanged answers. Pooled prefill 362.97 to 436.49 tok/s, decode
+140.84 to 152.30 tok/s. Mean cold TTFT 16.196 to 14.707 s and total
+18.007 to 16.382 s. Peak 28032 to 28498 MiB. Full budget only.
+Eight separate instrumented launches matched all controls. Expert
+payload during graph warmup 16.254 to 1.431 GB. Prompt 123.76-151.15
+to 41.07-68.45 GB. Decode unchanged on two, up 0.36-0.60 GB on two.
+No PCIe wire measurement. No changes to defaults or services.

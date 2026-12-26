@@ -3502,3 +3502,16 @@ total improved 16/16 matched pairs. Decode 153.04 to 152.50 tok/s
 This width change helps reading. The 16 GiB target remains open.
 18:40 CET. Session 56996 PID 22320 stream-stacke2e-22320 active. First two controls matched. Compare masked 512 vs grouped 2048 plus fixed warmup, same CLI, 64-block refill. Collect 8 controls and 32 timings, resume -Mode stacke2e if eligible on 75, report py -3.13 -B bench/check_m5_cuda_stacke2e.py and commit. Desktop 2585 MiB. Compact priorities and guards unchanged.
 18:49 CET. Session 56996 PID 22320 still owns stream-stacke2e-22320. All 8 controls passed and 15/32 timings saved. Collect and report py -3.13 -B bench/check_m5_cuda_stacke2e.py before any next job. Prepared -Mode stackbytes with fresh CUDA counter binary for both CLI paths. Counter parser verified against four archived groupbytesfull logs, no new GPU launch. Run stackbytes next if full budget eligible, payload16 then prefixe2e16 below 2100 MiB, sparsefetchsmall below 2200.
+
+## 2026-12-26 19:02 CET - Combined production CLI and expert fetch counters
+Sessions 56996 and 31933 complete. Both reports passed. Same binary
+and 5974 slots, sparse prefill, one fixed draft and split 64. Masked
+512 vs grouped 2048 plus fixed warmup. Across 16 mirrored pairs on
+four prompts, every pair improved prefill, cold TTFT, decode and total
+with unchanged answers. Pooled prefill 362.97 to 436.49 tok/s, decode
+140.84 to 152.30 tok/s. Mean cold TTFT 16.196 to 14.707 s and total
+18.007 to 16.382 s. Peak 28032 to 28498 MiB. Full budget only.
+Eight separate instrumented launches matched all controls. Expert
+payload during graph warmup 16.254 to 1.431 GB. Prompt 123.76-151.15
+to 41.07-68.45 GB. Decode unchanged on two, up 0.36-0.60 GB on two.
+No PCIe wire measurement. No changes to defaults or services.
