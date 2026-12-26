@@ -2835,3 +2835,16 @@ Keep all limits. After 16 timings check with
 Then run `& .stream-lab/start-compact.ps1 -JobMode verifiergrid`
 (registered today, instrumentation only), compare waits, document and
 commit locally. No duplicate launches. Heartbeat active every ten minutes.
+
+## 2026-12-26 10:00 CET - full budget resumed
+60327 stopped at compact idle guard 2307 MiB, 1/16 timings. No limits changed.
+Session 76021 PID 4688 sparsewide under shared lock, rechecked 2112 all five
+widths, first 2305 control produced with peak 27709 MiB. Check session and
+lock, collect remaining 2305 results before starting another run.
+New sparsedecodefull mode prepared, compact metadata report reproduced.
+If compact idle <2100 MiB resume fetchrepeat16 as above, else if idle <2700,
+commit headroom >90 GiB and no other work, launch
+`& bench/run_m5_cuda_unpack.ps1 -Mode sparsedecodefull`.
+This mode compares 5974 slots sparse off/on to frozen 1885-slot controls
+on 2499 and 2560 with 256-token decode. Four traces then 16 fresh timings.
+Keep all GPU guards, no defaults changed. Commit verified results separately.

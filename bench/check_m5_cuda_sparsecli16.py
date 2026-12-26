@@ -28,8 +28,12 @@ def reject_invalid():
     print("verified seven CLI rejection paths",flush=True)
 
 
-def audit(owner,*,extended=False):
+def audit(owner,*,extended=False,full=False):
     tagname='sparsedecode16' if extended else 'sparsecli16'
+    if full:
+        if not extended:
+            raise ValueError("full comparison requires extended decode")
+        tagname="sparsedecodefull"
     import check_m5_cuda_sparseprobe as base
     binary=hashlib.sha256(EXE.read_bytes()).hexdigest()
     for panel in (("sparselong",) if extended else ("sparseedge","sparseprobe","sparselong")):
@@ -41,14 +45,14 @@ def audit(owner,*,extended=False):
                     raise ValueError("binary drift")
                 path=Path(f"bench/m5_stream_cuda_{tagname}_{n}_{w}.json")
                 if not path.exists():
-                    row=base.capture(owner,item,w,True,exe=EXE,compact=True,overlap=bool(w),cli=True,cap=256 if extended else 64)
+                    row=base.capture(owner,item,w,True,exe=EXE,compact=not full,overlap=bool(w),cli=True,cap=256 if extended else 64)
                     row["binary"]=binary
                     with path.open("x") as f:
                         json.dump(row,f,indent=2,allow_nan=False)
                         f.write("\n")
                     time.sleep(6)
                 row=json.loads(path.read_bytes())
-                if (not row["cli"] or row["slots"]!=1885 or not 0<row["peak_mib"]<16384
+                if (not row["cli"] or row["slots"]!=(5974 if full else 1885) or not 0<row["peak_mib"]<(29000 if full else 16384)
                         or row["binary"]!=binary or row["width"]!=w or any(row[k]!=v for k,v in item.items())
                         or row["sparse_groups"]!=((n-2048)//4 if w else 0)
                         or row.get("wide_forks",0)!=(112 if w else 0)
@@ -64,6 +68,10 @@ def audit(owner,*,extended=False):
                     old=json.loads(Path(f"bench/m5_stream_cuda_sparsecli16_{n}_{w}.json").read_bytes())
                     if row["cap"]!=256 or row["binary"]!=old["binary"] or row["first64"]!=old["output_sha256"]:
                         raise ValueError("short control drift")
+                    if full:
+                        compact=json.loads(Path(f"bench/m5_stream_cuda_sparsedecode16_{n}_{w}.json").read_bytes())
+                        if any(row[key]!=compact[key] for key in ("input_sha256","output_sha256","generated","choices","eos","digest")):
+                            raise ValueError("full vs compact trace drift")
                 elif panel!="sparseedge":
                     tag=f"sparsefork16_{n}_{w}_{int(bool(w))}" if panel=="sparseprobe" else f"sparselong16_{n}_{w}"
                     ref=json.loads(Path(f"bench/m5_stream_cuda_{tag}.json").read_bytes())
