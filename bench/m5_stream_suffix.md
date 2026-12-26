@@ -2862,3 +2862,13 @@ Both stages won 8/8 pairs. Cold times include launch variability. Misses
 rose 0.15-0.17%, so do not attribute gains to fewer cache misses.
 Peak sampled usage 27883 MiB untraced, 28004 MiB traced. CLI only,
 no server or 16 GiB performance claim. Defaults unchanged.
+
+### Full-budget split refill grid, 26 Dec 2026
+
+Same two inputs and 5974 slots, sparse enabled throughout. CUDA traces
+matched the 128-block controls including routes, misses and output hashes.
+Across 16 fresh runs (ABBA BAAB per input), 128 to 64 blocks raised decode
+137.65 to 144.23 and 131.53 to 136.05 tok/s. All eight decode pairs won,
+median time reductions 3.79% and 3.42%. Start through last token improved
+in six pairs with median reductions of 1.41% and 0.81%. Peak sampled 27934
+MiB. Keep the default pending an independent reversed-order replication.

@@ -54,6 +54,8 @@ def report(schedule=schedule,field="slots",arms_order=(1885,2262)):
     for tag,item,k,w,ref in schedule():
         row=load(tag)
         check(row,item,k,w,ref,logs)
+        if row[field]!=ref[field]:
+            raise ValueError(f"unexpected {field} in {tag}")
         results.setdefault(item["length"],{arm:[] for arm in arms_order})[row[field]].append(row)
     for n,arms in results.items():
         for slots,rows in arms.items():

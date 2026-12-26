@@ -1,4 +1,4 @@
-"""Compare split refill launch grids with frozen routes at 2262 slots."""
+"""Compare split refill launch grids with frozen routes at compact or full budget."""
 import sys
 import json
 import time
@@ -7,41 +7,54 @@ from pathlib import Path
 from check_m5_cuda_sparsefit16 import PANEL,EXE,load,report
 
 
-def controls(item):
+def reference(n,full):
+    return load(f"sparsedecodefull_{n}_4" if full else f"sparsefit16_{n}")
+
+
+def controls(item,full=False):
+    budget="full" if full else "16"
     n=item["length"]
-    original=load(f"sparsefit16_{n}")
-    trial=load(f"sparsefetch16_{n}")
-    if (trial["blocks"]!=64 or not 0<trial["peak_mib"]<16384 or original["slots"]!=2262
+    original=reference(n,full)
+    trial=load(f"sparsefetch{budget}_{n}")
+    if (trial["blocks"]!=64 or not 0<trial["peak_mib"]<(29000 if full else 16384) or original["slots"]!=(5974 if full else 2262)
             or any(trial[k]!=original[k] for k in ("input_sha256","binary","digest","choices",
                 "output_sha256","generated","rounds","misses","slots","cap","eos","verified_words"))):
         raise ValueError("unmatched grids")
     return dict(original,overlap=True,blocks=128),dict(trial,overlap=True)
 
 
-def schedule():
+def schedule(full=False):
+    budget="full" if full else "16"
     for item in PANEL:
-        refs=controls(item)
+        refs=controls(item,full)
         for k,idx in enumerate((0,1,1,0,1,0,0,1)):
-            yield f"sparsefetchtime16_{item['length']}_{k}",item,k,4,refs[idx]
+            yield f"sparsefetchtime{budget}_{item['length']}_{k}",item,k,4,refs[idx]
 
 
-if __name__=="__main__":
+def main(full=False):
+    from functools import partial
+    budget="full" if full else "16"
+    trials=partial(schedule,full=full)
     if len(sys.argv)>1:
         from check_m5_cuda_sparsect import run,capture
         for item in PANEL:
             n=item["length"]
-            path=Path(f"bench/m5_stream_cuda_sparsefetch16_{n}.json")
+            path=Path(f"bench/m5_stream_cuda_sparsefetch{budget}_{n}.json")
             binary=hashlib.sha256(EXE.read_bytes()).hexdigest()
-            if binary!=load(f"sparsefit16_{n}")["binary"]:
+            if binary!=reference(n,full)["binary"]:
                 raise ValueError("binary drift")
             if not path.exists():
-                row=capture(sys.argv[1],item,4,True,exe=EXE,compact=True,overlap=True,
-                            cli=True,cap=256,balanced=True,blocks=64)
+                row=capture(sys.argv[1],item,4,True,exe=EXE,compact=not full,overlap=True,
+                            cli=True,cap=256,balanced=not full,blocks=64)
                 row["binary"]=binary
                 with path.open("x") as f:
                     json.dump(row,f,indent=2,allow_nan=False)
                     f.write("\n")
                 time.sleep(6)
-            print(n,"matched grid audit",controls(item)[1]["peak_mib"],flush=True)
-        run(sys.argv[1],exe=EXE,schedule=schedule,compact=True)
-    report(schedule,"blocks",(128,64))
+            print(n,"matched grid audit",controls(item,full)[1]["peak_mib"],flush=True)
+        run(sys.argv[1],exe=EXE,schedule=trials,compact=not full)
+    report(trials,"blocks",(128,64))
+
+
+if __name__=="__main__":
+    main()
