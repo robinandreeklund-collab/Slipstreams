@@ -3017,3 +3017,13 @@ table. All 12 paired median transfer measurements were slower at 64 or
 128 blocks and batches of 1, 4 and 8. W2 at 64 blocks and 4 experts
 rose from 126.62 to 165.65 microseconds. Reject this implementation for
 the hot path. Microbenchmark only, no inference timing claim.
+
+### Early metadata and four-word scale restoration, 26 Dec 2026
+
+Keeping the same compact layout, issue base and delta reads before
+the main copy. Restore four 32-bit words together. Native bytes matched
+across both planes of all 512 experts in layer 66 at 64 and 128 blocks.
+At 64 blocks and four experts, W2 fell 126.41 to 120.70 us, then 126.49
+to 120.74 us with reversed arms and permuted groups. W1 improved in
+groups of four or eight but regressed for a single expert in both runs.
+These are isolated pinned-memory transfers without model execution.

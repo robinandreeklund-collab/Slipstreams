@@ -32,7 +32,7 @@ def pack(raw,rows):
     return out,esc,len(ids)
 
 
-def measure(fn,store,k,rows):
+def measure(fn,store,k,rows,reverse=False):
     host=torch.empty(512,C+S,device="cpu",dtype=torch.uint8,pin_memory=True)
     for e in range(512):
         if e%32==0:
@@ -76,12 +76,14 @@ def measure(fn,store,k,rows):
                 g=torch.cuda.CUDAGraph()
                 with torch.cuda.graph(g,stream=stream):
                     for j in range(64):
-                        launch(arm,j*count,count,blocks)
+                        launch(arm,((j*37)%64 if reverse else j)*count,count,blocks)
                 graphs.append(g)
             samples=[[],[]]
             a,b=[torch.cuda.Event(enable_timing=True) for _ in range(2)]
             for i,arm in enumerate((0,1,0,1,1,0,1,0,0,1)):
                 gpu.check()
+                if reverse:
+                    arm=1-arm
                 a.record()
                 graphs[arm].replay()
                 b.record()
@@ -95,12 +97,12 @@ def measure(fn,store,k,rows):
     return dict(exceptions=n,verified_bytes=raw.numel(),samples_us=results)
 
 
-if __name__=="__main__":
+def main(series="rowfetch",reverse=False):
     gpu.owner=sys.argv[1]
     gpu.guard(gpu.owner,True)
     torch.cuda.set_per_process_memory_fraction(.25)
     torch.set_num_threads(1)
-    fn=ctypes.CDLL(str((gpu.LAB/"m5_stream_rowfetch.dll").resolve())).rowfetch
+    fn=ctypes.CDLL(str((gpu.LAB/f"m5_stream_{series}.dll").resolve())).rowfetch
     fn.argtypes=[ctypes.c_void_p]*4+[ctypes.c_int]*4
     fn.restype=ctypes.c_int
     with torch.inference_mode(),torch.device("cuda"),torch.cuda.stream(torch.cuda.Stream()):
@@ -108,7 +110,14 @@ if __name__=="__main__":
         result=dict(device=torch.cuda.get_device_name(),prefix=store.mixed_prefix,
                     native=C+S,packed=C+P)
         for k,rows in (("w1",4096),("w2",768)):
-            result[k]=measure(fn,store,k,rows)
-    with Path("bench/m5_stream_cuda_rowfetch.json").open("x") as f:
+            result[k]=measure(fn,store,k,rows,reverse)
+    if reverse:
+        series+="rev"
+        result["reverse"]=True
+    with Path(f"bench/m5_stream_cuda_{series}.json").open("x") as f:
         json.dump(result,f,indent=2,allow_nan=False)
         f.write("\n")
+
+
+if __name__=="__main__":
+    main()
