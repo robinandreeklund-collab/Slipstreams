@@ -20,7 +20,7 @@ def parser(exe):
         if p.returncode!=2 or b"--amix-from" not in p.stderr:
             raise ValueError((args,p.returncode,p.stderr[:150]))
 
-def capture(owner,threshold):
+def capture(owner,threshold,exe=EXE,sparse=False):
     from check_m5_cuda_mtptrace import guarded_cli,BASE
     fixture=LAB/"offline-amix.txt"
     prompts=EDGE+PANEL
@@ -38,9 +38,11 @@ def capture(owner,threshold):
     if fixture.read_bytes()!=data:
         raise ValueError("fixture changed")
     log=LAB/"mtptraces"/f"offline-{time.time_ns()}.log"
-    cmd=[str(EXE),str(BASE/"mistral5-nano-packed"),"--ids",str(fixture),"--spec","--spec-fixed","1",
+    cmd=[str(exe),str(BASE/"mistral5-nano-packed"),"--ids",str(fixture),"--spec","--spec-fixed","1",
          "--copy-min","0","--mix-group","--amix-from",str(threshold),"--expert-cache-gb","20",
          "--no-long-read","--batch-max","256","--fetch-stats"]
+    if sparse:
+        cmd.append('--sparse-ids')
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     env["ENGINE_CTX"]="4096"
     samples=[]
@@ -59,8 +61,8 @@ def capture(owner,threshold):
             raise ValueError((log,i,n,count,misses,host))
         rows.append(dict(length=int(n),first_ms=float(first),rate=float(rate),choices=choices,misses=misses,
                          fetch_bytes=total,digest=hashlib.sha256(token.encode()).hexdigest()))
-    return dict(threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
-                binary=hashlib.sha256(EXE.read_bytes()).hexdigest(),input_sha256=hashlib.sha256(data).hexdigest())
+    return dict(sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
+                binary=hashlib.sha256(exe.read_bytes()).hexdigest(),input_sha256=hashlib.sha256(data).hexdigest())
 
 def main(owner=None):
     for exe in (EXE,LAB/"serve-amix/serve-m5-stage.exe"):

@@ -60,6 +60,7 @@ struct Server5 {
     bool short_tail_enabled = false;
     size_t short_tail_min = 65;
     std::vector<Outgoing> pend;
+    bool sparse_ids = false;
     std::unique_ptr<m5::LongRead> lr; int long_from = 384, long_way = m5::LongRead::AS_NEEDED; bool long_said = false;   // --long-read [n, 384]: a prompt of n tokens or more is read by it (--no-long-read: none is); --long-close 0, 1, 2: the experts back first, behind the reply, as needed (2)
     bool read_long_spec(const std::vector<int> &ids, const std::function<void()> &save, float *branch) { if (!lr || (int)ids.size() < long_from || !lr->prompt_spec(ids, long_way, save, branch)) return false; e.logits_host = true; return true; }   // the drafter's rows too
     bool read_long(const std::vector<int> &ids) { if (!lr || (int)ids.size() < long_from || !lr->prompt(ids, long_way)) return false; e.logits_host = true; return true; }
@@ -715,7 +716,7 @@ struct Server5 {
                 float *snapshot = save && repeat_cache.wide_branch && repeat_cache.two_anchors ? repeat_cache.early_state : nullptr;
                 if (!read_long_spec(job->prompt, save, snapshot)) {
                     if (repeat_cache.append_enabled && short_prompt) repeat_cache.read_short(e, job->prompt, 0);
-                    else e.spec_read(job->prompt);
+                    else e.spec_read(job->prompt, 0, nullptr, 0, {}, 0, sparse_ids);
                 } else if (repeat_cache.enabled) {
                     repeat_cache.wide = length % 8 == 0;
                     if (snapshot) repeat_cache.branch_pos = lr->branch_pos;
@@ -1169,6 +1170,7 @@ int main(int argc, char **argv) {
             if (a == "--vision-batch-max") sv.e.visual_bmax = atoi(argv[i]);
             else sv.e.bmax = atoi(argv[i]);
         }
+        else if (a == "--sparse-ids") sv.sparse_ids = true;
         else if (a == "--fetch-stats") sv.fetch_stats = true;
         else if (a == "--fetch-layers") { sv.fetch_stats = true; sv.e.fetch_layers = true; }
         else if (a == "--mtp-adaptive-cost") sv.e.adaptive_cost = true;
@@ -1254,6 +1256,25 @@ int main(int argc, char **argv) {
     else if (sv.e.lock_experts && !sv.e.card_experts) sv.e.map_experts = sv.e.card_experts = sv.e.side_on = sv.e.side_pick = true;
     if (port == 1234 || port < 1 || port > 65535) { fprintf(stderr, "refusing port %d\n", port); return 2; }
     sv.ctx = getenv("ENGINE_CTX") ? std::max(16, atoi(getenv("ENGINE_CTX"))) : (sv.slots == 2 ? m5::aTOPK : 8192);
+    if (sv.sparse_ids) {
+#ifdef M5_ROW2_RESIDENT
+        fprintf(stderr, "--sparse-ids requires standard MXFP4\n"); return 2;
+#endif
+        auto &e = sv.e;
+        if (script.empty() || !sv.spec || sv.slots != 1 || sv.long_from || !warm_g || !e.graphs ||
+            e.spec_fixed != 1 || e.copy_min || !e.mix_group || e.amix_from != 4096 ||
+            !e.lock_experts || !e.map_experts || !e.side_pick || !e.side_batch || !e.card_write ||
+            !e.batch || e.bmax != 256 || e.share_exp || e.exp_mode || e.revisit_enabled ||
+            m5::aTOPK != 2048 || getenv("M5_REPEAT_CACHE") || getenv("M5_PACKED_KV")) {
+            fprintf(stderr, "--sparse-ids requires fresh --ids, --spec --spec-fixed 1 --copy-min 0 --mix-group --amix-from 4096 --batch-max 256 --no-long-read with default mapped experts\n");
+            return 2;
+        }
+        // --batch-max 256 is the control configuration. This isolated profile
+        // replaces it with the validated CLI schedule for fresh text only.
+        e.file_read = e.file_order = e.split_refill = e.prefill_side = e.exact_tail = true;
+        e.bmax = 512;
+        e.prefix_rows = 2048;
+    }
     if (sv.short_tail_enabled && (!sv.spec || sv.e.bmax != 128)) {
         fprintf(stderr, "--short-tail or --short-tail-75 requires --spec and --batch-max 128\n"); return 2;
     }
@@ -1326,7 +1347,7 @@ int main(int argc, char **argv) {
     sv.e.load(argv[1], "", false);
     if (sv.slots == 2) sv.prepare_slots();
     if (sv.repeat_cache.enabled) sv.repeat_cache.prepare(sv.e, sv.ctx);
-    sv.e.setup(sv.ctx + (sv.spec ? m5::bVR + 2 : 0)); if (sv.spec) { sv.e.scr_on = true; sv.e.screen_make(); } if (warm_g) sv.e.warm_graphs();
+    sv.e.setup(sv.ctx + (sv.spec ? m5::bVR + 2 : 0)); if (sv.spec) { sv.e.scr_on = true; sv.e.screen_make(); } if (warm_g) sv.e.warm_graphs(sv.sparse_ids);
     int warm_rows = 1024;
     if (sv.e.expert_budget_auto) {
         if (!sv.e.ncap) m5::die("automatic expert budget: no token graphs captured during warmup");
@@ -1376,6 +1397,10 @@ int main(int argc, char **argv) {
         while (std::getline(f, line)) {
             char *p = &line[0]; auto j = std::make_shared<Job>(); j->max_tokens = (int)strtol(p, &p, 10); j->ignore_eos = true; j->id = std::to_string(n++);
             for (;;) { char *q; const long v = strtol(p, &q, 10); if (q == p) break; j->prompt.push_back((int)v); p = q; }
+            if (sv.sparse_ids && (j->prompt.size() < 2052 || j->prompt.size() > 2560 ||
+                                  j->max_tokens <= 0 || j->max_tokens > sv.ctx - (int)j->prompt.size())) {
+                fprintf(stderr, "--sparse-ids requires 2052..2560 tokens and room for the reply\n"); return 2;
+            }
             if (!j->prompt.empty() && j->max_tokens > 0) sv.serve(j);
         }
         sv.e.use_write(); return 0;

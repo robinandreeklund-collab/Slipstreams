@@ -3610,3 +3610,20 @@ All token hashes, expert choices counts, misses and bytes match.
 Peak device use 27904 MiB in both arms. No HTTP, vision or 16 GiB claim.
 Next stack16 when idle below 2100 MiB (2580 after release). Otherwise
 target first token via server prefill integration. No service changes.
+
+## 2026-12-26 20:03 CET - server fresh text schedule
+Isolated --sparse-ids bundles 2048 prefix, 512 batch, exact tails, side
+prefill, file reads, split refill, fixed warmup and four-row sparse tail.
+Offline only, standard MXFP4. No default, HTTP or cache path changes.
+Build bench/build_m5_stream_srvprefix.cmd, then guarded mode srvprefix.
+Matched ABBA against 4096 grouped, batch 256, --no-long-read on both.
+Four sequential 2052..2560 token prompts per process, 256 tokens each.
+8/8 lower TTFT and higher decode with identical generated token hashes.
+Mean first token 9.333 -> 5.359 s (-42.6%), prompt tokens divided by
+TTFT 245.5 -> 427.6/s (proxy), pooled decode 144.96 -> 148.60/s.
+Mean request duration from rounded logs 11.09 -> 7.07 s. Peak device
+27904 -> 28744 MiB. Fetch counters cover decode only, +1.5% bytes
+per panel (101.09 -> 102.63 GB). No claim against default long reader.
+Next compare against default long reader with matched capacity and
+guarded VRAM, check token agreement before promoting. stack16 remains
+first priority when idle below 2100 MiB (2580 after this run).
