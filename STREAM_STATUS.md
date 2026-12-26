@@ -1,20 +1,9 @@
-# Paused on 2026-12-25 at 21:33 CET
+# Active on 2026-12-26 CET
 
-Robin requested a pause and local commits. Heartbeat deleted. No running
-GPU job, no queue, no scheduled restart. Wait for explicit resumption.
-Earlier entries are historical. The GPU-only test policy supersedes
-old CPU instructions. Never restart CPU model tests.
-
-Last completed experiment a6a9135 rejected fixed three-draft verification.
-Session 15901 exited via the idle guard (2116 MiB versus the required
-less than 2100 MiB). No live lock remained. Three of four fetchrepeat16
-audit files are present. Only the 2052 pair was verified. The 2054
-128-block control and all 16 untraced repeat timings remain outstanding.
-When authorized, resume guarded fetchrepeat16 using existing records.
-The proposed verifiergrid profiling harness has not run or been registered
-in the wrapper yet. The optional layergainpanel work and earlier breadth
-artifacts are archived separately, without a new quality claim.
-No full model repack, no remote publication and no change to defaults.
+Robin resumed Slipstream. Read the newest checkpoint at the end first.
+GPU-only model tests, one guarded run at a time. Never restart CPU queues.
+No full model repack before passing quality gates. No publication.
+All previous pauses below are historical.
 
 ## Historical log
 
@@ -2833,3 +2822,16 @@ check_m5_cuda_verifierticks.py for 8 instrumented ABBA launches of
 to wrapper beside 'fetchrepeat16' and use load("vgrid") guarded
 <2100 idle, 78 places. Verify identical misses and compare exposed
 wait and routed tail. No instrumented speed claims. Confirm sealed.
+
+## 2026-12-26 09:49 CET - resumed
+Session 57083 completed both 2052 and 2054 matched controls (256 tokens,
+64 vs 128 blocks) and timing 2052_0 before the idle guard exited 75.
+Session 60327 PID 47936 started a guarded retry. Check PID, lock and files
+before doing anything else. The preflight waits outside the lock.
+If idle guard stops again, resume with
+`& .stream-lab/start-compact.ps1 -JobMode fetchrepeat16` from pilot root.
+Keep all limits. After 16 timings check with
+`py -3.13 -B bench/check_m5_cuda_fetchrepeat16.py` and record results.
+Then run `& .stream-lab/start-compact.ps1 -JobMode verifiergrid`
+(registered today, instrumentation only), compare waits, document and
+commit locally. No duplicate launches. Heartbeat active every ten minutes.
