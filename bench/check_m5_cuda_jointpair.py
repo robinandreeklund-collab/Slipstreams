@@ -37,7 +37,7 @@ def prepare(f,series="jointrank"):
     return store
 
 
-def main(distinct=False):
+def main(distinct=False,project=False):
     gpu.owner = sys.argv[1]
     gpu.guard(gpu.owner,True)
     torch.cuda.set_per_process_memory_fraction(.30)
@@ -57,7 +57,9 @@ def main(distinct=False):
                 with path.open("x") as f:
                     json.dump({"65":rank},f,indent=2,allow_nan=False)
                     f.write("\n")
-        early,late = prepare(65,"distinctrank" if distinct else "jointrank"),prepare(67)
+        if project:
+            tag="projectpair"
+        early,late = prepare(65,"projectrank" if project else "distinctrank" if distinct else "jointrank"),prepare(67)
         gpu.manifest_hash = digest(late.records)
         for key in KEYS:
             gpu.store = late

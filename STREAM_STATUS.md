@@ -3561,3 +3561,15 @@ Both-layer passes fell 27 to 22, mean KL .002929 to .002999, worst
 PPL +2.482 to +2.536%, changed routing positions 583 to 635 of 4894.
 Layer 67 alone stayed identical. Calibration error on unseen rows did
 not transfer to development quality. Retain the joint reference.
+
+## 2026-12-26 19:31 CET - Projected allocation pilot
+CUDA sessions 65602 and 4972 compared isolated expert errors measured
+after actual routed RMSNorm and up projection vs local relative error.
+The second run used directly weighted packed terms instead of residual
+reconstruction. At 65, same keep list, 16/16 calibration folds better
+(.003630 to .002984 mean projected relative loss). 67 only 8/16 so
+retain prior joint ranking there. No dev labels used for allocation.
+Session 41304 PID 34712 holds stream-projectpair-34712. First three
+GPU replays verified. Collect then py -3.13 -B bench/report_m5_cuda_pairpanel.py --project --save and compare --joint. Commit results.
+No full repack or confirm. Prefer payload16 then prefixe2e16 below 2100
+or sparsefetchsmall below 2200. Desktop 2580 MiB.

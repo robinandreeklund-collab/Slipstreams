@@ -30,7 +30,7 @@ def extra(f):
     return tuple(torch.cat(parts) for parts in columns)
 
 
-def run(f,*,return_errors=False,distinct=False):
+def run(f,*,return_errors=False,distinct=False,return_terms=False):
     pack = gpu.load("cuda_pack65" if f==65 else "cuda_momentpack")
     store = candidate(f)
     store.records = pack["experts"]
@@ -39,6 +39,8 @@ def run(f,*,return_errors=False,distinct=False):
     z,r,w = [torch.cat((a,b)) for a,b in zip(base,extra(f),strict=True)]
     original = torch.zeros(len(z),10,768)
     error = torch.zeros_like(original)
+    if return_terms:
+        packed = torch.zeros_like(original)
     for e in range(512):
         if e%8==0:
             gpu.check()
@@ -50,7 +52,11 @@ def run(f,*,return_errors=False,distinct=False):
         store.hybrid = True
         b = gpu.codec.forward(model,z[ix],store.expert(store.mixed_prefix,e))
         original[ix,slot] = a*w[ix,slot,None]
+        if return_terms:
+            packed[ix,slot] = b*w[ix,slot,None]
         error[ix,slot] = (b-a)*w[ix,slot,None]
+    if return_terms:
+        return model,store.mixed_prefix,z,r,original,packed,error
     energy = original.double().sum(1).square().sum(1).clamp_min(1e-20)
     if return_errors:
         return z,r,error.double(),energy
