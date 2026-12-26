@@ -3515,3 +3515,15 @@ Eight separate instrumented launches matched all controls. Expert
 payload during graph warmup 16.254 to 1.431 GB. Prompt 123.76-151.15
 to 41.07-68.45 GB. Decode unchanged on two, up 0.36-0.60 GB on two.
 No PCIe wire measurement. No changes to defaults or services.
+
+## 2026-12-26 19:03 CET - STREAM W2 rank-one pilot
+Session 1057 passed both routed calibration controls on GPU. Fit only
+calwide, dominant W2 residual direction weighted by actual hidden states.
+380 records x 3332 bytes (block I4 right, I8 left plus FP32 scales).
+1393549633 total bytes within layer budget. Routed squared error
+3222.757 to 3156.214 and calchat 19.592 to 17.034. Session 31987
+PID 14920 stream-rankonepanel-14920 now running 39 development cases.
+Replay folds outer product in FP32 before W2, calibration applies
+separate correction after W2, so no bitwise equivalence claim.
+Collect, verify KL/PPL/pass count vs momentpanel, commit results.
+No confirm, no full repack. Desktop 2566 MiB, compact guards unchanged.
