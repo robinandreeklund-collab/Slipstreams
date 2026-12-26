@@ -3378,3 +3378,10 @@ routing, misses and output with 181426176 bitwise checks, zero mismatches.
 Session 85618 PID 54716 stream-gdpair-54716 runs four controls then
 16 mirrored timings with audit disabled. Collect before starting more.
 No speed claim. Compact gates remain unchanged, desktop 2627 MiB.
+
+## 2026-12-26 17:21 CET - Reject paired GDP specialization
+Session 85618 passed four GPU controls (729262080 bitwise identical
+values, matched output and ordered routing) and 16 full-budget timings.
+P2 fixed-width INT8 unroll lost all eight matched decode pairs against
+grouped CLI. 157.24 to 155.84 and 148.54 to 146.64 tok/s. Window time
+rose 1.29% and 1.32%. No production changes.

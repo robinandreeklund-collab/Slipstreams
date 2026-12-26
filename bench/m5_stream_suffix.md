@@ -3319,3 +3319,10 @@ Next inspect actual weight types in GDP projection bundle and prior
 unroll experiments. Test specialized P=2 paths only on supported
 shapes, with bitwise comparison and same grouped baseline. Prefer
 payload16 then groupcli16 below 2100 MiB, sparsefetchsmall below 2200.
+
+## 2026-12-26 17:21 CET - Reject paired GDP specialization
+Session 85618 passed four GPU controls (729262080 bitwise identical
+values, matched output and ordered routing) and 16 full-budget timings.
+P2 fixed-width INT8 unroll lost all eight matched decode pairs against
+grouped CLI. 157.24 to 155.84 and 148.54 to 146.64 tok/s. Window time
+rose 1.29% and 1.32%. No production changes.
