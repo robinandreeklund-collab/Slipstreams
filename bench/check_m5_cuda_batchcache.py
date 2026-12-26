@@ -11,7 +11,7 @@ import check_m5_cuda_panel as gpu
 from check_m5_cuda_globalcache import traces, check, simulate as serial
 
 
-def simulate(parts,policies,bonus,ordered=False,activate=0,mtp=False,reuse=None,horizons=None,paired=None):
+def simulate(parts,policies,bonus,ordered=False,activate=0,mtp=False,reuse=None,horizons=None,paired=None,periods=None):
     experts = (29 if mtp else 28)*512
     if mtp and not activate:
         raise ValueError("MTP prefill boundary required")
@@ -73,6 +73,12 @@ def simulate(parts,policies,bonus,ordered=False,activate=0,mtp=False,reuse=None,
             raise ValueError("invalid paired credit")
         extra = torch.cat((reuse,paired))
         name = "m5_stream_pair.dll"
+    if periods is not None:
+        if (reuse is None or paired is not None or horizons is not None or periods.shape!=(p,)
+                or not periods.is_cuda or periods.dtype!=torch.int32 or periods.min()<0):
+            raise ValueError("invalid causal history")
+        extra = torch.cat((reuse,periods,torch.zeros(p*experts,dtype=torch.int32,device="cuda")))
+        name = "m5_stream_history.dll"
     dll = ctypes.CDLL(str((gpu.LAB/name).resolve()))
     fn = dll.simulate_batch
     fn.argtypes = [ctypes.c_void_p,ctypes.c_int,ctypes.c_int]+[ctypes.c_void_p]*10

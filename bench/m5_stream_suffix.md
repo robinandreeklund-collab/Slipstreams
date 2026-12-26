@@ -3116,3 +3116,17 @@ Next payload16 then hitpilot16 <2100 MiB, sparsefetchsmall <2200.
 No running jobs. Desktop 2631 MiB. If still blocked, investigate
 causal history surviving eviction on these compact traces. Check
 earlier history experiments before coding. No guard changes.
+
+## 2026-12-26 14:09 CET - CUDA history across eviction
+New optional M5_HISTORY replay retains one timestamp and count per expert
+after prefill, updated on distinct visits including misses. All ten
+traces reproduced stock and resident-only controls including MTP counts.
+At 2262 slots the 464-visit decay and 116 credit per prior visit
+gave 87961 decode misses vs 92548 stock (-4.96%) and 89183 hitpilot
+(-1.37%). Selected on these traces. At 1885 the two shorter prompts
+show mixed results versus hitpilot (5761 vs 5817 and 6561 vs 6538).
+At full capacity 2560 regressed against stock. No timing inference.
+Do not promote. Next prioritize actual payload16 then hitpilot16 <2100
+or sparsefetchsmall <2200. Desktop 2631 MiB. No active run. If blocked,
+focus on a separate lever: profile speculative draft acceptance by
+round and rejected work on existing 256-token traces before new sweeps.

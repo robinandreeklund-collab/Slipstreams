@@ -26,6 +26,11 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
     const int* next_row=future+gridDim.x;
     int* next_slot=future+gridDim.x+offsets[steps]+b*width;
 #endif
+#ifdef M5_HISTORY
+    // State is private to this policy and survives eviction and kernel boundaries.
+    const int period=strength[gridDim.x+b];
+    int* history=const_cast<int*>(strength)+2*gridDim.x+b*experts;
+#endif
     bonus+=b*experts;
     tags+=b*width; index+=b*experts; stamps+=b*width;
 #ifdef M5_ORDERED_SEED
@@ -48,6 +53,14 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
             int id=trace[offsets[row]+j], slot=index[id];
             requests[j]=id;
             missing[j]=(slot<0);
+#ifdef M5_HISTORY
+            if (row>=activate && period>0) {
+                int old=history[id];
+                int age=row+1-(old&0x3ffff);
+                int hits=max(0,(old>>18)-age/period);
+                history[id]=(min(4,hits+1)<<18)|(row+1);
+            }
+#endif
             if(slot>=0) {
                 if(slot>=cap || tags[slot]!=id) atomicOr(status,1);
 #ifdef M5_FUTURE
@@ -61,6 +74,9 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
 #else
                 // Repeated visits after prefill only. Eviction removes all evidence.
                 int hits=min(3,(stamps[slot]>>18)+(row>=activate));
+#endif
+#ifdef M5_HISTORY
+                if(period>0 && row>=activate) hits=(history[id]>>18)-1;
 #endif
                 stamps[slot]=(hits<<18)|(base+row+1);
 #else
@@ -107,6 +123,10 @@ __global__ void replay_batch(const int* trace,const int* offsets,const int* bonu
 #endif
                     index[requests[j]]=slot;
                     stamps[slot]=base+row+1;
+#ifdef M5_HISTORY
+                    if(period>0 && row>=activate)
+                        stamps[slot]|=((history[requests[j]]>>18)-1)<<18;
+#endif
 #ifdef M5_PAIR
                     if(row>=activate && strength[gridDim.x+offsets[row]+j]) stamps[slot]|=1<<18;
 #endif
