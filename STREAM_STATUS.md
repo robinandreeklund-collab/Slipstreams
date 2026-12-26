@@ -3297,3 +3297,12 @@ before prefill. Session 65753 passed full GPU comparison of 31719424
 prompt values and 40304640 verifier values, zero bit mismatches. Output
 and ordered routes matched on all four prompts. No server changes.
 No active jobs. Next build uninstrumented engine/m5.cu in a fresh .stream-lab binary, test CLI flag conflicts and same-binary grouped vs stock, adding grouped forwarding to sparsect. Prioritize payload16 then gatehit16 below 2100 and sparsefetchsmall below 2200. Do not overwrite any historical binaries.
+
+## 2026-12-26 16:13 CET - uninstrumented grouped CLI controls passed
+Fresh engine/m5.cu compiled into .stream-lab/m5_groupcli.exe with
+bench/build_m5_stream_groupcli.cmd. Six invalid combinations rejected
+in both argument orders. Eight CUDA traces matched prior outputs,
+ordered routes and counters for masked 8192 vs grouped 4096 on four
+prompts. Added amix and grouped checks to paired timing validation.
+Prior amixfull, mixgroup and mixdirect metadata reports passed again.
+Session 14672 PID 8452 holds stream-groupcli-8452. 32 timings in progress. Do not duplicate. On 75 resume guarded -Mode groupcli when eligible. At completion run py -3.13 -B bench/check_m5_cuda_groupcli.py and commit timing results. Compact mode groupcli16 ready below 2100 MiB after payload16. Never overwrite historical binaries.

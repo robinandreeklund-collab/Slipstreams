@@ -3259,3 +3259,11 @@ First audit reset counters after prefill and was rejected. Moved reset
 before prefill. Session 65753 passed full GPU comparison of 31719424
 prompt values and 40304640 verifier values, zero bit mismatches. Output
 and ordered routes matched on all four prompts. No server changes.
+
+## 2026-12-26 16:13 CET - uninstrumented grouped CLI controls passed
+Fresh engine/m5.cu compiled into .stream-lab/m5_groupcli.exe with
+bench/build_m5_stream_groupcli.cmd. Six invalid combinations rejected
+in both argument orders. Eight CUDA traces matched prior outputs,
+ordered routes and counters for masked 8192 vs grouped 4096 on four
+prompts. Added amix and grouped checks to paired timing validation.
+Prior amixfull, mixgroup and mixdirect metadata reports passed again.
