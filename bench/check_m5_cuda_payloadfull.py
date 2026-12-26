@@ -11,23 +11,27 @@ from check_m5_cuda_sparseprobe import capture,LAB,DIR
 EXE=LAB/"m5_payload.exe"
 
 
-def run(owner,compact=False):
+def run(owner,compact=False,skip_cal=None):
+    exe=EXE if skip_cal is None else LAB/"m5_calbytes.exe"
+    series="payload" if skip_cal is None else f"calbytes{skip_cal}"
     budget="16" if compact else "full"
-    binary=hashlib.sha256(EXE.read_bytes()).hexdigest()
+    binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     for item in PANEL:
         n=item["length"]
         ref=load(f"sparsefetch{budget}_{n}")
-        path=Path(f"bench/m5_stream_cuda_payload{budget}_{n}.json")
+        path=Path(f"bench/m5_stream_cuda_{series}{budget}_{n}.json")
         if path.exists():
             row=json.loads(path.read_bytes())
         else:
-            row=capture(owner,item,4,False,exe=EXE,compact=compact,overlap=True,cli=True,
+            row=capture(owner,item,4,False,exe=exe,compact=compact,skip_cal=skip_cal,overlap=True,cli=True,
                         cap=256,balanced=compact,blocks=64)
             row["binary"]=binary
         if row["binary"]!=binary or any(row[k]!=ref[k] for k in (
                 "slots","choices","misses","generated","input_sha256","output_sha256","rounds",
                 "verified_words","split_sites","wide_forks","blocks","sparse_groups","eos")):
             raise ValueError("unmatched payload control")
+        if skip_cal is not None and row["skip_cal"]!=skip_cal:
+            raise ValueError("calibration arm drift")
         log=(DIR/row["log"]).read_text(errors="replace")
         phases=re.findall(r"m5: payload (\w+) (\d+) (\d+) (\d+) (\d+)",log)
         if [a[0] for a in phases]!=["warm","prompt","first","end"]:
@@ -45,6 +49,16 @@ def run(owner,compact=False):
         delta=sum(prev)-sum(totals["first"])
         if sum(prev)-sum(totals["warm"])!=stride*row["misses"] or not 0<delta<sum(prev) or not prev[1]:
             raise ValueError((row["log"],phases,row["misses"]))
+        if skip_cal is not None:
+            base=load(f"payload{budget}_{n}") if not skip_cal else load(f"calbytes0{budget}_{n}")
+            if skip_cal and (base["binary"]!=binary or row["warm_graphs"]!=base["warm_graphs"]):
+                raise ValueError("unmatched graph capture")
+            original=base["cumulative_bytes_whole_w1_w2"]
+            saved=sum(original["warm"])-sum(totals["warm"])
+            if ((not skip_cal and saved) or delta!=base["decode_bytes"] or
+                    any(sum(original[k])-sum(totals[k])!=saved for k in totals)):
+                raise ValueError("unexpected post-warm traffic drift")
+            row["warm_bytes_saved"]=saved
         row.update(cumulative_bytes_whole_w1_w2=totals,decode_bytes=delta)
         print(n,budget,totals,"MiB per subsequent token",round(delta/(row["generated"]-1)/2**20,2),flush=True)
         if not path.exists():

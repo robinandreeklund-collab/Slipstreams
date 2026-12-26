@@ -2930,3 +2930,18 @@ pilot passed 30/39 vs 32/39 for momentpanel. Mean KL increased from
 +1.397%. All first tokens matched. The routed-error calibration improvement
 did not transfer to language-model quality. Do not promote this correction.
 No confirm use and no full repack.
+
+### Fixed-depth cost calibration, full memory, 26 Dec 2026
+
+Diagnostic build, 64 blocks, fixed depth 1 with copying disabled. Omitting
+adaptive window pricing kept 15 graphs, identical 256-token outputs and
+ordered expert selections. Four traced controls and 16 untraced launches.
+Warm-up means fell from 667.5 to 189.75 ms and 674.5 to 204.5 ms. Mean
+cold first token fell from 17.8245 to 17.2965 s and 17.85375 to 17.41775 s.
+Seven of eight pairs improved for cold first token and total time.
+Decode changed from 144.48 to 144.25 and 134.46 to 134.26 tok/s.
+
+Separate CUDA payload counters on both inputs measured 16253779968 vs
+1430519808 bytes of expert data during warm-up, a reduction of 14823260160
+bytes. Subsequent prompt and decode payload totals were unchanged. No
+server, adaptive-depth, or 16 GiB inference is implied by these measurements.

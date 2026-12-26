@@ -1,6 +1,11 @@
 """Count expert payload at CUDA fetch sites. No PCIe wire-byte claim."""
 from pathlib import Path
-src=Path("engine/m5.cu").read_text(encoding="utf-8")
+import sys
+fixed=sys.argv[1:]==["--fixed"]
+if fixed:
+    from m5_stream_fixedcal import src
+else:
+    src=Path("engine/m5.cu").read_text(encoding="utf-8")
 def inject(anchor,text):
     global src
     assert src.count(anchor)==1,anchor
@@ -17,9 +22,9 @@ inject("    const int n = g_fetch_skip ? 0 : *count;",
        "    if (!first && n>0) atomicAdd(fetch_bytes+(second?2:1), 16ULL*(stop-start)*n);")
 anchor=next(line for line in src.splitlines() if "const int n = g_fetch_skip ? 0 : *fn;" in line)
 inject(anchor,"    if (!first && n>0) atomicAdd(fetch_bytes, (unsigned long long)eBYTES*n);")
-inject(next(line for line in src.splitlines() if "if (warm) e.warm_graphs();" in line),'    print_payload("warm");')
+inject(next(line for line in src.splitlines() if "if (warm) e.warm_graphs(" in line),'    print_payload("warm");')
 inject("        e.spec_write(prompt, pick, pickc, [&](int t) -> bool {",'            if (out.empty()) print_payload("first");')
 inject('    if (spec && greedy > 0) {','        print_payload("prompt");')
 anchor=next(line for line in src.splitlines() if 'if (e.card_on) fprintf(stderr, "m5: experts, by the card:' in line)
 inject(anchor,'    print_payload("end");')
-Path(".stream-lab/m5_payload.cu").write_text(src,encoding="utf-8")
+Path(".stream-lab/m5_calbytes.cu" if fixed else ".stream-lab/m5_payload.cu").write_text(src,encoding="utf-8")

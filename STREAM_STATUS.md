@@ -2911,3 +2911,38 @@ Otherwise prioritize STREAM pilot. Previous layergain.passed false,
 do not run layergainpanel. Test more regularized W2 gains in separate
 diagnostic against calibration and calchat, no held-out confirm.
 48974 exited 0, both payload checks passed, 2560 at 96.94 MiB per subsequent token.
+11:02 CET. 8bd9dee committed. Started gainridge session 8137 PID 6444 for calwide ridge 1.0 instead of 0.25. Verify both routed errors before any further quality tests. No confirm. If compact eligible resume payload16 then fetchrepeat16 then verifiergrid.
+
+## 2026-12-26 11:10 CET - development panel and calibration probe
+8137 passed both calibration checks, a6cf800. Session 38237 PID 8224
+gainridgepanel underway. queue_chat already failed +0.576% PPL so no
+full packing or confirm. Audit 39 cases and compare against momentpanel.
+Built diagnostic m5_fixedcal.exe successfully, no production changes.
+Session 16776 PID 54984 waits outside GPU lock for panel release and
+39 files, then runs payload16 if idle <2100 else fixedcalfull via guarded
+wrapper. Check BOTH sessions before starting anything. fixedcalfull
+compares normal warm-up vs omitting only the speculative cost calibration
+in fixed depth 1 no-copy mode, matched output and trace checks required.
+Inspect warm_ms, warm_places, first token, total and decode separately.
+Commit only verified work. Compact fetchrepeat16 and verifiergrid pending.
+
+## 2026-12-26 11:19 CET - calibration timing and bytes
+38237 exited 0. 39 cases audited, gainridge rejected 30/39 vs moment
+32/39, 22ea51f. No full pack or confirm. Session 16776 PID 54984
+fixedcalfull four traces passed, timings underway. Combined payload
+build 59440 succeeded. Session 32940 PID 54196 waiting outside lock,
+after all 16 timings pass metadata audit it runs payload16 if idle
+<2100 MiB else calbytes (two prompts, calibration on/off counters).
+Check both sessions and lock. Compare warm_ms, warm_graphs, warm_places,
+cold_s and total, require post-warm traffic unchanged. Commit validated
+diagnostic harness and data. No production changes yet.
+
+## 2026-12-26 11:30 CET - calibration bypass validated in diagnostic
+16776 passed, 32940 exited guard 75, guarded retry 3484 passed calbytes.
+14.823 GB less CUDA payload per cold CLI warm-up, no decode gain. See
+m5_stream_suffix.md. Added opt-in --fixed-warmup in pilot engine only.
+Build 55079 passed and five negative cases passed. Session 73893 PID 12736
+fixedwarmfull under GPU lock, verify four traces and 16 timing records
+with py -3.13 -B bench/check_m5_cuda_fixedwarmfull.py. Commit engine and
+fixedwarm harness only after validation. If compact eligible run payload16,
+fetchrepeat16 and verifiergrid. Keep defaults unchanged, no publication.
