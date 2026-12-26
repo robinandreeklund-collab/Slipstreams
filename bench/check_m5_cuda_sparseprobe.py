@@ -74,7 +74,7 @@ def capture(owner,item,width,trace,*,exe=EXE,compact=False,overlap=False,cli=Fal
     env={k:v for k,v in os.environ.items() if not k.startswith(("M5_","ENGINE_"))}
     if prefix_rows is not None:
         if (exe.name!="m5_prefixcli.exe" or not cli or not grouped or wideprefix
-                or prefix_rows not in (512,1024,2048) or compact):
+                or prefix_rows not in (512,1024,2048) or (compact and (not balanced or prefix_rows>1024))):
             raise ValueError("unapproved CLI prefix profile")
         if prefix_rows!=512:
             cmd+=["--prefix-rows",str(prefix_rows)]

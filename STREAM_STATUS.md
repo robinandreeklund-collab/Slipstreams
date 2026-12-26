@@ -3476,3 +3476,18 @@ For grouped --sparse-prefill --mix-group --amix-from 4096 with existing
 --prefix-rows 2048. Only the first 2048 tokens use the new width.
 No 16 GiB claim. Full-budget controls peaked at 28584 MiB.
 Session 3109 PID 30748 holds stream-prefixe2e-30748. 32 final same-binary 512 vs 2048 timings active. Collect, resume guarded -Mode prefixe2e on 75 only if safe, report py -3.13 -B bench/check_m5_cuda_prefixe2e.py and commit. Desktop 2585 MiB. Prioritize payload16 then groupcli16 below 2100 or sparsefetchsmall below 2200. Do not enable compact 2048 without separate headroom analysis.
+
+## 2026-12-26 18:29 CET - Balanced prefix screening
+Session 3109 PID 30748 remains active under stream-prefixe2e-30748,
+11/32 full-budget CLI timings recorded. Collect and verify report
+before further GPU work. No concurrent GPU jobs.
+Prepared guarded -Mode prefixe2e16 for 512 vs 1024 grouped 2262 slots.
+Metadata --plan passed. Highest historical 16 GiB peak minus first
+telemetry sample was 13787 MiB. At 2100 idle, adding worst observed
+full-budget width differences (42 and 478 MiB) leaves estimated 455
+and 19 MiB respectively. This is a screen, not proof of fit. Exclude
+2048. Existing 2100 start and 16384 stop limits unchanged. Requires
+both compact traces to match corresponding full-width routes and
+outputs, 512 misses to match historical 16 GiB, and each timing to
+match compact misses. No compact run yet. Prefer payload16 then
+prefixe2e16 and groupcli16 below 2100, sparsefetchsmall below 2200.
