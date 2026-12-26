@@ -3419,3 +3419,10 @@ Side scratch separate. Check matched ordered routes, byte counts and
 peak memory on full budget before considering 2048 or compact. If
 desktop <2100 MiB prioritize payload16 then groupcli16, below 2200
 sparsefetchsmall. All existing memory guards unchanged.
+
+## 2026-12-26 17:50 CET - Wide prefix timing decision
+Session 17629 complete, report revalidated all 32 grouped full-budget
+CLI runs on four prompts. 2x1024 vs 4x512 won 16/16 prefill, cold TTFT
+and total. Pooled prefill 365.72 to 422.44 tok/s (+15.5%), mean cold
+TTFT 16.204 to 15.327 s, median paired reduction 838 ms. Decode flat
+152.735 vs 152.740 tok/s. Peak 28088 vs 28510 MiB. No compact claim.

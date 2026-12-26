@@ -3345,3 +3345,10 @@ all 2916750 per-layer ordered choices matched exactly. Prompt fetch
 GB 151.154 to 99.525, 144.833 to 96.731, 127.717 to 73.809, 123.760 to
 72.362. Decode MiB/token 85.03/96.96/101.24/98.92, slightly higher.
 Peak 28548 MiB. No speed claim from traces. Keep compact guards.
+
+## 2026-12-26 17:50 CET - Wide prefix timing decision
+Session 17629 complete, report revalidated all 32 grouped full-budget
+CLI runs on four prompts. 2x1024 vs 4x512 won 16/16 prefill, cold TTFT
+and total. Pooled prefill 365.72 to 422.44 tok/s (+15.5%), mean cold
+TTFT 16.204 to 15.327 s, median paired reduction 838 ms. Decode flat
+152.735 vs 152.740 tok/s. Peak 28088 vs 28510 MiB. No compact claim.
