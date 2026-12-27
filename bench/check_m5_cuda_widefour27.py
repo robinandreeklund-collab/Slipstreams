@@ -8,7 +8,7 @@ import time
 from check_m5_cuda_offline import capture, LAB
 from check_m5_cuda_shortbyte27 import main as compare
 
-def profile(owner,gated=False,compact=False,desktop=False):
+def profile(owner,gated=False,compact=False,desktop=False,multi=False):
     exe=LAB/"m5_widemap27.exe"
     tag="widemap27"
     if gated:
@@ -20,14 +20,21 @@ def profile(owner,gated=False,compact=False,desktop=False):
         exe=LAB/"m5_fullmap27.exe"
         tag="fullmap27"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
-    for panel,rotate in enumerate((5,0)):
+    if multi:
+        if not (gated and compact):
+            raise ValueError("multilingual replay requires gated 16 GiB")
+        tag="multimap16"
+    for panel,rotate in enumerate((0,4) if multi else (5,0)):
         ref=json.loads(Path(f"bench/m5_stream_cuda_wideeos27_{panel+1}.json").read_bytes())
         if desktop:
             ref=json.loads(Path(f"bench/m5_stream_cuda_widefull27_{panel*3}.json").read_bytes())
             if ref["gate"]!=0 or ref["slots"]!=5974:
                 raise ValueError("desktop reference")
         if gated:
-            control=json.loads(Path(f"bench/m5_stream_cuda_widegate16_{panel+1}.json").read_bytes())
+            baseline="widemulti16" if multi else "widegate16"
+            control=json.loads(Path(f"bench/m5_stream_cuda_{baseline}_{panel+1}.json").read_bytes())
+            if control["gate"]!=50 or control["rotate"]!=rotate:
+                raise ValueError("gated reference")
             if compact:
                 ref=control
         path=Path(f"bench/m5_stream_cuda_{tag}_{panel}.json")
@@ -35,7 +42,7 @@ def profile(owner,gated=False,compact=False,desktop=False):
             row=json.loads(path.read_bytes())
         else:
             row=capture(owner,4096,exe,wide=True,select=True,early=True,trace=True,pressure="20" if desktop else "7.6" if compact else "8",guard16=compact,gate=50 if gated else None,
-                blocks=64,split=True,grid=32,credit=116,rotate=rotate,scratch=True,natural=True)
+                blocks=64,split=True,grid=32,credit=116,rotate=rotate,scratch=True,natural=True,multi=multi)
             log=(LAB/"mtptraces"/row["log"]).read_text(errors="replace")
             for j,r in enumerate(row["rows"]):
                 for group_tag in ("mask","duo27"):
@@ -48,7 +55,7 @@ def profile(owner,gated=False,compact=False,desktop=False):
             raise ValueError(("configuration",row["log"]))
         if gated and row["gate"]!=50:
             raise ValueError("gate mismatch")
-        if len(row["rows"])!=6:
+        if len(row["rows"])!=(8 if multi else 6):
             raise ValueError("panel size")
         for idx,(a,b) in enumerate(zip(row["rows"],ref["rows"],strict=True)):
             fields=("length","logits","digest","generated","eos")

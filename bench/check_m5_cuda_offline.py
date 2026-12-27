@@ -58,7 +58,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
     if multi:
         if not natural or short or extended or rotate not in (0,4) or not wide:
             raise ValueError("unexpected multilingual panel")
-        if (guard16,pressure,exe.name) not in ((True,"7.6","m5_widegate27.exe"),(False,"20","m5_widefull27.exe"),(True,"7.6","m5_widepair27.exe")):
+        if (guard16,pressure,exe.name) not in ((True,"7.6","m5_widegate27.exe"),(False,"20","m5_widefull27.exe"),(True,"7.6","m5_widepair27.exe"),(True,"7.6","m5_gatemap27.exe"),(True,"7.6","m5_gateeight27.exe")):
             raise ValueError("unexpected multilingual panel")
         prompts=json.loads(Path("bench/m5_stream_widemulti_manifest.json").read_bytes())
         if len(prompts)!=8 or any(not 384<=r["length"]<=3072 for r in prompts):

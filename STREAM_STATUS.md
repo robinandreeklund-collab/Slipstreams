@@ -4112,3 +4112,18 @@ New fixed-depth fullmap27/fulleight27 compiled successfully during demand
 profiles only, before timing. If strict blocked or complete, run guarded
 fulleight27 then fulleightrepeat for 20 GB cache (5974 slots). New GPU
 paths untested. Do not rebuild existing reference binaries.
+## 2026-12-27 15:17 CET - first gated 16 GiB eight-layer crossover
+Session 24788 stopped code 75 after index 2. Once idle 2078, resumed
+session 65113 exit 0. Revalidated complete ABBA from disk with new driver.
+Six long offline inputs, two rotations, 7.6 GB cache 2262 slots. Same
+output hashes, rounds, routing counts and repairs checked. Pooled decode
+101.52 -> 105.02, min 97.9 -> 101.9, >100 on 8 -> 12 of 12. Mean total
+9.070 -> 8.795 s, mean first token 766.13 -> 767.70 ms, prompt tokens
+per TTFT second 2955 -> 2949. Peaks 15617 -> 15481 MiB device-wide.
+RTX 5090 under strict budget, not physical 16 GB hardware or HTTP.
+BAAB session 57169 PID 9864 gateeight16repeat running. Verify after exit
+with py -3.13 -B bench/report_m5_eight27.py gateeight16. On 75 recheck
+lock, idle <2100 and host memory before resume. New modes multieight16
+then multieightrepeat for strict 8 languages, 8 prompts rotations 0/4,
+reference widemulti16 indices 1/2. Untested, use when strict feasible.
+Otherwise use fulleight27 and fulleightrepeat as planned. No overlap.

@@ -8,7 +8,7 @@ import time
 from check_m5_cuda_offline import capture, LAB
 
 
-def main(owner=None,reverse=False,four=False,wide=False,eight=False,gated=False,compact=False,desktop=False):
+def main(owner=None,reverse=False,four=False,wide=False,eight=False,gated=False,compact=False,desktop=False,multi=False):
     layers=(0,1,2,4) if four else (2,4)
     tag="shortfour27" if four else "shortbyte27"
     if wide:
@@ -32,6 +32,10 @@ def main(owner=None,reverse=False,four=False,wide=False,eight=False,gated=False,
         tag="fulleight27"
     exe=LAB/"m5_gateeight27.exe" if gated else LAB/f"m5_{tag}.exe"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
+    if multi:
+        if not (gated and compact):
+            raise ValueError("multilingual replay requires gated 16 GiB")
+        tag="multieight16"
     arms={0:[],1:[]}
     order=((0,1),(0,0),(1,0),(1,1)) if reverse else ((0,2),(1,2),(0,0),(0,1),(1,1),(1,0))
     for i,(panel,mode) in enumerate(order,start=6 if reverse else 0):
@@ -40,13 +44,15 @@ def main(owner=None,reverse=False,four=False,wide=False,eight=False,gated=False,
             reference=f"fullmap27_{panel}"
         if gated:
             reference=f"gatemap{16 if compact else 27}_{panel}"
+        if multi:
+            reference=f"multimap16_{panel}"
         ref=json.loads(Path(f"bench/m5_stream_cuda_{reference}.json").read_bytes())
         path=Path(f"bench/m5_stream_cuda_{tag}_{i}.json")
         if path.exists() or not owner:
             row=json.loads(path.read_bytes())
         else:
             row=capture(owner,4096,exe,wide=True,select=True,early=True,trace=True,pressure="20" if desktop else "7.6" if compact else "8",guard16=compact,gate=50 if gated else None,
-                blocks=64,split=True,grid=32,credit=116,rotate=5 if wide and not panel else 0,byte_mode=mode,
+                blocks=64,split=True,grid=32,credit=116,rotate=4*panel if multi else 5 if wide and not panel else 0,byte_mode=mode,multi=multi,
                 scratch=True,natural=True,short=not wide,shortpass=None if wide else 2,seed=None if wide else 16,cross=bool(panel) and not wide)
             log=(LAB/"mtptraces"/row["log"]).read_text(errors="replace")
             for j,r in enumerate(row["rows"]):
