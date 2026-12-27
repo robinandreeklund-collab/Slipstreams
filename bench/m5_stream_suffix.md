@@ -3823,3 +3823,17 @@ BAAB 110.34 -> 110.97 pooled, total 2.2325 -> 2.2302 s, 13/16 decode
 wins and 11/16 total. 32/32 exact. Combined with first run, 28/32
 decode and 26/32 total wins. Pooled gain modest, one panel slower on
 total time in this order. Peak 16070 MiB, full device guard.
+
+## 2026-12-27 14:01 CET - four-layer partial W2
+MoE indices 0,1,2,4. 3 GiB additional temporary pinned host sidecars
+in both arms. Full guard 8 GB cache, sampled peak 15949 MiB. All 16
+instrumented requests matched per-layer fills/repairs in shortmap27.
+32/32 timed responses exact. Net logical transfer reduction 47.234 GB
+per 16 (6.27%). ABBA pooled 107.86 -> 110.03 (+2.01%), min 83.5 ->
+84.8, 15/16 decode and total wins. Mean TTFT 659 -> 649 ms and total
+2.300 -> 2.258 s including mean repair 8.55 ms. No default changes.
+Session 59855 PID 56356 shortfourrepeat BAAB active. Verify indices
+6..9 and commit. Next measure 4 layers on longer real decode, fixed
+one draft only (P=1 is guarded during partial residency). Use wideeos27
+as base, byte-mode setup before graph capture. Profile exact fills via
+wide equivalent of shortmap27 if needed. Keep confirm sealed.
