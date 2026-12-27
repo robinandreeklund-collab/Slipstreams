@@ -3790,3 +3790,19 @@ development prompts (budgetpair hashes, not confirm) ABCCBA three
 arms, same executable for seed 0 vs 16. Verify and commit returned
 records. Then prioritize 16 GiB guard if eligible and improve short
 decode under 100 via profiling. Do not start services.
+
+## 2026-12-27 12:00 CET - cross-language replication and negative tail weighting
+Shortcross27 passed all eight complementary tasks twice. Control vs
+one-pass side plus seed16: 787.65 -> 592.78 ms TTFT, 2.441 -> 2.214 s
+mean request, pooled decode 115.09 -> 117.33, min 90.2 -> 93.7, 12/16
+>100. Output and logits hashes match, 14/16 naturally ended. Controls
+and candidate from different pilots, seed-only contrast same binary.
+Logs on first panel show ZH 1.50 tokens/round, 167.6 misses/round,
+14.85 ms verification batch of 17.30 total vs JA 1.72,124.8,12.35/14.44.
+Shorttail27 both panels 16/8/4 vs 16 with final 16 positions
+weighted 5x at same overall scale. All 11/16 >100, minima
+88.1/87.3/85.7/85.7. Keep scale 16, no tail bonus. Full guard only.
+Shortfull27 compiled. Session 8465 PID 51424 stream-shortfull27-51424
+active. Matched 8 vs 20 GB to bound cache effect. Collect, verify
+and commit JSON. Prefer compact guards if eligible. Next examine first
+round misses and MTP acceptance. No confirm or live service touched.

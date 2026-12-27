@@ -20,7 +20,7 @@ def parser(exe):
         if p.returncode!=2 or b"--amix-from" not in p.stderr:
             raise ValueError((args,p.returncode,p.stderr[:150]))
 
-def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None,credit=None,scratch=None,rotate=None,natural=False,extended=False,short=False,wide96=False,shortpass=None,seed=None,cross=False):
+def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None,credit=None,scratch=None,rotate=None,natural=False,extended=False,short=False,wide96=False,shortpass=None,seed=None,cross=False,tail=None):
     from check_m5_cuda_mtptrace import guarded_cli,BASE
     fixture=LAB/"offline-amix.txt"
     prompts=EDGE+PANEL
@@ -31,7 +31,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         prompts=prompts[rotate:]+prompts[:rotate]
         fixture=LAB/f"wide-six-{rotate}.txt"
     if natural:
-        if rotate is None or exe.name not in ("m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe"):
+        if rotate is None or exe.name not in ("m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe"):
             raise ValueError("natural EOS requires dedicated offline binary and panel")
         fixture=LAB/f"wide-eos-{rotate}.txt"
     if extended:
@@ -95,14 +95,14 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError("invalid split grid")
         env["M5_SPLIT_GRID27"]=str(grid)
     if credit is not None:
-        if credit not in (0,116) or (scratch is not None and exe.name not in ("m5_widearena27.exe","m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe")):
+        if credit not in (0,116) or (scratch is not None and exe.name not in ("m5_widearena27.exe","m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe")):
             raise ValueError("invalid credit")
         env["M5_CREDIT27"]=str(credit)
     if scratch is not None:
         env["M5_SCRATCH27"]=str(int(scratch))
     slots=5974
     if pressure:
-        slots={"12":3567,"10":2987,"9":2668,"8.2":2436,"7.6":2262,"7.8":2320,"8":2378}[pressure]
+        slots={"20":5974,"12":3567,"10":2987,"9":2668,"8.2":2436,"7.6":2262,"7.8":2320,"8":2378}[pressure]
         cmd[cmd.index("--expert-cache-gb")+1]=pressure
         env.update(M5_COMPACT_SCRATCH="1",M5_SINGLE_BUFFER="1",M5_PREFILL_FIT_AUTO="1")
     if trace:
@@ -114,9 +114,13 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError("shortpass configuration")
         env["M5_SHORT_PASS27"]=str(shortpass)
     if seed is not None:
-        if seed not in (0,16,32) or shortpass not in (1,2) or exe.name!="m5_shortseed27.exe":
+        if seed not in (0,4,8,16,32) or shortpass not in (1,2) or exe.name not in ("m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe"):
             raise ValueError("invalid prompt seed")
         env["M5_SHORT_SEED27"]=str(seed)
+    if tail is not None:
+        if tail not in (0,4) or seed not in (4,8,16) or exe.name!="m5_shorttail27.exe":
+            raise ValueError("tail configuration")
+        env["M5_TAIL27"]=str(tail)
     if wide96:
         if not short or not wide:
             raise ValueError("wide96 requires short chat")
@@ -195,7 +199,9 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError(("shortpass dispatch",log))
     if seed is not None and re.findall(r"shortseed27 scale=(\d+)",s)!=[str(seed)]*len(prompts):
         raise ValueError(("seed dispatch",log))
-    return dict(cross=cross,seed=seed,shortpass=shortpass,wide96=wide96,short=short,rotate=rotate,credit=credit,scratch=scratch,saved_bytes=sum(map(int,arena+reserve)),idle_mib=guard_record["idle_mib"],grid=grid,guard_mode=guard_mode,limit=limit,split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
+    if tail is not None and re.findall(r"tail27 weight=(\d+)",s)!=[str(tail)]*len(prompts):
+        raise ValueError(("tail dispatch",log))
+    return dict(tail=tail,cross=cross,seed=seed,shortpass=shortpass,wide96=wide96,short=short,rotate=rotate,credit=credit,scratch=scratch,saved_bytes=sum(map(int,arena+reserve)),idle_mib=guard_record["idle_mib"],grid=grid,guard_mode=guard_mode,limit=limit,split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest(),input_sha256=hashlib.sha256(data).hexdigest())
 
 def main(owner=None):
