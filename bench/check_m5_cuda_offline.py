@@ -20,7 +20,7 @@ def parser(exe):
         if p.returncode!=2 or b"--amix-from" not in p.stderr:
             raise ValueError((args,p.returncode,p.stderr[:150]))
 
-def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None,credit=None,scratch=None,rotate=None):
+def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None,credit=None,scratch=None,rotate=None,natural=False,extended=False):
     from check_m5_cuda_mtptrace import guarded_cli,BASE
     fixture=LAB/"offline-amix.txt"
     prompts=EDGE+PANEL
@@ -30,13 +30,22 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError("invalid rotation")
         prompts=prompts[rotate:]+prompts[:rotate]
         fixture=LAB/f"wide-six-{rotate}.txt"
+    if natural:
+        if rotate is None or exe.name!="m5_wideeos27.exe":
+            raise ValueError("natural EOS requires dedicated offline binary and panel")
+        fixture=LAB/f"wide-eos-{rotate}.txt"
+    if extended:
+        if not natural:
+            raise ValueError("extended requires EOS")
+        fixture=LAB/f"wide-end-{rotate}.txt"
+    cap=1536 if extended else 1024 if natural else 256
     lines=[]
     for item in prompts:
         n=item["length"]
         ids=list(map(int,(LAB/f"sparseprobe-{n}.txt").read_text().split(",")))
         if hashlib.sha256(struct.pack(f"<{n}q",*ids)).hexdigest()!=item["input_sha256"]:
             raise ValueError("input drift")
-        lines.append("256 "+" ".join(map(str,ids)))
+        lines.append(f"{cap} "+" ".join(map(str,ids)))
     data=("\n".join(lines)+"\n").encode()
     if not fixture.exists():
         with fixture.open("xb") as f:
@@ -69,7 +78,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError("invalid split grid")
         env["M5_SPLIT_GRID27"]=str(grid)
     if credit is not None:
-        if credit not in (0,116) or (scratch is not None and exe.name!="m5_widearena27.exe"):
+        if credit not in (0,116) or (scratch is not None and exe.name not in ("m5_widearena27.exe","m5_wideeos27.exe")):
             raise ValueError("invalid credit")
         env["M5_CREDIT27"]=str(credit)
     if scratch is not None:
@@ -92,17 +101,26 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
     s=log.read_text(errors="replace")
     if rc or "ready in" not in s or "listening on" in s or "the card chooses" not in s:
         raise ValueError((rc,log,s[-450:]))
+    stop_ids=set(map(int,re.findall(r"^m5: stop-id=(\d+)",s,re.M)))
+    if bool(stop_ids)!=natural:
+        raise ValueError(("EOS configuration",log))
     rows=[]
     for i,item in enumerate(prompts):
         prefix=rf"\[serve\] {i}: "
         token,=re.findall(rf"^REQ {i}: ([0-9 ]+)$",out.decode().replace("\r",""),re.M)
         n,first,count,rate=re.findall(prefix+r"(\d+) prompt tokens, first token after ([\d.]+) ms, (\d+) tokens, ([\d.]+) tokens/s",s)[0]
         misses,choices,host,size,total=map(int,re.findall(prefix+r"fetch-stats card_fetches=(\d+) card_miss_layers=\d+ card_choices=(\d+) host_fetches=(\d+) expert_bytes=(\d+) fetch_bytes=(\d+)",s)[0])
-        if (int(n)!=item["length"] or int(count)!=256 or len(token.split())!=256 or host
+        ids=token.split()
+        ends=int(ids[-1]) in stop_ids
+        if (int(n)!=item["length"] or not 1<int(count)<=cap or len(ids)!=int(count) or host
+                or (int(count)<cap and not ends) or any(int(v) in stop_ids for v in ids[:-1])
                 or not 0<misses<=choices or size*misses!=total or float(rate)<=0):
             raise ValueError((log,i,n,count,misses,host))
         rows.append(dict(length=int(n),first_ms=float(first),rate=float(rate),choices=choices,misses=misses,
                          fetch_bytes=total,digest=hashlib.sha256(token.encode()).hexdigest()))
+        if natural:
+            rows[-1].update(prefix1024=hashlib.sha256(" ".join(ids[:1024]).encode()).hexdigest(),generated=len(ids),eos=ends,
+                prefix256=hashlib.sha256(" ".join(ids[:256]).encode()).hexdigest())
         if wide:
             checksum,=re.findall(prefix+r"prefill-logits: ([a-f0-9]{16})",s)
             rows[-1]["logits"]=checksum

@@ -3744,3 +3744,18 @@ Session 67202 PID 51060 stream-widearena27-51060 active, test scratch
 overlay on combined 8 GB pilot. Collect and check widearena27, commit
 JSON. Next use existing compact guard below threshold, otherwise validate
 longer output lengths or real short prompts with matched GPU controls.
+
+## 2026-12-27 11:30 CET - natural EOS and combined scratch
+Combined 8 GB scratch overlay matched tokens, logits and traffic,
+saved 93.5625 MiB allocated, candidate peak 15934 vs 16167 MiB
+with variable desktop baseline. All 12 candidate rates >100.
+Offline wideeos27 uses actual tokenizer EOS, includes stop ID in count,
+six prompts in two orders, fixed-1 MTP, --ids only. At 1024 cap six
+out of twelve ended naturally (394/581/1017), six reached cap. Exact
+256-prefix, prefill and generated ID matches. 12/12 wins, 101.53 ->
+103.96 pooled, 101.2 minimum, 751.8 ms mean first, 8.86s mean total,
+candidate peak 15939 MiB. Full-device guard only. No HTTP or 5080 claim.
+Session 40001 PID 13064 stream-wideend27-13064 active, cap 1536 with
+prefix1024 validation. Collect then check_m5_cuda_wideend27.py, commit
+JSON. Prefer guarded mode when eligible. Next broaden to short chat
+prompts with natural EOS, distinguish prefill below wide threshold.
