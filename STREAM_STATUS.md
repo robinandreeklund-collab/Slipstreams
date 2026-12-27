@@ -3911,3 +3911,10 @@ TTFT 691 -> 692 ms, mean total 10.327 -> 10.073 s. Peak 15503 MiB.
 matched the per-policy controls. Smaller than launch-level gain. Use
 this estimate for this panel. Does not isolate clocks from all drift.
 13:18 CET shortghost16 session 78451 PID 39128 running. Per-expert GPU timestamps during decode only. A reload within 464 layer visits gets credit 116. First 2/8 launches exact, 381.10 -> 379.45 GB only. Collect remaining and verify before any claim. Next profile split refill vs verifier arithmetic on short prompts. No confirm.
+
+## 2026-12-27 13:24 CET - reject shortghost16
+Two panels x 8 questions x 2 arms x 2 orders. All 64 exact vs control.
+Recredit after eviction within 464 layer visits cut transfers 786.25 ->
+782.56 GB per 16 prompts (-0.47%). Decode 111.42 -> 110.77 pooled,
+minimum 82.9 -> 85.1. Mean TTFT 606 -> 611 ms. Mean total time 2.195 ->
+2.209 s. Peak 15488 MiB. No useful end-to-end gain. Keep off.
