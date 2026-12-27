@@ -3876,3 +3876,4 @@ Long offline replies only, 6 unique fixtures repeated in two orders.
 The server parser rejects --spec-log. Separate bins pilot enables the
 existing engine flag inside offline --ids. Diagnostic timing only.
 widebins16 complete. Gate 0 confidence 0.40-0.49 rounded accepted 29.1%, 0.50-0.59 accepted 46.2%. Narrow ~10.6 vs wide ~15 ms verification. 50 plausible at 16 GiB. Keep default off at full.
+12:51 CET wideend16 session 21772 PID 51568 strict 1536 cap crossover in flight. Collect, verify vs wideend27, commit driver and results. Then investigate cache-aware gating on broader dev fixtures, no confirm.
