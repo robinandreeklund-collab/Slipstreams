@@ -8,7 +8,9 @@ from check_m5_cuda_offline import capture
 
 EXE=Path(".stream-lab/m5_widegate27.exe")
 
-def main(owner=None,reverse=False,control=0,full=False):
+def main(owner=None,reverse=False,control=0,full=False,extended=False):
+    if extended and (full or control or reverse):
+        raise ValueError('unexpected extended comparison')
     if full and (reverse or control):
         raise ValueError("unexpected full comparison")
     exe=EXE.with_name("m5_widefull27.exe") if full else EXE
@@ -21,14 +23,17 @@ def main(owner=None,reverse=False,control=0,full=False):
     tag="widegate16" if control==0 else "widethirty16"
     if full:
         tag="widefull27"
+    ref_tag="wideend27" if extended else "wideeos27"
+    if extended:
+        tag="wideend16"
     for i,(rotate,arm) in enumerate(order,start=4 if reverse else 0):
         arm=arm or control
-        ref=json.loads(Path(f"bench/m5_stream_cuda_wideeos27_{1 if rotate else 2}.json").read_bytes())
+        ref=json.loads(Path(f"bench/m5_stream_cuda_{ref_tag}_{1 if rotate else 2}.json").read_bytes())
         path=Path(f"bench/m5_stream_cuda_{tag}_{i}.json")
         row=json.loads(path.read_bytes()) if path.exists() or not owner else capture(
             owner,4096,exe,wide=True,select=True,early=True,trace=True,pressure=gb,
             blocks=64,split=True,grid=32,credit=116,rotate=rotate,
-            scratch=True,natural=True,gate=arm,guard16=not full)
+            scratch=True,natural=True,gate=arm,guard16=not full,extended=extended)
         if (row["binary"]!=binary or row["pressure"]!=gb or row["slots"]!=slots
                 or row["guard_mode"]!=guard or row["limit"]!=limit or row["gate"]!=arm
                 or not 0<row["idle_mib"]<row["peak_mib"]<limit or (not full and row["idle_mib"]>=2100)

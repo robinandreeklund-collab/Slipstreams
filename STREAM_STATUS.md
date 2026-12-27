@@ -3877,3 +3877,11 @@ The server parser rejects --spec-log. Separate bins pilot enables the
 existing engine flag inside offline --ids. Diagnostic timing only.
 widebins16 complete. Gate 0 confidence 0.40-0.49 rounded accepted 29.1%, 0.50-0.59 accepted 46.2%. Narrow ~10.6 vs wide ~15 ms verification. 50 plausible at 16 GiB. Keep default off at full.
 12:51 CET wideend16 session 21772 PID 51568 strict 1536 cap crossover in flight. Collect, verify vs wideend27, commit driver and results. Then investigate cache-aware gating on broader dev fixtures, no confirm.
+
+## 2026-12-27 12:58 CET - strict extended crossover
+1536 cap, six existing fixtures twice per arm. 24/24 exact vs wideend27,
+8/12 EOS per arm. Threshold 0 -> 50, pooled 101.82 -> 102.30, min 96.8
+-> 98.6, above 100 6 -> 10/12. 8/12 paired wins, peak 15491 MiB.
+TTFT 759 -> 761 ms, mean total 11.400 -> 11.352 s. Decode transfer
+1915.03 -> 1799.85 GB per six. Gain small vs between-run drift.
+widemulti16 ABBA session 73966 PID 47836 in progress with first control saved. Eight new dev prompts SV ZH DE FR AR ES JA EN 513..2355. Rebuild via venv-mistral-common bench/build_m5_stream_sparseinputs.py --multi (verified twice). Collect and verify, commit JSON. Full cache companion with same prompts next. No confirm.

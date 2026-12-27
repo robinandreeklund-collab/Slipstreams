@@ -20,7 +20,7 @@ def parser(exe):
         if p.returncode!=2 or b"--amix-from" not in p.stderr:
             raise ValueError((args,p.returncode,p.stderr[:150]))
 
-def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None,credit=None,scratch=None,rotate=None,natural=False,extended=False,short=False,wide96=False,shortpass=None,seed=None,cross=False,tail=None,gate=None):
+def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None,credit=None,scratch=None,rotate=None,natural=False,extended=False,short=False,wide96=False,shortpass=None,seed=None,cross=False,tail=None,gate=None,multi=False):
     from check_m5_cuda_mtptrace import guarded_cli,BASE
     fixture=LAB/"offline-amix.txt"
     prompts=EDGE+PANEL
@@ -55,10 +55,20 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             prompts.append(dict(length=item["prompt_length"],input_sha256=item["input_sha256"],task=key))
         fixture=LAB/(f"short-cross-{rotate}.txt" if cross else f"short-chat-{rotate}.txt")
         cap=512
+    if multi:
+        if not natural or short or extended or rotate not in (0,4) or not wide or not guard16:
+            raise ValueError("unexpected multilingual panel")
+        prompts=json.loads(Path("bench/m5_stream_widemulti_manifest.json").read_bytes())
+        if len(prompts)!=8 or any(not 384<=r["length"]<=3072 for r in prompts):
+            raise ValueError("invalid multilingual lengths")
+        prompts=prompts[rotate:]+prompts[:rotate]
+        fixture=LAB/f"wide-multi-{rotate}.txt"
     lines=[]
     for item in prompts:
         n=item["length"]
         source=LAB/item["task"]/"ids.txt" if short else LAB/f"sparseprobe-{n}.txt"
+        if multi:
+            source=LAB/f"widemulti-{n}.txt"
         ids=list(map(int,source.read_text().split(",")))
         if hashlib.sha256(struct.pack(f"<{n}q",*ids)).hexdigest()!=item["input_sha256"]:
             raise ValueError("input drift")

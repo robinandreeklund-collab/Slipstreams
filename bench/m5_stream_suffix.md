@@ -3718,3 +3718,10 @@ decode per six. No gate at full budget. All 48 outputs exact vs baseline.
 Long offline replies only, 6 unique fixtures repeated in two orders.
 The server parser rejects --spec-log. Separate bins pilot enables the
 existing engine flag inside offline --ids. Diagnostic timing only.
+
+## 2026-12-27 12:58 CET - strict extended crossover
+1536 cap, six existing fixtures twice per arm. 24/24 exact vs wideend27,
+8/12 EOS per arm. Threshold 0 -> 50, pooled 101.82 -> 102.30, min 96.8
+-> 98.6, above 100 6 -> 10/12. 8/12 paired wins, peak 15491 MiB.
+TTFT 759 -> 761 ms, mean total 11.400 -> 11.352 s. Decode transfer
+1915.03 -> 1799.85 GB per six. Gain small vs between-run drift.

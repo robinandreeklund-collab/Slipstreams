@@ -1,0 +1,50 @@
+[
+  {
+    "length": 513,
+    "source": "tools/check_q4_slots.py",
+    "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+    "input_sha256": "d559053d8429380d43a5bf3979c07ca88c31c324f9afc596494a4aabad97e6bf"
+  },
+  {
+    "length": 689,
+    "source": "tools/m5_experts.py",
+    "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+    "input_sha256": "2fd5372cdc94fbff179275a6f62b2001a68bb34e6ee980f5a024b1021682852e"
+  },
+  {
+    "length": 813,
+    "source": "tools/drafter/dmodel.py",
+    "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+    "input_sha256": "f98302d4f5226e9bff560519b5343e625473bbdc175166a908f8bc4e4ebebbfa"
+  },
+  {
+    "length": 1024,
+    "source": "tools/dflash_ref.py",
+    "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+    "input_sha256": "133cb21db027b8561507084621d5a2b3e9c8e055fa3a48a89b1d427298597797"
+  },
+  {
+    "length": 1219,
+    "source": "tools/drafter/train.py",
+    "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+    "input_sha256": "356dfb9bf524215a3fb8ba30cb6f66ca8249b47f0af2b7895c0d017c6587e4f5"
+  },
+  {
+    "length": 1507,
+    "source": "tools/m5_mtp.py",
+    "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+    "input_sha256": "ff09f429ed7c62760e9fe64be485c3188c292be9295f484260077f7eb36dc49c"
+  },
+  {
+    "length": 1816,
+    "source": "tools/check_pack_m5.py",
+    "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+    "input_sha256": "85d4d651c0aa7ade5ff9b9d4fe267b0f781d97a63ecc0cf7b79ca5e8a636e4cf"
+  },
+  {
+    "length": 2355,
+    "source": "engine/serve_m5.cu",
+    "revision": "f7bc9d687e6d43099dd0a02a9b66609b6f370d7b",
+    "input_sha256": "165a0a4473906052b06838fa62a61da0918c5173695ff18c43ca31edfe46084e"
+  }
+]
