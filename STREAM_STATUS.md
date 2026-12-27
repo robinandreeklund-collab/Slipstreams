@@ -3654,3 +3654,19 @@ passed (20220 MiB device peak, 115.4..119.4 tok/s). Interrupted before
 remaining points, no live worker. Checked stale owner 32736.
 Prioritize stack16 if still under 2100 MiB and permitted after interruption.
 Resume widepressure later, skips recorded 12 GB. No 16 GiB claim.
+
+## 2026-12-27 10:36 CET - wide reader decode under cache pressure
+Completed widepressure 10/9/8.2 GB after prior 12. All reference prefill
+logit hashes, generated tokens and choice counts match. 8.2 GB cache
+(2436 slots) full-device tests only. Widegrid ABBA 128 -> 64 blocks
+97.30 -> 98.81 tok/s, 8/8 wins. Added offline-only --split-ids
+to overlap two-position W2 transfer with W1 compute, standard MXFP4.
+Widesplit ABBA at 64 blocks 98.93 -> 102.93 tok/s, 8/8 wins but
+two runs at 99.9. Mean TTFT 762.4 -> 762.9 ms. Equal wide traffic,
+decode 298.49 GB per four requests, exact logits hashes, token streams,
+misses and choice counts. Candidate peak 16586 MiB exceeds 16 GiB by
+202 MiB. No 16 GiB claim. No HTTP, default or service changes.
+Next guarded balanced16 wide reader at 7.6 GB 2262 slots when desktop
+below 2100 MiB (2316 after run). Prefer this over stack16 CLI as
+default wide prefill is faster. If blocked test full-device pressure
+with 7.6 GB cache and 64-block split, no 16 GiB claim. Keep guards.

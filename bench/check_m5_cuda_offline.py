@@ -20,7 +20,7 @@ def parser(exe):
         if p.returncode!=2 or b"--amix-from" not in p.stderr:
             raise ValueError((args,p.returncode,p.stderr[:150]))
 
-def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None):
+def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False):
     from check_m5_cuda_mtptrace import guarded_cli,BASE
     fixture=LAB/"offline-amix.txt"
     prompts=EDGE+PANEL
@@ -53,6 +53,11 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         env['M5_LOGIT_CHECK']='1'
     if select:
         env.update(M5_SELECT_FETCH="1",M5_ROUTE_EARLY=str(int(early)))
+    if blocks not in (64,128):
+        raise ValueError("unsupported grid")
+    env["M5_FORK_FETCH_BLOCKS"]=str(blocks)
+    if split:
+        cmd.append("--split-ids")
     slots=5974
     if pressure:
         slots={"12":3567,"10":2987,"9":2668,"8.2":2436}[pressure]
@@ -99,7 +104,10 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             r["wide_bytes"]=moved
         if select and transfers!=[r["wide_bytes"] for r in rows]:
             raise ValueError("selective bytes mismatch")
-    return dict(slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
+    sites=re.findall(r"split refill sites (\d+)",s)
+    if split and (len(sites)!=1 or int(sites[0])<=0):
+        raise ValueError(("missing split kernel",log))
+    return dict(split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest(),input_sha256=hashlib.sha256(data).hexdigest())
 
 def main(owner=None):

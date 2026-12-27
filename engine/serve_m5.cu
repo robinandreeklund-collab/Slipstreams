@@ -1170,6 +1170,7 @@ int main(int argc, char **argv) {
             if (a == "--vision-batch-max") sv.e.visual_bmax = atoi(argv[i]);
             else sv.e.bmax = atoi(argv[i]);
         }
+        else if (a == "--split-ids") sv.e.split_refill = true;
         else if (a == "--sparse-ids") sv.sparse_ids = true;
         else if (a == "--fetch-stats") sv.fetch_stats = true;
         else if (a == "--fetch-layers") { sv.fetch_stats = true; sv.e.fetch_layers = true; }
@@ -1256,6 +1257,20 @@ int main(int argc, char **argv) {
     else if (sv.e.lock_experts && !sv.e.card_experts) sv.e.map_experts = sv.e.card_experts = sv.e.side_on = sv.e.side_pick = true;
     if (port == 1234 || port < 1 || port > 65535) { fprintf(stderr, "refusing port %d\n", port); return 2; }
     sv.ctx = getenv("ENGINE_CTX") ? std::max(16, atoi(getenv("ENGINE_CTX"))) : (sv.slots == 2 ? m5::aTOPK : 8192);
+    // Isolate W1/W2 overlap on two-row verification. Leave wide prefill alone.
+    if (sv.e.split_refill) {
+#ifdef M5_ROW2_RESIDENT
+        fprintf(stderr, "--split-ids requires standard MXFP4\n"); return 2;
+#endif
+        auto &e = sv.e;
+        if (script.empty() || !sv.spec || sv.slots != 1 || sv.sparse_ids || !sv.long_from ||
+            e.spec_fixed != 1 || e.copy_min || !e.lock_experts || !e.map_experts || !e.side_pick ||
+            !e.card_write || !e.side_batch || e.exp_mode || e.share_exp || !e.batch ||
+            e.time_forks || getenv("M5_REPEAT_CACHE")) {
+            fprintf(stderr, "--split-ids requires --ids --spec --spec-fixed 1 --copy-min 0 and default wide reader with mapped experts\n");
+            return 2;
+        }
+    }
     if (sv.sparse_ids) {
 #ifdef M5_ROW2_RESIDENT
         fprintf(stderr, "--sparse-ids requires standard MXFP4\n"); return 2;
@@ -1403,6 +1418,7 @@ int main(int argc, char **argv) {
             }
             if (!j->prompt.empty() && j->max_tokens > 0) sv.serve(j);
         }
+        if (sv.e.split_refill) fprintf(stderr, "m5: split refill sites %d\n", sv.e.half_sites);
         sv.e.use_write(); return 0;
     }
     static Net net(sv.sh, sv.tok, sv.ctx); net.vocab = m5::nV;
