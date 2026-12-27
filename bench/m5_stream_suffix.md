@@ -3801,3 +3801,19 @@ Median per-position time vs dense improved 24.12..27.73% at 78 slots
 and 10.89..15.13% at 206 slots. Vs four channels 6.57..8.43% at 78.
 One warp per 768-byte slab with one uint8 write per row. Excludes packing,
 final repair, global eviction and other inference work. No E2E claim.
+
+## 2026-12-27 13:51 CET - shortbyte27 real offline integration
+8 GB expert cache, full guard, peak 15956 MiB. Fixed depth 1 only.
+MoE indices 2,4 selected from shortmap27. 1.5 GiB temporary mapped
+host sidecars populated by CUDA in both arms. Per-request validity and
+missing-group repair. 16 instrumented and 32 timed responses exact vs
+dense, all split counts and both layers' fills and repairs matched
+expected demand. Net W2 payload avoided 24.776 GB per 16 requests
+vs 752.92 GB baseline decode (logical bytes, no PCIe bus measurement).
+ABBA pooled 108.95 -> 110.34, TTFT 638.7 -> 634.3 ms, mean total
+2.2633 -> 2.2385 s. 15/16 decode and total wins. Server rate already
+includes 4.176 ms mean repair (logged before finalization). Rechecked
+using corrected offline report, which no longer adds repair twice.
+Session 11457 PID 26936 shortbyterepeat BAAB active. Verify indices
+6..9, commit, compare reversed. If promising, scale 2 to 4 layers
+(0,1,2,4) under same safeguards. No full pack or confirm.

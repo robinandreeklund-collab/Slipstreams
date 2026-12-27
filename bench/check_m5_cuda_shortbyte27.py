@@ -1,0 +1,65 @@
+"""Audit partial W2 fills against GPU demand and include final repairs in comparisons."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import time
+from check_m5_cuda_offline import capture, LAB
+
+EXE=LAB/"m5_shortbyte27.exe"
+
+def main(owner=None,reverse=False):
+    binary=hashlib.sha256(EXE.read_bytes()).hexdigest()
+    arms={0:[],1:[]}
+    order=((0,1),(0,0),(1,0),(1,1)) if reverse else ((0,2),(1,2),(0,0),(0,1),(1,1),(1,0))
+    for i,(panel,mode) in enumerate(order,start=6 if reverse else 0):
+        ref=json.loads(Path(f"bench/m5_stream_cuda_shortmap27_{panel}_8.json").read_bytes())
+        path=Path(f"bench/m5_stream_cuda_shortbyte27_{i}.json")
+        if path.exists() or not owner:
+            row=json.loads(path.read_bytes())
+        else:
+            row=capture(owner,4096,EXE,wide=True,select=True,early=True,trace=True,pressure="8",
+                blocks=64,split=True,grid=32,credit=116,rotate=0,byte_mode=mode,
+                scratch=True,natural=True,short=True,shortpass=2,seed=16,cross=bool(panel))
+            log=(LAB/"mtptraces"/row["log"]).read_text(errors="replace")
+            for j,r in enumerate(row["rows"]):
+                records=re.findall(rf"^repair27 {j} (\d+) (\d+) (\d+) (\d+) (\d+) ([\d.]+)$",log,re.M)
+                r["repair"]=[list(map(int,t[:-1])) for t in records]
+                r["repair_ms"]=float(records[0][-1]) if records else 0
+        if (row["binary"]!=binary or row["byte_mode"]!=mode or not 0<row["peak_mib"]<29000
+                or any(row[k]!=ref[k] for k in ("pressure","slots","threshold","sparse","wide",
+                    "early","profile","split","blocks","guard_mode","limit","grid","credit","rotate",
+                    "short","shortpass","input_sha256","scratch","saved_bytes","seed","cross"))):
+            raise ValueError(("configuration",row["log"]))
+        saved=0
+        for a,b in zip(row["rows"],ref["rows"],strict=True):
+            if (any(a[k]!=b[k] for k in ("task","length","logits","digest","generated","choices","eos",
+                    "short_bytes","misses","fetch_bytes")) or len(a["repair"])!=2*bool(mode)
+                    or (a["repair_ms"]>0)!=bool(mode)):
+                raise ValueError(("mismatch",a["task"],row["log"]))
+            if mode:
+                for li,t in zip((2,4),a["repair"],strict=True):
+                    x=b["duo27"][li]
+                    expected=x[:3]+([x[4],x[6]] if mode==2 else [0,0])
+                    if t!=expected:
+                        raise ValueError(("demand",t,expected,row["log"]))
+                    saved+=(2048*x[2]-x[4]-x[6])*768
+        if mode!=2:
+            arms[mode].extend(row["rows"])
+        print(i,mode,row["peak_mib"],saved/1e9,"GB net",sum(r["repair_ms"] for r in row["rows"]),flush=True)
+        if not path.exists():
+            with path.open("x") as f:
+                json.dump(row,f,indent=2,allow_nan=False)
+                f.write("\n")
+            time.sleep(6)
+    for mode,a in arms.items():
+        # Server prints rate at request finalization, after the repair. Count it once.
+        seconds=sum((r["generated"]-1)/r["rate"] for r in a)
+        ttft=sum(r["first_ms"] for r in a)/len(a)
+        repair=sum(r["repair_ms"] for r in a)/len(a)
+        print(mode,"pooled",sum(r["generated"]-1 for r in a)/seconds,"min",min(r["rate"] for r in a),
+              "mean TTFT",ttft,"repair ms",repair,"mean seconds",seconds/len(a)+ttft/1000)
+
+if __name__=="__main__":
+    main(sys.argv[1] if len(sys.argv)>1 else None)
