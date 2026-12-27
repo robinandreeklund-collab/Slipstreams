@@ -3854,3 +3854,12 @@ min 96.6 -> 98.5, 4 -> 7 of 12 above 100. Peak 15354 MiB. TTFT 764 ->
 1495.23 -> 1406.05 GB decode expert fetch. All 24 digests, logits, EOS
 and counts matched wideeos27. Same six fixtures twice. No HTTP claim.
 BAAB replication widerepeat16 session 61284 PID 30680 in flight. Collect, verify indices 4..7, commit. Next measure threshold 30 vs 50 or profile remaining slow prompts. Keep short gate off, confirm sealed.
+
+## 2026-12-27 12:35 CET - selective verification replication
+BAAB strict 16 GiB 102.11 -> 103.61 tok/s, 10/12 wins. Combined ABBA
+and BAAB 22/24 paired wins, pooled 100.71 -> 102.50, 12 -> 17/24 >100,
+min 96.6 -> 98.5. Mean offline reply 9.130 -> 8.984 s. Peak 15490 MiB.
+Same 6 prompts x4 per arm, 48 exact outputs. Decode fetch -5.96%,
+prefill 213.64 -> 213.78 GB per six. Time drift across blocks exceeds
+the gain, so compare paired runs only. No sustained >100 claim.
+widethirty16 session 81847 PID 19420 ABBA 30 vs 50 underway with deterministic replay checks. Next profile residual traffic for 2054/2499 or test 50 under residentfull. Keep confirm sealed.
