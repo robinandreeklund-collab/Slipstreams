@@ -3575,3 +3575,17 @@ and commit remaining JSON. New stricter widerotate16 mode requires idle
 <1900 and sampled <16384, widecombo16 unchanged at <2100. If blocked
 repeat rotations at 8.0 GB using full guard for stability vs margin.
 Plain Python only for metadata, torch comes from existing PS wrapper.
+
+## 2026-12-27 11:21 CET - 36/36 above 100 in full-device pressure test
+7.8 GB rotations complete, 35/36 above 100, pooled 103.25, min 99.5.
+8.0 GB 2378 slots, six prompts EN/DE/SV rotated, 256 output tokens
+each, 6 matched pairs of processes. Grid32 + credit116 vs 64 + 0:
+36/36 wins, pooled 101.60 -> 103.65, min 98.7 -> 100.6. Mean first
+token 751 ms. Wide payload 211.86 -> 211.76 GB, decode 460.53 ->
+443.38 GB per six. Output and prefill hashes matched at both capacities.
+Both arms sampled 16145 MiB peak. Offline full-device guard 29000,
+NOT a strict 16 GiB run, no 5080 or production claim.
+Session 67202 PID 51060 stream-widearena27-51060 active, test scratch
+overlay on combined 8 GB pilot. Collect and check widearena27, commit
+JSON. Next use existing compact guard below threshold, otherwise validate
+longer output lengths or real short prompts with matched GPU controls.

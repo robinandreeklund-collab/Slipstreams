@@ -1,4 +1,4 @@
-"""Rotate first requests and match every permutation to a control at 2320 slots."""
+"""Rotate first requests and match every permutation to a control at 2320 or 2378 slots."""
 import hashlib
 import json
 from pathlib import Path
@@ -7,10 +7,14 @@ import time
 from check_m5_cuda_offline import capture
 from check_m5_cuda_widecapacity27 import EXE
 
-def main(owner=None,compact=False):
+def main(owner=None,compact=False,larger=False):
     mode,limit,tag=("wide80x16",16384,"widerotate16") if compact else ("residentfull",29000,"widerotate27")
+    if larger:
+        if compact:
+            raise ValueError("8 GB sweep uses full-device guard")
+        tag="wide82rotate"
     runs={0:[],1:[]}
-    ref=json.loads(Path("bench/m5_stream_cuda_widecapacity27_1.json").read_bytes())
+    ref=json.loads(Path(f"bench/m5_stream_cuda_widecapacity27_{2 if larger else 1}.json").read_bytes())
     binary=hashlib.sha256(EXE.read_bytes()).hexdigest()
     outputs={r["length"]:r for r in ref["rows"]}
     for rotate in (4,5,0,1,2,3):
@@ -20,7 +24,7 @@ def main(owner=None,compact=False):
             grid,credit=(32,116) if arm else (64,0)
             path=Path(f"bench/m5_stream_cuda_{tag}_{rotate}_{arm}.json")
             row=json.loads(path.read_bytes()) if path.exists() or not owner else capture(
-                owner,4096,EXE,wide=True,select=True,early=True,trace=True,pressure="7.8",
+                owner,4096,EXE,wide=True,select=True,early=True,trace=True,pressure=ref["pressure"],
                 blocks=64,split=True,grid=grid,credit=credit,rotate=rotate,guard16=compact)
             if (row["credit"]!=credit or row["grid"]!=grid or row["rotate"]!=rotate
                     or row["binary"]!=binary or binary!=ref["binary"]
@@ -31,6 +35,12 @@ def main(owner=None,compact=False):
                     or any(row[k]!=ref[k] for k in ("pressure","slots","threshold","sparse","wide",
                             "early","profile","split","blocks"))):
                 raise ValueError(("configuration",row["log"]))
+            if larger:
+                prior=json.loads(Path(f"bench/m5_stream_cuda_widerotate27_{rotate}_{arm}.json").read_bytes())
+                if prior["input_sha256"]!=row["input_sha256"]:
+                    raise ValueError("cross-capacity inputs")
+                for previous in prior["rows"]:
+                    outputs.setdefault(previous["length"],previous)
             for r in row["rows"]:
                 expected=outputs.setdefault(r["length"],r)
                 if any(r[k]!=expected[k] for k in ("digest","logits","choices")):

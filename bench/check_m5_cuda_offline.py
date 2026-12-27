@@ -69,7 +69,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError("invalid split grid")
         env["M5_SPLIT_GRID27"]=str(grid)
     if credit is not None:
-        if credit not in (0,116) or scratch is not None:
+        if credit not in (0,116) or (scratch is not None and exe.name!="m5_widearena27.exe"):
             raise ValueError("invalid credit")
         env["M5_CREDIT27"]=str(credit)
     if scratch is not None:
@@ -132,7 +132,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
     if credit is not None and re.findall(r"widehit27 credit=(\d+)",s)!=[str(credit)]*len(prompts):
         raise ValueError(("credit mismatch",log))
     arena=re.findall(r"scratch27 rows=256 arena_bytes=\d+ overlay_saved=(\d+)",s)
-    reserve=re.findall(r"scratch27 slots=2262 ew_saved=(\d+)",s)
+    reserve=re.findall(rf"scratch27 slots={slots} ew_saved=(\d+)",s)
     if scratch is not None and (len(arena)!=int(scratch) or len(reserve)!=int(scratch)):
         raise ValueError(("scratch mismatch",log))
     return dict(rotate=rotate,credit=credit,scratch=scratch,saved_bytes=sum(map(int,arena+reserve)),idle_mib=guard_record["idle_mib"],grid=grid,guard_mode=guard_mode,limit=limit,split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,

@@ -22,9 +22,16 @@ def replace_once(source, old, new):
     return source.replace(old, new)
 
 
-def main():
+def main(combined=False):
     engine = (ROOT / "engine/m5.cu").read_text(encoding="utf-8")
     server = (ROOT / "engine/serve_m5.cu").read_text(encoding="utf-8")
+    if combined:
+        from m5_stream_widecapacity27 import generate
+        generate()
+        origin = LAB / "widecapacity27"
+        engine = (origin / "m5_splitgrid27.cu").read_text(encoding="utf-8")
+        server = replace_once((origin / "serve_m5.cu").read_text(encoding="utf-8"),
+                              '#include "m5_splitgrid27.cu"', '#include "m5.cu"')
     server = replace_once(server, '#include "m5.cu"', '#include "m5_scratch27.cu"')
     engine = replace_once(engine, "    bool split_refill = false;",
                           "    bool split_refill = false;\n    bool scratch27 = false;")
@@ -89,11 +96,12 @@ exit /b 0
 popd
 exit /b 1
 """
-    folder = LAB / "scratch27"
+    name = "widearena27" if combined else "scratch27"
+    folder = LAB / name
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "m5_scratch27.cu").write_text(engine, encoding="utf-8")
     (folder / "serve_m5.cu").write_text(server, encoding="utf-8")
-    (LAB / "build-scratch27.cmd").write_text(build, encoding="ascii")
+    (LAB / f"build-{name}.cmd").write_text(build.replace("scratch27",name), encoding="ascii")
 
 
 if __name__ == "__main__":
