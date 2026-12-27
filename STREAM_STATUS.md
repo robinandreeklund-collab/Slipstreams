@@ -3979,3 +3979,9 @@ using corrected offline report, which no longer adds repair twice.
 Session 11457 PID 26936 shortbyterepeat BAAB active. Verify indices
 6..9, commit, compare reversed. If promising, scale 2 to 4 layers
 (0,1,2,4) under same safeguards. No full pack or confirm.
+
+## 2026-12-27 13:56 CET - reverse order for two layers
+BAAB 110.34 -> 110.97 pooled, total 2.2325 -> 2.2302 s, 13/16 decode
+wins and 11/16 total. 32/32 exact. Combined with first run, 28/32
+decode and 26/32 total wins. Pooled gain modest, one panel slower on
+total time in this order. Peak 16070 MiB, full device guard.
