@@ -70,7 +70,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         env["M5_SCRATCH27"]=str(int(scratch))
     slots=5974
     if pressure:
-        slots={"12":3567,"10":2987,"9":2668,"8.2":2436,"7.6":2262}[pressure]
+        slots={"12":3567,"10":2987,"9":2668,"8.2":2436,"7.6":2262,"7.8":2320,"8":2378}[pressure]
         cmd[cmd.index("--expert-cache-gb")+1]=pressure
         env.update(M5_COMPACT_SCRATCH="1",M5_SINGLE_BUFFER="1",M5_PREFILL_FIT_AUTO="1")
     if trace:

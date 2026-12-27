@@ -17,9 +17,13 @@ def replace_once(source, old, new):
     return source.replace(old, new)
 
 
-def main():
+def main(combined=False):
     engine = (ROOT / "engine/m5.cu").read_text(encoding="utf-8")
     server = (ROOT / "engine/serve_m5.cu").read_text(encoding="utf-8")
+    if combined:
+        import m5_stream_widehit27 as hit
+        engine = hit.hit.src
+        server = replace_once(hit.s, '#include "m5_widehit27.cu"', '#include "m5.cu"')
     server = replace_once(server, '#include "m5.cu"', '#include "m5_splitgrid27.cu"')
     member = "    bool time_forks ="
     engine = replace_once(engine, member, "    int split_grid27 = fork_fetch_blocks;\n" + member)
@@ -39,7 +43,8 @@ def main():
         sv.e.split_grid27 = atoi(grid27);
         fprintf(stderr, "split-grid27=%d base=%d\n", sv.e.split_grid27, sv.e.fork_fetch_blocks);
 #ifdef M5_ROW2_RESIDENT''')
-    folder = LAB / "splitgrid27"
+    name = "widecombo27" if combined else "splitgrid27"
+    folder = LAB / name
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "m5_splitgrid27.cu").write_text(engine, encoding="utf-8")
     (folder / "serve_m5.cu").write_text(server, encoding="utf-8")
@@ -56,7 +61,7 @@ exit /b 0
 popd
 exit /b 1
 """
-    (LAB / "build-splitgrid27.cmd").write_text(build, encoding="ascii")
+    (LAB / f"build-{name}.cmd").write_text(build.replace("splitgrid27",name), encoding="ascii")
 
 
 if __name__ == "__main__":

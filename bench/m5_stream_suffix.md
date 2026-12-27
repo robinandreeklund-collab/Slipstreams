@@ -3547,3 +3547,17 @@ started at idle 2196. Collect and check scratch27, commit JSON. Then
 combine grid32 and credit116 at 2262 slots vs matched baseline,
 prioritize balanced16 guard when idle <2100. Consider 80 slots/layer
 with scratch savings. No broad quality claim or held-out use.
+
+## 2026-12-27 10:58 CET - combined credit + grid
+Scratch27 matched all outputs and transfers, 93.56 MiB less allocated
+but sampled peak noisy, no demonstrated speedup. Keep isolated.
+Widecombo27 ABBA BAAB full device, 2262 slots, 64/0 vs 32/116.
+16/16 faster, 99.30 -> 101.76 pooled, 12/16 >100, 99.4 minimum on
+first request. Mean TTFT 770 -> 770 ms. Matched outputs and prefill
+hashes, transfer bytes match previous controls per arm. Candidate
+peak 15697 MiB. No guarded 16 GiB claim. No service changes.
+Capacity sweep session 52260 PID 5700 stream-widecapacity27-5700
+started idle 2199. Collect and verify check_m5_cuda_widecapacity27.py,
+commit JSON. Prefer -Mode widecombo16 when idle below 2100.
+Robin asked about HKV, reviewed separately. Long context research
+remains secondary to Mistral 16 GiB. Keep confirm sealed.
