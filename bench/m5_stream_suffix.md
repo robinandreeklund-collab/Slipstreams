@@ -3740,3 +3740,12 @@ Full cache won 9/16, 158.06 -> 158.39, min 150.3 -> 150.6. TTFT 512 ->
 wide read 189.26 -> 189.58 GB. Prompt tokens per TTFT second 2427 ->
 2422. Keep gate off at full. Exactness here is against MTP control,
 not semantic validation. No changes to defaults.
+
+## 2026-12-27 13:16 CET - interleaved multilingual control
+Strict 16 GiB 2262 slots. Within-process ABBA repeated twice, reversed
+in paired processes, two rotations. Threshold 50 wins 15/16, pooled
+101.95 -> 104.72 (+2.72%), min 95.9 -> 100.0. Strictly >100 in 15/16.
+TTFT 691 -> 692 ms, mean total 10.327 -> 10.073 s. Peak 15503 MiB.
+2323.04 -> 2184.70 GB decode per eight. All 32 outputs and logits
+matched the per-policy controls. Smaller than launch-level gain. Use
+this estimate for this panel. Does not isolate clocks from all drift.
