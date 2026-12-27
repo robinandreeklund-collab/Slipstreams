@@ -4049,3 +4049,20 @@ passed with 163.285 GB avoided after repair vs 1436.84 logical GB.
 Collect and verify py -3.13 -B bench/check_m5_cuda_wideeight27.py.
 If 75, check Windows commit and GPU idle before resuming guarded mode
 wideeight27. Then wideeightrepeat for BAAB. No full pack or confirm.
+
+## 2026-12-27 14:39 CET - eight-layer first crossover
+wideeight27 audited both rotations. Net W2 reduction 163.285/163.242 GB
+per six vs 1436.84/1436.71 GB dense logical traffic (~11.36%). ABBA
+101.50 -> 106.47 pooled, min 98.7 -> 103.1. All 12 paired decode and
+total wins. Mean TTFT 763 -> 761 ms, total 9.068 -> 8.679 s including
+15.65 ms mean repair. 12 audited and 24 timed outputs exact. Peak
+16082 MiB on full guard with 8 GB cache. 6 GiB host sidecars, setup
+excluded. Not strict 16 or real HTTP. BAAB session 76869 PID 56444
+wideeightrepeat underway. Collect, verify, commit indices 6..9.
+Pending uncommitted mixed-width pilot: generated m5_stream_gateeight27.py
+and drivers gateeight16 / gateeight27. Adds scalar W2 support alongside
+two-row path, selects threshold 50 and checks scalar + pair counts.
+After measurement finishes, compile both via vc-grid27.cmd replacing
+splitgrid27 with gatemap27 and gateeight27 separately, then guarded
+gateeight16 if idle <2100, otherwise gateeight27. Verify all 28 layers
+on diagnostic plus actual selected fills before accepting. Keep confirm.
