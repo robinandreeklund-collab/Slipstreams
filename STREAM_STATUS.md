@@ -4016,3 +4016,20 @@ in wrapper). After GPU idle, py -3.13 -B bench/build_m5_stream_w2word27.py
 then & .stream-lab/build-w2word27.cmd, guarded modes w2word27 then
 w2word27wide if eligible. Compare us_per_position indices 2 vs 3 on
 78/84/206, verify identical bits and per-step group counts. No confirm.
+
+## 2026-12-27 14:21 CET - long four-layer result and bitmap replay
+widefour27 resumed after a second guard 75 when free memory recovered.
+Both 6-prompt orders, 12 dense demand profiles, 12 fill audits and 24
+timed responses exact. Net payload avoided 91.98 / 91.95 GB vs 1436.84 /
+1436.71 GB logical decode requests (~6.4%). ABBA pooled 98.60 -> 100.47
+tok/s, min 93.5 -> 94.2, 11/12 faster decode and total. Mean TTFT 782 ->
+779 ms, total 9.332 -> 9.170 s including 8.80 ms repair. Peak 16071 MiB
+full guard with 8 GB cache. Not a strict 16 result. Setup time excluded.
+w2word27 and wide replay exact output bits and per-step group counts.
+Grouped bitmap scheduling vs one warp per pair increased median time
+in 10 of 12 comparisons, including all 4 at 78 slots. Reject change.
+Session 95298 PID 66292 widefourrepeat BAAB active. Verify indices
+6..9, commit, compare combined. If exit 75 resume only after memory
+recovers. Next consider 8 layers (0,1,2,3,4,5,8,27) if ample commit
+or strict compact demand profile when idle below 2100. Keep all guards,
+no P=1 while partial weights are live. No full pack or confirm.
