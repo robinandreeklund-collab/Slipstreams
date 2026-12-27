@@ -3667,3 +3667,17 @@ output hashes against uninstrumented. ZH dispatch first four rounds
 Next widerotate16 when idle below 1900. Otherwise prioritize reducing
 verification misses across entire decode, not just first rounds.
 No active session. Keep gates, no live services or confirm.
+
+## 2026-12-27 12:21 CET - short response confidence gating
+shortgate27 natural EOS, fixed depth 1, same executable. Narrow the
+verifier to the anchor after a low confidence draft. At 8 GB cache
+full-device guard, thresholds 0/.30/.50 pooled 110.53/111.80/112.56,
+decode 752.92/739.47/722.41 GB over 16 questions. Logits and answers
+matched. Minimum 85.0/86.1/87.4. No default change. Verify repeatability.
+Session 18968 PID 2200 stream-shortgate16-2200, ABBA then BAAB
+at balanced16 7.6 GB. First panel complete, second underway. Collect
+and verify py -3.13 -B bench/check_m5_cuda_shortgate16.py. Compare
+per-task total time, gate is not beneficial on all prompts.
+If idle <1900 prefer widerotate16. Otherwise target 16 GiB wide reader
+with same selective verification and scratch overlay at 2262 slots
+under existing gate, or profile further if unavailable. No confirm.
