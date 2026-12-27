@@ -3910,3 +3910,4 @@ TTFT 691 -> 692 ms, mean total 10.327 -> 10.073 s. Peak 15503 MiB.
 2323.04 -> 2184.70 GB decode per eight. All 32 outputs and logits
 matched the per-policy controls. Smaller than launch-level gain. Use
 this estimate for this panel. Does not isolate clocks from all drift.
+13:18 CET shortghost16 session 78451 PID 39128 running. Per-expert GPU timestamps during decode only. A reload within 464 layer visits gets credit 116. First 2/8 launches exact, 381.10 -> 379.45 GB only. Collect remaining and verify before any claim. Next profile split refill vs verifier arithmetic on short prompts. No confirm.
