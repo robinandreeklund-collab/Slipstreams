@@ -3912,3 +3912,13 @@ Combined 24/24 decode and total wins across six repeated fixtures,
 Mean total 8.938 -> 8.633 s, prompt tokens per TTFT second 2982 ->
 2981. Fixed depth 1 only. Peak 16082 MiB with full guard and 8 GB
 expert cache. All output hashes exact, no strict 16 claim.
+## 2026-12-27 15:08 CET - selective MTP reverse and strict audits
+BAAB 28228 exit 0. With similar peaks (15988..15998 MiB), pooled decode
+106.45 -> 110.81, mean total 8.674 -> 8.366 s. Combined ABBA/BAAB 103.93
+-> 108.72, 23/24 decode and total wins, 24/24 optimized >100, 103.6 min.
+Includes anomalous ABBA dense peak 19246. Six offline fixtures repeated,
+not 24 distinct prompts. Full guard 8 GB cache. No HTTP claim.
+Strict 16384 MiB guard 2262 slots: two demand profiles and both audits
+verified. Avoided 159.662 and 159.574 GB including repairs, first vs
+1406.264 GB logical decode requests. Payload accounting, not PCIe counters.
+Peaks <=15479 MiB. No timing inference from instrumented runs.

@@ -10,13 +10,14 @@ def elapsed(row):
 
 
 def report(series):
-    gated = series != "wideeight27"
+    desktop = series == "fulleight27"
+    gated = series.startswith("gate")
     compact = series == "gateeight16"
-    profile(None, gated=gated, compact=compact)
+    profile(None, gated=gated, compact=compact, desktop=desktop)
     paired = []
     for reverse in (False, True):
         arms = compare(None, reverse=reverse, four=True, wide=True,
-                       eight=True, gated=gated, compact=compact)
+                       eight=True, gated=gated, compact=compact, desktop=desktop)
         paired.extend(zip(arms[0], arms[1], strict=True))
     if len(paired) != 24 or any(
         any(a[k] != b[k] for k in ("digest", "generated", "length", "logits", "eos"))
@@ -42,5 +43,5 @@ def report(series):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("series", choices=("wideeight27","gateeight27","gateeight16"))
+    parser.add_argument("series", choices=("fulleight27","wideeight27","gateeight27","gateeight16"))
     report(parser.parse_args().series)

@@ -8,7 +8,7 @@ import time
 from check_m5_cuda_offline import capture, LAB
 
 
-def main(owner=None,reverse=False,four=False,wide=False,eight=False,gated=False,compact=False):
+def main(owner=None,reverse=False,four=False,wide=False,eight=False,gated=False,compact=False,desktop=False):
     layers=(0,1,2,4) if four else (2,4)
     tag="shortfour27" if four else "shortbyte27"
     if wide:
@@ -26,12 +26,18 @@ def main(owner=None,reverse=False,four=False,wide=False,eight=False,gated=False,
         tag="gateeight16" if compact else "gateeight27"
     if compact and not gated:
         raise ValueError("invalid compact configuration")
+    if desktop:
+        if gated or compact or not eight:
+            raise ValueError("invalid desktop pilot")
+        tag="fulleight27"
     exe=LAB/"m5_gateeight27.exe" if gated else LAB/f"m5_{tag}.exe"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     arms={0:[],1:[]}
     order=((0,1),(0,0),(1,0),(1,1)) if reverse else ((0,2),(1,2),(0,0),(0,1),(1,1),(1,0))
     for i,(panel,mode) in enumerate(order,start=6 if reverse else 0):
         reference=f"widemap27_{panel}" if wide else f"shortmap27_{panel}_8"
+        if desktop:
+            reference=f"fullmap27_{panel}"
         if gated:
             reference=f"gatemap{16 if compact else 27}_{panel}"
         ref=json.loads(Path(f"bench/m5_stream_cuda_{reference}.json").read_bytes())
@@ -39,7 +45,7 @@ def main(owner=None,reverse=False,four=False,wide=False,eight=False,gated=False,
         if path.exists() or not owner:
             row=json.loads(path.read_bytes())
         else:
-            row=capture(owner,4096,exe,wide=True,select=True,early=True,trace=True,pressure="7.6" if compact else "8",guard16=compact,gate=50 if gated else None,
+            row=capture(owner,4096,exe,wide=True,select=True,early=True,trace=True,pressure="20" if desktop else "7.6" if compact else "8",guard16=compact,gate=50 if gated else None,
                 blocks=64,split=True,grid=32,credit=116,rotate=5 if wide and not panel else 0,byte_mode=mode,
                 scratch=True,natural=True,short=not wide,shortpass=None if wide else 2,seed=None if wide else 16,cross=bool(panel) and not wide)
             log=(LAB/"mtptraces"/row["log"]).read_text(errors="replace")

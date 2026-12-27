@@ -4095,3 +4095,20 @@ After exit run py -3.13 -B bench/report_m5_eight27.py gateeight27.
 Report script reproduces 103.07 vs 107.07 fixed-depth controls. If idle
 below 2100 and memory OK run gateeight16 then gateeight16repeat. Otherwise
 prepare 20 GB pilot. No overlap, keep all existing guards.
+## 2026-12-27 15:08 CET - selective MTP reverse and strict audits
+BAAB 28228 exit 0. With similar peaks (15988..15998 MiB), pooled decode
+106.45 -> 110.81, mean total 8.674 -> 8.366 s. Combined ABBA/BAAB 103.93
+-> 108.72, 23/24 decode and total wins, 24/24 optimized >100, 103.6 min.
+Includes anomalous ABBA dense peak 19246. Six offline fixtures repeated,
+not 24 distinct prompts. Full guard 8 GB cache. No HTTP claim.
+Strict 16384 MiB guard 2262 slots: two demand profiles and both audits
+verified. Avoided 159.662 and 159.574 GB including repairs, first vs
+1406.264 GB logical decode requests. Payload accounting, not PCIe counters.
+Peaks <=15479 MiB. No timing inference from instrumented runs.
+Session 24788 PID 51740 gateeight16 still active on ABBA 2..5, check
+before resuming. Next gateeight16repeat if idle <2100 MiB and RAM OK.
+Use py -3.13 -B bench/report_m5_eight27.py gateeight16 after both.
+New fixed-depth fullmap27/fulleight27 compiled successfully during demand
+profiles only, before timing. If strict blocked or complete, run guarded
+fulleight27 then fulleightrepeat for 20 GB cache (5974 slots). New GPU
+paths untested. Do not rebuild existing reference binaries.

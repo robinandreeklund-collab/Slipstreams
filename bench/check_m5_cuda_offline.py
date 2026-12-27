@@ -31,7 +31,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         prompts=prompts[rotate:]+prompts[:rotate]
         fixture=LAB/f"wide-six-{rotate}.txt"
     if natural:
-        if rotate is None or exe.name not in ("m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe","m5_shortrounds27.exe","m5_widemap27.exe","m5_widefour27.exe","m5_wideeight27.exe","m5_shortfour27.exe","m5_shortbyte27.exe","m5_shortmap27.exe","m5_shortstamp27.exe","m5_shortload27.exe","m5_shortgrid27.exe","m5_shortghost27.exe","m5_shortgate27.exe","m5_gatemap27.exe","m5_gateeight27.exe","m5_widegate27.exe","m5_widefull27.exe","m5_widebins27.exe","m5_widepair27.exe"):
+        if rotate is None or exe.name not in ("m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe","m5_shortrounds27.exe","m5_widemap27.exe","m5_widefour27.exe","m5_wideeight27.exe","m5_fullmap27.exe","m5_fulleight27.exe","m5_shortfour27.exe","m5_shortbyte27.exe","m5_shortmap27.exe","m5_shortstamp27.exe","m5_shortload27.exe","m5_shortgrid27.exe","m5_shortghost27.exe","m5_shortgate27.exe","m5_gatemap27.exe","m5_gateeight27.exe","m5_widegate27.exe","m5_widefull27.exe","m5_widebins27.exe","m5_widepair27.exe"):
             raise ValueError("natural EOS requires dedicated offline binary and panel")
         fixture=LAB/f"wide-eos-{rotate}.txt"
     if extended:
@@ -112,7 +112,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError("invalid split grid")
         env["M5_SPLIT_GRID27"]=str(grid)
     if credit is not None:
-        if credit not in (0,116) or (scratch is not None and exe.name not in ("m5_widearena27.exe","m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe","m5_shortrounds27.exe","m5_widemap27.exe","m5_widefour27.exe","m5_wideeight27.exe","m5_shortfour27.exe","m5_shortbyte27.exe","m5_shortmap27.exe","m5_shortstamp27.exe","m5_shortload27.exe","m5_shortgrid27.exe","m5_shortghost27.exe","m5_shortgate27.exe","m5_gatemap27.exe","m5_gateeight27.exe","m5_widegate27.exe","m5_widefull27.exe","m5_widebins27.exe","m5_widepair27.exe")):
+        if credit not in (0,116) or (scratch is not None and exe.name not in ("m5_widearena27.exe","m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe","m5_shortrounds27.exe","m5_widemap27.exe","m5_widefour27.exe","m5_wideeight27.exe","m5_fullmap27.exe","m5_fulleight27.exe","m5_shortfour27.exe","m5_shortbyte27.exe","m5_shortmap27.exe","m5_shortstamp27.exe","m5_shortload27.exe","m5_shortgrid27.exe","m5_shortghost27.exe","m5_shortgate27.exe","m5_gatemap27.exe","m5_gateeight27.exe","m5_widegate27.exe","m5_widefull27.exe","m5_widebins27.exe","m5_widepair27.exe")):
             raise ValueError("invalid credit")
         env["M5_CREDIT27"]=str(credit)
     if scratch is not None:
@@ -134,9 +134,11 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         if seed not in (0,4,8,16,32) or shortpass not in (1,2) or exe.name not in ("m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe","m5_shortrounds27.exe","m5_shortfour27.exe","m5_shortbyte27.exe","m5_shortmap27.exe","m5_shortstamp27.exe","m5_shortload27.exe","m5_shortgrid27.exe","m5_shortghost27.exe","m5_shortgate27.exe"):
             raise ValueError("invalid prompt seed")
         env["M5_SHORT_SEED27"]=str(seed)
+    if exe.name in ("m5_fullmap27.exe","m5_fulleight27.exe") and (pressure!="20" or guard16 or gate is not None or not natural or short):
+        raise ValueError("invalid desktop cache")
     if byte_mode is not None:
         short_byte=short and seed==16 and exe.name in ("m5_shortbyte27.exe","m5_shortfour27.exe")
-        wide_byte=not short and natural and gate is None and exe.name in ("m5_widefour27.exe","m5_wideeight27.exe")
+        wide_byte=not short and natural and gate is None and exe.name in ("m5_widefour27.exe","m5_wideeight27.exe","m5_fulleight27.exe")
         gated_byte=exe.name=="m5_gateeight27.exe" and not short and natural and gate==50
         if byte_mode not in (0,1,2) or grid!=32 or not (short_byte or wide_byte or gated_byte):
             raise ValueError("unexpected W2 mode")

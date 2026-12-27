@@ -8,15 +8,24 @@ import time
 from check_m5_cuda_offline import capture, LAB
 from check_m5_cuda_shortbyte27 import main as compare
 
-def profile(owner,gated=False,compact=False):
+def profile(owner,gated=False,compact=False,desktop=False):
     exe=LAB/"m5_widemap27.exe"
     tag="widemap27"
     if gated:
         exe=LAB/"m5_gatemap27.exe"
         tag="gatemap16" if compact else "gatemap27"
+    if desktop:
+        if gated or compact:
+            raise ValueError("desktop pilot is fixed-depth")
+        exe=LAB/"m5_fullmap27.exe"
+        tag="fullmap27"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     for panel,rotate in enumerate((5,0)):
         ref=json.loads(Path(f"bench/m5_stream_cuda_wideeos27_{panel+1}.json").read_bytes())
+        if desktop:
+            ref=json.loads(Path(f"bench/m5_stream_cuda_widefull27_{panel*3}.json").read_bytes())
+            if ref["gate"]!=0 or ref["slots"]!=5974:
+                raise ValueError("desktop reference")
         if gated:
             control=json.loads(Path(f"bench/m5_stream_cuda_widegate16_{panel+1}.json").read_bytes())
             if compact:
@@ -25,7 +34,7 @@ def profile(owner,gated=False,compact=False):
         if path.exists() or not owner:
             row=json.loads(path.read_bytes())
         else:
-            row=capture(owner,4096,exe,wide=True,select=True,early=True,trace=True,pressure="7.6" if compact else "8",guard16=compact,gate=50 if gated else None,
+            row=capture(owner,4096,exe,wide=True,select=True,early=True,trace=True,pressure="20" if desktop else "7.6" if compact else "8",guard16=compact,gate=50 if gated else None,
                 blocks=64,split=True,grid=32,credit=116,rotate=rotate,scratch=True,natural=True)
             log=(LAB/"mtptraces"/row["log"]).read_text(errors="replace")
             for j,r in enumerate(row["rows"]):
