@@ -3940,3 +3940,17 @@ ABCCBA, two multilingual short panels, full guard 8 GB cache. All
 No active session. If idle <2100 replicate 24 vs 32 under balanced16,
 otherwise use full guard to profile split transfer payload, e.g. test
 unrolled aligned vector copies with unchanged bytes. Confirm sealed.
+
+## 2026-12-27 13:42 CET - split-copy rejection and W2 group demand
+Shortload27 matched all 48 outputs, choices and bytes. Fixed 24 blocks,
+baseline vs tile 4/17: pooled 109.15/109.10/106.96. Reject unrolling.
+Shortmap27 measured W2 demand using actual two-row hidden activations on
+28 layers, 16 short dev prompts, two budgets. Matched split stamp miss
+totals and all 32 answers exactly. Dense execution. Modeled potential
+payload reduction after missing group repair, excluding indexing and
+layout costs: 8 GB cache 15.58/16.45% for groups of four channels vs
+23.70/24.45% for two. 20 GB 6.51/6.29% vs 10.09/9.44%. Not measured
+traffic savings or speed. Next adapt w2sum weighted projection replay
+to two-channel uint8 scatter with validity bitmap vs four-channel and
+dense using existing GPU calibration and exact output checks. No active
+session, confirm sealed. No full model conversion.
