@@ -20,7 +20,7 @@ def parser(exe):
         if p.returncode!=2 or b"--amix-from" not in p.stderr:
             raise ValueError((args,p.returncode,p.stderr[:150]))
 
-def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None,credit=None,scratch=None,rotate=None,natural=False,extended=False):
+def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None,credit=None,scratch=None,rotate=None,natural=False,extended=False,short=False,wide96=False,shortpass=None):
     from check_m5_cuda_mtptrace import guarded_cli,BASE
     fixture=LAB/"offline-amix.txt"
     prompts=EDGE+PANEL
@@ -31,7 +31,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         prompts=prompts[rotate:]+prompts[:rotate]
         fixture=LAB/f"wide-six-{rotate}.txt"
     if natural:
-        if rotate is None or exe.name!="m5_wideeos27.exe":
+        if rotate is None or exe.name not in ("m5_wideeos27.exe","m5_shortpass27.exe"):
             raise ValueError("natural EOS requires dedicated offline binary and panel")
         fixture=LAB/f"wide-eos-{rotate}.txt"
     if extended:
@@ -39,10 +39,23 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError("extended requires EOS")
         fixture=LAB/f"wide-end-{rotate}.txt"
     cap=1536 if extended else 1024 if natural else 256
+    if short:
+        from check_m5_cuda_mtptrace import KEYS
+        if not natural or extended or not wide or profile or rotate not in (0,4):
+            raise ValueError("unexpected short chat configuration")
+        prompts=[]
+        for key in KEYS[rotate:]+KEYS[:rotate]:
+            item=json.loads(Path(f"bench/m5_stream_cuda_evaltrace_{key}.json").read_bytes())
+            if not 0<item["prompt_length"]<384:
+                raise ValueError("not a short prompt")
+            prompts.append(dict(length=item["prompt_length"],input_sha256=item["input_sha256"],task=key))
+        fixture=LAB/f"short-chat-{rotate}.txt"
+        cap=512
     lines=[]
     for item in prompts:
         n=item["length"]
-        ids=list(map(int,(LAB/f"sparseprobe-{n}.txt").read_text().split(",")))
+        source=LAB/item["task"]/"ids.txt" if short else LAB/f"sparseprobe-{n}.txt"
+        ids=list(map(int,source.read_text().split(",")))
         if hashlib.sha256(struct.pack(f"<{n}q",*ids)).hexdigest()!=item["input_sha256"]:
             raise ValueError("input drift")
         lines.append(f"{cap} "+" ".join(map(str,ids)))
@@ -78,7 +91,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError("invalid split grid")
         env["M5_SPLIT_GRID27"]=str(grid)
     if credit is not None:
-        if credit not in (0,116) or (scratch is not None and exe.name not in ("m5_widearena27.exe","m5_wideeos27.exe")):
+        if credit not in (0,116) or (scratch is not None and exe.name not in ("m5_widearena27.exe","m5_wideeos27.exe","m5_shortpass27.exe")):
             raise ValueError("invalid credit")
         env["M5_CREDIT27"]=str(credit)
     if scratch is not None:
@@ -92,6 +105,16 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         env["M5_TRACE_TRANSFERS"]="1"
     if profile:
         env["M5_PROFILE"]="1"
+    if shortpass is not None:
+        if not short or wide96 or shortpass not in (0,1,2):
+            raise ValueError("shortpass configuration")
+        env["M5_SHORT_PASS27"]=str(shortpass)
+    if wide96:
+        if not short or not wide:
+            raise ValueError("wide96 requires short chat")
+        cmd.extend(["--long-read","96"])
+    elif short:
+        env["M5_PROFILE"]="short"
     samples=[]
     if guard16 and pressure not in ("7.6","7.8"):
         raise ValueError("unexpected compact budget")
@@ -118,29 +141,34 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError((log,i,n,count,misses,host))
         rows.append(dict(length=int(n),first_ms=float(first),rate=float(rate),choices=choices,misses=misses,
                          fetch_bytes=total,digest=hashlib.sha256(token.encode()).hexdigest()))
+        if short:
+            rows[-1]["task"]=item["task"]
+        if short and not wide96:
+            read_bytes,=re.findall(prefix+r"short-read limit=256 fetch_bytes=(\d+)",s)
+            rows[-1].update(task=item["task"],short_bytes=int(read_bytes))
         if natural:
             rows[-1].update(prefix1024=hashlib.sha256(" ".join(ids[:1024]).encode()).hexdigest(),generated=len(ids),eos=ends,
                 prefix256=hashlib.sha256(" ".join(ids[:256]).encode()).hexdigest())
         if wide:
             checksum,=re.findall(prefix+r"prefill-logits: ([a-f0-9]{16})",s)
             rows[-1]["logits"]=checksum
-    if wide and ("prompts of 384 tokens or more are read in wide pieces" not in s or
+    if wide and (f"prompts of {96 if wide96 else 384} tokens or more are read in wide pieces" not in s or
                  f"{slots} of the 14848 experts" not in s):
         raise ValueError(("wide reader not available",log))
     detail=[line for line in s.splitlines() if "profile-read " in line or "profile-piece " in line or "profile-route " in line]
     if wide and profile and [int(n) for n in re.findall(r"profile-read tokens=(\d+)",s)] != [r["length"] for r in rows]:
         raise ValueError(("wide path fallback",log))
     transfers=[int(x) for x in re.findall(r"selective-fetch: \d+ positions, \d+ experts, (\d+) bytes",s.split("[serve] ready in")[-1])]
-    if len(transfers)!=(len(prompts) if select else 0):
+    if len(transfers)!=(len(prompts) if select and (not short or wide96) else 0):
         raise ValueError(("unexpected selective fetch",log,transfers))
     if trace:
         events=[tuple(map(int,m)) for m in re.findall(
             r"wide-transfer rows=(\d+) selective=(\d+) early=(\d+) bytes=(\d+)",s.split("[serve] ready in")[-1])]
-        for (n,sel,route,moved),r in zip(events,rows,strict=True):
+        for (n,sel,route,moved),r in zip(events,[] if short and not wide96 else rows,strict=True):
             if (n!=r["length"]//8*8 or sel!=select or route!=(select and early) or moved<=0):
                 raise ValueError(("wide event mismatch",log,events))
             r["wide_bytes"]=moved
-        if select and transfers!=[r["wide_bytes"] for r in rows]:
+        if select and (not short or wide96) and transfers!=[r["wide_bytes"] for r in rows]:
             raise ValueError("selective bytes mismatch")
     sites=re.findall(r"split refill sites (\d+)",s)
     if split and (len(sites)!=1 or int(sites[0])<=0):
@@ -153,7 +181,11 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
     reserve=re.findall(rf"scratch27 slots={slots} ew_saved=(\d+)",s)
     if scratch is not None and (len(arena)!=int(scratch) or len(reserve)!=int(scratch)):
         raise ValueError(("scratch mismatch",log))
-    return dict(rotate=rotate,credit=credit,scratch=scratch,saved_bytes=sum(map(int,arena+reserve)),idle_mib=guard_record["idle_mib"],grid=grid,guard_mode=guard_mode,limit=limit,split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
+    if shortpass is not None:
+        forks,=re.findall(r"shortpass27 forks=(\d+)",s)
+        if f"shortpass27 mode={shortpass}" not in s or (int(forks)>0)!=(shortpass==2):
+            raise ValueError(("shortpass dispatch",log))
+    return dict(shortpass=shortpass,wide96=wide96,short=short,rotate=rotate,credit=credit,scratch=scratch,saved_bytes=sum(map(int,arena+reserve)),idle_mib=guard_record["idle_mib"],grid=grid,guard_mode=guard_mode,limit=limit,split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest(),input_sha256=hashlib.sha256(data).hexdigest())
 
 def main(owner=None):

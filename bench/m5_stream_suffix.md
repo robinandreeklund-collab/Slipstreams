@@ -3604,3 +3604,17 @@ Session 40001 PID 13064 stream-wideend27-13064 active, cap 1536 with
 prefix1024 validation. Collect then check_m5_cuda_wideend27.py, commit
 JSON. Prefer guarded mode when eligible. Next broaden to short chat
 prompts with natural EOS, distinguish prefill below wide threshold.
+
+## 2026-12-27 11:40 CET - short natural multilingual panel exposes tail
+1536 cap wideend27 passed all output and 1024-prefix checks. 8/12 EOS,
+12/12 wins, 104.31 pooled, 100.2 min, 16065 MiB peak. Shortchat27
+8 development prompts 114..158 tokens, EN SV DE FR ES ZH JA AR in two
+orders, EOS in all 16. Matched outputs and prefill hashes. 15/16 wins,
+107.63 -> 109.40 pooled but 10/16 above 100. SV/ZH/AR 35/22/27 tokens
+at ~92/82/86. Mean first token 815 ms, more than long reader. Decode
+381.44 -> 369.48 GB per panel, short prefill 228 GB. Full guard only.
+shortwide27 lowered reader threshold to 96. REJECT 8/8 prefill hash
+mismatch and 6/8 different outputs. Do not change reader threshold.
+Shortpass27 compiled, session 8240 PID 22596 stream-shortpass27-22596
+active. Verify one-pass, side fork, reject any drift before promoting.
+Collect and commit JSON. Keep strict guards and reserve confirm.
