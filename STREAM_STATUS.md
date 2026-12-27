@@ -3845,3 +3845,12 @@ cut decode transfers 786.25 -> 754.92 GB per panel pair. Pooled decode
 TTFT 614 -> 624 ms. Approximate mean time through final token 2.225 ->
 2.230 s (offline, rounded rates). Faster on 9/16 task means but regressed
 up to 92 ms. No consistent end-to-end benefit. Peak 15487 MiB.
+
+## 2026-12-27 12:30 CET - widegate16 ABBA
+Strict balanced16 2262 slots on 5090, offline long prompts, EOS or 1024.
+Gate 0 -> 50 improved 12/12 paired decodes, pooled 99.35 -> 101.41,
+min 96.6 -> 98.5, 4 -> 7 of 12 above 100. Peak 15354 MiB. TTFT 764 ->
+760 ms, approximate mean reply time 9.249 -> 9.073 s. Per six prompts
+1495.23 -> 1406.05 GB decode expert fetch. All 24 digests, logits, EOS
+and counts matched wideeos27. Same six fixtures twice. No HTTP claim.
+BAAB replication widerepeat16 session 61284 PID 30680 in flight. Collect, verify indices 4..7, commit. Next measure threshold 30 vs 50 or profile remaining slow prompts. Keep short gate off, confirm sealed.

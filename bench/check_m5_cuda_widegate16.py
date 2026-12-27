@@ -1,0 +1,48 @@
+"""Compare complete replies under natural EOS, counting generated IDs including EOS."""
+import hashlib
+import json
+from pathlib import Path
+import sys
+import time
+from check_m5_cuda_offline import capture
+
+EXE=Path(".stream-lab/m5_widegate27.exe")
+
+def main(owner=None,reverse=False):
+    binary=hashlib.sha256(EXE.read_bytes()).hexdigest()
+    arms={0:[],50:[]}
+    order=((5,50),(5,0),(0,0),(0,50)) if reverse else ((5,0),(5,50),(0,50),(0,0))
+    for i,(rotate,arm) in enumerate(order,start=4 if reverse else 0):
+        ref=json.loads(Path(f"bench/m5_stream_cuda_wideeos27_{1 if rotate else 2}.json").read_bytes())
+        path=Path(f"bench/m5_stream_cuda_widegate16_{i}.json")
+        row=json.loads(path.read_bytes()) if path.exists() or not owner else capture(
+            owner,4096,EXE,wide=True,select=True,early=True,trace=True,pressure="7.6",
+            blocks=64,split=True,grid=32,credit=116,rotate=rotate,
+            scratch=True,natural=True,gate=arm,guard16=True)
+        if (row["binary"]!=binary or row["pressure"]!="7.6" or row["slots"]!=2262
+                or row["guard_mode"]!="balanced16" or row["limit"]!=16384 or row["gate"]!=arm
+                or not 0<row["idle_mib"]<2100 or not 0<row["peak_mib"]<16384
+                or any(row[k]!=ref[k] for k in ("threshold","sparse","wide","input_sha256",
+                    "early","profile","split","blocks","grid","credit","rotate","scratch","saved_bytes"))):
+            raise ValueError(("unmatched configuration",row["log"]))
+        for a,b in zip(row["rows"],ref["rows"],strict=True):
+            if (any(a[k]!=b[k] for k in ("length","logits","generated","digest","eos"))
+                    or (not arm and a["choices"]!=b["choices"])):
+                raise ValueError(("unmatched output",a["length"],row["log"]))
+        arms[arm].extend(row["rows"])
+        print(i,arm,row["peak_mib"],[(r["generated"],r["eos"],r["rate"]) for r in row["rows"]],flush=True)
+        if not path.exists():
+            with path.open("x") as f:
+                json.dump(row,f,indent=2,allow_nan=False)
+                f.write("\n")
+            time.sleep(6)
+    for arm,a in arms.items():
+        seconds=sum((r["generated"]-1)/r["rate"] for r in a)
+        ttft=sum(r["first_ms"] for r in a)/len(a)
+        print(arm,"pooled",sum(r["generated"]-1 for r in a)/seconds,"min",min(r["rate"] for r in a),
+              "mean TTFT",ttft,"mean seconds",seconds/len(a)+ttft/1000,"EOS",sum(r["eos"] for r in a),
+              "above100",sum(r["rate"]>100 for r in a))
+    print("wins",sum(b["rate"]>a["rate"] for a,b in zip(arms[0],arms[50],strict=True)))
+
+if __name__=="__main__":
+    main(sys.argv[1] if len(sys.argv)>1 else None)
