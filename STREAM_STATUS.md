@@ -4127,3 +4127,11 @@ lock, idle <2100 and host memory before resume. New modes multieight16
 then multieightrepeat for strict 8 languages, 8 prompts rotations 0/4,
 reference widemulti16 indices 1/2. Untested, use when strict feasible.
 Otherwise use fulleight27 and fulleightrepeat as planned. No overlap.
+## 2026-12-27 15:20 CET - PAUSED at user request
+Heartbeat deleted. Session 57169 exited after validated index 6 (15762 MiB
+peak, 159.662 GB net requested payload avoided). Guard returned 75 before
+the remaining results. No active pilot process or lock. ABBA complete,
+BAAB incomplete. Do not claim a pooled reverse result or restart until
+requested. On resume check lock, jobs and memory, then gateeight16repeat
+for indices 7..9 using the existing validated files. Next use the
+multilingual and desktop modes described above. No production promotion.
