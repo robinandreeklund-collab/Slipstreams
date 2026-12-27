@@ -3681,3 +3681,12 @@ per-task total time, gate is not beneficial on all prompts.
 If idle <1900 prefer widerotate16. Otherwise target 16 GiB wide reader
 with same selective verification and scratch overlay at 2262 slots
 under existing gate, or profile further if unavailable. No confirm.
+
+## 2026-12-27 12:25 CET - shortgate16 complete, keep threshold off
+Strict 16 GiB 7.6 GB cache, ABBA/BAAB 16 tasks twice per arm, 8 languages.
+Exact outputs vs corresponding unrestricted reference. Gate 0 -> 0.50
+cut decode transfers 786.25 -> 754.92 GB per panel pair. Pooled decode
+109.92 -> 110.22 tok/s, minimum 83 -> 85.2, over 100 fell 18 -> 16 of 32.
+TTFT 614 -> 624 ms. Approximate mean time through final token 2.225 ->
+2.230 s (offline, rounded rates). Faster on 9/16 task means but regressed
+up to 92 ms. No consistent end-to-end benefit. Peak 15487 MiB.
