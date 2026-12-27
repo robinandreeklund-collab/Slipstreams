@@ -3651,3 +3651,19 @@ Shortfull27 compiled. Session 8465 PID 51424 stream-shortfull27-51424
 active. Matched 8 vs 20 GB to bound cache effect. Collect, verify
 and commit JSON. Prefer compact guards if eligible. Next examine first
 round misses and MTP acceptance. No confirm or live service touched.
+
+## 2026-12-27 12:11 CET - guarded 16 GiB and measured capacity effect
+widecombo16 completed 8 launches ABBA BAAB under balanced16, idle
+<=1957 MiB, total sampled peak 15454 MiB. 2262 slots 7.6 GB. 64/0
+vs 32/116 pooled 97.27 -> 99.74, 16/16 wins, 11/16 strictly >100,
+min 97.4. Mean TTFT 777 -> 776 ms. Matching token and prefill hashes.
+Do not equate to 8.0 GB cache full-guard 36/36. Still short of goal.
+shortfull27 paired natural EOS short dev panels, 16 prompts. 8 vs
+20 GB cache pooled 112.48 -> 181.07, min 87.2 -> 137.8, 10 vs 16
+above 100, mean TTFT 614 -> 495 ms. Decode payload 752.92 -> 204.50 GB.
+shortrounds27 diagnostic D2D counters validated all choices, misses,
+output hashes against uninstrumented. ZH dispatch first four rounds
+186 vs 59 misses, later 160 vs 53, later only 1.4 tokens/round.
+Next widerotate16 when idle below 1900. Otherwise prioritize reducing
+verification misses across entire decode, not just first rounds.
+No active session. Keep gates, no live services or confirm.

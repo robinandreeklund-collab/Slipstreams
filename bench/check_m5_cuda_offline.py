@@ -31,7 +31,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         prompts=prompts[rotate:]+prompts[:rotate]
         fixture=LAB/f"wide-six-{rotate}.txt"
     if natural:
-        if rotate is None or exe.name not in ("m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe"):
+        if rotate is None or exe.name not in ("m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe","m5_shortrounds27.exe"):
             raise ValueError("natural EOS requires dedicated offline binary and panel")
         fixture=LAB/f"wide-eos-{rotate}.txt"
     if extended:
@@ -95,7 +95,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError("invalid split grid")
         env["M5_SPLIT_GRID27"]=str(grid)
     if credit is not None:
-        if credit not in (0,116) or (scratch is not None and exe.name not in ("m5_widearena27.exe","m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe")):
+        if credit not in (0,116) or (scratch is not None and exe.name not in ("m5_widearena27.exe","m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe","m5_shortrounds27.exe")):
             raise ValueError("invalid credit")
         env["M5_CREDIT27"]=str(credit)
     if scratch is not None:
@@ -114,7 +114,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError("shortpass configuration")
         env["M5_SHORT_PASS27"]=str(shortpass)
     if seed is not None:
-        if seed not in (0,4,8,16,32) or shortpass not in (1,2) or exe.name not in ("m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe"):
+        if seed not in (0,4,8,16,32) or shortpass not in (1,2) or exe.name not in ("m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe","m5_shortrounds27.exe"):
             raise ValueError("invalid prompt seed")
         env["M5_SHORT_SEED27"]=str(seed)
     if tail is not None:
