@@ -33,7 +33,7 @@ def schedule(ids,cap):
     return slots,misses
 
 
-def test(layer,call,columns=2048,duo=False,wide=False,weighted=False,compare_pair=False,compare_word=False):
+def test(layer,call,columns=2048,duo=False,wide=False,weighted=False,compare_pair=False,compare_variant=False):
     trace = "calplus"
     if wide:
         from check_m5_cuda_gain import wide_data
@@ -113,7 +113,7 @@ def test(layer,call,columns=2048,duo=False,wide=False,weighted=False,compare_pai
                 raise ValueError("two-channel refill mismatch")
         times = [[],[],[]] if compare_pair else [[],[]]
         order = (0,1,2,2,1,0,1,2,0,0,2,1) if compare_pair else (0,1,1,0)*2
-        if compare_word:
+        if compare_variant:
             baseline=counts.clone()
             counts.zero_()
             cache.fill_(73)
@@ -122,7 +122,7 @@ def test(layer,call,columns=2048,duo=False,wide=False,weighted=False,compare_pai
             run(3,True)
             if (not torch.equal(ref.view(torch.int32),out.view(torch.int32))
                     or not torch.equal(counts.sum(1),baseline.sum(1))):
-                raise ValueError("grouped bitmap mismatch")
+                raise ValueError("two-channel variant mismatch")
             times.append([])
             order=(0,1,2,3,3,2,1,0,2,3,0,1,1,0,3,2)
         for mode in order:
@@ -157,13 +157,13 @@ def main(name):
     torch.set_num_threads(1)
     torch.backends.cuda.matmul.allow_tf32 = False
     binary = name.removesuffix("_wide")
-    weighted = binary in ("w2sum","w2pair27","w2word27")
-    duo = binary in ("w2duo","w2sum","w2pair27","w2word27")
+    weighted = binary in ("w2sum","w2pair27","w2word27","w2vec27")
+    duo = binary in ("w2duo","w2sum","w2pair27","w2word27","w2vec27")
     columns = 1024 if duo or binary=="w2half" else 512 if binary=="w2scatter" else 2048
     call = ct.CDLL(str((gpu.LAB/(binary+".dll")).resolve())).replay
     call.argtypes = [ct.c_void_p]*3+[ct.c_int]*2+[ct.c_void_p]*(10 if weighted else 9)
     with torch.inference_mode(),torch.device("cuda"):
-        rows = {layer:test(layer,call,columns,duo,name.endswith("_wide"),weighted,binary in ("w2pair27","w2word27"),binary=="w2word27")
+        rows = {layer:test(layer,call,columns,duo,name.endswith("_wide"),weighted,binary in ("w2pair27","w2word27","w2vec27"),binary in ("w2word27","w2vec27"))
                 for layer in (65,67)}
     with Path(f"bench/m5_stream_cuda_{name}.json").open("x") as f:
         json.dump(rows,f,indent=2,allow_nan=False)

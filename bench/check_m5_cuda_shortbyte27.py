@@ -8,13 +8,18 @@ import time
 from check_m5_cuda_offline import capture, LAB
 
 
-def main(owner=None,reverse=False,four=False,wide=False):
+def main(owner=None,reverse=False,four=False,wide=False,eight=False):
     layers=(0,1,2,4) if four else (2,4)
     tag="shortfour27" if four else "shortbyte27"
     if wide:
         if not four:
             raise ValueError("wide pilot requires four layers")
         tag="widefour27"
+    if eight:
+        if not wide or not four:
+            raise ValueError("eight-layer pilot requires long prompts")
+        layers=(0,1,2,3,4,5,8,27)
+        tag="wideeight27"
     exe=LAB/f"m5_{tag}.exe"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     arms={0:[],1:[]}

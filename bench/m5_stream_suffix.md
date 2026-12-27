@@ -3871,3 +3871,19 @@ Session 95298 PID 66292 widefourrepeat BAAB active. Verify indices
 recovers. Next consider 8 layers (0,1,2,3,4,5,8,27) if ample commit
 or strict compact demand profile when idle below 2100. Keep all guards,
 no P=1 while partial weights are live. No full pack or confirm.
+
+## 2026-12-27 14:32 CET - four-layer reversal and eight-layer pilot
+widefourrepeat stopped safely at guard 75 after index 6, resumed after
+memory recovery. Combined ABBA/BAAB pooled 99.31 -> 100.33. 22/24
+paired decode wins, 8 -> 15 strictly above 100. Mean total 9.268 ->
+9.181 s. Index 6 final response at 81.2 tok/s retained, GPU utilization
+dipped to 75% near tail. Cause uncertain. Full guard only, no stable
+floor. w2vec27 and wide exact, replacing uint32 loads with uint2 took
+longer in 7/12 calibration comparisons including 3/4 at 78 slots. Reject.
+wideeight27 session 82564 PID 58112 running. 8 layers (0,1,2,3,4,5,8,27)
+selected by net payload across both dense GPU demand profiles. Additional
+6 GiB mapped host memory allocated on both arms. First 6-prompt audit
+passed with 163.285 GB avoided after repair vs 1436.84 logical GB.
+Collect and verify py -3.13 -B bench/check_m5_cuda_wideeight27.py.
+If 75, check Windows commit and GPU idle before resuming guarded mode
+wideeight27. Then wideeightrepeat for BAAB. No full pack or confirm.
