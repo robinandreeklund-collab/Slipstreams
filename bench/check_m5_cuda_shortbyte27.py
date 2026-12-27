@@ -8,22 +8,27 @@ import time
 from check_m5_cuda_offline import capture, LAB
 
 
-def main(owner=None,reverse=False,four=False):
+def main(owner=None,reverse=False,four=False,wide=False):
     layers=(0,1,2,4) if four else (2,4)
     tag="shortfour27" if four else "shortbyte27"
+    if wide:
+        if not four:
+            raise ValueError("wide pilot requires four layers")
+        tag="widefour27"
     exe=LAB/f"m5_{tag}.exe"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     arms={0:[],1:[]}
     order=((0,1),(0,0),(1,0),(1,1)) if reverse else ((0,2),(1,2),(0,0),(0,1),(1,1),(1,0))
     for i,(panel,mode) in enumerate(order,start=6 if reverse else 0):
-        ref=json.loads(Path(f"bench/m5_stream_cuda_shortmap27_{panel}_8.json").read_bytes())
+        reference=f"widemap27_{panel}" if wide else f"shortmap27_{panel}_8"
+        ref=json.loads(Path(f"bench/m5_stream_cuda_{reference}.json").read_bytes())
         path=Path(f"bench/m5_stream_cuda_{tag}_{i}.json")
         if path.exists() or not owner:
             row=json.loads(path.read_bytes())
         else:
             row=capture(owner,4096,exe,wide=True,select=True,early=True,trace=True,pressure="8",
-                blocks=64,split=True,grid=32,credit=116,rotate=0,byte_mode=mode,
-                scratch=True,natural=True,short=True,shortpass=2,seed=16,cross=bool(panel))
+                blocks=64,split=True,grid=32,credit=116,rotate=5 if wide and not panel else 0,byte_mode=mode,
+                scratch=True,natural=True,short=not wide,shortpass=None if wide else 2,seed=None if wide else 16,cross=bool(panel) and not wide)
             log=(LAB/"mtptraces"/row["log"]).read_text(errors="replace")
             for j,r in enumerate(row["rows"]):
                 records=re.findall(rf"^repair27 {j} (\d+) (\d+) (\d+) (\d+) (\d+) ([\d.]+)$",log,re.M)
@@ -36,10 +41,10 @@ def main(owner=None,reverse=False,four=False):
             raise ValueError(("configuration",row["log"]))
         saved=0
         for a,b in zip(row["rows"],ref["rows"],strict=True):
-            if (any(a[k]!=b[k] for k in ("task","length","logits","digest","generated","choices","eos",
-                    "short_bytes","misses","fetch_bytes")) or len(a["repair"])!=len(layers)*bool(mode)
+            if (any(a[k]!=b[k] for k in ("length","logits","digest","generated","choices","eos",
+                    "wide_bytes" if wide else "short_bytes","misses","fetch_bytes")) or a.get("task")!=b.get("task") or len(a["repair"])!=len(layers)*bool(mode)
                     or (a["repair_ms"]>0)!=bool(mode)):
-                raise ValueError(("mismatch",a["task"],row["log"]))
+                raise ValueError(("mismatch",a["length"],row["log"]))
             if mode:
                 for li,t in zip(layers,a["repair"],strict=True):
                     x=b["duo27"][li]

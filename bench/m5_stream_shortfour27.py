@@ -3,13 +3,13 @@ from pathlib import Path
 from m5_stream_splitgrid27 import replace_once
 import m5_stream_shortbyte27 as base
 
-def build(name,layers):
+def build(name,layers,wide=False):
     if not layers or len(set(layers))!=len(layers) or not all(0<=li<28 for li in layers):
         raise ValueError("invalid layer set")
     n=len(layers)
     dest=base.lab/name
     dest.mkdir(exist_ok=True)
-    s,e=base.s,base.e
+    s,e=base.sources(base.lab/"wideeos27") if wide else (base.s,base.e)
     e=replace_once(e,"pilot_li[2]={2,4}","pilot_li[%d]={%s}"%(n,",".join(map(str,layers))))
     for symbol in ("pilot_valid","pilot_count","pilot_dev"):
         e=replace_once(e,symbol+"[2]",f"{symbol}[{n}]")

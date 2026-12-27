@@ -4,27 +4,25 @@ from m5_stream_splitgrid27 import replace_once
 import m5_stream_shortfull27
 
 lab=Path(".stream-lab")
-src=lab/"shortfull27"
-dest=lab/"shortmap27"
-dest.mkdir(exist_ok=True)
-s=(src/"serve_m5.cu").read_text(encoding="utf-8")
-e=(src/"m5_scratch27.cu").read_text(encoding="utf-8")
-four=Path("bench/m5_stream_w2map.cu").read_text()
-two=four.replace("mask_","duo27_").replace("[512][32]","[512][64]").replace("*fn*32","*fn*64").replace("j/32","j/64").replace("j%32","j%64")
-two=two.replace("float4","float2").replace("blockIdx.x/4","blockIdx.x/8").replace("blockIdx.x%4","blockIdx.x%8").replace("j*1024","j*2048").replace(" || a.z!=0 || a.w!=0","").replace("i<32","i<64")
-anchor="__global__ void k_fetchl("
-e=replace_once(e,anchor,four+"\n"+two+"\n"+anchor)
-anchor="            CK(cudaStreamWaitEvent(sm,w2_ready,0));"
-e=replace_once(e,anchor,anchor+r"""
+def sources(src):
+    s=(src/"serve_m5.cu").read_text(encoding="utf-8")
+    e=(src/"m5_scratch27.cu").read_text(encoding="utf-8")
+    four=Path("bench/m5_stream_w2map.cu").read_text()
+    two=four.replace("mask_","duo27_").replace("[512][32]","[512][64]").replace("*fn*32","*fn*64").replace("j/32","j/64").replace("j%32","j%64")
+    two=two.replace("float4","float2").replace("blockIdx.x/4","blockIdx.x/8").replace("blockIdx.x%4","blockIdx.x%8").replace("j*1024","j*2048").replace(" || a.z!=0 || a.w!=0","").replace("i<32","i<64")
+    anchor="__global__ void k_fetchl("
+    e=replace_once(e,anchor,four+"\n"+two+"\n"+anchor)
+    anchor="            CK(cudaStreamWaitEvent(sm,w2_ready,0));"
+    e=replace_once(e,anchor,anchor+r"""
             mask_reset<<<1,256,0,sm>>>(B.layer,edev[B.layer],dfsrc,dfn);
             mask_track<<<80,256,0,sm>>>(B.layer,(const float4*)ehall,dpix);
             duo27_reset<<<1,256,0,sm>>>(B.layer,edev[B.layer],dfsrc,dfn);
             duo27_track<<<160,256,0,sm>>>(B.layer,(const float2*)ehall,dpix);
 """)
-anchor="            int active27=!strcmp(getenv(\"M5_CREDIT27\"),\"116\");"
-end="                const FetchStats after = fetch_snapshot();"
-for name in ("mask","duo27"):
-    s=replace_once(s,anchor,r"""
+    anchor="            int active27=!strcmp(getenv(\"M5_CREDIT27\"),\"116\");"
+    end="                const FetchStats after = fetch_snapshot();"
+    for name in ("mask","duo27"):
+        s=replace_once(s,anchor,r"""
             {
                 void *vp,*cp;
                 const int on=1;
@@ -35,7 +33,7 @@ for name in ("mask","duo27"):
                 CK(cudaMemcpyToSymbol(m5::NAME_enable,&on,sizeof on));
             }
 """.replace("NAME",name)+anchor)
-    s=replace_once(s,end,end+r"""
+        s=replace_once(s,end,end+r"""
                 {
                     const int off=0;
                     CK(cudaDeviceSynchronize());
@@ -49,6 +47,12 @@ for name in ("mask","duo27"):
                     }
                 }
 """.replace("NAME",name))
+    return s,e
+
+src=lab/"shortfull27"
+dest=lab/"shortmap27"
+dest.mkdir(exist_ok=True)
+s,e=sources(src)
 (dest/"serve_m5.cu").write_text(s,encoding="utf-8")
 (dest/"m5_scratch27.cu").write_text(e,encoding="utf-8")
 (lab/"build-shortmap27.cmd").write_text(

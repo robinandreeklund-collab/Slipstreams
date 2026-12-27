@@ -3999,3 +3999,20 @@ Session 59855 PID 56356 shortfourrepeat BAAB active. Verify indices
 one draft only (P=1 is guarded during partial residency). Use wideeos27
 as base, byte-mode setup before graph capture. Profile exact fills via
 wide equivalent of shortmap27 if needed. Keep confirm sealed.
+
+## 2026-12-27 14:11 CET - four-layer reversal and long verification
+Shortfourrepeat 32/32 exact. BAAB pooled 108.50 -> 111.91, mean
+2.286 -> 2.223 s. Combined ABBA/BAAB pooled 108.18 -> 110.96,
+31/32 decode wins and 29/32 total wins. Only 21/32 above 100. Peak
+16089 MiB, full guard. Generated shortmap/shortfour CUDA unchanged
+by shared source refactor (compared file hashes).
+Long run widefour27 session 14740 safely stopped after first demand
+profile by commit guard 75. After memory recovered, resumed via session
+9511 PID 63168, both dense probes and first active audit verified.
+Collect and verify with py -3.13 -B bench/check_m5_cuda_widefour27.py.
+Resume guarded -Mode widefour27 if 75 and memory allows. No duplicates.
+Pending uncommitted w2word27 grouped bitmap CUDA replay (modes registered
+in wrapper). After GPU idle, py -3.13 -B bench/build_m5_stream_w2word27.py
+then & .stream-lab/build-w2word27.cmd, guarded modes w2word27 then
+w2word27wide if eligible. Compare us_per_position indices 2 vs 3 on
+78/84/206, verify identical bits and per-step group counts. No confirm.

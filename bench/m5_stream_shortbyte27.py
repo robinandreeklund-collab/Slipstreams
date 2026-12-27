@@ -4,15 +4,13 @@ from m5_stream_splitgrid27 import replace_once
 import m5_stream_shortfull27
 
 lab=Path(".stream-lab")
-src=lab/"shortfull27"
-dest=lab/"shortbyte27"
-dest.mkdir(exist_ok=True)
-s=(src/"serve_m5.cu").read_text(encoding="utf-8")
-e=(src/"m5_scratch27.cu").read_text(encoding="utf-8")
-w=Path("bench/m5_stream_w2cli.cu").read_text()
-w=w[:w.index("__global__ void w2_patch")].replace("unsigned short","unsigned char").replace("1024","2048")
-w=w.replace("pilot_li[2]={-1,-1}","pilot_li[2]={2,4}").replace("[512][32]","[512][64]").replace("first<32","first<64").replace("pilot_count[2][3]","pilot_count[2][4]")
-w+=r"""
+def sources(src):
+    s=(src/"serve_m5.cu").read_text(encoding="utf-8")
+    e=(src/"m5_scratch27.cu").read_text(encoding="utf-8")
+    w=Path("bench/m5_stream_w2cli.cu").read_text()
+    w=w[:w.index("__global__ void w2_patch")].replace("unsigned short","unsigned char").replace("1024","2048")
+    w=w.replace("pilot_li[2]={-1,-1}","pilot_li[2]={2,4}").replace("[512][32]","[512][64]").replace("first<32","first<64").replace("pilot_count[2][3]","pilot_count[2][4]")
+    w+=r"""
 __device__ void copy27(const unsigned char *src,unsigned char *dst,int e,int g){
     int lane=threadIdx.x%32;
     const unsigned char *p=src+(e*2048+g)*768;
@@ -48,10 +46,10 @@ __global__ void repair27(PlaceTab t,int li,int idx,const unsigned char *src){
 }
 __global__ void guard27(){ if(pilot_decode) asm("trap;"); }
 """
-anchor="__global__ void k_fetchl("
-e=replace_once(e,anchor,w+"\n"+anchor)
-anchor="        if (split_refill && P == 2) {"
-e=replace_once(e,anchor,r"""
+    anchor="__global__ void k_fetchl("
+    e=replace_once(e,anchor,w+"\n"+anchor)
+    anchor="        if (split_refill && P == 2) {"
+    e=replace_once(e,anchor,r"""
         const int idx27=pilot_index(B.layer);
         if(idx27>=0 && split_refill && P==2){
             ++half_sites;
@@ -60,10 +58,10 @@ e=replace_once(e,anchor,r"""
             patch27<<<dim3(512,20),128,0,sm>>>(idx27,pilot_dev[idx27],dpix,dep,(float2*)ehall);
             k_exp2<<<dim3(768,2),320,0,sm>>>(dep,ehall,r);
         } else if (split_refill && P == 2) {""")
-for anchor in ("            k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);","            k_fetchl<<<fork_fetch_blocks, BT, 0, sm>>>(dfsrc, dfdst, dfn);","        k_fetchl<<<fork_fetch_blocks, BT, 0, sm>>>(dfsrc, dfdst, dfn);"):
-    e=replace_once(e,"\n"+anchor,"\n        if(pilot_index(B.layer)>=0) guard27<<<1,1,0,sm>>>();\n"+anchor)
-anchor="if (warm_g) sv.e.warm_graphs(sv.sparse_ids);"
-s=replace_once(s,anchor,r"""
+    for anchor in ("            k_fetchl<<<128, BT, 0, sm>>>(dfsrc, dfdst, dfn);","            k_fetchl<<<fork_fetch_blocks, BT, 0, sm>>>(dfsrc, dfdst, dfn);","        k_fetchl<<<fork_fetch_blocks, BT, 0, sm>>>(dfsrc, dfdst, dfn);"):
+        e=replace_once(e,"\n"+anchor,"\n        if(pilot_index(B.layer)>=0) guard27<<<1,1,0,sm>>>();\n"+anchor)
+    anchor="if (warm_g) sv.e.warm_graphs(sv.sparse_ids);"
+    s=replace_once(s,anchor,r"""
     const char *byte27=getenv("M5_BYTE27");
     if (!byte27 || script.empty() || !sv.fetch_stats || !sv.e.split_refill ||
         (strcmp(byte27,"0") && strcmp(byte27,"1") && strcmp(byte27,"2"))) return 2;
@@ -80,8 +78,8 @@ s=replace_once(s,anchor,r"""
     }
     fprintf(stderr,"byte27 mode=%s\n",byte27);
     """+anchor)
-anchor="            int active27=!strcmp(getenv(\"M5_CREDIT27\"),\"116\");"
-s=replace_once(s,anchor,r"""
+    anchor="            int active27=!strcmp(getenv(\"M5_CREDIT27\"),\"116\");"
+    s=replace_once(s,anchor,r"""
             if(m5::pilot_on){
                 int mode=atoi(getenv("M5_BYTE27"));
                 void *vp,*cp;
@@ -93,8 +91,8 @@ s=replace_once(s,anchor,r"""
                 CK(cudaMemcpyToSymbol(m5::pilot_decode,&mode,sizeof mode));
             }
 """+anchor)
-anchor="                const FetchStats after = fetch_snapshot();"
-s=replace_once(s,anchor,anchor+r"""
+    anchor="                const FetchStats after = fetch_snapshot();"
+    s=replace_once(s,anchor,anchor+r"""
                 if(m5::pilot_on){
                     CK(cudaDeviceSynchronize());
                     const auto begin27=clk::now();
@@ -112,6 +110,12 @@ s=replace_once(s,anchor,anchor+r"""
                     }
                 }
 """)
+    return s,e
+
+src=lab/"shortfull27"
+dest=lab/"shortbyte27"
+dest.mkdir(exist_ok=True)
+s,e=sources(src)
 (dest/"serve_m5.cu").write_text(s,encoding="utf-8")
 (dest/"m5_scratch27.cu").write_text(e,encoding="utf-8")
 (lab/"build-shortbyte27.cmd").write_text(
