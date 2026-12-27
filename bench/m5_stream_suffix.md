@@ -3792,3 +3792,12 @@ traffic savings or speed. Next adapt w2sum weighted projection replay
 to two-channel uint8 scatter with validity bitmap vs four-channel and
 dense using existing GPU calibration and exact output checks. No active
 session, confirm sealed. No full model conversion.
+
+## 2026-12-27 13:47 CET - two-channel real activation replay
+w2pair27 and wide. 65 and 67, 840 positions x 2 calibration panels
+each. Identical weighted projection bits on GPU vs uncached dense, also
+after slot reuse and forced stale data. Identical LRU schedule, 3 arms.
+Median per-position time vs dense improved 24.12..27.73% at 78 slots
+and 10.89..15.13% at 206 slots. Vs four channels 6.57..8.43% at 78.
+One warp per 768-byte slab with one uint8 write per row. Excludes packing,
+final repair, global eviction and other inference work. No E2E claim.
