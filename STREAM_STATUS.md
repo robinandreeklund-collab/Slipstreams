@@ -3773,3 +3773,20 @@ mismatch and 6/8 different outputs. Do not change reader threshold.
 Shortpass27 compiled, session 8240 PID 22596 stream-shortpass27-22596
 active. Verify one-pass, side fork, reject any drift before promoting.
 Collect and commit JSON. Keep strict guards and reserve confirm.
+
+## 2026-12-27 11:50 CET - exact one-pass + prompt-aware retention
+shortpass27 all 48 outputs and prefill hashes matched archived controls.
+Default vs one-pass vs one-pass side TTFT 814.51/653.24/618.71 ms,
+mean total 2.309/2.154/2.131 s (16/16 faster both variants), read
+payload 228.32 to 169.28 GB per eight, decode increased 369.48 to
+376.47 GB. Isolated shortseed27 ABCCBA keeps prompt-frequent experts
+during prefill then resumes decode credit. Scale 0/16/32 pooled
+108.13/109.80/109.40, min 77.0/86.7/84.4, 10/16 >100 each, all
+hashes and counts matched. Scale 16 decode payload 366.05 GB vs
+376.47 GB, candidate peak 15915 MiB full-device guard. Do not claim
+stable >100 or promotion. Keep one-pass + side + 16 as candidate.
+Session 4426 PID 26872 stream-shortcross27-26872 active. Other eight
+development prompts (budgetpair hashes, not confirm) ABCCBA three
+arms, same executable for seed 0 vs 16. Verify and commit returned
+records. Then prioritize 16 GiB guard if eligible and improve short
+decode under 100 via profiling. Do not start services.
