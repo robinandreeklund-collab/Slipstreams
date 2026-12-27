@@ -4066,3 +4066,11 @@ After measurement finishes, compile both via vc-grid27.cmd replacing
 splitgrid27 with gatemap27 and gateeight27 separately, then guarded
 gateeight16 if idle <2100, otherwise gateeight27. Verify all 28 layers
 on diagnostic plus actual selected fills before accepting. Keep confirm.
+
+## 2026-12-27 14:44 CET - eight-layer reverse control
+BAAB 104.69 -> 107.67, minimum 101.8 -> 102.8, mean 8.808 -> 8.587 s.
+Combined 24/24 decode and total wins across six repeated fixtures,
+103.07 -> 107.07 pooled, min 98.7 -> 102.8, above 100 in 19 -> 24.
+Mean total 8.938 -> 8.633 s, prompt tokens per TTFT second 2982 ->
+2981. Fixed depth 1 only. Peak 16082 MiB with full guard and 8 GB
+expert cache. All output hashes exact, no strict 16 claim.
