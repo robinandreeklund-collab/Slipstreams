@@ -3756,3 +3756,25 @@ Recredit after eviction within 464 layer visits cut transfers 786.25 ->
 782.56 GB per 16 prompts (-0.47%). Decode 111.42 -> 110.77 pooled,
 minimum 82.9 -> 85.1. Mean TTFT 606 -> 611 ms. Mean total time 2.195 ->
 2.209 s. Peak 15488 MiB. No useful end-to-end gain. Keep off.
+
+## 2026-12-27 13:27 CET - split refill timing breakdown
+shortstamp27 instrumented CUDA globaltimer, 16 short prompts, 1648
+two-row rounds per budget, 28 sites per round, all hashes, fetches,
+choices and lengths match archived uninstrumented responses. Full guard.
+8 vs 20 GB expert cache, per round over all 28 layers in milliseconds:
+W1 transfer 4.372 vs 1.247. Concurrent W2 transfer 4.405 vs 1.453,
+W1 product 0.897 vs 0.908, subsequent join wait 3.550 vs 0.667, W2
+product 0.865 vs 0.892. W2 and W1 product overlap, do not add them.
+Mean split misses 131.19 vs 34.49. W1 transfer + exposed wait account
+for 7.922 vs 1.914 ms. Diagnostic includes graph nodes and event costs,
+not an E2E rate. Prioritize payload reduction over small arithmetic gains.
+
+## 2026-12-27 13:31 CET - equal split geometry
+The 408 blocks per MXFP4 projection divide evenly by 24 and 34.
+ABCCBA, two multilingual short panels, full guard 8 GB cache. All
+48 output hashes and transfer counts exact. 32/24/34 pooled
+109.87/110.47/109.87, minima 83.6/85.9/83.6, total mean seconds
+2.237/2.230/2.241. Small advantage within normal drift. No promotion.
+No active session. If idle <2100 replicate 24 vs 32 under balanced16,
+otherwise use full guard to profile split transfer payload, e.g. test
+unrolled aligned vector copies with unchanged bytes. Confirm sealed.
