@@ -20,7 +20,7 @@ def parser(exe):
         if p.returncode!=2 or b"--amix-from" not in p.stderr:
             raise ValueError((args,p.returncode,p.stderr[:150]))
 
-def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False):
+def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None):
     from check_m5_cuda_mtptrace import guarded_cli,BASE
     fixture=LAB/"offline-amix.txt"
     prompts=EDGE+PANEL
@@ -52,7 +52,14 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
     if wide:
         env['M5_LOGIT_CHECK']='1'
     if select:
-        env.update(M5_SELECT_FETCH="1",M5_ROUTE_EARLY="1")
+        env.update(M5_SELECT_FETCH="1",M5_ROUTE_EARLY=str(int(early)))
+    slots=5974
+    if pressure:
+        slots={"12":3567,"10":2987,"9":2668,"8.2":2436}[pressure]
+        cmd[cmd.index("--expert-cache-gb")+1]=pressure
+        env.update(M5_COMPACT_SCRATCH="1",M5_SINGLE_BUFFER="1",M5_PREFILL_FIT_AUTO="1")
+    if trace:
+        env["M5_TRACE_TRANSFERS"]="1"
     if profile:
         env["M5_PROFILE"]="1"
     samples=[]
@@ -75,7 +82,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             checksum,=re.findall(prefix+r"prefill-logits: ([a-f0-9]{16})",s)
             rows[-1]["logits"]=checksum
     if wide and ("prompts of 384 tokens or more are read in wide pieces" not in s or
-                 "5974 of the 14848 experts" not in s):
+                 f"{slots} of the 14848 experts" not in s):
         raise ValueError(("wide reader not available",log))
     detail=[line for line in s.splitlines() if "profile-read " in line or "profile-piece " in line or "profile-route " in line]
     if wide and profile and [int(n) for n in re.findall(r"profile-read tokens=(\d+)",s)] != [r["length"] for r in rows]:
@@ -83,7 +90,16 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
     transfers=[int(x) for x in re.findall(r"selective-fetch: \d+ positions, \d+ experts, (\d+) bytes",s.split("[serve] ready in")[-1])]
     if len(transfers)!=(4 if select else 0):
         raise ValueError(("unexpected selective fetch",log,transfers))
-    return dict(transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
+    if trace:
+        events=[tuple(map(int,m)) for m in re.findall(
+            r"wide-transfer rows=(\d+) selective=(\d+) early=(\d+) bytes=(\d+)",s.split("[serve] ready in")[-1])]
+        for (n,sel,route,moved),r in zip(events,rows,strict=True):
+            if (n!=r["length"]//8*8 or sel!=select or route!=(select and early) or moved<=0):
+                raise ValueError(("wide event mismatch",log,events))
+            r["wide_bytes"]=moved
+        if select and transfers!=[r["wide_bytes"] for r in rows]:
+            raise ValueError("selective bytes mismatch")
+    return dict(slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest(),input_sha256=hashlib.sha256(data).hexdigest())
 
 def main(owner=None):

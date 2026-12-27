@@ -927,6 +927,9 @@ struct LongRead {
             StreamStep S; S.wr = wr; S.ret = ret; S.rd[0] = S.rd[1] = B.rd_f; S.norm[0] = S.norm[1] = B.norm_f; S.out[0].code = y; S.out[0].scale = ys; k_stream<1, R_FP8, R_NONE><<<(P + 3) / 4, 256, 0, sm>>>(st, u, u2, S, P);
             at(S_STREAM); if (B.ffn == 2) experts(B, i++, P, early); else { ffn(B.f1, B.f2, u, P); at(S_SHARED); } wr = B.wr_f; ret = B.ret_f; W = B.ffn == 2 ? 2 : 1;
         }
+        if (getenv("M5_TRACE_TRANSFERS") && !strcmp(getenv("M5_TRACE_TRANSFERS"), "1"))
+            fprintf(stderr, "m5: wide-transfer rows=%d selective=%d early=%d bytes=%zu\n",
+                    P, int(feed.select_fetch), int(early), feed.moved);
         if (feed.select_fetch) fprintf(stderr, "m5: selective-fetch: %d positions, %zu experts, %zu bytes\n", P, feed.moved / eBYTES, feed.moved);
         if (feed.predicted) fprintf(stderr, "m5: prefetch: %d of %d useful\n", feed.useful, feed.predicted);
         if (feed.single_buffer) fprintf(stderr, "m5: single-buffer: %d positions, %d slots lent\n", P, loan.n);

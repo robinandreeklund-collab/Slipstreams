@@ -3645,3 +3645,12 @@ Parser initially counted 1024 warmup too, corrected and reran.
 Next measure selective alone vs early routing and instrument eager
 transfer volume. Prioritize stack16 when below 2100 MiB (2564 now).
 No change to live services or defaults. No cross-reader quality claim.
+## 2026-12-27 10:27 CET - interrupted sweep
+Widebytes ABCCBA passed, matching output, logits, decode counts.
+Eager / selective / selective + early TTFT 697.6 / 702.3 / 629.6 ms.
+Wide piece payload across four prompts 144.29 / 111.79 / 111.79 GB.
+Keep early routing with selective. Full device widepressure 12 GB cache
+passed (20220 MiB device peak, 115.4..119.4 tok/s). Interrupted before
+remaining points, no live worker. Checked stale owner 32736.
+Prioritize stack16 if still under 2100 MiB and permitted after interruption.
+Resume widepressure later, skips recorded 12 GB. No 16 GiB claim.
