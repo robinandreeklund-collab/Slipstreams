@@ -4083,3 +4083,15 @@ including repair (95.29 ms), 15911 MiB peak. No gated timing claim yet.
 Next collect session and verify with py -3.13 -B bench/check_m5_cuda_gateeight27.py.
 If idle <2100 MiB run gateeight16, otherwise gateeightrepeat (BAAB 6..9)
 after checking lock, memory and active jobs. No concurrent launches.
+## 2026-12-27 14:57 CET - gated ABBA, asymmetric device load
+Session 36865 exit 0. Both audits and all 12 pairs checked including
+rounds, choices, narrow passes, hashes, EOS and repairs. 151.646 / 151.598
+GB of requested W2 payload avoided per six including repairs. ABBA 101.53
+vs 106.72 pooled, min 89.5 vs 103.6. Dense index 5 peaked at 19246 MiB
+from 2047 idle, far above other runs, so DO NOT attribute the whole
+difference to W2. Keep and disclose all data. No strict 16 claim.
+BAAB session 28228 PID 47144 gateeightrepeat active, idle was 2102 MiB.
+After exit run py -3.13 -B bench/report_m5_eight27.py gateeight27.
+Report script reproduces 103.07 vs 107.07 fixed-depth controls. If idle
+below 2100 and memory OK run gateeight16 then gateeight16repeat. Otherwise
+prepare 20 GB pilot. No overlap, keep all existing guards.

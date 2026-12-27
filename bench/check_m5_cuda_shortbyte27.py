@@ -82,5 +82,7 @@ def main(owner=None,reverse=False,four=False,wide=False,eight=False,gated=False,
         print(mode,"pooled",sum(r["generated"]-1 for r in a)/seconds,"min",min(r["rate"] for r in a),
               "mean TTFT",ttft,"repair ms",repair,"mean seconds",seconds/len(a)+ttft/1000)
 
+    return arms
+
 if __name__=="__main__":
     main(sys.argv[1] if len(sys.argv)>1 else None)
