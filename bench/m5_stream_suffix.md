@@ -3561,3 +3561,17 @@ started idle 2199. Collect and verify check_m5_cuda_widecapacity27.py,
 commit JSON. Prefer -Mode widecombo16 when idle below 2100.
 Robin asked about HKV, reviewed separately. Long context research
 remains secondary to Mistral 16 GiB. Keep confirm sealed.
+
+## 2026-12-27 11:09 CET - capacity results and rotating first request
+Full-device cache sweep 7.6/7.8/8.0/8.2 GB pooled 101.74/103.76/105.82/
+106.84, minima 99.7/100.6/103.1/104.5 sampled peaks 15832/16016/16200/
+16386 MiB. All four outputs and logits match across capacities. Chose
+7.8 for added margin, 8.2 exceeded 16 GiB. Not guarded 16 GiB results.
+Widerotate27 session 13873 PID 38704 stream-widerotate27-38704 running.
+Six code/docs prompts, rotate first request, matched 64/0 and 32/116,
+8/12 launches saved. 2305 first at 99.5, so no stable 100 claim.
+Collect session, verify py -3.13 -B bench/check_m5_cuda_widerotate27.py
+and commit remaining JSON. New stricter widerotate16 mode requires idle
+<1900 and sampled <16384, widecombo16 unchanged at <2100. If blocked
+repeat rotations at 8.0 GB using full guard for stability vs margin.
+Plain Python only for metadata, torch comes from existing PS wrapper.

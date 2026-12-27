@@ -20,10 +20,16 @@ def parser(exe):
         if p.returncode!=2 or b"--amix-from" not in p.stderr:
             raise ValueError((args,p.returncode,p.stderr[:150]))
 
-def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None,credit=None,scratch=None):
+def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None,credit=None,scratch=None,rotate=None):
     from check_m5_cuda_mtptrace import guarded_cli,BASE
     fixture=LAB/"offline-amix.txt"
     prompts=EDGE+PANEL
+    if rotate is not None:
+        prompts=prompts+json.loads(Path("bench/m5_stream_sparseprobe_manifest.json").read_bytes())
+        if rotate not in range(len(prompts)):
+            raise ValueError("invalid rotation")
+        prompts=prompts[rotate:]+prompts[:rotate]
+        fixture=LAB/f"wide-six-{rotate}.txt"
     lines=[]
     for item in prompts:
         n=item["length"]
@@ -78,9 +84,9 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
     if profile:
         env["M5_PROFILE"]="1"
     samples=[]
-    if guard16 and pressure!="7.6":
+    if guard16 and pressure not in ("7.6","7.8"):
         raise ValueError("unexpected compact budget")
-    guard_mode,limit=("balanced16",16384) if guard16 else ("residentfull",29000)
+    guard_mode,limit=(("balanced16" if pressure=="7.6" else "wide80x16"),16384) if guard16 else ("residentfull",29000)
     guard_record={}
     peak,out,rc=guarded_cli(cmd,env,log,owner,guard_mode,limit,telemetry=samples,commit_gib=90,guard_record=guard_record)
     s=log.read_text(errors="replace")
@@ -107,7 +113,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
     if wide and profile and [int(n) for n in re.findall(r"profile-read tokens=(\d+)",s)] != [r["length"] for r in rows]:
         raise ValueError(("wide path fallback",log))
     transfers=[int(x) for x in re.findall(r"selective-fetch: \d+ positions, \d+ experts, (\d+) bytes",s.split("[serve] ready in")[-1])]
-    if len(transfers)!=(4 if select else 0):
+    if len(transfers)!=(len(prompts) if select else 0):
         raise ValueError(("unexpected selective fetch",log,transfers))
     if trace:
         events=[tuple(map(int,m)) for m in re.findall(
@@ -123,13 +129,13 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         raise ValueError(("missing split kernel",log))
     if grid is not None and re.findall(r"split-grid27=(\d+) base=(\d+)",s)!=[(str(grid),str(blocks))]:
         raise ValueError(("grid mismatch",log))
-    if credit is not None and re.findall(r"widehit27 credit=(\d+)",s)!=[str(credit)]*4:
+    if credit is not None and re.findall(r"widehit27 credit=(\d+)",s)!=[str(credit)]*len(prompts):
         raise ValueError(("credit mismatch",log))
     arena=re.findall(r"scratch27 rows=256 arena_bytes=\d+ overlay_saved=(\d+)",s)
     reserve=re.findall(r"scratch27 slots=2262 ew_saved=(\d+)",s)
     if scratch is not None and (len(arena)!=int(scratch) or len(reserve)!=int(scratch)):
         raise ValueError(("scratch mismatch",log))
-    return dict(credit=credit,scratch=scratch,saved_bytes=sum(map(int,arena+reserve)),idle_mib=guard_record["idle_mib"],grid=grid,guard_mode=guard_mode,limit=limit,split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
+    return dict(rotate=rotate,credit=credit,scratch=scratch,saved_bytes=sum(map(int,arena+reserve)),idle_mib=guard_record["idle_mib"],grid=grid,guard_mode=guard_mode,limit=limit,split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest(),input_sha256=hashlib.sha256(data).hexdigest())
 
 def main(owner=None):

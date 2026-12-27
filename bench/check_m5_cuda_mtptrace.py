@@ -36,6 +36,10 @@ def guarded_cli(cmd,environ,log,owner,mode,limit,telemetry=None,*,commit_gib=Non
     peak = guard(owner,True)
     if guard_record is not None:
         guard_record['idle_mib']=peak
+    # Two additional slots per layer consume 185 MiB. Preserve at least
+    # the 78-slot headroom and the same hard stop on sampled total use.
+    if mode=="wide80x16" and (peak>=1900 or limit!=16384):
+        raise SystemExit(75)
     if mode=="balanced16" and (peak>=2100 or limit!=16384):
         raise SystemExit(75)
     if (mode=="fixed16" and peak>=2200) or (mode in ("fit16","adaptive16","fork16","resident16") and peak>=1750):
