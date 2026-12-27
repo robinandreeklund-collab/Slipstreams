@@ -3706,3 +3706,15 @@ min 96.6 -> 98.5. Mean offline reply 9.130 -> 8.984 s. Peak 15490 MiB.
 Same 6 prompts x4 per arm, 48 exact outputs. Decode fetch -5.96%,
 prefill 213.64 -> 213.78 GB per six. Time drift across blocks exceeds
 the gain, so compare paired runs only. No sustained >100 claim.
+
+## 2026-12-27 12:48 CET - MTP policy depends on expert cache
+At 2262 slots under strict 16 GiB, threshold 50 beat 30 in 12/12 pairs,
+104.03 -> 105.65 pooled, minima 99.2 -> 103, 15490 MiB peak. New block
+alone passed 100, but earlier repeats dipped to 98.5. Keep testing.
+Full 20 GB cache (5974 slots, 27183 MiB peak), threshold 0 -> 50 won
+only 1/12 with one tie. 152.97 -> 151.44 pooled, minimum 142.2 -> 139.5,
+TTFT 587.5 -> 588.8 ms, mean total 6.099 -> 6.155 s, 422 -> 402 GB
+decode per six. No gate at full budget. All 48 outputs exact vs baseline.
+Long offline replies only, 6 unique fixtures repeated in two orders.
+The server parser rejects --spec-log. Separate bins pilot enables the
+existing engine flag inside offline --ids. Diagnostic timing only.
