@@ -20,7 +20,7 @@ def parser(exe):
         if p.returncode!=2 or b"--amix-from" not in p.stderr:
             raise ValueError((args,p.returncode,p.stderr[:150]))
 
-def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False):
+def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None):
     from check_m5_cuda_mtptrace import guarded_cli,BASE
     fixture=LAB/"offline-amix.txt"
     prompts=EDGE+PANEL
@@ -58,9 +58,13 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
     env["M5_FORK_FETCH_BLOCKS"]=str(blocks)
     if split:
         cmd.append("--split-ids")
+    if grid is not None:
+        if not split or grid not in (32,48,64,96):
+            raise ValueError("invalid split grid")
+        env["M5_SPLIT_GRID27"]=str(grid)
     slots=5974
     if pressure:
-        slots={"12":3567,"10":2987,"9":2668,"8.2":2436}[pressure]
+        slots={"12":3567,"10":2987,"9":2668,"8.2":2436,"7.6":2262}[pressure]
         cmd[cmd.index("--expert-cache-gb")+1]=pressure
         env.update(M5_COMPACT_SCRATCH="1",M5_SINGLE_BUFFER="1",M5_PREFILL_FIT_AUTO="1")
     if trace:
@@ -68,7 +72,11 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
     if profile:
         env["M5_PROFILE"]="1"
     samples=[]
-    peak,out,rc=guarded_cli(cmd,env,log,owner,"residentfull",29000,telemetry=samples,commit_gib=90)
+    if guard16 and pressure!="7.6":
+        raise ValueError("unexpected compact budget")
+    guard_mode,limit=("balanced16",16384) if guard16 else ("residentfull",29000)
+    guard_record={}
+    peak,out,rc=guarded_cli(cmd,env,log,owner,guard_mode,limit,telemetry=samples,commit_gib=90,guard_record=guard_record)
     s=log.read_text(errors="replace")
     if rc or "ready in" not in s or "listening on" in s or "the card chooses" not in s:
         raise ValueError((rc,log,s[-450:]))
@@ -107,7 +115,9 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
     sites=re.findall(r"split refill sites (\d+)",s)
     if split and (len(sites)!=1 or int(sites[0])<=0):
         raise ValueError(("missing split kernel",log))
-    return dict(split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
+    if grid is not None and re.findall(r"split-grid27=(\d+) base=(\d+)",s)!=[(str(grid),str(blocks))]:
+        raise ValueError(("grid mismatch",log))
+    return dict(idle_mib=guard_record["idle_mib"],grid=grid,guard_mode=guard_mode,limit=limit,split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest(),input_sha256=hashlib.sha256(data).hexdigest())
 
 def main(owner=None):

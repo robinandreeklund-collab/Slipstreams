@@ -21,7 +21,7 @@ BUDGETS = {"balanced16": (78, "7.6", 16384), "fixedtime": (206, "20", 29000), "f
            "fork16": (84, "8.2", 16384), "forkfull": (206, "20", 29000)}
 
 
-def guarded_cli(cmd,environ,log,owner,mode,limit,telemetry=None,*,commit_gib=None):
+def guarded_cli(cmd,environ,log,owner,mode,limit,telemetry=None,*,commit_gib=None,guard_record=None):
     import tempfile
     def commit_guard(minimum):
         import ctypes
@@ -34,6 +34,8 @@ def guarded_cli(cmd,environ,log,owner,mode,limit,telemetry=None,*,commit_gib=Non
     if commit_gib is not None:
         commit_guard(commit_gib)
     peak = guard(owner,True)
+    if guard_record is not None:
+        guard_record['idle_mib']=peak
     if mode=="balanced16" and (peak>=2100 or limit!=16384):
         raise SystemExit(75)
     if (mode=="fixed16" and peak>=2200) or (mode in ("fit16","adaptive16","fork16","resident16") and peak>=1750):

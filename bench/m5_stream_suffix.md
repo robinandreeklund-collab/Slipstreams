@@ -3515,3 +3515,19 @@ Next guarded balanced16 wide reader at 7.6 GB 2262 slots when desktop
 below 2100 MiB (2316 after run). Prefer this over stack16 CLI as
 default wide prefill is faster. If blocked test full-device pressure
 with 7.6 GB cache and 64-block split, no 16 GiB claim. Keep guards.
+
+## 2026-12-27 10:41 CET - 2262 slots and parallel development
+Robin asked to continue autonomously until stop. Three 6.2-sol workers
+reviewed scratch, generated grid pilot, audited checks. Followups assigned
+scratch27 and quality27 (bench/m5_stream_scratch27.py, report_m5_wide27.py).
+wide76 ABBA full-device only, 7.6 GB expert cache, 64 blocks. Pooled
+decode 93.79 -> 98.57/s, 8/8 wins but one control dipped to 85.5.
+Candidate 95.7..99.9, mean TTFT 783 vs 775 ms, peak 15695 MiB vs
+15892. Wide transfers 141.98 GB, decode 318.99 GB per four prompts
+both arms. Matched token and prefill hashes. EN/DE/EN/SV code, 256
+tokens ignore EOS. No strict 16 GiB claim. Added idle logging for
+future runs and wideguard16 with balanced16 gate. Prefer when <2100.
+GPU session 72596 PID 6312 lock stream-splitgrid27-6312 active,
+idle 2196 at start. Pilot build succeeded. Collect and verify
+py -3.13 -B bench/check_m5_cuda_splitgrid27.py when done, commit JSON.
+Inspect agent deliverables. Keep one GPU queue. No live service changes.
