@@ -3686,3 +3686,19 @@ GPU session 72596 PID 6312 lock stream-splitgrid27-6312 active,
 idle 2196 at start. Pilot build succeeded. Collect and verify
 py -3.13 -B bench/check_m5_cuda_splitgrid27.py when done, commit JSON.
 Inspect agent deliverables. Keep one GPU queue. No live service changes.
+
+## 2026-12-27 10:49 CET - verified split grid and cache retention
+Full-device pressure, 2262 slots. Grid sweep 64/48/96/32 pooled
+98.89/99.82/98.52/100.00. 32 won 8/8 vs 64, min 97.1. Independent
+widehit27 ABBA at 64 blocks resetting resident credit before each
+request and enabling 116 after prefill cut decode misses 95439 to
+91351 (318.99 -> 305.33 GB/panel). Wide 141.98 -> 141.91 GB.
+Decode 99.00 -> 100.70/s, 8/8 wins, min 98.7, TTFT 771 -> 771 ms.
+Matched generated hashes, logits hashes and choice counts. Candidate
+peak 15693 MiB sampled. Not a guarded 16 GiB test. No production changes.
+Fixed generated scratch fallback (two sites), report cross-binary check.
+Scratch pilot compiled. Session 7923 PID 45284 stream-scratch27-45284
+started at idle 2196. Collect and check scratch27, commit JSON. Then
+combine grid32 and credit116 at 2262 slots vs matched baseline,
+prioritize balanced16 guard when idle <2100. Consider 80 slots/layer
+with scratch savings. No broad quality claim or held-out use.

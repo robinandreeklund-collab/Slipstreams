@@ -20,7 +20,7 @@ def parser(exe):
         if p.returncode!=2 or b"--amix-from" not in p.stderr:
             raise ValueError((args,p.returncode,p.stderr[:150]))
 
-def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None):
+def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select=False,early=True,trace=False,pressure=None,blocks=128,split=False,guard16=False,grid=None,credit=None,scratch=None):
     from check_m5_cuda_mtptrace import guarded_cli,BASE
     fixture=LAB/"offline-amix.txt"
     prompts=EDGE+PANEL
@@ -62,6 +62,12 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         if not split or grid not in (32,48,64,96):
             raise ValueError("invalid split grid")
         env["M5_SPLIT_GRID27"]=str(grid)
+    if credit is not None:
+        if credit not in (0,116) or scratch is not None:
+            raise ValueError("invalid credit")
+        env["M5_CREDIT27"]=str(credit)
+    if scratch is not None:
+        env["M5_SCRATCH27"]=str(int(scratch))
     slots=5974
     if pressure:
         slots={"12":3567,"10":2987,"9":2668,"8.2":2436,"7.6":2262}[pressure]
@@ -117,7 +123,13 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         raise ValueError(("missing split kernel",log))
     if grid is not None and re.findall(r"split-grid27=(\d+) base=(\d+)",s)!=[(str(grid),str(blocks))]:
         raise ValueError(("grid mismatch",log))
-    return dict(idle_mib=guard_record["idle_mib"],grid=grid,guard_mode=guard_mode,limit=limit,split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
+    if credit is not None and re.findall(r"widehit27 credit=(\d+)",s)!=[str(credit)]*4:
+        raise ValueError(("credit mismatch",log))
+    arena=re.findall(r"scratch27 rows=256 arena_bytes=\d+ overlay_saved=(\d+)",s)
+    reserve=re.findall(r"scratch27 slots=2262 ew_saved=(\d+)",s)
+    if scratch is not None and (len(arena)!=int(scratch) or len(reserve)!=int(scratch)):
+        raise ValueError(("scratch mismatch",log))
+    return dict(credit=credit,scratch=scratch,saved_bytes=sum(map(int,arena+reserve)),idle_mib=guard_record["idle_mib"],grid=grid,guard_mode=guard_mode,limit=limit,split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest(),input_sha256=hashlib.sha256(data).hexdigest())
 
 def main(owner=None):
