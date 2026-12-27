@@ -3725,3 +3725,18 @@ existing engine flag inside offline --ids. Diagnostic timing only.
 -> 98.6, above 100 6 -> 10/12. 8/12 paired wins, peak 15491 MiB.
 TTFT 759 -> 761 ms, mean total 11.400 -> 11.352 s. Decode transfer
 1915.03 -> 1799.85 GB per six. Gain small vs between-run drift.
+
+## 2026-12-27 13:09 CET - eight multilingual code questions
+SV ZH DE FR AR ES JA EN, 513..2355 prompt tokens. Two orders per arm,
+all 64 generated sequences matched across budgets and threshold choices.
+Only 2/16 replies per arm reached EOS, 14 hit 1024. Offline, no HTTP.
+Strict 16 GiB 0 -> 50 won 16/16, pooled 101.03 -> 107.76 tok/s, minimum
+95 -> 103.1. Mean TTFT 694 -> 686 ms, mean total 10.418 -> 9.802 s.
+Peak 15487 MiB, decode 2323 -> 2185 GB per eight, wide read 267.89 ->
+268.15 GB. Prompt tokens per TTFT second 1789 -> 1810. Clock drift
+between launches, requiring interleaved check before interpreting gain.
+Full cache won 9/16, 158.06 -> 158.39, min 150.3 -> 150.6. TTFT 512 ->
+513 ms, total 6.727 -> 6.715 s. Peak 27186 MiB. Decode 684 -> 652 GB,
+wide read 189.26 -> 189.58 GB. Prompt tokens per TTFT second 2427 ->
+2422. Keep gate off at full. Exactness here is against MTP control,
+not semantic validation. No changes to defaults.

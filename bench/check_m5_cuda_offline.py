@@ -31,7 +31,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         prompts=prompts[rotate:]+prompts[:rotate]
         fixture=LAB/f"wide-six-{rotate}.txt"
     if natural:
-        if rotate is None or exe.name not in ("m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe","m5_shortrounds27.exe","m5_shortgate27.exe","m5_widegate27.exe","m5_widefull27.exe","m5_widebins27.exe"):
+        if rotate is None or exe.name not in ("m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe","m5_shortrounds27.exe","m5_shortgate27.exe","m5_widegate27.exe","m5_widefull27.exe","m5_widebins27.exe","m5_widepair27.exe"):
             raise ValueError("natural EOS requires dedicated offline binary and panel")
         fixture=LAB/f"wide-eos-{rotate}.txt"
     if extended:
@@ -56,13 +56,20 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
         fixture=LAB/(f"short-cross-{rotate}.txt" if cross else f"short-chat-{rotate}.txt")
         cap=512
     if multi:
-        if not natural or short or extended or rotate not in (0,4) or not wide or not guard16:
+        if not natural or short or extended or rotate not in (0,4) or not wide:
+            raise ValueError("unexpected multilingual panel")
+        if (guard16,pressure,exe.name) not in ((True,"7.6","m5_widegate27.exe"),(False,"20","m5_widefull27.exe"),(True,"7.6","m5_widepair27.exe")):
             raise ValueError("unexpected multilingual panel")
         prompts=json.loads(Path("bench/m5_stream_widemulti_manifest.json").read_bytes())
         if len(prompts)!=8 or any(not 384<=r["length"]<=3072 for r in prompts):
             raise ValueError("invalid multilingual lengths")
         prompts=prompts[rotate:]+prompts[:rotate]
         fixture=LAB/f"wide-multi-{rotate}.txt"
+    paired=exe.name=="m5_widepair27.exe"
+    if paired:
+        if not multi or gate not in (0,50):
+            raise ValueError("unexpected paired pilot")
+        fixture=LAB/f"wide-pair-{rotate}.txt"
     lines=[]
     for item in prompts:
         n=item["length"]
@@ -105,7 +112,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError("invalid split grid")
         env["M5_SPLIT_GRID27"]=str(grid)
     if credit is not None:
-        if credit not in (0,116) or (scratch is not None and exe.name not in ("m5_widearena27.exe","m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe","m5_shortrounds27.exe","m5_shortgate27.exe","m5_widegate27.exe","m5_widefull27.exe","m5_widebins27.exe")):
+        if credit not in (0,116) or (scratch is not None and exe.name not in ("m5_widearena27.exe","m5_wideeos27.exe","m5_shortpass27.exe","m5_shortseed27.exe","m5_shorttail27.exe","m5_shortfull27.exe","m5_shortrounds27.exe","m5_shortgate27.exe","m5_widegate27.exe","m5_widefull27.exe","m5_widebins27.exe","m5_widepair27.exe")):
             raise ValueError("invalid credit")
         env["M5_CREDIT27"]=str(credit)
     if scratch is not None:
@@ -132,7 +139,7 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
             raise ValueError("tail configuration")
         env["M5_TAIL27"]=str(tail)
     if gate is not None:
-        if gate not in (0,30,50) or exe.name not in ("m5_shortgate27.exe","m5_widegate27.exe","m5_widefull27.exe","m5_widebins27.exe"):
+        if gate not in (0,30,50) or exe.name not in ("m5_shortgate27.exe","m5_widegate27.exe","m5_widefull27.exe","m5_widebins27.exe","m5_widepair27.exe"):
             raise ValueError("unexpected gate")
         env["M5_GATE27"]=str(gate)
     if wide96:
@@ -218,11 +225,19 @@ def capture(owner,threshold,exe=EXE,sparse=False,wide=False,profile=False,select
     if gate is not None:
         if f"m5: gate27 threshold={gate}\n" not in s:
             raise ValueError("gate mismatch")
+        schedule=[gate]*len(rows)
+        if paired:
+            schedule=[50*int((i%4 in (1,2)) ^ (gate==50)) for i in range(8)]
+            actual=re.findall(r"paired27 request=(\d+) gate=(\d+)",s)
+            if actual!=[(str(i),str(g)) for i,g in enumerate(schedule)]:
+                raise ValueError("paired schedule mismatch")
         for i,r in enumerate(rows):
             total,narrow,broad=map(int,re.search(rf"\[serve\] {i}: (\d+) rounds, .*?windows of 1, 2, 4: (\d+), (\d+), 0;",s).groups())
-            if total!=narrow+broad or (not gate and narrow):
+            if total!=narrow+broad or (not schedule[i] and narrow):
                 raise ValueError("width mismatch")
             r.update(rounds=total,narrow=narrow)
+            if paired:
+                r["threshold_pct"]=schedule[i]
     return dict(gate=gate,tail=tail,cross=cross,seed=seed,shortpass=shortpass,wide96=wide96,short=short,rotate=rotate,credit=credit,scratch=scratch,saved_bytes=sum(map(int,arena+reserve)),idle_mib=guard_record["idle_mib"],grid=grid,guard_mode=guard_mode,limit=limit,split=split,sites=sites,blocks=blocks,slots=slots,pressure=pressure,early=select and early,transfers=transfers,wide=wide,profile=profile,detail=detail,sparse=sparse,threshold=threshold,peak_mib=peak,log=log.name,rows=rows,telemetry=samples,
                 binary=hashlib.sha256(exe.read_bytes()).hexdigest(),input_sha256=hashlib.sha256(data).hexdigest())
 

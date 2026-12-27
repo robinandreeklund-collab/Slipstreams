@@ -3885,3 +3885,19 @@ widebins16 complete. Gate 0 confidence 0.40-0.49 rounded accepted 29.1%, 0.50-0.
 TTFT 759 -> 761 ms, mean total 11.400 -> 11.352 s. Decode transfer
 1915.03 -> 1799.85 GB per six. Gain small vs between-run drift.
 widemulti16 ABBA session 73966 PID 47836 in progress with first control saved. Eight new dev prompts SV ZH DE FR AR ES JA EN 513..2355. Rebuild via venv-mistral-common bench/build_m5_stream_sparseinputs.py --multi (verified twice). Collect and verify, commit JSON. Full cache companion with same prompts next. No confirm.
+
+## 2026-12-27 13:09 CET - eight multilingual code questions
+SV ZH DE FR AR ES JA EN, 513..2355 prompt tokens. Two orders per arm,
+all 64 generated sequences matched across budgets and threshold choices.
+Only 2/16 replies per arm reached EOS, 14 hit 1024. Offline, no HTTP.
+Strict 16 GiB 0 -> 50 won 16/16, pooled 101.03 -> 107.76 tok/s, minimum
+95 -> 103.1. Mean TTFT 694 -> 686 ms, mean total 10.418 -> 9.802 s.
+Peak 15487 MiB, decode 2323 -> 2185 GB per eight, wide read 267.89 ->
+268.15 GB. Prompt tokens per TTFT second 1789 -> 1810. Clock drift
+between launches, requiring interleaved check before interpreting gain.
+Full cache won 9/16, 158.06 -> 158.39, min 150.3 -> 150.6. TTFT 512 ->
+513 ms, total 6.727 -> 6.715 s. Peak 27186 MiB. Decode 684 -> 652 GB,
+wide read 189.26 -> 189.58 GB. Prompt tokens per TTFT second 2427 ->
+2422. Keep gate off at full. Exactness here is against MTP control,
+not semantic validation. No changes to defaults.
+13:11 CET widepair16 session 97667 PID 54576 underway. Interleave per request ABBA then invert, two rotations. First launch verified. Collect and commit pending JSON. Compare paired, then address short prompts under strict budget. Keep confirm sealed.
