@@ -8,37 +8,56 @@ import time
 from check_m5_cuda_offline import capture, LAB
 from check_m5_cuda_shortbyte27 import main as compare
 
-def profile(owner):
+def profile(owner,gated=False,compact=False):
     exe=LAB/"m5_widemap27.exe"
+    tag="widemap27"
+    if gated:
+        exe=LAB/"m5_gatemap27.exe"
+        tag="gatemap16" if compact else "gatemap27"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     for panel,rotate in enumerate((5,0)):
         ref=json.loads(Path(f"bench/m5_stream_cuda_wideeos27_{panel+1}.json").read_bytes())
-        path=Path(f"bench/m5_stream_cuda_widemap27_{panel}.json")
+        if gated:
+            control=json.loads(Path(f"bench/m5_stream_cuda_widegate16_{panel+1}.json").read_bytes())
+            if compact:
+                ref=control
+        path=Path(f"bench/m5_stream_cuda_{tag}_{panel}.json")
         if path.exists() or not owner:
             row=json.loads(path.read_bytes())
         else:
-            row=capture(owner,4096,exe,wide=True,select=True,early=True,trace=True,pressure="8",
+            row=capture(owner,4096,exe,wide=True,select=True,early=True,trace=True,pressure="7.6" if compact else "8",guard16=compact,gate=50 if gated else None,
                 blocks=64,split=True,grid=32,credit=116,rotate=rotate,scratch=True,natural=True)
             log=(LAB/"mtptraces"/row["log"]).read_text(errors="replace")
             for j,r in enumerate(row["rows"]):
-                for tag in ("mask","duo27"):
-                    lines=re.findall(rf"^{tag}_row {j} ([0-9 ]+)$",log,re.M)
-                    r[tag]=[list(map(int,t.split())) for t in lines]
-        if (row["binary"]!=binary or not 0<row["peak_mib"]<29000
+                for group_tag in ("mask","duo27"):
+                    lines=re.findall(rf"^{group_tag}_row {j} ([0-9 ]+)$",log,re.M)
+                    r[group_tag]=[list(map(int,t.split())) for t in lines]
+        if (row["binary"]!=binary or not 0<row["peak_mib"]<row["limit"] or (compact and not 0<row["idle_mib"]<2100)
                 or any(row[k]!=ref[k] for k in ("pressure","slots","threshold","sparse","wide",
                     "early","profile","split","blocks","guard_mode","limit","grid","credit","rotate",
                     "input_sha256","scratch","saved_bytes"))):
             raise ValueError(("configuration",row["log"]))
-        for a,b in zip(row["rows"],ref["rows"],strict=True):
-            if any(a[k]!=b[k] for k in ("length","logits","digest","generated","choices","eos",
-                    "wide_bytes","misses","fetch_bytes")):
+        if gated and row["gate"]!=50:
+            raise ValueError("gate mismatch")
+        if len(row["rows"])!=6:
+            raise ValueError("panel size")
+        for idx,(a,b) in enumerate(zip(row["rows"],ref["rows"],strict=True)):
+            fields=("length","logits","digest","generated","eos")
+            if not gated or compact:
+                fields+=("choices","wide_bytes","misses","fetch_bytes")
+            if any(a[k]!=b[k] for k in fields):
                 raise ValueError(("reference drift",a["length"],row["log"]))
-            for tag,groups in (("mask",1024),("duo27",2048)):
-                ticks=a[tag]
-                if len(ticks)!=28 or not 0<=a["misses"]-sum(t[2] for t in ticks)<=10*(a["choices"]//570):
+            rounds=a["rounds"] if gated else a["choices"]//570
+            narrow=a["narrow"] if gated else 0
+            if (rounds*570-narrow*280!=a["choices"] or
+                    (gated and any(a[k]!=control["rows"][idx][k] for k in ("rounds","narrow","choices")))):
+                raise ValueError("verification schedule drift")
+            for group_tag,groups in (("mask",1024),("duo27",2048)):
+                ticks=a[group_tag]
+                if len(ticks)!=28 or not 0<=a["misses"]-sum(t[2] for t in ticks)<=10*rounds:
                     raise ValueError(("invalid layer totals",tag,a["length"]))
                 for li,(index,n,m,active,fill,restore,remaining,resident) in enumerate(ticks):
-                    if (li!=index or n*570!=a["choices"] or not 0<=fill<=active<=n*20*groups
+                    if (li!=index or n!=rounds or not 0<=fill<=active<=(n*20-narrow*10)*groups
                             or not 0<=restore<=min(m,resident) or not restore<=remaining<=restore*groups
                             or fill+remaining>m*groups or resident>512):
                         raise ValueError(("invalid demand",tag,li,ticks[li]))

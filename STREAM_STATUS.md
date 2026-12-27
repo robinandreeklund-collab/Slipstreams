@@ -4074,3 +4074,12 @@ Combined 24/24 decode and total wins across six repeated fixtures,
 Mean total 8.938 -> 8.633 s, prompt tokens per TTFT second 2982 ->
 2981. Fixed depth 1 only. Peak 16082 MiB with full guard and 8 GB
 expert cache. All output hashes exact, no strict 16 claim.
+## 2026-12-27 14:50 CET - selective MTP plus eight W2 layers
+GPU lock stream-gateeight27-54872 session 36865 active, collecting second
+audit then ABBA indices 2..5. Both dense demand maps verified. Fixed parser
+shadowing the file tag and recovered panel 1 after checking the executable
+and fixture hashes, rotation and gate. First audit avoided 151.646 GB net
+including repair (95.29 ms), 15911 MiB peak. No gated timing claim yet.
+Next collect session and verify with py -3.13 -B bench/check_m5_cuda_gateeight27.py.
+If idle <2100 MiB run gateeight16, otherwise gateeightrepeat (BAAB 6..9)
+after checking lock, memory and active jobs. No concurrent launches.

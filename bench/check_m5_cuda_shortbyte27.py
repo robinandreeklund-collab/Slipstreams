@@ -8,7 +8,7 @@ import time
 from check_m5_cuda_offline import capture, LAB
 
 
-def main(owner=None,reverse=False,four=False,wide=False,eight=False):
+def main(owner=None,reverse=False,four=False,wide=False,eight=False,gated=False,compact=False):
     layers=(0,1,2,4) if four else (2,4)
     tag="shortfour27" if four else "shortbyte27"
     if wide:
@@ -20,18 +20,26 @@ def main(owner=None,reverse=False,four=False,wide=False,eight=False):
             raise ValueError("eight-layer pilot requires long prompts")
         layers=(0,1,2,3,4,5,8,27)
         tag="wideeight27"
-    exe=LAB/f"m5_{tag}.exe"
+    if gated:
+        if not eight:
+            raise ValueError("gated pilot requires eight layers")
+        tag="gateeight16" if compact else "gateeight27"
+    if compact and not gated:
+        raise ValueError("invalid compact configuration")
+    exe=LAB/"m5_gateeight27.exe" if gated else LAB/f"m5_{tag}.exe"
     binary=hashlib.sha256(exe.read_bytes()).hexdigest()
     arms={0:[],1:[]}
     order=((0,1),(0,0),(1,0),(1,1)) if reverse else ((0,2),(1,2),(0,0),(0,1),(1,1),(1,0))
     for i,(panel,mode) in enumerate(order,start=6 if reverse else 0):
         reference=f"widemap27_{panel}" if wide else f"shortmap27_{panel}_8"
+        if gated:
+            reference=f"gatemap{16 if compact else 27}_{panel}"
         ref=json.loads(Path(f"bench/m5_stream_cuda_{reference}.json").read_bytes())
         path=Path(f"bench/m5_stream_cuda_{tag}_{i}.json")
         if path.exists() or not owner:
             row=json.loads(path.read_bytes())
         else:
-            row=capture(owner,4096,exe,wide=True,select=True,early=True,trace=True,pressure="8",
+            row=capture(owner,4096,exe,wide=True,select=True,early=True,trace=True,pressure="7.6" if compact else "8",guard16=compact,gate=50 if gated else None,
                 blocks=64,split=True,grid=32,credit=116,rotate=5 if wide and not panel else 0,byte_mode=mode,
                 scratch=True,natural=True,short=not wide,shortpass=None if wide else 2,seed=None if wide else 16,cross=bool(panel) and not wide)
             log=(LAB/"mtptraces"/row["log"]).read_text(errors="replace")
@@ -39,15 +47,16 @@ def main(owner=None,reverse=False,four=False,wide=False,eight=False):
                 records=re.findall(rf"^repair27 {j} (\d+) (\d+) (\d+) (\d+) (\d+) ([\d.]+)$",log,re.M)
                 r["repair"]=[list(map(int,t[:-1])) for t in records]
                 r["repair_ms"]=float(records[0][-1]) if records else 0
-        if (row["binary"]!=binary or row["byte_mode"]!=mode or not 0<row["peak_mib"]<29000
-                or any(row[k]!=ref[k] for k in ("pressure","slots","threshold","sparse","wide",
+        if (row["binary"]!=binary or row["byte_mode"]!=mode or not 0<row["peak_mib"]<row["limit"] or (compact and not 0<row["idle_mib"]<2100)
+                or any(row[k]!=ref[k] for k in ("gate","pressure","slots","threshold","sparse","wide",
                     "early","profile","split","blocks","guard_mode","limit","grid","credit","rotate",
                     "short","shortpass","input_sha256","scratch","saved_bytes","seed","cross"))):
             raise ValueError(("configuration",row["log"]))
         saved=0
         for a,b in zip(row["rows"],ref["rows"],strict=True):
             if (any(a[k]!=b[k] for k in ("length","logits","digest","generated","choices","eos",
-                    "wide_bytes" if wide else "short_bytes","misses","fetch_bytes")) or a.get("task")!=b.get("task") or len(a["repair"])!=len(layers)*bool(mode)
+                    "wide_bytes" if wide else "short_bytes","misses","fetch_bytes")) or a.get("task")!=b.get("task") or (gated and any(a[k]!=b[k] for k in ("rounds","narrow")))
+                    or len(a["repair"])!=len(layers)*bool(mode)
                     or (a["repair_ms"]>0)!=bool(mode)):
                 raise ValueError(("mismatch",a["length"],row["log"]))
             if mode:
