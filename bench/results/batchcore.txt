@@ -1,0 +1,20 @@
+tensor result vs float64: max abs error 0.000229 (largest value 2006.9); plain fp32 loop on the CPU: 0.000229
+
+170 blocks, hot weights (45 MB)              rate
+tensor, 8 streams,   4 warps per block           14.2 e12 stream-weights/s
+tensor, 16 streams,  4 warps per block           13.6 e12 stream-weights/s
+tensor, 8 streams,   8 warps per block           26.8 e12 stream-weights/s
+tensor, 16 streams,  8 warps per block           26.0 e12 stream-weights/s
+tensor, 8 streams,  16 warps per block           39.2 e12 stream-weights/s
+tensor, 16 streams, 16 warps per block           45.3 e12 stream-weights/s
+tensor, 8 streams,  32 warps per block           44.2 e12 stream-weights/s
+tensor, 16 streams, 32 warps per block           50.9 e12 stream-weights/s
+scalar, 4 streams per thread,  128 threads       10.8 e12 stream-weights/s
+scalar, 8 streams per thread,  128 threads       17.9 e12 stream-weights/s
+scalar, 4 streams per thread,  256 threads       19.8 e12 stream-weights/s
+scalar, 8 streams per thread,  256 threads       24.0 e12 stream-weights/s
+scalar, 4 streams per thread,  512 threads       27.1 e12 stream-weights/s
+scalar, 8 streams per thread,  512 threads       28.1 e12 stream-weights/s
+
+For scale: one step reads 2.12e9 weights per stream; 64 streams x 12,120 tok/s needs 25.7e12 stream-weights/s,
+the scalar single-stream ceiling is 13.2e12 weights/s (bench/results/alu-ceiling.txt).

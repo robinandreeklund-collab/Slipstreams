@@ -1,0 +1,5 @@
+Engine v2 after the instruction savings, us per step:
+ 8 streams: full 1616  | weights hot 1477,7 | without: input stages 1411,6, layer products 789,9, DeltaNet 1362,3, attention 1587,1, head 1448,9 | products: no weight loads -, no tensor products -, neither -
+16 streams: full 1804,1  | weights hot 1735,4 | without: input stages 1596,8, layer products 966,7, DeltaNet 1420,7, attention 1756,1, head 1614,1 | products: no weight loads 1483,4, no tensor products 1818,4, neither 1548,9
+32 streams: full 2519,7  | weights hot 2476,6 | without: input stages 2323,2, layer products 1353,6, DeltaNet 1846,1, attention 2440,2, head 2258,7 | products: no weight loads 2104, no tensor products 2506,9, neither 2281,1
+64 streams: full 3947,7  | weights hot 3948,3 | without: input stages 3793,1, layer products 2189,8, DeltaNet 2750,6, attention 3846,3, head 3523,5 | products: no weight loads 3523,4, no tensor products 3997,8, neither 3679,4

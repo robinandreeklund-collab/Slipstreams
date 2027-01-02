@@ -1,0 +1,33 @@
+QWEN4-35B-A3B OVER HTTP: ONE REQUEST, NEW TEXTS AND MEMORY (2026-12-16)
+======================================================================
+One RTX 5090 under Windows 11, engine commit c0418e2, the published pack (Slipstream-Qwen4-35B-A3B, tag s4) and its drafter. The server
+was built with the command on the model card and nothing else ran on the card. These are the figures on the model card.
+
+WRITING. One request, thinking off, up to 512 tokens, greedy, best of three, bench/one_stream.py; the rate is completion tokens over the
+whole request, the question and the first token included. ENGINE_CTX=8192, four slots; with and without ENGINE_DRAFTER.
+
+  reply                               no drafter   drafter   tokens   reply's hash, the same in both
+  a short story                            453.8     560.9      512   dee5e1ed5e8a
+  how a transformer picks a token          455.1     704.4      512   90b9cf8172ba
+  a Python function (CSV parser)           456.1   1,037.1      512   ab123f2e3ebc
+  'def quicksort(arr):' continued          446.8   1,211.0      138   2d78e54d64e4
+
+  The prompts, as chat except the last: the script's own; "Explain how a transformer language model produces its next token, step by step.";
+  "Write a Python function that parses a CSV file and returns the rows as dictionaries, with error handling."; "def quicksort(arr):".
+  On 2026-12-15 the README had 427 / 427 / 429 / 423 and 545 / 730 / 1,005 / 1,179. The transformer reply is slower with the drafter than
+  it was then; why has not been looked into.
+
+READING A NEW TEXT. Time from sending a prompt to its first piece of reply, /v1/completions, 32 tokens asked, one request at a time. Three
+different pieces of a software manual for each length, each with a first line of its own; cached_tokens was 0 every time. With the
+drafter, ENGINE_CTX=8192, ENGINE_LONG=131072, eight slots.
+
+  prompt tokens                 first token, ms
+  7,975 / 7,849 / 7,487             272 /   260 /   243
+  30,701 / 30,690 / 30,497          949 /   936 /   934
+  126,035 / 126,163 / 126,000     3,999 / 3,974 / 3,990
+
+MEMORY. nvidia-smi with the server loaded, less the 825 to 828 MiB in use before it started. The same after the requests, within 4 MiB.
+
+  four slots of 8,192, drafter                                   25,000 MiB, less 825: 24,175 MiB = 25.3 GB
+  four slots of 8,192, no drafter                                21,045 MiB, less 828: 20,217 MiB = 21.2 GB
+  eight slots of 8,192, ENGINE_LONG=131072, drafter              28,385 MiB, less 828: 27,557 MiB = 28.9 GB

@@ -1,0 +1,197 @@
+What a second card said about this one
+======================================
+A session on an RTX 5060 Ti (sm_120, 36 multiprocessors, 8 GB, 448 GB/s) built the engine unchanged and ran the
+checks. Its full record is bench/results/rtx-5060-ti.txt on the branch results/rtx-5060-ti; this is what it changed
+here.
+
+Correct everywhere it was checked
+---------------------------------
+The portable check's logits hash and the token line match bit for bit on that card, at three commits and with both
+the default layout and a tuned one. Integer products and a fixed epilogue order carry across cards, as expected -
+and now measured rather than assumed.
+
+The fraction of peak bandwidth does not carry, and that is the useful part
+-------------------------------------------------------------------------
+Scaling this card's 960 us a step by peak bandwidth predicted 3.8 ms there. It measured 2.471 ms - 1.55 times
+faster - and reached 75 % of its peak bandwidth where this card reaches 48 %. A fit through both is about 460 us of
+fixed time a step plus the weights at some 92 % of peak. On a card with a quarter of the bandwidth the fixed part
+hides inside the reading; here it is most of what is left to win. That agrees with the stage profile - the norm
+stage alone is 157 us of a step - and it says plainly where one stream is lost on this card: not in the weights.
+
+A default I set on one text, and should not have
+------------------------------------------------
+The draft head's row count went to 32,768 on a sweep over one text, where it drafted as well as 98,304 for a third
+of the bytes. Over four texts on the other card it holds on that text and on free running and loses 13 to 15 % on
+two others - 1.69 tokens a pass against 1.95 - which cost 8.6 % of one request over HTTP. The engine is
+bit-identical across the cards, so the difference is the text, not the card. The default is 98,304 again. 65,536
+tied with it there (2,114 against 2,121 tok/s summed over the four texts) and is worth confirming on a quiet card;
+the lesson is that a sweep over one text does not settle a default, and the write-up of that sweep now says so.
+
+What it found in the code
+-------------------------
+- mm_bar refused a shape above 170 blocks, which was this card's multiprocessor count written as a constant. The
+  engine now asks the card (cudaGetDeviceProperties) at init, so the test is the card's own.
+- V2_LAYOUT on the down product with slices of 2 or 4, and V2_NO moving across 2, change the tokens. That is the
+  group form of the activation scales by design - a slice that straddles a rotation group joins the scales - but a
+  sweep has to check the tokens, not only the time.
+- bench/membw.cu asks for 12 GB, which an 8 GB card cannot give.
+
+What it measured that this card cannot yet
+------------------------------------------
+- The third column (V2_PAIR3) is a net loss there at one stream: the chained head costs about 260 us a pass and the
+  column itself 180 us more, 12 to 16 % of a pass, against -9 % on chat, a tie on free running, -5 % and +8.5 % on
+  two prompts. The best single configuration it measured was that +8.5 % one: 651 tok/s, 2.53 tokens a pass. Its run
+  predates V2_MTP_ROWS2, which cuts the chained call's reading from 29 MB to 3.6 MB with four hundredths of a per
+  cent of its hit rate given up, so the 260 us is an overestimate of what it costs now.
+- The conveyor costs the latency-bound stages about 200 us a step there: with V2_PF1=-1 the norm stage falls from
+  244 to 127 us, the DeltaNet kernel from 153 to 99 and the activation stage from 92 to 60, back to this card's
+  times. It still wins net through the L2 prefetch, which says the prize is a conveyor that does not take the
+  multiprocessors while the stages run.
+- Per-batch layouts: -2.7 % at 8 streams, -5.4 % at 32 and -4.6 % at 64, each with its own V2_LAYOUT. The server
+  cannot use them, because one layout applies to every batch size - so a layout per batch size is a change worth
+  making.
+
+Where the fixed time might be: 297 launches a step
+--------------------------------------------------
+ENGINE_PROFILE now prints the decode graph's node count, which needs no quiet card: a step is 297 nodes, every one
+of them a kernel, 12.4 a layer. Nothing in it is a copy or an event, which is as it should be.
+
+A graph node still costs something to issue - a few tenths of a microsecond each on this architecture, so roughly a
+hundred to a hundred and fifty microseconds of a step at 297 of them. Against the 460 us of fixed time the two-card
+fit gives, that is a third of it, in a place that no amount of bandwidth tuning touches. The rest sits in the
+stages that are latency-bound rather than byte-bound, which the profile already names.
+
+The 12.4 a layer is the number to attack, and the way to attack it is fusion: a layer runs a norm, an input
+product, the DeltaNet kernels, an output product, a second norm, the gate and up product, the activation and the
+down product, each as its own launch, with the small ones costing more in issue than in work. The two already
+fused - the norm into the product's prologue (V2_FUSE1) and the activation into the down product's epilogue - are
+the pattern for the rest.
+
+Round four: both row counts settled, on four texts each
+-------------------------------------------------------
+The second card ran the list and sent back numbers that change two defaults and confirm the shape of a mistake I
+made twice.
+
+The first draft's row count is 65,536. Over HTTP at one stream it gives 597-619 tok/s against 98,304's 577-595,
++3.5 to +4.0 % in each of three alternating rounds, and in pass mode it is ahead on all four texts (+1.4 to +3.0 %,
++2.1 % summed: 2,173 against 2,129). It reads 59 MB a pass instead of 88. The tie I asked to have confirmed came
+back a win.
+
+The chained call's row count is 32,768, not 4,096 - the same trap, sprung the same way. On one text 4,096 cost four
+hundredths of a per cent of the chained hit rate; on four it loses the chained draft on two of them, 2.18 tokens a
+pass against 2.42 and 1.90 against 1.98, with the other two unaffected. The lesson is now written where the number
+is: a row count is measured on several texts, never one, however clean the single text's curve looks.
+
+The third column stays off. Its cost over two columns fell from about 435 to 280 us a pass with the chained call
+reading less, 8 % of a pass, but the summed tok/s over four texts still favours two columns (2,173 against 2,142 at
+its best), and chat loses 6 to 9 % with three columns whatever they read. One text alone makes the case for it -
+"The capital of France is" at 652 tok/s, +7.6 % over the best two-column - which is exactly the pattern that should
+no longer convince anyone here. If it is ever switched on it should be gated on recent chained hits, not on a flag.
+
+mm_bar opened nothing there, and the reason is worth keeping: it is only reached at V2_BAR=1, which is not the
+default, and on a 36-multiprocessor card the corrected limit is stricter than the constant it replaced. V2_BAR=1
+lost 280-350 us at every layout tried. The fix is still right - a card's own count is the only correct test - it
+simply has no reward on that card.
+
+Round five: the conveyor as a curve, and what it costs the stages
+-----------------------------------------------------------------
+The conveyor's width is now min(48, the card's multiprocessors) rather than a flat 48, which leaves this card at 48
+and puts a 36-multiprocessor card at 36. The curve behind it, measured at one stream with Nsight per kernel:
+
+   blocks      the pull      the 48 products      norm      activation      a step
+      off             -                1,222       143              63       2,797
+        4         6,756                1,213       129              62       7,403
+       24         2,142                    -       151              86       2,657
+       36         1,789                  757       213              92       2,395
+       48             -                  716       258              95       2,527
+       96             -                    -       336             136       2,770
+      170         1,550                  567       437             287       3,163
+
+Three things fall out of it. The pull falls as one over the blocks and flattens past 64, so a wide conveyor buys
+nothing after that. The products get faster the wider it is - 1,222 us off against 567 at 170 - which is the L2
+prefetch doing exactly what it was built to do. And the latency-bound stages pay for every block of it: the norm
+triples from 143 to 437, the activation more than quadruples. Below about 24 blocks the step waits on the pull,
+above about 40 it waits on the stages, and the least is 36 to 40 - about one block a multiprocessor, -3 % against
+the flat 48. Past 64 blocks the summed kernel time still falls while the step rises, which is the main stream
+waiting its turn to be scheduled, a cost no kernel duration shows.
+
+The measurement the curve does not make is also clear: the conveyor still wins net, so the prize is not to tune its
+width further but to build one that yields its multiprocessors while a stage runs. The stages run at this card's
+times when it is off; everything they lose beyond that is the conveyor sitting in their seats.
+
+What the 297 launches are worth, and why the obvious fusion does not take them
+------------------------------------------------------------------------------
+The node count makes the fusion mask legible for the first time. At one stream, 2B:
+
+   V2_FUSE1      nodes a step      a layer      output
+      6 (default)        297         12.4       bit-identical baseline
+      7                  249         10.4       bit-identical
+     14                  273         11.4       differs
+     15                  225          9.4       differs
+
+Bit 0 is the norm folded into the input and gate-and-up products' prologues: 48 launches gone, a sixth of the step's
+nodes, and the tokens come out bit for bit the same. Bit 3 is the MLP activation folded into the down product, and
+it changes the numbers - it quantizes on a different group boundary - so it is not a free switch whatever it saves.
+
+And bit 0 was measured long ago, in bench/results/v2-conveyor.txt: with the conveyor and the other two stages fused,
+the step is 1,019 us, and with the norm fused as well it is 1,033. Removing 48 launches made it 14 us slower.
+
+That is the useful number here. Forty-eight launches at a few tenths of a microsecond each is some fifteen
+microseconds of issue; the prologue recomputes the norm once a block, which costs about thirty. So the launch cost
+is real, it is roughly what counting predicted, and folding a stage into a prologue is not the way to collect it -
+the recompute is dearer than the launch. What is left is the harder shape: fewer and larger kernels rather than the
+same work in fewer prologues. The node count is now printed on every profiled run, so the next attempt can be
+judged by its launches before the card is ever free.
+
+Round six: the conveyor's batch cut-off belongs to the card too
+---------------------------------------------------------------
+The same shape again, one level up. The conveyor is switched off above a batch size, and that size was 32 on this
+card by measurement and 32 everywhere by assumption. On 36 multiprocessors, step time in us, default layout, min of
+four interleaved rounds:
+
+   streams      conveyor on      off
+         8            2,869    3,085      the conveyor still wins
+        16            3,653    3,515      -3.8 % to turn it off
+        24            5,045    4,420      -12.4 %
+        32            5,534    4,778      -13.7 %
+        64            8,705    7,803      +11.6 % to turn it on, so the existing switch-off is right
+
+No block count between 8 and 64 rescues it at 16 streams or above, so it is not a width that is wrong. The reason is
+the one the width curve already gave: more streams mean more arithmetic for every byte read, so the multiprocessors
+the conveyor holds are worth more than the prefetch it buys - and on a card with a fifth of the multiprocessors that
+crossing arrives at a fifth of the batch size. The cut-off now scales with the card, 32 x multiprocessors / 170
+rounded down to octets with a floor of eight: unchanged at 32 here, eight there.
+
+There is no crossing between 8 and 16 to find, which took a correction to see. The test is made on the padded batch
+- v2 rounds streams up to octets, and the server only builds step graphs for 1, 2, 4, 8, 16, 24 and so on, calling
+configure(n < 8 ? 8 : n) - so 9 to 15 active streams all run the 16-stream graph and the decision only ever sees 8
+or 16. The one thing the scaled cut-off has to get right on a card is which side of that octet boundary it falls,
+and round six measured both sides of it: on at 8, off at 16.
+
+That is three defaults in two days that were a constant where they should have been a function of the card: the
+block limit of mm_bar, the conveyor's width, and now its batch cut-off. Each was measured on this card and written
+down as a number. The pattern is worth remembering when the next one is written: a number taken from one card is a
+function of that card until a second card says otherwise.
+
+The obvious way to make the conveyor yield its multiprocessors, and why it cannot work
+--------------------------------------------------------------------------------------
+The conveyor curve's conclusion was that the prize is a conveyor that yields its multiprocessors while a latency-
+bound stage runs. The first thing anyone would try is a lower stream priority, so that when one of the conveyor's
+blocks finishes the scheduler prefers a block of the step's own kernels. It was two lines, and it is twice as slow:
+1,864 us a step against 929 at one stream, minimum of four interleaved rounds.
+
+The reason is structural and should have been obvious before measuring. The step forks the conveyor onto its own
+stream per product and joins it once at the end, so the conveyor is on the critical path of the step. Making it
+patient does not make it polite - it makes the step wait for it. Priority is the wrong lever for anything a step
+waits on.
+
+What the curve actually asks for is a conveyor allowed to lag into the next step: pulling layer 3's weights while
+layer 1 computes, and never being waited for within a step at all. A captured graph has no way to express that - the
+forked stream must rejoin inside the graph - so it would need either a persistent conveyor outside the graph with
+its own synchronisation, or the pull folded into the product kernels themselves, which is the megakernel question
+again. Neither is a tuning change.
+
+The knob stays as V2_PF1_PRIO, off, because it is the first idea anyone will have and the measurement is the answer.
+Two other dead ends worth recording so they are not tried twice: a device-to-device copy cannot serve as a read-only
+prefetch, because a copy has to write somewhere and writing a product's 33 MB doubles the traffic the conveyor
+exists to hide; and the copy engines cannot be used to warm L2 without that write.

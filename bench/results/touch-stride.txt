@@ -1,0 +1,20 @@
+1. bytes brought in per second (GB/s) when one word is touched every `stride` bytes; 1 GiB, cold
+blocks x threads    stride  16  stride  32  stride  64  stride 128  stride 256
+   4 x 64                   69         119         245         482         937
+   8 x 64                  138         246         498         944        1889
+  16 x 64                  285         498         995        1926        3799
+  32 x 64                  581         962        1965        3771        7123
+  64 x 64                 1121        1523        3061        5814       11186
+   4 x 256                 261         349         700        1112        1714
+   8 x 256                 533         690        1389        2255        3377
+  16 x 256                1025        1338        2704        4184        6431
+  32 x 256                1538        1557        3060        5981       11223
+  64 x 256                1553        1557        3080        5917        9217
+
+2. 64 regions of 16 MB: touch (32 x 256) then full read (170 x 256), queued back to back; us per region
+full read, cold: 12.7    full read right after a full read (hot): 5.4
+stride  16: touch 14.1    full read after the touch 5.0
+stride  32: touch 12.8    full read after the touch 6.3
+stride  64: touch 10.0    full read after the touch 7.7
+stride 128: touch 8.3    full read after the touch 10.3
+stride 256: touch 7.3    full read after the touch 12.0

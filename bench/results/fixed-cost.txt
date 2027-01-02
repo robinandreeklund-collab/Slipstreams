@@ -1,0 +1,9 @@
+empty, 1 block x 32 threads                                  0.57 us per kernel
+empty, 257 blocks x 256 threads                              0.56 us per kernel
+empty, 384 blocks x 256 threads                              0.66 us per kernel
+empty, 64 blocks x 1024 threads                              0.53 us per kernel
+prologue K=2048, 257 x 256 (in)                              2.70 us per kernel
+prologue + norm K=2048, 257 x 256 (in, fused norm)           4.61 us per kernel
+prologue + norm K=2048, 384 x 256 (gate+up, fused norm)      4.75 us per kernel
+prologue K=2048, 128 x 512 (out)                             2.06 us per kernel
+prologue K=6144, 64 x 1024 (down)                            2.46 us per kernel

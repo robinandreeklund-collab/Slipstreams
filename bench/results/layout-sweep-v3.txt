@@ -1,0 +1,32 @@
+in(delta),out,gate+up,down,in(attn) -> us/step (min of 3), margins identical to the default layout
+10,4,11,4,10 (default): 790,9
+10,4,11,4,11    :  796,8   True
+10,4,11,4,30    :  796,3   True
+20,4,11,4,10    :  802,7   True
+21,4,11,4,10    :  802,6   True
+10,4,22,4,10    :    863   True
+10,4,23,4,10    :  884,8   True
+10,4,24,4,10    :  783,6   True
+10,4,31,4,10    :  790,6   True
+10,25,11,4,10   :  803,9   True
+10,26,11,4,10   :  803,9   True
+10,29,11,4,10   :  833,1   True
+10,4,11,25,10   :  818,3   True
+10,4,11,26,10   :  814,5   True
+10,4,11,29,10   :  840,8   True
+second round (min of 4); last column: same tokens as the default layout 10,4,11,4,10 (default): 790,1
+10,4,24,4,10    :  786,5   True
+10,4,36,4,10    :  803,5   True
+10,4,32,4,10    :  780,7   True
+10,4,33,4,10    :  795,6   True
+10,4,34,4,10    :    818   True
+10,4,35,4,10    :  795,3   True
+24,4,24,4,10    :  793,1   True
+10,4,24,4,24    :  788,2   True
+10,28,24,4,10   :  793,7   True
+10,4,24,28,10   :  796,6   True
+32,4,24,4,10    :  787,7   True
+33,4,24,4,10    :  794,5   True
+10,4,24,4,33    :  790,9   True
+10,4,24,4,12    :  787,7   True
+interleaved x7, 250 tokens (min / median): gate+up 8x32 789,8 / 793,4   24x32 784,6 / 788,4   24x16 780,7 / 783

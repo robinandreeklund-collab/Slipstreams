@@ -1,0 +1,34 @@
+head [248320 x 2048], 1600 test states; head of today: 286.1 MB per step
+rotation check: largest logit difference 0.0000
+
+sign1: 1.00 bits, weight error 36.36 %, coarse copy 63.6 MB   (39 s)
+  rank of the exact best token in the coarse order: 0 in 81.12 %, median 0, 99th pct 19, max 115
+  k    16: arg max exact  98.875 %  KL mean 0.152608  p99 2.09008  max 5.6958  mass outside mean 0.04109 max 0.9630     63.6 MB = 22 % of today
+  k    64: arg max exact  99.562 %  KL mean 0.071463  p99 1.38123  max 2.2224  mass outside mean 0.02335 max 0.8784     63.7 MB = 22 % of today
+  k   256: arg max exact 100.000 %  KL mean 0.033476  p99 0.86631  max 1.1930  mass outside mean 0.01317 max 0.7600     64.1 MB = 22 % of today
+  k  1024: arg max exact 100.000 %  KL mean 0.014656  p99 0.42580  max 0.8766  mass outside mean 0.00679 max 0.5769     65.7 MB = 23 % of today
+  k  4096: arg max exact 100.000 %  KL mean 0.005171  p99 0.14092  max 0.4821  mass outside mean 0.00293 max 0.3094     72.0 MB = 25 % of today
+
+lm3: 1.58 bits, weight error 19.03 %, coarse copy 100.8 MB   (50 s)
+  rank of the exact best token in the coarse order: 0 in 88.00 %, median 0, 99th pct 5, max 27
+  k    16: arg max exact  99.750 %  KL mean 0.048529  p99 0.67598  max 1.4050  mass outside mean 0.03294 max 0.9353    100.8 MB = 35 % of today
+  k    64: arg max exact 100.000 %  KL mean 0.021334  p99 0.40594  max 0.5784  mass outside mean 0.01819 max 0.8375    100.9 MB = 35 % of today
+  k   256: arg max exact 100.000 %  KL mean 0.010344  p99 0.28155  max 0.4295  mass outside mean 0.01023 max 0.6982    101.3 MB = 35 % of today
+  k  1024: arg max exact 100.000 %  KL mean 0.004414  p99 0.12376  max 0.3323  mass outside mean 0.00509 max 0.4831    102.9 MB = 36 % of today
+  k  4096: arg max exact 100.000 %  KL mean 0.001490  p99 0.03615  max 0.1608  mass outside mean 0.00206 max 0.2295    109.1 MB = 38 % of today
+
+lm4: 2.00 bits, weight error 11.76 %, coarse copy 127.1 MB   (69 s)
+  rank of the exact best token in the coarse order: 0 in 92.88 %, median 0, 99th pct 3, max 26
+  k    16: arg max exact  99.938 %  KL mean 0.021469  p99 0.32486  max 0.4253  mass outside mean 0.03002 max 0.8893    127.2 MB = 44 % of today
+  k    64: arg max exact 100.000 %  KL mean 0.010257  p99 0.21946  max 0.2999  mass outside mean 0.01702 max 0.8143    127.3 MB = 44 % of today
+  k   256: arg max exact 100.000 %  KL mean 0.004930  p99 0.13330  max 0.2432  mass outside mean 0.00943 max 0.6799    127.7 MB = 45 % of today
+  k  1024: arg max exact 100.000 %  KL mean 0.002094  p99 0.05933  max 0.1765  mass outside mean 0.00459 max 0.4517    129.2 MB = 45 % of today
+  k  4096: arg max exact 100.000 %  KL mean 0.000734  p99 0.01709  max 0.0800  mass outside mean 0.00184 max 0.2098    135.5 MB = 47 % of today
+
+lm8: 3.00 bits, weight error 3.46 %, coarse copy 190.7 MB   (149 s)
+  rank of the exact best token in the coarse order: 0 in 95.06 %, median 0, 99th pct 1, max 7
+  k    16: arg max exact 100.000 %  KL mean 0.003814  p99 0.06475  max 0.0856  mass outside mean 0.02796 max 0.8785    190.7 MB = 67 % of today
+  k    64: arg max exact 100.000 %  KL mean 0.001894  p99 0.04249  max 0.0681  mass outside mean 0.01575 max 0.7868    190.8 MB = 67 % of today
+  k   256: arg max exact 100.000 %  KL mean 0.000950  p99 0.02686  max 0.0553  mass outside mean 0.00859 max 0.6412    191.2 MB = 67 % of today
+  k  1024: arg max exact 100.000 %  KL mean 0.000432  p99 0.01193  max 0.0367  mass outside mean 0.00415 max 0.4124    192.8 MB = 67 % of today
+  k  4096: arg max exact 100.000 %  KL mean 0.000162  p99 0.00364  max 0.0168  mass outside mean 0.00164 max 0.1921    199.1 MB = 70 % of today

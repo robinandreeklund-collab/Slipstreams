@@ -1,0 +1,50 @@
+#version 460
+// Start of a residual gate: the output of the sublayer before it goes into the residual streams (PREV 1: y itself; 2: the
+// experts' outputs by their shares and the shared expert's by its gate, as q4_moe_out.comp adds them), every stream is normalized (hn), then the signs and the rotation of the vector of all
+// streams. Workgroup row y takes column y of the launch. One workgroup of 256 lanes a rotation block of K values (K / H streams); its largest value goes to mx.
+// q4_quant.comp rounds, because all blocks share one scale. A subgroup's values all belong to one stream.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int H = 2048;
+layout(constant_id = 2) const int K = 4096;
+layout(constant_id = 3) const float EPS = 1e-6;
+layout(constant_id = 4) const int HC = 4;
+layout(constant_id = 5) const int TOPK = 8;
+layout(constant_id = 6) const int PREV = 0;
+layout(push_constant, std430) uniform Push { F hs; F hcn; F sign; F hn; F rot; F mx; F inj; F y; F w; F ysh; F sg; Step st; };
+#include "rotate.glsl"
+shared float red[8];
+void main() {
+    const int id = ID, b0 = int(gl_WorkGroupID.x) * K, SH = H / (32 * RV), first = int(gl_SubgroupID) / SH * SH, col = int(gl_WorkGroupID.y), W = HC * H, c0 = col * W;
+    if (col >= st.c[0].n) return;
+    float q = 0;
+    [[unroll]] for (int r = 0; r < RV; ++r) {
+        const int i = b0 + id * RV + r, h = i % H;
+        float a = hs.v[c0 + i];
+        if (PREV != 0) {
+            float b = 0;
+            if (PREV == 1) b = y.v[col * H + h];
+            else { [[unroll]] for (int k = 0; k < TOPK; ++k) { precise const float c = b + w.v[col * TOPK + k] * y.v[(col * TOPK + k) * H + h]; b = c; } precise const float c = b + sg.v[col] * ysh.v[col * H + h]; b = c; }
+            precise const float c = a + inj.v[col * HC + i / H] * b; a = c; hs.v[c0 + i] = a;
+        }
+        v[r] = a; q += a * a;
+    }
+    q = subgroupAdd(q);
+    if (gl_SubgroupInvocationID == 0) red[gl_SubgroupID] = q;
+    barrier();
+    q = 0;
+    [[unroll]] for (int i = 0; i < SH; ++i) q += red[first + i];
+    const float inv = inversesqrt(q / float(H) + EPS);
+    [[unroll]] for (int r = 0; r < RV; ++r) {
+        const int i = b0 + id * RV + r; precise const float n = v[r] * inv * hcn.v[i], w = n * sign.v[i];
+        hn.v[c0 + i] = n; v[r] = w;
+    }
+    rotate();
+    float m = 0;
+    [[unroll]] for (int l = 0; l < LW; ++l) [[unroll]] for (int j = 0; j < 8; ++j) { m = max(m, abs(u[l * 8 + j])); if (id < LOWS) rot.v[c0 + b0 + id + 256 * l + LOWS * j] = u[l * 8 + j]; }
+    m = subgroupMax(m);
+    if (gl_SubgroupInvocationID == 0) red[gl_SubgroupID] = m;
+    barrier();
+    if (id == 0) { [[unroll]] for (int i = 1; i < 8; ++i) m = max(m, red[i]); mx.v[col * (W / K) + int(gl_WorkGroupID.x)] = m; }
+}

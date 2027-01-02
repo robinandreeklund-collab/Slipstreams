@@ -1,0 +1,25 @@
+Qwen4-35B-A3B, float ground truth on the real checkpoint, 2026-12-13.
+tools/q4_ref.py (own reference, one token per step) against transformers' Qwen4MoeForConditionalGeneration
+(tools/q4_truth.py), both in float32 on the CPU from the bf16 weights.
+
+Prompt (chat protocol, reasoning effort off), 35 tokens:
+  system "Reasoning effort is set to off." / user "What is the capital of Sweden? Answer in one sentence."
+  ids: 248045,8678,198,24342,286,4879,369,716,310,974,13,248046,198,248045,846,198,3710,369,279,6511,314,22466,30,21134,303,799,11316,13,248046,198,248045,74455,198,248068,248069
+24 tokens generated greedily (no stop at end of sequence):
+  760 6511 314 22466 369 50332 13 248046 198 248044 2 220 16 15 7679 19159 271 71093 12305 198 464 8328 430 2510
+  = "The capital of Sweden is Stockholm." <|im_end|> ...
+tokens equal: True
+worst relative norm difference: 1.33e-06 over 58 positions, 39 layers compared
+(the last layer's output is not exposed by transformers: 39 of 40 layers compared; the logits cover it)
+worst top-1 logit difference over the 58 positions: 5.91E-05
+
+Engine check in the real model's widths (random weights, 4 layers, 16 experts, tools/q4_tiny.py --wide), engine/q4.cu
+against tools/q4_ref.py --q --force, 40 positions:
+  layer 0: over 1e-5 in 21 of 40, max 1.4e-02      the same reference with every product input disturbed by 1e-7: 27 of 40, max 1.5e-02
+  layer 1: over 1e-5 in 27 of 40, max 2.1e-03                                                                      36 of 40, max 4.2e-03
+  layer 2: over 1e-5 in  9 of 40, max 1.6e-03                                                                      35 of 40, max 1.6e-02
+  layer 3: over 1e-5 in  3 of 40, max 6.9e-04                                                                      19 of 40, max 2.1e-03
+  median over all layer-positions 1.5e-07; 20 of 20 generated tokens equal.
+A DeltaNet layer keeps the trace of one int8 value that rounded the other way in its state, which is why a layer
+stays at 1e-3 for many positions after one. The engine is closer to the reference than the reference is to a copy
+of itself whose inputs differ by 1e-7.

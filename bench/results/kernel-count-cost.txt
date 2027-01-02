@@ -1,0 +1,13 @@
+Single stream (v1), us per step, min of 3:
+  full step                                   780,7
+  all kernels launched but doing no work      8,2   (skip mask 127, conveyor off: ~125 kernels)
+  layers only, weights hot in L2 (no head)    600
+  full step, weights hot in L2                796,7
+  full step without conveyor (cold)           1012,7
+Engine v2, us per step:
+  16 streams, only embed + argmax (2 kernels + skipped rest) 22.8
+  16 streams, embed + argmax + 97 input-stage kernels        282.8
+  16 streams, full step (~220 kernels)                       2175.9
+  64 streams, only embed + argmax (2 kernels + skipped rest) 24.6
+  64 streams, embed + argmax + 97 input-stage kernels        293.9
+  64 streams, full step (~220 kernels)                       5630.7

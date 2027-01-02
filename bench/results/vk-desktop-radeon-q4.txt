@@ -1,0 +1,42 @@
+Qwen4-35B-A3B in Vulkan (vk/q4vk.cpp, commit 0b7ad58) on the real weights (tag s4, 4-bit n-gram table), on the Radeon inside
+a desktop Ryzen 9 9950X3D: 2 compute units. 2026-12-17. A check of the answers; the speed says nothing about a ROG Flow Z13.
+
+Prompt: the 35 tokens of q4-truth.txt ("What is the capital of Sweden? Answer in one sentence."), then 24 tokens, greedy.
+All 24 equal those of tools/q4_ref.py --q on the same packed weights: "The capital of Sweden is Stockholm." and what follows it.
+(That run of the reference takes over the engine's residual streams after every layer, --force, so it picks the same tokens on
+the engine's streams; it is not a free run.)
+
+Layer by layer on the same input, 58 positions x 40 layers: median difference 5.9e-04, share over 1e-5 54.2 %, max 1.6e-01.
+Worst top-1 logit difference 1.7e-03. In 9 of the 2,320 layer-positions the eight experts differ; the first such case is the
+last of the eight. The CUDA engine's figures in q4-step.txt are 2.2e-07, 39.6 % and 8.8e-02 over 46 positions, with the older
+tag t4, so they are not the same test. A DeltaNet layer keeps an int8 value that rounded the other way in its state.
+
+Step, median 118 ms (107 best), another job on the machine's other card. By stage, ms a step:
+  attention         0.872   0.7 %
+  attention in      4.872   4.1 %
+  attention out     2.101   1.8 %
+  embed             0.021   0.0 %
+  emit              0.768   0.6 %
+  experts down     12.415  10.5 %
+  experts up       21.179  17.9 %
+  gate down         6.999   5.9 %
+  gate in           0.710   0.6 %
+  gate up          11.912  10.1 %
+  head             10.746   9.1 %
+  linear in        18.147  15.3 %
+  linear out        6.271   5.3 %
+  linear state      6.772   5.7 %
+  n-gram            0.560   0.5 %
+  router           11.792  10.0 %
+  write             2.335   2.0 %
+  all             118.473
+
+Second build, the same day: the router spread over the graphics part and read as bf16 (its values were bf16 to begin with; the
+program checks that nothing is lost), and a rotation with one exchange between subgroups instead of a barrier a stage. 43
+positions (the prompt, the answer and its end), the reference on the same input layer by layer: median difference 2.3e-07, share
+over 1e-5 42.6 %, max 2.4e-02; worst top-1 logit difference 3.8e-06; other experts in 5 of 1,720. Router 11.8 -> 5.4 ms here.
+
+What follows the answer is not a check. A change in the order of a sum moves int8 roundings, and over 40 layers that moved the
+logits by up to three between two builds that each agreed with the reference on their own input: after the end of the turn one
+build's two best were 17.150 and 17.123, and the reference on that build's streams gave the same two numbers in the same order,
+while the reference on its own streams had them 0.92 apart the other way round.

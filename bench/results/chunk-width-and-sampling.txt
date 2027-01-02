@@ -1,0 +1,104 @@
+GPU at start: 0 %, 1764 MiB
+=== 2B s3p5: chunk time against width (512 prompt tokens per slot, segments of 64)
+  columns 64, NO '': 2.644 ms per chunk = 24206 prompt tok/s
+  columns 128, NO '': 3.873 ms per chunk = 33049 prompt tok/s
+  columns 256, NO '': 6.619 ms per chunk = 38677 prompt tok/s
+  columns 128, NO '8': 3.869 ms per chunk = 33083 prompt tok/s
+  columns 256, NO '8': 6.508 ms per chunk = 39336 prompt tok/s
+  columns 256, NO '2': 7.129 ms per chunk = 35910 prompt tok/s
+  columns 64, NO '2': 2.726 ms per chunk = 23478 prompt tok/s
+  columns 64, NO '8': 2.967 ms per chunk = 21571 prompt tok/s
+  profile, 64 columns:
+    embed               19.2 us/chunk    0.5 %
+    input stages      1081.4 us/chunk   26.6 %
+    mm in              396.5 us/chunk    9.8 %
+    gdn                802.4 us/chunk   19.7 %
+    attention          560.9 us/chunk   13.8 %
+    mm out             314.5 us/chunk    7.7 %
+    mm gate+up         500.6 us/chunk   12.3 %
+    mm down            389.3 us/chunk    9.6 %
+    total             4064.9 us/chunk of 64 columns, 1 slot(s)
+  profile, 256 columns:
+    embed               21.0 us/chunk    0.2 %
+    input stages      1247.3 us/chunk   14.7 %
+    mm in              938.7 us/chunk   11.0 %
+    gdn               1586.6 us/chunk   18.7 %
+    attention         1758.0 us/chunk   20.7 %
+    mm out             624.7 us/chunk    7.3 %
+    mm gate+up        1307.1 us/chunk   15.4 %
+    mm down           1020.9 us/chunk   12.0 %
+    total             8504.4 us/chunk of 256 columns, 4 slot(s)
+  step, for comparison:
+    64 streams: 2290.9 us/step = 27937 tok/s
+    128 streams: 3955 us/step = 32364 tok/s
+=== 9B t4: chunk time against width (512 prompt tokens per slot, segments of 64)
+  columns 64, NO '': 6.812 ms per chunk = 9395 prompt tok/s
+  columns 128, NO '': 11.029 ms per chunk = 11606 prompt tok/s
+  columns 256, NO '': 1000000000 ms per chunk = 0 prompt tok/s
+  columns 128, NO '8': 12.196 ms per chunk = 10495 prompt tok/s
+  columns 256, NO '8': 1000000000 ms per chunk = 0 prompt tok/s
+  columns 256, NO '2': 1000000000 ms per chunk = 0 prompt tok/s
+  columns 64, NO '2': 8.025 ms per chunk = 7975 prompt tok/s
+  columns 64, NO '8': 8.622 ms per chunk = 7423 prompt tok/s
+  profile, 64 columns:
+    embed               23.8 us/chunk    0.3 %
+    input stages      1899.9 us/chunk   21.2 %
+    mm in              945.5 us/chunk   10.6 %
+    gdn               1458.1 us/chunk   16.3 %
+    attention         1258.9 us/chunk   14.1 %
+    mm out             592.2 us/chunk    6.6 %
+    mm gate+up        1600.3 us/chunk   17.9 %
+    mm down           1162.5 us/chunk   13.0 %
+    total             8941.3 us/chunk of 64 columns, 1 slot(s)
+  profile, 256 columns:
+  step, for comparison:
+    64 streams: 6819.3 us/step = 9385 tok/s
+    128 streams: 12243.1 us/step = 10455 tok/s
+=== sampling cost, 2B s3p5, server script, us/step
+  1 streams: greedy 1210.7 | temperature 1229.5 | temperature + top-p + top-k 1278.5
+  8 streams: greedy 1320.3 | temperature 1340.5 | temperature + top-p + top-k 1426.3
+  32 streams: greedy 1828 | temperature 1895.7 | temperature + top-p + top-k 2051.3
+  64 streams: greedy 2371.1 | temperature 2451 | temperature + top-p + top-k 2682.8
+  pick kernels, 8 streams: argmax 27.9 us/step    0.9 % | temperature 41.4 us/step    1.3 % | with cuts 134.5 us/step    4.0 %
+  pick kernels, 64 streams: argmax 50.3 us/step    1.2 % | temperature 90.2 us/step    2.2 % | with cuts 405.7 us/step    9.1 %
+=== burst TTFT, 2B s3p5, 64 slots, SERVE_PREFILL=0
+  1 requests at once, 900 prompt tokens each: TTFT median 965.3 ms, worst 965.3 ms
+  4 requests at once, 300 prompt tokens each: TTFT median 338.1 ms, worst 339.3 ms
+  16 requests at once, 100 prompt tokens each: TTFT median 134.9 ms, worst 135.1 ms
+  64 requests at once, 100 prompt tokens each: TTFT median 214.9 ms, worst 219.3 ms
+  64 requests at once, 30 prompt tokens each: TTFT median 67.7 ms, worst 71.6 ms
+  64 requests at once, 300 prompt tokens each: TTFT median 668.8 ms, worst 672.3 ms
+=== burst TTFT, 2B s3p5, 64 slots, SERVE_PREFILL_COLS=64
+  1 requests at once, 900 prompt tokens each: TTFT median 37.3 ms, worst 37.3 ms
+  4 requests at once, 300 prompt tokens each: TTFT median 37.2 ms, worst 62.5 ms
+  16 requests at once, 100 prompt tokens each: TTFT median 55.6 ms, worst 106.0 ms
+  64 requests at once, 100 prompt tokens each: TTFT median 267.4 ms, worst 528.4 ms
+  64 requests at once, 30 prompt tokens each: TTFT median 66.7 ms, worst 128.1 ms
+  64 requests at once, 300 prompt tokens each: TTFT median 728.8 ms, worst 1445.1 ms
+=== burst TTFT, 2B s3p5, 64 slots, SERVE_PREFILL_COLS=128
+  1 requests at once, 900 prompt tokens each: TTFT median 37.2 ms, worst 37.2 ms
+  4 requests at once, 300 prompt tokens each: TTFT median 29.7 ms, worst 41.8 ms
+  16 requests at once, 100 prompt tokens each: TTFT median 39.7 ms, worst 72.8 ms
+  64 requests at once, 100 prompt tokens each: TTFT median 171.2 ms, worst 332.7 ms
+  64 requests at once, 30 prompt tokens each: TTFT median 46.6 ms, worst 86.5 ms
+  64 requests at once, 300 prompt tokens each: TTFT median 465.9 ms, worst 914.3 ms
+=== burst TTFT, 2B s3p5, 64 slots, SERVE_PREFILL_COLS=256
+  1 requests at once, 900 prompt tokens each: TTFT median 37.2 ms, worst 37.2 ms
+  4 requests at once, 300 prompt tokens each: TTFT median 33.1 ms, worst 35.4 ms
+  16 requests at once, 100 prompt tokens each: TTFT median 32.1 ms, worst 54.1 ms
+  64 requests at once, 100 prompt tokens each: TTFT median 124.3 ms, worst 236.2 ms
+  64 requests at once, 30 prompt tokens each: TTFT median 35.3 ms, worst 63.3 ms
+  64 requests at once, 300 prompt tokens each: TTFT median 339.2 ms, worst 657.0 ms
+=== burst TTFT, 9B t4, 64 slots, SERVE_PREFILL=0
+  1 requests at once, 900 prompt tokens each: TTFT median 3177.0 ms, worst 3177.0 ms
+  16 requests at once, 100 prompt tokens each: TTFT median 437.1 ms, worst 437.2 ms
+  64 requests at once, 100 prompt tokens each: TTFT median 658.8 ms, worst 665.8 ms
+=== burst TTFT, 9B t4, 64 slots, SERVE_PREFILL_COLS=64
+  1 requests at once, 900 prompt tokens each: TTFT median 107.2 ms, worst 107.2 ms
+  16 requests at once, 100 prompt tokens each: TTFT median 166.6 ms, worst 317.6 ms
+  64 requests at once, 100 prompt tokens each: TTFT median 797.0 ms, worst 1580.0 ms
+=== burst TTFT, 9B t4, 64 slots, SERVE_PREFILL_COLS=256
+  1 requests at once, 900 prompt tokens each: TTFT median 107.0 ms, worst 107.0 ms
+  16 requests at once, 100 prompt tokens each: TTFT median 103.0 ms, worst 170.7 ms
+  64 requests at once, 100 prompt tokens each: TTFT median 401.4 ms, worst 774.4 ms
+GPU at end: 0 %, 505 MiB

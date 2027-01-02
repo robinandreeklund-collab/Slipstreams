@@ -1,0 +1,23 @@
+Qwen4-35B-A3B on a ROG Flow Z13 (Ryzen AI Max+ 395, Radeon 8060S), Turbo, charger, 2026-12-17. Fourth build (z13-engine-4): prompts in wide launches.
+The prompt is this repository's own documents and source (prompt.txt of the release).
+
+The same on the real weights: prompts of 500 and 2,500 tokens leave the same state and logits in launches of 64, 8 and 1, bit for bit.
+
+Prompt tokens/s by the width of a launch, 4,096 tokens, two rounds:
+  1: 60-66 (500 and 2,500 tokens)   8: 243-264 (the same)   32: 351, 357   64: 428, 425   128: 483, 478   256: 520, 513
+
+By length, launches of 256:
+  500: 538    2,000: 537    8,000: 499    32,000: 454    128,000: 345 (371 s)
+
+By stage, ms for the prompt, launches of 256:     4,096 tokens       32,000 tokens
+  gate up                                          2068  26.9 %      16389  24.0 %
+  experts up and down                              1679  21.9 %      13371  19.6 %
+  linear in and out                                1200  15.6 %       9571  14.0 %
+  linear state                                      697   9.1 %       5526   8.1 %
+  attention                                         692   9.0 %       8780  12.9 %
+  attention index                                    12   0.2 %       4008   5.9 %
+  everything else                                  1332  17.3 %      10547  15.5 %
+  all                                              7680              68193
+
+One token a step, in turns with the second build (the machine may not have been idle): second 70.2, 69.8, 70.8 tokens/s; fourth 62.6, 66.4, 66.5.
+The reference's answer in every run.

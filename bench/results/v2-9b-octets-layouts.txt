@@ -1,0 +1,18 @@
+Engine v2 on 9B: stream octets per warp and layouts (60 tokens, best of 2)
+9B 64 streams  octets 2,2,2,2,2,2  layout 8,4,8,4,4,4,8,4,2,16,16,2    12741,5 us/step, 5 023 tok/s
+9B 64 streams  octets 2,2,2,2,2,2  layout 4,8,4,8,2,8,4,4,2,16,8,2     14113 us/step, 4 535 tok/s
+9B 64 streams  octets 4,4,4,4,4,4  layout 2,4,2,4,2,4,2,4,2,4,2,4      16128,2 us/step, 3 968 tok/s
+9B 64 streams  octets 4,4,4,4,4,4  layout 2,8,2,8,2,8,2,8,2,8,2,4      16002,8 us/step, 3 999 tok/s
+9B 64 streams  octets 4,4,4,4,4,4  layout 4,4,4,4,4,4,4,4,4,4,4,2      14000 us/step, 4 571 tok/s
+9B 64 streams  octets 4,4,4,4,4,2  layout 2,8,2,8,2,8,2,8,2,8,16,2     15028,8 us/step, 4 258 tok/s
+9B 64 streams  octets 8,8,8,8,8,8  layout 2,4,2,4,2,4,2,4,2,4,2,4      19043,9 us/step, 3 361 tok/s
+9B 64 streams  octets 8,8,8,8,8,8  layout 1,8,1,8,1,8,1,8,1,8,1,4      31855,5 us/step, 2 009 tok/s
+9B 32 streams  octets 2,2,2,2,2,2  layout 4,8,4,8,2,8,4,4,2,16,8,2     7957,7 us/step, 4 021 tok/s
+9B 32 streams  octets 2,2,2,2,2,2  layout 8,4,8,4,4,4,8,4,2,16,16,2    7659,5 us/step, 4 178 tok/s
+9B 32 streams  octets 4,4,4,4,4,4  layout 2,8,2,8,2,8,2,8,2,8,2,4      8736,1 us/step, 3 663 tok/s
+9B 32 streams  octets 4,4,4,4,4,4  layout 2,4,2,4,2,4,2,4,2,4,2,4      9592,6 us/step, 3 336 tok/s
+9B 16 streams  octets 2,2,2,2,2,2  layout 8,4,8,4,4,4,8,4,2,16,16,2    5665,7 us/step, 2 824 tok/s
+9B 16 streams  octets 2,2,2,2,2,2  layout 2,8,2,8,2,8,2,8,2,16,8,2     6247,6 us/step, 2 561 tok/s
+9B 16 streams  octets 2,2,2,2,2,2  layout 4,4,4,4,4,4,4,4,4,8,8,2      6191,8 us/step, 2 584 tok/s
+9B  8 streams  octets 1,1,1,1,1,1  layout 8,4,8,4,4,4,8,4,2,16,16,2    5357,4 us/step, 1 493 tok/s
+9B  8 streams  octets 1,1,1,1,1,1  layout 2,8,2,8,2,8,2,8,2,16,8,2     4757 us/step, 1 682 tok/s

@@ -1,0 +1,9 @@
+288 positions of the float original's greedy continuations; 212 with a margin above 1.0
+variant    KL mean  KL median   KL p95  top-1 same  same, firm
+mlx         0.0769     0.0344   0.2980       89.6%       98.1%
+f3p5        0.0880     0.0426   0.2877       86.8%       95.8%
+s3p5        0.0533     0.0293   0.1886       93.1%       99.5%
+s3p5l       0.0560     0.0336   0.1728       89.6%       98.1%
+s3p5g       0.0571     0.0269   0.2235       91.0%       97.2%
+s3p5h       0.0485     0.0253   0.1828       91.3%       97.6%
+s3p5a       0.0405     0.0257   0.1375       92.7%       99.5%

@@ -1,0 +1,12 @@
+Engine v2, us per step (100 tokens). cold = real weights; hot = every layer aliased to the same weights (stay in L2).
+reg = register form k_mm3<2,2> with the given row sets per block; form 1 = k_mm with the default layout.
+
+16 streams  form 1                      cold: 2263.4  hot: 2192.5  hot, layer products only: 1169.3  cold, layer products only: 1253.0
+16 streams  reg: in 4, gu 8             cold: 3059.5  hot: 2668.3  hot, layer products only: 1464.9  cold, layer products only: 2007.7
+16 streams  reg: in 8, gu 16, out 4     cold: 4496.7  hot: 3725.6  hot, layer products only: 2314.2  cold, layer products only: 3419.1
+32 streams  form 1                      cold: 3384.1  hot: 3325.9  hot, layer products only: 1692.8  cold, layer products only: 1766.0
+32 streams  reg: in 4, gu 8             cold: 4942.8  hot: 4410.0  hot, layer products only: 2371.0  cold, layer products only: 3279.6
+32 streams  reg: in 8, gu 16, out 4     cold: 5222.8  hot: 4615.5  hot, layer products only: 2482.3  cold, layer products only: 3551.9
+64 streams  form 1                      cold: 6216.3  hot: 6219.1  hot, layer products only: 3245.7  cold, layer products only: 3282.6
+64 streams  reg: in 4, gu 8             cold: 8097.2  hot: 8102.8  hot, layer products only: 3902.4  cold, layer products only: 5079.1
+64 streams  reg: in 8, gu 16, out 4     cold: 9165.4  hot: 9150.2  hot, layer products only: 4321.0  cold, layer products only: 6130.5

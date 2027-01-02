@@ -1,0 +1,108 @@
+The 4-bit copy the engine kept on the card and never read
+=========================================================
+With V2_Q set, every product reads the trellis-coded matrices. The 4-bit copy of the same matrices was uploaded
+anyway, because that is what weights.bin holds and the loader uploaded weights.bin whole - one allocation, with the
+norms and the embedding inside it, so nothing could be freed afterwards either.
+
+What it cost, from the manifests:
+
+  model   weights.bin   the replaced matrices   what the card still needs
+     2B      0.99 GB         0.72 GB (73 %)              0.27 GB
+     9B      4.69 GB         4.16 GB (89 %)              0.54 GB
+
+Measured on the card, peak against an idle reading:
+
+  model   before   after
+     2B        -   1.95 GB
+     9B   9.30 GB  4.97 GB
+
+So the 9B now fits an 8 GB card with three gigabytes to spare, where before it could not be loaded at all. The 2B's
+own saving, 0.72 GB, is the difference between one stream and several at a long context on a small card.
+
+How
+---
+The loader is told, before it reads a byte, which matrices a quantized file replaces - the names come from that
+file's own index. Those tensors are not uploaded and not read from disk, and what remains is packed together so the
+card holds no gaps. It follows the quantized file rather than the model, so every pack gets this, the ones not made
+yet included.
+
+Two things had to move for it. The replacement used to be keyed by the 4-bit copy's address on the card, which only
+works while that copy exists; matrices are keyed by name now. And the engine decides a model's shape by whether
+head.W is present - with the head replaced and not uploaded, a 9B refused to start, saying it had no output head of
+its own. The shape now comes from the manifest and the weights from what was uploaded, which is the honest split:
+the manifest says what the model HAS, the upload says what the card HOLDS.
+
+What it cost
+------------
+Nothing measurable. The portable check is bit-identical on both models - 2B FBA0FC30..., 9B 338DE218... - and a step
+at one stream is 934 us against 929 before, inside the noise of a machine that is packing another model. Loading is
+slightly faster, since 4.16 GB of the 9B is no longer read from disk or copied across the bus.
+
+
+A second pass: what else the card held and no kernel read
+========================================================
+The 4-bit copy turned up by accident, while measuring whether the 9B could fit an 8 GB card. That is a bad way to
+find 4.16 GB, so every allocation in the engine was read afterwards. One more class turned up.
+
+v1's loader allocates one stream's worth of state for every layer - the attention cache as fp32 (Kc, Vc) and as bf16
+(K16, V16), the DeltaNet state (S) and its convolution taps (saved) - and v2's init replaces all of it with
+per-stream buffers of its own, overwriting the pointers. The fp32 pair is read only by v1's own attention kernel and
+never by this engine at all. Nothing was freed.
+
+  model   at 1,024 tokens   at 8,192 tokens
+     2B           56 MB            ~300 MB
+     9B          147 MB            ~855 MB
+
+The attention part grows with the context, so the waste grew with the thing a user is most likely to raise.
+Measured after freeing it, against an idle reading:
+
+  model          before   after
+     2B         1.95 GB   1.89 GB
+     9B         4.97 GB   4.83 GB
+     9B, 8,192 tokens       6.59 GB
+
+So the 9B serves an 8,192-token context on an 8 GB card with room to spare. Before today's two changes the same
+configuration would have wanted about 11.5 GB: 6.59 plus the 4.16 of 4-bit copies plus the 0.85 of caches nothing
+reads.
+
+Both checks are unchanged - 2B FBA0FC30..., 9B 338DE218... - which is what freeing memory that is never read should
+look like.
+
+The general lesson, written down because it cost two passes: this engine builds its per-stream world on top of a
+single-stream engine's, and every buffer the older one allocates is dead the moment the newer one replaces its
+pointer. The place to look for more is any pointer v2 assigns that v1's load already filled.
+
+
+MEASURING MEMORY AGAINST A MOVING BASELINE, AND THE ENGINE MEASURING ITSELF INSTEAD
+==================================================================================
+Every memory figure in this file and in the model cards was taken as nvidia-smi's total card usage at the engine's
+peak, minus an idle reading taken beforehand. That is only right while nothing else on the card changes, and on this
+machine something did: a model pack. The same configuration - 2B, eight slots, 4,096 tokens - read 2.44 GB in one
+hour and 3.98 GB in the next, the difference being the pack's own allocation counted as ours. A "jump" at 8,192
+tokens, 2.44 to 4.45 GB for a doubling that should have cost 0.7, was published here as unexplained. It does not
+exist.
+
+The engine now measures itself: the card's free memory read before this process allocates anything, minus what is
+free after everything is allocated, printed as one line at startup. A difference between two readings of our own,
+taken around our own allocations, cannot drift with another process. V2_MEM=0 silences it.
+
+  [memory] 1.86 GB on the card: 4096 tokens of context x 8 streams
+
+Retaken that way, while the pack still had the card, and linear in both directions as it should be:
+
+  2B      1 stream    1.34   1.37   1.42   1.53 GB     at 1,024 / 2,048 / 4,096 / 8,192 tokens
+          8 streams   1.53   1.63   1.86   2.29
+         16 streams   1.74   1.94   2.35   3.16
+  9B      1 stream    4.40   4.65   5.16   6.16
+
+So the context default's cost is 0.33 GB at eight slots, 1.53 against 1.86, and nothing anywhere is non-linear.
+
+TWO KINDS OF FIGURE, AND WHICH TO QUOTE
+The engine's own reading is what the engine allocates. nvidia-smi's is what the card holds, which includes the CUDA
+context the driver sets up for the process - about 0.43 GB here. The 9B at one stream and 1,024 tokens reads 4.40 GB
+by the engine and 4.83 by nvidia-smi, and a second card independently read 4.84 the same way.
+
+For "does this fit on an 8 GB card" the larger number is the right one, because the context is real and the card
+holds it: the model cards and README keep 1.89 and 4.83 GB. For "what did this change cost" the engine's own reading
+is the right one, because it does not move when something else does. The difference between them is the driver, not
+a disagreement.

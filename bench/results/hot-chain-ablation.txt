@@ -1,0 +1,9 @@
+Hot chain by ablation (ENGINE_ALIAS=1, no conveyor, no head), us/step, min of 5:
+all layers             617,3   (-0,0)
+without in             479,7   (-137,6)
+without DeltaNet       558,2   (-59,1)
+without attention      566,9   (-50,4)
+without out            548,8   (-68,5)
+without gate+up        402,4   (-214,9)
+without down           495,4   (-121,9)
+nothing                  7,9   (-609,4)

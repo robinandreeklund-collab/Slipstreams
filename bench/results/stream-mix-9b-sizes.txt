@@ -1,0 +1,11 @@
+mxoo: 32 of 129 matrices from s4, the rest from s3p5; 3515.3 MB
+mxin: 32 of 129 matrices from s4, the rest from s3p5; 3578.6 MB
+mxgu: 32 of 129 matrices from s4, the rest from s3p5; 3683.0 MB
+mxdown: 32 of 129 matrices from s4, the rest from s3p5; 3582.4 MB
+mxhead: 1 of 129 matrices from s4, the rest from s3p5; 3545.3 MB
+mxb0: 32 of 129 matrices from s4, the rest from s3p5; 3589.8 MB
+mxb1: 32 of 129 matrices from s4, the rest from s3p5; 3589.8 MB
+mxb2: 32 of 129 matrices from s4, the rest from s3p5; 3589.8 MB
+mxb3: 32 of 129 matrices from s4, the rest from s3p5; 3589.8 MB
+mxlate: 64 of 129 matrices from s4, the rest from s3p5; 3697.9 MB
+s3p5b: 80 of 129 matrices from s4, the rest from s3p5; 3714.7 MB

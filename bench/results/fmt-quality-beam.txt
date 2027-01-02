@@ -1,0 +1,11 @@
+layers.12.mlp.gate_proj, 256 tiles: relative squared error in percent against beam width (widen 4)
+code        bound     beam 1     beam 4    beam 16    beam 64   beam 256
+t2          6.250     14.347     10.151      8.548      7.794      7.392
+t2p5        3.125      7.834      5.454      4.447      4.043      3.824
+t3          1.562      3.885      2.666      2.236      2.056        nan
+t3p5        0.781      2.602      1.546      1.165      1.028      0.964
+t4          0.391      1.599      0.873      0.610      0.509      0.472
+t5          0.098      0.930      0.342      0.189      0.133      0.122
+unit sweep at beam 64 (multiplier on the spec's unit):
+t2        x0.9: 8.041  x0.95: 7.878  x1.0: 7.794  x1.05: 7.801  x1.1: 7.938
+t3        x0.9: 2.187  x0.95: 2.093  x1.0: 2.056  x1.05: 2.064  x1.1: 2.103

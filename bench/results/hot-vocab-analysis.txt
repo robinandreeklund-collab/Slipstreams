@@ -1,0 +1,4 @@
+train 2800 states, test 1600 states, distinct argmax tokens in test: 351
+hot set by mean logit                   -> test argmax inside: 4k:  76.44 %, 8k:  82.50 %, 16k:  88.19 %, 32k:  96.69 %, 64k:  97.50 %, 128k:  99.75 %
+hot set by max logit                    -> test argmax inside: 4k:  67.88 %, 8k:  77.69 %, 16k:  88.62 %, 32k:  96.69 %, 64k:  99.69 %, 128k: 100.00 %
+hot set by mean of top-decile logits    -> test argmax inside: 4k:  72.56 %, 8k:  84.44 %, 16k:  90.31 %, 32k:  96.19 %, 64k:  99.81 %, 128k: 100.00 %

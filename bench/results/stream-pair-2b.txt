@@ -1,0 +1,11 @@
+288 positions; base s3p5: KL mean 0.0533 +- 0.0039
+variant    KL mean  difference  std error  in std err  better  worse
+s3p5l       0.0560     +0.0027     0.0039        +0.7     142    146
+s3p5g       0.0571     +0.0038     0.0055        +0.7     150    138
+s3p5h       0.0485     -0.0049     0.0042        -1.2     167    121
+s3p5a       0.0405     -0.0128     0.0029        -4.5     179    109
+mlx         0.0769     +0.0236     0.0069        +3.4     123    165
+f3p5        0.0880     +0.0347     0.0094        +3.7     102    186
+288 positions; base s3p5g: KL mean 0.0571 +- 0.0056
+variant    KL mean  difference  std error  in std err  better  worse
+s3p5h       0.0485     -0.0087     0.0051        -1.7     159    129

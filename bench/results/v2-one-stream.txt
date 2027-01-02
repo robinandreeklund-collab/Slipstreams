@@ -1,0 +1,55 @@
+One request on 2B, own format s3p5h, 2026-12-13. Best of three runs after a warm-up run (the first run of a
+process is 1.5 to 2.5 times slower; every number below is the best of at least three).
+
+Through HTTP (bench/loadgen, 256 tokens per request):
+  plain decoding, one stream            961 tok/s
+  passes with the draft head          1,502 tok/s      (this is what serve.exe does by default when mtp.bin exists)
+  TensorFold 1.4.2, same model          712 tok/s
+
+The server's own script mode, one request of 700 tokens (chat prompt of 15 tokens):
+  plain decoding                      1,045 us/step
+  passes, head over the whole vocabulary   1,391 us/pass, 88.5 % of drafts held, 1,335 tok/s
+  passes, head over 98,304 tokens          1,307 us/pass, 85.1 % held, 1,391 tok/s   <- the default
+  passes, head over 65,536 tokens          1,284 us/pass, 81.5 % held, 1,376 tok/s
+
+Where a pass of 1,307 us goes: the two-column step 1,049, the draft head about 190, the host about 70 (a mapped
+mailbox and a spin, instead of waiting on the stream, took that from 160).
+
+How fast the weights can move (V2_SKIP=31 leaves the launches and the products but drops the input stages, so the
+step is bounded by the conveyor pulling the 0.83 GB of coded matrices):
+  conveyor 48 blocks x 64 threads (default)    811 us = 1,023 GB/s
+  conveyor 128 blocks x 64 threads             657 us = 1,264 GB/s
+  conveyor 170 blocks x 128 threads, 16 loads  652 us = 1,272 GB/s
+But a wide conveyor makes the step with its compute slower, not faster:
+  conveyor   48 x 64   : pull 810 us, step 1,012 us
+  conveyor   64 x 128  : pull 665 us, step 1,079 us
+  conveyor   96 x 256  : pull 658 us, step 1,221 us
+So the step at one stream moves its weights at about 830 GB/s while the products compute, against 1,270 GB/s when
+they do not. The products and the conveyor compete for the same SMs and the same L2.
+
+The product tiling does not explain it: sweeping V2_LAYOUT (row sets and slices per shape, which sets how many
+blocks a product gets), V2_TALL and V2_NO moves the step between 998 and 1,088 us, the best being
+1,4,4,4,1,8,1,4,1,8,2,1 at 998 us against the default's 1,012. With the conveyor off the step is 1,190 us, and with
+every input stage skipped as well it is 161 us, so the chain of about 520 launches per step is not the limit either.
+
+What this says: the next step for one stream is inside the product kernel's own load pipeline - enough loads in
+flight per block that a product reads at the rate a bare pull reaches - not more knobs around it.
+
+The input stages are wider now: the activation stage runs as one block a rotation group (three for 2B, 512 threads
+each) instead of one block for the whole vector, with the scale and the integer sum joined across the blocks. One
+stream over HTTP: 1,548 tok/s against 1,502. See v2-step-profile.txt for why one kernel for products and stages lost
+and this won.
+
+One scale a rotation group in the activation stage (no join between the groups, the product applying a scale a group
+in its epilogue): 1,571 tok/s at one request over HTTP, and KL 0.0962 against 0.1007. See v2-step-profile.txt.
+
+9B, the same arrangement (INTER 12,288 is three rotation groups of 4,096): 2,948 -> 2,847 -> 2,789 us a step for one
+block for the whole vector -> one block a group joining the scale -> one block a group with its own scale, the tokens
+identical in all three. Over HTTP, one request on the s3p5a pack: 352 -> 361 tok/s. The s3p5h pack of 9B is being
+rewritten, so the README's 9B row is not touched here.
+
+And what the group form does NOT reach: on 9B the held-out KL is unchanged to the digit (0.2472 against the stored
+e-s3p5, difference 0.0000), because the down product's warp slice there is 768 values while a rotation group is
+4,096 - sixteen slices do not divide by three, so a slice straddles a group boundary and the engine falls back to one
+joined scale, as it must. The split stage still helps 9B; the finer scale waits for a slice count divisible by the
+group count (12 or 24 slices instead of 16), which is a layout change and therefore a measurement.

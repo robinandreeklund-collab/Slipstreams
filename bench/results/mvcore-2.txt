@@ -1,0 +1,54 @@
+empty kernel in a graph: 0.54 us
+empty kernel, 129 blocks x 256: 0.62 us
+in: 8224 x 2048, 9.47 MB, DRAM floor 5.92 us, 16 matrices for cold
+  64x4 engine (smem x, in-loop sums, pipe)     hot   5.28 us   cold   8.49 us   y[0..2] -0.333984 0.746094 2.45312
+  16x32 engine                                 hot   5.09 us   cold   8.24 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 16x4 (64 thr)                  hot   9.25 us   cold  17.29 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 16x8 (128 thr)                 hot   5.40 us   cold  10.03 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 16x16 (256 thr)                hot   4.13 us   cold   7.80 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 16x32 (512 thr)                hot   3.87 us   cold   7.45 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 8x16 (128 thr)                 hot   4.76 us   cold   8.08 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 8x32 (256 thr)                 hot   4.36 us   cold   7.82 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 4x32 (128 thr)                 hot   4.64 us   cold   8.72 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 16x16 pipelined                hot   5.15 us   cold   9.37 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 16x16 float4 x                 hot   4.13 us   cold   7.79 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 8x32 float4 x                  hot   4.37 us   cold   7.82 us   y[0..2] -0.333984 0.746094 2.45312
+out: 2048 x 2048, 2.36 MB, DRAM floor 1.47 us, 60 matrices for cold
+  64x4 engine (smem x, in-loop sums, pipe)     hot   4.90 us   cold   6.82 us   y[0..2] -2.67188 -0.173828 1.30469
+  16x32 engine                                 hot   2.34 us   cold   3.34 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 16x4 (64 thr)                  hot   8.87 us   cold  17.61 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 16x8 (128 thr)                 hot   5.01 us   cold   9.28 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 16x16 (256 thr)                hot   3.74 us   cold   5.44 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 16x32 (512 thr)                hot   3.51 us   cold   3.92 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 8x16 (128 thr)                 hot   3.37 us   cold   5.50 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 8x32 (256 thr)                 hot   2.68 us   cold   3.74 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 4x32 (128 thr)                 hot   2.85 us   cold   3.93 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 16x16 pipelined                hot   4.22 us   cold   5.28 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 16x16 float4 x                 hot   3.75 us   cold   5.44 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 8x32 float4 x                  hot   2.71 us   cold   3.75 us   y[0..2] -2.67188 -0.173828 1.30469
+gate+up: 12288 x 2048, 14.16 MB, DRAM floor 8.85 us, 12 matrices for cold
+  64x4 engine (smem x, in-loop sums, pipe)     hot   7.71 us   cold  11.24 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  16x32 engine                                 hot   6.69 us   cold  11.07 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 16x4 (64 thr)                  hot   9.49 us   cold  18.03 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 16x8 (128 thr)                 hot   7.21 us   cold  12.01 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 16x16 (256 thr)                hot   6.56 us   cold  10.60 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 16x32 (512 thr)                hot   6.30 us   cold  10.88 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 8x16 (128 thr)                 hot   6.05 us   cold  10.74 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 8x32 (256 thr)                 hot   5.58 us   cold  10.91 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 4x32 (128 thr)                 hot   5.54 us   cold  11.04 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 16x16 pipelined                hot   8.48 us   cold  13.86 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 16x16 float4 x                 hot   6.56 us   cold  10.64 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 8x32 float4 x                  hot   5.64 us   cold  10.90 us   y[0..2] 0.443359 -0.484375 -0.0588379
+down: 2048 x 6144, 7.08 MB, DRAM floor 4.42 us, 20 matrices for cold
+  64x4 engine (smem x, in-loop sums, pipe)     hot  12.44 us   cold  17.45 us   y[0..2] -5.4375 -5.46875 -8.5625
+  16x32 engine                                 hot   4.64 us   cold   7.54 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 16x4 (64 thr)                  hot  22.41 us   cold  48.17 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 16x8 (128 thr)                 hot  13.02 us   cold  25.47 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 16x16 (256 thr)                hot   9.13 us   cold  13.77 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 16x32 (512 thr)                hot   8.26 us   cold   9.43 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 8x16 (128 thr)                 hot   8.09 us   cold  14.40 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 8x32 (256 thr)                 hot   5.79 us   cold   8.74 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 4x32 (128 thr)                 hot   5.92 us   cold   9.80 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 16x16 pipelined                hot  10.40 us   cold  12.48 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 16x16 float4 x                 hot   9.12 us   cold  13.76 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 8x32 float4 x                  hot   5.79 us   cold   8.74 us   y[0..2] -5.4375 -5.46875 -8.5625

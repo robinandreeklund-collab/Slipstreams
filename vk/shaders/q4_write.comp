@@ -1,0 +1,13 @@
+#version 460
+// A sublayer's output into the residual streams, each with its weight.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int H = 2048;
+layout(constant_id = 2) const int HC = 4;
+layout(push_constant, std430) uniform Push { F hs; F inj; F y; Step st; };
+void main() {
+    const int i = int(gl_GlobalInvocationID.x), col = int(gl_WorkGroupID.y);
+    if (i >= HC * H || col >= st.c[0].n) return;
+    precise const float v = hs.v[col * HC * H + i] + inj.v[col * HC + i / H] * y.v[col * H + i % H]; hs.v[col * HC * H + i] = v;
+}

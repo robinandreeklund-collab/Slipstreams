@@ -1,0 +1,8 @@
+Layout sweep v2 (engine v1 with 4-rows-per-thread kernel, fp32 norm, conveyor on; us/step, 200 tokens, median of 3)
+Others held at in=10, out=4, gate+up=10, down=4.
+1-row: 4=16x32 5=64x4 6=64x8.  4-row (quads x slices): 10=16x32 11=8x32 12=16x16 13=4x32 14=2x32 15=8x16
+in       4:937 5:937 6:916 10:898 11:916 12:907 13:934 14:1048 15:935
+out      4:900 5:989 6:940 10:930 11:928 12:956 13:972 14:1034 15:977
+gate+up  4:938 5:935 6:927 10:898 11:887 12:908 13:917 14:1075 15:916
+down     4:900 5:1091 6:991 10:959 11:915 12:996 13:940 14:1024 15:994
+Chosen: in=10, out=4, gate+up=11, down=4. All layouts with the same slice count give bit-identical output.

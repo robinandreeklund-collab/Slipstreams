@@ -1,0 +1,19 @@
+Engine v2 after the cheaper conversion and x in fragment order: octets of streams per warp and layouts, best of 2.
+64 streams  octets 2,2,2,2,2,2  layout 4,8,4,8,2,8,4,4,2,16,8,2     4230,1 us/step, 15 130 tok/s
+64 streams  octets 2,2,2,2,2,2  layout 8,4,8,4,4,4,8,4,2,16,16,2    3957,8 us/step, 16 171 tok/s
+64 streams  octets 4,4,4,4,4,4  layout 2,8,2,8,2,8,2,8,1,16,4,4     5001,8 us/step, 12 795 tok/s
+64 streams  octets 4,4,4,4,4,4  layout 4,4,4,4,2,8,4,4,1,16,8,2     4761,7 us/step, 13 441 tok/s
+64 streams  octets 4,4,4,4,2,4  layout 4,4,4,4,2,8,4,4,2,16,8,2     4367,2 us/step, 14 655 tok/s
+64 streams  octets 2,2,2,2,2,4  layout 4,8,4,8,2,8,4,4,2,16,8,2     4302,4 us/step, 14 875 tok/s
+64 streams  octets 2,2,2,2,2,4  layout 4,8,4,8,2,8,4,4,2,16,4,4     4349,9 us/step, 14 713 tok/s
+64 streams  octets 8,8,8,8,8,8  layout 2,4,2,4,2,4,2,4,1,8,4,2      6114,2 us/step, 10 467 tok/s
+64 streams  octets 8,8,8,8,2,8  layout 1,8,1,8,1,8,1,8,2,16,2,4     7588,2 us/step, 8 434 tok/s
+32 streams  octets 2,2,2,2,2,2  layout 4,8,4,8,2,8,4,4,2,16,8,2     2521,4 us/step, 12 691 tok/s
+32 streams  octets 4,4,4,4,4,4  layout 4,4,4,4,2,8,4,4,1,16,8,2     3075,2 us/step, 10 406 tok/s
+32 streams  octets 4,4,4,4,2,4  layout 2,8,2,8,2,8,2,8,2,16,4,4     2869,6 us/step, 11 151 tok/s
+32 streams  octets 2,2,2,2,2,4  layout 4,8,4,8,2,8,4,4,2,16,8,2     2529,9 us/step, 12 649 tok/s
+16 streams  octets 2,2,2,2,2,2  layout 4,8,4,8,2,8,4,4,2,16,8,2     1802,3 us/step, 8 878 tok/s
+16 streams  octets 2,2,2,2,2,2  layout 2,8,2,8,2,8,2,8,2,16,8,2     1968,9 us/step, 8 126 tok/s
+16 streams  octets 2,2,2,2,2,2  layout 4,4,4,4,2,8,4,4,2,8,8,2      1979,3 us/step, 8 084 tok/s
+ 8 streams  octets 1,1,1,1,1,1  layout 4,8,4,8,2,8,4,4,2,16,8,2     1621,4 us/step, 4 934 tok/s
+ 8 streams  octets 1,1,1,1,1,1  layout 2,8,2,8,2,8,2,8,1,16,8,2     1688,4 us/step, 4 738 tok/s

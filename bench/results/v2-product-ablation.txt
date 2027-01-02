@@ -1,0 +1,27 @@
+Engine v2 (tile format), us per step; products only = layer products + head (everything else skipped, V2_SKIP=13).
+16 streams full step       real: 2008.3  no weight loads: 1814.1  no tensor products: 1842.4  neither: 1527.9  no weight loads, x in L1: 1823.3
+16 streams products only   real: 1334.5  no weight loads: 1136.4  no tensor products: 1109.6  neither: 802.9  no weight loads, x in L1: 1145.3
+32 streams full step       real: 2812.0  no weight loads: 2565.6  no tensor products: 2549.9  neither: 2171.4  no weight loads, x in L1: 2591.3
+32 streams products only   real: 1852.4  no weight loads: 1602.6  no tensor products: 1491.2  neither: 1108.3  no weight loads, x in L1: 1624.9
+64 streams full step       real: 4982.8  no weight loads: 4423.5  no tensor products: 4217.4  neither: 3551.6  no weight loads, x in L1: 4485.9
+64 streams products only   real: 3406.3  no weight loads: 2851.3  no tensor products: 2572.5  neither: 1904.0  no weight loads, x in L1: 2911.0
+Engine v2, products only (V2_SKIP=13), us per step, by layout (row sets x slices for in/in-attn/out/gate+up; down and head fixed 2x16 / 8x2).
+real = normal kernel; empty = no weight loads and no tensor products (V2_MMFLAGS=48).
+16 streams  1x32 (1 group per warp)     real:  1907.6  empty:  1219.2
+16 streams  2x16 (2 groups)             real:  1421.9  empty:   900.7
+16 streams  4x8 (4 groups)              real:  1419.0  empty:   863.4
+16 streams  8x4 (8 groups)              real:  1694.4  empty:   995.0
+16 streams  16x2 (16 groups)            real:  2632.8  empty:  1505.7
+16 streams  2x8 (4 groups, 512 thr)     real:  1484.1  empty:   785.7
+16 streams  1x8 (4 groups, 256 thr)     real:  1564.5  empty:   768.6
+16 streams  2x4 (8 groups, 256 thr)     real:  1404.9  empty:   838.0
+16 streams  4x4 (8 groups, 512 thr)     real:  1493.3  empty:   889.8
+64 streams  1x32 (1 group per warp)     real:  4772.4  empty:  3232.2
+64 streams  2x16 (2 groups)             real:  3562.4  empty:  2312.8
+64 streams  4x8 (4 groups)              real:  3248.1  empty:  1978.8
+64 streams  8x4 (8 groups)              real:  3437.4  empty:  2046.9
+64 streams  16x2 (16 groups)            real:  4072.0  empty:  2353.7
+64 streams  2x8 (4 groups, 512 thr)     real:  3812.1  empty:  2242.4
+64 streams  1x8 (4 groups, 256 thr)     real:  5924.7  empty:  3282.4
+64 streams  2x4 (8 groups, 256 thr)     real:  3708.6  empty:  1949.2
+64 streams  4x4 (8 groups, 512 thr)     real:  3438.0  empty:  1871.2

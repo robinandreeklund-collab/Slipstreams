@@ -1,0 +1,33 @@
+#version 460
+// The launch's jobs (TOPK experts a column) by expert, in lists of NO for mmq.comp: {expert, job, job ...}, -1 for none.
+// args: workgroups of the two products over the lists, {GU, lists, 1, -} and {GD, lists, 1, -}. One workgroup.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int E = 256;
+layout(constant_id = 2) const int TOPK = 8;
+layout(constant_id = 3) const int NO = 8;
+layout(constant_id = 4) const int GU = 64;
+layout(constant_id = 5) const int GD = 128;
+layout(push_constant, std430) uniform Push { U jobs; U lists; U4 args; Step st; };
+shared uint cnt[E], off[E];
+void main() {
+    const int id = int(gl_LocalInvocationIndex), P = int(gl_WorkGroupSize.x), J = st.c[0].n * TOPK;
+    for (int e = id; e < E; e += P) cnt[e] = 0;
+    barrier();
+    for (int j = id; j < J; j += P) atomicAdd(cnt[jobs.v[j]], 1);
+    barrier();
+    for (int e = id; e < E; e += P) { uint o = 0; for (int i = 0; i < e; ++i) o += (cnt[i] + NO - 1) / NO; off[e] = o; }
+    barrier();
+    if (id == 0) { const uint all = off[E - 1] + (cnt[E - 1] + NO - 1) / NO; args.v[0] = uvec4(GU, all, 1, 0); args.v[1] = uvec4(GD, all, 1, 0); }
+    for (int e = id; e < E; e += P) {                        // the unused places of an expert's last list
+        const uint n = cnt[e], m = (n + NO - 1) / NO;
+        for (uint l = 0; l < m; ++l) lists.v[(off[e] + l) * (NO + 1)] = uint(e);
+        for (uint k = n; k < m * NO; ++k) lists.v[(off[e] + k / NO) * (NO + 1) + 1 + k % NO] = ~0u;
+    }
+    barrier();
+    for (int j = id; j < J; j += P) {
+        const uint e = jobs.v[j], k = atomicAdd(cnt[e], ~0u) - 1;    // counted down: every job gets a place of its own
+        lists.v[(off[e] + k / NO) * (NO + 1) + 1 + k % NO] = uint(j);
+    }
+}

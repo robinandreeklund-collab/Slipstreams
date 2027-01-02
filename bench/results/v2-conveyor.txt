@@ -1,0 +1,33 @@
+Weight conveyor and in-product input stages for few streams (engine/v2.cu), 2026-12-13
+RTX 5090, own format, greedy decoding, same prompt of 15 tokens. us per step in the engine, 400 tokens (9B: 200).
+Tokens and margins equal to the run without the change in every row (compared for one stream; "identical to
+stream 0" for the others).
+
+2B (s3p5h), one stream
+  before                                                   1219
+  input stage inside the product, per kind (V2_FUSE1 mask): norm 1221, copy 1209, DeltaNet output 1200,
+    MLP activation 1468, all four 1452                     (the stage costs its 3.5 us wherever it runs)
+  the same with byte dot products instead of the tensor core (V2_DP=1): norm fused 1213 (no gain)
+  conveyor, 32 blocks x 128 threads x 8 loads, lead 0 / 1 / 2 / 4 / 8 products:  1089 / 1046 / 1048 / 1052 / 1067
+  lead 1: 64x128x8 1067, 32x256x8 1066, 16x128x8 1166, 32x64x8 1134, 32x128x16 1040, 32x128x32 1045, 48x64x32 1032
+  conveyor 48x64x32 lead 1 + copy and DeltaNet stages fused (default now)   1019
+  the same + norm fused                                    1033
+
+The conveyor alone, all other stages left out of the graph (V2_SKIP=31), us per step for the 0.6 GB of layer weights
+(161 us of that is embedding, head and pick):
+  32x128x8 902, 32x128x16 803, 32x128x32 756, 64x128x8 735, 128x128x8 664, 170x128x8 651, 170x256x8 649,
+  16x128x32 1120, 8x128x32 1898, 32x64x32 1016, 48x64x32 816
+  -> the rate follows the number of multiprocessors that read (about 30 MB/ms each), not the number of threads or
+     loads in flight; more than about 48 blocks makes the whole step slower again (1127 at 128 blocks, 1295 at 170).
+
+Several streams, conveyor off / on (lead 1), us per step
+  2B:  2: 1234 / 1049   4: 1280 / 1096-1121   8: 1341 / 1154   16: 1527 / 1367   32: 1863 / 1795   64: 2456 / 2455
+  9B (s3p5), 96x64x32:  1: 3572 / 2792-2810   8: 3876 / 3247-3258   16: 4393 / 3988   32: 5428 / 5887 (worse: off from 32)
+  9B other sizes, 1 stream: 32x128x8 3168, 64x64x32 3038, 128x64x32 2986, 170x64x32 3780, 128x32x32 2867, 96x128x32 3128
+
+Through HTTP (bench/serve-bench.ps1, loadgen, 256 tokens, median of 3), tok/s / time to first token
+                      1             8              32              64             128
+  2B s3p5h  before    815 / 2.9     5,921 / 5.8    (17,172 / 10.3) (25,907 / 13.0)
+  2B s3p5h  now       959-961 / 2.7 6,686-6,700 / 5.3  17,549-17,629 / 10.1-10.4  25,847-25,876 / 13.1-13.4   29,502 / 25.9
+  9B s3p5   now       361 / 6.7     2,451 / 14.3   5,753 / 28.8    8,891 / 36.4      (before: 274 / 2,006 / 5,454 / 8,815)
+  9B s4     now       329 / 7.3     2,219 / 15.7   5,282 / 31.6    8,776 / 38.5      (before: 254 / 1,874 / 5,330 / 8,619)

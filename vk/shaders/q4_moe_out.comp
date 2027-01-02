@@ -1,0 +1,30 @@
+#version 460
+// The experts' outputs by their shares, the shared expert by its gate, into the residual streams. yd [TOPK][H].
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int H = 2048;
+layout(constant_id = 2) const int HC = 4;
+layout(constant_id = 3) const int TOPK = 8;
+layout(constant_id = 4) const int PART = 0;                  // 0: the shared expert's gate from x, 1: the sums
+layout(push_constant, std430) uniform Push { F yd; F w; F ysh; F sgate; F x; F sg; F inj; F hs; Step st; };
+shared float red[32];
+void main() {
+    const int col = int(gl_WorkGroupID.y);
+    if (col >= st.c[0].n) return;
+    if (PART == 0) {
+        const int id = int(gl_LocalInvocationIndex); float d = 0;
+        for (int i = id; i < H; i += int(gl_WorkGroupSize.x)) d += x.v[col * H + i] * sgate.v[i];
+        d = subgroupAdd(d);
+        if (subgroupElect()) red[gl_SubgroupID] = d;
+        barrier();
+        if (id == 0) { for (int i = 1; i < int(gl_NumSubgroups); ++i) d += red[i]; sg.v[col] = sigm(d); }
+        return;
+    }
+    const int h = int(gl_GlobalInvocationID.x);
+    if (h >= H) return;
+    float y = 0;
+    [[unroll]] for (int k = 0; k < TOPK; ++k) { precise const float c = y + w.v[col * TOPK + k] * yd.v[(col * TOPK + k) * H + h]; y = c; }
+    precise const float c = y + sg.v[col] * ysh.v[col * H + h];
+    [[unroll]] for (int s = 0; s < HC; ++s) { precise const float v = hs.v[(col * HC + s) * H + h] + inj.v[col * HC + s] * c; hs.v[(col * HC + s) * H + h] = v; }
+}

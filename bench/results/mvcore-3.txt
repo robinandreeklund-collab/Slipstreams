@@ -1,0 +1,46 @@
+empty kernel in a graph: 0.59 us
+empty kernel, 129 blocks x 256: 0.55 us
+in: 8224 x 2048, 9.47 MB, DRAM floor 5.92 us, 16 matrices for cold
+  64x4 engine (smem x, in-loop sums, pipe)     hot   5.30 us   cold   8.49 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 16x32 (512 thr)                hot   3.87 us   cold   7.44 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 12x32 (384 thr)                hot   5.16 us   cold   8.70 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 6x32 (192 thr)                 hot   4.90 us   cold   9.07 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 3x32 (96 thr)                  hot   5.41 us   cold   9.86 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 12x16 (192 thr)                hot   5.66 us   cold   7.98 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 6x16 (96 thr)                  hot   6.17 us   cold   8.57 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 24x16 (384 thr)                hot   5.02 us   cold   7.82 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 2x32 (64 thr)                  hot   5.91 us   cold  10.03 us   y[0..2] -0.333984 0.746094 2.45312
+  4 rows/thread 1x32 (32 thr)                  hot  13.20 us   cold  18.50 us   y[0..2] -0.333984 0.746094 2.45312
+gate+up: 12288 x 2048, 14.16 MB, DRAM floor 8.85 us, 12 matrices for cold
+  64x4 engine (smem x, in-loop sums, pipe)     hot   7.69 us   cold  11.24 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 16x32 (512 thr)                hot   6.31 us   cold  10.92 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 12x32 (384 thr)                hot   5.52 us   cold  10.90 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 6x32 (192 thr)                 hot   5.78 us   cold  11.25 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 3x32 (96 thr)                  hot   6.82 us   cold  12.82 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 12x16 (192 thr)                hot   6.04 us   cold  10.77 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 6x16 (96 thr)                  hot   6.30 us   cold  11.37 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 24x16 (384 thr)                hot   5.28 us   cold  10.44 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 2x32 (64 thr)                  hot   7.50 us   cold  13.07 us   y[0..2] 0.443359 -0.484375 -0.0588379
+  4 rows/thread 1x32 (32 thr)                  hot  15.39 us   cold  20.84 us   y[0..2] 0.443359 -0.484375 -0.0588379
+down: 2048 x 6144, 7.08 MB, DRAM floor 4.42 us, 20 matrices for cold
+  64x4 engine (smem x, in-loop sums, pipe)     hot  12.40 us   cold  17.43 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 16x32 (512 thr)                hot   8.25 us   cold   9.41 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 12x32 (384 thr)                hot   6.94 us   cold   8.89 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 6x32 (192 thr)                 hot   6.17 us   cold   9.21 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 3x32 (96 thr)                  hot   7.96 us   cold  10.88 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 12x16 (192 thr)                hot   9.37 us   cold  14.18 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 6x16 (96 thr)                  hot   8.86 us   cold  15.31 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 24x16 (384 thr)                hot  11.81 us   cold  14.28 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 2x32 (64 thr)                  hot   5.91 us   cold   9.84 us   y[0..2] -5.4375 -5.46875 -8.5625
+  4 rows/thread 1x32 (32 thr)                  hot  12.00 us   cold  17.81 us   y[0..2] -5.4375 -5.46875 -8.5625
+out: 2048 x 2048, 2.36 MB, DRAM floor 1.47 us, 60 matrices for cold
+  64x4 engine (smem x, in-loop sums, pipe)     hot   4.90 us   cold   6.81 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 16x32 (512 thr)                hot   3.51 us   cold   3.94 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 12x32 (384 thr)                hot   3.10 us   cold   3.89 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 6x32 (192 thr)                 hot   2.85 us   cold   3.77 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 3x32 (96 thr)                  hot   3.49 us   cold   4.47 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 12x16 (192 thr)                hot   3.93 us   cold   5.61 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 6x16 (96 thr)                  hot   3.86 us   cold   5.95 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 24x16 (384 thr)                hot   4.77 us   cold   5.77 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 2x32 (64 thr)                  hot   3.61 us   cold   4.75 us   y[0..2] -2.67188 -0.173828 1.30469
+  4 rows/thread 1x32 (32 thr)                  hot   5.27 us   cold   6.17 us   y[0..2] -2.67188 -0.173828 1.30469

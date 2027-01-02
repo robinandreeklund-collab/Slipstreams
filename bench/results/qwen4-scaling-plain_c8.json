@@ -1,0 +1,15 @@
+{
+  "engine": "plain",
+  "client": "bench/loadgen.cpp",
+  "concurrency": 8,
+  "max_new_tokens": 256,
+  "decoding": "greedy (temperature=0), EOS ignored",
+  "runs": [
+    {"wall_s": 1.381185, "total_completion_tokens": 2048, "tokens_per_s": 1482.78, "ttft_median_s": 0.012652, "ttft_mean_s": 0.012672, "ttft_max_s": 0.012786, "min_tokens_per_request": 256, "max_tokens_per_request": 256, "token_count_source": "usage", "gpu_util_mem_before": "2, 25811", "sample_output": " Paris. The capital of France is not London. Therefore, Paris is not London.\n\n"},
+    {"wall_s": 1.387686, "total_completion_tokens": 2048, "tokens_per_s": 1475.84, "ttft_median_s": 0.012657, "ttft_mean_s": 0.012661, "ttft_max_s": 0.012707, "min_tokens_per_request": 256, "max_tokens_per_request": 256, "token_count_source": "usage", "gpu_util_mem_before": "1, 25811", "sample_output": " Paris. The capital of France is not London. Therefore, Paris is not London.\n\n"},
+    {"wall_s": 1.396589, "total_completion_tokens": 2048, "tokens_per_s": 1466.43, "ttft_median_s": 0.012572, "ttft_mean_s": 0.012582, "ttft_max_s": 0.012702, "min_tokens_per_request": 256, "max_tokens_per_request": 256, "token_count_source": "usage", "gpu_util_mem_before": "1, 25825", "sample_output": " Paris. The capital of France is not London. Therefore, Paris is not London.\n\n"}
+  ],
+  "median_tokens_per_s": 1475.84,
+  "median_ttft_s": 0.012652,
+  "median_wall_s": 1.387686
+}

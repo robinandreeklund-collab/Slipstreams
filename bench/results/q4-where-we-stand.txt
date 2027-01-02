@@ -1,0 +1,2302 @@
+QWEN4-35B-A3B ON ONE STREAM: WHERE THE ENGINE STANDS AND WHERE THE FLOOR IS
+===========================================================================
+RTX 5090, the calibrated s4 pack (16.12 GB), real weights, quiet card, best step of four runs each.
+The comparison that matters is against the card, not against another engine.
+
+WHAT THE NIGHT OF 2026-12-17 TAUGHT, to steer the next proposals:
+- A step's mean of 891 of 1,690 GB/s is not free bandwidth. Where a step reads, it reads near the full rate; the rest of the time is
+  the chain of small kernels, and nothing can be borrowed there without delaying the next read.
+- Of what was proposed from a picture of the whole step (F1, F7, F9, the prefetch, the activation as the product's last step, the
+  router's choice in the logits kernel) nothing won. What won came from the trace of one kernel: F2, a form per width, k4_few,
+  XMASK, MIXUN16. The next proposal starts in a trace of one kernel, not in a drawing of the step.
+(The numbers behind it are at the end of this file.)
+
+THE FLOOR, COMPUTED FROM THE PACK'S OWN BYTES
+969 tensors in q-s4.txt, grouped and summed rather than estimated:
+
+  egu.Q   10.000 GB   the 256 experts' gate+up, all 40 layers
+  edown.Q  5.000      the 256 experts' down
+  the rest 1.003      attention, the residual gate, the shared expert, the head, the per-layer inputs
+  scales   0.117      egu.R and edown.R
+
+A token routes to 8 of 256 experts, so the expert bytes a step must read are 15.117 x 8/256 = 0.472 GB, and
+everything else is read in full: 1.003 GB. So one decoded token moves
+
+  1.475 GB      at 1,792 GB/s  ->  823 us a step  ->  1,215 tokens a second
+
+That is the floor for plain autoregressive decode on this card and this pack. Drafting reads the same weights for
+several tokens a pass, so it moves the ceiling above the floor rather than toward it: at 2.0 accepted tokens a pass
+the same bytes would serve 2,430 tokens a second.
+
+WHERE WE ARE
+
+                                                    us/step   tok/s   x the floor
+  the floor                                             823   1,215       1.0
+  Slipstream, 15-token prompt                         4,957     202       6.0
+  Slipstream, 1,024-token context                     7,000     143       8.5
+
+So the engine is six times the floor, and the card is not the limit: at 202 tokens a second it is moving 1.475 GB in
+4.96 ms, which is 297 GB/s - 17 % of the card's bandwidth. This model is nothing like the 2B and the 9B, which are
+bandwidth-bound at 46 % and 79 %. Here the time is in the kernels.
+
+Context costs 41 % on its own: 4,957 us at a 15-token prompt against 7,000 at 1,024 tokens. That is attention and the
+DeltaNet state scaling with position, and it is a second problem, separately measurable.
+
+WHERE THE TIME GOES (--profile, each stage alone, mean of 32 launches, best step; the stages overlap in the graph,
+so these sum to 8,097 us against a real 4,957 - the shares are a map, not a budget)
+
+  the residual gate      2,876 us   35.5 %   norm 889, up and mix 803, down product 622, round 562
+  the experts            1,315      16.2 %   sum and write back 367, gate+up 337, down 336, activation 275
+  the shared expert        876      10.8 %
+  DeltaNet                 821      10.1 %   state 307, in product 264, conv 250
+  the router               662       8.2 %   logits 332, choice 330
+  out and write back       935      11.5 %
+  attention                381       4.7 %
+  the head                 160       2.0 %
+  the n-gram table          48       0.6 %
+
+The residual gate is a third of the map and the single largest stage in it is a norm - which is the signature of a
+kernel that is not using the card rather than one doing work. Two of the gate's four stages launch as <<<B, ...>>>:
+at one stream that is ONE BLOCK on one of 170 multiprocessors, and a static_assert in q4.cu states the design
+plainly - "a residual gate's vector in one block, its four streams in quarters". K4 is 8,192 values, four
+independent RMS norms of 2,048, and they are computed one block at a time.
+
+Q4_SKIP IS NOT A VALID COST MEASURE ON THIS MODEL
+Leaving a stage out of the graph and timing the difference works on a dense model. Here it gave negative costs -
+removing 'gate: round' made the step 322 us FASTER, removing 'gate: down product' 215 us faster - which is not a
+measurement error but the method failing: a skipped stage changes the values, the values change which 8 of 256
+experts each token routes to, and the work per step changes with them. On a mixture of experts the step is a
+function of its own output. Stage costs here have to come from the profile, and the only honest test of a change is
+the whole step time before and after it.
+
+WHAT ANOTHER ENGINE GETS, FOR CONTEXT AND NOT AS A TARGET
+TensorFold on the same card and the same model, published 2026-12-13: 637.1 tokens a second at a 256-token response,
+335.7 at 40K of context, 477.8 total for two users at 40K; prefill 9,776 tokens a second at 1K and 17,262 at 80K.
+Without a drafter the same engine is reported at about 226. So our 202 is 89 % of their undrafted decode, and their
+drafted figure is 3.2 times ours - while their best is itself 52 % of the floor computed above. The author's own
+words about 637 are "I'm still disappointed with the decode speeds".
+
+Nobody is near the card on this model. That is the measurement that sets the target, and it is 1,215 a second
+undrafted before anything is drafted at all.
+
+
+==================================================================================================================
+FIRST ROUND OF WIDENING: 202 TO 222 A SECOND IN THE ENGINE, 189.5 TO 207.6 OVER HTTP
+==================================================================================================================
+Three stages that ran on one multiprocessor out of 170 now do not: the four residual norms (a quarter of K4 is a
+block), the write-back and the expert sum (a slice of nH is a block). Nothing in any of them reduces across the
+dimension that was split, so all three are exact - the generated tokens and the engine's signature are identical,
+7eac8627, in every combination.
+
+  one block everywhere   4,961.8 us   202 a second      (Q4_WIDE=0 Q4_WIDE_NORM=0)
+  + the split norm       4,764.1     -4.0 %   210
+  + the two write-backs  4,511.2     -9.1 %   222
+  over HTTP, 128 tokens    189.5 -> 207.6 a second, +9.5 %, which is the same win end to end
+
+Repeats agree to 0.2 % on a quiet card, so these are not noise: the samples were 4,509 / 4,513 / 4,512 / 4,510 /
+4,511 us.
+
+WHAT CANNOT BE WIDENED THE SAME WAY, AND WHY
+emit_q - the rotation and the rounding - carries ONE scale for the whole vector, so its reduction spans every value
+and a block cannot take a slice. It sits in gate: round (548 us), out: round (299), shared: activation (266) and
+the second half of gate: norm. The product kernel already accepts one scale per rotation group (the GRP template
+parameter), so the split is possible in principle - but the rotation's span is baked into the pack, and changing it
+would mean repacking and a quality measurement, not a free win. The experts' activation is already wide: 64 blocks
+at one stream.
+
+WHERE THE REMAINING TIME ACTUALLY IS
+The profile after widening is flat - 29 stages, the largest 14.9 %, most between 3 and 4 % - which is the signature
+of many small kernels rather than one hot spot. Two numbers bound what is left:
+
+  about 900 graph nodes a step at 0.78 us an empty node   =   702 us, 16 % of the step
+  the step itself                                             4,511 us
+
+So launches are not the problem and neither is bandwidth at 17 % of the card: each kernel is simply given too little
+to do. One token through 40 layers is not enough work for 170 multiprocessors, however the blocks are arranged.
+
+THE STRUCTURAL ANSWER, MEASURED RATHER THAN ARGUED
+Several positions a pass multiply the work per kernel without adding kernels, and the chunk path already does it.
+With the widened build, verifying N drafted positions with the head on every column costs:
+
+   8 columns    9.69 ms   2.15 plain steps   break even at 2.15 accepted   all 8 accepted = 826 a second
+  16 columns   12.41 ms   2.75 steps         break even at 2.75            all 16         = 1,290
+  32 columns   16.21 ms   3.59 steps         break even at 3.59            all 32         = 1,974
+
+Thirty-two drafts verified for the price of 3.59 steps is the whole case for speculative decoding here: accepting 8
+of 32 gives 495 a second, accepting 12 gives 743. Both are past what another engine publishes on this card, and
+neither needs a faster kernel - only drafts worth verifying.
+
+What stands in the way is state, not speed: a partial acceptance leaves the DeltaNet recurrence and the convolution
+ring advanced past the accepted token. The cheap version needs no kernel change at all - draft N, verify, commit
+only when every draft is accepted, and fall back to one ordinary step otherwise, with N adapting to what the text
+allows. On repetitive or quoted text that commits almost always; on fresh prose it shrinks to nothing and costs
+nothing. That is the next piece of work and it is a host-side one.
+
+WHAT ACTUALLY BLOCKS DRAFTING HERE, FOUND IN OUR OWN ENGINE
+The 2B and 9B already draft, and reading why they can shows exactly what the 35B lacks. In v2.cu the recurrent
+state is not updated in place every step: pending keys and deltas accumulate in slots and are folded into the state
+rows only every eighth step, and the pending meta has four slots rather than one. The comment in the source states
+the consequence outright - "every position writes its own slots, so a rejected column needs no undo unless it folds
+the pending terms into the rows; the caller sends no draft to such a position" - and the convolution window keeps
+one slot of every channel so a rejected first draft puts it back. Four slots were chosen to leave room for three
+drafts a pass and keep the index a mask; with two slots a pass of three columns overwrote the very slot a rejected
+second draft restarts from, and the state rows then took a fold that plain decoding never does. That was not
+reasoned about - it was measured with V2_STATE_HASH.
+
+q4.cu has none of this. k4_gdn_state updates the state in place at every position, so a rejected column leaves the
+recurrence advanced past the accepted token with nothing kept to put back. The rollback is therefore not a host-side
+bookkeeping problem at all: it needs the deferred fold and the slot ring that v2 already has, ported to Qwen4's
+Gated DeltaNet. That is the honest size of the next step, and the design does not have to be invented - only moved
+and re-measured, with a state hash of its own to prove a rejected column left nothing behind.
+
+The economics are already measured and they are what makes it worth doing: 32 drafts verified for 3.59 steps.
+
+THE SLOTS ARE BUILT, AND THEY COST MORE THAN THEY LOOK
+The recurrent state and the convolution ring are now indexed by position: slot p % M holds the state after position
+p, so a position reads the slot the one before it wrote and writes its own, and a rejected draft column leaves the
+committed state where it was. Every element of the state was already written at every position, so this moves an
+address and adds no traffic. Q4_SLOTS sets the count and 1 is the original update in place.
+
+It is exact. The signature is 7eac8627 at 1, 2, 4, 8 and 36 slots, and the chunk path still agrees with the steps
+at every count - 16 picks checked, 0 differ.
+
+But it is not free, and the reason is the one thing a byte count would not have shown:
+
+  slots    step      verify 8 columns    the state on the card
+      1   4,801.0 us         9.33 ms      60 MB
+      2   4,981.1   +3.7 %  11.12  +19 %  120 MB
+      4   4,987.6   +3.9 %  11.95  +28 %  240 MB
+      8   5,024.6   +4.7 %  12.52  +34 %  480 MB
+     16   5,087.6   +6.0 %  12.48  +34 %  960 MB
+     36   5,126.8   +6.8 %  12.62  +35 %  2,160 MB
+
+At one slot the whole state is 60 MB and this card's L2 is 96, so the state lives in L2 and the chunk path reads it
+back out of cache at every column. A second slot makes the working set 120 MB, the state falls out of L2, and the
+chunk pays 19 % for it. Everything above that is flat, which is the signature of a cache that has already been lost
+rather than of bandwidth.
+
+THE SLOTS COST NOTHING WHEN THEY ARE NOT USED, AFTER A SELF-INFLICTED 6.9 %
+The table above was taken with one kernel for every slot count, and at one slot it read 4,799 us against 4,512 for
+the binary built before the slots - with the binaries interleaved on a quiet card, four rounds each, so not drift.
+The slots were supposed to cost nothing when unused and they cost 6.9 % of the whole step. __restrict__ on the read
+and write pointers changed nothing (4,802.7 against 4,799.2), so it was not aliasing. What it was: two pointers over
+the same memory. The inner loops walk 128 values twice and a separate read and write address is one address register
+too many. The one-slot case is now its own instantiation where the write pointer IS the read pointer - the update in
+place this had before - and it measures 4,510.6 against 4,508.2 for the binary before the slots. Free, as intended.
+
+  slots   step       against the one-slot case   verify 8 columns   the state on the card
+      1   4,510.6 us                              9.4 ms             60 MB
+      4   4,993.4      +10.7 %                   12.1               240 MB
+
+The signature is 7eac8627 at 1, 2, 4 and 36 slots and the chunk path agrees with the steps at every one, 24 picks
+checked and 0 differing. So the mechanism is right; what remains is paying for it.
+
+HALF PRECISION PAYS FOR THE SLOTS AND IT IS NOT FREE
+Q4_HALF=1 keeps the state's rows as halves, 30 MB a slot. It does what it was meant to:
+
+  state   slots   step        verify 8    verify 32    the state on the card
+  fp32        1   4,799.2 us   9.48 ms    14.75 ms      60 MB
+  fp32        2   4,976.8     11.09       18.58        120 MB
+  fp32       36   5,133.5     12.53       22.42      2,160 MB
+  fp16        1   4,509.3      9.44       15.04         30 MB
+  fp16        2   4,524.5      9.48       15.07         60 MB
+  fp16        4   4,537.0      9.62       15.09        120 MB
+  fp16       36   4,685.6      9.74       15.40      1,080 MB
+
+Thirty-six slots in half precision cost 3.9 % on the step and 4 % on a 32-column verify, against 7 % and 52 % in
+fp32. That would make drafting nearly free to carry.
+
+But it changes the answers, and a token comparison can see it. From a 15-token prompt the two builds agree for 59
+generated tokens and then part. Worse where it matters: after 1,023 prefilled positions they agree for seven
+generated tokens and the eighth differs - 248046 against 198 - because the error in a recurrent state accumulates
+with the context, which is exactly where a long-context engine lives. Greedy decoding amplifies a small difference
+into a different sentence, so this does not by itself say the half-precision answer is worse; it says the question
+is a quality question and cannot be settled on the clock. Q4_HALF stays off by default until it is measured as top-1
+against the reference on held-out text, the same way the pack itself was measured.
+
+THE PATH THAT NEEDS NEITHER
+v2.cu does not pay for its slots at all, and reading why settles the design. There the state is not written at every
+position: pending keys and deltas accumulate and are folded into the rows only every eighth step. Between folds
+nothing in the state is touched, so a rejected column needs no undo and no second slot - the caller simply sends no
+draft to a fold position. The pending terms are small, a few hundred kilobytes a layer against the state's two
+megabytes, so the state stays one copy, stays fp32, and stays inside this card's L2 at 60 MB.
+
+That is the next build: the deferred fold ported to Qwen4's Gated DeltaNet, not half precision. Half precision
+remains a separate question with a separate measurement.
+
+So the slots alone would hand back a third of what drafting wins. What makes them affordable is in v2.cu as well:
+there the state rows are kept in half precision - "the state is 1 MB per stream and layer in fp32 and is read in full
+every step, so this halves the traffic of the kernel" - and it is not bit-identical, a row being rounded to 11 bits
+of mantissa when it is written back, which was checked against the reference tokens rather than assumed. Thirty MB a
+slot puts three slots inside this L2 at 90 MB. That is the next step, and it has to be measured the same way: the
+signature against the steps, and the quality against the reference, not just the clock.
+
+
+==================================================================================================================
+SPECULATIVE DECODING ON THE 35B: EXACT, AND NOT YET FASTER
+==================================================================================================================
+--draft N is built. N columns a launch, column 0 carrying the token the launch before it settled, the rest carrying
+guesses, the head on every column, and every guess the model confirms accepted in order followed by the token it
+chooses for itself - which is right whatever was guessed. A launch therefore yields at least one token and never a
+wrong one.
+
+It reproduces plain decoding exactly. Twenty configurations - widths 2, 4, 8, 16, 32 against match thresholds 2, 3,
+4, 6 - all produce the same 192 tokens as the step path, and the plain signature is still 7eac8627. Two runs that
+looked like disagreements were not: one stopped at the end-of-text token where plain decoding carries on past it.
+
+GETTING THERE TOOK THREE FAULTS, ALL THE SAME SHAPE
+Every one was a ring or a slot sized for a chunk whose successor starts after its last column - true of a prefill,
+false of a draft, where the next launch starts at the accepted position and the rejected columns have already written
+over what it needs.
+
+  the state            updated in place, so a rejected column left the recurrence advanced. Indexed by position.
+  the DeltaNet ring    three slots, and a column writes the very slot it read as its three-back tap. R >= n + 3,
+                       worked out rather than guessed: j + d = R with j < n and d <= 3 reaches n + 2.
+  the n-gram ring      nine slots, taps three apart, same fault. Nine slots more than the chunk has columns. This
+                       was the one that survived the first two fixes, and it showed as an answer that parted
+                       twenty-six tokens later, which is how long a difference this small takes to reach an argmax.
+
+What found the third was a pair of controls, not reasoning: Q4_NODRAFT keeps the width and removes the guesses - it
+agreed with plain decoding at every width, which ruled out the prefill and the partly filled launch; Q4_ACCEPTMAX
+runs the guesses and caps how many are taken - accepting one was exact, accepting two was not, which said the fault
+was in taking a column's work as done rather than in doing it.
+
+WHAT IT COSTS AND WHAT IT WOULD WIN
+A launch's cost barely grows with width - the card has room - so the whole question is how many guesses are right:
+
+  width    one active column    every column active    tokens a second if every guess holds
+      1          5.31 ms                 5.31 ms          188
+      8          8.41                    8.69             921
+     16          9.21                   11.98           1,336
+     32          9.95                   15.39           2,079
+
+Against 4.51 ms and 222 a second for a plain step. A launch with nothing to guess is a one-column chunk, not a step:
+mixing the two paths was built and measured and it is not exact, because they run different DeltaNet kernels with the
+same arithmetic and not the same rounding, and switching every few tokens accumulates. Staying in one path keeps the
+claim.
+
+And the drafter is the part that does not yet work. On the model's own prose a context drafter - the last m tokens
+looked up in what came before, longest match first - is confirmed 1 to 9 % of the time and yields 1.02 to 1.06 tokens
+a launch, so drafting runs at 120 to 186 a second against 222. It guesses on nearly every launch and is nearly always
+wrong. Raising the threshold to six tokens makes it guess almost never. A 271-token context of the model's own text
+did not help: 1 to 2 % confirmed.
+
+That is not a defect in the mechanism, it is what a drafter that knows only what the text has already said can do on
+text that does not repeat. It will pay on code, on quoted passages and on structured output, and it cannot pay here.
+To win on prose the drafts have to come from something that models the next token, and on this card that means a
+cheap head rather than a lookup. The machinery that verifies them is finished and exact, which is the half that was
+hard to get right.
+
+WHERE THE DRAFTS COULD COME FROM, AND TWO ROADS THAT ARE CLOSED
+A chain of guesses only pays if each one is right: accepting k of them needs the first k to all hold, so the
+expected yield is a product, not a sum. At 25 % a guess, seven guesses yield about a third of a token. The threshold
+is high - around 70 % a token - and only something that models the next token reaches it.
+
+  the context, as built            1 to 9 % on prose. Works on quoted and repeated text, not on this.
+  the model at a shallower depth   MEASURED AND CLOSED. Q4_EXITV puts the model's own head on the residual stream
+                                   after L of 40 layers and checks the pick against what all forty chose, on 128
+                                   tokens generated at full depth:
+
+                                     36 of 40 layers   43.8 % agree   a draft would cost 90 % of a step
+                                     32                29.7          80
+                                     28                14.1          70
+                                     24                 3.9          60
+                                     20                 1.6          50
+                                     16                 0.8          40
+
+                                   Nowhere near. The last layers of this model are not a refinement of an answer the
+                                   middle already has. The harness checks itself: at 40 of 40 it agrees 100 %.
+  a multi-token head in the model  NOT THERE. The pack's 969 tensors are the forty layers, the n-gram table, the
+                                   mixer and the head; there is no prediction module to pack.
+  an n-gram table from a corpus    Possible and cheap to look up, but a plain n-gram's top-1 is nowhere near 70 %,
+                                   so the chain still collapses. Not worth building for this.
+
+So on prose the drafts would have to come from a small model that shares this tokenizer, and there is none here. The
+verifying half stays built and exact, and it is the half that will not have to be done again.
+
+THE NEXT EXACT WIN IN THE STEP ITSELF
+The rotation inside emit_q runs in blocks of qblock(K) = 4,096 values, so a vector of K4 = 8,192 is TWO independent
+rotation groups. What keeps it in one block is the scale, which is one for the whole vector - and the product kernel
+already takes one scale a rotation group (its GRP parameter), with a kernel in v2.cu that runs one block a group for
+exactly this reason. So the gate's emit can be two blocks rather than one, with two scales, and stay exact. The gate's
+four stages are 3,136 us of the 8,068 us stage map, 39 % of it, and this is the part of them that uses one
+multiprocessor out of 170. nH = 2,048 is a single rotation group and cannot be split this way.
+
+
+==================================================================================================================
+THE CARD WAS WAITING, NOT WORKING: READING THE NEXT LAYER EARLY IS 3.6 %
+==================================================================================================================
+A step moves 1.475 GB and takes 4,505 us, which is 15 % of what the card can move. Per layer that is about 113 us to
+fetch about 30 MB - 17 us worth of bytes at full speed. A kernel that slow on that few bytes is not short of
+bandwidth, it is short of requests in flight: it asks for a line, waits, asks for the next. The fix is not a wider
+kernel - widening the expert products was tried first and did nothing at all, because block count was never their
+limit - but a SECOND kernel reading the bytes the NEXT layer will want, at the same time, on a stream of its own.
+
+  k4_warm reads a weight array and writes nothing. The compare that would store can never hold, so it cannot change
+  an answer, and the signature is the same with it on and off. It runs on a third stream, forked once at the top of
+  the step and joined once at the bottom, so it never orders against the compute it is there to serve.
+
+  blocks a warm launch   step        note
+         4               16,010 us   far too few: the bytes are not there in time and the join waits for them
+         8                4,506      no better than off
+        12                4,396
+        16                4,344      best
+        24                4,566      now it is taking multiprocessors away from the work it serves
+        32                4,584
+
+  interleaved, four rounds each:  off 4,512 / 4,506 / 4,505 / 4,509    on 4,346 / 4,346 / 4,344 / 4,350
+  4,505 -> 4,344 us, 222.0 -> 230.2 a second, 3.6 %, with the step itself varying 0.2 %.
+  Over HTTP, best of five: 207.6 -> 214.0 a second.
+
+One and two layers ahead are the same; three is slightly worse. It is on by default at sixteen blocks.
+
+And this is a third of the way in at most. What gets warmed is the projections and the shared expert, about 3 MB of
+the 30 MB a layer. The routed experts are 12.6 MB of it and cannot be warmed a layer early, because which eight of
+the 256 a token wants is decided by the router inside the layer that reads them. That is the next thing to try: warm
+them from the router's own job list, in the gap between the choice and the product.
+
+WARMING THE ROUTED EXPERTS: TWO WAYS, BOTH MEASURED, BOTH OFF
+The experts are 12 MB of the 30 MB a layer and the warm above cannot reach them, so both ways of reaching them were
+built and measured rather than argued about.
+
+  from the router's own list, this layer (Q4_WARMX)   the down weights are not read until the gate and up product and
+      the activation have run, so there is a gap - and it is not enough. 4,339 us off against 4,418 / 4,369 / 4,359 /
+      4,355 at one, two, four and eight blocks a job. The warm only contends with the product it serves.
+  a layer early, from the token before (Q4_WARMG)     the choice is only known inside the layer, so a layer early it
+      can only be guessed from what the previous token chose. A wrong guess reads bytes nobody wants, and with the
+      card at 15 % of its bandwidth that looked nearly free. It is not: 4,343 us off against 10,369 / 7,396 / 4,555 /
+      4,457 at one, two, four and eight blocks a job. Warming 12 MB a layer is 480 MB a step, and the warm stream
+      becomes the critical path - the join at the bottom of the step waits for it.
+
+Both read only and neither changes a token, which is why they could be measured at all; both are off by default.
+
+AND THE WARM IS ONLY FOR A SINGLE COLUMN
+A chunk already has work for the whole card, so there the warm is pure contention: a chunk of eight columns goes
+9.878 -> 10.242 ms with it on. It is now gated on the step path, which leaves prefill and drafting untouched.
+
+WHERE THE 35B STANDS
+  one stream over HTTP     214.2 a second, best of six            was 207.6
+  the step                 4,340 us, 230.4 a second               was 4,511
+  the floor                1.475 GB a token, 823 us, 1,215 a second
+  the distance to it       5.3 x
+  exactness                signature unchanged, 128 of 128 picks, chunk against steps 0 differ
+TensorFold on this card and this model publishes about 226 a second without a drafter and about 637 with one. The
+drafter-free path is now ahead of theirs; the drafted path is built and exact and waits for a drafter worth having.
+
+
+==================================================================================================================
+THE DRAFTER EXISTS, IT IS OFFICIAL, AND IT IS NOW PACKED
+==================================================================================================================
+The write-up above said drafting needed something that models the next token and that no such thing shipped with
+this model. The first half was right and the second was wrong. The model's drafter is not inside the checkpoint at
+all - it is a separate 790 MB file, which is why the pack's 969 tensors held no prediction module and why looking
+inside the pack found nothing.
+
+  RadixArk/Qwen4-35B-A3B-Dflash2, Apache 2.0, 81 tensors, 395.2 M parameters, one safetensors file of 790.3 MB.
+  sha256 50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d
+  It is the drafter behind the 637 a second that TensorFold publishes for this model on this card.
+
+WHAT IT IS, AND WHY IT CHANGES THE ARITHMETIC
+Five causal GQA layers, hidden 2,048, inner 6,144, 16 query and 2 key/value heads of 128, sliding window 2,048. It
+has no embedding of its own: it shares the target's embedding, head and tokenizer, and the vocabulary matches
+exactly (248,320).
+
+Two things make it a different animal from the context drafter that failed:
+
+  It reads the target.  fc [2048 x 10240] takes the target's hidden states at layers 19, 23, 27, 31 and 35,
+                        concatenated, down to one hidden. The guesses are conditioned on what the big model is
+                        already thinking, not on what the text has said.
+  It is NOT autoregressive.  block_size 8 and mask_token_id 248077: a block is fed as the settled token followed by
+                        seven <|MASK|>, and ONE pass predicts all eight positions. So a round of speculation costs
+                        one small forward pass, not one a guessed token. That was the thing the earlier arithmetic
+                        got wrong - seven passes of a drafter would never have paid, and one does.
+
+And the selector is cheaper than it looks. candidate_selector scores ADJACENT PAIRS: the score of a going to b is
+<pred[a], succ[b]> through two [248320 x 256] codebooks, and a short walk picks one coherent path through eight
+positions of sixteen candidates. The walk therefore reads 128 rows of 256 values, not the 127 MB the table weighs.
+The candidates themselves come from the rank-256 projection against the successor table, which is 127 MB read once a
+round rather than a 2,048-wide head over 248,320 tokens, which would be 1 GB.
+
+PACKED
+tools/pack_dflash.py, the engine's own trellis tiles so the drafter's products use the engine's matrix kernel:
+
+  32 matrices, 134.7 MB, relative squared weight error 0.509 % - the same code and the same error as the target
+  254.7 MB exact: the two codebooks in bf16, the norms, the convolutions' base kernels
+  389 MB in all, against 790 MB in bf16 and the 522 MB of TensorFold's own 8-bit quantization of it
+
+Cost of a round, read: 134.7 MB of tiles plus 127 MB of codebook = 262 MB = 146 us at this card's bandwidth, against
+8.69 ms for the width-8 verify that is already built and already exact. Under 2 % overhead. If the block's seven
+proposals hold at the rate its tuners report - 0.478 before tuning, 0.657 after - a round yields four to six tokens
+instead of one, which is 500 to 600 a second against today's 230.
+
+WHAT IS LEFT
+The weights are on the card's terms; the forward pass is not written. It needs five GQA layers with a sliding
+window, the two data-dependent two-tap convolutions a layer (base_kernel plus a per-token kernel_projection), the
+selector and its walk, and the target's hidden states tapped at five layers and carried out of the step. The half
+that verifies a block exactly is finished and measured. This is the next phase, and it is the one that moves the
+number.
+
+
+THE DRAFTER DRAFTS: 326 TOKENS A SECOND, THE SAME ANSWER                                      (14 December, evening)
+======================================================================================================================
+The DFlash2 drafter confirmed 0 to 1 % of its guesses when it was first wired in. It confirms 36 to 52 % now, a launch
+settles 3.5 tokens instead of 1, and one stream decodes at 326 tokens a second against 222 for the plain step - with
+the answer identical, token for token, to the same engine decoding without a draft (376 of 376 on the test prompt).
+
+What was wrong, in the order it was found. The first two were read off the reference implementations (vLLM's
+qwen3_dflash2.py and ollama's mlxrunner/model/dflash), the third by building a float reference (tools/dflash_ref.py)
+and comparing the engine with it stage by stage:
+
+  1. The context. The drafter does not get one injected entry from the target; it gets a key and a value a layer for
+     EVERY position the target has read (fc over the five taps, hidden_norm, k and v projections, the key normed and
+     rotated to its position). It reads no token of the text but the anchor - the text IS those keys and values.
+     With one entry it was guessing with no text in front of it.
+  2. The block is causal, a mask's output is the token at its own position (the anchor's output is unused), and the
+     tap "after layer t" of a model whose residual is four streams wide is the mixed 2048-wide vector entering
+     layer t + 1, not anything of layer t's output.
+  3. The activation of the drafter's MLP was launched with 1,536 threads a block. A block holds 1,024; the launch
+     does not run and reports nothing unless asked, so the whole feed-forward half contributed zeros. Against the
+     float reference the hidden state agreed to 1.000 after the attention half of layer 0 and to 0.87 after the
+     layer - which is what pointed at it. Fixed (eight values a thread), and the drafter now asks for the launch
+     error after every round. Engine against float after the fix: cosine 0.99 at every layer and the same picks.
+
+Acceptance, same prompt, 256 tokens:              before        after
+  guesses confirmed (width 8)                      0.7 %        30.7 %  (35.9 % with the selector's walk)
+  tokens a launch                                  1.05          3.15   (3.51 with the selector)
+
+Then the verify launch, which was the real cost: 13.0 ms for eight columns against 4.3 ms for a step. The profile
+named one stage - "deltanet: state", 5.1 ms of it, against 0.7 ms in a step. k4_gdn_seq reads the whole recurrent
+state twice and writes it once for EVERY column (32 heads of 128 x 128 a layer: 1.4 GB a launch over thirty layers,
+as much as the weights), because a rejected column must leave the committed state alone and position-indexed slots
+were how. But a column's whole effect is S <- S * dec + k (x) delta. k4_gdn_lazy reads the state once, carries it
+through the columns in registers, writes nothing, and logs (dec, k, delta) a column; the next launch is told how many
+columns held, replays those into the state it has just read and writes it back. One read and one write a launch,
+whatever the width; a thread is a key row holding eight columns, so the reads are issued at once.
+
+  launch of 8 columns in the target:   13.04 ms  ->  8.58 ms      "deltanet: state": 5,100 us -> 700 us
+  a column more now costs about 0.26 ms (was 0.9), so the widest block is the best one again
+
+One stream, 512 tokens asked, best of three (tokens a second / tokens a launch / ms a launch in the target):
+  width          5                    6                    8
+  argmax       318.6 / 2.98 / 7.82  316.5 / 3.03 / 8.06  315.3 / 3.19 / 8.58
+  selector     307.7 / 3.08 / 7.81  323.8 / 3.33 / 8.06  326.2 / 3.51 / 8.59
+  no draft     179.1 (the one-column chunk; the plain step, a different path, is 222 and is unchanged: 4,340 us,
+               signature 25e072b0)
+Every row: identical to the no-draft run over all 376 tokens it generated before the end of text.
+
+What a round costs now, width 8 with the selector: 8.59 ms in the target, 1.99 ms proposing (of which about 0.7 is a
+naive top-16 over the vocabulary), 0.26 ms absorbing. 10.8 ms for 3.51 tokens.
+
+Where this stands. The plain step was 5.3 x from the floor of 1,215 tokens a second; at 326 one stream is 3.7 x
+from it. The published figure for the reference engine with the same drafter on the same card is 462 to 637. The
+distance is in the launch, not in the drafter's aim: the one-column chunk is 5.4 ms where the step is 4.3, and the
+residual gate's stages ("gate: up and mix", "gate: norm") are a third of a wide launch. That is next.
+
+(Then: the drafter was only in the q4 command line. The next section puts it in the server.)
+
+
+THE DRAFTER OVER HTTP: 235 TO 476 TOKENS A SECOND ON ONE STREAM, THE SAME REPLIES (2026-12-14)
+==============================================================================================
+
+serve-q4 with ENGINE_DRAFTER=<packed drafter>: while one request has the engine to itself, its launches are blocks
+the drafter proposed, verified by the target; a second request arriving ends that with one certain, committed
+column and the scheduler has the slot back. One stream, 512 tokens asked, thinking off, best of three, the rate is
+completion tokens over the whole request (prompt and first token included); bench/one_stream.py:
+
+  text                              no drafter    with the drafter    reply
+  a short story                       196.8           234.9           the same (sha f21be9d476e1)
+  a Python function (CSV parser)      197.7           476.0           the same (c74ef50a1df9)
+  how a transformer picks a token     197.1           309.0           the same (334b5bd11f1e)
+  the planets, as a table (229 tok)   210.2           373.1           the same (05b0b35f2b3f)
+
+In the command line, the standard prompt: 379.6 tokens a second (was 326.2), 3.25 tokens a launch, identical to the
+no-draft run over 322 tokens. What changed, in the order it was found:
+
+1. The chunk and the step now round alike by construction. S * dec + k * delta was left to the compiler, which fused
+   it one way in one kernel and the other way in another - and differently in the same kernel after an unrelated
+   edit: 1 pick of 256 differed, at token 95. GDN_UPD writes the fused form out (fmaf(S, dec, k * delta), the one the
+   step had: 256 of 256 picks agree with it, 251 with the other form) and every kernel calls it.
+   verify, 8 and 32 columns against the steps: 0 differ. Step signature unchanged, 25e072b0.
+
+2. The candidates: two passes instead of sixteen. The sixteen largest logits of a position were sixteen argmax
+   passes over 248,320 values. Now every thread's own maximum, the sixteenth largest of those as a floor, and only
+   what is at or above the floor gathered and ranked: 744 us -> 140 us a round. Proposing is 1.35 ms (was 1.99).
+
+3. A block as wide as its guesses are sure. The selector's walk now also returns each pick's share among its
+   candidates, and that share is honest: picks with a share of 0.99 hold 99 % of the time, 0.6-0.8 hold 57-64 %,
+   0.2-0.4 hold 20-25 % (617 blocks over four texts). A block ends where the product of the shares falls under 0.2
+   (ENGINE_DTHR / Q4_DTHR), with a graph a width:
+     threshold      0       0.1     0.2     0.3     0.45
+     tokens/s     301.9   327.4   337.3   332.0   297.8      (before item 4)
+
+4. One column cost 5.75 ms and two cost 7.06. The 1.3 ms were not the second column: with more than one column the
+   residual gate's up-and-mix and the router's logits ran eight columns in the threads of one set of blocks, and
+   those stages are waited for, not computed (the stage was 827 us of a step's profile and 1,538 of a chunk's). Up
+   to five columns now get a set of blocks each, as a step has; up to ten, two a set. Same arithmetic, same picks.
+     best ms a launch, by width     1      2      3      4      5      6      7      8
+     before                        5.74   6.76   7.02   7.38   7.92   8.09   8.37   8.85
+     after                         5.72   5.73   5.98   6.31   6.75   6.98   7.28   7.65
+   337 -> 379.6 tokens a second. A verify launch of eight committed columns: 8.42 -> 7.21 ms.
+
+What was measured and is NOT the problem (so nobody has to try it again):
+- The drafter's four-bit tiles. tools/dflash_accept.py runs the drafter in float (numpy, the published forward) on
+  the same contexts and anchors: 2.00 guesses held a round in float, 2.04 with the tiles, and the two agree on 87 %
+  of the guesses. At offsets 1..7 the guess is right 0.74 0.59 0.44 0.36 0.35 0.22 0.19 of the time, both ways.
+- Where the taps are read. One layer earlier: 1.08 held a round. One layer later: 0.98. As built: 2.04.
+- The chunk's extra kernels (key norms, the output norm, the ring write): leaving each out of the graph moves a
+  launch by under 0.1 ms. A kernel is not a cost; a stage that waits on one multiprocessor is.
+- The longer rings a draft needs (Q4_RSLOTS=9): 0.10 to 0.15 ms a launch.
+- Warming the next layer's weights in a narrow chunk as a step does: nothing (379.3 / 378.8 / 375.6).
+
+What a round costs now (standard prompt): about 7.0 ms in the target for 4.8 columns, 1.35 ms proposing, 0.25
+absorbing and deciding: 8.6 ms for 3.25 tokens. Replaying a held column into the state costs about 0.1 ms each.
+
+Where this stands. Floor 1,215 tokens a second. Over HTTP one stream is 2.6 x from it on code and 5.2 x on a
+story; the plain step is 6.2 x. The published figure for the reference engine with this drafter on this card is 462
+to 637: the code text is inside that range, the prose texts are not. What decides it is how much of a text the
+drafter can call - 51.5 % of 6,644 guesses held over these four texts, 2.76 tokens a block - and the 5.4 ms a launch
+costs before its first column, which is the step's own latency (4.34 ms) plus the chunk's. That fixed part is next.
+
+
+THE DRAFTER'S PASS AS A GRAPH: 255 TO 519 OVER HTTP (2026-12-14, later)
+=======================================================================
+
+Proposing was 135 kernels launched one by one from the host, about 6 us each there: more than the pass computes.
+Proposing and absorbing are now captured once and launched as graphs (what varies - the block's tokens, its
+position, the columns absorbed - goes through pinned memory and is read on the device). And a draft launch writes
+the state back after its first column, which is the settled token, so one column fewer is replayed a round.
+
+  command line, standard prompt:  379.6 -> 416.4 tokens a second (389.1 with D_NOGRAPH=1), identical to no draft
+  a round: 6.78 ms in the target, 1.04 ms proposing (was 1.35), 3.25 tokens
+  best ms a launch by width 1..8:  5.61 5.56 5.71 6.05 6.49 6.75 7.03 7.37
+  verify 8 columns against the steps: 0 differ, 7.02 ms a launch; step signature 25e072b0
+
+One stream over HTTP, best of three, the same replies as without the drafter (same hashes as above):
+  a short story 255.2    a Python function 518.8    how a transformer picks a token 337.3    the planets table 414.2
+Floor 1,215: 2.3 x away on code, 4.8 x on the story. Reference engine with this drafter: 462 to 637.
+
+Measured on the way and closed:
+- Where the chunk's fixed part sits (each stage left out of the graph, one stream): a chunk of one column is 0.43 ms
+  over a step whatever is left out, except the DeltaNet convolution, which costs 0.16 ms in a step and 0.36 in a
+  chunk. With a stage left out the columns of a wide chunk all choose the same experts, so the eight-column figures
+  of that method say nothing.
+- A second block chained behind the first without the target's taps in between: 0.53 guesses held a round against
+  2.00. The drafter needs the context it was built for; longer blocks are not had that way.
+- Where a block first goes wrong, the drafter's second candidate is the token 36.7 % of the time and the third or
+  fourth another 31.6 %. That is the next thing to use: a sibling column at the position the block is unsure of.
+
+
+THE STEP GREW WITH THE POSITION: ATTENTION IN BLOCKS OF KEYS (2026-12-14, evening)
+==================================================================================
+
+The step was timed over 128 tokens and reported as 4.34 ms. Over 1,024 it was not 4.34 (Q4_STEPT, median of 64):
+
+  position       15..78   271..334   527..590   783..846   911..974
+  a key at a time  4,421      5,033      5,661      6,228      6,461 us
+  blocks of keys   4,156      4,166      4,173      4,176      4,184 us
+
+2.2 us a position, on ten attention layers: k4_attn_soft walked the cache one key at a time in every thread - a load
+and a multiply-add a key, each load waited for - 0.22 us a key a layer. A reply of 512 tokens over HTTP therefore ran
+at 197 a second on a step that was "230". Nothing in that sum is sequential. k4_attn_part takes 32 keys of one key
+head in a block, with all eight query heads that read it: scores (a warp four keys, a lane eight values of each), a
+softmax around the block's own maximum, the block's share of the value sum. k4_attn_comb brings the blocks to the
+common maximum and adds them. The grid covers the whole context and a block past the position returns at once, so
+the graph is the same at every position. The choice among finished blocks is not launched at all while the context
+fits the budget of 2,048 keys (it kept every key and scored them anyway: 12.7 us a layer in the profile).
+
+  1,024 tokens, mean step:   5,524 -> 4,178 us   (181.0 -> 239.3 tokens a second)
+  the step at position 15:   4,350 -> 4,137 us
+
+The sum is taken in another order, so the last bits differ and with them, on this model, some marginal choices: over
+414 forced positions 13 top-1 picks moved, all but one at margins under 0.6. Held against the float model on the
+held-out text (1,056 positions, 33 documents): KL 0.0687 +- 0.0134 and 90.9 % top-1 in blocks, 0.0712 +- 0.0132 and
+90.8 % a key at a time in the same build (Q4_ATTN_OLD=1). Chunks against steps: 0 of 256 differ. Draft against no
+draft: identical over 339 tokens. Step signature 1ec1d4c7.
+
+Two faults found on the way, both in the drafter's path and both fixed (commit 2994758): an else under the wrong if
+in serve_q4 threw every round's held guesses away unless the block log was on, and k4_ple_fin wrote the n-gram ring
+at the short length while reading it at the long one.
+
+  command line, standard prompt, drafted:  416.4 -> 471.8 tokens a second, 3.49 tokens a launch
+  best ms a launch by width 2..8:  5.30 5.38 5.64 5.95 6.41 6.39 6.78   (verify 8: 6.63 ms)
+
+One stream over HTTP, best of three, thinking off, 512 tokens; every reply the same with and without the drafter:
+
+                                   no drafter   drafter
+  a short story                       235.8      276.7
+  a Python function                   235.6      580.9
+  how a transformer picks a token     234.1      386.4
+  the planets table (273 tokens)      231.4      386.7
+  "def quicksort(arr):" continued     229.0      680.0
+  "The capital of France is"          232.7      484.7
+  "Once upon a time"                  232.3      319.7
+  the Python function, thinking on    233.5      482.4
+
+52.9 % of 11,192 guesses held, 2.90 tokens a block. The reference engine publishes about 226 without a drafter and
+462 to 637 with one: the plain path is ahead of it over HTTP now, code is inside its drafted range and above it on a
+continuation, prose is below. Floor 1,215: 5.2 x away undrafted, 2.1 x on code, 4.4 x on the story.
+
+
+THE GATE'S NORM, A BLOCK A ROTATION GROUP; THE DRAFTER'S ATTENTION IN BLOCKS (2026-12-14, night)
+================================================================================================
+
+The residual gate is 40 % of a step, and its norm was two kernels: four blocks for the four norms, then one block of
+1,024 threads for the rotation and the rounding, because one scale spanned the 8,192 values. The format rotates
+inside groups of 4,096, two residual streams each. k4_mix_in_g gives a group a block and a scale of its own, and the
+gate's down product reads a scale a group (the GRP form the 2B products already have: a warp's slice lies inside one
+group). One stage latency a gate is gone, eighty a step.
+
+  the step:  4,139 -> 3,945 us   (signature 2c3ef9db; Q4_GATE_GRP=0 puts one scale back)
+  against the float model, 1,056 held-out positions:  KL 0.0649 +- 0.0116, 90.1 % top-1
+      (one scale, blocks of keys: 0.0687 +- 0.0134, 90.9 %; one scale, a key at a time: 0.0712 +- 0.0132, 90.8 %)
+
+The drafter's attention had the fault the target's had - a key at a time over the whole context, five layers - and
+has the same cure (d_attn_part, d_attn_comb): a proposal over a 339-token reply 1.03 -> 0.89 ms, the same guesses.
+
+  command line, standard prompt, drafted: best ms a launch by width 1..8:  4.53 4.92 5.20 5.49 5.68 6.08 6.15 6.55
+  (before the two changes of today: 5.61 5.56 5.71 6.05 6.49 6.75 7.03 7.37); verify 8: 0 of 256 differ, 6.41 ms
+  draft against no draft: identical over 322 tokens
+
+One stream over HTTP, best of three, thinking off, 512 tokens asked; all eight replies the same with and without:
+
+                                   no drafter   drafter
+  a short story                       246.1      303.0
+  a Python function                   245.4      556.8
+  how a transformer picks a token     244.7      416.1
+  the planets table (170 tokens)      237.5      508.6
+  "def quicksort(arr):" continued     245.7      706.1
+  "The capital of France is"          241.8      441.5
+  "Once upon a time"                  247.7      358.7
+  the Python function, thinking on    245.9      471.6
+
+(The replies are other texts than in the section above - the rounding changed - so a row is not the same reply
+measured twice.) 53.4 % of 10,515 guesses held, 2.91 tokens a block. Floor 1,215: 4.9 x away undrafted, 1.7 to 4.0 x
+drafted. Reference engine: about 226 undrafted, 462 to 637 drafted.
+
+Measured and closed:
+- The two write-backs of a layer done inside the gate's norm that follows them (Q4_FUSE=1), eighty kernels fewer:
+  3,945 us against 3,951. They were already wide and cheap; their loads lengthen the norm by what they cost.
+- The next layer's gate weights pulled into L2 ahead (Q4_WARMH=1): 4,265 us against 4,135. The gate's stages wait
+  on their own chain, not on those bytes.
+- A sibling column for the drafter's second candidate: not built. An extra column is 0.25 ms, at the bandwidth of
+  its eight experts, and pays when it yields a token more than one time in ten; a second candidate at the first
+  unsure position does so about 9 % of the time.
+
+================================================================================================================
+THE SKIP MAP AGAIN, AND FOUR STAGES THAT WAITED FOR THEIR OWN LOADS (2026-12-14)
+================================================================================================================
+Each stage left out in turn, a step and a one-column chunk timed without it (one stream, forked run 3,957 us a
+step). What a stage costs over the 40 layers, the dearest first:
+
+  router: choice 0.71 ms | gate: up and mix 0.58 | deltanet: state 0.36 | experts: gate+up product 0.33 |
+  gate: down product 0.32 | router: logits 0.30 | gate: norm 0.29 | deltanet: in product 0.29 |
+  experts: down product 0.24 | out products 0.21 + 0.19 | gate: round 0.19 | deltanet: conv 0.17 (0.33 in a chunk)
+
+The first three and the convolution had the same fault: a thread asked for a few values, waited for them, used them
+and asked for the next. None of them is a sum reordered - the signature of the step is unchanged (2c3ef9db) through
+all four, so no reply moved and no quality run was owed.
+
+  step, us (one stream, 128 tokens)                                   mean     best
+  before                                                              3,944    3,922
+  router: the rank four logits a load; a thread a job, not thread 0   3,944    3,922   (no gain: see below)
+  deltanet state: the column of 64 read before the first product      3,799    3,786
+  gate up: the thread's share of the row read first (16-byte loads)   3,658    3,632
+  deltanet conv: a block a 1,024 channels, a thread a channel         3,560    3,545
+
+The router's rewrite gained nothing by itself although the map priced the stage highest: leaving it out also
+leaves out the wait of everything that reads its jobs, so the map overstates a stage whose output gates the next
+ones. It is kept (the same arithmetic, fewer stores from one thread), not counted.
+
+Measured and closed: the products' fine words and input asked for a whole tile ahead (48 registers, one stream):
+3,542 us against 3,545. Not kept; the shared product file is untouched.
+
+A FAULT ON THE WAY, FOUND BY THE SERVER. The row read ahead in the gate's up projection costs 64 registers; in
+the form with eight streams a block (chunks of more than sixteen columns, which only a prompt uses) the launch
+then asked for more registers than a block of 512 threads may have, and the graph of a wide chunk would not
+instantiate. The check of eight columns passed; the server, which captures 16 to 128 at start, did not come up.
+The read-ahead is now for one or two streams a block, and the check runs at every width:
+  verify 8 / 16 / 32 / 64 / 128 columns: 0 picks differ at each; 6.14 / 8.08 / 10.63 / 15.86 / 24.56 ms a launch.
+  one-column to eight-column launches: 4.08 4.38 4.79 5.10 5.28 5.57 5.74 6.08 ms (were 4.53 .. 6.55).
+  draft against no draft: identical over 322 tokens; CLI drafted 493 tok/s, 3.22 tokens a launch.
+
+ONE STREAM OVER HTTP, 512 tokens asked, greedy, best of three, port 8241 (bench/one_stream.py):
+
+  reply                                   no drafter   drafter    was (no / with)
+  a short story                             273.8       329.6      246.1 / 303.0
+  a Python function                         273.7       584.9      245.4 / 556.8
+  how a transformer picks a token           273.9       441.2      244.7 / 416.1
+  a table (170 tokens)                      270.4       540.8      237.5 / 508.6
+  'The capital of France is'                270.8       474.3      241.8 / 441.5
+  'Once upon a time'                        273.0       384.3      247.7 / 358.7
+  'def quicksort(arr):'                     270.9       754.5      245.7 / 706.1
+  thinking on, code                         272.2       505.3      245.9 / 471.6
+
+All eight replies carry the same hash with and without the drafter, and the same as before these changes.
+53.4 % of 10,650 guesses held, 2.90 tokens a block. Floor 1,215 tok/s: 4.4 x away undrafted, 1.6 to 3.7 x drafted.
+Reference engine: about 226 undrafted, 462 to 637 drafted.
+
+The server also hands out the interface (ui/index.html, app.css, app.js) and answers /v1/info, as the 2B server.
+
+================================================================================================================
+THE ROUTER'S LOGITS, AND WHAT A WARM LAUNCH CAN AND CANNOT DO (2026-12-14, later)
+================================================================================================================
+The router's logits, one stream a block: a lane's sixteen loads of the row and of x go out before the first product.
+Step 3,553 -> 3,418 us, signature unchanged (2c3ef9db).
+
+Measured and closed: two accumulators in the experts' product, so that the sixteen tensor-core operations of a tile
+are two chains instead of one (integer sums, order free): 3,421 us against 3,418. The chain is not what a product
+waits for.
+
+THE PROFILE, each stage launched alone 32 times (so with the launch cost of a kernel outside a graph, about 6 us):
+no stage computes for more than 2.7 us beyond that. In the graph the skip map gives a product about 3.5 us and
+its bytes at some 2 TB/s (gate down 4.0 us for 1 MB, out 5.0 for 4 MB, experts down 6.1, experts gate+up 8.1 for
+8 MB, DeltaNet in 9.6 for 13 MB); a stage that only writes back costs 1.3 us.
+
+THE WARM STREAM. It reads the next layer's in, out and shared weights beside the compute and was worth 3.6 % when
+it was tuned at sixteen blocks. Two things about it were not known:
+- Its kernel waited for every load, like the stages fixed today. With eight loads in flight a thread (one 4-byte
+  load a 32-byte sector) it is several times faster - and the step got slower, 3,731 us against 3,422.
+- The reason: the stream depends on nothing but itself. It runs through the forty layers at its own speed; the old
+  kernel happened to be slow enough to stay near the compute, the fast one ran ahead and the layers' own traffic
+  pushed its bytes out again. (Too few blocks is the opposite failure: the step joins the stream at its end and
+  waits for it - eight blocks of the old kernel made a step of 8.1 ms.)
+Now each warm launch waits for a place in the main chain a few stages before its bytes are wanted (Q4_WARMP).
+
+  one stream, us a step                    mean
+  no warm                                  3,536
+  unpaced, old kernel, 16 blocks           3,422
+  unpaced, fast kernel, 16 blocks          3,731
+  paced: the in product only               3,442
+  paced: in, out, both gates, shared       3,426     (24 blocks the same; 32: 3,466; 48: 3,570)
+
+So pacing recovers what the accident gave and no more: only the DeltaNet in product (13 MB) waits for its bytes;
+the other products do not get shorter when their bytes are in the cache. What pacing does buy is the chunks, which
+could not be warmed before (the unpaced warm made a chunk of eight columns longer):
+
+  launch of 1..8 columns, ms:  3.94 4.25 4.63 4.96 5.14 5.60 5.75 6.12  ->  3.78 4.10 4.53 4.88 5.05 5.46 5.64 6.03
+
+Checks on this build: chunks of 8 / 16 / 32 / 64 / 128 columns, 0 picks differ at each; draft against no draft
+identical over 322 tokens; CLI drafted 506 tok/s.
+
+ONE STREAM OVER HTTP, 512 tokens asked, greedy, best of three, port 8241:
+
+  reply                                   no drafter   drafter    this morning (no / with)
+  a short story                             282.4       343.7      246.1 / 303.0
+  a Python function                         284.2       585.2      245.4 / 556.8
+  how a transformer picks a token           282.1       454.5      244.7 / 416.1
+  a table (170 tokens)                      276.0       553.2      237.5 / 508.6
+  'The capital of France is'                284.5       489.1      241.8 / 441.5
+  'Once upon a time'                        281.6       396.3      247.7 / 358.7
+  'def quicksort(arr):'                     279.3       763.3      245.7 / 706.1
+  thinking on, code                         284.2       519.0      245.9 / 471.6
+
+All eight replies carry the same hash with and without the drafter, and the same as this morning.
+Floor 1,215 tok/s: 4.3 x away undrafted, 1.6 to 3.5 x drafted. Reference engine: about 226 undrafted, 462 to 637
+drafted.
+
+FOUR WARPS A BLOCK, AND THE ROTATION SPREAD OVER THE CARD (2026-12-14, evening)
+
+A new instrument first: --bench launches each stage of a layer 400 times in a captured graph on hot caches, which
+gives the stage's own latency with no memory in it. An empty kernel is 0.53 us. The stages of a layer sum to about
+64 us of the 85 a layer takes in the step: three quarters of the step is the latency of its stages, not bandwidth.
+
+What the numbers showed, stage after stage: a multiprocessor moves about four warps at a time. A stage that puts 8
+to 32 warps on a few multiprocessors while the rest of the card idles is slow, and the same work in blocks of four
+warps (128 threads) on many multiprocessors is up to twice as fast.
+
+  stage (us a launch, hot)        before    after    what changed
+  gate: up and mix                 5.13      2.71    16 outputs a block of 128 threads (was 64 a block of 512)
+  deltanet: in product             5.27      4.37    products at four warps a block for a step and small chunks
+  shared: gate+up / down           3.1       2.2 / 2.1
+  experts: down product            4.0       3.1-3.6
+  deltanet: conv                   2.02      1.50    128 threads a block
+  router: logits                   2.07      1.68    four experts a block of 128
+  deltanet: state                  4.88      4.41    27 barriers to 3, the same float sums (signature unchanged)
+  router: choice                   2.71      2.58    the maximum by shuffles
+  gate: norm                       3.99      1.81    the rotation over 16 blocks (below)
+  gate: round                      1.96      1.30    4 blocks of 128 threads
+  out: round                       3.34      1.68    8 blocks of 128 threads
+  gate: down product               3.40      3.22
+  out product                      2.96      2.96
+
+The rotation over many multiprocessors. Rounding a vector for a product rotates it (a Hadamard transform over
+2,048 to 8,192 values) and scales it by its largest value, and both reach across the whole vector, so the kernel
+was one block of 16 or 32 warps. But the transform is a product, H(K) = H(K / 512) x H(512), and the upper factor
+can be taken first, straight from the input that every block can read: block j adds the K / 512 pieces of the input
+with the signs of row j and then rotates its own 512 values in four warps. The scale becomes one a piece of 512,
+which the products apply to each piece's integers before adding them (each warp of a product is one piece, so it
+scales its own sum and the block adds floats). This is not the same arithmetic: the additions come in another order
+and the scales are finer. Quality on the held-out set, 1,056 positions against the float model:
+
+                                   KL mean   std error   top-1 same
+  one scale a rotation group        0.0649     0.0116      90.1 %
+  a scale a piece of 512            0.0656     0.0116      91.0 %
+
+Step, one stream, 128 tokens, mean us:  3,418 (committed this afternoon)  ->  3,186 (everything above that keeps
+the floats: signature 2c3ef9db)  ->  2,977 with the wide rotation (best 2,881; new signature 11e0b3e2).
+Q4_WROT=0 brings the one-block rotation back.
+
+Checks on this build: chunks of 8 / 16 / 32 / 64 / 128 columns, 0 picks differ at each (5.96 / 8.13 / 10.99 /
+16.51 / 25.93 ms a launch); launch ms by width 1..8: 3.22 3.89 4.08 4.48 4.91 5.08 5.67 5.82; draft against no
+draft identical over 416 tokens.
+
+A BUG FOUND ON THE WAY: A PROMPT SEEN BEFORE WAS DROPPED BY THE DRAFTING SERVER
+
+The same completion asked twice of the server with the drafter gave two different replies; the second was fluent
+and ignored the prompt. It was in the committed server too, not in today's kernels. A launch reads its column and
+segment lists from pinned host memory when it RUNS, not when it is queued. The drafting path queues a prompt launch
+without waiting, and its next round began by clearing those lists - while the first prompt launch still sat behind
+the state reset. The launch then ran with cleared columns and did nothing: the model answered without the prompt's
+first launch (up to 128 tokens of it). It hid on a prompt seen for the first time, because fetching new rows from
+the memory-mapped table is slow enough for the reset to finish before the launch is queued; that is why every
+earlier hash comparison passed (the rows were new, or the best of three was the first run). Fixed with one
+synchronization before the lists are rewritten - the round waited for the stream a few lines later anyway, so it
+costs nothing. bench/one_stream.py now compares the reply of every run and says so when they differ.
+After the fix: prompts A A B A B give A's reply three times and B's twice, each equal to the server without the
+drafter.
+
+ONE STREAM OVER HTTP, 512 tokens asked, greedy, best of three, port 8241, every run's reply compared:
+
+  reply                                   no drafter   drafter    this afternoon (no / with)
+  a short story                             324.7       359.8      282.4 / 343.7
+  a Python function                         323.2       666.7      284.2 / 585.2
+  how a transformer picks a token           325.5       477.2      282.1 / 454.5
+  a table (198 tokens)                      312.8       509.0      276.0 / 553.2
+  'The capital of France is'                323.7       556.2      284.5 / 489.1
+  'Once upon a time'                        324.0       397.2      281.6 / 396.3
+  'def quicksort(arr):'                     317.6       799.3      279.3 / 763.3
+  thinking on, code                         323.8       582.5      284.2 / 519.0
+
+All eight replies carry the same hash with and without the drafter. They are not this afternoon's hashes: the finer
+scales change the arithmetic (quality above). The table reply is 198 tokens now and 170 before, so its rate is not
+comparable across the two columns.
+Floor 1,215 tok/s: 3.7 x away undrafted, 1.5 to 3.4 x drafted. Reference engine: about 226 undrafted, 462 to 637
+drafted.
+
+A WIDE LAUNCH: THE ROUTER'S LOGITS AT SIX TO EIGHT COLUMNS, AND TWO KERNELS OUT OF A CHUNK'S DELTANET LAYER
+
+--widthmap is the skip map in one process: every stage left out in turn at 1, 2, 3, 4, 6 and 8 columns (the old
+one loaded the model once a stage and a width, an hour for what this does in a minute). Its sharpest line:
+
+  router: logits, ms a launch      1: 0.170   2: 0.169   3: 0.244   4: 0.367   6: 0.924   8: 1.047
+
+Above five columns the stage used the kernel with eight streams a block, where a thread loads a weight, then
+eight values, uses them, and loads again - 144 waits in a row for two megabytes. Now the row's sixteen loads go out
+together and then each stream's sixteen, and the grid is about 130 blocks of four warps at every width (1, 2 or 4
+streams a block). The same sums in the same order.
+
+A launch of one column cost 0.38 ms more than a step, most of it three extra kernels a DeltaNet layer. A block of
+the convolution is exactly one head's q or k, so it normalizes that vector itself (the kernel k4_gdn_qk is gone
+from a chunk), and each column writes its own ring slot there when the ring is three slots longer than the launch
+(k4_gdn_ring is gone from a draft launch). The output's norm sums with one barrier instead of nine.
+Blocks of sixteen outputs in the gate's up-and-mix only up to three columns; wider blocks beyond.
+
+  launch, ms by columns     1      2      3      4      5      6      7      8
+  this afternoon           3.78   4.10   4.53   4.88   5.05   5.46   5.64   6.03
+  after the wide rotation  3.22   3.89   4.08   4.48   4.91   5.08   5.67   5.82
+  now                      3.15   3.80   3.99   4.28   4.57   4.76   5.33   5.46
+
+All of it keeps the floats (signature 11e0b3e2). Chunks of 1 / 8 / 16 / 32 / 64 / 128 columns: 0 picks differ.
+Draft against no draft identical over 416 tokens; CLI drafted 512 tok/s (490 before).
+
+ONE STREAM OVER HTTP, as above, every run's reply compared:
+
+  reply                                   no drafter   drafter    before these three (drafter)
+  a short story                             326.1       368.3      359.8
+  a Python function                         322.0       700.5      666.7
+  how a transformer picks a token           324.3       495.7      477.2
+  a table (198 tokens)                      311.3       520.0      509.0
+  'The capital of France is'                319.9       584.1      556.2
+  'Once upon a time'                        319.3       400.6      397.2
+  'def quicksort(arr):'                     321.4       799.9      799.3
+  thinking on, code                         323.0       606.4      582.5
+
+The same eight hashes with and without the drafter, and the same as before these three changes.
+Floor 1,215 tok/s: 3.7 x away undrafted, 1.5 to 3.3 x drafted.
+
+THE HEAD WITHOUT ITS LOGITS, AND THE DRAFTER'S STAGES ONE BY ONE
+
+A greedy pick needs the largest logit, not the 248,320 of them. Every set of sixteen rows of the head's product now
+keeps its best row (the product's own epilogue) and the pick is the best of 15,520 sets: a megabyte a column is
+neither written nor read back. Head 157.6 -> 154.5 us, argmax 14.8 -> 5.7 us, the same comparisons and the lowest
+row on a tie, so the same pick (signature 11e0b3e2; chunks of 8 to 128 columns, 0 picks differ). --logits and
+--dump keep the logits; Q4_TOPH=0 too.
+
+--bench with a drafter times each stage of a proposal alone (us a launch, hot; a proposal has five layers):
+
+  norm 1.85   round 2.06 (one block) / 1.42 (wide)   conv product 2.08   conv 2.12   qkv product 2.58   rope 1.68
+  attention 4.36 + 1.68   o product 2.45   add 1.93   gate+up product 4.39   activation 5.39   down product 3.73
+  head product 157.9   selector product 2.15   top candidates 44.3   walk 14.6
+
+A layer is about 54 us of stages, five layers 270; the head and the candidates are 220 more. The drafter now rounds
+with the wide rotation (27 roundings a proposal) and picks its candidates from the head's sets (44.3 -> 25.5 us; a
+candidate that shares a set of sixteen rows with a better one is not seen - the best always is). These change what
+the drafter proposes, never the reply. Proposing 0.88 -> 0.84 ms; confirmed guesses 53.4 % before and after.
+What the stages say about the rest: the drafter's head is 254 MB a proposal, read a second time by the target's
+launch, and nothing else in a proposal is a tenth of it.
+
+ONE STREAM OVER HTTP, as above:
+
+  reply                                   no drafter   drafter    before (drafter)
+  a short story                             326.0       375.3      368.3
+  a Python function                         326.1       722.0      700.5
+  how a transformer picks a token           326.2       485.7      495.7
+  a table (198 tokens)                      318.6       508.1      520.0
+  'The capital of France is'                324.2       559.9      584.1
+  'Once upon a time'                        330.9       408.8      400.6
+  'def quicksort(arr):'                     322.7       838.1      799.9
+  thinking on, code                         324.6       608.4      606.4
+
+The drafted column moves both ways because the drafter's guesses are not the same guesses any more; the sum of the
+eight is 1 % up. The same eight hashes with and without the drafter, and the same as before.
+Floor 1,215 tok/s: 3.7 x away undrafted, 1.4 to 3.2 x drafted.
+
+WHY THE SECOND COLUMN OF A LAUNCH COSTS MORE THAN THE THIRD
+
+One column 3.25 ms, two 3.78, three 4.10. A column's eight experts are 12.6 MB a layer, 0.28 ms at the card's
+bandwidth, which is the third column's price. The second pays 0.25 ms more, and no switch moves it (warm stream,
+grouping, block shapes, the lean chunk). With one column the shared expert's three stages run beside the routed
+experts on the second stream, on multiprocessors the experts leave idle; with two columns the experts fill the
+card and the shared path waits its turn - 5.8 us a layer, 0.23 ms. It is work that was hidden, not a slow kernel.
+
+PROGRAMMATIC LAUNCH: THE GAP BETWEEN KERNELS SPENT WHILE THERE IS STILL WORK
+
+A step is some 800 kernels. Every captured graph now turns its kernel-to-kernel edges programmatic, and every
+kernel begins with griddepcontrol.wait (the kernel before it done, its writes seen) and then, if its grid is at
+most one block a multiprocessor, launch_dependents: the next kernel's blocks are placed while this one runs and
+wait at their own start. Nothing is read before the wait, so the arithmetic is the same to the bit (signature
+11e0b3e2; chunks of 1 to 128 columns, 0 picks differ; draft == no draft over 416 tokens).
+
+  variant                                              step      8 columns   drafted (CLI)
+  ordinary edges                                       2.95 ms   5.44 ms     524 tok/s
+  programmatic, released at block exit                 2.85      5.33        533
+  released before the wait (kernels placed deep)       2.78      6.01        502
+  released after the wait, every grid                  2.77      5.78        506
+  released after the wait, grids <= one a multiproc.   2.66      5.20        550
+  + a product's first weights read before the wait     no gain: the registers cost more than the head start
+
+A wide grid gains nothing from blocks that only wait and they took room from its work: the chunk's products are
+many columns wide. Q4_PDL / Q4_PDLC / D_PDL = 0 restore ordinary edges in step, chunk and drafter graphs.
+
+The drafter's round, measured on the way (CLI, width 8, 900 tokens):
+  absorb + accept + next proposal queued behind the target's launch, one wait a round (D_TAIL)   +1 %
+  candidates only among the head's first rows (D_VOC = 16k / 32k / 64k rows; off by default)
+      propose 0.81 -> 0.65 ms, but confirmed 53.4 -> 47.0 / 47.7 / 51.3 %: 504 / 508 / 521 against 524 tok/s
+  The 4-bit n-gram table (format session): KL s4n minus s4e -0.0045 +- 0.0041, no measurable cost.
+
+ONE STREAM OVER HTTP:
+
+  reply                                   no drafter   drafter    before (no drafter / drafter)
+  a short story                             366.3       395.7      326.0 / 375.3
+  a Python function                         361.5       741.8      326.1 / 722.0
+  how a transformer picks a token           365.9       512.7      326.2 / 485.7
+  a table (198 tokens)                      352.5       537.2      318.6 / 508.1
+  'The capital of France is'                362.6       597.0      324.2 / 559.9
+  'Once upon a time'                        367.0       431.7      330.9 / 408.8
+  'def quicksort(arr):'                     354.8       871.5      322.7 / 838.1
+  thinking on, code                         365.2       640.9      324.6 / 608.4
+
+The same eight hashes with and without the drafter, no differences between runs.
+Floor 1,215 tok/s: 3.3 x away undrafted, 1.4 to 3.1 x drafted.
+
+WHERE THE STEP GOES, FROM A TIMELINE; THE DELTANET STATE OVER A CLUSTER
+
+Nsight Systems over the captured step (graph nodes traced; once with programmatic edges off, so that a kernel's
+time is its own and not the wait for the one before): 488 kernels on the main chain, 318 weight warmers beside it,
+and the card idle 0.14 ms a step with the edges on. Per kernel, as run (not hot in L2 as --bench has them):
+
+  products k_mmq 4.8 us x 243 (head included), experts k_mmx 6.7 x 80, up and mix 3.1 x 81, DeltaNet state
+  7.0 x 30, roundings 1.6 x 121, expert activation 2.2 x 80, gate norm 1.8 x 81, router logits 3.4 x 40,
+  router choice 2.6 x 40, conv 3.3 x 30; the n-gram gate one block, 33 us once a step.
+
+The state was 32 blocks for one stream. k4_gdn_state4 spreads a head over a cluster of four blocks (128 blocks):
+the four warps of a block take the keys by remainder mod 4, which is how the one-block kernel's four partial sums
+split them, and the output norm's tree, which began across the four warps of a head, now begins across the
+cluster's four blocks through distributed shared memory. Every float is the same (signature 11e0b3e2).
+  state alone (--bench, hot) 4.10 -> 2.72 us; a step 2.65 -> 2.60 ms. Q4_ST4=0 restores the one-block kernel.
+The n-gram ring is now [slot][position][K4], so a tap reads 32 neighbours at once: no change in the step (the
+kernel is not on the critical path), the same bits.
+
+Tried without gain, off by default:
+  the context's own drafter beside the block drafter (ENGINE_SUFMIN, up to 15 columns): on the eight texts it
+  matched 6 to 36 times and 10 to 11 % of its guesses held; quicksort 789 against 873 tok/s.
+  the block's width by expected tokens a millisecond (Q4_WPOL): 535 to 547 against 548. The selector's share is
+  barely a probability - guesses held 62 to 79 % from shares of 0.3 up to 0.99 - so no cost model beats the tuned
+  0.2 cut.
+
+ONE STREAM OVER HTTP, no drafter (the drafter's launches are chunks, which keep the lazy state kernel):
+
+  a short story 369.9, a Python function 370.0, how a transformer picks a token 374.3, a table 361.7,
+  'The capital of France is' 371.1, 'Once upon a time' 370.3, 'def quicksort(arr):' 365.7, thinking on 373.2
+  (before: 352.5 to 367.0). The same eight hashes. Floor 1,215 tok/s: 3.3 x away undrafted.
+
+THE DRAFT LAUNCH'S DELTANET STATE IN REGISTERS
+
+A timeline of an 8-column launch against a step: the experts (20 us a layer, the 8 columns' choices) and the products
+are the launch's own cost, but the lazy state kernel was 24.7 us a layer, 740 us of 5.5 ms: eight columns one after
+another through a state read from shared memory, the keys from global memory each time. k4_gdn_lazyr holds a thread's
+32 keys of its column in registers (shared memory only stages the coalesced load and store), and reads the next
+column's keys, queries, value, decay and beta while this column is computed. The same products in the same order:
+0 picks differ at 1 to 32 columns, draft against no draft identical. 24.7 -> 11.7 us a layer before the prefetch.
+  launch of 8 columns 5.26 -> 4.77 ms, 16 columns 7.77 -> 6.73, 32 columns 10.60 -> 8.73 ms.
+  16 or 8 columns a block (256 or 512 blocks) instead of 32: no difference. Q4_LAZYR=0 restores the old kernel.
+  drafted, command line (900 tokens): 545 -> 598 tok/s.
+
+ONE STREAM OVER HTTP, best of 3, no drafter / drafter:
+
+  a short story 370 / 417, a Python function 370 / 858, how a transformer picks a token 374 / 563, a table 362 / 588,
+  'The capital of France is' 371 / 669, 'Once upon a time' 370 / 472, 'def quicksort(arr):' 366 / 941,
+  thinking on 373 / 708. The same eight hashes with and without. Floor 1,215 tok/s undrafted: 3.3 x away; drafted
+  1.3 to 2.9 x below the undrafted floor's rate.
+
+THE DRAFTER'S ELEMENTWISE KERNELS OVER THE CARD
+
+A timeline of the drafter's round (0.81 ms, programmatic edges off): the head 155 us (the vocabulary's weights at
+1.6 TB/s), the layers' products 200 us, and kernels of eight blocks, one a position: convolution 3.5 us x 20, norm
+3.0 x 12, add 1.7 x 15. The convolution and the add now split a position over eight blocks (elementwise, the same
+floats), the convolution after attention and after the feed-forward adds into the residual itself (10 launches
+fewer), and the norm's four blocks a position each sum the whole row in the same order and write a quarter.
+The same proposals (53.4 % confirmed, 3.01 tokens a launch, as before); propose 0.75 -> 0.67 ms; drafted 598 ->
+605 tok/s.
+
+The 8-column launch's up-and-mix stage (8.1 us a layer against 3.1 in the step): one, two, four or eight columns a
+block, blocks of 8 to 64 values, rows read four floats at a time - nothing beat two columns a block within the noise
+(4.77 to 4.86 ms a launch). Not kept.
+
+THE DRAFTER'S HEAD OVER THE SETS A REPLY NEEDS
+
+The drafter's head read the whole output layer every round: 155 us of a 0.67 ms round, at 1.6 TB/s. k_mmq already
+runs over a list of sets of sixteen rows (glist). The list: the 4,096 sets whose tokens are most frequent in a
+5.3-million-token corpus (tools/hot_sets4.py, counted with the engine's own tokenizer, tools/tok_count.cpp: 93.3 %
+of the corpus's tokens), and up to 512 sets of the tokens the context has read, added on the card as the drafter
+absorbs every launch (prompt included). A guess outside the list is never made; the target decides as always.
+
+  command line, 900 tokens   tok/s   tokens a launch   confirmed   propose
+  whole head                 605.1   3.01              53.4 %      0.67 ms
+  4,096 sets                 611.8   2.99              51.9 %      0.55 ms
+  4,096 + 512 of context     621.1   3.04              53.1 %      0.56 ms
+  3,072 + 1,024              618.8   3.01              53.0 %      0.54 ms
+  6,144 / 8,192 sets         608.7 / 608.9 (no context sets)
+
+The context's names are what the corpus lacks: with them the list proposes better than the whole head.
+
+HTTP, drafter, best of 3, the same build with D_HOT=0 / default (4,096 + 512) / 6,144 + 1,024:
+  a short story 421.0 / 435.1 / 437.6, a Python function 866.4 / 853.0 / 864.3, how a transformer picks a token
+  574.7 / 590.1 / 585.5, a table 578.5 / 568.5 / 552.6, 'The capital of France is' 660.8 / 676.5 / 671.2,
+  'Once upon a time' 469.1 / 490.6 / 478.4, 'def quicksort(arr):' 961.5 / 973.8 / 977.0, thinking on
+  710.5 / 698.8 / 708.0. The default is +1.2 % in the geometric mean; the same eight hashes in all three.
+
+THE N-GRAM GATE OVER FOUR BLOCKS A COLUMN
+
+The step's timeline had the n-gram gate (k4_ple_fin) at 33 us, once a step, on the main chain: the next kernel waited
+for it. One block of 1,024 threads read the column's 8,192 values, a thread's eight at a time, through one
+multiprocessor: 25.8 us even hot in L2. Every sum it takes is one residual stream's, so k4_ple_fin4 runs a block a
+stream and adds the stream's eight warps in the order quarter_sum does: the same floats (11e0b3e2).
+  hot 25.74 -> 7.26 us; the step 2.603 -> 2.582 ms; the chunk path's first half the same way (width 1 2.915 ->
+  2.888 ms a launch). Q4_PLE4=0 restores the one-block kernel.
+
+Tried without gain: a residual gate's down product (17 sets of rows, K = 8,192) over clusters of 2 to 8 blocks, the
+slices of K split between them and added by block 0 through distributed shared memory in the same order (the same
+floats): +15 to +30 us a step without programmatic launch, +140 to +300 us with it. The stage is latency, not
+blocks, and a cluster launch loses the early start. Not kept.
+
+THE STEP'S DELTANET CONVOLUTION INSIDE THE STATE KERNEL, AND WHAT A PROGRAMMATIC LAUNCH ALLOWS BEFORE ITS WAIT
+
+k4_gdn_cs4 computes the convolution of the channels its threads read (q and k of the key head, the value column)
+with k4_gdn_conv's own expressions, and the decay and beta of the head, so the conv kernel and the round trip
+through qkv are gone. A q or k channel is read by eight blocks, so one writes its ring slot; with the ring at four
+slots or more (rslot is now at least 4) the slot written is never a tap of this position. The same floats.
+  fused, the state read after the convolution:        2.578 -> 2.579 ms   (the conv's latency moved, not removed)
+  fused, the state read first, beside the conv's:      2.580 -> 2.550 ms
+  and everything not written by the in product read before the wait (the state, the ring's taps, the
+  convolution's weights, the head's constants):        2.584 -> 2.545 ms
+With a programmatic launch a kernel runs only once the kernel before it is past its own wait, so every kernel
+before that one is complete: only the immediate predecessor's output has to wait. A kernel boundary costs little
+under PDL; what the step pays is the chain of dependent memory round trips, and these are what to cut.
+Q4_CS4=0: the two kernels.
+
+The same for the gate's up product (k4_mix_up1): its weights and hn (the gate norm's, two kernels back) read before
+the wait, only the down product's output after: the step 2.545 -> 2.509 ms, 11e0b3e2, verify 0 differ at 1/8/32.
+And for the gate's norm with the write back (k4_mix_in_g: the streams, inject weights, the router's choice and the
+shared expert's output before the wait, only the experts' or the out product's output after), the norm without it
+(k4_mix_in_w: its weights) and the rounding (k4_emit_w: the signs): the step 2.509 -> 2.475 ms, the same bits.
+Tried and not kept: every product warp asking L2 for its whole slice of weights before the wait (prefetch.global.L2):
+2.509 -> 2.535 ms; the side stream's warmers have them in L2 already, and the requests cost issue slots.
+
+WHAT MAY BE READ BEFORE THE WAIT: THE RULE, CORRECTED
+
+pdl_edges makes every edge between two kernels programmatic, the edges from the side stream included. So a kernel
+may start while each of its parents (on any stream) is past its own wait: complete is only what the parents'
+parents wrote. The first version of k4_mix_in_g's early loads read the shared expert's output before the wait; its
+down product is a parent through the side stream's event, so that read raced (the signature held, by timing). It
+waits now. Found by giving the experts' gate and up product its jobs before the wait: the router's choice is one
+of its parents, and the signature changed (fcbbdb5c) at 2.32 ms - a fast wrong answer.
+  the experts' down product (one parent, the activation; the router further back): its jobs and first tile's
+  coarse words before the wait: the step 2.477 -> 2.428 ms, 11e0b3e2, verify 0 differ at 1/8/32, dfcheck identical.
+  Joining the router to the main stream before the gate's rounding, so the gate and up product could do the same:
+  2.424 against 2.427 ms - the router is on the critical path either way. Not kept.
+
+A timeline with programmatic launch, each kernel charged with the wall time between the end of the one that ended
+before it and its own end (the side stream's warmers left out): products 1,049 us of 2,382, the experts' products
+192, the DeltaNet state 173, the router's logits 154 and choice 106, the roundings 128, the activations 121, the
+gate's up product 118 and norm 114. (k4_mix_in_g, whose loads the commit before moved, only runs with Q4_FUSE=1,
+which is off: 2.75 ms against 2.43 and other bits, since it rounds without the rotation groups.)
+  the router's rows (k4_rlog) and the activation's signs and jobs (k4_act; the signs multiply before emit_q, the
+  same two floats) before the wait: the step 2.443 -> 2.392 ms, the same bits.
+  Not kept: the router's choice in the last block of its logits (one kernel fewer on the critical path): 2.478
+  against 2.443 ms with 128 threads, 2.448 with 256. Under programmatic launch a kernel boundary is cheap; what
+  is dear is a chain of dependent round trips through memory.
+
+Not kept: the gate's norm, rounding and down product as one kernel (k4_mix_nd: the block that rounds piece j of
+the input multiplies it by its tile of every set, a warp a set, the weights asked for before the wait; what each
+slice gives a row written apart and added by the up product in k_mmq's order - the same floats, 11e0b3e2). Per
+gate the fused kernel was 4.7 us exposed against 1.4 + 3.8, but the up product then read sixteen slices of 272 rows
+in each of its 128 blocks and lost 1.4 us: the step 2.38 -> 2.48 ms (2.50 with every load out before the adds).
+Not kept either: the gate's down product alone asking for its first tile before the wait (one tile is a warp's
+whole share there): 2.443 against 2.376 ms. Products lose by it, whichever (V2_PDLW for all of them: 2.440 against
+2.384); the small kernels gain.
+
+HTTP, one stream, best of 3 (eight texts, the same eight reply hashes as before, with and without the drafter):
+  undrafted  story 405.6, code 403.5, explain 408.3, table 391.9, France 410.0, Once 403.8, quicksort 398.3,
+             thinking 404.0  (was 362 to 374)
+  drafted    story 450.6, code 875.7, explain 610.4, table 574.2, France 703.6, Once 501.6, quicksort 1,030.7,
+             thinking 717.0  (was 435 to 974)
+  The step 2.38 ms: 2.9 x the floor (0.823 ms, 1,215 tok/s).
+
+Not kept: the shared expert as a ninth job of the experts' products (its intermediate is 512 like theirs; the router
+writes the job, k_mmx takes its matrix from a second pointer, the activation its own signs): the same bits, and no
+side stream for it, but 2.400 against 2.402 ms - the work moves onto the main chain (k_mmx 192 -> 499 us exposed)
+instead of leaving the step. Nor the residual write-backs reading the streams before the wait (2.385 against 2.383).
+
+The warm stream at the shorter step: Q4_WARM 8 / 12 / 16 / 20 / 24 / 28 / 32 blocks 2.683 / 2.476 / 2.385 / 2.380 /
+2.369 / 2.407 / 2.442 ms; 24 against 16 alternated three times, 15 us better each time. The default is 24 now.
+Q4_WARMX (the routed experts from this layer's list) 1 / 2 / 4: 2.395 / 2.424 / 2.429 against 2.401 off; Q4_WARMG
+(a layer early, guessed) 4 / 8: 2.64 / 2.70. Both stay off. Warps a product block (Q4_MMW, Q4_MXW 2 / 4 / 8): noise.
+
+THE DRAFT LAUNCH'S KERNELS BEFORE THEIR WAIT
+A timeline of the 8-column launch (3.96 ms under the profiler), each kernel charged with its exposed time: products
+1,235 us, the gate's up product for many columns (k4_mix_up<2>) 463 (7.2 us a call against 1.4 for one column),
+the experts' products 451, the lazy state 314, roundings 192, activations 168, the experts' grouping 136, the gate
+norm 126, the router 203, the convolution 94.
+  k4_mix_up's rows asked for before the wait (as k4_mix_up1's): 8 columns 4.845 -> 4.609 ms a launch, verify 0
+  differ, dfcheck 636 -> 654 tok/s with the same tokens.
+  k4_group (many columns: the chosen experts grouped into jobs): the jobs before an expert's were 255 reads in a
+  row from shared memory for the last thread; a scan over the warps instead, and the choices four at a load. The same
+  jobs; 8 columns 4.62 -> 4.56 ms a launch, dfcheck 657.6 tok/s. The chunk convolution's ring taps before the wait:
+  no difference, not kept.
+  k4_gdn_lazyr (a launch's DeltaNet state): the state and the replay of the last launch's held columns from its log
+  are all written by launches before; they run before the wait now, and only the columns' inputs wait. 1 column
+  2.748 -> 2.657 ms a launch, dfcheck plain 2.85 -> 2.75 ms, drafted 661.0 tok/s, the same tokens.
+  k4_attn_part: a block whose 32 keys are all older than this launch's first position of the sequence reads them
+  before the wait (the block with this launch's keys, the queries and the selection wait): the step 2.368 -> 2.359
+  ms, the same bits. Its values too: 2.373 against 2.360, not kept.
+
+THE SERVER'S TURN BETWEEN STEPS
+Timed in the server: between a step's picks landing and the next graph running, the host spent 31 us a step -
+launch 17 (the n-gram rows of the new token, 8.5 of it cudaGraphLaunch) and process 14, of which 12 was handing the
+text to the sending thread (a lock and a wake). That hand-over now happens after the next launch (a drafted round:
+behind its own launch, so the text of a round goes out with the next one). The server's step 2,390 -> 2,378 us.
+HTTP, best of three, the same replies:
+  no drafter: story 410.5, code 409.9, explain 409.6, table 401.4, France 410.2, Once 410.1, quicksort 413.5,
+    thinking 414.9 tok/s
+  drafted: story 472.6 (451), code 919.7 (876), explain 633.5 (610), table 604.2 (574), France 726.8 (704),
+    Once 516.6 (502), quicksort 1,038.1 (1,031), thinking 747.2 (717) tok/s
+Prose now passes Buckwell's published 500 on "Once upon a time"; the story is 473.
+Also measured, not kept: the n-gram log's keys written from registers (no difference), the lazy state's replay
+staged through shared memory (no difference), the lazy state at 16 or 8 columns a block (no difference).
+
+THE DRAFTER'S SELECTION
+Stage by stage (--bench with a drafter): the top 16 candidates of a position over the head's best-of-sixteen sets
+took 25.3 us, the walk through them 14.8 us, against 1.8 to 5 us for any other stage of a layer.
+  d_topk_t: every thread counted its rank among the 1,024 thread maxima (1,024 reads of shared memory each) to find
+  a floor. Now the floor is the 16th largest value itself, by a radix select over the values' order-preserving
+  bits (four passes of a 256-bin histogram); what is gathered and how it is ranked is unchanged. 25.3 -> 8.1 us.
+  d_walk: one block walked the seven positions in a row, each a round trip for the predecessor row and sixteen
+  successor rows. The scores depend on the token before only through which candidate it was, so every score the
+  walk could ask for is now computed at once (d_wscore, a block per position and candidate before, the walk's own
+  arithmetic in its order, 1.8 us) and the walk is a lookup a position in one warp (d_walk2, 1.65 us; its first
+  form, one warp loading the table a value at a time, was 8.7). 14.8 -> 3.4 us. D_WALK1 restores the old walk.
+Both: the same candidates and picks (3.04 tokens a launch, 53.1 % confirmed, as before), the same tokens; propose
+0.54 -> 0.52 ms, dfcheck 662 -> 667 tok/s.
+Not kept: the gate's down product (17 sets of rows, 16 slices of K, 4.6 us a call) over a cluster of blocks a set,
+each block a share of the slices and rank 0 adding them from the others' shared memory in the same order (the same
+floats, 11e0b3e2): clusters of 2 / 4 / 8 put the step at 2.43 / 2.50 / 2.56 ms against 2.35, the call at 8.0 us
+with 8. The product is not short of multiprocessors; its time is the chain a warp's tile is (weights, then 64
+tensor-core steps on one accumulator, then the block's sum), and a cluster adds two barriers and remote reads to it.
+Not kept: the products' 16 tensor-core steps a tile on two accumulators (the odd steps on their own, the integers
+added at the end): 2,352 against 2,347 us. The tensor-core chain is not what a tile waits on.
+Not kept: the drafted block's width threshold (ENGINE_DTHR) at 0.15 / 0.3 / 0.4 against 0.2 over HTTP: within the
+runs' spread on three texts.
+
+ONE STEP AHEAD IN THE SERVER
+The step's only host input is the n-gram rows of the new token (the 41 GB table stays in host memory), read at layer
+1. So while every slot decodes from its own pick, the server queues the next step's graph behind the one in flight,
+a variant whose n-gram stage first waits for the host to write the rows and then the step's number into mapped
+memory (k4_ple_mail's gate; the rows are then read past the caches). The host's whole turn - the picks, the text,
+the rows, launching a graph of a thousand kernels (8.5 us of CPU alone) - now runs under the next step's first
+layer. A queued step is always released; a slot that ended meanwhile computes one step nobody reads and is held or
+reset by the next launch with control. Nothing is queued while a request waits to be admitted, a prompt token is
+to be forced, or a drafted round runs. ENGINE_PIPE=0 turns it off.
+  the server's step 2,385 -> 2,363 us (one completion text), the bench step being 2,355
+  HTTP no drafter, best of 3, the same replies: story 417.1, code 417.0, explain 415.2, table 410.0, France 416.4,
+    Once 415.8, quicksort 414.0, thinking 416.8 tok/s (were 401 to 415)
+  drafted (the solo rounds do not use it; measured for the replies): story 467.1, code 937.7, explain 646.1,
+    table 605.0, France 729.1, Once 518.1, quicksort 1,043.1, thinking 756.9 tok/s, the same replies
+  eight slots, 1 / 3 / 8 requests at once, 128 tokens each: 410 / 751 / 1,459 tok/s against 406 / 745 / 1,445
+
+THE DRAFTED ROUND'S HOST TURN
+Timed in the server, a drafted round's host turn was 107 us between one round's sync and the next round's launch
+returning: the n-gram rows 20 us (5 us a column - each of sixteen random rows of the mapped 41 GB table waited for
+its own miss) and the graph launch 35 us, against 8.5 us for the step's graph of kernels only. The chunk graph held
+three host-to-device copies and a device-to-host one, and copy nodes make a launch slow.
+  rows_put asks for all sixteen rows (_mm_prefetch) before copying any: 5.1 -> 3.0 us a column (asking for the rows
+    of all columns at once was slower again, 3.4)
+  the chunk's columns, segments and pending counts read by a kernel (k4_cin) from mapped host memory, and the picks
+    written back by one (k4_cout), in place of the copy nodes: the launch 35 -> ~9 us. Q4_CINK=0 brings the copies back.
+  verify 1 / 8 / 32 columns: 2.505 / 4.432 / 8.770 ms a launch, 0 picks differ; dfcheck 685 tok/s, identical
+  HTTP drafted, best of 3, the same replies: story 484.5, code 967.0, explain 660.9, table 623.1, France 750.5,
+    Once 536.0, quicksort 1,062.1, thinking 782.5 tok/s (were 467 to 1,043)
+  undrafted 409 to 418 tok/s; eight slots 1 / 3 / 8 requests: 411 / 751 / 1,470 tok/s
+
+THE GATE'S NORM INSIDE ITS DOWN PRODUCT (ONE COLUMN)
+A residual gate was four kernels: the norm (k4_mix_in_w, 16 blocks), the down product (17 sets of 16 rows, K =
+8,192: 17 blocks of sixteen warps, 4.7 us), the up stage and the rounding after it - together about 650 of a
+one-column launch's 2,418 us of exposed time, 80 gates a step. k4_mix_dn is the first two as one kernel of 80 blocks
+a column: block (slice p, four sets) computes slice p of the normed, rotated, rounded input exactly as the norm's
+block for that slice did, then each warp multiplies its set's rows by it, the weights asked for before the wait. The
+slice's integers are scaled in the warp (the product's gself form) and written as part[column][row][slice]; the up
+stage adds the sixteen slices in the product's order from zero and applies the row scale. Every float the same
+(11e0b3e2); Q4_MIXDN=0 restores the two kernels.
+  step 2,358 -> 2,307 us; one column of a chunk 2.505 -> 2.416 ms
+  two and three columns were slower (3.05 -> 3.13, 3.38 -> 3.65 ms: 160 and 240 blocks, each its own norm), so the
+    kernel serves one column only
+  HTTP undrafted, best of 3, the same replies: story 427.3, code 428.5, explain 426.9, table 417.7, France 427.1,
+    Once 429.7, quicksort 423.1, thinking 427.9 tok/s (were 409 to 418); drafted unchanged within the spread
+
+A CHUNK'S DELTANET IN ONE KERNEL (UP TO FOUR COLUMNS)
+Two columns of one sequence (a verify launch) cost 3.04 ms where two streams' step costs 2.67: the step's DeltaNet is
+one cluster kernel (k4_gdn_cs4), a chunk's was four - the convolution with the normed q and k, the lazy state walk,
+the output norm, the ring. k4_gdn_cl4 is the chunk's in cs4's layout, a cluster of four blocks a (sequence, value
+head) walking the segment's columns: the taps slide in registers (the ring's three before the segment, then each
+column's own input, the values k4_gdn_conv read), the next column's inputs are asked for while this one computes,
+both norms' trees go behind one barrier, the output's squares alternate between two arrays so a column needs one
+cluster barrier, and the replay, the log and the commit are k4_gdn_lazyr's. The same expressions in the same order.
+  a launch of 1 / 2 / 3 / 4 columns: 2.416 -> 2.377, 3.042 -> 2.932, 3.409 -> 3.327, 3.480 -> 3.443 ms; six even
+    (4.03 / 4.01), eight slower (4.52 / 4.46): the columns are walked in turn, with barriers a column, where the four
+    kernels spread them. Used up to five columns (Q4_CL4, 0: the four kernels).
+  verify 1 to 8 columns 0 picks differ; dfcheck identical over 416 tokens, 676 -> 691 tok/s
+  HTTP drafted, best of 3, the same replies: story 492.8, code 963.3, explain 667.7, table 645.2, France 752.1,
+    Once 556.7, quicksort 1,120.3, thinking 782.7 tok/s
+Not kept: the experts' activation inside their down product (each block recomputing its job's activation, k_mmx
+ACT): the same floats, but the step 2,307 -> 2,334 us and every chunk width slower - the activation's barriers in
+front of the product cost more than the kernel boundary they remove. Nor the gate's slices added once by the last
+block of each set group (a ticket) instead of in every block of the up stage: 2,314 against 2,315 us.
+  then in k4_gdn_lazyr's layout (four lanes a value column, the column's sums gdn_sum4's shuffles): two barriers a
+    column fewer. 1 / 2 / 3 / 4 columns 2.361 / 2.913 / 3.337 / 3.456 ms; six and eight still slower than the four
+    kernels (4.07 against 4.01, 4.54 against 4.46), so the limit stays at five. dfcheck identical, also with every
+    width through it (Q4_CL4=16).
+
+THE DRAFTER'S GRAPHS WITHOUT COPY NODES
+A drafted round in the server, from nsys: the target's launch 3.40 ms, then 50 us before the drafter's first kernel,
+its 0.40 ms, 55 us before the host has the guesses, and 150 us on the host before the next launch - 4.10 ms. The
+drafter's three graphs (propose, absorb, and the tail queued behind the target) began with a copy node of the host's
+list and ended with two copy nodes of the picks and their confidences: each hand-over to the copy engine and back
+cost 20 to 55 us. d_hin and d_hout do the same through mapped host memory, read and written when the graph runs, as
+the copies were. D_HMAP=0 brings the copies back.
+  dfcheck (width 8, 900 tokens): 694 -> 709 tok/s, identical over 416 tokens; propose 0.53 -> 0.41 ms
+  HTTP 'Once upon a time', alternating builds: 559.4 / 560.8 against 543.5 / 541.6 tok/s, the same reply
+  HTTP drafted, best of 3, the same replies: story 512.9, code 961.1, explain 677.1, table 663.6, France 798.5,
+    Once 560.9, quicksort 1,138.8, thinking 808.3 tok/s
+
+THE DRAFTER'S ACTIVATION IN PIECES OF 512
+d_act rounded each position's 6,144 activations in one block: eight blocks of 768 threads, 5.6 us a layer on eight
+multiprocessors. The down matrix's rotation is H(2048) in blocks, H(4) x H(512), so d_act_w does it as k4_emit_w does
+a product's input: a block a piece of 512 (96 blocks), the four pieces of its group added with the signs of its row
+of H(4), its own scale, and the product reads a scale a piece (mmg). Not the same floats - the drafter only guesses,
+and the target checks every guess. D_ACTW=0: one block a position.
+  dfcheck: 711 -> 717 tok/s, 53.1 -> 53.4 % confirmed, identical over 416 tokens
+  HTTP drafted, best of 3, the same replies: story 521.2, code 974.2, explain 706.2, table 641.8, France 769.4,
+    Once 565.4, quicksort 1,149.2, thinking 818.5 tok/s; France and the table again, best of 5, builds alternating:
+    798.1 / 800.8 against 800.5 / 799.1, and 664.4 / 640.8 against 633.7 / 664.1 - the spread, not the change.
+Not kept: the hot sets of the drafter's head at 2,048, 3,072 and 6,144 instead of 4,096 (dfcheck 699, 717, 713):
+fewer cost confirmed guesses (51.3 %), more cost time. Nor the gate's down product for several columns in slices
+(k4_mix_dk: a block of eight columns, a slice and four sets, k4_mix_dn's product without its norm): each warp's chain
+of decoding and sixteen products is as long as in k_mmq's seventeen blocks, so the call was 6.8 us exposed against
+5.9, and the up stage reading sixteen slices a value was 100 us a launch slower: eight columns 4.41 -> 4.52 ms.
+
+THE GUESSES' THRESHOLD AGAIN
+A drafted round guesses as far as the product of the drafter's confidences stays above ENGINE_DTHR. Set at 0.2 when a
+column cost more; swept again over HTTP, five texts best of 3 a value (story, code, explain, table, quicksort):
+0.1 and 0.15 lower everywhere (story 500 and 508), 0.25 and 0.4 no better than 0.3, and 0.2 against 0.3 four runs
+each, alternating: story 516 -> 527, explain 691 -> 701, table 647 -> 661, code 974 -> 980, quicksort 1,131 ->
+1,125 tok/s (means). The default is 0.3.
+  HTTP drafted, best of 3, the same replies: story 521.4, code 966.6, explain 694.4, table 654.6, France 775.2,
+    Once 567.5, quicksort 1,174.6, thinking 816.8 tok/s
+Not kept: k4_gdn_cl4 in three phases (every column's convolution and q and k norms together behind two barriers, the
+state's walk in registers alone, every column's output norm after one cluster barrier): 0 picks differ once the
+squares were rounded as the stored ones had been (__fmul_rn: otherwise contracted into the tree's additions, 6 picks
+differ), but no faster - one column 2.355 -> 2.381 ms, four 3.42 -> 3.40, eight 4.47 -> 4.48 - so the barriers were
+not what a column costs.
+
+THE DRAFTER'S NORMS AND CONVOLUTIONS INSIDE ITS ROUNDINGS
+Each side of a drafter layer was norm -> rounding -> conv product -> convolution -> rounding -> product. A rounding
+block in k4_emit_w's form reads all four pieces of its group of 2,048 anyway, so d_emit_f takes the stage before it
+along: NORM sums the row in every block (writing its own piece of the normed row for the convolution) and CONV
+computes the two-tap convolution's values from the normed rows and the corrections. Twenty-one kernels a round
+fewer (four a layer and the one before the head). D_FEMIT=0 restores them.
+  dfcheck: propose 0.41 -> 0.37 ms, 718 tok/s both, identical over 416 tokens, 53.2 % confirmed
+  HTTP drafted, best of 3, builds alternating: story 525.5 / 527.9 against 527.2 / 533.1, explain 716.3 / 716.1
+    against 694.7 / 710.7, Once 559.7 / 573.2 against 568.2 / 552.8 tok/s - 0.9 % over the three, the same replies
+
+THE DRAFTER'S ABSORB IN BRANCHES
+Taking a round's columns into the drafter's context is five tap products added together, a norm, then each of the
+five layers' key and value product - ten products in a row, none needing another of its kind. In the graph they now
+run as branches (a stream each, joined by events): the five taps side by side into five buffers added by d_sum5 in
+d_add's order, then the five layers side by side, each with its own rounding buffers. D_APAR=0: in a row.
+  nsys, a round's absorb (d_hin to d_accept), median: 60.8 -> 27.6 us; dfcheck identical, 723 tok/s
+  HTTP drafted, best of 3, builds alternating: story 533.8 / 530.4 against 523.9 / 523.3, explain 723.1 / 705.3
+    against 714.0 / 701.1, Once 563.6 / 561.0 against 560.0 / 572.2 tok/s, the same replies
+Not kept: the residual add after each drafter product inside the next norm's rounding (d_emit_f with the add, the
+stream alternating between two buffers): each of the 32 blocks of a stage computing the add for its whole row made
+the proposal slower, 295.7 -> 308.4 us (nsys median).
+
+A CHUNK'S BLOCK KEYS ONLY WHERE THEY CAN BE READ
+A chunk launched the attention's prepare twice a layer: the second launch (one block a column) makes the key of a
+block of four tokens from raw keys of the columns before, and sat on the path, 2.3 us a layer. The block keys are
+read by the selection alone, which runs when the context is over the budget (2,048) - never in a graph of 2,048
+positions, the server's. There the launch is left out (Q4_BKSKIP=0 keeps it); the same picks.
+  verify, builds alternating (ms a launch): 1 column 2.341 / 2.328 against 2.345 / 2.352, 2: 2.884 / 2.886 against
+    2.899 / 2.906, 4: 3.398 / 3.395 against 3.428 / 3.416, 8: 4.420 / 4.408 against 4.447 / 4.444; 0 differ
+  dfcheck identical, 730 tok/s
+  HTTP drafted, best of 3, alternating: Once 581.7 / 580.0 against 562.9 / 573.9, explain 714.3 / 723.8 against
+    707.3 / 705.1, story 532.1 / 535.6 against 540.9 / 540.2 tok/s, the same replies
+Not kept: the grouping of the choices per expert in the router's last block (a ticket) instead of a kernel of its
+own: no faster at two or four columns, eight 4.42 -> 4.51 ms. As with the gate's slices: the boundary between two
+kernels is not what a stage costs.
+
+TWO AND THREE COLUMNS LEAVE THE CHOICES UNGROUPED
+From two columns on, the router's choices were grouped per expert (k4_group, one block) so that an expert two
+columns chose is read once. Two or three columns share few experts, and the grouping's kernel on the path cost more
+than the experts read twice. Q4_GMIN (default 4) is the width the grouping starts at; the same picks.
+  verify, ms a launch, alternating: 2 columns 2.861 / 2.872 / 2.859 against 2.885 / 2.906 / 2.897;
+    3: 3.267 / 3.254 / 3.254 against 3.313 / 3.298 / 3.282; 4 and 8 keep it (ungrouped 3.45 and 4.58 against 3.40
+    and 4.42)
+  dfcheck identical, 730 tok/s
+  HTTP drafted, best of 3, alternating: story 540.6 / 539.9 against 533.2 / 537.2, explain 707.9 / 726.0 against
+    708.6 / 704.1, Once 563.9 / 582.4 against 564.7 / 578.3 tok/s, the same replies
+
+THE DRAFTER'S ABSORB AS A BRANCH OF THE TARGET'S LAUNCH
+A drafted round was the target's launch, then a graph of the absorb (28 us, the five taps into the drafter's
+context), the acceptance and the proposal. The absorb reads the taps alone, and the last tap is written as layer 36
+begins - four layers and the head (about 0.38 ms) before the launch ends. The server now captures its drafted
+launches with a hook there (Engine::tap_hook): the absorb forks onto a stream of its own and is joined before the
+capture ends, so it runs beside the last layers, and the round's tail graph is the acceptance and the proposal.
+The branch reads its positions and columns from mapped memory when it runs, so the host writes them before the
+launch (Drafter::tail_ctl); a round that will not tail writes no columns and the branch absorbs nothing, and the
+server absorbs as before. D_ABR=0 restores the old tail.
+  server profile, 'The capital of France is', median a round: target 3,346 against 3,347 us, from the target's end
+    to the round's end 305 against 326 us
+  HTTP drafted, best of 3, alternating: story 539.7 / 545.9 against 538.3 / 534.9, explain 728.3 / 727.6 against
+    713.1 / 710.7, Once 584.7 / 568.0 against 567.4 / 570.7; France (best of 5) 776 to 822 for both, the table
+    690.9 / 696.6 against 695.1 / 695.9 tok/s; the same replies
+Between rounds the card waits about 93 us (median, under the profiler): 5 us until the host sees the end, about 21
+us of host work and 17 from the launch call to the first kernel, with a long tail.
+
+A DRAFTED LAUNCH QUEUED BEFORE ITS ROWS
+The n-gram rows of a round's columns (random lines of the 41 GB mapped table, about 11 us) were copied by the host
+between the rounds, the card idle. A drafted launch is now captured with the step pipeline's gate on its rows stage
+(layer 1): the host writes the columns, launches, then copies the rows and releases the gate with the count of
+drafted launches, which the graph's last kernel advances (k4_bump). Layer 0 runs meanwhile. ENGINE_CGATE=0: off.
+  server profile, 'Once upon a time', median: the card idle between rounds 45.6 against 93.9 us, a round 3,600
+    against 3,625 us
+  HTTP drafted, best of 3, five alternating pairs, mean: story 544.8 against 540.8, explain 726.7 against 716.5,
+    Once 579.2 against 579.3 tok/s; the same replies
+Not kept: the router's rows (2 MB of floats a layer) warmed with the second gate (Q4_WARMP bit 32). The logits take
+4.3 us in a launch against 1.5 hot, but the warm contends: a step 2,253 -> 2,267 us best, a launch of one column
+2.351 -> 2.364 ms, three 3.235 -> 3.228, six 4.031 -> 4.004.
+
+THE EXPERT PRODUCT GROUPS THE CHOICES ITSELF
+From two to eight columns the choices were grouped per expert by k4_group, one block on the path between the router
+and the experts. With eight columns or fewer an expert is chosen at most eight times, so every expert chosen is one
+job: job j is the j-th smallest expert chosen, its slots the choices that named it in order. Every block of the
+gate and up product now finds its own job from the router's choices in its prologue (a bitmask of the 256 experts
+in shared memory, a popcount for the rank, the earlier equal choices for the slot), and block 0 writes k4_group's
+tables for the activation (which now reads them after its wait), the down product and the sum. The same tables,
+the same picks; Q4_XGRP=0 restores k4_group. Grouping now pays from two columns (Q4_GMIN 2).
+  verify, ms a launch, alternating: 4 columns 3.398 / 3.390 against 3.405 / 3.416, 6: 3.973 / 3.952 against
+    4.007 / 4.013, 8: 4.401 / 4.434 against 4.473 / 4.481; two columns grouped so 2.854 / 2.835 / 2.845 against
+    2.893 / 2.907 / 2.911 ungrouped, three 3.240 / 3.238 / 3.258 against 3.257 / 3.280 / 3.284; 0 differ
+  dfcheck identical
+  HTTP drafted, the eight texts, best of 3, against the run before: story 543.9 (539.5), Python 1,004.9 (985.5),
+    explain 727.5 (717.0), table 673.4 (686.2), France 810.8 (811.7), Once 586.0 (573.0), quicksort 1,152.9
+    (1,178.5), thinking 838.8 (832.1) tok/s; the same eight replies
+Not kept: the router's choice in the same prologue (every block ranks the 256 logits of every column eight times
+over with warp reductions, k4_router's order and weights exactly; 0 differ, the same signature). Every block of the
+product does it again, and there are 64 a job: a step the same, one column 2.37 -> 2.39 ms, two 2.82 -> 2.90, four
+3.38 -> 3.54, eight 4.39 -> 5.40.
+Not kept: k4_router's ranking (every thread compares its logit with the 256) replaced by one warp taking the best
+eight rounds over with warp reductions: the same choices, but the choice 2.24 -> 4.00 us hot and a step 2,254 ->
+2,298 us best - eight rounds in a row cost more than 256 comparisons side by side.
+The host's turn between drafted rounds, timed in the server without the profiler (from the wait's return to the
+next launch call): median 4.0 to 8.0 us, p75 7.2 to 9.9. What is left of the card's idle time between rounds is
+the launch call itself and the card's start, not the host's work.
+The guess threshold again after the cheaper launches, best of 3, two runs each: 0.25 against 0.3 - story 542.3 /
+543.0 against 548.2 / 546.9, Python 999.5 / 999.3 against 993.5 / 979.9, explain 716.7 / 721.0 against 721.8 /
+721.7, the table 685.8 / 681.4 against 682.6 / 695.6, quicksort 1,175.9 / 1,189.8 against 1,136.1 / 1,202.2 tok/s.
+A draw: 0.3 stays.
+Ported to the 2B/9B path (v1.cu / serve.cu): nothing from this stretch applies. The block keys belong to the
+indexer attention, the grouping in the expert product to the experts, the absorb branch to the DFlash drafter, the
+rows gate to the n-gram table; serve.cu already had the usage clock that serve_q4 now has.
+
+FINE-TUNING THE DRAFTER ON THIS TARGET (2026-12-15)
+The drafter was trained against the float model; the engine runs a 4-bit, calibrated one. The question was how much
+of the drafter's misses come from that difference. 1,506 chat replies written by the engine (845,390 tokens, 16
+streams, 541 s), the five taps and the greedy pick at every one of 896,422 positions from q4 --taps (18 GB bf16),
+then the drafter in PyTorch (267 M weights trained, the target's head and embedding frozen), a block's seven masks
+weighted exp(-(p-1)/4), 48 replies held out. Accepted tokens a block, argmax against the target's picks:
+
+  before            2.042    top-1 by position 0.692 0.508 0.404 0.335 0.282 0.244 0.219
+  lr 3e-5, 3,000    2.096    0.700 0.515 0.407 0.342 0.293 0.253 0.227   (+2.6 %)
+  lr 1.5e-4, 6,000  2.067    worse than the gentle run at every position past the first
+
+So the quantized target costs the drafter about 3 % of its accepted tokens, not the third the plan hoped for:
+the drafter's misses are its own. Training took 9 minutes for 3,000 steps of 256 blocks.
+
+Through the engine it does not hold. Packed to the same 4-bit tiles (tools/pack_dflash.py, 1 minute) and served,
+the eight texts, best of 3, two rounds each, the replies the same (hashes equal), tok/s:
+                 story  code   explain table  France Once   quicksort thinking
+  drafter as is  545    1,012  722    697    824    584    1,156     839
+  fine-tuned     527    971    727    678    790    569    1,165     836
+Five of eight slower by 2-4 %, none clearly faster. The argmax gain does not survive what the engine does after the
+argmax: the selector's walk (codebooks scored against the hidden it was trained with, frozen here) and the 4-bit
+tiles. Not kept. Training the selector with it, or quantization-aware, could close that, but the ceiling the
+argmax measured is +2.6 %, so the drafter's quality is not where the next large step is.
+
+WHAT DRAFTING SEVERAL REQUESTS AT ONCE COULD GIVE (2026-12-15)
+q4 --chunk S*n --seg n --streams S --vary: S sequences, n positions each, in one launch; ms a launch (24-token
+prompt, the chunk path, so about 1.2 ms above a step at one stream):
+  S \ n      1       2       3       4
+  1        3.53    3.66    3.95    4.25
+  2        3.85    4.32    4.87    4.83
+  4        4.70    5.01    7.30    7.62     (12 columns pad to 16)
+  8        5.63    7.95    9.23   10.22
+  16       8.96   11.17   14.05   16.29
+  32      12.86   17.59   23.46   27.63
+A column costs about 0.15 ms once the launch is past 32 columns. With prose's acceptance (about 1.6 / 2.0 / 2.3
+tokens a sequence at 2 / 3 / 4 columns) the best width gives tokens per ms of: 2 streams +83 %, 4 +50 %, 8 +27 %,
+16 +26 %, 32 +17 %, before the drafter's own cost. So drafting every request is worth most at 2-8 requests, and at 32
+it is worth less than making a wide launch cheaper: 128 columns at 27.6 ms, against about 10 ms to read every weight
+once, is the larger gap there. Profile at 64 streams: DeltaNet state 27 %, expert gate+up 18 %, gate up-and-mix 10 %.
+
+Q4_HALF MEASURED FOR QUALITY (2026-12-15), AND LEFT OFF
+The DeltaNet state's rows in half precision, the question left open above. Against the float model, the 48 held-out
+documents (stream_eval4.py, 1,536 positions): KL 0.0643 fp32 against 0.0656 half, a paired difference of +0.0013 +-
+0.0031 by document, top-1 91.5 % against 91.4 %. Within the noise. But on 16 of the engine's own long replies (17,053
+positions, up to 1,500 of context) the greedy pick differs from fp32's at 4.1 % of positions, 3-5 % at every depth -
+the float model is not at hand at those lengths, so whether half is worse there cannot be said, only that it is
+different. And the step: 2,318 against 2,339 us at one stream, best of three each, 1 %. Not worth a different answer
+at one in twenty-five positions. It stays off; for many slots (27 % of a 64-stream step is the state) it remains the
+option it was.
+
+THE GATE'S ROUNDING INSIDE ITS UP AND MIX: MEASURED, NOT KEPT (2026-12-15)
+k4_mix_up1 with the rounding after it in the same kernel: each of the 128 blocks of a column counts itself done on a
+counter, the last four wait for the count and round a piece of 512 each with k4_emit_w's arithmetic. Bit-exact
+(11e0b3e2), and slower, three runs each of 127 tokens: 2,303-2,313 us best against 2,252-2,254, means 2,392-2,399
+against 2,334-2,347. Under programmatic launch the rounding kernel's blocks are already resident at their wait when
+the up and mix ends, so the boundary costs almost nothing; the counter's atomics, fences and the wait cost more than
+that. Kernel boundaries alone are not where the step's time is.
+
+A TEXT THE MACHINE HAS NOT SEEN: THE N-GRAM TABLE FROM DISK, AND THE 4-BIT TABLE IN MEMORY (2026-12-15)
+Every HTTP figure above is the best of three runs of one text, and that hid a cost: the 41 GB bf16 table is mapped
+from its files, so a text's first run waits for the disk row by row. Through the server with the drafter, 8,192
+context, new prompts, first run against third: a Go program 626 -> 848 tok/s, a Rust parser 685 -> 874, an
+explanation 392 -> 529. The 4-bit table (ngram-q4.bin, 11.5 GB, coded on 12-14 but never read by the engine) is now
+read whole into memory at start when the pack has an ngram4.txt, and a row is decoded to bf16 on the way to the
+device. New prompts, first run against third: TypeScript 831 / 832, Kotlin 813 / 821, an explanation 520 / 519. Ready
+in 9.6 s instead of 5.9. KL against the float model 0.0659, top-1 91.4 % (0.0643 and 91.5 % with the bf16 table).
+Replies differ from the bf16 table's. Q4_NG4=0 keeps to the bf16 files.
+
+What the drafter gives by kind of text, same server, plain steps 389: Swedish chat 390-461, English chat 623, code
+931, an English sum with thinking 1,090. The eight bench texts are English and code; they do not speak for Swedish.
+Plain steps are 389 tok/s at 8,192 of context and 427 at 2,048: not yet explained.
+
+LONG CONVERSATIONS: THE ATTENTION'S SELECTION (2026-12-15)
+With a context above the attention's budget (2,048 keys) every launch scored all finished blocks of keys, a thread a
+block and a value at a time, also while everything fits and nothing is to be chosen: 176 us a step at position 200 and
+884 at 1,900 (the softmax itself 143 and 172), and past the budget it ranked every score against every other. Now:
+  no selection at all in launches whose positions stay within the budget (a second set of graphs, Engine4::beyond);
+  past it, scores 64 blocks a kernel block with a lane four values, the best 512 found by counting bytes of the scores;
+  the attention reads the chosen keys through their list, 2,048 keys and the tail whatever the position.
+Through the server, drafter on, 500 tokens of an HTML game behind a growing prompt, tok/s before and after:
+  prompt      34   1,213   2,288   3,343   5,028   6,661
+  before   1,147     910     835     721     619     514
+  after    1,212   1,060   1,034   1,004   1,122   1,051
+  plain      426     418     407     406     405     405
+Replies with and without the drafter are equal at all six. Against the old build: the same picks at all 4,096 positions
+below 2,048; above, 296 of 7,904 differ (the sums come in another order), the reply's next token hit 86.87 / 86.03 %
+against 86.99 / 86.16 %. The choice itself against the old one: 1 of 7,424,000 blocks not the same.
+Time to the first token still grows with the conversation, 1.2 s at 5,000 tokens: every turn reads all of it again.
+Not ported to 2B/9B: this selection is Qwen4's own.
+
+Past 8,192 tokens: the drafter's context was an array that ended there
+----------------------------------------------------------------------
+The drafter attends to the last 2,048 positions, but its keys and values were kept from position 0 in room for 8,192.
+Past that nothing new was absorbed and it drafted from a frozen context: 2 to 3 % of its guesses held, and a block cost
+more than the steps it stood for. The store is now a ring of 4,096 positions (p at p & 4095), so a text never outgrows it.
+Qwen4 35B-A3B, one stream over HTTP, ENGINE_CTX=16384, 500 tokens of HTML behind part of a source file, tok/s:
+  prompt      before   ring   no drafter
+      34       1,210  1,202          424
+   3,343       1,001    999          405
+   6,661       1,053  1,043          405
+   8,532         256  1,028          404
+  10,581         256  1,038          402
+  12,804         256  1,012          403
+The replies are the same in all three columns at every length.
+The 2B and 9B servers do not use this drafter.
+
+A conversation is read once
+---------------------------
+Every turn used to read its whole conversation again. The attention's keys and values are still in the slot when a reply
+has ended; what has moved on is the recurrent state (75 MB a slot, 117 MB with the drafter's ring). It is now copied
+aside where the prompt's last message begins its reply, and a request that starts with those tokens goes on from there.
+Qwen4 35B-A3B, eight slots, ENGINE_CTX=16384, sixteen conversations of five turns, each turn 300 to 9,000 characters of
+source and a question, mean time to the first token by turn, ms:
+                           turn 1   turn 2   turn 3   turn 4   turn 5   all sixteen
+  one at a time, before       351      689    1,064    1,527    1,810      102.7 s
+  one at a time, now          355      356      391      480      302       45.8 s
+  eight at once, before     1,594    2,971    3,757    6,094    6,132       80.1 s
+  eight at once, now          999      885      842      827      545       33.3 s
+All 80 replies are the same in the four runs. ENGINE_KEEP=0 turns it off.
+
+And a crash found on the way: a conversation that reached the end of its context while another went on was stepped on
+by the card past its last position ("illegal memory access"). Reproduced with the old server, gone with the new one: a
+step is queued ahead only while every slot the card steps still has its request.
+
+How small a gain can be shown
+-----------------------------
+tools/proof.py compares two builds that give the same tokens step by step, with the step times from Q4_TIMES=<file>.
+The same program against itself, 16 runs of each kind, 900 tokens, neighbouring runs compared, the spread in per cent:
+                             plain steps (899)   launches with drafts (290)
+  mean step                        0.58                  0.75
+  median step                      0.14                  1.67
+  step by step, the median         0.13                  0.21
+So one pair compared step by step says as much as some 13 to 20 pairs compared by their mean.
+The proof goes on until the evidence against "no gain above 0.05 %" is 100 to 1, or until it is not worth going on.
+Two copies of one build, and it must find nothing:
+  with drafts    not faster, -0.01 % over 9 pairs, evidence 0.008
+  plain steps    not faster, -0.03 % over 7 pairs, evidence 0.002
+With a planted gain (2026-12-16): one build, where a kernel that only waits makes A slower by a known amount in every
+launch, and two more measures, a long prompt in launches of 4,096 columns and the same text in launches of 256 (a next
+turn). Twelve pairs of A against A gave a spread of 0.14 (plain), 0.05 (drafts), 0.09 (prefill) and 0.06 % (next turn),
+and with those as the scale of the old product, 2 / (1 + exp(-2 (d - floor) / scale)), the outcome and the pairs taken:
+  planted          0.4 %            0.2 %                   nothing
+  plain steps      proven, 7        proven, 11              not faster, 14
+  with drafts      proven, 7        proven, 7               not faster, 4
+  prefill          proven, 8        MISSED after 3 pairs    not faster, 3
+  next turn        proven, 7        proven, 8               not faster, 3
+The miss: about one pair in thirty is disturbed, by up to 3.6 %, and one such pair sank the old product for good. The
+new one is 1 + 0.8 tanh((d - floor) / 0.10): still a test martingale, so the bound on false gains is the same, but a
+pair can cut it to a fifth at worst. At least six pairs before giving up, and the gain shown is the median of the pairs.
+Drawn again from the 136 pairs measured, 0.2 % is found in 99, 100, 86 and 100 % of the cases, before 95, 100, 61 and
+82 (plain, drafts, prefill, next turn; up to 24 pairs, 100 to 1). Then on ten new proofs:
+  prefill    0.2 %: proven, 19 pairs; again: not proven in 24 (median +0.20)     nothing: not faster, 12
+  next turn  0.2 %: proven, 9 pairs; again: proven, 12                           nothing: not faster, 9
+  plain      0.2 %: proven, 9 pairs                                              nothing: not faster, 6
+  drafts     0.1 %: proven, 11 pairs                                             nothing: not faster, 8
+A prefill run has only 7 launches to compare. The self-improvement asks for 200 to 1 and now goes on for up to 40 pairs
+(0.2 % in prefill: 88 % found, 60 with 24), and for 1,000 to 1 in up to 60 at the end of a session.
+
+A context of 131,072 tokens (2026-12-15)
+----------------------------------------
+The attention reads at most 2,048 tokens, chosen in blocks of four by score. The choice sorted its scores in shared
+memory, which held 40,960 tokens, and a thread marked its blocks in one 32-bit word, which holds 32,768: past that the
+server ran and chose wrong blocks. Now a longer context reads the scores where they are, and a thread marks 256 blocks
+(262,144 tokens). Against the processor's sort of the same scores: 174 of 174 choices the same, 2,052 to 262,143 tokens,
+also with ties. The raw indexer keys go around a ring of 4,096 positions instead of one for every token.
+ENGINE_LONG=131072 gives slot 0 the long context and leaves the others at ENGINE_CTX. One RTX 5090, eight slots of 8,192 and
+the long one, with the drafter: 29.9 GB in use. One request at a time, greedy, thinking on; needle and variable-tracing
+prompts with one right answer each:
+  prompt     first token   decoding    next turn's first token   answers right
+  32,3xx         8.2 s    593, 1,064            25 ms                 3 of 3
+  129,1xx       34.5 s    746, 885              25 ms                 3 of 3
+The rates are over replies of 58 to 209 tokens. Every reply is the same with and without the drafter.
+Against the server before, ENGINE_CTX=16384: 15 of 15 replies the same, alone and eight at once, prompts to 11,000 tokens.
+The step is as fast as before (tools/proof.py: +0.04 % over 5 pairs; with drafts -0.01 % over 16). A first version kept the
+slots' beginnings in a __constant__ and was 2.5 % slower; they are an argument of the kernels now.
+Reading a prompt is the slow part: about 3,700 tokens a second.
+usage.prompt_tokens_details.cached_tokens: 0 on these prompts when cold, 32,324 of 32,359 and 129,112 of 129,147 on the next turn.
+
+Reading a prompt: 34.5 s to 19.0 s at 128K tokens (2026-12-15)
+--------------------------------------------------------------
+First the timeline (Q4_STAMP=1 Q4_NOFORK=1): the card's own clock after every stage inside the captured launch. Leaving
+stages out (--widthmap) says nothing for wide launches: the router then chooses other experts and everything moves.
+ms a launch of 128 columns, one sequence, random tokens, context 8,192:
+                                before    after
+  attention: softmax             4.24      2.8     32 sums over a warp at once (31 exchanges, not 160); a block goes through
+                                                   eight chunks of keys, the next asked for while it computes
+  gate: up and mix               3.84      2.4     the activation once, not in every block; weights in one go; shared memory laid
+                                                   out so a step of a warp reads one line of 128 bytes, not eight
+  experts: gate+up, down         7.27      5.7     no more blocks than there can be jobs (352, not 1,024); rows in sets
+  router: group                  1.28      0.33    a bit a column for every expert
+  attention: select, 128K text   2.45      1.02    a block has its block keys in registers for 32 columns
+  last layer                                       only its keys and values: nobody reads a prompt's output
+The launch: 24.7 to 19.6 ms. The experts are 350 MB a layer, more than the cache, so they cost what memory takes to hand
+them out, once a launch: wider launches are cheaper a token. On a real text of 32,345 tokens: 128 columns 20.2 ms, 256
+34.6, 384 48.9, 512 63.6, that is 6,340 / 7,370 / 7,780 / 7,940 tokens a second (5,350 with the old kernels).
+Over HTTP the drafter was also given every position of the prompt, though it sees the last 2,048: 3 ms a launch.
+Over HTTP, eight slots of 8,192 and the long one, 256 columns (ENGINE_WIDE), time to the first token:
+  32,3xx tokens    8.2 -> 4.6 s          129,1xx tokens    34.5 -> 19.0 s      (512 columns: 4.3 and 17.6 s, 0.4 GB more)
+The signature is the same at every width and with the old kernels; 21 of 21 replies over HTTP are the ones from before.
+Tried and left out: sharing a chunk's keys between sixteen columns. Faster when they read the same ones; on a real text
+neighbours choose differently, and it took 4.7 ms where the loop takes 3.0.
+
+Several requests draft at once (2026-12-15)
+-------------------------------------------
+Until now only a request alone drafted, so a second one made the server slower in all: 684 tokens a second for one, 435
+for two. Now each of up to eight (ENGINE_LANES) has a lane: its own context in the drafter and its own log of guesses
+for the DeltaNet states. A round is one launch with a segment a request - the settled token and the guesses the drafter
+is at least 0.3 sure of, or prompt columns - and behind it, unwaited for, the count of what held and one batch that
+proposes everybody's next block. The columns of a launch go into the drafter's contexts all at once, as a branch beside
+the target's last layers; a prompt's went eight at a time after the launch.
+Closed loop over HTTP, 16 prompts (code, prose, two source files), up to 400 tokens, eight slots and the long one, kept
+conversations off; tokens a second in all:
+  requests at once       2       4       8
+  without lanes        513     727   1,183
+  with                 916   1,196   1,554
+bench/loadgen.cpp, 32 slots of 2,048: 1,005 at 2, 1,344 at 4, 1,816 at 8 (README). The threshold hardly matters: 0.2,
+0.3, 0.45 and 0.6 are within 4 %.
+A lane is 38 MB: the drafter's ring holds its window and 64 positions more (it was twice the window), the log eight
+columns (it was sixteen). The prepared graphs are 430 MB for eight lanes; ENGINE_MEM=1 prints what each part takes.
+Checked: 80 of 80 replies at 1, 2, 3, 4, 6 and 8 at once the same as before the change; 36 + 88 + 88 replies of long
+texts and of requests that come, go and hang up at random the same as alone. Plain step 1.6 % faster than before
+the prompt kernels, drafted rounds of one request not slower (paired, 1 in 20).
+A bug on the way: a round that hands over to steps had more requests than segments, and five replies of 80 were wrong.
+
+Reading a prompt, 2: the attention on the tensor cores (2026-12-15)
+-------------------------------------------------------------------
+Three changes, every path of the engine with the same arithmetic:
+1. Keys and values are kept as 16-bit floats (Q4_KV16=0 at compile time: 32). Half the memory: 2.7 GB less at 131,072.
+2. The attention's scores and value sums are f16 products on the tensor cores with 32-bit sums, 128 keys a block
+   (k4_attn_mm), in steps, drafts and prompts alike. The FP32 form waited for its loads: a load a product.
+3. A warp of the plain products unpacks its weights once for 32 columns of a wide launch, not 8 (Q4_SHARE).
+32,345 tokens, ms a launch:      128 columns    256     512
+  before                              20.0     33.5    61.1
+  now                                 17.7     27.7    49.1     7,200 / 9,200 / 10,400 tokens a second
+The softmax stage at 256: 5.9 -> 2.6 ms; the DeltaNet's in product 2.6 -> 1.5.
+Over HTTP, 256 columns, time to the first token: 32K 4.5 -> 3.7 s, 128K 18.7 -> 15.1 s. The next turn of a 128K
+conversation: 22 ms. Closed loop, 1 / 2 / 4 / 8 at once: 712 / 1,016 / 1,387 / 1,608 tokens a second.
+The replies are not those of the version before (K and V are rounded). Against the float model on 1,536 positions: KL
+0.0651, before 0.0659, paired -0.0008 +- 0.0021, the same first choice at 92.3 % (91.4). Those texts are 40 tokens
+long; of long texts only the four RULER questions at 32K and 128K were asked, and all four are right.
+Checked: 200 of 200 picks of chunks of 64 and 256 columns are the steps'; 28 of 28 replies the same with the drafter,
+without, with the long slot, at 1 and 8 at once, whole and streamed. Steps are as fast as before (2,332 us a token).
+Tried and left out: 16-bit K and V with the FP32 sums (8.4 ms, slower than 5.9); asking for the DeltaNet state's inputs
+two or four columns ahead with prefetch instructions (4.2 ms against 3.4); its sums as four chains in place of one
+(2 %, so the additions' latency is not what the state waits for).
+
+Reading a prompt, 3: 1,024 columns a launch (2026-12-15)
+--------------------------------------------------------
+engine/q4_wide.cuh: from 384 columns on, the expert products unpack a weight tile once for 32 columns, and the grouping
+goes up to 4,096. The attention goes 256 columns at a time, so its buffers do not grow with the launch, and the expert
+rows have room for the jobs there can be, not for one a choice: with 1,024 columns the server leaves 3.8 GB of the card,
+and with 256 before this it left 4.6. ENGINE_WIDE is 1,024 now.
+32,345 tokens, ms a launch:   256: 27.1    512: 42.9    1,024: 78.4    2,048: 165.8    4,096: 333
+  tokens a second             9,400       11,800       12,900         12,200          12,100
+The same signature at every width. Past 1,024 a column gets dearer in the DeltaNet (state 11 -> 16 us) and the gate.
+Over HTTP, time to the first token: 32K 3.7 -> 2.6 s, 128K 15.1 -> 10.9 s (18.7 with 6ffc2f2).
+The DeltaNet's state (k4_gdn_lazyn): a partial sum over 32 keys is four chains joined as a tree, in every path, and a
+prompt's column has its keys on 8 threads in place of 4: 6.5 -> 5.6 ms a launch of 512. What it costs, 512 columns: the
+products alone 3.5 ms, the loads alone about 4, both 5.6, an empty loop 0.16. Tried and no better: 16 threads a column,
+two register sets in place of copies, eight columns' inputs at a time through shared memory (9.5 ms), one dot product
+fewer in a row (6.2), four keys a load (6.2 with a load a line, 10.2 with a load over four lines).
+Checked: 28 of 28 replies the same with and without the drafter and with the long slot, at 1 and 8 at once, whole and
+streamed; 88 of 88 of requests that come and go; 16 of 16 at 1, 2, 4 and 8; RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 719 / 1,014 / 1,380 / 1,614 tokens a second.
+
+Reading a prompt, 4: the gate, the router and the attention's select on the tensor cores (2026-12-15)
+-----------------------------------------------------------------------------------------------------
+ms a launch of 1,024 columns:          before   after
+  gate: up and mix                       11.4     3.0   bf16 operands, 32-bit sums; the weights in the instruction's order
+  router: logits                          5.7     0.9   16-bit operands (q4_rlog.cuh)
+  attention: select (128K)                7.3     3.2   16-bit operands, one read of the scores (q4_iselect.cuh)
+  attention: softmax                     10.5     8.8   two columns a block, five chunks of keys
+  a launch, 32K text                     78.9    64.0
+  a launch, 128K text                     -      67.1
+Every path has the new arithmetic, so the text is not the one of the version before. 200 picks of 200 the steps' at 2, 3, 5,
+8, 16, 24, 64, 256 and 1,024 columns; the same signature at 128, 512, 1,024 and 2,048. A step: 2,300 us, from 2,335.
+KL against the float model, 1,536 positions of 48 texts: 0.0654, and paired with 6ffc2f2 -0.0005 +- 0.0023; the same first
+choice 91.4 %, as there. The router's 16-bit logits give another set of experts in 0.18 % of the column-layers.
+Over HTTP, time to the first token: 32K 2.6 -> 2.1 s, 128K 10.9 -> 8.6 s; a conversation's next turn 21 ms.
+Checked as before: 28 of 28 in every way of running, 88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 737 / 1,045 / 1,445 / 1,697 tokens a second.
+
+Reading a prompt, 5: DeltaNet in groups of sixteen, the dense products 64 columns at a time (2026-12-15)
+-------------------------------------------------------------------------------------------------------
+DeltaNet's state moves once for sixteen positions of the TEXT (q4_gdn16.cuh), the positions since are a log beside it; steps,
+drafts and prompts all compute it so, and a kept conversation keeps the log with the state. The dense products (q4_dense.cuh)
+unpack a tile of weights once for 64 columns instead of eight; their numbers are the old ones to the bit.
+ms a launch of 1,024 columns, 32K text:    before   after
+  the dense products alone                   64.0    57.7   128K: 67.1 -> 60.9
+  and DeltaNet                                       47.7   128K: 50.9
+KL against the float model (DeltaNet alone): 0.0658 against 0.0654, paired +0.0004 +- 0.0015; the same first choice 92.1 %
+against 91.4. 200 picks of 200 the steps' at 2, 3, 5, 8, 16, 24, 64, 256 and 1,024 columns; the same signature on 32K at
+128, 256, 512, 1,024, 2,048 and 4,096. A step: 2,312 us, from 2,297.
+Over HTTP, time to the first token: 32K 2.11 -> 1.60 s, 128K 8.63 -> 6.56 s; a conversation's next turn 21 ms.
+Continued conversations against the same prompts read cold: 60 of 60 replies the same word for word, 54 of them continued.
+(The first form of that test had more conversations than slots, so nothing was continued and it said nothing.)
+Checked as before: 28 of 28 in every way of running, 88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once, two runs: 755, 746 / 1,006, 1,008 / 1,401, 1,402 / 1,704, 1,710 tokens a second. Two and
+four at once are 3 to 4 % below the version before; not explained yet (the texts are others too).
+Memory free with eight slots: 2.9 GB, from 4.1.
+
+Tried and left out: sixteen columns' attention sharing their keys through shared memory. The same text, but 12.0 + 1.3 ms a
+launch against 9.1 at 32K, and 14.7 + 1.3 against 10.0 at 128K.
+
+Reading a prompt, 6: the gate moves the residual streams once, 2,048 columns a launch (2026-12-16)
+--------------------------------------------------------------------------------------------------
+q4_gate.cuh: from 384 columns on, what a layer's half owes the residual streams is paid by the next gate's norm, so they are
+read and written once instead of twice, and the normed streams are not written at all: the mix makes the same three floats
+again from the streams. q4_exp.cuh: the experts' products unpack a tile of weights once for 48 columns instead of 32.
+All of it gives the bits of the version before, so there is no quality to measure: the same signatures at 128, 256, 512,
+1,024, 2,048 and 4,096 columns on three texts, and 200 picks of 200 the steps' at nine widths from 2 to 1,024.
+ms per 1,024 columns, 32K text, launches of:     1,024   2,048   4,096
+  before                                          47.7    48.2    48.1
+  the gate                                        45.6    44.2    44.2
+  and the experts                                 45.1    43.9    43.7     128K: 48.3 and 46.8
+Wide launches are the quicker ones now, so the server reads a prompt that is alone 2,048 tokens at a time (ENGINE_WIDE).
+A step: 2,310 us against 2,309, measured in turn.
+Memory: DeltaNet's work space had room for a conversation in every column, 1 MB a column; it goes by the segments a launch can
+have now, and a launch with more stops with a message. Free with eight slots: 3.0 GB at 2,048 columns, from 2.9 at 1,024.
+Over HTTP, time to the first token: 32K 1.60 -> 1.46 s, 128K 6.56 -> 6.03 s; a conversation's next turn 21 ms.
+Checked as before: 60 of 60 continued replies those of a cold read, 28 of 28 in every way of running, 88 of 88, 16 of 16 at
+1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 747 / 1,010 / 1,395 / 1,687 tokens a second.
+Q4_YH16=1 (a build flag, off) keeps the experts' outputs in 16-bit floats: quicker, but KL on the 48 short texts rose by
+0.0043 +- 0.0018.
+
+Reading a prompt, 7: keys and values in eight bits, the experts' outputs in sixteen (2026-12-16)
+-----------------------------------------------------------------------------------------------
+Attention's keys and values are kept as 8-bit integers with a scale for each 64 numbers (before: 16-bit floats), and its
+products are sums of integers on the tensor cores. An expert's output is rounded to a 16-bit float before the sum (Q4_YH16,
+on). Steps, drafts and prompts all compute both, so this is another text than the version before.
+ms per 1,024 columns, launches of:              1,024   2,048   4,096   128K at 2,048
+  before                                          45.1    43.9    43.7    46.8
+  now                                             40.8    39.2    39.3    42.0
+Quality, two tests. The next token on 327,680 positions of text no choice had been made on, ten pieces of 32K, against
+version 5: both together +0.018 +- 0.034 points right, the keys and values alone +0.033 +- 0.031, the experts' outputs alone
++0.021 +- 0.035: no loss that can be measured. KL against the float model on 1,536 positions of 48 short texts: 0.0690
+against 0.0658, paired +0.0032 +- 0.0015, the same first choice 91.7 % against 92.1: slightly worse, and it is the experts'
+outputs (+0.0043 +- 0.0018 alone; the keys and values alone -0.0015 +- 0.0019).
+One scale for each 256 numbers was tried first and left out: -0.090 +- 0.043 points on 196,608 positions.
+200 picks of 200 the steps' at nine widths from 2 to 1,024; the same signature at 128, 256, 512, 1,024, 2,048 and 4,096
+columns. A step: 2,297 us against 2,306, measured in turn.
+Over HTTP, time to the first token: 32K 1.46 -> 1.30 s, 128K 6.03 -> 5.39 s; a conversation's next turn 21 ms.
+Checked as before: 60 of 60 continued replies those of a cold read (54 of them continued), 28 of 28 in every way of running,
+88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 742 / 1,013 / 1,392 / 1,715 tokens a second. Free with eight slots: 4.8 GB, from 3.0.
+
+Tried again and left out: sixteen columns' attention sharing their keys. In eight bits four groups of five fit in shared
+memory (211 blocks of keys on average) and the bits are the same, but 8.9 ms a launch of 1,024 against 5.2 at 32K, and 10.0
+against 5.4 at 128K: it reads 2.4 times less, and then each of its reads waits for the one before.
+
+Reading a prompt, 8: slices, and every kernel releases the next (2026-12-16)
+----------------------------------------------------------------------------
+q4_slice.cuh: a launch of more than 1,024 columns goes through everything but the experts in slices of 1,024, and through the
+experts whole. Their weights are read once for all columns, what the other stages hand each other stays in the cache, and
+those stages' buffers are 1,024 columns wide. The norms and the roundings turn their values through shared memory instead of
+between threads. A kernel of a step's graph releases the next one whatever its size (before: only up to one block a
+multiprocessor), and the graphs of launches of more than 64 columns have ordinary edges. Six places where a block left
+before its wait now wait first: with the new rule the kernel two places on could have read too early.
+All of it gives the bits of the version before: the same signatures at 128, 256, 512, 1,024, 2,048 and 4,096 columns on three
+texts, and 200 picks of 200 the steps' at nine widths from 2 to 1,024.
+ms per 1,024 columns, launches of:              1,024   2,048   4,096   128K at 2,048
+  before                                          40.8    39.2    39.3    42.0
+  now                                             39.5    37.5    37.0    40.3
+A step: 2,198 us against 2,297. Eight columns: 4.38 ms, from 4.49.
+Over HTTP, time to the first token: 32K 1.30 -> 1.25 s, 128K 5.39 -> 5.17 s; a conversation's next turn 21 ms.
+Checked as before: 60 of 60 continued replies those of a cold read (54 of them continued), 28 of 28 in every way of running,
+88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 764 / 1,043 / 1,415 / 1,728 tokens a second. Free with eight slots: 5.0 GB.
+
+Tried and left out: the attention asking for its values, or for the next chunk's keys, earlier. The kernel rewritten for it
+took 8.2 ms against 5.2 in the old order of loads already, and the new orders 8.2 to 8.9.
+
+Reading a prompt, 9: two stages less to write and read, 4,096 columns a launch (2026-12-16)
+-------------------------------------------------------------------------------------------
+The experts' first product makes silu(gate) x value itself and writes half of the numbers (k_mmj's ACT); the norm and the gate
+of DeltaNet's output are made in the rounding after them (q4_outround.cuh), so that output is read once and not written again.
+The same bits: the same signatures at 128, 256, 512, 1,024, 2,048 and 4,096 columns on 32K, at 1,024 and 2,048 on 128K, and
+200 picks of 200 the steps' at nine widths from 2 to 1,024.
+ms per 1,024 columns, launches of:              1,024   2,048   4,096   128K at 2,048
+  before                                          39.5    37.5    37.0    40.3
+  now                                             38.4    36.5    36.2    39.3
+The server reads a prompt that is alone 4,096 tokens at a time now (ENGINE_WIDE): 1.6 % sooner at 32K and 0.7 % at 128K than
+2,048 at a time, for 0.9 GB. A request that comes during such a launch waits for it, up to 0.15 s.
+Over HTTP, time to the first token: 32K 1.25 -> 1.20 s, 128K 5.17 -> 5.01 s; a conversation's next turn 21 ms. A step: 2,199 us.
+Checked as before: 60 of 60 continued replies those of a cold read (54 of them continued), 28 of 28 in every way of running,
+88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 762 / 1,041 / 1,404 / 1,724 tokens a second. Free with eight slots: 4.6 GB.
+
+Tried and left out: two launches side by side, each on buffers of its own, so that one's waits are filled by the other: 2 to 3 %
+at the most, measured without even keeping the text right. Slices of 512 columns: 80 ms a launch of 2,048 against 75. Two or
+four columns a block in the attention, for the first-level cache to join their reads: 5.8 and 7.4 ms against 5.2.
+
+Reading a prompt, 10: two slices of a layer at work at a time (2026-12-16)
+--------------------------------------------------------------------------
+Every other slice of 1,024 columns goes on a stream of its own with buffers of its own (Q4_PIPE), so that one's work fills the
+idle ends of the other's kernels. A slice waits for the one before only where it reads what that one wrote: DeltaNet's state and the
+attention's keys. And the attention's choice of keys goes 1,024 columns at a time instead of 256 (aSEL).
+The same bits: the same signatures at 128, 256, 512, 1,024, 2,048 and 4,096 columns on 32K, at 1,024 and 2,048 on 128K, and 200 picks
+of 200 the steps' at nine widths from 2 to 1,024.
+ms per launch of 4,096 columns:                  32K      128K
+  before                                         145      155.0
+  the choice of keys in wide portions            144.2    152.8
+  two slices at a time, of 512                   141.2    146.9
+  two slices at a time, of 1,024                 140.5    -
+That is 35.1 ms per 1,024 at 32K. Over HTTP, time to the first token: 32K 1.20 -> 1.16 s, 128K 5.01 -> 4.82 s; a conversation's next
+turn 21 ms. A step: 2,197 us, as before.
+Checked as before: 60 of 60 continued replies those of a cold read (54 of them continued), 28 of 28 in every way of running,
+88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 773 / 1,039 / 1,419 / 1,731 tokens a second. Free with eight slots: 3.9 GB, from 4.6: the second
+set of buffers.
+
+Tried and left out: the softmax in portions of 64, 128, 512 or 1,024 columns instead of 256 (6.9, 5.5, 5.1 and 5.0 ms per 1,024 against
+5.2, but the combination after it goes from 0.6 to 1.6 ms above 256, when its sums leave the cache). Q4_PIPE=3 does not start at
+4,096 columns. 16-bit outputs of the first products: no gain.
+The card is at its power limit while it reads (590 to 640 W of 600, 2,720 to 2,780 MHz instead of 2,977), which is why some kernels that
+were quicker alone gave nothing in the whole. What helps now is less work and less traffic.
+
+Reading a prompt, 11: the residual streams in 16 bits (2026-12-16)
+------------------------------------------------------------------
+A column's four residual streams of 2,048 values are read and written by every gate, 80 times a launch. Whatever is written to them
+is now rounded to a 16-bit float, in a step, a draft and a prompt of any width alike, and a wide launch keeps them so in memory
+(Q4_HS16, 0 for the former arithmetic). So the numbers change, the same way on every path.
+Quality, with the rounding against without, both reading the same texts, positions where the model's pick is the text's next token:
+  ten texts of the corpus the weights were calibrated on     327,680 positions    -0.010 +- 0.022 points
+  six texts of a software manual, not calibrated on          196,608              +0.011 +- 0.029
+  together                                                   524,288              -0.002 +- 0.018
+The rule was set before: in if the change is above -0.04 or within one standard error of zero. KL to the 16-bit model on 48 short texts:
+0.0649, against 0.0658 before (paired -0.0010 +- 0.0010).
+The quality run was made with a build that rounds and still stores 32 bits. The build that stores 16 has the same signatures, at
+1,024 and 4,096 columns on two texts of 32K and at 4,096 on 128K.
+Signatures, new for every path: 9e200cc8 at 128, 256, 512, 1,024, 2,048 and 4,096 columns on 32K, 84628c4c at 1,024, 2,048 and 4,096
+on 128K; 200 picks of 200 the steps' at nine widths from 2 to 1,024.
+ms per launch of 4,096 columns: 32K 140.5 -> 134.3 (33.6 per 1,024), 128K 146.9 -> 143.2.
+Over HTTP, time to the first token: 32K 1.16 -> 1.10 s, 128K 4.82 -> 4.60 s; a conversation's next turn 21 ms. A step: 2,197 -> 2,186 us.
+Checked as before: 60 of 60 continued replies those of a cold read (54 of them continued), 28 of 28 in every way of running,
+88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 779 / 1,052 / 1,441 / 1,734 tokens a second. Free with eight slots: 3.9 GB.
+
+Reading a prompt, 12: less work inside the kernels (2026-12-16)
+---------------------------------------------------------------
+The card reads at its power limit, so what counts is how much a kernel does. The same bits from less:
+  the softmax: the usual chunk, 128 keys that are all there, has a body of its own; two barriers a chunk in place of four; its weights lie
+  turned in shared memory, so that a warp's lanes ask different banks; floats become integers by an addition (q4_gate.cuh's rotation too).
+  5.28 -> 4.45 ms per 1,024 columns, at 2,048 columns and one slice at a time.
+  DeltaNet's packets (k4_g16_prepc): all four warps of a block added up the same 32 squares, five exchanges a sum. Now a warp has eight of
+  them and gives half away with every exchange: 9 exchanges a thread in place of 160, one root in place of 32, the same tree. 1.66 -> 1.27 ms.
+  v's convolution: eight columns a block, so a column is read once and not four times. 0.71 -> 0.49 ms.
+Signatures as in 11: 9e200cc8 at 128, 256, 512, 1,024, 2,048 and 4,096 columns on 32K, 84628c4c at 1,024 and 2,048 on 128K; 200 picks of 200 the
+steps' at nine widths from 2 to 1,024.
+ms per launch of 4,096 columns on 32K, three runs each: 134.1 -> 129.8, 32.4 per 1,024.
+Over HTTP, time to the first token: 32K 1.10 -> 1.07 s, 128K 4.60 -> 4.46 s; a conversation's next turn 21 ms. A step: 2,201 us.
+Checked as before: 60 of 60 continued replies those of a cold read (54 of them continued), 28 of 28 in every way of running,
+88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 779 / 1,049 / 1,422 / 1,728 tokens a second. Free with eight slots: 3.7 GB.
+
+Tried and left out: v's convolution inside the walk (2.63 ms against 2.58 for the two stages). The halved sums in k4_gdn_round too
+(160 -> 64 exchanges): 0.579 -> 0.576 ms, nothing.
+
+Reading a prompt, 13: the same weights read fewer times (2026-12-16)
+--------------------------------------------------------------------
+  Attention's partial sums go together in groups of five chunks of 128 keys (aGP, att_fold, att_add): a wide launch's block goes through a group
+  and writes one sum in place of five; a step's blocks write a chunk each and k4_attn_comb makes the group's with the same operations.
+  NEW ARITHMETIC, on every path: the order of 32-bit sums. 129.8 -> 125.0 ms per 4,096 columns.
+  Attention's prepare for a wide launch (k4_attn_prepw): a warp a vector, no barriers. 0.48 -> 0.18 ms per 1,024; 125.0 -> 122.8.
+  The router's choice (k4_routerw): a warp a column takes the best of 256 eight times; every value was held against every other. 0.43 -> 0.12.
+  The router's logits (k4_rlogw): a block read all 1.1 MB of weights for 16 columns, 285 MB a layer at 4,096. Now 32 columns a block from 2,048
+  columns on, their inputs in four parts: 2.88 -> 2.0 ms a launch; 122.8 -> 121.3. At 1,024 that shape is slower (0.88 -> 1.44), so 16 stays there.
+  The choice of keys (k4_iscore): a block takes 512 blocks of keys with the queries it has loaded, not 128. 0.77 -> 0.64 per 1,024.
+  The softmax's weights are read inside the loop over the values: no registers to choose between. 4.43 -> 4.39.
+Signatures: 7a88816f at 128, 256, 512, 1,024, 2,048 and 4,096 columns on 32K, cb1f6870 at 1,024 and 2,048 on 128K, d85ba6e1 on the needles;
+200 picks of 200 the steps' at nine widths from 2 to 1,024.
+Quality, against the version before: the right next token -0.004 +- 0.020 points on 327,680 positions (ten texts of 32,768 tokens from a software
+manual, none used before, five up and five down). The KL on short texts is bit-equal and says nothing: they fit one chunk of keys.
+ms per launch of 4,096 on 32K: 120.3 - 121.5, about 34,000 tokens a second.
+Over HTTP, time to the first token: 32K 1.07 -> 1.00 s, 128K 4.46 -> 4.15 s; a conversation's next turn 21 - 22 ms. A step: 2,201 -> 2,211 us.
+Checked as before: 60 of 60 continued replies those of a cold read (54 of them continued), 28 of 28 in every way of running,
+88 of 88, 16 of 16 at 1, 2, 4 and 8, RULER at 32K and 128K 4 of 4.
+Closed loop, 1 / 2 / 4 / 8 at once: 767 / 1,033 / 1,397 / 1,722 tokens a second (779 / 1,049 / 1,422 / 1,728 before, on other replies).
+Free with eight slots: 3.3 GB.
+
+Tried and left out: the experts' activation a job a block (0.47 -> 0.33 ms, nothing in the whole); the loop over the values unrolled whole
+(133 registers, one block an SM); products in blocks that live on (the same time).
+
+ONE STREAM TO 1,500-1,600 TOKENS A SECOND: WHAT COULD CARRY IT (2026-12-16)
+One stream in the full test suite at 486f7d3, median tok/s: programming 1,334, mathematics and science 1,222, long texts
+1,048, everyday 678; mean 1,070. Four ideas tried on paper first: the drafter in PyTorch over 200 of the engine's own
+recorded replies (114,285 positions: 30 code, 20 arithmetic, 127 English prose, 23 Swedish), every reply walked round by
+round, a launch costing what was measured by width (2.34 / 2.85 / 3.24 / 3.40 / 3.75 / 3.97 / 4.20 / 4.41 ms for 1 to 8
+columns, 0.23 a column past that, estimated) and 0.35 ms for the drafter. Modelled tok/s, not measured ones:
+
+                                            all    code   arithmetic  prose  Swedish
+  a chain to 8, threshold 0.3 (today)       671    1,034    1,242      613     494
+  a tree of guesses, the best of twelve     679    1,036    1,242      622     506
+  a chain to 12 / 16, the drafter untouched 677    1,077    1,375      614     505
+  the launch's fixed part -30 %             839    1,244    1,489      768     646
+  a column at half the price                769    1,264    1,553      699     550
+  both -30 %                                920    1,426    1,721      840     687
+  a drafter with 30 % fewer misses          754    1,134    1,354      697     557
+  both -30 % and that drafter             1,036    1,565    1,871      957     761
+
+CLOSED: trees. They settle more tokens a round (2.58 -> 3.2) and every column they add costs what it earns; the papers'
+gains are on dense models whose launch hardly grows with width. CLOSED: the drafter run under the end of the launch it
+waits for, from guesses of how many hold and what follows them: eight such guesses cover half of the rounds, so at most
+0.18 ms a round before what it takes from the launch.
+OPEN when this was written: blocks of more than eight (the drafter keeps its hit rate past the length it was trained at: 0.203 at
+the seventh guess, 0.177, 0.154, 0.134, 0.115, 0.099, 0.084, 0.071, 0.060 after it); the launch's fixed part, which is the
+only thing that moves prose; the drafter trained at length on replies of this engine, its selector and its tiles included.
+
+CLOSED: blocks of more than eight. Built (block 16, the DeltaNet log with room for 16), one stream over HTTP on 25 prompts
+twice, tok/s on code / arithmetic / prose / Swedish: 1,026 / 1,210 / 633 / 553 as it is; 981 / 1,183 / 615 / 540 with up to
+16 columns; 1,003 / 1,186 / 619 / 541 with the longer block and at most 8 of it sent. The products take columns in eights, so
+a ninth costs nearly what eight more do, and the longer block itself costs 2 % of every round. At up to 12 columns 3 of 25
+replies also differed (not at 8, not at 16): a launch of 9 to 15 columns has a fault to find before anything uses one. (Not found again on 2026-12-17, see the end.)
+
+CLOSED: THE ROUTED EXPERTS READ AHEAD, WITH THE CHOICE FORESEEN (2026-12-16). The choice can be foreseen: a linear map a layer
+from the input of the layer's first half, or from the layer before, fitted on 12,288 positions, has 77 % of a three-column
+launch's experts among as many guesses (87 % among half as many again). It does not pay. With the RIGHT list half a layer
+early (the same launch run twice), ms a launch at 1 / 3 / 4 / 8 columns: 2.25 / 2.85 / 2.90 / 3.47 without, 2.19 / 2.82 / 2.86
+/ 3.38 with 32 blocks reading, 2.17 / 2.84 / 2.88 / 3.43 with 64, all slower with 170. One to four per cent with every guess
+right and nothing paid for guessing. The same stages launched with everything already in L2 are 1.6 ms of a 2.25 ms one-column
+launch: what is left is the chain of kernels, not the wait for memory.
+
+CLOSED: the target's picks behind a guess that fell, as guesses for the next round (2026-12-16). 5,823 rounds over HTTP: when a
+guess falls (3,427 of them) the next round's first guess is right 59 % of the time, the thrown-away pick there 16 %, and only
+the thrown-away one 4 % (5 to 8 % further in). Too little to choose by.
+
+THE DRAFTER AND MORE TEXT (2026-12-16). Fine-tuned as on 2026-12-15 (2,000 steps, lr 3e-5) on a share of the 1,506 replies, 96
+others held out; accepted a block by argmax, 1.995 before: 10 % of the text 1.977, 33 % 2.049 (+2.7 %), all of it 2.063 (+3.4 %).
+Three times the text gave 0.7 % more, so ten or twenty times as much is worth a few per cent of the accepted tokens and
+fewer of the speed, before the selector and the 4-bit tiles take theirs. Not worth hours of the card in this form.
+
+WHAT A ROUND IS MADE OF, AND WHAT MEMORY COSTS IT (2026-12-16). One stream under the profiler, medians: at three columns the
+launch is 3,042 us, the drafter 303 and the gap to the next launch 31, so nine tenths is the launch. The card runs at 2,962 of
+3,090 MHz and 390 of 600 W. The ceiling for anything that saves bytes (smaller weights, reading ahead): every layer reading
+one layer's copy of its weights, so that they are always in L2, ms a launch at 1 / 3 / 4 / 8 columns:
+  as it is                                     2.25 / 2.86 / 2.91 / 3.48
+  the gates' weights in L2                     2.23 / 2.86 / 2.91 / 3.47
+  everything but the experts in L2, no warm    2.11 / 2.76 / 2.82 / 3.39
+  every weight in L2, no warm                  2.08 / 2.61 / 2.66 / 3.27
+Memory is 6 to 9 % of a launch. An empty kernel in the same chain is 0.31 us, about 17 of them follow each other a layer, so
+the boundaries are at most another 0.2 ms. The rest is the stages themselves, one after another, forty layers deep.
+So 1,500 tokens a second over the suite (1,070 now) has no carrier among what was tried here: perfect memory is worth 6 to
+9 %, and a drafter with HALF its misses gone 22 %.
+
+THE REPLY IS READ AHEAD (2026-12-16). The next turn's prompt is this turn's, the reply as the history writes it, and the new
+message. The reply cannot be taken over as it was generated (the history leaves the reasoning out and encodes the text afresh),
+so it was read when the next message came. Now it is read once the engine has been idle for 10 ms after a chat reply
+(ENGINE_AHEAD_MS; ENGINE_AHEAD=0: off), into the slot it was written in, and the state after it is kept in a copy of its own
+beside the slot's (120 MB, one for the server). Time to the first token over HTTP, 0.6 s between the turns:
+                                                     before          now
+  a short question after a reply of 1,000-1,900 tokens   59 - 73 ms      10.9 - 12.3 ms
+  a question after a short reply                         14 - 22         10.4 - 10.7
+  a tool's result after the call                         32              12
+  reasoning sent back, 1,500 tokens                      68               9.5
+The next message 20 / 40 / 60 ms after the reply (650 tokens): 35 / 25 / 11 ms, from 37. With no pause at all nothing changes:
+32K and 128K conversations 14.4 and 15.4 ms as before. A request that comes while a reply is read waits for the launch in
+flight (at most 512 columns), or, if it is that next turn, for the rest of the reading. 73 replies (chats, tools, edited and
+repeated questions, eight at once) are the same with it, without it, and read cold (ENGINE_KEEP=0). One message's history is
+now written by one function (ChatQ4::turn) for requests and replies: the ids of 20,001 random conversations are unchanged.
+
+TEMPERATURE (2026-12-16). serve-q4 took temperature, top_p and top_k and did not apply them. A launch with a request that asks for
+one now writes its logits and draws with v2.cu's kernels, a column a stream (q4.cu, k4_samp_at); other launches are as they
+were. The random number of a token comes from the request's seed and the position alone, so a guess of the drafter holds when it
+is the token the draw gives, and the text is the same drafted or not. No temperature in the request: greedy, as before.
+  one request, 4 prompts, 400 tokens, tok/s:   greedy 669 710 566 716    temperature 0.8, top_p 0.95: 519-701 723 588 666
+  the same seed again, without the drafter, and beside seven others (half of them greedy): the same text, 12 and 24 of 24
+  3,000 first tokens each at temperature 1 and 0.5: the second's shares are the first's squared, within 1.5 standard errors for
+  the eight most common; top_p 0.5 leaves 10 tokens of 1,186 (12 expected from the counts), top_k 3 three
+  greedy replies: 73 of 73 the same as before, 749 749 550 717 tok/s from 750 750 551 714 (700 tokens)
+The graphs of a lone drawn request are built at start (the first reply ran at 300 tok/s without); those of several when
+first needed.
+
+Reading a prompt, 14: what Basalt does differently, and what each of it is worth here (2026-12-17)
+--------------------------------------------------------------------------------------------------
+Read: the public source of Basalt v0.7.3 (MIT). truetok has it at a median of 36,426 tokens a second cold, us at 31,347; its own
+documents say 31,173 at 32K on a 5090 held at 400 W. Nothing of it was run here, so the two have not been compared on one card.
+Nothing below is in the engine: every trial was taken out again.
+
+What the card does in a second, flat out (8 sums a warp, four warps times two a multiprocessor, random numbers):
+  u8 x s8 and s8 x s8, 32 deep     119.4 G instructions   489 T multiplications   600 W, at the limit
+  FP4 with block scales, 64 deep   118.4 G                970 T                   600 W, at the limit
+  FP8 x FP8, 32 deep                60.8 G                249 T                   435 W
+  FP16 / BF16, 16 deep              60.5 G                124 T                   400 / 378 W
+The wide dense product alone holds the card at 600 W and 2,550 to 2,580 MHz. (FP4 wants code for sm_120a.)
+
+1. Launches of 16,384 columns (theirs), 4,096 (ours). TMAX at 256 and segcap set, which was why it did not start: without it the
+   DeltaNet work space has a segment a column. The same text at every width, and no gain. ms per 4,096 columns:
+                    4,096    8,192   16,384
+     32K            120.5    120.9    124.7
+     128K, a slice at a time    133.2    136.5    138.2
+   Reading the experts' weights from the card's memory once instead of four times is worth nothing.
+2. Weights and inputs brought to shared memory by the copy engine, a ring of rooms, no registers for what is under way. The same
+   numbers to the bit. 12,352 x 2,048 over 1,024 columns: 110 us as now, 111 at best with the ring (tiles of 64, 80, 96 and 128
+   columns by 128 and 192 rows: 111 to 134). With one copy a column instead of one a tile: 146 at best. The transfers alone take 70 us,
+   the products alone 93, both 111.
+3. The residual gate's up product in eight bits instead of BF16: 122.7 -> 121.5 ms a launch. Another text, for 1 %.
+4. The experts' products in FP4 on both sides, speed only, no weights made: gate and up 380 -> 279 us, down 228 -> 202. About 5 ms
+   of 120, 4 %, at the price of other weights for the experts and inputs in four bits. Theirs costs them 0.0611 of divergence
+   against 0.0537 with 16-bit inputs, by their own table.
+5. Eight neighbouring queries sharing a block's keys: tried here twice before with sixteen and left out (reading a prompt, 6 and 7).
+Together 3 and 4 are some 6 ms of 120. The difference in truetok's list is about 20. The rest is not explained by anything measured here.
+
+Memory: 1,467 MiB less of the card, and a server that could stop answering (2026-12-17)
+---------------------------------------------------------------------------------------
+v0.1.2 took 304 MiB more than v0.1.0 with the same settings (eight slots of 8,192, the first 131,072, the drafter): some 120 MB are the
+copy of a conversation a reply is read ahead in, some 190 MB the graphs of a lone request with a temperature. Both stay. ENGINE_MEM=1
+now also prints the server's work space by source line, and that had more to give:
+  - the residual streams, the experts' outputs and their gate+up products had room for 32-bit floats in a launch of 4,096 columns,
+    which keeps 16 bits (wfu, yhw) or half the columns (actin). 32 bits are now for launches below 384 columns alone.
+  - work space never in use at the same time lies in the same memory (Engine4::together): a lane's DeltaNet and its attention; and
+    over both lanes and the experts', what the n-gram stage needs between two layers.
+  - the drafter looks 2,048 tokens back and had room for 4,096 columns. A prompt's launch now gives it the columns still in sight.
+    That was a fault too: its ring has 2,112 places, so in a launch of more columns two wrote to one place, and which came last was
+    chance. It could cost guesses, never text.
+Work space 6,383 -> 5,184 MB with the first two. The card with the server up, less what was used before it: 28,024 -> 26,557 MiB
+(v0.1.0: 27,720). The same text at 64, 128, 256, 512, 1,024, 2,048 and 4,096 columns (7a88816f) and the same time (4,096: 120.9 and
+120.6 ms a launch). Over HTTP 16 of 16 replies at one, two, four and eight at once as before, 88 of 88 beside each other.
+
+THE SERVER THAT STOPPED ANSWERING. Found by those tests, in the version before as well. One new server in fourteen (4 of 57) hung or
+died within its first replies, with the card idle and two threads at full load. Since replies are read ahead (v0.1.2) two threads turn
+text into tokens, the network's and the engine's, and both wrote to one table of known pieces without a lock. The table broke; a search in
+it never ended, or the process crashed. Only new pieces are written, which is why it came early and why 1,500 further questions to
+one server did not bring it back. Now each thread has a table of its own (tok.h). 0 of 60 new servers. 2B and 9B had the same and have the
+same cure: five new servers each, the same replies. tools/tok_suite.py now encodes four texts at a time: the old table hung once and
+crashed twice in three runs, the new one passes, and the ids are the same as before.
+
+LAUNCHES OF 9 TO 15 COLUMNS: no fault found. The prompt and 200 tokens read again in launches of 8 to 17, 20, 23, 24, 31, 33, 47 and
+100 columns: 200 of 200 picks right at each. With the DeltaNet log made to hold 16 guesses: 500 tokens of seven texts at up to 4, 8, 9,
+10, 12, 14, 15 and 16 columns, 56 of 56 the same as without guesses; over HTTP with guesses from the text itself at up to 8, 10, 12,
+14 and 16 columns, 80 of 80. The three replies that differed came from a trial that is no longer there; why is not known.
+
+A step's budget that adds up, a crash, and six ideas measured before building them (2026-12-17)
+-----------------------------------------------------------------------------------------------
+Real weights, v0.1.3's engine, the card's own clocks, nothing else on the machine unless said.
+
+THE BUDGET. From the card's own timeline (nsys, every kernel of the graph), each moment given to one kernel: a kernel owns the time from
+when everything started before it had ended to its own end. The sum is the launch: 2,192 us against 2,217 measured without nsys for a
+step, 3,191 against 3,208 for three columns with the head. (Stamps between the stages gave 14 to 23 % too much: they break the overlap.)
+Of two kernels side by side the one that ends last gets the time, so the shared expert's share is partly the experts' own.
+                                              a step   3 columns
+  gates: norm, down, up and mix, rounding        494         776
+  experts: gate+up                               110         459
+  experts: down                                  170         222
+  experts: activation, sum, the router           290         371
+  shared expert: gate+up                         238         203
+  DeltaNet: in product                           183         170
+  DeltaNet: convolution, state, norm              73         351
+  out products                                   148         117
+  the head                                       164         163
+  1,170 and 1,295 kernels; 7 us when nothing runs.
+
+A DRAFTED ROUND, twenty recorded prompts, one stream in the process: 3.49 columns, 2.31 tokens, 3,644 us -> 634 tok/s.
+
+THE CRASH. With random weights a step could end in an illegal memory access. When no logit is a number nothing wins the argmax, and the
+pick stayed at the 2,147,483,647 the search starts from; the next step read the embedding there. The pick is now token 0 then, in all
+three models' engines. 7a88816f and 24937717 as before, the same speed, the same replies from all three servers. Never seen with a real model.
+
+MANY STREAMS, no drafter, tok/s in the process: 8: 1,748, 16: 2,367, 32: 3,287, 64: 4,475 (2026-12-13: 909, -, 2,433, 2,732). 128 no longer fit:
+since the state takes sixteen positions at a time (2026-12-15) a stream keeps their log, 86 MB with its rings where it had 63.
+With Q4_G16=0 and a context of 256: 4,707 (3,181 then).
+
+OVER HTTP a request costs 0.8 to 1.3 ms outside the engine, sixteen prompts whole and streamed. Python's http.client adds 10 to 47 ms to
+some requests on this machine, on its own side: the closed loops measured with it here read some 3 % low.
+
+Closed, with what closed it:
+  - Accepting a guess that is nearly the engine's own pick. 7.1 % of 3,431 first misses lie within 0.5 of the pick; 15 % was asked for.
+  - Two candidates for a guess instead of one. At the first guess 36 % miss, and in 30 % of those the drafter's second was right: some
+    0.11 tokens a round for a column more in it, where a column in the chain is only run if it is expected to give 0.3.
+    In 37 % of all first misses the right token is not among the drafter's sixteen at all.
+  - The experts from the layer before. All eight are among sixteen foreseen in 41 % of the choices; 80 % was asked for.
+  - The gate's norm inside its down product for two to four columns, again: 2.926 -> 2.963, 3.198 -> 3.253, 3.415 -> 3.574 ms.
+  - Experts fetched from the host's memory when they are chosen. With half of them on the card 17.8 of a token's 320 are missed; at an
+    assumed 50 GB/s that is 24 % of a step, where 3 % was the limit.
+  - A part all experts share. After their mean and the 16 largest common directions 92 % of the energy is left; 70 % was the limit.
+  - The number of guesses a launch takes worked out from what each width costs and the tokens a round of late, instead of the fixed limit
+    of 0.3 on their shares. Three rounds over HTTP: tool calls 679 -> 668 tok/s, code 1,161 -> 1,158, reasoning 1,298 -> 1,281, everyday
+    634 -> 630. Limits of 0.2 and 0.45 lose too: 819 and 825 in all against 832. The top is flat and 0.3 stands on it.
+Open: the gate's down product for the three old streams beside the chain, on top of k4_g16_few. Random weights, with the same experts chosen
+in every variant, the old part in a kernel of its own, with and without the norm in the chain (without it the vector's size still has to be
+found somehow, so the truth lies between): a step 2,242 -> 2,251 and 2,229 us, two columns 2.798 -> 2.689 and 2.700 ms, three 3.095 -> 2.979
+and 2.959, four 3.286 -> 3.168 and 3.142, eight 4.417 -> 4.478 and 4.339. Some 3 % of a drafted round. (The commit before this one said 5 to 9 %: with
+free choices each variant writes another text, whose columns share more or fewer experts, and that weighs more than what was measured.)
+Its accuracy, simulated with the format's error on 48 positions: the product's median error 6.6e-4 where today's is 6.1e-4, all of it the weights' and
+none the rounding's. Layers 0, 11, 15, 19 and 23 are more than 1.5 times worse and would stay as they are. It needs a new pack.
+
+WHERE THE LIST'S FIGURE COMES FROM. truetok 2.1.0 on v0.1.3, tokens a round: HumanEval+ 4.93, RULER 4.98, reasoning 4.06, BFCL 2.86, everyday 2.38
+(the twenty prompts above 2.31). Guesses that held: 80, 77, 71, 38 and 56 %.
+
+DELTANET IN A DRAFT'S LAUNCH (k4_g16_few). Two to eight columns walked all sixteen positions of a group, twice when they crossed into
+the next. Now only the new ones are walked, and sixteen rows of the tensor cores take eight keys and eight queries in one pass over the
+state. Same floats. A launch in ms, the general kernel and this one: 2 columns 2.936 -> 2.837, 3: 3.197 -> 3.104, 4: 3.420 -> 3.337,
+5: 3.796 -> 3.752, 8: 4.406 -> 4.374. The twenty prompts: 3,644 -> 3,587 us a round, 634 -> 645 tok/s. Over HTTP a lone stream
+763 -> 781 tok/s (two servers each), four and eight at once as before; 48 of 48 replies the same, 7a88816f and 24937717 as before.
+Q4_G16FW=0 brings the general kernel back.
+
+A REPLY WITHOUT NUMBERS ENDS. When nothing wins the argmax the card now also sets a word in the host's memory, and the server ends that
+reply with an error (500, or an error event in a stream) and forgets what it kept of the conversation, in all three servers. Tried with a
+build that counts the comma as such a pick: whole and streamed, cold and from a kept conversation, and the next request is served.
+
+THE FLOOR WAS COUNTED SHORT. 1.475 GB a token (the head of this file) is the tiles alone, in GiB. Two 16-bit matrices outside them are read
+whole in every step as well: the residual gates' up weights and the router. Per token, MB, and us at 1,792 GB/s: DeltaNet's in products
+380 (212), the gates' up 340 (190), the experts' gate+up 336 (187), the head 254 (142), the experts' down 168 (94), out products 168 (94), the
+attention's in products 101 (56), the gates' down 90 (50), the shared expert 63 (35), the router 42 (23; 32 bits in the file, 16 on the card), the
+rest 34 (19). In all 1,975 MB, 1,102 us. The step is twice that, not 2.7 times.
+
+KERNELS. Of a step's 1,170 some 318 only warm the cache for the next layer. With k4_g16_few the DeltaNet state owns 202 us of a launch of
+three columns where the general kernel owned 324. The drafter owns 318 us of a round: its products 152 (41 of them), its head's 44, attention
+53, the rest small kernels.
+
+THE GATES' UP WEIGHTS IN EIGHT BITS, made at load from the same file, with the activations in eight as well. A trial, launches of up to eight
+columns: a step 2,230 -> 2,160 us, three columns 3.109 -> 3.000 ms, eight 4.373 -> 4.429 (its form is not tuned). The picks are the same at
+every width tried, but the text is another: 4ef3c892 for 24937717. Divergence from the float model on the 1,536 held-out positions 0.0649 -> 0.0666,
+a difference of 0.0018 +- 0.0029 over 48 documents, top-1 91.7 -> 91.5 %: not told apart from nothing. Not in the engine.
+
+THE FLOOR OF A DRAFTED ROUND. Neighbouring columns share experts: distinct experts a layer, from 16,384 recorded positions, and the least time
+a launch can take at 1,792 GB/s:
+  columns       1      2      3      4      5      6      7      8
+  experts     8.0   12.5   16.3   19.6   22.6   25.5   28.1   30.5
+  floor, us 1,102  1,262  1,396  1,513  1,620  1,720  1,812  1,897
+An expert is 1.585 MB a layer. With the drafter's 374 MB, against the rounds of truetok's parts on v0.1.3 (columns a round are the mean):
+  part               columns   tokens a round   round ms   floor ms
+  text and agentic      4.70        3.44          3.44       1.80    (prompts included)
+  HumanEval+            5.91        4.90          4.25       1.92
+  BFCL                  5.93        2.82          4.19       1.92
+  reasoning             5.31        4.05          4.06       1.86    (prompts included)
+  everyday              3.48        2.37          3.59       1.66    (prompts included)
+So a round is about twice its floor everywhere, and a stream alone lives at four to six columns, not three.
+
+2026-12-17, EVENING: WHAT WENT IN, WHAT DID NOT, AND WHERE A STEP STANDS
+
+PRODUCTS OF EIGHT COLUMNS OR FEWER ASK FOR EVERY WEIGHT BEFORE THEY WAIT (39db579, q4_few.cuh). A block a set of 16 rows, a warp a slice of 512
+inputs: that is all of the warp's weights, loaded and unpacked into registers before the wait for the input. Same sums in the same order, so
+the bits do not change. The commit's "before" was taken with the gates' down product already on the new path; against the old path (the same
+run, 22:33), launches of 2 / 3 / 5 / 8 columns 2.827 / 3.111 / 3.698 / 4.425 -> 2.639 / 2.958 / 3.552 / 4.353 ms (-6.7 / -4.9 / -3.9 / -1.6 %),
+drafted rounds 659 -> 696 tok/s, HTTP one stream 795 -> 826; 8 and 32 streams unchanged. Q4_PFEW is a bit mask by slices: 1 = 16 (the gates'
+down product), 2 = 8, 4 = 4; 7 all (default), 0 none. Launch of 5 columns / step, mean of two:
+  7  3.468 ms / 2,181 us     6 (no 16)  3.60-3.69 / 2,186     5 (no 8)  3.525 / 2,218     3 (no 4)  3.50 / 2,179     0  3.63 / 2,216
+so the gates' down product carries about 0.14 ms of a launch of five, the 8-slice products 0.06, the 4-slice ones 0.03.
+
+THE EXPERTS' DOWN PRODUCT WITH ITS FINE WORDS BEFORE THE WAIT TOO (Q4_MXFINE, tried, not in the engine): slower at every width, launches of
+2 / 3 / 5 / 8 columns +0.01 / +0.03 / +0.02 / +0.04 ms, the picks the same.
+
+ONE KERNEL FOR THE WHOLE RESIDUAL GATE (four stages, blocks waiting on each other's writes): right bits once the last gate of a launch, which
+injects nothing and so has a product a set shorter, wiped its set as the others do; every intermediate identical to the four kernels'. But
+5 columns 3.679 against 3.692 ms, 3 columns 3.086 / 3.117, 8 columns 4.505 / 4.427, the step 2,236 / 2,240. Not in the engine. Its clocks
+showed the inputs waiting for weights that came late; k4_few is that lesson in a cheaper form.
+
+THE LINEAR LAYERS' STATE STEP A KERNEL FOR EVERY WIDTH FROM 2 TO 8 (793c2a6): launches of 2 / 3 / 5 / 6 / 7 columns 2.867 / 3.140 / 3.779 / 3.999 /
+4.210 -> 2.837 / 3.124 / 3.695 / 3.946 / 4.171 ms, 8 the same. Over HTTP on HumanEval+ it does not show (1,357 both): 58 % of that part's rounds
+are 8 wide, whose kernel did not change; the saving expected there is 0.13 s of 48.
+
+THE SERVER COPIES WHAT FOLLOWED THE SAME EIGHT TOKENS BEFORE (759e8c1). Text the same on every part (720 of 720 everyday replies identical prompt
+for prompt). tok/s without -> with: BFCL 693 -> 726 (three runs each), HumanEval+ 1,367 -> 1,376, agentic 868/894 -> 1,026/1,004 (two runs),
+everyday 739 -> 744 (one), 16 prompts outside the suite 819 / 810 (noise, 11 copies). Copies held: BFCL 69.7 %, HumanEval+ 95.7 %, everyday 81.4 %.
+
+THE CAP OF EIGHT COLUMNS IS THE DRAFTER'S BLOCK (block_size 8 in its config). From the logs: rounds where all seven guesses held, and the
+chance the next one would have, at eight wide:
+  HumanEval+   43.6 % of all rounds   0.93     BFCL   5.4 %   0.70     everyday   3.5 %   0.85
+What a column costs past eight, launch in ms, the same signature at every width (dea67007):
+  8  4.356     9  5.58     12  6.06-6.09     16  6.36-6.46
+The ninth column costs 1.23 ms: past eight the engine changes to the wide kernels. From nine to sixteen it is about 0.11 ms a column. A copy
+sixteen wide, taken when the match is sixteen tokens or longer, simulated on the logged rounds with these costs: HumanEval+ +22 %, BFCL +19 %
+(the simulation put the block-wide copy at +18 % on BFCL, against +4.8 % measured: read these as a direction). Built (ENGINE_COPYWIDE,
+ENGINE_COPYWLEN), not yet measured.
+
+WHERE A STEP STANDS, by kernel, the card's own timeline (nsys), today's main, a step (1 column) 2,172 us and a launch of 5 columns 3,477 us.
+The floor of an entry is its bytes at 1,690 GB/s; 5 columns read 22.6 distinct experts a layer (above).
+  entry                                   MB 1 col  floor us   1 col us    x     MB 5 col  floor us   5 col us    x
+  experts' products (k_mmx)                    507       300        387  1.29       1,433       848      1,216  1.43
+  dense products (k4_few, k_mmq)               966       572        551  0.96       1,056       625        729  1.17
+  gates' down with its norm (k4_mix_dn)         90        53        202  3.81      (in k4_few at 5 columns)
+  gates' up and mix (k4_mix_un)                340       201        214  1.07         340       201        188  0.93
+  router logits (k4_rlogn)                      42        25         63  2.54          42        25         55  2.23
+  kernels that read no weights                   0         0        755                0         0      1,289
+    of those, 1 column: the roundings (k4_emit_w) 199, the state (k4_g16_step) 113, the router's
+    choice 93, attention 136, the activations 71, the experts' sum 63, write back 35; 5 columns: the state (k4_g16_few) 336, the roundings 215,
+    the gates' norm (k4_mix_in_w) 146, the activations 153, the router's choice 96, attention 154, the experts' sum 63, write back 37, the ring 31.
+An entry under its floor has had its bytes brought in by the cache warmers, whose own time is not counted. So the products are near their
+floor, k_mmx the farthest; and 35 % of a step and 37 % of a launch of five is kernels that read nothing, plus the gates' norm at one column
+(k4_mix_dn, 202 us for 53 of bytes). A step's 2,172 us is about 1,150 of bytes and 1,000 of other things, most of them small kernels a layer.
+
+WHAT THE NEXT DAY IS MEASURED AGAINST (written before the first run). If the experts' products reach 1.15 times their floor, the DeltaNet
+state 1.5 times its own (63 MB a stream read and written, 75 us) and the roundings and activations (k4_emit_w, k4_act) are halved by moving them
+into the kernels that make their vectors:
+  launch of     today, us   k_mmx            state            emit_w + act     expected     shorter
+  1 column        2,172     387 -> 345       113 -> 113       270 -> 135       1,995          8 %
+  5 columns       3,477     1,216 -> 975     336 -> 113       368 -> 184       2,829         19 %
+  8 columns       4,356     1,603 -> 1,316   448 -> 113       288 -> 144       3,590         18 %
+(8 columns from an earlier trace, 4,388 us.) A round is the launch, the drafter's 0.3 ms and the server's share. With the columns a round of
+truetok's parts (above), HumanEval+ and BFCL at about 5.9 columns: a round 4.25 -> about 3.55 ms, +20 % tok/s; reasoning at 5.3 about +19 %;
+everyday at 3.5 about +13 %. That is the target, not a promise: every part of it is a change still to be built and measured.
+WHY k4_few IS NOT MOVED TO THE 2B AND 9B AS IT IS: their products (v2's k_mmq, GRP 0) take one scale for the whole input vector, so the
+integers of all slices are added first and scaled once; k4_few scales each slice and adds floats. Moved as it is the sums would round
+otherwise and the text would change. Their form needs the integer sum over slices in the block, another kernel, and they are already at
+46 and 79 % of the card's bandwidth. After the third path for 2 to 16 columns on Qwen4.
+
+CLOSED, with the numbers, so that they are not proposed again (2026-12-18):
+F1, the norm inside the product that reads it: every block computes its own norm, and the blocks are too many. Run again, three
+rounds each: 2 columns 2,926 -> 2,963 us, 3 columns 3,198 -> 3,253, 4 columns 3,415 -> 3,574.
+F7, one kernel a layer with its blocks waiting for each other inside: 16 us at 1 column and 40 to 105 at 5 for a rebuild of the whole
+chain. A boundary between two kernels costs the engine 0.02 to 0.13 us, against 0.54 in a kernel made only to read, because PDL and
+the loads before the wait already hide them. The kernels that read no weights are taken one at a time instead.
+F9, a rotation folded into the weights (QuaRot / SpinQuant): the 512 rotation itself costs about 0.2 us a call. A build for timing
+only, without any rotation in any kernel (k4_emit_w, k4_mix_in_w, k4_mix_dn, k4_act, wrong numbers): at 5 and 8 columns k4_emit_w
+198 + 210 -> 176 + 183 us, k4_mix_in_w -5 to -10, k4_mix_dn -2, k4_act -7, 1 column +-10. About 60 us a launch of 5 if nothing were
+rotated at all, 25 to 35 of it the residual's part; the bar was 150. What remains of these kernels is the wait, the loads, the
+maximum and the write. Readers of the residual rotate in blocks of 512 alike, each with its own signs.
+Also measured tonight and left out: the router asking for its experts' gate and up weights into L2 (k_mmx -95 us at 1 column,
+-230 to -330 at 5, but the router 100 -> 990 to 1,970 us: one to eight blocks cannot ask for 70,000 lines); the router's choice in
+the last block of the logits kernel (the same picks; 171 -> 172 us at 1 column, 160 -> 250 at 5 to 12: the choice is the time, not
+the boundary); the experts' activation as the last step of their gate and up product (1 column 421 -> 512 us for k_mmx).
+Also measured beside the night's packing and left off until a free card has said the same: the experts a column's router would pick
+on the layer's attention input, read into L2 beside the attention (Q4_WARMGX). k_mmx 1,005 -> 826 to 857 us at 5 columns, but the
+launch 3,385 -> 3,857: the DeltaNet state 328 -> 733 and the dense products up, three to four times what k_mmx gained.
+
+2026-12-18, MORNING: WHAT WENT IN, AND THE TARGET MISSED
+Measured on a quiet card and host (the night's numbers taken beside the 4-bit packing overstated what XMASK and WARMGX gain two to three
+times: a kernel's own time beside another heavy job is not evidence). Seven commits, each measured against the one before it:
+  8228f38 XJob (k_mmx's job in shared memory)  1: 2,244 -> 2,203 us  3: 2,952 -> 2,901  5: 3,533 -> 3,448  8: 4,345 -> 4,248
+  8f67a2b XMASK on at <= 8 columns             5: 3,448 -> 3,434  8: 4,248 -> 4,220 (-0.4 / -0.7 %; the night said -2 to -2.5 %)
+  26a9068 MIXUN8=4                             8: 4,220 -> 4,128
+  0cbf3d3 MIXUN16=4                            12: 6,052 -> 5,774  16: 6,462 -> 6,226
+  7faf153 PFEW16                               12: 5,774 -> 5,655  16: +-0
+  f0cf206 SELDUMP (Q4_SELDUMP=<file>: the routers' logits a launch, kind 0 on the attention input, 1 its own, 2 the next layer's
+          router on this layer's expert input; for analysis, off by default)
+  3164f6c the server's memory guard, the line for a round over a second, ENGINE_ROUNDLOG, q4::oom_hint
+All on, three rounds, launch us (spread <= 1.5 %), v0.1.3 / 25c8ac5 / today:
+  1 column 2,285 / 2,251 / 2,211    2: 2,959 / 2,633 / 2,608    3: 3,232 / 2,966 / 2,903    5: 3,817 / 3,544 / 3,445
+  8: 4,426 / 4,377 / 4,145          9: 5,577 / 5,587 / 5,136    12: 6,074 / 6,099 / 5,689   16: 6,490 / 6,446 / 6,205
+One stream over HTTP (27 prompts twice, 700 tokens), v0.1.3 -> today, three runs each: 848 -> 934 tok/s (+10.2 %, spread 0.2 %); code
+1,018 -> 1,121, math 1,200 -> 1,321, prose 627 -> 693, Swedish 548 -> 603. That includes yesterday's copies and k4_few; today's part is
+the launches above against 25c8ac5 (-1.8 to -5.3 % at 1 to 8 columns).
+THE TARGET ABOVE IS MISSED at all three widths: 1 column 2,211 against 1,995 (+216 us), 5 columns 3,445 against 2,829 (+616), 8 columns
+4,145 against 3,590 (+555). By entry, what was assumed and what is left: k_mmx at 1.15 times its floor (XJob and XMASK took about 100 us
+at 5 of the 241 assumed); the DeltaNet state at 1.5 times its floor (not reached: the wider state kernel lost +5.7 %, see G16FW); the
+roundings and activations halved (not built: F9 showed the rotation is not their cost). The step at 1 column moved 3.3 % since v0.1.3
+while 2 to 5 columns moved 10 to 12 %; it is 1.89 times its read floor, and the next kernel work is chosen from a table of each kernel
+of the step, its byte floor against its time.
+
+CLOSED (2026-12-18):
+The drafter's tail ahead of the anchor: nothing in run(dBLOCK) separates from the anchor (the block's position depends on k too: d_accept
+sets posd, d_rope rotates there; the masks attend to the anchor from layer 1 on, the two-tap convolution mixes it into mask 1 before);
+a guessed anchor holds in 15 to 19 % of the rounds outside copy rounds, and a run ahead adds 374 MB to a window already reading 290 to
+545 MB. The tail is bytes, not waiting: 374 MB is 209 us at the read floor, and it takes 1.45 times that.
+k_mmw asking for the next slice ahead (3D as first proposed): it already does (q4.cu, ask(s + 1) before the MMA loop); the kernel without
+it is k_mmz, the prompt's down product, where KT = 1 leaves nothing to ask for.
+For forced tokens in tool calls (proposal A), counted with the engine's tokenizer: the frame of a call is 9 + 10 tokens an argument, 72 %
+of a BFCL-style call's tokens; "<function=" and the name must be encoded whole ("=get" is one token). Whether it is worth building waits
+for where the drafter's misses fall in BFCL's calls.
+For comparison, their own figures, not measured here: FreeToken reports 4.06 ms a step without drafts on an RTX PRO 6000 with NVFP4
+(about 246 tok/s) and about twice that with Qwen's own MTP head, 3.85 tokens a step at k = 4.

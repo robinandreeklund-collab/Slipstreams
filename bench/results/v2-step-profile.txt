@@ -1,0 +1,134 @@
+Where a step and a pass go, kernel by kernel. 2B, own format s3p5h, one request, 2026-12-14.
+
+Nsight Compute cannot be used here (ERR_NVGPUCTRPERM: the driver refuses the performance counters to a
+non-administrator, and setting RmProfilingAdminOnly=0 under HKLM did not change it, reboot included). Nsight Systems
+needs no counters, and with --cuda-graph-trace=node it times every kernel inside the captured graphs, which is what
+was wanted: durations and the gaps between them.
+
+  nsys profile --trace=cuda --cuda-graph-trace=node --sample=none --cpuctxsw=none -o <out> engine\v2.exe <dir> 120 1 <ids>
+  nsys stats --report cuda_gpu_kern_sum --format csv <out>.nsys-rep
+
+A plain step (1,011 us measured, 120 steps traced). Avg is per launch; the total is per step:
+
+  kernel                     launches   avg us   per step
+  k_mmq (products)              80.4     4.25     342 us    0.61 GB of coded matrices
+  k_mmq (output layer)           1.0   136.4      136 us    222 MB = 1.63 TB/s
+  k_prep_act                    26.8     5.48     147 us
+  k_prep_norm                   53.6     2.66     143 us
+  k_gdn7 (DeltaNet state)       20.1     4.31      87 us
+  k_mmq1 (product + stage)      20.1     5.29     106 us
+  k_mmq1 (product + stage)       6.7     4.71      32 us
+  k_attn_x, k_attn_c             13.4    ~2.5      35 us
+  k_prep_head, k_argmax, embed    3.1    ~5.7      17 us
+  sum                                             1,045 us  <- the measured step, so the graph has no gaps
+  k_pf1 (the conveyor)         107.2     6.80     729 us    on the second stream, concurrent
+
+A pass with the draft head (1,307 us, 172 passes traced): products 408, the two output layers 192 (the main one and
+the head's 98,304 rows), k_prep_act 170, k_prep_norm 170, k_gdn7 126, k_mmq1 84, attention 73, the rest about 50.
+
+What this says:
+  * The products already read at 1.27 TB/s, and the output layer at 1.63 TB/s. There is nothing left there: a bare
+    pull of the same bytes reaches 1.27 TB/s (see v2-one-stream.txt), so the products are at the floor.
+  * 46 % of a pass is input stages - the activation rotation, the norms, the DeltaNet state. Each runs as one or two
+    blocks of 512 to 768 threads, so a stage is latency, not bandwidth: 5.5 us to move 72 KB through one SM.
+  * The stages cannot simply be removed, because a step is max(the main stream's kernels, the conveyor's pull), and
+    the pull is 657 to 811 us against the main stream's 1,011. Fusing a stage into the product that follows it is
+    measured as a win per kernel (a fused product is 4.7 to 5.3 us against 4.0, and saves a stage of 2.4 to 5.4),
+    but sweeping every V2_FUSE1 combination in pass mode gives 1,305 to 1,328 tok/s - 1.8 % between the worst and
+    the best, the default among the best. The main stream shortens and the pull becomes the bound.
+  * So the two have to be done together: fuse every norm and activation into its product (the current mm1 covers
+    some shapes), and then widen the conveyor, which today costs more than it gives. The ceiling of that pair is the
+    pull: a step of about 750 us instead of 1,011, a pass of about 1,050, which is 1,900 tok/s in the engine.
+
+One thing tried and discarded: putting the output layer in the conveyor's schedule (it was outside it, being the
+largest single read of a step). It made the step 1,188 us against 1,002 - 222 MB do not stay in L2, so the pull
+fetches bytes that are evicted before the product reads them, and the traffic is paid twice.
+
+Follow-up, same day: the fusion is dead at one stream, measured, not reasoned.
+  * The shape check in mm1 refuses the norm for `in` and `gu` with the 2B layout (it wants 4 values per thread; the
+    layout gives 16), which is why V2_FUSE1 bit 1 did nothing. A layout that lets it through (in and gu as 4,4) costs
+    27 tok/s on its own, and turning the fused norm on then gives 1,296 against 1,297 without it: every block of the
+    product redoes the norm - 32 blocks reading the same 8 KB - and that adds as much to the product's critical path
+    as the stage it removes.
+  * The output layer's shape: 4,1 (the default) is best; 1,1 / 2,1 / 8,1 / 16,1 / 4,2 / 2,2 / 1,4 / 1,2 all land
+    between 1,302 and 1,312 tok/s against 1,324.
+  * Every V2_FUSE1 combination crossed with every conveyor width: the default pair is the best of all of them.
+
+So one request on 2B is at its structural limit with this arrangement: 707 us a token (1,415 tok/s in the engine,
+1,502 over HTTP). The physical floor is 1.11 GB a token at 1.79 TB/s = 620 us for plain decoding, and 335 us a token
+with 1.85 tokens a pass, so there is 2.1 times left on paper. All of it sits in the input stages: 586 us of a pass,
+each stage one or two blocks whose cost is four or five dependent round trips through L2 and shared memory, and the
+rest of the card idle while they run. Shortening that needs a different execution structure, not a parameter - the
+products and the stages inside one kernel, without a launch and a drain between every one of them.
+
+A third column in a pass is cheap by this accounting: the products are shared and the stages take one more block at
+the same cost, so only the DeltaNet and attention columns are added, about 100 us. A second draft that held 85 %
+would be worth 31 %. The draft is the obstacle, not the column: the head cannot draft twice without running again on
+its own output (about 105 us with a short output layer), and at the 42 % such a second draft would hold, that is
+1,512 us for 2.21 tokens - 3 % better than today, which is not worth the complexity yet.
+
+And one more, so nobody repeats it: in the fused product the input stage runs before the weight loads, and a stage is
+dependent round trips through shared memory, so asking for the first tile's coarse words at the top of the kernel -
+before the stage, since they do not depend on it - should hide the stage under a load that has to happen anyway. It
+changes nothing: 1,325 tok/s against 1,325. The block has sixteen warps, and their latency is already hidden by each
+other, not by the order of the instructions. Reverted.
+
+One kernel for the products and the stages, which is what the paragraph above asks for, built and measured. Three
+arrangements, each correct (the tokens were identical every time):
+
+  stage as one block, 768 threads (what was here):        1,000 us a step
+  stage inside block 0 of the product that reads it:      1,032 us a step
+  stage as one block a rotation group, 512 threads each:    967 us a step
+
+The middle one is the megakernel proper: block 0 of the down product computes the activation while the other blocks
+hold their first tile's weights in registers, and a one-way barrier in device memory releases them. It loses, and the
+kernel times say why: the product with the stage inside it takes 11.0 us against 4.5 us for a plain one, so the stage
+costs 6.5 us where it saved a 5.4 us launch. The blocks that wait have nothing to do while they wait. Their only
+independent work is the first tile's loads, 72 KB, about 2 us of the stage's 5.4, and after that the stage is a chain
+of dependent round trips through shared memory that no other block can help with. A grid barrier is cheap here
+(0.69-0.80 us against 0.79-0.86 for a kernel boundary, measured in bench/barrier.cu), so the boundary was never the
+cost. The stage's latency was, and co-locating it does not shorten it.
+
+What does shorten it is splitting the stage itself. The activation of a 2B layer is 6,144 values, and the format's
+rotation is independent inside groups of 2,048, so three blocks can each rotate their own group; only the scale and
+the integer sum are shared, and those go through device memory with the same barrier (each block leaves its group's
+maximum, counts itself in, and takes the maximum over the groups once all three have arrived - and it waits for its
+own round, never for a step number, so a column that joins a pass later than another cannot deadlock on a round that
+will never come). The stage falls from 5.48 us to 3.84 us, 34 us a step, and the logits are bit-identical: 42 rows of
+248,320 float32 from --logits, the same hash with and without. 512 threads a group is best (967 us a step against
+978 at 256 and 992 at 128).
+
+Over HTTP, one request: 1,548 tok/s against 1,502, and every concurrency level gains - 6,950 / 18,033 / 26,539
+against 6,700 / 17,629 / 25,876 at 8 / 32 / 64. So the answer to "do the products and the stages need to be in one
+kernel" is no: the stages need to be wider. What remains in the stage is the barrier, about 1.3 us of the 3.84, and
+it is only there because one scale covers the whole vector. A scale a group would remove it, at the cost of three
+partial accumulations in the product's epilogue, and is the next thing to try.
+
+One scale a rotation group, which is where the join went. The stage above still had the three groups agree on one
+scale through device memory, and that wait cost 27 us a step (967 against 940 with the groups left alone, measured
+by letting them skip the wait). It is not needed: a warp of the product reads one tile of 512 values, three groups of
+2,048 are four tiles each, so a warp's slice lies inside one group. The product can therefore add a group's integer
+sums first and scale them with that group's own scale and sum - Sum_g (acc_g - CEN * sum_g) * scale_g instead of
+(acc - CEN * sum) * scale - and each block of the stage writes its own {sum, scale} pair with nobody to wait for.
+
+  one block for the whole vector (before all this):     1,008 us a step
+  one block a group, joining the scale:                   977 us a step
+  one block a group, each with its own scale:             960 us a step
+
+And the finer scale is better, not worse: KL against the float original over 5,120 positions of held-out text falls
+from 0.1007 to 0.0962, which is the reference implementation's own 0.0970 within half a standard error (top-1 86.0 %
+against 85.9 %, the same within noise). A group's maximum is at most the whole vector's, so its step is at most as
+coarse; the gain is small because the rotation leaves little spread between groups.
+
+Over HTTP: 1,571 tok/s at one request (1,502 before the night), 7,099 / 18,064 / 26,309 at 8 / 32 / 64, every level
+at or above where it was (the high levels were measured twice against the old build in the same session: 18,030
+against 17,754 and 26,309 against 26,167).
+
+Two things this cost a few hours of measurement to learn, written down so they are not learned twice:
+- A stage that does not join its scale is only correct where the product reads a scale a group. Where the group form
+  does not apply - more than two stream octets a block, or a slice that straddles a group - the groups must join, and
+  the two decisions have to be the same decision. They were not for a while, and the quality measurement at 32
+  columns then said KL 0.1820 against 0.1007: each group quantized with its own scale while the product applied one.
+  A plausible but wrong conclusion was within reach there: "a finer scale hurts quality". It does not.
+- Inside mm the parameter was shadowed by a local of the same name, so the product silently got one group while the
+  stage wrote three. A parameter that means something new gets a name of its own.

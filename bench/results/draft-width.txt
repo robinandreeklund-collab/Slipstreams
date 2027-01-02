@@ -1,0 +1,141 @@
+Two drafts a pass, and what the draft head needs to read
+========================================================
+
+Where the pair scheme stands. One draft a pass, from the model's own draft head, and no draft at every GR-th
+position (GR = 8, where the DeltaNet kernel folds its pending terms into the state rows): that caps the scheme at
+about 1.88 tokens a pass, and 1.88 is what it reaches. The draft head is not the limit - its drafts are held 70 to
+91 % of the time depending on the text - so the next token a pass has to come from a wider pass, not better drafts.
+
+A second draft has to be chained
+--------------------------------
+The head takes the trunk's final hidden state and the token, and gives the next token. A draft for the position
+after the drafted one therefore has to run the head on its own pick, one position on, with the trunk's hidden state
+unchanged: the big model has not seen the drafted token yet, so there is no newer state to give it. Whether that
+staleness ruins it is the question, and V2_MTP2=1 counts the answer on the states the engine visits.
+
+Over 167 passes of 300 tokens, with 98,304 rows:
+  the first draft right 71.9 %, the chained second 28.7 %, both 26.9 %
+  -> 1.99 tokens a pass against 1.72 with one draft, a sixth more
+
+So the second draft survives the stale state, if barely: a bit better than one in four. A three-wide pass would hold
+the known token and two drafts, and the pass itself costs almost nothing more - the products read the same weights
+whatever the column count, which is why eight streams reach 4.5 times one stream's tokens. What it does cost is a
+second run of the draft head.
+
+What the draft head reads, and how little it needs
+--------------------------------------------------
+The head picks among the first mtp_rows tokens of the vocabulary, frequent tokens having low ids. At 98,304 rows
+that is 88 MB of the roughly 1,010 MB a pass reads - about 12 %, and two runs would eat most of the sixth that the
+second draft wins. Sweeping it (300 tokens, the same text):
+
+   rows    first draft    chained second    both    tokens a pass
+  98,304      71.9 %          28.7 %       26.9 %       1.99
+  32,768      71.7 %          30.7 %       26.5 %       1.98
+   8,192      60.8 %          26.1 %       22.2 %       1.83
+   2,048      45.9 %          21.6 %       15.7 %       1.62
+
+32,768 rows draft exactly as well as 98,304 and read 29 MB instead of 88, so that is the new default: 59 MB less a
+pass on the pair path, with nothing given up. The knee is between 32,768 and 8,192. None of this can change what
+the engine answers - a draft is only ever a guess that the next pass confirms, and every run above printed "tokens
+equal to plain decoding".
+
+With the head at 32,768 rows a run of it is about 6 % of a pass, so a three-wide pass costs 6 % and wins 15 %. That
+is the case for building it. It needs the state kernels to take three columns, which is where the work is: the
+attention path loops over the pair's two columns, and the DeltaNet kernel's fold decides which positions can carry
+a draft at all.
+
+Three columns a pass: built, and where it stands
+-----------------------------------------------
+V2_PAIR3=1 makes the pass take a third column. The state kernels needed almost nothing for it - they already run a
+loop over the pass's columns, each with its own inputs, outputs and position, and everything else in a step already
+goes over all columns at once - so the loop bound became the column count.
+
+With drafts that are always right it is exact: 2.61 tokens a pass, tokens equal to plain decoding, and every one of
+the five state buffers bit-identical to the state plain decoding leaves (V2_STATE_HASH=1 compares them). So the
+arithmetic of three positions in one pass is right.
+
+With drafts that are rejected it is not, and the measurement says exactly where. Two findings, in order.
+
+**The pending meta had two slots where it needed more.** A step at pos reads meta slot pos % MP and writes pos + 1.
+With MP = 2, a pass of three columns writes slots pos+1, pos+2, pos+3 - and pos+3 is the slot a restart at pos+1
+reads, so a rejected second draft left the restart reading a meta it had overwritten. That is also why one
+speculative column never needed an undo: it writes only the other slot. MP is now 4, which leaves room for three
+drafts a pass and keeps the index a mask. Plain decoding is untouched by the change: the portable check's logits
+hash is unchanged to the digit.
+
+**Something a rejected third column writes is still folded in.** With every draft wrong, a two-column and a
+three-column run cover the same positions in the same order, so their state can be compared pass by pass
+(V2_STATE_HASH=2). The window, the pending keys, the pending deltas and the meta differ from the second pass on,
+which is expected - those hold the speculative writes, and they are rewritten before they matter. The state rows
+stay bit-identical for eight passes and then diverge at exactly the position where the kernel folds its pending
+terms into the rows. So the fold consumes a pending term that a rejected third column wrote, and the re-run of that
+position does not replace it. Keeping drafts two or three positions away from a fold changes nothing, so it is not
+proximity to the fold; the next instrument is a comparison of the ring slot by slot at the moment of the fold.
+
+Until that is settled the third column stays off. The two-column path is unaffected and still exact.
+
+The second fault: the convolution window has exactly four taps
+-------------------------------------------------------------
+Found by measuring, after three wrong guesses about folds and meta slots. The instruments: a hash of each state
+buffer per layer (V2_STATE_HASH=1), one line a pass (=2), and the meta and every ring slot of layer 0 a pass (=3).
+With every draft wrong, a two-column and a three-column run walk the same positions in the same order, so the two
+runs compare line by line.
+
+What they showed: the meta is identical in both, pass for pass, and its count tracks the position exactly - so the
+rule about which positions may carry a draft rests on solid ground, and the meta was not the fault. The pending keys
+are where they first differ, and not in a free slot: at position 17 the slot holding position 16's key differs,
+though position 16 ran as column 0 with identical rows and an identical meta in both runs.
+
+The cause is the convolution window, which is indexed by position: ((float *)ring)[channel * 4 + (pos & 3)]. Four
+taps, one slot each. A pass at p with three columns writes slots p, p+1 and p+2 - and (p + 2) & 3 is the same slot
+as (p - 2) & 3, which is the oldest tap the restart at p + 1 still has to read. The third column erases a tap that
+is still needed.
+
+The measurement matches the arithmetic exactly: the pass at 15 writes slots 3, 0, 1; position 16 reads slots 1, 2,
+3, 0, where slot 1 should carry position 13 and carries position 17's speculative value instead. Hence "slot 1
+differs at 16", and hence position 16's own key differs at 17. With one speculative column a pass writes only p and
+p + 1, both of which the restart rewrites - which is the whole reason one column has never needed an undo, and the
+reason two do.
+
+The fix is the same shape as the meta's: the window needs more slots than taps. CONV + W - 1 = 6 for three columns,
+so eight with a mask, read as two float4 loads where the four taps straddle them. That touches the hottest kernel in
+the engine (95 us of a step), so it is a change to make and then measure on a quiet card, not to guess at.
+
+The fix, and what the third column is actually worth
+----------------------------------------------------
+The fix does not touch the convolution kernel at all, which matters: k_gdn7 is 95 us of a step and the window read
+is three taps chosen by pos & 3 in registers. Widening the window to eight slots would have made that a dynamic
+index across two loads, in the hottest kernel in the engine, to repair something that happens only on a rejection.
+
+Instead the one tap a third column overwrites - slot (p + 2) & 3, which is position p - 2's - is kept before the
+pass, one word a channel, and put back if the first draft falls. Keeping it is part of the pass's graph; putting it
+back is a kernel over CONV channels a delta layer, launched only on a rejection. A few hundred kilobytes either way,
+against a pass that reads a gigabyte.
+
+It is exact. Tokens equal plain decoding with every draft wrong, with half of them wrong, with a tenth wrong and
+with none wrong, and with the real draft head over 300 tokens the state rows come out bit-identical to what plain
+decoding leaves. Plain decoding's own logits hash is unchanged.
+
+What it wins, on this text and with the model's own drafts: 1.74 tokens a pass against 1.69 with two columns. The
+third column is carried by the chained draft, which is right about 30 % of the time, so it adds about a twentieth of
+a token a pass while costing a second run of the draft head - about 6 % of a pass at 32,768 rows. On these numbers it
+is close to a wash, and which way it falls is a timing question on a quiet card, not an arithmetic one. The
+measurement to make there is the three-column pass against the two-column pass at one stream, and the knob to try
+first is the draft head's row count for the chained call alone, which can be far smaller than the first draft's.
+
+The chained call needs a tenth of the rows
+------------------------------------------
+The chained draft guesses two positions ahead from a trunk state the big model has not refreshed, so it is right
+about three times in ten whatever it reads. V2_MTP_ROWS2 gives it its own row count, and over the same 300 tokens:
+
+   rows for the chain    the second draft right    both drafts right
+        32,768                  29.9 %                  24.7 %
+         8,192                  29.4 %                  24.8 %
+         4,096                  29.4 %                  24.8 %
+         2,048                  28.1 %                  23.5 %
+         1,024                  22.4 %                  17.9 %
+
+4,096 is the default now: 3.6 MB a pass where the first draft's head reads 29 MB, with four hundredths of a per cent
+of the hit rate given up. The second run of the draft head is then about 3.6 % of a pass rather than 6 %, which is
+what the third column has to beat; on this text it wins about a twentieth of a token a pass. Marginal either way, and
+the timing on a quiet card decides it.

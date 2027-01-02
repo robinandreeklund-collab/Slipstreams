@@ -1,0 +1,83 @@
+#version 460
+// Gated DeltaNet for the launch's columns. LD lanes a workgroup. p: the input product's rows, PS a column: queries, keys,
+// values | z | a | b.
+// PART 0, a workgroup a head of LD channels and a column: the short convolution over a position and the three before it, then
+// the queries and keys normalized. The positions before the launch are in one half of ring [2][3][C]; the last column leaves the
+// last three in the other.
+// PART 1, a workgroup of 4 LD lanes a value head: the state's decay and update, column by column. Four neighbouring lanes own one
+// value of the state, a quarter of its LD keys each, and hold them in registers for the whole launch. (One lane with all of them needs
+// more registers than there are, and what spills made it three times slower on a Z13.)
+// PART 2, a workgroup a value head and a column: the output normalized and gated. PART 3: 1 and 2 for a launch of one column.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int KH = 16;
+layout(constant_id = 2) const int VH = 32;
+layout(constant_id = 3) const int LD = 128;
+layout(constant_id = 4) const int PART = 0;
+layout(constant_id = 5) const float EPS = 1e-6;
+layout(constant_id = 6) const int PS = 12352;
+layout(push_constant, std430) uniform Push { F p; F4 convw; F ring; F qkv; F alog; F dtb; F gnorm; F S; F o; Step st; };
+const int C = (2 * KH + VH) * LD, CH = 4;
+shared float ks[CH * LD], qs[CH * LD], red[32];
+float total(float v) {
+    v = subgroupAdd(v);
+    if (subgroupElect()) red[gl_SubgroupID] = v;
+    barrier();
+    v = 0; for (int i = 0; i < int(gl_NumSubgroups); ++i) v += red[i];
+    barrier();
+    return v;
+}
+void finish(float r, int col, int h, int d, bool mine) {
+    const float q = total(r * r);
+    if (mine) o.v[(col * VH + h) * LD + d] = gnorm.v[d] * (r * inversesqrt(q / float(LD) + EPS)) * sigm(p.v[col * PS + C + h * LD + d]);
+}
+void main() {
+    const int id = int(gl_SubgroupID) * 32 + int(gl_SubgroupInvocationID), d = PART == 1 || PART == 3 ? id >> 2 : id, n = st.c[0].n, h = int(gl_WorkGroupID.x), col = int(gl_WorkGroupID.y);
+    if (col >= n) return;
+    if (PART == 0) {
+        const int c = h * LD + d, odd = st.c[0].odd;
+        const vec4 w = convw.v[c];
+        const int r0 = odd * 3 * C + c, r1 = (1 - odd) * 3 * C + c;
+        float x0, x1, x2; const float x3 = p.v[col * PS + c];        // three, two and one position back, and this one
+        if (col > 2) x0 = p.v[(col - 3) * PS + c]; else x0 = ring.v[r0 + col * C];
+        if (col > 1) x1 = p.v[(col - 2) * PS + c]; else x1 = ring.v[r0 + (col + 1) * C];
+        if (col > 0) x2 = p.v[(col - 1) * PS + c]; else x2 = ring.v[r0 + 2 * C];
+        if (col == n - 1) { ring.v[r1] = x1; ring.v[r1 + C] = x2; ring.v[r1 + 2 * C] = x3; }
+        float v = silu(x0 * w.x + x1 * w.y + x2 * w.z + x3 * w.w);
+        const float q = total(v * v);
+        if (h < 2 * KH) v *= inversesqrt(q + 1e-6) * (h < KH ? 1.0 / sqrt(float(LD)) : 1.0);
+        qkv.v[col * C + c] = v;
+        return;
+    }
+    if (PART == 2) { finish(o.v[(col * VH + h) * LD + d], col, h, d, true); return; }
+    const int kh = h / (VH / KH), KQ = LD / 4, f0 = (id & 3) * KQ, s0 = h * LD * LD + d + f0 * LD;
+    const float al = exp(alog.v[h]), db = dtb.v[h];
+    float s[32], last = 0;
+    [[unroll]] for (int i = 0; i < KQ; ++i) s[i] = S.v[s0 + i * LD];
+    for (int c0 = 0; c0 < n; c0 += CH) {
+        const int m = min(CH, n - c0);
+        if (id < LD) for (int j = 0; j < m; ++j) { qs[j * LD + id] = qkv.v[(c0 + j) * C + kh * LD + id]; ks[j * LD + id] = qkv.v[(c0 + j) * C + (KH + kh) * LD + id]; }
+        barrier();
+        for (int j = 0; j < m; ++j) {
+            const int c = c0 + j, f = j * LD + f0;
+            const float beta = sigm(p.v[c * PS + C + VH * LD + VH + h]), decay = exp(-al * softplus(p.v[c * PS + C + VH * LD + h] + db));
+            precise vec3 t = vec3(0);                        // of this quarter: state and key, state and query, key and query
+            [[unroll]] for (int i = 0; i < KQ; ++i) { precise const float v = s[i] * decay; const float k = ks[f + i], q = qs[f + i]; s[i] = v; t = vec3(fma(v, k, t.x), fma(v, q, t.y), fma(k, q, t.z)); }
+            { precise const vec3 u = t + subgroupShuffleXor(t, 1u); t = u; }
+            { precise const vec3 u = t + subgroupShuffleXor(t, 2u); t = u; }
+            precise const float delta = (qkv.v[c * C + (2 * KH + h) * LD + d] - t.x) * beta;
+            [[unroll]] for (int i = 0; i < KQ; ++i) s[i] = fma(ks[f + i], delta, s[i]);
+            last = fma(t.z, delta, t.y);
+            if (PART == 1 && (id & 3) == 0) o.v[(c * VH + h) * LD + d] = last;
+        }
+        barrier();
+    }
+    [[unroll]] for (int i = 0; i < KQ; ++i) S.v[s0 + i * LD] = s[i];
+    if (PART == 3) {                                         // a lane a value again, so that the norm is summed as in part 2
+        if ((id & 3) == 0) ks[d] = last;
+        barrier();
+        finish(id < LD ? ks[id] : 0.0, 0, h, id, id < LD);
+    }
+}

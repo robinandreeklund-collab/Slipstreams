@@ -1,0 +1,29 @@
+KEPT CONVERSATIONS IN THE 2B AND 9B SERVER (2026-12-16), engine/serve.cu
+
+What serve_q4.cu does for Qwen4, for the two smaller models. A conversation's state is the DeltaNet state and the first n
+rows of the attention caches (the draft head's too), copied whole into a pool on the card: passes for a lone request run in
+slot 0 only, so a conversation has to be able to go on in any slot. n is a multiple of 64, where the state is rounded.
+A copy is made where a long prompt's last message begins, and after a chat reply: once nothing has come for 10 ms the reply
+is read as the next turn's history will hold it. ENGINE_KEEP: copies (8, as many as fit 2 GB, at least two if the card has
+the room; 0: off). ENGINE_AHEAD=0, ENGINE_AHEAD_MS as for Qwen4. At ENGINE_CTX=32768: 4 copies of 483 MB (2B), 2 of 1,108 MB (9B).
+
+Time to the first token over HTTP, ms, 0.5 s between the turns, V2_Q=s3p5h, ENGINE_CTX=32768, 8 slots, the card's own clocks:
+                                                     2B before    2B now      9B before       9B now
+  a question after a reply of 800-1,900 tokens       20 - 61      4.1 - 4.9   73 - 265        9.5 - 26
+  a question after a short reply                     20 - 45      4.5 - 4.7   78 - 132        10 - 15
+  next turn of a 15,000-token conversation           432 - 455    6.9 - 11    1,294 - 1,347   15 - 24
+Writing speed unchanged (2B about 1,340 tok/s on these prompts, 9B 363).
+
+The replies are the same. 72 replies a model (chats, documents, edited and repeated questions, sampled, eight at once) against
+the server before. 120 replies, eight at a time with 0 to 300 ms of random spread, against the same questions asked alone.
+
+Two faults found on the way:
+- Eight at once on 2B gave other replies in 3 cases of 24. A slot that waits for its next chunk goes through the other streams'
+  steps, held, and writes at the position the card has for it. After a copy was put back that was still the position of the
+  slot's last request, inside the restored rows. The position now goes back with the copy. Qwen4's server has not got this fault
+  (the same test, 120 of 120).
+- With the MLX 4-bit file (no V2_Q) replies on 2B follow the widths the prompt was read in, and did before: its products are
+  float sums, split in two, four or eight parts depending on the columns. In the own format the sums are integers: 48 prompts
+  read 64, 128, 256 and 1,024 columns at a time give the same replies, on 2B and 9B. So only the own format keeps conversations.
+
+The step graphs for conversations past 512 tokens are now built at start: the first such turn waited 20 ms for one.

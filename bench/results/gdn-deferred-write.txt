@@ -1,0 +1,117 @@
+Engine v2, DeltaNet with the state write deferred to every 8th step (k_gdn5, removed again; kernel below).
+Tokens: identical to the write-every-step kernel for 300 of 300 tokens (16 streams).
+us per step, write every step -> deferred:  16 streams 2260.5 -> 2266.2   32 streams 3382.0 -> 3404.4   64 streams 6209.3 -> 6282.2
+No gain: halving the kernel's memory traffic changes nothing, so the kernel is not bound by traffic. What bounds it
+is that an SM holds one 512-thread block at a time and every block waits one memory round trip for its 16 rows.
+
+// Gated DeltaNet with a deferred state write. With many streams the state is what the kernel costs: 1 MB per
+// stream and layer, read and written every step (2.4 GB per step at 64 streams, DRAM-bound). A step changes the
+// state by rank one, S <- g S + delta k^T, so between writes it is kept as
+//     S = G * S0 + sum_j c_j * delta_j k_j^T      (S0 in memory, up to GR - 1 pending terms)
+// and both products the step needs, S k and S q, come from one read of S0 plus the small pending terms:
+//     S[d] . k = G * (S0[d] . k) + sum_j c_j delta_j[d] (k_j . k).
+// Every GR-th step the row is written back with all terms folded in. Same arithmetic as k_gdn4 up to rounding.
+// Kh [LH][GR][LD] pending k, Dh [LH][LD][GR] pending delta per row, meta [2 (step parity)][LH][GR + 2] = G, n, c[GR]
+// (read from this step's parity and written to the next, since the blocks of a head run concurrently).
+constexpr int GR = 8;
+__global__ void k_gdn5(const float *proj, const float4 *convw, float4 *ring, const float *a_log, const float *dt_bias,
+                       float *S, float *Kh, float *Dh, float *meta, float *y, float *sz, const int *st) {
+    __shared__ float qk[2][LD], gb[2], gram[2][GR], kqs[1];
+    __shared__ __align__(16) float kh[GR][LD];
+    const int sb = blockIdx.x / (LH * GDB), bx = blockIdx.x % (LH * GDB);
+    proj += (size_t)sb * N_IN; ring += (size_t)sb * CONV; S += (size_t)sb * LH * LD * LD; y += (size_t)sb * H; sz += (size_t)sb * H; st += (size_t)sb * 256;
+    Kh += (size_t)sb * LH * GR * LD; Dh += (size_t)sb * LH * LD * GR; meta += (size_t)sb * 2 * LH * (GR + 2);
+    const int h = bx / GDB, qd = bx % GDB, t = threadIdx.x, w = t >> 5, lane = t & 31;
+    const int dv = qd * (LD / GDB) + w;
+    // Loads, all independent.
+    float4 *row = (float4 *)(S + ((size_t)h * LD + dv) * LD) + lane;
+    float4 rv = *row;
+    const int pos = st[0];
+    const float *mr = meta + ((size_t)(pos & 1) * LH + h) * (GR + 2);
+    float *mw = meta + ((size_t)((pos + 1) & 1) * LH + h) * (GR + 2);
+    const float Gp = mr[0]; const int n = (int)mr[1];
+    float4 khv = make_float4(0.f, 0.f, 0.f, 0.f);
+    if (w < GR) khv = *(const float4 *)(Kh + ((size_t)h * GR + w) * LD + lane * 4);
+    const float cl = lane < GR ? mr[2 + lane] : 0.0f;       // c_j, zero for the free slots
+    const float cd = lane < GR ? cl * Dh[((size_t)h * LD + dv) * GR + lane] : 0.0f;   // c_j * delta_j[d]
+    const float sp = proj[8192 + h] + dt_bias[h], al = a_log[h], bp = proj[8208 + h];
+    const int cv = (2 * LH + h) * LD + dv;
+    const float curv = proj[cv]; const float4 rgv = ring[cv], cwv = convw[cv];
+    const int cq = ((w & 1) * LH + h) * LD + lane * 4;
+    float4 pq = make_float4(0.f, 0.f, 0.f, 0.f), rg[4], cw[4];
+    if (w < 2) {
+        pq = *(const float4 *)(proj + cq);
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) { rg[j] = ring[cq + j]; cw[j] = convw[cq + j]; }
+    }
+    if (qd == 0 && t >= 3 * LD && t < 4 * LD) sz[h * LD + t - 3 * LD] = silu(proj[CONV + h * LD + t - 3 * LD]);
+    const float vd = gdn_conv(rgv, cwv, curv, pos);
+    if (lane == 0) ((float *)ring)[cv * 4 + (pos & 3)] = curv;
+    if (w < 2) {
+        const float cur[4] = {pq.x, pq.y, pq.z, pq.w};
+        float v[4];
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            v[j] = gdn_conv(rg[j], cw[j], cur[j], pos);
+            if (qd == 0) ((float *)ring)[(cq + j) * 4 + (pos & 3)] = cur[j];
+        }
+        float ss = v[0] * v[0];
+        ss = fmaf(v[1], v[1], ss); ss = fmaf(v[2], v[2], ss); ss = fmaf(v[3], v[3], ss);
+        ss = warp_sum(ss);
+        const float inv = 1.0f / sqrtf(ss / LD + 1e-6f / LD);
+        #pragma unroll
+        for (int j = 0; j < 4; ++j)
+            qk[w][lane * 4 + j] = w == 0 ? bf16r(v[j] * inv * (1.0f / LD)) : bf16r(v[j] * inv * 0.08838834764831845f);
+    }
+    if (w == 2) {
+        const float gv = expf(-expf(al) * (fmaxf(sp, 0.0f) + log1pf(expf(-fabsf(sp)))));
+        const float bv = bf16r(sigm(bp));
+        if (lane == 0) { gb[0] = gv; gb[1] = bv; }
+    }
+    __syncthreads();
+    const float g = gb[0], beta = gb[1];
+    const float *q4 = qk[0] + lane * 4, *k4 = qk[1] + lane * 4;
+    // Pending terms against this step's k and q, and k . q for the output.
+    if (w < GR) {
+        float kk = khv.x * k4[0], kq = khv.x * q4[0];
+        kk = fmaf(khv.y, k4[1], kk); kk = fmaf(khv.z, k4[2], kk); kk = fmaf(khv.w, k4[3], kk);
+        kq = fmaf(khv.y, q4[1], kq); kq = fmaf(khv.z, q4[2], kq); kq = fmaf(khv.w, q4[3], kq);
+        kk = warp_sum(kk); kq = warp_sum(kq);
+        if (lane == 0) { gram[0][w] = kk; gram[1][w] = kq; }
+        *(float4 *)(kh[w] + lane * 4) = khv;
+    } else if (w == GR) {
+        float kq = k4[0] * q4[0];
+        kq = fmaf(k4[1], q4[1], kq); kq = fmaf(k4[2], q4[2], kq); kq = fmaf(k4[3], q4[3], kq);
+        kq = warp_sum(kq);
+        if (lane == 0) kqs[0] = kq;
+    }
+    __syncthreads();
+    float a = rv.x * k4[0], b = rv.x * q4[0];
+    a = fmaf(rv.y, k4[1], a); a = fmaf(rv.z, k4[2], a); a = fmaf(rv.w, k4[3], a);
+    b = fmaf(rv.y, q4[1], b); b = fmaf(rv.z, q4[2], b); b = fmaf(rv.w, q4[3], b);
+    float ea = lane < GR ? cd * gram[0][lane] : 0.0f, eb = lane < GR ? cd * gram[1][lane] : 0.0f;
+    a = warp_sum(a); b = warp_sum(b); ea = warp_sum(ea); eb = warp_sum(eb);
+    const float av = fmaf(Gp, a, ea), bv = fmaf(Gp, b, eb);  // S[d] . k and S[d] . q before this step
+    const float delta = (bf16r(vd) - g * av) * beta;
+    const float yv = fmaf(delta, kqs[0], g * bv);
+    if (lane == 0) y[h * LD + dv] = bf16r(yv);
+    if (n + 1 < GR) {                                        // keep the step pending
+        if (lane == 0) Dh[((size_t)h * LD + dv) * GR + n] = delta;
+        if (qd == 0 && w == 1) *(float4 *)(Kh + ((size_t)h * GR + n) * LD + lane * 4) = make_float4(k4[0], k4[1], k4[2], k4[3]);
+        if (qd == 0 && w == 0 && lane < GR + 2)
+            mw[lane] = lane == 0 ? g * Gp : lane == 1 ? (float)(n + 1) : lane - 2 < n ? g * mr[lane] : lane - 2 == n ? 1.0f : 0.0f;
+    } else {                                                 // fold everything into the row and write it
+        const float gG = g * Gp;
+        rv.x *= gG; rv.y *= gG; rv.z *= gG; rv.w *= gG;
+        #pragma unroll
+        for (int j = 0; j < GR - 1; ++j) {
+            const float f = g * __shfl_sync(0xffffffffu, cd, j);
+            const float4 kj = *(const float4 *)(kh[j] + lane * 4);
+            rv.x = fmaf(f, kj.x, rv.x); rv.y = fmaf(f, kj.y, rv.y); rv.z = fmaf(f, kj.z, rv.z); rv.w = fmaf(f, kj.w, rv.w);
+        }
+        rv.x = fmaf(k4[0], delta, rv.x); rv.y = fmaf(k4[1], delta, rv.y); rv.z = fmaf(k4[2], delta, rv.z); rv.w = fmaf(k4[3], delta, rv.w);
+        *row = rv;
+        if (qd == 0 && w == 0 && lane < GR + 2) mw[lane] = lane == 0 ? 1.0f : 0.0f;
+    }
+}
+

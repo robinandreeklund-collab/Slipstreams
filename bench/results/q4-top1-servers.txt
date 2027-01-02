@@ -1,0 +1,28 @@
+Teacher-forced top-1 agreement with the float model, Qwen4-35B-A3B, 2026-12-13.
+
+The same 1,056 positions as the KL study (33 documents of the eval corpus, tokens 9-40 of each, none seen by any
+pack). For every position the first p + 1 tokens of the document are sent as the prompt, one token is asked for at
+temperature 0, and that token is compared with the argmax of the float model's logits at p. Same script, same
+positions, both servers: tools/stream_tf_top1.py (written by the weight-format session).
+
+  server                                          top-1 same as float   requests   time
+  Slipstream, own format 4 bits (t4), serve-q4           88.3 % +- 1.2     1,056      8 s
+  TensorFold 1.4.2, its own Qwen4 file (TFQ-4.05)        94.7 % +- 0.8     1,056     51 s
+  (+- is the standard error over the 33 documents.)
+
+Both numbers are the same whether the prompt is sent as token ids or as decoded text, so re-tokenizing costs
+nothing here. The Slipstream figure reproduces the engine's own measurement (88.3 % in bench/results/
+stream-eval-q4.txt), which is what makes the comparison like for like.
+
+What it says: on Qwen4 the stock build's file is the better one, by 6.4 points of top-1 agreement. Our 2B pack beat
+MLX 4-bit after calibration on 39,445 positions (86.0 % against 81.3 % there); the Qwen4 pack has had no
+calibration at all yet, which is the first thing to try.
+
+Setting up TensorFold with this file took some care: --context 2048 --parallel 16 is refused
+(Qwen4PathDoesNotFit, 38.6 GB wanted against 28.3 GB), and --spill-gib above 0 makes it refuse with a message
+about --learn. --context 1024 --parallel 1 --spill-gib 0 works; its one-token requests took 48 ms each against
+7 ms for serve-q4 (one request at a time, so this is not a throughput measurement).
+
+A server-side bug the control found: serve-q4 returned an empty string for a one-token completion whose token is
+white space, because a chat reply's trailing white space was being stripped from text completions too. Fixed; the
+control then reproduced 88.3 % exactly. Chat replies are unchanged.

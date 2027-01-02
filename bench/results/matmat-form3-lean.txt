@@ -1,0 +1,111 @@
+Third form with every group's result sent through shared memory instead of register totals (tried in order to
+fit 32 streams per warp into the register budget). Slower throughout, and the 32-stream form still fails its check.
+
+largest shared memory per block: 101376 bytes
+form   2, 1 row sets x  1 slices: max abs error vs float64 2.87e-06 (largest value 11.60; a plain fp32 loop: 2.4e-06)
+form   2, 3 row sets x  4 slices: max abs error vs float64 1.18e-06 (largest value 11.60; a plain fp32 loop: 2.4e-06)
+form   2, 2 row sets x 16 slices: max abs error vs float64 1.06e-06 (largest value 11.60; a plain fp32 loop: 2.4e-06)
+form   4, 3 row sets x  4 slices: max abs error vs float64 1.18e-06 (largest value 11.60; a plain fp32 loop: 2.4e-06)
+form   8, 2 row sets x  4 slices: max abs error vs float64 1.18e-06 (largest value 11.60; a plain fp32 loop: 2.4e-06)
+form 314, 1 row sets x  0 slices: max abs error vs float64 9.05e-07 (largest value 11.60; a plain fp32 loop: 2.4e-06)
+form 314, 3 row sets x  0 slices: max abs error vs float64 9.05e-07 (largest value 11.60; a plain fp32 loop: 2.4e-06)
+form 324, 5 row sets x  0 slices: max abs error vs float64 9.05e-07 (largest value 11.60; a plain fp32 loop: 2.4e-06)
+form 322, 2 row sets x  0 slices: max abs error vs float64 1.06e-06 (largest value 11.60; a plain fp32 loop: 2.4e-06)
+form 342, 4 row sets x  0 slices: max abs error vs float64 11.6 (largest value 11.60; a plain fp32 loop: 2.4e-06)
+form 318, 3 row sets x  0 slices: max abs error vs float64 1.18e-06 (largest value 11.60; a plain fp32 loop: 2.4e-06)
+ 8 streams in (8224 x 2048)             x8 gp4      11.7    10.5    14.2    20.7    37.1    69.8   best    10.5
+ 8 streams in (8224 x 2048)             x8 gp8      12.6    12.6    17.3    28.9    53.5   103.2   best    12.6
+ 8 streams in, attention (5120 x 2048)  x8 gp4       8.6    10.4    12.6    20.7    37.1    69.5   best     8.6
+ 8 streams in, attention (5120 x 2048)  x8 gp8       9.9    12.5    16.6    28.9    53.3   102.6   best     9.9
+ 8 streams out (2048 x 2048)            x8 gp4       9.2     9.4    12.4    20.4    36.6    67.9   best     9.2
+ 8 streams out (2048 x 2048)            x8 gp8      10.3    10.4    16.6    28.9    53.5   102.3   best    10.3
+ 8 streams gate+up (12288 x 2048)       x8 gp4      15.8    12.6    16.1    20.8    37.1    69.8   best    12.6
+ 8 streams gate+up (12288 x 2048)       x8 gp8      16.6    13.5    18.7    29.0    53.5   102.7   best    13.5
+ 8 streams down (2048 x 6144)           x8 gp4      12.6    11.1    16.6    27.0    49.5    94.5   best    11.1
+ 8 streams down (2048 x 6144)           x8 gp8      12.6    12.6    18.7    33.0    59.7   115.2   best    12.6
+ 8 streams head (248320 x 2048)         x8 gp4     243.6   227.9   224.0   234.1   290.2   293.7   best   224.0
+ 8 streams head (248320 x 2048)         x8 gp8     295.2   281.2   275.6   287.7   333.8   340.8   best   275.6
+16 streams in (8224 x 2048)             form 1      14.6    14.7    16.8    16.7    29.6    55.6   best    14.6
+16 streams in (8224 x 2048)             x8 gp4      18.8    15.5    15.8    20.9    37.2    69.9   best    15.5
+16 streams in (8224 x 2048)             x8 gp8      19.2    18.8    18.7    29.7    53.5   102.8   best    18.7
+16 streams in (8224 x 2048)             x16 gp4     22.8    18.7    15.8    20.9    37.1    69.8   best    15.8
+16 streams in (8224 x 2048)             x16 gp2     25.0    20.7    16.3    20.7    35.1    65.9   best    16.3
+16 streams in, attention (5120 x 2048)  form 1      13.4    12.9    16.8    11.5    29.0    55.6   best    11.5
+16 streams in, attention (5120 x 2048)  x8 gp4      12.6    10.6    14.0    20.7    37.1    70.1   best    10.6
+16 streams in, attention (5120 x 2048)  x8 gp8      14.5    12.5    18.1    28.9    53.6   102.7   best    12.5
+16 streams in, attention (5120 x 2048)  x16 gp4     15.7    12.6    14.1    21.7    37.1    69.9   best    12.6
+16 streams in, attention (5120 x 2048)  x16 gp2     18.6    14.5    12.9    20.6    35.1    65.8   best    12.9
+16 streams out (2048 x 2048)            form 1      12.9    10.5    19.6     9.8    28.9    55.5   best     9.8
+16 streams out (2048 x 2048)            x8 gp4       9.3    10.2    12.5    20.6    37.0    69.8   best     9.3
+16 streams out (2048 x 2048)            x8 gp8      10.2    10.8    16.6    28.9    53.5   102.6   best    10.2
+16 streams out (2048 x 2048)            x16 gp4     11.0     9.1    12.5    20.7    37.1    68.4   best     9.1
+16 streams out (2048 x 2048)            x16 gp2     10.8    10.5    12.5    19.2    35.0    65.6   best    10.5
+16 streams gate+up (12288 x 2048)       form 1      24.6    24.8    23.2    23.1    28.9    55.6   best    23.1
+16 streams gate+up (12288 x 2048)       x8 gp4      26.6    20.1    17.7    24.8    37.1    69.8   best    17.7
+16 streams gate+up (12288 x 2048)       x8 gp8      24.9    21.2    20.7    31.0    53.5   102.7   best    20.7
+16 streams gate+up (12288 x 2048)       x16 gp4     28.9    24.8    25.4    22.8    37.1    69.9   best    22.8
+16 streams gate+up (12288 x 2048)       x16 gp2     35.0    26.9    25.0    21.9    35.4    65.8   best    21.9
+16 streams down (2048 x 6144)           form 1      32.6    22.8    42.6    17.1    80.1   157.9   best    17.1
+16 streams down (2048 x 6144)           x8 gp4      17.7    13.4    16.6    26.9    49.6    96.1   best    13.4
+16 streams down (2048 x 6144)           x8 gp8      18.7    14.5    18.7    33.0    59.7   115.3   best    14.5
+16 streams head (248320 x 2048)         form 1     319.1   318.1   302.4   348.0   295.9   350.7   best   295.9
+16 streams head (248320 x 2048)         x8 gp4     510.2   387.9   359.6   362.0   376.8   381.3   best   359.6
+16 streams head (248320 x 2048)         x8 gp8     514.1   484.9   477.7   479.7   496.7   501.6   best   477.7
+16 streams head (248320 x 2048)         x16 gp4    514.8   431.9   403.2   409.7   431.6   435.0   best   403.2
+16 streams head (248320 x 2048)         x16 gp2    575.5   415.2   379.1   382.1   410.1   411.9   best   379.1
+32 streams in (8224 x 2048)             form 1      24.6    22.9    22.8    26.9    28.9    55.6   best    22.8
+32 streams in (8224 x 2048)             x8 gp4      33.8    27.1    26.9    24.9    37.1    69.9   best    24.9
+32 streams in (8224 x 2048)             x8 gp8      33.0    29.0    31.0    31.2    53.7   103.0   best    29.0
+32 streams in (8224 x 2048)             x16 gp4     34.9    28.9    25.1    22.8    37.1    69.9   best    22.8
+32 streams in (8224 x 2048)             x16 gp2     35.3    29.0    24.9    22.7    35.1    65.9   best    22.7
+32 streams in, attention (5120 x 2048)  form 1      14.4    15.9    16.7    16.4    28.9    55.5   best    14.4
+32 streams in, attention (5120 x 2048)  x8 gp4      23.4    19.5    16.5    20.8    37.1    69.8   best    16.5
+32 streams in, attention (5120 x 2048)  x8 gp8      22.8    21.1    19.0    29.0    53.5   102.9   best    19.0
+32 streams in, attention (5120 x 2048)  x16 gp4     22.9    18.7    15.0    20.8    37.1    70.0   best    15.0
+32 streams in, attention (5120 x 2048)  x16 gp2     24.9    18.7    16.6    20.7    35.1    65.8   best    16.6
+32 streams out (2048 x 2048)            form 1      13.0    10.5    16.6    10.0    29.0    55.5   best    10.0
+32 streams out (2048 x 2048)            x8 gp4      12.6    10.4    12.6    20.7    37.1    69.8   best    10.4
+32 streams out (2048 x 2048)            x8 gp8      12.6    11.9    16.7    28.9    53.5   102.7   best    11.9
+32 streams out (2048 x 2048)            x16 gp4     13.0    10.7    12.6    20.7    37.1    69.7   best    10.7
+32 streams out (2048 x 2048)            x16 gp2     14.5    10.7    12.6    19.6    35.1    65.8   best    10.7
+32 streams gate+up (12288 x 2048)       form 1      34.8    35.1    33.1    34.6    42.0    55.6   best    33.1
+32 streams gate+up (12288 x 2048)       x8 gp4      47.9    37.2    32.2    30.9    43.3    69.8   best    30.9
+32 streams gate+up (12288 x 2048)       x8 gp8      46.8    39.1    35.1    35.0    57.9   103.2   best    35.0
+32 streams gate+up (12288 x 2048)       x16 gp4     47.3    37.2    35.2    39.2    37.7    69.9   best    35.2
+32 streams gate+up (12288 x 2048)       x16 gp2     50.5    37.4    35.1    39.2    36.6    65.8   best    35.1
+32 streams down (2048 x 6144)           form 1      33.0    22.8    42.6    18.7    80.1   158.1   best    18.7
+32 streams down (2048 x 6144)           x8 gp4      29.2    22.8    18.6    27.3    49.8    95.3   best    18.6
+32 streams down (2048 x 6144)           x8 gp8      32.7    24.8    20.7    33.0    59.9   116.6   best    20.7
+32 streams head (248320 x 2048)         form 1     594.7   595.5   553.8   650.4   547.7   549.3   best   547.7
+32 streams head (248320 x 2048)         x8 gp4     955.4   739.7   648.1   627.1   620.4   617.7   best   617.7
+32 streams head (248320 x 2048)         x8 gp8     988.2   915.1   878.6   883.4   887.5   891.2   best   878.6
+32 streams head (248320 x 2048)         x16 gp4    992.6   821.9   730.5   700.8   710.4   707.9   best   700.8
+32 streams head (248320 x 2048)         x16 gp2   1007.1   799.4   705.2   671.9   680.5   676.7   best   671.9
+64 streams in (8224 x 2048)             form 1      43.4    43.5    39.5    45.3    41.4    55.6   best    39.5
+64 streams in (8224 x 2048)             x8 gp4      63.0    47.2    41.6    45.3    45.0    71.0   best    41.6
+64 streams in (8224 x 2048)             x8 gp8      59.7    49.6    48.2    55.6    57.6   104.7   best    48.2
+64 streams in (8224 x 2048)             x16 gp4     61.4    47.4    44.3    41.2    39.1    69.9   best    39.1
+64 streams in (8224 x 2048)             x16 gp2     62.4    46.4    43.2    39.2    37.1    66.2   best    37.1
+64 streams in, attention (5120 x 2048)  form 1      24.8    26.8    22.8    27.2    28.9    55.6   best    22.8
+64 streams in, attention (5120 x 2048)  x8 gp4      41.3    32.3    31.1    25.1    37.2    69.9   best    25.1
+64 streams in, attention (5120 x 2048)  x8 gp8      41.3    33.1    35.0    32.6    53.6   102.7   best    32.6
+64 streams in, attention (5120 x 2048)  x16 gp4     41.1    31.0    26.6    22.8    37.1    69.9   best    22.8
+64 streams in, attention (5120 x 2048)  x16 gp2     42.4    31.0    26.2    22.8    35.5    65.8   best    22.8
+64 streams out (2048 x 2048)            form 1      13.6    12.6    16.7    14.6    28.9    55.6   best    12.6
+64 streams out (2048 x 2048)            x8 gp4      18.8    16.8    15.8    20.8    37.1    69.8   best    15.8
+64 streams out (2048 x 2048)            x8 gp8      20.7    20.8    18.6    28.9    53.5   102.7   best    18.6
+64 streams out (2048 x 2048)            x16 gp4     20.8    16.7    15.6    20.8    37.1    69.8   best    15.6
+64 streams out (2048 x 2048)            x16 gp2     20.7    16.7    15.8    20.7    35.1    65.8   best    15.8
+64 streams gate+up (12288 x 2048)       form 1      55.6    58.8    52.9    63.5    63.5    78.2   best    52.9
+64 streams gate+up (12288 x 2048)       x8 gp4      91.3    66.4    58.3    53.5    53.7    82.2   best    53.5
+64 streams gate+up (12288 x 2048)       x8 gp8      87.9    68.1    64.0    61.9    63.1   109.1   best    61.9
+64 streams gate+up (12288 x 2048)       x16 gp4     88.9    65.8    57.8    57.7    69.9    70.9   best    57.7
+64 streams gate+up (12288 x 2048)       x16 gp2     90.2    63.8    55.5    57.3    68.4    67.1   best    55.5
+64 streams down (2048 x 6144)           form 1      33.1    32.4    43.1    35.1    80.3   158.5   best    32.4
+64 streams down (2048 x 6144)           x8 gp4      49.6    41.2    33.1    28.9    50.9    96.4   best    28.9
+64 streams down (2048 x 6144)           x8 gp8      55.6    45.3    37.2    35.0    61.4   116.9   best    35.0
+64 streams head (248320 x 2048)         form 1    1137.4  1133.7  1068.5  1299.8  1058.7  1057.0   best  1057.0
+64 streams head (248320 x 2048)         x8 gp4    1887.2  1431.5  1251.0  1194.9  1182.3  1167.3   best  1167.3
+64 streams head (248320 x 2048)         x8 gp8    1968.4  1760.0  1681.9  1661.3  1685.1  1689.7   best  1661.3
+64 streams head (248320 x 2048)         x16 gp4   1965.2  1577.6  1383.5  1320.9  1291.8  1321.9   best  1291.8
+64 streams head (248320 x 2048)         x16 gp2   1938.6  1511.5  1339.5  1276.3  1244.4  1272.4   best  1244.4

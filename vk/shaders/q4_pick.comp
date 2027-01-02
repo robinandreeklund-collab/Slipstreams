@@ -1,0 +1,30 @@
+#version 460
+// The token with the largest logit, the first of equals. PART 0: a subgroup a slice of 1,024; PART 1, one workgroup: the best of those.
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int V = 248320;
+layout(constant_id = 2) const int PART = 0;
+layout(push_constant, std430) uniform Push { F l; F2 best; U pick; };
+shared float bv[32];
+shared int bi[32];
+void main() {
+    const int lane = int(gl_SubgroupInvocationID), sg = int(gl_SubgroupID), N = (V + 1023) / 1024;
+    float m = -1e38; int at = V;
+    if (PART == 0) {
+        const int b = (int(gl_WorkGroupID.x) * int(gl_NumSubgroups) + sg) * 1024;
+        if (b >= V) return;
+        for (int i = b + lane; i < min(b + 1024, V); i += 32) { const float v = l.v[i]; if (v > m) { m = v; at = i; } }
+        const float mm = subgroupMax(m); const int a = subgroupMin(m == mm ? at : V);
+        if (lane == 0) best.v[b / 1024] = vec2(mm, intBitsToFloat(a));
+        return;
+    }
+    for (int i = sg * 32 + lane; i < N; i += int(gl_WorkGroupSize.x)) { const vec2 v = best.v[i]; if (v.x > m) { m = v.x; at = floatBitsToInt(v.y); } }
+    const float mm = subgroupMax(m); const int a = subgroupMin(m == mm ? at : V);
+    if (lane == 0) { bv[sg] = mm; bi[sg] = a; }
+    barrier();
+    if (sg != 0 || lane != 0) return;
+    m = bv[0]; at = bi[0];
+    for (int i = 1; i < int(gl_NumSubgroups); ++i) if (bv[i] > m || (bv[i] == m && bi[i] < at)) { m = bv[i]; at = bi[i]; }
+    pick.v[0] = uint(at);
+}

@@ -1,0 +1,38 @@
+vk-probe.exe (release z13-probe-1) on the same ROG Flow Z13 as z13-probe-silent.txt, 2026-12-17.
+Windows power scheme "Turbo", on the charger. One run. All twelve answer checks are right.
+
+BANDWIDTH, plain reads (GB/s; device memory)
+   32 lanes a group:  1 MB 510  8 MB 911  24 MB 922  128 MB 218  1536 MB 222
+   64 lanes a group:  1 MB 505  8 MB 906  24 MB 940  128 MB 227  1536 MB 228
+  128 lanes a group:  1 MB 511  8 MB 899  24 MB 936  128 MB 223  1536 MB 224
+
+PRODUCT, weights read once from memory (GB/s of weights; the tiles are decoded and multiplied)
+  t4  ,  512 columns wide:  1 subgroup 229
+  t4  , 2048 columns wide:  1 subgroup 230  2 subgroups 231  4 subgroups 238
+  t4  , 4096 columns wide:  1 subgroup 229  2 subgroups 229  4 subgroups 232
+  t3p5,  512 columns wide:  1 subgroup 229
+  t3p5, 2048 columns wide:  1 subgroup 229  2 subgroups 232  4 subgroups 238
+  t3p5, 4096 columns wide:  1 subgroup 213  2 subgroups 222  4 subgroups 228
+
+PRODUCT by vectors at once, 2048 wide, one subgroup (GB/s of weights)
+  t4  :  1 230  2 228  4 226  8 217  16 138
+  t3p5:  1 225  2 225  4 220  8 206  16 136
+
+PRODUCT from the cache, 8 MB over and over: what the arithmetic alone allows (GB/s of weights)
+  t4  :  1 495  4 322  8 225  16 133
+  t3p5:  1 500  4 366  8 199  16 126
+
+A DISPATCH (us each, 512 in a chain)
+     1 groups, each waits for the one before: 0.51
+     1 groups, none waits: 0.10
+    64 groups, each waits for the one before: 0.55
+    64 groups, none waits: 0.10
+  1024 groups, each waits for the one before: 1.00
+  1024 groups, none waits: 0.44
+  a submit and the wait for it, seen from the processor: 47
+
+OVER TIME: t4, 2048 wide, one vector, from memory (GB/s, mean of each 5 s)
+  229 230 234 234 234 235 235 235 234 232 234 234
+
+Against Silent: memory is the same, the arithmetic is 21 to 34 % faster from the cache, and the rate holds for the whole
+minute (Silent fell from 233 to 222). Eight vectors at once now cost 6 % instead of 31, which is what drafting and prompts need.

@@ -1,0 +1,4 @@
+Engine v2 on 9B, us per step (60 tokens, best of 2):
+ 8 streams: full 4996,5 | without: input stages 5144,2, layer products 1585,2, DeltaNet 4433,8, attention 4947,6, head 4638,1 | gdn rows 2: 5006,3, no defer: 5023,5, k_gdn4: 5164
+16 streams: full 5846,8 | without: input stages 5615,1, layer products 2060,9, DeltaNet 4902,9, attention 5763,8, head 5448,5 | gdn rows 2: 5896,3, no defer: 5920,7, k_gdn4: 6253,6
+64 streams: full 12732,3 | without: input stages 12402,4, layer products 5208,6, DeltaNet 9618,7, attention 12486,6, head 11855,6 | gdn rows 2: 13207,5, no defer: 13647,8, k_gdn4: 14283,3

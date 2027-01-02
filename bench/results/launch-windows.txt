@@ -1,0 +1,25 @@
+launch + synk per karna:               10.16 us
+300 launches, vardkostnad per st:       6.20 us
+300 launches + 1 synk, per karna:       6.24 us   (steg: 1872.1 us)
+graph med   1 karnor: replay+synk       7.10 us   (7.10 us per karna, vardanrop 3.30 us)
+graph med  24 karnor: replay+synk      25.60 us   (1.07 us per karna, vardanrop 6.40 us)
+graph med 300 karnor: replay+synk     237.60 us   (0.79 us per karna, vardanrop 68.00 us)
+16 koade steg (24 karnor), per steg:   19.72 us
+lasning   680 block x  256 tradar:      564.6 GB/s
+lasning  2720 block x  256 tradar:      555.2 GB/s
+lasning 10880 block x  256 tradar:      545.7 GB/s
+lasning   680 block x 1024 tradar:      544.2 GB/s
+lasning  2720 block x 1024 tradar:      560.3 GB/s
+lasning 10880 block x 1024 tradar:      605.3 GB/s
+sammanhangande   170 block x  128:      984.2 GB/s
+sammanhangande   340 block x  128:     1554.1 GB/s
+sammanhangande   680 block x  128:     1671.5 GB/s
+sammanhangande  2720 block x  128:     1638.3 GB/s
+sammanhangande   170 block x  256:     1549.4 GB/s
+sammanhangande   340 block x  256:     1662.4 GB/s
+sammanhangande   680 block x  256:     1684.3 GB/s
+sammanhangande  2720 block x  256:     1644.0 GB/s
+sammanhangande   170 block x  512:     1652.9 GB/s
+sammanhangande   340 block x  512:     1672.7 GB/s
+sammanhangande   680 block x  512:     1685.6 GB/s
+sammanhangande  2720 block x  512:     1658.4 GB/s

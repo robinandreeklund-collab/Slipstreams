@@ -1,0 +1,29 @@
+What to re-run on the second card, and what not to
+==================================================
+For the session on the RTX 5060 Ti, after pulling main. Most of its work stands - the bandwidth result, the
+conveyor measurement and the per-batch layouts all hold and need no repeat. Four things changed under it since
+65a6a03, in the order worth doing:
+
+1. The HTTP regression should be gone
+   The draft head's row count is 98,304 again (it was 32,768, set here on a sweep over one text). One run at one
+   stream over HTTP confirms it. Worth putting 65,536 beside it in the same run: the summed tok/s over four texts
+   had it at 2,114 against 98,304's 2,121, which is a tie, and it reads 29 MB less a pass. If it holds the tie on a
+   second look it should become the default.
+
+2. The third column, with a knob that did not exist then
+   V2_MTP_ROWS2 gives the chained draft call its own row count, default 4,096. The chained draft is right 29.4 % of
+   the time at 4,096 against 29.9 % at 32,768, so it now reads 3.6 MB a pass where it read 29. The 260 us measured
+   for it was with the old reading. Re-run V2_PAIR3 against two columns at one stream, and the prompt that already
+   gave +8.5 % first.
+
+3. The correctness check, once
+   Cheap, and the only thing that proves none of today's changes moved a bit: the logits hash must still be
+   FBA0FC301283F65516A712893784F23C2EB357487EAA5DFDB0C84CC5034BBA5D.
+
+4. Optional, and last: the one-stream layout sweep again
+   mm_bar no longer refuses shapes above 170 blocks - that was this card's multiprocessor count written as a
+   constant, and the engine now asks the card, which on that one is 36. Shapes the sweep could not reach before may
+   be legal now. This is the most expensive of the four, so it goes last.
+
+Nothing else needs repeating. ENGINE_PROFILE now also prints the decode graph's node count - 297 kernels a step,
+12.4 a layer - but that is the same number on every card, so there is nothing to measure there.

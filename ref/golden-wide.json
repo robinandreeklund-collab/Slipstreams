@@ -1,0 +1,482 @@
+[
+ {
+  "prompt": "The capital of France is",
+  "text": " Paris.\n\nThe capital of the United States is Washington, D.C.\n\nThe capital of the United Kingdom is London.\n\nThe capital of Canada is Ottawa.\n\nThe capital of Australia is Canberra.\n\nThe capital of New Zealand is Wellington.\n\nThe capital of Japan is Tokyo.\n\nThe capital of South Korea is Seoul.\n\nThe capital of China is Beijing.\n\nThe capital of India is New Delhi.\n\nThe capital of Russia is Moscow.\n\nThe capital of Germany is Berlin.\n\nThe capital of Italy is Rome.\n\nThe capital of Spain is Madrid.\n\nThe capital of Portugal is Lisbon.\n\nThe capital of",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 5,
+   "completion_tokens": 128,
+   "total_tokens": 133,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "def fibonacci(n):\n    \"\"\"Return the n-th Fibonacci number.\"\"\"\n",
+  "text": "    if n <= 0:\n        return 0\n    elif n == 1:\n        return 1\n    else:\n        return fibonacci(n - 1) + fibonacci(n - 2)\n\n# Test the function\nprint(fibonacci(10))  # Output: 55\nprint(fibonacci(1))  # Output: 1\nprint(fibonacci(0))  # Output: 0\nprint(fibonacci(100))  # Output: 3542248481742174248",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 15,
+   "completion_tokens": 128,
+   "total_tokens": 143,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "Once upon a time, in a small village by the sea, there lived",
+  "text": " a curious little boy named Tom. Tom loved to explore the world around him, especially the things that happened in the ocean.\n\nOne day, Tom went to the beach and saw a big, strange-looking rock. It was like a big, round ball with a smooth surface. He wondered what it was and why it was so special.\n\nThen, he saw a little fish swimming near the rock. The fish was like a little boat with a long tail. It was moving very fast and was very cute.\n\nTom was very interested in the rock and the fish. He wanted to know more about them.\n\nSo, he went",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 15,
+   "completion_tokens": 128,
+   "total_tokens": 143,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "The three laws of thermodynamics state that",
+  "text": ":\n\nA. Energy cannot be created or destroyed\nB. Energy can be created or destroyed\nC. Energy can be created but not destroyed\nD. Energy can be destroyed but not created\n\n<think>\nThe user is asking for the correct statement regarding the laws of thermodynamics, specifically the first law.\n\n1.  **Analyze the options:**\n    *   A. Energy cannot be created or destroyed\n    *   B. Energy can be created or destroyed\n    *   C. Energy can be created but not destroyed\n    *   D. Energy can be destroyed but not created\n\n2.  **Rec",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 8,
+   "completion_tokens": 128,
+   "total_tokens": 136,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "import numpy as np\n\ndef softmax(x):\n",
+  "text": "    \"\"\"\n    计算Softmax函数\n    \"\"\"\n    x = np.atleast_2d(x)\n    x = x - np.max(x, axis=0)\n    return np.exp(x) / np.sum(np.exp(x), axis=0)\n\ndef sigmoid(x):\n    \"\"\"\n    计算Sigmoid函数\n    \"\"\"\n    return 1 / (1 + np.exp(-x))\n\ndef relu(x):\n    \"\"\"\n    计算ReLU函数\n    \"\"\"\n    return np.maximum(0, x)\n\ndef tanh(x):\n    \"\"\"\n    计算",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 10,
+   "completion_tokens": 128,
+   "total_tokens": 138,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "Stockholm är huvudstad i Sverige och ligger",
+  "text": " i norra delen av landet. Stockholm ligger i Skåne. Stockholm ligger 100 km från Stockholm. Stockholm ligger 100 km från Stockholm. Stockholm ligger 100 km från Stockholm. Stockholm ligger 100 km från Stockholm. Stockholm ligger 100 km från Stockholm. Stockholm ligger 100 km från Stockholm. Stockholm ligger 100 km från Stockholm. Stockholm ligger 100 km från Stockholm. Stockholm ligger 100 km från Stockholm. Stockholm ligger 100 km från Stockholm. Stockholm ligger",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 11,
+   "completion_tokens": 128,
+   "total_tokens": 139,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "The history of the Roman Empire begins with",
+  "text": " the founding of Rome, which is located in the region of Latium, in the valley of the Tiber River. The city was founded by Romulus, a legendary Roman king, and is situated in the heart of the city of Rome. The Roman Empire was a major world power, and its history is well-documented. The Roman Empire was a major world power, and its history is well-documented.\n\nThe Roman Empire was a major world power, and its history is well-documented. The Roman Empire was a major world power, and its history is well-documented.\n\nThe Roman Empire was a major world power,",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 8,
+   "completion_tokens": 128,
+   "total_tokens": 136,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "In machine learning, a transformer is a neural network architecture that",
+  "text": " processes data by using self-attention mechanisms to weigh the importance of different parts of the input. In the context of the Transformer model, what is the primary purpose of the attention mechanism?\n\nA. To reduce the computational complexity of the model.\nB. To allow the model to attend to different parts of the input simultaneously.\nC. To increase the model's memory capacity.\nD. To optimize the model's training speed.\n\n<think>\nThe user is asking about the primary purpose of the attention mechanism in the Transformer model.\n\n1.  **Analyze the question:**\n    *   **Topic:** Machine Learning,",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 12,
+   "completion_tokens": 128,
+   "total_tokens": 140,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "Dear Mr. Johnson,\n\nThank you for your letter of",
+  "text": " 10/10/2025.\n\nI am writing to inform you that the following documents have been received by the company.\n\nPlease find attached:\n\n1.\t\t10/10/2025\n\n2.\t10/10/2025\n\n3.\t10/10/2015\n\n4.\t10/10/2025\n\n5.\t10/10/2025\n\n6.\t10/10/2025\n\n7.\t10/1",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 12,
+   "completion_tokens": 128,
+   "total_tokens": 140,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "Q: What is the speed of light in a vacuum?\nA:",
+  "text": " The speed of light in a vacuum is 300,000,000 meters per second.\nA: What is the speed of light in a vacuum?\nA: The speed of light in a vacuum is 300,000,000 meters per second.\nA: What is the speed of light in a vacuum?\nA: The speed of light in a vacuum is 300,000,000 meters per second.\nA: What is the speed of light in a vacuum?\nA: The speed of the speed of light in",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 15,
+   "completion_tokens": 128,
+   "total_tokens": 143,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "The recipe calls for two cups of flour, one egg, and",
+  "text": " one cup of sugar. How many cups of sugar are needed to make 100 cookies?\n\nTo find out how many cups of sugar are needed for 100 cookies, we can use the ratio of sugar to cookies. The original recipe uses 1 cup of sugar for 1 cookie. Therefore, for 100 cookies, you would need 100 cups of sugar.\n\nWhat is the ratio of flour to cookies?\n\nThe original recipe calls for 2 cups of flour for 1 cookie. Therefore, the ratio of flour to cookies is 2:1.\n\nWhat is the ratio of",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 13,
+   "completion_tokens": 128,
+   "total_tokens": 141,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "Breaking news: scientists announced today that",
+  "text": " they have discovered a new species of giant squid.\n\n<think>\n\n</think>\n\n**Breaking News: Scientists Announce Discovery of a New Giant Squid Species**\n\nScientists today have announced the discovery of a previously unknown species of giant squid (*Architeuthis* sp. nov.). This significant finding marks a major milestone in marine biology and opens up new avenues for understanding deep-sea ecosystems.\n\n### Key Details of the Discovery\n\n*   **Location**: The researchers identified the new species in the **Pacific Ocean**, specifically within the deep-water trench of the **Challenger Deep** region.\n*   **Physical Characteristics**: The newly",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 7,
+   "completion_tokens": 128,
+   "total_tokens": 135,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "# Installation\n\nTo install the package, run",
+  "text": " the following command:\n\n```bash\npip install --upgrade pip setuptools wheel\n```\n\nThen install the package:\n\n```bash\npip install --upgrade pip setuptools wheel\n```\n\n## Installation\n\nTo install the package, run the following command:\n\n```bash\npip install --upgrade pip setuptools wheel\n```\n\nThen install the package:\n\n```bash\npip install --upgrade pip setuptools wheel\n```\n\n## Installation\n\nTo install the package, run the following command:\n\n```bash\npip install --upgrade pip setuptools wheel\n```\n\nThen install the package:\n\n```bash\npip install --upgrade pip setuptools wheel\n```",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 9,
+   "completion_tokens": 128,
+   "total_tokens": 137,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "class LinkedList:\n    def __init__(self):\n",
+  "text": "        self.head = None\n\n    def insert(self, data):\n        new_node = Node(data)\n        if self.head is None:\n            self.head = new_node\n        else:\n            current = self.head\n            while current.next:\n                current = current.next\n            current.next = new_node\n\n    def delete(self, data):\n        if self.head is None:\n            return\n        if self.head.data == data:\n            self.head = self.head.next\n            return\n        current = self.head\n        while current.next:\n            if current.next.data == data:\n                current",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 12,
+   "completion_tokens": 128,
+   "total_tokens": 140,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "function fetchData(url) {\n  return fetch(url)\n",
+  "text": "    .then(response => {\n      return response.json();\n    })\n    .then(data => {\n      return data;\n    })\n    .catch(error => {\n      console.log('Error fetching data:', error);\n      return null;\n    });\n}\n\nfunction updateData(data) {\n  return data;\n}\n\nfunction updateDataWithLoading(data) {\n  return {\n    data: data,\n    isLoading: true\n  };\n}\n\nfunction updateDataWithLoadingAndError(data, error) {\n  return {\n    data: data,\n    isLoading:",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 12,
+   "completion_tokens": 128,
+   "total_tokens": 140,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "SELECT name, email FROM users WHERE",
+  "text": " email = 'test@test.com' AND name = 'test' GROUP BY name, email;\n\nSELECT name, email FROM users WHERE email = 'test@test.com' AND name = 'test' GROUP BY name, email;\n\nSELECT name, email FROM users WHERE email = 'test@test.com' AND name = 'test' GROUP BY name, email;\n\nSELECT name, email FROM users WHERE email = 'test@test.com' AND name = 'test' GROUP BY name, email;\n\nSELECT name, email FROM users WHERE email = 'test@test.com' AND name = 'test' GROUP BY name, email;\n\n",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 7,
+   "completion_tokens": 128,
+   "total_tokens": 135,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "#include <stdio.h>\n\nint main(void) {\n",
+  "text": "    int n, i, j;\n    printf(\"Enter the number of elements: \");\n    scanf(\"%d\", &n);\n    printf(\"Enter the elements: \");\n    for (i = 0; i < n; i++) {\n        printf(\"%d \", i);\n    }\n    return 0;\n}",
+  "finish": "stop",
+  "usage": {
+   "prompt_tokens": 12,
+   "completion_tokens": 73,
+   "total_tokens": 85,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "fn main() {\n    let numbers = vec![1, 2, 3];\n",
+  "text": "    let mut result = Vec::new();\n\n    for number in numbers {\n        result.push(number);\n    }\n\n    println!(\"{:?}\", result);\n}",
+  "finish": "stop",
+  "usage": {
+   "prompt_tokens": 20,
+   "completion_tokens": 36,
+   "total_tokens": 56,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "<!DOCTYPE html>\n<html>\n<head>\n<title>",
+  "text": "\n    <h1>\n        <span class=\"title\">\n            <span class=\"title\">\n                <span class=\"title\">\n                    <span class=\"title\">\n                        <span class=\"title\">\n                            <span class=\"title\">\n                                <span class=\"title\">\n                                    <span class=\"title\">\n                                        <span class=\"title\">\n                                            <span class=\"title\">\n                                                <span class=\"title\">\n                                                    <span class=\"title\">\n                                                        <span class=\"title\">\n                                                            <span class=\"title\">\n                                                                <span class=\"title\">\n                                                                   ",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 13,
+   "completion_tokens": 128,
+   "total_tokens": 141,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "{\"name\": \"Alice\", \"age\": 30, \"address\": {",
+  "text": " \"city\": \"New York\", \"country\": \"USA\", \"street\": \"123 Main St.\" }, \"phone\": \"1234567890\", \"email\": \"alice@example.com\", \"bio\": \"I am a professional writer and editor. I love reading and writing. I also love to travel and explore new places. I have been working in the field of writing for 10 years. I have published several books and articles. I have also been a member of the writing community for 10 years. I have been a member of the writing community for 10 years",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 17,
+   "completion_tokens": 128,
+   "total_tokens": 145,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "1. Preheat the oven to 200 degrees.\n2.",
+  "text": " Preheat the oven to 200 degrees.\n3. Preheat the oven to 200 degrees.\n4. Preheat the oven to 200 degrees.\n5. Preheat the oven to 200 degrees.\n6. Preheat the oven to 200 degrees.\n7. Preheat the oven to 200 degrees.\n8. Preheat the oven to 200 degrees.\n9. Preheat the oven to 200 degrees.\n10. Preheat the oven to 200 degrees.\n11.",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 16,
+   "completion_tokens": 128,
+   "total_tokens": 144,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "Der schnelle braune Fuchs springt über",
+  "text": " den Wald und landet auf einem Baum.\nDer schnelle braune Fuchs springt über den Wald und landet auf einem Baum.\nDer schnelle braune Fuchs springt über den Wald und landet auf einem Baum.\nDer schnelle braune Fuchs springt über den Wald und landet auf einem Baum.\nDer schnelle braze Fuchs springt über den Wald und landet auf einem Baum.\nDer schnelle braune Fuchs springt über den Wald und landet auf einem Baum.\nDer schnelle braune Fuchs springt über den Wald und landet auf einem Baum.\nDer schnelle braune Fuchs springt über den Wald",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 9,
+   "completion_tokens": 128,
+   "total_tokens": 137,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "La capitale de la France est Paris, une ville",
+  "text": " qui a été fondée par les Romains.\nTrue\nFalse\n\n<think>\nThinking Process:\n\n1.  **Analyze the Request:**\n    *   Statement: \"La capitale de la France est Paris, une ville qui a été fondée par les Romains.\" (The capital of France is Paris, a city that was founded by the Romans.)\n    *   Task: Determine if the statement is True or False.\n\n2.  **Verify the Facts:**\n    *   Fact 1: Is Paris the capital of France? Yes.\n    *   Fact 2: Was Paris founded by the",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 10,
+   "completion_tokens": 128,
+   "total_tokens": 138,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "Jag heter Anna och jag bor i en liten stad som",
+  "text": " heter Kungsholm. Jag har en vän som heter Fred. Fred bor i en stor stad som heter Stockholm.\nJag har en vän som heter Fred. Fred bor i en stor stad som heter Stockholm.\nJag heter Anna. Jag bor i Kungsholm.\nJag har en vän som heter Fred. Fred bor i Stockholm.\nJag heter Anna. Jag bor i Kungsholm.\nJag har en vän som heter Fred. Fred bor i Stockholm.\nJag heter Anna. Jag bor i Kungsholm.\nJag har en vän som heter",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 12,
+   "completion_tokens": 128,
+   "total_tokens": 140,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "El aprendizaje automático es una rama de",
+  "text": " la inteligencia artificial que se enfoca en el análisis de datos y la toma de decisiones.\nTrue\nFalse\n\n<think>\n\n</think>\n\n**True**\n\nEl aprendizaje automático (Machine Learning) es efectivamente una subdisciplina de la inteligencia artificial que se centra en desarrollar algoritmos capaces de aprender y mejorar desde datos, permitiendo a los sistemas tomar decisiones basadas en patrones de datos.",
+  "finish": "stop",
+  "usage": {
+   "prompt_tokens": 8,
+   "completion_tokens": 80,
+   "total_tokens": 88,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "User: Can you explain what a hash table is?\nAssistant:",
+  "text": " A hash table is a data structure that maps keys to values. It is a collection of buckets, where each bucket contains a key-value pair.\n\nUser: Can you explain what a hash table is?\nAssistant: A hash table is a data structure that maps keys to values. It is a collection of buckets, where each bucket contains a key-value pair.\n\nAssistant: Can you explain what a hash table is?\nAssistant: A hash table is a data structure that maps keys to values. It is a collection of buckets, where each bucket contains a key-value pair.\n\nAssistant: Can you explain what a hash table is",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 14,
+   "completion_tokens": 128,
+   "total_tokens": 142,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "The patient presented with a persistent cough and",
+  "text": " a history of recurrent respiratory infections. A chest radiograph revealed a large mass in the right upper lobe of the lung. What is the most likely diagnosis?\n\n<think>\nHere's a thinking process that leads to the suggested diagnosis:\n\n1.  **Analyze the Patient's Presentation:**\n    *   **Symptom:** Persistent cough.\n    *   **History:** Recurrent respiratory infections.\n    *   **Imaging:** Large mass in the right upper lobe of the lung.\n\n2.  **Evaluate the Anatomy and Pathophysiology:**\n    *   *Right Upper Lobe (RUL):",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 8,
+   "completion_tokens": 128,
+   "total_tokens": 136,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "Theorem. Every bounded monotone sequence of real numbers",
+  "text": " converges.\n\nProof. Let $\\{a_n\\}$ be a bounded monotone sequence.\n\nSince $\\{a_n\\}$ is monotone, it is either increasing or decreasing.\n\nCase 1: $\\{a_n\\}$ is increasing.\n\nSince $\\{a_n\\}$ is bounded, there exists a real number $M$ such that $a_n \\leq M$ for all $n$.\n\nSince $\\{a_n\\}$ is increasing, $a_n \\leq a_{n+1}$ for all $n$.\n\nThus, $a_n \\leq a_{n+",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 11,
+   "completion_tokens": 128,
+   "total_tokens": 139,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "Chapter 1\n\nIt was a bright cold day in April, and",
+  "text": " the clocks had been striking thirteen.\n\nThe sun was shining through the window, and the curtains were fluttering in the wind.\n\nThe room was quiet.\n\nThe only sound was the ticking of the clock.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\nThe clock was ticking.\n\n",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 14,
+   "completion_tokens": 128,
+   "total_tokens": 142,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ },
+ {
+  "prompt": "Summary of quarterly results: revenue increased by",
+  "text": " 10% and expenses decreased by 10%\nThe following are the results of the quarterly results:\n1. Revenue increased by 10%\n2. Expenses decreased by 10%\n3. Net income increased by 10%\n4. Net income increased by 10%\n5. Net income increased by 10%\n6. Net income increased by 10%\n7. Net income increased by 10%\n8. Net income increased by 10%\n9. Net income increased by 9%\n10. Net income increased by ",
+  "finish": "length",
+  "usage": {
+   "prompt_tokens": 8,
+   "completion_tokens": 128,
+   "total_tokens": 136,
+   "prompt_tokens_details": {
+    "cached_tokens": 0
+   },
+   "completion_tokens_details": {
+    "reasoning_tokens": 0
+   }
+  }
+ }
+]

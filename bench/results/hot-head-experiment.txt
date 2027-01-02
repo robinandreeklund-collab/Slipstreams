@@ -1,0 +1,11 @@
+speculative hot head experiment (median of 3, us per step, 200 tokens)
+full head (baseline):                 968
+hot 64k, head prefetch 24 MB:  no verify 841   with background full head 1 047
+hot 64k, head prefetch 48 MB:  no verify 836   with background full head 1 044
+hot 64k, head prefetch 80 MB:  no verify 833   with background full head 1 041
+hot 32k, head prefetch 24 MB:  no verify 819   with background full head 1 025
+hot 32k, head prefetch 48 MB:  no verify 819   with background full head 1 025
+hot 32k, head prefetch 80 MB:  no verify 820   with background full head 1 027
+throttled background full head (blocks of 256 threads looping over rows), hot 64k
+full head on the critical path: 958    hot only, no verify: 842
+verify blocks: 32 = 1 251   64 = 980   96 = 981   128 = 982   192 = 968   256 = 977   384 = 980

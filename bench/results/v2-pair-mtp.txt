@@ -1,0 +1,30 @@
+Passes over [known token, one draft] with the model's own draft head, 2B own format s3p5h, one sequence, greedy.
+engine\v2 with V2_PAIR=1 V2_MTP=1 (the host in the loop once per pass), 2026-12-13. Plain decoding in the same
+process: 1,018-1,025 us per step, 983 tok/s. "Tokens equal" = the generated tokens equal plain decoding's.
+
+Drafts from the reference, spoiled at a set rate (no draft head; 400 tokens):
+  right   tokens/pass   us/pass   tok/s   tokens
+    0 %      1.00        1,196      836   equal
+   50 %      1.43        1,192    1,203   equal
+   80 %      1.71        1,194    1,430   equal
+  100 %      2.00        1,209    1,650   equal
+
+Drafts from the draft head (mtp.* packed as 4-bit tiles by tools/pack_mtp.py), 700 tokens.
+Text 1: a chat prompt of 15 tokens. Text 2: free running from a single token.
+V2_MTP_ROWS: the head picks its draft among the first n tokens of the vocabulary only.
+  text  rows      held     tokens/pass  us/pass  tok/s   tokens
+   1    all       94.7 %      1.93       1,465   1,314   equal
+   1    131,072   89.7 %      1.85       1,399   1,326   equal
+   1    65,536    88.6 %      1.84       1,358   1,355   equal
+   1    32,768    86.7 %      1.81       1,338   1,350   equal
+   1    16,384    79.2 %      1.71       1,322   1,291   equal
+   2    all       88.1 %      1.83       1,459   1,251   equal
+   2    131,072   86.4 %      1.80       1,392   1,295   equal
+   2    65,536    85.9 %      1.79       1,353   1,325   equal
+   2    32,768    83.8 %      1.77       1,335   1,330   equal
+   2    16,384    78.8 %      1.72       1,325   1,302   equal
+(400 tokens of text 1, all rows: 91.3 % held, 1.88 tokens per pass, 1,288 tok/s.)
+
+A pass costs 1,195 us without the head (two columns: 1,049 for a two-stream step, the second DeltaNet and attention
+launch per layer, the host) and about 265 us more with it (19 kernels, the output layer a second time).
+No draft is sent to the one position in eight where the DeltaNet kernel folds its pending terms.

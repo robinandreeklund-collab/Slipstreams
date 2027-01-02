@@ -1,0 +1,98 @@
+{
+ "label": "tensorfold-1.4.2-stock qwen9b mlx4 parallel=1 ",
+ "model": "qwen9b",
+ "max_tokens": 256,
+ "temperature": 0.0,
+ "repeats": 3,
+ "gpu_before": "8344 MiB, 0 %",
+ "started": "2026-12-12 13:21:01",
+ "cells": [
+  {
+   "prompt": "code",
+   "streams": 1,
+   "per_stream_tps": 260.0,
+   "aggregate_tps_decode": 260.0,
+   "aggregate_tps_wall": 250.74,
+   "ttft_ms": 40.21,
+   "ttft_ms_max": 40.21,
+   "tokens_per_round": 256,
+   "token_count_source": "usage",
+   "rounds": [
+    {
+     "tokens_total": 256,
+     "per_stream_tps_median": 259.7683070442324,
+     "aggregate_tps_decode": 259.7683070442324,
+     "aggregate_tps_wall": 250.2788017865083,
+     "ttft_ms_median": 41.21529999974882,
+     "ttft_ms_max": 41.21529999974882,
+     "token_count_source": "usage",
+     "first_text": "```python\nfrom __future__ import annotations\nfrom typing import Any, Optional, L"
+    },
+    {
+     "tokens_total": 256,
+     "per_stream_tps_median": 259.99645589057496,
+     "aggregate_tps_decode": 259.99645589057496,
+     "aggregate_tps_wall": 250.73663681411077,
+     "ttft_ms_median": 40.20899999886751,
+     "ttft_ms_max": 40.20899999886751,
+     "token_count_source": "usage",
+     "first_text": "```python\nfrom __future__ import annotations\nfrom typing import Any, Optional, L"
+    },
+    {
+     "tokens_total": 256,
+     "per_stream_tps_median": 260.0145628548981,
+     "aggregate_tps_decode": 260.0145628548981,
+     "aggregate_tps_wall": 250.77858915180877,
+     "ttft_ms_median": 40.106499996909406,
+     "ttft_ms_max": 40.106499996909406,
+     "token_count_source": "usage",
+     "first_text": "```python\nfrom __future__ import annotations\nfrom typing import Any, Optional, L"
+    }
+   ]
+  },
+  {
+   "prompt": "chat",
+   "streams": 1,
+   "per_stream_tps": 250.88,
+   "aggregate_tps_decode": 250.88,
+   "aggregate_tps_wall": 242.32,
+   "ttft_ms": 40.35,
+   "ttft_ms_max": 40.35,
+   "tokens_per_round": 256,
+   "token_count_source": "usage",
+   "rounds": [
+    {
+     "tokens_total": 256,
+     "per_stream_tps_median": 250.86760840758123,
+     "aggregate_tps_decode": 250.86760840758123,
+     "aggregate_tps_wall": 242.31609509918397,
+     "ttft_ms_median": 39.99889999977313,
+     "ttft_ms_max": 39.99889999977313,
+     "token_count_source": "usage",
+     "first_text": "Here is a detailed explanation of how a Transformer Language Model (LLM) generat"
+    },
+    {
+     "tokens_total": 256,
+     "per_stream_tps_median": 250.88456486347434,
+     "aggregate_tps_decode": 250.88456486347434,
+     "aggregate_tps_wall": 242.25223416134176,
+     "ttft_ms_median": 40.346100002352614,
+     "ttft_ms_max": 40.346100002352614,
+     "token_count_source": "usage",
+     "first_text": "Here is a detailed explanation of how a Transformer Language Model (LLM) generat"
+    },
+    {
+     "tokens_total": 256,
+     "per_stream_tps_median": 250.9939853962917,
+     "aggregate_tps_decode": 250.9939853962917,
+     "aggregate_tps_wall": 242.34121301967198,
+     "ttft_ms_median": 40.40119999990566,
+     "ttft_ms_max": 40.40119999990566,
+     "token_count_source": "usage",
+     "first_text": "Here is a detailed explanation of how a Transformer Language Model (LLM) generat"
+    }
+   ]
+  }
+ ],
+ "gpu_after": "8345 MiB, 98 %"
+}

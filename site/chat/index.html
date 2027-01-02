@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Slipstream chat, a recording</title>
+<meta name="description" content="A recording of the chat interface that ships with the Slipstream engine, replayed with its original timing. No engine is connected to this page.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css?v=5">
+<link rel="stylesheet" href="demo.css?v=5">
+<script src="replay.js?v=5"></script>
+</head>
+<body>
+<a class="skip" href="#player">Skip to the recorded questions</a>
+
+<header class="bar">
+  <div class="bar-in">
+    <a class="brand" href="/" title="Back to slipstreams.dev">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <g fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+          <path d="M5 10h14c4 0 4 4 8 4"/><path d="M5 16h9c4 0 4 4 8 4h5"/><path d="M5 22h5c3 0 3 3 6 3"/>
+        </g>
+      </svg>
+      <span class="brand-name">Slipstream</span>
+    </a>
+
+    <button class="status" id="status" type="button" title="What was recorded">
+      <span class="dot" id="status-dot"></span>
+      <span class="status-text" id="status-text">loading the recording</span>
+    </button>
+
+    <span class="bar-sp"></span>
+
+    <button class="icon" id="new-chat" type="button" title="Clear the page" aria-label="Clear the page">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4.5v11M4.5 10h11"/></svg>
+    </button>
+    <button class="icon" id="theme" type="button" title="Light, dark or system" aria-label="Switch theme">
+      <svg viewBox="0 0 20 20" aria-hidden="true" class="i-sun"><circle cx="10" cy="10" r="3.6"/><path d="M10 2.2v1.9M10 15.9v1.9M2.2 10h1.9M15.9 10h1.9M4.5 4.5l1.3 1.3M14.2 14.2l1.3 1.3M15.5 4.5l-1.3 1.3M5.8 14.2l-1.3 1.3"/></svg>
+      <svg viewBox="0 0 20 20" aria-hidden="true" class="i-moon"><path d="M16 12.3A6.8 6.8 0 0 1 7.7 4a6.8 6.8 0 1 0 8.3 8.3Z"/></svg>
+    </button>
+    <button class="icon" id="settings-toggle" type="button" hidden aria-hidden="true" tabindex="-1"></button>
+  </div>
+
+  <div class="rec" role="note">
+    <div class="rec-in">
+      <p><b>A recording.</b> No engine is connected to this page. Slipstream runs on your own graphics card and
+        nothing is served from here, so this page cannot answer a question of yours.
+        <span id="rec-source">The answers below were captured from the engine and are replayed with their original timing.</span></p>
+    </div>
+  </div>
+
+  <!-- The interface's settings sheet, kept because its script expects the fields. A recording has nothing to set. -->
+  <div class="sheet" id="settings" hidden>
+    <textarea id="s-system"></textarea>
+    <input id="s-temp" type="number"><input id="s-top-p" type="number"><input id="s-top-k" type="number">
+    <input id="s-max" type="number"><input id="s-seed" type="text"><input id="s-base" type="text">
+    <input id="s-think" type="checkbox"><input id="s-think-open" type="checkbox">
+    <button id="s-reset" type="button"></button>
+  </div>
+</header>
+
+<main class="stage" id="stage">
+  <div class="thread" id="thread" role="log" aria-live="polite" aria-label="Recorded conversation"></div>
+
+  <section class="hello" id="hello">
+    <svg class="hello-mark" viewBox="0 0 32 32" aria-hidden="true">
+      <g fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+        <path d="M5 10h14c4 0 4 4 8 4"/><path d="M5 16h9c4 0 4 4 8 4h5"/><path d="M5 22h5c3 0 3 3 6 3"/>
+      </g>
+    </svg>
+    <h1 class="hello-h">The chat interface, recorded</h1>
+    <p class="hello-p" id="hello-p">Loading the recording&#8230;</p>
+    <p class="hello-rec">That line is what the engine reported when the recording was made. This is the page the
+      engine's server hands out on a person's own machine, running here against a recording instead.</p>
+    <pre class="hello-cmd" id="hello-cmd" hidden><code></code></pre>
+  </section>
+
+  <form class="composer" id="composer" autocomplete="off">
+    <div class="composer-in" hidden>
+      <textarea id="composer-input" rows="1" tabindex="-1" aria-hidden="true" readonly></textarea>
+      <button class="send" id="send" type="submit" tabindex="-1" aria-hidden="true"></button>
+    </div>
+    <p class="composer-hint" id="composer-hint" hidden></p>
+
+    <div class="player" id="player">
+      <p class="player-why">There is no message box, because there is no engine here to answer. Play a recorded question instead:</p>
+      <div class="player-qs" id="player-qs"></div>
+      <p class="player-foot">Under each answer, the first line is this page timing the replay and the second is
+        the engine's own clock from the recording. The page's time to the first token includes drawing the
+        question on your screen; the engine's is the second line. <a href="/#get">Get the engine</a></p>
+      <p class="player-foot" id="rec-check" hidden></p>
+    </div>
+  </form>
+</main>
+
+<script type="module" src="app.js?v=5"></script>
+</body>
+</html>

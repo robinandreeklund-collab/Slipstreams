@@ -1,0 +1,33 @@
+Reading a prompt on Qwen3.5-2B and 9B (2026-12-16)
+==================================================
+What Qwen4's prompts gained, moved to the engine of the other two models where it applies. Every change gives the bits of the
+version before: the same text after every prompt below, so there is no quality to measure.
+
+Time to the first token over HTTP, a cold prompt alone, best of three, own format s3p5h:
+
+  tokens         512     2,048     4,096     8,192    16,384    32,000
+  2B, before    18.0      83.9     232.0     588.0   1,945.7   6,842.0   ms
+  2B, after     11.7      40.6      85.8     186.3     465.0   1,284.0
+  9B, before    47.6     222.6     612.7   1,577.4   5,243.7  19,172.3
+  9B, after     32.2     121.1     257.2     559.0   1,376.0   3,823.2
+
+What was done, with the stage's time for 1,024 columns at 4K of 2B where it was measured alone:
+  Attention (pf_attn.cuh). Every column and head read all earlier keys for itself. Now sixteen columns in a row share a block:
+    the keys stay in registers, 64 queries pass by, then the values the same way. The sums run in the order of k_attn_x, and the
+    old and the new output were compared bit by bit on 2B in chunks of 64 with segments of 64, 8 and 20 positions, and on 9B
+    in chunks of 64: no difference. How the queries lie in shared memory mattered: 7.7 -> 5.9 ms.
+  DeltaNet's walk (k_gdn_chunk). It waited for the next position's record at every position. Sixteen are asked for ahead, and the
+    eight sums over a warp's lanes take 12 exchanges instead of 40, in the same order. DeltaNet as a whole 11.2 -> 7.4 ms.
+  The products (pf_dense.cuh). A tile of weights is unpacked once for 64 columns instead of 32, from 256 columns on. The four
+    products together 10.5 -> 8.2 ms on 2B, 33.8 -> 31.4 on 9B.
+  Chunks of up to 1,024 columns instead of 256 when nobody else is writing; 256 as before when somebody is.
+
+Checked: sixteen prompts of 3 to 6,000 tokens, alone and all at once in three orders: 48 of 48 replies the same, on both models.
+One stream, 400 tokens, mean of eight prompts, two runs each: 2B 1,577 and 1,576 before, 1,582 and 1,581 after; 9B 370 and 370
+before, 369 and 369 after. Eight at once, 2B 6,069 and 6,040 -> 6,103 and 6,117. Qwen4 builds from the same files and gives the
+same signature on a 32K text at 1,024 and 4,096 columns; its server was not run again.
+Not measured: the wait between tokens of a stream that writes while another prompt is read.
+
+Tried and left out: the MLP in slices of 128 to 512 columns, to keep its middle in the L2 cache. Slower at every width.
+Not moved, because these models have no such stage: the router, the experts, the gate of the residual streams, the choice of keys.
+Not moved yet: DeltaNet in groups of sixteen positions and keys and values in eight bits. Both change the arithmetic.

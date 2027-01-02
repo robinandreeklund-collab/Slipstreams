@@ -1,0 +1,15 @@
+{
+  "engine": "9b-t3p5",
+  "client": "bench/loadgen.cpp",
+  "concurrency": 8,
+  "max_new_tokens": 256,
+  "decoding": "greedy (temperature=0), EOS ignored",
+  "runs": [
+    {"wall_s": 1.019412, "total_completion_tokens": 2048, "tokens_per_s": 2009.00, "ttft_median_s": 0.021840, "ttft_mean_s": 0.022785, "ttft_max_s": 0.025693, "min_tokens_per_request": 256, "max_tokens_per_request": 256, "token_count_source": "usage", "gpu_util_mem_before": "0, 15302", "sample_output": " Paris. This is a well-established fact in geography and history. Paris serves a"},
+    {"wall_s": 1.020127, "total_completion_tokens": 2048, "tokens_per_s": 2007.59, "ttft_median_s": 0.024169, "ttft_mean_s": 0.023699, "ttft_max_s": 0.026121, "min_tokens_per_request": 256, "max_tokens_per_request": 256, "token_count_source": "usage", "gpu_util_mem_before": "0, 15302", "sample_output": " Paris. This is a well-established fact in geography and history. Paris serves a"},
+    {"wall_s": 1.019343, "total_completion_tokens": 2048, "tokens_per_s": 2009.14, "ttft_median_s": 0.025428, "ttft_mean_s": 0.024041, "ttft_max_s": 0.025534, "min_tokens_per_request": 256, "max_tokens_per_request": 256, "token_count_source": "usage", "gpu_util_mem_before": "0, 15302", "sample_output": " Paris. This is a well-established fact in geography and history. Paris serves a"}
+  ],
+  "median_tokens_per_s": 2009.00,
+  "median_ttft_s": 0.024169,
+  "median_wall_s": 1.019412
+}

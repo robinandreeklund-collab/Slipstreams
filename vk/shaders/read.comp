@@ -1,0 +1,16 @@
+#version 460
+// Reads a range of memory and keeps a value that depends on all of it: the bandwidth a kernel can reach at all.
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+layout(local_size_x_id = 0) in;
+layout(constant_id = 1) const int ROUNDS = 16;               // 512 bytes a subgroup and load, eight loads in flight
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Quads { uvec4 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Out { uint v[]; };
+layout(push_constant, std430) uniform Push { Quads p; Out o; uint first, pad; };
+void main() {
+    const uint base = first + (gl_WorkGroupID.x * gl_NumSubgroups + gl_SubgroupID) * uint(ROUNDS) * 256u + gl_SubgroupInvocationID;
+    uvec4 a = uvec4(0);
+    for (int r = 0; r < ROUNDS; ++r) [[unroll]] for (int i = 0; i < 8; ++i) a ^= p.v[base + uint(r) * 256u + uint(i) * 32u];
+    if ((a.x ^ a.y ^ a.z ^ a.w) == 0x9E3779B9u) o.v[0] = 1u;
+}
